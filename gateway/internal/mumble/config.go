@@ -30,6 +30,17 @@ type Config struct {
 	// TLSConfig overrides the TLS settings built from InsecureSkipVerify.
 	TLSConfig *tls.Config
 
+	// DisableUDP skips establishing the voice channel entirely, leaving the
+	// client able to chat but not speak. Useful for isolating control-plane
+	// bugs from voice bugs.
+	DisableUDP bool
+
+	// OnAudio receives inbound Opus frames. It is called on the UDP read loop,
+	// so it must not block: queueing or fanning out to consumers is the
+	// caller's job. Audio for Mumble's own session is filtered out before it
+	// gets here, since a client should not hear itself echo.
+	OnAudio func(AudioFrame)
+
 	// DialTimeout bounds TCP connect plus handshake. Zero means 10s.
 	DialTimeout time.Duration
 

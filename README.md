@@ -74,11 +74,14 @@ Things that are easy to get wrong, recorded here because they cost us time:
 - **TCP tunneling is dead.** Mumble 1.5 removed the `UDPTunnel` control message
   that 1.2/1.3 proxies relied on; `Server::msgUDPTunnel` is an `assert(false)`
   stub. A 1.5-era client must speak native UDP.
-- **UDP crypto is mandatory.** `ServerUser.cpp` hardcodes `CryptStateOCB2`, so
-  every UDP packet is AES-128-OCB2 with a 4-byte sequence prefix and a 12-byte
-  nonce. The handshake is: send an unencrypted UDP `Ping`, read
-  `server_nonce` out of the reply, then send `CryptSetup{key, client_nonce}`
-  over TCP. See `gateway/internal/mumble/udp.go`.
+- **UDP crypto is mandatory and server-initiated.** `ServerUser.cpp` hardcodes
+  `CryptStateOCB2`, so every UDP packet is AES-128-OCB2. The client never
+  negotiates it: during authentication murmur calls `genKey()` and sends
+  `CryptSetup{key, server_nonce, client_nonce}` unprompted. We encrypt with the
+  field it calls *client*_nonce and decrypt with *server*_nonce, which reads
+  backwards. Only the low byte of the nonce crosses the wire, so the receiver
+  rebuilds the rest from its own counter, which is how loss and reordering are
+  detected. See `gateway/internal/mumble/udp.go` and `cryptstate/`.
 - **The server never decodes audio.** Clients encode Opus and the server relays
   it. So bitrate and frame size are entirely our choice, announced in
   `UserState`.
@@ -118,7 +121,7 @@ Phases, in the order they were built:
 |---|---|---|
 | 0 | Toolchain, murmur running locally | done |
 | 1 | Mumble control channel (auth, roster, chat) | done |
-| 2 | Voice: UDP + OCB2 crypto + Opus | not started |
+| 2 | Voice: UDP + OCB2 crypto + Opus | done |
 | 3 | `transport.Transport` + WebRTC (Pion) + signaling | not started |
 | 4 | Multi-speaker Opus mux | not started |
 | 5 | Discord-grade React UI | not started |

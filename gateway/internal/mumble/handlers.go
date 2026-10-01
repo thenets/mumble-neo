@@ -219,13 +219,63 @@ func (c *Client) handlePermissionDenied(body []byte) error {
 	return nil
 }
 
+// handleCryptSetup applies the server's UDP crypto message.
+//
+// Semantics verified against Mumble's own client (MainWindow::msgCryptSetup in
+// src/mumble/Messages.cpp) and against Server::msgAuthenticate, which is where
+// the first form comes from:
+//
+//   - key + client_nonce + server_nonce: the initial handshake. The server has
+//     generated fresh key material and offers it; we encrypt with the field it
+//     calls client_nonce (the IV it decrypts with) and decrypt with the one it
+//     calls server_nonce.
+//   - server_nonce only: the server has lost track of our key and is resyncing
+//     our decrypt direction.
+//   - nothing set: the server is asking us to resend our encrypt nonce so it
+//     can resync its decrypt direction.
 func (c *Client) handleCryptSetup(body []byte) error {
 	var m MumbleProto.CryptSetup
 	if err := proto.Unmarshal(body, &m); err != nil {
 		return fmt.Errorf("decode crypt setup: %w", err)
 	}
-	if len(m.ServerNonce) > 0 {
-		c.emit(CryptSetup{ServerNonce: m.ServerNonce})
+
+	switch {
+	case len(m.Key) > 0 && len(m.ClientNonce) > 0 && len(m.ServerNonce) > 0:
+		c.storeCryptMaterial(cryptMaterial{
+			key:       append([]byte(nil), m.Key...),
+			encrypt:   append([]byte(nil), m.ClientNonce...),
+			decrypt:   append([]byte(nil), m.ServerNonce...),
+			haveSetup: true,
+		})
+		c.cfg.Log.Debug("received udp crypt material from server")
+
+	case len(m.ServerNonce) > 0:
+		if err := c.applyDecryptNonce(m.ServerNonce); err != nil {
+			c.cfg.Log.Debug("could not apply server nonce resync", "error", err)
+		}
+
+	default:
+		// The server wants our current encrypt nonce. Reply with just that, so
+		// it can realign its decrypt side.
+		c.stateMu.RLock()
+		vs := c.voice
+		c.stateMu.RUnlock()
+		if vs == nil {
+			return nil
+		}
+		vstate, ok := vs.(*voiceState)
+		if !ok {
+			return nil
+		}
+		state := vstate.crypt.Load()
+		if state == nil {
+			return nil
+		}
+		if err := c.cc.send(TypeCryptSetup, &MumbleProto.CryptSetup{
+			ClientNonce: state.EncryptNonce(),
+		}); err != nil {
+			return fmt.Errorf("reply to crypt setup: %w", err)
+		}
 	}
 	return nil
 }

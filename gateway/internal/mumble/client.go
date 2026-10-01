@@ -52,11 +52,6 @@ type Client struct {
 	closeOnce  sync.Once // guards initiating shutdown
 	finishOnce sync.Once // guards running the terminal sequence
 
-	// termErr records why the connection ended, for the Disconnected event and
-	// for Close to be idempotent.
-	termMu  sync.Mutex
-	termErr error
-
 	stateMu   sync.RWMutex
 	self      User
 	channels  map[uint32]Channel
@@ -64,22 +59,37 @@ type Client struct {
 	byName    map[string]uint32
 	serverVer uint64
 	connected bool
-	// voice is the UDP half. It is nil until the voice phase wires it up, and
-	// audio callbacks are guarded by this nil check rather than a second flag.
+
+	// voice is the UDP half, established after ServerSync. It is nil until then,
+	// and every audio path checks it rather than consulting a second readiness
+	// flag.
 	voice Voice
+
+	// crypt holds the UDP key material the server sent during authentication,
+	// until the voice path consumes it.
+	setupMu sync.Mutex
+	crypt   cryptMaterial
+
+	// onAudio receives inbound Opus frames. It runs on the UDP read loop, so it
+	// must not block.
+	onAudio func(AudioFrame)
 }
 
 // Voice is the audio half of a Mumble session. Keeping it behind an interface
-// means the control-channel code above never has to know whether UDP is up.
+// means the control-channel code never has to know whether UDP is up, and lets
+// tests substitute a fake.
 type Voice interface {
-	// Send transmits one encoded Opus frame. target is normally 0 ("normal
-	// talking"); higher values address a VoiceTarget registered over the
-	// control channel.
-	Send(target uint32, frame []byte, terminator bool) error
+	// SendAudio transmits one encoded Opus frame. target is normally 0 ("normal
+	// talking"); other values address a registered VoiceTarget.
+	SendAudio(target uint32, frame []byte, terminator bool) error
 	// SetEnabled turns transmission on or off without dropping the UDP
-	// association, so re-enabling does not need a new crypt handshake.
+	// association, so unmuting costs no re-handshake.
 	SetEnabled(bool)
-	// Close releases the UDP socket.
+	// LocalAddr is the socket's local address, for diagnostics.
+	LocalAddr() string
+	// Stats reports packet counters and the measured round trip.
+	Stats() (recv, sent uint64, rtt time.Duration)
+	// Close releases the socket.
 	Close() error
 }
 
@@ -117,6 +127,7 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 		users:     map[uint32]User{},
 		byName:    map[string]uint32{},
 		serverVer: protocolVersion(),
+		onAudio:   cfg.OnAudio,
 	}
 
 	if err := c.handshake(); err != nil {
@@ -126,6 +137,12 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 
 	go c.readLoop()
 	go c.pingLoop()
+
+	// Voice comes up after the handshake. startVoice cannot fail the
+	// connection: a server that refuses UDP still serves chat, and losing the
+	// whole session over it would be worse than being degraded.
+	go c.startVoice(context.WithoutCancel(ctx))
+
 	return c, nil
 }
 

@@ -80,14 +80,6 @@ type PermissionDenied struct {
 
 func (PermissionDenied) isMumbleEvent() {}
 
-// CryptSetup is the server's UDP crypto nonce. The UDP voice path is not wired
-// up yet, so the client records this for the voice phase.
-type CryptSetup struct {
-	ServerNonce []byte
-}
-
-func (CryptSetup) isMumbleEvent() {}
-
 // Disconnected is always the final event on the stream, carrying nil when the
 // local side closed the connection deliberately.
 type Disconnected struct{ Err error }
