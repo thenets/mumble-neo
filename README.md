@@ -88,6 +88,16 @@ Things that are easy to get wrong, recorded here because they cost us time:
 - **Mumble's `seq` is not an RTP sequence number.** It counts 10 ms audio units,
   so the timestamp step is 480 samples per unit, not per packet.
 
+## Sessions
+
+Each browser gets its **own** Mumble client, not a shared one. That costs a TCP
+and a UDP connection per user and buys three things that matter more: the roster
+shows real users instead of one gateway-shaped entry, mute/deafen/channel changes
+behave the way every other Mumble client expects, and the whole thing
+interoperates with stock desktop clients with no special cases. Multiplexing many
+browsers over one Mumble identity was the alternative and was rejected for
+exactly those reasons.
+
 ## Layout
 
 ```
@@ -122,7 +132,7 @@ Phases, in the order they were built:
 | 0 | Toolchain, murmur running locally | done |
 | 1 | Mumble control channel (auth, roster, chat) | done |
 | 2 | Voice: UDP + OCB2 crypto + Opus | done |
-| 3 | `transport.Transport` + WebRTC (Pion) + signaling | not started |
+| 3 | `transport.Transport` + WebRTC (Pion) + signaling | done |
 | 4 | Multi-speaker Opus mux | not started |
 | 5 | Discord-grade React UI | not started |
 | 6 | Single binary, `go:embed`, Makefile | not started |

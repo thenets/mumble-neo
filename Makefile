@@ -9,7 +9,7 @@ NPM   ?= npm
 BIN   := gateway/bin/mumble-neo-gateway
 
 .DEFAULT_GOAL := help
-.PHONY: help server tools test test-race mumblectl clean
+.PHONY: help server tools test test-race mumblectl gateway run clean
 
 help: ## List available targets
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) \
@@ -35,6 +35,12 @@ test-race: ## Run Go tests under the race detector
 
 mumblectl: ## Build the protocol verification CLI
 	cd gateway && $(GO) build -o bin/mumblectl ./cmd/mumblectl
+
+gateway: ## Build the gateway binary
+	cd gateway && $(GO) build -o bin/mumble-neo-gateway ./cmd/gateway
+
+run: gateway ## Run the gateway with the frontend served from disk
+	cd gateway && ./bin/mumble-neo-gateway -dev
 
 clean: ## Remove build output and local server state
 	rm -rf gateway/bin web/dist

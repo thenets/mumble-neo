@@ -213,3 +213,51 @@ func (c *Client) sendText(ctx context.Context, m *MumbleProto.TextMessage) error
 	}
 	return c.cc.send(TypeTextMessage, m)
 }
+
+// ACL permission bits, from ChanACL::Perm in murmur's Messages.cpp.
+const (
+	PermNone         uint64 = 0x0
+	PermEnter        uint64 = 0x10
+	PermSpeak        uint64 = 0x20
+	PermMove         uint64 = 0x80
+	PermMakeChannel  uint64 = 0x100
+	PermWhisper      uint64 = 0x400
+	PermTextMessage  uint64 = 0x800
+	PermMakeTempChan uint64 = 0x1000
+	PermListen       uint64 = 0x2000
+	PermKick         uint64 = 0x10000
+	PermBan          uint64 = 0x20000
+	PermRegisterUser uint64 = 0x40000
+	PermSelfRegister uint64 = 0x80000
+	PermResetContent uint64 = 0x100000
+)
+
+// Permissions returns the permission mask the server granted at the root channel
+// in ServerSync.
+//
+// Caveat worth knowing: this is the *root* mask only. Per-channel ACLs arrive in
+// ACL messages, which this client does not parse, so CanEnter reports the root
+// grant for every channel. On the development server, and on any server that
+// grants guests access at root, that is the right answer; on a server with
+// per-channel restrictions the UI could show a channel as enterable when it is
+// not, and the move would come back as a PermissionDenied.
+func (c *Client) Permissions() uint64 {
+	c.stateMu.RLock()
+	defer c.stateMu.RUnlock()
+	return c.rootPerms
+}
+
+// CanEnter reports whether the server granted Enter at the root channel.
+func (c *Client) CanEnter(_ uint32) bool {
+	return c.Permissions()&PermEnter != 0
+}
+
+// CanSpeak reports whether the server granted Speak at the root channel.
+func (c *Client) CanSpeak() bool {
+	return c.Permissions()&PermSpeak != 0
+}
+
+// CanText reports whether the server granted TextMessage at the root channel.
+func (c *Client) CanText() bool {
+	return c.Permissions()&PermTextMessage != 0
+}

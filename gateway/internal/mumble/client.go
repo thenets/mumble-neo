@@ -59,6 +59,8 @@ type Client struct {
 	byName    map[string]uint32
 	serverVer uint64
 	connected bool
+	// rootPerms is the ACL mask from ServerSync; see Permissions for its limits.
+	rootPerms uint64
 
 	// voice is the UDP half, established after ServerSync. It is nil until then,
 	// and every audio path checks it rather than consulting a second readiness
@@ -217,6 +219,7 @@ func (c *Client) handshake() error {
 			}
 			c.users[c.self.Session] = c.self
 			c.connected = true
+			c.rootPerms = s.GetPermissions()
 			c.stateMu.Unlock()
 
 			c.emit(Connected{
