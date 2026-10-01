@@ -51,6 +51,26 @@ make web-dev    # Vite on :5173 with hot reload, proxying to the gateway
 Then open <http://localhost:8080>. Guests connect with any username and no
 password.
 
+### One binary
+
+`make gateway` produces a single self-contained executable: the frontend is
+embedded with `go:embed`, so there is no asset directory, no runtime path to
+configure and no second process. Verified by copying it to an empty directory
+and running it there.
+
+Note that `go:embed` resolves relative to the Go package, so the Makefile copies
+`web/dist` into `gateway/web/dist` before building. That is deliberate: it keeps
+`web/dist` as the frontend's own output rather than pointing Vite outside its
+project root.
+
+### Ports
+
+| Port | Purpose |
+|---|---|
+| 64738/tcp+udp | Mumble control and voice (the dev murmur) |
+| 8080/tcp | gateway: web UI, `/ws` signaling, `/healthz` |
+| 20000-21000/udp | suggested ICE range for `-ice-port-min`/`-ice-port-max` |
+
 Requirements:
 
 | Tool | Version | Notes |
@@ -169,7 +189,7 @@ Phases, in the order they were built:
 | 3 | `transport.Transport` + WebRTC (Pion) + signaling | done |
 | 4 | Multi-speaker audio (voice slots) | done |
 | 5 | Discord-grade React UI | done |
-| 6 | Single binary, `go:embed`, Makefile | not started |
+| 6 | Single binary, `go:embed`, Makefile | done |
 | 7 | WebTransport (QUIC) transport | not started |
 
 ## Testing
@@ -185,6 +205,24 @@ with fake media devices and asserts that audio crossed
 browser → WebRTC → gateway → Mumble's encrypted UDP → server → back, in both
 directions. Every other test covers a single hop and can all pass while the
 system as a whole is broken.
+
+## Configuration
+
+```
+-listen            address for the web UI and signaling   (127.0.0.1:8080)
+-mumble            Mumble server host:port               (127.0.0.1:64738)
+-transport         webrtc or webtransport                 (webrtc)
+-slots             simultaneous speakers to render        (4)
+-password          Mumble password, for authenticated servers
+-name              fallback display name                  (guest)
+-ice               comma separated STUN/TURN URLs
+-ice-port-min/max  UDP port range for ICE
+-dev               serve the frontend from disk instead of the embedded build
+-log-level         debug, info, warn, error
+```
+
+Binding to `127.0.0.1` is the default on purpose: the gateway has no
+authentication of its own, so it should not be exposed until it does.
 
 ## Reference material
 
