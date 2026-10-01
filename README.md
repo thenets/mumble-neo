@@ -1,0 +1,144 @@
+# mumble-neo
+
+A browser-based client for the [Mumble](https://mumble.info) voice protocol,
+aimed at the UX Mumble's own clients never got close to.
+
+Status: **proof of concept.** See [Progress](#progress) below.
+
+## What this is
+
+Mumble's protocol is TLS/TCP for control and UDP for voice. Browsers cannot open
+raw TCP or UDP sockets, so no amount of WebAssembly changes the fact that
+*something* has to translate between WebRTC/QUIC in the browser and Mumble's wire
+format on the wire. mumble-neo's answer is deliberately boring:
+
+- a **Mumble server** (murmur) started locally, untouched;
+- a **single Go binary** that speaks the Mumble protocol as a client, serves the
+  web UI, and bridges audio between the browser and the server;
+- a **TypeScript + React** frontend that runs entirely in the browser.
+
+The gateway never decodes or re-encodes audio. Opus payloads move through
+untouched in both directions, so there is no libopus dependency, no transcoding
+CPU, and no extra latency.
+
+```
+browser                     gateway (one Go binary)              murmur
+  │  WS  /ws            roster, chat, signaling                    │
+  │◄──────────────────────► hub                                    │
+  │  Opus in RTP     ┌──► opusmux (N speakers → 1 frame)           │
+  │                   │                                            │
+  │                   └──► transport ──► internal/mumble ──UDP────► │ voice (OCB2-AES128)
+  │                            │                            ─TCP──► │ control (protobuf)
+  └─ Opus payload passthrough                                       │
+```
+
+## Quick start
+
+```sh
+make server     # terminal 1: murmur on :64738
+make gateway    # terminal 2: gateway + web UI on :8080
+```
+
+Then open <http://localhost:8080>. Guests connect with any username and no
+password.
+
+Requirements:
+
+| Tool | Version | Notes |
+|---|---|---|
+| Go | 1.24+ | `go.mod` targets 1.27 |
+| Node.js | 20+ | build-time only; not needed at runtime |
+| mumble-server | 1.5.x | `sudo apt-get install -y mumble-server` |
+
+## Why there is a gateway at all
+
+Because browsers cannot open raw sockets. This is worth stating plainly because
+it is the single most common misreading of "a web client for Mumble":
+
+- The control channel is TLS over TCP. A browser has no TCP.
+- Voice is UDP with mandatory AES-OCB2 encryption. A browser has no UDP, and no
+  crypto API that matches Mumble's framing.
+
+Upstream Mumble has no WebRTC support (the `webrtc` protobuf field that
+[mumble-web-proxy](https://github.com/Johni0702/mumble-web-proxy) relies on
+lives in a fork). So the translation has to live in a process we control.
+
+The gateway is not a "backend" in the service sense: it holds no user database,
+needs no accounts, calls no third-party API, and can run on the same machine as
+the browser.
+
+## Protocol notes
+
+Things that are easy to get wrong, recorded here because they cost us time:
+
+- **TCP tunneling is dead.** Mumble 1.5 removed the `UDPTunnel` control message
+  that 1.2/1.3 proxies relied on; `Server::msgUDPTunnel` is an `assert(false)`
+  stub. A 1.5-era client must speak native UDP.
+- **UDP crypto is mandatory.** `ServerUser.cpp` hardcodes `CryptStateOCB2`, so
+  every UDP packet is AES-128-OCB2 with a 4-byte sequence prefix and a 12-byte
+  nonce. The handshake is: send an unencrypted UDP `Ping`, read
+  `server_nonce` out of the reply, then send `CryptSetup{key, client_nonce}`
+  over TCP. See `gateway/internal/mumble/udp.go`.
+- **The server never decodes audio.** Clients encode Opus and the server relays
+  it. So bitrate and frame size are entirely our choice, announced in
+  `UserState`.
+- **Mumble's `seq` is not an RTP sequence number.** It counts 10 ms audio units,
+  so the timestamp step is 480 samples per unit, not per packet.
+
+## Layout
+
+```
+server/          dev murmur config + up.sh
+gateway/
+  internal/mumble/       Mumble protocol client (the risky code)
+  internal/transport/    browser<->gateway transport interface + impls
+  internal/opusmux/      multi-speaker Opus framing
+  internal/hub/          roster and chat fanout
+web/             TypeScript frontend
+```
+
+## Transports
+
+The browser hop is an interface, so a second implementation can be added without
+touching the Mumble client.
+
+| | WebRTC (default) | WebTransport |
+|---|---|---|
+| Reaches client behind NAT | ICE + STUN/TURN | no TURN, so worse |
+| Survives UDP-blocked networks | TURN over TCP/443 | fails hard |
+| Passes DPI as ordinary HTTPS | no, DTLS-SRTP is fingerprintable | yes |
+| Ports needed | HTTPS + WS + ICE range | one UDP/443 |
+| Opus handling | built in | WebCodecs |
+
+## Progress
+
+Phases, in the order they were built:
+
+| Phase | Scope | State |
+|---|---|---|
+| 0 | Toolchain, murmur running locally | done |
+| 1 | Mumble control channel (auth, roster, chat) | not started |
+| 2 | Voice: UDP + OCB2 crypto + Opus | not started |
+| 3 | `transport.Transport` + WebRTC (Pion) + signaling | not started |
+| 4 | Multi-speaker Opus mux | not started |
+| 5 | Discord-grade React UI | not started |
+| 6 | Single binary, `go:embed`, Makefile | not started |
+| 7 | WebTransport (QUIC) transport | not started |
+
+## Reference material
+
+- [`mumble-voip/mumble`](https://github.com/mumble-voip/mumble) — protocol
+  definition. `src/Mumble.proto` (BSD-3-Clause) is vendored in
+  `gateway/internal/mumble/`. `src/crypto/CryptStateOCB2.cpp` is the algorithm
+  reference for our port.
+- [`mumble-voip/grumble`](https://github.com/mumble-voip/grumble) (BSD-3-Clause) —
+  origin of the OCB2 implementation in `cryptstate/`.
+- [`layeh/gumble`](https://github.com/layeh.com/gumble) (MPL-2.0) — origin of the
+  varint codec in `varint/`.
+- [`Johni0702/mumble-web-proxy`](https://github.com/Johni0702/mumble-web-proxy) —
+  the Opus-into-RTP passthrough idea, from the 1.2/1.3 era.
+
+## License
+
+BSD-3-Clause. See [LICENSE](LICENSE) and per-file attribution in
+`gateway/internal/mumble/`.
