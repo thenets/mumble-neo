@@ -1,0 +1,215 @@
+package mumble
+
+import (
+	"context"
+	"fmt"
+	"sort"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/mumble-neo/gateway/internal/mumble/MumbleProto"
+)
+
+// Self returns this client's own user record.
+func (c *Client) Self() User {
+	c.stateMu.RLock()
+	defer c.stateMu.RUnlock()
+	return c.self
+}
+
+// Channels returns every known channel, sorted the way a client should display
+// it: by position, then by name.
+func (c *Client) Channels() []Channel {
+	c.stateMu.RLock()
+	out := make([]Channel, 0, len(c.channels))
+	for _, ch := range c.channels {
+		out = append(out, ch)
+	}
+	c.stateMu.RUnlock()
+
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Position != out[j].Position {
+			return out[i].Position < out[j].Position
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out
+}
+
+// Users returns every known user, ordered by name.
+func (c *Client) Users() []User {
+	c.stateMu.RLock()
+	out := make([]User, 0, len(c.users))
+	for _, u := range c.users {
+		out = append(out, u)
+	}
+	c.stateMu.RUnlock()
+
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// UserBySession looks a user up by Mumble session id.
+func (c *Client) UserBySession(session uint32) (User, bool) {
+	c.stateMu.RLock()
+	defer c.stateMu.RUnlock()
+	u, ok := c.users[session]
+	return u, ok
+}
+
+// UserByName looks a user up by name.
+func (c *Client) UserByName(name string) (User, bool) {
+	c.stateMu.RLock()
+	defer c.stateMu.RUnlock()
+	session, ok := c.byName[name]
+	if !ok {
+		return User{}, false
+	}
+	u, ok := c.users[session]
+	return u, ok
+}
+
+// UsersInChannel returns the users currently occupying a channel.
+func (c *Client) UsersInChannel(channelID uint32) []User {
+	c.stateMu.RLock()
+	defer c.stateMu.RUnlock()
+
+	out := make([]User, 0, 8)
+	for _, u := range c.users {
+		if u.ChannelID == channelID {
+			out = append(out, u)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// ChildChannels returns the direct children of a channel.
+func (c *Client) ChildChannels(parent uint32) []Channel {
+	c.stateMu.RLock()
+	defer c.stateMu.RUnlock()
+
+	out := make([]Channel, 0, 4)
+	for _, ch := range c.channels {
+		if ch.Parent == parent {
+			out = append(out, ch)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Position != out[j].Position {
+			return out[i].Position < out[j].Position
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out
+}
+
+// JoinChannel moves this client into a channel.
+func (c *Client) JoinChannel(ctx context.Context, channelID uint32) error {
+	return c.sendState(ctx, &MumbleProto.UserState{
+		Session:   proto.Uint32(c.Self().Session),
+		ChannelId: proto.Uint32(channelID),
+	})
+}
+
+// LeaveChannel moves this client back to the root channel, which is how Mumble
+// expresses "not in a channel".
+func (c *Client) LeaveChannel(ctx context.Context) error {
+	return c.JoinChannel(ctx, 0)
+}
+
+// SetSelfMute mutes or unmutes this client's microphone.
+func (c *Client) SetSelfMute(ctx context.Context, muted bool) error {
+	return c.sendState(ctx, &MumbleProto.UserState{
+		Session:  proto.Uint32(c.Self().Session),
+		SelfMute: proto.Bool(muted),
+	})
+}
+
+// SetSelfDeaf deafens or undeafens this client. Mumble treats deafening as
+// also muting, so the two are always sent together.
+func (c *Client) SetSelfDeaf(ctx context.Context, deafened bool) error {
+	return c.sendState(ctx, &MumbleProto.UserState{
+		Session:  proto.Uint32(c.Self().Session),
+		SelfMute: proto.Bool(deafened),
+		SelfDeaf: proto.Bool(deafened),
+	})
+}
+
+// SetComment sets this client's status comment.
+func (c *Client) SetComment(ctx context.Context, comment string) error {
+	return c.sendState(ctx, &MumbleProto.UserState{
+		Session: proto.Uint32(c.Self().Session),
+		Comment: proto.String(comment),
+	})
+}
+
+func (c *Client) sendState(ctx context.Context, m *MumbleProto.UserState) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.done:
+		return fmt.Errorf("mumble: connection closed")
+	default:
+	}
+	if err := c.cc.send(TypeUserState, m); err != nil {
+		return err
+	}
+	// Apply locally too. The server echoes our state back, but the round trip
+	// is long enough that a UI would visibly lag its own button press.
+	c.applyOwnState(m)
+	return nil
+}
+
+func (c *Client) applyOwnState(m *MumbleProto.UserState) {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	u, ok := c.users[c.self.Session]
+	if !ok {
+		u = c.self
+	}
+	if m.ChannelId != nil {
+		u.ChannelID = m.GetChannelId()
+	}
+	if m.SelfMute != nil {
+		u.SelfMute = m.GetSelfMute()
+	}
+	if m.SelfDeaf != nil {
+		u.SelfDeaf = m.GetSelfDeaf()
+	}
+	if m.Comment != nil {
+		u.Comment = m.GetComment()
+	}
+	c.users[u.Session] = u
+	c.self = u
+}
+
+// SendChannelMessage posts a text message to one channel. Passing channelID 0
+// targets the root channel.
+func (c *Client) SendChannelMessage(ctx context.Context, channelID uint32, message string) error {
+	return c.sendText(ctx, &MumbleProto.TextMessage{
+		Actor:     proto.Uint32(c.Self().Session),
+		ChannelId: []uint32{channelID},
+		Message:   proto.String(message),
+	})
+}
+
+// SendDirectMessage whispers to one user by session id.
+func (c *Client) SendDirectMessage(ctx context.Context, session uint32, message string) error {
+	return c.sendText(ctx, &MumbleProto.TextMessage{
+		Actor:   proto.Uint32(c.Self().Session),
+		Session: []uint32{session},
+		Message: proto.String(message),
+	})
+}
+
+func (c *Client) sendText(ctx context.Context, m *MumbleProto.TextMessage) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.done:
+		return fmt.Errorf("mumble: connection closed")
+	default:
+	}
+	return c.cc.send(TypeTextMessage, m)
+}

@@ -117,7 +117,7 @@ Phases, in the order they were built:
 | Phase | Scope | State |
 |---|---|---|
 | 0 | Toolchain, murmur running locally | done |
-| 1 | Mumble control channel (auth, roster, chat) | not started |
+| 1 | Mumble control channel (auth, roster, chat) | done |
 | 2 | Voice: UDP + OCB2 crypto + Opus | not started |
 | 3 | `transport.Transport` + WebRTC (Pion) + signaling | not started |
 | 4 | Multi-speaker Opus mux | not started |

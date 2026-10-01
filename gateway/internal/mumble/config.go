@@ -1,0 +1,104 @@
+package mumble
+
+import (
+	"crypto/tls"
+	"fmt"
+	"log/slog"
+	"time"
+)
+
+// Config describes how to reach and identify to a Mumble server.
+type Config struct {
+	// Address is host:port of the murmur control listener, e.g.
+	// "127.0.0.1:64738". The same port number serves voice over UDP.
+	Address string
+
+	Username string
+	Password string
+	// Tokens are additional access tokens for ACL groups.
+	Tokens []string
+
+	// ClientType is sent in Authenticate. 0 is REGULAR, 1 is BOT. The PoC uses
+	// REGULAR so that stock Mumble clients treat us like any other participant.
+	ClientType int32
+
+	// InsecureSkipVerify accepts murmur's self-signed certificate. This is
+	// correct for a locally started development server and wrong everywhere
+	// else, so it is opt-in and named to be conspicuous in call sites.
+	InsecureSkipVerify bool
+
+	// TLSConfig overrides the TLS settings built from InsecureSkipVerify.
+	TLSConfig *tls.Config
+
+	// DialTimeout bounds TCP connect plus handshake. Zero means 10s.
+	DialTimeout time.Duration
+
+	// EventBuffer is how many events may queue before Client.Events drops the
+	// connection. Zero means 256. A gateway that stops consuming events cannot
+	// keep a server connection healthy, so the buffer is deliberately small:
+	// running out means the consumer is wedged, and we would rather reconnect
+	// than grow without limit.
+	EventBuffer int
+
+	// Log receives protocol-level diagnostics. Nil means slog.Default().
+	Log *slog.Logger
+}
+
+func (c Config) withDefaults() Config {
+	if c.DialTimeout == 0 {
+		c.DialTimeout = 10 * time.Second
+	}
+	if c.EventBuffer == 0 {
+		c.EventBuffer = 256
+	}
+	if c.Log == nil {
+		c.Log = slog.Default()
+	}
+	if c.TLSConfig == nil {
+		cfg := &tls.Config{
+			//nolint:gosec // Opt-in, and named as such. Development servers self-sign.
+			InsecureSkipVerify: c.InsecureSkipVerify,
+			MinVersion:         tls.VersionTLS12,
+			ServerName:         hostOf(c.Address),
+		}
+		c.TLSConfig = cfg
+	}
+	return c
+}
+
+func hostOf(address string) string {
+	for i := len(address) - 1; i >= 0; i-- {
+		if address[i] == ':' {
+			return address[:i]
+		}
+	}
+	return address
+}
+
+// Version is the protocol version we announce.
+//
+// Mumble 1.5 packs a version into a 64-bit integer as major<<48 | minor<<32 |
+// patch<<16. Announcing at least 1.5.0 is not cosmetic: murmur inspects the
+// client's version to decide how to frame UDP voice packets. Below
+// PROTOBUF_INTRODUCTION_VERSION (1.5.0) it uses the legacy header-byte format;
+// at or above it, it uses the protobuf MumbleUDP.Audio framing we implement.
+//
+// We announce exactly 1.5.0, the floor, because that is the first version that
+// speaks the protobuf framing and we have no interest in 1.6 behaviour.
+const (
+	versionMajor = 1
+	versionMinor = 5
+	versionPatch = 0
+
+	// Release identifies us in the server's client list. Mumble shows this in
+	// its own diagnostics, so keeping it honest matters more than branding.
+	Release = "mumble-neo"
+)
+
+func protocolVersion() uint64 {
+	return uint64(versionMajor)<<48 | uint64(versionMinor)<<32 | uint64(versionPatch)<<16
+}
+
+func userAgent() string {
+	return fmt.Sprintf("%s/%d.%d.%d", Release, versionMajor, versionMinor, versionPatch)
+}
