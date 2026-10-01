@@ -190,7 +190,7 @@ Phases, in the order they were built:
 | 4 | Multi-speaker audio (voice slots) | done |
 | 5 | Discord-grade React UI | done |
 | 6 | Single binary, `go:embed`, Makefile | done |
-| 7 | WebTransport (QUIC) transport | not started |
+| 7 | WebTransport (QUIC) transport | **not started** — see below |
 
 ## Testing
 
@@ -223,6 +223,30 @@ system as a whole is broken.
 
 Binding to `127.0.0.1` is the default on purpose: the gateway has no
 authentication of its own, so it should not be exposed until it does.
+
+## Phase 7, and why it is not started
+
+The WebTransport transport is designed for networks that block WebRTC rather than
+for NAT as such. QUIC cannot reach a client behind NAT any better than WebRTC can;
+both need a relay, and WebRTC's (TURN) is standardised and widely deployed while
+QUIC has no equivalent. What QUIC does buy is that it is indistinguishable from
+HTTPS to a middlebox, on a single UDP/443 port.
+
+That is a real advantage in specific places and no advantage at all on a LAN or
+the public internet, so it was always the last thing to build.
+
+Building it is not a server-side change. WebTransport gives the browser streams
+and datagrams, not a microphone, so the client would need its own media stack:
+`MediaStreamTrackProcessor` to pull PCM off the microphone, `AudioEncoder` to
+encode Opus, `AudioDecoder` to decode what comes back, and an `AudioWorklet` to
+put it on the speakers -- replacing the echo cancellation, jitter buffer, packet
+loss concealment and congestion feedback the browser's WebRTC pipeline gives us
+for free. It also needs an HTTP/3 server with a certificate the browser trusts,
+which the WebRTC path does not.
+
+The `Transport` interface exists so this is additive, so the work has not been
+lost, only deferred. Nothing in the Mumble client, the hub, the UI or the
+end-to-end test needs to change to add it.
 
 ## Reference material
 
