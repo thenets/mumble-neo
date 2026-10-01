@@ -15,6 +15,7 @@ import (
 	"github.com/mumble-neo/gateway/internal/mumble"
 	"github.com/mumble-neo/gateway/internal/transport"
 	webrtctransport "github.com/mumble-neo/gateway/internal/transport/webrtc"
+	"github.com/mumble-neo/gateway/internal/voicemap"
 )
 
 // writeWait is how long a single websocket write may block. Without it, one
@@ -41,6 +42,10 @@ type Session struct {
 	transport transport.Transport
 	// mumble is this browser's own Mumble client.
 	mumble *mumble.Client
+
+	// slots maps each talking Mumble session onto one of the browser's audio
+	// streams. It is created once the transport tells us how many it has.
+	slots *voicemap.Assignment
 
 	// talking tracks who is currently sending audio, keyed by Mumble session,
 	// and lastTalkingPush rate-limits how often that is reported.
@@ -258,6 +263,7 @@ func (s *Session) handleOffer(msg clientMessage) error {
 		return errors.New("session closed")
 	}
 	s.transport = peer
+	s.slots = voicemap.New(peer.Slots())
 	s.mu.Unlock()
 
 	s.send(serverMessage{Type: "answer", SDP: answer.SDP, Transport: "webrtc"})
@@ -365,12 +371,22 @@ func (s *Session) onMumbleAudio(f mumble.AudioFrame) {
 	if tr == nil || closed {
 		return
 	}
-	// Track activity so the roster can light up speakers, then refresh the
-	// roster at a human rate rather than per frame.
+	// Claim a stream for this speaker, track the activity so the roster can light
+	// them up, then forward the frame untouched.
+	s.mu.RLock()
+	slots := s.slots
+	s.mu.RUnlock()
+
+	if slots == nil {
+		return
+	}
+	slot := slots.Claim(f.Sender)
 	s.markTalking(f.Sender)
 	s.maybeSendTalking()
 
-	if err := tr.SendOpus(f.Opus, int64(f.FrameNumber)*10_000); err != nil {
+	// Mumble's frame counter advances in 10ms units; convert to the
+	// microseconds the transport wants.
+	if err := tr.SendOpus(slot, f.Opus, int64(f.FrameNumber)*10_000); err != nil {
 		s.hub.log.Debug("outbound opus failed", "browser", s.ID, "error", err)
 	}
 }

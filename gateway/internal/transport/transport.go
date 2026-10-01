@@ -31,10 +31,33 @@ type Stats struct {
 // the gateway's whole design is that it never decodes or re-encodes audio. An
 // implementation that receives Opus must forward it untouched, and one that
 // sends Opus must have been handed Opus. Frame boundaries are preserved exactly.
+//
+// # Why slots rather than one multiplexed stream
+//
+// Mumble gives us one Opus stream per talking user, and a browser gives us one
+// audio track per RTP stream. The obvious idea -- concatenate N speakers' frames
+// into a single RTP payload -- does not work, and it is worth recording why.
+//
+// Opus supports at most two channels per stream (RFC 6716 Table 2). There is no
+// channel-mapping table and no in-band concatenation: RFC 6716 section 11.2
+// describes packing several streams into one packet as a *transport layer*
+// framing concern, with explicit length fields, precisely because the codec
+// cannot do it itself. Handing a browser one RTP payload containing N
+// concatenated Opus packets just makes its decoder treat the whole thing as one
+// stream, which sounds like noise.
+//
+// So instead the transport is given Slots() independent audio streams, each
+// carrying exactly one speaker, assigned by the caller. That keeps Opus
+// untouched, needs no codec in the gateway, and needs no renegotiation when
+// speakers change.
 type Transport interface {
-	// SendOpus delivers one encoded Opus frame to the browser. tsMicros is the
-	// frame's presentation time in microseconds, used for pacing and stats.
-	SendOpus(payload []byte, tsMicros int64) error
+	// Slots reports how many simultaneous independent audio streams this
+	// transport can carry.
+	Slots() int
+
+	// SendOpus delivers one encoded Opus frame to the browser on the given slot.
+	// tsMicros is the frame's presentation time, used for pacing and stats.
+	SendOpus(slot int, payload []byte, tsMicros int64) error
 
 	// SendControl delivers a control message reliably and in order. Control is
 	// JSON and low rate: roster, chat, state changes.

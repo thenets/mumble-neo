@@ -69,8 +69,18 @@ func (s *Session) pumpMumbleEvents(ctx context.Context) {
 				}
 				return
 
-			case mumble.UserUpsert, mumble.UserRemoved,
-				mumble.ChannelUpsert, mumble.ChannelRemoved:
+			case mumble.UserRemoved:
+				// Free their stream straight away rather than waiting for the
+				// slot hold to lapse.
+				s.mu.RLock()
+				slots := s.slots
+				s.mu.RUnlock()
+				if slots != nil {
+					slots.Release(e.Session)
+				}
+				pending = true
+
+			case mumble.UserUpsert, mumble.ChannelUpsert, mumble.ChannelRemoved:
 				pending = true
 
 			default:

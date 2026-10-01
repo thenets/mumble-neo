@@ -39,6 +39,7 @@ func run() error {
 		password    = flag.String("password", "", "Mumble server password (guests need none)")
 		defaultName = flag.String("name", "guest", "display name used when the browser supplies none")
 		transport   = flag.String("transport", "webrtc", "browser transport: webrtc or webtransport")
+		slots       = flag.Int("slots", 4, "simultaneous speakers to render (one audio stream each)")
 		iceServers  = flag.String("ice", "", "comma separated STUN/TURN URLs")
 		icePortMin  = flag.Uint("ice-port-min", 0, "first UDP port for ICE")
 		icePortMax  = flag.Uint("ice-port-max", 0, "last UDP port for ICE")
@@ -64,6 +65,7 @@ func run() error {
 		ServerPassword: *password,
 		DefaultName:    *defaultName,
 		Transport:      *transport,
+		Slots:          *slots,
 		ICEServers:     splitAndTrim(*iceServers),
 		UDPPortMin:     uint16(*icePortMin),
 		UDPPortMax:     uint16(*icePortMax),

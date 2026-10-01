@@ -55,6 +55,10 @@ type Config struct {
 	UDPPortMin uint16
 	UDPPortMax uint16
 
+	// Slots is how many independent audio streams to negotiate. Each carries one
+	// speaker's Opus frames untouched. Zero means one.
+	Slots int
+
 	// Logger receives diagnostics.
 	Logger Logger
 }
@@ -70,15 +74,18 @@ type Logger interface {
 // Peer is one browser's WebRTC connection.
 type Peer struct {
 	pc      *webrtc.PeerConnection
-	track   *webrtc.TrackLocalStaticRTP
 	control *webrtc.DataChannel
 	log     Logger
+
+	// tracks is one local audio track per slot. They are all added before the
+	// answer is created, because adding a track afterwards needs a
+	// renegotiation round trip, and renegotiation cannot work once the caller has
+	// committed to a fixed slot count.
+	tracks []*slotTrack
 
 	// opusPayloadType is the negotiated PT for Opus. The browser picks it during
 	// SDP negotiation, so it must be read back rather than assumed.
 	opusPayloadType atomic.Uint32
-	ssrc            atomic.Uint32
-	seq             atomic.Uint32
 
 	sent     atomic.Uint64
 	received atomic.Uint64
@@ -94,7 +101,16 @@ type Peer struct {
 	mediaReady atomic.Bool
 }
 
-// New creates a peer with one Opus send track and one control data channel.
+// slotTrack is one negotiated audio track, with its own SSRC and sequence
+// counter so that streams never bleed into each other.
+type slotTrack struct {
+	track *webrtc.TrackLocalStaticRTP
+	ssrc  uint32
+	seq   atomic.Uint32
+}
+
+// New creates a peer with one Opus send track per slot and one control data
+// channel.
 func New(cfg Config) (*Peer, error) {
 	se := webrtc.SettingEngine{}
 	if cfg.UDPPortMin != 0 || cfg.UDPPortMax != 0 {
@@ -112,25 +128,44 @@ func New(cfg Config) (*Peer, error) {
 		log = nopLogger{}
 	}
 
-	track, err := webrtc.NewTrackLocalStaticRTP(
-		webrtc.RTPCodecCapability{
-			MimeType:  webrtc.MimeTypeOpus,
-			ClockRate: opusClockRate,
-			Channels:  2,
-		},
-		"mumble-audio",
-		"mumble",
-	)
-	if err != nil {
-		_ = pc.Close()
-		return nil, fmt.Errorf("webrtc: create audio track: %w", err)
-	}
-	if _, err := pc.AddTrack(track); err != nil {
-		_ = pc.Close()
-		return nil, fmt.Errorf("webrtc: add audio track: %w", err)
+	slots := cfg.Slots
+	if slots <= 0 {
+		slots = 1
 	}
 
-	p := &Peer{pc: pc, track: track, log: log}
+	p := &Peer{pc: pc, log: log, tracks: make([]*slotTrack, 0, slots)}
+
+	for i := 0; i < slots; i++ {
+		track, err := webrtc.NewTrackLocalStaticRTP(
+			webrtc.RTPCodecCapability{
+				MimeType:  webrtc.MimeTypeOpus,
+				ClockRate: opusClockRate,
+				Channels:  2,
+			},
+			fmt.Sprintf("mumble-audio-%d", i),
+			"mumble",
+		)
+		if err != nil {
+			_ = pc.Close()
+			return nil, fmt.Errorf("webrtc: create audio track %d: %w", i, err)
+		}
+		if _, err := pc.AddTrack(track); err != nil {
+			_ = pc.Close()
+			return nil, fmt.Errorf("webrtc: add audio track %d: %w", i, err)
+		}
+
+		// A random SSRC per slot is enough: it only has to be unique within
+		// this RTP session.
+		var ssrcBytes [4]byte
+		if _, err := rand.Read(ssrcBytes[:]); err != nil {
+			_ = pc.Close()
+			return nil, fmt.Errorf("webrtc: ssrc: %w", err)
+		}
+		p.tracks = append(p.tracks, &slotTrack{
+			track: track,
+			ssrc:  binary.BigEndian.Uint32(ssrcBytes[:]),
+		})
+	}
 
 	ordered := true
 	dc, err := pc.CreateDataChannel(controlChannelLabel, &webrtc.DataChannelInit{
@@ -167,13 +202,6 @@ func New(cfg Config) (*Peer, error) {
 	// Default to PT 111, the standard dynamic type for Opus, until SDP tells us
 	// otherwise.
 	p.opusPayloadType.Store(111)
-	// A random SSRC is fine: it only has to be unique within this RTP session.
-	var ssrcBytes [4]byte
-	if _, err := rand.Read(ssrcBytes[:]); err != nil {
-		_ = pc.Close()
-		return nil, fmt.Errorf("webrtc: ssrc: %w", err)
-	}
-	p.ssrc.Store(binary.BigEndian.Uint32(ssrcBytes[:]))
 
 	return p, nil
 }
@@ -292,33 +320,41 @@ func (p *Peer) readRemoteTrack(remote *webrtc.TrackRemote) {
 	}
 }
 
-// SendOpus writes one Opus frame as a single RTP packet.
-func (p *Peer) SendOpus(payload []byte, tsMicros int64) error {
+// Slots reports the number of independent audio streams.
+func (p *Peer) Slots() int { return len(p.tracks) }
+
+// SendOpus writes one Opus frame as a single RTP packet on the given slot.
+//
+// The payload is forwarded byte for byte. Nothing here decodes it, which is why
+// there is no codec dependency and no added latency: the bytes the browser's
+// encoder produced are the bytes murmur relays onward.
+func (p *Peer) SendOpus(slot int, payload []byte, tsMicros int64) error {
+	if slot < 0 || slot >= len(p.tracks) {
+		return fmt.Errorf("webrtc: slot %d out of range (have %d)", slot, len(p.tracks))
+	}
 	if p.isClosed() {
 		return errClosed
 	}
-	// Until the browser has played anything there is no point sending; more
-	// importantly, writing before the track is negotiated drops packets.
+	// Until the browser has played anything there is no point sending; writing
+	// before the track is negotiated just drops packets.
 	if !p.mediaReady.Load() {
 		return nil
 	}
 
-	// Timestamps advance by 960 per 20 ms frame, but we derive them from the
-	// caller's microsecond clock instead so the value stays correct if the
-	// frame size ever changes.
 	ts := uint32(tsMicros * opusClockRate / 1_000_000)
+	st := p.tracks[slot]
 
 	pkt := &rtp.Packet{
 		Header: rtp.Header{
 			Version:        2,
 			PayloadType:    uint8(p.opusPayloadType.Load()),
-			SequenceNumber: uint16(p.seq.Add(1)),
+			SequenceNumber: uint16(st.seq.Add(1)),
 			Timestamp:      ts,
-			SSRC:           p.ssrc.Load(),
+			SSRC:           st.ssrc,
 		},
 		Payload: payload,
 	}
-	if err := p.track.WriteRTP(pkt); err != nil {
+	if err := st.track.WriteRTP(pkt); err != nil {
 		return fmt.Errorf("webrtc: write rtp: %w", err)
 	}
 	p.sent.Add(1)

@@ -25,8 +25,8 @@ CPU, and no extra latency.
 browser                     gateway (one Go binary)              murmur
   │  WS  /ws            roster, chat, signaling                    │
   │◄──────────────────────► hub                                    │
-  │  Opus in RTP     ┌──► opusmux (N speakers → 1 frame)           │
-  │                   │                                            │
+  │  Opus in RTP     ┌──► voicemap (speaker → audio slot)          │
+  │  (N tracks)      │                                            │
   │                   └──► transport ──► internal/mumble ──UDP────► │ voice (OCB2-AES128)
   │                            │                            ─TCP──► │ control (protobuf)
   └─ Opus payload passthrough                                       │
@@ -88,6 +88,31 @@ Things that are easy to get wrong, recorded here because they cost us time:
 - **Mumble's `seq` is not an RTP sequence number.** It counts 10 ms audio units,
   so the timestamp step is 480 samples per unit, not per packet.
 
+## Multiple people talking at once
+
+Mumble produces one Opus stream per talking user; a browser renders one Opus
+stream per RTP stream. Something has to map one onto the other, and the obvious
+answer is wrong.
+
+**Bitstream multiplexing does not work.** Opus supports at most two channels per
+stream (RFC 6716 Table 2), there is no channel-mapping table, and RFC 6716
+§11.2 describes packing several streams into one packet as a *transport-layer*
+framing concern with explicit length fields — precisely because the codec cannot
+do it itself. Concatenating three speakers' Opus packets into one RTP payload
+hands the browser's decoder a single oversized packet, which it decodes as one
+stream. The result is noise, not three voices.
+
+What we do instead is negotiate a fixed number of independent audio tracks up
+front (`-slots`, default 4) and assign one speaker to each
+(`internal/voicemap`). Each track carries exactly one speaker's untouched Opus
+frames. No decoding, no codec dependency, no renegotiation when speakers change,
+and the browser's own jitter buffer and PLC handle each voice independently.
+
+The cost is honest: a fifth simultaneous speaker evicts the one who spoke
+longest ago. For a proof of concept that is the right trade against shipping an
+Opus encoder in the gateway, which would mean cgo, a licence question around
+Pion's GPL decoder, extra CPU, and extra latency.
+
 ## Sessions
 
 Each browser gets its **own** Mumble client, not a shared one. That costs a TCP
@@ -133,7 +158,7 @@ Phases, in the order they were built:
 | 1 | Mumble control channel (auth, roster, chat) | done |
 | 2 | Voice: UDP + OCB2 crypto + Opus | done |
 | 3 | `transport.Transport` + WebRTC (Pion) + signaling | done |
-| 4 | Multi-speaker Opus mux | not started |
+| 4 | Multi-speaker audio (voice slots) | done |
 | 5 | Discord-grade React UI | not started |
 | 6 | Single binary, `go:embed`, Makefile | not started |
 | 7 | WebTransport (QUIC) transport | not started |

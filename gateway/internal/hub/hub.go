@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/mumble-neo/gateway/internal/voicemap"
 )
 
 // Config configures the hub.
@@ -35,6 +37,11 @@ type Config struct {
 
 	// Transport selects the browser transport: "webrtc" or "webtransport".
 	Transport string
+
+	// Slots is how many simultaneous speakers to render. Zero means the
+	// transport's default. Each slot is one negotiated audio stream carrying one
+	// speaker's untouched Opus frames.
+	Slots int
 
 	// ICEServers, UDPPortMin and UDPPortMax configure WebRTC connectivity.
 	ICEServers []string
@@ -69,6 +76,9 @@ func (h *Hub) withDefaults() {
 	}
 	if h.cfg.Transport == "" {
 		h.cfg.Transport = "webrtc"
+	}
+	if h.cfg.Slots == 0 {
+		h.cfg.Slots = voicemap.DefaultSlots
 	}
 	if h.cfg.SessionTTL == 0 {
 		h.cfg.SessionTTL = 60 * time.Second
