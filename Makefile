@@ -9,7 +9,7 @@ NPM   ?= npm
 BIN   := gateway/bin/mumble-neo-gateway
 
 .DEFAULT_GOAL := help
-.PHONY: help server tools test test-race mumblectl gateway run clean
+.PHONY: help server tools test test-race e2e mumblectl web web-dev gateway run clean
 
 help: ## List available targets
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) \
@@ -30,17 +30,31 @@ tools: ## Verify the toolchain is present
 test: ## Run Go tests
 	cd gateway && $(GO) test ./...
 
+e2e: ## Drive two real browsers through the full voice path (needs server + gateway running)
+	cd web && $(NPM) run e2e
+
 test-race: ## Run Go tests under the race detector
 	cd gateway && CGO_ENABLED=1 $(GO) test -race ./...
 
 mumblectl: ## Build the protocol verification CLI
 	cd gateway && $(GO) build -o bin/mumblectl ./cmd/mumblectl
 
-gateway: ## Build the gateway binary
+web: ## Build the frontend into gateway/web/dist (required before `make gateway`)
+	cd web && $(NPM) install --silent && $(NPM) run build
+
+web-dev: ## Run the Vite dev server with hot reload
+	cd web && $(NPM) install --silent && $(NPM) run dev
+
+gateway: web ## Build the gateway binary with the frontend embedded
+	@# go:embed resolves relative to the Go package, so the built assets have to
+	@# live in gateway/web/dist. Copying keeps web/dist as the frontend's own
+	@# output rather than pointing Vite outside its project root.
+	rm -rf gateway/web/dist
+	cp -r web/dist gateway/web/dist
 	cd gateway && $(GO) build -o bin/mumble-neo-gateway ./cmd/gateway
 
-run: gateway ## Run the gateway with the frontend served from disk
-	cd gateway && ./bin/mumble-neo-gateway -dev
+run: ## Run the gateway with the frontend served from disk (hot reload friendly)
+	cd gateway && $(GO) run ./cmd/gateway -dev -log-level debug
 
 clean: ## Remove build output and local server state
 	rm -rf gateway/bin web/dist

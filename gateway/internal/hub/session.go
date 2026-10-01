@@ -204,15 +204,11 @@ func (s *Session) handleHello(ctx context.Context, msg clientMessage) error {
 	s.mumble = client
 	s.mu.Unlock()
 
+	// The welcome is sent from the event pump, on mumble.Connected, not from
+	// here. Sending it in both places meant the browser got two welcomes and
+	// negotiated two peer connections, the second of which was handed the first
+	// one's answer -- so it never connected at all.
 	go s.pumpMumbleEvents(ctx)
-
-	s.send(serverMessage{
-		Type:      "welcome",
-		Self:      s.selfUser(),
-		Channels:  s.channels(),
-		Users:     s.users(),
-		Transport: s.hub.cfg.Transport,
-	})
 	return nil
 }
 

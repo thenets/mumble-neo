@@ -36,7 +36,16 @@ browser                     gateway (one Go binary)              murmur
 
 ```sh
 make server     # terminal 1: murmur on :64738
-make gateway    # terminal 2: gateway + web UI on :8080
+make web        # build the frontend (required once, and after frontend changes)
+make gateway    # terminal 2: build and run the single binary on :8080
+./gateway/bin/mumble-neo-gateway
+```
+
+Or, for frontend work, run the gateway in dev mode alongside Vite:
+
+```sh
+make run        # gateway serving the API, frontend from disk
+make web-dev    # Vite on :5173 with hot reload, proxying to the gateway
 ```
 
 Then open <http://localhost:8080>. Guests connect with any username and no
@@ -159,9 +168,23 @@ Phases, in the order they were built:
 | 2 | Voice: UDP + OCB2 crypto + Opus | done |
 | 3 | `transport.Transport` + WebRTC (Pion) + signaling | done |
 | 4 | Multi-speaker audio (voice slots) | done |
-| 5 | Discord-grade React UI | not started |
+| 5 | Discord-grade React UI | done |
 | 6 | Single binary, `go:embed`, Makefile | not started |
 | 7 | WebTransport (QUIC) transport | not started |
+
+## Testing
+
+```sh
+make test       # Go unit and integration tests (integration needs murmur)
+make test-race  # the same under the race detector
+make e2e        # two real browsers through the full voice path
+```
+
+`make e2e` is the one that matters. It drives two headless Chromium instances
+with fake media devices and asserts that audio crossed
+browser → WebRTC → gateway → Mumble's encrypted UDP → server → back, in both
+directions. Every other test covers a single hop and can all pass while the
+system as a whole is broken.
 
 ## Reference material
 

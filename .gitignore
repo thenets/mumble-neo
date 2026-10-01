@@ -9,6 +9,9 @@ gateway/bin/
 web/node_modules/
 web/dist/
 
+# Copied in by `make gateway` so go:embed can reach it.
+gateway/web/dist/
+
 # Editor / OS
 .DS_Store
 *.swp

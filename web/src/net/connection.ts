@@ -1,0 +1,213 @@
+import { AUDIO_SLOTS, type ServerMessage } from './protocol'
+
+/**
+ * Voice is the browser half of the WebRTC bridge.
+ *
+ * The gateway never decodes audio, so everything here is careful to hand it
+ * exactly what the browser's encoder produced: we add the microphone as a
+ * sendonly-ish track and never touch its encoding, and we ask for one recvonly
+ * audio transceiver per voice slot so that several people can talk at once.
+ *
+ * Each slot arrives as its own MediaStreamTrack. They are combined into a single
+ * MediaStream so the browser's own audio pipeline mixes them, which keeps
+ * per-stream jitter buffering and packet loss concealment intact per speaker.
+ */
+export class Voice {
+  private pc: RTCPeerConnection | null = null
+  private audio: HTMLAudioElement | null = null
+  private localStream: MediaStream | null = null
+  private readonly slotTracks: MediaStreamTrack[] = []
+
+  onLocalStream?: (stream: MediaStream) => void
+  onMuteChange?: (muted: boolean) => void
+
+  /** Ask for the microphone with the processing a voice app actually wants. */
+  async requestMicrophone(): Promise<MediaStream> {
+    if (this.localStream) return this.localStream
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        // Echo cancellation matters most: everyone else is on speakers.
+        echoCancellation: true,
+        noiseSuppression: true,
+        // Automatic gain control tends to pump on music and quiet speech, but
+        // without it quiet speakers vanish entirely. It is on, and the user can
+        // disable it below.
+        autoGainControl: true,
+        channelCount: 1,
+      },
+      video: false,
+    })
+    this.localStream = stream
+    this.onLocalStream?.(stream)
+    return stream
+  }
+
+  /** Create the peer connection and return an SDP offer for the gateway. */
+  async createOffer(): Promise<string> {
+    const pc = new RTCPeerConnection({ iceCandidatePoolSize: 4 })
+    this.pc = pc
+
+    pc.ontrack = (event) => {
+      // One track per voice slot. Holding them in an array and rebuilding the
+      // MediaStream is what lets several speakers be audible at once.
+      this.slotTracks.push(event.track)
+      this.attachSlotStream()
+      event.track.onended = () => {
+        const i = this.slotTracks.indexOf(event.track)
+        if (i >= 0) this.slotTracks.splice(i, 1)
+        this.attachSlotStream()
+      }
+    }
+
+    // Reuse the stream requestMicrophone already obtained. Asking twice created
+    // a second capture, and the first one's tracks were then orphaned while
+    // setMuted controlled the wrong ones.
+    const stream = this.localStream ?? (await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      video: false,
+    }))
+    this.localStream = stream
+    this.onLocalStream?.(stream)
+    for (const track of stream.getAudioTracks()) {
+      pc.addTrack(track, stream)
+    }
+
+    // recvonly transceivers for the voice slots. The gateway answers with a
+    // matching local track per slot, which is where Opus comes from.
+    for (let i = 0; i < AUDIO_SLOTS; i++) {
+      pc.addTransceiver('audio', { direction: 'recvonly' })
+    }
+
+    const offer = await pc.createOffer()
+    await pc.setLocalDescription(offer)
+    await this.waitForIce(pc)
+    return offer.sdp ?? ''
+  }
+
+  /** Apply the gateway's answer. */
+  async acceptAnswer(sdp: string): Promise<void> {
+    if (!this.pc) throw new Error('voice: no peer connection')
+    await this.pc.setRemoteDescription({ type: 'answer', sdp })
+  }
+
+  close(): void {
+    this.pc?.close()
+    this.pc = null
+    if (this.audio) {
+      this.audio.srcObject = null
+      this.audio.remove()
+      this.audio = null
+    }
+    for (const t of this.slotTracks) t.stop()
+    this.slotTracks.length = 0
+    for (const t of this.localStream?.getTracks() ?? []) t.stop()
+    this.localStream = null
+  }
+
+  /** Mute or unmute the microphone without renegotiating. */
+  setMuted(muted: boolean): void {
+    for (const track of this.localStream?.getAudioTracks() ?? []) {
+      track.enabled = !muted
+    }
+    this.onMuteChange?.(muted)
+  }
+
+  /** Switch automatic gain control on the captured track. */
+  setAutoGain(enabled: boolean): void {
+    const track = this.localStream?.getAudioTracks()[0]
+    if (!track) return
+    const constraints = track.getConstraints() as MediaTrackConstraints & {
+      autoGainControl?: boolean
+    }
+    void track.applyConstraints({ ...constraints, autoGainControl: enabled })
+  }
+
+  /**
+   * Wait for ICE gathering so the offer carries candidates.
+   *
+   * Without this the gateway answers before we have any candidate to match, and
+   * the first packets may be dropped. The timeout matters more than the wait:
+   * host candidates are usually enough on a LAN, and blocking forever would
+   * wedge a connection that would otherwise work.
+   */
+  private waitForIce(pc: RTCPeerConnection): Promise<void> {
+    if (pc.iceGatheringState === 'complete') return Promise.resolve()
+    return new Promise((resolve) => {
+      const done = () => {
+        pc.removeEventListener('icegatheringstatechange', check)
+        resolve()
+      }
+      const check = () => {
+        if (pc.iceGatheringState === 'complete') done()
+      }
+      pc.addEventListener('icegatheringstatechange', check)
+      window.setTimeout(done, 2500)
+    })
+  }
+
+  private attachSlotStream(): void {
+    if (!this.audio) {
+      this.audio = new Audio()
+      this.audio.autoplay = true
+      // Autoplay with sound is only permitted after a user gesture, and we may
+      // not have had one. Retrying on the next slot is better than giving up.
+      void this.audio.play().catch(() => undefined)
+      document.body.appendChild(this.audio)
+    }
+    this.audio.srcObject = new MediaStream(this.slotTracks)
+    void this.audio.play().catch(() => undefined)
+  }
+}
+
+/** Open the control websocket and turn messages into callbacks. */
+export class Control {
+  private ws: WebSocket | null = null
+  private closed = false
+  private retries = 0
+
+  onMessage?: (msg: ServerMessage) => void
+  onPhase?: (phase: 'connecting' | 'reconnecting' | 'closed') => void
+
+  connect(name: string): void {
+    this.closed = false
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws'
+    const ws = new WebSocket(`${proto}://${location.host}/ws`)
+    this.ws = ws
+
+    ws.onopen = () => {
+      this.retries = 0
+      ws.send(JSON.stringify({ type: 'hello', name, transport: 'webrtc' }))
+    }
+    ws.onmessage = (ev) => {
+      try {
+        this.onMessage?.(JSON.parse(ev.data as string) as ServerMessage)
+      } catch {
+        // A malformed frame is not worth tearing the session down for.
+      }
+    }
+    ws.onclose = () => {
+      if (this.closed) return
+      this.onPhase?.(this.retries > 0 ? 'reconnecting' : 'connecting')
+      // Backoff, capped: a server restart should be survived without hammering
+      // it, and a transient wifi blip should not leave us stuck waiting.
+      const delay = Math.min(500 * 2 ** this.retries, 8000)
+      this.retries += 1
+      window.setTimeout(() => {
+        if (!this.closed) this.connect(name)
+      }, delay)
+    }
+    ws.onerror = () => ws.close()
+  }
+
+  send(msg: unknown): void {
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify(msg))
+    }
+  }
+
+  close(): void {
+    this.closed = true
+    this.ws?.close()
+    this.ws = null
+  }
+}
