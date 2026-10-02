@@ -1,7 +1,6 @@
 package hub
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -11,31 +10,25 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/mumble-neo/gateway/internal/mumble"
+	"github.com/mumble-neo/gateway/internal/murmurtest"
 )
 
-// These tests exercise the hub against a real murmur. They are skipped when no
-// server is listening, so `go test ./...` still works on a machine without one.
-const testMumbleAddr = "127.0.0.1:64738"
-
+// These tests exercise the hub against a real murmur, their own one from
+// murmurtest rather than a shared development server (which made them depend on
+// whatever else was using it). They are skipped when mumble-server is not
+// installed, so `go test ./...` still works on a machine without one.
 func mumbleAvailable(t *testing.T) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	if _, err := mumble.Dial(ctx, mumble.Config{
-		Address:            testMumbleAddr,
-		Username:           "probe",
-		InsecureSkipVerify: true,
-		DialTimeout:        time.Second,
-	}); err != nil {
-		t.Skipf("no Mumble server at %s (%v); skipping integration test", testMumbleAddr, err)
+	if !murmurtest.Available() {
+		t.Skip("mumble-server is not installed; skipping")
 	}
 }
 
 func newTestServer(t *testing.T) (*httptest.Server, *Hub) {
 	t.Helper()
+	murmur := murmurtest.Start(t)
 	h := New(Config{
-		MumbleAddr:  testMumbleAddr,
+		MumbleAddr:  murmur.Addr,
 		DefaultName: "guest",
 		Transport:   "webrtc",
 	})
