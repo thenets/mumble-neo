@@ -9,7 +9,7 @@ NPM   ?= npm
 BIN   := gateway/bin/mumble-neo-gateway
 
 .DEFAULT_GOAL := help
-.PHONY: help server tools test test-race e2e e2e-real e2e-default e2e-speaker test-join test-settings integration integration-race mumblectl web web-dev gateway run clean screenshare screenshare-test dev
+.PHONY: help server tools test test-race e2e e2e-real e2e-default e2e-speaker test-pocketid test-join test-settings integration integration-race mumblectl web web-dev gateway run clean screenshare screenshare-test dev
 
 help: ## List available targets
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) \
@@ -46,6 +46,9 @@ e2e-speaker: ## Record a real audio output and prove what the speakers played
 #   make e2e-speaker-one SCENARIO=app-two-talkers
 e2e-speaker-one: ## One speaker scenario by name (SCENARIO=...)
 	./web/integration/speaker-e2e.sh --scenarios "$(SCENARIO)"
+
+test-pocketid: ## Prove the Pocket ID (SSO provider) harness alone: docker + a real browser, no gateway
+	./web/integration/pocketid/selftest.sh
 
 test-join: ## Check the join form is usable (needs the gateway running)
 	cd web && $(NPM) run test:join

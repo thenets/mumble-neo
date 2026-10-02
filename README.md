@@ -302,6 +302,7 @@ make integration-race
 make e2e-real        # two real browsers, each with its own audio fixture
 make e2e-default     # two real browsers, a first-time user on the shipped defaults
 make e2e-speaker     # record a real audio output and prove what was played
+make test-pocketid   # a real Pocket ID in docker, signed into from a real browser
 make e2e             # the older browser test (needs a gateway already running)
 make test-join       # the join form regression
 make test-settings   # settings persistence, the VAD gate, and the responsive tiers
@@ -433,6 +434,63 @@ A caution recorded because it cost a wrong conclusion: an earlier version of thi
 harness gave every talker alice's fixture, so the second speaker was "inaudible"
 at its own frequency and the app looked like it dropped every slot after the
 first. Each talker now captures its own fixture.
+
+### What `make test-pocketid` is for
+
+SSO is tested against [Pocket ID](https://github.com/pocket-id/pocket-id), the
+provider this project targets, booted from its published image
+(`ghcr.io/pocket-id/pocket-id:v2.16.0`, pinned in
+`web/integration/pocketid/pocketid.mjs`). `make test-pocketid` proves that harness
+on its own, with no gateway: a throwaway node relying party runs the
+authorization-code flow with PKCE in a real browser, verifies the ID token
+against the provider's JWKS, and asserts that alice's token carries
+`preferred_username=alice` and `groups` containing `mods`, and bob's does not.
+If the gateway's SSO test fails while this passes, the gateway is the suspect.
+
+Pocket ID is passkey-only, and nothing here clicks through its admin UI:
+
+- `STATIC_API_KEY` gives an admin API key from the first request, so there is no
+  initial-admin setup at all. Users, the `mods` group and the OIDC client
+  (confidential, PKCE enforced, consent skipped) are made through the REST API.
+- Each user gets a real passkey: a one-time access token signs them in inside a
+  throwaway browser, the WebAuthn registration runs there against a CDP virtual
+  authenticator, and the credential (private key included) is read back out.
+- `signIn(page, 'alice')` installs that credential into a virtual authenticator
+  on the page under test and presses Pocket ID's own "Sign in" button.
+  `{ method: 'code' }` signs in with a one-time login code instead.
+
+```js
+import { startPocketId } from './integration/pocketid/pocketid.mjs'
+const idp = await startPocketId({ redirectUris: ['http://127.0.0.1:8080/auth/callback'] })
+// idp.issuer, idp.clientId, idp.clientSecret, idp.users.alice / .bob
+await page.goto(gatewayUrl + '/auth/login')   // redirects to Pocket ID
+await idp.signIn(page, 'alice')               // returns once redirected back
+await idp.stop()
+```
+
+A test in another language can run `node web/integration/pocketid/cli.mjs
+--redirect-uri URL`, which prints one line of JSON (issuer, client id and secret,
+the admin API key, and a one-time login URL per user) and removes the container
+when its stdin closes.
+
+The issuer is `http://localhost:<port>`, not `127.0.0.1`: WebAuthn will not use
+an IP address as a relying party, and Pocket ID takes its relying party and its
+only accepted origin from `APP_URL`. The port is published on 127.0.0.1 only.
+
+One trap worth knowing about for any browser test on a machine running docker:
+Chromium aborts every request in flight with `ERR_NETWORK_CHANGED` whenever a
+network interface appears or disappears — which is what any container starting
+or stopping anywhere on the host does. Pocket ID's client-rendered pages then fail
+to load a code-split chunk and show "Something went wrong". `signIn` reloads and
+retries through that, and `gotoRetrying(page, url)` is exported for the same
+purpose; the self-test passes with a docker network being created and removed
+every 300ms throughout.
+
+Cost: the image pull is ~10s, once. After that a run is ~10s, of which Pocket ID
+startup is ~1s and population (users, client, two passkeys) well under one.
+Containers are named `mn-pocketid-*` and labelled `mumble-neo.pocketid`; they are
+removed on exit, on a signal, and by the shell trap if node is killed outright.
+Without docker the test prints `SKIP` and exits 2.
 
 ### What the old `make e2e` covers
 
