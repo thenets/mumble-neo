@@ -1,0 +1,309 @@
+// Package gateway assembles the gateway's HTTP surface.
+//
+// It exists so that the binary and the integration tests exercise the same
+// routes. When the route table lived in cmd/gateway/main.go, a test could only
+// reach /ws, and any test-specific server it built instead was free to drift:
+// adding a route to the binary would not have broken a single test, and a route
+// a test relied on could vanish without anything failing.
+//
+// Everything here is the shipped behaviour. New() does the flag-independent
+// assembly and Handler() returns the finished handler, so a test that serves it
+// over httptest is testing what the binary runs.
+package gateway
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/mumble-neo/gateway/internal/devcert"
+	"github.com/mumble-neo/gateway/internal/hub"
+	"github.com/mumble-neo/gateway/web"
+)
+
+// Config is the gateway's configuration. It carries no TLS material: TLS
+// changes what the browser will allow (getUserMedia needs a secure origin), so
+// it is resolved separately and handed to Serve.
+type Config struct {
+	// MumbleAddr is the default Mumble server, used when Servers is empty.
+	MumbleAddr string
+	// Servers is the named list a browser picks from in its greeting.
+	Servers []hub.Server
+	// ServerPassword authenticates against MumbleAddr.
+	ServerPassword string
+
+	// AllowAnyServer lets a browser reach an address the gateway was not
+	// configured with. This is an SSRF primitive; see the README.
+	AllowAnyServer bool
+	// AllowAnyOrigin accepts websockets from any origin, which a LAN address
+	// needs because the origin stops being localhost.
+	AllowAnyOrigin bool
+
+	// DefaultName is used when a browser supplies no name.
+	DefaultName string
+	// Transport is the browser transport name; only "webrtc" is implemented.
+	Transport string
+	// Slots is how many simultaneous speakers to render.
+	Slots int
+	// MaxNameLength bounds a display name. Zero means the hub's default.
+	MaxNameLength int
+
+	// ICEServers are STUN/TURN URLs. The browser transport parses them.
+	ICEServers []string
+	// UDPPortMin and UDPPortMax bound the ICE port range.
+	UDPPortMin, UDPPortMax uint16
+
+	// Dev serves the frontend from WebDir instead of the embedded build.
+	Dev    bool
+	WebDir string
+
+	// Log receives operational messages. Defaults to slog.Default.
+	Log *slog.Logger
+}
+
+// Gateway is a constructed but not yet listening gateway.
+type Gateway struct {
+	hub     *hub.Hub
+	mux     *http.ServeMux
+	handler http.Handler
+	log     *slog.Logger
+}
+
+// New builds the hub and the route table.
+func New(cfg Config) (*Gateway, error) {
+	log := cfg.Log
+	if log == nil {
+		log = slog.Default()
+	}
+
+	h := hub.New(hub.Config{
+		Servers:        cfg.Servers,
+		AllowAnyServer: cfg.AllowAnyServer,
+		MumbleAddr:     cfg.MumbleAddr,
+		ServerPassword: cfg.ServerPassword,
+		DefaultName:    cfg.DefaultName,
+		Transport:      cfg.Transport,
+		Slots:          cfg.Slots,
+		MaxNameLength:  cfg.MaxNameLength,
+		ICEServers:     cfg.ICEServers,
+		UDPPortMin:     cfg.UDPPortMin,
+		UDPPortMax:     cfg.UDPPortMax,
+		AllowAnyOrigin: cfg.AllowAnyOrigin,
+		Log:            log,
+	})
+
+	// The mux is deliberately API-only. Everything it serves is either the
+	// signalling websocket or a small JSON endpoint, so the frontend handler can
+	// wrap it without needing to enumerate paths.
+	mux := http.NewServeMux()
+	mux.HandleFunc("/ws", h.ServeWS)
+	mux.HandleFunc("/api/servers", h.ServeServers)
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status":   "ok",
+			"sessions": h.Sessions(),
+		})
+	})
+
+	g := &Gateway{hub: h, mux: mux, log: log}
+	switch {
+	case cfg.Dev:
+		dir := cfg.WebDir
+		if dir == "" {
+			dir = DefaultDevWebDir
+		}
+		g.handler = devHandler(mux, dir)
+		log.Info("serving frontend from disk", "dir", dir)
+	default:
+		g.handler = web.Handler(mux, log)
+	}
+	return g, nil
+}
+
+// DefaultDevWebDir is where `make run` expects the Vite build to be.
+const DefaultDevWebDir = "../web/dist"
+
+// Handler returns the complete handler: API routes, plus the frontend with its
+// single-page-app fallback.
+func (g *Gateway) Handler() http.Handler { return g.handler }
+
+// API returns the API-only handler, for a test that does not need the frontend.
+func (g *Gateway) API() http.Handler { return g.mux }
+
+// Hub exposes the session registry, so a test can assert on session counts.
+func (g *Gateway) Hub() *hub.Hub { return g.hub }
+
+// Server wraps Handler in an http.Server with the timeouts the gateway needs.
+func (g *Gateway) Server(addr string) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           g.handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		// No WriteTimeout: websockets and long-lived streams would be killed by it.
+		IdleTimeout: 120 * time.Second,
+	}
+}
+
+// ListenAndServe binds addr and serves until ctx is cancelled.
+//
+// TLS is not handled here. It is decided before the gateway is built, because a
+// secure origin changes what the browser will let the client do, so callers
+// resolve it first and pass an already-configured listener.
+func (g *Gateway) ListenAndServe(ctx context.Context, addr string) error {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("listen on %s: %w", addr, err)
+	}
+	return g.Serve(ctx, ln)
+}
+
+// Serve runs on an existing listener, which is what makes the address knowable
+// when it is 127.0.0.1:0.
+func (g *Gateway) Serve(ctx context.Context, ln net.Listener) error {
+	return g.serve(ctx, ln, nil)
+}
+
+// ServeTLS is Serve over an already-configured TLS config. It takes the config
+// rather than cert paths because the caller has to decide about TLS before the
+// gateway is built, so passing paths here would imply the decision happens
+// later than it actually does.
+func (g *Gateway) ServeTLS(ctx context.Context, ln net.Listener, tlsConf *tls.Config) error {
+	return g.serve(ctx, ln, tlsConf)
+}
+
+func (g *Gateway) serve(ctx context.Context, ln net.Listener, tlsConf *tls.Config) error {
+	srv := g.Server(ln.Addr().String())
+	if tlsConf != nil {
+		srv.TLSConfig = tlsConf
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		// ServeTLS serves over the listener we already have; Serve only works
+		// when there is no certificate configured.
+		var err error
+		if tlsConf != nil {
+			err = srv.ServeTLS(ln, "", "")
+		} else {
+			err = srv.Serve(ln)
+		}
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+	}()
+
+	select {
+	case err := <-errCh:
+		return err
+	case <-ctx.Done():
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+// TLSConfig resolves the listener's TLS settings from the certificate flags.
+//
+// It returns a nil config and the "http" scheme when no certificate was asked
+// for. The tlsDir form mints a self-signed certificate covering localhost and
+// every local address, which is what makes a LAN address work at all: browsers
+// treat only localhost as a secure origin, so a plain-HTTP LAN address silently
+// loses the microphone and nothing explains why.
+func TLSConfig(certPath, keyPath, tlsDir string) (*tls.Config, string, error) {
+	load := func(c, k string) (tls.Certificate, error) {
+		return tls.LoadX509KeyPair(c, k)
+	}
+
+	switch {
+	case certPath != "" && keyPath != "":
+		cert, err := load(certPath, keyPath)
+		if err != nil {
+			return nil, "", fmt.Errorf("load TLS key pair: %w", err)
+		}
+		return tlsConfigFor(cert), "https", nil
+
+	case tlsDir != "":
+		certPath := filepath.Join(tlsDir, "cert.pem")
+		keyPath := filepath.Join(tlsDir, "key.pem")
+		if err := devcert.Ensure(certPath, keyPath); err != nil {
+			return nil, "", fmt.Errorf("generate development certificate: %w", err)
+		}
+		cert, err := load(certPath, keyPath)
+		if err != nil {
+			return nil, "", fmt.Errorf("load development certificate: %w", err)
+		}
+		return tlsConfigFor(cert), "https", nil
+	}
+	return nil, "http", nil
+}
+
+func tlsConfigFor(cert tls.Certificate) *tls.Config {
+	return &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		MinVersion:   tls.VersionTLS12,
+	}
+}
+
+// devHandler serves the API from api and the frontend from disk, with a
+// permissive cache policy so hot reload actually reloads.
+func devHandler(api http.Handler, dir string) http.Handler {
+	files := http.FileServer(http.Dir(dir))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/ws") || r.URL.Path == "/healthz" ||
+			strings.HasPrefix(r.URL.Path, "/api/") {
+			api.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		// Single-page app: unknown paths fall back to index.html so client-side
+		// routing works on reload.
+		if r.URL.Path != "/" {
+			if _, err := os.Stat(dir + r.URL.Path); err != nil {
+				http.ServeFile(w, r, dir+"/index.html")
+				return
+			}
+		}
+		files.ServeHTTP(w, r)
+	})
+}
+
+// LANURL builds a URL for a non-loopback address, since "listening on
+// 0.0.0.0" is not something anyone can paste into a browser.
+func LANURL(scheme, addr string) string {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return ""
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsUnspecified() {
+		return ""
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return ""
+	}
+	for _, a := range addrs {
+		ipNet, ok := a.(*net.IPNet)
+		if !ok || ipNet.IP.IsLoopback() || ipNet.IP.IsLinkLocalUnicast() {
+			continue
+		}
+		return scheme + "://" + net.JoinHostPort(ipNet.IP.String(), port)
+	}
+	return ""
+}
+
+var _ = devcert.Ensure

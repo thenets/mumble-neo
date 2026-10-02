@@ -32,6 +32,7 @@ import (
 
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -75,6 +76,17 @@ type Client struct {
 	// onAudio receives inbound Opus frames. It runs on the UDP read loop, so it
 	// must not block.
 	onAudio func(AudioFrame)
+
+	// onVoiceLost reports a server that has stopped sending. It runs on the
+	// control keepalive goroutine and must not block.
+	onVoiceLost func(error)
+
+	// lastServerPing is when the server last sent us a control ping, in Unix
+	// nanoseconds. Stamped at handshake rather than left zero, so "has not
+	// arrived yet" is not read as "has not arrived in forever".
+	lastServerPing atomic.Int64
+	// serverSilent latches so the condition is reported once per session.
+	serverSilent atomic.Bool
 }
 
 // Voice is the audio half of a Mumble session. Keeping it behind an interface
@@ -121,21 +133,27 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 	_ = tlsConn.SetDeadline(time.Time{})
 
 	c := &Client{
-		cfg:       cfg,
-		cc:        newControlConn(tlsConn),
-		events:    make(chan Event, cfg.EventBuffer),
-		done:      make(chan struct{}),
-		channels:  map[uint32]Channel{},
-		users:     map[uint32]User{},
-		byName:    map[string]uint32{},
-		serverVer: protocolVersion(),
-		onAudio:   cfg.OnAudio,
+		cfg:         cfg,
+		cc:          newControlConn(tlsConn),
+		events:      make(chan Event, cfg.EventBuffer),
+		done:        make(chan struct{}),
+		channels:    map[uint32]Channel{},
+		users:       map[uint32]User{},
+		byName:      map[string]uint32{},
+		serverVer:   protocolVersion(),
+		onAudio:     cfg.OnAudio,
+		onVoiceLost: cfg.OnVoiceLost,
 	}
 
 	if err := c.handshake(); err != nil {
 		_ = raw.Close()
 		return nil, err
 	}
+
+	// Stamped before the keepalive starts: the server's first ping may be
+	// seconds away, and treating that as silence would report a dead server on a
+	// healthy one.
+	c.lastServerPing.Store(time.Now().UnixNano())
 
 	go c.readLoop()
 	go c.pingLoop()
@@ -266,6 +284,10 @@ func (c *Client) readLoop() {
 			c.finish(err)
 			return
 		}
+		// A trace of what the server sends, for the same reason as the UDP one:
+		// the protocol file does not say whether the server's keepalive is
+		// acknowledged, and liveness has to be based on what actually arrives.
+		c.cfg.Log.Debug("control inbound", "type", typ, "bytes", len(body))
 		if err := c.handle(typ, body); err != nil {
 			c.cfg.Log.Warn("dropping control message", "type", typ, "error", err)
 		}
@@ -342,8 +364,28 @@ func (c *Client) Close() error {
 
 // pingLoop keeps the control channel warm and reports TCP packet counters back
 // to the server, which is how the client shows a RTT in stock Mumble.
+// pingLoop keeps the control channel warm and notices when the server stops
+// answering on it.
+//
+// The liveness half is not redundant with the TCP keepalive. A severed relay is
+// not a closed socket: the proxy in the integration suite forwards nothing in
+// either direction and leaves both connections intact, so neither socket notices
+// anything. Without a check on traffic arriving, the session stays apparently
+// healthy with no voice path at all.
+// serverPingInterval is how often we ping, and how often the server pings us.
+const serverPingInterval = 5 * time.Second
+
+// serverSilenceTimeout is how long the server may go without sending anything
+// before the session is declared dead.
+//
+// Five intervals: the server pings every five seconds, so this tolerates four
+// consecutive losses. Being much more eager would turn ordinary loss into a
+// spurious disconnect, and the whole point of the check is to avoid alarming
+// someone during a bad moment on a link that is otherwise fine.
+const serverSilenceTimeout = 5 * serverPingInterval
+
 func (c *Client) pingLoop() {
-	ticker := time.NewTicker(5 * time.Second)
+	ticker := time.NewTicker(serverPingInterval)
 	defer ticker.Stop()
 
 	var sent pingStats
@@ -358,6 +400,33 @@ func (c *Client) pingLoop() {
 				return
 			}
 			sent.tcp++
+			c.checkServerLiveness()
 		}
+	}
+}
+
+// checkServerLiveness reports a server that has stopped sending, once.
+//
+// The signal is the server's own control-channel ping, which arrives every five
+// seconds whether or not anyone is talking. That matters: an earlier version of
+// this waited for a reply to an encrypted *UDP* ping, on the reasonable-sounding
+// assumption that a server answers a ping. It does not. Murmur sends nothing back
+// on the UDP voice path except relayed audio, so the check fired on every session
+// that sat idle for longer than the timeout -- telling every user their voice was
+// dead during a perfectly healthy conversation. The symptom was indistinguishable
+// from the fault it was meant to detect, which is why it is worth stating here
+// rather than only in the commit.
+func (c *Client) checkServerLiveness() {
+	silence := time.Since(time.Unix(0, c.lastServerPing.Load()))
+	if silence < serverSilenceTimeout {
+		return
+	}
+	if !c.serverSilent.CompareAndSwap(false, true) {
+		return
+	}
+	err := fmt.Errorf("mumble server stopped sending for %s", silence.Round(time.Second))
+	c.cfg.Log.Warn("server stopped responding", "silence", silence.Round(time.Second))
+	if hook := c.cfg.OnVoiceLost; hook != nil {
+		hook(err)
 	}
 }

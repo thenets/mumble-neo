@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/aes"
 	"errors"
+	"sync"
 	"testing"
 )
 
@@ -331,5 +332,75 @@ func TestNonceCounterWraps(t *testing.T) {
 func TestOverheadIsFourBytes(t *testing.T) {
 	if Overhead != aes.BlockSize/4 {
 		t.Errorf("Overhead = %d, want 4 (1 nonce byte + 3 tag bytes)", Overhead)
+	}
+}
+
+// TestConcurrentEncryptNeverReusesANonce is the regression test for a race the
+// integration suite found with the race detector.
+//
+// A live session encrypts from more than one goroutine: the audio path and the
+// voice keepalive ping both call Encrypt, and both advance the same counter.
+// Unserialised they race on it, and the loser either reuses a nonce the receiver
+// has already accepted or skips one. Neither is visible from here -- the packet
+// is still encrypted correctly -- but the receiver drops a reused nonce as a
+// replay, so the symptom is sporadic missing audio that nothing in the product
+// attributes to this.
+//
+// The assertion is the invariant a monotonic counter has: only the low byte of the
+// nonce travels, so it cycles through every value. Across N packets each value must
+// appear either floor(N/256) or ceil(N/256) times. A value that appears more often
+// than that was reused; one that appears fewer times was skipped.
+func TestConcurrentEncryptNeverReusesANonce(t *testing.T) {
+	state := mustState(t, make([]byte, BlockSize), make([]byte, NonceSize), make([]byte, NonceSize))
+
+	const (
+		workers = 8
+		each    = 500
+	)
+	const total = workers * each
+
+	var mu sync.Mutex
+	counts := map[byte]int{}
+	var wg sync.WaitGroup
+
+	for w := range workers {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := range each {
+				src := []byte{byte(worker), byte(i), 0x5A}
+				dst := make([]byte, len(src)+Overhead)
+				if err := state.Encrypt(dst, src); err != nil {
+					t.Errorf("encrypt: %v", err)
+					return
+				}
+				mu.Lock()
+				counts[dst[0]]++
+				mu.Unlock()
+			}
+		}(w)
+	}
+	wg.Wait()
+
+	low, high := total/256, (total+255)/256
+	var reused, skipped int
+	for value, n := range counts {
+		if n > high {
+			reused += n - high
+			t.Errorf("nonce byte %#x was used %d times, more than the %d a monotonic counter allows",
+				value, n, high)
+		}
+		if n < low {
+			skipped += low - n
+			t.Errorf("nonce byte %#x was used only %d times, fewer than the %d a monotonic counter allows",
+				value, n, low)
+		}
+	}
+	if len(counts) != 256 {
+		t.Errorf("only %d of the 256 nonce byte values were used", len(counts))
+	}
+	if reused == 0 && skipped == 0 {
+		t.Logf("%d packets across %d goroutines used every nonce value %d or %d times, never more, never fewer",
+			total, workers, low, high)
 	}
 }

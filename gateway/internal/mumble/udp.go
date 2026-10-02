@@ -283,6 +283,14 @@ func (vs *voiceState) handleDatagram(pkt, plain []byte) {
 		return
 	}
 
+	// A trace of what the server actually sends, because the alternative is
+	// reasoning about Mumble's ping semantics from the protocol file. Answering
+	// "does the server reply to an encrypted ping" by observation took one run;
+	// arguing about it took several wrong turns.
+	if vs.log.Enabled(context.Background(), slog.LevelDebug) && n > 0 && plain[0] != byte(UDPTypeAudio) {
+		vs.log.Debug("udp inbound", "type", plain[0], "bytes", n)
+	}
+
 	body := plain[:n]
 	if len(body) < 1 {
 		return
@@ -311,8 +319,9 @@ func (vs *voiceState) handleDatagram(pkt, plain []byte) {
 		if err := proto.Unmarshal(body[1:], &msg); err != nil {
 			return
 		}
-		// The server echoes our timestamp back verbatim, so the round trip is
-		// now minus that value.
+		// The cleartext ping used at setup is echoed, and that is the only
+		// round trip this client can measure: the server never answers the
+		// encrypted keepalive. So this timestamp is from establishUDP.
 		if sent := int64(msg.GetTimestamp()); sent > 0 {
 			if rtt := time.Now().UnixNano() - sent; rtt > 0 {
 				vs.rttMicros.Store(rtt / 1000)

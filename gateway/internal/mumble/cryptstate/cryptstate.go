@@ -26,6 +26,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -59,19 +60,31 @@ var (
 
 // State encrypts and decrypts Mumble UDP packets.
 //
-// It is safe for concurrent use. Encryption and decryption touch disjoint state
-// (encryptIV versus decryptIV and the replay history), and crypto/aes permits
-// concurrent calls to a Block, so the two directions do not contend.
+// It is safe for concurrent use, with one lock per direction. The two directions
+// genuinely do not contend -- encryption touches only the encrypt nonce and
+// decryption only the decrypt nonce and the replay history -- so splitting the
+// lock keeps a full-duplex session from serialising its send and receive halves.
+//
+// The encrypt lock is not optional, though. A session encrypts from more than one
+// goroutine: the audio path and the voice keepalive ping both call Encrypt, and
+// both advance the same counter. Unserialised, two of them read-modify-write one
+// array element, and the loser's nonce is reused or skipped. Neither shows up as
+// an error here -- the packet is encrypted perfectly -- but the receiver sees a
+// nonce it has already accepted and drops the frame as a replay. The symptom is
+// sporadic missing audio under load, which is very hard to attribute.
 type State struct {
 	block cipher.Block
 
+	// encMu guards encryptIV. See above for why it exists.
+	encMu     sync.Mutex
 	encryptIV [NonceSize]byte
-	decryptIV [NonceSize]byte
 
-	// decryptHistory remembers the second nonce byte seen for each nonce
-	// counter value, which is how an exact replay is spotted.
+	// decMu guards decryptIV, decryptHistory and historyValid, which have to move
+	// together because a nonce change invalidates the history.
+	decMu          sync.Mutex
+	decryptIV      [NonceSize]byte
 	decryptHistory [256]byte
-	historyValid   atomic.Bool
+	historyValid   bool
 
 	good, late, lost, resync uint32
 	lastGood                 atomic.Int64
@@ -124,14 +137,18 @@ func (s *State) SetDecryptNonce(nonce []byte) error {
 	if len(nonce) != NonceSize {
 		return fmt.Errorf("cryptstate: decrypt nonce must be %d bytes, got %d", NonceSize, len(nonce))
 	}
+	s.decMu.Lock()
+	defer s.decMu.Unlock()
 	copy(s.decryptIV[:], nonce)
-	s.historyValid.Store(false)
+	s.historyValid = false
 	return nil
 }
 
 // EncryptNonce returns a copy of the nonce we encrypt with.
 func (s *State) EncryptNonce() []byte {
 	out := make([]byte, NonceSize)
+	s.encMu.Lock()
+	defer s.encMu.Unlock()
 	copy(out, s.encryptIV[:])
 	return out
 }
@@ -139,6 +156,8 @@ func (s *State) EncryptNonce() []byte {
 // DecryptNonce returns a copy of the nonce we expect from the peer.
 func (s *State) DecryptNonce() []byte {
 	out := make([]byte, NonceSize)
+	s.decMu.Lock()
+	defer s.decMu.Unlock()
 	copy(out, s.decryptIV[:])
 	return out
 }
@@ -158,6 +177,14 @@ func (s *State) Encrypt(dst, src []byte) error {
 
 	// Advance the nonce counter, least significant byte first, and remember
 	// only its low byte on the wire.
+	//
+	// Held across the encryption too, not just the increment: the nonce is the
+	// input to OCB2, so releasing it between the bump and the cipher call would
+	// let another goroutine change it mid-packet and produce a frame encrypted
+	// under a nonce its header does not claim.
+	s.encMu.Lock()
+	defer s.encMu.Unlock()
+
 	for i := 0; i < NonceSize; i++ {
 		s.encryptIV[i]++
 		if s.encryptIV[i] != 0 {
@@ -188,6 +215,13 @@ func (s *State) Decrypt(dst, src []byte) (int, error) {
 		return 0, fmt.Errorf("cryptstate: destination needs %d bytes, got %d", len(src)-Overhead, len(dst))
 	}
 
+	// Held for the whole operation: the nonce is rolled forward speculatively and
+	// rolled back on any failure, so the counter, the history and the validity
+	// flag have to move together or the state ends up describing a nonce we did
+	// not accept.
+	s.decMu.Lock()
+	defer s.decMu.Unlock()
+
 	nonceByte := src[0]
 	tag := src[1:Overhead]
 	body := src[Overhead:]
@@ -199,7 +233,7 @@ func (s *State) Decrypt(dst, src []byte) (int, error) {
 		return 0, err
 	}
 
-	if s.historyValid.Load() && s.decryptHistory[s.decryptIV[0]] == s.decryptIV[1] {
+	if s.historyValid && s.decryptHistory[s.decryptIV[0]] == s.decryptIV[1] {
 		s.decryptIV = saved
 		return 0, ErrReplay
 	}
@@ -210,7 +244,7 @@ func (s *State) Decrypt(dst, src []byte) (int, error) {
 	}
 
 	s.decryptHistory[s.decryptIV[0]] = s.decryptIV[1]
-	s.historyValid.Store(true)
+	s.historyValid = true
 
 	// A late packet must not rewind our idea of where the counter is.
 	if restore {

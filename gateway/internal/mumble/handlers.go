@@ -3,6 +3,8 @@ package mumble
 import (
 	"fmt"
 
+	"time"
+
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mumble-neo/gateway/internal/mumble/MumbleProto"
@@ -31,7 +33,11 @@ func (c *Client) handle(typ uint16, body []byte) error {
 	case TypePluginDataTx:
 		return c.handlePluginMessage(body)
 	case TypePing:
-		return nil // server acks our keepalive; nothing to do
+		// The server pings every few seconds whether or not anyone is talking.
+		// That arrival is the only reliable liveness signal on this channel: a
+		// severed relay leaves both sockets intact, so nothing else notices.
+		c.lastServerPing.Store(time.Now().UnixNano())
+		return nil
 	case TypeVersion, TypeServerSync, TypeReject:
 		// Expected only during the handshake, which routes frames here only
 		// for pre-ServerSync messages.

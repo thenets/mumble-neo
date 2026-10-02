@@ -32,13 +32,18 @@ func (s *Session) pumpMumbleEvents(ctx context.Context) {
 
 	defer flush.Stop()
 
+	// Only the event stream ends this loop, never Done().
+	//
+	// They look redundant, because Done() is closed at the end of a session and
+	// so is Events(). They are not: finish closes Done() *before* it delivers the
+	// terminal Disconnected event, so a select on both has two ready cases and
+	// takes whichever the runtime picks. Selecting on Done() therefore throws
+	// away the one event that says why the session ended, roughly half the time,
+	// and the browser is left with a live websocket, a live peer connection and a
+	// silently dead Mumble session. Ranging over Events() cannot lose it, because
+	// the channel is closed only after that event has been delivered.
 	for {
 		select {
-		case <-ctx.Done():
-			return
-		case <-client.Done():
-			return
-
 		case ev, ok := <-client.Events():
 			if !ok {
 				return
@@ -66,8 +71,22 @@ func (s *Session) pumpMumbleEvents(ctx context.Context) {
 				})
 
 			case mumble.Disconnected:
+				// Any loss of the Mumble session is a failure the browser has to
+				// hear about, including a clean one.
+				//
+				// The obvious reading of "the server closed the connection politely"
+				// is that there is nothing to report. That is wrong, and it is
+				// invisible in testing: the browser's websocket and peer connection
+				// are still up, so it shows a healthy session that can neither
+				// transmit nor receive, with a live indicator and no error. Mumble
+				// disconnects a session without an error for at least one ordinary
+				// reason -- a second client claiming the same name, which the server
+				// resolves by dropping the older one -- so a nil error here is the
+				// common case rather than the exception.
 				if e.Err != nil {
 					s.fail("mumble connection lost: %v", e.Err)
+				} else {
+					s.fail("mumble connection closed by the server")
 				}
 				return
 

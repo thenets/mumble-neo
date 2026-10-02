@@ -515,7 +515,12 @@ export default function App() {
       <UserTile
         self={state.self}
         speaking={state.speaking.has(state.self.session)}
-        stats={diagnosticsOpen ? state.stats : null}
+        // Not gated on the panel. The tile renders a status line from this, so
+        // withholding it left every user staring at a permanent "connecting…" on a
+        // connection that was working the whole time -- which is indistinguishable
+        // from being unable to connect. The panel decides what else is shown, not
+        // whether the data exists.
+        stats={state.stats}
         autoGain={settings.autoGain}
         vadOpen={vadActive && vad.open}
         onMute={(muted) => {

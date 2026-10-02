@@ -105,11 +105,11 @@ func (c *Client) startVoice(ctx context.Context) {
 	c.cfg.Log.Info("udp voice channel established", "local", vs.conn.LocalAddr().String())
 }
 
-// pingLoop keeps the encrypted voice path warm and measures its round trip.
+// pingLoop keeps the encrypted voice path warm.
 //
-// This matters more than a TCP keepalive would: a UDP mapping that has gone
-// stale presents as silence, and the entire voice path depends on it staying
-// open.
+// A UDP mapping that has gone stale presents as silence, and the whole voice path
+// depends on it staying open, which is what this is for. Nothing reads the reply
+// because there is none to read.
 func (vs *voiceState) pingLoop(done <-chan struct{}) {
 	ticker := time.NewTicker(udpPingInterval)
 	defer ticker.Stop()
@@ -121,6 +121,10 @@ func (vs *voiceState) pingLoop(done <-chan struct{}) {
 		case <-done:
 			return
 		case <-ticker.C:
+			// Fire and forget. A Mumble server sends no reply to an encrypted UDP
+			// ping -- not a short one, not one asking for extended information --
+			// so this exists to keep the mapping warm, not to measure anything.
+			// Liveness lives on the control channel; see checkServerLiveness.
 			if err := vs.writePing(time.Now(), true); err != nil {
 				vs.log.Debug("encrypted ping failed", "error", err)
 			}

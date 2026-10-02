@@ -35,6 +35,19 @@ type Config struct {
 	// bugs from voice bugs.
 	DisableUDP bool
 
+	// OnVoiceLost reports that the voice path stopped answering.
+	//
+	// It exists because the UDP channel can die without anything else noticing.
+	// The control channel is a separate TCP connection, so a voice path that has
+	// been blackholed -- a dead route, a middlebox that has started dropping, a
+	// laptop that slept -- leaves the session apparently healthy: the roster is
+	// right, the mute button works, and every frame is dropped on the way out.
+	// From the user's side that is indistinguishable from being ignored.
+	//
+	// It is called at most once per voice path, and never on an ordinary
+	// disconnect, which is reported through the event stream instead.
+	OnVoiceLost func(error)
+
 	// OnAudio receives inbound Opus frames. It is called on the UDP read loop,
 	// so it must not block: queueing or fanning out to consumers is the
 	// caller's job. Audio for Mumble's own session is filtered out before it

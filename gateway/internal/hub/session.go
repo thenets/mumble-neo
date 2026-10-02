@@ -56,16 +56,20 @@ type Session struct {
 	closed    bool
 	closeOnce sync.Once
 
+	// rosterCh asks the event pump to re-send the roster. See requestRoster.
+	rosterCh chan struct{}
+
 	// writeMu serialises websocket writes.
 	writeMu sync.Mutex
 }
 
 func newSession(h *Hub, id string, conn *websocket.Conn) *Session {
 	return &Session{
-		ID:      id,
-		conn:    conn,
-		hub:     h,
-		talking: map[uint32]time.Time{},
+		ID:       id,
+		conn:     conn,
+		rosterCh: make(chan struct{}, 1),
+		hub:      h,
+		talking:  map[uint32]time.Time{},
 	}
 }
 
@@ -105,6 +109,8 @@ func (s *Session) run(ctx context.Context) {
 	})
 
 	go s.keepalive(ctx)
+	go s.speakingTicker(ctx)
+	go s.rosterRequests(ctx)
 
 	for {
 		_, data, err := s.conn.ReadMessage()
@@ -117,10 +123,20 @@ func (s *Session) run(ctx context.Context) {
 
 		var msg clientMessage
 		if err := json.Unmarshal(data, &msg); err != nil {
+			s.hub.log.Warn("malformed message from browser",
+				"session", s.ID, "user", s.name, "error", err)
 			s.fail("malformed message: %v", err)
 			continue
 		}
 		if err := s.handle(ctx, msg); err != nil {
+			// Logged as well as reported. A message the gateway refuses is
+			// invisible to the operator otherwise: the browser gets an error it
+			// may render anywhere, and the gateway's own log shows a session that
+			// connected and then went quiet. That is exactly what a rejected SDP
+			// offer looks like, and it is why "it never connects" is so hard to
+			// diagnose from the server side.
+			s.hub.log.Warn("browser message refused",
+				"session", s.ID, "user", s.name, "type", msg.Type, "error", err)
 			s.fail("%v", err)
 		}
 	}
@@ -143,6 +159,54 @@ func (s *Session) keepalive(ctx context.Context) {
 				s.hub.log.Debug("keepalive failed", "session", s.ID, "error", err)
 				return
 			}
+		}
+	}
+}
+
+// requestRoster asks the event pump to re-send the roster.
+//
+// Mumble does not echo our own UserState back: it broadcasts changes to everyone
+// else and leaves the originator to apply them locally, which the client does but
+// the browser never hears about. Without this the user changes channel and their
+// own member list still shows the old one until somebody else moves.
+func (s *Session) requestRoster() {
+	select {
+	case s.rosterCh <- struct{}{}:
+	default:
+		// A request is already pending, which is all this expresses.
+	}
+}
+
+// rosterRequests carries roster requests from the handlers to the event pump,
+// which owns the roster state and is the only goroutine that may send it.
+func (s *Session) rosterRequests(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.rosterCh:
+			s.sendRoster()
+		}
+	}
+}
+
+// speakingTicker pushes the speaking indicator on its own schedule.
+//
+// Pushing it only when audio arrives looks sufficient and is not: the indicator
+// has to be *cleared* too, and the moment the last speaker stops is exactly when
+// no audio arrives to trigger an update. Without this the last person to speak
+// stays lit for the rest of the conversation, which is worse than a briefly stale
+// indicator because the user has no way to tell the difference.
+func (s *Session) speakingTicker(ctx context.Context) {
+	ticker := time.NewTicker(talkingPushInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.maybeSendTalking()
 		}
 	}
 }
@@ -204,6 +268,12 @@ func (s *Session) handleHello(ctx context.Context, msg clientMessage) error {
 		InsecureSkipVerify: true,
 		Log:                s.hub.log.With("browser", s.ID, "server", server.Address),
 		OnAudio:            s.onMumbleAudio,
+		// A server that has stopped sending is reported rather than absorbed. A
+		// severed relay leaves both sockets intact, so without this the browser
+		// keeps showing a working session with no voice and nothing to explain it.
+		OnVoiceLost: func(err error) {
+			s.fail("connection lost: %v", err)
+		},
 	})
 	if err != nil {
 		// A rejected connection is the common case when someone types the wrong
@@ -252,7 +322,18 @@ func (s *Session) handleOffer(msg clientMessage) error {
 		ICEServers: toICEServers(s.hub.cfg.ICEServers),
 		UDPPortMin: s.hub.cfg.UDPPortMin,
 		UDPPortMax: s.hub.cfg.UDPPortMax,
-		Logger:     s.hub.log.With("browser", s.ID),
+		// Slots decides how many independent audio tracks are negotiated. It has
+		// to come from the hub's configuration, because the browser offers one
+		// recvonly transceiver per slot and the gateway's tracks are matched to
+		// those m-lines in order.
+		//
+		// Leaving this unset fell back to the transport's default of one track,
+		// which put every speaker on the same Opus stream: the browser's decoder
+		// was handed a concatenated packet and produced noise rather than several
+		// voices. Nothing caught it, because a single speaker on a single stream
+		// works perfectly.
+		Slots:  s.hub.cfg.Slots,
+		Logger: s.hub.log.With("browser", s.ID),
 	})
 	if err != nil {
 		return err
@@ -264,8 +345,18 @@ func (s *Session) handleOffer(msg clientMessage) error {
 	})
 	if err != nil {
 		_ = peer.Close()
+		// The offer's shape is what decides this, so it is logged: how many
+		// audio media sections the browser offered, against how many streams the
+		// gateway was going to answer with. A mismatch here is the difference
+		// between a browser that negotiates and one that never connects.
+		s.hub.log.Warn("offer refused",
+			"session", s.ID, "user", s.name, "slots", peer.Slots(),
+			"offerAudioSections", countAudioSections(msg.SDP), "error", err)
 		return err
 	}
+	s.hub.log.Debug("offer accepted",
+		"session", s.ID, "user", s.name, "slots", peer.Slots(),
+		"offerAudioSections", countAudioSections(msg.SDP))
 
 	peer.OnOpusFrame(s.onBrowserAudio)
 	peer.OnControl(s.onTransportControl)
@@ -320,11 +411,71 @@ func (s *Session) handleJoin(ctx context.Context, msg clientMessage) error {
 		return errors.New("not connected to mumble yet")
 	}
 	if msg.To == nil {
-		return client.LeaveChannel(ctx)
+		if err := client.LeaveChannel(ctx); err != nil {
+			return err
+		}
+		// The roster is pushed rather than waited for: Mumble does not echo our own
+		// change back, so nothing else would tell this browser it had moved.
+		s.requestRoster()
+		return nil
 	}
-	return client.JoinChannel(ctx, *msg.To)
+
+	// Refuse a channel that is not on the tree, rather than asking the server for
+	// it and waiting for nothing.
+	//
+	// Mumble does not answer a move it cannot perform, and it does not echo the
+	// state back, so an unchecked request is invisible: the browser applies the
+	// change optimistically and then sits there showing a channel nobody is in,
+	// with nothing to tell it otherwise. The gateway already has the whole tree,
+	// so the answer is free.
+	if !hasChannel(client, *msg.To) {
+		return fmt.Errorf("no channel with id %d on this server", *msg.To)
+	}
+	if err := client.JoinChannel(ctx, *msg.To); err != nil {
+		return err
+	}
+	s.requestRoster()
+	return nil
 }
 
+// countAudioSections reports how many audio media sections an SDP offer carries.
+//
+// It is a crude parse of a string the gateway does not otherwise care about, and
+// it exists only to make a negotiation failure legible: a browser offering a
+// different number of audio sections than the gateway is configured to answer
+// with is the usual reason a connection silently never completes, and the error
+// from deep inside the WebRTC stack does not say so.
+func countAudioSections(sdp string) int {
+	n := 0
+	for _, line := range strings.Split(sdp, "\n") {
+		if strings.HasPrefix(line, "m=audio") {
+			n++
+		}
+	}
+	return n
+}
+
+// hasChannel reports whether a channel id is on the server's tree. Channel 0 is
+// the root, which every client knows about even if the server has not named it.
+func hasChannel(client *mumble.Client, id uint32) bool {
+	if id == 0 {
+		return true
+	}
+	for _, ch := range client.Channels() {
+		if ch.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// handleMute applies the browser's mute button.
+//
+// The message carries the mute *state*, not the transition, so un-muting has to
+// switch transmission back on. Gating it on the state instead is inverted in a
+// way that is invisible until it matters: audio flows until the first un-mute,
+// then stops for the rest of the session, because nothing else ever turns it
+// back on.
 func (s *Session) handleMute(ctx context.Context, msg clientMessage) error {
 	client := s.mumbleClient()
 	if client == nil {
@@ -336,7 +487,8 @@ func (s *Session) handleMute(ctx context.Context, msg clientMessage) error {
 	}
 	// Muting must also stop audio immediately, or the browser keeps transmitting
 	// until the user notices.
-	s.setTransmission(on)
+	s.setTransmission(!on)
+	s.requestRoster()
 	return nil
 }
 
@@ -351,6 +503,7 @@ func (s *Session) handleDeaf(ctx context.Context, msg clientMessage) error {
 	}
 	// Deafening implies muting in Mumble, so stop sending too.
 	s.setTransmission(!on)
+	s.requestRoster()
 	return nil
 }
 

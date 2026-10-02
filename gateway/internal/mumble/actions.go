@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -116,6 +117,61 @@ func (c *Client) JoinChannel(ctx context.Context, channelID uint32) error {
 // expresses "not in a channel".
 func (c *Client) LeaveChannel(ctx context.Context) error {
 	return c.JoinChannel(ctx, 0)
+}
+
+// CreateChannel makes a new channel under parent and returns its id.
+//
+// A channel is created by sending ChannelState with no channel_id: the server
+// allocates the id and echoes the channel back on the channel tree, which is the
+// only way a client learns it. The id therefore cannot be returned synchronously,
+// so this waits for the tree to catch up.
+//
+// The gateway itself never calls this. It presents the server's channel tree as
+// it finds it and has no create-channel control, which is a deliberate choice:
+// creating a channel is a server-wide action, and a browser should not be able to
+// do one behind a user's back. It exists for tools that need to arrange a server
+// before connecting, such as the integration tests.
+func (c *Client) CreateChannel(ctx context.Context, name string, parent uint32) (uint32, error) {
+	if name == "" {
+		return 0, fmt.Errorf("mumble: channel name is empty")
+	}
+	if err := c.cc.send(TypeChannelState, &MumbleProto.ChannelState{
+		Parent: proto.Uint32(parent),
+		Name:   proto.String(name),
+	}); err != nil {
+		return 0, err
+	}
+	return c.awaitChannel(ctx, name)
+}
+
+// awaitChannel blocks until a channel with the given name appears on the tree.
+func (c *Client) awaitChannel(ctx context.Context, name string) (uint32, error) {
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		for _, ch := range c.Channels() {
+			if ch.Name == name {
+				return ch.ID, nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return 0, fmt.Errorf("mumble: channel %q did not appear: %w", name, ctx.Err())
+		case <-c.done:
+			return 0, fmt.Errorf("mumble: connection closed before channel %q appeared", name)
+		case <-ticker.C:
+		}
+	}
+}
+
+// ChannelByName finds a channel on the tree.
+func (c *Client) ChannelByName(name string) (Channel, bool) {
+	for _, ch := range c.Channels() {
+		if ch.Name == name {
+			return ch, true
+		}
+	}
+	return Channel{}, false
 }
 
 // SetSelfMute mutes or unmutes this client's microphone.

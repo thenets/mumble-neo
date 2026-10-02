@@ -4,28 +4,25 @@
 // WebRTC peer connection for audio, and owns one Mumble client per browser. The
 // result is a single binary with no external services: point a browser at it and
 // it is in the channel.
+//
+// This file is flags and process lifetime only. The route table and the hub
+// wiring live in internal/gateway so that the integration tests exercise exactly
+// what this binary runs, rather than a hand-built approximation of it.
 package main
 
 import (
 	"context"
-	"crypto/tls"
-	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
 	"net"
-	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"syscall"
-	"time"
 
-	"github.com/mumble-neo/gateway/internal/devcert"
+	"github.com/mumble-neo/gateway/internal/gateway"
 	"github.com/mumble-neo/gateway/internal/hub"
-	"github.com/mumble-neo/gateway/web"
 )
 
 func main() {
@@ -69,35 +66,11 @@ func run() error {
 		*devMode = true
 	}
 
-	// Decide on TLS before the hub is built: a secure origin changes what the
-	// browser will let the client do.
-	scheme := "http"
-	var tlsConf *tls.Config
-	if *tlsCert != "" && *tlsKey != "" {
-		cert, err := tls.LoadX509KeyPair(*tlsCert, *tlsKey)
-		if err != nil {
-			return fmt.Errorf("load TLS key pair: %w", err)
-		}
-		tlsConf = &tls.Config{
-			Certificates: []tls.Certificate{cert},
-			MinVersion:   tls.VersionTLS12,
-		}
-		scheme = "https"
-	} else if *tlsDir != "" {
-		certPath := filepath.Join(*tlsDir, "cert.pem")
-		keyPath := filepath.Join(*tlsDir, "key.pem")
-		if err := devcert.Ensure(certPath, keyPath); err != nil {
-			return fmt.Errorf("generate development certificate: %w", err)
-		}
-		cert, err := tls.LoadX509KeyPair(certPath, keyPath)
-		if err != nil {
-			return fmt.Errorf("load development certificate: %w", err)
-		}
-		tlsConf = &tls.Config{
-			Certificates: []tls.Certificate{cert},
-			MinVersion:   tls.VersionTLS12,
-		}
-		scheme = "https"
+	// Decide on TLS before the gateway is built: a secure origin changes what
+	// the browser will let the client do.
+	tlsConf, scheme, err := gateway.TLSConfig(*tlsCert, *tlsKey, *tlsDir)
+	if err != nil {
+		return err
 	}
 
 	// The hub's websocket check is permissive because Mumble's own trust model
@@ -114,7 +87,7 @@ func run() error {
 		return err
 	}
 
-	h := hub.New(hub.Config{
+	g, err := gateway.New(gateway.Config{
 		Servers:        preset,
 		AllowAnyServer: *allowAnyServer,
 		MumbleAddr:     *mumbleAddr,
@@ -126,39 +99,12 @@ func run() error {
 		UDPPortMin:     uint16(*icePortMin),
 		UDPPortMax:     uint16(*icePortMax),
 		AllowAnyOrigin: *allowAnyOrigin,
+		Dev:            *devMode,
+		WebDir:         *webDir,
 		Log:            log,
 	})
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/ws", h.ServeWS)
-	mux.HandleFunc("/api/servers", h.ServeServers)
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"status":   "ok",
-			"sessions": h.Sessions(),
-		})
-	})
-
-	var handler http.Handler = mux
-	if *devMode {
-		dir := *webDir
-		if dir == "" {
-			dir = defaultDevWebDir
-		}
-		handler = devHandler(mux, dir, log)
-		log.Info("serving frontend from disk", "dir", dir)
-	} else {
-		handler = web.Handler(mux, log)
-	}
-
-	srv := &http.Server{
-		Addr:              *listen,
-		Handler:           handler,
-		TLSConfig:         tlsConf,
-		ReadHeaderTimeout: 10 * time.Second,
-		// No WriteTimeout: websockets and long-lived streams would be killed by it.
-		IdleTimeout: 120 * time.Second,
+	if err != nil {
+		return err
 	}
 
 	ln, err := net.Listen("tcp", *listen)
@@ -172,7 +118,7 @@ func run() error {
 
 	log.Info("gateway listening",
 		"url", scheme+"://"+ln.Addr().String(),
-		"lan_url", lanURL(scheme, ln.Addr().String()),
+		"lan_url", gateway.LANURL(scheme, ln.Addr().String()),
 		"mumble", *mumbleAddr,
 		"transport", *transport)
 
@@ -181,16 +127,10 @@ func run() error {
 
 	errCh := make(chan error, 1)
 	go func() {
-		// ServeTLS serves over the listener we already have; Serve only works
-		// when there is no certificate configured.
-		var err error
 		if tlsConf != nil {
-			err = srv.ServeTLS(ln, "", "")
+			errCh <- g.ServeTLS(ctx, ln, tlsConf)
 		} else {
-			err = srv.Serve(ln)
-		}
-		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			errCh <- err
+			errCh <- g.Serve(ctx, ln)
 		}
 	}()
 
@@ -199,38 +139,9 @@ func run() error {
 		return err
 	case <-ctx.Done():
 		log.Info("shutting down")
+		// Serve drains on its own after ctx is done and bounds itself at 5s.
+		return nil
 	}
-
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	return srv.Shutdown(shutdownCtx)
-}
-
-const defaultDevWebDir = "../web/dist"
-
-// lanURL builds a URL for a non-loopback address, since "listening on 0.0.0.0"
-// is not something anyone can paste into a browser.
-func lanURL(scheme, addr string) string {
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return ""
-	}
-	ip := net.ParseIP(host)
-	if ip == nil || !ip.IsUnspecified() {
-		return ""
-	}
-	addrs, err := net.InterfaceAddrs()
-	if err != nil {
-		return ""
-	}
-	for _, a := range addrs {
-		ipNet, ok := a.(*net.IPNet)
-		if !ok || ipNet.IP.IsLoopback() || ipNet.IP.IsLinkLocalUnicast() {
-			continue
-		}
-		return scheme + "://" + net.JoinHostPort(ipNet.IP.String(), port)
-	}
-	return ""
 }
 
 func parseLevel(s string) (slog.Level, error) {
@@ -285,26 +196,4 @@ func parseServers(spec string) ([]hub.Server, error) {
 		out = append(out, hub.Server{ID: id, Name: strings.TrimSpace(name), Address: addr})
 	}
 	return out, nil
-}
-
-// devHandler serves the API from mux and the frontend from disk, with a
-// permissive cache policy so hot reload actually reloads.
-func devHandler(api http.Handler, dir string, log *slog.Logger) http.Handler {
-	files := http.FileServer(http.Dir(dir))
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/ws") || r.URL.Path == "/healthz" {
-			api.ServeHTTP(w, r)
-			return
-		}
-		w.Header().Set("Cache-Control", "no-store")
-		// Single-page app: unknown paths fall back to index.html so client-side
-		// routing works on reload.
-		if r.URL.Path != "/" {
-			if _, err := os.Stat(dir + r.URL.Path); err != nil {
-				http.ServeFile(w, r, dir+"/index.html")
-				return
-			}
-		}
-		files.ServeHTTP(w, r)
-	})
 }

@@ -287,18 +287,71 @@ Phases, in the order they were built:
 ## Testing
 
 ```sh
-make test            # Go unit and integration tests (integration needs murmur)
+make test            # Go unit tests; fast, skips what needs a server
 make test-race       # the same under the race detector
-make e2e             # two real browsers through the full voice path
+make integration     # end-to-end: real murmur, real gateway, real WebRTC peers
+make integration-race
+make e2e-real        # two real browsers, each with its own audio fixture
+make e2e             # the older browser test (needs a gateway already running)
 make test-join       # the join form regression
 make test-settings   # settings persistence, the VAD gate, and the responsive tiers
 ```
 
-`make e2e` is the one that matters. It drives two headless Chromium instances
-with fake media devices and asserts that audio crossed
-browser → WebRTC → gateway → Mumble's encrypted UDP → server → back, in both
-directions. Every other test covers a single hop and can all pass while the
-system as a whole is broken.
+### What `make integration` is for
+
+Everything else in this repo covers one hop, and all of it can pass while the
+system is broken. `make integration` stands up a real murmur on its own port, a
+real gateway on the real route table, and real WebRTC peers, and asserts that
+audio crossed the whole path — browser → WebRTC → gateway → OCB2 over UDP →
+murmur → back — in both directions.
+
+The trick that makes this possible without a codec dependency is in
+`internal/voiceprobe`. The gateway never decodes Opus, so a recognisable byte
+pattern injected at one edge arrives intact at the other, and every frame names
+its sender. Assertions are therefore about *whose bytes arrived where*, not
+about a counter going up. That distinction matters more than it sounds: an
+audio decoder is a hiding failure mode. It conceals corruption behind a
+plausible-sounding result, so a test that only checks "did something decode"
+passes while the path is broken.
+
+The peers are Pion rather than Chromium, which buys byte-exact attribution,
+millisecond test times, and the race detector.
+What it cannot cover is the browser's own media stack — the real Opus encoder,
+echo cancellation, jitter buffer and packet loss concealment — which is why
+`make e2e-real` exists.
+
+Each test spawns its own murmur, on an ephemeral port with a temporary database.
+That keeps runs independent of the development server in `server/` and of each
+other, and it means an interrupted suite leaves nothing behind: the child gets
+`Pdeathsig`, so the kernel reaps it even if the test binary is killed.
+
+### What `make e2e-real` is for
+
+Byte-exact audio proves the *path*; it does not prove the sound comes out of the
+speakers. That needs the browser's own decoder and audio pipeline, so this drives
+two real Chromium instances with real audio.
+
+Each browser is fed a *different* generated fixture — a distinct tone pair, gated
+at a different rate — and the receiving side is analysed with WebAudio. The
+assertion is therefore "B heard A, identified by frequency content", which
+Chromium's built-in fake device cannot support because every instance emits the
+same tone. The tap is installed by wrapping `RTCPeerConnection` from an init
+script, so it reads the stream the browser's WebRTC stack produced rather than a
+copy the app handed over, and the harness needs nothing from `web/src`.
+
+It also checks the negative cases the packet counters cannot judge: that muting
+produces real silence, and that unmuting brings the voice back.
+
+`make e2e-real` starts its own murmur and gateway on free ports and tears them
+down afterwards, so it is a test rather than a thing you have to set up first.
+
+### What the old `make e2e` covers
+
+The earlier browser test remains useful for what it asserts about the roster and
+the join flow. Its audio assertion counts RTP arriving from the microphone,
+which is the inbound direction only; the return path was collected and never
+asserted, so a gateway that sent no audio at all would have passed. That gap is
+what `make integration` and `make e2e-real` close.
 
 It runs at a fixed 1280px viewport. Below 1100px the member list becomes an
 off-canvas drawer, and the roster assertion reads its text without opening

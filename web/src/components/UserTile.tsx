@@ -71,10 +71,24 @@ export function UserTile({
         <div style={{ minWidth: 0 }}>
           <div className="user-tile-name">{self.name}</div>
           {/* The word "connected" is the first thing that goes when the tile is
-              narrow; the RTT is the part worth keeping. */}
+              narrow; the RTT is the part worth keeping.
+
+              Only the label's own tail is rendered. The detail is the long stats
+              string and belongs in the tooltip above, not on the tile. And when the
+              label has no tail -- "connecting…", "not connected" -- nothing follows
+              it: appending a separator anyway and falling back to the whole label
+              produced "connecting… · connecting…". */}
           <div className="user-tile-sub" title={status.detail}>
-            <span className="tile-sub-long">{status.label.split(' · ')[0]} · </span>
-            {status.detail ? status.label.split(' · ')[1] ?? status.label : status.label}
+            {(() => {
+              const [head, ...rest] = status.label.split(' · ')
+              const tail = rest.join(' · ')
+              return (
+                <>
+                  <span className="tile-sub-long">{head}{tail ? ' · ' : ''}</span>
+                  {tail}
+                </>
+              )
+            })()}
           </div>
         </div>
       </div>

@@ -9,7 +9,7 @@ NPM   ?= npm
 BIN   := gateway/bin/mumble-neo-gateway
 
 .DEFAULT_GOAL := help
-.PHONY: help server tools test test-race e2e test-join test-settings mumblectl web web-dev gateway run clean screenshare screenshare-test dev
+.PHONY: help server tools test test-race e2e e2e-real test-join test-settings integration integration-race mumblectl web web-dev gateway run clean screenshare screenshare-test dev
 
 help: ## List available targets
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) \
@@ -33,6 +33,9 @@ test: ## Run Go tests
 e2e: ## Drive two real browsers through the full voice path (needs server + gateway running)
 	cd web && $(NPM) run e2e
 
+e2e-real: ## Real browsers with distinct audio fixtures (starts its own murmur + gateway)
+	./web/integration/run.sh
+
 test-join: ## Check the join form is usable (needs the gateway running)
 	cd web && $(NPM) run test:join
 
@@ -47,6 +50,16 @@ screenshare: ## Run the screen-share PoC relay (needs the murmur server)
 
 screenshare-test: ## Screen-share PoC end to end (needs the relay running)
 	cd gateway/poc/screenshare && $(NPM) run e2e
+
+# TESTFLAGS goes to both, so a single failing case can be re-run on its own:
+#   make integration TESTFLAGS='-run TestEverySpeaker -v'
+TESTFLAGS ?=
+
+integration: ## End-to-end: real murmur, real gateway, real WebRTC peers, byte-exact audio
+	cd gateway && $(GO) test ./test/integration/... $(TESTFLAGS)
+
+integration-race: ## The same end-to-end suite under the race detector
+	cd gateway && CGO_ENABLED=1 $(GO) test -race ./test/integration/... $(TESTFLAGS)
 
 test-race: ## Run Go tests under the race detector
 	cd gateway && CGO_ENABLED=1 $(GO) test -race ./...
