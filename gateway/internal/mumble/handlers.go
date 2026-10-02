@@ -28,6 +28,8 @@ func (c *Client) handle(typ uint16, body []byte) error {
 		return c.handlePermissionDenied(body)
 	case TypeCryptSetup:
 		return c.handleCryptSetup(body)
+	case TypePluginDataTx:
+		return c.handlePluginMessage(body)
 	case TypePing:
 		return nil // server acks our keepalive; nothing to do
 	case TypeVersion, TypeServerSync, TypeReject:
