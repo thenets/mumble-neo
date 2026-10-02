@@ -239,10 +239,21 @@ func (c *Client) handshake() error {
 				return fmt.Errorf("decode server sync: %w", err)
 			}
 			c.stateMu.Lock()
-			c.self = User{
-				Session: s.GetSession(),
-				Name:    c.cfg.Username,
+			// Murmur sends every user's UserState, ours included, *before*
+			// ServerSync, so our own record may already exist and carry what
+			// only the server knows: the registration id, the certificate
+			// hash, and the name a registered user is actually presented
+			// under (murmur substitutes the registered name). Overwriting it
+			// with a fresh record here once made a registered user look
+			// unregistered for the whole session.
+			self, ok := c.users[s.GetSession()]
+			if !ok {
+				self = User{Session: s.GetSession()}
 			}
+			if self.Name == "" {
+				self.Name = c.cfg.Username
+			}
+			c.self = self
 			c.users[c.self.Session] = c.self
 			c.connected = true
 			c.rootPerms = s.GetPermissions()
