@@ -14,9 +14,15 @@
 //
 // The pattern is:
 //
-//	byte 0     peer id, so every frame names who produced it
-//	bytes 1-4  sender's sequence counter, little endian, free to vary
-//	bytes 5..  filler, which must match exactly
+//	byte 0     Opus table of contents, declaring one 20 ms frame
+//	byte 1     peer id, so every frame names who produced it
+//	bytes 2-5  sender's sequence counter, little endian, free to vary
+//	bytes 6..  filler, which must match exactly
+//
+// The table of contents byte is there because the gateway reads it. Mumble's
+// frame_number counts 10 ms units and the gateway advances it by the duration the
+// packet declares, so a stand-in that said "10 ms" while claiming to be a 20 ms frame
+// would have the whole suite run with a counter half the speed it claims to test.
 //
 // One definition lives here so the verification CLI and the test suite cannot
 // drift apart and end up proving different things.
@@ -30,10 +36,15 @@ import "encoding/binary"
 const Size = 48
 
 const (
-	idOffset    = 0
-	seqOffset   = 1
-	fillerStart = 5
+	tocOffset   = 0
+	idOffset    = 1
+	seqOffset   = 2
+	fillerStart = 6
 	filler      = 0x5A
+
+	// toc is Opus configuration 11 with no frame count: one CELT NB frame of 20 ms,
+	// which is the packet Chrome's WebRTC sender produces.
+	toc = 11<<3 | 0
 )
 
 // Frame builds a synthetic frame on behalf of peer id.
@@ -43,6 +54,7 @@ const (
 // an assertion about this one.
 func Frame(id byte, seq uint32) []byte {
 	payload := make([]byte, Size)
+	payload[tocOffset] = toc
 	payload[idOffset] = id
 	binary.LittleEndian.PutUint32(payload[seqOffset:], seq)
 	for i := fillerStart; i < Size; i++ {
@@ -57,7 +69,7 @@ func Frame(id byte, seq uint32) []byte {
 // network is allowed to alter, and callers that care about continuity should
 // look at Seq instead.
 func Verify(id byte, payload []byte) bool {
-	if len(payload) != Size || payload[idOffset] != id {
+	if len(payload) != Size || payload[idOffset] != id || payload[tocOffset] != toc {
 		return false
 	}
 	for i := fillerStart; i < Size; i++ {
@@ -70,7 +82,7 @@ func Verify(id byte, payload []byte) bool {
 
 // ID reports which peer produced payload, or ok=false if it is not one of ours.
 func ID(payload []byte) (id byte, ok bool) {
-	if len(payload) != Size {
+	if len(payload) != Size || payload[tocOffset] != toc {
 		return 0, false
 	}
 	for i := fillerStart; i < Size; i++ {

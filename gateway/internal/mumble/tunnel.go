@@ -105,7 +105,7 @@ func (tv *tunnelVoice) SendAudio(target uint32, frame []byte, terminator bool) e
 		return nil
 	}
 
-	plain, err := marshalAudioFrame(target, tv.frameCounter.Add(2), frame, terminator)
+	plain, err := marshalAudioFrame(target, tv.frameCounter.Add(opusFrameUnits(frame)), frame, terminator)
 	if err != nil {
 		return err
 	}

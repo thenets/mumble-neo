@@ -10,16 +10,27 @@ import (
 // Mumble does not carry a type tag inside the protobuf messages. Instead every
 // control packet is framed as
 //
-//	uint16 length | varint type | protobuf body
+//	uint16 type | uint32 body length | protobuf body
 //
-// where `type` is a small integer that selects which message the body is. The
-// canonical list is the MUMBLE_ALL_TCP_MESSAGES X-macro in
-// src/MumbleProtocol.h of mumble-voip/mumble, which numbers the messages from
-// zero in declaration order.
+// all big-endian, with the type selecting which message the body is. The canonical
+// list is the MUMBLE_ALL_TCP_MESSAGES X-macro in src/MumbleProtocol.h of
+// mumble-voip/mumble, which numbers the messages from zero in declaration order;
+// Connection::messageToNetwork writes that header and Connection::socketRead reads
+// it.
 //
-// These values are NOT the protobuf field numbers of the corresponding messages
-// (Version's first field happens to be 1, but Version's type is 0), which is an
-// easy and total mistake to make.
+// The type is therefore a plain uint16 rather than a varint, it comes *before* the
+// length rather than after, and the length is a uint32 rather than a uint16. This
+// comment used to say `uint16 length | varint type | protobuf body`, which is none of
+// those three things, and controlConn has always implemented the real framing. It is
+// worth writing down because the wrong version is what the protobuf definitions
+// suggest -- the messages carry no type field of their own, and a varint is what a
+// protobuf `int32` looks like -- so it is the version a second implementation will
+// reach for by accident. test/integration/nativewire_test.go is that second
+// implementation, and it was written twice before this was correct.
+//
+// These values are also NOT the protobuf field numbers of the corresponding messages
+// (Version's first field happens to be 1, but Version's type is 0), which is an easy
+// and total mistake to make.
 const (
 	TypeVersion        uint16 = 0
 	TypeUDPTunnel      uint16 = 1 // voice tunnelled through the control channel; see tunnel.go

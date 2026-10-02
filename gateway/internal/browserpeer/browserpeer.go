@@ -249,6 +249,14 @@ type Options struct {
 	// KeepSendingAudio starts a 20ms frame clock the moment the media path is
 	// up, which is what a browser with an open microphone does.
 	KeepSendingAudio bool
+	// Payload produces the RTP payload for frame seq, replacing the byte-pattern
+	// codec. It exists for the interop tests: a native Mumble client hands what it
+	// receives to libopus, so asserting that a byte pattern survived proves the
+	// path moved bytes, not that anybody could play them. A test that wants to
+	// claim "a desktop client would hear this" has to send real Opus, and it has
+	// to be able to say which frame a payload came from for the attribution to
+	// mean anything.
+	Payload func(seq uint32) []byte
 }
 
 // Peer is one browser-shaped client.
@@ -293,6 +301,10 @@ type Peer struct {
 
 	seq       atomic64
 	transport string
+
+	// payload overrides the probe codec when a test supplies one. Read-only after
+	// construction, so no lock: it is written once in newPeer.
+	payload func(seq uint32) []byte
 }
 
 // slotFrame pairs a payload with the slot it arrived on. Order matters: a test
@@ -387,6 +399,7 @@ func newPeer(t *testing.T, wsURL string, id byte, opts Options) *Peer {
 		opt:     opts,
 		inbound: make(map[int]chan []byte, opts.Slots),
 		closed:  make(chan struct{}),
+		payload: opts.Payload,
 	}
 	for i := 0; i < opts.Slots; i++ {
 		p.inbound[i] = make(chan []byte, 512)
@@ -646,6 +659,9 @@ func (p *Peer) SendAudio() error {
 }
 
 func (p *Peer) frame(seq uint32) []byte {
+	if p.payload != nil {
+		return p.payload(seq)
+	}
 	return probeFrame(p.ID, seq)
 }
 

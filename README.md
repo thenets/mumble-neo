@@ -335,6 +335,32 @@ That keeps runs independent of the development server in `server/` and of each
 other, and it means an interrupted suite leaves nothing behind: the child gets
 `Pdeathsig`, so the kernel reaps it even if the test binary is killed.
 
+### The interop tests, and why they need an independent client
+
+Every test above puts this gateway at *both* ends of the path, which is the one
+thing a test suite built this way cannot see. A symmetric mistake — a wrong voice
+target, a frame counter that does not advance, an Opus packet the other end cannot
+decode, a user the server has quietly suppressed — keeps every counter green and
+makes a deployment silent. "Nobody can hear me" is what that class of bug looks
+like from outside, and no amount of self-consistency finds it.
+
+So `gateway/test/integration/native_*_test.go` adds a Mumble client that shares no
+code with `internal/mumble`: its own varint and protobuf handling, its own OCB2
+voice channel, and the two rules `AudioOutputSpeech` applies before a native client
+plays anything. It is a stand-in for the desktop client other people actually use.
+
+Those tests decode with **libopus itself**, loaded at run time with `dlopen` rather
+than linked, because the question being asked is "would a real decoder play this"
+rather than "did the bytes arrive". Without it they skip, loudly:
+
+```sh
+MN_OPUS_LIB=/path/to/libopus.so.0 go test ./test/integration/ -run Native -v
+```
+
+`libopus0` and `libopus-dev` from the distribution are enough; no Opus is compiled
+into the gateway, and the test skips rather than failing the build when it cannot
+find a library.
+
 ### What `make e2e-real` is for
 
 Byte-exact audio proves the *path*; it does not prove the sound comes out of the

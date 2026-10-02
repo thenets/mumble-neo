@@ -334,7 +334,11 @@ func (vs *voiceState) SendAudio(target uint32, frame []byte, terminator bool) er
 		return errVoiceNotReady
 	}
 
-	plain, err := marshalAudioFrame(target, vs.frameCounter.Add(2), frame, terminator)
+	// The counter counts 10 ms units, so it advances by the packet's own duration
+	// (read from the Opus TOC) rather than a fixed 2. Every Mumble receiver places
+	// packets by this counter; a 10 ms sender announced as 20 ms would leave native
+	// jitter buffers running dry and the speaker chopped up. tunnel.go does the same.
+	plain, err := marshalAudioFrame(target, vs.frameCounter.Add(opusFrameUnits(frame)), frame, terminator)
 	if err != nil {
 		return err
 	}
