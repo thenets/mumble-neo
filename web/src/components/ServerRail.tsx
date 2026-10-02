@@ -1,13 +1,18 @@
 import type { WireChannel } from '../net/protocol'
 import { channelTree, type ChannelNode } from '../state/store'
 
-interface Props {
+export interface ServerRailProps {
   serverName: string
   channels: WireChannel[]
   current: number
   expanded: Set<number>
   onSelect: (id: number) => void
   onToggle: (id: number) => void
+  /**
+   * Called after a channel is picked. Off-canvas this dismisses the drawer
+   * rather than leaving it covering the conversation it just switched to.
+   */
+  onNavigate?: () => void
 }
 
 /**
@@ -25,9 +30,15 @@ export function ServerRail({
   expanded,
   onSelect,
   onToggle,
-}: Props) {
+  onNavigate,
+}: ServerRailProps) {
   const tree = channelTree(channels)
   const orphans = channels.filter((c) => c.parent !== 0 && !channels.some((p) => p.id === c.parent))
+
+  const select = (id: number) => {
+    onSelect(id)
+    onNavigate?.()
+  }
 
   return (
     <nav className="rail" aria-label="Channels">
@@ -46,7 +57,7 @@ export function ServerRail({
             node={node}
             current={current}
             expanded={expanded}
-            onSelect={onSelect}
+            onSelect={select}
             onToggle={onToggle}
           />
         ))}
@@ -58,7 +69,7 @@ export function ServerRail({
                 key={ch.id}
                 channel={ch}
                 current={current}
-                onSelect={onSelect}
+                onSelect={select}
               />
             ))}
           </>

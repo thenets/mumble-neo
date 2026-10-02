@@ -18,23 +18,64 @@ export class Voice {
   private localStream: MediaStream | null = null
   private readonly slotTracks: MediaStreamTrack[] = []
 
+  /** Exposed so the voice-activity gate can observe the captured track. */
   onLocalStream?: (stream: MediaStream) => void
   onMuteChange?: (muted: boolean) => void
+
+  /** Constraints applied on the next requestMicrophone, if set beforehand. */
+  private pendingInputDeviceId = ''
+  /** Applied to the playback element as soon as it exists. */
+  private outputDeviceId = ''
+
+  /**
+   * Choose the capture device before the microphone is opened.
+   *
+   * Must be called before requestMicrophone: switching devices afterwards would
+   * mean a second getUserMedia, and the original stream's tracks would have to
+   * be stopped and orphaned while the peer connection kept referencing them.
+   */
+  setInputDevice(deviceId: string): void {
+    this.pendingInputDeviceId = deviceId
+  }
+
+  /**
+   * Route playback to a chosen output.
+   *
+   * Applied immediately when the audio element already exists, and remembered
+   * for one that does not yet (a slot can arrive before playback is unlocked).
+   */
+  async setOutputDevice(deviceId: string): Promise<void> {
+    this.outputDeviceId = deviceId
+    if (!this.audio || !deviceId) return
+    try {
+      await this.audio.setSinkId(deviceId)
+    } catch {
+      // A device that has since been unplugged should not take the session
+      // down; the next successful slot re-applies whatever is still valid.
+    }
+  }
+
+  private audioConstraints(): MediaTrackConstraints {
+    const base: MediaTrackConstraints = {
+      // Echo cancellation matters most: everyone else is on speakers.
+      echoCancellation: true,
+      noiseSuppression: true,
+      // Automatic gain control tends to pump on music and quiet speech, but
+      // without it quiet speakers vanish entirely. It is on, and the user can
+      // disable it below.
+      autoGainControl: true,
+      channelCount: 1,
+    }
+    // An empty deviceId means "system default", which is what the constraint
+    // object omits. Passing deviceId: '' explicitly is rejected.
+    return this.pendingInputDeviceId ? { ...base, deviceId: { exact: this.pendingInputDeviceId } } : base
+  }
 
   /** Ask for the microphone with the processing a voice app actually wants. */
   async requestMicrophone(): Promise<MediaStream> {
     if (this.localStream) return this.localStream
     const stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        // Echo cancellation matters most: everyone else is on speakers.
-        echoCancellation: true,
-        noiseSuppression: true,
-        // Automatic gain control tends to pump on music and quiet speech, but
-        // without it quiet speakers vanish entirely. It is on, and the user can
-        // disable it below.
-        autoGainControl: true,
-        channelCount: 1,
-      },
+      audio: this.audioConstraints(),
       video: false,
     })
     this.localStream = stream
@@ -62,10 +103,9 @@ export class Voice {
     // Reuse the stream requestMicrophone already obtained. Asking twice created
     // a second capture, and the first one's tracks were then orphaned while
     // setMuted controlled the wrong ones.
-    const stream = this.localStream ?? (await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      video: false,
-    }))
+    const stream =
+      this.localStream ??
+      (await navigator.mediaDevices.getUserMedia({ audio: this.audioConstraints(), video: false }))
     this.localStream = stream
     this.onLocalStream?.(stream)
     for (const track of stream.getAudioTracks()) {
@@ -97,8 +137,7 @@ export class Voice {
       this.audio.srcObject = null
       this.audio.remove()
       this.audio = null
-    }
-    for (const t of this.slotTracks) t.stop()
+    }    for (const t of this.slotTracks) t.stop()
     this.slotTracks.length = 0
     for (const t of this.localStream?.getTracks() ?? []) t.stop()
     this.localStream = null
@@ -156,6 +195,7 @@ export class Voice {
     }
     this.audio.srcObject = new MediaStream(this.slotTracks)
     void this.audio.play().catch(() => undefined)
+    if (this.outputDeviceId) void this.setOutputDevice(this.outputDeviceId)
   }
 }
 

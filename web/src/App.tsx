@@ -1,13 +1,19 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import { ChatPanel } from './components/ChatPanel'
+import { Drawer, DrawerToggle, Scrim, useNarrow } from './components/Drawer'
 import { JoinScreen } from './components/JoinScreen'
 import { MemberList } from './components/MemberList'
+import { SettingsPage } from './components/SettingsPage'
 import { ServerRail } from './components/ServerRail'
 import { UserTile } from './components/UserTile'
 import { Control, Voice, fetchServers } from './net/connection'
-import type { ChatLine, WireServer } from './net/protocol'
+import type { ChatLine, WireServer, WireStats } from './net/protocol'
+import { AUDIO_SLOTS } from './net/protocol'
 import type { ServerChoice } from './components/JoinScreen'
 import { initialState, reducer } from './state/store'
+import { useSettings, useSettingsEffects } from './settings/useSettings'
+import { forgetPasswords, loadPassword, savePassword } from './settings/store'
+import { useVad } from './settings/vad'
 
 let chatSeq = 0
 
@@ -20,9 +26,46 @@ export default function App() {
   // gateway and then the first answer applied to it, which never connects.
   const negotiatedRef = useRef(false)
   const [expanded, setExpanded] = useState<Set<number>>(() => new Set())
-  const [autoGain, setAutoGain] = useState(true)
   const [servers, setServers] = useState<WireServer[]>([])
   const [allowAny, setAllowAny] = useState(true)
+
+  const { settings, set, reset } = useSettings()
+  useSettingsEffects(settings)
+
+  /** Which surface is showing. Settings is a page, not a channel. */
+  const [view, setView] = useState<'conversation' | 'settings'>('conversation')
+  const [railOpen, setRailOpen] = useState(false)
+  const [membersOpen, setMembersOpen] = useState(false)
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false)
+  const [stream, setStream] = useState<MediaStream | null>(null)
+
+  // The gate writes here; PTT reads it. One ref so the VAD effect and the
+  // keyboard handlers cannot disagree about who owns the microphone.
+  const vadOpenRef = useRef(false)
+
+  const railNarrow = useNarrow(860)
+  // "Always show member list" pushes the drawer's breakpoint up to the same
+  // width the rail uses, so the preference keeps the roster in the grid down to
+  // a genuinely narrow viewport instead of pinning it open over the chat.
+  const membersBreakpoint = settings.alwaysShowMembers ? 860 : 1100
+  const membersNarrow = useNarrow(membersBreakpoint)
+
+  const vadActive = settings.micMode === 'vad'
+  const vad = useVad(
+    stream,
+    vadActive && !state.self?.selfMute,
+    settings.openThresholdDb,
+    settings.releaseAfterMs,
+    (open) => {
+      vadOpenRef.current = open
+      const voice = voiceRef.current
+      if (!voice) return
+      // The gate owns transmission in VAD mode, so the mic follows the gate
+      // rather than the user's mute latch.
+      voice.setMuted(!open)
+      controlRef.current?.send({ type: 'mute', enabled: !open })
+    },
+  )
 
   /**
    * Join is the one user gesture we get, so it does everything that needs one:
@@ -42,99 +85,121 @@ export default function App() {
     }
   }, [])
 
-  const join = useCallback(async (name: string, server: ServerChoice) => {
-    negotiatedRef.current = false
-    dispatch({ type: 'phase', phase: 'connecting' })
+  const join = useCallback(
+    async (name: string, server: ServerChoice) => {
+      negotiatedRef.current = false
+      dispatch({ type: 'phase', phase: 'connecting' })
 
-    const voice = new Voice()
-    voiceRef.current = voice
+      const voice = new Voice()
+      voiceRef.current = voice
 
-    try {
-      // The microphone first: a denial here is clearer than a failure later.
-      await voice.requestMicrophone()
-      dispatch({ type: 'mic', granted: true })
-      dispatch({ type: 'unlockAudio' })
+      // Device choices have to be applied before the microphone is opened, or
+      // we would be asking for a second capture and orphaning the first.
+      if (settings.inputDeviceId) voice.setInputDevice(settings.inputDeviceId)
+      if (settings.outputDeviceId) void voice.setOutputDevice(settings.outputDeviceId)
+      voice.onLocalStream = (s) => setStream(s)
+      voice.setAutoGain(settings.autoGain)
 
-      const control = new Control()
-      controlRef.current = control
+      try {
+        // The microphone first: a denial here is clearer than a failure later.
+        await voice.requestMicrophone()
+        dispatch({ type: 'mic', granted: true })
+        dispatch({ type: 'unlockAudio' })
 
-      control.onPhase = (phase) =>
-        dispatch({ type: 'phase', phase: phase === 'closed' ? 'idle' : phase })
-      control.onMessage = (msg) => {
-        switch (msg.type) {
-          case 'welcome':
-            dispatch({
-              type: 'snapshot',
-              self: msg.self ?? null,
-              channels: msg.channels ?? [],
-              users: msg.users ?? [],
-              serverLabel: msg.serverName,
-              serverAddress: msg.serverAddress,
-            })
-            dispatch({ type: 'phase', phase: 'negotiating' })
-            if (!negotiatedRef.current) {
-              negotiatedRef.current = true
-              void negotiate(control, voice)
-            }
-            break
+        const control = new Control()
+        controlRef.current = control
 
-          case 'answer':
-            void voice.acceptAnswer(msg.sdp ?? '').then(() => {
-              dispatch({ type: 'phase', phase: 'connected' })
-            })
-            break
-
-          case 'roster':
-            if (msg.roster) {
+        control.onPhase = (phase) =>
+          dispatch({ type: 'phase', phase: phase === 'closed' ? 'idle' : phase })
+        control.onMessage = (msg) => {
+          switch (msg.type) {
+            case 'welcome':
               dispatch({
-                type: 'roster',
-                channels: msg.roster.channels,
-                users: msg.roster.users,
-                self: msg.roster.self,
+                type: 'snapshot',
+                self: msg.self ?? null,
+                channels: msg.channels ?? [],
+                users: msg.users ?? [],
+                serverLabel: msg.serverName,
+                serverAddress: msg.serverAddress,
               })
-            }
-            break
-
-          case 'chat':
-            pushChat(msg.from ?? 'unknown', msg.fromSession ?? 0, msg.text ?? '', scopeOf(msg), msg)
-            break
-
-          case 'talking':
-            dispatch({ type: 'speaking', sessions: msg.speaking ?? [] })
-            break
-
-          case 'stats':
-            if (msg.stats) {
-              dispatch({ type: 'stats', stats: msg.stats })
-              // A deliberate debug handle. The end-to-end test drives a real
-              // browser and needs a way to read the media path's own numbers,
-              // and having the app publish them beats scraping the DOM.
-              ;(window as unknown as { __mumbleNeo?: unknown }).__mumbleNeo = {
-                stats: msg.stats,
-                phase: 'connected',
+              dispatch({ type: 'phase', phase: 'negotiating' })
+              if (!negotiatedRef.current) {
+                negotiatedRef.current = true
+                void negotiate(control, voice)
               }
-            }
-            break
+              break
 
-          case 'error':
-          case 'denied':
-            dispatch({ type: 'error', message: msg.message ?? 'unknown error' })
-            break
+            case 'answer':
+              void voice.acceptAnswer(msg.sdp ?? '').then(() => {
+                dispatch({ type: 'phase', phase: 'connected' })
+              })
+              break
+
+            case 'roster':
+              if (msg.roster) {
+                dispatch({
+                  type: 'roster',
+                  channels: msg.roster.channels,
+                  users: msg.roster.users,
+                  self: msg.roster.self,
+                })
+              }
+              break
+
+            case 'chat':
+              pushChat(msg.from ?? 'unknown', msg.fromSession ?? 0, msg.text ?? '', scopeOf(msg), msg)
+              break
+
+            case 'talking':
+              dispatch({ type: 'speaking', sessions: msg.speaking ?? [] })
+              break
+
+            case 'stats':
+              if (msg.stats) {
+                dispatch({ type: 'stats', stats: msg.stats })
+                // A deliberate debug handle. The end-to-end test drives a real
+                // browser and needs a way to read the media path's own numbers,
+                // and having the app publish them beats scraping the DOM.
+                ;(window as unknown as { __mumbleNeo?: unknown }).__mumbleNeo = {
+                  stats: msg.stats,
+                  phase: 'connected',
+                }
+              }
+              break
+
+            case 'error':
+            case 'denied':
+              dispatch({ type: 'error', message: msg.message ?? 'unknown error' })
+              break
+          }
         }
-      }
 
-      control.connect({
-        name: name || 'guest',
-        serverId: server.id,
-        serverAddress: server.address,
-        serverPassword: server.password,
-      })
-    } catch (err) {
-      const text = err instanceof Error ? err.message : String(err)
-      dispatch({ type: 'error', message: `Microphone: ${text}` })
-      dispatch({ type: 'phase', phase: 'idle' })
-    }
-  }, [])
+        control.connect({
+          name: name || 'guest',
+          serverId: server.id,
+          serverAddress: server.address,
+          serverPassword: server.password,
+        })
+
+        // Remember what the user chose, so the next visit is one click.
+        if (name) set('displayName', name)
+        if (server.id && settings.rememberPassword && server.password) {
+          // Under its own key, never inside the settings payload, so clearing
+          // preferences does not silently keep a password around.
+          savePassword(server.id, server.password)
+        }
+      } catch (err) {
+        const text = err instanceof Error ? err.message : String(err)
+        dispatch({ type: 'error', message: `Microphone: ${text}` })
+        dispatch({ type: 'phase', phase: 'idle' })
+      }
+    },
+    // settings is read for device + AGC + rememberPassword at join time only, so
+    // re-creating this on every settings keystroke would be wrong: the capture
+    // has to happen once, on the gesture.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  )
 
   const pushChat = useCallback(
     (from: string, fromSession: number, text: string, scope: ChatLine['scope'], msg: { channelId?: number; treeId?: number; toSession?: number }) => {
@@ -165,30 +230,39 @@ export default function App() {
     }
   }, [])
 
-  // Keyboard shortcuts, bound once. Mute and deafen are the two that people reach
-  // for mid-conversation, and push-to-talk needs to work without looking.
+  // Mute and deafen are the two that people reach for mid-conversation, and
+  // neither needs looking. Push to talk uses the configured key.
+  //
+  // The effects are split by purpose rather than by key: the latch toggles are
+  // bound once and read self off a ref, while PTT is bound to the chosen key and
+  // re-binds when that setting changes.
+  const selfRef = useRef(state.self)
+  selfRef.current = state.self
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null
       const typing = target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA'
       if (typing) return
 
-      const self = state.self
+      const self = selfRef.current
       if (!self) return
 
       if (e.code === 'KeyM') {
         e.preventDefault()
-        controlRef.current?.send({ type: 'mute', enabled: !self.selfMute })
-        voiceRef.current?.setMuted(!self.selfMute)
+        const muted = !self.selfMute
+        voiceRef.current?.setMuted(muted)
+        controlRef.current?.send({ type: 'mute', enabled: muted })
       } else if (e.code === 'KeyD') {
         e.preventDefault()
-        controlRef.current?.send({ type: 'deaf', enabled: !self.selfDeaf })
-        voiceRef.current?.setMuted(!self.selfDeaf)
+        const deafened = !self.selfDeaf
+        voiceRef.current?.setMuted(deafened)
+        controlRef.current?.send({ type: 'deaf', enabled: deafened })
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [state.self])
+  }, [])
 
   // The tile polls for stats through a window event rather than a prop, so the
   // polling cadence lives with the thing that needs it.
@@ -198,26 +272,35 @@ export default function App() {
     return () => window.removeEventListener('mumble-neo:request-stats', ask)
   }, [])
 
-  // Push to talk: hold space to talk, release to mute. Applies to everyone, since
-  // it is how most people expect to use a voice app.
   useEffect(() => {
-    const down = (e: KeyboardEvent) => {
-      if (e.code !== 'Space') return
-      const target = e.target as HTMLElement | null
-      if (target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA') return
-      e.preventDefault()
-      if (state.self?.selfMute) {
+    // Voice-activity mode owns the microphone, so the keyboard must not also
+    // toggle it: that would fight the gate and produce a stuck-open mic.
+    if (settings.micMode === 'vad') return
+    const open = () => {
+      const self = selfRef.current
+      if (!self) return
+      if (self.selfMute) {
         voiceRef.current?.setMuted(false)
         controlRef.current?.send({ type: 'mute', enabled: false })
       }
     }
-    const up = (e: KeyboardEvent) => {
-      if (e.code !== 'Space') return
-      const target = e.target as HTMLElement | null
-      if (target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA') return
-      e.preventDefault()
+    const close = () => {
       voiceRef.current?.setMuted(true)
       controlRef.current?.send({ type: 'mute', enabled: true })
+    }
+    const typing = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null
+      return t?.tagName === 'INPUT' || t?.tagName === 'TEXTAREA'
+    }
+    const down = (e: KeyboardEvent) => {
+      if (e.code !== settings.pttKey || typing(e)) return
+      e.preventDefault()
+      open()
+    }
+    const up = (e: KeyboardEvent) => {
+      if (e.code !== settings.pttKey || typing(e)) return
+      e.preventDefault()
+      close()
     }
     window.addEventListener('keydown', down)
     window.addEventListener('keyup', up)
@@ -225,7 +308,41 @@ export default function App() {
       window.removeEventListener('keydown', down)
       window.removeEventListener('keyup', up)
     }
-  }, [state.self?.selfMute])
+  }, [settings.micMode, settings.pttKey])
+
+  // Switching out of VAD mode must not leave the mic held open by the gate.
+  const prevMicMode = useRef(settings.micMode)
+  useEffect(() => {
+    if (prevMicMode.current === 'vad' && settings.micMode !== 'vad') {
+      vadOpenRef.current = false
+      voiceRef.current?.setMuted(true)
+      controlRef.current?.send({ type: 'mute', enabled: true })
+    }
+    prevMicMode.current = settings.micMode
+  }, [settings.micMode])
+
+  // A mute pressed by hand must also stop the gate, or the next sample would
+  // reopen the mic the user just closed.
+  const prevMute = useRef(state.self?.selfMute)
+  useEffect(() => {
+    const muted = state.self?.selfMute
+    if (muted === true && prevMute.current !== true && vadActive) {
+      vadOpenRef.current = false
+    }
+    prevMute.current = muted
+  }, [state.self?.selfMute, vadActive])
+
+  // Device changes need a live capture to take effect, which means a new stream
+  // on the existing peer connection's track rather than a second one.
+  useEffect(() => {
+    const voice = voiceRef.current
+    if (!voice || !stream) return
+    void voice.setOutputDevice(settings.outputDeviceId)
+  }, [settings.outputDeviceId, stream])
+
+  useEffect(() => {
+    voiceRef.current?.setAutoGain(settings.autoGain)
+  }, [settings.autoGain])
 
   useEffect(
     () => () => {
@@ -246,8 +363,14 @@ export default function App() {
         error={state.error}
         servers={servers}
         allowAny={allowAny}
-        initialServerId={params.get('server') ?? undefined}
+        initialServerId={params.get('server') ?? settings.defaultServerId ?? undefined}
         initialAddress={params.get('address') ?? undefined}
+        initialName={settings.displayName || undefined}
+        initialPassword={
+          settings.rememberPassword && settings.defaultServerId
+            ? loadPassword(settings.defaultServerId)
+            : ''
+        }
         onJoin={join}
       />
     )
@@ -262,51 +385,141 @@ export default function App() {
     })
   }
 
+  const railProps = {
+    serverName: state.serverLabel,
+    channels: state.channels,
+    current: state.currentChannel,
+    expanded,
+    onSelect: (id: number) => controlRef.current?.send({ type: 'join', to: id }),
+    onToggle: toggle,
+  }
+
+  const memberList = (
+    <MemberList
+      users={state.users}
+      channel={state.currentChannel}
+      channelName={current?.name ?? 'root'}
+      speaking={state.speaking}
+    />
+  )
+
+  const anyDrawerOpen = (railNarrow && railOpen) || (membersNarrow && membersOpen)
+
   return (
     <div className="app">
-      <div className="workspace">
-        <ServerRail
-          serverName={state.serverLabel}
-          channels={state.channels}
-          current={state.currentChannel}
-          expanded={expanded}
-          onSelect={(id) => controlRef.current?.send({ type: 'join', to: id })}
-          onToggle={toggle}
-        />
-
-        <main className="main">
-          <div className="main-header">
-            <span>#</span>
-            <span>{current?.name ?? 'root'}</span>
-            <span className="topic">{current?.description ?? 'Mumble Neo'}</span>
-          </div>
-
-          <ChatPanel
-            lines={state.chat}
-            placeholder={`Message #${current?.name ?? 'root'}`}
-            disabled={!connected}
-            onSend={(text) =>
-              controlRef.current?.send({ type: 'chat', message: text, channelId: state.currentChannel })
-            }
+      {view === 'settings' ? (
+        // SettingsPage is its own grid. Wrapping it in .workspace here would
+        // nest a 3-column channel grid around a 2-column page grid, and the
+        // inner one would be squeezed into the middle track.
+        <div className="settings-host">
+          <SettingsPage
+            settings={settings}
+            set={set}
+            transport={state.stats?.transport ?? 'webrtc'}
+            audioSlots={AUDIO_SLOTS}
+            connected={connected}
+            rttMs={state.stats?.mumbleRttMs}
+            servers={servers}
+            vad={vad}
+            micMode={settings.micMode}
+            onOpenDiagnostics={() => {
+              setView('conversation')
+              setDiagnosticsOpen(true)
+            }}
+            onForgetServers={() => {
+              forgetPasswords()
+              reset()
+            }}
+            onReset={reset}
+            onClose={() => setView('conversation')}
           />
-        </main>
+        </div>
+      ) : (
+        <div className="workspace">
+          <Scrim visible={anyDrawerOpen} onClick={() => { setRailOpen(false); setMembersOpen(false) }} />
 
-        <MemberList
-          users={state.users}
-          channel={state.currentChannel}
-          channelName={current?.name ?? 'root'}
-          speaking={state.speaking}
-        />
-      </div>
+          <Drawer
+            open={railOpen}
+            onClose={() => setRailOpen(false)}
+            breakpoint={860}
+            side="left"
+          >
+            <ServerRail {...railProps} onNavigate={() => setRailOpen(false)} />
+          </Drawer>
+
+          <main className="main">
+            <div className="main-header">
+              <DrawerToggle
+                target="rail"
+                open={railOpen}
+                narrow={railNarrow}
+                onClick={() => {
+                  setRailOpen((v) => !v)
+                  setMembersOpen(false)
+                }}
+                label="Open channels"
+                icon="menu"
+              />
+              <span className="hash" aria-hidden="true">#</span>
+              <span>{current?.name ?? 'root'}</span>
+              <span className="topic">{current?.description ?? 'Mumble Neo'}</span>
+              <span className="spacer"></span>
+              <span className="header-count">{countHere(state.users, state.currentChannel)} in channel</span>
+              <DrawerToggle
+                target="members"
+                open={membersOpen}
+                narrow={membersNarrow}
+                onClick={() => {
+                  setMembersOpen((v) => !v)
+                  setRailOpen(false)
+                }}
+                label="Open member list"
+                icon="people"
+              />
+            </div>
+
+            <ChatPanel
+              lines={state.chat}
+              placeholder={`Message #${current?.name ?? 'root'}`}
+              disabled={!connected}
+              groupMessages={settings.groupMessages}
+              sendKey={settings.sendKey}
+              onSend={(text) =>
+                controlRef.current?.send({ type: 'chat', message: text, channelId: state.currentChannel })
+              }
+            />
+          </main>
+
+          {/* "Always show member list" raises the width at which the roster
+              becomes a drawer rather than pinning it open over the chat. The
+              preference is about keeping the column in the grid at ordinary
+              laptop widths, not about defeating the drawer entirely — a
+              permanently overlaid roster at 400px would cover the conversation. */}
+          <Drawer
+            open={membersOpen}
+            onClose={() => setMembersOpen(false)}
+            breakpoint={membersBreakpoint}
+            side="right"
+          >
+            {memberList}
+          </Drawer>
+        </div>
+      )}
 
       {state.error ? <Banner message={state.error} /> : null}
+
+      {view === 'conversation' && diagnosticsOpen ? (
+        <DiagnosticsPanel stats={state.stats} onClose={() => setDiagnosticsOpen(false)} />
+      ) : null}
 
       <UserTile
         self={state.self}
         speaking={state.speaking.has(state.self.session)}
-        stats={state.stats}
-        autoGain={autoGain}
+        stats={diagnosticsOpen ? state.stats : null}
+        autoGain={settings.autoGain}
+        vadOpen={vadActive && vad.open}
         onMute={(muted) => {
+          if (muted) vadOpenRef.current = false
           voiceRef.current?.setMuted(muted)
           controlRef.current?.send({ type: 'mute', enabled: muted })
         }}
@@ -314,16 +527,48 @@ export default function App() {
           voiceRef.current?.setMuted(deafened)
           controlRef.current?.send({ type: 'deaf', enabled: deafened })
         }}
-        onAutoGain={(enabled) => {
-          setAutoGain(enabled)
-          voiceRef.current?.setAutoGain(enabled)
-        }}
+        onAutoGain={(enabled) => set('autoGain', enabled)}
         onDisconnect={() => {
           controlRef.current?.close()
           voiceRef.current?.close()
           location.reload()
         }}
+        onOpenSettings={() => setView('settings')}
       />
+    </div>
+  )
+}
+
+function countHere(users: { channel: number }[], channel: number): number {
+  let n = 0
+  for (const u of users) if (u.channel === channel) n++
+  return n
+}
+
+/**
+ * The stats panel, lifted out of UserTile so it can be opened from Settings as
+ * well as by clicking the identity.
+ */
+function DiagnosticsPanel({
+  stats,
+  onClose,
+}: {
+  stats: WireStats | null
+  onClose: () => void
+}) {
+  if (!stats) return null
+  return (
+    <div className="banner diagnostics" role="status">
+      <span className={`dot ${stats.connected ? 'is-ok' : 'is-bad'}`} />
+      <span className="spacer">
+        transport {stats.transport} · {stats.connected ? 'connected' : 'disconnected'} · out{' '}
+        {stats.packetsSent} · in {stats.packetsRecv} · mumble in {stats.mumbleRecv} · mumble out{' '}
+        {stats.mumbleSent}
+        {stats.candidatePair ? ` · path ${stats.candidatePair}` : ''}
+      </span>
+      <button onClick={onClose} aria-label="Close diagnostics">
+        ✕
+      </button>
     </div>
   )
 }

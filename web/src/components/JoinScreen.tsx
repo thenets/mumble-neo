@@ -17,6 +17,10 @@ interface Props {
   /** Preselected from the URL, for links like ?server=mumble.example.com. */
   initialServerId?: string
   initialAddress?: string
+  /** Prefilled from the remembered display name. */
+  initialName?: string
+  /** Prefilled when the user opted into remembering this server's password. */
+  initialPassword?: string
   onJoin: (name: string, server: ServerChoice) => void
 }
 
@@ -44,13 +48,15 @@ export function JoinScreen({
   allowAny,
   initialServerId,
   initialAddress,
+  initialName,
+  initialPassword,
   onJoin,
 }: Props) {
-  const [name, setName] = useState('')
+  const [name, setName] = useState(initialName ?? '')
   const [picked, setPicked] = useState('')
   const [custom, setCustom] = useState(!!initialAddress)
   const [address, setAddress] = useState(initialAddress ?? '')
-  const [password, setPassword] = useState('')
+  const [password, setPassword] = useState(initialPassword ?? '')
   const [showPassword, setShowPassword] = useState(false)
 
   // The requested id wins if it matches a server we actually have; otherwise

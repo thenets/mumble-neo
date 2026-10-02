@@ -1,16 +1,23 @@
-import { useEffect, useState } from 'react'
+import { useEffect } from 'react'
 import type { WireStats, WireUser } from '../net/protocol'
 import { Avatar } from './Avatar'
 
 interface Props {
   self: WireUser
   speaking: boolean
+  /**
+   * Live stats while the diagnostics panel is open, else null. The connection
+   * summary line still renders; only the numbers are suppressed.
+   */
   stats: WireStats | null
   autoGain: boolean
+  /** True while the voice-activity gate is holding the microphone open. */
+  vadOpen?: boolean
   onMute: (muted: boolean) => void
   onDeaf: (deafened: boolean) => void
   onAutoGain: (enabled: boolean) => void
   onDisconnect: () => void
+  onOpenSettings: () => void
 }
 
 /**
@@ -25,13 +32,13 @@ export function UserTile({
   speaking,
   stats,
   autoGain,
+  vadOpen,
   onMute,
   onDeaf,
   onAutoGain,
   onDisconnect,
+  onOpenSettings,
 }: Props) {
-  const [details, setDetails] = useState(false)
-
   // Poll the gateway so the bar can show what the media path is really doing.
   // It is the first thing anyone asks when audio is not working.
   useEffect(() => {
@@ -49,32 +56,38 @@ export function UserTile({
     <div className="user-tile">
       <div
         className="user-tile-identity"
-        onClick={() => setDetails((v) => !v)}
-        role="button"
-        tabIndex={0}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault()
-            setDetails((v) => !v)
-          }
-        }}
+        title={status.detail || 'Connection details'}
       >
         <Avatar
           name={self.name}
           session={self.session}
-          speaking={speaking}
+          // In voice-activity mode the user is audible while their own mic
+          // state is open, which is a different signal from the server's
+          // talking flag. Union the two so the ring never lies.
+          speaking={speaking || Boolean(vadOpen)}
           badge={deaf ? 'deafened' : muted ? 'muted' : null}
           large
         />
         <div style={{ minWidth: 0 }}>
           <div className="user-tile-name">{self.name}</div>
+          {/* The word "connected" is the first thing that goes when the tile is
+              narrow; the RTT is the part worth keeping. */}
           <div className="user-tile-sub" title={status.detail}>
-            {status.label}
+            <span className="tile-sub-long">{status.label.split(' · ')[0]} · </span>
+            {status.detail ? status.label.split(' · ')[1] ?? status.label : status.label}
           </div>
         </div>
       </div>
 
       <div className="controls">
+        <button
+          className="control"
+          onClick={onOpenSettings}
+          title="Settings"
+          aria-label="Settings"
+        >
+          ⚙
+        </button>
         <button
           className="control"
           onClick={() => onAutoGain(!autoGain)}
@@ -83,8 +96,10 @@ export function UserTile({
         >
           AGC
         </button>
+        {/* In voice-activity mode the mic is not the user's hand, so the button
+            reports the gate's state rather than a mute the user did not press. */}
         <button
-          className={`control${muted ? ' is-on is-on-danger' : ''}`}
+          className={`control${muted ? ' is-on is-on-danger' : ''}${vadOpen && !muted ? ' is-talking' : ''}`}
           onClick={() => onMute(!muted)}
           aria-pressed={muted}
           title={muted ? `Unmute (M)` : `Mute (M)`}
@@ -107,8 +122,6 @@ export function UserTile({
           ⏻
         </button>
       </div>
-
-      {details ? <Diagnostics stats={stats} /> : null}
     </div>
   )
 }
@@ -116,27 +129,13 @@ export function UserTile({
 function statsStatus(stats: WireStats | null): { label: string; detail: string } {
   if (!stats) return { label: 'connecting…', detail: '' }
   if (!stats.connected) return { label: 'not connected', detail: 'media is not flowing' }
-  const rtt = stats.mumbleRttMs ? ` · ${stats.mumbleRttMs}ms to server` : ''
+  const rtt = stats.mumbleRttMs ? `${stats.mumbleRttMs}ms to server` : ''
   return {
-    label: `connected${rtt}`,
+    // Kept as one string because the tile splits it on " · " to drop the
+    // transport word when it is narrow.
+    label: rtt ? `connected · ${rtt}` : 'connected',
     detail: `${stats.transport}: sent ${stats.packetsSent}, received ${stats.packetsRecv}` +
       `; mumble received ${stats.mumbleRecv}, sent ${stats.mumbleSent}` +
       (stats.candidatePair ? `; path ${stats.candidatePair}` : ''),
   }
-}
-
-/** A small panel with the numbers, for when something is not working. */
-function Diagnostics({ stats }: { stats: WireStats | null }) {
-  if (!stats) return null
-  return (
-    <div className="banner" style={{ position: 'fixed', bottom: 62, left: 8, right: 8 }}>
-      <span className={`dot ${stats.connected ? 'is-ok' : 'is-bad'}`} />
-      <span>
-        transport {stats.transport} · {stats.connected ? 'connected' : 'disconnected'} · out{' '}
-        {stats.packetsSent} · in {stats.packetsRecv} · mumble in {stats.mumbleRecv} · mumble out{' '}
-        {stats.mumbleSent}
-        {stats.candidatePair ? ` · path ${stats.candidatePair}` : ''}
-      </span>
-    </div>
-  )
 }

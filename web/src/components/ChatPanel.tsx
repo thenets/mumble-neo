@@ -7,6 +7,10 @@ interface Props {
   placeholder: string
   onSend: (text: string) => void
   disabled: boolean
+  /** Whether consecutive messages from one author are tucked together. */
+  groupMessages: boolean
+  /** Which key sends. Enter alone can cut multi-line text short. */
+  sendKey: 'enter' | 'ctrl-enter'
 }
 
 /**
@@ -15,7 +19,14 @@ interface Props {
  * Auto-scrolling unconditionally is the classic chat bug: you cannot read back
  * through history because the view keeps yanking itself down.
  */
-export function ChatPanel({ lines, placeholder, onSend, disabled }: Props) {
+export function ChatPanel({
+  lines,
+  placeholder,
+  onSend,
+  disabled,
+  groupMessages,
+  sendKey,
+}: Props) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const pinnedRef = useRef(true)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -48,7 +59,11 @@ export function ChatPanel({ lines, placeholder, onSend, disabled }: Props) {
           </div>
         ) : (
           lines.map((line, i) => (
-            <Message key={line.id} line={line} grouped={isGrouped(lines, i)} />
+            <Message
+              key={line.id}
+              line={line}
+              grouped={groupMessages && isGrouped(lines, i)}
+            />
           ))
         )}
       </div>
@@ -62,7 +77,13 @@ export function ChatPanel({ lines, placeholder, onSend, disabled }: Props) {
             disabled={disabled}
             aria-label="Message"
             onKeyDown={(e) => {
-              if (e.key !== 'Enter' || e.nativeEvent.isComposing) return
+              if (e.nativeEvent.isComposing) return
+              // Enter is unambiguous. Ctrl+Enter means a bare Enter is a newline,
+              // which is what someone writing a paragraph actually wants.
+              const wants = e.key === 'Enter'
+              if (!wants) return
+              if (sendKey === 'ctrl-enter' && !(e.ctrlKey || e.metaKey)) return
+              if (sendKey === 'enter' && (e.ctrlKey || e.metaKey)) return
               const value = e.currentTarget.value
               if (!value.trim()) return
               onSend(value)
