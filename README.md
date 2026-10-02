@@ -200,7 +200,61 @@ gateway/
   internal/opusmux/      multi-speaker Opus framing
   internal/hub/          roster and chat fanout
 web/             TypeScript frontend
+  src/settings/          persisted preferences, and the voice-activity gate
+design/          design-system package + the two UI prototypes
+scripts/         dev-restart.sh — rebuild the frontend and restart the gateway
 ```
+
+## Settings
+
+The app has a settings page, reachable from the ⚙ control in the voice bar. It
+is a full-surface page: the channel rail and the roster are both absent, and the
+left column becomes a table of contents for the sections themselves.
+
+Preferences persist to one namespaced `localStorage` key with a schema version.
+A payload from another version is discarded wholesale, and every individual field
+is coerced on load, so a hand-edited or half-written value falls back to its
+default instead of propagating `undefined` into the audio path. Server passwords
+live under a separate key so clearing preferences does not silently keep one.
+
+| Setting | Backing implementation |
+| --- | --- |
+| Mic activation (VAD / PTT / PTT+mute) | `web/src/settings/vad.ts` — `AnalyserNode` on the captured track, RMS→dBFS, hysteresis plus a hangback timer, so the gate neither chatters nor cuts you off mid-sentence |
+| Open threshold, hold open, release after | Read by the gate at sample time, so retuning never restarts the `AudioContext` |
+| Input / output device | `Voice.setInputDevice` before capture; `Voice.setOutputDevice` via `HTMLMediaElement.setSinkId` |
+| Push-to-talk key | Replaces a previously hardcoded `Space` |
+| Display name, default server | Prefilled on the join screen |
+
+Two rows are read-only and read from the session rather than stored: `Transport`
+and `Audio slots` are the gateway's. A stored copy could contradict what the
+gateway actually negotiated, and that mismatch is silent — audio slots simply
+stop arriving.
+
+### Not implemented: whisper to a channel
+
+It appears as a read-only row marked *not available*, rather than as a control
+that would not work. Whisper is a server-side concept in Mumble — the server
+attenuates a target channel for the sender — and this client cannot implement it:
+the four audio slots arrive unattributed, because `WireUser` carries no
+speaker-slot field and the gateway's `voicemap` assigns slots without telling the
+browser who is in them. It needs a gateway change first, emitting the
+slot-to-session mapping in the roster.
+
+## Responsive layout
+
+Three tiers. The roster is the first thing worth losing and the last worth
+losing, so it leaves the grid at 1100px and becomes a drawer; the rail carries
+navigation and survives to 860px.
+
+| Width | Change |
+|---|---|
+| ≤ 1100px | Member list becomes a drawer from the right, opened by a header toggle |
+| ≤ 900px | Rail narrows 240 → 200px |
+| ≤ 860px | Rail becomes a drawer from the left |
+| ≤ 560px | Tighter padding, `40px`→`32px` avatar column, topic and occupancy hidden, touch targets 44px |
+
+Off-canvas panels are `inert` while closed, so they are out of the tab order and
+not merely invisible. Escape and the scrim both dismiss them.
 
 ## Transports
 
@@ -233,9 +287,11 @@ Phases, in the order they were built:
 ## Testing
 
 ```sh
-make test       # Go unit and integration tests (integration needs murmur)
-make test-race  # the same under the race detector
-make e2e        # two real browsers through the full voice path
+make test            # Go unit and integration tests (integration needs murmur)
+make test-race       # the same under the race detector
+make e2e             # two real browsers through the full voice path
+make test-join       # the join form regression
+make test-settings   # settings persistence, the VAD gate, and the responsive tiers
 ```
 
 `make e2e` is the one that matters. It drives two headless Chromium instances
@@ -243,6 +299,16 @@ with fake media devices and asserts that audio crossed
 browser → WebRTC → gateway → Mumble's encrypted UDP → server → back, in both
 directions. Every other test covers a single hop and can all pass while the
 system as a whole is broken.
+
+It runs at a fixed 1280px viewport. Below 1100px the member list becomes an
+off-canvas drawer, and the roster assertion reads its text without opening
+anything, so widening is the honest fix — teaching the test to open a drawer
+would have it checking that a toggle works rather than that the roster renders.
+
+`make test-settings` covers the parts the roster test cannot see: that
+preferences survive a reload, that the gateway-owned rows show live session
+values rather than placeholders, that the input level is genuinely sampled, and
+that neither surface develops a horizontal scrollbar at any of ten widths.
 
 ## Configuration
 
