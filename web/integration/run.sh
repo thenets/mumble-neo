@@ -137,9 +137,12 @@ if [ "$ready" != 1 ]; then
 fi
 
 # ------------------------------------------------------------------------- run
-log "driving two real browsers"
+# E2E_TARGET picks which script drives the browsers, so both browser suites run
+# against a stack this script owns instead of one of them needing a hand-started
+# gateway. voice-e2e.mjs is the default because it is the older and broader one.
+log "driving two real browsers (${E2E_TARGET:-voice-e2e.mjs})"
 cd "$root/web"
-node integration/voice-e2e.mjs \
+node "integration/${E2E_TARGET:-voice-e2e.mjs}" \
 	--url "http://127.0.0.1:$gateway_port" \
 	--timeout "${E2E_TIMEOUT:-45000}" \
 	--settle "${E2E_SETTLE:-20000}"

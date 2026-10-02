@@ -16,7 +16,7 @@
 const STORAGE_KEY = 'mumble-neo:settings:v1'
 
 /** Bumped when a field changes shape; an older payload is discarded wholesale. */
-const SCHEMA_VERSION = 1
+const SCHEMA_VERSION = 2
 
 export type MicMode = 'vad' | 'ptt' | 'ptt-mute'
 export type SendKey = 'enter' | 'ctrl-enter'
@@ -60,8 +60,27 @@ export const DEFAULT_SETTINGS: Settings = {
   defaultServerId: '',
   rememberPassword: false,
 
-  micMode: 'ptt',
-  openThresholdDb: -32,
+  // Voice activity, not push to talk. Push to talk was the only mode this app had
+  // before the gate landed and it was left as the default, which makes it the mode
+  // every new deployment hands to somebody who has never seen it -- and its
+  // contract is "nothing you say reaches the server until you hold a key". A
+  // default that requires a hotkey nobody has been told about is indistinguishable
+  // from a broken microphone. Upstream Mumble defaults to voice activity too, and so
+  // does every browser voice chat worth using, so this is the conservative choice:
+  // the modes that need a key remain one click away in the settings.
+  micMode: 'vad',
+  // Measured, not guessed. A person talking at a laptop microphone presents about
+  // -22 dBFS RMS at the capture on the peaks and about -34 dBFS RMS once the
+  // browser's automatic gain control has settled, which is what the gate compares
+  // against. The old -32 sat between those two: the gate opened on the peaks,
+  // closed again a moment later, and once the level settled on the lower figure it
+  // stayed shut for good -- an open socket carrying silence, which is exactly what
+  // a broken microphone looks like from the other side.
+  //
+  // -45 puts the threshold a comfortable margin below an ordinary voice while
+  // staying far above a quiet room, and it is still the middle of the meter's
+  // range, so a user who finds it wrong has room in both directions.
+  openThresholdDb: -45,
   holdOpenMs: 200,
   releaseAfterMs: 500,
   pttKey: 'Space',
@@ -156,8 +175,26 @@ export function loadSettings(): Settings {
     return { ...DEFAULT_SETTINGS }
   }
   const asStored = parsed as Partial<Stored>
+  if (asStored?.version === 1) return migrateFromV1(coerce(asStored.settings))
   if (asStored?.version !== SCHEMA_VERSION) return { ...DEFAULT_SETTINGS }
   return coerce(asStored.settings)
+}
+
+/** The open threshold version 1 shipped as its default. */
+const V1_DEFAULT_OPEN_THRESHOLD_DB = -32
+
+/**
+ * Carry version 1 settings forward.
+ *
+ * Version 1 stored the whole object, defaults included, so its -32 dBFS threshold
+ * -- above what an ordinary voice presents, which kept the gate shut -- would
+ * otherwise outlive the fix for everyone who had ever saved a setting. A threshold
+ * still at that old default is taken as never chosen and moves to the new one; any
+ * other value was the user's and is kept, as is the mic mode.
+ */
+function migrateFromV1(settings: Settings): Settings {
+  if (settings.openThresholdDb !== V1_DEFAULT_OPEN_THRESHOLD_DB) return settings
+  return { ...settings, openThresholdDb: DEFAULT_SETTINGS.openThresholdDb }
 }
 
 export function saveSettings(settings: Settings): void {

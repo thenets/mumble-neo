@@ -6,11 +6,12 @@
  * peers are indistinguishable and any content check can only prove "some audio
  * arrived", which is the same weakness the packet-counting tests had.
  *
- * Each fixture is a pair of tones an octave-and-a-bit apart from the other peer's,
+ * Each fixture is a set of tones an octave-and-a-bit apart from the other peers',
  * gated at a different rate, so a receiver can name the speaker by frequency alone:
  *
  *   alice   440 Hz + 1760 Hz, on for 400ms of every second
  *   bob     660 Hz + 2640 Hz, on for 200ms of every 400ms
+ *   carol   300 + 900 + 2100 Hz, on for 900ms of every 1500ms
  *
  * Two tones rather than one, because the browser runs this through echo
  * cancellation and automatic gain control on the way in -- the same processing a
@@ -21,9 +22,29 @@
  * The gating is a second discriminator: a burst that is audible only 40% of the
  * time cannot be confused with one audible 20% of the time.
  *
+ * carol is the odd one out and exists because of level. alice and bob are recorded
+ * at a peak of about -10 dBFS, which is a *loud* microphone: nobody talks that far
+ * from a laptop mic, and a fixture at that level is happy to open a voice-activity
+ * gate that a real voice never reaches. carol's amplitude is twenty times lower
+ * (peak -44 dBFS, so about -52 dBFS RMS in the file) and the browser's automatic
+ * gain control has to lift it, which is what actually happens to a real capture
+ * chain and lands the signal around -26 dBFS RMS -- an ordinary talking level. The
+ * cadence is speech-shaped rather than metronomic: a long burst and a shorter gap,
+ * the way somebody talks between clauses.
+ *
  * Written by hand rather than shelling out to ffmpeg: it is a header and a loop
  * over a sine function, and adding a dependency or a build step to produce six
  * hundred bytes would be worse than the twenty lines.
+ *
+ * LENGTH IS LOAD-BEARING, and the reason is worth stating before anyone shortens
+ * it. Chromium's `--use-file-for-fake-audio-capture` plays the file ONCE and then
+ * goes quiet: it does not loop, and what follows the end of the file is a steady
+ * -44 dBFS floor that is not silence but also is not the fixture. So a run that
+ * outlasts its fixture stops being able to fail for the reason it is testing, and
+ * every later assertion in it measures the floor instead. The fixtures below are
+ * sized for the slowest script that uses them (default-voice-e2e.mjs, which opens
+ * three separate measurement windows) rather than for the file size they need, and
+ * the way to check is to time a run against `FIXTURE_SECONDS`.
  */
 import { writeFileSync } from 'node:fs'
 
@@ -92,30 +113,41 @@ export function wav(samples) {
   return Buffer.concat([header, samples])
 }
 
-/** The two fixtures, written to disk and returned by path. */
+/** How long every fixture is. See the note at the top: the fake capture is one-shot. */
+export const FIXTURE_SECONDS = 120
+
+/** The three fixtures, written to disk and returned by path. */
 export const VOICES = {
   // 440 and its fourth harmonic: 1760.
-  alice: { frequencies: [440, 1760], onMs: 400, periodMs: 1000, seconds: 30 },
+  alice: { frequencies: [440, 1760], onMs: 400, periodMs: 1000, seconds: FIXTURE_SECONDS },
   // 660 and its fourth harmonic: 2640.
-  bob: { frequencies: [660, 2640], onMs: 200, periodMs: 400, seconds: 30 },
+  bob: { frequencies: [660, 2640], onMs: 200, periodMs: 400, seconds: FIXTURE_SECONDS },
+  // A quiet voice with a speech-shaped cadence. The low amplitude is the whole
+  // point of this one; see the note at the top of the file.
+  carol: { frequencies: [300, 900, 2100], onMs: 900, periodMs: 1500, seconds: FIXTURE_SECONDS, amplitude: 0.006 },
 }
 
 /** Signature tones the detector looks for, keyed by peer name. */
 export const SIGNATURES = {
   alice: [440, 1760],
   bob: [660, 2640],
+  carol: [300, 900, 2100],
 }
 
 /**
- * writeVoices writes both fixtures into a directory.
+ * writeVoices writes the requested fixtures into a directory.
  *
  * The files are regenerated per run rather than committed: a fixture that is edited
- * in place would invalidate every recorded expectation, and 30 seconds of 48kHz
- * audio is about 2.9MB, which does not belong in git either.
+ * in place would invalidate every recorded expectation, and a couple of minutes of
+ * 48kHz audio is megabytes per voice, which does not belong in git either.
+ *
+ * `only` is there because each script needs two of the three, and writing an unused
+ * voice is not free.
  */
-export function writeVoices(dir) {
+export function writeVoices(dir, only) {
   const paths = {}
   for (const [name, spec] of Object.entries(VOICES)) {
+    if (only && !only.includes(name)) continue
     const path = `${dir}/${name}.wav`
     writeFileSync(path, wav(render(spec)))
     paths[name] = path

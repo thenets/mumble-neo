@@ -42,6 +42,12 @@ export default function App() {
   // The gate writes here; PTT reads it. One ref so the VAD effect and the
   // keyboard handlers cannot disagree about who owns the microphone.
   const vadOpenRef = useRef(false)
+  // Whether the *user* wants the microphone closed, as opposed to the gate merely
+  // not having anything to say yet. The distinction is the whole reason a muted
+  // user can get out of being muted: the gate must be allowed to open the
+  // microphone again, and it must not be allowed to open it over the top of a mute
+  // the user asked for.
+  const userMutedRef = useRef(false)
 
   const railNarrow = useNarrow(860)
   // "Always show member list" pushes the drawer's breakpoint up to the same
@@ -50,20 +56,42 @@ export default function App() {
   const membersBreakpoint = settings.alwaysShowMembers ? 860 : 1100
   const membersNarrow = useNarrow(membersBreakpoint)
 
+  /**
+   * applyMute is the only place the application's own mute state changes.
+   *
+   * Three things have to move together or they disagree: the captured track, what
+   * the server is told (so the roster badge is honest for everybody else), and the
+   * flag the gate reads. A mute that missed one of them is a mute the user cannot
+   * undo, which is the failure this indirection exists to prevent.
+   */
+  const applyMute = useCallback((muted: boolean, alsoDeafen = false) => {
+    userMutedRef.current = muted
+    voiceRef.current?.setMuted(muted)
+    controlRef.current?.send({ type: 'mute', enabled: muted })
+    if (alsoDeafen) controlRef.current?.send({ type: 'deaf', enabled: muted })
+  }, [])
+
   const vadActive = settings.micMode === 'vad'
   const vad = useVad(
     stream,
-    vadActive && !state.self?.selfMute,
+    // The gate's liveness must not depend on the mute state it produces. It used
+    // to: the gate closed, that told the server to mark the user muted, the roster
+    // came back saying so, and the next render tore the analyser down -- after
+    // which nothing in the app could ever open the microphone again. A gate that
+    // cannot reopen is a permanently muted user, which is the one outcome a voice
+    // client must never reach.
+    vadActive,
     settings.openThresholdDb,
     settings.releaseAfterMs,
     (open) => {
       vadOpenRef.current = open
-      const voice = voiceRef.current
-      if (!voice) return
-      // The gate owns transmission in VAD mode, so the mic follows the gate
-      // rather than the user's mute latch.
-      voice.setMuted(!open)
-      controlRef.current?.send({ type: 'mute', enabled: !open })
+      // Only the local capture follows the gate. The server is not told, and that
+      // is deliberate: the gate opens and closes several times a sentence, and a
+      // mute message per transition would be a UserState to murmur and a full
+      // roster to every browser, five or six times a second, to describe something
+      // that is not a mute. Speaking is already derived from audio arriving.
+      if (userMutedRef.current) return
+      voiceRef.current?.setMuted(!open)
     },
   )
 
@@ -100,9 +128,18 @@ export default function App() {
       voice.onLocalStream = (s) => setStream(s)
       voice.setAutoGain(settings.autoGain)
 
+      // A mode that gates the microphone on a key has to start with it closed, or
+      // it is a mode that says the opposite of what it does. The capture does not
+      // exist yet, so the flag is all that can be set here; the track is muted the
+      // moment it does, and the server is told once the control channel is open
+      // enough to be written to.
+      const pttMode = settings.micMode !== 'vad'
+      if (pttMode) userMutedRef.current = true
+
       try {
         // The microphone first: a denial here is clearer than a failure later.
         await voice.requestMicrophone()
+        if (pttMode) voice.setMuted(true)
         dispatch({ type: 'mic', granted: true })
         dispatch({ type: 'unlockAudio' })
 
@@ -123,6 +160,11 @@ export default function App() {
                 serverAddress: msg.serverAddress,
               })
               dispatch({ type: 'phase', phase: 'negotiating' })
+              // The gateway's Mumble session starts unmuted, so a key-gated mode has
+              // to state its own silence or the roster tells everybody else the user
+              // is live while their track carries nothing. Re-sent on every welcome,
+              // because a reconnect means a brand new session on the far side.
+              if (pttMode) control.send({ type: 'mute', enabled: true })
               if (!negotiatedRef.current) {
                 negotiatedRef.current = true
                 void negotiate(control, voice)
@@ -194,9 +236,9 @@ export default function App() {
         dispatch({ type: 'phase', phase: 'idle' })
       }
     },
-    // settings is read for device + AGC + rememberPassword at join time only, so
-    // re-creating this on every settings keystroke would be wrong: the capture
-    // has to happen once, on the gesture.
+    // settings is read for device + AGC + mic mode + rememberPassword at join time
+    // only, so re-creating this on every settings keystroke would be wrong: the
+    // capture has to happen once, on the gesture.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   )
@@ -250,19 +292,16 @@ export default function App() {
 
       if (e.code === 'KeyM') {
         e.preventDefault()
-        const muted = !self.selfMute
-        voiceRef.current?.setMuted(muted)
-        controlRef.current?.send({ type: 'mute', enabled: muted })
+        applyMute(!self.selfMute)
       } else if (e.code === 'KeyD') {
         e.preventDefault()
-        const deafened = !self.selfDeaf
-        voiceRef.current?.setMuted(deafened)
-        controlRef.current?.send({ type: 'deaf', enabled: deafened })
+        // Deafening implies muting, which is why they are not independent here.
+        applyMute(!self.selfDeaf, true)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [])
+  }, [applyMute])
 
   // The tile polls for stats through a window event rather than a prop, so the
   // polling cadence lives with the thing that needs it.
@@ -276,18 +315,6 @@ export default function App() {
     // Voice-activity mode owns the microphone, so the keyboard must not also
     // toggle it: that would fight the gate and produce a stuck-open mic.
     if (settings.micMode === 'vad') return
-    const open = () => {
-      const self = selfRef.current
-      if (!self) return
-      if (self.selfMute) {
-        voiceRef.current?.setMuted(false)
-        controlRef.current?.send({ type: 'mute', enabled: false })
-      }
-    }
-    const close = () => {
-      voiceRef.current?.setMuted(true)
-      controlRef.current?.send({ type: 'mute', enabled: true })
-    }
     const typing = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null
       return t?.tagName === 'INPUT' || t?.tagName === 'TEXTAREA'
@@ -295,12 +322,12 @@ export default function App() {
     const down = (e: KeyboardEvent) => {
       if (e.code !== settings.pttKey || typing(e)) return
       e.preventDefault()
-      open()
+      applyMute(false)
     }
     const up = (e: KeyboardEvent) => {
       if (e.code !== settings.pttKey || typing(e)) return
       e.preventDefault()
-      close()
+      applyMute(true)
     }
     window.addEventListener('keydown', down)
     window.addEventListener('keyup', up)
@@ -308,29 +335,19 @@ export default function App() {
       window.removeEventListener('keydown', down)
       window.removeEventListener('keyup', up)
     }
-  }, [settings.micMode, settings.pttKey])
+  }, [settings.micMode, settings.pttKey, applyMute])
 
-  // Switching out of VAD mode must not leave the mic held open by the gate.
+  // Switching out of voice activity must not leave the microphone held open by the
+  // gate, and switching into a key-gated mode must close it. Both are the same
+  // statement: the transmission state belongs to the mode.
   const prevMicMode = useRef(settings.micMode)
   useEffect(() => {
-    if (prevMicMode.current === 'vad' && settings.micMode !== 'vad') {
+    if (prevMicMode.current !== settings.micMode) {
       vadOpenRef.current = false
-      voiceRef.current?.setMuted(true)
-      controlRef.current?.send({ type: 'mute', enabled: true })
+      applyMute(settings.micMode !== 'vad')
     }
     prevMicMode.current = settings.micMode
-  }, [settings.micMode])
-
-  // A mute pressed by hand must also stop the gate, or the next sample would
-  // reopen the mic the user just closed.
-  const prevMute = useRef(state.self?.selfMute)
-  useEffect(() => {
-    const muted = state.self?.selfMute
-    if (muted === true && prevMute.current !== true && vadActive) {
-      vadOpenRef.current = false
-    }
-    prevMute.current = muted
-  }, [state.self?.selfMute, vadActive])
+  }, [settings.micMode, applyMute])
 
   // Device changes need a live capture to take effect, which means a new stream
   // on the existing peer connection's track rather than a second one.
@@ -525,13 +542,9 @@ export default function App() {
         vadOpen={vadActive && vad.open}
         onMute={(muted) => {
           if (muted) vadOpenRef.current = false
-          voiceRef.current?.setMuted(muted)
-          controlRef.current?.send({ type: 'mute', enabled: muted })
+          applyMute(muted)
         }}
-        onDeaf={(deafened) => {
-          voiceRef.current?.setMuted(deafened)
-          controlRef.current?.send({ type: 'deaf', enabled: deafened })
-        }}
+        onDeaf={(deafened) => applyMute(deafened, true)}
         onAutoGain={(enabled) => set('autoGain', enabled)}
         onDisconnect={() => {
           controlRef.current?.close()

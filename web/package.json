@@ -9,6 +9,7 @@
     "typecheck": "tsc --noEmit",
     "e2e": "node e2e.mjs",
     "e2e:real": "node integration/voice-e2e.mjs",
+    "e2e:default": "node integration/default-voice-e2e.mjs",
     "test:join": "node join-test.mjs",
     "preview": "vite preview",
     "test:settings": "node settings-test.mjs"

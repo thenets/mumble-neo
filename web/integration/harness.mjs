@@ -14,7 +14,7 @@ import { join } from 'node:path'
 import { chromium } from 'playwright'
 
 import { writeVoices, SIGNATURES } from './wav.mjs'
-import { initScript, ATTACH, MEASURE, STATS, OUTBOUND } from './audio.mjs'
+import { initScript, ATTACH, MEASURE, STATS, OUTBOUND, MIC, MIC_LEVEL } from './audio.mjs'
 
 /**
  * Chrome flags shared by every peer.
@@ -42,8 +42,9 @@ export class Harness {
    * @param {string} opts.url          gateway origin
    * @param {number} opts.timeout      ms to wait for anything at all
    * @param {number} opts.settle       ms to let audio establish before measuring
+   * @param {string[]} [opts.voices]   fixtures to synthesise; all of them by default
    */
-  constructor({ url, timeout, settle }) {
+  constructor({ url, timeout, settle, voices }) {
     this.url = url
     this.timeout = timeout
     this.settle = settle
@@ -61,7 +62,7 @@ export class Harness {
     }
     this.peers = []
     this.dir = mkdtempSync(join(tmpdir(), 'mumble-neo-e2e-'))
-    this.voices = writeVoices(this.dir)
+    this.voices = writeVoices(this.dir, voices)
     this.failures = []
   }
 
@@ -112,6 +113,11 @@ export class Harness {
    * the server picker and the handshake are all exercised. A test that opened the
    * websocket itself would be a second implementation of the client, and would
    * pass while the actual client was broken.
+   *
+   * Each browser gets a brand new context, so its localStorage is empty and the
+   * app starts on the defaults a first-time visitor gets. That is the point rather
+   * than an accident of setup: a test that seeds preferences is testing the
+   * preferences, not the defaults.
    */
   async join({ name, voice, serverId, serverAddress }) {
     const wav = this.voices[voice]
@@ -133,6 +139,14 @@ export class Harness {
     await page.addInitScript(initScript)
     await page.goto(this.url, { waitUntil: 'domcontentloaded' })
     await page.waitForSelector('#display-name', { timeout: this.timeout })
+
+    // Read before anything is typed, because joining itself writes a payload: the app
+    // remembers the display name on the way in. A first-time visitor is one whose
+    // storage was empty at this point, not one whose storage is empty afterwards.
+    const storageAtStart = await page.evaluate(() => ({
+      keys: Object.keys(localStorage),
+      length: localStorage.length,
+    }))
 
     // Wait for the server list before touching anything.
     //
@@ -166,6 +180,7 @@ export class Harness {
       context,
       page,
       errors,
+      storageAtStart,
 
       /** taps attaches analysers to the inbound tracks. */
       taps: () => page.evaluate(ATTACH),
@@ -178,6 +193,24 @@ export class Harness {
 
       /** measure samples the decoded audio at the signature frequencies. */
       measure: (freqs) => page.evaluate(MEASURE, freqs),
+
+      /** mic reads the capture side: the constraints asked for, and the track state. */
+      mic: () => page.evaluate(MIC),
+
+      /** micLevel reads the live input level in dBFS, after the browser's own processing. */
+      micLevel: () => page.evaluate(MIC_LEVEL),
+
+      /** settings reads the app's persisted preferences, or null if it has written none. */
+      settings: () =>
+        page.evaluate(() => {
+          const raw = localStorage.getItem('mumble-neo:settings:v1')
+          if (!raw) return null
+          try {
+            return JSON.parse(raw).settings ?? null
+          } catch {
+            return { error: 'unparseable' }
+          }
+        }),
 
       /** gatewayStats reads the counters the gateway published to this browser. */
       gatewayStats: () =>
@@ -303,6 +336,46 @@ export class Harness {
       await sleep(200)
     }
     return { silent: true, peakRms }
+  }
+
+  /**
+   * inputLevel samples a peer's own microphone and reports the median level in dBFS.
+   *
+   * The median is over the frames that carried something, because a speech fixture
+   * is silent between phrases and a mean over the whole window would describe the
+   * pause rather than the voice. This is the number a voice-activity threshold is
+   * compared against, so it is also the honest way to answer "would this person
+   * open the gate this app ships with".
+   *
+   * `openFraction` is the proportion of samples where the outgoing track was
+   * enabled. Under a voice-activity gate it is legitimately below one -- the gate
+   * closes between phrases -- so the claim to test is that it is above zero, not
+   * that it is one. A snapshot of the flag would be either a flake or a lie
+   * depending on when it was taken.
+   */
+  async inputLevel(peer, within = 3000) {
+    const deadline = Date.now() + within
+    const frames = []
+    let open = 0
+    let total = 0
+    while (Date.now() < deadline) {
+      const sample = await peer.micLevel()
+      if (!sample.error) {
+        total++
+        if (sample.trackEnabled) open++
+        // Above the noise floor the analyser can resolve. Anything under it is a
+        // pause, not a quiet voice.
+        if (sample.db > -70) frames.push(sample.db)
+      }
+      await sleep(120)
+    }
+    frames.sort((a, b) => a - b)
+    return {
+      median: frames.length ? frames[Math.floor(frames.length / 2)] : null,
+      peak: frames.length ? frames[frames.length - 1] : null,
+      frames: frames.length,
+      openFraction: total ? open / total : 0,
+    }
   }
 
   /** say types a chat message into the real UI. */

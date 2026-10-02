@@ -88,6 +88,7 @@ export function createVad(options: VadOptions): VadControl {
   let analyser: AnalyserNode | null = null
   let source: MediaStreamAudioSourceNode | null = null
   let buffer: Float32Array<ArrayBuffer> | null = null
+  let monitor: MediaStreamTrack | null = null
 
   const emit = () => {
     for (const fn of listeners) fn({ open, db, clipping: db >= -3 })
@@ -166,7 +167,27 @@ export function createVad(options: VadOptions): VadControl {
       analyser.fftSize = 1024
       analyser.smoothingTimeConstant = 0.5
       buffer = new Float32Array(analyser.fftSize)
-      source = context.createMediaStreamSource(stream)
+      // Observed through a clone rather than through the track that is transmitted.
+      //
+      // A disabled track produces silence, and this gate's whole job is to disable
+      // that track when the user stops talking. Tapping the track itself therefore
+      // starves the gate's own input: the moment the gate closes, the level reads
+      // the floor forever, so it can never see the next word and never opens again.
+      // The user is muted for the rest of the session and RTP keeps flowing,
+      // carrying silence, which is exactly the shape of "nobody can hear me".
+      //
+      // A clone shares the capture -- same device, same echo cancellation, noise
+      // suppression and gain control, no second getUserMedia and no second stream
+      // for the encoder -- but its enabled flag is its own. The gate watches the
+      // clone, which stays enabled, and closes the original.
+      const captured = stream.getAudioTracks()[0]
+      if (captured) {
+        monitor = captured.clone()
+        monitor.enabled = true
+        source = context.createMediaStreamSource(new MediaStream([monitor]))
+      } else {
+        source = context.createMediaStreamSource(stream)
+      }
       source.connect(analyser)
       // Deliberately not connected to the destination. The analyser only needs
       // to observe; routing it out would double the user's own voice back at them.
@@ -181,6 +202,10 @@ export function createVad(options: VadOptions): VadControl {
     releaseTimer = 0
     source?.disconnect()
     source = null
+    // The clone holds a second reference to the capture. Left alone it would keep
+    // the device open after the session is gone.
+    monitor?.stop()
+    monitor = null
     analyser = null
     buffer = null
     void context?.close()

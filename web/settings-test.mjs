@@ -91,7 +91,7 @@ try {
   await page.locator('.row', { hasText: 'Always show member list' }).locator('.switch').click()
   await page.waitForTimeout(400)
   const stored = await page.evaluate(() => localStorage.getItem('mumble-neo:settings:v1'))
-  check('settings persist to localStorage', !!stored && stored.includes('"version":1'))
+  check('settings persist to localStorage', !!stored && stored.includes('"version":2'))
 
   await page.reload({ waitUntil: 'domcontentloaded' })
   await page.waitForSelector('#display-name', { timeout: 20000 })
@@ -113,7 +113,11 @@ try {
   await tocItem('Voice').click()
   await page.waitForTimeout(300)
   const defaultMode = await page.locator('input[name="mic-mode"]:checked').inputValue()
-  check('mic activation defaults to push to talk', defaultMode === 'ptt', defaultMode)
+  // Voice activity, not push to talk. A default that needs a hotkey hands every new
+  // user a silent microphone and no way to tell that is why; see the note in
+  // web/src/settings/store.ts and web/integration/default-voice-e2e.mjs, which is
+  // where the consequence is tested.
+  check('mic activation defaults to voice activity', defaultMode === 'vad', defaultMode)
 
   const levelBefore = await page.locator('.level-value').innerText()
   await page.waitForTimeout(1500)

@@ -219,8 +219,8 @@ live under a separate key so clearing preferences does not silently keep one.
 
 | Setting | Backing implementation |
 | --- | --- |
-| Mic activation (VAD / PTT / PTT+mute) | `web/src/settings/vad.ts` — `AnalyserNode` on the captured track, RMS→dBFS, hysteresis plus a hangback timer, so the gate neither chatters nor cuts you off mid-sentence |
-| Open threshold, hold open, release after | Read by the gate at sample time, so retuning never restarts the `AudioContext` |
+| Mic activation (VAD / PTT / PTT+mute) | `web/src/settings/vad.ts` — `AnalyserNode` on the captured track, RMS→dBFS, hysteresis plus a hangback timer, so the gate neither chatters nor cuts you off mid-sentence. **Defaults to voice activity.** Push to talk was this app's first and only mode and stayed the default when the gate landed, which made "hold a key nobody has been told about" the first thing every new deployment asked of its users |
+| Open threshold (−45 dBFS), hold open, release after | Read by the gate at sample time, so retuning never restarts the `AudioContext`. The default is measured: an ordinary voice presents about −34 dBFS RMS at the capture once the browser's gain control has settled, so a threshold above that closes the gate on ordinary speech and leaves RTP flowing with silence in it |
 | Input / output device | `Voice.setInputDevice` before capture; `Voice.setOutputDevice` via `HTMLMediaElement.setSinkId` |
 | Push-to-talk key | Replaces a previously hardcoded `Space` |
 | Display name, default server | Prefilled on the join screen |
@@ -229,6 +229,14 @@ Two rows are read-only and read from the session rather than stored: `Transport`
 and `Audio slots` are the gateway's. A stored copy could contradict what the
 gateway actually negotiated, and that mismatch is silent — audio slots simply
 stop arriving.
+
+The gate watches a **clone** of the captured track rather than the track itself.
+That is not a detail: a disabled track renders silence, so a gate that both
+observes and disables the same track starves its own input the moment it closes,
+and can never open again. RTP keeps flowing in that state, carrying silence, which
+is indistinguishable from a broken microphone. A clone shares the device and the
+browser's own processing but has its own enabled flag, so the gate keeps watching a
+microphone it has switched off.
 
 ### Not implemented: whisper to a channel
 
@@ -292,6 +300,7 @@ make test-race       # the same under the race detector
 make integration     # end-to-end: real murmur, real gateway, real WebRTC peers
 make integration-race
 make e2e-real        # two real browsers, each with its own audio fixture
+make e2e-default     # two real browsers, a first-time user on the shipped defaults
 make e2e             # the older browser test (needs a gateway already running)
 make test-join       # the join form regression
 make test-settings   # settings persistence, the VAD gate, and the responsive tiers
@@ -344,6 +353,20 @@ produces real silence, and that unmuting brings the voice back.
 
 `make e2e-real` starts its own murmur and gateway on free ports and tears them
 down afterwards, so it is a test rather than a thing you have to set up first.
+
+### What `make e2e-default` is for
+
+`make e2e-real` proves audio crosses the path. It cannot answer whether a person
+who has just deployed this, opened it for the first time and started talking is
+heard, because that question is settled long before the first packet moves: by the
+defaults the app ships, by a microphone at a level a laptop actually produces, and
+by whether a keypress the user pressed for unrelated reasons silences them.
+
+So it is the same two-browser proof with the defaults left alone — empty storage, no
+settings page, no key held — and a fixture twenty times quieter than the other two,
+so the browser's gain control has to lift it the way it lifts a real voice. It is
+the suite that would have caught a default that hands every new user a silent
+microphone, and the gate that can only ever open once.
 
 ### What the old `make e2e` covers
 

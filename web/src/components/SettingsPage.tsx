@@ -502,7 +502,11 @@ function LevelMeter({
         </div>
         <div className="level-scale">
           <span>−60</span>
-          <span>−33</span>
+          {/* The middle tick is the shipped threshold rather than an arbitrary
+              number in the middle of the range: a scale that does not mark where
+              the default sits sends people hunting for a setting they have not
+              changed. Kept in step with DEFAULT_SETTINGS.openThresholdDb. */}
+          <span>−45</span>
           <span>−6 dBFS</span>
         </div>
       </div>

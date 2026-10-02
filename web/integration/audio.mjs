@@ -33,6 +33,14 @@
  * inbound tracks afterwards. A Proxy is used rather than a wrapper function
  * because a wrapper loses the constructor's statics and prototype, and
  * application code does use both.
+ *
+ * It also records the stream handed back by getUserMedia, which is the only way to
+ * ask the two questions a capture-side test needs to ask without an instrumentation
+ * hook in web/src: is the outgoing track enabled right now, and how loud is the
+ * microphone the browser actually built out of the fixture. The latter matters
+ * because the fixture's amplitude on disk is not the level the browser presents --
+ * echo cancellation, noise suppression and automatic gain control all sit in
+ * between, and they move it by tens of decibels.
  */
 export function initScript() {
   window.__neoPeers = []
@@ -46,6 +54,87 @@ export function initScript() {
       return pc
     },
   })
+
+  const devices = navigator.mediaDevices
+  if (devices && !devices.__neoWrapped) {
+    const capture = devices.getUserMedia.bind(devices)
+    devices.getUserMedia = async (constraints) => {
+      const stream = await capture(constraints)
+      window.__neoCapture = { constraints, stream }
+      return stream
+    }
+    devices.__neoWrapped = true
+  }
+}
+
+/**
+ * MIC is evaluated in the page to read the capture side.
+ *
+ * It reports the constraints the app asked for and whether the outgoing track is
+ * enabled, which together distinguish the two ways a user can be silenced: the
+ * browser is capturing nothing at all, or it is capturing and the application has
+ * muted the track. They look identical in every packet counter, because a disabled
+ * track still produces RTP.
+ */
+export const MIC = () => {
+  const capture = window.__neoCapture
+  if (!capture) return { error: 'no getUserMedia yet' }
+  const tracks = capture.stream.getAudioTracks()
+  return {
+    constraints: capture.constraints,
+    tracks: tracks.map((t) => ({
+      label: t.label,
+      enabled: t.enabled,
+      readyState: t.readyState,
+      settings: t.getSettings(),
+    })),
+  }
+}
+
+/**
+ * MIC_LEVEL is evaluated in the page to measure the live input level in dBFS.
+ *
+ * The analyser hangs off the captured stream rather than off a file, so it sees what
+ * the browser's capture chain produced: that is the level the application's own
+ * voice-activity gate will compare against its threshold, and the level a real
+ * microphone would be presenting.
+ *
+ * The analyser is connected to a zero gain and then to the destination, because an
+ * analyser nothing pulls from may never be rendered and would read as silence --
+ * a false negative that looks exactly like a broken microphone.
+ */
+export const MIC_LEVEL = () => {
+  const capture = window.__neoCapture
+  if (!capture) return { error: 'no getUserMedia yet' }
+  if (!window.__neoMic) {
+    const ac = new AudioContext({ sampleRate: 48000 })
+    const source = ac.createMediaStreamSource(capture.stream)
+    const analyser = ac.createAnalyser()
+    analyser.fftSize = 2048
+    // The gate smooths its own reading; a raw frame is jittery enough that the
+    // median of a few dozen of them is a far better summary than any single one.
+    analyser.smoothingTimeConstant = 0
+    const sink = ac.createGain()
+    sink.gain.value = 0
+    source.connect(analyser)
+    analyser.connect(sink)
+    sink.connect(ac.destination)
+    window.__neoMic = { ac, analyser, buffer: new Float32Array(analyser.fftSize) }
+  }
+  const { ac, analyser, buffer } = window.__neoMic
+  if (ac.state === 'suspended') ac.resume().catch(() => undefined)
+  analyser.getFloatTimeDomainData(buffer)
+  let energy = 0
+  for (const v of buffer) energy += v * v
+  const rms = Math.sqrt(energy / buffer.length)
+  return {
+    rms,
+    db: rms > 0 ? 20 * Math.log10(rms) : -120,
+    state: ac.state,
+    // A disabled track renders silence forever, which is worth telling apart from
+    // a quiet room: one is the application's doing, the other is the user's.
+    trackEnabled: capture.stream.getAudioTracks()[0]?.enabled ?? null,
+  }
 }
 
 /**

@@ -9,7 +9,7 @@ NPM   ?= npm
 BIN   := gateway/bin/mumble-neo-gateway
 
 .DEFAULT_GOAL := help
-.PHONY: help server tools test test-race e2e e2e-real test-join test-settings integration integration-race mumblectl web web-dev gateway run clean screenshare screenshare-test dev
+.PHONY: help server tools test test-race e2e e2e-real e2e-default test-join test-settings integration integration-race mumblectl web web-dev gateway run clean screenshare screenshare-test dev
 
 help: ## List available targets
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) \
@@ -35,6 +35,9 @@ e2e: ## Drive two real browsers through the full voice path (needs server + gate
 
 e2e-real: ## Real browsers with distinct audio fixtures (starts its own murmur + gateway)
 	./web/integration/run.sh
+
+e2e-default: ## Real browsers, a first-time user on the defaults and a speech-level mic
+	E2E_TARGET=default-voice-e2e.mjs ./web/integration/run.sh
 
 test-join: ## Check the join form is usable (needs the gateway running)
 	cd web && $(NPM) run test:join
