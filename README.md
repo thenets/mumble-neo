@@ -301,6 +301,7 @@ make integration     # end-to-end: real murmur, real gateway, real WebRTC peers
 make integration-race
 make e2e-real        # two real browsers, each with its own audio fixture
 make e2e-default     # two real browsers, a first-time user on the shipped defaults
+make e2e-speaker     # record a real audio output and prove what was played
 make e2e             # the older browser test (needs a gateway already running)
 make test-join       # the join form regression
 make test-settings   # settings persistence, the VAD gate, and the responsive tiers
@@ -367,6 +368,45 @@ settings page, no key held — and a fixture twenty times quieter than the other
 so the browser's gain control has to lift it the way it lifts a real voice. It is
 the suite that would have caught a default that hands every new user a silent
 microphone, and the gate that can only ever open once.
+
+### What `make e2e-speaker` is for
+
+Everything above measures audio from *inside* the browser, by tapping the
+`RTCRtpReceiver` tracks. That cannot see the speaker: a media element that
+rendered one of four voice slots, or nothing at all, would pass all of it.
+
+So this one runs Chromium against a real audio output -- a PulseAudio null sink in
+a container, with the sink's monitor recorded to a WAV -- and asks which of the
+known fixture tones are actually in the recording. It runs without
+`--autoplay-policy=no-user-gesture-required`, which the other browser tests pass
+and which would hide an autoplay failure, and it mutes the browsers that are only
+there to talk, since a talker renders the others' voices out of its own speakers.
+
+It needs Docker, and skips cleanly without it. Every default scenario passes:
+
+| Scenario | What it shows |
+| --- | --- |
+| `element-tone` | the harness hears a single media element |
+| `talker-output-is-silent` | a talker browser cannot contaminate the recording |
+| `multitrack-separate-elements`, `webrtc-separate-elements` | controls for the two below |
+| `app-one-talker`, `app-late-talker` | one speaker is audible, including one who starts later |
+| `app-two-talkers`, `app-four-talkers` | every simultaneous speaker is audible, up to all four slots |
+| `app-no-gesture` | the app plays without any user gesture |
+| `app-element-pause` | the app's media elements are the only thing writing to the output |
+| `app-output-device` | choosing an output device keeps playing |
+
+Two further scenarios characterise Chromium and fail by design, so they run only
+by name (`make e2e-speaker-one SCENARIO=...`): `multitrack-one-element` (one
+element given a multi-track stream of *oscillator* tracks renders only the first)
+and `webrtc-one-mixed-stream` (remote WebRTC tracks mixed through an AudioContext
+render silence). They are why the app does not mix through Web Audio. Remote
+WebRTC tracks sharing one element are all rendered, which `app-four-talkers`
+proves.
+
+A caution recorded because it cost a wrong conclusion: an earlier version of this
+harness gave every talker alice's fixture, so the second speaker was "inaudible"
+at its own frequency and the app looked like it dropped every slot after the
+first. Each talker now captures its own fixture.
 
 ### What the old `make e2e` covers
 
