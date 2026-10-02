@@ -31,11 +31,9 @@
   --radius: 8px;
   --radius-lg: 12px;
 
-  --shadow:   0 8px 24px rgb(0 0 0 / 0.32);
   --shadow-sm: 0 2px 8px  rgb(0 0 0 / 0.24);
 
-  --rail-width: 240px;
-  --members-width: 232px;
+  --toc-width: 232px;            /* settings table of contents, left column */
   --tile-height: 54px;
 
   --focus-ring: 0 0 0 3px rgb(88 101 242 / 0.3);
@@ -88,62 +86,122 @@ input, select { font: inherit; color: inherit; }
 
 /* ══════════════════════════════════════════════════════════════════════════
  * Shell — the app grid, so this page sits in the same frame as the
- * conversation view. The settings page occupies the main column; the rail
- * and members rail are kept so the layout reads as the same product.
+ * conversation view. Settings is a full-surface page, not a channel: the
+ * channel rail and the "In voice" roster are both dropped, and what replaces
+ * the left column is a table of contents for the settings sections themselves.
+ * The voice bar stays — connection state and mic controls are not channel
+ * context.
  * ══════════════════════════════════════════════════════════════════════════ */
 .app { display: grid; grid-template-rows: 1fr auto; height: 100%; min-height: 0; }
 .workspace {
   display: grid;
-  grid-template-columns: var(--rail-width) 1fr var(--members-width);
+  grid-template-columns: var(--toc-width) 1fr;
+  /* An off-canvas panel translated past the viewport edge extends the document's
+     scroll width even though nothing is scrollable there. `clip` contains the
+     overflow without creating a scroll container; `hidden` would clip, but the
+     track would still be measured as overflowing in some engines. */
+  overflow-x: clip;
+  /* The row must be bounded. Left implicit it is `auto`, which grows to the
+     full height of the settings column (~2000px); .main then stretches past
+     the shell, .settings-scroll never overflows, and body { overflow: hidden }
+     cuts the bottom of the page off with no way to reach it. minmax(0, 1fr)
+     pins the row to the shell height and lets the column scroll instead. */
+  grid-template-rows: minmax(0, 1fr);
   min-height: 0;
 }
 
-.rail {
-  display: flex; flex-direction: column; min-height: 0;
-  background: var(--bg-rail); border-right: 1px solid rgb(0 0 0 / 0.3);
+/* ────────────────────────────────────────────────────── table of contents ──
+ * Same column grammar as the channel rail — rail surface, 48px header with the
+ * seam, and rows that hover, latch and carry a 12px count on the right — so
+ * the left edge of this page reads as the same product. Nothing here is a
+ * channel: no hash, and the count is the number of settings rows in the
+ * section, which is the thing a reader actually wants before clicking.
+ * ────────────────────────────────────────────────────────────────────────── */
+.toc {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg-rail);
+  border-right: 1px solid rgb(0 0 0 / 0.3);
 }
-.rail-header {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  height: 48px; padding: 0 16px; font-weight: 600; font-size: 15px;
-  border-bottom: 1px solid rgb(255 255 255 / 0.06); box-shadow: var(--shadow-sm); flex: none;
+.toc-header {
+  display: flex;
+  align-items: center;
+  height: 48px;
+  flex: none;
+  padding: 0 16px;
+  /* The uppercase section-label pattern, in the header band, so it lands on
+     the same seam as the page title beside it. */
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+  border-bottom: 1px solid rgb(0 0 0 / 0.3);
+  box-shadow: var(--shadow-sm);
 }
-.rail-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 8px 16px; }
-.channel-group-label, .member-group-label {
-  padding: 16px 8px 4px; font-size: 11px; font-weight: 700;
-  letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-faint);
-}
-.channel-group-label.is-first { padding-top: 4px; }
-.channel {
-  display: flex; align-items: center; gap: 6px; width: 100%; padding: 7px 8px;
-  border-radius: 4px; color: var(--text-muted); text-align: left;
+.toc-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 8px; }
+.toc-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  /* Channel-row metrics: 7px 8px on a 4px radius. */
+  padding: 7px 8px;
+  border-radius: 4px;
+  color: var(--text-muted);
+  text-align: left;
   transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease;
 }
-.channel:hover { background: rgb(255 255 255 / 0.04); color: var(--text); }
-.channel.is-current { background: var(--bg-active); color: #fff; }
-.channel-hash { font-size: 18px; line-height: 1; opacity: 0.65; flex: none; width: 18px; text-align: center; }
-.channel-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.channel-count { font-size: 12px; color: var(--text-faint); font-variant-numeric: tabular-nums; flex: none; }
+.toc-item:hover { background: rgb(255 255 255 / 0.04); color: var(--text); }
+.toc-item.is-active { background: var(--bg-active); color: #fff; }
+.toc-item-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ─────────────────────────────────────────────────────────── settings page ─ */
 .main {
   display: grid;
-  grid-template-rows: 48px 1fr;
+  grid-template-rows: 48px minmax(0, 1fr);
   min-height: 0;
   min-width: 0;
   background: var(--bg-panel);
 }
 .main-header {
-  display: flex; align-items: center; gap: 8px; padding: 0 16px;
+  display: flex; align-items: center; gap: 8px;
+  /* On the same measure as the card stack, not the window edge. With no rail
+     and no roster the page is one centred column, so a 16px-padded title
+     would sit ~600px left of the cards at 1920px. Padding rather than width,
+     so the header's bottom border still spans the whole shell.
+     max(24px, (100% - 672px) / 2) resolves to the card's left edge at every
+     viewport: the measure plus gutter once there is room, the gutter alone
+     below it. */
+  padding: 0 max(24px, calc((100% - 672px) / 2));
   border-bottom: 1px solid rgb(0 0 0 / 0.3); box-shadow: var(--shadow-sm);
   font-weight: 600; flex: none;
 }
 .main-header .topic { color: var(--text-muted); font-weight: 400; }
 .main-header .spacer { flex: 1; }
 
+/* Scroll affordance: on a near-black surface a default scrollbar reads as
+   "there is nothing more below". The thumb is --bg-active on --bg-panel;
+   hover lifts it to --meta so the affordance gets brighter, never dimmer. */
 .settings-scroll {
   min-height: 0;
   overflow-y: auto;
   padding: 24px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--bg-active) transparent;
+}
+.settings-scroll::-webkit-scrollbar { width: 10px; }
+.settings-scroll::-webkit-scrollbar-track { background: transparent; }
+.settings-scroll::-webkit-scrollbar-thumb {
+  background: var(--bg-active);
+  background-clip: padding-box;
+  border: 3px solid transparent;
+  border-radius: 9999px;
+}
+.settings-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--text-faint);
+  background-clip: padding-box;
 }
 .settings {
   width: min(720px, 100%);
@@ -191,6 +249,19 @@ input, select { font: inherit; color: inherit; }
 .row-hint { margin: 0; font-size: 13px; color: var(--text-muted); }
 .row-control { display: flex; align-items: center; gap: 8px; flex: none; }
 .row.is-readonly .row-name { color: var(--text-muted); }
+/* Some controls need the full measure of the card — a level meter is not a
+   220px field. Same stacking the ≤560px breakpoint applies to every row. */
+.row.is-stacked { grid-template-columns: 1fr; align-items: start; gap: 12px; }
+.row.is-stacked .row-control { width: 100%; }
+/* The segmented control is ~350px wide — wider than the 560px breakpoint's
+   label column, so its row stacks earlier than the rest. */
+@media (max-width: 720px) {
+  .row.is-wide { grid-template-columns: 1fr; align-items: start; gap: 10px; }
+}
+/* Rows that only apply to one mic mode. Kept in the DOM so their state is
+   stable across mode changes; hidden with display:none, never collapsed to a
+   zero-height row that still draws its divider. */
+.row.is-mode-hidden { display: none; }
 .row-readonly-tag {
   font-size: 11px; color: var(--text-faint);
   border: 1px solid rgb(255 255 255 / 0.1);
@@ -198,7 +269,104 @@ input, select { font: inherit; color: inherit; }
   padding: 1px 8px;
 }
 
+.visually-hidden {
+  position: absolute; width: 1px; height: 1px;
+  padding: 0; margin: -1px; overflow: hidden;
+  clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+
 /* ── controls: all reuse the shipped vocabulary, nothing new ────────────── */
+
+/* Segmented — three modes, one choice. Real radios so keyboard, focus and
+   form semantics come free; the segmented look is the DS's 13px muted-on-
+   raised track with the latched --bg-active pill for the checked segment. */
+.segmented {
+  display: inline-flex;
+  gap: 3px;
+  margin: 0;
+  min-width: 0;
+  padding: 3px;
+  background: var(--bg-raised);
+  border: 1px solid rgb(0 0 0 / 0.3);
+  border-radius: var(--radius);
+}
+.segmented label { position: relative; display: flex; }
+.segmented input {
+  position: absolute;
+  width: 1px; height: 1px;
+  margin: 0;
+  opacity: 0;
+}
+.segmented span {
+  display: block;
+  padding: 6px 12px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-muted);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease;
+}
+.segmented label:hover span { color: var(--text); }
+.segmented input:checked + span {
+  background: var(--bg-active);
+  color: var(--text);
+  font-weight: 600;
+}
+.segmented input:focus-visible + span { box-shadow: var(--focus-ring); }
+
+/* Level meter — the one direct-manipulation control on the page. The threshold
+   marker is the thing you grab; the slider two rows down is the same value in
+   keyboard-reachable form, and both write to the same input.
+   Colour discipline: green means speaking and nothing else, and this meter is
+   not speaking, so the fill is grey and brightens when the gate opens.
+   --warning is a quality warning, which is exactly what clipping is. */
+.level { display: flex; flex-direction: column; gap: 10px; width: 100%; }
+.level-readout {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.level-readout .level-state { font-weight: 600; color: var(--text); }
+.level-readout.is-clipping .level-state { color: var(--warning); }
+.level-track {
+  position: relative;
+  height: 12px;
+  border-radius: 9999px;
+  background: var(--bg-raised);
+  border: 1px solid rgb(0 0 0 / 0.3);
+  cursor: ew-resize;
+  touch-action: none;
+}
+.level-fill {
+  position: absolute;
+  top: 1px; bottom: 1px; left: 1px;
+  width: 0;
+  border-radius: 9999px;
+  background: var(--text-muted);
+  transition: width var(--motion-base) ease, background-color var(--motion-base) ease;
+}
+.level-track.is-open .level-fill { background: var(--text); }
+.level-threshold {
+  position: absolute;
+  top: -4px; bottom: -4px;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: var(--text);
+}
+.level-scale {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
 
 /* Text input — the join screen's existing field treatment */
 .field-input {
@@ -253,14 +421,16 @@ input, select { font: inherit; color: inherit; }
 .switch[aria-checked="true"] { background: var(--accent); border-color: var(--accent); }
 .switch[aria-checked="true"]::after { transform: translateX(20px); background: #fff; }
 
-/* Slider — accent-filled track */
+/* Slider — accent-filled track. The fill comes from --fill so the painted
+   length is always the value, instead of a hardcoded 60% that lies about
+   every slider that is not at 60. */
 .slider {
   -webkit-appearance: none;
   appearance: none;
   width: 180px;
   height: 4px;
   border-radius: 9999px;
-  background: linear-gradient(to right, var(--accent) 0%, var(--accent) 60%, var(--bg-raised) 60%, var(--bg-raised) 100%);
+  background: linear-gradient(to right, var(--accent) 0 var(--fill, 60%), var(--bg-raised) var(--fill, 60%) 100%);
   outline: none;
 }
 .slider::-webkit-slider-thumb {
@@ -268,14 +438,14 @@ input, select { font: inherit; color: inherit; }
   appearance: none;
   width: 16px; height: 16px;
   border-radius: 50%;
-  background: var(--fg);
+  background: var(--text);
   border: 3px solid var(--accent);
   cursor: pointer;
 }
 .slider::-moz-range-thumb {
   width: 12px; height: 12px;
   border-radius: 50%;
-  background: var(--fg);
+  background: var(--text);
   border: 3px solid var(--accent);
   cursor: pointer;
 }
@@ -337,17 +507,6 @@ input, select { font: inherit; color: inherit; }
   border-top: 1px solid rgb(255 255 255 / 0.06);
 }
 
-/* ─────────────────────────────────────────────────────────── members ──── */
-.members {
-  min-height: 0; overflow-y: auto; padding: 8px;
-  background: var(--bg-sidebar); border-left: 1px solid rgb(0 0 0 / 0.3);
-}
-.member {
-  display: flex; align-items: center; gap: 10px; width: 100%;
-  padding: 6px 8px; border-radius: 4px; text-align: left; color: var(--text-muted);
-}
-.member-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
-
 /* ──────────────────────────────────────────────────────────── avatar ──── */
 .avatar {
   position: relative; flex: none; width: 32px; height: 32px;
@@ -383,14 +542,82 @@ input, select { font: inherit; color: inherit; }
 .control.is-on { background: var(--bg-active); color: var(--text); }
 .control.is-danger:hover { background: var(--danger); color: #fff; }
 
-@media (max-width: 900px) {
-  :root { --rail-width: 200px; }
-  .members { display: none; }
-  .workspace { grid-template-columns: var(--rail-width) 1fr; }
+/* ─────────────────────────────────────────────────────── responsiveness ────
+ * The conversation view has no sidebars here, so the responsive work is one
+ * job only: keep the card stack readable as the column narrows. Below 560px a
+ * setting row stops being a label/control pair and stacks, because a 220px
+ * field beside a 15px label does not fit a phone without clipping either one.
+ *
+ *   ≤ 860px   prototype note and voice-bar targets grow to 44px for touch
+ *   ≤ 560px   rows stack, fields and actions go full width
+ * ────────────────────────────────────────────────────────────────────────── */
+
+@media (max-width: 860px) {
+  .workspace { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
+
+  /* Five items are not worth a drawer and its scrim. The ToC becomes a strip
+     under the page header and scrolls sideways inside its own box, so the
+     shell still never scrolls sideways. */
+  .toc {
+    flex-direction: row;
+    align-items: center;
+    gap: 4px;
+    padding: 6px 12px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    border-right: none;
+    border-bottom: 1px solid rgb(0 0 0 / 0.3);
+  }
+  .toc::-webkit-scrollbar { height: 0; }
+  .toc-header { display: none; }
+  .toc-scroll { display: flex; gap: 4px; flex: none; padding: 0; overflow: visible; }
+  .toc-item { flex: none; width: auto; padding: 6px 10px; }
+
+  .stage-note { display: none; }
+
+  /* Touch sizing: the 44px controls still fit inside the 54px voice bar. */
+  .control { width: 44px; height: 44px; }
+}
+
+@media (max-width: 560px) {
+  .stage-bar { padding: 8px 12px; gap: 10px; }
+  .stage-tab { padding: 4px 8px; }
+
+  /* The strip above already says where you are and the note card repeats
+     where state lives — a third 48px bar saying "Settings" is chrome, not
+     information. `auto` lets the row collapse to zero once it is hidden. */
+  .main { grid-template-rows: auto minmax(0, 1fr); }
+  .main-header { display: none; }
+
+  .settings-scroll { padding: 12px; }
+  .card { padding: 16px; }
+  .user-tile { padding: 0 4px; }
+  .user-tile-identity { padding: 4px 2px; gap: 8px; }
+  .tile-sub-long { display: none; }
+
+  /* Label above control, control full width — a two-column row would either
+     clip the field or squeeze the hint into a ribbon. */
+  .row { grid-template-columns: 1fr; align-items: start; gap: 8px; }
+  .row-control { width: 100%; justify-content: flex-start; }
+  .segmented { flex-direction: column; }
+  .segmented label { width: 100%; }
+  .segmented span { text-align: center; }
+  .field-input, .field-select { width: 100%; min-width: 0; }
+  .field-input, .field-select, .button-quiet, .button-danger, .button-primary { min-height: 44px; }
+  .slider { flex: 1; width: auto; min-width: 80px; height: 6px; }
+  .slider::-webkit-slider-thumb { width: 22px; height: 22px; }
+  .slider::-moz-range-thumb { width: 18px; height: 18px; }
+
+  /* The pill itself stays 24px tall; the hit area grows to 44px around it. */
+  .switch::before { content: ''; position: absolute; inset: -10px 0; }
+
+  .card-actions { flex-direction: column; align-items: stretch; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0ms !important; animation-duration: 0ms !important; }
+  /* The ring still appears — it just stops fading. */
+  .avatar-ring { transition: none; }
 }
 </style>
 </head>
@@ -410,26 +637,25 @@ input, select { font: inherit; color: inherit; }
   <div class="app">
     <div class="workspace">
 
-      <!-- ─────────────────────────────────────────────────── channel rail ── -->
-      <nav class="rail" aria-label="Channels">
-        <div class="rail-header"><span class="rail-title">mumble-neo</span></div>
-        <div class="rail-scroll">
-          <div class="channel-group-label is-first">Lobby</div>
-          <button class="channel is-current" aria-current="page">
-            <span class="channel-hash">#</span><span class="channel-name">General</span><span class="channel-count">4</span>
+      <!-- ─────────────────────────────────────────────── table of contents ── -->
+      <nav class="toc" aria-label="Settings sections">
+        <div class="toc-header">Sections</div>
+        <div class="toc-scroll">
+          <button class="toc-item is-active" type="button" data-target="section-profile"
+                  aria-current="true" data-od-id="toc-profile">
+            <span class="toc-item-name">Profile</span>
           </button>
-          <button class="channel">
-            <span class="channel-hash">#</span><span class="channel-name">Lounge</span><span class="channel-count">2</span>
+          <button class="toc-item" type="button" data-target="section-voice" data-od-id="toc-voice">
+            <span class="toc-item-name">Voice</span>
           </button>
-          <button class="channel">
-            <span class="channel-hash">#</span><span class="channel-name">Listening room</span>
+          <button class="toc-item" type="button" data-target="section-text" data-od-id="toc-text">
+            <span class="toc-item-name">Text &amp; chat</span>
           </button>
-          <div class="channel-group-label">Teams</div>
-          <button class="channel">
-            <span class="channel-hash">#</span><span class="channel-name">Engineering</span><span class="channel-count">3</span>
+          <button class="toc-item" type="button" data-target="section-appearance" data-od-id="toc-appearance">
+            <span class="toc-item-name">Appearance</span>
           </button>
-          <button class="channel">
-            <span class="channel-hash">#</span><span class="channel-name">Ops</span><span class="channel-count">1</span>
+          <button class="toc-item" type="button" data-target="section-connection" data-od-id="toc-connection">
+            <span class="toc-item-name">Connection</span>
           </button>
         </div>
       </nav>
@@ -453,7 +679,7 @@ input, select { font: inherit; color: inherit; }
             </div>
 
             <!-- ─────────────────────────────────────────────────── Profile ── -->
-            <section class="card">
+            <section class="card" id="section-profile" data-od-id="card-profile">
               <div class="card-head">
                 <h2 class="card-title">Profile</h2>
                 <p class="card-desc">Who you are when you join. Both of these are lost on every reload today.</p>
@@ -496,10 +722,132 @@ input, select { font: inherit; color: inherit; }
             </section>
 
             <!-- ───────────────────────────────────────────────────── Voice ── -->
-            <section class="card">
+            <section class="card" id="section-voice" data-od-id="card-voice">
               <div class="card-head">
                 <h2 class="card-title">Voice</h2>
-                <p class="card-desc">Audio path settings. Opus is never re-encoded, so everything here is capture and playback.</p>
+                <p class="card-desc">When the microphone opens is the decision that decides how you sound to everyone else. Opus is never re-encoded, so everything here is capture, gating and playback.</p>
+              </div>
+
+              <div class="row is-wide">
+                <div class="row-label">
+                  <p class="row-name">Mic activation</p>
+                  <p class="row-hint" data-mode-hint>The mic opens as soon as your voice passes the threshold below, and closes again after the silence you choose.</p>
+                </div>
+                <div class="row-control">
+                  <fieldset class="segmented">
+                    <legend class="visually-hidden">Mic activation mode</legend>
+                    <label>
+                      <input type="radio" name="mic-mode" value="vad" checked />
+                      <span>Voice activity</span>
+                    </label>
+                    <label>
+                      <input type="radio" name="mic-mode" value="ptt" />
+                      <span>Push to talk</span>
+                    </label>
+                    <label>
+                      <input type="radio" name="mic-mode" value="ptt-mute" />
+                      <span>Push to talk and mute</span>
+                    </label>
+                  </fieldset>
+                </div>
+              </div>
+
+              <!-- The one direct-manipulation control on the page. The marker
+                   is the threshold; the row below it is the same value in a
+                   keyboard-reachable form, and both write to the same input. -->
+              <div class="row is-stacked">
+                <div class="row-label">
+                  <p class="row-name">Input level</p>
+                  <p class="row-hint">Drag the marker on the track to move the threshold, or use the row below. The level itself is simulated — no microphone is attached to this prototype.</p>
+                </div>
+                <div class="row-control">
+                  <div class="level">
+                    <div class="level-readout" data-level-readout>
+                      <span class="level-state" data-level-state>gate closed</span>
+                      <span>peak <span data-level-value>−52</span> dBFS</span>
+                    </div>
+                    <div class="level-track" data-level-track aria-hidden="true">
+                      <div class="level-fill" data-level-fill></div>
+                      <div class="level-threshold" data-level-threshold></div>
+                    </div>
+                    <div class="level-scale">
+                      <span>−60</span><span>−33</span><span>−6 dBFS</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="row" data-modes="vad">
+                <div class="row-label">
+                  <p class="row-name">Open threshold</p>
+                  <p class="row-hint">Where the gate sits. Raise it to ignore a noisy room, lower it when people say they cannot hear you.</p>
+                </div>
+                <div class="row-control">
+                  <input class="slider" type="range" min="-60" max="-6" step="1" value="-32"
+                         data-threshold-slider data-format="db" aria-label="Open threshold in dBFS" />
+                  <span class="slider-value">−32 dBFS</span>
+                </div>
+              </div>
+
+              <div class="row" data-modes="vad">
+                <div class="row-label">
+                  <p class="row-name">Hold open</p>
+                  <p class="row-hint">How long the mic stays open after you stop talking, so short gaps between sentences do not cut you off.</p>
+                </div>
+                <div class="row-control">
+                  <input class="slider" type="range" min="0" max="1000" step="50" value="200"
+                         data-format="ms" aria-label="Hold open in milliseconds" />
+                  <span class="slider-value">200 ms</span>
+                </div>
+              </div>
+
+              <div class="row" data-modes="vad">
+                <div class="row-label">
+                  <p class="row-name">Release after</p>
+                  <p class="row-hint">How much silence closes the gate again. Longer keeps you live through a pause while you think.</p>
+                </div>
+                <div class="row-control">
+                  <input class="slider" type="range" min="0" max="1500" step="50" value="500"
+                         data-format="ms" aria-label="Release after in milliseconds" />
+                  <span class="slider-value">500 ms</span>
+                </div>
+              </div>
+
+              <div class="row is-mode-hidden" data-modes="ptt ptt-mute">
+                <div class="row-label">
+                  <p class="row-name">Push to talk key</p>
+                  <p class="row-hint">Hold to transmit. <strong>Space</strong> today; releasing the key closes the mic.</p>
+                </div>
+                <div class="row-control">
+                  <select class="field-select" aria-label="Push to talk key">
+                    <option selected>Space</option>
+                    <option>Shift</option>
+                    <option>Control</option>
+                    <option>Alt</option>
+                    <option>Disabled — click to talk</option>
+                  </select>
+                </div>
+              </div>
+
+              <!-- Not a preference: an explanation. Whisper is a server-side
+                   concept in Mumble, and this client cannot implement it. The four
+                   audio slots arrive unattributed — WireUser carries no speaker-slot
+                   field and the gateway's voicemap assigns slots without telling the
+                   browser who is in them — so there is no way to know which stream is
+                   the target channel. It needs a gateway change first: emit the
+                   slot-to-session mapping in the roster. -->
+              <div class="row is-readonly">
+                <div class="row-label">
+                  <p class="row-name">Whisper to a channel</p>
+                  <p class="row-hint">
+                    Needs server support. Dropping a channel's volume while you transmit
+                    requires the gateway to tell this browser which audio slot is which
+                    speaker, which it does not do today.
+                  </p>
+                </div>
+                <div class="row-control">
+                  <span class="row-readonly-tag">not available</span>
+                </div>
               </div>
 
               <div class="row">
@@ -532,22 +880,6 @@ input, select { font: inherit; color: inherit; }
 
               <div class="row">
                 <div class="row-label">
-                  <p class="row-name">Push to talk key</p>
-                  <p class="row-hint">Hold the key to transmit, release to mute. <strong>Space</strong> today.</p>
-                </div>
-                <div class="row-control">
-                  <select class="field-select" aria-label="Push to talk key">
-                    <option selected>Space</option>
-                    <option>Shift</option>
-                    <option>Control</option>
-                    <option>Alt</option>
-                    <option>Disabled — click to talk</option>
-                  </select>
-                </div>
-              </div>
-
-              <div class="row">
-                <div class="row-label">
                   <p class="row-name">Automatic gain control</p>
                   <p class="row-hint">The AGC button in the voice bar. Defaults to on.</p>
                 </div>
@@ -555,21 +887,10 @@ input, select { font: inherit; color: inherit; }
                   <button class="switch" role="switch" aria-checked="true" aria-label="Automatic gain control"></button>
                 </div>
               </div>
-
-              <div class="row">
-                <div class="row-label">
-                  <p class="row-name">Mic sensitivity</p>
-                  <p class="row-hint">Gate threshold for your microphone. Lower cuts more background noise.</p>
-                </div>
-                <div class="row-control">
-                  <input class="slider" type="range" min="0" max="100" value="60" aria-label="Mic sensitivity" />
-                  <span class="slider-value">60</span>
-                </div>
-              </div>
             </section>
 
             <!-- ────────────────────────────────────────────── Text & chat ── -->
-            <section class="card">
+            <section class="card" id="section-text" data-od-id="card-text">
               <div class="card-head">
                 <h2 class="card-title">Text &amp; chat</h2>
                 <p class="card-desc">How messages behave. Nothing here persists today.</p>
@@ -620,7 +941,7 @@ input, select { font: inherit; color: inherit; }
             </section>
 
             <!-- ─────────────────────────────────────────────── Appearance ── -->
-            <section class="card">
+            <section class="card" id="section-appearance" data-od-id="card-appearance">
               <div class="card-head">
                 <h2 class="card-title">Appearance</h2>
                 <p class="card-desc">Readability. The palette itself is fixed — green means speaking, and nothing else.</p>
@@ -632,7 +953,7 @@ input, select { font: inherit; color: inherit; }
                   <p class="row-hint">Scales the whole interface. Base size is 15px.</p>
                 </div>
                 <div class="row-control">
-                  <input class="slider" type="range" min="0" max="4" value="0" aria-label="Text size" />
+                  <input class="slider" type="range" min="0" max="4" value="0" data-format="scale" aria-label="Text size" />
                   <span class="slider-value">100%</span>
                 </div>
               </div>
@@ -650,7 +971,7 @@ input, select { font: inherit; color: inherit; }
               <div class="row">
                 <div class="row-label">
                   <p class="row-name">Always show member list</p>
-                  <p class="row-hint">Off hides it below 900px, which is the current behaviour.</p>
+                  <p class="row-hint">Off moves it into the header as a drawer below 1100px, which is the current behaviour.</p>
                 </div>
                 <div class="row-control">
                   <button class="switch" role="switch" aria-checked="false" aria-label="Always show member list"></button>
@@ -659,7 +980,7 @@ input, select { font: inherit; color: inherit; }
             </section>
 
             <!-- ────────────────────────────────────────────── Connection ─── -->
-            <section class="card">
+            <section class="card" id="section-connection" data-od-id="card-connection">
               <div class="card-head">
                 <h2 class="card-title">Connection</h2>
                 <p class="card-desc">Diagnostics, and the fields the gateway owns.</p>
@@ -715,36 +1036,15 @@ input, select { font: inherit; color: inherit; }
         </div>
       </main>
 
-      <!-- ─────────────────────────────────────────────────────── members ── -->
-      <aside class="members" aria-label="Members in this channel">
-        <div class="member-group-label">In voice — 4</div>
-        <div class="member">
-          <div class="avatar" style="background:#5865f2">LO<div class="avatar-ring is-visible"></div></div>
-          <span class="member-name">priebe</span>
-        </div>
-        <div class="member">
-          <div class="avatar" style="background:#eb459e">RS<div class="avatar-ring is-visible"></div></div>
-          <span class="member-name">rune</span>
-        </div>
-        <div class="member">
-          <div class="avatar" style="background:#3ba55d">AK</div>
-          <span class="member-name">aiko</span>
-        </div>
-        <div class="member">
-          <div class="avatar" style="background:#9b59b6">DV</div>
-          <span class="member-name">devi</span>
-        </div>
-      </aside>
-
     </div>
 
     <!-- ──────────────────────────────────────────────────────── voice bar ── -->
     <div class="user-tile">
-      <div class="user-tile-identity" role="button" tabindex="0">
+      <div class="user-tile-identity" role="button" tabindex="0" aria-label="Connection details">
         <div class="avatar is-large" style="background:#5865f2">YR<div class="avatar-ring is-visible"></div></div>
         <div style="min-width:0">
           <div class="user-tile-name">you</div>
-          <div class="user-tile-sub">connected · 24ms to server</div>
+          <div class="user-tile-sub"><span class="tile-sub-long">connected · </span>24ms to server</div>
         </div>
       </div>
       <div class="controls">
@@ -756,6 +1056,190 @@ input, select { font: inherit; color: inherit; }
     </div>
   </div>
 </div>
+
+<script>
+/* Settings behaviour. Three things only: the table of contents, the mic mode
+   switch, and the level meter. Nothing persists — the page says so out loud,
+   and localStorage still does not exist in the client. */
+(function () {
+  'use strict';
+
+  /* ── table of contents ────────────────────────────────────────────────
+   * Positions come from getBoundingClientRect, not offsetTop: none of the
+   * ancestors here are positioned, so offsetTop would be measured against
+   * the body and every jump would land too low.
+   * scrollTop, not the element-scroll API — the latter breaks the embedded
+   * preview. */
+  var scroller = document.querySelector('.settings-scroll');
+  var tocItems = [].slice.call(document.querySelectorAll('.toc-item'));
+  var GUTTER = 24;
+
+  function topOf(sec) {
+    return sec.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+  }
+
+  function markActive(i) {
+    tocItems.forEach(function (btn, n) {
+      var on = n === i;
+      btn.classList.toggle('is-active', on);
+      if (on) { btn.setAttribute('aria-current', 'true'); } else { btn.removeAttribute('aria-current'); }
+    });
+  }
+
+  tocItems.forEach(function (btn, i) {
+    btn.addEventListener('click', function () {
+      var sec = document.getElementById(btn.dataset.target);
+      if (!sec) return;
+      scroller.scrollTop = Math.max(0, topOf(sec) - GUTTER);
+      markActive(i);
+    });
+  });
+
+  var queued = false;
+  scroller.addEventListener('scroll', function () {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(function () {
+      queued = false;
+      var atBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2;
+      var current = 0;
+      tocItems.forEach(function (btn, i) {
+        var sec = document.getElementById(btn.dataset.target);
+        if (sec && topOf(sec) <= scroller.scrollTop + 96) current = i;
+      });
+      markActive(atBottom ? tocItems.length - 1 : current);
+    });
+  }, { passive: true });
+
+  markActive(0);
+
+  /* ── mic activation mode ──────────────────────────────────────────────── */
+  var MODE_HINT = {
+    'vad': 'The mic opens as soon as your voice passes the threshold below, and closes again after the silence you choose.',
+    'ptt': 'The mic stays closed until you hold the key. Nothing you say reaches the server otherwise.',
+    'ptt-mute': 'Like push to talk, but releasing the key mutes the microphone completely — no room tone leaks out between phrases.'
+  };
+  var hint = document.querySelector('[data-mode-hint]');
+
+  function currentMode() {
+    var picked = document.querySelector('[name="mic-mode"]:checked');
+    return picked ? picked.value : 'vad';
+  }
+
+  function applyMode() {
+    var mode = currentMode();
+    hint.textContent = MODE_HINT[mode];
+    [].slice.call(document.querySelectorAll('[data-modes]')).forEach(function (row) {
+      var applies = row.dataset.modes.split(' ').indexOf(mode) !== -1;
+      row.classList.toggle('is-mode-hidden', !applies);
+    });
+  }
+
+  [].slice.call(document.querySelectorAll('[name="mic-mode"]')).forEach(function (input) {
+    input.addEventListener('change', applyMode);
+  });
+  applyMode();
+
+  /* ── sliders: the painted fill is the value ───────────────────────────── */
+  function format(input) {
+    var v = parseFloat(input.value);
+    switch (input.dataset.format) {
+      case 'db': return v + ' dBFS';
+      case 'ms': return v + ' ms';
+      case 'scale': return (100 + v * 10) + '%';
+      default: return v + '%';
+    }
+  }
+
+  [].slice.call(document.querySelectorAll('.slider')).forEach(function (input) {
+    var out = input.parentElement.querySelector('.slider-value');
+    var paint = function () {
+      var span = parseFloat(input.max) - parseFloat(input.min);
+      input.style.setProperty('--fill', ((parseFloat(input.value) - parseFloat(input.min)) / span) * 100 + '%');
+      if (out) out.textContent = format(input);
+    };
+    input.addEventListener('input', paint);
+    paint();
+  });
+
+  /* ── level meter ────────────────────────────────────────────────────────
+   * The level is simulated on a 7-second loop — room tone, a speaking burst,
+   * silence — and every third burst runs hot enough to clip, so the warning
+   * state is reachable. Green is reserved for "speaking", so the fill stays
+   * grey and only brightens when the gate is actually open. */
+  var track = document.querySelector('[data-level-track]');
+  var fill = document.querySelector('[data-level-fill]');
+  var marker = document.querySelector('[data-level-threshold]');
+  var readout = document.querySelector('[data-level-readout]');
+  var stateEl = document.querySelector('[data-level-state]');
+  var valueEl = document.querySelector('[data-level-value]');
+  var threshold = document.querySelector('[data-threshold-slider]');
+  var MIN = -60;
+  var MAX = -6;
+  var CLIP = -3;
+
+  function toPct(db) { return ((db - MIN) / (MAX - MIN)) * 100; }
+  function fromPct(p) { return MIN + (p / 100) * (MAX - MIN); }
+
+  function syncMarker() {
+    marker.style.left = toPct(parseFloat(threshold.value)) + '%';
+  }
+
+  function setThreshold(clientX) {
+    var box = track.getBoundingClientRect();
+    var p = Math.min(100, Math.max(0, ((clientX - box.left) / box.width) * 100));
+    threshold.value = Math.round(fromPct(p));
+    threshold.dispatchEvent(new Event('input'));
+    syncMarker();
+  }
+
+  track.addEventListener('pointerdown', function (e) {
+    track.setPointerCapture(e.pointerId);
+    track.dataset.dragging = 'true';
+    setThreshold(e.clientX);
+  });
+  track.addEventListener('pointermove', function (e) {
+    if (track.dataset.dragging) setThreshold(e.clientX);
+  });
+  ['pointerup', 'pointercancel'].forEach(function (type) {
+    track.addEventListener(type, function () { delete track.dataset.dragging; });
+  });
+  threshold.addEventListener('input', syncMarker);
+  syncMarker();
+
+  function levelAt(t) {
+    var cycle = (t % 7000) / 7000;
+    if (cycle < 0.18 || cycle > 0.62) return -56 + 3 * Math.sin(t / 900);
+    var shape = Math.sin(Math.PI * ((cycle - 0.18) / 0.44));
+    var hot = Math.floor(t / 7000) % 3 === 2 ? 10 : 0;
+    return -52 + 38 * shape + hot + 2.5 * Math.sin(t / 70);
+  }
+
+  function paint(db) {
+    var open = db >= parseFloat(threshold.value);
+    var clipping = db >= CLIP;
+    var mode = currentMode();
+    fill.style.width = Math.max(0, Math.min(100, toPct(db))) + '%';
+    track.classList.toggle('is-open', open);
+    readout.classList.toggle('is-clipping', clipping);
+    valueEl.textContent = (db > 0 ? '+' : '−') + Math.abs(Math.round(db));
+    stateEl.textContent = clipping
+      ? 'clipping — lower input gain'
+      : mode === 'vad'
+        ? (open ? 'transmitting' : 'gate closed')
+        : 'mic closed · hold Space';
+  }
+
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    paint(levelAt(2200));
+  } else {
+    requestAnimationFrame(function frame(t) {
+      paint(levelAt(t));
+      requestAnimationFrame(frame);
+    });
+  }
+})();
+</script>
 
 </body>
 </html>

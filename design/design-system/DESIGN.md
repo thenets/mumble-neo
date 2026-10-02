@@ -146,44 +146,148 @@ Three columns, then a full-width voice bar pinned to the bottom:
 The shell is `grid-template-rows: 1fr auto`. An error banner sits above the user
 tile when present (13px, danger tint `rgb(237 66 69 / 0.14)`, text `#ffb3b4`).
 
-**Single breakpoint at 900px:** rail shrinks to 200px, member list hides. There is
-no mobile layout and no hamburger — prototypes should not add one.
+The app grid's column is pinned to `minmax(0, 1fr)`. Left as the implicit `auto`
+it sizes to the widest row's max-content, so a single long unbroken string
+stretches the whole shell past the viewport, and `body { overflow: hidden }` then
+crops it with no way to reach the edge. Same reason the conversation workspace is
+`position: relative`: it is the containing block for the off-canvas drawers.
 
-## 6. Settings (new surface)
+### Responsive tiers
 
-A settings page is a vertical stack of section cards on the shell background,
-matching this product's existing column grammar rather than inventing a modal.
+Three tiers, not one. The roster is the first thing worth losing and the last
+worth losing, so it goes at the wider breakpoint; the rail carries navigation and
+survives longest.
 
-Each card: `--surface` background, `--radius-lg`, `--radius-lg` corner, 20px
-padding, section title at `--text-lg` / 600 with a one-line `--muted` description,
-then rows of `--text-base` label + control, separated by `--border-soft`.
+| Width | Change |
+| --- | --- |
+| ≤ 1100px | Member list leaves the grid and becomes an off-canvas drawer from the right, opened by a header toggle. Its grid column goes with it — otherwise 232px of empty track sits on the right. |
+| ≤ 900px | Rail narrows 240 → 200px. |
+| ≤ 860px | Rail becomes an off-canvas drawer from the left. The workspace is one column. |
+| ≤ 560px | Chat padding 16 → 12, message grid `40px 1fr` → `32px 1fr`, channel topic and header occupancy hidden, and the voice-bar status line drops the word "connected" and keeps the RTT so it cannot ellipsize. |
+
+Two rules the tiers need, because getting either wrong produces a phone with a
+phantom horizontal scrollbar:
+
+- A drawer translated past the viewport edge still extends the document's scroll
+  width. The workspace clips it with `overflow-x: clip` — not `hidden`, which
+  would create a scroll container where there should be none.
+- Below 860px every tappable target is **44px**: voice-bar controls, header
+  toggles, channel rows, roster rows. The voice bar is 54px tall so the controls
+  still fit. The toggle pill stays 24px and grows its hit area with
+  `::before { inset: -10px 0 }`.
+
+An off-canvas panel is `inert` while closed. It is not enough to move it off
+screen: a keyboard user must not be able to tab into a panel they cannot see.
+
+Drawer behaviour: Escape closes; tapping the scrim closes; picking a channel
+closes the rail, because navigating should not leave the drawer covering the
+conversation it just switched to; and a drawer left open across a resize is
+closed, because the layout it was covering no longer needs it.
+
+## 6. Settings
+
+Settings is a **full-surface page**: the channel rail and the member roster are
+both absent, and what replaces the left column is a table of contents for the
+settings sections themselves. It reuses the rail's surface, its 48px header with
+the seam, and channel-row metrics, so the left edge of the page still reads as the
+same product — just with section names instead of channel names.
+
+This is the one place the app stops being about a channel, so the shell underneath
+stays: the voice bar is present, because connection state and mic controls are not
+channel context.
+
+The body is a vertical stack of section cards on the shell background, matching
+the product's column grammar rather than inventing a modal. Each card:
+`--bg-sidebar`, `--radius-lg`, 20px padding, title at `--text-lg` / 600 with a
+one-line `--muted` description, then rows of `--text-base` label + control
+separated by `rgb(255 255 255 / 0.06)`.
+
+Two layout rules this page needs that the conversation view does not:
+
+- The workspace row is `minmax(0, 1fr)`. Implicit `auto` grows to the full height
+  of the settings column, `.main` then stretches past the shell, and
+  `.settings-scroll` never overflows — so `body { overflow: hidden }` cuts the
+  bottom off with no way to reach it.
+- The page header is padded to `max(24px, calc((100% - 672px) / 2))` rather than
+  16px. With no rail and no roster the page is one centred column, and a
+  16px-padded title would sit ~600px left of its own cards at 1920px. Padding
+  rather than width, so the header's bottom border still spans the shell.
+
+Below 860px the table of contents becomes a horizontal strip under the header and
+scrolls sideways inside its own box. Five sections are not worth a drawer and a
+scrim. Below 560px the settings header is hidden outright: the strip above already
+says where you are, and the disclosure card repeats where state lives.
 
 Control vocabulary, reusing existing grammar only:
-- **Toggle** — pill track `--bg-raised`, knob `--fg`; on state `--accent`. Built as a
-  button with `role="switch"`, not a checkbox, matching the latched `.control`
-  pattern in the voice bar.
+- **Toggle** — pill track `--bg-raised`, knob `--fg`; on state `--accent`. A button
+  with `role="switch"`, not a checkbox, matching the latched `.control` pattern in
+  the voice bar. The pill stays 24px tall; the hit area grows to 44px below 560px.
 - **Select** — `--bg-raised`, `--radius`, `--border`, same focus treatment as the
   composer.
 - **Text input** — the join screen's existing field treatment.
-- **Slider** — for mic sensitivity / text size, `--accent` track fill.
+- **Segmented** — for a small set of mutually exclusive modes. Real radios inside
+  a `fieldset`, visually a track of `--bg-raised` with the checked segment latched
+  to `--bg-active`, so keyboard, focus and form semantics come free.
+- **Slider** — `--accent` track fill. The fill is driven by a `--fill` custom
+  property set from the value, never a hardcoded percentage: a constant in the
+  gradient lies about every slider that is not sitting at it.
+- **Level meter** — the only direct-manipulation control. The threshold marker is
+  the thing you grab; the row beneath it is the same value as a `role="slider"`,
+  and both write the same setting.
+
+Rows stack below 560px. A two-column row at phone width would either clip the
+field or squeeze the hint into a ribbon.
 
 Sections, ordered by how often they are touched:
-1. **Profile** — display name, default server (both currently transient and lost
-   on reload; there is no `localStorage` anywhere in the app today)
-2. **Voice** — input device, output device, push-to-talk key, mic sensitivity,
-   AGC default (currently a `useState(true)` that resets every reload)
-3. **Text chat** — font size, send on Enter vs Ctrl+Enter, notification sound,
-   mention highlight
-4. **Appearance** — text scale, reduce motion, compact message groups
-5. **Connection** — transport readout (webrtc), audio slots (4, must match
-   `AUDIO_SLOTS`), WebRTC statistics, clear cached servers
+1. **Profile** — display name, default server, remember password.
+2. **Voice** — mic activation mode, input level + threshold, hold-open,
+   release-after, push-to-talk key, input device, output device, AGC default.
+3. **Text & chat** — send on Enter vs Ctrl+Enter, notification sound, mention
+   highlight, message grouping.
+4. **Appearance** — text scale, reduce motion, always show member list.
+5. **Connection** — transport and audio slots (read-only, gateway-owned), the
+   diagnostics panel, forget saved servers, reset to defaults.
 
-Settings are a **greenfield area**: no settings UI, no persisted preferences, and
-no `localStorage` exists in `web/src` today. Every control above is new. The
-settings page must therefore also read as an invitation to build — so include an
-explicit "these changes are local to this browser" affordance, and mark the
-server-owned fields (`transport`, `slots`) as read-only with a note explaining
-they come from the gateway's CLI flags, not the client.
+### The disclosure, and why it is not chrome
+
+The page states that settings live in this browser only. That is not decoration:
+there is no account, the gateway has nowhere to put a preference, and a settings
+page that implied otherwise would be lying about where state went when someone
+cleared their browser data.
+
+Persistence is one namespaced `localStorage` key with a schema version. A payload
+whose version does not match is discarded wholesale; every individual field is
+coerced on load, so a hand-edited or half-written value falls back to its default
+rather than propagating `undefined` into the audio path, where it would fail much
+later and much less clearly. Server passwords live under a **separate key** so that
+clearing preferences does not silently keep a password around.
+
+The two gateway-owned fields are read from the session and deliberately **not**
+stored. A stored copy could contradict what the gateway actually negotiated, and
+that mismatch is silent — audio slots simply stop arriving.
+
+### Rows that are explanations, not controls
+
+A control that cannot work is worse than no control: it invites a bug report that
+cannot be reproduced. Whisper-to-a-channel is in this category and ships as a
+read-only row with a `not available` tag.
+
+The reason is structural, not a missing feature. Whisper is a server-side concept
+in Mumble — the server attenuates a target channel for the sender — and this
+client receives four opaque audio slots it cannot attribute: `WireUser` carries no
+speaker-slot field, and the gateway's `voicemap` assigns slots internally without
+telling the browser who is in them. So "drop Music to a quarter volume" has no way
+to know which of the four streams is Music. It needs a gateway change first: emit
+the slot-to-session mapping in the roster.
+
+### Green is still off limits here
+
+The level meter reports the gate's state, and it is **not** speaking. Its fill is
+grey and only brightens to `--text` when the gate is actually open, and the
+clipping warning uses `--warning`, which is a quality warning. This is the one
+place where the obvious design — a green bar that grows with your voice — is
+exactly the wrong design, because it would put "speaking" on the meter
+permanently, whether or not the microphone is open.
 
 ## 7. Motion
 
@@ -204,4 +308,33 @@ fast. A prototype that animates anything else is misreading the product.
 - Icon-only controls carry `aria-label`; the power control is `aria-label` +
   visible text.
 - `prefers-reduced-motion: reduce` drops both transitions to 0ms. The speaking ring
-  still appears — it just stops fading.
+  still appears — it just stops fading. The app also honours this through the
+  Appearance section, which sets the attribute on `<html>` so the same rule
+  applies regardless of the OS setting.
+
+### Drawers
+
+An off-canvas panel that is merely translated off screen is still reachable by
+keyboard. Off-canvas panels are `inert` while closed, which removes them from the
+tab order and the accessibility tree — the visual hiding is not the part that
+matters.
+
+- The scrim is `aria-hidden`; it is a tap target, not content.
+- Toggles carry `aria-expanded` and `aria-controls` pointing at the panel they
+  own.
+- The level meter's track is a `role="slider"` with `aria-valuenow`,
+  `aria-valuemin`, `aria-valuemax` and `aria-valuetext`, and responds to arrow
+  keys. Pointer dragging is not sufficient.
+- The segmented control is real radios in a `fieldset` with a visually-hidden
+  `legend`, so it is announced as a group with a name.
+- The settings page's ToC marks the current section with `aria-current`.
+
+### Settings specifically
+
+- Switches are `role="switch"` with `aria-checked`, so a screen reader announces
+  on/off rather than checked/unchecked.
+- Section headings are real `<h2>` in document order, so heading navigation works
+  even though the ToC is buttons.
+- `Transport` and `Audio slots` are plain text, not disabled inputs. They are not
+  editable and a disabled control invites the question "why can't I change this?"
+  which the adjacent hint already answers.

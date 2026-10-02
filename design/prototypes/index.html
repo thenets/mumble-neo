@@ -102,6 +102,14 @@ input  { font: inherit; color: inherit; }
 .app {
   display: grid;
   grid-template-rows: 1fr auto;
+  /*
+   * The column is pinned to minmax(0, 1fr). Left as the implicit `auto` it sizes
+   * to the widest row's max-content, so one long unbroken string stretches the
+   * whole shell past the viewport and body { overflow: hidden } then crops it
+   * with no way to reach the edge. This is the fix for a measured 16px of
+   * overflow at 360px, and it is load-bearing independently of the drawers.
+   */
+  grid-template-columns: minmax(0, 1fr);
   height: 100%;
   min-height: 0;
 }
@@ -109,6 +117,15 @@ input  { font: inherit; color: inherit; }
   display: grid;
   grid-template-columns: var(--rail-width) 1fr var(--members-width);
   min-height: 0;
+  /*
+   * The drawers are absolutely positioned against this container, so it has to be
+   * a containing block. And because a drawer translated past the viewport edge
+   * still extends the document's scroll width — a measured 232px of phantom
+   * horizontal scroll at every width from 1100px down — something has to clip
+   * it. `clip` contains the overflow without establishing a scroll container.
+   */
+  position: relative;
+  overflow-x: clip;
 }
 
 /* ─────────────────────────────────────────────────────────────────── rail ── */
@@ -408,11 +425,122 @@ input  { font: inherit; color: inherit; }
   clip: rect(0 0 0 0); white-space: nowrap; border: 0;
 }
 
-/* ─────────────────────────────────────────────────────── responsiveness ──── */
-@media (max-width: 900px) {
-  :root { --rail-width: 200px; }
-  .members { display: none; }
+/* ─────────────────────────────────────────────────────── responsiveness ────
+ * Desktop is the design target: three columns, permanent rail, permanent
+ * member list. Below that the layout gives way in three steps, and it always
+ * gives way by moving chrome off-canvas — the conversation column is the last
+ * thing to lose width, and the layout never scrolls sideways.
+ *
+ *   > 1100px   rail 240 · conversation · members 232
+ *   ≤ 1100px   members become a header drawer, rail stays pinned
+ *   ≤  860px   rail becomes a drawer too; one full-width conversation column
+ *   ≤  560px   density pass: 12px gutters, 44px voice-bar targets
+ *
+ * The DS ships a single 900px breakpoint because the client has no small-screen
+ * layout at all. Adding one is a new surface, so it reuses only existing
+ * vocabulary: the same latched .control treatment for the two header toggles,
+ * the same 90ms state timing as every other hover, no new tokens.
+ * ────────────────────────────────────────────────────────────────────────── */
+
+/* Focus is never removed; this is the one ring for every focusable thing.
+   Same treatment as settings.html, so both screens ring identically. */
+:focus-visible { outline: none; box-shadow: var(--focus-ring); border-radius: 4px; }
+
+/* Header drawer toggles — hidden on desktop, where the panels are already
+   visible. A latched .control clone, not a new control type. */
+.nav-toggle {
+  display: none;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--radius);
+  color: var(--text-muted);
+  transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease;
+}
+.nav-toggle:hover { background: rgb(255 255 255 / 0.06); color: var(--text); }
+.nav-toggle[aria-expanded="true"] { background: var(--bg-active); color: var(--text); }
+
+/* Tap-anywhere dismissal for the off-canvas panels. */
+.scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  background: rgb(11 13 18 / 0.66);
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity var(--motion-fast) ease, visibility var(--motion-fast) ease;
+}
+.scrim.is-visible { opacity: 1; visibility: visible; }
+
+@media (max-width: 1100px) {
+  :root { --rail-width: 208px; }
+
+  /* The member list leaves the grid when it becomes a drawer, so its column
+     goes with it — otherwise 232px of empty track sits on the right. */
   .workspace { grid-template-columns: var(--rail-width) 1fr; }
+
+  .members-toggle { display: grid; }
+  .members {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    right: 0;
+    width: min(76vw, var(--members-width));
+    z-index: 6;
+    box-shadow: var(--shadow);
+    transform: translateX(100%);
+    visibility: hidden;
+    transition: transform var(--motion-fast) ease, visibility var(--motion-fast) ease;
+  }
+  .members.is-open { transform: translateX(0); visibility: visible; }
+}
+
+@media (max-width: 860px) {
+  .workspace { grid-template-columns: 1fr; }
+
+  .rail-toggle { display: grid; }
+  .rail {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: min(84vw, 280px);
+    z-index: 6;
+    box-shadow: var(--shadow);
+    transform: translateX(-100%);
+    visibility: hidden;
+    transition: transform var(--motion-fast) ease, visibility var(--motion-fast) ease;
+  }
+  .rail.is-open { transform: translateX(0); visibility: visible; }
+
+  /* "Enter to send" is a keyboard affordance and a prototype note — neither
+     is true on a touch device. */
+  .composer-hint { display: none; }
+  .stage-note { display: none; }
+
+  /* Touch sizing: 44px for the voice bar, the header toggles, and every
+     tappable roster row. */
+  .control { width: 44px; height: 44px; }
+  .nav-toggle { width: 44px; height: 44px; }
+  .nav-toggle svg { width: 22px; height: 22px; }
+  .channel, .member { min-height: 44px; }
+}
+
+@media (max-width: 560px) {
+  .stage-bar { padding: 8px 12px; gap: 10px; }
+  .stage-tab { padding: 4px 8px; }
+  .chat { padding: 12px; }
+  .composer { padding: 0 12px 16px; }
+  .main-header { padding: 0 10px; gap: 6px; }
+  /* Topic and occupancy live in the panels themselves at this width. */
+  .main-header .topic, .header-count { display: none; }
+  .msg { grid-template-columns: 32px 1fr; gap: 10px; padding: 2px 4px; }
+  .rail-scroll { padding: 8px 6px 16px; }
+  .user-tile { padding: 0 4px; }
+  .user-tile-identity { padding: 4px 2px; gap: 8px; }
+  /* Keep the RTT, drop the redundant word — the line must not ellipsize. */
+  .tile-sub-long { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -442,8 +570,10 @@ input  { font: inherit; color: inherit; }
   <div class="app">
     <div class="workspace">
 
+      <div class="scrim" aria-hidden="true"></div>
+
       <!-- ─────────────────────────────────────────────────── channel rail ── -->
-      <nav class="rail" aria-label="Channels">
+      <nav class="rail" id="rail-panel" aria-label="Channels">
         <div class="rail-header">
           <span class="rail-title" title="mumble-neo">mumble-neo</span>
         </div>
@@ -453,7 +583,7 @@ input  { font: inherit; color: inherit; }
           <div>
             <div style="display:flex;align-items:center;">
               <div class="channel-spacer" style="width:14px"></div>
-              <button class="channel is-current" aria-current="page" title="General">
+              <button class="channel is-current" aria-current="page" title="General" data-od-id="channel-general">
                 <span class="channel-hash">#</span>
                 <span class="channel-name">General</span>
                 <span class="channel-count">4</span>
@@ -464,7 +594,7 @@ input  { font: inherit; color: inherit; }
               <div>
                 <div style="display:flex;align-items:center;">
                   <div class="channel-spacer" style="width:14px"></div>
-                  <button class="channel" title="Lounge">
+                  <button class="channel" title="Lounge" data-od-id="channel-lounge">
                     <span class="channel-hash">#</span>
                     <span class="channel-name">Lounge</span>
                     <span class="channel-count">2</span>
@@ -475,7 +605,7 @@ input  { font: inherit; color: inherit; }
               <div>
                 <div style="display:flex;align-items:center;">
                   <div class="channel-spacer" style="width:14px"></div>
-                  <button class="channel" title="Listening room">
+                  <button class="channel" title="Listening room" data-od-id="channel-listening-room">
                     <span class="channel-hash">#</span>
                     <span class="channel-name">Listening room</span>
                   </button>
@@ -484,7 +614,7 @@ input  { font: inherit; color: inherit; }
               <div>
                 <div style="display:flex;align-items:center;">
                   <div class="channel-spacer" style="width:14px"></div>
-                  <button class="channel" title="Music">
+                  <button class="channel" title="Music" data-od-id="channel-music">
                     <span class="channel-hash">#</span>
                     <span class="channel-name">Music</span>
                     <span class="channel-count">1</span>
@@ -494,16 +624,66 @@ input  { font: inherit; color: inherit; }
             </div>
           </div>
 
-          <button class="channel" title="Engineering">
+          <button class="channel" title="Introductions" data-od-id="channel-introductions">
             <span class="channel-hash">#</span>
-            <span class="channel-name">Engineering</span>
+            <span class="channel-name">Introductions</span>
+            <span class="channel-count">2</span>
+          </button>
+
+          <button class="channel" title="Random" data-od-id="channel-random">
+            <span class="channel-hash">#</span>
+            <span class="channel-name">Random</span>
             <span class="channel-count">3</span>
           </button>
+
+          <div class="channel-group-label">Teams</div>
 
           <div>
             <div style="display:flex;align-items:center;">
               <div class="channel-spacer" style="width:14px"></div>
-              <button class="channel" title="Ops">
+              <button class="channel" title="Engineering" data-od-id="channel-engineering">
+                <span class="channel-hash">#</span>
+                <span class="channel-name">Engineering</span>
+                <span class="channel-count">3</span>
+              </button>
+              <button class="channel-toggle" aria-expanded="true" aria-label="Collapse Engineering channels">▾</button>
+            </div>
+            <div class="channel-children">
+              <div>
+                <div style="display:flex;align-items:center;">
+                  <div class="channel-spacer" style="width:14px"></div>
+                  <button class="channel" title="Frontend" data-od-id="channel-frontend">
+                    <span class="channel-hash">#</span>
+                    <span class="channel-name">Frontend</span>
+                  </button>
+                </div>
+              </div>
+              <div>
+                <div style="display:flex;align-items:center;">
+                  <div class="channel-spacer" style="width:14px"></div>
+                  <button class="channel" title="Codec" data-od-id="channel-codec">
+                    <span class="channel-hash">#</span>
+                    <span class="channel-name">Codec</span>
+                  </button>
+                </div>
+              </div>
+              <div>
+                <div style="display:flex;align-items:center;">
+                  <div class="channel-spacer" style="width:14px"></div>
+                  <button class="channel" title="Infra" data-od-id="channel-infra">
+                    <span class="channel-hash">#</span>
+                    <span class="channel-name">Infra</span>
+                    <span class="channel-count">1</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <div style="display:flex;align-items:center;">
+              <div class="channel-spacer" style="width:14px"></div>
+              <button class="channel" title="Ops" data-od-id="channel-ops">
                 <span class="channel-hash">#</span>
                 <span class="channel-name">Ops</span>
                 <span class="channel-count">1</span>
@@ -512,8 +692,27 @@ input  { font: inherit; color: inherit; }
             </div>
           </div>
 
+          <button class="channel" title="Release" data-od-id="channel-release">
+            <span class="channel-hash">#</span>
+            <span class="channel-name">Release</span>
+            <span class="channel-count">2</span>
+          </button>
+
+          <div class="channel-group-label">Community</div>
+
+          <button class="channel" title="Mod queue" data-od-id="channel-mod-queue">
+            <span class="channel-hash">#</span>
+            <span class="channel-name">Mod queue</span>
+            <span class="channel-count">1</span>
+          </button>
+
+          <button class="channel" title="Recordings" data-od-id="channel-recordings">
+            <span class="channel-hash">#</span>
+            <span class="channel-name">Recordings</span>
+          </button>
+
           <div class="channel-group-label">Unlinked</div>
-          <button class="channel" title="Pubsub">
+          <button class="channel" title="Pubsub" data-od-id="channel-pubsub">
             <span class="channel-hash">#</span>
             <span class="channel-name">Pubsub</span>
           </button>
@@ -523,11 +722,28 @@ input  { font: inherit; color: inherit; }
       <!-- ═══════════════════════════════════════════ main conversation ═════ -->
       <main class="main">
         <div class="main-header">
+          <button class="nav-toggle rail-toggle" type="button" data-drawer="rail"
+                  aria-expanded="false" aria-controls="rail-panel" aria-label="Open channels"
+                  data-od-id="toggle-rail">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor"
+                 stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+              <path d="M4 7h16M4 12h16M4 17h16" />
+            </svg>
+          </button>
           <span class="hash" aria-hidden="true">#</span>
           <span class="name">General</span>
           <span class="topic">Audio is Opus end to end and never re-encoded.</span>
           <span class="spacer"></span>
-          <span class="channel-count">4 in channel</span>
+          <span class="channel-count header-count">4 in channel</span>
+          <button class="nav-toggle members-toggle" type="button" data-drawer="members"
+                  aria-expanded="false" aria-controls="members-panel" aria-label="Open member list"
+                  data-od-id="toggle-members">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor"
+                 stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="8.2" r="3.4" />
+              <path d="M4.8 19.4a7.4 7.4 0 0 1 14.4 0" />
+            </svg>
+          </button>
         </div>
 
         <div class="main-body">
@@ -656,7 +872,7 @@ input  { font: inherit; color: inherit; }
       </main>
 
       <!-- ─────────────────────────────────────────────────────── members ── -->
-      <aside class="members" aria-label="Members in this channel">
+      <aside class="members" id="members-panel" aria-label="Members in this channel">
         <div class="member-group-label">In voice — 4</div>
 
         <div class="member is-speaking">
@@ -701,7 +917,7 @@ input  { font: inherit; color: inherit; }
         <div class="avatar is-large" style="background:#5865f2">YR<div class="avatar-ring is-visible"></div></div>
         <div style="min-width:0">
           <div class="user-tile-name">you</div>
-          <div class="user-tile-sub">connected · 24ms to server</div>
+          <div class="user-tile-sub"><span class="tile-sub-long">connected · </span>24ms to server</div>
         </div>
       </div>
       <div class="controls">
@@ -713,6 +929,66 @@ input  { font: inherit; color: inherit; }
     </div>
   </div>
 </div>
+
+<script>
+/* Off-canvas panels for the two layouts below 1100px / 860px. Nothing else in
+   the prototype is scripted — the desktop layout has no JS at all, and this
+   keeps that true: every rule here is a no-op while both panels are static. */
+(function () {
+  var rail = document.getElementById('rail-panel');
+  var members = document.getElementById('members-panel');
+  var scrim = document.querySelector('.scrim');
+  var railBtn = document.querySelector('[data-drawer="rail"]');
+  var membersBtn = document.querySelector('[data-drawer="members"]');
+
+  function isOpen(panel) { return panel.classList.contains('is-open'); }
+
+  function sync() {
+    scrim.classList.toggle('is-visible', isOpen(rail) || isOpen(members));
+    railBtn.setAttribute('aria-expanded', String(isOpen(rail)));
+    membersBtn.setAttribute('aria-expanded', String(isOpen(members)));
+  }
+
+  function closeAll() {
+    rail.classList.remove('is-open');
+    members.classList.remove('is-open');
+    sync();
+  }
+
+  railBtn.addEventListener('click', function () {
+    members.classList.remove('is-open');
+    rail.classList.toggle('is-open');
+    sync();
+  });
+
+  membersBtn.addEventListener('click', function () {
+    rail.classList.remove('is-open');
+    members.classList.toggle('is-open');
+    sync();
+  });
+
+  scrim.addEventListener('click', closeAll);
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') closeAll();
+  });
+
+  /* Picking a channel is navigation, so on a small screen it dismisses the
+     drawer instead of leaving it covering the conversation it just switched. */
+  rail.addEventListener('click', function (e) {
+    if (isOpen(rail) && e.target.closest('.channel')) closeAll();
+  });
+
+  /* A drawer left open across a resize would sit on top of a layout that no
+     longer needs it. */
+  window.addEventListener('resize', function () {
+    if (window.innerWidth > 1100) members.classList.remove('is-open');
+    if (window.innerWidth > 860) rail.classList.remove('is-open');
+    sync();
+  });
+
+  sync();
+})();
+</script>
 
 </body>
 </html>
