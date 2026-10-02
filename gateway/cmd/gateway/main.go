@@ -8,6 +8,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -17,10 +18,12 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/mumble-neo/gateway/internal/devcert"
 	"github.com/mumble-neo/gateway/internal/hub"
 	"github.com/mumble-neo/gateway/web"
 )
@@ -34,18 +37,22 @@ func main() {
 
 func run() error {
 	var (
-		listen      = flag.String("listen", "127.0.0.1:8080", "address to serve the web client on")
-		mumbleAddr  = flag.String("mumble", "127.0.0.1:64738", "Mumble server host:port")
-		password    = flag.String("password", "", "Mumble server password (guests need none)")
-		defaultName = flag.String("name", "guest", "display name used when the browser supplies none")
-		transport   = flag.String("transport", "webrtc", "browser transport: webrtc or webtransport")
-		slots       = flag.Int("slots", 4, "simultaneous speakers to render (one audio stream each)")
-		iceServers  = flag.String("ice", "", "comma separated STUN/TURN URLs")
-		icePortMin  = flag.Uint("ice-port-min", 0, "first UDP port for ICE")
-		icePortMax  = flag.Uint("ice-port-max", 0, "last UDP port for ICE")
-		logLevel    = flag.String("log-level", "info", "debug, info, warn or error")
-		devMode     = flag.Bool("dev", false, "serve the frontend from disk instead of the embedded build")
-		webDir      = flag.String("web", "", "directory to serve the frontend from (implies -dev)")
+		listen         = flag.String("listen", "127.0.0.1:8080", "address to serve the web client on")
+		mumbleAddr     = flag.String("mumble", "127.0.0.1:64738", "Mumble server host:port")
+		password       = flag.String("password", "", "Mumble server password (guests need none)")
+		defaultName    = flag.String("name", "guest", "display name used when the browser supplies none")
+		transport      = flag.String("transport", "webrtc", "browser transport: webrtc or webtransport")
+		slots          = flag.Int("slots", 4, "simultaneous speakers to render (one audio stream each)")
+		iceServers     = flag.String("ice", "", "comma separated STUN/TURN URLs")
+		icePortMin     = flag.Uint("ice-port-min", 0, "first UDP port for ICE")
+		icePortMax     = flag.Uint("ice-port-max", 0, "last UDP port for ICE")
+		logLevel       = flag.String("log-level", "info", "debug, info, warn or error")
+		devMode        = flag.Bool("dev", false, "serve the frontend from disk instead of the embedded build")
+		tlsCert        = flag.String("tls-cert", "", "TLS certificate; enables HTTPS")
+		tlsKey         = flag.String("tls-key", "", "TLS private key")
+		tlsDir         = flag.String("tls-dir", "", "generate a self-signed certificate here for LAN testing")
+		allowAnyOrigin = flag.Bool("allow-any-origin", false, "accept websockets from any origin (needed when binding to a LAN address)")
+		webDir         = flag.String("web", "", "directory to serve the frontend from (implies -dev)")
 	)
 	flag.Parse()
 
@@ -60,6 +67,46 @@ func run() error {
 		*devMode = true
 	}
 
+	// Decide on TLS before the hub is built: a secure origin changes what the
+	// browser will let the client do.
+	scheme := "http"
+	var tlsConf *tls.Config
+	if *tlsCert != "" && *tlsKey != "" {
+		cert, err := tls.LoadX509KeyPair(*tlsCert, *tlsKey)
+		if err != nil {
+			return fmt.Errorf("load TLS key pair: %w", err)
+		}
+		tlsConf = &tls.Config{
+			Certificates: []tls.Certificate{cert},
+			MinVersion:   tls.VersionTLS12,
+		}
+		scheme = "https"
+	} else if *tlsDir != "" {
+		certPath := filepath.Join(*tlsDir, "cert.pem")
+		keyPath := filepath.Join(*tlsDir, "key.pem")
+		if err := devcert.Ensure(certPath, keyPath); err != nil {
+			return fmt.Errorf("generate development certificate: %w", err)
+		}
+		cert, err := tls.LoadX509KeyPair(certPath, keyPath)
+		if err != nil {
+			return fmt.Errorf("load development certificate: %w", err)
+		}
+		tlsConf = &tls.Config{
+			Certificates: []tls.Certificate{cert},
+			MinVersion:   tls.VersionTLS12,
+		}
+		scheme = "https"
+	}
+
+	// The hub's websocket check is permissive because Mumble's own trust model
+	// is "anyone who can reach the port may join", but a browser enforces its own
+	// origin rules. Serving on a LAN address means the origin is no longer
+	// localhost, so the check has to be opted into explicitly rather than
+	// happening by accident.
+	if *allowAnyOrigin {
+		log.Warn("accepting websocket connections from any origin")
+	}
+
 	h := hub.New(hub.Config{
 		MumbleAddr:     *mumbleAddr,
 		ServerPassword: *password,
@@ -69,6 +116,7 @@ func run() error {
 		ICEServers:     splitAndTrim(*iceServers),
 		UDPPortMin:     uint16(*icePortMin),
 		UDPPortMax:     uint16(*icePortMax),
+		AllowAnyOrigin: *allowAnyOrigin,
 		Log:            log,
 	})
 
@@ -97,6 +145,7 @@ func run() error {
 	srv := &http.Server{
 		Addr:              *listen,
 		Handler:           handler,
+		TLSConfig:         tlsConf,
 		ReadHeaderTimeout: 10 * time.Second,
 		// No WriteTimeout: websockets and long-lived streams would be killed by it.
 		IdleTimeout: 120 * time.Second,
@@ -108,7 +157,8 @@ func run() error {
 	}
 
 	log.Info("gateway listening",
-		"url", "http://"+ln.Addr().String(),
+		"url", scheme+"://"+ln.Addr().String(),
+		"lan_url", lanURL(scheme, ln.Addr().String()),
 		"mumble", *mumbleAddr,
 		"transport", *transport)
 
@@ -117,7 +167,15 @@ func run() error {
 
 	errCh := make(chan error, 1)
 	go func() {
-		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		// ServeTLS serves over the listener we already have; Serve only works
+		// when there is no certificate configured.
+		var err error
+		if tlsConf != nil {
+			err = srv.ServeTLS(ln, "", "")
+		} else {
+			err = srv.Serve(ln)
+		}
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
 	}()
@@ -135,6 +193,31 @@ func run() error {
 }
 
 const defaultDevWebDir = "../web/dist"
+
+// lanURL builds a URL for a non-loopback address, since "listening on 0.0.0.0"
+// is not something anyone can paste into a browser.
+func lanURL(scheme, addr string) string {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return ""
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsUnspecified() {
+		return ""
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return ""
+	}
+	for _, a := range addrs {
+		ipNet, ok := a.(*net.IPNet)
+		if !ok || ipNet.IP.IsLoopback() || ipNet.IP.IsLinkLocalUnicast() {
+			continue
+		}
+		return scheme + "://" + net.JoinHostPort(ipNet.IP.String(), port)
+	}
+	return ""
+}
 
 func parseLevel(s string) (slog.Level, error) {
 	var level slog.Level

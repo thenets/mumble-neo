@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 
@@ -53,6 +54,13 @@ type Config struct {
 
 	// MaxNameLength bounds a display name.
 	MaxNameLength int
+
+	// AllowAnyOrigin accepts the websocket handshake regardless of the Origin
+	// header. It is off by default because a gateway bound to a LAN address has
+	// an origin that is not localhost, and without this the browser refuses the
+	// connection. Turning it on means any page on the network can drive a
+	// session, so it is an explicit decision rather than a default.
+	AllowAnyOrigin bool
 
 	Log *slog.Logger
 }
@@ -94,12 +102,20 @@ func (h *Hub) withDefaults() {
 	h.upgrader = websocket.Upgrader{
 		ReadBufferSize:  4096,
 		WriteBufferSize: 4096,
-		// This is a proof of concept that runs on the user's own machine, and
-		// Mumble's own trust model is "anyone who can reach the port may join".
-		// The gateway therefore does not add an origin check; the websocket is
-		// reachable only alongside the HTTP server, which is the thing that
-		// would need protecting in a hosted deployment.
-		CheckOrigin: func(*http.Request) bool { return true },
+		// Mumble's own trust model is "anyone who can reach the port may join",
+		// and on localhost the browser's same-origin rules already do the job.
+		// Once the gateway is reachable at a LAN address the origin stops being
+		// localhost, so the check has to be relaxed deliberately.
+		CheckOrigin: func(r *http.Request) bool {
+			if h.cfg.AllowAnyOrigin {
+				return true
+			}
+			origin := r.Header.Get("Origin")
+			if origin == "" {
+				return true // non-browser client
+			}
+			return sameHost(origin, r.Host)
+		},
 	}
 }
 
@@ -185,6 +201,17 @@ func (a *atomic64) next() string {
 	n := a.n
 	a.mu.Unlock()
 	return fmt.Sprintf("s%d", n)
+}
+
+// sameHost reports whether an Origin header points at the host being served.
+// Comparing host and port rather than the full origin is deliberate: the scheme
+// legitimately differs when the gateway sits behind a TLS terminator.
+func sameHost(origin, host string) bool {
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	return u.Host == host
 }
 
 var errNoTransport = errors.New("hub: transport unavailable")

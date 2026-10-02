@@ -224,6 +224,33 @@ system as a whole is broken.
 Binding to `127.0.0.1` is the default on purpose: the gateway has no
 authentication of its own, so it should not be exposed until it does.
 
+### Reaching it from another device
+
+A plain-HTTP LAN address will not work, and the failure is confusing if you are
+not expecting it: browsers treat only `localhost` as a secure origin, so
+`http://192.168.x.x` gets no `getUserMedia` at all and the microphone silently
+never appears. Serve HTTPS:
+
+```sh
+./gateway/bin/mumble-neo-gateway \
+  -listen 0.0.0.0:8080 \
+  -tls-dir server/data \
+  -allow-any-origin
+```
+
+`-tls-dir` mints a self-signed certificate covering `localhost` and every local
+address, reusing it on later runs so the browser stops warning. You will get one
+certificate warning per device; accept it and the origin is secure.
+
+`-allow-any-origin` is needed because the browser's Origin is no longer
+localhost, and it means any page on the network can drive a session. Combined
+with the absent authentication, **treat a LAN-exposed gateway as a trusted
+network only.** For anything else, put it behind TLS termination you control and
+add authentication.
+
+Then open `https://<the machine's LAN address>:8080`; the gateway logs the exact
+URL at startup.
+
 ## Phase 7, and why it is not started
 
 The WebTransport transport is designed for networks that block WebRTC rather than

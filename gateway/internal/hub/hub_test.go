@@ -291,3 +291,27 @@ func TestSanitiseName(t *testing.T) {
 		t.Errorf("truncation = %q, want %q", multi, "héll")
 	}
 }
+
+func TestSameHostOriginCheck(t *testing.T) {
+	cases := []struct {
+		origin string
+		host   string
+		want   bool
+	}{
+		// The ordinary case: a page served by this very gateway.
+		{"https://192.168.5.15:8080", "192.168.5.15:8080", true},
+		{"http://localhost:8080", "localhost:8080", true},
+		// A different port on the same host is a different origin.
+		{"https://evil.example:8080", "192.168.5.15:8080", false},
+		{"https://192.168.5.15:9999", "192.168.5.15:8080", false},
+		{"https://192.168.5.16:8080", "192.168.5.15:8080", false},
+		// Garbage is rejected rather than passed through.
+		{"://nonsense", "192.168.5.15:8080", false},
+		{"", "192.168.5.15:8080", false},
+	}
+	for _, tc := range cases {
+		if got := sameHost(tc.origin, tc.host); got != tc.want {
+			t.Errorf("sameHost(%q, %q) = %v, want %v", tc.origin, tc.host, got, tc.want)
+		}
+	}
+}

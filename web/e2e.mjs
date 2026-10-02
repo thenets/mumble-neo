@@ -35,6 +35,10 @@ const log = (...a) => console.log('  ', ...a)
 
 // Fake media devices give us a real synthetic microphone stream, and the autoplay
 // policy change lets the remote audio play without a second user gesture.
+//
+// Over HTTPS the gateway uses a self-signed development certificate, so the
+// browser has to be told to tolerate it. That is fine for a test and is exactly
+// the friction a real deployment avoids by using a real certificate.
 const CHROME_ARGS = [
   '--use-fake-device-for-media-stream',
   '--use-fake-ui-for-media-stream',
@@ -42,6 +46,13 @@ const CHROME_ARGS = [
   '--no-sandbox',
   '--disable-dev-shm-usage',
 ]
+if (URL.startsWith('https://')) {
+  CHROME_ARGS.push('--ignore-certificate-errors')
+  // The same tolerance for Node's own fetch, used by the reachability probe.
+  // Scoped to this dev-server case: it is only reached because the target is
+  // https and presents a self-signed development certificate.
+  process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'
+}
 
 async function reachable(url) {
   try {
