@@ -3,14 +3,17 @@ module github.com/mumble-neo/gateway
 go 1.27.1
 
 require (
+	github.com/coreos/go-oidc/v3 v3.21.0
+	github.com/gorilla/websocket v1.5.3
 	github.com/pion/rtp v1.10.2
 	github.com/pion/webrtc/v4 v4.2.16
+	golang.org/x/oauth2 v0.37.0
 	google.golang.org/protobuf v1.36.11
 )
 
 require (
+	github.com/go-jose/go-jose/v4 v4.1.4 // indirect
 	github.com/google/uuid v1.6.0 // indirect
-	github.com/gorilla/websocket v1.5.3 // indirect
 	github.com/pion/datachannel v1.6.2 // indirect
 	github.com/pion/dtls/v3 v3.1.4 // indirect
 	github.com/pion/ice/v4 v4.2.7 // indirect
