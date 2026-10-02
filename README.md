@@ -69,7 +69,8 @@ project root.
 |---|---|
 | 64738/tcp+udp | Mumble control and voice (the dev murmur) |
 | 8080/tcp | gateway: web UI, `/ws` signaling, `/healthz` |
-| 20000-21000/udp | suggested ICE range for `-ice-port-min`/`-ice-port-max` |
+| 20000/udp | suggested single ICE port for `-ice-udp-port` (the image default) |
+| 20000-21000/udp | or an ICE range for `-ice-port-min`/`-ice-port-max` |
 
 Requirements:
 
@@ -303,6 +304,7 @@ make e2e-real        # two real browsers, each with its own audio fixture
 make e2e-default     # two real browsers, a first-time user on the shipped defaults
 make e2e-speaker     # record a real audio output and prove what was played
 make test-pocketid   # a real Pocket ID in docker, signed into from a real browser
+make e2e-container   # the gateway in a container on a docker bridge, browsers via published ports
 make e2e             # the older browser test (needs a gateway already running)
 make test-join       # the join form regression
 make test-settings   # settings persistence, the VAD gate, and the responsive tiers
@@ -382,6 +384,31 @@ produces real silence, and that unmuting brings the voice back.
 
 `make e2e-real` starts its own murmur and gateway on free ports and tears them
 down afterwards, so it is a test rather than a thing you have to set up first.
+
+### What `make e2e-container` is for
+
+It proves the container deployment below: the gateway image on a docker bridge
+network, reachable only through its published ports, with two real browsers in
+a container on a *second* bridge network. Docker isolates bridge networks from
+each other, so those browsers are in the position of a browser across the LAN:
+they can reach `<host address>:<published port>` and nothing else. A browser on
+the host would not do, because on Linux the host routes straight to the
+container's private address and the broken setup works from there.
+
+`web/integration/container-e2e.sh` runs four scenarios and checks each verdict
+against both the browsers and the gateway's own "webrtc connected" log:
+
+| Scenario | Setup | Expected |
+|---|---|---|
+| `red-range` | ICE range published 1:1, no `-ice-public-ip` | no audio, ICE never connects |
+| `green-range` | the same plus `-ice-public-ip <host address>` | audio both ways |
+| `green-mux` | one published UDP port (`-ice-udp-port`) plus `-ice-public-ip` | audio both ways |
+| `host-range` | `red-range`'s gateway, browsers on the host | audio (the bug hides locally) |
+
+It needs docker and mumble-server, skips without them, runs the binary built
+from the checkout inside the image (`make image` first if there is none), and
+removes its `mn-ice-*` containers and networks on exit. Pick scenarios with
+`web/integration/container-e2e.sh --scenarios "red-range green-mux"`.
 
 ### What `make e2e-default` is for
 
@@ -533,7 +560,9 @@ Pass `--shots <dir>` through `node sso-ui-test.mjs` to keep screenshots.
 -servers           named server list for the UI
 -allow-any-server  accept arbitrary server addresses      (true)
 -ice               comma separated STUN/TURN URLs
--ice-port-min/max  UDP port range for ICE
+-ice-port-min/max  UDP port range for ICE, one or more ports per browser
+-ice-udp-port      one UDP port for every browser's media (an ICE UDP mux)
+-ice-public-ip     comma separated IPs to advertise instead of the local ones
 -dev               serve the frontend from disk instead of the embedded build
 -log-level         debug, info, warn, error
 ```
@@ -751,8 +780,39 @@ docker pull quay.io/dednets/mumble-neo:abc1234  # any pushed commit
 
 WebRTC media is the part that needs thought. The gateway advertises the
 addresses it can see as ICE candidates, and inside a bridge network those are
-the container's own (`172.17.x.x`), which no browser can reach. So the
-recommended mode is **host networking**:
+the container's own (`172.17.x.x`), which a browser on another machine cannot
+reach -- even with the UDP port published. Tell the gateway the address
+browsers *do* reach it on, and publish its one ICE port:
+
+```sh
+docker run -d --name mumble-neo \
+  -p 8080:8080/tcp \
+  -p 20000:20000/udp \
+  -e MUMBLE_NEO_MUMBLE=mumble.example.com:64738 \
+  -e MUMBLE_NEO_ICE_PUBLIC_IP=203.0.113.10 \
+  -v mumble-neo:/data \
+  quay.io/dednets/mumble-neo
+```
+
+`MUMBLE_NEO_ICE_PUBLIC_IP` is the host's address as browsers see it: its public
+IP on a server, its LAN IP (say `192.168.1.20`) for a LAN-only deployment. A
+comma separated list may hold one IPv4 and one IPv6 address. The gateway then
+advertises that address, with the container's port, in place of the private one
+(which is not advertised at all), and Docker's port mapping does the rest. It
+has to be an IP, not a hostname, and the container cannot discover it for
+itself. Without it the gateway behaves exactly as before.
+
+The image carries every browser's media on **one UDP port**, 20000
+(`MUMBLE_NEO_ICE_UDP_PORT`): browsers are told apart by their ICE credentials,
+not by port, so one `-p` mapping and one firewall rule cover any number of them.
+The published port must be the same number on both sides (`-p 20000:20000/udp`),
+because the advertised candidate carries the container's port. A port range is
+still available (`MUMBLE_NEO_ICE_UDP_PORT=` empty, plus
+`MUMBLE_NEO_ICE_PORT_MIN`/`_MAX` published 1:1), at one or more ports per
+browser.
+
+Host networking also works, with no public IP needed on a LAN (the host's own
+addresses are the candidates):
 
 ```sh
 docker run -d --name mumble-neo --network host \
@@ -761,28 +821,22 @@ docker run -d --name mumble-neo --network host \
   quay.io/dednets/mumble-neo
 ```
 
-With a bridge network, publish the ICE range 1:1 and give the gateway a STUN
-server, so it advertises the host's public address as a server-reflexive
-candidate. This works on a host with a public address; on a LAN behind NAT,
-host networking is the reliable choice. (A `-ice-public-ip` style flag, Pion's
-`SetNAT1To1IPs`, would make bridge mode dependable; it does not exist yet.)
-
-```sh
-docker run -d --name mumble-neo \
-  -p 8080:8080/tcp \
-  -p 20000-20100:20000-20100/udp \
-  -e MUMBLE_NEO_MUMBLE=mumble.example.com:64738 \
-  -e MUMBLE_NEO_ICE=stun:stun.l.google.com:19302 \
-  -v mumble-neo:/data \
-  quay.io/dednets/mumble-neo
-```
+Because the gateway's candidate is a fixed public address and port, browsers
+behind ordinary NAT -- symmetric NAT included -- connect to it directly: they
+send first, and the gateway answers whatever address their packets arrive from.
+What this does not cover is a client whose network blocks outbound UDP, or a
+gateway that is itself behind a NAT it cannot be given a 1:1 mapping through.
+Those need a TURN relay (coturn, say, with TCP/TLS on 443) that the *browser*
+uses, and the web client does not take ICE servers yet: `-ice` only configures
+the gateway's own agent. `make e2e-container` proves the bridge setup end to
+end with real browsers.
 
 Container defaults, all overridable:
 
 | Variable | Image default | Why |
 |---|---|---|
 | `MUMBLE_NEO_LISTEN` | `0.0.0.0:8080` | a container has to listen beyond loopback |
-| `MUMBLE_NEO_ICE_PORT_MIN` / `_MAX` | `20000` / `20100` | a fixed UDP range that can be published; about one port per browser |
+| `MUMBLE_NEO_ICE_UDP_PORT` | `20000` | every browser's media on one UDP port, so one `-p 20000:20000/udp` covers all of them |
 | `MUMBLE_NEO_DATA_DIR` | `/data` | where SSO keeps its session key and per-user certificates; only used when SSO is on |
 
 `/data` is the working directory and a volume, for state that must survive the
@@ -838,8 +892,8 @@ voice.example.com {
 ```
 
 The proxy only carries HTTP and the websocket; WebRTC media goes straight to the
-gateway over the ICE UDP range, so that range still has to be reachable (host
-networking, or published as above). A 403 on `/ws` behind a proxy means the
+gateway over its ICE UDP port, so that port still has to be reachable (published
+with `MUMBLE_NEO_ICE_PUBLIC_IP` set, as above, or host networking). A 403 on `/ws` behind a proxy means the
 `Host` header was rewritten. `-allow-any-origin` turns the check off entirely,
 letting any web page drive a session; it is only meant for the Vite dev server,
 whose origin really is different.

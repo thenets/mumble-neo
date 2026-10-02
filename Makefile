@@ -20,10 +20,10 @@ TAGS    ?= $(COMMIT)
 DOCKER_BUILD = DOCKER_BUILDKIT=1 $(DOCKER) build --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT)
 
 .DEFAULT_GOAL := help
-.PHONY: help server tools test test-race e2e e2e-real e2e-default e2e-speaker test-pocketid test-join test-settings test-sso-ui integration integration-race mumblectl web web-dev gateway run clean screenshare screenshare-test dev image image-test image-integration publish
+.PHONY: help server tools test test-race e2e e2e-real e2e-default e2e-speaker e2e-container test-pocketid test-join test-settings test-sso-ui integration integration-race mumblectl web web-dev gateway run clean screenshare screenshare-test dev image image-test image-integration publish
 
 help: ## List available targets
-	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) \
+	@grep -hE '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) \
 		| sort \
 		| awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
 
@@ -49,6 +49,9 @@ e2e-real: ## Real browsers with distinct audio fixtures (starts its own murmur +
 
 e2e-default: ## Real browsers, a first-time user on the defaults and a speech-level mic
 	E2E_TARGET=default-voice-e2e.mjs ./web/integration/run.sh
+
+e2e-container: ## Gateway image on a docker bridge, remote browsers via published ports (-ice-public-ip)
+	./web/integration/container-e2e.sh
 
 e2e-speaker: ## Record a real audio output and prove what the speakers played
 	./web/integration/speaker-e2e.sh
