@@ -9,7 +9,7 @@ NPM   ?= npm
 BIN   := gateway/bin/mumble-neo-gateway
 
 .DEFAULT_GOAL := help
-.PHONY: help server tools test test-race e2e mumblectl web web-dev gateway run clean
+.PHONY: help server tools test test-race e2e test-join mumblectl web web-dev gateway run clean
 
 help: ## List available targets
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) \
@@ -32,6 +32,9 @@ test: ## Run Go tests
 
 e2e: ## Drive two real browsers through the full voice path (needs server + gateway running)
 	cd web && $(NPM) run e2e
+
+test-join: ## Check the join form is usable (needs the gateway running)
+	cd web && $(NPM) run test:join
 
 test-race: ## Run Go tests under the race detector
 	cd gateway && CGO_ENABLED=1 $(GO) test -race ./...

@@ -8,6 +8,7 @@
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "e2e": "node e2e.mjs",
+    "test:join": "node join-test.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

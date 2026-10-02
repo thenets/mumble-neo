@@ -27,9 +27,15 @@ interface Props {
  * microphone access and audio playback require one, and it collects the server
  * because the gateway can front more than one.
  *
- * Configured servers are a radio list rather than a dropdown: a dropdown hides
- * the thing you are about to connect to, and the list can show addresses, which
- * is what you need when two entries look similar.
+ * Two rules earn their comments, because getting either wrong makes the Join
+ * button permanently dead with no way for the user to tell why:
+ *
+ *  1. The chosen server is *derived*, never stored. The server list arrives
+ *     asynchronously, so a value captured in useState during the first render
+ *     is empty forever and the form never becomes submittable.
+ *  2. The free-form option is always reachable when the gateway allows it,
+ *     even when only one server is configured. Hiding the toggle would leave a
+ *     single-server gateway unable to reach anything else.
  */
 export function JoinScreen({
   busy,
@@ -41,24 +47,32 @@ export function JoinScreen({
   onJoin,
 }: Props) {
   const [name, setName] = useState('')
-  const [mode, setMode] = useState<'preset' | 'custom'>(
-    initialAddress ? 'custom' : 'preset',
-  )
-  const [selected, setSelected] = useState<string>(
-    initialServerId ?? servers[0]?.id ?? '',
-  )
+  const [picked, setPicked] = useState('')
+  const [custom, setCustom] = useState(!!initialAddress)
   const [address, setAddress] = useState(initialAddress ?? '')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
 
+  // The requested id wins if it matches a server we actually have; otherwise
+  // fall back to the first one. Either way it is recomputed on every render, so
+  // a late-arriving list cannot leave it stranded.
+  const requested = picked || initialServerId || ''
+  const selected = requested && servers.some((s) => s.id === requested)
+    ? requested
+    : (servers[0]?.id ?? '')
+
+  // With nothing configured, free-form entry is the only option, so do not make
+  // the user discover that by clicking a dead tab.
+  const useAddress = custom || selected === ''
+
   const choice = (): ServerChoice =>
-    mode === 'preset'
-      ? { id: selected }
-      : { address: address.trim(), password: password || undefined }
+    useAddress
+      ? { address: address.trim(), password: password || undefined }
+      : { id: selected }
 
   const canSubmit =
     name.trim().length > 0 &&
-    (mode === 'preset' ? selected.length > 0 : address.trim().length > 0)
+    (useAddress ? address.trim().length > 0 : selected.length > 0)
 
   return (
     <div className="join">
@@ -72,40 +86,44 @@ export function JoinScreen({
         <h1>Mumble Neo</h1>
         <p>A browser client for Mumble. Pick a server, pick a name, talk.</p>
 
-        {servers.length > 1 && allowAny ? (
+        {allowAny ? (
           <div className="segmented" role="tablist" aria-label="Server source">
             <button
               type="button"
               role="tab"
-              aria-selected={mode === 'preset'}
-              className={`segmented-item${mode === 'preset' ? ' is-active' : ''}`}
-              onClick={() => setMode('preset')}
+              aria-selected={!useAddress}
+              className={`segmented-item${!useAddress ? ' is-active' : ''}`}
+              onClick={() => setCustom(false)}
+              disabled={servers.length === 0}
             >
               Saved
             </button>
             <button
               type="button"
               role="tab"
-              aria-selected={mode === 'custom'}
-              className={`segmented-item${mode === 'custom' ? ' is-active' : ''}`}
-              onClick={() => setMode('custom')}
+              aria-selected={useAddress}
+              className={`segmented-item${useAddress ? ' is-active' : ''}`}
+              onClick={() => setCustom(true)}
             >
               Other server
             </button>
           </div>
         ) : null}
 
-        {mode === 'preset' && servers.length > 1 ? (
+        {!useAddress && servers.length > 1 ? (
           <fieldset className="server-list">
             <legend className="sr-only">Mumble server</legend>
             {servers.map((s) => (
-              <label key={s.id} className={`server-option${selected === s.id ? ' is-selected' : ''}`}>
+              <label
+                key={s.id}
+                className={`server-option${selected === s.id ? ' is-selected' : ''}`}
+              >
                 <input
                   type="radio"
                   name="server"
                   value={s.id}
                   checked={selected === s.id}
-                  onChange={() => setSelected(s.id)}
+                  onChange={() => setPicked(s.id)}
                 />
                 <span className="server-option-name">{s.name || s.id}</span>
                 <span className="server-option-address">{s.address}</span>
@@ -114,7 +132,18 @@ export function JoinScreen({
           </fieldset>
         ) : null}
 
-        {mode === 'custom' || servers.length === 0 ? (
+        {!useAddress && servers.length === 1 ? (
+          // One server and no choice to make: say where we are going rather than
+          // leaving the user to guess.
+          <p className="server-note">
+            Connecting to <strong>{servers[0]?.name || servers[0]?.address}</strong>
+            {servers[0]?.address && servers[0]?.address !== servers[0]?.name ? (
+              <span className="server-note-address"> · {servers[0]?.address}</span>
+            ) : null}
+          </p>
+        ) : null}
+
+        {useAddress ? (
           <>
             <label className="field">
               <span>Server address</span>
@@ -126,14 +155,12 @@ export function JoinScreen({
                 placeholder="mumble.example.com"
                 autoComplete="off"
                 spellCheck={false}
-                // eslint-disable-next-line jsx-a11y/no-autofocus -- the first
-                // field on a form the user came here to fill in.
-                autoFocus={servers.length === 0}
+                autoFocus
               />
             </label>
 
             <label className="field">
-              <span>Password {servers.length === 0 ? '' : '(optional)'}</span>
+              <span>Password</span>
               <input
                 id="server-password"
                 name="server-password"
@@ -166,6 +193,7 @@ export function JoinScreen({
             placeholder="guest"
             maxLength={32}
             autoComplete="off"
+            autoFocus={!useAddress}
           />
         </label>
 
