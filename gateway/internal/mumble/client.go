@@ -281,8 +281,15 @@ func (c *Client) readLoop() {
 // never closed, and Close then blocks forever waiting on it.
 func (c *Client) finish(err error) {
 	c.finishOnce.Do(func() {
-		if c.voice != nil {
-			_ = c.voice.Close()
+		// The voice channel is published under stateMu by startVoice, which runs
+		// on its own goroutine, so it has to be read under the same lock here.
+		// Reading it unguarded raced: the connection can finish while UDP is
+		// still being negotiated.
+		c.stateMu.RLock()
+		voice := c.voice
+		c.stateMu.RUnlock()
+		if voice != nil {
+			_ = voice.Close()
 		}
 
 		// Release any producer currently parked in emit before we contend for

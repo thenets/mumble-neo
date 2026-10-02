@@ -1,6 +1,9 @@
 # Screen sharing — implementation plan
 
-**Status: plan only. No code has been written for this.**
+**Status: superseded in part by measurement.** A working proof of concept now
+exists at `gateway/poc/screenshare/`, and two claims in this document turned out
+to be wrong. See [Findings](../gateway/poc/screenshare/FINDINGS.md) for the
+measured numbers; the corrections are called out inline below.
 
 The goal is to let a browser in mumble-neo share its screen into a Mumble
 channel, so that other mumble-neo users can watch — and, if we choose to invest in
@@ -58,7 +61,13 @@ single constraint that determines the codec, the resolution, and the frame rate.
 |---|---|---|
 | Stock defaults | ~4 000 B/s (≈32 kbit/s), ~4 fps at 1 kB/frame | Watchable, choppy |
 | `pluginmessagelimit=10` | ~10 000 B/s (≈80 kbit/s) | ~10 fps |
-| `pluginmessagelimit=20` | ~20 000 B/s (≈160 kbit/s) | ~20 fps, near Mumble's own ceiling for good-quality JPEG |
+| `pluginmessagelimit=20` | ~20 000 B/s (≈160 kbit/s) | ~20 fps |
+
+**The rate limit is the dominant knob, not the codec.** Measured frame rates with
+chunking: at the stock `pluginmessagelimit=4`, 320×180 manages 2 fps and 854×480
+manages 1 fps. At 20, the same frames reach 10 fps and 5 fps. The feature is a
+slideshow at stock settings and usable once raised, which makes this the single
+most important deployment decision for it.
 
 `MAX_DATA_LENGTH` is a `constexpr`, so the byte budget is **not** configurable on
 any server. The message *rate* is configurable, and that is the knob:
@@ -153,7 +162,12 @@ A frame must be a **single self-contained payload under 1000 bytes**.
 Encoding is `canvas.toBlob('image/jpeg', q)` — no codec dependency, no WASM, and
 the same "let the platform do it" posture as the Opus passthrough.
 
-The interesting engineering is not the codec, it is the **rate controller** (§P2).
+The interesting engineering is not the codec, it is the **rate controller** and the
+**chunk scheduler** (§P2). The PoC implements both: a pacer that is a literal
+transcription of murmur's `LeakyBucket` with a property test proving it never
+emits a message the server would drop, and an all-or-nothing frame send, because
+sending some chunks and being refused the rest strands the receiver holding a
+partial frame forever.
 
 ---
 

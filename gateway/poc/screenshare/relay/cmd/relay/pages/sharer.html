@@ -1,0 +1,154 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>mumble-neo screenshare (sharer)</title>
+<style>
+body{background:#0b0d12;color:#e6e8ee;font:14px system-ui;margin:0;padding:20px}
+button{font:14px system-ui;padding:10px 18px;border-radius:8px;border:0;cursor:pointer;background:#5865f2;color:#fff}
+button:disabled{opacity:.5;cursor:default}
+.row{display:flex;gap:10px;align-items:center;margin-bottom:14px}
+#src{width:320px;border:1px solid #31353f;border-radius:6px;background:#000}
+label{color:#9aa1b1}
+</style></head><body>
+<h1>Sharer</h1>
+<div class="row">
+  <button id="start">Start sharing</button>
+  <button id="stop" disabled>Stop</button>
+  <span id="status">idle</span>
+</div>
+<div class="row">
+  <label>width <input id="w" type="number" value="320" min="160" max="1280" step="16"></label>
+  <label>height <input id="h" type="number" value="180" min="90" max="720" step="16"></label>
+  <label>quality <input id="q" type="range" min="0.1" max="0.9" step="0.05" value="0.4"></label>
+  <span id="codec">webp</span>
+</div>
+<div class="row">
+  <label>fps <input id="fps" type="number" value="5" min="1" max="20"></label>
+  <span id="counters"></span>
+</div>
+<video id="src" autoplay muted playsinline></video>
+<script>
+/*
+ * The capture source.
+ *
+ * getDisplayMedia is the real path and is tried first. In a container it cannot
+ * produce a video source at all (headless, headed under Xvfb, and a flag matrix
+ * all fail with NotReadableError), so this falls back to the browser's fake
+ * capture device. Everything downstream of "we have a video track" -- video
+ * element, canvas draw, toBlob, the byte budget -- is the same code either way,
+ * which is why the swap is a harness concern and not a product one.
+ */
+const statusEl = document.getElementById('status')
+const countersEl = document.getElementById('counters')
+const video = document.getElementById('src')
+const canvas = document.createElement('canvas')
+const ctx = canvas.getContext('2d', { willReadFrequently: false })
+
+let ws = null, timer = null, seq = 0
+let sent = 0, bytes = 0, suppressed = 0
+
+function setStatus(t) { statusEl.textContent = t }
+
+function openSocket() {
+  return new Promise((resolve, reject) => {
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws'
+    ws = new WebSocket(`${proto}://${location.host}/ws/sharer`)
+    ws.binaryType = 'arraybuffer'
+    ws.onopen = resolve
+    ws.onerror = () => reject(new Error('websocket failed'))
+    ws.onclose = () => { if (timer) stop() }
+  })
+}
+
+async function acquireTrack() {
+  try {
+    const s = await navigator.mediaDevices.getDisplayMedia({
+      video: { frameRate: Number(document.getElementById('fps').value) },
+      audio: false,
+    })
+    setStatus('sharing via getDisplayMedia')
+    return s.getVideoTracks()[0]
+  } catch (e) {
+    setStatus(`getDisplayMedia unavailable (${e.name}); using capture-device fallback`)
+    const s = await navigator.mediaDevices.getUserMedia({
+      video: { frameRate: Number(document.getElementById('fps').value) },
+    })
+    return s.getVideoTracks()[0]
+  }
+}
+
+async function start() {
+  if (timer) return
+  document.getElementById('start').disabled = true
+  try {
+    await openSocket()
+    const track = await acquireTrack()
+    video.srcObject = new MediaStream([track])
+    await video.play()
+    // Wait for real dimensions, which only happen once frames are flowing.
+    for (let i = 0; i < 100 && !video.videoWidth; i++) await sleep(50)
+
+    const fps = Math.max(1, Number(document.getElementById('fps').value))
+    timer = setInterval(capture, 1000 / fps)
+    document.getElementById('stop').disabled = false
+    setStatus(`sharing at ${video.videoWidth}x${video.videoHeight}`)
+  } catch (e) {
+    setStatus(`failed: ${e.message}`)
+    document.getElementById('start').disabled = false
+  }
+}
+
+function stop() {
+  if (timer) { clearInterval(timer); timer = null }
+  if (ws) { try { ws.close() } catch {} ws = null }
+  document.getElementById('start').disabled = false
+  document.getElementById('stop').disabled = true
+  setStatus('idle')
+}
+
+async function capture() {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return
+  const w = Number(document.getElementById('w').value)
+  const h = Number(document.getElementById('h').value)
+  const q = Number(document.getElementById('q').value)
+
+  canvas.width = w; canvas.height = h
+  ctx.drawImage(video, 0, 0, w, h)
+
+  // Binary framing: a JSON header line, then the encoded image. Base64 would add
+  // a third to every frame for nothing.
+  const blob = await new Promise(res => canvas.toBlob(res, 'image/webp', q))
+  if (!blob) return
+  const raw = new Uint8Array(await blob.arrayBuffer())
+  const head = JSON.stringify({ seq: seq++, width: w, height: h, codec: 'image/webp' })
+  const headBytes = new TextEncoder().encode(head)
+
+  const out = new Uint8Array(headBytes.length + 1 + raw.length)
+  out.set(headBytes, 0)
+  out[headBytes.length] = 0x0a
+  out.set(raw, headBytes.length + 1)
+
+  ws.send(out)
+  sent++; bytes += out.length
+  countersEl.textContent = `sent ${sent} frames, ${(bytes / 1024).toFixed(1)} KiB`
+}
+
+// Surface what the relay actually did, including what the server's rate limit
+// suppressed. A frame that vanishes server-side is otherwise invisible.
+async function pollStats() {
+  try {
+    const r = await fetch('/stats'); const s = await r.json()
+    if (s && typeof s.messagesSent === 'number') {
+      suppressed = s.messagesSuppressed || 0
+      countersEl.textContent = `sent ${sent} frames, ${(bytes/1024).toFixed(1)} KiB | ` +
+        `plugin msgs ${s.messagesSent}, suppressed ${suppressed}, ` +
+        `received ${s.messagesReceived}, completed ${s.framesCompleted}`
+      window.__relayStats = s
+    }
+  } catch {}
+}
+
+const sleep = (ms) => new Promise(r => setTimeout(r, ms))
+document.getElementById('start').onclick = start
+document.getElementById('stop').onclick = stop
+setInterval(pollStats, 500)
+window.__share = { start, stop, get sent() { return sent } }
+</script></body></html>

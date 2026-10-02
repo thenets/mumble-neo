@@ -9,7 +9,7 @@ NPM   ?= npm
 BIN   := gateway/bin/mumble-neo-gateway
 
 .DEFAULT_GOAL := help
-.PHONY: help server tools test test-race e2e test-join mumblectl web web-dev gateway run clean
+.PHONY: help server tools test test-race e2e test-join mumblectl web web-dev gateway run clean screenshare screenshare-test
 
 help: ## List available targets
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) \
@@ -35,6 +35,12 @@ e2e: ## Drive two real browsers through the full voice path (needs server + gate
 
 test-join: ## Check the join form is usable (needs the gateway running)
 	cd web && $(NPM) run test:join
+
+screenshare: ## Run the screen-share PoC relay (needs the murmur server)
+	cd gateway && $(GO) run ./poc/screenshare/relay/cmd/relay -listen 127.0.0.1:8090
+
+screenshare-test: ## Screen-share PoC end to end (needs the relay running)
+	cd gateway/poc/screenshare && $(NPM) run e2e
 
 test-race: ## Run Go tests under the race detector
 	cd gateway && CGO_ENABLED=1 $(GO) test -race ./...

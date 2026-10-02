@@ -153,3 +153,33 @@ func (p *Pacer) Reset() {
 	p.tokens = 0
 	p.lastDrain = p.now()
 }
+
+// AllowN reserves n messages at once, or reserves nothing and reports false.
+//
+// This exists because a screen-share frame is several messages. Sending the
+// first chunk and then being refused the rest leaves the receiver holding a
+// partial frame that will never complete, so the whole frame's rate budget is
+// spent for nothing. Reserving up front turns a partially delivered frame into a
+// cleanly skipped one.
+//
+// The reservation is checked and consumed under the same lock as Allow, so
+// concurrent callers cannot both pass the check and collectively overrun the
+// server's limit.
+func (p *Pacer) AllowN(n int) bool {
+	if n <= 0 {
+		return true
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.refillLocked(p.now())
+
+	// The server's accept test is currentTokens + tokens <= maxTokens, so the
+	// batch is acceptable only if every message in it fits.
+	if p.tokens+n > p.burst {
+		return false
+	}
+	p.tokens += n
+	return true
+}

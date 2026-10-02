@@ -264,3 +264,78 @@ func TestPacerIsConcurrencySafe(t *testing.T) {
 		<-done
 	}
 }
+
+// TestAllowNReservesOrDeclines covers the all-or-nothing frame send. Sending the
+// first chunk of a frame and then being refused the rest leaves the receiver
+// holding a partial frame forever, which costs a whole frame's worth of rate
+// budget for nothing. So a frame is only started if every one of its chunks fits.
+func TestAllowNReservesOrDeclines(t *testing.T) {
+	var clock time.Time
+	p := New(defaultLimit, defaultBurst, func() time.Time { return clock })
+
+	if !p.AllowN(3) {
+		t.Fatal("a 3 chunk frame should fit a fresh bucket")
+	}
+	// The bucket starts empty and fills by spending, so three reservations leave
+	// three tokens, not burst-3.
+	if p.Tokens() != 3 {
+		t.Errorf("tokens after reserving 3 = %d, want 3", p.Tokens())
+	}
+
+	// Spend the bucket down to full.
+	spent := 0
+	for p.Allow() {
+		spent++
+		if spent > defaultBurst*2 {
+			t.Fatal("Allow never stopped returning true")
+		}
+	}
+	if p.Tokens() != defaultBurst {
+		t.Errorf("tokens at capacity = %d, want %d", p.Tokens(), defaultBurst)
+	}
+
+	// Nothing more fits, and a refusal must not consume anything.
+	if p.AllowN(1) {
+		t.Error("AllowN(1) succeeded with a full bucket")
+	}
+	if p.Tokens() != defaultBurst {
+		t.Errorf("a declined AllowN consumed tokens: %d left, want %d", p.Tokens(), defaultBurst)
+	}
+}
+
+// AllowN(0) is a no-op and always allowed, so callers need not special-case an
+// empty frame.
+func TestAllowNOfZeroAlwaysSucceeds(t *testing.T) {
+	var clock time.Time
+	p := New(defaultLimit, 1, func() time.Time { return clock })
+	if !p.AllowN(0) {
+		t.Error("AllowN(0) returned false")
+	}
+}
+
+// AllowN must not hand out a reservation the server could not honour, which is
+// the whole point of the property.
+func TestAllowNNeverExceedsServerBudget(t *testing.T) {
+	var clock time.Time
+	p := New(defaultLimit, defaultBurst, func() time.Time { return clock })
+	server := newServerBucket(defaultLimit, defaultBurst)
+	serverMs := int64(0)
+
+	reserved := 0
+	for ms := int64(0); ms < 5000; ms += 10 {
+		clock = clock.Add(10 * time.Millisecond)
+		serverMs += 10
+
+		if p.AllowN(2) {
+			reserved += 2
+			for i := 0; i < 2; i++ {
+				if !server.send(serverMs) {
+					t.Fatalf("at %dms: AllowN reserved a chunk the server would drop", serverMs)
+				}
+			}
+		}
+	}
+	if reserved == 0 {
+		t.Error("AllowN never reserved anything")
+	}
+}
