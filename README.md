@@ -292,6 +292,7 @@ make test-race       # the same under the race detector
 make e2e             # two real browsers through the full voice path
 make test-join       # the join form regression
 make test-settings   # settings persistence, the VAD gate, and the responsive tiers
+make test-sso-ui     # the single sign-on UI in every mode, with /api/me mocked
 ```
 
 `make e2e` is the one that matters. It drives two headless Chromium instances
@@ -309,6 +310,16 @@ would have it checking that a toggle works rather than that the roster renders.
 preferences survive a reload, that the gateway-owned rows show live session
 values rather than placeholders, that the input level is genuinely sampled, and
 that neither surface develops a horizontal scrollbar at any of ten widths.
+
+`make test-sso-ui` needs no identity provider: it answers `/api/me` and
+`/api/servers` in the browser with `page.route` and walks every SSO mode — off
+(including an old gateway's 404, which must be today's form), required and
+signed out (the sign-in screen and the login URL it navigates to), signed in
+(locked name, no password field, sign-out POST, the Settings Account section),
+and optional as a guest (Join blocked until a required server password is typed,
+then sent as `hello.serverPassword`). The voice socket is the real gateway's, so
+the joined cases need its configured server reachable, like `test-settings`.
+Pass `--shots <dir>` through `node sso-ui-test.mjs` to keep screenshots.
 
 ## Configuration
 

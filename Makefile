@@ -9,7 +9,7 @@ NPM   ?= npm
 BIN   := gateway/bin/mumble-neo-gateway
 
 .DEFAULT_GOAL := help
-.PHONY: help server tools test test-race e2e test-join test-settings mumblectl web web-dev gateway run clean screenshare screenshare-test dev
+.PHONY: help server tools test test-race e2e test-join test-settings test-sso-ui mumblectl web web-dev gateway run clean screenshare screenshare-test dev
 
 help: ## List available targets
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) \
@@ -38,6 +38,9 @@ test-join: ## Check the join form is usable (needs the gateway running)
 
 test-settings: ## Check settings persistence, the VAD gate and the responsive tiers (needs the gateway running)
 	cd web && $(NPM) run test:settings
+
+test-sso-ui: ## Check the sign-in, signed-in and guest-password UI with /api/me mocked (needs the gateway running)
+	cd web && $(NPM) run test:sso-ui
 
 dev: ## Rebuild the frontend, restart the gateway on https://127.0.0.1:8080, wait for it
 	@./scripts/dev-restart.sh

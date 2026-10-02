@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Settings, MicMode } from '../settings/store'
+import { displayNameOf, type AuthUser, type Me } from '../net/auth'
 import { LEVEL_MAX_DB, LEVEL_MIN_DB, fractionToDb, dbToFraction, type VadState } from '../settings/vad'
 
 interface CommonProps {
@@ -28,6 +29,14 @@ const SECTIONS = [
   { id: 'connection', label: 'Connection' },
 ] as const
 
+/*
+ * Account comes first when single sign-on is on: it decides who you are before
+ * anything in Profile does. With SSO off there is no account, and the section
+ * is not rendered at all — not as an empty card, not in the table of contents.
+ */
+const ACCOUNT_SECTION = { id: 'account', label: 'Account' } as const
+const SECTIONS_WITH_ACCOUNT = [ACCOUNT_SECTION, ...SECTIONS] as const
+
 interface Props extends CommonProps {
   /** Session-owned values, read rather than stored. */
   transport: string
@@ -41,6 +50,10 @@ interface Props extends CommonProps {
   onForgetServers: () => void
   onReset: () => void
   onClose: () => void
+  /** What the gateway said about single sign-on; absent or "off" hides Account. */
+  me?: Me
+  onSignIn?: () => void
+  onSignOut?: () => void
 }
 
 export function SettingsPage({
@@ -57,15 +70,21 @@ export function SettingsPage({
   onForgetServers,
   onReset,
   onClose,
+  me,
+  onSignIn,
+  onSignOut,
 }: Props) {
-  const section = useTocSection(SECTIONS.map((s) => s.id))
+  const ssoOn = !!me && me.mode !== 'off'
+  const user = ssoOn && me?.authenticated ? me.user : undefined
+  const sections = ssoOn ? SECTIONS_WITH_ACCOUNT : SECTIONS
+  const section = useTocSection(sections.map((s) => s.id))
 
   return (
     <div className="settings-layout">
       <nav className="toc" aria-label="Settings sections">
         <div className="toc-header">Sections</div>
         <div className="toc-scroll">
-          {SECTIONS.map((s) => (
+          {sections.map((s) => (
             <button
               key={s.id}
               type="button"
@@ -74,7 +93,11 @@ export function SettingsPage({
               onClick={() => section.goTo(s.id)}
             >
               <span className="toc-item-name">{s.label}</span>
-              <span className="toc-count">{s.id === 'voice' ? 8 : s.id === 'profile' ? 3 : 4}</span>
+              <span className="toc-count">
+                {s.id === 'account'
+                  ? accountRowCount(user)
+                  : s.id === 'voice' ? 8 : s.id === 'profile' ? 3 : 4}
+              </span>
             </button>
           ))}
         </div>
@@ -96,13 +119,31 @@ export function SettingsPage({
                 actually lives rather than implying an account. */}
             <div className="local-note">
               <span aria-hidden="true">ℹ️</span>
-              <span>
-                <strong>These settings live in this browser only.</strong> Mumble Neo stores nothing on
-                the server and reads no account. Clearing site data resets everything below.
-              </span>
+              {ssoOn && me ? (
+                // With SSO on there *is* an account, so the old wording would
+                // now be false. Preferences still never reach it.
+                <span>
+                  <strong>These settings live in this browser only.</strong> Your account comes from{' '}
+                  {me.providerName}, but none of the preferences below are saved to it. Clearing site
+                  data resets them.
+                </span>
+              ) : (
+                <span>
+                  <strong>These settings live in this browser only.</strong> Mumble Neo stores nothing on
+                  the server and reads no account. Clearing site data resets everything below.
+                </span>
+              )}
             </div>
 
-            <ProfileSection settings={settings} set={set} servers={servers} />
+            {ssoOn && me ? (
+              <AccountSection
+                providerName={me.providerName}
+                user={user}
+                onSignIn={onSignIn}
+                onSignOut={onSignOut}
+              />
+            ) : null}
+            <ProfileSection settings={settings} set={set} servers={servers} lockedName={user?.username} />
             <VoiceSection settings={settings} set={set} vad={vad} micMode={micMode} />
             <TextSection settings={settings} set={set} />
             <AppearanceSection settings={settings} set={set} />
@@ -190,14 +231,26 @@ function useActiveSection(ids: readonly string[]) {
 
 /* ────────────────────────────────────────────────────────────────── Profile -- */
 
-function ProfileSection({ settings, set, servers }: CommonProps & { servers: Props['servers'] }) {
+function ProfileSection({
+  settings,
+  set,
+  servers,
+  lockedName,
+}: CommonProps & { servers: Props['servers']; lockedName?: string }) {
   return (
     <Section
       id="profile"
       title="Profile"
       desc="Who you are when you join. Both of these are remembered across reloads."
     >
-      <Row label="Display name" hint="Shown in the roster and on every message you send.">
+      <Row
+        label="Display name"
+        hint={
+          lockedName
+            ? `Used only when you join as a guest. Signed in, you are always ${lockedName}.`
+            : 'Shown in the roster and on every message you send.'
+        }
+      >
         <input
           className="field-input"
           type="text"
@@ -237,6 +290,104 @@ function ProfileSection({ settings, set, servers }: CommonProps & { servers: Pro
           onChange={(v) => set('rememberPassword', v)}
         />
       </Row>
+    </Section>
+  )
+}
+
+/* ────────────────────────────────────────────────────────────────── Account -- */
+
+function accountRowCount(user: AuthUser | undefined): number {
+  if (!user) return 1
+  return 3 + (user.email ? 1 : 0)
+}
+
+/**
+ * Who the gateway says you are.
+ *
+ * Every value is read-only and plain text, for the same reason Transport is:
+ * the identity provider owns them, and a disabled input would only invite the
+ * question the hint already answers.
+ */
+function AccountSection({
+  providerName,
+  user,
+  onSignIn,
+  onSignOut,
+}: {
+  providerName: string
+  user?: AuthUser
+  onSignIn?: () => void
+  onSignOut?: () => void
+}) {
+  if (!user) {
+    return (
+      <Section
+        id="account"
+        title="Account"
+        desc={`You joined as a guest. Signing in with ${providerName} gives you the same name on every visit.`}
+      >
+        <Row
+          label="Not signed in"
+          hint="Signed in, your Mumble name comes from your account and servers that ask guests for a password let you straight in."
+        >
+          <button className="button-primary" type="button" onClick={onSignIn}>
+            Sign in with {providerName}
+          </button>
+        </Row>
+      </Section>
+    )
+  }
+
+  const groups = user.groups ?? []
+  return (
+    <Section
+      id="account"
+      title="Account"
+      desc={`Signed in with ${providerName}. These come from your account and are changed there, not here.`}
+    >
+      <Row readOnly tag={providerName} label="Name" hint="How your account names you.">
+        <span className="readonly-value is-wrapping">{displayNameOf(user)}</span>
+      </Row>
+
+      <Row
+        readOnly
+        tag={providerName}
+        label="Username"
+        hint="Your name on the Mumble server. Locked to your account, so it is the same on every visit."
+      >
+        <span className="readonly-value is-wrapping">{user.username}</span>
+      </Row>
+
+      {user.email ? (
+        <Row readOnly tag={providerName} label="Email" hint="Not sent to the Mumble server.">
+          <span className="readonly-value is-wrapping">{user.email}</span>
+        </Row>
+      ) : null}
+
+      <Row
+        readOnly
+        tag={providerName}
+        label="Groups"
+        hint="Sent to this gateway's servers as access tokens, so channel permissions can use #group."
+      >
+        {groups.length > 0 ? (
+          <ul className="account-groups" aria-label="Groups">
+            {groups.map((g) => (
+              <li key={g} className="account-group">
+                {g}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <span className="readonly-value">none</span>
+        )}
+      </Row>
+
+      <div className="card-actions">
+        <button className="button-quiet" type="button" onClick={onSignOut}>
+          Sign out
+        </button>
+      </div>
     </Section>
   )
 }
@@ -829,6 +980,7 @@ function Row({
   hint,
   children,
   readOnly,
+  tag = 'gateway',
   stacked,
   wide,
 }: {
@@ -836,6 +988,8 @@ function Row({
   hint: string
   children: React.ReactNode
   readOnly?: boolean
+  /** Who owns a read-only value. */
+  tag?: string
   stacked?: boolean
   wide?: boolean
 }) {
@@ -848,7 +1002,7 @@ function Row({
       <div className="row-label">
         <p className="row-name">
           {label}
-          {readOnly ? <span className="row-readonly-tag">gateway</span> : null}
+          {readOnly ? <span className="row-readonly-tag">{tag}</span> : null}
         </p>
         <p className="row-hint">{hint}</p>
       </div>

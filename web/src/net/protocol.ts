@@ -38,6 +38,13 @@ export interface WireServer {
   id: string
   name: string
   address: string
+  /**
+   * Whether *this caller* must type the server password. True for a guest when
+   * SSO is on and the server has one; false for a signed-in user, whose
+   * password the gateway supplies. Absent on an older gateway or with SSO off,
+   * which means "as before": the gateway handles configured servers itself.
+   */
+  passwordRequired?: boolean
 }
 
 export interface ServersResponse {

@@ -11,7 +11,8 @@
     "e2e:real": "node integration/voice-e2e.mjs",
     "test:join": "node join-test.mjs",
     "preview": "vite preview",
-    "test:settings": "node settings-test.mjs"
+    "test:settings": "node settings-test.mjs",
+    "test:sso-ui": "node sso-ui-test.mjs"
   },
   "dependencies": {
     "react": "^19.2.0",
