@@ -146,6 +146,15 @@ const browser = await chromium.launch({ channel: 'chromium', headless: true, arg
   // ---------------------------------------------------- relay accounting
   const s = await stats()
   check('relay sent plugin messages', s.messagesSent > 0, `${s.messagesSent} sent`)
+
+  // Chunking is only proven if more messages went over the wire than frames were
+  // completed. The earlier assertion merely checked the byte count, which was
+  // true for almost any input; this compares the relay's own counters.
+  if (s.framesCompleted > 0) {
+    const perFrame = s.messagesSent / s.framesCompleted
+    check('frames really were split into multiple messages', perFrame > 1,
+      `${s.messagesSent} messages for ${s.framesCompleted} frames = ${perFrame.toFixed(2)} per frame`)
+  }
   check('relay received chunks', s.messagesReceived > 0, `${s.messagesReceived} received`)
   check('relay completed frames', s.framesCompleted > 0, `${s.framesCompleted} completed`)
   // Every message the relay sent must fit Mumble's cap, or the server dropped it
