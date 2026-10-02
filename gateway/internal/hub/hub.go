@@ -23,6 +23,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/mumble-neo/gateway/internal/auth"
+	webrtctransport "github.com/mumble-neo/gateway/internal/transport/webrtc"
 	"github.com/mumble-neo/gateway/internal/voicemap"
 )
 
@@ -64,6 +65,11 @@ type Config struct {
 	ICEServers []string
 	UDPPortMin uint16
 	UDPPortMax uint16
+	// ICEPublicIPs replace the host candidates' private addresses (1:1 NAT,
+	// containers). ICEUDPMux, shared by every session, puts all of them on one
+	// UDP port. Both are optional; see webrtctransport.Config.
+	ICEPublicIPs []string
+	ICEUDPMux    webrtctransport.UDPMux
 
 	// SessionTTL evicts sessions whose socket went away without a close frame.
 	SessionTTL time.Duration

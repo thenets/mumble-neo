@@ -23,6 +23,7 @@ import (
 
 	"github.com/mumble-neo/gateway/internal/gateway"
 	"github.com/mumble-neo/gateway/internal/hub"
+	webrtctransport "github.com/mumble-neo/gateway/internal/transport/webrtc"
 )
 
 func main() {
@@ -43,8 +44,10 @@ func run() error {
 		transport      = flag.String("transport", "webrtc", "browser transport: webrtc or webtransport")
 		slots          = flag.Int("slots", 4, "simultaneous speakers to render (one audio stream each)")
 		iceServers     = flag.String("ice", "", "comma separated STUN/TURN URLs")
-		icePortMin     = flag.Uint("ice-port-min", 0, "first UDP port for ICE")
+		icePortMin     = flag.Uint("ice-port-min", 0, "first UDP port for ICE (one or more per browser)")
 		icePortMax     = flag.Uint("ice-port-max", 0, "last UDP port for ICE")
+		iceUDPPort     = flag.Uint("ice-udp-port", 0, "carry every browser's media on this one UDP port (overrides the range for host candidates)")
+		icePublicIP    = flag.String("ice-public-ip", "", "comma separated IPs to advertise instead of local addresses (container/1:1 NAT: the host's address)")
 		logLevel       = flag.String("log-level", "info", "debug, info, warn or error")
 		devMode        = flag.Bool("dev", false, "serve the frontend from disk instead of the embedded build")
 		tlsCert        = flag.String("tls-cert", "", "TLS certificate; enables HTTPS")
@@ -89,6 +92,17 @@ func run() error {
 		log.Warn("accepting websocket connections from any origin")
 	}
 
+	if *icePortMin > 65535 || *icePortMax > 65535 {
+		return fmt.Errorf("-ice-port-min/-ice-port-max must be at most 65535 (got %d-%d)", *icePortMin, *icePortMax)
+	}
+	if *iceUDPPort > 65535 {
+		return fmt.Errorf("-ice-udp-port must be at most 65535 (got %d)", *iceUDPPort)
+	}
+	publicIPs, err := webrtctransport.ParsePublicIPs(*icePublicIP)
+	if err != nil {
+		return fmt.Errorf("-ice-public-ip: %w", err)
+	}
+
 	preset, err := parseServers(*servers)
 	if err != nil {
 		return err
@@ -110,6 +124,8 @@ func run() error {
 		ICEServers:     splitAndTrim(*iceServers),
 		UDPPortMin:     uint16(*icePortMin),
 		UDPPortMax:     uint16(*icePortMax),
+		ICEUDPPort:     int(*iceUDPPort),
+		ICEPublicIPs:   publicIPs,
 		AllowAnyOrigin: *allowAnyOrigin,
 		Dev:            *devMode,
 		WebDir:         *webDir,

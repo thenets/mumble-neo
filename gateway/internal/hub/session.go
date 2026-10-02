@@ -343,6 +343,8 @@ func (s *Session) handleOffer(msg clientMessage) error {
 		ICEServers: toICEServers(s.hub.cfg.ICEServers),
 		UDPPortMin: s.hub.cfg.UDPPortMin,
 		UDPPortMax: s.hub.cfg.UDPPortMax,
+		UDPMux:     s.hub.cfg.ICEUDPMux,
+		PublicIPs:  s.hub.cfg.ICEPublicIPs,
 		// Slots decides how many independent audio tracks are negotiated. It has
 		// to come from the hub's configuration, because the browser offers one
 		// recvonly transceiver per slot and the gateway's tracks are matched to
