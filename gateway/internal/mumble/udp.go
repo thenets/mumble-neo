@@ -64,7 +64,7 @@ type AudioFrame struct {
 	VolumeAdjustment float32
 }
 
-var errVoiceNotReady = errors.New("mumble: udp voice channel is not established yet")
+var errVoiceNotReady = errors.New("mumble: voice channel is not established yet")
 
 // voiceState is the UDP half of a session: one socket, one crypto state, one
 // reader goroutine.
@@ -297,22 +297,15 @@ func (vs *voiceState) handleDatagram(pkt, plain []byte) {
 	}
 	switch body[0] {
 	case byte(UDPTypeAudio):
-		var msg MumbleUDPProto.Audio
-		if err := proto.Unmarshal(body[1:], &msg); err != nil {
-			vs.log.Debug("bad audio message", "error", err)
+		frame, ok := parsePlainAudio(body)
+		if !ok {
+			vs.log.Debug("bad audio message")
 			return
 		}
 		if vs.onAudio == nil {
 			return
 		}
-		vs.onAudio(AudioFrame{
-			Sender:           msg.GetSenderSession(),
-			Context:          AudioContext(msg.GetContext()),
-			FrameNumber:      msg.GetFrameNumber(),
-			Opus:             msg.GetOpusData(),
-			Terminator:       msg.GetIsTerminator(),
-			VolumeAdjustment: msg.GetVolumeAdjustment(),
-		})
+		vs.onAudio(frame)
 
 	case byte(UDPTypePing):
 		var msg MumbleUDPProto.Ping
@@ -341,19 +334,10 @@ func (vs *voiceState) SendAudio(target uint32, frame []byte, terminator bool) er
 		return errVoiceNotReady
 	}
 
-	body, err := proto.Marshal(&MumbleUDPProto.Audio{
-		Header:       &MumbleUDPProto.Audio_Target{Target: target},
-		FrameNumber:  vs.frameCounter.Add(2),
-		OpusData:     frame,
-		IsTerminator: terminator,
-	})
+	plain, err := marshalAudioFrame(target, vs.frameCounter.Add(2), frame, terminator)
 	if err != nil {
-		return fmt.Errorf("udp: marshal audio: %w", err)
+		return err
 	}
-
-	plain := make([]byte, 0, 1+len(body))
-	plain = append(plain, byte(UDPTypeAudio))
-	plain = append(plain, body...)
 
 	if len(plain)+cryptstate.Overhead > maxUDPPacket {
 		return fmt.Errorf("udp: opus frame of %d bytes exceeds the packet limit", len(frame))
@@ -372,6 +356,30 @@ func (vs *voiceState) SendAudio(target uint32, frame []byte, terminator bool) er
 	}
 	vs.pktsSent.Add(1)
 	return nil
+}
+
+// marshalAudioFrame builds the plaintext form of one voice packet: Mumble's type
+// byte followed by the protobuf audio message.
+//
+// It is shared with the control-channel tunnel on purpose. The two differ only in
+// what happens next -- encrypt and put it in a datagram, or hand it to the
+// already-ordered TLS stream -- so encoding them in one place means a change to
+// the audio message cannot be applied to one transport and forgotten on the
+// other.
+func marshalAudioFrame(target uint32, frameNumber uint64, frame []byte, terminator bool) ([]byte, error) {
+	body, err := proto.Marshal(&MumbleUDPProto.Audio{
+		Header:       &MumbleUDPProto.Audio_Target{Target: target},
+		FrameNumber:  frameNumber,
+		OpusData:     frame,
+		IsTerminator: terminator,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal audio: %w", err)
+	}
+
+	plain := make([]byte, 0, 1+len(body))
+	plain = append(plain, byte(UDPTypeAudio))
+	return append(plain, body...), nil
 }
 
 // SetEnabled gates transmission.

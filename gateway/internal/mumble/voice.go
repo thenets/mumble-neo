@@ -73,12 +73,16 @@ func (c *Client) applyDecryptNonce(nonce []byte) error {
 	return state.SetDecryptNonce(nonce)
 }
 
-// startVoice establishes the UDP voice channel and starts its loops.
+// startVoice establishes the voice channel and starts its loops.
 //
 // It runs after ServerSync because the crypto material arrives during
-// authentication. Failure is deliberately not fatal: the control channel still
-// works, so the caller gets a chat-capable client plus a warning explaining why
-// voice is unavailable, rather than a dropped connection.
+// authentication. Failure is not fatal, but it is also not the end of the voice
+// path: when UDP cannot be established the session carries its voice inside the
+// control channel instead. See tunnel.go for why that is a degradation rather
+// than a loss, and for what the server does with a client that never speaks UDP.
+//
+// Only context cancellation ends up with no voice path at all, which is the
+// caller going away rather than the network failing.
 func (c *Client) startVoice(ctx context.Context) {
 	if c.cfg.DisableUDP {
 		c.cfg.Log.Info("udp voice disabled by configuration")
@@ -87,9 +91,12 @@ func (c *Client) startVoice(ctx context.Context) {
 
 	vs, err := c.establishUDP(ctx)
 	if err != nil {
-		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-			c.cfg.Log.Warn("udp voice unavailable; continuing as chat-only", "error", err)
+		if errors.Is(err, context.Canceled) {
+			return
 		}
+		c.cfg.Log.Warn("udp voice unavailable; carrying voice over the control channel",
+			"error", err)
+		c.startTunnelVoice()
 		return
 	}
 
@@ -132,7 +139,8 @@ func (vs *voiceState) pingLoop(done <-chan struct{}) {
 	}
 }
 
-// VoiceAddr returns the local voice socket address, or "" when voice is not up.
+// VoiceAddr returns the local voice socket address, or "" when voice is carried
+// over the control channel or is not up at all.
 func (c *Client) VoiceAddr() string {
 	c.stateMu.RLock()
 	vs := c.voice

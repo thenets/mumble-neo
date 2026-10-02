@@ -247,7 +247,14 @@ func reportAudio(ctx context.Context, client *mumble.Client, audioCh <-chan mumb
 			if !ready {
 				if _, _, _, ok := client.VoiceStats(); ok {
 					ready = true
-					fmt.Printf("voice: udp channel up at %s\n", client.VoiceAddr())
+					// An empty address means voice is riding the control channel
+					// because UDP never came up, which is worth saying outright:
+					// this tool exists to tell you why a session is quiet.
+					if addr := client.VoiceAddr(); addr != "" {
+						fmt.Printf("voice: udp channel up at %s\n", addr)
+					} else {
+						fmt.Println("voice: udp unavailable, carrying voice over the control channel")
+					}
 				}
 			}
 			if frames > 0 {

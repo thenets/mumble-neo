@@ -46,6 +46,16 @@ func (cc *controlConn) send(typ uint16, m proto.Message) error {
 	if err != nil {
 		return fmt.Errorf("marshal type %d: %w", typ, err)
 	}
+	return cc.sendRaw(typ, body)
+}
+
+// sendRaw writes one already-encoded frame of the given type.
+//
+// It exists for the voice tunnel, whose body is not a protobuf message at all:
+// the server reads a TCPMSG_UDPTUNNEL frame's payload as a voice packet and
+// never parses it, so wrapping it in MumbleProto.UDPTunnel would send bytes that
+// are simply wrong. See tunnel.go.
+func (cc *controlConn) sendRaw(typ uint16, body []byte) error {
 	if uint64(len(body)) > maxControlBody {
 		return fmt.Errorf("control message type %d too large: %d bytes", typ, len(body))
 	}

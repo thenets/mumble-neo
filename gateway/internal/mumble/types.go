@@ -22,7 +22,7 @@ import (
 // easy and total mistake to make.
 const (
 	TypeVersion        uint16 = 0
-	TypeUDPTunnel      uint16 = 1 // dead since 1.5; server handler asserts false
+	TypeUDPTunnel      uint16 = 1 // voice tunnelled through the control channel; see tunnel.go
 	TypeAuthenticate   uint16 = 2
 	TypePing           uint16 = 3
 	TypeReject         uint16 = 4

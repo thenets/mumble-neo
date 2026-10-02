@@ -30,6 +30,8 @@ func (c *Client) handle(typ uint16, body []byte) error {
 		return c.handlePermissionDenied(body)
 	case TypeCryptSetup:
 		return c.handleCryptSetup(body)
+	case TypeUDPTunnel:
+		return c.handleUDPTunnel(body)
 	case TypePluginDataTx:
 		return c.handlePluginMessage(body)
 	case TypePing:

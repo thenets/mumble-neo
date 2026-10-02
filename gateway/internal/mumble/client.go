@@ -20,8 +20,11 @@
 //	byte type | protobuf MumbleUDP.Audio
 //
 // and every packet after the handshake is AES-128-OCB2 encrypted with a
-// 4-byte sequence prefix. Mumble 1.5 removed the old TCP audio tunnel
-// (UDPTunnel), so speaking native UDP is mandatory, not optional.
+// 4-byte sequence prefix. Native UDP is what it is for, but it is not the only
+// way Mumble carries voice: the same plaintext frame travels inside a UDPTunnel
+// control frame when the server has not heard UDP from the client, which is what
+// a client does automatically when UDP is unavailable. This one does too, because
+// in production UDP sometimes is not. See tunnel.go.
 package mumble
 
 import (
