@@ -5,6 +5,8 @@ import (
 	"net"
 	"strconv"
 	"strings"
+
+	"github.com/mumble-neo/gateway/internal/auth"
 )
 
 // DefaultPort is Mumble's port for both control and voice. Applied when a user
@@ -19,6 +21,10 @@ type Server struct {
 	// Password is deliberately not serialised: it stays server-side and is only
 	// ever used when this entry is chosen. A browser cannot read it.
 	Password string `json:"-"`
+	// PasswordRequired is only set in /api/servers responses, and only when SSO
+	// is on: whether THIS caller must type the server password itself (a guest,
+	// for a server that has one). Absent in mode off, which is today's answer.
+	PasswordRequired *bool `json:"passwordRequired,omitempty"`
 }
 
 // Choice is what a browser asked to connect to. A browser may name a configured
@@ -41,9 +47,23 @@ type Choice struct {
 //  2. Otherwise an address is used, if arbitrary servers are permitted.
 //  3. Otherwise the first configured server is the default.
 func (h *Hub) Resolve(choice Choice) (Server, error) {
+	s, _, err := h.resolve(choice)
+	return s, err
+}
+
+// resolve is Resolve, also reporting whether the result is one of the
+// configured servers. That is what decides whether a signed-in user's
+// certificate and group tokens may be sent: never to an address a browser
+// typed in.
+//
+// With SSO on, an address equal to a configured server's address is treated
+// as that configured server, so the password rule and the identity apply the
+// same way however the browser spelled its choice. In mode off resolution is
+// exactly what it always was.
+func (h *Hub) resolve(choice Choice) (Server, bool, error) {
 	if id := strings.TrimSpace(choice.ID); id != "" {
 		if s, ok := h.serverByID(id); ok {
-			return s, nil
+			return s, true, nil
 		}
 		// Fall through: a stale link naming a removed server should still be
 		// able to fall back to the default rather than fail outright.
@@ -51,24 +71,44 @@ func (h *Hub) Resolve(choice Choice) (Server, error) {
 
 	if addr := strings.TrimSpace(choice.Address); addr != "" {
 		if !h.cfg.AllowAnyServer {
-			return Server{}, fmt.Errorf("this gateway only serves a fixed list of servers")
+			return Server{}, false, fmt.Errorf("this gateway only serves a fixed list of servers")
 		}
 		normalised, err := NormaliseAddress(addr)
 		if err != nil {
-			return Server{}, err
+			return Server{}, false, err
+		}
+		if h.mode() != auth.ModeOff {
+			if s, ok := h.serverByAddress(normalised); ok {
+				return s, true, nil
+			}
 		}
 		return Server{
 			ID:       "custom",
 			Name:     normalised,
 			Address:  normalised,
 			Password: choice.Password,
-		}, nil
+		}, false, nil
 	}
 
 	if len(h.cfg.Servers) > 0 {
-		return h.cfg.Servers[0], nil
+		return h.cfg.Servers[0], true, nil
 	}
-	return Server{}, fmt.Errorf("no mumble server is configured")
+	return Server{}, false, fmt.Errorf("no mumble server is configured")
+}
+
+// serverByAddress finds a configured server whose address is addr, comparing
+// normalised forms without regard to case.
+func (h *Hub) serverByAddress(addr string) (Server, bool) {
+	for _, s := range h.cfg.Servers {
+		n, err := NormaliseAddress(s.Address)
+		if err != nil {
+			continue
+		}
+		if strings.EqualFold(n, addr) {
+			return s, true
+		}
+	}
+	return Server{}, false
 }
 
 func (h *Hub) serverByID(id string) (Server, bool) {
@@ -85,7 +125,24 @@ func (h *Hub) PublicServers() []Server {
 	out := make([]Server, 0, len(h.cfg.Servers))
 	for _, s := range h.cfg.Servers {
 		s.Password = ""
+		s.PasswordRequired = nil
 		out = append(out, s)
+	}
+	return out
+}
+
+// ServersFor returns the list for one caller. With SSO on, every entry says
+// whether this caller has to supply the password: a guest does for a server
+// that has one, a signed-in user never does (the gateway supplies it). In mode
+// off it is PublicServers, unchanged.
+func (h *Hub) ServersFor(id *auth.Identity) []Server {
+	out := h.PublicServers()
+	if h.mode() == auth.ModeOff {
+		return out
+	}
+	for i, s := range h.cfg.Servers {
+		required := id == nil && s.Password != ""
+		out[i].PasswordRequired = &required
 	}
 	return out
 }

@@ -90,11 +90,16 @@ COPY --from=build --chown=65532:65532 /out/data /data
 # Listening on all interfaces is what a container needs. It does not relax the
 # websocket origin check: that compares the Origin header with the Host header,
 # which matches both for direct access and behind a proxy that forwards Host.
+#
+# MUMBLE_NEO_DATA_DIR only takes effect with SSO on (an issuer or -sso-mode
+# configured); setting it does not turn SSO on.
 ENV MUMBLE_NEO_LISTEN=0.0.0.0:8080 \
 	MUMBLE_NEO_ICE_PORT_MIN=20000 \
-	MUMBLE_NEO_ICE_PORT_MAX=20100
+	MUMBLE_NEO_ICE_PORT_MAX=20100 \
+	MUMBLE_NEO_DATA_DIR=/data
 
-# State (a -tls-dir certificate today; SSO data later) lives here.
+# State lives here: a -tls-dir certificate, and with SSO the session key and
+# the per-user Mumble certificates (losing those orphans murmur registrations).
 VOLUME /data
 WORKDIR /data
 

@@ -9,24 +9,15 @@ import (
 )
 
 // These tests need a real murmur: the behaviour they pin down is the server's,
-// not ours. They skip rather than fail when no server is listening.
+// not ours. They use this package's private one (murmur_test.go) and skip when
+// mumble-server is not installed.
 func requireServer(t *testing.T) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	c, err := Dial(ctx, Config{
-		Address:            pluginTestAddr,
-		Username:           "plugin-probe-" + fmt.Sprint(time.Now().UnixNano()%100000),
-		InsecureSkipVerify: true,
-		DialTimeout:        2 * time.Second,
-	})
-	if err != nil {
-		t.Skipf("no Mumble server at %s (%v)", pluginTestAddr, err)
-	}
-	_ = c.Close()
+	pluginTestAddr = testMurmur(t)
 }
 
-const pluginTestAddr = "127.0.0.1:64738"
+// pluginTestAddr is set by requireServer, which every test here calls first.
+var pluginTestAddr string
 
 // twoClients dials a receiver and a sender on the same server.
 func twoClients(t *testing.T) (receiver, sender *Client) {

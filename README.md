@@ -538,8 +538,10 @@ Pass `--shots <dir>` through `node sso-ui-test.mjs` to keep screenshots.
 -log-level         debug, info, warn, error
 ```
 
-Binding to `127.0.0.1` is the default on purpose: the gateway has no
-authentication of its own, so it should not be exposed until it does.
+Binding to `127.0.0.1` is the default on purpose: without
+[SSO](#sso--pocket-id) the gateway has no authentication of its own, so it
+should not be exposed without it, or without something in front that does the
+job.
 
 Every flag can also be given as a `MUMBLE_NEO_<FLAG>` environment variable
 (`-allow-any-origin` → `MUMBLE_NEO_ALLOW_ANY_ORIGIN`); the command line wins.
@@ -571,6 +573,167 @@ add authentication.
 
 Then open `https://<the machine's LAN address>:8080`; the gateway logs the exact
 URL at startup.
+
+## SSO / Pocket ID
+
+The gateway can sign people in through an OpenID Connect provider. It is built
+and tested against [Pocket ID](https://pocket-id.org), and any standard OIDC
+provider works the same way. The gateway is the OIDC client (authorization code
+flow, always with PKCE). The browser never sees a token, only an encrypted,
+HttpOnly session cookie (`mn_session`).
+
+### Modes
+
+| `-sso-mode` | Who can use the gateway |
+|---|---|
+| `off` | Everyone, as before. This is the default when no issuer is configured. Nothing changes. |
+| `optional` | Guests as before. Signed-in users get their identity (see below). This is the default when `-oidc-issuer` is set and `-sso-mode` is not. |
+| `required` | Signed-in users only. The app still loads, so it can show a "Sign in" screen, but `/ws` and `/api/servers` answer 401 to anyone without a valid session. |
+
+`/api/me` is served in every mode, so the app knows which screen to show.
+
+What signing in gives a user:
+
+- **A locked Mumble name.** The name comes from the username claim
+  (`preferred_username` by default), and the browser cannot pick another one.
+  The lock applies on every server, including addresses typed in by hand. A
+  guest cannot take the name of a signed-in user who is connected to the same
+  server.
+- **A persistent per-user client certificate**, so murmur sees a stable
+  identity: registration, ACL groups, admin rights, comment and avatar all
+  survive reconnects and gateway restarts.
+- **Groups as access tokens.** The user's groups are sent to murmur as Mumble
+  access tokens, so channel ACLs can use `#groupname`.
+
+**The password rule.** In `optional` and `required` modes, the configured
+server password (`-password`) is supplied by the gateway **only for signed-in
+users**. A guest has to type the server password in the join form; a missing or
+wrong one gets murmur's own rejection. `/api/servers` tells each browser whether
+it has to type one (`passwordRequired`), so the form shows the field only when
+it is needed. In mode `off` the configured password applies to everyone, as it
+always has.
+
+**The privacy rule.** The certificate and the group tokens identify the user,
+so the gateway sends them **only to servers in its configured list**. That
+means a server picked from the list, or an address equal to a configured
+server's address. An arbitrary address typed into the browser
+(`-allow-any-server`) gets the locked name and nothing else.
+
+### Creating the OIDC client in Pocket ID
+
+1. In Pocket ID, open **Administration → OIDC Clients → Add OIDC Client**.
+2. Name it, for example "mumble-neo".
+3. Set the **Callback URL** to the gateway's public URL plus `/auth/callback`,
+   for example `https://voice.example.com/auth/callback`. Use the URL the
+   browser actually uses, which behind a reverse proxy is the proxy's URL. It
+   must match `-oidc-redirect-url` exactly.
+4. Leave it a confidential client and copy the client ID and secret. A
+   **public client** (no secret) also works, because PKCE is always used. In
+   that case leave `-oidc-client-secret` empty.
+5. Optional: set a **Logout Callback URL** of `https://voice.example.com/` if
+   you use `-oidc-provider-logout`.
+6. Put users in **User Groups** for anything you want to gate with ACLs. Pocket
+   ID includes groups in the token only when the `groups` scope is requested,
+   and the default scopes request it.
+
+If only some people should be able to sign in at all, Pocket ID can restrict
+the client to chosen user groups ("Allowed user groups"). The gateway itself
+does not filter by group.
+
+```sh
+MUMBLE_NEO_OIDC_CLIENT_SECRET=... ./gateway/bin/mumble-neo-gateway \
+  -listen 127.0.0.1:8080 \
+  -mumble mumble.example.com:64738 -password server-password \
+  -sso-mode optional \
+  -oidc-issuer https://id.example.com \
+  -oidc-client-id 2f6c... \
+  -oidc-redirect-url https://voice.example.com/auth/callback \
+  -oidc-provider-name "Pocket ID" \
+  -data-dir /var/lib/mumble-neo
+```
+
+Pass the client secret through the environment (`MUMBLE_NEO_OIDC_CLIENT_SECRET`)
+rather than `-oidc-client-secret`: every user on the machine can read a process's
+command line. Every flag below has a `MUMBLE_NEO_<FLAG>` form.
+
+### Flags
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-sso-mode` | `off`, or `optional` when `-oidc-issuer` is set | `off`, `optional` or `required` |
+| `-oidc-issuer` | | the provider's issuer URL (Pocket ID's base URL) |
+| `-oidc-client-id` | | the OIDC client ID |
+| `-oidc-client-secret` | | the client secret; empty for a public client |
+| `-oidc-redirect-url` | | `<public URL>/auth/callback` |
+| `-oidc-scopes` | `openid,profile,email,groups` | scopes to request |
+| `-oidc-username-claim` | `preferred_username` | claim used as the Mumble name (falls back to the email's local part, then `sub`) |
+| `-oidc-groups-claim` | `groups` | claim holding the groups sent as access tokens |
+| `-oidc-provider-name` | `SSO` | the name on the button: "Sign in with *name*" |
+| `-oidc-provider-logout` | `false` | signing out also ends the provider session |
+| `-session-ttl` | `24h` | how long a sign-in lasts, up to `168h` |
+| `-data-dir` | | persistent state; required with SSO |
+
+The gateway checks these at startup and refuses to start with a clear message
+when `optional` or `required` is missing the issuer, the client ID, the redirect
+URL or the data directory. It also refuses a redirect URL that is not an
+absolute `http(s)` URL ending in `/auth/callback`, and stops if OIDC discovery
+against the issuer fails. Cookies are marked `Secure` when the gateway serves
+TLS itself, or when the redirect URL is `https` (TLS terminated at a proxy).
+
+### The data directory: persist it, back it up
+
+`-data-dir` holds `session.key`, which encrypts and signs the session cookies
+(deleting it signs everyone out), and `certs/`, one certificate per user,
+keyed by the provider's issuer and subject rather than by username.
+
+**Losing `certs/` orphans every murmur registration made with those
+certificates.** Murmur ties a registered user to their certificate's hash. A
+new certificate is a stranger to murmur, and it is refused under the registered
+name. Keep the directory on persistent storage and include it in backups. In
+the container, that is the `/data` volume (`MUMBLE_NEO_DATA_DIR=/data` is the
+image default). The gateway never replaces a stored certificate; a damaged file
+is an error to fix from backup, not something it regenerates.
+
+To register a signed-in user on murmur, connect as an admin (SuperUser, say)
+with a desktop client while they are online and use **Register** on them. Their
+certificate is what gets registered.
+
+### Group tokens and ACLs
+
+A user in the Pocket ID group `mods` connects with the access token `mods`, so
+in murmur's ACL editor (desktop client: right-click a channel → **Edit** →
+**ACL**), a channel only mods may enter looks like this:
+
+| Group | Applies | Deny | Allow |
+|---|---|---|---|
+| `all` | this channel, sub-channels | Enter | |
+| `#mods` | this channel, sub-channels | | Enter |
+
+Later entries win, so the `#mods` grant overrides the blanket deny. Murmur
+compares tokens without regard to case, so `#mods` matches a group named
+`Mods`.
+
+### Signing in twice
+
+Murmur keeps one session per certificate. When a user joins from a second tab
+or device, murmur drops the older session, and the gateway tells that browser
+"You signed in from another tab or device, so this session was closed." The
+older tab goes back to the join form instead of reconnecting, which would only
+take the session back. A guest whose name is taken over sees a similar message.
+
+### Session lifetime
+
+The gateway keeps no refresh token and does not ask the provider again after
+sign-in. The cookie holds the user's name and groups as they were at sign-in,
+until it expires (`-session-ttl`, 24 hours by default, at most a week). So
+**removing someone from a group, or disabling them in Pocket ID, takes effect at
+their next sign-in or when their session expires.** A connected Mumble session
+also lasts until it disconnects. A shorter TTL revokes faster, at the cost of
+signing people in more often. Signing out (`/auth/logout`) clears the cookie
+immediately.
+
+The gateway logs who joins (username and subject) at info level. It never logs
+tokens, cookies or the client secret.
 
 ## Container
 
@@ -620,9 +783,14 @@ Container defaults, all overridable:
 |---|---|---|
 | `MUMBLE_NEO_LISTEN` | `0.0.0.0:8080` | a container has to listen beyond loopback |
 | `MUMBLE_NEO_ICE_PORT_MIN` / `_MAX` | `20000` / `20100` | a fixed UDP range that can be published; about one port per browser |
+| `MUMBLE_NEO_DATA_DIR` | `/data` | where SSO keeps its session key and per-user certificates; only used when SSO is on |
 
 `/data` is the working directory and a volume, for state that must survive the
-container: today a `-tls-dir` certificate (`MUMBLE_NEO_TLS_DIR=/data/tls`).
+container: a `-tls-dir` certificate (`MUMBLE_NEO_TLS_DIR=/data/tls`) and, with
+[SSO](#sso--pocket-id), `session.key` and `certs/`. Back it up when SSO is on,
+because losing `certs/` orphans murmur registrations. Setting `-data-dir` does
+not turn SSO on; `MUMBLE_NEO_OIDC_ISSUER` (or `MUMBLE_NEO_SSO_MODE`) does. Run
+outside the image, the binary has no default data directory.
 `HEALTHCHECK` runs `mumble-neo-gateway -healthcheck`, which GETs `/healthz` on
 the listen address. `-version` prints the version and commit baked in at build.
 

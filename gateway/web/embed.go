@@ -62,5 +62,9 @@ func Handler(api http.Handler, log *slog.Logger) http.Handler {
 
 func isAPIPath(path string) bool {
 	return path == "/ws" || path == "/healthz" ||
-		strings.HasPrefix(path, "/ws/") || strings.HasPrefix(path, "/api/")
+		strings.HasPrefix(path, "/ws/") || strings.HasPrefix(path, "/api/") ||
+		// The sign-in routes are the gateway's, never the SPA's: without this
+		// /auth/callback would be answered with index.html and sign-in would
+		// silently never complete.
+		strings.HasPrefix(path, "/auth/")
 }

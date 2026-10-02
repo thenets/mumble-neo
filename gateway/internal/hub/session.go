@@ -12,6 +12,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/pion/webrtc/v4"
 
+	"github.com/mumble-neo/gateway/internal/auth"
 	"github.com/mumble-neo/gateway/internal/mumble"
 	"github.com/mumble-neo/gateway/internal/transport"
 	webrtctransport "github.com/mumble-neo/gateway/internal/transport/webrtc"
@@ -37,7 +38,16 @@ type Session struct {
 	name   string
 	server Server
 
+	// identity is the signed-in user, read from the cookie at the websocket
+	// upgrade; nil for a guest and always nil in SSO mode off. Set before the
+	// session is registered and never changed.
+	identity *auth.Identity
+
 	mu sync.RWMutex
+
+	// superseded is set when the same signed-in user opened a newer session on
+	// the same server, which makes murmur drop this one. Guarded by mu.
+	superseded bool
 	// transport carries audio and the reliable control channel, once the
 	// browser has finished the handshake.
 	transport transport.Transport
@@ -245,21 +255,23 @@ func (s *Session) handleHello(ctx context.Context, msg clientMessage) error {
 		s.mu.RUnlock()
 	}
 
-	name := sanitiseName(msg.Name, s.hub.cfg.DefaultName, s.hub.cfg.MaxNameLength)
-
-	server, err := s.hub.Resolve(Choice{
-		ID:       msg.ServerID,
-		Address:  msg.ServerAddress,
-		Password: msg.ServerPassword,
-	})
+	plan, err := s.hub.plan(s.identity, msg)
 	if err != nil {
 		return err
 	}
+	name, server := plan.name, plan.server
+
+	undo := func() {}
+	if s.identity != nil && plan.cert != nil {
+		undo = s.hub.supersede(s, s.identity, server.Address)
+	}
 
 	client, err := mumble.Dial(ctx, mumble.Config{
-		Address:  server.Address,
-		Username: name,
-		Password: server.Password,
+		Address:           server.Address,
+		Username:          name,
+		Password:          plan.password,
+		ClientCertificate: plan.cert,
+		Tokens:            plan.tokens,
 		// A public Mumble server is just as likely to self-sign as the
 		// development one, and the client offers no channel to present a
 		// certificate to the user. Mumble's own model is that possession of the
@@ -276,6 +288,7 @@ func (s *Session) handleHello(ctx context.Context, msg clientMessage) error {
 		},
 	})
 	if err != nil {
+		undo()
 		// A rejected connection is the common case when someone types the wrong
 		// password, and "connecting to mumble: server rejected connection:
 		// incorrect username or password" is a much better thing to read than
@@ -298,8 +311,16 @@ func (s *Session) handleHello(ctx context.Context, msg clientMessage) error {
 	s.mumble = client
 	s.mu.Unlock()
 
-	s.hub.log.Info("browser joined mumble server",
-		"browser", s.ID, "server", server.Address, "user", name)
+	if id := s.identity; id != nil {
+		// Never the tokens' values beyond group names, never cookies.
+		s.hub.log.Info("browser joined mumble server",
+			"browser", s.ID, "server", server.Address, "user", name,
+			"signed_in", true, "sub", id.Subject, "certificate", plan.cert != nil,
+			"groups", len(plan.tokens))
+	} else {
+		s.hub.log.Info("browser joined mumble server",
+			"browser", s.ID, "server", server.Address, "user", name)
+	}
 
 	// The welcome is sent from the event pump, on mumble.Connected, not from
 	// here. Sending it in both places meant the browser got two welcomes and

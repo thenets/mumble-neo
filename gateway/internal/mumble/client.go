@@ -90,6 +90,10 @@ type Client struct {
 	lastServerPing atomic.Int64
 	// serverSilent latches so the condition is reported once per session.
 	serverSilent atomic.Bool
+
+	// removed is set when the server removed our own session (UserRemove for
+	// self), so the Disconnected that follows can say why.
+	removed atomic.Pointer[RemovedError]
 }
 
 // Voice is the audio half of a Mumble session. Keeping it behind an interface
@@ -294,6 +298,11 @@ func (c *Client) readLoop() {
 				err = nil
 			} else {
 				err = fmt.Errorf("control read: %w", err)
+			}
+			if r := c.removed.Load(); r != nil && err != nil {
+				removed := *r
+				removed.Err = err
+				err = &removed
 			}
 			c.finish(err)
 			return

@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"time"
 
@@ -83,9 +84,32 @@ func (s *Session) pumpMumbleEvents(ctx context.Context) {
 				// reason -- a second client claiming the same name, which the server
 				// resolves by dropping the older one -- so a nil error here is the
 				// common case rather than the exception.
-				if e.Err != nil {
+				//
+				// A signed-in user's session replaced by a newer one (another
+				// tab, another device) gets its own message and code: the
+				// frontend must stop rather than reconnect, which would only
+				// take the session back and drop the other tab in turn.
+				var removed *mumble.RemovedError
+				isRemoved := errors.As(e.Err, &removed)
+				s.mu.RLock()
+				superseded := s.superseded
+				s.mu.RUnlock()
+				switch {
+				case superseded || (isRemoved && removed.Duplicate()):
+					s.hub.log.Info("mumble session replaced by a newer one for the same user",
+						"browser", s.ID, "user", s.name, "signed_in", s.identity != nil)
+					msg := replacedMessage
+					if s.identity == nil {
+						// A guest is replaced by anyone joining under the same
+						// name through this gateway: murmur sees one address.
+						msg = guestReplacedMessage
+					}
+					s.send(serverMessage{Type: "error", Code: codeReplaced, Message: msg})
+				case isRemoved:
+					s.fail("%s", capitalise(removed.Error()))
+				case e.Err != nil:
 					s.fail("mumble connection lost: %v", e.Err)
-				} else {
+				default:
 					s.fail("mumble connection closed by the server")
 				}
 				return
