@@ -1,0 +1,10 @@
+{
+  "title": "Mumble Neo",
+  "category": "Productivity & SaaS",
+  "surface": "web",
+  "status": "published",
+  "provenance": {
+    "kind": "imported",
+    "origin": "Extracted from mumble-neo web/src/styles.css :root tokens"
+  }
+}

@@ -1,0 +1,75 @@
+# Design prototypes
+
+Two UI prototypes for Mumble Neo, authored with
+[OpenDesign](https://github.com/nexu-io/open-design) driven by OpenCode.
+
+| File | Surface | Status |
+| --- | --- | --- |
+| `prototypes/index.html` | Main conversation area (rail, chat, members, voice bar) | Prototypes the **existing** UI |
+| `prototypes/settings.html` | Settings page | **New** — nothing like it exists today |
+
+Both are static, self-contained HTML. No build step, no dependencies, no network.
+
+## Viewing
+
+Open them directly in a browser, or through the OpenDesign web UI:
+
+```bash
+xdg-open design/prototypes/index.html
+xdg-open design/prototypes/settings.html
+```
+
+## design-system/
+
+The OpenDesign design-system package that both prototypes are bound to. It is a
+1:1 extraction of the tokens already in `web/src/styles.css`, plus the prose
+rules that the stylesheet implies but does not state.
+
+```
+design-system/
+├── manifest.json   OpenDesign package manifest (canonical file names)
+├── metadata.json   catalog metadata; status: published
+├── DESIGN.md       the brand contract agents read
+└── tokens.css      the semantic token bindings
+```
+
+`tokens.css` maps the OpenDesign schema tokens (`--bg`, `--fg`, `--accent`,
+`--text-base`, …) onto the app's own variables (`--bg-deepest`, `--text`,
+`--accent`, …), which are preserved verbatim. Nothing in either prototype
+introduces a colour, size, radius or duration that is not already in
+`web/src/styles.css`.
+
+The one rule worth restating, because it is the whole product: **green
+(`--success`, `#3ba55d`) means speaking and nothing else.** It is the only
+animated element in the interface, because in a voice UI the ring is the fastest
+signal available.
+
+## Relationship to `web/src/`
+
+The conversation prototype is a faithful rendering of what the app already does —
+it is a fidelity check on the existing CSS, not a proposal. Where it departs from
+`web/src/styles.css`, the departure is commented inline in the HTML.
+
+The settings page is the proposal. It introduces a settings surface that does not
+exist: there is no settings UI, no persisted preference, and no `localStorage`
+anywhere in `web/src` today. Every control on that page is new work, and two of
+its rows (`Transport`, `Audio slots`) are marked read-only because they are owned
+by the gateway's CLI flags rather than the client.
+
+Both prototypes preserve the 900px breakpoint exactly: the rail narrows to 200px
+and the member list disappears. No mobile layout and no hamburger were added,
+because the app has neither.
+
+## Regenerating
+
+OpenDesign keeps its own copy of both the design system and the prototype
+project:
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+od                                     # start the daemon
+od project list
+od files list 35a3f7f7-0ed8-44a3-ba1f-9774d56f6cf5
+```
+
+The files under `design/` are the copies worth keeping in version control.

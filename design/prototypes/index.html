@@ -1,0 +1,718 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Mumble Neo — Conversation</title>
+<style>
+/* ══════════════════════════════════════════════════════════════════════════
+ * Tokens — bound 1:1 from the mumble-neo design system
+ * (apps/open-design/.od/design-systems/mumble-neo/tokens.css), which is in
+ * turn a 1:1 copy of web/src/styles.css :root.
+ * ══════════════════════════════════════════════════════════════════════════ */
+:root {
+  --bg-deepest: #0b0d12;
+  --bg-rail:    #16181f;
+  --bg-sidebar: #1c1f27;
+  --bg-panel:   #21242d;
+  --bg-raised:  #2b2f39;
+  --bg-hover:   #31353f;
+  --bg-active:  #383d49;
+
+  --text:       #e6e8ee;
+  --text-muted: #9aa1b1;
+  --text-faint: #6b7280;
+
+  --accent:       #5865f2;
+  --accent-hover: #4752c4;
+  --success: #3ba55d;
+  --danger:  #ed4245;
+  --warning: #faa61a;
+
+  --radius: 8px;
+  --radius-lg: 12px;
+
+  --shadow:   0 8px 24px rgb(0 0 0 / 0.32);
+  --shadow-sm: 0 2px 8px  rgb(0 0 0 / 0.24);
+
+  --rail-width: 240px;
+  --members-width: 232px;
+  --tile-height: 54px;
+
+  --focus-ring: 0 0 0 3px rgb(88 101 242 / 0.3);
+  --motion-fast: 90ms;
+  --motion-base: 120ms;
+
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--bg-deepest);
+  color: var(--text);
+  font: 15px/1.5 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+button { font: inherit; color: inherit; border: none; background: none; cursor: pointer; }
+input  { font: inherit; color: inherit; }
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * Stage — prototype chrome only. Not part of the product; remove when
+ * handing this to engineering.
+ * ══════════════════════════════════════════════════════════════════════════ */
+.stage {
+  height: 100%;
+  display: grid;
+  grid-template-rows: auto 1fr;
+  gap: 0;
+}
+.stage-bar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 20px;
+  background: #06070a;
+  border-bottom: 1px solid rgb(255 255 255 / 0.08);
+  font-size: 12px;
+  color: var(--text-faint);
+}
+.stage-bar strong {
+  color: var(--text-muted);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  font-size: 11px;
+}
+.stage-tabs { display: flex; gap: 4px; }
+.stage-tab {
+  padding: 4px 10px;
+  border-radius: 4px;
+  color: var(--text-faint);
+  transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease;
+}
+.stage-tab:hover { background: rgb(255 255 255 / 0.06); color: var(--text); }
+.stage-tab.is-active { background: var(--bg-active); color: var(--text); }
+.stage-note { margin-left: auto; font-family: ui-monospace, 'SF Mono', Menlo, monospace; }
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * Shell — verbatim from web/src/styles.css
+ * ══════════════════════════════════════════════════════════════════════════ */
+.app {
+  display: grid;
+  grid-template-rows: 1fr auto;
+  height: 100%;
+  min-height: 0;
+}
+.workspace {
+  display: grid;
+  grid-template-columns: var(--rail-width) 1fr var(--members-width);
+  min-height: 0;
+}
+
+/* ─────────────────────────────────────────────────────────────────── rail ── */
+.rail {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg-rail);
+  border-right: 1px solid rgb(0 0 0 / 0.3);
+}
+.rail-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 48px;
+  padding: 0 16px;
+  font-weight: 600;
+  font-size: 15px;
+  border-bottom: 1px solid rgb(255 255 255 / 0.06);
+  box-shadow: var(--shadow-sm);
+  flex: none;
+}
+.rail-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rail-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 8px 16px; }
+
+.channel-group-label,
+.member-group-label {
+  padding: 16px 8px 4px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+.channel-group-label.is-first { padding-top: 4px; }
+
+.channel {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 7px 8px;
+  border-radius: 4px;
+  color: var(--text-muted);
+  text-align: left;
+  transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease;
+}
+.channel:hover { background: rgb(255 255 255 / 0.04); color: var(--text); }
+.channel.is-current { background: var(--bg-active); color: #fff; }
+.channel-hash {
+  font-size: 18px; line-height: 1; opacity: 0.65;
+  flex: none; width: 18px; text-align: center;
+}
+.channel-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.channel-count {
+  font-size: 12px; color: var(--text-faint);
+  font-variant-numeric: tabular-nums; flex: none;
+}
+.channel-children {
+  margin-left: 14px;
+  border-left: 1px solid rgb(255 255 255 / 0.06);
+  padding-left: 4px;
+}
+/* NOTE: .channel-toggle and .channel-spacer have NO rules in the shipped
+   stylesheet (web/src/components/ServerRail.tsx:87,95 references them but
+   styles.css never defines them). Tokenised here for the prototype so the
+   disclosure chevron is not an unstyled bare glyph. */
+.channel-spacer { flex: none; }
+.channel-toggle {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  font-size: 10px;
+  line-height: 1;
+  color: var(--text-faint);
+  border-radius: 3px;
+  transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease;
+}
+.channel-toggle:hover { background: rgb(255 255 255 / 0.06); color: var(--text); }
+
+/* ─────────────────────────────────────────────────────────────────── main ── */
+.main {
+  display: grid;
+  grid-template-rows: 48px 1fr;
+  min-height: 0;
+  min-width: 0;
+  background: var(--bg-panel);
+}
+.main-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 16px;
+  border-bottom: 1px solid rgb(0 0 0 / 0.3);
+  box-shadow: var(--shadow-sm);
+  font-weight: 600;
+  flex: none;
+}
+.main-header .hash {
+  font-size: 18px;
+  line-height: 1;
+  opacity: 0.65;
+  flex: none;
+  width: 18px;
+  text-align: center;
+}
+.main-header .name { flex: none; }
+.main-header .topic {
+  color: var(--text-muted);
+  font-weight: 400;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.main-header .spacer { flex: 1; }
+.main-body { display: grid; grid-template-rows: 1fr auto; min-height: 0; }
+
+.chat {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* ─────────────────────────────────────────────────────────────── messages ── */
+.msg {
+  display: grid;
+  grid-template-columns: 40px 1fr;
+  gap: 12px;
+  padding: 2px 8px;
+  border-radius: 4px;
+}
+.msg:hover { background: rgb(0 0 0 / 0.08); }
+.msg.is-grouped { margin-top: -6px; }
+.msg-body { min-width: 0; }
+.msg-meta { display: flex; align-items: baseline; gap: 8px; }
+.msg-author { font-weight: 600; font-size: 15px; }
+.msg-time { font-size: 11px; color: var(--text-faint); }
+.msg-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg.is-system {
+  grid-template-columns: 1fr;
+  color: var(--text-faint);
+  font-size: 13px;
+  font-style: italic;
+  padding: 2px 8px;
+}
+
+/* ─────────────────────────────────────────────────────────────── composer ── */
+.composer { padding: 0 16px 24px; flex: none; }
+.composer-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--bg-raised);
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  padding: 0 16px;
+  transition: border-color var(--motion-fast) ease;
+}
+.composer-box:focus-within { border-color: var(--accent); }
+.composer-input {
+  flex: 1;
+  padding: 11px 0;
+  background: none;
+  border: none;
+  outline: none;
+}
+.composer-input::placeholder { color: var(--text-faint); }
+.composer-hint {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+
+/* ─────────────────────────────────────────────────────────────── members ─── */
+.members {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px;
+  background: var(--bg-sidebar);
+  border-left: 1px solid rgb(0 0 0 / 0.3);
+}
+.member {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 4px;
+  text-align: left;
+  color: var(--text-muted);
+}
+.member:hover { background: rgb(255 255 255 / 0.04); color: var(--text); }
+.member-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+.member.is-deafened, .member.is-muted { color: var(--danger); }
+.member.is-speaking { color: var(--text); }
+.member-tag { font-size: 11px; color: var(--text-faint); flex: none; }
+
+/* ──────────────────────────────────────────────────────────────── avatar ─── */
+.avatar {
+  position: relative;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  font-weight: 600;
+  color: #fff;
+  user-select: none;
+}
+.avatar.is-large { width: 40px; height: 40px; font-size: 16px; }
+.avatar-ring {
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  border: 2px solid var(--success);
+  opacity: 0;
+  transition: opacity var(--motion-base) ease;
+}
+.avatar-ring.is-visible { opacity: 1; }
+.avatar-badge {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--bg-deepest);
+  border: 2px solid var(--bg-deepest);
+  font-size: 10px;
+  line-height: 1;
+}
+
+/* ──────────────────────────────────────────────────────────── user tile ─── */
+.user-tile {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--tile-height);
+  padding: 0 8px;
+  background: var(--bg-sidebar);
+  border-top: 1px solid rgb(0 0 0 / 0.3);
+  flex: none;
+}
+.user-tile-identity { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; padding: 4px 6px; border-radius: 4px; }
+.user-tile-identity:hover { background: rgb(255 255 255 / 0.04); }
+.user-tile-name { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.user-tile-sub { font-size: 11px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.controls { display: flex; align-items: center; gap: 4px; }
+.control {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--radius);
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease;
+}
+.control:hover { background: rgb(255 255 255 / 0.06); color: var(--text); }
+.control.is-on { background: var(--bg-active); color: var(--text); }
+.control.is-danger:hover { background: var(--danger); color: #fff; }
+.control.is-on-danger { background: var(--danger); color: #fff; }
+
+/* ───────────────────────────────────────────────────────────────── banner ── */
+.banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 16px;
+  background: var(--bg-raised);
+  border-top: 1px solid rgb(0 0 0 / 0.3);
+  font-size: 13px;
+  color: var(--text-muted);
+  flex: none;
+}
+.dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.dot.is-ok { background: var(--success); }
+.dot.is-warn { background: var(--warning); }
+.dot.is-bad { background: var(--danger); }
+
+.sr-only {
+  position: absolute; width: 1px; height: 1px;
+  padding: 0; margin: -1px; overflow: hidden;
+  clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+
+/* ─────────────────────────────────────────────────────── responsiveness ──── */
+@media (max-width: 900px) {
+  :root { --rail-width: 200px; }
+  .members { display: none; }
+  .workspace { grid-template-columns: var(--rail-width) 1fr; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0ms !important;
+    animation-duration: 0ms !important;
+  }
+  /* The ring still appears — it just stops fading. */
+  .avatar-ring { transition: none; }
+}
+</style>
+</head>
+<body>
+
+<div class="stage">
+  <!-- ───────────────────────────────────────────────── prototype chrome ────── -->
+  <div class="stage-bar">
+    <strong>Prototype</strong>
+    <div class="stage-tabs">
+      <a class="stage-tab is-active" href="./index.html">Conversation</a>
+      <a class="stage-tab" href="./settings.html">Settings (new)</a>
+    </div>
+    <span class="stage-note">tokens 1:1 from web/src/styles.css · spec web-prototype · ds user:mumble-neo</span>
+  </div>
+
+  <!-- ══════════════════════════════════════════════════════════ the app ───── -->
+  <div class="app">
+    <div class="workspace">
+
+      <!-- ─────────────────────────────────────────────────── channel rail ── -->
+      <nav class="rail" aria-label="Channels">
+        <div class="rail-header">
+          <span class="rail-title" title="mumble-neo">mumble-neo</span>
+        </div>
+        <div class="rail-scroll">
+          <div class="channel-group-label is-first">Lobby</div>
+
+          <div>
+            <div style="display:flex;align-items:center;">
+              <div class="channel-spacer" style="width:14px"></div>
+              <button class="channel is-current" aria-current="page" title="General">
+                <span class="channel-hash">#</span>
+                <span class="channel-name">General</span>
+                <span class="channel-count">4</span>
+              </button>
+              <button class="channel-toggle" aria-expanded="true" aria-label="Collapse Lounge">▾</button>
+            </div>
+            <div class="channel-children">
+              <div>
+                <div style="display:flex;align-items:center;">
+                  <div class="channel-spacer" style="width:14px"></div>
+                  <button class="channel" title="Lounge">
+                    <span class="channel-hash">#</span>
+                    <span class="channel-name">Lounge</span>
+                    <span class="channel-count">2</span>
+                  </button>
+                  <button class="channel-toggle" aria-expanded="false" aria-label="Expand Listening room">▸</button>
+                </div>
+              </div>
+              <div>
+                <div style="display:flex;align-items:center;">
+                  <div class="channel-spacer" style="width:14px"></div>
+                  <button class="channel" title="Listening room">
+                    <span class="channel-hash">#</span>
+                    <span class="channel-name">Listening room</span>
+                  </button>
+                </div>
+              </div>
+              <div>
+                <div style="display:flex;align-items:center;">
+                  <div class="channel-spacer" style="width:14px"></div>
+                  <button class="channel" title="Music">
+                    <span class="channel-hash">#</span>
+                    <span class="channel-name">Music</span>
+                    <span class="channel-count">1</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <button class="channel" title="Engineering">
+            <span class="channel-hash">#</span>
+            <span class="channel-name">Engineering</span>
+            <span class="channel-count">3</span>
+          </button>
+
+          <div>
+            <div style="display:flex;align-items:center;">
+              <div class="channel-spacer" style="width:14px"></div>
+              <button class="channel" title="Ops">
+                <span class="channel-hash">#</span>
+                <span class="channel-name">Ops</span>
+                <span class="channel-count">1</span>
+              </button>
+              <button class="channel-toggle" aria-expanded="false" aria-label="Expand Incidents">▸</button>
+            </div>
+          </div>
+
+          <div class="channel-group-label">Unlinked</div>
+          <button class="channel" title="Pubsub">
+            <span class="channel-hash">#</span>
+            <span class="channel-name">Pubsub</span>
+          </button>
+        </div>
+      </nav>
+
+      <!-- ═══════════════════════════════════════════ main conversation ═════ -->
+      <main class="main">
+        <div class="main-header">
+          <span class="hash" aria-hidden="true">#</span>
+          <span class="name">General</span>
+          <span class="topic">Audio is Opus end to end and never re-encoded.</span>
+          <span class="spacer"></span>
+          <span class="channel-count">4 in channel</span>
+        </div>
+
+        <div class="main-body">
+          <div class="chat" role="log" aria-label="Channel messages">
+
+            <div class="msg is-system">priebe joined the server</div>
+
+            <div class="msg">
+              <div class="avatar" style="background:#5865f2">
+                LO<div class="avatar-ring is-visible"></div>
+              </div>
+              <div class="msg-body">
+                <div class="msg-meta">
+                  <span class="msg-author">priebe</span>
+                  <span class="msg-time">14:02:11</span>
+                </div>
+                <div class="msg-text">morning. did the webrtc path survive the night?</div>
+              </div>
+            </div>
+
+            <div class="msg">
+              <div class="avatar" style="background:#3ba55d">AK</div>
+              <div class="msg-body">
+                <div class="msg-meta">
+                  <span class="msg-author">aiko</span>
+                  <span class="msg-time">14:02:48</span>
+                </div>
+                <div class="msg-text">yeah — four slots held all night, no retransmits</div>
+              </div>
+            </div>
+
+            <div class="msg is-grouped">
+              <div></div>
+              <div class="msg-body">
+                <div class="msg-meta">
+                  <span class="msg-author">aiko</span>
+                  <span class="msg-time">14:02:52</span>
+                </div>
+                <div class="msg-text">ICE pair stayed host-to-host the whole time</div>
+              </div>
+            </div>
+
+            <div class="msg">
+              <div class="avatar" style="background:#eb459e">RS<div class="avatar-ring is-visible"></div></div>
+              <div class="msg-body">
+                <div class="msg-meta">
+                  <span class="msg-author">rune</span>
+                  <span class="msg-time">14:03:20</span>
+                </div>
+                <div class="msg-text">can we get a stats panel that survives a page refresh? right now I lose it every reload</div>
+              </div>
+            </div>
+
+            <div class="msg">
+              <div class="avatar" style="background:#3498db">MT</div>
+              <div class="msg-body">
+                <div class="msg-meta">
+                  <span class="msg-author">mara</span>
+                  <span class="msg-time">14:04:02</span>
+                </div>
+                <div class="msg-text">same request. the diagnostics popover is the first thing I open when audio breaks</div>
+              </div>
+            </div>
+
+            <div class="msg">
+              <div class="avatar" style="background:#9b59b6">DV</div>
+              <div class="msg-body">
+                <div class="msg-meta">
+                  <span class="msg-author">devi</span>
+                  <span class="msg-time">14:04:15</span>
+                  <span class="msg-time">→ #engineering</span>
+                </div>
+                <div class="msg-text">filed it. felt like a settings page problem, not a stats problem</div>
+              </div>
+            </div>
+
+            <div class="msg is-system">ops-bot started recording this channel</div>
+
+            <div class="msg">
+              <div class="avatar" style="background:#1abc9c">JB</div>
+              <div class="msg-body">
+                <div class="msg-meta">
+                  <span class="msg-author">juno</span>
+                  <span class="msg-time">14:05:40</span>
+                </div>
+                <div class="msg-text">+1 — and while we are there: my display name and last server should survive a refresh</div>
+              </div>
+            </div>
+
+            <div class="msg is-grouped">
+              <div></div>
+              <div class="msg-body">
+                <div class="msg-meta">
+                  <span class="msg-author">juno</span>
+                  <span class="msg-time">14:05:41</span>
+                </div>
+                <div class="msg-text">it is genuinely annoying to retype every time</div>
+              </div>
+            </div>
+
+            <div class="msg">
+              <div class="avatar" style="background:#e67e22">LO<div class="avatar-ring is-visible"></div><div class="avatar-badge">🔇</div></div>
+              <div class="msg-body">
+                <div class="msg-meta">
+                  <span class="msg-author">priebe</span>
+                  <span class="msg-time">14:06:12</span>
+                </div>
+                <div class="msg-text">agreed. nothing here is persisted yet — no localStorage at all. that is the whole gap</div>
+              </div>
+            </div>
+
+          </div>
+
+          <div class="composer">
+            <div class="composer-box">
+              <input
+                class="composer-input"
+                type="text"
+                placeholder="Message #General"
+                aria-label="Message"
+              />
+              <span class="composer-hint">Enter to send</span>
+            </div>
+          </div>
+        </div>
+      </main>
+
+      <!-- ─────────────────────────────────────────────────────── members ── -->
+      <aside class="members" aria-label="Members in this channel">
+        <div class="member-group-label">In voice — 4</div>
+
+        <div class="member is-speaking">
+          <div class="avatar" style="background:#5865f2">LO<div class="avatar-ring is-visible"></div></div>
+          <span class="member-name">priebe</span>
+        </div>
+        <div class="member is-speaking">
+          <div class="avatar" style="background:#eb459e">RS<div class="avatar-ring is-visible"></div></div>
+          <span class="member-name">rune</span>
+        </div>
+        <div class="member">
+          <div class="avatar" style="background:#3ba55d">AK</div>
+          <span class="member-name">aiko</span>
+        </div>
+        <div class="member is-muted">
+          <div class="avatar" style="background:#9b59b6">DV<div class="avatar-badge">🔇</div></div>
+          <span class="member-name">devi</span>
+        </div>
+
+        <div class="member-group-label">Connected — 3</div>
+
+        <div class="member">
+          <div class="avatar" style="background:#3498db">MT</div>
+          <span class="member-name">mara</span>
+        </div>
+        <div class="member">
+          <div class="avatar" style="background:#1abc9c">JB</div>
+          <span class="member-name">juno</span>
+          <span class="member-tag">REC</span>
+        </div>
+        <div class="member">
+          <div class="avatar" style="background:#f1c40f">KO</div>
+          <span class="member-name">kofi</span>
+        </div>
+      </aside>
+
+    </div>
+
+    <!-- ──────────────────────────────────────────────────────── voice bar ── -->
+    <div class="user-tile">
+      <div class="user-tile-identity" role="button" tabindex="0" aria-label="Connection details">
+        <div class="avatar is-large" style="background:#5865f2">YR<div class="avatar-ring is-visible"></div></div>
+        <div style="min-width:0">
+          <div class="user-tile-name">you</div>
+          <div class="user-tile-sub">connected · 24ms to server</div>
+        </div>
+      </div>
+      <div class="controls">
+        <button class="control is-on" aria-pressed="true" title="Automatic gain: on" aria-label="Automatic gain">AGC</button>
+        <button class="control" aria-pressed="false" title="Mute (M)" aria-label="Mute">🎤</button>
+        <button class="control" aria-pressed="false" title="Deafen (D)" aria-label="Deafen">🎧</button>
+        <button class="control is-danger" title="Disconnect" aria-label="Disconnect">⏻</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+</body>
+</html>

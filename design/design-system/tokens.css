@@ -1,0 +1,123 @@
+/* ─────────────────────────────────────────────────────────────────────────
+ * design-systems/mumble-neo/tokens.css
+ *
+ * Structured token bindings for the "Mumble Neo" brand — a browser
+ * client for the Mumble voice protocol.
+ *
+ * Brand identity in three sentences:
+ *   1. A seven-step near-black surface ladder (#0b0d12 → #383d49)
+ *      carries all structural depth. There are no drop shadows doing
+ *      the work that the ladder does.
+ *   2. One accent (#5865f2) and it is spent deliberately: primary
+ *      button, focused input, selected row, "you". Nothing else.
+ *   3. Green (#3ba55d) is not a status colour here — it means
+ *      *speaking*, and nothing else. It is the fastest signal in a
+ *      voice UI, so it is the only thing allowed to animate.
+ *
+ * Schema decisions:
+ *   - --bg / --surface / --surface-warm map to the app's real ladder:
+ *     --bg-deepest (#0b0d12) / --bg-panel (#21242d) / --bg-rail
+ *     (#16181f). Preserved 1:1 from web/src/styles.css :root.
+ *   - --accent is Discord Blurple, which the codebase already ships
+ *     and documents as its own brand colour.
+ *   - --success is the speaking ring green (#3ba55d), not a generic
+ *     "green". Do not repurpose it for confirmations.
+ *   - --text-base 15px matches the shipped `font: 15px/1.5` body
+ *     rule; the scale below it is what the app actually uses.
+ * ─────────────────────────────────────────────────────────────────── */
+
+:root {
+  /* ─── Surface ──────────────────────────────────────────────────── */
+  --bg:           #0b0d12;              /* --bg-deepest: page canvas, app shell */
+  --surface:      #21242d;              /* --bg-panel: chat surface, main column */
+  --surface-warm: #16181f;              /* --bg-rail: channel rail, deepest chrome */
+
+  /* ─── Foreground ───────────────────────────────────────────────── */
+  --fg:      #e6e8ee;                   /* --text: body + author names */
+  --fg-2:    #e6e8ee;                   /* --text: headers carry weight, not lightness */
+  --muted:   #9aa1b1;                   /* --text-muted: timestamps, channel names */
+  --meta:    #6b7280;                   /* --text-faint: uppercase section labels */
+
+  /* ─── Border ───────────────────────────────────────────────────── */
+  --border:      rgb(0 0 0 / 0.3);      /* structural separation between columns */
+  --border-soft: rgb(255 255 255 / 0.06); /* internal dividers, hover rows */
+
+  /* ─── Accent ───────────────────────────────────────────────────── */
+  --accent:       #5865f2;              /* Blurple — the one saturated hue */
+  --accent-on:    #ffffff;
+  --accent-hover: #4752c4;
+  --accent-active: #3f49ad;
+
+  /* ─── Semantic ─────────────────────────────────────────────────── */
+  --success: #3ba55d;                   /* SPEAKING ONLY — do not reuse */
+  --warn:    #faa61a;                   /* quality / RTT warnings */
+  --danger:  #ed4245;                   /* mute, deafen, destructive */
+
+  /* ─── Typography ───────────────────────────────────────────────── */
+  --font-display: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-body:    "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono:    ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+
+  --text-xs:   11px;                    /* uppercase section labels, timestamps */
+  --text-sm:   13px;                    /* system messages, badges, segmented */
+  --text-base: 15px;                    /* chat body, authors, base UI */
+  --text-lg:   18px;                    /* channel hash in header */
+  --text-xl:   22px;                    /* join-screen headline, page titles */
+  --text-2xl:  28px;
+  --text-3xl:  34px;
+  --text-4xl:  44px;
+
+  --leading-tight: 1.25;
+  --leading-body:  1.5;
+  --tracking-display: -0.01em;
+
+  /* ─── Spacing (4px grid) ───────────────────────────────────────── */
+  --space-1:  4px;
+  --space-2:  8px;
+  --space-3:  12px;
+  --space-4:  16px;
+  --space-5:  20px;
+  --space-6:  24px;
+  --space-8:  32px;
+  --space-12: 48px;
+
+  /* ─── Radius ───────────────────────────────────────────────────── */
+  --radius-sm:   4px;                   /* rows, channels, members */
+  --radius-md:   8px;                   /* --radius: controls, inputs, avatars */
+  --radius-lg:   12px;                  /* --radius-lg: cards, modal panels */
+  --radius-pill: 9999px;
+
+  /* ─── Elevation ────────────────────────────────────────────────── */
+  --elev-flat:   none;
+  --elev-raised: 0 2px 8px rgb(0 0 0 / 0.24);   /* --shadow-sm: header seams */
+  --elev-ring:   0 0 0 1px var(--border);
+  --elev-overlay: 0 8px 24px rgb(0 0 0 / 0.32); /* --shadow: popovers, settings panels */
+
+  /* ─── Focus ────────────────────────────────────────────────────── */
+  --focus-ring: 0 0 0 3px rgb(88 101 242 / 0.3);
+
+  /* ─── Motion ───────────────────────────────────────────────────── */
+  /* Deliberately faster than the schema default: this app is a voice
+     UI where lag reads as a dropped packet. 90ms for state, 120ms for
+     the speaking ring — the only animation in the product. */
+  --motion-fast:   90ms;
+  --motion-base:   120ms;
+  --ease-standard: ease;
+
+  /* ─── Layout ───────────────────────────────────────────────────── */
+  --container-max: none;                /* full-bleed app shell, not a page */
+  --container-gutter-desktop: 0px;
+  --container-gutter-tablet:  0px;
+  --container-gutter-phone:   0px;
+  --section-y-desktop: 16px;
+  --section-y-tablet:  12px;
+  --section-y-phone:    12px;
+
+  /* ─── Product layout (app-specific, preserved 1:1) ─────────────── */
+  --rail-width:     240px;              /* channel tree */
+  --members-width:  232px;              /* member list */
+  --tile-height:      54px;             /* user tile / voice bar */
+  --header-height:    48px;             /* rail header + main header */
+  --avatar-size:      32px;
+  --control-size:     34px;             /* square icon buttons */
+}

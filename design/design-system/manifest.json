@@ -1,0 +1,15 @@
+{
+  "schemaVersion": "od-design-system-project/v1",
+  "id": "mumble-neo",
+  "name": "Mumble Neo",
+  "category": "Productivity & SaaS",
+  "description": "Browser client for the Mumble voice protocol. Discord-idiom dark chrome with a seven-step near-black surface ladder, one blurple accent, and green reserved exclusively for the speaking ring.",
+  "source": {
+    "type": "imported",
+    "origin": "Extracted from mumble-neo web/src/styles.css :root tokens"
+  },
+  "files": {
+    "design": "DESIGN.md",
+    "tokens": "tokens.css"
+  }
+}

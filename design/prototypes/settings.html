@@ -1,0 +1,761 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Mumble Neo — Settings</title>
+<style>
+/* ══════════════════════════════════════════════════════════════════════════
+ * Tokens — bound 1:1 from the mumble-neo design system, i.e. from
+ * web/src/styles.css :root. Unchanged from the conversation prototype.
+ * ══════════════════════════════════════════════════════════════════════════ */
+:root {
+  --bg-deepest: #0b0d12;
+  --bg-rail:    #16181f;
+  --bg-sidebar: #1c1f27;
+  --bg-panel:   #21242d;
+  --bg-raised:  #2b2f39;
+  --bg-hover:   #31353f;
+  --bg-active:  #383d49;
+
+  --text:       #e6e8ee;
+  --text-muted: #9aa1b1;
+  --text-faint: #6b7280;
+
+  --accent:       #5865f2;
+  --accent-hover: #4752c4;
+  --success: #3ba55d;
+  --danger:  #ed4245;
+  --warning: #faa61a;
+
+  --radius: 8px;
+  --radius-lg: 12px;
+
+  --shadow:   0 8px 24px rgb(0 0 0 / 0.32);
+  --shadow-sm: 0 2px 8px  rgb(0 0 0 / 0.24);
+
+  --rail-width: 240px;
+  --members-width: 232px;
+  --tile-height: 54px;
+
+  --focus-ring: 0 0 0 3px rgb(88 101 242 / 0.3);
+  --motion-fast: 90ms;
+  --motion-base: 120ms;
+
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--bg-deepest);
+  color: var(--text);
+  font: 15px/1.5 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+button { font: inherit; color: inherit; border: none; background: none; cursor: pointer; }
+input, select { font: inherit; color: inherit; }
+
+:focus-visible { outline: none; box-shadow: var(--focus-ring); border-radius: 4px; }
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * Stage — prototype chrome only.
+ * ══════════════════════════════════════════════════════════════════════════ */
+.stage { height: 100%; display: grid; grid-template-rows: auto 1fr; }
+.stage-bar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 20px;
+  background: #06070a;
+  border-bottom: 1px solid rgb(255 255 255 / 0.08);
+  font-size: 12px;
+  color: var(--text-faint);
+}
+.stage-bar strong {
+  color: var(--text-muted); font-weight: 700;
+  letter-spacing: 0.04em; text-transform: uppercase; font-size: 11px;
+}
+.stage-tabs { display: flex; gap: 4px; }
+.stage-tab {
+  padding: 4px 10px; border-radius: 4px; color: var(--text-faint);
+  transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease;
+}
+.stage-tab:hover { background: rgb(255 255 255 / 0.06); color: var(--text); }
+.stage-tab.is-active { background: var(--bg-active); color: var(--text); }
+.stage-note { margin-left: auto; font-family: ui-monospace, 'SF Mono', Menlo, monospace; }
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * Shell — the app grid, so this page sits in the same frame as the
+ * conversation view. The settings page occupies the main column; the rail
+ * and members rail are kept so the layout reads as the same product.
+ * ══════════════════════════════════════════════════════════════════════════ */
+.app { display: grid; grid-template-rows: 1fr auto; height: 100%; min-height: 0; }
+.workspace {
+  display: grid;
+  grid-template-columns: var(--rail-width) 1fr var(--members-width);
+  min-height: 0;
+}
+
+.rail {
+  display: flex; flex-direction: column; min-height: 0;
+  background: var(--bg-rail); border-right: 1px solid rgb(0 0 0 / 0.3);
+}
+.rail-header {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  height: 48px; padding: 0 16px; font-weight: 600; font-size: 15px;
+  border-bottom: 1px solid rgb(255 255 255 / 0.06); box-shadow: var(--shadow-sm); flex: none;
+}
+.rail-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 8px 16px; }
+.channel-group-label, .member-group-label {
+  padding: 16px 8px 4px; font-size: 11px; font-weight: 700;
+  letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-faint);
+}
+.channel-group-label.is-first { padding-top: 4px; }
+.channel {
+  display: flex; align-items: center; gap: 6px; width: 100%; padding: 7px 8px;
+  border-radius: 4px; color: var(--text-muted); text-align: left;
+  transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease;
+}
+.channel:hover { background: rgb(255 255 255 / 0.04); color: var(--text); }
+.channel.is-current { background: var(--bg-active); color: #fff; }
+.channel-hash { font-size: 18px; line-height: 1; opacity: 0.65; flex: none; width: 18px; text-align: center; }
+.channel-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.channel-count { font-size: 12px; color: var(--text-faint); font-variant-numeric: tabular-nums; flex: none; }
+
+/* ─────────────────────────────────────────────────────────── settings page ─ */
+.main {
+  display: grid;
+  grid-template-rows: 48px 1fr;
+  min-height: 0;
+  min-width: 0;
+  background: var(--bg-panel);
+}
+.main-header {
+  display: flex; align-items: center; gap: 8px; padding: 0 16px;
+  border-bottom: 1px solid rgb(0 0 0 / 0.3); box-shadow: var(--shadow-sm);
+  font-weight: 600; flex: none;
+}
+.main-header .topic { color: var(--text-muted); font-weight: 400; }
+.main-header .spacer { flex: 1; }
+
+.settings-scroll {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 24px;
+}
+.settings {
+  width: min(720px, 100%);
+  margin-inline: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+/* Local-storage disclosure — the one genuinely new affordance on this page,
+   because nothing in web/src persists today. */
+.local-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  background: rgb(88 101 242 / 0.12);
+  border: 1px solid rgb(88 101 242 / 0.32);
+  border-radius: var(--radius);
+  font-size: 13px;
+  color: var(--text-muted);
+}
+.local-note strong { color: var(--text); font-weight: 600; }
+
+.card {
+  background: var(--bg-sidebar);
+  border: 1px solid rgb(255 255 255 / 0.06);
+  border-radius: var(--radius-lg);
+  padding: 20px;
+}
+.card-head { margin: 0 0 16px; }
+.card-title { margin: 0 0 4px; font-size: 18px; font-weight: 600; }
+.card-desc { margin: 0; font-size: 13px; color: var(--text-muted); }
+
+.row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 0;
+}
+.row + .row { border-top: 1px solid rgb(255 255 255 / 0.06); }
+.row-label { min-width: 0; }
+.row-name { margin: 0 0 2px; font-size: 15px; }
+.row-hint { margin: 0; font-size: 13px; color: var(--text-muted); }
+.row-control { display: flex; align-items: center; gap: 8px; flex: none; }
+.row.is-readonly .row-name { color: var(--text-muted); }
+.row-readonly-tag {
+  font-size: 11px; color: var(--text-faint);
+  border: 1px solid rgb(255 255 255 / 0.1);
+  border-radius: var(--radius-pill, 9999px);
+  padding: 1px 8px;
+}
+
+/* ── controls: all reuse the shipped vocabulary, nothing new ────────────── */
+
+/* Text input — the join screen's existing field treatment */
+.field-input {
+  width: 220px;
+  padding: 8px 12px;
+  background: var(--bg-raised);
+  border: 1px solid rgb(0 0 0 / 0.3);
+  border-radius: var(--radius);
+  color: var(--text);
+  outline: none;
+  transition: border-color var(--motion-fast) ease;
+}
+.field-input::placeholder { color: var(--text-faint); }
+.field-input:focus { border-color: var(--accent); }
+
+/* Select — same surface + focus as the composer */
+.field-select {
+  min-width: 220px;
+  padding: 8px 12px;
+  background: var(--bg-raised);
+  border: 1px solid rgb(0 0 0 / 0.3);
+  border-radius: var(--radius);
+  color: var(--text);
+  outline: none;
+  cursor: pointer;
+  transition: border-color var(--motion-fast) ease;
+}
+.field-select:focus { border-color: var(--accent); }
+
+/* Toggle — a latched button, matching .control in the voice bar */
+.switch {
+  position: relative;
+  width: 44px;
+  height: 24px;
+  flex: none;
+  border-radius: 9999px;
+  background: var(--bg-raised);
+  border: 1px solid rgb(255 255 255 / 0.08);
+  transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease;
+}
+.switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  transition: transform var(--motion-fast) ease, background-color var(--motion-fast) ease;
+}
+.switch[aria-checked="true"] { background: var(--accent); border-color: var(--accent); }
+.switch[aria-checked="true"]::after { transform: translateX(20px); background: #fff; }
+
+/* Slider — accent-filled track */
+.slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 180px;
+  height: 4px;
+  border-radius: 9999px;
+  background: linear-gradient(to right, var(--accent) 0%, var(--accent) 60%, var(--bg-raised) 60%, var(--bg-raised) 100%);
+  outline: none;
+}
+.slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px; height: 16px;
+  border-radius: 50%;
+  background: var(--fg);
+  border: 3px solid var(--accent);
+  cursor: pointer;
+}
+.slider::-moz-range-thumb {
+  width: 12px; height: 12px;
+  border-radius: 50%;
+  background: var(--fg);
+  border: 3px solid var(--accent);
+  cursor: pointer;
+}
+.slider-value {
+  min-width: 40px;
+  text-align: right;
+  font-size: 13px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Read-only fields echo the diagnostics banner */
+.readonly-value {
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  font-size: 13px;
+  color: var(--text-muted);
+  background: var(--bg-panel);
+  border: 1px solid rgb(0 0 0 / 0.3);
+  border-radius: var(--radius);
+  padding: 7px 12px;
+}
+
+/* Button — the join screen's primary/danger pair */
+.button-primary {
+  padding: 9px 16px;
+  background: var(--accent);
+  color: #fff;
+  font-weight: 600;
+  border-radius: var(--radius);
+  transition: background-color var(--motion-fast) ease;
+}
+.button-primary:hover { background: var(--accent-hover); }
+.button-quiet {
+  padding: 9px 16px;
+  background: var(--bg-raised);
+  color: var(--text-muted);
+  font-weight: 600;
+  border-radius: var(--radius);
+  transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease;
+}
+.button-quiet:hover { background: var(--bg-hover); color: var(--text); }
+.button-danger {
+  padding: 9px 16px;
+  background: transparent;
+  color: var(--danger);
+  font-weight: 600;
+  border: 1px solid rgb(237 66 69 / 0.4);
+  border-radius: var(--radius);
+  transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease;
+}
+.button-danger:hover { background: rgb(237 66 69 / 0.14); border-color: var(--danger); }
+
+.card-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 16px;
+  margin-top: 4px;
+  border-top: 1px solid rgb(255 255 255 / 0.06);
+}
+
+/* ─────────────────────────────────────────────────────────── members ──── */
+.members {
+  min-height: 0; overflow-y: auto; padding: 8px;
+  background: var(--bg-sidebar); border-left: 1px solid rgb(0 0 0 / 0.3);
+}
+.member {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  padding: 6px 8px; border-radius: 4px; text-align: left; color: var(--text-muted);
+}
+.member-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+
+/* ──────────────────────────────────────────────────────────── avatar ──── */
+.avatar {
+  position: relative; flex: none; width: 32px; height: 32px;
+  border-radius: 50%; display: grid; place-items: center;
+  font-size: 13px; font-weight: 600; color: #fff; user-select: none;
+}
+.avatar.is-large { width: 40px; height: 40px; font-size: 16px; }
+.avatar-ring {
+  position: absolute; inset: -4px; border-radius: 50%;
+  border: 2px solid var(--success); opacity: 0;
+  transition: opacity var(--motion-base) ease;
+}
+.avatar-ring.is-visible { opacity: 1; }
+
+/* ──────────────────────────────────────────────────────── user tile ───── */
+.user-tile {
+  display: flex; align-items: center; gap: 8px;
+  height: var(--tile-height); padding: 0 8px;
+  background: var(--bg-sidebar); border-top: 1px solid rgb(0 0 0 / 0.3); flex: none;
+}
+.user-tile-identity { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; padding: 4px 6px; border-radius: 4px; }
+.user-tile-identity:hover { background: rgb(255 255 255 / 0.04); }
+.user-tile-name { font-size: 14px; font-weight: 600; }
+.user-tile-sub { font-size: 11px; color: var(--text-muted); }
+.controls { display: flex; align-items: center; gap: 4px; }
+.control {
+  display: grid; place-items: center; width: 34px; height: 34px;
+  border-radius: var(--radius); color: var(--text-muted);
+  font-size: 13px; font-weight: 700;
+  transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease;
+}
+.control:hover { background: rgb(255 255 255 / 0.06); color: var(--text); }
+.control.is-on { background: var(--bg-active); color: var(--text); }
+.control.is-danger:hover { background: var(--danger); color: #fff; }
+
+@media (max-width: 900px) {
+  :root { --rail-width: 200px; }
+  .members { display: none; }
+  .workspace { grid-template-columns: var(--rail-width) 1fr; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0ms !important; animation-duration: 0ms !important; }
+}
+</style>
+</head>
+<body>
+
+<div class="stage">
+  <!-- ───────────────────────────────────────────────── prototype chrome ────── -->
+  <div class="stage-bar">
+    <strong>Prototype</strong>
+    <div class="stage-tabs">
+      <a class="stage-tab" href="./index.html">Conversation</a>
+      <a class="stage-tab is-active" href="./settings.html">Settings (new)</a>
+    </div>
+    <span class="stage-note">greenfield — no settings UI or persistence exists in web/src today</span>
+  </div>
+
+  <div class="app">
+    <div class="workspace">
+
+      <!-- ─────────────────────────────────────────────────── channel rail ── -->
+      <nav class="rail" aria-label="Channels">
+        <div class="rail-header"><span class="rail-title">mumble-neo</span></div>
+        <div class="rail-scroll">
+          <div class="channel-group-label is-first">Lobby</div>
+          <button class="channel is-current" aria-current="page">
+            <span class="channel-hash">#</span><span class="channel-name">General</span><span class="channel-count">4</span>
+          </button>
+          <button class="channel">
+            <span class="channel-hash">#</span><span class="channel-name">Lounge</span><span class="channel-count">2</span>
+          </button>
+          <button class="channel">
+            <span class="channel-hash">#</span><span class="channel-name">Listening room</span>
+          </button>
+          <div class="channel-group-label">Teams</div>
+          <button class="channel">
+            <span class="channel-hash">#</span><span class="channel-name">Engineering</span><span class="channel-count">3</span>
+          </button>
+          <button class="channel">
+            <span class="channel-hash">#</span><span class="channel-name">Ops</span><span class="channel-count">1</span>
+          </button>
+        </div>
+      </nav>
+
+      <!-- ═══════════════════════════════════════════════ settings page ═════ -->
+      <main class="main">
+        <div class="main-header">
+          <span>Settings</span>
+          <span class="spacer"></span>
+          <span class="topic">Saved to this browser</span>
+        </div>
+
+        <div class="settings-scroll">
+          <div class="settings">
+
+            <!-- The one genuinely new affordance: nothing in web/src persists
+                 today, so the page has to say where state lives. -->
+            <div class="local-note">
+              <span aria-hidden="true">ℹ️</span>
+              <span><strong>These settings live in this browser only.</strong> Mumble Neo stores nothing on the server and reads no account — there is no <code>localStorage</code> anywhere in the client yet. Clearing site data resets everything below.</span>
+            </div>
+
+            <!-- ─────────────────────────────────────────────────── Profile ── -->
+            <section class="card">
+              <div class="card-head">
+                <h2 class="card-title">Profile</h2>
+                <p class="card-desc">Who you are when you join. Both of these are lost on every reload today.</p>
+              </div>
+
+              <div class="row">
+                <div class="row-label">
+                  <p class="row-name">Display name</p>
+                  <p class="row-hint">Shown in the roster and on every message you send.</p>
+                </div>
+                <div class="row-control">
+                  <input class="field-input" type="text" value="you" aria-label="Display name" />
+                </div>
+              </div>
+
+              <div class="row">
+                <div class="row-label">
+                  <p class="row-name">Default server</p>
+                  <p class="row-hint">Preselects this server on the join screen. Leave on <em>Ask every time</em> if you move between servers.</p>
+                </div>
+                <div class="row-control">
+                  <select class="field-select" aria-label="Default server">
+                    <option>Ask every time</option>
+                    <option selected>mumble-neo (127.0.0.1:64738)</option>
+                    <option>Public</option>
+                    <option>Work</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="row">
+                <div class="row-label">
+                  <p class="row-name">Remember server password</p>
+                  <p class="row-hint">Stores the password in this browser so you are not prompted each visit. Leave off on a shared machine.</p>
+                </div>
+                <div class="row-control">
+                  <button class="switch" role="switch" aria-checked="false" aria-label="Remember server password"></button>
+                </div>
+              </div>
+            </section>
+
+            <!-- ───────────────────────────────────────────────────── Voice ── -->
+            <section class="card">
+              <div class="card-head">
+                <h2 class="card-title">Voice</h2>
+                <p class="card-desc">Audio path settings. Opus is never re-encoded, so everything here is capture and playback.</p>
+              </div>
+
+              <div class="row">
+                <div class="row-label">
+                  <p class="row-name">Input device</p>
+                  <p class="row-hint">Requires microphone permission on first use.</p>
+                </div>
+                <div class="row-control">
+                  <select class="field-select" aria-label="Input device">
+                    <option selected>Default — Built-in Microphone</option>
+                    <option>External USB Audio</option>
+                    <option>Headset Microphone</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="row">
+                <div class="row-label">
+                  <p class="row-name">Output device</p>
+                  <p class="row-hint">Four simultaneous speaker slots share this output.</p>
+                </div>
+                <div class="row-control">
+                  <select class="field-select" aria-label="Output device">
+                    <option selected>Default — Built-in Output</option>
+                    <option>External USB Audio</option>
+                    <option>Bluetooth Headset</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="row">
+                <div class="row-label">
+                  <p class="row-name">Push to talk key</p>
+                  <p class="row-hint">Hold the key to transmit, release to mute. <strong>Space</strong> today.</p>
+                </div>
+                <div class="row-control">
+                  <select class="field-select" aria-label="Push to talk key">
+                    <option selected>Space</option>
+                    <option>Shift</option>
+                    <option>Control</option>
+                    <option>Alt</option>
+                    <option>Disabled — click to talk</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="row">
+                <div class="row-label">
+                  <p class="row-name">Automatic gain control</p>
+                  <p class="row-hint">The AGC button in the voice bar. Defaults to on.</p>
+                </div>
+                <div class="row-control">
+                  <button class="switch" role="switch" aria-checked="true" aria-label="Automatic gain control"></button>
+                </div>
+              </div>
+
+              <div class="row">
+                <div class="row-label">
+                  <p class="row-name">Mic sensitivity</p>
+                  <p class="row-hint">Gate threshold for your microphone. Lower cuts more background noise.</p>
+                </div>
+                <div class="row-control">
+                  <input class="slider" type="range" min="0" max="100" value="60" aria-label="Mic sensitivity" />
+                  <span class="slider-value">60</span>
+                </div>
+              </div>
+            </section>
+
+            <!-- ────────────────────────────────────────────── Text & chat ── -->
+            <section class="card">
+              <div class="card-head">
+                <h2 class="card-title">Text &amp; chat</h2>
+                <p class="card-desc">How messages behave. Nothing here persists today.</p>
+              </div>
+
+              <div class="row">
+                <div class="row-label">
+                  <p class="row-name">Send message on</p>
+                  <p class="row-hint">Enter is current behaviour; Ctrl+Enter is useful for multi-line text.</p>
+                </div>
+                <div class="row-control">
+                  <select class="field-select" aria-label="Send message on">
+                    <option selected>Enter</option>
+                    <option>Ctrl + Enter</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="row">
+                <div class="row-label">
+                  <p class="row-name">Notification sound</p>
+                  <p class="row-hint">Plays when a message arrives in a channel you are not focused on.</p>
+                </div>
+                <div class="row-control">
+                  <button class="switch" role="switch" aria-checked="true" aria-label="Notification sound"></button>
+                </div>
+              </div>
+
+              <div class="row">
+                <div class="row-label">
+                  <p class="row-name">Highlight mentions</p>
+                  <p class="row-hint">Tints rows that mention your display name.</p>
+                </div>
+                <div class="row-control">
+                  <button class="switch" role="switch" aria-checked="true" aria-label="Highlight mentions"></button>
+                </div>
+              </div>
+
+              <div class="row">
+                <div class="row-label">
+                  <p class="row-name">Message grouping</p>
+                  <p class="row-hint">Tucks consecutive messages from one author within 5 minutes. On by default.</p>
+                </div>
+                <div class="row-control">
+                  <button class="switch" role="switch" aria-checked="true" aria-label="Message grouping"></button>
+                </div>
+              </div>
+            </section>
+
+            <!-- ─────────────────────────────────────────────── Appearance ── -->
+            <section class="card">
+              <div class="card-head">
+                <h2 class="card-title">Appearance</h2>
+                <p class="card-desc">Readability. The palette itself is fixed — green means speaking, and nothing else.</p>
+              </div>
+
+              <div class="row">
+                <div class="row-label">
+                  <p class="row-name">Text size</p>
+                  <p class="row-hint">Scales the whole interface. Base size is 15px.</p>
+                </div>
+                <div class="row-control">
+                  <input class="slider" type="range" min="0" max="4" value="0" aria-label="Text size" />
+                  <span class="slider-value">100%</span>
+                </div>
+              </div>
+
+              <div class="row">
+                <div class="row-label">
+                  <p class="row-name">Reduce motion</p>
+                  <p class="row-hint">Removes transitions. The speaking ring still appears — it just stops fading.</p>
+                </div>
+                <div class="row-control">
+                  <button class="switch" role="switch" aria-checked="false" aria-label="Reduce motion"></button>
+                </div>
+              </div>
+
+              <div class="row">
+                <div class="row-label">
+                  <p class="row-name">Always show member list</p>
+                  <p class="row-hint">Off hides it below 900px, which is the current behaviour.</p>
+                </div>
+                <div class="row-control">
+                  <button class="switch" role="switch" aria-checked="false" aria-label="Always show member list"></button>
+                </div>
+              </div>
+            </section>
+
+            <!-- ────────────────────────────────────────────── Connection ─── -->
+            <section class="card">
+              <div class="card-head">
+                <h2 class="card-title">Connection</h2>
+                <p class="card-desc">Diagnostics, and the fields the gateway owns.</p>
+              </div>
+
+              <div class="row is-readonly">
+                <div class="row-label">
+                  <p class="row-name">Transport <span class="row-readonly-tag">gateway</span></p>
+                  <p class="row-hint">Set by the gateway's <code>-transport</code> flag. WebTransport over QUIC is not implemented yet.</p>
+                </div>
+                <div class="row-control">
+                  <span class="readonly-value">webrtc</span>
+                </div>
+              </div>
+
+              <div class="row is-readonly">
+                <div class="row-label">
+                  <p class="row-name">Audio slots <span class="row-readonly-tag">gateway</span></p>
+                  <p class="row-hint">Set by <code>-slots</code>. Must match the client's <code>AUDIO_SLOTS</code> constant or audio slots go silent.</p>
+                </div>
+                <div class="row-control">
+                  <span class="readonly-value">4</span>
+                </div>
+              </div>
+
+              <div class="row">
+                <div class="row-label">
+                  <p class="row-name">Connection diagnostics</p>
+                  <p class="row-hint">RTT, packet counts, and the active ICE candidate pair.</p>
+                </div>
+                <div class="row-control">
+                  <button class="button-quiet">Open panel</button>
+                </div>
+              </div>
+
+              <div class="row">
+                <div class="row-label">
+                  <p class="row-name">Forget saved servers</p>
+                  <p class="row-hint">Clears the server list cached by the join screen.</p>
+                </div>
+                <div class="row-control">
+                  <button class="button-danger">Forget servers</button>
+                </div>
+              </div>
+
+              <div class="card-actions">
+                <button class="button-quiet">Reset to defaults</button>
+                <button class="button-primary">Save settings</button>
+              </div>
+            </section>
+
+          </div>
+        </div>
+      </main>
+
+      <!-- ─────────────────────────────────────────────────────── members ── -->
+      <aside class="members" aria-label="Members in this channel">
+        <div class="member-group-label">In voice — 4</div>
+        <div class="member">
+          <div class="avatar" style="background:#5865f2">LO<div class="avatar-ring is-visible"></div></div>
+          <span class="member-name">priebe</span>
+        </div>
+        <div class="member">
+          <div class="avatar" style="background:#eb459e">RS<div class="avatar-ring is-visible"></div></div>
+          <span class="member-name">rune</span>
+        </div>
+        <div class="member">
+          <div class="avatar" style="background:#3ba55d">AK</div>
+          <span class="member-name">aiko</span>
+        </div>
+        <div class="member">
+          <div class="avatar" style="background:#9b59b6">DV</div>
+          <span class="member-name">devi</span>
+        </div>
+      </aside>
+
+    </div>
+
+    <!-- ──────────────────────────────────────────────────────── voice bar ── -->
+    <div class="user-tile">
+      <div class="user-tile-identity" role="button" tabindex="0">
+        <div class="avatar is-large" style="background:#5865f2">YR<div class="avatar-ring is-visible"></div></div>
+        <div style="min-width:0">
+          <div class="user-tile-name">you</div>
+          <div class="user-tile-sub">connected · 24ms to server</div>
+        </div>
+      </div>
+      <div class="controls">
+        <button class="control is-on" aria-label="Automatic gain">AGC</button>
+        <button class="control" aria-label="Mute">🎤</button>
+        <button class="control" aria-label="Deafen">🎧</button>
+        <button class="control is-danger" aria-label="Disconnect">⏻</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+</body>
+</html>
