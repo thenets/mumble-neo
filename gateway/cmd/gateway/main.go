@@ -53,7 +53,13 @@ func run() error {
 		allowAnyOrigin = flag.Bool("allow-any-origin", false, "accept websockets from any origin (needed when binding to a LAN address)")
 		webDir         = flag.String("web", "", "directory to serve the frontend from (implies -dev)")
 	)
-	flag.Parse()
+	// Flags, then MUMBLE_NEO_* environment for any flag not given (env.go).
+	if err := parseCommandLine(); err != nil {
+		return err
+	}
+	if done, err := runMeta(); done {
+		return err
+	}
 
 	level, err := parseLevel(*logLevel)
 	if err != nil {
