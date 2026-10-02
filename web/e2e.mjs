@@ -67,9 +67,23 @@ async function reachable(url) {
   }
 }
 
+/**
+ * Viewport for the two peers.
+ *
+ * Must stay above 1100px: below that width the member list becomes an
+ * off-canvas drawer, and the roster assertion reads its text without opening
+ * anything. Widening rather than teaching the test to open drawers keeps the
+ * assertion honest — it is checking that the roster renders, not that a toggle
+ * works, which join-test.mjs and the responsive sweep cover separately.
+ */
+const VIEWPORT = { width: 1280, height: 900 }
+
 async function join(label, name) {
   const browser = await chromium.launch({ args: CHROME_ARGS })
-  const context = await browser.newContext({ permissions: ['microphone'] })
+  const context = await browser.newContext({
+    permissions: ['microphone'],
+    viewport: VIEWPORT,
+  })
   const page = await context.newPage()
 
   const errors = []

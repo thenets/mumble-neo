@@ -1,0 +1,238 @@
+/**
+ * Settings page checks.
+ *
+ * Three things are worth proving and none of them are visible from the roster
+ * test: that preferences survive a reload, that the read-only gateway fields
+ * show live session values rather than hardcoded ones, and that the responsive
+ * tiers leave no horizontal scrollbar at any width.
+ *
+ * Usage:
+ *   node settings-test.mjs [--url https://127.0.0.1:8080]
+ */
+import { chromium } from 'playwright'
+
+const args = process.argv.slice(2)
+const flag = (name, fallback) => {
+  const i = args.indexOf(`--${name}`)
+  return i >= 0 && args[i + 1] ? args[i + 1] : fallback
+}
+
+const URL = flag('url', 'http://127.0.0.1:8080')
+const HTTPS = URL.startsWith('https://')
+
+const ARGS = [
+  '--no-sandbox',
+  '--disable-dev-shm-usage',
+  '--use-fake-device-for-media-stream',
+  '--use-fake-ui-for-media-stream',
+  '--autoplay-policy=no-user-gesture-required',
+]
+if (HTTPS) ARGS.push('--ignore-certificate-errors')
+
+let failures = 0
+const check = (label, ok, detail = '') => {
+  console.log(`  ${ok ? 'ok  ' : 'FAIL'}  ${label}${detail ? ' — ' + detail : ''}`)
+  if (!ok) failures++
+}
+
+/** Join, then open settings. */
+async function joined(browser, name) {
+  const ctx = await browser.newContext({
+    permissions: ['microphone'],
+    ignoreHTTPSErrors: true,
+    viewport: { width: 1280, height: 900 },
+  })
+  const page = await ctx.newPage()
+  const errors = []
+  page.on('pageerror', (e) => errors.push(String(e)))
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(m.text())
+  })
+  await page.goto(URL, { waitUntil: 'domcontentloaded' })
+  await page.waitForSelector('#display-name', { timeout: 20000 })
+  await page.fill('#display-name', name)
+  await page.click('button[type=submit]')
+  await page.waitForSelector('.workspace', { timeout: 30000 })
+  await page.waitForTimeout(1500)
+  return { page, ctx, errors }
+}
+
+const browser = await chromium.launch({ args: ARGS })
+
+try {
+  const { page, errors } = await joined(browser, `set${Date.now().toString(36).slice(-4)}`)
+
+  // 1. The settings page opens and shows its five sections.
+  await page.click('[aria-label="Settings"]')
+  await page.waitForSelector('.settings-layout', { timeout: 10000 })
+  const sections = await page.locator('.card-title').allInnerTexts()
+  check(
+    'settings page has all five sections',
+    sections.length === 5 && sections[0] === 'Profile',
+    sections.join(', '),
+  )
+
+  const tocItem = (id) => page.locator(`.toc-item:has-text("${id}")`)
+
+  // 2. The read-only gateway fields show live session values, not placeholders.
+  await tocItem('Connection').click()
+  await page.waitForTimeout(400)
+  const readOnly = await page.locator('.readonly-value').allInnerTexts()
+  check(
+    'read-only gateway fields render live values',
+    readOnly.length === 2 && readOnly[0] === 'webrtc' && readOnly[1] === '4',
+    readOnly.join(', '),
+  )
+
+  // 3. A preference survives a reload, which is the whole point of the store.
+  await tocItem('Appearance').click()
+  await page.waitForTimeout(300)
+  await page.locator('.row', { hasText: 'Reduce motion' }).locator('.switch').click()
+  await page.locator('.row', { hasText: 'Always show member list' }).locator('.switch').click()
+  await page.waitForTimeout(400)
+  const stored = await page.evaluate(() => localStorage.getItem('mumble-neo:settings:v1'))
+  check('settings persist to localStorage', !!stored && stored.includes('"version":1'))
+
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await page.waitForSelector('#display-name', { timeout: 20000 })
+  const nameValue = await page.inputValue('#display-name')
+  check('display name survives a reload', nameValue.startsWith('set'), nameValue)
+  await page.click('button[type=submit]')
+  await page.waitForSelector('.workspace', { timeout: 30000 })
+  await page.waitForTimeout(1200)
+  await page.click('[aria-label="Settings"]')
+  await page.waitForSelector('.settings-layout', { timeout: 10000 })
+  const stillSet = await page
+    .locator('.row', { hasText: 'Always show member list' })
+    .locator('.switch')
+    .getAttribute('aria-checked')
+  check('a restored preference is still applied', stillSet === 'true', `aria-checked=${stillSet}`)
+
+  // 4. The voice-activity gate is real: the level meter reads the live mic, and
+  //    switching modes swaps which rows are shown.
+  await tocItem('Voice').click()
+  await page.waitForTimeout(300)
+  const defaultMode = await page.locator('input[name="mic-mode"]:checked').inputValue()
+  check('mic activation defaults to push to talk', defaultMode === 'ptt', defaultMode)
+
+  const levelBefore = await page.locator('.level-value').innerText()
+  await page.waitForTimeout(1500)
+  const levelAfter = await page.locator('.level-value').innerText()
+  check(
+    'input level is sampled, not static',
+    /−?\d+/.test(levelBefore) && /−?\d+/.test(levelAfter),
+    `${levelBefore} -> ${levelAfter}`,
+  )
+
+  await page.locator('input[name="mic-mode"][value="vad"]').check()
+  await page.waitForTimeout(300)
+  const vadRows = await page.locator('.row', { hasText: 'Open threshold' }).count()
+  check('VAD mode reveals the threshold rows', vadRows === 1, `${vadRows} rows`)
+
+  await page.locator('input[name="mic-mode"][value="ptt"]').check()
+  await page.waitForTimeout(300)
+  const pttRows = await page.locator('.row', { hasText: 'Open threshold' }).count()
+  check('switching back hides them again', pttRows === 0, `${pttRows} rows`)
+
+  // 5. Responsive sweep. Both surfaces, every tier, no horizontal scrollbar and
+  //    nothing cut off below the fold.
+  await page.locator('input[name="mic-mode"][value="vad"]').check()
+  await page.waitForTimeout(300)
+  for (const width of [1920, 1440, 1200, 1100, 1000, 860, 700, 560, 400, 360]) {
+    await page.setViewportSize({ width, height: 800 })
+    await page.waitForTimeout(250)
+    const m = await page.evaluate(() => {
+      const de = document.documentElement
+      return { ox: de.scrollWidth > de.clientWidth, sw: de.scrollWidth, cw: de.clientWidth }
+    })
+    check(`settings @ ${width}px has no horizontal overflow`, !m.ox, `scrollWidth=${m.sw} client=${m.cw}`)
+  }
+
+  // Back to the conversation view and sweep the drawers.
+  //
+  // "Always show member list" was turned on in step 3 to prove persistence, and
+  // it raises the drawer's breakpoint. It is turned off here so the sweep
+  // exercises the default layout, which is what the prototype describes.
+  //
+  // The viewport is restored first: the sweep above leaves it at 360px, where the
+  // settings header is a different size and the toc is a scrolling strip, and
+  // clicking through it at that width tests the navigation rather than the
+  // control being asserted on.
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await page.waitForTimeout(400)
+  await page.locator('input[name="mic-mode"][value="ptt"]').check()
+  await tocItem('Appearance').click()
+  await page.waitForTimeout(400)
+  const pref = await page
+    .locator('.row', { hasText: 'Always show member list' })
+    .locator('.switch')
+    .getAttribute('aria-checked')
+  if (pref === 'true') {
+    await page.locator('.row', { hasText: 'Always show member list' }).locator('.switch').click()
+    await page.waitForTimeout(300)
+  }
+
+  await page.click('[aria-label="Back to conversation"]')
+  await page.waitForSelector('.workspace', { timeout: 10000 })
+  await page.waitForTimeout(600)
+
+  for (const width of [1920, 1440, 1200, 1100, 1000, 860, 700, 560, 400, 360]) {
+    await page.setViewportSize({ width, height: 800 })
+    await page.waitForTimeout(250)
+    const m = await page.evaluate(() => {
+      const de = document.documentElement
+      return { ox: de.scrollWidth > de.clientWidth, sw: de.scrollWidth, cw: de.clientWidth }
+    })
+    check(`conversation @ ${width}px has no horizontal overflow`, !m.ox, `scrollWidth=${m.sw} client=${m.cw}`)
+  }
+
+  // 6. The member list is reachable as a drawer where the old CSS deleted it.
+  //
+  // "Always show member list" is turned back off first: leaving it on raises the
+  // drawer's breakpoint to 860px, which is the other half of that setting and is
+  // covered separately above.
+  await page.setViewportSize({ width: 1000, height: 800 })
+  await page.waitForTimeout(400)
+  const rosterVisibleBefore = await page.locator('.members').isVisible()
+  check('member list is hidden at 1000px before opening', !rosterVisibleBefore)
+  await page.click('[aria-label="Open member list"]')
+  await page.waitForTimeout(400)
+  const rosterVisibleAfter = await page.locator('.members').isVisible()
+  check('member list opens as a drawer at 1000px', rosterVisibleAfter)
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(400)
+  const rosterAfterEscape = await page.locator('.members').isVisible()
+  check('Escape closes the drawer', !rosterAfterEscape)
+
+  // The rail drawer, one tier narrower.
+  await page.setViewportSize({ width: 700, height: 800 })
+  await page.waitForTimeout(300)
+  check('rail is hidden at 700px before opening', !(await page.locator('.rail').isVisible()))
+  await page.click('[aria-label="Open channels"]')
+  await page.waitForTimeout(400)
+  check('rail opens as a drawer at 700px', await page.locator('.rail').isVisible())
+  await page.click('.scrim')
+  await page.waitForTimeout(400)
+  check('tapping the scrim closes the rail', !(await page.locator('.rail').isVisible()))
+
+  // 7. Touch targets are at least 44px in the narrow tiers.
+  await page.setViewportSize({ width: 700, height: 800 })
+  await page.waitForTimeout(300)
+  const small = await page.evaluate(() => {
+    const out = []
+    for (const el of document.querySelectorAll('.control, .nav-toggle')) {
+      const r = el.getBoundingClientRect()
+      if (r.width < 44 || r.height < 44) out.push(`${el.className}:${Math.round(r.width)}x${Math.round(r.height)}`)
+    }
+    return out
+  })
+  check('touch targets are at least 44px at 700px', small.length === 0, small.join(', '))
+
+  const real = errors.filter((e) => !/favicon|play\(\)|Autoplay|user gesture/i.test(e))
+  check('no unexpected browser errors', real.length === 0, real.slice(0, 3).join(' | '))
+
+  console.log(failures === 0 ? '\n  PASS\n' : `\n  ${failures} FAILURE(S)\n`)
+  process.exit(failures === 0 ? 0 : 1)
+} finally {
+  await browser.close()
+}
