@@ -204,6 +204,17 @@ func (c *Client) handleUserRemove(body []byte) error {
 	if err := proto.Unmarshal(body, &m); err != nil {
 		return fmt.Errorf("decode user remove: %w", err)
 	}
+	// A UserRemove naming our own session is the server telling us why it is
+	// about to close the connection: a kick, a ban, or murmur dropping this
+	// session because the same user (the same certificate, or the same name
+	// from the same address) connected again. The socket closes right after,
+	// and without remembering this the only thing left to report is "EOF".
+	c.stateMu.RLock()
+	own := c.self.Session != 0 && m.GetSession() == c.self.Session
+	c.stateMu.RUnlock()
+	if own {
+		c.removed.Store(&RemovedError{Reason: m.GetReason(), Actor: m.GetActor(), Ban: m.GetBan()})
+	}
 	c.dropUser(m.GetSession())
 	return nil
 }
