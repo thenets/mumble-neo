@@ -33,6 +33,19 @@ export interface WireUser {
   local?: boolean
 }
 
+/** A Mumble server the gateway offers, from GET /api/servers. */
+export interface WireServer {
+  id: string
+  name: string
+  address: string
+}
+
+export interface ServersResponse {
+  servers: WireServer[]
+  /** Whether the browser may type an address the gateway was not configured with. */
+  allowAny: boolean
+}
+
 export interface WireStats {
   transport: string
   connected: boolean
@@ -64,6 +77,8 @@ export interface ServerMessage {
   sdp?: string
   transport?: string
   roster?: { channels: WireChannel[]; users: WireUser[]; self: WireUser }
+  serverAddress?: string
+  serverName?: string
   from?: string
   fromSession?: number
   channelId?: number

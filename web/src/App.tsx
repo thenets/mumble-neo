@@ -4,8 +4,9 @@ import { JoinScreen } from './components/JoinScreen'
 import { MemberList } from './components/MemberList'
 import { ServerRail } from './components/ServerRail'
 import { UserTile } from './components/UserTile'
-import { Control, Voice } from './net/connection'
-import type { ChatLine } from './net/protocol'
+import { Control, Voice, fetchServers } from './net/connection'
+import type { ChatLine, WireServer } from './net/protocol'
+import type { ServerChoice } from './components/JoinScreen'
 import { initialState, reducer } from './state/store'
 
 let chatSeq = 0
@@ -20,12 +21,28 @@ export default function App() {
   const negotiatedRef = useRef(false)
   const [expanded, setExpanded] = useState<Set<number>>(() => new Set())
   const [autoGain, setAutoGain] = useState(true)
+  const [servers, setServers] = useState<WireServer[]>([])
+  const [allowAny, setAllowAny] = useState(true)
 
   /**
    * Join is the one user gesture we get, so it does everything that needs one:
    * opens the socket, asks for the microphone, and builds the peer connection.
    */
-  const join = useCallback(async (name: string) => {
+  // Load the gateway's server list once, and seed the form from the URL so a
+  // link like ?server=mumble.example.com connects without typing.
+  useEffect(() => {
+    let cancelled = false
+    void fetchServers().then(({ servers: list, allowAny: anyAllowed }) => {
+      if (cancelled) return
+      setServers(list)
+      setAllowAny(anyAllowed)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const join = useCallback(async (name: string, server: ServerChoice) => {
     negotiatedRef.current = false
     dispatch({ type: 'phase', phase: 'connecting' })
 
@@ -51,6 +68,8 @@ export default function App() {
               self: msg.self ?? null,
               channels: msg.channels ?? [],
               users: msg.users ?? [],
+              serverLabel: msg.serverName,
+              serverAddress: msg.serverAddress,
             })
             dispatch({ type: 'phase', phase: 'negotiating' })
             if (!negotiatedRef.current) {
@@ -104,7 +123,12 @@ export default function App() {
         }
       }
 
-      control.connect(name || 'guest')
+      control.connect({
+        name: name || 'guest',
+        serverId: server.id,
+        serverAddress: server.address,
+        serverPassword: server.password,
+      })
     } catch (err) {
       const text = err instanceof Error ? err.message : String(err)
       dispatch({ type: 'error', message: `Microphone: ${text}` })
@@ -215,7 +239,18 @@ export default function App() {
   const connected = state.phase === 'connected'
 
   if (state.phase === 'idle' || !state.self) {
-    return <JoinScreen busy={state.phase === 'connecting'} error={state.error} onJoin={join} />
+    const params = new URLSearchParams(window.location.search)
+    return (
+      <JoinScreen
+        busy={state.phase === 'connecting'}
+        error={state.error}
+        servers={servers}
+        allowAny={allowAny}
+        initialServerId={params.get('server') ?? undefined}
+        initialAddress={params.get('address') ?? undefined}
+        onJoin={join}
+      />
+    )
   }
 
   const toggle = (id: number) => {
@@ -231,7 +266,7 @@ export default function App() {
     <div className="app">
       <div className="workspace">
         <ServerRail
-          serverName="Mumble Neo"
+          serverName={state.serverLabel}
           channels={state.channels}
           current={state.currentChannel}
           expanded={expanded}

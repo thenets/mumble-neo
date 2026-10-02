@@ -14,6 +14,9 @@ export interface State {
   /** True once the user has interacted, which is what unlocks audio playback. */
   unlockedAudio: boolean
   micGranted: boolean
+  /** Which Mumble server we actually connected to. */
+  serverLabel: string
+  serverAddress: string
 }
 
 export const initialState: State = {
@@ -28,6 +31,8 @@ export const initialState: State = {
   error: null,
   unlockedAudio: false,
   micGranted: false,
+  serverLabel: 'Mumble',
+  serverAddress: '',
 }
 
 export type Action =
@@ -38,11 +43,14 @@ export type Action =
       self: WireUser | null
       channels: WireChannel[]
       users: WireUser[]
+      serverLabel?: string
+      serverAddress?: string
     }
   | { type: 'roster'; channels: WireChannel[]; users: WireUser[]; self: WireUser }
   | { type: 'chat'; line: ChatLine }
   | { type: 'speaking'; sessions: number[] }
   | { type: 'stats'; stats: import('../net/protocol').WireStats }
+  | { type: 'server'; label: string; address: string }
   | { type: 'unlockAudio' }
   | { type: 'mic'; granted: boolean }
   | { type: 'clearError' }
@@ -70,6 +78,12 @@ export function reducer(state: State, action: Action): State {
         channels: action.channels,
         users: action.users,
         currentChannel: self?.channel ?? state.currentChannel,
+        ...(action.serverAddress
+          ? {
+              serverLabel: action.serverLabel || action.serverAddress,
+              serverAddress: action.serverAddress,
+            }
+          : {}),
       }
     }
 
@@ -94,6 +108,13 @@ export function reducer(state: State, action: Action): State {
 
     case 'stats':
       return { ...state, stats: action.stats }
+
+    case 'server':
+      return {
+        ...state,
+        serverLabel: action.label || action.address,
+        serverAddress: action.address,
+      }
 
     case 'unlockAudio':
       return { ...state, unlockedAudio: true }

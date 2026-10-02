@@ -34,7 +34,8 @@ type Session struct {
 	conn *websocket.Conn
 	hub  *Hub
 
-	name string
+	name   string
+	server Server
 
 	mu sync.RWMutex
 	// transport carries audio and the reliable control channel, once the
@@ -182,16 +183,38 @@ func (s *Session) handleHello(ctx context.Context, msg clientMessage) error {
 
 	name := sanitiseName(msg.Name, s.hub.cfg.DefaultName, s.hub.cfg.MaxNameLength)
 
+	server, err := s.hub.Resolve(Choice{
+		ID:       msg.ServerID,
+		Address:  msg.ServerAddress,
+		Password: msg.ServerPassword,
+	})
+	if err != nil {
+		return err
+	}
+
 	client, err := mumble.Dial(ctx, mumble.Config{
-		Address:            s.hub.cfg.MumbleAddr,
-		Username:           name,
-		Password:           s.hub.cfg.ServerPassword,
+		Address:  server.Address,
+		Username: name,
+		Password: server.Password,
+		// A public Mumble server is just as likely to self-sign as the
+		// development one, and the client offers no channel to present a
+		// certificate to the user. Mumble's own model is that possession of the
+		// server address is the credential; the payload is Opus, and the
+		// signalling is what TLS is actually protecting here.
 		InsecureSkipVerify: true,
-		Log:                s.hub.log.With("browser", s.ID),
+		Log:                s.hub.log.With("browser", s.ID, "server", server.Address),
 		OnAudio:            s.onMumbleAudio,
 	})
 	if err != nil {
-		return fmt.Errorf("connecting to mumble: %w", err)
+		// A rejected connection is the common case when someone types the wrong
+		// password, and "connecting to mumble: server rejected connection:
+		// incorrect username or password" is a much better thing to read than
+		// that with the wrapper left on.
+		var rejected *mumble.RejectedError
+		if errors.As(err, &rejected) {
+			return fmt.Errorf("%s", rejected.ReasonMessage())
+		}
+		return fmt.Errorf("could not connect to %s: %w", server.Address, err)
 	}
 
 	s.mu.Lock()
@@ -201,8 +224,12 @@ func (s *Session) handleHello(ctx context.Context, msg clientMessage) error {
 		return errors.New("session closed")
 	}
 	s.name = name
+	s.server = server
 	s.mumble = client
 	s.mu.Unlock()
+
+	s.hub.log.Info("browser joined mumble server",
+		"browser", s.ID, "server", server.Address, "user", name)
 
 	// The welcome is sent from the event pump, on mumble.Connected, not from
 	// here. Sending it in both places meant the browser got two welcomes and
@@ -481,4 +508,21 @@ func toICEServers(urls []string) []webrtc.ICEServer {
 		}
 	}
 	return out
+}
+
+// serverLabel and serverAddr report the server this session joined, so the UI can
+// show where the user actually is rather than what they asked for.
+func (s *Session) serverLabel() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.server.Name != "" {
+		return s.server.Name
+	}
+	return s.server.Address
+}
+
+func (s *Session) serverAddr() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.server.Address
 }

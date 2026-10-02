@@ -158,7 +158,7 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 // channel.
 func (c *Client) handshake() error {
 	if err := c.cc.send(TypeVersion, &MumbleProto.Version{
-		VersionV1: proto.Uint32(0),
+		VersionV1: proto.Uint32(legacyProtocolVersion()),
 		VersionV2: proto.Uint64(protocolVersion()),
 		Release:   proto.String(Release),
 		Os:        proto.String("Linux"),
@@ -190,7 +190,12 @@ func (c *Client) handshake() error {
 				return fmt.Errorf("decode version: %w", err)
 			}
 			c.stateMu.Lock()
+			// Older servers only populate the legacy field, so prefer v2 and fall
+			// back rather than recording zero.
 			c.serverVer = v.GetVersionV2()
+			if c.serverVer == 0 && v.GetVersionV1() != 0 {
+				c.serverVer = uint64(legacyToPacked(uint32(v.GetVersionV1())))
+			}
 			c.stateMu.Unlock()
 			c.cfg.Log.Debug("server version",
 				"version", v.GetVersionV2(),

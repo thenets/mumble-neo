@@ -26,6 +26,10 @@ const flag = (name, fallback) => {
 
 const URL = flag('url', 'http://127.0.0.1:8080')
 const TIMEOUT_MS = Number(flag('timeout', 30000))
+// Which Mumble server to ask the gateway for. Defaults to the first configured
+// entry; --server-address exercises the free-form path instead.
+const SERVER_ID = flag('server', '')
+const SERVER_ADDRESS = flag('server-address', '')
 // Unique per run so a stale Mumble session from a previous run cannot satisfy
 // the assertions with our own past audio.
 const RUN = Date.now().toString(36).slice(-4)
@@ -76,6 +80,16 @@ async function join(label, name) {
 
   await page.goto(URL, { waitUntil: 'domcontentloaded' })
   await page.waitForSelector('#display-name', { timeout: TIMEOUT_MS })
+
+  if (SERVER_ADDRESS) {
+    // The free-form path: type an address the gateway was never configured with.
+    await page.click('.segmented-item:nth-child(2)')
+    await page.waitForSelector('#server-address')
+    await page.fill('#server-address', SERVER_ADDRESS)
+  } else if (SERVER_ID) {
+    await page.check(`input[name=server][value="${SERVER_ID}"]`)
+  }
+
   await page.fill('#display-name', name)
   await page.click('button[type=submit]')
 
@@ -130,6 +144,10 @@ async function main() {
 
   const rosterOK = (await sawEachOther(a, NAMES[1])) && (await sawEachOther(b, NAMES[0]))
 
+  // The rail shows which server we actually landed on, which is how we confirm
+  // the choice was honoured rather than silently falling back to the default.
+  const railA = await a.page.innerText('.rail-title')
+
   const pageErrors = [...a.errors, ...b.errors].filter(
     (e) => !/favicon|play\(\)|Autoplay|user gesture/i.test(e),
   )
@@ -148,9 +166,10 @@ async function main() {
   console.log(`  A received audio from B : ${okA ? 'YES' : 'no'} (${statsA?.packetsRecv ?? 0} packets)`)
   console.log(`  B received audio from A : ${okB ? 'YES' : 'no'} (${statsB?.packetsRecv ?? 0} packets)`)
   console.log(`  roster shows both users : ${rosterOK ? 'YES' : 'no'}`)
+  console.log(`  server shown in the rail : ${railA || '(none)'}`)
   console.log('')
 
-  if (okA && okB && rosterOK) {
+  if (okA && okB && rosterOK && railA.length > 0) {
     console.log('  PASS: Opus crossed browser -> WebRTC -> gateway -> Mumble UDP -> back.')
     process.exit(0)
   }

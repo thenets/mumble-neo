@@ -110,6 +110,28 @@ func protocolVersion() uint64 {
 	return uint64(versionMajor)<<48 | uint64(versionMinor)<<32 | uint64(versionPatch)<<16
 }
 
+// legacyProtocolVersion is the pre-1.5 encoding, a plain integer of
+// (major << 16) | (minor << 8) | patch.
+//
+// Both fields are sent in the handshake because they are not redundant. A 1.5
+// server reads version_v2 and uses it to decide whether to frame UDP with
+// protobuf; a 1.4 or older server reads only version_v1 and ignores v2 entirely.
+// Sending v1 as zero, which an earlier version of this client did, tells any
+// pre-1.5 server that the client is older than it can reason about. Sending both
+// means one handshake works everywhere.
+func legacyProtocolVersion() uint32 {
+	return uint32(versionMajor)<<16 | uint32(versionMinor)<<8 | uint32(versionPatch)
+}
+
 func userAgent() string {
 	return fmt.Sprintf("%s/%d.%d.%d", Release, versionMajor, versionMinor, versionPatch)
+}
+
+// legacyToPacked converts a pre-1.5 version integer into the packed form, so a
+// server version can be compared with ours regardless of how it was reported.
+func legacyToPacked(v uint32) uint64 {
+	major := (v >> 16) & 0xFF
+	minor := (v >> 8) & 0xFF
+	patch := v & 0xFF
+	return uint64(major)<<48 | uint64(minor)<<32 | uint64(patch)<<16
 }

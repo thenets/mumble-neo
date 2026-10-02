@@ -17,6 +17,12 @@ type clientMessage struct {
 	Name      string `json:"name,omitempty"`
 	Transport string `json:"transport,omitempty"`
 
+	// hello: which server to join. ServerID names a configured entry; the
+	// address and password are only consulted for an arbitrary server.
+	ServerID       string `json:"serverId,omitempty"`
+	ServerAddress  string `json:"serverAddress,omitempty"`
+	ServerPassword string `json:"serverPassword,omitempty"`
+
 	// offer, during the WebRTC handshake
 	SDP string `json:"sdp,omitempty"`
 
@@ -73,6 +79,11 @@ type serverMessage struct {
 
 	// connected announces which transport was negotiated.
 	Transport string `json:"transport,omitempty"`
+
+	// welcome echoes back which server we actually connected to, so the UI can
+	// show it even when the browser asked for something that resolved elsewhere.
+	ServerAddress string `json:"serverAddress,omitempty"`
+	ServerName    string `json:"serverName,omitempty"`
 }
 
 type rosterUpdate struct {

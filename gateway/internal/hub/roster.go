@@ -47,11 +47,13 @@ func (s *Session) pumpMumbleEvents(ctx context.Context) {
 			switch e := ev.(type) {
 			case mumble.Connected:
 				s.send(serverMessage{
-					Type:      "welcome",
-					Self:      s.selfUser(),
-					Channels:  s.channels(),
-					Users:     s.users(),
-					Transport: s.hub.cfg.Transport,
+					Type:          "welcome",
+					Self:          s.selfUser(),
+					Channels:      s.channels(),
+					Users:         s.users(),
+					Transport:     s.hub.cfg.Transport,
+					ServerName:    s.serverLabel(),
+					ServerAddress: s.serverAddr(),
 				})
 
 			case mumble.TextMessage:

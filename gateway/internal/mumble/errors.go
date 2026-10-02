@@ -69,6 +69,15 @@ func (e *RejectedError) Error() string {
 	return fmt.Sprintf("server rejected connection: %s", e.Type)
 }
 
+// ReasonMessage is the text to show a user. Mumble puts the useful detail in
+// Reason when present ("Invalid password"), so it is preferred over the enum name.
+func (e *RejectedError) ReasonMessage() string {
+	if e.Reason != "" {
+		return e.Reason
+	}
+	return e.Type.String()
+}
+
 // Is lets errors.Is(err, RejectedIncorrectUserPass) style checks work against
 // a specific reject reason.
 func (e *RejectedError) Is(target error) bool {

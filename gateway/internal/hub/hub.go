@@ -11,6 +11,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -26,11 +27,25 @@ import (
 
 // Config configures the hub.
 type Config struct {
-	// MumbleAddr is host:port of the Mumble server.
+	// Servers is the list a browser can pick from. When empty, MumbleAddr is
+	// used as a single default entry so a minimal setup still works.
+	Servers []Server
+
+	// AllowAnyServer lets a browser connect to an address the gateway was not
+	// configured with.
+	//
+	// This is what makes the client useful as a general Mumble client rather
+	// than a front end for one server, and it is what Mumble's own client does.
+	// It is also an SSRF primitive: anyone who can reach the gateway can make
+	// it open a connection to any host:port it can see, including internal
+	// ones. Fine for a trusted network, which is the only thing this gateway is
+	// currently safe for, since it has no authentication of its own.
+	AllowAnyServer bool
+
+	// MumbleAddr is host:port of the default server, used when Servers is empty.
 	MumbleAddr string
 
-	// ServerPassword, when set, is the password every session authenticates
-	// with. Guests otherwise connect with no password.
+	// ServerPassword, when set, is the password used for the default server.
 	ServerPassword string
 
 	// DefaultName is used when a browser does not supply one.
@@ -87,6 +102,14 @@ func (h *Hub) withDefaults() {
 	}
 	if h.cfg.Slots == 0 {
 		h.cfg.Slots = voicemap.DefaultSlots
+	}
+	if len(h.cfg.Servers) == 0 && h.cfg.MumbleAddr != "" {
+		h.cfg.Servers = []Server{{
+			ID:       "default",
+			Name:     h.cfg.MumbleAddr,
+			Address:  h.cfg.MumbleAddr,
+			Password: h.cfg.ServerPassword,
+		}}
 	}
 	if h.cfg.SessionTTL == 0 {
 		h.cfg.SessionTTL = 60 * time.Second
@@ -162,6 +185,27 @@ func (h *Hub) broadcast() {
 	for _, s := range sessions {
 		s.sendRoster()
 	}
+}
+
+// ServersJSON is the body of GET /api/servers: what a browser needs to build
+// its server picker.
+type ServersJSON struct {
+	Servers []Server `json:"servers"`
+	// AllowAny reports whether the browser may type an address the gateway was
+	// not configured with.
+	AllowAny bool `json:"allowAny"`
+}
+
+// ServeServers handles the server list. It is a plain HTTP endpoint rather than a
+// control message because the browser needs it *before* it can send hello.
+func (h *Hub) ServeServers(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	// The list changes only on restart, so it is safe to cache briefly.
+	w.Header().Set("Cache-Control", "public, max-age=60")
+	_ = json.NewEncoder(w).Encode(ServersJSON{
+		Servers:  h.PublicServers(),
+		AllowAny: h.AllowsAnyServer(),
+	})
 }
 
 // ServeWS handles one browser's websocket for the lifetime of the connection.

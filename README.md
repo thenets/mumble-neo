@@ -142,6 +142,44 @@ longest ago. For a proof of concept that is the right trade against shipping an
 Opus encoder in the gateway, which would mean cgo, a licence question around
 Pion's GPL decoder, extra CPU, and extra latency.
 
+## Choosing a server
+
+The gateway can front any number of Mumble servers, and a browser picks one per
+session. That choice travels in the greeting, not in a URL, because the gateway
+matches a server id against its own list and ignores any address for a server it
+recognises — a page cannot substitute its own password for a known server.
+
+```sh
+# Offer two named servers, and let people type anything else.
+./gateway/bin/mumble-neo-gateway -servers "Public=mumble.example.com,Work=10.0.0.5:6474"
+```
+
+```
+-servers            comma separated name=host:port offered in the UI
+-allow-any-server   let browsers type any address (default true)
+-mumble / -password the default server, when -servers is not used
+```
+
+The UI shows configured servers as a list with their addresses, plus a free-form
+field. A bare hostname is fine: the port defaults to 64738, a pasted
+`mumble://` scheme is stripped, and a bare IPv6 literal is accepted. A deep link
+preselects a server: `?server=Work` or `?address=someone.example.org`.
+
+Two deliberate choices:
+
+- **A wrong password says so.** Mumble's reject reason is passed through, so you
+  get "Invalid server password" rather than a wrapped error string.
+- **Arbitrary servers are allowed by default**, because that is what makes this a
+  general Mumble client rather than a front end for one server, and it is what
+  Mumble's own client does.
+
+**`-allow-any-server` is an SSRF primitive.** Anyone who can reach the gateway can
+make it open a connection to any `host:port` it can see, including internal ones
+that the gateway can reach but they cannot. The gateway logs a warning at
+startup when it is on. Set it to `false` to restrict the client to the configured
+list. Given that the gateway has no authentication of its own, treat an
+LAN-exposed gateway as a trusted network either way.
+
 ## Sessions
 
 Each browser gets its **own** Mumble client, not a shared one. That costs a TCP
@@ -215,6 +253,8 @@ system as a whole is broken.
 -slots             simultaneous speakers to render        (4)
 -password          Mumble password, for authenticated servers
 -name              fallback display name                  (guest)
+-servers           named server list for the UI
+-allow-any-server  accept arbitrary server addresses      (true)
 -ice               comma separated STUN/TURN URLs
 -ice-port-min/max  UDP port range for ICE
 -dev               serve the frontend from disk instead of the embedded build

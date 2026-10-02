@@ -1,4 +1,4 @@
-import { AUDIO_SLOTS, type ServerMessage } from './protocol'
+import { AUDIO_SLOTS, type ServerMessage, type ServersResponse } from './protocol'
 
 /**
  * Voice is the browser half of the WebRTC bridge.
@@ -168,7 +168,16 @@ export class Control {
   onMessage?: (msg: ServerMessage) => void
   onPhase?: (phase: 'connecting' | 'reconnecting' | 'closed') => void
 
-  connect(name: string): void {
+  /**
+   * connect opens the control socket and greets the gateway.
+   *
+   * The server choice travels in the greeting rather than in a URL, because the
+   * browser must not be trusted to prove that a configured server is one it is
+   * allowed to reach: the gateway matches an id against its own list and ignores
+   * any address for a server it knows.
+   */
+  connect(options: { name: string; serverId?: string; serverAddress?: string; serverPassword?: string }): void {
+    const { name, serverId, serverAddress, serverPassword } = options
     this.closed = false
     const proto = location.protocol === 'https:' ? 'wss' : 'ws'
     const ws = new WebSocket(`${proto}://${location.host}/ws`)
@@ -176,7 +185,11 @@ export class Control {
 
     ws.onopen = () => {
       this.retries = 0
-      ws.send(JSON.stringify({ type: 'hello', name, transport: 'webrtc' }))
+      const hello: Record<string, string> = { type: 'hello', name, transport: 'webrtc' }
+      if (serverId) hello.serverId = serverId
+      if (serverAddress) hello.serverAddress = serverAddress
+      if (serverPassword) hello.serverPassword = serverPassword
+      ws.send(JSON.stringify(hello))
     }
     ws.onmessage = (ev) => {
       try {
@@ -193,7 +206,7 @@ export class Control {
       const delay = Math.min(500 * 2 ** this.retries, 8000)
       this.retries += 1
       window.setTimeout(() => {
-        if (!this.closed) this.connect(name)
+        if (!this.closed) this.connect(options)
       }, delay)
     }
     ws.onerror = () => ws.close()
@@ -209,5 +222,22 @@ export class Control {
     this.closed = true
     this.ws?.close()
     this.ws = null
+  }
+}
+/**
+ * Fetch the servers the gateway offers.
+ *
+ * Fails soft: a gateway that will not answer this is still usable if it has
+ * exactly one server, so the caller falls back to free-form entry rather than
+ * showing an error the user cannot act on.
+ */
+export async function fetchServers(): Promise<{ servers: ServersResponse['servers']; allowAny: boolean }> {
+  try {
+    const res = await fetch('/api/servers', { headers: { accept: 'application/json' } })
+    if (!res.ok) throw new Error(`status ${res.status}`)
+    const body = (await res.json()) as ServersResponse
+    return { servers: body.servers ?? [], allowAny: body.allowAny ?? true }
+  } catch {
+    return { servers: [], allowAny: true }
   }
 }
