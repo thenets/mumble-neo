@@ -138,7 +138,16 @@ func (c *Client) handleUserState(body []byte) error {
 		u.Name = m.GetName()
 	}
 	if m.UserId != nil {
+		// Murmur omits user_id for an unregistered user, and sends -1 (as
+		// uint32) when a user is unregistered while connected.
 		u.UserID = m.GetUserId()
+		u.Registered = u.UserID != 0xFFFFFFFF
+		if !u.Registered {
+			u.UserID = 0
+		}
+	}
+	if m.Hash != nil {
+		u.CertHash = m.GetHash()
 	}
 	if m.ChannelId != nil {
 		u.ChannelID = m.GetChannelId()

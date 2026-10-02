@@ -15,8 +15,33 @@ type Config struct {
 
 	Username string
 	Password string
-	// Tokens are additional access tokens for ACL groups.
+	// Tokens are access tokens, sent in Authenticate. Murmur treats each one as
+	// a password the user "knows", and a channel ACL entry naming the group
+	// "#token" matches any session that presented that token. That is how
+	// identity-provider groups become Mumble permissions without registering
+	// anybody: the gateway sends a signed-in user's groups here, and an ACL
+	// granting "#mods" admits members of the "mods" group.
+	//
+	// They are compared as given, and they carry no secrecy beyond what the
+	// server is told, so they must only ever be sent to a server the gateway
+	// operator configured.
 	Tokens []string
+
+	// ClientCertificate is presented in the TLS handshake, if set.
+	//
+	// It is the user's identity as far as murmur is concerned. Murmur keys a
+	// registered user on the SHA-1 hash of the client certificate, not on the
+	// name, so the same certificate reconnecting is recognised as the same
+	// registered user -- with their ACL memberships, comment and avatar -- and a
+	// different certificate claiming a registered name is refused. A
+	// connection without one is a guest that can never be registered.
+	//
+	// It is honoured whether or not TLSConfig is supplied. A caller's TLSConfig
+	// is cloned rather than modified, because a shared *tls.Config handed to
+	// several Dials must not end up carrying one user's certificate into
+	// another user's session. When set, it replaces whatever client
+	// certificate the TLSConfig would otherwise have offered.
+	ClientCertificate *tls.Certificate
 
 	// ClientType is sent in Authenticate. 0 is REGULAR, 1 is BOT. The PoC uses
 	// REGULAR so that stock Mumble clients treat us like any other participant.
@@ -84,6 +109,25 @@ func (c Config) withDefaults() Config {
 			InsecureSkipVerify: c.InsecureSkipVerify,
 			MinVersion:         tls.VersionTLS12,
 			ServerName:         hostOf(c.Address),
+		}
+		c.TLSConfig = cfg
+	}
+	if c.ClientCertificate != nil {
+		// Clone even the config built just above, so there is one path and no
+		// question of which configs are safe to mutate.
+		cfg := c.TLSConfig.Clone()
+		cert := c.ClientCertificate
+		cfg.Certificates = nil
+		// GetClientCertificate rather than Certificates, because Certificates
+		// is filtered: Go offers a certificate from that list only if its
+		// issuer is among the CAs the server's CertificateRequest names. A
+		// server that names any CA would then receive no certificate from a
+		// self-signed client, and the user would connect as an anonymous guest
+		// -- which looks like success and loses their registration. The
+		// callback is not filtered. Murmur asks for a certificate without
+		// verifying it, so answering with the caller's choice is correct.
+		cfg.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			return cert, nil
 		}
 		c.TLSConfig = cfg
 	}

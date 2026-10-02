@@ -1,34 +1,54 @@
 package mumble
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/mumble-neo/gateway/internal/mumble/MumbleProto"
+)
 
 // RejectType mirrors MumbleProto.Reject_RejectType. The server refuses the
 // connection with one of these instead of ServerSync.
 type RejectType int32
 
+// The values are the wire values from Mumble.proto, which is what the server
+// sends; they are spelled out rather than aliased to the generated enum so the
+// meaning is readable at a call site. An earlier version of this list numbered
+// them in a different order, so "wrong certificate or password" reported itself
+// as "banned"; the String test pins them now.
 const (
-	RejectNoReason           RejectType = 0
-	RejectUnsupportedVersion RejectType = 1
-	RejectIncorrectUserPass  RejectType = 2
-	RejectBanned             RejectType = 3
-	RejectServerFull         RejectType = 4
-	RejectCertificateExpired RejectType = 5
+	RejectNone              RejectType = 0
+	RejectWrongVersion      RejectType = 1
+	RejectInvalidUsername   RejectType = 2
+	RejectWrongUserPW       RejectType = 3
+	RejectWrongServerPW     RejectType = 4
+	RejectUsernameInUse     RejectType = 5
+	RejectServerFull        RejectType = 6
+	RejectNoCertificate     RejectType = 7
+	RejectAuthenticatorFail RejectType = 8
 )
 
 func (r RejectType) String() string {
 	switch r {
-	case RejectNoReason:
+	case RejectNone:
 		return "no reason given"
-	case RejectUnsupportedVersion:
+	case RejectWrongVersion:
 		return "unsupported protocol version"
-	case RejectIncorrectUserPass:
-		return "incorrect username or password"
-	case RejectBanned:
-		return "banned from server"
+	case RejectInvalidUsername:
+		return "invalid username"
+	case RejectWrongUserPW:
+		// For a registered user this also means "not the certificate this name
+		// was registered with": murmur folds both into one reject type.
+		return "wrong certificate or password for a registered user"
+	case RejectWrongServerPW:
+		return "wrong server password"
+	case RejectUsernameInUse:
+		return "username already in use"
 	case RejectServerFull:
 		return "server is full"
-	case RejectCertificateExpired:
-		return "certificate expired"
+	case RejectNoCertificate:
+		return "a client certificate is required"
+	case RejectAuthenticatorFail:
+		return "the server's authenticator failed"
 	default:
 		return fmt.Sprintf("unknown reject type %d", int32(r))
 	}
@@ -37,23 +57,15 @@ func (r RejectType) String() string {
 // DenyType mirrors MumbleProto.PermissionDenied_DenyType.
 type DenyType int32
 
-// DenyText reports whether a denial of this kind concerns text messages, which
-// is the only kind we act on in the PoC.
+// String names the denial as Mumble.proto does ("Permission",
+// "MissingCertificate", ...). An earlier hand-written list here guessed at the
+// names and called a refused channel move "move" by coincidence and a missing
+// certificate "deny type 7"; the generated enum cannot drift from the protocol.
 func (d DenyType) String() string {
-	switch d {
-	case 0:
-		return "text"
-	case 1:
-		return "move"
-	case 2:
-		return "listen"
-	case 3:
-		return "whisper"
-	case 4:
-		return "message"
-	default:
-		return fmt.Sprintf("deny type %d", int32(d))
+	if name, ok := MumbleProto.PermissionDenied_DenyType_name[int32(d)]; ok {
+		return name
 	}
+	return fmt.Sprintf("deny type %d", int32(d))
 }
 
 // RejectedError is returned by Dial when the server refuses the connection.
@@ -78,7 +90,7 @@ func (e *RejectedError) ReasonMessage() string {
 	return e.Type.String()
 }
 
-// Is lets errors.Is(err, RejectedIncorrectUserPass) style checks work against
+// Is lets errors.Is(err, &RejectedError{Type: RejectWrongUserPW}) style checks work against
 // a specific reject reason.
 func (e *RejectedError) Is(target error) bool {
 	other, ok := target.(*RejectedError)

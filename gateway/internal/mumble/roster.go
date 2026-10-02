@@ -21,7 +21,15 @@ type Channel struct {
 type User struct {
 	Session uint32
 	Name    string
-	UserID  uint32
+	// UserID is the user's registration id, meaningful only when Registered.
+	// SuperUser is registered as 0, so a zero UserID alone does not say
+	// "unregistered".
+	UserID     uint32
+	Registered bool
+	// CertHash is the hex SHA-1 of the client certificate the user presented,
+	// as murmur computed it, or empty for a user with none. It is the identity
+	// murmur binds a registration to.
+	CertHash string
 	// ChannelID is the channel the user currently occupies.
 	ChannelID uint32
 	// ListeningChannels are extra channels the user is subscribed to.

@@ -11,10 +11,14 @@ import (
 	"github.com/mumble-neo/gateway/internal/mumble/MumbleProto"
 )
 
-// Self returns this client's own user record.
+// Self returns this client's own user record, including what the server has
+// said about it since connecting (a registration, for instance).
 func (c *Client) Self() User {
 	c.stateMu.RLock()
 	defer c.stateMu.RUnlock()
+	if u, ok := c.users[c.self.Session]; ok && c.self.Session != 0 {
+		return u
+	}
 	return c.self
 }
 
@@ -270,17 +274,28 @@ func (c *Client) sendText(ctx context.Context, m *MumbleProto.TextMessage) error
 	return c.cc.send(TypeTextMessage, m)
 }
 
-// ACL permission bits, from ChanACL::Perm in murmur's Messages.cpp.
+// ACL permission bits, from ChanACL::Perm in murmur's ACL.h.
+//
+// An earlier version of this list was shifted by two bits from Enter onwards,
+// so CanEnter tested MuteDeafen and reported every guest as unable to enter
+// anything. The values are now pinned by the integration suite, which reads a
+// stock guest's root mask (0x8080b0e: Traverse, Enter, Speak, Whisper,
+// TextMessage, Listen, SelfRegister, plus murmur's internal Cached bit) and
+// writes ACLs with them that murmur enforces.
 const (
 	PermNone         uint64 = 0x0
-	PermEnter        uint64 = 0x10
-	PermSpeak        uint64 = 0x20
-	PermMove         uint64 = 0x80
-	PermMakeChannel  uint64 = 0x100
-	PermWhisper      uint64 = 0x400
-	PermTextMessage  uint64 = 0x800
-	PermMakeTempChan uint64 = 0x1000
-	PermListen       uint64 = 0x2000
+	PermWrite        uint64 = 0x1
+	PermTraverse     uint64 = 0x2
+	PermEnter        uint64 = 0x4
+	PermSpeak        uint64 = 0x8
+	PermMuteDeafen   uint64 = 0x10
+	PermMove         uint64 = 0x20
+	PermMakeChannel  uint64 = 0x40
+	PermLinkChannel  uint64 = 0x80
+	PermWhisper      uint64 = 0x100
+	PermTextMessage  uint64 = 0x200
+	PermMakeTempChan uint64 = 0x400
+	PermListen       uint64 = 0x800
 	PermKick         uint64 = 0x10000
 	PermBan          uint64 = 0x20000
 	PermRegisterUser uint64 = 0x40000
