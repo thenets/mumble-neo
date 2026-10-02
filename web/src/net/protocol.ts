@@ -78,6 +78,13 @@ export interface ChatLine {
 export interface ServerMessage {
   type: string
   message?: string
+  /**
+   * Classifies an error the client must act on. 'session-replaced': the same
+   * user (or, for a guest, the same name) joined again from another tab or
+   * device and the server dropped this session. Do not reconnect: that would
+   * just take the session back from the other tab.
+   */
+  code?: string
   self?: WireUser
   channels?: WireChannel[]
   users?: WireUser[]

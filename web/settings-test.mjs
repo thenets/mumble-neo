@@ -46,9 +46,8 @@ async function joined(browser, name) {
   const errors = []
   page.on('pageerror', (e) => errors.push(String(e)))
   page.on('console', (m) => {
-    // A gateway built before single sign-on has no /api/me. The client reads
-    // that 404 as "SSO off" by design, but Chrome still logs the failed load.
-    if (m.type() === 'error' && /\/api\/me$/.test(m.location()?.url ?? '')) return
+    // The gateway serves /api/me in every mode, so a failed load of it is a
+    // real error here, not an older gateway.
     if (m.type() === 'error') errors.push(m.text())
   })
   await page.goto(URL, { waitUntil: 'domcontentloaded' })

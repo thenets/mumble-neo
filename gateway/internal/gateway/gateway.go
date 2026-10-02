@@ -25,6 +25,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mumble-neo/gateway/internal/auth"
+	"github.com/mumble-neo/gateway/internal/certstore"
 	"github.com/mumble-neo/gateway/internal/devcert"
 	"github.com/mumble-neo/gateway/internal/hub"
 	"github.com/mumble-neo/gateway/web"
@@ -66,6 +68,15 @@ type Config struct {
 	Dev    bool
 	WebDir string
 
+	// Auth configures single sign-on. The zero value (Mode "") is mode off.
+	// SessionKey may be left empty: it is then loaded from, or created at,
+	// <DataDir>/session.key.
+	Auth auth.Config
+	// DataDir holds state that must survive restarts: the session key and the
+	// per-user Mumble certificates (<DataDir>/certs). Required when SSO is on.
+	// Losing the certificates orphans every murmur registration made with them.
+	DataDir string
+
 	// Log receives operational messages. Defaults to slog.Default.
 	Log *slog.Logger
 }
@@ -85,7 +96,11 @@ func New(cfg Config) (*Gateway, error) {
 		log = slog.Default()
 	}
 
-	h := hub.New(hub.Config{
+	authn, certs, err := buildAuth(cfg, log)
+	if err != nil {
+		return nil, err
+	}
+	hcfg := hub.Config{
 		Servers:        cfg.Servers,
 		AllowAnyServer: cfg.AllowAnyServer,
 		MumbleAddr:     cfg.MumbleAddr,
@@ -99,12 +114,23 @@ func New(cfg Config) (*Gateway, error) {
 		UDPPortMax:     cfg.UDPPortMax,
 		AllowAnyOrigin: cfg.AllowAnyOrigin,
 		Log:            log,
-	})
+	}
+	// Assigned only when SSO is on, so mode off leaves the hub exactly as it
+	// was (and a nil *certstore.Store never hides inside a non-nil interface).
+	if authn.Mode() != auth.ModeOff {
+		hcfg.Auth = authn
+		hcfg.Certs = certs
+	}
+	h := hub.New(hcfg)
 
 	// The mux is deliberately API-only. Everything it serves is either the
 	// signalling websocket or a small JSON endpoint, so the frontend handler can
 	// wrap it without needing to enumerate paths.
 	mux := http.NewServeMux()
+	// /api/me and /auth/* in every mode: the frontend asks /api/me
+	// unconditionally, and in mode off it answers {"mode":"off"} while /auth/*
+	// answers 404.
+	authn.Register(mux)
 	mux.HandleFunc("/ws", h.ServeWS)
 	mux.HandleFunc("/api/servers", h.ServeServers)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -128,6 +154,50 @@ func New(cfg Config) (*Gateway, error) {
 		g.handler = web.Handler(mux, log)
 	}
 	return g, nil
+}
+
+// buildAuth constructs the authenticator (always; mode off is inert) and, when
+// SSO is on, the certificate store, both rooted in cfg.DataDir.
+func buildAuth(cfg Config, log *slog.Logger) (*auth.Authenticator, *certstore.Store, error) {
+	ac := cfg.Auth
+	if ac.Log == nil {
+		ac.Log = log
+	}
+	mode, err := auth.ParseMode(string(ac.Mode))
+	if err != nil {
+		return nil, nil, err
+	}
+	ac.Mode = mode
+
+	var certs *certstore.Store
+	if mode != auth.ModeOff {
+		if cfg.DataDir == "" {
+			return nil, nil, errors.New("SSO needs a data directory (-data-dir) for its session key and the users' Mumble certificates")
+		}
+		if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
+			return nil, nil, fmt.Errorf("create data directory: %w", err)
+		}
+		if len(ac.SessionKey) == 0 {
+			ac.SessionKey, err = auth.LoadOrCreateKey(filepath.Join(cfg.DataDir, "session.key"))
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+		certs, err = certstore.Open(filepath.Join(cfg.DataDir, "certs"))
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+
+	// Discovery is bounded: an unreachable provider should stop startup with
+	// a message, not hang it.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	a, err := auth.New(ctx, ac)
+	if err != nil {
+		return nil, nil, err
+	}
+	return a, certs, nil
 }
 
 // DefaultDevWebDir is where `make run` expects the Vite build to be.
@@ -264,7 +334,7 @@ func devHandler(api http.Handler, dir string) http.Handler {
 	files := http.FileServer(http.Dir(dir))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/ws") || r.URL.Path == "/healthz" ||
-			strings.HasPrefix(r.URL.Path, "/api/") {
+			strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/auth/") {
 			api.ServeHTTP(w, r)
 			return
 		}

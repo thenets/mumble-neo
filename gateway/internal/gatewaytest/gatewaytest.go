@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mumble-neo/gateway/internal/auth"
 	"github.com/mumble-neo/gateway/internal/gateway"
 	"github.com/mumble-neo/gateway/internal/hub"
 	"github.com/mumble-neo/gateway/internal/voicemap"
@@ -38,6 +39,9 @@ type Server struct {
 	Password string
 	// Slots is the number of voice slots the gateway was built with.
 	Slots int
+	// DataDir is the gateway's data directory, empty when SSO is off and
+	// none was given.
+	DataDir string
 
 	gw    *gateway.Gateway
 	srv   *httptest.Server
@@ -60,7 +64,26 @@ type config struct {
 	icePortMin     uint16
 	icePortMax     uint16
 	verbose        bool
+	auth           *auth.Config
+	dataDir        string
+	logTo          io.Writer
 }
+
+// WithAuth turns single sign-on on. An empty RedirectURL is filled in with the
+// gateway's own <URL>/auth/callback, which is only known once it listens; the
+// test registers that URL with its fake provider (Server.CallbackURL).
+// Without WithDataDir a temporary directory is used.
+func WithAuth(cfg auth.Config) Option {
+	return func(c *config) { c.auth = &cfg }
+}
+
+// WithDataDir sets the gateway's data directory (session key, certificates).
+// Reusing one across two gateways is how a test simulates a restart.
+func WithDataDir(dir string) Option { return func(c *config) { c.dataDir = dir } }
+
+// WithLogOutput also writes the gateway's log (at info) to w, for a test that
+// asserts on what is and is not logged.
+func WithLogOutput(w io.Writer) Option { return func(c *config) { c.logTo = w } }
 
 // Option customises the gateway a test asks for.
 type Option func(*config)
@@ -132,9 +155,31 @@ func Start(t *testing.T, opts ...Option) *Server {
 		level = slog.LevelDebug
 		out = testWriter{t}
 	}
+	if cfg.logTo != nil {
+		out = io.MultiWriter(out, cfg.logTo)
+		level = min(level, slog.LevelInfo)
+	}
 	log := slog.New(slog.NewTextHandler(out, &slog.HandlerOptions{Level: level}))
 
+	// Listening comes first so the gateway's own URL is known before it is
+	// built: SSO's redirect URL has to name it.
+	ln := mustListen(t)
+	baseURL := "http://" + ln.Addr().String()
+	var authCfg auth.Config
+	dataDir := cfg.dataDir
+	if cfg.auth != nil {
+		authCfg = *cfg.auth
+		if authCfg.RedirectURL == "" {
+			authCfg.RedirectURL = baseURL + "/auth/callback"
+		}
+		if dataDir == "" {
+			dataDir = t.TempDir()
+		}
+	}
+
 	gw, err := gateway.New(gateway.Config{
+		Auth:           authCfg,
+		DataDir:        dataDir,
 		MumbleAddr:     cfg.mumbleAddr,
 		Servers:        cfg.servers,
 		ServerPassword: cfg.password,
@@ -149,6 +194,7 @@ func Start(t *testing.T, opts ...Option) *Server {
 		Log:            log,
 	})
 	if err != nil {
+		_ = ln.Close()
 		t.Fatalf("gatewaytest: build gateway: %v", err)
 	}
 
@@ -161,7 +207,7 @@ func Start(t *testing.T, opts ...Option) *Server {
 	// bookkeeping, so CloseClientConnections cannot reach it. Wrapping the
 	// listener catches every connection including hijacked ones, which is what
 	// makes Kill mean what it says.
-	tracking := &trackingListener{Listener: mustListen(t)}
+	tracking := &trackingListener{Listener: ln}
 	srv := httptest.NewUnstartedServer(gw.Handler())
 	srv.Listener = tracking
 	srv.Start()
@@ -172,6 +218,7 @@ func Start(t *testing.T, opts ...Option) *Server {
 		Addr:     cfg.mumbleAddr,
 		Password: cfg.password,
 		Slots:    cfg.slots,
+		DataDir:  dataDir,
 		gw:       gw,
 		srv:      srv,
 		track:    tracking,
@@ -249,6 +296,10 @@ func (c *trackedConn) Close() error {
 	c.once.Do(c.onClose)
 	return c.Conn.Close()
 }
+
+// CallbackURL is the gateway's OIDC redirect URL, for registering the client
+// with a fake provider.
+func (s *Server) CallbackURL() string { return s.URL + "/auth/callback" }
 
 // Hub exposes the gateway's session registry.
 func (s *Server) Hub() *hub.Hub { return s.gw.Hub() }

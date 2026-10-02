@@ -22,6 +22,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/mumble-neo/gateway/internal/auth"
 	"github.com/mumble-neo/gateway/internal/voicemap"
 )
 
@@ -76,6 +77,15 @@ type Config struct {
 	// connection. Turning it on means any page on the network can drive a
 	// session, so it is an explicit decision rather than a default.
 	AllowAnyOrigin bool
+
+	// Auth is single sign-on. Nil means mode off: today's behaviour exactly.
+	// See identity.go for what each mode changes.
+	Auth Authenticator
+
+	// Certs holds signed-in users' Mumble client certificates. Nil means
+	// signed-in users connect without one (they keep their locked name and
+	// tokens, but murmur cannot register them).
+	Certs CertStore
 
 	Log *slog.Logger
 }
@@ -198,18 +208,39 @@ type ServersJSON struct {
 
 // ServeServers handles the server list. It is a plain HTTP endpoint rather than a
 // control message because the browser needs it *before* it can send hello.
-func (h *Hub) ServeServers(w http.ResponseWriter, _ *http.Request) {
+func (h *Hub) ServeServers(w http.ResponseWriter, r *http.Request) {
+	id := h.identify(r)
+	if h.refuseUnauthenticated(w, id) {
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
-	// The list changes only on restart, so it is safe to cache briefly.
-	w.Header().Set("Cache-Control", "public, max-age=60")
+	if h.mode() == auth.ModeOff {
+		// The list changes only on restart, so it is safe to cache briefly.
+		w.Header().Set("Cache-Control", "public, max-age=60")
+	} else {
+		// passwordRequired depends on who is asking, so no shared cache may
+		// keep it, and the browser must not reuse a guest's answer after
+		// signing in.
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Set("Vary", "Cookie")
+	}
 	_ = json.NewEncoder(w).Encode(ServersJSON{
-		Servers:  h.PublicServers(),
+		Servers:  h.ServersFor(id),
 		AllowAny: h.AllowsAnyServer(),
 	})
 }
 
 // ServeWS handles one browser's websocket for the lifetime of the connection.
+//
+// Identity is read here, once, from the upgrade request's cookie: a browser's
+// WebSocket cannot send anything else, and nothing the greeting says is
+// trusted about who the user is. A session outlives its cookie's expiry; the
+// next connection is the one that notices.
 func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
+	id := h.identify(r)
+	if h.refuseUnauthenticated(w, id) {
+		return
+	}
 	conn, err := h.upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		h.log.Warn("websocket upgrade failed", "error", err)
@@ -219,15 +250,21 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
-	id := h.nextID.next()
-	s := newSession(h, id, conn)
+	sid := h.nextID.next()
+	s := newSession(h, sid, conn)
+	s.identity = id
 	h.register(s)
-	defer h.unregister(id)
+	defer h.unregister(sid)
 
-	h.log.Info("browser connected", "session", id, "sessions", h.Sessions())
+	if id != nil {
+		h.log.Info("browser connected", "session", sid, "sessions", h.Sessions(),
+			"user", id.Username, "sub", id.Subject)
+	} else {
+		h.log.Info("browser connected", "session", sid, "sessions", h.Sessions())
+	}
 	defer func() {
 		s.close()
-		h.log.Info("browser disconnected", "session", id, "sessions", h.Sessions())
+		h.log.Info("browser disconnected", "session", sid, "sessions", h.Sessions())
 	}()
 
 	s.run(ctx)

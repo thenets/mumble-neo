@@ -46,6 +46,10 @@ type serverMessage struct {
 
 	// error
 	Message string `json:"message,omitempty"`
+	// Code classifies an error the browser must act on rather than just show.
+	// "session-replaced": the same user (or, for a guest, the same name)
+	// connected again elsewhere; do not reconnect automatically.
+	Code string `json:"code,omitempty"`
 
 	// hello: the assigned identity and the snapshot to render first.
 	Self     *wireUser     `json:"self,omitempty"`

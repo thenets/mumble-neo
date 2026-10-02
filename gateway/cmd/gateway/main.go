@@ -53,6 +53,7 @@ func run() error {
 		allowAnyOrigin = flag.Bool("allow-any-origin", false, "accept websockets from any origin (needed when binding to a LAN address)")
 		webDir         = flag.String("web", "", "directory to serve the frontend from (implies -dev)")
 	)
+	sso := ssoFlags(flag.CommandLine)
 	// Flags, then MUMBLE_NEO_* environment for any flag not given (env.go).
 	if err := parseCommandLine(); err != nil {
 		return err
@@ -93,6 +94,11 @@ func run() error {
 		return err
 	}
 
+	authCfg, dataDir, err := sso.config(tlsConf != nil)
+	if err != nil {
+		return err
+	}
+
 	g, err := gateway.New(gateway.Config{
 		Servers:        preset,
 		AllowAnyServer: *allowAnyServer,
@@ -107,6 +113,8 @@ func run() error {
 		AllowAnyOrigin: *allowAnyOrigin,
 		Dev:            *devMode,
 		WebDir:         *webDir,
+		Auth:           authCfg,
+		DataDir:        dataDir,
 		Log:            log,
 	})
 	if err != nil {

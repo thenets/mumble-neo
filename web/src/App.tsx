@@ -225,6 +225,18 @@ export default function App() {
               break
 
             case 'error':
+              if (msg.code === 'session-replaced') {
+                // Another tab or device took this user's place on the server.
+                // Stop here and go back to the join form with the reason,
+                // rather than reconnecting and kicking the other one in turn.
+                control.close()
+                voice.close()
+                dispatch({ type: 'snapshot', self: null, channels: [], users: [] })
+                dispatch({ type: 'phase', phase: 'idle' })
+              }
+              dispatch({ type: 'error', message: msg.message ?? 'unknown error' })
+              break
+
             case 'denied':
               dispatch({ type: 'error', message: msg.message ?? 'unknown error' })
               break
