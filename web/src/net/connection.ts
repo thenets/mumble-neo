@@ -270,14 +270,24 @@ export class Control {
  * Fails soft: a gateway that will not answer this is still usable if it has
  * exactly one server, so the caller falls back to free-form entry rather than
  * showing an error the user cannot act on.
+ *
+ * `unauthorized` is the one failure worth telling apart: with SSO "required"
+ * the gateway answers 401 to a browser that is not signed in (or whose session
+ * just expired), and the right response to that is the sign-in screen, not an
+ * empty server list.
  */
-export async function fetchServers(): Promise<{ servers: ServersResponse['servers']; allowAny: boolean }> {
+export async function fetchServers(): Promise<{
+  servers: ServersResponse['servers']
+  allowAny: boolean
+  unauthorized: boolean
+}> {
   try {
     const res = await fetch('/api/servers', { headers: { accept: 'application/json' } })
+    if (res.status === 401) return { servers: [], allowAny: false, unauthorized: true }
     if (!res.ok) throw new Error(`status ${res.status}`)
     const body = (await res.json()) as ServersResponse
-    return { servers: body.servers ?? [], allowAny: body.allowAny ?? true }
+    return { servers: body.servers ?? [], allowAny: body.allowAny ?? true, unauthorized: false }
   } catch {
-    return { servers: [], allowAny: true }
+    return { servers: [], allowAny: true, unauthorized: false }
   }
 }

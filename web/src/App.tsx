@@ -6,7 +6,9 @@ import { MemberList } from './components/MemberList'
 import { SettingsPage } from './components/SettingsPage'
 import { ServerRail } from './components/ServerRail'
 import { UserTile } from './components/UserTile'
+import { SignInScreen } from './components/SignInScreen'
 import { Control, Voice, fetchServers } from './net/connection'
+import { fetchMe, signIn, signOut, type Me } from './net/auth'
 import type { ChatLine, WireServer, WireStats } from './net/protocol'
 import { AUDIO_SLOTS } from './net/protocol'
 import type { ServerChoice } from './components/JoinScreen'
@@ -28,6 +30,12 @@ export default function App() {
   const [expanded, setExpanded] = useState<Set<number>>(() => new Set())
   const [servers, setServers] = useState<WireServer[]>([])
   const [allowAny, setAllowAny] = useState(true)
+  /** null until /api/me answers (or fails, which means SSO is off). */
+  const [me, setMe] = useState<Me | null>(null)
+  const meRef = useRef<Me | null>(null)
+  meRef.current = me
+  /** The gateway refused /api/servers: SSO required and no (or an expired) session. */
+  const [serversRefused, setServersRefused] = useState(false)
 
   const { settings, set, reset } = useSettings()
   useSettingsEffects(settings)
@@ -101,12 +109,19 @@ export default function App() {
    */
   // Load the gateway's server list once, and seed the form from the URL so a
   // link like ?server=mumble.example.com connects without typing.
+  //
+  // Who we are is asked in parallel. /api/me never fails from the caller's
+  // point of view: an older gateway or an error is mode "off", today's form.
   useEffect(() => {
     let cancelled = false
-    void fetchServers().then(({ servers: list, allowAny: anyAllowed }) => {
+    void fetchServers().then(({ servers: list, allowAny: anyAllowed, unauthorized }) => {
       if (cancelled) return
       setServers(list)
       setAllowAny(anyAllowed)
+      setServersRefused(unauthorized)
+    })
+    void fetchMe().then((answer) => {
+      if (!cancelled) setMe(answer)
     })
     return () => {
       cancelled = true
@@ -223,8 +238,10 @@ export default function App() {
           serverPassword: server.password,
         })
 
-        // Remember what the user chose, so the next visit is one click.
-        if (name) set('displayName', name)
+        // Remember what the user chose, so the next visit is one click. A
+        // signed-in user's name is their account's, not a choice, so it must
+        // not overwrite the guest name they would use after signing out.
+        if (name && !meRef.current?.authenticated) set('displayName', name)
         if (server.id && settings.rememberPassword && server.password) {
           // Under its own key, never inside the settings payload, so clearing
           // preferences does not silently keep a password around.
@@ -373,9 +390,31 @@ export default function App() {
   const connected = state.phase === 'connected'
 
   if (state.phase === 'idle' || !state.self) {
+    // Wait for /api/me before drawing a form: in "required" mode the join form
+    // would flash up and then be replaced by the sign-in screen. The wait is
+    // one local round trip, and fetchMe gives up after a few seconds.
+    if (me === null) return <div className="join" aria-busy="true" />
+
+    const auth = me
+    if ((auth.mode === 'required' && !auth.authenticated) || serversRefused) {
+      return (
+        <SignInScreen
+          providerName={auth.providerName}
+          expired={auth.authenticated && serversRefused}
+          onSignIn={() => signIn(auth)}
+        />
+      )
+    }
+
     const params = new URLSearchParams(window.location.search)
     return (
       <JoinScreen
+        me={auth}
+        onSignIn={() => signIn(auth)}
+        onSignOut={() => signOut(auth)}
+        rememberedPassword={
+          settings.rememberPassword ? (id: string) => loadPassword(id) : undefined
+        }
         busy={state.phase === 'connecting'}
         error={state.error}
         servers={servers}
@@ -449,6 +488,9 @@ export default function App() {
             }}
             onReset={reset}
             onClose={() => setView('conversation')}
+            me={me ?? undefined}
+            onSignIn={() => me && signIn(me)}
+            onSignOut={() => me && signOut(me)}
           />
         </div>
       ) : (
