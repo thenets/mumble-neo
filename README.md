@@ -483,6 +483,10 @@ Pass `--shots <dir>` through `node sso-ui-test.mjs` to keep screenshots.
 Binding to `127.0.0.1` is the default on purpose: the gateway has no
 authentication of its own, so it should not be exposed until it does.
 
+Every flag can also be given as a `MUMBLE_NEO_<FLAG>` environment variable
+(`-allow-any-origin` → `MUMBLE_NEO_ALLOW_ANY_ORIGIN`); the command line wins.
+See [Container](#container).
+
 ### Reaching it from another device
 
 A plain-HTTP LAN address will not work, and the failure is confusing if you are
@@ -509,6 +513,145 @@ add authentication.
 
 Then open `https://<the machine's LAN address>:8080`; the gateway logs the exact
 URL at startup.
+
+## Container
+
+CI publishes a public image, built from the `Dockerfile` at the repository
+root: a static gateway binary with the frontend embedded, on distroless
+(`static-debian13:nonroot`), about 20 MB, running as uid 65532.
+
+```sh
+docker pull quay.io/dednets/mumble-neo        # latest = main
+docker pull quay.io/dednets/mumble-neo:1.2.3  # from tag v1.2.3
+docker pull quay.io/dednets/mumble-neo:abc1234  # any pushed commit
+```
+
+### Running it
+
+WebRTC media is the part that needs thought. The gateway advertises the
+addresses it can see as ICE candidates, and inside a bridge network those are
+the container's own (`172.17.x.x`), which no browser can reach. So the
+recommended mode is **host networking**:
+
+```sh
+docker run -d --name mumble-neo --network host \
+  -e MUMBLE_NEO_MUMBLE=mumble.example.com:64738 \
+  -v mumble-neo:/data \
+  quay.io/dednets/mumble-neo
+```
+
+With a bridge network, publish the ICE range 1:1 and give the gateway a STUN
+server, so it advertises the host's public address as a server-reflexive
+candidate. This works on a host with a public address; on a LAN behind NAT,
+host networking is the reliable choice. (A `-ice-public-ip` style flag, Pion's
+`SetNAT1To1IPs`, would make bridge mode dependable; it does not exist yet.)
+
+```sh
+docker run -d --name mumble-neo \
+  -p 8080:8080/tcp \
+  -p 20000-20100:20000-20100/udp \
+  -e MUMBLE_NEO_MUMBLE=mumble.example.com:64738 \
+  -e MUMBLE_NEO_ICE=stun:stun.l.google.com:19302 \
+  -v mumble-neo:/data \
+  quay.io/dednets/mumble-neo
+```
+
+Container defaults, all overridable:
+
+| Variable | Image default | Why |
+|---|---|---|
+| `MUMBLE_NEO_LISTEN` | `0.0.0.0:8080` | a container has to listen beyond loopback |
+| `MUMBLE_NEO_ICE_PORT_MIN` / `_MAX` | `20000` / `20100` | a fixed UDP range that can be published; about one port per browser |
+
+`/data` is the working directory and a volume, for state that must survive the
+container: today a `-tls-dir` certificate (`MUMBLE_NEO_TLS_DIR=/data/tls`).
+`HEALTHCHECK` runs `mumble-neo-gateway -healthcheck`, which GETs `/healthz` on
+the listen address. `-version` prints the version and commit baked in at build.
+
+### Configuration through the environment
+
+Every flag can be set as `MUMBLE_NEO_<FLAG>`, upper case with dashes as
+underscores: `-allow-any-server=false` is `MUMBLE_NEO_ALLOW_ANY_SERVER=false`,
+`-servers` is `MUMBLE_NEO_SERVERS`. This is generic, so flags added later get a
+variable without further work. A flag on the command line wins over the
+environment; an empty variable is treated as unset; an invalid value stops the
+gateway with an error naming the variable; and a `MUMBLE_NEO_*` variable that
+matches no flag is reported at startup, so a typo is not silently ignored.
+
+Prefer the environment over command-line flags in a container when changing
+the listen address or TLS: the health check is a second process that sees the
+image's environment but not the server's arguments.
+
+### Behind a reverse proxy over HTTPS
+
+This is the deployment to use for anything beyond a LAN: the browser needs a
+secure origin for the microphone, and the proxy holds the certificate. The
+gateway stays on plain HTTP behind it.
+
+**Do not set `-allow-any-origin` for this.** The websocket origin check compares
+the browser's `Origin` host with the request's `Host` header, ignoring the
+scheme because TLS terminates at the proxy. It passes as long as the proxy
+forwards the original `Host`. Caddy and Traefik do that by default; nginx does
+not, and needs it set explicitly, along with the websocket upgrade:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_read_timeout 1h;   # the control websocket is long-lived
+}
+```
+
+```
+voice.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+The proxy only carries HTTP and the websocket; WebRTC media goes straight to the
+gateway over the ICE UDP range, so that range still has to be reachable (host
+networking, or published as above). A 403 on `/ws` behind a proxy means the
+`Host` header was rewritten. `-allow-any-origin` turns the check off entirely,
+letting any web page drive a session; it is only meant for the Vite dev server,
+whose origin really is different.
+
+Also consider `MUMBLE_NEO_ALLOW_ANY_SERVER=false` with `MUMBLE_NEO_SERVERS` on a
+public deployment: by default the gateway will connect anywhere it is asked to
+(see [Choosing a server](#choosing-a-server)).
+
+### Building it
+
+```sh
+make image              # quay.io/dednets/mumble-neo:dev
+make image-test         # go vet + unit tests, in the image's Go toolchain
+make image-integration  # the end-to-end Go suite against mumble-server 1.5
+```
+
+The `test` and `integration` stages are skipped by an ordinary image build
+(BuildKit only builds what the target needs).
+
+### CI
+
+`.forgejo/workflows/ci.yaml` runs on Forgejo Actions:
+
+- **every pull request and push to main**: frontend typecheck and build, `go vet`
+  and the unit tests, and the integration suite against a real murmur;
+- **push to main**: publishes `latest` and the short commit SHA;
+- **tag `v1.2.3`**: publishes `1.2.3` and the short commit SHA.
+
+The image is amd64 only for now; arm64 needs an arm64 runner and a manifest
+list. To set it up in Forgejo:
+
+- **Secrets** `REGISTRY_USERNAME` and `REGISTRY_PASSWORD`: a Harbor robot account
+  on registry.example.com with push (and pull) permission on the `thenets`
+  project.
+- **A runner** with the labels `self-hosted`, `linux`, `x64` whose job containers
+  can reach the host Docker daemon (the docker socket mounted into
+  `catthehacker/ubuntu:act-latest`). The Go toolchain is not needed on the
+  runner: Go runs inside Dockerfile stages.
 
 ## Phase 7, and why it is not started
 

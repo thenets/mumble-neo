@@ -8,8 +8,19 @@ GO    ?= go
 NPM   ?= npm
 BIN   := gateway/bin/mumble-neo-gateway
 
+# Container image. CI overrides TAGS (and VERSION on a release tag); see
+# .forgejo/workflows/ci.yaml.
+DOCKER  ?= docker
+IMAGE   ?= quay.io/dednets/mumble-neo
+COMMIT  ?= $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo unknown)
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+TAGS    ?= $(COMMIT)
+# BuildKit skips the test stages unless they are the target; the legacy builder
+# would run every stage on every image build.
+DOCKER_BUILD = DOCKER_BUILDKIT=1 $(DOCKER) build --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT)
+
 .DEFAULT_GOAL := help
-.PHONY: help server tools test test-race e2e e2e-real e2e-default e2e-speaker test-join test-settings test-sso-ui integration integration-race mumblectl web web-dev gateway run clean screenshare screenshare-test dev
+.PHONY: help server tools test test-race e2e e2e-real e2e-default e2e-speaker test-join test-settings test-sso-ui integration integration-race mumblectl web web-dev gateway run clean screenshare screenshare-test dev image image-test image-integration publish
 
 help: ## List available targets
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) \
@@ -100,3 +111,16 @@ run: ## Run the gateway with the frontend served from disk (hot reload friendly)
 
 clean: ## Remove build output and local server state
 	rm -rf gateway/bin web/dist
+
+image: ## Build the container image locally, tagged IMAGE:dev
+	$(DOCKER_BUILD) -t $(IMAGE):dev .
+
+image-test: ## go vet + Go unit tests in the image's toolchain (what CI runs)
+	$(DOCKER_BUILD) --progress=plain --target test .
+
+image-integration: ## The end-to-end Go suite against a real murmur, in Docker (what CI runs)
+	$(DOCKER_BUILD) --progress=plain --target integration .
+
+publish: ## Build and push IMAGE:<each of TAGS> (CI; needs docker login)
+	$(DOCKER_BUILD) $(foreach t,$(TAGS),-t $(IMAGE):$(t)) .
+	$(foreach t,$(TAGS),$(DOCKER) push $(IMAGE):$(t) &&) true

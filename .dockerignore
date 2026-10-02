@@ -1,0 +1,10 @@
+# The image only needs the gateway module and the frontend sources.
+*
+!gateway/
+!web/
+
+# Build output and dependencies are rebuilt inside the image.
+**/node_modules
+gateway/bin
+gateway/web/dist
+web/dist
