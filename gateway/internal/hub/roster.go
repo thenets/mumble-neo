@@ -68,7 +68,7 @@ func (s *Session) pumpMumbleEvents(ctx context.Context) {
 			case mumble.PermissionDenied:
 				s.send(serverMessage{
 					Type:    "denied",
-					Message: e.Reason,
+					Message: e.Message(),
 				})
 
 			case mumble.Disconnected:

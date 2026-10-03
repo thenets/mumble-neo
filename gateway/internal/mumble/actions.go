@@ -109,9 +109,22 @@ func (c *Client) ChildChannels(parent uint32) []Channel {
 	return out
 }
 
-// JoinChannel moves this client into a channel.
+// JoinChannel asks the server to move this client into a channel.
+//
+// Unlike mute and deafen, the move is not applied locally: murmur can refuse it
+// (an ACL denying Enter, a full channel), and then it answers with a
+// PermissionDenied and nothing else, so a move applied here would stay applied
+// and the roster would show the user in a channel murmur never put them in. An
+// accepted move is echoed as a UserState, which updates the roster.
 func (c *Client) JoinChannel(ctx context.Context, channelID uint32) error {
-	return c.sendState(ctx, &MumbleProto.UserState{
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.done:
+		return fmt.Errorf("mumble: connection closed")
+	default:
+	}
+	return c.cc.send(TypeUserState, &MumbleProto.UserState{
 		Session:   proto.Uint32(c.Self().Session),
 		ChannelId: proto.Uint32(channelID),
 	})

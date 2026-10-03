@@ -239,13 +239,20 @@ func (c *Client) handlePermissionDenied(body []byte) error {
 	if err := proto.Unmarshal(body, &m); err != nil {
 		return fmt.Errorf("decode permission denied: %w", err)
 	}
-	c.emit(PermissionDenied{
-		Kind:      DenyType(m.GetType()),
-		Reason:    m.GetReason(),
-		Name:      m.GetName(),
-		ChannelID: m.GetChannelId(),
-		Session:   m.GetSession(),
-	})
+	d := PermissionDenied{
+		Kind:       DenyType(m.GetType()),
+		Reason:     m.GetReason(),
+		Name:       m.GetName(),
+		ChannelID:  m.GetChannelId(),
+		Session:    m.GetSession(),
+		Permission: uint64(m.GetPermission()),
+	}
+	if m.ChannelId != nil {
+		c.stateMu.RLock()
+		d.ChannelName = c.channels[m.GetChannelId()].Name
+		c.stateMu.RUnlock()
+	}
+	c.emit(d)
 	return nil
 }
 

@@ -496,6 +496,31 @@ func TestSSOGroupsAreAccessTokens(t *testing.T) {
 	if enters(t, bobB, obs, "bob", room) {
 		t.Fatal("bob (groups: users) entered a #mods channel; the ACL did not take or tokens leak")
 	}
+	// Murmur's refusal carries no reason text, only the permission and the
+	// channel; the browser must still be told something it can show.
+	m := bobB.next(settle, "denied")
+	if msg, _ := m["message"].(string); !strings.Contains(msg, "mods-only") {
+		t.Errorf("bob's browser was told %v; want a refusal naming the channel", m)
+	}
+	// And his roster must not show him in the room he was refused: the gateway
+	// used to apply the move locally before murmur answered, and kept it.
+	time.Sleep(500 * time.Millisecond)
+	rosterChannel := uint32(0)
+	for drained := false; !drained; {
+		select {
+		case m := <-bobB.msgs:
+			if r, ok := m["roster"].(map[string]any); ok && m["type"] == "roster" {
+				self, _ := r["self"].(map[string]any)
+				ch, _ := self["channel"].(float64)
+				rosterChannel = uint32(ch)
+			}
+		default:
+			drained = true
+		}
+	}
+	if rosterChannel == room {
+		t.Errorf("bob's roster shows him in the #mods channel murmur refused him (murmur has him in root)")
+	}
 
 	aliceB := mustOpenWS(t, w.signIn(t, userAlice), w.gateway.WSURL)
 	aliceB.join("", nil)
