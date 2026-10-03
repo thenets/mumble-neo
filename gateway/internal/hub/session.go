@@ -446,11 +446,12 @@ func (s *Session) handleJoin(ctx context.Context, msg clientMessage) error {
 	// Refuse a channel that is not on the tree, rather than asking the server for
 	// it and waiting for nothing.
 	//
-	// Mumble does not answer a move it cannot perform, and it does not echo the
-	// state back, so an unchecked request is invisible: the browser applies the
-	// change optimistically and then sits there showing a channel nobody is in,
-	// with nothing to tell it otherwise. The gateway already has the whole tree,
-	// so the answer is free.
+	// A channel murmur does not know is answered with nothing at all, so the
+	// request would be invisible. The gateway already has the whole tree, so the
+	// answer is free. A move to a channel that does exist is different: murmur
+	// echoes an accepted move as a UserState and refuses one with a
+	// PermissionDenied, and JoinChannel leaves the roster alone until one of
+	// those arrives.
 	if !hasChannel(client, *msg.To) {
 		return fmt.Errorf("no channel with id %d on this server", *msg.To)
 	}
