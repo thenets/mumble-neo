@@ -10,7 +10,7 @@
  * the machine running the test, so this does not depend on the network.
  *
  * Usage (needs a gateway and a murmur running):
- *   node status-test.mjs [--url http://127.0.0.1:8080]
+ *   [MUMBLE_PASSWORD=...] node status-test.mjs [--url http://127.0.0.1:8080]
  */
 import { chromium } from 'playwright'
 
@@ -20,6 +20,8 @@ const flag = (name, fallback) => {
   return i >= 0 && args[i + 1] ? args[i + 1] : fallback
 }
 const URL = flag('url', 'http://127.0.0.1:8080')
+// For a server behind a password; from the environment, never a flag.
+const SERVER_PASSWORD = process.env.MUMBLE_PASSWORD ?? ''
 
 const browser = await chromium.launch({
   args: [
@@ -39,6 +41,7 @@ try {
   const page = await ctx.newPage()
   await page.goto(URL, { waitUntil: 'domcontentloaded' })
   await page.waitForSelector('#display-name', { timeout: 20000 })
+  if (SERVER_PASSWORD) await page.fill('#server-password', SERVER_PASSWORD)
   await page.fill('#display-name', `st${Date.now().toString(36).slice(-4)}`)
   await page.click('button[type=submit]')
   await page.waitForSelector('.workspace', { timeout: 30000 })
