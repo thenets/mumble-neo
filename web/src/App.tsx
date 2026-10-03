@@ -132,6 +132,9 @@ export default function App() {
     async (name: string, server: ServerChoice) => {
       negotiatedRef.current = false
       dispatch({ type: 'phase', phase: 'connecting' })
+      // A new attempt: the last one's refusal ("Invalid server password") would
+      // otherwise follow the user into the session as an error banner.
+      dispatch({ type: 'clearError' })
 
       const voice = new Voice()
       voiceRef.current = voice
@@ -225,7 +228,16 @@ export default function App() {
               break
 
             case 'error':
-              if (msg.code === 'session-replaced') {
+              if (!negotiatedRef.current) {
+                // No welcome yet: the gateway refused the join itself (a wrong
+                // server password, a name that is taken, a server that cannot
+                // be reached). It keeps the socket open and waits, so without
+                // this the form sat on "Connecting…" forever and the user could
+                // not correct the password and try again.
+                control.close()
+                voice.close()
+                dispatch({ type: 'phase', phase: 'idle' })
+              } else if (msg.code === 'session-replaced') {
                 // Another tab or device took this user's place on the server.
                 // Stop here and go back to the join form with the reason,
                 // rather than reconnecting and kicking the other one in turn.
@@ -238,7 +250,9 @@ export default function App() {
               break
 
             case 'denied':
-              dispatch({ type: 'error', message: msg.message ?? 'unknown error' })
+              // `||`, not `??`: an empty message is an error banner that never
+              // renders, which is a refusal the user cannot see.
+              dispatch({ type: 'error', message: msg.message || 'The server refused that.' })
               break
           }
         }

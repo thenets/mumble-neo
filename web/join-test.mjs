@@ -12,7 +12,13 @@ const URL = process.argv.includes('--url')
   : 'http://127.0.0.1:8080'
 const HTTPS = URL.startsWith('https://')
 
-const ARGS = ['--no-sandbox', '--disable-dev-shm-usage']
+const ARGS = [
+  '--no-sandbox',
+  '--disable-dev-shm-usage',
+  // Case 5 really joins, and joining asks for the microphone first.
+  '--use-fake-device-for-media-stream',
+  '--use-fake-ui-for-media-stream',
+]
 if (HTTPS) ARGS.push('--ignore-certificate-errors')
 
 let failures = 0
@@ -80,6 +86,34 @@ const browser = await chromium.launch({ args: ARGS })
   await p.waitForSelector('#server-address')
   const value = await p.inputValue('#server-address')
   check('?address= prefills the address field', value === 'localhost', `got "${value}"`)
+  await p.close()
+}
+
+// 5. A join the gateway refuses must give the form back. The gateway answers a
+// failed hello with an error and keeps the socket open, and the app used to wait
+// on "Connecting…" forever, so a guest who mistyped the server password could
+// not correct it. Found by the real Pocket ID test (integration/sso-e2e.mjs);
+// reproduced here with an address nothing listens on, which any gateway refuses.
+{
+  const p = await newPage(browser)
+  await p.goto(`${URL}/?address=127.0.0.1:1`, { waitUntil: 'domcontentloaded' })
+  await p.waitForSelector('#server-address')
+  await p.fill('#display-name', 'refused')
+  await p.click('button[type=submit]')
+  const error = await p
+    .waitForSelector('.join-error', { timeout: 15000 })
+    .then((e) => e.innerText())
+    .catch(() => '')
+  check('a refused join shows why', !!error, error ? `"${error}"` : 'no error shown')
+  const back = await p
+    .waitForFunction(() => {
+      const b = document.querySelector('button[type=submit]')
+      return b && !b.disabled && b.textContent === 'Join'
+    }, null, { timeout: 5000 })
+    .then(() => true)
+    .catch(() => false)
+  check('…and Join is usable again, to correct it and retry', back,
+    back ? '' : `button reads "${await p.textContent('button[type=submit]').catch(() => '?')}"`)
   await p.close()
 }
 
