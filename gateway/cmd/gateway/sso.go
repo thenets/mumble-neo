@@ -138,7 +138,7 @@ func checkOriginPolicy(mode auth.Mode, allowAnyOrigin bool) error {
 	if mode != auth.ModeOff && allowAnyOrigin {
 		return errors.New("-allow-any-origin cannot be combined with -sso-mode " + string(mode) +
 			": it would let any page on a sibling subdomain act as a signed-in user. " +
-			"Behind a reverse proxy, forward the Host header instead (see README, Container)")
+			"Behind a reverse proxy, forward the Host header instead (see docs/deployment.md)")
 	}
 	return nil
 }

@@ -1,0 +1,96 @@
+# mumble-neo with single sign-on: Caddy, Pocket ID, murmur and the gateway.
+#
+# A complete deployment on one host. Walkthrough: docs/deployment.md, then
+# docs/sso-pocket-id.md. Before the first `docker compose up -d`:
+#
+#   1. Point two DNS names at this host: voice.example.com and id.example.com
+#      (replace example.com everywhere in this file and in Caddyfile).
+#   2. cp .env.example .env, and fill it in.
+#   3. Open the firewall: 80/tcp + 443/tcp (Caddy), 20000/udp (browser voice),
+#      and 64738/tcp+udp only if desktop Mumble clients should connect too.
+#
+# The OIDC client ID and secret do not exist until Pocket ID is running, so the
+# first start is in two steps -- docs/sso-pocket-id.md walks through it.
+
+services:
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80/tcp"
+      - "443:443/tcp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      default:
+        # The gateway checks the issuer itself (OIDC discovery, token exchange)
+        # at https://id.example.com. These aliases make that name resolve to
+        # Caddy inside this network, so it works without the host having to
+        # route its own public address back to itself.
+        aliases:
+          - id.example.com
+
+  pocket-id:
+    image: ghcr.io/pocket-id/pocket-id:v2.16.0
+    restart: unless-stopped
+    environment:
+      APP_URL: https://id.example.com
+      TRUST_PROXY: "true"
+      ENCRYPTION_KEY: ${POCKET_ID_ENCRYPTION_KEY:?set POCKET_ID_ENCRYPTION_KEY in .env}
+      ANALYTICS_DISABLED: "true"
+    volumes:
+      - pocket-id-data:/app/data
+
+  murmur:
+    # 1.5 or later: the gateway speaks murmur 1.5's voice format only.
+    image: mumblevoip/mumble-server:v1.5.857
+    restart: unless-stopped
+    environment:
+      MUMBLE_SUPERUSER_PASSWORD: ${MURMUR_SUPERUSER_PASSWORD:?set MURMUR_SUPERUSER_PASSWORD in .env}
+      MUMBLE_CONFIG_SERVERPASSWORD: ${MURMUR_SERVER_PASSWORD:-}
+    ports:
+      # Only for desktop Mumble clients. Browsers reach murmur through the
+      # gateway, over this compose network; remove these to keep it private.
+      - "64738:64738/tcp"
+      - "64738:64738/udp"
+    volumes:
+      - murmur-data:/data
+
+  mumble-neo:
+    image: quay.io/dednets/mumble-neo:latest
+    restart: unless-stopped
+    depends_on:
+      - caddy
+      - pocket-id
+      - murmur
+    environment:
+      MUMBLE_NEO_MUMBLE: murmur:64738
+      MUMBLE_NEO_PASSWORD: ${MURMUR_SERVER_PASSWORD:-}
+      # Browsers may only join this server, not arbitrary addresses.
+      MUMBLE_NEO_ALLOW_ANY_SERVER: "false"
+      # Voice: the host's public IP, and the one UDP port published below.
+      MUMBLE_NEO_ICE_PUBLIC_IP: ${PUBLIC_IP:?set PUBLIC_IP in .env}
+      MUMBLE_NEO_ICE_UDP_PORT: "20000"
+      # Single sign-on. "required" lets only signed-in users in; "optional"
+      # keeps guests (who must then type the server password themselves).
+      MUMBLE_NEO_SSO_MODE: required
+      MUMBLE_NEO_OIDC_ISSUER: https://id.example.com
+      MUMBLE_NEO_OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:?set OIDC_CLIENT_ID in .env}
+      MUMBLE_NEO_OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:?set OIDC_CLIENT_SECRET in .env}
+      MUMBLE_NEO_OIDC_REDIRECT_URL: https://voice.example.com/auth/callback
+      MUMBLE_NEO_OIDC_PROVIDER_NAME: Pocket ID
+      # MUMBLE_NEO_DATA_DIR is /data in the image: the session key and every
+      # user's Mumble certificate. Back the volume up.
+    ports:
+      - "20000:20000/udp"
+    volumes:
+      - mumble-neo-data:/data
+
+volumes:
+  caddy-data:
+  caddy-config:
+  pocket-id-data:
+  murmur-data:
+  mumble-neo-data:

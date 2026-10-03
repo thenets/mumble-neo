@@ -84,7 +84,7 @@ LABEL org.opencontainers.image.title="mumble-neo" \
 COPY --from=build /out/mumble-neo-gateway /usr/local/bin/mumble-neo-gateway
 COPY --from=build --chown=65532:65532 /out/data /data
 
-# Every flag can be set as MUMBLE_NEO_<FLAG> (see README "Container"). These are
+# Every flag can be set as MUMBLE_NEO_<FLAG> (see docs/configuration.md). These are
 # the container defaults; the command line overrides any of them.
 #
 # Listening on all interfaces is what a container needs. It does not relax the
@@ -95,7 +95,7 @@ COPY --from=build --chown=65532:65532 /out/data /data
 # `-p 20000:20000/udp` covers any number of them. In a bridge network also set
 # MUMBLE_NEO_ICE_PUBLIC_IP to the host's address as browsers see it; otherwise
 # the gateway advertises the container's private address, which only the host
-# itself can reach. See README "Container".
+# itself can reach. See docs/deployment.md.
 #
 # MUMBLE_NEO_DATA_DIR only takes effect with SSO on (an issuer or -sso-mode
 # configured); setting it does not turn SSO on.
