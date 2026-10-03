@@ -29,6 +29,7 @@ import (
 	"github.com/mumble-neo/gateway/internal/certstore"
 	"github.com/mumble-neo/gateway/internal/devcert"
 	"github.com/mumble-neo/gateway/internal/hub"
+	webrtctransport "github.com/mumble-neo/gateway/internal/transport/webrtc"
 	"github.com/mumble-neo/gateway/web"
 )
 
@@ -61,8 +62,16 @@ type Config struct {
 
 	// ICEServers are STUN/TURN URLs. The browser transport parses them.
 	ICEServers []string
-	// UDPPortMin and UDPPortMax bound the ICE port range.
+	// UDPPortMin and UDPPortMax bound the ICE port range. Both or neither.
 	UDPPortMin, UDPPortMax uint16
+	// ICEUDPPort, when non-zero, carries every browser's media on this one UDP
+	// port (an ICE UDP mux) instead of a port per browser from the range.
+	ICEUDPPort int
+	// ICEPublicIPs are advertised in place of the gateway's own addresses in
+	// its host candidates: the address browsers reach it on when it sits
+	// behind 1:1 NAT, such as a container with its UDP port(s) published.
+	// Empty advertises the local addresses, as before.
+	ICEPublicIPs []string
 
 	// Dev serves the frontend from WebDir instead of the embedded build.
 	Dev    bool
@@ -85,6 +94,7 @@ type Config struct {
 type Gateway struct {
 	hub     *hub.Hub
 	mux     *http.ServeMux
+	udpMux  webrtctransport.UDPMux
 	handler http.Handler
 	log     *slog.Logger
 }
@@ -96,9 +106,25 @@ func New(cfg Config) (*Gateway, error) {
 		log = slog.Default()
 	}
 
+	if err := validateICE(cfg); err != nil {
+		return nil, err
+	}
 	authn, certs, err := buildAuth(cfg, log)
 	if err != nil {
 		return nil, err
+	}
+	// Bound last among the things that can fail, so a failed New leaks no
+	// socket.
+	var udpMux webrtctransport.UDPMux
+	if cfg.ICEUDPPort != 0 {
+		udpMux, err = webrtctransport.ListenUDPMux(cfg.ICEUDPPort, log)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(cfg.ICEPublicIPs) > 0 {
+		log.Info("advertising ICE host candidates on public addresses",
+			"ips", strings.Join(cfg.ICEPublicIPs, ","))
 	}
 	hcfg := hub.Config{
 		Servers:        cfg.Servers,
@@ -112,6 +138,8 @@ func New(cfg Config) (*Gateway, error) {
 		ICEServers:     cfg.ICEServers,
 		UDPPortMin:     cfg.UDPPortMin,
 		UDPPortMax:     cfg.UDPPortMax,
+		ICEPublicIPs:   cfg.ICEPublicIPs,
+		ICEUDPMux:      udpMux,
 		AllowAnyOrigin: cfg.AllowAnyOrigin,
 		Log:            log,
 	}
@@ -141,7 +169,7 @@ func New(cfg Config) (*Gateway, error) {
 		})
 	})
 
-	g := &Gateway{hub: h, mux: mux, log: log}
+	g := &Gateway{hub: h, mux: mux, udpMux: udpMux, log: log}
 	switch {
 	case cfg.Dev:
 		dir := cfg.WebDir
@@ -280,8 +308,40 @@ func (g *Gateway) serve(ctx context.Context, ln net.Listener, tlsConf *tls.Confi
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	defer g.Close()
 	if err := srv.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
+	}
+	return nil
+}
+
+// Close releases what New bound outside the HTTP server: the shared ICE UDP
+// port, if one was configured. Serve and ServeTLS call it when they return
+// after shutdown; call it directly only for a gateway that is never served.
+func (g *Gateway) Close() error {
+	if g.udpMux == nil {
+		return nil
+	}
+	err := g.udpMux.Close()
+	g.udpMux = nil
+	return err
+}
+
+// validateICE rejects ICE settings that would otherwise fail per browser, at
+// offer time, where the only symptom is a call that never connects.
+func validateICE(cfg Config) error {
+	if (cfg.UDPPortMin == 0) != (cfg.UDPPortMax == 0) {
+		return fmt.Errorf("ice port range: set both -ice-port-min and -ice-port-max, or neither (got %d-%d)",
+			cfg.UDPPortMin, cfg.UDPPortMax)
+	}
+	if cfg.UDPPortMin > cfg.UDPPortMax {
+		return fmt.Errorf("ice port range: -ice-port-min %d is above -ice-port-max %d", cfg.UDPPortMin, cfg.UDPPortMax)
+	}
+	if cfg.ICEUDPPort < 0 || cfg.ICEUDPPort > 65535 {
+		return fmt.Errorf("-ice-udp-port %d is out of range 1-65535", cfg.ICEUDPPort)
+	}
+	if _, err := webrtctransport.ParsePublicIPs(strings.Join(cfg.ICEPublicIPs, ",")); err != nil {
+		return fmt.Errorf("-ice-public-ip: %w", err)
 	}
 	return nil
 }

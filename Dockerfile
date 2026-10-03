@@ -91,11 +91,16 @@ COPY --from=build --chown=65532:65532 /out/data /data
 # websocket origin check: that compares the Origin header with the Host header,
 # which matches both for direct access and behind a proxy that forwards Host.
 #
+# Every browser's media shares one UDP port (an ICE UDP mux), so a single
+# `-p 20000:20000/udp` covers any number of them. In a bridge network also set
+# MUMBLE_NEO_ICE_PUBLIC_IP to the host's address as browsers see it; otherwise
+# the gateway advertises the container's private address, which only the host
+# itself can reach. See README "Container".
+#
 # MUMBLE_NEO_DATA_DIR only takes effect with SSO on (an issuer or -sso-mode
 # configured); setting it does not turn SSO on.
 ENV MUMBLE_NEO_LISTEN=0.0.0.0:8080 \
-	MUMBLE_NEO_ICE_PORT_MIN=20000 \
-	MUMBLE_NEO_ICE_PORT_MAX=20100 \
+	MUMBLE_NEO_ICE_UDP_PORT=20000 \
 	MUMBLE_NEO_DATA_DIR=/data
 
 # State lives here: a -tls-dir certificate, and with SSO the session key and
@@ -104,9 +109,10 @@ VOLUME /data
 WORKDIR /data
 
 # 8080/tcp: web UI, /ws signaling, /healthz.
-# 20000-20100/udp: WebRTC media (ICE). Publish the same range 1:1, or run with
-# --network host; change it with MUMBLE_NEO_ICE_PORT_MIN/MAX.
-EXPOSE 8080/tcp 20000-20100/udp
+# 20000/udp: WebRTC media (ICE), every browser on this one port. Publish it as
+# the same number on both sides and set MUMBLE_NEO_ICE_PUBLIC_IP, or run with
+# --network host; change it with MUMBLE_NEO_ICE_UDP_PORT.
+EXPOSE 8080/tcp 20000/udp
 
 USER 65532:65532
 

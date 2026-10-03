@@ -51,9 +51,27 @@ type Config struct {
 	ICEServers []webrtc.ICEServer
 
 	// UDPPortMin and UDPPortMax restrict the ephemeral port range used for ICE.
-	// A narrow range is friendlier to firewalls than "any port".
+	// A narrow range is friendlier to firewalls than "any port". Each peer binds
+	// its own port(s) from it, so the range bounds concurrent browsers.
 	UDPPortMin uint16
 	UDPPortMax uint16
+
+	// UDPMux, when set, carries every peer's host candidates on one shared UDP
+	// port (see ListenUDPMux). It is shared by all peers and owned by the
+	// caller, which closes it. It takes precedence over the port range for host
+	// candidates; the range still bounds anything else gathered (STUN).
+	UDPMux UDPMux
+
+	// PublicIPs, when set, replace the local address of every host candidate of
+	// the same IP family. That is what a gateway behind 1:1 NAT -- a container
+	// on a Docker bridge with its ports published, or a cloud VM with an
+	// elastic IP -- needs: its own address is private and unreachable, and the
+	// address that reaches it is the host's. Replacing rather than adding means
+	// the private address is not advertised at all, so there is no need for a
+	// separate interface filter. A family with no public IP listed (say IPv6
+	// when only an IPv4 is given) keeps its local candidates. Validate with
+	// ParsePublicIPs.
+	PublicIPs []string
 
 	// Slots is how many independent audio streams to negotiate. Each carries one
 	// speaker's Opus frames untouched. Zero means one.
@@ -118,8 +136,24 @@ func New(cfg Config) (*Peer, error) {
 			return nil, fmt.Errorf("webrtc: ice port range: %w", err)
 		}
 	}
+	if cfg.UDPMux != nil {
+		se.SetICEUDPMux(cfg.UDPMux)
+	}
+	if len(cfg.PublicIPs) > 0 {
+		if err := se.SetICEAddressRewriteRules(webrtc.ICEAddressRewriteRule{
+			External:        cfg.PublicIPs,
+			AsCandidateType: webrtc.ICECandidateTypeHost,
+			Mode:            webrtc.ICEAddressRewriteReplace,
+		}); err != nil {
+			return nil, fmt.Errorf("webrtc: ice public ip: %w", err)
+		}
+	}
 
-	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{ICEServers: cfg.ICEServers})
+	// The SettingEngine only takes effect through an API built from it. The
+	// package-level webrtc.NewPeerConnection uses a default one, which is how
+	// the port range above went ignored for as long as it existed.
+	api := webrtc.NewAPI(webrtc.WithSettingEngine(se))
+	pc, err := api.NewPeerConnection(webrtc.Configuration{ICEServers: cfg.ICEServers})
 	if err != nil {
 		return nil, fmt.Errorf("webrtc: create peer connection: %w", err)
 	}

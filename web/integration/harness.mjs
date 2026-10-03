@@ -137,7 +137,7 @@ export class Harness {
     })
 
     await page.addInitScript(initScript)
-    await page.goto(this.url, { waitUntil: 'domcontentloaded' })
+    await gotoRetrying(page, this.url)
     await page.waitForSelector('#display-name', { timeout: this.timeout })
 
     // Read before anything is typed, because joining itself writes a payload: the app
@@ -384,6 +384,25 @@ export class Harness {
     if (!box) throw new Error(`no chat input found for ${peer.name}`)
     await box.fill(text)
     await box.press('Enter')
+  }
+}
+
+/**
+ * gotoRetrying loads url, retrying a load that failed because the host's network
+ * changed under Chromium. Creating or removing a docker network (another suite on
+ * the same machine, or container-e2e.sh itself) adds or drops an interface, and
+ * Chromium aborts in-flight loads with ERR_NETWORK_CHANGED when that happens. That
+ * says nothing about the app, so it is retried rather than reported.
+ */
+export async function gotoRetrying(page, url, attempts = 5) {
+  for (let i = 1; ; i++) {
+    try {
+      return await page.goto(url, { waitUntil: 'domcontentloaded' })
+    } catch (err) {
+      if (i >= attempts || !/ERR_NETWORK_CHANGED|ERR_NETWORK_IO_SUSPENDED/.test(String(err))) throw err
+      console.log(`   (page load hit ${String(err).match(/ERR_[A-Z_]+/)?.[0]}; retrying ${i}/${attempts - 1})`)
+      await sleep(1000)
+    }
   }
 }
 
