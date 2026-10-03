@@ -1,0 +1,8 @@
+.git
+**/node_modules
+web/dist
+gateway/web/dist
+gateway/bin
+server/data
+design
+docs

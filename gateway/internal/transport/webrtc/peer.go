@@ -55,6 +55,13 @@ type Config struct {
 	UDPPortMin uint16
 	UDPPortMax uint16
 
+	// PublicIPs replaces the address in every host candidate. It is for a
+	// machine behind a 1:1 NAT, such as a cloud instance whose public address
+	// never appears on an interface: without it the browser is offered only the
+	// private address and the call connects to nothing. The ports are unchanged,
+	// so UDPPortMin..UDPPortMax must be reachable at these addresses.
+	PublicIPs []string
+
 	// Slots is how many independent audio streams to negotiate. Each carries one
 	// speaker's Opus frames untouched. Zero means one.
 	Slots int
@@ -118,8 +125,20 @@ func New(cfg Config) (*Peer, error) {
 			return nil, fmt.Errorf("webrtc: ice port range: %w", err)
 		}
 	}
+	if len(cfg.PublicIPs) > 0 {
+		if err := se.SetICEAddressRewriteRules(webrtc.ICEAddressRewriteRule{
+			External:        cfg.PublicIPs,
+			AsCandidateType: webrtc.ICECandidateTypeHost,
+		}); err != nil {
+			return nil, fmt.Errorf("webrtc: public ip: %w", err)
+		}
+	}
 
-	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{ICEServers: cfg.ICEServers})
+	// The setting engine only takes effect through an API built from it. The
+	// package-level webrtc.NewPeerConnection builds its own, which silently
+	// dropped both the port range and the public address above.
+	api := webrtc.NewAPI(webrtc.WithSettingEngine(se))
+	pc, err := api.NewPeerConnection(webrtc.Configuration{ICEServers: cfg.ICEServers})
 	if err != nil {
 		return nil, fmt.Errorf("webrtc: create peer connection: %w", err)
 	}

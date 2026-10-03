@@ -64,6 +64,10 @@ type Config struct {
 	UDPPortMin uint16
 	UDPPortMax uint16
 
+	// PublicIPs is advertised in place of the gateway's own address in every
+	// host candidate, for a gateway behind a 1:1 NAT. See webrtc.Config.
+	PublicIPs []string
+
 	// SessionTTL evicts sessions whose socket went away without a close frame.
 	SessionTTL time.Duration
 

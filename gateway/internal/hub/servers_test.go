@@ -95,6 +95,37 @@ func TestResolvePrefersConfiguredServerByID(t *testing.T) {
 	}
 }
 
+func TestResolveUsesBrowserPasswordWhenNoneIsStored(t *testing.T) {
+	// A public gateway in front of a password-protected server: the gateway
+	// does not hold the password, so each person supplies it. Holding it would
+	// let anyone who can load the page in.
+	h := New(Config{
+		Servers:        []Server{{ID: "voice", Address: "127.0.0.1:64738"}},
+		AllowAnyServer: false,
+	})
+
+	byID, err := h.Resolve(Choice{ID: "voice", Password: "typed-by-user"})
+	if err != nil {
+		t.Fatalf("Resolve by id: %v", err)
+	}
+	if byID.Password != "typed-by-user" {
+		t.Errorf("password = %q, want the browser's", byID.Password)
+	}
+
+	byDefault, err := h.Resolve(Choice{Password: "typed-by-user"})
+	if err != nil {
+		t.Fatalf("Resolve default: %v", err)
+	}
+	if byDefault.Password != "typed-by-user" {
+		t.Errorf("default server password = %q, want the browser's", byDefault.Password)
+	}
+
+	// The configured entry itself must not be mutated by a browser's choice.
+	if h.cfg.Servers[0].Password != "" {
+		t.Errorf("configured server now stores %q", h.cfg.Servers[0].Password)
+	}
+}
+
 func TestResolveAllowsArbitraryAddressWhenEnabled(t *testing.T) {
 	h := New(Config{
 		Servers:        []Server{{ID: "local", Address: "127.0.0.1:64738"}},

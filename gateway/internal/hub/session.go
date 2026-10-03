@@ -252,6 +252,7 @@ func (s *Session) handleOffer(msg clientMessage) error {
 		ICEServers: toICEServers(s.hub.cfg.ICEServers),
 		UDPPortMin: s.hub.cfg.UDPPortMin,
 		UDPPortMax: s.hub.cfg.UDPPortMax,
+		PublicIPs:  s.hub.cfg.PublicIPs,
 		Logger:     s.hub.log.With("browser", s.ID),
 	})
 	if err != nil {

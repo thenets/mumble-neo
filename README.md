@@ -165,6 +165,11 @@ field. A bare hostname is fine: the port defaults to 64738, a pasted
 `mumble://` scheme is stripped, and a bare IPv6 literal is accepted. A deep link
 preselects a server: `?server=Work` or `?address=someone.example.org`.
 
+A configured server with **no** stored password takes the one the browser
+sends. That is how a public gateway fronts a password-protected server without
+holding the password itself, which would let in anyone who can load the page. A
+stored password is still never overridden.
+
 Two deliberate choices:
 
 - **A wrong password says so.** Mumble's reject reason is passed through, so you
@@ -323,6 +328,7 @@ that neither surface develops a horizontal scrollbar at any of ten widths.
 -allow-any-server  accept arbitrary server addresses      (true)
 -ice               comma separated STUN/TURN URLs
 -ice-port-min/max  UDP port range for ICE
+-ice-public-ip     address(es) to advertise in host candidates (1:1 NAT)
 -dev               serve the frontend from disk instead of the embedded build
 -log-level         debug, info, warn, error
 ```
@@ -356,6 +362,30 @@ add authentication.
 
 Then open `https://<the machine's LAN address>:8080`; the gateway logs the exact
 URL at startup.
+
+### Running it on a cloud instance
+
+A cloud instance behind a 1:1 NAT (Oracle, AWS, GCP) never sees its public
+address on an interface, so the gateway would offer the browser only its private
+one: signalling works, the call connects to nothing. Give it the address, pin
+the ICE range, and open that range for UDP:
+
+```sh
+mumble-neo-gateway -listen 127.0.0.1:8080 \
+  -ice-public-ip 203.0.113.7 -ice-port-min 50300 -ice-port-max 50399 \
+  -servers "voice=127.0.0.1:64738" -allow-any-server=false
+```
+
+Run it with host networking so the ports are the host's. Before
+`-ice-public-ip` existed the port range never took effect either: the setting
+engine was built and then not handed to the peer connection.
+
+### Container image
+
+`Dockerfile` builds the single binary for any platform without QEMU-running a
+toolchain (no cgo). `.forgejo/workflows/image.yaml` tests and pushes
+`quay.io/dednets/mumble-neo` for amd64 and arm64 on every push to
+`main`.
 
 ## Phase 7, and why it is not started
 
