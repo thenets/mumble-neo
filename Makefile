@@ -20,7 +20,7 @@ TAGS    ?= $(COMMIT)
 DOCKER_BUILD = DOCKER_BUILDKIT=1 $(DOCKER) build --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT)
 
 .DEFAULT_GOAL := help
-.PHONY: help server tools test test-race e2e e2e-real e2e-default e2e-speaker test-pocketid test-join test-settings test-sso-ui integration integration-race mumblectl web web-dev gateway run clean screenshare screenshare-test dev image image-test image-integration publish
+.PHONY: help server tools test test-race e2e e2e-real e2e-default e2e-speaker test-pocketid e2e-sso test-join test-settings test-sso-ui integration integration-race mumblectl web web-dev gateway run clean screenshare screenshare-test dev image image-test image-integration publish
 
 help: ## List available targets
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) \
@@ -60,6 +60,9 @@ e2e-speaker-one: ## One speaker scenario by name (SCENARIO=...)
 
 test-pocketid: ## Prove the Pocket ID (SSO provider) harness alone: docker + a real browser, no gateway
 	./web/integration/pocketid/selftest.sh
+
+e2e-sso: gateway ## SSO end to end: real Pocket ID (docker), murmur, the gateway binary and real browsers
+	./web/integration/sso-e2e.sh
 
 test-join: ## Check the join form is usable (needs the gateway running)
 	cd web && $(NPM) run test:join

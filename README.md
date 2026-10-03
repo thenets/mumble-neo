@@ -303,6 +303,7 @@ make e2e-real        # two real browsers, each with its own audio fixture
 make e2e-default     # two real browsers, a first-time user on the shipped defaults
 make e2e-speaker     # record a real audio output and prove what was played
 make test-pocketid   # a real Pocket ID in docker, signed into from a real browser
+make e2e-sso         # SSO end to end: real Pocket ID, murmur, gateway and browsers
 make e2e             # the older browser test (needs a gateway already running)
 make test-join       # the join form regression
 make test-settings   # settings persistence, the VAD gate, and the responsive tiers
@@ -492,6 +493,34 @@ startup is ~1s and population (users, client, two passkeys) well under one.
 Containers are named `mn-pocketid-*` and labelled `mumble-neo.pocketid`; they are
 removed on exit, on a signal, and by the shell trap if node is killed outright.
 Without docker the test prints `SKIP` and exits 2.
+
+### What `make e2e-sso` is for
+
+`make integration` proves the gateway's SSO against an in-process fake provider;
+`make test-pocketid` proves the Pocket ID harness against a throwaway relying
+party. Neither has the shipped gateway talk to the provider people deploy.
+`make e2e-sso` does: a real Pocket ID (the harness above), a murmur with a server
+password and a channel only `#mods` may enter, the gateway binary configured
+through its flags and `MUMBLE_NEO_*` (the client secret through the environment),
+and real Chromiums signing in with passkeys. Murmur is asked what it saw through
+SuperUser, by `gateway/test/murmuradmin`.
+
+It checks, in required mode: the sign-in screen, "Sign in with Pocket ID", the
+locked name and no password field although the server has one, Join; that two
+signed-in users hear each other (by frequency, as `make e2e-real`); that alice
+(group `mods`) can enter the `#mods` channel from the rail and bob is refused with
+a visible message; that alice, registered on murmur, signs out (back to the
+sign-in screen, `/api/me` unauthenticated) and signs in again in a new browser
+context as the same registered user with the same certificate; and that a second
+browser for alice makes the first say "signed in from another tab or device". Then
+it restarts the gateway with `-sso-mode optional` on the same data directory:
+alice is still the same registered user, a guest must type the server password (a
+wrong one is a visible error, and the form lets them correct it), and a guest
+cannot take the name `alice` while she is connected.
+
+It needs docker and mumble-server, and skips (exit 2) without them. It builds the
+gateway first. A run is about a minute; on failure it prints the gateway's,
+murmur's and Pocket ID's logs.
 
 ### What the old `make e2e` covers
 
