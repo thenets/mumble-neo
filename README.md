@@ -51,6 +51,36 @@ make web-dev    # Vite on :5173 with hot reload, proxying to the gateway
 Then open <http://localhost:8080>. Guests connect with any username and no
 password.
 
+### Container image
+
+A public image is published to Harbor, so there is nothing to build:
+
+```sh
+docker pull quay.io/dednets/mumble-neo
+```
+
+| Tag | What it is |
+|---|---|
+| `latest` | the newest build of `main` |
+| `1.2.3` | the release tagged `v1.2.3` |
+| `65fb69d` | a specific commit, by short SHA |
+
+It is the gateway with the frontend embedded, on distroless (amd64, about 8 MB
+compressed), running as a non-root user with its state in the `/data` volume.
+Pin a release or a SHA in production; `latest` moves with every merge.
+
+```sh
+docker run -d -p 127.0.0.1:8080:8080 -p 20000:20000/udp \
+  -e MUMBLE_NEO_MUMBLE=mumble.example.com:64738 \
+  -e MUMBLE_NEO_ICE_PUBLIC_IP=<the host's IP> \
+  -v mumble-neo:/data quay.io/dednets/mumble-neo
+```
+
+Browsers need HTTPS in front of it for the microphone, and voice needs the UDP
+port reachable; [docs/deployment.md](docs/deployment.md) walks through both,
+including an all-in-one setup with single sign-on. CI publishes the image on
+every push to `main` and every `v*` tag ([docs/ci.md](docs/ci.md)).
+
 ### One binary
 
 `make gateway` produces a single self-contained executable: the frontend is
@@ -101,9 +131,15 @@ the browser.
 
 Things that are easy to get wrong, recorded here because they cost us time:
 
-- **TCP tunneling is dead.** Mumble 1.5 removed the `UDPTunnel` control message
-  that 1.2/1.3 proxies relied on; `Server::msgUDPTunnel` is an `assert(false)`
-  stub. A 1.5-era client must speak native UDP.
+- **TCP tunnelling is alive, and the stub that says otherwise is a trap.**
+  `Server::msgUDPTunnel` is an empty handler, but murmur 1.5 dispatches a
+  tunnelled voice packet (control message type 1) *before* the protobuf handlers
+  run, so the stub is never reached. The body is the same plaintext audio packet
+  a datagram carries, unencrypted and not wrapped in `MumbleProto.UDPTunnel`.
+  The gateway uses UDP when it can and falls back to the tunnel when UDP to the
+  server is blocked, as the desktop client does; without that fallback a
+  TCP-only network gives a session where everything works except that nobody
+  hears anybody. See `gateway/internal/mumble/tunnel.go`.
 - **UDP crypto is mandatory and server-initiated.** `ServerUser.cpp` hardcodes
   `CryptStateOCB2`, so every UDP packet is AES-128-OCB2. The client never
   negotiates it: during authentication murmur calls `genKey()` and sends
