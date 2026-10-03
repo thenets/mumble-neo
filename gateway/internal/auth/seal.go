@@ -261,6 +261,22 @@ func LoadOrCreateKey(path string) ([]byte, error) {
 }
 
 func readKey(path string) ([]byte, error) {
+	// The key forges sessions: anyone who can read it can sign in as anyone. An
+	// operator-provisioned file with group or other permission is refused rather
+	// than tightened, because tightening would hide that it may already have
+	// been read -- and a key that leaked has to be rotated, not just chmod'ed.
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("auth: session key %s is not a regular file", path)
+	}
+	if perm := info.Mode().Perm(); perm&0o077 != 0 {
+		return nil, fmt.Errorf("auth: session key %s is readable by other users (mode %#o); "+
+			"if it may have been read, delete it to rotate (every user signs in again), "+
+			"otherwise run: chmod 600 %s", path, perm, path)
+	}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err

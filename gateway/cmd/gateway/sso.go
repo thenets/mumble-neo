@@ -123,3 +123,22 @@ func (o *ssoOptions) config(tlsOn bool) (auth.Config, string, error) {
 		SecureCookies: tlsOn || redirect.Scheme == "https",
 	}, strings.TrimSpace(*o.dataDir), nil
 }
+
+// checkOriginPolicy refuses -allow-any-origin once sign-in is on.
+//
+// The session cookie is SameSite=Lax, which keeps it off a websocket opened by a
+// page on another *site* -- but a sibling subdomain is the same site. With the
+// origin check disabled, a page on evil.example.com could open /ws on
+// voice.example.com carrying a signed-in user's cookie, and join Mumble as them:
+// their name, their certificate, their group tokens, and the channel's audio in
+// the attacker's page. The origin check is the only thing standing between a
+// cookie and that, and it does not need relaxing behind a reverse proxy that
+// forwards Host, so there is no configuration in which this pairing is needed.
+func checkOriginPolicy(mode auth.Mode, allowAnyOrigin bool) error {
+	if mode != auth.ModeOff && allowAnyOrigin {
+		return errors.New("-allow-any-origin cannot be combined with -sso-mode " + string(mode) +
+			": it would let any page on a sibling subdomain act as a signed-in user. " +
+			"Behind a reverse proxy, forward the Host header instead (see README, Container)")
+	}
+	return nil
+}

@@ -112,6 +112,9 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if err := checkOriginPolicy(authCfg.Mode, *allowAnyOrigin); err != nil {
+		return err
+	}
 
 	g, err := gateway.New(gateway.Config{
 		Servers:        preset,

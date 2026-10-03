@@ -817,3 +817,34 @@ func TestGroupsFrom(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadOrCreateKeyRefusesAKeyOthersCanRead(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "session.key")
+	if _, err := LoadOrCreateKey(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadOrCreateKey(path); err == nil {
+		t.Fatal("a world-readable session key was accepted")
+	}
+
+	// A symlink is refused even when its target is private: the link is what
+	// an operator would audit, and it says nothing about who else can reach the
+	// target.
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "linked.key")
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadOrCreateKey(link); err == nil {
+		t.Fatal("a symlinked session key was accepted")
+	}
+	if _, err := LoadOrCreateKey(path); err != nil {
+		t.Fatalf("a private key was refused: %v", err)
+	}
+}

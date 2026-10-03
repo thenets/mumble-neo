@@ -119,3 +119,17 @@ func TestSSOFromEnvironment(t *testing.T) {
 		t.Error("TLS on did not mark cookies Secure")
 	}
 }
+
+func TestAllowAnyOriginIsRefusedWithSSO(t *testing.T) {
+	if err := checkOriginPolicy(auth.ModeOff, true); err != nil {
+		t.Errorf("mode off with -allow-any-origin must still start: %v", err)
+	}
+	for _, mode := range []auth.Mode{auth.ModeOptional, auth.ModeRequired} {
+		if err := checkOriginPolicy(mode, true); err == nil {
+			t.Errorf("mode %s with -allow-any-origin must refuse to start", mode)
+		}
+		if err := checkOriginPolicy(mode, false); err != nil {
+			t.Errorf("mode %s without -allow-any-origin must start: %v", mode, err)
+		}
+	}
+}

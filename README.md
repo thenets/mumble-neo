@@ -752,9 +752,25 @@ the container, that is the `/data` volume (`MUMBLE_NEO_DATA_DIR=/data` is the
 image default). The gateway never replaces a stored certificate; a damaged file
 is an error to fix from backup, not something it regenerates.
 
+`session.key` must be readable only by the gateway's user: anyone who can
+read it can forge a session for anyone. The gateway creates it `0600`, and
+refuses to start on an existing key that group or others can read, or on one
+that is a symlink. If a loose key may have been read, delete it to rotate (every
+user signs in again); otherwise `chmod 600` it.
+
 To register a signed-in user on murmur, connect as an admin (SuperUser, say)
 with a desktop client while they are online and use **Register** on them. Their
 certificate is what gets registered.
+
+### Origins
+
+`-allow-any-origin` is refused when SSO is on. The session cookie is
+`SameSite=Lax`, which keeps it off requests from another *site*, but a sibling
+subdomain is the same site: with the origin check off, a page on
+`evil.example.com` could open the websocket on `voice.example.com` with a
+signed-in user's cookie and join as them, certificate, group tokens and audio
+included. Behind a reverse proxy, forward the `Host` header instead (see
+[Behind a reverse proxy over HTTPS](#behind-a-reverse-proxy-over-https)).
 
 ### Group tokens and ACLs
 
