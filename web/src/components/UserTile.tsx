@@ -6,8 +6,9 @@ interface Props {
   self: WireUser
   speaking: boolean
   /**
-   * Live stats while the diagnostics panel is open, else null. The connection
-   * summary line still renders; only the numbers are suppressed.
+   * The latest stats from the gateway, or null until the first poll answers.
+   * The connection line is derived from them, so withholding them (it used to
+   * be null unless the diagnostics panel was open) pins it at "connecting…".
    */
   stats: WireStats | null
   autoGain: boolean
@@ -51,6 +52,10 @@ export function UserTile({
   const muted = self.selfMute
   const deaf = self.selfDeaf
   const status = statsStatus(stats)
+  // "connected · 12ms to server" drops its first part when the tile is narrow.
+  // A one-part label ("connecting…", or "connected" before an RTT is known) is
+  // shown once; splitting it used to print "connecting… · connecting…".
+  const subParts = status.label.split(' · ')
 
   return (
     <div className="user-tile">
@@ -73,8 +78,14 @@ export function UserTile({
           {/* The word "connected" is the first thing that goes when the tile is
               narrow; the RTT is the part worth keeping. */}
           <div className="user-tile-sub" title={status.detail}>
-            <span className="tile-sub-long">{status.label.split(' · ')[0]} · </span>
-            {status.detail ? status.label.split(' · ')[1] ?? status.label : status.label}
+            {subParts.length > 1 ? (
+              <>
+                <span className="tile-sub-long">{subParts[0]} · </span>
+                {subParts[1]}
+              </>
+            ) : (
+              status.label
+            )}
           </div>
         </div>
       </div>

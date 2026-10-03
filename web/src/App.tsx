@@ -515,7 +515,7 @@ export default function App() {
       <UserTile
         self={state.self}
         speaking={state.speaking.has(state.self.session)}
-        stats={diagnosticsOpen ? state.stats : null}
+        stats={state.stats}
         autoGain={settings.autoGain}
         vadOpen={vadActive && vad.open}
         onMute={(muted) => {
