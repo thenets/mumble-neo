@@ -30,6 +30,9 @@ const TIMEOUT_MS = Number(flag('timeout', 30000))
 // entry; --server-address exercises the free-form path instead.
 const SERVER_ID = flag('server', '')
 const SERVER_ADDRESS = flag('server-address', '')
+// A server password, for a server behind one. From the environment rather than
+// a flag so it never lands in shell history or a process listing.
+const SERVER_PASSWORD = process.env.MUMBLE_PASSWORD ?? ''
 // Unique per run so a stale Mumble session from a previous run cannot satisfy
 // the assertions with our own past audio.
 const RUN = Date.now().toString(36).slice(-4)
@@ -104,6 +107,7 @@ async function join(label, name) {
     await page.check(`input[name=server][value="${SERVER_ID}"]`)
   }
 
+  if (SERVER_PASSWORD) await page.fill('#server-password', SERVER_PASSWORD)
   await page.fill('#display-name', name)
   await page.click('button[type=submit]')
 

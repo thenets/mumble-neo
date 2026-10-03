@@ -18,7 +18,8 @@ type clientMessage struct {
 	Transport string `json:"transport,omitempty"`
 
 	// hello: which server to join. ServerID names a configured entry; the
-	// address and password are only consulted for an arbitrary server.
+	// address is only consulted for an arbitrary server, and the password for
+	// an arbitrary server or a configured one that stores none.
 	ServerID       string `json:"serverId,omitempty"`
 	ServerAddress  string `json:"serverAddress,omitempty"`
 	ServerPassword string `json:"serverPassword,omitempty"`

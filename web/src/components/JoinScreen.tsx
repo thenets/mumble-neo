@@ -74,7 +74,9 @@ export function JoinScreen({
   const choice = (): ServerChoice =>
     useAddress
       ? { address: address.trim(), password: password || undefined }
-      : { id: selected }
+      : // A saved server may still need a password: the gateway only stores
+        // one when its operator chose to, and otherwise uses this.
+        { id: selected, password: password || undefined }
 
   const canSubmit =
     name.trim().length > 0 &&
@@ -165,29 +167,30 @@ export function JoinScreen({
               />
             </label>
 
-            <label className="field">
-              <span>Password</span>
-              <input
-                id="server-password"
-                name="server-password"
-                type={showPassword ? 'text' : 'password'}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="leave empty for a public server"
-                autoComplete="off"
-              />
-            </label>
-
-            <label className="checkbox">
-              <input
-                type="checkbox"
-                checked={showPassword}
-                onChange={(e) => setShowPassword(e.target.checked)}
-              />
-              Show password
-            </label>
           </>
         ) : null}
+
+        <label className="field">
+          <span>Password</span>
+          <input
+            id="server-password"
+            name="server-password"
+            type={showPassword ? 'text' : 'password'}
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder="leave empty for a public server"
+            autoComplete="off"
+          />
+        </label>
+
+        <label className="checkbox">
+          <input
+            type="checkbox"
+            checked={showPassword}
+            onChange={(e) => setShowPassword(e.target.checked)}
+          />
+          Show password
+        </label>
 
         <label className="field">
           <span>Display name</span>
