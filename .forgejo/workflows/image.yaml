@@ -13,26 +13,15 @@ on:
   workflow_dispatch:
 
 jobs:
-  test:
-    runs-on: docker
-    container:
-      image: golang:1.27-alpine
-    steps:
-      - uses: actions/checkout@v4
-      - name: Go tests
-        working-directory: gateway
-        run: |
-          # go:embed needs the directory to exist; the real frontend is only
-          # built into the image.
-          mkdir -p web/dist && touch web/dist/.keep
-          go vet ./...
-          go test ./...
-
   publish:
-    needs: test
     runs-on: docker
     steps:
       - uses: actions/checkout@v4
+
+      - name: Go tests
+        # In the Dockerfile's `test` stage rather than a `container:` job: the
+        # checkout action needs node, which no golang image carries.
+        run: docker build --target test .
 
       - name: Log in to registry
         env:

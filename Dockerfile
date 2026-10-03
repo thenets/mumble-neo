@@ -26,6 +26,11 @@ COPY --from=web /src/web/dist ./web/dist
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags "-s -w" -o /out/mumble-neo-gateway ./cmd/gateway
 
+# `--target test` runs the Go suite against the same toolchain and the real
+# embedded frontend. CI builds it before publishing; nothing ships from it.
+FROM gateway AS test
+RUN go vet ./... && go test ./...
+
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=gateway /out/mumble-neo-gateway /usr/local/bin/mumble-neo-gateway
 USER nonroot:nonroot
