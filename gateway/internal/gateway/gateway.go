@@ -47,8 +47,10 @@ type Config struct {
 	// AllowAnyServer lets a browser reach an address the gateway was not
 	// configured with. This is an SSRF primitive; see the README.
 	AllowAnyServer bool
-	// AllowAnyOrigin accepts websockets from any origin, which a LAN address
-	// needs because the origin stops being localhost.
+	// AllowAnyOrigin accepts websockets from any origin. Neither a LAN address
+	// nor a reverse proxy needs it: the origin check compares Origin with Host,
+	// and those match whenever the page and the websocket come from the same
+	// place. It exists for a dev server on a different origin.
 	AllowAnyOrigin bool
 
 	// DefaultName is used when a browser supplies no name.

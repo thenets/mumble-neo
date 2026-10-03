@@ -53,7 +53,7 @@ func run() error {
 		tlsCert        = flag.String("tls-cert", "", "TLS certificate; enables HTTPS")
 		tlsKey         = flag.String("tls-key", "", "TLS private key")
 		tlsDir         = flag.String("tls-dir", "", "generate a self-signed certificate here for LAN testing")
-		allowAnyOrigin = flag.Bool("allow-any-origin", false, "accept websockets from any origin (needed when binding to a LAN address)")
+		allowAnyOrigin = flag.Bool("allow-any-origin", false, "accept websockets from any origin: only for a dev server on another origin; refused with SSO (see docs/deployment.md)")
 		webDir         = flag.String("web", "", "directory to serve the frontend from (implies -dev)")
 	)
 	sso := ssoFlags(flag.CommandLine)

@@ -141,10 +141,11 @@ func (h *Hub) withDefaults() {
 	h.upgrader = websocket.Upgrader{
 		ReadBufferSize:  4096,
 		WriteBufferSize: 4096,
-		// Mumble's own trust model is "anyone who can reach the port may join",
-		// and on localhost the browser's same-origin rules already do the job.
-		// Once the gateway is reachable at a LAN address the origin stops being
-		// localhost, so the check has to be relaxed deliberately.
+		// The page and its websocket come from the same place, so a browser's
+		// Origin names the host it asked for -- the request's Host. That holds
+		// on localhost, on a LAN address and behind a proxy that forwards Host,
+		// so the check never needs relaxing in a real deployment; AllowAnyOrigin
+		// exists for a dev server on another origin.
 		CheckOrigin: func(r *http.Request) bool {
 			if h.cfg.AllowAnyOrigin {
 				return true
