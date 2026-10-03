@@ -48,6 +48,8 @@ func run() error {
 		iceServers     = flag.String("ice", "", "comma separated STUN/TURN URLs")
 		icePortMin     = flag.Uint("ice-port-min", 0, "first UDP port for ICE")
 		icePortMax     = flag.Uint("ice-port-max", 0, "last UDP port for ICE")
+		turnURLs       = flag.String("turn-url", "", "comma separated TURN URLs handed to browsers with a per-session credential; the shared secret is read from $MUMBLE_NEO_TURN_SECRET")
+		turnTTL        = flag.Duration("turn-ttl", 24*time.Hour, "lifetime of each browser's TURN credential")
 		icePublicIP    = flag.String("ice-public-ip", "", "comma separated public addresses to advertise in place of the local one (1:1 NAT, e.g. a cloud instance)")
 		logLevel       = flag.String("log-level", "info", "debug, info, warn or error")
 		devMode        = flag.Bool("dev", false, "serve the frontend from disk instead of the embedded build")
@@ -127,6 +129,9 @@ func run() error {
 		UDPPortMin:     uint16(*icePortMin),
 		UDPPortMax:     uint16(*icePortMax),
 		PublicIPs:      splitAndTrim(*icePublicIP),
+		TURNURLs:       splitAndTrim(*turnURLs),
+		TURNSecret:     os.Getenv("MUMBLE_NEO_TURN_SECRET"),
+		TURNTTL:        *turnTTL,
 		AllowAnyOrigin: *allowAnyOrigin,
 		Log:            log,
 	})

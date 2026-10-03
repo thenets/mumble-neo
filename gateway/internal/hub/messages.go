@@ -56,6 +56,9 @@ type serverMessage struct {
 	// answer, during the WebRTC handshake
 	SDP string `json:"sdp,omitempty"`
 
+	// welcome: the ICE servers this browser should gather through.
+	ICEServers []wireICEServer `json:"iceServers,omitempty"`
+
 	// roster is a full replacement, which is how Mumble's incremental
 	// channel/user updates are normalised into something simple to render.
 	Roster *rosterUpdate `json:"roster,omitempty"`

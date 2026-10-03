@@ -125,7 +125,7 @@ export default function App() {
               dispatch({ type: 'phase', phase: 'negotiating' })
               if (!negotiatedRef.current) {
                 negotiatedRef.current = true
-                void negotiate(control, voice)
+                void negotiate(control, voice, msg.iceServers ?? [])
               }
               break
 
@@ -219,9 +219,9 @@ export default function App() {
     [],
   )
 
-  const negotiate = useCallback(async (control: Control, voice: Voice) => {
+  const negotiate = useCallback(async (control: Control, voice: Voice, iceServers: RTCIceServer[]) => {
     try {
-      const offer = await voice.createOffer()
+      const offer = await voice.createOffer(iceServers)
       control.send({ type: 'offer', sdp: offer })
     } catch (err) {
       const text = err instanceof Error ? err.message : String(err)

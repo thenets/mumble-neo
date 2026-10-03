@@ -329,6 +329,9 @@ that neither surface develops a horizontal scrollbar at any of ten widths.
 -ice               comma separated STUN/TURN URLs
 -ice-port-min/max  UDP port range for ICE
 -ice-public-ip     address(es) to advertise in host candidates (1:1 NAT)
+-turn-url          TURN URLs handed to browsers, each with its own credential
+-turn-ttl          lifetime of that credential                  (24h)
+$MUMBLE_NEO_TURN_SECRET  coturn --use-auth-secret shared secret
 -dev               serve the frontend from disk instead of the embedded build
 -log-level         debug, info, warn, error
 ```
@@ -379,6 +382,28 @@ mumble-neo-gateway -listen 127.0.0.1:8080 \
 Run it with host networking so the ports are the host's. Before
 `-ice-public-ip` existed the port range never took effect either: the setting
 engine was built and then not handed to the peer connection.
+
+### Browsers that refuse direct UDP
+
+Brave's "WebRTC IP handling policy: disable non-proxied UDP", uBlock's WebRTC
+leak protection and some corporate networks leave the browser with **no ICE
+candidate at all**: it cannot send audio and cannot receive it, however
+reachable the gateway is. The only way through is a TURN relay reached over TCP.
+
+Point `-turn-url` at a coturn running `--use-auth-secret` and give the gateway
+the same secret in `$MUMBLE_NEO_TURN_SECRET` (an environment variable, so it is
+not in the process list). Each browser gets its own credential in the welcome
+message; the secret never leaves the gateway.
+
+```sh
+MUMBLE_NEO_TURN_SECRET=... mumble-neo-gateway \
+  -turn-url "turn:relay.example.org:3478?transport=tcp,turn:relay.example.org:3478"
+```
+
+Without a relay, such a browser is told so on joining ("this browser offered no
+network path for audio") instead of failing ICE thirty seconds later.
+
+`node web/e2e.mjs --no-direct-udp` runs both browsers under that policy.
 
 ### Container image
 

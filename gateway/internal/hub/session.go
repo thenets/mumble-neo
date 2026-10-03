@@ -421,25 +421,47 @@ func (s *Session) sendStats() {
 	client := s.mumble
 	s.mu.RUnlock()
 
-	stats := wireStats{Transport: s.hub.cfg.Transport}
+	var trStats *transport.Stats
 	if tr != nil {
 		st := tr.Stats()
-		stats.Transport = st.Transport
-		stats.Connected = st.Connected
-		stats.PacketsSent = st.PacketsSent
-		stats.PacketsRecv = st.PacketsReceived
-		stats.CandidatePair = st.CandidatePair
+		trStats = &st
 	}
+	var mv mumbleVoice
 	if client != nil {
-		recv, sent, rtt, ok := client.VoiceStats()
-		stats.MumbleRecv = recv
-		stats.MumbleSent = sent
-		if ok {
-			stats.MumbleRTTms = rtt.Milliseconds()
-			stats.Connected = stats.Connected || true
-		}
+		mv.recv, mv.sent, mv.rtt, mv.ready = client.VoiceStats()
 	}
+	stats := buildStats(s.hub.cfg.Transport, trStats, mv)
 	s.send(serverMessage{Type: "stats", Stats: &stats})
+}
+
+// mumbleVoice is the gateway's own UDP voice channel to the Mumble server.
+type mumbleVoice struct {
+	recv, sent uint64
+	rtt        time.Duration
+	ready      bool
+}
+
+// buildStats assembles what the browser shows under the user's name.
+//
+// Connected is the BROWSER's media link alone. The gateway's UDP channel to
+// Mumble can be perfectly healthy while nothing reaches the browser, and
+// reporting that as connected is how the UI came to say "connected" under a
+// "voice connection lost" banner.
+func buildStats(defaultTransport string, tr *transport.Stats, mv mumbleVoice) wireStats {
+	stats := wireStats{Transport: defaultTransport}
+	if tr != nil {
+		stats.Transport = tr.Transport
+		stats.Connected = tr.Connected
+		stats.PacketsSent = tr.PacketsSent
+		stats.PacketsRecv = tr.PacketsReceived
+		stats.CandidatePair = tr.CandidatePair
+	}
+	stats.MumbleRecv = mv.recv
+	stats.MumbleSent = mv.sent
+	if mv.ready {
+		stats.MumbleRTTms = mv.rtt.Milliseconds()
+	}
+	return stats
 }
 
 func (s *Session) mumbleClient() *mumble.Client {

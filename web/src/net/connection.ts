@@ -83,9 +83,16 @@ export class Voice {
     return stream
   }
 
-  /** Create the peer connection and return an SDP offer for the gateway. */
-  async createOffer(): Promise<string> {
-    const pc = new RTCPeerConnection({ iceCandidatePoolSize: 4 })
+  /**
+   * Create the peer connection and return an SDP offer for the gateway.
+   *
+   * iceServers come from the gateway's welcome. A TURN relay reached over TCP
+   * is the only path for a browser that refuses direct UDP (Brave's "disable
+   * non-proxied UDP", uBlock's WebRTC leak protection), which otherwise gathers
+   * no candidate at all and hears nothing.
+   */
+  async createOffer(iceServers: RTCIceServer[] = []): Promise<string> {
+    const pc = new RTCPeerConnection({ iceServers, iceCandidatePoolSize: 4 })
     this.pc = pc
 
     pc.ontrack = (event) => {
@@ -121,7 +128,17 @@ export class Voice {
     const offer = await pc.createOffer()
     await pc.setLocalDescription(offer)
     await this.waitForIce(pc)
-    return offer.sdp ?? ''
+    // The description AFTER gathering: the offer object predates every
+    // candidate, so sending it told the gateway nothing about where we are.
+    const sdp = pc.localDescription?.sdp ?? offer.sdp ?? ''
+    if (!/^a=candidate:/m.test(sdp)) {
+      throw new Error(
+        'this browser offered no network path for audio. A privacy setting is ' +
+          'blocking WebRTC (in Brave: Settings > Privacy > WebRTC IP handling ' +
+          'policy), and this server offers no relay to fall back on.',
+      )
+    }
+    return sdp
   }
 
   /** Apply the gateway's answer. */

@@ -68,6 +68,12 @@ type Config struct {
 	// host candidate, for a gateway behind a 1:1 NAT. See webrtc.Config.
 	PublicIPs []string
 
+	// TURNURLs, TURNSecret and TURNTTL hand each browser a time-limited TURN
+	// credential (coturn --use-auth-secret). See browserICEServers.
+	TURNURLs   []string
+	TURNSecret string
+	TURNTTL    time.Duration
+
 	// SessionTTL evicts sessions whose socket went away without a close frame.
 	SessionTTL time.Duration
 
