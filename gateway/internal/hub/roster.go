@@ -60,6 +60,7 @@ func (s *Session) pumpMumbleEvents(ctx context.Context) {
 					Transport:     s.hub.cfg.Transport,
 					ServerName:    s.serverLabel(),
 					ServerAddress: s.serverAddr(),
+					ICEServers:    s.hub.browserICEServers(s.ID, time.Now()),
 				})
 
 			case mumble.TextMessage:

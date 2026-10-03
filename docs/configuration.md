@@ -55,6 +55,9 @@ word for the build you are running.
 | `-ice-port-min` | `MUMBLE_NEO_ICE_PORT_MIN` |  | first UDP port for ICE (one or more per browser) |
 | `-ice-port-max` | `MUMBLE_NEO_ICE_PORT_MAX` |  | last UDP port for ICE |
 | `-ice` | `MUMBLE_NEO_ICE` |  | comma separated STUN/TURN URLs |
+| `-turn-url` | `MUMBLE_NEO_TURN_URL` |  | comma separated TURN URLs handed to browsers with a per-session credential minted from -turn-secret |
+| `-turn-secret` | `MUMBLE_NEO_TURN_SECRET` |  | coturn static-auth-secret for -turn-url (prefer MUMBLE_NEO_TURN_SECRET) |
+| `-turn-ttl` | `MUMBLE_NEO_TURN_TTL` | `24h0m0s` | lifetime of each browser's TURN credential |
 | `-slots` | `MUMBLE_NEO_SLOTS` | `4` | simultaneous speakers to render (one audio stream each) |
 | `-transport` | `MUMBLE_NEO_TRANSPORT` | `webrtc` | browser transport: webrtc or webtransport |
 

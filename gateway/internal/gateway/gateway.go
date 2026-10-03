@@ -74,6 +74,12 @@ type Config struct {
 	// behind 1:1 NAT, such as a container with its UDP port(s) published.
 	// Empty advertises the local addresses, as before.
 	ICEPublicIPs []string
+	// TURNURLs, TURNSecret and TURNTTL hand each browser a time-limited TURN
+	// credential (coturn --use-auth-secret), the one path a browser that
+	// refuses direct UDP has. Empty URLs or secret hands out none.
+	TURNURLs   []string
+	TURNSecret string
+	TURNTTL    time.Duration
 
 	// Dev serves the frontend from WebDir instead of the embedded build.
 	Dev    bool
@@ -142,6 +148,9 @@ func New(cfg Config) (*Gateway, error) {
 		UDPPortMax:     cfg.UDPPortMax,
 		ICEPublicIPs:   cfg.ICEPublicIPs,
 		ICEUDPMux:      udpMux,
+		TURNURLs:       cfg.TURNURLs,
+		TURNSecret:     cfg.TURNSecret,
+		TURNTTL:        cfg.TURNTTL,
 		AllowAnyOrigin: cfg.AllowAnyOrigin,
 		Log:            log,
 	}

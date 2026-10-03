@@ -32,9 +32,9 @@ type Server struct {
 type Choice struct {
 	ID      string
 	Address string
-	// Password is only consulted for an arbitrary address; for a configured
-	// server the stored password is authoritative, so a page cannot substitute
-	// its own.
+	// Password is consulted for an arbitrary address, and for a configured
+	// server that has no stored password. A configured server WITH a stored
+	// password always uses that one, so a page cannot substitute its own.
 	Password string
 }
 
@@ -43,7 +43,10 @@ type Choice struct {
 // Resolution order:
 //
 //  1. An ID that matches a configured server wins. Its stored password is used,
-//     so a hostile page cannot swap in the credential for a known server.
+//     so a hostile page cannot swap in the credential for a known server. A
+//     configured server with NO stored password takes the browser's, which is
+//     how a public gateway fronts a password-protected server without handing
+//     the password to everyone who can reach the page.
 //  2. Otherwise an address is used, if arbitrary servers are permitted.
 //  3. Otherwise the first configured server is the default.
 func (h *Hub) Resolve(choice Choice) (Server, error) {
@@ -63,7 +66,7 @@ func (h *Hub) Resolve(choice Choice) (Server, error) {
 func (h *Hub) resolve(choice Choice) (Server, bool, error) {
 	if id := strings.TrimSpace(choice.ID); id != "" {
 		if s, ok := h.serverByID(id); ok {
-			return s, true, nil
+			return withBrowserPassword(s, choice), true, nil
 		}
 		// Fall through: a stale link naming a removed server should still be
 		// able to fall back to the default rather than fail outright.
@@ -79,7 +82,7 @@ func (h *Hub) resolve(choice Choice) (Server, bool, error) {
 		}
 		if h.mode() != auth.ModeOff {
 			if s, ok := h.serverByAddress(normalised); ok {
-				return s, true, nil
+				return withBrowserPassword(s, choice), true, nil
 			}
 		}
 		return Server{
@@ -91,7 +94,7 @@ func (h *Hub) resolve(choice Choice) (Server, bool, error) {
 	}
 
 	if len(h.cfg.Servers) > 0 {
-		return h.cfg.Servers[0], true, nil
+		return withBrowserPassword(h.cfg.Servers[0], choice), true, nil
 	}
 	return Server{}, false, fmt.Errorf("no mumble server is configured")
 }
@@ -109,6 +112,15 @@ func (h *Hub) serverByAddress(addr string) (Server, bool) {
 		}
 	}
 	return Server{}, false
+}
+
+// withBrowserPassword fills in the browser's password for a configured server
+// that stores none. A stored password is never overridden.
+func withBrowserPassword(s Server, choice Choice) Server {
+	if s.Password == "" {
+		s.Password = choice.Password
+	}
+	return s
 }
 
 func (h *Hub) serverByID(id string) (Server, bool) {

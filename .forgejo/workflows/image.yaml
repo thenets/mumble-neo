@@ -1,0 +1,61 @@
+# Test the gateway, then publish quay.io/dednets/mumble-neo for
+# amd64 and arm64. Deployed from the maintainer's deployment (a deployment on
+# w2), whose compose file follows :latest with `pull: always`.
+#
+# `:latest` is what a deploy follows; `<date>-<sha>` is pushed on the same
+# digest so a running image can be traced back to a commit.
+
+name: image
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  publish:
+    runs-on: docker
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Go tests
+        # In the Dockerfile's `test` stage rather than a `container:` job: the
+        # checkout action needs node, which no golang image carries.
+        run: docker build --target test .
+
+      - name: Log in to registry
+        env:
+          REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+          REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
+        run: |
+          if [ -z "$REGISTRY_USERNAME" ] || [ -z "$REGISTRY_PASSWORD" ]; then
+            echo "REGISTRY_USERNAME / REGISTRY_PASSWORD are not set for this repo" >&2
+            exit 1
+          fi
+          echo "$REGISTRY_PASSWORD" | docker login registry.example.com \
+            --username "$REGISTRY_USERNAME" --password-stdin
+
+      - name: Set up QEMU
+        # Only the final COPY stage runs as the target platform; the toolchains
+        # run natively and cross-compile. QEMU is still what lets buildx
+        # assemble the arm64 image on an amd64 runner.
+        run: docker run --privileged --rm tonistiigi/binfmt --install arm64
+
+      - name: Build and push
+        run: |
+          set -eu
+          TAG="$(date -u +%Y%m%d)-$(git rev-parse --short=12 HEAD)"
+          docker buildx rm mumble-neo 2>/dev/null || true
+          docker buildx create --use --name mumble-neo
+          docker buildx build \
+            --pull \
+            --platform linux/amd64,linux/arm64 \
+            --push \
+            -t quay.io/dednets/mumble-neo:latest \
+            -t "quay.io/dednets/mumble-neo:${TAG}" \
+            .
+          echo "pushed quay.io/dednets/mumble-neo:${TAG}"
+
+      - name: Log out
+        if: always()
+        run: docker logout registry.example.com || true

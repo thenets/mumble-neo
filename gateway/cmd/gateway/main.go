@@ -20,6 +20,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/mumble-neo/gateway/internal/gateway"
 	"github.com/mumble-neo/gateway/internal/hub"
@@ -48,6 +49,9 @@ func run() error {
 		icePortMax     = flag.Uint("ice-port-max", 0, "last UDP port for ICE")
 		iceUDPPort     = flag.Uint("ice-udp-port", 0, "carry every browser's media on this one UDP port (overrides the range for host candidates)")
 		icePublicIP    = flag.String("ice-public-ip", "", "comma separated IPs to advertise instead of local addresses (container/1:1 NAT: the host's address)")
+		turnURLs       = flag.String("turn-url", "", "comma separated TURN URLs handed to browsers with a per-session credential minted from -turn-secret")
+		turnSecret     = flag.String("turn-secret", "", "coturn static-auth-secret for -turn-url (prefer MUMBLE_NEO_TURN_SECRET)")
+		turnTTL        = flag.Duration("turn-ttl", 24*time.Hour, "lifetime of each browser's TURN credential")
 		logLevel       = flag.String("log-level", "info", "debug, info, warn or error")
 		devMode        = flag.Bool("dev", false, "serve the frontend from disk instead of the embedded build")
 		tlsCert        = flag.String("tls-cert", "", "TLS certificate; enables HTTPS")
@@ -129,6 +133,9 @@ func run() error {
 		UDPPortMax:     uint16(*icePortMax),
 		ICEUDPPort:     int(*iceUDPPort),
 		ICEPublicIPs:   publicIPs,
+		TURNURLs:       splitAndTrim(*turnURLs),
+		TURNSecret:     *turnSecret,
+		TURNTTL:        *turnTTL,
 		AllowAnyOrigin: *allowAnyOrigin,
 		Dev:            *devMode,
 		WebDir:         *webDir,

@@ -202,6 +202,11 @@ field. A bare hostname is fine: the port defaults to 64738, a pasted
 `mumble://` scheme is stripped, and a bare IPv6 literal is accepted. A deep link
 preselects a server: `?server=Work` or `?address=someone.example.org`.
 
+A configured server with **no** stored password takes the one the browser
+sends. That is how a public gateway fronts a password-protected server without
+holding the password itself, which would let in anyone who can load the page. A
+stored password is still never overridden.
+
 Two deliberate choices:
 
 - **A wrong password says so.** Mumble's reject reason is passed through, so you

@@ -13,7 +13,8 @@
     "test:join": "node join-test.mjs",
     "preview": "vite preview",
     "test:settings": "node settings-test.mjs",
-    "test:sso-ui": "node sso-ui-test.mjs"
+    "test:sso-ui": "node sso-ui-test.mjs",
+    "test:status": "node status-test.mjs"
   },
   "dependencies": {
     "react": "^19.2.0",

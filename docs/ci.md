@@ -23,8 +23,15 @@ quay.io/dednets/mumble-neo
 - **publish**: runs only when the other three pass. It logs in to Harbor and
   runs `make publish`.
 
-The image is amd64 only. arm64 needs an arm64 runner and a multi-arch
+This image is amd64 only. arm64 needs an arm64 runner and a multi-arch
 manifest.
+
+A second workflow, `.forgejo/workflows/image.yaml`, runs on every push to
+`main` on a runner labelled `docker`. It runs the Dockerfile's `test` stage and
+pushes `quay.io/dednets/mumble-neo` for amd64 and arm64 (the Go
+toolchain cross-compiles; QEMU only assembles the arm64 image), tagged `latest`
+and `<date>-<sha>`. That is the image a deployment pulls
+(a deployment on w2, following `:latest`).
 
 ## One-time setup
 

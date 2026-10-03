@@ -9,6 +9,13 @@
 #   docker build --target test .          # go vet + unit tests
 #   docker build --target integration .   # end-to-end suite against a real murmur
 #
+# The frontend and Go stages run on the BUILD platform and only the Go compiler
+# targets the other architecture, so a multi-platform build never runs a
+# toolchain under QEMU. The gateway has no cgo (pion, protobuf and the OCB2 port
+# are pure Go); an arm64 image is a GOARCH away:
+#
+#   docker buildx build --platform linux/amd64,linux/arm64 .
+#
 # Go runs here rather than on the CI runner because the runner's job image has
 # no Go toolchain and its egress is too flaky to download one on every run. The
 # module download is its own layer, so the host's layer cache fetches modules
@@ -18,7 +25,7 @@ ARG GO_VERSION=1.27
 ARG NODE_VERSION=24
 
 # ---------------------------------------------------------------- frontend
-FROM node:${NODE_VERSION}-trixie-slim AS web
+FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-trixie-slim AS web
 WORKDIR /src/web
 # playwright is a devDependency for the browser tests; its browsers are not
 # needed to build, and downloading them is most of `npm ci`'s time.
@@ -29,7 +36,7 @@ COPY web/ ./
 RUN npm run build
 
 # ---------------------------------------------------------------- Go source
-FROM golang:${GO_VERSION}-trixie AS gosrc
+FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-trixie AS gosrc
 WORKDIR /src/gateway
 # Never fetch a different toolchain at build time; the image is the toolchain.
 ENV GOTOOLCHAIN=local
@@ -61,10 +68,11 @@ RUN --mount=type=cache,target=/home/tester/.cache/go-build,uid=1000 \
 
 # ---------------------------------------------------------------- build
 FROM gosrc AS build
+ARG TARGETOS TARGETARCH
 ARG VERSION=dev
 ARG COMMIT=unknown
 RUN --mount=type=cache,target=/root/.cache/go-build \
-	CGO_ENABLED=0 go build -trimpath \
+	CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
 		-ldflags "-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}" \
 		-o /out/mumble-neo-gateway ./cmd/gateway \
 	&& mkdir -p /out/data

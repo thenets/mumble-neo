@@ -71,6 +71,12 @@ type Config struct {
 	ICEPublicIPs []string
 	ICEUDPMux    webrtctransport.UDPMux
 
+	// TURNURLs, TURNSecret and TURNTTL hand each browser a time-limited TURN
+	// credential (coturn --use-auth-secret). See browserICEServers.
+	TURNURLs   []string
+	TURNSecret string
+	TURNTTL    time.Duration
+
 	// SessionTTL evicts sessions whose socket went away without a close frame.
 	SessionTTL time.Duration
 

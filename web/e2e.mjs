@@ -11,7 +11,12 @@
  * from the other. For a voice client that is the only claim that matters.
  *
  * Usage:
- *   node e2e.mjs [--url http://127.0.0.1:8080] [--timeout 30000]
+ *   node e2e.mjs [--url http://127.0.0.1:8080] [--timeout 30000] [--no-direct-udp]
+ *
+ * --no-direct-udp runs both browsers under Chrome's "disable non-proxied UDP"
+ * WebRTC policy, which privacy-minded browsers (Brave's WebRTC IP handling
+ * setting, uBlock's leak protection) apply: no host or server-reflexive
+ * candidates at all, so voice only works if the gateway hands out TURN over TCP.
  *
  * Exits 2 when the gateway is not running, so CI can treat that as a skip
  * rather than a failure.
@@ -30,6 +35,9 @@ const TIMEOUT_MS = Number(flag('timeout', 30000))
 // entry; --server-address exercises the free-form path instead.
 const SERVER_ID = flag('server', '')
 const SERVER_ADDRESS = flag('server-address', '')
+// A server password, for a server behind one. From the environment rather than
+// a flag so it never lands in shell history or a process listing.
+const SERVER_PASSWORD = process.env.MUMBLE_PASSWORD ?? ''
 // Unique per run so a stale Mumble session from a previous run cannot satisfy
 // the assertions with our own past audio.
 const RUN = Date.now().toString(36).slice(-4)
@@ -50,6 +58,9 @@ const CHROME_ARGS = [
   '--no-sandbox',
   '--disable-dev-shm-usage',
 ]
+if (args.includes('--no-direct-udp')) {
+  CHROME_ARGS.push('--force-webrtc-ip-handling-policy=disable_non_proxied_udp')
+}
 if (URL.startsWith('https://')) {
   CHROME_ARGS.push('--ignore-certificate-errors')
   // The same tolerance for Node's own fetch, used by the reachability probe.
@@ -104,6 +115,7 @@ async function join(label, name) {
     await page.check(`input[name=server][value="${SERVER_ID}"]`)
   }
 
+  if (SERVER_PASSWORD) await page.fill('#server-password', SERVER_PASSWORD)
   await page.fill('#display-name', name)
   await page.click('button[type=submit]')
 

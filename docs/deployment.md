@@ -136,13 +136,33 @@ browser. Host networking (`--network host`) also works, with no public IP
 needed on a LAN.
 
 Browsers behind ordinary NAT, symmetric NAT included, connect to a gateway with
-a fixed public address directly. What this does not cover is a client network
-that blocks outbound UDP: that needs a TURN relay the *browser* uses, and the
-web client does not take ICE servers yet (`-ice` configures only the gateway's
-side).
+a fixed public address directly. What this does not cover is a browser that
+cannot use UDP at all; see the next section.
 
 `make e2e-container` proves this setup with real browsers on a separate Docker
 network.
+
+### Browsers that refuse direct UDP
+
+Brave's "WebRTC IP handling policy: disable non-proxied UDP", uBlock's WebRTC
+leak protection and some corporate networks leave the browser with **no ICE
+candidate at all**: it cannot send audio and cannot receive it, however
+reachable the gateway is. The only way through is a TURN relay reached over TCP.
+
+Point `-turn-url` at a coturn running `--use-auth-secret` and give the gateway
+the same secret in `MUMBLE_NEO_TURN_SECRET` (the environment rather than
+`-turn-secret`, so it is not in the process list). Each browser gets its own
+time-limited credential in the welcome message; the secret never leaves the
+gateway.
+
+```sh
+MUMBLE_NEO_TURN_SECRET=... mumble-neo-gateway \
+  -turn-url "turn:relay.example.org:3478?transport=tcp,turn:relay.example.org:3478"
+```
+
+Without a relay, such a browser is told so on joining ("this browser offered no
+network path for audio") instead of failing ICE thirty seconds later.
+`node web/e2e.mjs --no-direct-udp` runs both browsers under that policy.
 
 ## HTTPS and the reverse proxy
 

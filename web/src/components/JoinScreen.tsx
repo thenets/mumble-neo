@@ -60,7 +60,8 @@ interface Props {
  *     editable field the server then ignores would be a lie.
  *  4. Whether a configured server wants a password is the gateway's call, per
  *     caller (`passwordRequired`). Signed in, the gateway supplies it; as a
- *     guest, the user must. The field follows that flag and nothing else.
+ *     guest, the user must. The field is required exactly when that flag is
+ *     set; for any other saved server a guest gets it as an optional field.
  */
 export function JoinScreen({
   busy,
@@ -107,6 +108,11 @@ export function JoinScreen({
   // Only an explicit `true` asks for it: an absent flag is an older gateway or
   // SSO off, where configured servers never took a password from the browser.
   const needsPassword = !useAddress && selectedServer?.passwordRequired === true
+  // A saved server may still want a password the gateway does not hold: it
+  // only stores one when its operator chose to, and otherwise passes on what
+  // the browser sends. So a guest is offered the field, empty and optional. A
+  // signed-in user is not: the gateway supplies the stored password for them.
+  const optionalPassword = !useAddress && !needsPassword && !user
 
   const password =
     typedPassword ??
@@ -121,7 +127,9 @@ export function JoinScreen({
       ? { address: address.trim(), password: password || undefined }
       : needsPassword
         ? { id: selected, password }
-        : { id: selected }
+        : optionalPassword
+          ? { id: selected, password: password || undefined }
+          : { id: selected }
 
   const joinName = user ? user.username : name.trim()
 
@@ -250,7 +258,7 @@ export function JoinScreen({
           </label>
         ) : null}
 
-        {useAddress || needsPassword ? (
+        {useAddress || needsPassword || optionalPassword ? (
           <>
             <label className="field">
               <span>{needsPassword ? 'Server password' : 'Password'}</span>

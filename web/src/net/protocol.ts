@@ -90,6 +90,8 @@ export interface ServerMessage {
   users?: WireUser[]
   sdp?: string
   transport?: string
+  /** welcome: TURN (and any other) servers this browser should gather through. */
+  iceServers?: RTCIceServer[]
   roster?: { channels: WireChannel[]; users: WireUser[]; self: WireUser }
   serverAddress?: string
   serverName?: string
