@@ -7,10 +7,12 @@
 package memstore
 
 import (
+	"bytes"
 	"context"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/mumble-neo/server/internal/model"
 	"github.com/mumble-neo/server/internal/store"
@@ -29,23 +31,36 @@ type Store struct {
 	nextUser model.UserID
 	keys     map[model.Fingerprint]model.UserKey
 	bans     []model.Ban
-	blobs    map[model.Hash]model.Blob
+	blobs    map[model.Hash]memBlob
 }
 
-var _ store.Store = (*Store)(nil)
+type memBlob struct {
+	model.Blob
+	lastUsed time.Time
+}
 
-// New returns an empty store holding only the root channel.
+var (
+	_ store.Store     = (*Store)(nil)
+	_ store.BanPruner = (*Store)(nil)
+)
+
+// New returns a fresh store seeded like a new sqlite database: the root
+// channel with murmur's default root ACL (store.DefaultRootACL), a server id
+// and the schema version meta key.
 func New() *Store {
 	return &Store{
-		meta:     map[string]string{},
+		meta: map[string]string{
+			store.MetaServerID:      store.NewServerID(),
+			store.MetaSchemaVersion: "1",
+		},
 		config:   map[string]string{},
-		channels: map[model.ChannelID]model.Channel{model.RootChannel: {ID: model.RootChannel, Name: "Root", InheritACL: true}},
+		channels: map[model.ChannelID]model.Channel{model.RootChannel: store.DefaultRoot()},
 		links:    map[model.ChannelLink]struct{}{},
-		acls:     map[model.ChannelID]model.ChannelACL{},
+		acls:     map[model.ChannelID]model.ChannelACL{model.RootChannel: store.DefaultRootACL()},
 		users:    map[model.UserID]model.RegisteredUser{},
 		nextUser: 1,
 		keys:     map[model.Fingerprint]model.UserKey{},
-		blobs:    map[model.Hash]model.Blob{},
+		blobs:    map[model.Hash]memBlob{},
 	}
 }
 
@@ -208,6 +223,9 @@ func (s *Store) AddLink(_ context.Context, l model.ChannelLink) error {
 		return err
 	}
 	defer s.mu.Unlock()
+	if l.A == l.B {
+		return store.ErrConflict
+	}
 	if _, ok := s.channels[l.A]; !ok {
 		return store.ErrNotFound
 	}
@@ -231,9 +249,23 @@ func (s *Store) RemoveLink(_ context.Context, l model.ChannelLink) error {
 func copyACL(a model.ChannelACL) model.ChannelACL {
 	out := model.ChannelACL{InheritACL: a.InheritACL, Entries: slices.Clone(a.Entries)}
 	for _, g := range a.Groups {
-		g.Add = slices.Clone(g.Add)
-		g.Remove = slices.Clone(g.Remove)
+		g.Add = dedupe(g.Add)
+		g.Remove = dedupe(g.Remove)
 		out.Groups = append(out.Groups, g)
+	}
+	return out
+}
+
+// dedupe copies ids keeping the first occurrence of each.
+func dedupe(ids []model.UserID) []model.UserID {
+	if ids == nil {
+		return nil
+	}
+	out := make([]model.UserID, 0, len(ids))
+	for _, id := range ids {
+		if !slices.Contains(out, id) {
+			out = append(out, id)
+		}
 	}
 	return out
 }
@@ -246,6 +278,10 @@ func (s *Store) ACLs(context.Context) (map[model.ChannelID]model.ChannelACL, err
 	defer s.mu.Unlock()
 	out := make(map[model.ChannelID]model.ChannelACL, len(s.acls))
 	for id, a := range s.acls {
+		if len(a.Entries) == 0 && len(a.Groups) == 0 {
+			continue
+		}
+		a.InheritACL = s.channels[id].InheritACL
 		out[id] = copyACL(a)
 	}
 	return out, nil
@@ -261,6 +297,13 @@ func (s *Store) SetACL(_ context.Context, ch model.ChannelID, acl model.ChannelA
 	if !ok {
 		return store.ErrNotFound
 	}
+	names := map[string]bool{}
+	for _, g := range acl.Groups {
+		if names[g.Name] {
+			return store.ErrConflict
+		}
+		names[g.Name] = true
+	}
 	c.InheritACL = acl.InheritACL
 	s.channels[ch] = c
 	s.acls[ch] = copyACL(acl)
@@ -269,7 +312,7 @@ func (s *Store) SetACL(_ context.Context, ch model.ChannelID, acl model.ChannelA
 
 func (s *Store) nameTaken(name string, except model.UserID) bool {
 	for _, u := range s.users {
-		if u.ID != except && strings.EqualFold(u.Name, name) {
+		if u.ID != except && store.FoldName(u.Name) == store.FoldName(name) {
 			return true
 		}
 	}
@@ -285,6 +328,7 @@ func (s *Store) CreateUser(_ context.Context, u model.RegisteredUser, key model.
 	if s.nameTaken(u.Name, 0) {
 		return 0, store.ErrConflict
 	}
+	key.Fingerprint = store.NormFingerprint(key.Fingerprint)
 	if _, ok := s.keys[key.Fingerprint]; ok {
 		return 0, store.ErrConflict
 	}
@@ -317,7 +361,7 @@ func (s *Store) UserByName(_ context.Context, name string) (model.RegisteredUser
 	}
 	defer s.mu.Unlock()
 	for _, u := range s.users {
-		if strings.EqualFold(u.Name, name) {
+		if store.FoldName(u.Name) == store.FoldName(name) {
 			return u, nil
 		}
 	}
@@ -406,6 +450,7 @@ func (s *Store) AddKey(_ context.Context, k model.UserKey) error {
 	if _, ok := s.users[k.UserID]; !ok {
 		return store.ErrNotFound
 	}
+	k.Fingerprint = store.NormFingerprint(k.Fingerprint)
 	if _, ok := s.keys[k.Fingerprint]; ok {
 		return store.ErrConflict
 	}
@@ -420,7 +465,7 @@ func (s *Store) KeyByFingerprint(_ context.Context, fp model.Fingerprint) (model
 		return model.UserKey{}, err
 	}
 	defer s.mu.Unlock()
-	k, ok := s.keys[fp]
+	k, ok := s.keys[store.NormFingerprint(fp)]
 	if !ok {
 		return model.UserKey{}, store.ErrNotFound
 	}
@@ -451,6 +496,7 @@ func (s *Store) RemoveKey(_ context.Context, fp model.Fingerprint) error {
 		return err
 	}
 	defer s.mu.Unlock()
+	fp = store.NormFingerprint(fp)
 	k, ok := s.keys[fp]
 	if !ok {
 		return store.ErrNotFound
@@ -487,21 +533,44 @@ func (s *Store) SetBans(_ context.Context, bans []model.Ban) error {
 	return nil
 }
 
-// PutBlob implements store.Store.
+// PruneExpiredBans implements store.BanPruner.
+func (s *Store) PruneExpiredBans(_ context.Context, now time.Time) (int, error) {
+	if err := s.lock(); err != nil {
+		return 0, err
+	}
+	defer s.mu.Unlock()
+	n := len(s.bans)
+	s.bans = slices.DeleteFunc(s.bans, func(b model.Ban) bool { return b.Expired(now) })
+	return n - len(s.bans), nil
+}
+
+// PutBlob implements store.Store. Re-storing a hash only refreshes LastUsed.
 func (s *Store) PutBlob(_ context.Context, b model.Blob) error {
 	if err := s.lock(); err != nil {
 		return err
 	}
 	defer s.mu.Unlock()
-	if _, ok := s.blobs[b.Hash]; ok {
+	now := time.Now()
+	if old, ok := s.blobs[b.Hash]; ok {
+		if now.After(old.lastUsed) {
+			old.lastUsed = now
+			s.blobs[b.Hash] = old
+		}
 		return nil
 	}
+	if b.Created.IsZero() {
+		b.Created = now
+	}
 	b.Data = slices.Clone(b.Data)
-	s.blobs[b.Hash] = b
+	if b.Data == nil {
+		b.Data = []byte{}
+	}
+	s.blobs[b.Hash] = memBlob{Blob: b, lastUsed: b.Created}
 	return nil
 }
 
-// GetBlob implements store.Store.
+// GetBlob implements store.Store. It refreshes LastUsed when older than
+// store.BlobTouchInterval.
 func (s *Store) GetBlob(_ context.Context, h model.Hash) (model.Blob, error) {
 	if err := s.lock(); err != nil {
 		return model.Blob{}, err
@@ -511,11 +580,16 @@ func (s *Store) GetBlob(_ context.Context, h model.Hash) (model.Blob, error) {
 	if !ok {
 		return model.Blob{}, store.ErrNotFound
 	}
-	b.Data = slices.Clone(b.Data)
-	return b, nil
+	if now := time.Now(); now.Sub(b.lastUsed) > store.BlobTouchInterval {
+		b.lastUsed = now
+		s.blobs[h] = b
+	}
+	out := b.Blob
+	out.Data = slices.Clone(out.Data)
+	return out, nil
 }
 
-// BlobInfo implements store.Store.
+// BlobInfo implements store.Store, ordered by hash.
 func (s *Store) BlobInfo(context.Context) ([]store.BlobMeta, error) {
 	if err := s.lock(); err != nil {
 		return nil, err
@@ -523,8 +597,9 @@ func (s *Store) BlobInfo(context.Context) ([]store.BlobMeta, error) {
 	defer s.mu.Unlock()
 	out := make([]store.BlobMeta, 0, len(s.blobs))
 	for _, b := range s.blobs {
-		out = append(out, store.BlobMeta{Hash: b.Hash, Mime: b.Mime, Size: int64(len(b.Data)), Created: b.Created})
+		out = append(out, store.BlobMeta{Hash: b.Hash, Mime: b.Mime, Size: int64(len(b.Data)), Created: b.Created, LastUsed: b.lastUsed})
 	}
+	slices.SortFunc(out, func(a, b store.BlobMeta) int { return bytes.Compare(a.Hash[:], b.Hash[:]) })
 	return out, nil
 }
 
