@@ -151,3 +151,38 @@ describe('BlobClient', () => {
     await expect(client(null).put('avatar', bytes, 'x')).rejects.toMatchObject({ code: 'disconnected' })
   })
 })
+
+describe('BlobClient upload refused from the header', () => {
+  /**
+   * A server that answers from the BlobPut alone and stops reading the body
+   * (STOP_SENDING), as the real one does for permission, rate, quota and
+   * size refusals. `resultFirst`: the Result goes out before the stop.
+   */
+  function refusing(t: FakeTransport, code: Code, resultFirst: boolean) {
+    t.onStream = (s: FakeServerStream) => {
+      void (async () => {
+        await s.reader.read() // the BlobPut header only
+        const result = () => s.writer.write(encodeMessageFrame(ResultSchema, create(ResultSchema, { code, message: 'no' })))
+        if (resultFirst) await result()
+        await s.reader.cancel('stop sending')
+        if (!resultFirst) {
+          await new Promise((r) => setTimeout(r, 10))
+          await result()
+        }
+        await s.writer.close()
+      })()
+    }
+  }
+  const body = new Uint8Array(512 * 1024)
+
+  it.each([
+    [Code.RATE_LIMITED, 'rate-limited', true],
+    [Code.PERMISSION_DENIED, 'permission-denied', true],
+    [Code.BLOB_TOO_LARGE, 'blob-too-large', false],
+    [Code.RATE_LIMITED, 'rate-limited', false],
+  ] as const)('surfaces the Result code %s (%s), result before the stop: %s', async (code, name, first) => {
+    const t = new FakeTransport()
+    refusing(t, code, first)
+    await expect(client(t).put('attachment', body, 'application/octet-stream')).rejects.toMatchObject({ code: name })
+  })
+})
