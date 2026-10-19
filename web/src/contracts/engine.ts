@@ -7,7 +7,7 @@
 // scripted stand-in so the UI can be built without a server. UI code depends
 // on this interface only.
 
-import type { ClientCommand, CommandResult } from './commands'
+import type { ClientCommand, CommandError, CommandResult } from './commands'
 import type { ClientError } from './errors'
 import type { ChannelId, ServerEvent, SessionId, Vec3, VoiceContext } from './domain'
 
@@ -137,6 +137,12 @@ export interface EngineEvents {
   level: { db: number; clip: boolean; open: boolean }
   /** About once per second. */
   stats: EngineStats
+  /**
+   * Re-applying your own state after a (re)connect failed for one part
+   * (self mute/deaf, plugin context, a listen, tokens, the last channel).
+   * `what` is a short human description, e.g. 'Listening to “Games” again'.
+   */
+  restoreFailed: { what: string; error: CommandError }
 }
 
 export interface Engine {

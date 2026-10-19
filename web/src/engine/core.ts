@@ -77,6 +77,12 @@ export interface CoreDeps {
 
 export type Emit = <K extends keyof EngineEvents>(k: K, e: EngineEvents[K]) => void
 
+/** What identifies a channel across a server restart (ids may be reused). */
+interface ChannelKey {
+  name: string
+  parent: number | undefined
+}
+
 interface SelfState {
   channel: number
   mute: boolean
@@ -123,6 +129,9 @@ export class EngineCore {
   private self = 0
   private me: SelfState | null = null
   private names = new Map<SessionId, string>()
+  private chans = new Map<number, ChannelKey>()
+  /** Bumped on every sync; restore replies from an older session are ignored. */
+  private syncEpoch = 0
   private readonly local = new Map<SessionId, LocalUserSettings>()
   private readonly talking = new Map<SessionId, { ctx: VoiceContext; timer: ReturnType<typeof setTimeout> }>()
   private pendingPositions = new Map<SessionId, Position>()
@@ -449,7 +458,20 @@ export class EngineCore {
     this.releaseAllSpeakers()
     this.local.clear() // session ids are new; the UI re-applies local volumes
     this.self = snap.sync.session
+    this.syncEpoch++
     this.names = new Map(snap.users.map((u) => [u.session, u.name ?? '']))
+    // Listens are remembered by id; keep only those whose id still names the
+    // same channel (same name and parent) in the new snapshot.
+    const remembered = [...this.wantListening].map((id) => ({ id, key: this.chans.get(id) }))
+    this.chans = new Map(snap.channels.map((c) => [c.channelId, { name: c.name ?? '', parent: c.parent }]))
+    this.wantListening = new Set(
+      remembered
+        .filter(({ id, key }) => {
+          const now = this.chans.get(id)
+          return key !== undefined && now !== undefined && now.name === key.name && now.parent === key.parent
+        })
+        .map(({ id }) => id),
+    )
     const own = snap.users.find((u) => u.session === this.self)
     const ownUser: User | null = own ? userFull(own) : null
     this.me = {
@@ -475,34 +497,66 @@ export class EngineCore {
   /** Channels we listened to before the reconnect. */
   private wantListening: Set<number> = new Set()
 
+  /**
+   * Re-apply own state. Each part is its own request: the server rejects a
+   * UserStateChange as a whole, so one denied listen must not also drop the
+   * self-mute. Failures are reported as 'restoreFailed'.
+   */
   private reapply(snap: SyncSnapshot, wantListening: Set<number>): void {
     const me = this.me!
-    const req = (cmd: ClientCommand) => void this.net.request(toClientMessage(cmd))
-    const change: Extract<ClientCommand, { type: 'userState' }> = { type: 'userState' }
-    let any = false
+    const epoch = this.syncEpoch
+    const req = <C extends ClientCommand>(cmd: C, what: string): Promise<CommandResult<C> | null> =>
+      this.net.request(toClientMessage(cmd)).then((o) => {
+        if (epoch !== this.syncEpoch) return null // a newer session took over
+        const r = commandResult(cmd, o)
+        if (!r.ok && !this.lostSession(r.error)) this.emit('restoreFailed', { what, error: r.error })
+        return r
+      })
     if (me.selfMute !== this.wantSelfMute || me.selfDeaf !== this.wantSelfDeaf) {
-      change.selfMute = this.wantSelfMute
-      change.selfDeaf = this.wantSelfDeaf
-      any = true
-    }
-    const add = [...wantListening].filter((c) => !me.listening.has(c))
-    if (add.length > 0) {
-      change.listeningAdd = add
-      any = true
+      void req({ type: 'userState', selfMute: this.wantSelfMute, selfDeaf: this.wantSelfDeaf }, 'Restoring your mute/deafen state')
     }
     if (this.plugin) {
-      change.pluginContext = enc.encode(this.plugin.context)
-      change.pluginIdentity = this.plugin.identity
-      any = true
+      void req(
+        { type: 'userState', pluginContext: enc.encode(this.plugin.context), pluginIdentity: this.plugin.identity },
+        'Restoring your positional audio context',
+      )
     }
-    if (any) req(change)
+    const add = [...wantListening].filter((c) => !me.listening.has(c))
+    if (add.length > 0) void this.restoreListens(add, epoch)
     // Server-side mute/deaf may differ; adopt our wish locally right away.
     me.selfMute = this.wantSelfMute
     me.selfDeaf = this.wantSelfDeaf
-    if (this.tokens) req({ type: 'tokens', tokens: this.tokens })
+    if (this.tokens) void req({ type: 'tokens', tokens: this.tokens }, 'Restoring your access tokens')
     if (this.lastChannel !== undefined && this.lastChannel !== me.channel && snap.channels.some((c) => c.channelId === this.lastChannel)) {
-      req({ type: 'userState', channel: this.lastChannel })
+      void req({ type: 'userState', channel: this.lastChannel }, 'Rejoining your last channel')
     }
+  }
+
+  /** The session went away under the request: the next sync re-applies everything anyway. */
+  private lostSession(e: { code: string }): boolean {
+    return e.code === 'disconnected'
+  }
+
+  /**
+   * Re-add listens in one request; if the server rejects it, retry each
+   * channel alone, forget the ones that fail and report them.
+   */
+  private async restoreListens(add: number[], epoch: number): Promise<void> {
+    const send = async (channels: number[]) => {
+      const cmd = { type: 'userState', listeningAdd: channels } as const
+      const o = await this.net.request(toClientMessage(cmd))
+      return epoch === this.syncEpoch ? commandResult(cmd, o) : null
+    }
+    const all = await send(add)
+    if (!all || all.ok) return
+    const single = add.length === 1 ? [all] : await Promise.all(add.map((c) => send([c])))
+    add.forEach((c, i) => {
+      const r = single[i]
+      if (!r || r.ok || this.lostSession(r.error)) return
+      this.wantListening.delete(c)
+      const name = this.chans.get(c)?.name
+      this.emit('restoreFailed', { what: name ? `Listening to “${name}” again` : `Listening to channel ${c} again`, error: r.error })
+    })
   }
 
   private onMessage(m: ServerMessage): void {
@@ -511,6 +565,12 @@ export class EngineCore {
       const u = c.value
       if (u.name !== undefined) this.names.set(u.session, u.name)
       if (u.session === this.self && this.me) this.trackSelf(u)
+    } else if (c.case === 'channelState') {
+      const ch = c.value
+      const cur = this.chans.get(ch.channelId)
+      this.chans.set(ch.channelId, { name: ch.name ?? cur?.name ?? '', parent: ch.parent ?? cur?.parent })
+    } else if (c.case === 'channelRemoved') {
+      this.chans.delete(c.value.channelId)
     } else if (c.case === 'userRemoved') {
       const s = c.value.session
       this.names.delete(s)

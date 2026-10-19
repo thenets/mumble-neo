@@ -179,6 +179,7 @@ export class FakeEngine implements Engine {
     releaseSpeaker: new Set(),
     level: new Set(),
     stats: new Set(),
+    restoreFailed: new Set(),
   }
   private current: ConnectionStatus = { phase: 'idle' }
   private timers = new Set<unknown>()
