@@ -9,12 +9,14 @@
 //
 // On every sync (first connect and each reconnect) the voice side is rebuilt
 // (speakers released, encoder recreated so seq restarts) and the user's own
-// state is re-applied: self mute/deaf, voice targets, listens, tokens, plugin
-// context/identity and the last channel.
+// state is re-applied: self mute/deaf, listens, tokens, plugin
+// context/identity and the last channel. Voice targets are NOT re-applied
+// here: they name session ids, which change on reconnect, so state/bind.ts
+// re-resolves them by fingerprint after every sync and is their only sender.
 //
 // Uses only globals common to the DOM and WebWorker libs.
 
-import type { ClientCommand, CommandResult, VoiceTargetCommand } from '../contracts/commands'
+import type { ClientCommand, CommandResult } from '../contracts/commands'
 import type { ServerEvent, SessionId, User, VoiceContext } from '../contracts/domain'
 import type {
   BlobKind,
@@ -111,7 +113,6 @@ export class EngineCore {
   private target = 0
   private wantSelfMute = false
   private wantSelfDeaf = false
-  private readonly targets = new Map<number, VoiceTargetCommand>()
   private tokens: string[] | null = null
   private plugin: { context: string; identity: string } | null = null
   private pos: Position | undefined
@@ -219,10 +220,6 @@ export class EngineCore {
   /** Remember what has to be re-applied after a reconnect. */
   private track(cmd: ClientCommand): void {
     switch (cmd.type) {
-      case 'voiceTarget':
-        if (cmd.targets.length === 0) this.targets.delete(cmd.id)
-        else this.targets.set(cmd.id, cmd)
-        break
       case 'tokens':
         this.tokens = [...cmd.tokens]
         break
@@ -503,7 +500,6 @@ export class EngineCore {
     me.selfMute = this.wantSelfMute
     me.selfDeaf = this.wantSelfDeaf
     if (this.tokens) req({ type: 'tokens', tokens: this.tokens })
-    for (const t of this.targets.values()) req(t)
     if (this.lastChannel !== undefined && this.lastChannel !== me.channel && snap.channels.some((c) => c.channelId === this.lastChannel)) {
       req({ type: 'userState', channel: this.lastChannel })
     }

@@ -261,7 +261,9 @@ describe('EngineCore sync', () => {
       expect.objectContaining({ selfMute: true, selfDeaf: false, listeningAdd: [1], pluginContext: new TextEncoder().encode('game'), pluginIdentity: 'p1' }),
       expect.objectContaining({ channelId: 2 }),
     ])
-    expect(byCase('voiceTarget')).toEqual([expect.objectContaining({ id: 2 })])
+    // Voice targets name sessions, which are new after a reconnect: bind.ts
+    // re-resolves them by fingerprint, the engine must not replay stale ids.
+    expect(byCase('voiceTarget')).toEqual([])
     expect(byCase('tokens')).toEqual([expect.objectContaining({ tokens: ['tok'] })])
     expect(h.encoders).toBe(2)
 
