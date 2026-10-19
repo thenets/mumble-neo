@@ -46,6 +46,13 @@ const (
 	voiceTargetBurst = 32
 )
 
+// QueryUsers reads the store on the actor; its bucket keeps one session
+// from monopolising it.
+const (
+	queryUsersRate  = 2
+	queryUsersBurst = 10
+)
+
 // maxBatch bounds how many queued bytes the writer joins into one Write.
 const maxBatch = 256 << 10
 
@@ -416,6 +423,7 @@ func (c *conn) readControl(r *wire.Reader, sess model.SessionID) (pb.RemoveReaso
 	flood := ratelimit.New(controlRate, controlBurst)
 	ping := ratelimit.New(pingRate, pingBurst)
 	targets := ratelimit.New(voiceTargetRate, voiceTargetBurst)
+	queries := ratelimit.New(queryUsersRate, queryUsersBurst)
 	for {
 		m := &pb.ClientMessage{}
 		if err := r.Read(m); err != nil {
@@ -446,6 +454,8 @@ func (c *conn) readControl(r *wire.Reader, sess model.SessionID) (pb.RemoveReaso
 			b = ping
 		case *pb.ClientMessage_VoiceTarget:
 			b = targets
+		case *pb.ClientMessage_QueryUsers:
+			b = queries
 		case *pb.ClientMessage_Text:
 			b = text
 		case *pb.ClientMessage_PluginData:

@@ -273,37 +273,54 @@ func (a *Actor) parseACL(m *pb.AclSet) (model.ChannelACL, *Status) {
 }
 
 // handleQueryUsers handles QueryUsers: replies QueryUsersResult resolving
-// registered ids and names.
+// registered ids and names (at most aclMaxQueryUsers, two batched store
+// reads), in request order, unknown ones skipped.
 func (a *Actor) handleQueryUsers(k *call, m *pb.QueryUsers) *Status {
 	if len(m.Ids)+len(m.Names) > aclMaxQueryUsers {
 		return statusf(pb.Code_CODE_INVALID_ARGUMENT, "at most %d ids and names", aclMaxQueryUsers)
 	}
 	ctx, cancel := a.storeCtx()
 	defer cancel()
-	out := &pb.QueryUsersResult{}
-	for _, id := range m.Ids {
-		u, err := a.store().User(ctx, model.UserID(id))
-		if err != nil {
-			if !errors.Is(err, store.ErrNotFound) {
-				a.log.Warn("state: query user", "user", id, "err", err)
-				return statusf(pb.Code_CODE_INTERNAL, "could not look up users")
-			}
-			continue
+	byID := map[model.UserID]model.RegisteredUser{}
+	byName := map[string]model.RegisteredUser{}
+	if len(m.Ids) > 0 {
+		ids := make([]model.UserID, len(m.Ids))
+		for i, id := range m.Ids {
+			ids[i] = model.UserID(id)
 		}
-		out.Ids = append(out.Ids, uint32(u.ID))
-		out.Names = append(out.Names, u.Name)
+		us, err := a.store().UsersByIDs(ctx, ids)
+		if err != nil {
+			a.log.Warn("state: query users", "err", err)
+			return statusf(pb.Code_CODE_INTERNAL, "could not look up users")
+		}
+		for _, u := range us {
+			byID[u.ID] = u
+		}
+	}
+	if len(m.Names) > 0 {
+		us, err := a.store().UsersByNames(ctx, m.Names)
+		if err != nil {
+			a.log.Warn("state: query users", "err", err)
+			return statusf(pb.Code_CODE_INTERNAL, "could not look up users")
+		}
+		for _, u := range us {
+			byName[store.FoldName(u.Name)] = u
+		}
+	}
+	out := &pb.QueryUsersResult{}
+	add := func(u model.RegisteredUser, ok bool) {
+		if ok {
+			out.Ids = append(out.Ids, uint32(u.ID))
+			out.Names = append(out.Names, u.Name)
+		}
+	}
+	for _, id := range m.Ids {
+		u, ok := byID[model.UserID(id)]
+		add(u, ok)
 	}
 	for _, name := range m.Names {
-		u, err := a.store().UserByName(ctx, name)
-		if err != nil {
-			if !errors.Is(err, store.ErrNotFound) {
-				a.log.Warn("state: query user", "name", name, "err", err)
-				return statusf(pb.Code_CODE_INTERNAL, "could not look up users")
-			}
-			continue
-		}
-		out.Ids = append(out.Ids, uint32(u.ID))
-		out.Names = append(out.Names, u.Name)
+		u, ok := byName[store.FoldName(name)]
+		add(u, ok)
 	}
 	k.reply(a, &pb.ServerMessage{Msg: &pb.ServerMessage_QueryUsers{QueryUsers: out}})
 	return nil

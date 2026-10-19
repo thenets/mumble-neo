@@ -129,6 +129,9 @@ a `ServerMessage{req, state_version, oneof msg}`.
   `ChannelCreate`'s OK carries `channel_id`, `RegisterUser`'s carries `session`.
 - `CODE_PERMISSION_DENIED` carries the missing permission bit in `permission`
   and the channel in `channel_id`.
+- `QueryUsers` resolves at most **64** ids and names in total (more is
+  `CODE_INVALID_ARGUMENT`) and is rate limited to 2/s with a burst of 10
+  (`CODE_RATE_LIMITED`).
 - State changes caused by a request arrive as ordinary deltas (with
   `req = 0`), to every affected client including the requester, typically
   **before** the `Result`.
