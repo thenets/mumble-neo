@@ -1,6 +1,8 @@
 // window.__mumbleNeo: the test/debug hook the browser e2e suites read
 // (contracts/api.ts DebugHook). Refreshed on every stats event (about once a
-// second) and on every phase change. Main thread only.
+// second) and on every phase change. Main thread only. This is the hook's only
+// writer: engine/client.ts installs it for the real engine, state/bind.ts for
+// the fake one.
 
 import type { DebugHook } from '../contracts/api'
 import type { Engine, EngineStats } from '../contracts/engine'
@@ -24,6 +26,7 @@ export function debugSnapshot(
       framesEncoded: s?.framesEncoded ?? 0,
       gateOpen: s?.gateOpen ?? false,
       inputDb: s?.inputDb ?? -100,
+      fallbackStream: s?.fallbackStream ?? false,
     },
     speakers: {},
   }

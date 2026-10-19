@@ -430,7 +430,7 @@ describe('debug hook', () => {
     })
     expect(snap).toEqual({
       phase: 'connected', version: 'v', identity: { fingerprint: 'fp' },
-      stats: { transport: 'webtransport', connected: true, rttMs: 3, datagramsSent: 1, datagramsRecv: 2, framesEncoded: 3, gateOpen: true, inputDb: -20 },
+      stats: { transport: 'webtransport', connected: true, rttMs: 3, datagramsSent: 1, datagramsRecv: 2, framesEncoded: 3, gateOpen: true, inputDb: -20, fallbackStream: false },
       speakers: { 5: { framesDecoded: 9, lost: 1, late: 0, concealedMs: 20, bufferedMs: 40, targetMs: 60, underruns: 0 } },
     })
   })
