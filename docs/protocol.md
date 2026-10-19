@@ -256,6 +256,15 @@ Header byte: `type << 4 | flags`
 | `1`–`30` | the `VoiceTargetSet` with that id (whisper / shout) |
 | `31` | loopback: back to you only |
 
+`VoiceTargetSet` limits: one message has at most 32 entries and 256 sessions
+per entry. The server deduplicates sessions within an entry and identical
+entries, then caps each session's **totals across all its targets 1–30** at
+**32 entries, 64 whispered sessions and 4 distinct group filters**; a set that
+would exceed one fails with `CODE_INVALID_ARGUMENT` and the old definition
+stays. `VoiceTargetSet` is rate limited to 2/s with a burst of 32 (enough to
+re-apply all 30 targets after a reconnect); excess requests get
+`CODE_RATE_LIMITED`.
+
 ### Server → client voice
 
 ```

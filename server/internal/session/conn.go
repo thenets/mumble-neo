@@ -39,6 +39,13 @@ const (
 	pingBurst = 20
 )
 
+// VoiceTargetSet forces a voice snapshot rebuild; its bucket is tight but
+// lets a reconnecting client re-apply all 30 targets at once.
+const (
+	voiceTargetRate  = 2
+	voiceTargetBurst = 32
+)
+
 // maxBatch bounds how many queued bytes the writer joins into one Write.
 const maxBatch = 256 << 10
 
@@ -57,10 +64,12 @@ const (
 
 // conn is one session. It implements state.Conn.
 type conn struct {
-	m   *Manager
-	s   transport.Session
-	log *slog.Logger
-	ctx context.Context
+	m *Manager
+	s transport.Session
+	// logp is the session logger; serve swaps in one tagged with the session
+	// id after admission while other goroutines may log (use logger()).
+	logp atomic.Pointer[slog.Logger]
+	ctx  context.Context
 
 	ctrl transport.Stream
 	out  chan []byte
@@ -91,16 +100,18 @@ func newConn(m *Manager, s transport.Session) *conn {
 		m:        m,
 		s:        s,
 		ctx:      s.Context(),
-		log:      m.log.With("remote", s.RemoteAddr().String()),
 		out:      make(chan []byte, m.opts.OutboundQueue),
 		closeReq: make(chan struct{}),
 		wdone:    make(chan struct{}),
 		blobs:    make(chan struct{}, wire.MaxBlobStreams),
 		fbQ:      make(chan []byte, fallbackQueue),
 	}
+	c.logp.Store(m.log.With("remote", s.RemoteAddr().String()))
 	c.sink = &sink{c: c}
 	return c
 }
+
+func (c *conn) logger() *slog.Logger { return c.logp.Load() }
 
 // --- state.Conn ------------------------------------------------------------
 
@@ -150,7 +161,7 @@ func (c *conn) writer() {
 		_, err := c.ctrl.Write(batch)
 		batch = batch[:0]
 		if err != nil {
-			c.log.Debug("session: control write failed", "err", err)
+			c.logger().Debug("session: control write failed", "err", err)
 			return false
 		}
 		return true
@@ -241,7 +252,7 @@ func (c *conn) serve() {
 	if c.m.opts.Authenticated != nil {
 		c.m.opts.Authenticated(c.s)
 	}
-	c.log = c.log.With("session", sess)
+	c.logp.Store(c.logger().With("session", sess))
 	_ = hello
 
 	go c.readDatagrams(sess)
@@ -339,7 +350,7 @@ func (c *conn) handshake(r *wire.Reader, start time.Time) (model.SessionID, *pb.
 	}
 	_ = c.ctrl.SetReadDeadline(time.Time{})
 	badSig := func(why string) (model.SessionID, *pb.Hello, bool) {
-		c.log.Debug("session: bad signature", "why", why)
+		c.logger().Debug("session: bad signature", "why", why)
 		c.rejectWith(&pb.Reject{Reason: pb.RejectReason_REJECT_REASON_BAD_SIGNATURE, Message: "identity verification failed"})
 		return 0, nil, false
 	}
@@ -387,7 +398,7 @@ func (c *conn) handshake(r *wire.Reader, start time.Time) (model.SessionID, *pb.
 		c.rejectWith(res.Reject)
 		return 0, nil, false
 	case res.Err != nil:
-		c.log.Error("session: join failed", "err", res.Err)
+		c.logger().Error("session: join failed", "err", res.Err)
 		c.Close(wire.CloseInternal, "internal error")
 		return 0, nil, false
 	}
@@ -401,6 +412,7 @@ func (c *conn) readControl(r *wire.Reader, sess model.SessionID) (pb.RemoveReaso
 	plugin := ratelimit.New(float64(cfg.PluginMessageLimit), int(cfg.PluginMessageBurst))
 	flood := ratelimit.New(controlRate, controlBurst)
 	ping := ratelimit.New(pingRate, pingBurst)
+	targets := ratelimit.New(voiceTargetRate, voiceTargetBurst)
 	for {
 		m := &pb.ClientMessage{}
 		if err := r.Read(m); err != nil {
@@ -427,6 +439,8 @@ func (c *conn) readControl(r *wire.Reader, sess model.SessionID) (pb.RemoveReaso
 		switch m.Msg.(type) {
 		case *pb.ClientMessage_Ping:
 			b = ping
+		case *pb.ClientMessage_VoiceTarget:
+			b = targets
 		case *pb.ClientMessage_Text:
 			b = text
 		case *pb.ClientMessage_PluginData:
@@ -620,10 +634,7 @@ func (c *conn) fallbackWriter() {
 		if c.ctx.Err() != nil {
 			return
 		}
-		// c.log is reassigned by serve after admission, concurrently with
-		// voice routing; use the manager's logger here.
-		c.m.log.Debug("session: voice fallback stream failed; reopening",
-			"session", c.session.Load(), "err", err, "backoff", backoff)
+		c.logger().Debug("session: voice fallback stream failed; reopening", "err", err, "backoff", backoff)
 		if time.Since(opened) >= fallbackHealthy {
 			backoff = fallbackRetryMin
 		}

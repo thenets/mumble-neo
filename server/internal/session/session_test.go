@@ -316,6 +316,32 @@ func TestRateLimitedPing(t *testing.T) {
 	}
 }
 
+// TestRateLimitedVoiceTargetSet: VoiceTargetSet (each one forces a voice
+// snapshot rebuild) has its own tight bucket, roomy enough for a client
+// re-applying all 30 targets after a reconnect.
+func TestRateLimitedVoiceTargetSet(t *testing.T) {
+	s := startServer(t, nil)
+	a := neoclient.Join(t, s.url, s.opts("a", 1))
+	var limited, ok int
+	for i := 0; i < 80; i++ {
+		_, err := a.Request(ctxT(t), &pb.VoiceTargetSet{Id: uint32(1 + i%30), Targets: []*pb.VoiceTargetSet_Target{{ChannelId: proto.Uint32(0)}}})
+		switch {
+		case err == nil:
+			ok++
+		case neoclient.CodeOf(err) == pb.Code_CODE_RATE_LIMITED:
+			limited++
+		default:
+			t.Fatal(err)
+		}
+	}
+	if ok < 30 || limited == 0 {
+		t.Fatalf("%d VoiceTargetSet accepted, %d rate limited; want >= 30 accepted and some limited", ok, limited)
+	}
+	if _, err := a.Request(ctxT(t), &pb.UserStateChange{SelfMute: proto.Bool(true)}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestBlobDefaultUnimplemented(t *testing.T) {
 	s := startServer(t, nil)
 	a := neoclient.Join(t, s.url, s.opts("a", 1))

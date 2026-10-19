@@ -122,7 +122,13 @@ func (w *world) get(s model.SessionID) *User {
 	return nil
 }
 
-func (w *world) publish() { w.router.Publish(w.builder.Build(&w.in)) }
+// publish rebuilds and publishes. Tests flip the ACL/group callbacks'
+// answers between publishes, so each publish is a new PermEpoch, as the
+// actor would make it.
+func (w *world) publish() {
+	w.in.PermEpoch++
+	w.router.Publish(w.builder.Build(&w.in))
+}
 
 // heard maps each receiving session to the context(s) it got, "+p" when the
 // position survived.

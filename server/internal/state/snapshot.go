@@ -153,8 +153,11 @@ func (a *Actor) publishVoice() {
 	in := &voice.Input{
 		Version:      a.version,
 		MaxBandwidth: a.cfg.MaxBandwidth,
-		Channels:     make([]voice.Channel, 0, len(a.chans)),
-		Users:        make([]voice.User, 0, len(a.clients)),
+		// Whisper and group answers change only with the ACL generation
+		// or a session's own permission inputs (tokens, registration).
+		PermEpoch: a.permEpoch<<32 ^ a.perms.Generation(),
+		Channels:  make([]voice.Channel, 0, len(a.chans)),
+		Users:     make([]voice.User, 0, len(a.clients)),
 		CanSpeak: func(s model.SessionID, ch model.ChannelID) bool {
 			c := a.clients[s]
 			return c != nil && a.has(c, ch, model.PermSpeak)
