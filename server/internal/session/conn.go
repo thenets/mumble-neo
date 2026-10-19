@@ -74,9 +74,9 @@ type conn struct {
 	session  atomic.Uint32
 	maxDgram atomic.Int64
 
-	fbOnce   sync.Once
-	fbQ      chan []byte
-	fbDown   atomic.Bool // the 0x13 writer is backing off: drop frames
+	fbOnce sync.Once
+	fbQ    chan []byte
+	fbDown atomic.Bool // the 0x13 writer is backing off: drop frames
 
 	dgRecv atomic.Uint32
 	vstats voiceStats
