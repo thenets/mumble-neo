@@ -133,7 +133,7 @@ func (c *conn) writer() {
 		_, err := c.ctrl.Write(batch)
 		batch = batch[:0]
 		if err != nil {
-			c.log.Debug("session: control write failed", "err", err)
+			c.log.Debug("session: control write failed", "session", c.session.Load(), "err", err)
 			return false
 		}
 		return true
@@ -224,7 +224,8 @@ func (c *conn) serve() {
 	if c.m.opts.Authenticated != nil {
 		c.m.opts.Authenticated(c.s)
 	}
-	c.log = c.log.With("session", sess)
+	// c.log is not re-bound with the session here: the writer and voice
+	// goroutines already read it concurrently. Log calls add the session.
 	_ = hello
 
 	go c.readDatagrams(sess)
@@ -242,6 +243,9 @@ func (c *conn) leave(sess model.SessionID, reason pb.RemoveReason, msg string) {
 }
 
 func isTimeout(err error) bool {
+	if err == nil {
+		return false
+	}
 	var ne net.Error
 	return errors.Is(err, os.ErrDeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout())
 }
@@ -390,10 +394,12 @@ func (c *conn) readControl(r *wire.Reader, sess model.SessionID) (pb.RemoveReaso
 			case errors.Is(err, wire.ErrFrameTooLarge):
 				c.Close(wire.CloseFrameTooLarge, "control frame too large")
 				return pb.RemoveReason_REMOVE_REASON_PROTOCOL_ERROR, "control frame too large"
+			// Before the context check: a QUIC idle timeout also ends the
+			// session context, which must not turn it into LEFT.
+			case isTimeout(err) || isTimeout(context.Cause(c.ctx)):
+				return pb.RemoveReason_REMOVE_REASON_TIMEOUT, "connection timed out"
 			case errors.Is(err, io.EOF) || c.ctx.Err() != nil:
 				return pb.RemoveReason_REMOVE_REASON_LEFT, ""
-			case isTimeout(err):
-				return pb.RemoveReason_REMOVE_REASON_TIMEOUT, "connection timed out"
 			case errors.Is(err, io.ErrUnexpectedEOF):
 				return pb.RemoveReason_REMOVE_REASON_LEFT, ""
 			default:
@@ -560,7 +566,7 @@ func (c *conn) fallbackWriter() {
 	out, err := c.s.OpenUniStream(wire.StreamVoiceDown)
 	if err != nil {
 		c.fbFailed.Store(true)
-		c.log.Debug("session: open voice fallback stream", "err", err)
+		c.log.Debug("session: open voice fallback stream", "session", c.session.Load(), "err", err)
 		return
 	}
 	defer out.Close()
