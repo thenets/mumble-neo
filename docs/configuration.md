@@ -1,119 +1,139 @@
 # Configuration reference
 
-Every setting of the gateway is a command-line flag, and every flag can also be
-set from the environment.
+Every setting is a command-line flag of `mumble-neo`, and every flag except
+`-version` and `-healthcheck` can also be set from the environment as
+`MUMBLE_NEO_<NAME>`: upper case, dashes as underscores (`-allow-any-origin`
+is `MUMBLE_NEO_ALLOW_ANY_ORIGIN`). A flag given on the command line wins over
+the environment. An unknown `MUMBLE_NEO_*` variable is reported as a warning
+at start, so a typo does not go unnoticed.
 
-## Flags and environment variables
+This page is generated from the code (`server/internal/config/config.go`,
+plus `-acme-http-listen`, `-version` and `-healthcheck` in
+`server/cmd/mumble-neo`); `mumble-neo -h` prints the same list. The container
+image sets `MUMBLE_NEO_LISTEN=0.0.0.0:8443` and `MUMBLE_NEO_DATA_DIR=/data`.
 
-The variable is the flag's name in upper case, dashes as underscores, prefixed
-with `MUMBLE_NEO_`: `-allow-any-server=false` is
-`MUMBLE_NEO_ALLOW_ANY_SERVER=false`.
+List values (`-allowed-origins`, `-acme-domains`, `-admin-fingerprints`) are
+comma separated. Sizes are bytes.
 
-- A flag given on the command line wins over the environment.
-- An empty variable counts as unset.
-- An invalid value stops the gateway with an error naming the variable.
-- A `MUMBLE_NEO_*` variable that matches no flag is reported at startup, so a
-  typo is not silently ignored.
+## Network
 
-Prefer the environment for secrets (`MUMBLE_NEO_OIDC_CLIENT_SECRET`,
-`MUMBLE_NEO_PASSWORD`): any user on the machine can read a process's command
-line. In the container, also prefer it for the listen address and TLS settings:
-the health check runs as a second process that sees the image's environment but
-not the server's arguments.
-
-This table is generated from `mumble-neo-gateway -h`, which is always the final
-word for the build you are running.
-
-### Serving the web client
-
-| Flag | Environment variable | Default | Meaning |
+| Flag | Environment | Default | Meaning |
 |---|---|---|---|
-| `-listen` | `MUMBLE_NEO_LISTEN` | `127.0.0.1:8080` | address to serve the web client on |
-| `-tls-cert` | `MUMBLE_NEO_TLS_CERT` |  | TLS certificate; enables HTTPS |
-| `-tls-key` | `MUMBLE_NEO_TLS_KEY` |  | TLS private key |
-| `-tls-dir` | `MUMBLE_NEO_TLS_DIR` |  | generate a self-signed certificate here for LAN testing |
-| `-allow-any-origin` | `MUMBLE_NEO_ALLOW_ANY_ORIGIN` |  | accept websockets from any origin: only for a dev server on another origin; refused with SSO (see docs/deployment.md) |
-| `-dev` | `MUMBLE_NEO_DEV` |  | serve the frontend from disk instead of the embedded build |
-| `-web` | `MUMBLE_NEO_WEB` |  | directory to serve the frontend from (implies -dev) |
+| `-listen` | `MUMBLE_NEO_LISTEN` | `:8443` | host:port for HTTPS (TCP) **and** HTTP/3 + WebTransport (UDP). Both protocols use the same number. |
+| `-public-url` | `MUMBLE_NEO_PUBLIC_URL` | derived from the request `Host` | Base URL advertised in `/api/v1/info` (the WebTransport URL is this + `/neo/v1`). Must be `https://`. Set it when clients reach the server under a name or port the request does not show. |
+| `-allowed-origins` | `MUMBLE_NEO_ALLOWED_ORIGINS` | same host only | Extra page Origins (`scheme://host[:port]`) allowed to open a WebTransport session, for a web client hosted elsewhere. |
+| `-allow-any-origin` | `MUMBLE_NEO_ALLOW_ANY_ORIGIN` | `false` | Skip the Origin check. Development only: any web page could then connect on a visitor's behalf. |
 
-### Mumble servers
+## Storage
 
-| Flag | Environment variable | Default | Meaning |
+| Flag | Environment | Default | Meaning |
 |---|---|---|---|
-| `-mumble` | `MUMBLE_NEO_MUMBLE` | `127.0.0.1:64738` | Mumble server host:port |
-| `-password` | `MUMBLE_NEO_PASSWORD` |  | password for the default Mumble server |
-| `-servers` | `MUMBLE_NEO_SERVERS` |  | comma separated name=host:port list offered to browsers |
-| `-allow-any-server` | `MUMBLE_NEO_ALLOW_ANY_SERVER` | `true` | let browsers connect to any Mumble address (an SSRF primitive; see README) |
-| `-name` | `MUMBLE_NEO_NAME` | `guest` | display name used when the browser supplies none |
+| `-data-dir` | `MUMBLE_NEO_DATA_DIR` | `data` | Holds `neo.db` (SQLite: channels, ACLs, groups, registrations, keys, bans, blobs), `tls/` (the development HTTPS certificate) and `acme/` (the ACME cache). Created if missing. Back it up. |
 
-### Voice (WebRTC)
+## TLS
 
-| Flag | Environment variable | Default | Meaning |
+With none of these set the server runs in **development mode**: a
+self-signed HTTPS certificate in `<data-dir>/tls/dev-cert.pem` (valid one
+year; the browser shows one warning, accept it once) and a rotating QUIC
+certificate kept in memory (ECDSA P-256, valid 13 days, rotated daily), whose
+current and next SHA-256 hashes `/api/v1/info` publishes so the browser
+trusts it through `serverCertificateHashes`. See
+[deployment.md](deployment.md#certificates).
+
+| Flag | Environment | Default | Meaning |
 |---|---|---|---|
-| `-ice-public-ip` | `MUMBLE_NEO_ICE_PUBLIC_IP` |  | comma separated IPs to advertise instead of local addresses (container/1:1 NAT: the host's address) |
-| `-ice-udp-port` | `MUMBLE_NEO_ICE_UDP_PORT` |  | carry every browser's media on this one UDP port (overrides the range for host candidates) |
-| `-ice-port-min` | `MUMBLE_NEO_ICE_PORT_MIN` |  | first UDP port for ICE (one or more per browser) |
-| `-ice-port-max` | `MUMBLE_NEO_ICE_PORT_MAX` |  | last UDP port for ICE |
-| `-ice` | `MUMBLE_NEO_ICE` |  | comma separated STUN/TURN URLs |
-| `-turn-url` | `MUMBLE_NEO_TURN_URL` |  | comma separated TURN URLs handed to browsers with a per-session credential minted from -turn-secret |
-| `-turn-secret` | `MUMBLE_NEO_TURN_SECRET` |  | coturn static-auth-secret for -turn-url (prefer MUMBLE_NEO_TURN_SECRET) |
-| `-turn-ttl` | `MUMBLE_NEO_TURN_TTL` | `24h0m0s` | lifetime of each browser's TURN credential |
-| `-slots` | `MUMBLE_NEO_SLOTS` | `4` | simultaneous speakers to render (one audio stream each) |
-| `-transport` | `MUMBLE_NEO_TRANSPORT` | `webrtc` | browser transport: webrtc or webtransport |
+| `-tls-cert` | `MUMBLE_NEO_TLS_CERT` | | PEM certificate chain for both listeners. Reloaded on `SIGHUP` and when the file changes (checked every 10 s). |
+| `-tls-key` | `MUMBLE_NEO_TLS_KEY` | | PEM private key for `-tls-cert`. The two go together. |
+| `-acme-domains` | `MUMBLE_NEO_ACME_DOMAINS` | | Get certificates from an ACME CA (Let's Encrypt) for these names, via TLS-ALPN-01 on the HTTPS port. Exclusive with `-tls-cert`. |
+| `-acme-email` | `MUMBLE_NEO_ACME_EMAIL` | | ACME account contact. |
+| `-acme-directory` | `MUMBLE_NEO_ACME_DIRECTORY` | Let's Encrypt production | ACME directory URL (use the staging URL while testing). |
+| `-acme-http-listen` | `MUMBLE_NEO_ACME_HTTP_LISTEN` | | With `-acme-domains`, also answer HTTP-01 challenges (and redirect to HTTPS) on this address, e.g. `:80`. |
 
-### Single sign-on
+## Server identity and admission
 
-| Flag | Environment variable | Default | Meaning |
+| Flag | Environment | Default | Meaning |
 |---|---|---|---|
-| `-sso-mode` | `MUMBLE_NEO_SSO_MODE` | `off, or optional when -oidc-issuer is set` | single sign-on: off, optional or required |
-| `-oidc-issuer` | `MUMBLE_NEO_OIDC_ISSUER` |  | OIDC issuer URL, e.g. https://id.example.com (Pocket ID's base URL) |
-| `-oidc-client-id` | `MUMBLE_NEO_OIDC_CLIENT_ID` |  | OIDC client ID |
-| `-oidc-client-secret` | `MUMBLE_NEO_OIDC_CLIENT_SECRET` |  | OIDC client secret; empty for a public client (prefer MUMBLE_NEO_OIDC_CLIENT_SECRET) |
-| `-oidc-redirect-url` | `MUMBLE_NEO_OIDC_REDIRECT_URL` |  | this gateway's public callback URL, <public URL>/auth/callback |
-| `-oidc-scopes` | `MUMBLE_NEO_OIDC_SCOPES` | `openid,profile,email,groups` | comma separated scopes to request |
-| `-oidc-username-claim` | `MUMBLE_NEO_OIDC_USERNAME_CLAIM` | `preferred_username` | claim that becomes the (locked) Mumble username |
-| `-oidc-groups-claim` | `MUMBLE_NEO_OIDC_GROUPS_CLAIM` | `groups` | claim holding the groups sent to Mumble as access tokens |
-| `-oidc-provider-name` | `MUMBLE_NEO_OIDC_PROVIDER_NAME` | `SSO` | name on the sign-in button ("Sign in with <name>") |
-| `-oidc-provider-logout` | `MUMBLE_NEO_OIDC_PROVIDER_LOGOUT` |  | signing out also ends the session at the provider (RP-initiated logout) |
-| `-session-ttl` | `MUMBLE_NEO_SESSION_TTL` | `24h0m0s` | how long a sign-in lasts (at most 168h0m0s) |
-| `-data-dir` | `MUMBLE_NEO_DATA_DIR` |  | directory for persistent state: the session key and per-user Mumble certificates (required with SSO; back it up) |
+| `-server-name` | `MUMBLE_NEO_SERVER_NAME` | `mumble-neo` | Display name (join screen, `/api/v1/info`). |
+| `-welcome-text` | `MUMBLE_NEO_WELCOME_TEXT` | | Shown after joining (Markdown subset). |
+| `-welcome-text-file` | `MUMBLE_NEO_WELCOME_TEXT_FILE` | | Read the welcome text from this file; wins over `-welcome-text`. |
+| `-server-password` | `MUMBLE_NEO_SERVER_PASSWORD` | | Password required from unregistered users. Registered identities skip it. |
+| `-registered-only` | `MUMBLE_NEO_REGISTERED_ONLY` | `false` | Refuse unregistered identities. |
+| `-admin-token` | `MUMBLE_NEO_ADMIN_TOKEN` | generated | The admin bootstrap token. On the first start with an empty database the server generates one and logs it once (`admin_bootstrap_token=…`, level warn); the first identity to present it from the join screen is registered into the root `admin` group, and the token is spent. Setting this flag arms the given token instead (logged only as "armed"), on any start while no user is registered yet or a token is still pending. A pending generated token is not logged again on later starts. |
+| `-admin-fingerprints` | `MUMBLE_NEO_ADMIN_FINGERPRINTS` | | Identity fingerprints (64 lowercase hex characters, shown on the join screen) with immutable superuser rights: every permission, cannot be kicked, banned or edited. |
+| `-max-users` | `MUMBLE_NEO_MAX_USERS` | `100` | Concurrent users (at least 1). |
 
-### Operations
+## Limits
 
-| Flag | Environment variable | Default | Meaning |
+| Flag | Environment | Default | Meaning |
 |---|---|---|---|
-| `-log-level` | `MUMBLE_NEO_LOG_LEVEL` | `info` | debug, info, warn or error |
-| `-healthcheck` | `MUMBLE_NEO_HEALTHCHECK` |  | probe /healthz on the -listen address and exit 0 if healthy (for container health checks) |
-| `-version` | `MUMBLE_NEO_VERSION` |  | print the version and exit |
+| `-max-bandwidth` | `MUMBLE_NEO_MAX_BANDWIDTH` | `72000` | Voice bandwidth per user, bits/s (minimum 8000). Clients pick their bitrate under it; excess frames are dropped. |
+| `-text-message-length` | `MUMBLE_NEO_TEXT_MESSAGE_LENGTH` | `5000` | Text message length (1–200000). |
+| `-max-avatar-bytes` | `MUMBLE_NEO_MAX_AVATAR_BYTES` | `131072` (128 KiB) | Avatar size (≤ 16 MiB). |
+| `-max-attachment-bytes` | `MUMBLE_NEO_MAX_ATTACHMENT_BYTES` | `4194304` (4 MiB) | Text-message attachment size (≤ 256 MiB). |
+| `-max-comment-length` | `MUMBLE_NEO_MAX_COMMENT_LENGTH` | `5000` | User comment and channel description length (1–200000). |
+| `-inline-text-threshold` | `MUMBLE_NEO_INLINE_TEXT_THRESHOLD` | `128` | Longer comments/descriptions are sent as a hash and fetched as a blob. |
+| `-message-limit` | `MUMBLE_NEO_MESSAGE_LIMIT` | `1` | Text messages per second per user (token bucket rate). |
+| `-message-burst` | `MUMBLE_NEO_MESSAGE_BURST` | `5` | Text message burst per user (at least 1). |
+| `-plugin-message-limit` | `MUMBLE_NEO_PLUGIN_MESSAGE_LIMIT` | `4` | Plugin data messages per second per user. |
+| `-plugin-message-burst` | `MUMBLE_NEO_PLUGIN_MESSAGE_BURST` | `15` | Plugin data burst per user (at least 1). |
+| `-channel-nesting-limit` | `MUMBLE_NEO_CHANNEL_NESTING_LIMIT` | `10` | Maximum channel depth. |
+| `-channel-count-limit` | `MUMBLE_NEO_CHANNEL_COUNT_LIMIT` | `1000` | Maximum number of channels. |
+| `-max-listeners-per-channel` | `MUMBLE_NEO_MAX_LISTENERS_PER_CHANNEL` | `0` (unlimited) | Listeners per channel. |
+| `-max-listeners-per-user` | `MUMBLE_NEO_MAX_LISTENERS_PER_USER` | `0` (unlimited) | Channels one user may listen to. |
+| `-username-regex` | `MUMBLE_NEO_USERNAME_REGEX` | see below | A username must match it entirely. |
+| `-channel-name-regex` | `MUMBLE_NEO_CHANNEL_NAME_REGEX` | see below | A channel name must match it entirely. |
+| `-default-channel` | `MUMBLE_NEO_DEFAULT_CHANNEL` | `0` (root) | Channel id new users join. |
+| `-remember-channel` | `MUMBLE_NEO_REMEMBER_CHANNEL` | `true` | Registered users rejoin their last channel. |
 
-## Values the container image changes
+Default name patterns (Mumble's):
 
-The image sets these; everything else keeps the binary's default. All can be
-overridden with `-e`.
+```
+-username-regex      [ \-=\w\[\]\{\}\(\)\@\|\.]+
+-channel-name-regex  [ \-=\w\#\[\]\{\}\(\)\@\|]+
+```
 
-| Variable | Image default | Why |
-|---|---|---|
-| `MUMBLE_NEO_LISTEN` | `0.0.0.0:8080` | a container has to listen beyond loopback |
-| `MUMBLE_NEO_ICE_UDP_PORT` | `20000` | every browser's media on one UDP port, so one `-p 20000:20000/udp` covers all of them |
-| `MUMBLE_NEO_DATA_DIR` | `/data` | the session key and per-user certificates; used only when SSO is on |
+## Client suggestions
 
-Setting the data directory does not turn SSO on: `MUMBLE_NEO_OIDC_ISSUER` (or
-`MUMBLE_NEO_SSO_MODE`) does.
+Sent to clients in `ServerConfig`.
 
-## Rules checked at startup
+| Flag | Environment | Default | Meaning |
+|---|---|---|---|
+| `-allow-recording` | `MUMBLE_NEO_ALLOW_RECORDING` | `false` | Allow clients to record. |
+| `-suggest-positional` | `MUMBLE_NEO_SUGGEST_POSITIONAL` | `false` | Suggest positional audio. |
+| `-suggest-push-to-talk` | `MUMBLE_NEO_SUGGEST_PUSH_TO_TALK` | `false` | Suggest push-to-talk. |
 
-The gateway refuses to start, with a message saying what to change, when:
+## Logging and development
 
-- `-sso-mode` is `optional` or `required` but the issuer, client ID, redirect
-  URL or data directory is missing;
-- `-oidc-redirect-url` is not an absolute `http(s)` URL ending in
-  `/auth/callback`;
-- OIDC discovery against `-oidc-issuer` fails (the provider must be reachable
-  when the gateway starts; the container's restart policy retries);
-- SSO is on and `-allow-any-origin` is set (see
-  [SSO: origins](sso-pocket-id.md#origins-and--allow-any-origin));
-- `session.key` in the data directory can be read by group or others, or is a
-  symlink;
-- only one of `-ice-port-min` / `-ice-port-max` is set, or `-ice-public-ip`
-  holds a hostname, an unspecified address (`0.0.0.0`, `::`), a duplicate, or
-  more than one address per IP family.
+| Flag | Environment | Default | Meaning |
+|---|---|---|---|
+| `-log-level` | `MUMBLE_NEO_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. |
+| `-log-format` | `MUMBLE_NEO_LOG_FORMAT` | `text` | `text` or `json` (logs go to stderr). |
+| `-web-dir` | `MUMBLE_NEO_WEB_DIR` | embedded build | Serve the web client from this directory (e.g. `../web/dist`) instead of the copy embedded at build time. |
+
+## Actions
+
+These do something other than serve and have no environment variable.
+
+| Flag | Meaning |
+|---|---|
+| `-version` | Print the version and commit, and exit. |
+| `-healthcheck` | Request `https://<listen address>/healthz` (an unspecified host becomes 127.0.0.1; the certificate is not verified) and exit 0 if it answers 200. It reads the same `MUMBLE_NEO_*` environment as the server, which is what the container's `HEALTHCHECK` relies on. |
+
+`mumble-neo admin grant <fingerprint>` (offline superuser grant against
+`-data-dir`) is reserved; it is not implemented yet. Use
+`-admin-fingerprints` or the bootstrap token.
+
+## Fixed values
+
+Not configurable, listed for operators:
+
+| What | Value |
+|---|---|
+| QUIC idle timeout / keepalive | 30 s / 10 s |
+| Session without any control message | removed after 60 s (`TIMEOUT`); clients ping every few seconds |
+| Handshake deadlines | Hello within 5 s, Authenticate within 10 s |
+| WebTransport CONNECTs per client IP | 2/s, burst 10 (HTTP 429 beyond) |
+| Sessions still in the handshake | 100 (HTTP 503 beyond) |
+| Control frame | 256 KiB |
+| Voice datagram | 1000 bytes (larger frames use the fallback stream) |
+| Concurrent blob streams per session | 4 |
