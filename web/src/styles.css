@@ -40,6 +40,9 @@
   --motion-fast: 90ms;
   --motion-ring: 120ms;
 
+  /* The one focus indicator (box-shadow, so it follows the radius). */
+  --focus-ring: 0 0 0 3px rgb(88 101 242 / 0.3);
+
   color-scheme: dark;
 }
 
@@ -1567,7 +1570,7 @@ input {
 
 :focus-visible {
   outline: none;
-  box-shadow: 0 0 0 3px rgb(88 101 242 / 0.3);
+  box-shadow: var(--focus-ring);
 }
 
 .icon {
@@ -1899,6 +1902,12 @@ input {
   box-shadow: inset 2px 0 0 var(--warning);
 }
 
+/* The shared Markdown rendering (components/dialogs/markdown.tsx): chat,
+   comments, descriptions, the welcome text. */
+.md {
+  overflow-wrap: anywhere;
+}
+
 .md p {
   margin: 0;
 }
@@ -1911,13 +1920,17 @@ input {
   margin: 4px 0 0;
 }
 
+.md > :first-child {
+  margin-top: 0;
+}
+
 .md ul,
 .md ol {
   padding-left: 22px;
 }
 
 .md code {
-  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
   font-size: 0.9em;
   background: var(--bg-deepest);
   border-radius: 4px;

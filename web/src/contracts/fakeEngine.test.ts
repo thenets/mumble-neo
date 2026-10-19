@@ -115,4 +115,37 @@ describe('FakeEngine', () => {
     engine.disconnect()
     expect(engine.status().phase).toBe('idle')
   })
+
+  it('keyList honours userId', async () => {
+    const { engine, clock } = setup()
+    engine.connect({ name: 'Zed' })
+    clock.advance(1000)
+    const own = await engine.send({ type: 'keyList' })
+    expect(own.ok && own.value).toHaveLength(1)
+    const alice = await engine.send({ type: 'keyList', userId: 1 })
+    expect(alice.ok && alice.value).toHaveLength(2)
+    expect(alice.ok && alice.value[0]).toBe('2'.padStart(64, 'a'))
+    expect(alice.ok && own.ok && alice.value).not.toContain(own.ok && own.value[0])
+    expect(await engine.send({ type: 'keyList', userId: 999 })).toMatchObject({ ok: false, error: { code: 'not-found' } })
+  })
+
+  it('aclSet and tokens report the permissions the ACL gives you', async () => {
+    const { engine, clock, events } = setup()
+    engine.connect({ name: 'Zed' })
+    clock.advance(1000)
+    const before = await engine.send({ type: 'permissionQuery', channel: 2 })
+    const full = before.ok ? before.value.permissions : 0
+    // Deny Write (0x1) to everyone in Gaming.
+    await engine.send({ type: 'aclSet', channel: 2, inheritAcls: true, groups: [], acls: [{ applyHere: true, applySubs: true, inherited: false, group: 'all', grant: 0, deny: 0x1 }] })
+    expect(events.at(-1)).toMatchObject({ kind: 'permission', channel: 2, permissions: full & ~0x1, flush: true })
+    const sub = await engine.send({ type: 'permissionQuery', channel: 2 })
+    expect(sub.ok && sub.value.permissions).toBe(full & ~0x1)
+    // Root is untouched.
+    const root = await engine.send({ type: 'permissionQuery', channel: 0 })
+    expect(root.ok && root.value.permissions).toBe(full)
+    // A token group: deny Enter (0x4) at root to holders of #secret, then claim it.
+    await engine.send({ type: 'aclSet', channel: 0, inheritAcls: false, groups: [], acls: [{ applyHere: true, applySubs: true, inherited: false, group: 'all', grant: full, deny: 0 }, { applyHere: true, applySubs: false, inherited: false, group: '#secret', grant: 0, deny: 0x4 }] })
+    await engine.send({ type: 'tokens', tokens: ['secret'] })
+    expect(events.at(-1)).toMatchObject({ kind: 'permission', channel: 0, permissions: full & ~0x4, flush: true })
+  })
 })

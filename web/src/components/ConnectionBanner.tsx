@@ -62,20 +62,3 @@ export function ListenOnlyBanner({ onDismiss }: { onDismiss: () => void }) {
     </div>
   )
 }
-
-/** A transient error (a failed command). */
-export function NoticeBanner({ message, onClose }: { message: string; onClose: () => void }) {
-  useEffect(() => {
-    const t = setTimeout(onClose, 8000)
-    return () => clearTimeout(t)
-  }, [message, onClose])
-  return (
-    <div className="banner is-error" role="alert">
-      <span className="dot is-bad" aria-hidden="true" />
-      <span className="spacer">{message}</span>
-      <button className="banner-close" type="button" onClick={onClose} aria-label="Dismiss">
-        ✕
-      </button>
-    </div>
-  )
-}

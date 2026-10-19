@@ -1,0 +1,273 @@
+// Drives /dialogs-lab.html in headless Chromium: opens every dialog at desktop
+// and phone widths, checks labelling, focus entering / staying in / returning
+// from the dialog, Escape closing it, no horizontal overflow, and no console
+// errors; runs a few end-to-end flows against the fake engine; saves
+// screenshots.
+//
+//   LAB_URL=http://192.168.1.10:5291/dialogs-lab.html SHOTS=/some/dir node src/components/dialogs/lab/check.mjs
+
+import { mkdirSync } from 'node:fs'
+import { chromium } from 'playwright'
+
+const URL = process.env.LAB_URL ?? 'http://127.0.0.1:5291/dialogs-lab.html'
+const SHOTS = process.env.SHOTS ?? './lab-shots'
+mkdirSync(SHOTS, { recursive: true })
+
+const failures = []
+const fail = (msg) => {
+  failures.push(msg)
+  console.log('  FAIL', msg)
+}
+const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+
+const browser = await chromium.launch()
+
+async function newPage(width, height) {
+  const ctx = await browser.newContext({ viewport: { width, height }, permissions: ['clipboard-read', 'clipboard-write'] })
+  const page = await ctx.newPage()
+  const errors = []
+  page.on('console', (m) => {
+    if (m.type() === 'error' || m.type() === 'warning') errors.push(`${m.type()}: ${m.text()}`)
+  })
+  page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
+  await page.goto(URL)
+  await page.waitForFunction(() => document.querySelector('[data-testid=status]')?.textContent?.startsWith('connected'))
+  return { page, errors, ctx }
+}
+
+async function labels(page) {
+  return page.$$eval('[data-lab]', (els) => els.map((e) => e.getAttribute('data-lab')))
+}
+
+async function checkDialog(page, label, width) {
+  const opener = page.locator(`[data-lab="${label}"]`)
+  await opener.click()
+  const dlg = page.locator('[role=dialog]')
+  await dlg.waitFor({ timeout: 3000 })
+  await page.waitForTimeout(250) // let async loads settle
+  const where = `${label} @${width}`
+
+  const info = await dlg.evaluate((el) => {
+    const t = document.getElementById(el.getAttribute('aria-labelledby') ?? '')
+    const r = el.getBoundingClientRect()
+    const body = el.querySelector('.modal-body')
+    return {
+      modal: el.getAttribute('aria-modal'),
+      title: t?.textContent ?? '',
+      focusInside: el.contains(document.activeElement),
+      rect: { left: r.left, right: r.right, top: r.top, bottom: r.bottom },
+      vw: window.innerWidth,
+      vh: window.innerHeight,
+      docOverflow: document.documentElement.scrollWidth - window.innerWidth,
+      bodyOverflow: body ? body.scrollWidth - body.clientWidth : 0,
+      rootInert: document.getElementById('root')?.hasAttribute('inert'),
+    }
+  })
+  if (info.modal !== 'true') fail(`${where}: aria-modal missing`)
+  if (!info.title.trim()) fail(`${where}: no accessible title`)
+  if (!info.focusInside) fail(`${where}: focus did not move into the dialog`)
+  if (!info.rootInert) fail(`${where}: background not inert`)
+  if (info.rect.left < 0 || info.rect.right > info.vw + 0.5 || info.rect.top < 0 || info.rect.bottom > info.vh + 0.5) fail(`${where}: dialog outside viewport ${JSON.stringify(info.rect)}`)
+  if (info.docOverflow > 0) fail(`${where}: page overflows horizontally by ${info.docOverflow}px`)
+  if (info.bodyOverflow > 1) fail(`${where}: dialog body overflows horizontally by ${info.bodyOverflow}px`)
+
+  // Focus trap: Tab and Shift+Tab never leave the dialog.
+  for (const key of ['Tab', 'Shift+Tab']) {
+    for (let i = 0; i < 30; i++) {
+      await page.keyboard.press(key)
+      const inside = await dlg.evaluate((el) => el.contains(document.activeElement))
+      if (!inside) {
+        fail(`${where}: ${key} #${i + 1} escaped the dialog`)
+        break
+      }
+    }
+  }
+
+  await page.screenshot({ path: `${SHOTS}/${slug(label)}-${width}.png`, fullPage: false })
+
+  // Escape closes, focus returns to the opener.
+  await page.keyboard.press('Escape')
+  try {
+    await dlg.waitFor({ state: 'detached', timeout: 2000 })
+  } catch {
+    fail(`${where}: Escape did not close`)
+    await page.locator('.modal-close').click()
+  }
+  const back = await opener.evaluate((el) => el === document.activeElement)
+  if (!back) fail(`${where}: focus did not return to the opener`)
+}
+
+async function checkContextMenu(page, width) {
+  const where = `context menu @${width}`
+  const btn = page.locator('[data-lab="Context menu"]')
+  const box = await btn.boundingBox()
+  // Open near the bottom-right corner to exercise clamping.
+  await page.evaluate(() => window.scrollTo(0, 0))
+  await btn.click({ position: { x: box.width - 10, y: box.height / 2 } })
+  const menu = page.locator('[role=menu]')
+  await menu.waitFor()
+  const r = await menu.evaluate((el) => {
+    const b = el.getBoundingClientRect()
+    return { l: b.left, r: b.right, t: b.top, b: b.bottom, vw: innerWidth, vh: innerHeight, focus: document.activeElement?.textContent }
+  })
+  if (r.l < 0 || r.r > r.vw || r.t < 0 || r.b > r.vh) fail(`${where}: outside viewport`)
+  if (r.focus !== 'User info') fail(`${where}: first item not focused (${r.focus})`)
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('ArrowDown') // skips the disabled item
+  const f = await page.evaluate(() => document.activeElement?.textContent)
+  if (f !== 'Kick…') fail(`${where}: arrow navigation landed on ${f}`)
+  await page.keyboard.press('End')
+  if ((await page.evaluate(() => document.activeElement?.textContent)) !== 'Ban…') fail(`${where}: End`)
+  await page.keyboard.press('Escape')
+  await menu.waitFor({ state: 'detached' })
+  // Selecting an item opens its dialog.
+  await btn.click()
+  await menu.waitFor()
+  await page.keyboard.press('Enter')
+  await page.locator('[role=dialog]').waitFor()
+  await page.keyboard.press('Escape')
+  await page.locator('[role=dialog]').waitFor({ state: 'detached' })
+}
+
+async function toastText(page, re, where) {
+  try {
+    await page.locator('.toast', { hasText: re }).first().waitFor({ timeout: 3000 })
+  } catch {
+    const seen = await page.$$eval('.toast-text', (els) => els.map((e) => e.textContent))
+    fail(`${where}: no toast matching ${re} (toasts: ${JSON.stringify(seen)})`)
+    if (await page.locator('[role=dialog]').count()) await page.locator('.modal-close').click()
+  }
+}
+
+async function flows(page) {
+  // Create a channel.
+  await page.click('[data-lab="Create channel"]')
+  await page.fill('[role=dialog] input.dlg-input', 'Lab room')
+  await page.click('[role=dialog] button:has-text("Create")')
+  await toastText(page, /Created #Lab room/, 'create channel')
+
+  // ACL: add an entry granting Enter to ~in and save.
+  await page.click('[data-lab="ACL (Gaming)"]')
+  await page.locator('[role=dialog] button:has-text("Add")').first().click()
+  await page.check('[role=dialog] input[aria-label="Allow Enter"]')
+  await page.screenshot({ path: `${SHOTS}/flow-acl-entry.png` })
+  await page.click('[role=dialog] button:has-text("Save")')
+  await toastText(page, /Saved the ACL/, 'acl save')
+
+  // ACL groups: add a member by name (QueryUsers resolves Alice).
+  await page.click('[data-lab="ACL (root)"]')
+  await page.click('[role=tab]:has-text("Groups")')
+  await page.fill('[role=dialog] input[placeholder="Name"]', 'Carol')
+  await page.click('[role=dialog] button:has-text("Add member")')
+  await page.locator('[role=dialog] li', { hasText: 'Carol' }).waitFor({ timeout: 3000 }).catch(() => fail('acl group: Carol not added'))
+  await page.screenshot({ path: `${SHOTS}/flow-acl-groups.png` })
+  await page.keyboard.press('Escape')
+
+  // Ban list: add a ban by address, save.
+  await page.click('[data-lab="Ban list"]')
+  await page.click('[role=dialog] button:has-text("Add ban")')
+  await page.fill('[role=dialog] input[placeholder="203.0.113.0/24"]', '198.51.100.0/24')
+  await page.click('[role=dialog] button:has-text("Add to list")')
+  await page.locator('[role=dialog] li', { hasText: '198.51.100.0/24' }).waitFor()
+  await page.click('[role=dialog] button:has-text("Save")')
+  await toastText(page, /Ban list saved/, 'ban list save')
+
+  // Kick.
+  await page.click('[data-lab="Kick"]')
+  await page.fill('[role=dialog] textarea', 'testing')
+  await page.click('[role=dialog] button.is-danger')
+  await toastText(page, /Kicked Bob/, 'kick')
+
+  // Voice targets: capture a key (modifiers are ignored: hotkeys match the
+  // code) and save; the lab shows settings.voiceTargets. The stored people
+  // are fingerprints, so Alice shows as ticked.
+  await page.click('[data-lab="Voice targets"]')
+  if (!(await page.locator('[role=dialog] .vt-people input:checked + span', { hasText: 'Alice' }).count())) fail('voice targets: Alice (by fingerprint) not ticked')
+  await page.click('[role=dialog] .key-capture')
+  await page.keyboard.press('Control+Shift+KeyY')
+  await page.click('[role=dialog] button:has-text("Save")')
+  await toastText(page, /Voice targets saved/, 'voice targets')
+  const st = await page.textContent('[data-testid=targets]')
+  if (!st.includes('"key":"KeyY"')) fail(`voice targets: binding not saved (${st})`)
+
+  // Identity: register, then create a link code.
+  await page.click('[data-lab="Identity"]')
+  await page.click('[role=dialog] button:has-text("Register as")')
+  await page.click('[role=dialog] button:has-text("Create link code")')
+  await page.locator('.link-code-value').waitFor().catch(() => fail('identity: no link code'))
+  await page.screenshot({ path: `${SHOTS}/flow-identity.png` })
+  await page.keyboard.press('Escape')
+
+  // Comment: save a short comment.
+  await page.click('[data-lab="My comment"]')
+  await page.fill('[role=dialog] textarea', '**Hello** from the lab')
+  await page.click('[role=tab]:has-text("Preview")')
+  if (!(await page.locator('[role=dialog] .md-preview strong', { hasText: 'Hello' }).count())) fail('comment: preview not rendered')
+  await page.click('[role=dialog] button:has-text("Save")')
+  await toastText(page, /Comment saved/, 'comment')
+
+  // Avatar: pick a generated PNG, upload.
+  await page.click('[data-lab="Avatar"]')
+  const png = await page.evaluate(async () => {
+    const c = document.createElement('canvas')
+    c.width = 300
+    c.height = 200
+    const g = c.getContext('2d')
+    g.fillStyle = '#5865f2'
+    g.fillRect(0, 0, 300, 200)
+    g.fillStyle = '#faa61a'
+    g.fillRect(100, 50, 100, 100)
+    const b = await new Promise((r) => c.toBlob(r, 'image/png'))
+    return [...new Uint8Array(await b.arrayBuffer())]
+  })
+  await page.setInputFiles('#avatar-file', { name: 'a.png', mimeType: 'image/png', buffer: Buffer.from(png) })
+  await page.locator('.avatar-crop-view').waitFor()
+  await page.locator('.avatar-crop-view').focus()
+  await page.keyboard.press('+')
+  await page.keyboard.press('ArrowLeft')
+  await page.screenshot({ path: `${SHOTS}/flow-avatar.png` })
+  await page.click('[role=dialog] button:has-text("Upload")')
+  await toastText(page, /Avatar updated/, 'avatar')
+
+  // Limited permissions: controls disabled with a notice.
+  await page.check('.lab-limit input')
+  await page.waitForTimeout(100)
+  await page.click('[data-lab="Ban list"]')
+  await page.locator('[role=dialog] .dlg-notice', { hasText: 'Ban permission' }).waitFor().catch(() => fail('limited: ban list notice missing'))
+  if (await page.locator('[role=dialog] button:has-text("Add ban")').count()) fail('limited: Add ban still offered')
+  await page.screenshot({ path: `${SHOTS}/flow-limited-banlist.png` })
+  await page.keyboard.press('Escape')
+  await page.click('[data-lab="ACL (Gaming)"]')
+  await page.locator('[role=dialog] .dlg-notice', { hasText: 'read only' }).waitFor().catch(() => fail('limited: ACL read-only notice missing'))
+  await page.keyboard.press('Escape')
+  await page.uncheck('.lab-limit input')
+}
+
+for (const [width, height] of [
+  [1280, 800],
+  [400, 760],
+  [320, 640],
+]) {
+  console.log(`viewport ${width}x${height}`)
+  const { page, errors, ctx } = await newPage(width, height)
+  for (const label of await labels(page)) {
+    if (label === 'Context menu' || label === 'Toasts') continue
+    await checkDialog(page, label, width)
+  }
+  await checkContextMenu(page, width)
+  await page.click('[data-lab="Toasts"]')
+  await page.locator('.toast').first().waitFor()
+  await page.screenshot({ path: `${SHOTS}/toasts-${width}.png` })
+  if (width === 1280 || width === 400) {
+    await flows(page)
+  }
+  if (errors.length) fail(`console @${width}: ${errors.join(' | ')}`)
+  await ctx.close()
+}
+
+await browser.close()
+if (failures.length) {
+  console.log(`\n${failures.length} failure(s)`)
+  process.exit(1)
+}
+console.log('\nall dialog checks passed')

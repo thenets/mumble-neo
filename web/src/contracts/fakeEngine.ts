@@ -14,7 +14,9 @@
 import type { ClientCommand, CommandReplies, CommandResult, ResultCode } from './commands'
 import {
   PERM_ALL,
+  PERM_DEFAULT,
   ROOT_CHANNEL,
+  type AclEntry,
   type AclState,
   type Ban,
   type Channel,
@@ -142,6 +144,22 @@ export function fakeUsers(selfName: string): User[] {
 
 type Listeners = { [K in keyof EngineEvents]: Set<(e: EngineEvents[K]) => void> }
 
+/**
+ * SHA-256 where WebCrypto exists; otherwise (an insecure origin such as a dev
+ * server opened by LAN address, where crypto.subtle is undefined) a
+ * deterministic 32-byte FNV-1a stand-in. Only the fake needs this.
+ */
+async function fakeHash(bytes: Uint8Array): Promise<Uint8Array> {
+  if (globalThis.crypto?.subtle) return new Uint8Array(await crypto.subtle.digest('SHA-256', bytes.slice()))
+  const out = new Uint8Array(32)
+  for (let lane = 0; lane < 8; lane++) {
+    let h = (0x811c9dc5 ^ lane) >>> 0
+    for (const b of bytes) h = Math.imul(h ^ b, 0x01000193) >>> 0
+    out.set([h >>> 24, (h >>> 16) & 255, (h >>> 8) & 255, h & 255], lane * 4)
+  }
+  return out
+}
+
 function ok<C extends ClientCommand>(value: CommandReplies[C['type']]): CommandResult<C> {
   return { ok: true, value }
 }
@@ -175,6 +193,7 @@ export class FakeEngine implements Engine {
   private bans: Ban[] = []
   private acls = new Map<ChannelId, AclState>()
   private keys = [FAKE_FINGERPRINT]
+  private tokens: string[] = []
   private gate: GateConfig = { mode: 'vad', thresholdDb: -45, releaseMs: 300, preRollFrames: 2 }
   private transmit: TransmitState = {}
   private local = new Map<SessionId, LocalUserSettings>()
@@ -314,10 +333,12 @@ export class FakeEngine implements Engine {
         if (cmd.id < 1 || cmd.id > 30) return fail('invalid-argument', 'voice target id must be 1..30')
         return ok<typeof cmd>(undefined)
       case 'tokens':
-        this.emitEvent({ kind: 'permission', channel: ROOT_CHANNEL, permissions: PERM_ALL, flush: true })
+        this.tokens = [...cmd.tokens]
+        this.emitEvent({ kind: 'permission', channel: ROOT_CHANNEL, permissions: this.permsFor(ROOT_CHANNEL), flush: true })
         return ok<typeof cmd>(undefined)
       case 'permissionQuery':
-        return ok<typeof cmd>({ channel: cmd.channel, permissions: PERM_ALL })
+        if (!this.channels.has(cmd.channel)) return fail('not-found', 'no such channel')
+        return ok<typeof cmd>({ channel: cmd.channel, permissions: this.permsFor(cmd.channel) })
       case 'aclGet': {
         if (!this.channels.has(cmd.channel)) return fail('not-found', 'no such channel')
         const acl = this.acls.get(cmd.channel) ?? this.defaultAcl(cmd.channel)
@@ -327,7 +348,7 @@ export class FakeEngine implements Engine {
       case 'aclSet':
         if (!this.channels.has(cmd.channel)) return fail('not-found', 'no such channel')
         this.acls.set(cmd.channel, { channel: cmd.channel, inheritAcls: cmd.inheritAcls, groups: cmd.groups, acls: cmd.acls })
-        this.emitEvent({ kind: 'permission', channel: cmd.channel, permissions: PERM_ALL, flush: true })
+        this.emitEvent({ kind: 'permission', channel: cmd.channel, permissions: this.permsFor(cmd.channel), flush: true })
         return ok<typeof cmd>(undefined)
       case 'queryUsers': {
         const hits = this.registered.filter((r) => cmd.ids?.includes(r.userId) || cmd.names?.includes(r.name))
@@ -377,9 +398,22 @@ export class FakeEngine implements Engine {
         this.emitEvent({ kind: 'keyLinkCode', code })
         return ok<typeof cmd>(code)
       }
-      case 'keyList':
-        this.emitEvent({ kind: 'keys', fingerprints: [...this.keys] })
-        return ok<typeof cmd>([...this.keys])
+      case 'keyList': {
+        const own = this.users.get(self)?.userId
+        let fingerprints: string[]
+        if (cmd.userId === undefined || cmd.userId === own) fingerprints = [...this.keys]
+        else {
+          const reg = this.registered.find((r) => r.userId === cmd.userId)
+          if (!reg) return fail('not-found', 'no such user')
+          // Deterministic stand-ins: the online user's own key first, then one per extra key.
+          const online = [...this.users.values()].find((u) => u.userId === cmd.userId)?.fingerprint
+          fingerprints = Array.from({ length: reg.keyCount }, (_, i) =>
+            i === 0 && online ? online : `${reg.userId.toString(16)}${i}`.padStart(64, 'b'),
+          )
+        }
+        this.emitEvent({ kind: 'keys', fingerprints })
+        return ok<typeof cmd>(fingerprints)
+      }
       case 'keyRemove':
         if (!this.keys.includes(cmd.fingerprint)) return fail('not-found', 'no such key')
         if (this.keys.length === 1) return fail('conflict', 'cannot remove the last key')
@@ -455,7 +489,7 @@ export class FakeEngine implements Engine {
   }
 
   async putBlob(kind: BlobKind, bytes: Uint8Array, _mime: string, targetId?: number): Promise<Uint8Array> {
-    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes.slice()))
+    const hash = await fakeHash(bytes)
     if (kind === 'avatar') this.userDelta({ session: targetId || FAKE_SELF_SESSION, avatarHash: hash }, FAKE_SELF_SESSION)
     if (kind === 'comment') this.userDelta({ session: targetId || FAKE_SELF_SESSION, commentHash: hash }, FAKE_SELF_SESSION)
     if (kind === 'description' && targetId !== undefined && this.channels.has(targetId)) {
@@ -536,7 +570,7 @@ export class FakeEngine implements Engine {
       kind: 'sync',
       session: FAKE_SELF_SESSION,
       welcomeText: '**Welcome** to the fake server. Nothing here is real.',
-      rootPermissions: PERM_ALL,
+      rootPermissions: this.permsFor(ROOT_CHANNEL),
       config: { ...FAKE_CONFIG },
       channels: [...this.channels.values()].map((c) => ({ ...c, links: [...c.links] })),
       users: [...this.users.values()].map((u) => ({ ...u })),
@@ -599,6 +633,64 @@ export class FakeEngine implements Engine {
       inputDb: db,
       speakers,
     }
+  }
+
+  /**
+   * Your permissions in a channel, a small model of Mumble's evaluation: you
+   * start with everything (the fake makes you an admin so the whole UI can
+   * be exercised), and only ACLs saved with aclSet change that. Walking from
+   * the root, a channel that does not inherit resets to the defaults, then
+   * each of its own entries that applies (applyHere in the channel itself,
+   * applySubs above it) and matches you grants, then denies, its bits.
+   */
+  private permsFor(ch: ChannelId): number {
+    const chain: ChannelId[] = []
+    for (let c: ChannelId | null | undefined = ch; c !== null && c !== undefined; c = this.channels.get(c)?.parent) {
+      if (chain.includes(c)) break
+      chain.unshift(c)
+    }
+    if (chain[0] !== ROOT_CHANNEL) chain.unshift(ROOT_CHANNEL)
+    let mask = PERM_ALL
+    for (const c of chain) {
+      const acl = this.acls.get(c)
+      if (!acl) continue
+      if (!acl.inheritAcls) mask = PERM_DEFAULT
+      for (const e of acl.acls) {
+        if (e.inherited || !(c === ch ? e.applyHere : e.applySubs) || !this.aclMatches(e, c)) continue
+        mask = (mask | e.grant) & ~e.deny
+      }
+    }
+    return mask
+  }
+
+  private aclMatches(e: AclEntry, ch: ChannelId): boolean {
+    const me = this.users.get(FAKE_SELF_SESSION)
+    if (!me) return false
+    if (e.userId !== undefined) return e.userId === me.userId
+    let g = e.group ?? ''
+    const negate = g.startsWith('!')
+    if (negate) g = g.slice(1)
+    g = g.replace(/^~/, '')
+    let hit: boolean
+    if (g === 'all') hit = true
+    else if (g === 'auth') hit = me.userId !== undefined
+    else if (g === 'in') hit = me.channel === ch
+    else if (g === 'out') hit = me.channel !== ch
+    else if (g.startsWith('$')) hit = me.fingerprint === g.slice(1)
+    else if (g.startsWith('#')) hit = this.tokens.includes(g.slice(1))
+    else {
+      // A named group: members added in this channel or any ancestor's ACL.
+      hit = false
+      for (let c: ChannelId | null | undefined = ch; c !== null && c !== undefined; c = this.channels.get(c)?.parent) {
+        const grp = (this.acls.get(c) ?? this.defaultAcl(c)).groups.find((x) => x.name === g)
+        if (me.userId !== undefined && grp?.add.includes(me.userId)) {
+          hit = true
+          break
+        }
+        if (c === ROOT_CHANNEL) break
+      }
+    }
+    return negate ? !hit : hit
   }
 
   private defaultAcl(ch: ChannelId): AclState {

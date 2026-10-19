@@ -1,14 +1,18 @@
 // Wave 2 (agent 10: UI core) owns this file.
 //
 // The Engine for components (and dialogs) to call: useEngine() inside the
-// tree App renders. Sending a command and surfacing its failure is common
-// enough to have a helper, run(), which shows a failed command's message in
-// the error banner and resolves with the result either way.
+// tree App renders. This is the app's one EngineContext; the dialogs import
+// it through components/dialogs/engineContext.ts. Sending a command and
+// surfacing its failure is common enough to have a helper, run(), which
+// toasts a failed command (PermissionDenied names the permission and the
+// channel) and resolves with the result either way.
 
 import { createContext, useContext } from 'react'
 import type { ClientCommand, CommandResult } from '../contracts/commands'
+import { toastResult } from '../components/Toast'
+import { errorContext } from '../components/dialogs/resultText'
 import type { AppEngine } from '../engineFactory'
-import { dispatch } from './app'
+import { appStore } from './app'
 
 export const EngineContext = createContext<AppEngine | null>(null)
 
@@ -18,9 +22,9 @@ export function useEngine(): AppEngine {
   return engine
 }
 
-/** engine.send, with a failure shown in the error banner. */
-export async function run<C extends ClientCommand>(engine: AppEngine, cmd: C): Promise<CommandResult<C>> {
+/** engine.send, with a failure shown as an error toast. */
+export async function run<C extends ClientCommand>(engine: AppEngine, cmd: C, what?: string): Promise<CommandResult<C>> {
   const r = await engine.send(cmd)
-  if (!r.ok) dispatch({ type: 'notice', message: r.error.message || r.error.code })
+  toastResult(r, what, { ctx: errorContext(appStore.get()) })
   return r
 }

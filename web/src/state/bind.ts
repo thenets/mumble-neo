@@ -5,10 +5,12 @@
 //   settings      -> engine gate, devices, playout
 //   local volumes -> engine.setLocal for each user, by fingerprint
 //   voice-target bindings -> VoiceTarget commands (re-sent when the users
-//     they name come and go, and after every sync)
+//     they name come and go, and after every sync). This is the only code
+//     that sends VoiceTargetSet; the editor dialog just writes settings.
 //   everything    -> window.__mumbleNeo (the e2e debug hook)
 
 import type { VoiceTargetCommand, VoiceTargetEntry } from '../contracts/commands'
+import { toastResult } from '../components/Toast'
 import type { ConnectionStatus } from '../contracts/engine'
 import type { AppEngine, EngineKind } from '../engineFactory'
 import { getLocalVolume, localVolumeStore } from '../settings/localVolumes'
@@ -175,7 +177,10 @@ export function bindEngine(engine: AppEngine, _kind: EngineKind = 'real'): () =>
       if (sentTargets.get(cmd.id) === key) continue
       sentTargets.set(cmd.id, key)
       void engine.send(cmd).then((r) => {
-        if (!r.ok) sentTargets.delete(cmd.id)
+        if (r.ok) return
+        sentTargets.delete(cmd.id)
+        const label = settingsStore.get().voiceTargets.find((b) => b.id === cmd.id)?.label ?? `${cmd.id}`
+        toastResult(r, `Setting voice target “${label}”`)
       })
     }
   }

@@ -1,86 +1,152 @@
-// PLACEHOLDER: replaced by the admin agent (Wave 2, agent 11), whose
-// components/ContextMenu.tsx wins on merge. It exists so the core UI compiles
-// and its context menus can be exercised before that lands.
+// The context menu opened with showContextMenu(). Mount <ContextMenu /> once.
 //
-// Contract: rendered once by App.tsx; reads state/contextMenu.ts
-// (useContextMenu / hideContextMenu).
+// role="menu" with roving focus: arrows / Home / End move, Enter / Space
+// select, a letter jumps to the next item starting with it, Escape / Tab /
+// a click elsewhere / scroll / resize close it. It is clamped into the viewport
+// (flipping left/up when it would overflow) and focus returns to whatever had
+// it before.
 
-import { useEffect, useRef } from 'react'
-import { hideContextMenu, useContextMenu } from '../state/contextMenu'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { hideContextMenu, useContextMenu, type MenuItem } from '../state/contextMenu'
+
+const MARGIN = 8
+
+type Actionable = Extract<MenuItem, { label: string }>
+const isItem = (m: MenuItem): m is Actionable => !('separator' in m)
+
+/** Where to put a w×h menu opened at (x, y) in a vw×vh viewport (pure; tested). */
+export function clampMenu(x: number, y: number, w: number, h: number, vw: number, vh: number): { left: number; top: number } {
+  let left = x
+  let top = y
+  if (left + w > vw - MARGIN) left = Math.max(MARGIN, x - w)
+  if (left + w > vw - MARGIN) left = Math.max(MARGIN, vw - MARGIN - w)
+  if (top + h > vh - MARGIN) top = Math.max(MARGIN, y - h)
+  if (top + h > vh - MARGIN) top = Math.max(MARGIN, vh - MARGIN - h)
+  return { left: Math.max(MARGIN, left), top: Math.max(MARGIN, top) }
+}
 
 export function ContextMenu() {
   const menu = useContextMenu()
+  if (!menu) return null
+  // Re-mount per opening so focus and position reset.
+  return <MenuView key={`${menu.x},${menu.y},${menu.items.length}`} x={menu.x} y={menu.y} items={menu.items} />
+}
+
+function MenuView({ x, y, items }: { x: number; y: number; items: MenuItem[] }) {
   const ref = useRef<HTMLDivElement>(null)
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
+  const prevFocus = useRef<HTMLElement | null>(null)
+
+  useLayoutEffect(() => {
+    prevFocus.current = document.activeElement as HTMLElement | null
+    const el = ref.current!
+    const r = el.getBoundingClientRect()
+    setPos(clampMenu(x, y, r.width, r.height, window.innerWidth, window.innerHeight))
+    return () => {
+      const p = prevFocus.current
+      if (p && p.isConnected) p.focus({ preventScroll: true })
+    }
+  }, [x, y])
+
+  useLayoutEffect(() => {
+    if (pos) buttons()[0]?.focus({ preventScroll: true })
+  }, [pos])
 
   useEffect(() => {
-    if (!menu) return
     const onDown = (e: PointerEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) hideContextMenu()
+      if (!ref.current?.contains(e.target as Node)) hideContextMenu()
     }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') hideContextMenu()
-    }
-    window.addEventListener('pointerdown', onDown, true)
-    window.addEventListener('keydown', onKey)
-    window.addEventListener('blur', hideContextMenu)
-    ref.current?.querySelector<HTMLButtonElement>('button:not([disabled])')?.focus()
+    const close = () => hideContextMenu()
+    document.addEventListener('pointerdown', onDown, true)
+    window.addEventListener('resize', close)
+    window.addEventListener('blur', close)
+    document.addEventListener('scroll', close, true)
     return () => {
-      window.removeEventListener('pointerdown', onDown, true)
-      window.removeEventListener('keydown', onKey)
-      window.removeEventListener('blur', hideContextMenu)
+      document.removeEventListener('pointerdown', onDown, true)
+      window.removeEventListener('resize', close)
+      window.removeEventListener('blur', close)
+      document.removeEventListener('scroll', close, true)
     }
-  }, [menu])
+  }, [])
 
-  if (!menu) return null
-  const left = Math.max(4, Math.min(menu.x, window.innerWidth - 228))
-  const top = Math.max(4, Math.min(menu.y, window.innerHeight - menu.items.length * 34 - 12))
-  return (
+  const buttons = () => [...(ref.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not([aria-disabled="true"])') ?? [])]
+
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    const list = buttons()
+    const i = list.indexOf(document.activeElement as HTMLButtonElement)
+    const move = (to: number) => {
+      e.preventDefault()
+      list[(to + list.length) % list.length]?.focus()
+    }
+    switch (e.key) {
+      case 'ArrowDown':
+        return move(i + 1)
+      case 'ArrowUp':
+        return move(i < 0 ? list.length - 1 : i - 1)
+      case 'Home':
+        return move(0)
+      case 'End':
+        return move(list.length - 1)
+      case 'Escape':
+        e.preventDefault()
+        e.stopPropagation()
+        hideContextMenu()
+        return
+      case 'Tab':
+        e.preventDefault()
+        hideContextMenu()
+        return
+      default:
+        if (e.key.length === 1 && /\S/.test(e.key)) {
+          const k = e.key.toLowerCase()
+          for (let n = 1; n <= list.length; n++) {
+            const b = list[(i + n) % list.length]!
+            if (b.textContent?.trim().toLowerCase().startsWith(k)) {
+              e.preventDefault()
+              b.focus()
+              return
+            }
+          }
+        }
+    }
+  }
+
+  const select = (item: Actionable) => {
+    if (item.disabled) return
+    hideContextMenu()
+    item.onSelect()
+  }
+
+  return createPortal(
     <div
       ref={ref}
       className="context-menu"
       role="menu"
-      style={{
-        position: 'fixed',
-        left,
-        top,
-        zIndex: 60,
-        minWidth: 200,
-        maxWidth: 224,
-        padding: 6,
-        background: 'var(--bg-deepest)',
-        borderRadius: 'var(--radius)',
-        boxShadow: 'var(--shadow)',
-        display: 'flex',
-        flexDirection: 'column',
-      }}
+      aria-orientation="vertical"
+      data-modal-keep=""
+      style={pos ? { left: pos.left, top: pos.top } : { left: x, top: y, visibility: 'hidden' }}
+      onKeyDown={onKeyDown}
+      onContextMenu={(e) => e.preventDefault()}
     >
-      {menu.items.map((it, i) =>
-        'separator' in it ? (
-          <div key={i} role="separator" style={{ height: 1, margin: '4px 6px', background: 'rgb(255 255 255 / 0.08)' }} />
-        ) : (
+      {items.map((item, i) =>
+        isItem(item) ? (
           <button
             key={i}
             type="button"
             role="menuitem"
-            disabled={it.disabled}
-            className="context-menu-item"
-            style={{
-              textAlign: 'left',
-              padding: '6px 10px',
-              borderRadius: 4,
-              color: it.danger ? 'var(--danger)' : undefined,
-              opacity: it.disabled ? 0.45 : 1,
-              cursor: it.disabled ? 'default' : 'pointer',
-            }}
-            onClick={() => {
-              hideContextMenu()
-              it.onSelect()
-            }}
+            tabIndex={-1}
+            className={`context-menu-item${item.danger ? ' is-danger' : ''}`}
+            aria-disabled={item.disabled ? 'true' : undefined}
+            onClick={() => select(item)}
           >
-            {it.label}
+            {item.label}
           </button>
+        ) : (
+          <div key={i} role="separator" className="context-menu-separator" />
         ),
       )}
-    </div>
+    </div>,
+    document.body,
   )
 }

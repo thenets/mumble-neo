@@ -14,7 +14,8 @@ import { run, useEngine } from '../state/engine'
 import { setUi, useUi, type ChatTarget } from '../state/ui'
 import { useSetting } from '../settings/useSettings'
 import { Avatar, blobInfo } from './Avatar'
-import { Markdown } from './Markdown'
+import { Markdown } from './dialogs/markdown'
+import { toast } from './Toast'
 
 export function ChatPanel() {
   const engine = useEngine()
@@ -55,7 +56,7 @@ export function ChatPanel() {
     const text = draft.trim()
     if (!text || !self) return
     if (text.length > maxLength) {
-      dispatch({ type: 'notice', message: `Messages are limited to ${maxLength} characters.` })
+      toast(`Messages are limited to ${maxLength} characters.`, { kind: 'error' })
       return
     }
     const cmd: TextCommand = { type: 'text', message: text }
@@ -217,7 +218,7 @@ const Message = memo(function Message({ line, grouped, mention }: { line: ChatLi
             {targetLabel ? <span className="msg-scope">{targetLabel}</span> : null}
           </div>
         )}
-        <Markdown text={line.text} className="msg-text md" />
+        <Markdown text={line.text} className="msg-text" />
         {line.attachments?.length ? (
           <div className="msg-attachments">
             {line.attachments.map((h, i) => (

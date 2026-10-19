@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { FAKE_CONFIG, fakeChannels, fakeUsers } from '../contracts/fakeEngine'
-import { PERM_ALL, ROOT_CHANNEL, type ServerEvent } from '../contracts/domain'
+import { Perm, PERM_ALL, ROOT_CHANNEL, type ServerEvent } from '../contracts/domain'
 import { initialState, MAX_CHAT_LINES, reduce, type Action, type AppState } from './reducer'
 
 const ev = (event: ServerEvent): Action => ({ type: 'event', event })
@@ -130,6 +130,18 @@ describe('reducer: deltas', () => {
     expect(s.permissions.has(2)).toBe(false)
     expect(s.permissions.get(4)).toBe(0x3)
     expect(s.permissions.get(ROOT_CHANNEL)).toBe(PERM_ALL)
+  })
+
+  it('strips the Cached bit from every mask it records', () => {
+    let s = reduce(
+      initialState,
+      ev({ kind: 'sync', session: 1, welcomeText: '', rootPermissions: PERM_ALL | Perm.Cached, config: FAKE_CONFIG, channels: fakeChannels(), users: fakeUsers('Zed'), version: 1 }),
+    )
+    expect(s.permissions.get(ROOT_CHANNEL)).toBe(PERM_ALL)
+    s = reduce(s, ev({ kind: 'permission', channel: 2, permissions: 0xf | Perm.Cached, flush: false }))
+    expect(s.permissions.get(2)).toBe(0xf)
+    s = reduce(s, { type: 'permission', channel: 3, permissions: 0x3 | Perm.Cached })
+    expect(s.permissions.get(3)).toBe(0x3)
   })
 })
 

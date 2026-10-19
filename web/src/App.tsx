@@ -11,22 +11,24 @@
 //   workspace         rail + chat + members, or the settings page; a
 //                     ConnectionBanner while reconnecting
 //
-// Dialogs, the context menu and the local-volume popover are rendered once
-// here and opened through their stores.
+// Dialogs, the context menu, the local-volume popover and the toasts are
+// rendered once here and opened through their stores (a failed command is a
+// toast: state/engine.ts run()).
 
 import { useCallback, useEffect, useState } from 'react'
 import { probeCompat, type CompatReport } from './compat/probe'
 import { ChannelTree } from './components/ChannelTree'
 import { ChatPanel } from './components/ChatPanel'
-import { ConnectionBanner, ListenOnlyBanner, NoticeBanner } from './components/ConnectionBanner'
+import { ConnectionBanner, ListenOnlyBanner } from './components/ConnectionBanner'
 import { ContextMenu } from './components/ContextMenu'
 import { DialogHost } from './components/DialogHost'
 import { Drawer, DrawerToggle, Scrim, useNarrow } from './components/Drawer'
 import { JoinScreen } from './components/JoinScreen'
 import { LocalVolumePopover } from './components/LocalVolumePopover'
-import { plainText } from './components/markdown'
+import { markdownToText } from './components/dialogs/markdown'
 import { MemberList } from './components/MemberList'
 import { SettingsPage } from './components/SettingsPage'
+import { ToastHost } from './components/Toast'
 import { UnsupportedScreen } from './components/UnsupportedScreen'
 import { toggleDeaf, toggleMute, UserTile } from './components/UserTile'
 import type { ConnectOptions } from './contracts/engine'
@@ -64,6 +66,7 @@ export default function App({ engine, kind }: { engine: AppEngine; kind: EngineK
       <DialogHost />
       <ContextMenu />
       <LocalVolumePopover />
+      <ToastHost />
     </EngineContext.Provider>
   )
 }
@@ -163,9 +166,7 @@ function Shell({ listenOnly }: { listenOnly: boolean }) {
   const engine = useEngine()
   const view = useUi((s) => s.view)
   const diagnosticsOpen = useUi((s) => s.diagnosticsOpen)
-  const notice = useApp((s) => s.notice)
   const [listenOnlyDismissed, setListenOnlyDismissed] = useState(false)
-  const clearNotice = useCallback(() => dispatch({ type: 'notice', message: null }), [])
   useHotkeys(engine)
 
   return (
@@ -184,7 +185,6 @@ function Shell({ listenOnly }: { listenOnly: boolean }) {
       )}
 
       <div className="app-alerts">
-        {notice ? <NoticeBanner key={notice} message={notice} onClose={clearNotice} /> : null}
         {diagnosticsOpen && view === 'conversation' ? <DiagnosticsPanel /> : null}
       </div>
 
@@ -207,7 +207,7 @@ function Workspace() {
   const channelName = useApp((s) => (channelId === null ? '' : (s.channels.get(channelId)?.name ?? '')))
   const topic = useApp((s) => {
     const d = channelId === null ? undefined : s.channels.get(channelId)?.description
-    return d ? plainText(d).slice(0, 200) : (s.config?.serverName ?? '')
+    return d ? markdownToText(d).replace(/\s+/g, ' ').slice(0, 200) : (s.config?.serverName ?? '')
   })
   const count = useApp((s) => {
     let n = 0

@@ -2,7 +2,7 @@
 //
 // The context menus of the channel tree and the roster. Items are filtered
 // by what the store knows of your permissions; the server still has the last
-// word and a denied request shows its message in the error banner.
+// word and a denied request shows as an error toast (state/engine.ts run()).
 
 import { Perm, ROOT_CHANNEL, type ChannelId, type SessionId } from '../contracts/domain'
 import type { AppEngine } from '../engineFactory'
@@ -14,11 +14,18 @@ import { messageUser, setUi } from '../state/ui'
 
 const SEP: MenuItem = { separator: true }
 
-/** Ask for a channel's permissions once, so the next menu is accurate. */
+const pendingQueries = new Set<ChannelId>()
+
+/**
+ * Ask for a channel's permissions once, so the next menu (or dialog) is
+ * accurate. Concurrent askers share one in-flight PermissionQuery.
+ */
 export function ensurePermissions(engine: AppEngine, channel: ChannelId): void {
   const s = appStore.get()
-  if (permissionKnown(s, channel) || s.status.phase !== 'connected') return
+  if (permissionKnown(s, channel) || s.status.phase !== 'connected' || pendingQueries.has(channel)) return
+  pendingQueries.add(channel)
   void engine.send({ type: 'permissionQuery', channel }).then((r) => {
+    pendingQueries.delete(channel)
     if (r.ok) dispatch({ type: 'permission', channel: r.value.channel, permissions: r.value.permissions })
   })
 }
@@ -141,6 +148,7 @@ export function userMenu(engine: AppEngine, session: SessionId, anchor: { x: num
       onSelect: () => void run(engine, { type: 'register', session }),
     },
     { label: 'Information…', onSelect: () => openDialog({ kind: 'userInfo', session }) },
+    ...(u.comment || u.commentHash ? [{ label: 'View comment…', onSelect: () => openDialog({ kind: 'comment', session }) }] : []),
     ...(resetContent
       ? [
           {

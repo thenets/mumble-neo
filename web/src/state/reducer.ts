@@ -7,6 +7,7 @@
 // (talking.ts, stats.ts) so they never touch this state.
 
 import {
+  Perm,
   ROOT_CHANNEL,
   type Channel,
   type ChannelDelta,
@@ -34,7 +35,7 @@ export interface AppState {
   welcomeText: string
   channels: ReadonlyMap<ChannelId, Channel>
   users: ReadonlyMap<SessionId, User>
-  /** Your permissions per channel, as far as the server told us. */
+  /** Your permissions per channel, as far as the server told us (Cached bit stripped). */
   permissions: ReadonlyMap<ChannelId, number>
   /** state_version of the last applied delta. */
   version: number
@@ -42,8 +43,6 @@ export interface AppState {
   chatSeq: number
   /** The error that sent us back to the join screen. */
   joinError: ClientError | null
-  /** A transient error banner (failed command and the like). */
-  notice: string | null
 }
 
 export const initialState: AppState = {
@@ -59,7 +58,6 @@ export const initialState: AppState = {
   chat: [],
   chatSeq: 0,
   joinError: null,
-  notice: null,
 }
 
 export type Action =
@@ -69,7 +67,6 @@ export type Action =
   | { type: 'chat'; line: Omit<ChatLine, 'id'> }
   | { type: 'system'; text: string }
   | { type: 'permission'; channel: ChannelId; permissions: number }
-  | { type: 'notice'; message: string | null }
   /** connect() was called: forget the last join error. */
   | { type: 'connecting' }
 
@@ -107,11 +104,9 @@ export function reduce(state: AppState, action: Action): AppState {
       return systemLine(state, action.text)
     case 'permission': {
       const permissions = new Map(state.permissions)
-      permissions.set(action.channel, action.permissions)
+      permissions.set(action.channel, action.permissions & ~Perm.Cached)
       return { ...state, permissions }
     }
-    case 'notice':
-      return state.notice === action.message ? state : { ...state, notice: action.message }
     case 'connecting':
       return { ...state, joinError: null }
   }
@@ -121,7 +116,7 @@ function applyStatus(state: AppState, status: ConnectionStatus): AppState {
   switch (status.phase) {
     case 'idle':
       // Back to the join screen: the world is gone, the reason stays.
-      return { ...state, ...EMPTY_WORLD, status, joinError: status.error ?? null, chat: [], notice: null }
+      return { ...state, ...EMPTY_WORLD, status, joinError: status.error ?? null, chat: [] }
     case 'unsupported':
       return { ...state, ...EMPTY_WORLD, status }
     case 'reconnecting':
@@ -153,7 +148,7 @@ function applyEvent(state: AppState, e: ServerEvent): AppState {
         welcomeText: e.welcomeText,
         channels: new Map(e.channels.map((c) => [c.id, normalizeChannel(c)])),
         users: new Map(e.users.map((u) => [u.session, normalizeUser(u)])),
-        permissions: new Map([[ROOT_CHANNEL, e.rootPermissions]]),
+        permissions: new Map([[ROOT_CHANNEL, e.rootPermissions & ~Perm.Cached]]),
         version: e.version,
         joinError: null,
       }
@@ -232,7 +227,7 @@ function applyEvent(state: AppState, e: ServerEvent): AppState {
         // A flush drops cached channel bits; root stays until the server says otherwise.
         permissions.set(ROOT_CHANNEL, state.permissions.get(ROOT_CHANNEL)!)
       }
-      permissions.set(e.channel, e.permissions)
+      permissions.set(e.channel, e.permissions & ~Perm.Cached)
       return { ...state, permissions }
     }
     default:
