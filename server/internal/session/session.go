@@ -59,6 +59,11 @@ type Options struct {
 
 	// HelloTimeout / AuthTimeout override the handshake deadlines (tests).
 	HelloTimeout, AuthTimeout time.Duration
+	// UploadGrace, UploadCheckEvery and UploadMinRate override the blob
+	// upload throughput floor (tests): after UploadGrace, every
+	// UploadCheckEvery must have brought UploadMinRate bytes/s.
+	UploadGrace, UploadCheckEvery time.Duration
+	UploadMinRate                 int
 }
 
 // Handshake deadlines.
@@ -87,6 +92,7 @@ type Manager struct {
 	admitted atomic.Int64
 	wg       sync.WaitGroup
 	closed   atomic.Bool
+	blobs    blobLimits
 }
 
 var _ transport.Handler = (*Manager)(nil)

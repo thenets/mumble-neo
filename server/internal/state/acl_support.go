@@ -19,7 +19,7 @@ const (
 	aclMaxGroupExpr    = 256
 	aclMaxTokens       = 64
 	aclMaxTokenLen     = 256
-	aclMaxQueryUsers   = 1024
+	aclMaxQueryUsers   = 64
 )
 
 // aclSpecialGroups are the built-in group names a channel may not define.

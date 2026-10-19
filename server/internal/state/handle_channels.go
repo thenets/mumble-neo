@@ -101,13 +101,16 @@ func (a *Actor) handleChannelCreate(k *call, m *pb.ChannelCreate) *Status {
 	// joins its admin group (murmur does the same).
 	aclChanged := false
 	if !m.Temporary && k.c.userID != model.NoUser && !a.has(k.c, id, model.PermWrite) {
-		ch.acl.Groups = []model.Group{{Name: store.AdminGroup, Inherit: true, Inheritable: true, Add: []model.UserID{k.c.userID}}}
+		next := ch.acl
+		next.Groups = []model.Group{{Name: store.AdminGroup, Inherit: true, Inheritable: true, Add: []model.UserID{k.c.userID}}}
 		ctx, cancel := a.storeCtx()
-		if err := a.opts.Store.SetACL(ctx, id, ch.acl); err != nil {
+		if err := a.opts.Store.SetACL(ctx, id, next); err != nil {
 			a.log.Error("state: creator admin group", "channel", id, "err", err)
+		} else {
+			ch.acl = next
+			aclChanged = true
 		}
 		cancel()
-		aclChanged = true
 	}
 
 	a.deltaEach(func(v *client) *pb.ServerMessage {

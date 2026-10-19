@@ -12,6 +12,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // Config is the complete server configuration.
@@ -44,24 +45,29 @@ type Config struct {
 	MaxUsers          uint32   // -max-users
 
 	// Limits.
-	MaxBandwidth           uint32 // -max-bandwidth: bits/s of voice per user
-	TextMessageLength      uint32 // -text-message-length: bytes
-	MaxAvatarBytes         uint32 // -max-avatar-bytes
-	MaxAttachmentBytes     uint32 // -max-attachment-bytes
-	MaxCommentLength       uint32 // -max-comment-length: bytes, also for channel descriptions
-	InlineTextThreshold    uint32 // -inline-text-threshold: longer comments/descriptions are sent by hash
-	MessageLimit           uint32 // -message-limit: text messages per second
-	MessageBurst           uint32 // -message-burst
-	PluginMessageLimit     uint32 // -plugin-message-limit: plugin messages per second
-	PluginMessageBurst     uint32 // -plugin-message-burst
-	ChannelNestingLimit    uint32 // -channel-nesting-limit
-	ChannelCountLimit      uint32 // -channel-count-limit
-	MaxListenersPerChannel uint32 // -max-listeners-per-channel: 0 = unlimited
-	MaxListenersPerUser    uint32 // -max-listeners-per-user: 0 = unlimited
-	UsernameRegex          string // -username-regex
-	ChannelNameRegex       string // -channel-name-regex
-	DefaultChannel         uint32 // -default-channel: where new users land
-	RememberChannel        bool   // -remember-channel: registered users return to their last channel
+	MaxBandwidth       uint32 // -max-bandwidth: bits/s of voice per user
+	TextMessageLength  uint32 // -text-message-length: bytes
+	MaxAvatarBytes     uint32 // -max-avatar-bytes
+	MaxAttachmentBytes uint32 // -max-attachment-bytes
+	// Blob uploads and storage.
+	BlobUploadBytesPerMinute uint32        // -blob-upload-bytes-per-minute: per session, 0 = unlimited
+	BlobUploadsInFlightBytes uint64        // -blob-uploads-in-flight-bytes: declared bytes of all running uploads, 0 = unlimited
+	BlobStoreMaxBytes        uint64        // -blob-store-max-bytes: total stored blob bytes, 0 = unlimited
+	BlobGCAge                time.Duration // -blob-gc-age: unreferenced blobs unused this long are deleted
+	MaxCommentLength         uint32        // -max-comment-length: bytes, also for channel descriptions
+	InlineTextThreshold      uint32        // -inline-text-threshold: longer comments/descriptions are sent by hash
+	MessageLimit             uint32        // -message-limit: text messages per second
+	MessageBurst             uint32        // -message-burst
+	PluginMessageLimit       uint32        // -plugin-message-limit: plugin messages per second
+	PluginMessageBurst       uint32        // -plugin-message-burst
+	ChannelNestingLimit      uint32        // -channel-nesting-limit
+	ChannelCountLimit        uint32        // -channel-count-limit
+	MaxListenersPerChannel   uint32        // -max-listeners-per-channel: 0 = unlimited
+	MaxListenersPerUser      uint32        // -max-listeners-per-user: 0 = unlimited
+	UsernameRegex            string        // -username-regex
+	ChannelNameRegex         string        // -channel-name-regex
+	DefaultChannel           uint32        // -default-channel: where new users land
+	RememberChannel          bool          // -remember-channel: registered users return to their last channel
 
 	// Client suggestions.
 	AllowRecording    bool // -allow-recording
@@ -79,30 +85,34 @@ type Config struct {
 // Default returns the configuration used when no flag is given.
 func Default() Config {
 	return Config{
-		Listen:                 ":8443",
-		DataDir:                "data",
-		ServerName:             "mumble-neo",
-		MaxUsers:               100,
-		MaxBandwidth:           72000,
-		TextMessageLength:      5000,
-		MaxAvatarBytes:         128 << 10,
-		MaxAttachmentBytes:     4 << 20,
-		MaxCommentLength:       5000,
-		InlineTextThreshold:    128,
-		MessageLimit:           1,
-		MessageBurst:           5,
-		PluginMessageLimit:     4,
-		PluginMessageBurst:     15,
-		ChannelNestingLimit:    10,
-		ChannelCountLimit:      1000,
-		MaxListenersPerChannel: 0,
-		MaxListenersPerUser:    0,
-		UsernameRegex:          `[ \-=\w\[\]\{\}\(\)\@\|\.]+`,
-		ChannelNameRegex:       `[ \-=\w\#\[\]\{\}\(\)\@\|]+`,
-		DefaultChannel:         0,
-		RememberChannel:        true,
-		LogLevel:               "info",
-		LogFormat:              "text",
+		Listen:                   ":8443",
+		DataDir:                  "data",
+		ServerName:               "mumble-neo",
+		MaxUsers:                 100,
+		MaxBandwidth:             72000,
+		TextMessageLength:        5000,
+		MaxAvatarBytes:           128 << 10,
+		MaxAttachmentBytes:       4 << 20,
+		BlobUploadBytesPerMinute: 8 << 20,
+		BlobUploadsInFlightBytes: 64 << 20,
+		BlobStoreMaxBytes:        1 << 30,
+		BlobGCAge:                6 * time.Hour,
+		MaxCommentLength:         5000,
+		InlineTextThreshold:      128,
+		MessageLimit:             1,
+		MessageBurst:             5,
+		PluginMessageLimit:       4,
+		PluginMessageBurst:       15,
+		ChannelNestingLimit:      10,
+		ChannelCountLimit:        1000,
+		MaxListenersPerChannel:   0,
+		MaxListenersPerUser:      0,
+		UsernameRegex:            `[ \-=\w\[\]\{\}\(\)\@\|\.]+`,
+		ChannelNameRegex:         `[ \-=\w\#\[\]\{\}\(\)\@\|]+`,
+		DefaultChannel:           0,
+		RememberChannel:          true,
+		LogLevel:                 "info",
+		LogFormat:                "text",
 	}
 }
 
@@ -135,6 +145,10 @@ func (c *Config) RegisterFlags(fs *flag.FlagSet) {
 	uintVar(fs, &c.TextMessageLength, "text-message-length", "maximum text message length, bytes")
 	uintVar(fs, &c.MaxAvatarBytes, "max-avatar-bytes", "maximum avatar size, bytes")
 	uintVar(fs, &c.MaxAttachmentBytes, "max-attachment-bytes", "maximum attachment size, bytes")
+	uintVar(fs, &c.BlobUploadBytesPerMinute, "blob-upload-bytes-per-minute", "blob upload bytes per minute per session (0 = unlimited)")
+	fs.Uint64Var(&c.BlobUploadsInFlightBytes, "blob-uploads-in-flight-bytes", c.BlobUploadsInFlightBytes, "declared bytes of all blob uploads in progress (0 = unlimited)")
+	fs.Uint64Var(&c.BlobStoreMaxBytes, "blob-store-max-bytes", c.BlobStoreMaxBytes, "total bytes of stored blobs (0 = unlimited)")
+	fs.DurationVar(&c.BlobGCAge, "blob-gc-age", c.BlobGCAge, "delete unreferenced blobs not stored or fetched for this long")
 	uintVar(fs, &c.MaxCommentLength, "max-comment-length", "maximum comment / channel description length, bytes")
 	uintVar(fs, &c.InlineTextThreshold, "inline-text-threshold", "comments/descriptions longer than this are sent by hash")
 	uintVar(fs, &c.MessageLimit, "message-limit", "text messages per second per user")
@@ -236,6 +250,12 @@ func (c *Config) Validate() error {
 	if c.MaxAvatarBytes > 16<<20 || c.MaxAttachmentBytes > 256<<20 {
 		bad("-max-avatar-bytes (<= 16 MiB) or -max-attachment-bytes (<= 256 MiB) too large")
 	}
+	if c.BlobUploadsInFlightBytes != 0 && c.BlobUploadsInFlightBytes < uint64(c.MaxBlobBytes()) {
+		bad("-blob-uploads-in-flight-bytes must be 0 or at least the largest blob limit (%d)", c.MaxBlobBytes())
+	}
+	if c.BlobGCAge < time.Minute {
+		bad("-blob-gc-age must be at least 1m")
+	}
 	if c.MessageBurst == 0 || c.PluginMessageBurst == 0 {
 		bad("-message-burst and -plugin-message-burst must be at least 1")
 	}
@@ -259,6 +279,11 @@ func (c *Config) Validate() error {
 		bad("-log-format %q: want text or json", c.LogFormat)
 	}
 	return errors.Join(errs...)
+}
+
+// MaxBlobBytes is the largest blob any upload purpose allows.
+func (c *Config) MaxBlobBytes() uint32 {
+	return max(c.MaxAvatarBytes, c.MaxAttachmentBytes, c.MaxCommentLength)
 }
 
 // Welcome returns the welcome text, reading WelcomeTextFile when set.

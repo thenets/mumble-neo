@@ -108,10 +108,13 @@ is mutated. Last-seen goes through `a.seen.Record(model.UserSeen{...})`.
 
 - `&Func{Fn: func(a *Actor){...}}` runs code on the actor (tests, blob
   handlers reading state via `Actor.Submit`).
-- `BlobUploaded` → `handleBlobUploaded` (handle_blobs.go) returns the Result.
+- `BlobCheck` → `handleBlobCheck` (handle_blobs.go): the upload permission
+  check (`checkBlobPurpose`), asked before the body is read.
+- `BlobUploaded` → `handleBlobUploaded` (handle_blobs.go) returns the Result;
+  a refused `Fresh` upload is deleted unless live state uses it.
 - The session layer rate-limits text (`message_limit/burst`), plugin data
   (`plugin_message_limit/burst`), Ping (5/s, burst 20), VoiceTargetSet (2/s,
-  burst 32) and everything else
+  burst 32), QueryUsers (2/s, burst 10) and everything else
   (20/s, burst 100) before requests reach the actor, answering `RATE_LIMITED`.
 
 ## Tests

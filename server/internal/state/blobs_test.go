@@ -216,7 +216,7 @@ func TestBlobAttachmentRecorded(t *testing.T) {
 
 func TestPruneBlobs(t *testing.T) {
 	h := newHarness(t, nil)
-	old := time.Now().Add(-BlobGCAge - 24*time.Hour)
+	old := time.Now().Add(-h.cfg.BlobGCAge - 24*time.Hour)
 	put := func(s string) model.Hash {
 		hash := model.Hash(sha256.Sum256([]byte(s)))
 		if err := h.st.PutBlob(ctxT(t), model.Blob{Hash: hash, Mime: "text/plain", Data: []byte(s), Created: old}); err != nil {

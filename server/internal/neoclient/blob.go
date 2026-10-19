@@ -10,6 +10,7 @@ import (
 
 	"github.com/mumble-neo/server/internal/pb"
 	"github.com/mumble-neo/server/internal/wire"
+	"github.com/quic-go/webtransport-go"
 )
 
 // BlobGet fetches a blob on a 0x01 stream. A non-OK header comes back with
@@ -87,18 +88,62 @@ func (c *Client) BlobPutRaw(ctx context.Context, put *pb.BlobPut, data []byte) (
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.Write(append(b, data...)); err != nil {
-		return nil, err
-	}
-	if err := s.Close(); err != nil {
-		return nil, err
+	// The server may answer from the header alone and stop reading the
+	// body (STOP_SENDING): a failed write still leaves its Result to read.
+	_, werr := s.Write(append(b, data...))
+	if werr == nil {
+		werr = s.Close()
 	}
 	res := &pb.Result{}
 	if err := wire.NewReader(s).Read(res); err != nil {
+		if werr != nil {
+			return nil, werr
+		}
 		return nil, fmt.Errorf("neoclient: blob put result: %w", err)
 	}
 	if res.Code != pb.Code_CODE_OK {
 		return res, &ResultError{Result: res}
+	}
+	return res, nil
+}
+
+// BlobUpload is an upload stream whose body the caller writes itself (tests
+// of slow, partial or refused uploads).
+type BlobUpload struct {
+	s *webtransport.Stream
+}
+
+// BlobPutOpen opens a 0x02 stream and writes the kind byte and put.
+func (c *Client) BlobPutOpen(ctx context.Context, put *pb.BlobPut) (*BlobUpload, error) {
+	s, err := c.sess.OpenStreamSync(ctx)
+	if err != nil {
+		return nil, err
+	}
+	b, err := wire.AppendFrame([]byte{byte(wire.StreamBlobPut)}, put)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.Write(b); err != nil {
+		return nil, err
+	}
+	return &BlobUpload{s: s}, nil
+}
+
+// Write sends body bytes.
+func (u *BlobUpload) Write(p []byte) (int, error) { return u.s.Write(p) }
+
+// Finish sends the FIN.
+func (u *BlobUpload) Finish() error { return u.s.Close() }
+
+// Result waits up to within for the server's Result (any code). The stream
+// is released afterwards.
+func (u *BlobUpload) Result(within time.Duration) (*pb.Result, error) {
+	defer u.s.CancelRead(0)
+	defer u.s.CancelWrite(0)
+	_ = u.s.SetReadDeadline(time.Now().Add(within))
+	res := &pb.Result{}
+	if err := wire.NewReader(u.s).Read(res); err != nil {
+		return nil, fmt.Errorf("neoclient: blob put result: %w", err)
 	}
 	return res, nil
 }

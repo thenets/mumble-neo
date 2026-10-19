@@ -129,6 +129,12 @@ a `ServerMessage{req, state_version, oneof msg}`.
   `ChannelCreate`'s OK carries `channel_id`, `RegisterUser`'s carries `session`.
 - `CODE_PERMISSION_DENIED` carries the missing permission bit in `permission`
   and the channel in `channel_id`.
+- `QueryUsers` resolves at most **64** ids and names in total (more is
+  `CODE_INVALID_ARGUMENT`) and is rate limited to 2/s with a burst of 10
+  (`CODE_RATE_LIMITED`).
+- `AclSet` takes at most 512 entries, 256 groups and **4096 group members in
+  total** (`add` plus `remove` over all groups); more is `CODE_INVALID_ARGUMENT`.
+  User ids that are not registered are dropped.
 - State changes caused by a request arrive as ordinary deltas (with
   `req = 0`), to every affected client including the requester, typically
   **before** the `Result`.
@@ -186,27 +192,39 @@ Example: authority `h:1`, challenge `AA×32`, server_id `BB×16`:
 ### Admission checks, in order
 
 1. signature (and key type `KEY_TYPE_ECDSA_P256_SHA256`) → `BAD_SIGNATURE`
-2. bans (address prefix or fingerprint) → `BANNED` (+ `ban_expires_unix`)
+2. bans (address prefix or fingerprint) → `BANNED` (+ `ban_expires_unix`);
+   an `-admin-fingerprints` superuser is never refused by a ban
 3. `key_link_code` / `admin_bootstrap_token`, when given → `INVALID_LINK_CODE`
 4. registered fingerprint → admitted under the registered name, **skips the password**
 5. server password (unregistered only) → `WRONG_SERVER_PASSWORD`
-6. `-registered-only` → `REGISTERED_ONLY`
+6. `-registered-only` → `REGISTERED_ONLY`; an `-admin-fingerprints` superuser
+   skips 5 and 6
 7. username (`-username-regex`, not a registered user's name, not online) → `INVALID_USERNAME` / `USERNAME_IN_USE`
 8. `-max-users` → `SERVER_FULL`
 
 The same fingerprint already online is disconnected with
 `REMOVE_REASON_REPLACED` (close `204`) and the new session proceeds.
 
+`Kick{ban: true}` bans the target's fingerprint and address; when the target
+is registered it also bans every other key of the account (fingerprint only)
+and voids the account's pending key link codes.
+
 ### Bootstrap admin
 
 On first start with an empty database the server logs a one-time
 `admin_bootstrap_token` (or uses `-admin-token`). The first identity to
 present it in `Authenticate.admin_bootstrap_token` is registered and added to
-the root channel's `admin` group; the token is then spent.
+the root channel's `admin` group; the token is spent first, and if it cannot
+be spent the admission fails with `INVALID_LINK_CODE`.
 `-admin-fingerprints` grants immutable superuser rights (`PermAll`, cannot be
-kicked, banned or edited). `mumble-neo admin grant <fp>` is different: it
-registers the identity offline and adds it to the root `admin` group, the same
-ordinary (editable, removable) membership the bootstrap token gives.
+kicked, banned or edited). Bans never apply to a superuser's fingerprint or
+address, and `BanListSet` refuses a new entry naming a superuser's
+fingerprint with `CODE_ADMIN_PROTECTED`. An account holding a superuser's key
+cannot be renamed or deleted (`UserListUpdate`) and none of its keys removed
+(`KeyRemove`) except by a superuser, online or offline (`CODE_ADMIN_PROTECTED`).
+`mumble-neo admin grant <fp>` is different: it registers the identity offline
+and adds it to the root `admin` group, the same ordinary (editable, removable)
+membership the bootstrap token gives.
 
 ## 4. Sync
 
@@ -366,6 +384,29 @@ content-addressed blobs (SHA-256 of the bytes).
   size limits (`max_avatar_bytes`, `max_comment_length`, `max_attachment_bytes`)
   and the hash, stores it, applies it (avatar/comment/description), and writes
   one `Result` (`hash` set on OK) followed by FIN.
+
+  The server decides as much as it can from `BlobPut` alone and answers
+  before reading the body (then stops reading with STOP_SENDING):
+
+  - size limits and media type (`CODE_BLOB_TOO_LARGE` / `CODE_INVALID_ARGUMENT`);
+  - permission: `AVATAR` / `COMMENT` only for yourself (`target_id` 0 or your
+    session), `CHANNEL_DESCRIPTION` needs Write on `target_id`, `ATTACHMENT`
+    needs TextMessage in your current channel (`CODE_PERMISSION_DENIED`,
+    `CODE_NOT_FOUND`);
+  - the per-session upload quota, `-blob-upload-bytes-per-minute` of declared
+    size, and the server-wide limit on uploads in progress,
+    `-blob-uploads-in-flight-bytes` (`CODE_RATE_LIMITED`; retry later).
+
+  While the body arrives, an upload that brings less than 8 KiB/s over a 5 s
+  window, once 10 s have passed, is aborted (`CODE_INVALID_ARGUMENT`).
+  New content that would take the stored blobs past `-blob-store-max-bytes`
+  is refused with `CODE_BLOB_TOO_LARGE`; content already stored is always
+  accepted. An upload refused when applied (permissions changed meanwhile)
+  is not kept.
+
+  Blobs nothing references (attachments, replaced avatars and comments) are
+  deleted once not stored or fetched for `-blob-gc-age` (default 6 h), so
+  an attachment link in old chat history may answer `CODE_NOT_FOUND`.
 
 ## 7. Close codes
 
