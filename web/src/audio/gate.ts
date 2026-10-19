@@ -77,29 +77,115 @@ export interface GateDecision {
   open: boolean
 }
 
+/** Duration of one gate frame. */
+export const GATE_FRAME_MS = 20
+
 /**
- * Per-frame transmit gate (stub: Wave 1 implements it).
+ * Per-frame transmit gate.
  *
  * Hysteresis: opening on `db >= threshold` and closing on `db < threshold`
  * chatters, so closing needs the level CLOSE_MARGIN_DB below the threshold.
  * Release: closing the instant speech stops chops words, so the gate stays
- * open releaseMs after the level drops.
+ * open releaseMs after the level drops. Frames in the hysteresis band neither
+ * open the gate nor restart the release clock once it is running; a frame at
+ * or above the threshold stops it.
+ *
+ * Modes: 'vad' as above; 'ptt' transmits while the key is held, with the
+ * pre-roll so a word started a hair before the key press is not clipped;
+ * 'ptt-mute' is the same without pre-roll (the user asked for nothing from
+ * between presses to leak). Mute overrides everything and clears the pre-roll.
+ *
+ * The gate keeps references to the pre-roll frames, so callers must hand it
+ * frames they will not reuse (the capture worklet transfers fresh buffers).
  */
 export class Gate {
-  constructor(private options: GateOptions) {}
+  private options: GateOptions
+  private pttDown = false
+  private muted = false
+  private isOpen = false
+  /** ms the level has been below the close level, or -1 when not counting. */
+  private belowMs = -1
+  private preRoll: Float32Array[] = []
+
+  constructor(options: GateOptions) {
+    this.options = { ...options }
+  }
 
   /** Retune without losing state. */
   configure(options: Partial<GateOptions>): void {
     this.options = { ...this.options, ...options }
+    if (this.preRoll.length > this.preRollLimit()) {
+      this.preRoll.splice(0, this.preRoll.length - this.preRollLimit())
+    }
   }
 
   /** Push-to-talk key state and mute; both override VAD. */
-  setManual(_state: { pttDown?: boolean; muted?: boolean }): void {
-    throw new Error('audio/gate: Gate.setManual is not implemented yet (Wave 1)')
+  setManual(state: { pttDown?: boolean; muted?: boolean }): void {
+    if (state.pttDown !== undefined) this.pttDown = state.pttDown
+    if (state.muted !== undefined) {
+      this.muted = state.muted
+      if (this.muted) this.preRoll = []
+    }
+  }
+
+  get open(): boolean {
+    return this.isOpen
+  }
+
+  /** Close and forget the pre-roll (e.g. capture restarted); returns whether it was open. */
+  reset(): boolean {
+    const was = this.isOpen
+    this.isOpen = false
+    this.belowMs = -1
+    this.preRoll = []
+    return was
   }
 
   /** Feed one 20 ms frame and its level. */
-  push(_pcm: Float32Array, _db: number): GateDecision {
-    throw new Error('audio/gate: Gate.push is not implemented yet (Wave 1)')
+  push(pcm: Float32Array, db: number): GateDecision {
+    const want = this.wantOpen(db)
+    if (want) {
+      if (this.isOpen) return { send: [pcm], closed: false, open: true }
+      this.isOpen = true
+      const send = this.preRoll
+      send.push(pcm)
+      this.preRoll = []
+      return { send, closed: false, open: true }
+    }
+    const closed = this.isOpen
+    this.isOpen = false
+    this.belowMs = -1
+    if (!this.muted) {
+      this.preRoll.push(pcm)
+      const limit = this.preRollLimit()
+      while (this.preRoll.length > limit) this.preRoll.shift()
+    }
+    return { send: [], closed, open: false }
+  }
+
+  private preRollLimit(): number {
+    if (this.options.mode === 'ptt-mute') return 0
+    return Math.max(0, Math.floor(this.options.preRollFrames))
+  }
+
+  private wantOpen(db: number): boolean {
+    if (this.muted) return false
+    const { mode, thresholdDb, releaseMs } = this.options
+    if (mode !== 'vad') return this.pttDown
+    if (db >= thresholdDb) {
+      this.belowMs = -1
+      return true
+    }
+    if (!this.isOpen) return false
+    if (this.belowMs < 0) {
+      if (db >= thresholdDb - CLOSE_MARGIN_DB) return true // hysteresis band
+      this.belowMs = 0
+    }
+    this.belowMs += GATE_FRAME_MS
+    if (this.belowMs <= releaseMs) return true
+    if (db < thresholdDb - CLOSE_MARGIN_DB) return false
+    // Release ran out inside the band: keep going and wait for a clear drop.
+    this.belowMs = -1
+    return true
   }
 }

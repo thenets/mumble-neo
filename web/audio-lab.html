@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Audio Lab</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #f6f7f9;
+        --fg: #1b1f24;
+        --muted: #5b6470;
+        --card: #ffffff;
+        --line: #d9dde3;
+        --accent: #2f6fde;
+        --on: #1f9d55;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #15181c;
+          --fg: #e6e9ed;
+          --muted: #9aa3ad;
+          --card: #1e2228;
+          --line: #2e343c;
+          --accent: #6c9cff;
+          --on: #3ccf7f;
+        }
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--fg);
+        font: 14px/1.45 system-ui, sans-serif;
+      }
+      main {
+        max-width: 920px;
+        margin: 0 auto;
+        padding: 16px;
+      }
+      h1 {
+        font-size: 20px;
+        margin: 8px 0 4px;
+      }
+      p.lead {
+        color: var(--muted);
+        margin: 0 0 16px;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+        gap: 12px;
+      }
+      section {
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 12px;
+      }
+      h2 {
+        font-size: 13px;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--muted);
+        margin: 0 0 8px;
+      }
+      label {
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+        align-items: center;
+        margin: 6px 0;
+      }
+      input[type='range'] {
+        flex: 1;
+        max-width: 150px;
+      }
+      button {
+        font: inherit;
+        padding: 6px 14px;
+        border-radius: 6px;
+        border: 1px solid var(--accent);
+        background: var(--accent);
+        color: #fff;
+        cursor: pointer;
+      }
+      button.secondary {
+        background: transparent;
+        color: var(--accent);
+      }
+      dl {
+        display: grid;
+        grid-template-columns: auto auto;
+        gap: 2px 12px;
+        margin: 0;
+        font-variant-numeric: tabular-nums;
+      }
+      dt {
+        color: var(--muted);
+      }
+      dd {
+        margin: 0;
+        text-align: right;
+      }
+      .meter {
+        height: 10px;
+        background: var(--line);
+        border-radius: 5px;
+        overflow: hidden;
+        margin: 8px 0;
+      }
+      .meter > div {
+        height: 100%;
+        width: 0;
+        background: var(--accent);
+        transition: width 60ms linear;
+      }
+      .gate-open .meter > div {
+        background: var(--on);
+      }
+      .row {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+        margin-top: 12px;
+      }
+      #error {
+        color: #d33;
+        white-space: pre-wrap;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Audio lab</h1>
+      <p class="lead">
+        Local loopback of the voice pipeline with no network: capture, gate, Opus encode, simulated network, reorder,
+        decode, playout buffer, speaker.
+      </p>
+      <div class="grid">
+        <section>
+          <h2>Source and gate</h2>
+          <label
+            >Source
+            <select id="source">
+              <option value="bursts">Tone bursts (1 s on, 0.5 s off)</option>
+              <option value="tone">Continuous tone</option>
+              <option value="mic">Microphone</option>
+            </select></label
+          >
+          <label
+            >Gate
+            <select id="mode">
+              <option value="vad">Voice activity</option>
+              <option value="always">Always on (push to talk held)</option>
+            </select></label
+          >
+          <label>Threshold <input id="threshold" type="range" min="-60" max="-6" value="-45" /><span id="threshold-v"></span></label>
+          <label>Release ms <input id="release" type="range" min="0" max="1000" step="20" value="300" /><span id="release-v"></span></label>
+          <label>Bitrate kbps <input id="bitrate" type="range" min="8" max="96" step="4" value="40" /><span id="bitrate-v"></span></label>
+        </section>
+        <section>
+          <h2>Network</h2>
+          <label>Loss % <input id="loss" type="range" min="0" max="30" value="0" /><span id="loss-v"></span></label>
+          <label>Jitter ms <input id="jitter" type="range" min="0" max="200" step="5" value="0" /><span id="jitter-v"></span></label>
+          <label>Reorder % <input id="reorder" type="range" min="0" max="30" value="0" /><span id="reorder-v"></span></label>
+          <label>Duplicate % <input id="dup" type="range" min="0" max="30" value="0" /><span id="dup-v"></span></label>
+        </section>
+        <section id="gate-card">
+          <h2>Input</h2>
+          <div class="meter"><div id="in-meter"></div></div>
+          <dl id="input-stats"></dl>
+        </section>
+        <section>
+          <h2>Receive</h2>
+          <dl id="recv-stats"></dl>
+        </section>
+        <section>
+          <h2>Playout buffer</h2>
+          <dl id="play-stats"></dl>
+          <div class="meter"><div id="out-meter"></div></div>
+        </section>
+      </div>
+      <div class="row">
+        <button id="start">Start</button>
+        <button id="stop" class="secondary" disabled>Stop</button>
+      </div>
+      <p id="error"></p>
+    </main>
+    <script type="module" src="/src/audio/lab/lab.tsx"></script>
+  </body>
+</html>
