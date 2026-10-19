@@ -68,6 +68,12 @@ checks, before accepting the CONNECT:
 
 QUIC parameters: idle timeout 30 s, keepalive 10 s, datagrams enabled.
 
+QUIC keepalives do not keep a session admitted on their own: a session that
+sends **no control message for 60 s** is removed with
+`REMOVE_REASON_TIMEOUT` (close `203`, message "no control traffic"). Clients
+send a control `Ping` every few seconds. A QUIC idle timeout (the network
+vanished) is also reported to the other clients as `REMOVE_REASON_TIMEOUT`.
+
 ### Stream kinds
 
 Every stream starts with one **kind byte**:

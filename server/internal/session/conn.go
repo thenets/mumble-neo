@@ -270,6 +270,9 @@ func (c *conn) leave(sess model.SessionID, reason pb.RemoveReason, msg string) {
 }
 
 func isTimeout(err error) bool {
+	if err == nil {
+		return false
+	}
 	var ne net.Error
 	return errors.Is(err, os.ErrDeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout())
 }
@@ -420,10 +423,12 @@ func (c *conn) readControl(r *wire.Reader, sess model.SessionID) (pb.RemoveReaso
 			case errors.Is(err, wire.ErrFrameTooLarge):
 				c.Close(wire.CloseFrameTooLarge, "control frame too large")
 				return pb.RemoveReason_REMOVE_REASON_PROTOCOL_ERROR, "control frame too large"
+			// Before the context check: a QUIC idle timeout also ends the
+			// session context, which must not turn it into LEFT.
+			case isTimeout(err) || isTimeout(context.Cause(c.ctx)):
+				return pb.RemoveReason_REMOVE_REASON_TIMEOUT, "connection timed out"
 			case errors.Is(err, io.EOF) || c.ctx.Err() != nil:
 				return pb.RemoveReason_REMOVE_REASON_LEFT, ""
-			case isTimeout(err):
-				return pb.RemoveReason_REMOVE_REASON_TIMEOUT, "connection timed out"
 			case errors.Is(err, io.ErrUnexpectedEOF):
 				return pb.RemoveReason_REMOVE_REASON_LEFT, ""
 			default:

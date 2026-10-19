@@ -1,261 +1,213 @@
 # Deploying mumble-neo
 
-mumble-neo is one program, the **gateway**: it serves the web app, and it
-speaks the Mumble protocol to a Mumble server (murmur) on each browser's behalf.
-A deployment is therefore three things:
+mumble-neo is one program. It serves the web client and the voice server on
+**one port, over both TCP and UDP** (8443 by default):
 
+| Port | Protocol | What uses it |
+|---|---|---|
+| 8443/tcp | HTTPS (HTTP/1.1, HTTP/2) | loading the web page, `/api/v1/info`, `/healthz` |
+| 8443/udp | HTTP/3 + WebTransport (QUIC) | the session itself: control messages, voice, avatars and attachments |
+
+There is no TCP fallback. A client whose network blocks UDP to the server can
+load the page but cannot join. Open both, with the same number.
+
+There is no database server, no TURN server and no Mumble server to run next
+to it: state is one SQLite file in the data directory.
+
+## The binary
+
+```sh
+make server                         # builds server/bin/mumble-neo, web client embedded
+./server/bin/mumble-neo -listen 0.0.0.0:8443 -data-dir /var/lib/mumble-neo
 ```
-browser ──HTTPS + websocket──► reverse proxy ──► gateway ──TLS/TCP + UDP──► murmur
-browser ◄──────── voice: WebRTC over one UDP port (20000) ────────►┘
+
+It is a static binary (no cgo), so it runs on any Linux of the same
+architecture. A minimal systemd unit:
+
+```ini
+[Unit]
+Description=mumble-neo voice server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/mumble-neo -listen 0.0.0.0:8443 -data-dir /var/lib/mumble-neo
+DynamicUser=yes
+StateDirectory=mumble-neo
+Restart=on-failure
+# Lets an unprivileged process bind 443 if you choose it.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+
+[Install]
+WantedBy=multi-user.target
 ```
 
-- **murmur 1.5 or later.** The gateway speaks murmur 1.5's voice format only;
-  a 1.3 or 1.4 server connects but carries no audio.
-- **HTTPS in front of the gateway.** Browsers allow the microphone only on a
-  secure origin: `https://…`, or `http://localhost`. A reverse proxy (Caddy,
-  nginx, Traefik) is the usual way.
-- **One UDP port reachable from browsers** for voice. Voice does not go through
-  the proxy.
+`SIGTERM` (and Ctrl-C) shuts down gracefully: every session is closed with
+"server shutting down" and pending data is flushed. `SIGHUP` reloads
+`-tls-cert`/`-tls-key`.
 
-Optional: single sign-on through Pocket ID (or any OIDC provider), covered in
-[sso-pocket-id.md](sso-pocket-id.md).
-
-Three ways to run it follow, most complete first.
-
-## 1. Everything on one host, with single sign-on
-
-[`examples/compose.yaml`](examples/compose.yaml) runs Caddy (TLS), Pocket ID,
-murmur and the gateway together. It has been booted end to end: OIDC discovery
-through the proxy, the sign-in redirect, and murmur's passwords.
-
-You need a host with a public IP, Docker with the compose plugin, and two DNS
-names pointing at it: one for voice (`voice.example.com` below) and one for the
-identity provider (`id.example.com`).
-
-1. Copy the three files from [`examples/`](examples/) (`compose.yaml`,
-   `Caddyfile`, `.env.example`) into a directory on the host.
-2. Replace `example.com` with your domain in `compose.yaml` and `Caddyfile`.
-   Keep the `aliases` entry under `caddy` matching the identity name: it lets
-   the gateway reach Pocket ID through Caddy from inside the compose network.
-3. `cp .env.example .env` and fill in `PUBLIC_IP`, `POCKET_ID_ENCRYPTION_KEY`
-   and `MURMUR_SUPERUSER_PASSWORD` (and `MURMUR_SERVER_PASSWORD` if you want one).
-4. Open the firewall: `80/tcp` and `443/tcp` for Caddy, `20000/udp` for voice,
-   and `64738/tcp+udp` only if desktop Mumble clients should connect too.
-5. Start the identity provider first, because the gateway needs an OIDC client
-   that does not exist yet:
-
-   ```sh
-   docker compose up -d caddy pocket-id
-   ```
-
-6. Follow [sso-pocket-id.md](sso-pocket-id.md#1-set-up-pocket-id) to create
-   the Pocket ID admin and the OIDC client, and put the client ID and secret in
-   `.env`.
-7. Start the rest:
-
-   ```sh
-   docker compose up -d
-   docker compose ps   # mumble-neo should become "healthy"
-   ```
-
-8. Open `https://voice.example.com`, sign in, and join.
-
-Back up the `mumble-neo-data` volume: it holds every user's Mumble certificate,
-and losing it orphans their registrations on murmur (see
-[the data directory](#the-data-directory)). Back up `pocket-id-data` and
-`murmur-data` too; those are the user accounts and the server's channels and
-registrations.
-
-## 2. The container on its own
-
-When murmur and TLS already exist elsewhere:
+## The container
 
 ```sh
 docker run -d --name mumble-neo --restart unless-stopped \
-  -p 127.0.0.1:8080:8080/tcp \
-  -p 20000:20000/udp \
-  -e MUMBLE_NEO_MUMBLE=mumble.example.com:64738 \
-  -e MUMBLE_NEO_ICE_PUBLIC_IP=203.0.113.10 \
+  -p 8443:8443/tcp -p 8443:8443/udp \
   -v mumble-neo:/data \
-  quay.io/dednets/mumble-neo
+  quay.io/dednets/mumble-neo:latest
+docker logs mumble-neo 2>&1 | grep admin_bootstrap_token   # first start only
 ```
 
-Port 8080 is published on loopback only, for a reverse proxy on the same host
-to reach (see [HTTPS](#https-and-the-reverse-proxy)). Add SSO with the
-`MUMBLE_NEO_OIDC_*` variables from [sso-pocket-id.md](sso-pocket-id.md).
+The image (linux/amd64 and linux/arm64) is distroless, runs as uid 65532,
+keeps its state in the `/data` volume, and sets
+`MUMBLE_NEO_LISTEN=0.0.0.0:8443` and `MUMBLE_NEO_DATA_DIR=/data`. Configure it
+through `MUMBLE_NEO_*` variables ([configuration.md](configuration.md)). Its
+`HEALTHCHECK` runs `mumble-neo -healthcheck`, which reads the same
+environment, so it follows a changed `MUMBLE_NEO_LISTEN`.
 
-Image tags:
+Pin a release or a commit tag in production; `latest` follows `main`.
 
-| Tag | What it is |
-|---|---|
-| `latest` | the newest commit on `main` |
-| `1.2.3` | the release tagged `v1.2.3` |
-| `abc1234` | any commit CI built, by short SHA |
+### Compose
 
-Pin a release or a SHA in production; `latest` moves on every merge.
+[examples/compose.yaml](examples/compose.yaml) is a complete deployment:
 
-The image is distroless (about 20 MB), runs as uid 65532, keeps state in the
-`/data` volume, and has a `HEALTHCHECK` (`mumble-neo-gateway -healthcheck`).
-Every setting is an environment variable; see
-[configuration.md](configuration.md).
+```yaml
+services:
+  mumble-neo:
+    image: quay.io/dednets/mumble-neo:latest
+    restart: unless-stopped
+    environment:
+      MUMBLE_NEO_SERVER_NAME: Example voice
+      MUMBLE_NEO_ACME_DOMAINS: voice.example.com
+      MUMBLE_NEO_ACME_EMAIL: admin@example.com
+      MUMBLE_NEO_LISTEN: 0.0.0.0:443
+      MUMBLE_NEO_ACME_HTTP_LISTEN: 0.0.0.0:80
+    ports:
+      - "443:443/tcp"
+      - "443:443/udp"
+      - "80:80/tcp"
+    volumes:
+      - mumble-neo-data:/data
+volumes:
+  mumble-neo-data:
+```
 
-## 3. The binary
+### Why there is no reverse proxy in front
+
+mumble-neo terminates TLS itself, on TCP **and** on UDP, with the same
+certificate. A reverse proxy such as Caddy, nginx or Traefik can forward the
+HTTPS page, but not the WebTransport session: browsers open it over HTTP/3
+straight to the address in `/api/v1/info`, and proxying it would need a proxy
+that relays WebTransport (Caddy, for one, does not). Forwarding raw UDP to
+the container does not help either unless the proxy also gives up TLS on that
+port.
+
+So give mumble-neo its own port or its own address:
+
+- **A host with nothing else on 443**: publish 443/tcp + 443/udp and use
+  `-acme-domains`, as in the compose example. The URL is
+  `https://voice.example.com`.
+- **A host where Caddy (or another proxy) already owns 443/tcp for other
+  sites**: leave the proxy alone and publish mumble-neo on another port, both
+  protocols: `-p 8443:8443/tcp -p 8443:8443/udp`. The URL is
+  `https://voice.example.com:8443`. Use `-tls-cert`/`-tls-key` pointing at a
+  certificate the proxy already obtains for that name (mount it read-only;
+  mumble-neo reloads it when the file changes), or `-acme-domains` (TLS-ALPN-01
+  on 8443 cannot be validated by Let's Encrypt, which only connects to 443, so
+  with ACME on a non-443 port also expose `-acme-http-listen` on a port 80 that
+  the proxy does not own, or use certificate files).
+- **A separate address**: a second IP or host for voice, with 443 to itself.
+
+`-public-url` overrides what `/api/v1/info` advertises if clients reach the
+server under a name or port the HTTP request does not show (port mapping that
+changes the number, NAT).
+
+## Certificates
+
+### Development (no TLS flags)
+
+- **HTTPS (TCP)**: a self-signed certificate, generated once into
+  `<data-dir>/tls/dev-cert.pem` and valid for a year. The browser warns once;
+  accept it ("Advanced" → "Proceed"), and it is remembered.
+- **QUIC (UDP)**: a short-lived self-signed ECDSA certificate held in memory,
+  valid 13 days and rotated every 24 hours (browsers only accept pinned
+  certificates valid for at most 14 days). `/api/v1/info` lists the SHA-256 of
+  the current and the next one, and the web client passes them to
+  `new WebTransport(url, {serverCertificateHashes})`, so the browser trusts it
+  without a prompt. The client fetches `/api/v1/info` before every connection
+  attempt, so rotation is invisible. Restarting the server generates new ones.
+
+This is enough for a LAN: open `https://<server address>:8443`, accept the
+warning once, and join.
+
+### Production
+
+Use a certificate browsers trust, for both listeners:
+
+- `-tls-cert /path/fullchain.pem -tls-key /path/privkey.pem`: reloaded on
+  `SIGHUP` and whenever the files change (checked every 10 s), so an external
+  renewer (certbot, a proxy's certificate store) just works.
+- `-acme-domains voice.example.com [-acme-email you@example.com]`: mumble-neo
+  obtains and renews Let's Encrypt certificates itself, cached in
+  `<data-dir>/acme`. Validation is TLS-ALPN-01 on the HTTPS port (which must be
+  443 from the internet) or HTTP-01 on `-acme-http-listen` (port 80).
+
+With a CA-issued certificate `certHashes` in `/api/v1/info` is empty and the
+browser verifies the QUIC certificate normally.
+
+## Firewall
+
+Open the listen port for **TCP and UDP**:
 
 ```sh
-make gateway        # builds web/ and embeds it: gateway/bin/mumble-neo-gateway
-./gateway/bin/mumble-neo-gateway -mumble mumble.example.com:64738
+# ufw
+sudo ufw allow 8443/tcp
+sudo ufw allow 8443/udp
+# firewalld
+sudo firewall-cmd --permanent --add-port=8443/tcp --add-port=8443/udp && sudo firewall-cmd --reload
 ```
 
-It listens on `127.0.0.1:8080` by default, which is a secure origin on that
-machine only. To serve other devices, see [the LAN](#on-a-lan-without-a-proxy)
-or put a proxy in front.
+Plus 80/tcp if you use `-acme-http-listen :80`. Cloud security groups and
+home-router port forwards need the UDP rule as well; it is the one most often
+forgotten. A symptom of blocked UDP is a page that loads but a join that
+times out.
 
-## Voice: the UDP port and the public IP
-
-The gateway tells each browser where to send voice: its ICE *candidates*. By
-default these are the addresses the gateway can see on its own interfaces.
-Inside a Docker bridge network that is the container's private address
-(`172.17.x.x`), which a browser elsewhere cannot reach, even with the port
-published. Then everything looks fine (the page loads, the roster fills, chat
-works) and nobody hears anybody.
-
-So in a container, tell the gateway the address browsers reach it on:
-
-- `MUMBLE_NEO_ICE_PUBLIC_IP`: the host's public IP on a server, or its LAN IP
-  (say `192.168.1.20`) for a LAN-only deployment. It must be an IP, not a
-  hostname; one IPv4 and one IPv6 address may be given, comma separated. The
-  private address is then not advertised at all.
-- `MUMBLE_NEO_ICE_UDP_PORT` (image default `20000`): one UDP port carries every
-  browser's media; browsers are told apart by their ICE credentials. Publish it
-  with the **same number on both sides** (`-p 20000:20000/udp`), because the
-  advertised candidate carries the container's port.
-
-A port range is still available (`MUMBLE_NEO_ICE_UDP_PORT=` empty, plus
-`MUMBLE_NEO_ICE_PORT_MIN` / `_MAX`, published 1:1), at one or more ports per
-browser. Host networking (`--network host`) also works, with no public IP
-needed on a LAN.
-
-Browsers behind ordinary NAT, symmetric NAT included, connect to a gateway with
-a fixed public address directly. What this does not cover is a browser that
-cannot use UDP at all; see the next section.
-
-`make e2e-container` proves this setup with real browsers on a separate Docker
-network.
-
-### Browsers that refuse direct UDP
-
-Brave's "WebRTC IP handling policy: disable non-proxied UDP", uBlock's WebRTC
-leak protection and some corporate networks leave the browser with **no ICE
-candidate at all**: it cannot send audio and cannot receive it, however
-reachable the gateway is. The only way through is a TURN relay reached over TCP.
-
-Point `-turn-url` at a coturn running `--use-auth-secret` and give the gateway
-the same secret in `MUMBLE_NEO_TURN_SECRET` (the environment rather than
-`-turn-secret`, so it is not in the process list). Each browser gets its own
-time-limited credential in the welcome message; the secret never leaves the
-gateway.
+QUIC benefits from larger UDP buffers on busy servers; quic-go logs a hint at
+start when the kernel limit is low:
 
 ```sh
-MUMBLE_NEO_TURN_SECRET=... mumble-neo-gateway \
-  -turn-url "turn:relay.example.org:3478?transport=tcp,turn:relay.example.org:3478"
+sudo sysctl -w net.core.rmem_max=7500000 net.core.wmem_max=7500000
 ```
 
-Without a relay, such a browser is told so on joining ("this browser offered no
-network path for audio") instead of failing ICE thirty seconds later.
-`node web/e2e.mjs --no-direct-udp` runs both browsers under that policy.
+## First admin
 
-## HTTPS and the reverse proxy
-
-Terminate TLS at a proxy and run the gateway on plain HTTP behind it. The proxy
-carries the web app and the websocket; voice goes straight to the UDP port.
-
-**Do not set `-allow-any-origin`.** The gateway's websocket origin check
-compares the browser's `Origin` with the request's `Host`, ignoring the scheme
-because TLS ends at the proxy. It passes as long as the proxy forwards the
-original `Host`. Caddy and Traefik do by default. With SSO on, the gateway
-refuses to start with `-allow-any-origin` at all
-([why](sso-pocket-id.md#origins-and--allow-any-origin)).
-
-Caddy:
+On the first start with an empty database the server logs a one-time token:
 
 ```
-voice.example.com {
-	reverse_proxy 127.0.0.1:8080
-}
+level=WARN msg="admin bootstrap token generated: …" admin_bootstrap_token=3f1c…
 ```
 
-nginx, which needs `Host` and the websocket upgrade set explicitly:
+Open the web client, enter the token in the join screen's admin field, and
+join: that browser identity is registered and added to the root channel's
+`admin` group, and the token is spent. Alternatively pass
+`-admin-token <secret>` to choose it, or `-admin-fingerprints <fp>` to make an
+identity a permanent superuser (the fingerprint is shown on the join screen).
 
-```nginx
-location / {
-    proxy_pass http://127.0.0.1:8080;
-    proxy_http_version 1.1;
-    proxy_set_header Host $host;
-    proxy_set_header Upgrade $http_upgrade;
-    proxy_set_header Connection "upgrade";
-    proxy_read_timeout 1h;   # the control websocket is long-lived
-}
-```
+## Health and monitoring
 
-A `403` on `/ws` behind a proxy means the `Host` header was rewritten.
+`GET /healthz` returns 200 with `{"status":"ok","version":…,"sessions":…,
+"uptime_s":…,"store_ok":true}`, or 503 (`"degraded"`) when the database does
+not answer. `mumble-neo -healthcheck` probes it locally.
 
-## On a LAN without a proxy
+## Backups
 
-Plain HTTP on a LAN address does not work: browsers treat only `localhost` as
-secure, so `http://192.168.x.x` gets no microphone, silently. Let the gateway
-serve HTTPS itself with a self-signed certificate:
+Everything is in the data directory: `neo.db` (plus `neo.db-wal` and
+`neo.db-shm` while running) holds the server state. Copy it with the server
+stopped, or use `sqlite3 neo.db ".backup backup.db"` while it runs. Losing
+it loses channels, ACLs, registrations and bans; identities live in each
+browser and are unaffected.
 
-```sh
-./gateway/bin/mumble-neo-gateway -listen 0.0.0.0:8080 -tls-dir ./tls
-```
+## Browser support
 
-`-tls-dir` creates a certificate covering `localhost` and every local address,
-and reuses it later. Each device shows one certificate warning; accept it and
-the origin is secure. Open `https://<LAN address>:8080` (the gateway logs the
-URL).
-
-`-allow-any-origin` is **not** needed here: the page and the websocket come
-from the same address, so the origin check passes. (Older versions of the README
-said otherwise.) Without SSO, anyone who can reach a LAN-exposed gateway can
-use it; treat that as a trusted network only.
-
-## Locking it down
-
-For anything reachable from the internet:
-
-- **Turn on SSO**, `required` mode: [sso-pocket-id.md](sso-pocket-id.md).
-  Without it the gateway has no authentication of its own.
-- **Fix the server list.** By default a browser may ask the gateway to connect
-  to *any* Mumble address, which turns the gateway into a proxy that reaches
-  anything it can see. Set `MUMBLE_NEO_ALLOW_ANY_SERVER=false`, and list the
-  servers with `MUMBLE_NEO_MUMBLE` or `MUMBLE_NEO_SERVERS`
-  (`name=host:port,…`).
-- **Keep secrets in the environment**, not on the command line.
-
-## The data directory
-
-`-data-dir` (`/data` in the image) matters once SSO is on. It holds:
-
-- `session.key`, which encrypts and signs the sign-in cookies. It must be
-  readable only by the gateway's user. Deleting it signs everyone out.
-- `certs/`, one Mumble client certificate per signed-in user. murmur identifies
-  registered users by certificate, so **losing this directory orphans every
-  registration made through the gateway**. Persist it and back it up.
-
-## Upgrading
-
-Pull the new image and recreate the container (`docker compose pull && docker
-compose up -d`). Sessions and certificates live in `/data`, so they survive;
-connected users reconnect. Read the commit log for flag changes; an invalid
-setting stops the gateway with a message rather than running misconfigured.
-
-## Checking it works
-
-- `curl https://voice.example.com/healthz` returns `{"status":"ok",…}`.
-- `curl https://voice.example.com/api/me` shows the SSO mode.
-- In the browser, join and watch the user tile: it shows the connection state
-  and voice statistics. If roster and chat work but nobody hears anything, it
-  is almost always the [UDP port or the public IP](#voice-the-udp-port-and-the-public-ip).
-- The gateway logs which path voice to murmur took. If UDP to murmur is
-  blocked, it says `carrying voice over the control channel` and keeps working
-  over TCP.
+WebTransport and WebCodecs Opus are required: current Chrome, Edge and other
+Chromium browsers, and Firefox. Safari is best effort. Browsers without
+WebTransport get an explanation instead of the join screen; a browser that
+cannot encode Opus can still join and listen.

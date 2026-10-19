@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"context"
@@ -32,7 +32,7 @@ func startRun(t *testing.T) (Listening, func() error) {
 	ready := make(chan Listening, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- Run(ctx, c, newBackend, RunOptions{
+		done <- Run(ctx, c, NewSessionBackend, RunOptions{
 			Version: "v-test", Commit: "c0ffee",
 			Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 			Ready:  func(l Listening) { ready <- l },
@@ -94,8 +94,10 @@ func TestRunServesInfoHealthAndWebTransport(t *testing.T) {
 		t.Fatalf("info = %+v", info)
 	}
 
-	if err := probeHealth(base + "/healthz"); err != nil {
-		t.Fatalf("probeHealth: %v", err)
+	if rsp, err := client.Get(base + "/healthz"); err != nil {
+		t.Fatalf("healthz: %v", err)
+	} else if rsp.Body.Close(); rsp.StatusCode != http.StatusOK {
+		t.Fatalf("healthz: %s", rsp.Status)
 	}
 
 	// Dial WebTransport trusting only the advertised hashes, as a browser does.
@@ -139,7 +141,7 @@ func TestRunServesInfoHealthAndWebTransport(t *testing.T) {
 func TestRunRejectsBadConfig(t *testing.T) {
 	c := config.Default()
 	c.Listen = "nonsense"
-	if err := Run(context.Background(), c, newBackend, RunOptions{}); err == nil {
+	if err := Run(context.Background(), c, NewSessionBackend, RunOptions{}); err == nil {
 		t.Fatal("invalid -listen accepted")
 	}
 }

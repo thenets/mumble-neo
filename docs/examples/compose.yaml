@@ -1,96 +1,47 @@
-# mumble-neo with single sign-on: Caddy, Pocket ID, murmur and the gateway.
+# mumble-neo on its own, with a Let's Encrypt certificate. Walkthrough:
+# docs/deployment.md. Before the first `docker compose up -d`:
 #
-# A complete deployment on one host. Walkthrough: docs/deployment.md, then
-# docs/sso-pocket-id.md. Before the first `docker compose up -d`:
+#   1. Point voice.example.com at this host (replace it below).
+#   2. Open the firewall: 443/tcp AND 443/udp (the session, voice included,
+#      is HTTP/3 over UDP; there is no TCP fallback), and 80/tcp for the
+#      ACME HTTP-01 challenge.
+#   3. After the first start, read the one-time admin token:
+#        docker compose logs mumble-neo | grep admin_bootstrap_token
 #
-#   1. Point two DNS names at this host: voice.example.com and id.example.com
-#      (replace example.com everywhere in this file and in Caddyfile).
-#   2. cp .env.example .env, and fill it in.
-#   3. Open the firewall: 80/tcp + 443/tcp (Caddy), 20000/udp (browser voice),
-#      and 64738/tcp+udp only if desktop Mumble clients should connect too.
-#
-# The OIDC client ID and secret do not exist until Pocket ID is running, so the
-# first start is in two steps -- docs/sso-pocket-id.md walks through it.
+# There is no reverse proxy: mumble-neo terminates TLS itself on TCP and UDP.
+# If Caddy or another proxy already owns 443/tcp on this host, do not put it
+# in front: publish mumble-neo on another port instead, both protocols, e.g.
+#   ports: ["8443:8443/tcp", "8443:8443/udp"]
+# with MUMBLE_NEO_LISTEN: 0.0.0.0:8443 and a certificate from files
+# (MUMBLE_NEO_TLS_CERT / MUMBLE_NEO_TLS_KEY, mounted read-only); clients then
+# open https://voice.example.com:8443. See docs/deployment.md.
 
 services:
-  caddy:
-    image: caddy:2
-    restart: unless-stopped
-    ports:
-      - "80:80/tcp"
-      - "443:443/tcp"
-    volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy-data:/data
-      - caddy-config:/config
-    networks:
-      default:
-        # The gateway checks the issuer itself (OIDC discovery, token exchange)
-        # at https://id.example.com. These aliases make that name resolve to
-        # Caddy inside this network, so it works without the host having to
-        # route its own public address back to itself.
-        aliases:
-          - id.example.com
-
-  pocket-id:
-    image: ghcr.io/pocket-id/pocket-id:v2.16.0
-    restart: unless-stopped
-    environment:
-      APP_URL: https://id.example.com
-      TRUST_PROXY: "true"
-      ENCRYPTION_KEY: ${POCKET_ID_ENCRYPTION_KEY:?set POCKET_ID_ENCRYPTION_KEY in .env}
-      ANALYTICS_DISABLED: "true"
-    volumes:
-      - pocket-id-data:/app/data
-
-  murmur:
-    # 1.5 or later: the gateway speaks murmur 1.5's voice format only.
-    image: mumblevoip/mumble-server:v1.5.857
-    restart: unless-stopped
-    environment:
-      MUMBLE_SUPERUSER_PASSWORD: ${MURMUR_SUPERUSER_PASSWORD:?set MURMUR_SUPERUSER_PASSWORD in .env}
-      MUMBLE_CONFIG_SERVERPASSWORD: ${MURMUR_SERVER_PASSWORD:-}
-    ports:
-      # Only for desktop Mumble clients. Browsers reach murmur through the
-      # gateway, over this compose network; remove these to keep it private.
-      - "64738:64738/tcp"
-      - "64738:64738/udp"
-    volumes:
-      - murmur-data:/data
-
   mumble-neo:
     image: quay.io/dednets/mumble-neo:latest
     restart: unless-stopped
-    depends_on:
-      - caddy
-      - pocket-id
-      - murmur
     environment:
-      MUMBLE_NEO_MUMBLE: murmur:64738
-      MUMBLE_NEO_PASSWORD: ${MURMUR_SERVER_PASSWORD:-}
-      # Browsers may only join this server, not arbitrary addresses.
-      MUMBLE_NEO_ALLOW_ANY_SERVER: "false"
-      # Voice: the host's public IP, and the one UDP port published below.
-      MUMBLE_NEO_ICE_PUBLIC_IP: ${PUBLIC_IP:?set PUBLIC_IP in .env}
-      MUMBLE_NEO_ICE_UDP_PORT: "20000"
-      # Single sign-on. "required" lets only signed-in users in; "optional"
-      # keeps guests (who must then type the server password themselves).
-      MUMBLE_NEO_SSO_MODE: required
-      MUMBLE_NEO_OIDC_ISSUER: https://id.example.com
-      MUMBLE_NEO_OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:?set OIDC_CLIENT_ID in .env}
-      MUMBLE_NEO_OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:?set OIDC_CLIENT_SECRET in .env}
-      MUMBLE_NEO_OIDC_REDIRECT_URL: https://voice.example.com/auth/callback
-      MUMBLE_NEO_OIDC_PROVIDER_NAME: Pocket ID
-      # MUMBLE_NEO_DATA_DIR is /data in the image: the session key and every
-      # user's Mumble certificate. Back the volume up.
+      MUMBLE_NEO_SERVER_NAME: Example voice
+      MUMBLE_NEO_LISTEN: 0.0.0.0:443
+      MUMBLE_NEO_ACME_DOMAINS: voice.example.com
+      MUMBLE_NEO_ACME_EMAIL: admin@example.com
+      # HTTP-01 on port 80 (TLS-ALPN-01 on 443 works too; this also
+      # redirects plain http:// visitors to https://).
+      MUMBLE_NEO_ACME_HTTP_LISTEN: 0.0.0.0:80
+      # Optional:
+      # MUMBLE_NEO_SERVER_PASSWORD: change-me
+      # MUMBLE_NEO_WELCOME_TEXT: "Welcome! Be nice."
+      # MUMBLE_NEO_MAX_USERS: "50"
+    # The image runs as an unprivileged user. Docker (20.10+) lets that bind
+    # 443 and 80 inside the container's own network namespace.
     ports:
-      - "20000:20000/udp"
+      - "443:443/tcp"
+      - "443:443/udp"
+      - "80:80/tcp"
     volumes:
+      # neo.db (channels, ACLs, registrations, bans, avatars), the ACME
+      # account and certificates. Back it up.
       - mumble-neo-data:/data
 
 volumes:
-  caddy-data:
-  caddy-config:
-  pocket-id-data:
-  murmur-data:
   mumble-neo-data:

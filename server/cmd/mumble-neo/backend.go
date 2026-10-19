@@ -1,66 +1,8 @@
-// Wave 1 (agent 3: transport/ certs/ web/ cmd/) owns this file; Wave 2
-// (agent 8) replaced newBackend with the session manager.
-
 package main
 
-import (
-	"context"
-	"log/slog"
-	"time"
+import "github.com/mumble-neo/server/internal/app"
 
-	"github.com/mumble-neo/server/internal/config"
-	"github.com/mumble-neo/server/internal/session"
-	"github.com/mumble-neo/server/internal/transport"
-)
-
-// Backend is the session layer the server runs behind the transport: the
-// store, the state actor, the voice router and the session manager. Run
-// builds it through a BackendFactory after the configuration and certificates
-// are ready and before any listener accepts a connection.
-//
-// If the Backend also implements `Sessions() int`, /healthz reports that
-// (admitted users); otherwise it reports the transport's live sessions.
-type Backend interface {
-	// Handler serves every accepted WebTransport session (session.Manager).
-	transport.Handler
-	// StoreOK feeds /healthz: false turns it into 503 "degraded".
-	StoreOK() bool
-	// Close releases the backend (flush and close the store). Run calls it
-	// after the transport has closed every session.
-	Close() error
-}
-
-// BackendEnv is what Run hands a BackendFactory.
-type BackendEnv struct {
-	Config          *config.Config
-	Version, Commit string
-	Logger          *slog.Logger
-	// Authenticated must be called once a session has passed the handshake,
-	// so it stops counting against the transport's unauthenticated-session
-	// cap (session.Options.Authenticated).
-	Authenticated func(transport.Session)
-}
-
-// BackendFactory builds the Backend. ctx ends when the server shuts down.
-type BackendFactory func(ctx context.Context, env BackendEnv) (Backend, error)
-
-// newBackend is the factory main uses: the session manager over the sqlite
-// store in cfg.DataDir, the state actor and the voice router.
-var newBackend BackendFactory = newSessionBackend
-
-func newSessionBackend(ctx context.Context, env BackendEnv) (Backend, error) {
-	m, err := session.Start(ctx, session.Options{
-		Config:        env.Config,
-		Version:       env.Version,
-		Authenticated: env.Authenticated,
-		Logger:        env.Logger,
-		Blobs:         session.Blobs{},
-	})
-	if err != nil {
-		return nil, err
-	}
-	go session.RunBlobGC(ctx, m, time.Hour)
-	return m, nil
-}
-
-var _ Backend = (*session.Manager)(nil)
+// newBackend is the factory main uses. The Backend seam and Run live in
+// internal/app so the integration harness (internal/neotest) runs the same
+// code path as this binary; change the backend there, not here.
+var newBackend app.BackendFactory = app.NewSessionBackend
