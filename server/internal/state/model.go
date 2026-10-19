@@ -86,20 +86,20 @@ type client struct {
 	// lastActive is when the last control message arrived (idle timeout).
 	lastActive time.Time
 
-	mute, deaf, suppress     bool
-	selfMute, selfDeaf       bool
-	prioritySpeaker          bool
-	recording                bool
-	comment                  string
-	commentHash              model.Hash // blob holding comment when it is long
-	avatarHash               model.Hash
-	pluginContext            string
-	pluginIdentity           string
-	listening                map[model.ChannelID]float32 // channel -> volume (1 = unchanged)
-	targets                  map[uint8]voice.VoiceTarget
-	canEnter                 map[model.ChannelID]bool // what this client was last told
-	lastPing                 *pb.Ping                 // Wave 3 stats: most recent Ping
-	extra                    map[string]any           // Wave 3 handlers' per-session scratch
+	mute, deaf, suppress bool
+	selfMute, selfDeaf   bool
+	prioritySpeaker      bool
+	recording            bool
+	comment              string
+	commentHash          model.Hash // blob holding comment when it is long
+	avatarHash           model.Hash
+	pluginContext        string
+	pluginIdentity       string
+	listening            map[model.ChannelID]float32 // channel -> volume (1 = unchanged)
+	targets              map[uint8]voice.VoiceTarget
+	canEnter             map[model.ChannelID]bool // what this client was last told
+	lastPing             *pb.Ping                 // Wave 3 stats: most recent Ping
+	extra                map[string]any           // Wave 3 handlers' per-session scratch
 }
 
 var _ acl.Subject = (*client)(nil)
