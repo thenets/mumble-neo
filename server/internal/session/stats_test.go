@@ -210,3 +210,47 @@ func TestPositionalContext(t *testing.T) {
 		}
 	}
 }
+
+// TestVoiceLossAndBandwidth: the server counts sequence gaps in a sender's
+// datagrams as lost (20 ms frames advance seq by 2; a new spurt after a
+// terminator starts anywhere) and reports its inbound voice byte rate.
+func TestVoiceLossAndBandwidth(t *testing.T) {
+	s := startServer(t, nil)
+	alice := neoclient.Join(t, s.url, s.opts("alice", 1))
+	send := func(seq uint16, term bool) {
+		t.Helper()
+		var payload []byte
+		if !term {
+			payload = voiceprobe.Frame(1, uint32(seq))
+		}
+		if err := alice.SendVoice(wire.TargetLoopback, seq, payload, neoclient.VoiceFlags{Terminator: term}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(2 * time.Millisecond) // keep loopback datagrams in order
+	}
+	// 0 2 4 [6 8 lost] 10 12, terminator (twice), new spurt at 1000.
+	for _, seq := range []uint16{0, 2, 4, 10, 12} {
+		send(seq, false)
+	}
+	send(14, true)
+	send(14, true)
+	for _, seq := range []uint16{1000, 1002, 1004} {
+		send(seq, false)
+	}
+	if _, err := alice.WaitNewAudio(alice.Session(), 9, 5*time.Second); err != nil {
+		t.Fatalf("loopback frames: %d of 10 (%v)", alice.AudioCount(alice.Session()), err)
+	}
+	us, err := neoclient.Call[*pb.UserStats](ctxT(t), alice, &pb.UserStatsGet{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := us.FromServer.GetDgramLost(); got != 2 {
+		t.Fatalf("dgram_lost %d, want 2", got)
+	}
+	if us.FromServer.GetDgramRecv() != 10 {
+		t.Fatalf("dgram_recv %d, want 10", us.FromServer.GetDgramRecv())
+	}
+	if us.Bandwidth == 0 {
+		t.Fatal("bandwidth 0 right after sending voice")
+	}
+}

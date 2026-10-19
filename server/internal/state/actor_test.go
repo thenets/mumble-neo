@@ -587,7 +587,15 @@ func TestTextRoutingAndPerms(t *testing.T) {
 	if got := h.code(a, &pb.TextMessageSend{ChannelIds: []uint32{0}, Message: "x", Attachments: [][]byte{{1, 2}}}); got != pb.Code_CODE_INVALID_ARGUMENT {
 		t.Fatalf("bad attachment: %v", got)
 	}
-	att := make([]byte, 32)
+	// An attachment must name a stored blob.
+	if got := h.code(a, &pb.TextMessageSend{ChannelIds: []uint32{uint32(room)}, Message: "x", Attachments: [][]byte{make([]byte, 32)}}); got != pb.Code_CODE_NOT_FOUND {
+		t.Fatalf("unknown attachment: %v", got)
+	}
+	stored, err := h.a.putBlob([]byte("attached file"), "text/plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	att := stored[:]
 	h.mustOK(a, &pb.TextMessageSend{ChannelIds: []uint32{uint32(room)}, Message: "att", Attachments: [][]byte{att}})
 	all := bconn.all()
 	if tm := all[len(all)-1].GetText(); tm == nil || len(tm.Attachments) != 1 || tm.Actor != uint32(a.session) {

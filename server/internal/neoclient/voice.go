@@ -128,18 +128,60 @@ func (c *Client) sendVoiceStream(body []byte) error {
 		c.voiceUp = s
 	}
 	if _, err := c.voiceUp.Write(wire.AppendVoiceStreamBody(nil, body)); err != nil {
+		// The stream is dead; the next frame opens a replacement
+		// (docs/protocol.md §5: either side may replace its fallback stream).
+		c.voiceUp.CancelWrite(0)
+		c.voiceUp = nil
 		return err
 	}
 	c.counters.streamSent.Add(1)
 	return nil
 }
 
+// ReplaceVoiceStream ends the client's 0x03 voice fallback stream (FIN, or a
+// reset when abort is set); the next fallback frame opens a new one.
+func (c *Client) ReplaceVoiceStream(abort bool) {
+	c.vmu.Lock()
+	defer c.vmu.Unlock()
+	if c.voiceUp == nil {
+		return
+	}
+	if abort {
+		c.voiceUp.CancelWrite(0)
+	} else {
+		_ = c.voiceUp.Close()
+	}
+	c.voiceUp = nil
+}
+
+// CancelVoiceDown stops reading every open server 0x13 stream (STOP_SENDING),
+// as a browser does when a body exceeds its limit. It returns how many it
+// cancelled. The server is expected to open a new one later.
+func (c *Client) CancelVoiceDown() int {
+	c.vmu.Lock()
+	defer c.vmu.Unlock()
+	n := len(c.voiceDown)
+	for s := range c.voiceDown {
+		s.CancelRead(0)
+	}
+	clear(c.voiceDown)
+	return n
+}
+
+// VoiceDownStreams reports how many server 0x13 streams are open.
+func (c *Client) VoiceDownStreams() int {
+	c.vmu.Lock()
+	defer c.vmu.Unlock()
+	return len(c.voiceDown)
+}
+
 func (c *Client) readDatagrams() {
 	defer c.wg.Done()
-	// webtransport-go's ReceiveDatagram does not always return when the peer
-	// closes the session, which made Close (and Join's cleanup) hang for a
-	// session the server had already closed. Stop when the session ends.
-	ctx, cancel := context.WithCancel(context.Background())
+	// Bound the wait by the session's context and by Close: when the server
+	// closes the session, webtransport-go stops reading the CONNECT stream at
+	// the close capsule, so a context.Background() ReceiveDatagram would never
+	// return and Close (waiting for this goroutine) would hang.
+	ctx, cancel := context.WithCancel(c.sess.Context())
 	defer cancel()
 	go func() {
 		select {
@@ -171,6 +213,17 @@ func (c *Client) readVoiceDown(s *webtransport.ReceiveStream) {
 		s.CancelRead(0)
 		return
 	}
+	c.vmu.Lock()
+	if c.voiceDown == nil {
+		c.voiceDown = map[*webtransport.ReceiveStream]struct{}{}
+	}
+	c.voiceDown[s] = struct{}{}
+	c.vmu.Unlock()
+	defer func() {
+		c.vmu.Lock()
+		delete(c.voiceDown, s)
+		c.vmu.Unlock()
+	}()
 	var buf []byte
 	for {
 		body, err := wire.ReadVoiceStreamBody(r, buf)

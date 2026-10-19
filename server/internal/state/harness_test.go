@@ -124,9 +124,9 @@ func fpOf(name string) model.Fingerprint {
 
 type joinOpt func(*Join)
 
-func withFP(fp model.Fingerprint) joinOpt   { return func(j *Join) { j.Fingerprint = fp } }
-func withPassword(p string) joinOpt         { return func(j *Join) { j.Auth.ServerPassword = p } }
-func withAddr(a string) joinOpt             { return func(j *Join) { j.Addr = netip.MustParseAddr(a) } }
+func withFP(fp model.Fingerprint) joinOpt       { return func(j *Join) { j.Fingerprint = fp } }
+func withPassword(p string) joinOpt             { return func(j *Join) { j.Auth.ServerPassword = p } }
+func withAddr(a string) joinOpt                 { return func(j *Join) { j.Addr = netip.MustParseAddr(a) } }
 func withAuth(f func(*pb.Authenticate)) joinOpt { return func(j *Join) { f(j.Auth) } }
 
 // tryJoin runs one Join through the actor and returns the result and conn.

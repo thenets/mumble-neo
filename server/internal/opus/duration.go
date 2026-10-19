@@ -19,6 +19,11 @@ var (
 // MaxPacketDuration is the longest packet RFC 6716 allows (section 3.2.5).
 const MaxPacketDuration = 120 * time.Millisecond
 
+// MaxPacketBytes is the largest Opus packet the voice protocol carries: one
+// 20 ms packet, at most RFC 6716's 1275-byte frame limit (section 3.2.1),
+// TOC byte included. Real encoders stay far below it (510 kbit/s).
+const MaxPacketBytes = 1275
+
 // Duration is the exact audio duration of an Opus packet, read from its table
 // of contents (RFC 6716 section 3.1) without decoding anything.
 //

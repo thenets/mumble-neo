@@ -64,6 +64,9 @@ live bandwidth bucket.
   `can_enter`, rebuilds voice routes.
 - `a.sessionPermsChanged(c)`: only `c`'s inputs changed (tokens, it just got
   registered). Same, for one session.
+- Both advance `a.permEpoch`; the voice builder reuses resolved voice
+  targets until it (or the tree, a membership or a definition) changes, so
+  any permission or group input change **must** go through one of them.
 - Setting a channel ACL: `ch.acl = newACL; ch.InheritACL = newACL.InheritACL`
   after `a.store().SetACL(ctx, id, newACL)` succeeds, then `a.aclChanged()`.
 - `a.computeEnterRestricted(id)` if you need the value directly.
@@ -107,8 +110,9 @@ is mutated. Last-seen goes through `a.seen.Record(model.UserSeen{...})`.
   handlers reading state via `Actor.Submit`).
 - `BlobUploaded` → `handleBlobUploaded` (handle_blobs.go) returns the Result.
 - The session layer rate-limits text (`message_limit/burst`), plugin data
-  (`plugin_message_limit/burst`) and everything else (20/s, burst 100;
-  Ping is free) before requests reach the actor, answering `RATE_LIMITED`.
+  (`plugin_message_limit/burst`), Ping (5/s, burst 20), VoiceTargetSet (2/s,
+  burst 32) and everything else
+  (20/s, burst 100) before requests reach the actor, answering `RATE_LIMITED`.
 
 ## Tests
 

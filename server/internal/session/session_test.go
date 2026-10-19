@@ -159,6 +159,61 @@ func TestFallbackStreams(t *testing.T) {
 	b.AwaitProbe(t, a.Session(), 3, 5*time.Second)
 }
 
+// TestFallbackStreamReplacedByClient: a client may end its 0x03 stream
+// (cleanly or with a reset) and open a new one; the server reads the new
+// one.
+func TestFallbackStreamReplacedByClient(t *testing.T) {
+	s := startServer(t, nil)
+	o := s.opts("nodgram", 3)
+	o.NoDatagrams = true
+	a := neoclient.Join(t, s.url, o)
+	b := neoclient.Join(t, s.url, s.opts("peer", 4))
+	for _, abort := range []bool{false, true} {
+		base := b.AudioCount(a.Session())
+		if err := a.SendProbe(wire.TargetNormal); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.WaitNewAudio(a.Session(), base, 5*time.Second); err != nil {
+			t.Fatalf("before replacing (abort=%v): %v", abort, err)
+		}
+		a.ReplaceVoiceStream(abort)
+		base = b.AudioCount(a.Session())
+		deadline := time.Now().Add(5 * time.Second)
+		for b.AudioCount(a.Session()) == base {
+			if time.Now().After(deadline) {
+				t.Fatalf("no audio on the replacement 0x03 stream (abort=%v)", abort)
+			}
+			if err := a.SendProbe(wire.TargetNormal); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+}
+
+// TestFallbackStreamReopenedByServer: when a client stops reading the
+// server's 0x13 stream, the server opens a new one instead of giving up on
+// fallback delivery for the rest of the session.
+func TestFallbackStreamReopenedByServer(t *testing.T) {
+	s := startServer(t, nil)
+	o := s.opts("nodgram", 3)
+	o.NoDatagrams = true
+	a := neoclient.Join(t, s.url, o)
+	b := neoclient.Join(t, s.url, s.opts("peer", 4))
+	b.StartAudio(wire.TargetNormal)
+	defer b.StopAudio()
+	for round := 0; round < 2; round++ {
+		a.AwaitProbe(t, b.Session(), 4, 5*time.Second)
+		if n := a.CancelVoiceDown(); n == 0 {
+			t.Fatalf("round %d: no 0x13 stream to cancel", round)
+		}
+		base := a.AudioCount(b.Session())
+		if _, err := a.WaitNewAudio(b.Session(), base, 10*time.Second); err != nil {
+			t.Fatalf("round %d: no audio after cancelling 0x13: %v", round, err)
+		}
+	}
+}
+
 func TestRejectAndClose(t *testing.T) {
 	s := startServer(t, func(c *config.Config, _ *session.Options) { c.ServerPassword = "pw" })
 	rj := neoclient.JoinRejected(t, s.url, s.opts("x", 1))
@@ -230,6 +285,58 @@ func TestRateLimitedText(t *testing.T) {
 		t.Fatal("text never rate limited")
 	}
 	// Other requests still work.
+	if _, err := a.Request(ctxT(t), &pb.UserStateChange{SelfMute: proto.Bool(true)}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestRateLimitedPing: a Ping flood is answered RATE_LIMITED once its own
+// bucket is empty, so it cannot fill the actor inbox; other requests keep
+// their own budget.
+func TestRateLimitedPing(t *testing.T) {
+	s := startServer(t, nil)
+	a := neoclient.Join(t, s.url, s.opts("a", 1))
+	var limited, ok int
+	for i := 0; i < 60; i++ {
+		_, err := a.Request(ctxT(t), &pb.Ping{ClientTimeUs: uint64(i)})
+		switch {
+		case err == nil:
+			ok++
+		case neoclient.CodeOf(err) == pb.Code_CODE_RATE_LIMITED:
+			limited++
+		default:
+			t.Fatal(err)
+		}
+	}
+	if limited == 0 || ok < 20 {
+		t.Fatalf("%d pings answered, %d rate limited; want >= 20 answered and some limited", ok, limited)
+	}
+	if _, err := a.Request(ctxT(t), &pb.UserStateChange{SelfMute: proto.Bool(true)}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestRateLimitedVoiceTargetSet: VoiceTargetSet (each one forces a voice
+// snapshot rebuild) has its own tight bucket, roomy enough for a client
+// re-applying all 30 targets after a reconnect.
+func TestRateLimitedVoiceTargetSet(t *testing.T) {
+	s := startServer(t, nil)
+	a := neoclient.Join(t, s.url, s.opts("a", 1))
+	var limited, ok int
+	for i := 0; i < 80; i++ {
+		_, err := a.Request(ctxT(t), &pb.VoiceTargetSet{Id: uint32(1 + i%30), Targets: []*pb.VoiceTargetSet_Target{{ChannelId: proto.Uint32(0)}}})
+		switch {
+		case err == nil:
+			ok++
+		case neoclient.CodeOf(err) == pb.Code_CODE_RATE_LIMITED:
+			limited++
+		default:
+			t.Fatal(err)
+		}
+	}
+	if ok < 30 || limited == 0 {
+		t.Fatalf("%d VoiceTargetSet accepted, %d rate limited; want >= 30 accepted and some limited", ok, limited)
+	}
 	if _, err := a.Request(ctxT(t), &pb.UserStateChange{SelfMute: proto.Bool(true)}); err != nil {
 		t.Fatal(err)
 	}

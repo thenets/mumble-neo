@@ -58,6 +58,9 @@ type Actor struct {
 	dirty       bool // state_version advanced during this drain
 	voiceDirty  bool // the voice snapshot must be rebuilt after this drain
 	perms       *acl.Cache
+	// permEpoch advances on every aclChanged / sessionPermsChanged: the
+	// voice builder re-resolves cached voice targets when it moves.
+	permEpoch uint64
 	// slow are clients whose queue overflowed during this drain; they are
 	// removed in afterDrain so a broadcast never recurses into another.
 	slow []*client
