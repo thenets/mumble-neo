@@ -64,6 +64,10 @@ async function main() {
       detail = String(err.message ?? err).split('\n')[0]
     }
     if (ok) return h.check(label, true, detail)
+    if (process.env.E2E_SHOTS) {
+      const file = `${process.env.E2E_SHOTS}/${label.replace(/\W+/g, '-')}.png`
+      await peer.page.screenshot({ path: file, fullPage: true }).catch(() => {})
+    }
     const later = (await toasts(peer)).slice(before).map((t) => t.text)
     // A dialog that failed to load says so inside itself, not in a toast.
     const dialogText = (await peer.page.locator('[role=dialog]').allInnerTexts().catch(() => [])).join(' ').replace(/\s+/g, ' ')
@@ -134,12 +138,15 @@ async function main() {
       await openMenu(a, channelRow(a, channelId))
       await menuItem(a, 'Access control').click()
       const d = dialog(a)
-      await d.locator('button', { hasText: /^Add$/ }).waitFor({ timeout: 10000 })
+      // Both tab panels (entries, groups) are in the DOM with their own Add
+      // button; the groups panel is hidden. Use the visible one.
+      const add = d.locator('[role=tabpanel]:not([hidden])').locator('button', { hasText: /^Add$/ })
+      await add.waitFor({ timeout: 10000 })
       // Entry 1: @all (the default target) deny Enter.
-      await d.locator('button', { hasText: /^Add$/ }).click()
+      await add.click()
       await d.locator('input[aria-label="Deny Enter"]').check()
       // Entry 2: @admin allow Enter (later entries win).
-      await d.locator('button', { hasText: /^Add$/ }).click()
+      await add.click()
       await d.locator('.acl-entry-editor input[list]').fill('admin')
       await d.locator('input[aria-label="Allow Enter"]').check()
       await d.locator('button', { hasText: /^Save$/ }).click()
