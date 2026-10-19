@@ -1,24 +1,31 @@
-# mumble-neo — development tasks.
+# mumble-neo: development tasks. `make help` lists them.
 #
-# `make help` lists only targets that work on this branch. The QUIC rewrite
-# lands in waves; e2e/integration/image targets are rebuilt by later waves.
+# One Go binary (server/) serves the web client (web/, embedded at build time)
+# over HTTPS on TCP and the WebTransport session over HTTP/3 on UDP, both on
+# port 8443.
 
-SHELL := /usr/bin/env bash
-GO    ?= go
-NPM   ?= npm
+SHELL  := /usr/bin/env bash
+GO     ?= go
+NPM    ?= npm
 PROTOC ?= protoc
-BIN   := server/bin/mumble-neo
+BIN    := server/bin/mumble-neo
 
-# Container image. CI overrides TAGS (and VERSION on a release tag); see
+# Where `make run` / `make dev` listen, and the data directory they use.
+LISTEN   ?= 0.0.0.0:8443
+DATA_DIR ?= server/data
+# Vite's port for `make web-dev` (5173 is taken on the dev box).
+WEB_PORT ?= 5174
+
+# Container image. CI overrides TAGS, VERSION and PLATFORMS; see
 # .forgejo/workflows/ci.yaml.
-DOCKER  ?= docker
-IMAGE   ?= quay.io/dednets/mumble-neo
-COMMIT  ?= $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo unknown)
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-TAGS    ?= $(COMMIT)
-LDFLAGS := -X main.version=$(VERSION) -X main.commit=$(COMMIT)
-# BuildKit skips the test stages unless they are the target; the legacy builder
-# would run every stage on every image build.
+DOCKER    ?= docker
+IMAGE     ?= quay.io/dednets/mumble-neo
+COMMIT    ?= $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo unknown)
+VERSION   ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+TAGS      ?= $(COMMIT)
+PLATFORMS ?= linux/amd64,linux/arm64
+LDFLAGS   := -X main.version=$(VERSION) -X main.commit=$(COMMIT)
+# BuildKit skips the `test` stage unless it is the target.
 DOCKER_BUILD = DOCKER_BUILDKIT=1 $(DOCKER) build --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT)
 
 # Generated code locations (committed; `make proto-check` fails on drift).
@@ -27,16 +34,16 @@ PB_GO     := server/internal/pb
 PB_TS     := web/src/net/proto/gen
 
 .DEFAULT_GOAL := help
-.PHONY: help tools proto proto-check server run test test-race web web-dev web-test clean \
-	dev e2e e2e-real e2e-default e2e-container e2e-speaker e2e-speaker-one test-join test-settings \
-	image image-test publish
+.PHONY: help tools proto proto-check web web-dev web-test server run dev \
+	test test-race integration integration-race \
+	e2e-real e2e-default e2e-speaker test-join test-settings \
+	image image-test publish clean
 
-help: ## List available targets
+help: ## List the targets
 	@grep -hE '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) \
-		| sort \
-		| awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
+		| awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-17s\033[0m %s\n", $$1, $$2}'
 
-tools: ## Verify the toolchain is present
+tools: ## Check the toolchain (go, node, npm, protoc, protoc-gen-go)
 	@echo "==> go     $$($(GO) version)"
 	@echo "==> node   $$(node --version)"
 	@echo "==> npm    $$($(NPM) --version)"
@@ -46,8 +53,10 @@ tools: ## Verify the toolchain is present
 		|| { echo "==> protoc-gen-go MISSING (go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.11)"; exit 1; }
 
 web/node_modules: web/package.json web/package-lock.json
-	cd web && $(NPM) install --silent
+	cd web && $(NPM) ci --no-audit --no-fund
 	@touch $@
+
+# --- code generation ---------------------------------------------------------
 
 proto: web/node_modules ## Regenerate Go and TypeScript code from proto/neo/v1/neo.proto
 	rm -rf $(PB_GO)/*.pb.go $(PB_TS)
@@ -65,72 +74,79 @@ proto-check: proto ## Fail if the committed generated code differs from neo.prot
 	fi
 	@echo "generated code is up to date"
 
-web: web/node_modules ## Build the frontend into web/dist
+# --- build and run -------------------------------------------------------------
+
+web: web/node_modules ## Build the web client into web/dist (typecheck + vite build)
 	cd web && $(NPM) run build
 
-web-dev: web/node_modules ## Run the Vite dev server on 0.0.0.0:5173 (proxies /api and /healthz to :8443)
-	cd web && $(NPM) run dev
+web-dev: web/node_modules ## Vite with hot reload on 0.0.0.0:WEB_PORT (5174), proxying /api and /healthz to :8443
+	@echo "==> WebTransport needs a secure context: over the LAN, http://<host>:$(WEB_PORT) only runs the UI"
+	@echo "    against the fake engine (?fake=1). Use 'make dev' to test real voice from another machine."
+	cd web && $(NPM) exec -- vite --host 0.0.0.0 --port $(WEB_PORT) --strictPort
 
-web-test: web/node_modules ## Typecheck and unit-test the frontend
+web-test: web/node_modules ## Typecheck and unit-test the web client (vitest)
 	cd web && $(NPM) run typecheck && $(NPM) test
 
-server: web ## Build server/bin/mumble-neo with the frontend embedded
+server: web ## Build server/bin/mumble-neo (static, CGO_ENABLED=0) with the web client embedded
 	@# go:embed resolves relative to the Go package, so the built assets have to
-	@# live in server/web/dist. Copying keeps web/dist as the frontend's own output.
+	@# live in server/web/dist. Copying keeps web/dist as the web client's own output.
 	find server/web/dist -mindepth 1 ! -name .gitkeep -delete
 	cp -r web/dist/. server/web/dist/
 	cd server && CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o bin/mumble-neo ./cmd/mumble-neo
+	@echo "==> $(BIN) $$(./$(BIN) -version)"
 
-run: ## Run the server on 0.0.0.0:8443 serving the frontend from web/dist (no rebuild of the binary)
-	cd server && $(GO) run -ldflags "$(LDFLAGS)" ./cmd/mumble-neo \
-		-listen 0.0.0.0:8443 -data-dir data -web-dir ../web/dist -log-level debug
+run: server ## Build, then run the server in the foreground on 0.0.0.0:8443 with server/data
+	./$(BIN) -listen $(LISTEN) -data-dir $(DATA_DIR)
 
-test: ## Run Go vet + unit tests and the frontend unit tests
-	cd server && $(GO) vet ./... && $(GO) test ./...
+dev: ## Rebuild + restart the server in the background on 0.0.0.0:8443; prints LAN URL and admin token
+	@LISTEN=$(LISTEN) DATA_DIR=$(DATA_DIR) ./scripts/dev-restart.sh
+
+# --- tests -----------------------------------------------------------------------
+
+test: ## go vet + Go unit tests (without the integration suite) + web-test
+	cd server && $(GO) vet ./... && $(GO) test $$($(GO) list ./... | grep -v /test/integration)
 	$(MAKE) web-test
 
-test-race: ## Run Go tests under the race detector
+test-race: ## Every Go test, integration suite included, under the race detector
 	cd server && CGO_ENABLED=1 $(GO) test -race ./...
+
+integration: ## Go integration suite: the real server in-process against neoclient peers
+	cd server && $(GO) test -count=1 ./test/integration/...
+
+integration-race: ## The integration suite under the race detector
+	cd server && CGO_ENABLED=1 $(GO) test -race -count=1 ./test/integration/...
+
+# Browser end-to-end suites (web/integration, Playwright). Their scripts are
+# being rewritten for the QUIC server; until then they still expect the old
+# gateway stack and exit early.
+e2e-real: ## Real browsers hear each other's distinct audio fixtures (web/integration/run.sh)
+	./web/integration/run.sh
+
+e2e-default: ## Real browsers, a first-time user on the defaults
+	E2E_TARGET=default-voice-e2e.mjs ./web/integration/run.sh
+
+e2e-speaker: ## Record a real audio output and prove what the speakers played
+	./web/integration/speaker-e2e.sh
+
+test-join: ## Check the join form is usable (needs a running server)
+	cd web && $(NPM) run test:join
+
+test-settings: ## Check settings persistence and the responsive tiers (needs a running server)
+	cd web && $(NPM) run test:settings
+
+# --- container image ------------------------------------------------------------
+
+image: ## Build the container image for this machine, tagged IMAGE:dev
+	$(DOCKER_BUILD) -t $(IMAGE):dev .
+
+image-test: ## go vet + all Go tests (-race, integration too) in the image toolchain (CI)
+	$(DOCKER_BUILD) --progress=plain --target test .
+
+publish: ## Build PLATFORMS (amd64+arm64) with buildx and push IMAGE:<each of TAGS> (CI)
+	$(DOCKER) buildx build --pull --platform $(PLATFORMS) --push \
+		--build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) \
+		$(foreach t,$(TAGS),-t $(IMAGE):$(t)) .
 
 clean: ## Remove build output (keeps server/data)
 	rm -rf server/bin web/dist
 	find server/web/dist -mindepth 1 ! -name .gitkeep -delete
-
-# --- Below: carried over from the gateway; rebuilt for the QUIC server in later waves. ---
-
-dev: ## Rebuild the frontend and restart the dev server (rewritten in Wave 3)
-	@./scripts/dev-restart.sh
-
-e2e: ## Drive two real browsers through the full voice path (rewritten in Wave 4)
-	cd web && $(NPM) run e2e
-
-e2e-real: ## Real browsers with distinct audio fixtures (rewritten in Wave 4)
-	./web/integration/run.sh
-
-e2e-default: ## Real browsers, a first-time user on the defaults (rewritten in Wave 4)
-	E2E_TARGET=default-voice-e2e.mjs ./web/integration/run.sh
-
-e2e-container: ## Server image on a docker bridge, remote browsers (rewritten in Wave 4)
-	./web/integration/container-e2e.sh
-
-e2e-speaker: ## Record a real audio output and prove what the speakers played (rewritten in Wave 4)
-	./web/integration/speaker-e2e.sh
-
-e2e-speaker-one: ## One speaker scenario by name (SCENARIO=...)
-	./web/integration/speaker-e2e.sh --scenarios "$(SCENARIO)"
-
-test-join: ## Check the join form is usable (needs the server running)
-	cd web && $(NPM) run test:join
-
-test-settings: ## Check settings persistence and the responsive tiers (needs the server running)
-	cd web && $(NPM) run test:settings
-
-image: ## Build the container image locally, tagged IMAGE:dev (Dockerfile rewritten in Wave 3)
-	$(DOCKER_BUILD) -t $(IMAGE):dev .
-
-image-test: ## go vet + Go unit tests in the image's toolchain (what CI runs)
-	$(DOCKER_BUILD) --progress=plain --target test .
-
-publish: ## Build and push IMAGE:<each of TAGS> (CI; needs docker login)
-	$(DOCKER_BUILD) $(foreach t,$(TAGS),-t $(IMAGE):$(t)) .
-	$(foreach t,$(TAGS),$(DOCKER) push $(IMAGE):$(t) &&) true
