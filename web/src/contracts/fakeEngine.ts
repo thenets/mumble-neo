@@ -140,6 +140,22 @@ export function fakeUsers(selfName: string): User[] {
 
 type Listeners = { [K in keyof EngineEvents]: Set<(e: EngineEvents[K]) => void> }
 
+/**
+ * SHA-256 where WebCrypto exists; otherwise (an insecure origin such as a dev
+ * server opened by LAN address, where crypto.subtle is undefined) a
+ * deterministic 32-byte FNV-1a stand-in. Only the fake needs this.
+ */
+async function fakeHash(bytes: Uint8Array): Promise<Uint8Array> {
+  if (globalThis.crypto?.subtle) return new Uint8Array(await crypto.subtle.digest('SHA-256', bytes.slice()))
+  const out = new Uint8Array(32)
+  for (let lane = 0; lane < 8; lane++) {
+    let h = (0x811c9dc5 ^ lane) >>> 0
+    for (const b of bytes) h = Math.imul(h ^ b, 0x01000193) >>> 0
+    out.set([h >>> 24, (h >>> 16) & 255, (h >>> 8) & 255, h & 255], lane * 4)
+  }
+  return out
+}
+
 function ok<C extends ClientCommand>(value: CommandReplies[C['type']]): CommandResult<C> {
   return { ok: true, value }
 }
@@ -449,7 +465,7 @@ export class FakeEngine implements Engine {
   }
 
   async putBlob(kind: BlobKind, bytes: Uint8Array, _mime: string, targetId?: number): Promise<Uint8Array> {
-    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes.slice()))
+    const hash = await fakeHash(bytes)
     if (kind === 'avatar') this.userDelta({ session: targetId || FAKE_SELF_SESSION, avatarHash: hash }, FAKE_SELF_SESSION)
     if (kind === 'comment') this.userDelta({ session: targetId || FAKE_SELF_SESSION, commentHash: hash }, FAKE_SELF_SESSION)
     if (kind === 'description' && targetId !== undefined && this.channels.has(targetId)) {
