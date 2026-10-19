@@ -7,11 +7,12 @@
 //   voice-target bindings -> VoiceTarget commands (re-sent when the users
 //     they name come and go, and after every sync). This is the only code
 //     that sends VoiceTargetSet; the editor dialog just writes settings.
-//   everything    -> window.__mumbleNeo (the e2e debug hook)
+//   fake engine   -> window.__mumbleNeo (engine/debug.ts; the real engine
+//                    installs its own)
 
 import type { VoiceTargetCommand, VoiceTargetEntry } from '../contracts/commands'
 import { toastResult } from '../components/Toast'
-import type { ConnectionStatus } from '../contracts/engine'
+import { installDebugHook } from '../engine/debug'
 import type { AppEngine, EngineKind } from '../engineFactory'
 import { getLocalVolume, localVolumeStore } from '../settings/localVolumes'
 import { settingsStore, type Settings, type VoiceTargetBinding } from '../settings/store'
@@ -49,30 +50,11 @@ export function gateFromSettings(s: Settings) {
   return { mode: s.micMode, thresholdDb: s.openThresholdDb, releaseMs: s.releaseAfterMs, preRollFrames: 2 }
 }
 
-function publishDebug(phase: ConnectionStatus['phase']) {
-  const stats = statsStore.get()
-  const { speakers = {}, ...rest } = stats ?? {}
-  window.__mumbleNeo = {
-    phase,
-    version: import.meta.env.VITE_VERSION || import.meta.env.MODE,
-    identity: { fingerprint: identityStore.get()?.fingerprint ?? '' },
-    stats: {
-      transport: 'webtransport',
-      connected: phase === 'connected',
-      datagramsSent: 0,
-      datagramsRecv: 0,
-      framesEncoded: 0,
-      gateOpen: false,
-      inputDb: levelStore.get().db,
-      ...rest,
-    },
-    speakers,
-  }
-}
-
-/** `_kind` is accepted for symmetry with createEngine; the wiring is the same for both. */
-export function bindEngine(engine: AppEngine, _kind: EngineKind = 'real'): () => void {
-  const phase = () => appStore.get().status.phase
+/**
+ * The real engine (engine/client.ts) installs window.__mumbleNeo itself; the
+ * fake one gets the same hook here, so the page always has exactly one writer.
+ */
+export function bindEngine(engine: AppEngine, kind: EngineKind = 'real'): () => void {
   const offs: (() => void)[] = []
 
   // ── engine -> stores ────────────────────────────────────────────────────
@@ -81,7 +63,6 @@ export function bindEngine(engine: AppEngine, _kind: EngineKind = 'real'): () =>
       dispatch({ type: 'status', status })
       if (status.phase !== 'connected') talking.clear()
       if (status.phase === 'idle') sentTargets.clear()
-      publishDebug(status.phase)
     }),
     engine.on('event', (event) => {
       if (event.kind === 'sync') {
@@ -106,17 +87,15 @@ export function bindEngine(engine: AppEngine, _kind: EngineKind = 'real'): () =>
     }),
     engine.on('stats', (stats) => {
       statsStore.set(stats)
-      publishDebug(phase())
     }),
   )
   void engine
     .getIdentity()
     .then((id) => {
       identityStore.set(id)
-      publishDebug(phase())
     })
     .catch((err: unknown) => console.warn('mumble-neo: no identity', err))
-  publishDebug(engine.status().phase)
+  if (kind === 'fake') offs.push(installDebugHook(engine, import.meta.env.VITE_VERSION || import.meta.env.MODE))
   dispatch({ type: 'status', status: engine.status() })
 
   // ── settings -> engine ──────────────────────────────────────────────────

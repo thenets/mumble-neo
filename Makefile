@@ -29,6 +29,7 @@ PB_TS     := web/src/net/proto/gen
 .DEFAULT_GOAL := help
 .PHONY: help tools proto proto-check server run test test-race web web-dev web-test clean \
 	dev e2e e2e-real e2e-default e2e-container e2e-speaker e2e-speaker-one test-join test-settings \
+	test-status test-unsupported e2e-reconnect e2e-admin e2e-cert e2e-all \
 	image image-test publish
 
 help: ## List available targets
@@ -101,29 +102,57 @@ clean: ## Remove build output (keeps server/data)
 dev: ## Rebuild the frontend and restart the dev server (rewritten in Wave 3)
 	@./scripts/dev-restart.sh
 
-e2e: ## Drive two real browsers through the full voice path (rewritten in Wave 4)
-	cd web && $(NPM) run e2e
+# Browser suites. Each one runs through web/integration/run.sh, which starts
+# server/bin/mumble-neo on a free port with a fresh data dir (run `make server`
+# first) and tears it down afterwards. To run one against a server you started
+# yourself: cd web && node <suite> --url https://host:port/
+e2e: ## Two real browsers join and voice crosses both ways (quick check)
+	E2E_TARGET=../e2e.mjs ./web/integration/run.sh
 
-e2e-real: ## Real browsers with distinct audio fixtures (rewritten in Wave 4)
+e2e-real: ## Two real browsers hear each other, identified by session and frequency
 	./web/integration/run.sh
 
-e2e-default: ## Real browsers, a first-time user on the defaults (rewritten in Wave 4)
+e2e-default: ## Real browsers, a first-time user on the defaults with a quiet mic
 	E2E_TARGET=default-voice-e2e.mjs ./web/integration/run.sh
+
+e2e-reconnect: ## The server freezes and restarts mid-call; voice comes back without a reload
+	E2E_TARGET=reconnect-e2e.mjs ./web/integration/run.sh
+
+e2e-admin: ## Bootstrap admin: create a channel, ACL, kick, ban, unban through the dialogs
+	E2E_TARGET=admin-e2e.mjs ./web/integration/run.sh
+
+e2e-cert: ## WebTransport trusts only the certificate hashes from /api/v1/info
+	E2E_TARGET=cert-e2e.mjs ./web/integration/run.sh
 
 e2e-container: ## Server image on a docker bridge, remote browsers (rewritten in Wave 4)
 	./web/integration/container-e2e.sh
 
-e2e-speaker: ## Record a real audio output and prove what the speakers played (rewritten in Wave 4)
+e2e-speaker: ## Record a real audio output (PulseAudio in docker) and prove what the speakers played
 	./web/integration/speaker-e2e.sh
 
 e2e-speaker-one: ## One speaker scenario by name (SCENARIO=...)
 	./web/integration/speaker-e2e.sh --scenarios "$(SCENARIO)"
 
-test-join: ## Check the join form is usable (needs the server running)
-	cd web && $(NPM) run test:join
+test-join: ## The join form: usable, refusals shown under the right field, usable again
+	E2E_TARGET=../join-test.mjs ./web/integration/run.sh
 
-test-settings: ## Check settings persistence and the responsive tiers (needs the server running)
-	cd web && $(NPM) run test:settings
+test-settings: ## Settings sections, persistence and the responsive tiers
+	E2E_TARGET=../settings-test.mjs ./web/integration/run.sh
+
+test-status: ## The connection line under your name tells the truth
+	E2E_TARGET=../status-test.mjs ./web/integration/run.sh
+
+test-unsupported: ## Browsers without WebTransport / an Opus encoder are told so
+	E2E_TARGET=../unsupported-test.mjs ./web/integration/run.sh
+
+E2E_ALL := ../e2e.mjs voice-e2e.mjs default-voice-e2e.mjs reconnect-e2e.mjs admin-e2e.mjs cert-e2e.mjs \
+	../join-test.mjs ../settings-test.mjs ../status-test.mjs ../unsupported-test.mjs
+
+e2e-all: ## Every browser suite except the speaker recording, each against a fresh server
+	@failed=""; for t in $(E2E_ALL); do \
+		echo "=== $$t"; E2E_TARGET=$$t ./web/integration/run.sh || failed="$$failed $$t"; \
+	done; \
+	if [ -n "$$failed" ]; then echo "e2e-all: FAILED:$$failed"; exit 1; fi; echo "e2e-all: all suites passed"
 
 image: ## Build the container image locally, tagged IMAGE:dev (Dockerfile rewritten in Wave 3)
 	$(DOCKER_BUILD) -t $(IMAGE):dev .

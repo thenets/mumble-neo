@@ -68,6 +68,8 @@ export interface DebugHook {
     framesEncoded: number
     gateOpen: boolean
     inputDb: number
+    /** Voice is riding the fallback stream instead of datagrams. */
+    fallbackStream: boolean
   }
   speakers: Record<SessionId, SpeakerStats>
 }

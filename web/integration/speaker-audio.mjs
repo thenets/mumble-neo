@@ -1,10 +1,10 @@
 /**
  * Measuring audio that has left the browser.
  *
- * web/integration/audio.mjs taps the RTCRtpReceiver tracks from inside the page,
- * which proves the *path* worked and says nothing about the *speaker*: a media
- * element that renders one track of four, or renders nothing at all because
- * autoplay was refused, delivers the same tracks in both cases. Those are exactly
+ * web/integration/tap.mjs taps the playback worklets from inside the page,
+ * which proves the *path* worked and says nothing about the *speaker*: an
+ * AudioContext left suspended because autoplay was refused, or routed to a
+ * silent output device, decodes exactly the same audio either way. Those are exactly
  * the failures a production user reports as "nobody can hear me", and neither is
  * visible from inside the page.
  *
@@ -12,7 +12,7 @@
  * sink; the sink's monitor is recorded to a WAV; and this module asks which
  * frequencies are present in the recording.
  *
- * Goertzel rather than an FFT, for the same reason audio.mjs uses it: the tones
+ * Goertzel rather than an FFT, for the same reason tap.mjs uses it: the tones
  * are known exactly, and a bin would quantise them and smear energy across
  * neighbours. The measurement is a *peak* across windows plus a duty cycle rather
  * than a single snapshot, because the fixtures are gated -- one burst per second

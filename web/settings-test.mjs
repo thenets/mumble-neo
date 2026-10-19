@@ -1,33 +1,29 @@
 /**
- * Settings page checks.
+ * Settings page checks, against a real mumble-neo server.
  *
- * Three things are worth proving and none of them are visible from the roster
- * test: that preferences survive a reload, that the read-only gateway fields
- * show live session values rather than hardcoded ones, and that the responsive
- * tiers leave no horizontal scrollbar at any width.
+ * Proves what the roster tests cannot see: the page has every section, the
+ * read-only Connection rows show the live session (Transport webtransport,
+ * codec Opus), preferences survive a reload, the voice-activity rows follow
+ * the mic mode, the responsive tiers never scroll sideways, the drawers open
+ * and close, and touch targets are at least 44px in the narrow tiers.
  *
  * Usage:
- *   node settings-test.mjs [--url https://127.0.0.1:8080]
+ *   node settings-test.mjs [--url https://host:port/]
+ *   E2E_TARGET=../settings-test.mjs integration/run.sh   (make test-settings)
  */
 import { chromium } from 'playwright'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { BASE_ARGS, parseArgs } from './integration/harness.mjs'
+import { writeVoices } from './integration/wav.mjs'
 
-const args = process.argv.slice(2)
-const flag = (name, fallback) => {
-  const i = args.indexOf(`--${name}`)
-  return i >= 0 && args[i + 1] ? args[i + 1] : fallback
-}
-
-const URL = flag('url', 'http://127.0.0.1:8080')
-const HTTPS = URL.startsWith('https://')
-
-const ARGS = [
-  '--no-sandbox',
-  '--disable-dev-shm-usage',
-  '--use-fake-device-for-media-stream',
-  '--use-fake-ui-for-media-stream',
-  '--autoplay-policy=no-user-gesture-required',
-]
-if (HTTPS) ARGS.push('--ignore-certificate-errors')
+const { url: URL } = parseArgs()
+if (URL.startsWith('https://')) process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'
+// A real fixture rather than Chromium's beep, so the level meter has something to show.
+const fixtures = mkdtempSync(join(tmpdir(), 'mumble-neo-settings-'))
+const ARGS = [...BASE_ARGS, `--use-file-for-fake-audio-capture=${writeVoices(fixtures, ['alice']).alice}`]
+process.on('exit', () => rmSync(fixtures, { recursive: true, force: true }))
 
 let failures = 0
 const check = (label, ok, detail = '') => {
@@ -46,8 +42,6 @@ async function joined(browser, name) {
   const errors = []
   page.on('pageerror', (e) => errors.push(String(e)))
   page.on('console', (m) => {
-    // The gateway serves /api/me in every mode, so a failed load of it is a
-    // real error here, not an older gateway.
     if (m.type() === 'error') errors.push(m.text())
   })
   await page.goto(URL, { waitUntil: 'domcontentloaded' })
@@ -64,27 +58,25 @@ const browser = await chromium.launch({ args: ARGS })
 try {
   const { page, errors } = await joined(browser, `set${Date.now().toString(36).slice(-4)}`)
 
-  // 1. The settings page opens and shows its five sections.
+  // 1. The settings page opens and shows every section.
+  const SECTIONS = ['Profile', 'Voice', 'Playback', 'Shortcuts', 'Text & chat', 'Appearance', 'Identity', 'Connection', 'Audio diagnostics']
   await page.click('[aria-label="Settings"]')
   await page.waitForSelector('.settings-layout', { timeout: 10000 })
-  const sections = await page.locator('.card-title').allInnerTexts()
-  check(
-    'settings page has all five sections',
-    sections.length === 5 && sections[0] === 'Profile',
-    sections.join(', '),
-  )
+  const sections = (await page.locator('.card-title').allInnerTexts()).map((t) => t.trim())
+  check('settings page has every section', SECTIONS.every((t, i) => sections[i] === t), sections.join(', '))
 
   const tocItem = (id) => page.locator(`.toc-item:has-text("${id}")`)
 
-  // 2. The read-only gateway fields show live session values, not placeholders.
+  // 2. The read-only Connection rows show the live session.
   await tocItem('Connection').click()
   await page.waitForTimeout(400)
-  const readOnly = await page.locator('.readonly-value').allInnerTexts()
-  check(
-    'read-only gateway fields render live values',
-    readOnly.length === 2 && readOnly[0] === 'webrtc' && readOnly[1] === '4',
-    readOnly.join(', '),
-  )
+  const row = (label) => page.locator('#section-connection .row', { hasText: label }).locator('.readonly-value')
+  const transport = (await row('Transport').innerText().catch(() => '')).trim()
+  check('Transport reads webtransport', transport === 'webtransport', transport)
+  const codec = (await row('Codec').innerText().catch(() => '')).trim()
+  check('Codec reads Opus', /^opus/i.test(codec), codec)
+  const fingerprint = (await page.locator('#section-identity .readonly-value').first().innerText().catch(() => '')).trim()
+  check('Identity shows this browser\'s fingerprint', /^[0-9a-f]{64}$/.test(fingerprint), fingerprint.slice(0, 16))
 
   // 3. A preference survives a reload, which is the whole point of the store.
   await tocItem('Appearance').click()
@@ -93,7 +85,7 @@ try {
   await page.locator('.row', { hasText: 'Always show member list' }).locator('.switch').click()
   await page.waitForTimeout(400)
   const stored = await page.evaluate(() => localStorage.getItem('mumble-neo:settings:v1'))
-  check('settings persist to localStorage', !!stored && stored.includes('"version":2'))
+  check('settings persist to localStorage', !!stored && stored.includes(`"version":4`))
 
   await page.reload({ waitUntil: 'domcontentloaded' })
   await page.waitForSelector('#display-name', { timeout: 20000 })
@@ -121,13 +113,16 @@ try {
   // where the consequence is tested.
   check('mic activation defaults to voice activity', defaultMode === 'vad', defaultMode)
 
-  const levelBefore = await page.locator('.level-value').innerText()
-  await page.waitForTimeout(1500)
-  const levelAfter = await page.locator('.level-value').innerText()
+  const levels = []
+  for (let i = 0; i < 12; i++) {
+    levels.push((await page.locator('.level-value').innerText()).trim())
+    await page.waitForTimeout(250)
+  }
+  const nums = levels.map((t) => Number(t.replace('−', '-').match(/-?\d+(\.\d+)?/)?.[0] ?? NaN))
   check(
-    'input level is sampled, not static',
-    /−?\d+/.test(levelBefore) && /−?\d+/.test(levelAfter),
-    `${levelBefore} -> ${levelAfter}`,
+    'input level is sampled live, not static',
+    nums.every(Number.isFinite) && new Set(nums).size > 1 && Math.max(...nums) > -60,
+    levels.join(' '),
   )
 
   await page.locator('input[name="mic-mode"][value="vad"]').check()

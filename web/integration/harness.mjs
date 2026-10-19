@@ -1,33 +1,32 @@
 /**
- * Shared harness for the browser-layer tests.
+ * Shared harness for the browser suites.
  *
- * The existing e2e scripts each re-implement browser launch, the join flow, stats
- * polling and assertion bookkeeping. This module is that code once, with one
- * deliberate difference: every browser is launched with its own audio fixture, so
- * what a peer hears can be attributed to a person rather than to "somebody".
+ * Browser launch, the join flow, the debug hook, the audio taps and the
+ * assertion bookkeeping, once. Every browser gets its own audio fixture
+ * (wav.mjs), so what a peer hears is attributed to a person by frequency, and
+ * the tap (tap.mjs) attributes it to a session as well.
  *
- * It does not depend on anything in web/src. See audio.mjs for why that matters.
+ * Certificates: the page context sets ignoreHTTPSErrors, which covers the
+ * server's self-signed TCP page certificate only. WebTransport is trusted the
+ * way a real browser trusts it, through the serverCertificateHashes the app
+ * reads from /api/v1/info; --ignore-certificate-errors is never passed, so a
+ * wrong hash fails the connection (cert-e2e.mjs depends on that).
  */
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { execFileSync } from 'node:child_process'
 import { chromium } from 'playwright'
 
 import { writeVoices, SIGNATURES } from './wav.mjs'
-import { initScript, ATTACH, MEASURE, STATS, OUTBOUND, MIC, MIC_LEVEL } from './audio.mjs'
+import { initScript, MEASURE, MIC, MIC_LEVEL, SPEAKERS } from './tap.mjs'
 
 /**
- * Chrome flags shared by every peer.
- *
- * The audio flags matter. The fake capture device gives a real synthetic
- * microphone, and the autoplay policy change lets the received audio render
- * without a second user gesture -- without it, the AudioContext stays suspended
- * and a working path measures as silence.
- *
- * The media-stream device flags are Chromium's built-in fakes; the capture file
- * flag is added per peer.
+ * Chrome flags shared by every peer: Chromium's fake capture device (the file
+ * is added per peer), no permission prompt, and an autoplay policy that lets
+ * the AudioContext run without a second gesture.
  */
-const BASE_ARGS = [
+export const BASE_ARGS = [
   '--use-fake-device-for-media-stream',
   '--use-fake-ui-for-media-stream',
   '--autoplay-policy=no-user-gesture-required',
@@ -35,70 +34,82 @@ const BASE_ARGS = [
   '--disable-dev-shm-usage',
 ]
 
-/** Orchestration for one run. */
+/** Wide enough that the member list is in the layout, not a drawer. */
+export const VIEWPORT = { width: 1280, height: 900 }
+
+/** Console noise that says nothing about the app. */
+export const NOISE = /favicon|play\(\)|Autoplay|user gesture|AudioContext was not allowed|ERR_CERT|net::ERR_/i
+
 export class Harness {
   /**
    * @param {object} opts
-   * @param {string} opts.url          gateway origin
-   * @param {number} opts.timeout      ms to wait for anything at all
-   * @param {number} opts.settle       ms to let audio establish before measuring
-   * @param {string[]} [opts.voices]   fixtures to synthesise; all of them by default
+   * @param {string} opts.url        the server's page URL (https://host:port/)
+   * @param {number} opts.timeout    ms to wait for anything at all
+   * @param {number} opts.settle     ms to let audio establish before measuring
+   * @param {string[]} [opts.voices] fixtures to synthesise; all of them by default
    */
   constructor({ url, timeout, settle, voices }) {
-    this.url = url
+    this.url = url.endsWith('/') ? url : `${url}/`
     this.timeout = timeout
     this.settle = settle
-    this.insecure = url.startsWith('https://')
-
-    // Tolerate a self-signed development certificate for this process's own
-    // requests, before anything else can make one.
-    //
-    // Set in the constructor rather than in join(), because the reachability
-    // probe is the first request made and it would otherwise be the one that
-    // failed -- which reads as "no gateway running" when the gateway is fine and
-    // only its certificate is untrusted.
-    if (this.insecure) {
-      process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'
-    }
+    // Node's own fetch (the reachability probe) against the self-signed page cert.
+    if (this.url.startsWith('https://')) process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'
     this.peers = []
     this.dir = mkdtempSync(join(tmpdir(), 'mumble-neo-e2e-'))
     this.voices = writeVoices(this.dir, voices)
     this.failures = []
+    this.expectedFailures = []
   }
 
-  cleanup() {
-    for (const peer of this.peers) peer.close()
+  async cleanup() {
+    for (const peer of this.peers) await peer.close().catch(() => undefined)
     this.peers.length = 0
     rmSync(this.dir, { recursive: true, force: true })
   }
 
-  /**
-   * check records an assertion.
-   *
-   * A counter rather than an exception, because a browser test that throws on the
-   * first failure leaves the remaining peers running and reports one problem where
-   * there were several.
-   */
+  /** Record an assertion; a counter rather than a throw, so one run reports every problem. */
   check(label, ok, detail = '') {
-    if (ok) {
-      console.log(`   ok   ${label}${detail ? `  ${detail}` : ''}`)
-    } else {
-      this.failures.push(label)
-      console.log(`   FAIL ${label}${detail ? `  ${detail}` : ''}`)
-    }
+    console.log(`   ${ok ? 'ok  ' : 'FAIL'} ${label}${detail ? `  ${detail}` : ''}`)
+    if (!ok) this.failures.push(label)
     return ok
   }
 
   /**
-   * reachable reports whether a gateway is answering, for the skip path.
-   *
-   * The reason is returned rather than discarded because "no gateway" and "the
-   * gateway's certificate is not trusted" present identically to the caller and
-   * have opposite fixes.
+   * An assertion that is known to fail because of an app/server bug (named in
+   * `bug`). It is reported but does not fail the run; if it starts passing the
+   * run says so, so the marker gets removed.
    */
+  expectFail(label, ok, bug, detail = '') {
+    if (ok) {
+      console.log(`   ok   ${label}${detail ? `  ${detail}` : ''}  (was expected to fail: ${bug}; remove the marker)`)
+    } else {
+      console.log(`   XFAIL ${label}${detail ? `  ${detail}` : ''}  -- known bug: ${bug}`)
+      this.expectedFailures.push(label)
+    }
+    return ok
+  }
+
+  /** Print the summary and exit. */
+  async finish(passLine) {
+    await this.cleanup()
+    console.log('')
+    if (this.expectedFailures.length) {
+      console.log(`  ${this.expectedFailures.length} expected failure(s) (known bugs):`)
+      for (const f of this.expectedFailures) console.log(`    - ${f}`)
+    }
+    if (this.failures.length === 0) {
+      console.log(`  PASS: ${passLine}`)
+      process.exit(0)
+    }
+    console.log(`  FAIL: ${this.failures.length} check(s) failed:`)
+    for (const f of this.failures) console.log(`    - ${f}`)
+    process.exit(1)
+  }
+
+  /** Is a server answering /healthz? The reason is returned for the skip message. */
   async reachable() {
     try {
-      const res = await fetch(`${this.url}/healthz`, { signal: AbortSignal.timeout(3000) })
+      const res = await fetch(new URL('healthz', this.url), { signal: AbortSignal.timeout(3000) })
       if (!res.ok) return { ok: false, why: `status ${res.status}` }
       return { ok: true }
     } catch (err) {
@@ -106,181 +117,134 @@ export class Harness {
     }
   }
 
+  /** Exit 2 (skip) when no server answers. */
+  async requireServer() {
+    const probe = await this.reachable()
+    if (!probe.ok) {
+      console.error(`SKIP: nothing answering at ${this.url} (${probe.why})`)
+      console.error('  run: make server, then web/integration/run.sh (or make e2e-real)')
+      process.exit(2)
+    }
+  }
+
   /**
-   * join launches a browser and drives the real UI to a joined state.
+   * Launch a browser for one person and open the join screen. A brand-new
+   * context, so storage is empty and the app starts on first-visit defaults.
    *
-   * The UI is driven rather than the protocol spoken directly, so the join screen,
-   * the server picker and the handshake are all exercised. A test that opened the
-   * websocket itself would be a second implementation of the client, and would
-   * pass while the actual client was broken.
-   *
-   * Each browser gets a brand new context, so its localStorage is empty and the
-   * app starts on the defaults a first-time visitor gets. That is the point rather
-   * than an accident of setup: a test that seeds preferences is testing the
-   * preferences, not the defaults.
+   * @param {object} o
+   * @param {string} o.name
+   * @param {string} [o.voice]         fixture name (wav.mjs); none = Chromium's beep
+   * @param {string[]} [o.args]        extra Chromium flags
+   * @param {(page) => Promise<void>} [o.beforeGoto]  routes, extra init scripts
    */
-  async join({ name, voice, serverId, serverAddress }) {
-    const wav = this.voices[voice]
-    if (!wav) throw new Error(`no fixture named ${voice}`)
-
-    const args = [...BASE_ARGS, `--use-file-for-fake-audio-capture=${wav}`]
-    if (this.insecure) args.push('--ignore-certificate-errors')
-
-    const browser = await chromium.launch({ args })
-    const context = await browser.newContext({ permissions: ['microphone'] })
+  async open({ name, voice, args = [], beforeGoto }) {
+    const launchArgs = [...BASE_ARGS, ...args]
+    if (voice) {
+      const wav = this.voices[voice]
+      if (!wav) throw new Error(`no fixture named ${voice}`)
+      launchArgs.push(`--use-file-for-fake-audio-capture=${wav}`)
+    }
+    const browser = await chromium.launch({ args: launchArgs })
+    const context = await browser.newContext({ permissions: ['microphone'], ignoreHTTPSErrors: true, viewport: VIEWPORT })
     const page = await context.newPage()
-
     const errors = []
     page.on('pageerror', (e) => errors.push(String(e)))
     page.on('console', (m) => {
       if (m.type() === 'error') errors.push(m.text())
     })
-
     await page.addInitScript(initScript)
+    if (beforeGoto) await beforeGoto(page)
     await gotoRetrying(page, this.url)
     await page.waitForSelector('#display-name', { timeout: this.timeout })
-
-    // Read before anything is typed, because joining itself writes a payload: the app
-    // remembers the display name on the way in. A first-time visitor is one whose
-    // storage was empty at this point, not one whose storage is empty afterwards.
-    const storageAtStart = await page.evaluate(() => ({
-      keys: Object.keys(localStorage),
-      length: localStorage.length,
-    }))
-
-    // Wait for the server list before touching anything.
-    //
-    // This is not politeness, it is the join form's own ordering rule: the list
-    // arrives after the first render, and until it does no server is selected, so
-    // Join stays disabled. Filling the name first and clicking immediately is a
-    // race that intermittently leaves the button disabled for the whole timeout --
-    // the same bug join-test.mjs exists to catch, reproduced here from the other
-    // side.
-    await page.waitForSelector('.segmented-item', { timeout: this.timeout })
-
-    if (serverAddress) {
-      await page.click('.segmented-item:nth-child(2)')
-      await page.waitForSelector('#server-address')
-      await page.fill('#server-address', serverAddress)
-    } else if (serverId) {
-      await page.check(`input[name=server][value="${serverId}"]`)
-    }
-
-    await page.fill('#display-name', name)
-    await page.click('button[type=submit]')
-    // The workspace renders once the roster arrives, which means the Mumble session
-    // exists and the SDP exchange is under way.
-    await page.waitForSelector('.workspace', { timeout: this.timeout })
-
-    const peer = {
-      name,
-      voice,
-      signature: SIGNATURES[voice],
-      browser,
-      context,
-      page,
-      errors,
-      storageAtStart,
-
-      /** taps attaches analysers to the inbound tracks. */
-      taps: () => page.evaluate(ATTACH),
-
-      /** stats reads the browser's own RTP counters. */
-      stats: () => page.evaluate(STATS),
-
-      /** outbound reads the microphone-side counters. */
-      outbound: () => page.evaluate(OUTBOUND),
-
-      /** measure samples the decoded audio at the signature frequencies. */
-      measure: (freqs) => page.evaluate(MEASURE, freqs),
-
-      /** mic reads the capture side: the constraints asked for, and the track state. */
-      mic: () => page.evaluate(MIC),
-
-      /** micLevel reads the live input level in dBFS, after the browser's own processing. */
-      micLevel: () => page.evaluate(MIC_LEVEL),
-
-      /** settings reads the app's persisted preferences, or null if it has written none. */
-      settings: () =>
-        page.evaluate(() => {
-          const raw = localStorage.getItem('mumble-neo:settings:v1')
-          if (!raw) return null
-          try {
-            return JSON.parse(raw).settings ?? null
-          } catch {
-            return { error: 'unparseable' }
-          }
-        }),
-
-      /** gatewayStats reads the counters the gateway published to this browser. */
-      gatewayStats: () =>
-        page.evaluate(() => window.__mumbleNeo?.stats ?? null),
-
-      /** seenNames lists who is on this browser's roster. */
-      seenNames: async () => (await page.innerText('.members')) ?? '',
-
-      close: () => browser.close(),
-    }
+    const storageAtStart = await page.evaluate(() => ({ keys: Object.keys(localStorage), length: localStorage.length }))
+    const peer = makePeer({ name, voice, browser, context, page, errors, storageAtStart })
     this.peers.push(peer)
-    console.log(`   joined ${name} with the ${voice} fixture`)
     return peer
   }
 
   /**
-   * hearPeer waits until a peer's inbound audio contains another peer's signature.
-   *
-   * Sampling repeatedly is not a convenience, it is required. The fixtures are
-   * gated -- 40% and 50% duty cycle -- precisely so they are distinguishable from
-   * each other, and a gated signal is silent part of the time. A single snapshot
-   * would measure the gap between bursts and report a working path as broken.
-   *
-   * The peak is taken across samples and reported with the sample that produced it,
-   * so a failure message says what was actually heard rather than that nothing was.
+   * Open a browser and join through the real UI: name, optional address,
+   * password and admin token, Join, then wait for the workspace.
    */
-  async hearPeer(listener, speaker, within = this.settle) {
-    // The speaker's tones, emphatically not the listener's.
-    //
-    // Measuring at the listener's own frequencies and finding them dominant proves
-    // nothing: a listener that emits nothing still measures its own signature as
-    // "present" whenever the level is above zero, because the levels are normalised
-    // against the strongest of whatever was asked for. The two fixtures are built
-    // with disjoint tone sets precisely so this choice cannot be made by accident.
-    const frequencies = speaker.signature
-    const deadline = Date.now() + within
-    let best = null
-
-    while (Date.now() < deadline) {
-      const result = await listener.measure(frequencies)
-      if (result.error) {
-        await sleep(250)
-        continue
-      }
-      for (const slot of result.slots) {
-        // Only consider a tap that is actually carrying sound. A tap with no level
-        // has no meaningful frequency, and its "peak" is numerical noise.
-        if (slot.rms < 0.005) continue
-        const [peakHz, strength] = Object.entries(slot.relative)
-          .reduce((a, b) => (a[1] > b[1] ? a : b))
-        const candidate = {
-          slot: slot.slot,
-          peakHz: Number(peakHz),
-          strength,
-          rms: slot.rms,
-        }
-        if (!best || candidate.strength > best.strength) best = candidate
-        if (strength > 0.6) return { ...candidate, heard: true }
-      }
-      await sleep(250)
+  async join({ name, voice, args, beforeGoto, address, password, adminToken, wait = true }) {
+    const peer = await this.open({ name, voice, args, beforeGoto })
+    await fillJoin(peer.page, { name, address, password: password ?? process.env.MUMBLE_PASSWORD ?? '', adminToken })
+    await peer.page.click('button[type=submit]')
+    if (wait) {
+      await peer.page.waitForSelector('.workspace', { timeout: this.timeout })
+      console.log(`   joined ${name}${voice ? ` with the ${voice} fixture` : ''}`)
     }
-    return { ...(best ?? { slot: -1, peakHz: 0, strength: 0, rms: 0 }), heard: false }
+    return peer
+  }
+
+  /** Wait until the peer's debug hook says connected. */
+  async connected(peer, within = this.timeout) {
+    return peer.page
+      .waitForFunction(() => window.__mumbleNeo?.phase === 'connected', null, { timeout: within })
+      .then(() => true)
+      .catch(() => false)
   }
 
   /**
-   * muted reads the browser's own mute control state.
-   *
-   * Read from the UI rather than assumed, because a harness that presses a key and
-   * hopes is how a test ends up asserting on a speaker who was never muted.
+   * Wait until the debug hook carries live stats (they are published about
+   * once a second, so right after joining there may be none yet).
    */
+  async statsFlowing(peer, within = this.timeout) {
+    return peer.page
+      .waitForFunction(() => {
+        const s = window.__mumbleNeo?.stats
+        return s?.connected && s.datagramsRecv > 0 && s.datagramsSent > 0
+      }, null, { timeout: within })
+      .then(() => true)
+      .catch(() => false)
+  }
+
+  /** Wait until `peer` lists every name in `names` in .members. */
+  async seesAll(peer, names, within = this.timeout) {
+    const deadline = Date.now() + within
+    let seen = ''
+    while (Date.now() < deadline) {
+      seen = await peer.seenNames()
+      if (names.every((n) => seen.includes(n))) return { ok: true, seen }
+      await sleep(250)
+    }
+    return { ok: false, seen }
+  }
+
+  /**
+   * Wait until `listener` plays `speaker`'s voice. Sampled repeatedly: the
+   * fixtures are gated, so a single snapshot can land in a gap.
+   *
+   * Heard means all of: a playback slot whose session belongs to the speaker's
+   * name carries a real level, and in that slot the speaker's own tones are at
+   * least 4x stronger than every other fixture's tones. So the session and the
+   * frequency content have to agree; a listener playing its own voice back, or
+   * the wrong person under the right name, does not count.
+   */
+  async hearPeer(listener, speaker, within = this.settle, { stage = 'post' } = {}) {
+    const others = Object.entries(SIGNATURES).filter(([v]) => v !== speaker.voice).flatMap(([, f]) => f)
+    const freqs = [...speaker.signature, ...others]
+    const deadline = Date.now() + within
+    let best = null
+    while (Date.now() < deadline) {
+      const result = await listener.measure(freqs, stage)
+      if (!result.error) {
+        for (const slot of result.slots) {
+          if (slot.rms < 0.005) continue
+          if (speaker.name && slot.name !== speaker.name) continue
+          const mine = speaker.signature.reduce((m, f) => (slot.magnitudes[f] > m[1] ? [f, slot.magnitudes[f]] : m), [0, 0])
+          const theirs = Math.max(1e-12, ...others.map((f) => slot.magnitudes[f]))
+          const c = { session: slot.session, name: slot.name, peakHz: mine[0], ratio: mine[1] / theirs, rms: slot.rms }
+          if (!best || c.ratio > best.ratio) best = c
+          if (c.ratio >= 4) return { ...c, heard: true }
+        }
+      }
+      await sleep(200)
+    }
+    return { ...(best ?? { session: -1, name: '', peakHz: 0, ratio: 0, rms: 0 }), heard: false }
+  }
+
+  /** The mute control's state, read from the UI. */
   async muted(peer) {
     return peer.page
       .locator('button[title^="Mute"], button[title^="Unmute"]')
@@ -290,24 +254,14 @@ export class Harness {
       .catch(() => null)
   }
 
-  /**
-   * setMuted drives the mute control to a state and confirms it got there.
-   *
-   * The keyboard shortcut is used rather than clicking the button, because a
-   * guessed selector that matches will toggle once and the shortcut then toggles
-   * back, leaving the speaker unmuted and every assertion below it vacuous.
-   */
+  /** Drive the mute control to `want` with the M key, and confirm it got there. */
   async setMuted(peer, want, within = 5000) {
     const deadline = Date.now() + within
     for (;;) {
       const current = await this.muted(peer)
       if (current === want) return true
       if (Date.now() > deadline) {
-        this.check(
-          `${peer.name} ${want ? 'muted' : 'unmuted'}`,
-          false,
-          `the control still reads ${current === null ? 'unknown' : current ? 'muted' : 'unmuted'}`,
-        )
+        this.check(`${peer.name} ${want ? 'muted' : 'unmuted'}`, false, `the control still reads ${current}`)
         return false
       }
       await peer.page.keyboard.press('m')
@@ -316,42 +270,27 @@ export class Harness {
   }
 
   /**
-   * waitForSilence waits until a peer's inbound audio from a source goes quiet.
-   *
-   * Used for the negative cases, which are the reason a speaking indicator or a
-   * mute button is worth trusting: silence is a claim that has to be checked over a
-   * window, not sampled once.
+   * Wait for `listener` to go quiet from `source`: a window with no slot of
+   * the source's above rms 0.02. Silence is a claim over a window, not a sample.
    */
   async waitForSilence(listener, source, within) {
     const deadline = Date.now() + within
     let peakRms = 0
     while (Date.now() < deadline) {
-      const result = await listener.measure(source.signature)
-      if (result.error) {
-        await sleep(200)
-        continue
+      const r = await listener.measure(source.signature)
+      if (!r.error) {
+        for (const slot of r.slots) if (!slot.name || slot.name === source.name) peakRms = Math.max(peakRms, slot.rms)
+        if (peakRms > 0.02) return { silent: false, peakRms }
       }
-      for (const slot of result.slots) peakRms = Math.max(peakRms, slot.rms)
-      if (peakRms > 0.02) return { silent: false, peakRms }
       await sleep(200)
     }
     return { silent: true, peakRms }
   }
 
   /**
-   * inputLevel samples a peer's own microphone and reports the median level in dBFS.
-   *
-   * The median is over the frames that carried something, because a speech fixture
-   * is silent between phrases and a mean over the whole window would describe the
-   * pause rather than the voice. This is the number a voice-activity threshold is
-   * compared against, so it is also the honest way to answer "would this person
-   * open the gate this app ships with".
-   *
-   * `openFraction` is the proportion of samples where the outgoing track was
-   * enabled. Under a voice-activity gate it is legitimately below one -- the gate
-   * closes between phrases -- so the claim to test is that it is above zero, not
-   * that it is one. A snapshot of the flag would be either a flake or a lie
-   * depending on when it was taken.
+   * The median live input level in dBFS over a window (frames above -70 dBFS
+   * only: a gated fixture is silent between bursts), and the fraction of
+   * samples where the app's gate was open.
    */
   async inputLevel(peer, within = 3000) {
     const deadline = Date.now() + within
@@ -359,13 +298,11 @@ export class Harness {
     let open = 0
     let total = 0
     while (Date.now() < deadline) {
-      const sample = await peer.micLevel()
-      if (!sample.error) {
+      const s = await peer.micLevel()
+      if (!s.error) {
         total++
-        if (sample.trackEnabled) open++
-        // Above the noise floor the analyser can resolve. Anything under it is a
-        // pause, not a quiet voice.
-        if (sample.db > -70) frames.push(sample.db)
+        if (s.gateOpen) open++
+        if (s.db > -70) frames.push(s.db)
       }
       await sleep(120)
     }
@@ -378,21 +315,69 @@ export class Harness {
     }
   }
 
-  /** say types a chat message into the real UI. */
+  /** Type a chat message into the real composer. */
   async say(peer, text) {
-    const box = await peer.page.$('input[placeholder*="essage"], textarea')
-    if (!box) throw new Error(`no chat input found for ${peer.name}`)
+    const box = peer.page.locator('.composer-input').first()
     await box.fill(text)
     await box.press('Enter')
   }
+
+  /** Browser errors from every peer, minus noise and anything matching `allow`. */
+  pageErrors(allow = null) {
+    return this.peers.flatMap((p) => p.errors.map((e) => `${p.name}: ${e}`)).filter((e) => !NOISE.test(e) && !(allow && allow.test(e)))
+  }
+}
+
+function makePeer({ name, voice, browser, context, page, errors, storageAtStart }) {
+  return {
+    name,
+    voice,
+    signature: SIGNATURES[voice] ?? [],
+    browser,
+    context,
+    page,
+    errors,
+    storageAtStart,
+    /** window.__mumbleNeo, or null. */
+    hook: () => page.evaluate(() => window.__mumbleNeo ?? null),
+    /** window.__mumbleNeo.stats, or null. */
+    stats: () => page.evaluate(() => window.__mumbleNeo?.stats ?? null),
+    /** Goertzel per speaker session; stage 'post' (after the speaker's gain) or 'pre'. */
+    measure: (freqs, stage = 'post') => page.evaluate(MEASURE, { freqs, stage }),
+    /** The playback nodes the app built. */
+    speakers: () => page.evaluate(SPEAKERS),
+    mic: () => page.evaluate(MIC),
+    micLevel: () => page.evaluate(MIC_LEVEL),
+    /** The persisted preferences, or null if none were written. */
+    settings: () =>
+      page.evaluate(() => {
+        const raw = localStorage.getItem('mumble-neo:settings:v1')
+        if (!raw) return null
+        try {
+          return JSON.parse(raw).settings ?? null
+        } catch {
+          return { error: 'unparseable' }
+        }
+      }),
+    seenNames: async () => (await page.innerText('.members').catch(() => '')) ?? '',
+    close: () => browser.close(),
+  }
+}
+
+/** Fill the join form (it must be showing). */
+export async function fillJoin(page, { name, address, password, adminToken }) {
+  if (address !== undefined) await page.fill('#server-address', address)
+  if (password) await page.fill('#server-password', password)
+  if (adminToken) {
+    await page.click('.join-advanced summary')
+    await page.fill('#admin-token', adminToken)
+  }
+  await page.fill('#display-name', name)
 }
 
 /**
- * gotoRetrying loads url, retrying a load that failed because the host's network
- * changed under Chromium. Creating or removing a docker network (another suite on
- * the same machine, or container-e2e.sh itself) adds or drops an interface, and
- * Chromium aborts in-flight loads with ERR_NETWORK_CHANGED when that happens. That
- * says nothing about the app, so it is retried rather than reported.
+ * page.goto, retrying a load that failed because the host's network changed
+ * under Chromium (docker networks coming and going on the same machine).
  */
 export async function gotoRetrying(page, url, attempts = 5) {
   for (let i = 1; ; i++) {
@@ -400,7 +385,6 @@ export async function gotoRetrying(page, url, attempts = 5) {
       return await page.goto(url, { waitUntil: 'domcontentloaded' })
     } catch (err) {
       if (i >= attempts || !/ERR_NETWORK_CHANGED|ERR_NETWORK_IO_SUSPENDED/.test(String(err))) throw err
-      console.log(`   (page load hit ${String(err).match(/ERR_[A-Z_]+/)?.[0]}; retrying ${i}/${attempts - 1})`)
       await sleep(1000)
     }
   }
@@ -410,17 +394,28 @@ export function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms))
 }
 
-/** parseArgs reads the flags every script in this directory shares. */
+/** Flags every suite shares; --url falls back to E2E_URL (set by run.sh). */
 export function parseArgs(argv = process.argv.slice(2)) {
   const flag = (name, fallback) => {
     const i = argv.indexOf(`--${name}`)
     return i >= 0 && argv[i + 1] ? argv[i + 1] : fallback
   }
   return {
-    url: flag('url', 'http://127.0.0.1:8080'),
+    url: flag('url', process.env.E2E_URL ?? 'https://127.0.0.1:8443/'),
     timeout: Number(flag('timeout', 30000)),
     settle: Number(flag('settle', 20000)),
-    serverId: flag('server', ''),
-    serverAddress: flag('server-address', ''),
   }
+}
+
+/** A unique suffix per run, so names never collide with a previous run's. */
+export const RUN = Date.now().toString(36).slice(-4)
+
+/**
+ * The server control script run.sh exports (stop | cont | kill | start |
+ * restart [args...]), or null when the suite runs against a server it does not own.
+ */
+export function serverCtl() {
+  const ctl = process.env.E2E_SERVER_CTL
+  if (!ctl) return null
+  return (...args) => execFileSync(ctl, args, { stdio: ['ignore', 'pipe', 'inherit'] }).toString()
 }
