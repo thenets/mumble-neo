@@ -1,5 +1,3 @@
-// Wave 2 (agent 10: UI core) owns this file.
-//
 // Keyboard control of the transmit path:
 //   - the push-to-talk key (in the PTT modes) holds the gate open;
 //   - a voice-target binding, held, transmits to VoiceTarget `id` (whisper /

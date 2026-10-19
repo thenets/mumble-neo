@@ -221,7 +221,10 @@ kicked, banned or edited). Bans never apply to a superuser's fingerprint or
 address, and `BanListSet` refuses a new entry naming a superuser's
 fingerprint with `CODE_ADMIN_PROTECTED`. An account holding a superuser's key
 cannot be renamed or deleted (`UserListUpdate`) and none of its keys removed
-(`KeyRemove`) except by a superuser, online or offline (`CODE_ADMIN_PROTECTED`). `mumble-neo admin grant <fp>` does the same offline.
+(`KeyRemove`) except by a superuser, online or offline (`CODE_ADMIN_PROTECTED`).
+`mumble-neo admin grant <fp>` is different: it registers the identity offline
+and adds it to the root `admin` group, the same ordinary (editable, removable)
+membership the bootstrap token gives.
 
 ## 4. Sync
 
@@ -393,7 +396,7 @@ The server closes a session with a WebTransport application error code
 | `1` | protocol error (bad frame, wrong stream order, handshake message after auth) |
 | `2` | internal server error |
 | `3` | control frame over 256 KiB |
-| `4` | not implemented (scaffolding only) |
+| `4` | reserved: server cannot serve sessions (never sent by the current server; clients treat it as final) |
 | `100 + RejectReason` | handshake rejected (`101` wrong version … `111` invalid link code) |
 | `200 + RemoveReason` | removed after admission: `200` left, `201` kicked, `202` banned, `203` timeout, `204` replaced, `205` shutdown, `206` slow consumer, `207` protocol error |
 

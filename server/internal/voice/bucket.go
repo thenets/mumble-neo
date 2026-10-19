@@ -5,8 +5,6 @@ import (
 	"time"
 )
 
-// Wave 1 (agent 5: voice) owns this file.
-
 // PacketOverhead is the per-frame allowance, in bytes, added to the voice
 // body when charging the bandwidth bucket: roughly IPv4/UDP + QUIC short
 // header + DATAGRAM frame + AEAD tag. It plays the role of murmur's per

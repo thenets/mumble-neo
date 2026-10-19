@@ -1,5 +1,3 @@
-// Wave 0 owns this file (integrator only).
-//
 // External surfaces: the server's HTTP JSON (GET /api/v1/info, GET /healthz;
 // mirrored by server/internal/web), the page's public JS API
 // (window.mumbleNeo, for positional audio and plugin data, since a browser

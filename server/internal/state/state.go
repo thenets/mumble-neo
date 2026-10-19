@@ -1,5 +1,3 @@
-// Wave 0 (integrator) owns this file.
-
 // Package state is the single-goroutine actor that owns every piece of
 // server state: connected sessions, channels (temporary ones included),
 // links, ACLs, groups, voice targets, listeners, bans and registrations.
@@ -8,15 +6,13 @@
 // back only through Conn (non-blocking frame enqueue). After each inbox
 // drain it publishes a voice.Snapshot for the datagram hot path.
 //
-// File ownership:
+// Layout:
 //   - state.go (this file: Options, Conn, Command/Event types, Status) and
-//     dispatch.go are Wave 0 contracts; changes go through the integrator.
-//   - actor.go, snapshot.go, handle_auth.go, handle_users.go,
-//     handle_channels.go, handle_text.go, handle_voicetarget.go: Wave 2
-//     (agent 8).
-//   - handle_acl.go, handle_bans.go, handle_registration.go,
-//     handle_blobs.go, handle_stats.go, handle_plugin.go: Wave 3 (one agent
-//     per feature).
+//     dispatch.go (ClientMessage -> handler) are the package's contract.
+//   - actor.go, snapshot.go, helpers.go, model.go: the actor core.
+//   - handle_<feature>.go (+ <feature>_support.go): one file per feature
+//     (auth, users, channels, text, voice targets, ACL, bans,
+//     registration, blobs, stats, plugin).
 package state
 
 import (
@@ -202,7 +198,9 @@ func denied(perm model.Perm, ch model.ChannelID) *Status {
 		Message: fmt.Sprintf("permission denied: %s", perm)}
 }
 
-// unimplemented is the stub answer for features that have not landed.
+// unimplemented is the answer to a ClientMessage case dispatch does not know
+// (a client newer than this server), so the request fails cleanly instead
+// of hanging.
 func unimplemented(what string) *Status {
 	return &Status{Code: pb.Code_CODE_UNIMPLEMENTED, Message: what + " is not implemented yet"}
 }

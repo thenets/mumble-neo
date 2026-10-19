@@ -15,9 +15,6 @@
 //     ErrConflict. Slices returned are owned by the caller.
 //   - Every method takes a context for cancellation; implementations may
 //     ignore it.
-//
-// Wave 0 owns this file (the interface); Wave 1 (agent 2) owns the
-// implementations and storetest.
 package store
 
 import (

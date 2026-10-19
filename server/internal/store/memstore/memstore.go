@@ -2,8 +2,7 @@
 // full contract (see store.Store) with deep copies so callers cannot alias
 // its state.
 //
-// Wave 1 (agent 2: store) owns this file and may rewrite it; it must keep
-// passing storetest.
+// It must keep passing storetest.
 package memstore
 
 import (

@@ -1,5 +1,3 @@
-// Wave 2 (agent 10: UI core) owns this file.
-//
 // Long press (touch / pen) as the context-menu gesture on devices without a
 // right button. Mouse input keeps using the native contextmenu event.
 

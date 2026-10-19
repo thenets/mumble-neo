@@ -7,8 +7,6 @@
 // write lock up front (BEGIN IMMEDIATE), so the state actor's writes are
 // serialised without SQLITE_BUSY upgrades; reads use a separate read-only
 // pool, so blob fetch goroutines read concurrently with the writer (WAL).
-//
-// Wave 1 (agent 2: store) owns this package.
 package sqlite
 
 import (

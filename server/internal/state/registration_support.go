@@ -1,6 +1,6 @@
 package state
 
-// Wave 3 (registration agent) owns this file: helpers behind
+// Helpers behind
 // handle_registration.go (account link codes, root admin group membership,
 // unregistering online sessions) plus GrantAdmin, which the offline
 // `mumble-neo admin grant` subcommand shares.

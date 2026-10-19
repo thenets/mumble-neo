@@ -3,6 +3,4 @@
 // dir) against neoclient peers. Feature-specific suites (ACL, bans,
 // registration, blobs, stats) live with their handlers; this package covers
 // the core: join and sync, channels, text, voice routing and the network.
-//
-// Wave 3 (integration agent) owns this package.
 package integration

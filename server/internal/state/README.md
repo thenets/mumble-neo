@@ -39,7 +39,7 @@ gaps, never a decrease.
 `.Channel` model fields, `.acl` own entries/groups, `.children`, `.links`),
 `a.subtree(id)` (parents first), `a.depth(id)`, `a.isDescendant(ch, anc)`.
 
-Client fields Wave 3 needs: `session, name, fingerprint, publicKey, userID,
+Client fields feature handlers use: `session, name, fingerprint, publicKey, userID,
 channel, tokens, superUser, joined, addr, hello, lastActive, comment,
 commentHash, avatarHash, lastPing (*pb.Ping, for stats), extra
 (map[string]any scratch)`, `conn.Stats()`. `a.voiceBucket(session)` is the

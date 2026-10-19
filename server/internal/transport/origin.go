@@ -1,7 +1,5 @@
 package transport
 
-// Wave 1 (agent 3: transport/ certs/ web/ cmd/) owns this file.
-
 import (
 	"log/slog"
 	"net"
@@ -78,8 +76,9 @@ func normalizeHostPort(hostport, scheme string) string {
 	return hostport
 }
 
-// ipLimiter is a per-IP token bucket for CONNECT requests. (A private copy:
-// internal/ratelimit belongs to Wave 2 and was not implemented yet.)
+// ipLimiter is a per-IP token bucket for CONNECT requests, with its own idle
+// sweep. It predates internal/ratelimit (whose Keyed limiter does the same
+// job) and is kept local to avoid a dependency from transport on ratelimit.
 type ipLimiter struct {
 	rate  float64
 	burst float64

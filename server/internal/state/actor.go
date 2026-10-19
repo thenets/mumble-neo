@@ -1,8 +1,7 @@
 package state
 
-// Wave 2 (agent 8: state/ session/ ratelimit/) owns this file: the actor's
-// lifecycle (load, inbox loop, timers, shutdown), the client registry and
-// removal. Shared helpers for handlers live in helpers.go.
+// The actor's lifecycle (load, inbox loop, timers, shutdown), the client
+// registry and removal. Shared helpers for handlers live in helpers.go.
 
 import (
 	"context"

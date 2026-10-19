@@ -1,7 +1,5 @@
 package state
 
-// Wave 2 (agent 8) owns this file.
-
 import (
 	"slices"
 	"strings"
@@ -337,7 +335,7 @@ func (a *Actor) handleChannelRemove(k *call, m *pb.ChannelRemove) *Status {
 
 // removeChannel deletes id and its subtree: users inside move to id's
 // parent, listeners stop, links go, ChannelRemoved is broadcast children
-// first. No permission checks (Wave 3 may reuse it).
+// first. No permission checks (feature handlers may reuse it).
 func (a *Actor) removeChannel(id model.ChannelID, actor model.SessionID) {
 	ch := a.chans[id]
 	if ch == nil || id == model.RootChannel {

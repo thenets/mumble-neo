@@ -1,7 +1,5 @@
 package state
 
-// Wave 3 (registration agent) owns this file.
-
 import (
 	"errors"
 	"slices"

@@ -10,8 +10,7 @@
 //
 // Every flag can also be set as MUMBLE_NEO_<NAME> (see env.go).
 //
-// Wave 1 (agent 3: transport/ certs/ web/ cmd/) owns this file: flags/env ->
-// config -> app.Run (internal/app: certificates, HTTPS + HTTP/3 listeners, graceful
+// Flags/env -> config -> app.Run (internal/app: certificates, HTTPS + HTTP/3 listeners, graceful
 // shutdown) with the session layer plugged in through newBackend
 // (internal/app/backend.go).
 package main
@@ -32,7 +31,7 @@ import (
 // and env.go see every flag on flag.CommandLine.
 var cfg = config.Default()
 
-// acmeHTTPListen is not part of config.Config (Wave 0 contract); it only
+// acmeHTTPListen is not part of config.Config; it only
 // matters to Run.
 var acmeHTTPListen = flag.String("acme-http-listen", "", "with -acme-domains, also answer ACME HTTP-01 challenges on this address (e.g. :80)")
 

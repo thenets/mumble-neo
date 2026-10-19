@@ -1,8 +1,6 @@
 // Package storetest is the behavioural contract suite every store.Store
 // implementation must pass: call Run from each implementation's tests, and
 // RunReopen from persistent ones.
-//
-// Wave 1 (agent 2: store) owns this package.
 package storetest
 
 import (

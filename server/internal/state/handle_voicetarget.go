@@ -1,7 +1,5 @@
 package state
 
-// Wave 2 (agent 8) owns this file.
-
 import (
 	"slices"
 

@@ -1,5 +1,3 @@
-// Wave 1 (agent 7: web audio/**) owns this file.
-//
 // Opus encoding through WebCodecs AudioEncoder, on the engine worker. One
 // encoder for the whole session: 48 kHz mono, 20 ms frames, in-band FEC on and
 // DTX off (the transmit gate decides when to send, so DTX would only add

@@ -10,8 +10,7 @@ import (
 	"github.com/mumble-neo/server/internal/model"
 )
 
-// Wave 1 (agent 2: store) owns this file: helpers every implementation
-// shares so they seed and compare identically.
+// Helpers every store implementation shares so they seed and compare identically.
 
 // RootName is the root channel's name in a fresh store.
 const RootName = "Root"

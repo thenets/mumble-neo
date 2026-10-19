@@ -1,5 +1,3 @@
-// Wave 1 (agent 7: web audio/**) owns this file.
-//
 // The audio lab (web/audio-lab.html): the whole voice pipeline looped back on
 // one page, with a simulated network in the middle and no server.
 //

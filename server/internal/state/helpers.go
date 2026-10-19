@@ -1,7 +1,6 @@
 package state
 
-// Wave 2 (agent 8) owns this file: the helper API every handler (core and
-// Wave 3 feature handlers) builds on. README.md documents it. Keep the
+// The helper API every handler builds on. README.md documents it. Keep the
 // signatures stable; add new helpers rather than changing these.
 
 import (
@@ -621,7 +620,7 @@ func (a *Actor) storeUser(c *client) {
 	}
 }
 
-// Store returns the store (for Wave 3 handlers; call it on the actor only).
+// Store returns the store (for feature handlers; call it on the actor only).
 func (a *Actor) store() store.Store { return a.opts.Store }
 
 // setBans replaces the in-memory ban list (the caller persisted it).

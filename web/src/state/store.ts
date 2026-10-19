@@ -1,5 +1,3 @@
-// Wave 2 (agent 10: UI core) owns this file.
-//
 // A minimal external store: the app's state lives outside React, and
 // components read slices of it through useStore(selector), which is
 // useSyncExternalStore plus a memoised selector. A component re-renders only

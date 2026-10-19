@@ -1,7 +1,5 @@
 package state
 
-// Wave 3 (acl agent) owns this file.
-
 import (
 	"errors"
 	"slices"
@@ -39,7 +37,7 @@ func (a *Actor) handleTokensSet(k *call, m *pb.TokensSet) *Status {
 	return nil
 }
 
-// handlePermissionQuery lives in handle_users.go (core, Wave 2).
+// handlePermissionQuery lives in handle_users.go.
 
 // canEditACL is murmur's msgACL check: Write in the channel, or Write in
 // the root (so a channel owner cannot lock the administrators out).

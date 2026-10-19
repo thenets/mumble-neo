@@ -1,5 +1,3 @@
-// Wave 2 (agent 10: UI core) owns this file.
-//
 // An avatar: the user's uploaded image (a blob fetched by hash through the
 // engine) when there is one, else initials on a colour derived from the
 // session. The speaking ring is the one animated thing (DESIGN.md).

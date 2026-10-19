@@ -1,6 +1,6 @@
 package state
 
-// Wave 2 (agent 8) owns this file: the actor's in-memory records and their
+// The actor's in-memory records and their
 // acl.Tree / acl.Subject views.
 
 import (
@@ -98,8 +98,8 @@ type client struct {
 	listening            map[model.ChannelID]float32 // channel -> volume (1 = unchanged)
 	targets              map[uint8]voice.VoiceTarget
 	canEnter             map[model.ChannelID]bool // what this client was last told
-	lastPing             *pb.Ping                 // Wave 3 stats: most recent Ping
-	extra                map[string]any           // Wave 3 handlers' per-session scratch
+	lastPing             *pb.Ping                 // stats: most recent Ping
+	extra                map[string]any           // feature handlers' per-session scratch
 }
 
 var _ acl.Subject = (*client)(nil)

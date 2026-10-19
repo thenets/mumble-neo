@@ -1,4 +1,4 @@
-// The net layer's public surface, for engine/ (Wave 2). Everything here runs
+// The net layer's public surface, for engine/. Everything here runs
 // in the engine Worker; nothing touches the DOM.
 
 export { NetSession, backoffDelay, commandErrorFromResult, PROTO_MAJOR, PROTO_MINOR } from './session'

@@ -1,6 +1,6 @@
 package state
 
-// Wave 3 (blobs agent) owns this file: attachment bookkeeping and blob
+// Attachment bookkeeping and blob
 // garbage collection.
 
 import (

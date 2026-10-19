@@ -1,5 +1,3 @@
-// Wave 2 (agent 10: UI core) owns this file.
-//
 // Settings persistence and the live settings store. Everything is
 // browser-local: one namespaced localStorage key holding { version,
 // settings }, migrated and coerced on load (schema.ts). Server passwords live

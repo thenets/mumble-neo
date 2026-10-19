@@ -1,5 +1,3 @@
-// Wave 2 (agent 10: UI core) owns this file.
-//
 // The voice bar: who you are, what the connection is doing, and the four
 // controls you actually need (AGC, mic, headphones, power) plus settings.
 // Mute and deafen are latched buttons, because a toggle whose state you

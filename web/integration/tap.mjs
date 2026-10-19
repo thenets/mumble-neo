@@ -15,9 +15,8 @@
  * depends on the worklet's registered name and its processorOptions, which are
  * part of the documented contract.
  *
- * Attribution is by session, which is stronger than the old WebRTC tap could
- * do: a measurement names the speaker by session *and* by frequency, and the
- * two have to agree.
+ * Attribution is by session and by frequency: a measurement names the speaker
+ * both ways, and the two have to agree.
  *
  * MIC / MIC_LEVEL wrap getUserMedia to read the capture side: the constraints
  * asked for, and the live level of what the browser built out of the fixture

@@ -1,11 +1,7 @@
-// Wave 0 (integrator) owns this file.
-
 // Package model holds the plain domain types shared by the state actor, the
 // ACL engine, the store and the voice router: ids, permission bits and the
 // persisted records. It has no behaviour beyond small helpers and imports
 // nothing from the server, so every other package can depend on it.
-//
-// Wave 0 owns this package; changes go through the integrator.
 package model
 
 import (

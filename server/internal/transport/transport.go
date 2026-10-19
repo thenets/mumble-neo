@@ -7,8 +7,7 @@
 // Built on github.com/quic-go/quic-go v0.60.0 + webtransport-go v0.11.1.
 // QUIC idle timeout 30 s, keepalive 10 s, datagrams enabled.
 //
-// Wave 0 owns the interfaces in this file; Wave 1 (agent 3: transport/
-// certs/ web/ cmd/) owns the implementation (server.go).
+// The interfaces live in this file; the implementation is server.go.
 package transport
 
 import (
