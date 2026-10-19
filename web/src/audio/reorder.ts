@@ -1,5 +1,3 @@
-// Wave 1 (agent 7: web audio/**) owns this file.
-//
 // Per-speaker reorder stage, on the engine worker in front of the decoder.
 // Datagrams can arrive late, twice, or out of order. This puts them back in
 // sequence order before decoding (Opus decoding is stateful, so order matters)

@@ -204,7 +204,9 @@ On first start with an empty database the server logs a one-time
 present it in `Authenticate.admin_bootstrap_token` is registered and added to
 the root channel's `admin` group; the token is then spent.
 `-admin-fingerprints` grants immutable superuser rights (`PermAll`, cannot be
-kicked, banned or edited). `mumble-neo admin grant <fp>` does the same offline.
+kicked, banned or edited). `mumble-neo admin grant <fp>` is different: it
+registers the identity offline and adds it to the root `admin` group, the same
+ordinary (editable, removable) membership the bootstrap token gives.
 
 ## 4. Sync
 
@@ -376,7 +378,7 @@ The server closes a session with a WebTransport application error code
 | `1` | protocol error (bad frame, wrong stream order, handshake message after auth) |
 | `2` | internal server error |
 | `3` | control frame over 256 KiB |
-| `4` | not implemented (scaffolding only) |
+| `4` | reserved: server cannot serve sessions (never sent by the current server; clients treat it as final) |
 | `100 + RejectReason` | handshake rejected (`101` wrong version … `111` invalid link code) |
 | `200 + RemoveReason` | removed after admission: `200` left, `201` kicked, `202` banned, `203` timeout, `204` replaced, `205` shutdown, `206` slow consumer, `207` protocol error |
 

@@ -1,5 +1,3 @@
-// Wave 2 (agent 10: UI core) owns this file.
-//
 // Shown above the workspace while the engine is reconnecting after a lost
 // session: why, when the next attempt is, and a way to skip the wait. The
 // workspace underneath keeps showing the last known state.

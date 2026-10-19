@@ -1,7 +1,5 @@
 package state
 
-// Wave 3 (blobs agent) owns this file.
-
 import (
 	"slices"
 	"unicode/utf8"

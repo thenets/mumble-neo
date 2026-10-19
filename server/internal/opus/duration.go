@@ -1,5 +1,3 @@
-// Wave 1 (agent 5: voice/ opus/) owns this file.
-
 package opus
 
 import (

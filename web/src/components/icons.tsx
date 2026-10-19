@@ -1,5 +1,3 @@
-// Wave 2 (agent 10: UI core) owns this file.
-//
 // Small stroke icons for the tree, roster and voice bar. currentColor
 // throughout, so the colour rules live in CSS (red only for your own silenced
 // state, see DESIGN.md).

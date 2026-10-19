@@ -1,5 +1,3 @@
-// Wave 2 (agent 10: UI core) owns this file.
-//
 // Wiring between one Engine and the stores, outside React:
 //   engine events -> app store / talking store / level / stats / identity
 //   settings      -> engine gate, devices, playout

@@ -1,5 +1,3 @@
-// Wave 2 (agent 10: UI core) owns this file.
-//
 // The Engine for components (and dialogs) to call: useEngine() inside the
 // tree App renders. This is the app's one EngineContext; the dialogs import
 // it through components/dialogs/engineContext.ts. Sending a command and

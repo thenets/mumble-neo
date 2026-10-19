@@ -14,9 +14,9 @@ func newTestFlags() (*flag.FlagSet, *string, *bool, *uint) {
 	fs.SetOutput(io.Discard)
 	listen := fs.String("listen", "127.0.0.1:8080", "")
 	anyOrigin := fs.Bool("allow-any-origin", false, "")
-	portMin := fs.Uint("ice-port-min", 0, "")
+	maxUsers := fs.Uint("max-users", 0, "")
 	fs.Bool("healthcheck", false, "")
-	return fs, listen, anyOrigin, portMin
+	return fs, listen, anyOrigin, maxUsers
 }
 
 func lookupFrom(env map[string]string) func(string) (string, bool) {
@@ -33,9 +33,9 @@ func environFrom(env map[string]string) []string {
 
 func TestEnvName(t *testing.T) {
 	for in, want := range map[string]string{
-		"allow-any-origin": "MUMBLE_NEO_ALLOW_ANY_ORIGIN",
-		"listen":           "MUMBLE_NEO_LISTEN",
-		"oidc-client-id":   "MUMBLE_NEO_OIDC_CLIENT_ID",
+		"allow-any-origin":   "MUMBLE_NEO_ALLOW_ANY_ORIGIN",
+		"listen":             "MUMBLE_NEO_LISTEN",
+		"admin-fingerprints": "MUMBLE_NEO_ADMIN_FINGERPRINTS",
 	} {
 		if got := envName(in); got != want {
 			t.Errorf("envName(%q) = %q, want %q", in, got, want)
@@ -44,18 +44,18 @@ func TestEnvName(t *testing.T) {
 }
 
 func TestEnvFillsUnsetFlags(t *testing.T) {
-	fs, listen, anyOrigin, portMin := newTestFlags()
+	fs, listen, anyOrigin, maxUsers := newTestFlags()
 	env := map[string]string{
 		"MUMBLE_NEO_LISTEN":           "0.0.0.0:9000",
 		"MUMBLE_NEO_ALLOW_ANY_ORIGIN": "true",
-		"MUMBLE_NEO_ICE_PORT_MIN":     "20000",
+		"MUMBLE_NEO_MAX_USERS":        "20000",
 	}
 	unknown, err := parseFlags(fs, nil, lookupFrom(env), environFrom(env))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if *listen != "0.0.0.0:9000" || !*anyOrigin || *portMin != 20000 {
-		t.Fatalf("got listen=%q anyOrigin=%v portMin=%d", *listen, *anyOrigin, *portMin)
+	if *listen != "0.0.0.0:9000" || !*anyOrigin || *maxUsers != 20000 {
+		t.Fatalf("got listen=%q anyOrigin=%v maxUsers=%d", *listen, *anyOrigin, *maxUsers)
 	}
 	if len(unknown) != 0 {
 		t.Fatalf("unexpected unknown vars %v", unknown)
@@ -91,9 +91,9 @@ func TestEmptyEnvKeepsDefault(t *testing.T) {
 
 func TestInvalidEnvNamesTheVariable(t *testing.T) {
 	fs, _, _, _ := newTestFlags()
-	env := map[string]string{"MUMBLE_NEO_ICE_PORT_MIN": "lots"}
+	env := map[string]string{"MUMBLE_NEO_MAX_USERS": "lots"}
 	_, err := parseFlags(fs, nil, lookupFrom(env), environFrom(env))
-	if err == nil || !strings.Contains(err.Error(), "MUMBLE_NEO_ICE_PORT_MIN") {
+	if err == nil || !strings.Contains(err.Error(), "MUMBLE_NEO_MAX_USERS") {
 		t.Fatalf("err = %v, want one naming the variable", err)
 	}
 }

@@ -1,5 +1,3 @@
-// Wave 0 (integrator) owns this file.
-
 package wire
 
 // Voice sequence numbers count 10 ms units of audio (a 20 ms frame adds 2) in

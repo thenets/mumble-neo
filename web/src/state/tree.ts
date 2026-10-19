@@ -1,5 +1,3 @@
-// Wave 2 (agent 10: UI core) owns this file.
-//
 // The channel tree index. Every walk is guarded against cycles and dangling
 // parents: the server never sends a cycle on purpose, but a reordered delta
 // or a bug must degrade the rail, not hang the tab.

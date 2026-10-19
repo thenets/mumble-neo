@@ -1,5 +1,3 @@
-// Wave 2 (agent 10: UI core) owns this file.
-//
 // What this browser can do. Hard requirements fail to the UnsupportedScreen;
 // a missing Opus encoder only means listen-only (you can hear, not talk).
 // The probe reads everything off an injectable global so it is testable in

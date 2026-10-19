@@ -9,8 +9,6 @@ import (
 	"github.com/mumble-neo/server/internal/wire"
 )
 
-// Wave 1 (agent 5: voice) owns this file.
-
 // numVariants: five contexts (normal, shout, whisper, listen, loopback) times
 // with / without position.
 const numVariants = 10

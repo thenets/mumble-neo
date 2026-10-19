@@ -1,5 +1,3 @@
-// Wave 1 (agent 4: identity/ neoclient/ voiceprobe/ netimpair/) owns this file.
-
 // Package voiceprobe builds and recognises synthetic frames that stand in for
 // Opus audio.
 //
@@ -45,8 +43,8 @@ const (
 
 	// toc is Opus configuration 19 with no frame count: one CELT NB frame of 20 ms
 	// (RFC 6716 table 2; configuration 11 is SILK WB 60 ms, which the voice
-	// router rejects),
-	// which is the packet Chrome's WebRTC sender produces.
+	// router rejects). A single 20 ms frame is the only packet duration the
+	// router relays, and what the web client's encoder produces.
 	toc = 19<<3 | 0
 )
 

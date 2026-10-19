@@ -61,11 +61,12 @@ else.
 - **Danger** `#ed4245` — muted, deafened, destructive, error banner tint
 
 ### Identicon palette
-Avatars derive a colour deterministically from the Mumble session id, so a given
+Avatars derive a colour deterministically from the session id, so a given
 user is always the same colour. Twelve swatches, chosen to sit together without
 vibrance competition: `#5865f2 #3ba55d #faa61a #ed4245 #eb459e #9b59b6 #1abc9c
-#e67e22 #3498db #f1c40f #16a085 #c0392b`. The gateway does not relay uploads, so
-initials-on-colour is the whole avatar system — no image loading states.
+#e67e22 #3498db #f1c40f #16a085 #c0392b`. Initials-on-colour is the fallback:
+a user who uploaded an avatar gets that image (a blob fetched by hash), and the
+initials stay in place until it loads or if it fails.
 
 ## 3. Typography
 
@@ -245,15 +246,15 @@ Sections, ordered by how often they are touched:
 3. **Text & chat** — send on Enter vs Ctrl+Enter, notification sound, mention
    highlight, message grouping.
 4. **Appearance** — text scale, reduce motion, always show member list.
-5. **Connection** — transport and audio slots (read-only, gateway-owned), the
-   diagnostics panel, forget saved servers, reset to defaults.
+5. **Connection** — transport and codec (read-only, read from the session), the
+   diagnostics panel, forget saved passwords, reset to defaults.
 
 ### The disclosure, and why it is not chrome
 
 The page states that settings live in this browser only. That is not decoration:
-there is no account, the gateway has nowhere to put a preference, and a settings
-page that implied otherwise would be lying about where state went when someone
-cleared their browser data.
+the server stores no preferences (registration binds a name to a key, nothing
+more), and a settings page that implied otherwise would be lying about where
+state went when someone cleared their browser data.
 
 Persistence is one namespaced `localStorage` key with a schema version. A payload
 whose version does not match is discarded wholesale; every individual field is
@@ -262,23 +263,24 @@ rather than propagating `undefined` into the audio path, where it would fail muc
 later and much less clearly. Server passwords live under a **separate key** so that
 clearing preferences does not silently keep a password around.
 
-The two gateway-owned fields are read from the session and deliberately **not**
-stored. A stored copy could contradict what the gateway actually negotiated, and
-that mismatch is silent — audio slots simply stop arriving.
+The read-only connection fields (transport, codec) are read from the live
+session and deliberately **not** stored. A stored copy could contradict what the
+session actually negotiated — WebTransport datagrams, or the voice stream
+fallback when datagrams are unavailable — and that mismatch would be silent.
 
 ### Rows that are explanations, not controls
 
 A control that cannot work is worse than no control: it invites a bug report that
-cannot be reproduced. Whisper-to-a-channel is in this category and ships as a
-read-only row with a `not available` tag.
+cannot be reproduced. Settings the client cannot change ship as read-only rows
+with a tag (`fixed`) and a hint that says why, not as disabled inputs.
 
-The reason is structural, not a missing feature. Whisper is a server-side concept
-in Mumble — the server attenuates a target channel for the sender — and this
-client receives four opaque audio slots it cannot attribute: `WireUser` carries no
-speaker-slot field, and the gateway's `voicemap` assigns slots internally without
-telling the browser who is in them. So "drop Music to a quarter volume" has no way
-to know which of the four streams is Music. It needs a gateway change first: emit
-the slot-to-session mapping in the roster.
+Whisper was once in this category: the old WebRTC gateway mixed everyone into a
+few opaque audio slots the browser could not attribute to a speaker. The QUIC
+rewrite removed that limit. Every voice datagram names its sender's session, the
+client decodes each speaker separately and plays them through their own
+playback worklet and gain node (which is what makes per-user volume, local mute
+and priority ducking work), and whisper / shout targets are an ordinary editable
+setting under Voice.
 
 ### Green is still off limits here
 
@@ -335,6 +337,6 @@ matters.
   on/off rather than checked/unchecked.
 - Section headings are real `<h2>` in document order, so heading navigation works
   even though the ToC is buttons.
-- `Transport` and `Audio slots` are plain text, not disabled inputs. They are not
+- `Transport` and `Codec` are plain text, not disabled inputs. They are not
   editable and a disabled control invites the question "why can't I change this?"
   which the adjacent hint already answers.

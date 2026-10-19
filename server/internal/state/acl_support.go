@@ -1,6 +1,6 @@
 package state
 
-// Wave 3 (acl agent) owns this file: validation of AclSet / TokensSet input.
+// Validation of AclSet / TokensSet input.
 
 import (
 	"strconv"

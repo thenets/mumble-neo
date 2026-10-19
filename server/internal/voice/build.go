@@ -11,8 +11,6 @@ import (
 	"github.com/mumble-neo/server/internal/wire"
 )
 
-// Wave 1 (agent 5: voice) owns this file.
-
 // Input is the plain description of server state the actor hands to
 // Builder.Build. Build only reads it and keeps nothing that aliases it except
 // the Sinks; the callbacks are called synchronously during Build only.

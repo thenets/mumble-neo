@@ -1,5 +1,3 @@
-// Wave 0 owns this file (integrator only).
-//
 // The Engine is everything below the UI: WebTransport session, framing,
 // identity, Opus encode/decode, jitter buffers, talking detection and stats.
 // The real one runs in a Worker (engine/engine.worker.ts) behind a

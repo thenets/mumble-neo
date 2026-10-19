@@ -1,5 +1,3 @@
-// Wave 1 (agent 4: identity/ neoclient/ voiceprobe/ netimpair/) owns this file.
-
 // Package netimpair puts a bad network between a test client and the server,
 // on purpose.
 //

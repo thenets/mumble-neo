@@ -1,5 +1,3 @@
-// Wave 1 (agent 7: web audio/**) owns this file.
-//
 // Packet loss concealment for the playout buffer. WebCodecs gives no access to
 // Opus's own PLC (there is no "decode a missing packet" call), so a lost or
 // late frame is covered here: find the pitch period of the last audio played,

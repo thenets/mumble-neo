@@ -1,5 +1,3 @@
-// Wave 1 (agent 7: web audio/**) owns this file.
-//
 // 'neo-playback' AudioWorkletProcessor: one per remote speaker. Hosts that
 // speaker's PlayoutBuffer, takes PlaybackIn messages from the engine worker
 // (decoded frames, loss marks, end of spurt, reset, bounds) and renders mono

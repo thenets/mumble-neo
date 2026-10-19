@@ -1,7 +1,5 @@
 package state
 
-// Wave 3 (bans agent) owns this file.
-
 import (
 	"fmt"
 	"slices"

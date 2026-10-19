@@ -3,10 +3,6 @@
 // session backend behind them. cmd/mumble-neo is flags around Run; the
 // integration harness (internal/neotest) calls Run directly, so tests run
 // exactly what the binary runs.
-//
-// Wave 1 (agent 3) wrote this as cmd/mumble-neo/server.go; Wave 3 (the
-// integration agent) moved it here unchanged apart from the test knobs in
-// RunOptions and Listening.Backend.
 package app
 
 import (

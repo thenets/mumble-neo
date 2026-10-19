@@ -1,6 +1,6 @@
 package state
 
-// Wave 2 (agent 8) owns this file: full-state encoders, the join snapshot
+// Full-state encoders, the join snapshot
 // and the voice snapshot.
 
 import (
@@ -203,7 +203,7 @@ func (a *Actor) publishVoice() {
 }
 
 // VoiceBucket returns a session's live bandwidth bucket (nil if unknown or
-// unlimited). Call on the actor goroutine (Wave 3 stats).
+// unlimited). Call on the actor goroutine (used by the stats handlers).
 func (a *Actor) voiceBucket(s model.SessionID) *voice.Bucket { return a.builder.Bucket(s) }
 
 // cloneUserState deep-copies a UserState.

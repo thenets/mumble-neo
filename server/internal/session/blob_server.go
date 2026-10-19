@@ -1,7 +1,5 @@
 package session
 
-// Wave 3 (blobs agent) owns this file.
-
 import (
 	"bytes"
 	"context"

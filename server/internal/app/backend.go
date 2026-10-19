@@ -1,6 +1,5 @@
-// Moved here from cmd/mumble-neo/backend.go in Wave 3 (integration agent) so
-// neotest runs the exact code path the binary runs. Wave 1 (agent 3) wrote
-// the seam; Wave 2 (agent 8) plugged in the session manager.
+// The backend seam lives here (not in cmd/mumble-neo) so neotest runs the
+// exact code path the binary runs.
 
 package app
 

@@ -5,8 +5,6 @@
 // (Router.Publish); datagram readers call Router.Route, which loads the
 // snapshot atomically and fans the frame out with no locks, no ACL
 // evaluation and no allocation.
-//
-// Wave 1 (agent 5: voice/ opus/) owns this package.
 package voice
 
 import (

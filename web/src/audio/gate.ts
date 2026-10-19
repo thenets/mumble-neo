@@ -1,5 +1,3 @@
-// Wave 1 (agent 7: web audio/**) owns this file.
-//
 // The transmit gate: decides, per 20 ms capture frame, whether the frame is
 // sent. Voice activity (hysteresis + release, ported from the old
 // settings/vad.ts), push-to-talk, mute, and a pre-roll of frames from just

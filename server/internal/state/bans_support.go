@@ -1,6 +1,6 @@
 package state
 
-// Wave 3 (bans agent) owns this file: ban list conversion and persistence.
+// Ban list conversion and persistence.
 
 import (
 	"net/netip"
