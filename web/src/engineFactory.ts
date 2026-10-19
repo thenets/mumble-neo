@@ -17,6 +17,7 @@
 import type { DeviceSettings, Engine, PlayoutSettings } from './contracts/engine'
 import { FakeEngine } from './contracts/fakeEngine'
 import { INFO_PATH } from './contracts/api'
+import { settingsStore } from './settings/store'
 
 export type { DeviceSettings, PlayoutSettings }
 
@@ -36,10 +37,16 @@ export interface CreatedEngine {
   reason?: string
 }
 
+/** What the app hands the real engine's factory. */
+interface ClientEngineOptions {
+  /** Plugin origins for the window.mumbleNeo bridge, read live from settings. */
+  allowedOrigins?: () => string[]
+}
+
 type ClientModule = {
-  createEngine?: () => Engine
-  createWorkerEngine?: () => Engine
-  default?: () => Engine
+  createEngine?: (o?: ClientEngineOptions) => Engine
+  createWorkerEngine?: (o?: ClientEngineOptions) => Engine
+  default?: (o?: ClientEngineOptions) => Engine
 }
 
 const clientModules = import.meta.glob<ClientModule>('./engine/client.ts')
@@ -69,7 +76,7 @@ export async function createEngine(search = window.location.search): Promise<Cre
     const mod = await load()
     const factory = mod.createEngine ?? mod.createWorkerEngine ?? mod.default
     if (typeof factory !== 'function') return fake('engine/client.ts exports no createEngine()')
-    return { engine: factory(), kind: 'real' }
+    return { engine: factory({ allowedOrigins: () => settingsStore.get().pluginOrigins }), kind: 'real' }
   } catch (err) {
     console.warn('mumble-neo: the real engine failed to start; using the fake', err)
     return fake('the real engine failed to start')

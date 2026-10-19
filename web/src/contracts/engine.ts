@@ -160,6 +160,8 @@ export interface Engine {
   setLocal(session: SessionId, v: LocalUserSettings): void
   /** null stops sending positions. */
   setPosition(p: PositionUpdate | null): void
+  /** Listener orientation for positional audio (wire axes: x right, y up, z forward). */
+  setOrientation(forward: Vec3, up: Vec3): void
   /** Microphone/output device and AGC; applied live (reopens the mic if the input changed). */
   setDevices(d: DeviceSettings): void
   /** Jitter buffer bounds for every speaker (PlaybackIn 'config'). */

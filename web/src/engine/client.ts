@@ -47,7 +47,10 @@ export interface CreateEngineOptions {
   debugHook?: boolean
   /** Install window.mumbleNeo (default true). */
   publicApi?: boolean
-  /** Extra origins for the window.mumbleNeo postMessage bridge. */
+  /**
+   * Extra origins for the window.mumbleNeo postMessage bridge, read on every
+   * message (the app passes the `pluginOrigins` setting). Default: none.
+   */
   allowedOrigins?: () => string[]
   /** Reported as window.__mumbleNeo.version. */
   version?: string
@@ -55,8 +58,6 @@ export interface CreateEngineOptions {
 
 /** The real engine adds a few main-thread extras on top of the contract. */
 export interface ClientEngine extends Engine {
-  /** Listener orientation for positional audio (forward, up; wire axes). */
-  setOrientation(forward: Vec3, up: Vec3): void
   /** The audio graph, once connect() created it (tests, audio taps). */
   readonly audio: AudioGraph | null
 }
@@ -446,16 +447,6 @@ function portEndpoint(port: MessagePort): Endpoint {
   }
 }
 
-function settingsOrigins(): string[] {
-  try {
-    const raw = localStorage.getItem('mumble-neo:plugin-origins')
-    const list: unknown = raw ? JSON.parse(raw) : []
-    return Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : []
-  } catch {
-    return []
-  }
-}
-
 /** The real engine (Worker-hosted unless ?engine=main). */
 export function createEngine(o: CreateEngineOptions = {}): ClientEngine {
   const search = typeof location !== 'undefined' ? new URLSearchParams(location.search) : new URLSearchParams()
@@ -481,10 +472,7 @@ export function createEngine(o: CreateEngineOptions = {}): ClientEngine {
     if (o.debugHook !== false) engine.addCleanup(installDebugHook(engine, o.version ?? import.meta.env.MODE))
     if (o.publicApi !== false) {
       engine.addCleanup(
-        installPublicApi(engine, {
-          allowedOrigins: o.allowedOrigins ?? settingsOrigins,
-          setOrientation: (f, u) => engine.setOrientation(f, u),
-        }),
+        installPublicApi(engine, o.allowedOrigins ? { allowedOrigins: o.allowedOrigins } : {}),
       )
     }
   }

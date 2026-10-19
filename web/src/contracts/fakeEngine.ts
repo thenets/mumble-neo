@@ -28,6 +28,7 @@ import {
   type SessionId,
   type User,
   type UserDelta,
+  type Vec3,
   type VoiceContext,
 } from './domain'
 import type {
@@ -472,6 +473,8 @@ export class FakeEngine implements Engine {
   }
 
   setPosition(_p: PositionUpdate | null): void {}
+  /** No audio graph here: nothing to orient. */
+  setOrientation(_forward: Vec3, _up: Vec3): void {}
   setDevices(_d: DeviceSettings): void {}
   setPlayout(_p: PlayoutSettings): void {}
 

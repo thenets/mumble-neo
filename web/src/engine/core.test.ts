@@ -571,6 +571,11 @@ describe('public API', () => {
     now += 1000
     api.sendPluginData({ id: 'x', data: new Uint8Array([1]) }) // default: my channel
     expect(sent.at(-1)).toMatchObject({ type: 'pluginData', dataId: 'x', receivers: [2, 3] })
+
+    // Orientation goes to the engine itself (part of the Engine contract).
+    const orient = vi.spyOn(e, 'setOrientation')
+    api.setPosition({ x: 1, y: 2, z: 3 }, { forward: { x: 1, y: 0, z: 0 } })
+    expect(orient).toHaveBeenCalledWith({ x: 1, y: 0, z: 0 }, { x: 0, y: 1, z: 0 })
     uninstall()
     e.dispose()
   })
