@@ -1,7 +1,9 @@
 // Wave 2 (agent 10: UI core) owns this file.
 //
 // The context menus of the channel tree and the roster. Items are filtered
-// by what the store knows of your permissions; the server still has the last
+// by what the store knows of your permissions (open them with a builder,
+// showContextMenu(e, () => userMenu(...)), so an open menu updates when a
+// PermissionQuery answers); the server still has the last
 // word and a denied request shows as an error toast (state/engine.ts run()).
 
 import { Perm, ROOT_CHANNEL, type ChannelId, type SessionId } from '../contracts/domain'
@@ -14,20 +16,40 @@ import { messageUser, setUi } from '../state/ui'
 
 const SEP: MenuItem = { separator: true }
 
-const pendingQueries = new Set<ChannelId>()
+/** Channels with a PermissionQuery in flight, and the permEpoch it was sent in. */
+const pendingQueries = new Map<ChannelId, number>()
 
 /**
  * Ask for a channel's permissions once, so the next menu (or dialog) is
- * accurate. Concurrent askers share one in-flight PermissionQuery.
+ * accurate. Concurrent askers share one in-flight PermissionQuery. A reply
+ * that crosses a PermissionInfo{flush} (or a resync) was evaluated under the
+ * old ACL: it is dropped and the channel asked again.
  */
 export function ensurePermissions(engine: AppEngine, channel: ChannelId): void {
   const s = appStore.get()
-  if (permissionKnown(s, channel) || s.status.phase !== 'connected' || pendingQueries.has(channel)) return
-  pendingQueries.add(channel)
+  if (permissionKnown(s, channel) || s.status.phase !== 'connected') return
+  if (pendingQueries.get(channel) === s.permEpoch) return
+  const epoch = s.permEpoch
+  pendingQueries.set(channel, epoch)
   void engine.send({ type: 'permissionQuery', channel }).then((r) => {
-    pendingQueries.delete(channel)
+    if (pendingQueries.get(channel) === epoch) pendingQueries.delete(channel)
+    if (appStore.get().permEpoch !== epoch) {
+      ensurePermissions(engine, channel)
+      return
+    }
     if (r.ok) dispatch({ type: 'permission', channel: r.value.channel, permissions: r.value.permissions })
   })
+}
+
+/**
+ * After a flush: re-ask what the UI always needs, root (the root-only bits:
+ * Kick, Ban, Register, ...) and your own channel. Open menus and dialogs ask
+ * for their own channel when they rebuild.
+ */
+export function refreshPermissions(engine: AppEngine): void {
+  ensurePermissions(engine, ROOT_CHANNEL)
+  const me = selfUser(appStore.get())
+  if (me) ensurePermissions(engine, me.channel)
 }
 
 export function joinChannel(engine: AppEngine, channel: ChannelId): void {
@@ -38,6 +60,7 @@ export function joinChannel(engine: AppEngine, channel: ChannelId): void {
 }
 
 export function channelMenu(engine: AppEngine, channel: ChannelId): MenuItem[] {
+  ensurePermissions(engine, ROOT_CHANNEL)
   ensurePermissions(engine, channel)
   const s = appStore.get()
   const ch = s.channels.get(channel)
@@ -97,6 +120,7 @@ export function userMenu(engine: AppEngine, session: SessionId, anchor: { x: num
   const u = s.users.get(session)
   const me = selfUser(s)
   if (!u || !me) return []
+  ensurePermissions(engine, ROOT_CHANNEL)
   ensurePermissions(engine, u.channel)
   const isSelf = session === me.session
   const muteDeafen = can(s, u.channel, Perm.MuteDeafen)

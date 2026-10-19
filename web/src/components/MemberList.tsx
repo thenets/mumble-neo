@@ -68,7 +68,7 @@ const MemberRow = memo(function MemberRow({ user, listener }: { user: User; list
   const deaf = user.deaf || user.selfDeaf
   const muted = user.mute || user.selfMute || user.suppress
   const menu = (p: { clientX: number; clientY: number; preventDefault?: () => void }) =>
-    showContextMenu(p, userMenu(engine, user.session, { x: p.clientX, y: p.clientY }))
+    showContextMenu(p, () => userMenu(engine, user.session, { x: p.clientX, y: p.clientY }))
   const longPress = useLongPress(menu)
   const cls = ['member']
   if (deaf) cls.push('is-deafened')
