@@ -307,6 +307,18 @@ sequence of
 uvarint(len(body)) || body        ; body = exactly a datagram as above, ≤ 4096 bytes
 ```
 
+Exact limits:
+
+| | Limit |
+| --- | --- |
+| Opus payload | ≤ **1275** bytes (one 20 ms packet, RFC 6716's frame limit, TOC included); larger frames are dropped |
+| c→s body | ≤ 1 + 1 + 2 + 12 + 1275 = **1291** bytes |
+| s→c body | ≤ 1 + 1 + 5 (sender varint) + 2 + 12 + 1275 = **1296** bytes |
+| any body on a fallback stream | ≤ **4096** bytes; a reader may treat a larger length as a protocol error |
+
+The server only relays payloads within the Opus limit, so every s→c body it
+sends fits the 4096-byte fallback limit by construction.
+
 Senders drop (never queue) voice under backpressure. Closing the gate sends a
 terminator twice, 20 ms apart; both copies carry the same `seq` and an empty
 payload.

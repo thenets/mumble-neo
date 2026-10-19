@@ -11,10 +11,11 @@ package voice
 
 import (
 	"errors"
-	"time"
 	"sync/atomic"
+	"time"
 
 	"github.com/mumble-neo/server/internal/model"
+	"github.com/mumble-neo/server/internal/opus"
 	"github.com/mumble-neo/server/internal/wire"
 )
 
@@ -30,7 +31,8 @@ var (
 	ErrNoSuchTarget = errors.New("voice: undefined voice target")
 	// ErrBandwidth: the sender exceeded max_bandwidth.
 	ErrBandwidth = errors.New("voice: bandwidth exceeded")
-	// ErrBadOpus: the payload is not a 20 ms Opus packet (or is empty
+	// ErrBadOpus: the payload is not a 20 ms Opus packet of at most
+	// opus.MaxPacketBytes (or is empty
 	// without the terminator flag).
 	ErrBadOpus = errors.New("voice: opus packet is not 20 ms")
 )
@@ -38,6 +40,14 @@ var (
 // FrameDuration is the only Opus packet duration the protocol carries: every
 // voice frame is 20 ms, so seq always advances by 2 (10 ms units) per frame.
 const FrameDuration = 20 * time.Millisecond
+
+// MaxRelayBody is the largest s->c voice body the router can produce: header,
+// context, a 5-byte sender varint, seq, a position and opus.MaxPacketBytes of
+// Opus (the router refuses larger payloads). It is below wire.MaxVoiceBody by
+// construction, so a relayed frame always fits a client's fallback reader.
+const MaxRelayBody = 1 + 1 + 5 + 2 + wire.PositionSize + opus.MaxPacketBytes
+
+var _ = [wire.MaxVoiceBody - MaxRelayBody]struct{}{} // compile-time MaxRelayBody <= MaxVoiceBody
 
 // ErrDatagramTooLarge is what a Sink's SendDatagram returns (or wraps, for
 // errors.Is) when the connection's current datagram limit is below len(b),

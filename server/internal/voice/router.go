@@ -15,9 +15,9 @@ import (
 // with / without position.
 const numVariants = 10
 
-// slotSize fits any relay of a body up to wire.MaxVoiceBody: the target byte
-// becomes the context byte and the sender varint adds at most 5 bytes.
-const slotSize = wire.MaxVoiceBody + 8
+// slotSize fits any relay the router produces (MaxRelayBody): Route refuses
+// larger Opus payloads before it builds one.
+const slotSize = MaxRelayBody
 
 // scratch holds the outbound buffers of one Route call: one per (context,
 // keep-position) variant, built at most once and shared by every recipient
@@ -75,7 +75,8 @@ func (s *scratch) get(v *wire.ClientVoice, ctx uint8, sender model.SessionID, ke
 //
 // Checks, in order: wire format (wire errors), sender known
 // (ErrUnknownSender), sender not muted / self-muted / deafened / self-deafened /
-// suppressed (ErrCannotTransmit), payload a 20 ms Opus packet, or
+// suppressed (ErrCannotTransmit), payload a 20 ms Opus packet of at most
+// opus.MaxPacketBytes, or
 // empty with the terminator flag (ErrBadOpus), target defined
 // (ErrNoSuchTarget), bandwidth (ErrBandwidth). Target 0 reaches the sender's
 // channel, linked channels where the sender has Speak and their listeners;
@@ -105,7 +106,7 @@ func (r *Router) Route(from model.SessionID, body []byte) error {
 	}
 	if len(v.Opus) > 0 || !v.Terminator {
 		d, err := opus.Duration(v.Opus)
-		if err != nil || d != FrameDuration {
+		if err != nil || d != FrameDuration || len(v.Opus) > opus.MaxPacketBytes {
 			r.badOpus.Add(1)
 			return ErrBadOpus
 		}

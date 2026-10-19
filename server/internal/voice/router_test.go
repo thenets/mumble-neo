@@ -3,6 +3,7 @@ package voice
 import (
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"sort"
 	"sync"
@@ -11,6 +12,7 @@ import (
 	"unsafe"
 
 	"github.com/mumble-neo/server/internal/model"
+	"github.com/mumble-neo/server/internal/opus"
 	"github.com/mumble-neo/server/internal/wire"
 )
 
@@ -602,6 +604,9 @@ func TestRouteOpusTOC(t *testing.T) {
 		{"two 20ms frames", body(false, 31<<3|1, 1, 2), ErrBadOpus},
 		{"code 3 zero count", body(false, 31<<3|3, 0), ErrBadOpus},
 		{"terminator, 40ms", body(true, 10<<3), ErrBadOpus},
+		{"20ms at the size cap", body(false, append([]byte{31 << 3}, make([]byte, opus.MaxPacketBytes-1)...)...), nil},
+		{"20ms over the size cap", body(false, append([]byte{31 << 3}, make([]byte, opus.MaxPacketBytes)...)...), ErrBadOpus},
+		{"20ms near MaxVoiceBody", body(false, append([]byte{31 << 3}, make([]byte, wire.MaxVoiceBody-6)...)...), ErrBadOpus},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			want := ok
@@ -610,6 +615,23 @@ func TestRouteOpusTOC(t *testing.T) {
 			}
 			w.expect(1, tc.body, tc.err, want)
 		})
+	}
+}
+
+// TestRelayFitsFallbackBody: the largest c->s frame the router accepts
+// (position + MaxPacketBytes of Opus) relays to an s->c body no larger than
+// wire.MaxVoiceBody, whatever the sender id, so a client's fallback reader
+// never sees an oversize body.
+func TestRelayFitsFallbackBody(t *testing.T) {
+	v := wire.ClientVoice{Target: 1, HasPos: true, Opus: make([]byte, opus.MaxPacketBytes)}
+	v.Opus[0] = 31 << 3
+	if d, err := opus.Duration(v.Opus); err != nil || d != FrameDuration {
+		t.Fatalf("Duration = %v, %v", d, err)
+	}
+	out := wire.AppendRelay(nil, &v, wire.ContextWhisper, math.MaxUint32, true)
+	if len(out) > MaxRelayBody || MaxRelayBody > wire.MaxVoiceBody {
+		t.Fatalf("relay of the largest accepted frame is %d bytes; MaxRelayBody %d, MaxVoiceBody %d",
+			len(out), MaxRelayBody, wire.MaxVoiceBody)
 	}
 }
 
