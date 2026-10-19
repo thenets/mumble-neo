@@ -74,13 +74,8 @@ export interface PlayoutStats {
  * PlaybackOut plus the buffer's other counters. The extra fields are not in
  * the contract yet; consumers that only know PlaybackOut ignore them.
  */
-export type PlaybackOutExt = PlaybackOut & {
-  jitterMs: number
-  late: number
-  dropped: number
-  framesPlayed: number
-  adjust: number
-}
+/** Kept as an alias: the fields now live on PlaybackOut. */
+export type PlaybackOutExt = PlaybackOut
 
 export const FRAME_MS = (FRAME_SAMPLES * 1000) / SAMPLE_RATE
 export const DEFAULT_MIN_MS = 40
