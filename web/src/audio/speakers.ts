@@ -152,7 +152,11 @@ class Speaker {
   }
 
   attach(port: MessagePort): void {
-    if (this.port && this.port !== port) this.port.close()
+    if (this.port && this.port !== port) {
+      this.port.postMessage({ t: 'dispose' } satisfies PlaybackIn)
+      this.port.onmessage = null
+      this.port.close()
+    }
     this.port = port
     port.onmessage = (ev: MessageEvent<PlaybackOut>) => {
       if (ev.data && ev.data.t === 'stats') this.playback = ev.data
@@ -199,6 +203,8 @@ class Speaker {
     this.timer = null
     this.decoder.close()
     if (this.port) {
+      // End the processor: it holds the only port, so the main thread cannot.
+      this.port.postMessage({ t: 'dispose' } satisfies PlaybackIn)
       this.port.onmessage = null
       this.port.close()
     }

@@ -347,6 +347,7 @@ export class EngineCore {
 
   attachCapturePort(port: MessagePort): void {
     if (this.capture && this.capture !== port) {
+      this.capture.postMessage({ t: 'dispose' } satisfies CaptureIn)
       this.capture.onmessage = null
       this.capture.close()
     }
@@ -697,7 +698,7 @@ export class EngineCore {
     this.encoder?.close()
     this.speakers.dispose()
     if (this.capture) {
-      this.capture.postMessage({ t: 'stop' } satisfies CaptureIn)
+      this.capture.postMessage({ t: 'dispose' } satisfies CaptureIn)
       this.capture.onmessage = null
       this.capture.close()
     }

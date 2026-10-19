@@ -456,6 +456,18 @@ describe('EngineCore voice in', () => {
   })
 })
 
+describe('EngineCore capture port', () => {
+  it('ends the old capture processor when a new port replaces it, and on dispose', () => {
+    const a = capturePort()
+    const b = capturePort()
+    h.core.attachCapturePort(a.port)
+    h.core.attachCapturePort(b.port)
+    expect(a.sent).toEqual([{ t: 'start' }, { t: 'dispose' }])
+    h.core.dispose()
+    expect(b.sent.at(-1)).toEqual({ t: 'dispose' })
+  })
+})
+
 describe('EngineCore voice out', () => {
   it('sends while the gate is open, a held binding forces it open in VAD, own talking is not emitted', async () => {
     const cap = capturePort()

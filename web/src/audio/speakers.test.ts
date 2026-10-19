@@ -136,6 +136,19 @@ describe('SpeakerManager', () => {
     m.dispose()
   })
 
+  it('tells the worklet to end when a speaker is removed or replaced', () => {
+    const { m } = make()
+    const a = fakePort()
+    const b = fakePort()
+    m.receive(4, pkt(0))
+    m.attachPort(4, a.port)
+    m.attachPort(4, b.port) // the UI rebuilt the node: the old processor must end
+    expect(a.sent.at(-1)).toEqual({ t: 'dispose' })
+    m.remove(4)
+    expect(b.sent.at(-1)).toEqual({ t: 'dispose' })
+    m.dispose()
+  })
+
   it('releases idle speakers', () => {
     const { m, released } = make({ idleMs: 30_000 })
     const { port } = fakePort()

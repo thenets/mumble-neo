@@ -240,6 +240,7 @@ class RpcEngine implements ClientEngine {
     this.speakerGen.set(session, gen)
     try {
       const port = await graph.addSpeaker(session, this.users.get(session)?.name ?? '')
+      if (!port) return // released while the worklet modules loaded
       if (this.speakerGen.get(session) !== gen || this.disposed) {
         graph.removeSpeaker(session)
         return
