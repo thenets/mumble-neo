@@ -12,6 +12,7 @@ import { run, useEngine } from '../state/engine'
 import { setUi, useUi, type ChatTarget } from '../state/ui'
 import { useSetting } from '../settings/useSettings'
 import { Avatar, useBlob } from './Avatar'
+import { beep } from './beep'
 import { Markdown } from './dialogs/markdown'
 import { toast } from './Toast'
 
@@ -262,16 +263,7 @@ function useNotifySound(lines: readonly ChatLine[], enabled: boolean, self: numb
     if (first || !enabled || newest.scope === 'system' || newest.fromSession === self) return
     if (typeof document === 'undefined' || document.visibilityState === 'visible') return
     try {
-      const ctx = new AudioContext()
-      const osc = ctx.createOscillator()
-      const gain = ctx.createGain()
-      osc.frequency.value = 880
-      gain.gain.setValueAtTime(0.08, ctx.currentTime)
-      gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.18)
-      osc.connect(gain).connect(ctx.destination)
-      osc.start()
-      osc.stop(ctx.currentTime + 0.2)
-      osc.onended = () => void ctx.close()
+      beep()
     } catch {
       // No audio output: the message is still there.
     }
