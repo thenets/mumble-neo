@@ -28,7 +28,8 @@ class FakeDecoder {
       if (this.state === 'closed') return
       this.init.output({
         timestamp: chunk.timestamp,
-        numberOfFrames: 960,
+        // A two-byte payload stands for a (non-protocol) 40 ms packet.
+        numberOfFrames: chunk.data.length > 1 ? 1920 : 960,
         sampleRate: 48000,
         copyTo: (dst: Float32Array) => dst.fill(v),
         close: () => {},
@@ -146,6 +147,18 @@ describe('SpeakerManager', () => {
     expect(a.sent.at(-1)).toEqual({ t: 'dispose' })
     m.remove(4)
     expect(b.sent.at(-1)).toEqual({ t: 'dispose' })
+    m.dispose()
+  })
+
+  it('turns a packet that does not decode to 20 ms into a loss mark', () => {
+    const { m } = make()
+    const { port, sent } = fakePort()
+    m.attachPort(9, port)
+    m.receive(9, pkt(0))
+    m.receive(9, { seq: 2, payload: new Uint8Array([2, 2]), terminator: false })
+    m.receive(9, pkt(4))
+    vi.advanceTimersByTime(10) // decoded, well before the decode timeout
+    expect(trace(sent)).toEqual(['p0:0', 'l2', 'p4:4'])
     m.dispose()
   })
 

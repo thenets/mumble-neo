@@ -1,10 +1,14 @@
 // Wave 1 (agent 7: web audio/**) owns this file.
 //
 // One WebCodecs AudioDecoder per speaker, on the engine worker, fed in sequence
-// order by reorder.ts. Each Opus packet comes out as 48 kHz mono Float32Array
-// frames of FRAME_SAMPLES (a 40 or 60 ms packet is split into 20 ms frames
-// with seq advancing by 2 per frame), ready to transfer to the playback
+// order by reorder.ts. Each Opus packet comes out as one 48 kHz mono
+// Float32Array frame of FRAME_SAMPLES, ready to transfer to the playback
 // worklet.
+//
+// The protocol carries 20 ms Opus frames only (docs/protocol.md: seq advances
+// by 2 per frame, and reorder.ts, the playout buffer and PLC all count in 20 ms
+// frames). A packet that decodes to any other length is not split or padded:
+// it is skipped (onSkip), and the caller conceals it as a lost frame.
 //
 // Compiles under the app and worker tsconfigs.
 
@@ -27,6 +31,8 @@ export async function decoderSupported(): Promise<boolean> {
 export interface VoiceDecoderOptions {
   /** A decoded 20 ms frame. pcm is fresh and may be transferred. */
   onFrame: (seq: number, pcm: Float32Array) => void
+  /** The packet for seq decoded to `samples` != FRAME_SAMPLES and was dropped. */
+  onSkip?: (seq: number, samples: number) => void
   onError?: (e: Error) => void
 }
 
@@ -36,7 +42,7 @@ export class VoiceDecoder {
   /** counter % SLOTS -> seq, recovered from the output timestamp. */
   private readonly seqs = new Int32Array(SLOTS)
   private closed = false
-  stats = { decoded: 0, errors: 0 }
+  stats = { decoded: 0, errors: 0, skipped: 0 }
 
   constructor(private readonly options: VoiceDecoderOptions) {}
 
@@ -90,22 +96,17 @@ export class VoiceDecoder {
   private onData(data: AudioData): void {
     try {
       const idx = Math.round(data.timestamp / FRAME_US)
-      let seq = this.seqs[((idx % SLOTS) + SLOTS) % SLOTS]!
+      const seq = this.seqs[((idx % SLOTS) + SLOTS) % SLOTS]!
       const n = data.numberOfFrames
-      const all = new Float32Array(n)
-      data.copyTo(all, { planeIndex: 0, format: 'f32-planar' })
-      if (n === FRAME_SAMPLES) {
-        this.stats.decoded++
-        this.options.onFrame(seq, all)
+      if (n !== FRAME_SAMPLES) {
+        this.stats.skipped++
+        this.options.onSkip?.(seq, n)
         return
       }
-      for (let off = 0; off < n; off += FRAME_SAMPLES) {
-        const pcm = new Float32Array(FRAME_SAMPLES)
-        pcm.set(all.subarray(off, Math.min(n, off + FRAME_SAMPLES)))
-        this.stats.decoded++
-        this.options.onFrame(seq, pcm)
-        seq = (seq + 2) & 0xffff
-      }
+      const pcm = new Float32Array(n)
+      data.copyTo(pcm, { planeIndex: 0, format: 'f32-planar' })
+      this.stats.decoded++
+      this.options.onFrame(seq, pcm)
     } finally {
       data.close()
     }

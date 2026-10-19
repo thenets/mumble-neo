@@ -28,6 +28,7 @@
 export const HOLD_MS = 20
 export const HOLD_COUNT = 2
 export const MAX_JUMP_FRAMES = 10
+/** Sequence units per packet: the protocol carries 20 ms Opus frames only (decoder.ts skips any other size). */
 const FRAME_SEQ = 2
 const MAX_JUMP = MAX_JUMP_FRAMES * FRAME_SEQ
 /** Dedup memory, in sequence units (64 frames). */
