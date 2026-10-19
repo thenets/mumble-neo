@@ -1,7 +1,8 @@
 # CI and the container image
 
-`.forgejo/workflows/ci.yaml` runs on Forgejo Actions at github.com and
-publishes the image to Harbor:
+`.forgejo/workflows/ci.yaml` runs on Forgejo Actions at github.com. It
+checks every pull request and push, and publishes a multi-arch image
+(linux/amd64 and linux/arm64) to Harbor:
 
 ```
 quay.io/dednets/mumble-neo
@@ -11,27 +12,37 @@ quay.io/dednets/mumble-neo
 
 | Event | Jobs | Published tags |
 |---|---|---|
-| Any pull request | web, go, integration | none |
-| Push to `main` | web, go, integration, then publish | `latest`, short commit SHA |
-| Tag `v1.2.3` | web, go, integration, then publish | `1.2.3`, short commit SHA |
+| Any pull request | web, go | none |
+| Push to `main` | web, go, then publish | `latest`, short commit SHA |
+| Tag `v1.2.3` | web, go, then publish | `1.2.3`, short commit SHA |
 
-- **web**: `npm ci`, type check, production build.
-- **go**: `make image-test`, which runs `go vet` and the unit tests inside the
-  Dockerfile's Go toolchain.
-- **integration**: `make image-integration`, the end-to-end Go suite against a
-  real `mumble-server` 1.5 and libopus inside the image (about 5 minutes).
-- **publish**: runs only when the other three pass. It logs in to Harbor and
-  runs `make publish`.
+- **web**: `npm ci`, type check, the vitest unit tests, production build.
+- **go**: `make image-test`, which runs `go vet ./...` and `go test -race
+  ./...` inside the Dockerfile's `test` stage. That includes the integration
+  suite in `server/test/integration`: the real server in-process, real QUIC on
+  loopback and sqlite in temp dirs, so no external service is needed. It runs
+  as an unprivileged user.
+- **publish**: runs only when both pass. It logs in to Harbor, installs the
+  arm64 binfmt handler, and runs `make publish`, which builds both
+  architectures with buildx and pushes every tag. The web and Go stages run on
+  the build platform and cross-compile; QEMU is only needed to assemble the
+  arm64 image.
 
-This image is amd64 only. arm64 needs an arm64 runner and a multi-arch
-manifest.
+The browser end-to-end suites (`make e2e-*`) need Playwright browsers and a
+real audio stack; CI does not run them.
 
-A second workflow, `.forgejo/workflows/image.yaml`, runs on every push to
-`main` on a runner labelled `docker`. It runs the Dockerfile's `test` stage and
-pushes `quay.io/dednets/mumble-neo` for amd64 and arm64 (the Go
-toolchain cross-compiles; QEMU only assembles the arm64 image), tagged `latest`
-and `<date>-<sha>`. That is the image a deployment pulls
-(a deployment on w2, following `:latest`).
+### Changes from the gateway era
+
+- The `integration` job (a real `mumble-server` and libopus in the image) is
+  gone: there is no murmur any more, and the Go integration suite runs inside
+  the `go` job.
+- The separate `image.yaml` workflow, which pushed
+  `quay.io/dednets/mumble-neo` for amd64 and arm64, is merged
+  into this one; the multi-arch build now goes to `thenets/mumble-neo`. A
+  deployment that followed `internal/mumble-neo:latest` (a deployment's
+  a deployment) has to switch to `thenets/mumble-neo:latest`
+  when its compose file is updated for the new server (8443/tcp + 8443/udp,
+  no murmur; see [deployment.md](deployment.md)).
 
 ## One-time setup
 
@@ -53,19 +64,18 @@ In the repository on github.com: **Settings → Actions → Secrets**:
 
 ### 3. A runner
 
-The jobs ask for `runs-on: [self-hosted, linux, x64]` and run inside
-`catthehacker/ubuntu:act-latest` (Node, npm, make, git and the Docker CLI with
-buildx, but no Go; Go runs inside the Dockerfile stages). The jobs build images,
-so the job container must reach a Docker daemon. With `forgejo-runner`, in its
-`config.yaml`:
+Every job asks for `runs-on: docker`. The runner's job image must carry node
+and npm (the checkout action and the web job need them), git, make and the
+Docker CLI with buildx, and the job must reach a Docker daemon. With
+`forgejo-runner`, in its `config.yaml`:
 
 ```yaml
 container:
   docker_host: automount   # mounts the host's docker socket into job containers
 ```
 
-or mount `/var/run/docker.sock` through the runner's container options. The
-runner must be amd64 and carry the three labels.
+`docker run --privileged` (for the binfmt handler) goes to the host daemon
+through that socket.
 
 ## Releasing
 
@@ -75,26 +85,30 @@ git push origin v1.2.3
 ```
 
 CI publishes `quay.io/dednets/mumble-neo:1.2.3`. The version and
-commit are baked into the binary: `docker run --rm
-quay.io/dednets/mumble-neo:1.2.3 -version`.
+commit are baked into the binary:
+
+```sh
+docker run --rm quay.io/dednets/mumble-neo:1.2.3 -version
+```
 
 ## Building and pushing by hand
 
 ```sh
-make image              # quay.io/dednets/mumble-neo:dev
-make image-test         # vet + unit tests in the image toolchain
-make image-integration  # the integration suite in the image
-make publish            # build and push every tag in TAGS (needs docker login)
+make image        # quay.io/dednets/mumble-neo:dev, this machine's arch
+make image-test   # go vet + every Go test under -race, in the image toolchain
+make publish      # buildx amd64+arm64, push every tag in TAGS (needs docker login
+                  # and a buildx builder: docker buildx create --use)
 ```
 
-`IMAGE`, `TAGS` and `VERSION` can be overridden, for example
-`make publish TAGS="latest 1.2.3"`.
+`IMAGE`, `TAGS`, `VERSION` and `PLATFORMS` can be overridden, for example
+`make publish TAGS="latest 1.2.3" PLATFORMS=linux/amd64`.
 
-## When publishing fails
+## When something fails
 
 | Symptom | Cause |
 |---|---|
 | `unauthorized` at login or push | `REGISTRY_USERNAME` must be the robot's full name including `robot$`; check the robot has Push on `thenets`. |
 | `Cannot connect to the Docker daemon` | The job container has no docker socket; see [the runner](#3-a-runner). |
-| Jobs stay queued | No online runner carries all of `self-hosted`, `linux`, `x64`. |
-| integration times out | A heavily loaded runner; the suite's voice tests are timing-sensitive. Re-run before investigating. |
+| Jobs stay queued | No online runner carries the `docker` label. |
+| `multiple platforms feature is currently not supported for docker driver` | `make publish` needs a buildx builder (`docker buildx create --use`); the workflow creates one. |
+| A test in `test/integration/impair_test.go` fails on a loaded runner | Those tests assert on timing through a lossy relay (≥ 85% of voice at 10% loss, idle timeout). Re-run before investigating; a repeat failure is real. |

@@ -1,30 +1,18 @@
-# CI for mumble-neo: checks on every pull request and push to main, and the
-# public image quay.io/dednets/mumble-neo on main and v* tags.
+# CI for mumble-neo: checks on every pull request and push, and the public
+# multi-arch image quay.io/dednets/mumble-neo on main and v* tags.
 #
 # Runner assumptions (the runner config is not in this repo):
-#   - A Forgejo runner registered with the labels self-hosted, linux, x64.
-#   - Jobs run in catthehacker/ubuntu:act-latest, which ships Node 24, npm, git,
-#     make and the docker CLI with buildx. Nothing here uses actions/setup-node
-#     or actions/setup-go: the runner's egress is too flaky to download
-#     toolchains on every run.
-#   - The job container can reach the host's Docker daemon, i.e. the runner
-#     mounts /var/run/docker.sock into job containers (forgejo-runner config:
-#     container.docker_host: automount, or valid_volumes + options with
-#     -v /var/run/docker.sock:/var/run/docker.sock). `docker build` sends the
-#     build context over the API, so no host path has to be shared.
-#   - The host is amd64. Images are built natively, without QEMU.
-#
-# Go has no toolchain in the job image, so every Go step runs inside a
-# Dockerfile stage (`test`, `integration`) with the same golang image the
-# release binary is built with. The host's layer cache keeps module downloads to
-# once per go.sum change.
+#   - A Forgejo runner with the label `docker`, whose job image carries node
+#     (the checkout action needs it), npm, git, make and the docker CLI with
+#     buildx, and which can reach a Docker daemon (the host's socket).
+#   - Go has no toolchain on the runner: every Go step runs inside the
+#     Dockerfile's `test` stage, with the same golang image the release binary
+#     is built with. The host's layer cache keeps module downloads to once per
+#     go.sum change.
 #
 # Secrets (repository or organisation level):
 #   REGISTRY_USERNAME / REGISTRY_PASSWORD - a Harbor robot account with push
 #   access to the `thenets` project on registry.example.com.
-#
-# Follow-up: arm64. Needs an arm64 runner (building natively) and a manifest
-# list joining the two digests; not done here because there is no arm64 runner.
 
 name: ci
 
@@ -33,16 +21,15 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+  workflow_dispatch:
 
 env:
   IMAGE: quay.io/dednets/mumble-neo
 
 jobs:
   web:
-    name: frontend typecheck + build
-    runs-on: [self-hosted, linux, x64]
-    container:
-      image: catthehacker/ubuntu:act-latest
+    name: web typecheck + unit tests + build
+    runs-on: docker
     defaults:
       run:
         working-directory: web
@@ -54,49 +41,43 @@ jobs:
       - run: node --version && npm --version
       - run: npm ci --no-audit --no-fund
       - run: npm run typecheck
+      - run: npm test
       - run: npm run build
 
   go:
-    name: go vet + unit tests
-    runs-on: [self-hosted, linux, x64]
-    container:
-      image: catthehacker/ubuntu:act-latest
+    name: go vet + tests (unit and integration, -race)
+    runs-on: docker
     steps:
       - uses: actions/checkout@v4
-      # `go vet ./...` and `go test ./internal/... ./cmd/...` in the Dockerfile's
-      # `test` stage. Tests that want a murmur on :64738 skip without one.
+      # The Dockerfile's `test` stage: `go vet ./...` and `go test -race
+      # ./...`, which includes server/test/integration (the real server
+      # in-process over QUIC on loopback; no external services).
       - run: make image-test
 
-  integration:
-    name: go integration (real murmur)
-    runs-on: [self-hosted, linux, x64]
-    container:
-      image: catthehacker/ubuntu:act-latest
-    steps:
-      - uses: actions/checkout@v4
-      # The Dockerfile's `integration` stage installs mumble-server 1.5 and
-      # libopus from Debian trixie and runs ./test/integration/... with cgo, so
-      # the native-client interop tests decode with real libopus.
-      - run: make image-integration
-
   publish:
-    name: build + push image
-    needs: [web, go, integration]
+    name: build + push image (amd64, arm64)
+    needs: [web, go]
     if: github.event_name == 'push'
-    runs-on: [self-hosted, linux, x64]
-    container:
-      image: catthehacker/ubuntu:act-latest
+    runs-on: docker
     steps:
       - uses: actions/checkout@v4
         with:
-          # Full history and tags, so `git describe` gives a meaningful version
-          # on main builds.
+          # Full history and tags, so `git describe` gives a meaningful
+          # version on main builds.
           fetch-depth: 0
-      - uses: docker/login-action@v3
-        with:
-          registry: registry.example.com
-          username: ${{ secrets.REGISTRY_USERNAME }}
-          password: ${{ secrets.REGISTRY_PASSWORD }}
+
+      - name: Log in to registry
+        env:
+          REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+          REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
+        run: |
+          if [ -z "$REGISTRY_USERNAME" ] || [ -z "$REGISTRY_PASSWORD" ]; then
+            echo "REGISTRY_USERNAME / REGISTRY_PASSWORD are not set for this repo" >&2
+            exit 1
+          fi
+          echo "$REGISTRY_PASSWORD" | docker login registry.example.com \
+            --username "$REGISTRY_USERNAME" --password-stdin
+
       - name: Compute tags
         id: tags
         shell: bash
@@ -120,10 +101,26 @@ jobs:
             echo "version=$version"
           } >> "$GITHUB_OUTPUT"
           echo "publishing $IMAGE: $tags (version $version)"
+
+      - name: Set up QEMU and buildx
+        # The toolchains run natively and cross-compile; QEMU only lets buildx
+        # assemble the arm64 image on an amd64 runner.
+        run: |
+          docker run --privileged --rm tonistiigi/binfmt --install arm64
+          docker buildx rm mumble-neo 2>/dev/null || true
+          docker buildx create --use --name mumble-neo
+
       - name: Build and push
         run: >-
           make publish
           IMAGE="$IMAGE"
+          PLATFORMS=linux/amd64,linux/arm64
           COMMIT="${{ steps.tags.outputs.short }}"
           VERSION="${{ steps.tags.outputs.version }}"
           TAGS="${{ steps.tags.outputs.tags }}"
+
+      - name: Clean up
+        if: always()
+        run: |
+          docker buildx rm mumble-neo 2>/dev/null || true
+          docker logout registry.example.com || true
