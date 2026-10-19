@@ -204,7 +204,9 @@ On first start with an empty database the server logs a one-time
 present it in `Authenticate.admin_bootstrap_token` is registered and added to
 the root channel's `admin` group; the token is then spent.
 `-admin-fingerprints` grants immutable superuser rights (`PermAll`, cannot be
-kicked, banned or edited). `mumble-neo admin grant <fp>` does the same offline.
+kicked, banned or edited). `mumble-neo admin grant <fp>` is different: it
+registers the identity offline and adds it to the root `admin` group, the same
+ordinary (editable, removable) membership the bootstrap token gives.
 
 ## 4. Sync
 

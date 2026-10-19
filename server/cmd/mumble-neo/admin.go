@@ -1,5 +1,4 @@
-// Offline admin subcommands
-// that work straight on <data-dir>/neo.db.
+// Offline admin subcommands that work straight on <data-dir>/neo.db.
 //
 //	mumble-neo admin grant <fingerprint> [-name NAME] [-data-dir DIR]
 //	mumble-neo admin users [-data-dir DIR]

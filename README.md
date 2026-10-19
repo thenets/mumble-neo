@@ -100,11 +100,14 @@ docker run -p 8443:8443/tcp -p 8443:8443/udp -v mumble-neo:/data \
   quay.io/dednets/mumble-neo:latest
 ```
 
-`make web-dev` proxies `/api` and `/healthz` to a server on :8443, but a page
-served over plain `http://` to another machine is not a secure context, so
-WebTransport (and the microphone) only work when the browser runs on the same
-machine (`http://localhost:5174`). From elsewhere, use `make dev`, or
-`?fake=1` to drive the UI against the fake engine.
+`make web-dev` listens on all interfaces (`0.0.0.0:5174`) and proxies `/api`
+and `/healthz` to a server on :8443. Browsers only treat plain `http://` as a
+secure context on the loopback address, so WebTransport (and the microphone)
+work only when the browser runs on the same machine as Vite. When you develop
+on a remote or headless box and browse from another machine on the LAN, open
+`http://<that machine's LAN address>:5174/?fake=1` to drive the UI against the
+fake engine, and use `make dev` (HTTPS on :8443) to test against the real
+server.
 
 ### UDP is required
 
@@ -147,7 +150,23 @@ one that cannot encode Opus can still join and listen.
 | `make integration` / `integration-race` | the Go integration suite: the real server in-process (the same `app.Run` the binary runs, QUIC on loopback, sqlite in a temp dir) against Go WebTransport clients that sign like a browser |
 | `make web-test` | web typecheck + vitest |
 | `make image-test` | `go vet` + `go test -race ./...` inside the Dockerfile's toolchain (what CI runs) |
-| `make e2e-real`, `e2e-default`, `e2e-speaker`, `test-join`, `test-settings` | browser suites (Playwright); being rewritten for the QUIC server |
+| `make e2e` | two real browsers join and voice crosses both ways (quick check) |
+| `make e2e-real` | two real browsers hear each other, identified by session and frequency |
+| `make e2e-default` | a first-time user on the default settings with a quiet microphone |
+| `make e2e-reconnect` | the server freezes and restarts mid-call; voice comes back without a reload |
+| `make e2e-admin` | bootstrap admin: create a channel, edit an ACL, kick, ban, unban through the dialogs |
+| `make e2e-cert` | WebTransport trusts only the certificate hashes from `/api/v1/info` |
+| `make e2e-speaker` | records a real audio output (PulseAudio in Docker) and proves what the speakers played |
+| `make test-join` | the join form: usable, refusals under the right field, usable again |
+| `make test-settings` | settings sections, persistence and the responsive tiers |
+| `make test-status` | the connection line under your name tells the truth |
+| `make test-unsupported` | browsers without WebTransport or an Opus encoder are told so |
+| `make e2e-all` | every browser suite above except `e2e-speaker`, each against a fresh server |
+| `make audio-lab` / `dialogs-lab` | headless checks of the audio lab page (the voice pipeline looped back over a simulated network) and the dialogs lab page |
+
+The browser suites (Playwright, Chromium) need `make server` first and
+`web/node_modules` installed; each starts its own server on a free port with a
+fresh data directory (`web/integration/run.sh`).
 
 The integration suite (`server/test/integration`) checks byte-exact voice
 routing with synthetic "probe" frames for every path (normal, linked,
