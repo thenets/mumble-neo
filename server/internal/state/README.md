@@ -107,8 +107,8 @@ is mutated. Last-seen goes through `a.seen.Record(model.UserSeen{...})`.
   handlers reading state via `Actor.Submit`).
 - `BlobUploaded` → `handleBlobUploaded` (handle_blobs.go) returns the Result.
 - The session layer rate-limits text (`message_limit/burst`), plugin data
-  (`plugin_message_limit/burst`) and everything else (20/s, burst 100;
-  Ping is free) before requests reach the actor, answering `RATE_LIMITED`.
+  (`plugin_message_limit/burst`), Ping (5/s, burst 20) and everything else
+  (20/s, burst 100) before requests reach the actor, answering `RATE_LIMITED`.
 
 ## Tests
 

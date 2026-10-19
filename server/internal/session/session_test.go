@@ -235,6 +235,32 @@ func TestRateLimitedText(t *testing.T) {
 	}
 }
 
+// TestRateLimitedPing: a Ping flood is answered RATE_LIMITED once its own
+// bucket is empty, so it cannot fill the actor inbox; other requests keep
+// their own budget.
+func TestRateLimitedPing(t *testing.T) {
+	s := startServer(t, nil)
+	a := neoclient.Join(t, s.url, s.opts("a", 1))
+	var limited, ok int
+	for i := 0; i < 60; i++ {
+		_, err := a.Request(ctxT(t), &pb.Ping{ClientTimeUs: uint64(i)})
+		switch {
+		case err == nil:
+			ok++
+		case neoclient.CodeOf(err) == pb.Code_CODE_RATE_LIMITED:
+			limited++
+		default:
+			t.Fatal(err)
+		}
+	}
+	if limited == 0 || ok < 20 {
+		t.Fatalf("%d pings answered, %d rate limited; want >= 20 answered and some limited", ok, limited)
+	}
+	if _, err := a.Request(ctxT(t), &pb.UserStateChange{SelfMute: proto.Bool(true)}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestBlobDefaultUnimplemented(t *testing.T) {
 	s := startServer(t, nil)
 	a := neoclient.Join(t, s.url, s.opts("a", 1))

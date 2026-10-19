@@ -25,11 +25,18 @@ import (
 	"github.com/mumble-neo/server/internal/wire"
 )
 
-// Control flood limit for messages other than Ping (always free), text
+// Control flood limit for messages other than Ping, text
 // (message_limit/burst) and plugin data (plugin_message_limit/burst).
 const (
 	controlRate  = 20
 	controlBurst = 100
+)
+
+// Ping has its own generous bucket (clients ping every few seconds), so a
+// Ping flood can neither fill the actor inbox nor starve other requests.
+const (
+	pingRate  = 5
+	pingBurst = 20
 )
 
 // maxBatch bounds how many queued bytes the writer joins into one Write.
@@ -383,6 +390,7 @@ func (c *conn) readControl(r *wire.Reader, sess model.SessionID) (pb.RemoveReaso
 	text := ratelimit.New(float64(cfg.MessageLimit), int(cfg.MessageBurst))
 	plugin := ratelimit.New(float64(cfg.PluginMessageLimit), int(cfg.PluginMessageBurst))
 	flood := ratelimit.New(controlRate, controlBurst)
+	ping := ratelimit.New(pingRate, pingBurst)
 	for {
 		m := &pb.ClientMessage{}
 		if err := r.Read(m); err != nil {
@@ -408,6 +416,7 @@ func (c *conn) readControl(r *wire.Reader, sess model.SessionID) (pb.RemoveReaso
 		var b *ratelimit.Bucket
 		switch m.Msg.(type) {
 		case *pb.ClientMessage_Ping:
+			b = ping
 		case *pb.ClientMessage_Text:
 			b = text
 		case *pb.ClientMessage_PluginData:
