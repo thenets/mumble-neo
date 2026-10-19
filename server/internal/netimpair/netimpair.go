@@ -5,20 +5,22 @@
 //
 // Everything else in this repository runs over loopback, where nothing is ever
 // lost, reordered or delayed. That is the friendliest possible network and it
-// hides the class of bug that only appears in the field: Mumble's UDP voice
-// channel is unauthenticated at the transport layer, so the crypto carries a
-// sequence number and the receiver has to tolerate gaps and out-of-order
-// arrival without wedging. That tolerance is proven here by unit tests against
-// the crypto state alone, and never against a real relay.
+// hides the class of bug that only appears in the field: voice rides QUIC
+// datagrams, which are never retransmitted, so receivers have to tolerate gaps
+// and out-of-order arrival without wedging, while the control stream has to
+// survive QUIC's own loss recovery and an idle link has to time out.
 //
-// This proxy is what closes that gap. It relays both transports, which matters
-// because Mumble uses one port number for TCP control and UDP voice, so a test
-// that only impaired one would not resemble a real network.
+// This proxy is what closes that gap. It relays both transports on one port,
+// as the server listens: UDP carries the whole WebTransport session (QUIC
+// packets are relayed byte for byte; the proxy cannot read them and does not
+// try), TCP carries the HTTPS side (/api/v1/info, the page).
 //
-// Only UDP is dropped. TCP loss cannot be simulated without lying about the
-// connection: the stack retransmits, so a "dropped" segment turns into delay
-// rather than loss, and a test asserting on it would be asserting on the proxy.
-// TCP gets latency and jitter, which it can carry honestly.
+// Only UDP is dropped, in both directions. Dropping a QUIC packet is honest
+// loss: datagram frames in it are gone, stream frames are retransmitted by
+// QUIC. TCP loss cannot be simulated without lying about the connection: the
+// stack retransmits, so a "dropped" segment turns into delay rather than loss,
+// and a test asserting on it would be asserting on the proxy. TCP gets latency
+// and jitter, which it can carry honestly.
 package netimpair
 
 import (
@@ -33,6 +35,12 @@ import (
 	"testing"
 	"time"
 )
+
+// maxUDPPacket is the relay's read buffer: the largest UDP payload. QUIC
+// keeps packets near 1200-1500 bytes, but path MTU discovery may probe larger
+// on loopback, and truncating a probe would look like loss to QUIC for a
+// reason no real network has.
+const maxUDPPacket = 64 << 10
 
 // delayer holds packets until their due time.
 //
@@ -166,7 +174,8 @@ type Config struct {
 	// reordering, which is the point: a packet that overtakes its predecessor is
 	// the case the nonce window has to survive.
 	Jitter time.Duration
-	// Loss is the fraction of UDP packets to drop, from 0 to 1.
+	// Loss is the fraction of UDP packets to drop, from 0 to 1, applied
+	// independently in each direction.
 	Loss float64
 
 	// Bandwidth caps UDP throughput in bytes per second. Zero means unlimited.
@@ -181,6 +190,9 @@ type Stats struct {
 	// UDPPassed and UDPDropped count packets forwarded to and withheld from the
 	// server, and vice versa.
 	UDPPassed, UDPDropped uint64
+	// UDPReordered counts packets delivered after a later packet of the same
+	// direction, which is what jitter is supposed to produce.
+	UDPReordered uint64
 	// TCPToServer and TCPToClient count control bytes relayed each way.
 	TCPToServer uint64
 	TCPToClient uint64
@@ -194,7 +206,7 @@ type Stats struct {
 // Proxy is a relay with configurable impairments.
 type Proxy struct {
 	// Addr is the host:port to point a client at, carrying both TCP and UDP just
-	// like a Mumble server's port does.
+	// like the server's port does.
 	Addr string
 
 	target string
@@ -212,19 +224,15 @@ type Proxy struct {
 	// sleeping in its read loop models that correctly.
 	udp *delayer
 
-	stats struct {
-		udpPassed   atomic.Uint64
-		udpDropped  atomic.Uint64
-		tcpToServer *atomic.Uint64
-		tcpToClient *atomic.Uint64
-	}
+	udpPassed    atomic.Uint64
+	udpDropped   atomic.Uint64
+	udpReordered atomic.Uint64
+	tcpToServer  atomic.Uint64
+	tcpToClient  atomic.Uint64
 
-	// Counters are declared before the mutex so their addresses stay stable for
-	// the relay goroutines, which hold pointers to them.
-	udpPassed   atomic.Uint64
-	udpDropped  atomic.Uint64
-	tcpToServer atomic.Uint64
-	tcpToClient atomic.Uint64
+	// up and down number packets per direction so delivery can tell when one
+	// overtook another.
+	up, down orderTracker
 
 	mu     sync.Mutex
 	closed bool
@@ -233,20 +241,54 @@ type Proxy struct {
 	wg sync.WaitGroup
 }
 
-// Start puts a proxy in front of target, which is a Mumble server address.
+// orderTracker numbers packets as they enter the queue and counts the ones
+// that leave it behind a later one.
+type orderTracker struct {
+	next      atomic.Uint64
+	mu        sync.Mutex
+	delivered uint64
+}
+
+func (o *orderTracker) take() uint64 { return o.next.Add(1) }
+
+// deliver reports whether packet n is out of order.
+func (o *orderTracker) deliver(n uint64) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if n < o.delivered {
+		return true
+	}
+	o.delivered = n
+	return false
+}
+
+// Start puts a proxy in front of target, the server's host:port (TCP and
+// UDP).
 //
 // The port is chosen by the kernel. The proxy stops when the test finishes.
-func Start(t *testing.T, target string, cfg Config) *Proxy {
+func Start(t testing.TB, target string, cfg Config) *Proxy {
 	t.Helper()
 
-	tcpLn, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("netimpair: listen tcp: %v", err)
-	}
-	udpAddr := &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: tcpLn.Addr().(*net.TCPAddr).Port}
-	udpLn, err := net.ListenUDP("udp", udpAddr)
-	if err != nil {
+	// TCP and UDP share the port number; the kernel picks the TCP one, and a
+	// busy UDP twin is rare enough that a few retries cover it.
+	var (
+		tcpLn net.Listener
+		udpLn *net.UDPConn
+		err   error
+	)
+	for attempt := 0; attempt < 10; attempt++ {
+		tcpLn, err = net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("netimpair: listen tcp: %v", err)
+		}
+		udpAddr := &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: tcpLn.Addr().(*net.TCPAddr).Port}
+		udpLn, err = net.ListenUDP("udp", udpAddr)
+		if err == nil {
+			break
+		}
 		tcpLn.Close()
+	}
+	if err != nil {
 		t.Fatalf("netimpair: listen udp: %v", err)
 	}
 
@@ -279,6 +321,7 @@ func (p *Proxy) Stats() Stats {
 	return Stats{
 		UDPPassed:    p.udpPassed.Load(),
 		UDPDropped:   p.udpDropped.Load(),
+		UDPReordered: p.udpReordered.Load(),
 		TCPToServer:  p.tcpToServer.Load(),
 		TCPToClient:  p.tcpToClient.Load(),
 		QueueDropped: queueDropped,
@@ -290,16 +333,18 @@ func (p *Proxy) Stats() Stats {
 //
 // This is what a link going away looks like to the endpoints: no FIN, no RST, and
 // a path that has simply stopped carrying anything. A client waiting on a read
-// is left waiting, which is the case worth testing -- a gateway that only notices
-// a dead Mumble server when it tries to write would look healthy right up until
-// someone spoke.
+// is left waiting, which is the case worth testing -- an endpoint that only
+// notices a dead peer when it tries to write would look healthy right up until
+// someone spoke. QUIC notices through its idle timeout. Packets already in the
+// delay queue are dropped too.
 func (p *Proxy) Cut() {
 	p.mu.Lock()
 	p.cut = true
 	p.mu.Unlock()
 }
 
-// Restore undoes Cut.
+// Restore undoes Cut. A QUIC connection that has not hit its idle timeout yet
+// resumes as if the link had only been lossy.
 func (p *Proxy) Restore() {
 	p.mu.Lock()
 	p.cut = false
@@ -433,13 +478,13 @@ func (p *Proxy) relay(dst io.Writer, src io.Reader, counter *atomic.Uint64) {
 	}
 }
 
-// udpFlow is one client's voice path through the proxy.
+// udpFlow is one client's QUIC path through the proxy.
 //
 // Each flow gets its own socket towards the server, which is what makes the
-// reverse direction work at all. OCB2 is authenticated encryption, so the proxy
-// cannot tell which client an inbound packet belongs to: it has no key. Giving
-// every client its own upstream port means the answer is structural -- a packet
-// arriving on flow N's socket is flow N's.
+// reverse direction work at all. QUIC packets are encrypted and connection IDs
+// change, so the proxy cannot tell which client an inbound packet belongs to.
+// Giving every client its own upstream port means the answer is structural --
+// a packet arriving on flow N's socket is flow N's.
 //
 // A single shared upstream socket, which is the obvious implementation, works
 // perfectly for one client and silently breaks for two: everything the server
@@ -450,7 +495,7 @@ type udpFlow struct {
 	upstream *net.UDPConn
 }
 
-// relayUDP forwards voice packets in both directions.
+// relayUDP forwards QUIC packets in both directions.
 //
 // The listen socket serves as the client's peer, because the client dialled it
 // with a connected socket and will discard anything from another source address.
@@ -503,7 +548,7 @@ func (p *Proxy) relayUDP() {
 		return f, nil
 	}
 
-	buf := make([]byte, 2048)
+	buf := make([]byte, maxUDPPacket)
 	for {
 		n, from, err := p.udpLn.ReadFromUDP(buf)
 		if err != nil {
@@ -525,28 +570,38 @@ func (p *Proxy) relayUDP() {
 		copy(payload, buf[:n])
 		due := time.Now().Add(p.delay() + p.bandwidthDelay(n))
 		p.udpPassed.Add(1)
+		seq := p.up.take()
 		p.udp.enqueue(due, func() {
 			if p.isCut() {
 				return
+			}
+			if p.up.deliver(seq) {
+				p.udpReordered.Add(1)
 			}
 			_, _ = flow.upstream.Write(payload)
 		})
 	}
 }
 
-// readUpstream forwards one flow's inbound voice to its own client.
+// readUpstream forwards one flow's packets from the server to its own client.
 func (p *Proxy) readUpstream(f *udpFlow) {
-	buf := make([]byte, 2048)
+	buf := make([]byte, maxUDPPacket)
 	for {
 		n, err := f.upstream.Read(buf)
-		if n > 0 && !p.isCut() {
+		if n > 0 && !p.isCut() && p.shouldDrop() {
+			p.udpDropped.Add(1)
+		} else if n > 0 && !p.isCut() {
 			payload := make([]byte, n)
 			copy(payload, buf[:n])
 			due := time.Now().Add(p.delay() + p.bandwidthDelay(n))
 			p.udpPassed.Add(1)
+			seq := p.down.take()
 			p.udp.enqueue(due, func() {
 				if p.isCut() {
 					return
+				}
+				if p.down.deliver(seq) {
+					p.udpReordered.Add(1)
 				}
 				// Written from the listen socket so the client sees the source it
 				// connected to.
@@ -568,20 +623,20 @@ func (p *Proxy) Describe() string {
 		p.cfg.Latency, p.cfg.Jitter, p.cfg.Loss*100, p.cfg.Bandwidth)
 }
 
-// Lossy is a shorthand for a proxy that drops a fraction of voice packets.
-func Lossy(t *testing.T, target string, loss float64) *Proxy {
+// Lossy is a shorthand for a proxy that drops a fraction of UDP packets.
+func Lossy(t testing.TB, target string, loss float64) *Proxy {
 	t.Helper()
 	return Start(t, target, Config{Loss: loss})
 }
 
 // Slow is a shorthand for a proxy that adds latency and jitter.
-func Slow(t *testing.T, target string, latency, jitter time.Duration) *Proxy {
+func Slow(t testing.TB, target string, latency, jitter time.Duration) *Proxy {
 	t.Helper()
 	return Start(t, target, Config{Latency: latency, Jitter: jitter})
 }
 
 // Jagged is a shorthand for a link that reorders, which is what jitter produces.
-func Jagged(t *testing.T, target string, base, jitter time.Duration) *Proxy {
+func Jagged(t testing.TB, target string, base, jitter time.Duration) *Proxy {
 	t.Helper()
 	if base == 0 {
 		// A zero base with jitter would clamp half the packets to no delay, so
