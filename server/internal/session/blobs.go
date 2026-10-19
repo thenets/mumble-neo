@@ -23,6 +23,8 @@ type BlobStream struct {
 	// Manager gives access to the store (Store()), config (Config()), the
 	// actor (Actor(): Submit state.BlobUploaded / state.Func) and logger.
 	Manager *Manager
+	// quota is the session's upload byte bucket (nil = unlimited).
+	quota *uploadQuota
 }
 
 // BlobHandler serves blob streams. ServeBlob runs on its own goroutine; the

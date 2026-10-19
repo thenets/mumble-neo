@@ -1,0 +1,125 @@
+package session
+
+import (
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/mumble-neo/server/internal/config"
+	"github.com/mumble-neo/server/internal/model"
+	"github.com/mumble-neo/server/internal/ratelimit"
+)
+
+// Upload throughput floor: after uploadGrace, every uploadCheckEvery must
+// bring at least uploadMinRate bytes/s, or the upload is aborted.
+const (
+	uploadGrace      = 10 * time.Second
+	uploadCheckEvery = 5 * time.Second
+	uploadMinRate    = 8 << 10
+)
+
+// uploadPacing is the throughput floor in effect (Options can override it).
+type uploadPacing struct {
+	grace, every time.Duration
+	minRate      int
+}
+
+func (m *Manager) uploadPacing() uploadPacing {
+	p := uploadPacing{grace: uploadGrace, every: uploadCheckEvery, minRate: uploadMinRate}
+	if m.opts.UploadGrace > 0 {
+		p.grace = m.opts.UploadGrace
+	}
+	if m.opts.UploadCheckEvery > 0 {
+		p.every = m.opts.UploadCheckEvery
+	}
+	if m.opts.UploadMinRate > 0 {
+		p.minRate = m.opts.UploadMinRate
+	}
+	return p
+}
+
+// uploadQuota is one session's blob upload byte bucket
+// (-blob-upload-bytes-per-minute). Its burst is at least the largest blob
+// limit, so any single allowed upload can pass on a full bucket.
+type uploadQuota struct {
+	mu sync.Mutex
+	b  *ratelimit.Bucket // nil = unlimited
+}
+
+func newUploadQuota(cfg *config.Config) *uploadQuota {
+	q := &uploadQuota{}
+	if per := cfg.BlobUploadBytesPerMinute; per > 0 {
+		q.b = ratelimit.New(float64(per)/60, int(max(per, cfg.MaxBlobBytes())))
+	}
+	return q
+}
+
+// allow takes n bytes from the bucket if they are available.
+func (q *uploadQuota) allow(n uint64) bool {
+	if q == nil || q.b == nil {
+		return true
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.b.AllowN(time.Now(), int(n))
+}
+
+// blobLimits holds the Manager's server-wide upload state.
+type blobLimits struct {
+	// inFlight is the declared size of every upload being received.
+	inFlight atomic.Int64
+	// storeMu serialises the stored-bytes check with PutBlob, so
+	// concurrent uploads cannot overshoot -blob-store-max-bytes.
+	storeMu sync.Mutex
+
+	hashMu sync.Mutex
+	hashes map[model.Hash]*hashLock
+}
+
+type hashLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// reserve adds n to the in-flight bytes unless that would pass limit (0 =
+// unlimited).
+func (l *blobLimits) reserve(n, limit uint64) bool {
+	for {
+		cur := l.inFlight.Load()
+		if limit > 0 && uint64(cur)+n > limit {
+			return false
+		}
+		if l.inFlight.CompareAndSwap(cur, cur+int64(n)) {
+			return true
+		}
+	}
+}
+
+func (l *blobLimits) release(n uint64) { l.inFlight.Add(-int64(n)) }
+
+// lockHash serialises uploads of the same content from store to the
+// actor's answer, so one upload's cleanup of a refused fresh blob never
+// deletes content another upload of the same hash relies on. It returns
+// the unlock function.
+func (l *blobLimits) lockHash(h model.Hash) func() {
+	l.hashMu.Lock()
+	if l.hashes == nil {
+		l.hashes = map[model.Hash]*hashLock{}
+	}
+	hl := l.hashes[h]
+	if hl == nil {
+		hl = &hashLock{}
+		l.hashes[h] = hl
+	}
+	hl.refs++
+	l.hashMu.Unlock()
+	hl.mu.Lock()
+	return func() {
+		hl.mu.Unlock()
+		l.hashMu.Lock()
+		if hl.refs--; hl.refs == 0 {
+			delete(l.hashes, h)
+		}
+		l.hashMu.Unlock()
+	}
+}

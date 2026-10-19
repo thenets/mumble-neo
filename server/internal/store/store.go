@@ -90,6 +90,12 @@ type Store interface {
 	// UserByName is case-insensitive.
 	UserByName(ctx context.Context, name string) (model.RegisteredUser, error)
 	Users(ctx context.Context) ([]model.RegisteredUser, error)
+	// UsersByIDs returns the users among ids, ordered by id; unknown ids
+	// are skipped. One query, for batched lookups on the actor.
+	UsersByIDs(ctx context.Context, ids []model.UserID) ([]model.RegisteredUser, error)
+	// UsersByNames returns the users whose names match one of names
+	// (case-insensitive), ordered by id; unknown names are skipped.
+	UsersByNames(ctx context.Context, names []string) ([]model.RegisteredUser, error)
 	// UpdateUser replaces name, comment, hashes and last-seen fields.
 	UpdateUser(ctx context.Context, u model.RegisteredUser) error
 	// DeleteUser removes the user, their keys, group memberships and user
@@ -104,6 +110,8 @@ type Store interface {
 	AddKey(ctx context.Context, k model.UserKey) error
 	KeyByFingerprint(ctx context.Context, fp model.Fingerprint) (model.UserKey, error)
 	UserKeys(ctx context.Context, id model.UserID) ([]model.UserKey, error)
+	// KeyCounts returns the number of keys of every user that has any.
+	KeyCounts(ctx context.Context) (map[model.UserID]int, error)
 	// RemoveKey unlinks a key. Removing a user's last key returns ErrConflict.
 	RemoveKey(ctx context.Context, fp model.Fingerprint) error
 
@@ -115,6 +123,11 @@ type Store interface {
 	// Storing an existing hash is a no-op.
 	PutBlob(ctx context.Context, b model.Blob) error
 	GetBlob(ctx context.Context, h model.Hash) (model.Blob, error)
+	// HasBlobs reports which of hashes are stored, reading neither the
+	// content nor refreshing LastUsed. The map holds only stored hashes.
+	HasBlobs(ctx context.Context, hashes []model.Hash) (map[model.Hash]bool, error)
+	// BlobBytes is the total size of every stored blob's content.
+	BlobBytes(ctx context.Context) (int64, error)
 	// BlobInfo lists stored blobs without their data (for garbage collection).
 	BlobInfo(ctx context.Context) ([]BlobMeta, error)
 	DeleteBlob(ctx context.Context, h model.Hash) error

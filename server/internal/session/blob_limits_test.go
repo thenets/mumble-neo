@@ -1,0 +1,180 @@
+package session_test
+
+import (
+	"crypto/sha256"
+	"testing"
+	"time"
+
+	"github.com/mumble-neo/server/internal/config"
+	"github.com/mumble-neo/server/internal/model"
+	"github.com/mumble-neo/server/internal/neoclient"
+	"github.com/mumble-neo/server/internal/pb"
+	"github.com/mumble-neo/server/internal/session"
+)
+
+func (s *testServer) hasBlob(t *testing.T, data []byte) bool {
+	t.Helper()
+	h := model.Hash(sha256.Sum256(data))
+	have, err := s.m.Store().HasBlobs(ctxT(t), []model.Hash{h})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return have[h]
+}
+
+func attachmentPut(data []byte) *pb.BlobPut {
+	sum := sha256.Sum256(data)
+	return &pb.BlobPut{Purpose: pb.BlobPurpose_BLOB_PURPOSE_ATTACHMENT, Size: uint64(len(data)), Mime: "image/png", Sha256: sum[:]}
+}
+
+// An upload the actor would refuse is answered from its header, before any
+// body byte, and nothing is stored.
+func TestBlobUploadRefusedBeforeBody(t *testing.T) {
+	s := startServer(t, withBlobs)
+	alice := neoclient.Join(t, s.url, s.opts("alice", 1))
+	bob := neoclient.Join(t, s.url, s.opts("bob", 2))
+
+	// Channel description without Write: refused from the header alone.
+	desc := []byte("a description long enough to need its own blob, really")
+	sum := sha256.Sum256(desc)
+	up, err := bob.BlobPutOpen(ctxT(t), &pb.BlobPut{Purpose: pb.BlobPurpose_BLOB_PURPOSE_CHANNEL_DESCRIPTION,
+		Size: uint64(len(desc)), Mime: "text/plain", Sha256: sum[:]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := up.Result(3 * time.Second)
+	if err != nil || res.Code != pb.Code_CODE_PERMISSION_DENIED {
+		t.Fatalf("description without Write, no body sent: %v %v", res, err)
+	}
+
+	// Someone else's avatar, body sent: refused and not stored.
+	img := fakePNG(t, 1000)
+	_, err = bob.BlobPut(ctxT(t), pb.BlobPurpose_BLOB_PURPOSE_AVATAR, alice.Session(), "image/png", img)
+	if neoclient.CodeOf(err) != pb.Code_CODE_PERMISSION_DENIED {
+		t.Fatalf("other's avatar: %v", err)
+	}
+	if s.hasBlob(t, img) {
+		t.Fatal("a refused upload was stored")
+	}
+}
+
+// Each session may upload a bounded number of bytes per minute.
+func TestBlobUploadQuota(t *testing.T) {
+	s := startServer(t, func(c *config.Config, o *session.Options) {
+		withBlobs(c, o)
+		c.MaxAttachmentBytes = 256 << 10
+		c.BlobUploadBytesPerMinute = 512 << 10
+	})
+	a := neoclient.Join(t, s.url, s.opts("a", 1))
+	for i := 0; i < 2; i++ {
+		if _, err := a.BlobPut(ctxT(t), pb.BlobPurpose_BLOB_PURPOSE_ATTACHMENT, 0, "image/png", fakePNG(t, 200<<10)); err != nil {
+			t.Fatalf("upload %d: %v", i, err)
+		}
+	}
+	img := fakePNG(t, 200<<10)
+	if _, err := a.BlobPut(ctxT(t), pb.BlobPurpose_BLOB_PURPOSE_ATTACHMENT, 0, "image/png", img); neoclient.CodeOf(err) != pb.Code_CODE_RATE_LIMITED {
+		t.Fatalf("upload over the quota: %v", err)
+	}
+	if s.hasBlob(t, img) {
+		t.Fatal("rate-limited upload stored")
+	}
+	// Another session has its own quota.
+	b := neoclient.Join(t, s.url, s.opts("b", 2))
+	if _, err := b.BlobPut(ctxT(t), pb.BlobPurpose_BLOB_PURPOSE_ATTACHMENT, 0, "image/png", img); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The store holds at most -blob-store-max-bytes of blobs; content already
+// stored can still be uploaded again.
+func TestBlobStoreCap(t *testing.T) {
+	s := startServer(t, func(c *config.Config, o *session.Options) {
+		withBlobs(c, o)
+		c.BlobStoreMaxBytes = 300 << 10
+	})
+	a := neoclient.Join(t, s.url, s.opts("a", 1))
+	first := fakePNG(t, 200<<10)
+	if _, err := a.BlobPut(ctxT(t), pb.BlobPurpose_BLOB_PURPOSE_ATTACHMENT, 0, "image/png", first); err != nil {
+		t.Fatal(err)
+	}
+	second := fakePNG(t, 200<<10)
+	if _, err := a.BlobPut(ctxT(t), pb.BlobPurpose_BLOB_PURPOSE_ATTACHMENT, 0, "image/png", second); neoclient.CodeOf(err) != pb.Code_CODE_BLOB_TOO_LARGE {
+		t.Fatalf("upload past the store cap: %v", err)
+	}
+	if s.hasBlob(t, second) {
+		t.Fatal("upload past the cap stored")
+	}
+	if _, err := a.BlobPut(ctxT(t), pb.BlobPurpose_BLOB_PURPOSE_ATTACHMENT, 0, "image/png", first); err != nil {
+		t.Fatalf("re-upload of stored content: %v", err)
+	}
+}
+
+// An upload that stalls below the minimum throughput is aborted.
+func TestBlobUploadTooSlow(t *testing.T) {
+	s := startServer(t, func(c *config.Config, o *session.Options) {
+		withBlobs(c, o)
+		o.UploadGrace = 500 * time.Millisecond
+		o.UploadCheckEvery = 200 * time.Millisecond
+	})
+	a := neoclient.Join(t, s.url, s.opts("a", 1))
+	img := fakePNG(t, 100<<10)
+	up, err := a.BlobPutOpen(ctxT(t), attachmentPut(img))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := up.Write(img[:1024]); err != nil {
+		t.Fatal(err)
+	}
+	res, err := up.Result(5 * time.Second)
+	if err != nil || res.Code == pb.Code_CODE_OK {
+		t.Fatalf("stalled upload: %v %v", res, err)
+	}
+	// The session is fine and the slot is free.
+	if _, err := a.BlobPut(ctxT(t), pb.BlobPurpose_BLOB_PURPOSE_ATTACHMENT, 0, "image/png", fakePNG(t, 1000)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Uploads in flight across all sessions are bounded by their declared size.
+func TestBlobUploadsInFlightCap(t *testing.T) {
+	s := startServer(t, func(c *config.Config, o *session.Options) {
+		withBlobs(c, o)
+		c.MaxAttachmentBytes = 256 << 10
+		c.BlobUploadsInFlightBytes = 300 << 10
+	})
+	a := neoclient.Join(t, s.url, s.opts("a", 1))
+	b := neoclient.Join(t, s.url, s.opts("b", 2))
+	held := fakePNG(t, 200<<10)
+	up, err := a.BlobPutOpen(ctxT(t), attachmentPut(held))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := up.Write(held[:1024]); err != nil {
+		t.Fatal(err)
+	}
+	// Give the server time to accept the first upload's header.
+	deadline := time.Now().Add(5 * time.Second)
+	var code pb.Code
+	for time.Now().Before(deadline) {
+		_, err := b.BlobPut(ctxT(t), pb.BlobPurpose_BLOB_PURPOSE_ATTACHMENT, 0, "image/png", fakePNG(t, 200<<10))
+		if code = neoclient.CodeOf(err); code == pb.Code_CODE_RATE_LIMITED {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if code != pb.Code_CODE_RATE_LIMITED {
+		t.Fatalf("second upload while 200 KiB are in flight: %v", code)
+	}
+	if _, err := up.Write(held[1024:]); err != nil {
+		t.Fatal(err)
+	}
+	if err := up.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := up.Result(5 * time.Second); err != nil || res.Code != pb.Code_CODE_OK {
+		t.Fatalf("held upload: %v %v", res, err)
+	}
+	if _, err := b.BlobPut(ctxT(t), pb.BlobPurpose_BLOB_PURPOSE_ATTACHMENT, 0, "image/png", fakePNG(t, 200<<10)); err != nil {
+		t.Fatalf("after the held upload finished: %v", err)
+	}
+}

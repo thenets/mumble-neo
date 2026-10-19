@@ -62,8 +62,8 @@ func (a *Actor) admit(j *Join) JoinResult {
 	fp := store.NormFingerprint(j.Fingerprint)
 	adm := &Admission{Join: j, Fingerprint: fp}
 
-	// 2. Bans.
-	if b, ok := a.banFor(fp, j.Addr); ok {
+	// 2. Bans (-admin-fingerprints superusers cannot be banned).
+	if b, ok := a.banFor(fp, j.Addr); ok && !a.superFPs[fp] {
 		r := reject(pb.RejectReason_REJECT_REASON_BANNED, "you are banned: %s", b.Reason)
 		if b.Duration > 0 {
 			r.Reject.BanExpiresUnix = b.Start.Add(b.Duration).Unix()
@@ -95,17 +95,18 @@ func (a *Actor) admit(j *Join) JoinResult {
 	}
 
 	registered := adm.User != nil
+	super := a.superFPs[fp]
 	var name string
 	if registered {
 		// 4. Registered users skip the password and keep their name.
 		name = adm.User.Name
 	} else {
-		// 5. Server password.
-		if a.cfg.ServerPassword != "" && !constantTimeEqual(j.Auth.ServerPassword, a.cfg.ServerPassword) {
+		// 5. Server password (superusers skip it, and 6).
+		if !super && a.cfg.ServerPassword != "" && !constantTimeEqual(j.Auth.ServerPassword, a.cfg.ServerPassword) {
 			return reject(pb.RejectReason_REJECT_REASON_WRONG_SERVER_PASSWORD, "wrong server password")
 		}
 		// 6. Registered only.
-		if a.cfg.RegisteredOnly {
+		if !super && a.cfg.RegisteredOnly {
 			return reject(pb.RejectReason_REJECT_REASON_REGISTERED_ONLY, "this server only admits registered users")
 		}
 		// 7. Username.

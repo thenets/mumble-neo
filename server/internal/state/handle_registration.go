@@ -67,13 +67,13 @@ func (a *Actor) handleUserListGet(k *call, m *pb.UserListGet) *Status {
 		return storeStatus("list users", err)
 	}
 	slices.SortFunc(users, func(x, y model.RegisteredUser) int { return int(x.ID) - int(y.ID) })
+	counts, err := a.store().KeyCounts(ctx)
+	if err != nil {
+		return storeStatus("count keys", err)
+	}
 	out := &pb.UserList{Users: make([]*pb.UserList_Entry, 0, len(users))}
 	for _, u := range users {
-		keys, err := a.store().UserKeys(ctx, u.ID)
-		if err != nil {
-			return storeStatus("list keys", err)
-		}
-		e := &pb.UserList_Entry{UserId: uint32(u.ID), Name: u.Name, LastChannel: uint32(u.LastChannel), KeyCount: uint32(len(keys))}
+		e := &pb.UserList_Entry{UserId: uint32(u.ID), Name: u.Name, LastChannel: uint32(u.LastChannel), KeyCount: uint32(counts[u.ID])}
 		if online := a.clientsOfUser(u.ID); len(online) > 0 {
 			e.LastChannel = uint32(online[0].channel)
 		} else if !u.LastSeen.IsZero() {
@@ -109,6 +109,9 @@ func (a *Actor) handleUserListUpdate(k *call, m *pb.UserListUpdate) *Status {
 		if st := protected(k.c, c); st != nil {
 			return st
 		}
+	}
+	if st := a.protectedAccount(k.c, uid); st != nil {
+		return st
 	}
 
 	if m.Remove {
@@ -151,6 +154,27 @@ func (a *Actor) handleUserListUpdate(k *call, m *pb.UserListUpdate) *Status {
 	for _, c := range online {
 		c.name = name
 		a.broadcast(userMsg(&pb.UserState{Session: uint32(c.session), Name: &name, Actor: uint32(k.c.session)}))
+	}
+	return nil
+}
+
+// protectedAccount is ADMIN_PROTECTED when account uid holds an
+// -admin-fingerprints key and actor is not a superuser: such an account
+// cannot be renamed, deleted or have keys removed, online or not.
+func (a *Actor) protectedAccount(actor *client, uid model.UserID) *Status {
+	if actor.superUser || len(a.superFPs) == 0 {
+		return nil
+	}
+	ctx, cancel := a.storeCtx()
+	defer cancel()
+	keys, err := a.store().UserKeys(ctx, uid)
+	if err != nil {
+		return storeStatus("list keys", err)
+	}
+	for _, key := range keys {
+		if a.superFPs[store.NormFingerprint(key.Fingerprint)] {
+			return statusf(pb.Code_CODE_ADMIN_PROTECTED, "the account belongs to a protected administrator")
+		}
 	}
 	return nil
 }
@@ -227,6 +251,9 @@ func (a *Actor) handleKeyRemove(k *call, m *pb.KeyRemove) *Status {
 				return st
 			}
 		}
+	}
+	if st := a.protectedAccount(k.c, key.UserID); st != nil {
+		return st
 	}
 	if err := a.store().RemoveKey(ctx, fp); err != nil {
 		if errors.Is(err, store.ErrConflict) {
@@ -311,12 +338,15 @@ func registrationCredentials(a *Actor, adm *Admission) *pb.Reject {
 			}
 			adm.User = &u
 		}
-		if err := a.grantAdmin(adm.User.ID); err != nil {
-			a.log.Error("state: bootstrap admin group", "user", adm.User.ID, "err", err)
-			return invalid("could not grant admin")
-		}
+		// Spent first: a token that cannot be spent grants nothing.
 		if err := a.spendBootstrapToken(); err != nil {
 			a.log.Error("state: spend bootstrap token", "err", err)
+			return invalid("could not redeem the admin bootstrap token")
+		}
+		if err := a.grantAdmin(adm.User.ID); err != nil {
+			a.log.Error("state: bootstrap admin group", "user", adm.User.ID, "err", err)
+			a.rearmBootstrapToken(tok)
+			return invalid("could not grant admin")
 		}
 		a.aclChanged()
 		a.log.Warn("admin bootstrap token redeemed", "user_id", adm.User.ID, "name", adm.User.Name,

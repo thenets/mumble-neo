@@ -46,6 +46,13 @@ const (
 	voiceTargetBurst = 32
 )
 
+// QueryUsers reads the store on the actor; its bucket keeps one session
+// from monopolising it.
+const (
+	queryUsersRate  = 2
+	queryUsersBurst = 10
+)
+
 // maxBatch bounds how many queued bytes the writer joins into one Write.
 const maxBatch = 256 << 10
 
@@ -90,6 +97,7 @@ type conn struct {
 	dgRecv atomic.Uint32
 	vstats voiceStats
 	blobs  chan struct{}
+	upQ    *uploadQuota
 	sink   *sink
 }
 
@@ -104,6 +112,7 @@ func newConn(m *Manager, s transport.Session) *conn {
 		closeReq: make(chan struct{}),
 		wdone:    make(chan struct{}),
 		blobs:    make(chan struct{}, wire.MaxBlobStreams),
+		upQ:      newUploadQuota(m.cfg),
 		fbQ:      make(chan []byte, fallbackQueue),
 	}
 	c.logp.Store(m.log.With("remote", s.RemoteAddr().String()))
@@ -416,6 +425,7 @@ func (c *conn) readControl(r *wire.Reader, sess model.SessionID) (pb.RemoveReaso
 	flood := ratelimit.New(controlRate, controlBurst)
 	ping := ratelimit.New(pingRate, pingBurst)
 	targets := ratelimit.New(voiceTargetRate, voiceTargetBurst)
+	queries := ratelimit.New(queryUsersRate, queryUsersBurst)
 	for {
 		m := &pb.ClientMessage{}
 		if err := r.Read(m); err != nil {
@@ -446,6 +456,8 @@ func (c *conn) readControl(r *wire.Reader, sess model.SessionID) (pb.RemoveReaso
 			b = ping
 		case *pb.ClientMessage_VoiceTarget:
 			b = targets
+		case *pb.ClientMessage_QueryUsers:
+			b = queries
 		case *pb.ClientMessage_Text:
 			b = text
 		case *pb.ClientMessage_PluginData:
@@ -575,7 +587,7 @@ func (c *conn) acceptBidi(sess model.SessionID) {
 			go func() {
 				defer func() { <-c.blobs }()
 				c.m.opts.Blobs.ServeBlob(c.ctx, &BlobStream{
-					Kind: kind, Stream: str, Reader: wire.NewReader(str), Session: sess, Manager: c.m,
+					Kind: kind, Stream: str, Reader: wire.NewReader(str), Session: sess, Manager: c.m, quota: c.upQ,
 				})
 			}()
 		default:

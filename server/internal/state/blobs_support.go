@@ -14,10 +14,6 @@ import (
 	"github.com/mumble-neo/server/internal/store"
 )
 
-// BlobGCAge is how long an unreferenced blob survives after its last use
-// (store or fetch).
-const BlobGCAge = 30 * 24 * time.Hour
-
 // extraAttachments is the client.extra key of the set of ATTACHMENT hashes a
 // session uploaded.
 const extraAttachments = "blobs.attachments"
@@ -40,26 +36,33 @@ func (a *Actor) recordAttachment(c *client, h model.Hash) {
 
 // checkAttachments verifies that every attachment hash of a TextMessageSend
 // names a stored blob: one c uploaded in this session is known without a
-// store read; any other (forwarded) hash is looked up in the store. Meant
-// for handleTextMessage.
+// store read; the other (forwarded) hashes are checked in one existence
+// query that never loads their content. Meant for handleTextMessage.
 func (a *Actor) checkAttachments(c *client, hashes [][]byte) *Status {
 	set, _ := c.extra[extraAttachments].(map[model.Hash]struct{})
+	var unknown []model.Hash
 	for _, raw := range hashes {
 		if len(raw) != len(model.Hash{}) {
 			return statusf(pb.Code_CODE_INVALID_ARGUMENT, "attachment hashes are 32-byte SHA-256 digests")
 		}
 		h := model.Hash(raw)
-		if _, ok := set[h]; ok {
-			continue
+		if _, ok := set[h]; !ok {
+			unknown = append(unknown, h)
 		}
-		ctx, cancel := a.storeCtx()
-		_, err := a.store().GetBlob(ctx, h)
-		cancel()
-		if errors.Is(err, store.ErrNotFound) {
-			return statusf(pb.Code_CODE_NOT_FOUND, "attachment %x was never uploaded", raw[:4])
-		}
-		if err != nil {
-			return statusf(pb.Code_CODE_INTERNAL, "could not check an attachment")
+	}
+	if len(unknown) == 0 {
+		return nil
+	}
+	ctx, cancel := a.storeCtx()
+	defer cancel()
+	have, err := a.store().HasBlobs(ctx, unknown)
+	if err != nil {
+		a.log.Warn("state: check attachments", "err", err)
+		return statusf(pb.Code_CODE_INTERNAL, "could not check an attachment")
+	}
+	for _, h := range unknown {
+		if !have[h] {
+			return statusf(pb.Code_CODE_NOT_FOUND, "attachment %x was never uploaded", h[:4])
 		}
 	}
 	return nil
@@ -85,12 +88,16 @@ func (a *Actor) referencedBlobs() map[model.Hash]struct{} {
 }
 
 // PruneBlobs deletes blobs that nothing references (online users, channels,
-// registered users) and that were not stored or fetched for BlobGCAge. The
+// registered users) and that were not stored or fetched for -blob-gc-age. The
 // live references are read on the actor; the store work runs on the caller's
 // goroutine. A blob uploaded concurrently is fresh and therefore kept.
 func PruneBlobs(ctx context.Context, a *Actor, st store.Store, now time.Time) (int, error) {
 	got := make(chan map[model.Hash]struct{}, 1)
-	if err := a.Submit(ctx, &Func{Fn: func(a *Actor) { got <- a.referencedBlobs() }}); err != nil {
+	var age time.Duration
+	if err := a.Submit(ctx, &Func{Fn: func(a *Actor) {
+		age = a.cfg.BlobGCAge
+		got <- a.referencedBlobs()
+	}}); err != nil {
 		return 0, err
 	}
 	var refs map[model.Hash]struct{}
@@ -132,7 +139,7 @@ func PruneBlobs(ctx context.Context, a *Actor, st store.Store, now time.Time) (i
 		if last.Before(m.Created) {
 			last = m.Created
 		}
-		if now.Sub(last) < BlobGCAge {
+		if now.Sub(last) < age {
 			continue
 		}
 		if err := st.DeleteBlob(ctx, m.Hash); err != nil && !errors.Is(err, store.ErrNotFound) {

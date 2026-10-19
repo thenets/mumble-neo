@@ -529,6 +529,16 @@ func TestQueryUsers(t *testing.T) {
 	if code := aclCode(h, bob, &pb.QueryUsers{Ids: make([]uint32, aclMaxQueryUsers+1)}); code != pb.Code_CODE_INVALID_ARGUMENT {
 		t.Fatalf("oversized query: %v", code)
 	}
+	// The cap is small: QueryUsers runs on the actor.
+	if code := aclCode(h, bob, &pb.QueryUsers{Ids: make([]uint32, 40), Names: make([]string, 25)}); code != pb.Code_CODE_INVALID_ARGUMENT {
+		t.Fatalf("65-entry query: %v", code)
+	}
+	full := &pb.QueryUsers{Ids: make([]uint32, 63), Names: []string{"carol"}}
+	full.Ids[62] = uint32(daveID)
+	got = aclOK(h, bob, full).GetQueryUsers()
+	if !slices.Equal(got.Ids, []uint32{uint32(daveID), uint32(carolID)}) || !slices.Equal(got.Names, []string{"dave", "Carol"}) {
+		t.Fatalf("64-entry query: %v %v", got.Ids, got.Names)
+	}
 }
 
 // TestAclPersistsAcrossRestart: an AclSet survives closing the sqlite store

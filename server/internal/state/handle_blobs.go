@@ -25,6 +25,68 @@ func (a *Actor) handleBlobUploaded(b *BlobUploaded) *pb.Result {
 		return statusf(pb.Code_CODE_INVALID_ARGUMENT, "missing blob").result()
 	}
 	k := &call{c: c}
+	st := a.checkBlobPurpose(k, b.Put)
+	if st == nil {
+		st = a.applyBlob(k, b)
+	}
+	if st != nil {
+		if b.Fresh {
+			a.discardBlob(b.Hash)
+		}
+		return st.result()
+	}
+	return &pb.Result{Code: pb.Code_CODE_OK, Hash: slices.Clone(b.Hash[:])}
+}
+
+// handleBlobCheck answers BlobCheck: the permission part of
+// handleBlobUploaded, run before the body is read.
+func (a *Actor) handleBlobCheck(b *BlobCheck) *pb.Result {
+	c, ok := a.clients[b.Session]
+	if !ok {
+		return statusf(pb.Code_CODE_NOT_FOUND, "session is gone").result()
+	}
+	if b.Put == nil {
+		return statusf(pb.Code_CODE_INVALID_ARGUMENT, "missing blob").result()
+	}
+	if st := a.checkBlobPurpose(&call{c: c}, b.Put); st != nil {
+		return st.result()
+	}
+	return &pb.Result{Code: pb.Code_CODE_OK}
+}
+
+// checkBlobPurpose decides whether k.c may upload a blob for put: its own
+// avatar or comment (another user's is refused, see otherUserContent), a
+// description of a channel it has Write on, or an attachment when it has
+// TextMessage in its channel.
+func (a *Actor) checkBlobPurpose(k *call, put *pb.BlobPut) *Status {
+	switch put.Purpose {
+	case pb.BlobPurpose_BLOB_PURPOSE_AVATAR, pb.BlobPurpose_BLOB_PURPOSE_COMMENT:
+		t, st := a.target(k, put.TargetId)
+		if st != nil {
+			return st
+		}
+		if t != k.c {
+			what := "avatar"
+			if put.Purpose == pb.BlobPurpose_BLOB_PURPOSE_COMMENT {
+				what = "comment"
+			}
+			return a.otherUserContent(k, t, what)
+		}
+		return nil
+	case pb.BlobPurpose_BLOB_PURPOSE_CHANNEL_DESCRIPTION:
+		ch, st := a.channel(put.TargetId)
+		if st != nil {
+			return st
+		}
+		return a.need(k.c, ch.ID, model.PermWrite)
+	case pb.BlobPurpose_BLOB_PURPOSE_ATTACHMENT:
+		return a.need(k.c, k.c.channel, model.PermTextMessage)
+	}
+	return statusf(pb.Code_CODE_INVALID_ARGUMENT, "unknown blob purpose")
+}
+
+// applyBlob applies an upload checkBlobPurpose allowed.
+func (a *Actor) applyBlob(k *call, b *BlobUploaded) *Status {
 	var st *Status
 	switch b.Put.Purpose {
 	case pb.BlobPurpose_BLOB_PURPOSE_AVATAR:
@@ -34,14 +96,31 @@ func (a *Actor) handleBlobUploaded(b *BlobUploaded) *pb.Result {
 	case pb.BlobPurpose_BLOB_PURPOSE_CHANNEL_DESCRIPTION:
 		st = a.applyDescription(k, b.Put.TargetId, b.Hash)
 	case pb.BlobPurpose_BLOB_PURPOSE_ATTACHMENT:
-		a.recordAttachment(c, b.Hash)
+		a.recordAttachment(k.c, b.Hash)
 	default:
 		st = statusf(pb.Code_CODE_INVALID_ARGUMENT, "unknown blob purpose")
 	}
-	if st != nil {
-		return st.result()
+	return st
+}
+
+// discardBlob deletes a blob a refused upload stored, unless the live state
+// uses it (an avatar, comment, description or a recorded attachment).
+func (a *Actor) discardBlob(h model.Hash) {
+	if _, used := a.referencedBlobs()[h]; used {
+		return
 	}
-	return &pb.Result{Code: pb.Code_CODE_OK, Hash: slices.Clone(b.Hash[:])}
+	for _, c := range a.clients {
+		if set, _ := c.extra[extraAttachments].(map[model.Hash]struct{}); set != nil {
+			if _, used := set[h]; used {
+				return
+			}
+		}
+	}
+	ctx, cancel := a.storeCtx()
+	defer cancel()
+	if err := a.store().DeleteBlob(ctx, h); err != nil {
+		a.log.Warn("state: delete refused upload", "err", err)
+	}
 }
 
 // otherUserContent answers an upload aimed at another user's avatar or

@@ -636,7 +636,7 @@ func (a *Actor) banFor(fp model.Fingerprint, ip netip.Addr) (model.Ban, bool) {
 		if b.Fingerprint != "" && store.NormFingerprint(b.Fingerprint) == fp {
 			return b, true
 		}
-		if b.Address.IsValid() && ip.IsValid() && b.Address.Contains(ip.Unmap()) {
+		if b.Address.IsValid() && ip.IsValid() && b.Address.Contains(ip.Unmap().WithZone("")) {
 			return b, true
 		}
 	}
@@ -660,6 +660,18 @@ func (a *Actor) spendBootstrapToken() error {
 	defer cancel()
 	a.bootstrapToken = ""
 	return a.opts.Store.DeleteMeta(ctx, store.MetaAdminTokenHash)
+}
+
+// rearmBootstrapToken makes tok redeemable again after a redemption that
+// spent it but failed to grant admin (best effort).
+func (a *Actor) rearmBootstrapToken(tok string) {
+	ctx, cancel := a.storeCtx()
+	defer cancel()
+	if err := a.opts.Store.SetMeta(ctx, store.MetaAdminTokenHash, tokenHash(tok)); err != nil {
+		a.log.Error("state: re-arm bootstrap token", "err", err)
+		return
+	}
+	a.bootstrapToken = tok
 }
 
 func constantTimeEqual(a, b string) bool {

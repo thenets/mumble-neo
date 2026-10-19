@@ -1066,3 +1066,137 @@ func (s *Store) DeleteBlob(ctx context.Context, h model.Hash) error {
 		return err
 	})
 }
+
+// --- batched lookups ---
+
+// inChunk bounds the parameters of one IN (...) query.
+const inChunk = 500
+
+// placeholders returns "?,?,...,?" with n marks.
+func placeholders(n int) string {
+	return strings.TrimSuffix(strings.Repeat("?,", n), ",")
+}
+
+// queryUsersIn runs SELECT userCols FROM users WHERE col IN (args) in
+// chunks and returns the rows ordered by id.
+func (s *Store) queryUsersIn(ctx context.Context, col string, args []any) ([]model.RegisteredUser, error) {
+	r, err := s.reader()
+	if err != nil {
+		return nil, err
+	}
+	seen := map[model.UserID]bool{}
+	var out []model.RegisteredUser
+	for len(args) > 0 {
+		chunk := args[:min(len(args), inChunk)]
+		args = args[len(chunk):]
+		rows, err := r.QueryContext(ctx, `SELECT `+userCols+` FROM users WHERE `+col+` IN (`+placeholders(len(chunk))+`)`, chunk...)
+		if err != nil {
+			return nil, s.mapErr(err)
+		}
+		for rows.Next() {
+			u, err := scanUser(rows)
+			if err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if !seen[u.ID] {
+				seen[u.ID] = true
+				out = append(out, u)
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, s.mapErr(err)
+		}
+	}
+	slices.SortFunc(out, func(a, b model.RegisteredUser) int { return int(a.ID) - int(b.ID) })
+	return out, nil
+}
+
+// UsersByIDs implements store.Store.
+func (s *Store) UsersByIDs(ctx context.Context, ids []model.UserID) ([]model.RegisteredUser, error) {
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = int64(id)
+	}
+	return s.queryUsersIn(ctx, "id", args)
+}
+
+// UsersByNames implements store.Store.
+func (s *Store) UsersByNames(ctx context.Context, names []string) ([]model.RegisteredUser, error) {
+	args := make([]any, len(names))
+	for i, n := range names {
+		args[i] = store.FoldName(n)
+	}
+	return s.queryUsersIn(ctx, "name_fold", args)
+}
+
+// KeyCounts implements store.Store.
+func (s *Store) KeyCounts(ctx context.Context) (map[model.UserID]int, error) {
+	r, err := s.reader()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.QueryContext(ctx, `SELECT user_id, count(*) FROM user_keys GROUP BY user_id`)
+	if err != nil {
+		return nil, s.mapErr(err)
+	}
+	defer rows.Close()
+	out := map[model.UserID]int{}
+	for rows.Next() {
+		var id model.UserID
+		var n int
+		if err := rows.Scan(&id, &n); err != nil {
+			return nil, err
+		}
+		out[id] = n
+	}
+	return out, s.mapErr(rows.Err())
+}
+
+// HasBlobs implements store.Store.
+func (s *Store) HasBlobs(ctx context.Context, hashes []model.Hash) (map[model.Hash]bool, error) {
+	r, err := s.reader()
+	if err != nil {
+		return nil, err
+	}
+	out := map[model.Hash]bool{}
+	for len(hashes) > 0 {
+		chunk := hashes[:min(len(hashes), inChunk)]
+		hashes = hashes[len(chunk):]
+		args := make([]any, len(chunk))
+		for i := range chunk {
+			args[i] = chunk[i][:]
+		}
+		rows, err := r.QueryContext(ctx, `SELECT hash FROM blobs WHERE hash IN (`+placeholders(len(chunk))+`)`, args...)
+		if err != nil {
+			return nil, s.mapErr(err)
+		}
+		for rows.Next() {
+			var h []byte
+			if err := rows.Scan(&h); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[toHash(h)] = true
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, s.mapErr(err)
+		}
+	}
+	return out, nil
+}
+
+// BlobBytes implements store.Store.
+func (s *Store) BlobBytes(ctx context.Context) (int64, error) {
+	r, err := s.reader()
+	if err != nil {
+		return 0, err
+	}
+	var n int64
+	err = r.QueryRowContext(ctx, `SELECT coalesce(sum(size), 0) FROM blobs`).Scan(&n)
+	return n, s.mapErr(err)
+}

@@ -342,6 +342,31 @@ func TestRateLimitedVoiceTargetSet(t *testing.T) {
 	}
 }
 
+// TestRateLimitedQueryUsers: QueryUsers (a store read on the actor) has its
+// own tight bucket.
+func TestRateLimitedQueryUsers(t *testing.T) {
+	s := startServer(t, nil)
+	a := neoclient.Join(t, s.url, s.opts("a", 1))
+	var limited, ok int
+	for i := 0; i < 40; i++ {
+		_, err := neoclient.Call[*pb.QueryUsersResult](ctxT(t), a, &pb.QueryUsers{Names: []string{"nobody"}})
+		switch {
+		case err == nil:
+			ok++
+		case neoclient.CodeOf(err) == pb.Code_CODE_RATE_LIMITED:
+			limited++
+		default:
+			t.Fatal(err)
+		}
+	}
+	if ok < 5 || limited < 10 {
+		t.Fatalf("%d QueryUsers accepted, %d rate limited; want >= 5 accepted and >= 10 limited", ok, limited)
+	}
+	if _, err := a.Request(ctxT(t), &pb.UserStateChange{SelfMute: proto.Bool(true)}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestBlobDefaultUnimplemented(t *testing.T) {
 	s := startServer(t, nil)
 	a := neoclient.Join(t, s.url, s.opts("a", 1))
