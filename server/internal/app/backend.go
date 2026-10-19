@@ -1,0 +1,59 @@
+// Moved here from cmd/mumble-neo/backend.go in Wave 3 (integration agent) so
+// neotest runs the exact code path the binary runs. Wave 1 (agent 3) wrote
+// the seam; Wave 2 (agent 8) plugged in the session manager.
+
+package app
+
+import (
+	"context"
+	"log/slog"
+
+	"github.com/mumble-neo/server/internal/config"
+	"github.com/mumble-neo/server/internal/session"
+	"github.com/mumble-neo/server/internal/transport"
+)
+
+// Backend is the session layer the server runs behind the transport: the
+// store, the state actor, the voice router and the session manager. Run
+// builds it through a BackendFactory after the configuration and certificates
+// are ready and before any listener accepts a connection.
+//
+// If the Backend also implements `Sessions() int`, /healthz reports that
+// (admitted users); otherwise it reports the transport's live sessions.
+type Backend interface {
+	// Handler serves every accepted WebTransport session (session.Manager).
+	transport.Handler
+	// StoreOK feeds /healthz: false turns it into 503 "degraded".
+	StoreOK() bool
+	// Close releases the backend (flush and close the store). Run calls it
+	// after the transport has closed every session.
+	Close() error
+}
+
+// BackendEnv is what Run hands a BackendFactory.
+type BackendEnv struct {
+	Config          *config.Config
+	Version, Commit string
+	Logger          *slog.Logger
+	// Authenticated must be called once a session has passed the handshake,
+	// so it stops counting against the transport's unauthenticated-session
+	// cap (session.Options.Authenticated).
+	Authenticated func(transport.Session)
+}
+
+// BackendFactory builds the Backend. ctx ends when the server shuts down.
+type BackendFactory func(ctx context.Context, env BackendEnv) (Backend, error)
+
+// NewSessionBackend is the factory the binary and neotest use: the session
+// manager over the sqlite store in cfg.DataDir, the state actor and the voice
+// router.
+func NewSessionBackend(ctx context.Context, env BackendEnv) (Backend, error) {
+	return session.Start(ctx, session.Options{
+		Config:        env.Config,
+		Version:       env.Version,
+		Authenticated: env.Authenticated,
+		Logger:        env.Logger,
+	})
+}
+
+var _ Backend = (*session.Manager)(nil)

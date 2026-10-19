@@ -1,6 +1,13 @@
-// Wave 1 (agent 3: transport/ certs/ web/ cmd/) owns this file.
-
-package main
+// Package app runs a complete mumble-neo server: certificates, the HTTPS
+// (TCP) and HTTP/3 + WebTransport (UDP) listeners on one port, and the
+// session backend behind them. cmd/mumble-neo is flags around Run; the
+// integration harness (internal/neotest) calls Run directly, so tests run
+// exactly what the binary runs.
+//
+// Wave 1 (agent 3) wrote this as cmd/mumble-neo/server.go; Wave 3 (the
+// integration agent) moved it here unchanged apart from the test knobs in
+// RunOptions and Listening.Backend.
+package app
 
 import (
 	"context"
@@ -36,6 +43,9 @@ type RunOptions struct {
 	Logger *slog.Logger
 	// Ready, if set, is called once both listeners accept connections.
 	Ready func(Listening)
+	// Transport, if set, adjusts the WebTransport server's options before
+	// it starts (tests: a short QUIC idle timeout, no per-IP CONNECT limit).
+	Transport func(*transport.Options)
 }
 
 // Listening describes a running server (for Ready).
@@ -44,6 +54,9 @@ type Listening struct {
 	// QUICCerts is the certificate source of the QUIC listener (its Hashes
 	// are what /api/v1/info publishes).
 	QUICCerts certs.Source
+	// Backend is what the BackendFactory returned (tests reach the session
+	// manager through it, e.g. for the admin bootstrap token).
+	Backend Backend
 }
 
 const shutdownTimeout = 5 * time.Second
@@ -127,14 +140,18 @@ func Run(ctx context.Context, cfg config.Config, newBackend BackendFactory, ro R
 		return err
 	}
 
-	tsrv, err = transport.NewServer(transport.Options{
+	topts := transport.Options{
 		Addr:        udpConn.LocalAddr().String(),
 		TLSConfig:   &tls.Config{GetCertificate: quicCerts.GetCertificate},
 		CheckOrigin: transport.OriginPolicy(cfg.AllowedOrigins, cfg.AllowAnyOrigin, log),
 		HTTP:        httpHandler,
 		Handler:     backend,
 		Logger:      log,
-	})
+	}
+	if ro.Transport != nil {
+		ro.Transport(&topts)
+	}
+	tsrv, err = transport.NewServer(topts)
 	if err != nil {
 		return err
 	}
@@ -165,7 +182,7 @@ func Run(ctx context.Context, cfg config.Config, newBackend BackendFactory, ro R
 
 	logListening(log, cfg, port)
 	if ro.Ready != nil {
-		ro.Ready(Listening{TCP: tcpLn.Addr(), UDP: udpConn.LocalAddr(), QUICCerts: quicCerts})
+		ro.Ready(Listening{TCP: tcpLn.Addr(), UDP: udpConn.LocalAddr(), QUICCerts: quicCerts, Backend: backend})
 	}
 
 	var runErr error

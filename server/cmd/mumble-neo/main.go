@@ -10,9 +10,9 @@
 // Every flag can also be set as MUMBLE_NEO_<NAME> (see env.go).
 //
 // Wave 1 (agent 3: transport/ certs/ web/ cmd/) owns this file: flags/env ->
-// config -> Run (server.go: certificates, HTTPS + HTTP/3 listeners, graceful
+// config -> app.Run (internal/app: certificates, HTTPS + HTTP/3 listeners, graceful
 // shutdown) with the session layer plugged in through newBackend
-// (backend.go), which is the seam Wave 2 fills in.
+// (internal/app/backend.go).
 package main
 
 import (
@@ -24,6 +24,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/mumble-neo/server/internal/app"
 	"github.com/mumble-neo/server/internal/config"
 )
 
@@ -56,7 +57,7 @@ func run(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return Run(ctx, cfg, newBackend, RunOptions{
+	return app.Run(ctx, cfg, newBackend, app.RunOptions{
 		Version:        version,
 		Commit:         commit,
 		ACMEHTTPListen: *acmeHTTPListen,
