@@ -1,12 +1,18 @@
 package state
 
 import (
+	"context"
+	"crypto/sha256"
 	"net/netip"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/mumble-neo/server/internal/config"
 	"github.com/mumble-neo/server/internal/model"
 	"github.com/mumble-neo/server/internal/pb"
+	"github.com/mumble-neo/server/internal/store/memstore"
+	"github.com/mumble-neo/server/internal/voice"
 )
 
 // superHarness has "root" as an -admin-fingerprints superuser and a
@@ -71,6 +77,78 @@ func TestSuperuserCannotBeBanned(t *testing.T) {
 		&pb.Ban{Fingerprint: string(fpOf("troll"))},
 	); res.GetCode() != pb.Code_CODE_OK {
 		t.Fatalf("editing a list with an existing superuser entry: %v", res)
+	}
+}
+
+// countingStore counts the store reads the actor makes.
+type countingStore struct {
+	*memstore.Store
+	mu                          sync.Mutex
+	getBlob, hasBlobs, userByID int
+}
+
+func (s *countingStore) GetBlob(ctx context.Context, h model.Hash) (model.Blob, error) {
+	s.mu.Lock()
+	s.getBlob++
+	s.mu.Unlock()
+	return s.Store.GetBlob(ctx, h)
+}
+
+func (s *countingStore) HasBlobs(ctx context.Context, hs []model.Hash) (map[model.Hash]bool, error) {
+	s.mu.Lock()
+	s.hasBlobs++
+	s.mu.Unlock()
+	return s.Store.HasBlobs(ctx, hs)
+}
+
+func (s *countingStore) User(ctx context.Context, id model.UserID) (model.RegisteredUser, error) {
+	s.mu.Lock()
+	s.userByID++
+	s.mu.Unlock()
+	return s.Store.User(ctx, id)
+}
+
+// newCountingHarness is newHarness on a countingStore.
+func newCountingHarness(t *testing.T) (*harness, *countingStore) {
+	t.Helper()
+	cs := &countingStore{Store: memstore.New()}
+	cfg := config.Default()
+	cfg.AdminToken = "test-admin-token"
+	h := &harness{t: t, st: cs.Store, cfg: &cfg, now: time.Unix(1_800_000_000, 0)}
+	a, err := New(Options{Config: &cfg, Store: cs, Router: voice.NewRouter(), Logger: discardLogger(),
+		Now: func() time.Time { return h.now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.seen.Close() })
+	h.a = a
+	return h, cs
+}
+
+// Forwarded attachments are checked for existence in one batched query,
+// never by loading their content on the actor.
+func TestForwardedAttachmentsBatchedExistence(t *testing.T) {
+	h, cs := newCountingHarness(t)
+	_, alice := h.join("alice")
+	var hashes [][]byte
+	for i := 0; i < maxAttachments; i++ {
+		data := append([]byte{byte(i)}, pngBytes...)
+		hh := model.Hash(sha256.Sum256(data))
+		if err := h.st.PutBlob(ctxT(t), model.Blob{Hash: hh, Mime: "image/png", Data: data, Created: h.now}); err != nil {
+			t.Fatal(err)
+		}
+		hashes = append(hashes, hh[:])
+	}
+	cs.getBlob, cs.hasBlobs = 0, 0
+	if code := h.code(alice, &pb.TextMessageSend{ChannelIds: []uint32{0}, Attachments: hashes}); code != pb.Code_CODE_OK {
+		t.Fatalf("forward: %v", code)
+	}
+	if cs.getBlob != 0 || cs.hasBlobs != 1 {
+		t.Fatalf("store reads: GetBlob %d, HasBlobs %d; want 0 and 1", cs.getBlob, cs.hasBlobs)
+	}
+	missing := append(hashes[:1:1], make([]byte, 32))
+	if code := h.code(alice, &pb.TextMessageSend{ChannelIds: []uint32{0}, Attachments: missing}); code != pb.Code_CODE_NOT_FOUND {
+		t.Fatalf("unknown attachment: %v", code)
 	}
 }
 
