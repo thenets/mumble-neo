@@ -177,8 +177,13 @@ func (c *Client) VoiceDownStreams() int {
 
 func (c *Client) readDatagrams() {
 	defer c.wg.Done()
+	// Bound the wait by the session's context: when the server closes the
+	// session, webtransport-go stops reading the CONNECT stream at the
+	// close capsule, so a context.Background() ReceiveDatagram would never
+	// return and Close (waiting for this goroutine) would hang.
+	ctx := c.sess.Context()
 	for {
-		b, err := c.sess.ReceiveDatagram(context.Background())
+		b, err := c.sess.ReceiveDatagram(ctx)
 		if err != nil {
 			return
 		}
