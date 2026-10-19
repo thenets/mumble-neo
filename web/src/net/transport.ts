@@ -1,0 +1,312 @@
+// The WebTransport session (docs/protocol.md section 2): one control bidi
+// stream (kind 0x00), voice datagrams, blob streams (0x01/0x02) and the voice
+// fallback streams (0x03 c->s, 0x13 s->c).
+//
+// Transport is an interface so the session state machine can be tested with
+// a fake; openSession() is the real WebTransport implementation.
+
+import { errorFromClose, type ClientError } from '../contracts/errors'
+import { FrameReader, MAX_FALLBACK_FRAME, MAX_FRAME, encodeFrame } from './framing'
+import { NetError, type ServerInfo } from './info'
+
+export const STREAM_CONTROL = 0x00
+export const STREAM_BLOB_GET = 0x01
+export const STREAM_BLOB_PUT = 0x02
+export const STREAM_VOICE_C2S = 0x03
+export const STREAM_VOICE_S2C = 0x13
+
+export type BlobStreamKind = typeof STREAM_BLOB_GET | typeof STREAM_BLOB_PUT
+
+/** A client-opened bidi stream after its kind byte. */
+export interface ByteStream {
+  /** Frames and raw bytes from the server. */
+  readonly reader: FrameReader
+  /** Write raw bytes (use encodeFrame for frames). */
+  write(bytes: Uint8Array<ArrayBuffer>): Promise<void>
+  /** Half-close (FIN) the write side. */
+  finish(): Promise<void>
+  /** Abort both directions. */
+  abort(reason?: unknown): void
+}
+
+export interface Transport {
+  /** host[:port] dialled, for the auth transcript. */
+  readonly authority: string
+  /** Largest datagram the path takes; 0 = datagrams unsupported. */
+  readonly maxDatagramSize: number
+  /** The control stream (kind byte already written). */
+  readonly control: ByteStream
+  /** Send a datagram; false when dropped (backpressure, too big, closed). */
+  sendDatagram(d: Uint8Array<ArrayBuffer>): boolean
+  /** Send one body on the c->s voice fallback stream (opened lazily); false when dropped. */
+  sendFallback(body: Uint8Array<ArrayBuffer>): boolean
+  /** Receive every datagram and every s->c fallback body. One handler; replaces the previous. */
+  onDatagram(f: (d: Uint8Array) => void): void
+  /** Open a blob stream and write its kind byte. */
+  openStream(kind: BlobStreamKind): Promise<ByteStream>
+  /** Resolves (never rejects) with why the session ended. */
+  readonly closed: Promise<ClientError>
+  /** Close the session (idempotent). */
+  close(code?: number, reason?: string): void
+}
+
+/** Opens a transport for a fetched ServerInfo. Throws NetError. */
+export type Dialer = (info: ServerInfo, signal?: AbortSignal) => Promise<Transport>
+
+const LOST: ClientError = { code: 'closed', message: 'The connection was lost.', retriable: true }
+
+/** Map WebTransport.closed's outcome to a ClientError. */
+export function closeInfoToError(info: { closeCode?: number; reason?: string } | undefined): ClientError {
+  if (!info || info.closeCode === undefined) return { ...LOST }
+  return errorFromClose(info.closeCode, info.reason ?? '')
+}
+
+function byteStream(
+  readable: ReadableStream<Uint8Array>,
+  writer: WritableStreamDefaultWriter<Uint8Array>,
+  max = MAX_FRAME,
+): ByteStream {
+  const reader = new FrameReader(readable, max)
+  return {
+    reader,
+    write: (b) => writer.write(b),
+    finish: () => writer.close(),
+    abort(reason) {
+      writer.abort(reason).catch(() => undefined)
+      void reader.cancel(reason)
+    },
+  }
+}
+
+/** Wrap a raw bidi stream pair as a ByteStream after writing the kind byte. */
+export async function startStream(
+  s: { readable: ReadableStream<Uint8Array>; writable: WritableStream<Uint8Array> },
+  kind: number,
+): Promise<ByteStream> {
+  const writer = s.writable.getWriter()
+  await writer.write(Uint8Array.of(kind))
+  return byteStream(s.readable, writer)
+}
+
+interface DatagramsLike {
+  readonly maxDatagramSize: number
+  readonly readable: ReadableStream<Uint8Array>
+  readonly writable?: WritableStream<Uint8Array>
+  createWritable?: () => WritableStream<Uint8Array>
+}
+
+export interface OpenSessionOptions {
+  /** Override the constructor (tests). */
+  WebTransport?: typeof WebTransport
+  signal?: AbortSignal
+  /** Abort the QUIC handshake after this long (default 10 s). */
+  timeoutMs?: number
+}
+
+/** Open the real WebTransport session for info. Throws NetError. */
+export async function openSession(info: ServerInfo, opts: OpenSessionOptions = {}): Promise<Transport> {
+  const WT = opts.WebTransport ?? (globalThis as { WebTransport?: typeof WebTransport }).WebTransport
+  if (!WT) {
+    throw new NetError({ code: 'unsupported', message: 'This browser does not support WebTransport.', retriable: false })
+  }
+  const options: WebTransportOptions = {}
+  if (info.certHashes.length > 0) {
+    options.serverCertificateHashes = info.certHashes.map((value) => ({ algorithm: 'sha-256', value }))
+  }
+  let wt: WebTransport
+  try {
+    wt = new WT(info.url, options)
+  } catch (e) {
+    throw new NetError({ code: 'unreachable', message: `Cannot open ${info.url}: ${String(e)}`, retriable: true, field: 'address' })
+  }
+  // Never let an unobserved rejection escape.
+  const closed: Promise<ClientError> = wt.closed.then(closeInfoToError, () => ({ ...LOST }))
+
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const abort = () => {
+    try {
+      wt.close()
+    } catch {
+      /* already closed */
+    }
+  }
+  opts.signal?.addEventListener('abort', abort)
+  try {
+    await Promise.race([
+      wt.ready,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('timeout')), opts.timeoutMs ?? 10000)
+      }),
+    ])
+  } catch {
+    abort()
+    const untrusted = info.certHashes.length === 0
+    throw new NetError({
+      code: 'unreachable',
+      message: untrusted
+        ? 'Could not open the QUIC connection: UDP may be blocked, or the certificate is not trusted.'
+        : 'Could not open the QUIC connection: UDP may be blocked or the server is down.',
+      retriable: true,
+      field: 'address',
+    })
+  } finally {
+    clearTimeout(timer)
+    opts.signal?.removeEventListener('abort', abort)
+  }
+
+  try {
+    const bidi = await wt.createBidirectionalStream()
+    const control = await startStream(bidi, STREAM_CONTROL)
+    return new WebTransportSession(wt, control, closed, authorityOfUrl(info.url))
+  } catch {
+    abort()
+    throw new NetError({ ...LOST, message: 'The server closed the connection during setup.' })
+  }
+}
+
+function authorityOfUrl(url: string): string {
+  return new URL(url).host
+}
+
+class WebTransportSession implements Transport {
+  readonly authority: string
+  readonly maxDatagramSize: number
+  readonly control: ByteStream
+  readonly closed: Promise<ClientError>
+  private readonly wt: WebTransport
+  private readonly dgWriter: WritableStreamDefaultWriter<Uint8Array> | null
+  private handler: (d: Uint8Array) => void = () => undefined
+  private fallback: WritableStreamDefaultWriter<Uint8Array> | null = null
+  private fallbackOpening = false
+  private done = false
+
+  constructor(wt: WebTransport, control: ByteStream, closed: Promise<ClientError>, authority: string) {
+    this.wt = wt
+    this.control = control
+    this.closed = closed
+    this.authority = authority
+    const dg = wt.datagrams as unknown as DatagramsLike
+    this.maxDatagramSize = dg?.maxDatagramSize ?? 0
+    let w: WritableStream<Uint8Array> | undefined
+    try {
+      w = dg?.createWritable ? dg.createWritable() : dg?.writable
+    } catch {
+      w = dg?.writable
+    }
+    this.dgWriter = w ? w.getWriter() : null
+    this.dgWriter?.closed.catch(() => undefined)
+    void closed.then(() => {
+      this.done = true
+    })
+    if (dg?.readable) void this.pumpDatagrams(dg.readable)
+    void this.acceptUni()
+  }
+
+  onDatagram(f: (d: Uint8Array) => void): void {
+    this.handler = f
+  }
+
+  private emit(d: Uint8Array): void {
+    try {
+      this.handler(d)
+    } catch {
+      /* handler bugs must not kill the pump */
+    }
+  }
+
+  private async pumpDatagrams(readable: ReadableStream<Uint8Array>): Promise<void> {
+    const reader = readable.getReader()
+    try {
+      for (;;) {
+        const r = await reader.read()
+        if (r.done) return
+        this.emit(r.value)
+      }
+    } catch {
+      /* session closed */
+    }
+  }
+
+  private async acceptUni(): Promise<void> {
+    const reader = (this.wt.incomingUnidirectionalStreams as ReadableStream<ReadableStream<Uint8Array>>).getReader()
+    try {
+      for (;;) {
+        const r = await reader.read()
+        if (r.done) return
+        void this.readUni(r.value)
+      }
+    } catch {
+      /* session closed */
+    }
+  }
+
+  private async readUni(stream: ReadableStream<Uint8Array>): Promise<void> {
+    const fr = new FrameReader(stream, MAX_FALLBACK_FRAME)
+    try {
+      const kind = await fr.readByte()
+      if (kind !== STREAM_VOICE_S2C) {
+        await fr.cancel()
+        return
+      }
+      for (;;) {
+        const body = await fr.read()
+        if (body === null) return
+        this.emit(body)
+      }
+    } catch {
+      await fr.cancel()
+    }
+  }
+
+  sendDatagram(d: Uint8Array<ArrayBuffer>): boolean {
+    const w = this.dgWriter
+    if (this.done || !w || d.length > this.maxDatagramSize) return false
+    if (w.desiredSize === null || w.desiredSize <= 0) return false
+    w.write(d).catch(() => undefined)
+    return true
+  }
+
+  sendFallback(body: Uint8Array<ArrayBuffer>): boolean {
+    if (this.done || body.length > MAX_FALLBACK_FRAME) return false
+    const w = this.fallback
+    if (!w) {
+      if (!this.fallbackOpening) void this.openFallback()
+      return false
+    }
+    if (w.desiredSize === null || w.desiredSize <= 0) return false
+    w.write(encodeFrame(body, MAX_FALLBACK_FRAME)).catch(() => {
+      this.fallback = null
+    })
+    return true
+  }
+
+  private async openFallback(): Promise<void> {
+    this.fallbackOpening = true
+    try {
+      const ws = (await this.wt.createUnidirectionalStream()) as WritableStream<Uint8Array>
+      const w = ws.getWriter()
+      await w.write(Uint8Array.of(STREAM_VOICE_C2S))
+      this.fallback = w
+    } catch {
+      /* closed; the next send retries */
+    } finally {
+      this.fallbackOpening = false
+    }
+  }
+
+  async openStream(kind: BlobStreamKind): Promise<ByteStream> {
+    if (this.done) throw new NetError({ code: 'closed', message: 'Not connected.', retriable: true })
+    const bidi = await this.wt.createBidirectionalStream()
+    return startStream(bidi, kind)
+  }
+
+  close(code = 0, reason = ''): void {
+    if (this.done) return
+    this.done = true
+    try {
+      this.wt.close({ closeCode: code, reason })
+    } catch {
+      /* already closed */
+    }
+  }
+}
