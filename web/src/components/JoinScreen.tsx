@@ -1,5 +1,3 @@
-// Wave 2 (agent 10: UI core) owns this file.
-//
 // The pre-join screen. It collects one user gesture before anything else
 // happens, because microphone access and audio playback both need one, so
 // onJoin is called synchronously from the submit handler.

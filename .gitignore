@@ -17,3 +17,6 @@ web/dist/
 # Editor / OS
 .DS_Store
 *.swp
+
+# Claude Code worktrees and local settings.
+.claude/

@@ -1,5 +1,3 @@
-// Wave 2 (agent 10: UI core) owns this file.
-//
 // The context menus of the channel tree and the roster. Items are filtered
 // by what the store knows of your permissions (open them with a builder,
 // showContextMenu(e, () => userMenu(...)), so an open menu updates when a

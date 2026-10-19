@@ -5,8 +5,7 @@ import (
 	"github.com/mumble-neo/server/internal/wire"
 )
 
-// Wave 0 owns this file (integrator only): it is the one place that maps
-// every ClientMessage oneof to its handler. A new message means a new case
+// This file is the one place that maps every ClientMessage oneof to its handler. A new message means a new case
 // here plus a handler in the owning handle_<feature>.go.
 //
 // Reply rules (see docs/protocol.md):

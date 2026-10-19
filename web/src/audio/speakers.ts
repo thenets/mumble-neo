@@ -1,5 +1,3 @@
-// Wave 1 (agent 7: web audio/**) owns this file.
-//
 // Worker side of playback: one entry per remote speaker, holding its reorder
 // stage, Opus decoder and the MessagePort of its 'neo-playback' worklet.
 //

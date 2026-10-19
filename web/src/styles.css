@@ -1,5 +1,5 @@
 /*
- * Core styles (Wave 2, agent 10: web UI core). Dialog, modal, context menu
+ * Core styles. Dialog, modal, context menu
  * and toast styles live in components/dialogs/dialogs.css.
  *
  * A dark palette in the Discord idiom: near-black chrome, a slightly lighter
@@ -1541,7 +1541,7 @@ input {
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
- * QUIC rewrite additions (Wave 2, agent 10). Same tokens, same grammar.
+ * QUIC rewrite additions. Same tokens, same grammar.
  * ═══════════════════════════════════════════════════════════════════════════ */
 
 /* Text size (Appearance) scales the whole interface; the root keeps filling

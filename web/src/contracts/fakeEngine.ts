@@ -1,5 +1,5 @@
-// Wave 0 owns this file; UI agents may extend the script (keep it
-// deterministic and keep FakeEngine implementing Engine exactly).
+// Keep the script deterministic and keep FakeEngine implementing Engine
+// exactly.
 //
 // A scripted, in-memory Engine so the UI can be built and tested without a
 // server: connect() walks the connection phases, emits a snapshot (a small

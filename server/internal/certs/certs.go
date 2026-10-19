@@ -1,7 +1,5 @@
 package certs
 
-// Wave 1 (agent 3: transport/ certs/ web/ cmd/) owns this file.
-//
 // Certificate sources shared by the TCP and QUIC listeners:
 //   - Dev: the TCP listener uses the long-lived self-signed certificate from
 //     Ensure (devcert.go) loaded through a FileSource; the QUIC listener uses

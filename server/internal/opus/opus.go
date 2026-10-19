@@ -1,16 +1,12 @@
-// Wave 1 (agent 5: voice/ opus/) owns this file.
-
 package opus
 
-// Opus packet durations, for Mumble's stream position counter.
+// Opus packet durations in 10 ms units, read from the packet header.
 //
-// The gateway never decodes audio -- that is the whole point of the design, and
-// there is no codec dependency anywhere in this module. It does, however, have to
-// count it: Mumble's `frame_number` is a position in the audio timeline measured in
-// 10 ms units, and every Mumble client uses that counter to place an incoming packet
-// in its jitter buffer. A counter that runs at the wrong rate is a receiver whose
-// buffer starves or overruns, which sounds like silence or like a stutter depending
-// on the direction of the error.
+// The server never decodes audio, and there is no codec dependency in the
+// production build. It does have to know how long a packet is: the voice router
+// only relays packets of exactly one 20 ms frame (see duration.go and
+// internal/voice), and a duration that is misread lets oversized or malformed
+// audio through, or drops good audio.
 //
 // The duration is readable without decoding anything. RFC 6716 section 3.1 puts the
 // mode, bandwidth and per-frame duration in the top five bits of the packet's first
@@ -52,8 +48,8 @@ var frameTenths = [32]uint64{
 //     unit, which overstates a run of them; the alternative is to report zero, and a
 //     counter that does not advance throws away the position it has established.
 //   - A packet whose first byte is not a readable table of contents is counted as the
-//     20 ms frame every WebRTC sender produces, which is the only duration the gateway
-//     can assume when it cannot read one.
+//     20 ms frame the web client produces, which is the only duration that can be
+//     assumed when none can be read.
 func FrameUnits(packet []byte) uint64 {
 	if len(packet) == 0 {
 		return DefaultFrameUnits

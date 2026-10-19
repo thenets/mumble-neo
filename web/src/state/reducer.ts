@@ -1,5 +1,3 @@
-// Wave 2 (agent 10: UI core) owns this file.
-//
 // The app state and its reducer: a pure function over ConnectionStatus
 // changes and the ServerEvent union. A `sync` snapshot replaces the world;
 // deltas upsert or remove one channel or user. Talking (up to 50 edges a

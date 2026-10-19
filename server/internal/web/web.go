@@ -2,9 +2,8 @@
 // HTTP/3: the single-page app (embedded, or -web-dir), GET /healthz, GET
 // /api/v1/info (CORS *), and the Alt-Svc header advertising h3.
 //
-// Wave 0 owns the JSON types below (they are wire contract, mirrored by
-// web/src/contracts/api.ts); Wave 1 (agent 3: transport/ certs/ web/ cmd/)
-// owns the handler.
+// The JSON types below are wire contract, mirrored by
+// web/src/contracts/api.ts; change both together.
 package web
 
 import (

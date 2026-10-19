@@ -1,5 +1,3 @@
-// Wave 0 owns this file (integrator only).
-//
 // Every request a UI can make of the server, as a discriminated union. The
 // `type` of each command is exactly the ClientMessage oneof case it maps to
 // in neo.proto (contracts.test.ts enforces that the two sets match), so

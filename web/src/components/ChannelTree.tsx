@@ -1,5 +1,3 @@
-// Wave 2 (agent 10: UI core) owns this file.
-//
 // The channel rail: the server's channel tree with its users nested under
 // the channel they are in, and listeners (ear icon) under the channels they
 // listen to. Click a channel to join it; drag a user onto a channel to move

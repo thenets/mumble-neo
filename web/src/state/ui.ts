@@ -1,5 +1,3 @@
-// Wave 2 (agent 10: UI core) owns this file.
-//
 // View state that is not server state: which page is showing, where the
 // composer sends, which channels are collapsed, the local-volume popover.
 

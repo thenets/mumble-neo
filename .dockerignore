@@ -12,3 +12,7 @@ server/web/dist/*
 web/dist
 web/test-results
 web/playwright-report
+
+# Claude Code worktrees and local settings.
+.claude
+**/.claude

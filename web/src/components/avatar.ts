@@ -1,5 +1,3 @@
-// Wave 2 (agent 10: UI core) owns this file.
-//
 // Deterministic initials-on-colour avatars: the fallback whenever a user has
 // no uploaded avatar blob (Avatar.tsx fetches those by hash). The colour is
 // derived from the session id, so a user keeps one mark for the session.

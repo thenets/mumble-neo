@@ -1,5 +1,3 @@
-// Wave 1 (agent 7: web audio/**) owns this file.
-//
 // Main-thread audio graph: the AudioContext and its worklet nodes. The engine
 // worker does the actual work; this module only builds nodes and hands their
 // MessagePorts over (Engine.attachCapturePort / attachSpeakerPort).

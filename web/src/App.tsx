@@ -1,5 +1,3 @@
-// Wave 2 (agent 10: UI core) owns this file.
-//
 // Screen routing and layout only. State lives in the stores (state/), the
 // engine is bound to them once (state/bind.ts), and every panel reads its own
 // slice. Screens:

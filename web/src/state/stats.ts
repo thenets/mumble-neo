@@ -1,5 +1,3 @@
-// Wave 2 (agent 10: UI core) owns this file.
-//
 // Fast-changing engine telemetry, each in its own store so only the few
 // components that show it re-render: the mic level (~20 Hz), the engine
 // stats (~1 Hz), and the browser identity.

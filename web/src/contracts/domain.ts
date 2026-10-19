@@ -1,5 +1,3 @@
-// Wave 0 owns this file (integrator only).
-//
 // Plain application types: what the UI renders and the engine produces.
 // Nothing here imports generated protobuf code; engine/mapping.ts is the only
 // bridge between these types and neo.proto. Field meanings follow neo.proto

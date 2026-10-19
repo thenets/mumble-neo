@@ -11,7 +11,8 @@ export default defineConfig({
   plugins: [react()],
   server: {
     host: '0.0.0.0',
-    port: 5173,
+    // `make web-dev` passes --port $(WEB_PORT) (5174); keep the default in step.
+    port: 5174,
     proxy: {
       '/api': { target: server, secure: false, changeOrigin: true },
       '/healthz': { target: server, secure: false, changeOrigin: true },

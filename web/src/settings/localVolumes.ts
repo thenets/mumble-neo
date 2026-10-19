@@ -1,5 +1,3 @@
-// Wave 2 (agent 10: UI core) owns this file.
-//
 // Per-user local volume and local mute, remembered by identity fingerprint
 // (sessions change on every connection; the fingerprint is the person).
 // Local means local: nothing here is sent to the server. Its own storage key,

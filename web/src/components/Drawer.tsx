@@ -1,5 +1,3 @@
-// Wave 2 (agent 10: UI core) owns this file.
-
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 

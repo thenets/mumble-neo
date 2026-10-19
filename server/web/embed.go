@@ -1,5 +1,3 @@
-// Wave 1 (agent 3: transport/ certs/ web/ cmd/) owns this file.
-
 // Package web embeds the built web client. `make server` copies web/dist
 // (the Vite build) into server/web/dist before compiling; a checkout that
 // has not built the frontend embeds only .gitkeep and serves a "frontend not

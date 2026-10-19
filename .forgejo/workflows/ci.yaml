@@ -5,10 +5,14 @@
 #   - A Forgejo runner with the label `docker`, whose job image carries node
 #     (the checkout action needs it), npm, git, make and the docker CLI with
 #     buildx, and which can reach a Docker daemon (the host's socket).
-#   - Go has no toolchain on the runner: every Go step runs inside the
+#   - Go has no toolchain on the runner: the `go` job runs inside the
 #     Dockerfile's `test` stage, with the same golang image the release binary
 #     is built with. The host's layer cache keeps module downloads to once per
 #     go.sum change.
+#   - The `proto` and `e2e` jobs run in the Playwright image (Ubuntu noble,
+#     node, Chromium) and install Go GO_VERSION and protoc themselves. Noble's
+#     protobuf-compiler is 3.21.12, the protoc the committed code was
+#     generated with.
 #
 # Secrets (repository or organisation level):
 #   REGISTRY_USERNAME / REGISTRY_PASSWORD - a Harbor robot account with push
@@ -25,6 +29,10 @@ on:
 
 env:
   IMAGE: quay.io/dednets/mumble-neo
+  # Go for the jobs that run outside the Dockerfile (keep in step with the
+  # Dockerfile's GO_VERSION).
+  GO_VERSION: "1.27.1"
+  PROTOC_GEN_GO_VERSION: v1.36.11
 
 jobs:
   web:
@@ -34,7 +42,7 @@ jobs:
       run:
         working-directory: web
     env:
-      # playwright is only needed by the browser suites, which CI does not run.
+      # playwright is only needed by the browser suites (the e2e job).
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
     steps:
       - uses: actions/checkout@v4
@@ -54,9 +62,64 @@ jobs:
       # in-process over QUIC on loopback; no external services).
       - run: make image-test
 
+  proto:
+    name: generated protobuf code is up to date
+    runs-on: docker
+    container:
+      image: mcr.microsoft.com/playwright:v1.63.0-noble
+    env:
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+    steps:
+      - name: Install Go, protoc and make
+        shell: bash
+        run: |
+          set -euo pipefail
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ca-certificates curl git make protobuf-compiler
+          curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-$(dpkg --print-architecture).tar.gz" | tar -C /usr/local -xz
+          echo "/usr/local/go/bin" >> "$GITHUB_PATH"
+          echo "$HOME/go/bin" >> "$GITHUB_PATH"
+      - uses: actions/checkout@v4
+      - run: go install "google.golang.org/protobuf/cmd/protoc-gen-go@${PROTOC_GEN_GO_VERSION}"
+      # The checkout belongs to another uid than the container's root.
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - run: make proto-check
+
+  e2e:
+    name: browser suites (Playwright, real server)
+    runs-on: docker
+    # Not a gate for publish (see docs/ci.md): the suites drive real Chromium
+    # audio and WebTransport against a real server, and timing-sensitive
+    # assertions on a shared runner are more likely to flake than to catch a
+    # regression the go and web jobs missed. A failure still marks the run red.
+    continue-on-error: true
+    container:
+      image: mcr.microsoft.com/playwright:v1.63.0-noble
+    env:
+      # The image already carries the browsers for playwright 1.63.0.
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+      # Serve and dial on loopback: the job container's LAN address is not
+      # meaningful.
+      E2E_HOST: 127.0.0.1
+    steps:
+      - name: Install Go and the suite's tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ca-certificates curl git make python3 iproute2
+          curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-$(dpkg --print-architecture).tar.gz" | tar -C /usr/local -xz
+          echo "/usr/local/go/bin" >> "$GITHUB_PATH"
+      - uses: actions/checkout@v4
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - run: node --version && go version
+      # Builds the web client and the server binary the suites run.
+      - run: make server
+      - run: make e2e-all
+
   publish:
     name: build + push image (amd64, arm64)
-    needs: [web, go]
+    needs: [web, go, proto]
     if: github.event_name == 'push'
     runs-on: docker
     steps:

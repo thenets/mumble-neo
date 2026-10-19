@@ -1,5 +1,3 @@
-// Wave 2 (agent 10: UI core) owns this file.
-//
 // Settings: a full-surface page. The channel rail and the roster are gone
 // and the left column is a table of contents for the sections; the voice bar
 // stays, because connection state and mic controls are not channel context.

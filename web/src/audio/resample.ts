@@ -1,5 +1,3 @@
-// Wave 1 (agent 7: web audio/**) owns this file.
-//
 // Streaming fractional linear resamplers. Linear interpolation is not
 // audiophile quality, but the two jobs here are small: the capture worklet
 // converts a 44.1 kHz context (Firefox's native rate on many machines) to the

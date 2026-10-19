@@ -1,5 +1,3 @@
-// Wave 2 (agent 10: UI core) owns this file.
-//
 // The one place that decides which Engine the app runs:
 //
 //   ?fake / ?fake=1   contracts/fakeEngine (scripted, no server, no audio)

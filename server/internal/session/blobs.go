@@ -40,8 +40,9 @@ type BlobHandlerFunc func(ctx context.Context, b *BlobStream)
 // ServeBlob implements BlobHandler.
 func (f BlobHandlerFunc) ServeBlob(ctx context.Context, b *BlobStream) { f(ctx, b) }
 
-// UnimplementedBlobs answers every blob request with CODE_UNIMPLEMENTED
-// (the default until Wave 3 lands).
+// UnimplementedBlobs answers every blob request with CODE_UNIMPLEMENTED.
+// It is the safe fallback when Options.Blobs is nil (tests that do not
+// exercise blobs); the server always installs the real blob handler.
 type UnimplementedBlobs struct{}
 
 // ServeBlob implements BlobHandler.
