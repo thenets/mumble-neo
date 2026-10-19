@@ -85,7 +85,7 @@ try {
   await page.locator('.row', { hasText: 'Always show member list' }).locator('.switch').click()
   await page.waitForTimeout(400)
   const stored = await page.evaluate(() => localStorage.getItem('mumble-neo:settings:v1'))
-  check('settings persist to localStorage', !!stored && /"version":\d+/.test(stored))
+  check('settings persist to localStorage', !!stored && stored.includes(`"version":4`))
 
   await page.reload({ waitUntil: 'domcontentloaded' })
   await page.waitForSelector('#display-name', { timeout: 20000 })
