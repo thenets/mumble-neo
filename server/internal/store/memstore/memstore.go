@@ -612,3 +612,80 @@ func (s *Store) DeleteBlob(_ context.Context, h model.Hash) error {
 	delete(s.blobs, h)
 	return nil
 }
+
+// UsersByIDs implements store.Store.
+func (s *Store) UsersByIDs(_ context.Context, ids []model.UserID) ([]model.RegisteredUser, error) {
+	if err := s.lock(); err != nil {
+		return nil, err
+	}
+	defer s.mu.Unlock()
+	var out []model.RegisteredUser
+	for _, id := range dedupe(slices.Clone(ids)) {
+		if u, ok := s.users[id]; ok {
+			out = append(out, u)
+		}
+	}
+	slices.SortFunc(out, func(a, b model.RegisteredUser) int { return int(a.ID) - int(b.ID) })
+	return out, nil
+}
+
+// UsersByNames implements store.Store.
+func (s *Store) UsersByNames(_ context.Context, names []string) ([]model.RegisteredUser, error) {
+	if err := s.lock(); err != nil {
+		return nil, err
+	}
+	defer s.mu.Unlock()
+	want := map[string]bool{}
+	for _, n := range names {
+		want[store.FoldName(n)] = true
+	}
+	var out []model.RegisteredUser
+	for _, u := range s.users {
+		if want[store.FoldName(u.Name)] {
+			out = append(out, u)
+		}
+	}
+	slices.SortFunc(out, func(a, b model.RegisteredUser) int { return int(a.ID) - int(b.ID) })
+	return out, nil
+}
+
+// KeyCounts implements store.Store.
+func (s *Store) KeyCounts(context.Context) (map[model.UserID]int, error) {
+	if err := s.lock(); err != nil {
+		return nil, err
+	}
+	defer s.mu.Unlock()
+	out := map[model.UserID]int{}
+	for _, k := range s.keys {
+		out[k.UserID]++
+	}
+	return out, nil
+}
+
+// HasBlobs implements store.Store.
+func (s *Store) HasBlobs(_ context.Context, hashes []model.Hash) (map[model.Hash]bool, error) {
+	if err := s.lock(); err != nil {
+		return nil, err
+	}
+	defer s.mu.Unlock()
+	out := map[model.Hash]bool{}
+	for _, h := range hashes {
+		if _, ok := s.blobs[h]; ok {
+			out[h] = true
+		}
+	}
+	return out, nil
+}
+
+// BlobBytes implements store.Store.
+func (s *Store) BlobBytes(context.Context) (int64, error) {
+	if err := s.lock(); err != nil {
+		return 0, err
+	}
+	defer s.mu.Unlock()
+	var n int64
+	for _, b := range s.blobs {
+		n += int64(len(b.Data))
+	}
+	return n, nil
+}

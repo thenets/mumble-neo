@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net/netip"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -66,6 +67,7 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 	t.Run("Users", func(t *testing.T) { testUsers(t, fresh(t)) })
 	t.Run("UserNamesCaseInsensitive", func(t *testing.T) { testUserNames(t, fresh(t)) })
 	t.Run("Keys", func(t *testing.T) { testKeys(t, fresh(t)) })
+	t.Run("BatchedLookups", func(t *testing.T) { testBatched(t, fresh(t)) })
 	t.Run("DeleteUserCascade", func(t *testing.T) { testDeleteUser(t, fresh(t)) })
 	t.Run("TouchUsers", func(t *testing.T) { testTouch(t, fresh(t)) })
 	t.Run("SeenWriter", func(t *testing.T) { testSeenWriter(t, fresh(t)) })
@@ -792,6 +794,79 @@ func testBlobs(t *testing.T, s store.Store) {
 	wantErr(t, err, store.ErrNotFound, "deleted blob")
 	if info, _ := s.BlobInfo(bg); len(info) != 2 {
 		t.Fatalf("BlobInfo after delete = %+v", info)
+	}
+}
+
+func testBatched(t *testing.T, s store.Store) {
+	var ids []model.UserID
+	for i, n := range []string{"Alice", "bob", "Ärger"} {
+		id, err := s.CreateUser(bg, model.RegisteredUser{Name: n, Created: t0},
+			model.UserKey{Fingerprint: model.Fingerprint(fmt.Sprintf("f%d", i))})
+		must(t, err)
+		ids = append(ids, id)
+	}
+	must(t, s.AddKey(bg, model.UserKey{Fingerprint: "f9", UserID: ids[1]}))
+
+	names := func(us []model.RegisteredUser) string {
+		var out []string
+		for _, u := range us {
+			out = append(out, u.Name)
+		}
+		return strings.Join(out, ",")
+	}
+	us, err := s.UsersByIDs(bg, []model.UserID{ids[2], 999, ids[0], ids[0]})
+	must(t, err)
+	if names(us) != "Alice,Ärger" {
+		t.Fatalf("UsersByIDs = %q", names(us))
+	}
+	if us, err := s.UsersByIDs(bg, nil); err != nil || len(us) != 0 {
+		t.Fatalf("UsersByIDs(nil) = %v, %v", us, err)
+	}
+	us, err = s.UsersByNames(bg, []string{"ALICE", "nobody", "äRGER", "alice"})
+	must(t, err)
+	if names(us) != "Alice,Ärger" {
+		t.Fatalf("UsersByNames = %q", names(us))
+	}
+	// More than one query's worth of parameters.
+	many := make([]model.UserID, 0, 1200)
+	for i := 0; i < 1200; i++ {
+		many = append(many, model.UserID(1000+i))
+	}
+	many = append(many, ids[1])
+	us, err = s.UsersByIDs(bg, many)
+	must(t, err)
+	if names(us) != "bob" {
+		t.Fatalf("UsersByIDs(many) = %q", names(us))
+	}
+	us[0].Name = "mutated"
+	if u, _ := s.User(bg, ids[1]); u.Name != "bob" {
+		t.Fatal("UsersByIDs aliases store state")
+	}
+
+	counts, err := s.KeyCounts(bg)
+	must(t, err)
+	if len(counts) != 3 || counts[ids[0]] != 1 || counts[ids[1]] != 2 || counts[ids[2]] != 1 {
+		t.Fatalf("KeyCounts = %v", counts)
+	}
+
+	must(t, s.PutBlob(bg, model.Blob{Hash: hash(1), Mime: "text/plain", Data: []byte("abc"), Created: t0}))
+	must(t, s.PutBlob(bg, model.Blob{Hash: hash(2), Mime: "text/plain", Data: []byte("hello"), Created: t0}))
+	has, err := s.HasBlobs(bg, []model.Hash{hash(1), hash(3), hash(2)})
+	must(t, err)
+	if len(has) != 2 || !has[hash(1)] || !has[hash(2)] {
+		t.Fatalf("HasBlobs = %v", has)
+	}
+	// HasBlobs does not touch LastUsed.
+	info, _ := s.BlobInfo(bg)
+	for _, m := range info {
+		if !m.LastUsed.Equal(t0) {
+			t.Fatalf("HasBlobs refreshed LastUsed: %+v", m)
+		}
+	}
+	n, err := s.BlobBytes(bg)
+	must(t, err)
+	if n != 8 {
+		t.Fatalf("BlobBytes = %d, want 8", n)
 	}
 }
 
