@@ -1,0 +1,57 @@
+// The postMessage protocol between engine/client.ts (main thread) and
+// engine/serve.ts (the Worker, or the main thread with ?engine=main).
+// Requests that answer carry an id; the reply echoes it.
+
+import type { ClientCommand, CommandResult } from '../contracts/commands'
+import type { SessionId } from '../contracts/domain'
+import type {
+  BlobKind,
+  EngineEvents,
+  GateConfig,
+  IdentityInfo,
+  LocalUserSettings,
+  PlayoutSettings,
+  PositionUpdate,
+  TransmitState,
+} from '../contracts/engine'
+import type { ResultCode } from '../contracts/commands'
+import type { SessionConnectOptions } from '../net/session'
+
+export type ToWorker =
+  | { t: 'connect'; o: SessionConnectOptions }
+  | { t: 'disconnect' }
+  | { t: 'retryNow' }
+  | { t: 'wake' }
+  | { t: 'unsupported'; missing: string[] }
+  | { t: 'send'; id: number; cmd: ClientCommand }
+  | { t: 'gate'; cfg: GateConfig }
+  | { t: 'transmit'; s: TransmitState }
+  | { t: 'local'; session: SessionId; v: LocalUserSettings }
+  | { t: 'position'; p: PositionUpdate | null }
+  | { t: 'playout'; p: PlayoutSettings }
+  | { t: 'speakerPort'; session: SessionId; port: MessagePort }
+  | { t: 'capturePort'; port: MessagePort }
+  | { t: 'fetchBlob'; id: number; hash: Uint8Array }
+  | { t: 'putBlob'; id: number; kind: BlobKind; bytes: Uint8Array; mime: string; targetId?: number }
+  | { t: 'identity'; id: number }
+  | { t: 'dispose' }
+
+export interface ReplyValues {
+  send: CommandResult
+  fetchBlob: { bytes: Uint8Array; mime: string }
+  putBlob: Uint8Array
+  identity: IdentityInfo
+}
+
+export type RpcError = { code: ResultCode | 'error'; message: string }
+
+export type FromWorker =
+  | { [K in keyof EngineEvents]: { t: 'event'; k: K; e: EngineEvents[K] } }[keyof EngineEvents]
+  | { t: 'reply'; id: number; ok: true; value: unknown }
+  | { t: 'reply'; id: number; ok: false; error: RpcError }
+
+/** The subset of MessagePort / Worker / DedicatedWorkerGlobalScope both ends use. */
+export interface Endpoint {
+  postMessage(m: unknown, transfer?: Transferable[]): void
+  addEventListener(type: 'message', f: (ev: MessageEvent) => void): void
+}

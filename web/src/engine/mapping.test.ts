@@ -1,0 +1,219 @@
+import { create, fromBinary, toBinary, type MessageInitShape } from '@bufbuild/protobuf'
+import { describe, expect, it } from 'vitest'
+import { COMMAND_TYPES, type ClientCommand } from '../contracts/commands'
+import { Perm } from '../contracts/domain'
+import {
+  ClientMessageSchema,
+  Code,
+  RemoveReason,
+  ServerMessageSchema,
+  type ServerMessage,
+} from '../net/proto/gen/neo/v1/neo_pb'
+import {
+  addressFromText,
+  addressToText,
+  commandResult,
+  permFromWire,
+  serverEvent,
+  syncEvent,
+  toClientMessage,
+} from './mapping'
+
+/** Encode as the session would, decode as the server would. */
+function wire(cmd: ClientCommand) {
+  const m = create(ClientMessageSchema, { req: 1, msg: toClientMessage(cmd) })
+  return fromBinary(ClientMessageSchema, toBinary(ClientMessageSchema, m))
+}
+
+function server(init: MessageInitShape<typeof ServerMessageSchema>): ServerMessage {
+  return fromBinary(ServerMessageSchema, toBinary(ServerMessageSchema, create(ServerMessageSchema, init)))
+}
+
+const h = (n: number) => new Uint8Array(32).fill(n)
+
+// One sample per command type, and what the server must decode from it.
+const COMMANDS: { cmd: ClientCommand; expect: [string, Record<string, unknown>] }[] = [
+  {
+    cmd: {
+      type: 'userState',
+      selfMute: true,
+      channel: 4,
+      listeningAdd: [2, 3],
+      listeningVolume: { 2: 0.5 },
+      pluginContext: new Uint8Array([1, 2]),
+      pluginIdentity: 'id',
+    },
+    expect: ['userState', { session: 0, selfMute: true, channelId: 4, listeningAdd: [2, 3], listeningVolume: { 2: 0.5 }, pluginContext: new Uint8Array([1, 2]), pluginIdentity: 'id' }],
+  },
+  { cmd: { type: 'channelCreate', parent: 0, name: 'x', temporary: true }, expect: ['channelCreate', { parent: 0, name: 'x', temporary: true, maxUsers: 0 }] },
+  { cmd: { type: 'channelUpdate', channel: 3, name: 'y', linksAdd: [1] }, expect: ['channelUpdate', { channelId: 3, name: 'y', linksAdd: [1] }] },
+  { cmd: { type: 'channelRemove', channel: 3 }, expect: ['channelRemove', { channelId: 3 }] },
+  { cmd: { type: 'text', channels: [1], trees: [2], sessions: [5], message: 'hi', attachments: [h(1)] }, expect: ['text', { channelIds: [1], treeIds: [2], sessions: [5], message: 'hi', attachments: [h(1)] }] },
+  {
+    cmd: { type: 'voiceTarget', id: 3, targets: [{ sessions: [5] }, { channel: 0, group: 'admin', links: true, children: true }] },
+    expect: ['voiceTarget', { id: 3, targets: [expect.objectContaining({ sessions: [5] }), expect.objectContaining({ channelId: 0, group: 'admin', links: true, children: true })] }],
+  },
+  { cmd: { type: 'tokens', tokens: ['a', 'b'] }, expect: ['tokens', { tokens: ['a', 'b'] }] },
+  { cmd: { type: 'permissionQuery', channel: 2 }, expect: ['permissionQuery', { channelId: 2 }] },
+  { cmd: { type: 'aclGet', channel: 2 }, expect: ['aclGet', { channelId: 2 }] },
+  {
+    cmd: {
+      type: 'aclSet',
+      channel: 2,
+      inheritAcls: false,
+      groups: [{ name: 'g', inherited: false, inherit: true, inheritable: true, add: [1], remove: [2], inheritedMembers: [] }],
+      acls: [{ applyHere: true, applySubs: false, inherited: false, group: '~in', grant: Perm.Speak | Perm.Kick, deny: Perm.Enter }],
+    },
+    expect: ['aclSet', { channelId: 2, inheritAcls: false, groups: [expect.objectContaining({ name: 'g', add: [1], remove: [2] })], acls: [expect.objectContaining({ group: '~in', grant: BigInt(Perm.Speak | Perm.Kick), deny: BigInt(Perm.Enter) })] }],
+  },
+  { cmd: { type: 'queryUsers', ids: [1], names: ['bob'] }, expect: ['queryUsers', { ids: [1], names: ['bob'] }] },
+  { cmd: { type: 'kick', session: 5, reason: 'r', ban: true, banDurationS: 60 }, expect: ['kick', { session: 5, reason: 'r', ban: true, banDurationS: 60 }] },
+  { cmd: { type: 'banListGet' }, expect: ['banListGet', {}] },
+  {
+    cmd: { type: 'banListSet', bans: [{ address: '10.0.0.1', maskBits: 32, name: 'n', reason: 'r', start: 5000, durationS: 0, fingerprint: 'ab' }] },
+    expect: ['banListSet', { bans: [expect.objectContaining({ address: new Uint8Array([10, 0, 0, 1]), maskBits: 32, startUnix: 5n, fingerprint: 'ab' })] }],
+  },
+  { cmd: { type: 'register' }, expect: ['register', { session: 0 }] },
+  { cmd: { type: 'userListGet' }, expect: ['userListGet', {}] },
+  { cmd: { type: 'userListUpdate', userId: 4, remove: true }, expect: ['userListUpdate', { userId: 4, remove: true }] },
+  { cmd: { type: 'keyLinkCreate' }, expect: ['keyLinkCreate', {}] },
+  { cmd: { type: 'keyList', userId: 9 }, expect: ['keyList', { userId: 9 }] },
+  { cmd: { type: 'keyRemove', fingerprint: 'ff' }, expect: ['keyRemove', { fingerprint: 'ff' }] },
+  { cmd: { type: 'userStatsGet', session: 3, statsOnly: true }, expect: ['userStatsGet', { session: 3, statsOnly: true }] },
+  { cmd: { type: 'pluginData', receivers: [2, 3], dataId: 'pos', data: new Uint8Array([9]) }, expect: ['pluginData', { receivers: [2, 3], dataId: 'pos', data: new Uint8Array([9]) }] },
+]
+
+describe('ClientCommand -> ClientMessage', () => {
+  it('covers every command type', () => {
+    expect(COMMANDS.map((c) => c.cmd.type).sort()).toEqual([...COMMAND_TYPES].sort())
+  })
+
+  it.each(COMMANDS.map((c) => [c.cmd.type, c] as const))('%s survives the wire', (_t, c) => {
+    const m = wire(c.cmd)
+    expect(m.msg.case).toBe(c.expect[0])
+    expect(m.msg.value).toMatchObject(c.expect[1])
+  })
+
+  it('leaves unset optional fields unset', () => {
+    const m = wire({ type: 'userState', selfDeaf: true })
+    if (m.msg.case !== 'userState') throw new Error()
+    expect(m.msg.value.selfDeaf).toBe(true)
+    expect(m.msg.value.selfMute).toBeUndefined()
+    expect(m.msg.value.channelId).toBeUndefined()
+  })
+})
+
+describe('ServerMessage -> ServerEvent', () => {
+  const cases: [MessageInitShape<typeof ServerMessageSchema>, unknown][] = [
+    [{ msg: { case: 'serverConfig', value: { serverName: 's', maxBandwidth: 72000 } } }, { kind: 'config', config: expect.objectContaining({ serverName: 's', maxBandwidth: 72000 }) }],
+    [
+      { stateVersion: 12n, msg: { case: 'channelState', value: { channelId: 3, name: 'x', linksAdd: [1], actor: 2, canEnter: false } } },
+      { kind: 'channelState', version: 12, actor: 2, channel: { id: 3, name: 'x', linksAdd: [1], canEnter: false } },
+    ],
+    [{ stateVersion: 13n, msg: { case: 'channelRemoved', value: { channelId: 3, actor: 2 } } }, { kind: 'channelRemoved', id: 3, actor: 2, version: 13 }],
+    [
+      { stateVersion: 14n, msg: { case: 'userState', value: { session: 5, selfMute: true, listeningRemove: [1], avatarHash: h(2) } } },
+      { kind: 'userState', version: 14, actor: 0, user: { session: 5, selfMute: true, listeningRemove: [1], avatarHash: h(2) } },
+    ],
+    [
+      { stateVersion: 15n, msg: { case: 'userRemoved', value: { session: 5, reason: RemoveReason.KICKED, actor: 1, message: 'bye' } } },
+      { kind: 'userRemoved', session: 5, reason: 'kicked', actor: 1, message: 'bye', version: 15 },
+    ],
+    [
+      { msg: { case: 'text', value: { actor: 2, channelIds: [1], message: 'hi', attachments: [h(3)] } } },
+      { kind: 'text', message: { actor: 2, sessions: [], channels: [1], trees: [], message: 'hi', attachments: [h(3)] } },
+    ],
+    [{ msg: { case: 'permission', value: { channelId: 1, permissions: 0x8000000n | 0xfn, flush: true } } }, { kind: 'permission', channel: 1, permissions: 0x800000f, flush: true }],
+    [
+      { msg: { case: 'acl', value: { channelId: 1, inheritAcls: true, groups: [{ name: 'admin', add: [1] }], acls: [{ applyHere: true, userId: 3, grant: 0x1n }] } } },
+      { kind: 'acl', acl: { channel: 1, inheritAcls: true, groups: [expect.objectContaining({ name: 'admin', add: [1] })], acls: [{ applyHere: true, applySubs: false, inherited: false, userId: 3, grant: 1, deny: 0 }] } },
+    ],
+    [{ msg: { case: 'queryUsers', value: { ids: [1], names: ['a'] } } }, { kind: 'queryUsers', ids: [1], names: ['a'] }],
+    [
+      { msg: { case: 'banList', value: { bans: [{ address: new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 1, 2, 3, 4]), maskBits: 128, name: 'n', startUnix: 10n }] } } },
+      { kind: 'banList', bans: [{ address: '1.2.3.4', maskBits: 128, name: 'n', reason: '', start: 10000, durationS: 0 }] },
+    ],
+    [
+      { msg: { case: 'userList', value: { users: [{ userId: 1, name: 'a', lastSeenUnix: 2n, lastChannel: 3, keyCount: 1 }, { userId: 2, name: 'b' }] } } },
+      { kind: 'userList', users: [{ userId: 1, name: 'a', lastSeen: 2000, lastChannel: 3, keyCount: 1 }, { userId: 2, name: 'b', lastChannel: 0, keyCount: 0 }] },
+    ],
+    [
+      { msg: { case: 'userStats', value: { session: 4, fingerprint: 'ab', fromClient: { dgramRecv: 3, rttMs: 1.5 }, fromServer: { dgramLost: 2 }, registered: true } } },
+      { kind: 'userStats', stats: expect.objectContaining({ session: 4, fingerprint: 'ab', registered: true, fromClient: expect.objectContaining({ dgramRecv: 3, rttMs: 1.5 }), fromServer: { dgramRecv: 0, dgramLost: 2, quicRttUs: 0 } }) },
+    ],
+    [{ msg: { case: 'pluginData', value: { sender: 3, dataId: 'x', data: new Uint8Array([1]) } } }, { kind: 'pluginData', data: { sender: 3, dataId: 'x', data: new Uint8Array([1]) } }],
+    [{ msg: { case: 'keyLinkCode', value: { code: 'ABC', expiresUnix: 100n } } }, { kind: 'keyLinkCode', code: { code: 'ABC', expiresAt: 100000 } }],
+    [{ msg: { case: 'keys', value: { fingerprints: ['a', 'b'] } } }, { kind: 'keys', fingerprints: ['a', 'b'] }],
+  ]
+
+  it.each(cases.map((c) => [c[0].msg!.case!, c] as const))('%s', (_n, [init, want]) => {
+    expect(serverEvent(server(init))).toEqual(want)
+  })
+
+  it('covers every ServerMessage case (engine-owned ones map to null)', () => {
+    const oneof = ServerMessageSchema.oneofs.find((o) => o.name === 'msg')!
+    const mapped = new Set(cases.map((c) => c[0].msg!.case))
+    const own = ['serverHello', 'reject', 'serverSync', 'pong', 'result']
+    for (const f of oneof.fields) {
+      if (own.includes(f.localName)) {
+        expect(serverEvent(server({ msg: { case: f.localName, value: {} } as never }))).toBeNull()
+      } else expect(mapped.has(f.localName as never), f.localName).toBe(true)
+    }
+  })
+
+  it('builds the sync event with full channels and users', () => {
+    const ev = syncEvent({
+      info: { name: '', version: '', protocol: 1, url: '', certHashes: [], passwordRequired: false, maxUsers: 0 },
+      config: server({ msg: { case: 'serverConfig', value: { serverName: 'S', suggestPositional: true } } }).msg.value as never,
+      channels: [
+        server({ msg: { case: 'channelState', value: { channelId: 0, name: 'Root' } } }).msg.value as never,
+        server({ msg: { case: 'channelState', value: { channelId: 1, parent: 0, name: 'L', links: [2] } } }).msg.value as never,
+      ],
+      users: [server({ msg: { case: 'userState', value: { session: 7, name: 'me', channelId: 1, listening: [2] } } }).msg.value as never],
+      sync: server({ msg: { case: 'serverSync', value: { session: 7, welcomeText: 'hi', rootPermissions: 0x10000n } } }).msg.value as never,
+      stateVersion: 9n,
+      attempt: 1,
+      reconnect: false,
+    })
+    expect(ev).toMatchObject({ kind: 'sync', session: 7, welcomeText: 'hi', rootPermissions: Perm.Kick, version: 9 })
+    expect(ev.config.suggestPositional).toBe(true)
+    expect(ev.channels[0]).toEqual({ id: 0, parent: null, name: 'Root', position: 0, temporary: false, maxUsers: 0, links: [], canEnter: true, enterRestricted: false })
+    expect(ev.channels[1]).toMatchObject({ id: 1, parent: 0, links: [2] })
+    expect(ev.users[0]).toEqual({
+      session: 7, name: 'me', channel: 1, mute: false, deaf: false, suppress: false, selfMute: false, selfDeaf: false,
+      prioritySpeaker: false, recording: false, listening: [2],
+    })
+  })
+})
+
+describe('replies -> CommandResult', () => {
+  const ok = (init: MessageInitShape<typeof ServerMessageSchema>) => ({ ok: true as const, reply: server(init) })
+  it('maps typed replies and Result payloads', () => {
+    expect(commandResult({ type: 'permissionQuery', channel: 1 }, ok({ msg: { case: 'permission', value: { channelId: 1, permissions: 0xen } } }))).toEqual({ ok: true, value: { channel: 1, permissions: 14 } })
+    expect(commandResult({ type: 'channelCreate', parent: 0, name: 'x' }, ok({ msg: { case: 'result', value: { channelId: 44 } } }))).toEqual({ ok: true, value: { channel: 44 } })
+    expect(commandResult({ type: 'register' }, ok({ msg: { case: 'result', value: { session: 3 } } }))).toEqual({ ok: true, value: { session: 3 } })
+    expect(commandResult({ type: 'keyList' }, ok({ msg: { case: 'keys', value: { fingerprints: ['a'] } } }))).toEqual({ ok: true, value: ['a'] })
+    expect(commandResult({ type: 'banListGet' }, ok({ msg: { case: 'banList', value: { bans: [] } } }))).toEqual({ ok: true, value: [] })
+    expect(commandResult({ type: 'text', message: 'x' }, ok({ msg: { case: 'result', value: { code: Code.OK } } }))).toEqual({ ok: true })
+  })
+  it('passes errors through and flags malformed replies', () => {
+    const err = { ok: false as const, error: { code: 'permission-denied' as const, message: 'no', permission: 4, channel: 1 } }
+    expect(commandResult({ type: 'aclGet', channel: 1 }, err)).toEqual(err)
+    const bad = commandResult({ type: 'aclGet', channel: 1 }, ok({ msg: { case: 'result', value: {} } }))
+    expect(bad).toMatchObject({ ok: false, error: { code: 'internal' } })
+  })
+})
+
+describe('scalars', () => {
+  it('converts permission masks', () => {
+    expect(permFromWire(0x8000000n | BigInt(Perm.ResetUserContent))).toBe(0x8000000 | Perm.ResetUserContent)
+    expect(permFromWire(0xffffffffffn)).toBe(0xffffffff)
+  })
+  it('round-trips addresses', () => {
+    for (const a of ['10.1.2.3', '2001:db8::1', '::', 'fe80::1:2:3:4', '1:2:3:4:5:6:7:8']) {
+      expect(addressToText(addressFromText(a))).toBe(a)
+    }
+    expect(addressFromText('nope').length).toBe(0)
+    expect(addressToText(new Uint8Array(0))).toBeUndefined()
+  })
+})
