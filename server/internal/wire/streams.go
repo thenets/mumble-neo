@@ -1,0 +1,81 @@
+// Wave 0 (integrator) owns this file.
+
+package wire
+
+import (
+	"fmt"
+	"io"
+)
+
+// StreamKind is the first byte of every WebTransport stream; it says what the
+// stream carries.
+type StreamKind byte
+
+const (
+	// StreamControl (client-opened bidi) carries ClientMessage / ServerMessage
+	// frames. Exactly one per session, and it must be the first stream.
+	StreamControl StreamKind = 0x00
+	// StreamBlobGet (client-opened bidi): client writes one BlobGet frame;
+	// server answers with one BlobHeader frame, then the raw bytes, then FIN.
+	StreamBlobGet StreamKind = 0x01
+	// StreamBlobPut (client-opened bidi): client writes one BlobPut frame, the
+	// raw bytes and FIN; server answers with one Result frame and FIN.
+	StreamBlobPut StreamKind = 0x02
+	// StreamVoiceUp (client-opened uni) carries c->s voice datagram bodies,
+	// each prefixed by uvarint(len), for oversize frames or clients without
+	// datagram support. At most one per session.
+	StreamVoiceUp StreamKind = 0x03
+	// StreamVoiceDown (server-opened uni) carries s->c voice datagram bodies
+	// in the same framing as StreamVoiceUp.
+	StreamVoiceDown StreamKind = 0x13
+)
+
+// MaxBlobStreams is how many blob streams (fetch + upload) a session may
+// have open at once; more are reset.
+const MaxBlobStreams = 4
+
+// String names the kind for logs.
+func (k StreamKind) String() string {
+	switch k {
+	case StreamControl:
+		return "control"
+	case StreamBlobGet:
+		return "blob-get"
+	case StreamBlobPut:
+		return "blob-put"
+	case StreamVoiceUp:
+		return "voice-up"
+	case StreamVoiceDown:
+		return "voice-down"
+	}
+	return fmt.Sprintf("unknown(0x%02x)", byte(k))
+}
+
+// ClientBidi reports whether a client may open a bidirectional stream of
+// this kind.
+func (k StreamKind) ClientBidi() bool {
+	return k == StreamControl || k == StreamBlobGet || k == StreamBlobPut
+}
+
+// ClientUni reports whether a client may open a unidirectional stream of
+// this kind.
+func (k StreamKind) ClientUni() bool { return k == StreamVoiceUp }
+
+// ReadStreamKind reads the kind byte that starts a stream.
+func ReadStreamKind(r io.Reader) (StreamKind, error) {
+	if br, ok := r.(io.ByteReader); ok {
+		b, err := br.ReadByte()
+		return StreamKind(b), err
+	}
+	var b [1]byte
+	if _, err := io.ReadFull(r, b[:]); err != nil {
+		return 0, err
+	}
+	return StreamKind(b[0]), nil
+}
+
+// WriteStreamKind writes the kind byte that starts a stream.
+func WriteStreamKind(w io.Writer, k StreamKind) error {
+	_, err := w.Write([]byte{byte(k)})
+	return err
+}

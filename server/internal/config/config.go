@@ -1,0 +1,329 @@
+// Wave 0 (integrator) owns this file.
+
+// Package config is the server's configuration: one Config struct holding
+// every command-line flag (each also settable as MUMBLE_NEO_<NAME>, handled
+// by cmd/mumble-neo), its defaults and validation.
+//
+// Wave 0 owns this package; adding a flag is a contract change that goes
+// through the integrator.
+package config
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"net"
+	"net/url"
+	"os"
+	"regexp"
+	"strings"
+)
+
+// Config is the complete server configuration.
+type Config struct {
+	// Network.
+	Listen         string   // -listen: host:port for TCP (HTTPS) and UDP (HTTP/3 + WebTransport)
+	PublicURL      string   // -public-url: base URL advertised in /api/v1/info (default: derived from the request Host)
+	AllowedOrigins []string // -allowed-origins: Origins allowed to open a WebTransport session (comma separated)
+	AllowAnyOrigin bool     // -allow-any-origin: skip the Origin check (development only)
+
+	// Storage.
+	DataDir string // -data-dir: directory for neo.db, dev certificates and the ACME cache
+
+	// TLS. With none of these set the server uses a self-signed TCP
+	// certificate in DataDir plus a rotating short-lived QUIC certificate.
+	TLSCert     string   // -tls-cert: PEM certificate chain (reloaded on SIGHUP / change)
+	TLSKey      string   // -tls-key: PEM private key
+	ACMEDomains []string // -acme-domains: obtain certificates from Let's Encrypt for these names
+	ACMEEmail   string   // -acme-email: ACME account contact
+	ACMEDir     string   // -acme-directory: ACME directory URL (default Let's Encrypt production)
+
+	// Server identity and admission.
+	ServerName        string   // -server-name
+	WelcomeText       string   // -welcome-text: shown after joining (Markdown subset)
+	WelcomeTextFile   string   // -welcome-text-file: read the welcome text from a file (wins over -welcome-text)
+	ServerPassword    string   // -server-password: required from unregistered users
+	RegisteredOnly    bool     // -registered-only: refuse unregistered users
+	AdminToken        string   // -admin-token: bootstrap token (default: generated once and logged on first start)
+	AdminFingerprints []string // -admin-fingerprints: identities with immutable superuser rights
+	MaxUsers          uint32   // -max-users
+
+	// Limits.
+	MaxBandwidth           uint32 // -max-bandwidth: bits/s of voice per user
+	TextMessageLength      uint32 // -text-message-length: bytes
+	MaxAvatarBytes         uint32 // -max-avatar-bytes
+	MaxAttachmentBytes     uint32 // -max-attachment-bytes
+	MaxCommentLength       uint32 // -max-comment-length: bytes, also for channel descriptions
+	InlineTextThreshold    uint32 // -inline-text-threshold: longer comments/descriptions are sent by hash
+	MessageLimit           uint32 // -message-limit: text messages per second
+	MessageBurst           uint32 // -message-burst
+	PluginMessageLimit     uint32 // -plugin-message-limit: plugin messages per second
+	PluginMessageBurst     uint32 // -plugin-message-burst
+	ChannelNestingLimit    uint32 // -channel-nesting-limit
+	ChannelCountLimit      uint32 // -channel-count-limit
+	MaxListenersPerChannel uint32 // -max-listeners-per-channel: 0 = unlimited
+	MaxListenersPerUser    uint32 // -max-listeners-per-user: 0 = unlimited
+	UsernameRegex          string // -username-regex
+	ChannelNameRegex       string // -channel-name-regex
+	DefaultChannel         uint32 // -default-channel: where new users land
+	RememberChannel        bool   // -remember-channel: registered users return to their last channel
+
+	// Client suggestions.
+	AllowRecording    bool // -allow-recording
+	SuggestPositional bool // -suggest-positional
+	SuggestPushToTalk bool // -suggest-push-to-talk
+
+	// Logging.
+	LogLevel  string // -log-level: debug, info, warn, error
+	LogFormat string // -log-format: text or json
+
+	// Development.
+	WebDir string // -web-dir: serve the SPA from this directory instead of the embedded build
+}
+
+// Default returns the configuration used when no flag is given.
+func Default() Config {
+	return Config{
+		Listen:                 ":8443",
+		DataDir:                "data",
+		ServerName:             "mumble-neo",
+		MaxUsers:               100,
+		MaxBandwidth:           72000,
+		TextMessageLength:      5000,
+		MaxAvatarBytes:         128 << 10,
+		MaxAttachmentBytes:     4 << 20,
+		MaxCommentLength:       5000,
+		InlineTextThreshold:    128,
+		MessageLimit:           1,
+		MessageBurst:           5,
+		PluginMessageLimit:     4,
+		PluginMessageBurst:     15,
+		ChannelNestingLimit:    10,
+		ChannelCountLimit:      1000,
+		MaxListenersPerChannel: 0,
+		MaxListenersPerUser:    0,
+		UsernameRegex:          `[ \-=\w\[\]\{\}\(\)\@\|\.]+`,
+		ChannelNameRegex:       `[ \-=\w\#\[\]\{\}\(\)\@\|]+`,
+		DefaultChannel:         0,
+		RememberChannel:        true,
+		LogLevel:               "info",
+		LogFormat:              "text",
+	}
+}
+
+// RegisterFlags defines every flag on fs, bound to c, with c's current values
+// as defaults (call it on a Default() config). -version and -healthcheck are
+// not here: they are actions, defined by cmd/mumble-neo.
+func (c *Config) RegisterFlags(fs *flag.FlagSet) {
+	fs.StringVar(&c.Listen, "listen", c.Listen, "host:port for HTTPS (TCP) and HTTP/3 + WebTransport (UDP)")
+	fs.StringVar(&c.PublicURL, "public-url", c.PublicURL, "base URL advertised to clients (default: derived from the request Host)")
+	fs.Var((*listValue)(&c.AllowedOrigins), "allowed-origins", "comma-separated Origins allowed to connect (default: same host only)")
+	fs.BoolVar(&c.AllowAnyOrigin, "allow-any-origin", c.AllowAnyOrigin, "accept any Origin (development only)")
+	fs.StringVar(&c.DataDir, "data-dir", c.DataDir, "directory for neo.db, development certificates and the ACME cache")
+
+	fs.StringVar(&c.TLSCert, "tls-cert", c.TLSCert, "PEM certificate chain (reloaded on SIGHUP or change)")
+	fs.StringVar(&c.TLSKey, "tls-key", c.TLSKey, "PEM private key for -tls-cert")
+	fs.Var((*listValue)(&c.ACMEDomains), "acme-domains", "comma-separated domain names to get certificates for via ACME")
+	fs.StringVar(&c.ACMEEmail, "acme-email", c.ACMEEmail, "ACME account contact e-mail")
+	fs.StringVar(&c.ACMEDir, "acme-directory", c.ACMEDir, "ACME directory URL (default: Let's Encrypt production)")
+
+	fs.StringVar(&c.ServerName, "server-name", c.ServerName, "server display name")
+	fs.StringVar(&c.WelcomeText, "welcome-text", c.WelcomeText, "welcome text shown after joining")
+	fs.StringVar(&c.WelcomeTextFile, "welcome-text-file", c.WelcomeTextFile, "read the welcome text from this file")
+	fs.StringVar(&c.ServerPassword, "server-password", c.ServerPassword, "password required from unregistered users")
+	fs.BoolVar(&c.RegisteredOnly, "registered-only", c.RegisteredOnly, "only admit registered users")
+	fs.StringVar(&c.AdminToken, "admin-token", c.AdminToken, "admin bootstrap token (default: generated and logged on first start)")
+	fs.Var((*listValue)(&c.AdminFingerprints), "admin-fingerprints", "comma-separated identity fingerprints with superuser rights")
+	uintVar(fs, &c.MaxUsers, "max-users", "maximum concurrent users")
+
+	uintVar(fs, &c.MaxBandwidth, "max-bandwidth", "maximum voice bandwidth per user, bits per second")
+	uintVar(fs, &c.TextMessageLength, "text-message-length", "maximum text message length, bytes")
+	uintVar(fs, &c.MaxAvatarBytes, "max-avatar-bytes", "maximum avatar size, bytes")
+	uintVar(fs, &c.MaxAttachmentBytes, "max-attachment-bytes", "maximum attachment size, bytes")
+	uintVar(fs, &c.MaxCommentLength, "max-comment-length", "maximum comment / channel description length, bytes")
+	uintVar(fs, &c.InlineTextThreshold, "inline-text-threshold", "comments/descriptions longer than this are sent by hash")
+	uintVar(fs, &c.MessageLimit, "message-limit", "text messages per second per user")
+	uintVar(fs, &c.MessageBurst, "message-burst", "text message burst per user")
+	uintVar(fs, &c.PluginMessageLimit, "plugin-message-limit", "plugin messages per second per user")
+	uintVar(fs, &c.PluginMessageBurst, "plugin-message-burst", "plugin message burst per user")
+	uintVar(fs, &c.ChannelNestingLimit, "channel-nesting-limit", "maximum channel depth")
+	uintVar(fs, &c.ChannelCountLimit, "channel-count-limit", "maximum number of channels")
+	uintVar(fs, &c.MaxListenersPerChannel, "max-listeners-per-channel", "maximum listeners per channel (0 = unlimited)")
+	uintVar(fs, &c.MaxListenersPerUser, "max-listeners-per-user", "maximum channels one user may listen to (0 = unlimited)")
+	fs.StringVar(&c.UsernameRegex, "username-regex", c.UsernameRegex, "regular expression a username must match entirely")
+	fs.StringVar(&c.ChannelNameRegex, "channel-name-regex", c.ChannelNameRegex, "regular expression a channel name must match entirely")
+	uintVar(fs, &c.DefaultChannel, "default-channel", "channel id new users join")
+	fs.BoolVar(&c.RememberChannel, "remember-channel", c.RememberChannel, "registered users rejoin their last channel")
+
+	fs.BoolVar(&c.AllowRecording, "allow-recording", c.AllowRecording, "allow clients to record")
+	fs.BoolVar(&c.SuggestPositional, "suggest-positional", c.SuggestPositional, "suggest clients enable positional audio")
+	fs.BoolVar(&c.SuggestPushToTalk, "suggest-push-to-talk", c.SuggestPushToTalk, "suggest clients use push-to-talk")
+
+	fs.StringVar(&c.LogLevel, "log-level", c.LogLevel, "debug, info, warn or error")
+	fs.StringVar(&c.LogFormat, "log-format", c.LogFormat, "text or json")
+	fs.StringVar(&c.WebDir, "web-dir", c.WebDir, "serve the web client from this directory instead of the embedded build (development)")
+}
+
+// TLSMode says where certificates come from.
+type TLSMode string
+
+const (
+	// TLSDev: self-signed TCP certificate + rotating QUIC certificate whose
+	// hashes are published in /api/v1/info.
+	TLSDev TLSMode = "dev"
+	// TLSFiles: -tls-cert / -tls-key for both listeners.
+	TLSFiles TLSMode = "files"
+	// TLSACME: autocert for -acme-domains on both listeners.
+	TLSACME TLSMode = "acme"
+)
+
+// TLSMode reports the configured certificate source.
+func (c *Config) TLSMode() TLSMode {
+	switch {
+	case len(c.ACMEDomains) > 0:
+		return TLSACME
+	case c.TLSCert != "" || c.TLSKey != "":
+		return TLSFiles
+	}
+	return TLSDev
+}
+
+// Validate checks the configuration for contradictions and malformed values.
+// It does no I/O (WelcomeTextFile is read by Welcome).
+func (c *Config) Validate() error {
+	var errs []error
+	bad := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
+
+	if _, _, err := net.SplitHostPort(c.Listen); err != nil {
+		bad("-listen %q: %v", c.Listen, err)
+	}
+	if c.PublicURL != "" {
+		u, err := url.Parse(c.PublicURL)
+		if err != nil || u.Scheme != "https" || u.Host == "" {
+			bad("-public-url %q: must be an https:// URL", c.PublicURL)
+		}
+	}
+	for _, o := range c.AllowedOrigins {
+		u, err := url.Parse(o)
+		if err != nil || u.Scheme == "" || u.Host == "" || (u.Path != "" && u.Path != "/") {
+			bad("-allowed-origins: %q is not an origin (scheme://host[:port])", o)
+		}
+	}
+	if c.DataDir == "" {
+		bad("-data-dir must not be empty")
+	}
+	if (c.TLSCert == "") != (c.TLSKey == "") {
+		bad("-tls-cert and -tls-key must be given together")
+	}
+	if len(c.ACMEDomains) > 0 && c.TLSCert != "" {
+		bad("-acme-domains and -tls-cert are mutually exclusive")
+	}
+	if c.ServerName == "" {
+		bad("-server-name must not be empty")
+	}
+	for _, fp := range c.AdminFingerprints {
+		if !isFingerprint(fp) {
+			bad("-admin-fingerprints: %q is not a 64-character lowercase hex SHA-256", fp)
+		}
+	}
+	if c.MaxUsers == 0 {
+		bad("-max-users must be at least 1")
+	}
+	if c.MaxBandwidth < 8000 {
+		bad("-max-bandwidth %d is below the 8000 bit/s minimum", c.MaxBandwidth)
+	}
+	if c.TextMessageLength == 0 || c.TextMessageLength > 200000 {
+		bad("-text-message-length must be between 1 and 200000")
+	}
+	if c.MaxCommentLength == 0 || c.MaxCommentLength > 200000 {
+		bad("-max-comment-length must be between 1 and 200000")
+	}
+	if c.MaxAvatarBytes > 16<<20 || c.MaxAttachmentBytes > 256<<20 {
+		bad("-max-avatar-bytes (<= 16 MiB) or -max-attachment-bytes (<= 256 MiB) too large")
+	}
+	if c.MessageBurst == 0 || c.PluginMessageBurst == 0 {
+		bad("-message-burst and -plugin-message-burst must be at least 1")
+	}
+	if c.ChannelNestingLimit == 0 || c.ChannelCountLimit == 0 {
+		bad("-channel-nesting-limit and -channel-count-limit must be at least 1")
+	}
+	if _, err := CompileFull(c.UsernameRegex); err != nil {
+		bad("-username-regex: %v", err)
+	}
+	if _, err := CompileFull(c.ChannelNameRegex); err != nil {
+		bad("-channel-name-regex: %v", err)
+	}
+	switch c.LogLevel {
+	case "debug", "info", "warn", "error":
+	default:
+		bad("-log-level %q: want debug, info, warn or error", c.LogLevel)
+	}
+	switch c.LogFormat {
+	case "text", "json":
+	default:
+		bad("-log-format %q: want text or json", c.LogFormat)
+	}
+	return errors.Join(errs...)
+}
+
+// Welcome returns the welcome text, reading WelcomeTextFile when set.
+func (c *Config) Welcome() (string, error) {
+	if c.WelcomeTextFile == "" {
+		return c.WelcomeText, nil
+	}
+	b, err := os.ReadFile(c.WelcomeTextFile)
+	if err != nil {
+		return "", fmt.Errorf("-welcome-text-file: %w", err)
+	}
+	return string(b), nil
+}
+
+// CompileFull compiles expr anchored so it must match the whole string.
+func CompileFull(expr string) (*regexp.Regexp, error) {
+	return regexp.Compile(`^(?:` + expr + `)$`)
+}
+
+func isFingerprint(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// listValue is a comma-separated flag.Value. Setting it replaces the list.
+type listValue []string
+
+func (l *listValue) String() string { return strings.Join(*l, ",") }
+
+func (l *listValue) Set(s string) error {
+	*l = nil
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			*l = append(*l, p)
+		}
+	}
+	return nil
+}
+
+// uint32Value is a flag.Value for uint32 fields.
+type uint32Value uint32
+
+func (u *uint32Value) String() string { return fmt.Sprint(uint32(*u)) }
+
+func (u *uint32Value) Set(s string) error {
+	var v uint64
+	if _, err := fmt.Sscan(s, &v); err != nil || v > 0xffffffff || strings.TrimSpace(s) != fmt.Sprint(v) {
+		return fmt.Errorf("want an unsigned 32-bit integer")
+	}
+	*u = uint32Value(v)
+	return nil
+}
+
+func uintVar(fs *flag.FlagSet, p *uint32, name, usage string) {
+	fs.Var((*uint32Value)(p), name, usage)
+}

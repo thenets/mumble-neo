@@ -1,0 +1,539 @@
+// Package memstore is an in-memory store.Store for tests. It implements the
+// full contract (see store.Store) with deep copies so callers cannot alias
+// its state.
+//
+// Wave 1 (agent 2: store) owns this file and may rewrite it; it must keep
+// passing storetest.
+package memstore
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/mumble-neo/server/internal/model"
+	"github.com/mumble-neo/server/internal/store"
+)
+
+// Store is the in-memory implementation.
+type Store struct {
+	mu       sync.Mutex
+	closed   bool
+	meta     map[string]string
+	config   map[string]string
+	channels map[model.ChannelID]model.Channel
+	links    map[model.ChannelLink]struct{}
+	acls     map[model.ChannelID]model.ChannelACL
+	users    map[model.UserID]model.RegisteredUser
+	nextUser model.UserID
+	keys     map[model.Fingerprint]model.UserKey
+	bans     []model.Ban
+	blobs    map[model.Hash]model.Blob
+}
+
+var _ store.Store = (*Store)(nil)
+
+// New returns an empty store holding only the root channel.
+func New() *Store {
+	return &Store{
+		meta:     map[string]string{},
+		config:   map[string]string{},
+		channels: map[model.ChannelID]model.Channel{model.RootChannel: {ID: model.RootChannel, Name: "Root", InheritACL: true}},
+		links:    map[model.ChannelLink]struct{}{},
+		acls:     map[model.ChannelID]model.ChannelACL{},
+		users:    map[model.UserID]model.RegisteredUser{},
+		nextUser: 1,
+		keys:     map[model.Fingerprint]model.UserKey{},
+		blobs:    map[model.Hash]model.Blob{},
+	}
+}
+
+func (s *Store) lock() error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return store.ErrClosed
+	}
+	return nil
+}
+
+// Close implements store.Store.
+func (s *Store) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+	return nil
+}
+
+// GetMeta implements store.Store.
+func (s *Store) GetMeta(_ context.Context, key string) (string, error) {
+	if err := s.lock(); err != nil {
+		return "", err
+	}
+	defer s.mu.Unlock()
+	v, ok := s.meta[key]
+	if !ok {
+		return "", store.ErrNotFound
+	}
+	return v, nil
+}
+
+// SetMeta implements store.Store.
+func (s *Store) SetMeta(_ context.Context, key, value string) error {
+	if err := s.lock(); err != nil {
+		return err
+	}
+	defer s.mu.Unlock()
+	s.meta[key] = value
+	return nil
+}
+
+// DeleteMeta implements store.Store.
+func (s *Store) DeleteMeta(_ context.Context, key string) error {
+	if err := s.lock(); err != nil {
+		return err
+	}
+	defer s.mu.Unlock()
+	delete(s.meta, key)
+	return nil
+}
+
+// ConfigValues implements store.Store.
+func (s *Store) ConfigValues(context.Context) (map[string]string, error) {
+	if err := s.lock(); err != nil {
+		return nil, err
+	}
+	defer s.mu.Unlock()
+	out := make(map[string]string, len(s.config))
+	for k, v := range s.config {
+		out[k] = v
+	}
+	return out, nil
+}
+
+// SetConfigValue implements store.Store.
+func (s *Store) SetConfigValue(_ context.Context, key, value string) error {
+	if err := s.lock(); err != nil {
+		return err
+	}
+	defer s.mu.Unlock()
+	s.config[key] = value
+	return nil
+}
+
+// DeleteConfigValue implements store.Store.
+func (s *Store) DeleteConfigValue(_ context.Context, key string) error {
+	if err := s.lock(); err != nil {
+		return err
+	}
+	defer s.mu.Unlock()
+	delete(s.config, key)
+	return nil
+}
+
+// Channels implements store.Store.
+func (s *Store) Channels(context.Context) ([]model.Channel, error) {
+	if err := s.lock(); err != nil {
+		return nil, err
+	}
+	defer s.mu.Unlock()
+	out := make([]model.Channel, 0, len(s.channels))
+	for _, c := range s.channels {
+		out = append(out, c)
+	}
+	slices.SortFunc(out, func(a, b model.Channel) int { return int(a.ID) - int(b.ID) })
+	return out, nil
+}
+
+// PutChannel implements store.Store.
+func (s *Store) PutChannel(_ context.Context, ch model.Channel) error {
+	if ch.Temporary {
+		return store.ErrConflict
+	}
+	if err := s.lock(); err != nil {
+		return err
+	}
+	defer s.mu.Unlock()
+	if ch.ID == model.RootChannel {
+		ch.Parent = model.RootChannel
+	}
+	s.channels[ch.ID] = ch
+	return nil
+}
+
+// DeleteChannels implements store.Store.
+func (s *Store) DeleteChannels(_ context.Context, ids []model.ChannelID) error {
+	if slices.Contains(ids, model.RootChannel) {
+		return store.ErrConflict
+	}
+	if err := s.lock(); err != nil {
+		return err
+	}
+	defer s.mu.Unlock()
+	for _, id := range ids {
+		delete(s.channels, id)
+		delete(s.acls, id)
+		for l := range s.links {
+			if l.A == id || l.B == id {
+				delete(s.links, l)
+			}
+		}
+	}
+	return nil
+}
+
+// Links implements store.Store.
+func (s *Store) Links(context.Context) ([]model.ChannelLink, error) {
+	if err := s.lock(); err != nil {
+		return nil, err
+	}
+	defer s.mu.Unlock()
+	out := make([]model.ChannelLink, 0, len(s.links))
+	for l := range s.links {
+		out = append(out, l)
+	}
+	slices.SortFunc(out, func(a, b model.ChannelLink) int {
+		if a.A != b.A {
+			return int(a.A) - int(b.A)
+		}
+		return int(a.B) - int(b.B)
+	})
+	return out, nil
+}
+
+// AddLink implements store.Store.
+func (s *Store) AddLink(_ context.Context, l model.ChannelLink) error {
+	if err := s.lock(); err != nil {
+		return err
+	}
+	defer s.mu.Unlock()
+	if _, ok := s.channels[l.A]; !ok {
+		return store.ErrNotFound
+	}
+	if _, ok := s.channels[l.B]; !ok {
+		return store.ErrNotFound
+	}
+	s.links[l.Normalize()] = struct{}{}
+	return nil
+}
+
+// RemoveLink implements store.Store.
+func (s *Store) RemoveLink(_ context.Context, l model.ChannelLink) error {
+	if err := s.lock(); err != nil {
+		return err
+	}
+	defer s.mu.Unlock()
+	delete(s.links, l.Normalize())
+	return nil
+}
+
+func copyACL(a model.ChannelACL) model.ChannelACL {
+	out := model.ChannelACL{InheritACL: a.InheritACL, Entries: slices.Clone(a.Entries)}
+	for _, g := range a.Groups {
+		g.Add = slices.Clone(g.Add)
+		g.Remove = slices.Clone(g.Remove)
+		out.Groups = append(out.Groups, g)
+	}
+	return out
+}
+
+// ACLs implements store.Store.
+func (s *Store) ACLs(context.Context) (map[model.ChannelID]model.ChannelACL, error) {
+	if err := s.lock(); err != nil {
+		return nil, err
+	}
+	defer s.mu.Unlock()
+	out := make(map[model.ChannelID]model.ChannelACL, len(s.acls))
+	for id, a := range s.acls {
+		out[id] = copyACL(a)
+	}
+	return out, nil
+}
+
+// SetACL implements store.Store.
+func (s *Store) SetACL(_ context.Context, ch model.ChannelID, acl model.ChannelACL) error {
+	if err := s.lock(); err != nil {
+		return err
+	}
+	defer s.mu.Unlock()
+	c, ok := s.channels[ch]
+	if !ok {
+		return store.ErrNotFound
+	}
+	c.InheritACL = acl.InheritACL
+	s.channels[ch] = c
+	s.acls[ch] = copyACL(acl)
+	return nil
+}
+
+func (s *Store) nameTaken(name string, except model.UserID) bool {
+	for _, u := range s.users {
+		if u.ID != except && strings.EqualFold(u.Name, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// CreateUser implements store.Store.
+func (s *Store) CreateUser(_ context.Context, u model.RegisteredUser, key model.UserKey) (model.UserID, error) {
+	if err := s.lock(); err != nil {
+		return 0, err
+	}
+	defer s.mu.Unlock()
+	if s.nameTaken(u.Name, 0) {
+		return 0, store.ErrConflict
+	}
+	if _, ok := s.keys[key.Fingerprint]; ok {
+		return 0, store.ErrConflict
+	}
+	u.ID = s.nextUser
+	s.nextUser++
+	s.users[u.ID] = u
+	key.UserID = u.ID
+	key.SPKI = slices.Clone(key.SPKI)
+	s.keys[key.Fingerprint] = key
+	return u.ID, nil
+}
+
+// User implements store.Store.
+func (s *Store) User(_ context.Context, id model.UserID) (model.RegisteredUser, error) {
+	if err := s.lock(); err != nil {
+		return model.RegisteredUser{}, err
+	}
+	defer s.mu.Unlock()
+	u, ok := s.users[id]
+	if !ok {
+		return model.RegisteredUser{}, store.ErrNotFound
+	}
+	return u, nil
+}
+
+// UserByName implements store.Store.
+func (s *Store) UserByName(_ context.Context, name string) (model.RegisteredUser, error) {
+	if err := s.lock(); err != nil {
+		return model.RegisteredUser{}, err
+	}
+	defer s.mu.Unlock()
+	for _, u := range s.users {
+		if strings.EqualFold(u.Name, name) {
+			return u, nil
+		}
+	}
+	return model.RegisteredUser{}, store.ErrNotFound
+}
+
+// Users implements store.Store.
+func (s *Store) Users(context.Context) ([]model.RegisteredUser, error) {
+	if err := s.lock(); err != nil {
+		return nil, err
+	}
+	defer s.mu.Unlock()
+	out := make([]model.RegisteredUser, 0, len(s.users))
+	for _, u := range s.users {
+		out = append(out, u)
+	}
+	slices.SortFunc(out, func(a, b model.RegisteredUser) int { return int(a.ID) - int(b.ID) })
+	return out, nil
+}
+
+// UpdateUser implements store.Store.
+func (s *Store) UpdateUser(_ context.Context, u model.RegisteredUser) error {
+	if err := s.lock(); err != nil {
+		return err
+	}
+	defer s.mu.Unlock()
+	old, ok := s.users[u.ID]
+	if !ok {
+		return store.ErrNotFound
+	}
+	if s.nameTaken(u.Name, u.ID) {
+		return store.ErrConflict
+	}
+	u.Created = old.Created
+	s.users[u.ID] = u
+	return nil
+}
+
+// DeleteUser implements store.Store.
+func (s *Store) DeleteUser(_ context.Context, id model.UserID) error {
+	if err := s.lock(); err != nil {
+		return err
+	}
+	defer s.mu.Unlock()
+	if _, ok := s.users[id]; !ok {
+		return store.ErrNotFound
+	}
+	delete(s.users, id)
+	for fp, k := range s.keys {
+		if k.UserID == id {
+			delete(s.keys, fp)
+		}
+	}
+	for ch, a := range s.acls {
+		a.Entries = slices.DeleteFunc(a.Entries, func(e model.ACLEntry) bool { return e.HasUser && e.UserID == id })
+		for i := range a.Groups {
+			a.Groups[i].Add = slices.DeleteFunc(a.Groups[i].Add, func(u model.UserID) bool { return u == id })
+			a.Groups[i].Remove = slices.DeleteFunc(a.Groups[i].Remove, func(u model.UserID) bool { return u == id })
+		}
+		s.acls[ch] = a
+	}
+	return nil
+}
+
+// TouchUsers implements store.Store.
+func (s *Store) TouchUsers(_ context.Context, seen []model.UserSeen) error {
+	if err := s.lock(); err != nil {
+		return err
+	}
+	defer s.mu.Unlock()
+	for _, t := range seen {
+		if u, ok := s.users[t.UserID]; ok {
+			u.LastSeen, u.LastChannel = t.LastSeen, t.LastChannel
+			s.users[t.UserID] = u
+		}
+	}
+	return nil
+}
+
+// AddKey implements store.Store.
+func (s *Store) AddKey(_ context.Context, k model.UserKey) error {
+	if err := s.lock(); err != nil {
+		return err
+	}
+	defer s.mu.Unlock()
+	if _, ok := s.users[k.UserID]; !ok {
+		return store.ErrNotFound
+	}
+	if _, ok := s.keys[k.Fingerprint]; ok {
+		return store.ErrConflict
+	}
+	k.SPKI = slices.Clone(k.SPKI)
+	s.keys[k.Fingerprint] = k
+	return nil
+}
+
+// KeyByFingerprint implements store.Store.
+func (s *Store) KeyByFingerprint(_ context.Context, fp model.Fingerprint) (model.UserKey, error) {
+	if err := s.lock(); err != nil {
+		return model.UserKey{}, err
+	}
+	defer s.mu.Unlock()
+	k, ok := s.keys[fp]
+	if !ok {
+		return model.UserKey{}, store.ErrNotFound
+	}
+	k.SPKI = slices.Clone(k.SPKI)
+	return k, nil
+}
+
+// UserKeys implements store.Store.
+func (s *Store) UserKeys(_ context.Context, id model.UserID) ([]model.UserKey, error) {
+	if err := s.lock(); err != nil {
+		return nil, err
+	}
+	defer s.mu.Unlock()
+	var out []model.UserKey
+	for _, k := range s.keys {
+		if k.UserID == id {
+			k.SPKI = slices.Clone(k.SPKI)
+			out = append(out, k)
+		}
+	}
+	slices.SortFunc(out, func(a, b model.UserKey) int { return strings.Compare(string(a.Fingerprint), string(b.Fingerprint)) })
+	return out, nil
+}
+
+// RemoveKey implements store.Store.
+func (s *Store) RemoveKey(_ context.Context, fp model.Fingerprint) error {
+	if err := s.lock(); err != nil {
+		return err
+	}
+	defer s.mu.Unlock()
+	k, ok := s.keys[fp]
+	if !ok {
+		return store.ErrNotFound
+	}
+	n := 0
+	for _, o := range s.keys {
+		if o.UserID == k.UserID {
+			n++
+		}
+	}
+	if n <= 1 {
+		return store.ErrConflict
+	}
+	delete(s.keys, fp)
+	return nil
+}
+
+// Bans implements store.Store.
+func (s *Store) Bans(context.Context) ([]model.Ban, error) {
+	if err := s.lock(); err != nil {
+		return nil, err
+	}
+	defer s.mu.Unlock()
+	return slices.Clone(s.bans), nil
+}
+
+// SetBans implements store.Store.
+func (s *Store) SetBans(_ context.Context, bans []model.Ban) error {
+	if err := s.lock(); err != nil {
+		return err
+	}
+	defer s.mu.Unlock()
+	s.bans = slices.Clone(bans)
+	return nil
+}
+
+// PutBlob implements store.Store.
+func (s *Store) PutBlob(_ context.Context, b model.Blob) error {
+	if err := s.lock(); err != nil {
+		return err
+	}
+	defer s.mu.Unlock()
+	if _, ok := s.blobs[b.Hash]; ok {
+		return nil
+	}
+	b.Data = slices.Clone(b.Data)
+	s.blobs[b.Hash] = b
+	return nil
+}
+
+// GetBlob implements store.Store.
+func (s *Store) GetBlob(_ context.Context, h model.Hash) (model.Blob, error) {
+	if err := s.lock(); err != nil {
+		return model.Blob{}, err
+	}
+	defer s.mu.Unlock()
+	b, ok := s.blobs[h]
+	if !ok {
+		return model.Blob{}, store.ErrNotFound
+	}
+	b.Data = slices.Clone(b.Data)
+	return b, nil
+}
+
+// BlobInfo implements store.Store.
+func (s *Store) BlobInfo(context.Context) ([]store.BlobMeta, error) {
+	if err := s.lock(); err != nil {
+		return nil, err
+	}
+	defer s.mu.Unlock()
+	out := make([]store.BlobMeta, 0, len(s.blobs))
+	for _, b := range s.blobs {
+		out = append(out, store.BlobMeta{Hash: b.Hash, Mime: b.Mime, Size: int64(len(b.Data)), Created: b.Created})
+	}
+	return out, nil
+}
+
+// DeleteBlob implements store.Store.
+func (s *Store) DeleteBlob(_ context.Context, h model.Hash) error {
+	if err := s.lock(); err != nil {
+		return err
+	}
+	defer s.mu.Unlock()
+	delete(s.blobs, h)
+	return nil
+}
