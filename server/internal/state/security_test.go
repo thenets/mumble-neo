@@ -3,6 +3,7 @@ package state
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"net/netip"
 	"sync"
@@ -86,6 +87,31 @@ type countingStore struct {
 	*memstore.Store
 	mu                          sync.Mutex
 	getBlob, hasBlobs, userByID int
+	userKeys                    int
+	failDeleteMeta, failSetACL  bool
+}
+
+var errInjected = errors.New("injected store failure")
+
+func (s *countingStore) UserKeys(ctx context.Context, id model.UserID) ([]model.UserKey, error) {
+	s.mu.Lock()
+	s.userKeys++
+	s.mu.Unlock()
+	return s.Store.UserKeys(ctx, id)
+}
+
+func (s *countingStore) DeleteMeta(ctx context.Context, key string) error {
+	if s.failDeleteMeta {
+		return errInjected
+	}
+	return s.Store.DeleteMeta(ctx, key)
+}
+
+func (s *countingStore) SetACL(ctx context.Context, ch model.ChannelID, acl model.ChannelACL) error {
+	if s.failSetACL {
+		return errInjected
+	}
+	return s.Store.SetACL(ctx, ch, acl)
 }
 
 func (s *countingStore) GetBlob(ctx context.Context, h model.Hash) (model.Blob, error) {
@@ -254,5 +280,102 @@ func TestSuperuserAccountProtected(t *testing.T) {
 	}
 	if res, _ := h.tryJoin("eve", withPassword("secret")); res.Reject.GetReason() != pb.RejectReason_REJECT_REASON_REGISTERED_ONLY {
 		t.Fatalf("registered-only does not apply to others: %+v", res)
+	}
+}
+
+// banFor matches an address with an IPv6 zone against a ban prefix.
+func TestBanForZonedAddress(t *testing.T) {
+	h := newHarness(t, nil)
+	if st := h.a.replaceBans([]model.Ban{{Address: netip.MustParsePrefix("fe80::/64"), Start: h.now}}); st != nil {
+		t.Fatal(st)
+	}
+	if _, ok := h.a.banFor(fpOf("x"), netip.MustParseAddr("fe80::1%eth0")); !ok {
+		t.Fatal("zoned address escapes its ban")
+	}
+}
+
+// Kick-banning a registered user bans every key of the account and voids
+// its pending link codes.
+func TestKickBanRegisteredBansAccount(t *testing.T) {
+	h := newHarness(t, nil)
+	_, mod := h.join("mod")
+	h.admin(mod)
+	_, victim := h.join("victim")
+	uid := h.register(mod, victim)
+	if err := h.st.AddKey(ctxT(t), model.UserKey{Fingerprint: fpOf("victim-phone"), UserID: uid}); err != nil {
+		t.Fatal(err)
+	}
+	code, _ := h.a.newLinkCode(uid)
+	if c := h.kick(mod, &pb.Kick{Session: uint32(victim.session), Ban: true, Reason: "spam"}); c != pb.Code_CODE_OK {
+		t.Fatalf("kick-ban: %v", c)
+	}
+	res, _ := h.tryJoin("victim", withFP(fpOf("victim-phone")), withAddr("198.51.100.7"))
+	if res.Reject.GetReason() != pb.RejectReason_REJECT_REASON_BANNED {
+		t.Fatalf("other key of the banned account: %+v", res)
+	}
+	if _, ok := h.a.peekLinkCode(code); ok {
+		t.Fatal("link code of the banned account still redeemable")
+	}
+	// An unregistered victim is banned by fingerprint and address only.
+	_, other := h.join("other", withAddr("203.0.113.9"))
+	n := len(h.a.bans)
+	if c := h.kick(mod, &pb.Kick{Session: uint32(other.session), Ban: true}); c != pb.Code_CODE_OK || len(h.a.bans) != n+1 {
+		t.Fatalf("kick-ban unregistered: %v, %d bans", c, len(h.a.bans))
+	}
+}
+
+// A bootstrap token that cannot be spent fails the admission and grants
+// nothing.
+func TestBootstrapSpendFailureRejects(t *testing.T) {
+	h, cs := newCountingHarness(t)
+	tok := h.a.BootstrapToken()
+	if tok == "" {
+		t.Fatal("no bootstrap token armed")
+	}
+	cs.failDeleteMeta = true
+	res, _ := h.tryJoin("boss", withAuth(func(a *pb.Authenticate) { a.AdminBootstrapToken = tok }))
+	if res.Session != 0 {
+		t.Fatal("admitted although the token could not be spent")
+	}
+	if admins := h.rootAdmins(); len(admins) != 0 {
+		t.Fatalf("admin granted: %v", admins)
+	}
+}
+
+// When storing the creator's admin group fails, the channel is created
+// without it in memory too.
+func TestChannelCreatorAdminGroupNotAppliedOnStoreFailure(t *testing.T) {
+	h, cs := newCountingHarness(t)
+	register(t, h.st, "carol")
+	_, carol := h.join("carol")
+	if carol.userID == model.NoUser {
+		t.Fatal("carol not registered")
+	}
+	h.grantRoot(model.PermMakeChannel)
+	cs.failSetACL = true
+	r := h.do(carol, &pb.ChannelCreate{Parent: 0, Name: "mine"}).GetResult()
+	if r.GetCode() != pb.Code_CODE_OK {
+		t.Fatalf("create: %v", r)
+	}
+	if g := h.a.chans[model.ChannelID(r.ChannelId)].acl.Groups; len(g) != 0 {
+		t.Fatalf("admin group applied in memory only: %+v", g)
+	}
+}
+
+// UserListGet counts keys with one query, not one per user.
+func TestUserListGetBatchedKeyCounts(t *testing.T) {
+	h, cs := newCountingHarness(t)
+	_, admin := h.join("admin")
+	h.admin(admin)
+	for _, n := range []string{"a", "b", "c", "d"} {
+		register(t, h.st, n)
+	}
+	cs.userKeys = 0
+	m := h.regDo(admin, &pb.UserListGet{})
+	if l := m.GetUserList(); l == nil || len(l.Users) != 4 || l.Users[0].KeyCount != 1 {
+		t.Fatalf("UserList: %v", m)
+	}
+	if cs.userKeys != 0 {
+		t.Fatalf("%d per-user key lookups", cs.userKeys)
 	}
 }

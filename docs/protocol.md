@@ -205,12 +205,17 @@ Example: authority `h:1`, challenge `AA×32`, server_id `BB×16`:
 The same fingerprint already online is disconnected with
 `REMOVE_REASON_REPLACED` (close `204`) and the new session proceeds.
 
+`Kick{ban: true}` bans the target's fingerprint and address; when the target
+is registered it also bans every other key of the account (fingerprint only)
+and voids the account's pending key link codes.
+
 ### Bootstrap admin
 
 On first start with an empty database the server logs a one-time
 `admin_bootstrap_token` (or uses `-admin-token`). The first identity to
 present it in `Authenticate.admin_bootstrap_token` is registered and added to
-the root channel's `admin` group; the token is then spent.
+the root channel's `admin` group; the token is spent first, and if it cannot
+be spent the admission fails with `INVALID_LINK_CODE`.
 `-admin-fingerprints` grants immutable superuser rights (`PermAll`, cannot be
 kicked, banned or edited). Bans never apply to a superuser's fingerprint or
 address, and `BanListSet` refuses a new entry naming a superuser's

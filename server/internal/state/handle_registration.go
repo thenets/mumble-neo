@@ -69,13 +69,13 @@ func (a *Actor) handleUserListGet(k *call, m *pb.UserListGet) *Status {
 		return storeStatus("list users", err)
 	}
 	slices.SortFunc(users, func(x, y model.RegisteredUser) int { return int(x.ID) - int(y.ID) })
+	counts, err := a.store().KeyCounts(ctx)
+	if err != nil {
+		return storeStatus("count keys", err)
+	}
 	out := &pb.UserList{Users: make([]*pb.UserList_Entry, 0, len(users))}
 	for _, u := range users {
-		keys, err := a.store().UserKeys(ctx, u.ID)
-		if err != nil {
-			return storeStatus("list keys", err)
-		}
-		e := &pb.UserList_Entry{UserId: uint32(u.ID), Name: u.Name, LastChannel: uint32(u.LastChannel), KeyCount: uint32(len(keys))}
+		e := &pb.UserList_Entry{UserId: uint32(u.ID), Name: u.Name, LastChannel: uint32(u.LastChannel), KeyCount: uint32(counts[u.ID])}
 		if online := a.clientsOfUser(u.ID); len(online) > 0 {
 			e.LastChannel = uint32(online[0].channel)
 		} else if !u.LastSeen.IsZero() {
@@ -340,12 +340,15 @@ func registrationCredentials(a *Actor, adm *Admission) *pb.Reject {
 			}
 			adm.User = &u
 		}
-		if err := a.grantAdmin(adm.User.ID); err != nil {
-			a.log.Error("state: bootstrap admin group", "user", adm.User.ID, "err", err)
-			return invalid("could not grant admin")
-		}
+		// Spent first: a token that cannot be spent grants nothing.
 		if err := a.spendBootstrapToken(); err != nil {
 			a.log.Error("state: spend bootstrap token", "err", err)
+			return invalid("could not redeem the admin bootstrap token")
+		}
+		if err := a.grantAdmin(adm.User.ID); err != nil {
+			a.log.Error("state: bootstrap admin group", "user", adm.User.ID, "err", err)
+			a.rearmBootstrapToken(tok)
+			return invalid("could not grant admin")
 		}
 		a.aclChanged()
 		a.log.Warn("admin bootstrap token redeemed", "user_id", adm.User.ID, "name", adm.User.Name,

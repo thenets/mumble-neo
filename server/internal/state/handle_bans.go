@@ -4,11 +4,13 @@ package state
 
 import (
 	"fmt"
+	"net/netip"
 	"slices"
 	"time"
 
 	"github.com/mumble-neo/server/internal/model"
 	"github.com/mumble-neo/server/internal/pb"
+	"github.com/mumble-neo/server/internal/store"
 )
 
 // handleKick handles Kick: Kick (and Ban when ban is set) in root; protected
@@ -46,8 +48,25 @@ func (a *Actor) handleKick(k *call, m *pb.Kick) *Status {
 		if t.addr.IsValid() {
 			b.Address = hostPrefix(t.addr)
 		}
-		if st := a.replaceBans(append(slices.Clone(a.bans), b)); st != nil {
+		bans := append(slices.Clone(a.bans), b)
+		if t.userID != model.NoUser {
+			// A registered user is banned with every key of the account.
+			extra, st := a.accountKeyBans(t, b)
+			if st != nil {
+				return st
+			}
+			bans = append(bans, extra...)
+		}
+		if st := a.replaceBans(bans); st != nil {
 			return st
+		}
+		if t.userID != model.NoUser {
+			a.dropLinkCodes(t.userID)
+			for _, c := range a.clientsOfUser(t.userID) {
+				if c != t && c != k.c && protected(k.c, c) == nil {
+					a.removeBy(c, pb.RemoveReason_REMOVE_REASON_BANNED, m.Reason, k.c.session, 0)
+				}
+			}
 		}
 		reason = pb.RemoveReason_REMOVE_REASON_BANNED
 	}
@@ -100,6 +119,28 @@ func (a *Actor) handleBanListSet(k *call, m *pb.BanListSet) *Status {
 		}
 	}
 	return nil
+}
+
+// accountKeyBans returns a fingerprint-only copy of b for every other key
+// of t's account.
+func (a *Actor) accountKeyBans(t *client, b model.Ban) ([]model.Ban, *Status) {
+	ctx, cancel := a.storeCtx()
+	defer cancel()
+	keys, err := a.store().UserKeys(ctx, t.userID)
+	if err != nil {
+		return nil, storeStatus("list keys", err)
+	}
+	var out []model.Ban
+	for _, key := range keys {
+		fp := store.NormFingerprint(key.Fingerprint)
+		if fp == t.fingerprint || a.superFPs[fp] {
+			continue
+		}
+		kb := b
+		kb.Address, kb.Fingerprint = netip.Prefix{}, fp
+		out = append(out, kb)
+	}
+	return out, nil
 }
 
 // hasFingerprintBan reports whether the current ban list already names fp
