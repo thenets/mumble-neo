@@ -1,0 +1,591 @@
+package session
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/mumble-neo/server/internal/identity"
+	"github.com/mumble-neo/server/internal/model"
+	"github.com/mumble-neo/server/internal/pb"
+	"github.com/mumble-neo/server/internal/ratelimit"
+	"github.com/mumble-neo/server/internal/state"
+	"github.com/mumble-neo/server/internal/transport"
+	"github.com/mumble-neo/server/internal/voice"
+	"github.com/mumble-neo/server/internal/wire"
+)
+
+// Control flood limit for messages other than Ping (always free), text
+// (message_limit/burst) and plugin data (plugin_message_limit/burst).
+const (
+	controlRate  = 20
+	controlBurst = 100
+)
+
+// maxBatch bounds how many queued bytes the writer joins into one Write.
+const maxBatch = 256 << 10
+
+// fallbackQueue is the per-session 0x13 voice fallback queue (frames).
+const fallbackQueue = 64
+
+var errFallbackFull = errors.New("session: voice fallback queue full")
+
+// conn is one session. It implements state.Conn.
+type conn struct {
+	m   *Manager
+	s   transport.Session
+	log *slog.Logger
+	ctx context.Context
+
+	ctrl transport.Stream
+	out  chan []byte
+
+	closeOnce sync.Once
+	closeReq  chan struct{}
+	closeCode wire.CloseCode
+	closeMsg  string
+	wdone     chan struct{}
+
+	session  atomic.Uint32
+	maxDgram atomic.Int64
+
+	fbOnce   sync.Once
+	fbQ      chan []byte
+	fbFailed atomic.Bool
+
+	dgRecv atomic.Uint32
+	blobs  chan struct{}
+	sink   *sink
+}
+
+var _ state.Conn = (*conn)(nil)
+
+func newConn(m *Manager, s transport.Session) *conn {
+	c := &conn{
+		m:        m,
+		s:        s,
+		ctx:      s.Context(),
+		log:      m.log.With("remote", s.RemoteAddr().String()),
+		out:      make(chan []byte, m.opts.OutboundQueue),
+		closeReq: make(chan struct{}),
+		wdone:    make(chan struct{}),
+		blobs:    make(chan struct{}, wire.MaxBlobStreams),
+		fbQ:      make(chan []byte, fallbackQueue),
+	}
+	c.sink = &sink{c: c}
+	return c
+}
+
+// --- state.Conn ------------------------------------------------------------
+
+// Send implements state.Conn: it never blocks.
+func (c *conn) Send(frame []byte) bool {
+	select {
+	case <-c.closeReq:
+		return true // closing: drop silently
+	default:
+	}
+	select {
+	case c.out <- frame:
+		return true
+	default:
+		return false
+	}
+}
+
+// Voice implements state.Conn.
+func (c *conn) Voice() voice.Sink { return c.sink }
+
+// Stats implements state.Conn.
+func (c *conn) Stats() state.ConnStats {
+	return state.ConnStats{DatagramsRecv: c.dgRecv.Load(), RTT: c.s.RTT()}
+}
+
+// Close implements state.Conn: the writer flushes what is queued, lingers
+// briefly so the client reads it, then closes the session with code.
+func (c *conn) Close(code wire.CloseCode, msg string) {
+	c.closeOnce.Do(func() {
+		c.closeCode, c.closeMsg = code, msg
+		close(c.closeReq)
+	})
+}
+
+// --- writer ------------------------------------------------------------------
+
+func (c *conn) writer() {
+	defer close(c.wdone)
+	var batch []byte
+	write := func(deadline time.Duration) bool {
+		if len(batch) == 0 {
+			return true
+		}
+		_ = c.ctrl.SetWriteDeadline(time.Now().Add(deadline))
+		_, err := c.ctrl.Write(batch)
+		batch = batch[:0]
+		if err != nil {
+			c.log.Debug("session: control write failed", "err", err)
+			return false
+		}
+		return true
+	}
+	collect := func() {
+		for len(batch) < maxBatch {
+			select {
+			case f := <-c.out:
+				batch = append(batch, f...)
+			default:
+				return
+			}
+		}
+	}
+	for {
+		select {
+		case f := <-c.out:
+			batch = append(batch[:0], f...)
+			collect()
+			if !write(10 * time.Second) {
+				c.Close(wire.CloseInternal, "control stream write failed")
+				c.finishClose(false)
+				return
+			}
+		case <-c.closeReq:
+			for {
+				collect()
+				if len(batch) == 0 || !write(time.Second) {
+					break
+				}
+			}
+			c.finishClose(true)
+			return
+		case <-c.ctx.Done():
+			return
+		}
+	}
+}
+
+// finishClose closes the session with the requested code, after lingering
+// (up to rejectLinger, or until the client closes) when frames were flushed.
+func (c *conn) finishClose(linger bool) {
+	if linger {
+		t := time.NewTimer(rejectLinger)
+		select {
+		case <-t.C:
+		case <-c.ctx.Done():
+		}
+		t.Stop()
+	}
+	_ = c.s.CloseWithError(c.closeCode, c.closeMsg)
+}
+
+// --- lifecycle -----------------------------------------------------------------
+
+func (c *conn) serve() {
+	start := time.Now()
+	actx, cancel := context.WithTimeout(c.ctx, c.m.opts.HelloTimeout)
+	kind, str, err := c.s.AcceptStream(actx)
+	cancel()
+	if err != nil {
+		_ = c.s.CloseWithError(wire.RejectCode(pb.RejectReason_REJECT_REASON_AUTH_TIMEOUT), "no control stream")
+		return
+	}
+	if kind != wire.StreamControl {
+		str.CancelRead(transport.StreamCodeBadKind)
+		str.CancelWrite(transport.StreamCodeBadKind)
+		_ = c.s.CloseWithError(wire.CloseProtocolError, "the first stream must be the control stream")
+		return
+	}
+	c.ctrl = str
+	go c.writer()
+	defer func() {
+		// Whatever happened, the session ends here.
+		c.Close(wire.CloseNormal, "")
+		<-c.wdone
+		_ = c.s.CloseWithError(c.closeCode, c.closeMsg)
+	}()
+
+	r := wire.NewReader(str)
+	sess, hello, ok := c.handshake(r, start)
+	if !ok {
+		return
+	}
+	c.session.Store(uint32(sess))
+	c.m.admitted.Add(1)
+	defer c.m.admitted.Add(-1)
+	if c.m.opts.Authenticated != nil {
+		c.m.opts.Authenticated(c.s)
+	}
+	c.log = c.log.With("session", sess)
+	_ = hello
+
+	go c.readDatagrams(sess)
+	go c.acceptUni(sess)
+	go c.acceptBidi(sess)
+	reason, msg := c.readControl(r, sess)
+	c.leave(sess, reason, msg)
+}
+
+// leave tells the actor the session is gone.
+func (c *conn) leave(sess model.SessionID, reason pb.RemoveReason, msg string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = c.m.actor.Submit(ctx, &state.Leave{Session: sess, Reason: reason, Message: msg})
+}
+
+func isTimeout(err error) bool {
+	var ne net.Error
+	return errors.Is(err, os.ErrDeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout())
+}
+
+// rejectWith sends Reject and closes with 100+reason.
+func (c *conn) rejectWith(rj *pb.Reject) {
+	if frame, err := wire.EncodeFrame(&pb.ServerMessage{Msg: &pb.ServerMessage_Reject{Reject: rj}}); err == nil {
+		c.Send(frame)
+	}
+	c.Close(wire.RejectCode(rj.Reason), rj.Message)
+}
+
+// handshake runs Hello -> ServerHello -> Authenticate -> Join.
+func (c *conn) handshake(r *wire.Reader, start time.Time) (model.SessionID, *pb.Hello, bool) {
+	timeout := func() {
+		c.rejectWith(&pb.Reject{Reason: pb.RejectReason_REJECT_REASON_AUTH_TIMEOUT, Message: "handshake timed out"})
+	}
+	readMsg := func(deadline time.Time) (*pb.ClientMessage, bool) {
+		_ = c.ctrl.SetReadDeadline(deadline)
+		var m pb.ClientMessage
+		if err := r.Read(&m); err != nil {
+			switch {
+			case isTimeout(err):
+				timeout()
+			case errors.Is(err, wire.ErrFrameTooLarge):
+				c.Close(wire.CloseFrameTooLarge, "control frame too large")
+			default:
+				c.Close(wire.CloseNormal, "")
+			}
+			return nil, false
+		}
+		return &m, true
+	}
+
+	m, ok := readMsg(start.Add(c.m.opts.HelloTimeout))
+	if !ok {
+		return 0, nil, false
+	}
+	hello := m.GetHello()
+	if hello == nil {
+		c.Close(wire.CloseProtocolError, "expected Hello")
+		return 0, nil, false
+	}
+	if hello.ProtoMajor != 1 {
+		c.rejectWith(&pb.Reject{Reason: pb.RejectReason_REJECT_REASON_WRONG_VERSION,
+			Message: fmt.Sprintf("protocol %d is not supported (server speaks 1)", hello.ProtoMajor)})
+		return 0, nil, false
+	}
+	n := int64(hello.MaxDatagramSize)
+	if n > wire.MaxVoiceDatagram {
+		n = wire.MaxVoiceDatagram
+	}
+	c.maxDgram.Store(n)
+
+	challenge := make([]byte, identity.ChallengeSize)
+	_, _ = rand.Read(challenge)
+	sh := &pb.ServerMessage{Msg: &pb.ServerMessage_ServerHello{ServerHello: &pb.ServerHello{
+		ProtoMajor:       1,
+		ServerVersion:    c.m.opts.Version,
+		Challenge:        challenge,
+		ServerId:         c.m.serverID,
+		PasswordRequired: c.m.cfg.ServerPassword != "",
+	}}}
+	frame, err := wire.EncodeFrame(sh)
+	if err != nil || !c.Send(frame) {
+		c.Close(wire.CloseInternal, "could not send ServerHello")
+		return 0, nil, false
+	}
+
+	m, ok = readMsg(time.Now().Add(c.m.opts.AuthTimeout))
+	if !ok {
+		return 0, nil, false
+	}
+	auth := m.GetAuthenticate()
+	if auth == nil {
+		c.Close(wire.CloseProtocolError, "expected Authenticate")
+		return 0, nil, false
+	}
+	_ = c.ctrl.SetReadDeadline(time.Time{})
+	badSig := func(why string) (model.SessionID, *pb.Hello, bool) {
+		c.log.Debug("session: bad signature", "why", why)
+		c.rejectWith(&pb.Reject{Reason: pb.RejectReason_REJECT_REASON_BAD_SIGNATURE, Message: "identity verification failed"})
+		return 0, nil, false
+	}
+	if auth.KeyType != pb.KeyType_KEY_TYPE_ECDSA_P256_SHA256 {
+		return badSig("key type")
+	}
+	norm := identity.NormalizeAuthority(c.s.Authority())
+	if err := identity.Verify(auth.PublicKeySpki, identity.Transcript(norm, challenge, c.m.serverID), auth.Signature); err != nil {
+		raw := c.s.Authority()
+		if raw == norm || identity.Verify(auth.PublicKeySpki, identity.Transcript(raw, challenge, c.m.serverID), auth.Signature) != nil {
+			return badSig(err.Error())
+		}
+	}
+
+	done := make(chan state.JoinResult, 1)
+	join := &state.Join{
+		Conn:        c,
+		Hello:       hello,
+		Auth:        auth,
+		Fingerprint: identity.Fingerprint(auth.PublicKeySpki),
+		PublicKey:   auth.PublicKeySpki,
+		Addr:        c.s.RemoteAddr().Addr().Unmap(),
+		Done:        done,
+	}
+	if err := c.m.actor.Submit(c.ctx, join); err != nil {
+		c.Close(wire.RemoveCode(pb.RemoveReason_REMOVE_REASON_SHUTDOWN), "server shutting down")
+		return 0, nil, false
+	}
+	var res state.JoinResult
+	select {
+	case res = <-done:
+	case <-c.ctx.Done():
+		// The actor may still admit us; the Leave below undoes it.
+		go func() {
+			if r := <-done; r.Session != 0 {
+				c.leave(r.Session, pb.RemoveReason_REMOVE_REASON_LEFT, "")
+			}
+		}()
+		return 0, nil, false
+	case <-c.m.actor.Done():
+		return 0, nil, false
+	}
+	switch {
+	case res.Reject != nil:
+		c.rejectWith(res.Reject)
+		return 0, nil, false
+	case res.Err != nil:
+		c.log.Error("session: join failed", "err", res.Err)
+		c.Close(wire.CloseInternal, "internal error")
+		return 0, nil, false
+	}
+	return res.Session, hello, true
+}
+
+// readControl reads requests until the stream ends; it returns why.
+func (c *conn) readControl(r *wire.Reader, sess model.SessionID) (pb.RemoveReason, string) {
+	cfg := c.m.cfg
+	text := ratelimit.New(float64(cfg.MessageLimit), int(cfg.MessageBurst))
+	plugin := ratelimit.New(float64(cfg.PluginMessageLimit), int(cfg.PluginMessageBurst))
+	flood := ratelimit.New(controlRate, controlBurst)
+	for {
+		m := &pb.ClientMessage{}
+		if err := r.Read(m); err != nil {
+			switch {
+			case errors.Is(err, wire.ErrFrameTooLarge):
+				c.Close(wire.CloseFrameTooLarge, "control frame too large")
+				return pb.RemoveReason_REMOVE_REASON_PROTOCOL_ERROR, "control frame too large"
+			case errors.Is(err, io.EOF) || c.ctx.Err() != nil:
+				return pb.RemoveReason_REMOVE_REASON_LEFT, ""
+			case isTimeout(err):
+				return pb.RemoveReason_REMOVE_REASON_TIMEOUT, "connection timed out"
+			case errors.Is(err, io.ErrUnexpectedEOF):
+				return pb.RemoveReason_REMOVE_REASON_LEFT, ""
+			default:
+				if c.ctx.Err() == nil && isDecodeError(err) {
+					c.Close(wire.RemoveCode(pb.RemoveReason_REMOVE_REASON_PROTOCOL_ERROR), "malformed control message")
+					return pb.RemoveReason_REMOVE_REASON_PROTOCOL_ERROR, "malformed control message"
+				}
+				return pb.RemoveReason_REMOVE_REASON_LEFT, ""
+			}
+		}
+		now := time.Now()
+		var b *ratelimit.Bucket
+		switch m.Msg.(type) {
+		case *pb.ClientMessage_Ping:
+		case *pb.ClientMessage_Text:
+			b = text
+		case *pb.ClientMessage_PluginData:
+			b = plugin
+		default:
+			b = flood
+		}
+		if b != nil && !b.Allow(now) {
+			if m.Req != 0 {
+				res := &pb.ServerMessage{Req: m.Req, Msg: &pb.ServerMessage_Result{Result: &pb.Result{
+					Code: pb.Code_CODE_RATE_LIMITED, Message: "rate limited",
+				}}}
+				if frame, err := wire.EncodeFrame(res); err == nil {
+					c.Send(frame)
+				}
+			}
+			continue
+		}
+		if err := c.m.actor.Submit(c.ctx, &state.Request{Session: sess, Msg: m}); err != nil {
+			return pb.RemoveReason_REMOVE_REASON_LEFT, ""
+		}
+	}
+}
+
+// isDecodeError reports whether err came from protobuf decoding (as opposed
+// to the stream ending or being reset).
+func isDecodeError(err error) bool {
+	return strings.Contains(err.Error(), "proto:")
+}
+
+// --- datagrams and voice ---------------------------------------------------------
+
+func (c *conn) readDatagrams(sess model.SessionID) {
+	for {
+		b, err := c.s.ReceiveDatagram(c.ctx)
+		if err != nil {
+			return
+		}
+		if len(b) == 0 {
+			continue
+		}
+		switch b[0] >> 4 {
+		case wire.TypePing:
+			if len(b) == wire.PingSize {
+				_ = c.s.SendDatagram(b)
+			}
+		case wire.TypeVoice:
+			c.dgRecv.Add(1)
+			_ = c.m.router.Route(sess, b)
+		}
+	}
+}
+
+func (c *conn) acceptUni(sess model.SessionID) {
+	var have atomic.Bool
+	for {
+		kind, rs, err := c.s.AcceptUniStream(c.ctx)
+		if err != nil {
+			return
+		}
+		if kind != wire.StreamVoiceUp || !have.CompareAndSwap(false, true) {
+			rs.CancelRead(transport.StreamCodeBadKind)
+			continue
+		}
+		go func() {
+			r := bufio.NewReader(rs)
+			buf := make([]byte, 0, 1500)
+			for {
+				body, err := wire.ReadVoiceStreamBody(r, buf)
+				if err != nil {
+					if !errors.Is(err, io.EOF) && c.ctx.Err() == nil {
+						rs.CancelRead(transport.StreamCodeBadKind)
+					}
+					return
+				}
+				buf = body[:0]
+				_ = c.m.router.Route(sess, body)
+			}
+		}()
+	}
+}
+
+func (c *conn) acceptBidi(sess model.SessionID) {
+	for {
+		kind, str, err := c.s.AcceptStream(c.ctx)
+		if err != nil {
+			return
+		}
+		switch kind {
+		case wire.StreamControl:
+			str.CancelRead(transport.StreamCodeBadKind)
+			str.CancelWrite(transport.StreamCodeBadKind)
+			c.Close(wire.CloseProtocolError, "second control stream")
+			return
+		case wire.StreamBlobGet, wire.StreamBlobPut:
+			select {
+			case c.blobs <- struct{}{}:
+			default:
+				str.CancelRead(transport.StreamCodeRefused)
+				str.CancelWrite(transport.StreamCodeRefused)
+				continue
+			}
+			go func() {
+				defer func() { <-c.blobs }()
+				c.m.opts.Blobs.ServeBlob(c.ctx, &BlobStream{
+					Kind: kind, Stream: str, Reader: wire.NewReader(str), Session: sess, Manager: c.m,
+				})
+			}()
+		default:
+			str.CancelRead(transport.StreamCodeBadKind)
+			str.CancelWrite(transport.StreamCodeBadKind)
+		}
+	}
+}
+
+// sink implements voice.Sink for one session.
+type sink struct{ c *conn }
+
+var _ voice.Sink = (*sink)(nil)
+
+// SendDatagram implements voice.Sink.
+func (k *sink) SendDatagram(b []byte) error {
+	err := k.c.s.SendDatagram(b)
+	if errors.Is(err, transport.ErrDatagramTooLarge) {
+		return fmt.Errorf("%w (%w)", voice.ErrDatagramTooLarge, err)
+	}
+	return err
+}
+
+// MaxDatagramSize implements voice.Sink.
+func (k *sink) MaxDatagramSize() int { return int(k.c.maxDgram.Load()) }
+
+// SendFallback implements voice.Sink: it queues b for the lazily opened 0x13
+// stream and never blocks.
+func (k *sink) SendFallback(b []byte) error {
+	c := k.c
+	if c.fbFailed.Load() {
+		return errFallbackFull
+	}
+	c.fbOnce.Do(func() { go c.fallbackWriter() })
+	select {
+	case c.fbQ <- wire.AppendVoiceStreamBody(nil, b):
+		return nil
+	default:
+		return errFallbackFull
+	}
+}
+
+func (c *conn) fallbackWriter() {
+	out, err := c.s.OpenUniStream(wire.StreamVoiceDown)
+	if err != nil {
+		c.fbFailed.Store(true)
+		c.log.Debug("session: open voice fallback stream", "err", err)
+		return
+	}
+	defer out.Close()
+	var batch []byte
+	for {
+		select {
+		case <-c.ctx.Done():
+			return
+		case f := <-c.fbQ:
+			batch = append(batch[:0], f...)
+		drain:
+			for len(batch) < 64<<10 {
+				select {
+				case f := <-c.fbQ:
+					batch = append(batch, f...)
+				default:
+					break drain
+				}
+			}
+			_ = out.SetWriteDeadline(time.Now().Add(2 * time.Second))
+			if _, err := out.Write(batch); err != nil {
+				c.fbFailed.Store(true)
+				out.CancelWrite(0)
+				return
+			}
+		}
+	}
+}

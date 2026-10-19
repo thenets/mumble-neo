@@ -3,11 +3,14 @@ package voiceprobe
 import (
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/mumble-neo/server/internal/opus"
 )
 
 func TestFrameRoundTrip(t *testing.T) {
 	f := Frame(3, 0xDEADBEEF)
-	if len(f) != Size || f[0] != 11<<3 {
+	if len(f) != Size || f[0] != 19<<3 {
 		t.Fatalf("frame % x", f)
 	}
 	if !Verify(3, f) || Verify(4, f) {
@@ -43,5 +46,12 @@ func TestFrameRoundTrip(t *testing.T) {
 	}
 	if !strings.Contains(Describe([]byte{1, 2}), "2 bytes") {
 		t.Fatal(Describe([]byte{1, 2}))
+	}
+}
+
+func TestFrameIsTwentyMilliseconds(t *testing.T) {
+	d, err := opus.Duration(Frame(1, 0))
+	if err != nil || d != 20*time.Millisecond {
+		t.Fatalf("probe frame declares %v (%v), want 20ms", d, err)
 	}
 }

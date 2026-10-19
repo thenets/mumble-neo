@@ -8,11 +8,7 @@ import "github.com/mumble-neo/server/internal/pb"
 // invalidates its permission cache, sends PermissionInfo{flush}.
 func (a *Actor) handleTokensSet(k *call, m *pb.TokensSet) *Status { return unimplemented("TokensSet") }
 
-// handlePermissionQuery handles PermissionQuery: replies PermissionInfo for
-// the channel.
-func (a *Actor) handlePermissionQuery(k *call, m *pb.PermissionQuery) *Status {
-	return unimplemented("PermissionQuery")
-}
+// handlePermissionQuery lives in handle_users.go (core, Wave 2).
 
 // handleAclGet handles AclGet: Write on the channel; replies AclState
 // (inherited entries/groups included).

@@ -1,16 +1,15 @@
-// Wave 1 (agent 3: transport/ certs/ web/ cmd/) owns this file. Wave 2
-// replaces newBackend's body; nothing else in cmd/ needs to change.
+// Wave 1 (agent 3: transport/ certs/ web/ cmd/) owns this file; Wave 2
+// (agent 8) replaced newBackend with the session manager.
 
 package main
 
 import (
 	"context"
 	"log/slog"
-	"time"
 
 	"github.com/mumble-neo/server/internal/config"
+	"github.com/mumble-neo/server/internal/session"
 	"github.com/mumble-neo/server/internal/transport"
-	"github.com/mumble-neo/server/internal/wire"
 )
 
 // Backend is the session layer the server runs behind the transport: the
@@ -44,32 +43,17 @@ type BackendEnv struct {
 // BackendFactory builds the Backend. ctx ends when the server shuts down.
 type BackendFactory func(ctx context.Context, env BackendEnv) (Backend, error)
 
-// newBackend is the factory main uses.
-//
-// TODO(Wave 2): open the store (sqlite in cfg.DataDir), start the state
-// actor and voice router, and return a Backend wrapping session.NewManager
-// with Options.Authenticated = env.Authenticated.
-var newBackend BackendFactory = newUnimplementedBackend
+// newBackend is the factory main uses: the session manager over the sqlite
+// store in cfg.DataDir, the state actor and the voice router.
+var newBackend BackendFactory = newSessionBackend
 
-// unimplementedBackend accepts the control stream and closes the session
-// with wire.CloseUnimplemented, so clients get a clean, recognisable refusal
-// until the session layer exists.
-type unimplementedBackend struct{ log *slog.Logger }
-
-func newUnimplementedBackend(_ context.Context, env BackendEnv) (Backend, error) {
-	env.Logger.Warn("session layer not implemented yet: every WebTransport session is closed with code 4 (unimplemented)")
-	return unimplementedBackend{log: env.Logger}, nil
+func newSessionBackend(ctx context.Context, env BackendEnv) (Backend, error) {
+	return session.Start(ctx, session.Options{
+		Config:        env.Config,
+		Version:       env.Version,
+		Authenticated: env.Authenticated,
+		Logger:        env.Logger,
+	})
 }
 
-func (b unimplementedBackend) ServeSession(s transport.Session) {
-	ctx, cancel := context.WithTimeout(s.Context(), 10*time.Second)
-	defer cancel()
-	if _, _, err := s.AcceptStream(ctx); err != nil {
-		_ = s.CloseWithError(wire.CloseProtocolError, "no control stream")
-		return
-	}
-	_ = s.CloseWithError(wire.CloseUnimplemented, "session handling is not implemented yet")
-}
-
-func (unimplementedBackend) StoreOK() bool { return true }
-func (unimplementedBackend) Close() error  { return nil }
+var _ Backend = (*session.Manager)(nil)
