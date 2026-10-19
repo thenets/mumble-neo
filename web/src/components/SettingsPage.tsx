@@ -1,71 +1,59 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import type { Settings, MicMode } from '../settings/store'
-import { LEVEL_MAX_DB, LEVEL_MIN_DB, fractionToDb, dbToFraction, type VadState } from '../audio/gate'
+// Wave 2 (agent 10: UI core) owns this file.
+//
+// Settings: a full-surface page. The channel rail and the roster are gone
+// and the left column is a table of contents for the sections; the voice bar
+// stays, because connection state and mic controls are not channel context.
+// Every row binds to something real (settings/schema.ts for the stored
+// shape); read-only rows show what the session owns and are plain text, not
+// disabled inputs.
 
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { dbToFraction, fractionToDb, LEVEL_MAX_DB, LEVEL_MIN_DB } from '../audio/gate'
+import { keyLabel } from '../input/hotkeys'
+import { useApp } from '../state/app'
+import { openDialog } from '../state/dialogs'
+import { useIdentity, useLevel, useStats } from '../state/stats'
+import { setUi } from '../state/ui'
+import { forgetPasswords, JITTER_MAX_RANGE, JITTER_MIN_RANGE, type MicMode, type Settings } from '../settings/store'
+import { useSettings } from '../settings/useSettings'
+
+type SetFn = <K extends keyof Settings>(key: K, value: Settings[K]) => void
 interface CommonProps {
   settings: Settings
-  set: <K extends keyof Settings>(key: K, value: Settings[K]) => void
+  set: SetFn
 }
-
-/* ═══════════════════════════════════════════════════════════════════════════
- * Settings page.
- *
- * A full-surface page: the channel rail and the member roster are both absent,
- * and the left column becomes a table of contents for the sections themselves.
- * The voice bar stays, because connection state and mic controls are not
- * channel context.
- *
- * Rows are grouped by cost rather than by feature. Everything here binds to
- * something real — see web/src/settings/store.ts for the shape and
- * web/src/audio/gate.ts for the gate.
- * ═══════════════════════════════════════════════════════════════════════════ */
 
 const SECTIONS = [
-  { id: 'profile', label: 'Profile' },
-  { id: 'voice', label: 'Voice' },
-  { id: 'text', label: 'Text & chat' },
-  { id: 'appearance', label: 'Appearance' },
-  { id: 'connection', label: 'Connection' },
+  { id: 'profile', label: 'Profile', rows: 3 },
+  { id: 'voice', label: 'Voice', rows: 7 },
+  { id: 'playback', label: 'Playback', rows: 3 },
+  { id: 'shortcuts', label: 'Shortcuts', rows: 3 },
+  { id: 'text', label: 'Text & chat', rows: 4 },
+  { id: 'appearance', label: 'Appearance', rows: 3 },
+  { id: 'identity', label: 'Identity', rows: 3 },
+  { id: 'connection', label: 'Connection', rows: 4 },
+  { id: 'diagnostics', label: 'Audio diagnostics', rows: 1 },
 ] as const
 
-interface Props extends CommonProps {
-  /** Session-owned values, read rather than stored. */
-  transport: string
-  connected: boolean
-  rttMs?: number
-  /** The browser identity's fingerprint, shown read-only. */
-  fingerprint?: string
-  vad: VadState
-  micMode: MicMode
-  onOpenDiagnostics: () => void
-  onForgetServers: () => void
-  onReset: () => void
-  onClose: () => void
-}
+export function SettingsPage() {
+  const { settings, set, reset } = useSettings()
+  const section = useTocSection(SECTIONS.map((s) => s.id))
+  const close = () => setUi({ view: 'conversation' })
 
-export function SettingsPage({
-  settings,
-  set,
-  transport,
-  connected,
-  rttMs,
-  fingerprint,
-  vad,
-  micMode,
-  onOpenDiagnostics,
-  onForgetServers,
-  onReset,
-  onClose,
-}: Props) {
-  const sections = SECTIONS
-  const section = useTocSection(sections.map((s) => s.id))
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !document.querySelector('.modal, .context-menu')) close()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   return (
     <div className="settings-layout">
       <nav className="toc" aria-label="Settings sections">
-        <div className="toc-header">Sections</div>
+        <div className="toc-header">Settings</div>
         <div className="toc-scroll">
-          {sections.map((s) => (
+          {SECTIONS.map((s) => (
             <button
               key={s.id}
               type="button"
@@ -74,9 +62,7 @@ export function SettingsPage({
               onClick={() => section.goTo(s.id)}
             >
               <span className="toc-item-name">{s.label}</span>
-              <span className="toc-count">
-                {s.id === 'voice' ? 8 : s.id === 'profile' ? 3 : 4}
-              </span>
+              <span className="toc-count">{s.rows}</span>
             </button>
           ))}
         </div>
@@ -87,35 +73,30 @@ export function SettingsPage({
           <span className="name">Settings</span>
           <span className="spacer"></span>
           <span className="topic">Saved to this browser</span>
-          <button className="control" onClick={onClose} aria-label="Back to conversation" title="Back to conversation">
+          <button className="control" type="button" onClick={close} aria-label="Back to conversation" title="Back to conversation">
             ✕
           </button>
         </div>
 
         <div className="settings-scroll" ref={section.scrollerRef}>
           <div className="settings">
-            {/* Nothing in this app persists today, so the page says where state
-                actually lives rather than implying an account. */}
             <div className="local-note">
               <span aria-hidden="true">ℹ️</span>
               <span>
-                <strong>These settings live in this browser only.</strong> Mumble Neo stores nothing on
-                the server and reads no account. Clearing site data resets everything below.
+                <strong>These settings live in this browser only.</strong> The server keeps your registration and comment,
+                nothing else. Clearing site data resets everything below, and your identity with it.
               </span>
             </div>
 
-            <ProfileSection settings={settings} set={set} fingerprint={fingerprint} />
-            <VoiceSection settings={settings} set={set} vad={vad} micMode={micMode} />
+            <ProfileSection settings={settings} set={set} />
+            <VoiceSection settings={settings} set={set} />
+            <PlaybackSection settings={settings} set={set} />
+            <ShortcutsSection settings={settings} />
             <TextSection settings={settings} set={set} />
             <AppearanceSection settings={settings} set={set} />
-            <ConnectionSection
-              transport={transport}
-              connected={connected}
-              rttMs={rttMs}
-              onOpenDiagnostics={onOpenDiagnostics}
-              onForgetServers={onForgetServers}
-              onReset={onReset}
-            />
+            <IdentitySection />
+            <ConnectionSection onReset={reset} />
+            <DiagnosticsSection />
           </div>
         </div>
       </main>
@@ -126,42 +107,19 @@ export function SettingsPage({
 /* ─────────────────────────────────────────────────────────── table of contents */
 
 /**
- * Which section is in view, and jumping to one.
- *
- * Positions come from getBoundingClientRect rather than offsetTop because the
- * section cards are inside a scroll container whose ancestors are all static,
- * so offsetTop would be measured against the body and every jump would land
- * too low. scrollTop rather than scrollIntoView because the latter scrolls
- * ancestors too, including the shell.
+ * Which section is in view, and jumping to one. Positions come from
+ * getBoundingClientRect against the scroll container (offsetTop would be
+ * measured against the body); scrollTo rather than scrollIntoView, which
+ * would scroll the shell too.
  */
 function useTocSection(ids: readonly string[]) {
-  const [active, setActive] = useActiveSection(ids)
-  const scrollerRef = useRef<HTMLDivElement | null>(null)
-
-  const goTo = useCallback((id: string) => {
-    const scroller = scrollerRef.current
-    if (!scroller) return
-    const target = document.getElementById(`section-${id}`)
-    if (!target) return
-    const top =
-      target.getBoundingClientRect().top -
-      scroller.getBoundingClientRect().top +
-      scroller.scrollTop
-    scroller.scrollTo({ top: Math.max(0, top - 24) })
-    setActive(id)
-  }, [setActive])
-
-  return { active, goTo, scrollerRef }
-}
-
-function useActiveSection(ids: readonly string[]) {
   const [active, setActive] = useState<string>(ids[0] ?? '')
-  // ids is a module-level constant, so depending on it directly would be a new
-  // array identity on every render and the listener would be re-bound each time.
+  const scrollerRef = useRef<HTMLDivElement | null>(null)
   const key = ids.join('|')
+
   useEffect(() => {
     const list = key.split('|')
-    const scroller = document.querySelector<HTMLDivElement>('.settings-scroll')
+    const scroller = scrollerRef.current
     if (!scroller) return
     let queued = false
     const onScroll = () => {
@@ -174,10 +132,7 @@ function useActiveSection(ids: readonly string[]) {
         for (const id of list) {
           const el = document.getElementById(`section-${id}`)
           if (!el) continue
-          const top =
-            el.getBoundingClientRect().top -
-            scroller.getBoundingClientRect().top +
-            scroller.scrollTop
+          const top = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop
           if (top <= scroller.scrollTop + 96) current = id
         }
         setActive(atBottom ? (list[list.length - 1] ?? current) : current)
@@ -186,54 +141,48 @@ function useActiveSection(ids: readonly string[]) {
     scroller.addEventListener('scroll', onScroll, { passive: true })
     return () => scroller.removeEventListener('scroll', onScroll)
   }, [key])
-  return [active, setActive] as const
+
+  const goTo = useCallback((id: string) => {
+    const scroller = scrollerRef.current
+    const target = document.getElementById(`section-${id}`)
+    if (!scroller || !target) return
+    const top = target.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop
+    scroller.scrollTo({ top: Math.max(0, top - 24) })
+    setActive(id)
+  }, [])
+
+  return { active, goTo, scrollerRef }
 }
 
 /* ────────────────────────────────────────────────────────────────── Profile -- */
 
-function ProfileSection({
-  settings,
-  set,
-  fingerprint,
-}: CommonProps & { fingerprint?: string }) {
+function ProfileSection({ settings, set }: CommonProps) {
   return (
-    <Section
-      id="profile"
-      title="Profile"
-      desc="Who you are when you join. Both of these are remembered across reloads."
-    >
-      <Row
-        label="Display name"
-        hint="Shown in the roster and on every message you send."
-      >
+    <Section id="profile" title="Profile" desc="Who you are when you join, and where.">
+      <Row label="Display name" hint="Shown in the channel tree and on every message you send.">
         <input
           className="field-input"
           type="text"
           value={settings.displayName}
           placeholder="guest"
           aria-label="Display name"
+          maxLength={64}
           onChange={(e) => set('displayName', e.currentTarget.value.slice(0, 64))}
         />
       </Row>
-
-      <Row
-        readOnly
-        tag="browser"
-        label="Identity"
-        hint="This browser's key fingerprint. Registered accounts are tied to it; it never leaves this browser except as a public key."
-      >
-        <span className="readonly-value is-wrapping">{fingerprint ?? '—'}</span>
-      </Row>
-
-      <Row
-        label="Remember server password"
-        hint="Stores the password in this browser so you are not prompted each visit. Leave off on a shared machine."
-      >
-        <Switch
-          checked={settings.rememberPassword}
-          label="Remember server password"
-          onChange={(v) => set('rememberPassword', v)}
+      <Row label="Default server" hint={`host:port the join screen starts with. Empty means this page's own server (${location.host}).`}>
+        <input
+          className="field-input"
+          type="text"
+          value={settings.defaultAddress}
+          placeholder={location.host}
+          aria-label="Default server"
+          spellCheck={false}
+          onChange={(e) => set('defaultAddress', e.currentTarget.value.trim().slice(0, 255))}
         />
+      </Row>
+      <Row label="Remember server password" hint="Stores passwords in this browser so you are not asked each visit. Leave off on a shared machine.">
+        <Switch checked={settings.rememberPassword} label="Remember server password" onChange={(v) => set('rememberPassword', v)} />
       </Row>
     </Section>
   )
@@ -245,68 +194,41 @@ const MIC_MODES: { value: MicMode; label: string; hint: string }[] = [
   {
     value: 'vad',
     label: 'Voice activity',
-    hint: 'The mic opens as soon as your voice passes the threshold below, and closes again after the silence you choose.',
+    hint: 'The mic opens as soon as your voice passes the threshold below, and closes after the release time.',
   },
-  {
-    value: 'ptt',
-    label: 'Push to talk',
-    hint: 'The mic stays closed until you hold the key. Nothing you say reaches the server otherwise.',
-  },
+  { value: 'ptt', label: 'Push to talk', hint: 'The mic stays closed until you hold the key. Nothing you say reaches the server otherwise.' },
   {
     value: 'ptt-mute',
     label: 'Push to talk and mute',
-    hint: 'Like push to talk, but releasing the key mutes the microphone completely — no room tone leaks out between phrases.',
+    hint: 'Like push to talk, but releasing the key mutes you completely: no room tone leaks out between phrases.',
   },
 ]
 
-function VoiceSection({
-  settings,
-  set,
-  vad,
-  micMode,
-}: CommonProps & { vad: VadState; micMode: MicMode }) {
-  const mode = MIC_MODES.find((m) => m.value === micMode) ?? MIC_MODES[0]!
+const PTT_KEYS = ['Space', 'ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'AltLeft', 'AltRight', 'CapsLock', 'Backquote', 'KeyF', 'KeyV', 'KeyT', 'F1', 'F2', 'F3', 'F4']
 
+function VoiceSection({ settings, set }: CommonProps) {
+  const micMode = settings.micMode
+  const mode = MIC_MODES.find((m) => m.value === micMode) ?? MIC_MODES[0]!
+  const keys = PTT_KEYS.includes(settings.pttKey) ? PTT_KEYS : [settings.pttKey, ...PTT_KEYS]
   return (
-    <Section
-      id="voice"
-      title="Voice"
-      desc="When the microphone opens decides how you sound to everyone else. Opus is never re-encoded, so this is capture, gating and playback."
-    >
+    <Section id="voice" title="Voice" desc="When the microphone opens decides how you sound to everyone else. Voice is Opus, 20 ms frames.">
       <Row wide label="Mic activation" hint={mode.hint}>
         <fieldset className="segmented">
           <legend className="sr-only">Mic activation mode</legend>
           {MIC_MODES.map((m) => (
             <label key={m.value}>
-              <input
-                type="radio"
-                name="mic-mode"
-                value={m.value}
-                checked={micMode === m.value}
-                onChange={() => set('micMode', m.value)}
-              />
+              <input type="radio" name="mic-mode" value={m.value} checked={micMode === m.value} onChange={() => set('micMode', m.value)} />
               <span>{m.label}</span>
             </label>
           ))}
         </fieldset>
       </Row>
 
-      {/* The meter reads the real microphone via an AnalyserNode on the local
-          track, and the marker is the threshold — the same value the row below
-          edits, in keyboard-reachable form. */}
-      <LevelMeter
-        vad={vad}
-        thresholdDb={settings.openThresholdDb}
-        active={micMode === 'vad'}
-        onThreshold={(db) => set('openThresholdDb', db)}
-      />
+      <LevelMeter thresholdDb={settings.openThresholdDb} active={micMode === 'vad'} onThreshold={(db) => set('openThresholdDb', db)} />
 
       {micMode === 'vad' ? (
         <>
-          <Row
-            label="Open threshold"
-            hint="Where the gate sits. Raise it to ignore a noisy room, lower it when people say they cannot hear you."
-          >
+          <Row label="Open threshold" hint="Where the gate sits. Raise it to ignore a noisy room, lower it when people say they cannot hear you.">
             <Slider
               min={LEVEL_MIN_DB}
               max={LEVEL_MAX_DB}
@@ -317,26 +239,7 @@ function VoiceSection({
               onChange={(v) => set('openThresholdDb', v)}
             />
           </Row>
-
-          <Row
-            label="Hold open"
-            hint="How long the mic stays open after you stop talking, so short gaps between sentences do not cut you off."
-          >
-            <Slider
-              min={0}
-              max={1000}
-              step={50}
-              value={settings.holdOpenMs}
-              format={(v) => `${v} ms`}
-              label="Hold open in milliseconds"
-              onChange={(v) => set('holdOpenMs', v)}
-            />
-          </Row>
-
-          <Row
-            label="Release after"
-            hint="How much silence closes the gate again. Longer keeps you live through a pause while you think."
-          >
+          <Row label="Release after" hint="How long the gate stays open once you stop, so pauses between sentences do not cut you off.">
             <Slider
               min={0}
               max={1500}
@@ -349,76 +252,298 @@ function VoiceSection({
           </Row>
         </>
       ) : (
-        <Row
-          label="Push to talk key"
-          hint={`Hold to transmit. ${settings.pttKey} today; releasing the key closes the mic.`}
-        >
-          <select
-            className="field-select"
-            aria-label="Push to talk key"
-            value={settings.pttKey}
-            onChange={(e) => set('pttKey', e.currentTarget.value)}
-          >
-            {['Space', 'ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'AltLeft', 'AltRight', 'KeyF', 'KeyV'].map(
-              (code) => (
-                <option key={code} value={code}>
-                  {keyLabel(code)}
-                </option>
-              ),
-            )}
+        <Row label="Push to talk key" hint={`Hold ${keyLabel(settings.pttKey)} to transmit; releasing it closes the mic. Ignored while you type.`}>
+          <select className="field-select" aria-label="Push to talk key" value={settings.pttKey} onChange={(e) => set('pttKey', e.currentTarget.value)}>
+            {keys.map((code) => (
+              <option key={code} value={code}>
+                {keyLabel(code)}
+              </option>
+            ))}
           </select>
         </Row>
       )}
 
       <DeviceRow
         label="Input device"
-        hint="Requires microphone permission. Changing this reconnects your microphone."
+        hint="Requires microphone permission. Changing it reopens your microphone."
         value={settings.inputDeviceId}
         onChange={(v) => set('inputDeviceId', v)}
         kind="audioinput"
       />
 
+      <Row label="Automatic gain control" hint="The AGC button in the voice bar. Evens out a quiet or distant microphone.">
+        <Switch checked={settings.autoGain} label="Automatic gain control" onChange={(v) => set('autoGain', v)} />
+      </Row>
+    </Section>
+  )
+}
+
+/* ──────────────────────────────────────────────────────────────── Playback -- */
+
+function PlaybackSection({ settings, set }: CommonProps) {
+  return (
+    <Section id="playback" title="Playback" desc="Where voices come out, and how much the jitter buffer may hold to keep them smooth.">
       <DeviceRow
         label="Output device"
-        hint="Four simultaneous speaker slots share this output."
+        hint="Every speaker plays through this output. Some browsers only offer the default."
         value={settings.outputDeviceId}
         onChange={(v) => set('outputDeviceId', v)}
         kind="audiooutput"
       />
-
-      <Row
-        label="Automatic gain control"
-        hint="The AGC button in the voice bar. Defaults to on."
-      >
-        <Switch
-          checked={settings.autoGain}
-          label="Automatic gain control"
-          onChange={(v) => set('autoGain', v)}
+      <Row label="Jitter buffer floor" hint="The least audio held per speaker. Lower is snappier; too low crackles on a busy network.">
+        <Slider
+          min={JITTER_MIN_RANGE[0]}
+          max={JITTER_MIN_RANGE[1]}
+          step={10}
+          value={settings.jitterMinMs}
+          format={(v) => `${v} ms`}
+          label="Jitter buffer floor in milliseconds"
+          onChange={(v) => {
+            set('jitterMinMs', v)
+            if (settings.jitterMaxMs < v + 20) set('jitterMaxMs', v + 20)
+          }}
+        />
+      </Row>
+      <Row label="Jitter buffer ceiling" hint="The most it may grow to on a bad connection before it drops audio to catch up.">
+        <Slider
+          min={JITTER_MAX_RANGE[0]}
+          max={JITTER_MAX_RANGE[1]}
+          step={20}
+          value={settings.jitterMaxMs}
+          format={(v) => `${v} ms`}
+          label="Jitter buffer ceiling in milliseconds"
+          onChange={(v) => set('jitterMaxMs', Math.max(v, settings.jitterMinMs + 20))}
         />
       </Row>
     </Section>
   )
 }
 
-function keyLabel(code: string): string {
-  if (code.startsWith('Key')) return code.slice(3)
-  if (code.startsWith('Digit')) return code.slice(5)
-  return code.replace('Left', ' (left)').replace('Right', ' (right)')
+/* ─────────────────────────────────────────────────────────────── Shortcuts -- */
+
+function ShortcutsSection({ settings }: { settings: Settings }) {
+  return (
+    <Section id="shortcuts" title="Shortcuts" desc="Keys work anywhere in the app except while you type in a field.">
+      <Row readOnly tag="fixed" label="Mute and deafen" hint="Toggle your microphone, or everything you hear.">
+        <span className="readonly-value">M · D</span>
+      </Row>
+      <Row
+        label="Whisper and shout"
+        hint={
+          settings.voiceTargets.length
+            ? 'Hold a key to talk to these targets instead of your channel.'
+            : 'Hold a key to talk to chosen people or channels instead of your own channel. None set up yet.'
+        }
+      >
+        <button className="button-quiet" type="button" onClick={() => openDialog({ kind: 'voiceTargets' })}>
+          Edit targets
+        </button>
+      </Row>
+      {settings.voiceTargets.length ? (
+        <div className="row is-stacked">
+          <ul className="binding-list">
+            {settings.voiceTargets.map((b) => (
+              <li key={b.id}>
+                <span className="kbd">{keyLabel(b.key)}</span>
+                <span className="binding-label">{b.label}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </Section>
+  )
+}
+
+/* ─────────────────────────────────────────────────────── Text & appearance -- */
+
+function TextSection({ settings, set }: CommonProps) {
+  return (
+    <Section id="text" title="Text & chat" desc="How messages behave.">
+      <Row label="Send message on" hint="Enter is the usual; Ctrl + Enter suits longer text.">
+        <select
+          className="field-select"
+          aria-label="Send message on"
+          value={settings.sendKey}
+          onChange={(e) => set('sendKey', e.currentTarget.value as Settings['sendKey'])}
+        >
+          <option value="enter">Enter</option>
+          <option value="ctrl-enter">Ctrl + Enter</option>
+        </select>
+      </Row>
+      <Row label="Notification sound" hint="A short beep when a message arrives while this tab is in the background.">
+        <Switch checked={settings.notifySound} label="Notification sound" onChange={(v) => set('notifySound', v)} />
+      </Row>
+      <Row label="Highlight mentions" hint="Tints messages that mention your display name.">
+        <Switch checked={settings.highlightMentions} label="Highlight mentions" onChange={(v) => set('highlightMentions', v)} />
+      </Row>
+      <Row label="Message grouping" hint="Tucks consecutive messages from one author within 5 minutes.">
+        <Switch checked={settings.groupMessages} label="Message grouping" onChange={(v) => set('groupMessages', v)} />
+      </Row>
+    </Section>
+  )
+}
+
+function AppearanceSection({ settings, set }: CommonProps) {
+  const pct = 100 + settings.textScale * 10
+  return (
+    <Section id="appearance" title="Appearance" desc="Readability. The palette is fixed: green means speaking, and nothing else.">
+      <Row label="Text size" hint={`Scales the whole interface. Now ${pct}%.`}>
+        <Slider
+          min={0}
+          max={4}
+          step={1}
+          value={settings.textScale}
+          format={() => `${pct}%`}
+          label="Text size"
+          onChange={(v) => set('textScale', v as Settings['textScale'])}
+        />
+      </Row>
+      <Row label="Reduce motion" hint="Removes transitions. The speaking ring still appears; it just stops fading.">
+        <Switch checked={settings.reduceMotion} label="Reduce motion" onChange={(v) => set('reduceMotion', v)} />
+      </Row>
+      <Row label="Always show member list" hint="Keeps the member list in the layout down to tablet width instead of moving it into a drawer.">
+        <Switch checked={settings.alwaysShowMembers} label="Always show member list" onChange={(v) => set('alwaysShowMembers', v)} />
+      </Row>
+    </Section>
+  )
+}
+
+/* ──────────────────────────────────────────────────────────────── Identity -- */
+
+function IdentitySection() {
+  const identity = useIdentity()
+  const connected = useApp((s) => s.status.phase === 'connected')
+  return (
+    <Section id="identity" title="Identity" desc="There are no accounts and no passwords to sign in with: this browser holds a key pair, and the key is you.">
+      <Row
+        readOnly
+        tag="browser"
+        label="Fingerprint"
+        hint="SHA-256 of your public key. Registration, bans and admin rights attach to it. The private key never leaves this browser."
+      >
+        <span className="readonly-value is-wrapping">{identity?.fingerprint ?? '—'}</span>
+      </Row>
+      <Row readOnly tag="browser" label="Created" hint="When this browser made its key pair.">
+        <span className="readonly-value">{identity?.created ? new Date(identity.created).toLocaleString() : '—'}</span>
+      </Row>
+      <div className="local-note is-warning" role="note">
+        <span aria-hidden="true">⚠️</span>
+        <span>
+          <strong>Clearing this site&apos;s data deletes the key for good.</strong> A registered account then has to be linked
+          again from another browser (or by an admin). Link a second browser before you rely on one.
+        </span>
+      </div>
+      <Row label="Linked browsers" hint="Register, link another browser with a one-time code, or remove a lost one.">
+        <button className="button-quiet" type="button" disabled={!connected} onClick={() => openDialog({ kind: 'identity' })}>
+          Manage
+        </button>
+      </Row>
+    </Section>
+  )
+}
+
+/* ────────────────────────────────────────────────────────────── Connection -- */
+
+function ConnectionSection({ onReset }: { onReset: () => void }) {
+  const stats = useStats()
+  const connected = useApp((s) => s.status.phase === 'connected')
+  const [forgot, setForgot] = useState(false)
+  return (
+    <Section id="connection" title="Connection" desc="What the session negotiated. Read from the session, never stored.">
+      <Row readOnly label="Transport" hint="Control, voice and blobs all ride one QUIC connection.">
+        <span className="readonly-value">webtransport{stats?.fallbackStream ? ' (stream fallback)' : ''}</span>
+      </Row>
+      <Row readOnly label="Codec" hint="Encoded and decoded in the browser by WebCodecs; never re-encoded on the way.">
+        <span className="readonly-value">opus 20 ms</span>
+      </Row>
+      <Row
+        label="Connection diagnostics"
+        hint={
+          connected && stats
+            ? `RTT ${stats.rttMs !== undefined ? Math.round(stats.rttMs) : '—'} ms to the server, voice ${stats.voiceRttMs !== undefined ? Math.round(stats.voiceRttMs) : '—'} ms.`
+            : 'Not connected. The panel shows the last counters it received.'
+        }
+      >
+        <button className="button-quiet" type="button" onClick={() => setUi({ view: 'conversation', diagnosticsOpen: true })}>
+          Open panel
+        </button>
+      </Row>
+      <Row label="Forget saved passwords" hint="Removes every server password this browser remembered.">
+        <button
+          className="button-danger"
+          type="button"
+          onClick={() => {
+            forgetPasswords()
+            setForgot(true)
+          }}
+        >
+          {forgot ? 'Forgotten' : 'Forget passwords'}
+        </button>
+      </Row>
+      <div className="card-actions">
+        <button className="button-quiet" type="button" onClick={onReset}>
+          Reset to defaults
+        </button>
+      </div>
+    </Section>
+  )
+}
+
+/* ──────────────────────────────────────────────────────────── Diagnostics -- */
+
+function DiagnosticsSection() {
+  const stats = useStats()
+  const users = useApp((s) => s.users)
+  const speakers = Object.entries(stats?.speakers ?? {})
+  return (
+    <Section id="diagnostics" title="Audio diagnostics" desc="The jitter buffer of everyone you are hearing, from the engine, about once a second.">
+      {speakers.length === 0 ? (
+        <div className="row is-stacked">
+          <p className="row-hint">Nobody is being played right now. Rows appear while someone talks.</p>
+        </div>
+      ) : (
+        <div className="row is-stacked">
+          <div className="table-scroll">
+            <table className="diag-table">
+              <thead>
+                <tr>
+                  <th scope="col">Speaker</th>
+                  <th scope="col">Buffered</th>
+                  <th scope="col">Target</th>
+                  <th scope="col">Decoded</th>
+                  <th scope="col">Lost</th>
+                  <th scope="col">Late</th>
+                  <th scope="col">Concealed</th>
+                  <th scope="col">Underruns</th>
+                </tr>
+              </thead>
+              <tbody>
+                {speakers.map(([session, sp]) => (
+                  <tr key={session} className={sp.underruns > 0 || sp.bufferedMs > sp.targetMs * 2 ? 'is-warn' : undefined}>
+                    <th scope="row">{users.get(Number(session))?.name ?? `#${session}`}</th>
+                    <td>{Math.round(sp.bufferedMs)} ms</td>
+                    <td>{Math.round(sp.targetMs)} ms</td>
+                    <td>{sp.framesDecoded}</td>
+                    <td>{sp.lost}</td>
+                    <td>{sp.late}</td>
+                    <td>{Math.round(sp.concealedMs)} ms</td>
+                    <td>{sp.underruns}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </Section>
+  )
 }
 
 /* ───────────────────────────────────────────────────────────────── controls -- */
 
-function LevelMeter({
-  vad,
-  thresholdDb,
-  active,
-  onThreshold,
-}: {
-  vad: VadState
-  thresholdDb: number
-  active: boolean
-  onThreshold: (db: number) => void
-}) {
+function LevelMeter({ thresholdDb, active, onThreshold }: { thresholdDb: number; active: boolean; onThreshold: (db: number) => void }) {
+  const level = useLevel()
   const trackRef = useRef<HTMLDivElement | null>(null)
   const dragging = useRef(false)
 
@@ -433,37 +558,26 @@ function LevelMeter({
     [onThreshold],
   )
 
-  const levelPct = Math.max(0, Math.min(100, dbToFraction(vad.db) * 100))
+  const levelPct = Math.max(0, Math.min(100, dbToFraction(level.db) * 100))
   const thresholdPct = dbToFraction(thresholdDb) * 100
-  const state =
-    vad.clipping
-      ? 'clipping — lower input gain'
-      : active
-        ? vad.open
-          ? 'transmitting'
-          : 'gate closed'
-        : 'mic closed · hold to talk'
+  const state = level.clip ? 'clipping — lower input gain' : active ? (level.open ? 'transmitting' : 'gate closed') : level.open ? 'transmitting' : 'mic closed · hold to talk'
 
   return (
-    <Row
-      stacked
-      label="Input level"
-      hint="Drag the marker to move the threshold, or use the row below. The level is your live microphone."
-    >
+    <Row stacked label="Input level" hint="Drag the marker to move the threshold, or use the row below. The level is your live microphone.">
       <div className="level">
-        <div className={`level-readout${vad.clipping ? ' is-clipping' : ''}`}>
+        <div className={`level-readout${level.clip ? ' is-clipping' : ''}`}>
           <span className="level-state">{state}</span>
           <span>
             peak{' '}
             <span className="level-value">
-              {vad.db > 0 ? '+' : '−'}
-              {Math.abs(Math.round(vad.db))}
+              {level.db > 0 ? '+' : '−'}
+              {Math.abs(Math.round(level.db))}
             </span>{' '}
             dBFS
           </span>
         </div>
         <div
-          className={`level-track${vad.open ? ' is-open' : ''}`}
+          className={`level-track${level.open ? ' is-open' : ''}`}
           ref={trackRef}
           role="slider"
           tabIndex={0}
@@ -493,17 +607,12 @@ function LevelMeter({
             e.preventDefault()
           }}
         >
-          {/* Green is reserved for the speaking ring, so the level fill is grey
-              and only brightens when the gate is actually open. */}
+          {/* Green is reserved for the speaking ring: the fill is grey and only brightens while the gate is open. */}
           <div className="level-fill" style={{ width: `${levelPct}%` }} />
           <div className="level-threshold" style={{ left: `${thresholdPct}%` }} />
         </div>
         <div className="level-scale">
           <span>−60</span>
-          {/* The middle tick is the shipped threshold rather than an arbitrary
-              number in the middle of the range: a scale that does not mark where
-              the default sits sends people hunting for a setting they have not
-              changed. Kept in step with DEFAULT_SETTINGS.openThresholdDb. */}
           <span>−45</span>
           <span>−6 dBFS</span>
         </div>
@@ -512,25 +621,9 @@ function LevelMeter({
   )
 }
 
-function Slider({
-  min,
-  max,
-  step,
-  value,
-  format,
-  label,
-  onChange,
-}: {
-  min: number
-  max: number
-  step: number
-  value: number
-  format: (value: number) => string
-  label: string
-  onChange: (value: number) => void
-}) {
-  // The painted fill is the value. A hardcoded percentage in the gradient lies
-  // about every slider that is not sitting at that percentage.
+function Slider(props: { min: number; max: number; step: number; value: number; format: (v: number) => string; label: string; onChange: (v: number) => void }) {
+  const { min, max, step, value, format, label, onChange } = props
+  // The painted fill is the value, never a constant.
   const pct = ((value - min) / (max - min)) * 100
   return (
     <>
@@ -551,26 +644,11 @@ function Slider({
 }
 
 /**
- * Audio device picker.
- *
- * Labels are empty until a permission has been granted at least once, because
- * that is what the browser enforces. The join gesture already asks for the
- * microphone, so by the time this renders in a live session the labels are
- * there; the placeholder covers the pre-join case.
+ * Audio device picker. Labels are empty until a permission has been granted
+ * once, which the browser enforces; a remembered device that is gone falls
+ * back to the default instead of silently selecting nothing.
  */
-function DeviceRow({
-  label,
-  hint,
-  value,
-  onChange,
-  kind,
-}: {
-  label: string
-  hint: string
-  value: string
-  onChange: (value: string) => void
-  kind: MediaDeviceKind
-}) {
+function DeviceRow({ label, hint, value, onChange, kind }: { label: string; hint: string; value: string; onChange: (v: string) => void; kind: MediaDeviceKind }) {
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([])
   const [error, setError] = useState<string | null>(null)
 
@@ -578,10 +656,10 @@ function DeviceRow({
     let cancelled = false
     const load = async () => {
       try {
+        if (!navigator.mediaDevices?.enumerateDevices) throw new Error('unavailable')
         const all = await navigator.mediaDevices.enumerateDevices()
         if (cancelled) return
-        const matching = all.filter((d) => d.kind === kind)
-        setDevices(matching)
+        setDevices(all.filter((d) => d.kind === kind && d.deviceId !== 'default' && d.deviceId !== ''))
         setError(null)
       } catch {
         if (!cancelled) setError('devices unavailable')
@@ -589,7 +667,6 @@ function DeviceRow({
     }
     void load()
     const onChangeDevices = () => void load()
-    // mediaDevices is undefined in an insecure context (plain http on a LAN address).
     navigator.mediaDevices?.addEventListener?.('devicechange', onChangeDevices)
     return () => {
       cancelled = true
@@ -597,18 +674,10 @@ function DeviceRow({
     }
   }, [kind])
 
-  // A remembered device that is no longer present must not silently select
-  // nothing: fall back to the default rather than showing a stale choice.
   const missing = value !== '' && devices.length > 0 && !devices.some((d) => d.deviceId === value)
-
   return (
     <Row label={label} hint={missing ? `${hint} The remembered device is no longer connected.` : hint}>
-      <select
-        className="field-select"
-        aria-label={label}
-        value={missing ? '' : value}
-        onChange={(e) => onChange(e.currentTarget.value)}
-      >
+      <select className="field-select" aria-label={label} value={missing ? '' : value} onChange={(e) => onChange(e.currentTarget.value)}>
         <option value="">Default</option>
         {devices.map((d, i) => (
           <option key={d.deviceId || i} value={d.deviceId}>
@@ -621,194 +690,19 @@ function DeviceRow({
   )
 }
 
-function Switch({
-  checked,
-  onChange,
-  label,
-}: {
-  checked: boolean
-  onChange: (value: boolean) => void
-  label: string
-}) {
-  return (
-    <button
-      className="switch"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      onClick={() => onChange(!checked)}
-    />
-  )
-}
-
-/* ───────────────────────────────────────────────────────── Text & appearance -- */
-
-function TextSection({ settings, set }: CommonProps) {
-  return (
-    <Section id="text" title="Text & chat" desc="How messages behave.">
-      <Row label="Send message on" hint="Enter is the current behaviour; Ctrl + Enter suits multi-line text.">
-        <select
-          className="field-select"
-          aria-label="Send message on"
-          value={settings.sendKey}
-          onChange={(e) => set('sendKey', e.currentTarget.value as Settings['sendKey'])}
-        >
-          <option value="enter">Enter</option>
-          <option value="ctrl-enter">Ctrl + Enter</option>
-        </select>
-      </Row>
-
-      <Row
-        label="Notification sound"
-        hint="Plays when a message arrives in a channel you are not focused on."
-      >
-        <Switch
-          checked={settings.notifySound}
-          label="Notification sound"
-          onChange={(v) => set('notifySound', v)}
-        />
-      </Row>
-
-      <Row label="Highlight mentions" hint="Tints rows that mention your display name.">
-        <Switch
-          checked={settings.highlightMentions}
-          label="Highlight mentions"
-          onChange={(v) => set('highlightMentions', v)}
-        />
-      </Row>
-
-      <Row
-        label="Message grouping"
-        hint="Tucks consecutive messages from one author within 5 minutes."
-      >
-        <Switch
-          checked={settings.groupMessages}
-          label="Message grouping"
-          onChange={(v) => set('groupMessages', v)}
-        />
-      </Row>
-    </Section>
-  )
-}
-
-function AppearanceSection({ settings, set }: CommonProps) {
-  const pct = 100 + settings.textScale * 10
-  return (
-    <Section
-      id="appearance"
-      title="Appearance"
-      desc="Readability. The palette itself is fixed — green means speaking, and nothing else."
-    >
-      <Row label="Text size" hint={`Scales the whole interface. Now ${pct}%.`}>
-        <Slider
-          min={0}
-          max={4}
-          step={1}
-          value={settings.textScale}
-          format={() => `${pct}%`}
-          label="Text size"
-          onChange={(v) => set('textScale', v as Settings['textScale'])}
-        />
-      </Row>
-
-      <Row
-        label="Reduce motion"
-        hint="Removes transitions. The speaking ring still appears — it just stops fading."
-      >
-        <Switch
-          checked={settings.reduceMotion}
-          label="Reduce motion"
-          onChange={(v) => set('reduceMotion', v)}
-        />
-      </Row>
-
-      <Row
-        label="Always show member list"
-        hint="Off moves it into the header as a drawer on narrow screens, which is the current behaviour. On keeps it in the grid down to a phone-width viewport."
-      >
-        <Switch
-          checked={settings.alwaysShowMembers}
-          label="Always show member list"
-          onChange={(v) => set('alwaysShowMembers', v)}
-        />
-      </Row>
-    </Section>
-  )
-}
-
-/* ───────────────────────────────────────────────────────────────── Connection -- */
-
-function ConnectionSection({
-  transport,
-  connected,
-  rttMs,
-  onOpenDiagnostics,
-  onForgetServers,
-  onReset,
-}: Pick<Props, 'transport' | 'connected' | 'rttMs' | 'onOpenDiagnostics' | 'onForgetServers' | 'onReset'>) {
-  return (
-    <Section
-      id="connection"
-      title="Connection"
-      desc="Diagnostics, and the fields the session owns."
-    >
-      {/* Read-only and read from the session rather than stored. */}
-      <Row
-        readOnly
-        label="Transport"
-        hint="Control, voice and blobs all ride one QUIC connection."
-      >
-        <span className="readonly-value">{transport}</span>
-      </Row>
-
-      <Row
-        label="Connection diagnostics"
-        hint={
-          connected
-            ? `RTT ${rttMs ?? '—'} ms to server. Datagram counts are in the panel.`
-            : 'Not connected. The panel still shows the last counters it received.'
-        }
-      >
-        <button className="button-quiet" onClick={onOpenDiagnostics}>
-          Open panel
-        </button>
-      </Row>
-
-      <Row
-        label="Forget saved servers"
-        hint="Clears the server list cached by the join screen."
-      >
-        <button className="button-danger" onClick={onForgetServers}>
-          Forget servers
-        </button>
-      </Row>
-
-      <div className="card-actions">
-        <button className="button-quiet" onClick={onReset}>
-          Reset to defaults
-        </button>
-      </div>
-    </Section>
-  )
+export function Switch({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label: string }) {
+  return <button className="switch" type="button" role="switch" aria-checked={checked} aria-label={label} onClick={() => onChange(!checked)} />
 }
 
 /* ───────────────────────────────────────────────────────────────── primitives -- */
 
-function Section({
-  id,
-  title,
-  desc,
-  children,
-}: {
-  id: string
-  title: string
-  desc: string
-  children: React.ReactNode
-}) {
+function Section({ id, title, desc, children }: { id: string; title: string; desc: string; children: ReactNode }) {
   return (
-    <section className="card" id={`section-${id}`}>
+    <section className="card" id={`section-${id}`} aria-labelledby={`section-${id}-title`}>
       <div className="card-head">
-        <h2 className="card-title">{title}</h2>
+        <h2 className="card-title" id={`section-${id}-title`}>
+          {title}
+        </h2>
         <p className="card-desc">{desc}</p>
       </div>
       {children}
@@ -816,24 +710,8 @@ function Section({
   )
 }
 
-function Row({
-  label,
-  hint,
-  children,
-  readOnly,
-  tag = 'session',
-  stacked,
-  wide,
-}: {
-  label: string
-  hint: string
-  children: React.ReactNode
-  readOnly?: boolean
-  /** Who owns a read-only value. */
-  tag?: string
-  stacked?: boolean
-  wide?: boolean
-}) {
+function Row(props: { label: string; hint: string; children: ReactNode; readOnly?: boolean; tag?: string; stacked?: boolean; wide?: boolean }) {
+  const { label, hint, children, readOnly, tag = 'session', stacked, wide } = props
   const classes = ['row']
   if (readOnly) classes.push('is-readonly')
   if (stacked) classes.push('is-stacked')

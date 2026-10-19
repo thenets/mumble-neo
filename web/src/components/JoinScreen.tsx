@@ -1,57 +1,110 @@
-// Wave 2 (agent 10: UI core) owns this file. Wave 0 reduced it to the new
-// connect options (address, password, name, identity) so the app builds;
-// Wave 2 finishes it (saved addresses, /api/v1/info preview, field focus).
+// Wave 2 (agent 10: UI core) owns this file.
+//
+// The pre-join screen. It collects one user gesture before anything else
+// happens, because microphone access and audio playback both need one, so
+// onJoin is called synchronously from the submit handler.
+//
+// It stays mounted through the connection phases, so a refusal before the
+// first sync (wrong password, name taken, unreachable) returns the same form
+// with everything still typed in and the error under the field it concerns.
 
-import { useRef, useState } from 'react'
-import type { ConnectOptions } from '../contracts/engine'
+import { useEffect, useRef, useState } from 'react'
+import type { ConnectionStatus, ConnectOptions } from '../contracts/engine'
 import type { ClientError } from '../contracts/errors'
 
 interface Props {
-  busy: boolean
-  /** The last connection failure; `field` decides which input it is shown under. */
+  status: ConnectionStatus
+  /** The last connection failure; `field` decides which input shows it. */
   error: ClientError | null
-  /** Prefilled server address (host:port); empty means this page's own host. */
-  initialAddress?: string
-  initialName?: string
-  initialPassword?: string
+  initialAddress: string
+  initialName: string
+  /** Look up a remembered password for an address. */
+  passwordFor: (address: string) => string
+  rememberPassword: boolean
+  onRememberPassword: (v: boolean) => void
   /** This browser's identity fingerprint, once known. */
-  fingerprint?: string
+  fingerprint?: string | undefined
+  /** Running against the scripted fake engine. */
+  fake?: boolean
   onJoin: (options: ConnectOptions) => void
 }
 
-/**
- * The pre-join screen.
- *
- * It collects one user gesture before anything else happens, because both
- * microphone access and audio playback require one.
- */
-export function JoinScreen({ busy, error, initialAddress, initialName, initialPassword, fingerprint, onJoin }: Props) {
-  const [name, setName] = useState(initialName ?? '')
-  const [address, setAddress] = useState(initialAddress ?? '')
-  const [password, setPassword] = useState(initialPassword ?? '')
+type Field = NonNullable<ClientError['field']>
+
+const PHASE_LABEL: Record<string, string> = {
+  'fetching-info': 'Looking up the server…',
+  connecting: 'Connecting…',
+  authenticating: 'Signing in…',
+  syncing: 'Loading channels…',
+}
+
+/** The field an error belongs to (the contract leaves some unset). */
+export function errorField(e: ClientError | null): Field | null {
+  if (!e) return null
+  if (e.field) return e.field
+  if (e.code === 'unreachable' || e.code === 'cert-untrusted') return 'address'
+  return null
+}
+
+function errorText(e: ClientError, address: string): string {
+  if (e.code === 'banned' && e.banExpires) return `${e.message} The ban ends ${new Date(e.banExpires).toLocaleString()}.`
+  if (e.code === 'cert-untrusted') {
+    const host = address || location.host
+    return `${e.message} Open https://${host} in this browser once and accept its certificate, then try again.`
+  }
+  return e.message
+}
+
+export function JoinScreen(props: Props) {
+  const { status, error, initialAddress, initialName, passwordFor, rememberPassword, onRememberPassword, fingerprint, fake, onJoin } = props
+  const [name, setName] = useState(initialName)
+  const [address, setAddress] = useState(initialAddress)
+  const [password, setPassword] = useState(() => (rememberPassword ? passwordFor(initialAddress) : ''))
   const [showPassword, setShowPassword] = useState(false)
   const [adminToken, setAdminToken] = useState('')
   const [linkCode, setLinkCode] = useState('')
-  const nameRef = useRef<HTMLInputElement | null>(null)
+  const refs = {
+    name: useRef<HTMLInputElement>(null),
+    address: useRef<HTMLInputElement>(null),
+    password: useRef<HTMLInputElement>(null),
+    linkCode: useRef<HTMLInputElement>(null),
+  }
+  const advancedRef = useRef<HTMLDetailsElement>(null)
+
+  const busy = status.phase in PHASE_LABEL
+  const field = errorField(error)
+
+  // Put the cursor where the problem is.
+  useEffect(() => {
+    if (!field) return
+    if (field === 'linkCode' && advancedRef.current) advancedRef.current.open = true
+    const el = refs[field].current
+    el?.focus()
+    el?.select()
+    // refs are stable; react to a new error only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [error])
 
   const canSubmit = name.trim().length > 0
-  const fieldError = (field: NonNullable<ClientError['field']>) =>
-    error?.field === field ? (
-      <p className="join-error field-error" role="alert">
-        {error.message}
+  const fieldError = (f: Field) =>
+    error && field === f ? (
+      <p className="join-error field-error" role="alert" id={`join-error-${f}`}>
+        {errorText(error, address)}
       </p>
     ) : null
+  const invalid = (f: Field) => (field === f ? { 'aria-invalid': true, 'aria-describedby': `join-error-${f}` } : {})
 
   return (
     <div className="join">
       <form
         className="join-card join-card-wide"
         noValidate
+        aria-busy={busy}
         onSubmit={(e) => {
           e.preventDefault()
           if (busy) return
           if (!canSubmit) {
-            nameRef.current?.focus()
+            refs.name.current?.focus()
             return
           }
           const options: ConnectOptions = { name: name.trim() }
@@ -66,98 +119,123 @@ export function JoinScreen({ busy, error, initialAddress, initialName, initialPa
         <p>Voice chat in the browser. Pick a name and talk.</p>
 
         <label className="field">
-          <span>Server address</span>
-          <input
-            id="server-address"
-            name="server-address"
-            value={address}
-            onChange={(e) => setAddress(e.target.value)}
-            placeholder={typeof location !== 'undefined' ? location.host : 'host:8443'}
-            autoComplete="off"
-            spellCheck={false}
-            aria-invalid={error?.field === 'address' || undefined}
-          />
-        </label>
-        {fieldError('address')}
-
-        <label className="field">
           <span>Display name</span>
           <input
-            ref={nameRef}
+            ref={refs.name}
             id="display-name"
             name="display-name"
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="guest"
             maxLength={64}
-            autoComplete="off"
+            autoComplete="nickname"
             autoFocus
-            aria-invalid={error?.field === 'name' || undefined}
+            disabled={busy}
+            {...invalid('name')}
           />
         </label>
         {fieldError('name')}
 
         <label className="field">
-          <span>Password</span>
+          <span>Server address</span>
           <input
-            id="server-password"
-            name="server-password"
-            type={showPassword ? 'text' : 'password'}
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="leave empty for a public server"
+            ref={refs.address}
+            id="server-address"
+            name="server-address"
+            value={address}
+            onChange={(e) => {
+              const next = e.target.value
+              setAddress(next)
+              if (rememberPassword) setPassword(passwordFor(next.trim()))
+            }}
+            placeholder={location.host}
             autoComplete="off"
-            aria-invalid={error?.field === 'password' || undefined}
+            spellCheck={false}
+            inputMode="url"
+            disabled={busy}
+            {...invalid('address')}
           />
+        </label>
+        {fieldError('address')}
+        {field !== 'address' ? <p className="field-hint">Leave empty to join this page&apos;s server ({location.host}).</p> : null}
+
+        <label className="field">
+          <span>Server password</span>
+          <span className="field-row">
+            <input
+              ref={refs.password}
+              id="server-password"
+              name="server-password"
+              type={showPassword ? 'text' : 'password'}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="leave empty for a public server"
+              autoComplete="off"
+              disabled={busy}
+              {...invalid('password')}
+            />
+            <button
+              type="button"
+              className="field-button"
+              onClick={() => setShowPassword((v) => !v)}
+              aria-pressed={showPassword}
+              aria-label={showPassword ? 'Hide password' : 'Show password'}
+            >
+              {showPassword ? 'Hide' : 'Show'}
+            </button>
+          </span>
         </label>
         {fieldError('password')}
 
         <label className="checkbox">
-          <input type="checkbox" checked={showPassword} onChange={(e) => setShowPassword(e.target.checked)} />
-          Show password
+          <input type="checkbox" checked={rememberPassword} onChange={(e) => onRememberPassword(e.target.checked)} />
+          Remember the password in this browser
         </label>
 
-        <details className="join-advanced">
+        <details className="join-advanced" ref={advancedRef}>
           <summary>Admin token or account link code</summary>
           <label className="field">
             <span>Admin bootstrap token</span>
-            <input
-              id="admin-token"
-              value={adminToken}
-              onChange={(e) => setAdminToken(e.target.value)}
-              autoComplete="off"
-              spellCheck={false}
-            />
+            <input id="admin-token" value={adminToken} onChange={(e) => setAdminToken(e.target.value)} autoComplete="off" spellCheck={false} disabled={busy} />
           </label>
+          <p className="field-hint">Printed once in the server log on first start. The first identity to present it becomes admin.</p>
           <label className="field">
             <span>Account link code</span>
             <input
+              ref={refs.linkCode}
               id="link-code"
               value={linkCode}
               onChange={(e) => setLinkCode(e.target.value)}
               autoComplete="off"
               spellCheck={false}
-              aria-invalid={error?.field === 'linkCode' || undefined}
+              disabled={busy}
+              {...invalid('linkCode')}
             />
           </label>
           {fieldError('linkCode')}
+          <p className="field-hint">From another browser of yours (Identity, “Link a browser”), to sign this one in to the same account.</p>
         </details>
 
-        {error && !error.field ? (
+        {error && !field ? (
           <p className="join-error" role="alert">
-            {error.message}
+            {errorText(error, address)}
           </p>
         ) : null}
 
         <button className="button-primary" type="submit" disabled={busy || !canSubmit}>
-          {busy ? 'Connecting…' : 'Join'}
+          {busy ? (PHASE_LABEL[status.phase] ?? 'Connecting…') : 'Join'}
         </button>
 
-        {fingerprint ? (
-          <p className="field-hint join-identity" title={fingerprint}>
-            Identity <code>{fingerprint.slice(0, 16)}…</code>
-          </p>
-        ) : null}
+        <p className="field-hint join-identity" title={fingerprint}>
+          {fingerprint ? (
+            <>
+              Identity <code>{fingerprint.slice(0, 16)}…</code> · kept in this browser only
+            </>
+          ) : (
+            'Creating this browser’s identity…'
+          )}
+        </p>
+        {fake ? <p className="field-hint join-fake">Demo mode: a scripted fake server, nothing leaves this page.</p> : null}
       </form>
     </div>
   )

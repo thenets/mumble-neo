@@ -1,147 +1,146 @@
-import type { User } from '../contracts/domain'
-import type { EngineStats } from '../contracts/engine'
-import { Avatar } from './Avatar'
+// Wave 2 (agent 10: UI core) owns this file.
+//
+// The voice bar: who you are, what the connection is doing, and the four
+// controls you actually need (AGC, mic, headphones, power) plus settings.
+// Mute and deafen are latched buttons, because a toggle whose state you
+// cannot see is a toggle you get wrong; deafening implies muting.
 
-interface Props {
-  self: User
-  speaking: boolean
-  /**
-   * The latest engine stats, or null until the first report. The connection
-   * line is derived from them, so withholding them pins it at "connecting…".
-   */
-  stats: EngineStats | null
-  autoGain: boolean
-  /** True while the voice-activity gate is holding the microphone open. */
-  vadOpen?: boolean
-  onMute: (muted: boolean) => void
-  onDeaf: (deafened: boolean) => void
-  onAutoGain: (enabled: boolean) => void
-  onDisconnect: () => void
-  onOpenSettings: () => void
+import type { User } from '../contracts/domain'
+import type { ConnectionStatus, EngineStats, TransmitState } from '../contracts/engine'
+import { selfUser, useApp } from '../state/app'
+import { useEngine } from '../state/engine'
+import { useStats } from '../state/stats'
+import { useTalking } from '../state/talking'
+import { setUi } from '../state/ui'
+import { setSetting } from '../settings/store'
+import { useSetting } from '../settings/useSettings'
+import { Avatar } from './Avatar'
+import { Icon } from './icons'
+
+/** RTT above this is shown as a quality warning (amber). */
+export const RTT_WARN_MS = 250
+
+export interface TileStatus {
+  /** "connected · 18 ms": the part before " · " is dropped on narrow screens. */
+  label: string
+  detail: string
+  tone: 'ok' | 'warn' | 'bad'
 }
 
-/**
- * The bottom bar: who you are, and the three controls you actually need.
- *
- * Muting and deafening are shown as latched buttons rather than momentary ones,
- * because in a voice app a toggle you cannot see the state of is a toggle you get
- * wrong. Deafening implies muting, which is why they are not independent here.
- */
-export function UserTile({
-  self,
-  speaking,
-  stats,
-  autoGain,
-  vadOpen,
-  onMute,
-  onDeaf,
-  onAutoGain,
-  onDisconnect,
-  onOpenSettings,
-}: Props) {
-  const muted = self.selfMute
+export function tileStatus(status: ConnectionStatus, stats: EngineStats | null, listenOnly: boolean): TileStatus {
+  switch (status.phase) {
+    case 'connected': {
+      if (!stats) return { label: listenOnly ? 'listen only' : 'connected', detail: 'Waiting for the first stats report', tone: 'ok' }
+      const rtt = stats.rttMs !== undefined ? `${Math.round(stats.rttMs)} ms` : ''
+      const head = listenOnly ? 'listen only' : stats.fallbackStream ? 'stream fallback' : 'connected'
+      const warn = (stats.rttMs ?? 0) > RTT_WARN_MS || Boolean(stats.fallbackStream)
+      return {
+        label: rtt ? `${head} · ${rtt}` : head,
+        detail:
+          `${stats.transport}${stats.fallbackStream ? ' (voice on the fallback stream, not datagrams)' : ''}: ` +
+          `sent ${stats.datagramsSent}, received ${stats.datagramsRecv}, encoded ${stats.framesEncoded}` +
+          (stats.voiceRttMs !== undefined ? `; voice RTT ${Math.round(stats.voiceRttMs)} ms` : ''),
+        tone: warn ? 'warn' : 'ok',
+      }
+    }
+    case 'reconnecting':
+      return { label: `reconnecting · attempt ${status.attempt}`, detail: status.lastError.message, tone: 'bad' }
+    case 'idle':
+      return { label: 'not connected', detail: status.error?.message ?? '', tone: 'bad' }
+    case 'unsupported':
+      return { label: 'unsupported browser', detail: status.missing.join(', '), tone: 'bad' }
+    default:
+      return { label: 'connecting…', detail: status.phase, tone: 'warn' }
+  }
+}
+
+/** Unmuting while deafened undeafens too (Mumble's rule: you cannot talk deaf). */
+export function toggleMute(u: Pick<User, 'selfMute' | 'selfDeaf'>): TransmitState {
+  return u.selfMute || u.selfDeaf ? { selfMute: false, selfDeaf: false } : { selfMute: true }
+}
+
+export function toggleDeaf(u: Pick<User, 'selfDeaf'>): TransmitState {
+  return u.selfDeaf ? { selfDeaf: false, selfMute: false } : { selfDeaf: true, selfMute: true }
+}
+
+export function UserTile({ listenOnly }: { listenOnly: boolean }) {
+  const engine = useEngine()
+  const self = useApp(selfUser)
+  const status = useApp((s) => s.status)
+  const stats = useStats()
+  const autoGain = useSetting('autoGain')
+  const speaking = useTalking(self?.session ?? -1) !== null
+  if (!self) return null
+
+  const muted = self.selfMute || self.selfDeaf
   const deaf = self.selfDeaf
-  const status = statsStatus(stats)
+  const st = tileStatus(status, stats, listenOnly)
+  const [head, ...rest] = st.label.split(' · ')
+  const tail = rest.join(' · ')
 
   return (
     <div className="user-tile">
-      <div
-        className="user-tile-identity"
-        title={status.detail || 'Connection details'}
-      >
+      <div className="user-tile-identity" title={st.detail || 'Connection details'}>
         <Avatar
           name={self.name}
           session={self.session}
-          // In voice-activity mode the user is audible while their own mic
-          // state is open, which is a different signal from the server's
-          // talking flag. Union the two so the ring never lies.
-          speaking={speaking || Boolean(vadOpen)}
+          avatarHash={self.avatarHash}
+          speaking={speaking}
           badge={deaf ? 'deafened' : muted ? 'muted' : null}
-          large
+          own
+          size="large"
         />
-        <div style={{ minWidth: 0 }}>
+        <div className="user-tile-text">
           <div className="user-tile-name">{self.name}</div>
-          {/* The word "connected" is the first thing that goes when the tile is
-              narrow; the RTT is the part worth keeping.
-
-              Only the label's own tail is rendered. The detail is the long stats
-              string and belongs in the tooltip above, not on the tile. And when the
-              label has no tail -- "connecting…", "not connected" -- nothing follows
-              it: appending a separator anyway and falling back to the whole label
-              produced "connecting… · connecting…". */}
-          <div className="user-tile-sub" title={status.detail}>
-            {(() => {
-              const [head, ...rest] = status.label.split(' · ')
-              const tail = rest.join(' · ')
-              return (
-                <>
-                  <span className="tile-sub-long">{head}{tail ? ' · ' : ''}</span>
-                  {tail}
-                </>
-              )
-            })()}
+          <div className={`user-tile-sub is-${st.tone}`} title={st.detail}>
+            <span className={`dot is-${st.tone}`} aria-hidden="true" />
+            {tail ? (
+              <>
+                <span className="tile-sub-long">{head} · </span>
+                {tail}
+              </>
+            ) : (
+              head
+            )}
           </div>
         </div>
       </div>
 
       <div className="controls">
-        <button
-          className="control"
-          onClick={onOpenSettings}
-          title="Settings"
-          aria-label="Settings"
-        >
-          ⚙
+        <button className="control" type="button" onClick={() => setUi({ view: 'settings' })} title="Settings" aria-label="Settings">
+          <Icon name="gear" size={18} />
         </button>
         <button
-          className="control"
-          onClick={() => onAutoGain(!autoGain)}
+          className={`control control-text${autoGain ? ' is-on' : ''}`}
+          type="button"
+          onClick={() => setSetting('autoGain', !autoGain)}
           title={autoGain ? 'Automatic gain: on' : 'Automatic gain: off'}
           aria-pressed={autoGain}
         >
           AGC
         </button>
-        {/* In voice-activity mode the mic is not the user's hand, so the button
-            reports the gate's state rather than a mute the user did not press. */}
         <button
-          className={`control${muted ? ' is-on is-on-danger' : ''}${vadOpen && !muted ? ' is-talking' : ''}`}
-          onClick={() => onMute(!muted)}
+          className={`control${muted ? ' is-on is-on-danger' : ''}`}
+          type="button"
+          onClick={() => engine.setTransmit(toggleMute(self))}
           aria-pressed={muted}
-          title={muted ? `Unmute (M)` : `Mute (M)`}
+          title={muted ? 'Unmute (M)' : 'Mute (M)'}
         >
-          {muted ? '🔇' : '🎤'}
+          <Icon name={muted ? 'mic-off' : 'mic'} size={18} />
         </button>
         <button
           className={`control${deaf ? ' is-on is-on-danger' : ''}`}
-          onClick={() => onDeaf(!deaf)}
+          type="button"
+          onClick={() => engine.setTransmit(toggleDeaf(self))}
           aria-pressed={deaf}
-          title={deaf ? `Undeafen (D)` : `Deafen (D)`}
+          title={deaf ? 'Undeafen (D)' : 'Deafen (D)'}
         >
-          {deaf ? '🔕' : '🎧'}
+          <Icon name={deaf ? 'headphones-off' : 'headphones'} size={18} />
         </button>
-        <button
-          className="control is-danger"
-          onClick={onDisconnect}
-          title="Disconnect"
-        >
-          ⏻
+        <button className="control is-danger" type="button" onClick={() => engine.disconnect()} title="Disconnect" aria-label="Disconnect">
+          <Icon name="power" size={18} />
         </button>
       </div>
     </div>
   )
-}
-
-function statsStatus(stats: EngineStats | null): { label: string; detail: string } {
-  if (!stats) return { label: 'connecting…', detail: '' }
-  if (!stats.connected) return { label: 'not connected', detail: 'voice is not flowing' }
-  const rtt = stats.rttMs ? `${Math.round(stats.rttMs)}ms to server` : ''
-  return {
-    // Kept as one string because the tile splits it on " · " to drop the
-    // transport word when it is narrow.
-    label: rtt ? `connected · ${rtt}` : 'connected',
-    detail:
-      `${stats.transport}${stats.fallbackStream ? ' (stream fallback)' : ''}: ` +
-      `sent ${stats.datagramsSent}, received ${stats.datagramsRecv}, encoded ${stats.framesEncoded}` +
-      (stats.voiceRttMs ? `; voice ${Math.round(stats.voiceRttMs)}ms` : ''),
-  }
 }

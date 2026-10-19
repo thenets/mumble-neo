@@ -1,0 +1,172 @@
+// Wave 2 (agent 10: UI core) owns this file.
+//
+// The context menus of the channel tree and the roster. Items are filtered
+// by what the store knows of your permissions; the server still has the last
+// word and a denied request shows its message in the error banner.
+
+import { Perm, ROOT_CHANNEL, type ChannelId, type SessionId } from '../contracts/domain'
+import type { AppEngine } from '../engineFactory'
+import { appStore, can, dispatch, permissionKnown, selfUser } from '../state/app'
+import type { MenuItem } from '../state/contextMenu'
+import { openDialog } from '../state/dialogs'
+import { run } from '../state/engine'
+import { messageUser, setUi } from '../state/ui'
+
+const SEP: MenuItem = { separator: true }
+
+/** Ask for a channel's permissions once, so the next menu is accurate. */
+export function ensurePermissions(engine: AppEngine, channel: ChannelId): void {
+  const s = appStore.get()
+  if (permissionKnown(s, channel) || s.status.phase !== 'connected') return
+  void engine.send({ type: 'permissionQuery', channel }).then((r) => {
+    if (r.ok) dispatch({ type: 'permission', channel: r.value.channel, permissions: r.value.permissions })
+  })
+}
+
+export function joinChannel(engine: AppEngine, channel: ChannelId): void {
+  const s = appStore.get()
+  const me = selfUser(s)
+  if (!me || me.channel === channel) return
+  void run(engine, { type: 'userState', channel })
+}
+
+export function channelMenu(engine: AppEngine, channel: ChannelId): MenuItem[] {
+  ensurePermissions(engine, channel)
+  const s = appStore.get()
+  const ch = s.channels.get(channel)
+  const me = selfUser(s)
+  if (!ch || !me) return []
+  const listening = me.listening.includes(channel)
+  const isRoot = ch.parent === null
+  const write = can(s, channel, Perm.Write)
+  return [
+    {
+      label: me.channel === channel ? 'You are here' : 'Join channel',
+      disabled: me.channel === channel || !ch.canEnter,
+      onSelect: () => joinChannel(engine, channel),
+    },
+    {
+      label: listening ? 'Stop listening' : 'Listen to channel',
+      disabled: !listening && (me.channel === channel || !can(s, channel, Perm.Listen)),
+      onSelect: () =>
+        void run(engine, { type: 'userState', ...(listening ? { listeningRemove: [channel] } : { listeningAdd: [channel] }) }),
+    },
+    SEP,
+    {
+      label: 'Create subchannel…',
+      disabled: !can(s, channel, Perm.MakeChannel) && !can(s, channel, Perm.MakeTempChannel),
+      onSelect: () => openDialog({ kind: 'channelEdit', parent: channel }),
+    },
+    { label: 'Edit channel…', disabled: !write, onSelect: () => openDialog({ kind: 'channelEdit', channelId: channel }) },
+    {
+      label: 'Link channels…',
+      disabled: !can(s, channel, Perm.LinkChannel),
+      onSelect: () => openDialog({ kind: 'channelLink', channelId: channel }),
+    },
+    { label: 'Access control…', disabled: !write, onSelect: () => openDialog({ kind: 'acl', channelId: channel }) },
+    ...(isRoot
+      ? [
+          SEP,
+          { label: 'Server info…', onSelect: () => openDialog({ kind: 'serverInfo' }) },
+          ...(can(s, ROOT_CHANNEL, Perm.Ban) ? [{ label: 'Ban list…', onSelect: () => openDialog({ kind: 'banList' }) }] : []),
+          ...(can(s, ROOT_CHANNEL, Perm.Register)
+            ? [{ label: 'Registered users…', onSelect: () => openDialog({ kind: 'registeredUsers' }) }]
+            : []),
+        ]
+      : [
+          SEP,
+          {
+            label: 'Remove channel',
+            danger: true,
+            disabled: !write,
+            onSelect: () => void run(engine, { type: 'channelRemove', channel }),
+          },
+        ]),
+  ]
+}
+
+export function userMenu(engine: AppEngine, session: SessionId, anchor: { x: number; y: number }): MenuItem[] {
+  const s = appStore.get()
+  const u = s.users.get(session)
+  const me = selfUser(s)
+  if (!u || !me) return []
+  ensurePermissions(engine, u.channel)
+  const isSelf = session === me.session
+  const muteDeafen = can(s, u.channel, Perm.MuteDeafen)
+  const resetContent = can(s, ROOT_CHANNEL, Perm.ResetUserContent)
+
+  if (isSelf) {
+    return [
+      { label: 'Edit comment…', onSelect: () => openDialog({ kind: 'comment' }) },
+      { label: 'Change avatar…', onSelect: () => openDialog({ kind: 'avatar' }) },
+      {
+        label: u.userId === undefined ? 'Register' : 'Registered',
+        disabled: u.userId !== undefined || !(can(s, ROOT_CHANNEL, Perm.SelfRegister) || can(s, ROOT_CHANNEL, Perm.Register)),
+        onSelect: () => void run(engine, { type: 'register' }),
+      },
+      { label: 'Identity and linked browsers…', onSelect: () => openDialog({ kind: 'identity' }) },
+      SEP,
+      {
+        label: u.prioritySpeaker ? 'Clear priority speaker' : 'Priority speaker',
+        disabled: !muteDeafen,
+        onSelect: () => void run(engine, { type: 'userState', prioritySpeaker: !u.prioritySpeaker }),
+      },
+      { label: 'Information…', onSelect: () => openDialog({ kind: 'userInfo', session }) },
+    ]
+  }
+
+  return [
+    { label: 'Send direct message', disabled: !can(s, u.channel, Perm.TextMessage), onSelect: () => messageUser(session) },
+    { label: 'Local volume…', onSelect: () => setUi({ volume: { session, x: anchor.x, y: anchor.y } }) },
+    SEP,
+    {
+      label: u.mute ? 'Unmute' : 'Mute',
+      disabled: !muteDeafen,
+      onSelect: () => void run(engine, { type: 'userState', session, mute: !u.mute }),
+    },
+    {
+      label: u.deaf ? 'Undeafen' : 'Deafen',
+      disabled: !muteDeafen,
+      onSelect: () => void run(engine, { type: 'userState', session, deaf: !u.deaf }),
+    },
+    {
+      label: u.prioritySpeaker ? 'Clear priority speaker' : 'Priority speaker',
+      disabled: !muteDeafen,
+      onSelect: () => void run(engine, { type: 'userState', session, prioritySpeaker: !u.prioritySpeaker }),
+    },
+    SEP,
+    {
+      label: 'Register',
+      disabled: u.userId !== undefined || !can(s, ROOT_CHANNEL, Perm.Register),
+      onSelect: () => void run(engine, { type: 'register', session }),
+    },
+    { label: 'Information…', onSelect: () => openDialog({ kind: 'userInfo', session }) },
+    ...(resetContent
+      ? [
+          {
+            label: 'Reset comment',
+            disabled: !u.comment && !u.commentHash,
+            onSelect: () => void run(engine, { type: 'userState', session, comment: '' }),
+          },
+          {
+            label: 'Reset avatar',
+            disabled: !u.avatarHash,
+            onSelect: () => void run(engine, { type: 'userState', session, resetAvatar: true }),
+          },
+        ]
+      : []),
+    SEP,
+    {
+      label: 'Kick…',
+      danger: true,
+      disabled: !can(s, ROOT_CHANNEL, Perm.Kick),
+      onSelect: () => openDialog({ kind: 'kickBan', session, ban: false }),
+    },
+    {
+      label: 'Ban…',
+      danger: true,
+      disabled: !can(s, ROOT_CHANNEL, Perm.Ban),
+      onSelect: () => openDialog({ kind: 'kickBan', session, ban: true }),
+    },
+  ]
+}
