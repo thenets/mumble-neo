@@ -65,4 +65,11 @@ export type PlaybackOut = {
   concealedMs: number
   /** e.g. 'idle' | 'buffering' | 'playing' | 'draining'. */
   state: string
+  /** Inter-arrival jitter estimate. */
+  jitterMs: number
+  late: number
+  dropped: number
+  framesPlayed: number
+  /** Current drift-resampler adjustment (1 = none). */
+  adjust: number
 }

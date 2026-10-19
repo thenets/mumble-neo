@@ -13,7 +13,7 @@
     "src/engine/client.ts",
     "src/audio/graph.ts",
     "src/audio/devices.ts",
-    "src/audio/speakers.ts",
+    "src/audio/lab/**",
     "src/contracts/api.ts"
   ]
 }

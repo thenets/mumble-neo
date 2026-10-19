@@ -93,6 +93,18 @@ export interface SpeakerStats {
 }
 
 /** Also published as window.__mumbleNeo.stats (see api.ts). */
+export interface DeviceSettings {
+  inputDeviceId: string
+  outputDeviceId: string
+  autoGain: boolean
+}
+
+export interface PlayoutSettings {
+  /** Jitter buffer bounds, ms. */
+  minMs: number
+  maxMs: number
+}
+
 export interface EngineStats {
   transport: 'webtransport'
   connected: boolean
@@ -142,6 +154,10 @@ export interface Engine {
   setLocal(session: SessionId, v: LocalUserSettings): void
   /** null stops sending positions. */
   setPosition(p: PositionUpdate | null): void
+  /** Microphone/output device and AGC; applied live (reopens the mic if the input changed). */
+  setDevices(d: DeviceSettings): void
+  /** Jitter buffer bounds for every speaker (PlaybackIn 'config'). */
+  setPlayout(p: PlayoutSettings): void
 
   /** Hand over the MessagePort of a 'neo-playback' worklet node for session. */
   attachSpeakerPort(session: SessionId, port: MessagePort): void

@@ -301,7 +301,8 @@ uvarint(len(body)) || body        ; body = exactly a datagram as above, ≤ 4096
 ```
 
 Senders drop (never queue) voice under backpressure. Closing the gate sends a
-terminator twice.
+terminator twice, 20 ms apart; both copies carry the same `seq` and an empty
+payload.
 
 Bandwidth per sender is capped by `max_bandwidth` (bits/s); excess frames are
 dropped.

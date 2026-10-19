@@ -1,65 +1,110 @@
-import { usersInChannel, type UserView } from '../state/store'
+// Wave 2 (agent 10: UI core) owns this file.
+//
+// The member list: who is in your channel, talkers first (who is speaking
+// is what a voice user scans for), then whoever listens in. Below 1100px the
+// panel becomes a drawer rather than disappearing.
+
+import { memo } from 'react'
+import type { User } from '../contracts/domain'
+import { selfUser, useApp } from '../state/app'
+import { showContextMenu } from '../state/contextMenu'
+import { useEngine } from '../state/engine'
+import { shallowArray } from '../state/store'
+import { useTalking, useTalkingAll } from '../state/talking'
+import { compareUsers } from '../state/tree'
 import { Avatar } from './Avatar'
+import { UserStateIcons } from './ChannelTree'
+import { userMenu } from './menus'
+import { useLongPress } from './useLongPress'
 
-interface Props {
-  users: UserView[]
-  channel: number
-  channelName: string
-  speaking: Set<number>
-}
-
-/**
- * The member list.
- *
- * Sorted talkers-first inside the group, because who is speaking is the thing a
- * voice user is actually scanning for.
- *
- * The panel is grouped by what the roster knows: in voice, then everyone else
- * connected. Below 1100px the whole thing becomes a drawer rather than
- * disappearing, which is what the previous `display: none` did at 900px — the
- * roster went from visible to unreachable with no control in between.
- */
-export function MemberList({ users, channel, channelName, speaking }: Props) {
-  const here = usersInChannel(users, channel)
-  const talking = here.filter((u) => u.talking)
-  const quiet = here.filter((u) => !u.talking)
+export function MemberList() {
+  const channelId = useApp((s) => selfUser(s)?.channel ?? null)
+  const channelName = useApp((s) => (channelId === null ? '' : (s.channels.get(channelId)?.name ?? '')))
+  const here = useApp(
+    (s) => [...s.users.values()].filter((u) => u.channel === channelId).sort(compareUsers),
+    shallowArray,
+  )
+  const listeners = useApp(
+    (s) => [...s.users.values()].filter((u) => channelId !== null && u.channel !== channelId && u.listening.includes(channelId)).sort(compareUsers),
+    shallowArray,
+  )
+  const talking = useTalkingAll()
+  const loud = here.filter((u) => talking.has(u.session))
+  const quiet = here.filter((u) => !talking.has(u.session))
 
   return (
-    <aside className="members" id="drawer-members" aria-label="Members">
-      {talking.length > 0 ? (
+    <aside className="members" aria-label="Members">
+      {loud.length > 0 ? (
         <>
-          <div className="member-group-label">In voice — {talking.length}</div>
-          {talking.map((u) => (
-            <MemberRow key={u.session} user={u} speaking={speaking.has(u.session)} />
+          <div className="member-group-label">Speaking — {loud.length}</div>
+          {loud.map((u) => (
+            <MemberRow key={u.session} user={u} />
           ))}
         </>
       ) : null}
-
       <div className="member-group-label">
-        {talking.length > 0 ? 'Connected — ' : ''}
-        {quiet.length === 0 ? `${channelName} — 0` : quiet.length}
+        {channelName || 'Channel'} — {quiet.length}
       </div>
       {quiet.map((u) => (
-        <MemberRow key={u.session} user={u} speaking={speaking.has(u.session)} />
+        <MemberRow key={u.session} user={u} />
       ))}
-      {here.length === 0 ? (
-        <div className="member is-empty">Nobody in {channelName} yet</div>
+      {here.length === 0 ? <div className="member is-empty">Nobody here yet</div> : null}
+      {listeners.length > 0 ? (
+        <>
+          <div className="member-group-label">Listening — {listeners.length}</div>
+          {listeners.map((u) => (
+            <MemberRow key={u.session} user={u} listener />
+          ))}
+        </>
       ) : null}
     </aside>
   )
 }
 
-function MemberRow({ user, speaking }: { user: UserView; speaking: boolean }) {
-  const badge = user.deaf || user.selfDeaf ? 'deafened' : user.mute || user.selfMute ? 'muted' : null
-  const classes = ['member']
-  if (badge) classes.push('is-deafened')
-  if (speaking) classes.push('is-speaking')
+const MemberRow = memo(function MemberRow({ user, listener }: { user: User; listener?: boolean }) {
+  const engine = useEngine()
+  const own = useApp((s) => s.session === user.session)
+  const speaking = useTalking(user.session) !== null
+  const deaf = user.deaf || user.selfDeaf
+  const muted = user.mute || user.selfMute || user.suppress
+  const menu = (p: { clientX: number; clientY: number; preventDefault?: () => void }) =>
+    showContextMenu(p, userMenu(engine, user.session, { x: p.clientX, y: p.clientY }))
+  const longPress = useLongPress(menu)
+  const cls = ['member']
+  if (deaf) cls.push('is-deafened')
+  else if (muted) cls.push('is-muted')
+  if (speaking) cls.push('is-speaking')
+  if (own) cls.push('is-self')
+  if (listener) cls.push('is-listener')
 
   return (
-    <div className={classes.join(' ')} title={user.comment || user.name}>
-      <Avatar name={user.name} session={user.session} speaking={speaking} badge={badge} />
-      <span className="member-name">{user.name}</span>
-      {user.recording ? <span className="member-tag" title="Recording">REC</span> : null}
+    <div
+      className={cls.join(' ')}
+      data-member-session={user.session}
+      title={user.comment || user.name}
+      tabIndex={0}
+      onContextMenu={(e) => menu(e)}
+      onKeyDown={(e) => {
+        if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+          const r = e.currentTarget.getBoundingClientRect()
+          menu({ clientX: r.left + 24, clientY: r.bottom, preventDefault: () => e.preventDefault() })
+        }
+      }}
+      {...longPress}
+    >
+      <Avatar
+        name={user.name}
+        session={user.session}
+        avatarHash={user.avatarHash}
+        speaking={speaking}
+        badge={deaf ? 'deafened' : muted ? 'muted' : null}
+        own={own}
+      />
+      <span className="member-name">
+        {user.name}
+        {own ? <span className="member-you"> (you)</span> : null}
+      </span>
+      <UserStateIcons user={{ ...user, selfMute: false, selfDeaf: false, mute: false, deaf: false, suppress: false }} own={own} />
     </div>
   )
-}
+})

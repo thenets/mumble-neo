@@ -39,6 +39,8 @@ import type {
   IdentityInfo,
   LocalUserSettings,
   PositionUpdate,
+  DeviceSettings,
+  PlayoutSettings,
   TransmitState,
 } from './engine'
 import type { ClientError } from './errors'
@@ -179,6 +181,7 @@ export class FakeEngine implements Engine {
   private scriptStep = 0
   private framesEncoded = 0
   private disposed = false
+  private pendingRetry: (() => void) | null = null
 
   constructor(options: FakeEngineOptions = {}) {
     this.opts = {
@@ -217,7 +220,8 @@ export class FakeEngine implements Engine {
   }
 
   retryNow(): void {
-    /* the fake never drops a connection on its own */
+    // The fake only drops a connection through simulateReconnect().
+    this.pendingRetry?.()
   }
 
   status(): ConnectionStatus {
@@ -433,6 +437,8 @@ export class FakeEngine implements Engine {
   }
 
   setPosition(_p: PositionUpdate | null): void {}
+  setDevices(_d: DeviceSettings): void {}
+  setPlayout(_p: PlayoutSettings): void {}
 
   attachSpeakerPort(_session: SessionId, port: MessagePort): void {
     port.close()
@@ -486,6 +492,25 @@ export class FakeEngine implements Engine {
     if (on) this.talking.add(session)
     else this.talking.delete(session)
     this.emit('talking', { session, on, ctx })
+  }
+
+  /**
+   * Simulate a lost session (UI-core extension): 'reconnecting' for `ms`
+   * (or until retryNow), then a fresh snapshot, as the real engine does.
+   */
+  simulateReconnect(ms = 3000, lastError: ClientError = { code: 'closed', message: 'The connection timed out.', retriable: true }): void {
+    if (this.current.phase !== 'connected') return
+    const name = this.users.get(FAKE_SELF_SESSION)?.name ?? 'guest'
+    const channel = this.users.get(FAKE_SELF_SESSION)?.channel
+    this.clearTimers()
+    for (const s of [...this.talking]) this.setTalking(s, false)
+    this.setStatus({ phase: 'reconnecting', attempt: 1, retryAt: this.opts.now() + ms, lastError })
+    this.pendingRetry = () => {
+      this.pendingRetry = null
+      this.setStatus({ phase: 'connecting', attempt: 2 })
+      this.later(this.opts.phaseDelayMs, () => this.sync(name, channel))
+    }
+    this.later(ms, () => this.pendingRetry?.())
   }
 
   // ─── internals ──────────────────────────────────────────────────────────

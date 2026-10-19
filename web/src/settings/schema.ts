@@ -1,0 +1,238 @@
+// Wave 2 (agent 10: UI core) owns this file.
+//
+// Persisted user preferences, schema version 3: the shape, the defaults, and
+// the coercion that turns any parsed payload (hand-edited, half-written, or
+// from an older version) into a complete Settings. Pure: no storage access,
+// so it is unit-tested directly.
+//
+// Every field is validated on load. A bad value falls back to its default
+// rather than propagating undefined into the audio path, where it would fail
+// much later and much less clearly.
+
+import type { ChannelId } from '../contracts/domain'
+
+export const SCHEMA_VERSION = 3
+
+export type MicMode = 'vad' | 'ptt' | 'ptt-mute'
+export type SendKey = 'enter' | 'ctrl-enter'
+export type TextScale = 0 | 1 | 2 | 3 | 4
+
+/**
+ * One whisper/shout target as stored. Sessions change on every reconnect, so
+ * users are stored by identity fingerprint and resolved to sessions when the
+ * VoiceTarget is sent.
+ */
+export interface StoredVoiceTarget {
+  /** Users by fingerprint. */
+  fingerprints?: string[]
+  /** A channel by id... */
+  channel?: ChannelId
+  /** ...or whichever channel you are in when it is sent. */
+  currentChannel?: boolean
+  /** Restrict the channel's users to this group. */
+  group?: string
+  links?: boolean
+  children?: boolean
+}
+
+/** A key that, held, sends voice to VoiceTarget `id` instead of your channel. */
+export interface VoiceTargetBinding {
+  /** VoiceTarget id, 1..30. */
+  id: number
+  label: string
+  /** KeyboardEvent.code; '' = no key (target defined but unbound). */
+  key: string
+  targets: StoredVoiceTarget[]
+}
+
+export interface Settings {
+  /* Profile */
+  displayName: string
+  /** host:port joined by default; '' = this page's own host. */
+  defaultAddress: string
+  rememberPassword: boolean
+
+  /* Voice (capture and gate) */
+  micMode: MicMode
+  /** Gate threshold in dBFS (negative, the level meter's scale). */
+  openThresholdDb: number
+  /** How long the gate stays open after the level drops, ms. */
+  releaseAfterMs: number
+  pttKey: string
+  inputDeviceId: string
+  autoGain: boolean
+
+  /* Playback */
+  outputDeviceId: string
+  /** Jitter buffer floor and ceiling, ms. */
+  jitterMinMs: number
+  jitterMaxMs: number
+
+  /* Whisper / shout */
+  voiceTargets: VoiceTargetBinding[]
+
+  /* Text & chat */
+  sendKey: SendKey
+  notifySound: boolean
+  highlightMentions: boolean
+  groupMessages: boolean
+
+  /* Appearance */
+  /** 0 = 100%, each step +10%. */
+  textScale: TextScale
+  reduceMotion: boolean
+  alwaysShowMembers: boolean
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  displayName: '',
+  defaultAddress: '',
+  rememberPassword: false,
+
+  // Voice activity, not push to talk: a default that needs a hotkey nobody
+  // has been told about is indistinguishable from a broken microphone.
+  micMode: 'vad',
+  // Measured: a laptop mic presents about -22 dBFS on peaks and -34 once AGC
+  // settles; -45 sits a comfortable margin below an ordinary voice and far
+  // above a quiet room, in the middle of the meter's range.
+  openThresholdDb: -45,
+  releaseAfterMs: 500,
+  pttKey: 'Space',
+  inputDeviceId: '',
+  autoGain: true,
+
+  outputDeviceId: '',
+  jitterMinMs: 40,
+  jitterMaxMs: 300,
+
+  voiceTargets: [],
+
+  sendKey: 'enter',
+  notifySound: true,
+  highlightMentions: true,
+  groupMessages: true,
+
+  textScale: 0,
+  reduceMotion: false,
+  alwaysShowMembers: false,
+}
+
+export const JITTER_MIN_RANGE = [20, 200] as const
+export const JITTER_MAX_RANGE = [60, 1000] as const
+
+/* ------------------------------------------------------------------ guards -- */
+
+const isBool = (v: unknown): v is boolean => typeof v === 'boolean'
+const isStr = (v: unknown): v is string => typeof v === 'string'
+const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+
+function oneOf<T extends string>(v: unknown, allowed: readonly T[], fallback: T): T {
+  return allowed.includes(v as T) ? (v as T) : fallback
+}
+
+function numIn(v: unknown, min: number, max: number, fallback: number): number {
+  if (!isNum(v)) return fallback
+  return Math.min(max, Math.max(min, v))
+}
+
+const bool = (v: unknown, fallback: boolean) => (isBool(v) ? v : fallback)
+const str = (v: unknown, max: number, fallback = '') => (isStr(v) ? v.slice(0, max) : fallback)
+const KEY_CODE = /^[A-Za-z0-9]{1,32}$/
+
+function coerceTarget(raw: unknown): StoredVoiceTarget | null {
+  if (!isObj(raw)) return null
+  const t: StoredVoiceTarget = {}
+  if (Array.isArray(raw.fingerprints)) {
+    const fps = raw.fingerprints.filter((f): f is string => isStr(f) && /^[0-9a-f]{16,128}$/.test(f)).slice(0, 64)
+    if (fps.length) t.fingerprints = fps
+  }
+  if (isNum(raw.channel) && raw.channel >= 0 && Number.isInteger(raw.channel)) t.channel = raw.channel
+  if (raw.currentChannel === true) t.currentChannel = true
+  if (isStr(raw.group) && raw.group) t.group = raw.group.slice(0, 64)
+  if (raw.links === true) t.links = true
+  if (raw.children === true) t.children = true
+  return t.fingerprints || t.channel !== undefined || t.currentChannel ? t : null
+}
+
+export function coerceVoiceTargets(raw: unknown): VoiceTargetBinding[] {
+  if (!Array.isArray(raw)) return []
+  const out: VoiceTargetBinding[] = []
+  const ids = new Set<number>()
+  for (const b of raw) {
+    if (!isObj(b) || !isNum(b.id) || !Number.isInteger(b.id) || b.id < 1 || b.id > 30 || ids.has(b.id)) continue
+    ids.add(b.id)
+    out.push({
+      id: b.id,
+      label: str(b.label, 64, `Target ${b.id}`),
+      key: isStr(b.key) && KEY_CODE.test(b.key) ? b.key : '',
+      targets: Array.isArray(b.targets) ? b.targets.map(coerceTarget).filter((t): t is StoredVoiceTarget => t !== null).slice(0, 16) : [],
+    })
+  }
+  return out.sort((a, b) => a.id - b.id)
+}
+
+/** Coerce an arbitrary parsed payload into a complete v3 Settings. */
+export function coerce(raw: unknown): Settings {
+  if (!isObj(raw)) return { ...DEFAULT_SETTINGS }
+  const o = raw
+  const d = DEFAULT_SETTINGS
+  const jitterMinMs = numIn(o.jitterMinMs, JITTER_MIN_RANGE[0], JITTER_MIN_RANGE[1], d.jitterMinMs)
+  return {
+    displayName: str(o.displayName, 64),
+    defaultAddress: str(o.defaultAddress, 255).trim(),
+    rememberPassword: bool(o.rememberPassword, d.rememberPassword),
+
+    micMode: oneOf(o.micMode, ['vad', 'ptt', 'ptt-mute'], d.micMode),
+    openThresholdDb: numIn(o.openThresholdDb, -60, -6, d.openThresholdDb),
+    releaseAfterMs: numIn(o.releaseAfterMs, 0, 1500, d.releaseAfterMs),
+    pttKey: isStr(o.pttKey) && KEY_CODE.test(o.pttKey) ? o.pttKey : d.pttKey,
+    inputDeviceId: str(o.inputDeviceId, 256),
+    autoGain: bool(o.autoGain, d.autoGain),
+
+    outputDeviceId: str(o.outputDeviceId, 256),
+    jitterMinMs,
+    jitterMaxMs: Math.max(jitterMinMs + 20, numIn(o.jitterMaxMs, JITTER_MAX_RANGE[0], JITTER_MAX_RANGE[1], d.jitterMaxMs)),
+
+    voiceTargets: coerceVoiceTargets(o.voiceTargets),
+
+    sendKey: oneOf(o.sendKey, ['enter', 'ctrl-enter'], d.sendKey),
+    notifySound: bool(o.notifySound, d.notifySound),
+    highlightMentions: bool(o.highlightMentions, d.highlightMentions),
+    groupMessages: bool(o.groupMessages, d.groupMessages),
+
+    textScale: Math.round(numIn(o.textScale, 0, 4, d.textScale)) as TextScale,
+    reduceMotion: bool(o.reduceMotion, d.reduceMotion),
+    alwaysShowMembers: bool(o.alwaysShowMembers, d.alwaysShowMembers),
+  }
+}
+
+/** The open threshold version 1 shipped as its default (it kept the gate shut). */
+const V1_DEFAULT_OPEN_THRESHOLD_DB = -32
+const V2_DEFAULT_HOLD_MS = 200
+const V2_DEFAULT_RELEASE_MS = 500
+
+/**
+ * Bring a stored payload of any known version to v3. Unknown versions are
+ * discarded wholesale (defaults), as the design asks.
+ *
+ * v1 -> v2: a threshold still at v1's -32 default is taken as never chosen.
+ * v2 -> v3: `defaultServerId` named an entry of the gateway's /api/servers
+ *   list, which no longer exists, so it is dropped (there is no address to
+ *   derive); `holdOpenMs` folds into the single release the gate has
+ *   (hold + release, capped); every new field takes its default.
+ */
+export function migrate(version: unknown, settings: unknown): Settings {
+  if (version === SCHEMA_VERSION) return coerce(settings)
+  if (version !== 1 && version !== 2) return { ...DEFAULT_SETTINGS }
+  const o: Record<string, unknown> = isObj(settings) ? { ...settings } : {}
+  if (version === 1 && o.openThresholdDb === V1_DEFAULT_OPEN_THRESHOLD_DB) o.openThresholdDb = DEFAULT_SETTINGS.openThresholdDb
+  const hold = numIn(o.holdOpenMs, 0, 1000, V2_DEFAULT_HOLD_MS)
+  const release = numIn(o.releaseAfterMs, 0, 1500, V2_DEFAULT_RELEASE_MS)
+  // v2 stored defaults too, so its untouched pair (200 + 500) is taken as never chosen.
+  o.releaseAfterMs =
+    hold === V2_DEFAULT_HOLD_MS && release === V2_DEFAULT_RELEASE_MS ? DEFAULT_SETTINGS.releaseAfterMs : Math.min(1500, hold + release)
+  delete o.holdOpenMs
+  delete o.defaultServerId
+  return coerce(o)
+}

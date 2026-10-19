@@ -1,12 +1,8 @@
-/**
- * Deterministic identicon-style avatars.
- *
- * Mumble users can upload a texture, but the gateway deliberately does not relay
- * those: they are megabytes of user-uploaded PNGs per user, and a voice client
- * needs a glanceable identity, not a photo. A colour derived from the session id
- * plus initials gives every user a stable, recognisable mark with no bytes on the
- * wire.
- */
+// Wave 2 (agent 10: UI core) owns this file.
+//
+// Deterministic initials-on-colour avatars: the fallback whenever a user has
+// no uploaded avatar blob (Avatar.tsx fetches those by hash). The colour is
+// derived from the session id, so a user keeps one mark for the session.
 
 const PALETTE = [
   '#5865f2',
