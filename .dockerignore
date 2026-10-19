@@ -1,7 +1,6 @@
-# The image only needs the server module, the proto schema and the frontend sources.
+# The image only needs the server module and the web client sources.
 *
 !server/
-!proto/
 !web/
 
 # Build output, state and dependencies are rebuilt inside the image.
@@ -11,3 +10,5 @@ server/data
 server/web/dist/*
 !server/web/dist/.gitkeep
 web/dist
+web/test-results
+web/playwright-report
