@@ -77,8 +77,8 @@ Every stream starts with one **kind byte**:
 | `0x00` | client | bidi | control: `ClientMessage` → / ← `ServerMessage`. Exactly one per session, and it must be the first stream. |
 | `0x01` | client | bidi | blob fetch: `BlobGet` → ← `BlobHeader` + raw bytes + FIN |
 | `0x02` | client | bidi | blob upload: `BlobPut` + raw bytes + FIN → ← `Result` + FIN |
-| `0x03` | client | uni | voice fallback c→s |
-| `0x13` | server | uni | voice fallback s→c |
+| `0x03` | client | uni | voice fallback c→s (one at a time; a new one replaces the old) |
+| `0x13` | server | uni | voice fallback s→c (one at a time; reopened after a failure) |
 
 At most **4** blob streams (fetch + upload) may be open at once; more are reset.
 An unknown kind, or a kind on the wrong stream type, resets that stream. A
@@ -300,7 +300,7 @@ A voice datagram is at most **min(1000, `ServerConfig.max_voice_datagram`,
 the path's QUIC datagram limit)** bytes. A larger frame, a frame QUIC reports
 as too large, or a client whose
 `Hello.max_datagram_size` is 0, uses the **voice fallback streams**: the
-client's single uni stream `0x03`, the server's uni stream `0x13`, each a
+client's uni stream `0x03`, the server's uni stream `0x13`, each a
 sequence of
 
 ```
@@ -318,6 +318,15 @@ Exact limits:
 
 The server only relays payloads within the Opus limit, so every s→c body it
 sends fits the 4096-byte fallback limit by construction.
+
+Each side has **at most one fallback stream open at a time, and either side
+may replace it**: open a new stream of the same kind whenever the previous one
+ended, failed or was given up on. A new `0x03` makes the server stop reading
+the previous one (STOP_SENDING, code 4). When a `0x13` write fails (the
+client stopped or reset the stream, or a write stalls for 2 s) the server
+resets it (code 4), drops queued voice, and opens a fresh `0x13` for the
+next frame after a backoff (250 ms doubling to 5 s). Clients must therefore
+accept any number of `0x13` streams over a session.
 
 Senders drop (never queue) voice under backpressure. Closing the gate sends a
 terminator twice, 20 ms apart; both copies carry the same `seq` and an empty

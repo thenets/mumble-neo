@@ -47,6 +47,14 @@ const fallbackQueue = 64
 
 var errFallbackFull = errors.New("session: voice fallback queue full")
 
+// Server 0x13 stream recovery: a failed stream is replaced after a backoff.
+const (
+	fallbackWriteTimeout = 2 * time.Second
+	fallbackRetryMin     = 250 * time.Millisecond
+	fallbackRetryMax     = 5 * time.Second
+	fallbackHealthy      = 10 * time.Second
+)
+
 // conn is one session. It implements state.Conn.
 type conn struct {
 	m   *Manager
@@ -68,7 +76,7 @@ type conn struct {
 
 	fbOnce   sync.Once
 	fbQ      chan []byte
-	fbFailed atomic.Bool
+	fbDown   atomic.Bool // the 0x13 writer is backing off: drop frames
 
 	dgRecv atomic.Uint32
 	vstats voiceStats
@@ -473,24 +481,46 @@ func (c *conn) readDatagrams(sess model.SessionID) {
 	}
 }
 
+// acceptUni serves the client's 0x03 voice fallback streams. At most one is
+// read at a time: a new one replaces (stops) the previous, so a client can
+// recover from a stream it gave up on.
 func (c *conn) acceptUni(sess model.SessionID) {
-	var have atomic.Bool
+	var (
+		mu  sync.Mutex
+		cur transport.ReceiveStream
+	)
 	for {
 		kind, rs, err := c.s.AcceptUniStream(c.ctx)
 		if err != nil {
 			return
 		}
-		if kind != wire.StreamVoiceUp || !have.CompareAndSwap(false, true) {
+		if kind != wire.StreamVoiceUp {
 			rs.CancelRead(transport.StreamCodeBadKind)
 			continue
 		}
+		mu.Lock()
+		if cur != nil {
+			cur.CancelRead(transport.StreamCodeReplaced)
+		}
+		cur = rs
+		mu.Unlock()
 		go func() {
+			defer func() {
+				mu.Lock()
+				if cur == rs {
+					cur = nil
+				}
+				mu.Unlock()
+			}()
 			r := bufio.NewReader(rs)
 			buf := make([]byte, 0, 1500)
 			for {
 				body, err := wire.ReadVoiceStreamBody(r, buf)
 				if err != nil {
-					if !errors.Is(err, io.EOF) && c.ctx.Err() == nil {
+					mu.Lock()
+					replaced := cur != rs
+					mu.Unlock()
+					if !errors.Is(err, io.EOF) && c.ctx.Err() == nil && !replaced {
 						rs.CancelRead(transport.StreamCodeBadKind)
 					}
 					return
@@ -554,10 +584,11 @@ func (k *sink) SendDatagram(b []byte) error {
 func (k *sink) MaxDatagramSize() int { return int(k.c.maxDgram.Load()) }
 
 // SendFallback implements voice.Sink: it queues b for the lazily opened 0x13
-// stream and never blocks.
+// stream and never blocks. While the writer backs off after a failed
+// stream, frames are dropped.
 func (k *sink) SendFallback(b []byte) error {
 	c := k.c
-	if c.fbFailed.Load() {
+	if c.fbDown.Load() {
 		return errFallbackFull
 	}
 	c.fbOnce.Do(func() { go c.fallbackWriter() })
@@ -569,36 +600,87 @@ func (k *sink) SendFallback(b []byte) error {
 	}
 }
 
+// fallbackWriter owns the server's 0x13 stream for the whole session. It
+// opens one when a frame is queued; when opening or writing fails (an error,
+// the client stopping the stream, or a missed write deadline) it resets that
+// stream, drops what is queued, waits a backoff (doubling from
+// fallbackRetryMin to fallbackRetryMax, back to the minimum after a stream
+// that lived fallbackHealthy) and opens a fresh stream for the next frame.
 func (c *conn) fallbackWriter() {
-	out, err := c.s.OpenUniStream(wire.StreamVoiceDown)
-	if err != nil {
-		c.fbFailed.Store(true)
-		c.log.Debug("session: open voice fallback stream", "err", err)
-		return
-	}
-	defer out.Close()
-	var batch []byte
+	backoff := fallbackRetryMin
 	for {
+		var first []byte
 		select {
 		case <-c.ctx.Done():
 			return
+		case first = <-c.fbQ:
+		}
+		opened := time.Now()
+		err := c.runFallback(first)
+		if c.ctx.Err() != nil {
+			return
+		}
+		// c.log is reassigned by serve after admission, concurrently with
+		// voice routing; use the manager's logger here.
+		c.m.log.Debug("session: voice fallback stream failed; reopening",
+			"session", c.session.Load(), "err", err, "backoff", backoff)
+		if time.Since(opened) >= fallbackHealthy {
+			backoff = fallbackRetryMin
+		}
+		c.fbDown.Store(true)
+		c.dropFallbackQueue()
+		t := time.NewTimer(backoff)
+		select {
+		case <-c.ctx.Done():
+			t.Stop()
+			return
+		case <-t.C:
+		}
+		c.dropFallbackQueue()
+		c.fbDown.Store(false)
+		backoff = min(2*backoff, fallbackRetryMax)
+	}
+}
+
+func (c *conn) dropFallbackQueue() {
+	for {
+		select {
+		case <-c.fbQ:
+		default:
+			return
+		}
+	}
+}
+
+// runFallback opens a 0x13 stream, writes first and every later queued frame
+// to it, and returns the error that ended it (nil when the session ended).
+func (c *conn) runFallback(first []byte) error {
+	out, err := c.s.OpenUniStream(wire.StreamVoiceDown)
+	if err != nil {
+		return err
+	}
+	batch := append([]byte(nil), first...)
+	for {
+	drain:
+		for len(batch) < 64<<10 {
+			select {
+			case f := <-c.fbQ:
+				batch = append(batch, f...)
+			default:
+				break drain
+			}
+		}
+		_ = out.SetWriteDeadline(time.Now().Add(fallbackWriteTimeout))
+		if _, err := out.Write(batch); err != nil {
+			out.CancelWrite(transport.StreamCodeReplaced)
+			return err
+		}
+		select {
+		case <-c.ctx.Done():
+			_ = out.Close()
+			return nil
 		case f := <-c.fbQ:
 			batch = append(batch[:0], f...)
-		drain:
-			for len(batch) < 64<<10 {
-				select {
-				case f := <-c.fbQ:
-					batch = append(batch, f...)
-				default:
-					break drain
-				}
-			}
-			_ = out.SetWriteDeadline(time.Now().Add(2 * time.Second))
-			if _, err := out.Write(batch); err != nil {
-				c.fbFailed.Store(true)
-				out.CancelWrite(0)
-				return
-			}
 		}
 	}
 }
