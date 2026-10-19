@@ -379,3 +379,111 @@ func TestUserListGetBatchedKeyCounts(t *testing.T) {
 		t.Fatalf("%d per-user key lookups", cs.userKeys)
 	}
 }
+
+// blobCheck runs the pre-upload check.
+func (h *harness) blobCheck(c *client, put *pb.BlobPut) pb.Code {
+	h.t.Helper()
+	done := make(chan *pb.Result, 1)
+	h.a.handle(&BlobCheck{Session: c.session, Put: put, Done: done})
+	h.a.afterDrain()
+	return (<-done).GetCode()
+}
+
+// uploadFresh is upload with the Fresh flag (the session layer created the
+// blob for this upload).
+func (h *harness) uploadFresh(c *client, purpose pb.BlobPurpose, target uint32, mime string, data []byte) *pb.Result {
+	h.t.Helper()
+	hash := model.Hash(sha256.Sum256(data))
+	if err := h.st.PutBlob(ctxT(h.t), model.Blob{Hash: hash, Mime: mime, Data: data, Created: h.now}); err != nil {
+		h.t.Fatal(err)
+	}
+	done := make(chan *pb.Result, 1)
+	h.a.handle(&BlobUploaded{Session: c.session, Put: &pb.BlobPut{Purpose: purpose, TargetId: target, Size: uint64(len(data)), Mime: mime, Sha256: hash[:]}, Hash: hash, Fresh: true, Done: done})
+	h.a.afterDrain()
+	return <-done
+}
+
+func (h *harness) stored(data []byte) bool {
+	h.t.Helper()
+	hash := model.Hash(sha256.Sum256(data))
+	have, err := h.st.HasBlobs(ctxT(h.t), []model.Hash{hash})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return have[hash]
+}
+
+// The pre-upload check applies the purpose's permission rules; an
+// attachment needs TextMessage in the uploader's channel.
+func TestBlobCheck(t *testing.T) {
+	h := newHarness(t, nil)
+	_, alice := h.join("alice")
+	_, bob := h.join("bob")
+	put := func(p pb.BlobPurpose, target uint32) *pb.BlobPut {
+		return &pb.BlobPut{Purpose: p, TargetId: target, Size: 10, Mime: "image/png", Sha256: make([]byte, 32)}
+	}
+	cases := []struct {
+		name string
+		put  *pb.BlobPut
+		want pb.Code
+	}{
+		{"own avatar", put(pb.BlobPurpose_BLOB_PURPOSE_AVATAR, 0), pb.Code_CODE_OK},
+		{"other's avatar", put(pb.BlobPurpose_BLOB_PURPOSE_AVATAR, uint32(alice.session)), pb.Code_CODE_PERMISSION_DENIED},
+		{"own comment", put(pb.BlobPurpose_BLOB_PURPOSE_COMMENT, uint32(bob.session)), pb.Code_CODE_OK},
+		{"unknown session", put(pb.BlobPurpose_BLOB_PURPOSE_COMMENT, 999), pb.Code_CODE_NOT_FOUND},
+		{"root description", put(pb.BlobPurpose_BLOB_PURPOSE_CHANNEL_DESCRIPTION, 0), pb.Code_CODE_PERMISSION_DENIED},
+		{"unknown channel", put(pb.BlobPurpose_BLOB_PURPOSE_CHANNEL_DESCRIPTION, 77), pb.Code_CODE_NOT_FOUND},
+		{"attachment", put(pb.BlobPurpose_BLOB_PURPOSE_ATTACHMENT, 0), pb.Code_CODE_OK},
+		{"no purpose", put(pb.BlobPurpose_BLOB_PURPOSE_UNSPECIFIED, 0), pb.Code_CODE_INVALID_ARGUMENT},
+	}
+	for _, c := range cases {
+		if got := h.blobCheck(bob, c.put); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+	// Deny TextMessage in root: attachments are refused.
+	root := h.a.chans[model.RootChannel]
+	root.acl.Entries = append(root.acl.Entries, model.ACLEntry{Group: "all", ApplyHere: true, ApplySubs: true, Deny: model.PermTextMessage})
+	h.a.aclChanged()
+	if got := h.blobCheck(bob, put(pb.BlobPurpose_BLOB_PURPOSE_ATTACHMENT, 0)); got != pb.Code_CODE_PERMISSION_DENIED {
+		t.Fatalf("attachment without TextMessage: %v", got)
+	}
+	// An upload that got past the check but is refused when applied is
+	// deleted when it was stored for this upload and nothing uses it.
+	img := append([]byte{1}, pngBytes...)
+	if r := h.uploadFresh(bob, pb.BlobPurpose_BLOB_PURPOSE_ATTACHMENT, 0, "image/png", img); r.GetCode() != pb.Code_CODE_PERMISSION_DENIED {
+		t.Fatalf("attachment applied without TextMessage: %v", r)
+	}
+	if h.stored(img) {
+		t.Fatal("refused fresh upload kept")
+	}
+	// Content someone uses is kept even if this upload stored it.
+	if r := h.uploadFresh(alice, pb.BlobPurpose_BLOB_PURPOSE_AVATAR, 0, "image/png", img); r.GetCode() != pb.Code_CODE_OK {
+		t.Fatalf("avatar: %v", r)
+	}
+	if r := h.uploadFresh(bob, pb.BlobPurpose_BLOB_PURPOSE_ATTACHMENT, 0, "image/png", img); r.GetCode() != pb.Code_CODE_PERMISSION_DENIED {
+		t.Fatalf("attachment applied without TextMessage: %v", r)
+	}
+	if !h.stored(img) {
+		t.Fatal("blob in use deleted")
+	}
+}
+
+// Unreferenced blobs go after -blob-gc-age (6 h by default).
+func TestPruneBlobsDefaultAge(t *testing.T) {
+	h := newHarness(t, nil)
+	data := append([]byte{2}, pngBytes...)
+	hash := model.Hash(sha256.Sum256(data))
+	if err := h.st.PutBlob(ctxT(t), model.Blob{Hash: hash, Mime: "image/png", Data: data, Created: time.Now().Add(-7 * time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := contextWithCancel()
+	stopped := make(chan struct{})
+	go func() { _ = h.a.Run(ctx); close(stopped) }()
+	n, err := PruneBlobs(ctxT(t), h.a, h.st, time.Now())
+	cancel()
+	<-stopped
+	if err != nil || n != 1 || h.stored(data) {
+		t.Fatalf("prune: %d %v", n, err)
+	}
+}

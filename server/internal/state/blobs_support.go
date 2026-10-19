@@ -14,10 +14,6 @@ import (
 	"github.com/mumble-neo/server/internal/store"
 )
 
-// BlobGCAge is how long an unreferenced blob survives after its last use
-// (store or fetch).
-const BlobGCAge = 30 * 24 * time.Hour
-
 // extraAttachments is the client.extra key of the set of ATTACHMENT hashes a
 // session uploaded.
 const extraAttachments = "blobs.attachments"
@@ -92,12 +88,16 @@ func (a *Actor) referencedBlobs() map[model.Hash]struct{} {
 }
 
 // PruneBlobs deletes blobs that nothing references (online users, channels,
-// registered users) and that were not stored or fetched for BlobGCAge. The
+// registered users) and that were not stored or fetched for -blob-gc-age. The
 // live references are read on the actor; the store work runs on the caller's
 // goroutine. A blob uploaded concurrently is fresh and therefore kept.
 func PruneBlobs(ctx context.Context, a *Actor, st store.Store, now time.Time) (int, error) {
 	got := make(chan map[model.Hash]struct{}, 1)
-	if err := a.Submit(ctx, &Func{Fn: func(a *Actor) { got <- a.referencedBlobs() }}); err != nil {
+	var age time.Duration
+	if err := a.Submit(ctx, &Func{Fn: func(a *Actor) {
+		age = a.cfg.BlobGCAge
+		got <- a.referencedBlobs()
+	}}); err != nil {
 		return 0, err
 	}
 	var refs map[model.Hash]struct{}
@@ -139,7 +139,7 @@ func PruneBlobs(ctx context.Context, a *Actor, st store.Store, now time.Time) (i
 		if last.Before(m.Created) {
 			last = m.Created
 		}
-		if now.Sub(last) < BlobGCAge {
+		if now.Sub(last) < age {
 			continue
 		}
 		if err := st.DeleteBlob(ctx, m.Hash); err != nil && !errors.Is(err, store.ErrNotFound) {

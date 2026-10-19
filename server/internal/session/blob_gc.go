@@ -8,7 +8,7 @@ import (
 	"github.com/mumble-neo/server/internal/state"
 )
 
-// RunBlobGC prunes unreferenced blobs unused for state.BlobGCAge every
+// RunBlobGC prunes unreferenced blobs unused for -blob-gc-age every
 // interval until ctx ends or the manager's actor stops.
 func RunBlobGC(ctx context.Context, m *Manager, interval time.Duration) {
 	t := time.NewTicker(interval)

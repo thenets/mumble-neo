@@ -335,6 +335,8 @@ func (a *Actor) shutdown() {
 				c.Done <- JoinResult{Err: ErrStopped}
 			case *BlobUploaded:
 				c.Done <- &pb.Result{Code: pb.Code_CODE_INTERNAL, Message: "server shutting down"}
+			case *BlobCheck:
+				c.Done <- &pb.Result{Code: pb.Code_CODE_INTERNAL, Message: "server shutting down"}
 			case *Inspect:
 				c.Done <- a.summary()
 			}
@@ -363,6 +365,8 @@ func (a *Actor) handle(cmd Command) {
 		}
 	case *BlobUploaded:
 		c.Done <- a.handleBlobUploaded(c)
+	case *BlobCheck:
+		c.Done <- a.handleBlobCheck(c)
 	case *Inspect:
 		c.Done <- a.summary()
 	case *Func:

@@ -97,6 +97,7 @@ type conn struct {
 	dgRecv atomic.Uint32
 	vstats voiceStats
 	blobs  chan struct{}
+	upQ    *uploadQuota
 	sink   *sink
 }
 
@@ -111,6 +112,7 @@ func newConn(m *Manager, s transport.Session) *conn {
 		closeReq: make(chan struct{}),
 		wdone:    make(chan struct{}),
 		blobs:    make(chan struct{}, wire.MaxBlobStreams),
+		upQ:      newUploadQuota(m.cfg),
 		fbQ:      make(chan []byte, fallbackQueue),
 	}
 	c.logp.Store(m.log.With("remote", s.RemoteAddr().String()))
@@ -585,7 +587,7 @@ func (c *conn) acceptBidi(sess model.SessionID) {
 			go func() {
 				defer func() { <-c.blobs }()
 				c.m.opts.Blobs.ServeBlob(c.ctx, &BlobStream{
-					Kind: kind, Stream: str, Reader: wire.NewReader(str), Session: sess, Manager: c.m,
+					Kind: kind, Stream: str, Reader: wire.NewReader(str), Session: sess, Manager: c.m, quota: c.upQ,
 				})
 			}()
 		default:

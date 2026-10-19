@@ -385,6 +385,29 @@ content-addressed blobs (SHA-256 of the bytes).
   and the hash, stores it, applies it (avatar/comment/description), and writes
   one `Result` (`hash` set on OK) followed by FIN.
 
+  The server decides as much as it can from `BlobPut` alone and answers
+  before reading the body (then stops reading with STOP_SENDING):
+
+  - size limits and media type (`CODE_BLOB_TOO_LARGE` / `CODE_INVALID_ARGUMENT`);
+  - permission: `AVATAR` / `COMMENT` only for yourself (`target_id` 0 or your
+    session), `CHANNEL_DESCRIPTION` needs Write on `target_id`, `ATTACHMENT`
+    needs TextMessage in your current channel (`CODE_PERMISSION_DENIED`,
+    `CODE_NOT_FOUND`);
+  - the per-session upload quota, `-blob-upload-bytes-per-minute` of declared
+    size, and the server-wide limit on uploads in progress,
+    `-blob-uploads-in-flight-bytes` (`CODE_RATE_LIMITED`; retry later).
+
+  While the body arrives, an upload that brings less than 8 KiB/s over a 5 s
+  window, once 10 s have passed, is aborted (`CODE_INVALID_ARGUMENT`).
+  New content that would take the stored blobs past `-blob-store-max-bytes`
+  is refused with `CODE_BLOB_TOO_LARGE`; content already stored is always
+  accepted. An upload refused when applied (permissions changed meanwhile)
+  is not kept.
+
+  Blobs nothing references (attachments, replaced avatars and comments) are
+  deleted once not stored or fetched for `-blob-gc-age` (default 6 h), so
+  an attachment link in old chat history may answer `CODE_NOT_FOUND`.
+
 ## 7. Close codes
 
 The server closes a session with a WebTransport application error code

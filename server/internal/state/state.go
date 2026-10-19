@@ -122,6 +122,19 @@ type BlobUploaded struct {
 	Session model.SessionID
 	Put     *pb.BlobPut
 	Hash    model.Hash
+	// Fresh: the upload created the blob (it was not stored before), so
+	// the actor deletes it again when it refuses the upload and nothing
+	// else uses it.
+	Fresh bool
+	Done  chan<- *pb.Result
+}
+
+// BlobCheck asks the actor, before an upload's body is read, whether the
+// session may upload a blob for put's purpose and target (the permission
+// rules BlobUploaded applies). Done gets a Result, CODE_OK when allowed.
+type BlobCheck struct {
+	Session model.SessionID
+	Put     *pb.BlobPut
 	Done    chan<- *pb.Result
 }
 
@@ -141,6 +154,7 @@ func (*Join) command()         {}
 func (*Request) command()      {}
 func (*Leave) command()        {}
 func (*BlobUploaded) command() {}
+func (*BlobCheck) command()    {}
 func (*Inspect) command()      {}
 
 // Event is published to Options.Observer.
