@@ -1,0 +1,175 @@
+#!/usr/bin/env node
+// Headless check of the audio lab (web/audio-lab.html): serves the web app with
+// Vite, opens the lab in Chromium with a fake microphone, runs the loopback
+// pipeline and asserts that frames were captured, encoded, decoded and played
+// (playout stats plus a non-silent AnalyserNode on the speaker bus).
+//
+//   node src/audio/lab/lab-check.mjs            (from web/)
+//   LAB_PORT=5199 node src/audio/lab/lab-check.mjs
+//
+// The page is opened on 127.0.0.1 because WebCodecs and AudioWorklet need a
+// secure context, and plain http is only one on loopback.
+
+import { spawn } from 'node:child_process'
+import { createServer } from 'node:net'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { chromium } from 'playwright'
+
+const webDir = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
+
+async function freePort() {
+  if (process.env.LAB_PORT) return Number(process.env.LAB_PORT)
+  return new Promise((ok, fail) => {
+    const s = createServer()
+    s.unref()
+    s.on('error', fail)
+    s.listen(0, '0.0.0.0', () => {
+      const { port } = s.address()
+      s.close(() => (port === 5173 || port === 4096 ? freePort().then(ok, fail) : ok(port)))
+    })
+  })
+}
+
+async function waitFor(url, ms) {
+  const end = Date.now() + ms
+  for (;;) {
+    try {
+      const r = await fetch(url)
+      if (r.ok) return
+    } catch {
+      // not up yet
+    }
+    if (Date.now() > end) throw new Error(`timed out waiting for ${url}`)
+    await new Promise((r) => setTimeout(r, 200))
+  }
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const failures = []
+function check(name, ok, detail) {
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${detail === undefined ? '' : `: ${detail}`}`)
+  if (!ok) failures.push(name)
+}
+
+const port = await freePort()
+// Its own process group, so the whole tree goes when we are done.
+const vite = spawn(resolve(webDir, 'node_modules/.bin/vite'), ['--host', '0.0.0.0', '--port', String(port), '--strictPort'], {
+  cwd: webDir,
+  stdio: ['ignore', 'pipe', 'pipe'],
+  detached: true,
+})
+const stopVite = () => {
+  try {
+    process.kill(-vite.pid, 'SIGTERM')
+  } catch {
+    // already gone
+  }
+}
+process.on('exit', stopVite)
+let viteLog = ''
+vite.stdout.on('data', (d) => (viteLog += d))
+vite.stderr.on('data', (d) => (viteLog += d))
+
+let browser
+try {
+  const base = `http://127.0.0.1:${port}`
+  await waitFor(`${base}/audio-lab.html`, 30_000)
+  browser = await chromium.launch({
+    headless: true,
+    args: [
+      '--use-fake-device-for-media-stream',
+      '--use-fake-ui-for-media-stream',
+      '--autoplay-policy=no-user-gesture-required',
+    ],
+  })
+  const page = await browser.newPage()
+  const pageErrors = []
+  page.on('pageerror', (e) => pageErrors.push(String(e)))
+  page.on('console', (m) => {
+    if (m.type() === 'error') pageErrors.push(m.text())
+  })
+  await page.goto(`${base}/audio-lab.html`)
+  await page.waitForFunction(() => !!window.__audioLab)
+
+  const caps = await page.evaluate(() => ({
+    encoder: typeof AudioEncoder !== 'undefined',
+    decoder: typeof AudioDecoder !== 'undefined',
+    worklet: typeof AudioWorkletNode !== 'undefined',
+  }))
+  check('WebCodecs and AudioWorklet available', caps.encoder && caps.decoder && caps.worklet, JSON.stringify(caps))
+
+  // Phase 1: tone bursts through the VAD, over an impaired network.
+  await page.evaluate(() =>
+    window.__audioLab.start({
+      source: 'bursts',
+      mode: 'vad',
+      thresholdDb: -45,
+      releaseMs: 200,
+      lossPct: 5,
+      jitterMs: 40,
+      reorderPct: 5,
+      dupPct: 3,
+    }),
+  )
+  await sleep(7000)
+  const a = await page.evaluate(() => structuredClone(window.__audioLab.state()))
+  await page.evaluate(() => window.__audioLab.stop())
+  console.log('phase 1 (bursts, VAD, 5% loss, 40 ms jitter):')
+  console.log(
+    JSON.stringify(
+      { ...a, playback: a.playback, speaker: a.speaker, errors: a.errors },
+      (k, v) => (typeof v === 'number' ? Math.round(v * 100) / 100 : v),
+      1,
+    ),
+  )
+  check('frames captured', a.framesCaptured > 300, a.framesCaptured)
+  check('frames encoded', a.framesEncoded > 150, a.framesEncoded)
+  check('gate closed between bursts (terminators sent)', a.terminators >= 3, a.terminators)
+  check('frames decoded', (a.speaker?.framesDecoded ?? 0) > 120, a.speaker?.framesDecoded)
+  check('losses marked by reorder', (a.speaker?.lost ?? 0) > 0, a.speaker?.lost)
+  check('duplicates/late dropped', (a.speaker?.late ?? 0) > 0, a.speaker?.late)
+  check('frames played', (a.playback?.framesPlayed ?? 0) > 120, a.playback?.framesPlayed)
+  check('playout went through playing', a.playbackStates.includes('playing'), a.playbackStates.join(','))
+  check('jitter measured and target raised', (a.playback?.targetMs ?? 0) > 40, a.playback?.targetMs)
+  check('PLC concealed the losses', (a.playback?.concealedMs ?? 0) > 0, a.playback?.concealedMs)
+  check('speaker output not silent', a.maxOutputDb > -40, `${a.maxOutputDb.toFixed(1)} dBFS`)
+  check('no pipeline errors', a.errors.length === 0, a.errors.join('; '))
+
+  // Phase 2: the fake microphone, gate held open, clean network.
+  await page.evaluate(() =>
+    window.__audioLab.start({ source: 'mic', mode: 'always', lossPct: 0, jitterMs: 0, reorderPct: 0, dupPct: 0 }),
+  )
+  await sleep(4000)
+  const b = await page.evaluate(() => structuredClone(window.__audioLab.state()))
+  await page.evaluate(() => window.__audioLab.stop())
+  console.log('phase 2 (fake microphone, always on, clean network):')
+  console.log(
+    JSON.stringify(
+      { framesCaptured: b.framesCaptured, framesEncoded: b.framesEncoded, speaker: b.speaker, playback: b.playback, maxOutputDb: b.maxOutputDb, sampleRate: b.sampleRate },
+      (k, v) => (typeof v === 'number' ? Math.round(v * 100) / 100 : v),
+      1,
+    ),
+  )
+  check('mic frames encoded', b.framesEncoded > 150, b.framesEncoded)
+  check('mic frames decoded', (b.speaker?.framesDecoded ?? 0) > 150, b.speaker?.framesDecoded)
+  check('mic frames played', (b.playback?.framesPlayed ?? 0) > 150, b.playback?.framesPlayed)
+  check('clean network: nothing lost', (b.speaker?.lost ?? 0) === 0 && (b.playback?.underruns ?? 0) === 0)
+  check('clean network: target at the floor', b.playback?.targetMs === 40, b.playback?.targetMs)
+  check('mic output not silent', b.maxOutputDb > -50, `${b.maxOutputDb.toFixed(1)} dBFS`)
+  check('no page errors', pageErrors.length === 0, pageErrors.join('; '))
+} catch (e) {
+  console.error(e)
+  console.error(viteLog)
+  failures.push('exception')
+} finally {
+  await browser?.close()
+  stopVite()
+}
+
+if (failures.length) {
+  console.log(`\n${failures.length} check(s) failed`)
+  process.exit(1)
+}
+console.log('\nall audio lab checks passed')
+process.exit(0)
