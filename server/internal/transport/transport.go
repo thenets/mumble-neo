@@ -14,24 +14,17 @@ package transport
 import (
 	"context"
 	"crypto/tls"
-	"errors"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/netip"
 	"time"
 
 	"github.com/mumble-neo/server/internal/wire"
-	"github.com/quic-go/quic-go"
-	"github.com/quic-go/webtransport-go"
 )
 
 // SessionPath is the WebTransport endpoint.
 const SessionPath = "/neo/v1"
-
-// ErrUnimplemented is returned until Wave 1 lands.
-var ErrUnimplemented = errors.New("transport: unimplemented (Wave 1)")
 
 // StreamErrorCode is a WebTransport stream reset / stop-sending code.
 type StreamErrorCode uint32
@@ -126,7 +119,7 @@ type Options struct {
 	// the transport.
 	TLSConfig *tls.Config
 	// CheckOrigin decides whether a CONNECT with this Origin is accepted;
-	// nil accepts only same-host origins.
+	// nil accepts only same-host origins (see OriginPolicy).
 	CheckOrigin func(origin string, r *http.Request) bool
 	// HTTP serves non-WebTransport HTTP/3 requests (the same handler as TCP).
 	HTTP http.Handler
@@ -142,36 +135,8 @@ type Options struct {
 	// IdleTimeout (default 30 s) and KeepAlive (default 10 s).
 	IdleTimeout time.Duration
 	KeepAlive   time.Duration
-	Logger      *slog.Logger
+	// StreamKindTimeout bounds how long a new stream may take to deliver its
+	// kind byte before it is reset (default 10 s).
+	StreamKindTimeout time.Duration
+	Logger            *slog.Logger
 }
-
-// Server is the HTTP/3 + WebTransport listener.
-type Server struct {
-	opts Options
-	quic *quic.Config
-	wt   *webtransport.Server
-}
-
-// NewServer validates opts and returns a server that is not yet listening.
-func NewServer(opts Options) (*Server, error) {
-	return nil, ErrUnimplemented
-}
-
-// Serve accepts on conn until Close.
-func (s *Server) Serve(conn net.PacketConn) error { return ErrUnimplemented }
-
-// ListenAndServe listens on Options.Addr (UDP) and serves.
-func (s *Server) ListenAndServe() error { return ErrUnimplemented }
-
-// Addr is the bound UDP address (after Serve / ListenAndServe started).
-func (s *Server) Addr() net.Addr { return nil }
-
-// Authenticated tells the server a session finished its handshake, so it no
-// longer counts against MaxUnauthenticated.
-func (s *Server) Authenticated(sess Session) {}
-
-// AltSvc is the Alt-Svc header value the TCP side should send (h3=":port").
-func (s *Server) AltSvc() string { return "" }
-
-// Close stops listening and closes every session.
-func (s *Server) Close() error { return ErrUnimplemented }

@@ -1,0 +1,223 @@
+package web
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+)
+
+type fakeCerts struct {
+	hashes   [][32]byte
+	notAfter time.Time
+}
+
+func (f fakeCerts) Hashes() [][32]byte  { return f.hashes }
+func (f fakeCerts) NotAfter() time.Time { return f.notAfter }
+
+var spaFS = fstest.MapFS{
+	"index.html":          {Data: []byte("<!doctype html><title>neo</title>")},
+	"assets/app-abc12.js": {Data: []byte("console.log(1)")},
+	"favicon.svg":         {Data: []byte("<svg/>")},
+}
+
+func newTestHandler(t *testing.T, mod func(*Options)) http.Handler {
+	t.Helper()
+	opts := Options{
+		Name:     "test server",
+		Version:  "v1.2.3",
+		Commit:   "abc1234",
+		MaxUsers: 42,
+		Certs:    fakeCerts{hashes: [][32]byte{{1}, {2}}, notAfter: time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)},
+		Static:   spaFS,
+		AltSvc:   `h3=":8443"; ma=86400`,
+		Started:  time.Now().Add(-90 * time.Second),
+	}
+	if mod != nil {
+		mod(&opts)
+	}
+	h, err := NewHandler(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+func do(h http.Handler, method, target, host string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, target, nil)
+	if host != "" {
+		r.Host = host
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+func TestInfo(t *testing.T) {
+	h := newTestHandler(t, nil)
+	w := do(h, http.MethodGet, "/api/v1/info", "192.168.1.10:8443")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d", w.Code)
+	}
+	for k, v := range map[string]string{
+		"Access-Control-Allow-Origin": "*",
+		"Cache-Control":               "no-store",
+		"Content-Type":                "application/json",
+		"Alt-Svc":                     `h3=":8443"; ma=86400`,
+	} {
+		if got := w.Header().Get(k); got != v {
+			t.Errorf("%s = %q, want %q", k, got, v)
+		}
+	}
+
+	// Exact shape: every key of docs/protocol.md and nothing else.
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"name", "version", "protocol", "webtransport", "passwordRequired", "maxUsers"} {
+		if _, ok := raw[k]; !ok {
+			t.Errorf("missing key %q", k)
+		}
+	}
+	if len(raw) != 6 {
+		t.Errorf("unexpected keys in %s", w.Body.String())
+	}
+	var info Info
+	if err := json.Unmarshal(w.Body.Bytes(), &info); err != nil {
+		t.Fatal(err)
+	}
+	want := Info{
+		Name: "test server", Version: "v1.2.3", Protocol: 1, MaxUsers: 42,
+		WebTransport: WebTransportInfo{
+			URL: "https://192.168.1.10:8443/neo/v1",
+			CertHashes: []string{
+				base64.StdEncoding.EncodeToString(append([]byte{1}, make([]byte, 31)...)),
+				base64.StdEncoding.EncodeToString(append([]byte{2}, make([]byte, 31)...)),
+			},
+			CertNotAfter: "2026-11-01T12:00:00Z",
+		},
+	}
+	if info.Name != want.Name || info.Version != want.Version || info.Protocol != 1 || info.MaxUsers != 42 ||
+		info.PasswordRequired || info.WebTransport.URL != want.WebTransport.URL ||
+		info.WebTransport.CertNotAfter != want.WebTransport.CertNotAfter ||
+		strings.Join(info.WebTransport.CertHashes, ",") != strings.Join(want.WebTransport.CertHashes, ",") {
+		t.Errorf("info = %+v\nwant  %+v", info, want)
+	}
+}
+
+func TestInfoCAAndPublicURL(t *testing.T) {
+	h := newTestHandler(t, func(o *Options) {
+		o.Certs = fakeCerts{} // CA certificate: no hashes, expiry unknown
+		o.PublicURL = "https://voice.example.com/"
+		o.PasswordRequired = true
+	})
+	w := do(h, http.MethodGet, "/api/v1/info", "internal:8443")
+	if !strings.Contains(w.Body.String(), `"certHashes":[]`) {
+		t.Errorf("certHashes must be an empty array, got %s", w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "certNotAfter") {
+		t.Errorf("certNotAfter must be omitted when unknown: %s", w.Body.String())
+	}
+	var info Info
+	_ = json.Unmarshal(w.Body.Bytes(), &info)
+	if info.WebTransport.URL != "https://voice.example.com/neo/v1" {
+		t.Errorf("URL = %q", info.WebTransport.URL)
+	}
+	if !info.PasswordRequired {
+		t.Error("passwordRequired lost")
+	}
+}
+
+func TestInfoCORSPreflight(t *testing.T) {
+	h := newTestHandler(t, nil)
+	w := do(h, http.MethodOptions, "/api/v1/info", "")
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("status %d", w.Code)
+	}
+	if w.Header().Get("Access-Control-Allow-Origin") != "*" || !strings.Contains(w.Header().Get("Access-Control-Allow-Methods"), "GET") {
+		t.Errorf("preflight headers: %v", w.Header())
+	}
+	if w := do(h, http.MethodPost, "/api/v1/info", ""); w.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST = %d", w.Code)
+	}
+}
+
+func TestHealth(t *testing.T) {
+	storeOK := true
+	h := newTestHandler(t, func(o *Options) {
+		o.Sessions = func() int { return 3 }
+		o.StoreOK = func() bool { return storeOK }
+	})
+	w := do(h, http.MethodGet, "/healthz", "")
+	var body Health
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != http.StatusOK || body.Status != "ok" || body.Sessions != 3 || !body.StoreOK ||
+		body.Version != "v1.2.3" || body.Commit != "abc1234" || body.UptimeS < 89 {
+		t.Errorf("healthz = %d %+v", w.Code, body)
+	}
+	for _, k := range []string{`"status"`, `"version"`, `"commit"`, `"sessions"`, `"uptime_s"`, `"store_ok"`} {
+		if !strings.Contains(w.Body.String(), k) {
+			t.Errorf("healthz lacks %s", k)
+		}
+	}
+	storeOK = false
+	w = do(h, http.MethodGet, "/healthz", "")
+	_ = json.Unmarshal(w.Body.Bytes(), &body)
+	if w.Code != http.StatusServiceUnavailable || body.Status != "degraded" {
+		t.Errorf("degraded healthz = %d %+v", w.Code, body)
+	}
+}
+
+func TestSPA(t *testing.T) {
+	h := newTestHandler(t, nil)
+	cases := []struct {
+		path, wantBody, wantCache string
+		wantCode                  int
+	}{
+		{"/", "<!doctype html>", "no-cache", 200},
+		{"/channel/3", "<!doctype html>", "no-cache", 200}, // client route
+		{"/favicon.svg", "<svg/>", "no-cache", 200},
+		{"/assets/app-abc12.js", "console.log", "immutable", 200},
+		{"/assets/app-old.js", "", "", 404}, // stale bundle: no HTML fallback
+		{"/api/v2/nothing", "", "", 404},
+	}
+	for _, c := range cases {
+		w := do(h, http.MethodGet, c.path, "")
+		if w.Code != c.wantCode {
+			t.Errorf("%s: status %d, want %d", c.path, w.Code, c.wantCode)
+			continue
+		}
+		if c.wantCode != 200 {
+			continue
+		}
+		body, _ := io.ReadAll(w.Body)
+		if !strings.HasPrefix(string(body), c.wantBody) {
+			t.Errorf("%s: body %q", c.path, body)
+		}
+		if !strings.Contains(w.Header().Get("Cache-Control"), c.wantCache) {
+			t.Errorf("%s: Cache-Control %q, want %q", c.path, w.Header().Get("Cache-Control"), c.wantCache)
+		}
+		if w.Header().Get("Alt-Svc") == "" {
+			t.Errorf("%s: no Alt-Svc", c.path)
+		}
+	}
+}
+
+func TestSPANotBuilt(t *testing.T) {
+	h := newTestHandler(t, func(o *Options) { o.Static = fstest.MapFS{".gitkeep": {}}; o.AltSvc = "" })
+	w := do(h, http.MethodGet, "/", "")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "without the web client") {
+		t.Errorf("not-built page: %d %q", w.Code, w.Body.String())
+	}
+	if w.Header().Get("Alt-Svc") != "" {
+		t.Error("Alt-Svc sent although none configured")
+	}
+}

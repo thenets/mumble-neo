@@ -9,16 +9,20 @@
 //
 // Every flag can also be set as MUMBLE_NEO_<NAME> (see env.go).
 //
-// Wave 1 (agent 3: transport/ certs/ web/ cmd/) owns this file: wire
-// config -> store -> state actor -> voice router -> session manager ->
-// transport + HTTPS listener, signals and graceful shutdown.
+// Wave 1 (agent 3: transport/ certs/ web/ cmd/) owns this file: flags/env ->
+// config -> Run (server.go: certificates, HTTPS + HTTP/3 listeners, graceful
+// shutdown) with the session layer plugged in through newBackend
+// (backend.go), which is the seam Wave 2 fills in.
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/mumble-neo/server/internal/config"
 )
@@ -26,6 +30,10 @@ import (
 // cfg is bound to the command-line flags in init so meta.go (healthcheck)
 // and env.go see every flag on flag.CommandLine.
 var cfg = config.Default()
+
+// acmeHTTPListen is not part of config.Config (Wave 0 contract); it only
+// matters to Run.
+var acmeHTTPListen = flag.String("acme-http-listen", "", "with -acme-domains, also answer ACME HTTP-01 challenges on this address (e.g. :80)")
 
 func init() { cfg.RegisterFlags(flag.CommandLine) }
 
@@ -46,11 +54,13 @@ func run(args []string) error {
 	if done, err := runMeta(); done {
 		return err
 	}
-	if err := cfg.Validate(); err != nil {
-		return err
-	}
-	// TODO(Wave 1): start the server.
-	return errors.New("the server is not implemented yet (rewrite in progress)")
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return Run(ctx, cfg, newBackend, RunOptions{
+		Version:        version,
+		Commit:         commit,
+		ACMEHTTPListen: *acmeHTTPListen,
+	})
 }
 
 // runAdmin implements offline admin subcommands against -data-dir.

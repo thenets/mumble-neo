@@ -1,0 +1,208 @@
+package web
+
+// Wave 1 (agent 3: transport/ certs/ web/ cmd/) owns this file.
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"io/fs"
+	"net/http"
+	"path"
+	"strings"
+	"time"
+)
+
+// SessionPath is the WebTransport endpoint advertised in /api/v1/info. It
+// mirrors transport.SessionPath (this package does not import transport).
+const SessionPath = "/neo/v1"
+
+// ProtocolVersion is the wire major version in /api/v1/info.
+const ProtocolVersion = 1
+
+// NewHandler builds the HTTP handler: /healthz, /api/v1/info and the SPA.
+func NewHandler(opts Options) (http.Handler, error) {
+	if opts.PublicURL != "" {
+		opts.PublicURL = strings.TrimRight(opts.PublicURL, "/")
+	}
+	if opts.Started.IsZero() {
+		opts.Started = time.Now()
+	}
+	h := &handler{opts: opts}
+	if opts.Static != nil {
+		if _, err := fs.Stat(opts.Static, "index.html"); err == nil {
+			h.static = opts.Static
+		}
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", h.health)
+	mux.HandleFunc("/api/v1/info", h.info)
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+	})
+	mux.HandleFunc("/", h.spa)
+	if opts.AltSvc == "" {
+		return mux, nil
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Alt-Svc", opts.AltSvc)
+		mux.ServeHTTP(w, r)
+	}), nil
+}
+
+type handler struct {
+	opts   Options
+	static fs.FS // nil when the frontend is not built
+}
+
+func (h *handler) health(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		methodNotAllowed(w, "GET, HEAD")
+		return
+	}
+	body := Health{
+		Status:  "ok",
+		Version: h.opts.Version,
+		Commit:  h.opts.Commit,
+		UptimeS: int64(time.Since(h.opts.Started) / time.Second),
+		StoreOK: true,
+	}
+	if h.opts.Sessions != nil {
+		body.Sessions = h.opts.Sessions()
+	}
+	if h.opts.StoreOK != nil {
+		body.StoreOK = h.opts.StoreOK()
+	}
+	status := http.StatusOK
+	if !body.StoreOK {
+		body.Status = "degraded"
+		status = http.StatusServiceUnavailable
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, status, body)
+}
+
+func (h *handler) info(w http.ResponseWriter, r *http.Request) {
+	hdr := w.Header()
+	hdr.Set("Access-Control-Allow-Origin", "*")
+	hdr.Set("Cache-Control", "no-store")
+	switch r.Method {
+	case http.MethodGet, http.MethodHead:
+	case http.MethodOptions:
+		hdr.Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+		hdr.Set("Access-Control-Allow-Headers", "Content-Type")
+		hdr.Set("Access-Control-Max-Age", "600")
+		w.WriteHeader(http.StatusNoContent)
+		return
+	default:
+		methodNotAllowed(w, "GET, HEAD, OPTIONS")
+		return
+	}
+	writeJSON(w, http.StatusOK, h.buildInfo(r))
+}
+
+func (h *handler) buildInfo(r *http.Request) Info {
+	base := h.opts.PublicURL
+	if base == "" {
+		base = "https://" + r.Host
+	}
+	info := Info{
+		Name:             h.opts.Name,
+		Version:          h.opts.Version,
+		Protocol:         ProtocolVersion,
+		PasswordRequired: h.opts.PasswordRequired,
+		MaxUsers:         h.opts.MaxUsers,
+		WebTransport: WebTransportInfo{
+			URL:        base + SessionPath,
+			CertHashes: []string{},
+		},
+	}
+	if h.opts.Certs != nil {
+		for _, d := range h.opts.Certs.Hashes() {
+			info.WebTransport.CertHashes = append(info.WebTransport.CertHashes, base64.StdEncoding.EncodeToString(d[:]))
+		}
+		if na := h.opts.Certs.NotAfter(); !na.IsZero() {
+			info.WebTransport.CertNotAfter = na.UTC().Format(time.RFC3339)
+		}
+	}
+	return info
+}
+
+// spa serves files from the build and falls back to index.html for client
+// routes (paths without a file extension).
+func (h *handler) spa(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		methodNotAllowed(w, "GET, HEAD")
+		return
+	}
+	if h.static == nil {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, notBuiltPage)
+		return
+	}
+	name := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+	if name == "" {
+		name = "index.html"
+	}
+	if st, err := fs.Stat(h.static, name); err == nil && !st.IsDir() {
+		h.serveFile(w, r, name)
+		return
+	}
+	// A missing asset is a real 404 (a stale tab asking for an old hashed
+	// bundle must not get HTML back); anything else is a client route.
+	if path.Ext(name) != "" {
+		http.NotFound(w, r)
+		return
+	}
+	h.serveFile(w, r, "index.html")
+}
+
+func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, name string) {
+	b, err := fs.ReadFile(h.static, name)
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	if strings.HasPrefix(name, "assets/") {
+		// Vite content-hashes everything under assets/.
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	} else {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
+	var mod time.Time
+	if st, err := fs.Stat(h.static, name); err == nil {
+		mod = st.ModTime()
+	}
+	http.ServeContent(w, r, name, mod, bytes.NewReader(b))
+}
+
+func methodNotAllowed(w http.ResponseWriter, allow string) {
+	w.Header().Set("Allow", allow)
+	writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		http.Error(w, "encode response", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(append(b, '\n'))
+}
+
+const notBuiltPage = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mumble-neo</title></head>
+<body style="font-family: system-ui, sans-serif; max-width: 40rem; margin: 3rem auto; padding: 0 1rem">
+<h1>mumble-neo</h1>
+<p>The server is running, but this binary was built without the web client.
+Build it with <code>make web</code> (or <code>npm run build</code> in <code>web/</code>),
+copy <code>web/dist</code> to <code>server/web/dist</code> and rebuild, or start
+the server with <code>-web-dir web/dist</code>.</p>
+</body></html>
+`
