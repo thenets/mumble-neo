@@ -2,20 +2,99 @@ package state
 
 // Wave 3 (bans agent) owns this file.
 
-import "github.com/mumble-neo/server/internal/pb"
+import (
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/mumble-neo/server/internal/model"
+	"github.com/mumble-neo/server/internal/pb"
+)
 
 // handleKick handles Kick: Kick (and Ban when ban is set) in root; protected
 // superusers yield ADMIN_PROTECTED; removes the session with KICKED/BANNED
 // and, for a ban, appends fingerprint + address to the ban list.
-func (a *Actor) handleKick(k *call, m *pb.Kick) *Status { return unimplemented("Kick") }
+//
+// As in murmur, Ban alone also allows a plain kick, and kicking yourself is
+// allowed.
+func (a *Actor) handleKick(k *call, m *pb.Kick) *Status {
+	t, st := a.target(k, m.Session)
+	if st != nil {
+		return st
+	}
+	if m.Ban {
+		if st := a.need(k.c, model.RootChannel, model.PermBan); st != nil {
+			return st
+		}
+	} else if !a.has(k.c, model.RootChannel, model.PermBan) {
+		if st := a.need(k.c, model.RootChannel, model.PermKick); st != nil {
+			return st
+		}
+	}
+	if st := protected(k.c, t); st != nil {
+		return st
+	}
+	reason := pb.RemoveReason_REMOVE_REASON_KICKED
+	if m.Ban {
+		b := model.Ban{
+			Fingerprint: t.fingerprint,
+			Name:        t.name,
+			Reason:      m.Reason,
+			Start:       a.opts.Now().Truncate(time.Second),
+			Duration:    time.Duration(m.BanDurationS) * time.Second,
+		}
+		if t.addr.IsValid() {
+			b.Address = hostPrefix(t.addr)
+		}
+		if st := a.replaceBans(append(slices.Clone(a.bans), b)); st != nil {
+			return st
+		}
+		reason = pb.RemoveReason_REMOVE_REASON_BANNED
+	}
+	a.removeBy(t, reason, m.Reason, k.c.session, 0)
+	return nil
+}
 
 // handleBanListGet handles BanListGet: Ban in root; replies BanList.
 func (a *Actor) handleBanListGet(k *call, m *pb.BanListGet) *Status {
-	return unimplemented("BanListGet")
+	if st := a.need(k.c, model.RootChannel, model.PermBan); st != nil {
+		return st
+	}
+	out := &pb.BanList{Bans: make([]*pb.Ban, 0, len(a.bans))}
+	for _, b := range a.bans {
+		out.Bans = append(out.Bans, banToPB(b))
+	}
+	k.reply(a, &pb.ServerMessage{Msg: &pb.ServerMessage_BanList{BanList: out}})
+	return nil
 }
 
 // handleBanListSet handles BanListSet: Ban in root; replaces the ban list,
-// persists, disconnects newly banned sessions.
+// persists, disconnects newly banned sessions (BANNED, actor = caller). The
+// caller and sessions it may not kick (protected superusers) stay online.
 func (a *Actor) handleBanListSet(k *call, m *pb.BanListSet) *Status {
-	return unimplemented("BanListSet")
+	if st := a.need(k.c, model.RootChannel, model.PermBan); st != nil {
+		return st
+	}
+	now := a.opts.Now().Truncate(time.Second)
+	bans := make([]model.Ban, 0, len(m.Bans))
+	for i, p := range m.Bans {
+		b, st := banFromPB(p, now)
+		if st != nil {
+			st.Message = fmt.Sprintf("ban %d: %s", i, st.Message)
+			return st
+		}
+		bans = append(bans, b)
+	}
+	if st := a.replaceBans(bans); st != nil {
+		return st
+	}
+	for _, c := range a.clientList() {
+		if c == k.c || protected(k.c, c) != nil {
+			continue
+		}
+		if b, ok := a.banFor(c.fingerprint, c.addr); ok {
+			a.removeBy(c, pb.RemoveReason_REMOVE_REASON_BANNED, b.Reason, k.c.session, 0)
+		}
+	}
+	return nil
 }

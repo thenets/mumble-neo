@@ -136,8 +136,20 @@ func (c *Client) sendVoiceStream(body []byte) error {
 
 func (c *Client) readDatagrams() {
 	defer c.wg.Done()
+	// webtransport-go's ReceiveDatagram does not always return when the peer
+	// closes the session, which made Close (and Join's cleanup) hang for a
+	// session the server had already closed. Stop when the session ends.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		select {
+		case <-c.done:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
 	for {
-		b, err := c.sess.ReceiveDatagram(context.Background())
+		b, err := c.sess.ReceiveDatagram(ctx)
 		if err != nil {
 			return
 		}
