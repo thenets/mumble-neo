@@ -59,55 +59,136 @@ function pushText(out: MdInline[], v: string) {
   else out.push({ t: 'text', v })
 }
 
-/** Find a closing delimiter for an emphasis run starting at `from`. */
-function findClose(src: string, delim: string, from: number): number {
-  let i = from
-  while (i < src.length) {
-    const j = src.indexOf(delim, i)
-    if (j < 0) return -1
-    if (src[j - 1] === '\\') {
+// Everything below is linear in the input: a hostile message of the maximum
+// length must not stall the tab. Each parseInline call keeps a Scan with
+// the per-source indexes the delimiter searches need.
+class Scan {
+  /** Smallest `from` at which findClose(delim) already failed, per delimiter. */
+  private readonly failed = new Map<string, number>()
+  /** The last run of one character seen by runEnd: [start, end). */
+  private runStart = -1
+  private runStop = -1
+  private brackets: Int32Array | null = null
+  private dest: { special: Int32Array; nonWs: Int32Array; nl: Int32Array } | null = null
+
+  constructor(readonly src: string) {}
+
+  /** First index at or after j whose character differs from src[j]. */
+  private runEnd(j: number): number {
+    const src = this.src
+    if (j >= this.runStart && j < this.runStop && src[j] === src[this.runStart]) return this.runStop
+    let e = j
+    while (src[e] === src[j]) e++
+    this.runStart = j
+    this.runStop = e
+    return e
+  }
+
+  /** Find a closing delimiter for an emphasis run starting at `from`. */
+  findClose(delim: string, from: number): number {
+    // A search that failed from f fails from any later start too: every
+    // candidate it rejected is rejected for the same reasons.
+    const f = this.failed.get(delim)
+    if (f !== undefined && from >= f) return -1
+    const src = this.src
+    let i = from
+    while (i < src.length) {
+      const j = src.indexOf(delim, i)
+      if (j < 0) break
+      if (src[j - 1] === '\\') {
+        i = j + 1
+        continue
+      }
+      const before = src[j - 1]
+      // In a longer run ("***" closing "**"), the closer is the run's tail, so
+      // "**a *b***" closes the inner emphasis first.
+      const k = this.runEnd(j) - delim.length
+      const after = src[k + delim.length]
+      // A closer is not preceded by whitespace, and a single-character or
+      // underscore closer must not sit inside a word (snake_case stays literal).
+      if (j > from && before !== undefined && !/\s/.test(before) && !((delim.length === 1 || delim[0] === '_') && isWordChar(after))) return k
       i = j + 1
-      continue
     }
-    const before = src[j - 1]
-    // In a longer run ("***" closing "**"), the closer is the run's tail, so
-    // "**a *b***" closes the inner emphasis first.
-    let k = j
-    while (src[k + delim.length] === delim[0]) k++
-    const after = src[k + delim.length]
-    // A closer is not preceded by whitespace, and a single-character or
-    // underscore closer must not sit inside a word (snake_case stays literal).
-    if (j > from && before !== undefined && !/\s/.test(before) && !((delim.length === 1 || delim[0] === '_') && isWordChar(after))) return k
-    i = j + 1
+    this.failed.set(delim, f === undefined ? from : Math.min(f, from))
+    return -1
   }
-  return -1
+
+  /**
+   * The index of the "]" matching the "[" at i, or -1. One stack pass over the
+   * source: \-escapes skip a character, and a blank line ends every open
+   * bracket.
+   */
+  private matchBracket(i: number): number {
+    if (!this.brackets) {
+      const src = this.src
+      const m = new Int32Array(src.length).fill(-1)
+      const open: number[] = []
+      for (let j = 0; j < src.length; j++) {
+        const ch = src[j]
+        if (ch === '\\') j++
+        else if (ch === '[') open.push(j)
+        else if (ch === ']') {
+          const o = open.pop()
+          if (o !== undefined) m[o] = j
+        } else if (ch === '\n' && src[j + 1] === '\n') open.length = 0
+      }
+      this.brackets = m
+    }
+    return this.brackets[i] ?? -1
+  }
+
+  /** Next-index tables for link destinations, built once per source. */
+  private destTables() {
+    if (!this.dest) {
+      const src = this.src
+      const n = src.length
+      const special = new Int32Array(n + 1) // whitespace or ")"
+      const nonWs = new Int32Array(n + 1)
+      const nl = new Int32Array(n + 1)
+      special[n] = nonWs[n] = nl[n] = n
+      for (let j = n - 1; j >= 0; j--) {
+        const ch = src[j]!
+        const ws = /\s/.test(ch)
+        special[j] = ws || ch === ')' ? j : special[j + 1]!
+        nonWs[j] = ws ? nonWs[j + 1]! : j
+        nl[j] = ch === '\n' ? j : nl[j + 1]!
+      }
+      this.dest = { special, nonWs, nl }
+    }
+    return this.dest
+  }
+
+  linkTail(i: number): { text: string; url: string; end: number } | null {
+    // src[i] === '['
+    const src = this.src
+    const j = this.matchBracket(i)
+    if (j < 0 || src[j + 1] !== '(') return null
+    // The destination runs to the first ")"; it may have whitespace around
+    // it but not inside it, and no line break anywhere.
+    const { special, nonWs, nl } = this.destTables()
+    const s = j + 2
+    const a = nonWs[Math.min(s, src.length)]! // first non-space
+    if (a >= src.length) return null
+    let close: number
+    if (src[a] === ')') close = a
+    else {
+      const b = special[a]! // end of the destination's one word
+      if (b >= src.length) return null
+      if (src[b] === ')') close = b
+      else {
+        const c = nonWs[b]! // trailing spaces must run up to ")"
+        if (src[c] !== ')') return null
+        close = c
+      }
+    }
+    if (nl[s]! < close) return null
+    return { text: src.slice(i + 1, j), url: src.slice(s, close), end: close + 1 }
+  }
 }
 
-function parseLinkTail(src: string, i: number): { text: string; url: string; end: number } | null {
-  // src[i] === '['
-  let depth = 0
-  let j = i
-  for (; j < src.length; j++) {
-    const ch = src[j]
-    if (ch === '\\') {
-      j++
-      continue
-    }
-    if (ch === '[') depth++
-    else if (ch === ']') {
-      depth--
-      if (depth === 0) break
-    } else if (ch === '\n' && src[j + 1] === '\n') return null
-  }
-  if (j >= src.length || src[j + 1] !== '(') return null
-  const close = src.indexOf(')', j + 2)
-  if (close < 0) return null
-  const url = src.slice(j + 2, close)
-  if (/\s/.test(url.trim()) || url.includes('\n')) return null
-  return { text: src.slice(i + 1, j), url, end: close + 1 }
-}
-
-const AUTOLINK = /^https?:\/\/[^\s<>"'`]+/i
+// Sticky, so a match is tried at one position without copying the rest.
+const AUTOLINK = /https?:\/\/[^\s<>"'`]{1,2040}/iy
+const TRAILING = '.,;:!?)]}*_~'
 
 export function parseInline(src: string, depth = 0, inLink = false): MdInline[] {
   const out: MdInline[] = []
@@ -115,6 +196,7 @@ export function parseInline(src: string, depth = 0, inLink = false): MdInline[] 
     pushText(out, src)
     return out
   }
+  const scan = new Scan(src)
   let i = 0
   let text = ''
   const flush = () => {
@@ -149,7 +231,7 @@ export function parseInline(src: string, depth = 0, inLink = false): MdInline[] 
       const leftOk = ch !== '_' || !isWordChar(src[i - 1])
       const inner0 = src[i + 2]
       if (leftOk && inner0 !== undefined && !/\s/.test(inner0)) {
-        const j = findClose(src, delim, i + 2)
+        const j = scan.findClose(delim, i + 2)
         if (j > i + 2) {
           flush()
           const kind = ch === '~' ? 'del' : 'strong'
@@ -162,7 +244,7 @@ export function parseInline(src: string, depth = 0, inLink = false): MdInline[] 
     if ((ch === '*' || ch === '_') && next !== ch) {
       const leftOk = ch !== '_' || !isWordChar(src[i - 1])
       if (leftOk && next !== undefined && !/\s/.test(next)) {
-        const j = findClose(src, ch, i + 1)
+        const j = scan.findClose(ch, i + 1)
         if (j > i + 1 && src[j + 1] !== ch) {
           flush()
           out.push({ t: 'em', c: parseInline(src.slice(i + 1, j), depth + 1, inLink) })
@@ -172,7 +254,7 @@ export function parseInline(src: string, depth = 0, inLink = false): MdInline[] 
       }
     }
     if (ch === '[' && !inLink) {
-      const link = parseLinkTail(src, i)
+      const link = scan.linkTail(i)
       if (link) {
         flush()
         const children = parseInline(link.text, depth + 1, true)
@@ -184,11 +266,13 @@ export function parseInline(src: string, depth = 0, inLink = false): MdInline[] 
       }
     }
     if ((ch === 'h' || ch === 'H') && !inLink && !isWordChar(src[i - 1])) {
-      const m = AUTOLINK.exec(src.slice(i, i + 2048))
+      AUTOLINK.lastIndex = i
+      const m = AUTOLINK.exec(src)
       if (m) {
-        let url = m[0]
         // Trailing punctuation belongs to the sentence, not the URL.
-        while (/[.,;:!?)\]}*_~]$/.test(url)) url = url.slice(0, -1)
+        let e = m[0].length
+        while (e > 0 && TRAILING.includes(m[0][e - 1]!)) e--
+        const url = m[0].slice(0, e)
         const href = safeHref(url)
         if (href) {
           flush()
@@ -218,10 +302,14 @@ export function parseMarkdown(src: string, depth = 0): MdBlock[] {
     if (text.trim()) blocks.push({ t: 'p', c: parseInline(text, depth) })
     para = []
   }
+  // nextFence[k]: the first closing-fence line at or after k (or -1), indexed
+  // once so a run of unclosed openers does not rescan the rest each time.
+  const nextFence = new Int32Array(lines.length + 1).fill(-1)
+  for (let k = lines.length - 1; k >= 0; k--) nextFence[k] = /^\s*```\s*$/.test(lines[k]!) ? k : nextFence[k + 1]!
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!
     if (/^\s*```/.test(line)) {
-      const end = lines.findIndex((l, k) => k > i && /^\s*```\s*$/.test(l))
+      const end = nextFence[i + 1]!
       if (end > i) {
         endPara()
         blocks.push({ t: 'pre', v: lines.slice(i + 1, end).join('\n') })

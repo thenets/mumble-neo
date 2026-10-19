@@ -130,6 +130,33 @@ describe('Markdown subset', () => {
     expect(Date.now() - t0).toBeLessThan(2000)
   })
 
+  // A hostile server or user sends up to the message limit; parsing must stay
+  // linear in it, never quadratic.
+  it.each([
+    ['unclosed strong', '**a '],
+    ['unclosed underscore strong', '__a '],
+    ['unclosed em', '*a '],
+    ['star run', '*'],
+    ['underscore run', '_'],
+    ['open brackets', '['],
+    ['unclosed link destinations', '[a]('],
+    ['spaced link destinations', '[a]( x '],
+    ['nested destinations', '[a](x'],
+    ['unclosed fences', '```x\n'],
+    ['mixed emphasis', '**_~~*a '],
+    ['autolink starts', 'h '],
+    ['autolink punctuation', 'http://' + ')'.repeat(60) + ' '],
+    ['code ticks', '`a``'],
+    ['escapes', '\\*\\[ '],
+  ])('parses 128 KB of %s in under 100 ms', (_name, unit) => {
+    const src = unit.repeat(Math.ceil((128 * 1024) / unit.length)).slice(0, 128 * 1024)
+    parseMarkdown(src.slice(0, 1024)) // warm up
+    const t0 = performance.now()
+    parseMarkdown(src)
+    parseInline(src)
+    expect(performance.now() - t0).toBeLessThan(100)
+  })
+
   it('plain text extraction', () => {
     expect(markdownToText('**Hi** [there](https://x.example)\n\n`c`')).toBe('Hi there\n\nc')
   })
