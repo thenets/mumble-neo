@@ -1,12 +1,13 @@
 # mumble-neo — development tasks.
 #
-# Phase targets are added as each phase lands, so `make help` always lists only
-# things that actually work.
+# `make help` lists only targets that work on this branch. The QUIC rewrite
+# lands in waves; e2e/integration/image targets are rebuilt by later waves.
 
 SHELL := /usr/bin/env bash
 GO    ?= go
 NPM   ?= npm
-BIN   := gateway/bin/mumble-neo-gateway
+PROTOC ?= protoc
+BIN   := server/bin/mumble-neo
 
 # Container image. CI overrides TAGS (and VERSION on a release tag); see
 # .forgejo/workflows/ci.yaml.
@@ -15,120 +16,120 @@ IMAGE   ?= quay.io/dednets/mumble-neo
 COMMIT  ?= $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo unknown)
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 TAGS    ?= $(COMMIT)
+LDFLAGS := -X main.version=$(VERSION) -X main.commit=$(COMMIT)
 # BuildKit skips the test stages unless they are the target; the legacy builder
 # would run every stage on every image build.
 DOCKER_BUILD = DOCKER_BUILDKIT=1 $(DOCKER) build --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT)
 
+# Generated code locations (committed; `make proto-check` fails on drift).
+PROTO_SRC := proto/neo/v1/neo.proto
+PB_GO     := server/internal/pb
+PB_TS     := web/src/net/proto/gen
+
 .DEFAULT_GOAL := help
-.PHONY: help server tools test test-race e2e e2e-real e2e-default e2e-speaker e2e-container test-pocketid e2e-sso test-join test-settings test-sso-ui integration integration-race mumblectl web web-dev gateway run clean screenshare screenshare-test dev image image-test image-integration publish
+.PHONY: help tools proto proto-check server run test test-race web web-dev web-test clean \
+	dev e2e e2e-real e2e-default e2e-container e2e-speaker e2e-speaker-one test-join test-settings \
+	image image-test publish
 
 help: ## List available targets
 	@grep -hE '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) \
 		| sort \
 		| awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
 
-server: ## Run the dev murmur server in the foreground
-	@./server/up.sh
-
 tools: ## Verify the toolchain is present
-	@echo "==> go    $$($(GO) version)"
-	@echo "==> node  $$(node --version)"
-	@echo "==> npm   $$(npm --version)"
-	@command -v mumble-server >/dev/null \
-		&& echo "==> mumble-server $$(mumble-server --version)" \
-		|| { echo "==> mumble-server MISSING (sudo apt-get install -y mumble-server)"; exit 1; }
+	@echo "==> go     $$($(GO) version)"
+	@echo "==> node   $$(node --version)"
+	@echo "==> npm    $$($(NPM) --version)"
+	@command -v $(PROTOC) >/dev/null && echo "==> protoc $$($(PROTOC) --version)" \
+		|| { echo "==> protoc MISSING (sudo apt-get install -y protobuf-compiler)"; exit 1; }
+	@command -v protoc-gen-go >/dev/null && echo "==> protoc-gen-go $$(protoc-gen-go --version)" \
+		|| { echo "==> protoc-gen-go MISSING (go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.11)"; exit 1; }
 
-test: ## Run Go tests
-	cd gateway && $(GO) test ./...
+web/node_modules: web/package.json web/package-lock.json
+	cd web && $(NPM) install --silent
+	@touch $@
 
-e2e: ## Drive two real browsers through the full voice path (needs server + gateway running)
+proto: web/node_modules ## Regenerate Go and TypeScript code from proto/neo/v1/neo.proto
+	rm -rf $(PB_GO)/*.pb.go $(PB_TS)
+	mkdir -p $(PB_GO) $(PB_TS)
+	$(PROTOC) -I proto \
+		--go_out=$(PB_GO) --go_opt=module=github.com/mumble-neo/server/internal/pb \
+		--plugin=protoc-gen-es=web/node_modules/.bin/protoc-gen-es \
+		--es_out=$(PB_TS) --es_opt=target=ts,import_extension=none \
+		$(PROTO_SRC)
+
+proto-check: proto ## Fail if the committed generated code differs from neo.proto
+	@if [ -n "$$(git status --porcelain -- $(PB_GO) $(PB_TS))" ]; then \
+		git status --short -- $(PB_GO) $(PB_TS); \
+		echo "generated code is out of date: run make proto and commit"; exit 1; \
+	fi
+	@echo "generated code is up to date"
+
+web: web/node_modules ## Build the frontend into web/dist
+	cd web && $(NPM) run build
+
+web-dev: web/node_modules ## Run the Vite dev server on 0.0.0.0:5173 (proxies /api and /healthz to :8443)
+	cd web && $(NPM) run dev
+
+web-test: web/node_modules ## Typecheck and unit-test the frontend
+	cd web && $(NPM) run typecheck && $(NPM) test
+
+server: web ## Build server/bin/mumble-neo with the frontend embedded
+	@# go:embed resolves relative to the Go package, so the built assets have to
+	@# live in server/web/dist. Copying keeps web/dist as the frontend's own output.
+	find server/web/dist -mindepth 1 ! -name .gitkeep -delete
+	cp -r web/dist/. server/web/dist/
+	cd server && CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o bin/mumble-neo ./cmd/mumble-neo
+
+run: ## Run the server on 0.0.0.0:8443 serving the frontend from web/dist (no rebuild of the binary)
+	cd server && $(GO) run -ldflags "$(LDFLAGS)" ./cmd/mumble-neo \
+		-listen 0.0.0.0:8443 -data-dir data -web-dir ../web/dist -log-level debug
+
+test: ## Run Go vet + unit tests and the frontend unit tests
+	cd server && $(GO) vet ./... && $(GO) test ./...
+	$(MAKE) web-test
+
+test-race: ## Run Go tests under the race detector
+	cd server && CGO_ENABLED=1 $(GO) test -race ./...
+
+clean: ## Remove build output (keeps server/data)
+	rm -rf server/bin web/dist
+	find server/web/dist -mindepth 1 ! -name .gitkeep -delete
+
+# --- Below: carried over from the gateway; rebuilt for the QUIC server in later waves. ---
+
+dev: ## Rebuild the frontend and restart the dev server (rewritten in Wave 3)
+	@./scripts/dev-restart.sh
+
+e2e: ## Drive two real browsers through the full voice path (rewritten in Wave 4)
 	cd web && $(NPM) run e2e
 
-e2e-real: ## Real browsers with distinct audio fixtures (starts its own murmur + gateway)
+e2e-real: ## Real browsers with distinct audio fixtures (rewritten in Wave 4)
 	./web/integration/run.sh
 
-e2e-default: ## Real browsers, a first-time user on the defaults and a speech-level mic
+e2e-default: ## Real browsers, a first-time user on the defaults (rewritten in Wave 4)
 	E2E_TARGET=default-voice-e2e.mjs ./web/integration/run.sh
 
-e2e-container: ## Gateway image on a docker bridge, remote browsers via published ports (-ice-public-ip)
+e2e-container: ## Server image on a docker bridge, remote browsers (rewritten in Wave 4)
 	./web/integration/container-e2e.sh
 
-e2e-speaker: ## Record a real audio output and prove what the speakers played
+e2e-speaker: ## Record a real audio output and prove what the speakers played (rewritten in Wave 4)
 	./web/integration/speaker-e2e.sh
 
-# A single speaker scenario, for when only one question is in play:
-#   make e2e-speaker-one SCENARIO=app-two-talkers
 e2e-speaker-one: ## One speaker scenario by name (SCENARIO=...)
 	./web/integration/speaker-e2e.sh --scenarios "$(SCENARIO)"
 
-test-pocketid: ## Prove the Pocket ID (SSO provider) harness alone: docker + a real browser, no gateway
-	./web/integration/pocketid/selftest.sh
-
-e2e-sso: gateway ## SSO end to end: real Pocket ID (docker), murmur, the gateway binary and real browsers
-	./web/integration/sso-e2e.sh
-
-test-join: ## Check the join form is usable (needs the gateway running)
+test-join: ## Check the join form is usable (needs the server running)
 	cd web && $(NPM) run test:join
 
-test-settings: ## Check settings persistence, the VAD gate and the responsive tiers (needs the gateway running)
+test-settings: ## Check settings persistence and the responsive tiers (needs the server running)
 	cd web && $(NPM) run test:settings
 
-test-sso-ui: ## Check the sign-in, signed-in and guest-password UI with /api/me mocked (needs the gateway running)
-	cd web && $(NPM) run test:sso-ui
-
-dev: ## Rebuild the frontend, restart the gateway on https://127.0.0.1:8080, wait for it
-	@./scripts/dev-restart.sh
-
-screenshare: ## Run the screen-share PoC relay (needs the murmur server)
-	cd gateway && $(GO) run ./poc/screenshare/relay/cmd/relay -listen 127.0.0.1:8090
-
-screenshare-test: ## Screen-share PoC end to end (needs the relay running)
-	cd gateway/poc/screenshare && $(NPM) run e2e
-
-# TESTFLAGS goes to both, so a single failing case can be re-run on its own:
-#   make integration TESTFLAGS='-run TestEverySpeaker -v'
-TESTFLAGS ?=
-
-integration: ## End-to-end: real murmur, real gateway, real WebRTC peers, byte-exact audio
-	cd gateway && $(GO) test ./test/integration/... $(TESTFLAGS)
-
-integration-race: ## The same end-to-end suite under the race detector
-	cd gateway && CGO_ENABLED=1 $(GO) test -race ./test/integration/... $(TESTFLAGS)
-
-test-race: ## Run Go tests under the race detector
-	cd gateway && CGO_ENABLED=1 $(GO) test -race ./...
-
-mumblectl: ## Build the protocol verification CLI
-	cd gateway && $(GO) build -o bin/mumblectl ./cmd/mumblectl
-
-web: ## Build the frontend into gateway/web/dist (required before `make gateway`)
-	cd web && $(NPM) install --silent && $(NPM) run build
-
-web-dev: ## Run the Vite dev server with hot reload
-	cd web && $(NPM) install --silent && $(NPM) run dev
-
-gateway: web ## Build the gateway binary with the frontend embedded
-	@# go:embed resolves relative to the Go package, so the built assets have to
-	@# live in gateway/web/dist. Copying keeps web/dist as the frontend's own
-	@# output rather than pointing Vite outside its project root.
-	rm -rf gateway/web/dist
-	cp -r web/dist gateway/web/dist
-	cd gateway && $(GO) build -o bin/mumble-neo-gateway ./cmd/gateway
-
-run: ## Run the gateway with the frontend served from disk (hot reload friendly)
-	cd gateway && $(GO) run ./cmd/gateway -dev -log-level debug
-
-clean: ## Remove build output and local server state
-	rm -rf gateway/bin web/dist
-
-image: ## Build the container image locally, tagged IMAGE:dev
+image: ## Build the container image locally, tagged IMAGE:dev (Dockerfile rewritten in Wave 3)
 	$(DOCKER_BUILD) -t $(IMAGE):dev .
 
 image-test: ## go vet + Go unit tests in the image's toolchain (what CI runs)
 	$(DOCKER_BUILD) --progress=plain --target test .
-
-image-integration: ## The end-to-end Go suite against a real murmur, in Docker (what CI runs)
-	$(DOCKER_BUILD) --progress=plain --target integration .
 
 publish: ## Build and push IMAGE:<each of TAGS> (CI; needs docker login)
 	$(DOCKER_BUILD) $(foreach t,$(TAGS),-t $(IMAGE):$(t)) .

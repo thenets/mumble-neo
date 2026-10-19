@@ -1,0 +1,1049 @@
+// mumble-neo wire protocol, version 1.
+//
+// This file is the authoritative contract between the Go server and the web
+// client. docs/protocol.md is its human-readable companion: it describes the
+// parts protobuf cannot (the WebTransport session URL, stream kinds, framing,
+// the handshake transcript bytes, datagram layouts and close codes).
+//
+// Conventions:
+//   - Every control message travels inside a ClientMessage or ServerMessage
+//     envelope, framed as uvarint(len) || protobuf bytes (max 256 KiB).
+//   - Session ids, channel ids and user ids are uint32. Session ids start at 1,
+//     so 0 means "none" or, where documented, "myself" / "the server".
+//     The root channel is always channel 0. Registered user ids start at 1.
+//   - State deltas use proto3 `optional` presence: an unset field means
+//     "unchanged", a set field is the new value.
+//   - Permission bit masks are uint64 and keep Mumble's numeric values
+//     (Write 0x1 ... ResetUserContent 0x100000, Cached 0x8000000).
+//   - Hashes are raw SHA-256 digests (32 bytes) of a blob's content.
+//   - Times are Unix seconds (`_unix`) or microseconds (`_us`); durations carry
+//     their unit in the field name.
+syntax = "proto3";
+
+package neo.v1;
+
+option go_package = "github.com/mumble-neo/server/internal/pb;pb";
+
+// ---------------------------------------------------------------------------
+// Envelopes
+// ---------------------------------------------------------------------------
+
+// ClientMessage is every message a client sends on the control stream.
+message ClientMessage {
+  // Client-chosen request id, echoed by the reply (Result or the typed reply
+  // documented on the request). 0 means no reply is wanted; a failing request
+  // with req 0 is dropped silently, so clients normally set it.
+  uint32 req = 1;
+  // The request itself. A message with no field set is a protocol error.
+  oneof msg {
+    // Handshake (only before authentication).
+    Hello hello = 10;
+    // Handshake (only before authentication).
+    Authenticate authenticate = 11;
+    // Keepalive and statistics; replied to with Pong.
+    Ping ping = 12;
+    // Replace the access tokens used for #token ACL groups.
+    TokensSet tokens = 13;
+
+    // Change your own (or, with permission, another user's) state.
+    UserStateChange user_state = 20;
+    // Create a channel.
+    ChannelCreate channel_create = 21;
+    // Edit, move or (un)link a channel.
+    ChannelUpdate channel_update = 22;
+    // Delete a channel and its subtree.
+    ChannelRemove channel_remove = 23;
+    // Send a text message.
+    TextMessageSend text = 24;
+    // Define or clear a whisper/shout target (ids 1..30).
+    VoiceTargetSet voice_target = 25;
+
+    // Ask for your effective permissions in a channel; replied to with PermissionInfo.
+    PermissionQuery permission_query = 30;
+    // Read a channel's ACL and groups; replied to with AclState.
+    AclGet acl_get = 31;
+    // Replace a channel's ACL and groups.
+    AclSet acl_set = 32;
+    // Resolve registered user ids <-> names; replied to with QueryUsersResult.
+    QueryUsers query_users = 33;
+
+    // Kick (and optionally ban) a user.
+    Kick kick = 40;
+    // Read the ban list; replied to with BanList.
+    BanListGet ban_list_get = 41;
+    // Replace the ban list.
+    BanListSet ban_list_set = 42;
+
+    // Register a connected user (yourself with SelfRegister, others with Register).
+    RegisterUser register = 50;
+    // List registered users; replied to with UserList.
+    UserListGet user_list_get = 51;
+    // Rename or delete a registered user.
+    UserListUpdate user_list_update = 52;
+    // Create a one-time code that links another browser key to your account;
+    // replied to with KeyLinkCode.
+    KeyLinkCreate key_link_create = 53;
+    // List the keys of a registered account; replied to with KeyListResult.
+    KeyList key_list = 54;
+    // Remove a key from a registered account.
+    KeyRemove key_remove = 55;
+
+    // Ask for another user's connection statistics; replied to with UserStats.
+    UserStatsGet user_stats_get = 70;
+    // Send opaque plugin data to other users.
+    PluginDataSend plugin_data = 71;
+  }
+}
+
+// ServerMessage is every message the server sends on the control stream.
+message ServerMessage {
+  // The req of the ClientMessage this answers, or 0 for unsolicited messages.
+  uint32 req = 1;
+  // Set on the ServerSync and on every state delta that follows it. Strictly
+  // increasing within one session; a client that sees it go backwards or skip
+  // must treat the connection as broken. 0 on messages that change no state.
+  uint64 state_version = 2;
+  // The message itself.
+  oneof msg {
+    // Handshake reply to Hello.
+    ServerHello server_hello = 10;
+    // Authentication failed; the session is closed right after (close code 100 + reason).
+    Reject reject = 11;
+    // Server limits and suggestions. First message of the snapshot; may be re-sent later.
+    ServerConfig server_config = 12;
+    // Ends the initial snapshot.
+    ServerSync server_sync = 13;
+    // Reply to Ping.
+    Pong pong = 14;
+    // Outcome of a request (see ClientMessage.req).
+    Result result = 15;
+
+    // A channel was added or changed.
+    ChannelState channel_state = 20;
+    // A channel was deleted.
+    ChannelRemoved channel_removed = 21;
+    // A user connected or changed.
+    UserState user_state = 22;
+    // A user left.
+    UserRemoved user_removed = 23;
+    // A text message for you.
+    TextMessage text = 24;
+
+    // Your permissions in a channel (reply to PermissionQuery, or unsolicited).
+    PermissionInfo permission = 30;
+    // Reply to AclGet.
+    AclState acl = 31;
+    // Reply to QueryUsers.
+    QueryUsersResult query_users = 33;
+
+    // Reply to BanListGet.
+    BanList ban_list = 41;
+    // Reply to UserListGet.
+    UserList user_list = 51;
+    // Reply to KeyLinkCreate.
+    KeyLinkCode key_link_code = 53;
+    // Reply to KeyList.
+    KeyListResult keys = 54;
+
+    // Reply to UserStatsGet.
+    UserStats user_stats = 70;
+    // Plugin data sent to you.
+    PluginData plugin_data = 71;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Handshake
+// ---------------------------------------------------------------------------
+
+// Hello is the first message on the control stream (deadline 5 s after the
+// session opens).
+message Hello {
+  // Protocol major version; must be 1.
+  uint32 proto_major = 1;
+  // Protocol minor version; informational.
+  uint32 proto_minor = 2;
+  // Client software name, e.g. "mumble-neo-web".
+  string client_name = 3;
+  // Client software version.
+  string client_version = 4;
+  // Operating system / browser description, informational.
+  string os = 5;
+  // The client's maximum datagram payload (0 = datagrams unsupported; voice
+  // then uses the fallback streams).
+  uint32 max_datagram_size = 6;
+  // Optional feature strings the client supports, for forward compatibility.
+  repeated string capabilities = 7;
+}
+
+// ServerHello answers Hello and carries the challenge to sign.
+message ServerHello {
+  // Protocol major version the server speaks (1).
+  uint32 proto_major = 1;
+  // Protocol minor version the server speaks.
+  uint32 proto_minor = 2;
+  // Server software version.
+  string server_version = 3;
+  // 32 random bytes, fresh per session, signed in Authenticate.
+  bytes challenge = 4;
+  // 16 bytes identifying this server installation (stable across restarts).
+  bytes server_id = 5;
+  // Whether unregistered users must supply server_password.
+  bool password_required = 6;
+}
+
+// KeyType names the signature algorithm of a client identity.
+enum KeyType {
+  // Not set; rejected.
+  KEY_TYPE_UNSPECIFIED = 0;
+  // ECDSA over P-256 with SHA-256; signature is IEEE P1363 r||s (64 bytes).
+  KEY_TYPE_ECDSA_P256_SHA256 = 1;
+}
+
+// Authenticate proves possession of the identity key and asks to join
+// (deadline 10 s after ServerHello).
+message Authenticate {
+  // Algorithm of public_key_spki and signature.
+  KeyType key_type = 1;
+  // The identity public key, DER SubjectPublicKeyInfo. Fingerprint =
+  // lowercase hex SHA-256 of these bytes.
+  bytes public_key_spki = 2;
+  // Signature over the handshake transcript (see docs/protocol.md), P1363 r||s.
+  bytes signature = 3;
+  // Desired display name. Ignored for registered users (their registered name wins).
+  string username = 4;
+  // Server password; ignored for registered users.
+  string server_password = 5;
+  // Access tokens for #token ACL groups.
+  repeated string tokens = 6;
+  // One-time admin bootstrap token; registers this identity into root's admin group.
+  string admin_bootstrap_token = 7;
+  // A KeyLinkCode.code from another session; adds this key to that account.
+  string key_link_code = 8;
+}
+
+// RejectReason says why authentication failed. Close code = 100 + value.
+enum RejectReason {
+  // Not a rejection (unused on the wire).
+  REJECT_REASON_NONE = 0;
+  // Unsupported protocol major version.
+  REJECT_REASON_WRONG_VERSION = 1;
+  // Username empty, too long or not matching -username-regex.
+  REJECT_REASON_INVALID_USERNAME = 2;
+  // Server password missing or wrong.
+  REJECT_REASON_WRONG_SERVER_PASSWORD = 3;
+  // Name used by a registered user or another online user.
+  REJECT_REASON_USERNAME_IN_USE = 4;
+  // max_users reached.
+  REJECT_REASON_SERVER_FULL = 5;
+  // Address or fingerprint is banned (see ban_expires_unix).
+  REJECT_REASON_BANNED = 6;
+  // Signature, key or transcript invalid.
+  REJECT_REASON_BAD_SIGNATURE = 7;
+  // Hello or Authenticate did not arrive in time.
+  REJECT_REASON_AUTH_TIMEOUT = 8;
+  // Too many connection attempts.
+  REJECT_REASON_RATE_LIMITED = 9;
+  // Server only admits registered users.
+  REJECT_REASON_REGISTERED_ONLY = 10;
+  // key_link_code unknown or expired, or admin_bootstrap_token wrong.
+  REJECT_REASON_INVALID_LINK_CODE = 11;
+}
+
+// Reject ends a failed handshake.
+message Reject {
+  // Why.
+  RejectReason reason = 1;
+  // Human-readable detail (may be shown to the user).
+  string message = 2;
+  // For BANNED: when the ban ends (0 = permanent).
+  int64 ban_expires_unix = 3;
+}
+
+// ---------------------------------------------------------------------------
+// Sync
+// ---------------------------------------------------------------------------
+
+// ServerConfig carries the server's limits and UI suggestions.
+message ServerConfig {
+  // Display name of the server.
+  string server_name = 1;
+  // Maximum voice bandwidth per user, bits per second (payload + headers).
+  uint32 max_bandwidth = 2;
+  // Maximum concurrent users.
+  uint32 max_users = 3;
+  // Maximum TextMessage.message length in bytes.
+  uint32 text_message_length = 4;
+  // Maximum ATTACHMENT blob size in bytes.
+  uint32 max_attachment_bytes = 5;
+  // Maximum AVATAR blob size in bytes.
+  uint32 max_avatar_bytes = 6;
+  // Maximum comment / channel description length in bytes.
+  uint32 max_comment_length = 7;
+  // Comments/descriptions longer than this are sent as a hash only (fetch the blob).
+  uint32 inline_text_threshold = 8;
+  // Whether clients may record (and must then set UserState.recording).
+  bool allow_recording = 9;
+  // Suggest the client enable positional audio.
+  bool suggest_positional = 10;
+  // Suggest the client use push-to-talk.
+  bool suggest_push_to_talk = 11;
+  // Text messages per second (token bucket rate).
+  uint32 message_limit = 12;
+  // Text message burst size.
+  uint32 message_burst = 13;
+  // Plugin messages per second.
+  uint32 plugin_message_limit = 14;
+  // Plugin message burst size.
+  uint32 plugin_message_burst = 15;
+  // Largest voice datagram the server accepts (bytes); larger frames go on the fallback stream.
+  uint32 max_voice_datagram = 16;
+  // Maximum channel depth below root.
+  uint32 channel_nesting_limit = 17;
+  // Maximum channels a user may listen to (0 = unlimited).
+  uint32 max_listeners_per_user = 18;
+  // Only registered users may connect.
+  bool registered_only = 19;
+}
+
+// ServerSync ends the initial snapshot. Everything after it is a delta.
+message ServerSync {
+  // Your session id.
+  uint32 session = 1;
+  // Welcome text (Markdown subset).
+  string welcome_text = 2;
+  // Your permissions in the root channel.
+  uint64 root_permissions = 3;
+}
+
+// ---------------------------------------------------------------------------
+// Channels
+// ---------------------------------------------------------------------------
+
+// ChannelState describes a channel. In the snapshot every field is set and
+// `links` is the full list; in a delta only changed fields are set and links
+// change through links_add / links_remove.
+message ChannelState {
+  // Channel id (0 = root).
+  uint32 channel_id = 1;
+  // Parent channel id; unset only for root.
+  optional uint32 parent = 2;
+  // Channel name.
+  optional string name = 3;
+  // Description text, when not longer than inline_text_threshold.
+  optional string description = 4;
+  // SHA-256 of the description blob when it is sent by hash only (empty = none).
+  optional bytes description_hash = 5;
+  // Sort position among siblings (ties broken by name).
+  optional int32 position = 6;
+  // Temporary channel (deleted when empty, never persisted).
+  optional bool temporary = 7;
+  // Maximum users in the channel (0 = unlimited).
+  optional uint32 max_users = 8;
+  // Full list of linked channel ids (snapshot only).
+  repeated uint32 links = 9;
+  // Channels newly linked (delta).
+  repeated uint32 links_add = 10;
+  // Channels unlinked (delta).
+  repeated uint32 links_remove = 11;
+  // Whether some ACL restricts entering this channel.
+  optional bool enter_restricted = 12;
+  // Whether you may enter it (computed per recipient).
+  optional bool can_enter = 13;
+  // Session that caused this change (0 = the server / snapshot).
+  uint32 actor = 14;
+}
+
+// ChannelCreate creates a channel. Reply: Result (OK carries channel_id).
+// Needs MakeChannel (or MakeTempChannel when temporary) on the parent.
+message ChannelCreate {
+  // Parent channel id.
+  uint32 parent = 1;
+  // Name; must match -channel-name-regex and be unique among siblings.
+  string name = 2;
+  // Initial description.
+  string description = 3;
+  // Sort position.
+  int32 position = 4;
+  // Create a temporary channel; the creator is moved into it.
+  bool temporary = 5;
+  // Maximum users (0 = unlimited).
+  uint32 max_users = 6;
+}
+
+// ChannelUpdate edits a channel. Unset fields are unchanged.
+// Needs Write on the channel; moving also needs Write on the new parent;
+// linking needs LinkChannel on both ends.
+message ChannelUpdate {
+  // Channel to change.
+  uint32 channel_id = 1;
+  // New parent (move).
+  optional uint32 parent = 2;
+  // New name.
+  optional string name = 3;
+  // New description (for long ones upload a CHANNEL_DESCRIPTION blob instead).
+  optional string description = 4;
+  // New sort position.
+  optional int32 position = 5;
+  // New user limit.
+  optional uint32 max_users = 6;
+  // Channels to link.
+  repeated uint32 links_add = 7;
+  // Channels to unlink.
+  repeated uint32 links_remove = 8;
+}
+
+// ChannelRemove deletes a channel and its subtree; users inside move to the
+// parent. Needs Write on the channel. Root cannot be removed.
+message ChannelRemove {
+  // Channel to delete.
+  uint32 channel_id = 1;
+}
+
+// ChannelRemoved announces a deleted channel. Sent children-first.
+message ChannelRemoved {
+  // Deleted channel id.
+  uint32 channel_id = 1;
+  // Session that deleted it (0 = the server, e.g. an empty temporary channel).
+  uint32 actor = 2;
+}
+
+// ---------------------------------------------------------------------------
+// Users
+// ---------------------------------------------------------------------------
+
+// UserState describes a connected user. In the snapshot (and when a user
+// joins) every field is set and `listening` is the full list; in a delta
+// only changed fields are set.
+message UserState {
+  // Session id.
+  uint32 session = 1;
+  // Registered user id; unset (or cleared to 0) when unregistered.
+  optional uint32 user_id = 2;
+  // Display name.
+  optional string name = 3;
+  // Current channel.
+  optional uint32 channel_id = 4;
+  // Server-muted by an admin.
+  optional bool mute = 5;
+  // Server-deafened by an admin.
+  optional bool deaf = 6;
+  // Suppressed (no Speak permission in the channel).
+  optional bool suppress = 7;
+  // Muted by themselves.
+  optional bool self_mute = 8;
+  // Deafened by themselves.
+  optional bool self_deaf = 9;
+  // Priority speaker (others are ducked while they talk).
+  optional bool priority_speaker = 10;
+  // Recording.
+  optional bool recording = 11;
+  // Comment text when not longer than inline_text_threshold.
+  optional string comment = 12;
+  // SHA-256 of the comment blob when sent by hash only (empty = none).
+  optional bytes comment_hash = 13;
+  // SHA-256 of the avatar blob (empty = none).
+  optional bytes avatar_hash = 14;
+  // Identity fingerprint (lowercase hex SHA-256 of the SPKI).
+  optional string fingerprint = 15;
+  // Full list of channels being listened to (snapshot / join only).
+  repeated uint32 listening = 16;
+  // Channels newly listened to (delta).
+  repeated uint32 listening_add = 17;
+  // Channels no longer listened to (delta).
+  repeated uint32 listening_remove = 18;
+  // Per-channel listener volume (only sent to the listener themselves).
+  map<uint32, float> listening_volume = 19;
+  // Positional audio identity, from plugin data (informational).
+  optional string plugin_identity = 20;
+  // Session that caused this change (0 = the server / snapshot).
+  uint32 actor = 21;
+}
+
+// UserStateChange asks to change a user's state. Unset fields are unchanged.
+// Self-only fields (self_mute, self_deaf, recording, listening_*,
+// plugin_*) apply only when session is 0 or your own. Moving others needs
+// Move; mute/deaf/suppress/priority need MuteDeafen; changing another's
+// comment/avatar needs ResetUserContent (and can only clear it).
+message UserStateChange {
+  // Target session; 0 = yourself.
+  uint32 session = 1;
+  // Move to this channel (needs Enter there; Move for others).
+  optional uint32 channel_id = 2;
+  // Server mute.
+  optional bool mute = 3;
+  // Server deafen.
+  optional bool deaf = 4;
+  // Suppress.
+  optional bool suppress = 5;
+  // Self mute.
+  optional bool self_mute = 6;
+  // Self deafen (implies self mute).
+  optional bool self_deaf = 7;
+  // Priority speaker.
+  optional bool priority_speaker = 8;
+  // Recording flag (refused when allow_recording is false).
+  optional bool recording = 9;
+  // Set the comment ("" clears). For long comments upload a COMMENT blob.
+  optional string comment = 10;
+  // Clear the avatar.
+  optional bool reset_avatar = 11;
+  // Start listening to these channels (needs Listen).
+  repeated uint32 listening_add = 12;
+  // Stop listening to these channels.
+  repeated uint32 listening_remove = 13;
+  // Set per-channel listener volume (1.0 = unchanged).
+  map<uint32, float> listening_volume = 14;
+  // Positional audio context; positions are only kept between users with the same context.
+  optional bytes plugin_context = 15;
+  // Positional audio identity.
+  optional string plugin_identity = 16;
+}
+
+// RemoveReason says why a user left. Close code for the removed session = 200 + value.
+enum RemoveReason {
+  // Disconnected on their own.
+  REMOVE_REASON_LEFT = 0;
+  // Kicked by an admin.
+  REMOVE_REASON_KICKED = 1;
+  // Banned by an admin.
+  REMOVE_REASON_BANNED = 2;
+  // Connection timed out.
+  REMOVE_REASON_TIMEOUT = 3;
+  // The same identity connected again elsewhere.
+  REMOVE_REASON_REPLACED = 4;
+  // The server is shutting down.
+  REMOVE_REASON_SHUTDOWN = 5;
+  // The client did not read its control stream fast enough.
+  REMOVE_REASON_SLOW_CONSUMER = 6;
+  // The client violated the protocol.
+  REMOVE_REASON_PROTOCOL_ERROR = 7;
+}
+
+// UserRemoved announces that a user left.
+message UserRemoved {
+  // The session that left.
+  uint32 session = 1;
+  // Why.
+  RemoveReason reason = 2;
+  // Session that kicked/banned (0 = none / server).
+  uint32 actor = 3;
+  // Kick/ban reason text.
+  string message = 4;
+}
+
+// ---------------------------------------------------------------------------
+// Text
+// ---------------------------------------------------------------------------
+
+// TextMessageSend sends a text message. Needs TextMessage in each target
+// channel (for sessions: in the recipient's channel). Reply: Result.
+message TextMessageSend {
+  // Direct recipients.
+  repeated uint32 sessions = 1;
+  // Channels (users in them receive it).
+  repeated uint32 channel_ids = 2;
+  // Channels including their whole subtree.
+  repeated uint32 tree_ids = 3;
+  // Message text (Markdown subset), at most text_message_length bytes.
+  string message = 4;
+  // SHA-256 hashes of previously uploaded ATTACHMENT blobs.
+  repeated bytes attachments = 5;
+}
+
+// TextMessage delivers a text message.
+message TextMessage {
+  // Sender session (0 = the server).
+  uint32 actor = 1;
+  // Direct recipients as addressed by the sender.
+  repeated uint32 sessions = 2;
+  // Channels as addressed by the sender.
+  repeated uint32 channel_ids = 3;
+  // Trees as addressed by the sender.
+  repeated uint32 tree_ids = 4;
+  // Message text.
+  string message = 5;
+  // Attachment blob hashes.
+  repeated bytes attachments = 6;
+}
+
+// ---------------------------------------------------------------------------
+// Voice targets
+// ---------------------------------------------------------------------------
+
+// VoiceTargetSet defines whisper/shout target `id` (1..30); empty targets
+// clears it. A voice datagram with that target byte is routed to the union
+// of the targets. Reply: Result.
+message VoiceTargetSet {
+  // One recipient set.
+  message Target {
+    // Specific sessions (whisper).
+    repeated uint32 sessions = 1;
+    // A channel (shout); unset when this target is sessions only.
+    optional uint32 channel_id = 2;
+    // Restrict the channel's users to this group ("" = everyone).
+    string group = 3;
+    // Include channels linked to channel_id.
+    bool links = 4;
+    // Include channel_id's subchannels.
+    bool children = 5;
+  }
+  // Target id, 1..30.
+  uint32 id = 1;
+  // Recipient sets.
+  repeated Target targets = 2;
+}
+
+// ---------------------------------------------------------------------------
+// Permissions and ACLs
+// ---------------------------------------------------------------------------
+
+// PermissionQuery asks for your permissions in a channel. Reply: PermissionInfo.
+message PermissionQuery {
+  // Channel to evaluate.
+  uint32 channel_id = 1;
+}
+
+// PermissionInfo reports your effective permissions in a channel.
+message PermissionInfo {
+  // Channel evaluated.
+  uint32 channel_id = 1;
+  // Permission bit mask (with Cached set).
+  uint64 permissions = 2;
+  // Drop every cached permission first (an ACL, group or token changed).
+  bool flush = 3;
+}
+
+// Group is a channel group definition, as read by AclGet / written by AclSet.
+message Group {
+  // Group name (without prefix characters).
+  string name = 1;
+  // Read only: defined in an ancestor, not in this channel.
+  bool inherited = 2;
+  // Inherit members from the parent channel's group of the same name.
+  bool inherit = 3;
+  // Allow subchannels to inherit this group.
+  bool inheritable = 4;
+  // User ids added in this channel.
+  repeated uint32 add = 5;
+  // User ids removed in this channel.
+  repeated uint32 remove = 6;
+  // Read only: members inherited from ancestors.
+  repeated uint32 inherited_members = 7;
+}
+
+// AclEntry is one access control entry. Exactly one of user_id / group is set.
+message AclEntry {
+  // Applies to this channel.
+  bool apply_here = 1;
+  // Applies to subchannels.
+  bool apply_subs = 2;
+  // Read only: inherited from an ancestor.
+  bool inherited = 3;
+  // Registered user this entry applies to.
+  optional uint32 user_id = 4;
+  // Group expression this entry applies to (e.g. "admin", "~in", "!#token", "$fp").
+  optional string group = 5;
+  // Permissions granted.
+  uint64 grant = 6;
+  // Permissions denied.
+  uint64 deny = 7;
+}
+
+// AclGet reads a channel's ACL. Needs Write. Reply: AclState.
+message AclGet {
+  // Channel to read.
+  uint32 channel_id = 1;
+}
+
+// AclState is a channel's ACL, including inherited entries and groups.
+message AclState {
+  // Channel described.
+  uint32 channel_id = 1;
+  // Whether this channel inherits ACLs from its parent.
+  bool inherit_acls = 2;
+  // Groups (own and inherited).
+  repeated Group groups = 3;
+  // Entries, inherited first, in evaluation order.
+  repeated AclEntry acls = 4;
+}
+
+// AclSet replaces a channel's own ACL entries and groups (entries/groups
+// marked inherited are ignored). Needs Write. Reply: Result.
+message AclSet {
+  // Channel to change.
+  uint32 channel_id = 1;
+  // Inherit ACLs from the parent.
+  bool inherit_acls = 2;
+  // The channel's own groups.
+  repeated Group groups = 3;
+  // The channel's own entries, in order.
+  repeated AclEntry acls = 4;
+}
+
+// QueryUsers resolves registered user ids to names and names to ids.
+// Reply: QueryUsersResult.
+message QueryUsers {
+  // Ids to resolve.
+  repeated uint32 ids = 1;
+  // Names to resolve.
+  repeated string names = 2;
+}
+
+// QueryUsersResult pairs ids and names (same length; unknown entries omitted).
+message QueryUsersResult {
+  // User ids.
+  repeated uint32 ids = 1;
+  // Corresponding names.
+  repeated string names = 2;
+}
+
+// ---------------------------------------------------------------------------
+// Moderation
+// ---------------------------------------------------------------------------
+
+// Kick removes a user (needs Kick; with ban, needs Ban). Reply: Result.
+message Kick {
+  // Session to remove.
+  uint32 session = 1;
+  // Reason shown to everyone.
+  string reason = 2;
+  // Also ban the user's fingerprint and address.
+  bool ban = 3;
+  // Ban duration in seconds (0 = permanent).
+  uint32 ban_duration_s = 4;
+}
+
+// Ban is one ban list entry. A ban matches by address prefix, fingerprint, or both.
+message Ban {
+  // IPv4 (4 bytes) or IPv6 (16 bytes) address; empty = no address match.
+  bytes address = 1;
+  // Prefix length for address (32/128 = single host).
+  uint32 mask_bits = 2;
+  // Banned identity fingerprint ("" = none).
+  string fingerprint = 3;
+  // Name at the time of the ban (informational).
+  string name = 4;
+  // Reason.
+  string reason = 5;
+  // When the ban started.
+  int64 start_unix = 6;
+  // Duration in seconds (0 = permanent).
+  uint32 duration_s = 7;
+}
+
+// BanListGet reads the ban list (needs Ban). Reply: BanList.
+message BanListGet {}
+
+// BanListSet replaces the ban list (needs Ban). Reply: Result.
+message BanListSet {
+  // The complete new list.
+  repeated Ban bans = 1;
+}
+
+// BanList is the current ban list.
+message BanList {
+  // Every ban.
+  repeated Ban bans = 1;
+}
+
+// ---------------------------------------------------------------------------
+// Registration and identity keys
+// ---------------------------------------------------------------------------
+
+// RegisterUser registers a connected user under their current name and key.
+// Needs SelfRegister for yourself, Register for others. Reply: Result
+// (OK carries session); the user then gets a UserState with user_id.
+message RegisterUser {
+  // Session to register; 0 = yourself.
+  uint32 session = 1;
+}
+
+// UserListGet lists registered users (needs Register). Reply: UserList.
+message UserListGet {}
+
+// UserList is the list of registered users.
+message UserList {
+  // One registered user.
+  message Entry {
+    // User id.
+    uint32 user_id = 1;
+    // Registered name.
+    string name = 2;
+    // Last disconnect time (0 = never seen / online).
+    int64 last_seen_unix = 3;
+    // Last channel the user was in.
+    uint32 last_channel = 4;
+    // Number of identity keys linked to the account.
+    uint32 key_count = 5;
+  }
+  // Every registered user.
+  repeated Entry users = 1;
+}
+
+// UserListUpdate renames or deletes a registered user (needs Register). Reply: Result.
+message UserListUpdate {
+  // User to change.
+  uint32 user_id = 1;
+  // New name.
+  optional string name = 2;
+  // Delete the registration (keys, group memberships, user ACL entries).
+  bool remove = 3;
+}
+
+// KeyLinkCreate creates a one-time code (registered users only). Presenting it
+// in Authenticate.key_link_code from another browser links that key to this
+// account. Reply: KeyLinkCode.
+message KeyLinkCreate {}
+
+// KeyLinkCode is a one-time account link code.
+message KeyLinkCode {
+  // The code to type into the other browser.
+  string code = 1;
+  // When it stops working.
+  int64 expires_unix = 2;
+}
+
+// KeyList lists an account's key fingerprints. Reply: KeyListResult.
+message KeyList {
+  // Account to list; unset = your own (others need Register).
+  optional uint32 user_id = 1;
+}
+
+// KeyListResult lists key fingerprints.
+message KeyListResult {
+  // Lowercase hex SHA-256 SPKI fingerprints.
+  repeated string fingerprints = 1;
+}
+
+// KeyRemove unlinks a key (your own account, or any with Register). The last
+// key of an account cannot be removed. Reply: Result.
+message KeyRemove {
+  // Fingerprint to remove.
+  string fingerprint = 1;
+}
+
+// TokensSet replaces your access tokens (#token groups). Reply: Result;
+// followed by PermissionInfo{flush}.
+message TokensSet {
+  // The complete new token list.
+  repeated string tokens = 1;
+}
+
+// ---------------------------------------------------------------------------
+// Ping and statistics
+// ---------------------------------------------------------------------------
+
+// Ping is sent every few seconds on the control stream and carries the
+// client's view of voice datagram quality. Reply: Pong.
+message Ping {
+  // Client clock, microseconds; echoed.
+  uint64 client_time_us = 1;
+  // Voice datagrams received since connect.
+  uint32 dgram_recv = 2;
+  // Voice datagrams lost (sequence gaps) since connect.
+  uint32 dgram_lost = 3;
+  // Voice datagrams that arrived too late to play.
+  uint32 dgram_late = 4;
+  // Voice datagrams that arrived out of order.
+  uint32 dgram_reordered = 5;
+  // Datagram ping round trip, milliseconds (smoothed).
+  float rtt_ms = 6;
+  // Datagram ping round trip variance, milliseconds.
+  float rtt_var_ms = 7;
+}
+
+// Pong answers Ping.
+message Pong {
+  // Echo of Ping.client_time_us.
+  uint64 client_time_us = 1;
+  // Server clock, microseconds.
+  uint64 server_time_us = 2;
+  // Voice datagrams the server received from you.
+  uint32 dgram_recv = 3;
+  // Voice datagrams from you the server saw as lost.
+  uint32 dgram_lost = 4;
+  // QUIC's smoothed RTT for this connection, microseconds (0 = unknown).
+  uint32 quic_rtt_us = 5;
+}
+
+// UserStatsGet asks for a user's statistics. Details beyond stats need
+// Register or being yourself; address needs Ban. Reply: UserStats.
+message UserStatsGet {
+  // Session to inspect; 0 = yourself.
+  uint32 session = 1;
+  // Only the counters (for periodic refresh).
+  bool stats_only = 2;
+}
+
+// UserStats describes a user's connection.
+message UserStats {
+  // Session described.
+  uint32 session = 1;
+  // Identity fingerprint.
+  string fingerprint = 2;
+  // Hello.client_name.
+  string client_name = 3;
+  // Hello.client_version.
+  string client_version = 4;
+  // Hello.os.
+  string os = 5;
+  // Remote address (4 or 16 bytes), only with Ban permission.
+  bytes address = 6;
+  // Seconds since connect.
+  uint32 online_secs = 7;
+  // Seconds since the user last spoke.
+  uint32 idle_secs = 8;
+  // Current voice bandwidth, bits per second.
+  uint32 bandwidth = 9;
+  // The user's most recent Ping (their view).
+  Ping from_client = 10;
+  // The server's view of the user's datagrams.
+  Pong from_server = 11;
+  // Whether the user is registered.
+  bool registered = 12;
+}
+
+// ---------------------------------------------------------------------------
+// Plugin data
+// ---------------------------------------------------------------------------
+
+// PluginDataSend sends opaque data to other users (rate limited by
+// plugin_message_limit/burst). Reply: Result.
+message PluginDataSend {
+  // Recipient sessions.
+  repeated uint32 receivers = 1;
+  // Application-defined data type id.
+  string data_id = 2;
+  // Payload (at most 1000 bytes).
+  bytes data = 3;
+}
+
+// PluginData delivers plugin data.
+message PluginData {
+  // Sender session.
+  uint32 sender = 1;
+  // Application-defined data type id.
+  string data_id = 2;
+  // Payload.
+  bytes data = 3;
+}
+
+// ---------------------------------------------------------------------------
+// Results
+// ---------------------------------------------------------------------------
+
+// Code is the outcome of a request.
+enum Code {
+  // Success.
+  CODE_OK = 0;
+  // Missing a permission (Result.permission, channel_id say which and where).
+  CODE_PERMISSION_DENIED = 1;
+  // The target is a superuser / protected admin.
+  CODE_ADMIN_PROTECTED = 2;
+  // Channel name invalid or already used by a sibling.
+  CODE_INVALID_CHANNEL_NAME = 3;
+  // Text, comment or description too long.
+  CODE_TEXT_TOO_LONG = 4;
+  // Operation not allowed on/in a temporary channel.
+  CODE_TEMPORARY_CHANNEL = 5;
+  // The user must be registered.
+  CODE_NOT_REGISTERED = 6;
+  // Username invalid or taken.
+  CODE_INVALID_USERNAME = 7;
+  // The channel is full.
+  CODE_CHANNEL_FULL = 8;
+  // Channel nesting limit reached.
+  CODE_NESTING_LIMIT = 9;
+  // Channel count limit reached.
+  CODE_CHANNEL_COUNT_LIMIT = 10;
+  // Too many listeners in that channel.
+  CODE_CHANNEL_LISTENER_LIMIT = 11;
+  // You listen to too many channels.
+  CODE_USER_LISTENER_LIMIT = 12;
+  // Rate limited; try later.
+  CODE_RATE_LIMITED = 13;
+  // Session, channel, user, key or blob does not exist.
+  CODE_NOT_FOUND = 14;
+  // Malformed or out-of-range argument.
+  CODE_INVALID_ARGUMENT = 15;
+  // Blob exceeds its size limit.
+  CODE_BLOB_TOO_LARGE = 16;
+  // Conflicts with existing state (e.g. already registered, name taken).
+  CODE_CONFLICT = 17;
+  // The server does not implement this request yet.
+  CODE_UNIMPLEMENTED = 18;
+  // Server-side failure.
+  CODE_INTERNAL = 19;
+}
+
+// Result reports the outcome of a request with req != 0.
+message Result {
+  // Outcome.
+  Code code = 1;
+  // For PERMISSION_DENIED: the missing permission bit.
+  uint64 permission = 2;
+  // The channel concerned (PERMISSION_DENIED, or the new id for ChannelCreate).
+  uint32 channel_id = 3;
+  // The session concerned (PERMISSION_DENIED / ADMIN_PROTECTED, or RegisterUser).
+  uint32 session = 4;
+  // Human-readable detail.
+  string message = 5;
+  // For a blob upload: the stored blob's SHA-256.
+  bytes hash = 6;
+}
+
+// ---------------------------------------------------------------------------
+// Blob streams (kinds 0x01 fetch, 0x02 upload; framed like control messages)
+// ---------------------------------------------------------------------------
+
+// BlobPurpose says what an uploaded blob is for, which decides its size limit
+// and what the server attaches it to.
+enum BlobPurpose {
+  // Not set; rejected.
+  BLOB_PURPOSE_UNSPECIFIED = 0;
+  // Your avatar (or target_id's, with ResetUserContent: clear only).
+  BLOB_PURPOSE_AVATAR = 1;
+  // Your comment (Markdown text).
+  BLOB_PURPOSE_COMMENT = 2;
+  // Channel target_id's description (needs Write).
+  BLOB_PURPOSE_CHANNEL_DESCRIPTION = 3;
+  // A text message attachment (referenced later by hash).
+  BLOB_PURPOSE_ATTACHMENT = 4;
+}
+
+// BlobGet is the first (only) message on a blob fetch stream.
+message BlobGet {
+  // SHA-256 of the blob wanted.
+  bytes hash = 1;
+}
+
+// BlobHeader answers BlobGet; when code is OK exactly `size` raw bytes follow,
+// then the server closes the stream.
+message BlobHeader {
+  // The hash requested.
+  bytes hash = 1;
+  // Content length in bytes.
+  uint64 size = 2;
+  // Content type.
+  string mime = 3;
+  // OK, NOT_FOUND or PERMISSION_DENIED.
+  Code code = 4;
+}
+
+// BlobPut is the first message on a blob upload stream; exactly `size` raw
+// bytes follow, then the client closes its send side. The server answers
+// with one framed Result (hash set on OK) and closes.
+message BlobPut {
+  // What the blob is for.
+  BlobPurpose purpose = 1;
+  // Channel id for CHANNEL_DESCRIPTION, session for AVATAR/COMMENT of
+  // another user (0 = yourself); unused for ATTACHMENT.
+  uint32 target_id = 2;
+  // Content length in bytes.
+  uint64 size = 3;
+  // Content type (image/png, image/jpeg, image/webp, image/gif, text/markdown, ...).
+  string mime = 4;
+  // Expected SHA-256 of the content; the server verifies it.
+  bytes sha256 = 5;
+}

@@ -1,0 +1,361 @@
+# mumble-neo wire protocol (v1)
+
+This is the human-readable contract between the mumble-neo server and its
+clients. The message schema is [`proto/neo/v1/neo.proto`](../proto/neo/v1/neo.proto);
+this page covers everything protobuf cannot express. The Go constants live in
+`server/internal/wire`, `server/internal/identity` and `server/internal/model`;
+the TypeScript ones in `web/src/net/`. If this page and the code disagree, one
+of them is a bug: fix both in the same commit.
+
+mumble-neo is **not** compatible with Mumble. It keeps Mumble's feature set and
+permission numbers, nothing else.
+
+## 1. Endpoints
+
+One server process listens on one port (default `8443`) on **both TCP and UDP**:
+
+| Transport | Protocol | Serves |
+| --- | --- | --- |
+| TCP | HTTPS (HTTP/1.1, HTTP/2) | the web client (SPA), `GET /healthz`, `GET /api/v1/info`, `Alt-Svc: h3=":8443"` |
+| UDP | HTTP/3 + WebTransport | the same HTTP routes, plus the WebTransport session at `/neo/v1` |
+
+### `GET /api/v1/info`
+
+CORS `Access-Control-Allow-Origin: *`, `Cache-Control: no-store`. A client
+fetches it before **every** connection attempt, because the development QUIC
+certificate rotates.
+
+```json
+{
+  "name": "mumble-neo",
+  "version": "v0.9.0",
+  "protocol": 1,
+  "webtransport": {
+    "url": "https://192.168.1.10:8443/neo/v1",
+    "certHashes": ["<base64 SHA-256 of DER cert>", "<next>"],
+    "certNotAfter": "2026-11-01T12:00:00Z"
+  },
+  "passwordRequired": false,
+  "maxUsers": 100
+}
+```
+
+- `url` is derived from the request's `Host` unless `-public-url` is set.
+- `certHashes` lists the current and the next QUIC certificate when the server
+  uses its self-signed development certificates; pass them as
+  `new WebTransport(url, { serverCertificateHashes: [{algorithm: "sha-256", value}] })`.
+  It is empty (`[]`) with a CA-issued certificate (`-tls-cert` or ACME).
+- `protocol` is the wire major version; a client that does not speak it must
+  not connect.
+
+### `GET /healthz`
+
+```json
+{"status": "ok", "version": "v0.9.0", "commit": "abc1234", "sessions": 3, "uptime_s": 3600, "store_ok": true}
+```
+
+200 when healthy, 503 when the store is unreachable (`status: "degraded"`).
+
+## 2. Session
+
+The client opens `new WebTransport(info.webtransport.url, …)`. The server
+checks, before accepting the CONNECT:
+
+1. **Origin**: same host as the request, one of `-allowed-origins`, or any with
+   `-allow-any-origin`. Otherwise HTTP 403.
+2. **Per-IP connection rate** (token bucket). Otherwise HTTP 429.
+3. **Unauthenticated cap**: sessions still in the handshake. Otherwise HTTP 503.
+
+QUIC parameters: idle timeout 30 s, keepalive 10 s, datagrams enabled.
+
+### Stream kinds
+
+Every stream starts with one **kind byte**:
+
+| Kind | Opened by | Type | Carries |
+| --- | --- | --- | --- |
+| `0x00` | client | bidi | control: `ClientMessage` → / ← `ServerMessage`. Exactly one per session, and it must be the first stream. |
+| `0x01` | client | bidi | blob fetch: `BlobGet` → ← `BlobHeader` + raw bytes + FIN |
+| `0x02` | client | bidi | blob upload: `BlobPut` + raw bytes + FIN → ← `Result` + FIN |
+| `0x03` | client | uni | voice fallback c→s |
+| `0x13` | server | uni | voice fallback s→c |
+
+At most **4** blob streams (fetch + upload) may be open at once; more are reset.
+An unknown kind, or a kind on the wrong stream type, resets that stream. A
+second control stream closes the session (`1` protocol error).
+
+### Control framing
+
+Control and blob streams carry **length-delimited protobuf**:
+
+```
+frame = uvarint(len(msg)) || msg      ; len(msg) <= 262144 (256 KiB)
+```
+
+Go: `protodelim` (`wire.Reader`, `wire.AppendFrame`). TypeScript:
+`sizeDelimitedEncode` / `sizeDelimitedDecodeStream` from `@bufbuild/protobuf/wire`.
+A frame over the limit closes the session with code `3`.
+
+Every client message is a `ClientMessage{req, oneof msg}`; every server message
+a `ServerMessage{req, state_version, oneof msg}`.
+
+### Requests and replies
+
+- `req` is chosen by the client (a counter is fine). `req = 0` means "no reply
+  wanted"; a failing request with `req = 0` is dropped silently, so clients
+  normally always set it.
+- Requests with a **typed reply** answer with that message carrying the same
+  `req` on success, and with `Result` on failure:
+
+  | Request | Reply |
+  | --- | --- |
+  | `Ping` | `Pong` |
+  | `PermissionQuery` | `PermissionInfo` |
+  | `AclGet` | `AclState` |
+  | `QueryUsers` | `QueryUsersResult` |
+  | `BanListGet` | `BanList` |
+  | `UserListGet` | `UserList` |
+  | `KeyLinkCreate` | `KeyLinkCode` |
+  | `KeyList` | `KeyListResult` |
+  | `UserStatsGet` | `UserStats` |
+
+- Every other request answers `Result{code}` (`CODE_OK` on success).
+  `ChannelCreate`'s OK carries `channel_id`, `RegisterUser`'s carries `session`.
+- `CODE_PERMISSION_DENIED` carries the missing permission bit in `permission`
+  and the channel in `channel_id`.
+- State changes caused by a request arrive as ordinary deltas (with
+  `req = 0`), to every affected client including the requester, typically
+  **before** the `Result`.
+
+## 3. Handshake
+
+```
+client                                   server
+  | open stream 0x00                        |
+  | Hello{proto_major:1,…}  (≤5 s)  ──────► |
+  | ◄──────  ServerHello{challenge[32], server_id[16], password_required}
+  | Authenticate{spki, signature, …} (≤10 s) ─► |
+  | ◄──────  Reject{reason}  + close 100+reason      (failure)
+  | ◄──────  ServerConfig, ChannelState…, UserState…, ServerSync   (success)
+```
+
+Missing deadlines → `Reject{REJECT_REASON_AUTH_TIMEOUT}` + close `108`.
+
+### Identity and transcript
+
+A client identity is an **ECDSA P-256** key pair (WebCrypto,
+non-extractable, kept in IndexedDB `mumble-neo` / store `identity` / key
+`default`). `Authenticate.public_key_spki` is the DER SubjectPublicKeyInfo;
+the **fingerprint** is lowercase hex SHA-256 of those bytes.
+
+The client signs this transcript with ECDSA P-256 / SHA-256:
+
+```
+transcript = "mumble-neo/1 auth\x00"          ; 18 ASCII bytes incl. the NUL
+          || uvarint(len(authority))
+          || authority                         ; host:port the client dialled
+          || challenge                         ; 32 bytes from ServerHello
+          || server_id                         ; 16 bytes from ServerHello
+```
+
+`authority` is the URL's host and port as dialled (e.g. `192.168.1.10:8443`).
+The server compares it with the CONNECT `:authority` after normalising both
+(host lower-cased, default port 443 added). The **signature is IEEE P1363**
+`r || s`, 64 bytes, exactly what `crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"})`
+returns; it is not ASN.1/DER.
+
+Example: authority `h:1`, challenge `AA×32`, server_id `BB×16`:
+
+```
+6d756d626c652d6e656f2f312061757468 00 03 683a31 aaaa…(32) bbbb…(16)
+```
+
+### Admission checks, in order
+
+1. signature (and key type `KEY_TYPE_ECDSA_P256_SHA256`) → `BAD_SIGNATURE`
+2. bans (address prefix or fingerprint) → `BANNED` (+ `ban_expires_unix`)
+3. `key_link_code` / `admin_bootstrap_token`, when given → `INVALID_LINK_CODE`
+4. registered fingerprint → admitted under the registered name, **skips the password**
+5. server password (unregistered only) → `WRONG_SERVER_PASSWORD`
+6. `-registered-only` → `REGISTERED_ONLY`
+7. username (`-username-regex`, not a registered user's name, not online) → `INVALID_USERNAME` / `USERNAME_IN_USE`
+8. `-max-users` → `SERVER_FULL`
+
+The same fingerprint already online is disconnected with
+`REMOVE_REASON_REPLACED` (close `204`) and the new session proceeds.
+
+### Bootstrap admin
+
+On first start with an empty database the server logs a one-time
+`admin_bootstrap_token` (or uses `-admin-token`). The first identity to
+present it in `Authenticate.admin_bootstrap_token` is registered and added to
+the root channel's `admin` group; the token is then spent.
+`-admin-fingerprints` grants immutable superuser rights (`PermAll`, cannot be
+kicked, banned or edited). `mumble-neo admin grant <fp>` does the same offline.
+
+## 4. Sync
+
+After admission the server sends one atomic **snapshot**:
+
+1. `ServerConfig`
+2. every `ChannelState`, **parents before children** (all fields set; `links` complete)
+3. every `UserState` (all fields set; `listening` complete), the new user included
+4. `ServerSync{session, welcome_text, root_permissions}` with `state_version = V`
+
+Then only **deltas**, each with a strictly increasing `state_version` (> V).
+Deltas use proto3 `optional` presence: an unset field is unchanged. Lists
+change through `links_add`/`links_remove` and `listening_add`/`listening_remove`.
+`ChannelRemoved` arrives children first.
+
+There is **no resume**. A reconnect gets a fresh snapshot, and the client
+re-applies its own state: self-mute/deaf (`UserStateChange`), voice targets
+(`VoiceTargetSet`), listens, tokens, and its last channel.
+
+Long comments and channel descriptions (over `inline_text_threshold` bytes)
+are sent as `comment_hash` / `description_hash` only; fetch the blob.
+
+## 5. Voice datagrams
+
+Voice and pings travel as **QUIC datagrams**. Multi-byte integers are big
+endian; positions are three IEEE-754 float32 **little endian** (x right, y up,
+z forward, metres).
+
+Header byte: `type << 4 | flags`
+
+| Type | Meaning |
+| --- | --- |
+| `0` | voice |
+| `1` | ping |
+
+| Flag | Bit | Meaning |
+| --- | --- | --- |
+| T | `0x1` | terminator: last frame of a talk spurt (payload may be empty) |
+| P | `0x2` | a 12-byte position follows the sequence number |
+| — | `0x4`, `0x8` | reserved, must be 0 (datagram dropped otherwise) |
+
+### Client → server voice
+
+```
+[hdr][target u8][seq u16][pos 3×f32 LE, if P][opus …]
+```
+
+| target | Routed to |
+| --- | --- |
+| `0` | your channel, linked channels where you have Speak, and users listening to them |
+| `1`–`30` | the `VoiceTargetSet` with that id (whisper / shout) |
+| `31` | loopback: back to you only |
+
+### Server → client voice
+
+```
+[hdr][context u8][uvarint sender session][seq u16][pos 3×f32 LE, if P][opus …]
+```
+
+| context | Why you hear it |
+| --- | --- |
+| `0` | normal (same or linked channel) |
+| `1` | shout (voice target with a channel) |
+| `2` | whisper (voice target with sessions) |
+| `3` | listen (you listen to the sender's channel) |
+| `31` | loopback |
+
+The position is forwarded only when sender and recipient set the same
+`plugin_context`; otherwise P is cleared. Deafened recipients get nothing;
+muted, self-muted or suppressed senders are dropped.
+
+### Sequence numbers
+
+`seq` counts **10 ms units** of audio (a 20 ms Opus frame adds 2) and wraps at
+16 bits. Compare with RFC 1982 serial arithmetic (`a` before `b` when
+`int16(a - b) < 0`; a distance of exactly 32768 is neither before nor after).
+A new talk spurt may start at any value.
+
+### Ping
+
+```
+[0x10][client_time_us u64]        ; 9 bytes, echoed unchanged by the server
+```
+
+### Size and the fallback stream
+
+A voice datagram is at most **1000 bytes**. A larger frame, or a client whose
+`Hello.max_datagram_size` is 0, uses the **voice fallback streams**: the
+client's single uni stream `0x03`, the server's uni stream `0x13`, each a
+sequence of
+
+```
+uvarint(len(body)) || body        ; body = exactly a datagram as above, ≤ 4096 bytes
+```
+
+Senders drop (never queue) voice under backpressure. Closing the gate sends a
+terminator twice.
+
+Bandwidth per sender is capped by `max_bandwidth` (bits/s); excess frames are
+dropped.
+
+## 6. Blobs
+
+Avatars, long comments, long channel descriptions and text attachments are
+content-addressed blobs (SHA-256 of the bytes).
+
+- **Fetch** (stream `0x01`): client writes `BlobGet{hash}`. Server writes
+  `BlobHeader{hash, size, mime, code}`; when `code = CODE_OK`, exactly `size`
+  raw bytes follow, then FIN.
+- **Upload** (stream `0x02`): client writes `BlobPut{purpose, target_id, size,
+  mime, sha256}`, then exactly `size` raw bytes, then FIN. The server verifies
+  size limits (`max_avatar_bytes`, `max_comment_length`, `max_attachment_bytes`)
+  and the hash, stores it, applies it (avatar/comment/description), and writes
+  one `Result` (`hash` set on OK) followed by FIN.
+
+## 7. Close codes
+
+The server closes a session with a WebTransport application error code
+(`WebTransport.closed` resolves with `{closeCode, reason}`):
+
+| Code | Meaning |
+| --- | --- |
+| `0` | normal |
+| `1` | protocol error (bad frame, wrong stream order, handshake message after auth) |
+| `2` | internal server error |
+| `3` | control frame over 256 KiB |
+| `4` | not implemented (scaffolding only) |
+| `100 + RejectReason` | handshake rejected (`101` wrong version … `111` invalid link code) |
+| `200 + RemoveReason` | removed after admission: `200` left, `201` kicked, `202` banned, `203` timeout, `204` replaced, `205` shutdown, `206` slow consumer, `207` protocol error |
+
+Clients treat `103` (wrong password), `106`/`202` (banned), `201` (kicked) and
+`204` (replaced) as fatal: show the reason, do not auto-reconnect.
+
+## 8. Permissions
+
+Bit values are Mumble's (`ChanACL::Perm`):
+
+| Permission | Bit | Notes |
+| --- | --- | --- |
+| Write | `0x1` | edit channel and its ACL |
+| Traverse | `0x2` | see/pass through the channel |
+| Enter | `0x4` | join the channel |
+| Speak | `0x8` | talk in the channel (else suppressed) |
+| MuteDeafen | `0x10` | mute/deafen/suppress/priority others |
+| Move | `0x20` | move others |
+| MakeChannel | `0x40` | create subchannels |
+| LinkChannel | `0x80` | link channels |
+| Whisper | `0x100` | whisper/shout into the channel |
+| TextMessage | `0x200` | send text messages |
+| MakeTempChannel | `0x400` | create temporary subchannels |
+| Listen | `0x800` | listen to the channel |
+| Kick | `0x10000` | root only |
+| Ban | `0x20000` | root only |
+| Register | `0x40000` | root only |
+| SelfRegister | `0x80000` | root only |
+| ResetUserContent | `0x100000` | root only |
+| Cached | `0x8000000` | marks a `PermissionInfo` value; never granted |
+
+Default for everyone before any ACL: Traverse | Enter | Speak | Whisper |
+TextMessage | MakeTempChannel | Listen (`0xF0E`). Root-only bits are always
+evaluated in the root channel. ACL evaluation and group membership follow
+murmur's `ChanACL::hasPermission` and `Group::isMember`: group expressions
+take the prefixes `!` (invert), `~` (evaluate in the ACL's channel), `#token`
+and `$fingerprint`, and the special groups `all`, `auth`, `in`, `out`, `sub,a,b,c`.
+
+When an ACL, group, token or registration changes, the server sends
+`PermissionInfo{flush: true}`; clients drop every cached permission.
