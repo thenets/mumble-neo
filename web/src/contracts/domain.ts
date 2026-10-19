@@ -143,6 +143,8 @@ export interface ChatLine {
   targetId?: number
   at: number
   attachments?: Uint8Array[]
+  /** A system line holding the server's welcome text (sanitised Markdown). */
+  welcome?: boolean
 }
 
 // ─── Permissions (Mumble's bit values, docs/protocol.md section 8) ──────────

@@ -3,8 +3,8 @@
 // role="menu" with roving focus: arrows / Home / End move, Enter / Space
 // select, a letter jumps to the next item starting with it, Escape / Tab /
 // a click elsewhere / scroll / resize close it. It is clamped into the viewport
-// (flipping left/up when it would overflow) and focus returns to whatever had
-// it before.
+// (flipping left/up when it would overflow), again whenever its items change,
+// and focus returns to whatever had it before.
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -41,17 +41,26 @@ function MenuView({ x, y, items }: { x: number; y: number; items: MenuItem[] }) 
 
   useLayoutEffect(() => {
     prevFocus.current = document.activeElement as HTMLElement | null
-    const el = ref.current!
-    const r = el.getBoundingClientRect()
-    setPos(clampMenu(x, y, r.width, r.height, window.innerWidth, window.innerHeight))
     return () => {
       const p = prevFocus.current
       if (p && p.isConnected) p.focus({ preventScroll: true })
     }
-  }, [x, y])
+  }, [])
 
+  // Clamp on open and again whenever the items change: a menu rebuilt with
+  // more items (permissions arrived) grows, and must not spill off-screen.
   useLayoutEffect(() => {
-    if (pos) buttons()[0]?.focus({ preventScroll: true })
+    const r = ref.current!.getBoundingClientRect()
+    const next = clampMenu(x, y, r.width, r.height, window.innerWidth, window.innerHeight)
+    setPos((p) => (p && p.left === next.left && p.top === next.top ? p : next))
+  }, [x, y, items])
+
+  // Focus the first item once it is placed, not on every re-clamp.
+  const focused = useRef(false)
+  useLayoutEffect(() => {
+    if (!pos || focused.current) return
+    focused.current = true
+    buttons()[0]?.focus({ preventScroll: true })
   }, [pos])
 
   useEffect(() => {

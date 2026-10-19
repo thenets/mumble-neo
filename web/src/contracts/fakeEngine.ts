@@ -222,6 +222,7 @@ export class FakeEngine implements Engine {
     if (this.disposed) return
     if (this.current.phase !== 'idle' && this.current.phase !== 'reconnecting') return
     const name = o.name.trim()
+    if (this.current.phase === 'idle') this.tokens = [...(o.tokens ?? [])]
     const phases = ['fetching-info', 'connecting', 'authenticating', 'syncing'] as const
     phases.forEach((phase, i) => this.later(i * this.opts.phaseDelayMs, () => this.setStatus({ phase, attempt: 1 })))
     this.later(phases.length * this.opts.phaseDelayMs, () => {

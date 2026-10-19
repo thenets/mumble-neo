@@ -73,6 +73,8 @@ export class AudioGraph {
   private positional: boolean
   private priority = new Set<number>()
   private fallback: { dest: MediaStreamAudioDestinationNode; audio: HTMLAudioElement } | null = null
+  /** The mixed output as a MediaStream, while something records it. */
+  private tap: MediaStreamAudioDestinationNode | null = null
   /** Per-session generation: bumped by removeSpeaker so an addSpeaker still loading gives up. */
   private speakerGen = new Map<number, number>()
   private closed = false
@@ -255,6 +257,28 @@ export class AudioGraph {
     }
   }
 
+  // --- recording tap ---
+
+  /** The mixed output (every speaker, after local volume and panning) as a MediaStream. */
+  outputStream(): MediaStream {
+    if (!this.tap) {
+      this.tap = this.ctx.createMediaStreamDestination()
+      this.master.connect(this.tap)
+    }
+    return this.tap.stream
+  }
+
+  /** Stop feeding the outputStream() tap. */
+  closeOutputStream(): void {
+    if (!this.tap) return
+    try {
+      this.master.disconnect(this.tap)
+    } catch {
+      // already disconnected
+    }
+    this.tap = null
+  }
+
   // --- output device ---
 
   /** Route all playback to sinkId ('' = default). */
@@ -274,6 +298,7 @@ export class AudioGraph {
       document.body.appendChild(audio)
       this.master.disconnect()
       this.master.connect(dest)
+      if (this.tap) this.master.connect(this.tap)
       this.fallback = { dest, audio }
     }
     const audio = this.fallback.audio
@@ -285,6 +310,7 @@ export class AudioGraph {
     if (this.closed) return
     this.closed = true
     this.stopCapture()
+    this.closeOutputStream()
     for (const id of [...this.speakers.keys()]) this.removeSpeaker(id)
     if (this.fallback) {
       this.fallback.audio.pause()

@@ -13,8 +13,19 @@ import { keyLabel } from '../input/hotkeys'
 import { useApp } from '../state/app'
 import { openDialog } from '../state/dialogs'
 import { useIdentity, useLevel, useStats } from '../state/stats'
-import { setUi } from '../state/ui'
-import { forgetPasswords, JITTER_MAX_RANGE, JITTER_MIN_RANGE, type MicMode, type Settings } from '../settings/store'
+import { setUi, useUi } from '../state/ui'
+import {
+  forgetPasswords,
+  JITTER_MAX_RANGE,
+  JITTER_MIN_RANGE,
+  MAX_TOKEN_LENGTH,
+  MAX_TOKENS_PER_SERVER,
+  serverKey,
+  tokensFor,
+  withTokens,
+  type MicMode,
+  type Settings,
+} from '../settings/store'
 import { useSettings } from '../settings/useSettings'
 
 type SetFn = <K extends keyof Settings>(key: K, value: Settings[K]) => void
@@ -26,11 +37,12 @@ interface CommonProps {
 const SECTIONS = [
   { id: 'profile', label: 'Profile', rows: 3 },
   { id: 'voice', label: 'Voice', rows: 7 },
-  { id: 'playback', label: 'Playback', rows: 3 },
+  { id: 'playback', label: 'Playback', rows: 4 },
   { id: 'shortcuts', label: 'Shortcuts', rows: 3 },
   { id: 'text', label: 'Text & chat', rows: 4 },
   { id: 'appearance', label: 'Appearance', rows: 3 },
   { id: 'identity', label: 'Identity', rows: 3 },
+  { id: 'tokens', label: 'Access tokens', rows: 1 },
   { id: 'connection', label: 'Connection', rows: 4 },
   { id: 'diagnostics', label: 'Audio diagnostics', rows: 1 },
 ] as const
@@ -95,6 +107,7 @@ export function SettingsPage() {
             <TextSection settings={settings} set={set} />
             <AppearanceSection settings={settings} set={set} />
             <IdentitySection />
+            <TokensSection settings={settings} set={set} />
             <ConnectionSection onReset={reset} />
             <DiagnosticsSection />
           </div>
@@ -315,7 +328,32 @@ function PlaybackSection({ settings, set }: CommonProps) {
           onChange={(v) => set('jitterMaxMs', Math.max(v, settings.jitterMinMs + 20))}
         />
       </Row>
+      <PositionalRow settings={settings} set={set} />
     </Section>
+  )
+}
+
+function PositionalRow({ settings, set }: CommonProps) {
+  const suggested = useApp((s) => s.config?.suggestPositional ?? false)
+  const mode = settings.positionalAudio
+  const on = mode === 'auto' ? suggested : mode === 'on'
+  const hint =
+    'Places each voice around you by the position its app reports. Positions come from apps (a game, a map) using ' +
+    "this page's window.mumbleNeo API; a browser cannot read them from games on its own. " +
+    (mode === 'auto'
+      ? `Following the server's suggestion (${suggested ? 'on' : 'off'}).`
+      : `Set by you; the server suggests ${suggested ? 'on' : 'off'}.`)
+  return (
+    <Row label="Positional audio" hint={hint}>
+      <div className="positional-control">
+        {mode !== 'auto' ? (
+          <button className="button-quiet" type="button" onClick={() => set('positionalAudio', 'auto')}>
+            Follow server
+          </button>
+        ) : null}
+        <Switch checked={on} label="Positional audio" onChange={(v) => set('positionalAudio', v ? 'on' : 'off')} />
+      </div>
+    </Row>
   )
 }
 
@@ -438,6 +476,72 @@ function IdentitySection() {
         <button className="button-quiet" type="button" disabled={!connected} onClick={() => openDialog({ kind: 'identity' })}>
           Manage
         </button>
+      </Row>
+    </Section>
+  )
+}
+
+/* ─────────────────────────────────────────────────────────── Access tokens -- */
+
+function TokensSection({ settings, set }: CommonProps) {
+  const address = useUi((s) => s.address)
+  const server = serverKey(address)
+  const tokens = tokensFor(settings, address)
+  const others = Object.keys(settings.accessTokens).filter((k) => k !== server).length
+  const [draft, setDraft] = useState('')
+  const save = (list: string[]) => set('accessTokens', withTokens(settings.accessTokens, address, list))
+  const value = draft.trim()
+  const full = tokens.length >= MAX_TOKENS_PER_SERVER
+  const add = () => {
+    if (!value || full) return
+    if (!tokens.includes(value)) save([...tokens, value])
+    setDraft('')
+  }
+  return (
+    <Section
+      id="tokens"
+      title="Access tokens"
+      desc="Passwords for channels: an admin can let anyone holding a token into a channel (a #token group in its access control). Kept per server and sent every time you join it."
+    >
+      <Row
+        label={`Tokens for ${server || 'this server'}`}
+        hint={`Applied as soon as you change them.${others ? ` ${others} other server${others === 1 ? ' has' : 's have'} tokens saved too.` : ''}`}
+        stacked
+      >
+        <div className="token-list">
+          {tokens.length === 0 ? <span className="readonly-value">No tokens yet.</span> : null}
+          {tokens.map((t) => (
+            <div className="token-item" key={t}>
+              <code>{t}</code>
+              <button className="button-quiet" type="button" aria-label={`Remove token ${t}`} onClick={() => save(tokens.filter((x) => x !== t))}>
+                Remove
+              </button>
+            </div>
+          ))}
+          <form
+            className="token-add"
+            onSubmit={(e) => {
+              e.preventDefault()
+              add()
+            }}
+          >
+            <input
+              className="field-input"
+              type="text"
+              value={draft}
+              placeholder={full ? `At most ${MAX_TOKENS_PER_SERVER} tokens` : 'New token'}
+              aria-label="New access token"
+              spellCheck={false}
+              autoComplete="off"
+              maxLength={MAX_TOKEN_LENGTH}
+              disabled={full}
+              onChange={(e) => setDraft(e.currentTarget.value)}
+            />
+            <button className="button-quiet" type="submit" disabled={!value || full}>
+              Add
+            </button>
+          </form>
+        </div>
       </Row>
     </Section>
   )

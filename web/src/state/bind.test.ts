@@ -1,7 +1,14 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { ClientCommand } from '../contracts/commands'
 import { FAKE_CONFIG, fakeChannels, fakeUsers } from '../contracts/fakeEngine'
-import { PERM_ALL } from '../contracts/domain'
-import { resolveVoiceTargets } from './bind'
+import { PERM_ALL, type ServerEvent } from '../contracts/domain'
+import type { ConnectionStatus } from '../contracts/engine'
+import type { AppEngine } from '../engineFactory'
+import { resetSettings, setSetting, settingsStore, withTokens } from '../settings/store'
+import { appStore } from './app'
+import { bindEngine, resolveVoiceTargets } from './bind'
+import { setRecording } from './recording'
+import { setUi } from './ui'
 import { initialState, reduce } from './reducer'
 import { hideContextMenu, contextMenuStore, showContextMenu } from './contextMenu'
 import { closeDialog, dialogStore, openDialog } from './dialogs'
@@ -28,6 +35,121 @@ describe('voice-target resolution', () => {
       { type: 'voiceTarget', id: 2, targets: [{ channel: 1, children: true }] },
       { type: 'voiceTarget', id: 3, targets: [] },
     ])
+  })
+})
+
+/** Just enough Engine for bindEngine: events are emitted by the test, commands recorded. */
+function stubEngine() {
+  const handlers = new Map<string, Set<(e: unknown) => void>>()
+  const sent: ClientCommand[] = []
+  const positional: (boolean | null)[] = []
+  let status: ConnectionStatus = { phase: 'idle' }
+  const engine = {
+    on(k: string, f: (e: unknown) => void) {
+      if (!handlers.has(k)) handlers.set(k, new Set())
+      handlers.get(k)!.add(f)
+      return () => handlers.get(k)!.delete(f)
+    },
+    status: () => status,
+    getIdentity: () => new Promise(() => {}),
+    send(cmd: ClientCommand) {
+      sent.push(cmd)
+      return Promise.resolve({ ok: true, value: undefined })
+    },
+    setGate() {},
+    setLocal() {},
+    setDevices() {},
+    setPlayout() {},
+    setPositional(on: boolean | null) {
+      positional.push(on)
+    },
+  } as unknown as AppEngine
+  const emit = (k: string, e: unknown) => {
+    if (k === 'status') status = e as ConnectionStatus
+    for (const f of handlers.get(k) ?? []) f(e)
+  }
+  const syncEvent: ServerEvent = { kind: 'sync', session: 1, welcomeText: '', rootPermissions: PERM_ALL, config: FAKE_CONFIG, channels: fakeChannels(), users: fakeUsers('Zed'), version: 1 }
+  /** connect -> sync -> connected, as the engine reports a (re)connect. */
+  const connect = () => {
+    emit('status', { phase: 'syncing', attempt: 1 })
+    emit('event', syncEvent)
+    emit('status', { phase: 'connected', session: 1 })
+  }
+  return { engine, sent, positional, emit, connect }
+}
+
+const RECONNECTING: ConnectionStatus = { phase: 'reconnecting', attempt: 1, retryAt: 0, lastError: { code: 'closed', message: 'x', retriable: true } }
+
+describe('bindEngine', () => {
+  let unbind: (() => void) | null = null
+  beforeEach(() => {
+    resetSettings()
+    appStore.set(initialState)
+    setUi({ address: 'voice.example:8443' })
+  })
+  afterEach(() => {
+    unbind?.()
+    unbind = null
+  })
+
+  it('positional setting: auto follows the server (null), on/off force it', () => {
+    const h = stubEngine()
+    unbind = bindEngine(h.engine)
+    setSetting('positionalAudio', 'on')
+    setSetting('positionalAudio', 'off')
+    setSetting('positionalAudio', 'auto')
+    expect(h.positional).toEqual([null, true, false, null])
+  })
+
+  it('access tokens: Authenticate carries them, a change while connected is sent once, reconnects resend nothing', () => {
+    setSetting('accessTokens', { 'voice.example:8443': ['alpha'] })
+    const h = stubEngine()
+    unbind = bindEngine(h.engine)
+    const tokens = () => h.sent.filter((c) => c.type === 'tokens')
+    h.connect()
+    expect(tokens()).toEqual([]) // already in Authenticate (App.tsx join)
+
+    setSetting('accessTokens', withTokens(settingsStore.get().accessTokens, 'Voice.Example:8443', ['alpha', 'beta']))
+    expect(tokens()).toEqual([{ type: 'tokens', tokens: ['alpha', 'beta'] }])
+
+    // Another server's list is not this session's business.
+    setSetting('accessTokens', withTokens(settingsStore.get().accessTokens, 'other:1', ['x']))
+    expect(tokens()).toHaveLength(1)
+
+    // The engine re-applies the last TokensSet after a reconnect itself.
+    h.emit('status', RECONNECTING)
+    h.connect()
+    expect(tokens()).toHaveLength(1)
+
+    // Changed while reconnecting: sent once connected again.
+    h.emit('status', RECONNECTING)
+    setSetting('accessTokens', withTokens(settingsStore.get().accessTokens, 'voice.example:8443', []))
+    expect(tokens()).toHaveLength(1)
+    h.connect()
+    expect(tokens()).toEqual([
+      { type: 'tokens', tokens: ['alpha', 'beta'] },
+      { type: 'tokens', tokens: [] },
+    ])
+
+    // A fresh join starts from what its Authenticate carried.
+    h.emit('status', { phase: 'idle' })
+    h.connect()
+    expect(tokens()).toHaveLength(2)
+  })
+
+  it('recording: the flag is re-sent after a reconnect while wanted, and dropped on leaving', async () => {
+    const h = stubEngine()
+    unbind = bindEngine(h.engine)
+    h.connect()
+    const rec = () => h.sent.filter((c) => c.type === 'userState' && c.recording !== undefined)
+    await setRecording(h.engine, true)
+    expect(rec()).toEqual([{ type: 'userState', recording: true }])
+    h.emit('status', RECONNECTING)
+    h.connect()
+    expect(rec()).toHaveLength(2)
+    h.emit('status', { phase: 'idle' })
+    h.connect()
+    expect(rec()).toHaveLength(2)
   })
 })
 

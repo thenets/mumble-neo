@@ -9,6 +9,7 @@ import type { User } from '../contracts/domain'
 import type { ConnectionStatus, EngineStats, TransmitState } from '../contracts/engine'
 import { selfUser, useApp } from '../state/app'
 import { useEngine } from '../state/engine'
+import { setRecording, useLocalRecording } from '../state/recording'
 import { useStats } from '../state/stats'
 import { useTalking } from '../state/talking'
 import { setUi } from '../state/ui'
@@ -70,6 +71,8 @@ export function UserTile({ listenOnly }: { listenOnly: boolean }) {
   const stats = useStats()
   const autoGain = useSetting('autoGain')
   const speaking = useTalking(self?.session ?? -1) !== null
+  const allowRecording = useApp((s) => s.config?.allowRecording ?? false)
+  const recordingFile = useLocalRecording()
   if (!self) return null
 
   const muted = self.selfMute || self.selfDeaf
@@ -86,12 +89,23 @@ export function UserTile({ listenOnly }: { listenOnly: boolean }) {
           session={self.session}
           avatarHash={self.avatarHash}
           speaking={speaking}
-          badge={deaf ? 'deafened' : muted ? 'muted' : null}
+          badge={deaf ? 'deafened' : muted ? 'muted' : self.suppress ? 'suppressed' : null}
           own
           size="large"
         />
         <div className="user-tile-text">
-          <div className="user-tile-name">{self.name}</div>
+          <div className="user-tile-name">
+            {self.name}
+            {self.mute ? (
+              <span className="member-tag is-own" title="A moderator muted you">
+                server muted
+              </span>
+            ) : self.suppress ? (
+              <span className="member-tag is-own" title="You cannot speak in this channel (no Speak permission, or a moderator suppressed you)">
+                suppressed
+              </span>
+            ) : null}
+          </div>
           <div className={`user-tile-sub is-${st.tone}`} title={st.detail}>
             <span className={`dot is-${st.tone}`} aria-hidden="true" />
             {tail ? (
@@ -119,6 +133,22 @@ export function UserTile({ listenOnly }: { listenOnly: boolean }) {
         >
           AGC
         </button>
+        {allowRecording || self.recording ? (
+          <button
+            className={`control${self.recording ? ' is-on' : ''}`}
+            type="button"
+            onClick={() => void setRecording(engine, !self.recording)}
+            aria-pressed={self.recording}
+            aria-label="Recording"
+            title={
+              self.recording
+                ? `Stop recording${recordingFile ? ' (saves the file)' : ''}. Everyone sees that you are recording.`
+                : 'Record: everyone sees a REC flag next to your name'
+            }
+          >
+            <Icon name="rec" size={18} />
+          </button>
+        ) : null}
         <button
           className={`control${muted ? ' is-on is-on-danger' : ''}`}
           type="button"
