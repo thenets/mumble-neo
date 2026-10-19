@@ -1,10 +1,13 @@
-# The image only needs the gateway module and the frontend sources.
+# The image only needs the server module, the proto schema and the frontend sources.
 *
-!gateway/
+!server/
+!proto/
 !web/
 
-# Build output and dependencies are rebuilt inside the image.
+# Build output, state and dependencies are rebuilt inside the image.
 **/node_modules
-gateway/bin
-gateway/web/dist
+server/bin
+server/data
+server/web/dist/*
+!server/web/dist/.gitkeep
 web/dist
