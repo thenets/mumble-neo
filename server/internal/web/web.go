@@ -8,14 +8,9 @@
 package web
 
 import (
-	"errors"
 	"io/fs"
-	"net/http"
 	"time"
 )
-
-// ErrUnimplemented is returned until Wave 1 lands.
-var ErrUnimplemented = errors.New("web: unimplemented (Wave 1)")
 
 // Info is the body of GET /api/v1/info.
 type Info struct {
@@ -75,9 +70,4 @@ type Options struct {
 	// AltSvc, if non-empty, is sent on every response (h3=":8443").
 	AltSvc  string
 	Started time.Time
-}
-
-// NewHandler builds the HTTP handler.
-func NewHandler(opts Options) (http.Handler, error) {
-	return nil, ErrUnimplemented
 }
