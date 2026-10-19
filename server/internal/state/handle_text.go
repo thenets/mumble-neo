@@ -91,7 +91,7 @@ func (a *Actor) handleTextMessage(k *call, m *pb.TextMessageSend) *Status {
 		return st
 	}
 
-	msg :=&pb.ServerMessage{Msg: &pb.ServerMessage_Text{Text: &pb.TextMessage{
+	msg := &pb.ServerMessage{Msg: &pb.ServerMessage_Text{Text: &pb.TextMessage{
 		Actor:       uint32(k.c.session),
 		Sessions:    m.Sessions,
 		ChannelIds:  m.ChannelIds,
