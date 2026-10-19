@@ -63,8 +63,8 @@ func (a *Actor) admit(j *Join) JoinResult {
 	fp := store.NormFingerprint(j.Fingerprint)
 	adm := &Admission{Join: j, Fingerprint: fp}
 
-	// 2. Bans.
-	if b, ok := a.banFor(fp, j.Addr); ok {
+	// 2. Bans (-admin-fingerprints superusers cannot be banned).
+	if b, ok := a.banFor(fp, j.Addr); ok && !a.superFPs[fp] {
 		r := reject(pb.RejectReason_REJECT_REASON_BANNED, "you are banned: %s", b.Reason)
 		if b.Duration > 0 {
 			r.Reject.BanExpiresUnix = b.Start.Add(b.Duration).Unix()

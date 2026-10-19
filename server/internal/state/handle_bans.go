@@ -83,6 +83,9 @@ func (a *Actor) handleBanListSet(k *call, m *pb.BanListSet) *Status {
 			st.Message = fmt.Sprintf("ban %d: %s", i, st.Message)
 			return st
 		}
+		if b.Fingerprint != "" && a.superFPs[b.Fingerprint] && !a.hasFingerprintBan(b.Fingerprint) {
+			return statusf(pb.Code_CODE_ADMIN_PROTECTED, "ban %d: the fingerprint is a protected administrator's", i)
+		}
 		bans = append(bans, b)
 	}
 	if st := a.replaceBans(bans); st != nil {
@@ -97,4 +100,16 @@ func (a *Actor) handleBanListSet(k *call, m *pb.BanListSet) *Status {
 		}
 	}
 	return nil
+}
+
+// hasFingerprintBan reports whether the current ban list already names fp
+// (so a list edited round trip keeps an entry that predates
+// -admin-fingerprints; it has no effect on admission).
+func (a *Actor) hasFingerprintBan(fp model.Fingerprint) bool {
+	for _, b := range a.bans {
+		if b.Fingerprint == fp {
+			return true
+		}
+	}
+	return false
 }

@@ -189,7 +189,8 @@ Example: authority `h:1`, challenge `AA×32`, server_id `BB×16`:
 ### Admission checks, in order
 
 1. signature (and key type `KEY_TYPE_ECDSA_P256_SHA256`) → `BAD_SIGNATURE`
-2. bans (address prefix or fingerprint) → `BANNED` (+ `ban_expires_unix`)
+2. bans (address prefix or fingerprint) → `BANNED` (+ `ban_expires_unix`);
+   an `-admin-fingerprints` superuser is never refused by a ban
 3. `key_link_code` / `admin_bootstrap_token`, when given → `INVALID_LINK_CODE`
 4. registered fingerprint → admitted under the registered name, **skips the password**
 5. server password (unregistered only) → `WRONG_SERVER_PASSWORD`
@@ -207,7 +208,9 @@ On first start with an empty database the server logs a one-time
 present it in `Authenticate.admin_bootstrap_token` is registered and added to
 the root channel's `admin` group; the token is then spent.
 `-admin-fingerprints` grants immutable superuser rights (`PermAll`, cannot be
-kicked, banned or edited). `mumble-neo admin grant <fp>` does the same offline.
+kicked, banned or edited). Bans never apply to a superuser's fingerprint or
+address, and `BanListSet` refuses a new entry naming a superuser's
+fingerprint with `CODE_ADMIN_PROTECTED`. `mumble-neo admin grant <fp>` does the same offline.
 
 ## 4. Sync
 
