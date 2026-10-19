@@ -1,19 +1,32 @@
 #!/usr/bin/env bash
-# Run the real-browser voice test against a stack this script owns.
+# Run one browser suite against a mumble-neo server this script owns.
 #
-# The existing `make e2e` expects a gateway somebody started by hand. That is fine
-# for a quick check and unusable as a test: it depends on what is already running,
-# cannot tell you which version you just tested, and leaves a mess when it fails
-# halfway. This script starts its own murmur and gateway on free ports, runs the
-# browsers against them, and tears everything down whatever happens.
+# It builds nothing: run `make server` first. It starts server/bin/mumble-neo on
+# 0.0.0.0:<free port> (TCP for the page, UDP for HTTP/3 + WebTransport) with a
+# fresh data directory, waits for /healthz, runs the suite, and tears the server
+# down whatever happens.
 #
-# It exists because the browser layer is the only one that can prove the sound
-# comes out of the speakers. It is worth being able to run that with one command.
+# The browsers trust the server's WebTransport certificate only through the
+# serverCertificateHashes that /api/v1/info publishes, exactly as a real browser
+# does: the suites set ignoreHTTPSErrors on the page context (for the
+# self-signed TCP page certificate) and never pass --ignore-certificate-errors.
 #
-# Exit codes:
-#   0  everything passed
-#   1  a check failed, or something went wrong
-#   2  nothing to test against -- no mumble-server, or no built frontend
+# What the suite gets, in its environment:
+#
+#   E2E_URL           https://<host>:<port>/ (host: E2E_HOST, else this
+#                     machine's LAN address, else 127.0.0.1)
+#   E2E_ADMIN_TOKEN   the admin bootstrap token the server logged on first start
+#   E2E_SERVER_PID    the server's PID (changes on restart; read the pid file)
+#   E2E_SERVER_CTL    a control script: stop | cont | kill | start [args...] |
+#                     restart [args...] | pid | log. `start`/`restart` reuse the
+#                     port and data directory; extra args are appended to the
+#                     server's command line for that run only.
+#
+# Knobs: E2E_TARGET (default voice-e2e.mjs; a path relative to web/integration,
+# or ../join-test.mjs and friends), E2E_SERVER_ARGS (extra server flags),
+# E2E_TIMEOUT, E2E_SETTLE, E2E_HOST, E2E_PORT.
+#
+# Exit codes: 0 passed, 1 failed, 2 nothing to test (no binary, no playwright).
 set -uo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -22,138 +35,122 @@ root="$(cd "$here/../.." && pwd)"
 log() { printf '==> %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
-# ---------------------------------------------------------------- prerequisites
 command -v node >/dev/null || die "node is not on PATH"
-if ! command -v mumble-server >/dev/null; then
-	echo "SKIP: mumble-server is not installed"
-	echo "  Debian/Ubuntu: sudo apt-get install -y mumble-server"
-	exit 2
-fi
-
+command -v curl >/dev/null || die "curl is not on PATH"
+binary="$root/server/bin/mumble-neo"
+[ -x "$binary" ] || { echo "SKIP: $binary does not exist; run: make server"; exit 2; }
 [ -d "$root/web/node_modules/playwright" ] ||
 	{ echo "SKIP: web/node_modules is not installed; run: cd web && npm install"; exit 2; }
-[ -d "$root/web/dist" ] ||
-	{ echo "SKIP: the frontend has not been built; run: make web"; exit 2; }
 
-binary="$root/gateway/bin/mumble-neo-gateway"
-[ -x "$binary" ] || { echo "SKIP: $binary does not exist; run: make gateway"; exit 2; }
-
-# ------------------------------------------------------------------- free ports
-# Asked of the kernel rather than picked, so two runs cannot collide. There is an
-# unavoidable race between this returning and the process binding; on a developer
-# machine or a CI runner nothing else is going to take a specific random port in
-# the microseconds in between.
+# A port free for both TCP and UDP (the server binds both), never 4096 (this
+# machine's opencode server) or 5173 (the Vite dev server).
 free_port() {
 	python3 - <<'EOF'
 import socket
-s = socket.socket()
-s.bind(("127.0.0.1", 0))
-print(s.getsockname()[1])
-s.close()
+while True:
+    t = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    t.bind(("0.0.0.0", 0))
+    port = t.getsockname()[1]
+    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        u.bind(("0.0.0.0", port))
+    except OSError:
+        t.close(); continue
+    u.close(); t.close()
+    if port not in (4096, 5173):
+        print(port); break
 EOF
 }
 
-mumble_port="$(free_port)"
-gateway_port="$(free_port)"
-while [ "$gateway_port" = "$mumble_port" ]; do gateway_port="$(free_port)"; done
+lan_ip() {
+	ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") { print $(i + 1); exit }}'
+}
 
-# --------------------------------------------------------------------- the stack
+port="${E2E_PORT:-$(free_port)}"
+case "$port" in 4096 | 5173) die "port $port is reserved on this machine" ;; esac
+host="${E2E_HOST:-$(lan_ip)}"
+host="${host:-127.0.0.1}"
+
 workdir="$(mktemp -d "${TMPDIR:-/tmp}/mumble-neo-e2e.XXXXXX")"
 mkdir -p "$workdir/data"
+serverlog="$workdir/server.log"
+pidfile="$workdir/server.pid"
 
-# The configuration mirrors server/murmur.ini. The two entries that matter here:
-# autoban off, because the test opens and closes several sessions from 127.0.0.1 and
-# would otherwise lock itself out; and a temporary database, so nothing this run
-# does outlives it.
-cat > "$workdir/murmur.ini" <<EOF
-logfile=
-dbDriver=QSQLITE
-database=data/mumble.sqlite
-port=$mumble_port
-host=127.0.0.1
-users=100
-allowping=true
-serverpassword=
-opusthreshold=0
-messageburst=10
-messagelimit=20
-autobanAttempts=0
-autobanTimeframe=0
-logLevel=warning
+# The control script. Written out rather than a shell function so a node suite
+# can call it (reconnect-e2e stops and restarts the server mid-call).
+ctl="$workdir/ctl.sh"
+cat >"$ctl" <<EOF
+#!/usr/bin/env bash
+set -uo pipefail
+pidfile="$pidfile"
+start() {
+	"$binary" -listen "0.0.0.0:$port" -data-dir "$workdir/data" -log-level info ${E2E_SERVER_ARGS:-} "\$@" >>"$serverlog" 2>&1 &
+	echo \$! >"\$pidfile"
+	for _ in \$(seq 1 100); do
+		curl -fsSk "https://127.0.0.1:$port/healthz" >/dev/null 2>&1 && return 0
+		kill -0 "\$(cat "\$pidfile")" 2>/dev/null || { echo "server exited" >&2; return 1; }
+		sleep 0.1
+	done
+	echo "server did not answer /healthz" >&2
+	return 1
+}
+stop_hard() {
+	local pid; pid="\$(cat "\$pidfile" 2>/dev/null)" || return 0
+	kill -CONT "\$pid" 2>/dev/null
+	kill "\$pid" 2>/dev/null || return 0
+	for _ in \$(seq 1 50); do kill -0 "\$pid" 2>/dev/null || return 0; sleep 0.1; done
+	kill -9 "\$pid" 2>/dev/null
+}
+cmd="\${1:-}"; shift || true
+case "\$cmd" in
+	stop) kill -STOP "\$(cat "\$pidfile")" ;;
+	cont) kill -CONT "\$(cat "\$pidfile")" ;;
+	kill) stop_hard ;;
+	start) start "\$@" ;;
+	restart) stop_hard; start "\$@" ;;
+	pid) cat "\$pidfile" ;;
+	log) cat "$serverlog" ;;
+	*) echo "usage: \$0 stop|cont|kill|start [args]|restart [args]|pid|log" >&2; exit 2 ;;
+esac
 EOF
+chmod +x "$ctl"
 
-mumble_pid=""
-gateway_pid=""
 cleanup() {
-	[ -n "$gateway_pid" ] && kill "$gateway_pid" 2>/dev/null
-	[ -n "$mumble_pid" ] && kill "$mumble_pid" 2>/dev/null
-	wait 2>/dev/null
+	"$ctl" kill 2>/dev/null
 	rm -rf "$workdir"
 }
 trap cleanup EXIT INT TERM
 
-log "murmur on 127.0.0.1:$mumble_port"
-mumble-server -ini "$workdir/murmur.ini" -fg > "$workdir/murmur.log" 2>&1 &
-mumble_pid=$!
-
-# Wait for the voice path, not just the port. Murmur binds and logs "Server
-# listening" before it generates its TLS certificate, so a port probe succeeds while
-# a handshake would still fail. Connecting for real is the only honest gate.
-ready=0
-for _ in $(seq 1 100); do
-	if grep -q "Server listening on" "$workdir/murmur.log" 2>/dev/null &&
-		grep -q "Generating new server certificate" "$workdir/murmur.log" 2>/dev/null; then
-		ready=1
-		break
-	fi
-	sleep 0.2
-done
-if [ "$ready" != 1 ]; then
-	echo "--- murmur output ---"
-	cat "$workdir/murmur.log"
-	die "murmur did not start"
+log "mumble-neo on 0.0.0.0:$port (tcp + udp), data in $workdir/data"
+if ! "$ctl" start; then
+	echo "--- server output ---"
+	cat "$serverlog"
+	die "the server did not start"
 fi
 
-log "gateway on 127.0.0.1:$gateway_port"
-"$binary" \
-	-listen "127.0.0.1:$gateway_port" \
-	-mumble "127.0.0.1:$mumble_port" \
-	-dev -web "$root/web/dist" \
-	-log-level warn > "$workdir/gateway.log" 2>&1 &
-gateway_pid=$!
+token="$(grep -o 'admin_bootstrap_token=[0-9a-f]*' "$serverlog" | head -1 | cut -d= -f2)"
+[ -n "$token" ] || log "warning: no admin bootstrap token in the server log"
 
-ready=0
-for _ in $(seq 1 100); do
-	if curl -fsS "http://127.0.0.1:$gateway_port/healthz" >/dev/null 2>&1; then
-		ready=1
-		break
-	fi
-	sleep 0.2
-done
-if [ "$ready" != 1 ]; then
-	echo "--- gateway output ---"
-	cat "$workdir/gateway.log"
-	die "the gateway did not start"
-fi
+export E2E_URL="https://$host:$port/"
+export E2E_ADMIN_TOKEN="$token"
+export E2E_SERVER_PID="$(cat "$pidfile")"
+export E2E_SERVER_CTL="$ctl"
 
-# ------------------------------------------------------------------------- run
-# E2E_TARGET picks which script drives the browsers, so both browser suites run
-# against a stack this script owns instead of one of them needing a hand-started
-# gateway. voice-e2e.mjs is the default because it is the older and broader one.
-log "driving two real browsers (${E2E_TARGET:-voice-e2e.mjs})"
-cd "$root/web"
-node "integration/${E2E_TARGET:-voice-e2e.mjs}" \
-	--url "http://127.0.0.1:$gateway_port" \
+# Reachable on the address the browsers will use, not just loopback.
+curl -fsSk "${E2E_URL}healthz" >/dev/null 2>&1 || die "the server answers on 127.0.0.1 but not on $E2E_URL"
+
+target="${E2E_TARGET:-voice-e2e.mjs}"
+log "running $target against $E2E_URL"
+cd "$root/web/integration"
+node "$target" \
+	--url "$E2E_URL" \
 	--timeout "${E2E_TIMEOUT:-45000}" \
 	--settle "${E2E_SETTLE:-20000}"
 status=$?
 
 if [ "$status" != 0 ]; then
 	echo ""
-	echo "--- gateway output ---"
-	cat "$workdir/gateway.log"
-	echo "--- murmur output ---"
-	cat "$workdir/murmur.log"
+	echo "--- server output (last 80 lines) ---"
+	tail -n 80 "$serverlog"
 fi
-
 exit "$status"
