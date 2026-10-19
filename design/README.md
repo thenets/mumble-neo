@@ -1,5 +1,11 @@
 # Design prototypes
 
+> **Historical note.** These prototypes predate the QUIC rewrite. They were drawn
+> against the old WebRTC gateway, so anything they say about the transport, the
+> gateway or "audio slots" is historical: the current client speaks WebTransport
+> to one Go server and plays every speaker separately. The visual language
+> (tokens, layout, components) still matches `web/src/styles.css`.
+
 Two UI prototypes for Mumble Neo, authored with
 [OpenDesign](https://github.com/nexu-io/open-design) driven by OpenCode.
 
@@ -53,8 +59,9 @@ it is a fidelity check on the existing CSS, not a proposal. Where it departs fro
 The settings page is the proposal. It introduces a settings surface that does not
 exist: there is no settings UI, no persisted preference, and no `localStorage`
 anywhere in `web/src` today. Every control on that page is new work, and two of
-its rows (`Transport`, `Audio slots`) are marked read-only because they are owned
-by the gateway's CLI flags rather than the client.
+its rows (`Transport`, `Audio slots`) are marked read-only because they were owned
+by the gateway's CLI flags rather than the client (historical: the shipped
+settings page shows `Transport` and `Codec`, read from the session).
 
 Both prototypes preserve the 900px breakpoint exactly: the rail narrows to 200px
 and the member list disappears. No mobile layout and no hamburger were added,
