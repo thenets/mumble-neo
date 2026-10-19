@@ -3,9 +3,8 @@
 // Package voiceprobe builds and recognises synthetic frames that stand in for
 // Opus audio.
 //
-// The gateway never decodes audio: Mumble's server relays the Opus payload and
-// rewrites only the envelope, and the gateway forwards RTP payloads byte for
-// byte. So a recognisable byte pattern injected at one edge arrives intact at
+// The server never decodes audio: it relays the Opus payload and rewrites only
+// the datagram header (target becomes context + sender). So a recognisable byte pattern injected at one edge arrives intact at
 // the other, and "did the audio cross" becomes a question about bytes rather
 // than about audibility.
 //
@@ -21,9 +20,9 @@
 //	bytes 2-5  sender's sequence counter, little endian, free to vary
 //	bytes 6..  filler, which must match exactly
 //
-// The table of contents byte is there because the gateway reads it. Mumble's
-// frame_number counts 10 ms units and the gateway advances it by the duration the
-// packet declares, so a stand-in that said "10 ms" while claiming to be a 20 ms frame
+// The table of contents byte is there because the server reads it (frame
+// duration, for bandwidth accounting) and voice seq counts 10 ms units that a
+// 20 ms frame advances by 2, so a stand-in that said "10 ms" while claiming to be a 20 ms frame
 // would have the whole suite run with a counter half the speed it claims to test.
 //
 // One definition lives here so the verification CLI and the test suite cannot
@@ -33,8 +32,8 @@ package voiceprobe
 import "encoding/binary"
 
 // Size is the frame length. It stands in for a 20 ms Opus frame at a plausible
-// bitrate, and it is comfortably inside the 1024-byte ceiling the gateway
-// enforces before encrypting.
+// bitrate, and it is comfortably inside the 1000-byte voice datagram limit
+// (wire.MaxVoiceDatagram), so it never needs the fallback stream.
 const Size = 48
 
 const (
