@@ -12,6 +12,7 @@
 
 import type { VoiceTargetCommand, VoiceTargetEntry } from '../contracts/commands'
 import { toastResult } from '../components/Toast'
+import { refreshPermissions } from '../components/menus'
 import { installDebugHook } from '../engine/debug'
 import type { AppEngine, EngineKind } from '../engineFactory'
 import { getLocalVolume, localVolumeStore } from '../settings/localVolumes'
@@ -72,6 +73,9 @@ export function bindEngine(engine: AppEngine, kind: EngineKind = 'real'): () => 
       }
       dispatch({ type: 'event', event })
       if (event.kind === 'userRemoved') talking.set(event.session, false)
+      // An ACL changed: everything cached was dropped, ask again for what
+      // the UI needs (open menus and dialogs re-ask for their own channel).
+      if (event.kind === 'permission' && event.flush) refreshPermissions(engine)
     }),
     engine.on('talking', (t) => {
       if (t.session !== appStore.get().session) talking.set(t.session, t.on, t.ctx)

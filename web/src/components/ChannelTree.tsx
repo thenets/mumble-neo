@@ -80,7 +80,7 @@ const ChannelBranch = memo(function ChannelBranch({ node, onNavigate }: { node: 
   const expandable = node.children.length > 0 || node.users.length > 0 || node.listeners.length > 0
   const open = !collapsed || !expandable
 
-  const menu = (p: { clientX: number; clientY: number; preventDefault?: () => void }) => showContextMenu(p, channelMenu(engine, id))
+  const menu = (p: { clientX: number; clientY: number; preventDefault?: () => void }) => showContextMenu(p, () => channelMenu(engine, id))
   const longPress = useLongPress(menu)
 
   const join = () => {
@@ -259,7 +259,7 @@ const TreeUser = memo(function TreeUser({ user, depth }: { user: User; depth: nu
   const canMove = useApp((s) => own || can(s, user.channel, Perm.Move))
   const speaking = useTalking(user.session) !== null
   const menu = (p: { clientX: number; clientY: number; preventDefault?: () => void }) =>
-    showContextMenu(p, userMenu(engine, user.session, { x: p.clientX, y: p.clientY }))
+    showContextMenu(p, () => userMenu(engine, user.session, { x: p.clientX, y: p.clientY }))
   const longPress = useLongPress(menu)
 
   return (

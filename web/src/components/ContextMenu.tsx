@@ -29,8 +29,9 @@ export function clampMenu(x: number, y: number, w: number, h: number, vw: number
 export function ContextMenu() {
   const menu = useContextMenu()
   if (!menu) return null
-  // Re-mount per opening so focus and position reset.
-  return <MenuView key={`${menu.x},${menu.y},${menu.items.length}`} x={menu.x} y={menu.y} items={menu.items} />
+  // Re-mount per opening so focus and position reset; a rebuild of the open
+  // menu (permissions arrived) keeps it mounted.
+  return <MenuView key={menu.openId} x={menu.x} y={menu.y} items={menu.items} />
 }
 
 function MenuView({ x, y, items }: { x: number; y: number; items: MenuItem[] }) {

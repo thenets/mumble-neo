@@ -123,13 +123,32 @@ describe('reducer: deltas', () => {
     expect(s.permissions.has(3)).toBe(false)
   })
 
-  it('a permission flush drops cached channel bits but keeps root', () => {
+  it('a permission flush drops every cached mask, then records the one it carries', () => {
+    let s = sync()
+    const epoch = s.permEpoch
+    s = reduce(s, { type: 'permission', channel: 2, permissions: 0xf })
+    s = reduce(s, ev({ kind: 'permission', channel: 4, permissions: 0x3 | Perm.Cached, flush: true }))
+    expect(s.permissions.has(2)).toBe(false)
+    expect(s.permissions.has(ROOT_CHANNEL)).toBe(false) // stale: re-queried by the binding
+    expect(s.permissions.get(4)).toBe(0x3)
+    expect(s.permEpoch).toBe(epoch + 1)
+  })
+
+  it('a flush carrying the root mask replaces root', () => {
     let s = sync()
     s = reduce(s, { type: 'permission', channel: 2, permissions: 0xf })
-    s = reduce(s, ev({ kind: 'permission', channel: 4, permissions: 0x3, flush: true }))
+    s = reduce(s, ev({ kind: 'permission', channel: ROOT_CHANNEL, permissions: Perm.Kick | Perm.Cached, flush: true }))
+    expect(s.permissions.get(ROOT_CHANNEL)).toBe(Perm.Kick)
     expect(s.permissions.has(2)).toBe(false)
-    expect(s.permissions.get(4)).toBe(0x3)
-    expect(s.permissions.get(ROOT_CHANNEL)).toBe(PERM_ALL)
+  })
+
+  it('a bare flush (channel 0, no mask) leaves root unknown, not zero', () => {
+    // The server used to send PermissionInfo{flush} with channel 0 and
+    // permissions 0; reading that as "root = 0" disabled Kick, Ban,
+    // Register and Mute for an admin after any ACL change.
+    let s = sync()
+    s = reduce(s, ev({ kind: 'permission', channel: ROOT_CHANNEL, permissions: 0, flush: true }))
+    expect(s.permissions.has(ROOT_CHANNEL)).toBe(false)
   })
 
   it('strips the Cached bit from every mask it records', () => {

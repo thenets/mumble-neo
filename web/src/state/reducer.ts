@@ -37,6 +37,8 @@ export interface AppState {
   users: ReadonlyMap<SessionId, User>
   /** Your permissions per channel, as far as the server told us (Cached bit stripped). */
   permissions: ReadonlyMap<ChannelId, number>
+  /** Bumped by every PermissionInfo{flush}: a query answered across one is stale. */
+  permEpoch: number
   /** state_version of the last applied delta. */
   version: number
   chat: readonly ChatLine[]
@@ -54,6 +56,7 @@ export const initialState: AppState = {
   channels: new Map(),
   users: new Map(),
   permissions: new Map(),
+  permEpoch: 0,
   version: 0,
   chat: [],
   chatSeq: 0,
@@ -149,6 +152,7 @@ function applyEvent(state: AppState, e: ServerEvent): AppState {
         channels: new Map(e.channels.map((c) => [c.id, normalizeChannel(c)])),
         users: new Map(e.users.map((u) => [u.session, normalizeUser(u)])),
         permissions: new Map([[ROOT_CHANNEL, e.rootPermissions & ~Perm.Cached]]),
+        permEpoch: state.permEpoch + 1,
         version: e.version,
         joinError: null,
       }
@@ -222,13 +226,19 @@ function applyEvent(state: AppState, e: ServerEvent): AppState {
       })
     }
     case 'permission': {
-      const permissions = e.flush ? new Map<ChannelId, number>() : new Map(state.permissions)
-      if (e.flush && state.permissions.has(ROOT_CHANNEL) && e.channel !== ROOT_CHANNEL) {
-        // A flush drops cached channel bits; root stays until the server says otherwise.
-        permissions.set(ROOT_CHANNEL, state.permissions.get(ROOT_CHANNEL)!)
+      if (!e.flush) {
+        const permissions = new Map(state.permissions)
+        permissions.set(e.channel, e.permissions & ~Perm.Cached)
+        return { ...state, permissions }
       }
-      permissions.set(e.channel, e.permissions & ~Perm.Cached)
-      return { ...state, permissions }
+      // Flush: drop every cached mask (root too: it may be stale), then
+      // record the one the flush carries. A real mask always has Cached set
+      // on the wire, so 0 is a bare flush with no mask at all; reading it as
+      // "root = 0" would take Kick, Ban, Mute, ... away from an admin. The
+      // binding re-queries what the UI needs (menus.ts refreshPermissions).
+      const permissions = new Map<ChannelId, number>()
+      if (e.permissions !== 0) permissions.set(e.channel, e.permissions & ~Perm.Cached)
+      return { ...state, permissions, permEpoch: state.permEpoch + 1 }
     }
     default:
       // Typed replies (acl, banList, userList, userStats, ...) belong to the
