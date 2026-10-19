@@ -5,6 +5,12 @@
 //
 // The store is a module singleton so every useSettings() caller (the
 // settings page, App, the voice-target dialog) sees the same value.
+//
+// Several tabs (and versions of the app) share the key: a change re-reads
+// what is stored and changes only its own key before writing, other tabs'
+// writes arrive through the `storage` event, and a payload written by a
+// newer schema version is never overwritten (this tab keeps its changes in
+// memory instead).
 
 import { createStore } from '../state/store'
 import {
@@ -29,16 +35,31 @@ function storage(): Storage | null {
   }
 }
 
-export function loadSettings(): Settings {
-  let s: Settings
+interface Stored {
+  version?: unknown
+  settings?: unknown
+}
+
+/** The stored payload; undefined when storage is unreadable or the JSON is malformed. */
+function readStored(): Stored | null | undefined {
   try {
     const raw = storage()?.getItem(STORAGE_KEY)
-    const parsed = raw ? (JSON.parse(raw) as { version?: unknown; settings?: unknown } | null) : null
-    s = parsed ? migrate(parsed.version, parsed.settings) : { ...DEFAULT_SETTINGS }
+    if (raw === undefined) return undefined
+    const parsed: unknown = raw ? JSON.parse(raw) : null
+    return parsed !== null && typeof parsed === 'object' ? (parsed as Stored) : null
   } catch {
-    // Unavailable (private mode) or malformed JSON: defaults are a working app.
-    s = { ...DEFAULT_SETTINGS }
+    return undefined
   }
+}
+
+function isNewer(p: Stored | null | undefined): boolean {
+  return typeof p?.version === 'number' && p.version > SCHEMA_VERSION
+}
+
+export function loadSettings(): Settings {
+  const parsed = readStored()
+  // Unavailable (private mode) or malformed JSON: defaults are a working app.
+  const s = parsed ? migrate(parsed.version, parsed.settings) : { ...DEFAULT_SETTINGS }
   return adoptLegacyPluginOrigins(s)
 }
 
@@ -58,6 +79,7 @@ function adoptLegacyPluginOrigins(s: Settings): Settings {
 }
 
 export function saveSettings(settings: Settings): void {
+  if (isNewer(readStored())) return
   try {
     storage()?.setItem(STORAGE_KEY, JSON.stringify({ version: SCHEMA_VERSION, settings }))
   } catch {
@@ -67,9 +89,24 @@ export function saveSettings(settings: Settings): void {
 
 export const settingsStore = createStore<Settings>(loadSettings())
 
-/** Change one setting (persisted immediately: changes apply live). */
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('storage', (e: StorageEvent) => {
+    // key null: another tab cleared the storage.
+    if (e.key === STORAGE_KEY || e.key === null) settingsStore.set(loadSettings())
+  })
+}
+
+/**
+ * Change one setting (persisted immediately: changes apply live). The rest
+ * comes from what is stored now, so another tab's newer changes survive.
+ */
 export function setSetting<K extends keyof Settings>(key: K, value: Settings[K]): void {
-  settingsStore.set((prev) => (Object.is(prev[key], value) ? prev : { ...prev, [key]: value }))
+  const stored = readStored()
+  const base = stored && !isNewer(stored) ? migrate(stored.version, stored.settings) : null
+  settingsStore.set((prev) => {
+    const from = base ?? prev
+    return from === prev && Object.is(prev[key], value) ? prev : { ...from, [key]: value }
+  })
   saveSettings(settingsStore.get())
 }
 
