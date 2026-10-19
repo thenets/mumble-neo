@@ -74,6 +74,8 @@ class Speaker {
     this.reorder = new Reorder((e) => this.onReorder(e))
     this.decoder = new VoiceDecoder({
       onFrame: (seq, pcm) => this.onDecoded(seq, pcm),
+      // Not a 20 ms frame (the only size the protocol carries): conceal it.
+      onSkip: (seq) => this.onDecoded(seq, null),
       onError: (e) => {
         // Whatever was in flight is gone.
         for (const o of this.order) {
@@ -109,17 +111,18 @@ class Speaker {
     this.flush()
   }
 
-  private onDecoded(seq: number, pcm: Float32Array): void {
+  /** A decoded frame, or null when the packet was skipped (it plays as lost). */
+  private onDecoded(seq: number, pcm: Float32Array | null): void {
     const i = this.order.findIndex((o) => !o.ready)
-    if (i < 0) {
-      // Extra frames from a multi-frame packet.
-      this.order.push({ t: 'pcm', seq, pcm, ready: true, at: 0 })
-    } else if (this.order[i]!.seq === seq) {
-      const o = this.order[i]!
+    if (i < 0) return // already timed out and declared lost
+    const o = this.order[i]!
+    if (o.seq !== seq) {
+      // Out of step with the decoder (should not happen): place it in order.
+      if (pcm) this.order.splice(i, 0, { t: 'pcm', seq, pcm, ready: true, at: 0 })
+    } else {
       o.pcm = pcm
       o.ready = true
-    } else {
-      this.order.splice(i, 0, { t: 'pcm', seq, pcm, ready: true, at: 0 })
+      if (!pcm) o.t = 'lost'
     }
     this.flush()
   }
@@ -152,7 +155,11 @@ class Speaker {
   }
 
   attach(port: MessagePort): void {
-    if (this.port && this.port !== port) this.port.close()
+    if (this.port && this.port !== port) {
+      this.port.postMessage({ t: 'dispose' } satisfies PlaybackIn)
+      this.port.onmessage = null
+      this.port.close()
+    }
     this.port = port
     port.onmessage = (ev: MessageEvent<PlaybackOut>) => {
       if (ev.data && ev.data.t === 'stats') this.playback = ev.data
@@ -199,6 +206,8 @@ class Speaker {
     this.timer = null
     this.decoder.close()
     if (this.port) {
+      // End the processor: it holds the only port, so the main thread cannot.
+      this.port.postMessage({ t: 'dispose' } satisfies PlaybackIn)
       this.port.onmessage = null
       this.port.close()
     }

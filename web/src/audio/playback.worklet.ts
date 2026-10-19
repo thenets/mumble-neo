@@ -24,6 +24,7 @@ class PlaybackProcessor extends AudioWorkletProcessor {
   private readonly buf = new PlayoutBuffer({ outputRate: sampleRate })
   private nextStats = 0
   private quiet = 0
+  private disposed = false
 
   constructor(options?: { processorOptions?: unknown }) {
     super()
@@ -51,10 +52,17 @@ class PlaybackProcessor extends AudioWorkletProcessor {
       case 'config':
         this.buf.configure(m.minMs, m.maxMs)
         break
+      case 'dispose':
+        this.disposed = true
+        this.buf.reset()
+        this.port.onmessage = null
+        break
     }
   }
 
   process(_inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
+    // false lets the browser collect the processor once its node is disconnected.
+    if (this.disposed) return false
     const output = outputs[0]
     const out = output?.[0]
     const now = currentTime * 1000

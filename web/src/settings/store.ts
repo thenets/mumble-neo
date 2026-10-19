@@ -9,7 +9,14 @@
 // settings page, App, the voice-target dialog) sees the same value.
 
 import { createStore } from '../state/store'
-import { DEFAULT_SETTINGS, SCHEMA_VERSION, migrate, type Settings } from './schema'
+import {
+  DEFAULT_SETTINGS,
+  LEGACY_PLUGIN_ORIGINS_KEY,
+  SCHEMA_VERSION,
+  migrate,
+  withLegacyPluginOrigins,
+  type Settings,
+} from './schema'
 
 export * from './schema'
 
@@ -25,14 +32,30 @@ function storage(): Storage | null {
 }
 
 export function loadSettings(): Settings {
+  let s: Settings
   try {
     const raw = storage()?.getItem(STORAGE_KEY)
-    if (!raw) return { ...DEFAULT_SETTINGS }
-    const parsed = JSON.parse(raw) as { version?: unknown; settings?: unknown } | null
-    return migrate(parsed?.version, parsed?.settings)
+    const parsed = raw ? (JSON.parse(raw) as { version?: unknown; settings?: unknown } | null) : null
+    s = parsed ? migrate(parsed.version, parsed.settings) : { ...DEFAULT_SETTINGS }
   } catch {
     // Unavailable (private mode) or malformed JSON: defaults are a working app.
-    return { ...DEFAULT_SETTINGS }
+    s = { ...DEFAULT_SETTINGS }
+  }
+  return adoptLegacyPluginOrigins(s)
+}
+
+/** Fold the pre-v4 plugin-origins key into the settings once, then delete it. */
+function adoptLegacyPluginOrigins(s: Settings): Settings {
+  try {
+    const st = storage()
+    const legacy = st?.getItem(LEGACY_PLUGIN_ORIGINS_KEY) ?? null
+    if (legacy === null) return s
+    const merged = withLegacyPluginOrigins(s, legacy)
+    if (merged !== s) saveSettings(merged)
+    st?.removeItem(LEGACY_PLUGIN_ORIGINS_KEY)
+    return merged
+  } catch {
+    return s
   }
 }
 

@@ -150,7 +150,7 @@ class Lab {
 
     this.speakers = new SpeakerManager({
       needSpeaker: (session) => {
-        void graph.addSpeaker(session, 'loopback').then((port) => this.speakers?.attachPort(session, port))
+        void graph.addSpeaker(session, 'loopback').then((port) => port && this.speakers?.attachPort(session, port))
       },
       releaseSpeaker: (session) => graph.removeSpeaker(session),
       onError: (_s, e) => this.error(`decoder: ${e.message}`),

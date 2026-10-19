@@ -63,6 +63,11 @@ describe('FakeEngine', () => {
     }
   })
 
+  it('accepts a listener orientation (no-op)', () => {
+    const { engine } = setup()
+    expect(() => engine.setOrientation({ x: 0, y: 0, z: 1 }, { x: 0, y: 1, z: 0 })).not.toThrow()
+  })
+
   it('rejects a taken name with a field-mapped error', () => {
     const { engine, clock, statuses } = setup()
     engine.connect({ name: 'alice' })

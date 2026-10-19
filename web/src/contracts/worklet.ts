@@ -40,8 +40,12 @@ export type CaptureOut = {
   clip: boolean
 }
 
-/** Worker -> capture worklet. */
-export type CaptureIn = { t: 'start' } | { t: 'stop' }
+/**
+ * Worker -> capture worklet. 'dispose' ends the processor for good (process()
+ * returns false so the browser can collect it); sent when the port is
+ * replaced or the engine shuts down.
+ */
+export type CaptureIn = { t: 'start' } | { t: 'stop' } | { t: 'dispose' }
 
 /** Worker -> playback worklet. */
 export type PlaybackIn =
@@ -55,6 +59,8 @@ export type PlaybackIn =
   | { t: 'reset' }
   /** Jitter buffer bounds. */
   | { t: 'config'; minMs: number; maxMs: number }
+  /** The speaker is gone: end the processor (process() returns false). */
+  | { t: 'dispose' }
 
 /** Playback worklet -> worker, a few times per second. */
 export type PlaybackOut = {
