@@ -20,7 +20,9 @@ import playbackWorkletUrl from './playback.worklet.ts?worker&url'
 import {
   CAPTURE_PROCESSOR,
   PLAYBACK_PROCESSOR,
+  type CaptureIn,
   type CaptureProcessorOptions,
+  type PlaybackIn,
   type PlaybackProcessorOptions,
 } from '../contracts/worklet'
 
@@ -45,6 +47,20 @@ interface SpeakerNodes {
   muted: boolean
 }
 
+/**
+ * End a worklet node's processor so the browser can collect it. Only reaches
+ * it while this thread still owns the node's port; once the port was handed
+ * to the engine, the engine sends the same message.
+ */
+function dispose(node: AudioWorkletNode): void {
+  try {
+    node.port.postMessage({ t: 'dispose' } satisfies PlaybackIn & CaptureIn)
+    node.port.close()
+  } catch {
+    // port already transferred or closed
+  }
+}
+
 type SinkContext = AudioContext & { setSinkId?: (id: string | { type: 'none' }) => Promise<void> }
 
 export class AudioGraph {
@@ -57,6 +73,8 @@ export class AudioGraph {
   private positional: boolean
   private priority = new Set<number>()
   private fallback: { dest: MediaStreamAudioDestinationNode; audio: HTMLAudioElement } | null = null
+  /** Per-session generation: bumped by removeSpeaker so an addSpeaker still loading gives up. */
+  private speakerGen = new Map<number, number>()
   private closed = false
 
   /** Call from a user gesture. */
@@ -125,7 +143,7 @@ export class AudioGraph {
     }
     c.node.disconnect()
     c.sink.disconnect()
-    c.node.port.close()
+    dispose(c.node)
   }
 
   // --- speakers ---
@@ -133,10 +151,15 @@ export class AudioGraph {
   /**
    * Build the playback chain for session and return the worklet's port for
    * Engine.attachSpeakerPort. Called on the engine's needSpeaker event.
+   * Resolves null when removeSpeaker(session) (or close) ran while the
+   * worklet modules were still loading: no node is built then.
    */
-  async addSpeaker(session: number, name = ''): Promise<MessagePort> {
+  async addSpeaker(session: number, name = ''): Promise<MessagePort | null> {
+    const gen = (this.speakerGen.get(session) ?? 0) + 1
+    this.speakerGen.set(session, gen)
     await this.ready
-    this.removeSpeaker(session)
+    if (this.closed || this.speakerGen.get(session) !== gen) return null
+    this.removeSpeaker(session, false)
     const opts: PlaybackProcessorOptions = { session, name }
     const node = new AudioWorkletNode(this.ctx, PLAYBACK_PROCESSOR, {
       numberOfInputs: 0,
@@ -154,13 +177,15 @@ export class AudioGraph {
   }
 
   /** Disconnect session's chain (engine releaseSpeaker, or the user left). */
-  removeSpeaker(session: number): void {
+  removeSpeaker(session: number, cancelPending = true): void {
+    if (cancelPending) this.speakerGen.set(session, (this.speakerGen.get(session) ?? 0) + 1)
     const s = this.speakers.get(session)
     if (!s) return
     this.speakers.delete(session)
     s.node.disconnect()
     s.gain.disconnect()
     s.panner?.disconnect()
+    dispose(s.node)
   }
 
   /** The node after session's gain/panner, e.g. for an AnalyserNode tap. */

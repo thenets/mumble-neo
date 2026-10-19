@@ -1,0 +1,144 @@
+package state
+
+// Wave 3 (blobs agent) owns this file: attachment bookkeeping and blob
+// garbage collection.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/mumble-neo/server/internal/model"
+	"github.com/mumble-neo/server/internal/pb"
+	"github.com/mumble-neo/server/internal/store"
+)
+
+// BlobGCAge is how long an unreferenced blob survives after its last use
+// (store or fetch).
+const BlobGCAge = 30 * 24 * time.Hour
+
+// extraAttachments is the client.extra key of the set of ATTACHMENT hashes a
+// session uploaded.
+const extraAttachments = "blobs.attachments"
+
+// maxRecordedAttachments bounds the per-session attachment set.
+const maxRecordedAttachments = 1024
+
+// recordAttachment remembers that c uploaded attachment h.
+func (a *Actor) recordAttachment(c *client, h model.Hash) {
+	set, _ := c.extra[extraAttachments].(map[model.Hash]struct{})
+	if set == nil {
+		set = map[model.Hash]struct{}{}
+		c.extra[extraAttachments] = set
+	}
+	if len(set) >= maxRecordedAttachments {
+		clear(set)
+	}
+	set[h] = struct{}{}
+}
+
+// checkAttachments verifies that every attachment hash of a TextMessageSend
+// names a stored blob: one c uploaded in this session is known without a
+// store read; any other (forwarded) hash is looked up in the store. Meant
+// for handleTextMessage.
+func (a *Actor) checkAttachments(c *client, hashes [][]byte) *Status {
+	set, _ := c.extra[extraAttachments].(map[model.Hash]struct{})
+	for _, raw := range hashes {
+		if len(raw) != len(model.Hash{}) {
+			return statusf(pb.Code_CODE_INVALID_ARGUMENT, "attachment hashes are 32-byte SHA-256 digests")
+		}
+		h := model.Hash(raw)
+		if _, ok := set[h]; ok {
+			continue
+		}
+		ctx, cancel := a.storeCtx()
+		_, err := a.store().GetBlob(ctx, h)
+		cancel()
+		if errors.Is(err, store.ErrNotFound) {
+			return statusf(pb.Code_CODE_NOT_FOUND, "attachment %x was never uploaded", raw[:4])
+		}
+		if err != nil {
+			return statusf(pb.Code_CODE_INTERNAL, "could not check an attachment")
+		}
+	}
+	return nil
+}
+
+// referencedBlobs returns the blob hashes the live state points at (online
+// users' avatars and long comments, channel descriptions). Runs on the actor.
+func (a *Actor) referencedBlobs() map[model.Hash]struct{} {
+	refs := map[model.Hash]struct{}{}
+	add := func(h model.Hash) {
+		if !h.IsZero() {
+			refs[h] = struct{}{}
+		}
+	}
+	for _, c := range a.clients {
+		add(c.avatarHash)
+		add(c.commentHash)
+	}
+	for _, ch := range a.chans {
+		add(ch.DescriptionHash)
+	}
+	return refs
+}
+
+// PruneBlobs deletes blobs that nothing references (online users, channels,
+// registered users) and that were not stored or fetched for BlobGCAge. The
+// live references are read on the actor; the store work runs on the caller's
+// goroutine. A blob uploaded concurrently is fresh and therefore kept.
+func PruneBlobs(ctx context.Context, a *Actor, st store.Store, now time.Time) (int, error) {
+	got := make(chan map[model.Hash]struct{}, 1)
+	if err := a.Submit(ctx, &Func{Fn: func(a *Actor) { got <- a.referencedBlobs() }}); err != nil {
+		return 0, err
+	}
+	var refs map[model.Hash]struct{}
+	select {
+	case refs = <-got:
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+	users, err := st.Users(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("list users: %w", err)
+	}
+	for _, u := range users {
+		for _, h := range []model.Hash{u.AvatarHash, u.CommentHash} {
+			if !h.IsZero() {
+				refs[h] = struct{}{}
+			}
+		}
+	}
+	chans, err := st.Channels(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("list channels: %w", err)
+	}
+	for _, ch := range chans {
+		if !ch.DescriptionHash.IsZero() {
+			refs[ch.DescriptionHash] = struct{}{}
+		}
+	}
+	metas, err := st.BlobInfo(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("list blobs: %w", err)
+	}
+	n := 0
+	for _, m := range metas {
+		if _, used := refs[m.Hash]; used {
+			continue
+		}
+		last := m.LastUsed
+		if last.Before(m.Created) {
+			last = m.Created
+		}
+		if now.Sub(last) < BlobGCAge {
+			continue
+		}
+		if err := st.DeleteBlob(ctx, m.Hash); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return n, fmt.Errorf("delete blob: %w", err)
+		}
+		n++
+	}
+	return n, nil
+}

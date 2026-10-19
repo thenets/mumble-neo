@@ -23,8 +23,6 @@ export const MAX_PLUGIN_DATA = 1000
 export interface PublicApiOptions {
   /** Origins allowed to use the postMessage bridge (default: same origin only). */
   allowedOrigins?: () => string[]
-  /** Optional listener orientation hook (engine/client.ts provides it). */
-  setOrientation?: (forward: Vec3, up: Vec3) => void
   now?: () => number
   /** Window to install on (tests). */
   win?: Window
@@ -163,7 +161,7 @@ export function createPublicApi(engine: Engine, o: PublicApiOptions = {}): Insta
       if (opts.context !== undefined) context = String(opts.context)
       if (opts.identity !== undefined) identity = String(opts.identity)
       engine.setPosition({ pos: { x: pos.x, y: pos.y, z: pos.z }, context, identity })
-      if (opts.forward || opts.up) o.setOrientation?.(opts.forward ?? { x: 0, y: 0, z: 1 }, opts.up ?? { x: 0, y: 1, z: 0 })
+      if (opts.forward || opts.up) engine.setOrientation(opts.forward ?? { x: 0, y: 0, z: 1 }, opts.up ?? { x: 0, y: 1, z: 0 })
     },
     clearPosition() {
       engine.setPosition(null)

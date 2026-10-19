@@ -1,6 +1,6 @@
 // Wave 2 (agent 10: UI core) owns this file.
 //
-// Persisted user preferences, schema version 3: the shape, the defaults, and
+// Persisted user preferences, schema version 4: the shape, the defaults, and
 // the coercion that turns any parsed payload (hand-edited, half-written, or
 // from an older version) into a complete Settings. Pure: no storage access,
 // so it is unit-tested directly.
@@ -11,7 +11,7 @@
 
 import type { ChannelId } from '../contracts/domain'
 
-export const SCHEMA_VERSION = 3
+export const SCHEMA_VERSION = 4
 
 export type MicMode = 'vad' | 'ptt' | 'ptt-mute'
 export type SendKey = 'enter' | 'ctrl-enter'
@@ -71,6 +71,13 @@ export interface Settings {
   /* Whisper / shout */
   voiceTargets: VoiceTargetBinding[]
 
+  /* Plugins */
+  /**
+   * Origins (besides this page's own) allowed to drive the window.mumbleNeo
+   * postMessage bridge, e.g. 'https://game.example'; '*' allows any.
+   */
+  pluginOrigins: string[]
+
   /* Text & chat */
   sendKey: SendKey
   notifySound: boolean
@@ -106,6 +113,8 @@ export const DEFAULT_SETTINGS: Settings = {
   jitterMaxMs: 300,
 
   voiceTargets: [],
+
+  pluginOrigins: [],
 
   sendKey: 'enter',
   notifySound: true,
@@ -172,7 +181,50 @@ export function coerceVoiceTargets(raw: unknown): VoiceTargetBinding[] {
   return out.sort((a, b) => a.id - b.id)
 }
 
-/** Coerce an arbitrary parsed payload into a complete v3 Settings. */
+const MAX_PLUGIN_ORIGINS = 32
+
+/** Keep '*' and well-formed origins (scheme://host[:port], nothing else), deduplicated. */
+export function coercePluginOrigins(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  const out: string[] = []
+  for (const v of raw) {
+    if (!isStr(v) || v.length > 256) continue
+    const o = v.trim()
+    let ok = o === '*'
+    if (!ok) {
+      try {
+        ok = new URL(o).origin === o
+      } catch {
+        ok = false
+      }
+    }
+    if (ok && !out.includes(o)) out.push(o)
+    if (out.length === MAX_PLUGIN_ORIGINS) break
+  }
+  return out
+}
+
+/**
+ * Before settings v4 the plugin origins lived under their own localStorage
+ * key (LEGACY_PLUGIN_ORIGINS_KEY) as a JSON array. Merge that list in; the
+ * caller saves the result and deletes the old key, so this happens once.
+ * Returns `s` itself when there is nothing to add.
+ */
+export function withLegacyPluginOrigins(s: Settings, raw: string | null): Settings {
+  if (!raw) return s
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return s
+  }
+  const merged = coercePluginOrigins([...s.pluginOrigins, ...coercePluginOrigins(parsed)])
+  return merged.length === s.pluginOrigins.length ? s : { ...s, pluginOrigins: merged }
+}
+
+export const LEGACY_PLUGIN_ORIGINS_KEY = 'mumble-neo:plugin-origins'
+
+/** Coerce an arbitrary parsed payload into a complete v4 Settings. */
 export function coerce(raw: unknown): Settings {
   if (!isObj(raw)) return { ...DEFAULT_SETTINGS }
   const o = raw
@@ -196,6 +248,8 @@ export function coerce(raw: unknown): Settings {
 
     voiceTargets: coerceVoiceTargets(o.voiceTargets),
 
+    pluginOrigins: coercePluginOrigins(o.pluginOrigins),
+
     sendKey: oneOf(o.sendKey, ['enter', 'ctrl-enter'], d.sendKey),
     notifySound: bool(o.notifySound, d.notifySound),
     highlightMentions: bool(o.highlightMentions, d.highlightMentions),
@@ -213,7 +267,7 @@ const V2_DEFAULT_HOLD_MS = 200
 const V2_DEFAULT_RELEASE_MS = 500
 
 /**
- * Bring a stored payload of any known version to v3. Unknown versions are
+ * Bring a stored payload of any known version to v4. Unknown versions are
  * discarded wholesale (defaults), as the design asks.
  *
  * v1 -> v2: a threshold still at v1's -32 default is taken as never chosen.
@@ -221,9 +275,11 @@ const V2_DEFAULT_RELEASE_MS = 500
  *   list, which no longer exists, so it is dropped (there is no address to
  *   derive); `holdOpenMs` folds into the single release the gate has
  *   (hold + release, capped); every new field takes its default.
+ * v3 -> v4: adds `pluginOrigins` (default []); the old separate localStorage
+ *   list is merged by the store (withLegacyPluginOrigins).
  */
 export function migrate(version: unknown, settings: unknown): Settings {
-  if (version === SCHEMA_VERSION) return coerce(settings)
+  if (version === SCHEMA_VERSION || version === 3) return coerce(settings)
   if (version !== 1 && version !== 2) return { ...DEFAULT_SETTINGS }
   const o: Record<string, unknown> = isObj(settings) ? { ...settings } : {}
   if (version === 1 && o.openThresholdDb === V1_DEFAULT_OPEN_THRESHOLD_DB) o.openThresholdDb = DEFAULT_SETTINGS.openThresholdDb
