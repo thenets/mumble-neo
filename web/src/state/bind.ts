@@ -82,6 +82,9 @@ export function bindEngine(engine: AppEngine, kind: EngineKind = 'real'): () => 
       const me = selfUser(appStore.get())
       if (me) talking.set(me.session, l.open && !me.selfMute && !me.selfDeaf && !me.mute && !me.suppress)
     }),
+    engine.on('restoreFailed', (f) => {
+      toastResult({ ok: false, error: f.error }, f.what)
+    }),
     engine.on('stats', (stats) => {
       statsStore.set(stats)
     }),

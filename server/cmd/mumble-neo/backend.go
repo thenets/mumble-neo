@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"log/slog"
+	"time"
 
 	"github.com/mumble-neo/server/internal/config"
 	"github.com/mumble-neo/server/internal/session"
@@ -48,12 +49,18 @@ type BackendFactory func(ctx context.Context, env BackendEnv) (Backend, error)
 var newBackend BackendFactory = newSessionBackend
 
 func newSessionBackend(ctx context.Context, env BackendEnv) (Backend, error) {
-	return session.Start(ctx, session.Options{
+	m, err := session.Start(ctx, session.Options{
 		Config:        env.Config,
 		Version:       env.Version,
 		Authenticated: env.Authenticated,
 		Logger:        env.Logger,
+		Blobs:         session.Blobs{},
 	})
+	if err != nil {
+		return nil, err
+	}
+	go session.RunBlobGC(ctx, m, time.Hour)
+	return m, nil
 }
 
 var _ Backend = (*session.Manager)(nil)

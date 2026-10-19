@@ -137,7 +137,18 @@ async function until(f: () => boolean, ms = 3000): Promise<void> {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 /** Serve the handshake and snapshot on transport index; returns it. */
-async function serve(h: H, index: number, session: number, self: Record<string, unknown> = {}): Promise<FakeTransport> {
+const CHANNELS = [
+  { channelId: 1, parent: 0, name: 'Lobby' },
+  { channelId: 2, parent: 0, name: 'Games' },
+]
+
+async function serve(
+  h: H,
+  index: number,
+  session: number,
+  self: Record<string, unknown> = {},
+  channels: { channelId: number; parent: number; name: string }[] = CHANNELS,
+): Promise<FakeTransport> {
   await until(() => h.transports.length > index)
   const t = h.transports[index]!
   expect((await t.next()).msg.case).toBe('hello')
@@ -145,8 +156,7 @@ async function serve(h: H, index: number, session: number, self: Record<string, 
   expect((await t.next()).msg.case).toBe('authenticate')
   t.push({ msg: { case: 'serverConfig', value: { serverName: 'S', maxBandwidth: 72000, maxVoiceDatagram: 1000 } } })
   t.push({ msg: { case: 'channelState', value: { channelId: 0, name: 'Root' } } })
-  t.push({ msg: { case: 'channelState', value: { channelId: 1, parent: 0, name: 'Lobby' } } })
-  t.push({ msg: { case: 'channelState', value: { channelId: 2, parent: 0, name: 'Games' } } })
+  for (const c of channels) t.push({ msg: { case: 'channelState', value: c } })
   t.push({ msg: { case: 'userState', value: { session, name: 'me', channelId: 0, ...self } } })
   t.push({ msg: { case: 'userState', value: { session: 50, name: 'alice', channelId: 0 } } })
   t.push({ stateVersion: 5n, msg: { case: 'serverSync', value: { session } } })
@@ -257,11 +267,20 @@ describe('EngineCore sync', () => {
     const t1 = await serve(h, 1, 9)
     const again = await written(t1)
     const byCase = (c: string) => again.filter((m) => m.msg.case === c).map((m) => m.msg.value as unknown as Record<string, unknown>)
-    expect(byCase('userState')).toEqual([
-      expect.objectContaining({ selfMute: true, selfDeaf: false, listeningAdd: [1], pluginContext: new TextEncoder().encode('game'), pluginIdentity: 'p1' }),
-      expect.objectContaining({ channelId: 2 }),
-    ])
-    expect(byCase('voiceTarget')).toEqual([expect.objectContaining({ id: 2 })])
+    // Self flags, plugin context and listens go in separate requests, so a
+    // rejected listen cannot take the self-mute down with it.
+    const states = byCase('userState')
+    expect(states).toHaveLength(4)
+    expect(states[0]).toMatchObject({ selfMute: true, selfDeaf: false, listeningAdd: [] })
+    expect(states[0]!.pluginContext).toBeUndefined()
+    expect(states[1]).toMatchObject({ pluginContext: new TextEncoder().encode('game'), pluginIdentity: 'p1', listeningAdd: [] })
+    expect(states[1]!.selfMute).toBeUndefined()
+    expect(states[2]).toMatchObject({ listeningAdd: [1] })
+    expect(states[2]!.selfMute).toBeUndefined()
+    expect(states[3]).toMatchObject({ channelId: 2 })
+    // Voice targets name sessions, which are new after a reconnect: bind.ts
+    // re-resolves them by fingerprint, the engine must not replay stale ids.
+    expect(byCase('voiceTarget')).toEqual([])
     expect(byCase('tokens')).toEqual([expect.objectContaining({ tokens: ['tok'] })])
     expect(h.encoders).toBe(2)
 
@@ -272,6 +291,78 @@ describe('EngineCore sync', () => {
     await until(() => t1.datagrams.length > 0)
     const v = decodeClientVoice(t1.datagrams[0]!)
     expect(v).toMatchObject({ seq: 100, target: 0, terminator: false, pos: { x: 1, y: 2, z: 3 } })
+  })
+})
+
+describe('EngineCore listen restore', () => {
+  type Req = { req: number; value: Record<string, unknown> }
+  async function userStates(t: FakeTransport): Promise<Req[]> {
+    return (await written(t))
+      .filter((m) => m.msg.case === 'userState')
+      .map((m) => ({ req: m.req, value: m.msg.value as unknown as Record<string, unknown> }))
+  }
+  const deny = (t: FakeTransport, req: number, channelId: number) =>
+    t.push({ req, msg: { case: 'result', value: { code: 1, permission: 0x800n, channelId } } })
+  const ok = (t: FakeTransport, req: number) => t.push({ req, msg: { case: 'result', value: { code: 0 } } })
+
+  async function listeningTo(channels: number[]) {
+    h.core.connect({ address: 'e.test:1', name: 'me' })
+    const t0 = await serve(h, 0, 7)
+    await written(t0)
+    t0.push({ stateVersion: 6n, msg: { case: 'userState', value: { session: 7, listeningAdd: channels } } })
+    await until(() => h.of('event').some((e) => e.kind === 'userState'))
+    t0.end(205)
+    await until(() => h.core.status().phase === 'reconnecting')
+    h.core.retryNow()
+  }
+
+  it('drops listens whose channel id now names a different channel', async () => {
+    await listeningTo([1, 2])
+    // The server restarted: id 1 is reused for another channel.
+    const t1 = await serve(h, 1, 9, {}, [
+      { channelId: 1, parent: 0, name: 'Lounge' },
+      { channelId: 2, parent: 0, name: 'Games' },
+    ])
+    const states = await userStates(t1)
+    expect(states.map((s) => s.value.listeningAdd)).toEqual([[2]])
+  })
+
+  it('keeps self-mute when a listen is rejected, prunes the rejected one and reports it', async () => {
+    h.core.setTransmit({ selfMute: true })
+    await listeningTo([1, 2])
+    const t1 = await serve(h, 1, 9)
+    const [self, listen] = await userStates(t1)
+    expect(self!.value).toMatchObject({ selfMute: true, listeningAdd: [] })
+    expect(listen!.value).toMatchObject({ listeningAdd: [1, 2] })
+    ok(t1, self!.req)
+    deny(t1, listen!.req, 2)
+    // The batch failed: each listen is retried alone, and only the denied one is dropped.
+    const retries = await userStates(t1)
+    expect(retries.map((r) => r.value.listeningAdd)).toEqual([[1], [2]])
+    ok(t1, retries[0]!.req)
+    deny(t1, retries[1]!.req, 2)
+    await until(() => h.of('restoreFailed').length > 0)
+    expect(h.of('restoreFailed')).toEqual([
+      { what: 'Listening to “Games” again', error: expect.objectContaining({ code: 'permission-denied', channel: 2 }) },
+    ])
+
+    // Next reconnect only tries channel 1.
+    t1.end(205)
+    await until(() => h.core.status().phase === 'reconnecting')
+    h.core.retryNow()
+    const t2 = await serve(h, 2, 11)
+    const again = await userStates(t2)
+    expect(again.map((s) => s.value.listeningAdd)).toEqual([[], [1]])
+  })
+
+  it('reports a rejected self-mute restore', async () => {
+    h.core.setTransmit({ selfMute: true })
+    h.core.connect({ address: 'e.test:1', name: 'me' })
+    const t = await serve(h, 0, 7)
+    const [self] = await userStates(t)
+    t.push({ req: self!.req, msg: { case: 'result', value: { code: 1, permission: 0x10n, channelId: 0 } } })
+    await until(() => h.of('restoreFailed').length > 0)
+    expect(h.of('restoreFailed')[0]).toMatchObject({ what: 'Restoring your mute/deafen state' })
   })
 })
 
@@ -362,6 +453,18 @@ describe('EngineCore voice in', () => {
     t.end(205)
     await until(() => h.core.status().phase === 'reconnecting')
     expect(h.of('releaseSpeaker')).toEqual([{ session: 50 }, { session: 51 }])
+  })
+})
+
+describe('EngineCore capture port', () => {
+  it('ends the old capture processor when a new port replaces it, and on dispose', () => {
+    const a = capturePort()
+    const b = capturePort()
+    h.core.attachCapturePort(a.port)
+    h.core.attachCapturePort(b.port)
+    expect(a.sent).toEqual([{ t: 'start' }, { t: 'dispose' }])
+    h.core.dispose()
+    expect(b.sent.at(-1)).toEqual({ t: 'dispose' })
   })
 })
 
@@ -468,6 +571,11 @@ describe('public API', () => {
     now += 1000
     api.sendPluginData({ id: 'x', data: new Uint8Array([1]) }) // default: my channel
     expect(sent.at(-1)).toMatchObject({ type: 'pluginData', dataId: 'x', receivers: [2, 3] })
+
+    // Orientation goes to the engine itself (part of the Engine contract).
+    const orient = vi.spyOn(e, 'setOrientation')
+    api.setPosition({ x: 1, y: 2, z: 3 }, { forward: { x: 1, y: 0, z: 0 } })
+    expect(orient).toHaveBeenCalledWith({ x: 1, y: 0, z: 0 }, { x: 0, y: 1, z: 0 })
     uninstall()
     e.dispose()
   })

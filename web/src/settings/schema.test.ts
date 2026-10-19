@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { coerce, coerceVoiceTargets, DEFAULT_SETTINGS, migrate, SCHEMA_VERSION } from './schema'
+import { coerce, coercePluginOrigins, coerceVoiceTargets, DEFAULT_SETTINGS, migrate, SCHEMA_VERSION, withLegacyPluginOrigins } from './schema'
 import { coerceLocalVolumes } from './localVolumes'
 
 /** A v2 payload as the old client wrote it (every field, defaults included). */
@@ -24,9 +24,9 @@ const V2 = {
   alwaysShowMembers: true,
 }
 
-describe('settings schema v3', () => {
-  it('is version 3 and coerces garbage to defaults', () => {
-    expect(SCHEMA_VERSION).toBe(3)
+describe('settings schema v4', () => {
+  it('is version 4 and coerces garbage to defaults', () => {
+    expect(SCHEMA_VERSION).toBe(4)
     expect(coerce(null)).toEqual(DEFAULT_SETTINGS)
     expect(coerce('nope')).toEqual(DEFAULT_SETTINGS)
     expect(coerce([1, 2])).toEqual(DEFAULT_SETTINGS)
@@ -49,20 +49,51 @@ describe('settings schema v3', () => {
     expect(s.jitterMaxMs).toBe(220)
   })
 
-  it('round-trips a full v3 payload unchanged', () => {
-    const v3 = {
+  it('round-trips a full v4 payload unchanged', () => {
+    const v4 = {
       ...DEFAULT_SETTINGS,
       displayName: 'Bo',
       defaultAddress: 'voice.example:8443',
       jitterMinMs: 60,
       jitterMaxMs: 400,
       voiceTargets: [{ id: 1, label: 'Shout', key: 'KeyF', targets: [{ currentChannel: true, children: true }] }],
+      pluginOrigins: ['https://game.example', '*'],
     }
-    expect(migrate(3, JSON.parse(JSON.stringify(v3)))).toEqual(v3)
+    expect(migrate(4, JSON.parse(JSON.stringify(v4)))).toEqual(v4)
   })
 })
 
-describe('settings migration v2 -> v3', () => {
+describe('plugin origins', () => {
+  it('defaults to none and keeps only well-formed origins', () => {
+    expect(DEFAULT_SETTINGS.pluginOrigins).toEqual([])
+    expect(coerce({}).pluginOrigins).toEqual([])
+    expect(coercePluginOrigins('x')).toEqual([])
+    expect(
+      coercePluginOrigins(['https://a.example', 'https://a.example', 'http://b.test:8080', 'https://c.example/path', 'nope', 3, '*']),
+    ).toEqual(['https://a.example', 'http://b.test:8080', '*'])
+  })
+
+  it('migrates v3 with no origins', () => {
+    const v3 = { ...DEFAULT_SETTINGS } as Record<string, unknown>
+    delete v3.pluginOrigins
+    expect(migrate(3, v3)).toEqual(DEFAULT_SETTINGS)
+  })
+
+  it('takes the legacy localStorage list once', () => {
+    const s = { ...DEFAULT_SETTINGS }
+    expect(withLegacyPluginOrigins(s, null)).toBe(s)
+    expect(withLegacyPluginOrigins(s, 'not json')).toBe(s)
+    expect(withLegacyPluginOrigins(s, '["https://g.example", 5]').pluginOrigins).toEqual(['https://g.example'])
+    // Settings that already have origins win, merged without duplicates.
+    const has = { ...s, pluginOrigins: ['https://g.example'] }
+    expect(withLegacyPluginOrigins(has, '["https://g.example","https://h.example"]').pluginOrigins).toEqual([
+      'https://g.example',
+      'https://h.example',
+    ])
+  })
+})
+
+describe('settings migration v2 -> v4', () => {
   it('keeps every carried-over field', () => {
     const s = migrate(2, V2)
     expect(s).toMatchObject({
@@ -101,6 +132,7 @@ describe('settings migration v2 -> v3', () => {
     expect(s.jitterMinMs).toBe(DEFAULT_SETTINGS.jitterMinMs)
     expect(s.jitterMaxMs).toBe(DEFAULT_SETTINGS.jitterMaxMs)
     expect(s.voiceTargets).toEqual([])
+    expect(s.pluginOrigins).toEqual([])
   })
 
   it('still carries v1 forward, fixing its shut-gate threshold', () => {

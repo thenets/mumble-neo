@@ -66,8 +66,23 @@ class FakeWT {
     this.bidis.push({ chunks: out.chunks, push: (b) => ctl.enqueue(b) })
     return { readable, writable: out.ws }
   }
+  /** Client-opened uni streams: what was written, and a way to reset each one. */
+  readonly unisOut: { chunks: Uint8Array[]; reset: () => void }[] = []
   async createUnidirectionalStream() {
-    return sink().ws
+    const chunks: Uint8Array[] = []
+    let ctl!: WritableStreamDefaultController
+    const ws = new WritableStream<Uint8Array>(
+      { start: (c) => void (ctl = c), write: (c) => void chunks.push(c) },
+      new CountQueuingStrategy({ highWaterMark: 16 }),
+    )
+    this.unisOut.push({ chunks, reset: () => ctl.error(new Error('stream reset')) })
+    return ws
+  }
+  /** An incoming uni stream the test feeds chunk by chunk. */
+  uniOpen() {
+    let ctl!: ReadableStreamDefaultController<Uint8Array>
+    this.uniIn.enqueue(new ReadableStream({ start: (c) => void (ctl = c) }))
+    return ctl
   }
   datagram(d: Uint8Array) {
     this.dgIn.enqueue(d)
@@ -132,6 +147,66 @@ describe('openSession', () => {
     wt.serverClose(201, 'bye')
     expect(await t.closed).toMatchObject({ code: 'kicked', message: 'bye', retriable: false })
     expect(t.sendDatagram(new Uint8Array(1))).toBe(false)
+  })
+
+  it('skips an oversize fallback body and keeps reading the stream', async () => {
+    const p = openSession(INFO, { WebTransport: WT })
+    const wt = FakeWT.last
+    wt.open()
+    const t = await p
+    const got: number[][] = []
+    t.onDatagram((d) => got.push([...d]))
+    const big = new Uint8Array(5000).fill(7)
+    // uvarint(5000) = 0x88 0x27
+    const s = wt.uniOpen()
+    s.enqueue(Uint8Array.of(0x13, 0x88, 0x27, ...big.subarray(0, 100)))
+    s.enqueue(big.subarray(100))
+    s.enqueue(encodeFrame(Uint8Array.of(8)))
+    await flush()
+    expect(got).toEqual([[8]])
+  })
+
+  it('reads a replacement server fallback stream after the first one fails', async () => {
+    const p = openSession(INFO, { WebTransport: WT })
+    const wt = FakeWT.last
+    wt.open()
+    const t = await p
+    const got: number[][] = []
+    t.onDatagram((d) => got.push([...d]))
+    const s1 = wt.uniOpen()
+    s1.enqueue(Uint8Array.of(0x13, ...encodeFrame(Uint8Array.of(1))))
+    await flush()
+    s1.error(new Error('reset by peer'))
+    await flush()
+    const s2 = wt.uniOpen()
+    s2.enqueue(Uint8Array.of(0x13, ...encodeFrame(Uint8Array.of(2))))
+    await flush()
+    s2.enqueue(encodeFrame(Uint8Array.of(3)))
+    await flush()
+    expect(got).toEqual([[1], [2], [3]])
+  })
+
+  it('opens a replacement c->s fallback stream when the current one is reset', async () => {
+    const p = openSession(INFO, { WebTransport: WT })
+    const wt = FakeWT.last
+    wt.open()
+    const t = await p
+    expect(t.sendFallback(Uint8Array.of(1))).toBe(false) // opens lazily
+    await flush()
+    expect(t.sendFallback(Uint8Array.of(2))).toBe(true)
+    await flush()
+    expect(wt.unisOut).toHaveLength(1)
+    expect(wt.unisOut[0]!.chunks).toEqual([Uint8Array.of(0x03), Uint8Array.of(1, 2)])
+
+    // The server resets it while idle (STOP_SENDING): the next sends reopen.
+    wt.unisOut[0]!.reset()
+    await flush()
+    t.sendFallback(Uint8Array.of(3))
+    await flush()
+    expect(t.sendFallback(Uint8Array.of(4))).toBe(true)
+    await flush()
+    expect(wt.unisOut).toHaveLength(2)
+    expect(wt.unisOut[1]!.chunks).toEqual([Uint8Array.of(0x03), Uint8Array.of(1, 4)])
   })
 
   it('drops datagrams when the writer has no room', async () => {

@@ -7,7 +7,9 @@
 // port (the engine worker) as a transferred Float32Array.
 //
 // Idle until it receives { t: 'start' }; { t: 'stop' } pauses it again and
-// drops the partial frame.
+// drops the partial frame. { t: 'dispose' }, or losing its input after having
+// had one (graph.stopCapture disconnected the source), ends it: process()
+// returns false so the browser can collect it.
 
 import {
   CAPTURE_PROCESSOR,
@@ -27,6 +29,8 @@ class CaptureProcessor extends AudioWorkletProcessor implements SampleSink {
   private sumSq = 0
   private clip = false
   private running = false
+  private ended = false
+  private hadInput = false
   private readonly resampler: PushResampler | null
   private readonly mono = new Float32Array(128)
 
@@ -38,7 +42,11 @@ class CaptureProcessor extends AudioWorkletProcessor implements SampleSink {
     this.resampler = sampleRate === SAMPLE_RATE ? null : new PushResampler(sampleRate / SAMPLE_RATE)
     this.port.onmessage = (ev: MessageEvent<CaptureIn>) => {
       if (ev.data?.t === 'start') this.running = true
-      else if (ev.data?.t === 'stop') {
+      else if (ev.data?.t === 'dispose') {
+        this.running = false
+        this.ended = true
+        this.port.onmessage = null
+      } else if (ev.data?.t === 'stop') {
         this.running = false
         this.fill = 0
         this.sumSq = 0
@@ -71,9 +79,15 @@ class CaptureProcessor extends AudioWorkletProcessor implements SampleSink {
   }
 
   process(inputs: Float32Array[][]): boolean {
-    if (!this.running) return true
+    if (this.ended) return false
     const input = inputs[0]
-    if (!input || input.length === 0) return true // not connected
+    if (!input || input.length === 0) {
+      // Not connected yet, or the source was disconnected for good.
+      if (this.hadInput) this.ended = true
+      return !this.ended
+    }
+    this.hadInput = true
+    if (!this.running) return true
     let src = input[0]!
     const n = src.length
     if (input.length > 1) {
