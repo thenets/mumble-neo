@@ -1,81 +1,67 @@
 /**
- * The connection line under your name in the bottom bar.
+ * The connection line under your name in the voice bar (.user-tile-sub).
  *
- * Regression: it read "connecting… · connecting…" forever, even with media
- * flowing, because App only handed the tile its stats while the diagnostics
- * panel was open and the tile renders "no stats" as "connecting…". Once the
- * page HAS stats, the line must say what they say: "connected" or "not
- * connected", never "connecting…", and it must not repeat a one-part label
- * as "connecting… · connecting…". That holds whether or not ICE succeeds on
- * the machine running the test, so this does not depend on the network.
+ * Once the page has stats it must say what they say: "connected" while the
+ * debug hook reports a live session, never "connecting…", and never a
+ * one-part label repeated ("connected · connected"). And when the server goes
+ * away it must stop saying "connected": with run.sh's server control, the
+ * server is stopped and the line has to change to "reconnecting" (and then
+ * come back when the server does).
  *
- * Usage (needs a gateway and a murmur running):
- *   [MUMBLE_PASSWORD=...] node status-test.mjs [--url http://127.0.0.1:8080]
+ * Usage:
+ *   [MUMBLE_PASSWORD=...] node status-test.mjs [--url https://host:port/]
+ *   E2E_TARGET=../status-test.mjs integration/run.sh   (make test-status)
  */
-import { chromium } from 'playwright'
+import { Harness, parseArgs, RUN, serverCtl, sleep } from './integration/harness.mjs'
 
-const args = process.argv.slice(2)
-const flag = (name, fallback) => {
-  const i = args.indexOf(`--${name}`)
-  return i >= 0 && args[i + 1] ? args[i + 1] : fallback
-}
-const URL = flag('url', 'http://127.0.0.1:8080')
-// For a server behind a password; from the environment, never a flag.
-const SERVER_PASSWORD = process.env.MUMBLE_PASSWORD ?? ''
+const args = parseArgs()
 
-const browser = await chromium.launch({
-  args: [
-    '--use-fake-device-for-media-stream',
-    '--use-fake-ui-for-media-stream',
-    ...(URL.startsWith('https://') ? ['--ignore-certificate-errors'] : []),
-  ],
-})
+async function main() {
+  const h = new Harness({ ...args, voices: [] })
+  await h.requireServer()
+  console.log(`status line test against ${h.url}`)
 
-let failures = 0
-try {
-  const ctx = await browser.newContext({
-    permissions: ['microphone'],
-    ignoreHTTPSErrors: true,
-    viewport: { width: 1280, height: 900 },
-  })
-  const page = await ctx.newPage()
-  await page.goto(URL, { waitUntil: 'domcontentloaded' })
-  await page.waitForSelector('#display-name', { timeout: 20000 })
-  if (SERVER_PASSWORD) await page.fill('#server-password', SERVER_PASSWORD)
-  await page.fill('#display-name', `st${Date.now().toString(36).slice(-4)}`)
-  await page.click('button[type=submit]')
-  await page.waitForSelector('.workspace', { timeout: 30000 })
+  const p = await h.join({ name: `st${RUN}` })
+  await h.statsFlowing(p, 15000)
+  await sleep(1500)
 
-  // The tile polls every 2 s; wait until the page has actually received stats.
-  await page.waitForFunction(() => window.__mumbleNeo?.stats != null, null, { timeout: 15000 })
-  // One more poll so the tile has had a chance to render what arrived.
-  await page.waitForTimeout(2500)
+  const tile = () => p.page.locator('.user-tile-sub').innerText().then((t) => t.replace(/\s+/g, ' ').trim()).catch(() => '')
+  const stats = await p.stats()
+  const line = await tile()
+  console.log(`   stats.connected=${stats?.connected}, tile reads ${JSON.stringify(line)}`)
+  const want = stats?.connected ? /^connected/ : /^not connected/
+  h.check('the connection line reflects the stats', !/connecting/.test(line) && want.test(line), line)
+  h.check('the connection line does not repeat itself', !/^(.+) · \1$/.test(line), line)
 
-  const stats = await page.evaluate(() => window.__mumbleNeo.stats)
-  const line = (await page.locator('.user-tile-sub').innerText()).trim()
-  const want = stats.connected ? /^connected/ : /^not connected/
+  const ctl = serverCtl()
+  if (ctl) {
+    console.log('\n  the server goes away')
+    ctl('kill')
+    const gone = await p.page
+      .waitForFunction(() => /reconnecting|not connected/.test(document.querySelector('.user-tile-sub')?.textContent ?? ''), null, { timeout: 30000 })
+      .then(() => true)
+      .catch(() => false)
+    h.check('the line stops saying connected once the server is gone', gone, await tile())
+    const hook = await p.hook()
+    h.check('the debug hook agrees', hook?.phase !== 'connected' && hook?.stats?.connected === false, `phase=${hook?.phase} connected=${hook?.stats?.connected}`)
 
-  console.log(`  stats.connected=${stats.connected}, tile reads: ${JSON.stringify(line)}`)
-  if (/connecting/.test(line) || !want.test(line)) {
-    console.log(`  FAIL  connection line does not reflect stats (want ${want})`)
-    failures++
+    ctl('start')
+    const back = await p.page
+      .waitForFunction(() => /^connected/.test(document.querySelector('.user-tile-sub')?.textContent?.trim() ?? ''), null, { timeout: 45000 })
+      .then(() => true)
+      .catch(() => false)
+    h.check('it reads connected again once the server is back', back, await tile())
   } else {
-    console.log('  ok    connection line reflects stats')
+    console.log('   (no E2E_SERVER_CTL: skipping the server-gone case)')
   }
-  // The tile splits "connected · 12ms to server" to drop the first word when
-  // narrow; a one-part label must not come out as "connected · connected".
-  if (/^(.+) · \1$/.test(line)) {
-    console.log(`  FAIL  connection line repeats itself`)
-    failures++
-  } else {
-    console.log('  ok    connection line does not repeat itself')
-  }
-} finally {
-  await browser.close()
+
+  const errs = h.pageErrors(/WebTransport|connection|closed|session/i)
+  for (const e of errs.slice(0, 8)) console.log(`   ! ${e}`)
+  h.check('no unexpected browser errors', errs.length === 0, `${errs.length} errors`)
+  await h.finish('the connection line tells the truth.')
 }
 
-if (failures) {
-  console.log(`\nFAIL: ${failures} check(s) failed`)
+main().catch((err) => {
+  console.error(err)
   process.exit(1)
-}
-console.log('\nPASS')
+})

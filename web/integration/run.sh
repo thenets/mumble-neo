@@ -139,6 +139,7 @@ export E2E_SERVER_CTL="$ctl"
 # Reachable on the address the browsers will use, not just loopback.
 curl -fsSk "${E2E_URL}healthz" >/dev/null 2>&1 || die "the server answers on 127.0.0.1 but not on $E2E_URL"
 
+export NODE_NO_WARNINGS=1
 target="${E2E_TARGET:-voice-e2e.mjs}"
 log "running $target against $E2E_URL"
 cd "$root/web/integration"
