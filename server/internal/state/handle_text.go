@@ -17,7 +17,8 @@ const maxAttachments = 16
 
 // handleTextMessage handles TextMessageSend: TextMessage permission per
 // target channel / recipient's channel (every channel of a tree), length
-// limit (TEXT_TOO_LONG), attachment hashes passed through (32 bytes each);
+// limit (TEXT_TOO_LONG), attachment hashes (32 bytes each) that must name
+// stored blobs (checkAttachments, NOT_FOUND) and are passed through;
 // delivers TextMessage to the resolved recipients, never back to the
 // sender. The per-session message rate limit is applied by the session
 // layer before the request reaches the actor.
@@ -85,8 +86,12 @@ func (a *Actor) handleTextMessage(k *call, m *pb.TextMessageSend) *Status {
 		}
 	}
 	delete(to, k.c.session)
+	// Every attachment must name a stored blob (NOT_FOUND otherwise).
+	if st := a.checkAttachments(k.c, m.Attachments); st != nil {
+		return st
+	}
 
-	msg := &pb.ServerMessage{Msg: &pb.ServerMessage_Text{Text: &pb.TextMessage{
+	msg :=&pb.ServerMessage{Msg: &pb.ServerMessage_Text{Text: &pb.TextMessage{
 		Actor:       uint32(k.c.session),
 		Sessions:    m.Sessions,
 		ChannelIds:  m.ChannelIds,
