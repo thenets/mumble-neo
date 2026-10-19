@@ -276,8 +276,15 @@ muted, self-muted or suppressed senders are dropped.
 
 ### Sequence numbers
 
-`seq` counts **10 ms units** of audio (a 20 ms Opus frame adds 2) and wraps at
-16 bits. Compare with RFC 1982 serial arithmetic (`a` before `b` when
+Every voice frame is **one 20 ms Opus packet**: the server drops a payload
+whose duration (from its TOC, RFC 6716 §3.1) is anything but 20 ms. A packet
+of two 10 ms frames or four 5 ms frames is still 20 ms and is accepted; a
+10 ms, 40 ms or 60 ms packet is not. A terminator may have an empty payload;
+a non-empty one follows the same rule.
+
+`seq` counts **10 ms units** of audio, so it always advances by **2** per
+frame, and wraps at 16 bits. Both copies of a terminator carry the same
+`seq` (the next value after the spurt's last frame). Compare with RFC 1982 serial arithmetic (`a` before `b` when
 `int16(a - b) < 0`; a distance of exactly 32768 is neither before nor after).
 A new talk spurt may start at any value.
 

@@ -3,7 +3,6 @@ package voice
 import (
 	"errors"
 	"sync"
-	"time"
 
 	"github.com/mumble-neo/server/internal/model"
 	"github.com/mumble-neo/server/internal/opus"
@@ -76,7 +75,7 @@ func (s *scratch) get(v *wire.ClientVoice, ctx uint8, sender model.SessionID, ke
 //
 // Checks, in order: wire format (wire errors), sender known
 // (ErrUnknownSender), sender not muted / self-muted / deafened / self-deafened /
-// suppressed (ErrCannotTransmit), payload a 10 or 20 ms Opus packet, or
+// suppressed (ErrCannotTransmit), payload a 20 ms Opus packet, or
 // empty with the terminator flag (ErrBadOpus), target defined
 // (ErrNoSuchTarget), bandwidth (ErrBandwidth). Target 0 reaches the sender's
 // channel, linked channels where the sender has Speak and their listeners;
@@ -106,7 +105,7 @@ func (r *Router) Route(from model.SessionID, body []byte) error {
 	}
 	if len(v.Opus) > 0 || !v.Terminator {
 		d, err := opus.Duration(v.Opus)
-		if err != nil || (d != 10*time.Millisecond && d != 20*time.Millisecond) {
+		if err != nil || d != FrameDuration {
 			r.badOpus.Add(1)
 			return ErrBadOpus
 		}

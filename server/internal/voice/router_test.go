@@ -586,9 +586,11 @@ func TestRouteOpusTOC(t *testing.T) {
 		err  error
 	}{
 		{"CELT 20ms", body(false, 31<<3, 1), nil},
-		{"CELT 10ms", body(false, 30<<3, 1), nil},
+		{"CELT 10ms", body(false, 30<<3, 1), ErrBadOpus},
 		{"SILK 20ms", body(false, 9<<3, 1), nil},
-		{"hybrid 10ms", body(false, 14<<3, 1), nil},
+		{"hybrid 10ms", body(false, 14<<3, 1), ErrBadOpus},
+		{"SILK 10ms", body(false, 8<<3, 1), ErrBadOpus},
+		{"terminator, 10ms", body(true, 30<<3), ErrBadOpus},
 		{"two 10ms frames", body(false, 30<<3|1, 1, 2), nil},
 		{"four 5ms frames", body(false, 29<<3|3, 4), nil},
 		{"terminator, empty", body(true), nil},

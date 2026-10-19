@@ -11,6 +11,7 @@ package voice
 
 import (
 	"errors"
+	"time"
 	"sync/atomic"
 
 	"github.com/mumble-neo/server/internal/model"
@@ -29,10 +30,14 @@ var (
 	ErrNoSuchTarget = errors.New("voice: undefined voice target")
 	// ErrBandwidth: the sender exceeded max_bandwidth.
 	ErrBandwidth = errors.New("voice: bandwidth exceeded")
-	// ErrBadOpus: the payload is not a 10 or 20 ms Opus packet (or is empty
+	// ErrBadOpus: the payload is not a 20 ms Opus packet (or is empty
 	// without the terminator flag).
-	ErrBadOpus = errors.New("voice: opus packet is not 10 or 20 ms")
+	ErrBadOpus = errors.New("voice: opus packet is not 20 ms")
 )
+
+// FrameDuration is the only Opus packet duration the protocol carries: every
+// voice frame is 20 ms, so seq always advances by 2 (10 ms units) per frame.
+const FrameDuration = 20 * time.Millisecond
 
 // ErrDatagramTooLarge is what a Sink's SendDatagram returns (or wraps, for
 // errors.Is) when the connection's current datagram limit is below len(b),
