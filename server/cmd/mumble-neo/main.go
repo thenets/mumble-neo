@@ -5,7 +5,8 @@
 //	mumble-neo [flags]                 run the server
 //	mumble-neo -version                print the version
 //	mumble-neo -healthcheck            probe /healthz (container health checks)
-//	mumble-neo admin grant <fp>        give an identity superuser rights offline
+//	mumble-neo admin grant <fp>        add an identity to the root admin group offline (admin.go)
+//	mumble-neo admin users             list registered users offline
 //
 // Every flag can also be set as MUMBLE_NEO_<NAME> (see env.go).
 //
@@ -17,7 +18,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -61,10 +61,4 @@ func run(args []string) error {
 		Commit:         commit,
 		ACMEHTTPListen: *acmeHTTPListen,
 	})
-}
-
-// runAdmin implements offline admin subcommands against -data-dir.
-func runAdmin(args []string) error {
-	// TODO(Wave 3, registration agent): `admin grant <fingerprint>`.
-	return errors.New("admin subcommands are not implemented yet")
 }
