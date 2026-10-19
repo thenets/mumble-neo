@@ -221,3 +221,39 @@ func TestSPANotBuilt(t *testing.T) {
 		t.Error("Alt-Svc sent although none configured")
 	}
 }
+
+// Every page the SPA handler serves carries a Content-Security-Policy, so a
+// hostile server's attachment or message cannot run script in our origin.
+func TestSPASecurityHeaders(t *testing.T) {
+	built := newTestHandler(t, nil)
+	notBuilt := newTestHandler(t, func(o *Options) { o.Static = fstest.MapFS{".gitkeep": {}} })
+	for _, c := range []struct {
+		h    http.Handler
+		path string
+	}{{built, "/"}, {built, "/channel/3"}, {built, "/assets/app-abc12.js"}, {notBuilt, "/"}} {
+		w := do(c.h, http.MethodGet, c.path, "")
+		csp := w.Header().Get("Content-Security-Policy")
+		for _, want := range []string{
+			"default-src 'self'", "script-src 'self'", "worker-src 'self' blob:",
+			"connect-src 'self' https:", "img-src 'self' blob: data:", "media-src 'self' blob:",
+			"style-src 'self'", "frame-ancestors 'self'", "base-uri 'none'", "object-src 'none'",
+		} {
+			if !strings.Contains(csp, want) {
+				t.Errorf("%s: CSP %q lacks %q", c.path, csp, want)
+			}
+		}
+		if strings.Contains(csp, "unsafe") {
+			t.Errorf("%s: CSP %q allows unsafe sources", c.path, csp)
+		}
+		if got := w.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+			t.Errorf("%s: X-Content-Type-Options %q", c.path, got)
+		}
+		if got := w.Header().Get("Referrer-Policy"); got != "no-referrer" {
+			t.Errorf("%s: Referrer-Policy %q", c.path, got)
+		}
+	}
+	// The not-built page must render under its own policy: no inline styles.
+	if w := do(notBuilt, http.MethodGet, "/", ""); strings.Contains(w.Body.String(), "style=") {
+		t.Error("not-built page uses an inline style the CSP blocks")
+	}
+}

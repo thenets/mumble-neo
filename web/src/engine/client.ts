@@ -62,7 +62,8 @@ export interface ClientEngine extends Engine {
   readonly audio: AudioGraph | null
 }
 
-class RpcEngine implements ClientEngine {
+/** @internal Exported for tests; the app goes through createEngine(). */
+export class RpcEngine implements ClientEngine {
   private readonly events = new Emitter<EngineEvents>()
   private current: ConnectionStatus = { phase: 'idle' }
   private nextId = 1
@@ -366,7 +367,7 @@ class RpcEngine implements ClientEngine {
     const h = new Uint8Array(hash)
     try {
       const d = await this.call<'fetchBlob'>((id) => ({ t: 'fetchBlob', id, hash: h }))
-      return new Blob([d.bytes as Uint8Array<ArrayBuffer>], { type: d.mime })
+      return new Blob([d.bytes as Uint8Array<ArrayBuffer>], { type: safeBlobType(d.mime) })
     } catch (e) {
       throw rpcToError(e)
     }
@@ -418,6 +419,19 @@ class RpcEngine implements ClientEngine {
   addCleanup(f: () => void): void {
     this.cleanups.push(f)
   }
+}
+
+const SAFE_BLOB_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+
+/**
+ * The type a server-supplied blob gets. The MIME comes from whoever uploaded
+ * the blob, and an object URL is same-origin: text/html or image/svg+xml
+ * opened from one would run script as this app. Only raster images keep
+ * their type; everything else becomes an opaque download.
+ */
+export function safeBlobType(mime: string): string {
+  const m = mime.trim().toLowerCase()
+  return SAFE_BLOB_TYPES.has(m) ? m : 'application/octet-stream'
 }
 
 /** A thrown error carrying the RPC code (e.g. BlobError codes). */

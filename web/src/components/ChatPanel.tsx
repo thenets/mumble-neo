@@ -243,7 +243,9 @@ function Attachment({ hash }: { hash: Uint8Array }) {
   }, [engine, hash])
   if (state === null) return <span className="attachment is-loading">Loading attachment…</span>
   if (state === 'error') return <span className="attachment is-error">Attachment unavailable</span>
-  if (/^image\/(png|jpeg|gif|webp|avif)$/.test(state.mime)) {
+  // fetchBlob only keeps raster image types (safeBlobType); anything else is
+  // application/octet-stream, offered as a download, never as a page.
+  if (/^image\/(png|jpeg|gif|webp)$/.test(state.mime)) {
     return (
       <a className="attachment is-image" href={state.url} target="_blank" rel="noopener noreferrer">
         <img src={state.url} alt="Attachment" loading="lazy" />
@@ -252,7 +254,7 @@ function Attachment({ hash }: { hash: Uint8Array }) {
   }
   return (
     <a className="attachment" href={state.url} download="attachment">
-      Download attachment ({state.mime || 'file'})
+      Download attachment
     </a>
   )
 }
