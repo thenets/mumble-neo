@@ -112,6 +112,9 @@ func (a *Actor) handleUserListUpdate(k *call, m *pb.UserListUpdate) *Status {
 			return st
 		}
 	}
+	if st := a.protectedAccount(k.c, uid); st != nil {
+		return st
+	}
 
 	if m.Remove {
 		if err := a.store().DeleteUser(ctx, uid); err != nil {
@@ -153,6 +156,27 @@ func (a *Actor) handleUserListUpdate(k *call, m *pb.UserListUpdate) *Status {
 	for _, c := range online {
 		c.name = name
 		a.broadcast(userMsg(&pb.UserState{Session: uint32(c.session), Name: &name, Actor: uint32(k.c.session)}))
+	}
+	return nil
+}
+
+// protectedAccount is ADMIN_PROTECTED when account uid holds an
+// -admin-fingerprints key and actor is not a superuser: such an account
+// cannot be renamed, deleted or have keys removed, online or not.
+func (a *Actor) protectedAccount(actor *client, uid model.UserID) *Status {
+	if actor.superUser || len(a.superFPs) == 0 {
+		return nil
+	}
+	ctx, cancel := a.storeCtx()
+	defer cancel()
+	keys, err := a.store().UserKeys(ctx, uid)
+	if err != nil {
+		return storeStatus("list keys", err)
+	}
+	for _, key := range keys {
+		if a.superFPs[store.NormFingerprint(key.Fingerprint)] {
+			return statusf(pb.Code_CODE_ADMIN_PROTECTED, "the account belongs to a protected administrator")
+		}
 	}
 	return nil
 }
@@ -229,6 +253,9 @@ func (a *Actor) handleKeyRemove(k *call, m *pb.KeyRemove) *Status {
 				return st
 			}
 		}
+	}
+	if st := a.protectedAccount(k.c, key.UserID); st != nil {
+		return st
 	}
 	if err := a.store().RemoveKey(ctx, fp); err != nil {
 		if errors.Is(err, store.ErrConflict) {

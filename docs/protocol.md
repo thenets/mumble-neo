@@ -194,7 +194,8 @@ Example: authority `h:1`, challenge `AA×32`, server_id `BB×16`:
 3. `key_link_code` / `admin_bootstrap_token`, when given → `INVALID_LINK_CODE`
 4. registered fingerprint → admitted under the registered name, **skips the password**
 5. server password (unregistered only) → `WRONG_SERVER_PASSWORD`
-6. `-registered-only` → `REGISTERED_ONLY`
+6. `-registered-only` → `REGISTERED_ONLY`; an `-admin-fingerprints` superuser
+   skips 5 and 6
 7. username (`-username-regex`, not a registered user's name, not online) → `INVALID_USERNAME` / `USERNAME_IN_USE`
 8. `-max-users` → `SERVER_FULL`
 
@@ -210,7 +211,9 @@ the root channel's `admin` group; the token is then spent.
 `-admin-fingerprints` grants immutable superuser rights (`PermAll`, cannot be
 kicked, banned or edited). Bans never apply to a superuser's fingerprint or
 address, and `BanListSet` refuses a new entry naming a superuser's
-fingerprint with `CODE_ADMIN_PROTECTED`. `mumble-neo admin grant <fp>` does the same offline.
+fingerprint with `CODE_ADMIN_PROTECTED`. An account holding a superuser's key
+cannot be renamed or deleted (`UserListUpdate`) and none of its keys removed
+(`KeyRemove`) except by a superuser, online or offline (`CODE_ADMIN_PROTECTED`). `mumble-neo admin grant <fp>` does the same offline.
 
 ## 4. Sync
 
