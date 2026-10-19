@@ -1,21 +1,15 @@
 {
+  // The app project (main thread, DOM). `npm run typecheck` also checks
+  // tsconfig.worker.json (engine Worker), tsconfig.worklet.json (AudioWorklet
+  // scope) and tsconfig.node.json (build config). Pure modules (net/varint,
+  // net/framing, net/datagram, audio/{playout,reorder,plc,resample,gate},
+  // contracts/worklet) must compile under all three runtime projects.
+  "extends": "./tsconfig.base.json",
   "compilerOptions": {
-    "target": "ES2022",
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
-    "module": "ESNext",
-    "moduleResolution": "bundler",
     "jsx": "react-jsx",
-    "strict": true,
-    "noUnusedLocals": true,
-    "noUnusedParameters": true,
-    "noFallthroughCasesInSwitch": true,
-    "noUncheckedIndexedAccess": true,
-    "exactOptionalPropertyTypes": false,
-    "verbatimModuleSyntax": true,
-    "skipLibCheck": true,
-    "isolatedModules": true,
-    "noEmit": true,
     "types": ["vite/client"]
   },
-  "include": ["src", "vite.config.ts"]
+  "include": ["src"],
+  "exclude": ["src/**/*.worklet.ts", "src/engine/engine.worker.ts"]
 }

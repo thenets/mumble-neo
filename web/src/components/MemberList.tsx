@@ -1,9 +1,8 @@
-import type { WireUser } from '../net/protocol'
-import { usersInChannel } from '../state/store'
+import { usersInChannel, type UserView } from '../state/store'
 import { Avatar } from './Avatar'
 
 interface Props {
-  users: WireUser[]
+  users: UserView[]
   channel: number
   channelName: string
   speaking: Set<number>
@@ -50,7 +49,7 @@ export function MemberList({ users, channel, channelName, speaking }: Props) {
   )
 }
 
-function MemberRow({ user, speaking }: { user: WireUser; speaking: boolean }) {
+function MemberRow({ user, speaking }: { user: UserView; speaking: boolean }) {
   const badge = user.deaf || user.selfDeaf ? 'deafened' : user.mute || user.selfMute ? 'muted' : null
   const classes = ['member']
   if (badge) classes.push('is-deafened')

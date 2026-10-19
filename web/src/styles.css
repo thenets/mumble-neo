@@ -1,4 +1,7 @@
 /*
+ * Core styles (Wave 2, agent 10: web UI core). Dialog, modal, context menu
+ * and toast styles live in components/dialogs/dialogs.css.
+ *
  * A dark palette in the Discord idiom: near-black chrome, a slightly lighter
  * panel, and one accent colour used sparingly so that the things that change --
  * speaking rings, the active channel, your own state -- actually stand out.

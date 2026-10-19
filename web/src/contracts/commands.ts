@@ -1,0 +1,334 @@
+// Wave 0 owns this file (integrator only).
+//
+// Every request a UI can make of the server, as a discriminated union. The
+// `type` of each command is exactly the ClientMessage oneof case it maps to
+// in neo.proto (contracts.test.ts enforces that the two sets match), so
+// engine/mapping.ts can switch on it. The handshake (hello, authenticate) and
+// ping are the engine's own business and are not commands; blobs go through
+// Engine.fetchBlob / Engine.putBlob.
+//
+// Engine.send never rejects: it resolves with { ok: true, value } or
+// { ok: false, error }. value's type depends on the command (CommandReplies).
+
+import type {
+  AclEntry,
+  AclState,
+  Ban,
+  ChannelId,
+  Group,
+  KeyLinkCode,
+  RegisteredUser,
+  SessionId,
+  UserId,
+  UserStats,
+} from './domain'
+
+/** Change your own state (session omitted / 0) or, with permission, another's. */
+export interface UserStateCommand {
+  type: 'userState'
+  session?: SessionId
+  channel?: ChannelId
+  mute?: boolean
+  deaf?: boolean
+  suppress?: boolean
+  selfMute?: boolean
+  selfDeaf?: boolean
+  prioritySpeaker?: boolean
+  recording?: boolean
+  /** "" clears; long comments go through putBlob('comment'). */
+  comment?: string
+  resetAvatar?: boolean
+  listeningAdd?: ChannelId[]
+  listeningRemove?: ChannelId[]
+  listeningVolume?: Record<ChannelId, number>
+  pluginContext?: Uint8Array
+  pluginIdentity?: string
+}
+
+export interface ChannelCreateCommand {
+  type: 'channelCreate'
+  parent: ChannelId
+  name: string
+  description?: string
+  position?: number
+  temporary?: boolean
+  maxUsers?: number
+}
+
+export interface ChannelUpdateCommand {
+  type: 'channelUpdate'
+  channel: ChannelId
+  parent?: ChannelId
+  name?: string
+  description?: string
+  position?: number
+  maxUsers?: number
+  linksAdd?: ChannelId[]
+  linksRemove?: ChannelId[]
+}
+
+export interface ChannelRemoveCommand {
+  type: 'channelRemove'
+  channel: ChannelId
+}
+
+export interface TextCommand {
+  type: 'text'
+  sessions?: SessionId[]
+  channels?: ChannelId[]
+  trees?: ChannelId[]
+  message: string
+  /** Hashes from putBlob('attachment', ...). */
+  attachments?: Uint8Array[]
+}
+
+export interface VoiceTargetEntry {
+  sessions?: SessionId[]
+  channel?: ChannelId
+  /** Restrict the channel's users to this group. */
+  group?: string
+  links?: boolean
+  children?: boolean
+}
+
+/** Define (or, with targets empty, clear) voice target id 1..30. */
+export interface VoiceTargetCommand {
+  type: 'voiceTarget'
+  id: number
+  targets: VoiceTargetEntry[]
+}
+
+export interface TokensCommand {
+  type: 'tokens'
+  tokens: string[]
+}
+
+export interface PermissionQueryCommand {
+  type: 'permissionQuery'
+  channel: ChannelId
+}
+
+export interface AclGetCommand {
+  type: 'aclGet'
+  channel: ChannelId
+}
+
+/** Replaces the channel's own groups and entries (inherited ones are ignored). */
+export interface AclSetCommand {
+  type: 'aclSet'
+  channel: ChannelId
+  inheritAcls: boolean
+  groups: Group[]
+  acls: AclEntry[]
+}
+
+export interface QueryUsersCommand {
+  type: 'queryUsers'
+  ids?: UserId[]
+  names?: string[]
+}
+
+export interface KickCommand {
+  type: 'kick'
+  session: SessionId
+  reason?: string
+  ban?: boolean
+  /** 0 / absent = permanent (only with ban). */
+  banDurationS?: number
+}
+
+export interface BanListGetCommand {
+  type: 'banListGet'
+}
+
+export interface BanListSetCommand {
+  type: 'banListSet'
+  bans: Ban[]
+}
+
+/** Register a connected user (yourself when session is omitted). */
+export interface RegisterCommand {
+  type: 'register'
+  session?: SessionId
+}
+
+export interface UserListGetCommand {
+  type: 'userListGet'
+}
+
+export interface UserListUpdateCommand {
+  type: 'userListUpdate'
+  userId: UserId
+  name?: string
+  remove?: boolean
+}
+
+export interface KeyLinkCreateCommand {
+  type: 'keyLinkCreate'
+}
+
+export interface KeyListCommand {
+  type: 'keyList'
+  /** Absent = your own account. */
+  userId?: UserId
+}
+
+export interface KeyRemoveCommand {
+  type: 'keyRemove'
+  fingerprint: string
+}
+
+export interface UserStatsGetCommand {
+  type: 'userStatsGet'
+  /** Absent = yourself. */
+  session?: SessionId
+  statsOnly?: boolean
+}
+
+export interface PluginDataCommand {
+  type: 'pluginData'
+  receivers: SessionId[]
+  dataId: string
+  data: Uint8Array
+}
+
+export type ClientCommand =
+  | UserStateCommand
+  | ChannelCreateCommand
+  | ChannelUpdateCommand
+  | ChannelRemoveCommand
+  | TextCommand
+  | VoiceTargetCommand
+  | TokensCommand
+  | PermissionQueryCommand
+  | AclGetCommand
+  | AclSetCommand
+  | QueryUsersCommand
+  | KickCommand
+  | BanListGetCommand
+  | BanListSetCommand
+  | RegisterCommand
+  | UserListGetCommand
+  | UserListUpdateCommand
+  | KeyLinkCreateCommand
+  | KeyListCommand
+  | KeyRemoveCommand
+  | UserStatsGetCommand
+  | PluginDataCommand
+
+export type CommandType = ClientCommand['type']
+
+/** Every command type, for exhaustiveness checks and tests. */
+export const COMMAND_TYPES = [
+  'userState',
+  'channelCreate',
+  'channelUpdate',
+  'channelRemove',
+  'text',
+  'voiceTarget',
+  'tokens',
+  'permissionQuery',
+  'aclGet',
+  'aclSet',
+  'queryUsers',
+  'kick',
+  'banListGet',
+  'banListSet',
+  'register',
+  'userListGet',
+  'userListUpdate',
+  'keyLinkCreate',
+  'keyList',
+  'keyRemove',
+  'userStatsGet',
+  'pluginData',
+] as const satisfies readonly CommandType[]
+
+/** What a successful command resolves with. */
+export interface CommandReplies {
+  userState: void
+  channelCreate: { channel: ChannelId }
+  channelUpdate: void
+  channelRemove: void
+  text: void
+  voiceTarget: void
+  tokens: void
+  permissionQuery: { channel: ChannelId; permissions: number }
+  aclGet: AclState
+  aclSet: void
+  queryUsers: { ids: UserId[]; names: string[] }
+  kick: void
+  banListGet: Ban[]
+  banListSet: void
+  register: { session: SessionId }
+  userListGet: RegisteredUser[]
+  userListUpdate: void
+  keyLinkCreate: KeyLinkCode
+  keyList: string[]
+  keyRemove: void
+  userStatsGet: UserStats
+  pluginData: void
+}
+
+/** neo.proto Code values, kebab-cased, plus two client-side outcomes. */
+export type ResultCode =
+  | 'permission-denied'
+  | 'admin-protected'
+  | 'invalid-channel-name'
+  | 'text-too-long'
+  | 'temporary-channel'
+  | 'not-registered'
+  | 'invalid-username'
+  | 'channel-full'
+  | 'nesting-limit'
+  | 'channel-count-limit'
+  | 'channel-listener-limit'
+  | 'user-listener-limit'
+  | 'rate-limited'
+  | 'not-found'
+  | 'invalid-argument'
+  | 'blob-too-large'
+  | 'conflict'
+  | 'unimplemented'
+  | 'internal'
+  /** Client side: not connected, or the connection dropped before the reply. */
+  | 'disconnected'
+  /** Client side: no reply within the engine's request timeout. */
+  | 'timeout'
+
+/** Indexed by neo.proto Code number (CODE_OK = 0 has no entry). */
+export const RESULT_CODES: readonly (ResultCode | null)[] = [
+  null,
+  'permission-denied',
+  'admin-protected',
+  'invalid-channel-name',
+  'text-too-long',
+  'temporary-channel',
+  'not-registered',
+  'invalid-username',
+  'channel-full',
+  'nesting-limit',
+  'channel-count-limit',
+  'channel-listener-limit',
+  'user-listener-limit',
+  'rate-limited',
+  'not-found',
+  'invalid-argument',
+  'blob-too-large',
+  'conflict',
+  'unimplemented',
+  'internal',
+]
+
+export interface CommandError {
+  code: ResultCode
+  message: string
+  /** permission-denied: the missing bit. */
+  permission?: number
+  channel?: ChannelId
+  session?: SessionId
+}
+
+export type CommandResult<C extends ClientCommand = ClientCommand> =
+  | { ok: true; value: CommandReplies[C['type']] }
+  | { ok: false; error: CommandError }

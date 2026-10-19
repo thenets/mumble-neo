@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import type { ChatLine } from '../net/protocol'
+import type { ChatLine } from '../contracts/domain'
 import { Avatar } from './Avatar'
 
 interface Props {

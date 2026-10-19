@@ -1,0 +1,21 @@
+{
+  // AudioWorkletGlobalScope (@types/audioworklet): no DOM, no Worker globals.
+  // Worklet processors and the pure modules they import.
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2022"],
+    "types": ["audioworklet"]
+  },
+  "include": [
+    "src/**/*.worklet.ts",
+    "src/contracts/worklet.ts",
+    "src/audio/gate.ts",
+    "src/audio/playout.ts",
+    "src/audio/reorder.ts",
+    "src/audio/plc.ts",
+    "src/audio/resample.ts",
+    "src/net/varint.ts",
+    "src/net/framing.ts",
+    "src/net/datagram.ts"
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  // Build tooling (Vite, Vitest) running in Node.
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2022", "DOM"],
+    "types": []
+  },
+  "include": ["vite.config.ts", "vitest.config.ts"]
+}

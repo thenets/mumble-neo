@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Settings, MicMode } from '../settings/store'
-import { displayNameOf, type AuthUser, type Me } from '../net/auth'
-import { LEVEL_MAX_DB, LEVEL_MIN_DB, fractionToDb, dbToFraction, type VadState } from '../settings/vad'
+import { LEVEL_MAX_DB, LEVEL_MIN_DB, fractionToDb, dbToFraction, type VadState } from '../audio/gate'
 
 interface CommonProps {
   settings: Settings
@@ -18,7 +17,7 @@ interface CommonProps {
  *
  * Rows are grouped by cost rather than by feature. Everything here binds to
  * something real — see web/src/settings/store.ts for the shape and
- * web/src/settings/vad.ts for the gate.
+ * web/src/audio/gate.ts for the gate.
  * ═══════════════════════════════════════════════════════════════════════════ */
 
 const SECTIONS = [
@@ -29,54 +28,36 @@ const SECTIONS = [
   { id: 'connection', label: 'Connection' },
 ] as const
 
-/*
- * Account comes first when single sign-on is on: it decides who you are before
- * anything in Profile does. With SSO off there is no account, and the section
- * is not rendered at all — not as an empty card, not in the table of contents.
- */
-const ACCOUNT_SECTION = { id: 'account', label: 'Account' } as const
-const SECTIONS_WITH_ACCOUNT = [ACCOUNT_SECTION, ...SECTIONS] as const
-
 interface Props extends CommonProps {
   /** Session-owned values, read rather than stored. */
   transport: string
-  audioSlots: number
   connected: boolean
   rttMs?: number
-  servers: { id: string; name: string; address: string }[]
+  /** The browser identity's fingerprint, shown read-only. */
+  fingerprint?: string
   vad: VadState
   micMode: MicMode
   onOpenDiagnostics: () => void
   onForgetServers: () => void
   onReset: () => void
   onClose: () => void
-  /** What the gateway said about single sign-on; absent or "off" hides Account. */
-  me?: Me
-  onSignIn?: () => void
-  onSignOut?: () => void
 }
 
 export function SettingsPage({
   settings,
   set,
   transport,
-  audioSlots,
   connected,
   rttMs,
-  servers,
+  fingerprint,
   vad,
   micMode,
   onOpenDiagnostics,
   onForgetServers,
   onReset,
   onClose,
-  me,
-  onSignIn,
-  onSignOut,
 }: Props) {
-  const ssoOn = !!me && me.mode !== 'off'
-  const user = ssoOn && me?.authenticated ? me.user : undefined
-  const sections = ssoOn ? SECTIONS_WITH_ACCOUNT : SECTIONS
+  const sections = SECTIONS
   const section = useTocSection(sections.map((s) => s.id))
 
   return (
@@ -94,9 +75,7 @@ export function SettingsPage({
             >
               <span className="toc-item-name">{s.label}</span>
               <span className="toc-count">
-                {s.id === 'account'
-                  ? accountRowCount(user)
-                  : s.id === 'voice' ? 8 : s.id === 'profile' ? 3 : 4}
+                {s.id === 'voice' ? 8 : s.id === 'profile' ? 3 : 4}
               </span>
             </button>
           ))}
@@ -119,37 +98,18 @@ export function SettingsPage({
                 actually lives rather than implying an account. */}
             <div className="local-note">
               <span aria-hidden="true">ℹ️</span>
-              {ssoOn && me ? (
-                // With SSO on there *is* an account, so the old wording would
-                // now be false. Preferences still never reach it.
-                <span>
-                  <strong>These settings live in this browser only.</strong> Your account comes from{' '}
-                  {me.providerName}, but none of the preferences below are saved to it. Clearing site
-                  data resets them.
-                </span>
-              ) : (
-                <span>
-                  <strong>These settings live in this browser only.</strong> Mumble Neo stores nothing on
-                  the server and reads no account. Clearing site data resets everything below.
-                </span>
-              )}
+              <span>
+                <strong>These settings live in this browser only.</strong> Mumble Neo stores nothing on
+                the server and reads no account. Clearing site data resets everything below.
+              </span>
             </div>
 
-            {ssoOn && me ? (
-              <AccountSection
-                providerName={me.providerName}
-                user={user}
-                onSignIn={onSignIn}
-                onSignOut={onSignOut}
-              />
-            ) : null}
-            <ProfileSection settings={settings} set={set} servers={servers} lockedName={user?.username} />
+            <ProfileSection settings={settings} set={set} fingerprint={fingerprint} />
             <VoiceSection settings={settings} set={set} vad={vad} micMode={micMode} />
             <TextSection settings={settings} set={set} />
             <AppearanceSection settings={settings} set={set} />
             <ConnectionSection
               transport={transport}
-              audioSlots={audioSlots}
               connected={connected}
               rttMs={rttMs}
               onOpenDiagnostics={onOpenDiagnostics}
@@ -234,9 +194,8 @@ function useActiveSection(ids: readonly string[]) {
 function ProfileSection({
   settings,
   set,
-  servers,
-  lockedName,
-}: CommonProps & { servers: Props['servers']; lockedName?: string }) {
+  fingerprint,
+}: CommonProps & { fingerprint?: string }) {
   return (
     <Section
       id="profile"
@@ -245,11 +204,7 @@ function ProfileSection({
     >
       <Row
         label="Display name"
-        hint={
-          lockedName
-            ? `Used only when you join as a guest. Signed in, you are always ${lockedName}.`
-            : 'Shown in the roster and on every message you send.'
-        }
+        hint="Shown in the roster and on every message you send."
       >
         <input
           className="field-input"
@@ -262,22 +217,12 @@ function ProfileSection({
       </Row>
 
       <Row
-        label="Default server"
-        hint="Preselects this server on the join screen. Ask every time if you move between servers."
+        readOnly
+        tag="browser"
+        label="Identity"
+        hint="This browser's key fingerprint. Registered accounts are tied to it; it never leaves this browser except as a public key."
       >
-        <select
-          className="field-select"
-          aria-label="Default server"
-          value={settings.defaultServerId}
-          onChange={(e) => set('defaultServerId', e.currentTarget.value)}
-        >
-          <option value="">Ask every time</option>
-          {servers.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.name} ({s.address})
-            </option>
-          ))}
-        </select>
+        <span className="readonly-value is-wrapping">{fingerprint ?? '—'}</span>
       </Row>
 
       <Row
@@ -290,104 +235,6 @@ function ProfileSection({
           onChange={(v) => set('rememberPassword', v)}
         />
       </Row>
-    </Section>
-  )
-}
-
-/* ────────────────────────────────────────────────────────────────── Account -- */
-
-function accountRowCount(user: AuthUser | undefined): number {
-  if (!user) return 1
-  return 3 + (user.email ? 1 : 0)
-}
-
-/**
- * Who the gateway says you are.
- *
- * Every value is read-only and plain text, for the same reason Transport is:
- * the identity provider owns them, and a disabled input would only invite the
- * question the hint already answers.
- */
-function AccountSection({
-  providerName,
-  user,
-  onSignIn,
-  onSignOut,
-}: {
-  providerName: string
-  user?: AuthUser
-  onSignIn?: () => void
-  onSignOut?: () => void
-}) {
-  if (!user) {
-    return (
-      <Section
-        id="account"
-        title="Account"
-        desc={`You joined as a guest. Signing in with ${providerName} gives you the same name on every visit.`}
-      >
-        <Row
-          label="Not signed in"
-          hint="Signed in, your Mumble name comes from your account and servers that ask guests for a password let you straight in."
-        >
-          <button className="button-primary" type="button" onClick={onSignIn}>
-            Sign in with {providerName}
-          </button>
-        </Row>
-      </Section>
-    )
-  }
-
-  const groups = user.groups ?? []
-  return (
-    <Section
-      id="account"
-      title="Account"
-      desc={`Signed in with ${providerName}. These come from your account and are changed there, not here.`}
-    >
-      <Row readOnly tag={providerName} label="Name" hint="How your account names you.">
-        <span className="readonly-value is-wrapping">{displayNameOf(user)}</span>
-      </Row>
-
-      <Row
-        readOnly
-        tag={providerName}
-        label="Username"
-        hint="Your name on the Mumble server. Locked to your account, so it is the same on every visit."
-      >
-        <span className="readonly-value is-wrapping">{user.username}</span>
-      </Row>
-
-      {user.email ? (
-        <Row readOnly tag={providerName} label="Email" hint="Not sent to the Mumble server.">
-          <span className="readonly-value is-wrapping">{user.email}</span>
-        </Row>
-      ) : null}
-
-      <Row
-        readOnly
-        tag={providerName}
-        label="Groups"
-        hint="Sent to this gateway's servers as access tokens, so channel permissions can use #group."
-      >
-        {groups.length > 0 ? (
-          <ul className="account-groups" aria-label="Groups">
-            {groups.map((g) => (
-              <li key={g} className="account-group">
-                {g}
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <span className="readonly-value">none</span>
-        )}
-      </Row>
-
-      <div className="card-actions">
-        <button className="button-quiet" type="button" onClick={onSignOut}>
-          Sign out
-        </button>
-      </div>
     </Section>
   )
 }
@@ -742,10 +589,11 @@ function DeviceRow({
     }
     void load()
     const onChangeDevices = () => void load()
-    navigator.mediaDevices.addEventListener?.('devicechange', onChangeDevices)
+    // mediaDevices is undefined in an insecure context (plain http on a LAN address).
+    navigator.mediaDevices?.addEventListener?.('devicechange', onChangeDevices)
     return () => {
       cancelled = true
-      navigator.mediaDevices.removeEventListener?.('devicechange', onChangeDevices)
+      navigator.mediaDevices?.removeEventListener?.('devicechange', onChangeDevices)
     }
   }, [kind])
 
@@ -892,43 +740,32 @@ function AppearanceSection({ settings, set }: CommonProps) {
 
 function ConnectionSection({
   transport,
-  audioSlots,
   connected,
   rttMs,
   onOpenDiagnostics,
   onForgetServers,
   onReset,
-}: Pick<Props, 'transport' | 'audioSlots' | 'connected' | 'rttMs' | 'onOpenDiagnostics' | 'onForgetServers' | 'onReset'>) {
+}: Pick<Props, 'transport' | 'connected' | 'rttMs' | 'onOpenDiagnostics' | 'onForgetServers' | 'onReset'>) {
   return (
     <Section
       id="connection"
       title="Connection"
-      desc="Diagnostics, and the fields the gateway owns."
+      desc="Diagnostics, and the fields the session owns."
     >
-      {/* Read-only and read from the session rather than stored: a stored copy
-          could contradict what the gateway actually negotiated, and the
-          mismatch that matters here is silent (slots going dead). */}
+      {/* Read-only and read from the session rather than stored. */}
       <Row
         readOnly
         label="Transport"
-        hint="Set by the gateway's -transport flag. WebTransport over QUIC is not implemented yet."
+        hint="Control, voice and blobs all ride one QUIC connection."
       >
         <span className="readonly-value">{transport}</span>
-      </Row>
-
-      <Row
-        readOnly
-        label="Audio slots"
-        hint="Set by -slots. Must match the client's AUDIO_SLOTS constant or audio slots go silent."
-      >
-        <span className="readonly-value">{audioSlots}</span>
       </Row>
 
       <Row
         label="Connection diagnostics"
         hint={
           connected
-            ? `RTT ${rttMs ?? '—'} ms to server. Packet counts and the active ICE pair are in the panel.`
+            ? `RTT ${rttMs ?? '—'} ms to server. Datagram counts are in the panel.`
             : 'Not connected. The panel still shows the last counters it received.'
         }
       >
@@ -984,7 +821,7 @@ function Row({
   hint,
   children,
   readOnly,
-  tag = 'gateway',
+  tag = 'session',
   stacked,
   wide,
 }: {

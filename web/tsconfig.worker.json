@@ -1,0 +1,19 @@
+{
+  // The engine Worker: WebWorker globals only, no DOM. Everything the worker
+  // imports must compile here (engine/, net/, worker-side audio/, contracts/).
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2022", "WebWorker"],
+    "types": []
+  },
+  "include": ["src/engine/**/*.ts", "src/net/**/*.ts", "src/audio/**/*.ts", "src/contracts/**/*.ts"],
+  "exclude": [
+    "src/**/*.test.ts",
+    "src/**/*.worklet.ts",
+    "src/engine/client.ts",
+    "src/audio/graph.ts",
+    "src/audio/devices.ts",
+    "src/audio/speakers.ts",
+    "src/contracts/api.ts"
+  ]
+}

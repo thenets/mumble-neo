@@ -1,0 +1,164 @@
+// Wave 0 owns this file (integrator only).
+//
+// The Engine is everything below the UI: WebTransport session, framing,
+// identity, Opus encode/decode, jitter buffers, talking detection and stats.
+// The real one runs in a Worker (engine/engine.worker.ts) behind a
+// main-thread RPC proxy (engine/client.ts); contracts/fakeEngine.ts is a
+// scripted stand-in so the UI can be built without a server. UI code depends
+// on this interface only.
+
+import type { ClientCommand, CommandResult } from './commands'
+import type { ClientError } from './errors'
+import type { ChannelId, ServerEvent, SessionId, Vec3, VoiceContext } from './domain'
+
+export type ConnectionStatus =
+  | { phase: 'idle'; error?: ClientError }
+  | { phase: 'fetching-info' | 'connecting' | 'authenticating' | 'syncing'; attempt: number }
+  | { phase: 'connected'; session: SessionId }
+  /** Only after a first successful sync; retryAt is ms since epoch. */
+  | { phase: 'reconnecting'; attempt: number; retryAt: number; lastError: ClientError }
+  /** The browser cannot run the client; missing lists e.g. 'WebTransport', 'AudioWorklet'. */
+  | { phase: 'unsupported'; missing: string[] }
+
+export type ConnectionPhase = ConnectionStatus['phase']
+
+export interface ConnectOptions {
+  /** host:port of the server; default location.host. */
+  address?: string
+  name: string
+  password?: string
+  /** Channel to rejoin after sync (the client re-applies it). */
+  lastChannel?: ChannelId
+  /** One-time admin bootstrap token. */
+  adminToken?: string
+  /** Account link code from another browser. */
+  linkCode?: string
+  /** Access tokens (#token groups). */
+  tokens?: string[]
+}
+
+export type GateMode = 'vad' | 'ptt' | 'ptt-mute'
+
+export interface GateConfig {
+  mode: GateMode
+  /** VAD open threshold, dBFS. */
+  thresholdDb: number
+  /** VAD hangover after the level drops, ms. */
+  releaseMs: number
+  /** 20 ms frames sent from before the gate opened (default 2 = 40 ms). */
+  preRollFrames: number
+}
+
+export interface TransmitState {
+  /** Push-to-talk key held. */
+  pttDown?: boolean
+  /** Voice target for outgoing audio: 0 normal, 1..30 VoiceTarget, 31 loopback. */
+  target?: number
+  selfMute?: boolean
+  /** Implies selfMute. */
+  selfDeaf?: boolean
+}
+
+export interface LocalUserSettings {
+  /** Linear gain, 1 = unchanged. */
+  volume?: number
+  /** Locally muted (not sent to the server). */
+  muted?: boolean
+}
+
+export interface PositionUpdate {
+  pos: Vec3
+  /** Plugin context; positions are only shared between equal contexts. */
+  context: string
+  identity: string
+}
+
+export type BlobKind = 'avatar' | 'comment' | 'description' | 'attachment'
+
+export interface IdentityInfo {
+  /** Lowercase hex SHA-256 of the SPKI. */
+  fingerprint: string
+  /** When the key pair was created (ms since epoch). */
+  created: number
+}
+
+export interface SpeakerStats {
+  framesDecoded: number
+  lost: number
+  late: number
+  concealedMs: number
+  bufferedMs: number
+  targetMs: number
+  underruns: number
+}
+
+/** Also published as window.__mumbleNeo.stats (see api.ts). */
+export interface EngineStats {
+  transport: 'webtransport'
+  connected: boolean
+  /** Control stream Ping round trip, ms. */
+  rttMs?: number
+  /** Datagram ping round trip, ms. */
+  voiceRttMs?: number
+  datagramsSent: number
+  datagramsRecv: number
+  framesEncoded: number
+  gateOpen: boolean
+  inputDb: number
+  /** Voice is using the fallback stream instead of datagrams. */
+  fallbackStream?: boolean
+  speakers: Record<SessionId, SpeakerStats>
+}
+
+export interface EngineEvents {
+  status: ConnectionStatus
+  event: ServerEvent
+  /** Edge-triggered: a session started or stopped being heard. */
+  talking: { session: SessionId; on: boolean; ctx: VoiceContext }
+  /** Positions of speakers sharing your plugin context. */
+  positions: { session: SessionId; x: number; y: number; z: number }[]
+  /** The engine needs a playback worklet for this session: create one and attachSpeakerPort. */
+  needSpeaker: { session: SessionId }
+  /** The playback worklet for this session can be disconnected. */
+  releaseSpeaker: { session: SessionId }
+  /** Microphone level, ~20 per second while capturing. */
+  level: { db: number; clip: boolean; open: boolean }
+  /** About once per second. */
+  stats: EngineStats
+}
+
+export interface Engine {
+  /** Start connecting (no-op if already connecting/connected). Progress arrives as 'status'. */
+  connect(o: ConnectOptions): void
+  /** Close the session and stop reconnecting. */
+  disconnect(): void
+  /** Skip the backoff wait while reconnecting. */
+  retryNow(): void
+  /** Send a request; never rejects. */
+  send<C extends ClientCommand>(cmd: C): Promise<CommandResult<C>>
+
+  setGate(cfg: GateConfig): void
+  setTransmit(t: TransmitState): void
+  setLocal(session: SessionId, v: LocalUserSettings): void
+  /** null stops sending positions. */
+  setPosition(p: PositionUpdate | null): void
+
+  /** Hand over the MessagePort of a 'neo-playback' worklet node for session. */
+  attachSpeakerPort(session: SessionId, port: MessagePort): void
+  /** Hand over the MessagePort of the 'neo-capture' worklet node. */
+  attachCapturePort(port: MessagePort): void
+
+  fetchBlob(hash: Uint8Array): Promise<Blob>
+  /** Upload and apply a blob; resolves with its SHA-256. targetId: channel for 'description', session for another user's avatar/comment. */
+  putBlob(kind: BlobKind, bytes: Uint8Array, mime: string, targetId?: number): Promise<Uint8Array>
+
+  /** The browser identity (created on first use). */
+  getIdentity(): Promise<IdentityInfo>
+
+  /** Subscribe; returns the unsubscribe function. */
+  on<K extends keyof EngineEvents>(k: K, f: (e: EngineEvents[K]) => void): () => void
+  /** Current status (the last 'status' event). */
+  status(): ConnectionStatus
+  /** Tear down everything (worker included). The engine is unusable afterwards. */
+  dispose(): void
+}

@@ -1,16 +1,15 @@
-import { useEffect } from 'react'
-import type { WireStats, WireUser } from '../net/protocol'
+import type { User } from '../contracts/domain'
+import type { EngineStats } from '../contracts/engine'
 import { Avatar } from './Avatar'
 
 interface Props {
-  self: WireUser
+  self: User
   speaking: boolean
   /**
-   * The latest stats from the gateway, or null until the first poll answers.
-   * The connection line is derived from them, so withholding them (it used to
-   * be null unless the diagnostics panel was open) pins it at "connecting…".
+   * The latest engine stats, or null until the first report. The connection
+   * line is derived from them, so withholding them pins it at "connecting…".
    */
-  stats: WireStats | null
+  stats: EngineStats | null
   autoGain: boolean
   /** True while the voice-activity gate is holding the microphone open. */
   vadOpen?: boolean
@@ -40,15 +39,6 @@ export function UserTile({
   onDisconnect,
   onOpenSettings,
 }: Props) {
-  // Poll the gateway so the bar can show what the media path is really doing.
-  // It is the first thing anyone asks when audio is not working.
-  useEffect(() => {
-    const id = window.setInterval(() => {
-      window.dispatchEvent(new CustomEvent('mumble-neo:request-stats'))
-    }, 2000)
-    return () => window.clearInterval(id)
-  }, [])
-
   const muted = self.selfMute
   const deaf = self.selfDeaf
   const status = statsStatus(stats)
@@ -141,16 +131,17 @@ export function UserTile({
   )
 }
 
-function statsStatus(stats: WireStats | null): { label: string; detail: string } {
+function statsStatus(stats: EngineStats | null): { label: string; detail: string } {
   if (!stats) return { label: 'connecting…', detail: '' }
-  if (!stats.connected) return { label: 'not connected', detail: 'media is not flowing' }
-  const rtt = stats.mumbleRttMs ? `${stats.mumbleRttMs}ms to server` : ''
+  if (!stats.connected) return { label: 'not connected', detail: 'voice is not flowing' }
+  const rtt = stats.rttMs ? `${Math.round(stats.rttMs)}ms to server` : ''
   return {
     // Kept as one string because the tile splits it on " · " to drop the
     // transport word when it is narrow.
     label: rtt ? `connected · ${rtt}` : 'connected',
-    detail: `${stats.transport}: sent ${stats.packetsSent}, received ${stats.packetsRecv}` +
-      `; mumble received ${stats.mumbleRecv}, sent ${stats.mumbleSent}` +
-      (stats.candidatePair ? `; path ${stats.candidatePair}` : ''),
+    detail:
+      `${stats.transport}${stats.fallbackStream ? ' (stream fallback)' : ''}: ` +
+      `sent ${stats.datagramsSent}, received ${stats.datagramsRecv}, encoded ${stats.framesEncoded}` +
+      (stats.voiceRttMs ? `; voice ${Math.round(stats.voiceRttMs)}ms` : ''),
   }
 }

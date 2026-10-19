@@ -1,9 +1,8 @@
-import type { WireChannel } from '../net/protocol'
-import { channelTree, type ChannelNode } from '../state/store'
+import { channelTree, type ChannelNode, type ChannelView } from '../state/store'
 
 export interface ServerRailProps {
   serverName: string
-  channels: WireChannel[]
+  channels: ChannelView[]
   current: number
   expanded: Set<number>
   onSelect: (id: number) => void
@@ -33,7 +32,7 @@ export function ServerRail({
   onNavigate,
 }: ServerRailProps) {
   const tree = channelTree(channels)
-  const orphans = channels.filter((c) => c.parent !== 0 && !channels.some((p) => p.id === c.parent))
+  const orphans = channels.filter((c) => c.parent !== null && !channels.some((p) => p.id === c.parent))
 
   const select = (id: number) => {
     onSelect(id)
@@ -135,7 +134,7 @@ function ChannelButton({
   current,
   onSelect,
 }: {
-  channel: WireChannel
+  channel: ChannelView
   current: number
   onSelect: (id: number) => void
 }) {

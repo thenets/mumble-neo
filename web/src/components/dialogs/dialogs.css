@@ -1,0 +1,28 @@
+/*
+ * Wave 2 (agent 11: web UI admin) owns this file.
+ *
+ * Styles for components/dialogs/** (ChannelEdit, ChannelLink, AclEditor,
+ * KickBan, BanList, RegisteredUsers, UserInfo, CommentEditor,
+ * AvatarUploader, VoiceTargetsEditor, ServerInfo), Modal, ContextMenu and
+ * Toast. Core layout and the colour tokens (--bg-*, --text*, --accent, ...)
+ * live in src/styles.css; use the tokens rather than new colours.
+ */
+
+.modal-scrim {
+  position: fixed;
+  inset: 0;
+  background: rgb(0 0 0 / 0.55);
+  display: grid;
+  place-items: center;
+  z-index: 50;
+}
+
+.modal {
+  background: var(--bg-panel);
+  color: var(--text);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+  width: min(560px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+}
