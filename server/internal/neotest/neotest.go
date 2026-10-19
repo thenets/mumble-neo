@@ -1,44 +1,372 @@
 // Package neotest starts a complete in-process mumble-neo server for
-// integration tests (the successor of gateway's gatewaytest): real QUIC on
-// 127.0.0.1:0, a temporary data dir, a sqlite or memory store, and helpers
-// to restart it on the same data and to put netimpair between it and a
-// client.
+// integration tests (the successor of gateway's gatewaytest).
+//
+// Start runs app.Run, the same function the mumble-neo binary runs, with
+// app.NewSessionBackend: the real sqlite store in a temporary data dir, the
+// state actor, the voice router, the session layer and the HTTPS + HTTP/3 /
+// WebTransport listeners on a random 127.0.0.1 port (TCP and UDP, the same
+// number). The only differences from production are test knobs: the
+// configuration, a QUIC idle timeout that can be shortened, and no per-IP
+// CONNECT rate limit (every test client dials from 127.0.0.1).
+//
+//	s := neotest.Start(t)
+//	alice := s.Client(t, "alice")
+//	bob := s.Client(t, "bob", neoclient.Options{ProbeID: 2})
+//	s.Restart(t) // same data dir, same port
+//
+// Clients reach the server through s.URL, pinning the rotating QUIC
+// certificate by hash exactly as a browser does (serverCertificateHashes).
 //
 // Wave 3 (integration agent) owns this package.
 package neotest
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"os"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/mumble-neo/server/internal/app"
 	"github.com/mumble-neo/server/internal/config"
+	"github.com/mumble-neo/server/internal/neoclient"
+	"github.com/mumble-neo/server/internal/netimpair"
+	"github.com/mumble-neo/server/internal/session"
+	"github.com/mumble-neo/server/internal/store/memstore"
+	"github.com/mumble-neo/server/internal/transport"
 )
 
-// Options configures Start.
+// Options configures Start. The zero value is a default test server.
 type Options struct {
-	// Configure may adjust the config before start (defaults are test-sized).
+	// Configure may adjust the config before each start (defaults are
+	// config.Default() with Listen 127.0.0.1:0, a temporary DataDir and
+	// ServerName "neotest"). It runs again on Restart, after Listen and
+	// DataDir are set, so leave those two alone.
 	Configure func(*config.Config)
-	// Memory uses memstore instead of sqlite.
+	// Memory uses an in-memory store (kept across Restart) instead of
+	// sqlite. It builds the backend with session.Start directly rather than
+	// app.NewSessionBackend, so prefer sqlite unless speed matters.
 	Memory bool
+	// IdleTimeout is the server's QUIC idle timeout (default 30 s, as in
+	// production). Shorten it for tests that cut the network; give clients
+	// the same value (neoclient.Options.IdleTimeout).
+	IdleTimeout time.Duration
+	// KeepAlive is the server's QUIC keepalive (default 10 s; at most
+	// IdleTimeout/2 when IdleTimeout is set).
+	KeepAlive time.Duration
+	// Version is the server version string (default "neotest").
+	Version string
+	// LogLevel is the server log level written to the test log (default
+	// warn; NEOTEST_LOG=debug|info|warn|error overrides).
+	LogLevel slog.Level
 }
 
 // Server is a running test server.
 type Server struct {
+	// Addr is 127.0.0.1:port (TCP and UDP).
+	Addr string
+	// BaseURL is https://127.0.0.1:port, also the Origin clients send.
+	BaseURL string
 	// URL is the WebTransport session URL (https://127.0.0.1:port/neo/v1).
 	URL string
 	// InfoURL is https://127.0.0.1:port/api/v1/info.
 	InfoURL string
-	// CertHashes pin the QUIC certificate (pass to neoclient).
+	// CertHashes pin the QUIC certificate (pass to neoclient). They change
+	// on Restart: the development QUIC certificate is generated per start.
 	CertHashes [][32]byte
-	// AdminToken is the bootstrap token.
+	// AdminToken is the admin bootstrap token armed at the first start
+	// ("" once spent or when the database was not fresh at this start).
 	AdminToken string
+	// DataDir is the server's data directory (kept across Restart).
+	DataDir string
+
+	opts   Options
+	memory *memstore.Store
+	logw   *testWriter
+
+	mu      sync.Mutex
+	cfg     config.Config
+	backend app.Backend
+	cancel  context.CancelFunc
+	done    chan error
+	running bool
 }
 
-// Start runs a server until the test ends.
-func Start(t testing.TB, opts Options) *Server {
+// Start runs a server until the test ends. At most one Options is used.
+func Start(t testing.TB, opts ...Options) *Server {
 	t.Helper()
-	t.Fatal("neotest.Start: unimplemented (Wave 3)")
+	var o Options
+	if len(opts) > 0 {
+		o = opts[0]
+	}
+	if o.Version == "" {
+		o.Version = "neotest"
+	}
+	if o.IdleTimeout > 0 && (o.KeepAlive <= 0 || o.KeepAlive > o.IdleTimeout/2) {
+		o.KeepAlive = o.IdleTimeout / 2
+	}
+	if lvl := os.Getenv("NEOTEST_LOG"); lvl != "" {
+		_ = o.LogLevel.UnmarshalText([]byte(lvl))
+	} else if o.LogLevel == 0 {
+		o.LogLevel = slog.LevelWarn
+	}
+	s := &Server{opts: o, DataDir: t.TempDir(), logw: &testWriter{t: t}}
+	if o.Memory {
+		s.memory = memstore.New()
+	}
+	// Registered after TempDir, so it runs first: stop the server, then the
+	// directory is removed. Clients joined later close before either.
+	t.Cleanup(func() {
+		s.Kill()
+		s.logw.stop()
+	})
+	if err := s.start("127.0.0.1:0"); err != nil {
+		t.Fatalf("neotest: start: %v", err)
+	}
+	return s
+}
+
+func (s *Server) start(listen string) error {
+	cfg := config.Default()
+	cfg.ServerName = "neotest"
+	if s.opts.Configure != nil {
+		s.opts.Configure(&cfg)
+	}
+	cfg.Listen = listen
+	cfg.DataDir = s.DataDir
+
+	factory := app.NewSessionBackend
+	if s.memory != nil {
+		mem := s.memory
+		factory = func(ctx context.Context, env app.BackendEnv) (app.Backend, error) {
+			return session.Start(ctx, session.Options{
+				Config: env.Config, Store: mem, Version: env.Version,
+				Authenticated: env.Authenticated, Logger: env.Logger,
+			})
+		}
+	}
+	log := slog.New(slog.NewTextHandler(s.logw, &slog.HandlerOptions{Level: s.opts.LogLevel}))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	ready := make(chan app.Listening, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- app.Run(ctx, cfg, factory, app.RunOptions{
+			Version: s.opts.Version, Commit: "neotest", Logger: log,
+			Ready: func(l app.Listening) { ready <- l },
+			Transport: func(o *transport.Options) {
+				o.ConnectRate, o.ConnectBurst = 1e6, 1e6
+				if s.opts.IdleTimeout > 0 {
+					o.IdleTimeout = s.opts.IdleTimeout
+				}
+				if s.opts.KeepAlive > 0 {
+					o.KeepAlive = s.opts.KeepAlive
+				}
+			},
+		})
+	}()
+	var l app.Listening
+	select {
+	case l = <-ready:
+	case err := <-done:
+		cancel()
+		return err
+	case <-time.After(15 * time.Second):
+		cancel()
+		return errors.New("server not ready after 15 s")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cfg, s.backend, s.cancel, s.done, s.running = cfg, l.Backend, cancel, done, true
+	s.Addr = l.TCP.String()
+	s.BaseURL = "https://" + s.Addr
+	s.URL = s.BaseURL + "/neo/v1"
+	s.InfoURL = s.BaseURL + "/api/v1/info"
+	s.CertHashes = l.QUICCerts.Hashes()
+	if tok := s.bootstrapTokenLocked(); tok != "" {
+		s.AdminToken = tok
+	}
 	return nil
 }
 
-// Restart stops the server and starts it again on the same data directory.
-func (s *Server) Restart(t testing.TB) { t.Fatal("neotest.Restart: unimplemented (Wave 3)") }
+// Restart stops the server gracefully (every session is closed with
+// SHUTDOWN) and starts it again on the same data directory and, when it
+// is free again, the same port. CertHashes is updated; clients must dial
+// anew.
+func (s *Server) Restart(t testing.TB) {
+	t.Helper()
+	if err := s.stop(); err != nil {
+		t.Fatalf("neotest: stop: %v", err)
+	}
+	var err error
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		if err = s.start(s.Addr); err == nil || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatalf("neotest: restart on %s: %v", s.Addr, err)
+	}
+}
+
+// Kill stops the server (idempotent; also run at test cleanup). It shuts
+// down the way the binary does on SIGTERM; an in-process server cannot be
+// killed harder than that. Use netimpair's Cut to simulate a vanished peer.
+func (s *Server) Kill() { _ = s.stop() }
+
+func (s *Server) stop() error {
+	s.mu.Lock()
+	if !s.running {
+		s.mu.Unlock()
+		return nil
+	}
+	s.running = false
+	cancel, done := s.cancel, s.done
+	s.backend = nil
+	s.mu.Unlock()
+	cancel()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(15 * time.Second):
+		return errors.New("server did not stop within 15 s")
+	}
+}
+
+// Config is the configuration of the current run.
+func (s *Server) Config() config.Config {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cfg
+}
+
+// Manager is the running session manager (nil while stopped): the state
+// actor, router and store for white-box assertions.
+func (s *Server) Manager() *session.Manager {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m, _ := s.backend.(*session.Manager)
+	return m
+}
+
+// BootstrapToken is the admin bootstrap token still pending in the running
+// server ("" when spent, never armed or stopped). AdminToken keeps the one
+// from the first start.
+func (s *Server) BootstrapToken() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.bootstrapTokenLocked()
+}
+
+func (s *Server) bootstrapTokenLocked() string {
+	if b, ok := s.backend.(interface{ BootstrapToken() string }); ok {
+		return b.BootstrapToken()
+	}
+	return ""
+}
+
+// ClientOptions returns neoclient options for this server: the name, the
+// pinned certificate hashes, the server's Origin and test logging. Fields
+// set in base win (CertHashes and Origin only when non-empty).
+func (s *Server) ClientOptions(t testing.TB, name string, base ...neoclient.Options) neoclient.Options {
+	var o neoclient.Options
+	if len(base) > 0 {
+		o = base[0]
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if o.Name == "" {
+		o.Name = name
+	}
+	if len(o.CertHashes) == 0 && o.RootCAs == nil && !o.InsecureSkipVerify {
+		o.CertHashes = append([][32]byte(nil), s.CertHashes...)
+	}
+	if o.Origin == "" {
+		o.Origin = s.BaseURL
+	}
+	if o.IdleTimeout == 0 && s.opts.IdleTimeout > 0 {
+		o.IdleTimeout, o.KeepAlive = s.opts.IdleTimeout, s.opts.KeepAlive
+	}
+	if o.Logf == nil {
+		o.Logf = s.logw.logf(name)
+	}
+	return o
+}
+
+// Client joins the server as name (neoclient.Join: fails the test on a
+// rejected handshake, closes at cleanup and checks protocol violations).
+// At most one Options is used, as the base for ClientOptions.
+func (s *Server) Client(t testing.TB, name string, opts ...neoclient.Options) *neoclient.Client {
+	t.Helper()
+	return neoclient.Join(t, s.URL, s.ClientOptions(t, name, opts...))
+}
+
+// ClientVia joins through addr (a netimpair proxy's Addr) instead of
+// directly: the URL, the signed authority and the Origin are the proxy's,
+// as for a browser that only knows that address.
+func (s *Server) ClientVia(t testing.TB, addr, name string, opts ...neoclient.Options) *neoclient.Client {
+	t.Helper()
+	o := s.ClientOptions(t, name, opts...)
+	if len(opts) == 0 || opts[0].Origin == "" {
+		o.Origin = "https://" + addr
+	}
+	return neoclient.Join(t, "https://"+addr+"/neo/v1", o)
+}
+
+// Impair starts a netimpair proxy in front of the server (closed at test
+// cleanup); join through it with ClientVia(t, p.Addr, …).
+func (s *Server) Impair(t testing.TB, cfg netimpair.Config) *netimpair.Proxy {
+	t.Helper()
+	return netimpair.Start(t, s.Addr, cfg)
+}
+
+// Port is the TCP/UDP port number.
+func (s *Server) Port() int {
+	_, p, _ := net.SplitHostPort(s.Addr)
+	var n int
+	fmt.Sscan(p, &n)
+	return n
+}
+
+// testWriter sends server logs to the test log until the test ends (logging
+// after that panics in package testing).
+type testWriter struct {
+	mu   sync.Mutex
+	t    testing.TB
+	done bool
+}
+
+func (w *testWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.done {
+		w.t.Log("server: " + strings.TrimRight(string(p), "\n"))
+	}
+	return len(p), nil
+}
+
+func (w *testWriter) logf(name string) func(string, ...any) {
+	return func(format string, args ...any) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if !w.done {
+			w.t.Logf(name+": "+format, args...)
+		}
+	}
+}
+
+func (w *testWriter) stop() {
+	w.mu.Lock()
+	w.done = true
+	w.mu.Unlock()
+}
+
+var _ io.Writer = (*testWriter)(nil)
