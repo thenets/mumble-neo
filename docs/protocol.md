@@ -141,12 +141,19 @@ client                                   server
 
 Missing deadlines → `Reject{REJECT_REASON_AUTH_TIMEOUT}` + close `108`.
 
+After writing `Reject` the server waits up to 250 ms (or until the client
+closes) before closing the session, so the frame is not lost to the close.
+Clients must still treat the close code `100+reason` as authoritative when the
+`Reject` frame never arrives.
+
 ### Identity and transcript
 
 A client identity is an **ECDSA P-256** key pair (WebCrypto,
 non-extractable, kept in IndexedDB `mumble-neo` / store `identity` / key
 `default`). `Authenticate.public_key_spki` is the DER SubjectPublicKeyInfo;
-the **fingerprint** is lowercase hex SHA-256 of those bytes.
+the **fingerprint** is lowercase hex SHA-256 of those bytes. The server accepts
+only the exact 91-byte encoding with an uncompressed point (what WebCrypto's
+`exportKey('spki')` produces), so one key never yields two fingerprints.
 
 The client signs this transcript with ECDSA P-256 / SHA-256:
 
@@ -202,7 +209,11 @@ After admission the server sends one atomic **snapshot**:
 3. every `UserState` (all fields set; `listening` complete), the new user included
 4. `ServerSync{session, welcome_text, root_permissions}` with `state_version = V`
 
-Then only **deltas**, each with a strictly increasing `state_version` (> V).
+Snapshot messages before `ServerSync` carry `state_version = 0`. Then only
+**deltas**, each with a strictly increasing `state_version` (> V). Replies that
+change no shared state (`Result`, `Pong`, `AclState`, `BanList`, `UserList`,
+`UserStats`, …) carry `state_version = 0`. Clients only track the maximum and
+never disconnect over a non-increasing version.
 Deltas use proto3 `optional` presence: an unset field is unchanged. Lists
 change through `links_add`/`links_remove` and `listening_add`/`listening_remove`.
 `ChannelRemoved` arrives children first.
@@ -278,7 +289,9 @@ A new talk spurt may start at any value.
 
 ### Size and the fallback stream
 
-A voice datagram is at most **1000 bytes**. A larger frame, or a client whose
+A voice datagram is at most **min(1000, `ServerConfig.max_voice_datagram`,
+the path's QUIC datagram limit)** bytes. A larger frame, a frame QUIC reports
+as too large, or a client whose
 `Hello.max_datagram_size` is 0, uses the **voice fallback streams**: the
 client's single uni stream `0x03`, the server's uni stream `0x13`, each a
 sequence of
@@ -300,7 +313,8 @@ content-addressed blobs (SHA-256 of the bytes).
 
 - **Fetch** (stream `0x01`): client writes `BlobGet{hash}`. Server writes
   `BlobHeader{hash, size, mime, code}`; when `code = CODE_OK`, exactly `size`
-  raw bytes follow, then FIN.
+  raw bytes follow, then FIN. The client may FIN its write side right after
+  `BlobGet`; the server must not treat that as an abort.
 - **Upload** (stream `0x02`): client writes `BlobPut{purpose, target_id, size,
   mime, sha256}`, then exactly `size` raw bytes, then FIN. The server verifies
   size limits (`max_avatar_bytes`, `max_comment_length`, `max_attachment_bytes`)
