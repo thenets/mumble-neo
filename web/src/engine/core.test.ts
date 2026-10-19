@@ -1,0 +1,474 @@
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { CaptureOut, PlaybackIn } from '../contracts/worklet'
+import type { EngineEvents } from '../contracts/engine'
+import { VoiceEncoder } from '../audio/encoder'
+import { decodeClientVoice, encodeServerVoice } from '../net/datagram'
+import { FakeTransport } from '../net/fakeTransport'
+import { loadIdentity, memoryStore, type Identity } from '../net/identity'
+import type { ServerInfo } from '../net/info'
+import type { ClientMessage } from '../net/proto/gen/neo/v1/neo_pb'
+import { FakeEngine } from '../contracts/fakeEngine'
+import { EngineCore } from './core'
+import { debugSnapshot, installDebugHook } from './debug'
+import { createPublicApi, MAX_PLUGIN_DATA } from '../api/public'
+
+// ─── fake WebCodecs (Node has none) ─────────────────────────────────────────
+
+class FakeAudioData {
+  readonly timestamp: number
+  readonly numberOfFrames: number
+  constructor(init: { timestamp: number; numberOfFrames?: number }) {
+    this.timestamp = init.timestamp
+    this.numberOfFrames = init.numberOfFrames ?? 960
+  }
+  close() {}
+}
+
+class FakeEncoder {
+  state = 'unconfigured'
+  constructor(private readonly init: { output: (c: unknown) => void }) {}
+  configure() {
+    this.state = 'configured'
+  }
+  encode(d: FakeAudioData) {
+    const ts = d.timestamp
+    queueMicrotask(() => this.init.output({ timestamp: ts, byteLength: 3, copyTo: (dst: Uint8Array) => dst.set([1, 2, 3]) }))
+  }
+  flush() {
+    return new Promise<void>((r) => setTimeout(r, 0))
+  }
+  close() {
+    this.state = 'closed'
+  }
+}
+
+class FakeChunk {
+  readonly timestamp: number
+  readonly data: Uint8Array
+  constructor(init: { timestamp: number; data: Uint8Array }) {
+    this.timestamp = init.timestamp
+    this.data = init.data
+  }
+}
+
+class FakeDecoder {
+  state = 'unconfigured'
+  decodeQueueSize = 0
+  constructor(private readonly init: { output: (d: unknown) => void }) {}
+  configure() {
+    this.state = 'configured'
+  }
+  decode(chunk: FakeChunk) {
+    queueMicrotask(() => {
+      if (this.state === 'closed') return
+      this.init.output({ timestamp: chunk.timestamp, numberOfFrames: 960, copyTo: (dst: Float32Array) => dst.fill(0.1), close() {} })
+    })
+  }
+  close() {
+    this.state = 'closed'
+  }
+}
+
+beforeAll(() => {
+  vi.stubGlobal('AudioData', FakeAudioData)
+  vi.stubGlobal('AudioEncoder', FakeEncoder)
+  vi.stubGlobal('AudioDecoder', FakeDecoder)
+  vi.stubGlobal('EncodedAudioChunk', FakeChunk)
+})
+
+// ─── harness ────────────────────────────────────────────────────────────────
+
+let identity: Identity
+beforeAll(async () => {
+  identity = await loadIdentity({ store: memoryStore(), persist: async () => undefined })
+})
+
+const INFO: ServerInfo = { name: 't', version: 'v', protocol: 1, url: 'https://e.test:1/neo/v1', certHashes: [], passwordRequired: false, maxUsers: 9 }
+
+type Ev = { [K in keyof EngineEvents]: { k: K; e: EngineEvents[K] } }[keyof EngineEvents]
+
+interface H {
+  core: EngineCore
+  events: Ev[]
+  transports: FakeTransport[]
+  encoders: number
+  of<K extends keyof EngineEvents>(k: K): EngineEvents[K][]
+}
+
+function harness(): H {
+  const h: H = {
+    core: null!,
+    events: [],
+    transports: [],
+    encoders: 0,
+    of: (k) => h.events.filter((e) => e.k === k).map((e) => e.e) as never,
+  }
+  h.core = new EngineCore((k, e) => h.events.push({ k, e } as Ev), {
+    identity: async () => identity,
+    session: {
+      fetchInfo: async () => INFO,
+      dial: async () => {
+        const t = new FakeTransport()
+        h.transports.push(t)
+        return t
+      },
+      random: () => 0.5,
+      handshakeTimeoutMs: 2000,
+    },
+    encoder: (o) => {
+      h.encoders++
+      return new VoiceEncoder({ ...o, seq: 100 })
+    },
+    statsIntervalMs: 0,
+    talkTimeoutMs: 60,
+    positionsBatchMs: 10,
+  })
+  return h
+}
+
+async function until(f: () => boolean, ms = 3000): Promise<void> {
+  const end = Date.now() + ms
+  while (!f()) {
+    if (Date.now() > end) throw new Error('until: timed out')
+    await new Promise((r) => setTimeout(r, 2))
+  }
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+/** Serve the handshake and snapshot on transport index; returns it. */
+async function serve(h: H, index: number, session: number, self: Record<string, unknown> = {}): Promise<FakeTransport> {
+  await until(() => h.transports.length > index)
+  const t = h.transports[index]!
+  expect((await t.next()).msg.case).toBe('hello')
+  t.push({ msg: { case: 'serverHello', value: { protoMajor: 1, challenge: new Uint8Array(32), serverId: new Uint8Array(16) } } })
+  expect((await t.next()).msg.case).toBe('authenticate')
+  t.push({ msg: { case: 'serverConfig', value: { serverName: 'S', maxBandwidth: 72000, maxVoiceDatagram: 1000 } } })
+  t.push({ msg: { case: 'channelState', value: { channelId: 0, name: 'Root' } } })
+  t.push({ msg: { case: 'channelState', value: { channelId: 1, parent: 0, name: 'Lobby' } } })
+  t.push({ msg: { case: 'channelState', value: { channelId: 2, parent: 0, name: 'Games' } } })
+  t.push({ msg: { case: 'userState', value: { session, name: 'me', channelId: 0, ...self } } })
+  t.push({ msg: { case: 'userState', value: { session: 50, name: 'alice', channelId: 0 } } })
+  t.push({ stateVersion: 5n, msg: { case: 'serverSync', value: { session } } })
+  await until(() => h.core.status().phase === 'connected')
+  return t
+}
+
+/** Everything the client wrote on the control stream, after a short settle. */
+async function written(t: FakeTransport, ms = 20): Promise<ClientMessage[]> {
+  await sleep(ms)
+  return t.drain()
+}
+
+function capturePort() {
+  const sent: unknown[] = []
+  const port = {
+    onmessage: null as ((ev: { data: CaptureOut }) => void) | null,
+    postMessage: (m: unknown) => sent.push(m),
+    start() {},
+    close() {},
+  }
+  return {
+    port: port as unknown as MessagePort,
+    sent,
+    frame(db: number) {
+      port.onmessage!({ data: { t: 'frame', pcm: new Float32Array(960), db, clip: false } })
+    },
+  }
+}
+
+function playbackPort() {
+  const sent: PlaybackIn[] = []
+  const port = { onmessage: null, postMessage: (m: PlaybackIn) => sent.push(m), start() {}, close() {} }
+  return { port: port as unknown as MessagePort, sent }
+}
+
+const voice = (sender: number, seq: number, o: { ctx?: number; term?: boolean; pos?: { x: number; y: number; z: number } } = {}) =>
+  encodeServerVoice({
+    context: o.ctx ?? 0,
+    sender,
+    seq,
+    terminator: o.term ?? false,
+    opus: o.term ? new Uint8Array(0) : new Uint8Array([seq & 0xff, 1, 2]),
+    ...(o.pos ? { pos: o.pos } : {}),
+  })
+
+let h: H
+beforeEach(() => {
+  h = harness()
+})
+afterEach(() => {
+  h.core.dispose()
+})
+
+// ─── tests ──────────────────────────────────────────────────────────────────
+
+describe('EngineCore sync', () => {
+  it('maps the snapshot and deltas to events', async () => {
+    h.core.connect({ address: 'e.test:1', name: 'me' })
+    const t = await serve(h, 0, 7)
+    expect(h.of('status').map((s) => s.phase)).toEqual(['fetching-info', 'connecting', 'authenticating', 'syncing', 'connected'])
+    const sync = h.of('event').find((e) => e.kind === 'sync')
+    expect(sync).toMatchObject({ kind: 'sync', session: 7, version: 5, config: { serverName: 'S' } })
+    if (sync?.kind !== 'sync') throw new Error()
+    expect(sync.channels.map((c) => c.name)).toEqual(['Root', 'Lobby', 'Games'])
+    expect(sync.users.map((u) => u.name)).toEqual(['me', 'alice'])
+
+    t.push({ stateVersion: 6n, msg: { case: 'userState', value: { session: 50, selfMute: true, actor: 50 } } })
+    await until(() => h.of('event').some((e) => e.kind === 'userState'))
+    expect(h.of('event').at(-1)).toEqual({ kind: 'userState', user: { session: 50, selfMute: true }, actor: 50, version: 6 })
+    expect(h.encoders).toBe(1)
+  })
+
+  it('answers commands and also emits typed replies as events', async () => {
+    h.core.connect({ address: 'e.test:1', name: 'me' })
+    const t = await serve(h, 0, 7)
+    await written(t)
+    const p = h.core.send({ type: 'permissionQuery', channel: 1 })
+    const req = await t.next()
+    expect(req.msg).toMatchObject({ case: 'permissionQuery', value: { channelId: 1 } })
+    t.push({ req: req.req, msg: { case: 'permission', value: { channelId: 1, permissions: 0xen } } })
+    expect(await p).toEqual({ ok: true, value: { channel: 1, permissions: 14 } })
+    expect(h.of('event').at(-1)).toEqual({ kind: 'permission', channel: 1, permissions: 14, flush: false })
+  })
+
+  it('re-applies own state after a reconnect, with a fresh encoder', async () => {
+    const cap = capturePort()
+    h.core.attachCapturePort(cap.port)
+    expect(cap.sent).toEqual([{ t: 'start' }])
+    h.core.connect({ address: 'e.test:1', name: 'me' })
+    const t0 = await serve(h, 0, 7)
+    await written(t0)
+
+    h.core.setTransmit({ selfMute: true })
+    void h.core.send({ type: 'voiceTarget', id: 2, targets: [{ sessions: [50] }] })
+    void h.core.send({ type: 'tokens', tokens: ['tok'] })
+    h.core.setPosition({ pos: { x: 1, y: 2, z: 3 }, context: 'game', identity: 'p1' })
+    const first = await written(t0)
+    expect(first.map((m) => m.msg.case)).toEqual(['userState', 'voiceTarget', 'tokens', 'userState'])
+    expect(first[0]!.msg.value).toMatchObject({ selfMute: true, selfDeaf: false })
+    // The server moves us and confirms a listen.
+    t0.push({ stateVersion: 6n, msg: { case: 'userState', value: { session: 7, channelId: 2, selfMute: true, listeningAdd: [1] } } })
+    await until(() => h.of('event').filter((e) => e.kind === 'userState').length === 1)
+
+    t0.end(205) // server restarting: retriable
+    await until(() => h.core.status().phase === 'reconnecting')
+    h.core.retryNow()
+    const t1 = await serve(h, 1, 9)
+    const again = await written(t1)
+    const byCase = (c: string) => again.filter((m) => m.msg.case === c).map((m) => m.msg.value as unknown as Record<string, unknown>)
+    expect(byCase('userState')).toEqual([
+      expect.objectContaining({ selfMute: true, selfDeaf: false, listeningAdd: [1], pluginContext: new TextEncoder().encode('game'), pluginIdentity: 'p1' }),
+      expect.objectContaining({ channelId: 2 }),
+    ])
+    expect(byCase('voiceTarget')).toEqual([expect.objectContaining({ id: 2 })])
+    expect(byCase('tokens')).toEqual([expect.objectContaining({ tokens: ['tok'] })])
+    expect(h.encoders).toBe(2)
+
+    // Unmute and talk: the new encoder starts again at seq 100.
+    h.core.setTransmit({ selfMute: false })
+    h.core.setGate({ mode: 'vad', thresholdDb: -40, releaseMs: 0, preRollFrames: 0 })
+    cap.frame(-10)
+    await until(() => t1.datagrams.length > 0)
+    const v = decodeClientVoice(t1.datagrams[0]!)
+    expect(v).toMatchObject({ seq: 100, target: 0, terminator: false, pos: { x: 1, y: 2, z: 3 } })
+  })
+})
+
+describe('EngineCore voice in', () => {
+  async function connected() {
+    h.core.connect({ address: 'e.test:1', name: 'me' })
+    const t = await serve(h, 0, 7)
+    await written(t)
+    return t
+  }
+
+  it('emits talking edges with the datagram context, ends on terminator or timeout', async () => {
+    const t = await connected()
+    t.deliver(voice(50, 10, { ctx: 2 }))
+    t.deliver(voice(50, 12, { ctx: 2 }))
+    expect(h.of('talking')).toEqual([{ session: 50, on: true, ctx: 'whisper' }])
+    expect(h.of('needSpeaker')).toEqual([{ session: 50 }])
+    t.deliver(voice(50, 14, { term: true }))
+    expect(h.of('talking').at(-1)).toEqual({ session: 50, on: false, ctx: 'whisper' })
+
+    t.deliver(voice(51, 1))
+    expect(h.of('talking').at(-1)).toEqual({ session: 51, on: true, ctx: 'normal' })
+    await sleep(100) // > talkTimeoutMs without a terminator
+    expect(h.of('talking').at(-1)).toEqual({ session: 51, on: false, ctx: 'normal' })
+  })
+
+  it('feeds the speaker port and reports per-speaker stats', async () => {
+    const t = await connected()
+    const pb = playbackPort()
+    t.deliver(voice(50, 10))
+    h.core.attachSpeakerPort(50, pb.port)
+    t.deliver(voice(50, 12))
+    t.deliver(voice(50, 14))
+    await until(() => pb.sent.filter((m) => m.t === 'pcm').length >= 2, 2000)
+    const st = h.core.stats()
+    expect(Object.keys(st)).toEqual(expect.arrayContaining(['transport', 'connected', 'datagramsSent', 'datagramsRecv', 'framesEncoded', 'gateOpen', 'inputDb', 'speakers']))
+    expect(st).toMatchObject({ transport: 'webtransport', connected: true, datagramsRecv: 3 })
+    expect(st.speakers[50]).toEqual({
+      framesDecoded: expect.any(Number), lost: 0, late: 0, concealedMs: 0, bufferedMs: 0, targetMs: 0, underruns: 0,
+    })
+    expect(st.speakers[50]!.framesDecoded).toBeGreaterThanOrEqual(2)
+  })
+
+  it('batches positions', async () => {
+    const t = await connected()
+    t.deliver(voice(50, 10, { pos: { x: 1, y: 0, z: 0 } }))
+    t.deliver(voice(50, 12, { pos: { x: 2, y: 0, z: 0 } }))
+    t.deliver(voice(51, 12, { pos: { x: 3, y: 0, z: 0 } }))
+    await until(() => h.of('positions').length > 0)
+    expect(h.of('positions')).toEqual([[{ session: 50, x: 2, y: 0, z: 0 }, { session: 51, x: 3, y: 0, z: 0 }]])
+  })
+
+  it('drops everything while self-deafened', async () => {
+    const t = await connected()
+    t.deliver(voice(50, 10))
+    h.core.setTransmit({ selfDeaf: true })
+    expect(h.of('talking').at(-1)).toMatchObject({ session: 50, on: false })
+    const sent = await written(t)
+    expect(sent[0]!.msg.value).toMatchObject({ selfMute: true, selfDeaf: true })
+    const n = h.events.length
+    t.deliver(voice(51, 10))
+    t.deliver(voice(50, 12))
+    expect(h.events.slice(n)).toEqual([])
+    h.core.setTransmit({ selfDeaf: false, selfMute: false })
+    t.deliver(voice(51, 12))
+    expect(h.of('talking').at(-1)).toMatchObject({ session: 51, on: true })
+  })
+
+  it('drops a locally muted speaker only', async () => {
+    const t = await connected()
+    h.core.setLocal(50, { muted: true })
+    t.deliver(voice(50, 10))
+    t.deliver(voice(51, 10))
+    expect(h.of('needSpeaker')).toEqual([{ session: 51 }])
+    expect(h.of('talking').map((x) => x.session)).toEqual([51])
+    h.core.setLocal(50, { muted: false })
+    t.deliver(voice(50, 12))
+    expect(h.of('needSpeaker')).toEqual([{ session: 51 }, { session: 50 }])
+  })
+
+  it('releases a speaker when its user leaves, and all on reconnect', async () => {
+    const t = await connected()
+    t.deliver(voice(50, 10))
+    t.deliver(voice(51, 10))
+    t.push({ stateVersion: 6n, msg: { case: 'userRemoved', value: { session: 50 } } })
+    await until(() => h.of('releaseSpeaker').length === 1)
+    expect(h.of('releaseSpeaker')).toEqual([{ session: 50 }])
+    t.end(205)
+    await until(() => h.core.status().phase === 'reconnecting')
+    expect(h.of('releaseSpeaker')).toEqual([{ session: 50 }, { session: 51 }])
+  })
+})
+
+describe('EngineCore voice out', () => {
+  it('sends while the gate is open, a held binding forces it open in VAD, own talking is not emitted', async () => {
+    const cap = capturePort()
+    h.core.attachCapturePort(cap.port)
+    h.core.setGate({ mode: 'vad', thresholdDb: -30, releaseMs: 0, preRollFrames: 0 })
+    h.core.connect({ address: 'e.test:1', name: 'me' })
+    const t = await serve(h, 0, 7)
+    await written(t)
+
+    cap.frame(-60) // below threshold
+    await sleep(5)
+    expect(t.datagrams).toHaveLength(0)
+    expect(h.of('level').at(-1)).toMatchObject({ db: -60, open: false })
+
+    h.core.setTransmit({ pttDown: true, target: 3 })
+    cap.frame(-60)
+    cap.frame(-60)
+    await until(() => t.datagrams.length >= 2)
+    expect(decodeClientVoice(t.datagrams[0]!)).toMatchObject({ target: 3, seq: 100 })
+    expect(decodeClientVoice(t.datagrams[1]!)).toMatchObject({ target: 3, seq: 102 })
+    expect(h.core.stats()).toMatchObject({ gateOpen: true, framesEncoded: 2, datagramsSent: 2 })
+
+    h.core.setTransmit({ pttDown: false, target: 0 })
+    cap.frame(-60)
+    await until(() => t.datagrams.some((d) => decodeClientVoice(d)?.terminator))
+    expect(h.of('talking').filter((x) => x.session === 7)).toEqual([])
+  })
+
+  it('does not transmit while self-muted', async () => {
+    const cap = capturePort()
+    h.core.attachCapturePort(cap.port)
+    h.core.setGate({ mode: 'vad', thresholdDb: -30, releaseMs: 0, preRollFrames: 0 })
+    h.core.connect({ address: 'e.test:1', name: 'me' })
+    const t = await serve(h, 0, 7, { selfMute: true })
+    // The snapshot says muted but we never asked: the engine re-applies "unmuted".
+    const w = await written(t)
+    expect(w[0]?.msg.value).toMatchObject({ selfMute: false })
+    h.core.setTransmit({ selfMute: true })
+    cap.frame(-5)
+    await sleep(10)
+    expect(t.datagrams).toHaveLength(0)
+  })
+})
+
+describe('debug hook', () => {
+  it('publishes the documented shape', async () => {
+    const e = new FakeEngine({ phaseDelayMs: 1, script: false })
+    const target: { __mumbleNeo?: unknown } = {}
+    const off = installDebugHook(e, 'test', target as never)
+    e.connect({ name: 'me' })
+    await until(() => (target.__mumbleNeo as { phase: string }).phase === 'connected')
+    await until(() => (target.__mumbleNeo as { identity: { fingerprint: string } }).identity.fingerprint !== '')
+    const hook = target.__mumbleNeo as Record<string, unknown>
+    expect(Object.keys(hook).sort()).toEqual(['identity', 'phase', 'speakers', 'stats', 'version'])
+    expect(hook.version).toBe('test')
+    off()
+    e.dispose()
+
+    const snap = debugSnapshot('connected', 'v', 'fp', {
+      transport: 'webtransport', connected: true, rttMs: 3, datagramsSent: 1, datagramsRecv: 2, framesEncoded: 3,
+      gateOpen: true, inputDb: -20, fallbackStream: false,
+      speakers: { 5: { framesDecoded: 9, lost: 1, late: 0, concealedMs: 20, bufferedMs: 40, targetMs: 60, underruns: 0 } },
+    })
+    expect(snap).toEqual({
+      phase: 'connected', version: 'v', identity: { fingerprint: 'fp' },
+      stats: { transport: 'webtransport', connected: true, rttMs: 3, datagramsSent: 1, datagramsRecv: 2, framesEncoded: 3, gateOpen: true, inputDb: -20 },
+      speakers: { 5: { framesDecoded: 9, lost: 1, late: 0, concealedMs: 20, bufferedMs: 40, targetMs: 60, underruns: 0 } },
+    })
+  })
+})
+
+describe('public API', () => {
+  it('limits plugin data size and rate, and tracks users', async () => {
+    const e = new FakeEngine({ phaseDelayMs: 1, script: false })
+    const sent: unknown[] = []
+    const realSend = e.send.bind(e)
+    e.send = ((c: never) => {
+      sent.push(c)
+      return realSend(c)
+    }) as never
+    let now = 0
+    const { api, uninstall } = createPublicApi(e, { now: () => now })
+    const seen: unknown[] = []
+    api.on('users', (u) => seen.push(u))
+    e.connect({ name: 'me' })
+    await until(() => e.status().phase === 'connected')
+    expect(api.getUsers().map((u) => u.name)).toContain('Alice')
+    expect(seen.length).toBeGreaterThan(0)
+
+    expect(() => api.sendPluginData({ id: 'x', data: new Uint8Array(MAX_PLUGIN_DATA + 1) })).toThrow(RangeError)
+    let ok = 0
+    for (let i = 0; i < 40; i++) {
+      try {
+        api.sendPluginData({ id: 'x', data: new Uint8Array([1]), to: [2] })
+        ok++
+      } catch {
+        /* rate limited */
+      }
+    }
+    expect(ok).toBe(15) // the fake's plugin burst
+    now += 1000
+    api.sendPluginData({ id: 'x', data: new Uint8Array([1]) }) // default: my channel
+    expect(sent.at(-1)).toMatchObject({ type: 'pluginData', dataId: 'x', receivers: [2, 3] })
+    uninstall()
+    e.dispose()
+  })
+})

@@ -1,0 +1,649 @@
+// The engine proper: everything that runs in the engine Worker (or on the
+// main thread with ?engine=main). engine.worker.ts and serve.ts only move
+// messages in and out of it; client.ts is the main-thread half.
+//
+//   capture port --frames--> Gate --> VoiceEncoder --> NetSession.sendVoice
+//   NetSession 'voice' --> (deafen / local mute filter) --> SpeakerManager
+//                      \-> talking edges (250 ms timeout), positions (40 ms batch)
+//   NetSession 'sync'/'message' --> mapping --> 'event'
+//
+// On every sync (first connect and each reconnect) the voice side is rebuilt
+// (speakers released, encoder recreated so seq restarts) and the user's own
+// state is re-applied: self mute/deaf, voice targets, listens, tokens, plugin
+// context/identity and the last channel.
+//
+// Uses only globals common to the DOM and WebWorker libs.
+
+import type { ClientCommand, CommandResult, VoiceTargetCommand } from '../contracts/commands'
+import type { ServerEvent, SessionId, User, VoiceContext } from '../contracts/domain'
+import type {
+  BlobKind,
+  ConnectionStatus,
+  EngineEvents,
+  EngineStats,
+  GateConfig,
+  IdentityInfo,
+  LocalUserSettings,
+  PlayoutSettings,
+  PositionUpdate,
+  TransmitState,
+} from '../contracts/engine'
+import type { CaptureIn, CaptureOut } from '../contracts/worklet'
+import { VoiceEncoder, type EncodedVoice, type VoiceEncoderOptions } from '../audio/encoder'
+import { Gate } from '../audio/gate'
+import { SpeakerManager, type SpeakerManagerOptions } from '../audio/speakers'
+import { BlobClient, cacheStorageBlobCache, type BlobCache, type BlobData } from '../net/blobs'
+import { contextName, type IncomingVoice, type Position } from '../net/datagram'
+import { indexedDbStore, loadIdentity, type Identity } from '../net/identity'
+import { NetSession, type SessionConnectOptions, type SessionDeps, type SyncSnapshot } from '../net/session'
+import type { ServerMessage } from '../net/proto/gen/neo/v1/neo_pb'
+import { commandResult, serverEvent, syncEvent, toClientMessage, userDelta, userFull } from './mapping'
+
+/** A voice encoder (VoiceEncoder or a test double). */
+export interface EncoderLike {
+  encode(pcm: Float32Array): void
+  end(): void
+  close(): void
+  setBitrate(requested: number | undefined, maxBandwidth?: number): void
+}
+
+/** A speaker manager (SpeakerManager or a test double). */
+export type SpeakersLike = Pick<
+  SpeakerManager,
+  'receive' | 'attachPort' | 'reset' | 'resetAll' | 'remove' | 'setPlayout' | 'stats' | 'dispose'
+>
+
+export interface CoreDeps {
+  /** Overrides for the NetSession (tests: dial, fetchInfo, timers). */
+  session?: Partial<SessionDeps>
+  identity?: () => Promise<Identity>
+  blobCache?: BlobCache
+  /** null: no encoder (listen-only). Default: VoiceEncoder when WebCodecs has AudioEncoder. */
+  encoder?: ((o: VoiceEncoderOptions) => EncoderLike) | null
+  speakers?: (o: SpeakerManagerOptions) => SpeakersLike
+  now?: () => number
+  /** A remote speaker counts as silent this long after its last frame (default 250). */
+  talkTimeoutMs?: number
+  /** Stats event period (default 1000; 0 disables the timer). */
+  statsIntervalMs?: number
+  /** Positions are batched this long (default 40). */
+  positionsBatchMs?: number
+  /** Level events: one every n capture frames (default 3, ~17/s). */
+  levelEvery?: number
+  client?: SessionDeps['client']
+}
+
+export type Emit = <K extends keyof EngineEvents>(k: K, e: EngineEvents[K]) => void
+
+interface SelfState {
+  channel: number
+  mute: boolean
+  deaf: boolean
+  suppress: boolean
+  selfMute: boolean
+  selfDeaf: boolean
+  listening: Set<number>
+}
+
+const enc = new TextEncoder()
+
+function hasWebCodecsEncoder(): boolean {
+  return typeof (globalThis as { AudioEncoder?: unknown }).AudioEncoder !== 'undefined'
+}
+
+export class EngineCore {
+  readonly net: NetSession
+  private readonly blobs: BlobClient
+  private readonly speakers: SpeakersLike
+  private readonly gate: Gate
+  private encoder: EncoderLike | null = null
+  private readonly now: () => number
+  private readonly talkTimeoutMs: number
+  private readonly positionsBatchMs: number
+  private readonly levelEvery: number
+  private identityP: Promise<Identity> | null = null
+  private statsTimer: ReturnType<typeof setInterval> | null = null
+  private disposed = false
+
+  // ---- desired state (re-applied on every sync) ----
+  private gateCfg: GateConfig = { mode: 'vad', thresholdDb: -45, releaseMs: 300, preRollFrames: 2 }
+  private pttDown = false
+  private target = 0
+  private wantSelfMute = false
+  private wantSelfDeaf = false
+  private readonly targets = new Map<number, VoiceTargetCommand>()
+  private tokens: string[] | null = null
+  private plugin: { context: string; identity: string } | null = null
+  private pos: Position | undefined
+  private lastChannel: number | undefined
+  private playout: PlayoutSettings | null = null
+
+  // ---- live state ----
+  private self = 0
+  private me: SelfState | null = null
+  private names = new Map<SessionId, string>()
+  private readonly local = new Map<SessionId, LocalUserSettings>()
+  private readonly talking = new Map<SessionId, { ctx: VoiceContext; timer: ReturnType<typeof setTimeout> }>()
+  private pendingPositions = new Map<SessionId, Position>()
+  private positionsTimer: ReturnType<typeof setTimeout> | null = null
+  private capture: MessagePort | null = null
+  private frameNo = 0
+  private gateOpen = false
+  private inputDb = -100
+  private framesEncoded = 0
+  private readonly encoderFactory: ((o: VoiceEncoderOptions) => EncoderLike) | null
+
+  constructor(
+    private readonly emit: Emit,
+    private readonly deps: CoreDeps = {},
+  ) {
+    this.now = deps.now ?? (() => performance.now())
+    this.talkTimeoutMs = deps.talkTimeoutMs ?? 250
+    this.positionsBatchMs = deps.positionsBatchMs ?? 40
+    this.levelEvery = Math.max(1, deps.levelEvery ?? 3)
+    this.encoderFactory =
+      deps.encoder === undefined ? (hasWebCodecsEncoder() ? (o) => new VoiceEncoder(o) : null) : deps.encoder
+    this.net = new NetSession({
+      identity: () => this.identity(),
+      voiceQuality: () => this.voiceQuality(),
+      client: deps.client ?? { name: 'mumble-neo-web' },
+      ...deps.session,
+    })
+    this.blobs = new BlobClient({
+      open: async (k) => {
+        const t = this.net.transport()
+        return t ? t.openStream(k) : null
+      },
+      cache: deps.blobCache ?? cacheStorageBlobCache(),
+    })
+    const speakerOpts: SpeakerManagerOptions = {
+      needSpeaker: (session) => this.emit('needSpeaker', { session }),
+      releaseSpeaker: (session) => this.emit('releaseSpeaker', { session }),
+      onError: (session, e) => console.warn(`engine: speaker ${session}:`, e.message),
+      now: this.now,
+    }
+    this.speakers = deps.speakers ? deps.speakers(speakerOpts) : new SpeakerManager(speakerOpts)
+    this.gate = new Gate({ ...this.gateCfg })
+
+    this.net.on('status', (s) => this.onStatus(s))
+    this.net.on('sync', (s) => this.onSync(s))
+    this.net.on('message', (m) => this.onMessage(m))
+    this.net.on('voice', (v) => this.onVoice(v))
+
+    const period = deps.statsIntervalMs ?? 1000
+    if (period > 0) this.statsTimer = setInterval(() => this.emit('stats', this.stats()), period)
+  }
+
+  // ─── connection ─────────────────────────────────────────────────────────
+
+  connect(o: SessionConnectOptions): void {
+    if (o.lastChannel !== undefined) this.lastChannel = o.lastChannel
+    if (o.tokens) this.tokens = null // sent in Authenticate
+    this.net.connect(o)
+  }
+
+  disconnect(): void {
+    this.net.disconnect()
+  }
+
+  retryNow(): void {
+    this.net.retryNow()
+  }
+
+  wake(): void {
+    this.net.wake()
+  }
+
+  setUnsupported(missing: string[]): void {
+    this.net.setUnsupported(missing)
+  }
+
+  status(): ConnectionStatus {
+    return this.net.status()
+  }
+
+  // ─── commands ───────────────────────────────────────────────────────────
+
+  async send<C extends ClientCommand>(cmd: C): Promise<CommandResult<C>> {
+    this.track(cmd)
+    const o = await this.net.request(toClientMessage(cmd))
+    const r = commandResult(cmd, o)
+    if (o.ok) {
+      // Typed replies are also events, for components that only listen.
+      const ev = serverEvent(o.reply)
+      if (ev) this.emit('event', ev)
+    }
+    return r
+  }
+
+  /** Remember what has to be re-applied after a reconnect. */
+  private track(cmd: ClientCommand): void {
+    switch (cmd.type) {
+      case 'voiceTarget':
+        if (cmd.targets.length === 0) this.targets.delete(cmd.id)
+        else this.targets.set(cmd.id, cmd)
+        break
+      case 'tokens':
+        this.tokens = [...cmd.tokens]
+        break
+      case 'userState': {
+        if (cmd.session !== undefined && cmd.session !== 0 && cmd.session !== this.self) break
+        if (cmd.selfDeaf !== undefined || cmd.selfMute !== undefined) {
+          this.applySelf(cmd.selfMute ?? (cmd.selfDeaf ? true : this.wantSelfMute), cmd.selfDeaf ?? this.wantSelfDeaf)
+        }
+        if (cmd.pluginContext !== undefined || cmd.pluginIdentity !== undefined) {
+          this.plugin = {
+            context: cmd.pluginContext ? new TextDecoder().decode(cmd.pluginContext) : (this.plugin?.context ?? ''),
+            identity: cmd.pluginIdentity ?? this.plugin?.identity ?? '',
+          }
+        }
+        break
+      }
+      default:
+        break
+    }
+  }
+
+  // ─── transmit / gate ────────────────────────────────────────────────────
+
+  setGate(cfg: GateConfig): void {
+    this.gateCfg = { ...cfg }
+    this.configureGate()
+  }
+
+  private configureGate(): void {
+    // A held voice-target binding transmits like push-to-talk, even in VAD mode.
+    const forced = this.pttDown && this.target !== 0 && this.gateCfg.mode === 'vad'
+    this.gate.configure({ ...this.gateCfg, mode: forced ? 'ptt' : this.gateCfg.mode })
+    this.gate.setManual({ pttDown: this.pttDown, muted: this.gateMuted() })
+  }
+
+  setTransmit(t: TransmitState): void {
+    if (t.pttDown !== undefined) this.pttDown = t.pttDown
+    if (t.target !== undefined) this.target = t.target
+    if (t.selfMute !== undefined || t.selfDeaf !== undefined) {
+      let mute = t.selfMute ?? this.wantSelfMute
+      let deaf = t.selfDeaf ?? this.wantSelfDeaf
+      // Unmuting undeafens; deafening mutes (Mumble's rules).
+      if (t.selfMute === false && t.selfDeaf === undefined) deaf = false
+      if (deaf) mute = true
+      if (mute !== this.wantSelfMute || deaf !== this.wantSelfDeaf) {
+        this.applySelf(mute, deaf)
+        if (this.self !== 0) void this.net.request(toClientMessage({ type: 'userState', selfMute: mute, selfDeaf: deaf }))
+      }
+    }
+    this.configureGate()
+  }
+
+  private applySelf(mute: boolean, deaf: boolean): void {
+    const wasDeaf = this.deafened()
+    this.wantSelfMute = mute || deaf
+    this.wantSelfDeaf = deaf
+    if (this.me) {
+      this.me.selfMute = this.wantSelfMute
+      this.me.selfDeaf = deaf
+    }
+    this.gate.setManual({ muted: this.gateMuted() })
+    if (!wasDeaf && this.deafened()) this.silenceAll()
+  }
+
+  private gateMuted(): boolean {
+    const m = this.me
+    return this.wantSelfMute || this.wantSelfDeaf || (m !== null && (m.mute || m.deaf || m.suppress))
+  }
+
+  private deafened(): boolean {
+    return this.wantSelfDeaf || (this.me?.deaf ?? false)
+  }
+
+  setLocal(session: SessionId, v: LocalUserSettings): void {
+    const cur = { ...this.local.get(session), ...v }
+    this.local.set(session, cur)
+    if (v.muted) {
+      this.speakers.reset(session)
+      this.talkOff(session)
+    }
+  }
+
+  setPosition(p: PositionUpdate | null): void {
+    if (!p) {
+      this.pos = undefined
+      if (this.plugin) {
+        this.plugin = null
+        if (this.self !== 0) this.sendPlugin({ context: '', identity: '' })
+      }
+      return
+    }
+    this.pos = { x: p.pos.x, y: p.pos.y, z: p.pos.z }
+    const plugin = { context: p.context, identity: p.identity }
+    if (!this.plugin || this.plugin.context !== plugin.context || this.plugin.identity !== plugin.identity) {
+      this.plugin = plugin
+      if (this.self !== 0) this.sendPlugin(plugin)
+    }
+  }
+
+  private sendPlugin(p: { context: string; identity: string }): void {
+    void this.net.request(
+      toClientMessage({ type: 'userState', pluginContext: enc.encode(p.context), pluginIdentity: p.identity }),
+    )
+  }
+
+  setPlayout(p: PlayoutSettings): void {
+    this.playout = { ...p }
+    this.speakers.setPlayout(p.minMs, p.maxMs)
+  }
+
+  // ─── ports ──────────────────────────────────────────────────────────────
+
+  attachSpeakerPort(session: SessionId, port: MessagePort): void {
+    this.speakers.attachPort(session, port)
+  }
+
+  attachCapturePort(port: MessagePort): void {
+    if (this.capture && this.capture !== port) {
+      this.capture.onmessage = null
+      this.capture.close()
+    }
+    this.capture = port
+    port.onmessage = (ev: MessageEvent<CaptureOut>) => {
+      const d = ev.data
+      if (d && d.t === 'frame') this.onFrame(d.pcm, d.db, d.clip)
+    }
+    port.start?.()
+    port.postMessage({ t: 'start' } satisfies CaptureIn)
+    if (this.gate.reset()) this.endSpurt()
+  }
+
+  /** One 20 ms capture frame. */
+  onFrame(pcm: Float32Array, db: number, clip: boolean): void {
+    this.inputDb = db
+    const d = this.gate.push(pcm, db)
+    this.gateOpen = d.open
+    if (this.frameNo++ % this.levelEvery === 0 || d.closed || (d.open && d.send.length > 1)) {
+      this.emit('level', { db, clip, open: d.open })
+    }
+    const encoder = this.encoder
+    if (!encoder || this.self === 0) return
+    for (const f of d.send) {
+      try {
+        encoder.encode(f)
+      } catch (e) {
+        console.warn('engine: encode failed', e)
+      }
+    }
+    if (d.closed) encoder.end()
+  }
+
+  private endSpurt(): void {
+    this.encoder?.end()
+  }
+
+  private onPacket(p: EncodedVoice): void {
+    if (!p.terminator) this.framesEncoded++
+    const v = { target: this.target, seq: p.seq, terminator: p.terminator, opus: p.payload }
+    this.net.sendVoice(this.pos ? { ...v, pos: this.pos } : v)
+  }
+
+  private newEncoder(maxBandwidth: number): void {
+    this.encoder?.close()
+    this.encoder = null
+    if (!this.encoderFactory) return
+    try {
+      this.encoder = this.encoderFactory({
+        maxBandwidth,
+        onPacket: (p) => this.onPacket(p),
+        onError: (e) => console.warn('engine: encoder error', e.message),
+      })
+    } catch (e) {
+      console.warn('engine: no encoder (listen-only)', e)
+    }
+  }
+
+  // ─── blobs / identity ───────────────────────────────────────────────────
+
+  fetchBlob(hash: Uint8Array): Promise<BlobData> {
+    return this.blobs.fetch(hash)
+  }
+
+  putBlob(kind: BlobKind, bytes: Uint8Array, mime: string, targetId?: number): Promise<Uint8Array> {
+    return this.blobs.put(kind, new Uint8Array(bytes), mime, targetId)
+  }
+
+  identity(): Promise<Identity> {
+    if (!this.identityP) {
+      this.identityP = (this.deps.identity ?? (() => loadIdentity({ store: indexedDbStore() })))()
+      this.identityP.catch(() => (this.identityP = null))
+    }
+    return this.identityP
+  }
+
+  async getIdentity(): Promise<IdentityInfo> {
+    const id = await this.identity()
+    return { fingerprint: id.fingerprint, created: id.created }
+  }
+
+  // ─── session events ─────────────────────────────────────────────────────
+
+  private onStatus(s: ConnectionStatus): void {
+    if (s.phase === 'idle' && s.error && (s.error.code === 'unreachable' || s.error.code === 'cert-untrusted') && !s.error.field) {
+      s = { ...s, error: { ...s.error, field: 'address' } }
+    }
+    if (s.phase !== 'connected') this.dropSession()
+    this.emit('status', s)
+  }
+
+  /** The session ended (or is being replaced): voice state goes with it. */
+  private dropSession(): void {
+    if (this.self === 0 && this.me === null) return
+    this.self = 0
+    this.me = null
+    this.encoder?.close()
+    this.encoder = null
+    this.releaseAllSpeakers()
+  }
+
+  private releaseAllSpeakers(): void {
+    for (const id of Object.keys(this.speakers.stats())) this.speakers.remove(Number(id))
+    for (const id of [...this.talking.keys()]) this.talkOff(id)
+    this.pendingPositions.clear()
+  }
+
+  private onSync(snap: SyncSnapshot): void {
+    this.releaseAllSpeakers()
+    this.local.clear() // session ids are new; the UI re-applies local volumes
+    this.self = snap.sync.session
+    this.names = new Map(snap.users.map((u) => [u.session, u.name ?? '']))
+    const own = snap.users.find((u) => u.session === this.self)
+    const ownUser: User | null = own ? userFull(own) : null
+    this.me = {
+      channel: ownUser?.channel ?? 0,
+      mute: ownUser?.mute ?? false,
+      deaf: ownUser?.deaf ?? false,
+      suppress: ownUser?.suppress ?? false,
+      selfMute: ownUser?.selfMute ?? false,
+      selfDeaf: ownUser?.selfDeaf ?? false,
+      listening: new Set(ownUser?.listening ?? []),
+    }
+    const wantListening = this.wantListening
+    // A new encoder: seq restarts, nothing held over from the old session.
+    if (this.gate.reset()) this.gateOpen = false
+    this.newEncoder(snap.config.maxBandwidth)
+    if (this.playout) this.speakers.setPlayout(this.playout.minMs, this.playout.maxMs)
+
+    this.emit('event', syncEvent(snap))
+    this.reapply(snap, wantListening)
+    this.configureGate()
+  }
+
+  /** Channels we listened to before the reconnect. */
+  private wantListening: Set<number> = new Set()
+
+  private reapply(snap: SyncSnapshot, wantListening: Set<number>): void {
+    const me = this.me!
+    const req = (cmd: ClientCommand) => void this.net.request(toClientMessage(cmd))
+    const change: Extract<ClientCommand, { type: 'userState' }> = { type: 'userState' }
+    let any = false
+    if (me.selfMute !== this.wantSelfMute || me.selfDeaf !== this.wantSelfDeaf) {
+      change.selfMute = this.wantSelfMute
+      change.selfDeaf = this.wantSelfDeaf
+      any = true
+    }
+    const add = [...wantListening].filter((c) => !me.listening.has(c))
+    if (add.length > 0) {
+      change.listeningAdd = add
+      any = true
+    }
+    if (this.plugin) {
+      change.pluginContext = enc.encode(this.plugin.context)
+      change.pluginIdentity = this.plugin.identity
+      any = true
+    }
+    if (any) req(change)
+    // Server-side mute/deaf may differ; adopt our wish locally right away.
+    me.selfMute = this.wantSelfMute
+    me.selfDeaf = this.wantSelfDeaf
+    if (this.tokens) req({ type: 'tokens', tokens: this.tokens })
+    for (const t of this.targets.values()) req(t)
+    if (this.lastChannel !== undefined && this.lastChannel !== me.channel && snap.channels.some((c) => c.channelId === this.lastChannel)) {
+      req({ type: 'userState', channel: this.lastChannel })
+    }
+  }
+
+  private onMessage(m: ServerMessage): void {
+    const c = m.msg
+    if (c.case === 'userState') {
+      const u = c.value
+      if (u.name !== undefined) this.names.set(u.session, u.name)
+      if (u.session === this.self && this.me) this.trackSelf(u)
+    } else if (c.case === 'userRemoved') {
+      const s = c.value.session
+      this.names.delete(s)
+      this.local.delete(s)
+      this.speakers.remove(s)
+      this.talkOff(s)
+    }
+    const ev: ServerEvent | null = serverEvent(m)
+    if (ev) this.emit('event', ev)
+  }
+
+  private trackSelf(u: Parameters<typeof userDelta>[0]): void {
+    const me = this.me!
+    const d = userDelta(u)
+    const wasDeaf = this.deafened()
+    if (d.channel !== undefined) {
+      me.channel = d.channel
+      this.lastChannel = d.channel
+    }
+    if (d.mute !== undefined) me.mute = d.mute
+    if (d.deaf !== undefined) me.deaf = d.deaf
+    if (d.suppress !== undefined) me.suppress = d.suppress
+    if (d.selfMute !== undefined) me.selfMute = this.wantSelfMute = d.selfMute
+    if (d.selfDeaf !== undefined) me.selfDeaf = this.wantSelfDeaf = d.selfDeaf
+    if (d.listening) me.listening = new Set(d.listening)
+    for (const c of d.listeningAdd ?? []) me.listening.add(c)
+    for (const c of d.listeningRemove ?? []) me.listening.delete(c)
+    if (d.listening || d.listeningAdd || d.listeningRemove) this.wantListening = new Set(me.listening)
+    this.gate.setManual({ muted: this.gateMuted() })
+    if (!wasDeaf && this.deafened()) this.silenceAll()
+  }
+
+  // ─── voice in ───────────────────────────────────────────────────────────
+
+  private onVoice(v: IncomingVoice): void {
+    if (this.deafened()) return
+    if (this.local.get(v.sender)?.muted) return
+    this.speakers.receive(v.sender, { seq: v.seq, payload: v.opus.slice(), terminator: v.terminator })
+    if (v.sender !== this.self) {
+      if (v.terminator) this.talkOff(v.sender)
+      else this.talkOn(v.sender, contextName(v.context) ?? 'normal')
+    }
+    if (v.pos) {
+      this.pendingPositions.set(v.sender, v.pos)
+      if (this.positionsTimer === null) {
+        this.positionsTimer = setTimeout(() => this.flushPositions(), this.positionsBatchMs)
+      }
+    }
+  }
+
+  private flushPositions(): void {
+    this.positionsTimer = null
+    if (this.pendingPositions.size === 0) return
+    const out = [...this.pendingPositions].map(([session, p]) => ({ session, x: p.x, y: p.y, z: p.z }))
+    this.pendingPositions.clear()
+    this.emit('positions', out)
+  }
+
+  private talkOn(session: SessionId, ctx: VoiceContext): void {
+    const cur = this.talking.get(session)
+    if (cur) clearTimeout(cur.timer)
+    const timer = setTimeout(() => this.talkOff(session), this.talkTimeoutMs)
+    this.talking.set(session, { ctx, timer })
+    if (!cur || cur.ctx !== ctx) this.emit('talking', { session, on: true, ctx })
+  }
+
+  private talkOff(session: SessionId): void {
+    const cur = this.talking.get(session)
+    if (!cur) return
+    clearTimeout(cur.timer)
+    this.talking.delete(session)
+    this.emit('talking', { session, on: false, ctx: cur.ctx })
+  }
+
+  /** Deafened: drop everything buffered and everyone's talking state. */
+  private silenceAll(): void {
+    this.speakers.resetAll()
+    for (const id of [...this.talking.keys()]) this.talkOff(id)
+  }
+
+  // ─── stats ──────────────────────────────────────────────────────────────
+
+  private voiceQuality(): { lost: number; late: number; reordered: number } {
+    let lost = 0
+    let late = 0
+    for (const s of Object.values(this.speakers.stats())) {
+      lost += s.lost
+      late += s.late
+    }
+    return { lost, late, reordered: 0 }
+  }
+
+  stats(): EngineStats {
+    const l = this.net.linkStats()
+    const out: EngineStats = {
+      transport: 'webtransport',
+      connected: this.net.status().phase === 'connected',
+      datagramsSent: l.datagramsSent,
+      datagramsRecv: l.datagramsRecv,
+      framesEncoded: this.framesEncoded,
+      gateOpen: this.gateOpen,
+      inputDb: this.inputDb,
+      fallbackStream: l.fallbackStream,
+      speakers: this.speakers.stats(),
+    }
+    if (l.rttMs !== undefined) out.rttMs = l.rttMs
+    if (l.voiceRttMs !== undefined) out.voiceRttMs = l.voiceRttMs
+    return out
+  }
+
+  /** Display name of a session (for the playback worklet's processorOptions). */
+  nameOf(session: SessionId): string {
+    return this.names.get(session) ?? ''
+  }
+
+  dispose(): void {
+    if (this.disposed) return
+    this.disposed = true
+    if (this.statsTimer !== null) clearInterval(this.statsTimer)
+    if (this.positionsTimer !== null) clearTimeout(this.positionsTimer)
+    for (const t of this.talking.values()) clearTimeout(t.timer)
+    this.talking.clear()
+    this.net.dispose()
+    this.encoder?.close()
+    this.speakers.dispose()
+    if (this.capture) {
+      this.capture.postMessage({ t: 'stop' } satisfies CaptureIn)
+      this.capture.onmessage = null
+      this.capture.close()
+    }
+  }
+}

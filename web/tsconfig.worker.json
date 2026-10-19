@@ -11,6 +11,7 @@
     "src/**/*.test.ts",
     "src/**/*.worklet.ts",
     "src/engine/client.ts",
+    "src/engine/debug.ts",
     "src/audio/graph.ts",
     "src/audio/devices.ts",
     "src/audio/lab/**",
