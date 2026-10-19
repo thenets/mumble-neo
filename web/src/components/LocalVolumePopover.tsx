@@ -1,5 +1,3 @@
-// Wave 2 (agent 10: UI core) owns this file.
-//
 // Local volume and local mute for one user, opened from their context menu.
 // Local means local: it changes what you hear, nobody else's audio, and is
 // remembered by the user's identity fingerprint.

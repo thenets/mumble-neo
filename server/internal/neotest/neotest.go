@@ -1,5 +1,5 @@
 // Package neotest starts a complete in-process mumble-neo server for
-// integration tests (the successor of gateway's gatewaytest).
+// integration tests.
 //
 // Start runs app.Run, the same function the mumble-neo binary runs, with
 // app.NewSessionBackend: the real sqlite store in a temporary data dir, the
@@ -16,8 +16,6 @@
 //
 // Clients reach the server through s.URL, pinning the rotating QUIC
 // certificate by hash exactly as a browser does (serverCertificateHashes).
-//
-// Wave 3 (integration agent) owns this package.
 package neotest
 
 import (

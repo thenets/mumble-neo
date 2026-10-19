@@ -8,8 +8,6 @@ import (
 	"github.com/mumble-neo/server/internal/model"
 )
 
-// Wave 1 (agent 2: store) owns this file.
-
 // SeenWriter batches last-seen / last-channel updates off the state actor's
 // path: Record never blocks on the database; a background goroutine
 // coalesces updates per user and writes them with TouchUsers every interval

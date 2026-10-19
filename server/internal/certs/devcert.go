@@ -1,15 +1,12 @@
-// Wave 1 (agent 3: transport/ certs/ web/ cmd/) owns this file.
-
-// Package certs owns the server's TLS certificates. This file (ported from
-// gateway/internal/devcert) generates the long-lived self-signed TCP
-// certificate for local development; the rotating short-lived QUIC certificate
-// and file reload / autocert are Wave 1 work (see certs.go).
+// Package certs owns the server's TLS certificates. This file generates the
+// long-lived self-signed TCP certificate for local development; the rotating
+// short-lived QUIC certificate, file reload and autocert live in certs.go.
 //
-// Serving the gateway over plain HTTP only works for browsers on localhost,
+// Serving the client over plain HTTP only works for browsers on localhost,
 // because browsers treat localhost as a secure origin and nothing else that way.
 // A device on the LAN gets an insecure origin, and on an insecure origin
-// getUserMedia does not exist and WebRTC is restricted -- which in practice
-// means the client cannot capture a microphone at all.
+// getUserMedia and WebTransport do not exist -- which in practice means the
+// client can neither capture a microphone nor connect at all.
 //
 // So LAN testing needs HTTPS. This package mints a self-signed certificate
 // covering localhost and every non-loopback address of the machine, which is

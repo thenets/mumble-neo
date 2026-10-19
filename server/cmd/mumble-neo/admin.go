@@ -1,4 +1,4 @@
-// Wave 3 (registration agent) owns this file: offline admin subcommands
+// Offline admin subcommands
 // that work straight on <data-dir>/neo.db.
 //
 //	mumble-neo admin grant <fingerprint> [-name NAME] [-data-dir DIR]

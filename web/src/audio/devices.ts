@@ -1,5 +1,3 @@
-// Wave 1 (agent 7: web audio/**) owns this file.
-//
 // Microphone and speaker devices (main thread only).
 
 export interface MicrophoneOptions {

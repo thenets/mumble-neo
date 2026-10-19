@@ -1,8 +1,7 @@
 package state
 
-// Wave 2 (agent 8) owns this file. The key-link / bootstrap-token branch is
-// a hook (CredentialHook) the Wave 3 registration agent fills in from
-// handle_registration.go.
+// The key-link / bootstrap-token branch is a hook (CredentialHook) that
+// handle_registration.go fills in.
 
 import (
 	"errors"
@@ -35,8 +34,8 @@ type Admission struct {
 // REJECT_REASON_INVALID_LINK_CODE) to refuse the session. It may register
 // the key (store.CreateUser / AddKey, group membership via setChannelACL) and
 // must then set adm.User so the rest of admission treats the session as
-// registered. Wave 3 (registration) assigns it in an init function in
-// handle_registration.go; while it is nil, such a Join is refused with
+// registered. handle_registration.go assigns it in an init function; while
+// it is nil, such a Join is refused with
 // INVALID_LINK_CODE.
 var CredentialHook func(a *Actor, adm *Admission) *pb.Reject
 
@@ -221,8 +220,7 @@ func (a *Actor) defaultChannel() model.ChannelID {
 }
 
 // SanitiseName trims a display name, strips control characters and bounds
-// it to MaxNameLength runes ("" when nothing is left). Ported from the old
-// gateway hub's sanitiseName.
+// it to MaxNameLength runes ("" when nothing is left).
 func SanitiseName(raw string) string {
 	name := strings.TrimSpace(raw)
 	name = strings.Map(func(r rune) rune {

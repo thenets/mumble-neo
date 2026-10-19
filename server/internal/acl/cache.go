@@ -1,5 +1,3 @@
-// Wave 1 (agent 1: acl/) owns this file.
-
 package acl
 
 import "github.com/mumble-neo/server/internal/model"

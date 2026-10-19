@@ -1,5 +1,3 @@
-// Wave 2 (agent 10: UI core) owns this file.
-//
 // The member list: who is in your channel, talkers first (who is speaking
 // is what a voice user scans for), then whoever listens in. Below 1100px the
 // panel becomes a drawer rather than disappearing.

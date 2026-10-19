@@ -1,6 +1,6 @@
 package state
 
-// Wave 3 (stats agent) owns this file: helpers for Ping / UserStats.
+// Helpers for Ping / UserStats.
 
 import (
 	"math"

@@ -12,9 +12,6 @@
 // Manager owns the whole backend: store, state actor, voice router; it
 // implements the cmd Backend interface (ServeSession, StoreOK, Close,
 // Sessions).
-//
-// Wave 2 (agent 8: state/ session/ ratelimit/) owns this package; the blob
-// handler is implemented by the Wave 3 blobs agent (Options.Blobs).
 package session
 
 import (

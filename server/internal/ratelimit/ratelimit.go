@@ -1,8 +1,6 @@
 // Package ratelimit provides token buckets: a single Bucket (per-session
 // control, text and plugin message limits) and Keyed, a set of buckets by
 // key with idle eviction (per-IP limits).
-//
-// Wave 2 (agent 8: state/ session/ ratelimit/) owns this package.
 package ratelimit
 
 import (

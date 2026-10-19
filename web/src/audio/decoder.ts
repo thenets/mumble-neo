@@ -1,5 +1,3 @@
-// Wave 1 (agent 7: web audio/**) owns this file.
-//
 // One WebCodecs AudioDecoder per speaker, on the engine worker, fed in sequence
 // order by reorder.ts. Each Opus packet comes out as one 48 kHz mono
 // Float32Array frame of FRAME_SAMPLES, ready to transfer to the playback

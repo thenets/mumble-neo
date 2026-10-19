@@ -7,8 +7,8 @@
 // delta, logs every ServerMessage, and sends/receives voice datagrams
 // carrying voiceprobe frames so audio paths can be asserted byte for byte.
 //
-// The assertion ergonomics come from the old gateway's browserpeer; the
-// reasoning is kept because it explains real bugs those helpers prevent.
+// Several helpers carry comments explaining the real bugs they exist to
+// catch; keep them.
 //
 // Connecting
 //

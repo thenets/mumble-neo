@@ -1,7 +1,5 @@
 //go:build !cgo
 
-// Wave 1 (agent 5: voice/ opus/) owns this file.
-
 package opusprobe
 
 import "fmt"
@@ -10,7 +8,7 @@ import "fmt"
 //
 // This file exists so the package still builds with CGO_ENABLED=0 -- a machine
 // without a C compiler, which is a normal thing for `go build ./...` to meet --
-// and so every interop test that wants the codec can be told it is unavailable
+// and so every test that wants the codec can be told it is unavailable
 // rather than failing to compile.
 func dlOpen() error {
 	return fmt.Errorf("this binary was built with CGO_ENABLED=0")

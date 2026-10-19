@@ -1,5 +1,3 @@
-// Wave 0 (integrator) owns this file.
-
 package wire
 
 import (
@@ -23,8 +21,9 @@ const (
 	CloseInternal CloseCode = 2
 	// CloseFrameTooLarge: a control frame exceeded MaxFrameSize.
 	CloseFrameTooLarge CloseCode = 3
-	// CloseUnimplemented: the server cannot serve this session yet
-	// (scaffolding only; never sent by a finished server).
+	// CloseUnimplemented: the server cannot serve sessions at all. Reserved:
+	// the current server never sends it, but clients still treat it as a
+	// final, non-retriable close.
 	CloseUnimplemented CloseCode = 4
 
 	// CloseRejectBase + RejectReason closes a session after Reject.

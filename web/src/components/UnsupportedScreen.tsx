@@ -1,5 +1,3 @@
-// Wave 2 (agent 10: UI core) owns this file.
-//
 // The browser cannot run the client at all: say exactly what is missing,
 // and what usually fixes it, instead of a join form that can only fail.
 

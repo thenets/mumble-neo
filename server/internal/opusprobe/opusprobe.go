@@ -1,21 +1,16 @@
-// Wave 1 (agent 5: voice/ opus/) owns this file.
-
-// Package opusprobe wraps the real libopus codec so a test can answer a question
-// byte counting cannot: is this Opus packet something a native Mumble client
-// would actually play?
+// Package opusprobe is a test-only libopus decode check: it wraps the real
+// codec so a test can answer a question byte counting cannot -- is this Opus
+// packet genuinely decodable audio, and how long is it?
 //
-// It exists for the interop tests. internal/voiceprobe injects a recognisable
-// byte pattern and proves the *path* moved it, which is the right tool for
-// everything inside the gateway. It is the wrong tool for the question a
-// desktop Mumble client asks, because that client hands the payload to libopus
-// and drops anything the decoder will not accept -- see AudioOutputSpeech::addFrameToBuffer
-// in mumble-voip/mumble, which drops any packet whose sample count is not a
-// multiple of its 10 ms frame. A gateway can relay every byte correctly and
-// still be inaudible.
+// Nothing in the server binary imports it; internal/opus's tests use it to
+// check the header-only duration parser against what libopus itself decodes.
+// internal/voiceprobe injects a recognisable byte pattern and proves the
+// *path* moved it, which is the right tool for routing tests; it says nothing
+// about whether a decoder would accept the bytes.
 //
-// So this package talks to the same library the real client does, rather than
-// reimplementing a decoder: an encoder for producing genuinely valid Opus, and a
-// decoder for proving that what arrived is genuinely decodable audio.
+// So this package talks to libopus rather than reimplementing a decoder: an
+// encoder for producing genuinely valid Opus, and a decoder for proving that a
+// packet decodes to the duration its header claims.
 //
 // libopus is loaded with dlopen rather than linked, for two reasons. Linking
 // would make every `go test ./...` on a machine without libopus-dev a build
@@ -30,23 +25,22 @@ import (
 	"sync"
 )
 
-// Sample rate and framing constants, all of which a native Mumble client fixes
-// rather than negotiates.
+// Sample rate and framing constants the decode check uses.
 const (
-	// SampleRate is what Mumble decodes at. Audio::inputSampleRate is 48000
-	// and Opus is always decoded to 48 kHz regardless of what was encoded.
+	// SampleRate is the decode rate: Opus always decodes to 48 kHz
+	// regardless of what was encoded.
 	SampleRate = 48000
-	// FrameSize is one 10 ms frame of stereo audio in samples: 480 per channel,
-	// doubled because Mumble's decoder is always created in stereo mode.
+	// FrameSize is one 10 ms frame of stereo audio in samples: 480 per
+	// channel, doubled because the decoder is created in stereo mode.
 	FrameSize = 960
-	// FrameMillis is the frame duration the jitter buffer is sized for.
+	// FrameMillis is the duration unit packet lengths are checked against.
 	FrameMillis = 10
 	// MaxPacketBytes is the largest Opus packet a decoder must accept (60 ms).
 	MaxPacketBytes = 1275 * 6
 )
 
 // ErrUnavailable means no usable libopus was found. Callers should skip rather
-// than fail: the interop assertions that need it are about audio fidelity, and a
+// than fail: the assertions that need it are about codec behaviour, and a
 // machine without the codec should not turn them into a false failure. Available
 // reports it so a test can say so loudly in its log.
 var ErrUnavailable = errors.New("opusprobe: libopus is not available")
@@ -68,8 +62,7 @@ var Load = sync.OnceValue(func() error {
 // Available reports whether libopus was found.
 func Available() bool { return Load() == nil }
 
-// Decoder turns Opus packets into PCM, the way a native client's output path
-// does.
+// Decoder turns Opus packets into PCM.
 //
 // One decoder must not see two speakers' audio: Opus is a stateful stream, and
 // interleaving packets from different encoders produces noise rather than an
@@ -80,10 +73,9 @@ type Decoder struct {
 
 // NewDecoder creates a stereo decoder at 48 kHz.
 //
-// Stereo is not a preference. Mumble always creates its decoder in stereo mode
-// and multiplies libopus's per-channel sample count by two before using it, so a
-// mono decoder here would report the wrong frame size and quietly disagree with
-// every native client.
+// Stereo decodes any packet, mono or stereo, so one decoder covers every
+// encoder configuration a test produces; FrameSize accounts for the two
+// channels.
 func NewDecoder() (*Decoder, error) {
 	if err := Load(); err != nil {
 		return nil, err
@@ -105,10 +97,8 @@ func (d *Decoder) Close() {
 // PacketSamples reports how many samples per channel libopus would decode this
 // packet into.
 //
-// A native client uses exactly this to decide whether to play the packet at all:
-// AudioOutputSpeech computes samples = get_nb_samples(...) * 2 and drops the
-// packet unless that is a multiple of the 10 ms frame size. So this is the
-// function whose answer decides whether a browser user is audible.
+// This is libopus's own answer to "how long is this packet", the reference the
+// header-only parser in internal/opus is checked against.
 func (d *Decoder) PacketSamples(packet []byte) (int, error) {
 	if d == nil || d.state == nil {
 		return 0, ErrUnavailable
@@ -118,8 +108,8 @@ func (d *Decoder) PacketSamples(packet []byte) (int, error) {
 
 // Decode decodes one packet into interleaved stereo float samples.
 //
-// An empty packet is not an error: Mumble uses one to tell the decoder that
-// audio was lost, and libopus returns concealment audio for it. Callers that
+// An empty packet is not an error: it tells the decoder that audio was lost,
+// and libopus returns concealment audio for it. Callers that
 // only care about real audio should skip empties themselves.
 func (d *Decoder) Decode(packet []byte) ([]float32, error) {
 	if d == nil || d.state == nil {
@@ -128,18 +118,16 @@ func (d *Decoder) Decode(packet []byte) ([]float32, error) {
 	return d.state.decode(packet)
 }
 
-// Encoder produces Opus packets from PCM, so a test can inject audio that a
-// native client genuinely produced rather than a byte pattern that merely looks
-// like one.
+// Encoder produces Opus packets from PCM, so a test can use genuinely encoded
+// audio rather than a byte pattern that merely looks like it.
 type Encoder struct {
 	state *encoderState
 }
 
 // NewEncoder creates a 48 kHz encoder at bitrate, with channels channels.
 //
-// The channel count matters for interop realism rather than for validity: Mumble's
-// own microphone encoder is mono, while Chrome's WebRTC sender is stereo, and a
-// test claiming to represent a browser should use stereo.
+// The channel count changes the packets' configuration, not their validity;
+// tests cover both.
 func NewEncoder(bitrate, channels int) (*Encoder, error) {
 	if err := Load(); err != nil {
 		return nil, err
@@ -160,9 +148,8 @@ func (e *Encoder) Close() {
 
 // Encode encodes one frame of interleaved stereo samples and returns the packet.
 //
-// One Opus frame per call, and no packet may contain more than one frame: a
-// Mumble receiver treats every packet as one frame's worth of audio, so a
-// multi-frame packet would be played with the wrong duration.
+// One Opus frame per call, so each packet is exactly one frame: the shape the
+// voice router relays.
 func (e *Encoder) Encode(pcm []float32) ([]byte, error) {
 	if e == nil || e.state == nil {
 		return nil, ErrUnavailable
