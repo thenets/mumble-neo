@@ -220,7 +220,7 @@ export function UserStateIcons({ user, own }: { user: User; own: boolean }) {
         </span>
       ) : null}
       {user.recording ? (
-        <span className="user-icon is-recording" title="Recording">
+        <span className="user-icon is-recording" title="Recording this conversation">
           <Icon name="rec" size={13} />
         </span>
       ) : null}
@@ -230,7 +230,7 @@ export function UserStateIcons({ user, own }: { user: User; own: boolean }) {
         </span>
       ) : null}
       {user.mute || user.suppress ? (
-        <span className="user-icon" title={user.mute ? 'Muted by the server' : 'Cannot speak here'}>
+        <span className="user-icon" title={user.mute ? 'Muted by the server' : 'Suppressed: cannot speak in this channel'}>
           <Icon name="mic-off" size={13} />
         </span>
       ) : user.selfMute && !user.selfDeaf ? (

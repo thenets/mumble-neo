@@ -64,13 +64,13 @@ const MemberRow = memo(function MemberRow({ user, listener }: { user: User; list
   const own = useApp((s) => s.session === user.session)
   const speaking = useTalking(user.session) !== null
   const deaf = user.deaf || user.selfDeaf
-  const muted = user.mute || user.selfMute || user.suppress
+  const muted = user.mute || user.selfMute
   const menu = (p: { clientX: number; clientY: number; preventDefault?: () => void }) =>
     showContextMenu(p, () => userMenu(engine, user.session, { x: p.clientX, y: p.clientY }))
   const longPress = useLongPress(menu)
   const cls = ['member']
   if (deaf) cls.push('is-deafened')
-  else if (muted) cls.push('is-muted')
+  else if (muted || user.suppress) cls.push('is-muted')
   if (speaking) cls.push('is-speaking')
   if (own) cls.push('is-self')
   if (listener) cls.push('is-listener')
@@ -95,14 +95,27 @@ const MemberRow = memo(function MemberRow({ user, listener }: { user: User; list
         session={user.session}
         avatarHash={user.avatarHash}
         speaking={speaking}
-        badge={deaf ? 'deafened' : muted ? 'muted' : null}
+        badge={deaf ? 'deafened' : muted ? 'muted' : user.suppress ? 'suppressed' : null}
         own={own}
       />
       <span className="member-name">
         {user.name}
         {own ? <span className="member-you"> (you)</span> : null}
       </span>
-      <UserStateIcons user={{ ...user, selfMute: false, selfDeaf: false, mute: false, deaf: false, suppress: false }} own={own} />
+      {user.suppress && !deaf && !muted ? (
+        <span className="member-tag" title="Suppressed: no Speak permission here, or a moderator suppressed them">
+          suppressed
+        </span>
+      ) : null}
+      {user.recording ? (
+        <span className="member-tag" title="Recording this conversation">
+          REC
+        </span>
+      ) : null}
+      <UserStateIcons
+        user={{ ...user, selfMute: false, selfDeaf: false, mute: false, deaf: false, suppress: false, recording: false }}
+        own={own}
+      />
     </div>
   )
 })

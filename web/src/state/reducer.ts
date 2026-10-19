@@ -155,7 +155,11 @@ function applyEvent(state: AppState, e: ServerEvent): AppState {
         joinError: null,
       }
       if (reconnected) next = systemLine(next, 'Reconnected.')
-      else if (e.welcomeText) next = pushChat(next, { from: 'server', fromSession: 0, text: e.welcomeText, scope: 'system', at: Date.now() })
+      // The welcome text opens the chat once per join; a reconnect repeats
+      // it only when the server changed it meanwhile.
+      if (e.welcomeText.trim() && (!reconnected || e.welcomeText !== state.welcomeText)) {
+        next = pushChat(next, { from: 'server', fromSession: 0, text: e.welcomeText, scope: 'system', at: Date.now(), welcome: true })
+      }
       return next
     }
     case 'config':

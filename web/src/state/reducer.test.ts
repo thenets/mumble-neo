@@ -36,6 +36,27 @@ describe('reducer: snapshot', () => {
     expect(s.chat.filter((l) => l.text === 'Hi')).toHaveLength(1)
   })
 
+  it('opens the chat with the welcome text, marked as such, once per join', () => {
+    const s = sync(initialState, '**Hello** there')
+    expect(s.chat).toHaveLength(1)
+    expect(s.chat[0]).toMatchObject({ scope: 'system', from: 'server', text: '**Hello** there', welcome: true })
+    expect(sync(initialState, '  ').chat).toHaveLength(0) // blank: nothing
+  })
+
+  it('a reconnect repeats the welcome only when the server changed it', () => {
+    const reconnecting = { type: 'status', status: { phase: 'reconnecting', attempt: 1, retryAt: 0, lastError: { code: 'closed', message: 'x', retriable: true } } } as const
+    let s = sync(initialState, 'Hi')
+    s = sync(reduce(s, reconnecting), 'Hi')
+    expect(s.chat.filter((l) => l.welcome)).toHaveLength(1)
+    s = sync(reduce(s, reconnecting), 'New rules')
+    expect(s.chat.map((l) => l.text)).toEqual(['Hi', 'Reconnected.', 'Reconnected.', 'New rules'])
+    expect(s.chat[3]?.welcome).toBe(true)
+    // After going back to the join screen the next join shows it again.
+    s = reduce(s, { type: 'status', status: { phase: 'idle' } })
+    s = sync(s, 'New rules')
+    expect(s.chat.map((l) => l.text)).toEqual(['New rules'])
+  })
+
   it('going idle clears the world and keeps the error for the join form', () => {
     let s = sync()
     s = reduce(s, { type: 'status', status: { phase: 'idle', error: { code: 'kicked', message: 'You were kicked.', retriable: false } } })

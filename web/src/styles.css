@@ -2036,6 +2036,98 @@ input {
   cursor: not-allowed;
 }
 
+/* The server's welcome text opens the chat: a plain card, not italic noise. */
+.msg.is-system.is-welcome {
+  margin: 4px 0 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--bg-active);
+  border-radius: var(--radius);
+  background: var(--bg-panel);
+  color: var(--text);
+  font-style: normal;
+  font-size: 14px;
+}
+
+.msg-welcome-label {
+  color: var(--text-faint);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  margin-bottom: 4px;
+}
+
+/* Neutral tags (REC, suppressed): information, not a warning or your own silenced state. */
+.member-tag {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--text-faint);
+  border-radius: 4px;
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 700;
+  font-style: normal;
+  letter-spacing: 0.04em;
+  line-height: 15px;
+}
+
+/* Your own silenced state is red, as everywhere else. */
+.member-tag.is-own {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.user-tile-name .member-tag {
+  margin-left: 6px;
+  vertical-align: 2px;
+}
+
+.user-icon.is-recording {
+  color: var(--text-muted);
+}
+
+.positional-control {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* -------------------------------------------------------- access tokens -- */
+
+.token-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  width: 100%;
+}
+
+.token-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.token-item code {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+
+.token-add {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+
+.token-add .field-input {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+}
+
 /* ------------------------------------------------------------- user tile -- */
 
 .user-tile-text {

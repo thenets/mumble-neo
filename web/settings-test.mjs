@@ -59,7 +59,7 @@ try {
   const { page, errors } = await joined(browser, `set${Date.now().toString(36).slice(-4)}`)
 
   // 1. The settings page opens and shows every section.
-  const SECTIONS = ['Profile', 'Voice', 'Playback', 'Shortcuts', 'Text & chat', 'Appearance', 'Identity', 'Connection', 'Audio diagnostics']
+  const SECTIONS = ['Profile', 'Voice', 'Playback', 'Shortcuts', 'Text & chat', 'Appearance', 'Identity', 'Access tokens', 'Connection', 'Audio diagnostics']
   await page.click('[aria-label="Settings"]')
   await page.waitForSelector('.settings-layout', { timeout: 10000 })
   const sections = (await page.locator('.card-title').allInnerTexts()).map((t) => t.trim())
@@ -85,7 +85,7 @@ try {
   await page.locator('.row', { hasText: 'Always show member list' }).locator('.switch').click()
   await page.waitForTimeout(400)
   const stored = await page.evaluate(() => localStorage.getItem('mumble-neo:settings:v1'))
-  check('settings persist to localStorage', !!stored && stored.includes(`"version":4`))
+  check('settings persist to localStorage', !!stored && stored.includes(`"version":5`))
 
   await page.reload({ waitUntil: 'domcontentloaded' })
   await page.waitForSelector('#display-name', { timeout: 20000 })

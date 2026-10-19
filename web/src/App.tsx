@@ -38,7 +38,7 @@ import { dialogStore } from './state/dialogs'
 import { EngineContext, useEngine } from './state/engine'
 import { useIdentity, useStats } from './state/stats'
 import { setUi, useUi } from './state/ui'
-import { loadPassword, savePassword, setSetting, settingsStore, type Settings } from './settings/store'
+import { loadPassword, savePassword, setSetting, settingsStore, tokensFor, type Settings } from './settings/store'
 import { useSetting, useSettingsEffects } from './settings/useSettings'
 
 const CONNECTING = new Set(['fetching-info', 'connecting', 'authenticating', 'syncing'])
@@ -106,8 +106,10 @@ function Join({ fake }: { fake: boolean }) {
     dispatch({ type: 'connecting' })
     setSetting('displayName', o.name)
     if (settingsStore.get().rememberPassword) savePassword(o.address ?? '', o.password ?? '')
+    setUi({ address: o.address ?? '' })
+    const tokens = tokensFor(settingsStore.get(), o.address ?? '')
     // Synchronously inside the submit gesture: audio needs it.
-    engine.connect(o)
+    engine.connect(tokens.length ? { ...o, tokens } : o)
   }
 
   return (

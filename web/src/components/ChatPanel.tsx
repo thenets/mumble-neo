@@ -196,7 +196,8 @@ const Message = memo(function Message({ line, grouped, mention }: { line: ChatLi
 
   if (line.scope === 'system') {
     return (
-      <div className="msg is-system">
+      <div className={`msg is-system${line.welcome ? ' is-welcome' : ''}`}>
+        {line.welcome ? <div className="msg-welcome-label">Welcome message</div> : null}
         <Markdown text={line.text} />
       </div>
     )
