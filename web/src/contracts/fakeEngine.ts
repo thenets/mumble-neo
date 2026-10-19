@@ -1,5 +1,5 @@
-// Wave 0 owns this file; UI agents may extend the script (keep it
-// deterministic and keep FakeEngine implementing Engine exactly).
+// Keep the script deterministic and keep FakeEngine implementing Engine
+// exactly.
 //
 // A scripted, in-memory Engine so the UI can be built and tested without a
 // server: connect() walks the connection phases, emits a snapshot (a small
@@ -222,6 +222,7 @@ export class FakeEngine implements Engine {
     if (this.disposed) return
     if (this.current.phase !== 'idle' && this.current.phase !== 'reconnecting') return
     const name = o.name.trim()
+    if (this.current.phase === 'idle') this.tokens = [...(o.tokens ?? [])]
     const phases = ['fetching-info', 'connecting', 'authenticating', 'syncing'] as const
     phases.forEach((phase, i) => this.later(i * this.opts.phaseDelayMs, () => this.setStatus({ phase, attempt: 1 })))
     this.later(phases.length * this.opts.phaseDelayMs, () => {

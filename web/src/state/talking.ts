@@ -1,5 +1,3 @@
-// Wave 2 (agent 10: UI core) owns this file.
-//
 // Who is talking right now, kept apart from the app state. Talking flips
 // many times a second across a busy channel; routing it through the roster
 // would re-render the whole tree on every edge. Here each avatar subscribes

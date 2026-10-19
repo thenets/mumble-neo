@@ -12,9 +12,9 @@ quay.io/dednets/mumble-neo
 
 | Event | Jobs | Published tags |
 |---|---|---|
-| Any pull request | web, go | none |
-| Push to `main` | web, go, then publish | `latest`, short commit SHA |
-| Tag `v1.2.3` | web, go, then publish | `1.2.3`, short commit SHA |
+| Any pull request | web, go, proto, e2e | none |
+| Push to `main` | web, go, proto, e2e; publish after web, go and proto | `latest`, short commit SHA |
+| Tag `v1.2.3` | web, go, proto, e2e; publish after web, go and proto | `1.2.3`, short commit SHA |
 
 - **web**: `npm ci`, type check, the vitest unit tests, production build.
 - **go**: `make image-test`, which runs `go vet ./...` and `go test -race
@@ -22,14 +22,34 @@ quay.io/dednets/mumble-neo
   suite in `server/test/integration`: the real server in-process, real QUIC on
   loopback and sqlite in temp dirs, so no external service is needed. It runs
   as an unprivileged user.
-- **publish**: runs only when both pass. It logs in to Harbor, installs the
+- **proto**: `make proto-check` in the Playwright image (Ubuntu noble) with
+  Go, `protoc-gen-go` and noble's `protoc` 3.21.12 installed: regenerates the
+  Go and TypeScript code from `proto/neo/v1/neo.proto` and fails if it differs
+  from what is committed.
+- **e2e**: `make server && make e2e-all` in
+  `mcr.microsoft.com/playwright:v1.63.0-noble` (Chromium for playwright
+  1.63.0, the version `web/package-lock.json` pins) with Go installed in the
+  job: every browser suite except `e2e-speaker`, each against a fresh server
+  on loopback (`E2E_HOST=127.0.0.1`). `e2e-speaker` needs a PulseAudio
+  container and stays local.
+- **publish**: runs only when web, go and proto pass. It logs in to Harbor, installs the
   arm64 binfmt handler, and runs `make publish`, which builds both
   architectures with buildx and pushes every tag. The web and Go stages run on
   the build platform and cross-compile; QEMU is only needed to assemble the
   arm64 image.
 
-The browser end-to-end suites (`make e2e-*`) need Playwright browsers and a
-real audio stack; CI does not run them.
+### Why e2e does not gate publish
+
+The e2e job has `continue-on-error: true` and is not in publish's `needs`.
+The browser suites drive real Chromium audio (fake microphone, AudioWorklet,
+WebCodecs) and WebTransport against a real server, and several assert on
+timing (reconnect after a freeze, voice arriving within a window). On a shared
+runner those are more likely to fail from load than from a regression the go
+job's integration suite and the web job's unit tests did not already catch, so
+a flaky run should not hold back an image. A failure still shows as a red job
+on the run: treat it like the timing-sensitive integration tests below, re-run
+once, and investigate a repeat failure. Once the suites have a clean record on
+the runner, add `e2e` to publish's `needs` and drop `continue-on-error`.
 
 ### Changes from the gateway era
 
@@ -66,7 +86,9 @@ In the repository on github.com: **Settings → Actions → Secrets**:
 
 Every job asks for `runs-on: docker`. The runner's job image must carry node
 and npm (the checkout action and the web job need them), git, make and the
-Docker CLI with buildx, and the job must reach a Docker daemon. With
+Docker CLI with buildx, and the job must reach a Docker daemon. The proto and
+e2e jobs set their own `container:` image and download Go from go.dev and
+packages from Ubuntu's mirrors, so the runner needs outbound HTTPS. With
 `forgejo-runner`, in its `config.yaml`:
 
 ```yaml

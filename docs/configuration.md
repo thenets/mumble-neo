@@ -119,9 +119,20 @@ These do something other than serve and have no environment variable.
 | `-version` | Print the version and commit, and exit. |
 | `-healthcheck` | Request `https://<listen address>/healthz` (an unspecified host becomes 127.0.0.1; the certificate is not verified) and exit 0 if it answers 200. It reads the same `MUMBLE_NEO_*` environment as the server, which is what the container's `HEALTHCHECK` relies on. |
 
-`mumble-neo admin grant <fingerprint>` (offline superuser grant against
-`-data-dir`) is reserved; it is not implemented yet. Use
-`-admin-fingerprints` or the bootstrap token.
+### Offline admin subcommands
+
+`mumble-neo admin` works straight on `<data-dir>/neo.db` (`-data-dir` or
+`MUMBLE_NEO_DATA_DIR`), without a running server:
+
+| Command | Meaning |
+|---|---|
+| `mumble-neo admin grant <fingerprint> [-name NAME]` | Register the identity (as `NAME`, required when the key is not registered yet) and add its account to the root channel's `admin` group. This is an ordinary, editable group membership, the same thing the bootstrap token grants -- not the immutable superuser of `-admin-fingerprints`. |
+| `mumble-neo admin users` | List registered users: id, name, key count, whether they are in root's `admin` group, and last seen. |
+
+Both change or read the database only: a running server keeps its in-memory
+ACLs, so run `grant` while the server is stopped, or restart it afterwards.
+The fingerprint is the 64-hex-character identity fingerprint shown in the
+client's identity dialog (colons are accepted).
 
 ## Fixed values
 

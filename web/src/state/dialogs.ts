@@ -1,7 +1,5 @@
-// Wave 2 (agent 10: UI core) owns this file; agent 11 (UI admin) consumes it.
-//
 // Which dialog is open. Core UI code opens dialogs with openDialog(); the
-// admin agent's <DialogHost/> (components/DialogHost.tsx), rendered once by
+// <DialogHost/> (components/DialogHost.tsx), rendered once by
 // App.tsx, reads useDialog() and renders the matching dialog, which calls
 // closeDialog() when done. One dialog at a time: opening another replaces it.
 

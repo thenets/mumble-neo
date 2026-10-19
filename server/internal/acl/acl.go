@@ -28,7 +28,7 @@
 //   - A superuser (admin fingerprint) has model.PermAll.
 //
 // Everything here is pure and has no locks: the state actor is the only
-// caller. Wave 1 (agent 1) owns this package.
+// caller.
 package acl
 
 import (

@@ -1,5 +1,3 @@
-// Wave 2 (agent 10: UI core) owns this file.
-//
 // The one place that decides which Engine the app runs:
 //
 //   ?fake / ?fake=1   contracts/fakeEngine (scripted, no server, no audio)
@@ -25,6 +23,11 @@ export type { DeviceSettings, PlayoutSettings }
 export interface EngineExtras {
   setDevices?(d: DeviceSettings): void
   setPlayout?(p: PlayoutSettings): void
+  /** Positional panning: true/false forces it, null follows the server's suggest_positional. */
+  setPositional?(on: boolean | null): void
+  /** The mixed output as a MediaStream (local recording); null when there is no audio graph. */
+  recordOutput?(): MediaStream | null
+  stopRecordOutput?(): void
 }
 
 export type AppEngine = Engine & EngineExtras

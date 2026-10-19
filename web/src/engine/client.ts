@@ -77,6 +77,8 @@ export class RpcEngine implements ClientEngine {
   private readonly users = new Map<SessionId, { name: string; priority: boolean }>()
   private readonly talking = new Set<SessionId>()
   private suggestPositional = false
+  /** The user's positional-audio setting; null follows the server's suggestion. */
+  private userPositional: boolean | null = null
   private ownPosition = false
   private orientation: { forward: Vec3; up: Vec3 } = { forward: { x: 0, y: 0, z: 1 }, up: { x: 0, y: 1, z: 0 } }
   private disposed = false
@@ -258,7 +260,7 @@ export class RpcEngine implements ClientEngine {
   }
 
   private positional(): boolean {
-    return this.suggestPositional || this.ownPosition
+    return this.userPositional ?? (this.suggestPositional || this.ownPosition)
   }
 
   private applyPositional(): void {
@@ -353,6 +355,21 @@ export class RpcEngine implements ClientEngine {
 
   setPlayout(p: PlayoutSettings): void {
     this.post({ t: 'playout', p })
+  }
+
+  /** Force positional panning on or off; null follows the server's suggestion (and your own position). */
+  setPositional(on: boolean | null): void {
+    this.userPositional = on
+    this.applyPositional()
+  }
+
+  /** What you hear, mixed, for a local recording; null before connect() made the audio graph. */
+  recordOutput(): MediaStream | null {
+    return this.graph?.outputStream() ?? null
+  }
+
+  stopRecordOutput(): void {
+    this.graph?.closeOutputStream()
   }
 
   attachSpeakerPort(session: SessionId, port: MessagePort): void {

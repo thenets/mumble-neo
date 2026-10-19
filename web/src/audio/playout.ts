@@ -1,5 +1,3 @@
-// Wave 1 (agent 7: web audio/**) owns this file.
-//
 // PlayoutBuffer: the adaptive jitter buffer behind each speaker's 'neo-playback'
 // worklet. The engine worker delivers decoded 20 ms frames in sequence order
 // (reorder.ts has already put them in order and marked the gaps as lost); this

@@ -1,7 +1,5 @@
 package web
 
-// Wave 1 (agent 3: transport/ certs/ web/ cmd/) owns this file.
-
 import (
 	"bytes"
 	"encoding/base64"

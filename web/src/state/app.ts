@@ -1,7 +1,5 @@
-// Wave 2 (agent 10: UI core) owns this file.
-//
 // The app store instance, its dispatch, and the selectors components use.
-// Dialogs (agent 11) may read it too: useApp(selector) for any slice,
+// Dialogs may read it too: useApp(selector) for any slice,
 // useSelf(), useChannel(id), useUser(session), can(state, channel, Perm.X).
 
 import { PERM_DEFAULT, PERM_ROOT_ONLY, ROOT_CHANNEL, type Channel, type ChannelId, type SessionId, type User } from '../contracts/domain'

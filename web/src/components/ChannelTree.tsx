@@ -1,5 +1,3 @@
-// Wave 2 (agent 10: UI core) owns this file.
-//
 // The channel rail: the server's channel tree with its users nested under
 // the channel they are in, and listeners (ear icon) under the channels they
 // listen to. Click a channel to join it; drag a user onto a channel to move
@@ -222,7 +220,7 @@ export function UserStateIcons({ user, own }: { user: User; own: boolean }) {
         </span>
       ) : null}
       {user.recording ? (
-        <span className="user-icon is-recording" title="Recording">
+        <span className="user-icon is-recording" title="Recording this conversation">
           <Icon name="rec" size={13} />
         </span>
       ) : null}
@@ -232,7 +230,7 @@ export function UserStateIcons({ user, own }: { user: User; own: boolean }) {
         </span>
       ) : null}
       {user.mute || user.suppress ? (
-        <span className="user-icon" title={user.mute ? 'Muted by the server' : 'Cannot speak here'}>
+        <span className="user-icon" title={user.mute ? 'Muted by the server' : 'Suppressed: cannot speak in this channel'}>
           <Icon name="mic-off" size={13} />
         </span>
       ) : user.selfMute && !user.selfDeaf ? (

@@ -1,6 +1,4 @@
-// Wave 2 (agent 10: UI core) owns this file.
-//
-// Persisted user preferences, schema version 4: the shape, the defaults, and
+// Persisted user preferences, schema version 5: the shape, the defaults, and
 // the coercion that turns any parsed payload (hand-edited, half-written, or
 // from an older version) into a complete Settings. Pure: no storage access,
 // so it is unit-tested directly.
@@ -11,11 +9,13 @@
 
 import type { ChannelId } from '../contracts/domain'
 
-export const SCHEMA_VERSION = 4
+export const SCHEMA_VERSION = 5
 
 export type MicMode = 'vad' | 'ptt' | 'ptt-mute'
 export type SendKey = 'enter' | 'ctrl-enter'
 export type TextScale = 0 | 1 | 2 | 3 | 4
+/** 'auto' follows the server's ServerConfig.suggest_positional. */
+export type PositionalMode = 'auto' | 'on' | 'off'
 
 /**
  * One whisper/shout target as stored. Sessions change on every reconnect, so
@@ -77,6 +77,15 @@ export interface Settings {
    * postMessage bridge, e.g. 'https://game.example'; '*' allows any.
    */
   pluginOrigins: string[]
+  /** Pan voices by the positions plugins send (window.mumbleNeo). */
+  positionalAudio: PositionalMode
+
+  /* Access tokens */
+  /**
+   * Access tokens (#token ACL groups) per server, keyed by serverKey(address):
+   * the lowercased host:port joined. Sent in Authenticate and on change.
+   */
+  accessTokens: Record<string, string[]>
 
   /* Text & chat */
   sendKey: SendKey
@@ -115,6 +124,9 @@ export const DEFAULT_SETTINGS: Settings = {
   voiceTargets: [],
 
   pluginOrigins: [],
+  positionalAudio: 'auto',
+
+  accessTokens: {},
 
   sendKey: 'enter',
   notifySound: true,
@@ -222,9 +234,62 @@ export function withLegacyPluginOrigins(s: Settings, raw: string | null): Settin
   return merged.length === s.pluginOrigins.length ? s : { ...s, pluginOrigins: merged }
 }
 
+export const MAX_TOKEN_LENGTH = 128
+export const MAX_TOKENS_PER_SERVER = 32
+const MAX_TOKEN_SERVERS = 64
+
+/** The key a server's tokens (and password) are stored under: its address, lowercased. */
+export function serverKey(address: string, host = typeof location === 'undefined' ? '' : location.host): string {
+  return (address.trim() || host).toLowerCase()
+}
+
+/** Trimmed, non-empty, deduplicated tokens, at most MAX_TOKENS_PER_SERVER. */
+export function coerceTokenList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  const out: string[] = []
+  for (const v of raw) {
+    if (!isStr(v)) continue
+    const t = v.trim()
+    if (!t || t.length > MAX_TOKEN_LENGTH || out.includes(t)) continue
+    out.push(t)
+    if (out.length === MAX_TOKENS_PER_SERVER) break
+  }
+  return out
+}
+
+export function coerceAccessTokens(raw: unknown): Record<string, string[]> {
+  if (!isObj(raw)) return {}
+  const out: Record<string, string[]> = {}
+  let n = 0
+  for (const [k, v] of Object.entries(raw)) {
+    const key = k.trim().toLowerCase()
+    if (!key || key.length > 255 || key in out) continue
+    const list = coerceTokenList(v)
+    if (!list.length) continue
+    out[key] = list
+    if (++n === MAX_TOKEN_SERVERS) break
+  }
+  return out
+}
+
+/** The tokens stored for a server address ('' = this page's host). */
+export function tokensFor(s: Pick<Settings, 'accessTokens'>, address: string): string[] {
+  return s.accessTokens[serverKey(address)] ?? []
+}
+
+/** accessTokens with one server's list replaced (an empty list removes the entry). */
+export function withTokens(all: Record<string, string[]>, address: string, tokens: readonly string[]): Record<string, string[]> {
+  const key = serverKey(address)
+  const out = { ...all }
+  const list = coerceTokenList(tokens)
+  if (list.length) out[key] = list
+  else delete out[key]
+  return out
+}
+
 export const LEGACY_PLUGIN_ORIGINS_KEY = 'mumble-neo:plugin-origins'
 
-/** Coerce an arbitrary parsed payload into a complete v4 Settings. */
+/** Coerce an arbitrary parsed payload into a complete v5 Settings. */
 export function coerce(raw: unknown): Settings {
   if (!isObj(raw)) return { ...DEFAULT_SETTINGS }
   const o = raw
@@ -249,6 +314,9 @@ export function coerce(raw: unknown): Settings {
     voiceTargets: coerceVoiceTargets(o.voiceTargets),
 
     pluginOrigins: coercePluginOrigins(o.pluginOrigins),
+    positionalAudio: oneOf(o.positionalAudio, ['auto', 'on', 'off'], d.positionalAudio),
+
+    accessTokens: coerceAccessTokens(o.accessTokens),
 
     sendKey: oneOf(o.sendKey, ['enter', 'ctrl-enter'], d.sendKey),
     notifySound: bool(o.notifySound, d.notifySound),
@@ -267,7 +335,7 @@ const V2_DEFAULT_HOLD_MS = 200
 const V2_DEFAULT_RELEASE_MS = 500
 
 /**
- * Bring a stored payload of any known version to v4. Unknown versions are
+ * Bring a stored payload of any known version to v5. Unknown versions are
  * discarded wholesale (defaults), as the design asks.
  *
  * v1 -> v2: a threshold still at v1's -32 default is taken as never chosen.
@@ -277,9 +345,10 @@ const V2_DEFAULT_RELEASE_MS = 500
  *   (hold + release, capped); every new field takes its default.
  * v3 -> v4: adds `pluginOrigins` (default []); the old separate localStorage
  *   list is merged by the store (withLegacyPluginOrigins).
+ * v4 -> v5: adds `positionalAudio` ('auto') and `accessTokens` ({}).
  */
 export function migrate(version: unknown, settings: unknown): Settings {
-  if (version === SCHEMA_VERSION || version === 3) return coerce(settings)
+  if (version === SCHEMA_VERSION || version === 4 || version === 3) return coerce(settings)
   if (version !== 1 && version !== 2) return { ...DEFAULT_SETTINGS }
   const o: Record<string, unknown> = isObj(settings) ? { ...settings } : {}
   if (version === 1 && o.openThresholdDb === V1_DEFAULT_OPEN_THRESHOLD_DB) o.openThresholdDb = DEFAULT_SETTINGS.openThresholdDb

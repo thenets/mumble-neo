@@ -1,5 +1,3 @@
-// Wave 2 (agent 10: UI core) owns this file.
-//
 // View state that is not server state: which page is showing, where the
 // composer sends, which channels are collapsed, the local-volume popover.
 
@@ -16,6 +14,8 @@ export interface UiState {
   diagnosticsOpen: boolean
   /** Local volume / mute popover for a user, anchored at a point. */
   volume: { session: SessionId; x: number; y: number } | null
+  /** The address last joined, as typed ('' = this page's host): whose access tokens apply. */
+  address: string
 }
 
 export const uiStore = createStore<UiState>({
@@ -24,6 +24,7 @@ export const uiStore = createStore<UiState>({
   collapsed: new Set(),
   diagnosticsOpen: false,
   volume: null,
+  address: '',
 })
 
 export function useUi<T>(selector: (s: UiState) => T): T {

@@ -1,7 +1,5 @@
 package state
 
-// Wave 3 (stats agent) owns this file.
-
 import (
 	"github.com/mumble-neo/server/internal/model"
 	"github.com/mumble-neo/server/internal/pb"

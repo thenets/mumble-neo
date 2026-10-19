@@ -1,11 +1,6 @@
-// Wave 0 (integrator) owns this file.
-
 // Package config is the server's configuration: one Config struct holding
 // every command-line flag (each also settable as MUMBLE_NEO_<NAME>, handled
 // by cmd/mumble-neo), its defaults and validation.
-//
-// Wave 0 owns this package; adding a flag is a contract change that goes
-// through the integrator.
 package config
 
 import (

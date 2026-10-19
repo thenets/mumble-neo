@@ -1,5 +1,17 @@
 import { describe, expect, it } from 'vitest'
-import { coerce, coercePluginOrigins, coerceVoiceTargets, DEFAULT_SETTINGS, migrate, SCHEMA_VERSION, withLegacyPluginOrigins } from './schema'
+import {
+  coerce,
+  coerceAccessTokens,
+  coercePluginOrigins,
+  coerceVoiceTargets,
+  DEFAULT_SETTINGS,
+  migrate,
+  SCHEMA_VERSION,
+  serverKey,
+  tokensFor,
+  withLegacyPluginOrigins,
+  withTokens,
+} from './schema'
 import { coerceLocalVolumes } from './localVolumes'
 
 /** A v2 payload as the old client wrote it (every field, defaults included). */
@@ -24,9 +36,9 @@ const V2 = {
   alwaysShowMembers: true,
 }
 
-describe('settings schema v4', () => {
-  it('is version 4 and coerces garbage to defaults', () => {
-    expect(SCHEMA_VERSION).toBe(4)
+describe('settings schema v5', () => {
+  it('is version 5 and coerces garbage to defaults', () => {
+    expect(SCHEMA_VERSION).toBe(5)
     expect(coerce(null)).toEqual(DEFAULT_SETTINGS)
     expect(coerce('nope')).toEqual(DEFAULT_SETTINGS)
     expect(coerce([1, 2])).toEqual(DEFAULT_SETTINGS)
@@ -60,6 +72,52 @@ describe('settings schema v4', () => {
       pluginOrigins: ['https://game.example', '*'],
     }
     expect(migrate(4, JSON.parse(JSON.stringify(v4)))).toEqual(v4)
+  })
+})
+
+describe('v4 -> v5: positional audio and access tokens', () => {
+  it('a v4 payload (no new fields) takes the defaults', () => {
+    const v4 = { ...DEFAULT_SETTINGS, displayName: 'Bo' } as Record<string, unknown>
+    delete v4.positionalAudio
+    delete v4.accessTokens
+    const s = migrate(4, v4)
+    expect(s.positionalAudio).toBe('auto')
+    expect(s.accessTokens).toEqual({})
+    expect(s.displayName).toBe('Bo')
+  })
+
+  it('round-trips a full v5 payload unchanged', () => {
+    const v5 = { ...DEFAULT_SETTINGS, positionalAudio: 'off' as const, accessTokens: { 'voice.example:8443': ['alpha', 'beta'] } }
+    expect(migrate(5, JSON.parse(JSON.stringify(v5)))).toEqual(v5)
+  })
+
+  it('coerces the positional mode', () => {
+    expect(coerce({ positionalAudio: 'on' }).positionalAudio).toBe('on')
+    expect(coerce({ positionalAudio: true }).positionalAudio).toBe('auto')
+  })
+
+  it('keeps trimmed, unique, bounded tokens under lowercased keys and drops empty lists', () => {
+    expect(coerceAccessTokens('x')).toEqual({})
+    expect(coerceAccessTokens([['a', ['b']]])).toEqual({})
+    expect(
+      coerceAccessTokens({
+        'Voice.Example:8443': [' alpha ', 'alpha', '', 5, 'x'.repeat(129), 'beta'],
+        'empty:1': [],
+        'bad:1': 'alpha',
+        '': ['z'],
+      }),
+    ).toEqual({ 'voice.example:8443': ['alpha', 'beta'] })
+    expect(coerceAccessTokens({ a: Array.from({ length: 40 }, (_, i) => `t${i}`) }).a).toHaveLength(32)
+  })
+
+  it('looks tokens up by address, the empty address meaning this host', () => {
+    expect(serverKey(' Voice.Example:8443 ', 'here:1')).toBe('voice.example:8443')
+    expect(serverKey('', 'Here:1')).toBe('here:1')
+    const all = withTokens({}, 'Voice.Example:8443', ['a', ' a', 'b'])
+    expect(all).toEqual({ 'voice.example:8443': ['a', 'b'] })
+    expect(tokensFor({ accessTokens: all }, 'voice.example:8443')).toEqual(['a', 'b'])
+    expect(tokensFor({ accessTokens: all }, 'other:1')).toEqual([])
+    expect(withTokens(all, 'voice.example:8443', [])).toEqual({})
   })
 })
 

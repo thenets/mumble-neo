@@ -15,6 +15,8 @@ LISTEN   ?= 0.0.0.0:8443
 DATA_DIR ?= server/data
 # Vite's port for `make web-dev` (5173 is taken on the dev box).
 WEB_PORT ?= 5174
+# Vite's port for `make dialogs-lab` (the audio lab picks a free one itself).
+DIALOGS_LAB_PORT ?= 5291
 
 # Container image. CI overrides TAGS, VERSION and PLATFORMS; see
 # .forgejo/workflows/ci.yaml.
@@ -38,7 +40,7 @@ PB_TS     := web/src/net/proto/gen
 	test test-race integration integration-race \
 	e2e e2e-real e2e-default e2e-speaker e2e-speaker-one test-join test-settings \
 	test-status test-unsupported e2e-reconnect e2e-admin e2e-cert e2e-all \
-	image image-test publish clean
+	audio-lab dialogs-lab image image-test publish clean
 
 help: ## List the targets
 	@grep -hE '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) \
@@ -182,3 +184,15 @@ e2e-all: ## Every browser suite except the speaker recording, each against a fre
 		echo "=== $$t"; E2E_TARGET=$$t ./web/integration/run.sh || failed="$$failed $$t"; \
 	done; \
 	if [ -n "$$failed" ]; then echo "e2e-all: FAILED:$$failed"; exit 1; fi; echo "e2e-all: all suites passed"
+
+# The lab pages (web/audio-lab.html, web/dialogs-lab.html) run without a
+# server; these drive them headless in Chromium (Playwright).
+audio-lab: web/node_modules ## Audio lab check: capture -> Opus -> simulated network -> playout, in Chromium
+	cd web && node src/audio/lab/lab-check.mjs
+
+dialogs-lab: web/node_modules ## Dialogs lab check: every dialog at desktop and phone widths, focus, Escape, overflow
+	@cd web && { ./node_modules/.bin/vite --host 127.0.0.1 --port $(DIALOGS_LAB_PORT) --strictPort >/dev/null 2>&1 & vite=$$!; \
+		trap 'kill $$vite 2>/dev/null' EXIT; \
+		for i in $$(seq 100); do curl -sf -o /dev/null http://127.0.0.1:$(DIALOGS_LAB_PORT)/dialogs-lab.html && break; sleep 0.2; done; \
+		LAB_URL=http://127.0.0.1:$(DIALOGS_LAB_PORT)/dialogs-lab.html SHOTS="$${SHOTS:-$$(mktemp -d)}" \
+			node src/components/dialogs/lab/check.mjs; }

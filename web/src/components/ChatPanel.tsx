@@ -1,5 +1,3 @@
-// Wave 2 (agent 10: UI core) owns this file.
-//
 // Chat: the log (scrolled to the bottom unless the reader has scrolled up,
 // because yanking the view down is the classic chat bug) and the composer,
 // which sends to your channel, your channel's whole tree, or one user.
@@ -198,7 +196,8 @@ const Message = memo(function Message({ line, grouped, mention }: { line: ChatLi
 
   if (line.scope === 'system') {
     return (
-      <div className="msg is-system">
+      <div className={`msg is-system${line.welcome ? ' is-welcome' : ''}`}>
+        {line.welcome ? <div className="msg-welcome-label">Welcome message</div> : null}
         <Markdown text={line.text} />
       </div>
     )

@@ -1,5 +1,3 @@
-// Wave 0 owns this file (integrator only).
-//
 // Connection-level errors: why a connection attempt failed or a session
 // ended, mapped from Reject reasons and WebTransport close codes
 // (docs/protocol.md section 7). Request-level failures are CommandError in

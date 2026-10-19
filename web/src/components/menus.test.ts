@@ -86,3 +86,63 @@ describe('permissions after a flush', () => {
     expect(appStore.get().permissions.get(ROOT_CHANNEL)).toBe(Perm.Kick)
   })
 })
+
+describe('suppress and recording items', () => {
+  /** An engine that records what it is sent. */
+  function recordingEngine() {
+    const sent: ClientCommand[] = []
+    const engine = {
+      send(cmd: ClientCommand) {
+        sent.push(cmd)
+        // Permissions stay as the test set them.
+        if (cmd.type === 'permissionQuery') return Promise.resolve({ ok: false, error: { code: 'disconnected', message: '' } })
+        return Promise.resolve({ ok: true, value: undefined })
+      },
+    } as unknown as AppEngine
+    return { engine, sent }
+  }
+
+  it('Suppress needs MuteDeafen in the user’s channel and sends suppress for that session', () => {
+    const { engine, sent } = recordingEngine()
+    const alice = appStore.get().users.get(2)!
+    dispatch({ type: 'permission', channel: alice.channel, permissions: PERM_DEFAULT }) // no MuteDeafen there
+    expect(label(userMenu(engine, 2, { x: 0, y: 0 }), 'Suppress')?.disabled).toBe(true)
+    dispatch({ type: 'permission', channel: alice.channel, permissions: PERM_DEFAULT | Perm.MuteDeafen })
+    const item = label(userMenu(engine, 2, { x: 0, y: 0 }), 'Suppress')!
+    expect(item.disabled).toBe(false)
+    item.onSelect()
+    expect(sent.filter((c) => c.type === 'userState')).toEqual([{ type: 'userState', session: 2, suppress: true }])
+  })
+
+  it('a suppressed user offers Unsuppress; you see it on yourself only while suppressed', () => {
+    const { engine, sent } = recordingEngine()
+    ev({ kind: 'userState', user: { session: 2, suppress: true }, actor: 0, version: 2 })
+    expect(label(userMenu(engine, 2, { x: 0, y: 0 }), 'Unsuppress')).toBeDefined()
+    expect(label(userMenu(engine, 1, { x: 0, y: 0 }), 'Unsuppress')).toBeUndefined()
+    expect(label(userMenu(engine, 1, { x: 0, y: 0 }), 'Suppress')).toBeUndefined()
+    ev({ kind: 'userState', user: { session: 1, suppress: true }, actor: 0, version: 3 })
+    label(userMenu(engine, 1, { x: 0, y: 0 }), 'Unsuppress')!.onSelect()
+    expect(sent.filter((c) => c.type === 'userState')).toEqual([{ type: 'userState', suppress: false }])
+  })
+
+  it('offers recording only when the server allows it', async () => {
+    const { engine, sent } = recordingEngine()
+    expect(label(userMenu(engine, 1, { x: 0, y: 0 }), 'Start recording')).toBeUndefined()
+    ev({ kind: 'config', config: { ...FAKE_CONFIG, allowRecording: true } })
+    label(userMenu(engine, 1, { x: 0, y: 0 }), 'Start recording')!.onSelect()
+    await tick()
+    expect(sent.filter((c) => c.type === 'userState')).toEqual([{ type: 'userState', recording: true }])
+    // Nobody else's menu has it.
+    expect(label(userMenu(engine, 2, { x: 0, y: 0 }), 'Start recording')).toBeUndefined()
+  })
+
+  it('an open menu that grows (a config change adds an item) is rebuilt in place', () => {
+    const { engine } = recordingEngine()
+    showContextMenu({ clientX: 1, clientY: 1 }, () => userMenu(engine, 1, { x: 1, y: 1 }))
+    const before = contextMenuStore.get()!
+    ev({ kind: 'config', config: { ...FAKE_CONFIG, allowRecording: true } })
+    const after = contextMenuStore.get()!
+    expect(after.openId).toBe(before.openId)
+    expect(after.items.length).toBe(before.items.length + 1)
+  })
+})

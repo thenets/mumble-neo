@@ -1,5 +1,3 @@
-// Wave 0 owns this file (integrator only).
-//
 // Messages between AudioWorklet processors and the engine worker. The main
 // thread creates the worklet nodes and hands each node's MessagePort to the
 // worker (Engine.attachCapturePort / attachSpeakerPort); after that the

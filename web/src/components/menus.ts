@@ -1,5 +1,3 @@
-// Wave 2 (agent 10: UI core) owns this file.
-//
 // The context menus of the channel tree and the roster. Items are filtered
 // by what the store knows of your permissions (open them with a builder,
 // showContextMenu(e, () => userMenu(...)), so an open menu updates when a
@@ -12,6 +10,7 @@ import { appStore, can, dispatch, permissionKnown, selfUser } from '../state/app
 import type { MenuItem } from '../state/contextMenu'
 import { openDialog } from '../state/dialogs'
 import { run } from '../state/engine'
+import { setRecording } from '../state/recording'
 import { messageUser, setUi } from '../state/ui'
 
 const SEP: MenuItem = { separator: true }
@@ -125,6 +124,12 @@ export function userMenu(engine: AppEngine, session: SessionId, anchor: { x: num
   const isSelf = session === me.session
   const muteDeafen = can(s, u.channel, Perm.MuteDeafen)
   const resetContent = can(s, ROOT_CHANNEL, Perm.ResetUserContent)
+  // Mumble's rule: suppressing (and lifting it) needs MuteDeafen in the user's channel.
+  const suppressItem: MenuItem = {
+    label: u.suppress ? 'Unsuppress' : 'Suppress',
+    disabled: !muteDeafen,
+    onSelect: () => void run(engine, { type: 'userState', ...(isSelf ? {} : { session }), suppress: !u.suppress }),
+  }
 
   if (isSelf) {
     return [
@@ -136,12 +141,17 @@ export function userMenu(engine: AppEngine, session: SessionId, anchor: { x: num
         onSelect: () => void run(engine, { type: 'register' }),
       },
       { label: 'Identity and linked browsers…', onSelect: () => openDialog({ kind: 'identity' }) },
+      ...(s.config?.allowRecording || u.recording
+        ? [{ label: u.recording ? 'Stop recording' : 'Start recording', onSelect: () => void setRecording(engine, !u.recording) }]
+        : []),
       SEP,
       {
         label: u.prioritySpeaker ? 'Clear priority speaker' : 'Priority speaker',
         disabled: !muteDeafen,
         onSelect: () => void run(engine, { type: 'userState', prioritySpeaker: !u.prioritySpeaker }),
       },
+      // Only offered when it applies: you cannot suppress yourself in Mumble either.
+      ...(u.suppress ? [suppressItem] : []),
       { label: 'Information…', onSelect: () => openDialog({ kind: 'userInfo', session }) },
     ]
   }
@@ -160,6 +170,7 @@ export function userMenu(engine: AppEngine, session: SessionId, anchor: { x: num
       disabled: !muteDeafen,
       onSelect: () => void run(engine, { type: 'userState', session, deaf: !u.deaf }),
     },
+    suppressItem,
     {
       label: u.prioritySpeaker ? 'Clear priority speaker' : 'Priority speaker',
       disabled: !muteDeafen,

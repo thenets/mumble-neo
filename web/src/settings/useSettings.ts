@@ -1,5 +1,3 @@
-// Wave 2 (agent 10: UI core) owns this file.
-//
 // The live settings for components. Write-through rather than
 // save-on-submit: a voice app is used mid-conversation, and a Save button you
 // have to remember to press lies about when a change takes effect.

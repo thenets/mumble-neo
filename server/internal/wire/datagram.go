@@ -1,5 +1,3 @@
-// Wave 0 (integrator) owns this file.
-
 package wire
 
 import (

@@ -1,5 +1,3 @@
-// Wave 1 (agent 7: web audio/**) owns this file.
-//
 // 'neo-capture' AudioWorkletProcessor: turns the microphone's 128-sample render
 // quanta into 20 ms, 48 kHz mono frames (resampling when the context runs at
 // another rate, e.g. Firefox at the device's native 44.1 kHz), measures each

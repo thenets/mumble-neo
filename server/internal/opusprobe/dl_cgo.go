@@ -1,7 +1,5 @@
 //go:build cgo
 
-// Wave 1 (agent 5: voice/ opus/) owns this file.
-
 package opusprobe
 
 /*
@@ -186,10 +184,9 @@ static struct mn_encoder_state *mn_encoder_new(int sample_rate, int channels, in
 		return NULL;
 	}
 
-	// The same settings Mumble's own AudioInput uses: voice mode, constant bitrate,
-	// in-band FEC on and a nominal 5% packet loss assumption. Getting these close
-	// matters because the test's claim is "a native client would play this", and a
-	// packet from a differently configured encoder is a weaker stand-in for one.
+	// Voice-call settings: voice mode, constant bitrate, in-band FEC on and a
+	// nominal 5% packet loss assumption, close to what a real voice encoder (the
+	// web client's included) is configured with, so the packets are realistic.
 	p_encoder_ctl(s->enc, MN_OPUS_SET_BITRATE, (long) bitrate);
 	p_encoder_ctl(s->enc, MN_OPUS_SET_VBR, 0);
 	p_encoder_ctl(s->enc, MN_OPUS_SET_INBAND_FEC, 1);
@@ -275,8 +272,8 @@ func (s *decoderState) close() {
 	}
 }
 
-// packetSamples reports per-channel sample count, which is what libopus returns
-// and what a Mumble receiver multiplies by two.
+// packetSamples reports the per-channel sample count, which is what libopus
+// returns.
 func (s *decoderState) packetSamples(packet []byte) (int, error) {
 	if len(packet) == 0 {
 		return 0, nil
@@ -344,7 +341,7 @@ type encoderState struct {
 // newEncoderState creates an encoder sized for voice at bitrate.
 func newEncoderState(bitrate, channels int) (*encoderState, error) {
 	if channels < 1 || channels > 2 {
-		return nil, fmt.Errorf("opusprobe: %d channels is not something Mumble or a browser sends", channels)
+		return nil, fmt.Errorf("opusprobe: %d channels is not something a voice client sends", channels)
 	}
 	c := C.mn_encoder_new(C.int(SampleRate), C.int(channels), C.int(bitrate))
 	if c == nil {

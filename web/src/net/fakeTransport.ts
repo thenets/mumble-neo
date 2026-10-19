@@ -1,4 +1,4 @@
-// In-memory Transport for tests (session state machine, blobs, and the Wave 2
+// In-memory Transport for tests (session state machine, blobs, and the
 // engine). The "server" side is driven by the test: it reads what the client
 // wrote and pushes frames, datagrams and close codes back.
 

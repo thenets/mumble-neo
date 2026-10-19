@@ -1,5 +1,3 @@
-// Wave 2 (agent 10: UI core) owns this file.
-//
 // An avatar: the user's uploaded image (a blob fetched by hash through the
 // engine) when there is one, else initials on a colour derived from the
 // session. The speaking ring is the one animated thing (DESIGN.md).
@@ -72,11 +70,13 @@ interface Props {
   avatarHash?: Uint8Array | undefined
   /** Speaking ring; when omitted the avatar subscribes to the talking store itself. */
   speaking?: boolean
-  /** Corner badge: muted or deafened. `own` paints it red (your own silenced state). */
-  badge?: 'muted' | 'deafened' | null
+  /** Corner badge: muted, suppressed or deafened. `own` paints it red (your own silenced state). */
+  badge?: 'muted' | 'suppressed' | 'deafened' | null
   own?: boolean
   size?: 'small' | 'normal' | 'large'
 }
+
+const BADGE_TITLE = { muted: 'Muted', suppressed: 'Suppressed: cannot speak in this channel', deafened: 'Deafened' } as const
 
 export function Avatar({ name, session, avatarHash, speaking, badge, own, size = 'normal' }: Props) {
   const url = useBlobUrl(avatarHash)
@@ -88,8 +88,8 @@ export function Avatar({ name, session, avatarHash, speaking, badge, own, size =
       {url ? <img src={url} alt="" draggable={false} /> : initials(name)}
       <span className={`avatar-ring${on ? ' is-visible' : ''}`} />
       {badge ? (
-        <span className={`avatar-badge${own ? ' is-own' : ''}`} title={badge === 'muted' ? 'Muted' : 'Deafened'}>
-          <Icon name={badge === 'muted' ? 'mic-off' : 'headphones-off'} size={11} />
+        <span className={`avatar-badge${own ? ' is-own' : ''}`} title={BADGE_TITLE[badge]}>
+          <Icon name={badge === 'deafened' ? 'headphones-off' : 'mic-off'} size={11} />
         </span>
       ) : null}
     </div>

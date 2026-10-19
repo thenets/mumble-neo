@@ -1,8 +1,12 @@
-// Wave 2 (agent 10: UI core) owns this file.
-//
 // Wiring between one Engine and the stores, outside React:
 //   engine events -> app store / talking store / level / stats / identity
-//   settings      -> engine gate, devices, playout
+//   settings      -> engine gate, devices, playout, positional panning
+//   access tokens -> TokensSet when the joined server's list changes while
+//     connected. Authenticate already carries the list (App.tsx join), and
+//     the engine re-applies the last TokensSet after every reconnect
+//     (engine/core.ts reapply), so nothing is re-sent here after a sync.
+//   recording     -> the flag is re-sent after every sync while you still
+//     want it; going back to the join screen stops it (state/recording.ts)
 //   local volumes -> engine.setLocal for each user, by fingerprint
 //   voice-target bindings -> VoiceTarget commands (re-sent when the users
 //     they name come and go, and after every sync). This is the only code
@@ -16,11 +20,13 @@ import { refreshPermissions } from '../components/menus'
 import { installDebugHook } from '../engine/debug'
 import type { AppEngine, EngineKind } from '../engineFactory'
 import { getLocalVolume, localVolumeStore } from '../settings/localVolumes'
-import { settingsStore, type Settings, type VoiceTargetBinding } from '../settings/store'
+import { settingsStore, tokensFor, type PositionalMode, type Settings, type VoiceTargetBinding } from '../settings/store'
 import { appStore, dispatch, selfUser } from './app'
 import type { AppState } from './reducer'
+import { endRecording, restoreRecording } from './recording'
 import { identityStore, levelStore, statsStore } from './stats'
 import { talking } from './talking'
+import { uiStore } from './ui'
 
 /** Resolve stored bindings into the VoiceTarget commands to send now. */
 export function resolveVoiceTargets(bindings: readonly VoiceTargetBinding[], s: AppState): VoiceTargetCommand[] {
@@ -47,6 +53,11 @@ export function resolveVoiceTargets(bindings: readonly VoiceTargetBinding[], s: 
   })
 }
 
+/** The engine's setPositional argument: null follows the server's suggestion. */
+export function positionalFromSetting(mode: PositionalMode): boolean | null {
+  return mode === 'auto' ? null : mode === 'on'
+}
+
 export function gateFromSettings(s: Settings) {
   return { mode: s.micMode, thresholdDb: s.openThresholdDb, releaseMs: s.releaseAfterMs, preRollFrames: 2 }
 }
@@ -63,7 +74,11 @@ export function bindEngine(engine: AppEngine, kind: EngineKind = 'real'): () => 
     engine.on('status', (status) => {
       dispatch({ type: 'status', status })
       if (status.phase !== 'connected') talking.clear()
-      if (status.phase === 'idle') sentTargets.clear()
+      if (status.phase === 'idle') {
+        sentTargets.clear()
+        sentTokens = null
+        endRecording(engine)
+      }
     }),
     engine.on('event', (event) => {
       if (event.kind === 'sync') {
@@ -72,6 +87,7 @@ export function bindEngine(engine: AppEngine, kind: EngineKind = 'real'): () => 
         applied.clear()
       }
       dispatch({ type: 'event', event })
+      if (event.kind === 'sync') restoreRecording(engine)
       if (event.kind === 'userRemoved') talking.set(event.session, false)
       // An ACL changed: everything cached was dropped, ask again for what
       // the UI needs (open menus and dialogs re-ask for their own channel).
@@ -117,7 +133,24 @@ export function bindEngine(engine: AppEngine, kind: EngineKind = 'real'): () => 
     if (!p || p.jitterMinMs !== s.jitterMinMs || p.jitterMaxMs !== s.jitterMaxMs) {
       engine.setPlayout?.({ minMs: s.jitterMinMs, maxMs: s.jitterMaxMs })
     }
+    if (!p || p.positionalAudio !== s.positionalAudio) engine.setPositional?.(positionalFromSetting(s.positionalAudio))
     if (!p || p.voiceTargets !== s.voiceTargets) syncTargets()
+    if (!p || p.accessTokens !== s.accessTokens) syncTokens()
+  }
+
+  // ── access tokens -> server ─────────────────────────────────────────────
+  // The list the server holds, as far as we know: null until the first
+  // 'connected' after a join, when it is whatever Authenticate carried.
+  let sentTokens: string | null = null
+  const syncTokens = () => {
+    if (appStore.get().status.phase !== 'connected') return
+    const tokens = tokensFor(settingsStore.get(), uiStore.get().address)
+    const key = JSON.stringify(tokens)
+    if (sentTokens === null) sentTokens = key
+    if (sentTokens === key) return
+    sentTokens = key
+    // A refusal is shown, not retried: the next edit of the list tries again.
+    void engine.send({ type: 'tokens', tokens }).then((r) => toastResult(r, 'Setting your access tokens'))
   }
 
   // ── local volumes -> engine ─────────────────────────────────────────────
@@ -177,6 +210,7 @@ export function bindEngine(engine: AppEngine, kind: EngineKind = 'real'): () => 
     appStore.subscribe(() => {
       applyLocal()
       syncTargets(false)
+      syncTokens()
     }),
   )
   applySettings()
