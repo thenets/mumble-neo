@@ -136,8 +136,20 @@ func (c *Client) sendVoiceStream(body []byte) error {
 
 func (c *Client) readDatagrams() {
 	defer c.wg.Done()
+	// quic-go's ReceiveDatagram is not always woken when the session is
+	// closed by the peer, so stop it explicitly once the session has ended
+	// (otherwise Close waits forever).
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		select {
+		case <-c.done:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
 	for {
-		b, err := c.sess.ReceiveDatagram(context.Background())
+		b, err := c.sess.ReceiveDatagram(ctx)
 		if err != nil {
 			return
 		}
