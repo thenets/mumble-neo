@@ -102,6 +102,14 @@ export class UserMirror {
   list(): User[] {
     return [...this.users.values()]
   }
+
+  /** The session ended: nobody is there any more. */
+  clear(): boolean {
+    if (this.users.size === 0 && this.self === 0) return false
+    this.users.clear()
+    this.self = 0
+    return true
+  }
 }
 
 type Listener = (...a: unknown[]) => void
@@ -151,6 +159,9 @@ export function createPublicApi(engine: Engine, o: PublicApiOptions = {}): Insta
       }
     }),
     engine.on('talking', (t: { session: SessionId; on: boolean; ctx: VoiceContext }) => fire(listeners.talking, t)),
+    engine.on('status', (st) => {
+      if (st.phase === 'idle' && mirror.clear()) fire(listeners.users, mirror.list())
+    }),
   ]
 
   const api: PublicApi = {
@@ -243,24 +254,31 @@ export function createPublicApi(engine: Engine, o: PublicApiOptions = {}): Insta
           break
         case 'mumble-neo:subscribe': {
           const src = ev.source
-          if (!src || subscribers.has(src)) break
-          const u1 = api.on('talking', (t) => reply({ type: 'mumble-neo:talking', ...(t as object) }))
-          const u2 = api.on('users', (users) => reply({ type: 'mumble-neo:users', users }))
-          const u3 = api.onPluginData((d) => reply({ type: 'mumble-neo:pluginData', ...d }))
-          subscribers.set(src, () => {
+          if (!src) break
+          // Subscribing again (the frame reloaded or navigated to another
+          // allowed origin) replaces the old subscription and its origin.
+          subscribers.get(src)?.()
+          const unsubscribe = () => {
             u1()
             u2()
             u3()
-          })
+            if (subscribers.get(src) === unsubscribe) subscribers.delete(src)
+          }
+          // A closed window never unsubscribes: drop it on the next push.
+          const push = (msg: unknown) => {
+            if ((src as { closed?: boolean }).closed) unsubscribe()
+            else reply(msg)
+          }
+          const u1 = api.on('talking', (t) => push({ type: 'mumble-neo:talking', ...(t as object) }))
+          const u2 = api.on('users', (users) => push({ type: 'mumble-neo:users', users }))
+          const u3 = api.onPluginData((d) => push({ type: 'mumble-neo:pluginData', ...d }))
+          subscribers.set(src, unsubscribe)
           reply({ type: 'mumble-neo:users', users: api.getUsers() })
           break
         }
         case 'mumble-neo:unsubscribe': {
           const src = ev.source
-          if (src) {
-            subscribers.get(src)?.()
-            subscribers.delete(src)
-          }
+          if (src) subscribers.get(src)?.()
           break
         }
         default:
@@ -276,7 +294,7 @@ export function createPublicApi(engine: Engine, o: PublicApiOptions = {}): Insta
     api,
     uninstall() {
       for (const off of offs) off()
-      for (const u of subscribers.values()) u()
+      for (const u of [...subscribers.values()]) u()
       subscribers.clear()
       win?.removeEventListener('message', onMessage)
     },

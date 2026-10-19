@@ -30,6 +30,8 @@ export function coerceLocalVolumes(raw: unknown): Record<string, LocalVolume> {
   return out
 }
 
+// Tabs share the key: a change re-reads the stored map and changes only its
+// own entry, and other tabs' writes arrive through the `storage` event.
 function load(): Record<string, LocalVolume> {
   try {
     const raw = typeof localStorage === 'undefined' ? null : localStorage.getItem(STORAGE_KEY)
@@ -41,13 +43,25 @@ function load(): Record<string, LocalVolume> {
 
 export const localVolumeStore = createStore<Record<string, LocalVolume>>(load())
 
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('storage', (e: StorageEvent) => {
+    if (e.key === STORAGE_KEY || e.key === null) localVolumeStore.set(load())
+  })
+}
+
 export function getLocalVolume(fingerprint: string | undefined): LocalVolume {
   return (fingerprint && localVolumeStore.get()[fingerprint]) || DEFAULT_LOCAL
 }
 
 export function setLocalVolume(fingerprint: string, patch: Partial<LocalVolume>): void {
+  let stored: Record<string, LocalVolume> | null = null
+  try {
+    if (typeof localStorage !== 'undefined' && localStorage.getItem(STORAGE_KEY) !== null) stored = load()
+  } catch {
+    // Unreadable: merge into what this tab has.
+  }
   localVolumeStore.set((prev) => {
-    const next = { ...prev }
+    const next = { ...(stored ?? prev) }
     const v = { ...DEFAULT_LOCAL, ...prev[fingerprint], ...patch }
     if (v.volume === 1 && !v.muted) delete next[fingerprint]
     else next[fingerprint] = v

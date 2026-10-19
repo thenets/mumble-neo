@@ -62,7 +62,8 @@ export interface ClientEngine extends Engine {
   readonly audio: AudioGraph | null
 }
 
-class RpcEngine implements ClientEngine {
+/** @internal Exported for tests; the app goes through createEngine(). */
+export class RpcEngine implements ClientEngine {
   private readonly events = new Emitter<EngineEvents>()
   private current: ConnectionStatus = { phase: 'idle' }
   private nextId = 1
@@ -81,6 +82,8 @@ class RpcEngine implements ClientEngine {
   private ownPosition = false
   private orientation: { forward: Vec3; up: Vec3 } = { forward: { x: 0, y: 0, z: 1 }, up: { x: 0, y: 1, z: 0 } }
   private disposed = false
+  /** connect() was called and the worker has not reported a non-idle phase yet. */
+  private starting = false
   private readonly cleanups: (() => void)[] = []
 
   constructor(
@@ -144,6 +147,12 @@ class RpcEngine implements ClientEngine {
           this.talking.clear()
           this.applyPriority()
         }
+        // The session ended for good (kicked, refused, gave up): nothing will
+        // send what the mic hears, so release it. A reconnect keeps it open.
+        // An idle that was already in flight when connect() was called (a quick
+        // disconnect + connect) belongs to the old session and is ignored.
+        if (m.e.phase !== 'idle') this.starting = false
+        else if (!this.starting) this.stopMic()
         break
       case 'event': {
         const ev = m.e
@@ -288,6 +297,7 @@ class RpcEngine implements ClientEngine {
     this.ensureAudio()
     void this.graph?.resume().catch(() => undefined)
     if (!this.mic) void this.startMic()
+    this.starting = true
     this.post({ t: 'connect', o: { ...o, address: o.address || location.host } })
   }
 
@@ -383,7 +393,7 @@ class RpcEngine implements ClientEngine {
     const h = new Uint8Array(hash)
     try {
       const d = await this.call<'fetchBlob'>((id) => ({ t: 'fetchBlob', id, hash: h }))
-      return new Blob([d.bytes as Uint8Array<ArrayBuffer>], { type: d.mime })
+      return new Blob([d.bytes as Uint8Array<ArrayBuffer>], { type: safeBlobType(d.mime) })
     } catch (e) {
       throw rpcToError(e)
     }
@@ -435,6 +445,19 @@ class RpcEngine implements ClientEngine {
   addCleanup(f: () => void): void {
     this.cleanups.push(f)
   }
+}
+
+const SAFE_BLOB_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+
+/**
+ * The type a server-supplied blob gets. The MIME comes from whoever uploaded
+ * the blob, and an object URL is same-origin: text/html or image/svg+xml
+ * opened from one would run script as this app. Only raster images keep
+ * their type; everything else becomes an opaque download.
+ */
+export function safeBlobType(mime: string): string {
+  const m = mime.trim().toLowerCase()
+  return SAFE_BLOB_TYPES.has(m) ? m : 'application/octet-stream'
 }
 
 /** A thrown error carrying the RPC code (e.g. BlobError codes). */

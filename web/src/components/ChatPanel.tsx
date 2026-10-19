@@ -11,7 +11,8 @@ import { can, dispatch, selfUser, useApp } from '../state/app'
 import { run, useEngine } from '../state/engine'
 import { setUi, useUi, type ChatTarget } from '../state/ui'
 import { useSetting } from '../settings/useSettings'
-import { Avatar, blobInfo } from './Avatar'
+import { Avatar, useBlob } from './Avatar'
+import { beep } from './beep'
 import { Markdown } from './dialogs/markdown'
 import { toast } from './Toast'
 
@@ -231,18 +232,13 @@ const Message = memo(function Message({ line, grouped, mention }: { line: ChatLi
 })
 
 function Attachment({ hash }: { hash: Uint8Array }) {
-  const engine = useEngine()
-  const [state, setState] = useState<{ url: string; mime: string } | 'error' | null>(null)
-  useEffect(() => {
-    let live = true
-    void blobInfo(engine, hash).then((b) => live && setState(b ? { url: b.url, mime: b.type } : 'error'))
-    return () => {
-      live = false
-    }
-  }, [engine, hash])
+  const blob = useBlob(hash)
+  const state = blob && blob !== 'error' ? { url: blob.url, mime: blob.type } : blob
   if (state === null) return <span className="attachment is-loading">Loading attachment…</span>
   if (state === 'error') return <span className="attachment is-error">Attachment unavailable</span>
-  if (/^image\/(png|jpeg|gif|webp|avif)$/.test(state.mime)) {
+  // fetchBlob only keeps raster image types (safeBlobType); anything else is
+  // application/octet-stream, offered as a download, never as a page.
+  if (/^image\/(png|jpeg|gif|webp)$/.test(state.mime)) {
     return (
       <a className="attachment is-image" href={state.url} target="_blank" rel="noopener noreferrer">
         <img src={state.url} alt="Attachment" loading="lazy" />
@@ -251,7 +247,7 @@ function Attachment({ hash }: { hash: Uint8Array }) {
   }
   return (
     <a className="attachment" href={state.url} download="attachment">
-      Download attachment ({state.mime || 'file'})
+      Download attachment
     </a>
   )
 }
@@ -267,16 +263,7 @@ function useNotifySound(lines: readonly ChatLine[], enabled: boolean, self: numb
     if (first || !enabled || newest.scope === 'system' || newest.fromSession === self) return
     if (typeof document === 'undefined' || document.visibilityState === 'visible') return
     try {
-      const ctx = new AudioContext()
-      const osc = ctx.createOscillator()
-      const gain = ctx.createGain()
-      osc.frequency.value = 880
-      gain.gain.setValueAtTime(0.08, ctx.currentTime)
-      gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.18)
-      osc.connect(gain).connect(ctx.destination)
-      osc.start()
-      osc.stop(ctx.currentTime + 0.2)
-      osc.onended = () => void ctx.close()
+      beep()
     } catch {
       // No audio output: the message is still there.
     }

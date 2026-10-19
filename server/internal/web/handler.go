@@ -130,6 +130,7 @@ func (h *handler) buildInfo(r *http.Request) Info {
 // spa serves files from the build and falls back to index.html for client
 // routes (paths without a file extension).
 func (h *handler) spa(w http.ResponseWriter, r *http.Request) {
+	securityHeaders(w.Header())
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		methodNotAllowed(w, "GET, HEAD")
 		return
@@ -177,6 +178,23 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, name string)
 	http.ServeContent(w, r, name, mod, bytes.NewReader(b))
 }
 
+// contentSecurityPolicy confines the client to its own origin: scripts,
+// workers and audio worklets come from the build (the engine worker is a
+// same-origin module; blob: stays allowed for workers only), blobs fetched
+// from a server render only as images or media, and connect-src allows any
+// https: origin because the client fetches /api/v1/info from, and opens
+// WebTransport sessions to, servers other than this one. No inline script or
+// style: React sets styles through the CSSOM, which style-src does not govern.
+const contentSecurityPolicy = "default-src 'self'; script-src 'self'; worker-src 'self' blob:; " +
+	"connect-src 'self' https:; img-src 'self' blob: data:; media-src 'self' blob:; " +
+	"style-src 'self'; frame-ancestors 'self'; base-uri 'none'; object-src 'none'; form-action 'self'"
+
+func securityHeaders(h http.Header) {
+	h.Set("Content-Security-Policy", contentSecurityPolicy)
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer")
+}
+
 func methodNotAllowed(w http.ResponseWriter, allow string) {
 	w.Header().Set("Allow", allow)
 	writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
@@ -196,7 +214,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 const notBuiltPage = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>mumble-neo</title></head>
-<body style="font-family: system-ui, sans-serif; max-width: 40rem; margin: 3rem auto; padding: 0 1rem">
+<body>
 <h1>mumble-neo</h1>
 <p>The server is running, but this binary was built without the web client.
 Build it with <code>make web</code> (or <code>npm run build</code> in <code>web/</code>),

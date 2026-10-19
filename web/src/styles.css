@@ -2254,6 +2254,12 @@ input {
   color: var(--text-faint);
 }
 
+.join-card .join-temporary {
+  text-align: center;
+  font-size: 12px;
+  color: var(--warning);
+}
+
 .join-card .join-fake {
   text-align: center;
   font-size: 12px;

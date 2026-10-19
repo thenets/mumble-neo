@@ -78,6 +78,8 @@ export interface IdentityInfo {
   fingerprint: string
   /** When the key pair was created (ms since epoch). */
   created: number
+  /** In memory only (IndexedDB unavailable): a new identity on every page load. */
+  temporary?: boolean
 }
 
 export interface SpeakerStats {

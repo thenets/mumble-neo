@@ -363,6 +363,17 @@ describe('EngineCore listen restore', () => {
     t.push({ req: self!.req, msg: { case: 'result', value: { code: 1, permission: 0x10n, channelId: 0 } } })
     await until(() => h.of('restoreFailed').length > 0)
     expect(h.of('restoreFailed')[0]).toMatchObject({ what: 'Restoring your mute/deafen state' })
+    // The server kept us unmuted: so does the gate, and the next mute is a
+    // fresh request.
+    await sleep(5)
+    const cap = capturePort()
+    h.core.attachCapturePort(cap.port)
+    h.core.setGate({ mode: 'vad', thresholdDb: -30, releaseMs: 0, preRollFrames: 0 })
+    cap.frame(-5)
+    await until(() => t.datagrams.length > 0)
+    h.core.setTransmit({ selfMute: true })
+    const again = await userStates(t)
+    expect(again.map((s) => s.value)).toMatchObject([{ selfMute: true }])
   })
 })
 
@@ -506,6 +517,76 @@ describe('EngineCore voice out', () => {
     const w = await written(t)
     expect(w[0]?.msg.value).toMatchObject({ selfMute: false })
     h.core.setTransmit({ selfMute: true })
+    cap.frame(-5)
+    await sleep(10)
+    expect(t.datagrams).toHaveLength(0)
+  })
+
+  it('keeps a whisper on its target to the end: frames still encoding and both terminators', async () => {
+    const cap = capturePort()
+    h.core.attachCapturePort(cap.port)
+    h.core.setGate({ mode: 'vad', thresholdDb: -30, releaseMs: 0, preRollFrames: 0 })
+    h.core.connect({ address: 'e.test:1', name: 'me' })
+    const t = await serve(h, 0, 7)
+    await written(t)
+    h.core.setPosition({ pos: { x: 1, y: 2, z: 3 }, context: 'g', identity: 'p' })
+
+    h.core.setTransmit({ pttDown: true, target: 3 })
+    cap.frame(-60)
+    cap.frame(-60)
+    // The key comes up (and the game leaves) before the encoder delivers.
+    h.core.setTransmit({ pttDown: false, target: 0 })
+    h.core.setPosition(null)
+    cap.frame(-60) // the gate closes: the spurt ends
+    await until(() => t.datagrams.filter((d) => decodeClientVoice(d)?.terminator).length >= 2)
+    const sent = t.datagrams.map((d) => decodeClientVoice(d)!)
+    expect(sent.map((v) => [v.seq, v.terminator, v.target])).toEqual([
+      [100, false, 3],
+      [102, false, 3],
+      [104, true, 3],
+      [104, true, 3],
+    ])
+    for (const v of sent) expect(v.pos).toEqual({ x: 1, y: 2, z: 3 })
+  })
+
+  it('reverts a self-mute the server refused, so the next toggle asks again', async () => {
+    h.core.connect({ address: 'e.test:1', name: 'me' })
+    const t = await serve(h, 0, 7)
+    await written(t)
+    const cap = capturePort()
+    h.core.attachCapturePort(cap.port)
+    h.core.setGate({ mode: 'vad', thresholdDb: -30, releaseMs: 0, preRollFrames: 0 })
+
+    h.core.setTransmit({ selfMute: true })
+    const [req] = (await written(t)).filter((m) => m.msg.case === 'userState')
+    expect(req?.msg.value).toMatchObject({ selfMute: true })
+    t.push({ req: req!.req, msg: { case: 'result', value: { code: 1, permission: 0x10n, channelId: 0 } } })
+    await sleep(10)
+
+    // The server still has us unmuted, and so does the gate.
+    cap.frame(-5)
+    await until(() => t.datagrams.length > 0)
+
+    // Muting again is a real request, not a no-op against the stale wish.
+    h.core.setTransmit({ selfMute: true })
+    const again = (await written(t)).filter((m) => m.msg.case === 'userState')
+    expect(again.map((m) => m.msg.value)).toMatchObject([{ selfMute: true }])
+  })
+
+  it('a refused mute does not undo a newer toggle', async () => {
+    h.core.connect({ address: 'e.test:1', name: 'me' })
+    const t = await serve(h, 0, 7)
+    await written(t)
+    h.core.setTransmit({ selfMute: true })
+    h.core.setTransmit({ selfDeaf: true })
+    const reqs = (await written(t)).filter((m) => m.msg.case === 'userState')
+    expect(reqs).toHaveLength(2)
+    t.push({ req: reqs[0]!.req, msg: { case: 'result', value: { code: 1, permission: 0x10n, channelId: 0 } } })
+    await sleep(10)
+    // Still deafened (and so muted): no gate traffic.
+    const cap = capturePort()
+    h.core.attachCapturePort(cap.port)
+    h.core.setGate({ mode: 'vad', thresholdDb: -30, releaseMs: 0, preRollFrames: 0 })
     cap.frame(-5)
     await sleep(10)
     expect(t.datagrams).toHaveLength(0)

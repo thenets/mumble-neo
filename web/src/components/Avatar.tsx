@@ -15,53 +15,114 @@ export function hex(hash: Uint8Array): string {
   return s
 }
 
-const MAX_CACHED = 300
 export interface BlobInfo {
   url: string
   type: string
 }
 
-const cache = new Map<string, Promise<BlobInfo | null>>()
+/**
+ * Fetched blobs, by hash, bounded by bytes (least recently used first out).
+ * A blob's object URL exists while someone holds it (retainBlob) and is
+ * revoked when the last holder releases it; a blob in use is never evicted.
+ */
+interface Entry {
+  blob: Promise<Blob | null>
+  size: number
+  refs: number
+  url: string | null
+}
 
-/** An object URL (and MIME type) for a blob, fetched once per hash. */
-export function blobInfo(engine: AppEngine, hash: Uint8Array): Promise<BlobInfo | null> {
+let maxCachedBytes = 32 * 1024 * 1024
+let cachedBytes = 0
+const cache = new Map<string, Entry>()
+
+/** @internal Tests: change the byte budget. */
+export function setBlobCacheLimit(bytes: number): void {
+  maxCachedBytes = bytes
+  trim()
+}
+
+function trim(): void {
+  for (const [k, e] of cache) {
+    if (cachedBytes <= maxCachedBytes) break
+    if (e.refs > 0) continue
+    cache.delete(k)
+    cachedBytes -= e.size
+  }
+}
+
+/**
+ * Hold a blob: `info` resolves with its object URL and MIME type (null when
+ * it cannot be fetched). Call release() when done; the URL is revoked once
+ * nobody holds it.
+ */
+export function retainBlob(engine: AppEngine, hash: Uint8Array): { info: Promise<BlobInfo | null>; release: () => void } {
   const key = hex(hash)
-  let p = cache.get(key)
-  if (!p) {
-    p = engine.fetchBlob(hash).then(
-      (b) => ({ url: URL.createObjectURL(b), type: b.type }),
+  let e = cache.get(key)
+  if (e) {
+    cache.delete(key) // most recently used last
+    cache.set(key, e)
+  } else {
+    const entry: Entry = { blob: Promise.resolve(null), size: 0, refs: 0, url: null }
+    entry.blob = engine.fetchBlob(hash).then(
+      (b) => {
+        if (cache.get(key) === entry) {
+          entry.size = b.size
+          cachedBytes += b.size
+          trim()
+        }
+        return b
+      },
       () => {
-        cache.delete(key)
+        if (cache.get(key) === entry) cache.delete(key)
         return null
       },
     )
-    cache.set(key, p)
-    if (cache.size > MAX_CACHED) {
-      const [oldest, op] = cache.entries().next().value as [string, Promise<BlobInfo | null>]
-      cache.delete(oldest)
-      void op.then((b) => b && URL.revokeObjectURL(b.url))
-    }
+    cache.set(key, entry)
+    e = entry
   }
-  return p
+  const entry = e
+  entry.refs++
+  let held = true
+  const info = entry.blob.then((b) => {
+    if (!b || !held) return null
+    entry.url ??= URL.createObjectURL(b)
+    return { url: entry.url, type: b.type }
+  })
+  const release = () => {
+    if (!held) return
+    held = false
+    if (--entry.refs > 0) return
+    if (entry.url) URL.revokeObjectURL(entry.url)
+    entry.url = null
+    trim()
+  }
+  return { info, release }
 }
 
-export function useBlobUrl(hash: Uint8Array | undefined): string | null {
+/** A blob's object URL and type while the component is mounted: null while loading, 'error' when unavailable. */
+export function useBlob(hash: Uint8Array | undefined): BlobInfo | 'error' | null {
   const engine = useEngine()
-  const [url, setUrl] = useState<string | null>(null)
+  const [info, setInfo] = useState<BlobInfo | 'error' | null>(null)
   const key = hash && hash.length ? hex(hash) : ''
   useEffect(() => {
-    if (!key || !hash) {
-      setUrl(null)
-      return
-    }
+    setInfo(null)
+    if (!key || !hash) return
+    const r = retainBlob(engine, hash)
     let live = true
-    void blobInfo(engine, hash).then((b) => live && setUrl(b?.url ?? null))
+    void r.info.then((b) => live && setInfo(b ?? 'error'))
     return () => {
       live = false
+      r.release()
     }
     // key stands for hash's contents.
   }, [engine, key])
-  return url
+  return info
+}
+
+export function useBlobUrl(hash: Uint8Array | undefined): string | null {
+  const b = useBlob(hash)
+  return b && b !== 'error' ? b.url : null
 }
 
 interface Props {

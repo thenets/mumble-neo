@@ -233,10 +233,36 @@ export class BlobClient {
           mime,
           sha256: hash,
         })
-        await s.write(encodeMessageFrame(BlobPutSchema, put))
-        if (bytes.length > 0) await s.write(bytes)
-        await s.finish()
-        const rf = await s.reader.read()
+        // The server may refuse from the BlobPut alone (permission, rate,
+        // quota, size) and stop reading the body, so the Result is read while
+        // the body is written: a Result that arrives first, or one readable
+        // after the write failed, is the answer, not the write error.
+        const result = s.reader.read()
+        const writing = (async () => {
+          await s.write(encodeMessageFrame(BlobPutSchema, put))
+          if (bytes.length > 0) await s.write(bytes)
+          await s.finish()
+        })().then(
+          () => ({ werr: null as unknown }),
+          (werr: unknown) => ({ werr }),
+        )
+        const first = await Promise.race([result.then((rf) => ({ rf })), writing])
+        let rf: Uint8Array | null
+        if ('rf' in first) {
+          rf = first.rf
+          // Accepted before the body was all out (it never is): let it finish.
+          if (rf && fromBinary(ResultSchema, rf).code === Code.OK) {
+            const w = await writing
+            if (w.werr) throw w.werr
+          }
+        } else {
+          try {
+            rf = await result
+          } catch (e) {
+            throw first.werr ?? e
+          }
+          if (!rf && first.werr) throw first.werr
+        }
         if (!rf) throw new BlobError('internal', 'The server closed the upload stream without a result.')
         const r = fromBinary(ResultSchema, rf)
         if (r.code !== Code.OK) throw new BlobError(codeName(r.code), r.message || `Upload refused (${codeName(r.code)}).`)

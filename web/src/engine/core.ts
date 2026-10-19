@@ -36,14 +36,15 @@ import { Gate } from '../audio/gate'
 import { SpeakerManager, type SpeakerManagerOptions } from '../audio/speakers'
 import { BlobClient, cacheStorageBlobCache, type BlobCache, type BlobData } from '../net/blobs'
 import { contextName, type IncomingVoice, type Position } from '../net/datagram'
-import { indexedDbStore, loadIdentity, type Identity } from '../net/identity'
+import { loadBrowserIdentity, type Identity } from '../net/identity'
 import { NetSession, type SessionConnectOptions, type SessionDeps, type SyncSnapshot } from '../net/session'
 import type { ServerMessage } from '../net/proto/gen/neo/v1/neo_pb'
 import { commandResult, serverEvent, syncEvent, toClientMessage, userDelta, userFull } from './mapping'
 
 /** A voice encoder (VoiceEncoder or a test double). */
 export interface EncoderLike {
-  encode(pcm: Float32Array): void
+  /** `tag` comes back on the frame's packet (EncodedVoice.tag). */
+  encode(pcm: Float32Array, tag?: unknown): void
   end(): void
   close(): void
   setBitrate(requested: number | undefined, maxBandwidth?: number): void
@@ -83,11 +84,18 @@ interface ChannelKey {
   parent: number | undefined
 }
 
+/** Where an encoded frame goes, fixed when it was captured. */
+interface VoiceRoute {
+  target: number
+  pos: Position | undefined
+}
+
 interface SelfState {
   channel: number
   mute: boolean
   deaf: boolean
   suppress: boolean
+  /** Self mute/deaf as the server last confirmed them (the wish may differ). */
   selfMute: boolean
   selfDeaf: boolean
   listening: Set<number>
@@ -119,6 +127,8 @@ export class EngineCore {
   private target = 0
   private wantSelfMute = false
   private wantSelfDeaf = false
+  /** Bumped on every self mute/deaf wish; a refusal only reverts its own. */
+  private selfGen = 0
   private tokens: string[] | null = null
   private plugin: { context: string; identity: string } | null = null
   private pos: Position | undefined
@@ -273,22 +283,39 @@ export class EngineCore {
       // Unmuting undeafens; deafening mutes (Mumble's rules).
       if (t.selfMute === false && t.selfDeaf === undefined) deaf = false
       if (deaf) mute = true
-      if (mute !== this.wantSelfMute || deaf !== this.wantSelfDeaf) {
+      // Compared against the server's state too: after a refusal or a lost
+      // reply, the same toggle must ask again rather than be a no-op.
+      const me = this.me
+      const stale = me !== null && (me.selfMute !== mute || me.selfDeaf !== deaf)
+      if (mute !== this.wantSelfMute || deaf !== this.wantSelfDeaf || stale) {
         this.applySelf(mute, deaf)
-        if (this.self !== 0) void this.net.request(toClientMessage({ type: 'userState', selfMute: mute, selfDeaf: deaf }))
+        if (this.self !== 0) this.requestSelf(mute, deaf)
       }
     }
     this.configureGate()
   }
 
+  /**
+   * Ask the server for a self mute/deaf state. If it refuses, the wish goes
+   * back to what the server has, so the gate and the UI agree with it again,
+   * unless a newer toggle has replaced the wish meanwhile.
+   */
+  private requestSelf(mute: boolean, deaf: boolean): void {
+    const gen = this.selfGen
+    const epoch = this.syncEpoch
+    const cmd = { type: 'userState', selfMute: mute, selfDeaf: deaf } as const
+    void this.net.request(toClientMessage(cmd)).then((o) => {
+      const r = commandResult(cmd, o)
+      if (r.ok || this.lostSession(r.error) || gen !== this.selfGen || epoch !== this.syncEpoch || !this.me) return
+      this.applySelf(this.me.selfMute, this.me.selfDeaf)
+    })
+  }
+
   private applySelf(mute: boolean, deaf: boolean): void {
     const wasDeaf = this.deafened()
+    this.selfGen++
     this.wantSelfMute = mute || deaf
     this.wantSelfDeaf = deaf
-    if (this.me) {
-      this.me.selfMute = this.wantSelfMute
-      this.me.selfDeaf = deaf
-    }
     this.gate.setManual({ muted: this.gateMuted() })
     if (!wasDeaf && this.deafened()) this.silenceAll()
   }
@@ -371,9 +398,10 @@ export class EngineCore {
     }
     const encoder = this.encoder
     if (!encoder || this.self === 0) return
+    const route: VoiceRoute = { target: this.target, pos: this.pos }
     for (const f of d.send) {
       try {
-        encoder.encode(f)
+        encoder.encode(f, route)
       } catch (e) {
         console.warn('engine: encode failed', e)
       }
@@ -387,8 +415,11 @@ export class EngineCore {
 
   private onPacket(p: EncodedVoice): void {
     if (!p.terminator) this.framesEncoded++
-    const v = { target: this.target, seq: p.seq, terminator: p.terminator, opus: p.payload }
-    this.net.sendVoice(this.pos ? { ...v, pos: this.pos } : v)
+    // Encoding is asynchronous: a whisper's last frames and terminators come
+    // out after the key is up, and must still go to the whisper target.
+    const route = (p.tag as VoiceRoute | undefined) ?? { target: this.target, pos: this.pos }
+    const v = { target: route.target, seq: p.seq, terminator: p.terminator, opus: p.payload }
+    this.net.sendVoice(route.pos ? { ...v, pos: route.pos } : v)
   }
 
   private newEncoder(maxBandwidth: number): void {
@@ -418,7 +449,7 @@ export class EngineCore {
 
   identity(): Promise<Identity> {
     if (!this.identityP) {
-      this.identityP = (this.deps.identity ?? (() => loadIdentity({ store: indexedDbStore() })))()
+      this.identityP = (this.deps.identity ?? (() => loadBrowserIdentity()))()
       this.identityP.catch(() => (this.identityP = null))
     }
     return this.identityP
@@ -426,7 +457,7 @@ export class EngineCore {
 
   async getIdentity(): Promise<IdentityInfo> {
     const id = await this.identity()
-    return { fingerprint: id.fingerprint, created: id.created }
+    return { fingerprint: id.fingerprint, created: id.created, ...(id.temporary ? { temporary: true } : {}) }
   }
 
   // ─── session events ─────────────────────────────────────────────────────
@@ -514,7 +545,13 @@ export class EngineCore {
         return r
       })
     if (me.selfMute !== this.wantSelfMute || me.selfDeaf !== this.wantSelfDeaf) {
-      void req({ type: 'userState', selfMute: this.wantSelfMute, selfDeaf: this.wantSelfDeaf }, 'Restoring your mute/deafen state')
+      const gen = this.selfGen
+      void req({ type: 'userState', selfMute: this.wantSelfMute, selfDeaf: this.wantSelfDeaf }, 'Restoring your mute/deafen state').then(
+        (r) => {
+          // Refused: adopt the server's state rather than keep a silent gate.
+          if (r && !r.ok && !this.lostSession(r.error) && gen === this.selfGen) this.applySelf(me.selfMute, me.selfDeaf)
+        },
+      )
     }
     if (this.plugin) {
       void req(
@@ -524,9 +561,6 @@ export class EngineCore {
     }
     const add = [...wantListening].filter((c) => !me.listening.has(c))
     if (add.length > 0) void this.restoreListens(add, epoch)
-    // Server-side mute/deaf may differ; adopt our wish locally right away.
-    me.selfMute = this.wantSelfMute
-    me.selfDeaf = this.wantSelfDeaf
     if (this.tokens) void req({ type: 'tokens', tokens: this.tokens }, 'Restoring your access tokens')
     if (this.lastChannel !== undefined && this.lastChannel !== me.channel && snap.channels.some((c) => c.channelId === this.lastChannel)) {
       void req({ type: 'userState', channel: this.lastChannel }, 'Rejoining your last channel')

@@ -6,6 +6,7 @@ import {
   fingerprintOf,
   fromHex,
   indexedDbStore,
+  loadBrowserIdentity,
   loadIdentity,
   memoryStore,
   signAuth,
@@ -49,6 +50,20 @@ class FakeDb {
       put: (v: unknown, k: string) => {
         store.set(k, structuredClone(v))
         return done(new FakeRequest<string>(), k)
+      },
+      add: (v: unknown, k: string) => {
+        if (!store.has(k)) {
+          store.set(k, structuredClone(v))
+          return done(new FakeRequest<string>(), k)
+        }
+        const r = new FakeRequest<string>()
+        setTimeout(() => {
+          r.error = Object.assign(new Error('Key already exists in the object store.'), { name: 'ConstraintError' })
+          tx.error = r.error as never
+          r.onerror?.()
+          setTimeout(() => tx.onabort?.(), 0)
+        }, 0)
+        return r
       },
     }
     return tx
@@ -113,6 +128,29 @@ describe('identity', () => {
     const t = authTranscript('h:1', challenge, serverId)
     expect(await verifySignature(a.spki, t, sig)).toBe(true)
     expect(await verifySignature(a.spki, authTranscript('h:2', challenge, serverId), sig)).toBe(false)
+  })
+
+  it('two tabs creating at once end up with the same identity', async () => {
+    const idb = new FakeIdb()
+    const opts = { store: indexedDbStore(idb as unknown as IDBFactory), persist: async () => undefined }
+    const [a, b] = await Promise.all([loadIdentity(opts), loadIdentity(opts)])
+    expect(b.fingerprint).toBe(a.fingerprint)
+    const c = await loadIdentity(opts)
+    expect(c.fingerprint).toBe(a.fingerprint)
+  })
+
+  it('falls back to a temporary in-memory identity without IndexedDB', async () => {
+    const broken = {
+      open() {
+        throw Object.assign(new Error('The user denied permission to access the database.'), { name: 'SecurityError' })
+      },
+    } as unknown as IDBFactory
+    const id = await loadBrowserIdentity({ factory: broken, persist: async () => undefined })
+    expect(id.temporary).toBe(true)
+    expect(id.fingerprint).toMatch(/^[0-9a-f]{64}$/)
+
+    const kept = await loadBrowserIdentity({ factory: new FakeIdb() as unknown as IDBFactory, persist: async () => undefined })
+    expect(kept.temporary).toBe(false)
   })
 
   it('keeps the private key non-extractable', async () => {
