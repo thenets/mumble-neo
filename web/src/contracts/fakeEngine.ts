@@ -39,6 +39,8 @@ import type {
   IdentityInfo,
   LocalUserSettings,
   PositionUpdate,
+  DeviceSettings,
+  PlayoutSettings,
   TransmitState,
 } from './engine'
 import type { ClientError } from './errors'
@@ -435,6 +437,8 @@ export class FakeEngine implements Engine {
   }
 
   setPosition(_p: PositionUpdate | null): void {}
+  setDevices(_d: DeviceSettings): void {}
+  setPlayout(_p: PlayoutSettings): void {}
 
   attachSpeakerPort(_session: SessionId, port: MessagePort): void {
     port.close()

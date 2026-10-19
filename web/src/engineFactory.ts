@@ -14,22 +14,11 @@
 // `export function createEngine(): Engine` (createWorkerEngine or a default
 // export are accepted too).
 
-import type { Engine } from './contracts/engine'
+import type { DeviceSettings, Engine, PlayoutSettings } from './contracts/engine'
 import { FakeEngine } from './contracts/fakeEngine'
 import { INFO_PATH } from './contracts/api'
 
-/** Settings the engine needs that Engine does not (yet) take: see the contract change requests. */
-export interface DeviceSettings {
-  inputDeviceId: string
-  outputDeviceId: string
-  autoGain: boolean
-}
-
-export interface PlayoutSettings {
-  /** Jitter buffer bounds, ms (PlaybackIn 'config'). */
-  minMs: number
-  maxMs: number
-}
+export type { DeviceSettings, PlayoutSettings }
 
 /** Optional engine methods, feature-detected: the UI calls them when present. */
 export interface EngineExtras {
