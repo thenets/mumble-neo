@@ -20,7 +20,7 @@ import (
 // Stream reset codes the transport uses.
 const (
 	// StreamCodeBadKind resets a stream whose kind byte is unknown or not
-	// valid for its direction, or a duplicate voice fallback stream.
+	// valid for its direction.
 	StreamCodeBadKind StreamErrorCode = 1
 	// StreamCodeKindTimeout resets a stream whose kind byte did not arrive
 	// in time.
@@ -28,6 +28,9 @@ const (
 	// StreamCodeRefused resets a stream the session layer was not accepting
 	// (the session was ending).
 	StreamCodeRefused StreamErrorCode = 3
+	// StreamCodeReplaced stops or resets a voice fallback stream superseded
+	// by a newer one of the same direction.
+	StreamCodeReplaced StreamErrorCode = 4
 )
 
 // datagramQueue is the per-session outbound datagram buffer. A full queue
@@ -147,11 +150,11 @@ func (s *session) deliverBidi(kind wire.StreamKind, str *webtransport.Stream) {
 	}
 }
 
-// demuxUni accepts client uni streams: only one voice fallback stream (0x03)
-// is allowed; anything else is stopped.
+// demuxUni accepts client uni streams: voice fallback streams (0x03) are
+// delivered (the session layer keeps at most one open, a new one replacing
+// the previous); anything else is stopped.
 func (s *session) demuxUni() {
 	ctx := s.wt.Context()
-	var haveVoice atomic.Bool
 	for {
 		str, err := s.wt.AcceptUniStream(ctx)
 		if err != nil {
@@ -166,7 +169,7 @@ func (s *session) demuxUni() {
 			}
 			_ = str.SetReadDeadline(time.Time{})
 			kind := wire.StreamKind(b[0])
-			if !kind.ClientUni() || !haveVoice.CompareAndSwap(false, true) {
+			if !kind.ClientUni() {
 				str.CancelRead(webtransport.StreamErrorCode(StreamCodeBadKind))
 				return
 			}

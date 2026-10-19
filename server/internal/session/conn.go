@@ -25,11 +25,25 @@ import (
 	"github.com/mumble-neo/server/internal/wire"
 )
 
-// Control flood limit for messages other than Ping (always free), text
+// Control flood limit for messages other than Ping, text
 // (message_limit/burst) and plugin data (plugin_message_limit/burst).
 const (
 	controlRate  = 20
 	controlBurst = 100
+)
+
+// Ping has its own generous bucket (clients ping every few seconds), so a
+// Ping flood can neither fill the actor inbox nor starve other requests.
+const (
+	pingRate  = 5
+	pingBurst = 20
+)
+
+// VoiceTargetSet forces a voice snapshot rebuild; its bucket is tight but
+// lets a reconnecting client re-apply all 30 targets at once.
+const (
+	voiceTargetRate  = 2
+	voiceTargetBurst = 32
 )
 
 // maxBatch bounds how many queued bytes the writer joins into one Write.
@@ -40,12 +54,22 @@ const fallbackQueue = 64
 
 var errFallbackFull = errors.New("session: voice fallback queue full")
 
+// Server 0x13 stream recovery: a failed stream is replaced after a backoff.
+const (
+	fallbackWriteTimeout = 2 * time.Second
+	fallbackRetryMin     = 250 * time.Millisecond
+	fallbackRetryMax     = 5 * time.Second
+	fallbackHealthy      = 10 * time.Second
+)
+
 // conn is one session. It implements state.Conn.
 type conn struct {
-	m   *Manager
-	s   transport.Session
-	log *slog.Logger
-	ctx context.Context
+	m *Manager
+	s transport.Session
+	// logp is the session logger; serve swaps in one tagged with the session
+	// id after admission while other goroutines may log (use logger()).
+	logp atomic.Pointer[slog.Logger]
+	ctx  context.Context
 
 	ctrl transport.Stream
 	out  chan []byte
@@ -59,11 +83,12 @@ type conn struct {
 	session  atomic.Uint32
 	maxDgram atomic.Int64
 
-	fbOnce   sync.Once
-	fbQ      chan []byte
-	fbFailed atomic.Bool
+	fbOnce sync.Once
+	fbQ    chan []byte
+	fbDown atomic.Bool // the 0x13 writer is backing off: drop frames
 
 	dgRecv atomic.Uint32
+	vstats voiceStats
 	blobs  chan struct{}
 	sink   *sink
 }
@@ -75,16 +100,18 @@ func newConn(m *Manager, s transport.Session) *conn {
 		m:        m,
 		s:        s,
 		ctx:      s.Context(),
-		log:      m.log.With("remote", s.RemoteAddr().String()),
 		out:      make(chan []byte, m.opts.OutboundQueue),
 		closeReq: make(chan struct{}),
 		wdone:    make(chan struct{}),
 		blobs:    make(chan struct{}, wire.MaxBlobStreams),
 		fbQ:      make(chan []byte, fallbackQueue),
 	}
+	c.logp.Store(m.log.With("remote", s.RemoteAddr().String()))
 	c.sink = &sink{c: c}
 	return c
 }
+
+func (c *conn) logger() *slog.Logger { return c.logp.Load() }
 
 // --- state.Conn ------------------------------------------------------------
 
@@ -108,7 +135,8 @@ func (c *conn) Voice() voice.Sink { return c.sink }
 
 // Stats implements state.Conn.
 func (c *conn) Stats() state.ConnStats {
-	return state.ConnStats{DatagramsRecv: c.dgRecv.Load(), RTT: c.s.RTT()}
+	lost, rate := c.vstats.snapshot(time.Now())
+	return state.ConnStats{DatagramsRecv: c.dgRecv.Load(), DatagramsLost: lost, RTT: c.s.RTT(), BytesPerSec: rate}
 }
 
 // Close implements state.Conn: the writer flushes what is queued, lingers
@@ -133,7 +161,7 @@ func (c *conn) writer() {
 		_, err := c.ctrl.Write(batch)
 		batch = batch[:0]
 		if err != nil {
-			c.log.Debug("session: control write failed", "err", err)
+			c.logger().Debug("session: control write failed", "err", err)
 			return false
 		}
 		return true
@@ -224,7 +252,7 @@ func (c *conn) serve() {
 	if c.m.opts.Authenticated != nil {
 		c.m.opts.Authenticated(c.s)
 	}
-	c.log = c.log.With("session", sess)
+	c.logp.Store(c.logger().With("session", sess))
 	_ = hello
 
 	go c.readDatagrams(sess)
@@ -322,7 +350,7 @@ func (c *conn) handshake(r *wire.Reader, start time.Time) (model.SessionID, *pb.
 	}
 	_ = c.ctrl.SetReadDeadline(time.Time{})
 	badSig := func(why string) (model.SessionID, *pb.Hello, bool) {
-		c.log.Debug("session: bad signature", "why", why)
+		c.logger().Debug("session: bad signature", "why", why)
 		c.rejectWith(&pb.Reject{Reason: pb.RejectReason_REJECT_REASON_BAD_SIGNATURE, Message: "identity verification failed"})
 		return 0, nil, false
 	}
@@ -370,7 +398,7 @@ func (c *conn) handshake(r *wire.Reader, start time.Time) (model.SessionID, *pb.
 		c.rejectWith(res.Reject)
 		return 0, nil, false
 	case res.Err != nil:
-		c.log.Error("session: join failed", "err", res.Err)
+		c.logger().Error("session: join failed", "err", res.Err)
 		c.Close(wire.CloseInternal, "internal error")
 		return 0, nil, false
 	}
@@ -383,6 +411,8 @@ func (c *conn) readControl(r *wire.Reader, sess model.SessionID) (pb.RemoveReaso
 	text := ratelimit.New(float64(cfg.MessageLimit), int(cfg.MessageBurst))
 	plugin := ratelimit.New(float64(cfg.PluginMessageLimit), int(cfg.PluginMessageBurst))
 	flood := ratelimit.New(controlRate, controlBurst)
+	ping := ratelimit.New(pingRate, pingBurst)
+	targets := ratelimit.New(voiceTargetRate, voiceTargetBurst)
 	for {
 		m := &pb.ClientMessage{}
 		if err := r.Read(m); err != nil {
@@ -408,6 +438,9 @@ func (c *conn) readControl(r *wire.Reader, sess model.SessionID) (pb.RemoveReaso
 		var b *ratelimit.Bucket
 		switch m.Msg.(type) {
 		case *pb.ClientMessage_Ping:
+			b = ping
+		case *pb.ClientMessage_VoiceTarget:
+			b = targets
 		case *pb.ClientMessage_Text:
 			b = text
 		case *pb.ClientMessage_PluginData:
@@ -456,34 +489,58 @@ func (c *conn) readDatagrams(sess model.SessionID) {
 			}
 		case wire.TypeVoice:
 			c.dgRecv.Add(1)
+			c.vstats.datagram(b, time.Now())
 			_ = c.m.router.Route(sess, b)
 		}
 	}
 }
 
+// acceptUni serves the client's 0x03 voice fallback streams. At most one is
+// read at a time: a new one replaces (stops) the previous, so a client can
+// recover from a stream it gave up on.
 func (c *conn) acceptUni(sess model.SessionID) {
-	var have atomic.Bool
+	var (
+		mu  sync.Mutex
+		cur transport.ReceiveStream
+	)
 	for {
 		kind, rs, err := c.s.AcceptUniStream(c.ctx)
 		if err != nil {
 			return
 		}
-		if kind != wire.StreamVoiceUp || !have.CompareAndSwap(false, true) {
+		if kind != wire.StreamVoiceUp {
 			rs.CancelRead(transport.StreamCodeBadKind)
 			continue
 		}
+		mu.Lock()
+		if cur != nil {
+			cur.CancelRead(transport.StreamCodeReplaced)
+		}
+		cur = rs
+		mu.Unlock()
 		go func() {
+			defer func() {
+				mu.Lock()
+				if cur == rs {
+					cur = nil
+				}
+				mu.Unlock()
+			}()
 			r := bufio.NewReader(rs)
 			buf := make([]byte, 0, 1500)
 			for {
 				body, err := wire.ReadVoiceStreamBody(r, buf)
 				if err != nil {
-					if !errors.Is(err, io.EOF) && c.ctx.Err() == nil {
+					mu.Lock()
+					replaced := cur != rs
+					mu.Unlock()
+					if !errors.Is(err, io.EOF) && c.ctx.Err() == nil && !replaced {
 						rs.CancelRead(transport.StreamCodeBadKind)
 					}
 					return
 				}
 				buf = body[:0]
+				c.vstats.bytes(len(body), time.Now())
 				_ = c.m.router.Route(sess, body)
 			}
 		}()
@@ -541,10 +598,11 @@ func (k *sink) SendDatagram(b []byte) error {
 func (k *sink) MaxDatagramSize() int { return int(k.c.maxDgram.Load()) }
 
 // SendFallback implements voice.Sink: it queues b for the lazily opened 0x13
-// stream and never blocks.
+// stream and never blocks. While the writer backs off after a failed
+// stream, frames are dropped.
 func (k *sink) SendFallback(b []byte) error {
 	c := k.c
-	if c.fbFailed.Load() {
+	if c.fbDown.Load() {
 		return errFallbackFull
 	}
 	c.fbOnce.Do(func() { go c.fallbackWriter() })
@@ -556,36 +614,84 @@ func (k *sink) SendFallback(b []byte) error {
 	}
 }
 
+// fallbackWriter owns the server's 0x13 stream for the whole session. It
+// opens one when a frame is queued; when opening or writing fails (an error,
+// the client stopping the stream, or a missed write deadline) it resets that
+// stream, drops what is queued, waits a backoff (doubling from
+// fallbackRetryMin to fallbackRetryMax, back to the minimum after a stream
+// that lived fallbackHealthy) and opens a fresh stream for the next frame.
 func (c *conn) fallbackWriter() {
-	out, err := c.s.OpenUniStream(wire.StreamVoiceDown)
-	if err != nil {
-		c.fbFailed.Store(true)
-		c.log.Debug("session: open voice fallback stream", "err", err)
-		return
-	}
-	defer out.Close()
-	var batch []byte
+	backoff := fallbackRetryMin
 	for {
+		var first []byte
 		select {
 		case <-c.ctx.Done():
 			return
+		case first = <-c.fbQ:
+		}
+		opened := time.Now()
+		err := c.runFallback(first)
+		if c.ctx.Err() != nil {
+			return
+		}
+		c.logger().Debug("session: voice fallback stream failed; reopening", "err", err, "backoff", backoff)
+		if time.Since(opened) >= fallbackHealthy {
+			backoff = fallbackRetryMin
+		}
+		c.fbDown.Store(true)
+		c.dropFallbackQueue()
+		t := time.NewTimer(backoff)
+		select {
+		case <-c.ctx.Done():
+			t.Stop()
+			return
+		case <-t.C:
+		}
+		c.dropFallbackQueue()
+		c.fbDown.Store(false)
+		backoff = min(2*backoff, fallbackRetryMax)
+	}
+}
+
+func (c *conn) dropFallbackQueue() {
+	for {
+		select {
+		case <-c.fbQ:
+		default:
+			return
+		}
+	}
+}
+
+// runFallback opens a 0x13 stream, writes first and every later queued frame
+// to it, and returns the error that ended it (nil when the session ended).
+func (c *conn) runFallback(first []byte) error {
+	out, err := c.s.OpenUniStream(wire.StreamVoiceDown)
+	if err != nil {
+		return err
+	}
+	batch := append([]byte(nil), first...)
+	for {
+	drain:
+		for len(batch) < 64<<10 {
+			select {
+			case f := <-c.fbQ:
+				batch = append(batch, f...)
+			default:
+				break drain
+			}
+		}
+		_ = out.SetWriteDeadline(time.Now().Add(fallbackWriteTimeout))
+		if _, err := out.Write(batch); err != nil {
+			out.CancelWrite(transport.StreamCodeReplaced)
+			return err
+		}
+		select {
+		case <-c.ctx.Done():
+			_ = out.Close()
+			return nil
 		case f := <-c.fbQ:
 			batch = append(batch[:0], f...)
-		drain:
-			for len(batch) < 64<<10 {
-				select {
-				case f := <-c.fbQ:
-					batch = append(batch, f...)
-				default:
-					break drain
-				}
-			}
-			_ = out.SetWriteDeadline(time.Now().Add(2 * time.Second))
-			if _, err := out.Write(batch); err != nil {
-				c.fbFailed.Store(true)
-				out.CancelWrite(0)
-				return
-			}
 		}
 	}
 }

@@ -3,6 +3,7 @@ package voice
 import (
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"sort"
 	"sync"
@@ -11,6 +12,7 @@ import (
 	"unsafe"
 
 	"github.com/mumble-neo/server/internal/model"
+	"github.com/mumble-neo/server/internal/opus"
 	"github.com/mumble-neo/server/internal/wire"
 )
 
@@ -120,7 +122,13 @@ func (w *world) get(s model.SessionID) *User {
 	return nil
 }
 
-func (w *world) publish() { w.router.Publish(w.builder.Build(&w.in)) }
+// publish rebuilds and publishes. Tests flip the ACL/group callbacks'
+// answers between publishes, so each publish is a new PermEpoch, as the
+// actor would make it.
+func (w *world) publish() {
+	w.in.PermEpoch++
+	w.router.Publish(w.builder.Build(&w.in))
+}
 
 // heard maps each receiving session to the context(s) it got, "+p" when the
 // position survived.
@@ -586,9 +594,11 @@ func TestRouteOpusTOC(t *testing.T) {
 		err  error
 	}{
 		{"CELT 20ms", body(false, 31<<3, 1), nil},
-		{"CELT 10ms", body(false, 30<<3, 1), nil},
+		{"CELT 10ms", body(false, 30<<3, 1), ErrBadOpus},
 		{"SILK 20ms", body(false, 9<<3, 1), nil},
-		{"hybrid 10ms", body(false, 14<<3, 1), nil},
+		{"hybrid 10ms", body(false, 14<<3, 1), ErrBadOpus},
+		{"SILK 10ms", body(false, 8<<3, 1), ErrBadOpus},
+		{"terminator, 10ms", body(true, 30<<3), ErrBadOpus},
 		{"two 10ms frames", body(false, 30<<3|1, 1, 2), nil},
 		{"four 5ms frames", body(false, 29<<3|3, 4), nil},
 		{"terminator, empty", body(true), nil},
@@ -600,6 +610,9 @@ func TestRouteOpusTOC(t *testing.T) {
 		{"two 20ms frames", body(false, 31<<3|1, 1, 2), ErrBadOpus},
 		{"code 3 zero count", body(false, 31<<3|3, 0), ErrBadOpus},
 		{"terminator, 40ms", body(true, 10<<3), ErrBadOpus},
+		{"20ms at the size cap", body(false, append([]byte{31 << 3}, make([]byte, opus.MaxPacketBytes-1)...)...), nil},
+		{"20ms over the size cap", body(false, append([]byte{31 << 3}, make([]byte, opus.MaxPacketBytes)...)...), ErrBadOpus},
+		{"20ms near MaxVoiceBody", body(false, append([]byte{31 << 3}, make([]byte, wire.MaxVoiceBody-6)...)...), ErrBadOpus},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			want := ok
@@ -608,6 +621,23 @@ func TestRouteOpusTOC(t *testing.T) {
 			}
 			w.expect(1, tc.body, tc.err, want)
 		})
+	}
+}
+
+// TestRelayFitsFallbackBody: the largest c->s frame the router accepts
+// (position + MaxPacketBytes of Opus) relays to an s->c body no larger than
+// wire.MaxVoiceBody, whatever the sender id, so a client's fallback reader
+// never sees an oversize body.
+func TestRelayFitsFallbackBody(t *testing.T) {
+	v := wire.ClientVoice{Target: 1, HasPos: true, Opus: make([]byte, opus.MaxPacketBytes)}
+	v.Opus[0] = 31 << 3
+	if d, err := opus.Duration(v.Opus); err != nil || d != FrameDuration {
+		t.Fatalf("Duration = %v, %v", d, err)
+	}
+	out := wire.AppendRelay(nil, &v, wire.ContextWhisper, math.MaxUint32, true)
+	if len(out) > MaxRelayBody || MaxRelayBody > wire.MaxVoiceBody {
+		t.Fatalf("relay of the largest accepted frame is %d bytes; MaxRelayBody %d, MaxVoiceBody %d",
+			len(out), MaxRelayBody, wire.MaxVoiceBody)
 	}
 }
 

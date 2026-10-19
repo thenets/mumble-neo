@@ -1,6 +1,8 @@
 package voice
 
 import (
+	"encoding/binary"
+	"hash/maphash"
 	"slices"
 	"strconv"
 	"strings"
@@ -38,7 +40,30 @@ type Input struct {
 	// (murmur's Group::isMember(ch, ch, group, member)); used for voice
 	// target group filters. nil means a group filter matches nobody.
 	InGroup func(member model.SessionID, ch model.ChannelID, group string) bool
+
+	// PermEpoch must change whenever CanWhisper or InGroup could answer
+	// differently for unchanged channels and users (an ACL, group, token,
+	// registration or superuser change). Voice targets resolved in an
+	// earlier Build are reused while PermEpoch, the channel tree and links,
+	// and every user's channel, deafness and listens are unchanged.
+	PermEpoch uint64
 }
+
+// Per-session limits on voice targets, summed over all of a session's
+// targets 1..30 (the state actor enforces them on VoiceTargetSet; Build
+// trusts its Input). They bound the work one session can make every
+// snapshot rebuild do.
+const (
+	// MaxTargetEntries is the total number of target entries.
+	MaxTargetEntries = 32
+	// MaxTargetSessions is the total number of whispered sessions.
+	MaxTargetSessions = 64
+	// MaxTargetGroups is the number of distinct group filters. Group
+	// evaluation is the costly part of resolving a shout; with Build's
+	// per-(member, channel, group) memo this bounds a session's group
+	// evaluations per rebuild to MaxTargetGroups x (users + listens).
+	MaxTargetGroups = 4
+)
 
 // Channel is one channel as the router sees it.
 type Channel struct {
@@ -100,11 +125,31 @@ type Builder struct {
 	rank  []uint8 // entries index -> best context rank collected (0 = none)
 	ctxOf []uint8
 	order []uint32
+	ids   []model.ChannelID
+
+	// Voice target cache: resolutions from the last Build, valid while the
+	// world key (PermEpoch, channel tree and links, users' channels,
+	// deafness and listens) is unchanged.
+	seed   maphash.Seed
+	world  uint64
+	tcache map[model.SessionID]map[uint8]*cachedTarget
+}
+
+// cachedTarget is one resolved voice target, by session id (entries indices
+// change between builds).
+type cachedTarget struct {
+	entries []TargetEntry // deep copy of the definition it was resolved from
+	rcpts   []sessionCtx
+}
+
+type sessionCtx struct {
+	session model.SessionID
+	ctx     uint8
 }
 
 // NewBuilder returns an empty Builder.
 func NewBuilder() *Builder {
-	return &Builder{buckets: map[model.SessionID]*Bucket{}}
+	return &Builder{buckets: map[model.SessionID]*Bucket{}, seed: maphash.MakeSeed()}
 }
 
 // Bucket returns the live bandwidth bucket for a session (nil if unknown or
@@ -129,9 +174,55 @@ func (b *Builder) Build(in *Input) *Snapshot {
 	}
 	if canWhisper == nil {
 		canWhisper = func(model.SessionID, model.ChannelID) bool { return true }
+	} else {
+		// Every entry of every target of a sender asks about the same
+		// channels; memoize per (sender, channel) for this build.
+		type whisperKey struct {
+			s model.SessionID
+			c model.ChannelID
+		}
+		raw, memo := canWhisper, map[whisperKey]bool{}
+		canWhisper = func(s model.SessionID, c model.ChannelID) bool {
+			k := whisperKey{s, c}
+			v, ok := memo[k]
+			if !ok {
+				v = raw(s, c)
+				memo[k] = v
+			}
+			return v
+		}
 	}
 	if inGroup == nil {
 		inGroup = func(model.SessionID, model.ChannelID, string) bool { return false }
+	}
+	// Group evaluation walks the ACL tree, and many entries of many senders
+	// filter the same channel by the same group: filter each (channel,
+	// group) once per build, so a member is evaluated at most once per
+	// group and channel it is in.
+	type groupKey struct {
+		c model.ChannelID
+		g string
+	}
+	type groupHit struct{ members, listeners []uint32 }
+	groupMemo := map[groupKey]*groupHit{}
+	filtered := func(tc *chanInfo, g string) ([]uint32, []uint32) {
+		k := groupKey{tc.id, g}
+		h := groupMemo[k]
+		if h == nil {
+			h = &groupHit{}
+			for _, m := range tc.members {
+				if inGroup(snap.entries[m].session, tc.id, g) {
+					h.members = append(h.members, m)
+				}
+			}
+			for _, m := range tc.listeners {
+				if inGroup(snap.entries[m].session, tc.id, g) {
+					h.listeners = append(h.listeners, m)
+				}
+			}
+			groupMemo[k] = h
+		}
+		return h.members, h.listeners
 	}
 
 	// Entries and the session index.
@@ -297,12 +388,30 @@ func (b *Builder) Build(in *Input) *Snapshot {
 		e.audience = aud
 	}
 
-	// Targets 1..30, resolved per sender.
+	// Targets 1..30, resolved per sender, or reused from the last Build when
+	// neither the world key nor the target's definition changed.
+	world := b.worldKey(in, users)
+	var prev map[model.SessionID]map[uint8]*cachedTarget
+	if world == b.world {
+		prev = b.tcache
+	}
+	next := make(map[model.SessionID]map[uint8]*cachedTarget, len(prev))
 	for i, u := range users {
 		e := &snap.entries[i]
-		if !e.canTransmit || len(u.Targets) == 0 {
+		if len(u.Targets) == 0 {
 			continue
 		}
+		old := prev[u.Session]
+		if !e.canTransmit {
+			// Nothing to route, but keep what was resolved so toggling
+			// self-mute does not force a re-resolution.
+			if old != nil {
+				next[u.Session] = old
+			}
+			continue
+		}
+		cur := make(map[uint8]*cachedTarget, len(u.Targets))
+		next[u.Session] = cur
 		for _, vt := range u.Targets {
 			if vt.ID < wire.TargetFirstVoiceTarget || vt.ID > wire.TargetLastVoiceTarget {
 				continue
@@ -310,57 +419,150 @@ func (b *Builder) Build(in *Input) *Snapshot {
 			if e.targets == nil {
 				e.targets = new([wire.TargetLastVoiceTarget]target)
 			}
-			for _, te := range vt.Entries {
-				for _, s := range te.Sessions {
-					ri, ok := index[s]
-					if !ok || int(ri) == i {
-						continue
-					}
-					r := &snap.entries[ri]
-					if r.deaf || !canWhisper(e.session, r.channel) {
-						continue
-					}
-					b.add(uint32(ri), wire.ContextWhisper)
-				}
-				if !te.HasChannel {
-					continue
-				}
-				root := chans[te.Channel]
-				if root == nil {
-					continue
-				}
-				set := []model.ChannelID{root.id}
-				if te.Links {
-					set = append(set[:0], b.closure(chans, root)...)
-				}
-				if te.Children {
-					set = b.descendants(chans, root, set)
-				}
-				slices.Sort(set)
-				set = slices.Compact(set)
-				for _, c := range set {
-					tc := chans[c]
-					if !canWhisper(e.session, c) {
-						continue
-					}
-					for _, m := range tc.members {
-						if int(m) == i || (te.Group != "" && !inGroup(snap.entries[m].session, c, te.Group)) {
-							continue
-						}
-						b.add(m, wire.ContextShout)
-					}
-					for _, m := range tc.listeners {
-						if int(m) == i || (te.Group != "" && !inGroup(snap.entries[m].session, c, te.Group)) {
-							continue
-						}
-						b.add(m, wire.ContextListen)
-					}
+			ct := old[vt.ID]
+			if ct == nil || !entriesEqual(ct.entries, vt.Entries) {
+				ct = &cachedTarget{entries: cloneEntries(vt.Entries)}
+				for _, r := range b.resolveTarget(snap, chans, index, i, vt, canWhisper, filtered) {
+					ct.rcpts = append(ct.rcpts, sessionCtx{snap.entries[r.idx].session, r.ctx})
 				}
 			}
-			e.targets[vt.ID-1] = target{defined: true, rcpts: b.collect()}
+			cur[vt.ID] = ct
+			var rcpts []recipient
+			if len(ct.rcpts) > 0 {
+				rcpts = make([]recipient, len(ct.rcpts))
+				for k, sc := range ct.rcpts {
+					rcpts[k] = recipient{idx: uint32(index[sc.session]), ctx: sc.ctx}
+				}
+			}
+			e.targets[vt.ID-1] = target{defined: true, rcpts: rcpts}
 		}
 	}
+	b.world, b.tcache = world, next
 	return snap
+}
+
+// resolveTarget collects the recipients of sender i's voice target vt.
+func (b *Builder) resolveTarget(snap *Snapshot, chans map[model.ChannelID]*chanInfo, index map[model.SessionID]int32,
+	i int, vt VoiceTarget, canWhisper func(model.SessionID, model.ChannelID) bool,
+	inGroup func(*chanInfo, string) (members, listeners []uint32)) []recipient {
+	e := &snap.entries[i]
+	for _, te := range vt.Entries {
+		for _, s := range te.Sessions {
+			ri, ok := index[s]
+			if !ok || int(ri) == i {
+				continue
+			}
+			r := &snap.entries[ri]
+			if r.deaf || !canWhisper(e.session, r.channel) {
+				continue
+			}
+			b.add(uint32(ri), wire.ContextWhisper)
+		}
+		if !te.HasChannel {
+			continue
+		}
+		root := chans[te.Channel]
+		if root == nil {
+			continue
+		}
+		set := []model.ChannelID{root.id}
+		if te.Links {
+			set = append(set[:0], b.closure(chans, root)...)
+		}
+		if te.Children {
+			set = b.descendants(chans, root, set)
+		}
+		slices.Sort(set)
+		set = slices.Compact(set)
+		for _, c := range set {
+			tc := chans[c]
+			if !canWhisper(e.session, c) {
+				continue
+			}
+			members, listeners := tc.members, tc.listeners
+			if te.Group != "" {
+				members, listeners = inGroup(tc, te.Group)
+			}
+			for _, m := range members {
+				if int(m) != i {
+					b.add(m, wire.ContextShout)
+				}
+			}
+			for _, m := range listeners {
+				if int(m) != i {
+					b.add(m, wire.ContextListen)
+				}
+			}
+		}
+	}
+	return b.collect()
+}
+
+// worldKey hashes everything voice target resolution reads besides the
+// definitions and the callbacks: PermEpoch, the channel tree and links, and
+// each user's channel, deafness and listens. Channels and users are combined
+// order-independently.
+func (b *Builder) worldKey(in *Input, users []*User) uint64 {
+	var h maphash.Hash
+	h.SetSeed(b.seed)
+	u64 := func(v uint64) {
+		var buf [8]byte
+		binary.LittleEndian.PutUint64(buf[:], v)
+		_, _ = h.Write(buf[:])
+	}
+	sorted := func(ids []model.ChannelID) {
+		b.ids = append(b.ids[:0], ids...)
+		slices.Sort(b.ids)
+		u64(uint64(len(b.ids)))
+		for _, id := range b.ids {
+			u64(uint64(id))
+		}
+	}
+	var chanSum, userSum uint64
+	for i := range in.Channels {
+		c := &in.Channels[i]
+		h.Reset()
+		u64(uint64(c.ID))
+		if c.ID != model.RootChannel {
+			u64(uint64(c.Parent))
+		}
+		sorted(c.Links)
+		chanSum += h.Sum64()
+	}
+	for _, u := range users {
+		h.Reset()
+		u64(uint64(u.Session))
+		u64(uint64(u.Channel))
+		if u.Deaf || u.SelfDeaf {
+			u64(1)
+		} else {
+			u64(0)
+		}
+		sorted(u.Listening)
+		userSum += h.Sum64()
+	}
+	h.Reset()
+	u64(in.PermEpoch)
+	u64(uint64(len(in.Channels)))
+	u64(chanSum)
+	u64(uint64(len(users)))
+	u64(userSum)
+	return h.Sum64()
+}
+
+func entriesEqual(a, b []TargetEntry) bool {
+	return slices.EqualFunc(a, b, func(x, y TargetEntry) bool {
+		return x.HasChannel == y.HasChannel && x.Channel == y.Channel && x.Group == y.Group &&
+			x.Links == y.Links && x.Children == y.Children && slices.Equal(x.Sessions, y.Sessions)
+	})
+}
+
+func cloneEntries(es []TargetEntry) []TargetEntry {
+	out := slices.Clone(es)
+	for i := range out {
+		out[i].Sessions = slices.Clone(out[i].Sessions)
+	}
+	return out
 }
 
 // closure is the transitive link set of c including c (murmur allLinks).

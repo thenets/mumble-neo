@@ -321,6 +321,7 @@ func (a *Actor) isMember(c *client, ch model.ChannelID, group string) bool {
 // / enter_restricted, and rebuilds voice routes.
 func (a *Actor) aclChanged() {
 	a.perms.Invalidate()
+	a.permEpoch++
 	a.voiceDirty = true
 	for _, c := range a.clientList() {
 		a.send(c, &pb.ServerMessage{Msg: &pb.ServerMessage_Permission{Permission: &pb.PermissionInfo{Flush: true}}})
@@ -352,6 +353,7 @@ func (a *Actor) aclChanged() {
 // re-evaluates its suppress and can_enter.
 func (a *Actor) sessionPermsChanged(c *client) {
 	a.perms.InvalidateSession(c.session)
+	a.permEpoch++
 	a.voiceDirty = true
 	a.send(c, &pb.ServerMessage{Msg: &pb.ServerMessage_Permission{Permission: &pb.PermissionInfo{Flush: true}}})
 	a.refreshSuppress(c, 0)

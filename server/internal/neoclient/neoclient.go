@@ -199,8 +199,9 @@ type Client struct {
 	ctrlR  *wire.Reader
 	wmu    sync.Mutex // serialises control writes
 
-	vmu     sync.Mutex // guards voiceUp
-	voiceUp *webtransport.SendStream
+	vmu       sync.Mutex // guards voiceUp and voiceDown
+	voiceUp   *webtransport.SendStream
+	voiceDown map[*webtransport.ReceiveStream]struct{} // open 0x13 streams
 
 	reqSeq atomic.Uint32
 

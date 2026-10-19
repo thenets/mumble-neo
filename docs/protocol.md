@@ -77,8 +77,8 @@ Every stream starts with one **kind byte**:
 | `0x00` | client | bidi | control: `ClientMessage` → / ← `ServerMessage`. Exactly one per session, and it must be the first stream. |
 | `0x01` | client | bidi | blob fetch: `BlobGet` → ← `BlobHeader` + raw bytes + FIN |
 | `0x02` | client | bidi | blob upload: `BlobPut` + raw bytes + FIN → ← `Result` + FIN |
-| `0x03` | client | uni | voice fallback c→s |
-| `0x13` | server | uni | voice fallback s→c |
+| `0x03` | client | uni | voice fallback c→s (one at a time; a new one replaces the old) |
+| `0x13` | server | uni | voice fallback s→c (one at a time; reopened after a failure) |
 
 At most **4** blob streams (fetch + upload) may be open at once; more are reset.
 An unknown kind, or a kind on the wrong stream type, resets that stream. A
@@ -256,6 +256,15 @@ Header byte: `type << 4 | flags`
 | `1`–`30` | the `VoiceTargetSet` with that id (whisper / shout) |
 | `31` | loopback: back to you only |
 
+`VoiceTargetSet` limits: one message has at most 32 entries and 256 sessions
+per entry. The server deduplicates sessions within an entry and identical
+entries, then caps each session's **totals across all its targets 1–30** at
+**32 entries, 64 whispered sessions and 4 distinct group filters**; a set that
+would exceed one fails with `CODE_INVALID_ARGUMENT` and the old definition
+stays. `VoiceTargetSet` is rate limited to 2/s with a burst of 32 (enough to
+re-apply all 30 targets after a reconnect); excess requests get
+`CODE_RATE_LIMITED`.
+
 ### Server → client voice
 
 ```
@@ -276,8 +285,15 @@ muted, self-muted or suppressed senders are dropped.
 
 ### Sequence numbers
 
-`seq` counts **10 ms units** of audio (a 20 ms Opus frame adds 2) and wraps at
-16 bits. Compare with RFC 1982 serial arithmetic (`a` before `b` when
+Every voice frame is **one 20 ms Opus packet**: the server drops a payload
+whose duration (from its TOC, RFC 6716 §3.1) is anything but 20 ms. A packet
+of two 10 ms frames or four 5 ms frames is still 20 ms and is accepted; a
+10 ms, 40 ms or 60 ms packet is not. A terminator may have an empty payload;
+a non-empty one follows the same rule.
+
+`seq` counts **10 ms units** of audio, so it always advances by **2** per
+frame, and wraps at 16 bits. Both copies of a terminator carry the same
+`seq` (the next value after the spurt's last frame). Compare with RFC 1982 serial arithmetic (`a` before `b` when
 `int16(a - b) < 0`; a distance of exactly 32768 is neither before nor after).
 A new talk spurt may start at any value.
 
@@ -293,12 +309,33 @@ A voice datagram is at most **min(1000, `ServerConfig.max_voice_datagram`,
 the path's QUIC datagram limit)** bytes. A larger frame, a frame QUIC reports
 as too large, or a client whose
 `Hello.max_datagram_size` is 0, uses the **voice fallback streams**: the
-client's single uni stream `0x03`, the server's uni stream `0x13`, each a
+client's uni stream `0x03`, the server's uni stream `0x13`, each a
 sequence of
 
 ```
 uvarint(len(body)) || body        ; body = exactly a datagram as above, ≤ 4096 bytes
 ```
+
+Exact limits:
+
+| | Limit |
+| --- | --- |
+| Opus payload | ≤ **1275** bytes (one 20 ms packet, RFC 6716's frame limit, TOC included); larger frames are dropped |
+| c→s body | ≤ 1 + 1 + 2 + 12 + 1275 = **1291** bytes |
+| s→c body | ≤ 1 + 1 + 5 (sender varint) + 2 + 12 + 1275 = **1296** bytes |
+| any body on a fallback stream | ≤ **4096** bytes; a reader may treat a larger length as a protocol error |
+
+The server only relays payloads within the Opus limit, so every s→c body it
+sends fits the 4096-byte fallback limit by construction.
+
+Each side has **at most one fallback stream open at a time, and either side
+may replace it**: open a new stream of the same kind whenever the previous one
+ended, failed or was given up on. A new `0x03` makes the server stop reading
+the previous one (STOP_SENDING, code 4). When a `0x13` write fails (the
+client stopped or reset the stream, or a write stalls for 2 s) the server
+resets it (code 4), drops queued voice, and opens a fresh `0x13` for the
+next frame after a backoff (250 ms doubling to 5 s). Clients must therefore
+accept any number of `0x13` streams over a session.
 
 Senders drop (never queue) voice under backpressure. Closing the gate sends a
 terminator twice, 20 ms apart; both copies carry the same `seq` and an empty
