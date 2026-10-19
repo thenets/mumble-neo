@@ -11,7 +11,7 @@ import { can, dispatch, selfUser, useApp } from '../state/app'
 import { run, useEngine } from '../state/engine'
 import { setUi, useUi, type ChatTarget } from '../state/ui'
 import { useSetting } from '../settings/useSettings'
-import { Avatar, blobInfo } from './Avatar'
+import { Avatar, useBlob } from './Avatar'
 import { Markdown } from './dialogs/markdown'
 import { toast } from './Toast'
 
@@ -231,15 +231,8 @@ const Message = memo(function Message({ line, grouped, mention }: { line: ChatLi
 })
 
 function Attachment({ hash }: { hash: Uint8Array }) {
-  const engine = useEngine()
-  const [state, setState] = useState<{ url: string; mime: string } | 'error' | null>(null)
-  useEffect(() => {
-    let live = true
-    void blobInfo(engine, hash).then((b) => live && setState(b ? { url: b.url, mime: b.type } : 'error'))
-    return () => {
-      live = false
-    }
-  }, [engine, hash])
+  const blob = useBlob(hash)
+  const state = blob && blob !== 'error' ? { url: blob.url, mime: blob.type } : blob
   if (state === null) return <span className="attachment is-loading">Loading attachment…</span>
   if (state === 'error') return <span className="attachment is-error">Attachment unavailable</span>
   // fetchBlob only keeps raster image types (safeBlobType); anything else is
