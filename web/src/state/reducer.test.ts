@@ -1,0 +1,156 @@
+import { describe, expect, it } from 'vitest'
+import { FAKE_CONFIG, fakeChannels, fakeUsers } from '../contracts/fakeEngine'
+import { PERM_ALL, ROOT_CHANNEL, type ServerEvent } from '../contracts/domain'
+import { initialState, MAX_CHAT_LINES, reduce, type Action, type AppState } from './reducer'
+
+const ev = (event: ServerEvent): Action => ({ type: 'event', event })
+
+function sync(state: AppState = initialState, welcomeText = 'Hi'): AppState {
+  return reduce(
+    state,
+    ev({ kind: 'sync', session: 1, welcomeText, rootPermissions: PERM_ALL, config: FAKE_CONFIG, channels: fakeChannels(), users: fakeUsers('Zed'), version: 10 }),
+  )
+}
+
+describe('reducer: snapshot', () => {
+  it('replaces the world and records the session, config and root permissions', () => {
+    const s = sync()
+    expect(s.synced).toBe(true)
+    expect(s.session).toBe(1)
+    expect(s.users.get(1)?.name).toBe('Zed')
+    expect(s.channels.size).toBe(6)
+    expect(s.permissions.get(ROOT_CHANNEL)).toBe(PERM_ALL)
+    expect(s.version).toBe(10)
+    expect(s.chat.map((l) => l.text)).toEqual(['Hi'])
+  })
+
+  it('a second snapshot replaces everything and logs "Reconnected." instead of the welcome', () => {
+    let s = sync()
+    s = reduce(s, ev({ kind: 'userState', user: { session: 99, name: 'Ghost', channel: 1 }, actor: 0, version: 11 }))
+    s = reduce(s, { type: 'status', status: { phase: 'reconnecting', attempt: 1, retryAt: 0, lastError: { code: 'closed', message: 'x', retriable: true } } })
+    expect(s.users.has(99)).toBe(true) // the stale world stays under the banner
+    s = sync(s)
+    expect(s.users.has(99)).toBe(false)
+    expect(s.version).toBe(10) // a fresh snapshot resets the version
+    expect(s.chat[s.chat.length - 1]?.text).toBe('Reconnected.')
+    expect(s.chat.filter((l) => l.text === 'Hi')).toHaveLength(1)
+  })
+
+  it('going idle clears the world and keeps the error for the join form', () => {
+    let s = sync()
+    s = reduce(s, { type: 'status', status: { phase: 'idle', error: { code: 'kicked', message: 'You were kicked.', retriable: false } } })
+    expect(s.synced).toBe(false)
+    expect(s.users.size).toBe(0)
+    expect(s.joinError?.code).toBe('kicked')
+    s = reduce(s, { type: 'connecting' })
+    expect(s.joinError).toBeNull()
+  })
+})
+
+describe('reducer: deltas', () => {
+  it('upserts users, merging only the fields present', () => {
+    let s = sync()
+    s = reduce(s, ev({ kind: 'userState', user: { session: 2, channel: 4, selfMute: true }, actor: 2, version: 11 }))
+    const alice = s.users.get(2)!
+    expect(alice.channel).toBe(4)
+    expect(alice.selfMute).toBe(true)
+    expect(alice.name).toBe('Alice')
+    expect(alice.comment).toBe('Usually around in the evening.')
+  })
+
+  it('keeps unchanged user objects identical (rows can memoise)', () => {
+    const a = sync()
+    const b = reduce(a, ev({ kind: 'userState', user: { session: 2, selfMute: true }, actor: 2, version: 11 }))
+    expect(b.users.get(3)).toBe(a.users.get(3))
+    expect(b.users.get(2)).not.toBe(a.users.get(2))
+  })
+
+  it('adds a joining user with defaults and logs it', () => {
+    let s = sync()
+    s = reduce(s, ev({ kind: 'userState', user: { session: 7, name: 'Eve', channel: 1 }, actor: 0, version: 11 }))
+    expect(s.users.get(7)).toMatchObject({ name: 'Eve', channel: 1, mute: false, listening: [] })
+    expect(s.chat[s.chat.length - 1]?.text).toBe('Eve connected.')
+  })
+
+  it('applies listening add/remove and treats an empty avatar hash as none', () => {
+    let s = sync()
+    s = reduce(s, ev({ kind: 'userState', user: { session: 1, listeningAdd: [2, 4], avatarHash: new Uint8Array([1]) }, actor: 1, version: 11 }))
+    s = reduce(s, ev({ kind: 'userState', user: { session: 1, listeningRemove: [2], avatarHash: new Uint8Array() }, actor: 1, version: 12 }))
+    expect(s.users.get(1)?.listening).toEqual([4])
+    expect(s.users.get(1)?.avatarHash).toBeUndefined()
+  })
+
+  it('removes users and logs kicks with the actor', () => {
+    let s = sync()
+    s = reduce(s, ev({ kind: 'userRemoved', session: 3, reason: 'kicked', actor: 2, message: 'spam', version: 11 }))
+    expect(s.users.has(3)).toBe(false)
+    expect(s.chat[s.chat.length - 1]?.text).toBe('Bob was kicked by Alice: spam.')
+  })
+
+  it('ignores stale or duplicate deltas', () => {
+    let s = sync()
+    s = reduce(s, ev({ kind: 'userState', user: { session: 2, channel: 4 }, actor: 2, version: 11 }))
+    s = reduce(s, ev({ kind: 'userState', user: { session: 2, channel: 2 }, actor: 2, version: 11 }))
+    s = reduce(s, ev({ kind: 'userState', user: { session: 2, channel: 3 }, actor: 2, version: 5 }))
+    expect(s.users.get(2)?.channel).toBe(4)
+  })
+
+  it('upserts channels and keeps links symmetric', () => {
+    let s = sync()
+    s = reduce(s, ev({ kind: 'channelState', channel: { id: 1, linksAdd: [5] }, actor: 1, version: 11 }))
+    expect(s.channels.get(1)?.links).toEqual([5])
+    expect(s.channels.get(5)?.links).toEqual([1])
+    s = reduce(s, ev({ kind: 'channelState', channel: { id: 5, linksRemove: [1] }, actor: 1, version: 12 }))
+    expect(s.channels.get(1)?.links).toEqual([])
+    expect(s.channels.get(5)?.links).toEqual([])
+  })
+
+  it('creates a channel from a full state and renames one in place', () => {
+    let s = sync()
+    s = reduce(s, ev({ kind: 'channelState', channel: { id: 50, parent: 2, name: 'New' }, actor: 1, version: 11 }))
+    expect(s.channels.get(50)).toMatchObject({ parent: 2, name: 'New', links: [], canEnter: true })
+    s = reduce(s, ev({ kind: 'channelState', channel: { id: 50, name: 'Renamed' }, actor: 1, version: 12 }))
+    expect(s.channels.get(50)).toMatchObject({ parent: 2, name: 'Renamed' })
+  })
+
+  it('removing a channel removes its subtree, links to it and its permissions', () => {
+    let s = sync()
+    s = reduce(s, { type: 'permission', channel: 3, permissions: 1 })
+    s = reduce(s, ev({ kind: 'channelRemoved', id: 2, actor: 1, version: 11 }))
+    expect(s.channels.has(2)).toBe(false)
+    expect(s.channels.has(3)).toBe(false) // AFK was under Gaming
+    expect(s.channels.get(4)?.links).toEqual([])
+    expect(s.permissions.has(3)).toBe(false)
+  })
+
+  it('a permission flush drops cached channel bits but keeps root', () => {
+    let s = sync()
+    s = reduce(s, { type: 'permission', channel: 2, permissions: 0xf })
+    s = reduce(s, ev({ kind: 'permission', channel: 4, permissions: 0x3, flush: true }))
+    expect(s.permissions.has(2)).toBe(false)
+    expect(s.permissions.get(4)).toBe(0x3)
+    expect(s.permissions.get(ROOT_CHANNEL)).toBe(PERM_ALL)
+  })
+})
+
+describe('reducer: chat', () => {
+  it('files text by scope, direct lines under the other party', () => {
+    let s = sync()
+    s = reduce(s, ev({ kind: 'text', message: { actor: 2, sessions: [], channels: [1], trees: [], message: 'hey', attachments: [] } }))
+    s = reduce(s, ev({ kind: 'text', message: { actor: 4, sessions: [1], channels: [], trees: [], message: 'psst', attachments: [] } }))
+    s = reduce(s, ev({ kind: 'text', message: { actor: 2, sessions: [], channels: [], trees: [0], message: 'all', attachments: [new Uint8Array([9])] } }))
+    const [, a, b, c] = s.chat
+    expect(a).toMatchObject({ from: 'Alice', scope: 'channel', targetId: 1, text: 'hey' })
+    expect(b).toMatchObject({ from: 'Carol', scope: 'direct', targetId: 4 })
+    expect(c).toMatchObject({ scope: 'tree', targetId: 0 })
+    expect(c?.attachments).toHaveLength(1)
+  })
+
+  it(`caps the log at ${MAX_CHAT_LINES} lines with increasing ids`, () => {
+    let s = sync(initialState, '')
+    for (let i = 0; i < MAX_CHAT_LINES + 25; i++) s = reduce(s, { type: 'system', text: `line ${i}` })
+    expect(s.chat).toHaveLength(MAX_CHAT_LINES)
+    expect(s.chat[0]?.text).toBe('line 25')
+    expect(s.chat[s.chat.length - 1]?.id).toBe(MAX_CHAT_LINES + 25)
+  })
+})

@@ -1,63 +1,42 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import {
-  DEFAULT_SETTINGS,
-  clearAll,
-  loadSettings,
-  saveSettings,
-  type Settings,
-} from './store'
+// Wave 2 (agent 10: UI core) owns this file.
+//
+// The live settings for components. Write-through rather than
+// save-on-submit: a voice app is used mid-conversation, and a Save button you
+// have to remember to press lies about when a change takes effect.
+//
+// Dialogs may use this too, e.g. the voice-target editor:
+//   const { settings, set } = useSettings(); set('voiceTargets', next)
 
-/**
- * The live settings, persisted on change.
- *
- * Write-through rather than save-on-submit: a voice app is used mid-conversation
- * and a "Save settings" button you have to remember to press is a lie about
- * when the change takes effect. The prototype's Save button becomes Reset
- * instead, which is honest about what is already applied.
- */
-export function useSettings(): {
+import { useEffect } from 'react'
+import { useStore } from '../state/store'
+import { resetSettings, setSetting, settingsStore, type Settings } from './store'
+
+export interface UseSettings {
   settings: Settings
   set: <K extends keyof Settings>(key: K, value: Settings[K]) => void
   reset: () => void
-} {
-  const [settings, setSettings] = useState<Settings>(() => loadSettings())
+}
 
-  // Skip the write on the first render: that write would persist the defaults
-  // before the user has touched anything, making "never configured" and
-  // "configured to defaults" indistinguishable in storage.
-  const dirty = useRef(false)
+export function useSettings(): UseSettings {
+  const settings = useStore(settingsStore, (s) => s)
+  return { settings, set: setSetting, reset: resetSettings }
+}
 
-  useEffect(() => {
-    if (!dirty.current) return
-    saveSettings(settings)
-  }, [settings])
-
-  const set = useCallback(<K extends keyof Settings>(key: K, value: Settings[K]) => {
-    dirty.current = true
-    setSettings((prev) => ({ ...prev, [key]: value }))
-  }, [])
-
-  const reset = useCallback(() => {
-    dirty.current = true
-    clearAll()
-    setSettings({ ...DEFAULT_SETTINGS })
-  }, [])
-
-  return { settings, set, reset }
+/** One setting, re-rendering only when it changes. */
+export function useSetting<K extends keyof Settings>(key: K): Settings[K] {
+  return useStore(settingsStore, (s) => s[key])
 }
 
 /**
- * Mirror the parts of settings that the page needs as CSS side effects.
- *
- * Kept out of the components that use them so that text size and reduced motion
- * apply once, globally, instead of each control having to remember.
+ * Mirror the settings that are CSS side effects, once and globally, so text
+ * size and reduced motion do not depend on each control remembering.
  */
-export function useSettingsEffects(settings: Settings): void {
-  const { textScale, reduceMotion } = settings
+export function useSettingsEffects(): void {
+  const textScale = useSetting('textScale')
+  const reduceMotion = useSetting('reduceMotion')
 
   useEffect(() => {
-    const root = document.documentElement
-    root.style.setProperty('--text-scale', String(1 + textScale * 0.1))
+    document.documentElement.style.setProperty('--text-scale', String(1 + textScale * 0.1))
   }, [textScale])
 
   useEffect(() => {

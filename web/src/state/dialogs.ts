@@ -1,0 +1,42 @@
+// Wave 2 (agent 10: UI core) owns this file; agent 11 (UI admin) consumes it.
+//
+// Which dialog is open. Core UI code opens dialogs with openDialog(); the
+// admin agent's <DialogHost/> (components/DialogHost.tsx), rendered once by
+// App.tsx, reads useDialog() and renders the matching dialog, which calls
+// closeDialog() when done. One dialog at a time: opening another replaces it.
+
+import type { ChannelId, SessionId } from '../contracts/domain'
+import { createStore, useStore } from './store'
+
+export type DialogRequest =
+  /** Create (parent set, channelId absent) or edit (channelId set) a channel. */
+  | { kind: 'channelEdit'; channelId?: ChannelId; parent?: ChannelId }
+  | { kind: 'channelLink'; channelId: ChannelId }
+  | { kind: 'acl'; channelId: ChannelId }
+  | { kind: 'kickBan'; session: SessionId; ban: boolean }
+  | { kind: 'banList' }
+  | { kind: 'registeredUsers' }
+  | { kind: 'userInfo'; session: SessionId }
+  /** Edit a comment: yours when session is absent. */
+  | { kind: 'comment'; session?: SessionId }
+  | { kind: 'avatar' }
+  | { kind: 'voiceTargets' }
+  | { kind: 'serverInfo' }
+  | { kind: 'identity' }
+
+export type DialogKind = DialogRequest['kind']
+
+export const dialogStore = createStore<DialogRequest | null>(null)
+
+export function openDialog(d: DialogRequest): void {
+  dialogStore.set(d)
+}
+
+export function closeDialog(): void {
+  dialogStore.set(null)
+}
+
+/** The open dialog, or null. */
+export function useDialog(): DialogRequest | null {
+  return useStore(dialogStore, (s) => s)
+}

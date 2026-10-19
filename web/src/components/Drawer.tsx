@@ -1,3 +1,5 @@
+// Wave 2 (agent 10: UI core) owns this file.
+
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 
@@ -37,7 +39,8 @@ export function Drawer({
   return (
     <div
       className={`drawer drawer-${side} ${side}-drawer${active ? ' is-open' : ''}`}
-      id={`drawer-${side}`}
+      // The header toggles point aria-controls at these ids.
+      id={side === 'left' ? 'drawer-rail' : 'drawer-members'}
       data-drawer={side}
       // inert while off-canvas so a keyboard user cannot tab into a panel they
       // cannot see. `inert` also removes it from the accessibility tree, which
