@@ -586,3 +586,50 @@ func TestAclPersistsAcrossRestart(t *testing.T) {
 		t.Fatal("enter_restricted not restored")
 	}
 }
+
+// flushes returns the PermissionInfo{flush} messages in msgs.
+func flushes(msgs []*pb.ServerMessage) []*pb.PermissionInfo {
+	var out []*pb.PermissionInfo
+	for _, m := range msgs {
+		if p := m.GetPermission(); p.GetFlush() {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// A flush carries the receiver's fresh root mask (channel 0, Cached set).
+// A bare flush (channel 0, permissions 0) read as "drop everything, then
+// root = 0" left an admin without Kick, Ban, Register, Mute in root, ...
+func TestFlushCarriesRootMask(t *testing.T) {
+	h := newHarness(t, nil)
+	aconn, admin := h.join("admin")
+	h.admin(admin)
+	bconn, b := h.join("b")
+	locked := h.newChannel(admin, 0, "Locked")
+	am, bm := aconn.mark(), bconn.mark()
+	h.a.chans[locked].acl.Entries = []model.ACLEntry{{ApplyHere: true, ApplySubs: true, Group: "all", Deny: model.PermEnter}}
+	h.a.aclChanged()
+	h.a.afterDrain()
+	check := func(name string, msgs []*pb.ServerMessage, c *client) model.Perm {
+		t.Helper()
+		fs := flushes(msgs)
+		if len(fs) != 1 {
+			t.Fatalf("%s: %d flushes, want 1", name, len(fs))
+		}
+		want := uint64(h.a.permIn(c, model.RootChannel) | model.PermCached)
+		if fs[0].ChannelId != uint32(model.RootChannel) || fs[0].Permissions != want {
+			t.Fatalf("%s: flush = channel %d perms %#x, want channel 0 perms %#x", name, fs[0].ChannelId, fs[0].Permissions, want)
+		}
+		return model.Perm(fs[0].Permissions)
+	}
+	if p := check("admin", aconn.since(am), admin); p&(model.PermKick|model.PermBan|model.PermMuteDeafen) != model.PermKick|model.PermBan|model.PermMuteDeafen {
+		t.Fatalf("admin root mask %#x lacks Kick/Ban/MuteDeafen", p)
+	}
+	check("b", bconn.since(bm), b)
+
+	// The per-session flush (tokens, registration) carries it too.
+	am = aconn.mark()
+	h.a.sessionPermsChanged(admin)
+	check("admin session flush", aconn.since(am), admin)
+}

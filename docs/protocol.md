@@ -373,4 +373,7 @@ take the prefixes `!` (invert), `~` (evaluate in the ACL's channel), `#token`
 and `$fingerprint`, and the special groups `all`, `auth`, `in`, `out`, `sub,a,b,c`.
 
 When an ACL, group, token or registration changes, the server sends
-`PermissionInfo{flush: true}`; clients drop every cached permission.
+`PermissionInfo{flush: true}`; clients drop every cached permission, then
+record the mask it carries: the server always fills in your fresh root
+mask (`channel_id` 0, `Cached` set). Other channels are unknown again
+until you send `PermissionQuery`.

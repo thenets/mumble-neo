@@ -323,7 +323,7 @@ func (a *Actor) aclChanged() {
 	a.perms.Invalidate()
 	a.voiceDirty = true
 	for _, c := range a.clientList() {
-		a.send(c, &pb.ServerMessage{Msg: &pb.ServerMessage_Permission{Permission: &pb.PermissionInfo{Flush: true}}})
+		a.sendFlush(c)
 	}
 	// enter_restricted is per channel.
 	var changed []model.ChannelID
@@ -347,13 +347,24 @@ func (a *Actor) aclChanged() {
 	}
 }
 
+// sendFlush tells c to drop its cached permissions. It carries c's fresh
+// root mask (Cached set): "drop everything, then this", so the client is
+// never left without the root-only bits (Kick, Ban, Register, ...).
+func (a *Actor) sendFlush(c *client) {
+	a.send(c, &pb.ServerMessage{Msg: &pb.ServerMessage_Permission{Permission: &pb.PermissionInfo{
+		ChannelId:   uint32(model.RootChannel),
+		Permissions: uint64(a.permIn(c, model.RootChannel) | model.PermCached),
+		Flush:       true,
+	}}})
+}
+
 // sessionPermsChanged is aclChanged for one session (its tokens or
 // registration changed): drops its cache, sends it PermissionInfo{flush},
 // re-evaluates its suppress and can_enter.
 func (a *Actor) sessionPermsChanged(c *client) {
 	a.perms.InvalidateSession(c.session)
 	a.voiceDirty = true
-	a.send(c, &pb.ServerMessage{Msg: &pb.ServerMessage_Permission{Permission: &pb.PermissionInfo{Flush: true}}})
+	a.sendFlush(c)
 	a.refreshSuppress(c, 0)
 	a.refreshCanEnter(c)
 }
