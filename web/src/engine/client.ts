@@ -82,6 +82,8 @@ export class RpcEngine implements ClientEngine {
   private ownPosition = false
   private orientation: { forward: Vec3; up: Vec3 } = { forward: { x: 0, y: 0, z: 1 }, up: { x: 0, y: 1, z: 0 } }
   private disposed = false
+  /** connect() was called and the worker has not reported a non-idle phase yet. */
+  private starting = false
   private readonly cleanups: (() => void)[] = []
 
   constructor(
@@ -145,6 +147,12 @@ export class RpcEngine implements ClientEngine {
           this.talking.clear()
           this.applyPriority()
         }
+        // The session ended for good (kicked, refused, gave up): nothing will
+        // send what the mic hears, so release it. A reconnect keeps it open.
+        // An idle that was already in flight when connect() was called (a quick
+        // disconnect + connect) belongs to the old session and is ignored.
+        if (m.e.phase !== 'idle') this.starting = false
+        else if (!this.starting) this.stopMic()
         break
       case 'event': {
         const ev = m.e
@@ -289,6 +297,7 @@ export class RpcEngine implements ClientEngine {
     this.ensureAudio()
     void this.graph?.resume().catch(() => undefined)
     if (!this.mic) void this.startMic()
+    this.starting = true
     this.post({ t: 'connect', o: { ...o, address: o.address || location.host } })
   }
 
