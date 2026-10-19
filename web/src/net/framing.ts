@@ -20,10 +20,17 @@ export type FrameErrorKind = 'oversize' | 'truncated' | 'malformed'
 
 export class FrameError extends Error {
   readonly kind: FrameErrorKind
-  constructor(kind: FrameErrorKind, message: string) {
+  /**
+   * For 'oversize' from FrameReader.read(): the announced payload length. The
+   * length prefix has been consumed, so a caller can skip(length) bytes to
+   * stay in sync with the stream.
+   */
+  readonly length: number | undefined
+  constructor(kind: FrameErrorKind, message: string, length?: number) {
     super(message)
     this.name = 'FrameError'
     this.kind = kind
+    this.length = length
   }
 }
 
@@ -129,7 +136,7 @@ export class FrameReader {
       }
     }
     if (len > this.max) {
-      throw new FrameError('oversize', `frame of ${len} bytes exceeds ${this.max}`)
+      throw new FrameError('oversize', `frame of ${len} bytes exceeds ${this.max}`, len)
     }
     return this.readBytes(len)
   }
@@ -157,6 +164,20 @@ export class FrameReader {
       filled += take
     }
     return out
+  }
+
+  /** Discard exactly n raw bytes. Throws FrameError('truncated') if the stream ends first. */
+  async skip(n: number): Promise<void> {
+    let left = n
+    for (;;) {
+      const take = Math.min(left, this.available)
+      this.pos += take
+      left -= take
+      if (left === 0) return
+      if (!(await this.pull())) {
+        throw new FrameError('truncated', `stream ended after ${n - left} of ${n} skipped bytes`)
+      }
+    }
   }
 
   /** One raw byte (stream kind), or null at end of stream. */

@@ -6,7 +6,7 @@
 // a fake; openSession() is the real WebTransport implementation.
 
 import { errorFromClose, type ClientError } from '../contracts/errors'
-import { FrameReader, MAX_FALLBACK_FRAME, MAX_FRAME, encodeFrame } from './framing'
+import { FrameError, FrameReader, MAX_FALLBACK_FRAME, MAX_FRAME, encodeFrame } from './framing'
 import { NetError, type ServerInfo } from './info'
 
 export const STREAM_CONTROL = 0x00
@@ -52,6 +52,14 @@ export interface Transport {
 
 /** Opens a transport for a fetched ServerInfo. Throws NetError. */
 export type Dialer = (info: ServerInfo, signal?: AbortSignal) => Promise<Transport>
+
+/**
+ * An oversize s->c fallback body up to this length is skipped and the stream
+ * kept; a longer announced length means the framing is lost (or hostile) and
+ * the stream is cancelled. The server may open a replacement 0x13 stream at
+ * any time, and acceptUni() keeps accepting them.
+ */
+const MAX_SKIPPABLE_FALLBACK = 64 * 1024
 
 const LOST: ClientError = { code: 'closed', message: 'The connection was lost.', retriable: true }
 
@@ -249,7 +257,18 @@ class WebTransportSession implements Transport {
         return
       }
       for (;;) {
-        const body = await fr.read()
+        let body: Uint8Array | null
+        try {
+          body = await fr.read()
+        } catch (e) {
+          // One oversize body: drop it and stay in sync. Anything else
+          // (malformed or truncated framing, a reset) ends this stream.
+          if (e instanceof FrameError && e.kind === 'oversize' && e.length !== undefined && e.length <= MAX_SKIPPABLE_FALLBACK) {
+            await fr.skip(e.length)
+            continue
+          }
+          throw e
+        }
         if (body === null) return
         this.emit(body)
       }
@@ -268,16 +287,28 @@ class WebTransportSession implements Transport {
 
   sendFallback(body: Uint8Array<ArrayBuffer>): boolean {
     if (this.done || body.length > MAX_FALLBACK_FRAME) return false
-    const w = this.fallback
+    let w = this.fallback
+    // desiredSize is null once the stream errored (reset / STOP_SENDING),
+    // even when no write was in flight to notice it.
+    if (w && w.desiredSize === null) {
+      this.dropFallback(w)
+      w = null
+    }
     if (!w) {
       if (!this.fallbackOpening) void this.openFallback()
       return false
     }
-    if (w.desiredSize === null || w.desiredSize <= 0) return false
-    w.write(encodeFrame(body, MAX_FALLBACK_FRAME)).catch(() => {
-      this.fallback = null
-    })
+    if ((w.desiredSize ?? 0) <= 0) return false
+    const cur = w
+    cur.write(encodeFrame(body, MAX_FALLBACK_FRAME)).catch(() => this.dropFallback(cur))
     return true
+  }
+
+  /** Forget a failed c->s fallback stream; the next send opens a replacement (the server accepts it). */
+  private dropFallback(w: WritableStreamDefaultWriter<Uint8Array>): void {
+    if (this.fallback !== w) return
+    this.fallback = null
+    w.abort().catch(() => undefined)
   }
 
   private async openFallback(): Promise<void> {
@@ -286,7 +317,12 @@ class WebTransportSession implements Transport {
       const ws = (await this.wt.createUnidirectionalStream()) as WritableStream<Uint8Array>
       const w = ws.getWriter()
       await w.write(Uint8Array.of(STREAM_VOICE_C2S))
+      if (this.done) {
+        w.abort().catch(() => undefined)
+        return
+      }
       this.fallback = w
+      w.closed.catch(() => this.dropFallback(w))
     } catch {
       /* closed; the next send retries */
     } finally {
