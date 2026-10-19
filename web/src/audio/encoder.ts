@@ -11,6 +11,11 @@
 // until that spurt's terminator has gone out, so packets always leave in seq
 // order.
 //
+// encode() takes an opaque tag (the engine passes where the frame goes: voice
+// target and position) that comes back on the frame's packet; a terminator
+// carries the tag of its spurt's last frame. Encoding is asynchronous, so the
+// route a frame was captured under must travel with it.
+//
 // Compiles under the app and worker tsconfigs (WebCodecs is in both libs).
 
 import { FRAME_SAMPLES, SAMPLE_RATE } from '../contracts/worklet'
@@ -21,6 +26,8 @@ export interface EncodedVoice {
   /** Opus packet; empty on a terminator. */
   payload: Uint8Array
   terminator: boolean
+  /** The tag passed to encode() for this frame (a terminator: its spurt's last). */
+  tag?: unknown
 }
 
 export interface VoiceEncoderOptions {
@@ -98,6 +105,9 @@ export class VoiceEncoder {
   /** Number of spurts whose terminator has been sent. */
   private flushedEpoch = 0
   private readonly epochOf = new Map<number, number>()
+  private readonly tagOf = new Map<number, unknown>()
+  /** Tag of the current spurt's latest frame, for its terminator. */
+  private spurtTag: unknown = undefined
   private readonly held: Pending[] = []
   private timers = new Set<ReturnType<typeof setTimeout>>()
   private closed = false
@@ -128,12 +138,14 @@ export class VoiceEncoder {
   }
 
   /** Encode one 20 ms 48 kHz mono frame (FRAME_SAMPLES samples). */
-  encode(pcm: Float32Array): void {
+  encode(pcm: Float32Array, tag?: unknown): void {
     if (this.closed) return
     const enc = this.ensure()
     const idx = this.frameIndex++
     this.seqOf.set(idx, this.nextSeq)
     this.epochOf.set(idx, this.epoch)
+    if (tag !== undefined) this.tagOf.set(idx, tag)
+    this.spurtTag = tag
     this.nextSeq = (this.nextSeq + 2) & 0xffff
     this.talking = true
     const data = new AudioData({
@@ -158,11 +170,12 @@ export class VoiceEncoder {
     const seq = this.nextSeq
     this.nextSeq = (this.nextSeq + 2) & 0xffff
     const epoch = this.epoch++
+    const tag = this.spurtTag
     const enc = this.enc
     const done = () => {
       if (this.closed) return
       this.flushedEpoch = Math.max(this.flushedEpoch, epoch + 1)
-      this.emitTerminator(seq)
+      this.emitTerminator(seq, tag)
       this.releaseHeld()
     }
     if (enc && enc.state === 'configured') enc.flush().then(done, done)
@@ -197,21 +210,25 @@ export class VoiceEncoder {
     const idx = Math.round(chunk.timestamp / FRAME_US)
     const seq = this.seqOf.get(idx)
     const epoch = this.epochOf.get(idx) ?? this.epoch
+    const tag = this.tagOf.get(idx)
     this.seqOf.delete(idx)
     this.epochOf.delete(idx)
+    this.tagOf.delete(idx)
     if (seq === undefined) return
     const payload = new Uint8Array(chunk.byteLength)
     chunk.copyTo(payload)
     this.stats.framesEncoded++
     this.stats.bytes += payload.length
     const p: EncodedVoice = { seq, payload, terminator: false }
+    if (tag !== undefined) p.tag = tag
     if (epoch > this.flushedEpoch) this.held.push({ p, epoch })
     else this.options.onPacket(p)
   }
 
-  private emitTerminator(seq: number): void {
+  private emitTerminator(seq: number, tag: unknown): void {
     this.stats.terminators++
-    const send = () => this.options.onPacket({ seq, payload: new Uint8Array(0), terminator: true })
+    const send = () =>
+      this.options.onPacket({ seq, payload: new Uint8Array(0), terminator: true, ...(tag !== undefined ? { tag } : {}) })
     send()
     const t = setTimeout(() => {
       this.timers.delete(t)
