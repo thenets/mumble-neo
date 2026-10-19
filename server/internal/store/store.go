@@ -129,4 +129,7 @@ type BlobMeta struct {
 	Mime    string
 	Size    int64
 	Created time.Time
+	// LastUsed is when the blob was last stored or fetched (refreshed at
+	// most every BlobTouchInterval); garbage collection ages on it.
+	LastUsed time.Time
 }
