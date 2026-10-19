@@ -169,26 +169,40 @@ func (a *Actor) parseACL(m *pb.AclSet) (model.ChannelACL, *Status) {
 		return out, statusf(pb.Code_CODE_INVALID_ARGUMENT, "at most %d groups", aclMaxACLGroups)
 	}
 
-	known := map[model.UserID]bool{}
-	ctx, cancel := a.storeCtx()
-	defer cancel()
-	exists := func(id uint32) (bool, *Status) {
-		uid := model.UserID(id)
-		if ok, seen := known[uid]; seen {
-			return ok, nil
+	// Every user id the request names, resolved in one batched query.
+	var ids []model.UserID
+	total := 0
+	for _, g := range m.Groups {
+		total += len(g.Add) + len(g.Remove)
+		for _, id := range g.Add {
+			ids = append(ids, model.UserID(id))
 		}
-		_, err := a.store().User(ctx, uid)
-		switch {
-		case err == nil:
-			known[uid] = true
-		case errors.Is(err, store.ErrNotFound):
-			known[uid] = false
-		default:
-			a.log.Warn("state: look up user for ACL", "user", uid, "err", err)
-			return false, statusf(pb.Code_CODE_INTERNAL, "could not look up users")
+		for _, id := range g.Remove {
+			ids = append(ids, model.UserID(id))
 		}
-		return known[uid], nil
 	}
+	if total > aclMaxGroupMembers {
+		return out, statusf(pb.Code_CODE_INVALID_ARGUMENT, "at most %d group members in total", aclMaxGroupMembers)
+	}
+	for _, e := range m.Acls {
+		if e.UserId != nil {
+			ids = append(ids, model.UserID(*e.UserId))
+		}
+	}
+	known := map[model.UserID]bool{}
+	if len(ids) > 0 {
+		ctx, cancel := a.storeCtx()
+		users, err := a.store().UsersByIDs(ctx, ids)
+		cancel()
+		if err != nil {
+			a.log.Warn("state: look up users for ACL", "err", err)
+			return out, statusf(pb.Code_CODE_INTERNAL, "could not look up users")
+		}
+		for _, u := range users {
+			known[u.ID] = true
+		}
+	}
+	exists := func(id uint32) (bool, *Status) { return known[model.UserID(id)], nil }
 	members := func(ids []uint32) ([]model.UserID, *Status) {
 		var out []model.UserID
 		for _, id := range ids {

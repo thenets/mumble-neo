@@ -132,6 +132,9 @@ a `ServerMessage{req, state_version, oneof msg}`.
 - `QueryUsers` resolves at most **64** ids and names in total (more is
   `CODE_INVALID_ARGUMENT`) and is rate limited to 2/s with a burst of 10
   (`CODE_RATE_LIMITED`).
+- `AclSet` takes at most 512 entries, 256 groups and **4096 group members in
+  total** (`add` plus `remove` over all groups); more is `CODE_INVALID_ARGUMENT`.
+  User ids that are not registered are dropped.
 - State changes caused by a request arrive as ordinary deltas (with
   `req = 0`), to every affected client including the requester, typically
   **before** the `Result`.

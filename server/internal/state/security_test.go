@@ -3,6 +3,7 @@ package state
 import (
 	"context"
 	"crypto/sha256"
+	"fmt"
 	"net/netip"
 	"sync"
 	"testing"
@@ -149,6 +150,46 @@ func TestForwardedAttachmentsBatchedExistence(t *testing.T) {
 	missing := append(hashes[:1:1], make([]byte, 32))
 	if code := h.code(alice, &pb.TextMessageSend{ChannelIds: []uint32{0}, Attachments: missing}); code != pb.Code_CODE_NOT_FOUND {
 		t.Fatalf("unknown attachment: %v", code)
+	}
+}
+
+// AclSet resolves its user ids with one batched query and caps the group
+// members of the whole request.
+func TestAclSetBatchedUserLookup(t *testing.T) {
+	h, cs := newCountingHarness(t)
+	_, admin := h.join("admin")
+	h.admin(admin)
+	carol := register(t, h.st, "carol")
+	add := []uint32{uint32(carol), 9999, uint32(carol)}
+	uid := uint32(carol)
+	ghost := uint32(4242)
+	set := func(groups []*pb.Group, entries ...*pb.AclEntry) *pb.Result {
+		return h.banDo(admin, &pb.ClientMessage{Msg: &pb.ClientMessage_AclSet{AclSet: &pb.AclSet{
+			ChannelId: 0, InheritAcls: true, Groups: groups, Acls: entries,
+		}}}).GetResult()
+	}
+	cs.userByID = 0
+	res := set([]*pb.Group{{Name: "g1", Add: add, Inherit: true, Inheritable: true}, {Name: "g2", Remove: add}},
+		&pb.AclEntry{ApplyHere: true, UserId: &uid, Grant: uint64(model.PermSpeak)},
+		&pb.AclEntry{ApplyHere: true, UserId: &ghost, Grant: uint64(model.PermSpeak)})
+	if res.GetCode() != pb.Code_CODE_OK {
+		t.Fatalf("AclSet: %v", res)
+	}
+	if cs.userByID != 0 {
+		t.Fatalf("%d per-id User lookups", cs.userByID)
+	}
+	acl := h.a.chans[model.RootChannel].acl
+	if len(acl.Groups) != 2 || len(acl.Groups[0].Add) != 1 || len(acl.Groups[1].Remove) != 1 || len(acl.Entries) != 1 {
+		t.Fatalf("stored ACL: %+v", acl)
+	}
+
+	// 4096 members in total, spread over groups, is the limit.
+	var groups []*pb.Group
+	for i := 0; i < 3; i++ {
+		groups = append(groups, &pb.Group{Name: fmt.Sprintf("big%d", i), Add: make([]uint32, 1500)})
+	}
+	if res := set(groups); res.GetCode() != pb.Code_CODE_INVALID_ARGUMENT {
+		t.Fatalf("4500 group members: %v", res)
 	}
 }
 
