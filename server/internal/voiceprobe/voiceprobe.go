@@ -43,9 +43,11 @@ const (
 	fillerStart = 6
 	filler      = 0x5A
 
-	// toc is Opus configuration 11 with no frame count: one CELT NB frame of 20 ms,
+	// toc is Opus configuration 19 with no frame count: one CELT NB frame of 20 ms
+	// (RFC 6716 table 2; configuration 11 is SILK WB 60 ms, which the voice
+	// router rejects),
 	// which is the packet Chrome's WebRTC sender produces.
-	toc = 11<<3 | 0
+	toc = 19<<3 | 0
 )
 
 // Frame builds a synthetic frame on behalf of peer id.

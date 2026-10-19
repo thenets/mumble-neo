@@ -2,23 +2,36 @@
 // control stream, performs Hello -> ServerHello (32-byte challenge,
 // server_id) -> Authenticate within the 5 s / 10 s deadlines, verifies the
 // signature over identity.Transcript, submits state.Join, then runs the
-// control read loop (Request commands), a bounded non-blocking outbound
-// queue (implements state.Conn), the datagram reader (voice to
-// voice.Router.Route, pings echoed inline), the voice fallback streams
-// (0x03 in, 0x13 out; implements voice.Sink) and up to wire.MaxBlobStreams
-// blob streams (0x01 fetch from the store, 0x02 upload into it, then
-// state.BlobUploaded).
+// control read loop (rate limits, Request commands), a bounded non-blocking
+// outbound queue drained by one writer that batches frames (implements
+// state.Conn), the datagram reader (voice to voice.Router.Route, pings
+// echoed inline), the voice fallback streams (0x03 in, 0x13 out; implements
+// voice.Sink) and up to wire.MaxBlobStreams blob streams handed to a
+// pluggable BlobHandler.
 //
-// Wave 2 (agent 8: state/ session/ ratelimit/) owns this package; blob
-// streams are filled in by the Wave 3 blobs agent.
+// Manager owns the whole backend: store, state actor, voice router; it
+// implements the cmd Backend interface (ServeSession, StoreOK, Close,
+// Sessions).
+//
+// Wave 2 (agent 8: state/ session/ ratelimit/) owns this package; the blob
+// handler is implemented by the Wave 3 blobs agent (Options.Blobs).
 package session
 
 import (
+	"context"
+	"encoding/hex"
+	"errors"
+	"fmt"
 	"log/slog"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/mumble-neo/server/internal/config"
+	"github.com/mumble-neo/server/internal/pb"
 	"github.com/mumble-neo/server/internal/state"
 	"github.com/mumble-neo/server/internal/store"
+	"github.com/mumble-neo/server/internal/store/sqlite"
 	"github.com/mumble-neo/server/internal/transport"
 	"github.com/mumble-neo/server/internal/voice"
 	"github.com/mumble-neo/server/internal/wire"
@@ -26,32 +39,189 @@ import (
 
 // Options configures a Manager.
 type Options struct {
-	Config   *config.Config
-	Actor    *state.Actor
-	Store    store.Store
-	Router   *voice.Router
-	ServerID []byte
+	Config *config.Config
+	// Store is used as is when set (and not closed by Close); otherwise
+	// Start opens the sqlite store in Config.DataDir and Close closes it.
+	Store store.Store
 	// Version is the server version sent in ServerHello.
 	Version string
 	// Authenticated is called once a session is admitted (transport uses it
 	// for its unauthenticated-session cap). May be nil.
 	Authenticated func(transport.Session)
 	Logger        *slog.Logger
-	// OutboundQueue is the per-session control frame queue length (default 1024).
+	// OutboundQueue is the per-session control frame queue length (default
+	// 1024 frames). A full queue removes the session as SLOW_CONSUMER.
 	OutboundQueue int
+	// Blobs serves blob streams (0x01 / 0x02). nil answers every blob
+	// request with CODE_UNIMPLEMENTED.
+	Blobs BlobHandler
+	// Now is the actor's clock (tests).
+	Now func() time.Time
+	// Observer receives state events (tests, metrics). See state.Options.
+	Observer func(state.Event)
+
+	// HelloTimeout / AuthTimeout override the handshake deadlines (tests).
+	HelloTimeout, AuthTimeout time.Duration
 }
 
-// Manager serves sessions; it implements transport.Handler.
+// Handshake deadlines.
+const (
+	DefaultHelloTimeout = 5 * time.Second
+	DefaultAuthTimeout  = 10 * time.Second
+	// rejectLinger is how long a rejected or removed session waits for the
+	// client to close after the last frame before the server closes it.
+	rejectLinger = 250 * time.Millisecond
+)
+
+// Manager serves sessions; it implements transport.Handler and the cmd
+// Backend interface.
 type Manager struct {
-	opts Options
+	opts     Options
+	cfg      *config.Config
+	log      *slog.Logger
+	st       store.Store
+	ownStore bool
+	router   *voice.Router
+	actor    *state.Actor
+	serverID []byte
+
+	cancel   context.CancelFunc
+	runErr   chan error
+	admitted atomic.Int64
+	wg       sync.WaitGroup
+	closed   atomic.Bool
 }
 
 var _ transport.Handler = (*Manager)(nil)
 
-// NewManager returns a Manager.
-func NewManager(opts Options) *Manager { return &Manager{opts: opts} }
+// Start opens the store (unless given), builds the router and the state
+// actor and starts the actor. ctx bounds the actor's life (Close also stops
+// it).
+func Start(ctx context.Context, opts Options) (*Manager, error) {
+	if opts.Config == nil {
+		return nil, errors.New("session: Config is required")
+	}
+	if opts.Logger == nil {
+		opts.Logger = slog.Default()
+	}
+	if opts.OutboundQueue <= 0 {
+		opts.OutboundQueue = 1024
+	}
+	if opts.HelloTimeout <= 0 {
+		opts.HelloTimeout = DefaultHelloTimeout
+	}
+	if opts.AuthTimeout <= 0 {
+		opts.AuthTimeout = DefaultAuthTimeout
+	}
+	if opts.Blobs == nil {
+		opts.Blobs = UnimplementedBlobs{}
+	}
+	m := &Manager{opts: opts, cfg: opts.Config, log: opts.Logger, st: opts.Store, router: voice.NewRouter()}
+	if m.st == nil {
+		s, err := sqlite.OpenDir(ctx, opts.Config.DataDir)
+		if err != nil {
+			return nil, fmt.Errorf("open store in %s: %w", opts.Config.DataDir, err)
+		}
+		m.st, m.ownStore = s, true
+	}
+	fail := func(err error) (*Manager, error) {
+		if m.ownStore {
+			_ = m.st.Close()
+		}
+		return nil, err
+	}
+	idHex, err := m.st.GetMeta(ctx, store.MetaServerID)
+	if err != nil {
+		return fail(fmt.Errorf("read server id: %w", err))
+	}
+	if m.serverID, err = hex.DecodeString(idHex); err != nil || len(m.serverID) != 16 {
+		return fail(fmt.Errorf("server id %q is not 16 hex bytes", idHex))
+	}
+	m.actor, err = state.New(state.Options{
+		Config:    opts.Config,
+		Store:     m.st,
+		Router:    m.router,
+		ServerID:  m.serverID,
+		Logger:    opts.Logger,
+		Now:       opts.Now,
+		InboxSize: state.DefaultInboxSize,
+		Observer:  opts.Observer,
+	})
+	if err != nil {
+		return fail(err)
+	}
+	actx, cancel := context.WithCancel(ctx)
+	m.cancel = cancel
+	m.runErr = make(chan error, 1)
+	go func() { m.runErr <- m.actor.Run(actx) }()
+	return m, nil
+}
+
+// Actor is the state actor (for blob handlers and tests).
+func (m *Manager) Actor() *state.Actor { return m.actor }
+
+// Router is the voice router.
+func (m *Manager) Router() *voice.Router { return m.router }
+
+// Store is the store.
+func (m *Manager) Store() store.Store { return m.st }
+
+// Config is the configuration.
+func (m *Manager) Config() *config.Config { return m.cfg }
+
+// Logger is the manager's logger.
+func (m *Manager) Logger() *slog.Logger { return m.log }
+
+// BootstrapToken is the admin bootstrap token armed at this start ("" if
+// none).
+func (m *Manager) BootstrapToken() string { return m.actor.BootstrapToken() }
+
+// Sessions is the number of admitted sessions (for /healthz).
+func (m *Manager) Sessions() int { return int(m.admitted.Load()) }
+
+// StoreOK reports whether the store answers (for /healthz).
+func (m *Manager) StoreOK() bool {
+	if m.closed.Load() {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, err := m.st.GetMeta(ctx, store.MetaServerID)
+	return err == nil
+}
+
+// Close stops the actor (every session is removed with SHUTDOWN and
+// last-seen data is flushed), waits for session goroutines briefly and
+// closes the store if Start opened it.
+func (m *Manager) Close() error {
+	if !m.closed.CompareAndSwap(false, true) {
+		return nil
+	}
+	m.cancel()
+	err := <-m.runErr
+	waited := make(chan struct{})
+	go func() { m.wg.Wait(); close(waited) }()
+	select {
+	case <-waited:
+	case <-time.After(3 * time.Second):
+		m.log.Warn("session: some sessions did not finish before shutdown")
+	}
+	if m.ownStore {
+		if cerr := m.st.Close(); cerr != nil && err == nil {
+			err = cerr
+		}
+	}
+	return err
+}
 
 // ServeSession implements transport.Handler.
 func (m *Manager) ServeSession(s transport.Session) {
-	_ = s.CloseWithError(wire.CloseUnimplemented, "session handling is not implemented yet")
+	if m.closed.Load() {
+		_ = s.CloseWithError(wire.RemoveCode(pb.RemoveReason_REMOVE_REASON_SHUTDOWN), "server shutting down")
+		return
+	}
+	m.wg.Add(1)
+	defer m.wg.Done()
+	c := newConn(m, s)
+	c.serve()
 }

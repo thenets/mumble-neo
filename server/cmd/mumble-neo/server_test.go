@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -11,16 +10,15 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"slices"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/mumble-neo/server/internal/certs"
 	"github.com/mumble-neo/server/internal/config"
+	"github.com/mumble-neo/server/internal/neoclient"
+	"github.com/mumble-neo/server/internal/pb"
 	"github.com/mumble-neo/server/internal/web"
 	"github.com/mumble-neo/server/internal/wire"
-	"github.com/quic-go/webtransport-go"
 )
 
 func startRun(t *testing.T) (Listening, func() error) {
@@ -109,37 +107,26 @@ func TestRunServesInfoHealthAndWebTransport(t *testing.T) {
 		}
 		pinned = append(pinned, [32]byte(b))
 	}
-	d := &webtransport.Dialer{TLSClientConfig: &tls.Config{
-		InsecureSkipVerify: true, //nolint:gosec // verified by hash
-		VerifyPeerCertificate: func(raw [][]byte, _ [][]*x509.Certificate) error {
-			if !slices.Contains(pinned, certs.Hash(raw[0])) {
-				return errors.New("not pinned")
-			}
-			return nil
-		},
-	}}
-	defer d.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	_, sess, err := d.Dial(ctx, info.WebTransport.URL, http.Header{"Origin": {base}})
+	cl, err := neoclient.Dial(ctx, info.WebTransport.URL, neoclient.Options{
+		Name: "runner", Password: "secret", CertHashes: pinned, Origin: base,
+	})
 	if err != nil {
-		t.Fatalf("dial: %v", err)
+		t.Fatalf("join: %v", err)
 	}
-	str, err := sess.OpenStream()
-	if err != nil {
-		t.Fatal(err)
+	if cl.Session() == 0 {
+		t.Fatal("no session after sync")
 	}
-	_ = wire.WriteStreamKind(str, wire.StreamControl)
-	select {
-	case <-sess.Context().Done():
-	case <-time.After(5 * time.Second):
-		t.Fatal("the placeholder backend did not close the session")
+	_, err = neoclient.Dial(ctx, info.WebTransport.URL, neoclient.Options{
+		Name: "nopw", CertHashes: pinned, Origin: base,
+	})
+	var rj *neoclient.RejectError
+	if !errors.As(err, &rj) || rj.Reason != pb.RejectReason_REJECT_REASON_WRONG_SERVER_PASSWORD ||
+		rj.Code != wire.RejectCode(pb.RejectReason_REJECT_REASON_WRONG_SERVER_PASSWORD) {
+		t.Fatalf("join without password: %v", err)
 	}
-	_, err = sess.AcceptStream(context.Background())
-	var se *webtransport.SessionError
-	if !errors.As(err, &se) || se.ErrorCode != webtransport.SessionErrorCode(wire.CloseUnimplemented) {
-		t.Fatalf("session ended with %v, want close code %d", err, wire.CloseUnimplemented)
-	}
+	cl.Close()
 
 	if err := stop(); err != nil {
 		t.Fatalf("Run returned %v after cancel", err)
