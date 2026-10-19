@@ -305,6 +305,7 @@ func TestVoiceFallbackStream(t *testing.T) {
 	for i := range big {
 		big[i] = byte(i)
 	}
+	big[0] = 0x08 // TOC: config 1 (SILK NB, 20 ms), one frame; the server takes 20 ms only
 	baseline := b.AudioCount(b.Session())
 	if err := b.SendVoice(wire.TargetLoopback, 9000, big, neoclient.VoiceFlags{}); err != nil {
 		t.Fatal(err)
