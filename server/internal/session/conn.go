@@ -71,6 +71,7 @@ type conn struct {
 	fbFailed atomic.Bool
 
 	dgRecv atomic.Uint32
+	vstats voiceStats
 	blobs  chan struct{}
 	sink   *sink
 }
@@ -115,7 +116,8 @@ func (c *conn) Voice() voice.Sink { return c.sink }
 
 // Stats implements state.Conn.
 func (c *conn) Stats() state.ConnStats {
-	return state.ConnStats{DatagramsRecv: c.dgRecv.Load(), RTT: c.s.RTT()}
+	lost, rate := c.vstats.snapshot(time.Now())
+	return state.ConnStats{DatagramsRecv: c.dgRecv.Load(), DatagramsLost: lost, RTT: c.s.RTT(), BytesPerSec: rate}
 }
 
 // Close implements state.Conn: the writer flushes what is queued, lingers
@@ -465,6 +467,7 @@ func (c *conn) readDatagrams(sess model.SessionID) {
 			}
 		case wire.TypeVoice:
 			c.dgRecv.Add(1)
+			c.vstats.datagram(b, time.Now())
 			_ = c.m.router.Route(sess, b)
 		}
 	}
@@ -493,6 +496,7 @@ func (c *conn) acceptUni(sess model.SessionID) {
 					return
 				}
 				buf = body[:0]
+				c.vstats.bytes(len(body), time.Now())
 				_ = c.m.router.Route(sess, body)
 			}
 		}()

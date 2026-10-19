@@ -9,7 +9,7 @@ import (
 
 // handlePing handles Ping: records the client's own datagram stats (shown
 // as UserStats.from_client) and replies Pong with the server's counters and
-// QUIC's smoothed RTT. The session layer never rate-limits Ping.
+// QUIC's smoothed RTT. The session layer rate-limits Ping (5/s, burst 20).
 func (a *Actor) handlePing(k *call, m *pb.Ping) *Status {
 	c := k.c
 	c.lastPing = cloneStatsPing(m)
