@@ -22,6 +22,8 @@ interface Props {
   onRememberPassword: (v: boolean) => void
   /** This browser's identity fingerprint, once known. */
   fingerprint?: string | undefined
+  /** The identity lives in memory only (no IndexedDB): it ends with the page. */
+  temporaryIdentity?: boolean | undefined
   /** Running against the scripted fake engine. */
   fake?: boolean
   onJoin: (options: ConnectOptions) => void
@@ -54,7 +56,7 @@ function errorText(e: ClientError, address: string): string {
 }
 
 export function JoinScreen(props: Props) {
-  const { status, error, initialAddress, initialName, passwordFor, rememberPassword, onRememberPassword, fingerprint, fake, onJoin } = props
+  const { status, error, initialAddress, initialName, passwordFor, rememberPassword, onRememberPassword, fingerprint, temporaryIdentity, fake, onJoin } = props
   const [name, setName] = useState(initialName)
   const [address, setAddress] = useState(initialAddress)
   const [password, setPassword] = useState(() => (rememberPassword ? passwordFor(initialAddress) : ''))
@@ -233,6 +235,12 @@ export function JoinScreen(props: Props) {
             'Creating this browser’s identity…'
           )}
         </p>
+        {temporaryIdentity ? (
+          <p className="field-hint join-temporary" role="note">
+            Temporary identity: this browser cannot store one (private mode or blocked storage), so you will be a new
+            user after closing this page. Registration and admin rights will not carry over.
+          </p>
+        ) : null}
         {fake ? <p className="field-hint join-fake">Demo mode: a scripted fake server, nothing leaves this page.</p> : null}
       </form>
     </div>

@@ -36,7 +36,7 @@ import { Gate } from '../audio/gate'
 import { SpeakerManager, type SpeakerManagerOptions } from '../audio/speakers'
 import { BlobClient, cacheStorageBlobCache, type BlobCache, type BlobData } from '../net/blobs'
 import { contextName, type IncomingVoice, type Position } from '../net/datagram'
-import { indexedDbStore, loadIdentity, type Identity } from '../net/identity'
+import { loadBrowserIdentity, type Identity } from '../net/identity'
 import { NetSession, type SessionConnectOptions, type SessionDeps, type SyncSnapshot } from '../net/session'
 import type { ServerMessage } from '../net/proto/gen/neo/v1/neo_pb'
 import { commandResult, serverEvent, syncEvent, toClientMessage, userDelta, userFull } from './mapping'
@@ -449,7 +449,7 @@ export class EngineCore {
 
   identity(): Promise<Identity> {
     if (!this.identityP) {
-      this.identityP = (this.deps.identity ?? (() => loadIdentity({ store: indexedDbStore() })))()
+      this.identityP = (this.deps.identity ?? (() => loadBrowserIdentity()))()
       this.identityP.catch(() => (this.identityP = null))
     }
     return this.identityP
@@ -457,7 +457,7 @@ export class EngineCore {
 
   async getIdentity(): Promise<IdentityInfo> {
     const id = await this.identity()
-    return { fingerprint: id.fingerprint, created: id.created }
+    return { fingerprint: id.fingerprint, created: id.created, ...(id.temporary ? { temporary: true } : {}) }
   }
 
   // ─── session events ─────────────────────────────────────────────────────

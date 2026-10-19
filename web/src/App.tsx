@@ -122,6 +122,7 @@ function Join({ fake }: { fake: boolean }) {
       rememberPassword={rememberPassword}
       onRememberPassword={(v) => setSetting('rememberPassword', v)}
       fingerprint={identity?.fingerprint}
+      temporaryIdentity={identity?.temporary}
       fake={fake}
       onJoin={join}
     />

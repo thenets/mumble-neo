@@ -31,6 +31,11 @@ export interface StoredIdentity {
 export interface IdentityStore {
   get(): Promise<StoredIdentity | undefined>
   put(id: StoredIdentity): Promise<void>
+  /**
+   * Store id unless one is stored already, atomically; resolve with whichever
+   * is stored afterwards (another tab may have won the race).
+   */
+  add?(id: StoredIdentity): Promise<StoredIdentity>
 }
 
 export interface Identity {
@@ -38,6 +43,8 @@ export interface Identity {
   /** Lowercase hex SHA-256 of spki. */
   readonly fingerprint: string
   readonly created: number
+  /** Kept in memory only (no IndexedDB): gone when the page closes. */
+  readonly temporary?: boolean
   /** ECDSA P-256 / SHA-256, P1363 r||s. */
   sign(data: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>>
 }
@@ -105,12 +112,13 @@ export async function generateIdentity(subtle: SubtleCrypto = crypto.subtle, now
   return { privateKey: pair.privateKey, publicKey: pair.publicKey, spki, created: now }
 }
 
-async function wrap(stored: StoredIdentity, subtle: SubtleCrypto): Promise<Identity> {
+async function wrap(stored: StoredIdentity, subtle: SubtleCrypto, temporary = false): Promise<Identity> {
   const fingerprint = await fingerprintOf(stored.spki, subtle)
   return {
     spki: stored.spki,
     fingerprint,
     created: stored.created,
+    temporary,
     async sign(data) {
       const sig = new Uint8Array(await subtle.sign(ALG_SIGN, stored.privateKey, data))
       if (sig.length !== SIGNATURE_BYTES) throw new Error(`unexpected signature length ${sig.length}`)
@@ -125,6 +133,8 @@ export interface LoadIdentityOptions {
   /** Called once when a new identity is created (default: navigator.storage.persist()). */
   persist?: () => Promise<unknown>
   now?: () => number
+  /** Mark the identity temporary (an in-memory store). */
+  temporary?: boolean
 }
 
 function defaultPersist(): Promise<unknown> {
@@ -141,10 +151,32 @@ export async function loadIdentity(opts: LoadIdentityOptions = {}): Promise<Iden
   let stored = await store.get()
   if (!stored || !isUsable(stored)) {
     await (opts.persist ?? defaultPersist)()
-    stored = await generateIdentity(subtle, (opts.now ?? Date.now)())
-    await store.put(stored)
+    const fresh = await generateIdentity(subtle, (opts.now ?? Date.now)())
+    if (!stored && store.add) {
+      // Two tabs may both find none: the first add wins and both use it.
+      stored = await store.add(fresh)
+      if (!isUsable(stored)) throw new Error('identity store holds an unusable identity')
+    } else {
+      await store.put(fresh)
+      stored = fresh
+    }
   }
-  return wrap(stored, subtle)
+  return wrap(stored, subtle, opts.temporary)
+}
+
+/**
+ * The browser's identity from IndexedDB; when IndexedDB is unavailable
+ * (some private modes, storage blocked) a temporary in-memory one, flagged
+ * so the UI can say it will not survive a reload.
+ */
+export async function loadBrowserIdentity(opts: Omit<LoadIdentityOptions, 'store' | 'temporary'> & { factory?: IDBFactory } = {}): Promise<Identity> {
+  const { factory, ...rest } = opts
+  try {
+    return await loadIdentity({ ...rest, store: indexedDbStore(factory) })
+  } catch (e) {
+    console.warn('mumble-neo: no IndexedDB, using a temporary identity', e)
+    return loadIdentity({ ...rest, store: memoryStore(), temporary: true })
+  }
 }
 
 function isUsable(s: StoredIdentity): boolean {
@@ -168,6 +200,10 @@ export function memoryStore(initial?: StoredIdentity): IdentityStore {
     get: async () => v,
     put: async (id) => {
       v = id
+    },
+    add: async (id) => {
+      v ??= id
+      return v
     },
   }
 }
@@ -198,6 +234,7 @@ export function indexedDbStore(factory?: IDBFactory): IdentityStore {
         tx.onerror = () => reject(tx.error)
         tx.onabort = () => reject(tx.error)
       })
+      done.catch(() => undefined) // a failed request rejects first; this one is then moot
       const out = await req(f(tx.objectStore(IDB_STORE)))
       await done
       return out
@@ -209,6 +246,18 @@ export function indexedDbStore(factory?: IDBFactory): IdentityStore {
     get: () => withStore('readonly', (s) => s.get(IDB_KEY) as IDBRequest<StoredIdentity | undefined>),
     put: async (id) => {
       await withStore('readwrite', (s) => s.put(id, IDB_KEY))
+    },
+    add: async (id) => {
+      try {
+        await withStore('readwrite', (s) => s.add(id, IDB_KEY))
+        return id
+      } catch (e) {
+        if ((e as { name?: string } | null)?.name !== 'ConstraintError') throw e
+        // Another tab stored one first: use theirs.
+        const won = await withStore('readonly', (s) => s.get(IDB_KEY) as IDBRequest<StoredIdentity | undefined>)
+        if (!won) throw e
+        return won
+      }
     },
   }
 }
