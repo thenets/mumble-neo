@@ -113,7 +113,9 @@ type fakeSink struct {
 	opened  chan struct{}
 }
 
-func newFakeSink() *fakeSink { return &fakeSink{maxDg: wire.MaxVoiceDatagram, opened: make(chan struct{}, 64)} }
+func newFakeSink() *fakeSink {
+	return &fakeSink{maxDg: wire.MaxVoiceDatagram, opened: make(chan struct{}, 64)}
+}
 
 func (k *fakeSink) SendDatagram(b []byte) error {
 	k.mu.Lock()
