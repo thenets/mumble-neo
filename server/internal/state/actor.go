@@ -75,6 +75,13 @@ type Actor struct {
 	nameRe          *regexp.Regexp
 	channelRe       *regexp.Regexp
 	welcome         string
+	// shares maps live screen share ids to their sharer; nextShare is the
+	// next id to try; videoDirty means the relay must get a new Input after
+	// this drain; kfWake is armed while a KeyframeRequest waits.
+	shares     map[uint32]*client
+	nextShare  uint32
+	videoDirty bool
+	kfWake     *time.Timer
 	// bootstrapToken is the admin bootstrap token armed at this start
 	// ("" when none is pending or it was armed on an earlier start).
 	bootstrapToken string
@@ -109,6 +116,8 @@ func New(opts Options) (*Actor, error) {
 		enterRestricted: map[model.ChannelID]bool{},
 		builder:         voice.NewBuilder(),
 		superFPs:        map[model.Fingerprint]bool{},
+		shares:          map[uint32]*client{},
+		nextShare:       1,
 	}
 	for _, fp := range opts.Config.AdminFingerprints {
 		a.superFPs[store.NormFingerprint(model.Fingerprint(fp))] = true
@@ -294,6 +303,11 @@ func (a *Actor) Done() <-chan struct{} { return a.stopped }
 // close the store.
 func (a *Actor) Run(ctx context.Context) error {
 	defer close(a.stopped)
+	defer func() {
+		if a.kfWake != nil {
+			a.kfWake.Stop()
+		}
+	}()
 	a.voiceDirty = true
 	a.afterDrain()
 	tick := time.NewTicker(tickInterval)
@@ -371,6 +385,10 @@ func (a *Actor) handle(cmd Command) {
 		c.Done <- a.summary()
 	case *Func:
 		c.Fn(a)
+	case *ShareKeyframe:
+		a.handleShareKeyframe(c)
+	case *ShareStruckOut:
+		a.handleShareStruckOut(c)
 	default:
 		a.log.Error("state: unknown command", "type", fmt.Sprintf("%T", cmd))
 	}
@@ -421,6 +439,11 @@ func (a *Actor) afterDrain() {
 		a.voiceDirty = false
 		a.publishVoice()
 	}
+	if a.videoDirty {
+		a.videoDirty = false
+		a.publishVideo()
+	}
+	a.flushKeyframes()
 	if a.dirty {
 		a.dirty = false
 		a.emit(StateChanged{Version: a.version})
@@ -457,6 +480,12 @@ func (a *Actor) removeBy(c *client, reason pb.RemoveReason, msg string, actor mo
 	}
 	delete(a.clients, c.session)
 	a.perms.Forget(c.session)
+	if c.share != nil {
+		delete(a.shares, c.share.id) // UserRemoved says it ended
+		c.share = nil
+		a.videoDirty = true
+	}
+	a.unwatchAll(c)
 	frame := a.encodeDelta(&pb.ServerMessage{Msg: &pb.ServerMessage_UserRemoved{UserRemoved: &pb.UserRemoved{
 		Session: uint32(c.session), Reason: reason, Actor: uint32(actor), Message: msg,
 	}}})

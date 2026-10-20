@@ -6,12 +6,14 @@ package state
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/mumble-neo/server/internal/model"
 	"github.com/mumble-neo/server/internal/pb"
 	"github.com/mumble-neo/server/internal/store"
 	"github.com/mumble-neo/server/internal/voice"
+	"github.com/mumble-neo/server/internal/wire"
 )
 
 // MaxNameLength bounds display names (runes) after sanitising.
@@ -153,22 +155,23 @@ func (a *Actor) admit(j *Join) JoinResult {
 
 	now := a.opts.Now()
 	c := &client{
-		session:     a.allocSession(),
-		conn:        j.Conn,
-		name:        name,
-		fingerprint: fp,
-		publicKey:   j.PublicKey,
-		tokens:      append([]string(nil), j.Auth.Tokens...),
-		superUser:   a.superFPs[fp],
-		joined:      now,
-		lastActive:  now,
-		addr:        j.Addr,
-		hello:       j.Hello,
-		listening:   map[model.ChannelID]float32{},
-		targets:     map[uint8]voice.VoiceTarget{},
-		canEnter:    map[model.ChannelID]bool{},
-		extra:       map[string]any{},
-		channel:     a.defaultChannel(),
+		session:       a.allocSession(),
+		conn:          j.Conn,
+		name:          name,
+		fingerprint:   fp,
+		publicKey:     j.PublicKey,
+		tokens:        append([]string(nil), j.Auth.Tokens...),
+		superUser:     a.superFPs[fp],
+		joined:        now,
+		lastActive:    now,
+		addr:          j.Addr,
+		hello:         j.Hello,
+		screenShareV1: slices.Contains(j.Hello.GetCapabilities(), wire.CapScreenShare),
+		listening:     map[model.ChannelID]float32{},
+		targets:       map[uint8]voice.VoiceTarget{},
+		canEnter:      map[model.ChannelID]bool{},
+		extra:         map[string]any{},
+		channel:       a.defaultChannel(),
 	}
 	if registered {
 		c.userID = adm.User.ID

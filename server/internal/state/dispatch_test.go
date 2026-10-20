@@ -8,6 +8,7 @@ import (
 	"github.com/mumble-neo/server/internal/config"
 	"github.com/mumble-neo/server/internal/pb"
 	"github.com/mumble-neo/server/internal/store/memstore"
+	"github.com/mumble-neo/server/internal/video"
 	"github.com/mumble-neo/server/internal/voice"
 	"github.com/mumble-neo/server/internal/wire"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -20,6 +21,7 @@ type fakeConn struct {
 
 func (f *fakeConn) Send(b []byte) bool                  { f.frames = append(f.frames, b); return true }
 func (f *fakeConn) Voice() voice.Sink                   { return nil }
+func (f *fakeConn) Video() video.Sink                   { return nil }
 func (f *fakeConn) Stats() ConnStats                    { return ConnStats{} }
 func (f *fakeConn) Close(code wire.CloseCode, _ string) { f.closed = code }
 

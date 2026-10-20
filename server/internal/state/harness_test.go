@@ -17,6 +17,7 @@ import (
 	"github.com/mumble-neo/server/internal/model"
 	"github.com/mumble-neo/server/internal/pb"
 	"github.com/mumble-neo/server/internal/store/memstore"
+	"github.com/mumble-neo/server/internal/video"
 	"github.com/mumble-neo/server/internal/voice"
 	"github.com/mumble-neo/server/internal/wire"
 	"google.golang.org/protobuf/proto"
@@ -57,6 +58,7 @@ func (c *tconn) Send(b []byte) bool {
 	}
 }
 func (c *tconn) Voice() voice.Sink { return c.sink }
+func (c *tconn) Video() video.Sink { return nil }
 func (c *tconn) Stats() ConnStats  { return ConnStats{} }
 func (c *tconn) Close(code wire.CloseCode, msg string) {
 	c.mu.Lock()
