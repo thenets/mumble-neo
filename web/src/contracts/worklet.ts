@@ -32,6 +32,12 @@ export interface PlaybackProcessorOptions {
   name: string
   /** This node plays session's screen share audio, not their voice. */
   share?: boolean
+  /**
+   * 1 (default, voice) or 2: the node's output is stereo and 'pcm' frames are
+   * interleaved L/R (a mono frame plays on both sides). Share audio nodes are
+   * always 2, whatever the share's audio_channels.
+   */
+  channels?: 1 | 2
 }
 
 /** Capture worklet -> worker: one 48 kHz frame (resampled from the context rate if needed). */
@@ -54,7 +60,10 @@ export type CaptureIn = { t: 'start' } | { t: 'stop' } | { t: 'dispose' }
 
 /** Worker -> playback worklet. */
 export type PlaybackIn =
-  /** Decoded audio for sequence `seq` (10 ms units, u16 serial). */
+  /**
+   * Decoded audio for sequence `seq` (10 ms units, u16 serial): FRAME_SAMPLES
+   * samples, or 2 * FRAME_SAMPLES interleaved L/R for a stereo node.
+   */
   | { t: 'pcm'; seq: number; pcm: Float32Array }
   /** Frame `seq` is lost: conceal it. */
   | { t: 'lost'; seq: number }

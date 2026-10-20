@@ -1,11 +1,12 @@
 // 'neo-playback' AudioWorkletProcessor: one per remote speaker. Hosts that
 // speaker's PlayoutBuffer, takes PlaybackIn messages from the engine worker
 // (decoded frames, loss marks, end of spurt, reset, bounds) and renders mono
-// audio at the context rate. Posts PlaybackOut stats every 500 ms while there
-// is something to report.
+// audio (voice) or stereo (screen share audio, channels 2) at the context
+// rate. Posts PlaybackOut stats every 500 ms while there is something to
+// report.
 //
-// processorOptions: { session, name } (PlaybackProcessorOptions). The e2e
-// audio tap identifies speakers by them.
+// processorOptions: { session, name, share?, channels? }
+// (PlaybackProcessorOptions). The e2e audio tap identifies speakers by them.
 
 import {
   PLAYBACK_PROCESSOR,
@@ -19,7 +20,7 @@ const STATS_INTERVAL_S = 0.5
 class PlaybackProcessor extends AudioWorkletProcessor {
   readonly session: number
   readonly name: string
-  private readonly buf = new PlayoutBuffer({ outputRate: sampleRate })
+  private readonly buf: PlayoutBuffer
   private nextStats = 0
   private quiet = 0
   private disposed = false
@@ -29,6 +30,7 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     const opts = (options?.processorOptions ?? {}) as Partial<PlaybackProcessorOptions>
     this.session = opts.session ?? 0
     this.name = opts.name ?? ''
+    this.buf = new PlayoutBuffer({ outputRate: sampleRate, channels: opts.channels === 2 ? 2 : 1 })
     this.port.onmessage = (ev: MessageEvent<PlaybackIn>) => this.onMessage(ev.data)
   }
 
@@ -64,7 +66,10 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     const output = outputs[0]
     const out = output?.[0]
     const now = currentTime * 1000
-    if (out) {
+    if (out && this.buf.channels === 2 && output.length >= 2) {
+      this.buf.render(out, out.length, now, output[1])
+      for (let c = 2; c < output.length; c++) output[c]!.fill(0)
+    } else if (out) {
       this.buf.render(out, out.length, now)
       for (let c = 1; c < output.length; c++) output[c]!.set(out)
     }

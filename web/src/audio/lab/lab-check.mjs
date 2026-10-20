@@ -157,6 +157,16 @@ try {
   check('clean network: nothing lost', (b.speaker?.lost ?? 0) === 0 && (b.playback?.underruns ?? 0) === 0)
   check('clean network: target at the floor', b.playback?.targetMs === 40, b.playback?.targetMs)
   check('mic output not silent', b.maxOutputDb > -50, `${b.maxOutputDb.toFixed(1)} dBFS`)
+
+  // Phase 3: screen share audio in stereo, 440 Hz left and 660 Hz right.
+  const st = await page.evaluate(() => window.__audioLab.stereo(3000))
+  console.log('phase 3 (share audio, stereo: 440 Hz left, 660 Hz right):')
+  console.log(JSON.stringify(st, (k, v) => (typeof v === 'number' ? Math.round(v * 10) / 10 : v), 1))
+  check('stereo frames decoded and played', st.framesDecoded > 100 && st.framesPlayed > 100, `${st.framesDecoded}/${st.framesPlayed}`)
+  check('left channel carries 440 Hz', Math.abs(st.leftHz - 440) < 10, `${st.leftHz.toFixed(1)} Hz`)
+  check('right channel carries 660 Hz', Math.abs(st.rightHz - 660) < 10, `${st.rightHz.toFixed(1)} Hz`)
+  check('channels kept apart (crosstalk under -30 dB)', st.leftCrossDb < -30 && st.rightCrossDb < -30, `${st.leftCrossDb.toFixed(1)} / ${st.rightCrossDb.toFixed(1)} dB`)
+  check('no stereo pipeline errors', st.errors.length === 0, st.errors.join('; '))
   check('no page errors', pageErrors.length === 0, pageErrors.join('; '))
 } catch (e) {
   console.error(e)

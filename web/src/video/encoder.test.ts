@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { FakeTransport } from '../net/fakeTransport'
 import { FrameReader } from '../net/framing'
-import { RateController, SCALE_STEPS, ShareEncoder, fitDims, videoEncoderConfig } from './encoder'
+import { RESHAPE_SETTLE_MS, RateController, SCALE_STEPS, ShareEncoder, fitDims, letterboxRect, videoEncoderConfig } from './encoder'
 import { readVideoChunk, readVideoUpHeader, type VideoChunk } from './framing'
 
 // ─── fake WebCodecs ─────────────────────────────────────────────────────────
@@ -9,8 +9,16 @@ import { readVideoChunk, readVideoUpHeader, type VideoChunk } from './framing'
 class FakeFrame {
   closed = false
   readonly timestamp: number
-  constructor(src?: FakeFrame | null, init?: { timestamp: number }) {
-    this.timestamp = init?.timestamp ?? src?.timestamp ?? 0
+  displayWidth: number
+  displayHeight: number
+  /** Made from the letterbox canvas (a snapshot of its draw calls). */
+  readonly drawn: string[] | null
+  constructor(src?: FakeFrame | FakeCanvas | null, init?: { timestamp: number; size?: [number, number] }) {
+    this.timestamp = init?.timestamp ?? (src instanceof FakeFrame ? src.timestamp : 0)
+    const size = init?.size ?? (src instanceof FakeCanvas ? [src.width, src.height] : src ? [src.displayWidth, src.displayHeight] : [0, 0])
+    this.displayWidth = size[0]
+    this.displayHeight = size[1]
+    this.drawn = src instanceof FakeCanvas ? [...src.calls] : null
     live.add(this)
   }
   close() {
@@ -19,6 +27,28 @@ class FakeFrame {
   }
 }
 const live = new Set<FakeFrame>()
+
+class FakeCanvas {
+  static made = 0
+  readonly calls: string[] = []
+  constructor(
+    readonly width: number,
+    readonly height: number,
+  ) {
+    FakeCanvas.made++
+  }
+  getContext() {
+    const calls = this.calls
+    return {
+      fillStyle: '',
+      fillRect: (x: number, y: number, w: number, h: number) => calls.push(`fill ${x},${y},${w},${h}`),
+      drawImage: (f: FakeFrame, x: number, y: number, w: number, h: number) => {
+        if (f.closed) throw new Error('draw of a closed frame')
+        calls.push(`draw ${f.displayWidth}x${f.displayHeight} at ${x},${y},${w},${h}`)
+      },
+    }
+  }
+}
 
 const encoders: FakeEncoder[] = []
 let chunkBytes = 100
@@ -51,6 +81,7 @@ class FakeEncoder {
 beforeAll(() => {
   vi.stubGlobal('VideoEncoder', FakeEncoder)
   vi.stubGlobal('VideoFrame', FakeFrame)
+  vi.stubGlobal('OffscreenCanvas', FakeCanvas)
 })
 
 afterEach(() => {
@@ -82,6 +113,7 @@ function harness(opts: { maxBitrate?: number; maxFps?: number; maxFrameBytes?: n
   let now = 0
   const t = new FakeTransport()
   const rescales: number[] = []
+  const reshapes: [number, number][] = []
   const e = new ShareEncoder({
     shareId: 42,
     width: 1280,
@@ -91,16 +123,20 @@ function harness(opts: { maxBitrate?: number; maxFps?: number; maxFrameBytes?: n
     ...(opts.maxFrameBytes !== undefined ? { maxFrameBytes: opts.maxFrameBytes } : {}),
     openStream: (h, budget) => t.openVideoStream(h, budget),
     onRescale: (r) => rescales.push(r.scale),
+    onReshape: (w, h) => reshapes.push([w, h]),
     now: () => now,
   })
   return {
     e,
     t,
     rescales,
+    reshapes,
+    /** Source size of the frames offered (0 x 0: unknown). */
+    size: [0, 0] as [number, number],
     /** Offer one frame at time ms. */
     at(ms: number) {
       now = ms
-      const f = new FakeFrame(null, { timestamp: 0 })
+      const f = new FakeFrame(null, { timestamp: 0, size: this.size })
       e.offer(f as unknown as VideoFrame)
       expect(f.closed).toBe(true)
     },
@@ -133,6 +169,19 @@ describe('fitDims', () => {
       width: 640,
       height: 360,
     })
+  })
+})
+
+describe('letterboxRect', () => {
+  it('fits a source of another shape inside the coded size, centred on even offsets', () => {
+    // Portrait window in a landscape share: pillarbox.
+    expect(letterboxRect(1080, 1920, 1920, 1080)).toEqual({ x: 656, y: 0, width: 608, height: 1080 })
+    // Wider than the share: letterbox.
+    expect(letterboxRect(2560, 1080, 1280, 720)).toEqual({ x: 0, y: 90, width: 1280, height: 540 })
+    // Same shape at any size, or off by rounding only: no bars.
+    expect(letterboxRect(3840, 2160, 1280, 720)).toBeNull()
+    expect(letterboxRect(1001, 777, 1000, 776)).toBeNull()
+    expect(letterboxRect(0, 0, 1280, 720)).toBeNull()
   })
 })
 
@@ -243,6 +292,71 @@ describe('ShareEncoder', () => {
     await flush()
     expect(h.t.videoUp[0]!.resetCode).toBe(0x11)
     expect(h.e.stats().superseded).toBe(1)
+    h.e.close()
+  })
+
+  it('letterboxes a source whose shape changed, without a new GOP, and passes matching frames through', async () => {
+    const h = harness()
+    FakeCanvas.made = 0
+    h.size = [1920, 1080]
+    h.run(0, 500)
+    expect(FakeCanvas.made).toBe(0) // same shape: straight to the encoder
+    h.size = [1080, 1920] // the shared window turned portrait
+    h.run(500, 1500)
+    h.size = [1600, 900] // back to 16:9 at another size: scaled, no bars
+    h.run(1500, 2000)
+    const enc = encoders[0]!
+    expect(enc.configs).toHaveLength(1)
+    expect(FakeCanvas.made).toBe(1)
+    const st = h.e.stats()
+    expect(st.letterboxed).toBeGreaterThanOrEqual(28)
+    expect(st.letterboxed).toBeLessThanOrEqual(31)
+    expect(st.width).toBe(1280)
+    expect(st.sourceWidth).toBe(1600)
+    // One GOP throughout: the viewers never wait for a keyframe.
+    expect(enc.encoded.filter((e) => e.key)).toHaveLength(1)
+    expect(h.t.videoUp).toHaveLength(1)
+    expect(live.size).toBe(0)
+    h.e.close()
+  })
+
+  it('draws the bars once and the picture centred, at its own aspect', () => {
+    let last: FakeFrame | null = null
+    vi.stubGlobal('VideoFrame', class extends FakeFrame {
+      constructor(src?: FakeFrame | FakeCanvas | null, init?: { timestamp: number; size?: [number, number] }) {
+        super(src, init)
+        if (src instanceof FakeCanvas) last = this
+      }
+    })
+    try {
+      const h = harness()
+      h.size = [720, 1280]
+      h.run(0, 100)
+      expect(last!.drawn).toEqual([
+        'fill 0,0,1280,720',
+        'draw 720x1280 at 436,0,405,720',
+        'draw 720x1280 at 436,0,405,720',
+        'draw 720x1280 at 436,0,405,720',
+      ])
+      expect([last!.displayWidth, last!.displayHeight]).toEqual([1280, 720])
+      h.e.close()
+    } finally {
+      vi.stubGlobal('VideoFrame', FakeFrame)
+    }
+  })
+
+  it('asks to share again at the new shape once it has settled, once per shape', () => {
+    const h = harness()
+    h.size = [1280, 720]
+    h.run(0, 3000)
+    expect(h.reshapes).toEqual([])
+    h.size = [800, 800]
+    h.run(3000, 3000 + RESHAPE_SETTLE_MS - 100)
+    h.size = [1000, 1000] // still being resized: the clock starts again
+    h.run(3000 + RESHAPE_SETTLE_MS - 100, 3000 + 2 * RESHAPE_SETTLE_MS - 200)
+    expect(h.reshapes).toEqual([])
+    h.run(3000 + 2 * RESHAPE_SETTLE_MS - 200, 10_000)
+    expect(h.reshapes).toEqual([[1000, 1000]])
     h.e.close()
   })
 })

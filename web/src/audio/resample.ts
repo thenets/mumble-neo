@@ -12,6 +12,14 @@ export interface SampleSource {
   next(): number
 }
 
+/**
+ * Stereo pull-side input for StereoPullResampler: next() hands out the next
+ * left sample and leaves the matching right sample in `right`.
+ */
+export interface StereoSampleSource extends SampleSource {
+  readonly right: number
+}
+
 /** Push-side output for PushResampler: receives one output sample. */
 export interface SampleSink {
   write(sample: number): void
@@ -59,6 +67,55 @@ export class PullResampler {
     }
     this.a = a
     this.b = b
+    this.frac = frac
+  }
+}
+
+/**
+ * PullResampler for two channels that advance together (screen share audio):
+ * one fractional position, so left and right never drift apart.
+ */
+export class StereoPullResampler {
+  step: number
+  private al = 0
+  private bl = 0
+  private ar = 0
+  private br = 0
+  private frac = 0
+
+  constructor(step = 1) {
+    this.step = step
+  }
+
+  reset(): void {
+    this.al = this.bl = this.ar = this.br = 0
+    this.frac = 0
+  }
+
+  /** Write n output samples into left[offset..offset+n) and right[offset..offset+n). */
+  read(left: Float32Array, right: Float32Array, offset: number, n: number, src: StereoSampleSource): void {
+    let al = this.al
+    let bl = this.bl
+    let ar = this.ar
+    let br = this.br
+    let frac = this.frac
+    const step = this.step
+    for (let i = 0; i < n; i++) {
+      left[offset + i] = al + (bl - al) * frac
+      right[offset + i] = ar + (br - ar) * frac
+      frac += step
+      while (frac >= 1) {
+        frac -= 1
+        al = bl
+        ar = br
+        bl = src.next()
+        br = src.right
+      }
+    }
+    this.al = al
+    this.bl = bl
+    this.ar = ar
+    this.br = br
     this.frac = frac
   }
 }

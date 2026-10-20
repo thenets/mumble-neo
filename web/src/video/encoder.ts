@@ -23,6 +23,16 @@
 // stepped down, which needs a new ScreenShareStart (the declared size is
 // fixed per share), so it is reported through onRescale.
 //
+// Shape changes: the coded size is fixed per share (every keyframe must
+// match it), but the captured surface is not: the user resizes the shared
+// window or the tab switches. Handing VideoEncoder a frame of another aspect
+// would stretch it to the coded size, so such a frame is first scaled to fit
+// inside the coded size, centred on black (letterbox or pillarbox), on an
+// OffscreenCanvas; frames that already match go straight through and cost
+// nothing extra. Viewers keep watching without a gap. Once the new shape has
+// held for RESHAPE_SETTLE_MS, onReshape asks for a new ScreenShareStart at
+// the shape's own size, so the bars do not stay for the rest of the share.
+//
 // Compiles under the app and worker tsconfigs (WebCodecs is in both libs).
 
 import type { VideoSendStream } from '../net/transport'
@@ -42,6 +52,23 @@ export const MIN_DIM = 16
 /** Resolution steps (scale factors) the controller may take. */
 export const SCALE_STEPS = [1, 0.75, 0.5, 0.375] as const
 const FPS_STEPS = [30, 24, 20, 15, 10, 5]
+/** A letterboxed source shape held this long asks for a restart at its own size. */
+export const RESHAPE_SETTLE_MS = 2000
+
+/**
+ * Where a srcW x srcH source lands when scaled to fit inside w x h (centred,
+ * even offsets for 4:2:0), or null when it fills it within a pixel or two of
+ * rounding: no bars needed.
+ */
+export function letterboxRect(srcW: number, srcH: number, w: number, h: number): { x: number; y: number; width: number; height: number } | null {
+  if (!(srcW > 0 && srcH > 0)) return null
+  const k = Math.min(w / srcW, h / srcH)
+  const dw = Math.min(w, Math.round(srcW * k))
+  const dh = Math.min(h, Math.round(srcH * k))
+  const tol = (n: number) => Math.max(2, n * 0.01)
+  if (w - dw <= tol(w) && h - dh <= tol(h)) return null
+  return { x: Math.floor((w - dw) / 4) * 2, y: Math.floor((h - dh) / 4) * 2, width: dw, height: dh }
+}
 
 /** Fit src into max keeping the aspect ratio, times scale; even, >= MIN_DIM. */
 export function fitDims(
@@ -205,6 +232,13 @@ export interface ShareEncoderStats {
   framesEncoded: number
   /** GOP streams reset because a newer GOP superseded them. */
   superseded: number
+  /** Frames encoded letterboxed (source shape differed from the coded size). */
+  letterboxed: number
+  /** Time spent drawing those frames (the synchronous part), ms in total. */
+  letterboxMs: number
+  /** The captured surface's size, as of the last frame. */
+  sourceWidth: number
+  sourceHeight: number
   width: number
   height: number
   targetBitrate: number
@@ -226,6 +260,12 @@ export interface ShareEncoderOptions {
   openStream: (header: Uint8Array<ArrayBuffer>, budget: number) => VideoSendStream | null
   /** The controller wants another resolution step (index into SCALE_STEPS). */
   onRescale?: (rate: RateState) => void
+  /**
+   * The source has had a shape other than the coded size's for
+   * RESHAPE_SETTLE_MS (it is being letterboxed): share again at this size.
+   * Asked once per source size.
+   */
+  onReshape?: (srcWidth: number, srcHeight: number) => void
   onError?: (e: Error) => void
   now?: () => number
 }
@@ -259,7 +299,14 @@ export class ShareEncoder {
   private last = { fps: 0, bitrate: 0 }
   private link: { rttMs?: number; loss?: number } = {}
   private lastBacklog = 0
-  private readonly counters = { dropped: 0, keyframes: 0, framesEncoded: 0, superseded: 0 }
+  private readonly counters = { dropped: 0, keyframes: 0, framesEncoded: 0, superseded: 0, letterboxed: 0, letterboxMs: 0 }
+  // The captured surface's size and since when it has had it.
+  private srcW = 0
+  private srcH = 0
+  private srcSince = 0
+  private reshapeAsked = false
+  /** The letterbox canvas, made on first need; rect: where the source was last drawn. */
+  private box: { canvas: OffscreenCanvas; ctx: OffscreenCanvasRenderingContext2D; rect: string } | null = null
 
   constructor(private readonly options: ShareEncoderOptions) {
     this.shareId = options.shareId
@@ -302,6 +349,7 @@ export class ShareEncoder {
     }
     const now = this.now()
     this.tick(now)
+    this.watchShape(frame, now)
     // Frame rate: the capture may run faster than the target.
     const interval = 1000 / this.rc.state.fps
     if (now - this.lastAcceptAt < interval * 0.85) {
@@ -336,7 +384,7 @@ export class ShareEncoder {
     this.lastTsUs = ts
     let f: VideoFrame
     try {
-      f = new VideoFrame(frame, { timestamp: ts })
+      f = this.letterbox(frame, ts) ?? new VideoFrame(frame, { timestamp: ts })
     } catch {
       frame.close()
       return
@@ -353,6 +401,53 @@ export class ShareEncoder {
     } finally {
       f.close()
     }
+  }
+
+  /** Track the source size; ask for a reshape once a letterboxed shape has settled. */
+  private watchShape(frame: VideoFrame, now: number): void {
+    const w = frame.displayWidth
+    const h = frame.displayHeight
+    if (w !== this.srcW || h !== this.srcH) {
+      this.srcW = w
+      this.srcH = h
+      this.srcSince = now
+      this.reshapeAsked = false
+      return
+    }
+    if (this.reshapeAsked || !this.options.onReshape || now - this.srcSince < RESHAPE_SETTLE_MS) return
+    if (!letterboxRect(w, h, this.width, this.height)) return
+    this.reshapeAsked = true
+    this.options.onReshape(w, h)
+  }
+
+  /**
+   * frame fitted inside the coded size on black, as a new frame stamped ts;
+   * null when it already has the coded size's shape (or there is no
+   * OffscreenCanvas: it is then stretched, as before).
+   */
+  private letterbox(frame: VideoFrame, ts: number): VideoFrame | null {
+    const r = letterboxRect(frame.displayWidth, frame.displayHeight, this.width, this.height)
+    if (!r || typeof OffscreenCanvas === 'undefined') return null
+    const t0 = this.now()
+    let b = this.box
+    if (!b) {
+      const canvas = new OffscreenCanvas(this.width, this.height)
+      const ctx = canvas.getContext('2d', { alpha: false })
+      if (!ctx) return null
+      b = this.box = { canvas, ctx, rect: '' }
+    }
+    // The bars only need painting when the picture moved; drawImage covers the rest.
+    const key = `${r.x},${r.y},${r.width},${r.height}`
+    if (b.rect !== key) {
+      b.ctx.fillStyle = '#000'
+      b.ctx.fillRect(0, 0, this.width, this.height)
+      b.rect = key
+    }
+    b.ctx.drawImage(frame, r.x, r.y, r.width, r.height)
+    const out = new VideoFrame(b.canvas, { timestamp: ts })
+    this.counters.letterboxed++
+    this.counters.letterboxMs += this.now() - t0
+    return out
   }
 
   private drop(frame: VideoFrame): void {
@@ -504,6 +599,8 @@ export class ShareEncoder {
       fps: this.last.fps,
       bitrate: this.last.bitrate,
       ...this.counters,
+      sourceWidth: this.srcW,
+      sourceHeight: this.srcH,
       width: this.width,
       height: this.height,
       targetBitrate: this.rc.state.bitrate,
@@ -516,6 +613,7 @@ export class ShareEncoder {
     if (this.closed) return
     this.closed = true
     this.prev = null
+    this.box = null
     this.endGop()
     if (this.enc && this.enc.state !== 'closed') {
       try {

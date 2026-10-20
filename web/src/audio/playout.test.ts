@@ -332,3 +332,95 @@ describe('PlayoutBuffer', () => {
     expect(b.targetMs).toBe(40)
   })
 })
+
+/** An interleaved stereo frame: 200 Hz on the left, 400 Hz on the right (whole cycles per 20 ms). */
+const STEREO = new Float32Array(2 * FRAME_SAMPLES)
+for (let i = 0; i < FRAME_SAMPLES; i++) {
+  STEREO[2 * i] = 0.3 * Math.sin((2 * Math.PI * 200 * i) / 48000)
+  STEREO[2 * i + 1] = 0.2 * Math.sin((2 * Math.PI * 400 * i) / 48000)
+}
+
+/** Upward zero crossings per second of a, sampled at rate. */
+function frequency(a: Float32Array, from: number, to: number, rate: number): number {
+  let n = 0
+  for (let i = from + 1; i < to; i++) if (a[i - 1]! < 0 && a[i]! >= 0) n++
+  return (n * rate) / (to - from)
+}
+
+/** A steady stereo stream (frame i lost when lose(i)), rendered like the worklet does. */
+function simulateStereo(o: { seconds: number; ctxRate?: number; driftPpm?: number; lose?: (i: number) => boolean; pcm?: Float32Array }) {
+  const ctxRate = o.ctxRate ?? 48000
+  const buf = new PlayoutBuffer({ outputRate: ctxRate, channels: 2 })
+  const framePeriod = 20 / (1 + (o.driftPpm ?? 0) * 1e-6)
+  const quanta = Math.floor((o.seconds * ctxRate) / 128)
+  const left = new Float32Array(quanta * 128)
+  const right = new Float32Array(quanta * 128)
+  let next = 0
+  for (let q = 0; q < quanta; q++) {
+    const t = (q * 128 * 1000) / ctxRate
+    while (next * framePeriod + 5 <= t) {
+      if (!o.lose?.(next)) buf.pushPcm((2 * next) & 0xffff, o.pcm ?? STEREO, t)
+      next++
+    }
+    buf.render(left.subarray(q * 128), 128, t, right.subarray(q * 128))
+  }
+  return { buf, left, right, rate: ctxRate }
+}
+
+describe('PlayoutBuffer (stereo share audio)', () => {
+  it('keeps the channels apart', () => {
+    const r = simulateStereo({ seconds: 3 })
+    const s = r.buf.stats()
+    expect(s.underruns).toBe(0)
+    expect(s.concealedMs).toBe(0)
+    expect(frequency(r.left, 48000, 2 * 48000, 48000)).toBeCloseTo(200, -1)
+    expect(frequency(r.right, 48000, 2 * 48000, 48000)).toBeCloseTo(400, -1)
+    expect(rms(r.left, 48000, 2 * 48000)).toBeCloseTo(0.3 / Math.SQRT2, 2)
+    expect(rms(r.right, 48000, 2 * 48000)).toBeCloseTo(0.2 / Math.SQRT2, 2)
+  })
+
+  it('plays a mono frame on both sides', () => {
+    const r = simulateStereo({ seconds: 1, pcm: TONE })
+    for (let i = 24000; i < 48000; i++) expect(r.right[i]).toBe(r.left[i])
+    expect(rms(r.left, 24000, 48000)).toBeGreaterThan(0.2)
+  })
+
+  for (const ctxRate of [48000, 44100]) {
+    it(`follows drift at ${ctxRate} Hz with both channels in step`, () => {
+      const r = simulateStereo({ seconds: 120, ctxRate, driftPpm: 200 })
+      const s = r.buf.stats()
+      expect(s.underruns).toBe(0)
+      expect(s.concealedMs).toBe(0)
+      // The resampler moved (drift correction) and the tones survived it.
+      const from = 100 * ctxRate
+      const to = 110 * ctxRate
+      expect(frequency(r.left, from, to, ctxRate)).toBeCloseTo(200, -1)
+      expect(frequency(r.right, from, to, ctxRate)).toBeCloseTo(400, -1)
+      // L and R come from one play head: the 400 Hz right channel crosses
+      // zero upward exactly when the 200 Hz left channel does.
+      for (let i = from + 1; i < from + ctxRate; i++) {
+        if (r.left[i - 1]! < 0 && r.left[i]! >= 0) expect(Math.abs(r.right[i]!)).toBeLessThan(0.02)
+      }
+    })
+  }
+
+  it('conceals each channel from its own history', () => {
+    const r = simulateStereo({ seconds: 5, lose: (i) => i % 10 === 5 })
+    const s = r.buf.stats()
+    expect(s.concealedMs).toBeGreaterThanOrEqual(20 * 20)
+    for (let ms = 500; ms < 4500; ms += 10) {
+      expect(rms(r.left, ms * 48, (ms + 10) * 48)).toBeGreaterThan(0.1)
+      expect(rms(r.right, ms * 48, (ms + 10) * 48)).toBeGreaterThan(0.06)
+    }
+    // Concealment repeats the right pitch per channel.
+    expect(frequency(r.left, 48000, 4 * 48000, 48000)).toBeCloseTo(200, -1)
+    expect(frequency(r.right, 48000, 4 * 48000, 48000)).toBeCloseTo(400, -1)
+  })
+
+  it('a mono stream sounds the same through a stereo buffer as through a voice one', () => {
+    const mono = simulate({ seconds: 2, lose: (i) => i === 40 }, true).out!
+    const r = simulateStereo({ seconds: 2, pcm: TONE, lose: (i) => i === 40 })
+    expect(rms(mono, 24000, 96000)).toBeGreaterThan(0.2)
+    for (let i = 0; i < mono.length; i++) expect(r.left[i]).toBe(mono[i])
+  })
+})

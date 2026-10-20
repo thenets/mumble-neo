@@ -6,6 +6,11 @@
 //     -> "server": reads frames, rebuilds 0x14 headers, can reset a GOP
 //     -> ShareManager (framing, validator, VideoDecoder) -> OffscreenCanvas
 //
+// reshape() changes the source canvas's size mid-run, as when the shared
+// window is resized: the encoder letterboxes it into the declared size, then
+// (unless the run was started with reshape: false) the lab shares again at
+// the new shape, as the engine does on onReshape.
+//
 // In the real client the encoder and ShareManager live in the engine worker;
 // here they run on the main thread, which exercises the same code. The page
 // exposes window.__videoLab for lab-check.mjs.
@@ -35,6 +40,8 @@ export interface LabOptions {
   noise?: boolean
   latencyMs: number
   jitterMs: number
+  /** Share again at a settled new source shape (default true). */
+  reshape?: boolean
 }
 
 export interface LabState {
@@ -50,6 +57,8 @@ export interface LabState {
   gops: number
   gopResets: number
   restarts: number
+  /** Restarts for a new source shape. */
+  reshapes: number
   /** Frames drawn on the output canvas, with the time of each (ms), last 300. */
   renderTimes: number[]
   errors: string[]
@@ -135,6 +144,7 @@ class Lab {
       gops: 0,
       gopResets: 0,
       restarts: 0,
+      reshapes: 0,
       renderTimes: [],
       errors: [],
     }
@@ -195,6 +205,14 @@ class Lab {
         this.state.restarts++
         void this.restart()
       },
+      onReshape: (w, h) => {
+        if (o.reshape === false) return
+        this.opts = { ...this.opts, width: w, height: h }
+        const next = fitDims(w, h, 1920, 1080, scale)
+        if (next.width === dims.width && next.height === dims.height) return
+        this.state.reshapes++
+        void this.restart()
+      },
       onError: (e) => this.error(`encoder: ${e.message}`),
     })
   }
@@ -208,6 +226,13 @@ class Lab {
     for (const s of this.streams) this.kill(s)
     this.streams = []
     this.state.running = false
+  }
+
+  /** The source changes size (and shape) mid-run. */
+  reshape(width: number, height: number): void {
+    this.src.width = width
+    this.src.height = height
+    this.drawSource(0)
   }
 
   /** Network settings that apply live. */
@@ -491,6 +516,7 @@ declare global {
       set(o: Partial<LabOptions>): void
       state(): LabState
       resetGop(): void
+      reshape(width: number, height: number): void
       inject(kind: Injection): { rejected: boolean; reachedDecode: boolean } | null
       sample(points: [number, number][]): number[][] | null
       quads: [number, number, number][]
@@ -501,7 +527,11 @@ declare global {
 window.__videoLab = {
   async start(o = {}) {
     writeOptions(o)
-    await lab.start({ ...readOptions(), ...(o.noise !== undefined ? { noise: o.noise } : {}) })
+    await lab.start({
+      ...readOptions(),
+      ...(o.noise !== undefined ? { noise: o.noise } : {}),
+      ...(o.reshape !== undefined ? { reshape: o.reshape } : {}),
+    })
   },
   stop: () => lab.stop(),
   set(o) {
@@ -510,6 +540,7 @@ window.__videoLab = {
   },
   state: () => lab.snapshot(),
   resetGop: () => lab.resetGop(),
+  reshape: (w, h) => lab.reshape(w, h),
   inject: (k) => lab.inject(k),
   sample: (p) => lab.sample(p),
   quads: QUADS,
@@ -547,6 +578,7 @@ setInterval(() => {
   const rows: [string, string | number][] = [
     ['capture', s.capture],
     ['share', `${s.shareId} ${s.width}x${s.height}`],
+    ['source', e ? `${e.sourceWidth}x${e.sourceHeight}${e.letterboxed ? `, ${e.letterboxed} letterboxed` : ''}` : '-'],
     ['encode fps', e ? e.fps.toFixed(1) : '-'],
     ['bitrate kbps', e ? (e.bitrate / 1000).toFixed(0) : '-'],
     ['target kbps / fps', e ? `${(e.targetBitrate / 1000).toFixed(0)} / ${e.targetFps}` : '-'],

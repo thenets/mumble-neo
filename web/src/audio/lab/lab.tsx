@@ -8,6 +8,11 @@
 // here they run on the main thread, which exercises the same code. The page
 // exposes window.__audioLab for lab-check.mjs.
 //
+// __audioLab.stereo() runs the screen share audio path instead: 440 Hz on the
+// left and 660 Hz on the right -> stereo 'neo-capture' -> stereo music Opus ->
+// SpeakerManager (stereo decoder) -> the stereo share playback node, and
+// reports the loudest frequency of each output channel.
+//
 // .tsx although it has no JSX: tsconfig.worker.json takes src/audio/**/*.ts,
 // and this file is DOM code, so the extension keeps it in the app project
 // only.
@@ -15,12 +20,109 @@
 import type { CaptureIn, CaptureOut } from '../../contracts/worklet'
 import { VoiceEncoder, type EncodedVoice } from '../encoder'
 import { FLOOR_DB, Gate, dbFromRms, dbToFraction, type GateMode } from '../gate'
-import { AudioGraph } from '../graph'
+import { AudioGraph, shareKey } from '../graph'
 import { closeMicrophone, openMicrophone } from '../devices'
 import { SpeakerManager, type SpeakerStatsSnapshot } from '../speakers'
 import type { PlaybackOutExt } from '../playout'
 
 const SESSION = 1
+
+export interface StereoResult {
+  /** Loudest frequency on each output channel, Hz. */
+  leftHz: number
+  rightHz: number
+  /** Level of the other channel's tone on each channel, relative to its own, dB. */
+  leftCrossDb: number
+  rightCrossDb: number
+  framesEncoded: number
+  framesDecoded: number
+  framesPlayed: number
+  errors: string[]
+}
+
+/** Peak frequency, and the level at `other` Hz relative to the peak (dB), of one analyser. */
+function spectrum(a: AnalyserNode, other: number): { hz: number; crossDb: number } {
+  const bins = new Float32Array(a.frequencyBinCount)
+  a.getFloatFrequencyData(bins)
+  const binHz = a.context.sampleRate / a.fftSize
+  let best = 0
+  for (let i = 1; i < bins.length; i++) if (bins[i]! > bins[best]!) best = i
+  // The other tone's strongest bin within +-2 bins (window leakage).
+  const k = Math.round(other / binHz)
+  let cross = -Infinity
+  for (let i = k - 2; i <= k + 2; i++) cross = Math.max(cross, bins[i] ?? -Infinity)
+  return { hz: best * binHz, crossDb: cross - bins[best]! }
+}
+
+/** The share audio path in stereo, for ms; see the header. */
+async function runStereo(ms: number): Promise<StereoResult> {
+  const errors: string[] = []
+  const graph = new AudioGraph()
+  await graph.ready
+  const ctx = graph.ctx
+  const merger = new ChannelMergerNode(ctx, { numberOfInputs: 2 })
+  const tones = [440, 660].map((frequency, ch) => {
+    const osc = new OscillatorNode(ctx, { type: 'sine', frequency })
+    const amp = new GainNode(ctx, { gain: 0.25 })
+    osc.connect(amp).connect(merger, 0, ch)
+    osc.start()
+    return osc
+  })
+  const key = shareKey(SESSION)
+  let tap: { splitter: ChannelSplitterNode; left: AnalyserNode; right: AnalyserNode } | null = null
+  const speakers: SpeakerManager = new SpeakerManager({
+    channels: () => 2,
+    needSpeaker: (session) => {
+      void graph.addSpeaker(key, 'share').then((port) => {
+        if (!port) return
+        speakers.attachPort(session, port)
+        const out = graph.speakerOutput(key)!
+        const splitter = new ChannelSplitterNode(ctx, { numberOfOutputs: 2 })
+        const left = new AnalyserNode(ctx, { fftSize: 8192 })
+        const right = new AnalyserNode(ctx, { fftSize: 8192 })
+        out.connect(splitter)
+        splitter.connect(left, 0)
+        splitter.connect(right, 1)
+        tap = { splitter, left, right }
+      })
+    },
+    releaseSpeaker: () => graph.removeSpeaker(key),
+    onError: (_s, e) => errors.push(`decoder: ${e.message}`),
+  })
+  const encoder = new VoiceEncoder({
+    channels: 2,
+    application: 'audio',
+    bitrate: 96_000,
+    // Straight to the receiver: the network impairments are phase 1's job.
+    onPacket: (p) => speakers.receive(SESSION, { seq: p.seq, payload: p.payload, terminator: p.terminator }),
+    onError: (e) => errors.push(`encoder: ${e.message}`),
+  })
+  const port = await graph.startShareCapture(merger, 2)
+  port.onmessage = (ev: MessageEvent<CaptureOut>) => {
+    if (ev.data.t === 'frame') encoder.encode(ev.data.pcm)
+  }
+  port.postMessage({ t: 'start' } satisfies CaptureIn)
+  await new Promise((r) => setTimeout(r, ms))
+  const t = tap as { left: AnalyserNode; right: AnalyserNode } | null
+  const l = t ? spectrum(t.left, 660) : { hz: 0, crossDb: 0 }
+  const r = t ? spectrum(t.right, 440) : { hz: 0, crossDb: 0 }
+  const result: StereoResult = {
+    leftHz: l.hz,
+    rightHz: r.hz,
+    leftCrossDb: l.crossDb,
+    rightCrossDb: r.crossDb,
+    framesEncoded: encoder.stats.framesEncoded,
+    framesDecoded: speakers.stats()[SESSION]?.framesDecoded ?? 0,
+    framesPlayed: speakers.playbackOf(SESSION)?.framesPlayed ?? 0,
+    errors,
+  }
+  port.postMessage({ t: 'stop' } satisfies CaptureIn)
+  for (const o of tones) o.stop()
+  encoder.close()
+  speakers.dispose()
+  await graph.close()
+  return result
+}
 
 export interface LabOptions {
   source: 'bursts' | 'tone' | 'mic'
@@ -373,6 +475,7 @@ declare global {
       configure: (o: Partial<LabOptions>) => void
       start: (o?: Partial<LabOptions>) => Promise<void>
       stop: () => Promise<void>
+      stereo: (ms?: number) => Promise<StereoResult>
     }
   }
 }
@@ -385,4 +488,8 @@ window.__audioLab = {
     await lab.start(readOptions())
   },
   stop: () => lab.stop(),
+  stereo: async (ms = 3000) => {
+    await lab.stop()
+    return runStereo(ms)
+  },
 }

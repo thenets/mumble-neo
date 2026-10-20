@@ -44,6 +44,11 @@ export interface SpeakerManagerOptions {
   maxPending?: number
   /** A frame stuck in the decoder this long is declared lost (default 200 ms). */
   decodeTimeoutMs?: number
+  /**
+   * Decoder channels for a new speaker (default 1). Share audio asks for the
+   * share's audio_channels; the playback node must then be a stereo one.
+   */
+  channels?: (session: number) => 1 | 2
   now?: () => number
 }
 
@@ -71,6 +76,7 @@ class Speaker {
   ) {
     this.reorder = new Reorder((e) => this.onReorder(e))
     this.decoder = new VoiceDecoder({
+      channels: mgr.channelsOf(session),
       onFrame: (seq, pcm) => this.onDecoded(seq, pcm),
       // Not a 20 ms frame (the only size the protocol carries): conceal it.
       onSkip: (seq) => this.onDecoded(seq, null),
@@ -320,6 +326,16 @@ export class SpeakerManager {
     if (this.sweeper !== null) clearInterval(this.sweeper)
     this.sweeper = null
     for (const id of [...this.speakers.keys()]) this.remove(id)
+  }
+
+  /** @internal */
+  channelsOf(session: number): 1 | 2 {
+    return this.options.channels?.(session) ?? 1
+  }
+
+  /** Decoder channels of session's speaker, or null without one. */
+  channels(session: number): 1 | 2 | null {
+    return this.speakers.get(session)?.decoder.channels ?? null
   }
 
   /** @internal */
