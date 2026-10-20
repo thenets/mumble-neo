@@ -104,3 +104,35 @@ func (r *bitReader) err() error {
 	}
 	return nil
 }
+
+// Errors for the per-stream GOP rules.
+var (
+	// ErrNotKeyframe: the first frame of a GOP stream is not a keyframe
+	// marked K.
+	ErrNotKeyframe = errors.New("vp9: GOP does not start with a keyframe")
+	// ErrUnexpectedKeyframe: a later frame on the stream is marked K or is a
+	// keyframe; a new keyframe needs a new stream.
+	ErrUnexpectedKeyframe = errors.New("vp9: keyframe inside a GOP")
+)
+
+// GOP enforces the rules of one video stream (one GOP). The zero value is
+// ready; use one per stream.
+type GOP struct{ frames int }
+
+// Check validates the next frame on the stream. markedKey is the frame's K
+// flag; it must agree with the frame itself.
+func (g *GOP) Check(markedKey bool, b []byte, cfg Config) (Info, error) {
+	info, err := ParseFrame(b, cfg)
+	if err != nil {
+		return Info{}, err
+	}
+	if g.frames == 0 {
+		if !markedKey || !info.Keyframe {
+			return Info{}, ErrNotKeyframe
+		}
+	} else if markedKey || info.Keyframe {
+		return Info{}, ErrUnexpectedKeyframe
+	}
+	g.frames++
+	return info, nil
+}

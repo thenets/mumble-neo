@@ -70,3 +70,22 @@ export function parseFrame(b: Uint8Array, decl: ShareDecl): FrameInfo | null {
   }
   return over ? null : { keyframe, shown, frames: 1 }
 }
+
+/**
+ * The rules of one video stream (one GOP): the first frame is a keyframe
+ * marked K, every later one an inter frame without K. One per stream.
+ */
+export class GopChecker {
+  private frames = 0
+
+  /** Validate the next frame on the stream; null = reset the stream. */
+  check(markedKey: boolean, b: Uint8Array, decl: ShareDecl): FrameInfo | null {
+    const info = parseFrame(b, decl)
+    if (!info) return null
+    if (this.frames === 0) {
+      if (!markedKey || !info.keyframe) return null
+    } else if (markedKey || info.keyframe) return null
+    this.frames++
+    return info
+  }
+}
