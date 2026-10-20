@@ -1,9 +1,12 @@
-// Voice and ping datagram codecs (docs/protocol.md section 5).
+// Voice, ping and share audio datagram codecs (docs/protocol.md sections 5
+// and 9).
 //
-//   header byte = type << 4 | flags     type 0 voice, 1 ping; T 0x1, P 0x2
+//   header byte = type << 4 | flags     type 0 voice, 1 ping, 2 share audio; T 0x1, P 0x2
 //   c->s voice: [hdr][target u8][seq u16 BE][pos 3xf32 LE if P][opus]
 //   s->c voice: [hdr][context u8][uvarint sender][seq u16 BE][pos if P][opus]
 //   ping:       [0x10][client_time_us u64 BE]   (9 bytes, echoed)
+//   c->s share audio: [0x20|T][seq u16 BE][opus]
+//   s->c share audio: [0x20|T][uvarint sender][seq u16 BE][opus]
 //
 // Pure module: compiles under the app, worker and worklet projects.
 
@@ -11,6 +14,7 @@ import { decodeUvarint, uvarintSize, writeUvarint } from './varint'
 
 export const DGRAM_TYPE_VOICE = 0
 export const DGRAM_TYPE_PING = 1
+export const DGRAM_TYPE_SHARE_AUDIO = 2
 
 export const FLAG_TERMINATOR = 0x1
 export const FLAG_POSITION = 0x2
@@ -176,6 +180,64 @@ export function decodeServerVoice(d: Uint8Array): IncomingVoice | null {
   const out: IncomingVoice = { context, sender: s.value, seq, terminator: (h & FLAG_TERMINATOR) !== 0, opus: d.subarray(off) }
   if (pos) out.pos = pos
   return out
+}
+
+/** A share audio frame (either direction; sender is 0 on c->s). */
+export interface ShareAudioFrame {
+  /** s->c only: the sharer. */
+  sender: number
+  /** u16, in 10 ms units. */
+  seq: number
+  terminator: boolean
+  /** A view into the datagram when decoded (not a copy). */
+  opus: Uint8Array
+}
+
+const SHARE_AUDIO_HDR = DGRAM_TYPE_SHARE_AUDIO << 4
+/** Share audio has only T; P (0x2) and 0x4/0x8 are reserved. */
+const SHARE_AUDIO_RESERVED = 0x2 | 0x4 | 0x8
+
+/** Encode a c->s share audio frame. */
+export function encodeClientShareAudio(v: Omit<ShareAudioFrame, 'sender'>): Uint8Array<ArrayBuffer> {
+  const out = new Uint8Array(3 + v.opus.length)
+  out[0] = SHARE_AUDIO_HDR | (v.terminator ? FLAG_TERMINATOR : 0)
+  viewOf(out).setUint16(1, v.seq & 0xffff, false)
+  out.set(v.opus, 3)
+  return out
+}
+
+/** Decode a c->s share audio frame (server side; tests). null if malformed. */
+export function decodeClientShareAudio(d: Uint8Array): ShareAudioFrame | null {
+  if (d.length < 3) return null
+  const h = d[0]!
+  if (h >> 4 !== DGRAM_TYPE_SHARE_AUDIO || h & SHARE_AUDIO_RESERVED) return null
+  return { sender: 0, seq: viewOf(d).getUint16(1, false), terminator: (h & FLAG_TERMINATOR) !== 0, opus: d.subarray(3) }
+}
+
+/** Encode a s->c share audio frame (server side; tests and fakes). */
+export function encodeServerShareAudio(v: ShareAudioFrame): Uint8Array<ArrayBuffer> {
+  const sLen = uvarintSize(v.sender)
+  const out = new Uint8Array(1 + sLen + 2 + v.opus.length)
+  out[0] = SHARE_AUDIO_HDR | (v.terminator ? FLAG_TERMINATOR : 0)
+  const off = writeUvarint(out, 1, v.sender)
+  viewOf(out).setUint16(off, v.seq & 0xffff, false)
+  out.set(v.opus, off + 2)
+  return out
+}
+
+/**
+ * Decode a s->c share audio frame. null when it is not type 2, has reserved
+ * flags, a bad sender varint or is truncated. opus is a view into d.
+ */
+export function decodeServerShareAudio(d: Uint8Array): ShareAudioFrame | null {
+  if (d.length < 4) return null
+  const h = d[0]!
+  if (h >> 4 !== DGRAM_TYPE_SHARE_AUDIO || h & SHARE_AUDIO_RESERVED) return null
+  const s = decodeUvarint(d, 1, 32)
+  if (s.size <= 0) return null
+  const off = 1 + s.size
+  if (d.length < off + 2) return null
+  return { sender: s.value, seq: viewOf(d).getUint16(off, false), terminator: (h & FLAG_TERMINATOR) !== 0, opus: d.subarray(off + 2) }
 }
 
 export const PING_DATAGRAM_SIZE = 9

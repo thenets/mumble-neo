@@ -1,6 +1,7 @@
 // The WebTransport session (docs/protocol.md section 2): one control bidi
-// stream (kind 0x00), voice datagrams, blob streams (0x01/0x02) and the voice
-// fallback streams (0x03 c->s, 0x13 s->c).
+// stream (kind 0x00), voice datagrams, blob streams (0x01/0x02), the voice
+// fallback streams (0x03 c->s, 0x13 s->c) and the screen share video streams
+// (0x04 c->s, 0x14 s->c; section 9), one uni stream per GOP.
 //
 // Transport is an interface so the session state machine can be tested with
 // a fake; openSession() is the real WebTransport implementation.
@@ -18,6 +19,43 @@ export const STREAM_VIDEO_C2S = 0x04
 export const STREAM_VIDEO_S2C = 0x14
 
 export type BlobStreamKind = typeof STREAM_BLOB_GET | typeof STREAM_BLOB_PUT
+
+/** Video stream reset codes (WebTransport stream error codes, docs/protocol.md section 9). */
+export const VIDEO_RESET_INVALID = 0x10
+export const VIDEO_RESET_SUPERSEDED = 0x11
+export const VIDEO_RESET_CONGESTION = 0x12
+export const VIDEO_RESET_ENDED = 0x13
+export const VIDEO_RESET_BANDWIDTH = 0x14
+
+/**
+ * A c->s video stream (0x04, one GOP). Writes never block and never throw:
+ * the sender looks at desiredSize first and drops the frame when the stream
+ * cannot take it (drop, never queue).
+ */
+export interface VideoSendStream {
+  /** Queue bytes; false when the stream has failed (reset, STOP_SENDING, session closed). */
+  write(b: Uint8Array<ArrayBuffer>): boolean
+  /**
+   * The byte budget minus the bytes not yet taken by the transport (header
+   * included, also while the stream is still opening). <= 0: drop frames;
+   * null: the stream has failed.
+   */
+  readonly desiredSize: number | null
+  /** Bytes queued and not yet taken by the transport. */
+  readonly buffered: number
+  /** FIN after what is queued (idempotent). */
+  finish(): void
+  /** Reset the stream with a VIDEO_RESET_* code (idempotent). */
+  reset(code: number): void
+}
+
+/** A s->c video stream (0x14) after its kind byte. */
+export interface VideoRecvStream {
+  /** The rest of the header, then frames (video/framing.ts). Throws when the server resets it. */
+  readonly reader: FrameReader
+  /** Stop reading: STOP_SENDING with a VIDEO_RESET_* code. */
+  cancel(code: number): void
+}
 
 /** A client-opened bidi stream after its kind byte. */
 export interface ByteStream {
@@ -46,6 +84,14 @@ export interface Transport {
   onDatagram(f: (d: Uint8Array) => void): void
   /** Open a blob stream and write its kind byte. */
   openStream(kind: BlobStreamKind): Promise<ByteStream>
+  /**
+   * Open a 0x04 video stream and write header (kind byte included) first.
+   * Returns at once; frames written while the stream opens wait for it and
+   * count against budget bytes.
+   */
+  openVideoStream(header: Uint8Array<ArrayBuffer>, budget: number): VideoSendStream
+  /** Receive every s->c 0x14 stream. One handler; replaces the previous. Without one they are cancelled. */
+  onVideoStream(f: ((s: VideoRecvStream) => void) | null): void
   /** Resolves (never rejects) with why the session ended. */
   readonly closed: Promise<ClientError>
   /** Close the session (idempotent). */
@@ -186,6 +232,7 @@ class WebTransportSession implements Transport {
   private readonly wt: WebTransport
   private readonly dgWriter: WritableStreamDefaultWriter<Uint8Array> | null
   private handler: (d: Uint8Array) => void = () => undefined
+  private videoHandler: ((s: VideoRecvStream) => void) | null = null
   private fallback: WritableStreamDefaultWriter<Uint8Array> | null = null
   private fallbackOpening = false
   private done = false
@@ -214,6 +261,10 @@ class WebTransportSession implements Transport {
 
   onDatagram(f: (d: Uint8Array) => void): void {
     this.handler = f
+  }
+
+  onVideoStream(f: ((s: VideoRecvStream) => void) | null): void {
+    this.videoHandler = f
   }
 
   private emit(d: Uint8Array): void {
@@ -254,6 +305,19 @@ class WebTransportSession implements Transport {
     const fr = new FrameReader(stream, MAX_FALLBACK_FRAME)
     try {
       const kind = await fr.readByte()
+      if (kind === STREAM_VIDEO_S2C) {
+        const h = this.videoHandler
+        const s: VideoRecvStream = { reader: fr, cancel: (code) => void fr.cancel(streamError(code)) }
+        if (!h) s.cancel(VIDEO_RESET_ENDED)
+        else {
+          try {
+            h(s)
+          } catch {
+            s.cancel(VIDEO_RESET_ENDED)
+          }
+        }
+        return
+      }
       if (kind !== STREAM_VOICE_S2C) {
         await fr.cancel()
         return
@@ -338,6 +402,20 @@ class WebTransportSession implements Transport {
     return startStream(bidi, kind)
   }
 
+  openVideoStream(header: Uint8Array<ArrayBuffer>, budget: number): VideoSendStream {
+    const s = new QueuedSendStream(budget)
+    s.write(header)
+    if (this.done) {
+      s.reset(VIDEO_RESET_ENDED)
+      return s
+    }
+    this.wt.createUnidirectionalStream().then(
+      (ws) => s.attach((ws as WritableStream<Uint8Array>).getWriter()),
+      () => s.reset(VIDEO_RESET_ENDED),
+    )
+    return s
+  }
+
   close(code = 0, reason = ''): void {
     if (this.done) return
     this.done = true
@@ -346,5 +424,100 @@ class WebTransportSession implements Transport {
     } catch {
       /* already closed */
     }
+  }
+}
+
+/** A reason that carries a stream error code (RESET_STREAM / STOP_SENDING). */
+function streamError(code: number): unknown {
+  const WTE = (globalThis as { WebTransportError?: typeof WebTransportError }).WebTransportError
+  try {
+    if (WTE) return new WTE('reset', { streamErrorCode: code })
+  } catch {
+    /* fall through */
+  }
+  return { streamErrorCode: code }
+}
+
+/** The stream error code of a failed read or write, if the peer gave one. */
+export function streamErrorCode(e: unknown): number | undefined {
+  const c = (e as { streamErrorCode?: unknown } | null)?.streamErrorCode
+  return typeof c === 'number' ? c : undefined
+}
+
+/**
+ * A VideoSendStream over a writer that may not exist yet: bytes written
+ * before attach() wait in order. Exported for the fake transport and the lab.
+ */
+export class QueuedSendStream implements VideoSendStream {
+  private w: WritableStreamDefaultWriter<Uint8Array> | null = null
+  private waiting: Uint8Array<ArrayBuffer>[] = []
+  private inFlight = 0
+  private failed = false
+  private finishing = false
+
+  constructor(private readonly budget: number) {}
+
+  get buffered(): number {
+    return this.inFlight
+  }
+
+  get desiredSize(): number | null {
+    if (this.failed) return null
+    // A writer that errored (STOP_SENDING) reports null even with nothing in flight.
+    if (this.w && this.w.desiredSize === null) {
+      this.fail()
+      return null
+    }
+    return this.budget - this.inFlight
+  }
+
+  attach(w: WritableStreamDefaultWriter<Uint8Array>): void {
+    if (this.failed) {
+      w.abort().catch(() => undefined)
+      return
+    }
+    this.w = w
+    w.closed.catch(() => this.fail())
+    const waiting = this.waiting
+    this.waiting = []
+    for (const b of waiting) this.send(w, b)
+    if (this.finishing) w.close().catch(() => undefined)
+  }
+
+  write(b: Uint8Array<ArrayBuffer>): boolean {
+    if (this.failed || this.finishing) return false
+    this.inFlight += b.length
+    if (this.w) this.send(this.w, b)
+    else this.waiting.push(b)
+    return true
+  }
+
+  private send(w: WritableStreamDefaultWriter<Uint8Array>, b: Uint8Array<ArrayBuffer>): void {
+    w.write(b).then(
+      () => {
+        this.inFlight -= b.length
+      },
+      () => this.fail(),
+    )
+  }
+
+  finish(): void {
+    if (this.failed || this.finishing) return
+    this.finishing = true
+    this.w?.close().catch(() => undefined)
+  }
+
+  reset(code: number): void {
+    if (this.failed) return
+    this.failed = true
+    this.waiting = []
+    this.w?.abort(streamError(code)).catch(() => undefined)
+  }
+
+  private fail(): void {
+    if (this.failed) return
+    this.failed = true
+    this.waiting = []
+    this.w?.abort().catch(() => undefined)
   }
 }

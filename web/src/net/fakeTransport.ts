@@ -3,7 +3,15 @@
 // wrote and pushes frames, datagrams and close codes back.
 
 import { create, fromBinary, type MessageInitShape } from '@bufbuild/protobuf'
-import { closeInfoToError, type BlobStreamKind, type ByteStream, type Transport } from './transport'
+import {
+  QueuedSendStream,
+  closeInfoToError,
+  type BlobStreamKind,
+  type ByteStream,
+  type Transport,
+  type VideoRecvStream,
+  type VideoSendStream,
+} from './transport'
 import { FrameReader, encodeMessageFrame } from './framing'
 import { decodeUvarint } from './varint'
 import {
@@ -22,6 +30,30 @@ export interface FakeServerStream {
   reader: FrameReader
   /** Bytes back to the client. */
   writer: WritableStreamDefaultWriter<Uint8Array>
+}
+
+/** A c->s video stream as the fake server sees it. */
+export interface FakeVideoUp {
+  /** The client's end. */
+  stream: VideoSendStream
+  /** Every write, header first. */
+  writes: Uint8Array[]
+  finished: boolean
+  /** The reset code, when the client reset it. */
+  resetCode?: number
+  /** Complete the writes held by videoStall. */
+  release(): void
+}
+
+/** A s->c video stream the test pushes bytes into. */
+export interface FakeVideoDown {
+  push(b: Uint8Array): void
+  /** FIN. */
+  end(): void
+  /** RESET_STREAM from the server. */
+  reset(code: number): void
+  /** STOP_SENDING code from the client, once it cancelled. */
+  cancelled?: number
 }
 
 function pipe(): { readable: ReadableStream<Uint8Array>; writable: WritableStream<Uint8Array> } {
@@ -43,6 +75,12 @@ export class FakeTransport implements Transport {
   readonly closeCalls: { code: number; reason: string }[] = []
   /** Server side handler for client-opened streams. */
   onStream: ((s: FakeServerStream) => void) | null = null
+  /** Video streams the client opened. */
+  readonly videoUp: FakeVideoUp[] = []
+  /** Set to make writes on new video streams stay in flight (backpressure). */
+  videoStall = false
+
+  private videoHandler: ((s: VideoRecvStream) => void) | null = null
 
   private handler: (d: Uint8Array) => void = () => undefined
   private resolveClosed!: (e: ClientError) => void
@@ -110,6 +148,71 @@ export class FakeTransport implements Transport {
         void reader.cancel()
       },
     }
+  }
+
+  openVideoStream(header: Uint8Array<ArrayBuffer>, budget: number): VideoSendStream {
+    const pending: (() => void)[] = []
+    let stall = this.videoStall
+    const rec: FakeVideoUp = {
+      stream: null!,
+      writes: [],
+      finished: false,
+      release: () => {
+        stall = false
+        for (const r of pending.splice(0)) r()
+      },
+    }
+    const s = new QueuedSendStream(budget)
+    const w = new WritableStream<Uint8Array>(
+      {
+        write: (b) => {
+          rec.writes.push(b)
+          if (!stall) return
+          return new Promise<void>((r) => pending.push(r))
+        },
+        close: () => {
+          rec.finished = true
+        },
+        abort: (reason) => {
+          const c = (reason as { streamErrorCode?: number } | undefined)?.streamErrorCode
+          if (c !== undefined) rec.resetCode = c
+        },
+      },
+      { highWaterMark: 1 << 30 },
+    )
+    s.write(header)
+    if (this.ended) s.reset(0x13)
+    else s.attach(w.getWriter())
+    rec.stream = s
+    this.videoUp.push(rec)
+    return s
+  }
+
+  onVideoStream(f: ((s: VideoRecvStream) => void) | null): void {
+    this.videoHandler = f
+  }
+
+  /** Open a s->c video stream (kind byte already consumed) and push bytes into it. */
+  pushVideo(): FakeVideoDown {
+    let ctl!: ReadableStreamDefaultController<Uint8Array>
+    const down: FakeVideoDown = {
+      push: (b) => ctl.enqueue(b),
+      end: () => ctl.close(),
+      reset: (code) => ctl.error({ streamErrorCode: code }),
+    }
+    const readable = new ReadableStream<Uint8Array>({
+      start: (c) => {
+        ctl = c
+      },
+      cancel: (reason) => {
+        down.cancelled = (reason as { streamErrorCode?: number } | undefined)?.streamErrorCode ?? 0
+      },
+    })
+    const reader = new FrameReader(readable)
+    const s: VideoRecvStream = { reader, cancel: (code) => void reader.cancel({ streamErrorCode: code }) }
+    if (this.videoHandler) this.videoHandler(s)
+    else s.cancel(0x13)
+    return down
   }
 
   close(code = 0, reason = ''): void {

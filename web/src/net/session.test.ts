@@ -1,6 +1,16 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ConnectionStatus } from '../contracts/engine'
-import { decodeClientVoice, decodePing, encodePing, encodeServerVoice } from './datagram'
+import {
+  decodeClientShareAudio,
+  decodeClientVoice,
+  decodePing,
+  encodePing,
+  encodeServerShareAudio,
+  encodeServerVoice,
+  type ShareAudioFrame,
+} from './datagram'
+import { encodeVideoChunk, readVideoChunk, readVideoDownHeader } from '../video/framing'
+import type { VideoRecvStream } from './transport'
 import { FakeTransport } from './fakeTransport'
 import { authTranscript, loadIdentity, memoryStore, verifySignature, type Identity } from './identity'
 import { NetError, type ServerInfo } from './info'
@@ -108,6 +118,7 @@ describe('NetSession handshake', () => {
 
     if (hello.msg.case !== 'hello') throw new Error()
     expect(hello.msg.value).toMatchObject({ protoMajor: 1, clientVersion: '1.2.3', os: 'test-os', maxDatagramSize: 1000 })
+    expect(hello.msg.value.capabilities).toEqual(['screen-share-v1'])
 
     if (auth.msg.case !== 'authenticate') throw new Error()
     const a = auth.msg.value
@@ -423,6 +434,85 @@ describe('NetSession requests and voice', () => {
     t.deliver(encodePing(1_000_000))
     const ls = h.s.linkStats()
     expect(ls.voiceRttMs).toBeCloseTo(0.875 * 200 + 0.125 * 100)
+    h.s.disconnect()
+  })
+})
+
+describe('NetSession screen sharing', () => {
+  it('sends share audio as type 2 and demuxes received type 2 from datagrams and fallback bodies', async () => {
+    const h = harness()
+    h.s.connect({ address: 'a:1', name: 'me' })
+    const { t } = await serve(h, 0)
+    expect(h.s.sendShareAudio({ seq: 4, terminator: false, opus: new Uint8Array(200) })).toBe(true)
+    expect(decodeClientShareAudio(t.datagrams[0]!)).toMatchObject({ seq: 4, terminator: false })
+    expect(h.s.sendShareAudio({ seq: 6, terminator: false, opus: new Uint8Array(1500) })).toBe(true)
+    expect(decodeClientShareAudio(t.fallback[0]!)?.opus.length).toBe(1500)
+    t.writable = false
+    expect(h.s.sendShareAudio({ seq: 8, terminator: true, opus: new Uint8Array(0) })).toBe(false)
+    expect(h.s.linkStats()).toMatchObject({ shareAudioSent: 2, shareAudioDropped: 1 })
+
+    const got: ShareAudioFrame[] = []
+    const voice: number[] = []
+    h.s.on('shareAudio', (a) => got.push(a))
+    h.s.on('voice', (v) => voice.push(v.sender))
+    t.deliver(encodeServerShareAudio({ sender: 9, seq: 2, terminator: false, opus: Uint8Array.of(1, 2) }))
+    t.deliver(Uint8Array.of(0x22, 9, 0, 0)) // reserved flag: ignored
+    t.deliver(encodeServerShareAudio({ sender: 9, seq: 4, terminator: true, opus: new Uint8Array(0) }))
+    expect(got.map((a) => [a.sender, a.seq, a.terminator])).toEqual([
+      [9, 2, false],
+      [9, 4, true],
+    ])
+    expect(voice).toEqual([])
+    h.s.disconnect()
+  })
+
+  it('hands 0x14 streams to the listener and cancels them without one or after the session', async () => {
+    const h = harness()
+    h.s.connect({ address: 'a:1', name: 'me' })
+    const { t } = await serve(h, 0)
+    const orphan = t.pushVideo()
+    await until(() => orphan.cancelled !== undefined)
+    expect(orphan.cancelled).toBe(0x13)
+
+    const streams: VideoRecvStream[] = []
+    h.s.on('videoStream', (v) => streams.push(v))
+    const down = t.pushVideo()
+    down.push(Uint8Array.of(5, 0, 0, 0, 1, 0, 0, 0, 2))
+    down.push(encodeVideoChunk({ key: true, tsUs: 0, data: Uint8Array.of(0x82) }))
+    expect(streams).toHaveLength(1)
+    expect(await readVideoDownHeader(streams[0]!.reader)).toEqual({ sender: 5, shareId: 1, gop: 2 })
+    expect(await readVideoChunk(streams[0]!.reader)).toEqual({ key: true, tsUs: 0, data: Uint8Array.of(0x82) })
+    streams[0]!.cancel(0x11)
+    await until(() => down.cancelled !== undefined)
+    expect(down.cancelled).toBe(0x11)
+
+    const up = h.s.openVideoStream(Uint8Array.of(4, 0, 0, 0, 1, 0, 0, 0, 0), 1000)!
+    expect(up.write(Uint8Array.of(1, 2, 3))).toBe(true)
+    await until(() => t.videoUp[0]!.writes.length === 2)
+    up.reset(0x12)
+    await until(() => t.videoUp[0]!.resetCode !== undefined)
+    expect(t.videoUp[0]!.resetCode).toBe(0x12)
+    expect(up.write(Uint8Array.of(4))).toBe(false)
+    expect(up.desiredSize).toBeNull()
+
+    h.s.disconnect()
+    expect(h.s.openVideoStream(Uint8Array.of(4), 10)).toBeNull()
+  })
+
+  it('a video stream reports backpressure while writes are in flight', async () => {
+    const h = harness()
+    h.s.connect({ address: 'a:1', name: 'me' })
+    const { t } = await serve(h, 0)
+    t.videoStall = true
+    const up = h.s.openVideoStream(new Uint8Array(9), 100)!
+    expect(up.desiredSize).toBe(91)
+    up.write(new Uint8Array(91))
+    expect(up.desiredSize).toBe(0)
+    t.videoUp[0]!.release()
+    await until(() => up.desiredSize === 100)
+    up.finish()
+    await until(() => t.videoUp[0]!.finished)
+    expect(up.write(new Uint8Array(1))).toBe(false)
     h.s.disconnect()
   })
 })
