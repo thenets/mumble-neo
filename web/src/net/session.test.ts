@@ -252,6 +252,32 @@ describe('NetSession reconnect', () => {
     h.s.disconnect()
   })
 
+  it('a reconnect does not present the one-time admin token or link code again', async () => {
+    const h = harness()
+    h.s.connect({ address: 'a:1', name: 'me', tokens: ['t1'], adminToken: 'adm', linkCode: 'link' })
+    await tick(() => h.transports.length > 0)
+    const t0 = h.transports[0]!
+    await t0.next()
+    t0.push({ msg: { case: 'serverHello', value: { protoMajor: 1, challenge: new Uint8Array(32), serverId: new Uint8Array(16) } } })
+    const first = await t0.next()
+    if (first.msg.case !== 'authenticate') throw new Error(first.msg.case)
+    expect(first.msg.value).toMatchObject({ adminBootstrapToken: 'adm', keyLinkCode: 'link', tokens: ['t1'] })
+    t0.push({ msg: { case: 'serverConfig', value: {} } })
+    t0.push({ msg: { case: 'userState', value: { session: 7 } } })
+    t0.push({ stateVersion: 1n, msg: { case: 'serverSync', value: { session: 7 } } })
+    await tick(() => h.s.status().phase === 'connected')
+    t0.end(205)
+    await tick(() => h.transports.length > 1)
+    const t1 = h.transports[1]!
+    await t1.next()
+    t1.push({ msg: { case: 'serverHello', value: { protoMajor: 1, challenge: new Uint8Array(32), serverId: new Uint8Array(16) } } })
+    const again = await t1.next()
+    if (again.msg.case !== 'authenticate') throw new Error(again.msg.case)
+    // Spent on the first sync: the server would refuse the whole join.
+    expect(again.msg.value).toMatchObject({ adminBootstrapToken: '', keyLinkCode: '', tokens: ['t1'] })
+    h.s.disconnect()
+  })
+
   it('backs off further while reconnect attempts fail, and resets after success', async () => {
     const h = harness()
     h.s.connect({ address: 'a:1', name: 'me' })
