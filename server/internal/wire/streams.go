@@ -23,9 +23,17 @@ const (
 	// each prefixed by uvarint(len), for oversize frames or clients without
 	// datagram support. At most one per session.
 	StreamVoiceUp StreamKind = 0x03
+	// StreamVideoUp (client-opened uni) carries one GOP of one screen share:
+	// a VideoUpHeader, then frames (see video.go). At most
+	// MaxVideoUpStreams per session.
+	StreamVideoUp StreamKind = 0x04
 	// StreamVoiceDown (server-opened uni) carries s->c voice datagram bodies
 	// in the same framing as StreamVoiceUp.
 	StreamVoiceDown StreamKind = 0x13
+	// StreamVideoDown (server-opened uni) carries one GOP of one screen share
+	// to a viewer: a VideoDownHeader, then frames in the StreamVideoUp
+	// framing.
+	StreamVideoDown StreamKind = 0x14
 )
 
 // MaxBlobStreams is how many blob streams (fetch + upload) a session may
@@ -45,6 +53,10 @@ func (k StreamKind) String() string {
 		return "voice-up"
 	case StreamVoiceDown:
 		return "voice-down"
+	case StreamVideoUp:
+		return "video-up"
+	case StreamVideoDown:
+		return "video-down"
 	}
 	return fmt.Sprintf("unknown(0x%02x)", byte(k))
 }
@@ -57,7 +69,7 @@ func (k StreamKind) ClientBidi() bool {
 
 // ClientUni reports whether a client may open a unidirectional stream of
 // this kind.
-func (k StreamKind) ClientUni() bool { return k == StreamVoiceUp }
+func (k StreamKind) ClientUni() bool { return k == StreamVoiceUp || k == StreamVideoUp }
 
 // ReadStreamKind reads the kind byte that starts a stream.
 func ReadStreamKind(r io.Reader) (StreamKind, error) {

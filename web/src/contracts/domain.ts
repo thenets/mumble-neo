@@ -161,6 +161,7 @@ export const Perm = {
   TextMessage: 0x200,
   MakeTempChannel: 0x400,
   Listen: 0x800,
+  ScreenShare: 0x1000,
   Kick: 0x10000,
   Ban: 0x20000,
   Register: 0x40000,
@@ -176,12 +177,14 @@ export const PERM_ROOT_ONLY = Perm.Kick | Perm.Ban | Perm.Register | Perm.SelfRe
 
 /** Everyone's permissions before any ACL applies. */
 export const PERM_DEFAULT =
-  Perm.Traverse | Perm.Enter | Perm.Speak | Perm.Whisper | Perm.TextMessage | Perm.MakeTempChannel | Perm.Listen
+  Perm.Traverse | Perm.Enter | Perm.Speak | Perm.Whisper | Perm.TextMessage | Perm.MakeTempChannel | Perm.Listen |
+  Perm.ScreenShare
 
 /** Every grantable bit (Cached excluded). */
 export const PERM_ALL =
   Perm.Write | Perm.Traverse | Perm.Enter | Perm.Speak | Perm.MuteDeafen | Perm.Move | Perm.MakeChannel |
-  Perm.LinkChannel | Perm.Whisper | Perm.TextMessage | Perm.MakeTempChannel | Perm.Listen | PERM_ROOT_ONLY
+  Perm.LinkChannel | Perm.Whisper | Perm.TextMessage | Perm.MakeTempChannel | Perm.Listen | Perm.ScreenShare |
+  PERM_ROOT_ONLY
 
 export function hasPerm(mask: number, perm: number): boolean {
   return (mask & perm) === perm
@@ -319,5 +322,9 @@ export type ServerEvent =
   | { kind: 'pluginData'; data: PluginData }
   | { kind: 'keyLinkCode'; code: KeyLinkCode }
   | { kind: 'keys'; fingerprints: string[] }
+  /** Reply to screenShareStart. */
+  | { kind: 'screenShareStarted'; shareId: number }
+  /** The server wants a keyframe on your share soon. */
+  | { kind: 'keyframeRequest'; shareId: number }
 
 export type ServerEventKind = ServerEvent['kind']

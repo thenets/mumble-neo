@@ -92,6 +92,15 @@ message ClientMessage {
     UserStatsGet user_stats_get = 70;
     // Send opaque plugin data to other users.
     PluginDataSend plugin_data = 71;
+
+    // Start sharing your screen; replied to with ScreenShareStarted.
+    ScreenShareStart screen_share_start = 80;
+    // Turn your share's audio on or off.
+    ScreenShareUpdate screen_share_update = 81;
+    // Stop sharing your screen.
+    ScreenShareStop screen_share_stop = 82;
+    // Start or stop watching another user's screen share.
+    ScreenShareWatch screen_share_watch = 83;
   }
 }
 
@@ -149,6 +158,11 @@ message ServerMessage {
     UserStats user_stats = 70;
     // Plugin data sent to you.
     PluginData plugin_data = 71;
+
+    // Reply to ScreenShareStart.
+    ScreenShareStarted screen_share_started = 80;
+    // Send a keyframe on your share soon (to the sharer only).
+    KeyframeRequest keyframe_request = 81;
   }
 }
 
@@ -173,6 +187,8 @@ message Hello {
   // then uses the fallback streams).
   uint32 max_datagram_size = 6;
   // Optional feature strings the client supports, for forward compatibility.
+  // Known: "screen-share-v1" (the client can send and receive screen shares:
+  // stream kinds 0x04/0x14, datagram type 2, the ScreenShare* messages).
   repeated string capabilities = 7;
 }
 
@@ -304,6 +320,28 @@ message ServerConfig {
   uint32 max_listeners_per_user = 18;
   // Only registered users may connect.
   bool registered_only = 19;
+  // Screen sharing limits. Unset or enabled=false: the server relays no shares.
+  ScreenShareConfig screen_share = 20;
+}
+
+// ScreenShareConfig carries the server's screen sharing limits.
+message ScreenShareConfig {
+  // Whether the server relays screen shares at all.
+  bool enabled = 1;
+  // Largest coded width a share may declare, pixels (even).
+  uint32 max_width = 2;
+  // Largest coded height a share may declare, pixels (even).
+  uint32 max_height = 3;
+  // Highest frame rate a share may declare.
+  uint32 max_fps = 4;
+  // Video bandwidth per share, bits per second; excess frames are dropped.
+  uint32 max_bitrate = 5;
+  // Largest single encoded video frame, bytes.
+  uint32 max_frame_bytes = 6;
+  // Share audio bandwidth per share, bits per second.
+  uint32 max_audio_bitrate = 7;
+  // Most concurrent shares in one channel.
+  uint32 max_shares_per_channel = 8;
 }
 
 // ServerSync ends the initial snapshot. Everything after it is a delta.
@@ -458,6 +496,28 @@ message UserState {
   optional string plugin_identity = 20;
   // Session that caused this change (0 = the server / snapshot).
   uint32 actor = 21;
+  // The user's screen share. In the snapshot / join: set only while sharing.
+  // In a delta: set when it starts or changes; set with share_id 0 when it
+  // ends.
+  optional ScreenShareInfo screen_share = 22;
+}
+
+// ScreenShareInfo describes a live screen share.
+message ScreenShareInfo {
+  // Server-assigned share id (never 0 for a live share); also on the video streams.
+  uint32 share_id = 1;
+  // WebCodecs codec string, e.g. "vp09.00.10.08".
+  string codec = 2;
+  // Coded width, pixels; every keyframe has exactly this size.
+  uint32 width = 3;
+  // Coded height, pixels.
+  uint32 height = 4;
+  // Declared frame rate.
+  uint32 framerate = 5;
+  // Whether the share currently carries audio (datagram type 2).
+  bool has_audio = 6;
+  // Share audio channel count (1 or 2) when the share was started with audio.
+  uint32 audio_channels = 7;
 }
 
 // UserStateChange asks to change a user's state. Unset fields are unchanged.
@@ -927,6 +987,61 @@ message PluginData {
   string data_id = 2;
   // Payload.
   bytes data = 3;
+}
+
+// ---------------------------------------------------------------------------
+// Screen sharing (video on stream kinds 0x04/0x14, audio on datagram type 2)
+// ---------------------------------------------------------------------------
+
+// ScreenShareStart starts a screen share. Needs ScreenShare in your current
+// channel; at most ServerConfig.screen_share.max_shares_per_channel shares
+// per channel. A new Start while sharing replaces the old share. Reply:
+// ScreenShareStarted.
+message ScreenShareStart {
+  // WebCodecs codec string; must match vp09.00.<level>.08 (profile 0, 8-bit).
+  string codec = 1;
+  // Coded width, even, at most max_width.
+  uint32 coded_width = 2;
+  // Coded height, even, at most max_height.
+  uint32 coded_height = 3;
+  // Frame rate, 1..max_fps.
+  uint32 framerate = 4;
+  // Whether share audio is on from the start.
+  bool has_audio = 5;
+  // Share audio channel count: 0 (no audio track), 1 or 2.
+  uint32 audio_channels = 6;
+}
+
+// ScreenShareStarted answers ScreenShareStart.
+message ScreenShareStarted {
+  // The new share's id; put it in every VideoUp stream header.
+  uint32 share_id = 1;
+}
+
+// ScreenShareUpdate turns share audio on or off mid-share. Turning it on needs
+// a share started with audio_channels > 0. Reply: Result.
+message ScreenShareUpdate {
+  // Whether share audio is on.
+  bool has_audio = 1;
+}
+
+// ScreenShareStop ends your screen share. Reply: Result.
+message ScreenShareStop {}
+
+// ScreenShareWatch subscribes to (or unsubscribes from) another user's share.
+// You must be in the sharer's channel; moving away unsubscribes. Reply: Result.
+message ScreenShareWatch {
+  // The sharer.
+  uint32 session = 1;
+  // true to watch, false to stop watching.
+  bool watch = 2;
+}
+
+// KeyframeRequest asks the sharer to encode a keyframe soon (a viewer joined
+// or fell behind). Sent at most once per second per share.
+message KeyframeRequest {
+  // The share concerned.
+  uint32 share_id = 1;
 }
 
 // ---------------------------------------------------------------------------

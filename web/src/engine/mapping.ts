@@ -422,6 +422,10 @@ export function serverEvent(m: pb.ServerMessage): ServerEvent | null {
       return { kind: 'keyLinkCode', code: { code: c.value.code, expiresAt: msFromUnix(c.value.expiresUnix) } }
     case 'keys':
       return { kind: 'keys', fingerprints: [...c.value.fingerprints] }
+    case 'screenShareStarted':
+      return { kind: 'screenShareStarted', shareId: c.value.shareId }
+    case 'keyframeRequest':
+      return { kind: 'keyframeRequest', shareId: c.value.shareId }
     default:
       return null
   }
@@ -596,6 +600,24 @@ export function toClientMessage(cmd: ClientCommand): ClientMsgInit {
         case: 'pluginData',
         value: { receivers: [...cmd.receivers], dataId: cmd.dataId, data: new Uint8Array(cmd.data) },
       }
+    case 'screenShareStart':
+      return {
+        case: 'screenShareStart',
+        value: {
+          codec: cmd.codec,
+          codedWidth: cmd.width,
+          codedHeight: cmd.height,
+          framerate: cmd.framerate,
+          hasAudio: cmd.hasAudio,
+          audioChannels: cmd.audioChannels,
+        },
+      }
+    case 'screenShareUpdate':
+      return { case: 'screenShareUpdate', value: { hasAudio: cmd.hasAudio } }
+    case 'screenShareStop':
+      return { case: 'screenShareStop', value: {} }
+    case 'screenShareWatch':
+      return { case: 'screenShareWatch', value: { session: cmd.session, watch: cmd.watch } }
   }
 }
 
@@ -636,6 +658,9 @@ function replyValue<C extends ClientCommand>(
       break
     case 'userStatsGet':
       if (c.case === 'userStats') return ok(userStats(c.value))
+      break
+    case 'screenShareStart':
+      if (c.case === 'screenShareStarted') return ok({ shareId: c.value.shareId })
       break
     case 'channelCreate':
       if (c.case === 'result') return ok({ channel: c.value.channelId })

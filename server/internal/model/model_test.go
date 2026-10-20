@@ -10,8 +10,8 @@ func TestPermValues(t *testing.T) {
 	if PermWrite != 1 || PermListen != 0x800 || PermKick != 0x10000 || PermResetUserContent != 0x100000 || PermCached != 0x8000000 {
 		t.Fatal("permission bit values drifted from Mumble's")
 	}
-	if PermDefault != 0xF0E {
-		t.Fatalf("PermDefault = %#x, want 0xf0e", uint64(PermDefault))
+	if PermDefault != 0x1F0E {
+		t.Fatalf("PermDefault = %#x, want 0x1f0e", uint64(PermDefault))
 	}
 	if PermAll&PermCached != 0 {
 		t.Fatal("Cached must not be grantable")

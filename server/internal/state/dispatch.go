@@ -104,6 +104,11 @@ func (a *Actor) dispatch(c *client, m *pb.ClientMessage) {
 	case *pb.ClientMessage_PluginData:
 		st = a.handlePluginData(k, msg.PluginData)
 
+	// handle_screenshare.go
+	case *pb.ClientMessage_ScreenShareStart, *pb.ClientMessage_ScreenShareUpdate,
+		*pb.ClientMessage_ScreenShareStop, *pb.ClientMessage_ScreenShareWatch:
+		st = unimplemented("screen sharing")
+
 	default:
 		st = unimplemented("this request")
 	}

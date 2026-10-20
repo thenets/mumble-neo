@@ -190,6 +190,36 @@ export interface PluginDataCommand {
   data: Uint8Array
 }
 
+/** Start (or replace) your screen share. Replies with the share id. */
+export interface ScreenShareStartCommand {
+  type: 'screenShareStart'
+  /** WebCodecs codec string, vp09.00.<level>.08. */
+  codec: string
+  width: number
+  height: number
+  framerate: number
+  hasAudio: boolean
+  /** 0 = no audio track, 1 or 2. */
+  audioChannels: number
+}
+
+/** Turn your share's audio on or off. */
+export interface ScreenShareUpdateCommand {
+  type: 'screenShareUpdate'
+  hasAudio: boolean
+}
+
+export interface ScreenShareStopCommand {
+  type: 'screenShareStop'
+}
+
+/** Start or stop watching another user's share. */
+export interface ScreenShareWatchCommand {
+  type: 'screenShareWatch'
+  session: SessionId
+  watch: boolean
+}
+
 export type ClientCommand =
   | UserStateCommand
   | ChannelCreateCommand
@@ -213,6 +243,10 @@ export type ClientCommand =
   | KeyRemoveCommand
   | UserStatsGetCommand
   | PluginDataCommand
+  | ScreenShareStartCommand
+  | ScreenShareUpdateCommand
+  | ScreenShareStopCommand
+  | ScreenShareWatchCommand
 
 export type CommandType = ClientCommand['type']
 
@@ -240,6 +274,10 @@ export const COMMAND_TYPES = [
   'keyRemove',
   'userStatsGet',
   'pluginData',
+  'screenShareStart',
+  'screenShareUpdate',
+  'screenShareStop',
+  'screenShareWatch',
 ] as const satisfies readonly CommandType[]
 
 /** What a successful command resolves with. */
@@ -266,6 +304,10 @@ export interface CommandReplies {
   keyRemove: void
   userStatsGet: UserStats
   pluginData: void
+  screenShareStart: { shareId: number }
+  screenShareUpdate: void
+  screenShareStop: void
+  screenShareWatch: void
 }
 
 /** neo.proto Code values, kebab-cased, plus two client-side outcomes. */

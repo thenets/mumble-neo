@@ -443,6 +443,12 @@ export class FakeEngine implements Engine {
       }
       case 'pluginData':
         return ok<typeof cmd>(undefined)
+      case 'screenShareStart':
+        return ok<typeof cmd>({ shareId: 1 })
+      case 'screenShareUpdate':
+      case 'screenShareStop':
+      case 'screenShareWatch':
+        return ok<typeof cmd>(undefined)
       default: {
         const never: never = cmd
         return fail('unimplemented', `unknown command ${(never as { type: string }).type}`)

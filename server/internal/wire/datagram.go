@@ -15,14 +15,17 @@ import (
 //	c->s voice:    [hdr][target u8][seq u16][pos 3xf32 if P][opus...]
 //	s->c voice:    [hdr][context u8][uvarint sender][seq u16][pos 3xf32 if P][opus...]
 //	ping (both):   [0x10][client_time_us u64]   (server echoes it unchanged)
+//	c->s share:    [0x20|flags][seq u16][opus...]
+//	s->c share:    [0x20|flags][uvarint sender][seq u16][opus...]
 //
 // The opus payload runs to the end of the datagram. A terminator datagram
 // (flag T) ends a talk spurt; its payload may be empty.
 
 // Datagram types (high nibble of the header byte).
 const (
-	TypeVoice uint8 = 0
-	TypePing  uint8 = 1
+	TypeVoice      uint8 = 0
+	TypePing       uint8 = 1
+	TypeShareAudio uint8 = 2
 )
 
 // Header flags (low nibble). Bits 0x4 and 0x8 are reserved and must be zero.

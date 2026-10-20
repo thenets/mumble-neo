@@ -81,6 +81,13 @@ const COMMANDS: { cmd: ClientCommand; expect: [string, Record<string, unknown>] 
   { cmd: { type: 'keyRemove', fingerprint: 'ff' }, expect: ['keyRemove', { fingerprint: 'ff' }] },
   { cmd: { type: 'userStatsGet', session: 3, statsOnly: true }, expect: ['userStatsGet', { session: 3, statsOnly: true }] },
   { cmd: { type: 'pluginData', receivers: [2, 3], dataId: 'pos', data: new Uint8Array([9]) }, expect: ['pluginData', { receivers: [2, 3], dataId: 'pos', data: new Uint8Array([9]) }] },
+  {
+    cmd: { type: 'screenShareStart', codec: 'vp09.00.10.08', width: 1280, height: 720, framerate: 30, hasAudio: true, audioChannels: 2 },
+    expect: ['screenShareStart', { codec: 'vp09.00.10.08', codedWidth: 1280, codedHeight: 720, framerate: 30, hasAudio: true, audioChannels: 2 }],
+  },
+  { cmd: { type: 'screenShareUpdate', hasAudio: false }, expect: ['screenShareUpdate', { hasAudio: false }] },
+  { cmd: { type: 'screenShareStop' }, expect: ['screenShareStop', {}] },
+  { cmd: { type: 'screenShareWatch', session: 4, watch: true }, expect: ['screenShareWatch', { session: 4, watch: true }] },
 ]
 
 describe('ClientCommand -> ClientMessage', () => {
@@ -144,6 +151,8 @@ describe('ServerMessage -> ServerEvent', () => {
     [{ msg: { case: 'pluginData', value: { sender: 3, dataId: 'x', data: new Uint8Array([1]) } } }, { kind: 'pluginData', data: { sender: 3, dataId: 'x', data: new Uint8Array([1]) } }],
     [{ msg: { case: 'keyLinkCode', value: { code: 'ABC', expiresUnix: 100n } } }, { kind: 'keyLinkCode', code: { code: 'ABC', expiresAt: 100000 } }],
     [{ msg: { case: 'keys', value: { fingerprints: ['a', 'b'] } } }, { kind: 'keys', fingerprints: ['a', 'b'] }],
+    [{ msg: { case: 'screenShareStarted', value: { shareId: 7 } } }, { kind: 'screenShareStarted', shareId: 7 }],
+    [{ msg: { case: 'keyframeRequest', value: { shareId: 7 } } }, { kind: 'keyframeRequest', shareId: 7 }],
   ]
 
   it.each(cases.map((c) => [c[0].msg!.case!, c] as const))('%s', (_n, [init, want]) => {

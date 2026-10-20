@@ -69,6 +69,16 @@ type Config struct {
 	DefaultChannel           uint32        // -default-channel: where new users land
 	RememberChannel          bool          // -remember-channel: registered users return to their last channel
 
+	// Screen sharing.
+	ScreenShare               bool   // -screen-share: relay screen shares
+	MaxVideoBandwidth         uint32 // -max-video-bandwidth: bits/s of video per share
+	MaxVideoFrameBytes        uint32 // -max-video-frame-bytes: largest encoded video frame
+	MaxVideoWidth             uint32 // -max-video-width: pixels
+	MaxVideoHeight            uint32 // -max-video-height: pixels
+	MaxVideoFPS               uint32 // -max-video-fps
+	MaxScreenSharesPerChannel uint32 // -max-screen-shares-per-channel
+	MaxShareAudioBandwidth    uint32 // -max-share-audio-bandwidth: bits/s of share audio per share
+
 	// Client suggestions.
 	AllowRecording    bool // -allow-recording
 	SuggestPositional bool // -suggest-positional
@@ -85,34 +95,42 @@ type Config struct {
 // Default returns the configuration used when no flag is given.
 func Default() Config {
 	return Config{
-		Listen:                   ":8443",
-		DataDir:                  "data",
-		ServerName:               "mumble-neo",
-		MaxUsers:                 100,
-		MaxBandwidth:             72000,
-		TextMessageLength:        5000,
-		MaxAvatarBytes:           128 << 10,
-		MaxAttachmentBytes:       4 << 20,
-		BlobUploadBytesPerMinute: 8 << 20,
-		BlobUploadsInFlightBytes: 64 << 20,
-		BlobStoreMaxBytes:        1 << 30,
-		BlobGCAge:                6 * time.Hour,
-		MaxCommentLength:         5000,
-		InlineTextThreshold:      128,
-		MessageLimit:             1,
-		MessageBurst:             5,
-		PluginMessageLimit:       4,
-		PluginMessageBurst:       15,
-		ChannelNestingLimit:      10,
-		ChannelCountLimit:        1000,
-		MaxListenersPerChannel:   0,
-		MaxListenersPerUser:      0,
-		UsernameRegex:            `[ \-=\w\[\]\{\}\(\)\@\|\.]+`,
-		ChannelNameRegex:         `[ \-=\w\#\[\]\{\}\(\)\@\|]+`,
-		DefaultChannel:           0,
-		RememberChannel:          true,
-		LogLevel:                 "info",
-		LogFormat:                "text",
+		Listen:                    ":8443",
+		DataDir:                   "data",
+		ServerName:                "mumble-neo",
+		MaxUsers:                  100,
+		MaxBandwidth:              72000,
+		TextMessageLength:         5000,
+		MaxAvatarBytes:            128 << 10,
+		MaxAttachmentBytes:        4 << 20,
+		BlobUploadBytesPerMinute:  8 << 20,
+		BlobUploadsInFlightBytes:  64 << 20,
+		BlobStoreMaxBytes:         1 << 30,
+		BlobGCAge:                 6 * time.Hour,
+		MaxCommentLength:          5000,
+		InlineTextThreshold:       128,
+		MessageLimit:              1,
+		MessageBurst:              5,
+		PluginMessageLimit:        4,
+		PluginMessageBurst:        15,
+		ChannelNestingLimit:       10,
+		ChannelCountLimit:         1000,
+		MaxListenersPerChannel:    0,
+		MaxListenersPerUser:       0,
+		UsernameRegex:             `[ \-=\w\[\]\{\}\(\)\@\|\.]+`,
+		ChannelNameRegex:          `[ \-=\w\#\[\]\{\}\(\)\@\|]+`,
+		DefaultChannel:            0,
+		RememberChannel:           true,
+		ScreenShare:               true,
+		MaxVideoBandwidth:         4_000_000,
+		MaxVideoFrameBytes:        1 << 20,
+		MaxVideoWidth:             1920,
+		MaxVideoHeight:            1080,
+		MaxVideoFPS:               30,
+		MaxScreenSharesPerChannel: 2,
+		MaxShareAudioBandwidth:    128_000,
+		LogLevel:                  "info",
+		LogFormat:                 "text",
 	}
 }
 
@@ -163,6 +181,15 @@ func (c *Config) RegisterFlags(fs *flag.FlagSet) {
 	fs.StringVar(&c.ChannelNameRegex, "channel-name-regex", c.ChannelNameRegex, "regular expression a channel name must match entirely")
 	uintVar(fs, &c.DefaultChannel, "default-channel", "channel id new users join")
 	fs.BoolVar(&c.RememberChannel, "remember-channel", c.RememberChannel, "registered users rejoin their last channel")
+
+	fs.BoolVar(&c.ScreenShare, "screen-share", c.ScreenShare, "relay screen shares (VP9 video + Opus audio)")
+	uintVar(fs, &c.MaxVideoBandwidth, "max-video-bandwidth", "maximum screen share video bandwidth per share, bits per second")
+	uintVar(fs, &c.MaxVideoFrameBytes, "max-video-frame-bytes", "largest encoded screen share video frame, bytes")
+	uintVar(fs, &c.MaxVideoWidth, "max-video-width", "largest screen share width, pixels (even)")
+	uintVar(fs, &c.MaxVideoHeight, "max-video-height", "largest screen share height, pixels (even)")
+	uintVar(fs, &c.MaxVideoFPS, "max-video-fps", "highest screen share frame rate")
+	uintVar(fs, &c.MaxScreenSharesPerChannel, "max-screen-shares-per-channel", "maximum concurrent screen shares in one channel")
+	uintVar(fs, &c.MaxShareAudioBandwidth, "max-share-audio-bandwidth", "maximum screen share audio bandwidth per share, bits per second")
 
 	fs.BoolVar(&c.AllowRecording, "allow-recording", c.AllowRecording, "allow clients to record")
 	fs.BoolVar(&c.SuggestPositional, "suggest-positional", c.SuggestPositional, "suggest clients enable positional audio")
@@ -261,6 +288,27 @@ func (c *Config) Validate() error {
 	}
 	if c.ChannelNestingLimit == 0 || c.ChannelCountLimit == 0 {
 		bad("-channel-nesting-limit and -channel-count-limit must be at least 1")
+	}
+	if c.ScreenShare {
+		if c.MaxVideoWidth < 16 || c.MaxVideoWidth > 7680 || c.MaxVideoWidth%2 != 0 ||
+			c.MaxVideoHeight < 16 || c.MaxVideoHeight > 4320 || c.MaxVideoHeight%2 != 0 {
+			bad("-max-video-width (16..7680) and -max-video-height (16..4320) must be even and in range")
+		}
+		if c.MaxVideoFPS == 0 || c.MaxVideoFPS > 60 {
+			bad("-max-video-fps must be between 1 and 60")
+		}
+		if c.MaxVideoBandwidth < 100_000 {
+			bad("-max-video-bandwidth %d is below the 100000 bit/s minimum", c.MaxVideoBandwidth)
+		}
+		if c.MaxVideoFrameBytes < 16<<10 || c.MaxVideoFrameBytes > 16<<20 {
+			bad("-max-video-frame-bytes must be between 16 KiB and 16 MiB")
+		}
+		if c.MaxScreenSharesPerChannel == 0 {
+			bad("-max-screen-shares-per-channel must be at least 1")
+		}
+		if c.MaxShareAudioBandwidth < 16000 {
+			bad("-max-share-audio-bandwidth %d is below the 16000 bit/s minimum", c.MaxShareAudioBandwidth)
+		}
 	}
 	if _, err := CompileFull(c.UsernameRegex); err != nil {
 		bad("-username-regex: %v", err)

@@ -36,6 +36,16 @@ func (a *Actor) serverConfig() *pb.ServerConfig {
 		ChannelNestingLimit: c.ChannelNestingLimit,
 		MaxListenersPerUser: c.MaxListenersPerUser,
 		RegisteredOnly:      c.RegisteredOnly,
+		ScreenShare: &pb.ScreenShareConfig{
+			Enabled:             c.ScreenShare,
+			MaxWidth:            c.MaxVideoWidth,
+			MaxHeight:           c.MaxVideoHeight,
+			MaxFps:              c.MaxVideoFPS,
+			MaxBitrate:          c.MaxVideoBandwidth,
+			MaxFrameBytes:       c.MaxVideoFrameBytes,
+			MaxAudioBitrate:     c.MaxShareAudioBandwidth,
+			MaxSharesPerChannel: c.MaxScreenSharesPerChannel,
+		},
 	}
 }
 

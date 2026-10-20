@@ -85,6 +85,8 @@ Every stream starts with one **kind byte**:
 | `0x02` | client | bidi | blob upload: `BlobPut` + raw bytes + FIN → ← `Result` + FIN |
 | `0x03` | client | uni | voice fallback c→s (one at a time; a new one replaces the old) |
 | `0x13` | server | uni | voice fallback s→c (one at a time; reopened after a failure) |
+| `0x04` | client | uni | screen share video c→s: one GOP per stream (§9) |
+| `0x14` | server | uni | screen share video s→c: one GOP of one share per stream (§9) |
 
 At most **4** blob streams (fetch + upload) may be open at once; more are reset.
 An unknown kind, or a kind on the wrong stream type, resets that stream. A
@@ -263,6 +265,7 @@ Header byte: `type << 4 | flags`
 | --- | --- |
 | `0` | voice |
 | `1` | ping |
+| `2` | screen share audio (§9) |
 
 | Flag | Bit | Meaning |
 | --- | --- | --- |
@@ -444,6 +447,7 @@ Bit values are Mumble's (`ChanACL::Perm`):
 | TextMessage | `0x200` | send text messages |
 | MakeTempChannel | `0x400` | create temporary subchannels |
 | Listen | `0x800` | listen to the channel |
+| ScreenShare | `0x1000` | start a screen share in the channel (not a Mumble bit; implied by Write) |
 | Kick | `0x10000` | root only |
 | Ban | `0x20000` | root only |
 | Register | `0x40000` | root only |
@@ -452,7 +456,7 @@ Bit values are Mumble's (`ChanACL::Perm`):
 | Cached | `0x8000000` | marks a `PermissionInfo` value; never granted |
 
 Default for everyone before any ACL: Traverse | Enter | Speak | Whisper |
-TextMessage | MakeTempChannel | Listen (`0xF0E`). Root-only bits are always
+TextMessage | MakeTempChannel | Listen | ScreenShare (`0x1F0E`). Root-only bits are always
 evaluated in the root channel. ACL evaluation and group membership follow
 murmur's `ChanACL::hasPermission` and `Group::isMember`: group expressions
 take the prefixes `!` (invert), `~` (evaluate in the ACL's channel), `#token`
@@ -463,3 +467,117 @@ When an ACL, group, token or registration changes, the server sends
 record the mask it carries: the server always fills in your fresh root
 mask (`channel_id` 0, `Cached` set). Other channels are unknown again
 until you send `PermissionQuery`.
+
+## 9. Screen sharing
+
+A user shares their screen as **VP9** video (profile 0, 8-bit 4:2:0) on QUIC
+uni streams, plus optional **Opus** share audio on datagram type 2. The
+server is a relay: it never decodes or transcodes, it only parses frame
+headers. Only clients that sent `Hello.capabilities` `"screen-share-v1"` may
+use any of it; others see `UserState.screen_share` but are never sent video.
+
+`ServerConfig.screen_share` carries the limits (`enabled`, `max_width`,
+`max_height`, `max_fps`, `max_bitrate`, `max_frame_bytes`,
+`max_audio_bitrate`, `max_shares_per_channel`).
+
+### Control
+
+| Request | Reply | Rules |
+| --- | --- | --- |
+| `ScreenShareStart{codec, coded_width, coded_height, framerate, has_audio, audio_channels}` | `ScreenShareStarted{share_id}` | needs ScreenShare in your channel; `codec` matches `vp09.00.<level>.08` (two-digit level); width/height even, 16..max; framerate 1..max_fps; `audio_channels` 0, 1 or 2 (`has_audio` needs > 0); at most `max_shares_per_channel` shares in the channel (`CODE_CONFLICT`). Starting again replaces your share. |
+| `ScreenShareUpdate{has_audio}` | `Result` | turn share audio on/off; on needs `audio_channels > 0`. While off, type-2 datagrams from you are dropped. |
+| `ScreenShareStop{}` | `Result` | ends your share. |
+| `ScreenShareWatch{session, watch}` | `Result` | subscribe/unsubscribe to a share; you must be in the sharer's channel and have the capability. Watching yourself is `CODE_INVALID_ARGUMENT`. |
+| — | `KeyframeRequest{share_id}` | server → sharer: encode a keyframe soon. At most 1/s per share; sent when a viewer subscribes or falls behind. |
+
+Start, Stop, Update and Watch share a rate limit of 2/s, burst 10
+(`CODE_RATE_LIMITED`).
+
+`UserState.screen_share` (`ScreenShareInfo{share_id, codec, width, height,
+framerate, has_audio, audio_channels}`) is set in the snapshot while a user
+shares, and in deltas when a share starts or changes; a delta with
+`share_id = 0` means the share ended. A share ends on `ScreenShareStop`, a
+channel move, disconnect, losing ScreenShare in the channel, being muted by
+an admin, or three invalid GOPs within 10 s. Self-mute does not end it.
+Subscriptions end when the share ends or the viewer leaves the channel.
+
+### Video streams
+
+```
+0x04 header: [0x04][share_id u32][gop u32]
+0x14 header: [0x14][uvarint sender session][share_id u32][gop u32]
+frame:       [uvarint n][flags u8][ts_us u32][vp9 n bytes]
+```
+
+Integers big endian. `n` counts only the VP9 bytes (1..`max_frame_bytes`).
+Flag `K` (`0x01`) marks a keyframe; other flag bits are reserved and must be
+0. `ts_us` is the frame's time in microseconds since the GOP's keyframe.
+`gop` increases by at least 1 per stream of a share.
+
+**One GOP per stream.** A sharer opens a new `0x04` for every keyframe; the
+first frame must have `K` and be a VP9 keyframe, every later frame on the
+stream must be an inter frame without `K`. A sender has at most **2** open
+`0x04` streams (the finishing GOP and the next); more are reset. The server
+rebuilds every `0x14` header from its own state.
+
+The server resets a `0x04` stream (and stops relaying that GOP) when a frame
+fails any check below, when the share id is not your live share, or when the
+share exceeds `max_bitrate` (1 s burst). Each invalid GOP is a strike; three
+strikes in 10 s end the share.
+
+Stream reset codes (WebTransport stream error codes):
+
+| Code | Meaning |
+| --- | --- |
+| `0x10` | invalid frame or header |
+| `0x11` | superseded: a newer GOP started and this viewer was behind |
+| `0x12` | congestion: viewer queue overflowed; wait for the next keyframe |
+| `0x13` | share ended / not watching |
+| `0x14` | over the video bandwidth limit |
+
+Each viewer has its own byte-bounded queue (about 2 s at `max_bitrate`). A
+viewer behind on a GOP when the next keyframe arrives gets the old stream
+reset and the new one opened; a queue overflow resets the stream, drops
+frames until the next keyframe and triggers a `KeyframeRequest`. A slow
+viewer never slows the sharer or other viewers.
+
+### Frame validation
+
+Server and client run the same rules (`server/internal/vp9`,
+`web/src/video/validate.ts`) and must agree on every test vector in
+`server/internal/vp9/testdata/`:
+
+- **Superframe**: if the last byte is a superframe marker (`0b110xxxxx`),
+  the index must repeat that byte at its start, hold 1..8 frame sizes that
+  sum exactly to the data before the index; each sub-frame is validated.
+  At most one sub-frame may be shown.
+- **Uncompressed header**: frame_marker 2; profile 0; `show_existing_frame`
+  frames are exactly one header byte (plus nothing); keyframes and
+  intra-only frames carry sync code `49 83 42`; color config 8-bit, not RGB,
+  4:2:0; keyframe frame size equals the share's declared coded size; render
+  size ≤ coded size; inter frames' reference indices in range and their size
+  (from a reference or explicit) equal to the declared size; loop filter,
+  quantizer, segmentation and tile log2 values in range;
+  `header_size_in_bytes` non-zero and ≤ the remaining bytes.
+
+**Non-goal: proving the compressed data harmless.** VP9 tile data is
+entropy-coded; no header parser can show it cannot trigger a decoder bug.
+Only transcoding on the server would, and that is ruled out for performance.
+The remaining risk is contained by the checks above, by browsers decoding in
+a sandboxed process, and by the client using only `VideoDecoder` and an
+`OffscreenCanvas` (never `<video>`, MSE or blob URLs).
+
+### Share audio (datagram type 2)
+
+```
+c→s: [0x20|flags][seq u16][opus …]
+s→c: [0x20|flags][uvarint sender session][seq u16][opus …]
+```
+
+Flag T (`0x1`) ends a burst as for voice; `0x2`–`0x8` are reserved. Every
+packet is one 20 ms Opus packet (same TOC rule as voice), `seq` counts 10 ms
+units. It never touches the voice router: no mute/whisper routing, no voice
+bandwidth bucket. The server forwards it only to the share's subscribers,
+only while `has_audio` is on, under `max_audio_bitrate`; full send queues
+drop it. Bodies too big for a datagram use the voice fallback streams
+(`0x03`/`0x13`) with the same type-2 body.

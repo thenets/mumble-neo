@@ -14,6 +14,8 @@ export const STREAM_BLOB_GET = 0x01
 export const STREAM_BLOB_PUT = 0x02
 export const STREAM_VOICE_C2S = 0x03
 export const STREAM_VOICE_S2C = 0x13
+export const STREAM_VIDEO_C2S = 0x04
+export const STREAM_VIDEO_S2C = 0x14
 
 export type BlobStreamKind = typeof STREAM_BLOB_GET | typeof STREAM_BLOB_PUT
 

@@ -9,19 +9,22 @@ import (
 type Perm uint64
 
 const (
-	PermNone             Perm = 0x0
-	PermWrite            Perm = 0x1
-	PermTraverse         Perm = 0x2
-	PermEnter            Perm = 0x4
-	PermSpeak            Perm = 0x8
-	PermMuteDeafen       Perm = 0x10
-	PermMove             Perm = 0x20
-	PermMakeChannel      Perm = 0x40
-	PermLinkChannel      Perm = 0x80
-	PermWhisper          Perm = 0x100
-	PermTextMessage      Perm = 0x200
-	PermMakeTempChannel  Perm = 0x400
-	PermListen           Perm = 0x800
+	PermNone            Perm = 0x0
+	PermWrite           Perm = 0x1
+	PermTraverse        Perm = 0x2
+	PermEnter           Perm = 0x4
+	PermSpeak           Perm = 0x8
+	PermMuteDeafen      Perm = 0x10
+	PermMove            Perm = 0x20
+	PermMakeChannel     Perm = 0x40
+	PermLinkChannel     Perm = 0x80
+	PermWhisper         Perm = 0x100
+	PermTextMessage     Perm = 0x200
+	PermMakeTempChannel Perm = 0x400
+	PermListen          Perm = 0x800
+	// PermScreenShare lets a user start a screen share in the channel. Not
+	// a Mumble bit: 0x1000 is the first one murmur leaves unused.
+	PermScreenShare      Perm = 0x1000
 	PermKick             Perm = 0x10000
 	PermBan              Perm = 0x20000
 	PermRegister         Perm = 0x40000
@@ -39,12 +42,12 @@ const PermRootOnly = PermKick | PermBan | PermRegister | PermSelfRegister | Perm
 // PermAll is every grantable permission.
 const PermAll = PermWrite | PermTraverse | PermEnter | PermSpeak | PermMuteDeafen | PermMove |
 	PermMakeChannel | PermLinkChannel | PermWhisper | PermTextMessage | PermMakeTempChannel |
-	PermListen | PermRootOnly
+	PermListen | PermScreenShare | PermRootOnly
 
 // PermDefault is what everyone starts with before any ACL applies (murmur's
 // default).
 const PermDefault = PermTraverse | PermEnter | PermSpeak | PermWhisper | PermTextMessage |
-	PermMakeTempChannel | PermListen
+	PermMakeTempChannel | PermListen | PermScreenShare
 
 // Has reports whether every bit of q is set in p.
 func (p Perm) Has(q Perm) bool { return p&q == q }
@@ -56,7 +59,7 @@ var permNames = []struct {
 	{PermWrite, "Write"}, {PermTraverse, "Traverse"}, {PermEnter, "Enter"}, {PermSpeak, "Speak"},
 	{PermMuteDeafen, "MuteDeafen"}, {PermMove, "Move"}, {PermMakeChannel, "MakeChannel"},
 	{PermLinkChannel, "LinkChannel"}, {PermWhisper, "Whisper"}, {PermTextMessage, "TextMessage"},
-	{PermMakeTempChannel, "MakeTempChannel"}, {PermListen, "Listen"}, {PermKick, "Kick"},
+	{PermMakeTempChannel, "MakeTempChannel"}, {PermListen, "Listen"}, {PermScreenShare, "ScreenShare"}, {PermKick, "Kick"},
 	{PermBan, "Ban"}, {PermRegister, "Register"}, {PermSelfRegister, "SelfRegister"},
 	{PermResetUserContent, "ResetUserContent"}, {PermCached, "Cached"},
 }
