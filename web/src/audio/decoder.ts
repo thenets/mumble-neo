@@ -1,7 +1,9 @@
 // One WebCodecs AudioDecoder per speaker, on the engine worker, fed in sequence
 // order by reorder.ts. Each Opus packet comes out as one 48 kHz mono
 // Float32Array frame of FRAME_SAMPLES, ready to transfer to the playback
-// worklet.
+// worklet. Screen share audio declared stereo (audio_channels 2) uses a
+// stereo decoder whose frames are 2 * FRAME_SAMPLES, interleaved L/R (the
+// layout the capture worklet and the stereo playout buffer use).
 //
 // The protocol carries 20 ms Opus frames only (docs/protocol.md: seq advances
 // by 2 per frame, and reorder.ts, the playout buffer and PLC all count in 20 ms
@@ -13,6 +15,7 @@
 import { FRAME_SAMPLES, SAMPLE_RATE } from '../contracts/worklet'
 
 export const DECODER_CONFIG: AudioDecoderConfig = { codec: 'opus', sampleRate: SAMPLE_RATE, numberOfChannels: 1 }
+const STEREO_CONFIG: AudioDecoderConfig = { ...DECODER_CONFIG, numberOfChannels: 2 }
 const FRAME_US = (FRAME_SAMPLES * 1_000_000) / SAMPLE_RATE
 const SLOTS = 256
 
@@ -27,6 +30,8 @@ export async function decoderSupported(): Promise<boolean> {
 }
 
 export interface VoiceDecoderOptions {
+  /** 1 (default) or 2: frames come out interleaved L/R. */
+  channels?: 1 | 2
   /** A decoded 20 ms frame. pcm is fresh and may be transferred. */
   onFrame: (seq: number, pcm: Float32Array) => void
   /** The packet for seq decoded to `samples` != FRAME_SAMPLES and was dropped. */
@@ -40,9 +45,14 @@ export class VoiceDecoder {
   /** counter % SLOTS -> seq, recovered from the output timestamp. */
   private readonly seqs = new Int32Array(SLOTS)
   private closed = false
+  readonly channels: 1 | 2
+  /** One decoded plane, before interleaving (stereo only). */
+  private plane: Float32Array | null = null
   stats = { decoded: 0, errors: 0, skipped: 0 }
 
-  constructor(private readonly options: VoiceDecoderOptions) {}
+  constructor(private readonly options: VoiceDecoderOptions) {
+    this.channels = options.channels ?? 1
+  }
 
   /** Number of packets queued inside the decoder. */
   get queueSize(): number {
@@ -78,7 +88,7 @@ export class VoiceDecoder {
       output: (data) => this.onData(data),
       error: (e) => this.fail(e),
     })
-    dec.configure(DECODER_CONFIG)
+    dec.configure(this.channels === 2 ? STEREO_CONFIG : DECODER_CONFIG)
     this.dec = dec
     return dec
   }
@@ -101,8 +111,19 @@ export class VoiceDecoder {
         this.options.onSkip?.(seq, n)
         return
       }
-      const pcm = new Float32Array(n)
-      data.copyTo(pcm, { planeIndex: 0, format: 'f32-planar' })
+      const pcm = new Float32Array(n * this.channels)
+      if (this.channels === 1) {
+        data.copyTo(pcm, { planeIndex: 0, format: 'f32-planar' })
+      } else {
+        // f32-planar is the one conversion every implementation must offer,
+        // so copy plane by plane and interleave. A mono stream plays on both.
+        const plane = (this.plane ??= new Float32Array(FRAME_SAMPLES))
+        const planes = Math.min(2, data.numberOfChannels || 1)
+        for (let c = 0; c < 2; c++) {
+          if (c < planes) data.copyTo(plane, { planeIndex: c, format: 'f32-planar' })
+          for (let i = 0; i < n; i++) pcm[2 * i + c] = plane[i]!
+        }
+      }
       this.stats.decoded++
       this.options.onFrame(seq, pcm)
     } finally {

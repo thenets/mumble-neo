@@ -108,8 +108,11 @@ describe('AudioGraph', () => {
     loadModule()
     await g.ready
     await g.addSpeaker(3, 'bob')
+    expect(nodes.at(-1)!.options).toMatchObject({ outputChannelCount: [1], processorOptions: { session: 3, name: 'bob' } })
     await g.addSpeaker(shareKey(3), 'bob')
-    expect(nodes.at(-1)!.options?.processorOptions).toEqual({ session: 3, name: 'bob', share: true })
+    // Share audio plays in stereo; voice stays mono.
+    expect(nodes.at(-1)!.options).toMatchObject({ outputChannelCount: [2] })
+    expect(nodes.at(-1)!.options?.processorOptions).toEqual({ session: 3, name: 'bob', share: true, channels: 2 })
     g.setLocal(shareKey(3), { volume: 0.5 })
     g.setLocal(3, { muted: true })
     expect(g.speakerGain(shareKey(3))).toBe(0.5)

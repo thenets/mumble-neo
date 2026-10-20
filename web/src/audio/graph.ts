@@ -6,6 +6,7 @@
 //   share audio track -> MediaStreamSource -> 'neo-capture' (stereo) -> (silent sink)
 //   'neo-playback' (one per speaker) -> Gain (volume, local mute, priority
 //       ducking) -> [HRTF Panner when positional] -> master -> output
+//   (voice nodes are mono; share audio nodes are stereo and never panned)
 //
 // Speakers are keyed by session for voice and by shareKey(session) for that
 // sharer's screen share audio, which has its own gain (Engine.setShareVolume)
@@ -211,11 +212,13 @@ export class AudioGraph {
     this.removeSpeaker(key, false)
     const share = typeof key === 'string'
     const session = share ? Number(key.slice(6)) : key
-    const opts: PlaybackProcessorOptions = share ? { session, name, share: true } : { session, name }
+    // Share audio plays in stereo (a mono share is upmixed in the worklet);
+    // voice stays mono, so the panner and ducking see what they always did.
+    const opts: PlaybackProcessorOptions = share ? { session, name, share: true, channels: 2 } : { session, name }
     const node = new AudioWorkletNode(this.ctx, PLAYBACK_PROCESSOR, {
       numberOfInputs: 0,
       numberOfOutputs: 1,
-      outputChannelCount: [1],
+      outputChannelCount: [share ? 2 : 1],
       processorOptions: opts,
     })
     const gain = this.ctx.createGain()

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { PullResampler, PushResampler } from './resample'
+import { PullResampler, PushResampler, StereoPullResampler } from './resample'
 
 function sine(n: number, freq: number, rate: number, phase = 0): Float32Array {
   const a = new Float32Array(n)
@@ -79,5 +79,25 @@ describe('PushResampler', () => {
     r.push(input, input.length, { write: (x) => out.push(x) })
     expect(out.length).toBe(512)
     for (let i = 1; i < 512; i++) expect(out[i]).toBe(input[i - 1])
+  })
+})
+
+describe('StereoPullResampler', () => {
+  it('moves both channels with one position', () => {
+    let k = 0
+    const src = {
+      right: 0,
+      next() {
+        const v = k++
+        this.right = -v
+        return v
+      },
+    }
+    const r = new StereoPullResampler(48000 / 44100)
+    const l = new Float32Array(441)
+    const rr = new Float32Array(441)
+    r.read(l, rr, 0, 441, src)
+    for (let i = 0; i < 441; i++) expect(rr[i]).toBeCloseTo(-l[i]!, 4)
+    expect(Math.abs(k - 480)).toBeLessThanOrEqual(2)
   })
 })

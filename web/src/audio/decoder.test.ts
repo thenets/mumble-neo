@@ -15,8 +15,10 @@ class FakeDecoder {
   state = 'unconfigured'
   decodeQueueSize = 0
   constructor(private readonly init: { output: (d: unknown) => void }) {}
-  configure() {
+  channels = 1
+  configure(c: { numberOfChannels: number }) {
     this.state = 'configured'
+    this.channels = c.numberOfChannels
   }
   decode(chunk: FakeChunk) {
     const n = chunk.data[0]! * 480
@@ -24,7 +26,9 @@ class FakeDecoder {
       this.init.output({
         timestamp: chunk.timestamp,
         numberOfFrames: n,
-        copyTo: (dst: Float32Array) => dst.fill(0.5),
+        numberOfChannels: this.channels,
+        // Plane c holds c + 0.25 (so interleaving is visible).
+        copyTo: (dst: Float32Array, o?: { planeIndex?: number }) => dst.fill(this.channels === 1 ? 0.5 : (o?.planeIndex ?? 0) + 0.25),
         close: () => {},
       }),
     )
@@ -62,5 +66,15 @@ describe('VoiceDecoder', () => {
       [14, 480],
     ])
     expect(d.stats).toMatchObject({ decoded: 2, skipped: 2 })
+  })
+  it('decodes stereo share audio to interleaved L/R frames', async () => {
+    const frames: Float32Array[] = []
+    const d = new VoiceDecoder({ channels: 2, onFrame: (_seq, pcm) => frames.push(pcm) })
+    d.decode(0, Uint8Array.of(2))
+    await new Promise((r) => setTimeout(r, 0))
+    expect(frames).toHaveLength(1)
+    const f = frames[0]!
+    expect(f.length).toBe(1920)
+    expect([f[0], f[1], f[1918], f[1919]]).toEqual([0.25, 1.25, 0.25, 1.25])
   })
 })

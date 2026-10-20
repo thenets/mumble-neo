@@ -140,6 +140,8 @@ export class ShareEngine {
       needSpeaker: (session) => d.side({ t: 'shareSpeaker', session, on: true }),
       releaseSpeaker: (session) => d.side({ t: 'shareSpeaker', session, on: false }),
       onError: (session, e) => console.warn(`engine: share audio ${session}:`, e.message),
+      // Stereo shares decode to stereo; the share playback nodes are always stereo.
+      channels: (session) => (this.shares.get(session)?.audioChannels === 2 ? 2 : 1),
       now,
     })
   }
@@ -194,8 +196,14 @@ export class ShareEngine {
     if (info) this.shares.set(session, info)
     else this.shares.delete(session)
     if (!this.viewers.has(session)) return
-    if (info) this.viewers.update(session, info)
-    else this.dropViewer(session)
+    if (info) {
+      this.viewers.update(session, info)
+      // A restarted share may declare other audio channels: decode afresh.
+      const ch = this.speakers.channels(session)
+      if (ch !== null && ch !== (info.audioChannels === 2 ? 2 : 1)) this.speakers.remove(session)
+    } else {
+      this.dropViewer(session)
+    }
   }
 
   onUserRemoved(session: SessionId): void {

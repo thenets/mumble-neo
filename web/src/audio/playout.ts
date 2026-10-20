@@ -29,13 +29,19 @@
 // past 2x target are trimmed by dropping the lowest-energy queued frames (lost
 // marks first), crossfading across the splice.
 //
+// Stereo (screen share audio): with channels 2 the frames are interleaved L/R
+// and everything above runs on frame time, the same for both channels: one
+// queue, one play head, one drift resampler (StereoPullResampler), one
+// concealer per channel. A mono frame pushed into a stereo buffer plays on
+// both sides. Voice buffers are mono and take exactly the mono path.
+//
 // Pure and allocation-free after construction: frames are copied into a
 // preallocated pool, stats are written into one reused object. Compiles under
 // the app, worker and worklet tsconfigs.
 
 import { FRAME_SAMPLES, SAMPLE_RATE, type PlaybackOut } from '../contracts/worklet'
 import { Concealer } from './plc'
-import { PullResampler, type SampleSource } from './resample'
+import { PullResampler, StereoPullResampler, type StereoSampleSource } from './resample'
 
 export type PlayoutState = 'idle' | 'buffering' | 'playing' | 'draining'
 
@@ -46,6 +52,8 @@ export interface PlayoutOptions {
   minMs?: number
   /** Upper bound of the target delay, ms (default 300). */
   maxMs?: number
+  /** 1 (default, voice) or 2 (share audio: frames interleaved L/R). */
+  channels?: 1 | 2
 }
 
 export interface PlayoutStats {
@@ -104,7 +112,10 @@ function int16(x: number): number {
   return ((x & 0xffff) << 16) >> 16
 }
 
-export class PlayoutBuffer implements SampleSource {
+export class PlayoutBuffer implements StereoSampleSource {
+  readonly channels: 1 | 2
+  /** The right sample of the last next() (stereo; equals it when mono). */
+  right = 0
   private outputRate: number
   private minMs: number
   private maxMs: number
@@ -123,12 +134,16 @@ export class PlayoutBuffer implements SampleSource {
   private cur: Float32Array
   private curSlot = -1
   private curKind = SEG_SILENCE
+  /** Play head in the segment, in frames (sample pairs when stereo). */
   private curPos = FRAME_SAMPLES
-  private readonly scratch = new Float32Array(FRAME_SAMPLES)
-  private readonly zeros = new Float32Array(FRAME_SAMPLES)
+  private readonly scratch: Float32Array
+  private readonly zeros: Float32Array
 
   private readonly plc = new Concealer()
+  /** The right channel's concealer (stereo only). */
+  private readonly plcR: Concealer | null
   private readonly resampler = new PullResampler(1)
+  private readonly stereo: StereoPullResampler | null
 
   private st: PlayoutState = 'idle'
   private ended = false
@@ -169,12 +184,18 @@ export class PlayoutBuffer implements SampleSource {
   }
 
   constructor(options: PlayoutOptions) {
+    const ch = options.channels ?? 1
+    this.channels = ch
+    this.scratch = new Float32Array(FRAME_SAMPLES * ch)
+    this.zeros = new Float32Array(FRAME_SAMPLES * ch)
+    this.plcR = ch === 2 ? new Concealer() : null
+    this.stereo = ch === 2 ? new StereoPullResampler(1) : null
     this.outputRate = options.outputRate
     this.minMs = DEFAULT_MIN_MS
     this.maxMs = DEFAULT_MAX_MS
     this.configure(options.minMs ?? DEFAULT_MIN_MS, options.maxMs ?? DEFAULT_MAX_MS)
     for (let i = 0; i < POOL; i++) {
-      this.pool.push(new Float32Array(FRAME_SAMPLES))
+      this.pool.push(new Float32Array(FRAME_SAMPLES * ch))
       this.free[i] = POOL - 1 - i
     }
     this.freeCount = POOL
@@ -207,22 +228,38 @@ export class PlayoutBuffer implements SampleSource {
     return (samples * 1000) / SAMPLE_RATE
   }
 
-  /** Decoded audio for sequence `seq` arrived at nowMs. */
+  /**
+   * Decoded audio for sequence `seq` arrived at nowMs: FRAME_SAMPLES mono
+   * samples, or (stereo buffer) 2 * FRAME_SAMPLES interleaved L/R. A mono
+   * frame in a stereo buffer is played on both channels.
+   */
   pushPcm(seq: number, pcm: Float32Array, nowMs: number): void {
     if (!this.accept(seq, nowMs)) return
     this.updateJitter(seq, nowMs)
     const slot = this.alloc()
     const frame = this.pool[slot]!
-    const n = Math.min(pcm.length, FRAME_SAMPLES)
+    const size = frame.length
     let e = 0
-    for (let i = 0; i < n; i++) {
-      const v = pcm[i]!
-      frame[i] = v
-      e += v * v
+    if (size !== FRAME_SAMPLES && pcm.length <= FRAME_SAMPLES) {
+      const n = pcm.length
+      for (let i = 0; i < n; i++) {
+        const v = pcm[i]!
+        frame[2 * i] = v
+        frame[2 * i + 1] = v
+        e += 2 * v * v
+      }
+      for (let i = 2 * n; i < size; i++) frame[i] = 0
+    } else {
+      const n = Math.min(pcm.length, size)
+      for (let i = 0; i < n; i++) {
+        const v = pcm[i]!
+        frame[i] = v
+        e += v * v
+      }
+      for (let i = n; i < size; i++) frame[i] = 0
     }
-    for (let i = n; i < FRAME_SAMPLES; i++) frame[i] = 0
     this.kind[slot] = KIND_PCM
-    this.energy[slot] = e / FRAME_SAMPLES
+    this.energy[slot] = e / size
     this.enqueue(slot)
     this.trim()
   }
@@ -252,19 +289,29 @@ export class PlayoutBuffer implements SampleSource {
     this.goIdle()
   }
 
-  /** Render n samples at the output rate into out[0..n). */
-  render(out: Float32Array, n: number, nowMs: number): void {
+  /**
+   * Render n samples at the output rate into out[0..n). A stereo buffer
+   * writes the left channel to out and the right one to right (when given).
+   */
+  render(out: Float32Array, n: number, nowMs: number, right?: Float32Array): void {
     this.now = nowMs
     if (this.st === 'idle' && this.curKind === SEG_SILENCE) {
       out.fill(0, 0, n)
+      right?.fill(0, 0, n)
       return
     }
     // While buffering, start as soon as the queue is ready instead of at the
     // end of the current 20 ms of silence or concealment (the concealer
     // continues mid-segment, so the resume crossfade still lines up).
     if (this.st === 'buffering' && this.curKind !== SEG_REAL && this.ready()) this.curPos = FRAME_SAMPLES
-    this.resampler.step = (SAMPLE_RATE / this.outputRate) * this.adj
-    this.resampler.read(out, 0, n, this)
+    const step = (SAMPLE_RATE / this.outputRate) * this.adj
+    if (this.stereo && right) {
+      this.stereo.step = step
+      this.stereo.read(out, right, 0, n, this)
+    } else {
+      this.resampler.step = step
+      this.resampler.read(out, 0, n, this)
+    }
     this.control(n, nowMs)
   }
 
@@ -283,7 +330,10 @@ export class PlayoutBuffer implements SampleSource {
 
   next(): number {
     if (this.curPos >= FRAME_SAMPLES) this.advance()
-    return this.cur[this.curPos++]!
+    if (this.channels === 1) return this.cur[this.curPos++]!
+    const i = 2 * this.curPos++
+    this.right = this.cur[i + 1]!
+    return this.cur[i]!
   }
 
   // --- internals ---
@@ -296,6 +346,7 @@ export class PlayoutBuffer implements SampleSource {
       this.ended = false
       this.seqValid = false
       this.plc.reset()
+      this.plcR?.reset()
       this.resetWindow()
     } else if (this.ended) {
       // A new spurt after a terminator.
@@ -391,8 +442,9 @@ export class PlayoutBuffer implements SampleSource {
       if (this.kind[slot] === KIND_PCM && this.kind[nextSlot] === KIND_PCM) {
         const from = this.pool[slot]!
         const to = this.pool[nextSlot]!
-        for (let i = 0; i < XFADE; i++) {
-          const w = (i + 1) / (XFADE + 1)
+        const ch = this.channels
+        for (let i = 0; i < XFADE * ch; i++) {
+          const w = (Math.floor(i / ch) + 1) / (XFADE + 1)
           to[i] = to[i]! * w + from[i]! * (1 - w)
         }
       }
@@ -478,13 +530,24 @@ export class PlayoutBuffer implements SampleSource {
       return
     }
     const frame = this.pool[slot]!
+    const plcR = this.plcR
     if (this.plc.concealing) {
       for (let i = 0; i < XFADE; i++) {
         const w = (i + 1) / (XFADE + 1)
-        frame[i] = frame[i]! * w + this.plc.next() * (1 - w)
+        if (plcR) {
+          frame[2 * i] = frame[2 * i]! * w + this.plc.next() * (1 - w)
+          frame[2 * i + 1] = frame[2 * i + 1]! * w + plcR.next() * (1 - w)
+        } else {
+          frame[i] = frame[i]! * w + this.plc.next() * (1 - w)
+        }
       }
     }
-    this.plc.remember(frame)
+    if (plcR) {
+      this.plc.remember(frame, 0, 2)
+      plcR.remember(frame, 1, 2)
+    } else {
+      this.plc.remember(frame)
+    }
     this.cur = frame
     this.curSlot = slot
     this.curKind = SEG_REAL
@@ -493,7 +556,17 @@ export class PlayoutBuffer implements SampleSource {
 
   private conceal(): void {
     this.plc.begin()
-    this.plc.fill(this.scratch, 0, FRAME_SAMPLES)
+    const plcR = this.plcR
+    if (plcR) {
+      plcR.begin()
+      const sc = this.scratch
+      for (let i = 0; i < FRAME_SAMPLES; i++) {
+        sc[2 * i] = this.plc.next()
+        sc[2 * i + 1] = plcR.next()
+      }
+    } else {
+      this.plc.fill(this.scratch, 0, FRAME_SAMPLES)
+    }
     this.cur = this.scratch
     this.curKind = SEG_CONCEAL
     this.s.concealedMs += FRAME_MS
@@ -511,6 +584,7 @@ export class PlayoutBuffer implements SampleSource {
     this.seqValid = false
     this.jitterValid = false
     this.plc.reset()
+    this.plcR?.reset()
     this.resetWindow()
     if (this.curKind === SEG_CONCEAL) this.setSilence()
   }

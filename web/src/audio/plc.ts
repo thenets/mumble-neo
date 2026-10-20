@@ -43,12 +43,25 @@ export class Concealer {
     this.k = 0
   }
 
-  /** Record a frame of real audio that is about to be played. */
-  remember(frame: Float32Array): void {
-    const n = Math.min(frame.length, HIST)
-    this.hist.copyWithin(0, n)
-    this.hist.set(n === frame.length ? frame : frame.subarray(frame.length - n), HIST - n)
-    this.filled = Math.min(HIST, this.filled + n)
+  /**
+   * Record a frame of real audio that is about to be played. A stereo playout
+   * buffer keeps one concealer per channel and passes its interleaved frame
+   * with the channel and a stride of 2.
+   */
+  remember(frame: Float32Array, channel = 0, stride = 1): void {
+    if (stride === 1) {
+      const n = Math.min(frame.length, HIST)
+      this.hist.copyWithin(0, n)
+      this.hist.set(n === frame.length ? frame : frame.subarray(frame.length - n), HIST - n)
+      this.filled = Math.min(HIST, this.filled + n)
+    } else {
+      const total = Math.floor((frame.length - channel + stride - 1) / stride)
+      const n = Math.min(total, HIST)
+      this.hist.copyWithin(0, n)
+      const first = total - n
+      for (let i = 0; i < n; i++) this.hist[HIST - n + i] = frame[channel + (first + i) * stride]!
+      this.filled = Math.min(HIST, this.filled + n)
+    }
     this.active = false
   }
 

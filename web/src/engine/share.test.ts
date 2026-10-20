@@ -83,10 +83,12 @@ class FakeAudioEncoder {
 }
 
 class FakeAudioDecoder {
+  static configs: AudioDecoderConfig[] = []
   state = 'unconfigured'
   decodeQueueSize = 0
   constructor(private readonly init: { output: (d: unknown) => void }) {}
-  configure() {
+  configure(c: AudioDecoderConfig) {
+    FakeAudioDecoder.configs.push(c)
     this.state = 'configured'
   }
   decode(chunk: { timestamp: number }) {
@@ -342,6 +344,8 @@ describe('screen sharing: watching', () => {
     t.deliver(encodeServerShareAudio({ sender: 99, seq: 2, terminator: false, opus: Uint8Array.of(1) })) // not watched
     expect(h.side).toContainEqual({ t: 'shareSpeaker', session: 50, on: true })
     expect(h.side.filter((s) => s.t === 'shareSpeaker')).toHaveLength(1)
+    // alice declared stereo share audio: it is decoded in stereo.
+    expect(FakeAudioDecoder.configs.at(-1)).toMatchObject({ codec: 'opus', numberOfChannels: 2 })
     expect(h.of('talking')).toEqual([])
     expect(h.of('needSpeaker')).toEqual([])
 
