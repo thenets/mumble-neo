@@ -154,3 +154,128 @@ describe('FakeEngine', () => {
     expect(events.at(-1)).toMatchObject({ kind: 'permission', channel: 0, permissions: full & ~0x4, flush: true })
   })
 })
+
+describe('FakeEngine screen sharing', () => {
+  function connected() {
+    const h = setup()
+    const local: string[] = []
+    h.engine.on('localShare', (s) => local.push(s.phase))
+    h.engine.connect({ name: 'Zed' })
+    h.clock.advance(1000)
+    return { ...h, local }
+  }
+  const selfShare = (e: FakeEngine) => e.snapshotUsers().find((u) => u.session === FAKE_SELF_SESSION)?.screenShare ?? null
+
+  it('the snapshot has Alice sharing with audio here and Carol without in Gaming', () => {
+    const { events } = connected()
+    const sync = events[0]
+    if (sync?.kind !== 'sync') throw new Error('no sync')
+    const alice = sync.users.find((u) => u.name === 'Alice')!
+    const carol = sync.users.find((u) => u.name === 'Carol')!
+    expect(alice.screenShare).toMatchObject({ hasAudio: true, audioChannels: 2, codec: 'vp09.00.10.08' })
+    expect(carol.screenShare).toMatchObject({ hasAudio: false, audioChannels: 0 })
+  })
+
+  it('startShare walks starting -> live, announces the share, then toggles audio and stops', async () => {
+    const { engine, clock, events, local } = connected()
+    expect(await engine.shareSupport()).toEqual({ encode: true, decode: true })
+    const started = engine.startShare({ audio: true })
+    clock.advance(200)
+    expect(await started).toEqual({ ok: true })
+    expect(local).toEqual(['starting', 'live'])
+    expect(engine.shareState().local).toMatchObject({ phase: 'live', hasAudio: true, audioCaptured: true })
+    expect(selfShare(engine)).toMatchObject({ hasAudio: true, audioChannels: 2 })
+    expect(events.some((e) => e.kind === 'screenShareStarted')).toBe(true)
+
+    expect((await engine.setShareAudio(false)).ok).toBe(true)
+    expect(selfShare(engine)?.hasAudio).toBe(false)
+    expect(engine.shareState().local).toMatchObject({ phase: 'live', hasAudio: false })
+
+    engine.stopShare()
+    expect(selfShare(engine)).toBeNull()
+    expect(events.at(-1)).toMatchObject({ kind: 'userState', user: { session: FAKE_SELF_SESSION, screenShare: null } })
+    expect(local.at(-1)).toBe('idle')
+    expect(local.filter((p) => p === 'idle')).toHaveLength(1)
+  })
+
+  it('a share captured without audio cannot turn audio on', async () => {
+    const { engine, clock } = connected()
+    const started = engine.startShare({ audio: false })
+    clock.advance(200)
+    await started
+    expect(await engine.setShareAudio(true)).toMatchObject({ ok: false, error: { code: 'invalid-argument' } })
+  })
+
+  it('a refused share reports the error and goes back to idle', async () => {
+    const { engine, clock } = connected()
+    engine.failNextShare('Screen picker cancelled.')
+    const started = engine.startShare({ audio: false })
+    clock.advance(200)
+    expect(await started).toEqual({ ok: false, error: 'Screen picker cancelled.' })
+    expect(engine.shareState().local).toEqual({ phase: 'idle', error: 'Screen picker cancelled.' })
+  })
+
+  it('shareSupport can be lowered; startShare and watch honour it', async () => {
+    const { engine } = connected()
+    engine.setShareSupport({ encode: false, decode: false, reason: 'No VP9 here.' })
+    expect(await engine.startShare({ audio: false })).toEqual({ ok: false, error: 'No VP9 here.' })
+    expect(await engine.watch(2)).toMatchObject({ ok: false })
+  })
+
+  it('watch: only a sharer in your channel; draws, reports stats, records the volume', async () => {
+    const { engine, clock } = connected()
+    expect(await engine.watch(4)).toMatchObject({ ok: false, error: { code: 'invalid-argument' } }) // Carol, other channel
+    expect(await engine.watch(3)).toMatchObject({ ok: false, error: { code: 'not-found' } }) // Bob is not sharing
+    const stats: unknown[] = []
+    engine.on('shareStats', (s) => stats.push(s))
+    expect((await engine.watch(2)).ok).toBe(true)
+    const transferred = { width: 0, height: 0, getContext: () => null } as unknown as OffscreenCanvas
+    engine.attachShareCanvas(2, { transferControlToOffscreen: () => transferred })
+    clock.advance(1100)
+    expect(transferred.width).toBe(1280)
+    expect(stats.at(-1)).toMatchObject({ incoming: { 2: { session: 2, width: 1280, height: 720 } } })
+    engine.setShareVolume(2, { volume: 0.5 })
+    engine.setShareVolume(2, { muted: true })
+    expect(engine.shareState().volumes[2]).toEqual({ volume: 0.5, muted: true })
+    engine.unwatch(2)
+    expect(engine.shareState()).toMatchObject({ watching: [], canvases: [] })
+  })
+
+  it('moving ends your share and your subscriptions; a sharer moving ends theirs', async () => {
+    const { engine, clock, local } = connected()
+    await engine.watch(2)
+    const started = engine.startShare({ audio: false })
+    clock.advance(200)
+    await started
+    await engine.send({ type: 'userState', session: 2, channel: 2 })
+    expect(engine.snapshotUsers().find((u) => u.session === 2)?.screenShare).toBeNull()
+    expect(engine.shareState().watching).toEqual([])
+    await engine.send({ type: 'userState', channel: 2 })
+    expect(selfShare(engine)).toBeNull()
+    expect(local.at(-1)).toBe('idle')
+  })
+
+  it('a reconnect restarts a live share with a new id and drops subscriptions', async () => {
+    const { engine, clock, local } = connected()
+    await engine.watch(2)
+    const started = engine.startShare({ audio: true })
+    clock.advance(200)
+    await started
+    const before = selfShare(engine)!.shareId
+    engine.simulateReconnect(500)
+    expect(local.at(-1)).toBe('starting')
+    expect(engine.shareState().watching).toEqual([])
+    clock.advance(1000)
+    expect(local.at(-1)).toBe('live')
+    expect(selfShare(engine)?.shareId).not.toBe(before)
+    expect(selfShare(engine)?.hasAudio).toBe(true)
+  })
+
+  it('setRemoteShare starts and ends a remote share', () => {
+    const { engine } = connected()
+    engine.setRemoteShare(3, false)
+    expect(engine.snapshotUsers().find((u) => u.session === 3)?.screenShare).toMatchObject({ hasAudio: false })
+    engine.setRemoteShare(3, null)
+    expect(engine.snapshotUsers().find((u) => u.session === 3)?.screenShare).toBeNull()
+  })
+})
