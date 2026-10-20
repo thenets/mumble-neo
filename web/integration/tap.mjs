@@ -77,14 +77,18 @@ export function initScript() {
       const [ctx, name, options] = args
       if (name === 'neo-playback') {
         const po = options?.processorOptions ?? {}
-        const rec = { session: po.session, name: po.name ?? '', node, created: Date.now(), post: null }
+        const rec = { session: po.session, name: po.name ?? '', share: Boolean(po.share), node, created: Date.now(), post: null }
         try {
           rec.preAnalyser = analyse(ctx, node)
         } catch {
           rec.preAnalyser = null
         }
         node.__neoSpeaker = rec
-        tap.speakers[po.session] = rec // the latest node for a session wins
+        // The latest node for a session wins. A sharer's screen audio has a
+        // playback node of its own (processorOptions.share) under the same
+        // session: it is kept apart, so it never stands in for their voice.
+        if (rec.share) (tap.shares ??= {})[po.session] = rec
+        else tap.speakers[po.session] = rec
         tap.nodes.push(rec)
         tap.ctx = ctx
       } else if (name === 'neo-capture') {

@@ -157,6 +157,10 @@ e2e-reconnect: ## The server freezes and restarts mid-call; voice comes back wit
 e2e-admin: ## Bootstrap admin: create a channel, ACL, kick, ban, unban through the dialogs
 	E2E_TARGET=admin-e2e.mjs ./web/integration/run.sh
 
+.PHONY: e2e-screenshare
+e2e-screenshare: ## Real browsers: share, watch, share audio, volumes, refusals, late joiner, server restart
+	E2E_TARGET=screenshare-e2e.mjs ./web/integration/run.sh
+
 e2e-cert: ## WebTransport trusts only the certificate hashes from /api/v1/info
 	E2E_TARGET=cert-e2e.mjs ./web/integration/run.sh
 
@@ -179,7 +183,8 @@ test-unsupported: ## Browsers without WebTransport / an Opus encoder are told so
 	E2E_TARGET=../unsupported-test.mjs ./web/integration/run.sh
 
 E2E_ALL := ../e2e.mjs voice-e2e.mjs default-voice-e2e.mjs reconnect-e2e.mjs admin-e2e.mjs cert-e2e.mjs \
-	../join-test.mjs ../settings-test.mjs ../status-test.mjs ../unsupported-test.mjs
+	../join-test.mjs ../settings-test.mjs ../status-test.mjs ../unsupported-test.mjs \
+	screenshare-e2e.mjs
 
 e2e-all: ## Every browser suite except the speaker recording, each against a fresh server
 	@failed=""; for t in $(E2E_ALL); do \

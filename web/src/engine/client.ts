@@ -723,6 +723,10 @@ export class RpcEngine implements ClientEngine {
       },
       samplePixels: (session, points) => this.call<'shareSample'>((id) => ({ t: 'shareSample', id, session, points })),
       shareAudioLevel: (session) => this.graph?.speakerLevelDb(shareKey(session)) ?? -100,
+      watch: async (session) => {
+        const r = await this.watch(session)
+        return r.ok ? { ok: true } : { ok: false, code: r.error.code, message: r.error.message }
+      },
     }
     if (d?.outgoing) {
       const o = d.outgoing

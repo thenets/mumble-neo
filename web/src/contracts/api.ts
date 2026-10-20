@@ -124,6 +124,11 @@ export interface DebugShare {
   samplePixels(session: SessionId, points: [number, number][]): Promise<number[][] | null>
   /** Live share audio level for session before its gain, dBFS. */
   shareAudioLevel(session: SessionId): number
+  /**
+   * Send ScreenShareWatch for session straight to the server, without the
+   * UI's checks (to prove the server's own refusals); the viewer is not opened.
+   */
+  watch(session: SessionId): Promise<{ ok: boolean; code?: string; message?: string }>
 }
 
 declare global {
