@@ -607,6 +607,12 @@ export class NetSession {
     this.stateVersion = snap.stateVersion
     this.missedPings = 0
     this.stats = LinkStatsZero()
+    // The admin bootstrap token and a key link code are one-time: this join
+    // spent them, and presenting them again would get every reconnect refused.
+    if (this.opts) {
+      delete this.opts.adminToken
+      delete this.opts.linkCode
+    }
     this.setStatus({ phase: 'connected', session: snap.sync.session })
     this.events.emit('sync', snap)
     for (const m of extra) this.dispatch(m)

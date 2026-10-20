@@ -7,7 +7,8 @@
 // Who is sharing is roster state (User.screenShare); the viewer follows it:
 // it closes when the watched share ends, the sharer leaves your channel or
 // you move, and after a reconnect it finds the sharer again by fingerprint
-// (sessions are renumbered) and watches again with a fresh canvas, or closes.
+// (sessions are renumbered) and watches again with a fresh canvas, or closes
+// and opens again when that sharer's share comes back (REWATCH_GRACE_MS).
 // Your own share is restarted by the engine after a reconnect when the
 // capture is still live; the UI only ever shows it live when both the engine
 // (localShare 'live') and the server (your User.screenShare) say so, so a
@@ -100,8 +101,18 @@ async function watchOrClose(engine: AppEngine, u: User): Promise<void> {
   if (uiStore.get().viewing === u.session) setUi({ viewing: null, viewingKey: '' })
 }
 
+/**
+ * After a reconnect the sharer is usually back before their share is (their
+ * engine restarts it only once they are connected again), so a viewer that
+ * finds nobody to show waits this long for the share under the same
+ * fingerprint and then opens on it again.
+ */
+export const REWATCH_GRACE_MS = 30_000
+let rewatch: { key: string; until: number } | null = null
+
 /** Open the viewer on a sharer (replacing whatever it showed). */
 export function startWatching(engine: AppEngine, session: SessionId): void {
+  rewatch = null
   const s = appStore.get()
   const u = s.users.get(session)
   const blocked = watchBlocker(s, session, shareSupportStore.get())
@@ -117,6 +128,7 @@ export function startWatching(engine: AppEngine, session: SessionId): void {
 }
 
 export function stopWatching(engine: AppEngine): void {
+  rewatch = null
   const v = uiStore.get().viewing
   if (v === null) return
   engine.unwatch(v)
@@ -130,10 +142,20 @@ export function stopWatching(engine: AppEngine): void {
  */
 export function followViewer(engine: AppEngine, resync = false): void {
   const ui = uiStore.get()
-  if (ui.viewing === null) return
+  if (ui.viewing === null) {
+    if (!rewatch) return
+    if (Date.now() > rewatch.until) {
+      rewatch = null
+      return
+    }
+    const back = resolveViewing(appStore.get(), -1, rewatch.key)
+    if (back) startWatching(engine, back.session)
+    return
+  }
   const target = resolveViewing(appStore.get(), ui.viewing, ui.viewingKey)
   if (!target) {
     if (!resync) engine.unwatch(ui.viewing)
+    else if (!ui.viewingKey.startsWith('session:')) rewatch = { key: ui.viewingKey, until: Date.now() + REWATCH_GRACE_MS }
     setUi({ viewing: null, viewingKey: '' })
     return
   }
@@ -159,6 +181,7 @@ export async function setSharingAudio(engine: AppEngine, on: boolean): Promise<v
 
 /** Back on the join screen: nothing is shared or watched. */
 export function resetShares(): void {
+  rewatch = null
   localShareStore.set({ phase: 'idle' })
   shareStatsStore.set({ incoming: {} })
   if (uiStore.get().viewing !== null) setUi({ viewing: null, viewingKey: '' })

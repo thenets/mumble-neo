@@ -2594,8 +2594,12 @@ button.live-badge:hover {
   overflow: hidden;
 }
 
-/* The share keeps its aspect ratio inside whatever the split leaves it. */
+/* The share keeps its aspect ratio inside whatever the split leaves it.
+   Out of the flow: as a grid item a canvas sized 100 % takes its height from
+   its intrinsic aspect ratio, overflows a short stage and is cropped. */
 .viewer-canvas {
+  position: absolute;
+  inset: 0;
   display: block;
   width: 100%;
   height: 100%;
