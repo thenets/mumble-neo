@@ -3,8 +3,13 @@
 // MessagePorts over (Engine.attachCapturePort / attachSpeakerPort).
 //
 //   mic MediaStream -> MediaStreamSource -> 'neo-capture' -> (silent sink)
+//   share audio track -> MediaStreamSource -> 'neo-capture' (stereo) -> (silent sink)
 //   'neo-playback' (one per speaker) -> Gain (volume, local mute, priority
 //       ducking) -> [HRTF Panner when positional] -> master -> output
+//
+// Speakers are keyed by session for voice and by shareKey(session) for that
+// sharer's screen share audio, which has its own gain (Engine.setShareVolume)
+// and is never panned.
 //
 // Output device: AudioContext.setSinkId where it exists (Chromium); otherwise
 // master is routed into a MediaStreamAudioDestinationNode played by a hidden
@@ -43,6 +48,16 @@ interface SpeakerNodes {
   panner: PannerNode | null
   volume: number
   muted: boolean
+  /** Share audio: never positional. */
+  share: boolean
+  /** Level tap before the gain, made on first use (debug hook). */
+  analyser: AnalyserNode | null
+}
+
+interface CaptureNodes {
+  source: AudioNode
+  node: AudioWorkletNode
+  sink: GainNode
 }
 
 /**
@@ -59,6 +74,13 @@ function dispose(node: AudioWorkletNode): void {
   }
 }
 
+/** A playback chain: a session's voice, or `share:<session>` for its screen share audio. */
+export type SpeakerKey = number | `share:${number}`
+
+export function shareKey(session: number): `share:${number}` {
+  return `share:${session}`
+}
+
 type SinkContext = AudioContext & { setSinkId?: (id: string | { type: 'none' }) => Promise<void> }
 
 export class AudioGraph {
@@ -66,15 +88,16 @@ export class AudioGraph {
   /** Resolves once both worklet modules are loaded. */
   readonly ready: Promise<void>
   private readonly master: GainNode
-  private readonly speakers = new Map<number, SpeakerNodes>()
-  private capture: { source: AudioNode; node: AudioWorkletNode; sink: GainNode } | null = null
+  private readonly speakers = new Map<SpeakerKey, SpeakerNodes>()
+  private capture: CaptureNodes | null = null
+  private shareCapture: CaptureNodes | null = null
   private positional: boolean
   private priority = new Set<number>()
   private fallback: { dest: MediaStreamAudioDestinationNode; audio: HTMLAudioElement } | null = null
   /** The mixed output as a MediaStream, while something records it. */
   private tap: MediaStreamAudioDestinationNode | null = null
   /** Per-session generation: bumped by removeSpeaker so an addSpeaker still loading gives up. */
-  private speakerGen = new Map<number, number>()
+  private speakerGen = new Map<SpeakerKey, number>()
   private closed = false
 
   /** Call from a user gesture. */
@@ -111,12 +134,42 @@ export class AudioGraph {
   async startCapture(input: MediaStream | AudioNode, options: CaptureProcessorOptions = {}): Promise<MessagePort> {
     await this.ready
     this.stopCapture()
+    this.capture = this.captureNodes(input, { ...options, channels: 1 })
+    return this.capture.node.port
+  }
+
+  stopCapture(): void {
+    const c = this.capture
+    this.capture = null
+    if (c) this.endCapture(c)
+  }
+
+  /**
+   * Feed screen share audio (a getDisplayMedia audio track) into its own
+   * stereo or mono 'neo-capture' node and return the port for the engine,
+   * which sends { t: 'start' }. Independent of the microphone capture.
+   */
+  async startShareCapture(input: MediaStream | AudioNode, channels: 1 | 2): Promise<MessagePort> {
+    await this.ready
+    this.stopShareCapture()
+    this.shareCapture = this.captureNodes(input, { channels })
+    return this.shareCapture.node.port
+  }
+
+  stopShareCapture(): void {
+    const c = this.shareCapture
+    this.shareCapture = null
+    if (c) this.endCapture(c)
+  }
+
+  private captureNodes(input: MediaStream | AudioNode, options: CaptureProcessorOptions): CaptureNodes {
     const source = input instanceof MediaStream ? this.ctx.createMediaStreamSource(input) : input
+    const channels = options.channels ?? 1
     const node = new AudioWorkletNode(this.ctx, CAPTURE_PROCESSOR, {
       numberOfInputs: 1,
       numberOfOutputs: 1,
       outputChannelCount: [1],
-      channelCount: 1,
+      channelCount: channels,
       channelCountMode: 'explicit',
       channelInterpretation: 'speakers',
       processorOptions: options,
@@ -128,14 +181,10 @@ export class AudioGraph {
     source.connect(node)
     node.connect(sink)
     sink.connect(this.ctx.destination)
-    this.capture = { source, node, sink }
-    return node.port
+    return { source, node, sink }
   }
 
-  stopCapture(): void {
-    const c = this.capture
-    if (!c) return
-    this.capture = null
+  private endCapture(c: CaptureNodes): void {
     try {
       c.source.disconnect(c.node)
     } catch {
@@ -154,13 +203,15 @@ export class AudioGraph {
    * Resolves null when removeSpeaker(session) (or close) ran while the
    * worklet modules were still loading: no node is built then.
    */
-  async addSpeaker(session: number, name = ''): Promise<MessagePort | null> {
-    const gen = (this.speakerGen.get(session) ?? 0) + 1
-    this.speakerGen.set(session, gen)
+  async addSpeaker(key: SpeakerKey, name = ''): Promise<MessagePort | null> {
+    const gen = (this.speakerGen.get(key) ?? 0) + 1
+    this.speakerGen.set(key, gen)
     await this.ready
-    if (this.closed || this.speakerGen.get(session) !== gen) return null
-    this.removeSpeaker(session, false)
-    const opts: PlaybackProcessorOptions = { session, name }
+    if (this.closed || this.speakerGen.get(key) !== gen) return null
+    this.removeSpeaker(key, false)
+    const share = typeof key === 'string'
+    const session = share ? Number(key.slice(6)) : key
+    const opts: PlaybackProcessorOptions = share ? { session, name, share: true } : { session, name }
     const node = new AudioWorkletNode(this.ctx, PLAYBACK_PROCESSOR, {
       numberOfInputs: 0,
       numberOfOutputs: 1,
@@ -169,29 +220,61 @@ export class AudioGraph {
     })
     const gain = this.ctx.createGain()
     node.connect(gain)
-    const s: SpeakerNodes = { node, gain, panner: null, volume: 1, muted: false }
-    this.speakers.set(session, s)
+    const s: SpeakerNodes = { node, gain, panner: null, volume: 1, muted: false, share, analyser: null }
+    this.speakers.set(key, s)
     this.route(s)
-    this.applyGain(session, s, true)
+    this.applyGain(key, s, true)
     return node.port
   }
 
-  /** Disconnect session's chain (engine releaseSpeaker, or the user left). */
-  removeSpeaker(session: number, cancelPending = true): void {
-    if (cancelPending) this.speakerGen.set(session, (this.speakerGen.get(session) ?? 0) + 1)
-    const s = this.speakers.get(session)
+  /** Disconnect a chain (engine releaseSpeaker, or the user left). */
+  removeSpeaker(key: SpeakerKey, cancelPending = true): void {
+    if (cancelPending) this.speakerGen.set(key, (this.speakerGen.get(key) ?? 0) + 1)
+    const s = this.speakers.get(key)
     if (!s) return
-    this.speakers.delete(session)
+    this.speakers.delete(key)
     s.node.disconnect()
     s.gain.disconnect()
     s.panner?.disconnect()
+    s.analyser?.disconnect()
     dispose(s.node)
   }
 
-  /** The node after session's gain/panner, e.g. for an AnalyserNode tap. */
-  speakerOutput(session: number): AudioNode | null {
-    const s = this.speakers.get(session)
+  /** The node after a chain's gain/panner, e.g. for an AnalyserNode tap. */
+  speakerOutput(key: SpeakerKey): AudioNode | null {
+    const s = this.speakers.get(key)
     return s ? (s.panner ?? s.gain) : null
+  }
+
+  /** Whether a chain exists. */
+  hasSpeaker(key: SpeakerKey): boolean {
+    return this.speakers.has(key)
+  }
+
+  /** The gain a chain is heading for (volume, mute and ducking applied); null without one. */
+  speakerGain(key: SpeakerKey): number | null {
+    const s = this.speakers.get(key)
+    return s ? this.gainOf(key, s) : null
+  }
+
+  /**
+   * RMS level of what a chain's worklet plays, before its gain, dBFS (-100
+   * when silent or absent). The first call adds the tap. Debug hook only.
+   */
+  speakerLevelDb(key: SpeakerKey): number {
+    const s = this.speakers.get(key)
+    if (!s) return -100
+    if (!s.analyser) {
+      s.analyser = this.ctx.createAnalyser()
+      s.analyser.fftSize = 2048
+      s.node.connect(s.analyser)
+    }
+    const buf = new Float32Array(s.analyser.fftSize)
+    s.analyser.getFloatTimeDomainData(buf)
+    let sum = 0
+    for (const x of buf) sum += x * x
+    const rms = Math.sqrt(sum / buf.length)
+    return rms > 0 ? Math.max(-100, 20 * Math.log10(rms)) : -100
   }
 
   /** The bus every speaker is mixed into. */
@@ -200,12 +283,12 @@ export class AudioGraph {
   }
 
   /** Local volume (linear, 1 = unchanged) and/or local mute. */
-  setLocal(session: number, v: { volume?: number; muted?: boolean }): void {
-    const s = this.speakers.get(session)
+  setLocal(key: SpeakerKey, v: { volume?: number; muted?: boolean }): void {
+    const s = this.speakers.get(key)
     if (!s) return
     if (v.volume !== undefined) s.volume = Math.max(0, v.volume)
     if (v.muted !== undefined) s.muted = v.muted
-    this.applyGain(session, s)
+    this.applyGain(key, s)
   }
 
   /**
@@ -308,6 +391,7 @@ export class AudioGraph {
     if (this.closed) return
     this.closed = true
     this.stopCapture()
+    this.stopShareCapture()
     this.closeOutputStream()
     for (const id of [...this.speakers.keys()]) this.removeSpeaker(id)
     if (this.fallback) {
@@ -322,7 +406,7 @@ export class AudioGraph {
   private route(s: SpeakerNodes): void {
     s.gain.disconnect()
     s.panner?.disconnect()
-    if (this.positional) {
+    if (this.positional && !s.share) {
       s.panner ??= new PannerNode(this.ctx, {
         panningModel: 'HRTF',
         distanceModel: 'inverse',
@@ -338,9 +422,14 @@ export class AudioGraph {
     }
   }
 
-  private applyGain(session: number, s: SpeakerNodes, immediate = false): void {
-    const ducked = this.priority.size > 0 && !this.priority.has(session)
-    const g = s.muted ? 0 : s.volume * (ducked ? DUCK_GAIN : 1)
+  private gainOf(key: SpeakerKey, s: SpeakerNodes): number {
+    // Share audio is ducked like everyone else while a priority speaker talks.
+    const ducked = this.priority.size > 0 && (typeof key === 'string' || !this.priority.has(key))
+    return s.muted ? 0 : s.volume * (ducked ? DUCK_GAIN : 1)
+  }
+
+  private applyGain(key: SpeakerKey, s: SpeakerNodes, immediate = false): void {
+    const g = this.gainOf(key, s)
     if (immediate) s.gain.gain.value = g
     else s.gain.gain.setTargetAtTime(g, this.ctx.currentTime, GLIDE_S)
   }

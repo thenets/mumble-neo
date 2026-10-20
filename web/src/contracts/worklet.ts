@@ -19,18 +19,25 @@ export const SAMPLE_RATE = 48000
 export interface CaptureProcessorOptions {
   /** Samples per emitted frame at 48 kHz (default FRAME_SAMPLES). */
   frameSamples?: number
+  /**
+   * 1 (default, the microphone: inputs are downmixed) or 2 (screen share
+   * audio): frames are then interleaved L/R, 2 * frameSamples long.
+   */
+  channels?: 1 | 2
 }
 
 /** processorOptions for new AudioWorkletNode(ctx, PLAYBACK_PROCESSOR, ...). */
 export interface PlaybackProcessorOptions {
   session: number
   name: string
+  /** This node plays session's screen share audio, not their voice. */
+  share?: boolean
 }
 
-/** Capture worklet -> worker: one 48 kHz mono frame (resampled from the context rate if needed). */
+/** Capture worklet -> worker: one 48 kHz frame (resampled from the context rate if needed). */
 export type CaptureOut = {
   t: 'frame'
-  /** FRAME_SAMPLES samples, transferred. */
+  /** FRAME_SAMPLES samples per channel (interleaved when stereo), transferred. */
   pcm: Float32Array
   /** Frame RMS level, dBFS. */
   db: number

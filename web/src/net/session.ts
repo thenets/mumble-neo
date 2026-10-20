@@ -14,6 +14,9 @@
 // - Ping every 5 s (control Ping with datagram stats + a ping datagram);
 //   3 unanswered pings count as a lost session.
 // - request() correlates req ids with the typed reply or Result.
+// - Screen sharing (section 9): Hello carries the "screen-share-v1"
+//   capability, share audio rides datagram type 2 (or the fallback stream
+//   when too big), and 0x14 video streams surface as 'videoStream'.
 //
 // No DOM: runs in the engine Worker.
 
@@ -23,15 +26,19 @@ import type { ConnectOptions, ConnectionStatus } from '../contracts/engine'
 import { CLOSE_REMOVE_BASE, errorFromClose, errorFromReject, isFatal, type ClientError } from '../contracts/errors'
 import {
   DGRAM_TYPE_PING,
+  DGRAM_TYPE_SHARE_AUDIO,
   DGRAM_TYPE_VOICE,
   MAX_VOICE_DATAGRAM,
   datagramType,
   decodePing,
+  decodeServerShareAudio,
   decodeServerVoice,
+  encodeClientShareAudio,
   encodeClientVoice,
   encodePing,
   type IncomingVoice,
   type OutgoingVoice,
+  type ShareAudioFrame,
 } from './datagram'
 import { Emitter } from './emitter'
 import { FrameError, encodeMessageFrame } from './framing'
@@ -51,10 +58,13 @@ import {
   type ServerSync,
   type UserState,
 } from './proto/gen/neo/v1/neo_pb'
-import { openSession, type Dialer, type Transport } from './transport'
+import { VIDEO_RESET_ENDED, openSession, type Dialer, type Transport, type VideoRecvStream, type VideoSendStream } from './transport'
 
 export const PROTO_MAJOR = 1
 export const PROTO_MINOR = 0
+
+/** Hello.capabilities: this client speaks screen sharing (docs/protocol.md section 9). */
+export const CAP_SCREEN_SHARE = 'screen-share-v1'
 
 /** The atomic snapshot that ends every successful (re)connect. */
 export interface SyncSnapshot {
@@ -86,6 +96,9 @@ export interface LinkStats {
   voiceDropped: number
   /** Whether the last voice frame went over the fallback stream. */
   fallbackStream: boolean
+  /** Share audio frames sent (datagram or fallback) and dropped. */
+  shareAudioSent: number
+  shareAudioDropped: number
   /** The last Pong (server's view of your datagrams). */
   pong?: Pong
 }
@@ -102,6 +115,10 @@ export interface SessionEvents {
   message: ServerMessage
   /** A decoded s->c voice frame (from a datagram or the fallback stream). */
   voice: IncomingVoice
+  /** A decoded s->c share audio frame (type 2, datagram or fallback stream). */
+  shareAudio: ShareAudioFrame
+  /** A s->c video stream (0x14) after its kind byte; the listener owns it (read or cancel). */
+  videoStream: VideoRecvStream
   /** After each Pong. */
   link: LinkStats
 }
@@ -122,6 +139,8 @@ export interface SessionDeps {
   /** Datagram quality from the engine's reorder stage, sent in Ping. */
   voiceQuality?: () => { lost: number; late: number; reordered: number }
   client?: { name?: string; version?: string; os?: string }
+  /** Hello.capabilities (default [CAP_SCREEN_SHARE]). */
+  capabilities?: string[]
   /** [0,1); jitter source. */
   random?: () => number
   /** Wall clock, ms since epoch (retryAt). */
@@ -317,6 +336,36 @@ export class NetSession {
     return ok
   }
 
+  /**
+   * Send a share audio frame (type 2): a datagram when it fits, else the
+   * fallback stream. Dropped (false) under backpressure, never queued.
+   */
+  sendShareAudio(v: Omit<ShareAudioFrame, 'sender'>): boolean {
+    const t = this.transport()
+    if (!t) return false
+    const bytes = encodeClientShareAudio(v)
+    const limit = Math.min(MAX_VOICE_DATAGRAM, t.maxDatagramSize)
+    let ok: boolean
+    if (t.maxDatagramSize > 0 && bytes.length <= limit) {
+      ok = t.sendDatagram(bytes)
+      if (ok) this.stats.datagramsSent++
+    } else {
+      ok = t.sendFallback(bytes)
+    }
+    if (ok) this.stats.shareAudioSent++
+    else this.stats.shareAudioDropped++
+    return ok
+  }
+
+  /**
+   * Open a 0x04 video stream for one GOP (header includes the kind byte).
+   * null when not connected. See Transport.openVideoStream.
+   */
+  openVideoStream(header: Uint8Array<ArrayBuffer>, budget: number): VideoSendStream | null {
+    const t = this.transport()
+    return t ? t.openVideoStream(header, budget) : null
+  }
+
   /** Drop every listener (the engine is going away). */
   dispose(): void {
     this.disconnect()
@@ -379,6 +428,7 @@ export class NetSession {
     this.t = null
     if (t) {
       t.onDatagram(() => undefined)
+      t.onVideoStream(null)
       try {
         t.control.abort()
       } catch {
@@ -414,6 +464,7 @@ export class NetSession {
       }
       this.t = t
       t.onDatagram((d) => this.onDatagram(epoch, d))
+      t.onVideoStream((v) => this.onVideoStream(epoch, v))
       void t.closed.then((err) => this.lost(epoch, err))
 
       this.setStatus({ phase: 'authenticating', attempt })
@@ -429,6 +480,7 @@ export class NetSession {
           clientVersion: client.version ?? '',
           os: client.os ?? '',
           maxDatagramSize: Math.min(t.maxDatagramSize, MAX_VOICE_DATAGRAM),
+          capabilities: this.deps.capabilities ?? [CAP_SCREEN_SHARE],
         },
       })
       const hello = await this.readMsg(t, epoch)
@@ -694,6 +746,11 @@ export class NetSession {
       if (!v) return
       this.stats.datagramsRecv++
       this.events.emit('voice', v)
+    } else if (type === DGRAM_TYPE_SHARE_AUDIO) {
+      const a = decodeServerShareAudio(d)
+      if (!a) return
+      this.stats.datagramsRecv++
+      this.events.emit('shareAudio', a)
     } else if (type === DGRAM_TYPE_PING) {
       const sent = decodePing(d)
       if (sent === null) return
@@ -710,6 +767,14 @@ export class NetSession {
       }
     }
   }
+
+  private onVideoStream(epoch: number, v: VideoRecvStream): void {
+    if (epoch !== this.epoch || !this.synced || !this.events.has('videoStream')) {
+      v.cancel(VIDEO_RESET_ENDED)
+      return
+    }
+    this.events.emit('videoStream', v)
+  }
 }
 
 class SessionEnded extends Error {
@@ -721,7 +786,15 @@ class SessionEnded extends Error {
 }
 
 function LinkStatsZero(): LinkStats {
-  return { datagramsSent: 0, datagramsRecv: 0, fallbackSent: 0, voiceDropped: 0, fallbackStream: false }
+  return {
+    datagramsSent: 0,
+    datagramsRecv: 0,
+    fallbackSent: 0,
+    voiceDropped: 0,
+    fallbackStream: false,
+    shareAudioSent: 0,
+    shareAudioDropped: 0,
+  }
 }
 
 export type { ClientMessage, ServerMessage }

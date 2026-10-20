@@ -5,11 +5,15 @@ import {
   CONTEXT_WHISPER,
   contextName,
   datagramType,
+  decodeClientShareAudio,
   decodeClientVoice,
   decodePing,
+  decodeServerShareAudio,
   decodeServerVoice,
+  encodeClientShareAudio,
   encodeClientVoice,
   encodePing,
+  encodeServerShareAudio,
   encodeServerVoice,
   seqAdd,
   seqBefore,
@@ -97,6 +101,42 @@ describe('datagram: s->c voice', () => {
         decodePing(b)
       }).not.toThrow()
     }
+  })
+})
+
+describe('datagram: share audio (type 2)', () => {
+  it('has the documented c->s layout', () => {
+    const d = encodeClientShareAudio({ seq: 0x1234, terminator: false, opus: Uint8Array.of(0xaa) })
+    expect(hex(d)).toBe('20' + '1234' + 'aa')
+    expect(datagramType(d)).toBe(2)
+    expect(encodeClientShareAudio({ seq: 1, terminator: true, opus: new Uint8Array(0) })[0]).toBe(0x21)
+  })
+
+  it('has the documented s->c layout', () => {
+    const d = encodeServerShareAudio({ sender: 300, seq: 0xbeef, terminator: true, opus: Uint8Array.of(1, 2) })
+    expect(hex(d)).toBe('21' + 'ac02' + 'beef' + '0102')
+  })
+
+  it('round trips both directions', () => {
+    const c = decodeClientShareAudio(encodeClientShareAudio({ seq: 65535, terminator: true, opus: Uint8Array.of(9, 8) }))!
+    expect(c).toMatchObject({ seq: 65535, terminator: true })
+    expect(c.opus).toEqual(Uint8Array.of(9, 8))
+    const s = decodeServerShareAudio(encodeServerShareAudio({ sender: 7, seq: 2, terminator: false, opus: Uint8Array.of(5) }))!
+    expect(s).toMatchObject({ sender: 7, seq: 2, terminator: false })
+    expect(s.opus).toEqual(Uint8Array.of(5))
+  })
+
+  it('rejects malformed share audio', () => {
+    expect(decodeServerShareAudio(Uint8Array.of(0x20, 1, 0))).toBeNull() // short seq
+    expect(decodeServerShareAudio(Uint8Array.of(0x22, 1, 0, 0))).toBeNull() // P is reserved here
+    expect(decodeServerShareAudio(Uint8Array.of(0x24, 1, 0, 0))).toBeNull()
+    expect(decodeServerShareAudio(Uint8Array.of(0x28, 1, 0, 0))).toBeNull()
+    expect(decodeServerShareAudio(Uint8Array.of(0x00, 0, 1, 0, 0))).toBeNull() // voice type
+    expect(decodeServerShareAudio(Uint8Array.of(0x20, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01, 0, 0))).toBeNull() // varint overflow
+    expect(decodeServerShareAudio(Uint8Array.of(0x20, 0x80, 0x80, 0x80))).toBeNull() // truncated varint
+    expect(decodeClientShareAudio(Uint8Array.of(0x20, 0))).toBeNull()
+    expect(decodeClientShareAudio(Uint8Array.of(0x22, 0, 0))).toBeNull()
+    expect(decodeClientShareAudio(Uint8Array.of(0x10, 0, 0))).toBeNull()
   })
 })
 

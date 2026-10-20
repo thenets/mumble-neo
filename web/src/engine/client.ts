@@ -10,7 +10,13 @@
 //     node per speaker on needSpeaker);
 //   - local volume/mute on the speaker gain, priority-speaker ducking and
 //     positional panning;
-//   - online / visibilitychange -> wake() (reconnect at once).
+//   - online / visibilitychange -> wake() (reconnect at once);
+//   - screen capture: getDisplayMedia, the video track's frames handed to
+//     the worker (a transferred MediaStreamTrackProcessor readable, or
+//     VideoFrames from a hidden <video> without it), the share audio track
+//     into its own capture worklet, viewers' canvases transferred as
+//     OffscreenCanvas, and one playback node per watched share's audio
+//     (gain = setShareVolume).
 //
 // `?engine=main` runs the worker module on the main thread instead (debug).
 //
@@ -19,7 +25,10 @@
 
 import { installPublicApi } from '../api/public'
 import { closeMicrophone, openMicrophone, setAutoGain } from '../audio/devices'
-import { AudioGraph } from '../audio/graph'
+import { AudioGraph, shareKey } from '../audio/graph'
+import { probeShare, type ShareProbeEnv } from '../compat/probe'
+import type { DebugShare } from '../contracts/api'
+import type { ScreenShareConfig } from '../contracts/domain'
 import type { ClientCommand, CommandResult, ScreenShareUpdateCommand, ScreenShareWatchCommand } from '../contracts/commands'
 import type { SessionId, Vec3 } from '../contracts/domain'
 import type {
@@ -35,6 +44,7 @@ import type {
   PlayoutSettings,
   PositionUpdate,
   TransmitState,
+  LocalShareState,
   ShareCanvas,
   ShareStartOptions,
   ShareSupport,
@@ -43,6 +53,18 @@ import type {
 import { Emitter } from '../net/emitter'
 import { installDebugHook } from './debug'
 import type { Endpoint, FromWorker, ReplyValues, RpcError, ToWorker } from './rpc'
+import type { ShareCapture, ShareDebugInfo, ShareSide } from './share'
+
+/** A screen capture this thread holds while it is shared. */
+interface LocalCapture {
+  gen: number
+  stream: MediaStream
+  video: MediaStreamTrack
+  audio: MediaStreamTrack | null
+  stopFallback: (() => void) | null
+}
+
+type DisplaySource = (o: ShareStartOptions) => Promise<MediaStream>
 
 export interface CreateEngineOptions {
   /** 'worker' (default) or 'main' (also selected by ?engine=main). */
@@ -89,6 +111,17 @@ export class RpcEngine implements ClientEngine {
   /** connect() was called and the worker has not reported a non-idle phase yet. */
   private starting = false
   private readonly cleanups: (() => void)[] = []
+  // ---- screen sharing ----
+  private capture: LocalCapture | null = null
+  private shareGen = 0
+  private shareSupportP: Promise<ShareSupport> | null = null
+  private shareCfg: ScreenShareConfig | null = null
+  private localShare: LocalShareState = { phase: 'idle' }
+  private readonly shareVol = new Map<SessionId, ShareVolume>()
+  private readonly shareSpeakerGen = new Map<SessionId, number>()
+  private shareDebug: ShareDebugInfo | null = null
+  /** Debug hook: replaces getDisplayMedia. */
+  private displaySource: DisplaySource | null = null
 
   constructor(
     private readonly ep: Endpoint,
@@ -138,8 +171,30 @@ export class RpcEngine implements ClientEngine {
       else p.reject(m.error)
       return
     }
+    if (m.t !== 'event') {
+      this.onShareSide(m)
+      return
+    }
     this.observe(m)
     this.events.emit(m.k, m.e as never)
+  }
+
+  private onShareSide(m: ShareSide): void {
+    switch (m.t) {
+      case 'shareSpeaker':
+        if (m.on) void this.addShareSpeaker(m.session)
+        else {
+          this.shareSpeakerGen.set(m.session, (this.shareSpeakerGen.get(m.session) ?? 0) + 1)
+          this.graph?.removeSpeaker(shareKey(m.session))
+        }
+        break
+      case 'shareEnded':
+        if (this.capture?.gen === m.gen) this.endCapture()
+        break
+      case 'shareDebug':
+        this.shareDebug = m.d
+        break
+    }
   }
 
   /** Main-thread side effects of engine events. */
@@ -165,10 +220,14 @@ export class RpcEngine implements ClientEngine {
           this.talking.clear()
           this.local.clear()
           for (const u of ev.users) this.users.set(u.session, { name: u.name, priority: u.prioritySpeaker })
+          // Session ids are new: the UI sets share volumes again after each watch.
+          this.shareVol.clear()
+          this.shareCfg = ev.config.screenShare
           this.suggestPositional = ev.config.suggestPositional
           this.applyPositional()
           this.applyPriority()
         } else if (ev.kind === 'config') {
+          this.shareCfg = ev.config.screenShare
           this.suggestPositional = ev.config.suggestPositional
           this.applyPositional()
         } else if (ev.kind === 'userState') {
@@ -196,6 +255,9 @@ export class RpcEngine implements ClientEngine {
       case 'releaseSpeaker':
         this.speakerGen.set(m.e.session, (this.speakerGen.get(m.e.session) ?? 0) + 1)
         this.graph?.removeSpeaker(m.e.session)
+        break
+      case 'localShare':
+        this.localShare = m.e
         break
       case 'positions':
         if (this.graph && this.positional()) {
@@ -415,30 +477,315 @@ export class RpcEngine implements ClientEngine {
     }
   }
 
-  // Screen sharing: placeholder until the web engine lane implements it.
-  async shareSupport(): Promise<ShareSupport> {
-    return { encode: false, decode: false, reason: 'Screen sharing is not implemented yet.' }
+  // ─── screen sharing ─────────────────────────────────────────────────────
+
+  shareSupport(): Promise<ShareSupport> {
+    this.shareSupportP ??= probeShare(shareProbeEnv(this.displaySource !== null))
+    return this.shareSupportP
   }
 
-  async startShare(_o: ShareStartOptions): Promise<{ ok: true } | { ok: false; error: string }> {
-    return { ok: false, error: 'Screen sharing is not implemented yet.' }
+  async startShare(o: ShareStartOptions): Promise<{ ok: true } | { ok: false; error: string }> {
+    if (this.disposed) return { ok: false, error: 'The engine was disposed.' }
+    if (this.current.phase !== 'connected') return { ok: false, error: 'Not connected.' }
+    const support = await this.shareSupport()
+    if (!support.encode) return { ok: false, error: support.reason ?? 'This browser cannot share its screen.' }
+    this.endCapture()
+    const gen = ++this.shareGen
+    const idle = (error?: string) => {
+      if (gen !== this.shareGen) return
+      this.localShare = error ? { phase: 'idle', error } : { phase: 'idle' }
+      this.events.emit('localShare', this.localShare)
+    }
+    this.localShare = { phase: 'starting' }
+    this.events.emit('localShare', this.localShare)
+    let stream: MediaStream
+    try {
+      stream = await this.openDisplay(o)
+    } catch (e) {
+      const name = (e as { name?: string })?.name
+      if (name === 'NotAllowedError' || name === 'AbortError') {
+        idle()
+        return { ok: false, error: 'Screen sharing was cancelled.' }
+      }
+      const error = `Could not capture the screen: ${e instanceof Error ? e.message : String(e)}`
+      idle(error)
+      return { ok: false, error }
+    }
+    const video = stream.getVideoTracks()[0]
+    if (gen !== this.shareGen || this.disposed || !video) {
+      for (const t of stream.getTracks()) t.stop()
+      if (!video) idle('The capture has no video.')
+      return { ok: false, error: video ? 'Superseded by another share.' : 'The capture has no video.' }
+    }
+    try {
+      video.contentHint = 'detail'
+    } catch {
+      // read-only in some browsers
+    }
+    let audio = stream.getAudioTracks()[0] ?? null
+    if (audio && !o.audio) {
+      audio.stop()
+      audio = null
+    }
+    const cap: LocalCapture = { gen, stream, video, audio, stopFallback: null }
+    this.capture = cap
+    video.addEventListener('ended', () => {
+      if (this.capture === cap) this.stopShare()
+    })
+    const transfer: Transferable[] = []
+    let audioPort: MessagePort | undefined
+    let channels: 1 | 2 = 2
+    if (audio && this.graph) {
+      channels = (audio.getSettings().channelCount ?? 2) >= 2 ? 2 : 1
+      try {
+        audioPort = await this.graph.startShareCapture(new MediaStream([audio]), channels)
+        transfer.push(audioPort)
+      } catch (e) {
+        console.warn('mumble-neo: no share audio', e)
+      }
+    }
+    let readable: ReadableStream<VideoFrame> | null = null
+    const Processor = (globalThis as { MediaStreamTrackProcessor?: new (o: { track: MediaStreamTrack }) => { readable: ReadableStream<VideoFrame> } })
+      .MediaStreamTrackProcessor
+    if (Processor) {
+      readable = new Processor({ track: video }).readable
+      transfer.push(readable as unknown as Transferable)
+    } else {
+      cap.stopFallback = this.fallbackFrames(video, gen)
+    }
+    const st = video.getSettings()
+    const c: ShareCapture = {
+      video: readable,
+      width: st.width ?? 0,
+      height: st.height ?? 0,
+      fps: st.frameRate ?? 0,
+      audioChannels: audioPort ? channels : 0,
+      audio: audioPort !== undefined,
+      gen,
+      ...(audioPort ? { audioPort } : {}),
+    }
+    let r: { ok: true } | { ok: false; error: string }
+    try {
+      r = await this.call<'startShare'>((id) => ({ t: 'startShare', id, c }), transfer)
+    } catch (e) {
+      r = { ok: false, error: (e as RpcError).message ?? String(e) }
+    }
+    if (!r.ok && this.capture === cap) this.endCapture()
+    return r
   }
 
-  stopShare(): void {}
-
-  async setShareAudio(_on: boolean): Promise<CommandResult<ScreenShareUpdateCommand>> {
-    return { ok: false, error: { code: 'unimplemented', message: 'Screen sharing is not implemented yet.' } }
+  /** getDisplayMedia with the options the plan asks for (or the debug hook's source). */
+  private openDisplay(o: ShareStartOptions): Promise<MediaStream> {
+    if (this.displaySource) return this.displaySource(o)
+    const md = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined
+    if (!md?.getDisplayMedia) return Promise.reject(new Error('This browser cannot capture the screen.'))
+    const supported = (md.getSupportedConstraints?.() ?? {}) as Record<string, boolean | undefined>
+    const audio: Record<string, unknown> = { suppressLocalAudioPlayback: false }
+    // Do not capture this tab's own output (everyone's voices) along with the screen.
+    if (supported.restrictOwnAudio) audio.restrictOwnAudio = true
+    const opts = {
+      video: { frameRate: { ideal: this.shareCfg?.maxFps || 30 } },
+      audio: o.audio ? audio : false,
+      systemAudio: 'include',
+      selfBrowserSurface: 'exclude',
+    }
+    return md.getDisplayMedia(opts as DisplayMediaStreamOptions)
   }
 
-  async watch(_session: SessionId): Promise<CommandResult<ScreenShareWatchCommand>> {
-    return { ok: false, error: { code: 'unimplemented', message: 'Screen sharing is not implemented yet.' } }
+  /** Without MediaStreamTrackProcessor: frames from a hidden <video> of the capture, one message each. */
+  private fallbackFrames(track: MediaStreamTrack, gen: number): () => void {
+    const v = document.createElement('video')
+    v.muted = true
+    v.playsInline = true
+    v.style.cssText = 'position:fixed;left:-10px;top:-10px;width:1px;height:1px;opacity:0;pointer-events:none'
+    v.srcObject = new MediaStream([track])
+    document.body.appendChild(v)
+    void v.play().catch(() => undefined)
+    let stopped = false
+    const onFrame = () => {
+      if (stopped) return
+      try {
+        const frame = new VideoFrame(v, { timestamp: Math.round(performance.now() * 1000) })
+        this.post({ t: 'shareFrame', frame, gen }, [frame as unknown as Transferable])
+      } catch {
+        // no frame yet
+      }
+      v.requestVideoFrameCallback(onFrame)
+    }
+    v.requestVideoFrameCallback(onFrame)
+    return () => {
+      stopped = true
+      v.pause()
+      v.srcObject = null
+      v.remove()
+    }
   }
 
-  unwatch(_session: SessionId): void {}
+  /** Release this thread's side of the capture (tracks, audio node, fallback). */
+  private endCapture(): void {
+    const cap = this.capture
+    if (!cap) return
+    this.capture = null
+    cap.stopFallback?.()
+    for (const t of cap.stream.getTracks()) t.stop()
+    this.graph?.stopShareCapture()
+  }
 
-  attachShareCanvas(_session: SessionId, _canvas: ShareCanvas): void {}
+  stopShare(): void {
+    this.shareGen++
+    this.post({ t: 'stopShare' })
+    this.endCapture()
+  }
 
-  setShareVolume(_session: SessionId, _v: ShareVolume): void {}
+  async setShareAudio(on: boolean): Promise<CommandResult<ScreenShareUpdateCommand>> {
+    try {
+      return await this.call<'setShareAudio'>((id) => ({ t: 'setShareAudio', id, on }))
+    } catch (e) {
+      return { ok: false, error: { code: 'disconnected', message: (e as RpcError).message ?? String(e) } }
+    }
+  }
+
+  async watch(session: SessionId): Promise<CommandResult<ScreenShareWatchCommand>> {
+    try {
+      return await this.call<'watch'>((id) => ({ t: 'watch', id, session }))
+    } catch (e) {
+      return { ok: false, error: { code: 'disconnected', message: (e as RpcError).message ?? String(e) } }
+    }
+  }
+
+  unwatch(session: SessionId): void {
+    this.post({ t: 'unwatch', session })
+  }
+
+  attachShareCanvas(session: SessionId, canvas: ShareCanvas): void {
+    let off: OffscreenCanvas
+    try {
+      off = canvas.transferControlToOffscreen()
+    } catch (e) {
+      console.warn('mumble-neo: cannot take over the share canvas', e)
+      return
+    }
+    this.post({ t: 'shareCanvas', session, canvas: off }, [off])
+  }
+
+  setShareVolume(session: SessionId, v: ShareVolume): void {
+    const cur = { ...this.shareVol.get(session), ...v }
+    if (cur.volume !== undefined) cur.volume = Math.max(0, Math.min(2, cur.volume))
+    this.shareVol.set(session, cur)
+    this.graph?.setLocal(shareKey(session), cur)
+  }
+
+  private async addShareSpeaker(session: SessionId): Promise<void> {
+    const graph = this.graph
+    if (!graph) return
+    const gen = (this.shareSpeakerGen.get(session) ?? 0) + 1
+    this.shareSpeakerGen.set(session, gen)
+    try {
+      const port = await graph.addSpeaker(shareKey(session), this.users.get(session)?.name ?? '')
+      if (!port) return
+      if (this.shareSpeakerGen.get(session) !== gen || this.disposed) {
+        graph.removeSpeaker(shareKey(session))
+        return
+      }
+      const v = this.shareVol.get(session)
+      if (v) graph.setLocal(shareKey(session), v)
+      this.post({ t: 'shareSpeakerPort', session, port }, [port])
+      this.applyPriority()
+    } catch (e) {
+      console.warn(`mumble-neo: no share audio node for ${session}`, e)
+    }
+  }
+
+  /** @internal The screen sharing half of window.__mumbleNeo (engine/debug.ts). */
+  shareDebugSnapshot(): DebugShare {
+    const d = this.shareDebug
+    const audio: DebugShare['audio'] = {}
+    const sessions = new Set<SessionId>([...this.shareVol.keys(), ...Object.keys(d?.shareSpeakers ?? {}).map(Number)])
+    for (const s of sessions) {
+      const v = this.shareVol.get(s)
+      audio[s] = {
+        volume: v?.volume ?? 1,
+        muted: v?.muted ?? false,
+        gain: this.graph?.speakerGain(shareKey(s)) ?? null,
+        levelDb: this.graph?.speakerLevelDb(shareKey(s)) ?? -100,
+        framesDecoded: d?.shareSpeakers[s]?.framesDecoded ?? 0,
+      }
+    }
+    const out: DebugShare = {
+      local: this.localShare,
+      incoming: {},
+      viewers: d?.viewers ?? {},
+      audio,
+      setDisplaySource: (src, opts = {}) => this.setDisplaySource(src, opts),
+      injectFrame: async (session, bytes, opts = {}) => {
+        const b = new Uint8Array(bytes)
+        return this.call<'shareInject'>((id) => ({ t: 'shareInject', id, session, bytes: b, ...opts }), [b.buffer])
+      },
+      samplePixels: (session, points) => this.call<'shareSample'>((id) => ({ t: 'shareSample', id, session, points })),
+      shareAudioLevel: (session) => this.graph?.speakerLevelDb(shareKey(session)) ?? -100,
+    }
+    if (d?.outgoing) {
+      const o = d.outgoing
+      out.outgoing = {
+        session: this.current.phase === 'connected' ? this.current.session : 0,
+        fps: o.fps,
+        bitrate: o.bitrate,
+        dropped: o.dropped,
+        width: o.width,
+        height: o.height,
+        keyframes: o.keyframes,
+        framesEncoded: o.framesEncoded,
+        superseded: o.superseded,
+        targetBitrate: o.targetBitrate,
+        targetFps: o.targetFps,
+        shareAudioSent: o.shareAudioSent,
+        shareAudioDropped: o.shareAudioDropped,
+        shareAudioDb: o.shareAudioDb,
+      }
+    }
+    return out
+  }
+
+  /** Debug hook: share a given stream or canvas instead of asking getDisplayMedia. */
+  private setDisplaySource(
+    src: MediaStream | HTMLCanvasElement | null,
+    opts: { fps?: number; audio?: boolean; toneHz?: number },
+  ): void {
+    this.shareSupportP = null
+    if (!src) {
+      this.displaySource = null
+      return
+    }
+    this.displaySource = async (o) => {
+      const video =
+        src instanceof MediaStream ? src.getVideoTracks().map((t) => t.clone()) : src.captureStream(opts.fps ?? 30).getVideoTracks()
+      const tracks = [...video]
+      if (o.audio && opts.audio) {
+        if (src instanceof MediaStream && src.getAudioTracks().length > 0) tracks.push(...src.getAudioTracks().map((t) => t.clone()))
+        else tracks.push(this.fakeShareAudio(opts.toneHz ?? 660))
+      }
+      return new MediaStream(tracks)
+    }
+  }
+
+  /** A stereo tone track for the debug display source (left tone, right a fifth above). */
+  private fakeShareAudio(hz: number): MediaStreamTrack {
+    const ctx = this.graph?.ctx ?? new AudioContext()
+    const dest = ctx.createMediaStreamDestination()
+    dest.channelCount = 2
+    const merger = ctx.createChannelMerger(2)
+    for (const [i, f] of [hz, hz * 1.5].entries()) {
+      const osc = ctx.createOscillator()
+      osc.frequency.value = f
+      const g = ctx.createGain()
+      g.gain.value = 0.3
+      osc.connect(g)
+      g.connect(merger, 0, i)
+      osc.start()
+    }
+    merger.connect(dest)
+    return dest.stream.getAudioTracks()[0]!
+  }
 
   async getIdentity(): Promise<IdentityInfo> {
     try {
@@ -464,6 +811,7 @@ export class RpcEngine implements ClientEngine {
     for (const p of this.pending.values()) p.reject({ code: 'disconnected', message: 'The engine was disposed.' })
     this.pending.clear()
     this.stopMic()
+    this.endCapture()
     void this.graph?.close()
     this.graph = null
     this.terminate()
@@ -538,7 +886,9 @@ export function createEngine(o: CreateEngineOptions = {}): ClientEngine {
     })
   }
   if (typeof window !== 'undefined') {
-    if (o.debugHook !== false) engine.addCleanup(installDebugHook(engine, o.version ?? import.meta.env.MODE))
+    if (o.debugHook !== false) {
+      engine.addCleanup(installDebugHook(engine, o.version ?? import.meta.env.MODE, window, () => engine.shareDebugSnapshot()))
+    }
     if (o.publicApi !== false) {
       engine.addCleanup(
         installPublicApi(engine, o.allowedOrigins ? { allowedOrigins: o.allowedOrigins } : {}),
@@ -549,3 +899,19 @@ export function createEngine(o: CreateEngineOptions = {}): ClientEngine {
 }
 
 export default createEngine
+
+/** What probeShare needs, read off this page. */
+function shareProbeEnv(debugSource: boolean): ShareProbeEnv {
+  const g = globalThis as unknown as Record<string, unknown>
+  const env: ShareProbeEnv = {
+    displayCapture:
+      debugSource || (typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getDisplayMedia === 'function'),
+    frameSource:
+      typeof g.MediaStreamTrackProcessor === 'function' ||
+      (typeof HTMLVideoElement !== 'undefined' && 'requestVideoFrameCallback' in HTMLVideoElement.prototype),
+    offscreenCanvas: typeof HTMLCanvasElement !== 'undefined' && 'transferControlToOffscreen' in HTMLCanvasElement.prototype,
+  }
+  if (g.VideoEncoder) env.VideoEncoder = g.VideoEncoder as NonNullable<ShareProbeEnv['VideoEncoder']>
+  if (g.VideoDecoder) env.VideoDecoder = g.VideoDecoder as NonNullable<ShareProbeEnv['VideoDecoder']>
+  return env
+}

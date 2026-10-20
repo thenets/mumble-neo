@@ -13,7 +13,7 @@ function rpcError(e: unknown): RpcError {
 
 export function serveEngine(ep: Endpoint, deps: CoreDeps = {}): EngineCore {
   const post = (m: FromWorker, transfer: Transferable[] = []) => ep.postMessage(m, transfer)
-  const core = new EngineCore((k, e) => post({ t: 'event', k, e } as FromWorker), deps)
+  const core = new EngineCore((k, e) => post({ t: 'event', k, e } as FromWorker), { side: (m) => post(m), ...deps })
   const answer = (id: number, p: Promise<unknown>, transfer?: (v: unknown) => Transferable[]) => {
     p.then(
       (value) => post({ t: 'reply', id, ok: true, value }, transfer ? transfer(value) : []),
@@ -59,6 +59,26 @@ export function serveEngine(ep: Endpoint, deps: CoreDeps = {}): EngineCore {
         return answer(m.id, core.putBlob(m.kind, m.bytes, m.mime, m.targetId))
       case 'identity':
         return answer(m.id, core.getIdentity())
+      case 'startShare':
+        return answer(m.id, core.startShare(m.c))
+      case 'shareFrame':
+        return core.pushShareFrame(m.frame, m.gen)
+      case 'stopShare':
+        return core.stopShare()
+      case 'setShareAudio':
+        return answer(m.id, core.setShareAudio(m.on))
+      case 'watch':
+        return answer(m.id, core.watch(m.session))
+      case 'unwatch':
+        return core.unwatch(m.session)
+      case 'shareCanvas':
+        return core.attachShareCanvas(m.session, m.canvas)
+      case 'shareSpeakerPort':
+        return core.attachShareSpeakerPort(m.session, m.port)
+      case 'shareInject':
+        return answer(m.id, Promise.resolve(core.share.inject(m.session, m.bytes, { key: m.key ?? false, live: m.live ?? false })))
+      case 'shareSample':
+        return answer(m.id, Promise.resolve(core.share.samplePixels(m.session, m.points)))
       case 'dispose':
         return core.dispose()
     }

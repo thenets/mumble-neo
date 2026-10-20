@@ -4,8 +4,11 @@
 // writer: engine/client.ts installs it for the real engine, state/bind.ts for
 // the fake one.
 
-import type { DebugHook } from '../contracts/api'
+import type { DebugHook, DebugShare } from '../contracts/api'
 import type { Engine, EngineStats } from '../contracts/engine'
+
+/** The screen sharing half of the hook: data refreshed on publish, plus controls. */
+export type ShareDebugSource = () => DebugShare
 
 export function debugSnapshot(
   phase: DebugHook['phase'],
@@ -51,12 +54,15 @@ export function installDebugHook(
   engine: Engine,
   version: string,
   target: { __mumbleNeo?: DebugHook } = window,
+  share?: ShareDebugSource,
 ): () => void {
   let fingerprint = ''
   let stats: EngineStats | null = null
   let phase = engine.status().phase
   const publish = () => {
-    target.__mumbleNeo = debugSnapshot(phase, version, fingerprint, stats)
+    const hook = debugSnapshot(phase, version, fingerprint, stats)
+    if (share) hook.share = share()
+    target.__mumbleNeo = hook
   }
   const offs = [
     engine.on('status', (s) => {
@@ -70,6 +76,12 @@ export function installDebugHook(
       stats = s
       phase = engine.status().phase
       publish()
+    }),
+    engine.on('shareStats', () => {
+      if (share) publish()
+    }),
+    engine.on('localShare', () => {
+      if (share) publish()
     }),
   ]
   engine

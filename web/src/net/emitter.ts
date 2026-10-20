@@ -28,6 +28,11 @@ export class Emitter<Events extends object> {
     }
   }
 
+  /** Whether anyone listens to k. */
+  has<K extends keyof Events>(k: K): boolean {
+    return (this.subs.get(k)?.size ?? 0) > 0
+  }
+
   clear(): void {
     this.subs.clear()
   }

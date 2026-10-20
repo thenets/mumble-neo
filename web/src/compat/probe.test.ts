@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { probeCompat, type ProbeEnv } from './probe'
+import { probeCompat, probeShare, type ProbeEnv } from './probe'
 
 const codec = (ok: boolean) => ({ isConfigSupported: async () => ({ supported: ok }) })
 
@@ -49,5 +49,32 @@ describe('compat probe', () => {
     expect(await probeCompat(env({ AudioEncoder: codec(false) }))).toEqual({ missing: [], listenOnly: true })
     const throwing = { isConfigSupported: async () => Promise.reject(new Error('no')) }
     expect(await probeCompat(env({ AudioEncoder: throwing }))).toEqual({ missing: [], listenOnly: true })
+  })
+})
+
+describe('probeShare', () => {
+  const full = { VideoEncoder: codec(true), VideoDecoder: codec(true), displayCapture: true, frameSource: true, offscreenCanvas: true }
+
+  it('encode and decode when VP9 works both ways', async () => {
+    expect(await probeShare(full)).toEqual({ encode: true, decode: true })
+  })
+
+  it('no encoder or no capture: view-only', async () => {
+    expect(await probeShare({ ...full, VideoEncoder: codec(false) })).toMatchObject({ encode: false, decode: true, reason: expect.stringContaining('encode') })
+    expect(await probeShare({ ...full, VideoEncoder: undefined })).toMatchObject({ encode: false, decode: true })
+    expect(await probeShare({ ...full, displayCapture: false })).toMatchObject({ encode: false, decode: true, reason: expect.stringContaining('capture') })
+    expect(await probeShare({ ...full, frameSource: false })).toMatchObject({ encode: false, decode: true })
+  })
+
+  it('no decoder: cannot watch', async () => {
+    expect(await probeShare({ ...full, VideoDecoder: codec(false) })).toMatchObject({ decode: false, reason: expect.stringContaining('decode') })
+    expect(await probeShare({ ...full, offscreenCanvas: false })).toMatchObject({ decode: false })
+  })
+
+  it('answers quickly even when a probe hangs', async () => {
+    const hang = { isConfigSupported: () => new Promise<{ supported?: boolean }>(() => undefined) }
+    const t0 = Date.now()
+    expect(await probeShare({ ...full, VideoEncoder: hang }, 20)).toMatchObject({ encode: false, decode: true })
+    expect(Date.now() - t0).toBeLessThan(500)
   })
 })

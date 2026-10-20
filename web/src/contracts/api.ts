@@ -4,7 +4,7 @@
 // cannot read games), and the test/debug hook window.__mumbleNeo that the
 // browser e2e suites read.
 
-import type { ConnectionPhase, SpeakerStats } from './engine'
+import type { ConnectionPhase, LocalShareState, ShareStats, SpeakerStats } from './engine'
 import type { SessionId, User, Vec3 } from './domain'
 
 /** GET /api/v1/info (CORS *). Fetched before every connection attempt. */
@@ -70,6 +70,60 @@ export interface DebugHook {
     fallbackStream: boolean
   }
   speakers: Record<SessionId, SpeakerStats>
+  /** Screen sharing (the real engine only). */
+  share?: DebugShare
+}
+
+/** window.__mumbleNeo.share: screen sharing state and test controls. */
+export interface DebugShare {
+  local: LocalShareState
+  /** Your outgoing share (encoder side), about once a second. */
+  outgoing?: ShareStats & {
+    framesEncoded: number
+    superseded: number
+    targetBitrate: number
+    targetFps: number
+    shareAudioSent: number
+    shareAudioDropped: number
+    /** Level of the captured share audio, dBFS. */
+    shareAudioDb: number
+  }
+  /** Watched shares as the viewer sees them. */
+  incoming: Record<SessionId, ShareStats>
+  /** Receive pipeline counters per watched share. */
+  viewers: Record<
+    SessionId,
+    {
+      decodeCalls: number
+      framesDecoded: number
+      framesRendered: number
+      rejected: number
+      decoderErrors: number
+      /** Injected frames that reached VideoDecoder.decode() (must stay 0 for malformed ones). */
+      injectedDecoded: number
+      streams: number
+      streamsLost: number
+      waitingKey: boolean
+    }
+  >
+  /** Share audio playback per sharer: local volume/mute, the gain applied, and the level before it. */
+  audio: Record<SessionId, { volume: number; muted: boolean; gain: number | null; levelDb: number; framesDecoded: number }>
+  /**
+   * Replace getDisplayMedia for the next startShare() calls: a MediaStream
+   * (cloned per share) or a canvas (captureStream(fps) per share); audio
+   * adds a fake stereo tone track. null restores getDisplayMedia.
+   */
+  setDisplaySource(src: MediaStream | HTMLCanvasElement | null, opts?: { fps?: number; audio?: boolean; toneHz?: number }): void
+  /** Feed bytes into a watched share's receive path as one frame. */
+  injectFrame(
+    session: SessionId,
+    bytes: Uint8Array,
+    opts?: { key?: boolean; live?: boolean },
+  ): Promise<{ rejected: boolean; reachedDecode: boolean } | null>
+  /** RGBA at points (fractions of the canvas size) of a watched share's canvas. */
+  samplePixels(session: SessionId, points: [number, number][]): Promise<number[][] | null>
+  /** Live share audio level for session before its gain, dBFS. */
+  shareAudioLevel(session: SessionId): number
 }
 
 declare global {

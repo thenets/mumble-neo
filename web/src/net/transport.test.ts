@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { encodeFrame } from './framing'
 import type { ServerInfo } from './info'
-import { closeInfoToError, openSession, STREAM_BLOB_GET } from './transport'
+import { closeInfoToError, openSession, STREAM_BLOB_GET, type VideoRecvStream } from './transport'
 
 const INFO: ServerInfo = {
   name: 'n',
@@ -207,6 +207,36 @@ describe('openSession', () => {
     await flush()
     expect(wt.unisOut).toHaveLength(2)
     expect(wt.unisOut[1]!.chunks).toEqual([Uint8Array.of(0x03), Uint8Array.of(1, 4)])
+  })
+
+  it('accepts 0x14 video streams next to 0x13 and opens 0x04 streams header first', async () => {
+    const p = openSession(INFO, { WebTransport: WT })
+    const wt = FakeWT.last
+    wt.open()
+    const t = await p
+    // No handler: the stream is cancelled, not leaked.
+    const orphan = wt.uniOpen()
+    orphan.enqueue(Uint8Array.of(0x14, 1))
+    await flush()
+    const got: VideoRecvStream[] = []
+    t.onVideoStream((v) => got.push(v))
+    const s = wt.uniOpen()
+    s.enqueue(Uint8Array.of(0x14, 7, 8))
+    await flush()
+    expect(got).toHaveLength(1)
+    expect(await got[0]!.reader.readByte()).toBe(7)
+    expect(await got[0]!.reader.readByte()).toBe(8)
+
+    const up = t.openVideoStream(Uint8Array.of(0x04, 0, 0, 0, 1, 0, 0, 0, 1), 1 << 20)
+    expect(up.write(Uint8Array.of(9, 9))).toBe(true) // before the stream exists: waits in order
+    await flush()
+    expect(wt.unisOut.at(-1)!.chunks).toEqual([Uint8Array.of(0x04, 0, 0, 0, 1, 0, 0, 0, 1), Uint8Array.of(9, 9)])
+    expect(up.desiredSize).toBe(1 << 20)
+    // STOP_SENDING from the server: the stream reports failure.
+    wt.unisOut.at(-1)!.reset()
+    await flush()
+    expect(up.desiredSize).toBeNull()
+    expect(up.write(Uint8Array.of(1))).toBe(false)
   })
 
   it('drops datagrams when the writer has no room', async () => {
