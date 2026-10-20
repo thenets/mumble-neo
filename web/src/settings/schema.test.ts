@@ -12,7 +12,7 @@ import {
   withLegacyPluginOrigins,
   withTokens,
 } from './schema'
-import { coerceLocalVolumes } from './localVolumes'
+import { coerceLocalVolumes, localVolumeStore, shareVolumes } from './localVolumes'
 
 /** A v2 payload as the old client wrote it (every field, defaults included). */
 const V2 = {
@@ -36,9 +36,9 @@ const V2 = {
   alwaysShowMembers: true,
 }
 
-describe('settings schema v5', () => {
-  it('is version 5 and coerces garbage to defaults', () => {
-    expect(SCHEMA_VERSION).toBe(5)
+describe('settings schema v6', () => {
+  it('is version 6 and coerces garbage to defaults', () => {
+    expect(SCHEMA_VERSION).toBe(6)
     expect(coerce(null)).toEqual(DEFAULT_SETTINGS)
     expect(coerce('nope')).toEqual(DEFAULT_SETTINGS)
     expect(coerce([1, 2])).toEqual(DEFAULT_SETTINGS)
@@ -217,6 +217,28 @@ describe('voice-target bindings', () => {
       { id: 1, label: 'Target 1', key: '', targets: [{ channel: 4, group: 'admin', links: true }] },
       { id: 2, label: 'Team', key: 'KeyV', targets: [{ fingerprints: [fp] }] },
     ])
+  })
+})
+
+describe('v5 -> v6: share audio', () => {
+  it('defaults share audio off, keeps a stored choice, and rejects non-booleans', () => {
+    expect(DEFAULT_SETTINGS.shareAudio).toBe(false)
+    const v5 = { ...DEFAULT_SETTINGS } as Record<string, unknown>
+    delete v5.shareAudio
+    expect(migrate(5, v5)).toEqual(DEFAULT_SETTINGS)
+    expect(migrate(6, { ...DEFAULT_SETTINGS, shareAudio: true }).shareAudio).toBe(true)
+    expect(coerce({ shareAudio: 'yes' }).shareAudio).toBe(false)
+  })
+})
+
+describe('share volumes', () => {
+  it('are their own map, apart from the voice volumes', () => {
+    const fp = 'ab'.repeat(32)
+    shareVolumes.set(fp, { volume: 1.5 })
+    expect(shareVolumes.get(fp)).toEqual({ volume: 1.5, muted: false })
+    expect(localVolumeStore.get()[fp]).toBeUndefined()
+    shareVolumes.set(fp, { volume: 1, muted: false })
+    expect(shareVolumes.store.get()[fp]).toBeUndefined()
   })
 })
 

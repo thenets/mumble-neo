@@ -1,4 +1,4 @@
-// Persisted user preferences, schema version 5: the shape, the defaults, and
+// Persisted user preferences, schema version 6: the shape, the defaults, and
 // the coercion that turns any parsed payload (hand-edited, half-written, or
 // from an older version) into a complete Settings. Pure: no storage access,
 // so it is unit-tested directly.
@@ -9,7 +9,7 @@
 
 import type { ChannelId } from '../contracts/domain'
 
-export const SCHEMA_VERSION = 5
+export const SCHEMA_VERSION = 6
 
 export type MicMode = 'vad' | 'ptt' | 'ptt-mute'
 export type SendKey = 'enter' | 'ctrl-enter'
@@ -87,6 +87,10 @@ export interface Settings {
    */
   accessTokens: Record<string, string[]>
 
+  /* Screen sharing */
+  /** Ask for tab/system audio with the screen when starting a share. */
+  shareAudio: boolean
+
   /* Text & chat */
   sendKey: SendKey
   notifySound: boolean
@@ -127,6 +131,10 @@ export const DEFAULT_SETTINGS: Settings = {
   positionalAudio: 'auto',
 
   accessTokens: {},
+
+  // Off: sharing what you hear is the surprising default, and it can be
+  // turned on mid-share only when the capture has an audio track.
+  shareAudio: false,
 
   sendKey: 'enter',
   notifySound: true,
@@ -289,7 +297,7 @@ export function withTokens(all: Record<string, string[]>, address: string, token
 
 export const LEGACY_PLUGIN_ORIGINS_KEY = 'mumble-neo:plugin-origins'
 
-/** Coerce an arbitrary parsed payload into a complete v5 Settings. */
+/** Coerce an arbitrary parsed payload into a complete v6 Settings. */
 export function coerce(raw: unknown): Settings {
   if (!isObj(raw)) return { ...DEFAULT_SETTINGS }
   const o = raw
@@ -318,6 +326,8 @@ export function coerce(raw: unknown): Settings {
 
     accessTokens: coerceAccessTokens(o.accessTokens),
 
+    shareAudio: bool(o.shareAudio, d.shareAudio),
+
     sendKey: oneOf(o.sendKey, ['enter', 'ctrl-enter'], d.sendKey),
     notifySound: bool(o.notifySound, d.notifySound),
     highlightMentions: bool(o.highlightMentions, d.highlightMentions),
@@ -335,7 +345,7 @@ const V2_DEFAULT_HOLD_MS = 200
 const V2_DEFAULT_RELEASE_MS = 500
 
 /**
- * Bring a stored payload of any known version to v5. Unknown versions are
+ * Bring a stored payload of any known version to v6. Unknown versions are
  * discarded wholesale (defaults), as the design asks.
  *
  * v1 -> v2: a threshold still at v1's -32 default is taken as never chosen.
@@ -346,9 +356,10 @@ const V2_DEFAULT_RELEASE_MS = 500
  * v3 -> v4: adds `pluginOrigins` (default []); the old separate localStorage
  *   list is merged by the store (withLegacyPluginOrigins).
  * v4 -> v5: adds `positionalAudio` ('auto') and `accessTokens` ({}).
+ * v5 -> v6: adds `shareAudio` (false).
  */
 export function migrate(version: unknown, settings: unknown): Settings {
-  if (version === SCHEMA_VERSION || version === 4 || version === 3) return coerce(settings)
+  if (version === SCHEMA_VERSION || version === 5 || version === 4 || version === 3) return coerce(settings)
   if (version !== 1 && version !== 2) return { ...DEFAULT_SETTINGS }
   const o: Record<string, unknown> = isObj(settings) ? { ...settings } : {}
   if (version === 1 && o.openThresholdDb === V1_DEFAULT_OPEN_THRESHOLD_DB) o.openThresholdDb = DEFAULT_SETTINGS.openThresholdDb
