@@ -33,6 +33,7 @@ const user = (session: number, name: string): User => ({
   selfDeaf: false,
   prioritySpeaker: false,
   recording: false,
+  screenShare: null,
   listening: [],
 })
 

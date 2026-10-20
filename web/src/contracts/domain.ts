@@ -61,6 +61,8 @@ export interface User {
   selfDeaf: boolean
   prioritySpeaker: boolean
   recording: boolean
+  /** The user's live screen share; null when not sharing. */
+  screenShare: ScreenShareInfo | null
   comment?: string
   commentHash?: Uint8Array
   avatarHash?: Uint8Array
@@ -71,6 +73,35 @@ export interface User {
   /** Per-channel listener volume (only known for yourself). */
   listeningVolume?: Record<ChannelId, number>
   pluginIdentity?: string
+}
+
+/** A live screen share (neo.proto ScreenShareInfo). */
+export interface ScreenShareInfo {
+  shareId: number
+  /** WebCodecs codec string, vp09.00.<level>.08. */
+  codec: string
+  /** Coded size: every keyframe has exactly this size. */
+  width: number
+  height: number
+  framerate: number
+  /** Share audio is on right now. */
+  hasAudio: boolean
+  /** 0 when the share was started without an audio track, else 1 or 2. */
+  audioChannels: number
+}
+
+/** Server screen sharing limits (neo.proto ScreenShareConfig). */
+export interface ScreenShareConfig {
+  enabled: boolean
+  maxWidth: number
+  maxHeight: number
+  maxFps: number
+  /** Video bits per second per share. */
+  maxBitrate: number
+  maxFrameBytes: number
+  /** Share audio bits per second per share. */
+  maxAudioBitrate: number
+  maxSharesPerChannel: number
 }
 
 /** A state delta for a channel: id plus only the fields that changed. */
@@ -106,6 +137,7 @@ export interface ServerConfig {
   channelNestingLimit: number
   maxListenersPerUser: number
   registeredOnly: boolean
+  screenShare: ScreenShareConfig
 }
 
 export type RemoveReason =

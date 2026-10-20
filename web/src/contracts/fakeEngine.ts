@@ -11,7 +11,7 @@
 // Use: new FakeEngine() in the app (?fake=1), or new FakeEngine({ script:
 // false, setTimeout: fake, ... }) in tests.
 
-import type { ClientCommand, CommandReplies, CommandResult, ResultCode } from './commands'
+import type { ClientCommand, CommandReplies, CommandResult, ResultCode, ScreenShareUpdateCommand, ScreenShareWatchCommand } from './commands'
 import {
   PERM_ALL,
   PERM_DEFAULT,
@@ -45,6 +45,10 @@ import type {
   DeviceSettings,
   PlayoutSettings,
   TransmitState,
+  ShareCanvas,
+  ShareStartOptions,
+  ShareSupport,
+  ShareVolume,
 } from './engine'
 import type { ClientError } from './errors'
 
@@ -86,6 +90,16 @@ export const FAKE_CONFIG: ServerConfig = {
   channelNestingLimit: 10,
   maxListenersPerUser: 0,
   registeredOnly: false,
+  screenShare: {
+    enabled: true,
+    maxWidth: 1920,
+    maxHeight: 1080,
+    maxFps: 30,
+    maxBitrate: 4_000_000,
+    maxFrameBytes: 1 << 20,
+    maxAudioBitrate: 128_000,
+    maxSharesPerChannel: 2,
+  },
 }
 
 function channel(id: ChannelId, parent: ChannelId | null, name: string, extra: Partial<Channel> = {}): Channel {
@@ -115,6 +129,7 @@ function user(session: SessionId, name: string, ch: ChannelId, extra: Partial<Us
     selfDeaf: false,
     prioritySpeaker: false,
     recording: false,
+    screenShare: null,
     listening: [],
     fingerprint: session.toString(16).padStart(64, 'a'),
     ...extra,
@@ -181,6 +196,8 @@ export class FakeEngine implements Engine {
     level: new Set(),
     stats: new Set(),
     restoreFailed: new Set(),
+    localShare: new Set(),
+    shareStats: new Set(),
   }
   private current: ConnectionStatus = { phase: 'idle' }
   private timers = new Set<unknown>()
@@ -508,6 +525,31 @@ export class FakeEngine implements Engine {
     }
     return hash
   }
+
+  // Screen sharing: placeholder until the UI lane implements it.
+  async shareSupport(): Promise<ShareSupport> {
+    return { encode: false, decode: false, reason: 'Screen sharing is not implemented yet.' }
+  }
+
+  async startShare(_o: ShareStartOptions): Promise<{ ok: true } | { ok: false; error: string }> {
+    return { ok: false, error: 'Screen sharing is not implemented yet.' }
+  }
+
+  stopShare(): void {}
+
+  async setShareAudio(_on: boolean): Promise<CommandResult<ScreenShareUpdateCommand>> {
+    return { ok: false, error: { code: 'unimplemented', message: 'Screen sharing is not implemented yet.' } }
+  }
+
+  async watch(_session: SessionId): Promise<CommandResult<ScreenShareWatchCommand>> {
+    return { ok: false, error: { code: 'unimplemented', message: 'Screen sharing is not implemented yet.' } }
+  }
+
+  unwatch(_session: SessionId): void {}
+
+  attachShareCanvas(_session: SessionId, _canvas: ShareCanvas): void {}
+
+  setShareVolume(_session: SessionId, _v: ShareVolume): void {}
 
   async getIdentity(): Promise<IdentityInfo> {
     return { fingerprint: FAKE_FINGERPRINT, created: 0 }

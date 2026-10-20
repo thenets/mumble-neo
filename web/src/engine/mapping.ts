@@ -28,6 +28,8 @@ import type {
   PingStats,
   RegisteredUser,
   RemoveReason,
+  ScreenShareConfig,
+  ScreenShareInfo,
   ServerConfig,
   ServerEvent,
   TextMessage,
@@ -161,6 +163,35 @@ export function serverConfig(c: pb.ServerConfig): ServerConfig {
     channelNestingLimit: c.channelNestingLimit,
     maxListenersPerUser: c.maxListenersPerUser,
     registeredOnly: c.registeredOnly,
+    screenShare: screenShareConfig(c.screenShare),
+  }
+}
+
+/** ServerConfig.screen_share; an absent message means sharing is off. */
+export function screenShareConfig(c: pb.ScreenShareConfig | undefined): ScreenShareConfig {
+  return {
+    enabled: c?.enabled ?? false,
+    maxWidth: c?.maxWidth ?? 0,
+    maxHeight: c?.maxHeight ?? 0,
+    maxFps: c?.maxFps ?? 0,
+    maxBitrate: c?.maxBitrate ?? 0,
+    maxFrameBytes: c?.maxFrameBytes ?? 0,
+    maxAudioBitrate: c?.maxAudioBitrate ?? 0,
+    maxSharesPerChannel: c?.maxSharesPerChannel ?? 0,
+  }
+}
+
+/** UserState.screen_share: share_id 0 means the share ended. */
+export function screenShareInfo(s: pb.ScreenShareInfo): ScreenShareInfo | null {
+  if (s.shareId === 0) return null
+  return {
+    shareId: s.shareId,
+    codec: s.codec,
+    width: s.width,
+    height: s.height,
+    framerate: s.framerate,
+    hasAudio: s.hasAudio,
+    audioChannels: s.audioChannels,
   }
 }
 
@@ -222,6 +253,7 @@ export function userDelta(u: pb.UserState): UserDelta {
   if (u.selfDeaf !== undefined) d.selfDeaf = u.selfDeaf
   if (u.prioritySpeaker !== undefined) d.prioritySpeaker = u.prioritySpeaker
   if (u.recording !== undefined) d.recording = u.recording
+  if (u.screenShare !== undefined) d.screenShare = screenShareInfo(u.screenShare)
   if (u.comment !== undefined) d.comment = u.comment
   if (u.commentHash !== undefined) d.commentHash = new Uint8Array(u.commentHash)
   if (u.avatarHash !== undefined) d.avatarHash = new Uint8Array(u.avatarHash)
@@ -248,6 +280,7 @@ export function userFull(u: pb.UserState): User {
     selfDeaf: u.selfDeaf ?? false,
     prioritySpeaker: u.prioritySpeaker ?? false,
     recording: u.recording ?? false,
+    screenShare: u.screenShare ? screenShareInfo(u.screenShare) : null,
     listening: [...u.listening],
   }
   if (u.userId !== undefined) user.userId = u.userId

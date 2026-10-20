@@ -6,7 +6,7 @@
     "lib": ["ES2022", "WebWorker"],
     "types": []
   },
-  "include": ["src/engine/**/*.ts", "src/net/**/*.ts", "src/audio/**/*.ts", "src/contracts/**/*.ts"],
+  "include": ["src/engine/**/*.ts", "src/net/**/*.ts", "src/audio/**/*.ts", "src/contracts/**/*.ts", "src/video/**/*.ts"],
   "exclude": [
     "src/**/*.test.ts",
     "src/**/*.worklet.ts",

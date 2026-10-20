@@ -313,6 +313,7 @@ const USER_DEFAULTS: Omit<User, 'session'> = {
   selfDeaf: false,
   prioritySpeaker: false,
   recording: false,
+  screenShare: null,
   listening: [],
 }
 

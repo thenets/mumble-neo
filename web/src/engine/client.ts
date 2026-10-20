@@ -20,7 +20,7 @@
 import { installPublicApi } from '../api/public'
 import { closeMicrophone, openMicrophone, setAutoGain } from '../audio/devices'
 import { AudioGraph } from '../audio/graph'
-import type { ClientCommand, CommandResult } from '../contracts/commands'
+import type { ClientCommand, CommandResult, ScreenShareUpdateCommand, ScreenShareWatchCommand } from '../contracts/commands'
 import type { SessionId, Vec3 } from '../contracts/domain'
 import type {
   BlobKind,
@@ -35,6 +35,10 @@ import type {
   PlayoutSettings,
   PositionUpdate,
   TransmitState,
+  ShareCanvas,
+  ShareStartOptions,
+  ShareSupport,
+  ShareVolume,
 } from '../contracts/engine'
 import { Emitter } from '../net/emitter'
 import { installDebugHook } from './debug'
@@ -410,6 +414,31 @@ export class RpcEngine implements ClientEngine {
       throw rpcToError(e)
     }
   }
+
+  // Screen sharing: placeholder until the web engine lane implements it.
+  async shareSupport(): Promise<ShareSupport> {
+    return { encode: false, decode: false, reason: 'Screen sharing is not implemented yet.' }
+  }
+
+  async startShare(_o: ShareStartOptions): Promise<{ ok: true } | { ok: false; error: string }> {
+    return { ok: false, error: 'Screen sharing is not implemented yet.' }
+  }
+
+  stopShare(): void {}
+
+  async setShareAudio(_on: boolean): Promise<CommandResult<ScreenShareUpdateCommand>> {
+    return { ok: false, error: { code: 'unimplemented', message: 'Screen sharing is not implemented yet.' } }
+  }
+
+  async watch(_session: SessionId): Promise<CommandResult<ScreenShareWatchCommand>> {
+    return { ok: false, error: { code: 'unimplemented', message: 'Screen sharing is not implemented yet.' } }
+  }
+
+  unwatch(_session: SessionId): void {}
+
+  attachShareCanvas(_session: SessionId, _canvas: ShareCanvas): void {}
+
+  setShareVolume(_session: SessionId, _v: ShareVolume): void {}
 
   async getIdentity(): Promise<IdentityInfo> {
     try {

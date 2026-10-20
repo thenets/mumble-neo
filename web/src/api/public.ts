@@ -79,6 +79,7 @@ export class UserMirror {
           selfDeaf: false,
           prioritySpeaker: false,
           recording: false,
+          screenShare: null,
           listening: [],
         }
         const { listeningAdd, listeningRemove, ...rest } = d

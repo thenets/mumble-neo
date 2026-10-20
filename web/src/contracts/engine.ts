@@ -5,7 +5,7 @@
 // scripted stand-in so the UI can be built without a server. UI code depends
 // on this interface only.
 
-import type { ClientCommand, CommandError, CommandResult } from './commands'
+import type { ClientCommand, CommandError, CommandResult, ScreenShareUpdateCommand, ScreenShareWatchCommand } from './commands'
 import type { ClientError } from './errors'
 import type { ChannelId, ServerEvent, SessionId, Vec3, VoiceContext } from './domain'
 
@@ -122,6 +122,65 @@ export interface EngineStats {
   speakers: Record<SessionId, SpeakerStats>
 }
 
+/** What this browser can do with screen shares (WebCodecs VP9 probe). */
+export interface ShareSupport {
+  /** Can capture and encode: may start a share. */
+  encode: boolean
+  /** Can decode: may watch shares. */
+  decode: boolean
+  /** Why encode or decode is false, for a tooltip. */
+  reason?: string
+}
+
+export interface ShareStartOptions {
+  /** Ask the browser for tab/system audio along with the screen. */
+  audio: boolean
+}
+
+/** Your own outgoing share. */
+export type LocalShareState =
+  | { phase: 'idle'; error?: string }
+  /** Picking a screen (getDisplayMedia open) or waiting for ScreenShareStarted. */
+  | { phase: 'starting' }
+  | {
+      phase: 'live'
+      shareId: number
+      width: number
+      height: number
+      framerate: number
+      /** Share audio is being sent right now. */
+      hasAudio: boolean
+      /** The capture has an audio track, so share audio can be turned on. */
+      audioCaptured: boolean
+    }
+
+/** One share's video pipeline, sender or viewer side. */
+export interface ShareStats {
+  /** The sharer. */
+  session: SessionId
+  fps: number
+  /** Video bits per second over the last second. */
+  bitrate: number
+  /** Frames dropped (encoder backpressure, invalid or late frames) since start. */
+  dropped: number
+  width: number
+  height: number
+  /** Keyframes sent or received since start. */
+  keyframes: number
+}
+
+/** An HTMLCanvasElement, typed structurally so worker code can import this file. */
+export interface ShareCanvas {
+  transferControlToOffscreen(): OffscreenCanvas
+}
+
+export interface ShareVolume {
+  /** Linear gain, 1 = unchanged, 0..2. */
+  volume?: number
+  /** Locally muted; the subscription stays. */
+  muted?: boolean
+}
+
 export interface EngineEvents {
   status: ConnectionStatus
   event: ServerEvent
@@ -143,6 +202,10 @@ export interface EngineEvents {
    * `what` is a short human description, e.g. 'Listening to “Games” again'.
    */
   restoreFailed: { what: string; error: CommandError }
+  /** Your own share changed phase. */
+  localShare: LocalShareState
+  /** About once per second while sharing or watching. */
+  shareStats: { outgoing?: ShareStats; incoming: Record<SessionId, ShareStats> }
 }
 
 export interface Engine {
@@ -175,6 +238,31 @@ export interface Engine {
   fetchBlob(hash: Uint8Array): Promise<Blob>
   /** Upload and apply a blob; resolves with its SHA-256. targetId: channel for 'description', session for another user's avatar/comment. */
   putBlob(kind: BlobKind, bytes: Uint8Array, mime: string, targetId?: number): Promise<Uint8Array>
+
+  /** Probe WebCodecs VP9 support (cached after the first call). */
+  shareSupport(): Promise<ShareSupport>
+  /**
+   * Ask the browser for a screen (getDisplayMedia) and start sharing it.
+   * Progress arrives as 'localShare'. Resolves once live, or with an error
+   * message (picker cancelled, refused by the server, unsupported).
+   */
+  startShare(o: ShareStartOptions): Promise<{ ok: true } | { ok: false; error: string }>
+  /** End your share (no-op when not sharing). */
+  stopShare(): void
+  /** Turn share audio on or off mid-share (needs a capture with audio). */
+  setShareAudio(on: boolean): Promise<CommandResult<ScreenShareUpdateCommand>>
+  /** Subscribe to a sharer in your channel. Video goes to the canvas from attachShareCanvas. */
+  watch(session: SessionId): Promise<CommandResult<ScreenShareWatchCommand>>
+  /** Unsubscribe and tear the decoder down. */
+  unwatch(session: SessionId): void
+  /**
+   * Render a watched share into this canvas. The engine takes it over
+   * (transferControlToOffscreen), so pass a fresh canvas element each time;
+   * a later call for the same session replaces the previous canvas.
+   */
+  attachShareCanvas(session: SessionId, canvas: ShareCanvas): void
+  /** Local playback of a sharer's share audio (independent of their voice volume). */
+  setShareVolume(session: SessionId, v: ShareVolume): void
 
   /** The browser identity (created on first use). */
   getIdentity(): Promise<IdentityInfo>

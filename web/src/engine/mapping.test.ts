@@ -190,7 +190,7 @@ describe('ServerMessage -> ServerEvent', () => {
     expect(ev.channels[1]).toMatchObject({ id: 1, parent: 0, links: [2] })
     expect(ev.users[0]).toEqual({
       session: 7, name: 'me', channel: 1, mute: false, deaf: false, suppress: false, selfMute: false, selfDeaf: false,
-      prioritySpeaker: false, recording: false, listening: [2],
+      prioritySpeaker: false, recording: false, screenShare: null, listening: [2],
     })
   })
 })
