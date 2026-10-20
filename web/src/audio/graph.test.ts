@@ -29,6 +29,7 @@ class FakeWorkletNode extends FakeNode {
   constructor(
     _ctx: unknown,
     readonly name: string,
+    readonly options?: { channelCount?: number; processorOptions?: unknown },
   ) {
     super()
     nodes.push(this)
@@ -99,5 +100,31 @@ describe('AudioGraph', () => {
     // A later addSpeaker for the same session still works.
     expect(await g.addSpeaker(7)).not.toBeNull()
     expect(g.speakerOutput(7)).not.toBeNull()
+  })
+
+  it('keeps screen share audio apart from voice: own chain, own gain, own capture', async () => {
+    const { AudioGraph, shareKey } = await import('./graph')
+    const g = new AudioGraph()
+    loadModule()
+    await g.ready
+    await g.addSpeaker(3, 'bob')
+    await g.addSpeaker(shareKey(3), 'bob')
+    expect(nodes.at(-1)!.options?.processorOptions).toEqual({ session: 3, name: 'bob', share: true })
+    g.setLocal(shareKey(3), { volume: 0.5 })
+    g.setLocal(3, { muted: true })
+    expect(g.speakerGain(shareKey(3))).toBe(0.5)
+    expect(g.speakerGain(3)).toBe(0)
+    g.removeSpeaker(shareKey(3))
+    expect(g.hasSpeaker(shareKey(3))).toBe(false)
+    expect(g.hasSpeaker(3)).toBe(true)
+
+    await g.startCapture(new FakeNode() as unknown as AudioNode)
+    const mic = nodes.at(-1)!
+    await g.startShareCapture(new FakeNode() as unknown as AudioNode, 2)
+    const share = nodes.at(-1)!
+    expect(share.options).toMatchObject({ channelCount: 2, processorOptions: { channels: 2 } })
+    g.stopShareCapture()
+    expect(share.port.sent).toEqual([{ t: 'dispose' }])
+    expect(mic.port.sent).toEqual([])
   })
 })

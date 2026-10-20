@@ -40,6 +40,17 @@ class FakeEncoder {
 const frame = () => new Float32Array(960)
 const brief = (p: EncodedVoice) => `${p.terminator ? 'T' : 'f'}${p.seq}${p.payload.length ? '' : '.'}`
 
+describe('encoderConfig', () => {
+  it('is mono voip by default and stereo music for screen share audio', async () => {
+    const { encoderConfig } = await import('./encoder')
+    const voice = encoderConfig(40_000)
+    expect(voice).toMatchObject({ numberOfChannels: 1, bitrate: 40_000 })
+    expect((voice.opus as { application?: string }).application).toBeUndefined()
+    const share = encoderConfig(96_000, 2, 'audio')
+    expect(share).toMatchObject({ numberOfChannels: 2, bitrate: 96_000, opus: { application: 'audio', signal: 'music', usedtx: false } })
+  })
+})
+
 describe('bitrateFor', () => {
   it('caps the bitrate by max_bandwidth minus per-packet overhead', () => {
     expect(bitrateFor(40_000, undefined)).toBe(40_000)

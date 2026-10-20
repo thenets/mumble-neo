@@ -16,6 +16,10 @@
 // carries the tag of its spurt's last frame. Encoding is asynchronous, so the
 // route a frame was captured under must travel with it.
 //
+// Screen share audio uses a second instance with channels 2 (interleaved
+// frames from a stereo capture worklet) and application 'audio' (music):
+// same framing, seq rules and terminators.
+//
 // Compiles under the app and worker tsconfigs (WebCodecs is in both libs).
 
 import { FRAME_SAMPLES, SAMPLE_RATE } from '../contracts/worklet'
@@ -41,7 +45,13 @@ export interface VoiceEncoderOptions {
   onError?: (e: Error) => void
   /** Delay between the two terminator copies, ms (default 20). */
   terminatorGapMs?: number
+  /** 1 (default) or 2: encode() then takes interleaved stereo frames of 2 * FRAME_SAMPLES. */
+  channels?: 1 | 2
+  /** Opus application: 'voip' (default, voice) or 'audio' (music, screen share audio). */
+  application?: OpusApplication
 }
+
+export type OpusApplication = 'voip' | 'audio'
 
 export const DEFAULT_BITRATE = 40_000
 export const MIN_BITRATE = 6_000
@@ -62,14 +72,20 @@ export function bitrateFor(requested: number, maxBandwidth: number | undefined):
   return Math.round(Math.max(MIN_BITRATE, Math.min(MAX_BITRATE, b)))
 }
 
-export function encoderConfig(bitrate: number): AudioEncoderConfig {
-  return {
-    codec: 'opus',
-    sampleRate: SAMPLE_RATE,
-    numberOfChannels: 1,
-    bitrate,
-    opus: { frameDuration: FRAME_US, useinbandfec: true, packetlossperc: 10, usedtx: false },
+export function encoderConfig(bitrate: number, channels: 1 | 2 = 1, application: OpusApplication = 'voip'): AudioEncoderConfig {
+  const opus: OpusEncoderConfig & { application?: string; signal?: string } = {
+    frameDuration: FRAME_US,
+    useinbandfec: true,
+    packetlossperc: 10,
+    usedtx: false,
   }
+  // Newer members of OpusEncoderConfig (not in every lib.dom yet); browsers
+  // that do not know them ignore them.
+  if (application === 'audio') {
+    opus.application = 'audio'
+    opus.signal = 'music'
+  }
+  return { codec: 'opus', sampleRate: SAMPLE_RATE, numberOfChannels: channels, bitrate, opus }
 }
 
 /** Whether this browser can encode Opus the way we need. */
@@ -112,6 +128,8 @@ export class VoiceEncoder {
   private timers = new Set<ReturnType<typeof setTimeout>>()
   private closed = false
   private readonly gapMs: number
+  private readonly channels: 1 | 2
+  private readonly application: OpusApplication
 
   stats = { framesEncoded: 0, bytes: 0, terminators: 0 }
 
@@ -121,6 +139,8 @@ export class VoiceEncoder {
     this.bitrate = bitrateFor(this.requested, this.maxBandwidth)
     this.nextSeq = (options.seq ?? Math.floor(Math.random() * 0x10000)) & 0xfffe
     this.gapMs = options.terminatorGapMs ?? 20
+    this.channels = options.channels ?? 1
+    this.application = options.application ?? 'voip'
   }
 
   get currentBitrate(): number {
@@ -134,10 +154,14 @@ export class VoiceEncoder {
     const b = bitrateFor(this.requested, this.maxBandwidth)
     if (b === this.bitrate) return
     this.bitrate = b
-    if (this.enc && this.enc.state === 'configured') this.enc.configure(encoderConfig(b))
+    if (this.enc && this.enc.state === 'configured') this.enc.configure(this.config())
   }
 
-  /** Encode one 20 ms 48 kHz mono frame (FRAME_SAMPLES samples). */
+  private config(): AudioEncoderConfig {
+    return encoderConfig(this.bitrate, this.channels, this.application)
+  }
+
+  /** Encode one 20 ms 48 kHz frame: FRAME_SAMPLES samples per channel, interleaved when stereo. */
   encode(pcm: Float32Array, tag?: unknown): void {
     if (this.closed) return
     const enc = this.ensure()
@@ -151,8 +175,8 @@ export class VoiceEncoder {
     const data = new AudioData({
       format: 'f32',
       sampleRate: SAMPLE_RATE,
-      numberOfFrames: pcm.length,
-      numberOfChannels: 1,
+      numberOfFrames: pcm.length / this.channels,
+      numberOfChannels: this.channels,
       timestamp: idx * FRAME_US,
       data: pcm as Float32Array<ArrayBuffer>,
     })
@@ -201,7 +225,7 @@ export class VoiceEncoder {
         this.options.onError?.(e instanceof Error ? e : new Error(String(e)))
       },
     })
-    enc.configure(encoderConfig(this.bitrate))
+    enc.configure(this.config())
     this.enc = enc
     return enc
   }
