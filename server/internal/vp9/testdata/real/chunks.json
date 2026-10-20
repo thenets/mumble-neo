@@ -1,0 +1,50 @@
+{
+ "s320": [
+  "key",
+  "delta",
+  "delta",
+  "delta",
+  "delta",
+  "delta",
+  "delta",
+  "delta",
+  "key",
+  "delta",
+  "delta",
+  "delta"
+ ],
+ "s642": [
+  "key",
+  "delta",
+  "delta",
+  "delta",
+  "delta"
+ ],
+ "s720": [
+  "key",
+  "delta",
+  "delta",
+  "delta",
+  "delta",
+  "key",
+  "delta",
+  "delta"
+ ],
+ "s1080": [
+  "key",
+  "delta",
+  "delta"
+ ],
+ "s2160": [
+  "key",
+  "delta"
+ ],
+ "svc": [
+  "key",
+  "delta",
+  "delta",
+  "delta",
+  "delta",
+  "delta"
+ ]
+}
