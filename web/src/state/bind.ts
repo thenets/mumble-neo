@@ -7,7 +7,12 @@
 //     (engine/core.ts reapply), so nothing is re-sent here after a sync.
 //   recording     -> the flag is re-sent after every sync while you still
 //     want it; going back to the join screen stops it (state/recording.ts)
-//   local volumes -> engine.setLocal for each user, by fingerprint
+//   local volumes -> engine.setLocal for each user, by fingerprint, and
+//     engine.setShareVolume for each sharer (their share audio's own map)
+//   screen shares -> localShare / shareStats / shareSupport stores; the
+//     viewer follows the roster and is re-watched after every sync
+//     (state/share.ts). Your own share is never re-sent from here: the
+//     engine restarts it after a reconnect while the capture is live.
 //   voice-target bindings -> VoiceTarget commands (re-sent when the users
 //     they name come and go, and after every sync). This is the only code
 //     that sends VoiceTargetSet; the editor dialog just writes settings.
@@ -19,11 +24,13 @@ import { toastResult } from '../components/Toast'
 import { refreshPermissions } from '../components/menus'
 import { installDebugHook } from '../engine/debug'
 import type { AppEngine, EngineKind } from '../engineFactory'
-import { getLocalVolume, localVolumeStore } from '../settings/localVolumes'
+import { getLocalVolume, localVolumeStore, shareVolumes, volumeKey } from '../settings/localVolumes'
 import { settingsStore, tokensFor, type PositionalMode, type Settings, type VoiceTargetBinding } from '../settings/store'
 import { appStore, dispatch, selfUser } from './app'
 import type { AppState } from './reducer'
 import { endRecording, restoreRecording } from './recording'
+import { followViewer, localShareStore, resetShares, shareStatsStore, shareSupportStore } from './share'
+import { toast } from '../components/Toast'
 import { identityStore, levelStore, statsStore } from './stats'
 import { talking } from './talking'
 import { uiStore } from './ui'
@@ -78,6 +85,7 @@ export function bindEngine(engine: AppEngine, kind: EngineKind = 'real'): () => 
         sentTargets.clear()
         sentTokens = null
         endRecording(engine)
+        resetShares()
       }
     }),
     engine.on('event', (event) => {
@@ -85,9 +93,15 @@ export function bindEngine(engine: AppEngine, kind: EngineKind = 'real'): () => 
         talking.clear()
         sentTargets.clear()
         applied.clear()
+        appliedShare.clear()
+        syncing = true
       }
       dispatch({ type: 'event', event })
-      if (event.kind === 'sync') restoreRecording(engine)
+      if (event.kind === 'sync') {
+        syncing = false
+        restoreRecording(engine)
+        followViewer(engine, true)
+      }
       if (event.kind === 'userRemoved') talking.set(event.session, false)
       // An ACL changed: everything cached was dropped, ask again for what
       // the UI needs (open menus and dialogs re-ask for their own channel).
@@ -108,7 +122,25 @@ export function bindEngine(engine: AppEngine, kind: EngineKind = 'real'): () => 
     engine.on('stats', (stats) => {
       statsStore.set(stats)
     }),
+    engine.on('localShare', (ls) => {
+      // A share that ends with an error while live (startShare's own failure is shown by its caller).
+      if (ls.phase === 'idle' && ls.error && localShareStore.get().phase === 'live') {
+        toast(`Your screen share ended: ${ls.error}`, { kind: 'error' })
+      }
+      localShareStore.set(ls)
+    }),
+    engine.on('shareStats', (st) => {
+      shareStatsStore.set(st)
+    }),
   )
+  shareSupportStore.set(null)
+  void engine
+    .shareSupport()
+    .then((support) => shareSupportStore.set(support))
+    .catch((err: unknown) => {
+      console.warn('mumble-neo: no screen share probe', err)
+      shareSupportStore.set({ encode: false, decode: false, reason: 'Screen sharing is not available in this browser' })
+    })
   void engine
     .getIdentity()
     .then((id) => {
@@ -174,6 +206,29 @@ export function bindEngine(engine: AppEngine, kind: EngineKind = 'real'): () => 
     for (const session of applied.keys()) if (!s.users.has(session)) applied.delete(session)
   }
 
+  // ── share volumes -> engine (sharers only) ──────────────────────────────
+  const appliedShare = new Map<number, string>()
+  let lastShareUsers: AppState['users'] | null = null
+  let lastShareVolumes = shareVolumes.store.get()
+  const applyShareVolumes = (force = false) => {
+    const s = appStore.get()
+    const volumes = shareVolumes.store.get()
+    if (!force && s.users === lastShareUsers && volumes === lastShareVolumes) return
+    lastShareUsers = s.users
+    lastShareVolumes = volumes
+    for (const u of s.users.values()) {
+      if (u.session === s.session || !u.screenShare) continue
+      const v = shareVolumes.get(volumeKey(u))
+      const key = `${v.volume}|${v.muted}`
+      if ((appliedShare.get(u.session) ?? '1|false') === key) continue
+      engine.setShareVolume(u.session, { volume: v.volume, muted: v.muted })
+      appliedShare.set(u.session, key)
+    }
+    for (const [session] of appliedShare) if (!s.users.get(session)?.screenShare) appliedShare.delete(session)
+  }
+  // A sync is dispatched in one go; the viewer is resolved after it (above), not halfway.
+  let syncing = false
+
   // ── voice-target bindings -> server ─────────────────────────────────────
   const sentTargets = new Map<number, string>()
   let lastTargetInputs: unknown[] = []
@@ -207,14 +262,18 @@ export function bindEngine(engine: AppEngine, kind: EngineKind = 'real'): () => 
   offs.push(
     settingsStore.subscribe(applySettings),
     localVolumeStore.subscribe(() => applyLocal()),
+    shareVolumes.store.subscribe(() => applyShareVolumes()),
     appStore.subscribe(() => {
       applyLocal()
+      applyShareVolumes()
       syncTargets(false)
       syncTokens()
+      if (!syncing) followViewer(engine)
     }),
   )
   applySettings()
   applyLocal(true)
+  applyShareVolumes(true)
 
   return () => {
     for (const off of offs) off()

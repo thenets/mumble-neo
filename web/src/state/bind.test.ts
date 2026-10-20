@@ -8,7 +8,9 @@ import { resetSettings, setSetting, settingsStore, withTokens } from '../setting
 import { appStore } from './app'
 import { bindEngine, resolveVoiceTargets } from './bind'
 import { setRecording } from './recording'
-import { setUi } from './ui'
+import { setUi, uiStore } from './ui'
+import { localShareStore, startWatching } from './share'
+import { shareVolumes } from '../settings/localVolumes'
 import { initialState, reduce } from './reducer'
 import { hideContextMenu, contextMenuStore, showContextMenu } from './contextMenu'
 import { closeDialog, dialogStore, openDialog } from './dialogs'
@@ -43,6 +45,7 @@ function stubEngine() {
   const handlers = new Map<string, Set<(e: unknown) => void>>()
   const sent: ClientCommand[] = []
   const positional: (boolean | null)[] = []
+  const calls: string[] = []
   let status: ConnectionStatus = { phase: 'idle' }
   const engine = {
     on(k: string, f: (e: unknown) => void) {
@@ -63,6 +66,17 @@ function stubEngine() {
     setPositional(on: boolean | null) {
       positional.push(on)
     },
+    shareSupport: () => Promise.resolve({ encode: true, decode: true }),
+    watch(session: number) {
+      calls.push(`watch ${session}`)
+      return Promise.resolve({ ok: true, value: undefined })
+    },
+    unwatch(session: number) {
+      calls.push(`unwatch ${session}`)
+    },
+    setShareVolume(session: number, v: { volume: number; muted: boolean }) {
+      calls.push(`volume ${session} ${v.volume} ${v.muted}`)
+    },
   } as unknown as AppEngine
   const emit = (k: string, e: unknown) => {
     if (k === 'status') status = e as ConnectionStatus
@@ -75,7 +89,7 @@ function stubEngine() {
     emit('event', syncEvent)
     emit('status', { phase: 'connected', session: 1 })
   }
-  return { engine, sent, positional, emit, connect }
+  return { engine, sent, positional, calls, emit, connect, syncEvent }
 }
 
 const RECONNECTING: ConnectionStatus = { phase: 'reconnecting', attempt: 1, retryAt: 0, lastError: { code: 'closed', message: 'x', retriable: true } }
@@ -150,6 +164,88 @@ describe('bindEngine', () => {
     h.emit('status', { phase: 'idle' })
     h.connect()
     expect(rec()).toHaveLength(2)
+  })
+})
+
+describe('bindEngine: screen shares', () => {
+  let unbind: (() => void) | null = null
+  beforeEach(() => {
+    appStore.set(initialState)
+    setUi({ viewing: null, viewingKey: '' })
+  })
+  afterEach(() => {
+    unbind?.()
+    unbind = null
+  })
+  const flush = () => new Promise((r) => setTimeout(r, 0))
+  const alice = fakeUsers('Zed').find((u) => u.name === 'Alice')!
+
+  it('the viewer closes when the watched share ends, and when the sharer leaves your channel', async () => {
+    const h = stubEngine()
+    unbind = bindEngine(h.engine)
+    h.connect()
+    await flush()
+    startWatching(h.engine, 2)
+    expect(uiStore.get()).toMatchObject({ viewing: 2, viewingKey: alice.fingerprint })
+    await flush()
+    expect(h.calls).toContain('watch 2')
+    h.emit('event', { kind: 'userState', user: { session: 2, screenShare: null }, actor: 2, version: 2 })
+    expect(uiStore.get().viewing).toBeNull()
+    expect(h.calls).toContain('unwatch 2')
+
+    h.emit('event', { kind: 'userState', user: { session: 2, screenShare: alice.screenShare }, actor: 2, version: 3 })
+    startWatching(h.engine, 2)
+    h.emit('event', { kind: 'userState', user: { session: 2, channel: 4 }, actor: 2, version: 4 })
+    expect(uiStore.get().viewing).toBeNull()
+  })
+
+  it('moving away closes the viewer; Carol in another channel cannot be watched', async () => {
+    const h = stubEngine()
+    unbind = bindEngine(h.engine)
+    h.connect()
+    await flush()
+    startWatching(h.engine, 4)
+    expect(uiStore.get().viewing).toBeNull()
+    startWatching(h.engine, 2)
+    h.emit('event', { kind: 'userState', user: { session: 1, channel: 2 }, actor: 1, version: 2 })
+    expect(uiStore.get().viewing).toBeNull()
+  })
+
+  it('after a reconnect the sharer is found again by fingerprint and watched again with a fresh canvas', async () => {
+    const h = stubEngine()
+    unbind = bindEngine(h.engine)
+    h.connect()
+    await flush()
+    startWatching(h.engine, 2)
+    const epoch = uiStore.get().viewerEpoch
+    h.emit('status', RECONNECTING)
+    // The new session renumbers Alice to 12.
+    const users = fakeUsers('Zed').map((u) => (u.session === 2 ? { ...u, session: 12 } : u))
+    h.emit('status', { phase: 'syncing', attempt: 2 })
+    h.emit('event', { ...h.syncEvent, users })
+    h.emit('status', { phase: 'connected', session: 1 })
+    expect(uiStore.get()).toMatchObject({ viewing: 12, viewerEpoch: epoch + 1 })
+    await flush()
+    expect(h.calls.filter((c) => c.startsWith('watch'))).toEqual(['watch 2', 'watch 12'])
+
+    // Back with nobody sharing: the viewer closes.
+    h.emit('status', RECONNECTING)
+    h.emit('event', { ...h.syncEvent, users: fakeUsers('Zed').map((u) => ({ ...u, screenShare: null })) })
+    expect(uiStore.get().viewing).toBeNull()
+  })
+
+  it('share volumes go to sharers by fingerprint, apart from voice volumes; idle resets the share state', async () => {
+    const h = stubEngine()
+    unbind = bindEngine(h.engine)
+    h.connect()
+    shareVolumes.set(alice.fingerprint!, { volume: 0.5, muted: true })
+    expect(h.calls).toContain('volume 2 0.5 true')
+    shareVolumes.set(alice.fingerprint!, { volume: 1, muted: false })
+    expect(h.calls.at(-1)).toBe('volume 2 1 false')
+    h.emit('localShare', { phase: 'live', shareId: 1, width: 1, height: 1, framerate: 1, hasAudio: false, audioCaptured: false })
+    expect(localShareStore.get().phase).toBe('live')
+    h.emit('status', { phase: 'idle' })
+    expect(localShareStore.get().phase).toBe('idle')
   })
 })
 
