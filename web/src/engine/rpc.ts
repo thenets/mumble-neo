@@ -2,7 +2,7 @@
 // engine/serve.ts (the Worker, or the main thread with ?engine=main).
 // Requests that answer carry an id; the reply echoes it.
 
-import type { ClientCommand, CommandResult } from '../contracts/commands'
+import type { ClientCommand, CommandResult, ScreenShareUpdateCommand, ScreenShareWatchCommand } from '../contracts/commands'
 import type { SessionId } from '../contracts/domain'
 import type {
   BlobKind,
@@ -16,6 +16,7 @@ import type {
 } from '../contracts/engine'
 import type { ResultCode } from '../contracts/commands'
 import type { SessionConnectOptions } from '../net/session'
+import type { ShareCapture, ShareSide } from './share'
 
 export type ToWorker =
   | { t: 'connect'; o: SessionConnectOptions }
@@ -34,6 +35,19 @@ export type ToWorker =
   | { t: 'fetchBlob'; id: number; hash: Uint8Array }
   | { t: 'putBlob'; id: number; kind: BlobKind; bytes: Uint8Array; mime: string; targetId?: number }
   | { t: 'identity'; id: number }
+  // Screen sharing. Transferred: c.video, c.audioPort, frame, canvas, port.
+  | { t: 'startShare'; id: number; c: ShareCapture }
+  /** One captured frame (the fallback path without MediaStreamTrackProcessor). */
+  | { t: 'shareFrame'; frame: VideoFrame; gen: number }
+  | { t: 'stopShare' }
+  | { t: 'setShareAudio'; id: number; on: boolean }
+  | { t: 'watch'; id: number; session: SessionId }
+  | { t: 'unwatch'; session: SessionId }
+  | { t: 'shareCanvas'; session: SessionId; canvas: OffscreenCanvas }
+  | { t: 'shareSpeakerPort'; session: SessionId; port: MessagePort }
+  /** Debug hook: inject a frame on the receive path / read back drawn pixels. */
+  | { t: 'shareInject'; id: number; session: SessionId; bytes: Uint8Array; key?: boolean; live?: boolean }
+  | { t: 'shareSample'; id: number; session: SessionId; points: [number, number][] }
   | { t: 'dispose' }
 
 export interface ReplyValues {
@@ -41,6 +55,11 @@ export interface ReplyValues {
   fetchBlob: { bytes: Uint8Array; mime: string }
   putBlob: Uint8Array
   identity: IdentityInfo
+  startShare: { ok: true } | { ok: false; error: string }
+  setShareAudio: CommandResult<ScreenShareUpdateCommand>
+  watch: CommandResult<ScreenShareWatchCommand>
+  shareInject: { rejected: boolean; reachedDecode: boolean } | null
+  shareSample: number[][] | null
 }
 
 export type RpcError = { code: ResultCode | 'error'; message: string }
@@ -49,6 +68,7 @@ export type FromWorker =
   | { [K in keyof EngineEvents]: { t: 'event'; k: K; e: EngineEvents[K] } }[keyof EngineEvents]
   | { t: 'reply'; id: number; ok: true; value: unknown }
   | { t: 'reply'; id: number; ok: false; error: RpcError }
+  | ShareSide
 
 /** The subset of MessagePort / Worker / DedicatedWorkerGlobalScope both ends use. */
 export interface Endpoint {

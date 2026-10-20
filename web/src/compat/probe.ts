@@ -51,3 +51,51 @@ export async function probeCompat(env: ProbeEnv = globalThis as unknown as Probe
   if (!decode) missing.push('an Opus decoder (WebCodecs AudioDecoder)')
   return { missing, listenOnly: missing.length === 0 && !encode }
 }
+
+// ─── screen sharing ─────────────────────────────────────────────────────────
+
+/** What screen sharing needs, read off the page (see shareProbeEnv in engine/client.ts). */
+export interface ShareProbeEnv {
+  VideoEncoder?: Codecs
+  VideoDecoder?: Codecs
+  /** navigator.mediaDevices.getDisplayMedia exists (or a debug capture source is set). */
+  displayCapture?: boolean
+  /** Frames can be taken off a track: MediaStreamTrackProcessor or requestVideoFrameCallback. */
+  frameSource?: boolean
+  /** HTMLCanvasElement.transferControlToOffscreen exists. */
+  offscreenCanvas?: boolean
+}
+
+const VP9_PROBE = { codec: 'vp09.00.10.08', width: 1280, height: 720, bitrate: 2_500_000, framerate: 30, latencyMode: 'realtime' }
+const VP9_DECODE_PROBE = { codec: 'vp09.00.10.08', codedWidth: 1280, codedHeight: 720 }
+
+/**
+ * VP9 encode/decode probe. No encoder (or no way to capture): view-only; no
+ * decoder: cannot watch. Never takes longer than timeoutMs.
+ */
+export async function probeShare(
+  env: ShareProbeEnv,
+  timeoutMs = 2000,
+): Promise<{ encode: boolean; decode: boolean; reason?: string }> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<boolean>((r) => {
+    timer = setTimeout(() => r(false), timeoutMs)
+  })
+  const [enc, dec] = await Promise.all([
+    Promise.race([supported(env.VideoEncoder, VP9_PROBE), late]),
+    Promise.race([supported(env.VideoDecoder, VP9_DECODE_PROBE), late]),
+  ])
+  clearTimeout(timer)
+  const decode = dec && env.offscreenCanvas === true
+  const encode = enc && env.displayCapture === true && env.frameSource === true
+  const out: { encode: boolean; decode: boolean; reason?: string } = { encode, decode }
+  if (!decode) out.reason = dec ? 'This browser cannot draw video off the main thread (OffscreenCanvas).' : 'This browser cannot decode VP9 video.'
+  else if (!encode) {
+    out.reason = !env.displayCapture
+      ? 'This browser cannot capture the screen.'
+      : !enc
+        ? 'This browser cannot encode VP9 video.'
+        : 'This browser cannot read frames from a screen capture.'
+  }
+  return out
+}

@@ -6,6 +6,7 @@
 //   NetSession 'voice' --> (deafen / local mute filter) --> SpeakerManager
 //                      \-> talking edges (250 ms timeout), positions (40 ms batch)
 //   NetSession 'sync'/'message' --> mapping --> 'event'
+//   screen sharing (send and watch) --> engine/share.ts
 //
 // On every sync (first connect and each reconnect) the voice side is rebuilt
 // (speakers released, encoder recreated so seq restarts) and the user's own
@@ -39,7 +40,9 @@ import { contextName, type IncomingVoice, type Position } from '../net/datagram'
 import { loadBrowserIdentity, type Identity } from '../net/identity'
 import { NetSession, type SessionConnectOptions, type SessionDeps, type SyncSnapshot } from '../net/session'
 import type { ServerMessage } from '../net/proto/gen/neo/v1/neo_pb'
-import { commandResult, serverEvent, syncEvent, toClientMessage, userDelta, userFull } from './mapping'
+import { commandResult, screenShareConfig, screenShareInfo, serverEvent, syncEvent, toClientMessage, userDelta, userFull } from './mapping'
+import { ShareEngine, type ShareCapture, type ShareSide } from './share'
+import type { CommandResult as Result, ScreenShareUpdateCommand, ScreenShareWatchCommand } from '../contracts/commands'
 
 /** A voice encoder (VoiceEncoder or a test double). */
 export interface EncoderLike {
@@ -74,6 +77,8 @@ export interface CoreDeps {
   /** Level events: one every n capture frames (default 3, ~17/s). */
   levelEvery?: number
   client?: SessionDeps['client']
+  /** Worker -> main messages of screen sharing that are not Engine events. */
+  side?: (m: ShareSide) => void
 }
 
 export type Emit = <K extends keyof EngineEvents>(k: K, e: EngineEvents[K]) => void
@@ -152,6 +157,7 @@ export class EngineCore {
   private inputDb = -100
   private framesEncoded = 0
   private readonly encoderFactory: ((o: VoiceEncoderOptions) => EncoderLike) | null
+  readonly share: ShareEngine
 
   constructor(
     private readonly emit: Emit,
@@ -184,14 +190,30 @@ export class EngineCore {
     }
     this.speakers = deps.speakers ? deps.speakers(speakerOpts) : new SpeakerManager(speakerOpts)
     this.gate = new Gate({ ...this.gateCfg })
+    this.share = new ShareEngine({
+      net: this.net,
+      emit: this.emit,
+      side: deps.side ?? (() => undefined),
+      self: () => this.self,
+      deafened: () => this.deafened(),
+      now: this.now,
+    })
 
     this.net.on('status', (s) => this.onStatus(s))
     this.net.on('sync', (s) => this.onSync(s))
     this.net.on('message', (m) => this.onMessage(m))
     this.net.on('voice', (v) => this.onVoice(v))
+    this.net.on('shareAudio', (a) => this.share.onShareAudio(a))
+    this.net.on('videoStream', (v) => this.share.onVideoStream(v))
+    this.net.on('link', (l) => this.share.onLink(l))
 
     const period = deps.statsIntervalMs ?? 1000
-    if (period > 0) this.statsTimer = setInterval(() => this.emit('stats', this.stats()), period)
+    if (period > 0) {
+      this.statsTimer = setInterval(() => {
+        this.emit('stats', this.stats())
+        this.share.tick()
+      }, period)
+    }
   }
 
   // ─── connection ─────────────────────────────────────────────────────────
@@ -437,6 +459,40 @@ export class EngineCore {
     }
   }
 
+  // ─── screen sharing (engine/share.ts) ───────────────────────────────────
+
+  startShare(c: ShareCapture): Promise<{ ok: true } | { ok: false; error: string }> {
+    return this.share.start(c)
+  }
+
+  pushShareFrame(frame: VideoFrame, gen: number): void {
+    this.share.pushFrame(frame, gen)
+  }
+
+  stopShare(): void {
+    this.share.stop()
+  }
+
+  setShareAudio(on: boolean): Promise<Result<ScreenShareUpdateCommand>> {
+    return this.share.setAudio(on)
+  }
+
+  watch(session: SessionId): Promise<Result<ScreenShareWatchCommand>> {
+    return this.share.watch(session)
+  }
+
+  unwatch(session: SessionId): void {
+    this.share.unwatch(session)
+  }
+
+  attachShareCanvas(session: SessionId, canvas: OffscreenCanvas): void {
+    this.share.attachCanvas(session, canvas)
+  }
+
+  attachShareSpeakerPort(session: SessionId, port: MessagePort): void {
+    this.share.attachSpeakerPort(session, port)
+  }
+
   // ─── blobs / identity ───────────────────────────────────────────────────
 
   fetchBlob(hash: Uint8Array): Promise<BlobData> {
@@ -466,7 +522,10 @@ export class EngineCore {
     if (s.phase === 'idle' && s.error && (s.error.code === 'unreachable' || s.error.code === 'cert-untrusted') && !s.error.field) {
       s = { ...s, error: { ...s.error, field: 'address' } }
     }
-    if (s.phase !== 'connected') this.dropSession()
+    if (s.phase !== 'connected') {
+      this.dropSession()
+      this.share.onDisconnected(s.phase === 'idle' || s.phase === 'unsupported')
+    }
     this.emit('status', s)
   }
 
@@ -522,6 +581,10 @@ export class EngineCore {
     if (this.playout) this.speakers.setPlayout(this.playout.minMs, this.playout.maxMs)
 
     this.emit('event', syncEvent(snap))
+    this.share.onSync(
+      screenShareConfig(snap.config.screenShare),
+      snap.users.map((u) => ({ session: u.session, screenShare: u.screenShare ? screenShareInfo(u.screenShare) : null })),
+    )
     this.reapply(snap, wantListening)
     this.configureGate()
   }
@@ -599,7 +662,10 @@ export class EngineCore {
     if (c.case === 'userState') {
       const u = c.value
       if (u.name !== undefined) this.names.set(u.session, u.name)
+      const moved = u.session === this.self && this.me !== null && u.channelId !== undefined && u.channelId !== this.me.channel
       if (u.session === this.self && this.me) this.trackSelf(u)
+      if (u.screenShare !== undefined) this.share.onUserShare(u.session, screenShareInfo(u.screenShare))
+      if (moved) this.share.onOwnChannel()
     } else if (c.case === 'channelState') {
       const ch = c.value
       const cur = this.chans.get(ch.channelId)
@@ -612,6 +678,11 @@ export class EngineCore {
       this.local.delete(s)
       this.speakers.remove(s)
       this.talkOff(s)
+      this.share.onUserRemoved(s)
+    } else if (c.case === 'keyframeRequest') {
+      this.share.onKeyframeRequest(c.value.shareId)
+    } else if (c.case === 'serverConfig') {
+      this.share.onConfig(screenShareConfig(c.value.screenShare))
     }
     const ev: ServerEvent | null = serverEvent(m)
     if (ev) this.emit('event', ev)
@@ -683,6 +754,7 @@ export class EngineCore {
   /** Deafened: drop everything buffered and everyone's talking state. */
   private silenceAll(): void {
     this.speakers.resetAll()
+    this.share.silence()
     for (const id of [...this.talking.keys()]) this.talkOff(id)
   }
 
@@ -728,6 +800,7 @@ export class EngineCore {
     if (this.positionsTimer !== null) clearTimeout(this.positionsTimer)
     for (const t of this.talking.values()) clearTimeout(t.timer)
     this.talking.clear()
+    this.share.dispose()
     this.net.dispose()
     this.encoder?.close()
     this.speakers.dispose()
