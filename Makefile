@@ -17,6 +17,8 @@ DATA_DIR ?= server/data
 WEB_PORT ?= 5174
 # Vite's port for `make dialogs-lab` (the audio lab picks a free one itself).
 DIALOGS_LAB_PORT ?= 5291
+# Vite's port for `make screenshare-ui`.
+SCREENSHARE_UI_PORT ?= 5321
 
 # Container image. CI overrides TAGS, VERSION and PLATFORMS; see
 # .forgejo/workflows/ci.yaml.
@@ -196,3 +198,10 @@ dialogs-lab: web/node_modules ## Dialogs lab check: every dialog at desktop and 
 		for i in $$(seq 100); do curl -sf -o /dev/null http://127.0.0.1:$(DIALOGS_LAB_PORT)/dialogs-lab.html && break; sleep 0.2; done; \
 		LAB_URL=http://127.0.0.1:$(DIALOGS_LAB_PORT)/dialogs-lab.html SHOTS="$${SHOTS:-$$(mktemp -d)}" \
 			node src/components/dialogs/lab/check.mjs; }
+
+.PHONY: screenshare-ui
+screenshare-ui: web/node_modules ## Screen sharing UI check against the fake engine: badges, viewer, volumes, your share, tiers
+	@cd web && { ./node_modules/.bin/vite --host 0.0.0.0 --port $(SCREENSHARE_UI_PORT) --strictPort >/dev/null 2>&1 & vite=$$!; \
+		trap 'kill $$vite 2>/dev/null' EXIT; \
+		for i in $$(seq 100); do curl -sf -o /dev/null http://127.0.0.1:$(SCREENSHARE_UI_PORT)/ && break; sleep 0.2; done; \
+		LAB_URL=http://127.0.0.1:$(SCREENSHARE_UI_PORT)/ SHOTS="$${SHOTS:-$$(mktemp -d)}" node screenshare-ui-test.mjs; }
