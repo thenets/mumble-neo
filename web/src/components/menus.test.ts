@@ -6,6 +6,8 @@ import type { AppEngine } from '../engineFactory'
 import { appStore, dispatch } from '../state/app'
 import { contextMenuStore, hideContextMenu, showContextMenu, type MenuItem } from '../state/contextMenu'
 import { initialState } from '../state/reducer'
+import { localShareStore, shareSupportStore } from '../state/share'
+import { setUi, uiStore } from '../state/ui'
 import { refreshPermissions, userMenu } from './menus'
 
 /** An engine whose permissionQuery replies the test resolves by hand. */
@@ -144,5 +146,54 @@ describe('suppress and recording items', () => {
     const after = contextMenuStore.get()!
     expect(after.openId).toBe(before.openId)
     expect(after.items.length).toBe(before.items.length + 1)
+  })
+})
+
+describe('screen share items', () => {
+  const labels = (items: MenuItem[]) => items.flatMap((i) => ('label' in i ? [i.label] : []))
+  beforeEach(() => {
+    shareSupportStore.set({ encode: true, decode: true })
+    setUi({ viewing: null, viewingKey: '', volume: null })
+  })
+
+  it('a sharer in your channel offers Watch screen and its audio volume; selecting them opens the viewer and the popover', () => {
+    const { engine } = stubEngine()
+    const watched: number[] = []
+    ;(engine as unknown as { watch: (s: number) => Promise<unknown> }).watch = (s) => {
+      watched.push(s)
+      return new Promise(() => {})
+    }
+    const items = userMenu(engine, 2, { x: 3, y: 4 })
+    expect(labels(items)).toContain('Watch screen')
+    label(items, 'Watch screen')!.onSelect()
+    expect(uiStore.get().viewing).toBe(2)
+    expect(watched).toEqual([2])
+    expect(labels(userMenu(engine, 2, { x: 0, y: 0 }))).toContain('Stop watching')
+    label(items, 'Screen audio volume…')!.onSelect()
+    expect(uiStore.get().volume).toEqual({ session: 2, x: 3, y: 4, share: true })
+  })
+
+  it('nothing for a share you cannot watch: another channel, no decoder, or no share', () => {
+    const { engine } = stubEngine()
+    expect(labels(userMenu(engine, 4, { x: 0, y: 0 }))).not.toContain('Watch screen') // Carol, Gaming
+    expect(labels(userMenu(engine, 3, { x: 0, y: 0 }))).not.toContain('Watch screen') // Bob, not sharing
+    shareSupportStore.set({ encode: true, decode: false })
+    expect(labels(userMenu(engine, 2, { x: 0, y: 0 }))).not.toContain('Watch screen')
+  })
+
+  it('a share without audio has no audio volume item', () => {
+    const { engine } = stubEngine()
+    ev({ kind: 'userState', user: { session: 2, screenShare: { ...appStore.get().users.get(2)!.screenShare!, audioChannels: 0, hasAudio: false } }, actor: 2, version: 2 })
+    const items = labels(userMenu(engine, 2, { x: 0, y: 0 }))
+    expect(items).toContain('Watch screen')
+    expect(items).not.toContain('Screen audio volume…')
+  })
+
+  it('your own menu offers Stop sharing screen while you share', () => {
+    const { engine } = stubEngine()
+    expect(labels(userMenu(engine, 1, { x: 0, y: 0 }))).not.toContain('Stop sharing screen')
+    localShareStore.set({ phase: 'starting' })
+    expect(labels(userMenu(engine, 1, { x: 0, y: 0 }))).toContain('Stop sharing screen')
+    localShareStore.set({ phase: 'idle' })
   })
 })

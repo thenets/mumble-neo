@@ -2,10 +2,16 @@
 // (sessions change on every connection; the fingerprint is the person).
 // Local means local: nothing here is sent to the server. Its own storage key,
 // so a busy roster does not rewrite the settings payload.
+//
+// Two maps of the same shape: a user's voice (localVolumeStore, applied with
+// engine.setLocal) and the audio of their screen share (shareVolumes, applied
+// with engine.setShareVolume), so turning a loud video down never turns the
+// person down with it.
 
-import { createStore, useStore } from '../state/store'
+import { createStore, useStore, type Store } from '../state/store'
 
 const STORAGE_KEY = 'mumble-neo:local-volumes:v1'
+const SHARE_STORAGE_KEY = 'mumble-neo:share-volumes:v1'
 /** Keep the map bounded: one entry per person ever adjusted. */
 const MAX_ENTRIES = 500
 
@@ -30,50 +36,73 @@ export function coerceLocalVolumes(raw: unknown): Record<string, LocalVolume> {
   return out
 }
 
-// Tabs share the key: a change re-reads the stored map and changes only its
-// own entry, and other tabs' writes arrive through the `storage` event.
-function load(): Record<string, LocalVolume> {
-  try {
-    const raw = typeof localStorage === 'undefined' ? null : localStorage.getItem(STORAGE_KEY)
-    return raw ? coerceLocalVolumes(JSON.parse(raw)) : {}
-  } catch {
-    return {}
+export interface VolumeMap {
+  store: Store<Record<string, LocalVolume>>
+  get(fingerprint: string | undefined): LocalVolume
+  set(fingerprint: string, patch: Partial<LocalVolume>): void
+  use(fingerprint: string | undefined): LocalVolume
+}
+
+function volumeMap(key: string): VolumeMap {
+  // Tabs share the key: a change re-reads the stored map and changes only its
+  // own entry, and other tabs' writes arrive through the `storage` event.
+  const load = (): Record<string, LocalVolume> => {
+    try {
+      const raw = typeof localStorage === 'undefined' ? null : localStorage.getItem(key)
+      return raw ? coerceLocalVolumes(JSON.parse(raw)) : {}
+    } catch {
+      return {}
+    }
+  }
+  const store = createStore<Record<string, LocalVolume>>(load())
+
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('storage', (e: StorageEvent) => {
+      if (e.key === key || e.key === null) store.set(load())
+    })
+  }
+
+  return {
+    store,
+    get: (fingerprint) => (fingerprint && store.get()[fingerprint]) || DEFAULT_LOCAL,
+    set(fingerprint, patch) {
+      let stored: Record<string, LocalVolume> | null = null
+      try {
+        if (typeof localStorage !== 'undefined' && localStorage.getItem(key) !== null) stored = load()
+      } catch {
+        // Unreadable: merge into what this tab has.
+      }
+      store.set((prev) => {
+        const next = { ...(stored ?? prev) }
+        const v = { ...DEFAULT_LOCAL, ...prev[fingerprint], ...patch }
+        if (v.volume === 1 && !v.muted) delete next[fingerprint]
+        else next[fingerprint] = v
+        return next
+      })
+      try {
+        localStorage.setItem(key, JSON.stringify(store.get()))
+      } catch {
+        // Storage denied: the change still applies for this session.
+      }
+    },
+    use: (fingerprint) => useStore(store, (s) => (fingerprint && s[fingerprint]) || DEFAULT_LOCAL),
   }
 }
 
-export const localVolumeStore = createStore<Record<string, LocalVolume>>(load())
+const voice = volumeMap(STORAGE_KEY)
 
-if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-  window.addEventListener('storage', (e: StorageEvent) => {
-    if (e.key === STORAGE_KEY || e.key === null) localVolumeStore.set(load())
-  })
-}
+/** Screen share audio, per sharer: independent of their voice volume. */
+export const shareVolumes = volumeMap(SHARE_STORAGE_KEY)
 
-export function getLocalVolume(fingerprint: string | undefined): LocalVolume {
-  return (fingerprint && localVolumeStore.get()[fingerprint]) || DEFAULT_LOCAL
-}
-
-export function setLocalVolume(fingerprint: string, patch: Partial<LocalVolume>): void {
-  let stored: Record<string, LocalVolume> | null = null
-  try {
-    if (typeof localStorage !== 'undefined' && localStorage.getItem(STORAGE_KEY) !== null) stored = load()
-  } catch {
-    // Unreadable: merge into what this tab has.
-  }
-  localVolumeStore.set((prev) => {
-    const next = { ...(stored ?? prev) }
-    const v = { ...DEFAULT_LOCAL, ...prev[fingerprint], ...patch }
-    if (v.volume === 1 && !v.muted) delete next[fingerprint]
-    else next[fingerprint] = v
-    return next
-  })
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(localVolumeStore.get()))
-  } catch {
-    // Storage denied: the change still applies for this session.
-  }
-}
+export const localVolumeStore = voice.store
+export const getLocalVolume = voice.get
+export const setLocalVolume = voice.set
 
 export function useLocalVolume(fingerprint: string | undefined): LocalVolume {
-  return useStore(localVolumeStore, (s) => (fingerprint && s[fingerprint]) || DEFAULT_LOCAL)
+  return voice.use(fingerprint)
+}
+
+/** The key a user's volumes are stored under: the fingerprint, else their session for this connection. */
+export function volumeKey(u: { session: number; fingerprint?: string | undefined }): string {
+  return u.fingerprint ?? `session:${u.session}`
 }

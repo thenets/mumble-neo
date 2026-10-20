@@ -1,0 +1,48 @@
+// The LIVE badge on a user who shares their screen, in the channel tree and
+// the member list. Accent, not green: green means speaking and nothing else
+// (DESIGN.md), and the badge is an action, Watch, where the sharer is in your
+// channel and this browser can decode VP9. Anywhere else it is a plain tag
+// that says why it cannot be watched.
+
+import type { User } from '../contracts/domain'
+import { useApp } from '../state/app'
+import { useEngine } from '../state/engine'
+import { startWatching, stopWatching, useShareSupport, watchBlocker } from '../state/share'
+import { useUi } from '../state/ui'
+import { Icon } from './icons'
+
+export function ShareBadge({ user, own }: { user: User; own: boolean }) {
+  const engine = useEngine()
+  const support = useShareSupport()
+  const blocked = useApp((s) => watchBlocker(s, user.session, support))
+  const watching = useUi((s) => s.viewing === user.session)
+  if (!user.screenShare) return null
+  const audio = user.screenShare.audioChannels > 0 ? (user.screenShare.hasAudio ? ', with audio' : ', audio paused') : ''
+
+  if (own || blocked) {
+    return (
+      <span className={`live-badge is-static${own ? ' is-own' : ''}`} title={own ? 'You are sharing your screen' : `Sharing their screen${audio}. ${blocked}`}>
+        LIVE
+      </span>
+    )
+  }
+  return (
+    <button
+      className={`live-badge${watching ? ' is-watching' : ''}`}
+      type="button"
+      data-share-badge={user.session}
+      aria-pressed={watching}
+      aria-label={watching ? `Stop watching ${user.name}’s screen` : `Watch ${user.name}’s screen`}
+      title={watching ? 'Watching: click to stop' : `Sharing their screen${audio}: click to watch`}
+      onClick={(e) => {
+        e.stopPropagation()
+        if (watching) stopWatching(engine)
+        else startWatching(engine, user.session)
+      }}
+      onKeyDown={(e) => e.stopPropagation()}
+    >
+      <Icon name="screen" size={12} />
+      LIVE
+    </button>
+  )
+}

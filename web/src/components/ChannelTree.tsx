@@ -19,6 +19,7 @@ import { toggleCollapsed, useUi } from '../state/ui'
 import { Avatar } from './Avatar'
 import { Icon } from './icons'
 import { channelMenu, joinChannel, userMenu } from './menus'
+import { ShareBadge } from './ShareBadge'
 import { useLongPress } from './useLongPress'
 
 /** What is being dragged (dataTransfer cannot be read during dragover). */
@@ -267,7 +268,7 @@ const TreeUser = memo(function TreeUser({ user, depth }: { user: User; depth: nu
       style={{ paddingLeft: depth * 14 + 18 }}
       tabIndex={0}
       role="treeitem"
-      aria-label={`${user.name}${own ? ' (you)' : ''}`}
+      aria-label={`${user.name}${own ? ' (you)' : ''}${user.screenShare ? ', sharing their screen' : ''}`}
       draggable={canMove}
       onDragStart={(e) => {
         dragging = { kind: 'user', session: user.session }
@@ -287,6 +288,7 @@ const TreeUser = memo(function TreeUser({ user, depth }: { user: User; depth: nu
       <Avatar name={user.name} session={user.session} avatarHash={user.avatarHash} speaking={speaking} size="small" />
       <span className="tree-user-name">{user.name}</span>
       {user.userId === undefined ? null : <span className="sr-only">registered</span>}
+      <ShareBadge user={user} own={own} />
       <UserStateIcons user={user} own={own} />
     </div>
   )

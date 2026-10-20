@@ -21,6 +21,11 @@ export type IconName =
   | 'speaker-off'
   | 'clock'
   | 'whisper'
+  | 'screen'
+  | 'speaker'
+  | 'expand'
+  | 'shrink'
+  | 'close'
 
 const PATHS: Record<IconName, ReactNode> = {
   mic: (
@@ -81,6 +86,16 @@ const PATHS: Record<IconName, ReactNode> = {
     </>
   ),
   whisper: <path d="M4 6h16v10H9l-5 4zM8 10h8M8 13h5" />,
+  screen: (
+    <>
+      <rect x="3" y="4.5" width="18" height="12" rx="2" />
+      <path d="M8.5 20h7M12 16.5V20" />
+    </>
+  ),
+  speaker: <path d="M4 9h3l5-4v14l-5-4H4zM16 9.5a3.5 3.5 0 0 1 0 5M18.5 7a7 7 0 0 1 0 10" />,
+  expand: <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />,
+  shrink: <path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" />,
+  close: <path d="M6 6l12 12M18 6 6 18" />,
 }
 
 export function Icon({ name, size = 16, title }: { name: IconName; size?: number; title?: string }) {

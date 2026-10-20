@@ -8,11 +8,19 @@
 // and answered like the server would, including the typed replies of the
 // admin requests. Nothing here touches the network, WebCodecs or audio.
 //
+// Screen sharing is simulated end to end: Alice shares her screen with audio
+// in the snapshot and Carol (in Gaming) without, Bob starts and stops a share
+// in the ambient script, startShare walks the localShare phases and announces
+// your share like the server would, and a watched share's canvas gets a
+// moving test pattern drawn from the main thread, plus shareStats once a
+// second. setShareVolume is only recorded (shareState() reads it back).
+//
 // Use: new FakeEngine() in the app (?fake=1), or new FakeEngine({ script:
 // false, setTimeout: fake, ... }) in tests.
 
 import type { ClientCommand, CommandReplies, CommandResult, ResultCode, ScreenShareUpdateCommand, ScreenShareWatchCommand } from './commands'
 import {
+  Perm,
   PERM_ALL,
   PERM_DEFAULT,
   ROOT_CHANNEL,
@@ -23,6 +31,7 @@ import {
   type ChannelDelta,
   type ChannelId,
   type RegisteredUser,
+  type ScreenShareInfo,
   type ServerConfig,
   type ServerEvent,
   type SessionId,
@@ -45,8 +54,10 @@ import type {
   DeviceSettings,
   PlayoutSettings,
   TransmitState,
+  LocalShareState,
   ShareCanvas,
   ShareStartOptions,
+  ShareStats,
   ShareSupport,
   ShareVolume,
 } from './engine'
@@ -148,12 +159,17 @@ export function fakeChannels(): Channel[] {
   ]
 }
 
+/** A share as the server announces it (ScreenShareInfo). */
+export function fakeShare(shareId: number, audio: boolean, width = 1280, height = 720): ScreenShareInfo {
+  return { shareId, codec: 'vp09.00.10.08', width, height, framerate: 30, hasAudio: audio, audioChannels: audio ? 2 : 0 }
+}
+
 export function fakeUsers(selfName: string): User[] {
   return [
     user(FAKE_SELF_SESSION, selfName, 1, { fingerprint: FAKE_FINGERPRINT }),
-    user(2, 'Alice', 1, { userId: 1, comment: 'Usually around in the evening.' }),
+    user(2, 'Alice', 1, { userId: 1, comment: 'Usually around in the evening.', screenShare: fakeShare(101, true) }),
     user(3, 'Bob', 1, { selfMute: true }),
-    user(4, 'Carol', 2, { userId: 2, prioritySpeaker: true }),
+    user(4, 'Carol', 2, { userId: 2, prioritySpeaker: true, screenShare: fakeShare(102, false, 1920, 1080) }),
     user(5, 'Dave', 3, { selfDeaf: true, selfMute: true }),
   ]
 }
@@ -220,6 +236,19 @@ export class FakeEngine implements Engine {
   private framesEncoded = 0
   private disposed = false
   private pendingRetry: (() => void) | null = null
+  // Screen sharing.
+  private support: ShareSupport = { encode: true, decode: true }
+  private localShare: LocalShareState = { phase: 'idle' }
+  private shareAudioCaptured = false
+  private nextShareId = 1
+  private failShareWith: string | null = null
+  /** Your share was live when the connection dropped: restart it after the sync. */
+  private resumeShare = false
+  private watching = new Set<SessionId>()
+  private canvases = new Map<SessionId, OffscreenCanvas>()
+  private shareVolume = new Map<SessionId, ShareVolume>()
+  private shareFrames = 0
+  private shareLoop = false
 
   constructor(options: FakeEngineOptions = {}) {
     this.opts = {
@@ -255,6 +284,7 @@ export class FakeEngine implements Engine {
   disconnect(): void {
     this.clearTimers()
     this.talking.clear()
+    this.dropShares(false)
     this.setStatus({ phase: 'idle' })
   }
 
@@ -460,12 +490,46 @@ export class FakeEngine implements Engine {
       }
       case 'pluginData':
         return ok<typeof cmd>(undefined)
-      case 'screenShareStart':
-        return ok<typeof cmd>({ shareId: 1 })
-      case 'screenShareUpdate':
-      case 'screenShareStop':
-      case 'screenShareWatch':
+      case 'screenShareStart': {
+        const me = this.users.get(self)!
+        const cfg = FAKE_CONFIG.screenShare
+        if (!cfg.enabled) return fail('unimplemented', 'screen sharing is disabled on this server')
+        if (!(this.permsFor(me.channel) & Perm.ScreenShare)) {
+          return { ok: false, error: { code: 'permission-denied', message: 'permission denied: ScreenShare', permission: Perm.ScreenShare, channel: me.channel } }
+        }
+        if (me.screenShare) return fail('conflict', 'already sharing')
+        if (cmd.width > cfg.maxWidth || cmd.height > cfg.maxHeight || cmd.framerate > cfg.maxFps) return fail('invalid-argument', 'share exceeds the server limits')
+        const live = [...this.users.values()].filter((u) => u.channel === me.channel && u.screenShare).length
+        if (live >= cfg.maxSharesPerChannel) return fail('conflict', 'too many shares in this channel')
+        const shareId = this.nextShareId++
+        const { type: _type, ...info } = cmd
+        this.userDelta({ session: self, screenShare: { shareId, ...info } }, self)
+        this.emitEvent({ kind: 'screenShareStarted', shareId })
+        return ok<typeof cmd>({ shareId })
+      }
+      case 'screenShareUpdate': {
+        const share = this.users.get(self)?.screenShare
+        if (!share) return fail('invalid-argument', 'not sharing')
+        if (cmd.hasAudio && share.audioChannels === 0) return fail('invalid-argument', 'the share was started without audio')
+        this.userDelta({ session: self, screenShare: { ...share, hasAudio: cmd.hasAudio } }, self)
         return ok<typeof cmd>(undefined)
+      }
+      case 'screenShareStop':
+        if (this.users.get(self)?.screenShare) this.userDelta({ session: self, screenShare: null }, self)
+        return ok<typeof cmd>(undefined)
+      case 'screenShareWatch': {
+        if (!cmd.watch) {
+          this.unwatchLocal(cmd.session)
+          return ok<typeof cmd>(undefined)
+        }
+        const u = this.users.get(cmd.session)
+        if (!u?.screenShare) return fail('not-found', 'that user is not sharing')
+        if (u.session === self) return fail('invalid-argument', 'you cannot watch your own share')
+        if (u.channel !== this.users.get(self)?.channel) return fail('invalid-argument', 'the sharer is not in your channel')
+        this.watching.add(cmd.session)
+        this.ensureShareLoop()
+        return ok<typeof cmd>(undefined)
+      }
       default: {
         const never: never = cmd
         return fail('unimplemented', `unknown command ${(never as { type: string }).type}`)
@@ -526,30 +590,67 @@ export class FakeEngine implements Engine {
     return hash
   }
 
-  // Screen sharing: placeholder until the UI lane implements it.
+  // ─── Engine: screen sharing (simulated) ─────────────────────────────────
+
   async shareSupport(): Promise<ShareSupport> {
-    return { encode: false, decode: false, reason: 'Screen sharing is not implemented yet.' }
+    return { ...this.support }
   }
 
-  async startShare(_o: ShareStartOptions): Promise<{ ok: true } | { ok: false; error: string }> {
-    return { ok: false, error: 'Screen sharing is not implemented yet.' }
+  async startShare(o: ShareStartOptions): Promise<{ ok: true } | { ok: false; error: string }> {
+    if (this.current.phase !== 'connected') return { ok: false, error: 'Not connected.' }
+    if (!this.support.encode) return { ok: false, error: this.support.reason ?? 'This browser cannot encode VP9.' }
+    if (this.localShare.phase !== 'idle') return { ok: false, error: 'You are already sharing.' }
+    this.setLocalShare({ phase: 'starting' })
+    // The screen picker is open.
+    await new Promise<void>((r) => this.later(this.opts.phaseDelayMs, r))
+    // Stopped, or the connection dropped, while the picker was open.
+    if ((this.localShare as LocalShareState).phase !== 'starting') return { ok: false, error: 'The share was stopped.' }
+    const refused = this.failShareWith
+    this.failShareWith = null
+    if (refused) {
+      this.setLocalShare({ phase: 'idle', error: refused })
+      return { ok: false, error: refused }
+    }
+    this.shareAudioCaptured = o.audio
+    return this.announceShare(o.audio)
   }
 
-  stopShare(): void {}
-
-  async setShareAudio(_on: boolean): Promise<CommandResult<ScreenShareUpdateCommand>> {
-    return { ok: false, error: { code: 'unimplemented', message: 'Screen sharing is not implemented yet.' } }
+  stopShare(): void {
+    this.resumeShare = false
+    if (this.localShare.phase === 'idle') return
+    // The stop delta usually reports idle already (userDelta).
+    if (this.current.phase === 'connected') this.apply({ type: 'screenShareStop' })
+    if ((this.localShare as LocalShareState).phase !== 'idle') this.setLocalShare({ phase: 'idle' })
   }
 
-  async watch(_session: SessionId): Promise<CommandResult<ScreenShareWatchCommand>> {
-    return { ok: false, error: { code: 'unimplemented', message: 'Screen sharing is not implemented yet.' } }
+  async setShareAudio(on: boolean): Promise<CommandResult<ScreenShareUpdateCommand>> {
+    if (this.current.phase !== 'connected') return fail<ScreenShareUpdateCommand>('disconnected', 'not connected')
+    const ls = this.localShare
+    if (ls.phase !== 'live') return fail<ScreenShareUpdateCommand>('invalid-argument', 'not sharing')
+    if (on && !ls.audioCaptured) return fail<ScreenShareUpdateCommand>('invalid-argument', 'the share was started without audio; restart it to add audio')
+    const r = this.apply({ type: 'screenShareUpdate', hasAudio: on }) as unknown as CommandResult<ScreenShareUpdateCommand>
+    if (r.ok) this.setLocalShare({ ...ls, hasAudio: on })
+    return r
   }
 
-  unwatch(_session: SessionId): void {}
+  async watch(session: SessionId): Promise<CommandResult<ScreenShareWatchCommand>> {
+    if (this.current.phase !== 'connected') return fail<ScreenShareWatchCommand>('disconnected', 'not connected')
+    if (!this.support.decode) return fail<ScreenShareWatchCommand>('unimplemented', this.support.reason ?? 'this browser cannot decode VP9')
+    return this.apply({ type: 'screenShareWatch', session, watch: true }) as unknown as CommandResult<ScreenShareWatchCommand>
+  }
 
-  attachShareCanvas(_session: SessionId, _canvas: ShareCanvas): void {}
+  unwatch(session: SessionId): void {
+    this.unwatchLocal(session)
+  }
 
-  setShareVolume(_session: SessionId, _v: ShareVolume): void {}
+  attachShareCanvas(session: SessionId, canvas: ShareCanvas): void {
+    this.canvases.set(session, canvas.transferControlToOffscreen())
+    this.ensureShareLoop()
+  }
+
+  setShareVolume(session: SessionId, v: ShareVolume): void {
+    this.shareVolume.set(session, { ...this.shareVolume.get(session), ...v })
+  }
 
   async getIdentity(): Promise<IdentityInfo> {
     return { fingerprint: FAKE_FINGERPRINT, created: 0 }
@@ -573,6 +674,33 @@ export class FakeEngine implements Engine {
     this.emitEvent(e)
   }
 
+  /** What the fake knows about screen sharing (tests, the Playwright check). */
+  shareState(): { local: LocalShareState; watching: SessionId[]; canvases: SessionId[]; volumes: Record<SessionId, ShareVolume>; frames: number } {
+    return {
+      local: this.localShare,
+      watching: [...this.watching],
+      canvases: [...this.canvases.keys()],
+      volumes: Object.fromEntries(this.shareVolume),
+      frames: this.shareFrames,
+    }
+  }
+
+  /** What shareSupport() answers from now on. */
+  setShareSupport(s: ShareSupport): void {
+    this.support = { ...s }
+  }
+
+  /** The next startShare fails with this message (picker cancelled, server refusal). */
+  failNextShare(message: string): void {
+    this.failShareWith = message
+  }
+
+  /** Simulate a remote user starting (audio true/false) or stopping (null) a share. */
+  setRemoteShare(session: SessionId, audio: boolean | null): void {
+    if (!this.users.has(session) || session === FAKE_SELF_SESSION) return
+    this.userDelta({ session, screenShare: audio === null ? null : fakeShare(this.nextShareId++ + 200, audio) }, session)
+  }
+
   /** Simulate a remote user starting/stopping to talk. */
   setTalking(session: SessionId, on: boolean, ctx: VoiceContext = 'normal'): void {
     if (on === this.talking.has(session)) return
@@ -591,6 +719,7 @@ export class FakeEngine implements Engine {
     const channel = this.users.get(FAKE_SELF_SESSION)?.channel
     this.clearTimers()
     for (const s of [...this.talking]) this.setTalking(s, false)
+    this.dropShares(true)
     this.setStatus({ phase: 'reconnecting', attempt: 1, retryAt: this.opts.now() + ms, lastError })
     this.pendingRetry = () => {
       this.pendingRetry = null
@@ -636,6 +765,11 @@ export class FakeEngine implements Engine {
     if (this.transmit.selfMute || this.transmit.selfDeaf) {
       this.userDelta({ session: FAKE_SELF_SESSION, selfMute: true, ...(this.transmit.selfDeaf ? { selfDeaf: true } : {}) }, FAKE_SELF_SESSION)
     }
+    // The capture track outlived the connection: share it again, as the real engine does.
+    if (this.resumeShare) {
+      this.resumeShare = false
+      this.announceShare(this.shareAudioCaptured)
+    }
     if (this.opts.script) this.tick()
   }
 
@@ -660,6 +794,8 @@ export class FakeEngine implements Engine {
         const eve = [...this.users.values()].find((u) => u.name === 'Eve')
         if (eve) this.removeUser(eve.session, 'left', 0, '')
       }
+      if (step === 12) this.setRemoteShare(3, false)
+      if (step === 40) this.setRemoteShare(3, null)
       const open = this.gate.mode === 'vad' ? step % 4 < 2 : Boolean(this.transmit.pttDown)
       const db = open ? -22 - (step % 3) : -58
       if (open && !this.transmit.selfMute) this.framesEncoded += 35
@@ -761,6 +897,15 @@ export class FakeEngine implements Engine {
   private userDelta(delta: UserDelta, actor: SessionId) {
     const u = this.users.get(delta.session)
     if (!u) return
+    const moved = delta.channel !== undefined && delta.channel !== u.channel
+    // A share ends with a channel move, as on the server.
+    if (moved && u.screenShare && delta.screenShare === undefined) delta = { ...delta, screenShare: null }
+    if (delta.screenShare === null || moved) this.unwatchLocal(delta.session)
+    if (moved && delta.session === FAKE_SELF_SESSION) for (const s of [...this.watching]) this.unwatchLocal(s)
+    if (delta.session === FAKE_SELF_SESSION && delta.screenShare === null && this.localShare.phase !== 'idle') {
+      this.resumeShare = false
+      this.setLocalShare({ phase: 'idle' })
+    }
     const { listeningAdd, listeningRemove, ...rest } = delta
     Object.assign(u, rest)
     if (listeningAdd) u.listening = [...new Set([...u.listening, ...listeningAdd])]
@@ -770,6 +915,7 @@ export class FakeEngine implements Engine {
 
   private removeUser(session: SessionId, reason: 'left' | 'kicked' | 'banned', actor: SessionId, message: string) {
     this.users.delete(session)
+    this.unwatchLocal(session)
     this.setTalking(session, false)
     this.emitEvent({ kind: 'userRemoved', session, reason, actor, message, version: ++this.version })
   }
@@ -797,6 +943,77 @@ export class FakeEngine implements Engine {
     return false
   }
 
+  /** Announce your share to the (fake) server and go live. */
+  private announceShare(audio: boolean): { ok: true } | { ok: false; error: string } {
+    const r = this.apply({ type: 'screenShareStart', codec: 'vp09.00.10.08', width: 1280, height: 720, framerate: 30, hasAudio: audio, audioChannels: audio ? 2 : 0 })
+    if (!r.ok) {
+      this.setLocalShare({ phase: 'idle', error: r.error.message })
+      return { ok: false, error: r.error.message }
+    }
+    const shareId = (r.value as { shareId: number }).shareId
+    this.setLocalShare({ phase: 'live', shareId, width: 1280, height: 720, framerate: 30, hasAudio: audio, audioCaptured: audio })
+    this.ensureShareLoop()
+    return { ok: true }
+  }
+
+  /** The connection is gone: subscriptions end; your share restarts after a reconnect. */
+  private dropShares(reconnecting: boolean) {
+    this.watching.clear()
+    this.canvases.clear()
+    this.resumeShare = reconnecting && this.localShare.phase === 'live'
+    if (this.localShare.phase !== 'idle') this.setLocalShare(this.resumeShare ? { phase: 'starting' } : { phase: 'idle' })
+  }
+
+  private unwatchLocal(session: SessionId) {
+    this.watching.delete(session)
+    this.canvases.delete(session)
+  }
+
+  private setLocalShare(s: LocalShareState) {
+    this.localShare = s
+    this.emit('localShare', s)
+  }
+
+  /** ~15 fps: draw every watched canvas; once a second, shareStats. Stops when idle. */
+  private ensureShareLoop() {
+    if (this.shareLoop) return
+    this.shareLoop = true
+    const frame = () => {
+      if (this.current.phase !== 'connected' || (this.watching.size === 0 && this.localShare.phase !== 'live')) {
+        this.shareLoop = false
+        return
+      }
+      this.shareFrames++
+      for (const [session, canvas] of this.canvases) {
+        const share = this.users.get(session)?.screenShare
+        if (share && this.watching.has(session)) drawTestPattern(canvas, share, this.users.get(session)!.name, this.shareFrames)
+      }
+      if (this.shareFrames % 15 === 0) this.emit('shareStats', this.shareStatsNow())
+      this.later(66, frame)
+    }
+    this.later(0, frame)
+  }
+
+  private shareStatsNow(): { outgoing?: ShareStats; incoming: Record<SessionId, ShareStats> } {
+    const n = this.shareFrames
+    const stats = (session: SessionId, s: { width: number; height: number }): ShareStats => ({
+      session,
+      fps: 14 + (n % 3),
+      bitrate: 1_600_000 + (n % 7) * 40_000,
+      dropped: Math.floor(n / 90),
+      width: s.width,
+      height: s.height,
+      keyframes: 1 + Math.floor(n / 75),
+    })
+    const incoming: Record<SessionId, ShareStats> = {}
+    for (const session of this.watching) {
+      const share = this.users.get(session)?.screenShare
+      if (share) incoming[session] = stats(session, share)
+    }
+    const ls = this.localShare
+    return ls.phase === 'live' ? { outgoing: stats(FAKE_SELF_SESSION, ls), incoming } : { incoming }
+  }
+
   private setStatus(s: ConnectionStatus) {
     this.current = s
     this.emit('status', s)
@@ -821,5 +1038,44 @@ export class FakeEngine implements Engine {
   private clearTimers() {
     for (const h of this.timers) this.opts.clearTimeout(h)
     this.timers.clear()
+    this.shareLoop = false
   }
+}
+
+/**
+ * A moving test pattern in the share's colour: diagonal stripes that scroll,
+ * a sweeping bar and the frame number, so a check can tell a live picture
+ * from a frozen or blank one. Main thread, into the transferred canvas.
+ */
+function drawTestPattern(canvas: OffscreenCanvas, share: ScreenShareInfo, name: string, frame: number) {
+  if (canvas.width !== share.width || canvas.height !== share.height) {
+    canvas.width = share.width
+    canvas.height = share.height
+  }
+  const g = canvas.getContext('2d')
+  if (!g) return
+  const { width: w, height: h } = canvas
+  // Blue to magenta: never the speaking green.
+  const hue = 200 + ((share.shareId * 47) % 120)
+  g.fillStyle = `hsl(${hue} 45% 22%)`
+  g.fillRect(0, 0, w, h)
+  g.fillStyle = `hsl(${hue} 55% 32%)`
+  const step = 80
+  const shift = (frame * 6) % (step * 2)
+  for (let x = -h - step * 2 + shift; x < w; x += step * 2) {
+    g.beginPath()
+    g.moveTo(x, h)
+    g.lineTo(x + step, h)
+    g.lineTo(x + step + h, 0)
+    g.lineTo(x + h, 0)
+    g.fill()
+  }
+  const bar = ((frame * 12) % (w + 200)) - 200
+  g.fillStyle = 'rgb(255 255 255 / 0.85)'
+  g.fillRect(bar, h * 0.42, 200, h * 0.16)
+  g.fillStyle = '#fff'
+  g.font = `600 ${Math.round(h / 14)}px system-ui, sans-serif`
+  g.fillText(`${name}'s screen`, w * 0.05, h * 0.16)
+  g.font = `${Math.round(h / 22)}px ui-monospace, monospace`
+  g.fillText(`frame ${frame} · ${share.width}×${share.height}`, w * 0.05, h * 0.9)
 }

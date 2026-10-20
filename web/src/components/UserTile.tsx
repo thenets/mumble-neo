@@ -2,12 +2,21 @@
 // controls you actually need (AGC, mic, headphones, power) plus settings.
 // Mute and deafen are latched buttons, because a toggle whose state you
 // cannot see is a toggle you get wrong; deafening implies muting.
+//
+// Screen sharing sits beside REC and works like it: a latched button, shown
+// while the server allows sharing. Starting opens a small panel with the
+// Share audio checkbox (remembered) and the button whose click opens the
+// browser's screen picker; while live, a second latched button turns share
+// audio on and off. A button that cannot act stays focusable
+// (aria-disabled) and says why in its tooltip.
 
+import { useEffect, useRef, useState } from 'react'
 import type { User } from '../contracts/domain'
 import type { ConnectionStatus, EngineStats, TransmitState } from '../contracts/engine'
 import { selfUser, useApp } from '../state/app'
 import { useEngine } from '../state/engine'
 import { setRecording, useLocalRecording } from '../state/recording'
+import { ownShare, setSharingAudio, shareBlocker, startSharing, stopSharing, useLocalShare, useShareSupport } from '../state/share'
 import { useStats } from '../state/stats'
 import { useTalking } from '../state/talking'
 import { setUi } from '../state/ui'
@@ -147,6 +156,7 @@ export function UserTile({ listenOnly }: { listenOnly: boolean }) {
             <Icon name="rec" size={18} />
           </button>
         ) : null}
+        <ShareControls self={self} />
         <button
           className={`control${muted ? ' is-on is-on-danger' : ''}`}
           type="button"
@@ -167,6 +177,129 @@ export function UserTile({ listenOnly }: { listenOnly: boolean }) {
         </button>
         <button className="control is-danger" type="button" onClick={() => engine.disconnect()} title="Disconnect" aria-label="Disconnect">
           <Icon name="power" size={18} />
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function ShareControls({ self }: { self: User }) {
+  const engine = useEngine()
+  const local = useLocalShare()
+  const support = useShareSupport()
+  const enabled = useApp((s) => s.config?.screenShare.enabled ?? false)
+  const blocked = useApp((s) => shareBlocker(s, support))
+  const shareAudio = useSetting('shareAudio')
+  const [panel, setPanel] = useState(false)
+  const own = ownShare(local, self)
+  if (!enabled && own.phase === 'idle') return null
+
+  const title =
+    own.phase === 'live'
+      ? 'Stop sharing your screen'
+      : own.phase === 'starting'
+        ? 'Starting your screen share… (click to cancel)'
+        : (blocked ?? 'Share your screen with this channel')
+  const onClick = () => {
+    if (own.phase !== 'idle') stopSharing(engine)
+    else if (!blocked) setPanel((v) => !v)
+  }
+
+  return (
+    <div className="share-controls">
+      <button
+        className={`control${own.phase !== 'idle' ? ' is-on' : ''}`}
+        type="button"
+        data-share-toggle
+        onClick={onClick}
+        aria-pressed={own.phase !== 'idle'}
+        aria-disabled={own.phase === 'idle' && blocked !== null ? true : undefined}
+        aria-busy={own.phase === 'starting' || undefined}
+        aria-expanded={own.phase === 'idle' ? panel : undefined}
+        aria-label="Share screen"
+        title={title}
+      >
+        <Icon name="screen" size={18} />
+      </button>
+      {own.phase === 'live' ? (
+        <button
+          className={`control${own.hasAudio ? ' is-on' : ''}`}
+          type="button"
+          data-share-audio
+          aria-pressed={own.hasAudio}
+          aria-disabled={own.audioCaptured ? undefined : true}
+          aria-label="Share audio"
+          title={
+            !own.audioCaptured
+              ? 'This share was started without audio. To add it, stop and share again with “Share audio” checked.'
+              : own.hasAudio
+                ? 'Share audio: on (click to stop sending it)'
+                : 'Share audio: off (click to send it again)'
+          }
+          onClick={() => {
+            if (own.audioCaptured) void setSharingAudio(engine, !own.hasAudio)
+          }}
+        >
+          <Icon name={own.hasAudio ? 'speaker' : 'speaker-off'} size={18} />
+        </button>
+      ) : null}
+      {panel && own.phase === 'idle' && !blocked ? (
+        <SharePanel
+          shareAudio={shareAudio}
+          onClose={() => setPanel(false)}
+          onStart={() => {
+            setPanel(false)
+            // Inside the click: getDisplayMedia needs the user gesture.
+            void startSharing(engine)
+          }}
+        />
+      ) : null}
+    </div>
+  )
+}
+
+/** Before a share: the Share audio choice and the button that opens the browser's picker. */
+function SharePanel({ shareAudio, onClose, onStart }: { shareAudio: boolean; onClose: () => void; onStart: () => void }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const close = useRef(onClose)
+  close.current = onClose
+
+  useEffect(() => {
+    const onClose = () => close.current()
+    const onDown = (e: PointerEvent) => {
+      const t = e.target as Element
+      if (ref.current && !ref.current.contains(t) && !t.closest?.('[data-share-toggle]')) onClose()
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      onClose()
+      document.querySelector<HTMLElement>('[data-share-toggle]')?.focus()
+    }
+    window.addEventListener('pointerdown', onDown, true)
+    window.addEventListener('keydown', onKey)
+    ref.current?.querySelector<HTMLElement>('.button-primary')?.focus()
+    return () => {
+      window.removeEventListener('pointerdown', onDown, true)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [])
+
+  return (
+    <div className="share-panel" ref={ref} role="dialog" aria-label="Share your screen">
+      <div className="share-panel-title">Share your screen</div>
+      <label className="checkbox share-panel-audio">
+        <input type="checkbox" checked={shareAudio} onChange={(e) => setSetting('shareAudio', e.currentTarget.checked)} />
+        <span>
+          Share audio
+          <span className="share-panel-hint">The tab’s or the system’s sound, where the browser offers it. Can be paused while sharing.</span>
+        </span>
+      </label>
+      <div className="share-panel-actions">
+        <button className="button-quiet" type="button" onClick={onClose}>
+          Cancel
+        </button>
+        <button className="button-primary" type="button" onClick={onStart}>
+          Choose screen…
         </button>
       </div>
     </div>

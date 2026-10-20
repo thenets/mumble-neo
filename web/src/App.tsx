@@ -7,7 +7,8 @@
 //   join              JoinScreen, also through the connection phases until
 //                     the first sync, so a refusal returns the usable form
 //   workspace         rail + chat + members, or the settings page; a
-//                     ConnectionBanner while reconnecting
+//                     ConnectionBanner while reconnecting; the screen share
+//                     viewer above the chat while you watch one
 //
 // Dialogs, the context menu, the local-volume popover and the toasts are
 // rendered once here and opened through their stores (a failed command is a
@@ -25,6 +26,7 @@ import { JoinScreen } from './components/JoinScreen'
 import { LocalVolumePopover } from './components/LocalVolumePopover'
 import { markdownToText } from './components/dialogs/markdown'
 import { MemberList } from './components/MemberList'
+import { formatBitrate, ScreenViewer } from './components/ScreenViewer'
 import { SettingsPage } from './components/SettingsPage'
 import { ToastHost } from './components/Toast'
 import { UnsupportedScreen } from './components/UnsupportedScreen'
@@ -36,7 +38,9 @@ import { appStore, dispatch, selfUser, useApp } from './state/app'
 import { bindEngine } from './state/bind'
 import { dialogStore } from './state/dialogs'
 import { EngineContext, useEngine } from './state/engine'
+import { shareStatsStore } from './state/share'
 import { useIdentity, useStats } from './state/stats'
+import { useStore } from './state/store'
 import { setUi, useUi } from './state/ui'
 import { loadPassword, savePassword, setSetting, settingsStore, tokensFor, type Settings } from './settings/store'
 import { useSetting, useSettingsEffects } from './settings/useSettings'
@@ -266,7 +270,10 @@ function Workspace() {
             icon="people"
           />
         </div>
-        <ChatPanel />
+        <div className="main-split">
+          <ScreenViewer />
+          <ChatPanel />
+        </div>
       </main>
 
       <Drawer open={membersOpen} onClose={closeMembers} breakpoint={membersBreakpoint} side="right">
@@ -278,6 +285,7 @@ function Workspace() {
 
 function DiagnosticsPanel() {
   const stats = useStats()
+  const sharing = useStore(shareStatsStore, (s) => s.outgoing ?? null)
   const close = () => setUi({ diagnosticsOpen: false })
   return (
     <div className="banner diagnostics" role="status">
@@ -289,6 +297,9 @@ function DiagnosticsPanel() {
             {stats.datagramsSent} · received {stats.datagramsRecv} · encoded {stats.framesEncoded} · rtt{' '}
             {stats.rttMs !== undefined ? Math.round(stats.rttMs) : '—'} ms · voice rtt{' '}
             {stats.voiceRttMs !== undefined ? Math.round(stats.voiceRttMs) : '—'} ms · speakers {Object.keys(stats.speakers).length}
+            {sharing
+              ? ` · sharing ${sharing.width}×${sharing.height} ${Math.round(sharing.fps)} fps ${formatBitrate(sharing.bitrate)}, ${sharing.dropped} dropped`
+              : null}
           </>
         ) : (
           'No stats received yet.'
