@@ -148,9 +148,9 @@ func (s *session) deliverBidi(kind wire.StreamKind, str *webtransport.Stream) {
 	}
 }
 
-// demuxUni accepts client uni streams: voice fallback streams (0x03) are
-// delivered (the session layer keeps at most one open, a new one replacing
-// the previous); anything else is stopped.
+// demuxUni accepts client uni streams: voice fallback (0x03) and video
+// (0x04) streams are delivered (the session layer bounds how many it
+// serves); anything else is stopped.
 func (s *session) demuxUni() {
 	ctx := s.wt.Context()
 	for {

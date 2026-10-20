@@ -340,6 +340,7 @@ func (a *Actor) shutdown() {
 	for _, c := range a.clientList() {
 		a.remove(c, pb.RemoveReason_REMOVE_REASON_SHUTDOWN, "server shutting down", 0)
 	}
+	a.publishVideo() // no shares left: the relay stops its forwarders
 	// Answer whatever is still queued so no session waits forever.
 	for {
 		select {

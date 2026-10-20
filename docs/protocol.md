@@ -484,22 +484,28 @@ use any of it; others see `UserState.screen_share` but are never sent video.
 
 | Request | Reply | Rules |
 | --- | --- | --- |
-| `ScreenShareStart{codec, coded_width, coded_height, framerate, has_audio, audio_channels}` | `ScreenShareStarted{share_id}` | needs ScreenShare in your channel; `codec` matches `vp09.00.<level>.08` (two-digit level); width/height even, 16..max; framerate 1..max_fps; `audio_channels` 0, 1 or 2 (`has_audio` needs > 0); at most `max_shares_per_channel` shares in the channel (`CODE_CONFLICT`). Starting again replaces your share. |
-| `ScreenShareUpdate{has_audio}` | `Result` | turn share audio on/off; on needs `audio_channels > 0`. While off, type-2 datagrams from you are dropped. |
-| `ScreenShareStop{}` | `Result` | ends your share. |
-| `ScreenShareWatch{session, watch}` | `Result` | subscribe/unsubscribe to a share; you must be in the sharer's channel and have the capability. Watching yourself is `CODE_INVALID_ARGUMENT`. |
-| — | `KeyframeRequest{share_id}` | server → sharer: encode a keyframe soon. At most 1/s per share; sent when a viewer subscribes or falls behind. |
+| `ScreenShareStart{codec, coded_width, coded_height, framerate, has_audio, audio_channels}` | `ScreenShareStarted{share_id}` | needs ScreenShare in your channel; `codec` matches `vp09.00.<level>.08` (two-digit level); width/height even, 16..max; framerate 1..max_fps; `audio_channels` 0, 1 or 2 (`has_audio` needs > 0) (all `CODE_INVALID_ARGUMENT`); at most `max_shares_per_channel` shares in the channel (`CODE_CONFLICT`; your own share does not count). Starting again replaces your share: a new `share_id` in one delta, and its viewers keep watching. |
+| `ScreenShareUpdate{has_audio}` | `Result` | turn share audio on/off; on needs `audio_channels > 0` (`CODE_INVALID_ARGUMENT`); not sharing is `CODE_NOT_FOUND`. While off, type-2 datagrams from you are dropped. |
+| `ScreenShareStop{}` | `Result` | ends your share (`CODE_OK` also when not sharing). |
+| `ScreenShareWatch{session, watch}` | `Result` | subscribe/unsubscribe to a share; you must be in the sharer's channel (`CODE_INVALID_ARGUMENT`); an unknown session or one not sharing is `CODE_NOT_FOUND`. Watching yourself is `CODE_INVALID_ARGUMENT`. Unwatching always succeeds. Watching again while subscribed is fine (and asks for a keyframe). |
+| — | `KeyframeRequest{share_id}` | server → sharer: encode a keyframe soon (start a new GOP stream). At most 1/s per share (later wishes are coalesced and sent when the second is up); sent when a viewer subscribes, when a viewer's queue overflows (`0x12`) and when the server could not open or write a viewer's stream. Not sent for `0x11` (the keyframe is already there). |
 
 Start, Stop, Update and Watch share a rate limit of 2/s, burst 10
-(`CODE_RATE_LIMITED`).
+(`CODE_RATE_LIMITED`). A client without the `"screen-share-v1"` capability
+gets `CODE_INVALID_ARGUMENT` for all four; with `-screen-share` off they
+are `CODE_UNIMPLEMENTED`.
 
 `UserState.screen_share` (`ScreenShareInfo{share_id, codec, width, height,
 framerate, has_audio, audio_channels}`) is set in the snapshot while a user
 shares, and in deltas when a share starts or changes; a delta with
 `share_id = 0` means the share ended. A share ends on `ScreenShareStop`, a
-channel move, disconnect, losing ScreenShare in the channel, being muted by
-an admin, or three invalid GOPs within 10 s. Self-mute does not end it.
-Subscriptions end when the share ends or the viewer leaves the channel.
+channel move, disconnect, losing ScreenShare in the channel, being muted
+(or deafened) by an admin, or three invalid GOPs within 10 s. Self-mute does
+not end it. A move or admin mute carries the end in the same delta as the
+channel / mute change; on disconnect `UserRemoved` implies it. When the
+strike rule ends a share the sharer also gets an unsolicited
+`Result{CODE_INVALID_ARGUMENT}` (`req` 0). Subscriptions end when the share
+ends or the viewer leaves the channel.
 
 ### Video streams
 
@@ -517,13 +523,26 @@ Flag `K` (`0x01`) marks a keyframe; other flag bits are reserved and must be
 **One GOP per stream.** A sharer opens a new `0x04` for every keyframe; the
 first frame must have `K` and be a VP9 keyframe, every later frame on the
 stream must be an inter frame without `K`. A sender has at most **2** open
-`0x04` streams (the finishing GOP and the next); more are reset. The server
-rebuilds every `0x14` header from its own state.
+`0x04` streams (the finishing GOP and the next); more are reset with code
+`0x03`. A client without the capability has its `0x04` streams reset with
+`0x13`. `gop` is compared with the highest one a `0x04` header of the share
+announced, so open the next GOP's stream after the previous header was
+sent. Once a newer GOP's keyframe is relayed, frames still arriving for an
+older GOP are dropped. The server rebuilds every `0x14` header and frame
+header from its own state (sender, share id, gop; flags only `K`; `ts_us`
+copied); only the validated VP9 bytes are relayed. A `0x04` may stay open
+without frames for as long as the screen does not change.
 
 The server resets a `0x04` stream (and stops relaying that GOP) when a frame
-fails any check below, when the share id is not your live share, or when the
-share exceeds `max_bitrate` (1 s burst). Each invalid GOP is a strike; three
-strikes in 10 s end the share.
+fails any check below (`0x10`), when the share id is not your live share or
+the share ended (`0x13`), or when the share exceeds `max_bitrate` (`0x14`,
+1 s burst). Each invalid GOP (`0x10`) is a strike; three strikes in 10 s end
+the share. The viewers' stream for that GOP is reset with the same code; a
+sharer that resets its own `0x04` gets its viewers' stream reset with
+`0x11` (on a disconnect `0x11` or `0x13`, whichever the server sees first),
+and a `0x04` that ends with FIN ends theirs with FIN. A client should treat
+every `0x14` reset as "this GOP is lost, wait for the next keyframe"; the
+end of a share is only ever signalled by `UserState.screen_share`.
 
 Stream reset codes (WebTransport stream error codes):
 
@@ -535,10 +554,13 @@ Stream reset codes (WebTransport stream error codes):
 | `0x13` | share ended / not watching |
 | `0x14` | over the video bandwidth limit |
 
-Each viewer has its own byte-bounded queue (about 2 s at `max_bitrate`). A
-viewer behind on a GOP when the next keyframe arrives gets the old stream
-reset and the new one opened; a queue overflow resets the stream, drops
-frames until the next keyframe and triggers a `KeyframeRequest`. A slow
+Each viewer has its own byte-bounded queue (about 2 s at `max_bitrate`, at
+least `max_frame_bytes`) drained by its own sender. A viewer behind on a GOP
+when the next keyframe arrives gets the old stream reset (`0x11`) and the
+new one opened; a queue overflow resets the stream (`0x12`), drops frames
+until the next keyframe and triggers a `KeyframeRequest`. A viewer that
+stops reading a `0x14` (STOP_SENDING) is treated the same way. A viewer
+that subscribes mid-GOP gets its first stream at the next keyframe. A slow
 viewer never slows the sharer or other viewers.
 
 ### Frame validation
