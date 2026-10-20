@@ -1,0 +1,188 @@
+package vp9
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// manifest is testdata/manifest.json, written by
+// web/src/video/lab/gen-vectors.mjs and shared with web/src/video/validate.test.ts.
+type manifest struct {
+	Codecs []struct {
+		Codec   string `json:"codec"`
+		Allowed bool   `json:"allowed"`
+	} `json:"codecs"`
+	Vectors []struct {
+		Name    string `json:"name"`
+		File    string `json:"file"`
+		Decl    decl   `json:"decl"`
+		Verdict string `json:"verdict"` // ok | invalid
+		Info    *struct {
+			Keyframe bool `json:"keyframe"`
+			Shown    bool `json:"shown"`
+			Frames   int  `json:"frames"`
+		} `json:"info"`
+		Note string `json:"note"`
+	} `json:"vectors"`
+	GOPs []struct {
+		Name   string `json:"name"`
+		Decl   decl   `json:"decl"`
+		Frames []struct {
+			File string `json:"file"`
+			K    bool   `json:"k"`
+			// ok | invalid | not-keyframe | unexpected-keyframe |
+			// invalid-stream (an earlier frame already failed)
+			Verdict string `json:"verdict"`
+		} `json:"frames"`
+	} `json:"gops"`
+}
+
+type decl struct {
+	Codec  string `json:"codec"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
+}
+
+func (d decl) config() Config { return Config{Width: d.Width, Height: d.Height} }
+
+func loadManifest(t testing.TB) manifest {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/manifest.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m manifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func readVector(t testing.TB, file string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestVectors(t *testing.T) {
+	m := loadManifest(t)
+	if len(m.Vectors) < 100 {
+		t.Fatalf("only %d vectors", len(m.Vectors))
+	}
+	for _, v := range m.Vectors {
+		info, err := ParseFrame(readVector(t, v.File), v.Decl.config())
+		switch v.Verdict {
+		case "ok":
+			if err != nil {
+				t.Errorf("%s (%s): %v", v.Name, v.Note, err)
+				continue
+			}
+			want := Info{Keyframe: v.Info.Keyframe, Shown: v.Info.Shown, Frames: v.Info.Frames}
+			if info != want {
+				t.Errorf("%s: info %+v, want %+v", v.Name, info, want)
+			}
+		case "invalid":
+			if err == nil {
+				t.Errorf("%s (%s): accepted as %+v", v.Name, v.Note, info)
+			} else if !errors.Is(err, ErrInvalid) {
+				t.Errorf("%s: %v does not wrap ErrInvalid", v.Name, err)
+			}
+			t.Logf("%s: %v", v.Name, err)
+		default:
+			t.Fatalf("%s: verdict %q", v.Name, v.Verdict)
+		}
+	}
+}
+
+func TestGOPs(t *testing.T) {
+	m := loadManifest(t)
+	for _, g := range m.GOPs {
+		var gop GOP
+		var first error
+		for i, f := range g.Frames {
+			_, err := gop.Check(f.K, readVector(t, f.File), g.Decl.config())
+			var ok bool
+			switch f.Verdict {
+			case "ok":
+				ok = err == nil
+			case "invalid":
+				ok = errors.Is(err, ErrInvalid)
+			case "not-keyframe":
+				ok = errors.Is(err, ErrNotKeyframe)
+			case "unexpected-keyframe":
+				ok = errors.Is(err, ErrUnexpectedKeyframe)
+			case "invalid-stream":
+				ok = err != nil && err == first
+			default:
+				t.Fatalf("%s: verdict %q", g.Name, f.Verdict)
+			}
+			if !ok {
+				t.Errorf("%s frame %d (%s, K=%v): got %v, want %s", g.Name, i, f.File, f.K, err, f.Verdict)
+			}
+			if err != nil && first == nil {
+				first = err
+			}
+		}
+	}
+}
+
+func TestCodecAllowed(t *testing.T) {
+	for _, c := range loadManifest(t).Codecs {
+		if got := CodecAllowed(c.Codec); got != c.Allowed {
+			t.Errorf("CodecAllowed(%q) = %v", c.Codec, got)
+		}
+	}
+}
+
+// Every vector's prefixes are either rejected or (when the cut is past the
+// header) accepted; nothing panics.
+func TestPrefixes(t *testing.T) {
+	for _, v := range loadManifest(t).Vectors {
+		b := readVector(t, v.File)
+		if len(b) > 400 {
+			b = b[:400]
+		}
+		for n := range len(b) {
+			if _, err := ParseFrame(b[:n], v.Decl.config()); err != nil && !errors.Is(err, ErrInvalid) {
+				t.Fatalf("%s[:%d]: %v", v.Name, n, err)
+			}
+		}
+	}
+}
+
+func TestRejectAllocs(t *testing.T) {
+	b := []byte{0x00, 1, 2, 3}
+	n := testing.AllocsPerRun(100, func() { _, _ = ParseFrame(b, Config{Width: 320, Height: 180}) })
+	if n != 0 {
+		t.Fatalf("%v allocations per rejected frame", n)
+	}
+}
+
+func BenchmarkParseKeyframe720(b *testing.B) {
+	frame := readVector(b, "real/s720-00.bin")
+	cfg := Config{Width: 1280, Height: 720}
+	b.SetBytes(int64(len(frame)))
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := ParseFrame(frame, cfg); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkParseSuperframe(b *testing.B) {
+	frame := readVector(b, "bad/sf-8-frames.bin")
+	cfg := Config{Width: 320, Height: 180}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := ParseFrame(frame, cfg); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

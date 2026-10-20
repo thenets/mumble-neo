@@ -5,8 +5,11 @@
 // the share's declared size. web/src/video/validate.ts is its TypeScript
 // port; both must agree on every vector in testdata/.
 //
-// SKELETON: the API is final; the body below is a minimal placeholder that
-// the validator lane replaces with the full rules.
+// The parser is stateless: it does not track the decoder's reference slots.
+// It relies on every frame of a share having the declared size, which holds
+// for the decoder because every keyframe, intra-only frame and explicitly
+// sized inter frame is checked against it; an inter frame that takes its
+// size from a reference therefore gets the declared size too.
 package vp9
 
 import (
@@ -33,76 +36,120 @@ type Info struct {
 // ErrInvalid wraps every validation failure.
 var ErrInvalid = errors.New("vp9: invalid frame")
 
+// invalid is a validation failure with its reason; it unwraps to ErrInvalid.
+// The reasons are package-level values, so rejecting a frame never allocates.
+type invalid string
+
+func (e invalid) Error() string { return "vp9: invalid frame: " + string(e) }
+func (e invalid) Unwrap() error { return ErrInvalid }
+
+// Reasons ParseFrame gives (all wrap ErrInvalid).
+var (
+	errEmpty         error = invalid("empty")
+	errTruncated     error = invalid("header runs past the end of the frame")
+	errMarker        error = invalid("frame_marker is not 2")
+	errProfile       error = invalid("profile is not 0")
+	errExistingExtra error = invalid("show_existing_frame frame is longer than its header byte")
+	errSyncCode      error = invalid("bad frame sync code")
+	errColorSpace    error = invalid("color_space RGB or reserved")
+	errFrameSize     error = invalid("frame size differs from the declared size")
+	errDeclared      error = invalid("declared size out of range")
+	errRenderSize    error = invalid("render size larger than the frame")
+	errTrailingBits  error = invalid("non-zero trailing bits")
+	errHeaderSize0   error = invalid("header_size_in_bytes is 0")
+	errHeaderSize    error = invalid("compressed header leaves no tile data")
+	errIndex         error = invalid("bad superframe index")
+	errIndexSizes    error = invalid("superframe sizes do not add up")
+	errNested        error = invalid("superframe inside a superframe")
+	errKeyNotFirst   error = invalid("keyframe after the first frame of a superframe")
+	errShownTwice    error = invalid("more than one shown frame in a superframe")
+)
+
+// MaxSuperframeFrames is the most frames a superframe index can list.
+const MaxSuperframeFrames = 8
+
+// maxDim is the largest frame dimension VP9 can code (16-bit minus-1 fields).
+const maxDim = 1 << 16
+
 var codecRe = regexp.MustCompile(`^vp09\.00\.[0-9]{2}\.08$`)
 
 // CodecAllowed reports whether a WebCodecs codec string is one the server
 // accepts: VP9 profile 0, any two-digit level, 8-bit (vp09.00.LL.08).
 func CodecAllowed(codec string) bool { return codecRe.MatchString(codec) }
 
+// isMarker reports whether a byte looks like a superframe marker
+// (0b110mmsss, VP9 spec Annex B).
+func isMarker(c byte) bool { return c&0xe0 == 0xc0 }
+
 // ParseFrame validates one encoded frame (a single frame or a superframe)
 // against cfg.
+//
+// A packet whose last byte looks like a superframe marker is a superframe:
+// its index must be well formed, list 1..8 non-empty frames whose sizes add
+// up exactly to the bytes before the index, and every frame is validated on
+// its own. Only the first may be a keyframe and at most one may be shown.
+// libvpx's encoder never ends a frame with a marker-like byte (it pads the
+// boolean coder's output), so a frame inside a superframe that does is
+// rejected as nesting.
 func ParseFrame(b []byte, cfg Config) (Info, error) {
 	if len(b) == 0 {
-		return Info{}, ErrInvalid
+		return Info{}, errEmpty
 	}
-	r := bitReader{b: b}
-	if r.f(2) != 2 {
-		return Info{}, ErrInvalid
+	if cfg.Width < 1 || cfg.Width > maxDim || cfg.Height < 1 || cfg.Height > maxDim {
+		return Info{}, errDeclared
 	}
-	lo, hi := r.f(1), r.f(1)
-	if hi<<1|lo != 0 {
-		return Info{}, ErrInvalid
-	}
-	if r.f(1) == 1 { // show_existing_frame
-		r.f(3)
-		return Info{Shown: true, Frames: 1}, r.err()
-	}
-	key := r.f(1) == 0
-	shown := r.f(1) == 1
-	r.f(1) // error_resilient_mode
-	if key {
-		if r.f(24) != 0x498342 {
-			return Info{}, ErrInvalid
+	last := b[len(b)-1]
+	if !isMarker(last) {
+		h, err := parseHeader(b, cfg)
+		if err != nil {
+			return Info{}, err
 		}
-		if r.f(3) == 7 { // color_space RGB needs profile 1
-			return Info{}, ErrInvalid
-		}
-		r.f(1) // color_range
-		w, h := int(r.f(16))+1, int(r.f(16))+1
-		if w != cfg.Width || h != cfg.Height {
-			return Info{}, ErrInvalid
-		}
+		return Info{Keyframe: h.key, Shown: h.shown, Frames: 1}, nil
 	}
-	return Info{Keyframe: key, Shown: shown, Frames: 1}, r.err()
-}
 
-// bitReader reads big-endian bit fields; past the end it reads zeros and
-// remembers the overrun.
-type bitReader struct {
-	b    []byte
-	pos  int
-	over bool
-}
-
-func (r *bitReader) f(n int) uint32 {
-	var v uint32
-	for range n {
-		if r.pos >= len(r.b)*8 {
-			r.over = true
-			v <<= 1
-			continue
+	frames := int(last&7) + 1
+	bytesPerSize := int(last>>3&3) + 1
+	indexLen := 2 + bytesPerSize*frames
+	if indexLen > len(b) || b[len(b)-indexLen] != last {
+		return Info{}, errIndex
+	}
+	data := b[:len(b)-indexLen]
+	sizes := b[len(b)-indexLen+1 : len(b)-1]
+	info := Info{Frames: frames}
+	off := 0
+	for i := range frames {
+		var size uint64
+		for j := range bytesPerSize {
+			size |= uint64(sizes[i*bytesPerSize+j]) << (8 * j)
 		}
-		v = v<<1 | uint32(r.b[r.pos/8]>>(7-r.pos%8)&1)
-		r.pos++
+		if size == 0 || size > uint64(len(data)-off) {
+			return Info{}, errIndexSizes
+		}
+		sub := data[off : off+int(size)]
+		off += int(size)
+		if isMarker(sub[len(sub)-1]) {
+			return Info{}, errNested
+		}
+		h, err := parseHeader(sub, cfg)
+		if err != nil {
+			return Info{}, err
+		}
+		if i == 0 {
+			info.Keyframe = h.key
+		} else if h.key {
+			return Info{}, errKeyNotFirst
+		}
+		if h.shown {
+			if info.Shown {
+				return Info{}, errShownTwice
+			}
+			info.Shown = true
+		}
 	}
-	return v
-}
-
-func (r *bitReader) err() error {
-	if r.over {
-		return ErrInvalid
+	if off != len(data) {
+		return Info{}, errIndexSizes
 	}
-	return nil
+	return info, nil
 }
 
 // Errors for the per-stream GOP rules.
@@ -116,22 +163,32 @@ var (
 )
 
 // GOP enforces the rules of one video stream (one GOP). The zero value is
-// ready; use one per stream.
-type GOP struct{ frames int }
+// ready; use one per stream. Once a frame fails, the stream is dead: every
+// later Check returns that first error again.
+type GOP struct {
+	frames int
+	err    error
+}
 
 // Check validates the next frame on the stream. markedKey is the frame's K
 // flag; it must agree with the frame itself.
 func (g *GOP) Check(markedKey bool, b []byte, cfg Config) (Info, error) {
-	info, err := ParseFrame(b, cfg)
-	if err != nil {
-		return Info{}, err
+	if g.err != nil {
+		return Info{}, g.err
 	}
-	if g.frames == 0 {
+	info, err := ParseFrame(b, cfg)
+	switch {
+	case err != nil:
+	case g.frames == 0:
 		if !markedKey || !info.Keyframe {
-			return Info{}, ErrNotKeyframe
+			err = ErrNotKeyframe
 		}
-	} else if markedKey || info.Keyframe {
-		return Info{}, ErrUnexpectedKeyframe
+	case markedKey || info.Keyframe:
+		err = ErrUnexpectedKeyframe
+	}
+	if err != nil {
+		g.err = err
+		return Info{}, err
 	}
 	g.frames++
 	return info, nil
