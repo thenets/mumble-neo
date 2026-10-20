@@ -88,6 +88,7 @@ class BitWriter {
     this.n = 0
   }
   write(v, bits) {
+    if (!Number.isInteger(v) || v < 0 || v >= 2 ** bits) throw new Error(`${v} does not fit in ${bits} bits`)
     for (let i = bits - 1; i >= 0; i--) {
       const bit = Math.floor(v / 2 ** i) % 2
       if (this.n % 8 === 0) this.out.push(0)

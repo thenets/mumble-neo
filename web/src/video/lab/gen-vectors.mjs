@@ -409,7 +409,7 @@ function build(real) {
         for (let j = 0; j < 4; j++) {
           const on = (i + j) % 3 !== 0 ? 1 : 0
           seg.push(fld(`feature_enabled[${i}][${j}]`, 1, on))
-          if (on && bits[j]) seg.push(fld(`feature_value[${i}][${j}]`, bits[j], (1 << bits[j]) - 1 - i))
+          if (on && bits[j]) seg.push(fld(`feature_value[${i}][${j}]`, bits[j], ((1 << bits[j]) - 1 - i) & ((1 << bits[j]) - 1)))
           if (on && signed[j]) seg.push(fld(`feature_sign[${i}][${j}]`, 1, i & 1))
         }
       }
