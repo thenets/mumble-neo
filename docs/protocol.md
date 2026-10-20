@@ -547,25 +547,44 @@ Server and client run the same rules (`server/internal/vp9`,
 `web/src/video/validate.ts`) and must agree on every test vector in
 `server/internal/vp9/testdata/`:
 
-- **Superframe**: if the last byte is a superframe marker (`0b110xxxxx`),
-  the index must repeat that byte at its start, hold 1..8 frame sizes that
-  sum exactly to the data before the index; each sub-frame is validated.
-  At most one sub-frame may be shown.
-- **Uncompressed header**: frame_marker 2; profile 0; `show_existing_frame`
-  frames are exactly one header byte (plus nothing); keyframes and
-  intra-only frames carry sync code `49 83 42`; color config 8-bit, not RGB,
-  4:2:0; keyframe frame size equals the share's declared coded size; render
-  size ≤ coded size; inter frames' reference indices in range and their size
-  (from a reference or explicit) equal to the declared size; loop filter,
-  quantizer, segmentation and tile log2 values in range;
-  `header_size_in_bytes` non-zero and ≤ the remaining bytes.
+- **Superframe** (VP9 spec Annex B): if the last byte is a superframe marker
+  (`0b110xxxxx`), the index must repeat that byte at its start and hold 1..8
+  non-zero frame sizes that sum exactly to the data before the index; each
+  sub-frame is validated on its own. Only the first sub-frame may be a
+  keyframe, at most one may be shown, and none may itself end in a
+  marker-like byte (no nesting: libvpx pads every frame so it never does).
+  A packet that ends in a marker-like byte without a valid index is
+  rejected; it is never taken for a plain frame.
+- **Uncompressed header** (spec section 6.2), read field by field to its end:
+  frame_marker 2; profile 0; a `show_existing_frame` frame is exactly its one
+  header byte; keyframes and intra-only frames carry sync code `49 83 42`;
+  color space neither RGB nor reserved (6) (profile 0 is always 8-bit
+  4:2:0); the frame size of keyframes, intra-only frames and inter frames
+  that code it explicitly equals the share's declared coded size; render
+  size ≤ coded size; loop filter, quantizer, segmentation and tile fields
+  present in full (`ref_frame_idx` and the tile log2 values are in range by
+  construction: 3-bit slots, column bounds derived from the declared width);
+  the trailing bits up to the byte boundary are zero;
+  `header_size_in_bytes` is non-zero and leaves at least one byte of tile
+  data.
+- The validator is stateless. An inter frame that takes its size from a
+  reference (`found_ref`) is taken to have the declared size: every size the
+  decoder could have stored in a reference slot was checked against the
+  declaration.
+- A declared size outside 1..65536 matches nothing.
+- **GOP**: the first frame on a stream must be marked `K` and its first (or
+  only) frame must be a keyframe; later frames must be neither. After the
+  first failure the stream stays failed.
 
 **Non-goal: proving the compressed data harmless.** VP9 tile data is
 entropy-coded; no header parser can show it cannot trigger a decoder bug.
 Only transcoding on the server would, and that is ruled out for performance.
 The remaining risk is contained by the checks above, by browsers decoding in
 a sandboxed process, and by the client using only `VideoDecoder` and an
-`OffscreenCanvas` (never `<video>`, MSE or blob URLs).
+`OffscreenCanvas` (never `<video>`, MSE or blob URLs). One consequence: a frame
+that is not a superframe can carry a second frame after the end of its tile
+data, and libvpx decodes it too; the header rules above cannot see where the
+first frame's tile data ends, so they only hold for the first frame.
 
 ### Share audio (datagram type 2)
 
