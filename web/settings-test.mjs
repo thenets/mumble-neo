@@ -115,7 +115,7 @@ try {
 
   const levels = []
   for (let i = 0; i < 12; i++) {
-    levels.push((await page.locator('.level-value').innerText()).trim())
+    levels.push((await page.locator('.level-readout .level-value').innerText()).trim())
     await page.waitForTimeout(250)
   }
   const nums = levels.map((t) => Number(t.replace('−', '-').match(/-?\d+(\.\d+)?/)?.[0] ?? NaN))
@@ -125,15 +125,42 @@ try {
     levels.join(' '),
   )
 
+  // Automatic audio is the default, and RNNoise runs in the engine worker.
+  const voice = page.locator('#section-voice')
+  const autoSwitch = voice.getByRole('switch', { name: 'Automatic audio', exact: true })
+  check('automatic audio is on by default', (await autoSwitch.getAttribute('aria-checked')) === 'true')
+  await page.waitForFunction(() => window.__mumbleNeo?.stats?.rnnoise !== undefined, null, { timeout: 5000 }).catch(() => undefined)
+  const engineStats = await page.evaluate(() => window.__mumbleNeo?.stats ?? null)
+  check('RNNoise runs in the engine worker', engineStats?.rnnoise === true, JSON.stringify(engineStats && { rnnoise: engineStats.rnnoise, gainDb: engineStats.gainDb, thresholdDb: engineStats.thresholdDb }))
+  const autoReadout = (await voice.locator('.level-auto').innerText().catch(() => '')).trim()
+  check('the meter reads out the automatic gain and noise floor', /^Gain .+ dB · Noise .+ dB$/.test(autoReadout), autoReadout)
+
+  // The simple view has no tuning rows; they live under Advanced, collapsed.
+  const visibleRows = (label) => voice.locator('.row:visible', { hasText: label }).count()
   await page.locator('input[name="mic-mode"][value="vad"]').check()
   await page.waitForTimeout(300)
-  const vadRows = await page.locator('.row', { hasText: 'Open threshold' }).count()
-  check('VAD mode reveals the threshold rows', vadRows === 1, `${vadRows} rows`)
+  check('the simple view has no threshold row', (await visibleRows('Open threshold')) === 0)
+  const advanced = voice.locator('details.settings-advanced')
+  check('Advanced is collapsed by default', (await advanced.getAttribute('open')) === null)
+  await advanced.locator('summary').click()
+  await page.waitForTimeout(200)
+  const notice = (await advanced.locator('.settings-advanced-notice').innerText().catch(() => '')).trim()
+  check('Advanced says its rows wait for automatic audio to be off', /Automatic audio is on/.test(notice), notice)
+  const echo = advanced.getByRole('switch', { name: 'Echo cancellation' })
+  check('Advanced rows are disabled while automatic audio is on', await echo.isDisabled())
+
+  await autoSwitch.click()
+  await page.waitForTimeout(300)
+  check('switching automatic audio off enables Advanced', !(await echo.isDisabled()))
+  const vadRows = await visibleRows('Open threshold')
+  check('VAD mode reveals the threshold row', vadRows === 1, `${vadRows} rows`)
 
   await page.locator('input[name="mic-mode"][value="ptt"]').check()
   await page.waitForTimeout(300)
-  const pttRows = await page.locator('.row', { hasText: 'Open threshold' }).count()
-  check('switching back hides them again', pttRows === 0, `${pttRows} rows`)
+  const pttRows = await visibleRows('Open threshold')
+  check('switching to push to talk hides it again', pttRows === 0, `${pttRows} rows`)
+  await autoSwitch.click()
+  await page.waitForTimeout(200)
 
   // 5. Responsive sweep. Both surfaces, every tier, no horizontal scrollbar and
   //    nothing cut off below the fold.

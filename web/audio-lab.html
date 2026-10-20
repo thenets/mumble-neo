@@ -144,6 +144,7 @@
             <select id="source">
               <option value="bursts">Tone bursts (1 s on, 0.5 s off)</option>
               <option value="tone">Continuous tone</option>
+              <option value="silence">Silence</option>
               <option value="mic">Microphone</option>
             </select></label
           >
@@ -154,6 +155,7 @@
               <option value="always">Always on (push to talk held)</option>
             </select></label
           >
+          <label>Automatic audio <input id="auto" type="checkbox" /></label>
           <label>Threshold <input id="threshold" type="range" min="-60" max="-6" value="-45" /><span id="threshold-v"></span></label>
           <label>Release ms <input id="release" type="range" min="0" max="1000" step="20" value="300" /><span id="release-v"></span></label>
           <label>Bitrate kbps <input id="bitrate" type="range" min="8" max="96" step="4" value="40" /><span id="bitrate-v"></span></label>

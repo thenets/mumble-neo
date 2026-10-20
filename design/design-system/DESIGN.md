@@ -110,9 +110,9 @@ cuts cleanly out of the ring.
 
 ### Icon control
 34×34, `--radius`, centred glyph. Two latched states:
-`is-on` → `--bg-active` (AGC, for example) and
+`is-on` → `--bg-active` (Auto, for example) and
 `is-on-danger` / `is-danger:hover` → `--danger` with white glyph (mic, headphones).
-The voice bar carries exactly four: AGC, mic, headphones, power.
+The voice bar carries exactly four: Auto (automatic audio), mic, headphones, power.
 
 A control that cannot act right now (Share screen without the permission, share
 audio on a capture without audio) stays focusable with `aria-disabled`, dims to
@@ -166,7 +166,7 @@ Three columns, then a full-width voice bar pinned to the bottom:
 │ rail 240px ├───────────────────────────────┤ 232px      │
 │            │ Chat (scroll) + composer      │            │
 ├────────────┴───────────────────────────────┴────────────┤
-│ User tile 54px — identity · AGC · mic · headphones · ⏻ │
+│ User tile 54px — identity · Auto · mic · headphones · ⏻│
 └─────────────────────────────────────────────────────────┘
 ```
 
@@ -267,8 +267,12 @@ field or squeeze the hint into a ribbon.
 
 Sections, ordered by how often they are touched:
 1. **Profile** — display name, default server, remember password.
-2. **Voice** — mic activation mode, input level + threshold, hold-open,
-   release-after, push-to-talk key, input device, output device, AGC default.
+2. **Voice** — mic activation mode, input device, automatic audio (on by
+   default), input level, push-to-talk key. A collapsed **Advanced** holds the
+   manual knobs, which apply only with automatic audio off: input gain, noise
+   suppression (RNNoise / browser / off), echo cancellation, browser AGC, open
+   threshold, release-after. Playback keeps its jitter bounds under its own
+   Advanced.
 3. **Text & chat** — send on Enter vs Ctrl+Enter, notification sound, mention
    highlight, message grouping.
 4. **Appearance** — text scale, reduce motion, always show member list.

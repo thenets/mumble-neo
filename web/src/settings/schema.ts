@@ -14,6 +14,8 @@ export const SCHEMA_VERSION = 6
 export type MicMode = 'vad' | 'ptt' | 'ptt-mute'
 export type SendKey = 'enter' | 'ctrl-enter'
 export type TextScale = 0 | 1 | 2 | 3 | 4
+/** Who removes background noise when automatic audio is off. */
+export type NoiseSuppression = 'rnnoise' | 'browser' | 'off'
 /** 'auto' follows the server's ServerConfig.suggest_positional. */
 export type PositionalMode = 'auto' | 'on' | 'off'
 
@@ -54,6 +56,16 @@ export interface Settings {
 
   /* Voice (capture and gate) */
   micMode: MicMode
+  /**
+   * Automatic audio: the engine sets gain, noise removal, open threshold and
+   * release from the live mic. Everything from here to autoGain, except the
+   * device and the push-to-talk key, applies only while it is off.
+   */
+  audioAuto: boolean
+  /** Input gain, dB (INPUT_GAIN_RANGE). */
+  inputGainDb: number
+  noiseSuppression: NoiseSuppression
+  echoCancellation: boolean
   /** Gate threshold in dBFS (negative, the level meter's scale). */
   openThresholdDb: number
   /** How long the gate stays open after the level drops, ms. */
@@ -112,6 +124,10 @@ export const DEFAULT_SETTINGS: Settings = {
   // Voice activity, not push to talk: a default that needs a hotkey nobody
   // has been told about is indistinguishable from a broken microphone.
   micMode: 'vad',
+  audioAuto: true,
+  inputGainDb: 0,
+  noiseSuppression: 'rnnoise',
+  echoCancellation: true,
   // Measured: a laptop mic presents about -22 dBFS on peaks and -34 once AGC
   // settles; -45 sits a comfortable margin below an ordinary voice and far
   // above a quiet room, in the middle of the meter's range.
@@ -146,6 +162,7 @@ export const DEFAULT_SETTINGS: Settings = {
   alwaysShowMembers: false,
 }
 
+export const INPUT_GAIN_RANGE = [-12, 24] as const
 export const JITTER_MIN_RANGE = [20, 200] as const
 export const JITTER_MAX_RANGE = [60, 1000] as const
 
@@ -309,6 +326,10 @@ export function coerce(raw: unknown): Settings {
     rememberPassword: bool(o.rememberPassword, d.rememberPassword),
 
     micMode: oneOf(o.micMode, ['vad', 'ptt', 'ptt-mute'], d.micMode),
+    audioAuto: bool(o.audioAuto, d.audioAuto),
+    inputGainDb: numIn(o.inputGainDb, INPUT_GAIN_RANGE[0], INPUT_GAIN_RANGE[1], d.inputGainDb),
+    noiseSuppression: oneOf(o.noiseSuppression, ['rnnoise', 'browser', 'off'], d.noiseSuppression),
+    echoCancellation: bool(o.echoCancellation, d.echoCancellation),
     openThresholdDb: numIn(o.openThresholdDb, -60, -6, d.openThresholdDb),
     releaseAfterMs: numIn(o.releaseAfterMs, 0, 1500, d.releaseAfterMs),
     pttKey: isStr(o.pttKey) && KEY_CODE.test(o.pttKey) ? o.pttKey : d.pttKey,
@@ -356,7 +377,10 @@ const V2_DEFAULT_RELEASE_MS = 500
  * v3 -> v4: adds `pluginOrigins` (default []); the old separate localStorage
  *   list is merged by the store (withLegacyPluginOrigins).
  * v4 -> v5: adds `positionalAudio` ('auto') and `accessTokens` ({}).
- * v5 -> v6: adds `shareAudio` (false).
+ * v5 -> v6: adds `audioAuto` (on, so everyone starts in automatic audio),
+ *   `inputGainDb` (0), `noiseSuppression` ('rnnoise') and `echoCancellation`
+ *   (on), and `shareAudio` (off). The old threshold, release, AGC and jitter values are kept for
+ *   when automatic audio is switched off.
  */
 export function migrate(version: unknown, settings: unknown): Settings {
   if (version === SCHEMA_VERSION || version === 5 || version === 4 || version === 3) return coerce(settings)

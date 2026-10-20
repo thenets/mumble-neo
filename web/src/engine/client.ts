@@ -24,7 +24,7 @@
 // default export).
 
 import { installPublicApi } from '../api/public'
-import { closeMicrophone, openMicrophone, setAutoGain } from '../audio/devices'
+import { applyMicrophoneOptions, closeMicrophone, microphoneOptions, openMicrophone } from '../audio/devices'
 import { AudioGraph, shareKey } from '../audio/graph'
 import { probeShare, type ShareProbeEnv } from '../compat/probe'
 import type { DebugShare } from '../contracts/api'
@@ -33,6 +33,7 @@ import type { ClientCommand, CommandResult, ScreenShareUpdateCommand, ScreenShar
 import type { SessionId, Vec3 } from '../contracts/domain'
 import type {
   BlobKind,
+  CaptureConfig,
   ConnectionStatus,
   ConnectOptions,
   DeviceSettings,
@@ -98,6 +99,11 @@ export class RpcEngine implements ClientEngine {
   private mic: MediaStream | null = null
   private micGen = 0
   private devices: DeviceSettings = { inputDeviceId: '', outputDeviceId: '', autoGain: true }
+  private capture: Pick<CaptureConfig, 'auto' | 'denoise'> = { auto: false, denoise: 'off' }
+  /** Until the worker says RNNoise failed to load, assume it runs. */
+  private rnnoise = true
+  /** The browser processing the open mic was opened or last re-applied with. */
+  private micOptions = ''
   private readonly speakerGen = new Map<SessionId, number>()
   private readonly local = new Map<SessionId, LocalUserSettings>()
   private readonly users = new Map<SessionId, { name: string; priority: boolean }>()
@@ -112,7 +118,7 @@ export class RpcEngine implements ClientEngine {
   private starting = false
   private readonly cleanups: (() => void)[] = []
   // ---- screen sharing ----
-  private capture: LocalCapture | null = null
+  private shareCapture: LocalCapture | null = null
   private shareGen = 0
   private shareSupportP: Promise<ShareSupport> | null = null
   private shareCfg: ScreenShareConfig | null = null
@@ -189,7 +195,7 @@ export class RpcEngine implements ClientEngine {
         }
         break
       case 'shareEnded':
-        if (this.capture?.gen === m.gen) this.endCapture()
+        if (this.shareCapture?.gen === m.gen) this.endCapture()
         break
       case 'shareDebug':
         this.shareDebug = m.d
@@ -249,6 +255,10 @@ export class RpcEngine implements ClientEngine {
         else this.talking.delete(m.e.session)
         if (this.users.get(m.e.session)?.priority) this.applyPriority()
         break
+      case 'denoiser':
+        this.rnnoise = m.e.available
+        this.reapplyMic()
+        break
       case 'needSpeaker':
         void this.addSpeaker(m.e.session)
         break
@@ -290,18 +300,37 @@ export class RpcEngine implements ClientEngine {
     closeMicrophone(this.mic)
     this.mic = null
     try {
-      const stream = await openMicrophone({ deviceId: this.devices.inputDeviceId, autoGain: this.devices.autoGain })
+      const o = this.micOptionsNow()
+      const stream = await openMicrophone(o)
       if (gen !== this.micGen || this.disposed) {
         closeMicrophone(stream)
         return
       }
       this.mic = stream
+      this.micOptions = JSON.stringify(o)
       const port = await graph.startCapture(stream)
       if (gen !== this.micGen) return
       this.post({ t: 'capturePort', port }, [port])
     } catch (e) {
       console.warn('mumble-neo: no microphone (listen-only)', e)
     }
+  }
+
+  private micOptionsNow() {
+    return microphoneOptions(this.devices, this.capture, this.rnnoise)
+  }
+
+  /** Re-apply the browser's processing to the open mic if it changed; reopen it if that fails. */
+  private reapplyMic(): void {
+    const mic = this.mic
+    if (!mic) return
+    const o = this.micOptionsNow()
+    const key = JSON.stringify(o)
+    if (key === this.micOptions) return
+    this.micOptions = key
+    applyMicrophoneOptions(mic, o).catch(() => {
+      if (this.mic === mic) void this.startMic()
+    })
   }
 
   private stopMic(): void {
@@ -389,6 +418,12 @@ export class RpcEngine implements ClientEngine {
     this.post({ t: 'gate', cfg })
   }
 
+  setCapture(cfg: CaptureConfig): void {
+    this.capture = { auto: cfg.auto, denoise: cfg.denoise }
+    this.post({ t: 'capture', cfg })
+    this.reapplyMic()
+  }
+
   setTransmit(t: TransmitState): void {
     this.post({ t: 'transmit', s: t })
   }
@@ -421,10 +456,8 @@ export class RpcEngine implements ClientEngine {
     }
     if (prev.inputDeviceId !== d.inputDeviceId) {
       if (this.mic) void this.startMic()
-    } else if (prev.autoGain !== d.autoGain && this.mic) {
-      setAutoGain(this.mic, d.autoGain).catch(() => {
-        if (this.mic) void this.startMic()
-      })
+    } else {
+      this.reapplyMic()
     }
   }
 
@@ -528,9 +561,9 @@ export class RpcEngine implements ClientEngine {
       audio = null
     }
     const cap: LocalCapture = { gen, stream, video, audio, stopFallback: null }
-    this.capture = cap
+    this.shareCapture = cap
     video.addEventListener('ended', () => {
-      if (this.capture === cap) this.stopShare()
+      if (this.shareCapture === cap) this.stopShare()
     })
     const transfer: Transferable[] = []
     let audioPort: MessagePort | undefined
@@ -570,7 +603,7 @@ export class RpcEngine implements ClientEngine {
     } catch (e) {
       r = { ok: false, error: (e as RpcError).message ?? String(e) }
     }
-    if (!r.ok && this.capture === cap) this.endCapture()
+    if (!r.ok && this.shareCapture === cap) this.endCapture()
     return r
   }
 
@@ -623,9 +656,9 @@ export class RpcEngine implements ClientEngine {
 
   /** Release this thread's side of the capture (tracks, audio node, fallback). */
   private endCapture(): void {
-    const cap = this.capture
+    const cap = this.shareCapture
     if (!cap) return
-    this.capture = null
+    this.shareCapture = null
     cap.stopFallback?.()
     for (const t of cap.stream.getTracks()) t.stop()
     this.graph?.stopShareCapture()

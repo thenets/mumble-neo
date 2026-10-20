@@ -234,7 +234,7 @@ func TestSPASecurityHeaders(t *testing.T) {
 		w := do(c.h, http.MethodGet, c.path, "")
 		csp := w.Header().Get("Content-Security-Policy")
 		for _, want := range []string{
-			"default-src 'self'", "script-src 'self'", "worker-src 'self' blob:",
+			"default-src 'self'", "script-src 'self' 'wasm-unsafe-eval'", "worker-src 'self' blob:",
 			"connect-src 'self' https:", "img-src 'self' blob: data:", "media-src 'self' blob:",
 			"style-src 'self'", "frame-ancestors 'self'", "base-uri 'none'", "object-src 'none'",
 		} {
@@ -242,7 +242,8 @@ func TestSPASecurityHeaders(t *testing.T) {
 				t.Errorf("%s: CSP %q lacks %q", c.path, csp, want)
 			}
 		}
-		if strings.Contains(csp, "unsafe") {
+		// WebAssembly compilation (RNNoise) is the one exception; script eval and inline code stay out.
+		if strings.Contains(strings.ReplaceAll(csp, "'wasm-unsafe-eval'", ""), "unsafe") {
 			t.Errorf("%s: CSP %q allows unsafe sources", c.path, csp)
 		}
 		if got := w.Header().Get("X-Content-Type-Options"); got != "nosniff" {

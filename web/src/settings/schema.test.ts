@@ -121,6 +121,46 @@ describe('v4 -> v5: positional audio and access tokens', () => {
   })
 })
 
+describe('v5 -> v6: automatic audio', () => {
+  /** A v5 payload: everything v5 had, with manual tuning the user chose. */
+  const v5 = () => {
+    const o = { ...DEFAULT_SETTINGS, openThresholdDb: -38, releaseAfterMs: 800, autoGain: false, jitterMinMs: 60 } as Record<string, unknown>
+    delete o.audioAuto
+    delete o.inputGainDb
+    delete o.noiseSuppression
+    delete o.echoCancellation
+    return o
+  }
+
+  it('starts everyone in automatic audio with the new defaults', () => {
+    const s = migrate(5, v5())
+    expect(s.audioAuto).toBe(true)
+    expect(s.inputGainDb).toBe(0)
+    expect(s.noiseSuppression).toBe('rnnoise')
+    expect(s.echoCancellation).toBe(true)
+  })
+
+  it('keeps the old manual values for when automatic audio is switched off', () => {
+    const s = migrate(5, v5())
+    expect(s).toMatchObject({ openThresholdDb: -38, releaseAfterMs: 800, autoGain: false, jitterMinMs: 60 })
+  })
+
+  it('round-trips a full v6 payload unchanged', () => {
+    const v6 = { ...DEFAULT_SETTINGS, audioAuto: false, inputGainDb: 9, noiseSuppression: 'browser' as const, echoCancellation: false }
+    expect(migrate(6, JSON.parse(JSON.stringify(v6)))).toEqual(v6)
+  })
+
+  it('coerces the new keys', () => {
+    const bad = coerce({ audioAuto: 'yes', inputGainDb: 99, noiseSuppression: 'magic', echoCancellation: 0 })
+    expect(bad.audioAuto).toBe(true)
+    expect(bad.inputGainDb).toBe(24)
+    expect(bad.noiseSuppression).toBe('rnnoise')
+    expect(bad.echoCancellation).toBe(true)
+    expect(coerce({ inputGainDb: -40 }).inputGainDb).toBe(-12)
+    expect(coerce({ noiseSuppression: 'off' }).noiseSuppression).toBe('off')
+  })
+})
+
 describe('plugin origins', () => {
   it('defaults to none and keeps only well-formed origins', () => {
     expect(DEFAULT_SETTINGS.pluginOrigins).toEqual([])

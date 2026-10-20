@@ -290,11 +290,14 @@ export class Harness {
   /**
    * The median live input level in dBFS over a window (frames above -70 dBFS
    * only: a gated fixture is silent between bursts), and the fraction of
-   * samples where the app's gate was open.
+   * samples where the app's gate was open. `median` is the browser's capture;
+   * `appMedian` is the level the app sends (window.__mumbleNeo inputDb: after
+   * noise removal and automatic audio's gain), sampled while the gate is open.
    */
   async inputLevel(peer, within = 3000) {
     const deadline = Date.now() + within
     const frames = []
+    const app = []
     let open = 0
     let total = 0
     while (Date.now() < deadline) {
@@ -303,12 +306,15 @@ export class Harness {
         total++
         if (s.gateOpen) open++
         if (s.db > -70) frames.push(s.db)
+        if (s.gateOpen && typeof s.appDb === 'number' && s.appDb > -70) app.push(s.appDb)
       }
       await sleep(120)
     }
     frames.sort((a, b) => a - b)
+    app.sort((a, b) => a - b)
     return {
       median: frames.length ? frames[Math.floor(frames.length / 2)] : null,
+      appMedian: app.length ? app[Math.floor(app.length / 2)] : null,
       peak: frames.length ? frames[frames.length - 1] : null,
       frames: frames.length,
       openFraction: total ? open / total : 0,

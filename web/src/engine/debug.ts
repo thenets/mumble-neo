@@ -33,6 +33,10 @@ export function debugSnapshot(
     },
     speakers: {},
   }
+  if (s?.gainDb !== undefined) out.stats.gainDb = s.gainDb
+  if (s?.thresholdDb !== undefined) out.stats.thresholdDb = s.thresholdDb
+  if (s?.noiseDb !== undefined) out.stats.noiseDb = s.noiseDb
+  if (s?.rnnoise !== undefined) out.stats.rnnoise = s.rnnoise
   if (s?.rttMs !== undefined) out.stats.rttMs = s.rttMs
   if (s?.voiceRttMs !== undefined) out.stats.voiceRttMs = s.voiceRttMs
   for (const [id, sp] of Object.entries(s?.speakers ?? {})) {

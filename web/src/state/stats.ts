@@ -9,6 +9,11 @@ export interface Level {
   db: number
   clip: boolean
   open: boolean
+  /** Gate threshold in force, gain, and (automatic audio) noise floor and speech, as the engine reports them. */
+  thresholdDb?: number
+  gainDb?: number
+  noiseDb?: number
+  voiced?: boolean
 }
 
 export const levelStore = createStore<Level>({ db: -70, clip: false, open: false })

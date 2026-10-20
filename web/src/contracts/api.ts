@@ -66,6 +66,12 @@ export interface DebugHook {
     framesEncoded: number
     gateOpen: boolean
     inputDb: number
+    /** Automatic audio (absent when the engine does not report it): gain, gate threshold, noise floor. */
+    gainDb?: number
+    thresholdDb?: number
+    noiseDb?: number
+    /** RNNoise is running in the engine. */
+    rnnoise?: boolean
     /** Voice is riding the fallback stream instead of datagrams. */
     fallbackStream: boolean
   }

@@ -64,6 +64,11 @@ export interface GateOptions {
   releaseMs: number
   /** Frames kept from before opening (default 2 = 40 ms). */
   preRollFrames: number
+  /**
+   * VAD only opens on frames that also sound like speech (automatic audio),
+   * so a keyboard click or a door over the threshold does not open the mic.
+   */
+  requireVoiced?: boolean
 }
 
 /** The gate's verdict for one frame. */
@@ -87,6 +92,10 @@ export const GATE_FRAME_MS = 20
  * open releaseMs after the level drops. Frames in the hysteresis band neither
  * open the gate nor restart the release clock once it is running; a frame at
  * or above the threshold stops it.
+ *
+ * With requireVoiced, a frame the caller does not call voiced counts as
+ * silence, however loud: it neither opens the gate nor holds it open past the
+ * release. Release, hysteresis and pre-roll are otherwise the same.
  *
  * Modes: 'vad' as above; 'ptt' transmits while the key is held, with the
  * pre-roll so a word started a hair before the key press is not clipped;
@@ -139,9 +148,9 @@ export class Gate {
     return was
   }
 
-  /** Feed one 20 ms frame and its level. */
-  push(pcm: Float32Array, db: number): GateDecision {
-    const want = this.wantOpen(db)
+  /** Feed one 20 ms frame, its level and whether it sounds like speech (default true). */
+  push(pcm: Float32Array, db: number, voiced = true): GateDecision {
+    const want = this.wantOpen(db, voiced)
     if (want) {
       if (this.isOpen) return { send: [pcm], closed: false, open: true }
       this.isOpen = true
@@ -166,10 +175,12 @@ export class Gate {
     return Math.max(0, Math.floor(this.options.preRollFrames))
   }
 
-  private wantOpen(db: number): boolean {
+  private wantOpen(db: number, voiced: boolean): boolean {
     if (this.muted) return false
-    const { mode, thresholdDb, releaseMs } = this.options
+    const { mode, thresholdDb, releaseMs, requireVoiced } = this.options
     if (mode !== 'vad') return this.pttDown
+    // Not speech: as good as silence, so typing cannot hold the gate in its hysteresis band either.
+    if (requireVoiced && !voiced) db = -Infinity
     if (db >= thresholdDb) {
       this.belowMs = -1
       return true

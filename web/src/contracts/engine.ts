@@ -45,6 +45,27 @@ export interface GateConfig {
   releaseMs: number
   /** 20 ms frames sent from before the gate opened (default 2 = 40 ms). */
   preRollFrames: number
+  /** VAD opens only on frames that sound like speech (automatic audio). */
+  requireVoiced?: boolean
+}
+
+/** Who removes background noise: RNNoise in the engine, the browser, or nobody. */
+export type DenoiseMode = 'rnnoise' | 'browser' | 'off'
+
+/** How captured audio is processed before the gate. */
+export interface CaptureConfig {
+  /**
+   * Automatic audio: RNNoise, plus gain, open threshold and release from the
+   * engine's own analysis of the mic. The gate's threshold and release and
+   * the gain/denoise below are then ignored (gainDb is only where it starts).
+   */
+  auto: boolean
+  /** Input gain, dB. With auto, the gain learned for this device, used when the analysis starts over. */
+  gainDb: number
+  /** Ignored with auto (always RNNoise, the browser's if it cannot load). */
+  denoise: DenoiseMode
+  /** The input device ('' = default). A change starts the automatic analysis over. */
+  device: string
 }
 
 export interface TransmitState {
@@ -96,7 +117,10 @@ export interface SpeakerStats {
 export interface DeviceSettings {
   inputDeviceId: string
   outputDeviceId: string
+  /** The browser's AGC; off whatever this says while automatic audio is on. */
   autoGain: boolean
+  /** The browser's echo cancellation (default on); on whatever this says while automatic audio is on. */
+  echoCancellation?: boolean
 }
 
 export interface PlayoutSettings {
@@ -117,6 +141,12 @@ export interface EngineStats {
   framesEncoded: number
   gateOpen: boolean
   inputDb: number
+  /** Automatic audio's view of the mic (absent from engines without it). Levels after gain, dBFS. */
+  thresholdDb?: number
+  gainDb?: number
+  noiseDb?: number
+  /** RNNoise is running (false: not wanted, or it could not load). */
+  rnnoise?: boolean
   /** Voice is using the fallback stream instead of datagrams. */
   fallbackStream?: boolean
   speakers: Record<SessionId, SpeakerStats>
@@ -192,8 +222,17 @@ export interface EngineEvents {
   needSpeaker: { session: SessionId }
   /** The playback worklet for this session can be disconnected. */
   releaseSpeaker: { session: SessionId }
-  /** Microphone level, ~20 per second while capturing. */
-  level: { db: number; clip: boolean; open: boolean }
+  /**
+   * Microphone level, ~20 per second while capturing: after noise removal
+   * and gain, so it is what the gate sees. The rest is optional so simpler
+   * emitters need not fill it: the gate threshold in force, the gain, the
+   * noise floor (after gain), and whether the frame sounds like speech.
+   */
+  level: { db: number; clip: boolean; open: boolean; thresholdDb?: number; gainDb?: number; noiseDb?: number; voiced?: boolean }
+  /** Automatic audio moved the gain for `device` by a dB or more (at most every 10 s): remember it. */
+  autoGain: { device: string; gainDb: number }
+  /** Whether RNNoise could be loaded, once per attempt to load it; false asks for the browser's noise suppression. */
+  denoiser: { available: boolean }
   /** About once per second. */
   stats: EngineStats
   /**
@@ -219,13 +258,15 @@ export interface Engine {
   send<C extends ClientCommand>(cmd: C): Promise<CommandResult<C>>
 
   setGate(cfg: GateConfig): void
+  /** Noise removal, gain and automatic audio. */
+  setCapture(cfg: CaptureConfig): void
   setTransmit(t: TransmitState): void
   setLocal(session: SessionId, v: LocalUserSettings): void
   /** null stops sending positions. */
   setPosition(p: PositionUpdate | null): void
   /** Listener orientation for positional audio (wire axes: x right, y up, z forward). */
   setOrientation(forward: Vec3, up: Vec3): void
-  /** Microphone/output device and AGC; applied live (reopens the mic if the input changed). */
+  /** Microphone/output device, AGC and echo cancellation; applied live (reopens the mic if the input changed). */
   setDevices(d: DeviceSettings): void
   /** Jitter buffer bounds for every speaker (PlaybackIn 'config'). */
   setPlayout(p: PlayoutSettings): void

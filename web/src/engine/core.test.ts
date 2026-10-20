@@ -8,7 +8,7 @@ import { loadIdentity, memoryStore, type Identity } from '../net/identity'
 import type { ServerInfo } from '../net/info'
 import type { ClientMessage } from '../net/proto/gen/neo/v1/neo_pb'
 import { FakeEngine } from '../contracts/fakeEngine'
-import { EngineCore } from './core'
+import { EngineCore, type CoreDeps, type DenoiserLike } from './core'
 import { debugSnapshot, installDebugHook } from './debug'
 import { createPublicApi, MAX_PLUGIN_DATA } from '../api/public'
 
@@ -95,7 +95,7 @@ interface H {
   of<K extends keyof EngineEvents>(k: K): EngineEvents[K][]
 }
 
-function harness(): H {
+function harness(extra: Partial<CoreDeps> = {}): H {
   const h: H = {
     core: null!,
     events: [],
@@ -122,6 +122,7 @@ function harness(): H {
     statsIntervalMs: 0,
     talkTimeoutMs: 60,
     positionsBatchMs: 10,
+    ...extra,
   })
   return h
 }
@@ -181,8 +182,8 @@ function capturePort() {
   return {
     port: port as unknown as MessagePort,
     sent,
-    frame(db: number) {
-      port.onmessage!({ data: { t: 'frame', pcm: new Float32Array(960), db, clip: false } })
+    frame(db: number, sample = 0) {
+      port.onmessage!({ data: { t: 'frame', pcm: new Float32Array(960).fill(sample), db, clip: false } })
     },
   }
 }
@@ -590,6 +591,94 @@ describe('EngineCore voice out', () => {
     cap.frame(-5)
     await sleep(10)
     expect(t.datagrams).toHaveLength(0)
+  })
+})
+
+describe('EngineCore capture processing', () => {
+  /** An encoder that keeps a copy of every frame it is handed. */
+  const recording = () => {
+    const frames: Float32Array[] = []
+    const encoder: CoreDeps['encoder'] = () => ({
+      encode: (pcm) => void frames.push(pcm.slice()),
+      end() {},
+      close() {},
+      setBitrate() {},
+    })
+    return { frames, encoder }
+  }
+  /** Halves every sample and calls everything speech. */
+  const halving = (): DenoiserLike & { destroyed: boolean } => ({
+    destroyed: false,
+    process(pcm) {
+      for (let i = 0; i < pcm.length; i++) pcm[i] = pcm[i]! / 2
+      return 0.95
+    },
+    destroy() {
+      this.destroyed = true
+    },
+  })
+
+  it('denoises, then applies the manual gain before the encoder', async () => {
+    h.core.dispose()
+    const rec = recording()
+    const dn = halving()
+    h = harness({ encoder: rec.encoder, denoiser: async () => dn })
+    const cap = capturePort()
+    h.core.attachCapturePort(cap.port)
+    h.core.setGate({ mode: 'ptt', thresholdDb: -30, releaseMs: 0, preRollFrames: 0 })
+    h.core.setCapture({ auto: false, gainDb: 6, denoise: 'rnnoise', device: '' })
+    await until(() => h.of('denoiser').length > 0)
+    expect(h.of('denoiser')).toEqual([{ available: true }])
+    h.core.connect({ address: 'e.test:1', name: 'me' })
+    const t = await serve(h, 0, 7)
+    await written(t)
+    h.core.setTransmit({ pttDown: true })
+    cap.frame(-40, 0.01)
+    cap.frame(-40, 0.01)
+    expect(rec.frames).toHaveLength(2)
+    // 0.01, halved by the denoiser, then +6 dB (the first frame ramps up to it from 0 dB).
+    expect(rec.frames[0]![0]!).toBeLessThan(rec.frames[0]![959]!)
+    expect(rec.frames[1]![500]).toBeCloseTo(0.005 * 10 ** (6 / 20), 6)
+    expect(h.of('level').at(-1)).toMatchObject({ gainDb: 6, thresholdDb: -30, open: true })
+    // Switching RNNoise off frees it.
+    h.core.setCapture({ auto: false, gainDb: 0, denoise: 'browser', device: '' })
+    expect(dn.destroyed).toBe(true)
+  })
+
+  it('automatic audio: the level event carries threshold, gain, noise and voicing, and the gain starts at the learned one', async () => {
+    h.core.dispose()
+    h = harness({ denoiser: async () => halving(), levelEvery: 1 })
+    const cap = capturePort()
+    h.core.attachCapturePort(cap.port)
+    h.core.setGate({ mode: 'vad', thresholdDb: -30, releaseMs: 0, preRollFrames: 0, requireVoiced: true })
+    h.core.setCapture({ auto: true, gainDb: 5, denoise: 'off', device: 'mic-1' })
+    await until(() => h.of('denoiser').length > 0)
+    cap.frame(-40, 0.02)
+    const l = h.of('level').at(-1)!
+    expect(l.gainDb).toBe(5)
+    expect(typeof l.thresholdDb).toBe('number')
+    expect(l.thresholdDb).not.toBe(-30) // automatic audio's own, not the setting
+    expect(typeof l.noiseDb).toBe('number')
+    expect(l.voiced).toBe(true)
+    expect(h.core.stats()).toMatchObject({ gainDb: 5, rnnoise: true })
+  })
+
+  it('without RNNoise, says so once and keeps processing', async () => {
+    h.core.dispose()
+    h = harness({ denoiser: () => Promise.reject(new Error('no wasm')), levelEvery: 1 })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const cap = capturePort()
+    h.core.attachCapturePort(cap.port)
+    h.core.setCapture({ auto: true, gainDb: 0, denoise: 'rnnoise', device: '' })
+    await until(() => h.of('denoiser').length > 0)
+    h.core.setCapture({ auto: true, gainDb: 0, denoise: 'rnnoise', device: 'other' })
+    await sleep(5)
+    expect(h.of('denoiser')).toEqual([{ available: false }])
+    expect(warn).toHaveBeenCalledTimes(1)
+    warn.mockRestore()
+    cap.frame(-50, 0.003)
+    expect(h.of('level').at(-1)).toMatchObject({ gainDb: 0 })
+    expect(h.core.stats().rnnoise).toBe(false)
   })
 })
 

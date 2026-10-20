@@ -6,7 +6,7 @@ import type { ConnectionStatus } from '../contracts/engine'
 import type { AppEngine } from '../engineFactory'
 import { resetSettings, setSetting, settingsStore, withTokens } from '../settings/store'
 import { appStore } from './app'
-import { bindEngine, resolveVoiceTargets } from './bind'
+import { AUTOGAIN_KEY, bindEngine, captureFromSettings, gateFromSettings, learnedGain, resolveVoiceTargets } from './bind'
 import { setRecording } from './recording'
 import { setUi, uiStore } from './ui'
 import { localShareStore, resetShares, startWatching } from './share'
@@ -46,6 +46,8 @@ function stubEngine() {
   const sent: ClientCommand[] = []
   const positional: (boolean | null)[] = []
   const calls: string[] = []
+  const captures: unknown[] = []
+  const devices: unknown[] = []
   let status: ConnectionStatus = { phase: 'idle' }
   const engine = {
     on(k: string, f: (e: unknown) => void) {
@@ -60,8 +62,13 @@ function stubEngine() {
       return Promise.resolve({ ok: true, value: undefined })
     },
     setGate() {},
+    setCapture(c: unknown) {
+      captures.push(c)
+    },
     setLocal() {},
-    setDevices() {},
+    setDevices(d: unknown) {
+      devices.push(d)
+    },
     setPlayout() {},
     setPositional(on: boolean | null) {
       positional.push(on)
@@ -89,14 +96,33 @@ function stubEngine() {
     emit('event', syncEvent)
     emit('status', { phase: 'connected', session: 1 })
   }
-  return { engine, sent, positional, calls, emit, connect, syncEvent }
+  return { engine, sent, positional, calls, captures, devices, emit, connect, syncEvent }
+}
+
+/** Node has no localStorage: a Map stands in, so the learned gain can be stored and read back. */
+const memoryStorage = new Map<string, string>()
+;(globalThis as { localStorage?: unknown }).localStorage ??= {
+  getItem: (k: string) => memoryStorage.get(k) ?? null,
+  setItem: (k: string, v: string) => void memoryStorage.set(k, v),
+  removeItem: (k: string) => void memoryStorage.delete(k),
 }
 
 const RECONNECTING: ConnectionStatus = { phase: 'reconnecting', attempt: 1, retryAt: 0, lastError: { code: 'closed', message: 'x', retriable: true } }
 
+describe('capture settings', () => {
+  it('maps automatic audio to the gate and the capture config', () => {
+    expect(gateFromSettings({ ...settingsStore.get(), audioAuto: true }).requireVoiced).toBe(true)
+    expect(gateFromSettings({ ...settingsStore.get(), audioAuto: false }).requireVoiced).toBe(false)
+    const manual = { ...settingsStore.get(), audioAuto: false, inputGainDb: -3, noiseSuppression: 'off' as const, inputDeviceId: 'x' }
+    expect(captureFromSettings(manual, () => 9)).toEqual({ auto: false, gainDb: -3, denoise: 'off', device: 'x' })
+    expect(captureFromSettings({ ...manual, audioAuto: true }, () => 9)).toEqual({ auto: true, gainDb: 9, denoise: 'off', device: 'x' })
+  })
+})
+
 describe('bindEngine', () => {
   let unbind: (() => void) | null = null
   beforeEach(() => {
+    memoryStorage.clear()
     resetSettings()
     appStore.set(initialState)
     setUi({ address: 'voice.example:8443' })
@@ -104,6 +130,24 @@ describe('bindEngine', () => {
   afterEach(() => {
     unbind?.()
     unbind = null
+  })
+
+  it('automatic audio: capture follows the settings and starts from the gain learned for the device', () => {
+    const h = stubEngine()
+    unbind = bindEngine(h.engine)
+    expect(h.captures).toEqual([{ auto: true, gainDb: 0, denoise: 'rnnoise', device: '' }])
+    // The engine learns a gain; it is remembered per device and sent back when that device returns.
+    h.emit('autoGain', { device: 'mic-2', gainDb: 7.5 })
+    expect(learnedGain('mic-2')).toBe(7.5)
+    expect(JSON.parse(memoryStorage.get(AUTOGAIN_KEY)!)).toEqual({ 'mic-2': 7.5 })
+    setSetting('inputDeviceId', 'mic-2')
+    expect(h.captures.at(-1)).toEqual({ auto: true, gainDb: 7.5, denoise: 'rnnoise', device: 'mic-2' })
+    // Manual: the slider's gain, and the gate drops requireVoiced.
+    setSetting('inputGainDb', 4)
+    setSetting('audioAuto', false)
+    expect(h.captures.at(-1)).toEqual({ auto: false, gainDb: 4, denoise: 'rnnoise', device: 'mic-2' })
+    setSetting('echoCancellation', false)
+    expect(h.devices.at(-1)).toEqual({ inputDeviceId: 'mic-2', outputDeviceId: '', autoGain: true, echoCancellation: false })
   })
 
   it('positional setting: auto follows the server (null), on/off force it', () => {

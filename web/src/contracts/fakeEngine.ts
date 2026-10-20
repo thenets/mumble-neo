@@ -42,6 +42,7 @@ import {
 } from './domain'
 import type {
   BlobKind,
+  CaptureConfig,
   ConnectionStatus,
   ConnectOptions,
   Engine,
@@ -214,6 +215,8 @@ export class FakeEngine implements Engine {
     restoreFailed: new Set(),
     localShare: new Set(),
     shareStats: new Set(),
+    autoGain: new Set(),
+    denoiser: new Set(),
   }
   private current: ConnectionStatus = { phase: 'idle' }
   private timers = new Set<unknown>()
@@ -230,6 +233,8 @@ export class FakeEngine implements Engine {
   private keys = [FAKE_FINGERPRINT]
   private tokens: string[] = []
   private gate: GateConfig = { mode: 'vad', thresholdDb: -45, releaseMs: 300, preRollFrames: 2 }
+  private capture: CaptureConfig = { auto: false, gainDb: 0, denoise: 'off', device: '' }
+  private autoGainDb = 0
   private transmit: TransmitState = {}
   private local = new Map<SessionId, LocalUserSettings>()
   private scriptStep = 0
@@ -543,6 +548,10 @@ export class FakeEngine implements Engine {
     this.gate = { ...cfg }
   }
 
+  setCapture(cfg: CaptureConfig): void {
+    this.capture = { ...cfg }
+  }
+
   setTransmit(t: TransmitState): void {
     const prev = this.transmit
     this.transmit = { ...prev, ...t }
@@ -799,13 +808,23 @@ export class FakeEngine implements Engine {
       const open = this.gate.mode === 'vad' ? step % 4 < 2 : Boolean(this.transmit.pttDown)
       const db = open ? -22 - (step % 3) : -58
       if (open && !this.transmit.selfMute) this.framesEncoded += 35
-      this.emit('level', { db, clip: false, open })
-      this.emit('stats', this.stats(open, db))
+      // Automatic audio, scripted: the gain climbs to +6 dB while "you" talk and holds in silence.
+      const auto = this.capture.auto
+      if (auto && open && this.autoGainDb < 6) this.autoGainDb += 0.5
+      const gainDb = auto ? this.autoGainDb : this.capture.gainDb
+      const thresholdDb = auto ? -44 : this.gate.thresholdDb
+      const level: EngineEvents['level'] = { db, clip: false, open, thresholdDb, gainDb }
+      if (auto) {
+        level.noiseDb = -62
+        level.voiced = open
+      }
+      this.emit('level', level)
+      this.emit('stats', this.stats(open, db, level))
       this.tick()
     })
   }
 
-  private stats(open: boolean, db: number): EngineStats {
+  private stats(open: boolean, db: number, level: EngineEvents['level']): EngineStats {
     const speakers: EngineStats['speakers'] = {}
     for (const s of this.talking) {
       speakers[s] = { framesDecoded: 50 * this.scriptStep, lost: 1, late: 0, concealedMs: 20, bufferedMs: 60, targetMs: 60, underruns: 0 }
@@ -820,6 +839,10 @@ export class FakeEngine implements Engine {
       framesEncoded: this.framesEncoded,
       gateOpen: open,
       inputDb: db,
+      thresholdDb: level.thresholdDb!,
+      gainDb: level.gainDb!,
+      ...(level.noiseDb !== undefined ? { noiseDb: level.noiseDb } : {}),
+      rnnoise: this.capture.auto || this.capture.denoise === 'rnnoise',
       speakers,
     }
   }

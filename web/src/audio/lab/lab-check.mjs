@@ -2,7 +2,8 @@
 // Headless check of the audio lab (web/audio-lab.html): serves the web app with
 // Vite, opens the lab in Chromium with a fake microphone, runs the loopback
 // pipeline and asserts that frames were captured, encoded, decoded and played
-// (playout stats plus a non-silent AnalyserNode on the speaker bus).
+// (playout stats plus a non-silent AnalyserNode on the speaker bus), then the
+// automatic-audio path: RNNoise in a module worker, gain held over silence.
 //
 //   node src/audio/lab/lab-check.mjs            (from web/)
 //   LAB_PORT=5199 node src/audio/lab/lab-check.mjs
@@ -104,6 +105,7 @@ try {
     window.__audioLab.start({
       source: 'bursts',
       mode: 'vad',
+      auto: false,
       thresholdDb: -45,
       releaseMs: 200,
       lossPct: 5,
@@ -138,7 +140,7 @@ try {
 
   // Phase 2: the fake microphone, gate held open, clean network.
   await page.evaluate(() =>
-    window.__audioLab.start({ source: 'mic', mode: 'always', lossPct: 0, jitterMs: 0, reorderPct: 0, dupPct: 0 }),
+    window.__audioLab.start({ source: 'mic', mode: 'always', auto: false, lossPct: 0, jitterMs: 0, reorderPct: 0, dupPct: 0 }),
   )
   await sleep(4000)
   const b = await page.evaluate(() => structuredClone(window.__audioLab.state()))
@@ -167,6 +169,35 @@ try {
   check('right channel carries 660 Hz', Math.abs(st.rightHz - 660) < 10, `${st.rightHz.toFixed(1)} Hz`)
   check('channels kept apart (crosstalk under -30 dB)', st.leftCrossDb < -30 && st.rightCrossDb < -30, `${st.leftCrossDb.toFixed(1)} / ${st.rightCrossDb.toFixed(1)} dB`)
   check('no stereo pipeline errors', st.errors.length === 0, st.errors.join('; '))
+
+  // Phase 4: automatic audio. RNNoise must load in a module Worker (where the
+  // engine runs it), and silence must never raise the gain.
+  const probe = await page.evaluate(() => window.__audioLab.probeWorkerDenoiser())
+  check('RNNoise loads and runs in a module worker', probe.ok, JSON.stringify(probe))
+  await page.evaluate(() =>
+    window.__audioLab.start({ source: 'silence', mode: 'vad', auto: true, lossPct: 0, jitterMs: 0, reorderPct: 0, dupPct: 0 }),
+  )
+  await sleep(5000)
+  const c = await page.evaluate(() => structuredClone(window.__audioLab.state()))
+  await page.evaluate(() => window.__audioLab.stop())
+  console.log('phase 4 (silence, automatic audio):')
+  console.log(JSON.stringify({ framesCaptured: c.framesCaptured, rnnoise: c.rnnoise, auto: c.auto, maxGainDb: c.maxGainDb, errors: c.errors }, null, 1))
+  check('RNNoise runs on the lab page', c.rnnoise === true)
+  check('silent stretch captured', c.framesCaptured > 200, c.framesCaptured)
+  check('gain never rises over silence', c.maxGainDb <= 0, c.maxGainDb)
+  check('the gate stays shut on silence', c.framesSent === 0, c.framesSent)
+
+  // Phase 5: automatic audio on the fake microphone, gate held: frames still flow.
+  await page.evaluate(() =>
+    window.__audioLab.start({ source: 'mic', mode: 'always', auto: true, lossPct: 0, jitterMs: 0, reorderPct: 0, dupPct: 0 }),
+  )
+  await sleep(4000)
+  const d = await page.evaluate(() => structuredClone(window.__audioLab.state()))
+  await page.evaluate(() => window.__audioLab.stop())
+  console.log('phase 5 (fake microphone, automatic audio, always on):')
+  console.log(JSON.stringify({ framesEncoded: d.framesEncoded, rnnoise: d.rnnoise, auto: d.auto, maxGainDb: d.maxGainDb }, null, 1))
+  check('auto: mic frames encoded through RNNoise', d.rnnoise && d.framesEncoded > 150, d.framesEncoded)
+  check('auto: no pipeline errors', d.errors.length === 0, d.errors.join('; '))
   check('no page errors', pageErrors.length === 0, pageErrors.join('; '))
 } catch (e) {
   console.error(e)

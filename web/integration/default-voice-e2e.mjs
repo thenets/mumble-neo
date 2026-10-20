@@ -7,12 +7,14 @@
  *
  *   - storage is empty, so every preference is what the app ships with;
  *   - nobody tuned a threshold or knows there is a push-to-talk key;
- *   - the microphone is quiet (carol: about -26 dBFS after the browser's AGC,
- *     an ordinary laptop level), not a tone at -10 dBFS that opens any gate.
+ *   - the microphone is quiet (carol: about -52 dBFS RMS as captured, with the
+ *     browser's AGC off as automatic audio wants it), not a tone at -10 dBFS
+ *     that opens any gate. Automatic audio has to lift it to a talking level.
  *
  * It asserts, in order:
  *   1. the first visit runs voice activity (no key to hold);
- *   2. the capture is at a speaking level and the app's gate opens by itself;
+ *   2. automatic audio brings what the app sends up to a speaking level, and
+ *      the gate opens by itself;
  *   3. the other browser hears carol, unprompted, by session and frequency;
  *   4. an ordinary keypress (Space) does not silence her;
  *   5. mute is real silence, unmute brings her back, and she stays audible.
@@ -23,8 +25,13 @@ import { Harness, parseArgs, RUN, sleep } from './harness.mjs'
 
 const args = { ...parseArgs(), voices: ['alice', 'carol'] }
 
-/** dBFS RMS at the capture that counts as "a person talking at a laptop". */
+/** dBFS RMS of what the app sends that counts as "a person talking at a laptop". */
 const SPEECH_DB = { min: -45, max: -18 }
+/**
+ * How long automatic audio may take to get there: it waits for a second of
+ * speech, then raises at most 3 dB/s, and carol talks 60% of the time.
+ */
+const SETTLE_MS = 25_000
 
 /** One line that says which end failed, so a silent run is diagnosable. */
 async function diagnosis(h, listener, speaker) {
@@ -57,11 +64,16 @@ async function main() {
   const settings = await carol.settings()
   h.check('the microphone opens when they talk, with no key to hold', (settings?.micMode ?? 'vad') === 'vad', `micMode=${settings?.micMode ?? '(default, not stored)'}`)
 
-  const level = await h.inputLevel(carol, 4000)
+  const settleBy = Date.now() + SETTLE_MS
+  const talking = (l) => l.appMedian !== null && l.appMedian >= SPEECH_DB.min && l.appMedian <= SPEECH_DB.max
+  let level = await h.inputLevel(carol, 3000)
+  while (!talking(level) && Date.now() < settleBy) level = await h.inputLevel(carol, 3000)
   h.check(
-    'the microphone is at a level a person actually talks at',
-    level.median !== null && level.median >= SPEECH_DB.min && level.median <= SPEECH_DB.max,
-    level.median === null ? 'nothing above the noise floor' : `median ${level.median.toFixed(1)} dBFS, peak ${level.peak.toFixed(1)} dBFS over ${level.frames} frames`,
+    'automatic audio brings the microphone to a level a person actually talks at',
+    talking(level),
+    level.appMedian === null
+      ? 'the gate never opened'
+      : `sent at ${level.appMedian.toFixed(1)} dBFS (captured at ${level.median?.toFixed(1)} dBFS) after ${((Date.now() - settleBy + SETTLE_MS) / 1000).toFixed(0)} s`,
   )
   h.check(
     'the gate opened by itself while they talked',
