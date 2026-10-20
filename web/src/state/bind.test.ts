@@ -9,7 +9,7 @@ import { appStore } from './app'
 import { bindEngine, resolveVoiceTargets } from './bind'
 import { setRecording } from './recording'
 import { setUi, uiStore } from './ui'
-import { localShareStore, startWatching } from './share'
+import { localShareStore, resetShares, startWatching } from './share'
 import { shareVolumes } from '../settings/localVolumes'
 import { initialState, reduce } from './reducer'
 import { hideContextMenu, contextMenuStore, showContextMenu } from './contextMenu'
@@ -171,6 +171,7 @@ describe('bindEngine: screen shares', () => {
   let unbind: (() => void) | null = null
   beforeEach(() => {
     appStore.set(initialState)
+    resetShares()
     setUi({ viewing: null, viewingKey: '' })
   })
   afterEach(() => {
@@ -231,6 +232,33 @@ describe('bindEngine: screen shares', () => {
     // Back with nobody sharing: the viewer closes.
     h.emit('status', RECONNECTING)
     h.emit('event', { ...h.syncEvent, users: fakeUsers('Zed').map((u) => ({ ...u, screenShare: null })) })
+    expect(uiStore.get().viewing).toBeNull()
+  })
+
+  it('after a reconnect the viewer waits for a sharer whose share comes back after them', async () => {
+    const h = stubEngine()
+    unbind = bindEngine(h.engine)
+    h.connect()
+    await flush()
+    startWatching(h.engine, 2)
+    h.emit('status', RECONNECTING)
+    // Alice is back (as 12) before her engine has restarted her share.
+    const notYet = fakeUsers('Zed').map((u) => (u.session === 2 ? { ...u, session: 12, screenShare: null } : u))
+    h.emit('event', { ...h.syncEvent, users: notYet })
+    h.emit('status', { phase: 'connected', session: 1 })
+    expect(uiStore.get().viewing).toBeNull()
+    h.emit('event', { kind: 'userState', user: { session: 12, screenShare: alice.screenShare }, actor: 12, version: 2 })
+    expect(uiStore.get()).toMatchObject({ viewing: 12, viewingKey: alice.fingerprint })
+    await flush()
+    expect(h.calls.filter((c) => c.startsWith('watch'))).toEqual(['watch 2', 'watch 12'])
+
+    // Closed by hand, it stays closed across the next reconnect's gap.
+    h.emit('status', RECONNECTING)
+    h.emit('event', { ...h.syncEvent, users: notYet })
+    h.emit('status', { phase: 'connected', session: 1 })
+    expect(uiStore.get().viewing).toBeNull()
+    startWatching(h.engine, 4) // refused (another channel), and forgets the wait
+    h.emit('event', { kind: 'userState', user: { session: 12, screenShare: alice.screenShare }, actor: 12, version: 2 })
     expect(uiStore.get().viewing).toBeNull()
   })
 
