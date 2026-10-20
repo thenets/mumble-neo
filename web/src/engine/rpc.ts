@@ -6,6 +6,7 @@ import type { ClientCommand, CommandResult } from '../contracts/commands'
 import type { SessionId } from '../contracts/domain'
 import type {
   BlobKind,
+  CaptureConfig,
   EngineEvents,
   GateConfig,
   IdentityInfo,
@@ -25,6 +26,7 @@ export type ToWorker =
   | { t: 'unsupported'; missing: string[] }
   | { t: 'send'; id: number; cmd: ClientCommand }
   | { t: 'gate'; cfg: GateConfig }
+  | { t: 'capture'; cfg: CaptureConfig }
   | { t: 'transmit'; s: TransmitState }
   | { t: 'local'; session: SessionId; v: LocalUserSettings }
   | { t: 'position'; p: PositionUpdate | null }

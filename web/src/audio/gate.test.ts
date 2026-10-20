@@ -38,6 +38,17 @@ const vad = (o: Partial<GateOptions> = {}) =>
   new Gate({ mode: 'vad', thresholdDb: -40, releaseMs: 100, preRollFrames: 2, ...o })
 
 describe('Gate (vad)', () => {
+  it('requireVoiced: loud frames that are not speech neither open the gate nor hold it open', () => {
+    const g = vad({ requireVoiced: true, releaseMs: 60 })
+    for (let i = 0; i < 10; i++) expect(g.push(frame(), -10, false).open).toBe(false)
+    expect(g.push(frame(), -30, true).open).toBe(true)
+    // Typing right after: inside the threshold, but not voiced, so the release runs out (60 ms = 3 frames).
+    for (let i = 0; i < 3; i++) expect(g.push(frame(), -20, false).open).toBe(true)
+    expect(g.push(frame(), -20, false).closed).toBe(true)
+    // Without the option, voicing is ignored.
+    expect(vad().push(frame(), -10, false).open).toBe(true)
+  })
+
   it('opens at the threshold and flushes the pre-roll oldest first', () => {
     const g = vad()
     const f = [1, 2, 3, 4, 5].map(frame)

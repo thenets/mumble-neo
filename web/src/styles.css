@@ -1122,6 +1122,64 @@ input {
   font-variant-numeric: tabular-nums;
 }
 
+/* Automatic audio moves the marker itself: nothing to grab. */
+.level-track.is-auto {
+  cursor: default;
+}
+
+.level-auto {
+  color: var(--text-muted);
+}
+
+/* Advanced: the collapsed tuning rows at the foot of a card (the join form's
+   disclosure look). With automatic audio on, the fieldset is disabled and its
+   rows are dimmed, the notice above saying why. */
+.settings .settings-advanced {
+  color: inherit;
+  margin: 4px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid rgb(255 255 255 / 0.06);
+}
+
+.settings .settings-advanced summary {
+  color: var(--text-muted);
+  margin-bottom: 0;
+  padding: 4px 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.settings .settings-advanced[open] summary {
+  margin-bottom: 4px;
+}
+
+.settings-advanced-notice {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.settings-advanced-body {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.settings-advanced-body.is-readonly .row-name {
+  color: var(--text-muted);
+}
+
+.settings-advanced-body.is-readonly .row-control {
+  opacity: 0.5;
+}
+
+.settings-advanced-body:disabled .switch,
+.settings-advanced-body:disabled .slider,
+.settings-advanced-body:disabled .segmented span {
+  cursor: not-allowed;
+}
+
 .field-input,
 .field-select {
   padding: 8px 12px;

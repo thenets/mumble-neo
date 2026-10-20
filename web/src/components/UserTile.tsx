@@ -1,5 +1,5 @@
 // The voice bar: who you are, what the connection is doing, and the four
-// controls you actually need (AGC, mic, headphones, power) plus settings.
+// controls you actually need (automatic audio, mic, headphones, power) plus settings.
 // Mute and deafen are latched buttons, because a toggle whose state you
 // cannot see is a toggle you get wrong; deafening implies muting.
 
@@ -67,7 +67,7 @@ export function UserTile({ listenOnly }: { listenOnly: boolean }) {
   const self = useApp(selfUser)
   const status = useApp((s) => s.status)
   const stats = useStats()
-  const autoGain = useSetting('autoGain')
+  const audioAuto = useSetting('audioAuto')
   const speaking = useTalking(self?.session ?? -1) !== null
   const allowRecording = useApp((s) => s.config?.allowRecording ?? false)
   const recordingFile = useLocalRecording()
@@ -123,13 +123,13 @@ export function UserTile({ listenOnly }: { listenOnly: boolean }) {
           <Icon name="gear" size={18} />
         </button>
         <button
-          className={`control control-text${autoGain ? ' is-on' : ''}`}
+          className={`control control-text${audioAuto ? ' is-on' : ''}`}
           type="button"
-          onClick={() => setSetting('autoGain', !autoGain)}
-          title={autoGain ? 'Automatic gain: on' : 'Automatic gain: off'}
-          aria-pressed={autoGain}
+          onClick={() => setSetting('audioAuto', !audioAuto)}
+          title={audioAuto ? 'Automatic audio: on (volume, noise removal and mic threshold)' : 'Automatic audio: off'}
+          aria-pressed={audioAuto}
         >
-          AGC
+          Auto
         </button>
         {allowRecording || self.recording ? (
           <button

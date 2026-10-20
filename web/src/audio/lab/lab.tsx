@@ -1,7 +1,7 @@
 // The audio lab (web/audio-lab.html): the whole voice pipeline looped back on
 // one page, with a simulated network in the middle and no server.
 //
-//   source -> neo-capture -> Gate -> VoiceEncoder -> [loss/jitter/reorder/dup]
+//   source -> neo-capture -> [RNNoise -> AutoLevel/gain] -> Gate -> VoiceEncoder -> [loss/jitter/reorder/dup]
 //     -> SpeakerManager (Reorder -> VoiceDecoder) -> neo-playback -> speakers
 //
 // In the real client the encoder and SpeakerManager live in the engine worker;
@@ -14,7 +14,9 @@
 
 import type { CaptureIn, CaptureOut } from '../../contracts/worklet'
 import { VoiceEncoder, type EncodedVoice } from '../encoder'
-import { FLOOR_DB, Gate, dbFromRms, dbToFraction, type GateMode } from '../gate'
+import { analysisDb, applyGain, AutoLevel, AUTO_RELEASE_MS, framePeakDb, type AutoLevelState } from '../autoLevel'
+import { Denoiser } from '../denoise'
+import { FLOOR_DB, Gate, dbFromRms, dbToFraction, frameDb, type GateMode } from '../gate'
 import { AudioGraph } from '../graph'
 import { closeMicrophone, openMicrophone } from '../devices'
 import { SpeakerManager, type SpeakerStatsSnapshot } from '../speakers'
@@ -23,8 +25,10 @@ import type { PlaybackOutExt } from '../playout'
 const SESSION = 1
 
 export interface LabOptions {
-  source: 'bursts' | 'tone' | 'mic'
+  source: 'bursts' | 'tone' | 'silence' | 'mic'
   mode: 'vad' | 'always'
+  /** Automatic audio: RNNoise, then AutoLevel's gain and threshold, as the engine does it. */
+  auto: boolean
   thresholdDb: number
   releaseMs: number
   bitrateKbps: number
@@ -40,6 +44,12 @@ export interface LabState {
   framesCaptured: number
   inputDb: number
   gateOpen: boolean
+  /** RNNoise is running (automatic audio). */
+  rnnoise: boolean
+  /** Automatic audio's last frame; null when it is off. */
+  auto: AutoLevelState | null
+  /** The highest gain automatic audio applied this run. */
+  maxGainDb: number
   framesSent: number
   framesEncoded: number
   bytesEncoded: number
@@ -61,6 +71,7 @@ function readOptions(): LabOptions {
   return {
     source: $<HTMLSelectElement>('source').value as LabOptions['source'],
     mode: $<HTMLSelectElement>('mode').value as LabOptions['mode'],
+    auto: $<HTMLInputElement>('auto').checked,
     thresholdDb: num('threshold'),
     releaseMs: num('release'),
     bitrateKbps: num('bitrate'),
@@ -80,6 +91,10 @@ function writeOptions(o: Partial<LabOptions>): void {
   }
   set('source', o.source)
   set('mode', o.mode)
+  if (o.auto !== undefined) {
+    $<HTMLInputElement>('auto').checked = o.auto
+    $('auto').dispatchEvent(new Event('input'))
+  }
   set('threshold', o.thresholdDb)
   set('release', o.releaseMs)
   set('bitrate', o.bitrateKbps)
@@ -93,6 +108,9 @@ class Lab {
   state: LabState = Lab.blank()
   private graph: AudioGraph | null = null
   private gate: Gate | null = null
+  private denoiser: Denoiser | null = null
+  private autoLevel = new AutoLevel()
+  private lastGainDb = 0
   private encoder: VoiceEncoder | null = null
   private speakers: SpeakerManager | null = null
   private mic: MediaStream | null = null
@@ -107,6 +125,9 @@ class Lab {
       framesCaptured: 0,
       inputDb: FLOOR_DB,
       gateOpen: false,
+      rnnoise: false,
+      auto: null,
+      maxGainDb: -Infinity,
       framesSent: 0,
       framesEncoded: 0,
       bytesEncoded: 0,
@@ -125,7 +146,11 @@ class Lab {
   /** Settings that apply live (gate, bitrate, network). */
   retune(o: LabOptions): void {
     this.opts = o
-    this.gate?.configure({ mode: this.gateMode(o), thresholdDb: o.thresholdDb, releaseMs: o.releaseMs })
+    this.gate?.configure(
+      o.auto
+        ? { mode: this.gateMode(o), releaseMs: AUTO_RELEASE_MS, requireVoiced: true }
+        : { mode: this.gateMode(o), thresholdDb: o.thresholdDb, releaseMs: o.releaseMs, requireVoiced: false },
+    )
     this.gate?.setManual({ pttDown: o.mode === 'always' })
     this.encoder?.setBitrate(o.bitrateKbps * 1000)
   }
@@ -145,6 +170,17 @@ class Lab {
 
     this.gate = new Gate({ mode: this.gateMode(o), thresholdDb: o.thresholdDb, releaseMs: o.releaseMs, preRollFrames: 2 })
     this.gate.setManual({ pttDown: o.mode === 'always' })
+    this.autoLevel = new AutoLevel()
+    this.lastGainDb = 0
+    if (o.auto) {
+      try {
+        this.denoiser = await Denoiser.load()
+        this.state.rnnoise = true
+      } catch (e) {
+        this.error(`RNNoise: ${e instanceof Error ? e.message : String(e)}`)
+      }
+    }
+    this.retune(o)
 
     this.speakers = new SpeakerManager({
       needSpeaker: (session) => {
@@ -210,6 +246,8 @@ class Lab {
     this.stopSource = null
     this.encoder?.close()
     this.encoder = null
+    this.denoiser?.destroy()
+    this.denoiser = null
     this.speakers?.dispose()
     this.speakers = null
     closeMicrophone(this.mic)
@@ -221,11 +259,13 @@ class Lab {
 
   private async source(o: LabOptions, graph: AudioGraph): Promise<MediaStream | AudioNode> {
     if (o.source === 'mic') {
-      this.mic = await openMicrophone()
+      // Automatic audio does its own gain and noise removal; the browser's would fight it.
+      this.mic = await openMicrophone(o.auto ? { autoGain: false, noiseSuppression: false } : {})
       return this.mic
     }
     const ctx = graph.ctx
     const osc = new OscillatorNode(ctx, { type: 'sine', frequency: 440 })
+    // 'silence' is the oscillator at zero gain: real frames, all of them silent.
     const amp = new GainNode(ctx, { gain: o.source === 'tone' ? 0.25 : 0 })
     osc.connect(amp)
     osc.start()
@@ -253,8 +293,21 @@ class Lab {
   private onFrame(m: CaptureOut): void {
     if (m.t !== 'frame' || !this.gate || !this.encoder) return
     this.state.framesCaptured++
-    this.state.inputDb = m.db
-    const d = this.gate.push(m.pcm, m.db)
+    let db = m.db
+    let voiced = true
+    if (this.opts.auto) {
+      const p = this.denoiser ? this.denoiser.process(m.pcm) : null
+      const st = this.autoLevel.analyse(analysisDb(m.pcm), p, framePeakDb(m.pcm), m.clip)
+      this.gate.configure({ thresholdDb: st.thresholdDb })
+      applyGain(m.pcm, st.gainDb, this.lastGainDb)
+      this.lastGainDb = st.gainDb
+      db = frameDb(m.pcm)
+      voiced = st.voiced
+      this.state.auto = st
+      this.state.maxGainDb = Math.max(this.state.maxGainDb, st.gainDb)
+    }
+    this.state.inputDb = db
+    const d = this.gate.push(m.pcm, db, voiced)
     this.state.gateOpen = d.open
     for (const f of d.send) {
       this.encoder.encode(f)
@@ -305,6 +358,16 @@ function render(s: LabState): void {
     ['Context rate', `${s.sampleRate} Hz`],
     ['Level', `${fmt(s.inputDb, 1)} dBFS`],
     ['Gate', s.gateOpen ? 'open' : 'closed'],
+    ...(s.auto
+      ? ([
+          ['RNNoise', s.rnnoise ? 'on' : 'unavailable'],
+          ['Gain', `${fmt(s.auto.gainDb, 1)} dB`],
+          ['Noise floor', `${fmt(s.auto.noiseDb, 1)} dBFS`],
+          ['Threshold', `${fmt(s.auto.thresholdDb, 1)} dBFS`],
+          ['Speech', s.auto.speechDb === null ? '–' : `${fmt(s.auto.speechDb, 1)} dBFS`],
+          ['Voiced / attempt', `${s.auto.voiced ? 'yes' : 'no'} / ${s.auto.attempt ? 'yes' : 'no'}`],
+        ] as [string, string][])
+      : []),
     ['Frames captured', s.framesCaptured],
     ['Frames sent', s.framesSent],
     ['Frames encoded', s.framesEncoded],
@@ -345,7 +408,7 @@ for (const id of ['threshold', 'release', 'bitrate', 'loss', 'jitter', 'reorder'
   input.addEventListener('input', show)
   show()
 }
-for (const id of ['mode']) $(id).addEventListener('input', () => lab.retune(readOptions()))
+for (const id of ['mode', 'auto']) $(id).addEventListener('input', () => lab.retune(readOptions()))
 
 const startBtn = $<HTMLButtonElement>('start')
 const stopBtn = $<HTMLButtonElement>('stop')
@@ -373,6 +436,8 @@ declare global {
       configure: (o: Partial<LabOptions>) => void
       start: (o?: Partial<LabOptions>) => Promise<void>
       stop: () => Promise<void>
+      /** Load RNNoise in a module Worker, as the engine does, and denoise one frame there. */
+      probeWorkerDenoiser: () => Promise<{ ok: boolean; p?: number; error?: string }>
     }
   }
 }
@@ -385,4 +450,16 @@ window.__audioLab = {
     await lab.start(readOptions())
   },
   stop: () => lab.stop(),
+  probeWorkerDenoiser: () =>
+    new Promise((resolve) => {
+      const w = new Worker(new URL('./denoise-probe.worker.ts', import.meta.url), { type: 'module' })
+      w.onmessage = (ev: MessageEvent<{ ok: boolean; p?: number; error?: string }>) => {
+        resolve(ev.data)
+        w.terminate()
+      }
+      w.onerror = (ev) => {
+        resolve({ ok: false, error: ev.message || 'worker error' })
+        w.terminate()
+      }
+    }),
 }

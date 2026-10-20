@@ -1,6 +1,9 @@
 // Wiring between one Engine and the stores, outside React:
 //   engine events -> app store / talking store / level / stats / identity
-//   settings      -> engine gate, devices, playout, positional panning
+//   settings      -> engine gate, capture (automatic audio, gain, noise
+//                    removal), devices, playout, positional panning
+//   learned gain  -> localStorage per input device (AUTOGAIN_KEY), sent back
+//                    as the starting gain when that device is selected
 //   access tokens -> TokensSet when the joined server's list changes while
 //     connected. Authenticate already carries the list (App.tsx join), and
 //     the engine re-applies the last TokensSet after every reconnect
@@ -15,6 +18,7 @@
 //                    installs its own)
 
 import type { VoiceTargetCommand, VoiceTargetEntry } from '../contracts/commands'
+import type { CaptureConfig, DeviceSettings, GateConfig } from '../contracts/engine'
 import { toastResult } from '../components/Toast'
 import { refreshPermissions } from '../components/menus'
 import { installDebugHook } from '../engine/debug'
@@ -58,8 +62,52 @@ export function positionalFromSetting(mode: PositionalMode): boolean | null {
   return mode === 'auto' ? null : mode === 'on'
 }
 
-export function gateFromSettings(s: Settings) {
-  return { mode: s.micMode, thresholdDb: s.openThresholdDb, releaseMs: s.releaseAfterMs, preRollFrames: 2 }
+export function gateFromSettings(s: Settings): GateConfig {
+  return { mode: s.micMode, thresholdDb: s.openThresholdDb, releaseMs: s.releaseAfterMs, preRollFrames: 2, requireVoiced: s.audioAuto }
+}
+
+/** Automatic audio's learned gain per input device, { [deviceId]: dB } ('' is the default device). */
+export const AUTOGAIN_KEY = 'mumble-neo:autogain:v1'
+const MAX_AUTOGAIN_DEVICES = 32
+
+function loadAutoGains(): Record<string, number> {
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(AUTOGAIN_KEY) ?? '{}')
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {}
+    const out: Record<string, number> = {}
+    for (const [k, v] of Object.entries(raw)) if (typeof v === 'number' && Number.isFinite(v)) out[k] = Math.min(24, Math.max(-12, v))
+    return out
+  } catch {
+    return {}
+  }
+}
+
+/** The gain automatic audio last settled on for this device, else 0. */
+export function learnedGain(device: string): number {
+  return loadAutoGains()[device] ?? 0
+}
+
+export function rememberGain(device: string, gainDb: number): void {
+  try {
+    const all = loadAutoGains()
+    delete all[device] // re-inserted last: the oldest devices are the ones dropped
+    all[device] = gainDb
+    const keys = Object.keys(all)
+    for (const k of keys.slice(0, Math.max(0, keys.length - MAX_AUTOGAIN_DEVICES))) delete all[k]
+    localStorage.setItem(AUTOGAIN_KEY, JSON.stringify(all))
+  } catch {
+    // No storage: the gain is learned again next time.
+  }
+}
+
+/** The engine's setCapture argument. With automatic audio, gainDb is the device's learned gain. */
+export function captureFromSettings(s: Settings, learned: (device: string) => number = learnedGain): CaptureConfig {
+  const device = s.inputDeviceId
+  return { auto: s.audioAuto, gainDb: s.audioAuto ? learned(device) : s.inputGainDb, denoise: s.noiseSuppression, device }
+}
+
+export function devicesFromSettings(s: Settings): DeviceSettings {
+  return { inputDeviceId: s.inputDeviceId, outputDeviceId: s.outputDeviceId, autoGain: s.autoGain, echoCancellation: s.echoCancellation }
 }
 
 /**
@@ -108,6 +156,7 @@ export function bindEngine(engine: AppEngine, kind: EngineKind = 'real'): () => 
     engine.on('stats', (stats) => {
       statsStore.set(stats)
     }),
+    engine.on('autoGain', (g) => rememberGain(g.device, g.gainDb)),
   )
   void engine
     .getIdentity()
@@ -124,12 +173,11 @@ export function bindEngine(engine: AppEngine, kind: EngineKind = 'real'): () => 
     const s = settingsStore.get()
     const p = lastSettings
     lastSettings = s
-    if (!p || p.micMode !== s.micMode || p.openThresholdDb !== s.openThresholdDb || p.releaseAfterMs !== s.releaseAfterMs) {
-      engine.setGate(gateFromSettings(s))
-    }
-    if (!p || p.inputDeviceId !== s.inputDeviceId || p.outputDeviceId !== s.outputDeviceId || p.autoGain !== s.autoGain) {
-      engine.setDevices?.({ inputDeviceId: s.inputDeviceId, outputDeviceId: s.outputDeviceId, autoGain: s.autoGain })
-    }
+    const changed = (...keys: (keyof Settings)[]) => !p || keys.some((k) => p[k] !== s[k])
+    if (changed('micMode', 'openThresholdDb', 'releaseAfterMs', 'audioAuto')) engine.setGate(gateFromSettings(s))
+    // Devices before capture: a new input reopens the mic with the capture settings that follow.
+    if (changed('inputDeviceId', 'outputDeviceId', 'autoGain', 'echoCancellation')) engine.setDevices?.(devicesFromSettings(s))
+    if (changed('audioAuto', 'inputGainDb', 'noiseSuppression', 'inputDeviceId')) engine.setCapture(captureFromSettings(s))
     if (!p || p.jitterMinMs !== s.jitterMinMs || p.jitterMaxMs !== s.jitterMaxMs) {
       engine.setPlayout?.({ minMs: s.jitterMinMs, maxMs: s.jitterMaxMs })
     }

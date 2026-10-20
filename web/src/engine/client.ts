@@ -18,12 +18,13 @@
 // default export).
 
 import { installPublicApi } from '../api/public'
-import { closeMicrophone, openMicrophone, setAutoGain } from '../audio/devices'
+import { applyMicrophoneOptions, closeMicrophone, microphoneOptions, openMicrophone } from '../audio/devices'
 import { AudioGraph } from '../audio/graph'
 import type { ClientCommand, CommandResult } from '../contracts/commands'
 import type { SessionId, Vec3 } from '../contracts/domain'
 import type {
   BlobKind,
+  CaptureConfig,
   ConnectionStatus,
   ConnectOptions,
   DeviceSettings,
@@ -72,6 +73,11 @@ export class RpcEngine implements ClientEngine {
   private mic: MediaStream | null = null
   private micGen = 0
   private devices: DeviceSettings = { inputDeviceId: '', outputDeviceId: '', autoGain: true }
+  private capture: Pick<CaptureConfig, 'auto' | 'denoise'> = { auto: false, denoise: 'off' }
+  /** Until the worker says RNNoise failed to load, assume it runs. */
+  private rnnoise = true
+  /** The browser processing the open mic was opened or last re-applied with. */
+  private micOptions = ''
   private readonly speakerGen = new Map<SessionId, number>()
   private readonly local = new Map<SessionId, LocalUserSettings>()
   private readonly users = new Map<SessionId, { name: string; priority: boolean }>()
@@ -186,6 +192,10 @@ export class RpcEngine implements ClientEngine {
         else this.talking.delete(m.e.session)
         if (this.users.get(m.e.session)?.priority) this.applyPriority()
         break
+      case 'denoiser':
+        this.rnnoise = m.e.available
+        this.reapplyMic()
+        break
       case 'needSpeaker':
         void this.addSpeaker(m.e.session)
         break
@@ -224,18 +234,37 @@ export class RpcEngine implements ClientEngine {
     closeMicrophone(this.mic)
     this.mic = null
     try {
-      const stream = await openMicrophone({ deviceId: this.devices.inputDeviceId, autoGain: this.devices.autoGain })
+      const o = this.micOptionsNow()
+      const stream = await openMicrophone(o)
       if (gen !== this.micGen || this.disposed) {
         closeMicrophone(stream)
         return
       }
       this.mic = stream
+      this.micOptions = JSON.stringify(o)
       const port = await graph.startCapture(stream)
       if (gen !== this.micGen) return
       this.post({ t: 'capturePort', port }, [port])
     } catch (e) {
       console.warn('mumble-neo: no microphone (listen-only)', e)
     }
+  }
+
+  private micOptionsNow() {
+    return microphoneOptions(this.devices, this.capture, this.rnnoise)
+  }
+
+  /** Re-apply the browser's processing to the open mic if it changed; reopen it if that fails. */
+  private reapplyMic(): void {
+    const mic = this.mic
+    if (!mic) return
+    const o = this.micOptionsNow()
+    const key = JSON.stringify(o)
+    if (key === this.micOptions) return
+    this.micOptions = key
+    applyMicrophoneOptions(mic, o).catch(() => {
+      if (this.mic === mic) void this.startMic()
+    })
   }
 
   private stopMic(): void {
@@ -323,6 +352,12 @@ export class RpcEngine implements ClientEngine {
     this.post({ t: 'gate', cfg })
   }
 
+  setCapture(cfg: CaptureConfig): void {
+    this.capture = { auto: cfg.auto, denoise: cfg.denoise }
+    this.post({ t: 'capture', cfg })
+    this.reapplyMic()
+  }
+
   setTransmit(t: TransmitState): void {
     this.post({ t: 'transmit', s: t })
   }
@@ -355,10 +390,8 @@ export class RpcEngine implements ClientEngine {
     }
     if (prev.inputDeviceId !== d.inputDeviceId) {
       if (this.mic) void this.startMic()
-    } else if (prev.autoGain !== d.autoGain && this.mic) {
-      setAutoGain(this.mic, d.autoGain).catch(() => {
-        if (this.mic) void this.startMic()
-      })
+    } else {
+      this.reapplyMic()
     }
   }
 

@@ -1,5 +1,7 @@
 // Microphone and speaker devices (main thread only).
 
+import type { CaptureConfig, DeviceSettings } from '../contracts/engine'
+
 export interface MicrophoneOptions {
   /** '' or absent: the system default. */
   deviceId?: string
@@ -30,16 +32,45 @@ export function microphoneConstraints(o: MicrophoneOptions = {}): MediaTrackCons
   return o.deviceId ? { ...base, deviceId: { exact: o.deviceId } } : base
 }
 
+/**
+ * What the browser does to the mic itself, given who else is processing it.
+ * Automatic audio does its own gain and noise removal, and the browser's AGC
+ * and noise suppression would fight it, so both are off; echo cancellation
+ * stays on. Where RNNoise could not load, the browser's suppression stands in.
+ * Manually, each is the user's setting.
+ */
+export function microphoneOptions(
+  d: Pick<DeviceSettings, 'inputDeviceId' | 'autoGain' | 'echoCancellation'>,
+  c: Pick<CaptureConfig, 'auto' | 'denoise'>,
+  rnnoise: boolean,
+): MicrophoneOptions {
+  const o: MicrophoneOptions = c.auto
+    ? { autoGain: false, noiseSuppression: !rnnoise, echoCancellation: true }
+    : {
+        autoGain: d.autoGain,
+        noiseSuppression: c.denoise === 'browser' || (c.denoise === 'rnnoise' && !rnnoise),
+        echoCancellation: d.echoCancellation ?? true,
+      }
+  if (d.inputDeviceId) o.deviceId = d.inputDeviceId
+  return o
+}
+
 /** Open the microphone. Rejects with the browser's NotAllowedError/NotFoundError/... */
 export async function openMicrophone(o: MicrophoneOptions = {}): Promise<MediaStream> {
   return navigator.mediaDevices.getUserMedia({ audio: microphoneConstraints(o), video: false })
 }
 
-/** Switch AGC on the live track without reopening the device. */
-export async function setAutoGain(stream: MediaStream, enabled: boolean): Promise<void> {
+/** Switch AGC, noise suppression and echo cancellation on the live track without reopening the device. */
+export async function applyMicrophoneOptions(stream: MediaStream, o: MicrophoneOptions): Promise<void> {
   const track = stream.getAudioTracks()[0]
   if (!track) return
-  await track.applyConstraints({ ...track.getConstraints(), autoGainControl: enabled })
+  const c = microphoneConstraints(o)
+  await track.applyConstraints({
+    ...track.getConstraints(),
+    autoGainControl: c.autoGainControl!,
+    noiseSuppression: c.noiseSuppression!,
+    echoCancellation: c.echoCancellation!,
+  })
 }
 
 /** Stop every track (releases the device). */

@@ -37,6 +37,8 @@ export function serveEngine(ep: Endpoint, deps: CoreDeps = {}): EngineCore {
         return answer(m.id, core.send(m.cmd))
       case 'gate':
         return core.setGate(m.cfg)
+      case 'capture':
+        return core.setCapture(m.cfg)
       case 'transmit':
         return core.setTransmit(m.s)
       case 'local':

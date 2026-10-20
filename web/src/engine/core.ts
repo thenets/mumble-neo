@@ -2,7 +2,8 @@
 // main thread with ?engine=main). engine.worker.ts and serve.ts only move
 // messages in and out of it; client.ts is the main-thread half.
 //
-//   capture port --frames--> Gate --> VoiceEncoder --> NetSession.sendVoice
+//   capture port --frames--> Denoiser (RNNoise) --> AutoLevel / gain + limiter
+//                --> Gate --> VoiceEncoder --> NetSession.sendVoice
 //   NetSession 'voice' --> (deafen / local mute filter) --> SpeakerManager
 //                      \-> talking edges (250 ms timeout), positions (40 ms batch)
 //   NetSession 'sync'/'message' --> mapping --> 'event'
@@ -20,6 +21,7 @@ import type { ClientCommand, CommandResult } from '../contracts/commands'
 import type { ServerEvent, SessionId, User, VoiceContext } from '../contracts/domain'
 import type {
   BlobKind,
+  CaptureConfig,
   ConnectionStatus,
   EngineEvents,
   EngineStats,
@@ -32,7 +34,9 @@ import type {
 } from '../contracts/engine'
 import type { CaptureIn, CaptureOut } from '../contracts/worklet'
 import { VoiceEncoder, type EncodedVoice, type VoiceEncoderOptions } from '../audio/encoder'
-import { Gate } from '../audio/gate'
+import { analysisDb, applyGain, AutoLevel, AUTO_RELEASE_MS, framePeakDb, type AutoLevelState } from '../audio/autoLevel'
+import { Denoiser } from '../audio/denoise'
+import { frameDb, Gate } from '../audio/gate'
 import { SpeakerManager, type SpeakerManagerOptions } from '../audio/speakers'
 import { BlobClient, cacheStorageBlobCache, type BlobCache, type BlobData } from '../net/blobs'
 import { contextName, type IncomingVoice, type Position } from '../net/datagram'
@@ -48,6 +52,13 @@ export interface EncoderLike {
   end(): void
   close(): void
   setBitrate(requested: number | undefined, maxBandwidth?: number): void
+}
+
+/** A noise remover (audio/denoise.ts Denoiser or a test double). */
+export interface DenoiserLike {
+  /** Denoise a 20 ms frame in place; returns its speech probability, 0..1. */
+  process(pcm: Float32Array): number
+  destroy(): void
 }
 
 /** A speaker manager (SpeakerManager or a test double). */
@@ -73,6 +84,8 @@ export interface CoreDeps {
   positionsBatchMs?: number
   /** Level events: one every n capture frames (default 3, ~17/s). */
   levelEvery?: number
+  /** Loads the noise remover (default: RNNoise, Denoiser.load). */
+  denoiser?: () => Promise<DenoiserLike>
   client?: SessionDeps['client']
 }
 
@@ -134,6 +147,7 @@ export class EngineCore {
   private pos: Position | undefined
   private lastChannel: number | undefined
   private playout: PlayoutSettings | null = null
+  private captureCfg: CaptureConfig = { auto: false, gainDb: 0, denoise: 'off', device: '' }
 
   // ---- live state ----
   private self = 0
@@ -151,6 +165,18 @@ export class EngineCore {
   private gateOpen = false
   private inputDb = -100
   private framesEncoded = 0
+  // ---- capture processing ----
+  private readonly autoLevel = new AutoLevel()
+  private denoiser: DenoiserLike | null = null
+  private denoiserLoading = false
+  /** RNNoise could not be loaded; not tried again. */
+  private denoiserFailed = false
+  /** Gain applied to the previous frame (the next one ramps from it). */
+  private lastGainDb = 0
+  private auto: AutoLevelState | null = null
+  /** The learned gain last reported ('autoGain' event) and when. */
+  private reportedGainDb = 0
+  private reportedAt = -Infinity
   private readonly encoderFactory: ((o: VoiceEncoderOptions) => EncoderLike) | null
 
   constructor(
@@ -270,8 +296,60 @@ export class EngineCore {
   private configureGate(): void {
     // A held voice-target binding transmits like push-to-talk, even in VAD mode.
     const forced = this.pttDown && this.target !== 0 && this.gateCfg.mode === 'vad'
-    this.gate.configure({ ...this.gateCfg, mode: forced ? 'ptt' : this.gateCfg.mode })
+    const mode = forced ? 'ptt' : this.gateCfg.mode
+    // Automatic audio owns the threshold (moved every frame in onFrame) and the release.
+    const auto = this.captureCfg.auto
+      ? { thresholdDb: this.autoLevel.state().thresholdDb, releaseMs: AUTO_RELEASE_MS, requireVoiced: true }
+      : { requireVoiced: false }
+    this.gate.configure({ ...this.gateCfg, ...auto, mode })
     this.gate.setManual({ pttDown: this.pttDown, muted: this.gateMuted() })
+  }
+
+  setCapture(cfg: CaptureConfig): void {
+    const prev = this.captureCfg
+    this.captureCfg = { ...cfg }
+    // A new device, or automatic audio switched on: start the analysis over from the gain this device had.
+    if (cfg.auto && (!prev.auto || prev.device !== cfg.device)) {
+      this.autoLevel.reset(cfg.gainDb)
+      this.auto = null
+      this.reportedGainDb = this.autoLevel.gainDb
+      this.reportedAt = this.now()
+    }
+    this.syncDenoiser()
+    this.configureGate()
+  }
+
+  private wantDenoiser(): boolean {
+    return this.captureCfg.auto || this.captureCfg.denoise === 'rnnoise'
+  }
+
+  /** Load RNNoise when it is wanted and free it when it is not. */
+  private syncDenoiser(): void {
+    if (!this.wantDenoiser()) {
+      this.denoiser?.destroy()
+      this.denoiser = null
+      return
+    }
+    if (this.denoiser || this.denoiserLoading || this.denoiserFailed || this.disposed) return
+    this.denoiserLoading = true
+    const load = this.deps.denoiser ?? (() => Denoiser.load())
+    load().then(
+      (d) => {
+        this.denoiserLoading = false
+        if (this.disposed || !this.wantDenoiser() || this.denoiser) {
+          d.destroy()
+        } else {
+          this.denoiser = d
+        }
+        this.emit('denoiser', { available: true })
+      },
+      (e: unknown) => {
+        this.denoiserLoading = false
+        this.denoiserFailed = true
+        console.warn('engine: RNNoise unavailable, using the browser noise suppression', e)
+        this.emit('denoiser', { available: false })
+      },
+    )
   }
 
   setTransmit(t: TransmitState): void {
@@ -388,13 +466,49 @@ export class EngineCore {
     if (this.gate.reset()) this.endSpurt()
   }
 
-  /** One 20 ms capture frame. */
+  /**
+   * One 20 ms capture frame: noise removal, then gain (automatic or the
+   * manual setting) and the limiter, then the gate on the level that results.
+   */
   onFrame(pcm: Float32Array, db: number, clip: boolean): void {
+    const cap = this.captureCfg
+    const dn = this.wantDenoiser() ? this.denoiser : null
+    let p: number | null = null
+    if (dn) {
+      p = dn.process(pcm)
+      db = frameDb(pcm)
+    }
+    let gain = cap.gainDb
+    let voiced = true
+    const auto = cap.auto ? this.autoLevel.analyse(analysisDb(pcm), p, framePeakDb(pcm), clip) : null
+    this.auto = auto
+    if (auto) {
+      gain = auto.gainDb
+      voiced = auto.voiced
+      this.gate.configure({ thresholdDb: auto.thresholdDb })
+      this.reportGain(gain)
+    }
+    if (gain !== 0 || this.lastGainDb !== 0) {
+      applyGain(pcm, gain, this.lastGainDb)
+      db = frameDb(pcm)
+    }
+    this.lastGainDb = gain
     this.inputDb = db
-    const d = this.gate.push(pcm, db)
+    const d = this.gate.push(pcm, db, voiced)
     this.gateOpen = d.open
     if (this.frameNo++ % this.levelEvery === 0 || d.closed || (d.open && d.send.length > 1)) {
-      this.emit('level', { db, clip, open: d.open })
+      const level: { db: number; clip: boolean; open: boolean; thresholdDb: number; gainDb: number; noiseDb?: number; voiced?: boolean } = {
+        db,
+        clip,
+        open: d.open,
+        thresholdDb: auto ? auto.thresholdDb : this.gateCfg.thresholdDb,
+        gainDb: gain,
+      }
+      if (auto) {
+        level.noiseDb = auto.noiseDb
+        level.voiced = auto.voiced
+      }
+      this.emit('level', level)
     }
     const encoder = this.encoder
     if (!encoder || this.self === 0) return
@@ -407,6 +521,15 @@ export class EngineCore {
       }
     }
     if (d.closed) encoder.end()
+  }
+
+  /** Tell the UI to remember the learned gain: moved by 1 dB or more, at most every 10 s. */
+  private reportGain(gain: number): void {
+    const now = this.now()
+    if (Math.abs(gain - this.reportedGainDb) < 1 || now - this.reportedAt < 10_000) return
+    this.reportedGainDb = gain
+    this.reportedAt = now
+    this.emit('autoGain', { device: this.captureCfg.device, gainDb: Math.round(gain * 10) / 10 })
   }
 
   private endSpurt(): void {
@@ -708,9 +831,13 @@ export class EngineCore {
       framesEncoded: this.framesEncoded,
       gateOpen: this.gateOpen,
       inputDb: this.inputDb,
+      gainDb: this.lastGainDb,
+      thresholdDb: this.auto ? this.auto.thresholdDb : this.gateCfg.thresholdDb,
+      rnnoise: this.denoiser !== null && this.wantDenoiser(),
       fallbackStream: l.fallbackStream,
       speakers: this.speakers.stats(),
     }
+    if (this.auto) out.noiseDb = this.auto.noiseDb
     if (l.rttMs !== undefined) out.rttMs = l.rttMs
     if (l.voiceRttMs !== undefined) out.voiceRttMs = l.voiceRttMs
     return out
@@ -730,6 +857,8 @@ export class EngineCore {
     this.talking.clear()
     this.net.dispose()
     this.encoder?.close()
+    this.denoiser?.destroy()
+    this.denoiser = null
     this.speakers.dispose()
     if (this.capture) {
       this.capture.postMessage({ t: 'dispose' } satisfies CaptureIn)

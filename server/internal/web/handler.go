@@ -185,7 +185,9 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, name string)
 // https: origin because the client fetches /api/v1/info from, and opens
 // WebTransport sessions to, servers other than this one. No inline script or
 // style: React sets styles through the CSSOM, which style-src does not govern.
-const contentSecurityPolicy = "default-src 'self'; script-src 'self'; worker-src 'self' blob:; " +
+// 'wasm-unsafe-eval' lets the engine worker compile RNNoise's WebAssembly (a
+// same-origin asset); it allows WebAssembly compilation only, not JS eval.
+const contentSecurityPolicy = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; " +
 	"connect-src 'self' https:; img-src 'self' blob: data:; media-src 'self' blob:; " +
 	"style-src 'self'; frame-ancestors 'self'; base-uri 'none'; object-src 'none'; form-action 'self'"
 
