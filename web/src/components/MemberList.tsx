@@ -13,6 +13,7 @@ import { compareUsers } from '../state/tree'
 import { Avatar } from './Avatar'
 import { UserStateIcons } from './ChannelTree'
 import { userMenu } from './menus'
+import { ShareBadge } from './ShareBadge'
 import { useLongPress } from './useLongPress'
 
 export function MemberList() {
@@ -112,6 +113,7 @@ const MemberRow = memo(function MemberRow({ user, listener }: { user: User; list
           REC
         </span>
       ) : null}
+      <ShareBadge user={user} own={own} />
       <UserStateIcons
         user={{ ...user, selfMute: false, selfDeaf: false, mute: false, deaf: false, suppress: false, recording: false }}
         own={own}

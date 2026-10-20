@@ -1055,7 +1055,8 @@ function drawTestPattern(canvas: OffscreenCanvas, share: ScreenShareInfo, name: 
   const g = canvas.getContext('2d')
   if (!g) return
   const { width: w, height: h } = canvas
-  const hue = (share.shareId * 47) % 360
+  // Blue to magenta: never the speaking green.
+  const hue = 200 + ((share.shareId * 47) % 120)
   g.fillStyle = `hsl(${hue} 45% 22%)`
   g.fillRect(0, 0, w, h)
   g.fillStyle = `hsl(${hue} 55% 32%)`

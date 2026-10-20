@@ -11,7 +11,8 @@ import type { MenuItem } from '../state/contextMenu'
 import { openDialog } from '../state/dialogs'
 import { run } from '../state/engine'
 import { setRecording } from '../state/recording'
-import { messageUser, setUi } from '../state/ui'
+import { localShareStore, shareSupportStore, startWatching, stopSharing, stopWatching, watchBlocker } from '../state/share'
+import { messageUser, setUi, uiStore } from '../state/ui'
 
 const SEP: MenuItem = { separator: true }
 
@@ -114,6 +115,23 @@ export function channelMenu(engine: AppEngine, channel: ChannelId): MenuItem[] {
   ]
 }
 
+/** Watch / stop watching another user's screen, and its audio volume; only for a share you can watch. */
+function shareItems(engine: AppEngine, session: SessionId, anchor: { x: number; y: number }): MenuItem[] {
+  const s = appStore.get()
+  const share = s.users.get(session)?.screenShare
+  if (!share) return []
+  const watching = uiStore.get().viewing === session
+  if (!watching && watchBlocker(s, session, shareSupportStore.get())) return []
+  return [
+    watching
+      ? { label: 'Stop watching', onSelect: () => stopWatching(engine) }
+      : { label: 'Watch screen', onSelect: () => startWatching(engine, session) },
+    ...(share.audioChannels > 0
+      ? [{ label: 'Screen audio volume…', onSelect: () => setUi({ volume: { session, x: anchor.x, y: anchor.y, share: true } }) }]
+      : []),
+  ]
+}
+
 export function userMenu(engine: AppEngine, session: SessionId, anchor: { x: number; y: number }): MenuItem[] {
   const s = appStore.get()
   const u = s.users.get(session)
@@ -144,6 +162,7 @@ export function userMenu(engine: AppEngine, session: SessionId, anchor: { x: num
       ...(s.config?.allowRecording || u.recording
         ? [{ label: u.recording ? 'Stop recording' : 'Start recording', onSelect: () => void setRecording(engine, !u.recording) }]
         : []),
+      ...(localShareStore.get().phase !== 'idle' ? [{ label: 'Stop sharing screen', onSelect: () => stopSharing(engine) }] : []),
       SEP,
       {
         label: u.prioritySpeaker ? 'Clear priority speaker' : 'Priority speaker',
@@ -159,6 +178,7 @@ export function userMenu(engine: AppEngine, session: SessionId, anchor: { x: num
   return [
     { label: 'Send direct message', disabled: !can(s, u.channel, Perm.TextMessage), onSelect: () => messageUser(session) },
     { label: 'Local volume…', onSelect: () => setUi({ volume: { session, x: anchor.x, y: anchor.y } }) },
+    ...shareItems(engine, session, anchor),
     SEP,
     {
       label: u.mute ? 'Unmute' : 'Mute',

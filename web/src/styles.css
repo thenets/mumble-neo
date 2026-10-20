@@ -2408,6 +2408,261 @@ input {
   min-width: 0;
 }
 
+/* --------------------------------------------------------- screen share --- */
+
+/*
+ * LIVE: a screen share. Accent, never green (green means speaking and nothing
+ * else), because where the share can be watched the badge is the Watch
+ * button. Outlined and neutral where it cannot (another channel, no VP9
+ * decoder), outlined in the accent on your own share.
+ */
+.live-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 16px;
+  transition: background-color var(--motion-fast) ease;
+}
+
+button.live-badge:hover {
+  background: var(--accent-hover);
+}
+
+.live-badge.is-watching {
+  background: var(--bg-active);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.live-badge.is-static {
+  background: transparent;
+  color: var(--text-muted);
+  box-shadow: inset 0 0 0 1px var(--text-faint);
+}
+
+.live-badge.is-static.is-own {
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.tree-user .live-badge {
+  margin-left: 2px;
+}
+
+/* The voice bar's share button and its panel (opens upwards, like a menu). */
+.share-controls {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.control[aria-disabled='true'] {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.control[aria-disabled='true']:hover {
+  background: none;
+  color: var(--text-muted);
+}
+
+.share-panel {
+  position: absolute;
+  z-index: 55;
+  right: 0;
+  bottom: calc(100% + 10px);
+  width: min(300px, calc(100vw - 16px));
+  padding: 14px;
+  background: var(--bg-deepest);
+  border: 1px solid rgb(255 255 255 / 0.06);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  font-size: 13px;
+}
+
+.share-panel-title {
+  font-weight: 600;
+  font-size: 14px;
+  margin-bottom: 10px;
+}
+
+.share-panel .checkbox {
+  align-items: flex-start;
+  margin-bottom: 14px;
+  color: var(--text);
+}
+
+.share-panel .checkbox input {
+  margin-top: 3px;
+}
+
+.share-panel-hint {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.share-panel-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* The main column: the viewer (while watching), its splitter, then the chat. */
+.main-split {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.main-split > .main-body {
+  flex: 1;
+  min-height: 0;
+}
+
+.viewer {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  min-height: 0;
+  background: var(--bg-deepest);
+}
+
+.viewer-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-height: 44px;
+  padding: 4px 8px 4px 16px;
+  background: var(--bg-sidebar);
+  border-bottom: 1px solid rgb(0 0 0 / 0.3);
+  font-size: 13px;
+}
+
+.viewer-bar .live-badge.is-static {
+  background: var(--accent);
+  color: #fff;
+  box-shadow: none;
+}
+
+.viewer-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.viewer-meta {
+  flex: none;
+  color: var(--text-faint);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.viewer-audio {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.viewer-volume {
+  width: 120px;
+}
+
+.viewer-audio .slider-value {
+  min-width: 40px;
+}
+
+.viewer-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+
+/* The share keeps its aspect ratio inside whatever the split leaves it. */
+.viewer-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.viewer-stats {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  max-width: calc(100% - 16px);
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: rgb(11 13 18 / 0.78);
+  color: var(--text);
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.viewer:fullscreen .viewer-bar {
+  border-bottom-color: transparent;
+}
+
+.viewer-splitter {
+  position: relative;
+  flex: none;
+  height: 6px;
+  background: var(--bg-sidebar);
+  border-bottom: 1px solid rgb(0 0 0 / 0.3);
+  cursor: row-resize;
+  touch-action: none;
+}
+
+/* A bigger hit area than the 6px it paints. */
+.viewer-splitter::before {
+  content: '';
+  position: absolute;
+  inset: -6px 0;
+}
+
+.viewer-splitter::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 2px;
+  width: 36px;
+  height: 2px;
+  margin-left: -18px;
+  border-radius: 1px;
+  background: var(--text-faint);
+}
+
+.viewer-splitter:hover::after,
+.viewer-splitter:focus-visible::after {
+  background: var(--text-muted);
+}
+
+.volume-popover-sub {
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
 /* ------------------------------------------------------------ responsive --- */
 
 /* "Always show member list": the roster keeps its column down to the rail's
@@ -2445,6 +2700,14 @@ input {
     width: 44px;
     height: 44px;
   }
+
+  .viewer-splitter {
+    height: 10px;
+  }
+
+  .viewer-splitter::after {
+    top: 4px;
+  }
 }
 
 @media (max-width: 560px) {
@@ -2476,5 +2739,30 @@ input {
 
   .banner {
     padding: 8px 12px;
+  }
+
+  /* Across the bottom of the screen, above the voice bar, not off its left edge. */
+  .share-panel {
+    position: fixed;
+    left: 8px;
+    right: 8px;
+    bottom: calc(var(--tile-height) + 8px);
+    width: auto;
+  }
+
+  /* The audio controls take their own row under the title. */
+  .viewer-bar {
+    padding-left: 12px;
+  }
+
+  .viewer-audio {
+    order: 1;
+    flex: 1 0 100%;
+  }
+
+  .viewer-volume {
+    flex: 1;
+    width: auto;
+    min-width: 0;
   }
 }

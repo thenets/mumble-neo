@@ -56,7 +56,8 @@ else.
 - **Accent hover** `#4752c4`, **accent active** `#3f49ad`
 
 ### Semantic
-- **Speaking** `#3ba55d` — avatar ring **only**. Never a confirmation.
+- **Speaking** `#3ba55d` — avatar ring **only**. Never a confirmation, and never a
+  LIVE badge: a screen share is the accent.
 - **Warn** `#faa61a` — RTT / connection quality
 - **Danger** `#ed4245` — muted, deafened, destructive, error banner tint
 
@@ -112,6 +113,31 @@ cuts cleanly out of the ring.
 `is-on` → `--bg-active` (AGC, for example) and
 `is-on-danger` / `is-danger:hover` → `--danger` with white glyph (mic, headphones).
 The voice bar carries exactly four: AGC, mic, headphones, power.
+
+A control that cannot act right now (Share screen without the permission, share
+audio on a capture without audio) stays focusable with `aria-disabled`, dims to
+45%, and says why in its tooltip: a disabled `<button>` would be skipped by the
+keyboard and explain nothing.
+
+### LIVE badge (screen share)
+10px bold uppercase `LIVE` on a 16px-tall, 4px-radius pill, after the name in
+the member row and the tree row. It is **accent, never green**: green is
+speaking. Where the share can be watched (sharer in your channel, the browser
+decodes VP9) it is a filled `--accent` button with a screen glyph, and clicking
+it opens the viewer (`aria-pressed` while watching, which latches it to
+`--bg-active` with an accent outline). Where it cannot, it is a neutral
+`--meta` outline with the reason in its tooltip; your own share is outlined in
+the accent.
+
+### Screen viewer
+The watched share sits above the chat in the main column, in a split the user
+drags (or moves with the arrow keys: the bar is a `role="separator"`), 20–85% of
+the column. A 44px `--bg-sidebar` bar carries the LIVE pill, "Name's screen",
+the coded size, then the share's own audio — a mute control and a 0–200% slider,
+separate from the person's voice volume — then full screen and stop. The picture
+is letterboxed on `--bg`, never cropped. Diagnostics mode lays the pipeline stats
+(fps, bitrate, dropped, size, keyframes) on the picture in the diagnostics
+banner's monospace. Below 560px the audio controls take a row of their own.
 
 ### Header
 48px, `font-weight:600`, `padding: 0 16px`, `border-bottom:1px solid
