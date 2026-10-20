@@ -86,14 +86,17 @@ func (s *fakeStream) parse(t *testing.T) (wire.VideoHeader, []wire.VideoFrame) {
 	s.mu.Unlock()
 	r := bufio.NewReader(bytes.NewReader(b))
 	h, err := wire.ReadVideoDownHeader(r)
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return h, nil // not written yet
+	}
 	if err != nil {
 		t.Fatalf("header: %v", err)
 	}
 	var out []wire.VideoFrame
 	for {
 		f, err := wire.ReadVideoFrame(r, nil, 1<<20)
-		if errors.Is(err, io.EOF) {
-			return h, out
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return h, out // the last frame may be half written
 		}
 		if err != nil {
 			t.Fatalf("frame: %v", err)

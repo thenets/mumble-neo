@@ -153,7 +153,7 @@ func TestScreenShareEndToEnd(t *testing.T) {
 }
 
 // TestScreenShareSharerLeaves: a sharer's disconnect ends the share; its
-// viewers' open GOP stream is reset with 0x13.
+// viewers' open GOP stream is reset.
 func TestScreenShareSharerLeaves(t *testing.T) {
 	w := newWorld(t)
 	alice := sharer(w, t, "alice", 1)
@@ -172,8 +172,10 @@ func TestScreenShareSharerLeaves(t *testing.T) {
 	bob.AwaitVideo(t, wait, "the open GOP", func(gs []*neoclient.VideoGOP) bool { return len(gs) == 1 && len(gs[0].Frames) == 3 })
 	sess := alice.Session()
 	alice.Close()
-	bob.AwaitVideo(t, wait, "0x13 when the sharer left", func(gs []*neoclient.VideoGOP) bool {
-		return gs[0].Reset == wire.VideoResetEnded
+	// 0x13 when the share ends first, 0x11 when the relay sees alice's 0x04
+	// die with her session first.
+	bob.AwaitVideo(t, wait, "a reset when the sharer left", func(gs []*neoclient.VideoGOP) bool {
+		return gs[0].Reset == wire.VideoResetEnded || gs[0].Reset == wire.VideoResetSuperseded
 	})
 	if err := bob.WaitGone("alice", wait); err != nil {
 		t.Fatal(err)

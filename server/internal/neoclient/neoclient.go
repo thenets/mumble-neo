@@ -78,6 +78,10 @@ type Options struct {
 	// as the browser and server use).
 	IdleTimeout time.Duration
 	KeepAlive   time.Duration
+	// StreamReceiveWindow, when set, caps QUIC's per-stream receive window
+	// (initial and maximum), so a slow reader pushes back on the server
+	// sooner (screen sharing congestion tests).
+	StreamReceiveWindow uint64
 
 	// ProbeID names this client in the voiceprobe frames SendProbe/StartAudio
 	// produce, so a receiver can tell whose bytes arrived.
@@ -296,6 +300,8 @@ func Dial(ctx context.Context, rawURL string, opts Options) (*Client, error) {
 			EnableStreamResetPartialDelivery: true,
 			MaxIdleTimeout:                   opts.IdleTimeout,
 			KeepAlivePeriod:                  opts.KeepAlive,
+			InitialStreamReceiveWindow:       opts.StreamReceiveWindow,
+			MaxStreamReceiveWindow:           opts.StreamReceiveWindow,
 		},
 	}
 	hdr := http.Header{}

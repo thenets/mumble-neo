@@ -2,6 +2,7 @@ package session_test
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"github.com/mumble-neo/server/internal/session"
 	"github.com/mumble-neo/server/internal/transport"
 	"github.com/mumble-neo/server/internal/wire"
+	"github.com/quic-go/webtransport-go"
 )
 
 // The VP9 golden vectors of the validator (real Chromium WebCodecs output
@@ -136,8 +138,9 @@ func TestScreenShareRelay(t *testing.T) {
 	if err := bob.WaitShareAudio(alice.Session(), 2, 5*time.Second); err != nil {
 		t.Fatal(err)
 	}
+	// The datagram and the fallback stream body may arrive in either order.
 	got := bob.ShareAudio(alice.Session())
-	if got[0].Seq != 2 || !bytes.Equal(got[0].Opus, opus20) || got[1].Seq != 6 {
+	if got[0].Seq+got[1].Seq != 8 || !bytes.Equal(got[0].Opus, opus20) || !bytes.Equal(got[1].Opus, opus20) {
 		t.Fatalf("share audio %+v", got)
 	}
 	if err := alice.ShareUpdate(ctxT(t), false); err != nil {
@@ -168,12 +171,7 @@ func TestScreenShareRelay(t *testing.T) {
 		return st.UserNamed("alice").ScreenShare == nil
 	})
 	u, err := alice.WriteVideoGOP(id, 9, g1...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if code, err := u.WaitReset(5 * time.Second); err != nil || code != wire.VideoResetEnded {
-		t.Fatalf("stream after stop: code %#x %v", code, err)
-	}
+	expectReset(t, u, err, wire.VideoResetEnded, "stream after stop")
 	if st := s.m.Video().Stats(); st.Frames != uint64(len(g1)+len(g2)) || st.Invalid != 0 {
 		t.Fatalf("relay stats %+v", st)
 	}
@@ -183,6 +181,11 @@ func TestScreenShareRelay(t *testing.T) {
 func expectReset(t *testing.T, u *neoclient.VideoUp, err error, want uint32, what string) {
 	t.Helper()
 	if err != nil {
+		// The reset may already have reached a write.
+		var se *webtransport.StreamError
+		if errors.As(err, &se) && uint32(se.ErrorCode) == want {
+			return
+		}
 		t.Fatalf("%s: send: %v", what, err)
 	}
 	code, err := u.WaitReset(5 * time.Second)
@@ -373,6 +376,9 @@ func TestScreenShareSlowViewer(t *testing.T) {
 	p := netimpair.Start(t, addr, netimpair.Config{Bandwidth: 16 << 10, Latency: 10 * time.Millisecond})
 	so := s.opts("slow", 3)
 	so.ScreenShare = true
+	// A small stream window: flow control, not just the proxy's queue,
+	// makes the server's writes wait for this viewer.
+	so.StreamReceiveWindow = 16 << 10
 	slow := neoclient.Join(t, "https://"+p.Addr+transport.SessionPath, so)
 
 	id, err := alice.ShareStart(ctxT(t), start320(false))
