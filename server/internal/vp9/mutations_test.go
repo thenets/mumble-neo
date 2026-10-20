@@ -1,0 +1,247 @@
+package vp9
+
+import (
+	"bytes"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"math/rand/v2"
+	"os"
+	"testing"
+)
+
+// The mutation corpus (testdata/mutations.json) holds a few thousand
+// damaged copies of the golden vectors with the verdict this package gives
+// each one. TestMutations checks the verdicts still hold; the TypeScript
+// port's test (web/src/video/validate.test.ts) checks it agrees on all of
+// them. Each case stores its base vector and edits, not the bytes, so the
+// file stays small. Regenerate (and review the diff) with
+//
+//	go test ./internal/vp9 -run TestMutations -update-mutations
+var updateMutations = flag.Bool("update-mutations", false, "rewrite testdata/mutations.json")
+
+const mutationsFile = "testdata/mutations.json"
+
+// mutation is one case. Ops apply in order to the base vector's bytes:
+//
+//	["f", bit]        flip one bit (bit 0 is the top bit of byte 0)
+//	["s", pos, v]     set a byte
+//	["i", pos, v]     insert a byte before pos (pos may be len)
+//	["d", pos]        delete a byte
+//	["t", n]          truncate to n bytes
+//
+// Info is [keyframe, shown, frames] (booleans as 0/1) when OK.
+type mutation struct {
+	Base string  `json:"base"`
+	Ops  [][]any `json:"ops"`
+	W    int     `json:"w"`
+	H    int     `json:"h"`
+	OK   bool    `json:"ok"`
+	Info []int   `json:"info,omitempty"`
+}
+
+func applyOps(b []byte, ops [][]any) ([]byte, error) {
+	b = bytes.Clone(b)
+	arg := func(op []any, i int) (int, error) {
+		if i >= len(op) {
+			return 0, fmt.Errorf("op %v: missing argument", op)
+		}
+		f, ok := op[i].(float64)
+		if !ok {
+			return 0, fmt.Errorf("op %v: bad argument", op)
+		}
+		return int(f), nil
+	}
+	for _, op := range ops {
+		kind, _ := op[0].(string)
+		p, err := arg(op, 1)
+		if err != nil {
+			return nil, err
+		}
+		switch kind {
+		case "f":
+			if p >= len(b)*8 {
+				return nil, fmt.Errorf("op %v out of range", op)
+			}
+			b[p/8] ^= 0x80 >> (p % 8)
+		case "s", "i":
+			v, err := arg(op, 2)
+			if err != nil {
+				return nil, err
+			}
+			if kind == "s" {
+				if p >= len(b) {
+					return nil, fmt.Errorf("op %v out of range", op)
+				}
+				b[p] = byte(v)
+			} else {
+				if p > len(b) {
+					return nil, fmt.Errorf("op %v out of range", op)
+				}
+				b = append(b[:p], append([]byte{byte(v)}, b[p:]...)...)
+			}
+		case "d":
+			if p >= len(b) {
+				return nil, fmt.Errorf("op %v out of range", op)
+			}
+			b = append(b[:p], b[p+1:]...)
+		case "t":
+			if p > len(b) {
+				return nil, fmt.Errorf("op %v out of range", op)
+			}
+			b = b[:p]
+		default:
+			return nil, fmt.Errorf("op %v: unknown", op)
+		}
+	}
+	return b, nil
+}
+
+func b2i(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// verdict fills in what ParseFrame says about the mutated bytes.
+func (m *mutation) verdict(b []byte) {
+	info, err := ParseFrame(b, Config{Width: m.W, Height: m.H})
+	m.OK, m.Info = err == nil, nil
+	if m.OK {
+		m.Info = []int{b2i(info.Keyframe), b2i(info.Shown), info.Frames}
+	}
+}
+
+// genMutations builds the corpus deterministically from the vectors.
+func genMutations(t *testing.T, m manifest) []mutation {
+	rng := rand.New(rand.NewPCG(9, 0x5650390))
+	sizes := [][2]int{{320, 180}, {642, 362}, {1280, 720}, {1920, 1080}, {3840, 2160}, {320, 182}}
+	// pos picks a byte position: mostly in the headers at the front, else
+	// in the superframe index at the back, else anywhere.
+	pos := func(n int, inclusive bool) int {
+		if inclusive {
+			n++
+		}
+		if n <= 0 {
+			return 0
+		}
+		switch r := rng.IntN(10); {
+		case r < 6:
+			return rng.IntN(min(n, 40))
+		case r < 8:
+			return n - 1 - rng.IntN(min(n, 12))
+		default:
+			return rng.IntN(n)
+		}
+	}
+	var out []mutation
+	for _, v := range m.Vectors {
+		base := readVector(t, v.File)
+		per := 12
+		if v.Verdict == "ok" {
+			per = 30
+		}
+		for range per {
+			mu := mutation{Base: v.Name, W: v.Decl.Width, H: v.Decl.Height}
+			if rng.IntN(20) == 0 {
+				s := sizes[rng.IntN(len(sizes))]
+				mu.W, mu.H = s[0], s[1]
+			}
+			b := base
+			for range 1 + rng.IntN(3) {
+				var op []any
+				switch k := rng.IntN(20); {
+				case len(b) == 0:
+					op = []any{"i", 0, rng.IntN(256)}
+				case k < 10:
+					op = []any{"f", pos(len(b), false)*8 + rng.IntN(8)}
+				case k < 13:
+					op = []any{"s", pos(len(b), false), rng.IntN(256)}
+				case k < 15:
+					op = []any{"i", pos(len(b), true), rng.IntN(256)}
+				case k < 17:
+					op = []any{"d", pos(len(b), false)}
+				default:
+					op = []any{"t", pos(len(b), false)}
+				}
+				// Round-trip through JSON's number type, as the reader sees it.
+				for i := 1; i < len(op); i++ {
+					op[i] = float64(op[i].(int))
+				}
+				nb, err := applyOps(b, [][]any{op})
+				if err != nil {
+					t.Fatal(err)
+				}
+				b = nb
+				mu.Ops = append(mu.Ops, op)
+			}
+			mu.verdict(b)
+			out = append(out, mu)
+		}
+	}
+	return out
+}
+
+func TestMutations(t *testing.T) {
+	m := loadManifest(t)
+	bases := map[string][]byte{}
+	for _, v := range m.Vectors {
+		bases[v.Name] = readVector(t, v.File)
+	}
+	if *updateMutations {
+		cases := genMutations(t, m)
+		var buf bytes.Buffer
+		buf.WriteString("{\n \"comment\": \"Generated by go test ./internal/vp9 -run TestMutations -update-mutations; see mutations_test.go.\",\n \"cases\": [\n")
+		ok := 0
+		for i, c := range cases {
+			line, err := json.Marshal(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			buf.WriteString("  ")
+			buf.Write(line)
+			if i < len(cases)-1 {
+				buf.WriteByte(',')
+			}
+			buf.WriteByte('\n')
+			if c.OK {
+				ok++
+			}
+		}
+		buf.WriteString(" ]\n}\n")
+		if err := os.WriteFile(mutationsFile, buf.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("wrote %d cases (%d ok), %d bytes", len(cases), ok, buf.Len())
+	}
+
+	raw, err := os.ReadFile(mutationsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		Cases []mutation `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &file); err != nil {
+		t.Fatal(err)
+	}
+	if len(file.Cases) < 1000 {
+		t.Fatalf("only %d cases", len(file.Cases))
+	}
+	for i, c := range file.Cases {
+		base, ok := bases[c.Base]
+		if !ok {
+			t.Fatalf("case %d: unknown base %q", i, c.Base)
+		}
+		b, err := applyOps(base, c.Ops)
+		if err != nil {
+			t.Fatalf("case %d: %v", i, err)
+		}
+		got := c
+		got.verdict(b)
+		if got.OK != c.OK || fmt.Sprint(got.Info) != fmt.Sprint(c.Info) {
+			t.Errorf("case %d (%s %v): ok=%v info=%v, corpus says ok=%v info=%v", i, c.Base, c.Ops, got.OK, got.Info, c.OK, c.Info)
+		}
+	}
+}

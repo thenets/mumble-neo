@@ -196,3 +196,8 @@ dialogs-lab: web/node_modules ## Dialogs lab check: every dialog at desktop and 
 		for i in $$(seq 100); do curl -sf -o /dev/null http://127.0.0.1:$(DIALOGS_LAB_PORT)/dialogs-lab.html && break; sleep 0.2; done; \
 		LAB_URL=http://127.0.0.1:$(DIALOGS_LAB_PORT)/dialogs-lab.html SHOTS="$${SHOTS:-$$(mktemp -d)}" \
 			node src/components/dialogs/lab/check.mjs; }
+
+# Re-encodes the real frames in Chromium and rebuilds the malformed ones;
+# the vectors are committed, so only run this on purpose.
+vp9-vectors: web/node_modules ## Regenerate the VP9 golden vectors (server/internal/vp9/testdata) with Chromium WebCodecs
+	cd web && node src/video/lab/gen-vectors.mjs
