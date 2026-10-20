@@ -345,6 +345,7 @@ func (a *Actor) aclChanged() {
 		a.refreshSuppress(c, 0)
 		a.refreshCanEnter(c)
 	}
+	a.checkSharePerms(nil)
 }
 
 // sendFlush tells c to drop its cached permissions. It carries c's fresh
@@ -368,6 +369,7 @@ func (a *Actor) sessionPermsChanged(c *client) {
 	a.sendFlush(c)
 	a.refreshSuppress(c, 0)
 	a.refreshCanEnter(c)
+	a.checkSharePerms(c)
 }
 
 // refreshSuppress sets suppress to !Speak in the user's channel when that
@@ -491,6 +493,7 @@ func (a *Actor) setChannel(c *client, ch model.ChannelID, us *pb.UserState) mode
 		us.Suppress = &sup
 	}
 	a.voiceDirty = true
+	a.leaveShares(c, us)
 	return old
 }
 

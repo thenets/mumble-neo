@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,6 +22,7 @@ import (
 	"github.com/mumble-neo/server/internal/ratelimit"
 	"github.com/mumble-neo/server/internal/state"
 	"github.com/mumble-neo/server/internal/transport"
+	"github.com/mumble-neo/server/internal/video"
 	"github.com/mumble-neo/server/internal/voice"
 	"github.com/mumble-neo/server/internal/wire"
 )
@@ -51,6 +53,12 @@ const (
 const (
 	queryUsersRate  = 2
 	queryUsersBurst = 10
+)
+
+// ScreenShareStart / Update / Stop / Watch share one bucket.
+const (
+	screenShareRate  = 2
+	screenShareBurst = 10
 )
 
 // maxBatch bounds how many queued bytes the writer joins into one Write.
@@ -89,6 +97,10 @@ type conn struct {
 
 	session  atomic.Uint32
 	maxDgram atomic.Int64
+	// screenShare: Hello.capabilities had screen-share-v1, so the
+	// session's 0x04 streams and type-2 datagrams are accepted.
+	screenShare atomic.Bool
+	videoUp     chan struct{} // open 0x04 streams (wire.MaxVideoUpStreams)
 
 	fbOnce sync.Once
 	fbQ    chan []byte
@@ -112,6 +124,7 @@ func newConn(m *Manager, s transport.Session) *conn {
 		closeReq: make(chan struct{}),
 		wdone:    make(chan struct{}),
 		blobs:    make(chan struct{}, wire.MaxBlobStreams),
+		videoUp:  make(chan struct{}, wire.MaxVideoUpStreams),
 		upQ:      newUploadQuota(m.cfg),
 		fbQ:      make(chan []byte, fallbackQueue),
 	}
@@ -141,6 +154,9 @@ func (c *conn) Send(frame []byte) bool {
 
 // Voice implements state.Conn.
 func (c *conn) Voice() voice.Sink { return c.sink }
+
+// Video implements state.Conn.
+func (c *conn) Video() video.Sink { return c.sink }
 
 // Stats implements state.Conn.
 func (c *conn) Stats() state.ConnStats {
@@ -335,6 +351,7 @@ func (c *conn) handshake(r *wire.Reader, start time.Time) (model.SessionID, *pb.
 		n = wire.MaxVoiceDatagram
 	}
 	c.maxDgram.Store(n)
+	c.screenShare.Store(c.m.cfg.ScreenShare && slices.Contains(hello.Capabilities, wire.CapScreenShare))
 
 	challenge := make([]byte, identity.ChallengeSize)
 	_, _ = rand.Read(challenge)
@@ -426,6 +443,7 @@ func (c *conn) readControl(r *wire.Reader, sess model.SessionID) (pb.RemoveReaso
 	ping := ratelimit.New(pingRate, pingBurst)
 	targets := ratelimit.New(voiceTargetRate, voiceTargetBurst)
 	queries := ratelimit.New(queryUsersRate, queryUsersBurst)
+	shares := ratelimit.New(screenShareRate, screenShareBurst)
 	for {
 		m := &pb.ClientMessage{}
 		if err := r.Read(m); err != nil {
@@ -458,6 +476,9 @@ func (c *conn) readControl(r *wire.Reader, sess model.SessionID) (pb.RemoveReaso
 			b = targets
 		case *pb.ClientMessage_QueryUsers:
 			b = queries
+		case *pb.ClientMessage_ScreenShareStart, *pb.ClientMessage_ScreenShareUpdate,
+			*pb.ClientMessage_ScreenShareStop, *pb.ClientMessage_ScreenShareWatch:
+			b = shares
 		case *pb.ClientMessage_Text:
 			b = text
 		case *pb.ClientMessage_PluginData:
@@ -508,13 +529,51 @@ func (c *conn) readDatagrams(sess model.SessionID) {
 			c.dgRecv.Add(1)
 			c.vstats.datagram(b, time.Now())
 			_ = c.m.router.Route(sess, b)
+		case wire.TypeShareAudio:
+			if c.screenShare.Load() {
+				_ = c.m.video.RouteShareAudio(sess, b)
+			}
 		}
 	}
 }
 
-// acceptUni serves the client's 0x03 voice fallback streams. At most one is
-// read at a time: a new one replaces (stops) the previous, so a client can
-// recover from a stream it gave up on.
+// routeBody routes one body read off the 0x03 fallback stream by its type:
+// voice to the router, share audio to the video relay.
+func (c *conn) routeBody(sess model.SessionID, body []byte) {
+	if body[0]>>4 == wire.TypeShareAudio {
+		if c.screenShare.Load() {
+			_ = c.m.video.RouteShareAudio(sess, body)
+		}
+		return
+	}
+	c.vstats.bytes(len(body), time.Now())
+	_ = c.m.router.Route(sess, body)
+}
+
+// serveVideoUp hands a 0x04 stream to the relay: refused (0x13) without
+// the capability or with screen sharing off, refused (StreamCodeRefused)
+// beyond wire.MaxVideoUpStreams open at once.
+func (c *conn) serveVideoUp(sess model.SessionID, rs transport.ReceiveStream) {
+	if !c.screenShare.Load() {
+		rs.CancelRead(transport.StreamErrorCode(wire.VideoResetEnded))
+		return
+	}
+	select {
+	case c.videoUp <- struct{}{}:
+	default:
+		rs.CancelRead(transport.StreamCodeRefused)
+		return
+	}
+	go func() {
+		defer func() { <-c.videoUp }()
+		c.m.video.ServeUp(sess, rs)
+	}()
+}
+
+// acceptUni serves the client's uni streams. 0x04 video streams go to the
+// relay (serveVideoUp). 0x03 voice fallback streams carry voice and share
+// audio bodies; at most one is read at a time: a new one replaces (stops)
+// the previous, so a client can recover from a stream it gave up on.
 func (c *conn) acceptUni(sess model.SessionID) {
 	var (
 		mu  sync.Mutex
@@ -524,6 +583,10 @@ func (c *conn) acceptUni(sess model.SessionID) {
 		kind, rs, err := c.s.AcceptUniStream(c.ctx)
 		if err != nil {
 			return
+		}
+		if kind == wire.StreamVideoUp {
+			c.serveVideoUp(sess, rs)
+			continue
 		}
 		if kind != wire.StreamVoiceUp {
 			rs.CancelRead(transport.StreamCodeBadKind)
@@ -557,8 +620,7 @@ func (c *conn) acceptUni(sess model.SessionID) {
 					return
 				}
 				buf = body[:0]
-				c.vstats.bytes(len(body), time.Now())
-				_ = c.m.router.Route(sess, body)
+				c.routeBody(sess, body)
 			}
 		}()
 	}
@@ -613,6 +675,13 @@ func (k *sink) SendDatagram(b []byte) error {
 
 // MaxDatagramSize implements voice.Sink.
 func (k *sink) MaxDatagramSize() int { return int(k.c.maxDgram.Load()) }
+
+var _ video.Sink = (*sink)(nil)
+
+// OpenVideoStream implements video.Sink: a new 0x14 stream.
+func (k *sink) OpenVideoStream() (transport.SendStream, error) {
+	return k.c.s.OpenUniStream(wire.StreamVideoDown)
+}
 
 // SendFallback implements voice.Sink: it queues b for the lazily opened 0x13
 // stream and never blocks. While the writer backs off after a failed

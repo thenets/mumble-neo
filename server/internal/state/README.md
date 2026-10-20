@@ -114,8 +114,24 @@ is mutated. Last-seen goes through `a.seen.Record(model.UserSeen{...})`.
   a refused `Fresh` upload is deleted unless live state uses it.
 - The session layer rate-limits text (`message_limit/burst`), plugin data
   (`plugin_message_limit/burst`), Ping (5/s, burst 20), VoiceTargetSet (2/s,
-  burst 32), QueryUsers (2/s, burst 10) and everything else
-  (20/s, burst 100) before requests reach the actor, answering `RATE_LIMITED`.
+  burst 32), QueryUsers (2/s, burst 10), the four ScreenShare* requests
+  (2/s, burst 10, shared) and everything else (20/s, burst 100) before
+  requests reach the actor, answering `RATE_LIMITED`.
+- `ShareKeyframe` / `ShareStruckOut` (handle_screenshare.go): the video
+  relay asking for a coalesced KeyframeRequest, or reporting a share that
+  hit the strike rule.
+
+## Screen sharing (handle_screenshare.go)
+
+`c.share` is the live share (`a.shares` maps ids to sharers),
+`c.screenShareV1` the capability. `a.endShare(c, us, actor)` ends a share
+(in `us` when given, else its own broadcast); `setChannel` calls
+`a.leaveShares` (a move ends the share and drops the mover's
+subscriptions elsewhere); `aclChanged` / `sessionPermsChanged` call
+`a.checkSharePerms`; `removeBy` drops the share and subscriptions without a
+delta. Set `a.videoDirty` after any change the relay must see;
+`publishVideo` runs in `afterDrain`, as does `flushKeyframes`
+(`a.requestKeyframe(sharer)` coalesces to 1/s).
 
 ## Tests
 

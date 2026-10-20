@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -64,6 +65,10 @@ type Options struct {
 	ClientVersion string
 	OS            string
 	Capabilities  []string
+	// ScreenShare advertises the screen-share-v1 capability (added to
+	// Capabilities): the server then accepts this client's screen shares
+	// and may send it video (0x14) and share audio (datagram type 2).
+	ScreenShare bool
 
 	// HandshakeTimeout bounds Dial when ctx has no deadline (default 15 s).
 	HandshakeTimeout time.Duration
@@ -73,6 +78,10 @@ type Options struct {
 	// as the browser and server use).
 	IdleTimeout time.Duration
 	KeepAlive   time.Duration
+	// StreamReceiveWindow, when set, caps QUIC's per-stream receive window
+	// (initial and maximum), so a slow reader pushes back on the server
+	// sooner (screen sharing congestion tests).
+	StreamReceiveWindow uint64
 
 	// ProbeID names this client in the voiceprobe frames SendProbe/StartAudio
 	// produce, so a receiver can tell whose bytes arrived.
@@ -212,6 +221,8 @@ type Client struct {
 	violations []string
 	pending    map[uint32]chan *pb.ServerMessage
 	audio      map[uint32]*senderLog
+	video      []*VideoGOP
+	shareAudio []ShareAudioFrame
 	badVoice   int
 	pings      map[uint64]chan struct{}
 	closed     bool
@@ -289,6 +300,8 @@ func Dial(ctx context.Context, rawURL string, opts Options) (*Client, error) {
 			EnableStreamResetPartialDelivery: true,
 			MaxIdleTimeout:                   opts.IdleTimeout,
 			KeepAlivePeriod:                  opts.KeepAlive,
+			InitialStreamReceiveWindow:       opts.StreamReceiveWindow,
+			MaxStreamReceiveWindow:           opts.StreamReceiveWindow,
 		},
 	}
 	hdr := http.Header{}
@@ -403,7 +416,7 @@ func (c *Client) handshake(ctx context.Context) error {
 		ClientVersion:   c.opts.ClientVersion,
 		Os:              c.opts.OS,
 		MaxDatagramSize: maxDgram,
-		Capabilities:    c.opts.Capabilities,
+		Capabilities:    c.capabilities(),
 	}}}
 	first, err := wire.AppendFrame([]byte{byte(wire.StreamControl)}, hello)
 	if err != nil {
@@ -450,6 +463,14 @@ func (c *Client) handshake(ctx context.Context) error {
 	}
 	_ = ctrl.SetDeadline(time.Time{})
 	return nil
+}
+
+func (c *Client) capabilities() []string {
+	caps := slices.Clone(c.opts.Capabilities)
+	if c.opts.ScreenShare && !slices.Contains(caps, wire.CapScreenShare) {
+		caps = append(caps, wire.CapScreenShare)
+	}
+	return caps
 }
 
 // readOne reads and records one handshake-phase message, turning Reject and
@@ -501,7 +522,7 @@ func (c *Client) handshakeErr(err error) error {
 }
 
 // watch waits for the session to end and records why. It also serves the
-// server's voice fallback stream (the only uni stream a server opens).
+// server's uni streams (0x13 voice fallback, 0x14 video).
 func (c *Client) watch() {
 	defer c.wg.Done()
 	for {
@@ -511,7 +532,7 @@ func (c *Client) watch() {
 			return
 		}
 		c.wg.Add(1)
-		go c.readVoiceDown(str)
+		go c.readUni(str)
 	}
 }
 

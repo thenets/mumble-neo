@@ -13,7 +13,7 @@ import (
 //   - Requests with a typed reply (Ping->Pong, PermissionQuery->PermissionInfo,
 //     AclGet->AclState, QueryUsers->QueryUsersResult, BanListGet->BanList,
 //     UserListGet->UserList, KeyLinkCreate->KeyLinkCode, KeyList->KeyListResult,
-//     UserStatsGet->UserStats) send it with call.reply on success; finish
+//     UserStatsGet->UserStats, ScreenShareStart->ScreenShareStarted) send it with call.reply on success; finish
 //     then sends nothing more.
 //   - Otherwise finish sends Result{code} when req != 0 (OK on success).
 //   - A failure always produces Result (when req != 0).
@@ -105,9 +105,14 @@ func (a *Actor) dispatch(c *client, m *pb.ClientMessage) {
 		st = a.handlePluginData(k, msg.PluginData)
 
 	// handle_screenshare.go
-	case *pb.ClientMessage_ScreenShareStart, *pb.ClientMessage_ScreenShareUpdate,
-		*pb.ClientMessage_ScreenShareStop, *pb.ClientMessage_ScreenShareWatch:
-		st = unimplemented("screen sharing")
+	case *pb.ClientMessage_ScreenShareStart:
+		st = a.handleScreenShareStart(k, msg.ScreenShareStart)
+	case *pb.ClientMessage_ScreenShareUpdate:
+		st = a.handleScreenShareUpdate(k, msg.ScreenShareUpdate)
+	case *pb.ClientMessage_ScreenShareStop:
+		st = a.handleScreenShareStop(k, msg.ScreenShareStop)
+	case *pb.ClientMessage_ScreenShareWatch:
+		st = a.handleScreenShareWatch(k, msg.ScreenShareWatch)
 
 	default:
 		st = unimplemented("this request")

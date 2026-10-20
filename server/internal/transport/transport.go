@@ -69,7 +69,8 @@ type Session interface {
 	// The first one the session layer gets must be wire.StreamControl.
 	AcceptStream(ctx context.Context) (wire.StreamKind, Stream, error)
 	// AcceptUniStream returns the next client-opened unidirectional stream
-	// and its kind (only wire.StreamVoiceUp is valid; others are stopped).
+	// and its kind (wire.StreamVoiceUp or wire.StreamVideoUp; others are
+	// stopped).
 	AcceptUniStream(ctx context.Context) (wire.StreamKind, ReceiveStream, error)
 	// OpenUniStream opens a server->client unidirectional stream and writes
 	// kind as its first byte.

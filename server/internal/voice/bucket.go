@@ -32,20 +32,31 @@ type Bucket struct {
 	capacity int64
 	rate     int64 // bytes per second; 0 = unlimited
 	last     int64 // monotonic ns of the last refill
+	window   int64 // ns of traffic at the full rate the bucket holds
 	started  bool
 }
 
-// NewBucket returns a bucket allowing bitsPerSecond (0 = unlimited).
+// NewBucket returns a bucket allowing bitsPerSecond (0 = unlimited) with a
+// BucketWindow burst.
 func NewBucket(bitsPerSecond uint32) *Bucket {
-	b := &Bucket{}
+	return NewBucketWindow(bitsPerSecond, BucketWindow)
+}
+
+// NewBucketWindow is NewBucket with its own burst window (screen share video
+// allows a whole second, a keyframe being much larger than the mean frame).
+func NewBucketWindow(bitsPerSecond uint32, window time.Duration) *Bucket {
+	b := &Bucket{window: int64(window)}
 	b.setRate(bitsPerSecond)
 	b.tokens = b.capacity
 	return b
 }
 
 func (b *Bucket) setRate(bitsPerSecond uint32) {
+	if b.window == 0 {
+		b.window = int64(BucketWindow)
+	}
 	b.rate = int64(bitsPerSecond) / 8
-	b.capacity = b.rate * int64(BucketWindow) // bytes/s * ns = byte-units
+	b.capacity = b.rate * b.window // bytes/s * ns = byte-units
 	if b.tokens > b.capacity {
 		b.tokens = b.capacity
 	}
@@ -75,8 +86,8 @@ func (b *Bucket) allow(n int, now int64) bool {
 	}
 	if dt := now - b.last; dt > 0 {
 		// Cap dt before multiplying so a long-idle bucket cannot overflow.
-		if dt > int64(BucketWindow) {
-			dt = int64(BucketWindow)
+		if dt > b.window {
+			dt = b.window
 		}
 		b.tokens += b.rate * dt
 		if b.tokens > b.capacity {

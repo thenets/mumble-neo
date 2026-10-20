@@ -4,7 +4,8 @@
 //
 // Sessions talk to it only through Commands on a bounded inbox; it talks
 // back only through Conn (non-blocking frame enqueue). After each inbox
-// drain it publishes a voice.Snapshot for the datagram hot path.
+// drain it publishes a voice.Snapshot for the datagram hot path and, when
+// screen shares changed, a video.Input for the screen sharing relay.
 //
 // Layout:
 //   - state.go (this file: Options, Conn, Command/Event types, Status) and
@@ -12,7 +13,7 @@
 //   - actor.go, snapshot.go, helpers.go, model.go: the actor core.
 //   - handle_<feature>.go (+ <feature>_support.go): one file per feature
 //     (auth, users, channels, text, voice targets, ACL, bans,
-//     registration, blobs, stats, plugin).
+//     registration, blobs, stats, plugin, screenshare).
 package state
 
 import (
@@ -25,6 +26,7 @@ import (
 	"github.com/mumble-neo/server/internal/model"
 	"github.com/mumble-neo/server/internal/pb"
 	"github.com/mumble-neo/server/internal/store"
+	"github.com/mumble-neo/server/internal/video"
 	"github.com/mumble-neo/server/internal/voice"
 	"github.com/mumble-neo/server/internal/wire"
 )
@@ -34,6 +36,9 @@ type Options struct {
 	Config *config.Config
 	Store  store.Store
 	Router *voice.Router
+	// Video is the screen sharing relay (nil: shares are tracked but not
+	// published, as in state tests).
+	Video *video.Relay
 	// ServerID is the 16-byte installation id (store.MetaServerID).
 	ServerID []byte
 	Logger   *slog.Logger
@@ -56,6 +61,9 @@ type Conn interface {
 	Send(frame []byte) bool
 	// Voice is the session's voice sink, placed into voice.Snapshot routes.
 	Voice() voice.Sink
+	// Video is the session's screen sharing sink, placed into the relay's
+	// snapshot for shares it watches.
+	Video() video.Sink
 	// Stats are the session's transport counters (for Pong / UserStats).
 	Stats() ConnStats
 	// Close flushes queued frames (best effort, bounded) and closes the
@@ -150,12 +158,24 @@ type Summary struct {
 	StateVersion uint64
 }
 
-func (*Join) command()         {}
-func (*Request) command()      {}
-func (*Leave) command()        {}
-func (*BlobUploaded) command() {}
-func (*BlobCheck) command()    {}
-func (*Inspect) command()      {}
+// ShareKeyframe is the video relay asking for a KeyframeRequest to the
+// sharer of Share (a viewer fell behind or lost a stream); the actor
+// coalesces them to one per second per share.
+type ShareKeyframe struct{ Share uint32 }
+
+// ShareStruckOut is the video relay reporting that Share sent
+// video.StrikeLimit invalid GOPs within video.StrikeWindow; the actor ends
+// the share.
+type ShareStruckOut struct{ Share uint32 }
+
+func (*Join) command()           {}
+func (*ShareKeyframe) command()  {}
+func (*ShareStruckOut) command() {}
+func (*Request) command()        {}
+func (*Leave) command()          {}
+func (*BlobUploaded) command()   {}
+func (*BlobCheck) command()      {}
+func (*Inspect) command()        {}
 
 // Event is published to Options.Observer.
 type Event interface{ event() }

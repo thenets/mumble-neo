@@ -99,6 +99,8 @@ type client struct {
 	targets              map[uint8]voice.VoiceTarget
 	canEnter             map[model.ChannelID]bool // what this client was last told
 	lastPing             *pb.Ping                 // stats: most recent Ping
+	screenShareV1        bool                     // Hello.capabilities has screen-share-v1
+	share                *screenShare             // live screen share, nil when not sharing
 	extra                map[string]any           // feature handlers' per-session scratch
 }
 

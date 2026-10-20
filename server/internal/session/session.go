@@ -5,11 +5,14 @@
 // control read loop (rate limits, Request commands), a bounded non-blocking
 // outbound queue drained by one writer that batches frames (implements
 // state.Conn), the datagram reader (voice to voice.Router.Route, pings
-// echoed inline), the voice fallback streams (0x03 in, 0x13 out; implements
-// voice.Sink) and up to wire.MaxBlobStreams blob streams handed to a
-// pluggable BlobHandler.
+// echoed inline, share audio to video.Relay.RouteShareAudio), the voice
+// fallback streams (0x03 in, 0x13 out; implements voice.Sink), the screen
+// sharing video streams (up to wire.MaxVideoUpStreams 0x04 in, handed to
+// video.Relay.ServeUp; 0x14 out, implements video.Sink) and up to
+// wire.MaxBlobStreams blob streams handed to a pluggable BlobHandler.
 //
-// Manager owns the whole backend: store, state actor, voice router; it
+// Manager owns the whole backend: store, state actor, voice router, video
+// relay; it
 // implements the cmd Backend interface (ServeSession, StoreOK, Close,
 // Sessions).
 package session
@@ -30,6 +33,7 @@ import (
 	"github.com/mumble-neo/server/internal/store"
 	"github.com/mumble-neo/server/internal/store/sqlite"
 	"github.com/mumble-neo/server/internal/transport"
+	"github.com/mumble-neo/server/internal/video"
 	"github.com/mumble-neo/server/internal/voice"
 	"github.com/mumble-neo/server/internal/wire"
 )
@@ -64,6 +68,8 @@ type Options struct {
 	// UploadCheckEvery must have brought UploadMinRate bytes/s.
 	UploadGrace, UploadCheckEvery time.Duration
 	UploadMinRate                 int
+	// Video tunes the screen sharing relay (tests: queue size).
+	Video video.Options
 }
 
 // Handshake deadlines.
@@ -84,6 +90,7 @@ type Manager struct {
 	st       store.Store
 	ownStore bool
 	router   *voice.Router
+	video    *video.Relay
 	actor    *state.Actor
 	serverID []byte
 
@@ -119,7 +126,11 @@ func Start(ctx context.Context, opts Options) (*Manager, error) {
 	if opts.Blobs == nil {
 		opts.Blobs = UnimplementedBlobs{}
 	}
-	m := &Manager{opts: opts, cfg: opts.Config, log: opts.Logger, st: opts.Store, router: voice.NewRouter()}
+	if opts.Video.Logger == nil {
+		opts.Video.Logger = opts.Logger
+	}
+	m := &Manager{opts: opts, cfg: opts.Config, log: opts.Logger, st: opts.Store, router: voice.NewRouter(),
+		video: video.NewRelay(opts.Video)}
 	if m.st == nil {
 		s, err := sqlite.OpenDir(ctx, opts.Config.DataDir)
 		if err != nil {
@@ -144,6 +155,7 @@ func Start(ctx context.Context, opts Options) (*Manager, error) {
 		Config:    opts.Config,
 		Store:     m.st,
 		Router:    m.router,
+		Video:     m.video,
 		ServerID:  m.serverID,
 		Logger:    opts.Logger,
 		Now:       opts.Now,
@@ -153,6 +165,11 @@ func Start(ctx context.Context, opts Options) (*Manager, error) {
 	if err != nil {
 		return fail(err)
 	}
+	actor := m.actor
+	m.video.SetHooks(video.Hooks{
+		Keyframe:  func(id uint32) { actor.TrySubmit(&state.ShareKeyframe{Share: id}) },
+		StruckOut: func(id uint32) { actor.TrySubmit(&state.ShareStruckOut{Share: id}) },
+	})
 	actx, cancel := context.WithCancel(ctx)
 	m.cancel = cancel
 	m.runErr = make(chan error, 1)
@@ -165,6 +182,9 @@ func (m *Manager) Actor() *state.Actor { return m.actor }
 
 // Router is the voice router.
 func (m *Manager) Router() *voice.Router { return m.router }
+
+// Video is the screen sharing relay.
+func (m *Manager) Video() *video.Relay { return m.video }
 
 // Store is the store.
 func (m *Manager) Store() store.Store { return m.st }

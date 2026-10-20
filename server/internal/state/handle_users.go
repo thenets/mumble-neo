@@ -228,6 +228,10 @@ func (a *Actor) handleUserStateChange(k *call, m *pb.UserStateChange) *Status {
 			us.ListeningVolume[id] = v
 		}
 	}
+	// An admin mute (or deafen) ends a screen share; self-mute does not.
+	if us.Mute != nil && *us.Mute {
+		a.endShare(t, us, src.session)
+	}
 	var old model.ChannelID
 	moved := dest != nil
 	if moved {
