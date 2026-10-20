@@ -103,8 +103,10 @@ export async function videoEncoderSupported(c: ShareVideoConfig): Promise<boolea
 export interface LinkSample {
   /** Frames dropped because the stream budget was used up, since the last sample. */
   budgetDrops: number
-  /** Bytes still waiting in the current stream / its budget (0..). */
+  /** Seconds of video queued in the streams, at the current target bitrate. */
   fill: number
+  /** How much that backlog grew since the last sample, seconds. */
+  growth?: number
   /** QUIC RTT from the last Pong, ms. */
   rttMs?: number
   /** Datagram loss the server saw since the last Pong, 0..1. */
@@ -142,7 +144,7 @@ export class RateController {
   sample(s: LinkSample, now: number): 'rate' | 'scale' | null {
     if (s.rttMs !== undefined && s.rttMs > 0) this.baseRtt = Math.min(this.baseRtt, s.rttMs)
     const rttHigh = s.rttMs !== undefined && Number.isFinite(this.baseRtt) && s.rttMs > 150 && s.rttMs > this.baseRtt * 2 + 50
-    const congested = s.budgetDrops > 0 || s.fill > 0.5 || (s.loss ?? 0) > 0.05 || rttHigh
+    const congested = s.budgetDrops > 0 || s.fill > 0.2 || (s.growth ?? 0) > 0.05 || (s.loss ?? 0) > 0.05 || rttHigh
     const st = this.state
     if (congested) {
       this.clean = 0
@@ -165,6 +167,11 @@ export class RateController {
       return null
     }
     this.congested = 0
+    // Only an empty queue counts as room to grow.
+    if (s.fill > 0.05) {
+      this.clean = 0
+      return null
+    }
     this.clean++
     if (this.clean < 3) return null
     if (st.bitrate < this.maxBitrate) {
@@ -251,6 +258,7 @@ export class ShareEncoder {
   private statsAt: number
   private last = { fps: 0, bitrate: 0 }
   private link: { rttMs?: number; loss?: number } = {}
+  private lastBacklog = 0
   private readonly counters = { dropped: 0, keyframes: 0, framesEncoded: 0, superseded: 0 }
 
   constructor(private readonly options: ShareEncoderOptions) {
@@ -267,9 +275,13 @@ export class ShareEncoder {
     return { ...this.rc.state }
   }
 
-  /** The stream byte budget: about a second of video, at least two big keyframes. */
+  /**
+   * The stream byte budget: about 0.4 s at the current target, at least
+   * 96 KiB. Keyframes always go out (only deltas check it), so a large
+   * keyframe may overshoot it; the deltas after it wait for room.
+   */
   private budget(): number {
-    return Math.min(8 << 20, Math.max(512 << 10, Math.round(this.options.maxBitrate / 8)))
+    return Math.min(4 << 20, Math.max(96 << 10, Math.round((this.rc.state.bitrate * 0.4) / 8)))
   }
 
   /** KeyframeRequest from the server (or a new viewer): the next frame is a keyframe, rate limited. */
@@ -465,9 +477,11 @@ export class ShareEncoder {
     this.secFrames = 0
     this.secBytes = 0
     this.statsAt = now
-    const s = this.cur?.stream
-    const fill = s && s.desiredSize !== null ? s.buffered / this.budget() : 0
-    const sample: LinkSample = { budgetDrops: this.budgetDrops, fill }
+    let queued = 0
+    for (const g of [this.prev, this.cur]) if (g && g.stream.desiredSize !== null) queued += g.stream.buffered
+    const fill = (queued * 8) / this.rc.state.bitrate
+    const sample: LinkSample = { budgetDrops: this.budgetDrops, fill, growth: fill - this.lastBacklog }
+    this.lastBacklog = fill
     if (this.link.rttMs !== undefined) sample.rttMs = this.link.rttMs
     if (this.link.loss !== undefined) sample.loss = this.link.loss
     this.budgetDrops = 0

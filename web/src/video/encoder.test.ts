@@ -200,7 +200,7 @@ describe('ShareEncoder', () => {
     chunkBytes = 200_000
     h.run(0, 3000)
     const enc = encoders[0]!
-    // The 512 KiB budget holds the keyframe and one delta; the rest were never encoded.
+    // The budget (96 KiB at the floor) holds the keyframe; the deltas after it were never encoded.
     expect(enc.encoded.length).toBeLessThan(5)
     expect(h.e.stats().dropped).toBeGreaterThan(50)
     expect(enc.configs.at(-1)!.bitrate).toBeLessThan(1_000_000)
