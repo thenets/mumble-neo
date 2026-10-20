@@ -1,6 +1,7 @@
 package neoclient
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -199,20 +200,28 @@ func (c *Client) readDatagrams() {
 	}
 }
 
-// readVoiceDown serves a server-opened uni stream. Only 0x13 is defined; an
-// unknown kind is cancelled, as the server would.
-func (c *Client) readVoiceDown(s *webtransport.ReceiveStream) {
+// readUni serves a server-opened uni stream: 0x13 voice fallback or 0x14
+// video; an unknown kind is cancelled, as the server would.
+func (c *Client) readUni(s *webtransport.ReceiveStream) {
 	defer c.wg.Done()
 	r := readerOf(s)
 	kind, err := wire.ReadStreamKind(r)
 	if err != nil {
 		return
 	}
-	if kind != wire.StreamVoiceDown {
+	switch kind {
+	case wire.StreamVoiceDown:
+		c.readVoiceDown(s, r)
+	case wire.StreamVideoDown:
+		c.readVideoDown(s, r)
+	default:
 		c.addViolation(fmt.Sprintf("server opened a uni stream of kind %s", kind))
 		s.CancelRead(0)
-		return
 	}
+}
+
+// readVoiceDown serves a 0x13 stream (kind byte consumed).
+func (c *Client) readVoiceDown(s *webtransport.ReceiveStream, r *bufio.Reader) {
 	c.vmu.Lock()
 	if c.voiceDown == nil {
 		c.voiceDown = map[*webtransport.ReceiveStream]struct{}{}
@@ -258,6 +267,13 @@ func (c *Client) handleVoiceBody(b []byte, stream bool) {
 			delete(c.pings, ts)
 			close(ch)
 		}
+		c.mu.Unlock()
+		return
+	}
+	if typ == wire.TypeShareAudio {
+		c.mu.Lock()
+		c.handleShareAudioLocked(b, stream)
+		c.notifyLocked()
 		c.mu.Unlock()
 		return
 	}

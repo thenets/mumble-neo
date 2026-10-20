@@ -249,6 +249,15 @@ func (s *State) applyUser(d *pb.UserState) string {
 
 	delta := proto.Clone(d).(*pb.UserState)
 	delta.Listening, delta.ListeningAdd, delta.ListeningRemove = nil, nil, nil
+	// screen_share is replaced whole; share_id 0 means the share ended.
+	if ss := delta.ScreenShare; ss != nil {
+		delta.ScreenShare = nil
+		if ss.ShareId == 0 {
+			cur.ScreenShare = nil
+		} else {
+			cur.ScreenShare = ss
+		}
+	}
 	proto.Merge(cur, delta)
 	cur.Listening = listening
 	for _, ch := range d.ListeningRemove {
