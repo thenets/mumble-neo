@@ -53,6 +53,7 @@ var (
 	errSyncCode      error = invalid("bad frame sync code")
 	errColorSpace    error = invalid("color_space RGB or reserved")
 	errFrameSize     error = invalid("frame size differs from the declared size")
+	errDeclared      error = invalid("declared size out of range")
 	errRenderSize    error = invalid("render size larger than the frame")
 	errTrailingBits  error = invalid("non-zero trailing bits")
 	errHeaderSize0   error = invalid("header_size_in_bytes is 0")
@@ -66,6 +67,9 @@ var (
 
 // MaxSuperframeFrames is the most frames a superframe index can list.
 const MaxSuperframeFrames = 8
+
+// maxDim is the largest frame dimension VP9 can code (16-bit minus-1 fields).
+const maxDim = 1 << 16
 
 var codecRe = regexp.MustCompile(`^vp09\.00\.[0-9]{2}\.08$`)
 
@@ -90,6 +94,9 @@ func isMarker(c byte) bool { return c&0xe0 == 0xc0 }
 func ParseFrame(b []byte, cfg Config) (Info, error) {
 	if len(b) == 0 {
 		return Info{}, errEmpty
+	}
+	if cfg.Width < 1 || cfg.Width > maxDim || cfg.Height < 1 || cfg.Height > maxDim {
+		return Info{}, errDeclared
 	}
 	last := b[len(b)-1]
 	if !isMarker(last) {
