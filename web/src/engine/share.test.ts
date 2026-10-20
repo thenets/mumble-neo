@@ -13,9 +13,13 @@ import type { ShareSide } from './share'
 
 class FakeFrame {
   readonly timestamp: number
+  readonly displayWidth: number
+  readonly displayHeight: number
   closed = false
-  constructor(_src?: unknown, init?: { timestamp: number }) {
+  constructor(src?: { displayWidth?: number; displayHeight?: number }, init?: { timestamp: number }) {
     this.timestamp = init?.timestamp ?? 0
+    this.displayWidth = src?.displayWidth ?? 0
+    this.displayHeight = src?.displayHeight ?? 0
   }
   close() {
     this.closed = true
@@ -211,7 +215,8 @@ function capture() {
   const video = new ReadableStream<VideoFrame>({ start: (c) => void (ctl = c) })
   return {
     video,
-    frame: () => ctl.enqueue(new FakeFrame() as unknown as VideoFrame),
+    frame: (size: [number, number] = [0, 0]) =>
+      ctl.enqueue(new FakeFrame({ displayWidth: size[0], displayHeight: size[1] }) as unknown as VideoFrame),
     end: () => ctl.close(),
   }
 }
@@ -300,6 +305,43 @@ describe('screen sharing: sending', () => {
     expect(h.local().at(-1)).toMatchObject({ phase: 'idle', error: expect.any(String) })
     expect(h.side).toContainEqual({ t: 'shareEnded', gen: 1 })
     h.core.dispose()
+  })
+
+  it('a captured surface that settles on another shape is shared again at that shape', async () => {
+    const real = performance.now.bind(performance)
+    let skew = 0
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => real() + skew)
+    try {
+      const h = harness()
+      h.core.connect({ address: 'a', name: 'me' })
+      const t = await serve(h, 0, 7)
+      const cap = capture()
+      const p = h.core.startShare({ video: cap.video, width: 1280, height: 720, fps: 30, audioChannels: 0, audio: false, gen: 1 })
+      const start = await expectMsg(t, 'screenShareStart')
+      t.push({ req: start.req, msg: { case: 'screenShareStarted', value: { shareId: 5 } } })
+      await p
+      cap.frame([1280, 720])
+      await until(() => videoEncoders[0]?.keys.length === 1)
+      // The shared window turns portrait: letterboxed at first, no restart...
+      for (const dt of [100, 100, 1000]) {
+        skew += dt
+        cap.frame([720, 1280])
+        await sleep(5)
+      }
+      expect(h.local().at(-1)).toMatchObject({ phase: 'live', shareId: 5 })
+      // ...and once the shape has held for RESHAPE_SETTLE_MS, a new share at its size.
+      skew += 1000
+      cap.frame([720, 1280])
+      const again = await expectMsg(t, 'screenShareStart')
+      if (again.msg.case !== 'screenShareStart') throw new Error()
+      expect(again.msg.value).toMatchObject({ codedWidth: 606, codedHeight: 1080 })
+      t.push({ req: again.req, msg: { case: 'screenShareStarted', value: { shareId: 6 } } })
+      await until(() => h.local().at(-1)?.phase === 'live')
+      expect(h.local().at(-1)).toMatchObject({ phase: 'live', shareId: 6, width: 606, height: 1080 })
+      h.core.dispose()
+    } finally {
+      clock.mockRestore()
+    }
   })
 
   it('shows starting while reconnecting and shares again on the new session', async () => {

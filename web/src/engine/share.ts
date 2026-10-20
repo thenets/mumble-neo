@@ -7,9 +7,11 @@
 //   gate) -> datagram type 2.
 //   ScreenShareStart declares the size (fitted into the server's limits),
 //   ScreenShareStarted gives the share id. A resolution step from the rate
-//   controller, and every reconnect while the capture is still live, start
-//   the share again (a new id); a capture that ended, or a refused restart,
-//   ends it, so you are never shown as live with nothing being sent.
+//   controller, a captured surface that settled on another shape (letterboxed
+//   by the encoder meanwhile), and every reconnect while the capture is still
+//   live, start the share again (a new id); a capture that ended, or a
+//   refused restart, ends it, so you are never shown as live with nothing
+//   being sent.
 //
 // Watching:
 //   watch() -> ShareManager entry, then ScreenShareWatch; 0x14 streams ->
@@ -337,6 +339,13 @@ export class ShareEngine {
       onRescale: (rate) => {
         this.rate = rate
         if (this.capture === cap && cap.alive) void this.begin(cap)
+      },
+      onReshape: (w, h) => {
+        if (this.capture !== cap || !cap.alive) return
+        const next = fitDims(w, h, cfg.maxWidth, cfg.maxHeight, scale)
+        cap.width = w
+        cap.height = h
+        if (next.width !== dims.width || next.height !== dims.height) void this.begin(cap)
       },
       onError: (e) => console.warn('engine: share encoder', e.message),
       ...(this.d.now ? { now: this.d.now } : {}),
