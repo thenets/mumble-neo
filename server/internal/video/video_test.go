@@ -340,7 +340,7 @@ func TestStrikes(t *testing.T) {
 	r := NewRelay(Options{})
 	var out []uint32
 	r.SetHooks(Hooks{StruckOut: func(id uint32) { out = append(out, id) }})
-	s := newShare(r, 5, 1, 1_000_000, 128_000)
+	s := newShare(r, 5, 1, 1_000_000, 128_000, 1<<20)
 	now := time.Now()
 	s.strike(now)
 	s.strike(now.Add(5 * time.Second))
@@ -412,5 +412,22 @@ func TestShareAudio(t *testing.T) {
 	}
 	if refused == 0 || refused == 5 {
 		t.Fatalf("bucket refused %d of 5", refused)
+	}
+}
+
+func TestVideoBucketFitsLargestFrame(t *testing.T) {
+	r := NewRelay(Options{})
+	// 1 Mbit/s holds 125 kB in a second; a 1 MiB frame must still pass once.
+	s := newShare(r, 5, 1, 1_000_000, 128_000, 1<<20)
+	now := time.Now()
+	if !s.video.Allow(1<<20+wire.VideoFrameHeaderMax, now) {
+		t.Fatal("the largest allowed frame does not fit the bucket")
+	}
+	if s.video.Allow(1000, now) {
+		t.Fatal("bucket not drained")
+	}
+	s = newShare(r, 6, 1, 4_000_000, 128_000, 16<<10)
+	if s.video.Allow(600_000, now) {
+		t.Fatal("small frames: burst above one second")
 	}
 }

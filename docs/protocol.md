@@ -536,7 +536,7 @@ without frames for as long as the screen does not change.
 The server resets a `0x04` stream (and stops relaying that GOP) when a frame
 fails any check below (`0x10`), when the share id is not your live share or
 the share ended (`0x13`), or when the share exceeds `max_bitrate` (`0x14`,
-1 s burst). Each invalid GOP (`0x10`) is a strike; three strikes in 10 s end
+1 s burst, or one `max_frame_bytes` frame when that is more). Each invalid GOP (`0x10`) is a strike; three strikes in 10 s end
 the share. The viewers' stream for that GOP is reset with the same code; a
 sharer that resets its own `0x04` gets its viewers' stream reset with
 `0x11` (on a disconnect `0x11` or `0x13`, whichever the server sees first),

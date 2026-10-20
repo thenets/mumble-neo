@@ -84,7 +84,8 @@ const (
 // MaxBitrate (and never less than one MaxFrameBytes frame).
 const DefaultQueueWindow = 2 * time.Second
 
-// BucketWindow is the video bandwidth bucket's burst: one second.
+// BucketWindow is the video bandwidth bucket's burst: one second (longer
+// when one -max-video-frame-bytes frame is more than a second's worth).
 const BucketWindow = time.Second
 
 // Timeouts on the streams.
@@ -230,7 +231,7 @@ func (r *Relay) Publish(in *Input) {
 	for _, s := range in.Shares {
 		l := r.live[s.ID]
 		if l == nil {
-			l = newShare(r, s.ID, s.Sender, in.MaxBitrate, in.MaxAudioBitrate)
+			l = newShare(r, s.ID, s.Sender, in.MaxBitrate, in.MaxAudioBitrate, in.MaxFrameBytes)
 			r.live[s.ID] = l
 		}
 		e := &entry{Share: s, live: l}

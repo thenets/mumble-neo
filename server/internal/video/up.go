@@ -39,10 +39,16 @@ type share struct {
 	ups     map[transport.ReceiveStream]struct{}
 }
 
-func newShare(r *Relay, id uint32, sender model.SessionID, videoBits, audioBits uint32) *share {
+func newShare(r *Relay, id uint32, sender model.SessionID, videoBits, audioBits, maxFrame uint32) *share {
+	// The burst is a second, or one largest frame when that is more: a
+	// keyframe the server accepts must fit the bucket.
+	window := BucketWindow
+	if bytesPerSec := int64(videoBits) / 8; bytesPerSec > 0 {
+		window = max(window, time.Duration(int64(maxFrame)+wire.VideoFrameHeaderMax)*time.Second/time.Duration(bytesPerSec)+time.Millisecond)
+	}
 	return &share{
 		r: r, id: id, sender: sender,
-		video: voice.NewBucketWindow(videoBits, BucketWindow),
+		video: voice.NewBucketWindow(videoBits, window),
 		audio: voice.NewBucket(audioBits),
 		ups:   map[transport.ReceiveStream]struct{}{},
 	}
