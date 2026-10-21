@@ -659,9 +659,12 @@ none): then it is the right-most `X-Forwarded-For` entry that is not itself a
 trusted proxy (the left-most if all are; a malformed entry stops the walk).
 Without `-trusted-proxies` the header is ignored, so it cannot be spoofed.
 The **authority** signed into the handshake transcript (§3) is the upgrade
-request's `Host`: the client signs the host of the `wss:` URL it dialled. A
-reverse proxy must pass `Host` through unchanged (Caddy and nginx's
-`proxy_set_header Host $host` do).
+request's `Host`: the client signs the host of the `wss:` URL it dialled.
+From a trusted proxy that sends `X-Forwarded-Host`, its right-most entry
+stands in for `Host`, both here and in the Origin check (Caddy rewrites `Host`
+to the upstream's address for an `https://` upstream and passes the client's
+only in that header). Otherwise a reverse proxy must pass `Host` through
+unchanged (nginx: `proxy_set_header Host $host`).
 
 ### Framing
 

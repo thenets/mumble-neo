@@ -7,7 +7,11 @@ import (
 	"crypto/tls"
 	"errors"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
 	"net/netip"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -437,4 +441,60 @@ func TestRelayThroughProxy(t *testing.T) {
 		t.Fatalf("session closed: %v", a.CloseErr())
 	default:
 	}
+}
+
+// hostRewritingProxy is a TLS reverse proxy in front of the server that does
+// what Caddy does by default for an https:// upstream: the upstream request's
+// Host is the upstream's address, and the client's Host is passed on in
+// X-Forwarded-Host (with X-Forwarded-For and -Proto). It carries WebSocket
+// upgrades. It returns the proxy's host:port.
+func hostRewritingProxy(t *testing.T, w *world) string {
+	t.Helper()
+	target, err := url.Parse(w.BaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rp := &httputil.ReverseProxy{
+		Rewrite: func(r *httputil.ProxyRequest) {
+			r.SetURL(target) // Out.Host = "": the upstream's host:port
+			r.SetXForwarded()
+		},
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{
+			InsecureSkipVerify: true, //nolint:gosec // the development certificate
+		}},
+	}
+	p := httptest.NewTLSServer(rp)
+	t.Cleanup(p.Close)
+	return strings.TrimPrefix(p.URL, "https://")
+}
+
+// TestRelayBehindHostRewritingProxy: behind a trusted proxy that rewrites
+// Host (Caddy's default for an HTTPS upstream, as in docs/deployment.md), the
+// relay checks the Origin against, and verifies the handshake with, the host
+// the browser dialled, from X-Forwarded-Host. From a proxy that is not
+// trusted, X-Forwarded-Host is ignored and the request is refused as before.
+func TestRelayBehindHostRewritingProxy(t *testing.T) {
+	t.Run("trusted", func(t *testing.T) {
+		w := newWorld(t, neotest.Options{Configure: func(c *config.Config) { c.TrustedProxies = []string{"127.0.0.1/32"} }})
+		addr := hostRewritingProxy(t, w)
+		a := w.RelayClientVia(t, addr, "proxied", neoclient.Options{ProbeID: 1})
+		b := w.probe(t, "direct", 2)
+		if _, err := b.WaitUser("proxied", wait); err != nil {
+			t.Fatal(err)
+		}
+		talk(t, a, wire.TargetNormal, burst)
+		heard(t, b, a, 1, wire.ContextNormal)
+		talk(t, b, wire.TargetNormal, burst)
+		heard(t, a, b, 2, wire.ContextNormal)
+	})
+	t.Run("untrusted", func(t *testing.T) {
+		w := newWorld(t)
+		addr := hostRewritingProxy(t, w)
+		o := w.ClientOptions(t, "proxied", neoclient.Options{Origin: "https://" + addr})
+		_, err := neoclient.Dial(ctx(t), "wss://"+addr+"/neo/v1/ws", o)
+		var he *neoclient.HTTPError
+		if !errors.As(err, &he) || he.Status != http.StatusForbidden {
+			t.Fatalf("X-Forwarded-Host from an untrusted proxy: %v, want 403", err)
+		}
+	})
 }

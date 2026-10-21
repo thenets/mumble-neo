@@ -23,7 +23,7 @@ List values (`-allowed-origins`, `-trusted-proxies`, `-acme-domains`,
 | `-public-url` | `MUMBLE_NEO_PUBLIC_URL` | derived from the request `Host` | Base URL advertised in `/api/v1/info` (the WebTransport URL is this + `/neo/v1`). Must be `https://`. Set it when clients reach the server under a name or port the request does not show. |
 | `-allowed-origins` | `MUMBLE_NEO_ALLOWED_ORIGINS` | same host only | Extra page Origins (`scheme://host[:port]`) allowed to open a WebTransport session or relay WebSocket, for a web client hosted elsewhere. |
 | `-allow-any-origin` | `MUMBLE_NEO_ALLOW_ANY_ORIGIN` | `false` | Skip the Origin check. Development only: any web page could then connect on a visitor's behalf. |
-| `-trusted-proxies` | `MUMBLE_NEO_TRUSTED_PROXIES` | none | Reverse proxies (IP addresses or CIDRs, e.g. `192.168.1.20,10.0.0.0/8`) in front of the HTTPS port. For a WebSocket relay connection from one of them, the client address (bans, rate limits) is the right-most `X-Forwarded-For` entry that is not a trusted proxy. Without it the header is ignored. See [deployment.md](deployment.md#behind-a-reverse-proxy). |
+| `-trusted-proxies` | `MUMBLE_NEO_TRUSTED_PROXIES` | none | Reverse proxies (IP addresses or CIDRs, e.g. `192.168.1.20,10.0.0.0/8`) in front of the HTTPS port. For a WebSocket relay connection from one of them, the client address (bans, rate limits) is the right-most `X-Forwarded-For` entry that is not a trusted proxy, and its `X-Forwarded-Host` stands in for `Host` (Origin check, handshake authority). Without it both headers are ignored. See [deployment.md](deployment.md#behind-a-reverse-proxy). |
 
 ## Storage
 

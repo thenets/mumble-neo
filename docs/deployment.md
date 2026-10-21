@@ -112,10 +112,13 @@ is the QUIC session: browsers open it over HTTP/3 straight to the address in
   see every relay client as the proxy: with it, the server reads the client
   address from `X-Forwarded-For` (Caddy and nginx set it), and only from
   proxies on that list.
-- **Pass the `Host` header through** (Caddy does by default; nginx needs
-  `proxy_set_header Host $host`) and allow WebSocket upgrades. The client
-  signs the host it dialled into its handshake, and the server checks it
-  against `Host`.
+- **The server must learn the host the browser dialled**, and the proxy must
+  allow WebSocket upgrades. The client signs that host into its handshake,
+  and the relay checks it (and the page's Origin) against `Host`, or, from a
+  trusted proxy, against `X-Forwarded-Host`. Caddy sends an `https://`
+  upstream the upstream's own address as `Host` and the browser's in
+  `X-Forwarded-Host`, so with `-trusted-proxies` set it works as is (without
+  it, add `header_up Host {host}`); nginx needs `proxy_set_header Host $host`.
 
 Caddy, forwarding to mumble-neo on another machine with a self-signed
 development certificate:

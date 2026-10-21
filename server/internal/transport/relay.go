@@ -49,6 +49,13 @@ func (s *Server) serveRelay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	remote := s.ClientAddr(r)
+	if h := s.forwardedHost(r); h != "" {
+		// The Origin check and the handshake authority are about the host
+		// the browser dialled, which a Host-rewriting proxy only passes on
+		// in X-Forwarded-Host.
+		r = r.WithContext(r.Context())
+		r.Host = h
+	}
 	origin := r.Header.Get("Origin")
 	log := s.log.With("remote", remote.String(), "origin", origin, "transport", "relay")
 
@@ -140,6 +147,23 @@ func (s *Server) ClientAddr(r *http.Request) netip.AddrPort {
 		}
 	}
 	return client
+}
+
+// forwardedHost is the host the client dialled as a trusted proxy reports
+// it in X-Forwarded-Host (the right-most entry: the one the proxy that
+// connected to us added), or "" when the peer is not a trusted proxy or sent
+// none. Caddy, for one, sends an https:// upstream the upstream's own
+// address as Host by default and the client's Host only in this header.
+func (s *Server) forwardedHost(r *http.Request) string {
+	if !s.trusted(parseRemote(r).Addr()) {
+		return ""
+	}
+	vals := r.Header.Values("X-Forwarded-Host")
+	if len(vals) == 0 {
+		return ""
+	}
+	hops := strings.Split(vals[len(vals)-1], ",")
+	return strings.TrimSpace(hops[len(hops)-1])
 }
 
 func (s *Server) trusted(a netip.Addr) bool {
