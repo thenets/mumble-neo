@@ -22,6 +22,8 @@ export interface ServerInfo {
   relayUrl?: string
   passwordRequired: boolean
   maxUsers: number
+  /** The web client build the server serves (absent without one). */
+  ui?: string
 }
 
 /** A ClientError thrown by the net layer. */
@@ -118,7 +120,7 @@ export function resolveRelayUrl(relay: unknown, base?: string): string | undefin
  */
 export function parseInfo(body: unknown, base?: string): ServerInfo {
   if (!isObj(body)) throw malformed('not an object')
-  const { name, version, protocol, webtransport, relay, passwordRequired, maxUsers } = body
+  const { name, version, protocol, webtransport, relay, passwordRequired, maxUsers, ui } = body
   if (typeof protocol !== 'number' || !Number.isInteger(protocol)) throw malformed('protocol')
   if (protocol !== PROTOCOL_VERSION) {
     throw new NetError({
@@ -167,6 +169,8 @@ export function parseInfo(body: unknown, base?: string): ServerInfo {
   }
   const relayUrl = resolveRelayUrl(relay, base)
   if (relayUrl !== undefined) out.relayUrl = relayUrl
+  // Informational: anything but a non-empty string is ignored, never fatal.
+  if (typeof ui === 'string' && ui !== '') out.ui = ui
   return out
 }
 

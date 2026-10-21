@@ -2,10 +2,12 @@
 // (contracts/api.ts DebugHook). Refreshed on every stats event (about once a
 // second) and on every phase change. Main thread only. This is the hook's only
 // writer: engine/client.ts installs it for the real engine, state/bind.ts for
-// the fake one.
+// the fake one. Its `ui` part comes from update/controller.ts, which also
+// patches it in place between publishes (the join form has no stats).
 
 import type { DebugHook, DebugShare } from '../contracts/api'
 import type { Engine, EngineStats } from '../contracts/engine'
+import { uiDebug } from '../update/controller'
 
 /** The screen sharing half of the hook: data refreshed on publish, plus controls. */
 export type ShareDebugSource = () => DebugShare
@@ -66,6 +68,7 @@ export function installDebugHook(
   const publish = () => {
     const hook = debugSnapshot(phase, version, fingerprint, stats)
     if (share) hook.share = share()
+    hook.ui = uiDebug()
     target.__mumbleNeo = hook
   }
   const offs = [

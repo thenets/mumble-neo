@@ -66,6 +66,9 @@ The wire contract is [docs/protocol.md](docs/protocol.md), with the schema in
 - Comments and avatars, user statistics, plugin data between clients.
 - Automatic reconnection with state re-applied; a clear message instead of a
   join screen in browsers that cannot run it.
+- The web client updates itself: a page left open across a server upgrade
+  reloads into the new build and joins the same channel again
+  ([deployment](docs/deployment.md#updating)).
 
 ## Quick start
 
@@ -161,6 +164,7 @@ one that cannot encode Opus can still join and listen.
 | `make e2e-real` | two real browsers hear each other, identified by session and frequency |
 | `make e2e-default` | a first-time user on the default settings with a quiet microphone |
 | `make e2e-reconnect` | the server freezes and restarts mid-call; voice comes back without a reload |
+| `make e2e-update` | the server restarts with a new web build: open pages reload themselves (in a call, on the relay, on the join form), join the same channel again, and never loop on a stale `index.html` |
 | `make e2e-admin` | bootstrap admin: create a channel, edit an ACL, kick, ban, unban through the dialogs |
 | `make e2e-cert` | WebTransport trusts only the certificate hashes from `/api/v1/info` |
 | `make e2e-speaker` | records a real audio output (PulseAudio in Docker) and proves what the speakers played |

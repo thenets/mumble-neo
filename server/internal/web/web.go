@@ -22,6 +22,10 @@ type Info struct {
 	Relay            *RelayInfo `json:"relay,omitempty"`
 	PasswordRequired bool       `json:"passwordRequired"`
 	MaxUsers         uint32     `json:"maxUsers"`
+	// UI is the build id of the web client this server serves (UIBuildFile
+	// in the SPA); absent when the SPA has none (not built, a dev build).
+	// A page whose own id differs is stale and reloads (docs/protocol.md §1).
+	UI string `json:"ui,omitempty"`
 }
 
 // RelayInfo tells the browser where the WebSocket relay is.

@@ -41,7 +41,7 @@ PB_TS     := web/src/net/proto/gen
 .PHONY: help tools proto proto-check web web-dev web-test server run dev \
 	test test-race integration integration-race \
 	e2e e2e-real e2e-default e2e-speaker e2e-speaker-one test-join test-settings \
-	test-status test-unsupported e2e-reconnect e2e-admin e2e-cert e2e-relay e2e-all \
+	test-status test-unsupported e2e-reconnect e2e-admin e2e-cert e2e-relay e2e-update e2e-all \
 	audio-lab dialogs-lab image image-test publish clean
 
 help: ## List the targets
@@ -164,6 +164,9 @@ e2e-screenshare: ## Real browsers: share, watch, share audio, volumes, refusals,
 e2e-relay: ## UDP blocked / black-holed / behind Caddy (docker): the WebSocket relay carries everything, QUIC wins when it can
 	E2E_TARGET=relay-e2e.mjs ./web/integration/run.sh
 
+e2e-update: web/node_modules ## The client updates itself when the server restarts with a new build: in a call, on the relay, on the join form; no reload loop
+	E2E_TARGET=update-e2e.mjs ./web/integration/run.sh
+
 e2e-cert: ## WebTransport trusts only the certificate hashes from /api/v1/info
 	E2E_TARGET=cert-e2e.mjs ./web/integration/run.sh
 
@@ -187,7 +190,7 @@ test-unsupported: ## Browsers without WebTransport and WebSocket / an Opus encod
 
 E2E_ALL := ../e2e.mjs voice-e2e.mjs default-voice-e2e.mjs reconnect-e2e.mjs admin-e2e.mjs cert-e2e.mjs \
 	../join-test.mjs ../settings-test.mjs ../status-test.mjs ../unsupported-test.mjs \
-	screenshare-e2e.mjs relay-e2e.mjs
+	screenshare-e2e.mjs relay-e2e.mjs update-e2e.mjs
 
 e2e-all: ## Every browser suite except the speaker recording, each against a fresh server
 	@failed=""; for t in $(E2E_ALL); do \

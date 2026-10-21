@@ -15,7 +15,7 @@ import { FakeTransport } from './fakeTransport'
 import { authTranscript, loadIdentity, memoryStore, verifySignature, type Identity } from './identity'
 import { NetError, type ServerInfo } from './info'
 import { Code, KeyType, RejectReason, RemoveReason } from './proto/gen/neo/v1/neo_pb'
-import { NetSession, backoffDelay, type SessionDeps, type SyncSnapshot } from './session'
+import { NetSession, backoffDelay, uiOutdated, type SessionDeps, type SyncSnapshot } from './session'
 
 let identity: Identity
 beforeAll(async () => {
@@ -349,6 +349,20 @@ describe('NetSession reconnect', () => {
     expect(h.s.status()).toMatchObject({ error: { code: 'banned', banExpires: 99000 } })
   })
 
+  it('a reconnect to a server with a newer UI stops before dialling (ui-outdated), not re-joining with stale code', async () => {
+    let ui = 'aaa'
+    const h = harness({ fetchInfo: async () => ({ ...INFO, ui }) })
+    h.s.connect({ address: 'a:1', name: 'me', uiBuild: 'aaa' })
+    const t0 = await serveFake(h, 0)
+    ui = 'bbb' // the server restarted with a new build
+    t0.end(205)
+    await tick(() => h.s.status().phase === 'reconnecting')
+    h.s.wake()
+    await tick(() => h.s.status().phase === 'idle')
+    expect(h.s.status()).toMatchObject({ phase: 'idle', error: { code: 'ui-outdated', retriable: false, uiBuild: 'bbb' } })
+    expect(h.transports).toHaveLength(1) // never dialled
+  })
+
   it('ping watchdog: three unanswered pings reconnect', async () => {
     const h = harness({ pingIntervalMs: 5000 })
     h.s.connect({ address: 'a:1', name: 'me' })
@@ -540,6 +554,25 @@ describe('NetSession screen sharing', () => {
     await until(() => t.videoUp[0]!.finished)
     expect(up.write(new Uint8Array(1))).toBe(false)
     h.s.disconnect()
+  })
+})
+
+describe('uiOutdated', () => {
+  it('stops only when both ids exist, differ, and the server one is not ignored', () => {
+    expect(uiOutdated({ uiBuild: 'a' }, { ui: 'b' })).toMatchObject({ code: 'ui-outdated', retriable: false, uiBuild: 'b' })
+    expect(uiOutdated({ uiBuild: 'a' }, { ui: 'a' })).toBeNull()
+    expect(uiOutdated({}, { ui: 'b' })).toBeNull() // another server, or a dev page
+    expect(uiOutdated({ uiBuild: 'a' }, {})).toBeNull() // the server has no id
+    expect(uiOutdated({ uiBuild: 'a', uiIgnore: 'b' }, { ui: 'b' })).toBeNull() // loop guard
+    expect(uiOutdated({ uiBuild: 'a', uiIgnore: 'b' }, { ui: 'c' })).not.toBeNull()
+  })
+
+  it('an initial connect to a newer server goes idle with ui-outdated', async () => {
+    const h = harness({ fetchInfo: async () => ({ ...INFO, ui: 'new' }) })
+    h.s.connect({ address: 'a:1', name: 'me', uiBuild: 'old' })
+    await until(() => h.s.status().phase === 'idle')
+    expect(h.s.status()).toMatchObject({ error: { code: 'ui-outdated', uiBuild: 'new' } })
+    expect(h.transports).toHaveLength(0)
   })
 })
 

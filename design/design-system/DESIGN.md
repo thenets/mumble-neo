@@ -159,6 +159,18 @@ frame arrives. Diagnostics mode lays the pipeline stats
 (fps, bitrate, dropped, size, keyframes) on the picture in the diagnostics
 banner's monospace. Below 560px the audio controls take a row of their own.
 
+### Update notice
+The web client's auto-update (`web/src/update/`) speaks through the banner the
+connection banner uses, never a modal: the call and the form keep working under
+it. Accent tint `rgb(88 101 242 / 0.14)`, text `#c9cdfb`, an `--accent` dot —
+not green, which is speaking only. In the shell it is one of `.app-notices`;
+over the join form it floats centred at the top (`is-floating`: `--bg-raised`,
+`--radius-lg`, `--shadow`, at most 560px). Three states: **Updating…** (a
+reload is under way), **Update ready** with *Reload now* (in a call, waiting for
+a quiet moment), and **A new version is available** with *Reload* and a warn
+dot (a reload did not bring the new client). After an update the page says
+"Updated to the latest version." in an ordinary success toast.
+
 ### Header
 48px, `font-weight:600`, `padding: 0 16px`, `border-bottom:1px solid
 rgb(0 0 0 / 0.3)` plus `--shadow-sm`. Used verbatim by the rail header, the main

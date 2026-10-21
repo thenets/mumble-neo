@@ -34,6 +34,7 @@ func NewHandler(opts Options) (http.Handler, error) {
 	if opts.Static != nil {
 		if _, err := fs.Stat(opts.Static, "index.html"); err == nil {
 			h.static = opts.Static
+			h.uiBuild = UIBuild(opts.Static)
 		}
 	}
 	mux := http.NewServeMux()
@@ -56,8 +57,37 @@ func NewHandler(opts Options) (http.Handler, error) {
 }
 
 type handler struct {
-	opts   Options
-	static fs.FS // nil when the frontend is not built
+	opts    Options
+	static  fs.FS  // nil when the frontend is not built
+	uiBuild string // the SPA's build id, read once at startup; "" without one
+}
+
+// UIBuildFile is the file the web build writes beside index.html with its
+// build id (web/build/uiBuild.ts): {"id": "<hex>"}.
+const UIBuildFile = "ui-build.json"
+
+// UIBuild returns the build id of the SPA in fsys, or "" when it has none
+// (a stub dist, a build from before the id existed, a malformed file).
+func UIBuild(fsys fs.FS) string {
+	if fsys == nil {
+		return ""
+	}
+	b, err := fs.ReadFile(fsys, UIBuildFile)
+	if err != nil {
+		return ""
+	}
+	var v struct {
+		ID string `json:"id"`
+	}
+	if json.Unmarshal(b, &v) != nil || len(v.ID) > 64 {
+		return ""
+	}
+	for _, c := range v.ID {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '-' || c == '_') {
+			return ""
+		}
+	}
+	return v.ID
 }
 
 func (h *handler) health(w http.ResponseWriter, r *http.Request) {
@@ -117,6 +147,7 @@ func (h *handler) buildInfo(r *http.Request) Info {
 		Protocol:         ProtocolVersion,
 		PasswordRequired: h.opts.PasswordRequired,
 		MaxUsers:         h.opts.MaxUsers,
+		UI:               h.uiBuild,
 		WebTransport: WebTransportInfo{
 			URL:        base + SessionPath,
 			CertHashes: []string{},

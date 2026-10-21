@@ -30,6 +30,7 @@ import { formatBitrate, ScreenViewer } from './components/ScreenViewer'
 import { SettingsPage } from './components/SettingsPage'
 import { ToastHost } from './components/Toast'
 import { UnsupportedScreen } from './components/UnsupportedScreen'
+import { UpdateNotice } from './components/UpdateNotice'
 import { toggleDeaf, toggleMute, UserTile } from './components/UserTile'
 import type { ConnectOptions } from './contracts/engine'
 import type { AppEngine, EngineKind } from './engineFactory'
@@ -44,11 +45,14 @@ import { useStore } from './state/store'
 import { setUi, useUi } from './state/ui'
 import { loadPassword, savePassword, setSetting, settingsStore, tokensFor, type Settings } from './settings/store'
 import { useSetting, useSettingsEffects } from './settings/useSettings'
+import { toast } from './components/Toast'
+import { peekResume, prepareConnect, startUpdates, takeResume } from './update/controller'
 
 const CONNECTING = new Set(['fetching-info', 'connecting', 'authenticating', 'syncing'])
 
 export default function App({ engine, kind }: { engine: AppEngine; kind: EngineKind }) {
   useEffect(() => bindEngine(engine, kind), [engine, kind])
+  useEffect(() => startUpdates(), [])
   useSettingsEffects()
   const compat = useCompat(kind)
   const status = useApp((s) => s.status)
@@ -103,6 +107,8 @@ function Join({ fake }: { fake: boolean }) {
   const rememberPassword = useSetting('rememberPassword')
   const [initial] = useState(() => {
     const s = settingsStore.get()
+    const resume = peekResume()
+    if (resume) return { address: resume.address, name: resume.name }
     return { address: new URLSearchParams(location.search).get('address') ?? s.defaultAddress, name: s.displayName }
   })
 
@@ -113,23 +119,47 @@ function Join({ fake }: { fake: boolean }) {
     setUi({ address: o.address ?? '' })
     const tokens = tokensFor(settingsStore.get(), o.address ?? '')
     // Synchronously inside the submit gesture: audio needs it.
-    engine.connect(tokens.length ? { ...o, tokens } : o)
+    engine.connect(prepareConnect(tokens.length ? { ...o, tokens } : o))
   }
 
+  // Back from an update reload while joined: join the same server and
+  // channel again, as a reconnect would (no gesture this time; browsers that
+  // keep the activation across a same-origin reload start the audio anyway).
+  useEffect(() => {
+    const r = takeResume()
+    if (!r) return
+    const password = r.password ? loadPassword(r.address) : ''
+    if (r.password && !password) {
+      toast('Updated to the latest version. Enter the server password to join again.', { kind: 'info', timeoutMs: 8000 })
+      return
+    }
+    join({
+      name: r.name,
+      ...(r.address ? { address: r.address } : {}),
+      ...(password ? { password } : {}),
+      ...(r.channel !== undefined ? { lastChannel: r.channel } : {}),
+    })
+    // Once, on the first render of the join form.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   return (
-    <JoinScreen
-      status={status}
-      error={error}
-      initialAddress={initial.address}
-      initialName={initial.name}
-      passwordFor={loadPassword}
-      rememberPassword={rememberPassword}
-      onRememberPassword={(v) => setSetting('rememberPassword', v)}
-      fingerprint={identity?.fingerprint}
-      temporaryIdentity={identity?.temporary}
-      fake={fake}
-      onJoin={join}
-    />
+    <>
+      <UpdateNotice floating />
+      <JoinScreen
+        status={status}
+        error={error}
+        initialAddress={initial.address}
+        initialName={initial.name}
+        passwordFor={loadPassword}
+        rememberPassword={rememberPassword}
+        onRememberPassword={(v) => setSetting('rememberPassword', v)}
+        fingerprint={identity?.fingerprint}
+        temporaryIdentity={identity?.temporary}
+        fake={fake}
+        onJoin={join}
+      />
+    </>
   )
 }
 
@@ -178,6 +208,7 @@ function Shell({ listenOnly }: { listenOnly: boolean }) {
     <div className="app">
       <div className="app-notices">
         <ConnectionBanner />
+        <UpdateNotice />
         {listenOnly && !listenOnlyDismissed ? <ListenOnlyBanner onDismiss={() => setListenOnlyDismissed(true)} /> : null}
       </div>
 

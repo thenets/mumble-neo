@@ -164,6 +164,16 @@ export function backoffDelay(n: number, random: () => number = Math.random): num
 
 const LOST: ClientError = { code: 'closed', message: 'The connection was lost.', retriable: true }
 
+/**
+ * The 'ui-outdated' error when this page's UI build (opts.uiBuild) is not
+ * what the server serves (info.ui), else null. Off when either id is missing
+ * and for the one id the loop guard says to ignore (opts.uiIgnore).
+ */
+export function uiOutdated(opts: Pick<ConnectOptions, 'uiBuild' | 'uiIgnore'>, info: Pick<ServerInfo, 'ui'>): ClientError | null {
+  if (!opts.uiBuild || !info.ui || info.ui === opts.uiBuild || info.ui === opts.uiIgnore) return null
+  return { code: 'ui-outdated', message: 'A new version of Mumble Neo is available. Updating…', retriable: false, uiBuild: info.ui }
+}
+
 function protocolError(message: string): ClientError {
   return { code: 'protocol-error', message, retriable: true }
 }
@@ -462,6 +472,8 @@ export class NetSession {
       this.setStatus({ phase: 'fetching-info', attempt })
       const info = await (this.deps.fetchInfo ?? ((a, signal) => defaultFetchInfo(a, { signal })))(opts.address, ctl.signal)
       alive()
+      const outdated = uiOutdated(opts, info)
+      if (outdated) throw new NetError(outdated)
 
       this.setStatus({ phase: 'connecting', attempt })
       const only = opts.transport

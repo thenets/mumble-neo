@@ -1,0 +1,47 @@
+// The UI auto-update's notice (update/controller.ts): a banner in the same
+// style as the connection banner. In the workspace it sits with the other
+// notices above it; on the join form it floats at the top of the page.
+// Nothing shows while there is no update, and nothing blocks: the call and
+// the form keep working underneath.
+
+import { reloadNow, useUpdateNotice } from '../update/controller'
+
+export function UpdateNotice({ floating = false }: { floating?: boolean }) {
+  const n = useUpdateNotice()
+  if (n.kind === 'none') return null
+  const cls = `banner update-notice${floating ? ' is-floating' : ''}`
+  if (n.kind === 'reloading') {
+    return (
+      <div className={cls} role="status" aria-live="polite" data-update="reloading">
+        <span className="dot is-accent" aria-hidden="true" />
+        <span className="spacer">
+          <strong>Updating…</strong>
+        </span>
+      </div>
+    )
+  }
+  if (n.kind === 'wait') {
+    return (
+      <div className={cls} role="status" aria-live="polite" data-update="wait">
+        <span className="dot is-accent" aria-hidden="true" />
+        <span className="spacer">
+          <strong>Update ready.</strong> Mumble Neo reloads when the channel is quiet and joins again.
+        </span>
+        <button className="button-quiet" type="button" onClick={reloadNow}>
+          Reload now
+        </button>
+      </div>
+    )
+  }
+  return (
+    <div className={cls} role="status" aria-live="polite" data-update="offer">
+      <span className="dot is-warn" aria-hidden="true" />
+      <span className="spacer">
+        <strong>A new version is available.</strong> Reloading did not pick it up; try again.
+      </span>
+      <button className="button-quiet" type="button" onClick={reloadNow}>
+        Reload
+      </button>
+    </div>
+  )
+}

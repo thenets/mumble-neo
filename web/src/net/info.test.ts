@@ -68,6 +68,13 @@ describe('info', () => {
     expect(errOf(() => parseInfo(body())).error).toMatchObject({ code: 'protocol-error', field: 'address' })
   })
 
+  it('carries the server\'s ui build id, ignoring anything but a non-empty string', () => {
+    expect(parseInfo({ ...good(), ui: 'abc123' }).ui).toBe('abc123')
+    expect(parseInfo(good()).ui).toBeUndefined()
+    expect(parseInfo({ ...good(), ui: '' }).ui).toBeUndefined()
+    expect(parseInfo({ ...good(), ui: 42 }).ui).toBeUndefined()
+  })
+
   it('has no relay when the server advertises none (older servers)', () => {
     expect(parseInfo(good()).relayUrl).toBeUndefined()
   })
