@@ -245,6 +245,44 @@ join: that browser identity is registered and added to the root channel's
 `-admin-token <secret>` to choose it, or `-admin-fingerprints <fp>` to make an
 identity a permanent superuser (the fingerprint is shown on the join screen).
 
+## Updating
+
+Replace the binary (or the image) and restart it on the same data directory.
+Clients reconnect by themselves, and the web client updates itself; nobody has
+to reload the page.
+
+Each web build carries a build id (a hash over the bundle, in `index.html` as
+`<meta name="neo-ui-build">` and in `ui-build.json`), and the server publishes
+the id of the client it serves as `ui` in `GET /api/v1/info`
+([protocol §1](protocol.md#get-apiv1info)). A page compares the two when it
+loads, when its tab becomes visible again (or comes back from the browser's
+back/forward cache), every 5 minutes while visible, and on every connection
+attempt, the reconnect after your restart included. When they differ:
+
+| The page is… | It… |
+| --- | --- |
+| on the join form | reloads at once |
+| reconnecting (the usual case: the server restarted with a new build) | stops before joining with the old code, reloads, and joins the same server and channel again with the same name |
+| in a live call (the check found the update first) | shows "Update ready" and keeps the call; it reloads and joins again once nobody has talked for 5 s and no screen share is on (yours or one you watch), or when the session drops, at the latest after 10 minutes; "Reload now" does it at once |
+
+After the reload the page says "Updated to the latest version". The rejoin
+carries no password or token of its own: it uses the remembered password when
+the last join used one (*Remember password*), and otherwise stops at the
+prefilled join form. The record of it lives in the tab's `sessionStorage` for
+at most 2 minutes.
+
+The reload adds `?_ui=<id>` to the URL (removed again on load), so a cache
+that keys on the URL fetches `index.html` anew; the server sends it with
+`Cache-Control: no-cache` and the hashed assets as immutable. **A reverse
+proxy or CDN must not cache `index.html` longer than that** — or
+`ui-build.json`, or `/api/v1/info`. If a reload still brings the old page, it
+does not try again for that build for 10 minutes and shows "A new version is
+available" with a Reload button instead of looping, and joining keeps working.
+
+Only pages served by the server they join compare ids (a page joining another
+server's address does not). `vite dev` builds have no id, so the dev server
+never reloads itself.
+
 ## Health and monitoring
 
 `GET /healthz` returns 200 with `{"status":"ok","version":…,"sessions":…,
