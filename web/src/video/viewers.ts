@@ -15,7 +15,12 @@
 //
 // Rendering: each decoded VideoFrame is drawn with drawImage() and closed at
 // once; when several are waiting only the newest is drawn (on the worker's
-// requestAnimationFrame, or a 60 Hz timer without one). No VideoFrame leaves
+// requestAnimationFrame, or a 60 Hz timer without one). A share declared at
+// PACED_MIN_FPS or more (a fast share) is paced instead: its frames go
+// through a Playout (video/playout.ts) and are drawn on their timestamps
+// behind a small adaptive delay, so frames the network bunched come out
+// evenly. Its GOPs are kept on one timeline: a new GOP's first timestamp is
+// put on the declared frame grid after the last one's. No VideoFrame leaves
 // this thread; there is no <video>, MSE or blob URL anywhere.
 //
 // Uses only globals common to the DOM and WebWorker libs, so it also runs on
@@ -24,7 +29,9 @@
 import type { ShareStats } from '../contracts/engine'
 import type { ScreenShareInfo } from '../contracts/domain'
 import { VIDEO_RESET_CONGESTION, VIDEO_RESET_ENDED, VIDEO_RESET_INVALID, VIDEO_RESET_SUPERSEDED, type VideoRecvStream } from '../net/transport'
+import { intervalStats } from './encoder'
 import { frameLimit, readVideoChunk, readVideoDownHeader, type VideoChunk } from './framing'
+import { Playout } from './playout'
 import { GopChecker, codecAllowed, type ShareDecl } from './validate'
 
 /** Shares decoded at the same time. */
@@ -34,6 +41,10 @@ const MAX_HELD = 120
 /** More than this many chunks waiting in the decoder: give the GOP up. */
 const MAX_DECODE_QUEUE = 30
 const HEADER_TIMEOUT_MS = 5000
+/** Shares declared at this frame rate or more are paced (Playout). */
+export const PACED_MIN_FPS = 15
+/** Render and arrival times kept for the interval statistics. */
+const TIMES_KEPT = 90
 
 export interface ShareLimits {
   maxWidth: number
@@ -69,6 +80,18 @@ export interface ViewerDebug {
   streamsLost: number
   /** Viewer is waiting for a keyframe. */
   waitingKey: boolean
+  /** Frames are presented on their timestamps (declared >= PACED_MIN_FPS). */
+  paced: boolean
+  /** Playout delay added above the fastest recent frame, ms (paced only). */
+  playoutDelayMs: number
+  /** Frames skipped because a newer one was due as well (paced only). */
+  lateDrops: number
+  /** Interval between decoded frames as they came out of the decoder, last ~3 s: mean and standard deviation, ms. */
+  arrivalIntervalMs: number
+  arrivalJitterMs: number
+  /** Interval between frames drawn, last ~3 s: mean and standard deviation, ms. */
+  renderIntervalMs: number
+  renderJitterMs: number
 }
 
 interface StreamState {
@@ -104,6 +127,10 @@ class Viewer {
   canvas: OffscreenCanvas | null = null
   ctx: OffscreenCanvasRenderingContext2D | null = null
   pending: VideoFrame | null = null
+  /** Set for paced shares (declared framerate >= PACED_MIN_FPS). */
+  playout: Playout<VideoFrame> | null = null
+  readonly arrivals: number[] = []
+  readonly renders: number[] = []
   lastActive: number
   width = 0
   height = 0
@@ -119,6 +146,13 @@ class Viewer {
     streams: 0,
     streamsLost: 0,
     waitingKey: true,
+    paced: false,
+    playoutDelayMs: 0,
+    lateDrops: 0,
+    arrivalIntervalMs: 0,
+    arrivalJitterMs: 0,
+    renderIntervalMs: 0,
+    renderJitterMs: 0,
   }
   dropped = 0
   keyframes = 0
@@ -136,7 +170,25 @@ class Viewer {
     this.decl = { codec: info.codec, width: info.width, height: info.height }
     this.lastActive = now
     this.secAt = now
+    this.pace()
   }
+
+  /** Pace or not, from the declared frame rate. */
+  pace(): void {
+    const fps = this.info.framerate
+    if (fps >= PACED_MIN_FPS) {
+      if (this.playout) this.playout.setInterval(1000 / fps)
+      else this.playout = new Playout<VideoFrame>({ intervalMs: 1000 / fps })
+    } else if (this.playout) {
+      this.playout.reset()
+      this.playout = null
+    }
+  }
+}
+
+function keep(times: number[], t: number): void {
+  times.push(t)
+  if (times.length > TIMES_KEPT) times.shift()
 }
 
 export class ShareManager {
@@ -194,7 +246,11 @@ export class ShareManager {
     }
     const same =
       info.shareId === v.info.shareId && info.codec === v.info.codec && info.width === v.info.width && info.height === v.info.height
+    const newShare = info.shareId !== v.info.shareId
     v.info = info
+    // Another share (a restart, say into the other mode) is another timeline.
+    if (newShare) v.playout?.reset()
+    v.pace()
     if (same) return
     // A new share (or size): everything from the old one is void.
     for (const st of [...v.streams]) this.endStream(v, st, VIDEO_RESET_ENDED)
@@ -212,6 +268,7 @@ export class ShareManager {
     this.closeDecoder(v)
     v.pending?.close()
     v.pending = null
+    v.playout?.reset()
     v.canvas = null
     v.ctx = null
   }
@@ -278,7 +335,16 @@ export class ShareManager {
   }
 
   private newStream(v: Viewer, s: VideoRecvStream, gop: number, synthetic: boolean): StreamState {
-    const baseUs = Math.max(v.lastTsUs + 1, Math.round(this.now() * 1000))
+    const now = this.now()
+    let baseUs = Math.max(v.lastTsUs + 1, Math.round(now * 1000))
+    const media = synthetic ? null : v.playout?.mediaAt(now)
+    if (media != null && v.lastTsUs > 0) {
+      // Paced: the new GOP's keyframe goes on the declared frame grid after
+      // the last frame, as many slots on as the arrival time says (at least one).
+      const slotUs = 1e6 / v.info.framerate
+      const n = Math.max(1, Math.round((media * 1000 - v.lastTsUs) / slotUs))
+      baseUs = Math.round(v.lastTsUs + n * slotUs)
+    }
     v.lastTsUs = baseUs
     const st: StreamState = { s, gop, checker: new GopChecker(), baseUs, dead: false, synthetic }
     v.streams.add(st)
@@ -476,8 +542,15 @@ export class ShareManager {
     v.secFrames++
     v.width = f.displayWidth
     v.height = f.displayHeight
+    const now = this.now()
+    keep(v.arrivals, now)
     if (!v.ctx) {
       f.close()
+      return
+    }
+    if (v.playout) {
+      v.playout.push(f, f.timestamp / 1000, now)
+      this.scheduleDraw()
       return
     }
     if (v.pending) {
@@ -486,18 +559,32 @@ export class ShareManager {
       v.dropped++
     }
     v.pending = f
-    if (!this.drawScheduled) {
-      this.drawScheduled = true
-      this.schedule(() => this.draw())
-    }
+    this.scheduleDraw()
+  }
+
+  private scheduleDraw(): void {
+    if (this.drawScheduled) return
+    this.drawScheduled = true
+    this.schedule(() => this.draw())
   }
 
   private draw(): void {
     this.drawScheduled = false
+    const now = this.now()
+    let waiting = false
     for (const v of this.viewers.values()) {
-      const f = v.pending
-      if (!f) continue
+      let f = v.pending
       v.pending = null
+      if (v.playout) {
+        // A pending frame from before the share turned paced is shown as is.
+        const due = v.playout.pick(now)
+        if (due) {
+          f?.close()
+          f = due
+        }
+        if (v.playout.queued > 0) waiting = true
+      }
+      if (!f) continue
       try {
         const c = v.canvas
         const ctx = v.ctx
@@ -508,6 +595,7 @@ export class ShareManager {
           }
           ctx.drawImage(f, 0, 0, c.width, c.height)
           v.dbg.framesRendered++
+          keep(v.renders, now)
         }
       } catch (e) {
         this.options.onError?.(v.session, e instanceof Error ? e : new Error(String(e)))
@@ -515,6 +603,8 @@ export class ShareManager {
         f.close()
       }
     }
+    // Paced frames still waiting for their time: look again next refresh.
+    if (waiting) this.scheduleDraw()
   }
 
   // ─── stats / debug ──────────────────────────────────────────────────────
@@ -545,7 +635,22 @@ export class ShareManager {
 
   debug(): Record<number, ViewerDebug> {
     const out: Record<number, ViewerDebug> = {}
-    for (const [id, v] of this.viewers) out[id] = { ...v.dbg, waitingKey: v.needKey }
+    for (const [id, v] of this.viewers) {
+      const a = intervalStats(v.arrivals)
+      const r = intervalStats(v.renders)
+      const p = v.playout?.stats()
+      out[id] = {
+        ...v.dbg,
+        waitingKey: v.needKey,
+        paced: v.playout !== null,
+        playoutDelayMs: p?.delayMs ?? 0,
+        lateDrops: p?.lateDrops ?? 0,
+        arrivalIntervalMs: a.mean,
+        arrivalJitterMs: a.stddev,
+        renderIntervalMs: r.mean,
+        renderJitterMs: r.stddev,
+      }
+    }
     return out
   }
 

@@ -27,6 +27,14 @@
  *   8. The server restarts while A shares and B watches: A's share comes back
  *      by itself and B's viewer follows it to A's new session.
  *
+ * Share modes run through it: A's first share is Fast (the default: 30 fps
+ * declared, the sender's frame clock even, B's viewer paced with even drawn
+ * intervals); mid-share A switches to High quality (5 fps, B keeps watching
+ * the restarted share, drawn at once) and back; the share after the channel
+ * move is started in High quality from the panel. Last, two more browsers
+ * forced onto the WebSocket relay (?transport=relay) share and watch in Fast:
+ * the pacing holds over TCP.
+ *
  * Screenshots go to $E2E_SHOTS (default: a temp directory, printed).
  *
  * Usage: E2E_TARGET=screenshare-e2e.mjs web/integration/run.sh   (make e2e-screenshare)
@@ -143,17 +151,40 @@ async function main() {
   }
   const menuItem = (p, text) => p.page.locator('.context-menu [role=menuitem]', { hasText: text }).first()
 
-  /** Share through the UI: the Share screen button, Share audio, Choose screen. */
-  const startShare = async (p, { audio = true } = {}) => {
+  const MODE_LABEL = { quality: 'High quality', fast: 'Fast' }
+  /** Share through the UI: the Share screen button, the mode, Share audio, Choose screen. */
+  const startShare = async (p, { audio = true, mode } = {}) => {
     await p.page.locator('[data-share-toggle]').click()
     const panel = p.page.locator('.share-panel')
     await panel.waitFor({ timeout: 5000 })
+    if (mode) await panel.locator('fieldset.share-mode label', { hasText: MODE_LABEL[mode] }).click()
     const box = panel.locator('input[type=checkbox]')
     if (audio) await box.check()
     else await box.uncheck()
     await panel.locator('.button-primary').click()
     return until(async () => (await share(p))?.local?.phase === 'live', 10000)
   }
+  /** The mode switch of a live share: the mode button, the segment, Done. Resolves with the new local state once live in it. */
+  const switchMode = async (p, mode) => {
+    const before = (await share(p))?.local?.shareId
+    await p.page.locator('[data-share-mode]').click()
+    const panel = p.page.locator('.share-panel[data-share-panel="live"]')
+    await panel.waitFor({ timeout: 5000 })
+    await panel.locator('label', { hasText: MODE_LABEL[mode] }).click()
+    const l = await until(async () => {
+      const x = (await share(p))?.local
+      return x?.phase === 'live' && x.mode === mode && x.shareId !== before ? x : null
+    }, 10000, 100)
+    await panel.locator('.button-primary').click().catch(() => undefined)
+    return l
+  }
+  /** The viewer's pacing numbers, one line. */
+  const pacingOf = (v) =>
+    v
+      ? `${v.paced ? 'paced' : 'not paced'}; arrival ${v.arrivalIntervalMs.toFixed(1)} ± ${v.arrivalJitterMs.toFixed(1)} ms, drawn ${v.renderIntervalMs.toFixed(1)} ± ${v.renderJitterMs.toFixed(1)} ms, playout ${v.playoutDelayMs.toFixed(0)} ms, late drops ${v.lateDrops}`
+      : 'no viewer'
+  const senderOf = (o) =>
+    o ? `${o.mode}, ${o.fps.toFixed(1)} fps (target ${o.targetFps}), send ${o.sendIntervalMs.toFixed(2)} ± ${o.sendJitterMs.toFixed(2)} ms, ${o.bytesPerFrame.toFixed(0)} B/frame, repeats ${o.repeated}` : 'no encoder'
   const setSource = (p) =>
     p.page.evaluate(
       ({ w, h, tone }) => {
@@ -310,6 +341,17 @@ async function main() {
   h.check(`A (self-muted) is never shown talking on B's side while share audio plays`, !(await everTalking(b, aS)))
   const lb = await letterbox(b)
   h.check('the picture is letterboxed (whole, centred, 16:9), not cropped or stretched', lb.ok, lb.detail)
+  // Fast, the default mode: 30 fps on the frame clock, paced on the viewer.
+  const aLocal = (await share(a))?.local
+  h.check('A shares in Fast by default (30 fps declared)', aLocal?.mode === 'fast' && aLocal.framerate === 30, JSON.stringify(aLocal))
+  h.check(`A's voice bar shows the mode`, ((await a.page.locator('[data-share-mode]').innerText().catch(() => '')) ?? '').trim() === 'Fast')
+  const fastOut = await until(async () => {
+    const o = (await share(a))?.outgoing
+    return o && o.mode === 'fast' && o.sendIntervalMs > 0 ? o : null
+  }, 5000)
+  h.check(`A's frame clock is even (send interval stddev under 4 ms)`, fastOut && fastOut.sendJitterMs < 4 && Math.abs(fastOut.sendIntervalMs - 1000 / 30) < 2, senderOf(fastOut))
+  const fastView = await viewer(b, aS)
+  h.check(`B's viewer paces the Fast share: drawn every ~33 ms, evenly, within 100 ms of playout delay`, fastView?.paced === true && Math.abs(fastView.renderIntervalMs - 1000 / 30) < 4 && fastView.renderJitterMs < 10 && fastView.playoutDelayMs <= 100, pacingOf(fastView))
   await shot(a, '01-sharing')
   await shot(b, '01-watching')
 
@@ -359,6 +401,47 @@ async function main() {
   const stored = await b.page.evaluate(() => localStorage.getItem('mumble-neo:local-volumes:v1'))
   h.check('…in storage too', !stored || !stored.includes('"volume":0.5'), String(stored))
   await shot(b, '03-volume-50')
+
+  // ─── 4b. the mode switched mid-share ──────────────────────────────────────
+  console.log('\n  A switches to High quality mid-share and back to Fast; B keeps watching')
+  let viewerGone = false
+  const watchViewer = setInterval(() => {
+    viewerPanel(b)
+      .count()
+      .then((n) => {
+        if (n === 0) viewerGone = true
+      })
+      .catch(() => undefined)
+  }, 100)
+  const hqLocal = await switchMode(a, 'quality')
+  h.check('A switches to High quality: the share restarts at 5 fps', hqLocal?.framerate === 5, JSON.stringify(hqLocal ?? (await share(a))?.local))
+  h.check(`…A's voice bar reads HQ`, ((await a.page.locator('[data-share-mode]').innerText().catch(() => '')) ?? '').trim() === 'HQ')
+  const hqCol = await colours(b, aS, 10000)
+  h.check(`B's viewer follows the restarted share`, hqCol.ok, hqCol.px)
+  await sleep(2000)
+  const fq = await fps(b, aS, 4000)
+  h.check('…drawn at 5 fps or less (2 at least)', fq.fps <= 5.5 && fq.fps >= 2, `${fq.fps.toFixed(1)} fps`)
+  const hqView = await viewer(b, aS)
+  h.check('…as frames come (High quality is not paced)', hqView?.paced === false, pacingOf(hqView))
+  const hqOut = (await share(a))?.outgoing
+  // The rate over ~3 s of send intervals: a one-second frame count can hold 6
+  // frames 200 ms apart (both ends of the window) and still be 5 fps.
+  h.check(`A's encoder: High quality, never above 5 fps`, hqOut?.mode === 'quality' && hqOut.targetFps <= 5 && hqOut.sendIntervalMs >= 195, senderOf(hqOut))
+  const fastBack = await switchMode(a, 'fast')
+  h.check('A switches back to Fast: 30 fps again', fastBack?.framerate === 30, JSON.stringify(fastBack ?? (await share(a))?.local))
+  const fb = await steadyFps(b, aS)
+  h.check(`B's viewer is back to ${MIN_FPS}+ fps`, fb.fps >= MIN_FPS, `${fb.fps.toFixed(1)} fps`)
+  await sleep(2500)
+  const fbOut = (await share(a))?.outgoing
+  const fbView = await viewer(b, aS)
+  h.check('…paced again', fbView?.paced === true, pacingOf(fbView))
+  // This test pattern is cheap to encode, so neither mode fills the budget and
+  // a keyframe in the one-second window swings the average: logged only (the
+  // video lab asserts the ratio on content that does fill it).
+  console.log(`     bytes per frame (last second): High quality ${hqOut?.bytesPerFrame.toFixed(0)}, Fast ${fbOut?.bytesPerFrame.toFixed(0)}`)
+  clearInterval(watchViewer)
+  h.check(`B's viewer never closed through both switches`, !viewerGone && (await viewerPanel(b).count()) === 1)
+  await shot(a, '03b-mode-switched')
 
   // ─── 5. another channel cannot watch ─────────────────────────────────────
   console.log('\n  C, in another channel, cannot watch')
@@ -426,8 +509,9 @@ async function main() {
     h.check('A comes back', await enter(a, 0))
   }
 
-  console.log('\n  A shares again; B watches; A stops with the Share button')
-  h.check('A goes live again', await startShare(a))
+  console.log('\n  A shares again in High quality; B watches; A stops with the Share button')
+  h.check('A goes live again', await startShare(a, { mode: 'quality' }))
+  h.check('…in High quality, chosen in the panel', (await share(a))?.local?.mode === 'quality', JSON.stringify((await share(a))?.local))
   await until(async () => (await memberBadge(b, aS).count()) === 1, 10000)
   await treeBadge(b, aS).click()
   const again = await colours(b, aS, 10000)
@@ -442,7 +526,7 @@ async function main() {
   // ─── 9. the server restarts mid-share ────────────────────────────────────
   if (ctl) {
     console.log('\n  the server restarts while A shares and B watches')
-    h.check('A shares', await startShare(a))
+    h.check('A shares', await startShare(a, { mode: 'fast' }))
     await until(async () => (await memberBadge(b, aS).count()) === 1, 10000)
     await memberBadge(b, aS).click()
     h.check('B watches', (await colours(b, aS)).ok)
@@ -464,6 +548,37 @@ async function main() {
   } else {
     console.log('\n  (no E2E_SERVER_CTL: the restart step is skipped)')
   }
+
+  // ─── 10. Fast over the WebSocket relay ───────────────────────────────────
+  console.log('\n  over the WebSocket relay (?transport=relay): a Fast share stays evenly paced')
+  if ((await share(a))?.local?.phase !== 'idle') {
+    await a.page.locator('[data-share-toggle]').click()
+    await until(async () => (await share(a))?.local?.phase === 'idle', 5000)
+  }
+  const r1 = await h.join({ name: `relaysharer${RUN}`, query: '?transport=relay' })
+  r1.label = 'R1'
+  const r2 = await h.join({ name: `relayviewer${RUN}`, query: '?transport=relay' })
+  r2.label = 'R2'
+  for (const p of [r1, r2]) await h.connected(p)
+  const transportOf = (p) => p.page.evaluate(() => window.__mumbleNeo?.stats?.transport ?? null)
+  for (const p of [r1, r2]) h.check(`${p.label} is on the relay`, (await until(async () => ((await transportOf(p)) === 'relay' ? 'relay' : null), 10000)) === 'relay', String(await transportOf(p)))
+  await setSource(r1)
+  h.check('R1 shares in Fast over the relay', await startShare(r1, { audio: false, mode: 'fast' }))
+  const rS = await until(() => sessionOf(r2, r1.name), 10000)
+  await until(async () => (await memberBadge(r2, rS).count()) === 1, 10000)
+  await memberBadge(r2, rS).click()
+  const rc = await colours(r2, rS, 15000)
+  h.check(`R2 watches R1's share over the relay`, rc.ok, rc.px)
+  const rf = await steadyFps(r2, rS)
+  h.check(`…at ${MIN_FPS}+ fps`, rf.fps >= MIN_FPS, `${rf.fps.toFixed(1)} fps`)
+  await sleep(4000)
+  const rOut = (await share(r1))?.outgoing
+  const rView = await viewer(r2, rS)
+  console.log(`     relay sender: ${senderOf(rOut)}`)
+  console.log(`     relay viewer: ${pacingOf(rView)}`)
+  h.check(`R1's frame clock is even over the relay (send interval stddev under 4 ms)`, rOut && rOut.sendJitterMs < 4 && Math.abs(rOut.sendIntervalMs - 1000 / 30) < 2, senderOf(rOut))
+  h.check(`R2 draws evenly at ~30 fps over TCP (interval ~33 ms, stddev under 10 ms, playout within 100 ms)`, rView?.paced === true && Math.abs(rView.renderIntervalMs - 1000 / 30) < 4 && rView.renderJitterMs < 10 && rView.playoutDelayMs <= 100, pacingOf(rView))
+  await shot(r2, '09-relay-watching')
 
   const errs = h.pageErrors(/WebTransport|connection|closed|session|stream|reset|timed out|abort/i)
   for (const e of errs.slice(0, 8)) console.log(`   ! ${e}`)

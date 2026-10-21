@@ -13,13 +13,17 @@
 // capture is still live; the UI only ever shows it live when both the engine
 // (localShare 'live') and the server (your User.screenShare) say so, so a
 // share that did not survive a reconnect is never left marked live.
+//
+// The share mode (high quality at 5 fps, or fast at 30) is a setting: chosen
+// before a share and switched mid-share, which starts the share again in the
+// engine (viewers keep watching).
 
 import { Perm, type SessionId, type User } from '../contracts/domain'
-import type { LocalShareState, ShareStats, ShareSupport } from '../contracts/engine'
+import type { LocalShareState, ShareMode, ShareStats, ShareSupport } from '../contracts/engine'
 import { toast, toastResult } from '../components/Toast'
 import type { AppEngine } from '../engineFactory'
 import { shareVolumes, volumeKey } from '../settings/localVolumes'
-import { settingsStore } from '../settings/store'
+import { setSetting, settingsStore } from '../settings/store'
 import { appStore, can, selfUser } from './app'
 import type { AppState } from './reducer'
 import { createStore, useStore } from './store'
@@ -44,13 +48,13 @@ export type OwnShare =
   | { phase: 'idle' }
   /** Picking a screen, waiting for the server, or restarting after a reconnect. */
   | { phase: 'starting' }
-  | { phase: 'live'; hasAudio: boolean; audioCaptured: boolean }
+  | { phase: 'live'; hasAudio: boolean; audioCaptured: boolean; mode: ShareMode; framerate: number }
 
 /** Live only when the engine and the server agree. */
 export function ownShare(local: LocalShareState, self: Pick<User, 'screenShare'> | null): OwnShare {
   if (local.phase === 'idle') return { phase: 'idle' }
   if (local.phase === 'starting' || !self?.screenShare) return { phase: 'starting' }
-  return { phase: 'live', hasAudio: self.screenShare.hasAudio, audioCaptured: local.audioCaptured }
+  return { phase: 'live', hasAudio: self.screenShare.hasAudio, audioCaptured: local.audioCaptured, mode: local.mode, framerate: local.framerate }
 }
 
 /** Why you cannot start a share right now, or null when you can. */
@@ -164,10 +168,29 @@ export function followViewer(engine: AppEngine, resync = false): void {
   void watchOrClose(engine, target)
 }
 
-/** Start sharing; the Share audio choice comes from settings. */
+/** The share modes as the UI names them: a label and a one-line hint. */
+export const SHARE_MODE_INFO: Record<ShareMode, { label: string; short: string; hint: string }> = {
+  quality: { label: 'High quality', short: 'HQ', hint: 'Sharpest text and detail, up to 5 fps. For code, documents and slides.' },
+  fast: { label: 'Fast', short: 'Fast', hint: 'Smooth, steady 30 fps. For video, scrolling and games.' },
+}
+
+/** Start sharing; the Share audio and mode choices come from settings. */
 export async function startSharing(engine: AppEngine): Promise<void> {
-  const r = await engine.startShare({ audio: settingsStore.get().shareAudio })
+  const s = settingsStore.get()
+  const r = await engine.startShare({ audio: s.shareAudio, mode: s.shareMode })
   if (!r.ok) toast(`Could not share your screen: ${r.error}`, { kind: 'error' })
+}
+
+/**
+ * Remember the mode; while sharing, switch the share to it (the engine
+ * starts it again, viewers keep watching).
+ */
+export async function setSharingMode(engine: AppEngine, mode: ShareMode): Promise<void> {
+  setSetting('shareMode', mode)
+  const l = localShareStore.get()
+  if (l.phase !== 'live' || l.mode === mode) return
+  const r = await engine.setShareMode(mode)
+  if (!r.ok) toast(`Could not switch to ${SHARE_MODE_INFO[mode].label}: ${r.error}`, { kind: 'error' })
 }
 
 export function stopSharing(engine: AppEngine): void {

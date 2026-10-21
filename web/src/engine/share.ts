@@ -5,13 +5,17 @@
 //   frames posted one by one by the fallback path) -> ShareEncoder -> 0x04
 //   streams; the share audio capture port -> VoiceEncoder (stereo music, no
 //   gate) -> datagram type 2.
-//   ScreenShareStart declares the size (fitted into the server's limits),
-//   ScreenShareStarted gives the share id. A resolution step from the rate
-//   controller, a captured surface that settled on another shape (letterboxed
-//   by the encoder meanwhile), and every reconnect while the capture is still
-//   live, start the share again (a new id); a capture that ended, or a
+//   ScreenShareStart declares the size (fitted into the server's limits) and
+//   the frame rate of the share's mode (high quality: 5; fast: 30, capped by
+//   max_fps), ScreenShareStarted gives the share id. A resolution step from
+//   the rate controller, a captured surface that settled on another shape
+//   (letterboxed by the encoder meanwhile), a switch to the other mode, and
+//   every reconnect while the capture is still live, start the share again
+//   (a new id; the server keeps its viewers); a capture that ended, or a
 //   refused restart, ends it, so you are never shown as live with nothing
-//   being sent.
+//   being sent. The newest captured frame is kept (a clone) and handed to
+//   each new encoder, so a restart has a picture even when the screen is
+//   still and the capture delivers nothing new.
 //
 // Watching:
 //   watch() -> ShareManager entry, then ScreenShareWatch; 0x14 streams ->
@@ -24,7 +28,7 @@
 
 import type { CommandError, CommandResult, ScreenShareUpdateCommand, ScreenShareWatchCommand } from '../contracts/commands'
 import type { ScreenShareConfig, ScreenShareInfo, SessionId } from '../contracts/domain'
-import type { EngineEvents, LocalShareState, ShareStats } from '../contracts/engine'
+import type { EngineEvents, LocalShareState, ShareMode, ShareStats } from '../contracts/engine'
 import type { CaptureIn, CaptureOut } from '../contracts/worklet'
 import { VoiceEncoder } from '../audio/encoder'
 import { SpeakerManager, type SpeakerStatsSnapshot } from '../audio/speakers'
@@ -33,11 +37,13 @@ import type { LinkStats, NetSession } from '../net/session'
 import type { VideoRecvStream } from '../net/transport'
 import {
   DEFAULT_SHARE_BITRATE,
-  DEFAULT_SHARE_FPS,
+  DEFAULT_SHARE_MODE,
   SCALE_STEPS,
   ShareEncoder,
   VP9_CODEC,
   fitDims,
+  modeContentHint,
+  modeFramerate,
   videoEncoderSupported,
   type RateState,
   type ShareEncoderStats,
@@ -64,6 +70,8 @@ export interface ShareCapture {
   audio: boolean
   /** The main thread's generation for this capture (echoed in 'shareEnded'). */
   gen: number
+  /** Default 'fast'. */
+  mode?: ShareMode
 }
 
 /** Worker -> main messages that are not Engine events. */
@@ -108,6 +116,9 @@ interface Capture extends ShareCapture {
   alive: boolean
   audioOn: boolean
   audioDb: number
+  mode: ShareMode
+  /** A clone of the newest captured frame: the first frame of the next encoder. */
+  last: VideoFrame | null
 }
 
 function err(code: CommandError['code'], message: string): { ok: false; error: CommandError } {
@@ -260,7 +271,7 @@ export class ShareEngine {
     }
     if (this.d.self() === 0) return fail('Not connected.')
     if (!this.cfg.enabled) return fail('Screen sharing is turned off on this server.')
-    const cap: Capture = { ...c, reader: null, alive: true, audioOn: c.audio && !!c.audioPort, audioDb: -100 }
+    const cap: Capture = { ...c, reader: null, alive: true, audioOn: c.audio && !!c.audioPort, audioDb: -100, mode: c.mode ?? DEFAULT_SHARE_MODE, last: null }
     this.capture = cap
     this.rate = undefined
     if (c.video) {
@@ -282,11 +293,44 @@ export class ShareEngine {
   /** The fallback capture path: one frame from the main thread. */
   pushFrame(frame: VideoFrame, gen: number): void {
     const cap = this.capture
-    if (!cap || cap.gen !== gen || !this.encoder) {
+    if (!cap || cap.gen !== gen) {
       frame.close()
       return
     }
-    this.encoder.offer(frame)
+    this.feed(cap, frame)
+  }
+
+  /** A captured frame: keep a clone as the newest, hand it to the encoder (or close it). */
+  private feed(cap: Capture, frame: VideoFrame): void {
+    cap.last?.close()
+    try {
+      cap.last = frame.clone()
+    } catch {
+      cap.last = null
+    }
+    const enc = this.capture === cap ? this.encoder : null
+    if (enc) enc.offer(frame)
+    else frame.close()
+  }
+
+  /**
+   * Switch the live share to another mode: share again with the mode's
+   * frame rate (fps: what the capture reports after the main thread changed
+   * its constraints; 0 keeps the last). Resolves once live again.
+   */
+  async setMode(mode: ShareMode, fps = 0): Promise<{ ok: true } | { ok: false; error: string }> {
+    const cap = this.capture
+    if (!cap || !cap.alive || this.local.phase === 'idle') return { ok: false, error: 'You are not sharing your screen.' }
+    if (fps > 0) cap.fps = fps
+    if (cap.mode === mode && this.local.phase === 'live' && this.local.mode === mode) return { ok: true }
+    cap.mode = mode
+    // The other mode starts from its own ceiling, not this one's adaptation.
+    this.rate = undefined
+    // While reconnecting, the share comes back in the new mode by itself.
+    if (this.d.self() === 0) return { ok: true }
+    const why = await this.begin(cap)
+    if (why === null || why === 'superseded') return { ok: true }
+    return { ok: false, error: why }
   }
 
   /**
@@ -300,9 +344,12 @@ export class ShareEngine {
     const cfg = this.cfg
     const scale = SCALE_STEPS[this.rate?.scale ?? 0] ?? 1
     const dims = fitDims(cap.width, cap.height, cfg.maxWidth, cfg.maxHeight, scale)
-    const maxFps = Math.max(1, Math.min(cfg.maxFps || DEFAULT_SHARE_FPS, cap.fps > 0 ? Math.ceil(cap.fps) : DEFAULT_SHARE_FPS))
+    const mode = cap.mode
+    const maxFps = modeFramerate(mode, cfg.maxFps, cap.fps)
+    // Both modes may use the server's whole budget: at a sixth of the frames,
+    // high quality spends about six times the bits on each.
     const maxBitrate = cfg.maxBitrate || DEFAULT_SHARE_BITRATE
-    if (!(await videoEncoderSupported({ ...dims, bitrate: maxBitrate, framerate: maxFps }))) {
+    if (!(await videoEncoderSupported({ ...dims, bitrate: maxBitrate, framerate: maxFps, contentHint: modeContentHint(mode) }))) {
       if (gen !== this.gen) return 'superseded'
       this.stop(false, 'This browser cannot encode VP9 at that size.')
       return 'unsupported'
@@ -333,6 +380,8 @@ export class ShareEngine {
       height: dims.height,
       maxFps,
       maxBitrate,
+      mode,
+      pacing: mode === 'fast' ? 'clock' : 'gate',
       maxFrameBytes: cfg.maxFrameBytes || undefined,
       ...(this.rate ? { rate: this.rate } : {}),
       openStream: (h, budget) => this.d.net.openVideoStream(h, budget),
@@ -351,12 +400,21 @@ export class ShareEngine {
       ...(this.d.now ? { now: this.d.now } : {}),
     })
     if (audioChannels > 0) this.audioEnc = this.newAudioEncoder(audioChannels)
+    // The picture so far: a still screen delivers no new frame for a while.
+    if (cap.last) {
+      try {
+        this.encoder.offer(cap.last.clone())
+      } catch {
+        /* closed meanwhile */
+      }
+    }
     this.setLocal({
       phase: 'live',
       shareId,
       width: dims.width,
       height: dims.height,
       framerate: maxFps,
+      mode,
       hasAudio: cmd.hasAudio,
       audioCaptured: audioChannels > 0,
     })
@@ -384,8 +442,7 @@ export class ShareEngine {
       for (;;) {
         const r = await reader.read()
         if (r.done) break
-        const enc = this.capture === cap ? this.encoder : null
-        if (enc) enc.offer(r.value)
+        if (this.capture === cap) this.feed(cap, r.value)
         else r.value.close()
       }
     } catch {
@@ -438,6 +495,8 @@ export class ShareEngine {
     if (cap) {
       this.capture = null
       cap.alive = false
+      cap.last?.close()
+      cap.last = null
       cap.reader?.cancel().catch(() => undefined)
       if (cap.audioPort) {
         cap.audioPort.onmessage = null

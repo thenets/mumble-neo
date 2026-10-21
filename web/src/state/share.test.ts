@@ -12,7 +12,7 @@ const state = reduce(synced, { type: 'status', status: { phase: 'connected', ses
 const ok = { encode: true, decode: true }
 
 describe('own share', () => {
-  const live = { phase: 'live', shareId: 1, width: 1, height: 1, framerate: 30, hasAudio: true, audioCaptured: true } as const
+  const live = { phase: 'live', shareId: 1, width: 1, height: 1, framerate: 30, mode: 'fast', hasAudio: true, audioCaptured: true } as const
   const info = { shareId: 1, codec: 'vp09.00.10.08', width: 1, height: 1, framerate: 30, hasAudio: false, audioChannels: 2 }
 
   it('is live only when the engine and the server agree, with the server’s audio flag', () => {
@@ -20,7 +20,7 @@ describe('own share', () => {
     expect(ownShare({ phase: 'starting' }, { screenShare: null })).toEqual({ phase: 'starting' })
     // The engine thinks it is live, the server has not announced it (or forgot it in a reconnect).
     expect(ownShare(live, { screenShare: null })).toEqual({ phase: 'starting' })
-    expect(ownShare(live, { screenShare: info })).toEqual({ phase: 'live', hasAudio: false, audioCaptured: true })
+    expect(ownShare(live, { screenShare: info })).toEqual({ phase: 'live', hasAudio: false, audioCaptured: true, mode: 'fast', framerate: 30 })
   })
 })
 

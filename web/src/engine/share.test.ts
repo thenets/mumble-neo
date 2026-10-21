@@ -20,29 +20,41 @@ class FakeFrame {
     this.timestamp = init?.timestamp ?? 0
     this.displayWidth = src?.displayWidth ?? 0
     this.displayHeight = src?.displayHeight ?? 0
+    liveFrames.add(this)
+  }
+  clone() {
+    if (this.closed) throw new Error('clone of a closed frame')
+    return new FakeFrame(this, { timestamp: this.timestamp })
   }
   close() {
     this.closed = true
+    liveFrames.delete(this)
   }
 }
+const liveFrames = new Set<FakeFrame>()
 
 const videoEncoders: FakeVideoEncoder[] = []
 class FakeVideoEncoder {
   state = 'unconfigured'
   encodeQueueSize = 0
   readonly keys: boolean[] = []
+  readonly configs: { framerate?: number; contentHint?: string }[] = []
+  readonly ts: number[] = []
   constructor(readonly init: { output: (c: unknown) => void }) {
     videoEncoders.push(this)
   }
   static async isConfigSupported(c: unknown) {
     return { supported: true, config: c }
   }
-  configure() {
+  configure(c: { framerate?: number; contentHint?: string }) {
+    this.configs.push(c)
     this.state = 'configured'
   }
   encode(f: FakeFrame, o?: { keyFrame?: boolean }) {
+    if (f.closed) throw new Error('encode of a closed frame')
     const key = o?.keyFrame ?? false
     this.keys.push(key)
+    this.ts.push(f.timestamp)
     this.init.output({ type: key ? 'key' : 'delta', timestamp: f.timestamp, byteLength: 10, copyTo: (d: Uint8Array) => d.fill(1) })
   }
   close() {
@@ -288,7 +300,8 @@ describe('screen sharing: sending', () => {
     h.core.connect({ address: 'a', name: 'me' })
     const t = await serve(h, 0, 7)
     const cap = capture()
-    const p = h.core.startShare({ video: cap.video, width: 1280, height: 720, fps: 30, audioChannels: 0, audio: false, gen: 1 })
+    // High quality: frames are encoded as they come (no frame clock repeating them).
+    const p = h.core.startShare({ video: cap.video, width: 1280, height: 720, fps: 30, audioChannels: 0, audio: false, gen: 1, mode: 'quality' })
     const start = await expectMsg(t, 'screenShareStart')
     t.push({ req: start.req, msg: { case: 'screenShareStarted', value: { shareId: 5 } } })
     await p
@@ -342,6 +355,84 @@ describe('screen sharing: sending', () => {
     } finally {
       clock.mockRestore()
     }
+  })
+
+  it('fast by default: declares 30 fps and sends on an even frame clock, repeating a still screen', async () => {
+    const h = harness()
+    h.core.connect({ address: 'a', name: 'me' })
+    const t = await serve(h, 0, 7)
+    const cap = capture()
+    const p = h.core.startShare({ video: cap.video, width: 1280, height: 720, fps: 30, audioChannels: 0, audio: false, gen: 1 })
+    const start = await expectMsg(t, 'screenShareStart')
+    if (start.msg.case !== 'screenShareStart') throw new Error()
+    expect(start.msg.value.framerate).toBe(30)
+    t.push({ req: start.req, msg: { case: 'screenShareStarted', value: { shareId: 5 } } })
+    await p
+    expect(h.local().at(-1)).toMatchObject({ phase: 'live', mode: 'fast', framerate: 30 })
+    // One captured frame, then nothing (a still screen): it still goes out at 30 fps.
+    cap.frame([1280, 720])
+    await sleep(400)
+    const enc = videoEncoders[0]!
+    expect(enc.configs[0]).toMatchObject({ framerate: 30, contentHint: 'motion' })
+    expect(enc.keys.length).toBeGreaterThanOrEqual(9)
+    const gaps = enc.ts.slice(1).map((x, i) => x - enc.ts[i]!)
+    for (const g of gaps) expect(Math.abs(g - 1e6 / 30)).toBeLessThanOrEqual(1)
+    h.core.dispose()
+    expect(liveFrames.size).toBe(0)
+  })
+
+  it('switching mode restarts the share at the new frame rate, with the last picture, and back', async () => {
+    const h = harness()
+    h.core.connect({ address: 'a', name: 'me' })
+    const t = await serve(h, 0, 7)
+    const cap = capture()
+    const p = h.core.startShare({ video: cap.video, width: 1280, height: 720, fps: 30, audioChannels: 0, audio: false, gen: 1, mode: 'fast' })
+    const start = await expectMsg(t, 'screenShareStart')
+    t.push({ req: start.req, msg: { case: 'screenShareStarted', value: { shareId: 5 } } })
+    await p
+    cap.frame([1280, 720])
+    await until(() => (videoEncoders[0]?.keys.length ?? 0) >= 2)
+
+    const sw = h.core.setShareMode('quality', 5)
+    const again = await expectMsg(t, 'screenShareStart')
+    if (again.msg.case !== 'screenShareStart') throw new Error()
+    expect(again.msg.value).toMatchObject({ framerate: 5, codedWidth: 1280, codedHeight: 720 })
+    expect(h.local().at(-1)).toEqual({ phase: 'starting' })
+    t.push({ req: again.req, msg: { case: 'screenShareStarted', value: { shareId: 6 } } })
+    expect(await sw).toEqual({ ok: true })
+    expect(h.local().at(-1)).toMatchObject({ phase: 'live', shareId: 6, mode: 'quality', framerate: 5 })
+    // The new encoder starts from the last captured picture at once (no new capture frame needed).
+    const hq = videoEncoders.at(-1)!
+    await until(() => hq.keys.length === 1)
+    expect(hq.keys).toEqual([true])
+    expect(hq.configs[0]).toMatchObject({ framerate: 5, contentHint: 'detail' })
+    // High quality does not repeat a still screen.
+    await sleep(300)
+    expect(hq.keys).toHaveLength(1)
+    // Old encoder is done: nothing more on it.
+    const n = videoEncoders[0]!.keys.length
+    await sleep(100)
+    expect(videoEncoders[0]!.keys.length).toBe(n)
+
+    // The same mode again: nothing to do.
+    expect(await h.core.setShareMode('quality')).toEqual({ ok: true })
+    const back = h.core.setShareMode('fast', 30)
+    const third = await expectMsg(t, 'screenShareStart')
+    if (third.msg.case !== 'screenShareStart') throw new Error()
+    expect(third.msg.value.framerate).toBe(30)
+    t.push({ req: third.req, msg: { case: 'screenShareStarted', value: { shareId: 8 } } })
+    expect(await back).toEqual({ ok: true })
+    expect(h.local().at(-1)).toMatchObject({ phase: 'live', shareId: 8, mode: 'fast', framerate: 30 })
+    h.core.dispose()
+    expect(liveFrames.size).toBe(0)
+  })
+
+  it('switching mode without a share says so', async () => {
+    const h = harness()
+    h.core.connect({ address: 'a', name: 'me' })
+    await serve(h, 0, 7)
+    expect(await h.core.setShareMode('quality')).toEqual({ ok: false, error: expect.stringMatching(/not sharing/) })
+    h.core.dispose()
   })
 
   it('shows starting while reconnecting and shares again on the new session', async () => {

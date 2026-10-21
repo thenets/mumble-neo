@@ -69,6 +69,8 @@ export function serveEngine(ep: Endpoint, deps: CoreDeps = {}): EngineCore {
         return core.stopShare()
       case 'setShareAudio':
         return answer(m.id, core.setShareAudio(m.on))
+      case 'setShareMode':
+        return answer(m.id, core.setShareMode(m.mode, m.fps))
       case 'watch':
         return answer(m.id, core.watch(m.session))
       case 'unwatch':

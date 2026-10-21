@@ -2576,6 +2576,84 @@ button.live-badge:hover {
   gap: 8px;
 }
 
+/* The share mode: a two-segment control (real radios in a fieldset, the
+   checked segment latched to --bg-active), the chosen mode's hint below. */
+.share-mode {
+  margin: 0 0 14px;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.share-mode-track {
+  display: flex;
+  padding: 3px;
+  gap: 3px;
+  background: var(--bg-raised);
+  border: 1px solid rgb(0 0 0 / 0.3);
+  border-radius: var(--radius);
+}
+
+.share-mode-track label {
+  position: relative;
+  display: flex;
+  flex: 1;
+}
+
+.share-mode-track input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.share-mode-track span {
+  flex: 1;
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  text-align: center;
+  color: var(--text-muted);
+  white-space: nowrap;
+  transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease;
+}
+
+.share-mode-track label:hover span {
+  color: var(--text);
+}
+
+.share-mode-track input:checked + span {
+  background: var(--bg-active);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.share-mode-track input:focus-visible + span {
+  box-shadow: var(--focus-ring);
+}
+
+.share-mode .share-panel-hint {
+  margin-top: 6px;
+}
+
+/* A live share's audio switch inside the mode panel: only where the voice
+   bar has no room for the share audio button (below). */
+.share-panel .share-panel-live-audio {
+  display: none;
+}
+
+@media (max-width: 400px) {
+  .share-controls [data-share-audio] {
+    display: none;
+  }
+
+  .share-panel .share-panel-live-audio {
+    display: flex;
+  }
+}
+
 /* The main column: the viewer (while watching), its splitter, then the chat. */
 .main-split {
   display: flex;

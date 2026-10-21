@@ -13,6 +13,7 @@ import type {
   LocalUserSettings,
   PlayoutSettings,
   PositionUpdate,
+  ShareMode,
   TransmitState,
 } from '../contracts/engine'
 import type { ResultCode } from '../contracts/commands'
@@ -43,6 +44,8 @@ export type ToWorker =
   | { t: 'shareFrame'; frame: VideoFrame; gen: number }
   | { t: 'stopShare' }
   | { t: 'setShareAudio'; id: number; on: boolean }
+  /** fps: the capture's frame rate after the main thread re-constrained it (0: unknown). */
+  | { t: 'setShareMode'; id: number; mode: ShareMode; fps: number }
   | { t: 'watch'; id: number; session: SessionId }
   | { t: 'unwatch'; session: SessionId }
   | { t: 'shareCanvas'; session: SessionId; canvas: OffscreenCanvas }
@@ -59,6 +62,7 @@ export interface ReplyValues {
   identity: IdentityInfo
   startShare: { ok: true } | { ok: false; error: string }
   setShareAudio: CommandResult<ScreenShareUpdateCommand>
+  setShareMode: { ok: true } | { ok: false; error: string }
   watch: CommandResult<ScreenShareWatchCommand>
   shareInject: { rejected: boolean; reachedDecode: boolean } | null
   shareSample: number[][] | null

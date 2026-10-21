@@ -198,6 +198,26 @@ describe('FakeEngine screen sharing', () => {
     expect(local.filter((p) => p === 'idle')).toHaveLength(1)
   })
 
+  it('share modes: starts in the mode asked for and switches mid-share, restarting the share at the mode\'s rate', async () => {
+    const { engine, clock, local } = connected()
+    const started = engine.startShare({ audio: true, mode: 'quality' })
+    clock.advance(200)
+    expect(await started).toEqual({ ok: true })
+    expect(engine.shareState().local).toMatchObject({ phase: 'live', mode: 'quality', framerate: 5 })
+    expect(selfShare(engine)).toMatchObject({ framerate: 5 })
+    const firstId = (engine.shareState().local as { shareId: number }).shareId
+    const sw = engine.setShareMode('fast')
+    clock.advance(200)
+    expect(await sw).toEqual({ ok: true })
+    expect(engine.shareState().local).toMatchObject({ phase: 'live', mode: 'fast', framerate: 30, hasAudio: true, audioCaptured: true })
+    expect((engine.shareState().local as { shareId: number }).shareId).not.toBe(firstId)
+    expect(selfShare(engine)).toMatchObject({ framerate: 30, hasAudio: true })
+    expect(local.slice(-3)).toEqual(['live', 'starting', 'live'])
+    expect(await engine.setShareMode('fast')).toEqual({ ok: true })
+    engine.stopShare()
+    expect(await engine.setShareMode('quality')).toMatchObject({ ok: false })
+  })
+
   it('a share captured without audio cannot turn audio on', async () => {
     const { engine, clock } = connected()
     const started = engine.startShare({ audio: false })

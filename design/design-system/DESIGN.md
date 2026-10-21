@@ -119,6 +119,23 @@ audio on a capture without audio) stays focusable with `aria-disabled`, dims to
 45%, and says why in its tooltip: a disabled `<button>` would be skipped by the
 keyboard and explain nothing.
 
+### Screen share controls
+Beside REC in the voice bar: the Share screen button (latched while sharing).
+Starting opens the share panel above it (`--bg-deepest`, `--radius`,
+`--shadow`): the **share mode** as a two-segment control — *High quality*
+(sharpest text, up to 5 fps) and *Fast* (smooth, steady 30 fps; the default)
+— with the chosen mode's one-line hint under it, the Share audio checkbox,
+then Cancel and *Choose screen…*. The segments fill the panel's width; the
+track is `--bg-raised` with the checked segment latched to `--bg-active`,
+real radios in a `fieldset` with a visually-hidden legend. Both choices are
+remembered. While live, two more controls follow the Share button: share
+audio (latched while sent) and the mode as a text control (`HQ` / `Fast`, the
+`Auto` treatment, latched while its panel is open) that opens the same
+segmented control with *Done*; switching restarts the share and viewers keep
+watching. Below 400px the voice bar has room for one of the two: the mode
+control stays and the share audio switch moves into its panel. Your own LIVE
+tag's tooltip names the rate (`at 5 fps (high quality)`), as do the others'.
+
 ### LIVE badge (screen share)
 10px bold uppercase `LIVE` on a 16px-tall, 4px-radius pill, after the name in
 the member row and the tree row. It is **accent, never green**: green is
@@ -135,7 +152,10 @@ drags (or moves with the arrow keys: the bar is a `role="separator"`), 20–85% 
 the column. A 44px `--bg-sidebar` bar carries the LIVE pill, "Name's screen",
 the coded size, then the share's own audio — a mute control and a 0–200% slider,
 separate from the person's voice volume — then full screen and stop. The picture
-is letterboxed on `--bg`, never cropped. Diagnostics mode lays the pipeline stats
+is letterboxed on `--bg`, never cropped. A Fast share is drawn on its own
+timestamps behind a playout delay of at most ~100 ms, so its motion stays
+smooth when the network bunches frames; a High quality share is drawn as each
+frame arrives. Diagnostics mode lays the pipeline stats
 (fps, bitrate, dropped, size, keyframes) on the picture in the diagnostics
 banner's monospace. Below 560px the audio controls take a row of their own.
 

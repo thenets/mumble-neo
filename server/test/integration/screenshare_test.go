@@ -184,3 +184,71 @@ func TestScreenShareSharerLeaves(t *testing.T) {
 		t.Fatalf("share of departed session %d still relayed", sess)
 	}
 }
+
+// TestScreenShareModes: the web client's two share modes need nothing of the
+// server beyond framerate 1..max_fps: a High quality share (declared 5 fps,
+// frames 200 ms apart) and, restarted in place, a Fast one (declared 30 fps,
+// frames on a 33.3 ms clock, the same picture sent again while the screen is
+// still) both pass the validator and reach the viewer, who keeps watching
+// across the restart without a new ScreenShareWatch.
+func TestScreenShareModes(t *testing.T) {
+	w := newWorld(t)
+	alice := sharer(w, t, "alice", 1)
+	bob := sharer(w, t, "bob", 2)
+	from := alice.Session()
+
+	hq, err := alice.ShareStart(ctx(t), &pb.ScreenShareStart{Codec: "vp09.00.10.08", CodedWidth: 320, CodedHeight: 180, Framerate: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob.AwaitState(t, wait, "the 5 fps share", func(s *neoclient.State) bool {
+		return s.UserNamed("alice").ScreenShare.GetShareId() == hq && s.UserNamed("alice").ScreenShare.GetFramerate() == 5
+	})
+	if err := bob.Watch(ctx(t), from, true); err != nil {
+		t.Fatal(err)
+	}
+	slow := realGOP(t, 4)
+	for i := range slow {
+		slow[i].TS = uint32(i) * 200_000
+	}
+	if _, err := alice.SendVideoGOP(hq, 1, slow...); err != nil {
+		t.Fatal(err)
+	}
+	bob.AwaitVideo(t, wait, "the 5 fps GOP", func(gs []*neoclient.VideoGOP) bool { return gopsDone(gs, from) == 1 })
+
+	fast, err := alice.ShareStart(ctx(t), &pb.ScreenShareStart{Codec: "vp09.00.10.08", CodedWidth: 320, CodedHeight: 180, Framerate: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob.AwaitState(t, wait, "the 30 fps share", func(s *neoclient.State) bool {
+		return s.UserNamed("alice").ScreenShare.GetShareId() == fast && s.UserNamed("alice").ScreenShare.GetFramerate() == 30
+	})
+	// A still screen on the frame clock: the last delta again, slot after slot.
+	clock := realGOP(t, 3)
+	last := clock[len(clock)-1].Data
+	for i := 0; i < 20; i++ {
+		clock = append(clock, wire.VideoFrame{Data: last})
+	}
+	for i := range clock {
+		clock[i].TS = uint32(float64(i) * 1e6 / 30)
+	}
+	if _, err := alice.SendVideoGOP(fast, 2, clock...); err != nil {
+		t.Fatal(err)
+	}
+	bob.AwaitVideo(t, wait, "the 30 fps GOP", func(gs []*neoclient.VideoGOP) bool { return gopsDone(gs, from) == 2 })
+	gs := bob.VideoGOPs(from)
+	g := gs[len(gs)-1]
+	if g.Header.ShareID != fast || len(g.Frames) != len(clock) {
+		t.Fatalf("fast GOP %+v with %d frames, want share %d with %d", g.Header, len(g.Frames), fast, len(clock))
+	}
+	for i, f := range g.Frames {
+		if f.TS != clock[i].TS {
+			t.Fatalf("frame %d ts %d, want %d", i, f.TS, clock[i].TS)
+		}
+	}
+	for _, c := range []*neoclient.Client{alice, bob} {
+		if v := c.Violations(); len(v) != 0 {
+			t.Fatalf("%s: violations %v", c.Self().GetName(), v)
+		}
+	}
+}

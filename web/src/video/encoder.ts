@@ -4,10 +4,24 @@
 //   VideoFrame (from the capture) -> offer() -> VideoEncoder (VP9, realtime)
 //     -> one 0x04 stream per keyframe: [0x04][share_id][gop] then frames
 //
+// Two modes (ShareMode, docs/protocol.md section 9):
+//
+//   quality: at most 5 fps (QUALITY_MAX_FPS); the bitrate goes into sharpness
+//     (contentHint 'detail'). Frames are taken as the capture offers them, the
+//     first one at least 1/fps after the last (the gate). Under congestion the
+//     bitrate goes down first, then the frame rate (5, 3, 2, 1), and only then
+//     the resolution.
+//   fast: a fixed frame clock (video/clock.ts) at the declared rate, 30 fps
+//     (contentHint 'motion'): every slot encodes the newest captured frame,
+//     or the last one again when the screen did not change, stamped with the
+//     slot's grid time, so frames leave evenly spaced. The frame rate is held:
+//     congestion lowers the bitrate, then the resolution, never the fps.
+//
 // Drop, never queue: a frame is closed without encoding when it comes too
-// soon for the target frame rate, when the encoder already has more than one
-// frame queued, or when the current GOP stream's byte budget is used up
-// (QUIC is not taking the bytes). Dropping before encode() keeps the
+// soon for the target frame rate (quality), when the encoder already has more
+// than one frame queued, or when the current GOP stream's byte budget is used
+// up (QUIC is not taking the bytes); in fast mode that slot is lost, never
+// caught up later. Dropping before encode() keeps the
 // bitstream intact; a frame lost after encoding (too big, failed write) ends
 // the GOP and the next frame is a keyframe on a new stream.
 //
@@ -18,9 +32,9 @@
 //
 // RateController adapts to the link once a second: backpressure (frames
 // dropped for the budget, bytes stuck in the stream) and the Pong's QUIC RTT
-// and datagram loss lower the bitrate first, then the frame rate; only when
-// both are at their floor and the link is still congested is the resolution
-// stepped down, which needs a new ScreenShareStart (the declared size is
+// and datagram loss lower the bitrate first, then (quality only) the frame
+// rate; only when those are at their floor and the link is still congested
+// is the resolution stepped down, which needs a new ScreenShareStart (the declared size is
 // fixed per share), so it is reported through onRescale.
 //
 // Shape changes: the coded size is fixed per share (every keyframe must
@@ -35,8 +49,10 @@
 //
 // Compiles under the app and worker tsconfigs (WebCodecs is in both libs).
 
+import type { ShareMode } from '../contracts/engine'
 import type { VideoSendStream } from '../net/transport'
 import { VIDEO_RESET_SUPERSEDED } from '../net/transport'
+import { FrameClock } from './clock'
 import { DEFAULT_MAX_FRAME_BYTES, encodeVideoChunk, encodeVideoUpHeader } from './framing'
 
 /** VP9 profile 0, level 1.0, 8-bit: what we send (validate.ts accepts any two-digit level). */
@@ -47,11 +63,17 @@ export const MIN_KEYFRAME_GAP_MS = 1000
 /** Used when the server announces no max_bitrate. */
 export const DEFAULT_SHARE_BITRATE = 2_500_000
 export const DEFAULT_SHARE_FPS = 30
+export const DEFAULT_SHARE_MODE: ShareMode = 'fast'
+/** High quality never goes above this. */
+export const QUALITY_MAX_FPS = 5
+/** The frame rates high quality steps down through under congestion. */
+export const QUALITY_FPS_STEPS = [5, 3, 2, 1] as const
 /** Smallest coded size the server accepts. */
 export const MIN_DIM = 16
 /** Resolution steps (scale factors) the controller may take. */
 export const SCALE_STEPS = [1, 0.75, 0.5, 0.375] as const
-const FPS_STEPS = [30, 24, 20, 15, 10, 5]
+/** Send times kept for the interval statistics (about 3 s at 30 fps). */
+const SEND_TIMES = 90
 /** A letterboxed source shape held this long asks for a restart at its own size. */
 export const RESHAPE_SETTLE_MS = 2000
 
@@ -90,11 +112,31 @@ export function fitDims(
   return { width: even(w0, maxW), height: even(h0, maxH) }
 }
 
+/**
+ * The frame rate a share in this mode declares: quality at most 5; fast the
+ * server's max_fps (30 without one), capped by what the capture reports, but
+ * a capture reporting less than 10 fps does not cap it (the frame clock
+ * repeats frames: a still screen reports its last change, not its ability).
+ */
+export function modeFramerate(mode: ShareMode, serverMaxFps: number, captureFps: number): number {
+  const server = serverMaxFps > 0 ? serverMaxFps : DEFAULT_SHARE_FPS
+  if (mode === 'quality') return Math.max(1, Math.min(server, QUALITY_MAX_FPS))
+  const cap = captureFps >= 10 ? Math.ceil(captureFps) : DEFAULT_SHARE_FPS
+  return Math.max(1, Math.min(server, DEFAULT_SHARE_FPS, cap))
+}
+
+/** MediaStreamTrack.contentHint and VideoEncoderConfig.contentHint for a mode. */
+export function modeContentHint(mode: ShareMode): 'detail' | 'motion' {
+  return mode === 'quality' ? 'detail' : 'motion'
+}
+
 export interface ShareVideoConfig {
   width: number
   height: number
   bitrate: number
   framerate: number
+  /** Default 'detail'. */
+  contentHint?: 'detail' | 'motion'
 }
 
 export function videoEncoderConfig(c: ShareVideoConfig): VideoEncoderConfig {
@@ -107,8 +149,8 @@ export function videoEncoderConfig(c: ShareVideoConfig): VideoEncoderConfig {
     latencyMode: 'realtime',
     bitrateMode: 'variable',
     hardwareAcceleration: 'no-preference',
-    // Text and UI: keep detail rather than motion (ignored where unknown).
-    contentHint: 'detail',
+    // Text and UI keep detail (quality); fast keeps motion (ignored where unknown).
+    contentHint: c.contentHint ?? 'detail',
   }
   return cfg
 }
@@ -147,8 +189,13 @@ export interface RateState {
   scale: number
 }
 
+/**
+ * quality: bitrate, then fps (5, 3, 2, 1), then resolution; never above 5 fps.
+ * fast: bitrate, then resolution; the fps stays at maxFps.
+ */
 export class RateController {
   state: RateState
+  readonly mode: ShareMode
   private readonly maxBitrate: number
   private readonly maxFps: number
   private readonly minBitrate: number
@@ -157,11 +204,21 @@ export class RateController {
   private baseRtt = Infinity
   private lastRescale = -Infinity
 
-  constructor(maxBitrate: number, maxFps: number, initial?: RateState) {
+  constructor(maxBitrate: number, maxFps: number, initial?: RateState, mode: ShareMode = DEFAULT_SHARE_MODE) {
+    this.mode = mode
     this.maxBitrate = maxBitrate
-    this.maxFps = maxFps
+    this.maxFps = mode === 'quality' ? Math.max(1, Math.min(maxFps, QUALITY_MAX_FPS)) : maxFps
     this.minBitrate = Math.min(maxBitrate, Math.max(150_000, maxBitrate * 0.1))
-    this.state = initial ? { ...initial } : { bitrate: maxBitrate, fps: maxFps, scale: 0 }
+    this.state = initial ? { ...initial } : { bitrate: maxBitrate, fps: this.maxFps, scale: 0 }
+    this.state.bitrate = Math.min(this.state.bitrate, maxBitrate)
+    // Fast holds its frame rate; quality starts no higher than its ceiling.
+    this.state.fps = mode === 'fast' ? this.maxFps : Math.min(this.state.fps, this.maxFps)
+  }
+
+  /** The next lower quality frame rate, or undefined at the floor. */
+  private lowerFps(): number | undefined {
+    if (this.mode !== 'quality') return undefined
+    return QUALITY_FPS_STEPS.find((f) => f < this.state.fps)
   }
 
   /**
@@ -180,8 +237,8 @@ export class RateController {
         st.bitrate = Math.max(this.minBitrate, Math.round(st.bitrate * 0.7))
         return 'rate'
       }
-      const lower = FPS_STEPS.find((f) => f < st.fps)
-      if (lower !== undefined && lower >= 5) {
+      const lower = this.lowerFps()
+      if (lower !== undefined) {
         st.fps = lower
         return 'rate'
       }
@@ -205,8 +262,8 @@ export class RateController {
       st.bitrate = Math.min(this.maxBitrate, Math.round(st.bitrate * 1.15))
       return 'rate'
     }
-    if (st.fps < this.maxFps) {
-      st.fps = Math.min(this.maxFps, FPS_STEPS.slice().reverse().find((f) => f > st.fps) ?? this.maxFps)
+    if (this.mode === 'quality' && st.fps < this.maxFps) {
+      st.fps = Math.min(this.maxFps, [...QUALITY_FPS_STEPS].reverse().find((f) => f > st.fps) ?? this.maxFps)
       return 'rate'
     }
     if (st.scale > 0 && this.clean >= 20 && now - this.lastRescale > 10_000) {
@@ -243,6 +300,31 @@ export interface ShareEncoderStats {
   height: number
   targetBitrate: number
   targetFps: number
+  mode: ShareMode
+  /** Bytes per encoded frame over the last second. */
+  bytesPerFrame: number
+  /** Frame clock (fast): slots that sent the last frame again (the screen did not change). */
+  repeated: number
+  /** Frame clock slots lost to a late timer (never caught up). */
+  clockMissed: number
+  /** Wall-clock interval between frames handed to the encoder, last ~3 s: mean and standard deviation, ms. */
+  sendIntervalMs: number
+  sendJitterMs: number
+}
+
+/** Mean and standard deviation of the intervals between times (ms). */
+export function intervalStats(times: readonly number[]): { mean: number; stddev: number } {
+  if (times.length < 2) return { mean: 0, stddev: 0 }
+  let sum = 0
+  let sq = 0
+  const n = times.length - 1
+  for (let i = 1; i < times.length; i++) {
+    const d = times[i]! - times[i - 1]!
+    sum += d
+    sq += d * d
+  }
+  const mean = sum / n
+  return { mean, stddev: Math.sqrt(Math.max(0, sq / n - mean * mean)) }
 }
 
 export interface ShareEncoderOptions {
@@ -250,9 +332,19 @@ export interface ShareEncoderOptions {
   /** Coded size, as declared in ScreenShareStart. */
   width: number
   height: number
-  /** Declared frame rate: the ceiling. */
+  /** Declared frame rate: the ceiling (and, in fast mode, the clock's rate). */
   maxFps: number
   maxBitrate: number
+  /** Default 'fast'. Sets the rate policy and the encoder's contentHint. */
+  mode?: ShareMode
+  /**
+   * 'gate' (default): encode a captured frame when it comes at least ~1/fps
+   * after the last. 'clock': a FrameClock at the target fps (fast shares).
+   */
+  pacing?: 'gate' | 'clock'
+  /** Timers for the frame clock (tests). */
+  setTimer?: (f: () => void, ms: number) => unknown
+  clearTimer?: (h: unknown) => void
   maxFrameBytes?: number
   /** Start from this rate state (after a rescale or reconnect). */
   rate?: RateState
@@ -289,17 +381,22 @@ export class ShareEncoder {
   private gop = 0
   private needKey = true
   private lastKeyAt = -Infinity
-  private lastAcceptAt = -Infinity
+  /** Gate pacing: when the next frame is due (ms). */
+  private nextDue = -Infinity
   private lastTsUs = -1
   private closed = false
   private budgetDrops = 0
   private secFrames = 0
   private secBytes = 0
   private statsAt: number
-  private last = { fps: 0, bitrate: 0 }
+  private last = { fps: 0, bitrate: 0, bytesPerFrame: 0 }
   private link: { rttMs?: number; loss?: number } = {}
   private lastBacklog = 0
-  private readonly counters = { dropped: 0, keyframes: 0, framesEncoded: 0, superseded: 0, letterboxed: 0, letterboxMs: 0 }
+  private readonly counters = { dropped: 0, keyframes: 0, framesEncoded: 0, superseded: 0, letterboxed: 0, letterboxMs: 0, repeated: 0 }
+  readonly mode: ShareMode
+  private readonly clock: FrameClock<VideoFrame> | null
+  /** When frames were handed to the encoder (ms), the last SEND_TIMES. */
+  private readonly sendTimes: number[] = []
   // The captured surface's size and since when it has had it.
   private srcW = 0
   private srcH = 0
@@ -314,8 +411,19 @@ export class ShareEncoder {
     this.height = options.height
     this.now = options.now ?? (() => performance.now())
     this.maxFrameBytes = options.maxFrameBytes ?? DEFAULT_MAX_FRAME_BYTES
-    this.rc = new RateController(options.maxBitrate, options.maxFps, options.rate)
+    this.mode = options.mode ?? DEFAULT_SHARE_MODE
+    this.rc = new RateController(options.maxBitrate, options.maxFps, options.rate, this.mode)
     this.statsAt = this.now()
+    this.clock =
+      options.pacing === 'clock'
+        ? new FrameClock<VideoFrame>({
+            intervalMs: 1000 / this.rc.state.fps,
+            now: this.now,
+            onSlot: (f, slotMs, fresh) => this.onSlot(f, slotMs, fresh),
+            ...(options.setTimer ? { setTimer: options.setTimer } : {}),
+            ...(options.clearTimer ? { clearTimer: options.clearTimer } : {}),
+          })
+        : null
   }
 
   get rate(): RateState {
@@ -341,7 +449,11 @@ export class ShareEncoder {
     this.link = { ...l }
   }
 
-  /** Take one captured frame: encode it or drop it. Always closes frame. */
+  /**
+   * Take one captured frame (always: it is closed here or by the clock).
+   * Gate pacing encodes or drops it now; clock pacing keeps it for the next
+   * slot.
+   */
   offer(frame: VideoFrame): void {
     if (this.closed) {
       frame.close()
@@ -349,22 +461,48 @@ export class ShareEncoder {
     }
     const now = this.now()
     this.tick(now)
-    this.watchShape(frame, now)
-    // Frame rate: the capture may run faster than the target.
-    const interval = 1000 / this.rc.state.fps
-    if (now - this.lastAcceptAt < interval * 0.85) {
+    if (!this.closed) this.watchShape(frame, now)
+    // tick() or watchShape() may have ended this encoder (a restart).
+    if (this.closed) {
       frame.close()
       return
     }
+    if (this.clock) {
+      this.clock.push(frame)
+      return
+    }
+    // Frame rate: the capture may run faster than the target. A frame is
+    // taken up to 15% early (capture jitter), but each one moves the next due
+    // time a whole interval on, so the rate never exceeds the target.
+    if (now < this.nextDue - (1000 / this.rc.state.fps) * 0.15) {
+      frame.close()
+      return
+    }
+    // A monotonic timestamp of our own: capture timestamps may repeat or be 0 (the fallback path).
+    this.encodeFrame(frame, now, Math.max(this.lastTsUs + 1, Math.round(now * 1000)))
+    frame.close()
+  }
+
+  /** A frame clock slot: the newest frame (borrowed), stamped with the slot's grid time. */
+  private onSlot(frame: VideoFrame, slotMs: number, fresh: boolean): void {
+    if (this.closed) return
+    const now = this.now()
+    this.tick(now)
+    if (this.closed) return
+    if (!fresh) this.counters.repeated++
+    this.encodeFrame(frame, now, Math.max(this.lastTsUs + 1, Math.round(slotMs * 1000)))
+  }
+
+  /** Encode src (or count a drop) at timestamp ts. Never closes src. */
+  private encodeFrame(src: VideoFrame, now: number, ts: number): void {
     let enc: VideoEncoder
     try {
       enc = this.ensure()
     } catch (e) {
-      frame.close()
       this.fail(e)
       return
     }
-    if (enc.encodeQueueSize > 1) return this.drop(frame)
+    if (enc.encodeQueueSize > 1) return this.drop()
     const s = this.cur?.stream
     const streamOk = s !== undefined && s.desiredSize !== null
     if (!streamOk) this.needKey = true
@@ -372,24 +510,24 @@ export class ShareEncoder {
     const key = wantKey && (now - this.lastKeyAt >= MIN_KEYFRAME_GAP_MS || this.lastKeyAt === -Infinity)
     if (!key) {
       // Deltas need a working stream with room.
-      if (!streamOk) return this.drop(frame)
+      if (!streamOk) return this.drop()
       if ((s.desiredSize ?? 0) <= 0) {
         this.budgetDrops++
-        return this.drop(frame)
+        return this.drop()
       }
     }
-    this.lastAcceptAt = now
-    // A monotonic timestamp of our own: capture timestamps may repeat or be 0 (the fallback path).
-    const ts = Math.max(this.lastTsUs + 1, Math.round(now * 1000))
+    const interval = 1000 / this.rc.state.fps
+    // No credit piles up while the screen is still: at most half an interval.
+    this.nextDue = this.nextDue === -Infinity ? now + interval : Math.max(this.nextDue + interval, now + interval / 2)
     this.lastTsUs = ts
     let f: VideoFrame
     try {
-      f = this.letterbox(frame, ts) ?? new VideoFrame(frame, { timestamp: ts })
+      f = this.letterbox(src, ts) ?? new VideoFrame(src, { timestamp: ts })
     } catch {
-      frame.close()
       return
     }
-    frame.close()
+    this.sendTimes.push(now)
+    if (this.sendTimes.length > SEND_TIMES) this.sendTimes.shift()
     try {
       enc.encode(f, { keyFrame: key })
       if (key) {
@@ -450,13 +588,18 @@ export class ShareEncoder {
     return out
   }
 
-  private drop(frame: VideoFrame): void {
+  private drop(): void {
     this.counters.dropped++
-    frame.close()
   }
 
   private config(): VideoEncoderConfig {
-    return videoEncoderConfig({ width: this.width, height: this.height, bitrate: this.rc.state.bitrate, framerate: this.rc.state.fps })
+    return videoEncoderConfig({
+      width: this.width,
+      height: this.height,
+      bitrate: this.rc.state.bitrate,
+      framerate: this.rc.state.fps,
+      contentHint: modeContentHint(this.mode),
+    })
   }
 
   private ensure(): VideoEncoder {
@@ -568,7 +711,11 @@ export class ShareEncoder {
   private tick(now: number): void {
     const dt = now - this.statsAt
     if (dt < 1000) return
-    this.last = { fps: (this.secFrames * 1000) / dt, bitrate: (this.secBytes * 8000) / dt }
+    this.last = {
+      fps: (this.secFrames * 1000) / dt,
+      bitrate: (this.secBytes * 8000) / dt,
+      bytesPerFrame: this.secFrames > 0 ? this.secBytes / this.secFrames : 0,
+    }
     this.secFrames = 0
     this.secBytes = 0
     this.statsAt = now
@@ -582,6 +729,7 @@ export class ShareEncoder {
     this.budgetDrops = 0
     this.link = {}
     const change = this.rc.sample(sample, now)
+    if (change === 'rate') this.clock?.setInterval(1000 / this.rc.state.fps)
     if (change === 'rate' && this.enc && this.enc.state === 'configured') {
       try {
         this.enc.configure(this.config())
@@ -595,10 +743,16 @@ export class ShareEncoder {
 
   stats(): ShareEncoderStats {
     this.tick(this.now())
+    const iv = intervalStats(this.sendTimes)
     return {
       fps: this.last.fps,
       bitrate: this.last.bitrate,
+      bytesPerFrame: this.last.bytesPerFrame,
       ...this.counters,
+      mode: this.mode,
+      clockMissed: this.clock?.stats.missed ?? 0,
+      sendIntervalMs: iv.mean,
+      sendJitterMs: iv.stddev,
       sourceWidth: this.srcW,
       sourceHeight: this.srcH,
       width: this.width,
@@ -612,6 +766,7 @@ export class ShareEncoder {
   close(): void {
     if (this.closed) return
     this.closed = true
+    this.clock?.close()
     this.prev = null
     this.box = null
     this.endGop()

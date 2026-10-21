@@ -171,9 +171,18 @@ export interface ShareSupport {
   reason?: string
 }
 
+/**
+ * How a share spends its bitrate (docs/protocol.md section 9):
+ * 'quality': at most 5 fps, every bit on sharpness (text, code, slides);
+ * 'fast': 30 fps on an even frame clock (video, scrolling, games).
+ */
+export type ShareMode = 'quality' | 'fast'
+
 export interface ShareStartOptions {
   /** Ask the browser for tab/system audio along with the screen. */
   audio: boolean
+  /** Default 'fast'. */
+  mode?: ShareMode
 }
 
 /** Your own outgoing share. */
@@ -187,6 +196,7 @@ export type LocalShareState =
       width: number
       height: number
       framerate: number
+      mode: ShareMode
       /** Share audio is being sent right now. */
       hasAudio: boolean
       /** The capture has an audio track, so share audio can be turned on. */
@@ -301,6 +311,11 @@ export interface Engine {
   stopShare(): void
   /** Turn share audio on or off mid-share (needs a capture with audio). */
   setShareAudio(on: boolean): Promise<CommandResult<ScreenShareUpdateCommand>>
+  /**
+   * Switch a live share to another mode: the share starts again with the
+   * new frame rate (a new ScreenShareStart; viewers keep watching).
+   */
+  setShareMode(mode: ShareMode): Promise<{ ok: true } | { ok: false; error: string }>
   /** Subscribe to a sharer in your channel. Video goes to the canvas from attachShareCanvas. */
   watch(session: SessionId): Promise<CommandResult<ScreenShareWatchCommand>>
   /** Unsubscribe and tear the decoder down. */

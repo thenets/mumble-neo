@@ -3,8 +3,11 @@
 // with Vite, opens the lab in Chromium, runs the screen share pipeline (canvas
 // capture -> VP9 -> simulated uplink/relay -> validator -> decoder -> canvas)
 // and asserts the picture, the frame rate, adaptation under a slow uplink,
-// recovery after a GOP reset, and that injected malformed frames never reach
-// VideoDecoder.decode().
+// recovery after a GOP reset, that injected malformed frames never reach
+// VideoDecoder.decode(), and the two share modes: Fast keeps an even 30 fps
+// from the sender's frame clock through a jittery network and a bursty
+// (TCP-like) one to evenly drawn frames on the viewer; High quality stays at
+// or under 5 fps with several times the bytes per frame.
 //
 //   node src/video/lab/lab-check.mjs            (from web/)
 //   LAB_PORT=5312 node src/video/lab/lab-check.mjs
@@ -124,7 +127,7 @@ try {
   const quads = await page.evaluate(() => window.__videoLab.quads)
 
   // Phase 1: clean network.
-  await page.evaluate(() => window.__videoLab.start({ width: 640, height: 360, fps: 30, bitrate: 1_500_000, bandwidth: 0, latencyMs: 0, jitterMs: 0 }))
+  await page.evaluate(() => window.__videoLab.start({ width: 640, height: 360, fps: 30, bitrate: 1_500_000, bandwidth: 0, latencyMs: 0, jitterMs: 0, stallMs: 0, mode: 'fast' }))
   await sleep(4000)
   const a = await state()
   const px = await page.evaluate((p) => window.__videoLab.sample(p), POINTS)
@@ -149,6 +152,7 @@ try {
   check('bitrate lowered under backpressure', b.encoder.targetBitrate < 1_500_000 || b.restarts > 0, b.encoder.targetBitrate)
   check('video still flowing on the slow link', renderFps(b) >= 5 && b.viewer.framesRendered > a.viewer.framesRendered + 30, renderFps(b).toFixed(1))
   check('no decoder errors on the slow link', b.viewer.decoderErrors === 0, b.viewer.decoderErrors)
+  check('fast mode holds its frame rate on the slow link (bitrate and size give way instead)', b.encoder.targetFps === 30 && b.framerate === 30, `${b.encoder.targetFps} fps target, ${b.framerate} declared`)
 
   // Phase 3: back to clean, then a GOP reset by the "server": recovery on the next keyframe.
   await page.evaluate(() => window.__videoLab.set({ noise: false, bandwidth: 0, latencyMs: 20, jitterMs: 0 }))
@@ -215,7 +219,7 @@ try {
   for (let i = 0; i < 40; i++) {
     await sleep(100)
     f = await state()
-    if (f.reshapes > 0 && f.viewer.framesRendered > 0 && f.width === 360) break
+    if (f.reshapes > 0 && f.viewer.framesRendered > 0 && f.width < f.height) break
   }
   await sleep(1500)
   f = await state()
@@ -225,7 +229,11 @@ try {
   for (let i = 1; i < times.length; i++) gap = Math.max(gap, times[i] - times[i - 1])
   const px3 = await page.evaluate((p) => window.__videoLab.sample(p), POINTS)
   console.log(`  after settling: share ${f.shareId} ${f.width}x${f.height}, reshapes ${f.reshapes}, longest render gap ${gap.toFixed(0)} ms`)
-  check('settled shape shared again at its own size', f.reshapes === 1 && f.shareId !== e0.shareId && f.width === 360 && f.height === 640, `${f.shareId} ${f.width}x${f.height}`)
+  // At the resolution step the share is on: fast gives way in size, not fps, so
+  // the slow link of phase 2 may have left it below 640x360.
+  const k = e0.width / 640
+  const want = [Math.floor((360 * k) / 2) * 2, Math.floor((640 * k) / 2) * 2]
+  check('settled shape shared again at its own size', f.reshapes === 1 && f.shareId !== e0.shareId && f.width === want[0] && f.height === want[1], `${f.shareId} ${f.width}x${f.height}, want ${want.join('x')} (share was ${e0.width}x${e0.height})`)
   check('output fills the new shape with the right colours', colourError(px3, quads) <= 40, `max error ${colourError(px3, quads)}`)
   check('rendering continued after the restart', renderFps(f, 1000) >= 15, renderFps(f, 1000).toFixed(1))
   check('the restart costs viewers under half a second', gap < 500, `${gap.toFixed(0)} ms`)
@@ -234,7 +242,7 @@ try {
 
   // Phase 6: letterbox cost at 1080p30: a 1920x1080 share whose source turns
   // 4:3 (1440x1080), with the restart off so every frame is drawn.
-  await page.evaluate(() => window.__videoLab.start({ width: 1920, height: 1080, fps: 30, bitrate: 4_000_000, bandwidth: 0, latencyMs: 0, jitterMs: 0, reshape: false }))
+  await page.evaluate(() => window.__videoLab.start({ width: 1920, height: 1080, fps: 30, bitrate: 4_000_000, bandwidth: 0, latencyMs: 0, jitterMs: 0, stallMs: 0, reshape: false, mode: 'fast' }))
   await sleep(3000)
   const g0 = await state()
   await sleep(4000)
@@ -252,6 +260,67 @@ try {
   check('1080p letterbox keeps the frame rate within 20% of pass-through', fpsOf(g2, g3) >= fpsOf(g0, g1) * 0.8, `${fpsOf(g2, g3).toFixed(1)} vs ${fpsOf(g0, g1).toFixed(1)}`)
   check('no pipeline errors at 1080p', g3.errors.length === 0 && g3.viewer.decoderErrors === 0, g3.errors.join('; '))
   await page.evaluate(() => window.__videoLab.stop())
+
+  // Phase 7: the two modes on the same impaired network (60 ms latency, 40 ms
+  // jitter, in order) and the same expensive content (per-frame noise), 1280x720
+  // at 2 Mbit/s each.
+  const NET = { width: 1280, height: 720, fps: 30, bitrate: 2_000_000, bandwidth: 0, latencyMs: 60, jitterMs: 40, stallMs: 0, noise: true, reshape: false }
+  const measure = async (label) => {
+    await sleep(3000)
+    const s0 = await state()
+    await sleep(4000)
+    const s1 = await state()
+    const frames = s1.encoder.framesEncoded - s0.encoder.framesEncoded
+    const rendered = s1.viewer.framesRendered - s0.viewer.framesRendered
+    const m = {
+      encodeFps: frames / 4,
+      renderFps: rendered / 4,
+      bytesPerFrame: s1.encoder.bytesPerFrame,
+      send: `${s1.encoder.sendIntervalMs.toFixed(2)} ± ${s1.encoder.sendJitterMs.toFixed(2)} ms`,
+      sendJitter: s1.encoder.sendJitterMs,
+      arrival: `${s1.viewer.arrivalIntervalMs.toFixed(1)} ± ${s1.viewer.arrivalJitterMs.toFixed(1)} ms`,
+      arrivalJitter: s1.viewer.arrivalJitterMs,
+      render: `${s1.viewer.renderIntervalMs.toFixed(1)} ± ${s1.viewer.renderJitterMs.toFixed(1)} ms`,
+      renderJitter: s1.viewer.renderJitterMs,
+      playout: s1.viewer.paced ? `${s1.viewer.playoutDelayMs.toFixed(0)} ms, ${s1.viewer.lateDrops} late drops` : 'not paced',
+      s: s1,
+    }
+    console.log(`  ${label}: encode ${m.encodeFps.toFixed(1)} fps, render ${m.renderFps.toFixed(1)} fps, ${m.bytesPerFrame.toFixed(0)} B/frame, send ${m.send}, arrival ${m.arrival}, render ${m.render}, playout ${m.playout}, declared ${s1.framerate} fps, target ${s1.encoder.targetFps} fps / ${(s1.encoder.targetBitrate / 1000).toFixed(0)} kbit/s, repeats ${s1.encoder.repeated}, missed slots ${s1.encoder.clockMissed}`)
+    return m
+  }
+  console.log('phase 7 (modes, 1280x720 @ 2 Mbit/s, noisy content, 60 ms latency + 40 ms jitter):')
+  await page.evaluate((o) => window.__videoLab.start({ ...o, mode: 'fast' }), NET)
+  const fast = await measure('fast')
+  await page.evaluate(() => window.__videoLab.stop())
+  await page.evaluate((o) => window.__videoLab.start({ ...o, mode: 'quality' }), NET)
+  const hq = await measure('high quality')
+  await page.evaluate(() => window.__videoLab.stop())
+  check('fast: declares 30 fps and encodes ~30 fps', fast.s.framerate === 30 && fast.encodeFps >= 28 && fast.encodeFps <= 31, `${fast.encodeFps.toFixed(1)} fps`)
+  check('fast: the sender frame clock is even (interval stddev under 4 ms)', fast.sendJitter < 4, fast.send)
+  check('fast: the viewer draws ~30 fps through the jittery network', fast.renderFps >= 27, `${fast.renderFps.toFixed(1)} fps`)
+  check('fast: the viewer is paced, and its drawn intervals are even (stddev under 8 ms)', fast.s.viewer.paced && fast.renderJitter < 8, `render ${fast.render}`)
+  check('fast: drawn intervals are evener than the arrivals', fast.renderJitter < fast.arrivalJitter, `arrival ${fast.arrival}, render ${fast.render}`)
+  check('fast: the playout delay stays within 100 ms', fast.s.viewer.playoutDelayMs <= 100, fast.playout)
+  check('high quality: declares 5 fps and never encodes faster', hq.s.framerate === 5 && hq.encodeFps <= 5.25 && hq.encodeFps >= 3.5, `${hq.encodeFps.toFixed(2)} fps`)
+  check('high quality: the viewer draws as frames come (not paced)', hq.s.viewer.paced === false && hq.renderFps >= 3.5 && hq.renderFps <= 5.5, `${hq.renderFps.toFixed(1)} fps`)
+  const ratio = hq.bytesPerFrame / Math.max(1, fast.bytesPerFrame)
+  check('high quality: markedly more bytes per frame than fast (at least 3x)', ratio >= 3, `${hq.bytesPerFrame.toFixed(0)} vs ${fast.bytesPerFrame.toFixed(0)} B/frame (${ratio.toFixed(1)}x)`)
+  check('no pipeline errors in the mode runs', fast.s.errors.length === 0 && hq.s.errors.length === 0, [...fast.s.errors, ...hq.s.errors].join('; '))
+
+  // Phase 8: fast through a TCP-like path that stalls and delivers in bursts
+  // every 100 ms (the WebSocket relay under load): the viewer evens it out.
+  console.log('phase 8 (fast, bursts every 100 ms, 40 ms latency, clean content):')
+  await page.evaluate(() =>
+    window.__videoLab.start({ width: 1280, height: 720, fps: 30, bitrate: 2_000_000, bandwidth: 0, latencyMs: 40, jitterMs: 0, stallMs: 100, noise: false, reshape: false, mode: 'fast' }),
+  )
+  const burst = await measure('fast, bursty')
+  await page.evaluate(() => window.__videoLab.stop())
+  check('bursty: arrivals are bunched (the network did it)', burst.arrivalJitter > 15, burst.arrival)
+  check('bursty: the viewer still draws ~30 fps', burst.renderFps >= 27, `${burst.renderFps.toFixed(1)} fps`)
+  check('bursty: drawn intervals are even (stddev under 8 ms)', burst.renderJitter < 8, burst.render)
+  check('bursty: the playout delay stays within 100 ms', burst.s.viewer.playoutDelayMs <= 100, burst.playout)
+  check('bursty: the sender clock is unaffected', burst.sendJitter < 4, burst.send)
+
   check('no page errors', pageErrors.length === 0, pageErrors.join('; '))
 } catch (e) {
   console.error(e)
