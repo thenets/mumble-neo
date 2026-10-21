@@ -111,6 +111,50 @@ func TestInfo(t *testing.T) {
 	}
 }
 
+// The SPA's build id (ui-build.json) is read once at startup and published as
+// info.ui; without one (a stub dist, a dev build) there is no ui key at all.
+func TestInfoUIBuild(t *testing.T) {
+	withID := fstest.MapFS{
+		"index.html":    {Data: []byte("<!doctype html>")},
+		"ui-build.json": {Data: []byte(`{"id":"0123abcd4567"}`)},
+	}
+	h := newTestHandler(t, func(o *Options) { o.Static = withID })
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(do(h, http.MethodGet, "/api/v1/info", "").Body.Bytes(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if string(raw["ui"]) != `"0123abcd4567"` {
+		t.Errorf("ui = %s, want \"0123abcd4567\"", raw["ui"])
+	}
+	// Read at startup: a later change to the file is not picked up.
+	withID["ui-build.json"] = &fstest.MapFile{Data: []byte(`{"id":"ffff"}`)}
+	_ = json.Unmarshal(do(h, http.MethodGet, "/api/v1/info", "").Body.Bytes(), &raw)
+	if string(raw["ui"]) != `"0123abcd4567"` {
+		t.Errorf("ui after a file change = %s", raw["ui"])
+	}
+
+	for name, fsys := range map[string]fstest.MapFS{
+		"no file":   spaFS,
+		"malformed": {"index.html": {Data: []byte("x")}, "ui-build.json": {Data: []byte(`{"id":`)}},
+		"bad chars": {"index.html": {Data: []byte("x")}, "ui-build.json": {Data: []byte(`{"id":"<script>"}`)}},
+		"empty id":  {"index.html": {Data: []byte("x")}, "ui-build.json": {Data: []byte(`{"id":""}`)}},
+		// Without index.html the SPA is "not built" and its id is ignored.
+		"not built": {"ui-build.json": {Data: []byte(`{"id":"abc"}`)}},
+	} {
+		h := newTestHandler(t, func(o *Options) { o.Static = fsys })
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(do(h, http.MethodGet, "/api/v1/info", "").Body.Bytes(), &raw); err != nil {
+			t.Fatal(err)
+		}
+		if v, ok := raw["ui"]; ok {
+			t.Errorf("%s: ui = %s, want no key", name, v)
+		}
+	}
+	if got := UIBuild(nil); got != "" {
+		t.Errorf("UIBuild(nil) = %q", got)
+	}
+}
+
 // With a relay handler, info advertises it as a URL relative to the info
 // URL, the same whatever -public-url says, and the handler serves it.
 func TestInfoRelay(t *testing.T) {

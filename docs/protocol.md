@@ -40,7 +40,8 @@ certificate rotates.
   },
   "relay": {"url": "/neo/v1/ws"},
   "passwordRequired": false,
-  "maxUsers": 100
+  "maxUsers": 100,
+  "ui": "3f9c0a1b7d2e"
 }
 ```
 
@@ -57,6 +58,14 @@ certificate rotates.
   never derived from `-public-url` (which names the QUIC address), so it
   works through a TCP-only reverse proxy. No `relay` key means the server has
   no relay.
+- `ui` is the build id of the web client this server serves: a short hash
+  over the built bundle, written by the build into `index.html`
+  (`<meta name="neo-ui-build" content="…">`) and `ui-build.json` beside it,
+  and read by the server once at startup. It is absent when the served client
+  has none (not built, a development build). A page whose own meta id differs
+  from the `ui` of its own origin is stale and reloads itself (the web
+  client's auto-update, [`deployment.md`](deployment.md#updating)). Other
+  clients ignore it; it says nothing about the protocol.
 
 ### `GET /healthz`
 

@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+import { uiBuildPlugin } from './build/uiBuild'
 
 // The dev server proxies the HTTP API to a locally running mumble-neo server
 // (HTTPS on :8443 with a self-signed certificate, hence secure: false). The
@@ -11,7 +12,8 @@ import react from '@vitejs/plugin-react'
 const server = 'https://127.0.0.1:8443'
 
 export default defineConfig({
-  plugins: [react()],
+  // uiBuildPlugin: the build id the auto-update compares (web/build/uiBuild.ts).
+  plugins: [react(), uiBuildPlugin()],
   server: {
     host: '0.0.0.0',
     // `make web-dev` passes --port $(WEB_PORT) (5174); keep the default in step.

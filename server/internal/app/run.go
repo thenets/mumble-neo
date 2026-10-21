@@ -117,6 +117,9 @@ func Run(ctx context.Context, cfg config.Config, newBackend BackendFactory, ro R
 	if err != nil {
 		return err
 	}
+	if id := web.UIBuild(static); id != "" {
+		log.Info("web client", "ui_build", id, "web_dir", cfg.WebDir)
+	}
 	trusted, err := transport.ParseTrustedProxies(cfg.TrustedProxies)
 	if err != nil {
 		return fmt.Errorf("-trusted-proxies: %w", err)
