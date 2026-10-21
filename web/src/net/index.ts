@@ -18,6 +18,8 @@ export type { Identity, IdentityStore, StoredIdentity } from './identity'
 export { fetchInfo, parseInfo, NetError, PROTOCOL_VERSION } from './info'
 export type { ServerInfo } from './info'
 export { openSession, STREAM_BLOB_GET, STREAM_BLOB_PUT } from './transport'
+export { openRelay } from './relay'
+export { dialServer, RELAY_DELAY_MS } from './dial'
 export type { Transport, ByteStream, Dialer } from './transport'
 export {
   contextName,

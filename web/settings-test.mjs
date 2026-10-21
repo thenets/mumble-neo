@@ -2,7 +2,7 @@
  * Settings page checks, against a real mumble-neo server.
  *
  * Proves what the roster tests cannot see: the page has every section, the
- * read-only Connection rows show the live session (Transport webtransport,
+ * read-only Connection rows show the live session (Transport QUIC,
  * codec Opus), preferences survive a reload, the voice-activity rows follow
  * the mic mode, the responsive tiers never scroll sideways, the drawers open
  * and close, and touch targets are at least 44px in the narrow tiers.
@@ -72,7 +72,7 @@ try {
   await page.waitForTimeout(400)
   const row = (label) => page.locator('#section-connection .row', { hasText: label }).locator('.readonly-value')
   const transport = (await row('Transport').innerText().catch(() => '')).trim()
-  check('Transport reads webtransport', transport === 'webtransport', transport)
+  check('Transport reads QUIC', transport === 'QUIC', transport)
   const codec = (await row('Codec').innerText().catch(() => '')).trim()
   check('Codec reads Opus', /^opus/i.test(codec), codec)
   const fingerprint = (await page.locator('#section-identity .readonly-value').first().innerText().catch(() => '')).trim()

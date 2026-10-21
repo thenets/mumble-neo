@@ -50,6 +50,9 @@ type Listening struct {
 	// QUICCerts is the certificate source of the QUIC listener (its Hashes
 	// are what /api/v1/info publishes).
 	QUICCerts certs.Source
+	// TCPCerts is the certificate source of the HTTPS listener (which also
+	// serves the WebSocket relay).
+	TCPCerts certs.Source
 	// Backend is what the BackendFactory returned (tests reach the session
 	// manager through it, e.g. for the admin bootstrap token).
 	Backend Backend
@@ -114,6 +117,10 @@ func Run(ctx context.Context, cfg config.Config, newBackend BackendFactory, ro R
 	if err != nil {
 		return err
 	}
+	trusted, err := transport.ParseTrustedProxies(cfg.TrustedProxies)
+	if err != nil {
+		return fmt.Errorf("-trusted-proxies: %w", err)
+	}
 	sessions := func() int { return tsrv.Sessions() }
 	if c, ok := backend.(interface{ Sessions() int }); ok {
 		sessions = c.Sessions
@@ -130,19 +137,22 @@ func Run(ctx context.Context, cfg config.Config, newBackend BackendFactory, ro R
 		Sessions:         sessions,
 		StoreOK:          backend.StoreOK,
 		AltSvc:           fmt.Sprintf(`h3=":%d"; ma=86400`, port),
-		Started:          time.Now(),
+		// tsrv is built below, before either listener serves.
+		Relay:   http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { tsrv.RelayHandler().ServeHTTP(w, r) }),
+		Started: time.Now(),
 	})
 	if err != nil {
 		return err
 	}
 
 	topts := transport.Options{
-		Addr:        udpConn.LocalAddr().String(),
-		TLSConfig:   &tls.Config{GetCertificate: quicCerts.GetCertificate},
-		CheckOrigin: transport.OriginPolicy(cfg.AllowedOrigins, cfg.AllowAnyOrigin, log),
-		HTTP:        httpHandler,
-		Handler:     backend,
-		Logger:      log,
+		Addr:           udpConn.LocalAddr().String(),
+		TLSConfig:      &tls.Config{GetCertificate: quicCerts.GetCertificate},
+		CheckOrigin:    transport.OriginPolicy(cfg.AllowedOrigins, cfg.AllowAnyOrigin, log),
+		TrustedProxies: trusted,
+		HTTP:           httpHandler,
+		Handler:        backend,
+		Logger:         log,
 	}
 	if ro.Transport != nil {
 		ro.Transport(&topts)
@@ -178,7 +188,7 @@ func Run(ctx context.Context, cfg config.Config, newBackend BackendFactory, ro R
 
 	logListening(log, cfg, port)
 	if ro.Ready != nil {
-		ro.Ready(Listening{TCP: tcpLn.Addr(), UDP: udpConn.LocalAddr(), QUICCerts: quicCerts, Backend: backend})
+		ro.Ready(Listening{TCP: tcpLn.Addr(), UDP: udpConn.LocalAddr(), QUICCerts: quicCerts, TCPCerts: tcpCerts, Backend: backend})
 	}
 
 	var runErr error

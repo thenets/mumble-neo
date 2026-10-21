@@ -7,7 +7,7 @@ export function UnsupportedScreen({ missing }: { missing: string[] }) {
     <div className="join">
       <div className="join-card join-card-wide unsupported" role="alert">
         <h1>This browser cannot join</h1>
-        <p>Mumble Neo talks to its server over WebTransport and encodes voice with WebCodecs. This browser is missing:</p>
+        <p>Mumble Neo talks to its server over WebTransport (or a WebSocket relay) and encodes voice with WebCodecs. This browser is missing:</p>
         <ul className="unsupported-list">
           {missing.map((m) => (
             <li key={m}>{m}</li>

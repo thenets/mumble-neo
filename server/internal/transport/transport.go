@@ -1,13 +1,19 @@
-// Package transport is the QUIC edge: an HTTP/3 server that upgrades
+// Package transport is the network edge: an HTTP/3 server that upgrades
 // CONNECT requests on the session path (/neo/v1) to WebTransport sessions,
 // checks the Origin and the per-IP connection rate before upgrading, reads
 // the kind byte of every incoming stream and hands the result to a Handler
 // as a Session. Non-WebTransport HTTP/3 requests go to Options.HTTP.
 //
-// Built on github.com/quic-go/quic-go v0.60.0 + webtransport-go v0.11.1.
-// QUIC idle timeout 30 s, keepalive 10 s, datagrams enabled.
+// The relay fallback (relay.go) serves the same Session over a WebSocket on
+// the TCP listener (RelayPath, multiplexed by relaymux), for clients that
+// cannot reach UDP; it shares the admission checks, counters and shutdown.
 //
-// The interfaces live in this file; the implementation is server.go.
+// Built on github.com/quic-go/quic-go v0.60.0 + webtransport-go v0.11.1, and
+// github.com/coder/websocket for the relay. Idle timeout 30 s, keepalive
+// 10 s, datagrams enabled.
+//
+// The interfaces live in this file; the implementation is server.go
+// (WebTransport) and relay.go.
 package transport
 
 import (
@@ -59,7 +65,8 @@ type SendStream interface {
 	SetWriteDeadline(t time.Time) error
 }
 
-// Session is one WebTransport session after the CONNECT was accepted.
+// Session is one WebTransport session after the CONNECT was accepted, or a
+// relay session after the WebSocket upgrade.
 // Methods are safe for concurrent use (one goroutine may send datagrams while
 // another reads the control stream).
 type Session interface {
@@ -132,7 +139,12 @@ type Options struct {
 	// further CONNECTs get 503. The session layer reports completion with
 	// Server.Authenticated.
 	MaxUnauthenticated int
-	// IdleTimeout (default 30 s) and KeepAlive (default 10 s).
+	// TrustedProxies are reverse proxies whose X-Forwarded-For names the
+	// relay client's address (see Server.ClientAddr). Empty: the TCP peer
+	// is the client.
+	TrustedProxies []netip.Prefix
+	// IdleTimeout (default 30 s) and KeepAlive (default 10 s), for QUIC and
+	// the relay alike.
 	IdleTimeout time.Duration
 	KeepAlive   time.Duration
 	// StreamKindTimeout bounds how long a new stream may take to deliver its

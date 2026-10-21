@@ -15,11 +15,14 @@
 //	s.Restart(t) // same data dir, same port
 //
 // Clients reach the server through s.URL, pinning the rotating QUIC
-// certificate by hash exactly as a browser does (serverCertificateHashes).
+// certificate by hash exactly as a browser does (serverCertificateHashes),
+// or over the WebSocket relay through s.RelayURL (s.RelayClient).
 package neotest
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -58,6 +61,9 @@ type Options struct {
 	// KeepAlive is the server's QUIC keepalive (default 10 s; at most
 	// IdleTimeout/2 when IdleTimeout is set).
 	KeepAlive time.Duration
+	// Transport, if set, adjusts the transport options last (e.g. restore a
+	// per-IP connection rate limit, or cap unauthenticated sessions).
+	Transport func(*transport.Options)
 	// Version is the server version string (default "neotest").
 	Version string
 	// LogLevel is the server log level written to the test log (default
@@ -73,11 +79,16 @@ type Server struct {
 	BaseURL string
 	// URL is the WebTransport session URL (https://127.0.0.1:port/neo/v1).
 	URL string
+	// RelayURL is the WebSocket relay URL (wss://127.0.0.1:port/neo/v1/ws).
+	RelayURL string
 	// InfoURL is https://127.0.0.1:port/api/v1/info.
 	InfoURL string
 	// CertHashes pin the QUIC certificate (pass to neoclient). They change
 	// on Restart: the development QUIC certificate is generated per start.
 	CertHashes [][32]byte
+	// RelayCertHashes pin the HTTPS certificate the relay is served with
+	// (the self-signed development one; pass to neoclient).
+	RelayCertHashes [][32]byte
 	// AdminToken is the admin bootstrap token armed at the first start
 	// ("" once spent or when the database was not fresh at this start).
 	AdminToken string
@@ -166,6 +177,9 @@ func (s *Server) start(listen string) error {
 				if s.opts.KeepAlive > 0 {
 					o.KeepAlive = s.opts.KeepAlive
 				}
+				if s.opts.Transport != nil {
+					s.opts.Transport(o)
+				}
 			},
 		})
 	}()
@@ -186,8 +200,13 @@ func (s *Server) start(listen string) error {
 	s.Addr = l.TCP.String()
 	s.BaseURL = "https://" + s.Addr
 	s.URL = s.BaseURL + "/neo/v1"
+	s.RelayURL = "wss://" + s.Addr + "/neo/v1/ws"
 	s.InfoURL = s.BaseURL + "/api/v1/info"
 	s.CertHashes = l.QUICCerts.Hashes()
+	s.RelayCertHashes = nil
+	if c, err := l.TCPCerts.GetCertificate(&tls.ClientHelloInfo{}); err == nil && len(c.Certificate) > 0 {
+		s.RelayCertHashes = [][32]byte{sha256.Sum256(c.Certificate[0])}
+	}
 	if tok := s.bootstrapTokenLocked(); tok != "" {
 		s.AdminToken = tok
 	}
@@ -287,6 +306,9 @@ func (s *Server) ClientOptions(t testing.TB, name string, base ...neoclient.Opti
 	if len(o.CertHashes) == 0 && o.RootCAs == nil && !o.InsecureSkipVerify {
 		o.CertHashes = append([][32]byte(nil), s.CertHashes...)
 	}
+	if len(o.RelayCertHashes) == 0 && o.RootCAs == nil && !o.InsecureSkipVerify {
+		o.RelayCertHashes = append([][32]byte(nil), s.RelayCertHashes...)
+	}
 	if o.Origin == "" {
 		o.Origin = s.BaseURL
 	}
@@ -317,6 +339,24 @@ func (s *Server) ClientVia(t testing.TB, addr, name string, opts ...neoclient.Op
 		o.Origin = "https://" + addr
 	}
 	return neoclient.Join(t, "https://"+addr+"/neo/v1", o)
+}
+
+// RelayClient joins over the WebSocket relay instead of QUIC, like a
+// browser whose UDP is blocked.
+func (s *Server) RelayClient(t testing.TB, name string, opts ...neoclient.Options) *neoclient.Client {
+	t.Helper()
+	return neoclient.Join(t, s.RelayURL, s.ClientOptions(t, name, opts...))
+}
+
+// RelayClientVia joins over the relay through addr (a netimpair proxy's
+// Addr, which relays TCP too), with the proxy's authority and Origin.
+func (s *Server) RelayClientVia(t testing.TB, addr, name string, opts ...neoclient.Options) *neoclient.Client {
+	t.Helper()
+	o := s.ClientOptions(t, name, opts...)
+	if len(opts) == 0 || opts[0].Origin == "" {
+		o.Origin = "https://" + addr
+	}
+	return neoclient.Join(t, "wss://"+addr+"/neo/v1/ws", o)
 }
 
 // Impair starts a netimpair proxy in front of the server (closed at test

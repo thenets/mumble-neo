@@ -12,8 +12,8 @@ plus `-acme-http-listen`, `-version` and `-healthcheck` in
 `server/cmd/mumble-neo`); `mumble-neo -h` prints the same list. The container
 image sets `MUMBLE_NEO_LISTEN=0.0.0.0:8443` and `MUMBLE_NEO_DATA_DIR=/data`.
 
-List values (`-allowed-origins`, `-acme-domains`, `-admin-fingerprints`) are
-comma separated. Sizes are bytes.
+List values (`-allowed-origins`, `-trusted-proxies`, `-acme-domains`,
+`-admin-fingerprints`) are comma separated. Sizes are bytes.
 
 ## Network
 
@@ -21,8 +21,9 @@ comma separated. Sizes are bytes.
 |---|---|---|---|
 | `-listen` | `MUMBLE_NEO_LISTEN` | `:8443` | host:port for HTTPS (TCP) **and** HTTP/3 + WebTransport (UDP). Both protocols use the same number. |
 | `-public-url` | `MUMBLE_NEO_PUBLIC_URL` | derived from the request `Host` | Base URL advertised in `/api/v1/info` (the WebTransport URL is this + `/neo/v1`). Must be `https://`. Set it when clients reach the server under a name or port the request does not show. |
-| `-allowed-origins` | `MUMBLE_NEO_ALLOWED_ORIGINS` | same host only | Extra page Origins (`scheme://host[:port]`) allowed to open a WebTransport session, for a web client hosted elsewhere. |
+| `-allowed-origins` | `MUMBLE_NEO_ALLOWED_ORIGINS` | same host only | Extra page Origins (`scheme://host[:port]`) allowed to open a WebTransport session or relay WebSocket, for a web client hosted elsewhere. |
 | `-allow-any-origin` | `MUMBLE_NEO_ALLOW_ANY_ORIGIN` | `false` | Skip the Origin check. Development only: any web page could then connect on a visitor's behalf. |
+| `-trusted-proxies` | `MUMBLE_NEO_TRUSTED_PROXIES` | none | Reverse proxies (IP addresses or CIDRs, e.g. `192.168.1.20,10.0.0.0/8`) in front of the HTTPS port. For a WebSocket relay connection from one of them, the client address (bans, rate limits) is the right-most `X-Forwarded-For` entry that is not a trusted proxy, and its `X-Forwarded-Host` stands in for `Host` (Origin check, handshake authority). Without it both headers are ignored. See [deployment.md](deployment.md#behind-a-reverse-proxy). |
 
 ## Storage
 
@@ -160,10 +161,10 @@ Not configurable, listed for operators:
 
 | What | Value |
 |---|---|
-| QUIC idle timeout / keepalive | 30 s / 10 s |
+| QUIC and relay idle timeout / keepalive | 30 s / 10 s |
 | Session without any control message | removed after 60 s (`TIMEOUT`); clients ping every few seconds |
 | Handshake deadlines | Hello within 5 s, Authenticate within 10 s |
-| WebTransport CONNECTs per client IP | 2/s, burst 10 (HTTP 429 beyond) |
+| WebTransport CONNECTs and relay upgrades per client IP (one shared bucket) | 2/s, burst 10 (HTTP 429 beyond) |
 | Sessions still in the handshake | 100 (HTTP 503 beyond) |
 | Control frame | 256 KiB |
 | Voice datagram | 1000 bytes (larger frames use the fallback stream) |

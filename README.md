@@ -18,7 +18,8 @@ browser (web client)                            mumble-neo (one Go binary, :8443
   AudioContext + worklets ◄─ MessagePort ─►       UDP  HTTP/3 + WebTransport at /neo/v1
   engine worker                                        control stream (protobuf)
     WebTransport session ════════ QUIC ═════════►      voice datagrams (Opus)
-    WebCodecs Opus encoder / decoders                  blob streams (avatars, comments, attachments)
+    (fallback: WebSocket ──── TCP ─► /neo/v1/ws)       blob streams (avatars, comments, attachments)
+    WebCodecs Opus encoder / decoders
                                                    state actor ─► voice router (lock-free hot path)
                                                    SQLite in <data-dir>/neo.db
 ```
@@ -26,7 +27,12 @@ browser (web client)                            mumble-neo (one Go binary, :8443
 - **One transport.** Everything rides one QUIC connection per browser, opened
   with WebTransport: a control stream (length-delimited protobuf), voice as
   QUIC datagrams (with a stream fallback), and short-lived streams for blobs.
-  No WebSocket, no WebRTC, no TURN.
+  No WebRTC, no TURN.
+- **A relay when UDP cannot get through.** If QUIC cannot reach the server
+  (UDP blocked, a TCP-only reverse proxy, a browser without WebTransport),
+  the client carries the same session over one WebSocket on the page's own
+  HTTPS origin (`/neo/v1/ws`), which passes through any HTTPS proxy. QUIC is
+  always tried first; the relay is a fallback, not a second protocol.
 - **One server.** The Go server owns all state: channels, users, ACLs, groups,
   registrations, bans, blobs. A single actor goroutine applies every change
   and publishes an immutable routing snapshot; the voice path forwards Opus
@@ -109,11 +115,12 @@ on a remote or headless box and browse from another machine on the LAN, open
 fake engine, and use `make dev` (HTTPS on :8443) to test against the real
 server.
 
-### UDP is required
+### UDP is the fast path
 
-The session, voice included, is HTTP/3 over **UDP**; there is no TCP
-fallback by design. The page loads over TCP, so a network that blocks UDP
-shows the page but cannot join. Open the port for both protocols.
+The session, voice included, is HTTP/3 over **UDP**. When UDP cannot reach
+the server the client falls back to the WebSocket relay over the same TCP
+port the page came from: it works, but voice then rides TCP, where one lost
+packet delays everything behind it. Open the port for both protocols.
 
 ### Certificates
 

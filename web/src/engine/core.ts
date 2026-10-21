@@ -896,7 +896,7 @@ export class EngineCore {
   stats(): EngineStats {
     const l = this.net.linkStats()
     const out: EngineStats = {
-      transport: 'webtransport',
+      transport: this.net.path(),
       connected: this.net.status().phase === 'connected',
       datagramsSent: l.datagramsSent,
       datagramsRecv: l.datagramsRecv,

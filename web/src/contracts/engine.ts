@@ -33,6 +33,11 @@ export interface ConnectOptions {
   linkCode?: string
   /** Access tokens (#token groups). */
   tokens?: string[]
+  /**
+   * Debug: dial only this path (the page's ?transport=quic|relay). Default:
+   * QUIC first, the relay as the fallback.
+   */
+  transport?: TransportPath
 }
 
 export type GateMode = 'vad' | 'ptt' | 'ptt-mute'
@@ -129,8 +134,12 @@ export interface PlayoutSettings {
   maxMs: number
 }
 
+/** Which path the session rides: QUIC (WebTransport, UDP) or the WebSocket relay (TCP). */
+export type TransportPath = 'quic' | 'relay'
+
 export interface EngineStats {
-  transport: 'webtransport'
+  /** The live (or last) session's path. */
+  transport: TransportPath
   connected: boolean
   /** Control stream Ping round trip, ms. */
   rttMs?: number

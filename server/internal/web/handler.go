@@ -16,6 +16,9 @@ import (
 // mirrors transport.SessionPath (this package does not import transport).
 const SessionPath = "/neo/v1"
 
+// RelayPath is the WebSocket relay endpoint, mirroring transport.RelayPath.
+const RelayPath = "/neo/v1/ws"
+
 // ProtocolVersion is the wire major version in /api/v1/info.
 const ProtocolVersion = 1
 
@@ -36,6 +39,9 @@ func NewHandler(opts Options) (http.Handler, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", h.health)
 	mux.HandleFunc("/api/v1/info", h.info)
+	if opts.Relay != nil {
+		mux.Handle(RelayPath, opts.Relay)
+	}
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 	})
@@ -116,6 +122,9 @@ func (h *handler) buildInfo(r *http.Request) Info {
 			CertHashes: []string{},
 		},
 	}
+	if h.opts.Relay != nil {
+		info.Relay = &RelayInfo{URL: RelayPath}
+	}
 	if h.opts.Certs != nil {
 		for _, d := range h.opts.Certs.Hashes() {
 			info.WebTransport.CertHashes = append(info.WebTransport.CertHashes, base64.StdEncoding.EncodeToString(d[:]))
@@ -182,13 +191,14 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, name string)
 // workers and audio worklets come from the build (the engine worker is a
 // same-origin module; blob: stays allowed for workers only), blobs fetched
 // from a server render only as images or media, and connect-src allows any
-// https: origin because the client fetches /api/v1/info from, and opens
-// WebTransport sessions to, servers other than this one. No inline script or
+// https: and wss: origin because the client fetches /api/v1/info from, and
+// opens WebTransport sessions and relay WebSockets to, servers other than
+// this one ('self' alone does not cover wss: in every browser). No inline script or
 // style: React sets styles through the CSSOM, which style-src does not govern.
 // 'wasm-unsafe-eval' lets the engine worker compile RNNoise's WebAssembly (a
 // same-origin asset); it allows WebAssembly compilation only, not JS eval.
 const contentSecurityPolicy = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; " +
-	"connect-src 'self' https:; img-src 'self' blob: data:; media-src 'self' blob:; " +
+	"connect-src 'self' https: wss:; img-src 'self' blob: data:; media-src 'self' blob:; " +
 	"style-src 'self'; frame-ancestors 'self'; base-uri 'none'; object-src 'none'; form-action 'self'"
 
 func securityHeaders(h http.Header) {

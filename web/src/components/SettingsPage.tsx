@@ -27,6 +27,7 @@ import {
   type Settings,
 } from '../settings/store'
 import { useSettings } from '../settings/useSettings'
+import { pathLabel } from './UserTile'
 
 type SetFn = <K extends keyof Settings>(key: K, value: Settings[K]) => void
 interface CommonProps {
@@ -625,8 +626,19 @@ function ConnectionSection({ onReset }: { onReset: () => void }) {
   const [forgot, setForgot] = useState(false)
   return (
     <Section id="connection" title="Connection" desc="What the session negotiated. Read from the session, never stored.">
-      <Row readOnly label="Transport" hint="Control, voice and blobs all ride one QUIC connection.">
-        <span className="readonly-value">webtransport{stats?.fallbackStream ? ' (stream fallback)' : ''}</span>
+      <Row
+        readOnly
+        label="Transport"
+        hint={
+          stats?.transport === 'relay'
+            ? 'UDP did not reach the server, so control, voice and blobs ride one WebSocket over HTTPS. Every reconnect tries QUIC first.'
+            : 'Control, voice and blobs all ride one QUIC connection.'
+        }
+      >
+        <span className="readonly-value">
+          {pathLabel(stats?.transport ?? 'quic')}
+          {stats?.fallbackStream ? ' (stream fallback)' : ''}
+        </span>
       </Row>
       <Row readOnly label="Codec" hint="Encoded and decoded in the browser by WebCodecs; never re-encoded on the way.">
         <span className="readonly-value">opus 20 ms</span>

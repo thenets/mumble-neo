@@ -298,6 +298,13 @@ session and deliberately **not** stored. A stored copy could contradict what the
 session actually negotiated — WebTransport datagrams, or the voice stream
 fallback when datagrams are unavailable — and that mismatch would be silent.
 
+Transport reads **QUIC** or **Relay (TCP)**. The relay is the WebSocket
+fallback the client takes when UDP cannot reach the server; it works, but voice
+then rides TCP, so the voice bar treats it as a quality warning like the stream
+fallback: an amber dot and `connected · relay · 18 ms` (the ≤ 560px tier drops
+"connected" and keeps `relay · 18 ms`). The tooltip and the Transport row's
+hint say why. QUIC adds nothing to the line: the normal path needs no label.
+
 ### Rows that are explanations, not controls
 
 A control that cannot work is worse than no control: it invites a bug report that

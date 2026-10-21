@@ -68,6 +68,44 @@ describe('info', () => {
     expect(errOf(() => parseInfo(body())).error).toMatchObject({ code: 'protocol-error', field: 'address' })
   })
 
+  it('has no relay when the server advertises none (older servers)', () => {
+    expect(parseInfo(good()).relayUrl).toBeUndefined()
+  })
+
+  it('resolves relay.url against the info URL and swaps https for wss', () => {
+    const base = 'https://voice.example.com/api/v1/info'
+    const b = { ...good(), relay: { url: '/neo/v1/ws' } }
+    // The page's TCP origin, not the QUIC address in webtransport.url.
+    expect(parseInfo(b, base).relayUrl).toBe('wss://voice.example.com/neo/v1/ws')
+    expect(parseInfo(b, 'https://192.168.1.10:8443/api/v1/info').relayUrl).toBe('wss://192.168.1.10:8443/neo/v1/ws')
+    expect(parseInfo({ ...b, relay: { url: 'ws' } }, 'https://h:1/x/api/v1/info').relayUrl).toBe('wss://h:1/x/api/v1/ws')
+    expect(parseInfo({ ...b, relay: { url: 'https://other.test/r' } }, base).relayUrl).toBe('wss://other.test/r')
+    expect(parseInfo({ ...b, relay: { url: 'wss://other.test/r' } }, base).relayUrl).toBe('wss://other.test/r')
+  })
+
+  it('takes only a TLS relay: ws: and http: are ignored', () => {
+    const b = { ...good(), relay: { url: '/neo/v1/ws' } }
+    // A page served over plain http (the Vite dev server) gets no relay.
+    expect(parseInfo(b, 'http://localhost:5173/api/v1/info').relayUrl).toBeUndefined()
+    expect(parseInfo({ ...b, relay: { url: 'ws://h.test/neo/v1/ws' } }, 'https://h:1/api/v1/info').relayUrl).toBeUndefined()
+    expect(parseInfo({ ...b, relay: { url: 'http://h.test/neo/v1/ws' } }, 'https://h:1/api/v1/info').relayUrl).toBeUndefined()
+  })
+
+  it.each([
+    ['not an object', 'ws'],
+    ['no url', {}],
+    ['url not a string', { url: 3 }],
+    ['empty url', { url: '' }],
+    ['another scheme', { url: 'ftp://x/neo/v1/ws' }],
+  ])('ignores an unusable relay (%s) instead of failing', (_, relay) => {
+    expect(parseInfo({ ...good(), relay }, 'https://h:1/api/v1/info').relayUrl).toBeUndefined()
+  })
+
+  it('fetchInfo resolves the relay against the address it fetched', async () => {
+    const f: FetchLike = async () => ({ ok: true, status: 200, json: async () => ({ ...good(), relay: { url: '/neo/v1/ws' } }) })
+    expect((await fetchInfo('voice.example.com', { fetch: f })).relayUrl).toBe('wss://voice.example.com/neo/v1/ws')
+  })
+
   it('decodes strict base64 only', () => {
     expect(decodeBase64('AAEC')).toEqual(Uint8Array.of(0, 1, 2))
     expect(decodeBase64('AAE')).toBeNull()

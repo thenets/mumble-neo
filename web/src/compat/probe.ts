@@ -1,5 +1,7 @@
 // What this browser can do. Hard requirements fail to the UnsupportedScreen;
 // a missing Opus encoder only means listen-only (you can hear, not talk).
+// WebTransport is not one of them: without it (or without its datagrams) the
+// client connects over the WebSocket relay, so only having neither fails.
 // The probe reads everything off an injectable global so it is testable in
 // Node.
 
@@ -18,6 +20,7 @@ type Codecs = {
 export interface ProbeEnv {
   isSecureContext?: boolean
   WebTransport?: unknown
+  WebSocket?: unknown
   AudioWorkletNode?: unknown
   AudioEncoder?: Codecs
   AudioDecoder?: Codecs
@@ -39,8 +42,10 @@ async function supported(codec: Codecs | undefined, config: Record<string, unkno
 export async function probeCompat(env: ProbeEnv = globalThis as unknown as ProbeEnv): Promise<CompatReport> {
   const missing: string[] = []
   if (!env.isSecureContext) missing.push('a secure context (HTTPS)')
-  if (typeof env.WebTransport !== 'function') missing.push('WebTransport')
-  else if (!('datagrams' in (env.WebTransport as { prototype: object }).prototype)) missing.push('WebTransport datagrams')
+  const quic = typeof env.WebTransport === 'function' && 'datagrams' in (env.WebTransport as { prototype: object }).prototype
+  if (!quic && typeof env.WebSocket !== 'function') {
+    missing.push(typeof env.WebTransport === 'function' ? 'WebTransport datagrams or WebSocket' : 'WebTransport or WebSocket')
+  }
   if (typeof env.AudioWorkletNode !== 'function') missing.push('AudioWorklet')
   if (!env.crypto?.subtle) missing.push('Web Crypto')
   if (!env.indexedDB) missing.push('IndexedDB')
