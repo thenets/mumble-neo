@@ -518,6 +518,40 @@ strike rule ends a share the sharer also gets an unsolicited
 `Result{CODE_INVALID_ARGUMENT}` (`req` 0). Subscriptions end when the share
 ends or the viewer leaves the channel.
 
+### Share modes (client behaviour)
+
+The wire carries no mode: a share's mode is visible only as its declared
+`framerate`, and the server checks nothing but `1..max_fps` (it never relates
+`ts_us` or the number of frames to it; the bandwidth limit is the only rate
+it enforces). The web client offers two:
+
+- **High quality** declares at most 5 fps (`min(5, max_fps)`), hints the
+  encoder (and the capture track) `detail`, and may use all of
+  `max_bitrate`, so each frame gets about six times the bits of a Fast one.
+  Frames are encoded as the capture offers them, never faster than the
+  target. Under congestion it lowers the bitrate first, then the frame rate
+  (5, 3, 2, 1), and only then the resolution (a new `ScreenShareStart`).
+  Nothing is sent while the screen is still.
+- **Fast** declares 30 fps (`min(30, max_fps)`, and the capture's rate when it
+  reports 10 fps or more) and hints `motion`. It encodes on a fixed frame
+  clock: one frame every 1/30 s, the newest captured one, or the last one
+  again when the screen did not change (a still screen is sent at 30 fps too:
+  cheap VP9 inter frames), and `ts_us` is the clock's slot time, so frames are
+  evenly spaced in both time and timestamp. A slot the encoder cannot take
+  (queue or stream budget full) is lost, not caught up later. Under
+  congestion it lowers the bitrate, then the resolution, never the frame
+  rate.
+
+Switching mode mid-share is a new `ScreenShareStart` (the replace rule above:
+viewers keep watching). Viewers present the frames of a share declared at
+15 fps or more on their timestamps, behind a small adaptive playout delay
+(one frame interval to start, at most ~100 ms above the fastest recent
+frame), so that frames a path delivered in bunches (above all the TCP relay
+of section 10) are drawn evenly; a frame that is late when a newer one is due
+is skipped. A new GOP's timestamps are placed on the declared frame grid
+after the previous GOP's. Slower shares are drawn as soon as they are
+decoded.
+
 ### Video streams
 
 ```

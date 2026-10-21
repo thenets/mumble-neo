@@ -2638,6 +2638,22 @@ button.live-badge:hover {
   margin-top: 6px;
 }
 
+/* A live share's audio switch inside the mode panel: only where the voice
+   bar has no room for the share audio button (below). */
+.share-panel .share-panel-live-audio {
+  display: none;
+}
+
+@media (max-width: 400px) {
+  .share-controls [data-share-audio] {
+    display: none;
+  }
+
+  .share-panel .share-panel-live-audio {
+    display: flex;
+  }
+}
+
 /* The main column: the viewer (while watching), its splitter, then the chat. */
 .main-split {
   display: flex;

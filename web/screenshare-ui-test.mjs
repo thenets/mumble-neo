@@ -13,7 +13,9 @@
  *     Screen audio volume is the same per-sharer value); the stats overlay
  *     shows in diagnostics mode; the splitter resizes from the keyboard
  *   - the viewer closes when the share ends, and on Stop watching
- *   - your own share: the Share audio choice, live, share audio on/off, a
+ *   - your own share: the Share audio choice, the mode (High quality / Fast:
+ *     a segmented control, remembered), live, share audio on/off, the mode
+ *     button switching mode mid-share (a restart; the share stays live), a
  *     share without audio says it must restart, stop
  *   - no horizontal overflow across the responsive tiers with the viewer open
  *   - screenshots (dark and light colour schemes, wide and narrow) into $SHOTS
@@ -222,17 +224,59 @@ try {
   await panel.waitFor({ timeout: 3000 })
   const audioBox = panel.locator('input[type=checkbox]')
   check('the share panel opens with Share audio off by default', !(await audioBox.isChecked()))
+  const modeRadio = (p, m) => p.locator(`input[name=share-mode][value=${m}]`)
+  check('…and the mode as a two-option segmented control, Fast by default', (await panel.locator('fieldset.share-mode input[type=radio]').count()) === 2 && (await modeRadio(panel, 'fast').isChecked()))
+  const hintOf = () => panel.locator('[data-share-mode-hint]').innerText()
+  check('…with the chosen mode’s hint', /30 fps/.test(await hintOf()), await hintOf())
+  await panel.locator('label', { hasText: 'High quality' }).click()
+  check('High quality can be chosen; its hint follows', (await modeRadio(panel, 'quality').isChecked()) && /5 fps/.test(await hintOf()), await hintOf())
   await audioBox.check()
   await page.screenshot({ path: join(SHOTS, 'wide-dark-share-panel.png') })
   await panel.locator('.button-primary').click()
   await page.waitForFunction(() => window.__mumbleNeoFake.shareState().local.phase === 'live', null, { timeout: 5000 })
   await sleep(200)
   check('Choose screen starts a share with audio', (await shareState(page)).local.hasAudio === true)
+  st = await shareState(page)
+  check('…in High quality: 5 fps declared', st.local.mode === 'quality' && st.local.framerate === 5, JSON.stringify(st.local))
+  const selfInfo = () => fake(page, () => window.__mumbleNeoFake.snapshotUsers().find((u) => u.session === 1).screenShare)
+  check('…and the server sees 5 fps', (await selfInfo())?.framerate === 5, JSON.stringify(await selfInfo()))
+  const modeBtn = page.locator('[data-share-mode]')
+  check('the voice bar shows the active mode (HQ)', (await modeBtn.innerText()).trim() === 'HQ' && /High quality/.test((await modeBtn.getAttribute('title')) ?? ''), await modeBtn.getAttribute('title'))
+  const ownTag = page.locator('.members [data-member-session="1"] .live-badge.is-own')
+  check('…and your LIVE tag says 5 fps, high quality', /5 fps \(high quality\)/.test((await ownTag.getAttribute('title')) ?? ''), await ownTag.getAttribute('title'))
+  let stored = await page.evaluate(() => localStorage.getItem('mumble-neo:settings:v1'))
+  check('the mode choice is remembered', !!stored && stored.includes('"shareMode":"quality"'))
+  // Switch mid-share.
+  const firstShareId = st.local.shareId
+  await modeBtn.click()
+  const livePanel = page.locator('.share-panel[data-share-panel="live"]')
+  await livePanel.waitFor({ timeout: 3000 })
+  await sleep(250) // the latch fades in
+  check('the mode button opens the mode switch, on High quality', await modeRadio(livePanel, 'quality').isChecked())
+  const bgOf = (l) => l.evaluate((el) => getComputedStyle(el).backgroundColor)
+  const autoBg = await bgOf(page.locator('.user-tile .control', { hasText: 'Auto' }))
+  check('…and reads as expanded while open (latched like Auto)', (await modeBtn.getAttribute('aria-expanded')) === 'true' && (await bgOf(modeBtn)) === autoBg, `${await bgOf(modeBtn)} vs ${autoBg}`)
+  check('…which says viewers keep watching', /viewers keep watching/.test(await livePanel.innerText()))
+  await page.screenshot({ path: join(SHOTS, 'wide-dark-share-mode-switch.png') })
+  await livePanel.locator('label', { hasText: 'Fast' }).click()
+  await page.waitForFunction(() => {
+    const l = window.__mumbleNeoFake.shareState().local
+    return l.phase === 'live' && l.mode === 'fast'
+  }, null, { timeout: 5000 })
+  await sleep(200)
+  st = await shareState(page)
+  check('switching to Fast restarts the share at 30 fps and it stays live', st.local.phase === 'live' && st.local.framerate === 30 && st.local.shareId !== firstShareId, JSON.stringify(st.local))
+  check('…the server sees 30 fps, audio kept', (await selfInfo())?.framerate === 30 && (await selfInfo())?.hasAudio === true, JSON.stringify(await selfInfo()))
+  check('…the mode button reads Fast', (await modeBtn.innerText()).trim() === 'Fast')
+  stored = await page.evaluate(() => localStorage.getItem('mumble-neo:settings:v1'))
+  check('…and Fast is remembered', !!stored && stored.includes('"shareMode":"fast"'))
+  await livePanel.locator('.button-primary').click()
+  check('Done closes the mode switch', (await livePanel.count()) === 0)
   check('…the share button is latched', (await toggle.getAttribute('aria-pressed')) === 'true')
   check('…your own LIVE tag shows in the member list', (await page.locator('.members [data-member-session="1"] .live-badge.is-own').count()) === 1)
   const shareAudioBtn = page.locator('[data-share-audio]')
   check('…and the share audio toggle is on', (await shareAudioBtn.getAttribute('aria-pressed')) === 'true')
-  const stored = await page.evaluate(() => localStorage.getItem('mumble-neo:settings:v1'))
+  stored = await page.evaluate(() => localStorage.getItem('mumble-neo:settings:v1'))
   check('the Share audio choice is remembered', !!stored && stored.includes('"shareAudio":true'))
   await shareAudioBtn.click()
   await sleep(200)
@@ -286,12 +330,24 @@ try {
     const out = []
     for (const el of document.querySelectorAll('.viewer .control, .user-tile .control')) {
       const r = el.getBoundingClientRect()
+      // Hidden on purpose at this width (display: none) is not a small target.
+      if (r.width === 0 && r.height === 0) continue
       if (r.width < 44 || r.height < 44) out.push(`${el.getAttribute('aria-label')}:${Math.round(r.width)}x${Math.round(r.height)}`)
     }
     return out
   })
   check('viewer and voice bar controls are at least 44px on a phone', small.length === 0, small.join(', '))
   await page.screenshot({ path: join(SHOTS, 'narrow-dark-watching.png') })
+  // A phone has room for one live share button: the mode one; share audio moves into its panel.
+  check('on a phone the mode button stays and the share audio button gives way', (await modeBtn.isVisible()) && !(await shareAudioBtn.isVisible()))
+  await modeBtn.click()
+  const phonePanel = page.locator('.share-panel[data-share-panel="live"]')
+  await phonePanel.waitFor({ timeout: 3000 })
+  const phoneAudio = phonePanel.locator('.share-panel-live-audio')
+  check('…its panel carries the share audio switch (disabled: captured without audio)', (await phoneAudio.isVisible()) && (await phoneAudio.locator('input').isDisabled()))
+  await page.screenshot({ path: join(SHOTS, 'narrow-dark-share-mode-switch.png') })
+  await page.keyboard.press('Escape')
+  check('Escape closes the mode panel', (await phonePanel.count()) === 0)
   await toggle.click()
   await sleep(150)
   await toggle.click()

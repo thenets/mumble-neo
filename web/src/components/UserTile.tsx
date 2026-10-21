@@ -9,8 +9,10 @@
 // control), both remembered, and the button whose click opens the browser's
 // screen picker; while live, a second latched button turns share audio on and
 // off, and a text button names the mode ("HQ" / "Fast") and opens the same
-// panel to switch it (the share restarts; viewers keep watching). A button
-// that cannot act stays focusable (aria-disabled) and says why in its tooltip.
+// panel to switch it (the share restarts; viewers keep watching). Below
+// 400px there is no room for both live buttons: the share audio button gives
+// way and its switch moves into that panel. A button that cannot act stays
+// focusable (aria-disabled) and says why in its tooltip.
 
 import { useEffect, useRef, useState } from 'react'
 import type { User } from '../contracts/domain'
@@ -302,7 +304,15 @@ function ShareControls({ self }: { self: User }) {
         />
       ) : null}
       {panel === 'live' && liveMode ? (
-        <SharePanel live mode={liveMode} onMode={(m) => void setSharingMode(engine, m)} onClose={() => setPanel(null)} />
+        <SharePanel
+          live
+          mode={liveMode}
+          onMode={(m) => void setSharingMode(engine, m)}
+          onClose={() => setPanel(null)}
+          {...(own.phase === 'live'
+            ? { liveAudio: { on: own.hasAudio, captured: own.audioCaptured, onToggle: (on: boolean) => void setSharingAudio(engine, on) } }
+            : {})}
+        />
       ) : null}
     </div>
   )
@@ -317,6 +327,8 @@ export interface SharePanelProps {
   onClose: () => void
   /** Before a share: opens the browser's picker. */
   onStart?: () => void
+  /** A live share's audio switch (shown only where the voice bar has no room for its own button). */
+  liveAudio?: { on: boolean; captured: boolean; onToggle: (on: boolean) => void }
 }
 
 const MODES: ShareMode[] = ['quality', 'fast']
@@ -325,7 +337,7 @@ const MODES: ShareMode[] = ['quality', 'fast']
  * Before a share: Share audio, the mode, and the button that opens the
  * browser's picker. While live: the mode, switched at once.
  */
-export function SharePanel({ live = false, shareAudio = false, mode, onMode, onClose, onStart }: SharePanelProps) {
+export function SharePanel({ live = false, shareAudio = false, mode, onMode, onClose, onStart, liveAudio }: SharePanelProps) {
   const ref = useRef<HTMLDivElement>(null)
   const close = useRef(onClose)
   close.current = onClose
@@ -369,6 +381,22 @@ export function SharePanel({ live = false, shareAudio = false, mode, onMode, onC
           {live ? ' Switching restarts the share; viewers keep watching.' : ''}
         </span>
       </fieldset>
+      {live && liveAudio ? (
+        <label className="checkbox share-panel-audio share-panel-live-audio">
+          <input
+            type="checkbox"
+            checked={liveAudio.on}
+            disabled={!liveAudio.captured}
+            onChange={(e) => liveAudio.onToggle(e.currentTarget.checked)}
+          />
+          <span>
+            Share audio
+            <span className="share-panel-hint">
+              {liveAudio.captured ? 'Sent to viewers while checked.' : 'This share was started without audio: stop and share again to add it.'}
+            </span>
+          </span>
+        </label>
+      ) : null}
       {live ? null : (
         <label className="checkbox share-panel-audio">
           <input type="checkbox" checked={shareAudio} onChange={(e) => setSetting('shareAudio', e.currentTarget.checked)} />

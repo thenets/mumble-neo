@@ -11,6 +11,10 @@
 // (unless the run was started with reshape: false) the lab shares again at
 // the new shape, as the engine does on onReshape.
 //
+// mode picks the share mode as the engine does (fast: 30 fps on the frame
+// clock, a paced viewer; quality: at most 5 fps); stallMs makes the network
+// deliver in bursts, as a TCP path (the WebSocket relay) does when it stalls.
+//
 // In the real client the encoder and ShareManager live in the engine worker;
 // here they run on the main thread, which exercises the same code. The page
 // exposes window.__videoLab for lab-check.mjs.
@@ -22,7 +26,8 @@
 import type { ScreenShareInfo } from '../../contracts/domain'
 import { FrameReader } from '../../net/framing'
 import { QueuedSendStream, type VideoRecvStream, type VideoSendStream } from '../../net/transport'
-import { SCALE_STEPS, ShareEncoder, VP9_CODEC, fitDims, type RateState, type ShareEncoderStats } from '../encoder'
+import type { ShareMode } from '../../contracts/engine'
+import { SCALE_STEPS, ShareEncoder, VP9_CODEC, fitDims, modeFramerate, type RateState, type ShareEncoderStats } from '../encoder'
 import { encodeVideoChunk, encodeVideoDownHeader, readVideoChunk, readVideoUpHeader } from '../framing'
 import { ShareManager, type ViewerDebug } from '../viewers'
 
@@ -40,8 +45,12 @@ export interface LabOptions {
   noise?: boolean
   latencyMs: number
   jitterMs: number
+  /** Deliver in bursts: nothing arrives until the next multiple of stallMs (0: off). */
+  stallMs?: number
   /** Share again at a settled new source shape (default true). */
   reshape?: boolean
+  /** Default 'fast'. */
+  mode?: ShareMode
 }
 
 export interface LabState {
@@ -62,6 +71,9 @@ export interface LabState {
   /** Frames drawn on the output canvas, with the time of each (ms), last 300. */
   renderTimes: number[]
   errors: string[]
+  mode: ShareMode
+  /** Declared frame rate of the live share. */
+  framerate: number
 }
 
 type Injection = 'random' | 'empty' | 'profile1' | 'wrong-size' | 'truncated' | 'delta-as-key' | 'key-without-k' | 'valid-key'
@@ -88,6 +100,8 @@ function readOptions(): LabOptions {
     bandwidth: num('bandwidth') * 1000,
     latencyMs: num('latency'),
     jitterMs: num('jitter'),
+    stallMs: num('stall'),
+    mode: $<HTMLSelectElement>('mode').value === 'quality' ? 'quality' : 'fast',
   }
 }
 
@@ -105,6 +119,8 @@ function writeOptions(o: Partial<LabOptions>): void {
   set('bandwidth', o.bandwidth === undefined ? undefined : o.bandwidth / 1000)
   set('latency', o.latencyMs)
   set('jitter', o.jitterMs)
+  set('stall', o.stallMs)
+  if (o.mode !== undefined) $<HTMLSelectElement>('mode').value = o.mode
 }
 
 /** One GOP stream through the simulated network and server. */
@@ -147,6 +163,8 @@ class Lab {
       reshapes: 0,
       renderTimes: [],
       errors: [],
+      mode: 'fast',
+      framerate: 0,
     }
   }
 
@@ -185,7 +203,12 @@ class Lab {
     const scale = SCALE_STEPS[this.rate?.scale ?? 0] ?? 1
     const dims = fitDims(o.width, o.height, 1920, 1080, scale)
     this.encoder?.close()
-    this.info = { shareId: this.nextShareId++, codec: VP9_CODEC, width: dims.width, height: dims.height, framerate: o.fps, hasAudio: false, audioChannels: 0 }
+    const mode = o.mode ?? 'fast'
+    // o.fps is the capture's rate; the server allows 30.
+    const framerate = modeFramerate(mode, 30, o.fps)
+    this.info = { shareId: this.nextShareId++, codec: VP9_CODEC, width: dims.width, height: dims.height, framerate, hasAudio: false, audioChannels: 0 }
+    this.state.mode = mode
+    this.state.framerate = framerate
     const m = this.manager!
     if (m.has(SENDER)) m.update(SENDER, this.info)
     else m.watch(SENDER, this.info)
@@ -196,8 +219,10 @@ class Lab {
       shareId: this.info.shareId,
       width: dims.width,
       height: dims.height,
-      maxFps: o.fps,
+      maxFps: framerate,
       maxBitrate: o.bitrate,
+      mode,
+      pacing: mode === 'fast' ? 'clock' : 'gate',
       ...(this.rate ? { rate: this.rate } : {}),
       openStream: (h, budget) => this.uplink(h, budget),
       onRescale: (rate) => {
@@ -237,7 +262,7 @@ class Lab {
 
   /** Network settings that apply live. */
   retune(o: LabOptions): void {
-    this.opts = { ...this.opts, bandwidth: o.bandwidth, latencyMs: o.latencyMs, jitterMs: o.jitterMs }
+    this.opts = { ...this.opts, bandwidth: o.bandwidth, latencyMs: o.latencyMs, jitterMs: o.jitterMs, stallMs: o.stallMs ?? 0 }
     if (o.noise !== undefined) this.noise = o.noise
   }
 
@@ -365,7 +390,11 @@ class Lab {
     }
     const later = (f: () => void) => {
       const o = this.opts
-      deliverAt = Math.max(deliverAt, performance.now() + o.latencyMs + Math.random() * o.jitterMs)
+      let at = performance.now() + o.latencyMs + Math.random() * o.jitterMs
+      // A stalling TCP path: everything waits for the next burst.
+      const stall = o.stallMs ?? 0
+      if (stall > 0) at = Math.ceil(at / stall) * stall
+      deliverAt = Math.max(deliverAt, at)
       queue.push({ at: deliverAt, f })
       if (timer === null) timer = setTimeout(drain, deliverAt - performance.now())
     }
@@ -546,7 +575,7 @@ window.__videoLab = {
   quads: QUADS,
 }
 
-for (const id of ['width', 'height', 'fps', 'bitrate', 'bandwidth', 'latency', 'jitter']) {
+for (const id of ['width', 'height', 'fps', 'bitrate', 'bandwidth', 'latency', 'jitter', 'stall']) {
   const el = $<HTMLInputElement>(id)
   const out = document.getElementById(`${id}-v`)
   const show = () => {
@@ -554,7 +583,7 @@ for (const id of ['width', 'height', 'fps', 'bitrate', 'bandwidth', 'latency', '
   }
   el.addEventListener('input', () => {
     show()
-    if (['bandwidth', 'latency', 'jitter'].includes(id)) lab.retune(readOptions())
+    if (['bandwidth', 'latency', 'jitter', 'stall'].includes(id)) lab.retune(readOptions())
   })
   show()
 }
@@ -581,7 +610,13 @@ setInterval(() => {
     ['source', e ? `${e.sourceWidth}x${e.sourceHeight}${e.letterboxed ? `, ${e.letterboxed} letterboxed` : ''}` : '-'],
     ['encode fps', e ? e.fps.toFixed(1) : '-'],
     ['bitrate kbps', e ? (e.bitrate / 1000).toFixed(0) : '-'],
+    ['mode', `${s.mode} (${s.framerate} fps declared)`],
     ['target kbps / fps', e ? `${(e.targetBitrate / 1000).toFixed(0)} / ${e.targetFps}` : '-'],
+    ['bytes / frame', e ? e.bytesPerFrame.toFixed(0) : '-'],
+    ['send interval ms', e ? `${e.sendIntervalMs.toFixed(1)} ± ${e.sendJitterMs.toFixed(1)}` : '-'],
+    ['arrival interval ms', v ? `${v.arrivalIntervalMs.toFixed(1)} ± ${v.arrivalJitterMs.toFixed(1)}` : '-'],
+    ['render interval ms', v ? `${v.renderIntervalMs.toFixed(1)} ± ${v.renderJitterMs.toFixed(1)}` : '-'],
+    ['playout delay ms', v?.paced ? `${v.playoutDelayMs.toFixed(0)} (late drops ${v.lateDrops})` : 'not paced'],
     ['dropped', e?.dropped ?? '-'],
     ['keyframes', e?.keyframes ?? '-'],
     ['GOPs / resets', `${s.gops} / ${s.gopResets}`],

@@ -136,8 +136,9 @@ export class Harness {
    * @param {string} [o.voice]         fixture name (wav.mjs); none = Chromium's beep
    * @param {string[]} [o.args]        extra Chromium flags
    * @param {(page) => Promise<void>} [o.beforeGoto]  routes, extra init scripts
+   * @param {string} [o.query]         appended to the page URL (e.g. '?transport=relay')
    */
-  async open({ name, voice, args = [], beforeGoto }) {
+  async open({ name, voice, args = [], beforeGoto, query = '' }) {
     const launchArgs = [...BASE_ARGS, ...args]
     if (voice) {
       const wav = this.voices[voice]
@@ -154,7 +155,7 @@ export class Harness {
     })
     await page.addInitScript(initScript)
     if (beforeGoto) await beforeGoto(page)
-    await gotoRetrying(page, this.url)
+    await gotoRetrying(page, query ? new URL(query, this.url).href : this.url)
     await page.waitForSelector('#display-name', { timeout: this.timeout })
     const storageAtStart = await page.evaluate(() => ({ keys: Object.keys(localStorage), length: localStorage.length }))
     const peer = makePeer({ name, voice, browser, context, page, errors, storageAtStart })
@@ -166,8 +167,8 @@ export class Harness {
    * Open a browser and join through the real UI: name, optional address,
    * password and admin token, Join, then wait for the workspace.
    */
-  async join({ name, voice, args, beforeGoto, address, password, adminToken, wait = true }) {
-    const peer = await this.open({ name, voice, args, beforeGoto })
+  async join({ name, voice, args, beforeGoto, query, address, password, adminToken, wait = true }) {
+    const peer = await this.open({ name, voice, args, beforeGoto, query })
     await fillJoin(peer.page, { name, address, password: password ?? process.env.MUMBLE_PASSWORD ?? '', adminToken })
     await peer.page.click('button[type=submit]')
     if (wait) {
