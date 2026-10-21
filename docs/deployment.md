@@ -5,11 +5,13 @@ mumble-neo is one program. It serves the web client and the voice server on
 
 | Port | Protocol | What uses it |
 |---|---|---|
-| 8443/tcp | HTTPS (HTTP/1.1, HTTP/2) | loading the web page, `/api/v1/info`, `/healthz` |
+| 8443/tcp | HTTPS (HTTP/1.1, HTTP/2) | loading the web page, `/api/v1/info`, `/healthz`, and the WebSocket relay `/neo/v1/ws` |
 | 8443/udp | HTTP/3 + WebTransport (QUIC) | the session itself: control messages, voice, avatars and attachments |
 
-There is no TCP fallback. A client whose network blocks UDP to the server can
-load the page but cannot join. Open both, with the same number.
+UDP is the fast path. A client whose network blocks UDP to the server falls
+back to the WebSocket relay on the TCP port (the same session, carried over
+TCP: it works, but loss on the path delays voice instead of dropping a
+frame). Open both, with the same number.
 
 There is no database server, no TURN server and no Mumble server to run next
 to it: state is one SQLite file in the data directory.
@@ -90,24 +92,73 @@ volumes:
   mumble-neo-data:
 ```
 
-### Why there is no reverse proxy in front
+### Behind a reverse proxy
 
 mumble-neo terminates TLS itself, on TCP **and** on UDP, with the same
 certificate. A reverse proxy such as Caddy, nginx or Traefik can forward the
-HTTPS page, but not the WebTransport session: browsers open it over HTTP/3
-straight to the address in `/api/v1/info`, and proxying it would need a proxy
-that relays WebTransport (Caddy, for one, does not). Forwarding raw UDP to
-the container does not help either unless the proxy also gives up TLS on that
-port.
+HTTPS side, and since the WebSocket relay lives there too (`/neo/v1/ws`), a
+proxy now carries **everything** a client needs over TCP: the page,
+`/api/v1/info` and the whole session through the relay. What it cannot carry
+is the QUIC session: browsers open it over HTTP/3 straight to the address in
+`/api/v1/info`, and proxying it would need a proxy that relays WebTransport
+(Caddy, for one, does not). So:
 
-So give mumble-neo its own port or its own address:
+- **UDP is the fast path when the client can reach it.** `/api/v1/info`
+  advertises the QUIC address (the request's host, or `-public-url`); the
+  client tries it first and falls back to the relay through the proxy when it
+  does not answer. Publish the UDP port where clients can reach it (or not, if
+  everyone is fine on the relay).
+- **Set `-trusted-proxies`** to the proxy's address, or bans and rate limits
+  see every relay client as the proxy: with it, the server reads the client
+  address from `X-Forwarded-For` (Caddy and nginx set it), and only from
+  proxies on that list.
+- **Pass the `Host` header through** (Caddy does by default; nginx needs
+  `proxy_set_header Host $host`) and allow WebSocket upgrades. The client
+  signs the host it dialled into its handshake, and the server checks it
+  against `Host`.
+
+Caddy, forwarding to mumble-neo on another machine with a self-signed
+development certificate:
+
+```caddyfile
+voice.example.com {
+	reverse_proxy https://192.168.1.10:8443 {
+		transport http {
+			tls_insecure_skip_verify
+		}
+	}
+}
+```
+
+```sh
+mumble-neo -trusted-proxies 192.168.1.20   # the Caddy host
+```
+
+nginx needs the upgrade headers spelled out:
+
+```nginx
+location / {
+    proxy_pass https://192.168.1.10:8443;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_read_timeout 1h;
+}
+```
+
+To give QUIC clients the fast path as well, give mumble-neo its own UDP port
+or address:
 
 - **A host with nothing else on 443**: publish 443/tcp + 443/udp and use
   `-acme-domains`, as in the compose example. The URL is
-  `https://voice.example.com`.
+  `https://voice.example.com`; no proxy needed.
 - **A host where Caddy (or another proxy) already owns 443/tcp for other
-  sites**: leave the proxy alone and publish mumble-neo on another port, both
-  protocols: `-p 8443:8443/tcp -p 8443:8443/udp`. The URL is
+  sites**: either proxy `voice.example.com` through it as above (relay only,
+  unless 443/udp is free for mumble-neo with `-public-url`), or leave the
+  proxy alone and publish mumble-neo on another port, both protocols:
+  `-p 8443:8443/tcp -p 8443:8443/udp`. The URL is then
   `https://voice.example.com:8443`. Use `-tls-cert`/`-tls-key` pointing at a
   certificate the proxy already obtains for that name (mount it read-only;
   mumble-neo reloads it when the file changes), or `-acme-domains` (TLS-ALPN-01
@@ -167,8 +218,8 @@ sudo firewall-cmd --permanent --add-port=8443/tcp --add-port=8443/udp && sudo fi
 
 Plus 80/tcp if you use `-acme-http-listen :80`. Cloud security groups and
 home-router port forwards need the UDP rule as well; it is the one most often
-forgotten. A symptom of blocked UDP is a page that loads but a join that
-times out.
+forgotten. A symptom of blocked UDP is a connection status that says the
+relay (TCP) instead of QUIC: everything works, voice just rides TCP.
 
 QUIC benefits from larger UDP buffers on busy servers; quic-go logs a hint at
 start when the kernel limit is low:

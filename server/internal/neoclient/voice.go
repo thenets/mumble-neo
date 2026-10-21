@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
-	"github.com/quic-go/webtransport-go"
 
+	"github.com/mumble-neo/server/internal/transport/relaymux"
 	"github.com/mumble-neo/server/internal/voiceprobe"
 	"github.com/mumble-neo/server/internal/wire"
 )
@@ -90,7 +90,7 @@ func (c *Client) SendVoice(target uint8, seq uint16, payload []byte, flags Voice
 			return nil
 		}
 		var tooLarge *quic.DatagramTooLargeError
-		if !errors.As(err, &tooLarge) {
+		if !errors.As(err, &tooLarge) && !errors.Is(err, relaymux.ErrDatagramTooLarge) {
 			if c.isClosed() {
 				return ErrClosed
 			}
@@ -202,7 +202,7 @@ func (c *Client) readDatagrams() {
 
 // readUni serves a server-opened uni stream: 0x13 voice fallback or 0x14
 // video; an unknown kind is cancelled, as the server would.
-func (c *Client) readUni(s *webtransport.ReceiveStream) {
+func (c *Client) readUni(s recvStream) {
 	defer c.wg.Done()
 	r := readerOf(s)
 	kind, err := wire.ReadStreamKind(r)
@@ -221,10 +221,10 @@ func (c *Client) readUni(s *webtransport.ReceiveStream) {
 }
 
 // readVoiceDown serves a 0x13 stream (kind byte consumed).
-func (c *Client) readVoiceDown(s *webtransport.ReceiveStream, r *bufio.Reader) {
+func (c *Client) readVoiceDown(s recvStream, r *bufio.Reader) {
 	c.vmu.Lock()
 	if c.voiceDown == nil {
-		c.voiceDown = map[*webtransport.ReceiveStream]struct{}{}
+		c.voiceDown = map[recvStream]struct{}{}
 	}
 	c.voiceDown[s] = struct{}{}
 	c.vmu.Unlock()

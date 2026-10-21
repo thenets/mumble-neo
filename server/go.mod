@@ -3,6 +3,7 @@ module github.com/mumble-neo/server
 go 1.27.1
 
 require (
+	github.com/coder/websocket v1.8.14
 	github.com/quic-go/quic-go v0.60.0
 	github.com/quic-go/webtransport-go v0.11.1
 	golang.org/x/crypto v0.51.0

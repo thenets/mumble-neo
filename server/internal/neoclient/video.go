@@ -83,7 +83,7 @@ func (c *Client) Watch(ctx context.Context, sharer uint32, on bool) error {
 
 // VideoUp is an open 0x04 stream (one GOP).
 type VideoUp struct {
-	s *webtransport.SendStream
+	s sendStream
 }
 
 // OpenVideoUp opens a 0x04 stream and writes its header.
@@ -161,7 +161,7 @@ func (c *Client) WriteVideoGOP(shareID, gop uint32, frames ...wire.VideoFrame) (
 }
 
 // readVideoDown serves one 0x14 stream (kind byte consumed).
-func (c *Client) readVideoDown(s *webtransport.ReceiveStream, r interface {
+func (c *Client) readVideoDown(s recvStream, r interface {
 	Read([]byte) (int, error)
 	ReadByte() (byte, error)
 }) {

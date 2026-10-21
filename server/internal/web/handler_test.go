@@ -111,6 +111,35 @@ func TestInfo(t *testing.T) {
 	}
 }
 
+// With a relay handler, info advertises it as a URL relative to the info
+// URL, the same whatever -public-url says, and the handler serves it.
+func TestInfoRelay(t *testing.T) {
+	served := false
+	h := newTestHandler(t, func(o *Options) {
+		o.PublicURL = "https://quic.example.com:9443"
+		o.Relay = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			served = true
+			w.WriteHeader(http.StatusTeapot)
+		})
+	})
+	w := do(h, http.MethodGet, "/api/v1/info", "proxy.example.com")
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(raw["relay"]); got != `{"url":"/neo/v1/ws"}` {
+		t.Errorf("relay = %s", got)
+	}
+	if w := do(h, http.MethodGet, "/neo/v1/ws", "proxy.example.com"); w.Code != http.StatusTeapot || !served {
+		t.Errorf("relay path: status %d, served %v", w.Code, served)
+	}
+	// Without one there is no "relay" key (an old server, to the client).
+	w = do(newTestHandler(t, nil), http.MethodGet, "/api/v1/info", "")
+	if strings.Contains(w.Body.String(), "relay") {
+		t.Errorf("info without relay: %s", w.Body.String())
+	}
+}
+
 func TestInfoCAAndPublicURL(t *testing.T) {
 	h := newTestHandler(t, func(o *Options) {
 		o.Certs = fakeCerts{} // CA certificate: no hashes, expiry unknown
@@ -235,7 +264,7 @@ func TestSPASecurityHeaders(t *testing.T) {
 		csp := w.Header().Get("Content-Security-Policy")
 		for _, want := range []string{
 			"default-src 'self'", "script-src 'self' 'wasm-unsafe-eval'", "worker-src 'self' blob:",
-			"connect-src 'self' https:", "img-src 'self' blob: data:", "media-src 'self' blob:",
+			"connect-src 'self' https: wss:", "img-src 'self' blob: data:", "media-src 'self' blob:",
 			"style-src 'self'", "frame-ancestors 'self'", "base-uri 'none'", "object-src 'none'",
 		} {
 			if !strings.Contains(csp, want) {

@@ -42,6 +42,14 @@ const (
 // ErrServerClosed is returned by Serve and ListenAndServe after Close.
 var ErrServerClosed = http.ErrServerClosed
 
+// shutdownCode closes every session when the server shuts down.
+var shutdownCode = wire.RemoveCode(pb.RemoveReason_REMOVE_REASON_SHUTDOWN)
+
+// closer is a tracked session of either transport.
+type closer interface {
+	CloseWithError(code wire.CloseCode, msg string) error
+}
+
 type connKey struct{}
 
 // Server is the HTTP/3 + WebTransport listener.
@@ -57,8 +65,8 @@ type Server struct {
 	closed atomic.Bool
 
 	mu       sync.Mutex
-	sessions map[*session]struct{}
-	conns    map[*quic.Conn]int // live sessions per QUIC connection
+	sessions map[closer]struct{} // WebTransport and relay sessions
+	conns    map[*quic.Conn]int  // live sessions per QUIC connection
 	handlers sync.WaitGroup
 }
 
@@ -94,7 +102,7 @@ func NewServer(opts Options) (*Server, error) {
 	s := &Server{
 		opts:     opts,
 		log:      opts.Logger.With("component", "transport"),
-		sessions: map[*session]struct{}{},
+		sessions: map[closer]struct{}{},
 		conns:    map[*quic.Conn]int{},
 	}
 	if opts.ConnectRate > 0 {
@@ -175,12 +183,19 @@ func (s *Server) Addr() net.Addr {
 // longer counts against MaxUnauthenticated. Calling it more than once, or
 // with a session from elsewhere, is harmless.
 func (s *Server) Authenticated(sess Session) {
-	if ss, ok := sess.(*session); ok && ss.srv == s {
-		ss.releaseUnauth()
+	switch ss := sess.(type) {
+	case *session:
+		if ss.srv == s {
+			ss.releaseUnauth()
+		}
+	case *relaySession:
+		if ss.srv == s {
+			ss.releaseUnauth()
+		}
 	}
 }
 
-// Sessions is the number of live WebTransport sessions.
+// Sessions is the number of live sessions (WebTransport and relay).
 func (s *Server) Sessions() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -220,7 +235,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		return nil
 	}
 	s.mu.Lock()
-	live := make([]*session, 0, len(s.sessions))
+	live := make([]closer, 0, len(s.sessions))
 	for ss := range s.sessions {
 		live = append(live, ss)
 	}
@@ -228,7 +243,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	var wg sync.WaitGroup
 	for _, ss := range live {
 		wg.Go(func() {
-			_ = ss.CloseWithError(wire.RemoveCode(pb.RemoveReason_REMOVE_REASON_SHUTDOWN), "server shutting down")
+			_ = ss.CloseWithError(shutdownCode, "server shutting down")
 		})
 	}
 	done := make(chan struct{})
@@ -297,9 +312,9 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	ss := newSession(s, wts, qconn, remote, r.Host, origin, log)
-	if !s.track(ss) {
+	if !s.track(ss, qconn) {
 		ss.releaseUnauth()
-		_ = wts.CloseWithError(webtransport.SessionErrorCode(wire.RemoveCode(pb.RemoveReason_REMOVE_REASON_SHUTDOWN)), "server shutting down")
+		_ = wts.CloseWithError(webtransport.SessionErrorCode(shutdownCode), "server shutting down")
 		return
 	}
 	log.Debug("webtransport session opened", "authority", r.Host)
@@ -310,7 +325,7 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = ss.CloseWithError(wire.CloseNormal, "")
 		ss.releaseUnauth()
-		s.untrack(ss)
+		s.untrack(ss, qconn)
 		log.Debug("webtransport session ended")
 	}()
 	go ss.demuxBidi()
@@ -331,7 +346,9 @@ func (s *Server) reserveUnauth() bool {
 	}
 }
 
-func (s *Server) track(ss *session) bool {
+// track registers a live session (qconn is nil for a relay session); it
+// fails once the server is shutting down.
+func (s *Server) track(ss closer, qconn *quic.Conn) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed.Load() {
@@ -339,17 +356,17 @@ func (s *Server) track(ss *session) bool {
 	}
 	s.handlers.Add(1)
 	s.sessions[ss] = struct{}{}
-	if ss.qconn != nil {
-		s.conns[ss.qconn]++
+	if qconn != nil {
+		s.conns[qconn]++
 	}
 	return true
 }
 
-func (s *Server) untrack(ss *session) {
+func (s *Server) untrack(ss closer, qconn *quic.Conn) {
 	s.mu.Lock()
 	delete(s.sessions, ss)
 	idle := false
-	if c := ss.qconn; c != nil {
+	if c := qconn; c != nil {
 		s.conns[c]--
 		if s.conns[c] <= 0 {
 			delete(s.conns, c)
@@ -362,7 +379,7 @@ func (s *Server) untrack(ss *session) {
 		// The client normally closes the connection itself; if it does not,
 		// do it after a grace period so the server's keepalives do not hold
 		// an unused connection open forever.
-		c := ss.qconn
+		c := qconn
 		time.AfterFunc(connLinger, func() {
 			s.mu.Lock()
 			_, busy := s.conns[c]
