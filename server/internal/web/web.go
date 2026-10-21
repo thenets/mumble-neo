@@ -8,17 +8,29 @@ package web
 
 import (
 	"io/fs"
+	"net/http"
 	"time"
 )
 
 // Info is the body of GET /api/v1/info.
 type Info struct {
-	Name             string           `json:"name"`
-	Version          string           `json:"version"`
-	Protocol         int              `json:"protocol"` // always 1
-	WebTransport     WebTransportInfo `json:"webtransport"`
-	PasswordRequired bool             `json:"passwordRequired"`
-	MaxUsers         uint32           `json:"maxUsers"`
+	Name         string           `json:"name"`
+	Version      string           `json:"version"`
+	Protocol     int              `json:"protocol"` // always 1
+	WebTransport WebTransportInfo `json:"webtransport"`
+	// Relay is present when the server offers the WebSocket relay fallback.
+	Relay            *RelayInfo `json:"relay,omitempty"`
+	PasswordRequired bool       `json:"passwordRequired"`
+	MaxUsers         uint32     `json:"maxUsers"`
+}
+
+// RelayInfo tells the browser where the WebSocket relay is.
+type RelayInfo struct {
+	// URL is relative to the URL /api/v1/info was fetched from (always
+	// RelayPath): the relay lives on the TCP origin that answered, never on
+	// -public-url, which names the QUIC address. The client resolves it
+	// against the info URL and swaps https for wss.
+	URL string `json:"url"`
 }
 
 // WebTransportInfo tells the browser how to open the session.
@@ -67,6 +79,9 @@ type Options struct {
 	Sessions func() int
 	StoreOK  func() bool
 	// AltSvc, if non-empty, is sent on every response (h3=":8443").
-	AltSvc  string
+	AltSvc string
+	// Relay, if set, serves RelayPath (the WebSocket relay fallback) and
+	// /api/v1/info advertises it.
+	Relay   http.Handler
 	Started time.Time
 }

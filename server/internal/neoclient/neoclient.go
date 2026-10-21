@@ -48,9 +48,12 @@ type Options struct {
 	Tokens     []string
 	AdminToken string
 	LinkCode   string
-	// Origin is sent as the CONNECT Origin header ("" = none, like a
-	// non-browser client).
+	// Origin is sent as the CONNECT (or relay upgrade) Origin header ("" =
+	// none, like a non-browser client).
 	Origin string
+	// RelayHeader adds request headers to a relay (wss://) dial, e.g. the
+	// X-Forwarded-For a reverse proxy would add.
+	RelayHeader http.Header
 	// NoDatagrams advertises max_datagram_size 0 so voice uses the fallback
 	// streams in both directions.
 	NoDatagrams bool
@@ -151,8 +154,8 @@ func (e *CloseError) isSession() bool {
 
 func (e *CloseError) Unwrap() error { return e.Err }
 
-// IdleTimeout reports whether the QUIC connection timed out (no packets in
-// either direction for the idle period, e.g. after netimpair's Cut).
+// IdleTimeout reports whether the QUIC connection (or the relay) timed out:
+// nothing arrived for the idle period, e.g. after netimpair's Cut.
 func (e *CloseError) IdleTimeout() bool {
 	var it *quic.IdleTimeoutError
 	return errors.As(e.Err, &it)
@@ -202,15 +205,15 @@ type Client struct {
 	spki      []byte
 	fp        model.Fingerprint
 
-	dialer *webtransport.Dialer
-	sess   *webtransport.Session
-	ctrl   *webtransport.Stream
+	dialer *webtransport.Dialer // nil over the relay
+	sess   conn
+	ctrl   biStream
 	ctrlR  *wire.Reader
 	wmu    sync.Mutex // serialises control writes
 
 	vmu       sync.Mutex // guards voiceUp and voiceDown
-	voiceUp   *webtransport.SendStream
-	voiceDown map[*webtransport.ReceiveStream]struct{} // open 0x13 streams
+	voiceUp   sendStream
+	voiceDown map[recvStream]struct{} // open 0x13 streams
 
 	reqSeq atomic.Uint32
 
@@ -237,8 +240,11 @@ type Client struct {
 	probe probeSender
 }
 
-// Dial connects to a session URL (https://host:port/neo/v1), completes the
-// handshake and waits for ServerSync. ctx bounds only the dial and handshake.
+// Dial connects to a session URL, completes the handshake and waits for
+// ServerSync. ctx bounds only the dial and handshake. An https:// URL
+// (https://host:port/neo/v1) is a WebTransport session; a wss:// URL
+// (wss://host:port/neo/v1/ws) is the WebSocket relay fallback, with the
+// same behaviour above the transport.
 func Dial(ctx context.Context, rawURL string, opts Options) (*Client, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
@@ -293,28 +299,14 @@ func Dial(ctx context.Context, rawURL string, opts Options) (*Client, error) {
 	}
 	c.fp = identity.Fingerprint(c.spki)
 
-	c.dialer = &webtransport.Dialer{
-		TLSClientConfig: c.tlsConfig(),
-		QUICConfig: &quic.Config{
-			EnableDatagrams:                  true,
-			EnableStreamResetPartialDelivery: true,
-			MaxIdleTimeout:                   opts.IdleTimeout,
-			KeepAlivePeriod:                  opts.KeepAlive,
-			InitialStreamReceiveWindow:       opts.StreamReceiveWindow,
-			MaxStreamReceiveWindow:           opts.StreamReceiveWindow,
-		},
+	var sess conn
+	if u.Scheme == "wss" {
+		sess, err = c.dialRelay(ctx, rawURL)
+	} else {
+		sess, err = c.dialQUIC(ctx, rawURL)
 	}
-	hdr := http.Header{}
-	if opts.Origin != "" {
-		hdr.Set("Origin", opts.Origin)
-	}
-	rsp, sess, err := c.dialer.Dial(ctx, rawURL, hdr)
 	if err != nil {
-		c.dialer.Close()
-		if rsp != nil && (rsp.StatusCode < 200 || rsp.StatusCode >= 300) {
-			return nil, &HTTPError{Status: rsp.StatusCode}
-		}
-		return nil, fmt.Errorf("neoclient: dial %s: %w", rawURL, err)
+		return nil, err
 	}
 	c.sess = sess
 

@@ -10,7 +10,6 @@ import (
 
 	"github.com/mumble-neo/server/internal/pb"
 	"github.com/mumble-neo/server/internal/wire"
-	"github.com/quic-go/webtransport-go"
 )
 
 // BlobGet fetches a blob on a 0x01 stream. A non-OK header comes back with
@@ -110,7 +109,7 @@ func (c *Client) BlobPutRaw(ctx context.Context, put *pb.BlobPut, data []byte) (
 // BlobUpload is an upload stream whose body the caller writes itself (tests
 // of slow, partial or refused uploads).
 type BlobUpload struct {
-	s *webtransport.Stream
+	s biStream
 }
 
 // BlobPutOpen opens a 0x02 stream and writes the kind byte and put.

@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
@@ -22,6 +23,7 @@ type Config struct {
 	PublicURL      string   // -public-url: base URL advertised in /api/v1/info (default: derived from the request Host)
 	AllowedOrigins []string // -allowed-origins: Origins allowed to open a WebTransport session (comma separated)
 	AllowAnyOrigin bool     // -allow-any-origin: skip the Origin check (development only)
+	TrustedProxies []string // -trusted-proxies: reverse proxies (CIDRs/IPs) whose X-Forwarded-For names the relay client
 
 	// Storage.
 	DataDir string // -data-dir: directory for neo.db, dev certificates and the ACME cache
@@ -142,6 +144,7 @@ func (c *Config) RegisterFlags(fs *flag.FlagSet) {
 	fs.StringVar(&c.PublicURL, "public-url", c.PublicURL, "base URL advertised to clients (default: derived from the request Host)")
 	fs.Var((*listValue)(&c.AllowedOrigins), "allowed-origins", "comma-separated Origins allowed to connect (default: same host only)")
 	fs.BoolVar(&c.AllowAnyOrigin, "allow-any-origin", c.AllowAnyOrigin, "accept any Origin (development only)")
+	fs.Var((*listValue)(&c.TrustedProxies), "trusted-proxies", "comma-separated reverse proxy addresses or CIDRs whose X-Forwarded-For is believed for relay clients (default: none)")
 	fs.StringVar(&c.DataDir, "data-dir", c.DataDir, "directory for neo.db, development certificates and the ACME cache")
 
 	fs.StringVar(&c.TLSCert, "tls-cert", c.TLSCert, "PEM certificate chain (reloaded on SIGHUP or change)")
@@ -243,6 +246,11 @@ func (c *Config) Validate() error {
 		u, err := url.Parse(o)
 		if err != nil || u.Scheme == "" || u.Host == "" || (u.Path != "" && u.Path != "/") {
 			bad("-allowed-origins: %q is not an origin (scheme://host[:port])", o)
+		}
+	}
+	for _, p := range c.TrustedProxies {
+		if !isAddrOrPrefix(p) {
+			bad("-trusted-proxies: %q is not an IP address or CIDR", p)
 		}
 	}
 	if c.DataDir == "" {
@@ -349,6 +357,14 @@ func (c *Config) Welcome() (string, error) {
 // CompileFull compiles expr anchored so it must match the whole string.
 func CompileFull(expr string) (*regexp.Regexp, error) {
 	return regexp.Compile(`^(?:` + expr + `)$`)
+}
+
+func isAddrOrPrefix(s string) bool {
+	if _, err := netip.ParsePrefix(s); err == nil {
+		return true
+	}
+	_, err := netip.ParseAddr(s)
+	return err == nil
 }
 
 func isFingerprint(s string) bool {
