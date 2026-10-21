@@ -1,10 +1,12 @@
 package transport
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -67,7 +69,7 @@ func (s *Server) serveRelay(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "server busy", http.StatusServiceUnavailable)
 		return
 	}
-	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+	ws, err := websocket.Accept(lowatWriter{w}, r, &websocket.AcceptOptions{
 		Subprotocols: []string{RelaySubprotocol},
 		// The Origin was checked above, by the same policy as WebTransport.
 		InsecureSkipVerify: true,
@@ -353,15 +355,14 @@ func (s *relaySession) OpenUniStream(kind wire.StreamKind) (SendStream, error) {
 	return relaySend{str}, nil
 }
 
-// SendDatagram implements Session: like QUIC's, it queues and never blocks;
-// the relay's datagram limit is relaymux.MaxDatagramSize.
+// SendDatagram implements Session: like QUIC's, it queues and never blocks
+// (a backed-up relay drops its oldest datagrams instead); the relay's
+// datagram limit is relaymux.MaxDatagramSize.
 func (s *relaySession) SendDatagram(b []byte) error {
 	err := s.mux.SendDatagram(b)
 	switch {
 	case err == nil:
 		return nil
-	case errors.Is(err, relaymux.ErrDatagramDropped):
-		return ErrDatagramDropped
 	case errors.Is(err, relaymux.ErrDatagramTooLarge):
 		return ErrDatagramTooLarge
 	}
@@ -427,3 +428,18 @@ func (r relayRecv) CancelRead(c StreamErrorCode) { r.ReceiveStream.CancelRead(ui
 type relaySend struct{ *relaymux.SendStream }
 
 func (w relaySend) CancelWrite(c StreamErrorCode) { w.SendStream.CancelWrite(uint32(c)) }
+
+// lowatWriter hands websocket.Accept the hijacked connection with
+// TCP_NOTSENT_LOWAT set (relaymux.SetNotSentLowat), so stream data does not
+// pile up in the kernel ahead of voice.
+type lowatWriter struct{ http.ResponseWriter }
+
+func (w lowatWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	c, brw, err := http.NewResponseController(w.ResponseWriter).Hijack()
+	if err == nil {
+		relaymux.SetNotSentLowat(c)
+	}
+	return c, brw, err
+}
+
+func (w lowatWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }

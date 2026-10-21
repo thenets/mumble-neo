@@ -34,6 +34,19 @@ export class NetError extends Error {
   }
 }
 
+/**
+ * What an aborted connection attempt rejects with (a DOMException named
+ * AbortError, like fetch): never a NetError, so it is not mistaken for the
+ * server being unreachable.
+ */
+export function abortError(): Error {
+  return new DOMException('The connection attempt was aborted.', 'AbortError')
+}
+
+export function isAbortError(e: unknown): boolean {
+  return typeof e === 'object' && e !== null && (e as { name?: unknown }).name === 'AbortError'
+}
+
 /** Wrap anything thrown into a ClientError (fallback for unknown throws). */
 export function toClientError(e: unknown, fallback: ClientError): ClientError {
   if (e instanceof NetError) return e.error
@@ -90,9 +103,10 @@ export function resolveRelayUrl(relay: unknown, base?: string): string | undefin
   } catch {
     return undefined
   }
+  // TLS only: the relay carries the signed handshake, so a ws:/http: URL is
+  // ignored (QUIC alone, as against a server without a relay).
   if (u.protocol === 'https:') u.protocol = 'wss:'
-  else if (u.protocol === 'http:') u.protocol = 'ws:'
-  if (u.protocol !== 'wss:' && u.protocol !== 'ws:') return undefined
+  if (u.protocol !== 'wss:') return undefined
   u.hash = ''
   return u.href
 }

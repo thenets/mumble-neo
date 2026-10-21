@@ -11,7 +11,7 @@
 import type { TransportPath } from '../contracts/engine'
 import { errorFromClose, type ClientError } from '../contracts/errors'
 import { FrameError, FrameReader, MAX_FALLBACK_FRAME, MAX_FRAME, encodeFrame } from './framing'
-import { NetError, type ServerInfo } from './info'
+import { NetError, abortError, isAbortError, type ServerInfo } from './info'
 
 export const STREAM_CONTROL = 0x00
 export const STREAM_BLOB_GET = 0x01
@@ -175,6 +175,8 @@ export interface OpenSessionOptions {
 
 /** Open the real WebTransport session for info. Throws NetError. */
 export async function openSession(info: ServerInfo, opts: OpenSessionOptions = {}): Promise<Transport> {
+  // Aborted before it started: never open a QUIC connection at all.
+  if (opts.signal?.aborted) throw abortError()
   const WT = opts.WebTransport ?? (globalThis as { WebTransport?: typeof WebTransport }).WebTransport
   if (!WT) {
     throw new NetError({ code: 'unsupported', message: 'This browser does not support WebTransport.', retriable: false })
@@ -210,6 +212,7 @@ export async function openSession(info: ServerInfo, opts: OpenSessionOptions = {
     ])
   } catch {
     abort()
+    if (opts.signal?.aborted) throw abortError()
     const untrusted = info.certHashes.length === 0
     throw new NetError({
       code: 'unreachable',
@@ -227,9 +230,11 @@ export async function openSession(info: ServerInfo, opts: OpenSessionOptions = {
   try {
     const bidi = await wt.createBidirectionalStream()
     const control = await startStream(bidi, STREAM_CONTROL)
+    if (opts.signal?.aborted) throw abortError()
     return new WebTransportSession(wt, control, closed, authorityOfUrl(info.url), 'quic')
-  } catch {
+  } catch (e) {
     abort()
+    if (isAbortError(e) || opts.signal?.aborted) throw abortError()
     throw new NetError({ ...LOST, message: 'The server closed the connection during setup.' })
   }
 }

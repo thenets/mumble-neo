@@ -50,6 +50,9 @@ type Listening struct {
 	// QUICCerts is the certificate source of the QUIC listener (its Hashes
 	// are what /api/v1/info publishes).
 	QUICCerts certs.Source
+	// TCPCerts is the certificate source of the HTTPS listener (which also
+	// serves the WebSocket relay).
+	TCPCerts certs.Source
 	// Backend is what the BackendFactory returned (tests reach the session
 	// manager through it, e.g. for the admin bootstrap token).
 	Backend Backend
@@ -185,7 +188,7 @@ func Run(ctx context.Context, cfg config.Config, newBackend BackendFactory, ro R
 
 	logListening(log, cfg, port)
 	if ro.Ready != nil {
-		ro.Ready(Listening{TCP: tcpLn.Addr(), UDP: udpConn.LocalAddr(), QUICCerts: quicCerts, Backend: backend})
+		ro.Ready(Listening{TCP: tcpLn.Addr(), UDP: udpConn.LocalAddr(), QUICCerts: quicCerts, TCPCerts: tcpCerts, Backend: backend})
 	}
 
 	var runErr error

@@ -149,6 +149,27 @@ describe('openSession', () => {
     expect(t.sendDatagram(new Uint8Array(1))).toBe(false)
   })
 
+  it('opens no QUIC connection for an already aborted signal', async () => {
+    const before = FakeWT.last
+    const ctl = new AbortController()
+    ctl.abort()
+    await expect(openSession(INFO, { WebTransport: WT, signal: ctl.signal })).rejects.toMatchObject({ name: 'AbortError' })
+    expect(FakeWT.last).toBe(before)
+  })
+
+  it('an abort while connecting closes the session and rejects as an abort', async () => {
+    const ctl = new AbortController()
+    const p = openSession(INFO, { WebTransport: WT, signal: ctl.signal })
+    const wt = FakeWT.last
+    let closed = false
+    void wt.closed.then(() => (closed = true))
+    ctl.abort()
+    await flush()
+    expect(closed).toBe(true)
+    wt.fail() // a real WebTransport's ready rejects once closed
+    await expect(p).rejects.toMatchObject({ name: 'AbortError' })
+  })
+
   it('skips an oversize fallback body and keeps reading the stream', async () => {
     const p = openSession(INFO, { WebTransport: WT })
     const wt = FakeWT.last

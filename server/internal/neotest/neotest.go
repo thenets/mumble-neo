@@ -21,6 +21,8 @@ package neotest
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -84,6 +86,9 @@ type Server struct {
 	// CertHashes pin the QUIC certificate (pass to neoclient). They change
 	// on Restart: the development QUIC certificate is generated per start.
 	CertHashes [][32]byte
+	// RelayCertHashes pin the HTTPS certificate the relay is served with
+	// (the self-signed development one; pass to neoclient).
+	RelayCertHashes [][32]byte
 	// AdminToken is the admin bootstrap token armed at the first start
 	// ("" once spent or when the database was not fresh at this start).
 	AdminToken string
@@ -198,6 +203,10 @@ func (s *Server) start(listen string) error {
 	s.RelayURL = "wss://" + s.Addr + "/neo/v1/ws"
 	s.InfoURL = s.BaseURL + "/api/v1/info"
 	s.CertHashes = l.QUICCerts.Hashes()
+	s.RelayCertHashes = nil
+	if c, err := l.TCPCerts.GetCertificate(&tls.ClientHelloInfo{}); err == nil && len(c.Certificate) > 0 {
+		s.RelayCertHashes = [][32]byte{sha256.Sum256(c.Certificate[0])}
+	}
 	if tok := s.bootstrapTokenLocked(); tok != "" {
 		s.AdminToken = tok
 	}
@@ -296,6 +305,9 @@ func (s *Server) ClientOptions(t testing.TB, name string, base ...neoclient.Opti
 	}
 	if len(o.CertHashes) == 0 && o.RootCAs == nil && !o.InsecureSkipVerify {
 		o.CertHashes = append([][32]byte(nil), s.CertHashes...)
+	}
+	if len(o.RelayCertHashes) == 0 && o.RootCAs == nil && !o.InsecureSkipVerify {
+		o.RelayCertHashes = append([][32]byte(nil), s.RelayCertHashes...)
 	}
 	if o.Origin == "" {
 		o.Origin = s.BaseURL

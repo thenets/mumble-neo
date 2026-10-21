@@ -9,12 +9,14 @@
 //     (an older server): QUIC alone, exactly as before the relay existed.
 //   - Both failed: one retriable error that says both were tried, never the
 //     QUIC-only message (UDP being blocked is the case the relay is for).
+//   - Aborted (signal): rejects with an AbortError at once, starts nothing
+//     more, and closes whatever still connects.
 //
 // Stateless: every (re)connect tries QUIC again first, so a network that
 // regains UDP goes back to QUIC on the next reconnect.
 
 import type { TransportPath } from '../contracts/engine'
-import { NetError, type ServerInfo } from './info'
+import { NetError, abortError, type ServerInfo } from './info'
 import { openRelay } from './relay'
 import { openSession, type Transport } from './transport'
 
@@ -47,6 +49,7 @@ export function dialServer(info: ServerInfo, opts: DialOptions = {}): Promise<Tr
   const outer = opts.signal ?? new AbortController().signal
   const hasWT = opts.hasWebTransport ?? typeof (globalThis as { WebTransport?: unknown }).WebTransport === 'function'
   const hasRelay = info.relayUrl !== undefined
+  if (outer.aborted) return Promise.reject(abortError())
   if (opts.only === 'relay' || (opts.only !== 'quic' && !hasWT && hasRelay)) return relay(info, outer)
   if (opts.only === 'quic' || !hasRelay) return quic(info, outer)
 
@@ -62,11 +65,13 @@ export function dialServer(info: ServerInfo, opts: DialOptions = {}): Promise<Tr
     let tieTimer: ReturnType<typeof setTimeout> | undefined
 
     const onAbort = () => {
+      if (settled) return
+      finish()
       qCtl.abort()
       rCtl.abort()
+      reject(abortError())
     }
-    if (outer.aborted) onAbort()
-    else outer.addEventListener('abort', onAbort)
+    outer.addEventListener('abort', onAbort)
 
     const finish = () => {
       settled = true

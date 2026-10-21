@@ -50,17 +50,34 @@ const (
 	// relay behaves like a QUIC path with a 1200-byte datagram limit.
 	MaxDatagramSize = 1200
 
-	// recvLimit caps a stream's unread bytes; the peer passing it is a
-	// protocol error (the relay has no per-stream flow control).
-	recvLimit = 1 << 20
+	// StreamWindow is each stream's initial send credit in each direction,
+	// and the window a receiver keeps open ahead of what its reader has
+	// consumed. Sending past it is a protocol error (docs/protocol.md,
+	// "Flow control").
+	StreamWindow = 256 << 10
+	// SessionWindow is the session-wide credit, shared by every stream's
+	// DATA in one direction (datagrams are exempt). It bounds what a peer
+	// can make the other side buffer, whatever the number of streams.
+	SessionWindow = 4 << 20
+
 	// sendBuffer is how many bytes a stream's Write queues before it blocks.
 	sendBuffer = 256 << 10
 	// chunk is the largest DATA the writer sends at once, so streams take
 	// turns and voice and control are never stuck behind a long write.
 	chunk = 16 << 10
 	// datagramQueue bounds queued outbound and unread inbound datagrams;
-	// beyond it they are dropped (voice is better lost than late).
+	// beyond it the oldest are dropped (voice is better lost than late).
 	datagramQueue = 128
+	// datagramMaxAge is how long an outbound datagram may wait for the
+	// connection; older ones are dropped, never sent late.
+	datagramMaxAge = 200 * time.Millisecond
+	// maxCtrlQueue bounds queued control frames. Peer-triggered ones are
+	// coalesced (one PONG, one WINDOW per stream), so only a peer that
+	// stops reading while making us answer gets here: protocol error.
+	maxCtrlQueue = 1 << 16
+	// DefaultWriteTimeout drops a peer that does not take a message for
+	// this long (it stopped reading; its TCP window stays shut).
+	DefaultWriteTimeout = 15 * time.Second
 	// flushTimeout bounds how long a locally closed session spends writing
 	// queued stream data before its CLOSE frame.
 	flushTimeout = time.Second
@@ -73,9 +90,6 @@ var (
 	// ErrConnectionLost is the end error of a session whose WebSocket ended
 	// without a CLOSE frame (the network went away, the proxy dropped it).
 	ErrConnectionLost = errors.New("relaymux: connection lost")
-	// ErrDatagramDropped is returned by SendDatagram when the outbound queue
-	// is full.
-	ErrDatagramDropped = errors.New("relaymux: datagram queue full, dropped")
 	// ErrDatagramTooLarge is returned by SendDatagram above MaxDatagramSize.
 	ErrDatagramTooLarge = errors.New("relaymux: datagram too large")
 	// ErrBidiNotAllowed is returned by OpenStream on the server side.
@@ -95,6 +109,9 @@ type Config struct {
 	// MaxIncomingStreams bounds the peer's live streams of each type
 	// (default DefaultMaxIncomingStreams).
 	MaxIncomingStreams int
+	// WriteTimeout bounds each message write (default DefaultWriteTimeout);
+	// a peer that takes nothing for this long is dropped.
+	WriteTimeout time.Duration
 }
 
 // Mux is one relay session: WebTransport's streams, datagrams and close
@@ -115,15 +132,25 @@ type Mux struct {
 	peerNext uint64 // the lowest id the peer may open next
 	peerBidi int    // live peer-opened streams by type
 	peerUni  int
-	ctrlQ    [][]byte // OPEN/FIN-less control frames, written first
-	dgramQ   [][]byte
+	ctrlQ    [][]byte // OPEN/RESET/STOP/CLOSE, written first
+	pong     *uint64  // the PONG owed (the latest PING's token)
+	dgramQ   []queuedDatagram
 	ready    []*stream // streams with DATA or a FIN to send, round robin
-	ended    bool
-	endErr   error
-	closeMsg []byte // the CLOSE to write last (local close only)
-	graceful bool   // end the WebSocket with a close handshake
-	grace    *time.Timer
-	readDone bool
+	grants   []*stream // streams owed a WINDOW (s.granting)
+
+	// Session flow control (docs/protocol.md, "Flow control"): bytes of
+	// DATA sent and the peer's credit; received, credit granted, and
+	// consumed (read or discarded) here.
+	sent, sendMax            uint64
+	recvd, recvMax, consumed uint64
+	sessionGrant             bool      // a SESSION_WINDOW is owed
+	sessionBlocked           []*stream // waiting for session credit (s.sessionWait)
+	ended                    bool
+	endErr                   error
+	closeMsg                 []byte // the CLOSE to write last (local close only)
+	graceful                 bool   // end the WebSocket with a close handshake
+	grace                    *time.Timer
+	readDone                 bool
 
 	wake       chan struct{}
 	acceptBidi chan *stream
@@ -149,6 +176,9 @@ func New(conn Conn, cfg Config) *Mux {
 	if cfg.MaxIncomingStreams <= 0 {
 		cfg.MaxIncomingStreams = DefaultMaxIncomingStreams
 	}
+	if cfg.WriteTimeout <= 0 {
+		cfg.WriteTimeout = DefaultWriteTimeout
+	}
 	ctx, cancel := context.WithCancelCause(context.Background())
 	m := &Mux{
 		conn:       conn,
@@ -161,6 +191,8 @@ func New(conn Conn, cfg Config) *Mux {
 		acceptUni:  make(chan *stream, 2*cfg.MaxIncomingStreams),
 		dgramIn:    make(chan []byte, datagramQueue),
 		writerDone: make(chan struct{}),
+		sendMax:    SessionWindow,
+		recvMax:    SessionWindow,
 	}
 	if cfg.Role == Server {
 		m.next = 1
@@ -277,16 +309,31 @@ func (m *Mux) reader() {
 func (m *Mux) handle(f Frame) {
 	switch f.Type {
 	case FrameDatagram:
-		if m.ctx.Err() != nil {
+		// Larger than the relay's limit: not something a conforming
+		// peer sends, and not worth a session. Dropped.
+		if len(f.Payload) > MaxDatagramSize || m.ctx.Err() != nil {
 			return
 		}
-		select {
-		case m.dgramIn <- append([]byte(nil), f.Payload...):
-		default: // nobody is reading fast enough: drop
+		b := append([]byte(nil), f.Payload...)
+		for {
+			select {
+			case m.dgramIn <- b:
+				return
+			default: // nobody is reading fast enough: drop the oldest
+			}
+			select {
+			case <-m.dgramIn:
+			default:
+			}
 		}
-		return
 	case FramePing:
-		m.queueCtrl(AppendFrame(nil, Frame{Type: FramePong, Token: f.Token}))
+		m.mu.Lock()
+		if !m.ended {
+			tok := f.Token // only the latest PING is answered
+			m.pong = &tok
+		}
+		m.mu.Unlock()
+		m.signal()
 		return
 	case FramePong:
 		m.mu.Lock()
@@ -314,58 +361,81 @@ func (m *Mux) handle(f Frame) {
 		m.mu.Unlock()
 		return
 	}
-	s, bad := m.lookupLocked(f.ID)
-	if bad != "" {
+	if bad := m.applyLocked(f); bad != "" {
 		m.mu.Unlock()
-		m.protocolError("%s %d: %s", f.Type, f.ID, bad)
+		m.protocolError("%s", bad)
 		return
 	}
+	m.mu.Unlock()
+}
+
+// applyLocked applies a stream or window frame; non-empty is the protocol
+// error it is.
+func (m *Mux) applyLocked(f Frame) string {
+	if f.Type == FrameSessionWindow {
+		if m.sendMax+f.Increment > MaxCredit {
+			return "SESSION_WINDOW past 2^53-1"
+		}
+		m.sendMax += f.Increment
+		for _, s := range m.sessionBlocked {
+			s.sessionWait = false
+			s.scheduleLocked()
+		}
+		m.sessionBlocked = nil
+		return ""
+	}
+	if f.Type == FrameData {
+		// Session credit counts every DATA byte, whatever its stream.
+		m.recvd += uint64(len(f.Payload))
+		if m.recvd > m.recvMax {
+			return fmt.Sprintf("DATA %d past the session credit (%d bytes)", f.ID, m.recvMax)
+		}
+	}
+	s, bad := m.lookupLocked(f.ID)
+	if bad != "" {
+		return fmt.Sprintf("%s %d: %s", f.Type, f.ID, bad)
+	}
 	if s == nil { // finished on both sides already: late frame
-		m.mu.Unlock()
-		return
+		if f.Type == FrameData {
+			m.consumeLocked(len(f.Payload))
+		}
+		return ""
 	}
 	switch f.Type {
 	case FrameData, FrameFin, FrameReset:
 		if !s.canRecv() {
-			m.mu.Unlock()
-			m.protocolError("%s %d on a stream the peer does not write", f.Type, f.ID)
-			return
+			return fmt.Sprintf("%s %d on a stream the peer does not write", f.Type, f.ID)
 		}
-	case FrameStop:
+	case FrameStop, FrameWindow:
 		if !s.canSend() {
-			m.mu.Unlock()
-			m.protocolError("STOP %d on a stream the peer writes", f.ID)
-			return
+			return fmt.Sprintf("%s %d on a stream the peer writes", f.Type, f.ID)
 		}
 	}
 	switch f.Type {
 	case FrameData:
 		if s.rfin {
-			m.mu.Unlock()
-			m.protocolError("DATA %d after FIN", f.ID)
-			return
+			return fmt.Sprintf("DATA %d after FIN", f.ID)
+		}
+		s.rrecv += uint64(len(f.Payload))
+		if s.rrecv > s.rmax {
+			return fmt.Sprintf("DATA %d past the stream credit (%d bytes)", f.ID, s.rmax)
 		}
 		if s.rdone { // stopped or reset: discard
+			m.consumeLocked(len(f.Payload))
 			break
 		}
 		s.rbuf = append(s.rbuf, f.Payload...)
-		if len(s.rbuf) > recvLimit {
-			m.mu.Unlock()
-			m.protocolError("stream %d over %d unread bytes", f.ID, recvLimit)
-			return
-		}
 		s.notifyLocked()
 	case FrameFin:
 		if s.rfin {
-			m.mu.Unlock()
-			m.protocolError("second FIN %d", f.ID)
-			return
+			return fmt.Sprintf("second FIN %d", f.ID)
 		}
 		s.rfin = true
 		s.notifyLocked()
 	case FrameReset:
 		if !s.rdone {
 			s.rdone = true
+			m.consumeLocked(len(s.rbuf))
 			s.rbuf = nil
 			s.rerr = &webtransport.StreamError{ErrorCode: webtransport.StreamErrorCode(f.Code), Remote: true}
 			s.notifyLocked()
@@ -376,8 +446,16 @@ func (m *Mux) handle(f Frame) {
 		if !s.sdone {
 			s.failSendLocked(&webtransport.StreamError{ErrorCode: webtransport.StreamErrorCode(f.Code), Remote: true}, f.Code)
 		}
+	case FrameWindow:
+		if s.smax+f.Increment > MaxCredit {
+			return fmt.Sprintf("WINDOW %d past 2^53-1", f.ID)
+		}
+		s.smax += f.Increment
+		if !s.sdone && (len(s.sbuf) > 0 || s.sfin) {
+			s.scheduleLocked()
+		}
 	}
-	m.mu.Unlock()
+	return ""
 }
 
 func (m *Mux) handleOpen(f Frame) {
@@ -388,10 +466,10 @@ func (m *Mux) handleOpen(f Frame) {
 	}
 	var bad string
 	switch {
-	case f.ID%2 != m.peerNext%2:
-		bad = "wrong parity"
-	case f.ID < m.peerNext:
-		bad = "stream id reused or not increasing"
+	case f.ID != m.peerNext:
+		// Each side numbers its streams consecutively: no gaps, so an id
+		// below peerNext was opened and one above never was.
+		bad = fmt.Sprintf("expected stream id %d", m.peerNext)
 	case !f.Uni && m.cfg.Role == Client:
 		bad = "server opened a bidirectional stream"
 	case f.Uni && m.peerUni >= m.cfg.MaxIncomingStreams, !f.Uni && m.peerBidi >= m.cfg.MaxIncomingStreams:
@@ -442,23 +520,41 @@ func (m *Mux) lookupLocked(id uint64) (*stream, string) {
 
 func (m *Mux) queueCtrl(b []byte) {
 	m.mu.Lock()
+	over := false
 	if !m.ended {
 		m.ctrlQ = append(m.ctrlQ, b)
+		over = len(m.ctrlQ) > maxCtrlQueue
 	}
 	m.mu.Unlock()
 	m.signal()
+	if over {
+		m.protocolError("peer not reading: %d control frames queued", maxCtrlQueue)
+	}
 }
 
+// queueCtrlLocked queues a control frame caused by the local side or by a
+// peer frame on a live stream (at most one per stream), so the queue stays
+// bounded by the streams; past maxCtrlQueue the session is ended, since the
+// peer evidently does not read what it asked for.
 func (m *Mux) queueCtrlLocked(b []byte) {
 	m.ctrlQ = append(m.ctrlQ, b)
 	m.signal()
+	if len(m.ctrlQ) > maxCtrlQueue && !m.ended {
+		go m.protocolError("peer not reading: %d control frames queued", maxCtrlQueue)
+	}
+}
+
+// pendingLocked says whether the writer has anything to send.
+func (m *Mux) pendingLocked() bool {
+	return len(m.ctrlQ) > 0 || m.pong != nil || m.sessionGrant || len(m.grants) > 0 ||
+		len(m.dgramQ) > 0 || len(m.ready) > 0
 }
 
 func (m *Mux) writer() {
 	defer close(m.writerDone)
 	for {
 		m.mu.Lock()
-		for !m.ended && len(m.ctrlQ) == 0 && len(m.dgramQ) == 0 && len(m.ready) == 0 {
+		for !m.ended && !m.pendingLocked() {
 			m.mu.Unlock()
 			<-m.wake
 			m.mu.Lock()
@@ -473,15 +569,24 @@ func (m *Mux) writer() {
 		if msg == nil {
 			continue
 		}
-		if err := m.conn.Write(context.Background(), websocket.MessageBinary, msg); err != nil {
+		if err := m.write(context.Background(), msg); err != nil {
 			m.end(fmt.Errorf("%w: %w", ErrConnectionLost, err), nil, false)
 		}
 	}
 }
 
-// nextLocked picks the next message: control frames, then datagrams, then
-// one chunk of the next ready stream. It returns nil when a ready stream
-// turned out to have nothing left (it was reset meanwhile).
+// write sends one message, giving up after WriteTimeout: a peer that takes
+// nothing for that long is not reading, and its session is dropped.
+func (m *Mux) write(ctx context.Context, msg []byte) error {
+	ctx, cancel := context.WithTimeout(ctx, m.cfg.WriteTimeout)
+	defer cancel()
+	return m.conn.Write(ctx, websocket.MessageBinary, msg)
+}
+
+// nextLocked picks the next message: control frames (the owed PONG and
+// WINDOWs among them), then datagrams, then one chunk of the next ready
+// stream that has credit. It returns nil when a ready stream turned out to
+// have nothing it may send.
 func (m *Mux) nextLocked(datagrams bool) []byte {
 	if len(m.ctrlQ) > 0 {
 		b := m.ctrlQ[0]
@@ -489,11 +594,41 @@ func (m *Mux) nextLocked(datagrams bool) []byte {
 		m.ctrlQ = m.ctrlQ[1:]
 		return b
 	}
-	if datagrams && len(m.dgramQ) > 0 {
-		b := m.dgramQ[0]
-		m.dgramQ[0] = nil
-		m.dgramQ = m.dgramQ[1:]
-		return b
+	if m.pong != nil {
+		tok := *m.pong
+		m.pong = nil
+		return AppendFrame(nil, Frame{Type: FramePong, Token: tok})
+	}
+	if m.sessionGrant {
+		m.sessionGrant = false
+		if inc := m.consumed + SessionWindow - m.recvMax; inc > 0 {
+			m.recvMax += inc
+			return AppendFrame(nil, Frame{Type: FrameSessionWindow, Increment: inc})
+		}
+	}
+	for len(m.grants) > 0 {
+		s := m.grants[0]
+		m.grants[0] = nil
+		m.grants = m.grants[1:]
+		s.granting = false
+		if s.rdone || s.rfin {
+			continue // nothing more will come: no credit needed
+		}
+		if inc := s.rread + StreamWindow - s.rmax; inc > 0 {
+			s.rmax += inc
+			return AppendFrame(nil, Frame{Type: FrameWindow, ID: s.id, Increment: inc})
+		}
+	}
+	if datagrams {
+		cutoff := time.Now().Add(-datagramMaxAge)
+		for len(m.dgramQ) > 0 {
+			d := m.dgramQ[0]
+			m.dgramQ[0] = queuedDatagram{}
+			m.dgramQ = m.dgramQ[1:]
+			if d.at.After(cutoff) {
+				return d.b
+			}
+		}
 	}
 	for len(m.ready) > 0 {
 		s := m.ready[0]
@@ -503,12 +638,26 @@ func (m *Mux) nextLocked(datagrams bool) []byte {
 		if s.sdone {
 			continue
 		}
-		if n := min(len(s.sbuf), chunk); n > 0 {
+		if len(s.sbuf) > 0 {
+			credit := s.smax - s.ssent
+			if credit == 0 {
+				continue // a WINDOW for it schedules it again
+			}
+			if m.sendMax == m.sent {
+				if !s.sessionWait {
+					s.sessionWait = true
+					m.sessionBlocked = append(m.sessionBlocked, s)
+				}
+				continue
+			}
+			n := int(min(uint64(min(len(s.sbuf), chunk)), credit, m.sendMax-m.sent))
 			b := AppendFrame(make([]byte, 0, n+10), Frame{Type: FrameData, ID: s.id, Payload: s.sbuf[:n]})
 			s.sbuf = s.sbuf[n:]
 			if len(s.sbuf) == 0 {
 				s.sbuf = nil
 			}
+			s.ssent += uint64(n)
+			m.sent += uint64(n)
 			s.notifyLocked()
 			if len(s.sbuf) > 0 || s.sfin {
 				s.scheduleLocked()
@@ -524,6 +673,19 @@ func (m *Mux) nextLocked(datagrams bool) []byte {
 	return nil
 }
 
+// consumeLocked records n received bytes as consumed (read or discarded)
+// and owes the peer session credit once half the window is used up.
+func (m *Mux) consumeLocked(n int) {
+	if n <= 0 {
+		return
+	}
+	m.consumed += uint64(n)
+	if !m.sessionGrant && m.consumed+SessionWindow-m.recvMax >= SessionWindow/2 {
+		m.sessionGrant = true
+		m.signal()
+	}
+}
+
 // finish runs once the session has ended: after a local close it flushes
 // queued control frames and stream data, then the CLOSE; then it closes the
 // WebSocket.
@@ -537,7 +699,7 @@ func (m *Mux) finish() {
 		for ok {
 			m.mu.Lock()
 			msg := m.nextLocked(false)
-			empty := msg == nil && len(m.ctrlQ) == 0 && len(m.ready) == 0
+			empty := msg == nil && !m.pendingLocked()
 			m.mu.Unlock()
 			if empty {
 				break
@@ -555,7 +717,7 @@ func (m *Mux) finish() {
 		graceful = graceful && ok
 	}
 	m.mu.Lock()
-	m.ctrlQ, m.ready = nil, nil
+	m.ctrlQ, m.ready, m.grants, m.sessionBlocked, m.pong = nil, nil, nil, nil, nil
 	m.mu.Unlock()
 	if graceful {
 		go func() { _ = m.conn.Close(websocket.StatusNormalClosure, "") }()
@@ -603,37 +765,58 @@ func (m *Mux) ping(now time.Time) {
 
 // --- datagrams ---------------------------------------------------------------
 
-// SendDatagram queues one datagram and returns at once; a full queue drops
-// it (ErrDatagramDropped).
+// queuedDatagram is an outbound datagram frame and when it was queued.
+type queuedDatagram struct {
+	b  []byte
+	at time.Time
+}
+
+// SendDatagram queues one datagram and returns at once. Datagrams older
+// than datagramMaxAge are dropped rather than sent, and a full queue drops
+// its oldest, so what goes out is always the freshest voice.
 func (m *Mux) SendDatagram(b []byte) error {
 	if len(b) > MaxDatagramSize {
 		return ErrDatagramTooLarge
 	}
 	frame := AppendFrame(make([]byte, 0, len(b)+1), Frame{Type: FrameDatagram, Payload: b})
+	now := time.Now()
 	m.mu.Lock()
 	if m.ended {
 		err := m.endErr
 		m.mu.Unlock()
 		return err
 	}
-	if len(m.dgramQ) >= datagramQueue {
-		m.mu.Unlock()
-		return ErrDatagramDropped
+	cutoff := now.Add(-datagramMaxAge)
+	drop := 0
+	for drop < len(m.dgramQ) && (!m.dgramQ[drop].at.After(cutoff) || len(m.dgramQ)-drop >= datagramQueue) {
+		m.dgramQ[drop] = queuedDatagram{}
+		drop++
 	}
-	m.dgramQ = append(m.dgramQ, frame)
+	m.dgramQ = append(m.dgramQ[drop:], queuedDatagram{frame, now})
 	m.mu.Unlock()
 	m.signal()
 	return nil
 }
 
-// ReceiveDatagram blocks for the next datagram.
+// ReceiveDatagram blocks for the next datagram. Datagrams that arrived
+// before the session ended are still returned.
 func (m *Mux) ReceiveDatagram(ctx context.Context) ([]byte, error) {
+	select {
+	case b := <-m.dgramIn:
+		return b, nil
+	default:
+	}
 	select {
 	case b := <-m.dgramIn:
 		return b, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-m.ctx.Done():
+		select {
+		case b := <-m.dgramIn:
+			return b, nil
+		default:
+		}
 		return nil, m.Err()
 	}
 }
@@ -678,30 +861,55 @@ func (m *Mux) open(uni bool) (*stream, error) {
 
 // AcceptStream returns the next peer-opened bidirectional stream.
 func (m *Mux) AcceptStream(ctx context.Context) (*Stream, error) {
+	// A stream the peer opened before the session ended is still handed
+	// out (its buffered data stays readable), whichever channel is ready.
+	select {
+	case s := <-m.acceptBidi:
+		return &Stream{s}, nil
+	default:
+	}
 	select {
 	case s := <-m.acceptBidi:
 		return &Stream{s}, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-m.ctx.Done():
+		select {
+		case s := <-m.acceptBidi:
+			return &Stream{s}, nil
+		default:
+		}
 		return nil, m.Err()
 	}
 }
 
 // AcceptUniStream returns the next peer-opened unidirectional stream.
 func (m *Mux) AcceptUniStream(ctx context.Context) (*ReceiveStream, error) {
+	// A stream the peer opened before the session ended is still handed
+	// out (its buffered data stays readable), whichever channel is ready.
+	select {
+	case s := <-m.acceptUni:
+		return &ReceiveStream{s}, nil
+	default:
+	}
 	select {
 	case s := <-m.acceptUni:
 		return &ReceiveStream{s}, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-m.ctx.Done():
+		select {
+		case s := <-m.acceptUni:
+			return &ReceiveStream{s}, nil
+		default:
+		}
 		return nil, m.Err()
 	}
 }
 
 func (m *Mux) newStreamLocked(id uint64, uni, local bool) *stream {
-	s := &stream{m: m, id: id, uni: uni, local: local, notify: make(chan struct{})}
+	s := &stream{m: m, id: id, uni: uni, local: local, notify: make(chan struct{}),
+		rmax: StreamWindow, smax: StreamWindow}
 	if uni && local {
 		s.rdone = true // no receive side
 	}
@@ -737,8 +945,13 @@ type stream struct {
 
 	notify chan struct{} // closed and replaced on every change
 
-	// Receive side.
+	// Receive side. rrecv counts DATA bytes received, rread those the
+	// reader consumed, rmax is the credit granted to the peer.
 	rbuf      []byte
+	rrecv     uint64
+	rread     uint64
+	rmax      uint64
+	granting  bool  // in m.grants
 	rfin      bool  // FIN arrived
 	rdone     bool  // finished: EOF read, reset by the peer, or CancelRead
 	rerr      error // what Read returns once rbuf is empty (reset or stopped)
@@ -751,6 +964,9 @@ type stream struct {
 	serr      error // what Write returns (reset or stopped)
 	sdeadline time.Time
 	queued    bool // in m.ready
+	// ssent counts DATA bytes sent, smax is the peer's credit.
+	ssent, smax uint64
+	sessionWait bool // in m.sessionBlocked
 }
 
 func (s *stream) canRecv() bool { return !s.uni || !s.local }
@@ -766,6 +982,19 @@ func (s *stream) scheduleLocked() {
 		s.queued = true
 		s.m.ready = append(s.m.ready, s)
 		s.m.signal()
+	}
+}
+
+// consumedLocked records that the reader took n bytes: session credit, and
+// a WINDOW for this stream once half its window is used up.
+func (s *stream) consumedLocked(n int) {
+	m := s.m
+	m.consumeLocked(n)
+	s.rread += uint64(n)
+	if !s.granting && !s.rfin && !s.rdone && !m.ended && s.rread+StreamWindow-s.rmax >= StreamWindow/2 {
+		s.granting = true
+		m.grants = append(m.grants, s)
+		m.signal()
 	}
 }
 
@@ -816,6 +1045,7 @@ func (s *stream) read(p []byte) (int, error) {
 			if len(s.rbuf) == 0 {
 				s.rbuf = nil
 			}
+			s.consumedLocked(n)
 			m.mu.Unlock()
 			return n, nil
 		}
@@ -915,6 +1145,7 @@ func (s *stream) cancelRead(code uint32) {
 		return
 	}
 	s.rdone = true
+	m.consumeLocked(len(s.rbuf))
 	s.rbuf = nil
 	s.rerr = &webtransport.StreamError{ErrorCode: webtransport.StreamErrorCode(code)}
 	s.notifyLocked()

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -282,6 +283,26 @@ func TestRelayRefusals(t *testing.T) {
 			}
 			time.Sleep(50 * time.Millisecond)
 		}
+	})
+	t.Run("relay certificate verified", func(t *testing.T) {
+		// Pinning the QUIC certificate no longer waives the HTTPS one:
+		// with no relay pin, the self-signed certificate is not trusted.
+		w := newWorld(t)
+		o := w.ClientOptions(t, "pinned")
+		o.RelayCertHashes = nil
+		if _, err := neoclient.Dial(ctx(t), w.RelayURL, o); err == nil || !strings.Contains(err.Error(), "certificate") {
+			t.Fatalf("unpinned self-signed relay certificate: %v", err)
+		}
+		o.RelayCertHashes = [][32]byte{{1, 2, 3}}
+		if _, err := neoclient.Dial(ctx(t), w.RelayURL, o); err == nil || !strings.Contains(err.Error(), "not pinned") {
+			t.Fatalf("wrong relay pin: %v", err)
+		}
+		o.RelayCertHashes = w.RelayCertHashes
+		c, err := neoclient.Dial(ctx(t), w.RelayURL, o)
+		if err != nil {
+			t.Fatalf("pinned relay certificate: %v", err)
+		}
+		c.Close()
 	})
 	t.Run("wrong authority", func(t *testing.T) {
 		w := newWorld(t)
