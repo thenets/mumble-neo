@@ -53,7 +53,7 @@ async function main() {
     await h.statsFlowing(peer)
     const hook = await peer.hook()
     const s = hook?.stats
-    h.check(`${peer.name} is connected over webtransport`, hook?.phase === 'connected' && s?.connected && s?.transport === 'webtransport', `phase=${hook?.phase}`)
+    h.check(`${peer.name} is connected over QUIC`, hook?.phase === 'connected' && s?.connected && s?.transport === 'quic', `phase=${hook?.phase}`)
     h.check(`${peer.name} sent and received datagrams`, (s?.datagramsSent ?? 0) > 0 && (s?.datagramsRecv ?? 0) > 0, `sent=${s?.datagramsSent} recv=${s?.datagramsRecv} encoded=${s?.framesEncoded}`)
     const decoded = Object.values(hook?.speakers ?? {}).reduce((n, sp) => n + sp.framesDecoded, 0)
     h.check(`${peer.name} decoded frames from a speaker`, decoded > 0, `${decoded} frames`)

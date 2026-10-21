@@ -23,6 +23,9 @@ const rewriteInfo = (edit) => async (page) => {
   await page.context().route('**/api/v1/info', async (route) => {
     const res = await route.fetch()
     const info = await res.json()
+    // This suite is about QUIC certificate pinning: without the relay, so a
+    // refused QUIC session is not rescued by the WebSocket fallback.
+    delete info.relay
     edit(info)
     await route.fulfill({ response: res, json: info })
   })

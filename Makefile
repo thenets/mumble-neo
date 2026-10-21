@@ -179,7 +179,7 @@ test-settings: ## Settings sections, persistence and the responsive tiers
 test-status: ## The connection line under your name tells the truth
 	E2E_TARGET=../status-test.mjs ./web/integration/run.sh
 
-test-unsupported: ## Browsers without WebTransport / an Opus encoder are told so
+test-unsupported: ## Browsers without WebTransport and WebSocket / an Opus encoder are told so
 	E2E_TARGET=../unsupported-test.mjs ./web/integration/run.sh
 
 E2E_ALL := ../e2e.mjs voice-e2e.mjs default-voice-e2e.mjs reconnect-e2e.mjs admin-e2e.mjs cert-e2e.mjs \

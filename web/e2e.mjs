@@ -7,7 +7,7 @@
  * decoder. integration/voice-e2e.mjs goes further and identifies *whose* voice
  * came out, by frequency; this one is the fast smoke test.
  *
- * Asserts, for both browsers: the debug hook says connected over webtransport,
+ * Asserts, for both browsers: the debug hook says connected over QUIC,
  * datagramsRecv > 0 with a speaker decoding, both names are in .members, and
  * the rail shows the server's name (.rail-title).
  *
@@ -43,7 +43,7 @@ async function main() {
 
   for (const [peer, hook, other] of [[a, ha, b], [b, hb, a]]) {
     const s = hook?.stats
-    h.check(`${peer.name} is connected over webtransport`, hook?.phase === 'connected' && s?.connected && s.transport === 'webtransport', `phase=${hook?.phase}`)
+    h.check(`${peer.name} is connected over QUIC`, hook?.phase === 'connected' && s?.connected && s.transport === 'quic', `phase=${hook?.phase}`)
     const decoded = Object.values(hook?.speakers ?? {}).reduce((n, x) => n + x.framesDecoded, 0)
     h.check(`${peer.name} received voice from ${other.name}`, (s?.datagramsRecv ?? 0) > 0 && decoded > 0, `datagramsRecv=${s?.datagramsRecv} framesDecoded=${decoded}`)
     const r = await h.seesAll(peer, [peer.name, other.name], 10000)
