@@ -287,6 +287,26 @@ func TestRelayRefusals(t *testing.T) {
 			time.Sleep(50 * time.Millisecond)
 		}
 	})
+	t.Run("relay certificate verified", func(t *testing.T) {
+		// Pinning the QUIC certificate no longer waives the HTTPS one:
+		// with no relay pin, the self-signed certificate is not trusted.
+		w := newWorld(t)
+		o := w.ClientOptions(t, "pinned")
+		o.RelayCertHashes = nil
+		if _, err := neoclient.Dial(ctx(t), w.RelayURL, o); err == nil || !strings.Contains(err.Error(), "certificate") {
+			t.Fatalf("unpinned self-signed relay certificate: %v", err)
+		}
+		o.RelayCertHashes = [][32]byte{{1, 2, 3}}
+		if _, err := neoclient.Dial(ctx(t), w.RelayURL, o); err == nil || !strings.Contains(err.Error(), "not pinned") {
+			t.Fatalf("wrong relay pin: %v", err)
+		}
+		o.RelayCertHashes = w.RelayCertHashes
+		c, err := neoclient.Dial(ctx(t), w.RelayURL, o)
+		if err != nil {
+			t.Fatalf("pinned relay certificate: %v", err)
+		}
+		c.Close()
+	})
 	t.Run("wrong authority", func(t *testing.T) {
 		w := newWorld(t)
 		rj := neoclient.JoinRejected(t, w.RelayURL, w.ClientOptions(t, "liar", neoclient.Options{Authority: "elsewhere.example:443"}))
@@ -447,8 +467,9 @@ func TestRelayThroughProxy(t *testing.T) {
 // what Caddy does by default for an https:// upstream: the upstream request's
 // Host is the upstream's address, and the client's Host is passed on in
 // X-Forwarded-Host (with X-Forwarded-For and -Proto). It carries WebSocket
-// upgrades. It returns the proxy's host:port.
-func hostRewritingProxy(t *testing.T, w *world) string {
+// upgrades. It returns the proxy's host:port and the hash of its own TLS
+// certificate (what a client dialling it pins).
+func hostRewritingProxy(t *testing.T, w *world) (string, [][32]byte) {
 	t.Helper()
 	target, err := url.Parse(w.BaseURL)
 	if err != nil {
@@ -465,7 +486,7 @@ func hostRewritingProxy(t *testing.T, w *world) string {
 	}
 	p := httptest.NewTLSServer(rp)
 	t.Cleanup(p.Close)
-	return strings.TrimPrefix(p.URL, "https://")
+	return strings.TrimPrefix(p.URL, "https://"), [][32]byte{sha256.Sum256(p.Certificate().Raw)}
 }
 
 // TestRelayBehindHostRewritingProxy: behind a trusted proxy that rewrites
@@ -476,8 +497,8 @@ func hostRewritingProxy(t *testing.T, w *world) string {
 func TestRelayBehindHostRewritingProxy(t *testing.T) {
 	t.Run("trusted", func(t *testing.T) {
 		w := newWorld(t, neotest.Options{Configure: func(c *config.Config) { c.TrustedProxies = []string{"127.0.0.1/32"} }})
-		addr := hostRewritingProxy(t, w)
-		a := w.RelayClientVia(t, addr, "proxied", neoclient.Options{ProbeID: 1})
+		addr, pin := hostRewritingProxy(t, w)
+		a := w.RelayClientVia(t, addr, "proxied", neoclient.Options{ProbeID: 1, RelayCertHashes: pin})
 		b := w.probe(t, "direct", 2)
 		if _, err := b.WaitUser("proxied", wait); err != nil {
 			t.Fatal(err)
@@ -489,8 +510,8 @@ func TestRelayBehindHostRewritingProxy(t *testing.T) {
 	})
 	t.Run("untrusted", func(t *testing.T) {
 		w := newWorld(t)
-		addr := hostRewritingProxy(t, w)
-		o := w.ClientOptions(t, "proxied", neoclient.Options{Origin: "https://" + addr})
+		addr, pin := hostRewritingProxy(t, w)
+		o := w.ClientOptions(t, "proxied", neoclient.Options{Origin: "https://" + addr, RelayCertHashes: pin})
 		_, err := neoclient.Dial(ctx(t), "wss://"+addr+"/neo/v1/ws", o)
 		var he *neoclient.HTTPError
 		if !errors.As(err, &he) || he.Status != http.StatusForbidden {

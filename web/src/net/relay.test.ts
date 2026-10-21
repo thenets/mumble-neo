@@ -5,7 +5,10 @@ import {
   RELAY_CHUNK,
   RELAY_DATAGRAM_DROP,
   RELAY_MAX_MESSAGE,
-  RELAY_MAX_UNREAD,
+  RELAY_MAX_DATAGRAM,
+  RELAY_SESSION_WINDOW,
+  RELAY_STREAM_WINDOW,
+  RelayMux,
   RELAY_STREAM_BUFFERED,
   RelayFrameError,
   decodeRelayFrame,
@@ -128,6 +131,8 @@ describe('relay framing', () => {
       { t: 'close', code: 0, reason: '' },
       { t: 'ping', token },
       { t: 'pong', token },
+      { t: 'window', id: 7, increment: RELAY_STREAM_WINDOW },
+      { t: 'session-window', increment: 2 ** 53 - 1 },
     ]
     for (const f of frames) expect(decodeRelayFrame(encodeRelayFrame(f))).toEqual(f)
   })
@@ -149,7 +154,11 @@ describe('relay framing', () => {
 
   it.each<[string, number[] | Uint8Array]>([
     ['empty', []],
-    ['unknown type', [0x09]],
+    ['unknown type', [0x0b]],
+    ['WINDOW of 0', [0x09, 2, 0]],
+    ['WINDOW without increment', [0x09, 2]],
+    ['SESSION_WINDOW of 0', [0x0a, 0]],
+    ['SESSION_WINDOW with trailing bytes', [0x0a, 1, 1]],
     ['OPEN without direction', [0x01, 0]],
     ['OPEN with direction 2', [0x01, 0, 2]],
     ['OPEN with trailing bytes', [0x01, 0, 0, 0]],
@@ -208,7 +217,16 @@ describe('openRelay', () => {
     const ctl = new AbortController()
     const p2 = openRelay(INFO, { WebSocket: WS, signal: ctl.signal })
     ctl.abort()
-    await expect(p2).rejects.toMatchObject({ error: { code: 'unreachable' } })
+    await expect(p2).rejects.toMatchObject({ name: 'AbortError' })
+    expect(FakeWS.last.closedWith).not.toBeNull()
+  })
+
+  it('opens no WebSocket at all for an already aborted signal', async () => {
+    const before = FakeWS.last
+    const ctl = new AbortController()
+    ctl.abort()
+    await expect(openRelay(INFO, { WebSocket: WS, signal: ctl.signal })).rejects.toMatchObject({ name: 'AbortError' })
+    expect(FakeWS.last).toBe(before)
   })
 
   it('needs a relay URL', async () => {
@@ -322,12 +340,14 @@ describe('relay session', () => {
     ])
   })
 
-  it('STOP from the server fails the writer; cancel() sends STOP', async () => {
+  it('STOP from the server fails the writer and is answered with RESET; cancel() sends STOP', async () => {
     const { t, ws } = await session()
     const up = t.openVideoStream(Uint8Array.of(0x04), 1 << 20)
     await flush()
     expect(up.desiredSize).toBe(1 << 20)
+    ws.take()
     ws.recv({ t: 'stop', id: 2, code: VIDEO_RESET_SUPERSEDED })
+    expect(ws.take()).toEqual([{ t: 'reset', id: 2, code: VIDEO_RESET_SUPERSEDED }])
     await flush()
     expect(up.desiredSize).toBeNull()
     expect(up.write(Uint8Array.of(1))).toBe(false)
@@ -395,6 +415,17 @@ describe('relay session', () => {
       },
     ],
     ['DATA on a stream never opened', (ws) => ws.recv({ t: 'data', id: 9, data: Uint8Array.of(1) })],
+    [
+      'a gap in server stream ids',
+      (ws) => {
+        ws.recv({ t: 'open', id: 1, uni: true })
+        ws.recv({ t: 'open', id: 5, uni: true })
+      },
+    ],
+    ['WINDOW on a stream never opened', (ws) => ws.recv({ t: 'window', id: 3, increment: 1 })],
+    ['WINDOW on a server uni stream', (ws) => (ws.recv({ t: 'open', id: 1, uni: true }), ws.recv({ t: 'window', id: 1, increment: 1 }))],
+    ['a WINDOW past 2^53-1', (ws) => ws.recv({ t: 'window', id: 0, increment: 2 ** 53 - 1 })],
+    ['a SESSION_WINDOW past 2^53-1', (ws) => ws.recv({ t: 'session-window', increment: 2 ** 53 - 1 })],
     ['DATA on a client stream id not yet used', (ws) => ws.recv({ t: 'data', id: 40, data: Uint8Array.of(1) })],
     ['FIN twice', (ws) => (ws.recv({ t: 'fin', id: 0 }), ws.recv({ t: 'fin', id: 0 }))],
     ['STOP on a server uni stream', (ws) => (ws.recv({ t: 'open', id: 1, uni: true }), ws.recv({ t: 'stop', id: 1, code: 0 }))],
@@ -416,14 +447,15 @@ describe('relay session', () => {
     expect(await t.closed).toMatchObject({ code: 'protocol-error' })
   })
 
-  it('more than 1 MiB unread on one stream closes the session', async () => {
+  it('drops an inbound datagram over the relay limit', async () => {
     const { t, ws } = await session()
-    const chunk = new Uint8Array(65536)
-    for (let i = 0; i < RELAY_MAX_UNREAD / chunk.length; i++) ws.recv({ t: 'data', id: 0, data: chunk })
-    expect(ws.closedWith).toBeNull() // exactly 1 MiB is still fine
-    ws.recv({ t: 'data', id: 0, data: Uint8Array.of(1) })
-    expect(ws.sent.at(-1)).toMatchObject({ t: 'close', code: 1 })
-    expect(await t.closed).toMatchObject({ code: 'protocol-error' })
+    const got: number[] = []
+    t.onDatagram((d) => got.push(d.length))
+    ws.recv({ t: 'datagram', data: new Uint8Array(RELAY_MAX_DATAGRAM + 1) })
+    ws.recv({ t: 'datagram', data: new Uint8Array(RELAY_MAX_DATAGRAM) })
+    await flush()
+    expect(got).toEqual([RELAY_MAX_DATAGRAM])
+    expect(ws.closedWith).toBeNull()
   })
 
   it('cuts stream data into 16 KiB chunks, round-robin, and waits while the socket is full', async () => {
@@ -467,5 +499,176 @@ describe('relay session', () => {
     await vi.advanceTimersByTimeAsync(5000)
     expect(await t.closed).toMatchObject({ code: 'closed', retriable: true })
     expect(ws.closedWith).toBe(1000)
+  })
+})
+
+// The frame fixtures the Go relay (server/internal/transport/relaymux)
+// tests too: both sides encode and decode exactly these bytes.
+describe('relay frame fixtures shared with Go', async () => {
+  const fs = (await import('node:fs' as string)) as { readFileSync(p: string, e: string): string }
+  const path = new URL('../../../server/internal/transport/relaymux/testdata/frames.json', import.meta.url).pathname
+  type Fx = {
+    valid: { hex: string; frame: Record<string, unknown> & { type: string } }[]
+    invalid: { hex: string; why: string }[]
+  }
+  const fx = JSON.parse(fs.readFileSync(path, 'utf8')) as Fx
+  const unhex = (h: string) => Uint8Array.from(h.match(/../g) ?? [], (x) => parseInt(x, 16))
+  const toFrame = (f: Fx['valid'][number]['frame']): RelayFrame => {
+    const id = (f.id as number | undefined) ?? 0
+    switch (f.type) {
+      case 'DATAGRAM':
+        return { t: 'datagram', data: unhex(f.payload as string) }
+      case 'OPEN':
+        return { t: 'open', id, uni: f.uni === true }
+      case 'DATA':
+        return { t: 'data', id, data: unhex(f.payload as string) }
+      case 'FIN':
+        return { t: 'fin', id }
+      case 'RESET':
+      case 'STOP':
+        return { t: f.type === 'RESET' ? 'reset' : 'stop', id, code: (f.code as number | undefined) ?? 0 }
+      case 'CLOSE':
+        return { t: 'close', code: (f.code as number | undefined) ?? 0, reason: (f.reason as string | undefined) ?? '' }
+      case 'PING':
+      case 'PONG':
+        return { t: f.type === 'PING' ? 'ping' : 'pong', token: unhex(f.token as string) }
+      case 'WINDOW':
+        return { t: 'window', id, increment: f.increment as number }
+      case 'SESSION_WINDOW':
+        return { t: 'session-window', increment: f.increment as number }
+    }
+    throw new Error(`unknown fixture type ${f.type}`)
+  }
+
+  it.each(fx.valid.map((v) => [v.frame.type, v] as const))('%s encodes and decodes as in Go', (_, v) => {
+    const f = toFrame(v.frame)
+    expect([...encodeRelayFrame(f)]).toEqual([...unhex(v.hex)])
+    expect(decodeRelayFrame(unhex(v.hex))).toEqual(f)
+  })
+
+  it.each(fx.invalid.map((v) => [v.why, v.hex] as const))('rejects %s, as Go does', (_, hex) => {
+    expect(() => decodeRelayFrame(unhex(hex))).toThrow(RelayFrameError)
+  })
+})
+
+describe('relay flow control', () => {
+  /** A bare mux over a fake socket, with what it sent since the last take(). */
+  function bare() {
+    const ws = new FakeWS('wss://relay.test/neo/v1/ws')
+    const mux = new RelayMux(ws)
+    return { ws, mux }
+  }
+  const sendData = (ws: FakeWS, id: number, total: number) => {
+    for (let off = 0; off < total; off += 65536) ws.recv({ t: 'data', id, data: new Uint8Array(Math.min(65536, total - off)) })
+  }
+  const dataBytes = (fs: RelayFrame[], id?: number) =>
+    fs.reduce((n, f) => n + (f.t === 'data' && (id === undefined || f.id === id) ? f.data.length : 0), 0)
+
+  it('a paused reader holds the stream at its credit without closing the session', async () => {
+    const { ws, mux } = bare()
+    const { readable } = await mux.createBidirectionalStream()
+    sendData(ws, 0, RELAY_STREAM_WINDOW) // far more than any reader buffers, and it is fine
+    expect(ws.closedWith).toBeNull()
+    expect(ws.take().filter((f) => f.t === 'window')).toEqual([])
+    ws.recv({ t: 'data', id: 0, data: Uint8Array.of(1) }) // one byte past the credit
+    expect(ws.take().at(-1)).toMatchObject({ t: 'close', code: 1 })
+    void readable
+  })
+
+  it('grants a WINDOW once the reader took half the window', async () => {
+    const { ws, mux } = bare()
+    const { readable } = await mux.createBidirectionalStream()
+    ws.take()
+    sendData(ws, 0, RELAY_STREAM_WINDOW)
+    const reader = readable.getReader()
+    let read = 0
+    while (read < RELAY_STREAM_WINDOW / 2 - 65536) read += (await reader.read()).value!.length
+    expect(ws.take()).toEqual([])
+    read += (await reader.read()).value!.length
+    expect(read).toBe(RELAY_STREAM_WINDOW / 2)
+    expect(ws.take()).toEqual([{ t: 'window', id: 0, increment: RELAY_STREAM_WINDOW / 2 }])
+    // The new credit is usable: another half window is fine.
+    sendData(ws, 0, RELAY_STREAM_WINDOW / 2)
+    expect(ws.closedWith).toBeNull()
+  })
+
+  it('holds every stream to the session credit, and grants SESSION_WINDOW as streams are consumed', async () => {
+    const { ws, mux } = bare()
+    const streams = await Promise.all(Array.from({ length: 17 }, () => mux.createBidirectionalStream()))
+    ws.take()
+    const per = RELAY_SESSION_WINDOW / 16
+    expect(per).toBe(RELAY_STREAM_WINDOW)
+    for (let i = 0; i < 16; i++) sendData(ws, 2 * i, per)
+    expect(ws.closedWith).toBeNull()
+    // Consume half the session window: 8 streams read out.
+    for (let i = 0; i < 8; i++) {
+      const r = streams[i]!.readable.getReader()
+      let n = 0
+      while (n < per) n += (await r.read()).value!.length
+    }
+    const sent = ws.take()
+    expect(sent.filter((f) => f.t === 'session-window')).toEqual([{ t: 'session-window', increment: RELAY_SESSION_WINDOW / 2 }])
+    // Now there is room for more; past the session credit is a protocol error.
+    sendData(ws, 32, per)
+    expect(ws.closedWith).toBeNull()
+    ws.recv({ t: 'data', id: 32, data: new Uint8Array(1) })
+    expect(ws.take().at(-1)).toMatchObject({ t: 'close', code: 1 })
+  })
+
+  it('cancelled streams and late DATA for them give their bytes back to the session', async () => {
+    const { ws, mux } = bare()
+    const all = await Promise.all(Array.from({ length: 8 }, () => mux.createBidirectionalStream()))
+    sendData(ws, 0, RELAY_STREAM_WINDOW - 65536)
+    for (let i = 1; i < 8; i++) sendData(ws, 2 * i, RELAY_STREAM_WINDOW)
+    ws.take()
+    for (const x of all) await x.readable.cancel() // unread: discarded
+    expect(ws.take().filter((f) => f.t === 'session-window')).toEqual([])
+    // DATA the server had in flight for stopped stream 0 is discarded too,
+    // and completes half the session window.
+    sendData(ws, 0, 65536)
+    expect(ws.take().filter((f) => f.t === 'session-window')).toEqual([{ t: 'session-window', increment: RELAY_SESSION_WINDOW / 2 }])
+    expect(ws.closedWith).toBeNull()
+  })
+
+  it('sends no more than the stream credit, and resumes on WINDOW', async () => {
+    const { ws, mux } = bare()
+    const { writable } = await mux.createBidirectionalStream()
+    ws.take()
+    const w = writable.getWriter()
+    const done = w.write(new Uint8Array(RELAY_STREAM_WINDOW + 50_000))
+    await flush()
+    expect(dataBytes(ws.take())).toBe(RELAY_STREAM_WINDOW)
+    ws.recv({ t: 'window', id: 0, increment: 20_000 })
+    expect(dataBytes(ws.take(), 0)).toBe(20_000)
+    ws.recv({ t: 'window', id: 0, increment: 100_000 })
+    expect(dataBytes(ws.take())).toBe(30_000)
+    await done
+  })
+
+  it('waits for SESSION_WINDOW once the session credit is used up', async () => {
+    const { ws, mux } = bare()
+    const writers = await Promise.all(Array.from({ length: 17 }, async () => (await mux.createUnidirectionalStream()).getWriter()))
+    ws.take()
+    const writes = writers.map((w) => w.write(new Uint8Array(RELAY_STREAM_WINDOW)))
+    await flush()
+    const first = ws.take()
+    expect(dataBytes(first)).toBe(RELAY_SESSION_WINDOW)
+    const stalled = 2 * 16
+    expect(dataBytes(first, stalled)).toBe(0)
+    ws.recv({ t: 'session-window', increment: 1000 })
+    expect(ws.take()).toEqual([{ t: 'data', id: stalled, data: new Uint8Array(1000) }])
+    ws.recv({ t: 'session-window', increment: RELAY_STREAM_WINDOW })
+    expect(dataBytes(ws.take(), stalled)).toBe(RELAY_STREAM_WINDOW - 1000)
+    await Promise.all(writes)
+  })
+
+  it('a late WINDOW for a finished stream is ignored', async () => {
+    const { ws, mux } = bare()
+    const w = (await mux.createUnidirectionalStream()).getWriter()
+    await w.write(Uint8Array.of(1))
+    await w.close()
+    ws.recv({ t: 'window', id: 0, increment: 5 })
+    ws.recv({ t: 'stop', id: 0, code: 1 })
+    expect(ws.closedWith).toBeNull()
   })
 })

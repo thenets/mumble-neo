@@ -685,16 +685,25 @@ frame = type:u8 body
 0x06 CLOSE      code:uvarint reason:utf8    ; session close, reason <= 1024 bytes
 0x07 PING       token:u64 big-endian        ; either side; the peer echoes it as PONG
 0x08 PONG       token:u64 big-endian
+0x09 WINDOW     id:uvarint increment:uvarint ; more send credit for one stream
+0x0a SESSION_WINDOW increment:uvarint       ; more send credit for the session
 ```
 
-For example `RESET` of stream 300 with code 4 is `04 ac 02 04`.
+For example `RESET` of stream 300 with code 4 is `04 ac 02 04`, and
+`WINDOW` of stream 2 by 256 KiB is `09 02 80 80 10`. A `WINDOW` or
+`SESSION_WINDOW` increment is 1 to 2^53-1 (0 is malformed). Both
+implementations test the same byte fixtures
+(`server/internal/transport/relaymux/testdata/frames.json`).
 
 Streams:
 
-- Client-opened ids are even (0, 2, 4, …), server-opened odd (1, 3, …), each
-  side's strictly increasing (gaps are allowed); a reused, decreasing or
-  wrong-parity id is a protocol error, as is any frame for an id that was
-  never opened. Frames for a stream both sides have finished are ignored.
+- Client-opened ids are even (0, 2, 4, …), server-opened odd (1, 3, …), and
+  each side's are **consecutive**: a side's first stream is 0 (client) or 1
+  (server), each next one its previous + 2. An `OPEN` with any other id
+  (reused, decreasing, skipping ahead, wrong parity) is a protocol error. So
+  every id below a side's next one was opened, and any frame for an id that
+  was never opened is a protocol error; frames for a stream both sides have
+  finished are ignored.
 - The client's first stream (id 0) must be bidi, and its first data byte is
   the control kind `0x00`, exactly as on WebTransport. Kind bytes are just the
   first data byte of a stream, so every kind of §2 works unchanged. **The
@@ -705,24 +714,56 @@ Streams:
 - `RESET` discards the receiver's unread data; the receiver of `STOP` answers
   with `RESET` (same code), as QUIC does. `DATA` after `FIN` is a protocol
   error.
-- A receiver buffers at most **1 MiB** of unread data per stream; more closes
-  the session with code `1`. There is no per-stream flow control: TCP gives
-  backpressure for the whole connection, so readers must keep reading.
 - The server accepts at most **100** live client-opened streams of each type
   (bidi, uni); one more is a protocol error (QUIC's MAX_STREAMS, fixed).
+
+Flow control (credit, like QUIC's MAX_STREAM_DATA / MAX_DATA, but with
+increments; datagrams are exempt):
+
+- Every stream starts with **256 KiB** of send credit in each direction, and
+  the session with **4 MiB**, shared by every stream's `DATA` in one
+  direction. Both are fixed by the protocol, not negotiated.
+- A sender never sends more `DATA` bytes on a stream than that stream's
+  credit, nor more in all than the session's; out of credit, it waits (its
+  writes block), it does not fail. `FIN`, `RESET` and every other frame need
+  no credit.
+- A receiver grants more as its **reader consumes**: once the reader has
+  taken half a window since the last grant, it sends `WINDOW id increment`
+  bringing the stream's credit back to 256 KiB ahead of what was read, and
+  likewise `SESSION_WINDOW` for the session (4 MiB ahead of what was
+  consumed). Bytes a receiver discards (stream reset, or `STOP`ped, and
+  `DATA` still in flight for such a stream or a finished one) count as
+  consumed for the session at once. No grants after `FIN` or for a stream the
+  receiver is done with.
+- `DATA` past a stream's or the session's credit is a protocol error (code
+  `1`), as is a `WINDOW` that takes a credit past 2^53-1, a `WINDOW` for a
+  stream the sender of it writes (a peer-opened uni stream), and one for an id
+  never opened. A `WINDOW` for a finished stream is ignored.
+- So a reader that pauses (a blob upload body waiting for its precheck, a
+  video stream nobody reads) stalls only its stream, never the session, and
+  the memory a peer can make the other side hold is bounded by the session
+  credit (4 MiB), however many streams it opens.
 
 Scheduling and datagrams:
 
 - Senders write control-plane frames (`OPEN`, `RESET`, `STOP`, `CLOSE`, `PING`,
-  `PONG`) and `DATAGRAM`s first, then stream `DATA` round-robin in chunks of at
+  `PONG`, `WINDOW`, `SESSION_WINDOW`) and `DATAGRAM`s first, then stream `DATA` round-robin in chunks of at
   most 16 KiB, so a blob or a screen share GOP never holds voice or control
   back for long. A stream's `FIN` follows its last `DATA`.
 - `DATAGRAM` is lossy by contract: a sender drops it (never queues it behind
-  other data) when its outbound queue is backed up. The server keeps at most
-  128 queued; the browser drops when `WebSocket.bufferedAmount` is over 64 KiB.
-  Voice must never pile up latency on TCP.
+  other data) when its outbound queue is backed up. The server (and the Go
+  client) queues at most 128, dropping the **oldest** first, and drops any
+  that waited more than **200 ms**, so what it sends is always the freshest
+  voice; unread inbound datagrams also drop the oldest past 128. The browser
+  drops when `WebSocket.bufferedAmount` is over 64 KiB, and hands stream
+  data to the socket only while it holds under 32 KiB (in chunks of at most
+  16 KiB), so datagrams always have room. Voice must never pile up latency on
+  TCP. The Go ends set `TCP_NOTSENT_LOWAT` (32 KiB, best effort: Linux and
+  macOS) on the relay's TCP connection, so bulk data does not sit in the
+  kernel's send buffer ahead of voice either.
 - The relay's datagram limit is **1200** bytes (what QUIC usually allows), so
-  voice sizing and the fallback rules of §5 apply unchanged.
+  voice sizing and the fallback rules of §5 apply unchanged. A received
+  `DATAGRAM` with more than 1200 bytes is dropped (not a protocol error).
 
 Close and liveness:
 
@@ -736,6 +777,11 @@ Close and liveness:
 - The server sends `PING` every 10 s; **no frame at all** from the peer for
   30 s closes the session (the QUIC idle timeout; reported as
   `REMOVE_REASON_TIMEOUT`). `RTT` in the stats is the smoothed `PING`→`PONG`
-  time.
+  time. A side owes only the PONG for the latest PING (earlier unanswered
+  ones are not answered), so PINGs cannot pile up replies.
+- A peer that does not take a WebSocket message for **15 s** (it stopped
+  reading; its TCP window stays shut) is dropped as a lost connection. Its
+  queued control frames are bounded too: past 65 536 the session closes with
+  code `1`.
 - The 60 s "no control traffic" rule of §2 and everything above the
   transport are unchanged.

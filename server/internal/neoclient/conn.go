@@ -2,9 +2,9 @@ package neoclient
 
 import (
 	"context"
-	"crypto/tls"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"time"
 
@@ -167,13 +167,6 @@ func (s relayRecv) CancelRead(c webtransport.StreamErrorCode) { s.ReceiveStream.
 // Options.RelayHeader (a reverse proxy's X-Forwarded-For in tests).
 func (c *Client) dialRelay(ctx context.Context, rawURL string) (conn, error) {
 	opts := c.opts
-	tlsConf := &tls.Config{RootCAs: opts.RootCAs, MinVersion: tls.VersionTLS12}
-	// CertHashes pin the QUIC certificate; the HTTPS certificate of a
-	// development server is self-signed (a browser has had the user accept
-	// it to load the page at all), so with pinning in use it is not checked.
-	if opts.InsecureSkipVerify || len(opts.CertHashes) > 0 {
-		tlsConf.InsecureSkipVerify = true //nolint:gosec // see above
-	}
 	hdr := http.Header{}
 	for k, v := range opts.RelayHeader {
 		hdr[k] = append([]string(nil), v...)
@@ -183,8 +176,16 @@ func (c *Client) dialRelay(ctx context.Context, rawURL string) (conn, error) {
 	}
 	ws, rsp, err := websocket.Dial(ctx, rawURL, &websocket.DialOptions{
 		HTTPClient: &http.Client{Transport: &http.Transport{
-			TLSClientConfig:   tlsConf,
+			TLSClientConfig:   c.relayTLSConfig(),
 			ForceAttemptHTTP2: false,
+			// Little unsent data in the kernel, as on the server.
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				nc, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+				if err == nil {
+					relaymux.SetNotSentLowat(nc)
+				}
+				return nc, err
+			},
 		}},
 		HTTPHeader:      hdr,
 		Subprotocols:    []string{relaySubprotocol},

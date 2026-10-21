@@ -16,6 +16,8 @@
 //	0x06 CLOSE     code:uvarint reason:utf8   (reason <= 1024 bytes)
 //	0x07 PING      token:u64-be
 //	0x08 PONG      token:u64-be
+//	0x09 WINDOW    id:uvarint increment:uvarint   (stream send credit)
+//	0x0a SESSION_WINDOW increment:uvarint         (session send credit)
 //
 // Integers are the uvarints (LEB128) the rest of the protocol uses
 // (encoding/binary, web/src/net/varint.ts). Mux (mux.go) is the
@@ -46,6 +48,9 @@ const (
 	FrameClose    FrameType = 0x06
 	FramePing     FrameType = 0x07
 	FramePong     FrameType = 0x08
+	FrameWindow   FrameType = 0x09
+	// FrameSessionWindow grants session-wide send credit.
+	FrameSessionWindow FrameType = 0x0a
 )
 
 // Limits.
@@ -60,6 +65,9 @@ const (
 	// MaxStreamID is the largest stream id (2^53-1, what a JavaScript
 	// number holds exactly).
 	MaxStreamID = 1<<53 - 1
+	// MaxCredit bounds a WINDOW increment and a side's total credit (also
+	// 2^53-1).
+	MaxCredit = 1<<53 - 1
 )
 
 func (t FrameType) String() string {
@@ -82,22 +90,28 @@ func (t FrameType) String() string {
 		return "PING"
 	case FramePong:
 		return "PONG"
+	case FrameWindow:
+		return "WINDOW"
+	case FrameSessionWindow:
+		return "SESSION_WINDOW"
 	}
 	return fmt.Sprintf("frame(0x%02x)", byte(t))
 }
 
 // Frame is one decoded frame. Which fields are set depends on Type:
-// Payload for DATAGRAM and DATA, ID for the stream frames, Uni for OPEN, Code
-// for RESET/STOP/CLOSE, Reason for CLOSE, Token for PING/PONG. Payload
-// aliases the parsed message.
+// Payload for DATAGRAM and DATA, ID for the stream frames (WINDOW included),
+// Uni for OPEN, Code for RESET/STOP/CLOSE, Reason for CLOSE, Token for
+// PING/PONG, Increment for WINDOW/SESSION_WINDOW. Payload aliases the parsed
+// message.
 type Frame struct {
-	Type    FrameType
-	ID      uint64
-	Uni     bool
-	Code    uint32
-	Reason  string
-	Token   uint64
-	Payload []byte
+	Type      FrameType
+	ID        uint64
+	Uni       bool
+	Code      uint32
+	Reason    string
+	Token     uint64
+	Increment uint64
+	Payload   []byte
 }
 
 // ErrMalformed wraps every ParseFrame error.
@@ -169,6 +183,19 @@ func ParseFrame(msg []byte) (Frame, error) {
 		}
 		f.Token = binary.BigEndian.Uint64(b)
 		return f, nil
+	case FrameWindow:
+		if f.ID, b, err = readID(b); err != nil {
+			return f, err
+		}
+		if f.Increment, b, err = readIncrement(b); err != nil {
+			return f, err
+		}
+		return f, noTrailing(b)
+	case FrameSessionWindow:
+		if f.Increment, b, err = readIncrement(b); err != nil {
+			return f, err
+		}
+		return f, noTrailing(b)
 	}
 	return f, malformed("unknown type 0x%02x", msg[0])
 }
@@ -185,6 +212,14 @@ func readID(b []byte) (uint64, []byte, error) {
 	v, rest, err := readUvarint(b)
 	if err == nil && v > MaxStreamID {
 		err = malformed("stream id %d", v)
+	}
+	return v, rest, err
+}
+
+func readIncrement(b []byte) (uint64, []byte, error) {
+	v, rest, err := readUvarint(b)
+	if err == nil && (v == 0 || v > MaxCredit) {
+		err = malformed("window increment %d", v)
 	}
 	return v, rest, err
 }
@@ -231,6 +266,11 @@ func AppendFrame(dst []byte, f Frame) []byte {
 		dst = append(dst, truncateUTF8(f.Reason, MaxCloseReason)...)
 	case FramePing, FramePong:
 		dst = binary.BigEndian.AppendUint64(dst, f.Token)
+	case FrameWindow:
+		dst = binary.AppendUvarint(dst, f.ID)
+		dst = binary.AppendUvarint(dst, f.Increment)
+	case FrameSessionWindow:
+		dst = binary.AppendUvarint(dst, f.Increment)
 	}
 	return dst
 }

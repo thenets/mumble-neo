@@ -42,6 +42,13 @@ type Options struct {
 	// RootCAs verifies a CA-issued certificate when CertHashes is empty
 	// (nil = system roots).
 	RootCAs *x509.CertPool
+	// RelayCertHashes pin the relay's HTTPS (TCP) certificate: the leaf's
+	// SHA-256 must match one of them. That certificate is not the QUIC one
+	// (a development server's is self-signed and long-lived, which a
+	// browser has the user accept to load the page at all), so CertHashes
+	// do not cover it. Empty = verify it against RootCAs (or the system
+	// roots) and the host name, like any HTTPS server.
+	RelayCertHashes [][32]byte
 	// InsecureSkipVerify accepts any certificate. Tooling only.
 	InsecureSkipVerify bool
 
@@ -346,6 +353,39 @@ func (c *Client) tlsConfig() *tls.Config {
 		}
 	}
 	return conf
+}
+
+// relayTLSConfig verifies the relay's HTTPS certificate: InsecureSkipVerify
+// skips it, RelayCertHashes pin it, otherwise RootCAs (nil = the system
+// pool) and the host name do, as a browser would.
+func (c *Client) relayTLSConfig() *tls.Config {
+	conf := &tls.Config{RootCAs: c.opts.RootCAs, MinVersion: tls.VersionTLS12}
+	switch {
+	case c.opts.InsecureSkipVerify:
+		conf.InsecureSkipVerify = true
+	case len(c.opts.RelayCertHashes) > 0:
+		hashes := c.opts.RelayCertHashes
+		conf.InsecureSkipVerify = true // replaced by the pin check below
+		conf.VerifyPeerCertificate = func(raw [][]byte, _ [][]*x509.Certificate) error {
+			return verifyRelayPinned(raw, hashes)
+		}
+	}
+	return conf
+}
+
+// verifyRelayPinned checks the leaf's SHA-256 against hashes (no browser
+// serverCertificateHashes rules: this is an ordinary HTTPS certificate).
+func verifyRelayPinned(raw [][]byte, hashes [][32]byte) error {
+	if len(raw) == 0 {
+		return errors.New("neoclient: no relay certificate")
+	}
+	sum := sha256.Sum256(raw[0])
+	for _, h := range hashes {
+		if h == sum {
+			return nil
+		}
+	}
+	return fmt.Errorf("neoclient: relay certificate hash %x is not pinned", sum)
 }
 
 // verifyPinned applies the serverCertificateHashes rules browsers enforce.

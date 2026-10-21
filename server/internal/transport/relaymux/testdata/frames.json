@@ -1,0 +1,40 @@
+{
+  "comment": "Relay frame encodings both implementations must agree on: server/internal/transport/relaymux (Go) and web/src/net/relay.ts (TypeScript) each test that they encode 'frame' as 'hex' and decode 'hex' back, and reject every 'invalid' message. docs/protocol.md section 10.",
+  "valid": [
+    { "hex": "00010203", "frame": { "type": "DATAGRAM", "payload": "010203" } },
+    { "hex": "00", "frame": { "type": "DATAGRAM", "payload": "" } },
+    { "hex": "010000", "frame": { "type": "OPEN", "id": 0, "uni": false } },
+    { "hex": "01ad0201", "frame": { "type": "OPEN", "id": 301, "uni": true } },
+    { "hex": "02ac02aa", "frame": { "type": "DATA", "id": 300, "payload": "aa" } },
+    { "hex": "037f", "frame": { "type": "FIN", "id": 127 } },
+    { "hex": "04ac0204", "frame": { "type": "RESET", "id": 300, "code": 4 } },
+    { "hex": "0503ffffffff0f", "frame": { "type": "STOP", "id": 3, "code": 4294967295 } },
+    { "hex": "06cd0178", "frame": { "type": "CLOSE", "code": 205, "reason": "x" } },
+    { "hex": "0601c3a9", "frame": { "type": "CLOSE", "code": 1, "reason": "é" } },
+    { "hex": "070102030405060708", "frame": { "type": "PING", "token": "0102030405060708" } },
+    { "hex": "080000000000000001", "frame": { "type": "PONG", "token": "0000000000000001" } },
+    { "hex": "0902808010", "frame": { "type": "WINDOW", "id": 2, "increment": 262144 } },
+    { "hex": "09ad0201", "frame": { "type": "WINDOW", "id": 301, "increment": 1 } },
+    { "hex": "0a80808002", "frame": { "type": "SESSION_WINDOW", "increment": 4194304 } },
+    { "hex": "0affffffffffffff0f", "frame": { "type": "SESSION_WINDOW", "increment": 9007199254740991 } }
+  ],
+  "invalid": [
+    { "hex": "", "why": "empty" },
+    { "hex": "0b", "why": "unknown type" },
+    { "hex": "0100", "why": "OPEN without a direction" },
+    { "hex": "010002", "why": "OPEN with a bad direction" },
+    { "hex": "0200", "why": "empty DATA" },
+    { "hex": "030000", "why": "FIN with trailing bytes" },
+    { "hex": "0400", "why": "RESET without a code" },
+    { "hex": "07010203", "why": "short PING" },
+    { "hex": "0680", "why": "CLOSE with a bad varint" },
+    { "hex": "09", "why": "WINDOW without an id" },
+    { "hex": "0902", "why": "WINDOW without an increment" },
+    { "hex": "090200", "why": "WINDOW of 0" },
+    { "hex": "09020100", "why": "WINDOW with trailing bytes" },
+    { "hex": "0a00", "why": "SESSION_WINDOW of 0" },
+    { "hex": "0a8080808080808010", "why": "SESSION_WINDOW past 2^53-1" },
+    { "hex": "0a0101", "why": "SESSION_WINDOW with trailing bytes" },
+    { "hex": "0a", "why": "SESSION_WINDOW without an increment" }
+  ]
+}

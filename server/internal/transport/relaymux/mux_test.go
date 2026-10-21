@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -173,6 +174,8 @@ func TestFrameRoundTrip(t *testing.T) {
 		{Type: FrameClose, Code: 0, Reason: ""},
 		{Type: FramePing, Token: 0x0102030405060708},
 		{Type: FramePong, Token: 42},
+		{Type: FrameWindow, ID: 9, Increment: StreamWindow},
+		{Type: FrameSessionWindow, Increment: MaxCredit},
 	} {
 		b := AppendFrame(nil, f)
 		g, err := ParseFrame(b)
@@ -180,7 +183,7 @@ func TestFrameRoundTrip(t *testing.T) {
 			t.Fatalf("%v: %v", f.Type, err)
 		}
 		if g.Type != f.Type || g.ID != f.ID || g.Uni != f.Uni || g.Code != f.Code || g.Reason != f.Reason ||
-			g.Token != f.Token || !bytes.Equal(g.Payload, f.Payload) {
+			g.Token != f.Token || g.Increment != f.Increment || !bytes.Equal(g.Payload, f.Payload) {
 			t.Fatalf("round trip %+v -> %+v", f, g)
 		}
 	}
@@ -201,7 +204,9 @@ func TestFrameRoundTrip(t *testing.T) {
 func TestParseFrameRejects(t *testing.T) {
 	for name, b := range map[string][]byte{
 		"empty":            {},
-		"unknown type":     {0x09},
+		"unknown type":     {0x0b},
+		"window zero":      {0x09, 0x02, 0x00},
+		"session window 0": {0x0a, 0x00},
 		"open no id":       {0x01},
 		"open no dir":      {0x01, 0x00},
 		"open bad dir":     {0x01, 0x00, 0x02},
@@ -228,7 +233,8 @@ func TestParseFrameRejects(t *testing.T) {
 // to a frame it parses the same way.
 func FuzzParseFrame(f *testing.F) {
 	for _, s := range [][]byte{{0x00, 1}, {0x01, 0, 0}, {0x02, 2, 'x'}, {0x03, 4}, {0x04, 1, 2},
-		{0x05, 3, 4}, {0x06, 1, 'h', 'i'}, {0x07, 0, 0, 0, 0, 0, 0, 0, 1}, {0x02, 0x80, 0x01, 1}} {
+		{0x05, 3, 4}, {0x06, 1, 'h', 'i'}, {0x07, 0, 0, 0, 0, 0, 0, 0, 1}, {0x02, 0x80, 0x01, 1},
+		{0x09, 1, 0x80, 0x80, 0x10}, {0x0a, 0x80, 0x80, 0x80, 0x02}} {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, b []byte) {
@@ -241,7 +247,7 @@ func FuzzParseFrame(f *testing.F) {
 			t.Fatalf("re-encoded %+v does not parse: %v", fr, err)
 		}
 		if g.Type != fr.Type || g.ID != fr.ID || g.Uni != fr.Uni || g.Code != fr.Code ||
-			g.Reason != fr.Reason || g.Token != fr.Token || !bytes.Equal(g.Payload, fr.Payload) {
+			g.Reason != fr.Reason || g.Token != fr.Token || g.Increment != fr.Increment || !bytes.Equal(g.Payload, fr.Payload) {
 			t.Fatalf("%+v re-parsed as %+v", fr, g)
 		}
 	})
@@ -254,6 +260,7 @@ func FuzzMux(f *testing.F) {
 	f.Add([]byte{0x01, 0x02, 0x01, 0xff, 0x02, 0x02, 0x04, 0xff, 0x05, 0x02, 0x01, 0xff, 0x04, 0x02, 0x09})
 	f.Add([]byte{0x00, 0x01, 0x02, 0xff, 0x07, 0, 0, 0, 0, 0, 0, 0, 7, 0xff, 0x06, 0x01, 'x'})
 	f.Add([]byte{0x01, 0x01, 0x01, 0xff, 0x02, 0x08, 0x01})
+	f.Add([]byte{0x01, 0x00, 0x00, 0xff, 0x09, 0x00, 0x80, 0x01, 0xff, 0x0a, 0x80, 0x01, 0xff, 0x02, 0x00, 'x'})
 	f.Fuzz(func(t *testing.T, b []byte) {
 		a, c := newPipe()
 		m := New(c, Config{Role: Server, KeepAlive: -1})
@@ -394,6 +401,38 @@ func TestDatagrams(t *testing.T) {
 	}
 }
 
+// An inbound datagram over the relay's limit is dropped (a conforming
+// peer never sends one), and the session goes on.
+func TestOversizeDatagramDropped(t *testing.T) {
+	m, r := serverWithRaw(t, Config{KeepAlive: -1})
+	r.send(Frame{Type: FrameDatagram, Payload: make([]byte, MaxDatagramSize+1)})
+	r.send(Frame{Type: FrameDatagram, Payload: []byte("ok")})
+	if b, err := m.ReceiveDatagram(tctx(t)); err != nil || string(b) != "ok" {
+		t.Fatalf("got %d bytes %q, %v", len(b), b, err)
+	}
+	if m.Err() != nil {
+		t.Fatal(m.Err())
+	}
+}
+
+// Unread inbound datagrams beyond the queue drop the oldest.
+func TestInboundDatagramsDropOldest(t *testing.T) {
+	m, r := serverWithRaw(t, Config{KeepAlive: -1})
+	for i := 0; i < datagramQueue+5; i++ {
+		r.send(Frame{Type: FrameDatagram, Payload: []byte{byte(i)}})
+	}
+	r.send(Frame{Type: FramePing, Token: 1})
+	if f := r.next(); f.Type != FramePong { // everything before it was handled
+		t.Fatalf("got %v", f.Type)
+	}
+	for i := 5; i < datagramQueue+5; i++ {
+		b, err := m.ReceiveDatagram(tctx(t))
+		if err != nil || b[0] != byte(i) {
+			t.Fatalf("datagram %v, %v; want %d", b, err, i)
+		}
+	}
+}
+
 // blockConn's writes block until release is closed, so the outbound queue
 // backs up.
 type blockConn struct {
@@ -411,7 +450,8 @@ func (b *blockConn) Write(ctx context.Context, typ websocket.MessageType, p []by
 }
 
 // Datagrams are dropped, never queued without bound, when the connection
-// is backed up; once it drains, they overtake queued stream data.
+// is backed up: the oldest go, so what is sent is the freshest. Once it
+// drains, they overtake queued stream data.
 func TestDatagramDropAndPriority(t *testing.T) {
 	a, c := newPipe()
 	bc := &blockConn{pipeConn: c, release: make(chan struct{})}
@@ -425,26 +465,50 @@ func TestDatagramDropAndPriority(t *testing.T) {
 	}
 	go func() { _, _ = s.Write(make([]byte, 200<<10)) }()
 	time.Sleep(50 * time.Millisecond)
-	dropped := 0
 	for i := 0; i < datagramQueue+10; i++ {
-		if errors.Is(m.SendDatagram([]byte{byte(i)}), ErrDatagramDropped) {
-			dropped++
+		if err := m.SendDatagram([]byte{byte(i)}); err != nil {
+			t.Fatalf("datagram %d: %v", i, err)
 		}
-	}
-	if dropped != 10 {
-		t.Fatalf("dropped %d datagrams, want 10", dropped)
 	}
 	close(bc.release)
 	if f := r.next(); f.Type != FrameOpen {
 		t.Fatalf("first frame %v", f.Type)
 	}
-	for i := 0; i < datagramQueue; i++ {
+	for i := 10; i < datagramQueue+10; i++ {
 		if f := r.next(); f.Type != FrameDatagram || f.Payload[0] != byte(i) {
-			t.Fatalf("frame %d is %v %v, want datagram %d", i, f.Type, f.Payload, i)
+			t.Fatalf("got %v %v, want datagram %d", f.Type, f.Payload, i)
 		}
 	}
 	if f := r.next(); f.Type != FrameData {
 		t.Fatalf("after the datagrams: %v", f.Type)
+	}
+}
+
+// A datagram that waited longer than datagramMaxAge is dropped, not sent
+// late.
+func TestDatagramMaxAge(t *testing.T) {
+	a, c := newPipe()
+	bc := &blockConn{pipeConn: c, release: make(chan struct{})}
+	m := New(bc, Config{Role: Server, KeepAlive: -1})
+	t.Cleanup(func() { _ = m.CloseWithError(0, "") })
+	r := raw{t, a}
+	if _, err := m.OpenUniStream(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	_ = m.SendDatagram([]byte("stale"))
+	time.Sleep(datagramMaxAge + 50*time.Millisecond)
+	_ = m.SendDatagram([]byte("fresh"))
+	close(bc.release)
+	if f := r.next(); f.Type != FrameOpen {
+		t.Fatalf("first frame %v", f.Type)
+	}
+	if f := r.next(); f.Type != FrameDatagram || string(f.Payload) != "fresh" {
+		t.Fatalf("got %v %q, want the fresh datagram", f.Type, f.Payload)
+	}
+	_ = m.SendDatagram([]byte("next"))
+	if f := r.next(); f.Type != FrameDatagram || string(f.Payload) != "next" {
+		t.Fatalf("got %v %q", f.Type, f.Payload)
 	}
 }
 
@@ -633,7 +697,14 @@ func TestWriteDeadline(t *testing.T) {
 
 func TestProtocolErrors(t *testing.T) {
 	for name, frames := range map[string][]Frame{
-		"wrong parity":   {{Type: FrameOpen, ID: 1}},
+		"wrong parity":         {{Type: FrameOpen, ID: 1}},
+		"id gap":               {{Type: FrameOpen, ID: 0}, {Type: FrameOpen, ID: 4}},
+		"first id not 0":       {{Type: FrameOpen, ID: 2}},
+		"window on peer's uni": {{Type: FrameOpen, ID: 0, Uni: true}, {Type: FrameWindow, ID: 0, Increment: 1}},
+		"window unopened":      {{Type: FrameWindow, ID: 3, Increment: 1}},
+		"session window overflow": {
+			{Type: FrameSessionWindow, Increment: MaxCredit},
+		},
 		"id reused":      {{Type: FrameOpen, ID: 0}, {Type: FrameOpen, ID: 0}},
 		"id decreasing":  {{Type: FrameOpen, ID: 4}, {Type: FrameOpen, ID: 2}},
 		"data unopened":  {{Type: FrameData, ID: 0, Payload: []byte{1}}},
@@ -676,12 +747,39 @@ func TestProtocolErrors(t *testing.T) {
 		r.send(Frame{Type: FrameOpen, ID: 1})
 		r.expectClose(wire.CloseProtocolError)
 	})
-	t.Run("receive buffer overflow", func(t *testing.T) {
+	t.Run("stream credit exceeded", func(t *testing.T) {
 		_, r := serverWithRaw(t, Config{KeepAlive: -1})
 		r.send(Frame{Type: FrameOpen, ID: 0})
-		for i := 0; i <= recvLimit/MaxData; i++ {
+		for i := 0; i < StreamWindow/MaxData; i++ {
 			r.send(Frame{Type: FrameData, ID: 0, Payload: make([]byte, MaxData)})
 		}
+		r.send(Frame{Type: FrameData, ID: 0, Payload: []byte{1}})
+		r.expectClose(wire.CloseProtocolError)
+	})
+	t.Run("session credit exceeded", func(t *testing.T) {
+		// Every stream within its own credit, but more in all than the
+		// session's: an unread stream each can no longer pile up memory.
+		_, r := serverWithRaw(t, Config{KeepAlive: -1})
+		for id := uint64(0); id <= 2*SessionWindow/StreamWindow; id += 2 {
+			r.send(Frame{Type: FrameOpen, ID: id, Uni: true})
+			for i := 0; i < StreamWindow/MaxData; i++ {
+				// The last write may race the close it causes.
+				_ = r.c.Write(context.Background(), websocket.MessageBinary,
+					AppendFrame(nil, Frame{Type: FrameData, ID: id, Payload: make([]byte, MaxData)}))
+			}
+		}
+		f := r.expectClose(wire.CloseProtocolError)
+		if !strings.Contains(f.Reason, "session credit") {
+			t.Fatalf("reason %q", f.Reason)
+		}
+	})
+	t.Run("stream window overflow", func(t *testing.T) {
+		m, r := serverWithRaw(t, Config{KeepAlive: -1})
+		if _, err := m.OpenUniStream(); err != nil {
+			t.Fatal(err)
+		}
+		r.next() // OPEN 1
+		r.send(Frame{Type: FrameWindow, ID: 1, Increment: MaxCredit})
 		r.expectClose(wire.CloseProtocolError)
 	})
 	t.Run("too many streams", func(t *testing.T) {
@@ -708,8 +806,20 @@ func TestLateFramesIgnored(t *testing.T) {
 	}
 	r.send(Frame{Type: FrameData, ID: 0, Payload: []byte{1, 2, 3}})
 	r.send(Frame{Type: FrameFin, ID: 0})
-	r.send(Frame{Type: FrameOpen, ID: 10}) // gaps are allowed
-	r.send(Frame{Type: FrameReset, ID: 4, Code: 1})
+	// A finished stream of the server's: late STOP and WINDOW are ignored.
+	ss, err := m.OpenUniStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = ss.Close()
+	if f := r.next(); f.Type != FrameOpen || f.ID != 1 {
+		t.Fatalf("got %+v, want OPEN 1", f)
+	}
+	if f := r.next(); f.Type != FrameFin || f.ID != 1 {
+		t.Fatalf("got %+v, want FIN 1", f)
+	}
+	r.send(Frame{Type: FrameWindow, ID: 1, Increment: 100})
+	r.send(Frame{Type: FrameStop, ID: 1, Code: 2})
 	r.send(Frame{Type: FramePing, Token: 5})
 	if f := r.next(); f.Type != FramePong || f.Token != 5 {
 		t.Fatalf("got %+v, want PONG", f)

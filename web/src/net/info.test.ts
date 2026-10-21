@@ -81,8 +81,14 @@ describe('info', () => {
     expect(parseInfo({ ...b, relay: { url: 'ws' } }, 'https://h:1/x/api/v1/info').relayUrl).toBe('wss://h:1/x/api/v1/ws')
     expect(parseInfo({ ...b, relay: { url: 'https://other.test/r' } }, base).relayUrl).toBe('wss://other.test/r')
     expect(parseInfo({ ...b, relay: { url: 'wss://other.test/r' } }, base).relayUrl).toBe('wss://other.test/r')
-    // The Vite dev server is plain http.
-    expect(parseInfo(b, 'http://localhost:5173/api/v1/info').relayUrl).toBe('ws://localhost:5173/neo/v1/ws')
+  })
+
+  it('takes only a TLS relay: ws: and http: are ignored', () => {
+    const b = { ...good(), relay: { url: '/neo/v1/ws' } }
+    // A page served over plain http (the Vite dev server) gets no relay.
+    expect(parseInfo(b, 'http://localhost:5173/api/v1/info').relayUrl).toBeUndefined()
+    expect(parseInfo({ ...b, relay: { url: 'ws://h.test/neo/v1/ws' } }, 'https://h:1/api/v1/info').relayUrl).toBeUndefined()
+    expect(parseInfo({ ...b, relay: { url: 'http://h.test/neo/v1/ws' } }, 'https://h:1/api/v1/info').relayUrl).toBeUndefined()
   })
 
   it.each([

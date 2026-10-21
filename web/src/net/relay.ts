@@ -9,11 +9,20 @@
 //   0x01 OPEN      id uni:u8            0x06 CLOSE  code reason(utf8 ≤ 1024)
 //   0x02 DATA      id bytes(1..65536)   0x07 PING   token:u64-be
 //   0x03 FIN       id                   0x08 PONG   token:u64-be
-//   0x04 RESET     id code
+//   0x04 RESET     id code              0x09 WINDOW         id increment
+//                                       0x0a SESSION_WINDOW increment
 //
 // Integers are uvarints (varint.ts, like the rest of the wire). Client stream
-// ids are even, the server's odd, each strictly increasing; the server opens
-// only uni streams.
+// ids are even, the server's odd, each side's consecutive (0, 2, 4, … / 1, 3,
+// 5, …: an OPEN out of sequence is a protocol error); the server opens only
+// uni streams.
+//
+// Flow control: every stream starts with RELAY_STREAM_WINDOW bytes of send
+// credit in each direction and the session with RELAY_SESSION_WINDOW shared
+// by all streams' DATA (datagrams are exempt). A receiver grants more with
+// WINDOW / SESSION_WINDOW as its reader consumes (half a window at a time); a
+// sender waits for credit, and a peer that sends past it is a protocol error.
+// So a paused reader (a video stream nobody reads) stalls only its stream.
 //
 // RelayMux is shaped like a WebTransport (WebTransportLike), so the session
 // on top is WebTransportSession unchanged: kind bytes, framing, fallback and
@@ -29,7 +38,7 @@
 // No DOM: runs in the engine Worker.
 
 import type { ClientError } from '../contracts/errors'
-import { NetError, type ServerInfo } from './info'
+import { NetError, abortError, isAbortError, type ServerInfo } from './info'
 import {
   LOST,
   STREAM_CONTROL,
@@ -54,8 +63,12 @@ export const RELAY_MAX_DATAGRAM = 1200
 export const RELAY_MAX_DATA = 65_536
 /** DATA chunk the sender cuts stream bytes into. */
 export const RELAY_CHUNK = 16 * 1024
-/** Unread bytes buffered per receive stream before the session is closed. */
-export const RELAY_MAX_UNREAD = 1024 * 1024
+/** A stream's initial send credit per direction, and the window a reader keeps open. */
+export const RELAY_STREAM_WINDOW = 256 * 1024
+/** The session's credit for all streams' DATA in one direction. */
+export const RELAY_SESSION_WINDOW = 4 * 1024 * 1024
+/** Largest WINDOW increment and total credit (2^53-1). */
+export const RELAY_MAX_CREDIT = Number.MAX_SAFE_INTEGER
 /** Datagrams are dropped while the socket holds more than this unsent. */
 export const RELAY_DATAGRAM_DROP = 64 * 1024
 /** Stream data is handed to the socket only below this (headroom for datagrams). */
@@ -76,6 +89,8 @@ export const F_STOP = 0x05
 export const F_CLOSE = 0x06
 export const F_PING = 0x07
 export const F_PONG = 0x08
+export const F_WINDOW = 0x09
+export const F_SESSION_WINDOW = 0x0a
 
 export type RelayFrame =
   | { t: 'datagram'; data: Uint8Array }
@@ -87,6 +102,8 @@ export type RelayFrame =
   | { t: 'close'; code: number; reason: string }
   | { t: 'ping'; token: Uint8Array }
   | { t: 'pong'; token: Uint8Array }
+  | { t: 'window'; id: number; increment: number }
+  | { t: 'session-window'; increment: number }
 
 /** A frame the peer sent that breaks the relay framing (the session closes with protocol-error). */
 export class RelayFrameError extends Error {
@@ -141,6 +158,10 @@ export function encodeRelayFrame(f: RelayFrame): Uint8Array<ArrayBuffer> {
     case 'pong':
       if (f.token.length !== 8) throw new RangeError('a ping token is 8 bytes')
       return frameOf(f.t === 'ping' ? F_PING : F_PONG, [], f.token)
+    case 'window':
+      return frameOf(F_WINDOW, [f.id, f.increment])
+    case 'session-window':
+      return frameOf(F_SESSION_WINDOW, [f.increment])
   }
 }
 
@@ -197,6 +218,19 @@ export function decodeRelayFrame(b: Uint8Array): RelayFrame {
     case F_PONG:
       if (b.length !== 9) throw new RelayFrameError(`${type === F_PING ? 'PING' : 'PONG'} of ${b.length} bytes`)
       return { t: type === F_PING ? 'ping' : 'pong', token: b.slice(1) }
+    case F_WINDOW: {
+      const id = int('stream id')
+      const increment = int('window increment')
+      if (increment === 0) throw new RelayFrameError('WINDOW of 0')
+      end('WINDOW')
+      return { t: 'window', id, increment }
+    }
+    case F_SESSION_WINDOW: {
+      const increment = int('window increment')
+      if (increment === 0) throw new RelayFrameError('SESSION_WINDOW of 0')
+      end('SESSION_WINDOW')
+      return { t: 'session-window', increment }
+    }
     default:
       throw new RelayFrameError(`unknown frame type 0x${type.toString(16).padStart(2, '0')}`)
   }
@@ -236,6 +270,43 @@ interface MuxStream {
   recvCtl: ReadableStreamDefaultController<Uint8Array> | null
   /** The chunk being sent (WritableStream hands the sink one at a time). */
   item: SendItem | null
+  /** Bytes of DATA sent, and the server's credit for this stream. */
+  sent: number
+  sendMax: number
+  /** Waiting for credit: a WINDOW for this stream, or a SESSION_WINDOW. */
+  blocked: 'stream' | 'session' | null
+  /** Received chunks the reader has not taken yet (it pulls them). */
+  rq: Uint8Array[]
+  rqBytes: number
+  /** A read is waiting for the next chunk. */
+  pulling: boolean
+  /** FIN arrived (the readable closes once rq is drained). */
+  rfin: boolean
+  /** Bytes received, bytes the reader took, and the credit granted to the server. */
+  rrecv: number
+  rread: number
+  rmax: number
+}
+
+function newStream(id: number, send: Side, recv: Side): MuxStream {
+  return {
+    id,
+    send,
+    recv,
+    sendCtl: null,
+    recvCtl: null,
+    item: null,
+    sent: 0,
+    sendMax: RELAY_STREAM_WINDOW,
+    blocked: null,
+    rq: [],
+    rqBytes: 0,
+    pulling: false,
+    rfin: false,
+    rrecv: 0,
+    rread: 0,
+    rmax: RELAY_STREAM_WINDOW,
+  }
 }
 
 function closedError(): Error {
@@ -254,6 +325,14 @@ export class RelayMux implements WebTransportLike {
   private lastRemoteId = -1
   /** Streams with a chunk waiting, in round-robin order. */
   private sendable: MuxStream[] = []
+  /** Streams waiting for session credit. */
+  private sessionBlocked: MuxStream[] = []
+  /** Session flow control: DATA sent and the server's credit; received, granted, consumed here. */
+  private sent = 0
+  private sendMax = RELAY_SESSION_WINDOW
+  private recvd = 0
+  private recvMax = RELAY_SESSION_WINDOW
+  private consumed = 0
   private pumpTimer: ReturnType<typeof setTimeout> | null = null
   private idleTimer: ReturnType<typeof setInterval> | null = null
   private lastRecv: number
@@ -319,7 +398,7 @@ export class RelayMux implements WebTransportLike {
     if (this.ended) throw closedError()
     const id = this.nextId
     this.nextId += 2
-    const st: MuxStream = { id, send: 'open', recv: uni ? 'none' : 'open', sendCtl: null, recvCtl: null, item: null }
+    const st = newStream(id, 'open', uni ? 'none' : 'open')
     this.streams.set(id, st)
     this.sendFrame({ t: 'open', id, uni })
     return st
@@ -344,21 +423,78 @@ export class RelayMux implements WebTransportLike {
     })
   }
 
+  /**
+   * The reader side. Nothing is queued in the stream itself (high water mark
+   * 0): chunks wait in st.rq and go out one per read, so "consumed" is
+   * exactly what the reader took, and credit follows it.
+   */
   private readable(st: MuxStream): ReadableStream<Uint8Array> {
     return new ReadableStream<Uint8Array>(
       {
         start: (c) => void (st.recvCtl = c),
+        pull: () => {
+          st.pulling = true
+          this.deliver(st)
+        },
         cancel: (reason) => {
           if (st.recv !== 'open') return
           st.recv = 'stopped'
           st.recvCtl = null
+          this.discard(st)
           this.sendFrame({ t: 'stop', id: st.id, code: streamErrorCode(reason) ?? 0 })
           this.forgetIfDone(st)
         },
       },
-      // desiredSize goes negative once more than RELAY_MAX_UNREAD sits unread.
-      new ByteLengthQueuingStrategy({ highWaterMark: RELAY_MAX_UNREAD }),
+      new CountQueuingStrategy({ highWaterMark: 0 }),
     )
+  }
+
+  /** Hand the waiting read the next chunk, or close once FIN and drained. */
+  private deliver(st: MuxStream): void {
+    const c = st.recvCtl
+    if (!c || st.recv !== 'open') return
+    if (st.pulling && st.rq.length > 0) {
+      const chunk = st.rq.shift()!
+      st.rqBytes -= chunk.length
+      st.pulling = false
+      c.enqueue(chunk)
+      this.consumedOn(st, chunk.length)
+    }
+    if (st.rfin && st.rq.length === 0) {
+      st.recv = 'done'
+      st.recvCtl = null
+      c.close()
+      this.forgetIfDone(st)
+    }
+  }
+
+  /** Drop what the reader will never take; it still counts as consumed for the session. */
+  private discard(st: MuxStream): void {
+    const n = st.rqBytes
+    st.rq = []
+    st.rqBytes = 0
+    this.consumedSession(n)
+  }
+
+  /** The reader took n bytes: grant more credit once half a window is used. */
+  private consumedOn(st: MuxStream, n: number): void {
+    st.rread += n
+    const inc = st.rread + RELAY_STREAM_WINDOW - st.rmax
+    if (!st.rfin && st.recv === 'open' && inc >= RELAY_STREAM_WINDOW / 2) {
+      st.rmax += inc
+      this.sendFrame({ t: 'window', id: st.id, increment: inc })
+    }
+    this.consumedSession(n)
+  }
+
+  private consumedSession(n: number): void {
+    if (n <= 0) return
+    this.consumed += n
+    const inc = this.consumed + RELAY_SESSION_WINDOW - this.recvMax
+    if (inc >= RELAY_SESSION_WINDOW / 2) {
+      this.recvMax += inc
+      this.sendFrame({ t: 'session-window', increment: inc })
+    }
   }
 
   private queueData(st: MuxStream, chunk: Uint8Array): Promise<void> {
@@ -402,9 +538,23 @@ export class RelayMux implements WebTransportLike {
       const st = this.sendable.shift()!
       const it = st.item
       if (!it || st.send !== 'open') continue
-      const n = Math.min(RELAY_CHUNK, it.bytes.length - it.off)
+      // Never past the credit: wait for a WINDOW (this stream) or a SESSION_WINDOW.
+      const streamCredit = st.sendMax - st.sent
+      if (streamCredit <= 0) {
+        st.blocked = 'stream'
+        continue
+      }
+      const sessionCredit = this.sendMax - this.sent
+      if (sessionCredit <= 0) {
+        if (st.blocked !== 'session') this.sessionBlocked.push(st)
+        st.blocked = 'session'
+        continue
+      }
+      const n = Math.min(RELAY_CHUNK, it.bytes.length - it.off, streamCredit, sessionCredit)
       this.sendFrame({ t: 'data', id: st.id, data: it.bytes.subarray(it.off, it.off + n) })
       it.off += n
+      st.sent += n
+      this.sent += n
       if (it.off < it.bytes.length) this.sendable.push(st)
       else {
         st.item = null
@@ -440,7 +590,8 @@ export class RelayMux implements WebTransportLike {
   private handle(f: RelayFrame): void {
     switch (f.t) {
       case 'datagram':
-        if ((this.dgCtl.desiredSize ?? 0) > 0) this.dgCtl.enqueue(f.data)
+        // Over the relay's limit: no conforming server sends one; dropped.
+        if (f.data.length <= RELAY_MAX_DATAGRAM && (this.dgCtl.desiredSize ?? 0) > 0) this.dgCtl.enqueue(f.data)
         return
       case 'ping':
         this.sendFrame({ t: 'pong', token: f.token })
@@ -451,35 +602,70 @@ export class RelayMux implements WebTransportLike {
         this.end({ closeCode: f.code, reason: f.reason })
         return
       case 'open': {
-        if (f.id % 2 !== 1 || f.id <= this.lastRemoteId) throw new RelayFrameError(`OPEN of stream ${f.id} out of order`)
+        // Server ids are 1, 3, 5, … with no gaps.
+        if (f.id !== this.lastRemoteId + 2) throw new RelayFrameError(`OPEN of stream ${f.id} out of order`)
         if (!f.uni) throw new RelayFrameError('the server opened a bidi stream')
         this.lastRemoteId = f.id
-        const st: MuxStream = { id: f.id, send: 'none', recv: 'open', sendCtl: null, recvCtl: null, item: null }
+        const st = newStream(f.id, 'none', 'open')
         this.streams.set(f.id, st)
         this.uniCtl.enqueue(this.readable(st))
         return
       }
-    }
-    const st = this.stream(f.id)
-    if (!st) return // a stream both sides are done with: late frames are harmless
-    switch (f.t) {
-      case 'data': {
-        if (st.recv === 'stopped') return
-        if (st.recv !== 'open') throw new RelayFrameError(`DATA on stream ${f.id}, which is not open for reading`)
-        const c = st.recvCtl!
-        c.enqueue(f.data)
-        if ((c.desiredSize ?? 0) < 0) throw new RelayFrameError(`more than ${RELAY_MAX_UNREAD} unread bytes on stream ${f.id}`)
+      case 'session-window': {
+        if (this.sendMax + f.increment > RELAY_MAX_CREDIT) throw new RelayFrameError('SESSION_WINDOW past 2^53-1')
+        this.sendMax += f.increment
+        const blocked = this.sessionBlocked
+        this.sessionBlocked = []
+        for (const st of blocked) {
+          if (st.blocked !== 'session') continue
+          st.blocked = null
+          if (st.item && st.send === 'open') this.sendable.push(st)
+        }
+        this.pump()
         return
       }
-      case 'fin':
+    }
+    if (f.t === 'data') {
+      // Session credit counts every DATA byte, whatever its stream.
+      this.recvd += f.data.length
+      if (this.recvd > this.recvMax) throw new RelayFrameError(`DATA past the session credit (${this.recvMax} bytes)`)
+    }
+    const st = this.stream(f.id)
+    if (!st) {
+      // A stream both sides are done with: late frames are harmless.
+      if (f.t === 'data') this.consumedSession(f.data.length)
+      return
+    }
+    switch (f.t) {
+      case 'data': {
+        if (st.recv === 'none') throw new RelayFrameError(`DATA on stream ${f.id}, which is not open for reading`)
+        if (st.rfin) throw new RelayFrameError(`DATA on stream ${f.id} after FIN`)
+        st.rrecv += f.data.length
+        if (st.rrecv > st.rmax) throw new RelayFrameError(`DATA on stream ${f.id} past its credit (${st.rmax} bytes)`)
+        if (st.recv !== 'open') {
+          this.consumedSession(f.data.length) // stopped: discarded
+          return
+        }
+        st.rq.push(f.data)
+        st.rqBytes += f.data.length
+        this.deliver(st)
+        return
+      }
+      case 'fin': {
+        if (st.recv === 'stopped') return
+        if (st.recv !== 'open' || st.rfin) throw new RelayFrameError(`FIN on stream ${f.id}, which is not open for reading`)
+        st.rfin = true
+        this.deliver(st)
+        return
+      }
       case 'reset': {
-        if (st.recv === 'stopped' || (st.recv === 'done' && f.t === 'reset')) return
-        if (st.recv !== 'open') throw new RelayFrameError(`${f.t.toUpperCase()} on stream ${f.id}, which is not open for reading`)
+        if (st.recv === 'stopped' || st.recv === 'done') return
+        if (st.recv !== 'open') throw new RelayFrameError(`RESET on stream ${f.id}, which is not open for reading`)
         const c = st.recvCtl!
         st.recv = 'done'
         st.recvCtl = null
-        if (f.t === 'fin') c.close()
-        else c.error(streamError(f.code))
+        this.discard(st)
+        c.error(streamError(f.code))
         this.forgetIfDone(st)
         return
       }
@@ -491,10 +677,25 @@ export class RelayMux implements WebTransportLike {
         const it = st.item
         st.sendCtl = null
         st.item = null
+        // Like QUIC: the receiver of STOP_SENDING answers with a reset.
+        this.sendFrame({ t: 'reset', id: st.id, code: f.code })
         const err = streamError(f.code)
         c?.error(err)
         it?.reject(err)
         this.forgetIfDone(st)
+        return
+      }
+      case 'window': {
+        if (st.send === 'none') throw new RelayFrameError(`WINDOW on stream ${f.id}, which we do not write`)
+        if (st.sendMax + f.increment > RELAY_MAX_CREDIT) throw new RelayFrameError(`WINDOW on stream ${f.id} past 2^53-1`)
+        st.sendMax += f.increment
+        if (st.blocked === 'stream') {
+          st.blocked = null
+          if (st.item && st.send === 'open') {
+            this.sendable.push(st)
+            this.pump()
+          }
+        }
         return
       }
     }
@@ -558,6 +759,7 @@ export class RelayMux implements WebTransportLike {
     }
     this.streams.clear()
     this.sendable = []
+    this.sessionBlocked = []
     try {
       this.uniCtl.error(err)
     } catch {
@@ -609,6 +811,7 @@ export async function openRelay(info: ServerInfo, opts: OpenRelayOptions = {}): 
   if (!url) throw new NetError({ ...RELAY_FAILED, message: 'This server has no relay.' })
   const WS = opts.WebSocket ?? (globalThis as { WebSocket?: WebSocketCtor }).WebSocket
   if (!WS) throw new NetError({ code: 'unsupported', message: 'This browser does not support WebSocket.', retriable: false })
+  if (opts.signal?.aborted) throw abortError()
   let ws: WebSocketLike
   try {
     ws = new WS(url, RELAY_SUBPROTOCOL)
@@ -619,37 +822,40 @@ export async function openRelay(info: ServerInfo, opts: OpenRelayOptions = {}): 
   await new Promise<void>((resolve, reject) => {
     const done = () => {
       clearTimeout(timer)
-      opts.signal?.removeEventListener('abort', fail)
+      opts.signal?.removeEventListener('abort', onAbort)
       ws.onopen = ws.onerror = ws.onclose = null
     }
-    const fail = () => {
+    const fail = (aborted = false) => {
       done()
       try {
         ws.close()
       } catch {
         /* already closed */
       }
-      reject(new NetError(RELAY_FAILED))
+      reject(aborted ? abortError() : new NetError(RELAY_FAILED))
     }
-    const timer = setTimeout(fail, opts.timeoutMs ?? 10000)
+    const onAbort = () => fail(true)
+    const timer = setTimeout(() => fail(), opts.timeoutMs ?? 10000)
     ws.onopen = () => {
       done()
       resolve()
     }
-    ws.onerror = fail
-    ws.onclose = fail
-    if (opts.signal?.aborted) fail()
-    else opts.signal?.addEventListener('abort', fail)
+    ws.onerror = () => fail()
+    ws.onclose = () => fail()
+    opts.signal?.addEventListener('abort', onAbort)
   })
 
   const mux = new RelayMux(ws, opts.mux)
   const closed: Promise<ClientError> = mux.closed.then(closeInfoToError, () => ({ ...LOST }))
   try {
+    if (opts.signal?.aborted) throw abortError()
     const bidi = await mux.createBidirectionalStream()
     const control = await startStream(bidi, STREAM_CONTROL)
+    if (opts.signal?.aborted) throw abortError()
     return new RelaySession(mux, control, closed, authorityOfUrl(url))
-  } catch {
+  } catch (e) {
     mux.close()
+    if (isAbortError(e) || opts.signal?.aborted) throw abortError()
     throw new NetError({ ...LOST, message: 'The server closed the connection during setup.' })
   }
 }

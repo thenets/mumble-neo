@@ -189,7 +189,7 @@ describe('dialServer (happy eyeballs)', () => {
     expect([b.quic.length, b.relay.length]).toEqual([1, 0])
   })
 
-  it('aborting the dial aborts both attempts', async () => {
+  it('aborting the dial aborts both attempts and rejects as an abort, not BOTH_FAILED', async () => {
     const { quic, relay, opts } = paths()
     const ctl = new AbortController()
     const o = outcome(dialServer(INFO, { ...opts, signal: ctl.signal }))
@@ -197,10 +197,41 @@ describe('dialServer (happy eyeballs)', () => {
     ctl.abort()
     expect(quic[0]!.signal.aborted).toBe(true)
     expect(relay[0]!.signal.aborted).toBe(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(o.done).toBe(true)
+    expect(o.err).not.toBeInstanceOf(NetError)
+    expect((o.err as unknown as Error).name).toBe('AbortError')
+    // A path that still completes is closed, not leaked.
+    relay[0]!.ok()
     quic[0]!.fail()
-    relay[0]!.fail()
     await vi.advanceTimersByTimeAsync(1)
-    expect(o.err).toBeInstanceOf(NetError)
+    expect(relay[0]!.t.closes).toBe(1)
+  })
+
+  it('aborting before the race delay never starts the relay', async () => {
+    const { quic, relay, opts } = paths()
+    const ctl = new AbortController()
+    const o = outcome(dialServer(INFO, { ...opts, signal: ctl.signal }))
+    ctl.abort()
+    quic[0]!.fail()
+    await vi.advanceTimersByTimeAsync(RELAY_DELAY_MS * 2)
+    expect(relay).toHaveLength(0)
+    expect((o.err as unknown as Error).name).toBe('AbortError')
+  })
+
+  it.each<[string, Partial<DialOptions>]>([
+    ['the race', {}],
+    ['QUIC only', { only: 'quic' }],
+    ['the relay only', { only: 'relay' }],
+    ['no WebTransport', { hasWebTransport: false }],
+  ])('an already aborted signal dials nothing (%s)', async (_, extra) => {
+    const { quic, relay, opts } = paths()
+    const ctl = new AbortController()
+    ctl.abort()
+    const o = outcome(dialServer(INFO, { ...opts, ...extra, signal: ctl.signal }))
+    await vi.advanceTimersByTimeAsync(RELAY_DELAY_MS * 2)
+    expect([quic.length, relay.length]).toEqual([0, 0])
+    expect((o.err as unknown as Error).name).toBe('AbortError')
   })
 
   it('every dial tries QUIC first again', async () => {
