@@ -713,7 +713,7 @@ describe('debug hook', () => {
     await until(() => (target.__mumbleNeo as { phase: string }).phase === 'connected')
     await until(() => (target.__mumbleNeo as { identity: { fingerprint: string } }).identity.fingerprint !== '')
     const hook = target.__mumbleNeo as Record<string, unknown>
-    expect(Object.keys(hook).sort()).toEqual(['identity', 'phase', 'speakers', 'stats', 'version'])
+    expect(Object.keys(hook).sort()).toEqual(['identity', 'phase', 'speakers', 'stats', 'ui', 'version'])
     expect(hook.version).toBe('test')
     off()
     e.dispose()

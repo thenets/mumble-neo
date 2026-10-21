@@ -28,6 +28,12 @@ export interface InfoResponse {
   relay?: { url: string }
   passwordRequired: boolean
   maxUsers: number
+  /**
+   * Build id of the web client this server serves (its index.html's
+   * <meta name="neo-ui-build">); absent without one. A page whose own id
+   * differs from its origin's is stale (web/src/update/).
+   */
+  ui?: string
 }
 
 /** GET /healthz. */
@@ -84,6 +90,22 @@ export interface DebugHook {
   speakers: Record<SessionId, SpeakerStats>
   /** Screen sharing (the real engine only). */
   share?: DebugShare
+  /** The UI auto-update (web/src/update/); absent until it has started. */
+  ui?: DebugUi
+}
+
+/** window.__mumbleNeo.ui: which client this page runs and what the server serves. */
+export interface DebugUi {
+  /** This page's build id (index.html meta); null in `vite dev` (updates off). */
+  page: string | null
+  /** The server's /api/v1/info "ui", last seen; null before the first check or without one. */
+  server: string | null
+  /** VITE_UI_TAG at build time ('' when unset): lets a test tell two builds apart. */
+  tag: string
+  /** 'none', 'wait' (update ready, waiting for a quiet moment), 'offer' (stale page: reload button). */
+  notice: 'none' | 'wait' | 'offer'
+  /** Update checks run so far. */
+  checks: number
 }
 
 /** window.__mumbleNeo.share: screen sharing state and test controls. */

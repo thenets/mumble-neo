@@ -38,6 +38,15 @@ export interface ConnectOptions {
    * QUIC first, the relay as the fallback.
    */
   transport?: TransportPath
+  /**
+   * This page's UI build id (web/src/update/), set only when address is the
+   * page's own server. Every attempt then compares it with the info's "ui"
+   * and, when they differ, stops with a non-retriable 'ui-outdated' instead of
+   * joining with stale code; the page reloads.
+   */
+  uiBuild?: string
+  /** A server ui id not to stop for (the loop guard: reloading did not help). */
+  uiIgnore?: string
 }
 
 export type GateMode = 'vad' | 'ptt' | 'ptt-mute'

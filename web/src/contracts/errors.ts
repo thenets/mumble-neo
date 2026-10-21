@@ -32,6 +32,8 @@ export type ErrorCode =
   | 'rate-limited'
   /** The server is scaffolding and cannot serve sessions yet. */
   | 'unimplemented'
+  /** The server serves a newer web client than this page (ConnectOptions.uiBuild): reload. */
+  | 'ui-outdated'
 
 export interface ClientError {
   code: ErrorCode
@@ -42,6 +44,8 @@ export interface ClientError {
   field?: 'password' | 'name' | 'address' | 'linkCode'
   /** For banned: when the ban ends (ms since epoch), 0 = permanent. */
   banExpires?: number
+  /** For ui-outdated: the server's ui build id. */
+  uiBuild?: string
 }
 
 interface ErrorInfo {

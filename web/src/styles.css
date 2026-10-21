@@ -1697,6 +1697,31 @@ input {
   color: var(--text);
 }
 
+/* The UI auto-update's notice (components/UpdateNotice.tsx). In the shell it is
+   one of .app-notices; over the join form it floats, centred at the top.
+   Accent, not green: green is speaking only (DESIGN.md). */
+.banner.update-notice {
+  background: rgb(88 101 242 / 0.14);
+  color: #c9cdfb;
+}
+
+.dot.is-accent {
+  background: var(--accent);
+}
+
+.banner.update-notice.is-floating {
+  position: fixed;
+  top: max(12px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(560px, calc(100% - 32px));
+  z-index: 50;
+  border: 1px solid rgb(255 255 255 / 0.08);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+  background: var(--bg-raised);
+}
+
 /* ------------------------------------------------------------- rail tree -- */
 
 .rail-header {

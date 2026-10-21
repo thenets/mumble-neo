@@ -394,6 +394,17 @@ export class RpcEngine implements ClientEngine {
     // Inside the Join click: the AudioContext may start.
     this.ensureAudio()
     void this.graph?.resume().catch(() => undefined)
+    // Joined without a gesture (the resume after a UI update reload): a
+    // browser that held the AudioContext back starts it on the next click or key.
+    if (typeof window !== 'undefined' && navigator.userActivation?.isActive === false) {
+      const kick = () => {
+        window.removeEventListener('pointerdown', kick, true)
+        window.removeEventListener('keydown', kick, true)
+        void this.graph?.resume().catch(() => undefined)
+      }
+      window.addEventListener('pointerdown', kick, true)
+      window.addEventListener('keydown', kick, true)
+    }
     if (!this.mic) void this.startMic()
     this.starting = true
     const forced = forcedTransport()
