@@ -22,7 +22,7 @@
 
 import { create, fromBinary, type MessageInitShape } from '@bufbuild/protobuf'
 import { RESULT_CODES, type CommandError } from '../contracts/commands'
-import type { ConnectOptions, ConnectionStatus } from '../contracts/engine'
+import type { ConnectOptions, ConnectionStatus, TransportPath } from '../contracts/engine'
 import { CLOSE_REMOVE_BASE, errorFromClose, errorFromReject, isFatal, type ClientError } from '../contracts/errors'
 import {
   DGRAM_TYPE_PING,
@@ -58,7 +58,8 @@ import {
   type ServerSync,
   type UserState,
 } from './proto/gen/neo/v1/neo_pb'
-import { VIDEO_RESET_ENDED, openSession, type Dialer, type Transport, type VideoRecvStream, type VideoSendStream } from './transport'
+import { dialServer } from './dial'
+import { VIDEO_RESET_ENDED, type Dialer, type Transport, type VideoRecvStream, type VideoSendStream } from './transport'
 
 export const PROTO_MAJOR = 1
 export const PROTO_MINOR = 0
@@ -197,6 +198,7 @@ export class NetSession {
   private readonly deps: SessionDeps
   private readonly events = new Emitter<SessionEvents>()
   private current: ConnectionStatus = { phase: 'idle' }
+  private lastPath: TransportPath = 'quic'
   private opts: SessionConnectOptions | null = null
   /** Bumped whenever an attempt or session is abandoned; stale callbacks compare it. */
   private epoch = 0
@@ -229,6 +231,11 @@ export class NetSession {
 
   status(): ConnectionStatus {
     return this.current
+  }
+
+  /** The path of the live (or last) session; 'quic' before the first one. */
+  path(): TransportPath {
+    return this.lastPath
   }
 
   /** The live transport while connected (blobs use it), else null. */
@@ -457,12 +464,17 @@ export class NetSession {
       alive()
 
       this.setStatus({ phase: 'connecting', attempt })
-      const t = await (this.deps.dial ?? ((i, signal) => openSession(i, signal ? { signal } : {})))(info, ctl.signal)
+      const only = opts.transport
+      const t = await (this.deps.dial ?? ((i, signal) => dialServer(i, { ...(signal ? { signal } : {}), ...(only ? { only } : {}) })))(
+        info,
+        ctl.signal,
+      )
       if (epoch !== this.epoch) {
         t.close(0, '')
         throw new Dead()
       }
       this.t = t
+      this.lastPath = t.path
       t.onDatagram((d) => this.onDatagram(epoch, d))
       t.onVideoStream((v) => this.onVideoStream(epoch, v))
       void t.closed.then((err) => this.lost(epoch, err))

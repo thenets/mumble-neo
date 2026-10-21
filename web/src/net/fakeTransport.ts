@@ -19,6 +19,7 @@ import {
   ServerMessageSchema,
   type ClientMessage,
 } from './proto/gen/neo/v1/neo_pb'
+import type { TransportPath } from '../contracts/engine'
 import type { ClientError } from '../contracts/errors'
 
 export type ServerMsgInit = MessageInitShape<typeof ServerMessageSchema>
@@ -61,6 +62,8 @@ function pipe(): { readable: ReadableStream<Uint8Array>; writable: WritableStrea
 }
 
 export class FakeTransport implements Transport {
+  /** Set to 'relay' to pose as the WebSocket relay. */
+  path: TransportPath = 'quic'
   readonly authority: string
   maxDatagramSize: number
   readonly control: ByteStream

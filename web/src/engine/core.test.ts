@@ -411,11 +411,33 @@ describe('EngineCore voice in', () => {
     await until(() => pb.sent.filter((m) => m.t === 'pcm').length >= 2, 2000)
     const st = h.core.stats()
     expect(Object.keys(st)).toEqual(expect.arrayContaining(['transport', 'connected', 'datagramsSent', 'datagramsRecv', 'framesEncoded', 'gateOpen', 'inputDb', 'speakers']))
-    expect(st).toMatchObject({ transport: 'webtransport', connected: true, datagramsRecv: 3 })
+    expect(st).toMatchObject({ transport: 'quic', connected: true, datagramsRecv: 3 })
     expect(st.speakers[50]).toEqual({
       framesDecoded: expect.any(Number), lost: 0, late: 0, concealedMs: 0, bufferedMs: 0, targetMs: 0, underruns: 0,
     })
     expect(st.speakers[50]!.framesDecoded).toBeGreaterThanOrEqual(2)
+  })
+
+  it('stats name the path the session rides', async () => {
+    h.core.dispose()
+    const relayH: H = (h = harness({
+      session: {
+        fetchInfo: async () => INFO,
+        dial: async () => {
+          const t = new FakeTransport()
+          t.path = 'relay'
+          relayH.transports.push(t)
+          return t
+        },
+        random: () => 0.5,
+        handshakeTimeoutMs: 2000,
+      },
+    }))
+    expect(h.core.stats().transport).toBe('quic')
+    h.core.connect({ address: 'e.test:1', name: 'me' })
+    await serve(h, 0, 7)
+    expect(h.core.stats().transport).toBe('relay')
+    expect(debugSnapshot('connected', 'v', 'fp', h.core.stats()).stats.transport).toBe('relay')
   })
 
   it('batches positions', async () => {
@@ -697,13 +719,13 @@ describe('debug hook', () => {
     e.dispose()
 
     const snap = debugSnapshot('connected', 'v', 'fp', {
-      transport: 'webtransport', connected: true, rttMs: 3, datagramsSent: 1, datagramsRecv: 2, framesEncoded: 3,
+      transport: 'quic', connected: true, rttMs: 3, datagramsSent: 1, datagramsRecv: 2, framesEncoded: 3,
       gateOpen: true, inputDb: -20, fallbackStream: false,
       speakers: { 5: { framesDecoded: 9, lost: 1, late: 0, concealedMs: 20, bufferedMs: 40, targetMs: 60, underruns: 0 } },
     })
     expect(snap).toEqual({
       phase: 'connected', version: 'v', identity: { fingerprint: 'fp' },
-      stats: { transport: 'webtransport', connected: true, rttMs: 3, datagramsSent: 1, datagramsRecv: 2, framesEncoded: 3, gateOpen: true, inputDb: -20, fallbackStream: false },
+      stats: { transport: 'quic', connected: true, rttMs: 3, datagramsSent: 1, datagramsRecv: 2, framesEncoded: 3, gateOpen: true, inputDb: -20, fallbackStream: false },
       speakers: { 5: { framesDecoded: 9, lost: 1, late: 0, concealedMs: 20, bufferedMs: 40, targetMs: 60, underruns: 0 } },
     })
   })

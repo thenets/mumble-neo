@@ -4,7 +4,7 @@
 // cannot read games), and the test/debug hook window.__mumbleNeo that the
 // browser e2e suites read.
 
-import type { ConnectionPhase, LocalShareState, ShareStats, SpeakerStats } from './engine'
+import type { ConnectionPhase, LocalShareState, ShareStats, SpeakerStats, TransportPath } from './engine'
 import type { SessionId, User, Vec3 } from './domain'
 
 /** GET /api/v1/info (CORS *). Fetched before every connection attempt. */
@@ -21,6 +21,11 @@ export interface InfoResponse {
     /** RFC 3339. */
     certNotAfter?: string
   }
+  /**
+   * The WebSocket relay fallback; absent on a server without one. url is
+   * relative to the info URL (resolve it, then https→wss).
+   */
+  relay?: { url: string }
   passwordRequired: boolean
   maxUsers: number
 }
@@ -57,7 +62,8 @@ export interface DebugHook {
   version: string
   identity: { fingerprint: string }
   stats: {
-    transport: 'webtransport'
+    /** 'quic' (WebTransport) or 'relay' (the WebSocket fallback). */
+    transport: TransportPath
     connected: boolean
     rttMs?: number
     voiceRttMs?: number
