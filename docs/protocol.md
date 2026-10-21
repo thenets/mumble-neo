@@ -16,8 +16,11 @@ One server process listens on one port (default `8443`) on **both TCP and UDP**:
 
 | Transport | Protocol | Serves |
 | --- | --- | --- |
-| TCP | HTTPS (HTTP/1.1, HTTP/2) | the web client (SPA), `GET /healthz`, `GET /api/v1/info`, `Alt-Svc: h3=":8443"` |
+| TCP | HTTPS (HTTP/1.1, HTTP/2) | the web client (SPA), `GET /healthz`, `GET /api/v1/info`, `Alt-Svc: h3=":8443"`, and the WebSocket relay at `/neo/v1/ws` (§10) |
 | UDP | HTTP/3 + WebTransport | the same HTTP routes, plus the WebTransport session at `/neo/v1` |
+
+QUIC is the session's transport. The relay carries the same session over a
+WebSocket on TCP, for clients that cannot reach UDP (§10).
 
 ### `GET /api/v1/info`
 
@@ -35,6 +38,7 @@ certificate rotates.
     "certHashes": ["<base64 SHA-256 of DER cert>", "<next>"],
     "certNotAfter": "2026-11-01T12:00:00Z"
   },
+  "relay": {"url": "/neo/v1/ws"},
   "passwordRequired": false,
   "maxUsers": 100
 }
@@ -47,6 +51,12 @@ certificate rotates.
   It is empty (`[]`) with a CA-issued certificate (`-tls-cert` or ACME).
 - `protocol` is the wire major version; a client that does not speak it must
   not connect.
+- `relay.url` is where the WebSocket relay is (§10), **relative to the URL the
+  info was fetched from**: resolve it with `new URL(relay.url, infoUrl)` and
+  swap `https:` for `wss:`. It is always on the TCP origin that answered,
+  never derived from `-public-url` (which names the QUIC address), so it
+  works through a TCP-only reverse proxy. No `relay` key means the server has
+  no relay.
 
 ### `GET /healthz`
 
@@ -58,7 +68,8 @@ certificate rotates.
 
 ## 2. Session
 
-The client opens `new WebTransport(info.webtransport.url, …)`. The server
+The client opens `new WebTransport(info.webtransport.url, …)` (or the relay,
+§10, which is checked the same way and shares the counters). The server
 checks, before accepting the CONNECT:
 
 1. **Origin**: same host as the request, one of `-allowed-origins`, or any with
@@ -622,3 +633,106 @@ bandwidth bucket. The server forwards it only to the share's subscribers,
 only while `has_audio` is on, under `max_audio_bitrate`; full send queues
 drop it. Bodies too big for a datagram use the voice fallback streams
 (`0x03`/`0x13`) with the same type-2 body.
+
+## 10. Relay (WebSocket fallback)
+
+When QUIC cannot reach the server (UDP blocked, a TCP-only reverse proxy in
+front, a browser without WebTransport), the client carries the same session
+over one WebSocket on the page's TCP origin. Everything above the transport
+(handshake, control, voice, blobs, screen sharing, close codes) is unchanged:
+the relay re-creates WebTransport's streams, datagrams and session close.
+QUIC stays the preferred path; clients try it first on every connection.
+
+### Endpoint and admission
+
+`GET /neo/v1/ws` with a WebSocket upgrade (RFC 6455 over HTTP/1.1; HTTP/2
+extended CONNECT is not offered). The client must offer the subprotocol
+**`neo.v1`**; a request without it, or that is not a WebSocket upgrade, gets
+HTTP 400. Then the checks of §2, in the same order and **sharing the same
+counters** as WebTransport: Origin → 403, per-IP connection rate → 429,
+unauthenticated cap → 503 (a relay session holds an unauthenticated slot
+until its handshake completes, exactly like a WebTransport one).
+
+The **client address** (bans, rate limits, `UserStats`) is the TCP peer,
+unless the peer is one of `-trusted-proxies` (CIDRs or addresses, default
+none): then it is the right-most `X-Forwarded-For` entry that is not itself a
+trusted proxy (the left-most if all are; a malformed entry stops the walk).
+Without `-trusted-proxies` the header is ignored, so it cannot be spoofed.
+The **authority** signed into the handshake transcript (§3) is the upgrade
+request's `Host`: the client signs the host of the `wss:` URL it dialled. A
+reverse proxy must pass `Host` through unchanged (Caddy and nginx's
+`proxy_set_header Host $host` do).
+
+### Framing
+
+Every WebSocket **binary** message is exactly one frame; a text message is a
+protocol error. Messages are at most **70 000** bytes (larger: the
+WebSocket is closed with status 1009). Integers are **uvarints** (unsigned
+LEB128, the encoding of control framing: `encoding/binary`,
+`web/src/net/varint.ts`), not QUIC's 2-bit-prefix varints.
+
+```
+frame = type:u8 body
+0x00 DATAGRAM   body = the datagram (exactly what QUIC would carry)
+0x01 OPEN       id:uvarint uni:u8           ; 0 = bidi, 1 = uni; the opener's first frame
+0x02 DATA       id:uvarint bytes            ; 1..65536 bytes
+0x03 FIN        id:uvarint                  ; the sender's write side is done
+0x04 RESET      id:uvarint code:uvarint     ; the sender aborts its write side (CancelWrite)
+0x05 STOP       id:uvarint code:uvarint     ; the receiver aborts its read side (CancelRead)
+0x06 CLOSE      code:uvarint reason:utf8    ; session close, reason <= 1024 bytes
+0x07 PING       token:u64 big-endian        ; either side; the peer echoes it as PONG
+0x08 PONG       token:u64 big-endian
+```
+
+For example `RESET` of stream 300 with code 4 is `04 ac 02 04`.
+
+Streams:
+
+- Client-opened ids are even (0, 2, 4, …), server-opened odd (1, 3, …), each
+  side's strictly increasing (gaps are allowed); a reused, decreasing or
+  wrong-parity id is a protocol error, as is any frame for an id that was
+  never opened. Frames for a stream both sides have finished are ignored.
+- The client's first stream (id 0) must be bidi, and its first data byte is
+  the control kind `0x00`, exactly as on WebTransport. Kind bytes are just the
+  first data byte of a stream, so every kind of §2 works unchanged. **The
+  server opens only uni streams**; a server-opened bidi stream is a protocol
+  error for the client.
+- A uni stream carries `DATA`/`FIN`/`RESET` only from its opener and `STOP`
+  only from the other side. `OPEN` may be followed by `DATA` at once.
+- `RESET` discards the receiver's unread data; the receiver of `STOP` answers
+  with `RESET` (same code), as QUIC does. `DATA` after `FIN` is a protocol
+  error.
+- A receiver buffers at most **1 MiB** of unread data per stream; more closes
+  the session with code `1`. There is no per-stream flow control: TCP gives
+  backpressure for the whole connection, so readers must keep reading.
+- The server accepts at most **100** live client-opened streams of each type
+  (bidi, uni); one more is a protocol error (QUIC's MAX_STREAMS, fixed).
+
+Scheduling and datagrams:
+
+- Senders write control-plane frames (`OPEN`, `RESET`, `STOP`, `CLOSE`, `PING`,
+  `PONG`) and `DATAGRAM`s first, then stream `DATA` round-robin in chunks of at
+  most 16 KiB, so a blob or a screen share GOP never holds voice or control
+  back for long. A stream's `FIN` follows its last `DATA`.
+- `DATAGRAM` is lossy by contract: a sender drops it (never queues it behind
+  other data) when its outbound queue is backed up. The server keeps at most
+  128 queued; the browser drops when `WebSocket.bufferedAmount` is over 64 KiB.
+  Voice must never pile up latency on TCP.
+- The relay's datagram limit is **1200** bytes (what QUIC usually allows), so
+  voice sizing and the fallback rules of §5 apply unchanged.
+
+Close and liveness:
+
+- `CLOSE` ends the session like WebTransport's `CloseWithError`, with the
+  close codes of §7 (`errorFromClose` works unchanged). After sending it the
+  sender closes the WebSocket with status 1000. The server flushes queued
+  stream data (up to 1 s) before its `CLOSE`, so a `Reject` reaches the client
+  ahead of the close.
+- A WebSocket that ends without `CLOSE` is a lost connection (retriable), like
+  a WebTransport session that ends without a code.
+- The server sends `PING` every 10 s; **no frame at all** from the peer for
+  30 s closes the session (the QUIC idle timeout; reported as
+  `REMOVE_REASON_TIMEOUT`). `RTT` in the stats is the smoothed `PING`→`PONG`
+  time.
+- The 60 s "no control traffic" rule of §2 and everything above the
+  transport are unchanged.
