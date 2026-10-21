@@ -4,7 +4,10 @@ import react from '@vitejs/plugin-react'
 // The dev server proxies the HTTP API to a locally running mumble-neo server
 // (HTTPS on :8443 with a self-signed certificate, hence secure: false). The
 // WebTransport session itself is not proxied: the browser dials the URL from
-// /api/v1/info directly over UDP. Without a server, open the app with ?fake=1.
+// /api/v1/info directly over UDP. The WebSocket relay is, keeping the Host the
+// browser dialled (it is signed into the handshake); the server must list this
+// proxy (127.0.0.1) in -trusted-proxies to see the browser's address. Without
+// a server, open the app with ?fake=1.
 const server = 'https://127.0.0.1:8443'
 
 export default defineConfig({
@@ -16,6 +19,7 @@ export default defineConfig({
     proxy: {
       '/api': { target: server, secure: false, changeOrigin: true },
       '/healthz': { target: server, secure: false, changeOrigin: true },
+      '/neo/v1/ws': { target: server, ws: true, secure: false, xfwd: true },
     },
   },
   worker: {
