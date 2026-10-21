@@ -12,6 +12,7 @@ function env(over: Partial<ProbeEnv> = {}): ProbeEnv {
   return {
     isSecureContext: true,
     WebTransport: WT,
+    WebSocket: function WebSocket() {},
     AudioWorkletNode: function AudioWorkletNode() {},
     AudioEncoder: codec(true),
     AudioDecoder: codec(true),
@@ -28,11 +29,11 @@ describe('compat probe', () => {
 
   it('lists every missing hard requirement', async () => {
     const r = await probeCompat(
-      env({ isSecureContext: false, WebTransport: undefined, AudioWorkletNode: undefined, crypto: {}, indexedDB: undefined, AudioDecoder: undefined }),
+      env({ isSecureContext: false, WebTransport: undefined, WebSocket: undefined, AudioWorkletNode: undefined, crypto: {}, indexedDB: undefined, AudioDecoder: undefined }),
     )
     expect(r.missing).toEqual([
       'a secure context (HTTPS)',
-      'WebTransport',
+      'WebTransport or WebSocket',
       'AudioWorklet',
       'Web Crypto',
       'IndexedDB',
@@ -41,8 +42,14 @@ describe('compat probe', () => {
     expect(r.listenOnly).toBe(false)
   })
 
-  it('needs WebTransport datagrams', async () => {
-    expect((await probeCompat(env({ WebTransport: class {} }))).missing).toEqual(['WebTransport datagrams'])
+  it('without WebTransport (or its datagrams) the relay will do', async () => {
+    expect(await probeCompat(env({ WebTransport: undefined }))).toEqual({ missing: [], listenOnly: false })
+    expect(await probeCompat(env({ WebTransport: class {} }))).toEqual({ missing: [], listenOnly: false })
+  })
+
+  it('needs WebTransport datagrams or WebSocket', async () => {
+    expect((await probeCompat(env({ WebTransport: class {}, WebSocket: undefined }))).missing).toEqual(['WebTransport datagrams or WebSocket'])
+    expect((await probeCompat(env({ WebSocket: undefined }))).missing).toEqual([])
   })
 
   it('a missing or failing Opus encoder only means listen-only', async () => {

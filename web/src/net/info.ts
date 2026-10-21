@@ -15,6 +15,11 @@ export interface ServerInfo {
   certHashes: Uint8Array<ArrayBuffer>[]
   /** ms since epoch, when given. */
   certNotAfter?: number
+  /**
+   * The WebSocket relay (wss://host[:port]/neo/v1/ws), resolved against the
+   * info URL; absent when the server has none (docs/protocol.md, "Relay").
+   */
+  relayUrl?: string
   passwordRequired: boolean
   maxUsers: number
 }
@@ -72,12 +77,34 @@ function isObj(v: unknown): v is Record<string, unknown> {
 }
 
 /**
- * Validate a parsed /api/v1/info body. Throws NetError (protocol-error, or
- * protocol-mismatch when the major version differs).
+ * relay.url resolved against the info URL it came from, https→wss. The relay
+ * is always on the page's TCP origin, so a relative path is the normal case.
+ * Anything unusable is ignored (the client then dials QUIC only, as against
+ * a server without a relay) rather than failing the whole connection.
  */
-export function parseInfo(body: unknown): ServerInfo {
+export function resolveRelayUrl(relay: unknown, base?: string): string | undefined {
+  if (!isObj(relay) || typeof relay.url !== 'string' || relay.url === '') return undefined
+  let u: URL
+  try {
+    u = base === undefined ? new URL(relay.url) : new URL(relay.url, base)
+  } catch {
+    return undefined
+  }
+  if (u.protocol === 'https:') u.protocol = 'wss:'
+  else if (u.protocol === 'http:') u.protocol = 'ws:'
+  if (u.protocol !== 'wss:' && u.protocol !== 'ws:') return undefined
+  u.hash = ''
+  return u.href
+}
+
+/**
+ * Validate a parsed /api/v1/info body. Throws NetError (protocol-error, or
+ * protocol-mismatch when the major version differs). base is the URL the
+ * body was fetched from (relay.url is relative to it).
+ */
+export function parseInfo(body: unknown, base?: string): ServerInfo {
   if (!isObj(body)) throw malformed('not an object')
-  const { name, version, protocol, webtransport, passwordRequired, maxUsers } = body
+  const { name, version, protocol, webtransport, relay, passwordRequired, maxUsers } = body
   if (typeof protocol !== 'number' || !Number.isInteger(protocol)) throw malformed('protocol')
   if (protocol !== PROTOCOL_VERSION) {
     throw new NetError({
@@ -124,6 +151,8 @@ export function parseInfo(body: unknown): ServerInfo {
     if (Number.isNaN(t)) throw malformed('webtransport.certNotAfter')
     out.certNotAfter = t
   }
+  const relayUrl = resolveRelayUrl(relay, base)
+  if (relayUrl !== undefined) out.relayUrl = relayUrl
   return out
 }
 
@@ -150,9 +179,10 @@ export async function fetchInfo(address: string, opts: FetchInfoOptions = {}): P
   const unreachable = (detail: string) =>
     new NetError({ code: 'unreachable', message: `Could not reach the server (${detail}).`, retriable: true, field: 'address' })
   try {
+    const url = infoUrl(address)
     let res: Awaited<ReturnType<FetchLike>>
     try {
-      res = await f(infoUrl(address), { signal: ctl.signal, cache: 'no-store' })
+      res = await f(url, { signal: ctl.signal, cache: 'no-store' })
     } catch {
       throw unreachable(ctl.signal.aborted ? 'timed out' : 'network error')
     }
@@ -163,7 +193,7 @@ export async function fetchInfo(address: string, opts: FetchInfoOptions = {}): P
     } catch {
       throw malformed('not JSON')
     }
-    return parseInfo(body)
+    return parseInfo(body, url)
   } finally {
     clearTimeout(timer)
     opts.signal?.removeEventListener('abort', onAbort)

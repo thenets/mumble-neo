@@ -22,7 +22,7 @@ export function debugSnapshot(
     version,
     identity: { fingerprint },
     stats: {
-      transport: 'webtransport',
+      transport: s?.transport ?? 'quic',
       connected: s?.connected ?? false,
       datagramsSent: s?.datagramsSent ?? 0,
       datagramsRecv: s?.datagramsRecv ?? 0,

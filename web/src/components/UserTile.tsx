@@ -12,7 +12,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import type { User } from '../contracts/domain'
-import type { ConnectionStatus, EngineStats, TransmitState } from '../contracts/engine'
+import type { ConnectionStatus, EngineStats, TransmitState, TransportPath } from '../contracts/engine'
 import { selfUser, useApp } from '../state/app'
 import { useEngine } from '../state/engine'
 import { setRecording, useLocalRecording } from '../state/recording'
@@ -35,17 +35,28 @@ export interface TileStatus {
   tone: 'ok' | 'warn' | 'bad'
 }
 
+/** The session's path as the UI names it. */
+export function pathLabel(path: TransportPath): string {
+  return path === 'relay' ? 'Relay (TCP)' : 'QUIC'
+}
+
 export function tileStatus(status: ConnectionStatus, stats: EngineStats | null, listenOnly: boolean): TileStatus {
   switch (status.phase) {
     case 'connected': {
       if (!stats) return { label: listenOnly ? 'listen only' : 'connected', detail: 'Waiting for the first stats report', tone: 'ok' }
       const rtt = stats.rttMs !== undefined ? `${Math.round(stats.rttMs)} ms` : ''
       const head = listenOnly ? 'listen only' : stats.fallbackStream ? 'stream fallback' : 'connected'
-      const warn = (stats.rttMs ?? 0) > RTT_WARN_MS || Boolean(stats.fallbackStream)
+      // The relay works, but voice rides TCP: a quality warning, like the stream fallback.
+      const relay = stats.transport === 'relay'
+      const warn = (stats.rttMs ?? 0) > RTT_WARN_MS || Boolean(stats.fallbackStream) || relay
+      // "connected · relay · 18 ms": narrow screens drop the head and keep "relay · 18 ms".
+      const parts = [head, ...(relay ? ['relay'] : []), ...(rtt ? [rtt] : [])]
       return {
-        label: rtt ? `${head} · ${rtt}` : head,
+        label: parts.join(' · '),
         detail:
-          `${stats.transport}${stats.fallbackStream ? ' (voice on the fallback stream, not datagrams)' : ''}: ` +
+          `${pathLabel(stats.transport)}` +
+          (relay ? ' (UDP did not reach the server; everything rides a WebSocket over HTTPS)' : '') +
+          `${stats.fallbackStream ? ' (voice on the fallback stream, not datagrams)' : ''}: ` +
           `sent ${stats.datagramsSent}, received ${stats.datagramsRecv}, encoded ${stats.framesEncoded}` +
           (stats.voiceRttMs !== undefined ? `; voice RTT ${Math.round(stats.voiceRttMs)} ms` : ''),
         tone: warn ? 'warn' : 'ok',

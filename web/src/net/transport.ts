@@ -4,8 +4,11 @@
 // (0x04 c->s, 0x14 s->c; section 9), one uni stream per GOP.
 //
 // Transport is an interface so the session state machine can be tested with
-// a fake; openSession() is the real WebTransport implementation.
+// a fake; openSession() is the real WebTransport implementation, and
+// net/relay.ts the WebSocket relay fallback (the same session over a stream
+// mux), which reuses WebTransportSession through the WebTransportLike shape.
 
+import type { TransportPath } from '../contracts/engine'
 import { errorFromClose, type ClientError } from '../contracts/errors'
 import { FrameError, FrameReader, MAX_FALLBACK_FRAME, MAX_FRAME, encodeFrame } from './framing'
 import { NetError, type ServerInfo } from './info'
@@ -70,6 +73,8 @@ export interface ByteStream {
 }
 
 export interface Transport {
+  /** Which path this session rides: QUIC (WebTransport) or the WebSocket relay. */
+  readonly path: TransportPath
   /** host[:port] dialled, for the auth transcript. */
   readonly authority: string
   /** Largest datagram the path takes; 0 = datagrams unsupported. */
@@ -109,7 +114,7 @@ export type Dialer = (info: ServerInfo, signal?: AbortSignal) => Promise<Transpo
  */
 const MAX_SKIPPABLE_FALLBACK = 64 * 1024
 
-const LOST: ClientError = { code: 'closed', message: 'The connection was lost.', retriable: true }
+export const LOST: ClientError = { code: 'closed', message: 'The connection was lost.', retriable: true }
 
 /** Map WebTransport.closed's outcome to a ClientError. */
 export function closeInfoToError(info: { closeCode?: number; reason?: string } | undefined): ClientError {
@@ -144,11 +149,20 @@ export async function startStream(
   return byteStream(s.readable, writer)
 }
 
-interface DatagramsLike {
+export interface DatagramsLike {
   readonly maxDatagramSize: number
   readonly readable: ReadableStream<Uint8Array>
   readonly writable?: WritableStream<Uint8Array>
   createWritable?: () => WritableStream<Uint8Array>
+}
+
+/** The part of a WebTransport that WebTransportSession uses (the relay mux has the same shape). */
+export interface WebTransportLike {
+  readonly datagrams: unknown
+  readonly incomingUnidirectionalStreams: ReadableStream
+  createBidirectionalStream(): Promise<{ readable: ReadableStream<Uint8Array>; writable: WritableStream<Uint8Array> }>
+  createUnidirectionalStream(): Promise<WritableStream>
+  close(info?: { closeCode?: number; reason?: string }): void
 }
 
 export interface OpenSessionOptions {
@@ -213,35 +227,39 @@ export async function openSession(info: ServerInfo, opts: OpenSessionOptions = {
   try {
     const bidi = await wt.createBidirectionalStream()
     const control = await startStream(bidi, STREAM_CONTROL)
-    return new WebTransportSession(wt, control, closed, authorityOfUrl(info.url))
+    return new WebTransportSession(wt, control, closed, authorityOfUrl(info.url), 'quic')
   } catch {
     abort()
     throw new NetError({ ...LOST, message: 'The server closed the connection during setup.' })
   }
 }
 
-function authorityOfUrl(url: string): string {
+/** host[:port] of a URL as the server sees it (default ports omitted, like the Host header). */
+export function authorityOfUrl(url: string): string {
   return new URL(url).host
 }
 
-class WebTransportSession implements Transport {
+/** A Transport over a WebTransport, or anything shaped like one (the relay mux). */
+export class WebTransportSession implements Transport {
+  readonly path: TransportPath
   readonly authority: string
   readonly maxDatagramSize: number
   readonly control: ByteStream
   readonly closed: Promise<ClientError>
-  private readonly wt: WebTransport
+  private readonly wt: WebTransportLike
   private readonly dgWriter: WritableStreamDefaultWriter<Uint8Array> | null
   private handler: (d: Uint8Array) => void = () => undefined
   private videoHandler: ((s: VideoRecvStream) => void) | null = null
   private fallback: WritableStreamDefaultWriter<Uint8Array> | null = null
   private fallbackOpening = false
-  private done = false
+  protected done = false
 
-  constructor(wt: WebTransport, control: ByteStream, closed: Promise<ClientError>, authority: string) {
+  constructor(wt: WebTransportLike, control: ByteStream, closed: Promise<ClientError>, authority: string, path: TransportPath) {
     this.wt = wt
     this.control = control
     this.closed = closed
     this.authority = authority
+    this.path = path
     const dg = wt.datagrams as unknown as DatagramsLike
     this.maxDatagramSize = dg?.maxDatagramSize ?? 0
     let w: WritableStream<Uint8Array> | undefined
@@ -428,7 +446,7 @@ class WebTransportSession implements Transport {
 }
 
 /** A reason that carries a stream error code (RESET_STREAM / STOP_SENDING). */
-function streamError(code: number): unknown {
+export function streamError(code: number): unknown {
   const WTE = (globalThis as { WebTransportError?: typeof WebTransportError }).WebTransportError
   try {
     if (WTE) return new WTE('reset', { streamErrorCode: code })

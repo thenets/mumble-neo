@@ -55,6 +55,7 @@ import type {
   DeviceSettings,
   PlayoutSettings,
   TransmitState,
+  TransportPath,
   LocalShareState,
   ShareCanvas,
   ShareStartOptions,
@@ -232,6 +233,8 @@ export class FakeEngine implements Engine {
   private acls = new Map<ChannelId, AclState>()
   private keys = [FAKE_FINGERPRINT]
   private tokens: string[] = []
+  /** The path stats report: the connect option's transport (the fake has no network). */
+  private path: TransportPath = 'quic'
   private gate: GateConfig = { mode: 'vad', thresholdDb: -45, releaseMs: 300, preRollFrames: 2 }
   private capture: CaptureConfig = { auto: false, gainDb: 0, denoise: 'off', device: '' }
   private autoGainDb = 0
@@ -274,6 +277,7 @@ export class FakeEngine implements Engine {
     if (this.current.phase !== 'idle' && this.current.phase !== 'reconnecting') return
     const name = o.name.trim()
     if (this.current.phase === 'idle') this.tokens = [...(o.tokens ?? [])]
+    this.path = o.transport ?? 'quic'
     const phases = ['fetching-info', 'connecting', 'authenticating', 'syncing'] as const
     phases.forEach((phase, i) => this.later(i * this.opts.phaseDelayMs, () => this.setStatus({ phase, attempt: 1 })))
     this.later(phases.length * this.opts.phaseDelayMs, () => {
@@ -830,7 +834,7 @@ export class FakeEngine implements Engine {
       speakers[s] = { framesDecoded: 50 * this.scriptStep, lost: 1, late: 0, concealedMs: 20, bufferedMs: 60, targetMs: 60, underruns: 0 }
     }
     return {
-      transport: 'webtransport',
+      transport: this.path,
       connected: true,
       rttMs: 18,
       voiceRttMs: 17,

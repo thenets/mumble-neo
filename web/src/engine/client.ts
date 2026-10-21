@@ -36,6 +36,7 @@ import type {
   CaptureConfig,
   ConnectionStatus,
   ConnectOptions,
+  TransportPath,
   DeviceSettings,
   Engine,
   EngineEvents,
@@ -381,7 +382,9 @@ export class RpcEngine implements ClientEngine {
   connect(o: ConnectOptions): void {
     if (this.disposed) return
     const missing: string[] = []
-    if (typeof (globalThis as { WebTransport?: unknown }).WebTransport === 'undefined') missing.push('WebTransport')
+    const g = globalThis as { WebTransport?: unknown; WebSocket?: unknown }
+    // Either path will do: QUIC, or the WebSocket relay when the browser has no WebTransport.
+    if (typeof g.WebTransport === 'undefined' && typeof g.WebSocket === 'undefined') missing.push('WebTransport or WebSocket')
     if (missing.length > 0) {
       this.current = { phase: 'unsupported', missing }
       this.post({ t: 'unsupported', missing })
@@ -393,7 +396,8 @@ export class RpcEngine implements ClientEngine {
     void this.graph?.resume().catch(() => undefined)
     if (!this.mic) void this.startMic()
     this.starting = true
-    this.post({ t: 'connect', o: { ...o, address: o.address || location.host } })
+    const forced = forcedTransport()
+    this.post({ t: 'connect', o: { ...o, address: o.address || location.host, ...(forced && !o.transport ? { transport: forced } : {}) } })
   }
 
   disconnect(): void {
@@ -899,6 +903,13 @@ function portEndpoint(port: MessagePort): Endpoint {
       port.start()
     },
   }
+}
+
+/** ?transport=quic|relay: dial only that path (debug and the e2e suites). */
+function forcedTransport(): TransportPath | undefined {
+  if (typeof location === 'undefined') return undefined
+  const v = new URLSearchParams(location.search).get('transport')
+  return v === 'quic' || v === 'relay' ? v : undefined
 }
 
 /** The real engine (Worker-hosted unless ?engine=main). */
