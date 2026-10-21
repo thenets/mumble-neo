@@ -552,8 +552,8 @@ https://${HOST}:${CPORT} {
     console.log('\n  5. Recovery: the relay path dies mid-call (Caddy restarts)')
     for (const p of [alice, bob]) await p.page.evaluate(() => (window.__neoMarker = 'still here'))
     const bounce = async (expect) => {
+      const t0 = Date.now() // docker restart returns once Caddy is up again
       docker('restart', '-t', '1', caddy.name)
-      const t0 = Date.now()
       for (const p of [alice, bob]) {
         const lost = await p.page
           .waitForFunction(() => window.__mumbleNeo?.phase !== 'connected', null, { timeout: 20000 })
