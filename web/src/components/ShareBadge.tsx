@@ -18,10 +18,13 @@ export function ShareBadge({ user, own }: { user: User; own: boolean }) {
   const watching = useUi((s) => s.viewing === user.session)
   if (!user.screenShare) return null
   const audio = user.screenShare.audioChannels > 0 ? (user.screenShare.hasAudio ? ', with audio' : ', audio paused') : ''
+  // The declared rate tells the mode apart: high quality is 5 fps at most.
+  const fps = user.screenShare.framerate
+  const how = fps > 0 ? ` at ${fps} fps${fps <= 5 ? ' (high quality)' : ''}` : ''
 
   if (own || blocked) {
     return (
-      <span className={`live-badge is-static${own ? ' is-own' : ''}`} title={own ? 'You are sharing your screen' : `Sharing their screen${audio}. ${blocked}`}>
+      <span className={`live-badge is-static${own ? ' is-own' : ''}`} title={own ? `You are sharing your screen${how}` : `Sharing their screen${how}${audio}. ${blocked}`}>
         LIVE
       </span>
     )
@@ -33,7 +36,7 @@ export function ShareBadge({ user, own }: { user: User; own: boolean }) {
       data-share-badge={user.session}
       aria-pressed={watching}
       aria-label={watching ? `Stop watching ${user.name}’s screen` : `Watch ${user.name}’s screen`}
-      title={watching ? 'Watching: click to stop' : `Sharing their screen${audio}: click to watch`}
+      title={watching ? 'Watching: click to stop' : `Sharing their screen${how}${audio}: click to watch`}
       onClick={(e) => {
         e.stopPropagation()
         if (watching) stopWatching(engine)

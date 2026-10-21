@@ -48,6 +48,7 @@ import type {
   TransmitState,
   LocalShareState,
   ShareCanvas,
+  ShareMode,
   ShareStartOptions,
   ShareSupport,
   ShareVolume,
@@ -554,11 +555,8 @@ export class RpcEngine implements ClientEngine {
       if (!video) idle('The capture has no video.')
       return { ok: false, error: video ? 'Superseded by another share.' : 'The capture has no video.' }
     }
-    try {
-      video.contentHint = 'detail'
-    } catch {
-      // read-only in some browsers
-    }
+    const mode: ShareMode = o.mode ?? 'fast'
+    setContentHint(video, mode)
     let audio = stream.getAudioTracks()[0] ?? null
     if (audio && !o.audio) {
       audio.stop()
@@ -599,6 +597,7 @@ export class RpcEngine implements ClientEngine {
       audioChannels: audioPort ? channels : 0,
       audio: audioPort !== undefined,
       gen,
+      mode,
       ...(audioPort ? { audioPort } : {}),
     }
     let r: { ok: true } | { ok: false; error: string }
@@ -621,7 +620,7 @@ export class RpcEngine implements ClientEngine {
     // Do not capture this tab's own output (everyone's voices) along with the screen.
     if (supported.restrictOwnAudio) audio.restrictOwnAudio = true
     const opts = {
-      video: { frameRate: { ideal: this.shareCfg?.maxFps || 30 } },
+      video: { frameRate: captureFrameRate(o.mode ?? 'fast', this.shareCfg?.maxFps ?? 0) },
       audio: o.audio ? audio : false,
       systemAudio: 'include',
       selfBrowserSurface: 'exclude',
@@ -672,6 +671,26 @@ export class RpcEngine implements ClientEngine {
     this.shareGen++
     this.post({ t: 'stopShare' })
     this.endCapture()
+  }
+
+  async setShareMode(mode: ShareMode): Promise<{ ok: true } | { ok: false; error: string }> {
+    const cap = this.shareCapture
+    if (!cap) return { ok: false, error: 'You are not sharing your screen.' }
+    // The capture follows the mode where the browser lets it (screen tracks
+    // do; a canvas source may ignore it): the encoder enforces the rate anyway.
+    setContentHint(cap.video, mode)
+    try {
+      await cap.video.applyConstraints({ frameRate: captureFrameRate(mode, this.shareCfg?.maxFps ?? 0) })
+    } catch {
+      // over-constrained or unsupported: keep the capture as it is
+    }
+    if (this.shareCapture !== cap) return { ok: false, error: 'The share ended.' }
+    const fps = cap.video.getSettings?.().frameRate ?? 0
+    try {
+      return await this.call<'setShareMode'>((id) => ({ t: 'setShareMode', id, mode, fps }))
+    } catch (e) {
+      return { ok: false, error: (e as RpcError).message ?? String(e) }
+    }
   }
 
   async setShareAudio(on: boolean): Promise<CommandResult<ScreenShareUpdateCommand>> {
@@ -779,6 +798,12 @@ export class RpcEngine implements ClientEngine {
         superseded: o.superseded,
         targetBitrate: o.targetBitrate,
         targetFps: o.targetFps,
+        mode: o.mode,
+        bytesPerFrame: o.bytesPerFrame,
+        repeated: o.repeated,
+        clockMissed: o.clockMissed,
+        sendIntervalMs: o.sendIntervalMs,
+        sendJitterMs: o.sendJitterMs,
         shareAudioSent: o.shareAudioSent,
         shareAudioDropped: o.shareAudioDropped,
         shareAudioDb: o.shareAudioDb,
@@ -902,6 +927,21 @@ function portEndpoint(port: MessagePort): Endpoint {
       port.addEventListener(type, f)
       port.start()
     },
+  }
+}
+
+/** The capture's frameRate constraint for a share mode: high quality needs 5, fast up to 30. */
+function captureFrameRate(mode: ShareMode, serverMaxFps: number): ConstrainDouble {
+  if (mode === 'quality') return { ideal: 5, max: 5 }
+  return { ideal: Math.min(serverMaxFps || 30, 30) }
+}
+
+/** The track's contentHint for a share mode (read-only in some browsers). */
+function setContentHint(track: MediaStreamTrack, mode: ShareMode): void {
+  try {
+    track.contentHint = mode === 'quality' ? 'detail' : 'motion'
+  } catch {
+    // read-only
   }
 }
 

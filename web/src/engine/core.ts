@@ -31,6 +31,7 @@ import type {
   LocalUserSettings,
   PlayoutSettings,
   PositionUpdate,
+  ShareMode,
   TransmitState,
 } from '../contracts/engine'
 import type { CaptureIn, CaptureOut } from '../contracts/worklet'
@@ -598,6 +599,10 @@ export class EngineCore {
 
   setShareAudio(on: boolean): Promise<Result<ScreenShareUpdateCommand>> {
     return this.share.setAudio(on)
+  }
+
+  setShareMode(mode: ShareMode, fps = 0): Promise<{ ok: true } | { ok: false; error: string }> {
+    return this.share.setMode(mode, fps)
   }
 
   watch(session: SessionId): Promise<Result<ScreenShareWatchCommand>> {

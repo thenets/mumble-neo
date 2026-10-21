@@ -1,7 +1,18 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { FakeTransport } from '../net/fakeTransport'
 import { FrameReader } from '../net/framing'
-import { RESHAPE_SETTLE_MS, RateController, SCALE_STEPS, ShareEncoder, fitDims, letterboxRect, videoEncoderConfig } from './encoder'
+import {
+  RESHAPE_SETTLE_MS,
+  RateController,
+  SCALE_STEPS,
+  ShareEncoder,
+  fitDims,
+  intervalStats,
+  letterboxRect,
+  modeContentHint,
+  modeFramerate,
+  videoEncoderConfig,
+} from './encoder'
 import { readVideoChunk, readVideoUpHeader, type VideoChunk } from './framing'
 
 // ─── fake WebCodecs ─────────────────────────────────────────────────────────
@@ -186,20 +197,62 @@ describe('letterboxRect', () => {
 })
 
 describe('RateController', () => {
-  it('lowers bitrate, then fps, then resolution; recovers in the reverse order of cost', () => {
-    const rc = new RateController(2_000_000, 30)
-    const bad = { budgetDrops: 3, fill: 0.9 }
-    const good = { budgetDrops: 0, fill: 0 }
+  const bad = { budgetDrops: 3, fill: 0.9 }
+  const good = { budgetDrops: 0, fill: 0 }
+
+  it('high quality: never above 5 fps; lowers bitrate, then fps 5 -> 3 -> 2 -> 1, then resolution; recovers in reverse', () => {
+    const rc = new RateController(2_000_000, 30, undefined, 'quality')
+    expect(rc.state).toEqual({ bitrate: 2_000_000, fps: 5, scale: 0 })
     let t = 0
-    const changes: string[] = []
-    for (let i = 0; i < 30; i++) changes.push(String(rc.sample(bad, (t += 1000))))
+    const log: { change: string | null; fps: number; bitrate: number; scale: number }[] = []
+    for (let i = 0; i < 40; i++) {
+      const change = rc.sample(bad, (t += 1000))
+      log.push({ change, ...rc.state })
+    }
     expect(rc.state.bitrate).toBe(200_000)
-    expect(rc.state.fps).toBe(5)
-    expect(changes.indexOf('scale')).toBeGreaterThan(changes.lastIndexOf('rate'))
+    expect(rc.state.fps).toBe(1)
+    // The fps steps come only once the bitrate is at its floor, and in order.
+    const fpsSeen = [...new Set(log.map((l) => l.fps))]
+    expect(fpsSeen).toEqual([5, 3, 2, 1])
+    const firstFpsDrop = log.findIndex((l) => l.fps < 5)
+    expect(log[firstFpsDrop]!.bitrate).toBe(200_000)
+    // Resolution is the last resort: no scale step before fps reached 1.
+    const firstScale = log.findIndex((l) => l.change === 'scale')
+    expect(firstScale).toBeGreaterThan(log.findIndex((l) => l.fps === 1))
     expect(rc.state.scale).toBeGreaterThan(0)
     expect(rc.state.scale).toBeLessThan(SCALE_STEPS.length)
-    for (let i = 0; i < 200; i++) rc.sample(good, (t += 1000))
+    expect(log.every((l) => l.fps <= 5)).toBe(true)
+    for (let i = 0; i < 200; i++) {
+      rc.sample(good, (t += 1000))
+      expect(rc.state.fps).toBeLessThanOrEqual(5)
+    }
+    expect(rc.state).toEqual({ bitrate: 2_000_000, fps: 5, scale: 0 })
+  })
+
+  it('high quality: a carried-over rate state above 5 fps is clamped to 5', () => {
+    const rc = new RateController(2_000_000, 30, { bitrate: 1_000_000, fps: 30, scale: 1 }, 'quality')
+    expect(rc.state).toEqual({ bitrate: 1_000_000, fps: 5, scale: 1 })
+    expect(new RateController(2_000_000, 3, undefined, 'quality').state.fps).toBe(3)
+  })
+
+  it('fast: holds the frame rate; lowers bitrate, then resolution; recovers bitrate, then resolution', () => {
+    const rc = new RateController(2_000_000, 30, undefined, 'fast')
+    let t = 0
+    const changes: string[] = []
+    for (let i = 0; i < 40; i++) {
+      changes.push(String(rc.sample(bad, (t += 1000))))
+      expect(rc.state.fps).toBe(30)
+    }
+    expect(rc.state.bitrate).toBe(200_000)
+    expect(changes.indexOf('scale')).toBeGreaterThan(changes.lastIndexOf('rate'))
+    expect(rc.state.scale).toBe(SCALE_STEPS.length - 1)
+    for (let i = 0; i < 200; i++) {
+      rc.sample(good, (t += 1000))
+      expect(rc.state.fps).toBe(30)
+    }
     expect(rc.state).toEqual({ bitrate: 2_000_000, fps: 30, scale: 0 })
+    // A carried-over lower fps (another mode's) comes back to the declared rate.
+    expect(new RateController(2_000_000, 30, { bitrate: 500_000, fps: 5, scale: 0 }, 'fast').state.fps).toBe(30)
   })
 
   it('treats a QUIC RTT well above the baseline and datagram loss as congestion', () => {
@@ -358,5 +411,168 @@ describe('ShareEncoder', () => {
     h.run(3000 + 2 * RESHAPE_SETTLE_MS - 200, 10_000)
     expect(h.reshapes).toEqual([[1000, 1000]])
     h.e.close()
+  })
+})
+
+describe('share modes', () => {
+  it('declare 5 fps (quality) or 30 capped by the server (fast); a still capture does not cap fast', () => {
+    expect(modeFramerate('quality', 30, 30)).toBe(5)
+    expect(modeFramerate('quality', 3, 30)).toBe(3)
+    expect(modeFramerate('quality', 0, 0)).toBe(5)
+    expect(modeFramerate('fast', 30, 30)).toBe(30)
+    expect(modeFramerate('fast', 60, 60)).toBe(30)
+    expect(modeFramerate('fast', 20, 30)).toBe(20)
+    expect(modeFramerate('fast', 0, 0)).toBe(30)
+    expect(modeFramerate('fast', 30, 24)).toBe(24)
+    // A capture reporting 5 fps (constrained for high quality, say): the clock fills in.
+    expect(modeFramerate('fast', 30, 5)).toBe(30)
+  })
+
+  it('hint detail for quality and motion for fast, on the encoder config', () => {
+    expect(modeContentHint('quality')).toBe('detail')
+    expect(modeContentHint('fast')).toBe('motion')
+    const c = videoEncoderConfig({ width: 640, height: 360, bitrate: 1e6, framerate: 30, contentHint: 'motion' }) as VideoEncoderConfig & { contentHint?: string }
+    expect(c.contentHint).toBe('motion')
+  })
+})
+
+/** A ShareEncoder on a frame clock, with manual time and timers. */
+function clocked(opts: { mode?: 'fast' | 'quality'; maxBitrate?: number } = {}) {
+  let now = 0
+  let seq = 0
+  const timers = new Map<number, { at: number; f: () => void }>()
+  const t = new FakeTransport()
+  const e = new ShareEncoder({
+    shareId: 7,
+    width: 1280,
+    height: 720,
+    maxFps: 30,
+    maxBitrate: opts.maxBitrate ?? 2_000_000,
+    mode: opts.mode ?? 'fast',
+    pacing: 'clock',
+    openStream: (h, budget) => t.openVideoStream(h, budget),
+    now: () => now,
+    setTimer: (f, ms) => {
+      timers.set(++seq, { at: now + ms, f })
+      return seq
+    },
+    clearTimer: (h) => void timers.delete(h as number),
+  })
+  const to = (ms: number) => {
+    for (;;) {
+      let next: [number, { at: number; f: () => void }] | null = null
+      for (const x of timers) if (x[1].at <= ms && (!next || x[1].at < next[1].at)) next = x
+      if (!next) break
+      timers.delete(next[0])
+      now = Math.max(now, next[1].at)
+      next[1].f()
+    }
+    now = ms
+  }
+  return {
+    e,
+    t,
+    to,
+    timers,
+    offer(ms: number) {
+      to(ms)
+      e.offer(new FakeFrame(null, { timestamp: 0, size: [1280, 720] }) as unknown as VideoFrame)
+    },
+  }
+}
+
+describe('ShareEncoder: the fast frame clock', () => {
+  it('encodes an irregular capture at an even 30 fps, timestamps on the grid, repeating the last frame when idle', () => {
+    const h = clocked()
+    // Bursts and pauses, as a screen capture delivers them.
+    for (const ms of [0, 2, 4, 6, 8, 100, 101, 102, 450, 451, 900, 905, 910]) h.offer(ms)
+    h.to(2000)
+    const enc = encoders[0]!
+    const ts = enc.encoded.map((x) => x.ts)
+    expect(ts.length).toBeGreaterThanOrEqual(60)
+    expect(ts.length).toBeLessThanOrEqual(61)
+    const gaps = ts.slice(1).map((x, i) => x - ts[i]!)
+    for (const g of gaps) expect(Math.abs(g - 1e6 / 30)).toBeLessThanOrEqual(1)
+    const st = h.e.stats()
+    expect(st.mode).toBe('fast')
+    expect(st.targetFps).toBe(30)
+    expect(st.repeated).toBeGreaterThan(40)
+    expect(st.sendJitterMs).toBeLessThan(0.5)
+    expect(st.sendIntervalMs).toBeCloseTo(1000 / 30, 1)
+    expect(enc.configs[0]).toMatchObject({ framerate: 30, contentHint: 'motion' })
+    h.e.close()
+    // Every captured frame and every clone handed to the encoder is closed.
+    expect(live.size).toBe(0)
+  })
+
+  it('a slot lost to the encoder queue is a drop: no catch-up burst afterwards', () => {
+    const h = clocked()
+    h.offer(0)
+    h.to(500)
+    const enc = encoders[0]!
+    const before = enc.encoded.length
+    enc.encodeQueueSize = 5
+    h.to(800)
+    expect(enc.encoded.length).toBe(before)
+    enc.encodeQueueSize = 0
+    h.to(1000)
+    const ts = enc.encoded.map((x) => x.ts)
+    const gaps = ts.slice(1).map((x, i) => x - ts[i]!)
+    // Nothing closer than one slot; the stall is one long gap, then the cadence resumes.
+    for (const g of gaps) expect(g).toBeGreaterThanOrEqual(1e6 / 30 - 1)
+    expect(Math.max(...gaps)).toBeGreaterThan(250_000)
+    expect(h.e.stats().dropped).toBeGreaterThanOrEqual(8)
+    h.e.close()
+    expect(live.size).toBe(0)
+  })
+
+  it('a congested link lowers the bitrate but never the frame rate', async () => {
+    const h = clocked()
+    h.t.videoStall = true
+    chunkBytes = 20_000
+    h.offer(0)
+    for (let ms = 0; ms < 20_000; ms += 250) h.to(ms)
+    await flush()
+    const st = h.e.stats()
+    expect(st.targetBitrate).toBeLessThan(2_000_000)
+    expect(st.targetFps).toBe(30)
+    expect(encoders[0]!.configs.every((c) => c.framerate === 30)).toBe(true)
+    h.e.close()
+  })
+})
+
+describe('ShareEncoder: high quality', () => {
+  it('never encodes faster than 5 fps, even from a 60 fps capture, with contentHint detail', () => {
+    let now = 0
+    const t = new FakeTransport()
+    const e = new ShareEncoder({
+      shareId: 1,
+      width: 1280,
+      height: 720,
+      maxFps: 30,
+      maxBitrate: 2_000_000,
+      mode: 'quality',
+      openStream: (hd, b) => t.openVideoStream(hd, b),
+      now: () => now,
+    })
+    for (now = 0; now < 3000; now += 1000 / 60) e.offer(new FakeFrame(null, { timestamp: 0, size: [1280, 720] }) as unknown as VideoFrame)
+    const enc = encoders[0]!
+    expect(enc.encoded.length).toBeGreaterThanOrEqual(14)
+    expect(enc.encoded.length).toBeLessThanOrEqual(16)
+    const ts = enc.encoded.map((x) => x.ts)
+    for (const g of ts.slice(1).map((x, i) => x - ts[i]!)) expect(g).toBeGreaterThanOrEqual(0.85 * 200_000)
+    expect(enc.configs[0]).toMatchObject({ framerate: 5, contentHint: 'detail', bitrate: 2_000_000 })
+    expect(e.stats().mode).toBe('quality')
+    e.close()
+  })
+})
+
+describe('intervalStats', () => {
+  it('mean and standard deviation of the gaps', () => {
+    expect(intervalStats([])).toEqual({ mean: 0, stddev: 0 })
+    expect(intervalStats([0, 10, 20, 30])).toEqual({ mean: 10, stddev: 0 })
+    const r = intervalStats([0, 10, 30])
+    expect(r.mean).toBe(15)
+    expect(r.stddev).toBeCloseTo(5, 6)
   })
 })

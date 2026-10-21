@@ -11,7 +11,8 @@
 // Screen sharing is simulated end to end: Alice shares her screen with audio
 // in the snapshot and Carol (in Gaming) without, Bob starts and stops a share
 // in the ambient script, startShare walks the localShare phases and announces
-// your share like the server would, and a watched share's canvas gets a
+// your share like the server would (setShareMode starts it again at the
+// mode's frame rate, as the real engine does), and a watched share's canvas gets a
 // moving test pattern drawn from the main thread, plus shareStats once a
 // second. setShareVolume is only recorded (shareState() reads it back).
 //
@@ -58,6 +59,7 @@ import type {
   TransportPath,
   LocalShareState,
   ShareCanvas,
+  ShareMode,
   ShareStartOptions,
   ShareStats,
   ShareSupport,
@@ -248,6 +250,7 @@ export class FakeEngine implements Engine {
   private support: ShareSupport = { encode: true, decode: true }
   private localShare: LocalShareState = { phase: 'idle' }
   private shareAudioCaptured = false
+  private shareMode: ShareMode = 'fast'
   private nextShareId = 1
   private failShareWith: string | null = null
   /** Your share was live when the connection dropped: restart it after the sync. */
@@ -506,9 +509,9 @@ export class FakeEngine implements Engine {
         if (!(this.permsFor(me.channel) & Perm.ScreenShare)) {
           return { ok: false, error: { code: 'permission-denied', message: 'permission denied: ScreenShare', permission: Perm.ScreenShare, channel: me.channel } }
         }
-        if (me.screenShare) return fail('conflict', 'already sharing')
+        // A second start replaces your share (its viewers keep watching), as on the server.
         if (cmd.width > cfg.maxWidth || cmd.height > cfg.maxHeight || cmd.framerate > cfg.maxFps) return fail('invalid-argument', 'share exceeds the server limits')
-        const live = [...this.users.values()].filter((u) => u.channel === me.channel && u.screenShare).length
+        const live = [...this.users.values()].filter((u) => u.channel === me.channel && u.screenShare && u.session !== self).length
         if (live >= cfg.maxSharesPerChannel) return fail('conflict', 'too many shares in this channel')
         const shareId = this.nextShareId++
         const { type: _type, ...info } = cmd
@@ -625,7 +628,21 @@ export class FakeEngine implements Engine {
       return { ok: false, error: refused }
     }
     this.shareAudioCaptured = o.audio
+    this.shareMode = o.mode ?? 'fast'
     return this.announceShare(o.audio)
+  }
+
+  async setShareMode(mode: ShareMode): Promise<{ ok: true } | { ok: false; error: string }> {
+    if (this.current.phase !== 'connected') return { ok: false, error: 'Not connected.' }
+    const ls = this.localShare
+    if (ls.phase !== 'live') return { ok: false, error: 'You are not sharing your screen.' }
+    if (ls.mode === mode) return { ok: true }
+    this.shareMode = mode
+    // A restart, as the real engine does: starting, then live with a new share id.
+    this.setLocalShare({ phase: 'starting' })
+    await new Promise<void>((r) => this.later(this.opts.phaseDelayMs, r))
+    if ((this.localShare as LocalShareState).phase !== 'starting') return { ok: false, error: 'The share was stopped.' }
+    return this.announceShare(ls.hasAudio)
   }
 
   stopShare(): void {
@@ -972,13 +989,14 @@ export class FakeEngine implements Engine {
 
   /** Announce your share to the (fake) server and go live. */
   private announceShare(audio: boolean): { ok: true } | { ok: false; error: string } {
-    const r = this.apply({ type: 'screenShareStart', codec: 'vp09.00.10.08', width: 1280, height: 720, framerate: 30, hasAudio: audio, audioChannels: audio ? 2 : 0 })
+    const framerate = this.shareMode === 'quality' ? 5 : 30
+    const r = this.apply({ type: 'screenShareStart', codec: 'vp09.00.10.08', width: 1280, height: 720, framerate, hasAudio: audio, audioChannels: this.shareAudioCaptured ? 2 : 0 })
     if (!r.ok) {
       this.setLocalShare({ phase: 'idle', error: r.error.message })
       return { ok: false, error: r.error.message }
     }
     const shareId = (r.value as { shareId: number }).shareId
-    this.setLocalShare({ phase: 'live', shareId, width: 1280, height: 720, framerate: 30, hasAudio: audio, audioCaptured: audio })
+    this.setLocalShare({ phase: 'live', shareId, width: 1280, height: 720, framerate, mode: this.shareMode, hasAudio: audio, audioCaptured: this.shareAudioCaptured })
     this.ensureShareLoop()
     return { ok: true }
   }

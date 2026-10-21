@@ -5,18 +5,30 @@
 //
 // Screen sharing sits beside REC and works like it: a latched button, shown
 // while the server allows sharing. Starting opens a small panel with the
-// Share audio checkbox (remembered) and the button whose click opens the
-// browser's screen picker; while live, a second latched button turns share
-// audio on and off. A button that cannot act stays focusable
-// (aria-disabled) and says why in its tooltip.
+// Share audio checkbox and the mode (High quality / Fast, a segmented
+// control), both remembered, and the button whose click opens the browser's
+// screen picker; while live, a second latched button turns share audio on and
+// off, and a text button names the mode ("HQ" / "Fast") and opens the same
+// panel to switch it (the share restarts; viewers keep watching). A button
+// that cannot act stays focusable (aria-disabled) and says why in its tooltip.
 
 import { useEffect, useRef, useState } from 'react'
 import type { User } from '../contracts/domain'
-import type { ConnectionStatus, EngineStats, TransmitState, TransportPath } from '../contracts/engine'
+import type { ConnectionStatus, EngineStats, ShareMode, TransmitState, TransportPath } from '../contracts/engine'
 import { selfUser, useApp } from '../state/app'
 import { useEngine } from '../state/engine'
 import { setRecording, useLocalRecording } from '../state/recording'
-import { ownShare, setSharingAudio, shareBlocker, startSharing, stopSharing, useLocalShare, useShareSupport } from '../state/share'
+import {
+  SHARE_MODE_INFO,
+  ownShare,
+  setSharingAudio,
+  setSharingMode,
+  shareBlocker,
+  startSharing,
+  stopSharing,
+  useLocalShare,
+  useShareSupport,
+} from '../state/share'
 import { useStats } from '../state/stats'
 import { useTalking } from '../state/talking'
 import { setUi } from '../state/ui'
@@ -201,9 +213,16 @@ function ShareControls({ self }: { self: User }) {
   const enabled = useApp((s) => s.config?.screenShare.enabled ?? false)
   const blocked = useApp((s) => shareBlocker(s, support))
   const shareAudio = useSetting('shareAudio')
-  const [panel, setPanel] = useState(false)
+  const shareMode = useSetting('shareMode')
+  /** 'start': before a share; 'live': the mode switch of a live share. */
+  const [panel, setPanel] = useState<'start' | 'live' | null>(null)
   const own = ownShare(local, self)
+  // A live share that is restarting (a mode switch, a reconnect) keeps its mode button.
+  const wasLive = useRef(false)
+  if (own.phase === 'live') wasLive.current = true
+  else if (own.phase === 'idle') wasLive.current = false
   if (!enabled && own.phase === 'idle') return null
+  const liveMode: ShareMode | null = own.phase === 'live' ? own.mode : wasLive.current ? shareMode : null
 
   const title =
     own.phase === 'live'
@@ -212,8 +231,10 @@ function ShareControls({ self }: { self: User }) {
         ? 'Starting your screen share… (click to cancel)'
         : (blocked ?? 'Share your screen with this channel')
   const onClick = () => {
-    if (own.phase !== 'idle') stopSharing(engine)
-    else if (!blocked) setPanel((v) => !v)
+    if (own.phase !== 'idle') {
+      setPanel(null)
+      stopSharing(engine)
+    } else if (!blocked) setPanel((v) => (v === 'start' ? null : 'start'))
   }
 
   return (
@@ -226,7 +247,7 @@ function ShareControls({ self }: { self: User }) {
         aria-pressed={own.phase !== 'idle'}
         aria-disabled={own.phase === 'idle' && blocked !== null ? true : undefined}
         aria-busy={own.phase === 'starting' || undefined}
-        aria-expanded={own.phase === 'idle' ? panel : undefined}
+        aria-expanded={own.phase === 'idle' ? panel === 'start' : undefined}
         aria-label="Share screen"
         title={title}
       >
@@ -254,64 +275,124 @@ function ShareControls({ self }: { self: User }) {
           <Icon name={own.hasAudio ? 'speaker' : 'speaker-off'} size={18} />
         </button>
       ) : null}
-      {panel && own.phase === 'idle' && !blocked ? (
+      {liveMode ? (
+        <button
+          className={`control control-text share-mode-control${panel === 'live' ? ' is-on' : ''}`}
+          type="button"
+          data-share-mode={liveMode}
+          aria-expanded={panel === 'live'}
+          aria-label={`Share mode: ${SHARE_MODE_INFO[liveMode].label}`}
+          title={`Share mode: ${SHARE_MODE_INFO[liveMode].label}${own.phase === 'live' ? `, ${own.framerate} fps` : ''} (click to change)`}
+          onClick={() => setPanel((v) => (v === 'live' ? null : 'live'))}
+        >
+          {SHARE_MODE_INFO[liveMode].short}
+        </button>
+      ) : null}
+      {panel === 'start' && own.phase === 'idle' && !blocked ? (
         <SharePanel
           shareAudio={shareAudio}
-          onClose={() => setPanel(false)}
+          mode={shareMode}
+          onMode={(m) => void setSharingMode(engine, m)}
+          onClose={() => setPanel(null)}
           onStart={() => {
-            setPanel(false)
+            setPanel(null)
             // Inside the click: getDisplayMedia needs the user gesture.
             void startSharing(engine)
           }}
         />
       ) : null}
+      {panel === 'live' && liveMode ? (
+        <SharePanel live mode={liveMode} onMode={(m) => void setSharingMode(engine, m)} onClose={() => setPanel(null)} />
+      ) : null}
     </div>
   )
 }
 
-/** Before a share: the Share audio choice and the button that opens the browser's picker. */
-function SharePanel({ shareAudio, onClose, onStart }: { shareAudio: boolean; onClose: () => void; onStart: () => void }) {
+export interface SharePanelProps {
+  /** A live share: the mode switch only (share audio has its own button). */
+  live?: boolean
+  shareAudio?: boolean
+  mode: ShareMode
+  onMode: (m: ShareMode) => void
+  onClose: () => void
+  /** Before a share: opens the browser's picker. */
+  onStart?: () => void
+}
+
+const MODES: ShareMode[] = ['quality', 'fast']
+
+/**
+ * Before a share: Share audio, the mode, and the button that opens the
+ * browser's picker. While live: the mode, switched at once.
+ */
+export function SharePanel({ live = false, shareAudio = false, mode, onMode, onClose, onStart }: SharePanelProps) {
   const ref = useRef<HTMLDivElement>(null)
   const close = useRef(onClose)
   close.current = onClose
+  const opener = live ? '[data-share-mode]' : '[data-share-toggle]'
 
   useEffect(() => {
     const onClose = () => close.current()
     const onDown = (e: PointerEvent) => {
       const t = e.target as Element
-      if (ref.current && !ref.current.contains(t) && !t.closest?.('[data-share-toggle]')) onClose()
+      if (ref.current && !ref.current.contains(t) && !t.closest?.(opener)) onClose()
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
       onClose()
-      document.querySelector<HTMLElement>('[data-share-toggle]')?.focus()
+      document.querySelector<HTMLElement>(opener)?.focus()
     }
     window.addEventListener('pointerdown', onDown, true)
     window.addEventListener('keydown', onKey)
-    ref.current?.querySelector<HTMLElement>('.button-primary')?.focus()
+    ref.current?.querySelector<HTMLElement>(live ? 'input:checked' : '.button-primary')?.focus()
     return () => {
       window.removeEventListener('pointerdown', onDown, true)
       window.removeEventListener('keydown', onKey)
     }
-  }, [])
+  }, [live, opener])
 
   return (
-    <div className="share-panel" ref={ref} role="dialog" aria-label="Share your screen">
-      <div className="share-panel-title">Share your screen</div>
-      <label className="checkbox share-panel-audio">
-        <input type="checkbox" checked={shareAudio} onChange={(e) => setSetting('shareAudio', e.currentTarget.checked)} />
-        <span>
-          Share audio
-          <span className="share-panel-hint">The tab’s or the system’s sound, where the browser offers it. Can be paused while sharing.</span>
+    <div className="share-panel" ref={ref} role="dialog" aria-label={live ? 'Share mode' : 'Share your screen'} data-share-panel={live ? 'live' : 'start'}>
+      <div className="share-panel-title">{live ? 'Share mode' : 'Share your screen'}</div>
+      <fieldset className="share-mode">
+        <legend className="sr-only">Share mode</legend>
+        <div className="share-mode-track">
+          {MODES.map((m) => (
+            <label key={m} title={SHARE_MODE_INFO[m].hint}>
+              <input type="radio" name="share-mode" value={m} checked={mode === m} onChange={() => onMode(m)} />
+              <span>{SHARE_MODE_INFO[m].label}</span>
+            </label>
+          ))}
+        </div>
+        <span className="share-panel-hint" data-share-mode-hint>
+          {SHARE_MODE_INFO[mode].hint}
+          {live ? ' Switching restarts the share; viewers keep watching.' : ''}
         </span>
-      </label>
+      </fieldset>
+      {live ? null : (
+        <label className="checkbox share-panel-audio">
+          <input type="checkbox" checked={shareAudio} onChange={(e) => setSetting('shareAudio', e.currentTarget.checked)} />
+          <span>
+            Share audio
+            <span className="share-panel-hint">The tab’s or the system’s sound, where the browser offers it. Can be paused while sharing.</span>
+          </span>
+        </label>
+      )}
       <div className="share-panel-actions">
-        <button className="button-quiet" type="button" onClick={onClose}>
-          Cancel
-        </button>
-        <button className="button-primary" type="button" onClick={onStart}>
-          Choose screen…
-        </button>
+        {live ? (
+          <button className="button-primary" type="button" onClick={onClose}>
+            Done
+          </button>
+        ) : (
+          <>
+            <button className="button-quiet" type="button" onClick={onClose}>
+              Cancel
+            </button>
+            <button className="button-primary" type="button" onClick={onStart}>
+              Choose screen…
+            </button>
+          </>
+        )}
       </div>
     </div>
   )

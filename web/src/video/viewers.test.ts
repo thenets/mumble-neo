@@ -187,9 +187,9 @@ describe('ShareManager', () => {
     }
   })
 
-  it('decodes a GOP, draws only the newest frame and closes every frame', async () => {
+  it('decodes a GOP, draws only the newest frame and closes every frame (a high quality share: not paced)', async () => {
     const h = harness()
-    h.m.watch(5, INFO)
+    h.m.watch(5, { ...INFO, framerate: 5 })
     const canvas = new FakeCanvas()
     h.m.attachCanvas(5, canvas as unknown as OffscreenCanvas)
     await flush()
@@ -375,6 +375,133 @@ describe('ShareManager', () => {
     expect(s.cancelled).toBe(0x10) // the live GOP is gone with it
     expect(h.m.debug()[5]).toMatchObject({ injectedDecoded: 0, decodeCalls: 1, rejected: 5 })
     expect(h.m.inject(6, Uint8Array.of(1))).toBeNull()
+    h.m.dispose()
+  })
+})
+
+describe('ShareManager: paced playout (fast shares)', () => {
+  const I = 1e6 / 30
+
+  /** A 30 fps share watched with manual time; draws run on a 60 Hz refresh. */
+  function paced(framerate = 30) {
+    let now = 1000
+    const t = new FakeTransport()
+    const draws: (() => void)[] = []
+    const m = new ShareManager({ limits: () => LIMITS, schedule: (f) => void draws.push(f), now: () => now })
+    t.onVideoStream((s: VideoRecvStream) => m.acceptStream(s))
+    const info = { ...INFO, framerate }
+    m.watch(5, info)
+    const drawnAt: number[] = []
+    const canvas = new FakeCanvas()
+    const ctx = canvas.getContext()
+    const draw = ctx.drawImage
+    ctx.drawImage = (f: FakeFrame) => {
+      draw(f)
+      drawnAt.push(now)
+    }
+    ;(canvas as unknown as { getContext: () => unknown }).getContext = () => ctx
+    m.attachCanvas(5, canvas as unknown as OffscreenCanvas)
+    return {
+      m,
+      t,
+      canvas,
+      drawnAt,
+      get now() {
+        return now
+      },
+      /** Advance time on a 60 Hz refresh, running the draws scheduled. */
+      async to(ms: number) {
+        while (now < ms) {
+          now = Math.min(ms, now + 1000 / 60)
+          for (const f of draws.splice(0)) f()
+        }
+        await flush()
+      },
+      open(gop: number) {
+        const d = t.pushVideo()
+        d.push(encodeVideoDownHeader({ sender: 5, shareId: info.shareId, gop }).subarray(1))
+        return d
+      },
+    }
+  }
+
+  const stats = (xs: number[]) => {
+    const g = xs.slice(1).map((x, i) => x - xs[i]!)
+    const mean = g.reduce((a, b) => a + b, 0) / g.length
+    return { mean, sd: Math.sqrt(g.reduce((a, b) => a + (b - mean) ** 2, 0) / g.length), min: Math.min(...g), max: Math.max(...g) }
+  }
+
+  it('frames bunched three at a time (a stalling relay) are drawn evenly at 30 fps', async () => {
+    const h = paced()
+    await flush()
+    const s = h.open(1)
+    s.push(key())
+    await flush()
+    await flush()
+    // 90 frames: the path delivers them in bunches of three every 100 ms.
+    for (let k = 1; k < 90; k++) {
+      s.push(delta(Math.round(k * I)))
+      if (k % 3 === 0) {
+        await flush()
+        await flush()
+        await h.to(1000 + (k / 3) * 100)
+      }
+    }
+    await flush()
+    await h.to(h.now + 500)
+    const d = h.m.debug()[5]!
+    expect(d.paced).toBe(true)
+    expect(d.framesDecoded).toBe(90)
+    const out = stats(h.drawnAt.slice(15))
+    expect(out.mean).toBeCloseTo(1000 / 30, 0)
+    expect(out.sd).toBeLessThan(6)
+    expect(out.min).toBeGreaterThan(10)
+    expect(d.playoutDelayMs).toBeGreaterThan(0)
+    expect(d.playoutDelayMs).toBeLessThanOrEqual(100)
+    expect(d.lateDrops).toBeLessThan(5)
+    // The decoder output came in bursts; what was drawn did not.
+    expect(d.arrivalJitterMs).toBeGreaterThan(20)
+    expect(d.renderJitterMs).toBeLessThan(d.arrivalJitterMs)
+    h.m.dispose()
+    expect(frames.every((f) => f.closed)).toBe(true)
+  })
+
+  it('a new GOP continues the timeline on the frame grid', async () => {
+    const h = paced()
+    await flush()
+    const s1 = h.open(1)
+    s1.push(key())
+    await flush()
+    await flush()
+    // The first GOP arrives on time, a frame every 33 ms.
+    for (let k = 1; k < 10; k++) {
+      await h.to(1000 + k * (1000 / 30))
+      s1.push(delta(Math.round(k * I)))
+      await flush()
+      await flush()
+    }
+    await h.to(1000 + 10 * (1000 / 30))
+    const s2 = h.open(2)
+    s2.push(key())
+    s2.push(delta(Math.round(I)))
+    await flush()
+    await flush()
+    await flush()
+    const ts = decoders[0]!.chunks.map((c) => c.timestamp)
+    expect(ts).toHaveLength(12)
+    // The second keyframe lands one slot after the first GOP's last frame.
+    expect(Math.abs(ts[10]! - ts[9]! - I)).toBeLessThanOrEqual(1)
+    expect(Math.abs(ts[11]! - ts[10]! - I)).toBeLessThanOrEqual(1)
+    h.m.dispose()
+  })
+
+  it('a share that restarts at 5 fps (high quality) stops pacing and draws at once', async () => {
+    const h = paced()
+    await flush()
+    expect(h.m.debug()[5]!.paced).toBe(true)
+    h.m.update(5, { ...INFO, shareId: 12, framerate: 5 })
+    await flush()
+    expect(h.m.debug()[5]!.paced).toBe(false)
     h.m.dispose()
   })
 })

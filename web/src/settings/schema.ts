@@ -1,4 +1,4 @@
-// Persisted user preferences, schema version 6: the shape, the defaults, and
+// Persisted user preferences, schema version 7: the shape, the defaults, and
 // the coercion that turns any parsed payload (hand-edited, half-written, or
 // from an older version) into a complete Settings. Pure: no storage access,
 // so it is unit-tested directly.
@@ -9,7 +9,7 @@
 
 import type { ChannelId } from '../contracts/domain'
 
-export const SCHEMA_VERSION = 6
+export const SCHEMA_VERSION = 7
 
 export type MicMode = 'vad' | 'ptt' | 'ptt-mute'
 export type SendKey = 'enter' | 'ctrl-enter'
@@ -18,6 +18,8 @@ export type TextScale = 0 | 1 | 2 | 3 | 4
 export type NoiseSuppression = 'rnnoise' | 'browser' | 'off'
 /** 'auto' follows the server's ServerConfig.suggest_positional. */
 export type PositionalMode = 'auto' | 'on' | 'off'
+/** Screen share mode (contracts/engine.ts ShareMode): high quality at 5 fps, or fast at 30. */
+export type ShareModeSetting = 'quality' | 'fast'
 
 /**
  * One whisper/shout target as stored. Sessions change on every reconnect, so
@@ -102,6 +104,8 @@ export interface Settings {
   /* Screen sharing */
   /** Ask for tab/system audio with the screen when starting a share. */
   shareAudio: boolean
+  /** How the next share spends its bitrate; changed mid-share too. */
+  shareMode: ShareModeSetting
 
   /* Text & chat */
   sendKey: SendKey
@@ -151,6 +155,8 @@ export const DEFAULT_SETTINGS: Settings = {
   // Off: sharing what you hear is the surprising default, and it can be
   // turned on mid-share only when the capture has an audio track.
   shareAudio: false,
+  // Fast: 30 fps, what every share was before the modes.
+  shareMode: 'fast',
 
   sendKey: 'enter',
   notifySound: true,
@@ -314,7 +320,7 @@ export function withTokens(all: Record<string, string[]>, address: string, token
 
 export const LEGACY_PLUGIN_ORIGINS_KEY = 'mumble-neo:plugin-origins'
 
-/** Coerce an arbitrary parsed payload into a complete v6 Settings. */
+/** Coerce an arbitrary parsed payload into a complete v7 Settings. */
 export function coerce(raw: unknown): Settings {
   if (!isObj(raw)) return { ...DEFAULT_SETTINGS }
   const o = raw
@@ -348,6 +354,7 @@ export function coerce(raw: unknown): Settings {
     accessTokens: coerceAccessTokens(o.accessTokens),
 
     shareAudio: bool(o.shareAudio, d.shareAudio),
+    shareMode: oneOf(o.shareMode, ['quality', 'fast'], d.shareMode),
 
     sendKey: oneOf(o.sendKey, ['enter', 'ctrl-enter'], d.sendKey),
     notifySound: bool(o.notifySound, d.notifySound),
@@ -366,7 +373,7 @@ const V2_DEFAULT_HOLD_MS = 200
 const V2_DEFAULT_RELEASE_MS = 500
 
 /**
- * Bring a stored payload of any known version to v6. Unknown versions are
+ * Bring a stored payload of any known version to v7. Unknown versions are
  * discarded wholesale (defaults), as the design asks.
  *
  * v1 -> v2: a threshold still at v1's -32 default is taken as never chosen.
@@ -381,9 +388,10 @@ const V2_DEFAULT_RELEASE_MS = 500
  *   `inputGainDb` (0), `noiseSuppression` ('rnnoise') and `echoCancellation`
  *   (on), and `shareAudio` (off). The old threshold, release, AGC and jitter values are kept for
  *   when automatic audio is switched off.
+ * v6 -> v7: adds `shareMode` ('fast': 30 fps, as every share was before).
  */
 export function migrate(version: unknown, settings: unknown): Settings {
-  if (version === SCHEMA_VERSION || version === 5 || version === 4 || version === 3) return coerce(settings)
+  if (version === SCHEMA_VERSION || version === 6 || version === 5 || version === 4 || version === 3) return coerce(settings)
   if (version !== 1 && version !== 2) return { ...DEFAULT_SETTINGS }
   const o: Record<string, unknown> = isObj(settings) ? { ...settings } : {}
   if (version === 1 && o.openThresholdDb === V1_DEFAULT_OPEN_THRESHOLD_DB) o.openThresholdDb = DEFAULT_SETTINGS.openThresholdDb

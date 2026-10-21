@@ -36,9 +36,9 @@ const V2 = {
   alwaysShowMembers: true,
 }
 
-describe('settings schema v6', () => {
-  it('is version 6 and coerces garbage to defaults', () => {
-    expect(SCHEMA_VERSION).toBe(6)
+describe('settings schema v7', () => {
+  it('is version 7 and coerces garbage to defaults', () => {
+    expect(SCHEMA_VERSION).toBe(7)
     expect(coerce(null)).toEqual(DEFAULT_SETTINGS)
     expect(coerce('nope')).toEqual(DEFAULT_SETTINGS)
     expect(coerce([1, 2])).toEqual(DEFAULT_SETTINGS)
@@ -239,7 +239,7 @@ describe('settings migration v2 -> v4', () => {
   })
 
   it('discards unknown versions wholesale', () => {
-    expect(migrate(7, V2)).toEqual(DEFAULT_SETTINGS)
+    expect(migrate(8, V2)).toEqual(DEFAULT_SETTINGS)
     expect(migrate(undefined, V2)).toEqual(DEFAULT_SETTINGS)
   })
 })
@@ -268,6 +268,33 @@ describe('v5 -> v6: share audio', () => {
     expect(migrate(5, v5)).toEqual(DEFAULT_SETTINGS)
     expect(migrate(6, { ...DEFAULT_SETTINGS, shareAudio: true }).shareAudio).toBe(true)
     expect(coerce({ shareAudio: 'yes' }).shareAudio).toBe(false)
+  })
+})
+
+describe('v6 -> v7: share mode', () => {
+  it('a v6 payload gets the fast mode (30 fps, as every share was) and keeps everything else', () => {
+    const v6 = { ...DEFAULT_SETTINGS, shareAudio: true, displayName: 'kept' } as Record<string, unknown>
+    delete v6.shareMode
+    const s = migrate(6, JSON.parse(JSON.stringify(v6)))
+    expect(s.shareMode).toBe('fast')
+    expect(s).toEqual({ ...DEFAULT_SETTINGS, shareAudio: true, displayName: 'kept', shareMode: 'fast' })
+  })
+
+  it('defaults to fast, keeps a stored choice, and rejects anything else', () => {
+    expect(DEFAULT_SETTINGS.shareMode).toBe('fast')
+    expect(migrate(7, { ...DEFAULT_SETTINGS, shareMode: 'quality' }).shareMode).toBe('quality')
+    expect(coerce({ shareMode: 'ultra' }).shareMode).toBe('fast')
+    expect(coerce({ shareMode: 5 }).shareMode).toBe('fast')
+  })
+
+  it('older payloads come through v7 with the fast mode too', () => {
+    expect(migrate(5, {}).shareMode).toBe('fast')
+    expect(migrate(1, {}).shareMode).toBe('fast')
+  })
+
+  it('round-trips a full v7 payload unchanged', () => {
+    const v7 = { ...DEFAULT_SETTINGS, shareMode: 'quality' as const }
+    expect(migrate(7, JSON.parse(JSON.stringify(v7)))).toEqual(v7)
   })
 })
 

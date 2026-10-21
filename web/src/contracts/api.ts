@@ -4,7 +4,7 @@
 // cannot read games), and the test/debug hook window.__mumbleNeo that the
 // browser e2e suites read.
 
-import type { ConnectionPhase, LocalShareState, ShareStats, SpeakerStats, TransportPath } from './engine'
+import type { ConnectionPhase, LocalShareState, ShareMode, ShareStats, SpeakerStats, TransportPath } from './engine'
 import type { SessionId, User, Vec3 } from './domain'
 
 /** GET /api/v1/info (CORS *). Fetched before every connection attempt. */
@@ -95,6 +95,17 @@ export interface DebugShare {
     superseded: number
     targetBitrate: number
     targetFps: number
+    /** 'quality' (at most 5 fps) or 'fast' (30 fps on a frame clock). */
+    mode: ShareMode
+    /** Bytes per encoded frame over the last second. */
+    bytesPerFrame: number
+    /** Frame clock slots that sent the last frame again (still screen). */
+    repeated: number
+    /** Frame clock slots lost to a late timer. */
+    clockMissed: number
+    /** Interval between frames handed to the encoder, last ~3 s: mean and standard deviation, ms. */
+    sendIntervalMs: number
+    sendJitterMs: number
     shareAudioSent: number
     shareAudioDropped: number
     /** Level of the captured share audio, dBFS. */
@@ -116,6 +127,18 @@ export interface DebugShare {
       streams: number
       streamsLost: number
       waitingKey: boolean
+      /** Presented on timestamps through the playout delay (shares declared at 15 fps or more). */
+      paced: boolean
+      /** Playout delay above the fastest recent frame, ms. */
+      playoutDelayMs: number
+      /** Frames skipped because a newer one was due too. */
+      lateDrops: number
+      /** Decoder output interval, last ~3 s: mean and standard deviation (the network's jitter), ms. */
+      arrivalIntervalMs: number
+      arrivalJitterMs: number
+      /** Drawn frame interval, last ~3 s: mean and standard deviation, ms. */
+      renderIntervalMs: number
+      renderJitterMs: number
     }
   >
   /** Share audio playback per sharer: local volume/mute, the gain applied, and the level before it. */
