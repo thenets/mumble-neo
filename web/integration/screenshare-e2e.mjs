@@ -424,7 +424,9 @@ async function main() {
   const hqView = await viewer(b, aS)
   h.check('…as frames come (High quality is not paced)', hqView?.paced === false, pacingOf(hqView))
   const hqOut = (await share(a))?.outgoing
-  h.check(`A's encoder: High quality, never above 5 fps`, hqOut?.mode === 'quality' && hqOut.targetFps <= 5 && hqOut.fps <= 5.5, senderOf(hqOut))
+  // The rate over ~3 s of send intervals: a one-second frame count can hold 6
+  // frames 200 ms apart (both ends of the window) and still be 5 fps.
+  h.check(`A's encoder: High quality, never above 5 fps`, hqOut?.mode === 'quality' && hqOut.targetFps <= 5 && hqOut.sendIntervalMs >= 195, senderOf(hqOut))
   const fastBack = await switchMode(a, 'fast')
   h.check('A switches back to Fast: 30 fps again', fastBack?.framerate === 30, JSON.stringify(fastBack ?? (await share(a))?.local))
   const fb = await steadyFps(b, aS)
