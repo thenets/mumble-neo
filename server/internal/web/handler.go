@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"path"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -58,8 +60,9 @@ func NewHandler(opts Options) (http.Handler, error) {
 
 type handler struct {
 	opts    Options
-	static  fs.FS  // nil when the frontend is not built
-	uiBuild string // the SPA's build id, read once at startup; "" without one
+	static  fs.FS    // nil when the frontend is not built
+	uiBuild string   // the SPA's build id, read once at startup; "" without one
+	gzipped sync.Map // file name -> []byte: its gzip, made on first request (the files never change)
 }
 
 // UIBuildFile is the file the web build writes beside index.html with its
@@ -215,7 +218,54 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, name string)
 	if st, err := fs.Stat(h.static, name); err == nil {
 		mod = st.ModTime()
 	}
+	if compressible(name, len(b)) {
+		w.Header().Add("Vary", "Accept-Encoding")
+		if acceptsGzip(r) {
+			b = h.gzip(name, b)
+			w.Header().Set("Content-Encoding", "gzip")
+		}
+	}
 	http.ServeContent(w, r, name, mod, bytes.NewReader(b))
+}
+
+// compressible says whether a file is worth gzipping: text and WebAssembly
+// (the noise removers' .wasm shrink to a quarter), not images, fonts or the
+// already-compressed DeepFilterNet model.
+func compressible(name string, size int) bool {
+	if size < 1024 {
+		return false
+	}
+	switch path.Ext(name) {
+	case ".html", ".js", ".mjs", ".css", ".json", ".map", ".svg", ".wasm", ".txt":
+		return true
+	}
+	return false
+}
+
+// acceptsGzip reports whether the request's Accept-Encoding allows gzip.
+func acceptsGzip(r *http.Request) bool {
+	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
+		coding, params, _ := strings.Cut(strings.TrimSpace(part), ";")
+		if !strings.EqualFold(strings.TrimSpace(coding), "gzip") {
+			continue
+		}
+		q := strings.ReplaceAll(params, " ", "")
+		return !(q == "q=0" || strings.HasPrefix(q, "q=0.") && strings.Trim(q[4:], "0") == "")
+	}
+	return false
+}
+
+// gzip returns the gzip of file name's contents b, compressing it only the first time.
+func (h *handler) gzip(name string, b []byte) []byte {
+	if v, ok := h.gzipped.Load(name); ok {
+		return v.([]byte)
+	}
+	var buf bytes.Buffer
+	zw, _ := gzip.NewWriterLevel(&buf, gzip.BestCompression)
+	_, _ = zw.Write(b)
+	_ = zw.Close()
+	v, _ := h.gzipped.LoadOrStore(name, buf.Bytes())
+	return v.([]byte)
 }
 
 // contentSecurityPolicy confines the client to its own origin: scripts,

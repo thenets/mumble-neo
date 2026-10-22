@@ -1,6 +1,8 @@
 package web
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -329,5 +331,59 @@ func TestSPASecurityHeaders(t *testing.T) {
 	// The not-built page must render under its own policy: no inline styles.
 	if w := do(notBuilt, http.MethodGet, "/", ""); strings.Contains(w.Body.String(), "style=") {
 		t.Error("not-built page uses an inline style the CSP blocks")
+	}
+}
+
+// Text and WebAssembly assets go out gzipped to a client that accepts it
+// (the DeepFilterNet .wasm is 10 MB raw); small files, already-compressed
+// ones and clients that do not ask get the bytes as they are.
+func TestSPAGzip(t *testing.T) {
+	wasm := bytes.Repeat([]byte("\x00asm wasm body "), 1000)
+	model := bytes.Repeat([]byte{0x1f, 0x8b, 9}, 1000)
+	h := newTestHandler(t, func(o *Options) {
+		o.Static = fstest.MapFS{
+			"index.html":              {Data: []byte("<!doctype html><title>neo</title>")},
+			"assets/df_bg-abc.wasm":   {Data: wasm},
+			"assets/model-abc.tar.gz": {Data: model},
+			"assets/app-abc12.js":     {Data: []byte("console.log(1)")},
+		}
+	})
+	get := func(target, accept string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, target, nil)
+		if accept != "" {
+			r.Header.Set("Accept-Encoding", accept)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	for _, accept := range []string{"gzip, deflate, br, zstd", "br;q=1.0, gzip;q=0.8"} {
+		w := get("/assets/df_bg-abc.wasm", accept)
+		if w.Header().Get("Content-Encoding") != "gzip" || w.Header().Get("Content-Type") != "application/wasm" {
+			t.Fatalf("%q: Content-Encoding %q, Content-Type %q", accept, w.Header().Get("Content-Encoding"), w.Header().Get("Content-Type"))
+		}
+		if !strings.Contains(w.Header().Get("Vary"), "Accept-Encoding") || !strings.Contains(w.Header().Get("Cache-Control"), "immutable") {
+			t.Errorf("%q: Vary %q, Cache-Control %q", accept, w.Header().Get("Vary"), w.Header().Get("Cache-Control"))
+		}
+		zr, err := gzip.NewReader(w.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, _ := io.ReadAll(zr)
+		if !bytes.Equal(got, wasm) || w.Body.Len() > len(wasm)/4 {
+			t.Errorf("%q: gunzipped %d bytes (want %d) from %d", accept, len(got), len(wasm), w.Body.Len())
+		}
+	}
+	for _, c := range []struct{ target, accept string }{
+		{"/assets/df_bg-abc.wasm", ""},
+		{"/assets/df_bg-abc.wasm", "gzip;q=0, br"},
+		{"/assets/df_bg-abc.wasm", "identity"},
+		{"/assets/model-abc.tar.gz", "gzip"},
+		{"/assets/app-abc12.js", "gzip"}, // too small to bother
+	} {
+		w := get(c.target, c.accept)
+		if w.Code != 200 || w.Header().Get("Content-Encoding") != "" {
+			t.Errorf("%s with %q: status %d, Content-Encoding %q", c.target, c.accept, w.Code, w.Header().Get("Content-Encoding"))
+		}
 	}
 }
