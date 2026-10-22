@@ -1,8 +1,10 @@
 // RNNoise noise removal for the capture path, in the engine worker. Wraps
-// @jitsi/rnnoise-wasm (Apache-2.0; a 112 KB .wasm loaded on first use, which
-// Vite emits as its own asset). RNNoise works on 480-sample (10 ms) frames of
-// 16-bit-scaled floats, so a 20 ms capture frame is two calls, scaled by
-// 32768 on the way in and back on the way out. Each call also returns
+// RNNoise 0.2 (xiph, BSD-3-Clause; the 2024 model), built to WebAssembly by
+// scripts/build-rnnoise-wasm.sh into web/vendor/rnnoise/: a 1.5 MB .wasm,
+// model included, loaded on first use and emitted by Vite as its own asset.
+// RNNoise works on 480-sample (10 ms) frames of 16-bit-scaled floats, so a
+// 20 ms capture frame is two calls, scaled by 32768 on the way in and back on
+// the way out. Each call also returns
 // RNNoise's voice activity estimate, which the automatic level controller
 // (autoLevel.ts) uses as its speech probability.
 //
@@ -32,8 +34,8 @@ function loadModule(): Promise<RnnoiseModule> {
   if (!modulePromise) {
     modulePromise = (async () => {
       const [{ default: create }, { default: wasmUrl }] = await Promise.all([
-        import('@jitsi/rnnoise-wasm/dist/rnnoise.js'),
-        import('@jitsi/rnnoise-wasm/dist/rnnoise.wasm?url'),
+        import('../../vendor/rnnoise/rnnoise.js'),
+        import('../../vendor/rnnoise/rnnoise.wasm?url'),
       ])
       return (await create({ locateFile: () => wasmUrl })) as RnnoiseModule
     })()

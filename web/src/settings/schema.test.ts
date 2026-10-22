@@ -158,6 +158,7 @@ describe('v5 -> v6: automatic audio', () => {
     expect(bad.echoCancellation).toBe(true)
     expect(coerce({ inputGainDb: -40 }).inputGainDb).toBe(-12)
     expect(coerce({ noiseSuppression: 'off' }).noiseSuppression).toBe('off')
+    expect(coerce({ noiseSuppression: 'deepfilter' }).noiseSuppression).toBe('deepfilter')
   })
 })
 

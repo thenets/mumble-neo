@@ -207,6 +207,13 @@ audio-lab: web/node_modules ## Audio lab check: capture -> Opus -> simulated net
 video-lab: web/node_modules ## Video lab check: canvas capture -> VP9 -> impaired network -> validator -> decoder -> canvas, in Chromium
 	cd web && node src/video/lab/lab-check.mjs
 
+.PHONY: wasm-rnnoise wasm-deepfilter
+wasm-rnnoise: ## Rebuild web/vendor/rnnoise (RNNoise 0.2 to WebAssembly; needs docker)
+	scripts/build-rnnoise-wasm.sh
+
+wasm-deepfilter: ## Rebuild web/vendor/deepfilter (DeepFilterNet 3 to WebAssembly; needs docker)
+	scripts/build-deepfilter-wasm.sh
+
 dialogs-lab: web/node_modules ## Dialogs lab check: every dialog at desktop and phone widths, focus, Escape, overflow
 	@cd web && { ./node_modules/.bin/vite --host 127.0.0.1 --port $(DIALOGS_LAB_PORT) --strictPort >/dev/null 2>&1 & vite=$$!; \
 		trap 'kill $$vite 2>/dev/null' EXIT; \

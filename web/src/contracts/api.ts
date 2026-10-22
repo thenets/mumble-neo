@@ -84,6 +84,8 @@ export interface DebugHook {
     noiseDb?: number
     /** RNNoise is running in the engine. */
     rnnoise?: boolean
+    /** DeepFilterNet is running in the engine. */
+    deepfilter?: boolean
     /** Voice is riding the fallback stream instead of datagrams. */
     fallbackStream: boolean
   }

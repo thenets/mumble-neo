@@ -21,6 +21,8 @@ import type { CaptureIn, CaptureOut } from '../../contracts/worklet'
 import { VoiceEncoder, type EncodedVoice } from '../encoder'
 import { analysisDb, applyGain, AutoLevel, AUTO_RELEASE_MS, framePeakDb, type AutoLevelState } from '../autoLevel'
 import { Denoiser } from '../denoise'
+import type { ProbeResult } from './denoise-probe.worker'
+import type { DenoiserKind } from '../../contracts/engine'
 import { FLOOR_DB, Gate, dbFromRms, dbToFraction, frameDb, type GateMode } from '../gate'
 import { AudioGraph, shareKey } from '../graph'
 import { closeMicrophone, openMicrophone } from '../devices'
@@ -539,8 +541,8 @@ declare global {
       start: (o?: Partial<LabOptions>) => Promise<void>
       stop: () => Promise<void>
       stereo: (ms?: number) => Promise<StereoResult>
-      /** Load RNNoise in a module Worker, as the engine does, and denoise one frame there. */
-      probeWorkerDenoiser: () => Promise<{ ok: boolean; p?: number; error?: string }>
+      /** Load a noise remover in a module Worker, as the engine does, and run noise through it there. */
+      probeWorkerDenoiser: (kind?: DenoiserKind) => Promise<ProbeResult>
     }
   }
 }
@@ -557,10 +559,10 @@ window.__audioLab = {
     await lab.stop()
     return runStereo(ms)
   },
-  probeWorkerDenoiser: () =>
+  probeWorkerDenoiser: (kind = 'rnnoise') =>
     new Promise((resolve) => {
       const w = new Worker(new URL('./denoise-probe.worker.ts', import.meta.url), { type: 'module' })
-      w.onmessage = (ev: MessageEvent<{ ok: boolean; p?: number; error?: string }>) => {
+      w.onmessage = (ev: MessageEvent<ProbeResult>) => {
         resolve(ev.data)
         w.terminate()
       }
@@ -568,5 +570,6 @@ window.__audioLab = {
         resolve({ ok: false, error: ev.message || 'worker error' })
         w.terminate()
       }
+      w.postMessage(kind)
     }),
 }

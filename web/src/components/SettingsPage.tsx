@@ -220,6 +220,11 @@ const MIC_MODES: { value: MicMode; label: string; hint: string }[] = [
 
 const NOISE_MODES: { value: NoiseSuppression; label: string; hint: string }[] = [
   { value: 'rnnoise', label: 'RNNoise', hint: 'A small neural network in this page removes fans, hum and keyboard noise before anything is sent.' },
+  {
+    value: 'deepfilter',
+    label: 'DeepFilter',
+    hint: 'DeepFilterNet, a larger network: removes more noise, typing and traffic included, with less damage to your voice. Downloads 10 MB once, uses about ten times the CPU of RNNoise and adds 10 ms more delay. A computer too slow for it gets RNNoise.',
+  },
   { value: 'browser', label: 'Browser', hint: "The browser's own noise suppression. Lighter, and it varies from browser to browser." },
   { value: 'off', label: 'Off', hint: 'Nothing is removed. For a studio microphone, or to hear the room as it is.' },
 ]

@@ -2,7 +2,7 @@
 // main thread with ?engine=main). engine.worker.ts and serve.ts only move
 // messages in and out of it; client.ts is the main-thread half.
 //
-//   capture port --frames--> Denoiser (RNNoise) --> AutoLevel / gain + limiter
+//   capture port --frames--> Denoiser (RNNoise or DeepFilterNet) --> AutoLevel / gain + limiter
 //                --> Gate --> VoiceEncoder --> NetSession.sendVoice
 //   NetSession 'voice' --> (deafen / local mute filter) --> SpeakerManager
 //                      \-> talking edges (250 ms timeout), positions (40 ms batch)
@@ -24,6 +24,7 @@ import type {
   BlobKind,
   CaptureConfig,
   ConnectionStatus,
+  DenoiserKind,
   EngineEvents,
   EngineStats,
   GateConfig,
@@ -37,6 +38,7 @@ import type {
 import type { CaptureIn, CaptureOut } from '../contracts/worklet'
 import { VoiceEncoder, type EncodedVoice, type VoiceEncoderOptions } from '../audio/encoder'
 import { analysisDb, applyGain, AutoLevel, AUTO_RELEASE_MS, framePeakDb, type AutoLevelState } from '../audio/autoLevel'
+import { DeepFilter } from '../audio/deepfilter'
 import { Denoiser } from '../audio/denoise'
 import { frameDb, Gate } from '../audio/gate'
 import { SpeakerManager, type SpeakerManagerOptions } from '../audio/speakers'
@@ -58,10 +60,12 @@ export interface EncoderLike {
   setBitrate(requested: number | undefined, maxBandwidth?: number): void
 }
 
-/** A noise remover (audio/denoise.ts Denoiser or a test double). */
+/** A noise remover (audio/denoise.ts Denoiser, audio/deepfilter.ts DeepFilter or a test double). */
 export interface DenoiserLike {
   /** Denoise a 20 ms frame in place; returns its speech probability, 0..1. */
   process(pcm: Float32Array): number
+  /** Too slow for real time: the engine drops it for RNNoise. */
+  overloaded?(): boolean
   destroy(): void
 }
 
@@ -88,8 +92,8 @@ export interface CoreDeps {
   positionsBatchMs?: number
   /** Level events: one every n capture frames (default 3, ~17/s). */
   levelEvery?: number
-  /** Loads the noise remover (default: RNNoise, Denoiser.load). */
-  denoiser?: () => Promise<DenoiserLike>
+  /** Loads a noise remover (default: Denoiser.load for RNNoise, DeepFilter.load for DeepFilterNet). */
+  denoiser?: (kind: DenoiserKind) => Promise<DenoiserLike>
   client?: SessionDeps['client']
   /** Worker -> main messages of screen sharing that are not Engine events. */
   side?: (m: ShareSide) => void
@@ -174,9 +178,11 @@ export class EngineCore {
   // ---- capture processing ----
   private readonly autoLevel = new AutoLevel()
   private denoiser: DenoiserLike | null = null
+  /** Which one `denoiser` is. */
+  private denoiserKind: DenoiserKind | null = null
   private denoiserLoading = false
-  /** RNNoise could not be loaded; not tried again. */
-  private denoiserFailed = false
+  /** Could not be loaded (or, DeepFilterNet, was too slow); not tried again. */
+  private readonly denoiserFailed = new Set<DenoiserKind>()
   /** Gain applied to the previous frame (the next one ramps from it). */
   private lastGainDb = 0
   private auto: AutoLevelState | null = null
@@ -342,37 +348,67 @@ export class EngineCore {
     this.configureGate()
   }
 
-  private wantDenoiser(): boolean {
-    return this.captureCfg.auto || this.captureCfg.denoise === 'rnnoise'
+  /** The noise remover the capture settings ask for, after fallbacks; null: none. */
+  private wantDenoiser(): DenoiserKind | null {
+    const cap = this.captureCfg
+    if (cap.denoise === 'deepfilter' && !cap.auto && !this.denoiserFailed.has('deepfilter')) return 'deepfilter'
+    return cap.auto || cap.denoise === 'rnnoise' || cap.denoise === 'deepfilter' ? 'rnnoise' : null
   }
 
-  /** Load RNNoise when it is wanted and free it when it is not. */
+  /**
+   * Load the wanted noise remover, and free the one in use when none is
+   * wanted. A switch from one to the other keeps the old one running until
+   * the new one has loaded, so no frames go out unprocessed meanwhile.
+   */
   private syncDenoiser(): void {
-    if (!this.wantDenoiser()) {
+    const want = this.wantDenoiser()
+    if (!want) {
       this.denoiser?.destroy()
       this.denoiser = null
+      this.denoiserKind = null
       return
     }
-    if (this.denoiser || this.denoiserLoading || this.denoiserFailed || this.disposed) return
+    if (this.denoiserKind === want || this.denoiserLoading || this.denoiserFailed.has(want) || this.disposed) return
     this.denoiserLoading = true
-    const load = this.deps.denoiser ?? (() => Denoiser.load())
-    load().then(
+    const load = this.deps.denoiser ?? ((k: DenoiserKind) => (k === 'deepfilter' ? DeepFilter.load() : Denoiser.load()))
+    load(want).then(
       (d) => {
         this.denoiserLoading = false
-        if (this.disposed || !this.wantDenoiser() || this.denoiser) {
+        if (this.disposed || this.wantDenoiser() !== want) {
           d.destroy()
         } else {
+          this.denoiser?.destroy()
           this.denoiser = d
+          this.denoiserKind = want
         }
-        this.emit('denoiser', { available: true })
+        this.emit('denoiser', { kind: want, available: true })
+        // The settings may have moved on while it loaded.
+        this.syncDenoiser()
       },
       (e: unknown) => {
         this.denoiserLoading = false
-        this.denoiserFailed = true
-        console.warn('engine: RNNoise unavailable, using the browser noise suppression', e)
-        this.emit('denoiser', { available: false })
+        this.denoiserFailed.add(want)
+        console.warn(
+          want === 'deepfilter'
+            ? 'engine: DeepFilterNet unavailable, using RNNoise'
+            : 'engine: RNNoise unavailable, using the browser noise suppression',
+          e,
+        )
+        this.emit('denoiser', { kind: want, available: false })
+        this.syncDenoiser()
       },
     )
+  }
+
+  /** Drop a noise remover that cannot keep up with real time, for good. */
+  private dropOverloaded(): void {
+    const kind = this.denoiserKind
+    // Already dropped: it runs on until its replacement has loaded.
+    if (!kind || this.denoiserFailed.has(kind)) return
+    console.warn(`engine: ${kind} is too slow for real time on this machine, using RNNoise`)
+    this.denoiserFailed.add(kind)
+    this.emit('denoiser', { kind, available: false })
+    this.syncDenoiser()
   }
 
   setTransmit(t: TransmitState): void {
@@ -500,6 +536,7 @@ export class EngineCore {
     if (dn) {
       p = dn.process(pcm)
       db = frameDb(pcm)
+      if (dn.overloaded?.()) this.dropOverloaded()
     }
     let gain = cap.gainDb
     let voiced = true
@@ -910,7 +947,8 @@ export class EngineCore {
       inputDb: this.inputDb,
       gainDb: this.lastGainDb,
       thresholdDb: this.auto ? this.auto.thresholdDb : this.gateCfg.thresholdDb,
-      rnnoise: this.denoiser !== null && this.wantDenoiser(),
+      rnnoise: this.denoiserKind === 'rnnoise',
+      deepfilter: this.denoiserKind === 'deepfilter',
       fallbackStream: l.fallbackStream,
       speakers: this.speakers.stats(),
     }
@@ -937,6 +975,7 @@ export class EngineCore {
     this.encoder?.close()
     this.denoiser?.destroy()
     this.denoiser = null
+    this.denoiserKind = null
     this.speakers.dispose()
     if (this.capture) {
       this.capture.postMessage({ t: 'dispose' } satisfies CaptureIn)

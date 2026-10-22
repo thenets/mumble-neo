@@ -1,12 +1,12 @@
-// @jitsi/rnnoise-wasm ships no types. The worker tsconfig has no vite/client,
-// so the ?url import of its .wasm is declared here too.
+// The worker tsconfig has no vite/client, so the ?url imports of the vendored
+// .wasm files (web/vendor/) and the DeepFilterNet model are declared here too.
 
-declare module '@jitsi/rnnoise-wasm/dist/rnnoise.js' {
-  const createRNNWasmModule: (o?: { locateFile?: (path: string) => string }) => Promise<unknown>
-  export default createRNNWasmModule
+declare module '*.wasm?url' {
+  const url: string
+  export default url
 }
 
-declare module '@jitsi/rnnoise-wasm/dist/rnnoise.wasm?url' {
+declare module '*.bin?url' {
   const url: string
   export default url
 }

@@ -36,19 +36,21 @@ export function microphoneConstraints(o: MicrophoneOptions = {}): MediaTrackCons
  * What the browser does to the mic itself, given who else is processing it.
  * Automatic audio does its own gain and noise removal, and the browser's AGC
  * and noise suppression would fight it, so both are off; echo cancellation
- * stays on. Where RNNoise could not load, the browser's suppression stands in.
- * Manually, each is the user's setting.
+ * stays on. Where the engine's noise remover could not load (`engineDenoise`
+ * false: RNNoise, or for DeepFilterNet neither it nor RNNoise standing in),
+ * the browser's suppression stands in. Manually, each is the user's setting.
  */
 export function microphoneOptions(
   d: Pick<DeviceSettings, 'inputDeviceId' | 'autoGain' | 'echoCancellation'>,
   c: Pick<CaptureConfig, 'auto' | 'denoise'>,
-  rnnoise: boolean,
+  engineDenoise: boolean,
 ): MicrophoneOptions {
+  const inEngine = c.denoise === 'rnnoise' || c.denoise === 'deepfilter'
   const o: MicrophoneOptions = c.auto
-    ? { autoGain: false, noiseSuppression: !rnnoise, echoCancellation: true }
+    ? { autoGain: false, noiseSuppression: !engineDenoise, echoCancellation: true }
     : {
         autoGain: d.autoGain,
-        noiseSuppression: c.denoise === 'browser' || (c.denoise === 'rnnoise' && !rnnoise),
+        noiseSuppression: c.denoise === 'browser' || (inEngine && !engineDenoise),
         echoCancellation: d.echoCancellation ?? true,
       }
   if (d.inputDeviceId) o.deviceId = d.inputDeviceId

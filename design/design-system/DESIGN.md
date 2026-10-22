@@ -302,9 +302,9 @@ Sections, ordered by how often they are touched:
 2. **Voice** — mic activation mode, input device, automatic audio (on by
    default), input level, push-to-talk key. A collapsed **Advanced** holds the
    manual knobs, which apply only with automatic audio off: input gain, noise
-   suppression (RNNoise / browser / off), echo cancellation, browser AGC, open
-   threshold, release-after. Playback keeps its jitter bounds under its own
-   Advanced.
+   suppression (RNNoise / DeepFilter / browser / off), echo cancellation,
+   browser AGC, open threshold, release-after. Playback keeps its jitter bounds
+   under its own Advanced.
 3. **Text & chat** — send on Enter vs Ctrl+Enter, notification sound, mention
    highlight, message grouping.
 4. **Appearance** — text scale, reduce motion, always show member list.

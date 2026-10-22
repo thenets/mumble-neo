@@ -172,8 +172,16 @@ try {
 
   // Phase 4: automatic audio. RNNoise must load in a module Worker (where the
   // engine runs it), and silence must never raise the gain.
-  const probe = await page.evaluate(() => window.__audioLab.probeWorkerDenoiser())
+  const probe = await page.evaluate(() => window.__audioLab.probeWorkerDenoiser('rnnoise'))
   check('RNNoise loads and runs in a module worker', probe.ok, JSON.stringify(probe))
+  check('RNNoise removes steady noise (10 dB or more)', probe.noiseDropDb >= 10, `${probe.noiseDropDb?.toFixed(1)} dB`)
+  // DeepFilterNet, the other setting: its .wasm and 8 MB model load beside the
+  // worker too, it removes noise, and it keeps up with real time with room to spare (3 ms
+  // per frame on the dev box).
+  const dfProbe = await page.evaluate(() => window.__audioLab.probeWorkerDenoiser('deepfilter'))
+  check('DeepFilterNet loads and runs in a module worker', dfProbe.ok, JSON.stringify(dfProbe))
+  check('DeepFilterNet removes steady noise (10 dB or more)', dfProbe.noiseDropDb >= 10, `${dfProbe.noiseDropDb?.toFixed(1)} dB`)
+  check('DeepFilterNet takes under half of real time here', dfProbe.msPerFrame < 10, `${dfProbe.msPerFrame?.toFixed(2)} ms per 20 ms frame`)
   await page.evaluate(() =>
     window.__audioLab.start({ source: 'silence', mode: 'vad', auto: true, lossPct: 0, jitterMs: 0, reorderPct: 0, dupPct: 0 }),
   )

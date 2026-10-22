@@ -15,7 +15,7 @@ export type MicMode = 'vad' | 'ptt' | 'ptt-mute'
 export type SendKey = 'enter' | 'ctrl-enter'
 export type TextScale = 0 | 1 | 2 | 3 | 4
 /** Who removes background noise when automatic audio is off. */
-export type NoiseSuppression = 'rnnoise' | 'browser' | 'off'
+export type NoiseSuppression = 'rnnoise' | 'deepfilter' | 'browser' | 'off'
 /** 'auto' follows the server's ServerConfig.suggest_positional. */
 export type PositionalMode = 'auto' | 'on' | 'off'
 /** Screen share mode (contracts/engine.ts ShareMode): high quality at 5 fps, or fast at 30. */
@@ -334,7 +334,7 @@ export function coerce(raw: unknown): Settings {
     micMode: oneOf(o.micMode, ['vad', 'ptt', 'ptt-mute'], d.micMode),
     audioAuto: bool(o.audioAuto, d.audioAuto),
     inputGainDb: numIn(o.inputGainDb, INPUT_GAIN_RANGE[0], INPUT_GAIN_RANGE[1], d.inputGainDb),
-    noiseSuppression: oneOf(o.noiseSuppression, ['rnnoise', 'browser', 'off'], d.noiseSuppression),
+    noiseSuppression: oneOf(o.noiseSuppression, ['rnnoise', 'deepfilter', 'browser', 'off'], d.noiseSuppression),
     echoCancellation: bool(o.echoCancellation, d.echoCancellation),
     openThresholdDb: numIn(o.openThresholdDb, -60, -6, d.openThresholdDb),
     releaseAfterMs: numIn(o.releaseAfterMs, 0, 1500, d.releaseAfterMs),

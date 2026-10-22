@@ -102,8 +102,8 @@ export class RpcEngine implements ClientEngine {
   private micGen = 0
   private devices: DeviceSettings = { inputDeviceId: '', outputDeviceId: '', autoGain: true }
   private capture: Pick<CaptureConfig, 'auto' | 'denoise'> = { auto: false, denoise: 'off' }
-  /** Until the worker says RNNoise failed to load, assume it runs. */
-  private rnnoise = true
+  /** Until the worker says one failed to load, assume each noise remover runs. */
+  private readonly denoisers = { rnnoise: true, deepfilter: true }
   /** The browser processing the open mic was opened or last re-applied with. */
   private micOptions = ''
   private readonly speakerGen = new Map<SessionId, number>()
@@ -258,7 +258,7 @@ export class RpcEngine implements ClientEngine {
         if (this.users.get(m.e.session)?.priority) this.applyPriority()
         break
       case 'denoiser':
-        this.rnnoise = m.e.available
+        this.denoisers[m.e.kind] = m.e.available
         this.reapplyMic()
         break
       case 'needSpeaker':
@@ -319,7 +319,10 @@ export class RpcEngine implements ClientEngine {
   }
 
   private micOptionsNow() {
-    return microphoneOptions(this.devices, this.capture, this.rnnoise)
+    // DeepFilterNet falls back to RNNoise in the engine; only automatic audio insists on RNNoise.
+    const d = this.denoisers
+    const engineDenoise = this.capture.denoise === 'deepfilter' && !this.capture.auto ? d.deepfilter || d.rnnoise : d.rnnoise
+    return microphoneOptions(this.devices, this.capture, engineDenoise)
   }
 
   /** Re-apply the browser's processing to the open mic if it changed; reopen it if that fails. */

@@ -864,6 +864,7 @@ export class FakeEngine implements Engine {
       gainDb: level.gainDb!,
       ...(level.noiseDb !== undefined ? { noiseDb: level.noiseDb } : {}),
       rnnoise: this.capture.auto || this.capture.denoise === 'rnnoise',
+      deepfilter: !this.capture.auto && this.capture.denoise === 'deepfilter',
       speakers,
     }
   }

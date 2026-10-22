@@ -990,7 +990,7 @@ input {
   border-top: 1px solid rgb(255 255 255 / 0.06);
 }
 
-/* Segmented — three modes, one choice. Real radios so keyboard, focus and form
+/* Segmented — a few modes, one choice. Real radios so keyboard, focus and form
    semantics come free; the segmented look is the 13px muted-on-raised track
    with the latched --bg-active pill for the checked segment. */
 .settings .segmented {

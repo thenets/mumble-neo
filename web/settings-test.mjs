@@ -159,6 +159,17 @@ try {
   await page.waitForTimeout(300)
   const pttRows = await visibleRows('Open threshold')
   check('switching to push to talk hides it again', pttRows === 0, `${pttRows} rows`)
+
+  // DeepFilterNet, picked under Advanced, loads and runs in the engine worker
+  // in place of RNNoise; RNNoise comes back when it is picked again.
+  await advanced.locator('input[name="noise-suppression"][value="deepfilter"]').check({ force: true })
+  await page.waitForFunction(() => window.__mumbleNeo?.stats?.deepfilter === true, null, { timeout: 20000 }).catch(() => undefined)
+  const dfStats = await page.evaluate(() => window.__mumbleNeo?.stats ?? null)
+  check('DeepFilterNet runs in the engine worker when picked', dfStats?.deepfilter === true && dfStats?.rnnoise === false, JSON.stringify(dfStats && { rnnoise: dfStats.rnnoise, deepfilter: dfStats.deepfilter }))
+  await advanced.locator('input[name="noise-suppression"][value="rnnoise"]').check({ force: true })
+  await page.waitForFunction(() => window.__mumbleNeo?.stats?.rnnoise === true, null, { timeout: 10000 }).catch(() => undefined)
+  const rnStats = await page.evaluate(() => window.__mumbleNeo?.stats ?? null)
+  check('RNNoise takes over again when picked', rnStats?.rnnoise === true && rnStats?.deepfilter === false, JSON.stringify(rnStats && { rnnoise: rnStats.rnnoise, deepfilter: rnStats.deepfilter }))
   await autoSwitch.click()
   await page.waitForTimeout(200)
 

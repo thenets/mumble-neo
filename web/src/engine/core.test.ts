@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CaptureOut, PlaybackIn } from '../contracts/worklet'
-import type { EngineEvents } from '../contracts/engine'
+import type { DenoiserKind, EngineEvents } from '../contracts/engine'
 import { VoiceEncoder } from '../audio/encoder'
 import { decodeClientVoice, encodeServerVoice } from '../net/datagram'
 import { FakeTransport } from '../net/fakeTransport'
@@ -650,7 +650,7 @@ describe('EngineCore capture processing', () => {
     h.core.setGate({ mode: 'ptt', thresholdDb: -30, releaseMs: 0, preRollFrames: 0 })
     h.core.setCapture({ auto: false, gainDb: 6, denoise: 'rnnoise', device: '' })
     await until(() => h.of('denoiser').length > 0)
-    expect(h.of('denoiser')).toEqual([{ available: true }])
+    expect(h.of('denoiser')).toEqual([{ kind: 'rnnoise', available: true }])
     h.core.connect({ address: 'e.test:1', name: 'me' })
     const t = await serve(h, 0, 7)
     await written(t)
@@ -695,12 +695,117 @@ describe('EngineCore capture processing', () => {
     await until(() => h.of('denoiser').length > 0)
     h.core.setCapture({ auto: true, gainDb: 0, denoise: 'rnnoise', device: 'other' })
     await sleep(5)
-    expect(h.of('denoiser')).toEqual([{ available: false }])
+    expect(h.of('denoiser')).toEqual([{ kind: 'rnnoise', available: false }])
     expect(warn).toHaveBeenCalledTimes(1)
     warn.mockRestore()
     cap.frame(-50, 0.003)
     expect(h.of('level').at(-1)).toMatchObject({ gainDb: 0 })
     expect(h.core.stats().rnnoise).toBe(false)
+  })
+
+  /** A denoiser that records which kind it was loaded as and scales samples by `by`. */
+  const scaling = (kind: DenoiserKind, by: number, made: { kind: DenoiserKind; d: ReturnType<typeof halving> }[]) => {
+    const d = { ...halving(), slow: false }
+    d.process = (pcm) => {
+      for (let i = 0; i < pcm.length; i++) pcm[i] = pcm[i]! * by
+      return 0.9
+    }
+    if (kind === 'deepfilter') (d as DenoiserLike).overloaded = () => d.slow
+    made.push({ kind, d })
+    return d
+  }
+
+  it('DeepFilterNet: loaded for its setting, it processes the frames; switching keeps RNNoise running until it is ready', async () => {
+    h.core.dispose()
+    const made: { kind: DenoiserKind; d: ReturnType<typeof halving> & { slow?: boolean } }[] = []
+    let release: () => void = () => undefined
+    const gate = new Promise<void>((r) => (release = r))
+    h = harness({
+      levelEvery: 1,
+      denoiser: async (kind) => {
+        if (kind === 'deepfilter') await gate
+        return scaling(kind, kind === 'rnnoise' ? 0.5 : 0.25, made)
+      },
+    })
+    const cap = capturePort()
+    h.core.attachCapturePort(cap.port)
+    h.core.setCapture({ auto: false, gainDb: 0, denoise: 'rnnoise', device: '' })
+    await until(() => h.of('denoiser').length === 1)
+    h.core.setCapture({ auto: false, gainDb: 0, denoise: 'deepfilter', device: '' })
+    // Still loading: RNNoise goes on processing.
+    cap.frame(-20, 0.1)
+    expect(h.of('level').at(-1)!.db).toBeCloseTo(20 * Math.log10(0.05), 1)
+    expect(made[0]!.d.destroyed).toBe(false)
+    release()
+    await until(() => h.of('denoiser').length === 2)
+    expect(h.of('denoiser')).toEqual([
+      { kind: 'rnnoise', available: true },
+      { kind: 'deepfilter', available: true },
+    ])
+    expect(made.map((m) => m.kind)).toEqual(['rnnoise', 'deepfilter'])
+    expect(made[0]!.d.destroyed).toBe(true)
+    cap.frame(-20, 0.1)
+    expect(h.of('level').at(-1)!.db).toBeCloseTo(20 * Math.log10(0.025), 1)
+    expect(h.core.stats()).toMatchObject({ rnnoise: false, deepfilter: true })
+    // Automatic audio needs RNNoise's speech probability, whatever the manual setting.
+    h.core.setCapture({ auto: true, gainDb: 0, denoise: 'deepfilter', device: '' })
+    await until(() => h.of('denoiser').length === 3)
+    expect(made.map((m) => m.kind)).toEqual(['rnnoise', 'deepfilter', 'rnnoise'])
+    expect(made[1]!.d.destroyed).toBe(true)
+    expect(h.core.stats()).toMatchObject({ rnnoise: true, deepfilter: false })
+  })
+
+  it('DeepFilterNet falls back to RNNoise where it cannot load', async () => {
+    h.core.dispose()
+    const made: { kind: DenoiserKind; d: ReturnType<typeof halving> }[] = []
+    h = harness({
+      denoiser: async (kind) => {
+        if (kind === 'deepfilter') throw new Error('no SIMD')
+        return scaling(kind, 0.5, made)
+      },
+    })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    h.core.setCapture({ auto: false, gainDb: 0, denoise: 'deepfilter', device: '' })
+    await until(() => h.of('denoiser').length === 2)
+    expect(h.of('denoiser')).toEqual([
+      { kind: 'deepfilter', available: false },
+      { kind: 'rnnoise', available: true },
+    ])
+    expect(h.core.stats()).toMatchObject({ rnnoise: true, deepfilter: false })
+    // Not tried again.
+    h.core.setCapture({ auto: false, gainDb: 0, denoise: 'off', device: '' })
+    h.core.setCapture({ auto: false, gainDb: 0, denoise: 'deepfilter', device: '' })
+    await until(() => h.of('denoiser').length === 3)
+    expect(h.of('denoiser').at(-1)).toEqual({ kind: 'rnnoise', available: true })
+    expect(warn).toHaveBeenCalledTimes(1)
+    warn.mockRestore()
+  })
+
+  it('DeepFilterNet too slow for real time is dropped for RNNoise, for good', async () => {
+    h.core.dispose()
+    const made: { kind: DenoiserKind; d: ReturnType<typeof halving> & { slow?: boolean } }[] = []
+    h = harness({ levelEvery: 1, denoiser: async (kind) => scaling(kind, kind === 'rnnoise' ? 0.5 : 0.25, made) })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const cap = capturePort()
+    h.core.attachCapturePort(cap.port)
+    h.core.setCapture({ auto: false, gainDb: 0, denoise: 'deepfilter', device: '' })
+    await until(() => h.of('denoiser').length === 1)
+    made[0]!.d.slow = true
+    // Two frames before RNNoise has loaded: dropped once, not once per frame.
+    cap.frame(-20, 0.1)
+    cap.frame(-20, 0.1)
+    await until(() => h.of('denoiser').length === 3)
+    expect(h.of('denoiser')).toEqual([
+      { kind: 'deepfilter', available: true },
+      { kind: 'deepfilter', available: false },
+      { kind: 'rnnoise', available: true },
+    ])
+    expect(made[0]!.d.destroyed).toBe(true)
+    cap.frame(-20, 0.1)
+    expect(h.of('level').at(-1)!.db).toBeCloseTo(20 * Math.log10(0.05), 1)
+    expect(h.core.stats()).toMatchObject({ rnnoise: true, deepfilter: false })
+    expect(warn).toHaveBeenCalledTimes(1)
+    warn.mockRestore()
   })
 })
 

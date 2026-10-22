@@ -63,8 +63,11 @@ export interface GateConfig {
   requireVoiced?: boolean
 }
 
-/** Who removes background noise: RNNoise in the engine, the browser, or nobody. */
-export type DenoiseMode = 'rnnoise' | 'browser' | 'off'
+/** Who removes background noise: RNNoise or DeepFilterNet in the engine, the browser, or nobody. */
+export type DenoiseMode = 'rnnoise' | 'deepfilter' | 'browser' | 'off'
+
+/** The engine's own noise removers. */
+export type DenoiserKind = 'rnnoise' | 'deepfilter'
 
 /** How captured audio is processed before the gate. */
 export interface CaptureConfig {
@@ -76,7 +79,10 @@ export interface CaptureConfig {
   auto: boolean
   /** Input gain, dB. With auto, the gain learned for this device, used when the analysis starts over. */
   gainDb: number
-  /** Ignored with auto (always RNNoise, the browser's if it cannot load). */
+  /**
+   * Ignored with auto (always RNNoise, the browser's if it cannot load).
+   * DeepFilterNet falls back to RNNoise where it cannot load or is too slow.
+   */
   denoise: DenoiseMode
   /** The input device ('' = default). A change starts the automatic analysis over. */
   device: string
@@ -165,6 +171,8 @@ export interface EngineStats {
   noiseDb?: number
   /** RNNoise is running (false: not wanted, or it could not load). */
   rnnoise?: boolean
+  /** DeepFilterNet is running (false: not wanted, or it could not load or keep up). */
+  deepfilter?: boolean
   /** Voice is using the fallback stream instead of datagrams. */
   fallbackStream?: boolean
   speakers: Record<SessionId, SpeakerStats>
@@ -259,8 +267,12 @@ export interface EngineEvents {
   level: { db: number; clip: boolean; open: boolean; thresholdDb?: number; gainDb?: number; noiseDb?: number; voiced?: boolean }
   /** Automatic audio moved the gain for `device` by a dB or more (at most every 10 s): remember it. */
   autoGain: { device: string; gainDb: number }
-  /** Whether RNNoise could be loaded, once per attempt to load it; false asks for the browser's noise suppression. */
-  denoiser: { available: boolean }
+  /**
+   * Whether a noise remover could be loaded, once per attempt to load it.
+   * RNNoise unavailable asks for the browser's noise suppression; DeepFilterNet
+   * unavailable (or dropped for being too slow) means RNNoise stands in.
+   */
+  denoiser: { kind: DenoiserKind; available: boolean }
   /** About once per second. */
   stats: EngineStats
   /**
