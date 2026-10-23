@@ -18,6 +18,10 @@ export default defineConfig({
     host: '0.0.0.0',
     // `make web-dev` passes --port $(WEB_PORT) (5174); keep the default in step.
     port: 5174,
+    // The dev server can be reached through a proxy or tunnel as voice.example.com
+    // (a tunnel to 127.0.0.1:5174); Vite refuses Hosts it
+    // does not know unless they are allow-listed here.
+    allowedHosts: ['voice.example.com'],
     proxy: {
       '/api': { target: server, secure: false, changeOrigin: true },
       '/healthz': { target: server, secure: false, changeOrigin: true },
