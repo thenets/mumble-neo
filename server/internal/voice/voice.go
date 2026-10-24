@@ -62,6 +62,13 @@ const MaxRelayBody = 1 + 1 + 5 + 2 + wire.PositionSize + MaxBody
 
 var _ = [wire.MaxVoiceBody - MaxRelayBody]struct{}{} // compile-time MaxRelayBody <= MaxVoiceBody
 
+// The router treats positions and bodies as opaque, but their sizes are the
+// scheme's (docs/e2ee.md): compile-time wire.PositionSize == e2ee.PositionSize.
+var (
+	_ = [wire.PositionSize - e2ee.PositionSize]struct{}{}
+	_ = [e2ee.PositionSize - wire.PositionSize]struct{}{}
+)
+
 // ErrDatagramTooLarge is what a Sink's SendDatagram returns (or wraps, for
 // errors.Is) when the connection's current datagram limit is below len(b),
 // e.g. quic-go's *DatagramTooLargeError translated by the session layer. The

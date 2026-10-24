@@ -26,7 +26,11 @@
 // drift apart and end up proving different things.
 package voiceprobe
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+
+	"github.com/mumble-neo/server/internal/e2ee"
+)
 
 // Size is the frame length. It stands in for an encrypted 20 ms frame at a
 // plausible bitrate (at least the 24-byte minimum body, docs/e2ee.md), and it
@@ -127,7 +131,7 @@ func itoa(v uint32) string {
 
 // TerminatorSize is the body of an encrypted terminator: key id, counter and
 // the tag of an empty packet (docs/e2ee.md section 3.1).
-const TerminatorSize = 24
+const TerminatorSize = e2ee.MinBody
 
 // Terminator stands in for an encrypted terminator's body. It is not a
 // probe frame (ID reports ok=false), so it never satisfies an assertion that

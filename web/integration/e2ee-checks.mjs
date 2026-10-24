@@ -1,7 +1,7 @@
 /**
  * End-to-end encryption checks shared by the browser suites (docs/e2ee.md).
  *
- * run.sh starts the server with MUMBLE_NEO_TEST_VOICE_TAP, a test hook that
+ * run.sh starts the server with NEO_E2E_VOICE_TAP, a test hook that
  * appends every voice and share audio body the server relays to a file
  * ("<sender session> <body hex>" per line), and exports its path as
  * E2E_VOICE_TAP. So a suite can look at exactly what the server forwarded

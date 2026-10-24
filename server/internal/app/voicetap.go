@@ -13,11 +13,14 @@ import (
 
 // VoiceTapEnv names a file the server appends every relayed voice and share
 // audio body to (the c->s datagram, header included), one line each:
-// "<sender session> <body hex>". It is a test
-// hook for the browser suites, which use it to prove that what the server
-// relays is not readable audio (docs/e2ee.md); it is not a flag and is never
-// set in production. The file holds at most voiceTapMax lines.
-const VoiceTapEnv = "MUMBLE_NEO_TEST_VOICE_TAP"
+// "<sender session> <body hex>". It is a test hook for the browser suites,
+// which use it to prove that what the server relays is not readable audio
+// (docs/e2ee.md). It is not a flag, and deliberately not under the
+// MUMBLE_NEO_ prefix of the configuration variables, so no deployment sets
+// it by copying configuration around; what it would record is ciphertext
+// and metadata the server already sees. The file holds at most voiceTapMax
+// lines.
+const VoiceTapEnv = "NEO_E2E_VOICE_TAP"
 
 const voiceTapMax = 20000
 

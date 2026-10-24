@@ -59,10 +59,12 @@ const (
 // E2eeSenderKeys is limited by messages and by wrapped keys (entries):
 // rekeying is lazy and coalesced to one key per stream per 100 ms, so a
 // talking client stays far below this even in a busy channel
-// (docs/e2ee.md section 7).
+// (docs/e2ee.md section 7). The burst fits a reconnect that keys all 32
+// streams at once; the rate bounds how many key frames one session can
+// queue on another's control stream.
 const (
-	senderKeysRate        = 50
-	senderKeysBurst       = 200
+	senderKeysRate        = 20
+	senderKeysBurst       = 64
 	senderKeyEntriesRate  = 2048
 	senderKeyEntriesBurst = 8192
 	keyRequestRate        = 5
@@ -500,7 +502,7 @@ func (c *conn) readControl(r *wire.Reader, sess model.SessionID) (pb.RemoveReaso
 		}
 		now := time.Now()
 		var b *ratelimit.Bucket
-		allowed := true
+		entries := 0 // E2eeSenderKeys: wrapped keys to charge once the message is allowed
 		switch msg := m.Msg.(type) {
 		case *pb.ClientMessage_Ping:
 			b = ping
@@ -520,14 +522,15 @@ func (c *conn) readControl(r *wire.Reader, sess model.SessionID) (pb.RemoveReaso
 			// More entries than a message may carry is refused by the
 			// handler, not charged here.
 			if n := len(msg.SenderKeys.GetEntries()); n <= senderKeyEntriesBurst {
-				allowed = senderKeyEntries.AllowN(now, n)
+				entries = n
 			}
 		case *pb.ClientMessage_KeyRequest:
 			b = keyRequests
 		default:
 			b = flood
 		}
-		if !allowed || (b != nil && !b.Allow(now)) {
+		// The entries are charged only for a message its own bucket let through.
+		if (b != nil && !b.Allow(now)) || (entries > 0 && !senderKeyEntries.AllowN(now, entries)) {
 			if m.Req != 0 {
 				res := &pb.ServerMessage{Req: m.Req, Msg: &pb.ServerMessage_Result{Result: &pb.Result{
 					Code: pb.Code_CODE_RATE_LIMITED, Message: "rate limited",
