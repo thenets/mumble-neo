@@ -1,0 +1,338 @@
+/*
+ * Vista design tokens. Two layers:
+ *
+ *   1. Palette tokens on :root (--v-*), the measured values from the design
+ *      mocks (design canvas: Main, Mobile, Join, Settings, Controls). Use them
+ *      directly for one-off surfaces (a header gradient, a pane background).
+ *   2. Role tokens (--v-btn-*, --v-field-*, --v-menu-*, ...) that .v-light
+ *      and .v-dark set. The primitives in primitives.css read only role
+ *      tokens, so one class (.v-btn, .v-field, .v-menu, .v-select__button,
+ *      .v-row, .v-progress, ...) draws the light Vista control inside .v-light
+ *      and the dark one inside .v-dark, and a light dialog nested in a dark
+ *      window still gets light controls (custom properties inherit from the
+ *      nearest themed ancestor).
+ *
+ * Light = Join, Settings, dialogs (measured Vista Aero). Dark = the
+ * conversation window and the phone layout (the Messenger-style dark theme).
+ */
+
+:root {
+  /* ── Type ─────────────────────────────────────────────────────────────── */
+  /* Segoe UI on Windows; Open Sans (vendored, fonts.css) everywhere else. */
+  --v-font: 'Segoe UI', 'Open Sans', Tahoma, 'Noto Sans', 'DejaVu Sans', sans-serif;
+  --v-font-mono: ui-monospace, Consolas, 'Cascadia Mono', Menlo, monospace;
+  --v-font-size: 12px;
+  --v-font-size-touch: 15px;
+  /* Main instruction (a dialog's or page's headline). */
+  --v-instruction-size: 16px;
+  --v-instruction-color: #003399;
+
+  /* ── Wallpaper (aurora) ───────────────────────────────────────────────── */
+  --v-wallpaper:
+    radial-gradient(ellipse 55% 38% at 28% 64%, rgb(118 226 160 / 0.55), rgb(118 226 160 / 0) 70%),
+    radial-gradient(ellipse 48% 34% at 72% 36%, rgb(76 168 232 / 0.6), rgb(76 168 232 / 0) 70%),
+    radial-gradient(ellipse 40% 26% at 58% 78%, rgb(36 128 96 / 0.65), rgb(36 128 96 / 0) 70%),
+    linear-gradient(158deg, #04192a 0%, #0a4560 44%, #0b5c4b 70%, #020f17 100%);
+  --v-wallpaper-base: #04192a;
+
+  /* ── Glass frame ──────────────────────────────────────────────────────── */
+  --v-glass-bg: rgb(150 180 205 / 0.28);
+  --v-glass-tint: #6f9cc6;
+  --v-glass-tint-opacity: 0.22;
+  --v-glass-blur: blur(16px) saturate(1.9) brightness(1.05);
+  --v-glass-border: rgb(0 0 0 / 0.55);
+  --v-glass-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.5), inset 0 1px 1px rgb(255 255 255 / 0.85), 0 18px 50px rgb(0 0 0 / 0.55);
+  --v-glass-radius: 8px 8px 6px 6px;
+  --v-glass-pad: 8px;
+  --v-glass-title-h: 30px;
+  /* Margins of a window that fills the viewport. */
+  --v-glass-inset-x: clamp(8px, 4%, 60px);
+  --v-glass-inset-y: clamp(8px, 3vh, 28px);
+
+  /* ── Dark theme palette (conversation window, phone) ──────────────────── */
+  --v-dark-bg: #1b2229;
+  --v-dark-pane: linear-gradient(90deg, #1d252c, #1a2128);
+  --v-dark-pane-right: linear-gradient(90deg, #1a2128, #1d252c);
+  --v-dark-strip: #1d252c;
+  --v-dark-composer: #151b21;
+  --v-dark-field-bg: #0f1418;
+  --v-dark-line: #0b1014;
+  --v-dark-line-soft: rgb(255 255 255 / 0.07);
+  --v-dark-header: linear-gradient(#3b4a57 0%, #26313b 55%, #1b232a 100%);
+  --v-dark-footer: linear-gradient(#4a5a68 0%, #26323c 50%, #141b21 100%);
+  --v-dark-footer-line: #0e1418;
+  --v-dark-card: linear-gradient(#27333e, #1e2831);
+  --v-dark-card-border: #34495c;
+  --v-dark-drawer: linear-gradient(#2b3843, #1b2229 72px);
+  --v-dark-text: #e8edf2;
+  --v-dark-text-strong: #e6eef6;
+  --v-dark-text-muted: #9fb0c0;
+  --v-dark-text-faint: #8a9aa8;
+  --v-dark-text-time: #93a1ae;
+  --v-dark-placeholder: #8796a3;
+  --v-dark-icon: #b8c7d6;
+  --v-dark-icon-accent: #8fb3d4;
+  --v-dark-link: #6fb6ff;
+  --v-dark-link-hover: #a8d4ff;
+  --v-dark-tile-border: #2b3640;
+  /* Selection (tree rows, menu hover, picked items). */
+  --v-dark-sel-bg: linear-gradient(#335a7e, #264766);
+  --v-dark-sel-border: #5b93c6;
+  --v-dark-sel-shadow: inset 0 1px 0 rgb(255 255 255 / 0.18);
+  --v-dark-hover-bg: linear-gradient(#2b3d4d, #22323f);
+  --v-dark-hover-border: #3c5a74;
+
+  /* Dark gloss push button (and its pressed / toggled-on state). */
+  --v-gloss: linear-gradient(#66737e 0%, #414d57 46%, #1c242b 52%, #28323a 100%);
+  --v-gloss-hover:
+    radial-gradient(ellipse 70% 60% at 50% 100%, rgb(120 200 255 / 0.55), rgb(120 200 255 / 0)),
+    linear-gradient(#7a8792 0%, #4f5c67 46%, #222c34 52%, #2e3a44 100%);
+  --v-gloss-on:
+    radial-gradient(ellipse 80% 70% at 50% 100%, rgb(90 180 255 / 0.6), rgb(90 180 255 / 0)),
+    linear-gradient(#2f5272 0%, #244460 46%, #12283b 52%, #1b3550 100%);
+  --v-gloss-blue:
+    radial-gradient(ellipse 80% 60% at 50% 100%, rgb(120 200 255 / 0.6), rgb(120 200 255 / 0)),
+    linear-gradient(#6aa4d6 0%, #3b78b0 46%, #174a7a 52%, #245d92 100%);
+  --v-gloss-border: #05080a;
+
+  /* Start-menu segmented buttons (dock, button groups). */
+  --v-seg: linear-gradient(#777 0%, #4a4a4a 46%, #1c1c1c 52%, #262626 80%, #3a3a3a 100%);
+  --v-seg-hover:
+    radial-gradient(ellipse 70% 55% at 50% 100%, rgb(120 200 255 / 0.55), rgb(120 200 255 / 0)),
+    linear-gradient(#8a8a8a 0%, #5a5a5a 46%, #262626 52%, #333 100%);
+  /* Pressed toggle (muted, deafened): red-orange. */
+  --v-seg-on:
+    radial-gradient(ellipse 80% 60% at 50% 100%, rgb(255 110 80 / 0.75), rgb(255 110 80 / 0)),
+    linear-gradient(#c98a7a 0%, #9a4a36 46%, #5a1608 52%, #6e2210 78%, #9b3a22 100%);
+  /* The primary action (join, leave): amber. */
+  --v-seg-amber:
+    radial-gradient(ellipse 70% 60% at 50% 100%, rgb(255 196 90 / 0.75), rgb(255 196 90 / 0)),
+    linear-gradient(#d4b78a 0%, #a07a46 46%, #5c3b0e 52%, #6e4a16 78%, #9b6a26 100%);
+  --v-seg-amber-hover:
+    radial-gradient(ellipse 80% 70% at 50% 100%, rgb(255 214 120 / 0.95), rgb(255 214 120 / 0)),
+    linear-gradient(#e2c79c 0%, #b08a52 46%, #6a4512 52%, #7d5419 78%, #b07a2c 100%);
+
+  /* ── Light theme palette (Vista Aero, measured) ───────────────────────── */
+  --v-light-bg: #fff;
+  --v-light-face: #f0f0f0; /* dialog command area, tab dialog body */
+  --v-light-face-line: #dfdfdf;
+  --v-light-text: #1e1e1e;
+  --v-light-text-secondary: #4d4d4d;
+  --v-light-text-label: #5a5a5a;
+  --v-light-link: #0066cc;
+  --v-light-link-hover: #3399ff;
+  --v-light-group: #1e3287;
+  --v-light-group-line: #b9cbe6;
+  --v-light-gbox-border: #d5dfe5;
+  --v-light-panel: #fafbfc; /* an advanced / details panel */
+  --v-light-nav: linear-gradient(90deg, #dbe8f6 0%, #eef4fb 70%, #f6f9fd 100%);
+  --v-light-nav-line: #c3d3e6;
+  --v-light-info-bg: #ffffe1;
+  --v-light-info-border: #e0d690;
+
+  /* ── Shared accents ───────────────────────────────────────────────────── */
+  --v-speaking: #3ba55d;
+  --v-speaking-ring: 0 0 0 2px #3ba55d, 0 0 8px rgb(59 165 93 / 0.85);
+  --v-speaking-in: 0.25s ease-out;
+  --v-speaking-out: 0.6s ease-in;
+  --v-danger: #c42b1c;
+  --v-danger-on-dark: #ff6a55;
+  --v-check: #2c7bd0; /* accent-color of native checkboxes and radios */
+  --v-live:
+    linear-gradient(#f08a6c 0%, #d8441e 48%, #b52a05 52%, #d0451c 100%);
+  --v-live-orb: radial-gradient(circle at 50% 30%, #ffb59e 0%, #e2451f 50%, #a51c00 100%);
+  --v-live-border: #5a0d00;
+  --v-live-glow: rgb(255 90 40 / 0.5);
+  --v-orb-on: radial-gradient(circle at 35% 30%, #e9ffe0 0%, #6ee35a 35%, #1d9a1a 80%);
+  --v-orb-off: radial-gradient(circle at 35% 30%, #ffffff 0%, #c9d3dc 40%, #8796a3 85%);
+  --v-orb-away: radial-gradient(circle at 35% 30%, #fff3dc 0%, #ffb53a 35%, #c66a00 80%);
+  --v-orb-busy: radial-gradient(circle at 35% 30%, #ffe2dc 0%, #ff5a4a 35%, #b01a10 80%);
+
+  /* ── Motion ───────────────────────────────────────────────────────────── */
+  --v-menu-in: 0.12s ease-out;
+  --v-drawer-ease: cubic-bezier(0.2, 0.8, 0.3, 1);
+  --v-drawer-time: 0.25s;
+}
+
+/* ═══════════════════════════════════════════════════════════ Light roles ══ */
+
+.v-light {
+  color-scheme: light;
+  color: var(--v-light-text);
+
+  --v-fg: var(--v-light-text);
+  --v-client-bg: var(--v-light-bg);
+  --v-client-border: rgb(0 0 0 / 0.55);
+  --v-client-rim: rgb(255 255 255 / 0.35);
+  --v-fg-muted: var(--v-light-text-secondary);
+  --v-link: var(--v-light-link);
+  --v-link-hover: var(--v-light-link-hover);
+  --v-placeholder: #6d6d6d;
+  --v-focus-outline: 1px dotted #000;
+
+  /* Push button: 73×21 minimum, the gloss split at 47%. */
+  --v-btn-fg: #000;
+  --v-btn-border: #707070;
+  --v-btn-bg: linear-gradient(#f2f2f2, #ebebeb 47%, #ddd 47%, #cfcfcf);
+  --v-btn-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.85);
+  --v-btn-hover-border: #3c7fb1;
+  --v-btn-hover-bg: linear-gradient(#eaf6fd, #d9f0fc 47%, #bee6fd 47%, #a7d9f5);
+  --v-btn-active-border: #2c628b;
+  --v-btn-active-bg: linear-gradient(#e5f4fc, #c4e5f6 50%, #98d1ef 50%, #68b3db);
+  --v-btn-active-shadow: inset 1px 1px 0 rgb(0 0 0 / 0.2), inset -1px 0 0 rgb(0 0 0 / 0.07);
+  --v-btn-disabled-fg: #838383;
+  --v-btn-disabled-border: #adb2b5;
+  --v-btn-disabled-bg: #f4f4f4;
+  --v-btn-disabled-shadow: inset 0 0 0 1px #fff;
+  --v-btn-default-border: #3c7fb1;
+  --v-btn-pulse: v-pulse-light;
+  --v-btn-min-w: 73px;
+  --v-btn-h: 21px;
+  --v-btn-radius: 3px;
+  --v-btn-icon: #333;
+
+  /* Text box. */
+  --v-field-fg: #000;
+  --v-field-bg: #fff;
+  --v-field-border: #abadb3 #dbdfe6 #e3e9ef #e2e3ea;
+  --v-field-shadow: none;
+  --v-field-hover-border: #3d7bad #5794bf #5794bf;
+  --v-field-focus-border: #3d7bad;
+  --v-field-focus-shadow: none;
+  --v-field-radius: 0;
+  --v-field-disabled-bg: #f4f4f4;
+
+  /* Menus and dropdown lists: a gutter for checks and icons, then a 1px etch. */
+  --v-menu-fg: #000;
+  --v-menu-border: #979797;
+  --v-menu-bg: linear-gradient(90deg, #f1f1f1 0 28px, #e2e3e3 28px 29px, #fff 29px 30px, #fafafa 30px);
+  --v-menu-shadow: 2px 2px 4px rgb(0 0 0 / 0.3);
+  --v-menu-hover-border: #aecff7;
+  --v-menu-hover-bg: linear-gradient(#f2f8fe, #dbeafb);
+  --v-menu-hover-shadow: none;
+  --v-menu-check: #0c3b85;
+  --v-menu-hint: #6d6d6d;
+  --v-menu-sep: #e0e0e0;
+  --v-menu-disabled: #8d8d8d;
+
+  /* List / tree rows. */
+  --v-row-hover-bg: linear-gradient(#fafdff, #e8f5fd);
+  --v-row-hover-border: #b8e3fc;
+  --v-row-sel-bg: linear-gradient(#f1f8fd, #d5effc);
+  --v-row-sel-border: #99defd;
+  --v-row-sel-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.6);
+
+  /* Group header. */
+  --v-group-fg: var(--v-light-group);
+  --v-group-line: linear-gradient(90deg, #b9cbe6, rgb(185 203 230 / 0));
+
+  /* Progress bar: measured track and green fill. */
+  --v-prog-border: #aaa #8d8d8d #828282;
+  --v-prog-track: linear-gradient(#f2f2f2, #fbfbfb 1px, #d0d0d0 6px, #bcbcbc 6px, #c4c4c4 9px, #d0d0d0 11px, #e8e8e8);
+
+  /* Trackbar. */
+  --v-trk-track: linear-gradient(#b0b0b0 0 1px, #e8eae9 1px);
+  --v-trk-thumb-border: #929292;
+  --v-trk-thumb: linear-gradient(#fcfcfc, #dcdcdc);
+  --v-trk-thumb-shadow: inset 0 0 0 1px #fff;
+  --v-trk-thumb-hover-border: #3c7fb1;
+  --v-trk-thumb-hover: linear-gradient(90deg, #eaf6fd, #bee6fd 50%, #a7d9f5 51%, #d9f0fc);
+
+  /* Expando chevron. */
+  --v-chev-border: #8e8f8f;
+  --v-chev-bg: linear-gradient(#ffffff, #e6e6e6);
+  --v-chev-shadow: inset 0 0 0 1px #fff;
+  --v-chev-hover-border: #3c7fb1;
+  --v-chev-hover-bg: linear-gradient(#eaf6fd, #bee6fd);
+  --v-chev-icon: #3b3b3b;
+  --v-expando-fg: var(--v-light-group);
+  --v-expando-hover: var(--v-light-link-hover);
+}
+
+/* ════════════════════════════════════════════════════════════ Dark roles ══ */
+
+.v-dark {
+  color-scheme: dark;
+  color: var(--v-dark-text);
+
+  --v-fg: var(--v-dark-text);
+  --v-client-bg: var(--v-dark-bg);
+  --v-client-border: rgb(0 0 0 / 0.75);
+  --v-client-rim: rgb(255 255 255 / 0.2);
+  --v-fg-muted: var(--v-dark-text-muted);
+  --v-link: var(--v-dark-link);
+  --v-link-hover: var(--v-dark-link-hover);
+  --v-placeholder: var(--v-dark-placeholder);
+  --v-focus-outline: 1px dotted #cfe3f5;
+
+  --v-btn-fg: #eef3f7;
+  --v-btn-border: var(--v-gloss-border);
+  --v-btn-bg: var(--v-gloss);
+  --v-btn-shadow: inset 0 1px 0 rgb(255 255 255 / 0.35), inset 0 0 0 1px rgb(255 255 255 / 0.07);
+  --v-btn-hover-border: var(--v-gloss-border);
+  --v-btn-hover-bg: var(--v-gloss-hover);
+  --v-btn-active-border: var(--v-gloss-border);
+  --v-btn-active-bg: var(--v-gloss-on);
+  --v-btn-active-shadow: inset 0 2px 4px rgb(0 0 0 / 0.6);
+  --v-btn-disabled-fg: #6d7b88;
+  --v-btn-disabled-border: #0b1014;
+  --v-btn-disabled-bg: linear-gradient(#36414b, #252e36);
+  --v-btn-disabled-shadow: none;
+  --v-btn-default-border: var(--v-gloss-border);
+  --v-btn-pulse: v-pulse-dark;
+  --v-btn-min-w: 73px;
+  --v-btn-h: 24px;
+  --v-btn-radius: 3px;
+  --v-btn-icon: var(--v-dark-icon);
+
+  /* Text fields: barely there at rest, blue while hovered or focused. */
+  --v-field-fg: var(--v-dark-text);
+  --v-field-bg: var(--v-dark-field-bg);
+  --v-field-border: rgb(255 255 255 / 0.08) rgb(255 255 255 / 0.12) rgb(255 255 255 / 0.12);
+  --v-field-shadow: inset 0 1px 2px rgb(0 0 0 / 0.5);
+  --v-field-hover-border: var(--v-dark-sel-border);
+  --v-field-focus-border: var(--v-dark-sel-border);
+  --v-field-focus-shadow: inset 0 1px 2px rgb(0 0 0 / 0.5), 0 0 0 1px rgb(91 147 198 / 0.35);
+  --v-field-radius: 2px;
+  --v-field-disabled-bg: #161c21;
+
+  --v-menu-fg: var(--v-dark-text);
+  --v-menu-border: var(--v-gloss-border);
+  --v-menu-bg: linear-gradient(90deg, #262f37 0 28px, #3a4652 28px 29px, #1f272e 29px);
+  --v-menu-shadow: 2px 3px 10px rgb(0 0 0 / 0.6);
+  --v-menu-hover-border: var(--v-dark-sel-border);
+  --v-menu-hover-bg: var(--v-dark-sel-bg);
+  --v-menu-hover-shadow: var(--v-dark-sel-shadow);
+  --v-menu-check: #9fd0ff;
+  --v-menu-hint: var(--v-dark-text-faint);
+  --v-menu-sep: #3a4652;
+  --v-menu-disabled: #66737e;
+
+  --v-row-hover-bg: var(--v-dark-hover-bg);
+  --v-row-hover-border: var(--v-dark-hover-border);
+  --v-row-sel-bg: var(--v-dark-sel-bg);
+  --v-row-sel-border: var(--v-dark-sel-border);
+  --v-row-sel-shadow: var(--v-dark-sel-shadow);
+
+  --v-group-fg: #9fc4ff;
+  --v-group-line: linear-gradient(90deg, rgb(159 196 255 / 0.35), rgb(159 196 255 / 0));
+
+  --v-prog-border: #070a0c;
+  --v-prog-track: linear-gradient(#2a3138, #1d2329 50%, #151a1f 50%, #20272d);
+
+  --v-trk-track: linear-gradient(#05080a 0 1px, #3a4652 1px);
+  --v-trk-thumb-border: var(--v-gloss-border);
+  --v-trk-thumb: linear-gradient(#7a8792, #414d57 50%, #28323a 51%, #4f5c67);
+  --v-trk-thumb-shadow: inset 0 1px 0 rgb(255 255 255 / 0.35);
+  --v-trk-thumb-hover-border: var(--v-gloss-border);
+  --v-trk-thumb-hover: linear-gradient(#8fb9df, #3b78b0 50%, #174a7a 51%, #4a8ac4);
+
+  --v-chev-border: var(--v-gloss-border);
+  --v-chev-bg: var(--v-gloss);
+  --v-chev-shadow: inset 0 1px 0 rgb(255 255 255 / 0.3);
+  --v-chev-hover-border: var(--v-gloss-border);
+  --v-chev-hover-bg: var(--v-gloss-hover);
+  --v-chev-icon: #e8edf2;
+  --v-expando-fg: #9fc4ff;
+  --v-expando-hover: var(--v-dark-link-hover);
+}

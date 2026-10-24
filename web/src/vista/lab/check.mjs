@@ -1,0 +1,251 @@
+// Drives /vista-lab.html in headless Chromium: no console errors, the menu
+// and dropdown keyboard models end to end (open, move, choose, Escape, Tab,
+// outside click, focus return), the caption close button, the speaking ring,
+// the glass leak painting (and clearing under reduced motion), measured
+// control sizes; saves screenshots of every window to compare with the
+// design mocks.
+//
+//   LAB_URL=http://192.168.1.10:5293/vista-lab.html SHOTS=/some/dir node src/vista/lab/check.mjs
+
+import { mkdirSync } from 'node:fs'
+import { chromium } from 'playwright'
+
+const URL = process.env.LAB_URL ?? 'http://127.0.0.1:5293/vista-lab.html'
+const SHOTS = process.env.SHOTS ?? './lab-shots'
+mkdirSync(SHOTS, { recursive: true })
+
+const failures = []
+const check = (ok, msg, detail) => {
+  console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${msg}${detail !== undefined ? ` (${typeof detail === 'string' ? detail : JSON.stringify(detail)})` : ''}`)
+  if (!ok) failures.push(msg)
+}
+
+const browser = await chromium.launch()
+const ctx = await browser.newContext({ viewport: { width: 1500, height: 1000 } })
+const page = await ctx.newPage()
+const errors = []
+page.on('console', (m) => {
+  if (m.type() === 'error' || m.type() === 'warning') errors.push(`${m.type()}: ${m.text()}`)
+})
+page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
+await page.goto(URL)
+await page.waitForSelector('[data-lab=dark-window]')
+await page.evaluate(() => document.fonts.ready)
+// Stop the speaking simulation so screenshots are stable; speaking on.
+await page.uncheck('[data-lab=cycle]')
+await page.check('[data-lab=speaking]')
+await page.waitForTimeout(1500) // first glass-leak scan, transitions
+
+const active = () => page.evaluate(() => {
+  const a = document.activeElement
+  return a ? `${a.getAttribute('role') ?? a.tagName.toLowerCase()}:${(a.textContent ?? '').trim().slice(0, 40)}` : ''
+})
+
+console.log('measured sizes:')
+const sizes = await page.evaluate(() => {
+  const r = (sel) => {
+    const el = document.querySelector(sel)
+    if (!el) return null
+    const b = el.getBoundingClientRect()
+    return [Math.round(b.width), Math.round(b.height)]
+  }
+  return {
+    min: r('[data-lab=dark-window] .v-cap--min'),
+    max: r('[data-lab=dark-window] .v-cap--max'),
+    close: r('[data-lab=dark-window] .v-cap--close'),
+    cmdbar: r('[data-lab=dark-window] .v-cmdbar'),
+    cancel: [...document.querySelectorAll('[data-lab=light-window] .v-btn')].filter((b) => b.textContent === 'Cancel').map((b) => {
+      const x = b.getBoundingClientRect()
+      return [Math.round(x.width), Math.round(x.height)]
+    })[0],
+    progress: r('[data-lab=light-window] .v-progress'),
+    busy: r('.v-busy'),
+    font: getComputedStyle(document.querySelector('[data-lab=light-window] .v-btn')).fontFamily,
+    fontLoaded: document.fonts.check('12px "Open Sans"'),
+  }
+})
+check(String(sizes.min) === '25,17' && String(sizes.max) === '25,17' && String(sizes.close) === '43,17', 'caption buttons are 25 / 25 / 43 × 17', sizes)
+check(sizes.cmdbar?.[1] === 30, 'command bar is 30px tall', sizes.cmdbar)
+check(sizes.cancel?.[0] === 73 && sizes.cancel?.[1] === 21, 'light push button is 73 × 21', sizes.cancel)
+check(sizes.progress?.[1] === 15, 'progress bar is 15px tall', sizes.progress)
+check(String(sizes.busy) === '22,22', 'busy ring is 22px', sizes.busy)
+check(sizes.fontLoaded, 'Open Sans (vendored) is loaded', sizes.font)
+
+console.log('glass leak:')
+const leak = () => page.$$eval('.v-glass__leak', (els) => els.map((e) => e.style.background || ''))
+const painted = await leak()
+check(painted.some((b) => b.includes('radial-gradient')), 'a frame shows colour leaking from its content', painted.map((b) => b.slice(0, 50)))
+
+console.log('screenshots:')
+for (const [name, sel] of [
+  ['dark-window', '[data-lab=dark-window]'],
+  ['light-window', '[data-lab=light-window]'],
+  ['phone', '[data-lab=phone]'],
+  ['dialog', '[data-lab=dialog]'],
+]) {
+  await page.locator(sel).screenshot({ path: `${SHOTS}/${name}.png` })
+  console.log(`  ${SHOTS}/${name}.png`)
+}
+await page.screenshot({ path: `${SHOTS}/page.png`, fullPage: true })
+
+console.log('menu (dark, opens up, checkboxes):')
+const ae = page.locator('[data-lab=ae-menu]')
+await ae.focus()
+await page.keyboard.press('Enter')
+const menu = page.locator('[role=menu][aria-label=Auto-enhance]')
+check(await menu.isVisible(), 'Enter opens the menu')
+check((await ae.getAttribute('aria-expanded')) === 'true', 'button says expanded')
+check((await active()).startsWith('menuitemcheckbox:Input'), 'focus on the first item', await active())
+const box = await menu.boundingBox()
+const btn = await ae.boundingBox()
+check(box && btn && box.y + box.height <= btn.y, 'it opened above the button', { menu: box?.y, button: btn?.y })
+await page.waitForTimeout(200)
+await page.screenshot({ path: `${SHOTS}/menu-dark.png`, clip: { x: btn.x - 20, y: box.y - 20, width: 360, height: box.height + btn.height + 50 } })
+await page.keyboard.press('ArrowDown')
+check((await active()).startsWith('menuitemcheckbox:Output'), 'ArrowDown moves to Output', await active())
+const before = await page.locator('[role=menuitemcheckbox]', { hasText: 'Output' }).getAttribute('aria-checked')
+await page.keyboard.press(' ')
+const after = await page.locator('[role=menuitemcheckbox]', { hasText: 'Output' }).getAttribute('aria-checked')
+check(before === 'false' && after === 'true', 'Space toggles the checkbox item', { before, after })
+check(await menu.isVisible(), 'and the menu stays open')
+await page.keyboard.press('ArrowDown')
+check((await active()).startsWith('menuitemcheckbox:Input'), 'ArrowDown wraps to the first', await active())
+await page.keyboard.press('End')
+check((await active()).startsWith('menuitemcheckbox:Output'), 'End goes to the last', await active())
+await page.keyboard.press('Escape')
+check(!(await menu.isVisible()), 'Escape closes')
+check((await active()).includes('Auto-enhance'), 'focus back on the button', await active())
+await page.keyboard.press('ArrowUp')
+check((await active()).startsWith('menuitemcheckbox:Output'), 'ArrowUp on the button opens on the last item', await active())
+await page.keyboard.press('Tab')
+check(!(await menu.isVisible()), 'Tab closes')
+check((await active()).includes('Share screen'), 'and focus moves on past the button', await active())
+
+console.log('menu (dark, plain items, outside click):')
+const server = page.locator('[data-lab=server-menu]')
+await server.click()
+const sm = page.locator('[role=menu][aria-label=Server]')
+check(await sm.isVisible(), 'click opens it')
+await page.waitForTimeout(150)
+const sb = await server.boundingBox()
+await page.screenshot({ path: `${SHOTS}/menu-cmdbar.png`, clip: { x: sb.x - 10, y: sb.y - 10, width: 260, height: 170 } })
+await page.keyboard.press('ArrowDown')
+await page.keyboard.press('ArrowDown')
+check((await active()).includes('Ban list'), 'disabled items are focusable', await active())
+await page.keyboard.press('Enter')
+check(await sm.isVisible(), 'but Enter does not activate them')
+await page.keyboard.press('d')
+check((await active()).includes('Disconnect'), 'type-ahead jumps to Disconnect', await active())
+await page.keyboard.press('Enter')
+check(!(await sm.isVisible()), 'Enter on an item closes the menu')
+check((await page.textContent('[data-lab=log]')) === 'Disconnect', 'and runs it')
+check((await active()).includes('Server'), 'focus returns to the button', await active())
+await server.click()
+await page.mouse.click(5, 500)
+check(!(await sm.isVisible()), 'a click outside closes it')
+
+console.log('menu (light, radio items):')
+await page.click('[data-lab=view-menu]')
+const vm = page.locator('[role=menu][aria-label=View]')
+await page.waitForTimeout(150)
+const vb = await page.locator('[data-lab=view-menu]').boundingBox()
+await page.screenshot({ path: `${SHOTS}/menu-light.png`, clip: { x: vb.x - 10, y: vb.y - 10, width: 260, height: 140 } })
+await page.keyboard.press('ArrowDown')
+await page.keyboard.press('Enter')
+check((await page.locator('[role=menuitemradio]', { hasText: 'Tiles' }).getAttribute('aria-checked')) === 'true', 'Enter checks the radio item')
+check((await page.locator('[role=menuitemradio]', { hasText: 'Details' }).getAttribute('aria-checked')) === 'false', 'and unchecks the other')
+await page.keyboard.press('Escape')
+check(!(await vm.isVisible()), 'Escape closes')
+
+console.log('dropdown (light, listbox):')
+const ns = page.locator('#l-ns')
+check((await ns.getAttribute('role')) === 'combobox', 'the button is a combobox')
+const name = await ns.evaluate((el) => {
+  const ids = (el.getAttribute('aria-labelledby') ?? '').split(' ')
+  return ids.map((id) => document.getElementById(id)?.textContent?.trim()).join(' ')
+})
+check(name === 'Noise suppression:', 'labelled by its visible label', name)
+await ns.focus()
+await page.keyboard.press('ArrowDown')
+const lb = page.locator(`#${await ns.getAttribute('aria-controls')}`)
+check(await lb.isVisible(), 'ArrowDown opens the listbox')
+check((await active()).startsWith('combobox'), 'focus stays on the button')
+const activeOpt = async () => ns.evaluate((el) => document.getElementById(el.getAttribute('aria-activedescendant') ?? '')?.textContent ?? '')
+check((await activeOpt()).startsWith('RNNoise'), 'the selected option is highlighted', await activeOpt())
+await page.keyboard.press('ArrowDown')
+check((await activeOpt()).startsWith('DeepFilter'), 'ArrowDown moves the highlight', await activeOpt())
+await page.waitForTimeout(150)
+const nb = await ns.boundingBox()
+await page.screenshot({ path: `${SHOTS}/select-light.png`, clip: { x: nb.x - 140, y: nb.y - 10, width: 380, height: 150 } })
+await page.keyboard.press('Escape')
+check(!(await lb.isVisible()), 'Escape closes')
+check((await ns.textContent()) === 'RNNoise', 'without choosing', await ns.textContent())
+await page.keyboard.press('ArrowDown')
+await page.keyboard.press('End')
+await page.keyboard.press('Enter')
+check((await ns.textContent()) === 'Off', 'End + Enter chooses the last option', await ns.textContent())
+check(!(await lb.isVisible()), 'and closes')
+await page.keyboard.press('b')
+check(await lb.isVisible() && (await activeOpt()) === 'Browser', 'a letter opens on the matching option', await activeOpt())
+await page.keyboard.press('Tab')
+check((await ns.textContent()) === 'Browser', 'Tab chooses it', await ns.textContent())
+check(!(await active()).startsWith('combobox'), 'and moves focus on', await active())
+await ns.click()
+await page.locator(`#${await ns.getAttribute('aria-controls')} [role=option]`, { hasText: 'RNNoise' }).click()
+check((await ns.textContent()) === 'RNNoise', 'a click on an option chooses it', await ns.textContent())
+check((await active()).startsWith('combobox'), 'focus stayed on the button', await active())
+
+console.log('dropdown (dark, disabled option, flips up near the bottom):')
+const dev = page.locator('#d-dev')
+await dev.click()
+for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowDown')
+const devOpt = await dev.evaluate((el) => document.getElementById(el.getAttribute('aria-activedescendant') ?? '')?.textContent ?? '')
+check(devOpt.startsWith('Webcam'), 'arrows skip the disabled option', devOpt)
+await page.waitForTimeout(150)
+const db = await dev.boundingBox()
+await page.screenshot({ path: `${SHOTS}/select-dark.png`, clip: { x: db.x - 10, y: db.y - 10, width: 380, height: 170 } })
+await page.keyboard.press('Escape')
+
+console.log('caption close button:')
+await page.click('[data-lab=dialog] .v-cap--close')
+check((await page.textContent('[data-lab=closed]'))?.includes('1 times'), 'close runs onClose')
+check((await page.locator('[data-lab=dark-window] .v-cap--min').getAttribute('aria-hidden')) === 'true', 'captions without a handler are hidden from assistive tech')
+const darkName = await page.locator('[data-lab=dark-window]').evaluate((el) => document.getElementById(el.getAttribute('aria-labelledby') ?? '')?.textContent)
+check(darkName === 'Mumble Neo — Squad A', 'the window is labelled by its title', darkName)
+
+console.log('speaking ring:')
+const ring = () => page.locator('[data-lab=dark-window] .lab-people .v-tile').first().evaluate((el) => getComputedStyle(el).borderTopColor)
+check((await ring()) === 'rgb(59, 165, 93)', 'speaking: green border', await ring())
+await page.uncheck('[data-lab=speaking]')
+const dur = await page.locator('[data-lab=dark-window] .lab-people .v-tile').first().evaluate((el) => getComputedStyle(el).transitionDuration)
+check(dur.startsWith('0.6s'), 'it fades out over .6s', dur)
+await page.waitForTimeout(800)
+check((await ring()) !== 'rgb(59, 165, 93)', 'not speaking: no green', await ring())
+
+console.log('phone:')
+await page.click('[data-lab=phone] [aria-label=Channels]')
+await page.waitForTimeout(400)
+await page.locator('[data-lab=phone]').screenshot({ path: `${SHOTS}/phone-drawer.png` })
+await page.click('[data-lab=phone] .v-scrim', { position: { x: 370, y: 300 } })
+const pressed = page.locator('[data-lab=phone] .v-dock__item', { hasText: 'Mute' })
+await pressed.click()
+check((await page.locator('[data-lab=phone] .v-dock__item[aria-pressed=true]').count()) === 1, 'a dock toggle reports aria-pressed')
+await page.waitForTimeout(300)
+await page.locator('[data-lab=phone] .lab-phone-dock').screenshot({ path: `${SHOTS}/dock.png` })
+
+console.log('reduced motion:')
+await page.emulateMedia({ reducedMotion: 'reduce' })
+await page.waitForTimeout(1500)
+check((await leak()).every((b) => b === '' || b === 'none'), 'the glass leak clears', (await leak()).map((b) => b.slice(0, 30)))
+const anim = await page.evaluate(() => getComputedStyle(document.querySelector('.v-wallpaper__streak')).animationName)
+check(anim === 'none', 'the wallpaper streaks stop', anim)
+const pulse = await page.evaluate(() => getComputedStyle(document.querySelector('.v-btn--default')).animationName)
+check(pulse === 'none', 'the default button stops pulsing', pulse)
+
+check(errors.length === 0, 'no console errors or warnings', errors)
+await browser.close()
+if (failures.length) {
+  console.log(`\nvista-lab: ${failures.length} FAILED`)
+  process.exit(1)
+}
+console.log(`\nvista-lab: all checks passed; screenshots in ${SHOTS}`)

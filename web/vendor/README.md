@@ -12,3 +12,12 @@ each script pins its source and toolchain image and needs docker.
 `web/src/audio/denoise.ts` and `web/src/audio/deepfilter.ts` load them in the
 engine worker (RNNoise also once per remote voice, for automatic playback:
 `web/src/audio/outputAuto.ts`); the `.d.ts` files beside each loader describe the parts they use.
+
+## Fonts
+
+| Directory | What | Source | License |
+|---|---|---|---|
+| `open-sans/` | Open Sans 400, 400 italic, 600, 700, Latin and Latin Extended `.woff2`: the Vista UI's stand-in for Segoe UI where it is not installed | `@fontsource/open-sans` 5.3.0 (`files/`), copied as is | SIL OFL 1.1 (`OFL.txt`) |
+
+`web/src/vista/fonts.css` declares them; Vite emits them as assets, so the
+page loads no font from a CDN (the server's CSP allows fonts from 'self' only).

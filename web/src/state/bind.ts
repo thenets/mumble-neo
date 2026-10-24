@@ -30,6 +30,7 @@ import { installDebugHook } from '../engine/debug'
 import type { AppEngine, EngineKind } from '../engineFactory'
 import { getLocalVolume, localVolumeStore, shareVolumes, volumeKey } from '../settings/localVolumes'
 import { settingsStore, tokensFor, type PositionalMode, type Settings, type VoiceTargetBinding } from '../settings/store'
+import { playoutFromSettings } from '../settings/autoEnhance'
 import { appStore, dispatch, selfUser } from './app'
 import type { AppState } from './reducer'
 import { endRecording, restoreRecording } from './recording'
@@ -211,7 +212,7 @@ export function bindEngine(engine: AppEngine, kind: EngineKind = 'real'): () => 
     if (changed('inputDeviceId', 'outputDeviceId', 'autoGain', 'echoCancellation')) engine.setDevices?.(devicesFromSettings(s))
     if (changed('audioAuto', 'inputGainDb', 'noiseSuppression', 'inputDeviceId')) engine.setCapture(captureFromSettings(s))
     if (changed('jitterMinMs', 'jitterMaxMs', 'outputAuto')) {
-      engine.setPlayout?.({ minMs: s.jitterMinMs, maxMs: s.jitterMaxMs, auto: s.outputAuto })
+      engine.setPlayout?.(playoutFromSettings(s))
     }
     if (!p || p.positionalAudio !== s.positionalAudio) engine.setPositional?.(positionalFromSetting(s.positionalAudio))
     if (!p || p.voiceTargets !== s.voiceTargets) syncTargets()

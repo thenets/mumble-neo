@@ -5,6 +5,9 @@ import { createEngine } from './engineFactory'
 import { initUpdates } from './update/controller'
 import './styles.css'
 import './components/dialogs/dialogs.css'
+// After the old sheets: the Vista primitives (v-*) win their ties with them.
+import './vista/index.css'
+import { Wallpaper } from './vista'
 
 const root = document.getElementById('root')
 if (!root) {
@@ -20,6 +23,8 @@ void createEngine().then(({ engine, kind, reason }) => {
   if (kind === 'fake') console.info(`mumble-neo: fake engine (${reason ?? 'requested'})`)
   createRoot(root).render(
     <StrictMode>
+      {/* Behind everything (z-index -1); the screens draw their glass windows over it. */}
+      <Wallpaper />
       <App engine={engine} kind={kind} />
     </StrictMode>,
   )

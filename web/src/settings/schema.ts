@@ -61,7 +61,8 @@ export interface Settings {
   /**
    * Automatic audio: the engine sets gain, noise removal, open threshold and
    * release from the live mic. Everything from here to autoGain, except the
-   * device and the push-to-talk key, applies only while it is off.
+   * device and the push-to-talk key, applies only while it is off. The UI
+   * calls it "Auto-enhance input" (settings/autoEnhance.ts).
    */
   audioAuto: boolean
   /** Input gain, dB (INPUT_GAIN_RANGE). */
@@ -80,7 +81,8 @@ export interface Settings {
   outputDeviceId: string
   /**
    * Automatic playback: remove noise from each person you hear and even out
-   * their volumes (audio/outputAuto.ts).
+   * their volumes (audio/outputAuto.ts), with the default jitter buffer. The
+   * UI calls it "Auto-enhance output" (settings/autoEnhance.ts).
    */
   outputAuto: boolean
   /** Jitter buffer floor and ceiling, ms. */

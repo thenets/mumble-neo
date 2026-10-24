@@ -17,6 +17,8 @@ DATA_DIR ?= server/data
 WEB_PORT ?= 5174
 # Vite's port for `make dialogs-lab` (the audio lab picks a free one itself).
 DIALOGS_LAB_PORT ?= 5291
+# Vite's port for `make vista-lab`.
+VISTA_LAB_PORT ?= 5293
 # Vite's port for `make screenshare-ui`.
 SCREENSHARE_UI_PORT ?= 5321
 
@@ -42,7 +44,7 @@ PB_TS     := web/src/net/proto/gen
 	test test-race integration integration-race \
 	e2e e2e-real e2e-default e2e-speaker e2e-speaker-one test-join test-settings \
 	test-status test-unsupported e2e-reconnect e2e-admin e2e-cert e2e-relay e2e-update e2e-all \
-	audio-lab dialogs-lab image image-test publish clean
+	audio-lab dialogs-lab vista-lab image image-test publish clean
 
 help: ## List the targets
 	@grep -hE '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) \
@@ -198,7 +200,7 @@ e2e-all: ## Every browser suite except the speaker recording, each against a fre
 	done; \
 	if [ -n "$$failed" ]; then echo "e2e-all: FAILED:$$failed"; exit 1; fi; echo "e2e-all: all suites passed"
 
-# The lab pages (web/audio-lab.html, web/dialogs-lab.html) run without a
+# The lab pages (web/audio-lab.html, web/dialogs-lab.html, web/vista-lab.html) run without a
 # server; these drive them headless in Chromium (Playwright).
 audio-lab: web/node_modules ## Audio lab check: capture -> Opus -> simulated network -> playout, in Chromium
 	cd web && node src/audio/lab/lab-check.mjs
@@ -220,6 +222,13 @@ dialogs-lab: web/node_modules ## Dialogs lab check: every dialog at desktop and 
 		for i in $$(seq 100); do curl -sf -o /dev/null http://127.0.0.1:$(DIALOGS_LAB_PORT)/dialogs-lab.html && break; sleep 0.2; done; \
 		LAB_URL=http://127.0.0.1:$(DIALOGS_LAB_PORT)/dialogs-lab.html SHOTS="$${SHOTS:-$$(mktemp -d)}" \
 			node src/components/dialogs/lab/check.mjs; }
+
+vista-lab: web/node_modules ## Vista lab check: every design-system primitive, light and dark; menu/dropdown keyboard, glass leak, sizes; screenshots
+	@cd web && { ./node_modules/.bin/vite --host 0.0.0.0 --port $(VISTA_LAB_PORT) --strictPort >/dev/null 2>&1 & vite=$$!; \
+		trap 'kill $$vite 2>/dev/null' EXIT; \
+		for i in $$(seq 100); do curl -sf -o /dev/null http://127.0.0.1:$(VISTA_LAB_PORT)/vista-lab.html && break; sleep 0.2; done; \
+		LAB_URL=http://127.0.0.1:$(VISTA_LAB_PORT)/vista-lab.html SHOTS="$${SHOTS:-$$(mktemp -d)}" \
+			node src/vista/lab/check.mjs; }
 
 # Re-encodes the real frames in Chromium and rebuilds the malformed ones;
 # the vectors are committed, so only run this on purpose.

@@ -1,0 +1,1792 @@
+/*
+ * Vista primitives: the controls every screen shares. Every class starts with
+ * `v-` so nothing here collides with the old styles.css while screens are
+ * ported. Themed controls read the role tokens that .v-light / .v-dark set
+ * (tokens.css); the rest (wallpaper, glass, command bar, dock, LIVE) look the
+ * same everywhere. Values are the measured ones from the design mocks; see
+ * README.md for the markup each class expects.
+ */
+
+/* ════════════════════════════════════════════════════════════════ Base ══ */
+
+.v-light,
+.v-dark {
+  font-family: var(--v-font);
+  font-size: var(--v-font-size);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* The phone layout's larger type. */
+.v-touch {
+  font-size: var(--v-font-size-touch);
+}
+
+:where(.v-light, .v-dark) a {
+  color: var(--v-link);
+}
+
+:where(.v-light, .v-dark) a:hover {
+  color: var(--v-link-hover);
+}
+
+:where(.v-light, .v-dark) ::placeholder {
+  color: var(--v-placeholder);
+}
+
+.v-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* ═══════════════════════════════════════════════════════════ Wallpaper ══ */
+
+.v-wallpaper {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+  background: var(--v-wallpaper);
+  background-color: var(--v-wallpaper-base);
+  contain: strict;
+}
+
+/* Inside a positioned box instead of behind the page (labs, previews). */
+.v-wallpaper--contained {
+  position: absolute;
+  z-index: 0;
+}
+
+/* Two soft light streaks drifting across it. */
+.v-wallpaper__streak {
+  position: absolute;
+  left: -14%;
+  width: 132%;
+  min-width: 1200px;
+  will-change: transform;
+}
+
+.v-wallpaper__streak--a {
+  top: 42%;
+  height: 120px;
+  transform: rotate(-14deg);
+  background: linear-gradient(
+    rgb(255 255 255 / 0),
+    rgb(190 255 230 / 0.16) 45%,
+    rgb(255 255 255 / 0.28) 50%,
+    rgb(190 255 230 / 0.16) 55%,
+    rgb(255 255 255 / 0)
+  );
+  filter: blur(6px);
+  animation: v-aurora 16s ease-in-out infinite alternate;
+}
+
+.v-wallpaper__streak--b {
+  top: 52%;
+  height: 60px;
+  transform: rotate(-9deg);
+  background: linear-gradient(rgb(255 255 255 / 0), rgb(160 230 255 / 0.14) 50%, rgb(255 255 255 / 0));
+  filter: blur(4px);
+  animation: v-aurora-b 23s ease-in-out -7s infinite alternate;
+}
+
+@keyframes v-aurora {
+  0% {
+    transform: rotate(-14deg) translate(0, 0);
+  }
+  50% {
+    transform: rotate(-10deg) translate(-80px, -40px);
+  }
+  100% {
+    transform: rotate(-16deg) translate(60px, 50px);
+  }
+}
+
+@keyframes v-aurora-b {
+  0% {
+    transform: rotate(-9deg) translate(0, 0);
+  }
+  50% {
+    transform: rotate(-6deg) translate(70px, -30px);
+  }
+  100% {
+    transform: rotate(-11deg) translate(-50px, 40px);
+  }
+}
+
+/* ═══════════════════════════════════════════════════════ Glass window ══ */
+
+.v-glass {
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  padding: 0 var(--v-glass-pad) var(--v-glass-pad);
+  border: 1px solid var(--v-glass-border);
+  border-radius: var(--v-glass-radius);
+  background: var(--v-glass-bg);
+  -webkit-backdrop-filter: var(--v-glass-blur);
+  backdrop-filter: var(--v-glass-blur);
+  box-shadow: var(--v-glass-shadow);
+  overflow: hidden;
+  font-family: var(--v-font);
+  font-size: var(--v-font-size);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* One window filling the viewport, with margins. */
+.v-glass--fill {
+  position: fixed;
+  inset: var(--v-glass-inset-y) var(--v-glass-inset-x);
+}
+
+/* Prismatic rim: a 2px ring of shifting light around the frame. */
+.v-glass::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 2px;
+  pointer-events: none;
+  background: conic-gradient(
+    from 200deg,
+    rgb(255 255 255 / 0.7),
+    rgb(160 220 255 / 0.15) 18%,
+    rgb(255 255 255 / 0.05) 35%,
+    rgb(255 200 240 / 0.22) 52%,
+    rgb(255 255 255 / 0.55) 68%,
+    rgb(180 255 220 / 0.15) 85%,
+    rgb(255 255 255 / 0.7)
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+}
+
+.v-glass__tint,
+.v-glass__glare,
+.v-glass__leak {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.v-glass__tint {
+  background: var(--v-glass-tint);
+  opacity: var(--v-glass-tint-opacity);
+}
+
+.v-glass__glare {
+  background: linear-gradient(
+    112deg,
+    rgb(255 255 255 / 0.42) 0%,
+    rgb(255 255 255 / 0.12) 22%,
+    rgb(255 255 255 / 0) 23%,
+    rgb(255 255 255 / 0) 58%,
+    rgb(255 255 255 / 0.14) 59%,
+    rgb(255 255 255 / 0) 72%
+  );
+}
+
+/* Colour leaking from the client area's edges (useGlassLeak paints it). */
+.v-glass__leak {
+  border-radius: inherit;
+  mix-blend-mode: screen;
+  filter: blur(5px) saturate(1.3);
+}
+
+.v-glass__titlebar {
+  position: relative;
+  height: var(--v-glass-title-h);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  min-width: 0;
+}
+
+.v-glass__icon {
+  display: block;
+  flex: none;
+}
+
+.v-glass__title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: #000;
+  font-size: 12px;
+  font-weight: 400;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-shadow:
+    0 0 8px #fff,
+    0 0 8px #fff,
+    0 0 4px #fff;
+}
+
+/* A row on the glass under the title (address bar, search). */
+.v-glass__toolbar {
+  position: relative;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  min-width: 0;
+}
+
+.v-glass__client {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--v-client-bg);
+  border: 1px solid var(--v-client-border);
+  box-shadow: 0 0 0 1px var(--v-client-rim);
+}
+
+/* Address bar / breadcrumb field on the glass. */
+.v-address {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  border: 1px solid rgb(0 0 0 / 0.7);
+  border-radius: 2px;
+  background: rgb(12 17 21 / 0.72);
+  color: var(--v-dark-text);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.v-address--light {
+  border-color: rgb(0 0 0 / 0.45);
+  background: rgb(255 255 255 / 0.88);
+  color: #000;
+}
+
+/* ════════════════════════════════════════════════════ Caption buttons ══ */
+
+.v-caps {
+  display: flex;
+  align-self: flex-start;
+  flex: none;
+  margin-right: -2px;
+}
+
+.v-cap {
+  position: relative;
+  box-sizing: border-box;
+  height: 17px;
+  margin: 0;
+  padding: 3px 0 0;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  border: 1px solid rgb(0 0 0 / 0.6);
+  border-top: 0;
+  cursor: default;
+  font: inherit;
+  --v-cap-hl: inset 0 1px #fcfcfc, inset 1px 0 rgb(255 255 255 / 0.6), inset -1px 0 rgb(255 255 255 / 0.5);
+  box-shadow:
+    var(--v-cap-hl),
+    inset 0 -1px rgb(234 236 241 / 0.58),
+    0 1px rgb(254 254 254 / 0.66);
+  background: linear-gradient(
+    rgb(244 244 244 / 0.57),
+    rgb(233 233 233 / 0.52) 25%,
+    rgb(211 211 211 / 0.45) 45%,
+    rgb(0 0 0 / 0.18) 45%,
+    rgb(33 33 43 / 0.21) 62%,
+    rgb(90 93 116 / 0.27) 80%,
+    rgb(143 150 173 / 0.31)
+  );
+}
+
+.v-cap svg {
+  display: block;
+  shape-rendering: crispEdges;
+}
+
+.v-cap:focus-visible {
+  outline: 1px dotted #000;
+  outline-offset: -3px;
+}
+
+.v-cap--min {
+  width: 25px;
+  border-right: 0;
+  border-bottom-left-radius: 3px;
+  box-shadow:
+    var(--v-cap-hl),
+    inset 0 -1px rgb(234 236 241 / 0.58),
+    0 1px rgb(254 254 254 / 0.66),
+    -1px 0 rgb(254 254 254 / 0.66);
+}
+
+.v-cap--max {
+  width: 25px;
+}
+
+.v-cap--min:hover,
+.v-cap--max:hover {
+  z-index: 1;
+  border-bottom-color: #136263;
+  background:
+    radial-gradient(ellipse 75% 75% at 50% 100%, #2dd8e5, rgb(45 216 229 / 0)),
+    linear-gradient(#b6dbf3, #a8d3ef 25%, #96c8e5 45%, #2581bd 45%, #297bb7);
+  box-shadow:
+    var(--v-cap-hl),
+    inset 0 -1px #0bfefb,
+    0 1px rgb(254 254 254 / 0.66),
+    0 0 10px 2px rgb(98 206 251 / 0.7);
+}
+
+.v-cap--min:active,
+.v-cap--max:active {
+  border-bottom-color: #0e7781;
+  background:
+    radial-gradient(ellipse 75% 75% at 50% 100%, #17d2c4, rgb(23 210 196 / 0)),
+    linear-gradient(#a1bbcc, #86a7bc 25%, #769cb4 40%, #5faab9 45%, #0c6d7f 45%, #0a838c);
+  box-shadow:
+    inset 0 1px #fcfcfc,
+    inset 0 -1px #0bfdfa,
+    0 1px rgb(254 254 254 / 0.66),
+    0 0 10px 2px rgb(98 206 251 / 0.7);
+}
+
+.v-cap--close {
+  width: 43px;
+  border-color: #88473b #492c26 #562820;
+  border-bottom-right-radius: 3px;
+  background:
+    linear-gradient(90deg, rgb(90 10 0 / 0.28), transparent 25% 75%, rgb(90 10 0 / 0.28)),
+    linear-gradient(
+      rgb(252 168 152 / 0.8),
+      rgb(242 138 120 / 0.8) 25%,
+      rgb(235 117 97 / 0.8) 45%,
+      rgb(208 33 2 / 0.8) 45%,
+      rgb(208 46 15 / 0.8) 60%,
+      rgb(212 77 43 / 0.8) 75%,
+      rgb(222 112 78 / 0.8)
+    );
+  box-shadow:
+    inset 0 1px #fcfcfc,
+    inset 1px 0 rgb(242 212 207 / 0.8),
+    inset -1px 0 rgb(240 202 196 / 0.8),
+    inset 0 -1px rgb(242 178 158 / 0.8),
+    0 1px rgb(254 254 254 / 0.66),
+    1px 0 rgb(254 254 254 / 0.66);
+}
+
+/* Close alone (dialogs): rounded on both bottom corners. */
+.v-cap--close:first-child {
+  border-bottom-left-radius: 3px;
+}
+
+.v-cap--close:hover {
+  z-index: 1;
+  border-bottom-color: #634b16;
+  background:
+    linear-gradient(90deg, rgb(90 0 0 / 0.22), transparent 25% 75%, rgb(90 0 0 / 0.22)),
+    linear-gradient(#fb9d8b, #f68a76 25%, #f1745e 45%, #d22202 45%, #d63209 60%, #db5a19 72%, #e17225 85%, #e6942f);
+  box-shadow:
+    inset 0 1px #fcfcfc,
+    inset 0 -1px #f5e477,
+    0 1px rgb(254 254 254 / 0.66),
+    0 0 10px 2px rgb(252 128 99 / 0.65);
+}
+
+.v-cap--close:active {
+  border-bottom-color: #6c5308;
+  background:
+    linear-gradient(90deg, rgb(40 0 0 / 0.3), transparent 25% 75%, rgb(40 0 0 / 0.3)),
+    linear-gradient(#d2aa93, #c9947b 25%, #be7f64 45%, #871700 45%, #873804 70%, #8f6c20);
+  box-shadow:
+    inset 0 1px #fcfcfc,
+    inset 0 -1px #edc72c,
+    0 1px rgb(254 254 254 / 0.66),
+    0 0 10px 2px rgb(252 128 99 / 0.65);
+}
+
+/* ═══════════════════════════════════════════════════════ Command bar ══ */
+
+/* Blue on the left fading to teal on the right (the ::before layer, masked). */
+.v-cmdbar {
+  position: relative;
+  box-sizing: border-box;
+  height: 30px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 6px;
+  border-bottom: 1px solid;
+  border-image: linear-gradient(90deg, #022841, #0e3c42) 1;
+  background: linear-gradient(
+    #b0c8d8 0 1px,
+    #7fa6bf 1px,
+    #39759c 15px,
+    #044875 15px,
+    #064975 18px,
+    #0f4f7a 22px,
+    #205d85 25px,
+    #4a90aa 29px,
+    #93c0ce 29px
+  );
+}
+
+.v-cmdbar::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    #b8d5d9 0 1px,
+    #8bbac1 1px,
+    #4a929f 15px,
+    #176977 15px,
+    #1a6a78 18px,
+    #226f7c 22px,
+    #327b87 25px,
+    #56a4ab 29px,
+    #9acbcf 29px
+  );
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000);
+  mask-image: linear-gradient(90deg, transparent, #000);
+}
+
+.v-cmdbar__spacer {
+  flex: 1;
+}
+
+.v-cmd {
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  margin: 0;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: none;
+  color: #fff;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.v-cmd svg {
+  flex: none;
+}
+
+.v-cmd:hover,
+.v-cmd[aria-expanded='true'] {
+  border-color: #577783 #476b7b #2b5a69;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.5);
+  background: linear-gradient(#b3cdd7 0, #57899b 10px, #1d566b 10px, #39778e 100%);
+}
+
+.v-cmd:active,
+.v-cmd[aria-pressed='true'] {
+  border-color: #547283 #3b5f77 #265368;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.35);
+  background: linear-gradient(#6d9cb5 0, #3c7a9c 10px, #064d75 10px, #236285 100%);
+}
+
+.v-cmd:focus-visible {
+  outline: 1px dotted #fff;
+  outline-offset: -4px;
+}
+
+.v-cmd:disabled {
+  opacity: 0.5;
+  cursor: default;
+  border-color: transparent;
+  background: none;
+  box-shadow: none;
+}
+
+/* ═══════════════════════════════════════════════════════════ Buttons ══ */
+
+.v-btn {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: var(--v-btn-min-w);
+  min-height: var(--v-btn-h);
+  margin: 0;
+  padding: 0 10px;
+  border: 1px solid var(--v-btn-border);
+  border-radius: var(--v-btn-radius);
+  background: var(--v-btn-bg);
+  box-shadow: var(--v-btn-shadow);
+  color: var(--v-btn-fg);
+  font: inherit;
+  line-height: 19px;
+  white-space: nowrap;
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    background 0.3s,
+    border-color 0.3s;
+}
+
+.v-btn:hover {
+  border-color: var(--v-btn-hover-border);
+  background: var(--v-btn-hover-bg);
+  color: var(--v-btn-fg);
+}
+
+.v-btn:active,
+.v-btn.is-on,
+.v-btn[aria-pressed='true'] {
+  border-color: var(--v-btn-active-border);
+  background: var(--v-btn-active-bg);
+  box-shadow: var(--v-btn-active-shadow);
+}
+
+/* The default button (Enter activates it): a slow cyan pulse. */
+.v-btn--default {
+  border-color: var(--v-btn-default-border);
+  animation: var(--v-btn-pulse) 2s ease-in-out infinite alternate;
+}
+
+.v-btn:disabled,
+.v-btn[aria-disabled='true'] {
+  border-color: var(--v-btn-disabled-border);
+  background: var(--v-btn-disabled-bg);
+  box-shadow: var(--v-btn-disabled-shadow);
+  color: var(--v-btn-disabled-fg);
+  cursor: default;
+  animation: none;
+}
+
+.v-btn:focus-visible {
+  outline: var(--v-focus-outline);
+  outline-offset: -4px;
+}
+
+/* Square icon-only button (give it an aria-label). */
+.v-btn--icon {
+  min-width: 0;
+  width: var(--v-btn-icon-size, 26px);
+  height: var(--v-btn-icon-size, 26px);
+  padding: 0;
+  flex: none;
+}
+
+/* The phone layout's 44px button. */
+.v-btn--touch {
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: 4px;
+  --v-btn-icon-size: 44px;
+}
+
+/* Blue gloss (a call to action on the dark theme: Watch, Send). */
+.v-btn--blue,
+.v-btn--blue:hover {
+  background: var(--v-gloss-blue);
+}
+
+@keyframes v-pulse-light {
+  from {
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.85);
+  }
+  to {
+    box-shadow:
+      inset 0 1px 0 #48d8fb,
+      inset 1px 0 0 #42d1f5,
+      inset -1px 0 0 #42d1f5,
+      inset 0 -1px 0 #3dcdf0,
+      inset 0 0 0 9px rgb(70 200 240 / 0.06);
+  }
+}
+
+@keyframes v-pulse-dark {
+  from {
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.35),
+      0 0 0 1px rgb(72 216 251 / 0.15);
+  }
+  to {
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.35),
+      0 0 0 1px rgb(72 216 251 / 0.75),
+      0 0 6px rgb(72 216 251 / 0.45);
+  }
+}
+
+/* Light command link (a big link-like choice with a green arrow). */
+.v-cmdlink {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.v-cmdlink:hover {
+  border-color: #c6e4f9;
+  background: linear-gradient(#f8fcfe, #e6f4fc);
+}
+
+.v-cmdlink__title {
+  display: block;
+  font-size: 14px;
+  color: var(--v-instruction-color);
+}
+
+.v-cmdlink__note {
+  display: block;
+  color: var(--v-light-text-secondary);
+}
+
+/* Round glossy header button of the phone layout. */
+.v-orbbtn {
+  width: 44px;
+  height: 44px;
+  flex: none;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid rgb(0 0 0 / 0.7);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  cursor: pointer;
+  background:
+    radial-gradient(ellipse 80% 55% at 50% 22%, rgb(255 255 255 / 0.55), rgb(255 255 255 / 0) 70%),
+    radial-gradient(circle at 50% 110%, rgb(120 220 255 / 0.55), rgb(120 220 255 / 0) 60%),
+    linear-gradient(#4b5d6c, #1d2830);
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 0.2),
+    0 1px 3px rgb(0 0 0 / 0.5);
+}
+
+.v-orbbtn:active,
+.v-orbbtn[aria-expanded='true'] {
+  background:
+    radial-gradient(circle at 50% 100%, rgb(120 220 255 / 0.8), rgb(120 220 255 / 0) 70%),
+    linear-gradient(#2f5272, #12283b);
+}
+
+/* ═════════════════════════════════════════════════════ Segmented dock ══ */
+
+.v-dock {
+  display: flex;
+  border: 1px solid rgb(0 0 0 / 0.9);
+  border-radius: 4px;
+  overflow: hidden;
+  box-shadow:
+    0 0 0 1px rgb(255 255 255 / 0.18),
+    0 1px 3px rgb(0 0 0 / 0.5);
+}
+
+.v-dock__item {
+  flex: 1;
+  min-width: 0;
+  height: 54px;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  border: none;
+  border-left: 1px solid rgb(0 0 0 / 0.9);
+  color: #eef3f7;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  background: var(--v-seg);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.4),
+    inset 1px 0 0 rgb(255 255 255 / 0.14);
+  transition: background 0.2s;
+}
+
+.v-dock__item:first-child {
+  border-left: none;
+}
+
+.v-dock__item svg {
+  flex: none;
+  filter: drop-shadow(0 1px 1px rgb(0 0 0 / 0.7));
+}
+
+.v-dock__item:hover {
+  background: var(--v-seg-hover);
+}
+
+.v-dock__item:active {
+  box-shadow: inset 0 2px 5px rgb(0 0 0 / 0.75);
+}
+
+.v-dock__item[aria-pressed='true'],
+.v-dock__item.is-on {
+  background: var(--v-seg-on);
+}
+
+.v-dock__item--amber {
+  background: var(--v-seg-amber);
+}
+
+.v-dock__item--amber:hover {
+  background: var(--v-seg-amber-hover);
+}
+
+.v-dock__item:focus-visible {
+  outline: 1px dotted #fff;
+  outline-offset: -4px;
+}
+
+.v-dock__item:disabled {
+  color: #8a8a8a;
+  cursor: default;
+  background: var(--v-seg);
+}
+
+.v-dock__label {
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Compact: the start-menu button group (icons only, 28px tall). */
+.v-dock--compact {
+  display: inline-flex;
+  border-radius: 3px;
+  box-shadow:
+    0 0 0 1px rgb(255 255 255 / 0.22),
+    0 1px 3px rgb(0 0 0 / 0.5);
+}
+
+.v-dock--compact .v-dock__item {
+  flex: none;
+  width: 46px;
+  height: 28px;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.4),
+    inset 1px 0 0 rgb(255 255 255 / 0.14),
+    inset 0 0 0 1px rgb(255 255 255 / 0.08);
+}
+
+.v-dock--compact .v-dock__item:active {
+  box-shadow: inset 0 2px 4px rgb(0 0 0 / 0.7);
+}
+
+.v-dock--compact .v-dock__item--amber {
+  width: 58px;
+}
+
+.v-dock--compact .v-dock__item--narrow {
+  width: 20px;
+}
+
+/* ═══════════════════════════════════════════════════════ Text fields ══ */
+
+.v-field {
+  box-sizing: border-box;
+  min-width: 0;
+  height: 24px;
+  margin: 0;
+  padding: 0 6px;
+  border: 1px solid;
+  border-color: var(--v-field-border);
+  border-radius: var(--v-field-radius);
+  background: var(--v-field-bg);
+  box-shadow: var(--v-field-shadow);
+  color: var(--v-field-fg);
+  font: inherit;
+  outline: none;
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
+}
+
+.v-field:hover {
+  border-color: var(--v-field-hover-border);
+}
+
+.v-field:focus,
+.v-field:focus-within {
+  border-color: var(--v-field-focus-border);
+  box-shadow: var(--v-field-focus-shadow);
+}
+
+.v-field:disabled,
+.v-field[aria-disabled='true'] {
+  background: var(--v-field-disabled-bg);
+  border-color: var(--v-field-border);
+  opacity: 0.7;
+}
+
+textarea.v-field {
+  height: auto;
+  padding: 4px 6px;
+  resize: vertical;
+}
+
+/* A box holding an input plus icons: <label class="v-field v-field--box">. */
+.v-field--box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.v-field--box > input,
+.v-field--box > textarea {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  box-shadow: none;
+  color: inherit;
+  font: inherit;
+}
+
+.v-field--touch {
+  height: 44px;
+  padding: 0 12px;
+  border-radius: 3px;
+  font-size: 16px;
+}
+
+/* Checkboxes and radios: the native control with the Vista blue. */
+.v-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.v-check--top {
+  align-items: flex-start;
+}
+
+.v-check input {
+  margin: 0;
+  accent-color: var(--v-check);
+}
+
+.v-check--top input {
+  margin-top: 2px;
+}
+
+/* ═══════════════════════════════════════════════════ Menus and lists ══ */
+
+/* The positioned box around a menu button (or dropdown) and its popup. */
+.v-menu-anchor {
+  position: relative;
+  display: inline-flex;
+}
+
+.v-menu {
+  position: absolute;
+  z-index: 30;
+  box-sizing: border-box;
+  min-width: 100%;
+  margin: 0;
+  padding: 2px;
+  border: 1px solid var(--v-menu-border);
+  background: var(--v-menu-bg);
+  box-shadow: var(--v-menu-shadow);
+  color: var(--v-menu-fg);
+  font: inherit;
+  outline: none;
+  animation: v-menu-in var(--v-menu-in);
+}
+
+.v-menu--down {
+  top: calc(100% + 2px);
+  left: 0;
+}
+
+.v-menu--up {
+  bottom: calc(100% + 6px);
+  left: 0;
+  animation-name: v-menu-in-up;
+}
+
+.v-menu--end {
+  left: auto;
+  right: 0;
+}
+
+/* A listbox that scrolls (long device lists). */
+.v-menu--scroll {
+  max-height: min(60vh, 320px);
+  overflow-y: auto;
+}
+
+.v-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  height: 24px;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0 12px 0 2px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  outline: none;
+}
+
+/* The highlighted item: DOM focus in a menu, the active descendant in a listbox. */
+.v-menu__item:focus,
+.v-menu__item[data-active] {
+  border-color: var(--v-menu-hover-border);
+  background: var(--v-menu-hover-bg);
+  box-shadow: var(--v-menu-hover-shadow);
+}
+
+.v-menu__item[aria-disabled='true'] {
+  color: var(--v-menu-disabled);
+  cursor: default;
+}
+
+.v-menu__gutter {
+  width: 22px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--v-menu-check);
+}
+
+.v-menu__label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.v-menu__hint {
+  flex: none;
+  color: var(--v-menu-hint);
+}
+
+.v-menu__sep {
+  height: 1px;
+  margin: 3px 2px 3px 30px;
+  background: var(--v-menu-sep);
+}
+
+@keyframes v-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes v-menu-in-up {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ═══════════════════════════════════════════════ Select (dropdown) ══ */
+
+.v-select {
+  position: relative;
+  display: inline-block;
+  min-width: 0;
+  vertical-align: middle;
+}
+
+.v-select__button {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 24px;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0 26px 0 6px;
+  border: 1px solid var(--v-btn-border);
+  border-radius: 3px;
+  background: var(--v-btn-bg);
+  box-shadow: var(--v-btn-shadow);
+  color: var(--v-btn-fg);
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.v-select__button:hover {
+  border-color: var(--v-btn-hover-border);
+  background: var(--v-btn-hover-bg);
+}
+
+.v-select__button[aria-expanded='true'] {
+  border-color: var(--v-btn-active-border);
+  background: var(--v-btn-active-bg);
+}
+
+.v-select__button:focus-visible {
+  outline: var(--v-focus-outline);
+  outline-offset: -4px;
+}
+
+.v-select__button:disabled {
+  border-color: var(--v-btn-disabled-border);
+  background: var(--v-btn-disabled-bg);
+  box-shadow: var(--v-btn-disabled-shadow);
+  color: var(--v-btn-disabled-fg);
+  cursor: default;
+}
+
+.v-select__caret {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  margin-top: -4px;
+  color: var(--v-btn-icon);
+}
+
+.v-select--touch .v-select__button {
+  height: 44px;
+  padding: 0 32px 0 12px;
+  font-size: 16px;
+}
+
+.v-select--touch .v-menu__item {
+  height: 40px;
+}
+
+/* ═════════════════════════════════════════════════ Rows, group heads ══ */
+
+.v-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  box-sizing: border-box;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+.v-row:hover {
+  border-color: var(--v-row-hover-border);
+  background: var(--v-row-hover-bg);
+}
+
+.v-row.is-selected,
+.v-row[aria-selected='true'],
+.v-row[aria-current='true'],
+.v-row[aria-current='page'] {
+  border-color: var(--v-row-sel-border);
+  background: var(--v-row-sel-bg);
+  box-shadow: var(--v-row-sel-shadow);
+}
+
+.v-row:focus-visible {
+  outline: var(--v-focus-outline);
+  outline-offset: -3px;
+}
+
+.v-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--v-group-fg);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.v-group-head::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--v-group-line);
+}
+
+.v-touch .v-group-head {
+  font-size: 13px;
+}
+
+/* A light page's or dialog's headline (Vista "main instruction"). */
+.v-instruction {
+  margin: 0 0 4px;
+  font-size: var(--v-instruction-size);
+  font-weight: 400;
+  color: var(--v-instruction-color);
+}
+
+/* A Vista group box. */
+.v-gbox {
+  margin: 0;
+  min-width: 0;
+  padding: 10px 12px 12px;
+  border: 1px solid var(--v-light-gbox-border);
+  border-radius: 3px;
+}
+
+.v-gbox > legend {
+  padding: 0 4px;
+  color: var(--v-group-fg);
+}
+
+/* Entrance of a panel that appears in place (advanced settings, encryption details). */
+.v-reveal {
+  animation: v-reveal 0.2s ease-out;
+}
+
+@keyframes v-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ═════════════════════════════════════════════════════════ Expando ══ */
+
+.v-expando {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 2px 0;
+  border: none;
+  background: none;
+  color: var(--v-expando-fg);
+  font: inherit;
+  cursor: pointer;
+}
+
+.v-expando:hover {
+  color: var(--v-expando-hover);
+}
+
+.v-expando:focus-visible {
+  outline: var(--v-focus-outline);
+  outline-offset: 1px;
+}
+
+/* The round chevron button; it points down, and up once expanded. */
+.v-chev {
+  position: relative;
+  width: 17px;
+  height: 17px;
+  box-sizing: border-box;
+  flex: none;
+  border-radius: 50%;
+  border: 1px solid var(--v-chev-border);
+  background: var(--v-chev-bg);
+  box-shadow: var(--v-chev-shadow);
+}
+
+.v-chev::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 5px;
+  height: 5px;
+  margin: -4px 0 0 -3px;
+  border-right: 1.5px solid var(--v-chev-icon);
+  border-bottom: 1.5px solid var(--v-chev-icon);
+  transform: rotate(45deg);
+  transition: transform 0.2s, margin 0.2s;
+}
+
+.v-expando[aria-expanded='true'] .v-chev::before {
+  margin-top: -1px;
+  transform: rotate(225deg);
+}
+
+.v-expando:hover .v-chev {
+  border-color: var(--v-chev-hover-border);
+  background: var(--v-chev-hover-bg);
+}
+
+.v-chev--lg {
+  width: 20px;
+  height: 20px;
+}
+
+/* ═══════════════════════════════════════════════════════ Progress bar ══ */
+
+.v-progress {
+  position: relative;
+  height: 15px;
+  box-sizing: border-box;
+  border: 1px solid;
+  border-color: var(--v-prog-border);
+  border-radius: 2px;
+  background: var(--v-prog-track);
+  overflow: hidden;
+}
+
+.v-progress__fill {
+  position: relative;
+  height: 100%;
+  overflow: hidden;
+  background:
+    linear-gradient(90deg, rgb(0 60 0 / 0.15), transparent 6px calc(100% - 6px), rgb(0 60 0 / 0.15)),
+    linear-gradient(#cdffcd, #cdffcd 1px, #9ceeac 6px, #00d328 6px, #10de2e 11px, #1ce233);
+  transition: width 0.2s linear;
+}
+
+/* The glint that sweeps a normal (running) bar. */
+.v-progress__fill::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -80px;
+  width: 80px;
+  background: linear-gradient(90deg, rgb(255 255 255 / 0), rgb(255 255 255 / 0.7), rgb(255 255 255 / 0));
+  animation: v-glint 2.4s linear infinite;
+}
+
+.v-progress--paused .v-progress__fill {
+  background:
+    linear-gradient(90deg, rgb(70 50 0 / 0.15), transparent 6px calc(100% - 6px), rgb(70 50 0 / 0.15)),
+    linear-gradient(#fff6c4, #fff6c4 1px, #f4e38e 6px, #d9b000 6px, #e4bf14 11px, #ecc824);
+}
+
+.v-progress--error .v-progress__fill {
+  background:
+    linear-gradient(90deg, rgb(70 0 0 / 0.15), transparent 6px calc(100% - 6px), rgb(70 0 0 / 0.15)),
+    linear-gradient(#ffd4cc, #ffd4cc 1px, #f4a597 6px, #d42a0e 6px, #dd3a1e 11px, #e2482c);
+}
+
+.v-progress--paused .v-progress__fill::after,
+.v-progress--error .v-progress__fill::after,
+.v-progress--static .v-progress__fill::after,
+.v-progress--indeterminate .v-progress__fill::after {
+  display: none;
+}
+
+/* Working, no known amount: a block of green sliding through. */
+.v-progress--indeterminate .v-progress__fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -30%;
+  width: 30%;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 30% 70%, transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 30% 70%, transparent);
+  transition: none;
+  animation: v-marquee 1.8s linear infinite;
+}
+
+@keyframes v-glint {
+  from {
+    left: -80px;
+  }
+  to {
+    left: 100%;
+  }
+}
+
+@keyframes v-marquee {
+  from {
+    left: -30%;
+  }
+  to {
+    left: 100%;
+  }
+}
+
+/* ═════════════════════════════════════════════════════════ Busy ring ══ */
+
+/* The Vista wait cursor: a glossy teal torus with a cyan light sweeping
+   clockwise, 18 frames in 0.6 s. */
+.v-busy {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: linear-gradient(#b5d6e6 0%, #7badc6 30%, #4f9aa8 55%, #1d6670 80%, #2f8a8a 100%);
+  -webkit-mask: radial-gradient(circle, transparent 5.2px, #000 5.9px 10.4px, transparent 11px);
+  mask: radial-gradient(circle, transparent 5.2px, #000 5.9px 10.4px, transparent 11px);
+}
+
+.v-busy::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: conic-gradient(
+    from 0deg,
+    rgb(49 247 239 / 0) 0deg 240deg,
+    rgb(90 206 181 / 0.55) 300deg,
+    #31f7ef 340deg,
+    #fff 352deg,
+    rgb(49 247 239 / 0) 360deg
+  );
+  animation: v-busy 0.6s steps(18) infinite;
+}
+
+.v-busy::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background:
+    radial-gradient(ellipse 70% 40% at 50% 22%, rgb(255 255 255 / 0.75), rgb(255 255 255 / 0) 70%),
+    radial-gradient(circle, rgb(0 40 50 / 0.45) 5.6px, rgb(0 40 50 / 0) 7px, rgb(0 40 50 / 0) 9.6px, rgb(0 40 50 / 0.35) 11px);
+}
+
+@keyframes v-busy {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════ Trackbar ══ */
+
+.v-range {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 22px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.v-range::-webkit-slider-runnable-track {
+  height: 3px;
+  border: none;
+  background: var(--v-trk-track);
+}
+
+.v-range::-moz-range-track {
+  height: 3px;
+  border: none;
+  background: var(--v-trk-track);
+}
+
+.v-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  box-sizing: border-box;
+  width: 10px;
+  height: 20px;
+  margin-top: -8px;
+  border: 1px solid var(--v-trk-thumb-border);
+  border-radius: 2px 2px 5px 5px;
+  background: var(--v-trk-thumb);
+  box-shadow: var(--v-trk-thumb-shadow);
+}
+
+.v-range::-moz-range-thumb {
+  box-sizing: border-box;
+  width: 10px;
+  height: 20px;
+  border: 1px solid var(--v-trk-thumb-border);
+  border-radius: 2px 2px 5px 5px;
+  background: var(--v-trk-thumb);
+  box-shadow: var(--v-trk-thumb-shadow);
+}
+
+.v-range:hover::-webkit-slider-thumb {
+  border-color: var(--v-trk-thumb-hover-border);
+  background: var(--v-trk-thumb-hover);
+}
+
+.v-range:hover::-moz-range-thumb {
+  border-color: var(--v-trk-thumb-hover-border);
+  background: var(--v-trk-thumb-hover);
+}
+
+.v-range:focus-visible {
+  outline: var(--v-focus-outline);
+  outline-offset: 1px;
+}
+
+/* Tick marks under a trackbar: <div class="v-ticks" aria-hidden="true">. */
+.v-ticks {
+  height: 4px;
+  margin: 0 5px;
+  background: repeating-linear-gradient(90deg, #8a8a8a 0 1px, transparent 1px 10%);
+}
+
+/* ═══════════════════════════════════════════════════════════════ Tabs ══ */
+
+.v-tabs {
+  display: flex;
+  align-items: flex-end;
+}
+
+.v-tab {
+  position: relative;
+  box-sizing: border-box;
+  height: 21px;
+  margin: 0 -1px 0 0;
+  padding: 0 14px;
+  border: 1px solid #898c95;
+  border-bottom: none;
+  border-radius: 3px 3px 0 0;
+  background: linear-gradient(#fcfcfc, #f3f3f3 50%, #e6e6e6 50%, #dcdcdc);
+  color: #000;
+  font: inherit;
+  cursor: pointer;
+}
+
+.v-tab:hover {
+  background: linear-gradient(#eaf6fd, #d9f0fc 50%, #bee6fd 50%, #a7d9f5);
+}
+
+.v-tab[aria-selected='true'] {
+  z-index: 1;
+  height: 23px;
+  margin-top: -2px;
+  background: #fff;
+}
+
+.v-tab:focus-visible {
+  outline: 1px dotted #000;
+  outline-offset: -4px;
+}
+
+.v-tabpanel {
+  border: 1px solid #898c95;
+  background: #fff;
+}
+
+/* ═════════════════════════════════════════════ Drawers, sheet, scrim ══ */
+
+.v-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: rgb(0 0 0 / 0.5);
+  cursor: pointer;
+  animation: v-fade-in 0.2s ease-out;
+}
+
+/* A panel sliding in from a side. Toggle .is-open; while closed it is
+   visibility: hidden, so its controls leave the tab order too. */
+.v-drawer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 21;
+  width: 84%;
+  max-width: 330px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  padding: 14px 0 22px;
+  border: 1px solid rgb(0 0 0 / 0.8);
+  background: var(--v-dark-drawer);
+  box-shadow:
+    0 0 30px rgb(0 0 0 / 0.6),
+    inset 0 1px 0 rgb(255 255 255 / 0.22);
+  visibility: hidden;
+  transition:
+    transform var(--v-drawer-time) var(--v-drawer-ease),
+    visibility var(--v-drawer-time);
+}
+
+.v-drawer--left {
+  left: 0;
+  border-left: none;
+  border-radius: 0 10px 10px 0;
+  transform: translateX(-105%);
+}
+
+.v-drawer--right {
+  right: 0;
+  border-right: none;
+  border-radius: 10px 0 0 10px;
+  transform: translateX(105%);
+}
+
+/* A docked pane that folds into a drawer (keeps its own width and background). */
+.v-drawer--flat {
+  width: auto;
+  max-width: none;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: none;
+  box-shadow: 8px 0 24px rgb(0 0 0 / 0.55);
+}
+
+.v-drawer--flat.v-drawer--right {
+  box-shadow: -8px 0 24px rgb(0 0 0 / 0.55);
+}
+
+.v-drawer.is-open,
+.v-sheet.is-open {
+  transform: none;
+  visibility: visible;
+}
+
+/* The phone's bottom sheet. */
+.v-sheet {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 21;
+  max-height: 78%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 22px;
+  border: 1px solid rgb(0 0 0 / 0.8);
+  border-bottom: none;
+  border-radius: 12px 12px 0 0;
+  background: linear-gradient(#2b3843, #1b2229 64px);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.22),
+    0 -8px 30px rgb(0 0 0 / 0.6);
+  transform: translateY(100%);
+  visibility: hidden;
+  transition:
+    transform var(--v-drawer-time) var(--v-drawer-ease),
+    visibility var(--v-drawer-time);
+}
+
+.v-sheet__grip {
+  width: 40px;
+  height: 5px;
+  margin: 8px auto 4px;
+  border-radius: 3px;
+  background: rgb(255 255 255 / 0.3);
+}
+
+@keyframes v-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* ═════════════════════════════════════════ Tiles, speaking, LIVE, orbs ══ */
+
+/* An avatar tile (initials or an image). */
+.v-tile {
+  position: relative;
+  box-sizing: border-box;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid var(--v-dark-tile-border);
+  border-radius: 4px;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  text-shadow: 0 1px 1px rgb(0 0 0 / 0.4);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.35);
+}
+
+.v-light .v-tile {
+  border-color: #fff;
+}
+
+/* Speaking: a green border and glow, in fast (.25 s) and out slow (.6 s).
+   Green means speaking and nothing else. Put .v-speak on the tile and toggle
+   .is-speaking (or data-speaking="true"). */
+.v-speak {
+  transition:
+    border-color var(--v-speaking-out),
+    box-shadow var(--v-speaking-out);
+}
+
+.v-speak.is-speaking,
+.v-speak[data-speaking='true'] {
+  border-color: var(--v-speaking);
+  box-shadow: var(--v-speak-ring, var(--v-speaking-ring));
+  transition:
+    border-color var(--v-speaking-in),
+    box-shadow var(--v-speaking-in);
+}
+
+/* Someone is sharing their screen: the glossy red-orange pill... */
+.v-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  box-sizing: border-box;
+  height: 16px;
+  padding: 0 6px;
+  border: 1px solid var(--v-live-border);
+  border-radius: 8px;
+  background: var(--v-live);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.45),
+    0 0 6px var(--v-live-glow);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  line-height: 1;
+}
+
+/* ...and the round badge on the corner of their avatar tile. */
+.v-live-corner {
+  position: absolute;
+  right: -7px;
+  bottom: -7px;
+  box-sizing: border-box;
+  width: 18px;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--v-live-border);
+  border-radius: 50%;
+  background: var(--v-live-orb);
+  box-shadow:
+    0 0 6px rgb(255 90 40 / 0.8),
+    inset 0 1px 0 rgb(255 255 255 / 0.5);
+}
+
+.v-live-corner--lg {
+  width: 20px;
+  height: 20px;
+}
+
+/* Status orbs. .v-orb--voice is off (grey) and fades to green while speaking. */
+.v-orb {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--v-orb-off);
+}
+
+.v-orb--on {
+  background: var(--v-orb-on);
+  box-shadow: 0 0 6px rgb(70 220 60 / 0.9);
+}
+
+.v-orb--away {
+  background: var(--v-orb-away);
+}
+
+.v-orb--busy {
+  background: var(--v-orb-busy);
+}
+
+.v-orb--voice::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: var(--v-orb-on);
+  box-shadow: 0 0 6px rgb(70 220 60 / 0.9);
+  opacity: 0;
+  transition: opacity var(--v-speaking-out);
+}
+
+.v-orb--voice.is-speaking::after,
+.v-orb--voice[data-speaking='true']::after {
+  opacity: 1;
+  transition: opacity var(--v-speaking-in);
+}
+
+/* ═══════════════════════════════════════════════════ Reduced motion ══ */
+
+/* The OS setting and the Appearance setting (data-reduce-motion on <html>):
+   nothing moves or fades; states still change. */
+@media (prefers-reduced-motion: reduce) {
+  [class^='v-'],
+  [class*=' v-'],
+  [class^='v-']::before,
+  [class*=' v-']::before,
+  [class^='v-']::after,
+  [class*=' v-']::after {
+    animation: none !important;
+    transition-duration: 0s !important;
+  }
+
+  .v-progress--indeterminate .v-progress__fill {
+    left: 35%;
+  }
+}
+
+:root[data-reduce-motion] :is([class^='v-'], [class*=' v-']),
+:root[data-reduce-motion] :is([class^='v-'], [class*=' v-'])::before,
+:root[data-reduce-motion] :is([class^='v-'], [class*=' v-'])::after {
+  animation: none !important;
+  transition-duration: 0s !important;
+}
+
+:root[data-reduce-motion] .v-progress--indeterminate .v-progress__fill {
+  left: 35%;
+}

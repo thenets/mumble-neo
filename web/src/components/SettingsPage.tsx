@@ -364,7 +364,7 @@ function PlaybackSection({ settings, set }: CommonProps) {
         <Switch checked={settings.outputAuto} label="Automatic playback" onChange={(v) => set('outputAuto', v)} />
       </Row>
       <PositionalRow settings={settings} set={set} />
-      <Advanced notice={null}>
+      <Advanced notice={settings.outputAuto ? 'Automatic playback is on; these apply when it is off.' : null}>
         <Row label="Jitter buffer floor" hint="The least audio held per speaker. Lower is snappier; too low crackles on a busy network.">
           <Slider
             min={JITTER_MIN_RANGE[0]}

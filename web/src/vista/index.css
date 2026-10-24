@@ -1,0 +1,4 @@
+/* The Vista design system: imported once, from main.tsx (and the lab). */
+@import './fonts.css';
+@import './tokens.css';
+@import './primitives.css';
