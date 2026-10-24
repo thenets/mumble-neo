@@ -42,7 +42,7 @@ PB_TS     := web/src/net/proto/gen
 .DEFAULT_GOAL := help
 .PHONY: help tools proto proto-check web web-dev web-test server run dev \
 	test test-race integration integration-race \
-	e2e e2e-real e2e-default e2e-speaker e2e-speaker-one test-join test-settings \
+	e2e e2e-real e2e-default e2e-e2ee e2e-speaker e2e-speaker-one test-join test-settings \
 	test-status test-unsupported e2e-reconnect e2e-admin e2e-cert e2e-relay e2e-update e2e-all \
 	audio-lab dialogs-lab vista-lab image image-test publish clean
 
@@ -153,6 +153,9 @@ e2e-real: ## Two real browsers hear each other, identified by session and freque
 e2e-default: ## Real browsers, a first-time user on the defaults with a quiet mic
 	E2E_TARGET=default-voice-e2e.mjs ./web/integration/run.sh
 
+e2e-e2ee: ## End-to-end encryption: leavers, listeners, whispers and joiners get the right keys; the server relays ciphertext
+	E2E_TARGET=e2ee-e2e.mjs ./web/integration/run.sh
+
 e2e-reconnect: ## The server freezes and restarts mid-call; voice comes back without a reload
 	E2E_TARGET=reconnect-e2e.mjs ./web/integration/run.sh
 
@@ -192,7 +195,7 @@ test-unsupported: ## Browsers without WebTransport and WebSocket / an Opus encod
 
 E2E_ALL := ../e2e.mjs voice-e2e.mjs default-voice-e2e.mjs reconnect-e2e.mjs admin-e2e.mjs cert-e2e.mjs \
 	../join-test.mjs ../settings-test.mjs ../status-test.mjs ../unsupported-test.mjs \
-	screenshare-e2e.mjs relay-e2e.mjs update-e2e.mjs
+	screenshare-e2e.mjs relay-e2e.mjs update-e2e.mjs e2ee-e2e.mjs
 
 e2e-all: ## Every browser suite except the speaker recording, each against a fresh server
 	@failed=""; for t in $(E2E_ALL); do \

@@ -32,7 +32,9 @@ import type { EngineEvents, LocalShareState, ShareMode, ShareStats } from '../co
 import type { CaptureIn, CaptureOut } from '../contracts/worklet'
 import { VoiceEncoder } from '../audio/encoder'
 import { SpeakerManager, type SpeakerStatsSnapshot } from '../audio/speakers'
-import type { ShareAudioFrame } from '../net/datagram'
+import { DGRAM_TYPE_SHARE_AUDIO, type ShareAudioFrame } from '../net/datagram'
+import { STREAM_SHARE_AUDIO } from '../e2ee/crypto'
+import type { E2ee } from '../e2ee/e2ee'
 import type { LinkStats, NetSession } from '../net/session'
 import type { VideoRecvStream } from '../net/transport'
 import {
@@ -91,6 +93,8 @@ export interface ShareDebugInfo {
 
 export interface ShareEngineDeps {
   net: NetSession
+  /** Share audio is end-to-end encrypted on stream 32 (docs/e2ee.md). */
+  e2ee: Pick<E2ee, 'seal' | 'open'>
   emit: <K extends keyof EngineEvents>(k: K, e: EngineEvents[K]) => void
   side: (m: ShareSide) => void
   /** Own session (0 when not connected). */
@@ -253,7 +257,10 @@ export class ShareEngine {
 
   onShareAudio(a: ShareAudioFrame): void {
     if (this.d.deafened() || !this.viewers.has(a.sender)) return
-    this.speakers.receive(a.sender, { seq: a.seq, payload: a.opus.slice(), terminator: a.terminator })
+    void this.d.e2ee.open({ type: DGRAM_TYPE_SHARE_AUDIO, context: -1, sender: a.sender, seq: a.seq, terminator: a.terminator, body: a.body }).then((o) => {
+      if (!o || this.d.deafened() || !this.viewers.has(a.sender)) return
+      this.speakers.receive(a.sender, { seq: a.seq, payload: o.opus, terminator: a.terminator })
+    })
   }
 
   /** Deafened: drop buffered share audio. */
@@ -431,7 +438,10 @@ export class ShareEngine {
       bitrate: SHARE_AUDIO_BITRATE,
       ...(max > 0 ? { maxBandwidth: max } : {}),
       onPacket: (p) => {
-        this.d.net.sendShareAudio({ seq: p.seq, terminator: p.terminator, opus: p.payload })
+        const frame = { type: DGRAM_TYPE_SHARE_AUDIO, seq: p.seq, terminator: p.terminator, opus: p.payload as Uint8Array<ArrayBuffer> }
+        void this.d.e2ee.seal(STREAM_SHARE_AUDIO, frame).then((s) => {
+          if (s) this.d.net.sendShareAudio({ seq: p.seq, terminator: p.terminator, body: s.body })
+        })
       },
       onError: (e) => console.warn('engine: share audio encoder', e.message),
     })

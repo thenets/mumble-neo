@@ -1,12 +1,15 @@
-// Voice, ping and share audio datagram codecs (docs/protocol.md sections 5
-// and 9).
+// Voice, ping and share audio datagram codecs (docs/protocol.md sections 5,
+// 9 and 11).
 //
 //   header byte = type << 4 | flags     type 0 voice, 1 ping, 2 share audio; T 0x1, P 0x2
-//   c->s voice: [hdr][target u8][seq u16 BE][pos 3xf32 LE if P][opus]
-//   s->c voice: [hdr][context u8][uvarint sender][seq u16 BE][pos if P][opus]
+//   c->s voice: [hdr][target u8][seq u16 BE][sealed pos 28 if P][body]
+//   s->c voice: [hdr][context u8][uvarint sender][seq u16 BE][sealed pos if P][body]
 //   ping:       [0x10][client_time_us u64 BE]   (9 bytes, echoed)
-//   c->s share audio: [0x20|T][seq u16 BE][opus]
-//   s->c share audio: [0x20|T][uvarint sender][seq u16 BE][opus]
+//   c->s share audio: [0x20|T][seq u16 BE][body]
+//   s->c share audio: [0x20|T][uvarint sender][seq u16 BE][body]
+//
+// The body and the sealed position are end-to-end encrypted (docs/e2ee.md,
+// e2ee/crypto.ts): this module only moves their bytes.
 //
 // Pure module: compiles under the app, worker and worklet projects.
 
@@ -50,11 +53,15 @@ export function contextName(ctx: number): VoiceContextName | undefined {
   return CONTEXT_NAMES[ctx]
 }
 
+/** A positional-audio coordinate in metres (x right, y up, z forward), once decrypted. */
 export interface Position {
   x: number
   y: number
   z: number
 }
+
+/** Bytes of a sealed position (three float32 encrypted, and the tag). */
+export const SEALED_POS_BYTES = 28
 
 /** A c->s voice frame. */
 export interface OutgoingVoice {
@@ -64,8 +71,10 @@ export interface OutgoingVoice {
   seq: number
   /** Last frame of a talk spurt. */
   terminator: boolean
-  pos?: Position
-  opus: Uint8Array
+  /** The sealed position. */
+  pos?: Uint8Array
+  /** The encrypted frame. */
+  body: Uint8Array
 }
 
 /** A s->c voice frame. */
@@ -74,28 +83,19 @@ export interface IncomingVoice {
   sender: number
   seq: number
   terminator: boolean
-  pos?: Position
-  /** A view into the datagram (not a copy). */
-  opus: Uint8Array
+  /** The sealed position, a view into the datagram. */
+  pos?: Uint8Array
+  /** The encrypted frame, a view into the datagram (not a copy). */
+  body: Uint8Array
 }
 
-const POS_BYTES = 12
-
-function writePos(dv: DataView, off: number, p: Position): void {
-  dv.setFloat32(off, p.x, true)
-  dv.setFloat32(off + 4, p.y, true)
-  dv.setFloat32(off + 8, p.z, true)
-}
-
-function readPos(dv: DataView, off: number): Position {
-  return { x: dv.getFloat32(off, true), y: dv.getFloat32(off + 4, true), z: dv.getFloat32(off + 8, true) }
-}
+const POS_BYTES = SEALED_POS_BYTES
 
 function viewOf(b: Uint8Array): DataView {
   return new DataView(b.buffer, b.byteOffset, b.byteLength)
 }
 
-function header(v: { terminator: boolean; pos?: Position | undefined }): number {
+function header(v: { terminator: boolean; pos?: Uint8Array | undefined }): number {
   return (DGRAM_TYPE_VOICE << 4) | (v.terminator ? FLAG_TERMINATOR : 0) | (v.pos ? FLAG_POSITION : 0)
 }
 
@@ -104,14 +104,15 @@ export function encodeClientVoice(v: OutgoingVoice): Uint8Array<ArrayBuffer> {
   if (!Number.isInteger(v.target) || v.target < 0 || v.target > TARGET_LOOPBACK) {
     throw new RangeError(`voice target out of range: ${v.target}`)
   }
+  if (v.pos && v.pos.length !== POS_BYTES) throw new RangeError(`sealed position of ${v.pos.length} bytes`)
   const posLen = v.pos ? POS_BYTES : 0
-  const out = new Uint8Array(4 + posLen + v.opus.length)
+  const out = new Uint8Array(4 + posLen + v.body.length)
   const dv = viewOf(out)
   out[0] = header(v)
   out[1] = v.target
   dv.setUint16(2, v.seq & 0xffff, false)
-  if (v.pos) writePos(dv, 4, v.pos)
-  out.set(v.opus, 4 + posLen)
+  if (v.pos) out.set(v.pos, 4)
+  out.set(v.body, 4 + posLen)
   return out
 }
 
@@ -124,13 +125,13 @@ export function decodeClientVoice(d: Uint8Array): OutgoingVoice | null {
   if (target > TARGET_LOOPBACK) return null
   const dv = viewOf(d)
   let off = 4
-  const out: OutgoingVoice = { target, seq: dv.getUint16(2, false), terminator: (h & FLAG_TERMINATOR) !== 0, opus: d }
+  const out: OutgoingVoice = { target, seq: dv.getUint16(2, false), terminator: (h & FLAG_TERMINATOR) !== 0, body: d }
   if (h & FLAG_POSITION) {
     if (d.length < off + POS_BYTES) return null
-    out.pos = readPos(dv, off)
+    out.pos = d.subarray(off, off + POS_BYTES)
     off += POS_BYTES
   }
-  out.opus = d.subarray(off)
+  out.body = d.subarray(off)
   return out
 }
 
@@ -138,7 +139,7 @@ export function decodeClientVoice(d: Uint8Array): OutgoingVoice | null {
 export function encodeServerVoice(v: IncomingVoice): Uint8Array<ArrayBuffer> {
   const posLen = v.pos ? POS_BYTES : 0
   const sLen = uvarintSize(v.sender)
-  const out = new Uint8Array(2 + sLen + 2 + posLen + v.opus.length)
+  const out = new Uint8Array(2 + sLen + 2 + posLen + v.body.length)
   const dv = viewOf(out)
   out[0] = header(v)
   out[1] = v.context
@@ -146,17 +147,17 @@ export function encodeServerVoice(v: IncomingVoice): Uint8Array<ArrayBuffer> {
   dv.setUint16(off, v.seq & 0xffff, false)
   off += 2
   if (v.pos) {
-    writePos(dv, off, v.pos)
+    out.set(v.pos.subarray(0, POS_BYTES), off)
     off += POS_BYTES
   }
-  out.set(v.opus, off)
+  out.set(v.body, off)
   return out
 }
 
 /**
  * Decode a s->c voice frame. null when it is not a voice datagram, has
  * reserved flags set, an unknown context, a bad sender varint or is
- * truncated. opus is a view into d.
+ * truncated. body and pos are views into d.
  */
 export function decodeServerVoice(d: Uint8Array): IncomingVoice | null {
   if (d.length < 5) return null
@@ -171,13 +172,13 @@ export function decodeServerVoice(d: Uint8Array): IncomingVoice | null {
   const dv = viewOf(d)
   const seq = dv.getUint16(off, false)
   off += 2
-  let pos: Position | undefined
+  let pos: Uint8Array | undefined
   if (h & FLAG_POSITION) {
     if (d.length < off + POS_BYTES) return null
-    pos = readPos(dv, off)
+    pos = d.subarray(off, off + POS_BYTES)
     off += POS_BYTES
   }
-  const out: IncomingVoice = { context, sender: s.value, seq, terminator: (h & FLAG_TERMINATOR) !== 0, opus: d.subarray(off) }
+  const out: IncomingVoice = { context, sender: s.value, seq, terminator: (h & FLAG_TERMINATOR) !== 0, body: d.subarray(off) }
   if (pos) out.pos = pos
   return out
 }
@@ -189,8 +190,8 @@ export interface ShareAudioFrame {
   /** u16, in 10 ms units. */
   seq: number
   terminator: boolean
-  /** A view into the datagram when decoded (not a copy). */
-  opus: Uint8Array
+  /** The encrypted frame; a view into the datagram when decoded (not a copy). */
+  body: Uint8Array
 }
 
 const SHARE_AUDIO_HDR = DGRAM_TYPE_SHARE_AUDIO << 4
@@ -199,10 +200,10 @@ const SHARE_AUDIO_RESERVED = 0x2 | 0x4 | 0x8
 
 /** Encode a c->s share audio frame. */
 export function encodeClientShareAudio(v: Omit<ShareAudioFrame, 'sender'>): Uint8Array<ArrayBuffer> {
-  const out = new Uint8Array(3 + v.opus.length)
+  const out = new Uint8Array(3 + v.body.length)
   out[0] = SHARE_AUDIO_HDR | (v.terminator ? FLAG_TERMINATOR : 0)
   viewOf(out).setUint16(1, v.seq & 0xffff, false)
-  out.set(v.opus, 3)
+  out.set(v.body, 3)
   return out
 }
 
@@ -211,23 +212,23 @@ export function decodeClientShareAudio(d: Uint8Array): ShareAudioFrame | null {
   if (d.length < 3) return null
   const h = d[0]!
   if (h >> 4 !== DGRAM_TYPE_SHARE_AUDIO || h & SHARE_AUDIO_RESERVED) return null
-  return { sender: 0, seq: viewOf(d).getUint16(1, false), terminator: (h & FLAG_TERMINATOR) !== 0, opus: d.subarray(3) }
+  return { sender: 0, seq: viewOf(d).getUint16(1, false), terminator: (h & FLAG_TERMINATOR) !== 0, body: d.subarray(3) }
 }
 
 /** Encode a s->c share audio frame (server side; tests and fakes). */
 export function encodeServerShareAudio(v: ShareAudioFrame): Uint8Array<ArrayBuffer> {
   const sLen = uvarintSize(v.sender)
-  const out = new Uint8Array(1 + sLen + 2 + v.opus.length)
+  const out = new Uint8Array(1 + sLen + 2 + v.body.length)
   out[0] = SHARE_AUDIO_HDR | (v.terminator ? FLAG_TERMINATOR : 0)
   const off = writeUvarint(out, 1, v.sender)
   viewOf(out).setUint16(off, v.seq & 0xffff, false)
-  out.set(v.opus, off + 2)
+  out.set(v.body, off + 2)
   return out
 }
 
 /**
  * Decode a s->c share audio frame. null when it is not type 2, has reserved
- * flags, a bad sender varint or is truncated. opus is a view into d.
+ * flags, a bad sender varint or is truncated. body is a view into d.
  */
 export function decodeServerShareAudio(d: Uint8Array): ShareAudioFrame | null {
   if (d.length < 4) return null
@@ -237,7 +238,7 @@ export function decodeServerShareAudio(d: Uint8Array): ShareAudioFrame | null {
   if (s.size <= 0) return null
   const off = 1 + s.size
   if (d.length < off + 2) return null
-  return { sender: s.value, seq: viewOf(d).getUint16(off, false), terminator: (h & FLAG_TERMINATOR) !== 0, opus: d.subarray(off + 2) }
+  return { sender: s.value, seq: viewOf(d).getUint16(off, false), terminator: (h & FLAG_TERMINATOR) !== 0, body: d.subarray(off + 2) }
 }
 
 export const PING_DATAGRAM_SIZE = 9

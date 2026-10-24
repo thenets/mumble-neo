@@ -250,7 +250,7 @@ func (c *Client) AwaitVideo(t testing.TB, within time.Duration, what string, con
 // SendShareAudio sends one c->s share audio body as a datagram (or on the
 // 0x03 fallback stream when it does not fit or stream is set).
 func (c *Client) SendShareAudio(seq uint16, payload []byte, terminator, stream bool) error {
-	body := (&wire.ShareAudio{Seq: seq, Terminator: terminator, Opus: payload}).AppendClient(nil)
+	body := (&wire.ShareAudio{Seq: seq, Terminator: terminator, Body: payload}).AppendClient(nil)
 	if !stream && !c.opts.NoDatagrams && len(body) <= c.maxDatagram() {
 		if err := c.sess.SendDatagram(body); err == nil {
 			return nil
@@ -295,7 +295,7 @@ func (c *Client) handleShareAudioLocked(b []byte, stream bool) {
 	if !c.screenShare() {
 		c.violations = append(c.violations, "server sent share audio to a client without screen-share-v1")
 	}
-	a.Opus = append([]byte(nil), a.Opus...)
+	a.Body = append([]byte(nil), a.Body...)
 	if len(c.shareAudio) == maxFramesKept {
 		c.shareAudio = append(c.shareAudio[:0], c.shareAudio[1:]...)
 	}

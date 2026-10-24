@@ -162,7 +162,7 @@ func TestPositionalContext(t *testing.T) {
 	setCtx(bob, "game\x00map1")
 	setCtx(carol, "game\x00map2")
 
-	pos := wire.Position{X: 1.5, Y: -2, Z: 3.25}
+	pos := wire.Position{1, 5, 2, 27: 9} // a sealed position: opaque bytes
 	var bobFrame neoclient.AudioFrame
 	deadline := time.Now().Add(5 * time.Second)
 	for n, seq := 0, uint16(0); ; n, seq = n+1, seq+2 {
@@ -219,7 +219,7 @@ func TestVoiceLossAndBandwidth(t *testing.T) {
 	alice := neoclient.Join(t, s.url, s.opts("alice", 1))
 	send := func(seq uint16, term bool) {
 		t.Helper()
-		var payload []byte
+		payload := voiceprobe.Terminator()
 		if !term {
 			payload = voiceprobe.Frame(1, uint32(seq))
 		}

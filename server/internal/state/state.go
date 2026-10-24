@@ -96,7 +96,10 @@ type Join struct {
 	Auth        *pb.Authenticate
 	Fingerprint model.Fingerprint
 	PublicKey   []byte // DER SPKI
-	Addr        netip.Addr
+	// E2eeKey is the verified end-to-end encryption agreement key
+	// (identity_spki filled in), published in the session's UserState.
+	E2eeKey *pb.E2EeKey
+	Addr    netip.Addr
 	// Done receives exactly one JoinResult (buffered by the sender).
 	Done chan<- JoinResult
 }

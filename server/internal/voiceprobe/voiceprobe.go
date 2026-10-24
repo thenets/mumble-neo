@@ -1,10 +1,14 @@
 // Package voiceprobe builds and recognises synthetic frames that stand in for
-// Opus audio.
+// end-to-end encrypted audio.
 //
-// The server never decodes audio: it relays the Opus payload and rewrites only
-// the datagram header (target becomes context + sender). So a recognisable byte pattern injected at one edge arrives intact at
-// the other, and "did the audio cross" becomes a question about bytes rather
-// than about audibility.
+// The server never decodes audio, and since audio is end-to-end encrypted
+// (docs/e2ee.md) it cannot: it relays the body (key id, counter and AES-GCM
+// ciphertext, which it never reads) and rewrites only the datagram header
+// (target becomes context + sender). So a recognisable byte pattern injected
+// at one edge arrives intact at the other, and "did the audio cross" becomes
+// a question about bytes rather than about audibility. Routing tests send
+// these frames as bodies; the server checks only that a body is the size of
+// an encrypted frame, which Size is.
 //
 // That matters because an audio decoder is a *hiding* failure mode. It
 // conceals corruption behind a plausible-sounding result, so a test that only
@@ -13,24 +17,24 @@
 //
 // The pattern is:
 //
-//	byte 0     Opus table of contents, declaring one 20 ms frame
+//	byte 0     a marker byte (once an Opus table of contents)
 //	byte 1     peer id, so every frame names who produced it
 //	bytes 2-5  sender's sequence counter, little endian, free to vary
 //	bytes 6..  filler, which must match exactly
-//
-// The table of contents byte is there because the server reads it (frame
-// duration, for bandwidth accounting) and voice seq counts 10 ms units that a
-// 20 ms frame advances by 2, so a stand-in that said "10 ms" while claiming to be a 20 ms frame
-// would have the whole suite run with a counter half the speed it claims to test.
 //
 // One definition lives here so the verification CLI and the test suite cannot
 // drift apart and end up proving different things.
 package voiceprobe
 
-import "encoding/binary"
+import (
+	"encoding/binary"
 
-// Size is the frame length. It stands in for a 20 ms Opus frame at a plausible
-// bitrate, and it is comfortably inside the 1000-byte voice datagram limit
+	"github.com/mumble-neo/server/internal/e2ee"
+)
+
+// Size is the frame length. It stands in for an encrypted 20 ms frame at a
+// plausible bitrate (at least the 24-byte minimum body, docs/e2ee.md), and it
+// is comfortably inside the 1000-byte voice datagram limit
 // (wire.MaxVoiceDatagram), so it never needs the fallback stream.
 const Size = 48
 
@@ -41,10 +45,8 @@ const (
 	fillerStart = 6
 	filler      = 0x5A
 
-	// toc is Opus configuration 19 with no frame count: one CELT NB frame of 20 ms
-	// (RFC 6716 table 2; configuration 11 is SILK WB 60 ms, which the voice
-	// router rejects). A single 20 ms frame is the only packet duration the
-	// router relays, and what the web client's encoder produces.
+	// toc is the marker byte: Opus configuration 19 with no frame count, as
+	// the stand-in was when the server still read the TOC.
 	toc = 19<<3 | 0
 )
 
@@ -126,3 +128,12 @@ func itoa(v uint32) string {
 	}
 	return string(buf[i:])
 }
+
+// TerminatorSize is the body of an encrypted terminator: key id, counter and
+// the tag of an empty packet (docs/e2ee.md section 3.1).
+const TerminatorSize = e2ee.MinBody
+
+// Terminator stands in for an encrypted terminator's body. It is not a
+// probe frame (ID reports ok=false), so it never satisfies an assertion that
+// audio crossed.
+func Terminator() []byte { return make([]byte, TerminatorSize) }

@@ -8,7 +8,7 @@ import (
 )
 
 func vdg(seq uint16, term bool, size int) []byte {
-	v := wire.ClientVoice{Seq: seq, Terminator: term, Opus: make([]byte, max(0, size-4))}
+	v := wire.ClientVoice{Seq: seq, Terminator: term, Body: make([]byte, max(0, size-4))}
 	return v.AppendTo(nil)
 }
 

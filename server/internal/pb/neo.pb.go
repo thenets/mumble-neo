@@ -1,4 +1,4 @@
-// mumble-neo wire protocol, version 1.
+// mumble-neo wire protocol, version 2 (end-to-end encrypted audio, docs/e2ee.md).
 //
 // This file is the authoritative contract between the Go server and the web
 // client. docs/protocol.md is its human-readable companion: it describes the
@@ -476,6 +476,8 @@ type ClientMessage struct {
 	//	*ClientMessage_ScreenShareUpdate
 	//	*ClientMessage_ScreenShareStop
 	//	*ClientMessage_ScreenShareWatch
+	//	*ClientMessage_SenderKeys
+	//	*ClientMessage_KeyRequest
 	Msg           isClientMessage_Msg `protobuf_oneof:"msg"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -786,6 +788,24 @@ func (x *ClientMessage) GetScreenShareWatch() *ScreenShareWatch {
 	return nil
 }
 
+func (x *ClientMessage) GetSenderKeys() *E2EeSenderKeys {
+	if x != nil {
+		if x, ok := x.Msg.(*ClientMessage_SenderKeys); ok {
+			return x.SenderKeys
+		}
+	}
+	return nil
+}
+
+func (x *ClientMessage) GetKeyRequest() *E2EeKeyRequest {
+	if x != nil {
+		if x, ok := x.Msg.(*ClientMessage_KeyRequest); ok {
+			return x.KeyRequest
+		}
+	}
+	return nil
+}
+
 type isClientMessage_Msg interface {
 	isClientMessage_Msg()
 }
@@ -936,6 +956,17 @@ type ClientMessage_ScreenShareWatch struct {
 	ScreenShareWatch *ScreenShareWatch `protobuf:"bytes,83,opt,name=screen_share_watch,json=screenShareWatch,proto3,oneof"`
 }
 
+type ClientMessage_SenderKeys struct {
+	// End-to-end encrypted audio (docs/e2ee.md).
+	// Hand a new sender key to its audience, wrapped per recipient. Reply: Result.
+	SenderKeys *E2EeSenderKeys `protobuf:"bytes,90,opt,name=sender_keys,json=senderKeys,proto3,oneof"`
+}
+
+type ClientMessage_KeyRequest struct {
+	// Ask a sender to re-send its current keys to you. Reply: Result.
+	KeyRequest *E2EeKeyRequest `protobuf:"bytes,91,opt,name=key_request,json=keyRequest,proto3,oneof"`
+}
+
 func (*ClientMessage_Hello) isClientMessage_Msg() {}
 
 func (*ClientMessage_Authenticate) isClientMessage_Msg() {}
@@ -994,6 +1025,10 @@ func (*ClientMessage_ScreenShareStop) isClientMessage_Msg() {}
 
 func (*ClientMessage_ScreenShareWatch) isClientMessage_Msg() {}
 
+func (*ClientMessage_SenderKeys) isClientMessage_Msg() {}
+
+func (*ClientMessage_KeyRequest) isClientMessage_Msg() {}
+
 // ServerMessage is every message the server sends on the control stream.
 type ServerMessage struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -1029,6 +1064,8 @@ type ServerMessage struct {
 	//	*ServerMessage_PluginData
 	//	*ServerMessage_ScreenShareStarted
 	//	*ServerMessage_KeyframeRequest
+	//	*ServerMessage_SenderKey
+	//	*ServerMessage_KeyRequest
 	Msg           isServerMessage_Msg `protobuf_oneof:"msg"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1283,6 +1320,24 @@ func (x *ServerMessage) GetKeyframeRequest() *KeyframeRequest {
 	return nil
 }
 
+func (x *ServerMessage) GetSenderKey() *E2EeSenderKey {
+	if x != nil {
+		if x, ok := x.Msg.(*ServerMessage_SenderKey); ok {
+			return x.SenderKey
+		}
+	}
+	return nil
+}
+
+func (x *ServerMessage) GetKeyRequest() *E2EeKeyRequest {
+	if x != nil {
+		if x, ok := x.Msg.(*ServerMessage_KeyRequest); ok {
+			return x.KeyRequest
+		}
+	}
+	return nil
+}
+
 type isServerMessage_Msg interface {
 	isServerMessage_Msg()
 }
@@ -1397,6 +1452,17 @@ type ServerMessage_KeyframeRequest struct {
 	KeyframeRequest *KeyframeRequest `protobuf:"bytes,81,opt,name=keyframe_request,json=keyframeRequest,proto3,oneof"`
 }
 
+type ServerMessage_SenderKey struct {
+	// End-to-end encrypted audio (docs/e2ee.md).
+	// Another session's sender key, wrapped for you.
+	SenderKey *E2EeSenderKey `protobuf:"bytes,90,opt,name=sender_key,json=senderKey,proto3,oneof"`
+}
+
+type ServerMessage_KeyRequest struct {
+	// A session asks you for your current keys (session = the requester).
+	KeyRequest *E2EeKeyRequest `protobuf:"bytes,91,opt,name=key_request,json=keyRequest,proto3,oneof"`
+}
+
 func (*ServerMessage_ServerHello) isServerMessage_Msg() {}
 
 func (*ServerMessage_Reject) isServerMessage_Msg() {}
@@ -1441,11 +1507,15 @@ func (*ServerMessage_ScreenShareStarted) isServerMessage_Msg() {}
 
 func (*ServerMessage_KeyframeRequest) isServerMessage_Msg() {}
 
+func (*ServerMessage_SenderKey) isServerMessage_Msg() {}
+
+func (*ServerMessage_KeyRequest) isServerMessage_Msg() {}
+
 // Hello is the first message on the control stream (deadline 5 s after the
 // session opens).
 type Hello struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Protocol major version; must be 1.
+	// Protocol major version; must be 2.
 	ProtoMajor uint32 `protobuf:"varint,1,opt,name=proto_major,json=protoMajor,proto3" json:"proto_major,omitempty"`
 	// Protocol minor version; informational.
 	ProtoMinor uint32 `protobuf:"varint,2,opt,name=proto_minor,json=protoMinor,proto3" json:"proto_minor,omitempty"`
@@ -1548,7 +1618,7 @@ func (x *Hello) GetCapabilities() []string {
 // ServerHello answers Hello and carries the challenge to sign.
 type ServerHello struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Protocol major version the server speaks (1).
+	// Protocol major version the server speaks (2).
 	ProtoMajor uint32 `protobuf:"varint,1,opt,name=proto_major,json=protoMajor,proto3" json:"proto_major,omitempty"`
 	// Protocol minor version the server speaks.
 	ProtoMinor uint32 `protobuf:"varint,2,opt,name=proto_minor,json=protoMinor,proto3" json:"proto_minor,omitempty"`
@@ -1656,7 +1726,11 @@ type Authenticate struct {
 	// One-time admin bootstrap token; registers this identity into root's admin group.
 	AdminBootstrapToken string `protobuf:"bytes,7,opt,name=admin_bootstrap_token,json=adminBootstrapToken,proto3" json:"admin_bootstrap_token,omitempty"`
 	// A KeyLinkCode.code from another session; adds this key to that account.
-	KeyLinkCode   string `protobuf:"bytes,8,opt,name=key_link_code,json=keyLinkCode,proto3" json:"key_link_code,omitempty"`
+	KeyLinkCode string `protobuf:"bytes,8,opt,name=key_link_code,json=keyLinkCode,proto3" json:"key_link_code,omitempty"`
+	// This connection's end-to-end encryption agreement key, signed by the
+	// identity key (docs/e2ee.md section 2.1). Required: a missing or invalid
+	// one is REJECT_REASON_BAD_SIGNATURE. identity_spki is left empty here.
+	E2EeKey       *E2EeKey `protobuf:"bytes,9,opt,name=e2ee_key,json=e2eeKey,proto3" json:"e2ee_key,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1747,6 +1821,81 @@ func (x *Authenticate) GetKeyLinkCode() string {
 	return ""
 }
 
+func (x *Authenticate) GetE2EeKey() *E2EeKey {
+	if x != nil {
+		return x.E2EeKey
+	}
+	return nil
+}
+
+// E2eeKey is a session's end-to-end encryption agreement key (docs/e2ee.md
+// section 2.1): a P-256 ECDH public key made for one connection, signed by
+// the session's identity key.
+type E2EeKey struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Uncompressed P-256 point (65 bytes: 0x04 || X || Y).
+	DhPublic []byte `protobuf:"bytes,1,opt,name=dh_public,json=dhPublic,proto3" json:"dh_public,omitempty"`
+	// ECDSA P-256 / SHA-256 signature (P1363 r||s, 64 bytes) by the identity
+	// key over the key transcript.
+	Signature []byte `protobuf:"bytes,2,opt,name=signature,proto3" json:"signature,omitempty"`
+	// The identity key that signed (DER SPKI); its SHA-256 is
+	// UserState.fingerprint. Filled in by the server in UserState.
+	IdentitySpki  []byte `protobuf:"bytes,3,opt,name=identity_spki,json=identitySpki,proto3" json:"identity_spki,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *E2EeKey) Reset() {
+	*x = E2EeKey{}
+	mi := &file_neo_v1_neo_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *E2EeKey) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*E2EeKey) ProtoMessage() {}
+
+func (x *E2EeKey) ProtoReflect() protoreflect.Message {
+	mi := &file_neo_v1_neo_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use E2EeKey.ProtoReflect.Descriptor instead.
+func (*E2EeKey) Descriptor() ([]byte, []int) {
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *E2EeKey) GetDhPublic() []byte {
+	if x != nil {
+		return x.DhPublic
+	}
+	return nil
+}
+
+func (x *E2EeKey) GetSignature() []byte {
+	if x != nil {
+		return x.Signature
+	}
+	return nil
+}
+
+func (x *E2EeKey) GetIdentitySpki() []byte {
+	if x != nil {
+		return x.IdentitySpki
+	}
+	return nil
+}
+
 // Reject ends a failed handshake.
 type Reject struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -1762,7 +1911,7 @@ type Reject struct {
 
 func (x *Reject) Reset() {
 	*x = Reject{}
-	mi := &file_neo_v1_neo_proto_msgTypes[5]
+	mi := &file_neo_v1_neo_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1774,7 +1923,7 @@ func (x *Reject) String() string {
 func (*Reject) ProtoMessage() {}
 
 func (x *Reject) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[5]
+	mi := &file_neo_v1_neo_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1787,7 +1936,7 @@ func (x *Reject) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Reject.ProtoReflect.Descriptor instead.
 func (*Reject) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{5}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *Reject) GetReason() RejectReason {
@@ -1860,7 +2009,7 @@ type ServerConfig struct {
 
 func (x *ServerConfig) Reset() {
 	*x = ServerConfig{}
-	mi := &file_neo_v1_neo_proto_msgTypes[6]
+	mi := &file_neo_v1_neo_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1872,7 +2021,7 @@ func (x *ServerConfig) String() string {
 func (*ServerConfig) ProtoMessage() {}
 
 func (x *ServerConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[6]
+	mi := &file_neo_v1_neo_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1885,7 +2034,7 @@ func (x *ServerConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ServerConfig.ProtoReflect.Descriptor instead.
 func (*ServerConfig) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{6}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *ServerConfig) GetServerName() string {
@@ -2053,7 +2202,7 @@ type ScreenShareConfig struct {
 
 func (x *ScreenShareConfig) Reset() {
 	*x = ScreenShareConfig{}
-	mi := &file_neo_v1_neo_proto_msgTypes[7]
+	mi := &file_neo_v1_neo_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2065,7 +2214,7 @@ func (x *ScreenShareConfig) String() string {
 func (*ScreenShareConfig) ProtoMessage() {}
 
 func (x *ScreenShareConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[7]
+	mi := &file_neo_v1_neo_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2078,7 +2227,7 @@ func (x *ScreenShareConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ScreenShareConfig.ProtoReflect.Descriptor instead.
 func (*ScreenShareConfig) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{7}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *ScreenShareConfig) GetEnabled() bool {
@@ -2152,7 +2301,7 @@ type ServerSync struct {
 
 func (x *ServerSync) Reset() {
 	*x = ServerSync{}
-	mi := &file_neo_v1_neo_proto_msgTypes[8]
+	mi := &file_neo_v1_neo_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2164,7 +2313,7 @@ func (x *ServerSync) String() string {
 func (*ServerSync) ProtoMessage() {}
 
 func (x *ServerSync) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[8]
+	mi := &file_neo_v1_neo_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2177,7 +2326,7 @@ func (x *ServerSync) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ServerSync.ProtoReflect.Descriptor instead.
 func (*ServerSync) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{8}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *ServerSync) GetSession() uint32 {
@@ -2240,7 +2389,7 @@ type ChannelState struct {
 
 func (x *ChannelState) Reset() {
 	*x = ChannelState{}
-	mi := &file_neo_v1_neo_proto_msgTypes[9]
+	mi := &file_neo_v1_neo_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2252,7 +2401,7 @@ func (x *ChannelState) String() string {
 func (*ChannelState) ProtoMessage() {}
 
 func (x *ChannelState) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[9]
+	mi := &file_neo_v1_neo_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2265,7 +2414,7 @@ func (x *ChannelState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChannelState.ProtoReflect.Descriptor instead.
 func (*ChannelState) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{9}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *ChannelState) GetChannelId() uint32 {
@@ -2388,7 +2537,7 @@ type ChannelCreate struct {
 
 func (x *ChannelCreate) Reset() {
 	*x = ChannelCreate{}
-	mi := &file_neo_v1_neo_proto_msgTypes[10]
+	mi := &file_neo_v1_neo_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2400,7 +2549,7 @@ func (x *ChannelCreate) String() string {
 func (*ChannelCreate) ProtoMessage() {}
 
 func (x *ChannelCreate) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[10]
+	mi := &file_neo_v1_neo_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2413,7 +2562,7 @@ func (x *ChannelCreate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChannelCreate.ProtoReflect.Descriptor instead.
 func (*ChannelCreate) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{10}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *ChannelCreate) GetParent() uint32 {
@@ -2485,7 +2634,7 @@ type ChannelUpdate struct {
 
 func (x *ChannelUpdate) Reset() {
 	*x = ChannelUpdate{}
-	mi := &file_neo_v1_neo_proto_msgTypes[11]
+	mi := &file_neo_v1_neo_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2497,7 +2646,7 @@ func (x *ChannelUpdate) String() string {
 func (*ChannelUpdate) ProtoMessage() {}
 
 func (x *ChannelUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[11]
+	mi := &file_neo_v1_neo_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2510,7 +2659,7 @@ func (x *ChannelUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChannelUpdate.ProtoReflect.Descriptor instead.
 func (*ChannelUpdate) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{11}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *ChannelUpdate) GetChannelId() uint32 {
@@ -2581,7 +2730,7 @@ type ChannelRemove struct {
 
 func (x *ChannelRemove) Reset() {
 	*x = ChannelRemove{}
-	mi := &file_neo_v1_neo_proto_msgTypes[12]
+	mi := &file_neo_v1_neo_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2593,7 +2742,7 @@ func (x *ChannelRemove) String() string {
 func (*ChannelRemove) ProtoMessage() {}
 
 func (x *ChannelRemove) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[12]
+	mi := &file_neo_v1_neo_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2606,7 +2755,7 @@ func (x *ChannelRemove) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChannelRemove.ProtoReflect.Descriptor instead.
 func (*ChannelRemove) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{12}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *ChannelRemove) GetChannelId() uint32 {
@@ -2629,7 +2778,7 @@ type ChannelRemoved struct {
 
 func (x *ChannelRemoved) Reset() {
 	*x = ChannelRemoved{}
-	mi := &file_neo_v1_neo_proto_msgTypes[13]
+	mi := &file_neo_v1_neo_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2641,7 +2790,7 @@ func (x *ChannelRemoved) String() string {
 func (*ChannelRemoved) ProtoMessage() {}
 
 func (x *ChannelRemoved) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[13]
+	mi := &file_neo_v1_neo_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2654,7 +2803,7 @@ func (x *ChannelRemoved) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChannelRemoved.ProtoReflect.Descriptor instead.
 func (*ChannelRemoved) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{13}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *ChannelRemoved) GetChannelId() uint32 {
@@ -2721,14 +2870,17 @@ type UserState struct {
 	// The user's screen share. In the snapshot / join: set only while sharing.
 	// In a delta: set when it starts or changes; set with share_id 0 when it
 	// ends.
-	ScreenShare   *ScreenShareInfo `protobuf:"bytes,22,opt,name=screen_share,json=screenShare,proto3,oneof" json:"screen_share,omitempty"`
+	ScreenShare *ScreenShareInfo `protobuf:"bytes,22,opt,name=screen_share,json=screenShare,proto3,oneof" json:"screen_share,omitempty"`
+	// The session's end-to-end encryption agreement key (docs/e2ee.md). Set in
+	// the snapshot and when the user joins; never changes for a session.
+	E2EeKey       *E2EeKey `protobuf:"bytes,23,opt,name=e2ee_key,json=e2eeKey,proto3,oneof" json:"e2ee_key,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *UserState) Reset() {
 	*x = UserState{}
-	mi := &file_neo_v1_neo_proto_msgTypes[14]
+	mi := &file_neo_v1_neo_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2740,7 +2892,7 @@ func (x *UserState) String() string {
 func (*UserState) ProtoMessage() {}
 
 func (x *UserState) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[14]
+	mi := &file_neo_v1_neo_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2753,7 +2905,7 @@ func (x *UserState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UserState.ProtoReflect.Descriptor instead.
 func (*UserState) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{14}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *UserState) GetSession() uint32 {
@@ -2910,6 +3062,13 @@ func (x *UserState) GetScreenShare() *ScreenShareInfo {
 	return nil
 }
 
+func (x *UserState) GetE2EeKey() *E2EeKey {
+	if x != nil {
+		return x.E2EeKey
+	}
+	return nil
+}
+
 // ScreenShareInfo describes a live screen share.
 type ScreenShareInfo struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -2933,7 +3092,7 @@ type ScreenShareInfo struct {
 
 func (x *ScreenShareInfo) Reset() {
 	*x = ScreenShareInfo{}
-	mi := &file_neo_v1_neo_proto_msgTypes[15]
+	mi := &file_neo_v1_neo_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2945,7 +3104,7 @@ func (x *ScreenShareInfo) String() string {
 func (*ScreenShareInfo) ProtoMessage() {}
 
 func (x *ScreenShareInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[15]
+	mi := &file_neo_v1_neo_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2958,7 +3117,7 @@ func (x *ScreenShareInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ScreenShareInfo.ProtoReflect.Descriptor instead.
 func (*ScreenShareInfo) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{15}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *ScreenShareInfo) GetShareId() uint32 {
@@ -3056,7 +3215,7 @@ type UserStateChange struct {
 
 func (x *UserStateChange) Reset() {
 	*x = UserStateChange{}
-	mi := &file_neo_v1_neo_proto_msgTypes[16]
+	mi := &file_neo_v1_neo_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3068,7 +3227,7 @@ func (x *UserStateChange) String() string {
 func (*UserStateChange) ProtoMessage() {}
 
 func (x *UserStateChange) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[16]
+	mi := &file_neo_v1_neo_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3081,7 +3240,7 @@ func (x *UserStateChange) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UserStateChange.ProtoReflect.Descriptor instead.
 func (*UserStateChange) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{16}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *UserStateChange) GetSession() uint32 {
@@ -3213,7 +3372,7 @@ type UserRemoved struct {
 
 func (x *UserRemoved) Reset() {
 	*x = UserRemoved{}
-	mi := &file_neo_v1_neo_proto_msgTypes[17]
+	mi := &file_neo_v1_neo_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3225,7 +3384,7 @@ func (x *UserRemoved) String() string {
 func (*UserRemoved) ProtoMessage() {}
 
 func (x *UserRemoved) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[17]
+	mi := &file_neo_v1_neo_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3238,7 +3397,7 @@ func (x *UserRemoved) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UserRemoved.ProtoReflect.Descriptor instead.
 func (*UserRemoved) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{17}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *UserRemoved) GetSession() uint32 {
@@ -3289,7 +3448,7 @@ type TextMessageSend struct {
 
 func (x *TextMessageSend) Reset() {
 	*x = TextMessageSend{}
-	mi := &file_neo_v1_neo_proto_msgTypes[18]
+	mi := &file_neo_v1_neo_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3301,7 +3460,7 @@ func (x *TextMessageSend) String() string {
 func (*TextMessageSend) ProtoMessage() {}
 
 func (x *TextMessageSend) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[18]
+	mi := &file_neo_v1_neo_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3314,7 +3473,7 @@ func (x *TextMessageSend) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TextMessageSend.ProtoReflect.Descriptor instead.
 func (*TextMessageSend) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{18}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *TextMessageSend) GetSessions() []uint32 {
@@ -3373,7 +3532,7 @@ type TextMessage struct {
 
 func (x *TextMessage) Reset() {
 	*x = TextMessage{}
-	mi := &file_neo_v1_neo_proto_msgTypes[19]
+	mi := &file_neo_v1_neo_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3385,7 +3544,7 @@ func (x *TextMessage) String() string {
 func (*TextMessage) ProtoMessage() {}
 
 func (x *TextMessage) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[19]
+	mi := &file_neo_v1_neo_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3398,7 +3557,7 @@ func (x *TextMessage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TextMessage.ProtoReflect.Descriptor instead.
 func (*TextMessage) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{19}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *TextMessage) GetActor() uint32 {
@@ -3458,7 +3617,7 @@ type VoiceTargetSet struct {
 
 func (x *VoiceTargetSet) Reset() {
 	*x = VoiceTargetSet{}
-	mi := &file_neo_v1_neo_proto_msgTypes[20]
+	mi := &file_neo_v1_neo_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3470,7 +3629,7 @@ func (x *VoiceTargetSet) String() string {
 func (*VoiceTargetSet) ProtoMessage() {}
 
 func (x *VoiceTargetSet) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[20]
+	mi := &file_neo_v1_neo_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3483,7 +3642,7 @@ func (x *VoiceTargetSet) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VoiceTargetSet.ProtoReflect.Descriptor instead.
 func (*VoiceTargetSet) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{20}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *VoiceTargetSet) GetId() uint32 {
@@ -3511,7 +3670,7 @@ type PermissionQuery struct {
 
 func (x *PermissionQuery) Reset() {
 	*x = PermissionQuery{}
-	mi := &file_neo_v1_neo_proto_msgTypes[21]
+	mi := &file_neo_v1_neo_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3523,7 +3682,7 @@ func (x *PermissionQuery) String() string {
 func (*PermissionQuery) ProtoMessage() {}
 
 func (x *PermissionQuery) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[21]
+	mi := &file_neo_v1_neo_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3536,7 +3695,7 @@ func (x *PermissionQuery) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PermissionQuery.ProtoReflect.Descriptor instead.
 func (*PermissionQuery) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{21}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *PermissionQuery) GetChannelId() uint32 {
@@ -3561,7 +3720,7 @@ type PermissionInfo struct {
 
 func (x *PermissionInfo) Reset() {
 	*x = PermissionInfo{}
-	mi := &file_neo_v1_neo_proto_msgTypes[22]
+	mi := &file_neo_v1_neo_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3573,7 +3732,7 @@ func (x *PermissionInfo) String() string {
 func (*PermissionInfo) ProtoMessage() {}
 
 func (x *PermissionInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[22]
+	mi := &file_neo_v1_neo_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3586,7 +3745,7 @@ func (x *PermissionInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PermissionInfo.ProtoReflect.Descriptor instead.
 func (*PermissionInfo) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{22}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *PermissionInfo) GetChannelId() uint32 {
@@ -3633,7 +3792,7 @@ type Group struct {
 
 func (x *Group) Reset() {
 	*x = Group{}
-	mi := &file_neo_v1_neo_proto_msgTypes[23]
+	mi := &file_neo_v1_neo_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3645,7 +3804,7 @@ func (x *Group) String() string {
 func (*Group) ProtoMessage() {}
 
 func (x *Group) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[23]
+	mi := &file_neo_v1_neo_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3658,7 +3817,7 @@ func (x *Group) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Group.ProtoReflect.Descriptor instead.
 func (*Group) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{23}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *Group) GetName() string {
@@ -3733,7 +3892,7 @@ type AclEntry struct {
 
 func (x *AclEntry) Reset() {
 	*x = AclEntry{}
-	mi := &file_neo_v1_neo_proto_msgTypes[24]
+	mi := &file_neo_v1_neo_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3745,7 +3904,7 @@ func (x *AclEntry) String() string {
 func (*AclEntry) ProtoMessage() {}
 
 func (x *AclEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[24]
+	mi := &file_neo_v1_neo_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3758,7 +3917,7 @@ func (x *AclEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AclEntry.ProtoReflect.Descriptor instead.
 func (*AclEntry) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{24}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *AclEntry) GetApplyHere() bool {
@@ -3821,7 +3980,7 @@ type AclGet struct {
 
 func (x *AclGet) Reset() {
 	*x = AclGet{}
-	mi := &file_neo_v1_neo_proto_msgTypes[25]
+	mi := &file_neo_v1_neo_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3833,7 +3992,7 @@ func (x *AclGet) String() string {
 func (*AclGet) ProtoMessage() {}
 
 func (x *AclGet) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[25]
+	mi := &file_neo_v1_neo_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3846,7 +4005,7 @@ func (x *AclGet) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AclGet.ProtoReflect.Descriptor instead.
 func (*AclGet) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{25}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *AclGet) GetChannelId() uint32 {
@@ -3873,7 +4032,7 @@ type AclState struct {
 
 func (x *AclState) Reset() {
 	*x = AclState{}
-	mi := &file_neo_v1_neo_proto_msgTypes[26]
+	mi := &file_neo_v1_neo_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3885,7 +4044,7 @@ func (x *AclState) String() string {
 func (*AclState) ProtoMessage() {}
 
 func (x *AclState) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[26]
+	mi := &file_neo_v1_neo_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3898,7 +4057,7 @@ func (x *AclState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AclState.ProtoReflect.Descriptor instead.
 func (*AclState) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{26}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *AclState) GetChannelId() uint32 {
@@ -3947,7 +4106,7 @@ type AclSet struct {
 
 func (x *AclSet) Reset() {
 	*x = AclSet{}
-	mi := &file_neo_v1_neo_proto_msgTypes[27]
+	mi := &file_neo_v1_neo_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3959,7 +4118,7 @@ func (x *AclSet) String() string {
 func (*AclSet) ProtoMessage() {}
 
 func (x *AclSet) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[27]
+	mi := &file_neo_v1_neo_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3972,7 +4131,7 @@ func (x *AclSet) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AclSet.ProtoReflect.Descriptor instead.
 func (*AclSet) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{27}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *AclSet) GetChannelId() uint32 {
@@ -4017,7 +4176,7 @@ type QueryUsers struct {
 
 func (x *QueryUsers) Reset() {
 	*x = QueryUsers{}
-	mi := &file_neo_v1_neo_proto_msgTypes[28]
+	mi := &file_neo_v1_neo_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4029,7 +4188,7 @@ func (x *QueryUsers) String() string {
 func (*QueryUsers) ProtoMessage() {}
 
 func (x *QueryUsers) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[28]
+	mi := &file_neo_v1_neo_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4042,7 +4201,7 @@ func (x *QueryUsers) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryUsers.ProtoReflect.Descriptor instead.
 func (*QueryUsers) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{28}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *QueryUsers) GetIds() []uint32 {
@@ -4072,7 +4231,7 @@ type QueryUsersResult struct {
 
 func (x *QueryUsersResult) Reset() {
 	*x = QueryUsersResult{}
-	mi := &file_neo_v1_neo_proto_msgTypes[29]
+	mi := &file_neo_v1_neo_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4084,7 +4243,7 @@ func (x *QueryUsersResult) String() string {
 func (*QueryUsersResult) ProtoMessage() {}
 
 func (x *QueryUsersResult) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[29]
+	mi := &file_neo_v1_neo_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4097,7 +4256,7 @@ func (x *QueryUsersResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryUsersResult.ProtoReflect.Descriptor instead.
 func (*QueryUsersResult) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{29}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *QueryUsersResult) GetIds() []uint32 {
@@ -4131,7 +4290,7 @@ type Kick struct {
 
 func (x *Kick) Reset() {
 	*x = Kick{}
-	mi := &file_neo_v1_neo_proto_msgTypes[30]
+	mi := &file_neo_v1_neo_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4143,7 +4302,7 @@ func (x *Kick) String() string {
 func (*Kick) ProtoMessage() {}
 
 func (x *Kick) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[30]
+	mi := &file_neo_v1_neo_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4156,7 +4315,7 @@ func (x *Kick) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Kick.ProtoReflect.Descriptor instead.
 func (*Kick) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{30}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *Kick) GetSession() uint32 {
@@ -4210,7 +4369,7 @@ type Ban struct {
 
 func (x *Ban) Reset() {
 	*x = Ban{}
-	mi := &file_neo_v1_neo_proto_msgTypes[31]
+	mi := &file_neo_v1_neo_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4222,7 +4381,7 @@ func (x *Ban) String() string {
 func (*Ban) ProtoMessage() {}
 
 func (x *Ban) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[31]
+	mi := &file_neo_v1_neo_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4235,7 +4394,7 @@ func (x *Ban) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Ban.ProtoReflect.Descriptor instead.
 func (*Ban) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{31}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *Ban) GetAddress() []byte {
@@ -4296,7 +4455,7 @@ type BanListGet struct {
 
 func (x *BanListGet) Reset() {
 	*x = BanListGet{}
-	mi := &file_neo_v1_neo_proto_msgTypes[32]
+	mi := &file_neo_v1_neo_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4308,7 +4467,7 @@ func (x *BanListGet) String() string {
 func (*BanListGet) ProtoMessage() {}
 
 func (x *BanListGet) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[32]
+	mi := &file_neo_v1_neo_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4321,7 +4480,7 @@ func (x *BanListGet) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BanListGet.ProtoReflect.Descriptor instead.
 func (*BanListGet) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{32}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{33}
 }
 
 // BanListSet replaces the ban list (needs Ban). Reply: Result.
@@ -4335,7 +4494,7 @@ type BanListSet struct {
 
 func (x *BanListSet) Reset() {
 	*x = BanListSet{}
-	mi := &file_neo_v1_neo_proto_msgTypes[33]
+	mi := &file_neo_v1_neo_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4347,7 +4506,7 @@ func (x *BanListSet) String() string {
 func (*BanListSet) ProtoMessage() {}
 
 func (x *BanListSet) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[33]
+	mi := &file_neo_v1_neo_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4360,7 +4519,7 @@ func (x *BanListSet) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BanListSet.ProtoReflect.Descriptor instead.
 func (*BanListSet) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{33}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *BanListSet) GetBans() []*Ban {
@@ -4381,7 +4540,7 @@ type BanList struct {
 
 func (x *BanList) Reset() {
 	*x = BanList{}
-	mi := &file_neo_v1_neo_proto_msgTypes[34]
+	mi := &file_neo_v1_neo_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4393,7 +4552,7 @@ func (x *BanList) String() string {
 func (*BanList) ProtoMessage() {}
 
 func (x *BanList) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[34]
+	mi := &file_neo_v1_neo_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4406,7 +4565,7 @@ func (x *BanList) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BanList.ProtoReflect.Descriptor instead.
 func (*BanList) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{34}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *BanList) GetBans() []*Ban {
@@ -4429,7 +4588,7 @@ type RegisterUser struct {
 
 func (x *RegisterUser) Reset() {
 	*x = RegisterUser{}
-	mi := &file_neo_v1_neo_proto_msgTypes[35]
+	mi := &file_neo_v1_neo_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4441,7 +4600,7 @@ func (x *RegisterUser) String() string {
 func (*RegisterUser) ProtoMessage() {}
 
 func (x *RegisterUser) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[35]
+	mi := &file_neo_v1_neo_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4454,7 +4613,7 @@ func (x *RegisterUser) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RegisterUser.ProtoReflect.Descriptor instead.
 func (*RegisterUser) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{35}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *RegisterUser) GetSession() uint32 {
@@ -4473,7 +4632,7 @@ type UserListGet struct {
 
 func (x *UserListGet) Reset() {
 	*x = UserListGet{}
-	mi := &file_neo_v1_neo_proto_msgTypes[36]
+	mi := &file_neo_v1_neo_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4485,7 +4644,7 @@ func (x *UserListGet) String() string {
 func (*UserListGet) ProtoMessage() {}
 
 func (x *UserListGet) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[36]
+	mi := &file_neo_v1_neo_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4498,7 +4657,7 @@ func (x *UserListGet) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UserListGet.ProtoReflect.Descriptor instead.
 func (*UserListGet) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{36}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{37}
 }
 
 // UserList is the list of registered users.
@@ -4512,7 +4671,7 @@ type UserList struct {
 
 func (x *UserList) Reset() {
 	*x = UserList{}
-	mi := &file_neo_v1_neo_proto_msgTypes[37]
+	mi := &file_neo_v1_neo_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4524,7 +4683,7 @@ func (x *UserList) String() string {
 func (*UserList) ProtoMessage() {}
 
 func (x *UserList) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[37]
+	mi := &file_neo_v1_neo_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4537,7 +4696,7 @@ func (x *UserList) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UserList.ProtoReflect.Descriptor instead.
 func (*UserList) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{37}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *UserList) GetUsers() []*UserList_Entry {
@@ -4562,7 +4721,7 @@ type UserListUpdate struct {
 
 func (x *UserListUpdate) Reset() {
 	*x = UserListUpdate{}
-	mi := &file_neo_v1_neo_proto_msgTypes[38]
+	mi := &file_neo_v1_neo_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4574,7 +4733,7 @@ func (x *UserListUpdate) String() string {
 func (*UserListUpdate) ProtoMessage() {}
 
 func (x *UserListUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[38]
+	mi := &file_neo_v1_neo_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4587,7 +4746,7 @@ func (x *UserListUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UserListUpdate.ProtoReflect.Descriptor instead.
 func (*UserListUpdate) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{38}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *UserListUpdate) GetUserId() uint32 {
@@ -4622,7 +4781,7 @@ type KeyLinkCreate struct {
 
 func (x *KeyLinkCreate) Reset() {
 	*x = KeyLinkCreate{}
-	mi := &file_neo_v1_neo_proto_msgTypes[39]
+	mi := &file_neo_v1_neo_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4634,7 +4793,7 @@ func (x *KeyLinkCreate) String() string {
 func (*KeyLinkCreate) ProtoMessage() {}
 
 func (x *KeyLinkCreate) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[39]
+	mi := &file_neo_v1_neo_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4647,7 +4806,7 @@ func (x *KeyLinkCreate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use KeyLinkCreate.ProtoReflect.Descriptor instead.
 func (*KeyLinkCreate) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{39}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{40}
 }
 
 // KeyLinkCode is a one-time account link code.
@@ -4663,7 +4822,7 @@ type KeyLinkCode struct {
 
 func (x *KeyLinkCode) Reset() {
 	*x = KeyLinkCode{}
-	mi := &file_neo_v1_neo_proto_msgTypes[40]
+	mi := &file_neo_v1_neo_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4675,7 +4834,7 @@ func (x *KeyLinkCode) String() string {
 func (*KeyLinkCode) ProtoMessage() {}
 
 func (x *KeyLinkCode) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[40]
+	mi := &file_neo_v1_neo_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4688,7 +4847,7 @@ func (x *KeyLinkCode) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use KeyLinkCode.ProtoReflect.Descriptor instead.
 func (*KeyLinkCode) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{40}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *KeyLinkCode) GetCode() string {
@@ -4716,7 +4875,7 @@ type KeyList struct {
 
 func (x *KeyList) Reset() {
 	*x = KeyList{}
-	mi := &file_neo_v1_neo_proto_msgTypes[41]
+	mi := &file_neo_v1_neo_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4728,7 +4887,7 @@ func (x *KeyList) String() string {
 func (*KeyList) ProtoMessage() {}
 
 func (x *KeyList) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[41]
+	mi := &file_neo_v1_neo_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4741,7 +4900,7 @@ func (x *KeyList) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use KeyList.ProtoReflect.Descriptor instead.
 func (*KeyList) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{41}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *KeyList) GetUserId() uint32 {
@@ -4762,7 +4921,7 @@ type KeyListResult struct {
 
 func (x *KeyListResult) Reset() {
 	*x = KeyListResult{}
-	mi := &file_neo_v1_neo_proto_msgTypes[42]
+	mi := &file_neo_v1_neo_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4774,7 +4933,7 @@ func (x *KeyListResult) String() string {
 func (*KeyListResult) ProtoMessage() {}
 
 func (x *KeyListResult) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[42]
+	mi := &file_neo_v1_neo_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4787,7 +4946,7 @@ func (x *KeyListResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use KeyListResult.ProtoReflect.Descriptor instead.
 func (*KeyListResult) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{42}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *KeyListResult) GetFingerprints() []string {
@@ -4809,7 +4968,7 @@ type KeyRemove struct {
 
 func (x *KeyRemove) Reset() {
 	*x = KeyRemove{}
-	mi := &file_neo_v1_neo_proto_msgTypes[43]
+	mi := &file_neo_v1_neo_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4821,7 +4980,7 @@ func (x *KeyRemove) String() string {
 func (*KeyRemove) ProtoMessage() {}
 
 func (x *KeyRemove) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[43]
+	mi := &file_neo_v1_neo_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4834,7 +4993,7 @@ func (x *KeyRemove) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use KeyRemove.ProtoReflect.Descriptor instead.
 func (*KeyRemove) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{43}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *KeyRemove) GetFingerprint() string {
@@ -4856,7 +5015,7 @@ type TokensSet struct {
 
 func (x *TokensSet) Reset() {
 	*x = TokensSet{}
-	mi := &file_neo_v1_neo_proto_msgTypes[44]
+	mi := &file_neo_v1_neo_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4868,7 +5027,7 @@ func (x *TokensSet) String() string {
 func (*TokensSet) ProtoMessage() {}
 
 func (x *TokensSet) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[44]
+	mi := &file_neo_v1_neo_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4881,7 +5040,7 @@ func (x *TokensSet) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TokensSet.ProtoReflect.Descriptor instead.
 func (*TokensSet) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{44}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *TokensSet) GetTokens() []string {
@@ -4915,7 +5074,7 @@ type Ping struct {
 
 func (x *Ping) Reset() {
 	*x = Ping{}
-	mi := &file_neo_v1_neo_proto_msgTypes[45]
+	mi := &file_neo_v1_neo_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4927,7 +5086,7 @@ func (x *Ping) String() string {
 func (*Ping) ProtoMessage() {}
 
 func (x *Ping) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[45]
+	mi := &file_neo_v1_neo_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4940,7 +5099,7 @@ func (x *Ping) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Ping.ProtoReflect.Descriptor instead.
 func (*Ping) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{45}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *Ping) GetClientTimeUs() uint64 {
@@ -5011,7 +5170,7 @@ type Pong struct {
 
 func (x *Pong) Reset() {
 	*x = Pong{}
-	mi := &file_neo_v1_neo_proto_msgTypes[46]
+	mi := &file_neo_v1_neo_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5023,7 +5182,7 @@ func (x *Pong) String() string {
 func (*Pong) ProtoMessage() {}
 
 func (x *Pong) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[46]
+	mi := &file_neo_v1_neo_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5036,7 +5195,7 @@ func (x *Pong) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Pong.ProtoReflect.Descriptor instead.
 func (*Pong) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{46}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *Pong) GetClientTimeUs() uint64 {
@@ -5088,7 +5247,7 @@ type UserStatsGet struct {
 
 func (x *UserStatsGet) Reset() {
 	*x = UserStatsGet{}
-	mi := &file_neo_v1_neo_proto_msgTypes[47]
+	mi := &file_neo_v1_neo_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5100,7 +5259,7 @@ func (x *UserStatsGet) String() string {
 func (*UserStatsGet) ProtoMessage() {}
 
 func (x *UserStatsGet) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[47]
+	mi := &file_neo_v1_neo_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5113,7 +5272,7 @@ func (x *UserStatsGet) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UserStatsGet.ProtoReflect.Descriptor instead.
 func (*UserStatsGet) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{47}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *UserStatsGet) GetSession() uint32 {
@@ -5163,7 +5322,7 @@ type UserStats struct {
 
 func (x *UserStats) Reset() {
 	*x = UserStats{}
-	mi := &file_neo_v1_neo_proto_msgTypes[48]
+	mi := &file_neo_v1_neo_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5175,7 +5334,7 @@ func (x *UserStats) String() string {
 func (*UserStats) ProtoMessage() {}
 
 func (x *UserStats) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[48]
+	mi := &file_neo_v1_neo_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5188,7 +5347,7 @@ func (x *UserStats) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UserStats.ProtoReflect.Descriptor instead.
 func (*UserStats) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{48}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *UserStats) GetSession() uint32 {
@@ -5291,7 +5450,7 @@ type PluginDataSend struct {
 
 func (x *PluginDataSend) Reset() {
 	*x = PluginDataSend{}
-	mi := &file_neo_v1_neo_proto_msgTypes[49]
+	mi := &file_neo_v1_neo_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5303,7 +5462,7 @@ func (x *PluginDataSend) String() string {
 func (*PluginDataSend) ProtoMessage() {}
 
 func (x *PluginDataSend) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[49]
+	mi := &file_neo_v1_neo_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5316,7 +5475,7 @@ func (x *PluginDataSend) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PluginDataSend.ProtoReflect.Descriptor instead.
 func (*PluginDataSend) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{49}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *PluginDataSend) GetReceivers() []uint32 {
@@ -5355,7 +5514,7 @@ type PluginData struct {
 
 func (x *PluginData) Reset() {
 	*x = PluginData{}
-	mi := &file_neo_v1_neo_proto_msgTypes[50]
+	mi := &file_neo_v1_neo_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5367,7 +5526,7 @@ func (x *PluginData) String() string {
 func (*PluginData) ProtoMessage() {}
 
 func (x *PluginData) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[50]
+	mi := &file_neo_v1_neo_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5380,7 +5539,7 @@ func (x *PluginData) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PluginData.ProtoReflect.Descriptor instead.
 func (*PluginData) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{50}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *PluginData) GetSender() uint32 {
@@ -5428,7 +5587,7 @@ type ScreenShareStart struct {
 
 func (x *ScreenShareStart) Reset() {
 	*x = ScreenShareStart{}
-	mi := &file_neo_v1_neo_proto_msgTypes[51]
+	mi := &file_neo_v1_neo_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5440,7 +5599,7 @@ func (x *ScreenShareStart) String() string {
 func (*ScreenShareStart) ProtoMessage() {}
 
 func (x *ScreenShareStart) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[51]
+	mi := &file_neo_v1_neo_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5453,7 +5612,7 @@ func (x *ScreenShareStart) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ScreenShareStart.ProtoReflect.Descriptor instead.
 func (*ScreenShareStart) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{51}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *ScreenShareStart) GetCodec() string {
@@ -5509,7 +5668,7 @@ type ScreenShareStarted struct {
 
 func (x *ScreenShareStarted) Reset() {
 	*x = ScreenShareStarted{}
-	mi := &file_neo_v1_neo_proto_msgTypes[52]
+	mi := &file_neo_v1_neo_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5521,7 +5680,7 @@ func (x *ScreenShareStarted) String() string {
 func (*ScreenShareStarted) ProtoMessage() {}
 
 func (x *ScreenShareStarted) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[52]
+	mi := &file_neo_v1_neo_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5534,7 +5693,7 @@ func (x *ScreenShareStarted) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ScreenShareStarted.ProtoReflect.Descriptor instead.
 func (*ScreenShareStarted) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{52}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *ScreenShareStarted) GetShareId() uint32 {
@@ -5556,7 +5715,7 @@ type ScreenShareUpdate struct {
 
 func (x *ScreenShareUpdate) Reset() {
 	*x = ScreenShareUpdate{}
-	mi := &file_neo_v1_neo_proto_msgTypes[53]
+	mi := &file_neo_v1_neo_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5568,7 +5727,7 @@ func (x *ScreenShareUpdate) String() string {
 func (*ScreenShareUpdate) ProtoMessage() {}
 
 func (x *ScreenShareUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[53]
+	mi := &file_neo_v1_neo_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5581,7 +5740,7 @@ func (x *ScreenShareUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ScreenShareUpdate.ProtoReflect.Descriptor instead.
 func (*ScreenShareUpdate) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{53}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *ScreenShareUpdate) GetHasAudio() bool {
@@ -5600,7 +5759,7 @@ type ScreenShareStop struct {
 
 func (x *ScreenShareStop) Reset() {
 	*x = ScreenShareStop{}
-	mi := &file_neo_v1_neo_proto_msgTypes[54]
+	mi := &file_neo_v1_neo_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5612,7 +5771,7 @@ func (x *ScreenShareStop) String() string {
 func (*ScreenShareStop) ProtoMessage() {}
 
 func (x *ScreenShareStop) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[54]
+	mi := &file_neo_v1_neo_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5625,7 +5784,7 @@ func (x *ScreenShareStop) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ScreenShareStop.ProtoReflect.Descriptor instead.
 func (*ScreenShareStop) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{54}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{55}
 }
 
 // ScreenShareWatch subscribes to (or unsubscribes from) another user's share.
@@ -5642,7 +5801,7 @@ type ScreenShareWatch struct {
 
 func (x *ScreenShareWatch) Reset() {
 	*x = ScreenShareWatch{}
-	mi := &file_neo_v1_neo_proto_msgTypes[55]
+	mi := &file_neo_v1_neo_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5654,7 +5813,7 @@ func (x *ScreenShareWatch) String() string {
 func (*ScreenShareWatch) ProtoMessage() {}
 
 func (x *ScreenShareWatch) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[55]
+	mi := &file_neo_v1_neo_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5667,7 +5826,7 @@ func (x *ScreenShareWatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ScreenShareWatch.ProtoReflect.Descriptor instead.
 func (*ScreenShareWatch) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{55}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *ScreenShareWatch) GetSession() uint32 {
@@ -5696,7 +5855,7 @@ type KeyframeRequest struct {
 
 func (x *KeyframeRequest) Reset() {
 	*x = KeyframeRequest{}
-	mi := &file_neo_v1_neo_proto_msgTypes[56]
+	mi := &file_neo_v1_neo_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5708,7 +5867,7 @@ func (x *KeyframeRequest) String() string {
 func (*KeyframeRequest) ProtoMessage() {}
 
 func (x *KeyframeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[56]
+	mi := &file_neo_v1_neo_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5721,12 +5880,205 @@ func (x *KeyframeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use KeyframeRequest.ProtoReflect.Descriptor instead.
 func (*KeyframeRequest) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{56}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *KeyframeRequest) GetShareId() uint32 {
 	if x != nil {
 		return x.ShareId
+	}
+	return 0
+}
+
+// E2eeSenderKeys hands one new sender key to its audience: one wrapped copy
+// per recipient. The server gives each listed, connected recipient its own
+// entry as E2eeSenderKey; entries for sessions that are not online are
+// skipped. A key with a large audience may take several messages with the
+// same stream and key_id. Reply: Result (CODE_INVALID_ARGUMENT,
+// CODE_RATE_LIMITED).
+type E2EeSenderKeys struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The audio stream the key is for: 0 (target 0), 1-30 (voice targets) or
+	// 32 (screen share audio).
+	Stream uint32 `protobuf:"varint,1,opt,name=stream,proto3" json:"stream,omitempty"`
+	// The key id (> 0, increasing per connection), as sent in every frame.
+	KeyId uint32 `protobuf:"varint,2,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`
+	// 1 to 1024 entries.
+	Entries       []*E2EeSenderKeys_Entry `protobuf:"bytes,3,rep,name=entries,proto3" json:"entries,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *E2EeSenderKeys) Reset() {
+	*x = E2EeSenderKeys{}
+	mi := &file_neo_v1_neo_proto_msgTypes[58]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *E2EeSenderKeys) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*E2EeSenderKeys) ProtoMessage() {}
+
+func (x *E2EeSenderKeys) ProtoReflect() protoreflect.Message {
+	mi := &file_neo_v1_neo_proto_msgTypes[58]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use E2EeSenderKeys.ProtoReflect.Descriptor instead.
+func (*E2EeSenderKeys) Descriptor() ([]byte, []int) {
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{58}
+}
+
+func (x *E2EeSenderKeys) GetStream() uint32 {
+	if x != nil {
+		return x.Stream
+	}
+	return 0
+}
+
+func (x *E2EeSenderKeys) GetKeyId() uint32 {
+	if x != nil {
+		return x.KeyId
+	}
+	return 0
+}
+
+func (x *E2EeSenderKeys) GetEntries() []*E2EeSenderKeys_Entry {
+	if x != nil {
+		return x.Entries
+	}
+	return nil
+}
+
+// E2eeSenderKey delivers another session's sender key, wrapped for you.
+type E2EeSenderKey struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The session whose key it is.
+	Sender uint32 `protobuf:"varint,1,opt,name=sender,proto3" json:"sender,omitempty"`
+	// As in E2eeSenderKeys.
+	Stream uint32 `protobuf:"varint,2,opt,name=stream,proto3" json:"stream,omitempty"`
+	// As in E2eeSenderKeys.
+	KeyId uint32 `protobuf:"varint,3,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`
+	// Your entry's wrapped bytes.
+	Wrapped       []byte `protobuf:"bytes,4,opt,name=wrapped,proto3" json:"wrapped,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *E2EeSenderKey) Reset() {
+	*x = E2EeSenderKey{}
+	mi := &file_neo_v1_neo_proto_msgTypes[59]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *E2EeSenderKey) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*E2EeSenderKey) ProtoMessage() {}
+
+func (x *E2EeSenderKey) ProtoReflect() protoreflect.Message {
+	mi := &file_neo_v1_neo_proto_msgTypes[59]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use E2EeSenderKey.ProtoReflect.Descriptor instead.
+func (*E2EeSenderKey) Descriptor() ([]byte, []int) {
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{59}
+}
+
+func (x *E2EeSenderKey) GetSender() uint32 {
+	if x != nil {
+		return x.Sender
+	}
+	return 0
+}
+
+func (x *E2EeSenderKey) GetStream() uint32 {
+	if x != nil {
+		return x.Stream
+	}
+	return 0
+}
+
+func (x *E2EeSenderKey) GetKeyId() uint32 {
+	if x != nil {
+		return x.KeyId
+	}
+	return 0
+}
+
+func (x *E2EeSenderKey) GetWrapped() []byte {
+	if x != nil {
+		return x.Wrapped
+	}
+	return nil
+}
+
+// E2eeKeyRequest asks a sender for its current keys again (docs/e2ee.md
+// section 5.4). Client -> server: session is the sender asked (online, not
+// yourself; CODE_NOT_FOUND / CODE_INVALID_ARGUMENT, CODE_RATE_LIMITED).
+// Server -> client: session is the requester. The sender re-wraps the
+// current key of every stream whose audience includes the requester.
+type E2EeKeyRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// See above.
+	Session       uint32 `protobuf:"varint,1,opt,name=session,proto3" json:"session,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *E2EeKeyRequest) Reset() {
+	*x = E2EeKeyRequest{}
+	mi := &file_neo_v1_neo_proto_msgTypes[60]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *E2EeKeyRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*E2EeKeyRequest) ProtoMessage() {}
+
+func (x *E2EeKeyRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_neo_v1_neo_proto_msgTypes[60]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use E2EeKeyRequest.ProtoReflect.Descriptor instead.
+func (*E2EeKeyRequest) Descriptor() ([]byte, []int) {
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{60}
+}
+
+func (x *E2EeKeyRequest) GetSession() uint32 {
+	if x != nil {
+		return x.Session
 	}
 	return 0
 }
@@ -5752,7 +6104,7 @@ type Result struct {
 
 func (x *Result) Reset() {
 	*x = Result{}
-	mi := &file_neo_v1_neo_proto_msgTypes[57]
+	mi := &file_neo_v1_neo_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5764,7 +6116,7 @@ func (x *Result) String() string {
 func (*Result) ProtoMessage() {}
 
 func (x *Result) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[57]
+	mi := &file_neo_v1_neo_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5777,7 +6129,7 @@ func (x *Result) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Result.ProtoReflect.Descriptor instead.
 func (*Result) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{57}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{61}
 }
 
 func (x *Result) GetCode() Code {
@@ -5833,7 +6185,7 @@ type BlobGet struct {
 
 func (x *BlobGet) Reset() {
 	*x = BlobGet{}
-	mi := &file_neo_v1_neo_proto_msgTypes[58]
+	mi := &file_neo_v1_neo_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5845,7 +6197,7 @@ func (x *BlobGet) String() string {
 func (*BlobGet) ProtoMessage() {}
 
 func (x *BlobGet) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[58]
+	mi := &file_neo_v1_neo_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5858,7 +6210,7 @@ func (x *BlobGet) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BlobGet.ProtoReflect.Descriptor instead.
 func (*BlobGet) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{58}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *BlobGet) GetHash() []byte {
@@ -5886,7 +6238,7 @@ type BlobHeader struct {
 
 func (x *BlobHeader) Reset() {
 	*x = BlobHeader{}
-	mi := &file_neo_v1_neo_proto_msgTypes[59]
+	mi := &file_neo_v1_neo_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5898,7 +6250,7 @@ func (x *BlobHeader) String() string {
 func (*BlobHeader) ProtoMessage() {}
 
 func (x *BlobHeader) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[59]
+	mi := &file_neo_v1_neo_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5911,7 +6263,7 @@ func (x *BlobHeader) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BlobHeader.ProtoReflect.Descriptor instead.
 func (*BlobHeader) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{59}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{63}
 }
 
 func (x *BlobHeader) GetHash() []byte {
@@ -5964,7 +6316,7 @@ type BlobPut struct {
 
 func (x *BlobPut) Reset() {
 	*x = BlobPut{}
-	mi := &file_neo_v1_neo_proto_msgTypes[60]
+	mi := &file_neo_v1_neo_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5976,7 +6328,7 @@ func (x *BlobPut) String() string {
 func (*BlobPut) ProtoMessage() {}
 
 func (x *BlobPut) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[60]
+	mi := &file_neo_v1_neo_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5989,7 +6341,7 @@ func (x *BlobPut) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BlobPut.ProtoReflect.Descriptor instead.
 func (*BlobPut) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{60}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *BlobPut) GetPurpose() BlobPurpose {
@@ -6046,7 +6398,7 @@ type VoiceTargetSet_Target struct {
 
 func (x *VoiceTargetSet_Target) Reset() {
 	*x = VoiceTargetSet_Target{}
-	mi := &file_neo_v1_neo_proto_msgTypes[63]
+	mi := &file_neo_v1_neo_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6058,7 +6410,7 @@ func (x *VoiceTargetSet_Target) String() string {
 func (*VoiceTargetSet_Target) ProtoMessage() {}
 
 func (x *VoiceTargetSet_Target) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[63]
+	mi := &file_neo_v1_neo_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6071,7 +6423,7 @@ func (x *VoiceTargetSet_Target) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VoiceTargetSet_Target.ProtoReflect.Descriptor instead.
 func (*VoiceTargetSet_Target) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{20, 0}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{21, 0}
 }
 
 func (x *VoiceTargetSet_Target) GetSessions() []uint32 {
@@ -6128,7 +6480,7 @@ type UserList_Entry struct {
 
 func (x *UserList_Entry) Reset() {
 	*x = UserList_Entry{}
-	mi := &file_neo_v1_neo_proto_msgTypes[64]
+	mi := &file_neo_v1_neo_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6140,7 +6492,7 @@ func (x *UserList_Entry) String() string {
 func (*UserList_Entry) ProtoMessage() {}
 
 func (x *UserList_Entry) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[64]
+	mi := &file_neo_v1_neo_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6153,7 +6505,7 @@ func (x *UserList_Entry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UserList_Entry.ProtoReflect.Descriptor instead.
 func (*UserList_Entry) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{37, 0}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{38, 0}
 }
 
 func (x *UserList_Entry) GetUserId() uint32 {
@@ -6191,11 +6543,66 @@ func (x *UserList_Entry) GetKeyCount() uint32 {
 	return 0
 }
 
+// One recipient's copy.
+type E2EeSenderKeys_Entry struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Recipient session (not yourself, no duplicates).
+	Session uint32 `protobuf:"varint,1,opt,name=session,proto3" json:"session,omitempty"`
+	// nonce(12) || AES-256-GCM(W(sender->recipient), sender key) (60 bytes).
+	Wrapped       []byte `protobuf:"bytes,2,opt,name=wrapped,proto3" json:"wrapped,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *E2EeSenderKeys_Entry) Reset() {
+	*x = E2EeSenderKeys_Entry{}
+	mi := &file_neo_v1_neo_proto_msgTypes[69]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *E2EeSenderKeys_Entry) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*E2EeSenderKeys_Entry) ProtoMessage() {}
+
+func (x *E2EeSenderKeys_Entry) ProtoReflect() protoreflect.Message {
+	mi := &file_neo_v1_neo_proto_msgTypes[69]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use E2EeSenderKeys_Entry.ProtoReflect.Descriptor instead.
+func (*E2EeSenderKeys_Entry) Descriptor() ([]byte, []int) {
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{58, 0}
+}
+
+func (x *E2EeSenderKeys_Entry) GetSession() uint32 {
+	if x != nil {
+		return x.Session
+	}
+	return 0
+}
+
+func (x *E2EeSenderKeys_Entry) GetWrapped() []byte {
+	if x != nil {
+		return x.Wrapped
+	}
+	return nil
+}
+
 var File_neo_v1_neo_proto protoreflect.FileDescriptor
 
 const file_neo_v1_neo_proto_rawDesc = "" +
 	"\n" +
-	"\x10neo/v1/neo.proto\x12\x06neo.v1\"\xa0\r\n" +
+	"\x10neo/v1/neo.proto\x12\x06neo.v1\"\x96\x0e\n" +
 	"\rClientMessage\x12\x10\n" +
 	"\x03req\x18\x01 \x01(\rR\x03req\x12%\n" +
 	"\x05hello\x18\n" +
@@ -6233,8 +6640,13 @@ const file_neo_v1_neo_proto_rawDesc = "" +
 	"\x12screen_share_start\x18P \x01(\v2\x18.neo.v1.ScreenShareStartH\x00R\x10screenShareStart\x12K\n" +
 	"\x13screen_share_update\x18Q \x01(\v2\x19.neo.v1.ScreenShareUpdateH\x00R\x11screenShareUpdate\x12E\n" +
 	"\x11screen_share_stop\x18R \x01(\v2\x17.neo.v1.ScreenShareStopH\x00R\x0fscreenShareStop\x12H\n" +
-	"\x12screen_share_watch\x18S \x01(\v2\x18.neo.v1.ScreenShareWatchH\x00R\x10screenShareWatchB\x05\n" +
-	"\x03msg\"\xf1\t\n" +
+	"\x12screen_share_watch\x18S \x01(\v2\x18.neo.v1.ScreenShareWatchH\x00R\x10screenShareWatch\x129\n" +
+	"\vsender_keys\x18Z \x01(\v2\x16.neo.v1.E2eeSenderKeysH\x00R\n" +
+	"senderKeys\x129\n" +
+	"\vkey_request\x18[ \x01(\v2\x16.neo.v1.E2eeKeyRequestH\x00R\n" +
+	"keyRequestB\x05\n" +
+	"\x03msg\"\xe4\n" +
+	"\n" +
 	"\rServerMessage\x12\x10\n" +
 	"\x03req\x18\x01 \x01(\rR\x03req\x12#\n" +
 	"\rstate_version\x18\x02 \x01(\x04R\fstateVersion\x128\n" +
@@ -6267,7 +6679,11 @@ const file_neo_v1_neo_proto_rawDesc = "" +
 	"\vplugin_data\x18G \x01(\v2\x12.neo.v1.PluginDataH\x00R\n" +
 	"pluginData\x12N\n" +
 	"\x14screen_share_started\x18P \x01(\v2\x1a.neo.v1.ScreenShareStartedH\x00R\x12screenShareStarted\x12D\n" +
-	"\x10keyframe_request\x18Q \x01(\v2\x17.neo.v1.KeyframeRequestH\x00R\x0fkeyframeRequestB\x05\n" +
+	"\x10keyframe_request\x18Q \x01(\v2\x17.neo.v1.KeyframeRequestH\x00R\x0fkeyframeRequest\x126\n" +
+	"\n" +
+	"sender_key\x18Z \x01(\v2\x15.neo.v1.E2eeSenderKeyH\x00R\tsenderKey\x129\n" +
+	"\vkey_request\x18[ \x01(\v2\x16.neo.v1.E2eeKeyRequestH\x00R\n" +
+	"keyRequestB\x05\n" +
 	"\x03msg\"\xf1\x01\n" +
 	"\x05Hello\x12\x1f\n" +
 	"\vproto_major\x18\x01 \x01(\rR\n" +
@@ -6288,7 +6704,7 @@ const file_neo_v1_neo_proto_rawDesc = "" +
 	"\x0eserver_version\x18\x03 \x01(\tR\rserverVersion\x12\x1c\n" +
 	"\tchallenge\x18\x04 \x01(\fR\tchallenge\x12\x1b\n" +
 	"\tserver_id\x18\x05 \x01(\fR\bserverId\x12+\n" +
-	"\x11password_required\x18\x06 \x01(\bR\x10passwordRequired\"\xb5\x02\n" +
+	"\x11password_required\x18\x06 \x01(\bR\x10passwordRequired\"\xe1\x02\n" +
 	"\fAuthenticate\x12*\n" +
 	"\bkey_type\x18\x01 \x01(\x0e2\x0f.neo.v1.KeyTypeR\akeyType\x12&\n" +
 	"\x0fpublic_key_spki\x18\x02 \x01(\fR\rpublicKeySpki\x12\x1c\n" +
@@ -6297,7 +6713,12 @@ const file_neo_v1_neo_proto_rawDesc = "" +
 	"\x0fserver_password\x18\x05 \x01(\tR\x0eserverPassword\x12\x16\n" +
 	"\x06tokens\x18\x06 \x03(\tR\x06tokens\x122\n" +
 	"\x15admin_bootstrap_token\x18\a \x01(\tR\x13adminBootstrapToken\x12\"\n" +
-	"\rkey_link_code\x18\b \x01(\tR\vkeyLinkCode\"z\n" +
+	"\rkey_link_code\x18\b \x01(\tR\vkeyLinkCode\x12*\n" +
+	"\be2ee_key\x18\t \x01(\v2\x0f.neo.v1.E2eeKeyR\ae2eeKey\"i\n" +
+	"\aE2eeKey\x12\x1b\n" +
+	"\tdh_public\x18\x01 \x01(\fR\bdhPublic\x12\x1c\n" +
+	"\tsignature\x18\x02 \x01(\fR\tsignature\x12#\n" +
+	"\ridentity_spki\x18\x03 \x01(\fR\fidentitySpki\"z\n" +
 	"\x06Reject\x12,\n" +
 	"\x06reason\x18\x01 \x01(\x0e2\x14.neo.v1.RejectReasonR\x06reason\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\x12(\n" +
@@ -6399,7 +6820,7 @@ const file_neo_v1_neo_proto_rawDesc = "" +
 	"\x0eChannelRemoved\x12\x1d\n" +
 	"\n" +
 	"channel_id\x18\x01 \x01(\rR\tchannelId\x12\x14\n" +
-	"\x05actor\x18\x02 \x01(\rR\x05actor\"\xec\b\n" +
+	"\x05actor\x18\x02 \x01(\rR\x05actor\"\xaa\t\n" +
 	"\tUserState\x12\x18\n" +
 	"\asession\x18\x01 \x01(\rR\asession\x12\x1c\n" +
 	"\auser_id\x18\x02 \x01(\rH\x00R\x06userId\x88\x01\x01\x12\x17\n" +
@@ -6426,7 +6847,8 @@ const file_neo_v1_neo_proto_rawDesc = "" +
 	"\x10listening_volume\x18\x13 \x03(\v2&.neo.v1.UserState.ListeningVolumeEntryR\x0flisteningVolume\x12,\n" +
 	"\x0fplugin_identity\x18\x14 \x01(\tH\x0eR\x0epluginIdentity\x88\x01\x01\x12\x14\n" +
 	"\x05actor\x18\x15 \x01(\rR\x05actor\x12?\n" +
-	"\fscreen_share\x18\x16 \x01(\v2\x17.neo.v1.ScreenShareInfoH\x0fR\vscreenShare\x88\x01\x01\x1aB\n" +
+	"\fscreen_share\x18\x16 \x01(\v2\x17.neo.v1.ScreenShareInfoH\x0fR\vscreenShare\x88\x01\x01\x12/\n" +
+	"\be2ee_key\x18\x17 \x01(\v2\x0f.neo.v1.E2eeKeyH\x10R\ae2eeKey\x88\x01\x01\x1aB\n" +
 	"\x14ListeningVolumeEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\rR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\x02R\x05value:\x028\x01B\n" +
@@ -6450,7 +6872,8 @@ const file_neo_v1_neo_proto_rawDesc = "" +
 	"\f_avatar_hashB\x0e\n" +
 	"\f_fingerprintB\x12\n" +
 	"\x10_plugin_identityB\x0f\n" +
-	"\r_screen_share\"\xd2\x01\n" +
+	"\r_screen_shareB\v\n" +
+	"\t_e2ee_key\"\xd2\x01\n" +
 	"\x0fScreenShareInfo\x12\x19\n" +
 	"\bshare_id\x18\x01 \x01(\rR\ashareId\x12\x14\n" +
 	"\x05codec\x18\x02 \x01(\tR\x05codec\x12\x14\n" +
@@ -6702,7 +7125,21 @@ const file_neo_v1_neo_proto_rawDesc = "" +
 	"\asession\x18\x01 \x01(\rR\asession\x12\x14\n" +
 	"\x05watch\x18\x02 \x01(\bR\x05watch\",\n" +
 	"\x0fKeyframeRequest\x12\x19\n" +
-	"\bshare_id\x18\x01 \x01(\rR\ashareId\"\xb1\x01\n" +
+	"\bshare_id\x18\x01 \x01(\rR\ashareId\"\xb4\x01\n" +
+	"\x0eE2eeSenderKeys\x12\x16\n" +
+	"\x06stream\x18\x01 \x01(\rR\x06stream\x12\x15\n" +
+	"\x06key_id\x18\x02 \x01(\rR\x05keyId\x126\n" +
+	"\aentries\x18\x03 \x03(\v2\x1c.neo.v1.E2eeSenderKeys.EntryR\aentries\x1a;\n" +
+	"\x05Entry\x12\x18\n" +
+	"\asession\x18\x01 \x01(\rR\asession\x12\x18\n" +
+	"\awrapped\x18\x02 \x01(\fR\awrapped\"p\n" +
+	"\rE2eeSenderKey\x12\x16\n" +
+	"\x06sender\x18\x01 \x01(\rR\x06sender\x12\x16\n" +
+	"\x06stream\x18\x02 \x01(\rR\x06stream\x12\x15\n" +
+	"\x06key_id\x18\x03 \x01(\rR\x05keyId\x12\x18\n" +
+	"\awrapped\x18\x04 \x01(\fR\awrapped\"*\n" +
+	"\x0eE2eeKeyRequest\x12\x18\n" +
+	"\asession\x18\x01 \x01(\rR\asession\"\xb1\x01\n" +
 	"\x06Result\x12 \n" +
 	"\x04code\x18\x01 \x01(\x0e2\f.neo.v1.CodeR\x04code\x12\x1e\n" +
 	"\n" +
@@ -6795,7 +7232,7 @@ func file_neo_v1_neo_proto_rawDescGZIP() []byte {
 }
 
 var file_neo_v1_neo_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_neo_v1_neo_proto_msgTypes = make([]protoimpl.MessageInfo, 65)
+var file_neo_v1_neo_proto_msgTypes = make([]protoimpl.MessageInfo, 70)
 var file_neo_v1_neo_proto_goTypes = []any{
 	(KeyType)(0),                  // 0: neo.v1.KeyType
 	(RejectReason)(0),             // 1: neo.v1.RejectReason
@@ -6807,144 +7244,156 @@ var file_neo_v1_neo_proto_goTypes = []any{
 	(*Hello)(nil),                 // 7: neo.v1.Hello
 	(*ServerHello)(nil),           // 8: neo.v1.ServerHello
 	(*Authenticate)(nil),          // 9: neo.v1.Authenticate
-	(*Reject)(nil),                // 10: neo.v1.Reject
-	(*ServerConfig)(nil),          // 11: neo.v1.ServerConfig
-	(*ScreenShareConfig)(nil),     // 12: neo.v1.ScreenShareConfig
-	(*ServerSync)(nil),            // 13: neo.v1.ServerSync
-	(*ChannelState)(nil),          // 14: neo.v1.ChannelState
-	(*ChannelCreate)(nil),         // 15: neo.v1.ChannelCreate
-	(*ChannelUpdate)(nil),         // 16: neo.v1.ChannelUpdate
-	(*ChannelRemove)(nil),         // 17: neo.v1.ChannelRemove
-	(*ChannelRemoved)(nil),        // 18: neo.v1.ChannelRemoved
-	(*UserState)(nil),             // 19: neo.v1.UserState
-	(*ScreenShareInfo)(nil),       // 20: neo.v1.ScreenShareInfo
-	(*UserStateChange)(nil),       // 21: neo.v1.UserStateChange
-	(*UserRemoved)(nil),           // 22: neo.v1.UserRemoved
-	(*TextMessageSend)(nil),       // 23: neo.v1.TextMessageSend
-	(*TextMessage)(nil),           // 24: neo.v1.TextMessage
-	(*VoiceTargetSet)(nil),        // 25: neo.v1.VoiceTargetSet
-	(*PermissionQuery)(nil),       // 26: neo.v1.PermissionQuery
-	(*PermissionInfo)(nil),        // 27: neo.v1.PermissionInfo
-	(*Group)(nil),                 // 28: neo.v1.Group
-	(*AclEntry)(nil),              // 29: neo.v1.AclEntry
-	(*AclGet)(nil),                // 30: neo.v1.AclGet
-	(*AclState)(nil),              // 31: neo.v1.AclState
-	(*AclSet)(nil),                // 32: neo.v1.AclSet
-	(*QueryUsers)(nil),            // 33: neo.v1.QueryUsers
-	(*QueryUsersResult)(nil),      // 34: neo.v1.QueryUsersResult
-	(*Kick)(nil),                  // 35: neo.v1.Kick
-	(*Ban)(nil),                   // 36: neo.v1.Ban
-	(*BanListGet)(nil),            // 37: neo.v1.BanListGet
-	(*BanListSet)(nil),            // 38: neo.v1.BanListSet
-	(*BanList)(nil),               // 39: neo.v1.BanList
-	(*RegisterUser)(nil),          // 40: neo.v1.RegisterUser
-	(*UserListGet)(nil),           // 41: neo.v1.UserListGet
-	(*UserList)(nil),              // 42: neo.v1.UserList
-	(*UserListUpdate)(nil),        // 43: neo.v1.UserListUpdate
-	(*KeyLinkCreate)(nil),         // 44: neo.v1.KeyLinkCreate
-	(*KeyLinkCode)(nil),           // 45: neo.v1.KeyLinkCode
-	(*KeyList)(nil),               // 46: neo.v1.KeyList
-	(*KeyListResult)(nil),         // 47: neo.v1.KeyListResult
-	(*KeyRemove)(nil),             // 48: neo.v1.KeyRemove
-	(*TokensSet)(nil),             // 49: neo.v1.TokensSet
-	(*Ping)(nil),                  // 50: neo.v1.Ping
-	(*Pong)(nil),                  // 51: neo.v1.Pong
-	(*UserStatsGet)(nil),          // 52: neo.v1.UserStatsGet
-	(*UserStats)(nil),             // 53: neo.v1.UserStats
-	(*PluginDataSend)(nil),        // 54: neo.v1.PluginDataSend
-	(*PluginData)(nil),            // 55: neo.v1.PluginData
-	(*ScreenShareStart)(nil),      // 56: neo.v1.ScreenShareStart
-	(*ScreenShareStarted)(nil),    // 57: neo.v1.ScreenShareStarted
-	(*ScreenShareUpdate)(nil),     // 58: neo.v1.ScreenShareUpdate
-	(*ScreenShareStop)(nil),       // 59: neo.v1.ScreenShareStop
-	(*ScreenShareWatch)(nil),      // 60: neo.v1.ScreenShareWatch
-	(*KeyframeRequest)(nil),       // 61: neo.v1.KeyframeRequest
-	(*Result)(nil),                // 62: neo.v1.Result
-	(*BlobGet)(nil),               // 63: neo.v1.BlobGet
-	(*BlobHeader)(nil),            // 64: neo.v1.BlobHeader
-	(*BlobPut)(nil),               // 65: neo.v1.BlobPut
-	nil,                           // 66: neo.v1.UserState.ListeningVolumeEntry
-	nil,                           // 67: neo.v1.UserStateChange.ListeningVolumeEntry
-	(*VoiceTargetSet_Target)(nil), // 68: neo.v1.VoiceTargetSet.Target
-	(*UserList_Entry)(nil),        // 69: neo.v1.UserList.Entry
+	(*E2EeKey)(nil),               // 10: neo.v1.E2eeKey
+	(*Reject)(nil),                // 11: neo.v1.Reject
+	(*ServerConfig)(nil),          // 12: neo.v1.ServerConfig
+	(*ScreenShareConfig)(nil),     // 13: neo.v1.ScreenShareConfig
+	(*ServerSync)(nil),            // 14: neo.v1.ServerSync
+	(*ChannelState)(nil),          // 15: neo.v1.ChannelState
+	(*ChannelCreate)(nil),         // 16: neo.v1.ChannelCreate
+	(*ChannelUpdate)(nil),         // 17: neo.v1.ChannelUpdate
+	(*ChannelRemove)(nil),         // 18: neo.v1.ChannelRemove
+	(*ChannelRemoved)(nil),        // 19: neo.v1.ChannelRemoved
+	(*UserState)(nil),             // 20: neo.v1.UserState
+	(*ScreenShareInfo)(nil),       // 21: neo.v1.ScreenShareInfo
+	(*UserStateChange)(nil),       // 22: neo.v1.UserStateChange
+	(*UserRemoved)(nil),           // 23: neo.v1.UserRemoved
+	(*TextMessageSend)(nil),       // 24: neo.v1.TextMessageSend
+	(*TextMessage)(nil),           // 25: neo.v1.TextMessage
+	(*VoiceTargetSet)(nil),        // 26: neo.v1.VoiceTargetSet
+	(*PermissionQuery)(nil),       // 27: neo.v1.PermissionQuery
+	(*PermissionInfo)(nil),        // 28: neo.v1.PermissionInfo
+	(*Group)(nil),                 // 29: neo.v1.Group
+	(*AclEntry)(nil),              // 30: neo.v1.AclEntry
+	(*AclGet)(nil),                // 31: neo.v1.AclGet
+	(*AclState)(nil),              // 32: neo.v1.AclState
+	(*AclSet)(nil),                // 33: neo.v1.AclSet
+	(*QueryUsers)(nil),            // 34: neo.v1.QueryUsers
+	(*QueryUsersResult)(nil),      // 35: neo.v1.QueryUsersResult
+	(*Kick)(nil),                  // 36: neo.v1.Kick
+	(*Ban)(nil),                   // 37: neo.v1.Ban
+	(*BanListGet)(nil),            // 38: neo.v1.BanListGet
+	(*BanListSet)(nil),            // 39: neo.v1.BanListSet
+	(*BanList)(nil),               // 40: neo.v1.BanList
+	(*RegisterUser)(nil),          // 41: neo.v1.RegisterUser
+	(*UserListGet)(nil),           // 42: neo.v1.UserListGet
+	(*UserList)(nil),              // 43: neo.v1.UserList
+	(*UserListUpdate)(nil),        // 44: neo.v1.UserListUpdate
+	(*KeyLinkCreate)(nil),         // 45: neo.v1.KeyLinkCreate
+	(*KeyLinkCode)(nil),           // 46: neo.v1.KeyLinkCode
+	(*KeyList)(nil),               // 47: neo.v1.KeyList
+	(*KeyListResult)(nil),         // 48: neo.v1.KeyListResult
+	(*KeyRemove)(nil),             // 49: neo.v1.KeyRemove
+	(*TokensSet)(nil),             // 50: neo.v1.TokensSet
+	(*Ping)(nil),                  // 51: neo.v1.Ping
+	(*Pong)(nil),                  // 52: neo.v1.Pong
+	(*UserStatsGet)(nil),          // 53: neo.v1.UserStatsGet
+	(*UserStats)(nil),             // 54: neo.v1.UserStats
+	(*PluginDataSend)(nil),        // 55: neo.v1.PluginDataSend
+	(*PluginData)(nil),            // 56: neo.v1.PluginData
+	(*ScreenShareStart)(nil),      // 57: neo.v1.ScreenShareStart
+	(*ScreenShareStarted)(nil),    // 58: neo.v1.ScreenShareStarted
+	(*ScreenShareUpdate)(nil),     // 59: neo.v1.ScreenShareUpdate
+	(*ScreenShareStop)(nil),       // 60: neo.v1.ScreenShareStop
+	(*ScreenShareWatch)(nil),      // 61: neo.v1.ScreenShareWatch
+	(*KeyframeRequest)(nil),       // 62: neo.v1.KeyframeRequest
+	(*E2EeSenderKeys)(nil),        // 63: neo.v1.E2eeSenderKeys
+	(*E2EeSenderKey)(nil),         // 64: neo.v1.E2eeSenderKey
+	(*E2EeKeyRequest)(nil),        // 65: neo.v1.E2eeKeyRequest
+	(*Result)(nil),                // 66: neo.v1.Result
+	(*BlobGet)(nil),               // 67: neo.v1.BlobGet
+	(*BlobHeader)(nil),            // 68: neo.v1.BlobHeader
+	(*BlobPut)(nil),               // 69: neo.v1.BlobPut
+	nil,                           // 70: neo.v1.UserState.ListeningVolumeEntry
+	nil,                           // 71: neo.v1.UserStateChange.ListeningVolumeEntry
+	(*VoiceTargetSet_Target)(nil), // 72: neo.v1.VoiceTargetSet.Target
+	(*UserList_Entry)(nil),        // 73: neo.v1.UserList.Entry
+	(*E2EeSenderKeys_Entry)(nil),  // 74: neo.v1.E2eeSenderKeys.Entry
 }
 var file_neo_v1_neo_proto_depIdxs = []int32{
 	7,  // 0: neo.v1.ClientMessage.hello:type_name -> neo.v1.Hello
 	9,  // 1: neo.v1.ClientMessage.authenticate:type_name -> neo.v1.Authenticate
-	50, // 2: neo.v1.ClientMessage.ping:type_name -> neo.v1.Ping
-	49, // 3: neo.v1.ClientMessage.tokens:type_name -> neo.v1.TokensSet
-	21, // 4: neo.v1.ClientMessage.user_state:type_name -> neo.v1.UserStateChange
-	15, // 5: neo.v1.ClientMessage.channel_create:type_name -> neo.v1.ChannelCreate
-	16, // 6: neo.v1.ClientMessage.channel_update:type_name -> neo.v1.ChannelUpdate
-	17, // 7: neo.v1.ClientMessage.channel_remove:type_name -> neo.v1.ChannelRemove
-	23, // 8: neo.v1.ClientMessage.text:type_name -> neo.v1.TextMessageSend
-	25, // 9: neo.v1.ClientMessage.voice_target:type_name -> neo.v1.VoiceTargetSet
-	26, // 10: neo.v1.ClientMessage.permission_query:type_name -> neo.v1.PermissionQuery
-	30, // 11: neo.v1.ClientMessage.acl_get:type_name -> neo.v1.AclGet
-	32, // 12: neo.v1.ClientMessage.acl_set:type_name -> neo.v1.AclSet
-	33, // 13: neo.v1.ClientMessage.query_users:type_name -> neo.v1.QueryUsers
-	35, // 14: neo.v1.ClientMessage.kick:type_name -> neo.v1.Kick
-	37, // 15: neo.v1.ClientMessage.ban_list_get:type_name -> neo.v1.BanListGet
-	38, // 16: neo.v1.ClientMessage.ban_list_set:type_name -> neo.v1.BanListSet
-	40, // 17: neo.v1.ClientMessage.register:type_name -> neo.v1.RegisterUser
-	41, // 18: neo.v1.ClientMessage.user_list_get:type_name -> neo.v1.UserListGet
-	43, // 19: neo.v1.ClientMessage.user_list_update:type_name -> neo.v1.UserListUpdate
-	44, // 20: neo.v1.ClientMessage.key_link_create:type_name -> neo.v1.KeyLinkCreate
-	46, // 21: neo.v1.ClientMessage.key_list:type_name -> neo.v1.KeyList
-	48, // 22: neo.v1.ClientMessage.key_remove:type_name -> neo.v1.KeyRemove
-	52, // 23: neo.v1.ClientMessage.user_stats_get:type_name -> neo.v1.UserStatsGet
-	54, // 24: neo.v1.ClientMessage.plugin_data:type_name -> neo.v1.PluginDataSend
-	56, // 25: neo.v1.ClientMessage.screen_share_start:type_name -> neo.v1.ScreenShareStart
-	58, // 26: neo.v1.ClientMessage.screen_share_update:type_name -> neo.v1.ScreenShareUpdate
-	59, // 27: neo.v1.ClientMessage.screen_share_stop:type_name -> neo.v1.ScreenShareStop
-	60, // 28: neo.v1.ClientMessage.screen_share_watch:type_name -> neo.v1.ScreenShareWatch
-	8,  // 29: neo.v1.ServerMessage.server_hello:type_name -> neo.v1.ServerHello
-	10, // 30: neo.v1.ServerMessage.reject:type_name -> neo.v1.Reject
-	11, // 31: neo.v1.ServerMessage.server_config:type_name -> neo.v1.ServerConfig
-	13, // 32: neo.v1.ServerMessage.server_sync:type_name -> neo.v1.ServerSync
-	51, // 33: neo.v1.ServerMessage.pong:type_name -> neo.v1.Pong
-	62, // 34: neo.v1.ServerMessage.result:type_name -> neo.v1.Result
-	14, // 35: neo.v1.ServerMessage.channel_state:type_name -> neo.v1.ChannelState
-	18, // 36: neo.v1.ServerMessage.channel_removed:type_name -> neo.v1.ChannelRemoved
-	19, // 37: neo.v1.ServerMessage.user_state:type_name -> neo.v1.UserState
-	22, // 38: neo.v1.ServerMessage.user_removed:type_name -> neo.v1.UserRemoved
-	24, // 39: neo.v1.ServerMessage.text:type_name -> neo.v1.TextMessage
-	27, // 40: neo.v1.ServerMessage.permission:type_name -> neo.v1.PermissionInfo
-	31, // 41: neo.v1.ServerMessage.acl:type_name -> neo.v1.AclState
-	34, // 42: neo.v1.ServerMessage.query_users:type_name -> neo.v1.QueryUsersResult
-	39, // 43: neo.v1.ServerMessage.ban_list:type_name -> neo.v1.BanList
-	42, // 44: neo.v1.ServerMessage.user_list:type_name -> neo.v1.UserList
-	45, // 45: neo.v1.ServerMessage.key_link_code:type_name -> neo.v1.KeyLinkCode
-	47, // 46: neo.v1.ServerMessage.keys:type_name -> neo.v1.KeyListResult
-	53, // 47: neo.v1.ServerMessage.user_stats:type_name -> neo.v1.UserStats
-	55, // 48: neo.v1.ServerMessage.plugin_data:type_name -> neo.v1.PluginData
-	57, // 49: neo.v1.ServerMessage.screen_share_started:type_name -> neo.v1.ScreenShareStarted
-	61, // 50: neo.v1.ServerMessage.keyframe_request:type_name -> neo.v1.KeyframeRequest
-	0,  // 51: neo.v1.Authenticate.key_type:type_name -> neo.v1.KeyType
-	1,  // 52: neo.v1.Reject.reason:type_name -> neo.v1.RejectReason
-	12, // 53: neo.v1.ServerConfig.screen_share:type_name -> neo.v1.ScreenShareConfig
-	66, // 54: neo.v1.UserState.listening_volume:type_name -> neo.v1.UserState.ListeningVolumeEntry
-	20, // 55: neo.v1.UserState.screen_share:type_name -> neo.v1.ScreenShareInfo
-	67, // 56: neo.v1.UserStateChange.listening_volume:type_name -> neo.v1.UserStateChange.ListeningVolumeEntry
-	2,  // 57: neo.v1.UserRemoved.reason:type_name -> neo.v1.RemoveReason
-	68, // 58: neo.v1.VoiceTargetSet.targets:type_name -> neo.v1.VoiceTargetSet.Target
-	28, // 59: neo.v1.AclState.groups:type_name -> neo.v1.Group
-	29, // 60: neo.v1.AclState.acls:type_name -> neo.v1.AclEntry
-	28, // 61: neo.v1.AclSet.groups:type_name -> neo.v1.Group
-	29, // 62: neo.v1.AclSet.acls:type_name -> neo.v1.AclEntry
-	36, // 63: neo.v1.BanListSet.bans:type_name -> neo.v1.Ban
-	36, // 64: neo.v1.BanList.bans:type_name -> neo.v1.Ban
-	69, // 65: neo.v1.UserList.users:type_name -> neo.v1.UserList.Entry
-	50, // 66: neo.v1.UserStats.from_client:type_name -> neo.v1.Ping
-	51, // 67: neo.v1.UserStats.from_server:type_name -> neo.v1.Pong
-	3,  // 68: neo.v1.Result.code:type_name -> neo.v1.Code
-	3,  // 69: neo.v1.BlobHeader.code:type_name -> neo.v1.Code
-	4,  // 70: neo.v1.BlobPut.purpose:type_name -> neo.v1.BlobPurpose
-	71, // [71:71] is the sub-list for method output_type
-	71, // [71:71] is the sub-list for method input_type
-	71, // [71:71] is the sub-list for extension type_name
-	71, // [71:71] is the sub-list for extension extendee
-	0,  // [0:71] is the sub-list for field type_name
+	51, // 2: neo.v1.ClientMessage.ping:type_name -> neo.v1.Ping
+	50, // 3: neo.v1.ClientMessage.tokens:type_name -> neo.v1.TokensSet
+	22, // 4: neo.v1.ClientMessage.user_state:type_name -> neo.v1.UserStateChange
+	16, // 5: neo.v1.ClientMessage.channel_create:type_name -> neo.v1.ChannelCreate
+	17, // 6: neo.v1.ClientMessage.channel_update:type_name -> neo.v1.ChannelUpdate
+	18, // 7: neo.v1.ClientMessage.channel_remove:type_name -> neo.v1.ChannelRemove
+	24, // 8: neo.v1.ClientMessage.text:type_name -> neo.v1.TextMessageSend
+	26, // 9: neo.v1.ClientMessage.voice_target:type_name -> neo.v1.VoiceTargetSet
+	27, // 10: neo.v1.ClientMessage.permission_query:type_name -> neo.v1.PermissionQuery
+	31, // 11: neo.v1.ClientMessage.acl_get:type_name -> neo.v1.AclGet
+	33, // 12: neo.v1.ClientMessage.acl_set:type_name -> neo.v1.AclSet
+	34, // 13: neo.v1.ClientMessage.query_users:type_name -> neo.v1.QueryUsers
+	36, // 14: neo.v1.ClientMessage.kick:type_name -> neo.v1.Kick
+	38, // 15: neo.v1.ClientMessage.ban_list_get:type_name -> neo.v1.BanListGet
+	39, // 16: neo.v1.ClientMessage.ban_list_set:type_name -> neo.v1.BanListSet
+	41, // 17: neo.v1.ClientMessage.register:type_name -> neo.v1.RegisterUser
+	42, // 18: neo.v1.ClientMessage.user_list_get:type_name -> neo.v1.UserListGet
+	44, // 19: neo.v1.ClientMessage.user_list_update:type_name -> neo.v1.UserListUpdate
+	45, // 20: neo.v1.ClientMessage.key_link_create:type_name -> neo.v1.KeyLinkCreate
+	47, // 21: neo.v1.ClientMessage.key_list:type_name -> neo.v1.KeyList
+	49, // 22: neo.v1.ClientMessage.key_remove:type_name -> neo.v1.KeyRemove
+	53, // 23: neo.v1.ClientMessage.user_stats_get:type_name -> neo.v1.UserStatsGet
+	55, // 24: neo.v1.ClientMessage.plugin_data:type_name -> neo.v1.PluginDataSend
+	57, // 25: neo.v1.ClientMessage.screen_share_start:type_name -> neo.v1.ScreenShareStart
+	59, // 26: neo.v1.ClientMessage.screen_share_update:type_name -> neo.v1.ScreenShareUpdate
+	60, // 27: neo.v1.ClientMessage.screen_share_stop:type_name -> neo.v1.ScreenShareStop
+	61, // 28: neo.v1.ClientMessage.screen_share_watch:type_name -> neo.v1.ScreenShareWatch
+	63, // 29: neo.v1.ClientMessage.sender_keys:type_name -> neo.v1.E2eeSenderKeys
+	65, // 30: neo.v1.ClientMessage.key_request:type_name -> neo.v1.E2eeKeyRequest
+	8,  // 31: neo.v1.ServerMessage.server_hello:type_name -> neo.v1.ServerHello
+	11, // 32: neo.v1.ServerMessage.reject:type_name -> neo.v1.Reject
+	12, // 33: neo.v1.ServerMessage.server_config:type_name -> neo.v1.ServerConfig
+	14, // 34: neo.v1.ServerMessage.server_sync:type_name -> neo.v1.ServerSync
+	52, // 35: neo.v1.ServerMessage.pong:type_name -> neo.v1.Pong
+	66, // 36: neo.v1.ServerMessage.result:type_name -> neo.v1.Result
+	15, // 37: neo.v1.ServerMessage.channel_state:type_name -> neo.v1.ChannelState
+	19, // 38: neo.v1.ServerMessage.channel_removed:type_name -> neo.v1.ChannelRemoved
+	20, // 39: neo.v1.ServerMessage.user_state:type_name -> neo.v1.UserState
+	23, // 40: neo.v1.ServerMessage.user_removed:type_name -> neo.v1.UserRemoved
+	25, // 41: neo.v1.ServerMessage.text:type_name -> neo.v1.TextMessage
+	28, // 42: neo.v1.ServerMessage.permission:type_name -> neo.v1.PermissionInfo
+	32, // 43: neo.v1.ServerMessage.acl:type_name -> neo.v1.AclState
+	35, // 44: neo.v1.ServerMessage.query_users:type_name -> neo.v1.QueryUsersResult
+	40, // 45: neo.v1.ServerMessage.ban_list:type_name -> neo.v1.BanList
+	43, // 46: neo.v1.ServerMessage.user_list:type_name -> neo.v1.UserList
+	46, // 47: neo.v1.ServerMessage.key_link_code:type_name -> neo.v1.KeyLinkCode
+	48, // 48: neo.v1.ServerMessage.keys:type_name -> neo.v1.KeyListResult
+	54, // 49: neo.v1.ServerMessage.user_stats:type_name -> neo.v1.UserStats
+	56, // 50: neo.v1.ServerMessage.plugin_data:type_name -> neo.v1.PluginData
+	58, // 51: neo.v1.ServerMessage.screen_share_started:type_name -> neo.v1.ScreenShareStarted
+	62, // 52: neo.v1.ServerMessage.keyframe_request:type_name -> neo.v1.KeyframeRequest
+	64, // 53: neo.v1.ServerMessage.sender_key:type_name -> neo.v1.E2eeSenderKey
+	65, // 54: neo.v1.ServerMessage.key_request:type_name -> neo.v1.E2eeKeyRequest
+	0,  // 55: neo.v1.Authenticate.key_type:type_name -> neo.v1.KeyType
+	10, // 56: neo.v1.Authenticate.e2ee_key:type_name -> neo.v1.E2eeKey
+	1,  // 57: neo.v1.Reject.reason:type_name -> neo.v1.RejectReason
+	13, // 58: neo.v1.ServerConfig.screen_share:type_name -> neo.v1.ScreenShareConfig
+	70, // 59: neo.v1.UserState.listening_volume:type_name -> neo.v1.UserState.ListeningVolumeEntry
+	21, // 60: neo.v1.UserState.screen_share:type_name -> neo.v1.ScreenShareInfo
+	10, // 61: neo.v1.UserState.e2ee_key:type_name -> neo.v1.E2eeKey
+	71, // 62: neo.v1.UserStateChange.listening_volume:type_name -> neo.v1.UserStateChange.ListeningVolumeEntry
+	2,  // 63: neo.v1.UserRemoved.reason:type_name -> neo.v1.RemoveReason
+	72, // 64: neo.v1.VoiceTargetSet.targets:type_name -> neo.v1.VoiceTargetSet.Target
+	29, // 65: neo.v1.AclState.groups:type_name -> neo.v1.Group
+	30, // 66: neo.v1.AclState.acls:type_name -> neo.v1.AclEntry
+	29, // 67: neo.v1.AclSet.groups:type_name -> neo.v1.Group
+	30, // 68: neo.v1.AclSet.acls:type_name -> neo.v1.AclEntry
+	37, // 69: neo.v1.BanListSet.bans:type_name -> neo.v1.Ban
+	37, // 70: neo.v1.BanList.bans:type_name -> neo.v1.Ban
+	73, // 71: neo.v1.UserList.users:type_name -> neo.v1.UserList.Entry
+	51, // 72: neo.v1.UserStats.from_client:type_name -> neo.v1.Ping
+	52, // 73: neo.v1.UserStats.from_server:type_name -> neo.v1.Pong
+	74, // 74: neo.v1.E2eeSenderKeys.entries:type_name -> neo.v1.E2eeSenderKeys.Entry
+	3,  // 75: neo.v1.Result.code:type_name -> neo.v1.Code
+	3,  // 76: neo.v1.BlobHeader.code:type_name -> neo.v1.Code
+	4,  // 77: neo.v1.BlobPut.purpose:type_name -> neo.v1.BlobPurpose
+	78, // [78:78] is the sub-list for method output_type
+	78, // [78:78] is the sub-list for method input_type
+	78, // [78:78] is the sub-list for extension type_name
+	78, // [78:78] is the sub-list for extension extendee
+	0,  // [0:78] is the sub-list for field type_name
 }
 
 func init() { file_neo_v1_neo_proto_init() }
@@ -6982,6 +7431,8 @@ func file_neo_v1_neo_proto_init() {
 		(*ClientMessage_ScreenShareUpdate)(nil),
 		(*ClientMessage_ScreenShareStop)(nil),
 		(*ClientMessage_ScreenShareWatch)(nil),
+		(*ClientMessage_SenderKeys)(nil),
+		(*ClientMessage_KeyRequest)(nil),
 	}
 	file_neo_v1_neo_proto_msgTypes[1].OneofWrappers = []any{
 		(*ServerMessage_ServerHello)(nil),
@@ -7006,22 +7457,24 @@ func file_neo_v1_neo_proto_init() {
 		(*ServerMessage_PluginData)(nil),
 		(*ServerMessage_ScreenShareStarted)(nil),
 		(*ServerMessage_KeyframeRequest)(nil),
+		(*ServerMessage_SenderKey)(nil),
+		(*ServerMessage_KeyRequest)(nil),
 	}
-	file_neo_v1_neo_proto_msgTypes[9].OneofWrappers = []any{}
-	file_neo_v1_neo_proto_msgTypes[11].OneofWrappers = []any{}
-	file_neo_v1_neo_proto_msgTypes[14].OneofWrappers = []any{}
-	file_neo_v1_neo_proto_msgTypes[16].OneofWrappers = []any{}
-	file_neo_v1_neo_proto_msgTypes[24].OneofWrappers = []any{}
-	file_neo_v1_neo_proto_msgTypes[38].OneofWrappers = []any{}
-	file_neo_v1_neo_proto_msgTypes[41].OneofWrappers = []any{}
-	file_neo_v1_neo_proto_msgTypes[63].OneofWrappers = []any{}
+	file_neo_v1_neo_proto_msgTypes[10].OneofWrappers = []any{}
+	file_neo_v1_neo_proto_msgTypes[12].OneofWrappers = []any{}
+	file_neo_v1_neo_proto_msgTypes[15].OneofWrappers = []any{}
+	file_neo_v1_neo_proto_msgTypes[17].OneofWrappers = []any{}
+	file_neo_v1_neo_proto_msgTypes[25].OneofWrappers = []any{}
+	file_neo_v1_neo_proto_msgTypes[39].OneofWrappers = []any{}
+	file_neo_v1_neo_proto_msgTypes[42].OneofWrappers = []any{}
+	file_neo_v1_neo_proto_msgTypes[67].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_neo_v1_neo_proto_rawDesc), len(file_neo_v1_neo_proto_rawDesc)),
 			NumEnums:      5,
-			NumMessages:   65,
+			NumMessages:   70,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

@@ -5,14 +5,13 @@ import (
 	"time"
 
 	"github.com/mumble-neo/server/internal/model"
-	"github.com/mumble-neo/server/internal/opus"
 	"github.com/mumble-neo/server/internal/voice"
 	"github.com/mumble-neo/server/internal/wire"
 )
 
 // maxShareAudioRelay is the largest s->c share audio body RouteShareAudio
-// builds: header, a 5-byte sender varint, seq and opus.MaxPacketBytes.
-const maxShareAudioRelay = 1 + 5 + 2 + opus.MaxPacketBytes
+// builds: header, a 5-byte sender varint, seq and voice.MaxBody.
+const maxShareAudioRelay = 1 + 5 + 2 + voice.MaxBody
 
 // RouteShareAudio relays one c->s share audio body (datagram type 2, or a
 // type-2 body off the 0x03 fallback stream) from session from to its
@@ -20,8 +19,8 @@ const maxShareAudioRelay = 1 + 5 + 2 + opus.MaxPacketBytes
 // on the viewer's fallback stream. It never touches the voice router.
 //
 // Checks, in order: wire format (wire errors), a live share (ErrNoShare),
-// share audio on (ErrAudioOff), a 20 ms Opus packet of at most
-// opus.MaxPacketBytes or an empty terminator (ErrBadOpus), and the share's
+// share audio on (ErrAudioOff), a body the size of an end-to-end encrypted
+// frame (ErrBadBody; docs/e2ee.md), and the share's
 // -max-share-audio-bandwidth bucket (ErrBandwidth). Sinks drop under
 // backpressure; their errors are counted, not returned.
 func (r *Relay) RouteShareAudio(from model.SessionID, body []byte) error {
@@ -45,11 +44,8 @@ func (r *Relay) routeShareAudio(from model.SessionID, body []byte) error {
 	if !e.HasAudio {
 		return ErrAudioOff
 	}
-	if len(a.Opus) > 0 || !a.Terminator {
-		d, err := opus.Duration(a.Opus)
-		if err != nil || d != voice.FrameDuration || len(a.Opus) > opus.MaxPacketBytes {
-			return ErrBadOpus
-		}
+	if !voice.BodyOK(a.Body) {
+		return ErrBadBody
 	}
 	if !e.live.audio.Allow(len(body)+voice.PacketOverhead, time.Now()) {
 		return ErrBandwidth

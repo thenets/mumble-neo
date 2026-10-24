@@ -1,4 +1,4 @@
-// mumble-neo wire protocol, version 1.
+// mumble-neo wire protocol, version 2 (end-to-end encrypted audio, docs/e2ee.md).
 //
 // This file is the authoritative contract between the Go server and the web
 // client. docs/protocol.md is its human-readable companion: it describes the
@@ -101,6 +101,12 @@ message ClientMessage {
     ScreenShareStop screen_share_stop = 82;
     // Start or stop watching another user's screen share.
     ScreenShareWatch screen_share_watch = 83;
+
+    // End-to-end encrypted audio (docs/e2ee.md).
+    // Hand a new sender key to its audience, wrapped per recipient. Reply: Result.
+    E2eeSenderKeys sender_keys = 90;
+    // Ask a sender to re-send its current keys to you. Reply: Result.
+    E2eeKeyRequest key_request = 91;
   }
 }
 
@@ -163,6 +169,12 @@ message ServerMessage {
     ScreenShareStarted screen_share_started = 80;
     // Send a keyframe on your share soon (to the sharer only).
     KeyframeRequest keyframe_request = 81;
+
+    // End-to-end encrypted audio (docs/e2ee.md).
+    // Another session's sender key, wrapped for you.
+    E2eeSenderKey sender_key = 90;
+    // A session asks you for your current keys (session = the requester).
+    E2eeKeyRequest key_request = 91;
   }
 }
 
@@ -173,7 +185,7 @@ message ServerMessage {
 // Hello is the first message on the control stream (deadline 5 s after the
 // session opens).
 message Hello {
-  // Protocol major version; must be 1.
+  // Protocol major version; must be 2.
   uint32 proto_major = 1;
   // Protocol minor version; informational.
   uint32 proto_minor = 2;
@@ -194,7 +206,7 @@ message Hello {
 
 // ServerHello answers Hello and carries the challenge to sign.
 message ServerHello {
-  // Protocol major version the server speaks (1).
+  // Protocol major version the server speaks (2).
   uint32 proto_major = 1;
   // Protocol minor version the server speaks.
   uint32 proto_minor = 2;
@@ -236,6 +248,24 @@ message Authenticate {
   string admin_bootstrap_token = 7;
   // A KeyLinkCode.code from another session; adds this key to that account.
   string key_link_code = 8;
+  // This connection's end-to-end encryption agreement key, signed by the
+  // identity key (docs/e2ee.md section 2.1). Required: a missing or invalid
+  // one is REJECT_REASON_BAD_SIGNATURE. identity_spki is left empty here.
+  E2eeKey e2ee_key = 9;
+}
+
+// E2eeKey is a session's end-to-end encryption agreement key (docs/e2ee.md
+// section 2.1): a P-256 ECDH public key made for one connection, signed by
+// the session's identity key.
+message E2eeKey {
+  // Uncompressed P-256 point (65 bytes: 0x04 || X || Y).
+  bytes dh_public = 1;
+  // ECDSA P-256 / SHA-256 signature (P1363 r||s, 64 bytes) by the identity
+  // key over the key transcript.
+  bytes signature = 2;
+  // The identity key that signed (DER SPKI); its SHA-256 is
+  // UserState.fingerprint. Filled in by the server in UserState.
+  bytes identity_spki = 3;
 }
 
 // RejectReason says why authentication failed. Close code = 100 + value.
@@ -500,6 +530,9 @@ message UserState {
   // In a delta: set when it starts or changes; set with share_id 0 when it
   // ends.
   optional ScreenShareInfo screen_share = 22;
+  // The session's end-to-end encryption agreement key (docs/e2ee.md). Set in
+  // the snapshot and when the user joins; never changes for a session.
+  optional E2eeKey e2ee_key = 23;
 }
 
 // ScreenShareInfo describes a live screen share.
@@ -1043,6 +1076,55 @@ message ScreenShareWatch {
 message KeyframeRequest {
   // The share concerned.
   uint32 share_id = 1;
+}
+
+// ---------------------------------------------------------------------------
+// End-to-end encrypted audio (docs/e2ee.md)
+// ---------------------------------------------------------------------------
+
+// E2eeSenderKeys hands one new sender key to its audience: one wrapped copy
+// per recipient. The server gives each listed, connected recipient its own
+// entry as E2eeSenderKey; entries for sessions that are not online are
+// skipped. A key with a large audience may take several messages with the
+// same stream and key_id. Reply: Result (CODE_INVALID_ARGUMENT,
+// CODE_RATE_LIMITED).
+message E2eeSenderKeys {
+  // One recipient's copy.
+  message Entry {
+    // Recipient session (not yourself, no duplicates).
+    uint32 session = 1;
+    // nonce(12) || AES-256-GCM(W(sender->recipient), sender key) (60 bytes).
+    bytes wrapped = 2;
+  }
+  // The audio stream the key is for: 0 (target 0), 1-30 (voice targets) or
+  // 32 (screen share audio).
+  uint32 stream = 1;
+  // The key id (> 0, increasing per connection), as sent in every frame.
+  uint32 key_id = 2;
+  // 1 to 1024 entries.
+  repeated Entry entries = 3;
+}
+
+// E2eeSenderKey delivers another session's sender key, wrapped for you.
+message E2eeSenderKey {
+  // The session whose key it is.
+  uint32 sender = 1;
+  // As in E2eeSenderKeys.
+  uint32 stream = 2;
+  // As in E2eeSenderKeys.
+  uint32 key_id = 3;
+  // Your entry's wrapped bytes.
+  bytes wrapped = 4;
+}
+
+// E2eeKeyRequest asks a sender for its current keys again (docs/e2ee.md
+// section 5.4). Client -> server: session is the sender asked (online, not
+// yourself; CODE_NOT_FOUND / CODE_INVALID_ARGUMENT, CODE_RATE_LIMITED).
+// Server -> client: session is the requester. The sender re-wraps the
+// current key of every stream whose audience includes the requester.
+message E2eeKeyRequest {
+  // See above.
+  uint32 session = 1;
 }
 
 // ---------------------------------------------------------------------------

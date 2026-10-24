@@ -1,8 +1,9 @@
 // The join screen's "Encryption details": this browser's PUBLIC identity
 // only. The key type, the SHA-256 fingerprint of the public key (SPKI), when
-// the key was made, the account it signs in as when that is known, and the
-// transports. Never anything secret: the private key is non-extractable
-// WebCrypto and is never read here.
+// the key was made, the account it signs in as when that is known, the
+// transports, and that voice is end-to-end encrypted (docs/e2ee.md). Never
+// anything secret: the private key is non-extractable WebCrypto and is never
+// read here.
 //
 // Two presentations of the same rows: a second light glass window beside the
 // join dialog (desktop and tablet), and a dark bottom sheet (phone).
@@ -65,6 +66,12 @@ function useRows(): { rows: Row[]; fingerprint: string | null } {
         : 'Not registered. Registering binds your name to this key.',
   })
   rows.push({ key: 'transport', label: 'Transport', value: 'WebTransport over QUIC (TLS 1.3); a WebSocket over HTTPS if UDP is blocked' })
+  rows.push({
+    key: 'audio',
+    label: 'Voice',
+    value:
+      'End-to-end encrypted (AES-256-GCM): the server relays it without being able to listen. The keys go to the people in your channel, listening to it or whispered to; compare fingerprints to be sure who they are.',
+  })
   return { rows, fingerprint }
 }
 

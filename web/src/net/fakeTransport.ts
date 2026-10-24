@@ -226,6 +226,14 @@ export class FakeTransport implements Transport {
 
   // ---- server side (test driver) ----
 
+  /**
+   * Sees every ClientMessage first; returning true consumes it (next() and
+   * drain() never see it). Tests use it to play the server's part of
+   * end-to-end encryption (relaying sender keys) without disturbing the
+   * request sequences they assert.
+   */
+  intercept: ((m: ClientMessage) => boolean) | null = null
+
   private onClientBytes(b: Uint8Array): void {
     const merged = new Uint8Array(this.inbuf.length + b.length)
     merged.set(this.inbuf)
@@ -237,6 +245,7 @@ export class FakeTransport implements Transport {
       const body = merged.subarray(off + r.size, off + r.size + r.value)
       off += r.size + r.value
       const m = fromBinary(ClientMessageSchema, body)
+      if (this.intercept?.(m)) continue
       const w = this.waiters.shift()
       if (w) w(m)
       else this.queue.push(m)

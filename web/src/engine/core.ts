@@ -3,12 +3,17 @@
 // messages in and out of it; client.ts is the main-thread half.
 //
 //   capture port --frames--> Denoiser (RNNoise or DeepFilterNet) --> AutoLevel / gain + limiter
-//                --> Gate --> VoiceEncoder --> NetSession.sendVoice
-//   NetSession 'voice' --> (deafen / local mute filter) --> SpeakerManager
+//                --> Gate --> VoiceEncoder --> E2ee.seal --> NetSession.sendVoice
+//   NetSession 'voice' --> (deafen / local mute filter) --> E2ee.open --> SpeakerManager
 //                          (automatic playback: a SpeakerCleaner per voice)
 //                      \-> talking edges (250 ms timeout), positions (40 ms batch)
 //   NetSession 'sync'/'message' --> mapping --> 'event'
+//                               \-> E2ee (roster, sender keys, key requests)
 //   screen sharing (send and watch) --> engine/share.ts
+//
+// All audio is end-to-end encrypted (docs/e2ee.md, e2ee/): a frame that
+// cannot be sealed is not sent, and only frames that opened reach playback,
+// the talking indicators and positional audio.
 //
 // On every sync (first connect and each reconnect) the voice side is rebuilt
 // (speakers released, encoder recreated so seq restarts) and the user's own
@@ -48,9 +53,10 @@ import { SpeakerCleaner } from '../audio/outputAuto'
 export type VoiceProcessorOptions = { denoise: boolean; level: boolean }
 import { SpeakerManager, type SpeakerManagerOptions, type VoiceProcessor } from '../audio/speakers'
 import { BlobClient, cacheStorageBlobCache, type BlobCache, type BlobData } from '../net/blobs'
-import { contextName, type IncomingVoice, type Position } from '../net/datagram'
+import { contextName, DGRAM_TYPE_VOICE, seqBefore, type IncomingVoice, type Position } from '../net/datagram'
 import { loadBrowserIdentity, type Identity } from '../net/identity'
 import { NetSession, type SessionConnectOptions, type SessionDeps, type SyncSnapshot } from '../net/session'
+import { E2ee, type E2eeDeps } from '../e2ee/e2ee'
 import type { ServerMessage } from '../net/proto/gen/neo/v1/neo_pb'
 import { commandResult, screenShareConfig, screenShareInfo, serverEvent, syncEvent, toClientMessage, userDelta, userFull } from './mapping'
 import { ShareEngine, type ShareCapture, type ShareSide } from './share'
@@ -105,6 +111,8 @@ export interface CoreDeps {
   client?: SessionDeps['client']
   /** Worker -> main messages of screen sharing that are not Engine events. */
   side?: (m: ShareSide) => void
+  /** Overrides for end-to-end encryption (tests: timings). */
+  e2ee?: Partial<Omit<E2eeDeps, 'request'>>
 }
 
 export type Emit = <K extends keyof EngineEvents>(k: K, e: EngineEvents[K]) => void
@@ -140,6 +148,7 @@ function hasWebCodecsEncoder(): boolean {
 
 export class EngineCore {
   readonly net: NetSession
+  readonly e2ee: E2ee
   private readonly blobs: BlobClient
   private readonly speakers: SpeakersLike
   private readonly gate: Gate
@@ -177,6 +186,8 @@ export class EngineCore {
   private readonly local = new Map<SessionId, LocalUserSettings>()
   private readonly talking = new Map<SessionId, { ctx: VoiceContext; timer: ReturnType<typeof setTimeout> }>()
   private pendingPositions = new Map<SessionId, Position>()
+  /** The seq of each sender's last terminator, until its next spurt starts. */
+  private readonly spurtEnd = new Map<SessionId, { seq: number; at: number }>()
   private positionsTimer: ReturnType<typeof setTimeout> | null = null
   private capture: MessagePort | null = null
   private frameNo = 0
@@ -210,8 +221,10 @@ export class EngineCore {
     this.levelEvery = Math.max(1, deps.levelEvery ?? 3)
     this.encoderFactory =
       deps.encoder === undefined ? (hasWebCodecsEncoder() ? (o) => new VoiceEncoder(o) : null) : deps.encoder
+    this.e2ee = new E2ee({ ...deps.e2ee, request: (msg) => this.net.request(msg) })
     this.net = new NetSession({
       identity: () => this.identity(),
+      e2eeKey: (id, serverId) => this.e2ee.newConnection(id, serverId),
       voiceQuality: () => this.voiceQuality(),
       client: deps.client ?? { name: 'mumble-neo-web' },
       ...deps.session,
@@ -233,6 +246,7 @@ export class EngineCore {
     this.gate = new Gate({ ...this.gateCfg })
     this.share = new ShareEngine({
       net: this.net,
+      e2ee: this.e2ee,
       emit: this.emit,
       side: deps.side ?? (() => undefined),
       self: () => this.self,
@@ -289,7 +303,11 @@ export class EngineCore {
 
   async send<C extends ClientCommand>(cmd: C): Promise<CommandResult<C>> {
     this.track(cmd)
+    // A voice target's key audience follows the definition from the moment
+    // it is sent, and goes back if the server refuses it (docs/e2ee.md 4.2).
+    const settle = cmd.type === 'voiceTarget' ? this.e2ee.proposeTarget(cmd.id, cmd.targets) : null
     const o = await this.net.request(toClientMessage(cmd))
+    settle?.(o.ok)
     const r = commandResult(cmd, o)
     if (o.ok) {
       // Typed replies are also events, for components that only listen.
@@ -614,8 +632,13 @@ export class EngineCore {
     // Encoding is asynchronous: a whisper's last frames and terminators come
     // out after the key is up, and must still go to the whisper target.
     const route = (p.tag as VoiceRoute | undefined) ?? { target: this.target, pos: this.pos }
-    const v = { target: route.target, seq: p.seq, terminator: p.terminator, opus: p.payload }
-    this.net.sendVoice(route.pos ? { ...v, pos: route.pos } : v)
+    // The target is also the stream (0 your channel, 1..30 a voice target, 31 loopback).
+    const frame = { type: DGRAM_TYPE_VOICE, seq: p.seq, terminator: p.terminator, opus: p.payload as Uint8Array<ArrayBuffer> }
+    void this.e2ee.seal(route.target, route.pos ? { ...frame, pos: route.pos } : frame).then((s) => {
+      if (!s) return // no session: never sent in clear
+      const v = { target: route.target, seq: p.seq, terminator: p.terminator, body: s.body }
+      this.net.sendVoice(s.pos ? { ...v, pos: s.pos } : v)
+    })
   }
 
   private newEncoder(maxBandwidth: number): void {
@@ -714,6 +737,7 @@ export class EngineCore {
     this.me = null
     this.encoder?.close()
     this.encoder = null
+    this.e2ee.reset()
     this.releaseAllSpeakers()
   }
 
@@ -721,9 +745,11 @@ export class EngineCore {
     for (const id of Object.keys(this.speakers.stats())) this.speakers.remove(Number(id))
     for (const id of [...this.talking.keys()]) this.talkOff(id)
     this.pendingPositions.clear()
+    this.spurtEnd.clear()
   }
 
   private onSync(snap: SyncSnapshot): void {
+    this.e2ee.onSync(snap.sync.session, snap.users, snap.channels)
     this.releaseAllSpeakers()
     this.local.clear() // session ids are new; the UI re-applies local volumes
     this.self = snap.sync.session
@@ -836,6 +862,7 @@ export class EngineCore {
   }
 
   private onMessage(m: ServerMessage): void {
+    this.e2ee.onMessage(m)
     const c = m.msg
     if (c.case === 'userState') {
       const u = c.value
@@ -856,6 +883,7 @@ export class EngineCore {
       this.local.delete(s)
       this.speakers.remove(s)
       this.talkOff(s)
+      this.spurtEnd.delete(s)
       this.share.onUserRemoved(s)
     } else if (c.case === 'keyframeRequest') {
       this.share.onKeyframeRequest(c.value.shareId)
@@ -892,13 +920,35 @@ export class EngineCore {
   private onVoice(v: IncomingVoice): void {
     if (this.deafened()) return
     if (this.local.get(v.sender)?.muted) return
-    this.speakers.receive(v.sender, { seq: v.seq, payload: v.opus.slice(), terminator: v.terminator })
+    const epoch = this.syncEpoch
+    const f = { type: DGRAM_TYPE_VOICE, context: v.context, sender: v.sender, seq: v.seq, terminator: v.terminator, body: v.body }
+    void this.e2ee.open(v.pos ? { ...f, pos: v.pos } : f).then((o) => {
+      // Dropped (no key, forged, replayed), or the world moved on meanwhile.
+      if (!o || epoch !== this.syncEpoch || this.deafened() || this.local.get(v.sender)?.muted) return
+      this.onOpened(v, o.opus, o.pos)
+    })
+  }
+
+  /** A voice frame that decrypted and authenticated. */
+  private onOpened(v: IncomingVoice, opus: Uint8Array, pos: Position | undefined): void {
+    this.speakers.receive(v.sender, { seq: v.seq, payload: opus, terminator: v.terminator })
     if (v.sender !== this.self) {
-      if (v.terminator) this.talkOff(v.sender)
-      else this.talkOn(v.sender, contextName(v.context) ?? 'normal')
+      // Decryption is asynchronous, so a spurt's last frame can come out
+      // after its terminator: it still plays, but does not light the
+      // indicator again.
+      // (A new spurt may start at any seq: only frames within a second of
+      // the terminator are taken for stragglers.)
+      const end = this.spurtEnd.get(v.sender)
+      if (v.terminator) {
+        this.spurtEnd.set(v.sender, { seq: v.seq, at: this.now() })
+        this.talkOff(v.sender)
+      } else if (end === undefined || !seqBefore(v.seq, end.seq) || this.now() - end.at > 1000) {
+        this.spurtEnd.delete(v.sender)
+        this.talkOn(v.sender, contextName(v.context) ?? 'normal')
+      }
     }
-    if (v.pos) {
-      this.pendingPositions.set(v.sender, v.pos)
+    if (pos) {
+      this.pendingPositions.set(v.sender, pos)
       if (this.positionsTimer === null) {
         this.positionsTimer = setTimeout(() => this.flushPositions(), this.positionsBatchMs)
       }
@@ -964,6 +1014,7 @@ export class EngineCore {
       deepfilter: this.denoiserKind === 'deepfilter',
       fallbackStream: l.fallbackStream,
       speakers: this.speakers.stats(),
+      e2ee: this.e2ee.stats(),
     }
     if (this.auto) out.noiseDb = this.auto.noiseDb
     if (l.rttMs !== undefined) out.rttMs = l.rttMs
@@ -987,6 +1038,7 @@ export class EngineCore {
     this.talking.clear()
     this.share.dispose()
     this.net.dispose()
+    this.e2ee.dispose()
     this.encoder?.close()
     this.denoiser?.destroy()
     this.denoiser = null

@@ -7,19 +7,20 @@ import (
 	"math"
 )
 
-// Datagram layouts (all multi-byte integers big endian except positions,
-// which are IEEE 754 float32 little endian, as Float32Array would write them
-// on every platform a browser runs on):
+// Datagram layouts (all multi-byte integers big endian):
 //
 //	header byte:   type<<4 | flags
-//	c->s voice:    [hdr][target u8][seq u16][pos 3xf32 if P][opus...]
-//	s->c voice:    [hdr][context u8][uvarint sender][seq u16][pos 3xf32 if P][opus...]
+//	c->s voice:    [hdr][target u8][seq u16][sealed pos 28 if P][body...]
+//	s->c voice:    [hdr][context u8][uvarint sender][seq u16][sealed pos 28 if P][body...]
 //	ping (both):   [0x10][client_time_us u64]   (server echoes it unchanged)
-//	c->s share:    [0x20|flags][seq u16][opus...]
-//	s->c share:    [0x20|flags][uvarint sender][seq u16][opus...]
+//	c->s share:    [0x20|flags][seq u16][body...]
+//	s->c share:    [0x20|flags][uvarint sender][seq u16][body...]
 //
-// The opus payload runs to the end of the datagram. A terminator datagram
-// (flag T) ends a talk spurt; its payload may be empty.
+// The body runs to the end of the datagram. It is the end-to-end encrypted
+// audio of docs/e2ee.md (key id, counter, AES-GCM ciphertext of the Opus
+// packet): the server relays it without being able to read it, and the
+// sealed position likewise. A terminator datagram (flag T) ends a talk
+// spurt; its body still carries an (empty) ciphertext.
 
 // Datagram types (high nibble of the header byte).
 const (
@@ -67,8 +68,9 @@ const (
 	MaxVoiceBody = 4096
 	// PingSize is the exact length of a ping datagram.
 	PingSize = 9
-	// PositionSize is the encoded size of a Position.
-	PositionSize = 12
+	// PositionSize is the size of a sealed position (three float32
+	// encrypted, plus the AES-GCM tag; docs/e2ee.md section 3.1).
+	PositionSize = 28
 )
 
 // Errors returned by the parsers.
@@ -81,8 +83,9 @@ var (
 	ErrBadSender        = errors.New("wire: malformed sender varint")
 )
 
-// Position is a positional-audio coordinate in metres (x right, y up, z forward).
-type Position struct{ X, Y, Z float32 }
+// Position is a sealed positional-audio coordinate: opaque to the server,
+// which only forwards it (or drops it between different plugin contexts).
+type Position [PositionSize]byte
 
 // DatagramType returns the type nibble of a datagram.
 func DatagramType(b []byte) (uint8, error) {
@@ -99,8 +102,8 @@ type ClientVoice struct {
 	Terminator bool
 	HasPos     bool
 	Pos        Position
-	// Opus aliases the parsed buffer.
-	Opus []byte
+	// Body (the encrypted audio) aliases the parsed buffer.
+	Body []byte
 }
 
 // ServerVoice is a parsed s->c voice datagram.
@@ -111,8 +114,8 @@ type ServerVoice struct {
 	Terminator bool
 	HasPos     bool
 	Pos        Position
-	// Opus aliases the parsed buffer.
-	Opus []byte
+	// Body (the encrypted audio) aliases the parsed buffer.
+	Body []byte
 }
 
 func voiceFlags(b []byte) (uint8, error) {
@@ -143,18 +146,13 @@ func hdr(terminator, hasPos bool) byte {
 	return h
 }
 
-func readPos(b []byte) Position {
-	return Position{
-		X: math.Float32frombits(binary.LittleEndian.Uint32(b[0:])),
-		Y: math.Float32frombits(binary.LittleEndian.Uint32(b[4:])),
-		Z: math.Float32frombits(binary.LittleEndian.Uint32(b[8:])),
-	}
+func readPos(b []byte) (p Position) {
+	copy(p[:], b)
+	return p
 }
 
 func appendPos(dst []byte, p Position) []byte {
-	dst = binary.LittleEndian.AppendUint32(dst, math.Float32bits(p.X))
-	dst = binary.LittleEndian.AppendUint32(dst, math.Float32bits(p.Y))
-	return binary.LittleEndian.AppendUint32(dst, math.Float32bits(p.Z))
+	return append(dst, p[:]...)
 }
 
 // ParseClientVoice parses a c->s voice datagram (or fallback stream body).
@@ -183,7 +181,7 @@ func ParseClientVoice(b []byte) (ClientVoice, error) {
 		v.Pos = readPos(rest)
 		rest = rest[PositionSize:]
 	}
-	v.Opus = rest
+	v.Body = rest
 	return v, nil
 }
 
@@ -194,7 +192,7 @@ func (v *ClientVoice) AppendTo(dst []byte) []byte {
 	if v.HasPos {
 		dst = appendPos(dst, v.Pos)
 	}
-	return append(dst, v.Opus...)
+	return append(dst, v.Body...)
 }
 
 // ParseServerVoice parses an s->c voice datagram (or fallback stream body).
@@ -232,7 +230,7 @@ func ParseServerVoice(b []byte) (ServerVoice, error) {
 		v.Pos = readPos(rest)
 		rest = rest[PositionSize:]
 	}
-	v.Opus = rest
+	v.Body = rest
 	return v, nil
 }
 
@@ -244,7 +242,7 @@ func (v *ServerVoice) AppendTo(dst []byte) []byte {
 	if v.HasPos {
 		dst = appendPos(dst, v.Pos)
 	}
-	return append(dst, v.Opus...)
+	return append(dst, v.Body...)
 }
 
 // AppendRelay is the router's hot-path re-header: it turns a parsed c->s
@@ -259,7 +257,7 @@ func AppendRelay(dst []byte, in *ClientVoice, context uint8, sender uint32, keep
 	if hasPos {
 		dst = appendPos(dst, in.Pos)
 	}
-	return append(dst, in.Opus...)
+	return append(dst, in.Body...)
 }
 
 // ParsePing returns the client timestamp of a ping datagram.

@@ -21,6 +21,8 @@
 #                     restart [args...] | pid | log. `start`/`restart` reuse the
 #                     port and data directory; extra args are appended to the
 #                     server's command line for that run only.
+#   E2E_VOICE_TAP     a file where the server (NEO_E2E_VOICE_TAP) records
+#                     every voice body it relays (e2ee-checks.mjs reads it)
 #
 # Knobs: E2E_TARGET (default voice-e2e.mjs; a path relative to web/integration,
 # or ../join-test.mjs and friends), E2E_SERVER_ARGS (extra server flags),
@@ -75,6 +77,9 @@ workdir="$(mktemp -d "${TMPDIR:-/tmp}/mumble-neo-e2e.XXXXXX")"
 mkdir -p "$workdir/data"
 serverlog="$workdir/server.log"
 pidfile="$workdir/server.pid"
+# The server's test hook: every voice body it relays, for the suites that
+# check it is encrypted (e2ee-checks.mjs). Never set outside the tests.
+voicetap="$workdir/voice-tap"
 
 # The control script. Written out rather than a shell function so a node suite
 # can call it (reconnect-e2e stops and restarts the server mid-call).
@@ -84,7 +89,7 @@ cat >"$ctl" <<EOF
 set -uo pipefail
 pidfile="$pidfile"
 start() {
-	"$binary" -listen "0.0.0.0:$port" -data-dir "$workdir/data" -log-level info ${E2E_SERVER_ARGS:-} "\$@" >>"$serverlog" 2>&1 &
+	NEO_E2E_VOICE_TAP="$voicetap" "$binary" -listen "0.0.0.0:$port" -data-dir "$workdir/data" -log-level info ${E2E_SERVER_ARGS:-} "\$@" >>"$serverlog" 2>&1 &
 	echo \$! >"\$pidfile"
 	for _ in \$(seq 1 100); do
 		curl -fsSk "https://127.0.0.1:$port/healthz" >/dev/null 2>&1 && return 0
@@ -135,6 +140,7 @@ export E2E_URL="https://$host:$port/"
 export E2E_ADMIN_TOKEN="$token"
 export E2E_SERVER_PID="$(cat "$pidfile")"
 export E2E_SERVER_CTL="$ctl"
+export E2E_VOICE_TAP="$voicetap"
 
 # Reachable on the address the browsers will use, not just loopback.
 curl -fsSk "${E2E_URL}healthz" >/dev/null 2>&1 || die "the server answers on 127.0.0.1 but not on $E2E_URL"

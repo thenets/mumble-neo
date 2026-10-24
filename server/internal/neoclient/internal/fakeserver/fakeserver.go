@@ -338,14 +338,14 @@ func (s *Server) serve(sess *webtransport.Session, authority string) {
 		reject(sess, ctrl, s.cfg.RejectGrace, pb.RejectReason_REJECT_REASON_AUTH_TIMEOUT, "expected Hello")
 		return
 	}
-	if hello.GetHello().ProtoMajor != 1 {
-		reject(sess, ctrl, s.cfg.RejectGrace, pb.RejectReason_REJECT_REASON_WRONG_VERSION, "protocol 1 only")
+	if hello.GetHello().ProtoMajor != wire.ProtoMajor {
+		reject(sess, ctrl, s.cfg.RejectGrace, pb.RejectReason_REJECT_REASON_WRONG_VERSION, "protocol 2 only")
 		return
 	}
 	challenge := make([]byte, identity.ChallengeSize)
 	_, _ = rand.Read(challenge)
 	b, _ := wire.EncodeFrame(&pb.ServerMessage{Msg: &pb.ServerMessage_ServerHello{ServerHello: &pb.ServerHello{
-		ProtoMajor: 1, ServerVersion: "fake", Challenge: challenge, ServerId: s.ServerID,
+		ProtoMajor: wire.ProtoMajor, ServerVersion: "fake", Challenge: challenge, ServerId: s.ServerID,
 		PasswordRequired: s.cfg.Password != "",
 	}}})
 	if _, err := ctrl.Write(b); err != nil {

@@ -61,11 +61,15 @@ import {
 import { dialServer } from './dial'
 import { VIDEO_RESET_ENDED, type Dialer, type Transport, type VideoRecvStream, type VideoSendStream } from './transport'
 
-export const PROTO_MAJOR = 1
+/** 2: version 1 plus end-to-end encrypted audio (docs/e2ee.md). */
+export const PROTO_MAJOR = 2
 export const PROTO_MINOR = 0
 
 /** Hello.capabilities: this client speaks screen sharing (docs/protocol.md section 9). */
 export const CAP_SCREEN_SHARE = 'screen-share-v1'
+
+/** Hello.capabilities: audio is end-to-end encrypted (diagnostics only; always so at PROTO_MAJOR 2). */
+export const CAP_E2EE_AUDIO = 'e2ee-audio-v1'
 
 /** The atomic snapshot that ends every successful (re)connect. */
 export interface SyncSnapshot {
@@ -75,6 +79,8 @@ export interface SyncSnapshot {
   channels: ChannelState[]
   users: UserState[]
   sync: ServerSync
+  /** ServerHello.server_id (agreement key announcements bind it, docs/e2ee.md). */
+  serverId: Uint8Array
   /** state_version of ServerSync; deltas are strictly greater. */
   stateVersion: bigint
   /** 1 for the first connect, >1 for a reconnect. */
@@ -135,6 +141,12 @@ export interface SessionConnectOptions extends ConnectOptions {
 export interface SessionDeps {
   /** The browser identity (loaded once per attempt; cache it yourself). */
   identity: () => Promise<Identity>
+  /**
+   * This attempt's end-to-end encryption agreement key announcement
+   * (Authenticate.e2ee_key, docs/e2ee.md section 2.1), made after
+   * ServerHello. Without it the server refuses the join.
+   */
+  e2eeKey?: (identity: Identity, serverId: Uint8Array) => Promise<{ dhPublic: Uint8Array<ArrayBuffer>; signature: Uint8Array<ArrayBuffer> }>
   fetchInfo?: (address: string, signal: AbortSignal) => Promise<ServerInfo>
   dial?: Dialer
   /** Datagram quality from the engine's reorder stage, sent in Ping. */
@@ -511,7 +523,7 @@ export class NetSession {
           clientVersion: client.version ?? '',
           os: client.os ?? '',
           maxDatagramSize: Math.min(t.maxDatagramSize, MAX_VOICE_DATAGRAM),
-          capabilities: this.deps.capabilities ?? [CAP_SCREEN_SHARE],
+          capabilities: this.deps.capabilities ?? [CAP_SCREEN_SHARE, CAP_E2EE_AUDIO],
         },
       })
       const hello = await this.readMsg(t, epoch)
@@ -526,6 +538,8 @@ export class NetSession {
       }
       const signature = await identity.sign(authTranscript(t.authority, sh.challenge, sh.serverId))
       alive()
+      const e2eeKey = this.deps.e2eeKey ? await this.deps.e2eeKey(identity, sh.serverId) : undefined
+      alive()
       this.write(t, 0, {
         case: 'authenticate',
         value: create(AuthenticateSchema, {
@@ -537,6 +551,7 @@ export class NetSession {
           tokens: opts.tokens ?? [],
           adminBootstrapToken: opts.adminToken ?? '',
           keyLinkCode: opts.linkCode ?? '',
+          ...(e2eeKey ? { e2eeKey } : {}),
         }),
       })
 
@@ -560,6 +575,7 @@ export class NetSession {
             channels,
             users,
             sync: c.value,
+            serverId: sh.serverId,
             stateVersion: m.stateVersion,
             attempt,
             reconnect: this.everSynced,

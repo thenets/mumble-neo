@@ -13,11 +13,15 @@
  *   2. do the counters agree (datagrams both ways, frames decoded per speaker)?
  *   3. does muting produce silence, and unmuting bring the voice back?
  *   4. does the UI show who is talking, and does chat cross?
+ *   5. is the voice end-to-end encrypted: did every frame each browser played
+ *      authenticate, and is what the server relayed something a real Opus
+ *      decoder cannot turn back into the speaker's voice (docs/e2ee.md)?
  *
  * Usage: web/integration/run.sh (default target), or
  *   node integration/voice-e2e.mjs --url https://host:port/
  */
 import { Harness, parseArgs, RUN, sleep } from './harness.mjs'
+import { checkHookHasNoKeys, checkServerSawCiphertext, e2eeStats, sessionOf } from './e2ee-checks.mjs'
 
 const args = { ...parseArgs(), voices: ['alice', 'bob'] }
 
@@ -62,6 +66,20 @@ async function main() {
     h.check(`${peer.name} has a fingerprint`, /^[0-9a-f]{64}$/.test(hook?.identity?.fingerprint ?? ''))
     h.check(`${peer.name} reports fallbackStream`, typeof s?.fallbackStream === 'boolean', `fallbackStream=${s?.fallbackStream}`)
   }
+
+  console.log('\n  end-to-end encrypted')
+  for (const [peer, other] of [[alice, bob], [bob, alice]]) {
+    const e = await e2eeStats(peer)
+    h.check(
+      `${peer.name} opened ${other.name}'s frames, and none failed authentication`,
+      e && e.framesOpened > 0 && e.authFailed === 0 && e.replayed === 0 && e.wrongContext === 0,
+      e ? `opened ${e.framesOpened}, sealed ${e.framesSealed}, keys in ${e.keysReceived} out ${e.keysSent}, auth failed ${e.authFailed}, no key ${e.noKey}` : 'no stats',
+    )
+    h.check(`${peer.name} verified ${other.name}'s agreement key`, e && e.peersVerified >= 1 && e.peersFailed === 0, e ? `${e.peersVerified} verified` : '')
+    await checkHookHasNoKeys(h, peer)
+  }
+  await checkServerSawCiphertext(h, bob, alice, await sessionOf(bob, alice.name))
+  await checkServerSawCiphertext(h, alice, bob, await sessionOf(alice, bob.name))
 
   console.log('\n  silence is a claim too')
   h.check('the browser starts unmuted', (await h.muted(alice)) === false)

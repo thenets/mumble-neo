@@ -5,7 +5,6 @@ import (
 	"sync"
 
 	"github.com/mumble-neo/server/internal/model"
-	"github.com/mumble-neo/server/internal/opus"
 	"github.com/mumble-neo/server/internal/wire"
 )
 
@@ -73,9 +72,9 @@ func (s *scratch) get(v *wire.ClientVoice, ctx uint8, sender model.SessionID, ke
 //
 // Checks, in order: wire format (wire errors), sender known
 // (ErrUnknownSender), sender not muted / self-muted / deafened / suppressed
-// (ErrCannotTransmit; self-deafen does not stop a sender), payload a 20 ms
-// Opus packet of at most opus.MaxPacketBytes, or empty with the terminator
-// flag (ErrBadOpus), target defined (ErrNoSuchTarget), bandwidth
+// (ErrCannotTransmit; self-deafen does not stop a sender), a body the size
+// of an encrypted frame (ErrBadBody; the audio itself is end-to-end
+// encrypted and never read here, docs/e2ee.md), target defined (ErrNoSuchTarget), bandwidth
 // (ErrBandwidth). Target 0 reaches the sender's channel, linked channels
 // where the sender has Speak and their listeners; 1..30 the prebuilt voice target; 31 the sender only (ContextLoopback, with
 // its position). The sender and deafened sessions never receive; positions
@@ -101,12 +100,9 @@ func (r *Router) Route(from model.SessionID, body []byte) error {
 		r.muted.Add(1)
 		return ErrCannotTransmit
 	}
-	if len(v.Opus) > 0 || !v.Terminator {
-		d, err := opus.Duration(v.Opus)
-		if err != nil || d != FrameDuration || len(v.Opus) > opus.MaxPacketBytes {
-			r.badOpus.Add(1)
-			return ErrBadOpus
-		}
+	if !BodyOK(v.Body) {
+		r.badBody.Add(1)
+		return ErrBadBody
 	}
 	var list []recipient
 	if v.Target != wire.TargetLoopback {

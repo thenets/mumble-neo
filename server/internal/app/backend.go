@@ -48,16 +48,23 @@ type BackendFactory func(ctx context.Context, env BackendEnv) (Backend, error)
 // manager over the sqlite store in cfg.DataDir, the state actor and the voice
 // router.
 func NewSessionBackend(ctx context.Context, env BackendEnv) (Backend, error) {
+	tap, closeTap, err := voiceTapFromEnv(env.Logger)
+	if err != nil {
+		return nil, err
+	}
 	m, err := session.Start(ctx, session.Options{
 		Config:        env.Config,
 		Version:       env.Version,
 		Authenticated: env.Authenticated,
 		Logger:        env.Logger,
 		Blobs:         session.Blobs{},
+		VoiceTap:      tap,
 	})
 	if err != nil {
+		closeTap()
 		return nil, err
 	}
+	context.AfterFunc(ctx, closeTap)
 	go session.RunBlobGC(ctx, m, time.Hour)
 	return m, nil
 }

@@ -23,6 +23,7 @@ import (
 	"github.com/mumble-neo/server/internal/netimpair"
 	"github.com/mumble-neo/server/internal/pb"
 	"github.com/mumble-neo/server/internal/transport"
+	"github.com/mumble-neo/server/internal/voiceprobe"
 	"github.com/mumble-neo/server/internal/wire"
 )
 
@@ -197,7 +198,7 @@ func TestRelayScreenShare(t *testing.T) {
 			}
 		}
 	}
-	opus := []byte{0x78, 1, 2, 3}
+	opus := voiceprobe.Frame(9, 1) // an encrypted body, as far as the server can tell
 	for seq := uint16(0); seq < 10; seq += 2 {
 		if err := rs.SendShareAudio(seq, opus, false, false); err != nil {
 			t.Fatal(err)

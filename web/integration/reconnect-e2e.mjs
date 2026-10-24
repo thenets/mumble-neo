@@ -15,6 +15,7 @@
  * Usage: E2E_TARGET=reconnect-e2e.mjs web/integration/run.sh   (make e2e-reconnect)
  */
 import { Harness, parseArgs, RUN, serverCtl, sleep } from './harness.mjs'
+import { e2eeStats } from './e2ee-checks.mjs'
 
 const args = { ...parseArgs(), voices: ['alice', 'bob'] }
 
@@ -59,6 +60,9 @@ async function main() {
     h.check(`${alice.name} hears ${bob.name} again`, a.heard, a.heard ? `${a.peakHz} Hz in session ${a.session}` : '')
     const b = await h.hearPeer(bob, alice, args.settle)
     h.check(`${bob.name} hears ${alice.name} again`, b.heard, b.heard ? `${b.peakHz} Hz in session ${b.session}` : '')
+    // A reconnect is a new connection: new agreement keys, new sender keys.
+    const e = await e2eeStats(bob)
+    h.check(`${bob.name} decrypts ${alice.name}'s new keys after the reconnect`, e && e.keysReceived > 0 && e.framesOpened > 0 && e.authFailed === 0, e ? `keys ${e.keysReceived}, opened ${e.framesOpened}` : 'no stats')
   }
 
   await outage(

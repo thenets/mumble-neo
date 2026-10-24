@@ -75,11 +75,14 @@ func TestStreamKind(t *testing.T) {
 }
 
 func TestClientVoiceLayout(t *testing.T) {
-	v := ClientVoice{Target: 5, Seq: 0x1234, Terminator: true, HasPos: true, Pos: Position{1, 2, 3}, Opus: []byte{0xAA, 0xBB}}
+	// The sealed position is 28 opaque bytes between seq and the body.
+	var pos Position
+	for i := range pos {
+		pos[i] = byte(0x40 + i)
+	}
+	v := ClientVoice{Target: 5, Seq: 0x1234, Terminator: true, HasPos: true, Pos: pos, Body: []byte{0xAA, 0xBB}}
 	b := v.AppendTo(nil)
-	want := []byte{0x03, 5, 0x12, 0x34,
-		0, 0, 0x80, 0x3f, 0, 0, 0, 0x40, 0, 0, 0x40, 0x40,
-		0xAA, 0xBB}
+	want := append(append([]byte{0x03, 5, 0x12, 0x34}, pos[:]...), 0xAA, 0xBB)
 	if !bytes.Equal(b, want) {
 		t.Fatalf("layout\n got %x\nwant %x", b, want)
 	}
@@ -90,7 +93,7 @@ func TestClientVoiceLayout(t *testing.T) {
 }
 
 func TestServerVoiceLayout(t *testing.T) {
-	v := ServerVoice{Context: ContextWhisper, Sender: 300, Seq: 2, Opus: []byte{1, 2, 3}}
+	v := ServerVoice{Context: ContextWhisper, Sender: 300, Seq: 2, Body: []byte{1, 2, 3}}
 	b := v.AppendTo(nil)
 	want := []byte{0x00, 2, 0xAC, 0x02, 0x00, 0x02, 1, 2, 3}
 	if !bytes.Equal(b, want) {
@@ -103,13 +106,13 @@ func TestServerVoiceLayout(t *testing.T) {
 }
 
 func TestAppendRelay(t *testing.T) {
-	in := ClientVoice{Target: 0, Seq: 10, HasPos: true, Pos: Position{4, 5, 6}, Opus: []byte{9}}
+	in := ClientVoice{Target: 0, Seq: 10, HasPos: true, Pos: Position{4, 5, 6, 27: 7}, Body: []byte{9}}
 	with, _ := ParseServerVoice(AppendRelay(nil, &in, ContextListen, 7, true))
 	if !with.HasPos || with.Pos != in.Pos || with.Sender != 7 || with.Context != ContextListen || with.Seq != 10 {
 		t.Fatalf("relay with pos: %+v", with)
 	}
 	without, _ := ParseServerVoice(AppendRelay(nil, &in, ContextNormal, 7, false))
-	if without.HasPos || !bytes.Equal(without.Opus, []byte{9}) {
+	if without.HasPos || !bytes.Equal(without.Body, []byte{9}) {
 		t.Fatalf("relay without pos: %+v", without)
 	}
 }

@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/mumble-neo/server/internal/config"
+	"github.com/mumble-neo/server/internal/model"
 	"github.com/mumble-neo/server/internal/pb"
 	"github.com/mumble-neo/server/internal/state"
 	"github.com/mumble-neo/server/internal/store"
@@ -70,6 +71,11 @@ type Options struct {
 	UploadMinRate                 int
 	// Video tunes the screen sharing relay (tests: queue size).
 	Video video.Options
+	// VoiceTap, when set, sees every c->s voice and share audio body the
+	// router or the relay accepted, i.e. what the server relays (the
+	// browser suites check it is not readable audio, docs/e2ee.md). body is
+	// only valid during the call. A test hook: nil in production.
+	VoiceTap func(from model.SessionID, body []byte)
 }
 
 // Handshake deadlines.
