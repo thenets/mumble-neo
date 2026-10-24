@@ -18,6 +18,9 @@
  *     button switching mode mid-share (a restart; the share stays live), a
  *     share without audio says it must restart, stop
  *   - no horizontal overflow across the responsive tiers with the viewer open
+ *   - the phone layout (under 640px): 44px targets, the drawers and the
+ *     Auto-enhance sheet (modal, Escape, focus), the composer (textarea,
+ *     Shift+Enter, Enter sends, grows and shrinks, attach steps aside)
  *   - screenshots (dark and light colour schemes, wide and narrow) into $SHOTS
  *
  * Usage:
@@ -329,10 +332,9 @@ try {
   }
   await page.setViewportSize({ width: 390, height: 844 })
   await sleep(300)
-  // The desktop window (30px buttons) still draws below 640px until the phone layout lands; then this applies.
+  check('below 640px the phone layout replaces the glass window', (await page.locator('.phone').count()) === 1 && (await page.locator('.conv-window').count()) === 0)
   const small = await page.evaluate(() => {
     const out = []
-    if (document.querySelector('.conv-window')) return out
     for (const el of document.querySelectorAll('.viewer button, .user-tile button')) {
       const r = el.getBoundingClientRect()
       // Hidden on purpose at this width (display: none) is not a small target.
@@ -360,6 +362,71 @@ try {
   await page.screenshot({ path: join(SHOTS, 'narrow-dark-share-panel.png') })
   await page.keyboard.press('Escape')
   check('Escape closes the share panel', (await panel.count()) === 0)
+
+  // 11b. The phone layout: drawers, the sheet, the composer.
+  const focused = () => page.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.textContent?.trim() ?? '')
+  for (const [btn, kind] of [
+    ['Channels', 'channels'],
+    ['People in this channel', 'members'],
+    ['Auto-enhance', 'enhance'],
+  ]) {
+    const opener = page.getByRole('button', { name: btn, exact: true })
+    await opener.click()
+    const sheet = page.locator(`[data-phone-panel="${kind}"]`)
+    await sheet.locator('.phone-panel__head').waitFor({ state: 'visible', timeout: 3000 })
+    await sleep(350)
+    const inside = await page.evaluate((k) => document.querySelector(`[data-phone-panel="${k}"]`)?.contains(document.activeElement) ?? false, kind)
+    const inert = await page.evaluate(() => document.querySelector('.phone-app')?.inert === true)
+    check(`${btn} opens its ${kind === 'enhance' ? 'sheet' : 'drawer'} (modal: focus inside, the rest inert)`, inside && inert && (await sheet.getAttribute('aria-modal')) === 'true', `focus ${await focused()}, inert ${inert}`)
+    if (kind === 'channels') {
+      check('…which carries Server, Whisper and Settings', (await sheet.getByRole('button', { name: 'Server' }).isVisible()) && (await sheet.getByRole('button', { name: /^Whisper/ }).isVisible()) && (await sheet.getByRole('button', { name: 'Settings' }).isVisible()))
+    }
+    if (kind === 'enhance') {
+      const sw = sheet.getByRole('switch', { name: /Output/ })
+      const before = await sw.getAttribute('aria-checked')
+      await sw.click()
+      check('…its Output switch flips the setting', (await sw.getAttribute('aria-checked')) !== before)
+      await sw.click()
+    }
+    await page.keyboard.press('Escape')
+    await sleep(350)
+    check(`…Escape closes it and focus returns to ${btn}`, !(await sheet.evaluate((el) => el.classList.contains('is-open'))) && (await focused()) === btn, await focused())
+  }
+  const field = page.locator('.phone-composer__input')
+  const send = page.locator('.phone-composer__send')
+  const attachBtn = page.locator('.phone-composer__attach')
+  check('the phone composer is a one-line textarea with the touch keyboard hints', (await field.evaluate((el) => el.tagName === 'TEXTAREA' && el.rows === 1 && el.enterKeyHint === 'send' && el.autocapitalize === 'sentences' && parseFloat(getComputedStyle(el).fontSize) >= 16)))
+  check('…Send is disabled while it is empty', await send.isDisabled())
+  const h1 = await field.evaluate((el) => el.getBoundingClientRect().height)
+  await field.click()
+  await page.keyboard.type('one')
+  await page.keyboard.press('Shift+Enter')
+  await page.keyboard.type('two')
+  await page.keyboard.press('Shift+Enter')
+  await page.keyboard.type('three')
+  await sleep(250)
+  const h2 = await field.evaluate((el) => el.getBoundingClientRect().height)
+  check('…Shift+Enter breaks the line and the field grows', (await field.inputValue()) === 'one\ntwo\nthree' && h2 > h1 + 30, `${h1} -> ${h2}`)
+  check('…the attach button steps aside while there is text', (await attachBtn.evaluate((el) => el.getBoundingClientRect().width)) < 1)
+  const btnSizes = await page.evaluate(() => [...document.querySelectorAll('.phone-composer__send, .phone-bar .v-orbbtn')].map((el) => Math.min(el.getBoundingClientRect().width, el.getBoundingClientRect().height)))
+  check('…Send and the app bar buttons are 44px targets', btnSizes.every((s) => s >= 44), btnSizes.join(','))
+  const sentBefore = await page.locator('.conv-msg__text', { hasText: 'three' }).count()
+  await page.keyboard.press('Enter')
+  await sleep(300)
+  check('…Enter sends it and empties the field', (await field.inputValue()) === '' && (await page.locator('.conv-msg__text', { hasText: 'three' }).count()) === sentBefore + 1)
+  const h3 = await field.evaluate((el) => el.getBoundingClientRect().height)
+  check('…which shrinks back to one line', Math.abs(h3 - h1) < 2, `${h1} vs ${h3}`)
+  for (const vp of [{ width: 360, height: 740 }, { width: 639, height: 800 }]) {
+    await page.setViewportSize(vp)
+    await sleep(250)
+    const ox = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)
+    check(`phone @ ${vp.width}px has no horizontal overflow`, !ox)
+  }
+  await page.setViewportSize({ width: 640, height: 800 })
+  await sleep(250)
+  check('at 640px the glass window is back', (await page.locator('.conv-window').count()) === 1 && (await page.locator('.phone').count()) === 0)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await sleep(250)
 
   const real = errors.filter((e) => !/favicon|play\(\)|Autoplay|user gesture/i.test(e))
   check('no unexpected browser errors', real.length === 0, real.slice(0, 3).join(' | '))

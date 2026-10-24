@@ -1,0 +1,741 @@
+/*
+ * The conversation on a phone (PhoneWorkspace.tsx, viewports under 640px):
+ * full screen, dark, no glass window. Values from the design canvas (Mobile).
+ * The panels inside are the desktop ones (conversation.css); the rules under
+ * "Touch sizes" scale them to the phone's 15px type and 44px targets.
+ */
+
+/* ════════════════════════════════════════════════════════════ Screen ══ */
+
+.phone {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--v-dark-bg);
+  color: var(--v-dark-text);
+}
+
+/* Safari's on-screen keyboard shrinks only the visual viewport: fit to it
+   (PhoneWorkspace useVisualViewport; px of the zoomed #root, hence / scale). */
+.phone.is-vv {
+  bottom: auto;
+  top: calc(var(--phone-vv-top, 0px) / var(--text-scale, 1));
+  height: calc(var(--phone-vv-h, 100dvh) / var(--text-scale, 1));
+}
+
+.phone button {
+  touch-action: manipulation;
+}
+
+.phone-app {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ═══════════════════════════════════════════════════════════ App bar ══ */
+
+.phone-bar {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  overflow: hidden;
+  padding: calc(14px + env(safe-area-inset-top, 0px)) calc(12px + env(safe-area-inset-right, 0px)) 12px
+    calc(12px + env(safe-area-inset-left, 0px));
+  border-bottom: 1px solid rgb(0 0 0 / 0.8);
+  box-shadow: inset 0 -1px 0 rgb(255 255 255 / 0.12);
+  background:
+    radial-gradient(ellipse 70% 120% at 20% 120%, rgb(118 226 160 / 0.45), rgb(118 226 160 / 0) 70%),
+    radial-gradient(ellipse 60% 120% at 85% -20%, rgb(76 168 232 / 0.55), rgb(76 168 232 / 0) 70%),
+    linear-gradient(158deg, #0a3550 0%, #0a4a5c 55%, #0b3d3a 100%);
+}
+
+.phone-bar__glare {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(112deg, rgb(255 255 255 / 0.28) 0%, rgb(255 255 255 / 0.08) 30%, rgb(255 255 255 / 0) 31%);
+}
+
+.phone-bar__orb {
+  position: relative;
+}
+
+.phone-bar__orb:focus-visible,
+.phone-bar__title:focus-visible {
+  outline: 1px dotted #fff;
+  outline-offset: 2px;
+}
+
+.phone-bar__title {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: #fff;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  text-shadow:
+    0 0 8px rgb(0 0 0 / 0.55),
+    0 1px 1px rgb(0 0 0 / 0.6);
+}
+
+.phone-bar__name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.phone-bar__name-text {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.phone-bar__name svg {
+  flex: none;
+}
+
+.phone-bar__sub {
+  display: block;
+  overflow: hidden;
+  color: #cfe3f0;
+  font-size: 13px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* ════════════════════════════════════════════════════ In-voice strip ══ */
+
+.phone-strip {
+  flex: none;
+  display: flex;
+  gap: 14px;
+  padding: 12px 12px 10px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--v-dark-line);
+  background: var(--v-dark-strip);
+  scrollbar-width: none;
+}
+
+.phone-tile {
+  flex: none;
+  width: 60px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.phone-tile__box {
+  position: relative;
+  display: block;
+}
+
+.phone-tile .conv-tile--large {
+  border-width: 2px;
+  border-radius: 6px;
+  font-size: 16px;
+}
+
+/* Muted or deafened: a red mic on a dark disc at the tile's top right. */
+.phone-tile__muted {
+  position: absolute;
+  top: -7px;
+  right: -7px;
+  z-index: 1;
+  box-sizing: border-box;
+  width: 20px;
+  height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #000;
+  border-radius: 50%;
+  background: var(--v-dark-bg);
+  color: #ff6a55;
+}
+
+.phone-tile__name {
+  max-width: 60px;
+  box-sizing: border-box;
+  padding: 0 3px;
+  overflow: hidden;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  color: var(--v-dark-icon);
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Picked (the Whisper menu offers "Whisper to" them): the selection colours on the name. */
+.phone-tile.is-selected .phone-tile__name {
+  border-color: var(--v-dark-sel-border);
+  background: var(--v-dark-sel-bg);
+  box-shadow: var(--v-dark-sel-shadow);
+  color: #fff;
+}
+
+.phone-tile:focus-visible {
+  outline: var(--v-focus-outline);
+  outline-offset: 2px;
+}
+
+/* ═════════════════════════════════════════════════════ Chat, viewer ══ */
+
+.phone-main {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.phone .conv-chat__log {
+  gap: 14px;
+  padding: 14px 14px 10px;
+}
+
+.phone .conv-msg > .conv-tile {
+  width: 34px;
+  height: 34px;
+  font-size: 12px;
+}
+
+.phone .conv-msg.is-grouped,
+.phone .conv-msg.is-system {
+  padding-left: 44px;
+}
+
+.phone .conv-msg.is-welcome {
+  padding-left: 12px;
+  margin-left: 0;
+}
+
+.phone .conv-msg__author {
+  font-size: 14px;
+}
+
+.phone .conv-msg__time,
+.phone .conv-msg__scope {
+  font-size: 12px;
+}
+
+.phone .conv-chat__day {
+  color: #9fc4ff;
+  font-size: 13px;
+}
+
+.phone .conv-sharecard {
+  max-width: none;
+  margin-left: 0;
+  border-radius: 6px;
+}
+
+.phone .conv-sharecard__title {
+  font-size: 14px;
+}
+
+.phone .conv-sharecard__sub {
+  font-size: 13px;
+}
+
+.phone .conv-sharecard .v-btn {
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: 4px;
+  background: var(--v-gloss-blue);
+  animation: none;
+}
+
+.phone .conv-viewer .v-btn {
+  --v-btn-icon-size: 44px;
+}
+
+.phone .conv-viewer__bar {
+  padding-left: 12px;
+}
+
+.phone .conv-viewer__meta {
+  font-size: 12px;
+}
+
+/* ═══════════════════════════════════════════════════════════ Composer ══ */
+
+.phone-composer {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 8px calc(12px + env(safe-area-inset-right, 0px)) 8px calc(12px + env(safe-area-inset-left, 0px));
+  border-top: 1px solid var(--v-dark-line-soft);
+  background: var(--v-dark-composer);
+}
+
+.phone-composer .conv-target {
+  font-size: 13px;
+}
+
+.phone-composer .conv-target__item,
+.phone-composer .conv-target__clear {
+  height: 28px;
+  padding: 0 8px;
+}
+
+.phone-composer__row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.phone-composer__attach,
+.phone-composer__attach:disabled {
+  padding: 0;
+}
+
+.phone-composer__attach {
+  overflow: hidden;
+  transition:
+    width 0.18s ease,
+    margin 0.18s ease,
+    opacity 0.12s ease;
+}
+
+/* Typing: the attach button steps aside and the field takes its room. */
+.phone-composer:has(.phone-composer__input:not(:placeholder-shown)) .phone-composer__attach {
+  width: 0;
+  margin-right: -8px;
+  padding: 0;
+  border-width: 0;
+  opacity: 0;
+  visibility: hidden;
+}
+
+.phone-composer__field {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+}
+
+/* One line growing to five, then it scrolls (JS measures where field-sizing is missing). */
+.phone-composer__input {
+  flex: 1;
+  min-width: 0;
+  display: block;
+  box-sizing: border-box;
+  height: auto;
+  min-height: 44px;
+  max-height: 126px;
+  margin: 0;
+  padding: 11px 12px;
+  border: 1px solid rgb(255 255 255 / 0.12);
+  border-top-color: rgb(255 255 255 / 0.08);
+  border-radius: 3px;
+  outline: none;
+  background: var(--v-dark-field-bg);
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.5);
+  color: var(--v-dark-text);
+  font: inherit;
+  /* 16px or more: iOS does not zoom into the field. */
+  font-size: 16px;
+  line-height: 20px;
+  resize: none;
+  overflow-y: auto;
+  field-sizing: content;
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
+}
+
+.phone-composer__input:hover,
+.phone-composer__input:focus {
+  border-color: var(--v-dark-sel-border);
+  box-shadow:
+    inset 0 1px 2px rgb(0 0 0 / 0.5),
+    0 0 0 1px rgb(91 147 198 / 0.35);
+}
+
+.phone-composer__input:disabled {
+  border-color: rgb(255 255 255 / 0.06);
+  background: var(--v-field-disabled-bg);
+  cursor: not-allowed;
+}
+
+.phone-composer__send,
+.phone-composer__send:disabled {
+  color: #fff;
+  background: var(--v-gloss-blue);
+}
+
+.phone-composer__send:disabled {
+  border-color: var(--v-gloss-border);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.35);
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* ═══════════════════════════════════════════════════════════════ Dock ══ */
+
+.phone-dock {
+  position: relative;
+  flex: none;
+  padding: 10px calc(12px + env(safe-area-inset-right, 0px)) calc(10px + env(safe-area-inset-bottom, 0px))
+    calc(12px + env(safe-area-inset-left, 0px));
+  border-top: 1px solid var(--v-dark-footer-line);
+  background: var(--v-dark-footer);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.18);
+}
+
+/* The share segments sit in the bar itself; their panels open above the dock. */
+.phone-dock .conv-share {
+  display: contents;
+}
+
+.phone-dock .conv-share .v-dock__item:first-child {
+  border-left: 1px solid rgb(0 0 0 / 0.9);
+}
+
+.phone-dock .v-dock__item[aria-expanded='true'] {
+  background:
+    radial-gradient(ellipse 80% 70% at 50% 100%, rgb(90 180 255 / 0.6), rgb(90 180 255 / 0)),
+    linear-gradient(#5a6f82 0%, #34495c 46%, #12283b 52%, #1b3550 100%);
+}
+
+.phone-dock__mode {
+  height: 20px;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 20px;
+}
+
+.phone-dock .conv-share-panel {
+  left: 12px;
+  right: 12px;
+  width: auto;
+}
+
+/* No room for a share audio segment: its switch lives in the mode panel. */
+.phone .share-panel-live-audio {
+  display: flex;
+}
+
+.phone .conv-flyout {
+  font-size: 14px;
+}
+
+.phone .conv-flyout .v-btn {
+  min-height: 44px;
+  padding: 0 14px;
+}
+
+.phone .conv-flyout__hint {
+  font-size: 12px;
+}
+
+.phone .conv-seg label > span {
+  min-height: 40px;
+}
+
+/* ═════════════════════════════════════════════════ Drawers and sheet ══ */
+
+.phone-panel {
+  color: var(--v-dark-text);
+}
+
+/* Visible from the first frame of the slide in (a visibility transition
+   starts hidden), so focus can go into it; it still hides only after
+   sliding out. */
+.phone-panel.is-open {
+  transition-property: transform;
+}
+
+.phone-drawer {
+  padding-top: calc(14px + env(safe-area-inset-top, 0px));
+  padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+}
+
+.phone-sheet {
+  padding-bottom: calc(22px + env(safe-area-inset-bottom, 0px));
+}
+
+.phone-panel__head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px 8px 16px;
+}
+
+.phone-panel__title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  color: var(--v-dark-text-strong);
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.phone-panel__body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 8px;
+  overflow-y: auto;
+}
+
+/* The drawers' own lists scroll; the body just holds them. */
+.phone-drawer .phone-panel__body {
+  overflow: hidden;
+}
+
+.phone-drawer .conv-rail,
+.phone-drawer .conv-members {
+  flex: 1;
+  min-height: 0;
+}
+
+/* The drawer's head names the panel. */
+.phone-drawer .conv-pane__title {
+  display: none;
+}
+
+.phone-sheet__lead {
+  margin: 0 8px 8px;
+  color: var(--v-dark-text-muted);
+  font-size: 14px;
+}
+
+/* A switch row (the Auto-enhance sheet). */
+.phone-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 52px;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 6px 16px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: none;
+  color: var(--v-dark-text);
+  font: inherit;
+  font-size: 16px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.phone-row:active {
+  border-color: var(--v-dark-hover-border);
+  background: var(--v-dark-hover-bg);
+}
+
+.phone-row:focus-visible {
+  outline: var(--v-focus-outline);
+  outline-offset: -3px;
+}
+
+.phone-row__text {
+  flex: 1;
+  min-width: 0;
+}
+
+.phone-row__label {
+  display: block;
+}
+
+.phone-row__hint {
+  display: block;
+  color: var(--v-dark-text-muted);
+  font-size: 13px;
+}
+
+.phone-chk {
+  flex: none;
+  box-sizing: border-box;
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--v-gloss-border);
+  border-radius: 4px;
+  background: linear-gradient(#0f1418, #1a2228);
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.6);
+  color: #fff;
+}
+
+.phone-chk.is-on {
+  background:
+    radial-gradient(circle at 50% 100%, rgb(120 200 255 / 0.6), rgb(120 200 255 / 0) 70%),
+    linear-gradient(#6aa4d6, #245d92);
+}
+
+.phone-chk svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* The command bar's items, at the foot of the channels drawer. */
+.phone-commands {
+  flex: none;
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 10px 12px 0;
+  border-top: 1px solid var(--v-dark-line-soft);
+}
+
+.phone-commands__anchor {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+}
+
+.phone-commands__btn {
+  flex: 1;
+  min-width: 0;
+  gap: 6px;
+  padding: 0 10px;
+}
+
+.phone-commands__lbl {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.phone-commands__btn .conv-glyph,
+.phone-commands__gear .conv-glyph {
+  color: var(--v-dark-icon);
+}
+
+.phone-menu {
+  min-width: 220px;
+  font-size: 15px;
+}
+
+.phone-menu .v-menu__item {
+  height: 40px;
+}
+
+/* ═══════════════════════════════════════════════════════ Touch sizes ══ */
+
+/* Channel tree. */
+.phone .conv-rail__scroll {
+  gap: 2px;
+  padding: 0;
+}
+
+.phone .channel-row {
+  min-height: 52px;
+  padding-right: 12px;
+  border-radius: 6px;
+  font-size: 16px;
+}
+
+.phone .conv-row__toggle {
+  width: 28px;
+  height: 50px;
+}
+
+.phone .conv-row__main {
+  height: auto;
+  min-height: 50px;
+  gap: 12px;
+}
+
+.phone .conv-row__main > .conv-glyph {
+  width: 20px;
+  height: 20px;
+}
+
+.phone .conv-row__count {
+  font-size: 14px;
+}
+
+.phone .conv-tree-user {
+  min-height: 40px;
+  gap: 10px;
+  border-radius: 6px;
+}
+
+.phone .conv-tree-user > .conv-tile--small {
+  width: 24px;
+  height: 24px;
+  font-size: 11px;
+}
+
+.phone .conv-conn {
+  margin: 8px 0 0;
+  font-size: 13px;
+}
+
+/* Member list. */
+.phone .conv-members__list {
+  padding: 0;
+}
+
+.phone .conv-member {
+  min-height: 52px;
+  gap: 12px;
+  padding: 6px 10px;
+  border-radius: 6px;
+}
+
+.phone .conv-member > .conv-tile {
+  width: 36px;
+  height: 36px;
+  font-size: 13px;
+}
+
+.phone .conv-member__label {
+  font-size: 16px;
+}
+
+.phone .conv-member__status {
+  gap: 6px;
+  font-size: 13px;
+}
+
+/* ═════════════════════════════════════════════════════ Reduced motion ══ */
+
+@media (prefers-reduced-motion: reduce) {
+  .phone-composer__attach,
+  .phone-composer__input {
+    transition: none !important;
+  }
+}
+
+:root[data-reduce-motion] :is(.phone-composer__attach, .phone-composer__input) {
+  transition: none !important;
+}

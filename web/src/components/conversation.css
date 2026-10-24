@@ -6,7 +6,8 @@
  * at 1100px the member list folds into a drawer from the right (860px with
  * "Always show member list"), at 860px the channels fold into one from the
  * left and the command bar and voice bar go icon-only. Drawer.tsx useFold
- * reads the same widths. Below 640px the phone layout takes over (later).
+ * reads the same widths. Below 640px the phone layout (PhoneWorkspace,
+ * phone.css) replaces the window.
  *
  * Also here: the context menu, the toasts, the local-volume popover and the
  * information bars, which show over every screen.

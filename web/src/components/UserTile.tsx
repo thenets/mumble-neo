@@ -42,7 +42,7 @@ import { useTalking } from '../state/talking'
 import { AUTO_ENHANCE_KEY } from '../settings/autoEnhance'
 import { setSetting } from '../settings/store'
 import { useSetting } from '../settings/useSettings'
-import { Caret, Menu } from '../vista'
+import { Caret, DockItem, Menu } from '../vista'
 import { Avatar } from './Avatar'
 import { Glyph } from './convIcons'
 
@@ -282,7 +282,12 @@ function shareClick(engine: AppEngine, active: boolean, blocked: string | null):
   } else if (!blocked) setPanel((v) => (v === 'start' ? null : 'start'))
 }
 
-function ShareControls({ self }: { self: User }) {
+/**
+ * Share screen, share audio (while live) and the mode (while live), and the
+ * panels they open. `dock`: the phone's segmented voice dock, which has room
+ * for the share and mode segments only; share audio moves into the mode panel.
+ */
+export function ShareControls({ self, dock = false }: { self: User; dock?: boolean }) {
   const engine = useEngine()
   const local = useLocalShare()
   const cmd = useShareCommand()
@@ -301,24 +306,40 @@ function ShareControls({ self }: { self: User }) {
   if (!cmd.visible) return null
   const liveMode: ShareMode | null = own.phase === 'live' ? own.mode : wasLive.current ? shareMode : null
 
+  const toggleProps = {
+    'data-share-toggle': true,
+    onClick: cmd.onClick,
+    'aria-pressed': cmd.pressed,
+    'aria-disabled': cmd.blocked !== null ? true : undefined,
+    'aria-busy': own.phase === 'starting' || undefined,
+    'aria-expanded': own.phase === 'idle' ? panel === 'start' : undefined,
+    'aria-label': 'Share screen',
+    title: cmd.title,
+  } as const
+  const modeProps = liveMode
+    ? {
+        'data-share-mode': liveMode,
+        'aria-expanded': panel === 'live',
+        'aria-label': `Share mode: ${SHARE_MODE_INFO[liveMode].label}`,
+        title: `Share mode: ${SHARE_MODE_INFO[liveMode].label}${own.phase === 'live' ? `, ${own.framerate} fps` : ''} (click to change)`,
+        onClick: () => setPanel((v) => (v === 'live' ? null : 'live')),
+      }
+    : null
+
   return (
     <div className="conv-share share-controls">
-      <button
-        className="v-btn conv-foot-btn"
-        type="button"
-        data-share-toggle
-        onClick={cmd.onClick}
-        aria-pressed={cmd.pressed}
-        aria-disabled={cmd.blocked !== null ? true : undefined}
-        aria-busy={own.phase === 'starting' || undefined}
-        aria-expanded={own.phase === 'idle' ? panel === 'start' : undefined}
-        aria-label="Share screen"
-        title={cmd.title}
-      >
-        <Glyph name="screen" />
-        <span className="conv-lbl">Share screen</span>
-      </button>
-      {own.phase === 'live' ? (
+      {dock ? (
+        <DockItem icon={<Glyph name="screen" size={20} />} label={cmd.pressed ? 'Stop' : 'Share'} {...toggleProps} />
+      ) : (
+        <button className="v-btn conv-foot-btn" type="button" {...toggleProps}>
+          <Glyph name="screen" />
+          <span className="conv-lbl">Share screen</span>
+        </button>
+      )}
+      {liveMode && modeProps && dock ? (
+        <DockItem icon={<span className="phone-dock__mode">{SHARE_MODE_INFO[liveMode].short}</span>} label="Mode" {...modeProps} />
+      ) : null}
+      {own.phase === 'live' && !dock ? (
         <button
           className="v-btn v-btn--icon conv-sq conv-share__audio"
           type="button"
@@ -340,16 +361,8 @@ function ShareControls({ self }: { self: User }) {
           <Glyph name={own.hasAudio ? 'speaker' : 'speaker-off'} />
         </button>
       ) : null}
-      {liveMode ? (
-        <button
-          className="v-btn conv-foot-btn conv-share__mode"
-          type="button"
-          data-share-mode={liveMode}
-          aria-expanded={panel === 'live'}
-          aria-label={`Share mode: ${SHARE_MODE_INFO[liveMode].label}`}
-          title={`Share mode: ${SHARE_MODE_INFO[liveMode].label}${own.phase === 'live' ? `, ${own.framerate} fps` : ''} (click to change)`}
-          onClick={() => setPanel((v) => (v === 'live' ? null : 'live'))}
-        >
+      {liveMode && modeProps && !dock ? (
+        <button className="v-btn conv-foot-btn conv-share__mode" type="button" {...modeProps}>
           {SHARE_MODE_INFO[liveMode].short}
         </button>
       ) : null}

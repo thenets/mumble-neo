@@ -6,7 +6,7 @@
 // types up to its size limit). Message text is the sanitised Markdown subset;
 // attachments are blobs fetched through the engine.
 
-import { Fragment, memo, useEffect, useRef, useState, type ChangeEvent } from 'react'
+import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent } from 'react'
 import { Perm, type ChatLine } from '../contracts/domain'
 import type { TextCommand } from '../contracts/commands'
 import { can, dispatch, selfUser, useApp } from '../state/app'
@@ -24,7 +24,8 @@ import { toast, toastError } from './Toast'
 /** The raster types the server takes as attachments (session/blob_server.go). */
 const ATTACHMENT_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
 
-export function ChatPanel() {
+/** `touch`: the phone layout's composer (a growing textarea, 44px buttons; Enter sends). */
+export function ChatPanel({ touch = false }: { touch?: boolean }) {
   const engine = useEngine()
   const lines = useApp((s) => s.chat)
   const connected = useApp((s) => s.status.phase === 'connected')
@@ -56,6 +57,18 @@ export function ChatPanel() {
     const el = scrollRef.current
     if (el && pinnedRef.current) el.scrollTop = el.scrollHeight
   }, [lines])
+
+  // A log that shrinks (the on-screen keyboard, a growing composer, the
+  // viewer opening) keeps its newest line in view while it was at the bottom.
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => {
+      if (pinnedRef.current) el.scrollTop = el.scrollHeight
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
 
   useNotifySound(lines, notify, self?.session ?? null)
 
@@ -136,7 +149,7 @@ export function ChatPanel() {
         {lines.length === 0 ? (
           <div className="conv-chat__empty">
             <h2 className="conv-chat__empty-title">Welcome to Mumble Neo</h2>
-            <p>Pick a channel to join it, and say something. Right-click anyone for more.</p>
+            <p>Pick a channel to join it, and say something. {touch ? 'Press and hold' : 'Right-click'} anyone for more.</p>
           </div>
         ) : (
           lines.map((line, i) => (
@@ -153,6 +166,54 @@ export function ChatPanel() {
         <ShareCards />
       </div>
 
+      {touch ? (
+        <form
+          className="phone-composer composer"
+          onSubmit={(e) => {
+            e.preventDefault()
+            send()
+          }}
+        >
+          <TargetPicker target={target} dmName={dmUser?.name ?? null} channelName={channelName} />
+          <div className="phone-composer__row">
+            <button
+              className="v-btn v-btn--touch v-btn--icon phone-composer__attach"
+              type="button"
+              aria-label="Attach an image"
+              title={maxAttachment > 0 ? 'Attach an image (PNG, JPEG, WebP, GIF)' : 'This server does not take attachments'}
+              disabled={!canSend || maxAttachment <= 0 || uploading}
+              aria-busy={uploading || undefined}
+              onClick={() => fileRef.current?.click()}
+            >
+              <Glyph name="attach" size={20} />
+            </button>
+            <input ref={fileRef} type="file" accept={ATTACHMENT_TYPES.join(',')} hidden tabIndex={-1} onChange={(e) => void attach(e)} />
+            <label className="phone-composer__field">
+              <span className="v-sr-only">Message</span>
+              <GrowingTextarea
+                className="phone-composer__input composer-input"
+                placeholder={placeholder}
+                disabled={!canSend}
+                value={draft}
+                maxLength={maxLength}
+                onChange={setDraft}
+                onSend={() => send()}
+              />
+            </label>
+            <button
+              className="v-btn v-btn--touch v-btn--icon v-btn--blue phone-composer__send"
+              type="submit"
+              aria-label="Send"
+              title="Send"
+              disabled={!canSend || !draft.trim()}
+              // Keeps the focus (and the on-screen keyboard) in the field.
+              onMouseDown={(e) => e.preventDefault()}
+            >
+              <SendGlyph />
+            </button>
+          </div>
+        </form>
+      ) : (
       <div className="conv-composer composer">
         <TargetPicker target={target} dmName={dmUser?.name ?? null} channelName={channelName} />
         <div className="conv-composer__row">
@@ -192,7 +253,75 @@ export function ChatPanel() {
           </button>
         </div>
       </div>
+      )}
     </div>
+  )
+}
+
+/** The phone composer's max height: five 20px lines, the padding and the border. */
+const GROW_MAX_PX = 126
+const fieldSizing = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('field-sizing', 'content')
+
+/**
+ * The phone's message field: one line that grows to about five, then
+ * scrolls (field-sizing: content, measured by hand where that is missing).
+ * Enter (the touch keyboard's Send key) sends and Shift+Enter breaks the
+ * line; Enter that ends an IME composition is the IME's.
+ */
+function GrowingTextarea({
+  className,
+  placeholder,
+  disabled,
+  value,
+  maxLength,
+  onChange,
+  onSend,
+}: {
+  className: string
+  placeholder: string
+  disabled: boolean
+  value: string
+  maxLength: number
+  onChange: (v: string) => void
+  onSend: () => void
+}) {
+  const ref = useRef<HTMLTextAreaElement>(null)
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el || fieldSizing) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight + 2, GROW_MAX_PX)}px`
+  }, [value])
+  return (
+    <textarea
+      ref={ref}
+      className={className}
+      rows={1}
+      placeholder={placeholder}
+      disabled={disabled}
+      aria-label="Message"
+      value={value}
+      maxLength={maxLength}
+      enterKeyHint="send"
+      autoCapitalize="sentences"
+      autoComplete="off"
+      spellCheck
+      onChange={(e) => onChange(e.currentTarget.value)}
+      onKeyDown={(e) => {
+        // keyCode 229: a key the IME is still processing (Safari ends compositions this way).
+        if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return
+        e.preventDefault()
+        onSend()
+      }}
+    />
+  )
+}
+
+function SendGlyph() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+      <path d="M2 8l12-5.5-4 11-2.5-4.5z" />
+    </svg>
   )
 }
 

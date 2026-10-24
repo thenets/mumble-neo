@@ -10,6 +10,7 @@ import './vista/index.css'
 import './components/join.css'
 import './components/dialogs/dialogs.css'
 import './components/conversation.css'
+import './components/phone.css'
 import { Wallpaper } from './vista'
 
 const root = document.getElementById('root')

@@ -2,7 +2,9 @@
 // while the channel pane is folded), the Server menu (the server's dialogs as
 // far as your permissions go, your identity, comment and avatar, Disconnect),
 // Share screen, the Whisper menu and Settings. Below 860px the items go
-// icon-only; their names stay for screen readers (.conv-lbl).
+// icon-only; their names stay for screen readers (.conv-lbl). The phone
+// layout puts the same menus (useServerMenu, useWhisperMenu) and Settings at
+// the foot of its channels drawer.
 //
 // Whisper: your voice targets (Settings > voice targets, the existing
 // VoiceTargetsEditorDialog) as radio items. Holding a target's key talks to
@@ -84,50 +86,8 @@ export function CommandBar({
 }) {
   const engine = useEngine()
   const share = useShareCommand()
-  const address = useUi((s) => s.address)
-  // Re-render the Server menu when your root permissions arrive.
-  useApp((s) => s.permissions.get(ROOT_CHANNEL))
-  const bindings = useSetting('voiceTargets')
-  const whisperTarget = useUi((s) => s.whisperTarget)
-  const selectedId = useUi((s) => s.selectedUser)
-  const selected = useApp((s) => {
-    const u = selectedId === null ? undefined : s.users.get(selectedId)
-    return u && u.session !== s.session && u.fingerprint ? u : null
-  })
-
-  const serverMenu: MenuEntry[] = [
-    ...toEntries(serverItems(engine)),
-    { kind: 'separator' },
-    { label: 'Identity and linked browsers…', onSelect: () => openDialog({ kind: 'identity' }) },
-    { label: 'Edit comment…', onSelect: () => openDialog({ kind: 'comment' }) },
-    { label: 'Change avatar…', onSelect: () => openDialog({ kind: 'avatar' }) },
-    { kind: 'separator' },
-    { label: 'Disconnect', hint: address || location.host, onSelect: () => engine.disconnect() },
-  ]
-
-  const whisperMenu: MenuEntry[] = [
-    { kind: 'note', label: 'Hold a target’s key to talk only to it' },
-    { kind: 'radio', label: 'Your channel', hint: 'normal talk', checked: whisperTarget === 0, closeOnSelect: true, onSelect: () => setUi({ whisperTarget: 0 }) },
-    ...bindings.map(
-      (b): MenuEntry => ({
-        kind: 'radio',
-        label: b.label || `Target ${b.id}`,
-        hint: (
-          <>
-            {targetKind(b)}
-            {b.key ? <kbd className="conv-kbd">{keyLabel(b.key)}</kbd> : null}
-          </>
-        ),
-        checked: whisperTarget === b.id,
-        closeOnSelect: true,
-        onSelect: () => setUi({ whisperTarget: b.id }),
-      }),
-    ),
-    { kind: 'separator' },
-    ...(selected ? [{ label: `Whisper to ${selected.name}`, hint: 'selected user', onSelect: () => whisperTo(selected.session) } satisfies MenuEntry] : []),
-    { label: 'Edit voice targets…', onSelect: () => openDialog({ kind: 'voiceTargets' }) },
-  ]
-  const latched = whisperTarget !== 0 ? bindings.find((b) => b.id === whisperTarget) : undefined
+  const serverMenu = useServerMenu()
+  const { items: whisperMenu, latched } = useWhisperMenu()
 
   return (
     <nav className="v-cmdbar conv-cmdbar" aria-label="Commands">
@@ -193,7 +153,7 @@ export function CommandBar({
             {...p}
           >
             <Glyph name="whisper" />
-            <span className="conv-lbl">{latched ? `Whisper: ${latched.label || `target ${latched.id}`}` : 'Whisper'}</span>
+            <span className="conv-lbl">{whisperLabel(latched)}</span>
             <Caret />
           </button>
         )}
@@ -207,4 +167,61 @@ export function CommandBar({
       <span className="v-cmdbar__spacer" />
     </nav>
   )
+}
+
+/** The Server menu: the server's dialogs as far as your permissions go, your identity, comment and avatar, Disconnect. */
+export function useServerMenu(): MenuEntry[] {
+  const engine = useEngine()
+  const address = useUi((s) => s.address)
+  // Re-render the Server menu when your root permissions arrive.
+  useApp((s) => s.permissions.get(ROOT_CHANNEL))
+  return [
+    ...toEntries(serverItems(engine)),
+    { kind: 'separator' },
+    { label: 'Identity and linked browsers…', onSelect: () => openDialog({ kind: 'identity' }) },
+    { label: 'Edit comment…', onSelect: () => openDialog({ kind: 'comment' }) },
+    { label: 'Change avatar…', onSelect: () => openDialog({ kind: 'avatar' }) },
+    { kind: 'separator' },
+    { label: 'Disconnect', hint: address || location.host, onSelect: () => engine.disconnect() },
+  ]
+}
+
+/** The Whisper button's text: "Whisper", or the latched target. */
+export function whisperLabel(latched: VoiceTargetBinding | undefined): string {
+  return latched ? `Whisper: ${latched.label || `target ${latched.id}`}` : 'Whisper'
+}
+
+/** The Whisper menu's entries, and the target it has latched (if any). */
+export function useWhisperMenu(): { items: MenuEntry[]; latched: VoiceTargetBinding | undefined } {
+  const bindings = useSetting('voiceTargets')
+  const whisperTarget = useUi((s) => s.whisperTarget)
+  const selectedId = useUi((s) => s.selectedUser)
+  const selected = useApp((s) => {
+    const u = selectedId === null ? undefined : s.users.get(selectedId)
+    return u && u.session !== s.session && u.fingerprint ? u : null
+  })
+
+  const items: MenuEntry[] = [
+    { kind: 'note', label: 'Hold a target’s key to talk only to it' },
+    { kind: 'radio', label: 'Your channel', hint: 'normal talk', checked: whisperTarget === 0, closeOnSelect: true, onSelect: () => setUi({ whisperTarget: 0 }) },
+    ...bindings.map(
+      (b): MenuEntry => ({
+        kind: 'radio',
+        label: b.label || `Target ${b.id}`,
+        hint: (
+          <>
+            {targetKind(b)}
+            {b.key ? <kbd className="conv-kbd">{keyLabel(b.key)}</kbd> : null}
+          </>
+        ),
+        checked: whisperTarget === b.id,
+        closeOnSelect: true,
+        onSelect: () => setUi({ whisperTarget: b.id }),
+      }),
+    ),
+    { kind: 'separator' },
+    ...(selected ? [{ label: `Whisper to ${selected.name}`, hint: 'selected user', onSelect: () => whisperTo(selected.session) } satisfies MenuEntry] : []),
+    { label: 'Edit voice targets…', onSelect: () => openDialog({ kind: 'voiceTargets' }) },
+  ]
+  return { items, latched: whisperTarget !== 0 ? bindings.find((b) => b.id === whisperTarget) : undefined }
 }

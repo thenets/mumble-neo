@@ -7,7 +7,8 @@
 //   join              JoinScreen, also through the connection phases until
 //                     the first sync, so a refusal returns the usable form
 //   workspace         the conversation window (channels + chat + members,
-//                     the voice bar), or the settings page; a
+//                     the voice bar; under 640px wide the phone layout,
+//                     PhoneWorkspace), or the settings page; a
 //                     ConnectionBanner while reconnecting; the screen share
 //                     viewer above the chat while you watch one
 //
@@ -24,7 +25,8 @@ import { ContextMenu } from './components/ContextMenu'
 import { DialogHost } from './components/DialogHost'
 import { CommandBar } from './components/CommandBar'
 import { Glyph } from './components/convIcons'
-import { Pane, useDrawerFocus, useEscape, useFold } from './components/Drawer'
+import { Pane, useDrawerFocus, useEscape, useFold, useNarrow } from './components/Drawer'
+import { PHONE_MAX, PhoneWorkspace } from './components/PhoneWorkspace'
 import { JoinScreen } from './components/JoinScreen'
 import { LocalVolumePopover } from './components/LocalVolumePopover'
 import { markdownToText } from './components/dialogs/markdown'
@@ -227,6 +229,7 @@ function Shell({ listenOnly }: { listenOnly: boolean }) {
   const engine = useEngine()
   const view = useUi((s) => s.view)
   const [listenOnlyDismissed, setListenOnlyDismissed] = useState(false)
+  const phone = useNarrow(PHONE_MAX)
   useHotkeys(engine)
 
   const notices = (
@@ -246,7 +249,12 @@ function Shell({ listenOnly }: { listenOnly: boolean }) {
       </>
     )
   }
+  if (phone) return <PhoneWorkspace notices={notices} diagnostics={<Diagnostics />} />
   return <Workspace listenOnly={listenOnly} notices={notices} />
+}
+
+function Diagnostics() {
+  return useUi((s) => s.diagnosticsOpen) ? <DiagnosticsPanel /> : null
 }
 
 /**
