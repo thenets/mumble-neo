@@ -92,11 +92,10 @@ try {
   check('settings persist to localStorage', !!stored && stored.includes(`"version":8`))
 
   await page.reload({ waitUntil: 'domcontentloaded' })
-  await page.waitForSelector('#display-name', { timeout: 20000 })
-  const nameValue = await page.inputValue('#display-name')
-  check('display name survives a reload', nameValue.startsWith('set'), nameValue)
-  await page.click('button[type=submit]')
+  // Joined before, no password: the page joins again by itself, under the remembered name.
   await page.waitForSelector('.workspace', { timeout: 30000 })
+  const nameValue = await page.evaluate(() => JSON.parse(localStorage.getItem('mumble-neo:settings:v1') ?? '{}').settings?.displayName ?? '')
+  check('display name survives a reload', nameValue.startsWith('set'), nameValue)
   await page.waitForTimeout(1200)
   await page.click('[aria-label="Settings"]')
   await page.waitForSelector('.set-layout', { timeout: 10000 })

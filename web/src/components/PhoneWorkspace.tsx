@@ -24,6 +24,7 @@ import { ROOT_CHANNEL, type User } from '../contracts/domain'
 import { selfUser, useApp } from '../state/app'
 import { showContextMenu } from '../state/contextMenu'
 import { useEngine } from '../state/engine'
+import { leave } from '../state/joinMemory'
 import { setRecording } from '../state/recording'
 import { shallowArray } from '../state/store'
 import { useTalking } from '../state/talking'
@@ -371,7 +372,7 @@ function Dock({ enhanceOpen, onEnhance }: { enhanceOpen: boolean; onEnhance: () 
           />
         ) : null}
         <ShareControls self={self} dock />
-        <DockItem icon={<Glyph name="power" size={20} />} label="Leave" tone="amber" aria-label="Disconnect" title="Disconnect" onClick={() => engine.disconnect()} />
+        <DockItem icon={<Glyph name="power" size={20} />} label="Leave" tone="amber" aria-label="Disconnect" title="Disconnect" onClick={() => leave(engine)} />
       </SegmentedDock>
     </nav>
   )

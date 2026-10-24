@@ -66,6 +66,9 @@ The wire contract is [docs/protocol.md](docs/protocol.md), with the schema in
 - Comments and avatars, user statistics, plugin data between clients.
 - Automatic reconnection with state re-applied; a clear message instead of a
   join screen in browsers that cannot run it.
+- Opening the page again joins the last server by itself when it took no
+  password or the password is remembered (not after Disconnect, until the
+  next join by hand).
 - The web client updates itself: a page left open across a server upgrade
   reloads into the new build and joins the same channel again
   ([deployment](docs/deployment.md#updating)).
@@ -168,7 +171,7 @@ one that cannot encode Opus can still join and listen.
 | `make e2e-admin` | bootstrap admin: create a channel, edit an ACL, kick, ban, unban through the dialogs |
 | `make e2e-cert` | WebTransport trusts only the certificate hashes from `/api/v1/info` |
 | `make e2e-speaker` | records a real audio output (PulseAudio in Docker) and proves what the speakers played |
-| `make test-join` | the join form: usable, refusals under the right field, usable again |
+| `make test-join` | the join form: usable, refusals under the right field, usable again; joining again by itself on reload (Cancel, Disconnect, a password server, a phone) |
 | `make test-settings` | settings sections, persistence and the responsive tiers |
 | `make test-status` | the connection line under your name tells the truth |
 | `make test-unsupported` | browsers without WebTransport or an Opus encoder are told so |

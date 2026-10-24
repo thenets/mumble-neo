@@ -20,6 +20,7 @@ import { appStore, useApp } from '../state/app'
 import type { MenuItem } from '../state/contextMenu'
 import { openDialog } from '../state/dialogs'
 import { useEngine } from '../state/engine'
+import { leave } from '../state/joinMemory'
 import { setUi, useUi } from '../state/ui'
 import { setSetting, settingsStore, type VoiceTargetBinding } from '../settings/store'
 import { useSetting } from '../settings/useSettings'
@@ -174,7 +175,7 @@ export function useServerMenu(): MenuEntry[] {
     { label: 'Edit comment…', onSelect: () => openDialog({ kind: 'comment' }) },
     { label: 'Change avatar…', onSelect: () => openDialog({ kind: 'avatar' }) },
     { kind: 'separator' },
-    { label: 'Disconnect', hint: address || location.host, onSelect: () => engine.disconnect() },
+    { label: 'Disconnect', hint: address || location.host, onSelect: () => leave(engine) },
   ]
 }
 
