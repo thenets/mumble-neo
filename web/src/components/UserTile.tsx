@@ -71,9 +71,10 @@ export function tileStatus(status: ConnectionStatus, stats: EngineStats | null, 
       if (!stats) return { label: listenOnly ? 'listen only' : 'connected', detail: 'Waiting for the first stats report', tone: 'ok' }
       const rtt = stats.rttMs !== undefined ? `${Math.round(stats.rttMs)} ms` : ''
       const head = listenOnly ? 'listen only' : stats.fallbackStream ? 'stream fallback' : 'connected'
-      // The relay works, but voice rides TCP: a quality warning, like the stream fallback.
+      // The relay is a healthy connection (voice rides TCP, the label says so); only a slow
+      // round trip or the stream fallback is a quality warning.
       const relay = stats.transport === 'relay'
-      const warn = (stats.rttMs ?? 0) > RTT_WARN_MS || Boolean(stats.fallbackStream) || relay
+      const warn = (stats.rttMs ?? 0) > RTT_WARN_MS || Boolean(stats.fallbackStream)
       // "connected · relay · 18 ms": narrow screens drop the head and keep "relay · 18 ms".
       const parts = [head, ...(relay ? ['relay'] : []), ...(rtt ? [rtt] : [])]
       return {

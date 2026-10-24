@@ -468,7 +468,6 @@ function DiagnosticsPanel() {
   const close = () => setUi({ diagnosticsOpen: false })
   return (
     <div id="conv-diagnostics" className="conv-diag diagnostics" role="status">
-      <span className={`v-orb ${stats?.connected ? 'v-orb--on' : 'v-orb--busy'}`} aria-hidden="true" />
       <span className="conv-diag__text">
         {stats ? (
           <>

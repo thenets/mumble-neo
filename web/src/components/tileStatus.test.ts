@@ -24,11 +24,11 @@ describe('the connection line names the path', () => {
     expect(s.detail).toMatch(/^QUIC: sent 1/)
   })
 
-  it('the relay says so, keeps "connected" first and is a quality warning', () => {
+  it('the relay says so, keeps "connected" first and is not a warning', () => {
     const s = tileStatus(connected, stats({ transport: 'relay' }), false)
     // Narrow screens drop the part before the first " · ": "relay · 18 ms" stays.
     expect(s.label).toBe('connected · relay · 18 ms')
-    expect(s.tone).toBe('warn')
+    expect(s.tone).toBe('ok')
     expect(s.detail).toMatch(/^Relay \(TCP\)/)
     expect(tileStatus(connected, stats({ transport: 'relay', rttMs: undefined }), false).label).toBe('connected · relay')
   })
