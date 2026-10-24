@@ -44,6 +44,7 @@ import { setSetting } from '../settings/store'
 import { useSetting } from '../settings/useSettings'
 import { Caret, DockItem, Menu } from '../vista'
 import { Avatar } from './Avatar'
+import { DeviceMenu } from './DeviceMenu'
 import { Glyph } from './convIcons'
 
 /** RTT above this is shown as a quality warning (amber). */
@@ -160,26 +161,32 @@ export function UserTile({ listenOnly }: { listenOnly: boolean }) {
       </div>
 
       <div className="conv-footer__controls">
-        <button
-          className="v-btn v-btn--icon conv-sq conv-sq--toggle"
-          type="button"
-          onClick={() => engine.setTransmit(toggleMute(self))}
-          aria-pressed={muted}
-          aria-label="Mute"
-          title={muted ? 'Unmute (M)' : 'Mute (M)'}
-        >
-          <Glyph name={muted ? 'mic-off' : 'mic'} />
-        </button>
-        <button
-          className="v-btn v-btn--icon conv-sq conv-sq--toggle"
-          type="button"
-          onClick={() => engine.setTransmit(toggleDeaf(self))}
-          aria-pressed={deaf}
-          aria-label="Deafen"
-          title={deaf ? 'Undeafen (D)' : 'Deafen (D)'}
-        >
-          <Glyph name={deaf ? 'headphones-off' : 'headphones'} />
-        </button>
+        <span className="conv-split">
+          <button
+            className="v-btn v-btn--icon conv-sq conv-sq--toggle conv-split__main"
+            type="button"
+            onClick={() => engine.setTransmit(toggleMute(self))}
+            aria-pressed={muted}
+            aria-label="Mute"
+            title={muted ? 'Unmute (M)' : 'Mute (M)'}
+          >
+            <Glyph name={muted ? 'mic-off' : 'mic'} />
+          </button>
+          <DeviceMenu kind="audioinput" />
+        </span>
+        <span className="conv-split">
+          <button
+            className="v-btn v-btn--icon conv-sq conv-sq--toggle conv-split__main"
+            type="button"
+            onClick={() => engine.setTransmit(toggleDeaf(self))}
+            aria-pressed={deaf}
+            aria-label="Deafen"
+            title={deaf ? 'Undeafen (D)' : 'Deafen (D)'}
+          >
+            <Glyph name={deaf ? 'headphones-off' : 'headphones'} />
+          </button>
+          <DeviceMenu kind="audiooutput" />
+        </span>
         <Menu
           label="Auto-enhance"
           placement="up"

@@ -11,6 +11,7 @@
 // (INPUT_MANUAL_KEYS, OUTPUT_MANUAL_KEYS) show only while that side is off.
 
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { deviceChoices } from '../audio/devices'
 import { dbToFraction, LEVEL_MAX_DB, LEVEL_MIN_DB } from '../audio/gate'
 import { keyLabel } from '../input/hotkeys'
 import { formatFingerprint } from '../net/identity'
@@ -974,10 +975,7 @@ function DeviceRow(props: { label: string; id: string; hint: string; value: stri
   }, [kind])
 
   const missing = value !== '' && devices.length > 0 && !devices.some((d) => d.deviceId === value)
-  const options: SelectOption[] = [
-    { value: '', label: 'Default' },
-    ...devices.map((d, i) => ({ value: d.deviceId, label: d.label || `${kind === 'audioinput' ? 'Microphone' : 'Output'} ${i + 1}` })),
-  ]
+  const options: SelectOption[] = deviceChoices(devices, kind === 'audioinput' ? 'audioinput' : 'audiooutput')
   const shownHint = [hint, missing ? 'The remembered device is no longer connected.' : '', error ?? ''].filter(Boolean).join(' ')
   return (
     <Row label={label} id={id} hint={shownHint}>
