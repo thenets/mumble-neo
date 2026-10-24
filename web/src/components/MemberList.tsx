@@ -1,5 +1,5 @@
-// The member list: who is in your channel, talkers first (who is speaking
-// is what a voice user scans for), then whoever listens in. Each member is a
+// The member list: who is in your channel, in a steady order (speaking never
+// moves anyone; the ring shows who talks), then whoever listens in. Each member is a
 // tile: the avatar with the speaking ring and, while they share their
 // screen, the LIVE corner badge; the name with the LIVE pill (Watch); a status
 // line with the voice orb (grey, green while speaking); a red mic when muted.
@@ -12,7 +12,7 @@ import { selfUser, useApp } from '../state/app'
 import { showContextMenu } from '../state/contextMenu'
 import { useEngine } from '../state/engine'
 import { shallowArray } from '../state/store'
-import { useTalking, useTalkingAll } from '../state/talking'
+import { useTalking } from '../state/talking'
 import { compareUsers } from '../state/tree'
 import { selectUser, useUi } from '../state/ui'
 import { Avatar } from './Avatar'
@@ -31,14 +31,12 @@ export function MemberList() {
     (s) => [...s.users.values()].filter((u) => channelId !== null && u.channel !== channelId && u.listening.includes(channelId)).sort(compareUsers),
     shallowArray,
   )
-  const talking = useTalkingAll()
-  const ordered = [...here.filter((u) => talking.has(u.session)), ...here.filter((u) => !talking.has(u.session))]
 
   return (
     <aside className="conv-members members" aria-label="Members">
       <h2 className="conv-pane__title">In this channel</h2>
       <div className="conv-members__list">
-        {ordered.map((u) => (
+        {here.map((u) => (
           <MemberRow key={u.session} user={u} />
         ))}
         {here.length === 0 ? <div className="conv-members__empty">Nobody here yet</div> : null}
