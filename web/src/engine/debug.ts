@@ -43,6 +43,8 @@ export function debugSnapshot(
   if (s?.deepfilter !== undefined) out.stats.deepfilter = s.deepfilter
   if (s?.rttMs !== undefined) out.stats.rttMs = s.rttMs
   if (s?.voiceRttMs !== undefined) out.stats.voiceRttMs = s.voiceRttMs
+  // Counters only: EngineStats.e2ee never carries key material.
+  if (s?.e2ee) out.stats.e2ee = { ...s.e2ee, streams: { ...s.e2ee.streams } }
   for (const [id, sp] of Object.entries(s?.speakers ?? {})) {
     out.speakers[Number(id)] = {
       framesDecoded: sp.framesDecoded,

@@ -4,7 +4,7 @@
 // cannot read games), and the test/debug hook window.__mumbleNeo that the
 // browser e2e suites read.
 
-import type { ConnectionPhase, LocalShareState, ShareMode, ShareStats, SpeakerStats, TransportPath } from './engine'
+import type { ConnectionPhase, E2eeStats, LocalShareState, ShareMode, ShareStats, SpeakerStats, TransportPath } from './engine'
 import type { SessionId, User, Vec3 } from './domain'
 
 /** GET /api/v1/info (CORS *). Fetched before every connection attempt. */
@@ -90,6 +90,8 @@ export interface DebugHook {
     deepfilter?: boolean
     /** Voice is riding the fallback stream instead of datagrams. */
     fallbackStream: boolean
+    /** End-to-end encryption counters (the real engine only; never key material). */
+    e2ee?: E2eeStats
   }
   speakers: Record<SessionId, SpeakerStats>
   /** Screen sharing (the real engine only). */

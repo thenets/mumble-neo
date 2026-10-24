@@ -188,6 +188,31 @@ export interface EngineStats {
   /** Voice is using the fallback stream instead of datagrams. */
   fallbackStream?: boolean
   speakers: Record<SessionId, SpeakerStats>
+  /** End-to-end encryption counters (the real engine only; never key material). */
+  e2ee?: E2eeStats
+}
+
+/** End-to-end encryption counters (docs/e2ee.md section 9; e2ee/e2ee.ts). */
+export interface E2eeStats {
+  peersVerified: number
+  peersFailed: number
+  rekeys: number
+  keysSent: number
+  keysRefused: number
+  keysReceived: number
+  keysRejected: number
+  keyRequestsSent: number
+  keyRequestsAnswered: number
+  framesSealed: number
+  framesOpened: number
+  authFailed: number
+  replayed: number
+  wrongContext: number
+  badPacket: number
+  noKey: number
+  held: number
+  /** Per own stream (0 your channel, 1..30 voice targets, 31 loopback, 32 share audio): the key in use and how many sessions hold it. */
+  streams: Record<number, { keyId: number; audience: number }>
 }
 
 /** What this browser can do with screen shares (WebCodecs VP9 probe). */

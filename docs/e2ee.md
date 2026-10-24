@@ -331,9 +331,12 @@ tolerate reordering, and the encoder still spaces a terminator's two copies
 
 Wire overhead per frame: 8 (key id, counter) + 16 (tag) = 24 bytes, plus 16
 on a positional frame (12 bytes of position were already there). At 50
-frames/s that is 9.6 kbit/s; the encoder's bandwidth budget
-(`PACKET_OVERHEAD_BYTES`, now 120 bytes per frame) includes it with room for
-a sealed position.
+frames/s that is 9.6 kbit/s. The encoder's bandwidth budget
+(`PACKET_OVERHEAD_BYTES`) grows from 80 to 104 bytes per frame, which also
+covers what the server charges a positional frame (body + 4 + 28 + its 40),
+and the default `-max-bandwidth` from 72000 to 82000 bit/s, so the default
+voice bitrate stays at 40 kbit/s (likewise `-max-share-audio-bandwidth`, from
+128000 to 138000, keeps share audio at 96 kbit/s).
 
 ## 4. Audiences
 
@@ -654,7 +657,7 @@ the decisions taken:
 | D8 | The server can delay authentic frames and deliver them later, also under a replaced key kept indefinitely. | Replaced keys are accepted for **2 s** only (section 2.4); the remaining delay window is stated in section 1; sender timestamps are a follow-up. |
 | D9 | An old announcement can be replayed under a ghost session. | Clients refuse a `dh_public` already announced by another live session or equal to their own (section 2.1). Binding the challenge was rejected: the server picks it and peers cannot check it. |
 | D10 | Constant bitrate may be silently ignored by a browser. | The client checks `isConfigSupported`; where constant bitrate is refused it warns and uses variable bitrate rather than refusing voice (section 6.4); padding is a follow-up. |
-| D11 | Positional frames near `max_bandwidth`: server charges body + overhead, the client budgeted 80 bytes. | `PACKET_OVERHEAD_BYTES` 120 (section 3.5). |
+| D11 | Positional frames near `max_bandwidth`: server charges body + overhead, the client budgeted 80 bytes. | `PACKET_OVERHEAD_BYTES` 104, default `-max-bandwidth` 82000 (section 3.5). |
 | D12 | Hazards: own-session frames, key id 0, non-empty terminators, non-canonical SPKI, eager verification of every peer at sync. | Written into sections 2.1, 2.3, 3.4 and 4.4; peers are verified on demand. |
 | D13 | 1024 entries can be less than an audience. | Chunking with the same key id (section 2.4). |
 | D14 | "HPKE Auth mode" was a loose comparison. | Reworded as static-static DH with its limits (section 2.2). |

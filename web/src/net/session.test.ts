@@ -83,7 +83,7 @@ async function serve(h: Harness, index: number, session = 7, opts: { reject?: Re
   t.push({
     msg: {
       case: 'serverHello',
-      value: { protoMajor: 1, challenge: new Uint8Array(32).fill(1), serverId: new Uint8Array(16).fill(2) },
+      value: { protoMajor: 2, challenge: new Uint8Array(32).fill(1), serverId: new Uint8Array(16).fill(2) },
     },
   })
   const auth = await t.next()
@@ -117,8 +117,8 @@ describe('NetSession handshake', () => {
     expect(h.statuses[0]).toEqual({ phase: 'fetching-info', attempt: 1 })
 
     if (hello.msg.case !== 'hello') throw new Error()
-    expect(hello.msg.value).toMatchObject({ protoMajor: 1, clientVersion: '1.2.3', os: 'test-os', maxDatagramSize: 1000 })
-    expect(hello.msg.value.capabilities).toEqual(['screen-share-v1'])
+    expect(hello.msg.value).toMatchObject({ protoMajor: 2, clientVersion: '1.2.3', os: 'test-os', maxDatagramSize: 1000 })
+    expect(hello.msg.value.capabilities).toEqual(['screen-share-v1', 'e2ee-audio-v1'])
 
     if (auth.msg.case !== 'authenticate') throw new Error()
     const a = auth.msg.value
@@ -224,7 +224,7 @@ describe('NetSession reconnect', () => {
     await tick(() => h.transports.length > index)
     const t = h.transports[index]!
     await t.next()
-    t.push({ msg: { case: 'serverHello', value: { protoMajor: 1, challenge: new Uint8Array(32), serverId: new Uint8Array(16) } } })
+    t.push({ msg: { case: 'serverHello', value: { protoMajor: 2, challenge: new Uint8Array(32), serverId: new Uint8Array(16) } } })
     await t.next()
     t.push({ msg: { case: 'serverConfig', value: {} } })
     t.push({ msg: { case: 'userState', value: { session } } })
@@ -258,7 +258,7 @@ describe('NetSession reconnect', () => {
     await tick(() => h.transports.length > 0)
     const t0 = h.transports[0]!
     await t0.next()
-    t0.push({ msg: { case: 'serverHello', value: { protoMajor: 1, challenge: new Uint8Array(32), serverId: new Uint8Array(16) } } })
+    t0.push({ msg: { case: 'serverHello', value: { protoMajor: 2, challenge: new Uint8Array(32), serverId: new Uint8Array(16) } } })
     const first = await t0.next()
     if (first.msg.case !== 'authenticate') throw new Error(first.msg.case)
     expect(first.msg.value).toMatchObject({ adminBootstrapToken: 'adm', keyLinkCode: 'link', tokens: ['t1'] })
@@ -270,7 +270,7 @@ describe('NetSession reconnect', () => {
     await tick(() => h.transports.length > 1)
     const t1 = h.transports[1]!
     await t1.next()
-    t1.push({ msg: { case: 'serverHello', value: { protoMajor: 1, challenge: new Uint8Array(32), serverId: new Uint8Array(16) } } })
+    t1.push({ msg: { case: 'serverHello', value: { protoMajor: 2, challenge: new Uint8Array(32), serverId: new Uint8Array(16) } } })
     const again = await t1.next()
     if (again.msg.case !== 'authenticate') throw new Error(again.msg.case)
     // Spent on the first sync: the server would refuse the whole join.
@@ -342,7 +342,7 @@ describe('NetSession reconnect', () => {
     await tick(() => h.transports.length === 2)
     const t1 = h.transports[1]!
     await t1.next()
-    t1.push({ msg: { case: 'serverHello', value: { protoMajor: 1, challenge: new Uint8Array(32), serverId: new Uint8Array(16) } } })
+    t1.push({ msg: { case: 'serverHello', value: { protoMajor: 2, challenge: new Uint8Array(32), serverId: new Uint8Array(16) } } })
     await t1.next()
     t1.push({ msg: { case: 'reject', value: { reason: RejectReason.BANNED, banExpiresUnix: 99n } } })
     await tick(() => h.s.status().phase === 'idle')
@@ -382,7 +382,7 @@ describe('NetSession reconnect', () => {
     h.s.on('link', (l) => links.push(l.rttMs ?? -1))
     h.s.connect({ address: 'a:1', name: 'me' })
     const t = await serveFake(h, 0)
-    t.deliver(encodeServerVoice({ context: 0, sender: 3, seq: 0, terminator: false, opus: Uint8Array.of(1) }))
+    t.deliver(encodeServerVoice({ context: 0, sender: 3, seq: 0, terminator: false, body: Uint8Array.of(1) }))
     for (let i = 0; i < 6; i++) {
       await vi.advanceTimersByTimeAsync(5000)
       const ping = t.drain().find((m) => m.msg.case === 'ping')
@@ -446,26 +446,26 @@ describe('NetSession requests and voice', () => {
     const h = harness({ monoNow: () => mono })
     h.s.connect({ address: 'a:1', name: 'me' })
     const { t } = await serve(h, 0)
-    expect(h.s.sendVoice({ target: 0, seq: 2, terminator: false, opus: new Uint8Array(100) })).toBe(true)
+    expect(h.s.sendVoice({ target: 0, seq: 2, terminator: false, body: new Uint8Array(100) })).toBe(true)
     expect(t.datagrams).toHaveLength(1)
     expect(decodeClientVoice(t.datagrams[0]!)).toMatchObject({ target: 0, seq: 2 })
 
-    expect(h.s.sendVoice({ target: 1, seq: 4, terminator: false, opus: new Uint8Array(1200) })).toBe(true)
+    expect(h.s.sendVoice({ target: 1, seq: 4, terminator: false, body: new Uint8Array(1200) })).toBe(true)
     expect(t.fallback).toHaveLength(1)
     expect(h.s.linkStats()).toMatchObject({ datagramsSent: 1, fallbackSent: 1, fallbackStream: true })
 
     t.writable = false
-    expect(h.s.sendVoice({ target: 0, seq: 6, terminator: false, opus: new Uint8Array(10) })).toBe(false)
+    expect(h.s.sendVoice({ target: 0, seq: 6, terminator: false, body: new Uint8Array(10) })).toBe(false)
     expect(h.s.linkStats().voiceDropped).toBe(1)
 
     t.maxDatagramSize = 0 // no datagram support: everything goes to the fallback stream
     t.writable = true
-    expect(h.s.sendVoice({ target: 0, seq: 8, terminator: true, opus: new Uint8Array(10) })).toBe(true)
+    expect(h.s.sendVoice({ target: 0, seq: 8, terminator: true, body: new Uint8Array(10) })).toBe(true)
     expect(t.fallback).toHaveLength(2)
 
     const got: number[] = []
     h.s.on('voice', (v) => got.push(v.sender))
-    t.deliver(encodeServerVoice({ context: 2, sender: 5, seq: 1, terminator: false, opus: Uint8Array.of(1) }))
+    t.deliver(encodeServerVoice({ context: 2, sender: 5, seq: 1, terminator: false, body: Uint8Array.of(1) }))
     t.deliver(Uint8Array.of(0x0f, 0, 0)) // malformed: ignored
     expect(got).toEqual([5])
 
@@ -483,21 +483,21 @@ describe('NetSession screen sharing', () => {
     const h = harness()
     h.s.connect({ address: 'a:1', name: 'me' })
     const { t } = await serve(h, 0)
-    expect(h.s.sendShareAudio({ seq: 4, terminator: false, opus: new Uint8Array(200) })).toBe(true)
+    expect(h.s.sendShareAudio({ seq: 4, terminator: false, body: new Uint8Array(200) })).toBe(true)
     expect(decodeClientShareAudio(t.datagrams[0]!)).toMatchObject({ seq: 4, terminator: false })
-    expect(h.s.sendShareAudio({ seq: 6, terminator: false, opus: new Uint8Array(1500) })).toBe(true)
-    expect(decodeClientShareAudio(t.fallback[0]!)?.opus.length).toBe(1500)
+    expect(h.s.sendShareAudio({ seq: 6, terminator: false, body: new Uint8Array(1500) })).toBe(true)
+    expect(decodeClientShareAudio(t.fallback[0]!)?.body.length).toBe(1500)
     t.writable = false
-    expect(h.s.sendShareAudio({ seq: 8, terminator: true, opus: new Uint8Array(0) })).toBe(false)
+    expect(h.s.sendShareAudio({ seq: 8, terminator: true, body: new Uint8Array(0) })).toBe(false)
     expect(h.s.linkStats()).toMatchObject({ shareAudioSent: 2, shareAudioDropped: 1 })
 
     const got: ShareAudioFrame[] = []
     const voice: number[] = []
     h.s.on('shareAudio', (a) => got.push(a))
     h.s.on('voice', (v) => voice.push(v.sender))
-    t.deliver(encodeServerShareAudio({ sender: 9, seq: 2, terminator: false, opus: Uint8Array.of(1, 2) }))
+    t.deliver(encodeServerShareAudio({ sender: 9, seq: 2, terminator: false, body: Uint8Array.of(1, 2) }))
     t.deliver(Uint8Array.of(0x22, 9, 0, 0)) // reserved flag: ignored
-    t.deliver(encodeServerShareAudio({ sender: 9, seq: 4, terminator: true, opus: new Uint8Array(0) }))
+    t.deliver(encodeServerShareAudio({ sender: 9, seq: 4, terminator: true, body: new Uint8Array(0) }))
     expect(got.map((a) => [a.sender, a.seq, a.terminator])).toEqual([
       [9, 2, false],
       [9, 4, true],

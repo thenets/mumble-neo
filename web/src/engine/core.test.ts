@@ -7,7 +7,10 @@ import { decodeClientVoice, encodeServerVoice } from '../net/datagram'
 import { FakeTransport } from '../net/fakeTransport'
 import { loadIdentity, memoryStore, type Identity } from '../net/identity'
 import type { ServerInfo } from '../net/info'
-import type { ClientMessage } from '../net/proto/gen/neo/v1/neo_pb'
+import { create } from '@bufbuild/protobuf'
+import { ChannelStateSchema, ServerMessageSchema, UserStateSchema, type ClientMessage } from '../net/proto/gen/neo/v1/neo_pb'
+import type { ClientMsgInit } from '../net/session'
+import { E2ee } from '../e2ee/e2ee'
 import { FakeEngine } from '../contracts/fakeEngine'
 import { EngineCore, type CoreDeps, type DenoiserLike } from './core'
 import { debugSnapshot, installDebugHook } from './debug'
@@ -80,8 +83,12 @@ beforeAll(() => {
 // ─── harness ────────────────────────────────────────────────────────────────
 
 let identity: Identity
+/** The other users in every snapshot: 50 alice and 51 bob, each a real E2ee peer. */
+const PEERS = [50, 51] as const
+const peerIdentity = new Map<number, Identity>()
 beforeAll(async () => {
   identity = await loadIdentity({ store: memoryStore(), persist: async () => undefined })
+  for (const s of PEERS) peerIdentity.set(s, await loadIdentity({ store: memoryStore(), persist: async () => undefined }))
 })
 
 const INFO: ServerInfo = { name: 't', version: 'v', protocol: 1, url: 'https://e.test:1/neo/v1', certHashes: [], passwordRequired: false, maxUsers: 9 }
@@ -94,6 +101,9 @@ interface H {
   transports: FakeTransport[]
   encoders: number
   of<K extends keyof EngineEvents>(k: K): EngineEvents[K][]
+  /** The latest session's peers (the server relays sender keys between them and the engine). */
+  peers: Map<number, E2ee>
+  self: number
 }
 
 function harness(extra: Partial<CoreDeps> = {}): H {
@@ -103,6 +113,8 @@ function harness(extra: Partial<CoreDeps> = {}): H {
     transports: [],
     encoders: 0,
     of: (k) => h.events.filter((e) => e.k === k).map((e) => e.e) as never,
+    peers: new Map(),
+    self: 0,
   }
   h.core = new EngineCore((k, e) => h.events.push({ k, e } as Ev), {
     identity: async () => identity,
@@ -123,6 +135,7 @@ function harness(extra: Partial<CoreDeps> = {}): H {
     statsIntervalMs: 0,
     talkTimeoutMs: 60,
     positionsBatchMs: 10,
+    e2ee: { minRekeyMs: 0 },
     ...extra,
   })
   return h
@@ -154,16 +167,88 @@ async function serve(
   await until(() => h.transports.length > index)
   const t = h.transports[index]!
   expect((await t.next()).msg.case).toBe('hello')
-  t.push({ msg: { case: 'serverHello', value: { protoMajor: 1, challenge: new Uint8Array(32), serverId: new Uint8Array(16) } } })
-  expect((await t.next()).msg.case).toBe('authenticate')
+  t.push({ msg: { case: 'serverHello', value: { protoMajor: 2, challenge: new Uint8Array(32), serverId: new Uint8Array(16) } } })
+  const auth = await t.next()
+  if (auth.msg.case !== 'authenticate') throw new Error(`expected authenticate, got ${auth.msg.case}`)
+  // Every session announces an agreement key (docs/e2ee.md); alice and bob
+  // are real E2ee peers, and this "server" relays sender keys between them
+  // and the engine, out of sight of next()/drain().
+  const ek = auth.msg.value.e2eeKey!
+  expect(ek.dhPublic.length).toBe(65)
+  const peers = new Map<number, E2ee>()
+  const keys = new Map<number, { dhPublic: Uint8Array; signature: Uint8Array }>()
+  const relay = (from: number, msg: ClientMsgInit): boolean => {
+    if (msg.case === 'senderKeys') {
+      for (const e of msg.value.entries ?? []) {
+        const value = { sender: from, stream: msg.value.stream ?? 0, keyId: msg.value.keyId ?? 0, wrapped: e.wrapped ?? new Uint8Array() }
+        if (e.session === session) t.push({ msg: { case: 'senderKey', value } })
+        else peers.get(e.session ?? 0)?.onMessage(create(ServerMessageSchema, { msg: { case: 'senderKey', value } }))
+      }
+      return true
+    }
+    if (msg.case === 'keyRequest') {
+      if (msg.value.session === session) t.push({ msg: { case: 'keyRequest', value: { session: from } } })
+      else peers.get(msg.value.session ?? 0)?.onMessage(create(ServerMessageSchema, { msg: { case: 'keyRequest', value: { session: from } } }))
+      return true
+    }
+    return false
+  }
+  for (const s of PEERS) {
+    const e = new E2ee({ minRekeyMs: 0, warn: () => undefined, request: async (msg) => (relay(s, msg), { ok: true, reply: create(ServerMessageSchema) }) })
+    keys.set(s, await e.newConnection(peerIdentity.get(s)!, new Uint8Array(16)))
+    peers.set(s, e)
+  }
+  t.intercept = (m) => {
+    if (!relay(session, m.msg as ClientMsgInit)) return false
+    t.push({ req: m.req, msg: { case: 'result', value: {} } })
+    return true
+  }
+  const key = (s: number) => ({ ...keys.get(s)!, identitySpki: peerIdentity.get(s)!.spki })
+  const users = [
+    { session, name: 'me', channelId: 0, fingerprint: identity.fingerprint, e2eeKey: { ...ek, identitySpki: identity.spki }, ...self },
+    { session: 50, name: 'alice', channelId: 0, fingerprint: peerIdentity.get(50)!.fingerprint, e2eeKey: key(50) },
+    { session: 51, name: 'bob', channelId: 0, fingerprint: peerIdentity.get(51)!.fingerprint, e2eeKey: key(51) },
+  ]
+  const chans = [{ channelId: 0, name: 'Root' }, ...channels]
   t.push({ msg: { case: 'serverConfig', value: { serverName: 'S', maxBandwidth: 72000, maxVoiceDatagram: 1000 } } })
-  t.push({ msg: { case: 'channelState', value: { channelId: 0, name: 'Root' } } })
-  for (const c of channels) t.push({ msg: { case: 'channelState', value: c } })
-  t.push({ msg: { case: 'userState', value: { session, name: 'me', channelId: 0, ...self } } })
-  t.push({ msg: { case: 'userState', value: { session: 50, name: 'alice', channelId: 0 } } })
+  for (const c of chans) t.push({ msg: { case: 'channelState', value: c } })
+  for (const u of users) t.push({ msg: { case: 'userState', value: u } })
   t.push({ stateVersion: 5n, msg: { case: 'serverSync', value: { session } } })
+  for (const [s, e] of peers) e.onSync(s, users.map((u) => create(UserStateSchema, u)), chans.map((c) => create(ChannelStateSchema, c)))
+  h.peers = peers
+  h.self = session
   await until(() => h.core.status().phase === 'connected')
   return t
+}
+
+/** Frames the engine has finished with (opened or dropped). */
+function processed(): number {
+  const s = h.core.e2ee.stats()
+  return s.framesOpened + s.authFailed + s.replayed + s.wrongContext + s.badPacket + s.noKey
+}
+
+/** A 20 ms CELT packet carrying seq. */
+const opusFor = (seq: number) => new Uint8Array([31 << 3, seq & 0xff, 1, 2])
+
+/**
+ * Peer `from` seals a voice frame (target 0, or a whisper for context 1/2)
+ * and the server delivers it to the engine.
+ */
+async function voiceFrom(t: FakeTransport, from: number, seq: number, o: { ctx?: number; term?: boolean; pos?: { x: number; y: number; z: number } } = {}) {
+  const peer = h.peers.get(from)!
+  const ctx = o.ctx ?? 0
+  const stream = ctx === 1 || ctx === 2 ? 1 : 0
+  if (stream === 1) peer.proposeTarget(1, [{ sessions: [h.self] }])
+  const s = await peer.seal(stream, { type: 0, seq, terminator: o.term ?? false, opus: o.term ? new Uint8Array(0) : opusFor(seq), ...(o.pos ? { pos: o.pos } : {}) })
+  if (!s) throw new Error('peer could not seal')
+  t.deliver(encodeServerVoice({ context: ctx, sender: from, seq, terminator: o.term ?? false, body: s.body, ...(s.pos ? { pos: s.pos } : {}) }))
+}
+
+/** voiceFrom, then wait until the engine has opened (or dropped) it. */
+async function heard(t: FakeTransport, from: number, seq: number, o: Parameters<typeof voiceFrom>[3] = {}) {
+  const n = processed()
+  await voiceFrom(t, from, seq, o)
+  await until(() => processed() > n)
 }
 
 /** Everything the client wrote on the control stream, after a short settle. */
@@ -195,16 +280,6 @@ function playbackPort() {
   return { port: port as unknown as MessagePort, sent }
 }
 
-const voice = (sender: number, seq: number, o: { ctx?: number; term?: boolean; pos?: { x: number; y: number; z: number } } = {}) =>
-  encodeServerVoice({
-    context: o.ctx ?? 0,
-    sender,
-    seq,
-    terminator: o.term ?? false,
-    opus: o.term ? new Uint8Array(0) : new Uint8Array([seq & 0xff, 1, 2]),
-    ...(o.pos ? { pos: o.pos } : {}),
-  })
-
 let h: H
 beforeEach(() => {
   h = harness()
@@ -224,7 +299,7 @@ describe('EngineCore sync', () => {
     expect(sync).toMatchObject({ kind: 'sync', session: 7, version: 5, config: { serverName: 'S' } })
     if (sync?.kind !== 'sync') throw new Error()
     expect(sync.channels.map((c) => c.name)).toEqual(['Root', 'Lobby', 'Games'])
-    expect(sync.users.map((u) => u.name)).toEqual(['me', 'alice'])
+    expect(sync.users.map((u) => u.name)).toEqual(['me', 'alice', 'bob'])
 
     t.push({ stateVersion: 6n, msg: { case: 'userState', value: { session: 50, selfMute: true, actor: 50 } } })
     await until(() => h.of('event').some((e) => e.kind === 'userState'))
@@ -291,8 +366,13 @@ describe('EngineCore sync', () => {
     h.core.setGate({ mode: 'vad', thresholdDb: -40, releaseMs: 0, preRollFrames: 0 })
     cap.frame(-10)
     await until(() => t1.datagrams.length > 0)
-    const v = decodeClientVoice(t1.datagrams[0]!)
-    expect(v).toMatchObject({ seq: 100, target: 0, terminator: false, pos: { x: 1, y: 2, z: 3 } })
+    const v = decodeClientVoice(t1.datagrams[0]!)!
+    expect(v).toMatchObject({ seq: 100, target: 0, terminator: false })
+    // The position is sealed, and alice (in our channel) opens frame and position.
+    expect(v.pos?.length).toBe(28)
+    const o = await h.peers.get(50)!.open({ type: 0, context: 0, sender: 9, seq: v.seq, terminator: false, body: v.body, pos: v.pos! })
+    expect(o?.pos).toEqual({ x: 1, y: 2, z: 3 })
+    expect(o?.opus).toEqual(new Uint8Array([1, 2, 3])) // the fake encoder's packet (TOC: two 10 ms frames)
   })
 })
 
@@ -389,34 +469,64 @@ describe('EngineCore voice in', () => {
 
   it('emits talking edges with the datagram context, ends on terminator or timeout', async () => {
     const t = await connected()
-    t.deliver(voice(50, 10, { ctx: 2 }))
-    t.deliver(voice(50, 12, { ctx: 2 }))
+    await heard(t, 50, 10, { ctx: 2 })
+    await heard(t, 50, 12, { ctx: 2 })
     expect(h.of('talking')).toEqual([{ session: 50, on: true, ctx: 'whisper' }])
     expect(h.of('needSpeaker')).toEqual([{ session: 50 }])
-    t.deliver(voice(50, 14, { term: true }))
+    await heard(t, 50, 14, { ctx: 2, term: true })
     expect(h.of('talking').at(-1)).toEqual({ session: 50, on: false, ctx: 'whisper' })
 
-    t.deliver(voice(51, 1))
+    await heard(t, 51, 1)
     expect(h.of('talking').at(-1)).toEqual({ session: 51, on: true, ctx: 'normal' })
     await sleep(100) // > talkTimeoutMs without a terminator
     expect(h.of('talking').at(-1)).toEqual({ session: 51, on: false, ctx: 'normal' })
+    expect(h.core.e2ee.stats().framesOpened).toBe(4)
   })
 
   it('feeds the speaker port and reports per-speaker stats', async () => {
     const t = await connected()
     const pb = playbackPort()
-    t.deliver(voice(50, 10))
+    await heard(t, 50, 10)
     h.core.attachSpeakerPort(50, pb.port)
-    t.deliver(voice(50, 12))
-    t.deliver(voice(50, 14))
+    await heard(t, 50, 12)
+    await heard(t, 50, 14)
     await until(() => pb.sent.filter((m) => m.t === 'pcm').length >= 2, 2000)
     const st = h.core.stats()
-    expect(Object.keys(st)).toEqual(expect.arrayContaining(['transport', 'connected', 'datagramsSent', 'datagramsRecv', 'framesEncoded', 'gateOpen', 'inputDb', 'speakers']))
+    expect(Object.keys(st)).toEqual(expect.arrayContaining(['transport', 'connected', 'datagramsSent', 'datagramsRecv', 'framesEncoded', 'gateOpen', 'inputDb', 'speakers', 'e2ee']))
     expect(st).toMatchObject({ transport: 'quic', connected: true, datagramsRecv: 3 })
     expect(st.speakers[50]).toEqual({
       framesDecoded: expect.any(Number), lost: 0, late: 0, concealedMs: 0, bufferedMs: 0, targetMs: 0, underruns: 0,
     })
     expect(st.speakers[50]!.framesDecoded).toBeGreaterThanOrEqual(2)
+    expect(st.e2ee).toMatchObject({ framesOpened: 3, keysReceived: 1, peersVerified: expect.any(Number) })
+    // The debug hook gets the counters, never key material.
+    const hook = debugSnapshot('connected', 'v', 'fp', st)
+    expect(hook.stats.e2ee).toEqual(st.e2ee)
+    expect(JSON.stringify(hook)).not.toMatch(/"[0-9a-f]{32,}"/)
+  })
+
+  it('drops what does not authenticate: a frame from nobody it knows, a forged one, a replay', async () => {
+    const t = await connected()
+    await heard(t, 50, 10)
+    const peer = h.peers.get(50)!
+    const s = (await peer.seal(0, { type: 0, seq: 12, terminator: false, opus: opusFor(12) }))!
+    const forged = new Uint8Array(s.body)
+    forged[forged.length - 1]! ^= 1
+    let n = processed()
+    t.deliver(encodeServerVoice({ context: 0, sender: 50, seq: 12, terminator: false, body: forged }))
+    await until(() => processed() > n)
+    n = processed()
+    t.deliver(encodeServerVoice({ context: 0, sender: 50, seq: 12, terminator: false, body: s.body }))
+    await until(() => processed() > n)
+    n = processed()
+    t.deliver(encodeServerVoice({ context: 0, sender: 50, seq: 12, terminator: false, body: s.body }))
+    await until(() => processed() > n)
+    // A plaintext frame (what an unencrypted client would send) never plays.
+    n = processed()
+    t.deliver(encodeServerVoice({ context: 0, sender: 51, seq: 1, terminator: false, body: opusFor(1) }))
+    await until(() => processed() > n)
+    expect(h.core.e2ee.stats()).toMatchObject({ framesOpened: 2, authFailed: 2, replayed: 1 })
+    expect(h.of('talking').filter((x) => x.session === 51)).toEqual([])
   })
 
   it('stats name the path the session rides', async () => {
@@ -446,48 +556,50 @@ describe('EngineCore voice in', () => {
     expect(debugSnapshot('connected', 'v', 'fp', h.core.stats()).stats.fallbackReason).toBe('Cannot open https://127.0.0.1:8443/neo/v1: WebTransportError')
   })
 
-  it('batches positions', async () => {
+  it('batches positions, decrypted', async () => {
     const t = await connected()
-    t.deliver(voice(50, 10, { pos: { x: 1, y: 0, z: 0 } }))
-    t.deliver(voice(50, 12, { pos: { x: 2, y: 0, z: 0 } }))
-    t.deliver(voice(51, 12, { pos: { x: 3, y: 0, z: 0 } }))
+    await heard(t, 50, 10, { pos: { x: 1, y: 0, z: 0 } })
+    await heard(t, 50, 12, { pos: { x: 2, y: 0, z: 0 } })
+    await heard(t, 51, 12, { pos: { x: 3, y: 0, z: 0 } })
     await until(() => h.of('positions').length > 0)
-    expect(h.of('positions')).toEqual([[{ session: 50, x: 2, y: 0, z: 0 }, { session: 51, x: 3, y: 0, z: 0 }]])
+    expect(h.of('positions').flat()).toEqual(expect.arrayContaining([{ session: 50, x: 2, y: 0, z: 0 }, { session: 51, x: 3, y: 0, z: 0 }]))
   })
 
   it('drops everything while self-deafened', async () => {
     const t = await connected()
-    t.deliver(voice(50, 10))
+    await heard(t, 50, 10)
     h.core.setTransmit({ selfDeaf: true })
     expect(h.of('talking').at(-1)).toMatchObject({ session: 50, on: false })
     const sent = await written(t)
     // Deafening leaves self-mute alone.
     expect(sent[0]!.msg.value).toMatchObject({ selfMute: false, selfDeaf: true })
     const n = h.events.length
-    t.deliver(voice(51, 10))
-    t.deliver(voice(50, 12))
+    await voiceFrom(t, 51, 10)
+    await voiceFrom(t, 50, 12)
+    await sleep(20)
     expect(h.events.slice(n)).toEqual([])
     h.core.setTransmit({ selfDeaf: false })
-    t.deliver(voice(51, 12))
+    await heard(t, 51, 12)
     expect(h.of('talking').at(-1)).toMatchObject({ session: 51, on: true })
   })
 
   it('drops a locally muted speaker only', async () => {
     const t = await connected()
     h.core.setLocal(50, { muted: true })
-    t.deliver(voice(50, 10))
-    t.deliver(voice(51, 10))
+    await voiceFrom(t, 50, 10)
+    await heard(t, 51, 10)
+    await sleep(10)
     expect(h.of('needSpeaker')).toEqual([{ session: 51 }])
     expect(h.of('talking').map((x) => x.session)).toEqual([51])
     h.core.setLocal(50, { muted: false })
-    t.deliver(voice(50, 12))
+    await heard(t, 50, 12)
     expect(h.of('needSpeaker')).toEqual([{ session: 51 }, { session: 50 }])
   })
 
   it('releases a speaker when its user leaves, and all on reconnect', async () => {
     const t = await connected()
-    t.deliver(voice(50, 10))
-    t.deliver(voice(51, 10))
+    await heard(t, 50, 10)
+    await heard(t, 51, 10)
     t.push({ stateVersion: 6n, msg: { case: 'userRemoved', value: { session: 50 } } })
     await until(() => h.of('releaseSpeaker').length === 1)
     expect(h.of('releaseSpeaker')).toEqual([{ session: 50 }])
@@ -602,7 +714,7 @@ describe('EngineCore voice out', () => {
       [104, true, 3],
       [104, true, 3],
     ])
-    for (const v of sent) expect(v.pos).toEqual({ x: 1, y: 2, z: 3 })
+    for (const v of sent) expect(v.pos?.length).toBe(28) // sealed, and kept to the end of the spurt
   })
 
   it('reverts a self-mute the server refused, so the next toggle asks again', async () => {

@@ -162,7 +162,7 @@ describe('ServerMessage -> ServerEvent', () => {
   it('covers every ServerMessage case (engine-owned ones map to null)', () => {
     const oneof = ServerMessageSchema.oneofs.find((o) => o.name === 'msg')!
     const mapped = new Set(cases.map((c) => c[0].msg!.case))
-    const own = ['serverHello', 'reject', 'serverSync', 'pong', 'result']
+    const own = ['serverHello', 'reject', 'serverSync', 'pong', 'result', 'senderKey', 'keyRequest']
     for (const f of oneof.fields) {
       if (own.includes(f.localName)) {
         expect(serverEvent(server({ msg: { case: f.localName, value: {} } as never }))).toBeNull()
@@ -183,6 +183,7 @@ describe('ServerMessage -> ServerEvent', () => {
       stateVersion: 9n,
       attempt: 1,
       reconnect: false,
+      serverId: new Uint8Array(16),
     })
     expect(ev).toMatchObject({ kind: 'sync', session: 7, welcomeText: 'hi', rootPermissions: Perm.Kick, version: 9 })
     expect(ev.config.suggestPositional).toBe(true)

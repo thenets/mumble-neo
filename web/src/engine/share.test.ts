@@ -8,6 +8,8 @@ import type { ServerInfo } from '../net/info'
 import type { ClientMessage } from '../net/proto/gen/neo/v1/neo_pb'
 import { EngineCore } from './core'
 import type { ShareSide } from './share'
+import type { E2ee } from '../e2ee/e2ee'
+import { syncPeers, transportPeers, type UserInit } from '../e2ee/fakeServer'
 
 // ─── fake WebCodecs ─────────────────────────────────────────────────────────
 
@@ -153,7 +155,7 @@ beforeAll(async () => {
 // ─── harness ────────────────────────────────────────────────────────────────
 
 const INFO: ServerInfo = { name: 't', version: 'v', protocol: 1, url: 'https://e.test:1/neo/v1', certHashes: [], passwordRequired: false, maxUsers: 9 }
-const SHARE_CFG = { enabled: true, maxWidth: 1920, maxHeight: 1080, maxFps: 30, maxBitrate: 2_000_000, maxFrameBytes: 1 << 20, maxAudioBitrate: 128_000, maxSharesPerChannel: 2 }
+const SHARE_CFG = { enabled: true, maxWidth: 1920, maxHeight: 1080, maxFps: 30, maxBitrate: 2_000_000, maxFrameBytes: 1 << 20, maxAudioBitrate: 138_000, maxSharesPerChannel: 2 }
 const ALICE_SHARE = { shareId: 9, codec: 'vp09.00.10.08', width: 1280, height: 720, framerate: 30, hasAudio: true, audioChannels: 2 }
 
 type Ev = { [K in keyof EngineEvents]: { k: K; e: EngineEvents[K] } }[keyof EngineEvents]
@@ -198,17 +200,28 @@ async function until(f: () => boolean, ms = 3000): Promise<void> {
   }
 }
 
+/** alice (50), a real E2ee peer: share audio is end-to-end encrypted (docs/e2ee.md). */
+let alice: E2ee
+let aliceIdentity: Identity
+
 async function serve(h: ReturnType<typeof harness>, index: number, session: number): Promise<FakeTransport> {
   await until(() => h.transports.length > index)
   const t = h.transports[index]!
   expect((await t.next()).msg.case).toBe('hello')
-  t.push({ msg: { case: 'serverHello', value: { protoMajor: 1, challenge: new Uint8Array(32), serverId: new Uint8Array(16) } } })
-  expect((await t.next()).msg.case).toBe('authenticate')
+  t.push({ msg: { case: 'serverHello', value: { protoMajor: 2, challenge: new Uint8Array(32), serverId: new Uint8Array(16) } } })
+  const auth = await t.next()
+  if (auth.msg.case !== 'authenticate') throw new Error('expected authenticate')
+  aliceIdentity ??= await loadIdentity({ store: memoryStore(), persist: async () => undefined })
+  const { peers, users } = await transportPeers(t, { session, identity, key: auth.msg.value.e2eeKey! }, [{ session: 50, identity: aliceIdentity }], new Uint8Array(16))
+  alice = peers.get(50)!
+  const me = { ...users.get(session)!, name: 'me', channelId: 0 } as UserInit
+  const a = { ...users.get(50)!, name: 'alice', channelId: 0, screenShare: ALICE_SHARE } as UserInit
   t.push({ msg: { case: 'serverConfig', value: { serverName: 'S', maxVoiceDatagram: 1000, screenShare: SHARE_CFG } } })
   t.push({ msg: { case: 'channelState', value: { channelId: 0, name: 'Root' } } })
-  t.push({ msg: { case: 'userState', value: { session, name: 'me', channelId: 0 } } })
-  t.push({ msg: { case: 'userState', value: { session: 50, name: 'alice', channelId: 0, screenShare: ALICE_SHARE } } })
+  t.push({ msg: { case: 'userState', value: me } })
+  t.push({ msg: { case: 'userState', value: a } })
   t.push({ stateVersion: 5n, msg: { case: 'serverSync', value: { session } } })
+  syncPeers(peers, [me, a], [{ channelId: 0, name: 'Root' }])
   await until(() => h.core.status().phase === 'connected')
   return t
 }
@@ -264,7 +277,10 @@ describe('screen sharing: sending', () => {
     expect(ap.sent).toEqual([{ t: 'start' }])
     ap.frame()
     await until(() => t.datagrams.some((d) => d[0]! >> 4 === 2))
-    expect(decodeClientShareAudio(t.datagrams.find((d) => d[0]! >> 4 === 2)!)?.opus).toEqual(Uint8Array.of(1, 2, 3))
+    // Encrypted on the share audio stream; alice, in the channel, opens it.
+    const sa = decodeClientShareAudio(t.datagrams.find((d) => d[0]! >> 4 === 2)!)!
+    expect(sa.body.length).toBe(8 + 3 + 16)
+    expect((await alice.open({ type: 2, context: -1, sender: 7, seq: sa.seq, terminator: false, body: sa.body }))?.opus).toEqual(Uint8Array.of(1, 2, 3))
     expect(FakeAudioEncoder.configs.at(-1)).toMatchObject({ numberOfChannels: 2, bitrate: 96_000 })
 
     // Share audio off: ScreenShareUpdate, then no more type 2.
@@ -473,9 +489,12 @@ describe('screen sharing: watching', () => {
     t.push({ req: m.req, msg: { case: 'result', value: { code: 0 } } })
     expect((await w).ok).toBe(true)
 
-    t.deliver(encodeServerShareAudio({ sender: 50, seq: 2, terminator: false, opus: Uint8Array.of(1) }))
-    t.deliver(encodeServerShareAudio({ sender: 99, seq: 2, terminator: false, opus: Uint8Array.of(1) })) // not watched
+    const sealed = (await alice.seal(32, { type: 2, seq: 2, terminator: false, opus: Uint8Array.of(31 << 3, 1) }))!
+    t.deliver(encodeServerShareAudio({ sender: 50, seq: 2, terminator: false, body: sealed.body }))
+    t.deliver(encodeServerShareAudio({ sender: 99, seq: 2, terminator: false, body: sealed.body })) // not watched
+    await until(() => h.side.some((s) => s.t === 'shareSpeaker'))
     expect(h.side).toContainEqual({ t: 'shareSpeaker', session: 50, on: true })
+    expect(h.core.e2ee.stats().framesOpened).toBe(1)
     expect(h.side.filter((s) => s.t === 'shareSpeaker')).toHaveLength(1)
     // alice declared stereo share audio: it is decoded in stereo.
     expect(FakeAudioDecoder.configs.at(-1)).toMatchObject({ codec: 'opus', numberOfChannels: 2 })

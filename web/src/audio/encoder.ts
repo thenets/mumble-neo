@@ -59,9 +59,12 @@ export const MAX_BITRATE = 128_000
 /**
  * Per-packet overhead counted against max_bandwidth: IPv6 (40) + UDP (8) +
  * QUIC short header, datagram frame and AEAD tag (~28) + our voice header (4,
- * more with a position). Rounded to 80 bytes; at 50 packets/s that is 32 kbps.
+ * more with a position), rounded to 80 bytes, plus end-to-end encryption's
+ * key id, counter and tag (24, docs/e2ee.md). 104 bytes; at 50 packets/s
+ * that is 41.6 kbps. It also covers what the server charges a positional
+ * frame (its body + 4 + a 28-byte sealed position + 40).
  */
-export const PACKET_OVERHEAD_BYTES = 80
+export const PACKET_OVERHEAD_BYTES = 104
 const FRAME_US = (FRAME_SAMPLES * 1_000_000) / SAMPLE_RATE
 const FRAMES_PER_SECOND = SAMPLE_RATE / FRAME_SAMPLES
 
@@ -72,7 +75,42 @@ export function bitrateFor(requested: number, maxBandwidth: number | undefined):
   return Math.round(Math.max(MIN_BITRATE, Math.min(MAX_BITRATE, b)))
 }
 
-export function encoderConfig(bitrate: number, channels: 1 | 2 = 1, application: OpusApplication = 'voip'): AudioEncoderConfig {
+/**
+ * Whether this browser encodes Opus at constant bitrate: with the audio end-to-end
+ * encrypted, variable bitrate packet sizes would still say something about
+ * what was said (docs/e2ee.md section 6.4). Probed once; until it answers,
+ * and where the browser refuses, encoders use variable bitrate (with a
+ * warning) rather than not talking at all.
+ */
+let constantBitrate: boolean | null = null
+let constantProbe: Promise<boolean> | null = null
+
+export function probeConstantBitrate(): Promise<boolean> {
+  if (constantProbe) return constantProbe
+  constantProbe = (async () => {
+    // No WebCodecs (or a test double without the probe): nothing to warn about.
+    if (typeof AudioEncoder === 'undefined' || typeof AudioEncoder.isConfigSupported !== 'function') return null
+    try {
+      const r = await AudioEncoder.isConfigSupported({ ...encoderConfig(DEFAULT_BITRATE, 1, 'voip', false), bitrateMode: 'constant' })
+      return r.supported === true && r.config?.bitrateMode === 'constant'
+    } catch {
+      return false
+    }
+  })().then((r) => {
+    const ok = r === true
+    constantBitrate = ok
+    if (r === false) console.warn('encoder: this browser cannot encode Opus at constant bitrate; packet sizes vary with the audio')
+    return ok
+  })
+  return constantProbe
+}
+
+export function encoderConfig(
+  bitrate: number,
+  channels: 1 | 2 = 1,
+  application: OpusApplication = 'voip',
+  constant: boolean = constantBitrate === true,
+): AudioEncoderConfig {
   const opus: OpusEncoderConfig & { application?: string; signal?: string } = {
     frameDuration: FRAME_US,
     useinbandfec: true,
@@ -85,7 +123,9 @@ export function encoderConfig(bitrate: number, channels: 1 | 2 = 1, application:
     opus.application = 'audio'
     opus.signal = 'music'
   }
-  return { codec: 'opus', sampleRate: SAMPLE_RATE, numberOfChannels: channels, bitrate, opus }
+  const cfg: AudioEncoderConfig = { codec: 'opus', sampleRate: SAMPLE_RATE, numberOfChannels: channels, bitrate, opus }
+  if (constant) cfg.bitrateMode = 'constant'
+  return cfg
 }
 
 /** Whether this browser can encode Opus the way we need. */
@@ -141,6 +181,7 @@ export class VoiceEncoder {
     this.gapMs = options.terminatorGapMs ?? 20
     this.channels = options.channels ?? 1
     this.application = options.application ?? 'voip'
+    void probeConstantBitrate()
   }
 
   get currentBitrate(): number {

@@ -10,7 +10,7 @@ import { Perm, PERM_DEFAULT, PERM_ROOT_ONLY } from './domain'
 import { errorFromClose, errorFromReject, isFatal } from './errors'
 
 /** ClientMessage oneof cases the engine owns rather than exposing as commands. */
-const ENGINE_OWNED = ['hello', 'authenticate', 'ping']
+const ENGINE_OWNED = ['hello', 'authenticate', 'ping', 'senderKeys', 'keyRequest']
 
 describe('commands.ts mirrors neo.proto', () => {
   it('has exactly one command per ClientMessage request', () => {
