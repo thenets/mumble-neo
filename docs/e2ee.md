@@ -152,8 +152,11 @@ enters one of its audiences, or sends it a key):
    announcement under a ghost session is refused).
 
 A peer that fails is never sent a key and its keys are never accepted. A
-later `UserState` for the same session carrying a different `E2eeKey` is
-ignored. Binding the fingerprint into the transcript prevents
+later `UserState` for the same session carrying a different `E2eeKey` **or
+a different fingerprint** taints the session for good: what the UI shows
+may no longer be what was verified, so it is never sent or given keys
+again, its keys are dropped, and every stream it was in gets a new key at
+its next frame. Binding the fingerprint into the transcript prevents
 duplicate-signature key substitution (presenting someone's signed `DH` under
 another identity key); binding `server_id` prevents replaying it on another
 server. The announcement is deliberately not bound to the handshake
@@ -458,7 +461,9 @@ make keys.
   server relays it to the sender as `E2eeKeyRequest{session: requester}`.
   The sender re-wraps the **current** key of every stream whose current
   audience contains the requester (it is entitled to them already; nothing
-  new is disclosed), at most once per requester per second. This recovers
+  new is disclosed), at most once per requester per second and ten answers
+  per second in all (so requests cannot spend the sender's key message
+  budget on the server). This recovers
   from a key message lost to a race (for example a key that arrived while
   the sender's agreement key was not yet verified and the verification then
   succeeded late, or a refused distribution).
@@ -574,7 +579,7 @@ Server rules for `E2eeSenderKeys`: `stream` in 0–30 or 32, `key_id` > 0,
 not the sender (`CODE_INVALID_ARGUMENT`). Entries for sessions that are not
 online are skipped silently (they may have just left). It is limited by
 **entries**, 2048 per second with a burst of 8192 per session, and by
-messages, 50 per second with a burst of 200 (`CODE_RATE_LIMITED`).
+messages, 20 per second with a burst of 64 (`CODE_RATE_LIMITED`).
 `E2eeKeyRequest` names an online session other than yourself
 (`CODE_NOT_FOUND` / `CODE_INVALID_ARGUMENT`) and is limited to 5 per second,
 burst 20.
@@ -662,6 +667,26 @@ the decisions taken:
 | D13 | 1024 entries can be less than an audience. | Chunking with the same key id (section 2.4). |
 | D14 | "HPKE Auth mode" was a loose comparison. | Reworded as static-static DH with its limits (section 2.2). |
 | D15 | Per-frame sender signatures (recipient forgery), sender timestamps, fingerprint pinning, MLS, SFrame. | Not done in this version: listed as follow-ups (section 11). MLS was judged unnecessary for per-target audiences in WebCrypto; the frame format is close to SFrame (RFC 9605) but binds sender and `seq` too. |
+
+### Implementation review
+
+The implementation was reviewed by a cryptographic-implementation review,
+an application security review and a code review of the branch. Their
+findings, all fixed with a regression test first where they were
+confirmed:
+
+| # | Finding | Resolution |
+| --- | --- | --- |
+| R1 | A server could verify a session's key against one fingerprint, then change the fingerprint in a delta so the UI showed the real user's while keys went to its own (medium). | A changed fingerprint or agreement key taints the session (section 2.1). |
+| R2 | Two keys of one stream that finished deriving out of order retired the newer one, silencing the stream until the next rekey (confirmed). | Only older ids retire; an overtaken key is installed already retired; a key id is spent only once its frame key exists. |
+| R3 | A frame could be encrypted under a key retired while it waited for the frame key (a member left meanwhile), so a leaver could open a frame sealed after it left (confirmed). | Keys carry a retired flag; `seal` re-checks after every wait and takes the stream's new key; a frame retired during encryption is not sent. |
+| R4 | Key requests from many sessions, or audience churn, could spend a talker's server budget. | Ten answers per second in all; the server's message limit is 20/s, burst 64 (which also bounds how many key frames one session can queue on another's control stream). |
+| R5 | A failed WebCrypto call during peer verification could leave a stream waiting on a rejected promise until reconnect. | Verification never rejects; the pending key promise has a backstop. |
+| R6 | Raw sender keys were not zeroed on retirement, reset or early rejection. | Zeroed (distributions wrap from a copy). |
+| R7 | A key request answered during a reconnect could use the old connection's wrap key; answers followed the key's recipients rather than the current audience. | The connection is pinned before the wait; only requesters still in the audience are answered. |
+| R8 | The held-frames counter leaked when a sender left; a terminator decrypting before its spurt's last frame re-lit the talking indicator. | Fixed (dropped frames count as `noKey`; stragglers within a second of a terminator do not light the indicator). |
+| R9 | The server charged entry tokens for messages the message bucket then refused; the audience was recomputed on every frame. | Entries are charged only for allowed messages; audiences are cached against roster and voice target versions. |
+| R10 | The test hook's environment variable shared the `MUMBLE_NEO_` prefix of real configuration. | Renamed `NEO_E2E_VOICE_TAP` (it records ciphertext and metadata the server already sees). |
 
 Reviewers also confirmed as sound: the domain separation of every
 transcript, label and HKDF info; the agreement key transcript against

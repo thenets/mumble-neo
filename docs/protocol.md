@@ -890,7 +890,7 @@ E2eeKeyRequest{session}                                       client → server 
 Anything else is `CODE_INVALID_ARGUMENT`. Entries for sessions not online
 are skipped. Each recipient receives only its own entry, in order with the
 roster deltas, and the sender's `Result` follows the fan-out.
-`E2eeSenderKeys` is limited to 50 messages per second (burst 200) and 2048
+`E2eeSenderKeys` is limited to 20 messages per second (burst 64) and 2048
 entries per second (burst 8192); `E2eeKeyRequest` to 5 per second (burst
 20); excess gets `CODE_RATE_LIMITED`. `E2eeKeyRequest` for an unknown
 session is `CODE_NOT_FOUND`, for yourself `CODE_INVALID_ARGUMENT`.
