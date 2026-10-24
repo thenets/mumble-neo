@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { EngineStats } from '../contracts/engine'
-import { pathLabel, tileStatus } from './UserTile'
+import { pathLabel, tileStatus, toggleDeaf, toggleMute } from './UserTile'
 
 const stats = (over: Partial<EngineStats> = {}): EngineStats => ({
   transport: 'quic',
@@ -36,5 +36,17 @@ describe('the connection line names the path', () => {
   it('labels', () => {
     expect(pathLabel('quic')).toBe('QUIC')
     expect(pathLabel('relay')).toBe('Relay (TCP)')
+  })
+})
+
+describe('mute and deafen toggle independently', () => {
+  it('toggleDeaf never touches selfMute', () => {
+    expect(toggleDeaf({ selfDeaf: false })).toEqual({ selfDeaf: true })
+    expect(toggleDeaf({ selfDeaf: true })).toEqual({ selfDeaf: false })
+  })
+  it('toggleMute never touches selfDeaf, even while deafened', () => {
+    expect(toggleMute({ selfMute: false })).toEqual({ selfMute: true })
+    expect(toggleMute({ selfMute: true })).toEqual({ selfMute: false })
+    expect(toggleMute({ selfMute: false, selfDeaf: true } as { selfMute: boolean })).toEqual({ selfMute: true })
   })
 })

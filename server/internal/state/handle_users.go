@@ -172,15 +172,10 @@ func (a *Actor) handleUserStateChange(k *call, m *pb.UserStateChange) *Status {
 	}
 	if m.SelfMute != nil {
 		setB(&t.selfMute, *m.SelfMute, &us.SelfMute)
-		if !*m.SelfMute {
-			setB(&t.selfDeaf, false, &us.SelfDeaf)
-		}
 	}
+	// Self-deafen is independent of self-mute: it only stops what you hear.
 	if m.SelfDeaf != nil {
 		setB(&t.selfDeaf, *m.SelfDeaf, &us.SelfDeaf)
-		if *m.SelfDeaf {
-			setB(&t.selfMute, true, &us.SelfMute)
-		}
 	}
 	if m.Recording != nil {
 		setB(&t.recording, *m.Recording, &us.Recording)

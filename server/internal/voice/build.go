@@ -270,7 +270,8 @@ func (b *Builder) Build(in *Input) *Snapshot {
 		e.channel = u.Channel
 		e.sink = u.Sink
 		e.deaf = u.Deaf || u.SelfDeaf
-		e.canTransmit = !(u.Mute || u.Deaf || u.Suppress || u.SelfMute || u.SelfDeaf)
+		// Self-deafen only stops what you hear; an admin deafen also silences you.
+		e.canTransmit = !(u.Mute || u.Deaf || u.Suppress || u.SelfMute)
 		e.priority = u.PrioritySpeaker
 		if u.PluginContext != "" {
 			id, ok := pctx[u.PluginContext]

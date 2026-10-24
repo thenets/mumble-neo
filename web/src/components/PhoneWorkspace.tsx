@@ -285,7 +285,9 @@ const StripTile = memo(function StripTile({ user, own }: { user: User; own: bool
   const speaking = useTalking(user.session) !== null
   const selected = useUi((s) => s.selectedUser === user.session)
   const deaf = user.deaf || user.selfDeaf
-  const silenced = deaf || user.mute || user.selfMute || user.suppress
+  // Self-deafen alone does not stop someone talking.
+  const quiet = user.deaf || user.mute || user.selfMute || user.suppress
+  const silenced = quiet || user.selfDeaf
   const menu = (p: { clientX: number; clientY: number; preventDefault?: () => void }) =>
     showContextMenu(p, () => userMenu(engine, user.session, { x: p.clientX, y: p.clientY }))
   const longPress = useLongPress(menu)
@@ -308,7 +310,7 @@ const StripTile = memo(function StripTile({ user, own }: { user: User; own: bool
       {...longPress}
     >
       <span className="phone-tile__box">
-        <Avatar name={user.name} session={user.session} avatarHash={user.avatarHash} speaking={speaking && !silenced} live={Boolean(user.screenShare)} size="large" />
+        <Avatar name={user.name} session={user.session} avatarHash={user.avatarHash} speaking={speaking && !quiet} live={Boolean(user.screenShare)} size="large" />
         {silenced ? (
           <span className="phone-tile__muted" aria-hidden="true">
             <Glyph name={deaf ? 'headphones-off' : 'mic-off'} size={12} />
@@ -326,7 +328,7 @@ function Dock({ enhanceOpen, onEnhance }: { enhanceOpen: boolean; onEnhance: () 
   const self = useApp(selfUser)
   const allowRecording = useApp((s) => s.config?.allowRecording ?? false)
   if (!self) return null
-  const muted = self.selfMute || self.selfDeaf
+  const muted = self.selfMute
   const deaf = self.selfDeaf
   return (
     <nav className="phone-dock user-tile" aria-label="Your voice">

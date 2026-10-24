@@ -456,12 +456,13 @@ describe('EngineCore voice in', () => {
     h.core.setTransmit({ selfDeaf: true })
     expect(h.of('talking').at(-1)).toMatchObject({ session: 50, on: false })
     const sent = await written(t)
-    expect(sent[0]!.msg.value).toMatchObject({ selfMute: true, selfDeaf: true })
+    // Deafening leaves self-mute alone.
+    expect(sent[0]!.msg.value).toMatchObject({ selfMute: false, selfDeaf: true })
     const n = h.events.length
     t.deliver(voice(51, 10))
     t.deliver(voice(50, 12))
     expect(h.events.slice(n)).toEqual([])
-    h.core.setTransmit({ selfDeaf: false, selfMute: false })
+    h.core.setTransmit({ selfDeaf: false })
     t.deliver(voice(51, 12))
     expect(h.of('talking').at(-1)).toMatchObject({ session: 51, on: true })
   })
@@ -623,6 +624,29 @@ describe('EngineCore voice out', () => {
     expect(again.map((m) => m.msg.value)).toMatchObject([{ selfMute: true }])
   })
 
+  it('keeps transmitting while self-deafened, and mute and deafen stay independent', async () => {
+    h.core.connect({ address: 'e.test:1', name: 'me' })
+    const t = await serve(h, 0, 7)
+    await written(t)
+    const cap = capturePort()
+    h.core.attachCapturePort(cap.port)
+    h.core.setGate({ mode: 'vad', thresholdDb: -30, releaseMs: 0, preRollFrames: 0 })
+
+    h.core.setTransmit({ selfDeaf: true })
+    h.core.setTransmit({ selfMute: true })
+    h.core.setTransmit({ selfMute: false })
+    const reqs = (await written(t)).filter((m) => m.msg.case === 'userState').map((m) => m.msg.value)
+    // Unmuting does not undeafen.
+    expect(reqs).toMatchObject([
+      { selfMute: false, selfDeaf: true },
+      { selfMute: true, selfDeaf: true },
+      { selfMute: false, selfDeaf: true },
+    ])
+    // Deafened but not muted: the gate opens and voice goes out.
+    cap.frame(-5)
+    await until(() => t.datagrams.length > 0)
+  })
+
   it('a refused mute does not undo a newer toggle', async () => {
     h.core.connect({ address: 'e.test:1', name: 'me' })
     const t = await serve(h, 0, 7)
@@ -633,7 +657,7 @@ describe('EngineCore voice out', () => {
     expect(reqs).toHaveLength(2)
     t.push({ req: reqs[0]!.req, msg: { case: 'result', value: { code: 1, permission: 0x10n, channelId: 0 } } })
     await sleep(10)
-    // Still deafened (and so muted): no gate traffic.
+    // The refused mute is not undone by the newer deafen: no gate traffic.
     const cap = capturePort()
     h.core.attachCapturePort(cap.port)
     h.core.setGate({ mode: 'vad', thresholdDb: -30, releaseMs: 0, preRollFrames: 0 })

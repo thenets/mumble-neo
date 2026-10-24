@@ -49,7 +49,11 @@ describe('chat day headings', () => {
 describe('member status line', () => {
   const u = (over: Partial<User> = {}) => ({ selfMute: false, selfDeaf: false, mute: false, deaf: false, suppress: false, ...over }) as User
   it('says the silenced state first, then speaking, sharing included', () => {
-    expect(memberStatus(u({ selfDeaf: true, selfMute: true }), true, false)).toBe('Deafened')
+    expect(memberStatus(u({ deaf: true, mute: true }), true, false)).toBe('Deafened by the server')
+    // Self-deafen and self-mute are independent: both show.
+    expect(memberStatus(u({ selfDeaf: true, selfMute: true }), false, false)).toBe('Muted · deafened')
+    expect(memberStatus(u({ selfDeaf: true }), false, false)).toBe('Deafened')
+    expect(memberStatus(u({ selfDeaf: true }), true, false)).toBe('Speaking · deafened')
     expect(memberStatus(u({ mute: true }), false, false)).toBe('Muted by the server')
     expect(memberStatus(u(), true, false)).toBe('Speaking')
     expect(memberStatus(u({ screenShare: { shareId: 1 } as User['screenShare'] }), true, false)).toBe('Speaking · sharing screen')

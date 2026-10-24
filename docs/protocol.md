@@ -330,7 +330,8 @@ re-apply all 30 targets after a reconnect); excess requests get
 
 The position is forwarded only when sender and recipient set the same
 `plugin_context`; otherwise P is cleared. Deafened recipients get nothing;
-muted, self-muted or suppressed senders are dropped.
+muted, self-muted, suppressed or admin-deafened senders are dropped. Self-deaf
+only stops what you hear: it neither sets self-mute nor stops you talking.
 
 ### Sequence numbers
 

@@ -538,7 +538,8 @@ message UserStateChange {
   optional bool suppress = 5;
   // Self mute.
   optional bool self_mute = 6;
-  // Self deafen (implies self mute).
+  // Self deafen: you hear nothing. Independent of self_mute, so you can
+  // still talk while deafened.
   optional bool self_deaf = 7;
   // Priority speaker.
   optional bool priority_speaker = 8;

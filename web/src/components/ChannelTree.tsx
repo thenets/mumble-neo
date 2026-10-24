@@ -239,7 +239,10 @@ const ChannelBranch = memo(function ChannelBranch({ node, onNavigate }: { node: 
   )
 })
 
-/** Status icons for a user; muted and deafened in red (the mock's muted mic). */
+/**
+ * Status icons for a user; muted and deafened in red (the mock's muted mic).
+ * Self-mute and self-deafen are independent, so both can show at once.
+ */
 export function UserStateIcons({ user }: { user: User }) {
   return (
     <span className="conv-state">
@@ -262,7 +265,7 @@ export function UserStateIcons({ user }: { user: User }) {
         <span className="conv-state__icon is-silenced" title={user.mute ? 'Muted by the server' : 'Suppressed: cannot speak in this channel'}>
           <Glyph name="mic-off" size={14} />
         </span>
-      ) : user.selfMute && !user.selfDeaf ? (
+      ) : user.selfMute ? (
         <span className="conv-state__icon is-silenced" title="Muted">
           <Glyph name="mic-off" size={14} />
         </span>

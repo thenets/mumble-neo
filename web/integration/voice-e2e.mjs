@@ -76,6 +76,12 @@ async function main() {
   const back = await h.hearPeer(bob, alice, args.settle)
   h.check(`${alice.name} is audible again after unmuting`, back.heard, `${back.peakHz} Hz, ${back.ratio.toFixed(1)}x`)
 
+  await h.setDeafened(alice, true)
+  h.check(`deafening leaves ${alice.name} unmuted`, (await h.muted(alice)) === false)
+  const deafTalk = await h.hearPeer(bob, alice, args.settle)
+  h.check(`${bob.name} still hears ${alice.name} while she is deafened (deafen is not mute)`, deafTalk.heard, `${deafTalk.peakHz} Hz, ${deafTalk.ratio.toFixed(1)}x`)
+  await h.setDeafened(alice, false)
+
   console.log('\n  the UI reflects it')
   const speaking = await alice.page
     .waitForSelector('.member.is-speaking', { timeout: 8000 })

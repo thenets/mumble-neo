@@ -100,12 +100,22 @@ describe('FakeEngine', () => {
     expect(new Set(versions).size).toBe(versions.length)
   })
 
-  it('reflects self mute from setTransmit', () => {
+  it('reflects self mute and deafen from setTransmit, independently', () => {
     const { engine, clock, events } = setup()
     engine.connect({ name: 'Zed' })
     clock.advance(1000)
+    // Each toggle's delta carries only its own flag.
+    const last = () => (events.at(-1) as { kind: string; user: Record<string, unknown> })
     engine.setTransmit({ selfDeaf: true })
-    expect(events.at(-1)).toMatchObject({ kind: 'userState', user: { selfDeaf: true, selfMute: true } })
+    expect(last()).toMatchObject({ kind: 'userState', user: { selfDeaf: true } })
+    expect(last().user).not.toHaveProperty('selfMute')
+    engine.setTransmit({ selfMute: true })
+    engine.setTransmit({ selfMute: false })
+    expect(last().user).toMatchObject({ selfMute: false })
+    expect(last().user).not.toHaveProperty('selfDeaf')
+    engine.setTransmit({ selfDeaf: false })
+    expect(last().user).toMatchObject({ selfDeaf: false })
+    expect(last().user).not.toHaveProperty('selfMute')
   })
 
   it('runs the ambient script: talking, a join and a chat line', () => {

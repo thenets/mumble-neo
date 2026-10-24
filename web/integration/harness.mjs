@@ -270,6 +270,31 @@ export class Harness {
     }
   }
 
+  /** The deafen control's state, read from the UI. */
+  async deafened(peer) {
+    return peer.page
+      .locator('button[title^="Deafen"], button[title^="Undeafen"]')
+      .first()
+      .getAttribute('aria-pressed')
+      .then((v) => v === 'true')
+      .catch(() => null)
+  }
+
+  /** Drive the deafen control to `want` with the D key, and confirm it got there. */
+  async setDeafened(peer, want, within = 5000) {
+    const deadline = Date.now() + within
+    for (;;) {
+      const current = await this.deafened(peer)
+      if (current === want) return true
+      if (Date.now() > deadline) {
+        this.check(`${peer.name} ${want ? 'deafened' : 'undeafened'}`, false, `the control still reads ${current}`)
+        return false
+      }
+      await peer.page.keyboard.press('d')
+      await sleep(400)
+    }
+  }
+
   /**
    * Wait for `listener` to go quiet from `source`: a window with no slot of
    * the source's above rms 0.02. Silence is a claim over a window, not a sample.

@@ -3029,7 +3029,8 @@ type UserStateChange struct {
 	Suppress *bool `protobuf:"varint,5,opt,name=suppress,proto3,oneof" json:"suppress,omitempty"`
 	// Self mute.
 	SelfMute *bool `protobuf:"varint,6,opt,name=self_mute,json=selfMute,proto3,oneof" json:"self_mute,omitempty"`
-	// Self deafen (implies self mute).
+	// Self deafen: you hear nothing. Independent of self_mute, so you can
+	// still talk while deafened.
 	SelfDeaf *bool `protobuf:"varint,7,opt,name=self_deaf,json=selfDeaf,proto3,oneof" json:"self_deaf,omitempty"`
 	// Priority speaker.
 	PrioritySpeaker *bool `protobuf:"varint,8,opt,name=priority_speaker,json=prioritySpeaker,proto3,oneof" json:"priority_speaker,omitempty"`
