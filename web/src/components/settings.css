@@ -700,3 +700,10 @@
     transition: none;
   }
 }
+
+/* Profile picture: the large tile beside its button. */
+.set-avatar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}

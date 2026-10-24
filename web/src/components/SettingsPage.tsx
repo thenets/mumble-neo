@@ -31,11 +31,12 @@ import {
   type Settings,
 } from '../settings/store'
 import { useSettings } from '../settings/useSettings'
-import { useApp } from '../state/app'
+import { selfUser, useApp } from '../state/app'
 import { openDialog } from '../state/dialogs'
 import { useIdentity, useLevel, useStats } from '../state/stats'
 import { setUi, useUi } from '../state/ui'
 import { GlassWindow, Select, type SelectOption } from '../vista'
+import { Avatar } from './Avatar'
 import { BackArrow, CrumbArrow, GearIcon, InfoIcon, SECTION_ICONS, WarningIcon, type SettingsSectionId } from './settingsIcons'
 import './settings.css'
 
@@ -54,7 +55,7 @@ interface SectionInfo {
 }
 
 const SECTIONS: readonly SectionInfo[] = [
-  { id: 'profile', label: 'Profile', instruction: 'Choose who you are when you join', sub: 'Your name, and the server the sign-in screen starts with.' },
+  { id: 'profile', label: 'Profile', instruction: 'Choose who you are when you join', sub: 'Your name, your picture, and the server the sign-in screen starts with.' },
   { id: 'voice', label: 'Voice', instruction: 'Choose how your voice is sent', sub: 'Changes apply right away. Voice is Opus, 20 ms frames.' },
   { id: 'playback', label: 'Playback', instruction: 'Choose how you hear everyone else', sub: 'Where voices come out, and how they are placed around you.' },
   { id: 'shortcuts', label: 'Shortcuts', instruction: 'Keys that work anywhere in the app', sub: 'Except while you type in a field.' },
@@ -268,6 +269,7 @@ function ProfileSection({ settings, set }: CommonProps) {
           onChange={(e) => set('displayName', e.currentTarget.value.slice(0, 64))}
         />
       </Row>
+      <ProfilePicture />
       <Row label="Default server" id="set-server" hint={`host:port the sign-in screen starts with. Empty means this page's own server (${location.host}).`}>
         <input
           id="set-server"
@@ -286,6 +288,38 @@ function ProfileSection({ settings, set }: CommonProps) {
         onChange={(v) => set('rememberPassword', v)}
       />
     </Group>
+  )
+}
+
+/**
+ * Your picture as the server you are on shows it, and the existing uploader
+ * (crop, size limit, remove). Pictures live on the server, so this needs a
+ * connection; registered users keep theirs across visits.
+ */
+function ProfilePicture() {
+  const self = useApp(selfUser)
+  const registered = self?.userId !== undefined
+  const hint = !self
+    ? 'Connect to a server to set your picture there; each server keeps its own.'
+    : registered
+      ? 'Everyone on this server sees it next to your name. It stays with your registered account.'
+      : 'Everyone on this server sees it next to your name. Unregistered, it lasts until you leave.'
+  return (
+    <Row label="Picture" id="set-avatar" hint={hint}>
+      <div className="set-avatar">
+        {self ? <Avatar name={self.name} session={self.session} avatarHash={self.avatarHash} speaking={false} size="large" /> : null}
+        <button
+          id="set-avatar"
+          className="v-btn"
+          type="button"
+          disabled={!self}
+          aria-describedby="set-avatar-h"
+          onClick={() => openDialog({ kind: 'avatar' })}
+        >
+          {self?.avatarHash ? 'Change picture…' : 'Choose picture…'}
+        </button>
+      </div>
+    </Row>
   )
 }
 

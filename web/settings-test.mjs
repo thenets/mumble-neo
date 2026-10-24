@@ -69,6 +69,17 @@ try {
   const tocItem = (id) => page.locator('.set-nav', { hasText: id }).first()
   const box = (name) => page.getByRole('checkbox', { name, exact: true })
 
+  // Profile: your picture, with the uploader one click away.
+  await tocItem('Profile').click()
+  await page.waitForTimeout(300)
+  const pic = page.locator('#set-avatar')
+  check('Profile offers a picture button', /picture…$/.test((await pic.innerText().catch(() => '')).trim()) && (await pic.isEnabled().catch(() => false)))
+  await pic.click()
+  const uploader = page.getByRole('dialog', { name: /avatar/i })
+  check('…which opens the avatar uploader over Settings', await uploader.waitFor({ timeout: 5000 }).then(() => true, () => false))
+  await page.keyboard.press('Escape')
+  await uploader.waitFor({ state: 'detached', timeout: 5000 }).catch(() => {})
+
   // 2. The read-only Connection rows show the live session.
   await tocItem('Connection').click()
   await page.waitForTimeout(400)
