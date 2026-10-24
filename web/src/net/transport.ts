@@ -75,6 +75,8 @@ export interface ByteStream {
 export interface Transport {
   /** Which path this session rides: QUIC (WebTransport) or the WebSocket relay. */
   readonly path: TransportPath
+  /** On a relay session: why QUIC was not used (set by dialServer). */
+  fallbackReason?: string
   /** host[:port] dialled, for the auth transcript. */
   readonly authority: string
   /** Largest datagram the path takes; 0 = datagrams unsupported. */
@@ -210,18 +212,22 @@ export async function openSession(info: ServerInfo, opts: OpenSessionOptions = {
         timer = setTimeout(() => reject(new Error('timeout')), opts.timeoutMs ?? 10000)
       }),
     ])
-  } catch {
+  } catch (e) {
     abort()
     if (opts.signal?.aborted) throw abortError()
     const untrusted = info.certHashes.length === 0
-    throw new NetError({
-      code: 'unreachable',
-      message: untrusted
-        ? 'Could not open the QUIC connection: UDP may be blocked, or the certificate is not trusted.'
-        : 'Could not open the QUIC connection: UDP may be blocked or the server is down.',
-      retriable: true,
-      field: 'address',
-    })
+    throw new NetError(
+      {
+        code: 'unreachable',
+        message: untrusted
+          ? 'Could not open the QUIC connection: UDP may be blocked, or the certificate is not trusted.'
+          : 'Could not open the QUIC connection: UDP may be blocked or the server is down.',
+        retriable: true,
+        field: 'address',
+      },
+      // The browser's own error (or the timeout), for the relay's fallbackReason.
+      e instanceof Error && e.message === 'timeout' ? `not ready after ${(opts.timeoutMs ?? 10000) / 1000} s` : e,
+    )
   } finally {
     clearTimeout(timer)
     opts.signal?.removeEventListener('abort', abort)

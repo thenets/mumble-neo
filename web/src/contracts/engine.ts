@@ -162,6 +162,11 @@ export type TransportPath = 'quic' | 'relay'
 export interface EngineStats {
   /** The live (or last) session's path. */
   transport: TransportPath
+  /**
+   * On the relay: why not QUIC (the QUIC attempt's error, "not ready after
+   * 2.5 s", no WebTransport in this browser, or forced by ?transport=relay).
+   */
+  fallbackReason?: string
   connected: boolean
   /** Control stream Ping round trip, ms. */
   rttMs?: number

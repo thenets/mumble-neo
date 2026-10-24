@@ -22,6 +22,7 @@ interface Attempt {
   t: Transport & { closes: number }
   ok(): void
   fail(message?: string): void
+  reject(e: unknown): void
 }
 
 function fakeTransport(path: 'quic' | 'relay'): Transport & { closes: number } {
@@ -42,6 +43,7 @@ function paths() {
         ok: () => resolve(t),
         fail: (message = path === 'quic' ? QUIC_ERROR : 'relay down') =>
           reject(new NetError({ code: 'unreachable', message, retriable: true, field: 'address' })),
+        reject,
       })
     })
   const opts: DialOptions = { quic: make(quic, 'quic'), relay: make(relay, 'relay'), hasWebTransport: true }
@@ -249,5 +251,60 @@ describe('dialServer (happy eyeballs)', () => {
     quic[1]!.ok()
     await vi.advanceTimersByTimeAsync(1)
     expect(second.t?.path).toBe('quic')
+  })
+})
+
+describe('dialServer says why a relay session is not on QUIC', () => {
+  it('QUIC failed: the relay names the URL QUIC tried and the browser\'s error, never the QUIC-only message', async () => {
+    const { quic, relay, opts } = paths()
+    const o = outcome(dialServer(INFO, opts))
+    const err = new NetError({ code: 'unreachable', message: QUIC_ERROR, retriable: true }, Object.assign(new Error('Opening handshake failed.'), { name: 'WebTransportError' }))
+    quic[0]!.reject(err)
+    await vi.advanceTimersByTimeAsync(0)
+    relay[0]!.ok()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(o.t?.path).toBe('relay')
+    expect(o.t?.fallbackReason).toBe(`QUIC to ${INFO.url} failed: WebTransportError: Opening handshake failed.`)
+    expect(o.t?.fallbackReason).not.toContain(QUIC_ERROR)
+  })
+
+  it('QUIC failed without a cause: the relay names the URL and the message', async () => {
+    const { quic, relay, opts } = paths()
+    const o = outcome(dialServer(INFO, opts))
+    quic[0]!.fail(`Cannot open ${INFO.url}: TypeError: bad`)
+    await vi.advanceTimersByTimeAsync(0)
+    relay[0]!.ok()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(o.t?.fallbackReason).toBe(`QUIC to ${INFO.url} failed: Cannot open ${INFO.url}: TypeError: bad`)
+  })
+
+  it('QUIC hung: the relay says QUIC was not ready in time', async () => {
+    const { relay, opts } = paths()
+    const o = outcome(dialServer(INFO, opts))
+    await vi.advanceTimersByTimeAsync(RELAY_DELAY_MS)
+    relay[0]!.ok()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(o.t?.fallbackReason).toBe(`QUIC (${INFO.url}) was not ready after ${RELAY_DELAY_MS / 1000} s.`)
+  })
+
+  it('no WebTransport, or the relay forced', async () => {
+    const a = paths()
+    const oa = outcome(dialServer(INFO, { ...a.opts, hasWebTransport: false }))
+    a.relay[0]!.ok()
+    const b = paths()
+    const ob = outcome(dialServer(INFO, { ...b.opts, only: 'relay' }))
+    b.relay[0]!.ok()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(oa.t?.fallbackReason).toBe('This browser has no WebTransport.')
+    expect(ob.t?.fallbackReason).toBe('The relay was forced (?transport=relay).')
+  })
+
+  it('a QUIC session carries no reason', async () => {
+    const { quic, opts } = paths()
+    const o = outcome(dialServer(INFO, opts))
+    quic[0]!.ok()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(o.t?.path).toBe('quic')
+    expect(o.t?.fallbackReason).toBeUndefined()
   })
 })

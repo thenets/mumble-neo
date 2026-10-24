@@ -23,6 +23,7 @@ import { ChatPanel } from './components/ChatPanel'
 import { ConnectionBanner, ListenOnlyBanner } from './components/ConnectionBanner'
 import { ContextMenu } from './components/ContextMenu'
 import { DialogHost } from './components/DialogHost'
+import { diagnosticsLine } from './components/diagnostics'
 import { CommandBar } from './components/CommandBar'
 import { Glyph } from './components/convIcons'
 import { Pane, useDrawerFocus, useEscape, useFold, useNarrow } from './components/Drawer'
@@ -471,10 +472,7 @@ function DiagnosticsPanel() {
       <span className="conv-diag__text">
         {stats ? (
           <>
-            webtransport{stats.fallbackStream ? ' (stream fallback)' : ''} · {stats.connected ? 'connected' : 'disconnected'} · sent{' '}
-            {stats.datagramsSent} · received {stats.datagramsRecv} · encoded {stats.framesEncoded} · rtt{' '}
-            {stats.rttMs !== undefined ? Math.round(stats.rttMs) : '—'} ms · voice rtt{' '}
-            {stats.voiceRttMs !== undefined ? Math.round(stats.voiceRttMs) : '—'} ms · speakers {Object.keys(stats.speakers).length}
+            {diagnosticsLine(stats)}
             {sharing
               ? ` · sharing ${sharing.width}×${sharing.height} ${Math.round(sharing.fps)} fps ${formatBitrate(sharing.bitrate)}, ${sharing.dropped} dropped`
               : null}

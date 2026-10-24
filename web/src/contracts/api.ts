@@ -70,6 +70,8 @@ export interface DebugHook {
   stats: {
     /** 'quic' (WebTransport) or 'relay' (the WebSocket fallback). */
     transport: TransportPath
+    /** On the relay: why not QUIC (EngineStats.fallbackReason). */
+    fallbackReason?: string
     connected: boolean
     rttMs?: number
     voiceRttMs?: number

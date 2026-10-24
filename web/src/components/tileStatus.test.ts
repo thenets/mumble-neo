@@ -33,6 +33,13 @@ describe('the connection line names the path', () => {
     expect(tileStatus(connected, stats({ transport: 'relay', rttMs: undefined }), false).label).toBe('connected · relay')
   })
 
+  it('the relay tooltip gives the real reason QUIC was not used, when known', () => {
+    const reason = 'Cannot open https://127.0.0.1:8443/neo/v1: WebTransportError: Opening handshake failed.'
+    const s = tileStatus(connected, stats({ transport: 'relay', fallbackReason: reason }), false)
+    expect(s.detail).toContain(`QUIC was not used: ${reason}`)
+    expect(s.detail).not.toMatch(/UDP did not reach the server/)
+  })
+
   it('labels', () => {
     expect(pathLabel('quic')).toBe('QUIC')
     expect(pathLabel('relay')).toBe('Relay (TCP)')

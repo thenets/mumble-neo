@@ -29,8 +29,9 @@ export interface ServerInfo {
 /** A ClientError thrown by the net layer. */
 export class NetError extends Error {
   readonly error: ClientError
-  constructor(error: ClientError) {
-    super(error.message)
+  /** cause: the underlying error (e.g. the browser's WebTransportError), for diagnostics. */
+  constructor(error: ClientError, cause?: unknown) {
+    super(error.message, cause === undefined ? undefined : { cause })
     this.name = 'NetError'
     this.error = error
   }

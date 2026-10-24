@@ -35,6 +35,7 @@ export function debugSnapshot(
     },
     speakers: {},
   }
+  if (s?.fallbackReason !== undefined) out.stats.fallbackReason = s.fallbackReason
   if (s?.gainDb !== undefined) out.stats.gainDb = s.gainDb
   if (s?.thresholdDb !== undefined) out.stats.thresholdDb = s.thresholdDb
   if (s?.noiseDb !== undefined) out.stats.noiseDb = s.noiseDb

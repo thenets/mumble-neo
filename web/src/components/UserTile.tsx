@@ -80,7 +80,11 @@ export function tileStatus(status: ConnectionStatus, stats: EngineStats | null, 
         label: parts.join(' · '),
         detail:
           `${pathLabel(stats.transport)}` +
-          (relay ? ' (UDP did not reach the server; everything rides a WebSocket over HTTPS)' : '') +
+          (relay
+            ? stats.fallbackReason
+              ? ` (everything rides a WebSocket over HTTPS; QUIC was not used: ${stats.fallbackReason})`
+              : ' (UDP did not reach the server; everything rides a WebSocket over HTTPS)'
+            : '') +
           `${stats.fallbackStream ? ' (voice on the fallback stream, not datagrams)' : ''}: ` +
           `sent ${stats.datagramsSent}, received ${stats.datagramsRecv}, encoded ${stats.framesEncoded}` +
           (stats.voiceRttMs !== undefined ? `; voice RTT ${Math.round(stats.voiceRttMs)} ms` : ''),

@@ -427,6 +427,7 @@ describe('EngineCore voice in', () => {
         dial: async () => {
           const t = new FakeTransport()
           t.path = 'relay'
+          t.fallbackReason = 'Cannot open https://127.0.0.1:8443/neo/v1: WebTransportError'
           relayH.transports.push(t)
           return t
         },
@@ -435,10 +436,14 @@ describe('EngineCore voice in', () => {
       },
     }))
     expect(h.core.stats().transport).toBe('quic')
+    expect(h.core.stats().fallbackReason).toBeUndefined()
     h.core.connect({ address: 'e.test:1', name: 'me' })
     await serve(h, 0, 7)
     expect(h.core.stats().transport).toBe('relay')
+    // Why not QUIC rides along, for the diagnostics bar and window.__mumbleNeo.stats.
+    expect(h.core.stats().fallbackReason).toBe('Cannot open https://127.0.0.1:8443/neo/v1: WebTransportError')
     expect(debugSnapshot('connected', 'v', 'fp', h.core.stats()).stats.transport).toBe('relay')
+    expect(debugSnapshot('connected', 'v', 'fp', h.core.stats()).stats.fallbackReason).toBe('Cannot open https://127.0.0.1:8443/neo/v1: WebTransportError')
   })
 
   it('batches positions', async () => {
