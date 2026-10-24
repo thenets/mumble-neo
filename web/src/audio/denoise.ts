@@ -56,6 +56,8 @@ export class Denoiser {
 
   constructor(private readonly m: RnnoiseModule) {
     this.state = m._rnnoise_create(0)
+    // NULL when its heap is exhausted or corrupt; processing it would crash the tab.
+    if (!this.state) throw new Error('RNNoise: no memory for another state')
     this.buf = m._malloc(RNNOISE_FRAME * 4)
   }
 

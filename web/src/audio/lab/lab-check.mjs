@@ -175,6 +175,7 @@ try {
   const probe = await page.evaluate(() => window.__audioLab.probeWorkerDenoiser('rnnoise'))
   check('RNNoise loads and runs in a module worker', probe.ok, JSON.stringify(probe))
   check('RNNoise removes steady noise (10 dB or more)', probe.noiseDropDb >= 10, `${probe.noiseDropDb?.toFixed(1)} dB`)
+  check('a second RNNoise made after the first has run also works', probe.secondOk === true, JSON.stringify(probe.secondOk))
   // DeepFilterNet, the other setting: its .wasm and 8 MB model load beside the
   // worker too, it removes noise, and it keeps up with real time with room to spare (3 ms
   // per frame on the dev box).
