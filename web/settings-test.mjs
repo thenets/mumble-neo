@@ -61,28 +61,32 @@ try {
   // 1. The settings page opens and shows every section.
   const SECTIONS = ['Profile', 'Voice', 'Playback', 'Shortcuts', 'Text & chat', 'Appearance', 'Identity', 'Access tokens', 'Connection', 'Audio diagnostics']
   await page.click('[aria-label="Settings"]')
-  await page.waitForSelector('.settings-layout', { timeout: 10000 })
-  const sections = (await page.locator('.card-title').allInnerTexts()).map((t) => t.trim())
+  await page.waitForSelector('.set-layout', { timeout: 10000 })
+  const sections = (await page.locator('.set-nav').allInnerTexts()).map((t) => t.trim())
   check('settings page has every section', SECTIONS.every((t, i) => sections[i] === t), sections.join(', '))
 
-  const tocItem = (id) => page.locator(`.toc-item:has-text("${id}")`)
+  // One page per section, picked in the task pane.
+  const tocItem = (id) => page.locator('.set-nav', { hasText: id }).first()
+  const box = (name) => page.getByRole('checkbox', { name, exact: true })
 
   // 2. The read-only Connection rows show the live session.
   await tocItem('Connection').click()
   await page.waitForTimeout(400)
-  const row = (label) => page.locator('#section-connection .row', { hasText: label }).locator('.readonly-value')
+  const row = (label) => page.locator('#section-connection .set-row', { hasText: label }).locator('.set-value')
   const transport = (await row('Transport').innerText().catch(() => '')).trim()
   check('Transport reads QUIC', transport === 'QUIC', transport)
   const codec = (await row('Codec').innerText().catch(() => '')).trim()
   check('Codec reads Opus', /^opus/i.test(codec), codec)
-  const fingerprint = (await page.locator('#section-identity .readonly-value').first().innerText().catch(() => '')).trim()
+  await tocItem('Identity').click()
+  await page.waitForTimeout(300)
+  const fingerprint = (await page.locator('#section-identity .set-value').first().innerText().catch(() => '')).trim()
   check('Identity shows this browser\'s fingerprint', /^[0-9a-f]{64}$/.test(fingerprint), fingerprint.slice(0, 16))
 
   // 3. A preference survives a reload, which is the whole point of the store.
   await tocItem('Appearance').click()
   await page.waitForTimeout(300)
-  await page.locator('.row', { hasText: 'Reduce motion' }).locator('.switch').click()
-  await page.locator('.row', { hasText: 'Always show member list' }).locator('.switch').click()
+  await box('Reduce motion').click()
+  await box('Always show member list').click()
   await page.waitForTimeout(400)
   const stored = await page.evaluate(() => localStorage.getItem('mumble-neo:settings:v1'))
   check('settings persist to localStorage', !!stored && stored.includes(`"version":8`))
@@ -95,12 +99,11 @@ try {
   await page.waitForSelector('.workspace', { timeout: 30000 })
   await page.waitForTimeout(1200)
   await page.click('[aria-label="Settings"]')
-  await page.waitForSelector('.settings-layout', { timeout: 10000 })
-  const stillSet = await page
-    .locator('.row', { hasText: 'Always show member list' })
-    .locator('.switch')
-    .getAttribute('aria-checked')
-  check('a restored preference is still applied', stillSet === 'true', `aria-checked=${stillSet}`)
+  await page.waitForSelector('.set-layout', { timeout: 10000 })
+  await tocItem('Appearance').click()
+  await page.waitForTimeout(300)
+  const stillSet = await box('Always show member list').isChecked()
+  check('a restored preference is still applied', stillSet, `checked=${stillSet}`)
 
   // 4. The voice-activity gate is real: the level meter reads the live mic, and
   //    switching modes swaps which rows are shown.
@@ -115,7 +118,7 @@ try {
 
   const levels = []
   for (let i = 0; i < 12; i++) {
-    levels.push((await page.locator('.level-readout .level-value').innerText()).trim())
+    levels.push((await page.locator('.set-meter__peak').innerText()).trim())
     await page.waitForTimeout(250)
   }
   const nums = levels.map((t) => Number(t.replace('−', '-').match(/-?\d+(\.\d+)?/)?.[0] ?? NaN))
@@ -125,44 +128,49 @@ try {
     levels.join(' '),
   )
 
-  // Automatic playback is on by default, and stays as it is switched.
+  // Auto-enhance output is on by default, and stays as it is switched. Its
+  // manual controls (the jitter buffer) show only while it is off.
+  await tocItem('Playback').click()
+  await page.waitForTimeout(300)
   const playback = page.locator('#section-playback')
-  const outSwitch = playback.getByRole('switch', { name: 'Automatic playback', exact: true })
-  check('automatic playback is on by default', (await outSwitch.getAttribute('aria-checked')) === 'true')
+  const outSwitch = box('Auto-enhance output')
+  check('auto-enhance output is on by default', await outSwitch.isChecked())
+  check('the output device picker shows with auto-enhance on', await playback.getByRole('combobox', { name: 'Output device' }).isVisible())
+  check('advanced output settings are hidden while it is on', (await playback.locator('.set-adv').count()) === 0)
   await outSwitch.click()
   await page.waitForTimeout(200)
   const outOff = await page.evaluate(() => JSON.parse(localStorage.getItem('mumble-neo:settings:v1') ?? '{}').settings?.outputAuto)
-  check('switching automatic playback off is saved', outOff === false, String(outOff))
+  check('switching auto-enhance output off is saved', outOff === false, String(outOff))
+  check('switching it off shows the jitter buffer', await playback.getByRole('slider', { name: 'Jitter buffer floor' }).isVisible())
   await outSwitch.click()
   await page.waitForTimeout(200)
+  await tocItem('Voice').click()
+  await page.waitForTimeout(300)
 
-  // Automatic audio is the default, and RNNoise runs in the engine worker.
+  // Auto-enhance input is the default, and RNNoise runs in the engine worker.
   const voice = page.locator('#section-voice')
-  const autoSwitch = voice.getByRole('switch', { name: 'Automatic audio', exact: true })
-  check('automatic audio is on by default', (await autoSwitch.getAttribute('aria-checked')) === 'true')
+  const autoSwitch = box('Auto-enhance input')
+  check('auto-enhance input is on by default', await autoSwitch.isChecked())
+  check('the input device picker shows with auto-enhance on', await voice.getByRole('combobox', { name: 'Input device' }).isVisible())
   await page.waitForFunction(() => window.__mumbleNeo?.stats?.rnnoise !== undefined, null, { timeout: 5000 }).catch(() => undefined)
   const engineStats = await page.evaluate(() => window.__mumbleNeo?.stats ?? null)
   check('RNNoise runs in the engine worker', engineStats?.rnnoise === true, JSON.stringify(engineStats && { rnnoise: engineStats.rnnoise, gainDb: engineStats.gainDb, thresholdDb: engineStats.thresholdDb }))
-  const autoReadout = (await voice.locator('.level-auto').innerText().catch(() => '')).trim()
+  const autoReadout = (await voice.locator('.set-meter__auto').innerText().catch(() => '')).trim()
   check('the meter reads out the automatic gain and noise floor', /^Gain .+ dB · Noise .+ dB$/.test(autoReadout), autoReadout)
 
-  // The simple view has no tuning rows; they live under Advanced, collapsed.
-  const visibleRows = (label) => voice.locator('.row:visible', { hasText: label }).count()
+  // With auto-enhance input on there are no tuning rows: the advanced input
+  // settings show only once it is off.
+  const visibleRows = (label) => voice.locator('.set-row:visible', { hasText: label }).count()
   await page.locator('input[name="mic-mode"][value="vad"]').check()
   await page.waitForTimeout(300)
-  check('the simple view has no threshold row', (await visibleRows('Open threshold')) === 0)
-  const advanced = voice.locator('details.settings-advanced')
-  check('Advanced is collapsed by default', (await advanced.getAttribute('open')) === null)
-  await advanced.locator('summary').click()
-  await page.waitForTimeout(200)
-  const notice = (await advanced.locator('.settings-advanced-notice').innerText().catch(() => '')).trim()
-  check('Advanced says its rows wait for automatic audio to be off', /Automatic audio is on/.test(notice), notice)
-  const echo = advanced.getByRole('switch', { name: 'Echo cancellation' })
-  check('Advanced rows are disabled while automatic audio is on', await echo.isDisabled())
+  check('auto-enhance input hides the threshold row', (await visibleRows('Open threshold')) === 0)
+  const advanced = voice.locator('.set-adv')
+  check('advanced input settings are hidden while auto-enhance input is on', (await advanced.count()) === 0)
 
   await autoSwitch.click()
   await page.waitForTimeout(300)
-  check('switching automatic audio off enables Advanced', !(await echo.isDisabled()))
+  const echo = advanced.getByRole('checkbox', { name: 'Echo cancellation' })
+  check('switching auto-enhance input off shows the advanced input settings', (await advanced.isVisible()) && (await echo.isEnabled()))
   const vadRows = await visibleRows('Open threshold')
   check('VAD mode reveals the threshold row', vadRows === 1, `${vadRows} rows`)
 
@@ -173,11 +181,15 @@ try {
 
   // DeepFilterNet, picked under Advanced, loads and runs in the engine worker
   // in place of RNNoise; RNNoise comes back when it is picked again.
-  await advanced.locator('input[name="noise-suppression"][value="deepfilter"]').check({ force: true })
+  const pickNoise = async (label) => {
+    await page.click('#set-ns')
+    await page.locator('#section-voice [role=option]', { hasText: label }).first().click()
+  }
+  await pickNoise('DeepFilter')
   await page.waitForFunction(() => window.__mumbleNeo?.stats?.deepfilter === true, null, { timeout: 20000 }).catch(() => undefined)
   const dfStats = await page.evaluate(() => window.__mumbleNeo?.stats ?? null)
   check('DeepFilterNet runs in the engine worker when picked', dfStats?.deepfilter === true && dfStats?.rnnoise === false, JSON.stringify(dfStats && { rnnoise: dfStats.rnnoise, deepfilter: dfStats.deepfilter }))
-  await advanced.locator('input[name="noise-suppression"][value="rnnoise"]').check({ force: true })
+  await pickNoise('RNNoise')
   await page.waitForFunction(() => window.__mumbleNeo?.stats?.rnnoise === true, null, { timeout: 10000 }).catch(() => undefined)
   const rnStats = await page.evaluate(() => window.__mumbleNeo?.stats ?? null)
   check('RNNoise takes over again when picked', rnStats?.rnnoise === true && rnStats?.deepfilter === false, JSON.stringify(rnStats && { rnnoise: rnStats.rnnoise, deepfilter: rnStats.deepfilter }))
@@ -205,20 +217,15 @@ try {
   // exercises the default layout, which is what the prototype describes.
   //
   // The viewport is restored first: the sweep above leaves it at 360px, where the
-  // settings header is a different size and the toc is a scrolling strip, and
-  // clicking through it at that width tests the navigation rather than the
-  // control being asserted on.
+  // task pane is a "Section" dropdown, and clicking through it at that width
+  // tests the navigation rather than the control being asserted on.
   await page.setViewportSize({ width: 1280, height: 900 })
   await page.waitForTimeout(400)
   await page.locator('input[name="mic-mode"][value="ptt"]').check()
   await tocItem('Appearance').click()
   await page.waitForTimeout(400)
-  const pref = await page
-    .locator('.row', { hasText: 'Always show member list' })
-    .locator('.switch')
-    .getAttribute('aria-checked')
-  if (pref === 'true') {
-    await page.locator('.row', { hasText: 'Always show member list' }).locator('.switch').click()
+  if (await box('Always show member list').isChecked()) {
+    await box('Always show member list').click()
     await page.waitForTimeout(300)
   }
 

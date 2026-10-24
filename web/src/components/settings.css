@@ -1,0 +1,702 @@
+/*
+ * Settings (SettingsPage.tsx): a light Vista control panel in a glass window,
+ * after the Settings mock. The window, the controls (v-btn, v-select,
+ * v-field, v-range, v-check, v-progress) and the group heads come from
+ * src/vista; this sheet lays them out: task pane, page, rows, footer.
+ *
+ * Widths: the task pane folds into a "Section" dropdown when the window is
+ * narrower than 700px (container query on .set-layout); the label | control
+ * | value rows stack below 560px of page (container query on .set-main);
+ * below 640px of viewport the window drops its glass margins and the
+ * controls grow to 44px (the v-touch class SettingsPage adds).
+ *
+ * This sheet loads before vista/index.css (SettingsPage imports it), so a rule
+ * that changes a v-* control carries one more class than the primitive.
+ */
+
+/* ═══════════════════════════════════════════════════════════════ Window ══ */
+
+.set-window {
+  z-index: 10;
+}
+
+/* The round blue back button on the glass, left of the address. */
+.set-back {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #0b2f57;
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 30%, #bfe6ff 0%, #3c98de 45%, #0d5aa7 55%, #3aa0ea 100%);
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 0.5),
+    0 0 4px rgb(255 255 255 / 0.5);
+  cursor: pointer;
+}
+
+.set-back:hover {
+  background: radial-gradient(circle at 50% 30%, #d9f2ff 0%, #59b2f0 45%, #1a72c4 55%, #5ab8f7 100%);
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 0.6),
+    0 0 8px rgb(140 210 255 / 0.9);
+}
+
+.set-back:active {
+  background: radial-gradient(circle at 50% 30%, #9fd2f5 0%, #2a7fc0 45%, #08487f 55%, #2b86c8 100%);
+}
+
+.set-back:focus-visible {
+  outline: 1px dotted #000;
+  outline-offset: 2px;
+}
+
+.set-crumbs__part {
+  padding: 0 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.set-client {
+  overflow: hidden;
+}
+
+.set-layout {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  container: set-layout / inline-size;
+}
+
+/* ════════════════════════════════════════════════════════════ Task pane ══ */
+
+.set-pane {
+  width: 220px;
+  flex: none;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 18px;
+  background: var(--v-light-nav);
+  border-right: 1px solid var(--v-light-nav-line);
+}
+
+.set-pane__head {
+  margin-bottom: 6px;
+  color: #1e395b;
+  font-weight: 600;
+}
+
+.set-pane__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.set-nav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin: 0;
+  padding: 4px 0;
+  border: none;
+  background: none;
+  color: var(--v-light-group);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.set-nav:hover {
+  color: var(--v-light-link-hover);
+  text-decoration: underline;
+}
+
+.set-nav[aria-current='page'] {
+  color: #000;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.set-nav:focus-visible,
+.set-link:focus-visible {
+  outline: var(--v-focus-outline);
+  outline-offset: 1px;
+}
+
+.set-icon {
+  display: block;
+  flex: none;
+}
+
+.set-pane__also {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--v-light-nav-line);
+  color: #33475b;
+  line-height: 1.45;
+}
+
+/* A button that reads as a link (task links, "Follow server"). */
+.set-link {
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--v-link);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.set-link:hover {
+  color: var(--v-link-hover);
+  text-decoration: underline;
+}
+
+/* The narrow window's replacement for the task pane. */
+.set-sectionbar {
+  display: none;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  padding: 8px 12px;
+  background: var(--v-light-nav);
+  border-bottom: 1px solid var(--v-light-nav-line);
+}
+
+.set-sectionbar > label {
+  flex: none;
+  color: #1e395b;
+  font-weight: 600;
+}
+
+.set-sectionbar__select {
+  flex: 1;
+  min-width: 0;
+}
+
+@container set-layout (max-width: 699px) {
+  .set-pane {
+    display: none;
+  }
+
+  .set-sectionbar {
+    display: flex;
+  }
+}
+
+/* ═════════════════════════════════════════════════════════════════ Page ══ */
+
+.set-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  container: set-main / inline-size;
+}
+
+.set-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 18px 28px 20px;
+}
+
+.set-page__sub {
+  margin: 0 0 20px;
+  color: var(--v-light-text-secondary);
+}
+
+.set-groups {
+  max-width: 760px;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+
+.set-group .v-group-head {
+  margin-bottom: 10px;
+}
+
+.set-group__body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-left: 10px;
+}
+
+/* Label: | control | value, with the hint under the control. */
+.set-row {
+  display: grid;
+  grid-template-columns: 170px minmax(0, 1fr) 70px;
+  column-gap: 10px;
+  row-gap: 3px;
+  align-items: center;
+}
+
+.set-row__label {
+  grid-column: 1;
+}
+
+.set-row__control {
+  grid-column: 2;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.set-row__value {
+  grid-column: 3;
+  color: #33475b;
+  white-space: nowrap;
+}
+
+.set-row__value.is-warn {
+  color: #b54708;
+}
+
+.set-row__hint {
+  grid-column: 2 / 4;
+  margin: 0;
+  color: var(--v-light-text-label);
+  overflow-wrap: anywhere;
+}
+
+.set-wide {
+  width: 100%;
+  max-width: 340px;
+}
+
+.set-select {
+  width: 100%;
+  max-width: 340px;
+}
+
+.set-select--short {
+  max-width: 200px;
+}
+
+/* The mic level: a Vista progress bar, grey until the gate opens. */
+.v-progress.set-meter {
+  position: relative;
+  flex: 1 1 100%;
+  overflow: visible;
+}
+
+.set-meter:not(.is-open) .v-progress__fill {
+  filter: grayscale(1) brightness(1.08);
+}
+
+.set-meter__mark {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--v-light-group);
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.7);
+  pointer-events: none;
+}
+
+.set-meter__readout {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Trackbar plus ticks; the count comes from --set-ticks. */
+.set-range {
+  flex: 1;
+  min-width: 0;
+}
+
+.v-ticks.set-ticks {
+  background: linear-gradient(90deg, #8a8a8a 0 1px, transparent 1px) 0 0 / calc((100% - 1px) / (var(--set-ticks, 11) - 1)) 100% repeat-x;
+}
+
+/* Checkboxes and radios sit in the control column; their hints under the text. */
+.set-indent {
+  margin-left: 180px;
+}
+
+.set-radios {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.set-check {
+  cursor: pointer;
+}
+
+.set-check__label {
+  display: block;
+}
+
+.set-check__hint {
+  display: block;
+  margin: 1px 0 0;
+  color: var(--v-light-text-label);
+}
+
+/* Under a checkbox's label, past the box. */
+.set-check__hint--below {
+  padding-left: 19px;
+}
+
+/* Advanced input / output settings: the panel under the auto-enhance box. */
+.set-adv {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-left: 180px;
+  padding: 12px 14px;
+  border: 1px solid var(--v-light-gbox-border);
+  border-radius: 3px;
+  background: var(--v-light-panel);
+}
+
+.set-adv__title {
+  color: var(--v-light-group);
+}
+
+/* Inside the panel the rows have 194px less room: a narrower label column. */
+.set-adv .set-row {
+  grid-template-columns: 130px minmax(0, 1fr) 70px;
+}
+
+.set-adv .set-indent {
+  margin-left: 140px;
+}
+
+/* Read-only values: plain text, monospace where it is an identifier. */
+.set-value {
+  min-width: 0;
+  color: #000;
+}
+
+.set-value--mono {
+  font-family: Consolas, 'Lucida Console', ui-monospace, monospace;
+}
+
+.set-value--wrap {
+  flex: 1 1 260px;
+  overflow-wrap: anywhere;
+}
+
+.set-text {
+  margin: 0;
+  color: var(--v-light-text-secondary);
+}
+
+.set-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.set-keys {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.set-kbd {
+  display: inline-block;
+  min-width: 18px;
+  box-sizing: border-box;
+  padding: 0 5px;
+  border: 1px solid #a0a0a0;
+  border-bottom-width: 2px;
+  border-radius: 3px;
+  background: linear-gradient(#fdfdfd, #e9e9e9);
+  color: #000;
+  font: inherit;
+  line-height: 18px;
+  text-align: center;
+}
+
+/* A Vista list box: white, the field border, one item per line. */
+.set-list {
+  max-width: 520px;
+  margin: 0;
+  padding: 2px;
+  list-style: none;
+  border: 1px solid #828790;
+  background: #fff;
+}
+
+.set-list > li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 24px;
+  padding: 1px 4px;
+}
+
+.set-bindings__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.set-tokens__item code {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-family: Consolas, 'Lucida Console', ui-monospace, monospace;
+}
+
+.set-tokens__empty {
+  color: var(--v-light-text-label);
+}
+
+.set-tokens__add {
+  display: flex;
+  gap: 8px;
+  max-width: 520px;
+}
+
+.set-tokens__add .v-field {
+  flex: 1;
+}
+
+/* An information bar (the warning about clearing site data). */
+.set-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--v-light-info-border);
+  background: var(--v-light-info-bg);
+}
+
+/* A Vista list view: gradient column headers, thin row lines. */
+.set-table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid #828790;
+}
+
+.set-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.set-table th,
+.set-table td {
+  padding: 3px 8px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.set-table thead th {
+  border-right: 1px solid #d5d5d5;
+  border-bottom: 1px solid #d5d5d5;
+  background: linear-gradient(#fff, #fff 40%, #f3f4f6 40%, #f1f2f4);
+  color: #4c607a;
+  font-weight: 400;
+}
+
+.set-table tbody tr + tr {
+  border-top: 1px solid #f0f0f0;
+}
+
+.set-table th:first-child {
+  max-width: 160px;
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+}
+
+.set-table tbody th {
+  font-weight: 400;
+}
+
+.set-table tr.is-warn td {
+  color: #b54708;
+}
+
+/* ═══════════════════════════════════════════════════════════════ Footer ══ */
+
+.set-footer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  background: var(--v-light-face);
+  border-top: 1px solid var(--v-light-face-line);
+}
+
+.set-footer__text {
+  flex: 1;
+  min-width: 0;
+  color: var(--v-light-text-secondary);
+}
+
+.set-footer__more {
+  display: none;
+}
+
+/* ═════════════════════════════════════════════════════════════ Narrow ══ */
+
+/* Label above, control and value on one line, hints full width. */
+@container set-main (max-width: 559px) {
+  .set-scroll {
+    padding: 14px 14px 18px;
+  }
+
+  .set-group__body {
+    padding-left: 0;
+  }
+
+  .set-row,
+  .set-adv .set-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .set-row__label {
+    grid-column: 1 / -1;
+  }
+
+  .set-row__control {
+    grid-column: 1;
+  }
+
+  .set-row__value {
+    grid-column: 2;
+  }
+
+  .set-row__value:empty {
+    display: none;
+  }
+
+  .set-row__hint {
+    grid-column: 1 / -1;
+  }
+
+  .set-row:has(.set-row__value:empty) .set-row__control {
+    grid-column: 1 / -1;
+  }
+
+  .set-indent,
+  .set-adv,
+  .set-adv .set-indent {
+    margin-left: 0;
+  }
+
+  .set-adv {
+    padding: 10px;
+  }
+
+  .set-wide,
+  .set-select,
+  .set-select--short {
+    max-width: none;
+  }
+}
+
+/* Phones: the window fills the screen and the targets grow to 44px. */
+@media (max-width: 639px) {
+  .set-window.v-glass--fill {
+    inset: 0;
+    padding: 0;
+    border: none;
+    border-radius: 0;
+  }
+
+  .set-window.v-glass::after {
+    display: none;
+  }
+
+  .set-window > .v-glass__titlebar {
+    display: none;
+  }
+
+  .set-window > .v-glass__toolbar {
+    height: 52px;
+    padding: 0 8px;
+  }
+
+  .set-window .set-client {
+    border-left: none;
+    border-right: none;
+    border-bottom: none;
+  }
+
+  .set-back {
+    width: 40px;
+    height: 40px;
+  }
+
+  .set-client .set-page__title {
+    font-size: 18px;
+  }
+
+  .set-window .set-crumbs {
+    height: 36px;
+  }
+
+  .set-client .v-field {
+    height: 44px;
+    font-size: 16px;
+  }
+
+  .set-client .v-btn {
+    min-height: 44px;
+    padding: 0 14px;
+  }
+
+  .set-client .v-range {
+    height: 44px;
+  }
+
+  .set-check {
+    padding: 4px 0;
+  }
+
+  .set-client .v-check input {
+    width: 18px;
+    height: 18px;
+  }
+
+  .set-check__hint--below {
+    padding-left: 24px;
+  }
+
+  .set-nav,
+  .set-link {
+    min-height: 32px;
+  }
+
+  .set-footer {
+    padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
+  }
+}
+
+@media (min-width: 900px) {
+  .set-footer__more {
+    display: inline;
+  }
+}
+
+/* Reduce motion: the screen-class transitions stop too (v-* ones already do). */
+@media (prefers-reduced-motion: reduce) {
+  .set-back,
+  .set-nav {
+    transition: none;
+  }
+}

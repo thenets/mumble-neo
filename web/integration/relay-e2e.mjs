@@ -278,10 +278,10 @@ async function main() {
   const settingsTransport = async (peer) => {
     const page = peer.page
     await page.click('[aria-label="Settings"]')
-    await page.waitForSelector('.settings-layout', { timeout: 10000 })
-    await page.locator('.toc-item:has-text("Connection")').click()
+    await page.waitForSelector('.set-layout', { timeout: 10000 })
+    await page.locator('.set-nav', { hasText: 'Connection' }).click()
     await sleep(400)
-    const v = (await page.locator('#section-connection .row', { hasText: 'Transport' }).locator('.readonly-value').innerText().catch(() => '')).trim()
+    const v = (await page.locator('#section-connection .set-row', { hasText: 'Transport' }).locator('.set-value').innerText().catch(() => '')).trim()
     await page.click('[aria-label="Back to conversation"]').catch(() => undefined)
     await page.waitForSelector('.composer-input', { timeout: 10000 }).catch(() => undefined)
     return v

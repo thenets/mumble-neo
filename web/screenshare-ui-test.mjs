@@ -149,8 +149,8 @@ try {
 
   // 5. Diagnostics mode shows the stats overlay.
   await page.click('[aria-label="Settings"]')
-  await page.locator('.toc-item:has-text("Connection")').click()
-  await page.locator('#section-connection .row', { hasText: 'Connection diagnostics' }).locator('button').click()
+  await page.locator('.set-nav', { hasText: 'Connection' }).click()
+  await page.locator('#section-connection .set-row', { hasText: 'Connection diagnostics' }).locator('button').click()
   await page.waitForSelector('.viewer-stats', { timeout: 5000 })
   await sleep(1300)
   const statsText = (await page.locator('.viewer-stats').innerText()).replace(/\s+/g, ' ')
