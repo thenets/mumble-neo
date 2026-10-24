@@ -466,7 +466,7 @@ function DiagnosticsPanel() {
   const sharing = useStore(shareStatsStore, (s) => s.outgoing ?? null)
   const close = () => setUi({ diagnosticsOpen: false })
   return (
-    <div className="conv-diag diagnostics" role="status">
+    <div id="conv-diagnostics" className="conv-diag diagnostics" role="status">
       <span className={`v-orb ${stats?.connected ? 'v-orb--on' : 'v-orb--busy'}`} aria-hidden="true" />
       <span className="conv-diag__text">
         {stats ? (

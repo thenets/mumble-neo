@@ -15,7 +15,7 @@ import { run, useEngine } from '../state/engine'
 import { useTalking } from '../state/talking'
 import { canReparent, type TreeNode } from '../state/tree'
 import { useStats } from '../state/stats'
-import { selectUser, toggleCollapsed, useUi } from '../state/ui'
+import { selectUser, setUi, toggleCollapsed, useUi } from '../state/ui'
 import { Avatar } from './Avatar'
 import { Expander, Glyph } from './convIcons'
 import { Icon } from './icons'
@@ -54,10 +54,11 @@ export function ChannelTree({ onNavigate }: Props) {
   )
 }
 
-/** The foot of the channel pane: how this browser is connected. */
+/** The foot of the channel pane: how this browser is connected. Clicking it toggles the diagnostics bar. */
 function ConnectionCard() {
   const status = useApp((s) => s.status)
   const stats = useStats()
+  const diagnosticsOpen = useUi((s) => s.diagnosticsOpen)
   const st = tileStatus(status, stats, false)
   let text = st.label.charAt(0).toUpperCase() + st.label.slice(1)
   if (status.phase === 'connected' && stats) {
@@ -65,10 +66,18 @@ function ConnectionCard() {
     text = `Connected · ${pathLabel(stats.transport)}${stats.fallbackStream ? ' (stream fallback)' : ''}${rtt}`
   }
   return (
-    <div className="conv-conn" title={st.detail || undefined}>
+    <button
+      className="conv-conn"
+      type="button"
+      data-diagnostics-toggle
+      aria-expanded={diagnosticsOpen}
+      aria-controls="conv-diagnostics"
+      title={`${st.detail ? `${st.detail}. ` : ''}${diagnosticsOpen ? 'Hide' : 'Show'} diagnostics`}
+      onClick={() => setUi({ diagnosticsOpen: !diagnosticsOpen })}
+    >
       <span className={`v-orb ${st.tone === 'ok' ? 'v-orb--on' : st.tone === 'warn' ? 'v-orb--away' : 'v-orb--busy'}`} aria-hidden="true" />
       <span className="conv-conn__text">{text}</span>
-    </div>
+    </button>
   )
 }
 

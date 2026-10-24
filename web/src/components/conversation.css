@@ -329,6 +329,19 @@
   color: #fff;
 }
 
+/* A selected person, and your channel while a person is selected, get a
+   quiet highlight: the strong Vista selection stays with the channel alone. */
+.conv-tree-user[aria-selected='true'],
+.conv-rail:has(.conv-tree-user[aria-selected='true']) .channel-row.is-selected {
+  border-color: rgb(91 147 198 / 0.3);
+  background: rgb(91 147 198 / 0.14);
+  box-shadow: none;
+}
+
+.conv-rail:has(.conv-tree-user[aria-selected='true']) .channel-row.is-selected .conv-row__name {
+  color: inherit;
+}
+
 .conv-row__main.is-locked .conv-row__name {
   opacity: 0.6;
 }
@@ -392,6 +405,26 @@
   border-radius: 3px;
   background: var(--v-dark-card);
   color: var(--v-dark-icon);
+}
+
+button.conv-conn {
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+button.conv-conn:hover {
+  border-color: var(--v-row-hover-border);
+}
+
+button.conv-conn[aria-expanded='true'] {
+  border-color: var(--v-row-sel-border);
+  background: var(--v-row-sel-bg);
+}
+
+button.conv-conn:focus-visible {
+  outline: var(--v-focus-outline);
+  outline-offset: -3px;
 }
 
 .conv-conn__text {
