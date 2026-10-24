@@ -385,7 +385,6 @@ func TestRouteSenderCannotTransmit(t *testing.T) {
 		{"self-mute", func(u *User) { u.SelfMute = true }},
 		{"suppress", func(u *User) { u.Suppress = true }},
 		{"deaf", func(u *User) { u.Deaf = true }},
-		{"self-deaf", func(u *User) { u.SelfDeaf = true }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newWorld(t, tree()...)
@@ -403,6 +402,23 @@ func TestRouteSenderCannotTransmit(t *testing.T) {
 			w.publish()
 			w.expect(1, frame(0, false), nil, heardMap{2: one("normal")})
 		})
+	}
+}
+
+// TestRouteSelfDeafSenderTalks: self-deafen only stops what you hear; a
+// self-deafened sender still reaches its channel, whispers and loopback.
+func TestRouteSelfDeafSenderTalks(t *testing.T) {
+	w := newWorld(t, tree()...)
+	w.user(User{Session: 1, Channel: 1, SelfDeaf: true, Targets: []VoiceTarget{{ID: 1, Entries: []TargetEntry{{Sessions: []model.SessionID{2}}}}}})
+	w.user(User{Session: 2, Channel: 1})
+	w.publish()
+	w.expect(1, frame(0, false), nil, heardMap{2: one("normal")})
+	w.expect(1, frame(1, false), nil, heardMap{2: one("whisper")})
+	w.expect(1, frame(31, false), nil, heardMap{1: one("loopback")})
+	// It still hears nothing itself.
+	w.expect(2, frame(0, false), nil, heardMap{})
+	if st := w.router.Stats(); st.CannotTransmit != 0 {
+		t.Fatalf("stats %+v", st)
 	}
 }
 

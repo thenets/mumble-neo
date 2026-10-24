@@ -163,7 +163,7 @@ export function bindEngine(engine: AppEngine, kind: EngineKind = 'real'): () => 
       levelStore.set(l)
       // You are "talking" while the gate is open and the server would carry it.
       const me = selfUser(appStore.get())
-      if (me) talking.set(me.session, l.open && !me.selfMute && !me.selfDeaf && !me.mute && !me.suppress)
+      if (me) talking.set(me.session, l.open && !me.selfMute && !me.mute && !me.deaf && !me.suppress)
     }),
     engine.on('restoreFailed', (f) => {
       toastResult({ ok: false, error: f.error }, f.what)

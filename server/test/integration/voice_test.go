@@ -214,7 +214,8 @@ func TestVoiceLoopback(t *testing.T) {
 }
 
 // TestVoiceDeafenedRecipient: a self-deafened user receives nothing while
-// others in the channel do; undeafening restores it.
+// others in the channel do, yet is not self-muted and still talks;
+// undeafening restores what it hears.
 func TestVoiceDeafenedRecipient(t *testing.T) {
 	w := newWorld(t)
 	a := w.probe(t, "alice", 1)
@@ -224,6 +225,9 @@ func TestVoiceDeafenedRecipient(t *testing.T) {
 	change(t, b, &pb.UserStateChange{SelfDeaf: yes})
 	bs := b.Session()
 	a.AwaitState(t, wait, "bob deafened", func(s *neoclient.State) bool { return s.Users[bs].GetSelfDeaf() })
+	if a.User(bs).GetSelfMute() {
+		t.Fatal("self-deafen self-muted bob")
+	}
 	base := baselines(a, b)
 	talk(t, a, wire.TargetNormal, burst)
 	heard(t, c, a, 1, wire.ContextNormal)
@@ -234,7 +238,12 @@ func TestVoiceDeafenedRecipient(t *testing.T) {
 	talk(t, a, 1, burst)
 	deaf(t, a, base, b)
 
-	change(t, b, &pb.UserStateChange{SelfDeaf: no, SelfMute: no})
+	// Deafened bob still talks: alice and carol hear him.
+	talk(t, b, wire.TargetNormal, burst)
+	heard(t, a, b, 2, wire.ContextNormal)
+	heard(t, c, b, 2, wire.ContextNormal)
+
+	change(t, b, &pb.UserStateChange{SelfDeaf: no})
 	talk(t, a, wire.TargetNormal, burst)
 	if _, err := b.WaitNewAudio(a.Session(), base[0], wait); err != nil {
 		t.Fatalf("undeafened bob hears nothing: %v", err)

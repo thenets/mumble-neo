@@ -55,14 +55,19 @@ export function MemberList() {
   )
 }
 
-/** The status line under a member's name. */
+/**
+ * The status line under a member's name. Self-deafen does not mute, so a
+ * self-deafened member can be "Muted · deafened" or even "Speaking · deafened".
+ */
 export function memberStatus(u: User, speaking: boolean, listener: boolean): string {
   const sharing = u.screenShare ? ' · sharing screen' : ''
-  if (u.deaf || u.selfDeaf) return `${u.deaf ? 'Deafened by the server' : 'Deafened'}${sharing}`
-  if (u.mute) return `Muted by the server${sharing}`
-  if (u.selfMute) return `Muted${sharing}`
-  if (u.suppress) return `Suppressed${sharing}`
-  if (speaking) return `Speaking${sharing}`
+  if (u.deaf) return `Deafened by the server${sharing}`
+  const deaf = u.selfDeaf ? ' · deafened' : ''
+  if (u.mute) return `Muted by the server${deaf}${sharing}`
+  if (u.selfMute) return `Muted${deaf}${sharing}`
+  if (u.suppress) return `Suppressed${deaf}${sharing}`
+  if (speaking) return `Speaking${deaf}${sharing}`
+  if (u.selfDeaf) return `Deafened${sharing}`
   if (listener) return 'Listening in'
   return u.screenShare ? 'Sharing screen' : 'Not speaking'
 }

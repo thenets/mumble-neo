@@ -305,7 +305,7 @@ export class EngineCore {
       case 'userState': {
         if (cmd.session !== undefined && cmd.session !== 0 && cmd.session !== this.self) break
         if (cmd.selfDeaf !== undefined || cmd.selfMute !== undefined) {
-          this.applySelf(cmd.selfMute ?? (cmd.selfDeaf ? true : this.wantSelfMute), cmd.selfDeaf ?? this.wantSelfDeaf)
+          this.applySelf(cmd.selfMute ?? this.wantSelfMute, cmd.selfDeaf ?? this.wantSelfDeaf)
         }
         if (cmd.pluginContext !== undefined || cmd.pluginIdentity !== undefined) {
           this.plugin = {
@@ -420,11 +420,10 @@ export class EngineCore {
     if (t.pttDown !== undefined) this.pttDown = t.pttDown
     if (t.target !== undefined) this.target = t.target
     if (t.selfMute !== undefined || t.selfDeaf !== undefined) {
-      let mute = t.selfMute ?? this.wantSelfMute
-      let deaf = t.selfDeaf ?? this.wantSelfDeaf
-      // Unmuting undeafens; deafening mutes (Mumble's rules).
-      if (t.selfMute === false && t.selfDeaf === undefined) deaf = false
-      if (deaf) mute = true
+      // Independent flags: deafening only stops what you hear, so you can
+      // still talk while deafened.
+      const mute = t.selfMute ?? this.wantSelfMute
+      const deaf = t.selfDeaf ?? this.wantSelfDeaf
       // Compared against the server's state too: after a refusal or a lost
       // reply, the same toggle must ask again rather than be a no-op.
       const me = this.me
@@ -456,7 +455,7 @@ export class EngineCore {
   private applySelf(mute: boolean, deaf: boolean): void {
     const wasDeaf = this.deafened()
     this.selfGen++
-    this.wantSelfMute = mute || deaf
+    this.wantSelfMute = mute
     this.wantSelfDeaf = deaf
     this.gate.setManual({ muted: this.gateMuted() })
     if (!wasDeaf && this.deafened()) this.silenceAll()
@@ -464,7 +463,7 @@ export class EngineCore {
 
   private gateMuted(): boolean {
     const m = this.me
-    return this.wantSelfMute || this.wantSelfDeaf || (m !== null && (m.mute || m.deaf || m.suppress))
+    return this.wantSelfMute || (m !== null && (m.mute || m.deaf || m.suppress))
   }
 
   private deafened(): boolean {

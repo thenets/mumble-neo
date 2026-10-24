@@ -338,7 +338,6 @@ export class FakeEngine implements Engine {
         for (const k of ['mute', 'deaf', 'suppress', 'selfMute', 'selfDeaf', 'prioritySpeaker', 'recording'] as const) {
           if (cmd[k] !== undefined) delta[k] = cmd[k]
         }
-        if (cmd.selfDeaf) delta.selfMute = true
         if (cmd.comment !== undefined) delta.comment = cmd.comment
         if (cmd.resetAvatar) delta.avatarHash = new Uint8Array()
         if (cmd.listeningAdd?.length) delta.listeningAdd = cmd.listeningAdd
@@ -565,10 +564,7 @@ export class FakeEngine implements Engine {
     if (this.current.phase !== 'connected') return
     const delta: UserDelta = { session: FAKE_SELF_SESSION }
     if (t.selfMute !== undefined && t.selfMute !== prev.selfMute) delta.selfMute = t.selfMute
-    if (t.selfDeaf !== undefined && t.selfDeaf !== prev.selfDeaf) {
-      delta.selfDeaf = t.selfDeaf
-      if (t.selfDeaf) delta.selfMute = true
-    }
+    if (t.selfDeaf !== undefined && t.selfDeaf !== prev.selfDeaf) delta.selfDeaf = t.selfDeaf
     if (Object.keys(delta).length > 1) this.userDelta(delta, FAKE_SELF_SESSION)
   }
 
@@ -793,7 +789,10 @@ export class FakeEngine implements Engine {
       this.userDelta({ session: FAKE_SELF_SESSION, channel: lastChannel }, FAKE_SELF_SESSION)
     }
     if (this.transmit.selfMute || this.transmit.selfDeaf) {
-      this.userDelta({ session: FAKE_SELF_SESSION, selfMute: true, ...(this.transmit.selfDeaf ? { selfDeaf: true } : {}) }, FAKE_SELF_SESSION)
+      const d: UserDelta = { session: FAKE_SELF_SESSION }
+      if (this.transmit.selfMute) d.selfMute = true
+      if (this.transmit.selfDeaf) d.selfDeaf = true
+      this.userDelta(d, FAKE_SELF_SESSION)
     }
     // The capture track outlived the connection: share it again, as the real engine does.
     if (this.resumeShare) {

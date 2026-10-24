@@ -23,7 +23,7 @@ import (
 var (
 	// ErrUnknownSender: the session is not in the snapshot (not yet synced or gone).
 	ErrUnknownSender = errors.New("voice: sender not in snapshot")
-	// ErrCannotTransmit: muted, self-muted, suppressed, deafened or self-deafened.
+	// ErrCannotTransmit: muted, self-muted, suppressed or deafened by an admin.
 	ErrCannotTransmit = errors.New("voice: sender may not transmit")
 	// ErrNoSuchTarget: voice target id not defined.
 	ErrNoSuchTarget = errors.New("voice: undefined voice target")

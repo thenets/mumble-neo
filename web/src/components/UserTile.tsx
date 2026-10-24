@@ -3,8 +3,8 @@
 // you actually need: Mute and Deafen (square, icon-only, latched), the
 // Auto-enhance menu (input / output), REC where the server allows it, screen
 // sharing, and Disconnect. A toggle whose state you cannot see is a toggle
-// you get wrong, so mute and deafen are latched buttons; deafening implies
-// muting.
+// you get wrong, so mute and deafen are latched buttons. They are
+// independent: deafening only stops what you hear, you can still talk.
 //
 // Screen sharing works like REC: a latched button, shown while the server
 // allows sharing (its state and action come from useShareCommand). Starting
@@ -94,13 +94,14 @@ export function tileStatus(status: ConnectionStatus, stats: EngineStats | null, 
   }
 }
 
-/** Unmuting while deafened undeafens too (Mumble's rule: you cannot talk deaf). */
-export function toggleMute(u: Pick<User, 'selfMute' | 'selfDeaf'>): TransmitState {
-  return u.selfMute || u.selfDeaf ? { selfMute: false, selfDeaf: false } : { selfMute: true }
+/** Flips self-mute only; deafen is left as it is. */
+export function toggleMute(u: Pick<User, 'selfMute'>): TransmitState {
+  return { selfMute: !u.selfMute }
 }
 
+/** Flips self-deafen only; you keep talking unless you also mute. */
 export function toggleDeaf(u: Pick<User, 'selfDeaf'>): TransmitState {
-  return u.selfDeaf ? { selfDeaf: false, selfMute: false } : { selfDeaf: true, selfMute: true }
+  return { selfDeaf: !u.selfDeaf }
 }
 
 export function UserTile({ listenOnly }: { listenOnly: boolean }) {
@@ -115,7 +116,7 @@ export function UserTile({ listenOnly }: { listenOnly: boolean }) {
   const recordingFile = useLocalRecording()
   if (!self) return null
 
-  const muted = self.selfMute || self.selfDeaf
+  const muted = self.selfMute
   const deaf = self.selfDeaf
   const st = tileStatus(status, stats, listenOnly)
   const [head, ...rest] = st.label.split(' · ')

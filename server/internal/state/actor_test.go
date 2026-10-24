@@ -260,10 +260,28 @@ func TestMuteDeafenPermissionsAndImplications(t *testing.T) {
 	if a.deaf || a.mute {
 		t.Fatal("unmute should undeafen")
 	}
+	// Self flags are independent: self-deaf does not self-mute, and
+	// unmuting does not undeafen.
 	h.mustOK(a, &pb.UserStateChange{SelfDeaf: proto.Bool(true)})
-	if !a.selfMute {
-		t.Fatal("self deaf should imply self mute")
+	if !a.selfDeaf || a.selfMute {
+		t.Fatalf("self deaf: selfDeaf=%v selfMute=%v, want true false", a.selfDeaf, a.selfMute)
 	}
+	h.mustOK(a, &pb.UserStateChange{SelfMute: proto.Bool(true)})
+	h.mustOK(a, &pb.UserStateChange{SelfMute: proto.Bool(false)})
+	if !a.selfDeaf || a.selfMute {
+		t.Fatalf("self unmute: selfDeaf=%v selfMute=%v, want true false", a.selfDeaf, a.selfMute)
+	}
+	h.mustOK(a, &pb.UserStateChange{SelfDeaf: proto.Bool(false)})
+	if a.selfDeaf || a.selfMute {
+		t.Fatalf("self undeaf: selfDeaf=%v selfMute=%v", a.selfDeaf, a.selfMute)
+	}
+	h.mustOK(a, &pb.UserStateChange{SelfMute: proto.Bool(true)})
+	h.mustOK(a, &pb.UserStateChange{SelfDeaf: proto.Bool(true)})
+	h.mustOK(a, &pb.UserStateChange{SelfDeaf: proto.Bool(false)})
+	if !a.selfMute {
+		t.Fatal("undeafening should leave self mute alone")
+	}
+	h.mustOK(a, &pb.UserStateChange{SelfMute: proto.Bool(false)})
 	if got := h.code(a, &pb.UserStateChange{Session: uint32(b.session), SelfMute: proto.Bool(true)}); got != pb.Code_CODE_INVALID_ARGUMENT {
 		t.Fatalf("self field on other: %v", got)
 	}

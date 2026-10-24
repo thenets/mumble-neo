@@ -1579,7 +1579,8 @@ export type UserStateChange = Message<"neo.v1.UserStateChange"> & {
   selfMute?: boolean | undefined;
 
   /**
-   * Self deafen (implies self mute).
+   * Self deafen: you hear nothing. Independent of self_mute, so you can
+   * still talk while deafened.
    *
    * @generated from field: optional bool self_deaf = 7;
    */

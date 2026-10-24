@@ -72,13 +72,12 @@ func (s *scratch) get(v *wire.ClientVoice, ctx uint8, sender model.SessionID, ke
 // also on the fallback stream when the datagram is refused as too large.
 //
 // Checks, in order: wire format (wire errors), sender known
-// (ErrUnknownSender), sender not muted / self-muted / deafened / self-deafened /
-// suppressed (ErrCannotTransmit), payload a 20 ms Opus packet of at most
-// opus.MaxPacketBytes, or
-// empty with the terminator flag (ErrBadOpus), target defined
-// (ErrNoSuchTarget), bandwidth (ErrBandwidth). Target 0 reaches the sender's
-// channel, linked channels where the sender has Speak and their listeners;
-// 1..30 the prebuilt voice target; 31 the sender only (ContextLoopback, with
+// (ErrUnknownSender), sender not muted / self-muted / deafened / suppressed
+// (ErrCannotTransmit; self-deafen does not stop a sender), payload a 20 ms
+// Opus packet of at most opus.MaxPacketBytes, or empty with the terminator
+// flag (ErrBadOpus), target defined (ErrNoSuchTarget), bandwidth
+// (ErrBandwidth). Target 0 reaches the sender's channel, linked channels
+// where the sender has Speak and their listeners; 1..30 the prebuilt voice target; 31 the sender only (ContextLoopback, with
 // its position). The sender and deafened sessions never receive; positions
 // survive only between equal non-empty plugin contexts.
 //
