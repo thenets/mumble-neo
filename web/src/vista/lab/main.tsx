@@ -76,6 +76,7 @@ function DarkWindow({ speaking }: { speaking: boolean }) {
     { label: 'Disconnect', onSelect: () => setLog('Disconnect') },
   ]
   const aeMenu: MenuEntry[] = [
+    { kind: 'note', label: 'Applies to this browser only' },
     { kind: 'checkbox', label: 'Input', hint: 'your microphone', checked: aeIn, onChange: setAeIn },
     { kind: 'checkbox', label: 'Output', hint: 'what you hear', checked: aeOut, onChange: setAeOut },
   ]

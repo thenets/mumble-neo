@@ -28,10 +28,10 @@ const recordToasts = (page) =>
     window.__toasts = []
     const seen = new WeakSet()
     new MutationObserver(() => {
-      for (const t of document.querySelectorAll('.toast')) {
+      for (const t of document.querySelectorAll('[data-toast]')) {
         if (seen.has(t)) continue
         seen.add(t)
-        window.__toasts.push({ kind: t.className, text: t.querySelector('.toast-text')?.textContent ?? t.textContent ?? '' })
+        window.__toasts.push({ kind: `is-${t.dataset.toast}`, text: t.querySelector('.conv-toast__text')?.textContent ?? t.textContent ?? '' })
       }
     }).observe(document, { childList: true, subtree: true })
   })
@@ -83,17 +83,17 @@ async function main() {
   /** Close every open dialog and menu, so one failed step does not block the next. */
   const closeDialogs = async () => {
     for (const p of h.peers) {
-      for (let i = 0; i < 3 && (await p.page.locator('[role=dialog], .context-menu').count()); i++) {
+      for (let i = 0; i < 3 && (await p.page.locator('[role=dialog], [data-context-menu]').count()); i++) {
         await p.page.keyboard.press('Escape')
         await sleep(200)
       }
     }
   }
 
-  const menuItem = (p, text) => p.page.locator('.context-menu [role=menuitem], .context-menu .context-menu-item', { hasText: text }).first()
+  const menuItem = (p, text) => p.page.locator('[data-context-menu] [role=menuitem]', { hasText: text }).first()
   const openMenu = async (p, locator) => {
     await locator.click({ button: 'right' })
-    await p.page.waitForSelector('.context-menu', { timeout: 5000 })
+    await p.page.waitForSelector('[data-context-menu]', { timeout: 5000 })
   }
   const channelRow = (p, id) => p.page.locator(`[data-channel-id="${id}"] > .channel-row`).first()
   const dialog = (p) => p.page.locator('[role=dialog]').last()

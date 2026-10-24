@@ -6,7 +6,8 @@
 //   unsupported       UnsupportedScreen (.unsupported)
 //   join              JoinScreen, also through the connection phases until
 //                     the first sync, so a refusal returns the usable form
-//   workspace         rail + chat + members, or the settings page; a
+//   workspace         the conversation window (channels + chat + members,
+//                     the voice bar), or the settings page; a
 //                     ConnectionBanner while reconnecting; the screen share
 //                     viewer above the chat while you watch one
 //
@@ -14,14 +15,16 @@
 // rendered once here and opened through their stores (a failed command is a
 // toast: state/engine.ts run()).
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { probeCompat, type CompatReport } from './compat/probe'
 import { ChannelTree } from './components/ChannelTree'
 import { ChatPanel } from './components/ChatPanel'
 import { ConnectionBanner, ListenOnlyBanner } from './components/ConnectionBanner'
 import { ContextMenu } from './components/ContextMenu'
 import { DialogHost } from './components/DialogHost'
-import { Drawer, DrawerToggle, Scrim, useNarrow } from './components/Drawer'
+import { CommandBar } from './components/CommandBar'
+import { Glyph } from './components/convIcons'
+import { Pane, useDrawerFocus, useEscape, useFold } from './components/Drawer'
 import { JoinScreen } from './components/JoinScreen'
 import { LocalVolumePopover } from './components/LocalVolumePopover'
 import { markdownToText } from './components/dialogs/markdown'
@@ -41,12 +44,13 @@ import { dialogStore } from './state/dialogs'
 import { EngineContext, useEngine } from './state/engine'
 import { shareStatsStore } from './state/share'
 import { useIdentity, useStats } from './state/stats'
-import { useStore } from './state/store'
-import { setUi, useUi } from './state/ui'
+import { shallowArray, useStore } from './state/store'
+import { setUi, uiStore, useUi } from './state/ui'
 import { loadPassword, savePassword, setSetting, settingsStore, tokensFor, type Settings } from './settings/store'
 import { useSetting, useSettingsEffects } from './settings/useSettings'
 import { toast } from './components/Toast'
 import { peekResume, prepareConnect, startUpdates, takeResume } from './update/controller'
+import { GlassWindow } from './vista'
 
 const CONNECTING = new Set(['fetching-info', 'connecting', 'authenticating', 'syncing'])
 
@@ -185,12 +189,34 @@ function useHotkeys(engine: AppEngine) {
       hotkeyConfig(settingsStore.get()),
     )
     const detach = attachHotkeys(window, hk)
-    const off = settingsStore.subscribe(() => hk.configure(hotkeyConfig(settingsStore.get())))
-    const offApp = appStore.subscribe(() => {
-      if (appStore.get().status.phase !== 'connected') hk.releaseAll()
+    // The Whisper menu's latched target; dropped when its binding is deleted.
+    let latched = -1
+    const syncLatch = () => {
+      const t = uiStore.get().whisperTarget
+      if (t !== 0 && !settingsStore.get().voiceTargets.some((b) => b.id === t)) {
+        setUi({ whisperTarget: 0 })
+        return
+      }
+      if (t === latched) return
+      latched = t
+      hk.latch(t)
+    }
+    const off = settingsStore.subscribe(() => {
+      hk.configure(hotkeyConfig(settingsStore.get()))
+      syncLatch()
     })
+    const offUi = uiStore.subscribe(syncLatch)
+    const offApp = appStore.subscribe(() => {
+      if (appStore.get().status.phase !== 'connected') {
+        hk.releaseAll()
+        // A new session starts on normal talk.
+        if (uiStore.get().whisperTarget !== 0) setUi({ whisperTarget: 0 })
+      }
+    })
+    syncLatch()
     return () => {
       off()
+      offUi()
       offApp()
       detach()
     }
@@ -200,117 +226,184 @@ function useHotkeys(engine: AppEngine) {
 function Shell({ listenOnly }: { listenOnly: boolean }) {
   const engine = useEngine()
   const view = useUi((s) => s.view)
-  const diagnosticsOpen = useUi((s) => s.diagnosticsOpen)
   const [listenOnlyDismissed, setListenOnlyDismissed] = useState(false)
   useHotkeys(engine)
 
-  return (
-    <div className="app">
-      <div className="app-notices">
-        <ConnectionBanner />
-        <UpdateNotice />
-        {listenOnly && !listenOnlyDismissed ? <ListenOnlyBanner onDismiss={() => setListenOnlyDismissed(true)} /> : null}
-      </div>
-
-      {view === 'settings' ? (
-        <div className="settings-host">
-          <SettingsPage />
-        </div>
-      ) : (
-        <Workspace />
-      )}
-
-      <div className="app-alerts">
-        {diagnosticsOpen && view === 'conversation' ? <DiagnosticsPanel /> : null}
-      </div>
-
-      <UserTile listenOnly={listenOnly} />
-    </div>
+  const notices = (
+    <>
+      <ConnectionBanner />
+      <UpdateNotice />
+      {listenOnly && !listenOnlyDismissed ? <ListenOnlyBanner onDismiss={() => setListenOnlyDismissed(true)} /> : null}
+    </>
   )
+
+  // Settings draws its own window; the notices float above it.
+  if (view === 'settings') {
+    return (
+      <>
+        <div className="conv-notices is-floating">{notices}</div>
+        <SettingsPage />
+      </>
+    )
+  }
+  return <Workspace listenOnly={listenOnly} notices={notices} />
 }
 
-function Workspace() {
+/**
+ * The conversation window: one dark glass window filling the viewport, the
+ * command bar, the notices, then channels | chat | members, the diagnostics
+ * line and the voice bar. The panes fold into drawers as the window narrows
+ * (container queries in conversation.css; Drawer.tsx useFold tells the
+ * components the same widths).
+ */
+function Workspace({ listenOnly, notices }: { listenOnly: boolean; notices: ReactNode }) {
   const alwaysShowMembers = useSetting('alwaysShowMembers')
+  const diagnosticsOpen = useUi((s) => s.diagnosticsOpen)
+  const windowRef = useRef<HTMLElement>(null)
+  const fold = useFold(windowRef, alwaysShowMembers)
   const [railOpen, setRailOpen] = useState(false)
   const [membersOpen, setMembersOpen] = useState(false)
-  const membersBreakpoint = alwaysShowMembers ? 860 : 1100
-  const railNarrow = useNarrow(860)
-  const membersNarrow = useNarrow(membersBreakpoint)
-  const closeRail = useCallback(() => setRailOpen(false), [])
-  const closeMembers = useCallback(() => setMembersOpen(false), [])
+  const railRef = useRef<HTMLDivElement>(null)
+  const membersRef = useRef<HTMLDivElement>(null)
+  const railToggle = useRef<HTMLButtonElement>(null)
+  const membersToggle = useRef<HTMLButtonElement>(null)
+  const closeAll = useCallback(() => {
+    setRailOpen(false)
+    setMembersOpen(false)
+  }, [])
 
   const channelId = useApp((s) => selfUser(s)?.channel ?? null)
   const channelName = useApp((s) => (channelId === null ? '' : (s.channels.get(channelId)?.name ?? '')))
+  const serverName = useApp((s) => s.config?.serverName || 'Mumble Neo')
+  const isRoot = useApp((s) => channelId !== null && s.channels.get(channelId)?.parent === null)
+  const crumbs = useApp(
+    (s) => {
+      const out: string[] = []
+      const seen = new Set<number>()
+      let id: number | null = channelId
+      while (id !== null && !seen.has(id)) {
+        seen.add(id)
+        const ch = s.channels.get(id)
+        if (!ch || ch.parent === null) break
+        out.unshift(ch.name || 'Unnamed')
+        id = ch.parent
+      }
+      return out
+    },
+    shallowArray,
+  )
   const topic = useApp((s) => {
     const d = channelId === null ? undefined : s.channels.get(channelId)?.description
-    return d ? markdownToText(d).replace(/\s+/g, ' ').slice(0, 200) : (s.config?.serverName ?? '')
+    return d ? markdownToText(d).replace(/\s+/g, ' ').slice(0, 200) : ''
   })
   const count = useApp((s) => {
     let n = 0
     for (const u of s.users.values()) if (u.channel === channelId) n++
     return n
   })
+  const title = isRoot || !channelName ? serverName : channelName
 
-  const anyDrawerOpen = (railNarrow && railOpen) || (membersNarrow && membersOpen)
+  const railActive = fold.rail && railOpen
+  const membersActive = fold.members && membersOpen
+  useEscape(railActive || membersActive, closeAll)
+  useDrawerFocus(railActive, railRef, railToggle)
+  useDrawerFocus(membersActive, membersRef, membersToggle)
+  // A drawer left open across a widening would cover the layout that no longer needs it.
+  useEffect(() => {
+    if (!fold.rail && railOpen) setRailOpen(false)
+    if (!fold.members && membersOpen) setMembersOpen(false)
+  }, [fold.rail, fold.members, railOpen, membersOpen])
 
   return (
-    <div className={`workspace${alwaysShowMembers ? ' members-pinned' : ''}`}>
-      <Scrim
-        visible={anyDrawerOpen}
-        onClick={() => {
-          setRailOpen(false)
+    <GlassWindow
+      ref={windowRef}
+      fill
+      client="dark"
+      className="conv-window"
+      clientClassName={`conv${alwaysShowMembers ? ' conv--pinned' : ''}`}
+      title={`Mumble Neo — ${title}`}
+      toolbar={
+        <nav className="v-address conv-address" aria-label="Location">
+          <Glyph name="server" className="conv-address__server" />
+          <span className="conv-address__crumb">{serverName}</span>
+          {crumbs.map((c, i) => (
+            <span key={i} className="conv-address__step">
+              <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                <path d="M6 4l4 4-4 4" />
+              </svg>
+              <span className="conv-address__crumb">{c}</span>
+            </span>
+          ))}
+        </nav>
+      }
+    >
+      <CommandBar
+        railFolded={fold.rail}
+        railOpen={railActive}
+        railToggleRef={railToggle}
+        onToggleRail={() => {
+          setRailOpen((v) => !v)
           setMembersOpen(false)
         }}
       />
+      <div className="conv-notices">{notices}</div>
 
-      <Drawer open={railOpen} onClose={closeRail} breakpoint={860} side="left">
-        <ChannelTree onNavigate={closeRail} />
-      </Drawer>
+      <div className="conv-body workspace">
+        <Pane side="left" folded={fold.rail} open={railOpen} id="conv-pane-channels" paneRef={railRef}>
+          <ChannelTree onNavigate={() => setRailOpen(false)} />
+        </Pane>
 
-      <main className="main">
-        <div className="main-header">
-          <DrawerToggle
-            target="rail"
-            open={railOpen}
-            narrow={railNarrow}
-            onClick={() => {
-              setRailOpen((v) => !v)
-              setMembersOpen(false)
-            }}
-            label="Open channels"
-            icon="menu"
-          />
-          <span className="hash" aria-hidden="true">
-            #
-          </span>
-          <span className="name">{channelName || 'Root'}</span>
-          <span className="topic" title={topic}>
-            {topic}
-          </span>
-          <span className="spacer"></span>
-          <span className="header-count">{count} in channel</span>
-          <DrawerToggle
-            target="members"
-            open={membersOpen}
-            narrow={membersNarrow}
-            onClick={() => {
-              setMembersOpen((v) => !v)
-              setRailOpen(false)
-            }}
-            label="Open member list"
-            icon="people"
-          />
-        </div>
-        <div className="main-split">
-          <ScreenViewer />
-          <ChatPanel />
-        </div>
-      </main>
+        <main className="conv-main">
+          <header className="conv-header">
+            <h1 className="conv-header__name">{channelName && !isRoot ? channelName : serverName}</h1>
+            {topic ? (
+              <span className="conv-header__topic" title={topic}>
+                {topic}
+              </span>
+            ) : null}
+            <span className="conv-header__spacer" />
+            {fold.members ? (
+              <button
+                ref={membersToggle}
+                className="conv-header__count is-toggle"
+                type="button"
+                data-members-toggle
+                aria-expanded={membersActive}
+                aria-controls="conv-pane-members"
+                title="Show who is in this channel"
+                onClick={() => {
+                  setMembersOpen((v) => !v)
+                  setRailOpen(false)
+                }}
+              >
+                <Glyph name="members" size={14} />
+                {count} in channel
+              </button>
+            ) : (
+              <span className="conv-header__count">
+                <Glyph name="members" size={14} />
+                {count} in channel
+              </span>
+            )}
+          </header>
+          <div className="conv-main__split">
+            <ScreenViewer />
+            <ChatPanel />
+          </div>
+        </main>
 
-      <Drawer open={membersOpen} onClose={closeMembers} breakpoint={membersBreakpoint} side="right">
-        <MemberList />
-      </Drawer>
-    </div>
+        {railActive || membersActive ? (
+          <button className={`conv-scrim scrim is-${railActive ? 'left' : 'right'}`} type="button" tabIndex={-1} aria-label="Close panel" onClick={closeAll} />
+        ) : null}
+
+        <Pane side="right" folded={fold.members} open={membersOpen} id="conv-pane-members" paneRef={membersRef}>
+          <MemberList />
+        </Pane>
+      </div>
+
+      {diagnosticsOpen ? <DiagnosticsPanel /> : null}
+      <UserTile listenOnly={listenOnly} />
+    </GlassWindow>
   )
 }
 
@@ -319,9 +412,9 @@ function DiagnosticsPanel() {
   const sharing = useStore(shareStatsStore, (s) => s.outgoing ?? null)
   const close = () => setUi({ diagnosticsOpen: false })
   return (
-    <div className="banner diagnostics" role="status">
-      <span className={`dot ${stats?.connected ? 'is-ok' : 'is-bad'}`} aria-hidden="true" />
-      <span className="spacer">
+    <div className="conv-diag diagnostics" role="status">
+      <span className={`v-orb ${stats?.connected ? 'v-orb--on' : 'v-orb--busy'}`} aria-hidden="true" />
+      <span className="conv-diag__text">
         {stats ? (
           <>
             webtransport{stats.fallbackStream ? ' (stream fallback)' : ''} · {stats.connected ? 'connected' : 'disconnected'} · sent{' '}
@@ -336,8 +429,8 @@ function DiagnosticsPanel() {
           'No stats received yet.'
         )}
       </span>
-      <button className="banner-close" type="button" onClick={close} aria-label="Close diagnostics">
-        ✕
+      <button className="v-btn v-btn--icon conv-sq" type="button" onClick={close} aria-label="Close diagnostics" title="Close diagnostics">
+        <Glyph name="close" />
       </button>
     </div>
   )

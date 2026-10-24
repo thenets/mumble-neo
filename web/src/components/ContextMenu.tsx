@@ -1,4 +1,5 @@
 // The context menu opened with showContextMenu(). Mount <ContextMenu /> once.
+// It is the dark Vista menu (.v-menu in .v-dark), portalled to the body.
 //
 // role="menu" with roving focus: arrows / Home / End move, Enter / Space
 // select, a letter jumps to the next item starting with it, Escape / Tab /
@@ -68,15 +69,23 @@ function MenuView({ x, y, items }: { x: number; y: number; items: MenuItem[] }) 
       if (!ref.current?.contains(e.target as Node)) hideContextMenu()
     }
     const close = () => hideContextMenu()
+    // A scroll that moves what the menu was opened on closes it; another
+    // pane scrolling itself (the chat following a new message) does not.
+    const onScroll = (e: Event) => {
+      const anchor = prevFocus.current
+      const t = e.target
+      if (ref.current?.contains(t as Node)) return
+      if (!anchor || anchor === document.body || !(t instanceof Node) || t === document || t.contains(anchor)) close()
+    }
     document.addEventListener('pointerdown', onDown, true)
     window.addEventListener('resize', close)
     window.addEventListener('blur', close)
-    document.addEventListener('scroll', close, true)
+    document.addEventListener('scroll', onScroll, true)
     return () => {
       document.removeEventListener('pointerdown', onDown, true)
       window.removeEventListener('resize', close)
       window.removeEventListener('blur', close)
-      document.removeEventListener('scroll', close, true)
+      document.removeEventListener('scroll', onScroll, true)
     }
   }, [])
 
@@ -131,7 +140,8 @@ function MenuView({ x, y, items }: { x: number; y: number; items: MenuItem[] }) 
   return createPortal(
     <div
       ref={ref}
-      className="context-menu"
+      className="v-menu v-dark conv-ctx"
+      data-context-menu=""
       role="menu"
       aria-orientation="vertical"
       data-modal-keep=""
@@ -146,14 +156,18 @@ function MenuView({ x, y, items }: { x: number; y: number; items: MenuItem[] }) 
             type="button"
             role="menuitem"
             tabIndex={-1}
-            className={`context-menu-item${item.danger ? ' is-danger' : ''}`}
+            className={`v-menu__item${item.danger ? ' conv-ctx__danger' : ''}`}
             aria-disabled={item.disabled ? 'true' : undefined}
             onClick={() => select(item)}
+            onPointerMove={(e) => {
+              if (!item.disabled && document.activeElement !== e.currentTarget) e.currentTarget.focus({ preventScroll: true })
+            }}
           >
-            {item.label}
+            <span className="v-menu__gutter" />
+            <span className="v-menu__label">{item.label}</span>
           </button>
         ) : (
-          <div key={i} role="separator" className="context-menu-separator" />
+          <div key={i} role="separator" className="v-menu__sep" />
         ),
       )}
     </div>,

@@ -111,7 +111,7 @@ async function main() {
       }, within)
     const toastSeen = (p, within = 45000) =>
       p.page
-        .locator('.toast', { hasText: UPDATED })
+        .locator('[data-toast]', { hasText: UPDATED })
         .first()
         .waitFor({ timeout: within })
         .then(() => true)
@@ -126,7 +126,7 @@ async function main() {
     let channel = 0
     if (TOKEN) {
       await a.page.locator('[data-channel-id="0"] > .channel-row').first().click({ button: 'right' })
-      await a.page.locator('.context-menu [role=menuitem]', { hasText: 'Create subchannel' }).first().click()
+      await a.page.locator('[data-context-menu] [role=menuitem]', { hasText: 'Create subchannel' }).first().click()
       const dlg = a.page.locator('[role=dialog]').last()
       await dlg.locator('input.dlg-input').first().fill(`Updates ${RUN}`)
       await dlg.locator('button', { hasText: /^Create$/ }).click()

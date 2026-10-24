@@ -1,20 +1,28 @@
 // Chat: the log (scrolled to the bottom unless the reader has scrolled up,
-// because yanking the view down is the classic chat bug) and the composer,
-// which sends to your channel, your channel's whole tree, or one user.
-// Message text is the sanitised Markdown subset; attachments are blobs
-// fetched through the engine.
+// because yanking the view down is the classic chat bug), grouped under day
+// headings ("Today"), with a card for each screen share you can watch; and
+// the composer, which sends to your channel, your channel's whole tree, or
+// one user, and attaches images (putBlob('attachment'), the server's raster
+// types up to its size limit). Message text is the sanitised Markdown subset;
+// attachments are blobs fetched through the engine.
 
-import { memo, useEffect, useRef, useState } from 'react'
+import { Fragment, memo, useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { Perm, type ChatLine } from '../contracts/domain'
 import type { TextCommand } from '../contracts/commands'
 import { can, dispatch, selfUser, useApp } from '../state/app'
 import { run, useEngine } from '../state/engine'
+import { SHARE_MODE_INFO, startWatching, useShareSupport, watchBlocker } from '../state/share'
+import { shallowArray } from '../state/store'
 import { setUi, useUi, type ChatTarget } from '../state/ui'
 import { useSetting } from '../settings/useSettings'
 import { Avatar, useBlob } from './Avatar'
 import { beep } from './beep'
+import { Glyph } from './convIcons'
 import { Markdown } from './dialogs/markdown'
-import { toast } from './Toast'
+import { toast, toastError } from './Toast'
+
+/** The raster types the server takes as attachments (session/blob_server.go). */
+const ATTACHMENT_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
 
 export function ChatPanel() {
   const engine = useEngine()
@@ -26,6 +34,7 @@ export function ChatPanel() {
   const dmUser = useApp((s) => (target.kind === 'user' ? (s.users.get(target.session) ?? null) : null))
   const canText = useApp((s) => (self ? can(s, self.channel, Perm.TextMessage) : false))
   const maxLength = useApp((s) => s.config?.textMessageLength || 5000)
+  const maxAttachment = useApp((s) => s.config?.maxAttachmentBytes ?? 0)
   const groupMessages = useSetting('groupMessages')
   const sendKey = useSetting('sendKey')
   const highlight = useSetting('highlightMentions')
@@ -34,7 +43,9 @@ export function ChatPanel() {
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const pinnedRef = useRef(true)
+  const fileRef = useRef<HTMLInputElement>(null)
   const [draft, setDraft] = useState('')
+  const [uploading, setUploading] = useState(false)
 
   // A direct-message target that left falls back to the channel.
   useEffect(() => {
@@ -51,14 +62,14 @@ export function ChatPanel() {
   const placeholder =
     target.kind === 'user' ? `Message @${dmUser?.name ?? ''}` : target.kind === 'tree' ? `Message #${channelName} and its subchannels` : `Message #${channelName}`
 
-  const send = () => {
+  const send = (attachments?: Uint8Array[]) => {
     const text = draft.trim()
-    if (!text || !self) return
+    if ((!text && !attachments?.length) || !self) return
     if (text.length > maxLength) {
       toast(`Messages are limited to ${maxLength} characters.`, { kind: 'error' })
       return
     }
-    const cmd: TextCommand = { type: 'text', message: text }
+    const cmd: TextCommand = { type: 'text', message: text, ...(attachments?.length ? { attachments } : {}) }
     if (target.kind === 'user') cmd.sessions = [target.session]
     else if (target.kind === 'tree') cmd.trees = [self.channel]
     else cmd.channels = [self.channel]
@@ -77,15 +88,43 @@ export function ChatPanel() {
           scope: target.kind === 'user' ? 'direct' : target.kind,
           targetId: target.kind === 'user' ? target.session : self.channel,
           at: Date.now(),
+          ...(attachments?.length ? { attachments } : {}),
         },
       })
     })
   }
 
+  // An image picked with the attach button goes out at once, with the draft as its text.
+  const attach = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.currentTarget.files?.[0]
+    e.currentTarget.value = ''
+    if (!file) return
+    if (!ATTACHMENT_TYPES.includes(file.type)) {
+      toast('Only PNG, JPEG, WebP and GIF images can be attached.', { kind: 'error' })
+      return
+    }
+    if (file.size > maxAttachment) {
+      toast(`Attachments are limited to ${Math.floor(maxAttachment / 1024)} KB.`, { kind: 'error' })
+      return
+    }
+    setUploading(true)
+    try {
+      const hash = await engine.putBlob('attachment', new Uint8Array(await file.arrayBuffer()), file.type)
+      send([hash])
+    } catch (err) {
+      toastError(err, 'Attaching the image')
+    } finally {
+      setUploading(false)
+    }
+  }
+
+  const canSend = connected && canText
+  const days = dayLabels(lines)
+
   return (
-    <div className="main-body">
+    <div className="conv-chat">
       <div
-        className="chat"
+        className="conv-chat__log chat"
         ref={scrollRef}
         role="log"
         aria-live="polite"
@@ -95,44 +134,121 @@ export function ChatPanel() {
         }}
       >
         {lines.length === 0 ? (
-          <div className="chat-empty">
-            <h2>Welcome to Mumble Neo</h2>
-            <p>Pick a channel on the left to join it, and say something. Right-click anyone for more.</p>
+          <div className="conv-chat__empty">
+            <h2 className="conv-chat__empty-title">Welcome to Mumble Neo</h2>
+            <p>Pick a channel to join it, and say something. Right-click anyone for more.</p>
           </div>
         ) : (
           lines.map((line, i) => (
-            <Message
-              key={line.id}
-              line={line}
-              grouped={groupMessages && isGrouped(lines, i)}
-              mention={highlight && names !== null && line.fromSession !== self?.session && mentions(line.text, names)}
-            />
+            <Fragment key={line.id}>
+              {days[i] ? <h2 className="v-group-head conv-chat__day">{days[i]}</h2> : null}
+              <Message
+                line={line}
+                grouped={groupMessages && !days[i] && isGrouped(lines, i)}
+                mention={highlight && names !== null && line.fromSession !== self?.session && mentions(line.text, names)}
+              />
+            </Fragment>
           ))
         )}
+        <ShareCards />
       </div>
 
-      <div className="composer">
+      <div className="conv-composer composer">
         <TargetPicker target={target} dmName={dmUser?.name ?? null} channelName={channelName} />
-        <div className="composer-box">
-          <input
-            className="composer-input"
-            placeholder={placeholder}
-            disabled={!connected || !canText}
-            aria-label="Message"
-            value={draft}
-            maxLength={maxLength}
-            onChange={(e) => setDraft(e.currentTarget.value)}
-            onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing || e.key !== 'Enter') return
-              const mod = e.ctrlKey || e.metaKey
-              if (sendKey === 'ctrl-enter' ? !mod : mod) return
-              e.preventDefault()
-              send()
-            }}
-          />
+        <div className="conv-composer__row">
+          <button
+            className="v-btn v-btn--icon conv-composer__attach"
+            type="button"
+            aria-label="Attach an image"
+            title={maxAttachment > 0 ? 'Attach an image (PNG, JPEG, WebP, GIF)' : 'This server does not take attachments'}
+            disabled={!canSend || maxAttachment <= 0 || uploading}
+            aria-busy={uploading || undefined}
+            onClick={() => fileRef.current?.click()}
+          >
+            <Glyph name="attach" />
+          </button>
+          <input ref={fileRef} type="file" accept={ATTACHMENT_TYPES.join(',')} hidden tabIndex={-1} onChange={(e) => void attach(e)} />
+          <label className="v-field v-field--box conv-composer__field">
+            <span className="v-sr-only">Message</span>
+            <input
+              className="composer-input"
+              placeholder={placeholder}
+              disabled={!canSend}
+              aria-label="Message"
+              value={draft}
+              maxLength={maxLength}
+              onChange={(e) => setDraft(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.key !== 'Enter') return
+                const mod = e.ctrlKey || e.metaKey
+                if (sendKey === 'ctrl-enter' ? !mod : mod) return
+                e.preventDefault()
+                send()
+              }}
+            />
+          </label>
+          <button className="v-btn v-btn--default conv-composer__send" type="button" disabled={!canSend || !draft.trim()} onClick={() => send()}>
+            Send
+          </button>
         </div>
       </div>
     </div>
+  )
+}
+
+/** The heading above each line that starts a new day ("Today", "Yesterday", a date), by index. */
+export function dayLabels(lines: readonly Pick<ChatLine, 'at'>[], now = Date.now()): (string | null)[] {
+  const dayOf = (t: number) => new Date(t).toDateString()
+  const today = dayOf(now)
+  const yesterday = dayOf(now - 86_400_000)
+  let prev = ''
+  return lines.map((l) => {
+    const d = dayOf(l.at)
+    if (d === prev) return null
+    prev = d
+    if (d === today) return 'Today'
+    if (d === yesterday) return 'Yesterday'
+    return new Date(l.at).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })
+  })
+}
+
+/** A card for each screen share in your channel you could watch and are not watching. */
+function ShareCards() {
+  const engine = useEngine()
+  const support = useShareSupport()
+  const viewing = useUi((s) => s.viewing)
+  const sharers = useApp(
+    (s) => {
+      const me = selfUser(s)
+      if (!me) return []
+      return [...s.users.values()].filter((u) => u.session !== me.session && u.channel === me.channel && u.screenShare && !watchBlocker(s, u.session, support))
+    },
+    shallowArray,
+  )
+  const shown = sharers.filter((u) => u.session !== viewing)
+  if (!shown.length) return null
+  return (
+    <>
+      {shown.map((u) => {
+        const fps = u.screenShare?.framerate ?? 0
+        const mode = fps > 0 ? `${fps <= 5 ? SHARE_MODE_INFO.quality.label : SHARE_MODE_INFO.fast.label} · ${fps} fps` : 'Screen share'
+        return (
+          <div key={u.session} className="conv-sharecard" data-share-card={u.session}>
+            <Glyph name="screen" size={32} className="conv-sharecard__icon" />
+            <div className="conv-sharecard__text">
+              <div className="conv-sharecard__title">{u.name} is sharing their screen</div>
+              <div className="conv-sharecard__sub">
+                {mode}
+                {u.screenShare && u.screenShare.audioChannels > 0 ? ' · with audio' : ''}
+              </div>
+            </div>
+            <button className="v-btn v-btn--default" type="button" aria-label={`Watch ${u.name}’s screen`} onClick={() => startWatching(engine, u.session)}>
+              Watch
+            </button>
+          </div>
+        )
+      })}
+    </>
   )
 }
 
@@ -143,7 +259,10 @@ function TargetPicker({ target, dmName, channelName }: { target: ChatTarget; dmN
   ]
   if (target.kind === 'user' && dmName !== null) opts.push({ t: target, label: `@${dmName}`, title: `Direct message to ${dmName}` })
   return (
-    <div className="chat-target" role="radiogroup" aria-label="Send to">
+    <div className="conv-target" role="radiogroup" aria-label="Send to">
+      <span className="conv-target__label" aria-hidden="true">
+        To:
+      </span>
       {opts.map((o) => {
         const on = o.t.kind === target.kind
         return (
@@ -152,7 +271,7 @@ function TargetPicker({ target, dmName, channelName }: { target: ChatTarget; dmN
             type="button"
             role="radio"
             aria-checked={on}
-            className={`chat-target-item${on ? ' is-active' : ''}`}
+            className="conv-target__item"
             title={o.title}
             onClick={() => setUi({ chatTarget: o.t })}
           >
@@ -161,8 +280,8 @@ function TargetPicker({ target, dmName, channelName }: { target: ChatTarget; dmN
         )
       })}
       {target.kind === 'user' ? (
-        <button type="button" className="chat-target-clear" aria-label="Stop direct message" onClick={() => setUi({ chatTarget: { kind: 'channel' } })}>
-          ✕
+        <button type="button" className="conv-target__clear" aria-label="Stop direct message" onClick={() => setUi({ chatTarget: { kind: 'channel' } })}>
+          <Glyph name="close" size={12} />
         </button>
       ) : null}
     </div>
@@ -197,30 +316,30 @@ const Message = memo(function Message({ line, grouped, mention }: { line: ChatLi
 
   if (line.scope === 'system') {
     return (
-      <div className={`msg is-system${line.welcome ? ' is-welcome' : ''}`}>
-        {line.welcome ? <div className="msg-welcome-label">Welcome message</div> : null}
+      <div className={`conv-msg is-system${line.welcome ? ' is-welcome' : ''}`}>
+        {line.welcome ? <div className="conv-msg__welcome">Welcome message</div> : null}
         <Markdown text={line.text} />
       </div>
     )
   }
-  const cls = ['msg']
+  const cls = ['conv-msg']
   if (grouped) cls.push('is-grouped')
   if (line.scope === 'direct') cls.push('is-direct')
   if (mention) cls.push('is-mention')
   return (
     <div className={cls.join(' ')}>
       {grouped ? null : <Avatar name={line.from} session={line.fromSession} avatarHash={avatarHash} speaking={false} />}
-      <div className="msg-body">
+      <div className="conv-msg__body">
         {grouped ? null : (
-          <div className="msg-meta">
-            <span className="msg-author">{line.from}</span>
-            <span className="msg-time">{new Date(line.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-            {targetLabel ? <span className="msg-scope">{targetLabel}</span> : null}
+          <div className="conv-msg__meta">
+            <span className="conv-msg__author">{line.from}</span>
+            <span className="conv-msg__time">{new Date(line.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span>
+            {targetLabel ? <span className="conv-msg__scope">{targetLabel}</span> : null}
           </div>
         )}
-        <Markdown text={line.text} className="msg-text" />
+        {line.text ? <Markdown text={line.text} className="conv-msg__text" /> : null}
         {line.attachments?.length ? (
-          <div className="msg-attachments">
+          <div className="conv-msg__attachments">
             {line.attachments.map((h, i) => (
               <Attachment key={i} hash={h} />
             ))}
@@ -234,19 +353,19 @@ const Message = memo(function Message({ line, grouped, mention }: { line: ChatLi
 function Attachment({ hash }: { hash: Uint8Array }) {
   const blob = useBlob(hash)
   const state = blob && blob !== 'error' ? { url: blob.url, mime: blob.type } : blob
-  if (state === null) return <span className="attachment is-loading">Loading attachment…</span>
-  if (state === 'error') return <span className="attachment is-error">Attachment unavailable</span>
+  if (state === null) return <span className="conv-attachment is-loading">Loading attachment…</span>
+  if (state === 'error') return <span className="conv-attachment is-error">Attachment unavailable</span>
   // fetchBlob only keeps raster image types (safeBlobType); anything else is
   // application/octet-stream, offered as a download, never as a page.
   if (/^image\/(png|jpeg|gif|webp)$/.test(state.mime)) {
     return (
-      <a className="attachment is-image" href={state.url} target="_blank" rel="noopener noreferrer">
+      <a className="conv-attachment is-image" href={state.url} target="_blank" rel="noopener noreferrer">
         <img src={state.url} alt="Attachment" loading="lazy" />
       </a>
     )
   }
   return (
-    <a className="attachment" href={state.url} download="attachment">
+    <a className="conv-attachment" href={state.url} download="attachment">
       Download attachment
     </a>
   )

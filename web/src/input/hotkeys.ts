@@ -2,6 +2,8 @@
 //   - the push-to-talk key (in the PTT modes) holds the gate open;
 //   - a voice-target binding, held, transmits to VoiceTarget `id` (whisper /
 //     shout) in any mic mode; the most recently pressed held binding wins;
+//   - a target chosen in the Whisper menu (latch) takes your voice, in your
+//     normal mic mode, until it is set back to 0; a held binding still wins;
 //   - M toggles mute, D toggles deafen.
 // Keys pressed while typing in a field are ignored (a key already held is
 // still released). Everything held is released when the window loses focus
@@ -53,6 +55,8 @@ export class Hotkeys {
   /** Held transmit keys, in press order. */
   private held: string[] = []
   private sent: { pttDown: boolean; target: number } = { pttDown: false, target: 0 }
+  /** The Whisper menu's choice: where voice goes while no binding is held (0: your channel). */
+  private latched = 0
 
   constructor(
     private readonly actions: HotkeyActions,
@@ -105,6 +109,16 @@ export class Hotkeys {
     return true
   }
 
+  /**
+   * Send voice to VoiceTarget `target` (0: back to your channel) whenever no
+   * binding key is held. It does not open the mic: the mic mode still decides
+   * when you transmit.
+   */
+  latch(target: number): void {
+    this.latched = target
+    this.flush()
+  }
+
   /** Release every held key (blur, hidden tab, disconnect). */
   releaseAll(): void {
     this.held = []
@@ -139,6 +153,7 @@ export class Hotkeys {
     }
     // A held binding transmits like push-to-talk, whatever the mic mode.
     const pttDown = target !== 0 || this.held.some((c) => this.isPtt(c))
+    if (target === 0) target = this.latched
     if (pttDown === this.sent.pttDown && target === this.sent.target) return
     this.sent = { pttDown, target }
     this.actions.setTransmit({ pttDown, target })

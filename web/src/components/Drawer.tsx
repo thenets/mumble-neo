@@ -1,56 +1,124 @@
-import { useEffect, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 
 /**
- * Off-canvas panel behaviour for the two side columns.
+ * The conversation window's side panes and how they fold.
  *
- * Below their breakpoint the rail (860px) and the member list (1100px) leave
- * the grid and become drawers. The panel itself is unchanged — only its
- * positioning is — so nothing about the roster or the channel tree changes with
- * the viewport, and above the breakpoint every rule here is inert.
+ * The CSS folds them with container queries on the window (conversation.css):
+ * at 1100px the member list leaves the row and becomes a drawer from the
+ * right (860px with "Always show member list"), at 860px the channels do the
+ * same from the left. This module tells the components the same thing, from
+ * the window's own width (useFold), so the toggles, `inert` and focus follow
+ * the layout the CSS draws. Nothing about the tree or the roster changes with
+ * the width, only where they sit.
  */
-export function Drawer({
-  open,
-  onClose,
-  breakpoint,
+
+/** Window width at or below which the member list folds (wider with it pinned off). */
+export const MEMBERS_FOLD = 1100
+/** ...and the channels (also the member list when "Always show member list" is on). */
+export const RAIL_FOLD = 860
+
+export interface Fold {
+  /** The channel pane is a drawer. */
+  rail: boolean
+  /** The member pane is a drawer. */
+  members: boolean
+}
+
+/**
+ * Which panes are folded, from the content width of `ref` (the container the
+ * CSS queries), kept in step with a ResizeObserver.
+ */
+export function useFold(ref: RefObject<HTMLElement | null>, pinnedMembers: boolean): Fold {
+  const [width, setWidth] = useState(() => window.innerWidth)
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    // The content box, as the container query sees it (and the observer reports).
+    const cs = getComputedStyle(el)
+    setWidth(el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight))
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver((entries) => {
+      const e = entries[entries.length - 1]
+      if (e) setWidth(e.contentRect.width)
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [ref])
+  return { rail: width <= RAIL_FOLD, members: width <= (pinnedMembers ? RAIL_FOLD : MEMBERS_FOLD) }
+}
+
+/**
+ * A side pane. Folded and closed it is off-canvas and `inert` (out of the tab
+ * order and the accessibility tree); folded and open it slides in over the
+ * scrim; unfolded it is an ordinary column.
+ */
+export function Pane({
   side,
+  folded,
+  open,
+  id,
+  className,
+  paneRef,
   children,
 }: {
-  open: boolean
-  onClose: () => void
-  /** Width at or below which this panel becomes a drawer. */
-  breakpoint: number
   side: 'left' | 'right'
+  folded: boolean
+  open: boolean
+  /** The toggles point aria-controls here. */
+  id: string
+  className?: string
+  paneRef?: RefObject<HTMLDivElement | null>
   children: ReactNode
 }) {
-  const isDrawer = useNarrow(breakpoint)
-  const active = isDrawer && open
-
-  useEscape(active, onClose)
-
-  // A drawer left open across a resize would sit on top of a layout that no
-  // longer needs it, covering the conversation underneath.
-  useEffect(() => {
-    if (!isDrawer && open) onClose()
-  }, [isDrawer, open, onClose])
-
+  const cls = ['conv-pane', `conv-pane--${side}`, folded && open ? 'is-open' : '', className ?? ''].filter(Boolean).join(' ')
   return (
-    <div
-      className={`drawer drawer-${side} ${side}-drawer${active ? ' is-open' : ''}`}
-      // The header toggles point aria-controls at these ids.
-      id={side === 'left' ? 'drawer-rail' : 'drawer-members'}
-      data-drawer={side}
-      // inert while off-canvas so a keyboard user cannot tab into a panel they
-      // cannot see. `inert` also removes it from the accessibility tree, which
-      // is the part that matters more than the visual hiding.
-      {...(isDrawer && !open ? { inert: true } : {})}
-    >
+    <div ref={paneRef} className={cls} id={id} data-drawer={side} {...(folded && !open ? { inert: true } : {})}>
       {children}
     </div>
   )
 }
 
-/** True at or below the given width. */
+/**
+ * Focus for a drawer: into the pane when it opens (the current row if there
+ * is one, else its first control), and back to `toggle` when it closes with
+ * focus inside it, so Escape and the scrim leave the keyboard where it was.
+ */
+export function useDrawerFocus(open: boolean, pane: RefObject<HTMLElement | null>, toggle: RefObject<HTMLElement | null>): void {
+  const wasOpen = useRef(open)
+  useEffect(() => {
+    if (open === wasOpen.current) return
+    wasOpen.current = open
+    const el = pane.current
+    if (!el) return
+    if (open) {
+      // After the frame that removes `inert` and starts the slide.
+      const raf = requestAnimationFrame(() => {
+        const target =
+          el.querySelector<HTMLElement>('[aria-current="location"], [aria-current="true"]') ??
+          el.querySelector<HTMLElement>('button:not([disabled]), [tabindex="0"], a[href], input:not([disabled])')
+        target?.focus({ preventScroll: true })
+      })
+      return () => cancelAnimationFrame(raf)
+    }
+    if (el.contains(document.activeElement)) toggle.current?.focus({ preventScroll: true })
+  }, [open, pane, toggle])
+}
+
+/** Escape closes an open drawer (unless a menu, popover or dialog took the key first). */
+export function useEscape(active: boolean, onClose: () => void): void {
+  const handler = useRef(onClose)
+  handler.current = onClose
+  useEffect(() => {
+    if (!active) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) handler.current()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [active])
+}
+
+/** True while the viewport is at or below the given width (the join form uses it). */
 export function useNarrow(maxWidth: number): boolean {
   const [narrow, setNarrow] = useState(() => window.innerWidth <= maxWidth)
   useEffect(() => {
@@ -60,64 +128,4 @@ export function useNarrow(maxWidth: number): boolean {
     return () => window.removeEventListener('resize', check)
   }, [maxWidth])
   return narrow
-}
-
-/** Dismiss on Escape while a drawer is open. */
-function useEscape(active: boolean, onClose: () => void): void {
-  const handler = useRef(onClose)
-  handler.current = onClose
-  useEffect(() => {
-    if (!active) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') handler.current()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [active])
-}
-
-/** The scrim behind whichever drawer is open. */
-export function Scrim({ visible, onClick }: { visible: boolean; onClick: () => void }) {
-  if (!visible) return null
-  return <div className="scrim is-visible" onClick={onClick} aria-hidden="true" />
-}
-
-/** Hamburger / roster icons for the header toggles. */
-export function DrawerToggle({
-  target,
-  open,
-  narrow,
-  onClick,
-  label,
-  icon,
-}: {
-  target: 'rail' | 'members'
-  open: boolean
-  narrow: boolean
-  onClick: () => void
-  label: string
-  icon: 'menu' | 'people'
-}) {
-  if (!narrow) return null
-  return (
-    <button
-      className={`nav-toggle${open ? ' is-open' : ''}`}
-      type="button"
-      aria-expanded={open}
-      aria-controls={`drawer-${target}`}
-      aria-label={label}
-      onClick={onClick}
-    >
-      {icon === 'menu' ? (
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
-          <path d="M4 7h16M4 12h16M4 17h16" />
-        </svg>
-      ) : (
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <circle cx="12" cy="8.2" r="3.4" />
-          <path d="M4.8 19.4a7.4 7.4 0 0 1 14.4 0" />
-        </svg>
-      )}
-    </button>
-  )
 }

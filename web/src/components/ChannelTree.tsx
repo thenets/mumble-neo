@@ -11,16 +11,18 @@ import { memo, useState, type DragEvent, type KeyboardEvent, type MouseEvent } f
 import { Perm, type ChannelId, type SessionId, type User } from '../contracts/domain'
 import { appStore, can, selfUser, useApp, useTree } from '../state/app'
 import { showContextMenu } from '../state/contextMenu'
-import { openDialog } from '../state/dialogs'
 import { run, useEngine } from '../state/engine'
 import { useTalking } from '../state/talking'
 import { canReparent, type TreeNode } from '../state/tree'
-import { toggleCollapsed, useUi } from '../state/ui'
+import { useStats } from '../state/stats'
+import { selectUser, toggleCollapsed, useUi } from '../state/ui'
 import { Avatar } from './Avatar'
+import { Expander, Glyph } from './convIcons'
 import { Icon } from './icons'
 import { channelMenu, joinChannel, userMenu } from './menus'
 import { ShareBadge } from './ShareBadge'
 import { useLongPress } from './useLongPress'
+import { pathLabel, tileStatus } from './UserTile'
 
 /** What is being dragged (dataTransfer cannot be read during dragover). */
 let dragging: { kind: 'user'; session: SessionId } | { kind: 'channel'; id: ChannelId } | null = null
@@ -31,31 +33,42 @@ interface Props {
 }
 
 export function ChannelTree({ onNavigate }: Props) {
-  const serverName = useApp((s) => s.config?.serverName || 'Mumble Neo')
   const tree = useTree()
 
   return (
-    <nav className="rail" aria-label="Channels">
-      <div className="rail-header">
-        <span className="rail-title" title={serverName}>
-          {serverName}
-        </span>
-        <button className="rail-action" type="button" aria-label="Server info" title="Server info" onClick={() => openDialog({ kind: 'serverInfo' })}>
-          <Icon name="info" />
-        </button>
-      </div>
-      <div className="rail-scroll" role="tree" aria-label="Channel tree">
-        {tree.root ? <ChannelBranch node={tree.root} onNavigate={onNavigate} /> : <div className="channel-group-label">No channels</div>}
+    <nav className="conv-rail rail" aria-label="Channels">
+      <h2 className="conv-pane__title">Channels</h2>
+      <div className="conv-rail__scroll" role="tree" aria-label="Channel tree">
+        {tree.root ? <ChannelBranch node={tree.root} onNavigate={onNavigate} /> : <div className="conv-rail__empty">No channels</div>}
         {tree.orphans.length > 0 ? (
           <>
-            <div className="channel-group-label">Unlinked</div>
+            <h3 className="v-group-head conv-rail__group">Unlinked</h3>
             {tree.orphans.map((n) => (
               <ChannelBranch key={n.channel.id} node={n} onNavigate={onNavigate} />
             ))}
           </>
         ) : null}
       </div>
+      <ConnectionCard />
     </nav>
+  )
+}
+
+/** The foot of the channel pane: how this browser is connected. */
+function ConnectionCard() {
+  const status = useApp((s) => s.status)
+  const stats = useStats()
+  const st = tileStatus(status, stats, false)
+  let text = st.label.charAt(0).toUpperCase() + st.label.slice(1)
+  if (status.phase === 'connected' && stats) {
+    const rtt = stats.rttMs !== undefined ? ` · ${Math.round(stats.rttMs)} ms` : ''
+    text = `Connected · ${pathLabel(stats.transport)}${stats.fallbackStream ? ' (stream fallback)' : ''}${rtt}`
+  }
+  return (
+    <div className="conv-conn" title={st.detail || undefined}>
+      <span className={`v-orb ${st.tone === 'ok' ? 'v-orb--on' : st.tone === 'warn' ? 'v-orb--away' : 'v-orb--busy'}`} aria-hidden="true" />
+      <span className="conv-conn__text">{text}</span>
+    </div>
   )
 }
 
@@ -75,6 +88,7 @@ const ChannelBranch = memo(function ChannelBranch({ node, onNavigate }: { node: 
   const here = useApp((s) => selfUser(s)?.channel === id)
   const listening = useApp((s) => selfUser(s)?.listening.includes(id) ?? false)
   const collapsed = useUi((s) => s.collapsed.has(id))
+  const serverName = useApp((s) => s.config?.serverName || 'Mumble Neo')
   const [dropping, setDropping] = useState(false)
   const expandable = node.children.length > 0 || node.users.length > 0 || node.listeners.length > 0
   const open = !collapsed || !expandable
@@ -120,12 +134,15 @@ const ChannelBranch = memo(function ChannelBranch({ node, onNavigate }: { node: 
   }
 
   const draggable = ch.parent !== null && can(appStore.get(), id, Perm.Write)
+  const isRoot = ch.parent === null
+  // The root row is the server: its name, as the window's breadcrumb starts.
+  const label = isRoot ? serverName : ch.name || 'Unnamed'
 
   return (
     <div className="tree-node" role="treeitem" aria-expanded={expandable ? open : undefined} aria-selected={here} data-channel-id={id}>
       <div
-        className={`channel-row${dropping ? ' is-drop-target' : ''}`}
-        style={{ paddingLeft: node.depth * 14 }}
+        className={`channel-row v-row conv-row${here ? ' is-selected' : ''}${dropping ? ' is-drop-target' : ''}`}
+        style={{ paddingLeft: 4 + node.depth * 16 }}
         draggable={draggable}
         onDragStart={(e) => {
           dragging = { kind: 'channel', id }
@@ -143,21 +160,19 @@ const ChannelBranch = memo(function ChannelBranch({ node, onNavigate }: { node: 
       >
         {expandable ? (
           <button
-            className="channel-toggle"
+            className="conv-row__toggle"
             type="button"
             onClick={() => toggleCollapsed(id)}
-            aria-label={open ? `Collapse ${ch.name}` : `Expand ${ch.name}`}
+            aria-label={open ? `Collapse ${label}` : `Expand ${label}`}
             aria-expanded={open}
           >
-            <span className={`chevron${open ? ' is-open' : ''}`}>
-              <Icon name="chevron" size={12} />
-            </span>
+            <Expander open={open} />
           </button>
         ) : (
-          <span className="channel-toggle is-empty" aria-hidden="true" />
+          <span className="conv-row__toggle" aria-hidden="true" />
         )}
         <button
-          className={`channel${here ? ' is-current' : ''}${ch.canEnter ? '' : ' is-locked'}`}
+          className={`channel conv-row__main${here ? ' is-current' : ''}${ch.canEnter ? '' : ' is-locked'}`}
           type="button"
           onClick={join}
           onKeyDown={(e) => {
@@ -166,28 +181,32 @@ const ChannelBranch = memo(function ChannelBranch({ node, onNavigate }: { node: 
           aria-current={here ? 'location' : undefined}
           title={ch.description ? `${ch.name}: ${ch.description}` : ch.name}
         >
-          <span className="channel-hash">#</span>
-          <span className="channel-name">{ch.name || (ch.parent === null ? 'Root' : 'Unnamed')}</span>
-          {ch.temporary ? <span className="channel-tag" title="Temporary channel">temp</span> : null}
-          <span className="channel-icons">
+          <Glyph name={isRoot ? 'server' : 'channel'} className={isRoot ? 'conv-row__server' : 'conv-row__speaker'} />
+          <span className={`channel-name conv-row__name${isRoot ? ' rail-title' : ''}`}>{label}</span>
+          {ch.temporary ? (
+            <span className="conv-tag" title="Temporary channel">
+              temp
+            </span>
+          ) : null}
+          <span className="conv-row__icons">
             {ch.links.length > 0 ? (
-              <span className="channel-icon" title={`Linked to ${ch.links.length} channel${ch.links.length === 1 ? '' : 's'}`}>
+              <span className="conv-row__icon" title={`Linked to ${ch.links.length} channel${ch.links.length === 1 ? '' : 's'}`}>
                 <Icon name="link" size={13} />
               </span>
             ) : null}
             {listening ? (
-              <span className="channel-icon is-listening" title="You are listening to this channel">
+              <span className="conv-row__icon is-listening" title="You are listening to this channel">
                 <Icon name="ear" size={13} />
               </span>
             ) : null}
             {!ch.canEnter || ch.enterRestricted ? (
-              <span className="channel-icon" title={ch.canEnter ? 'Entry is restricted' : 'You cannot enter this channel'}>
+              <span className="conv-row__icon" title={ch.canEnter ? 'Entry is restricted' : 'You cannot enter this channel'}>
                 <Icon name="lock" size={13} />
               </span>
             ) : null}
           </span>
           {node.users.length > 0 ? (
-            <span className="channel-count">
+            <span className="conv-row__count">
               {node.users.length}
               {ch.maxUsers ? `/${ch.maxUsers}` : ''}
             </span>
@@ -195,7 +214,7 @@ const ChannelBranch = memo(function ChannelBranch({ node, onNavigate }: { node: 
         </button>
       </div>
       {open && expandable ? (
-        <div className="channel-children" role="group">
+        <div className="conv-rail__children" role="group">
           {node.users.map((u) => (
             <TreeUser key={u.session} user={u} depth={node.depth + 1} />
           ))}
@@ -211,41 +230,41 @@ const ChannelBranch = memo(function ChannelBranch({ node, onNavigate }: { node: 
   )
 })
 
-/** Status icons for a user; red only for your own silenced state. */
-export function UserStateIcons({ user, own }: { user: User; own: boolean }) {
+/** Status icons for a user; muted and deafened in red (the mock's muted mic). */
+export function UserStateIcons({ user }: { user: User }) {
   return (
-    <span className="user-icons">
+    <span className="conv-state">
       {user.prioritySpeaker ? (
-        <span className="user-icon is-priority" title="Priority speaker">
+        <span className="conv-state__icon" title="Priority speaker">
           <Icon name="star" size={13} />
         </span>
       ) : null}
       {user.recording ? (
-        <span className="user-icon is-recording" title="Recording this conversation">
+        <span className="conv-state__icon" title="Recording this conversation">
           <Icon name="rec" size={13} />
         </span>
       ) : null}
       {user.comment || user.commentHash ? (
-        <span className="user-icon" title="Has a comment">
+        <span className="conv-state__icon" title="Has a comment">
           <Icon name="whisper" size={13} />
         </span>
       ) : null}
       {user.mute || user.suppress ? (
-        <span className="user-icon" title={user.mute ? 'Muted by the server' : 'Suppressed: cannot speak in this channel'}>
-          <Icon name="mic-off" size={13} />
+        <span className="conv-state__icon is-silenced" title={user.mute ? 'Muted by the server' : 'Suppressed: cannot speak in this channel'}>
+          <Glyph name="mic-off" size={14} />
         </span>
       ) : user.selfMute && !user.selfDeaf ? (
-        <span className={`user-icon${own ? ' is-own' : ''}`} title="Muted">
-          <Icon name="mic-off" size={13} />
+        <span className="conv-state__icon is-silenced" title="Muted">
+          <Glyph name="mic-off" size={14} />
         </span>
       ) : null}
       {user.deaf ? (
-        <span className="user-icon" title="Deafened by the server">
-          <Icon name="headphones-off" size={13} />
+        <span className="conv-state__icon is-silenced" title="Deafened by the server">
+          <Glyph name="headphones-off" size={14} />
         </span>
       ) : user.selfDeaf ? (
-        <span className={`user-icon${own ? ' is-own' : ''}`} title="Deafened">
-          <Icon name="headphones-off" size={13} />
+        <span className="conv-state__icon is-silenced" title="Deafened">
+          <Glyph name="headphones-off" size={14} />
         </span>
       ) : null}
     </span>
@@ -257,17 +276,20 @@ const TreeUser = memo(function TreeUser({ user, depth }: { user: User; depth: nu
   const own = useApp((s) => s.session === user.session)
   const canMove = useApp((s) => own || can(s, user.channel, Perm.Move))
   const speaking = useTalking(user.session) !== null
+  const selected = useUi((s) => s.selectedUser === user.session)
   const menu = (p: { clientX: number; clientY: number; preventDefault?: () => void }) =>
     showContextMenu(p, () => userMenu(engine, user.session, { x: p.clientX, y: p.clientY }))
   const longPress = useLongPress(menu)
 
   return (
     <div
-      className={`tree-user${own ? ' is-self' : ''}${speaking ? ' is-speaking' : ''}`}
+      className={`tree-user v-row conv-row conv-tree-user${own ? ' is-self' : ''}${speaking ? ' is-speaking' : ''}`}
       data-session={user.session}
-      style={{ paddingLeft: depth * 14 + 18 }}
+      style={{ paddingLeft: 4 + depth * 16 + 12 }}
       tabIndex={0}
       role="treeitem"
+      aria-selected={selected}
+      onClick={() => selectUser(user.session)}
       aria-label={`${user.name}${own ? ' (you)' : ''}${user.screenShare ? ', sharing their screen' : ''}`}
       draggable={canMove}
       onDragStart={(e) => {
@@ -281,15 +303,19 @@ const TreeUser = memo(function TreeUser({ user, depth }: { user: User; depth: nu
       onContextMenu={(e) => menu(e)}
       onKeyDown={(e) => {
         if (menuKey(e)) menu(keyAnchor(e))
+        else if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) {
+          e.preventDefault()
+          selectUser(user.session)
+        }
       }}
       title={user.comment || user.name}
       {...longPress}
     >
       <Avatar name={user.name} session={user.session} avatarHash={user.avatarHash} speaking={speaking} size="small" />
-      <span className="tree-user-name">{user.name}</span>
-      {user.userId === undefined ? null : <span className="sr-only">registered</span>}
+      <span className="conv-row__name">{user.name}</span>
+      {user.userId === undefined ? null : <span className="v-sr-only">registered</span>}
       <ShareBadge user={user} own={own} />
-      <UserStateIcons user={user} own={own} />
+      <UserStateIcons user={user} />
     </div>
   )
 })
@@ -299,19 +325,19 @@ function TreeListener({ user, depth, channel }: { user: User; depth: number; cha
   const own = useApp((s) => s.session === user.session)
   return (
     <div
-      className="tree-user is-listener"
+      className="tree-user conv-row conv-tree-user is-listener"
       data-listener={user.session}
-      style={{ paddingLeft: depth * 14 + 18 }}
+      style={{ paddingLeft: 4 + depth * 16 + 12 }}
       title={`${user.name} is listening`}
       onContextMenu={(e) => {
         if (!own) return
         showContextMenu(e, [{ label: 'Stop listening', onSelect: () => void run(engine, { type: 'userState', listeningRemove: [channel] }) }])
       }}
     >
-      <span className="listener-ear">
+      <span className="conv-tree-user__ear">
         <Icon name="ear" size={14} />
       </span>
-      <span className="tree-user-name">{user.name}</span>
+      <span className="conv-row__name">{user.name}</span>
     </div>
   )
 }

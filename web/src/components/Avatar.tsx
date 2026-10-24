@@ -1,13 +1,14 @@
 // An avatar: the user's uploaded image (a blob fetched by hash through the
 // engine) when there is one, else initials on a colour derived from the
-// session. The speaking ring is the one animated thing (DESIGN.md).
+// session, on a Vista tile (.v-tile). Speaking draws the green border and glow
+// (.v-speak: in fast, out slow); green means speaking and nothing else.
 
 import { useEffect, useState } from 'react'
 import type { AppEngine } from '../engineFactory'
 import { useEngine } from '../state/engine'
 import { useTalking } from '../state/talking'
 import { colorFor, initials } from './avatar'
-import { Icon } from './icons'
+import { LiveBadge } from '../vista'
 
 export function hex(hash: Uint8Array): string {
   let s = ''
@@ -131,28 +132,21 @@ interface Props {
   avatarHash?: Uint8Array | undefined
   /** Speaking ring; when omitted the avatar subscribes to the talking store itself. */
   speaking?: boolean
-  /** Corner badge: muted, suppressed or deafened. `own` paints it red (your own silenced state). */
-  badge?: 'muted' | 'suppressed' | 'deafened' | null
-  own?: boolean
+  /** The LIVE corner badge: this user shares their screen. */
+  live?: boolean
+  /** 18px in the tree, 32px in lists and the chat, 52px for you in the voice bar. */
   size?: 'small' | 'normal' | 'large'
 }
 
-const BADGE_TITLE = { muted: 'Muted', suppressed: 'Suppressed: cannot speak in this channel', deafened: 'Deafened' } as const
-
-export function Avatar({ name, session, avatarHash, speaking, badge, own, size = 'normal' }: Props) {
+export function Avatar({ name, session, avatarHash, speaking, live = false, size = 'normal' }: Props) {
   const url = useBlobUrl(avatarHash)
   const ring = useTalking(session) !== null
   const on = speaking ?? ring
-  const cls = ['avatar', size === 'large' ? 'is-large' : size === 'small' ? 'is-small' : '', url ? 'has-image' : '']
+  const cls = ['avatar', 'v-tile', 'v-speak', 'conv-tile', `conv-tile--${size}`, on ? 'is-speaking' : '', url ? 'has-image' : '']
   return (
-    <div className={cls.filter(Boolean).join(' ')} style={url ? undefined : { background: colorFor(session) }} aria-hidden="true">
-      {url ? <img src={url} alt="" draggable={false} /> : initials(name)}
-      <span className={`avatar-ring${on ? ' is-visible' : ''}`} />
-      {badge ? (
-        <span className={`avatar-badge${own ? ' is-own' : ''}`} title={BADGE_TITLE[badge]}>
-          <Icon name={badge === 'deafened' ? 'headphones-off' : 'mic-off'} size={11} />
-        </span>
-      ) : null}
+    <div className={cls.filter(Boolean).join(' ')} style={url ? undefined : { backgroundColor: colorFor(session) }} aria-hidden="true">
+      {url ? <img src={url} alt="" draggable={false} /> : size === 'small' ? initials(name).slice(0, 1) : initials(name)}
+      {live ? <LiveBadge variant="corner" large={size === 'large'} /> : null}
     </div>
   )
 }

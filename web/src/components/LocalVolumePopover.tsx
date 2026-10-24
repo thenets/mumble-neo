@@ -2,7 +2,7 @@
 // their voice, or (share) the audio of their screen share, which has its own
 // volume so a loud video can be turned down without turning the person down.
 // Local means local: it changes what you hear, nobody else's audio, and is
-// remembered by the user's identity fingerprint.
+// remembered by the user's identity fingerprint. A small dark Vista flyout.
 
 import { useEffect, useRef } from 'react'
 import { useUser } from '../state/app'
@@ -35,55 +35,57 @@ function Popover({ session, x, y, share }: { session: number; x: number; y: numb
       if (ref.current && !ref.current.contains(e.target as Node)) close()
     }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') close()
+      if (e.key !== 'Escape' || e.defaultPrevented) return
+      // Taken: an open drawer underneath stays open.
+      e.preventDefault()
+      close()
     }
     window.addEventListener('pointerdown', onDown, true)
-    window.addEventListener('keydown', onKey)
+    window.addEventListener('keydown', onKey, true)
     ref.current?.querySelector<HTMLInputElement>('input')?.focus()
     return () => {
       window.removeEventListener('pointerdown', onDown, true)
-      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('keydown', onKey, true)
     }
   }, [])
 
   if (!user) return null
   const pct = Math.round(v.volume * 100)
   // Keep the popover on screen.
-  const left = Math.max(8, Math.min(x, window.innerWidth - 268))
+  const left = Math.max(8, Math.min(x, window.innerWidth - 248))
   const top = Math.max(8, Math.min(y, window.innerHeight - 150))
 
   return (
-    <div className="volume-popover" ref={ref} role="dialog" aria-label={`${what} for ${user.name}`} style={{ left, top }}>
-      <div className="volume-popover-title">
+    <div className="v-dark conv-flyout conv-volume volume-popover" ref={ref} role="dialog" aria-label={`${what} for ${user.name}`} style={{ left, top }}>
+      <div className="conv-flyout__title">
         {user.name}
-        {share ? <span className="volume-popover-sub"> · screen audio</span> : null}
+        {share ? <span className="conv-flyout__hint"> · screen audio</span> : null}
       </div>
-      <label className="volume-row">
-        <span className="sr-only">{what}</span>
+      <label className="conv-volume__row">
+        <span className="v-sr-only">{what}</span>
         <input
-          className="slider"
+          className="v-range"
           type="range"
           min={0}
           max={200}
           step={5}
           value={pct}
           aria-label={what}
-          style={{ ['--fill' as string]: `${pct / 2}%` }}
           onChange={(e) => set(key, { volume: Number(e.currentTarget.value) / 100 })}
         />
-        <span className="slider-value">{pct}%</span>
+        <span className="conv-volume__pct">{pct}%</span>
       </label>
-      <div className="volume-actions">
-        <button
-          className="switch"
-          role="switch"
-          aria-checked={v.muted}
-          aria-label={share ? 'Mute screen audio locally' : 'Mute locally'}
-          onClick={() => set(key, { muted: !v.muted })}
-        />
-        <span>Mute for me</span>
-        <span className="spacer" />
-        <button className="button-quiet" type="button" onClick={() => set(key, { volume: 1, muted: false })}>
+      <div className="conv-flyout__actions">
+        <label className="v-check conv-volume__mute">
+          <input
+            type="checkbox"
+            checked={v.muted}
+            aria-label={share ? 'Mute screen audio locally' : 'Mute locally'}
+            onChange={(e) => set(key, { muted: e.currentTarget.checked })}
+          />
+          Mute for me
+        </label>
+        <button className="v-btn" type="button" onClick={() => set(key, { volume: 1, muted: false })}>
           Reset
         </button>
       </div>

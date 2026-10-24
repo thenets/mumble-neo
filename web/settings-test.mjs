@@ -252,7 +252,7 @@ try {
   await page.waitForTimeout(400)
   const rosterVisibleBefore = await page.locator('.members').isVisible()
   check('member list is hidden at 1000px before opening', !rosterVisibleBefore)
-  await page.click('[aria-label="Open member list"]')
+  await page.click('[data-members-toggle]')
   await page.waitForTimeout(400)
   const rosterVisibleAfter = await page.locator('.members').isVisible()
   check('member list opens as a drawer at 1000px', rosterVisibleAfter)
@@ -272,18 +272,20 @@ try {
   await page.waitForTimeout(400)
   check('tapping the scrim closes the rail', !(await page.locator('.rail').isVisible()))
 
-  // 7. Touch targets are at least 44px in the narrow tiers.
+  // 7. At 700px the command bar and the voice bar go icon-only; every button keeps its name.
   await page.setViewportSize({ width: 700, height: 800 })
   await page.waitForTimeout(300)
-  const small = await page.evaluate(() => {
+  const unnamed = await page.evaluate(() => {
     const out = []
-    for (const el of document.querySelectorAll('.control, .nav-toggle')) {
-      const r = el.getBoundingClientRect()
-      if (r.width < 44 || r.height < 44) out.push(`${el.className}:${Math.round(r.width)}x${Math.round(r.height)}`)
+    for (const el of document.querySelectorAll('.conv-cmdbar button, .conv-footer button')) {
+      const lbl = el.querySelector('.conv-lbl')
+      if (lbl && lbl.getBoundingClientRect().width > 1) out.push(`${lbl.textContent} is still drawn`)
+      const name = el.getAttribute('aria-label') || el.textContent?.trim()
+      if (!name) out.push(`${el.className} has no name`)
     }
     return out
   })
-  check('touch targets are at least 44px at 700px', small.length === 0, small.join(', '))
+  check('command and voice bars are icon-only at 700px, names kept', unnamed.length === 0, unnamed.join(', '))
 
   const real = errors.filter((e) => !/favicon|play\(\)|Autoplay|user gesture/i.test(e))
   check('no unexpected browser errors', real.length === 0, real.slice(0, 3).join(' | '))

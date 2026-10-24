@@ -1,6 +1,7 @@
 // View state that is not server state: which page is showing, where the
 // composer sends, which channels are collapsed, the local-volume popover,
-// and which screen share the viewer shows (state/share.ts drives it).
+// which screen share the viewer shows (state/share.ts drives it), the user
+// picked in the roster and the Whisper menu's target.
 
 import type { ChannelId, SessionId } from '../contracts/domain'
 import { createStore, useStore } from './store'
@@ -25,6 +26,10 @@ export interface UiState {
   viewerEpoch: number
   /** The viewer's share of the main column's height, above the chat. */
   viewerSplit: number
+  /** The user picked in the member list or the tree (the Whisper menu offers "Whisper to" them). */
+  selectedUser: SessionId | null
+  /** VoiceTarget id chosen in the Whisper menu (0: talk to your channel); held binding keys still win. */
+  whisperTarget: number
 }
 
 export const VIEWER_SPLIT_RANGE = [0.2, 0.85] as const
@@ -40,6 +45,8 @@ export const uiStore = createStore<UiState>({
   viewingKey: '',
   viewerEpoch: 0,
   viewerSplit: 0.6,
+  selectedUser: null,
+  whisperTarget: 0,
 })
 
 export function useUi<T>(selector: (s: UiState) => T): T {
@@ -57,6 +64,11 @@ export function toggleCollapsed(id: ChannelId): void {
     else collapsed.add(id)
     return { ...s, collapsed }
   })
+}
+
+/** Pick a user in the roster or the tree; picking the picked one again clears it. */
+export function selectUser(session: SessionId): void {
+  uiStore.set((s) => ({ ...s, selectedUser: s.selectedUser === session ? null : session }))
 }
 
 /** Point the composer at a user (direct message). */

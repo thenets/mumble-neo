@@ -13,13 +13,9 @@
  * the segmented radios, tags, tables). Colours come from the vista tokens.
  * Below 640px a dialog is a full-width sheet at the bottom of the screen
  * with touch-sized controls.
- *
- * The context menu and toast sections further down still use the old dark
- * tokens of src/styles.css.
  */
 
 :root {
-  --dlg-focus: var(--focus-ring);
   --dlg-motion: var(--motion-fast);
   --dlg-line: rgb(255 255 255 / 0.06);
   /* Vista list view / list box. */
@@ -109,12 +105,6 @@
   outline: var(--v-focus-outline);
   outline-offset: 1px;
   box-shadow: none;
-}
-
-.context-menu :focus-visible,
-.toast :focus-visible {
-  outline: none;
-  box-shadow: var(--dlg-focus);
 }
 
 @keyframes dlg-fade {
@@ -970,160 +960,6 @@
   color: #0c3b85;
 }
 
-/* ------------------------------------------------------- context menu --- */
-
-.context-menu {
-  position: fixed;
-  z-index: 70;
-  min-width: 180px;
-  max-width: min(280px, calc(100vw - 16px));
-  max-height: calc(100dvh - 16px);
-  overflow: auto;
-  padding: 6px;
-  border-radius: var(--radius);
-  background: var(--bg-deepest);
-  border: 1px solid rgb(255 255 255 / 0.06);
-  box-shadow: var(--shadow);
-}
-
-.context-menu-item {
-  display: block;
-  width: 100%;
-  padding: 7px 10px;
-  border-radius: 4px;
-  text-align: left;
-  font-size: 14px;
-  color: var(--text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  transition: background-color var(--dlg-motion) ease, color var(--dlg-motion) ease;
-}
-
-.context-menu-item:hover,
-.context-menu-item:focus-visible {
-  background: var(--accent);
-  color: #fff;
-  box-shadow: none;
-}
-
-.context-menu-item.is-danger {
-  color: #ff9d9f;
-}
-
-.context-menu-item.is-danger:hover,
-.context-menu-item.is-danger:focus-visible {
-  background: var(--danger);
-  color: #fff;
-}
-
-.context-menu-item[aria-disabled='true'] {
-  opacity: 0.4;
-  cursor: not-allowed;
-  background: none;
-  color: var(--text-muted);
-}
-
-.context-menu-item[aria-disabled='true']:focus-visible {
-  box-shadow: var(--dlg-focus);
-}
-
-.context-menu-separator {
-  height: 1px;
-  margin: 4px 6px;
-  background: rgb(255 255 255 / 0.08);
-}
-
-/* ------------------------------------------------------------- toasts --- */
-
-.toast-region {
-  position: fixed;
-  z-index: 80;
-  /* Bottom centre, above the voice bar: dialog footers keep their buttons at
-     the edges, so the middle is the one place a toast covers nothing. */
-  bottom: 70px;
-  left: 50%;
-  transform: translateX(-50%);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  width: min(380px, calc(100vw - 32px));
-  pointer-events: none;
-}
-
-.toast-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.toast-stack:empty {
-  display: none;
-}
-
-.toast {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 10px 10px 10px 12px;
-  border-radius: var(--radius);
-  background: var(--bg-raised);
-  border: 1px solid rgb(0 0 0 / 0.3);
-  box-shadow: var(--shadow);
-  font-size: 14px;
-  pointer-events: auto;
-}
-
-.toast.is-error {
-  background: #3a2326;
-  border-color: rgb(237 66 69 / 0.4);
-}
-
-.toast-glyph {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  font-size: 12px;
-  font-weight: 700;
-  background: var(--bg-active);
-  color: var(--text);
-}
-
-.toast.is-error .toast-glyph {
-  background: var(--danger);
-  color: #fff;
-}
-
-.toast.is-success .toast-glyph {
-  background: var(--accent);
-  color: #fff;
-}
-
-.toast-text {
-  flex: 1;
-  min-width: 0;
-  overflow-wrap: anywhere;
-  padding-top: 1px;
-}
-
-.toast-close {
-  flex: none;
-  width: 24px;
-  height: 24px;
-  border-radius: 4px;
-  font-size: 18px;
-  line-height: 1;
-  color: var(--text-muted);
-}
-
-.toast-close:hover {
-  background: rgb(255 255 255 / 0.08);
-  color: var(--text);
-}
-
 /* --------------------------------------------------------- responsive --- */
 
 @media (max-width: 720px) {
@@ -1213,8 +1049,7 @@
     margin-bottom: 8px;
   }
 
-  .dlg-list-row,
-  .context-menu-item {
+  .dlg-list-row {
     min-height: 44px;
   }
 
@@ -1238,14 +1073,6 @@
     flex-basis: 100%;
   }
 
-  .toast-region {
-    top: 8px;
-    bottom: auto;
-    left: 16px;
-    right: 16px;
-    width: auto;
-    transform: none;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1254,9 +1081,7 @@
     animation: none;
   }
 
-  .modal *,
-  .context-menu *,
-  .toast * {
+  .modal * {
     transition-duration: 0ms !important;
   }
 }
@@ -1266,8 +1091,6 @@
   animation: none;
 }
 
-:root[data-reduce-motion] .modal *,
-:root[data-reduce-motion] .context-menu *,
-:root[data-reduce-motion] .toast * {
+:root[data-reduce-motion] .modal * {
   transition-duration: 0ms !important;
 }

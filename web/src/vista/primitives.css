@@ -1018,6 +1018,14 @@ textarea.v-field {
   background: var(--v-menu-sep);
 }
 
+/* A line of muted text in a menu (a hint above its items). */
+.v-menu__note {
+  padding: 4px 8px 4px 32px;
+  color: var(--v-menu-hint);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
 @keyframes v-menu-in {
   from {
     opacity: 0;

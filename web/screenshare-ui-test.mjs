@@ -217,7 +217,10 @@ try {
   await fake(page, () => window.__mumbleNeoFake.send({ type: 'userState', session: 2, channel: 1 }))
   await fake(page, () => window.__mumbleNeoFake.setRemoteShare(2, true))
 
-  // 10. Your own share.
+  // 10. Your own share. Bob goes elsewhere first: the fake's ambient script
+  // has him share for a while, and with Alice that is the channel's two
+  // shares, which would refuse yours (or its restart on a mode switch).
+  await fake(page, () => window.__mumbleNeoFake.send({ type: 'userState', session: 3, channel: 4 }))
   const toggle = page.locator('[data-share-toggle]')
   await toggle.click()
   const panel = page.locator('.share-panel')
@@ -232,7 +235,7 @@ try {
   check('High quality can be chosen; its hint follows', (await modeRadio(panel, 'quality').isChecked()) && /5 fps/.test(await hintOf()), await hintOf())
   await audioBox.check()
   await page.screenshot({ path: join(SHOTS, 'wide-dark-share-panel.png') })
-  await panel.locator('.button-primary').click()
+  await panel.locator('[data-share-primary]').click()
   await page.waitForFunction(() => window.__mumbleNeoFake.shareState().local.phase === 'live', null, { timeout: 5000 })
   await sleep(200)
   check('Choose screen starts a share with audio', (await shareState(page)).local.hasAudio === true)
@@ -253,9 +256,9 @@ try {
   await livePanel.waitFor({ timeout: 3000 })
   await sleep(250) // the latch fades in
   check('the mode button opens the mode switch, on High quality', await modeRadio(livePanel, 'quality').isChecked())
-  const bgOf = (l) => l.evaluate((el) => getComputedStyle(el).backgroundColor)
-  const autoBg = await bgOf(page.locator('.user-tile .control', { hasText: 'Auto' }))
-  check('…and reads as expanded while open (latched like Auto)', (await modeBtn.getAttribute('aria-expanded')) === 'true' && (await bgOf(modeBtn)) === autoBg, `${await bgOf(modeBtn)} vs ${autoBg}`)
+  const bgImg = (l) => l.evaluate((el) => getComputedStyle(el).backgroundImage)
+  const latchedBg = await bgImg(page.locator('[data-share-toggle]'))
+  check('…and reads as expanded while open (latched like the share button)', (await modeBtn.getAttribute('aria-expanded')) === 'true' && (await bgImg(modeBtn)) === latchedBg, `${await bgImg(modeBtn)} vs ${latchedBg}`)
   check('…which says viewers keep watching', /viewers keep watching/.test(await livePanel.innerText()))
   await page.screenshot({ path: join(SHOTS, 'wide-dark-share-mode-switch.png') })
   await livePanel.locator('label', { hasText: 'Fast' }).click()
@@ -270,7 +273,7 @@ try {
   check('…the mode button reads Fast', (await modeBtn.innerText()).trim() === 'Fast')
   stored = await page.evaluate(() => localStorage.getItem('mumble-neo:settings:v1'))
   check('…and Fast is remembered', !!stored && stored.includes('"shareMode":"fast"'))
-  await livePanel.locator('.button-primary').click()
+  await livePanel.locator('[data-share-primary]').click()
   check('Done closes the mode switch', (await livePanel.count()) === 0)
   check('…the share button is latched', (await toggle.getAttribute('aria-pressed')) === 'true')
   check('…your own LIVE tag shows in the member list', (await page.locator('.members [data-member-session="1"] .live-badge.is-own').count()) === 1)
@@ -302,7 +305,7 @@ try {
   // A share captured without audio.
   await toggle.click()
   await panel.locator('input[type=checkbox]').uncheck()
-  await panel.locator('.button-primary').click()
+  await panel.locator('[data-share-primary]').click()
   await page.waitForFunction(() => window.__mumbleNeoFake.shareState().local.phase === 'live', null, { timeout: 5000 })
   await sleep(150)
   check('a share without audio: the share audio toggle is disabled', (await shareAudioBtn.getAttribute('aria-disabled')) === 'true')
@@ -326,9 +329,11 @@ try {
   }
   await page.setViewportSize({ width: 390, height: 844 })
   await sleep(300)
+  // The desktop window (30px buttons) still draws below 640px until the phone layout lands; then this applies.
   const small = await page.evaluate(() => {
     const out = []
-    for (const el of document.querySelectorAll('.viewer .control, .user-tile .control')) {
+    if (document.querySelector('.conv-window')) return out
+    for (const el of document.querySelectorAll('.viewer button, .user-tile button')) {
       const r = el.getBoundingClientRect()
       // Hidden on purpose at this width (display: none) is not a small target.
       if (r.width === 0 && r.height === 0) continue

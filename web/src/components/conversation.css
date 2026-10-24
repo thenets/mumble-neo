@@ -1,0 +1,1591 @@
+/*
+ * The conversation window (App.tsx Workspace and its panels): one dark Vista
+ * glass window over the aurora, the teal command bar, channels | chat |
+ * members, the voice bar. Values from the design canvas (Main: the "Dark
+ * theme" and "Responsive window" blocks). The window is a size container:
+ * at 1100px the member list folds into a drawer from the right (860px with
+ * "Always show member list"), at 860px the channels fold into one from the
+ * left and the command bar and voice bar go icon-only. Drawer.tsx useFold
+ * reads the same widths. Below 640px the phone layout takes over (later).
+ *
+ * Also here: the context menu, the toasts, the local-volume popover and the
+ * information bars, which show over every screen.
+ */
+
+/* ═══════════════════════════════════════════════════════════ Window ══ */
+
+.conv-window {
+  container: conv / inline-size;
+}
+
+/* While you watch a screen share the frame stops blurring what is behind it:
+   re-blurring the (drifting) wallpaper behind a full-viewport window every
+   frame starved the viewer's canvas (30 fps shares drew at ~20 fps). A
+   denser tint keeps it reading as glass. */
+.conv-window:has(.conv-viewer) {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background: rgb(78 104 128 / 0.82);
+}
+
+.conv {
+  overflow: hidden;
+}
+
+.conv-lbl {
+  white-space: nowrap;
+}
+
+.conv-glyph {
+  display: block;
+  flex: none;
+}
+
+.conv-glyph--danger {
+  color: var(--v-danger);
+}
+
+/* Breadcrumb on the glass. */
+.conv-address {
+  color: var(--v-dark-text);
+}
+
+.conv-address__server {
+  color: var(--v-dark-icon-accent);
+}
+
+.conv-address__step {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  color: #c0cdd8;
+}
+
+.conv-address__crumb {
+  min-width: 0;
+  padding: 0 2px;
+  overflow: hidden;
+  color: var(--v-dark-text);
+  text-overflow: ellipsis;
+}
+
+/* ══════════════════════════════════════════════════════════ Command bar ══ */
+
+.conv-cmdbar .v-menu-anchor {
+  display: flex;
+}
+
+.conv-menu {
+  min-width: 240px;
+}
+
+.conv-kbd {
+  margin-left: 8px;
+  padding: 0 5px;
+  border: 1px solid #3a4652;
+  border-radius: 3px;
+  background: #151b21;
+  color: var(--v-dark-icon);
+  font: 11px var(--v-font-mono);
+}
+
+/* ═══════════════════════════════════════════════════════ Notices / info bars ══ */
+
+.conv-notices {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  min-width: 0;
+}
+
+.conv-notices:empty {
+  display: none;
+}
+
+/* Over the settings window: floating at the top. */
+.conv-notices.is-floating {
+  position: fixed;
+  top: max(12px, env(safe-area-inset-top));
+  left: 50%;
+  z-index: 50;
+  width: min(560px, calc(100% - 32px));
+  gap: 6px;
+  transform: translateX(-50%);
+}
+
+/* The Vista information bar: pale yellow, black text, a button at the end. */
+.conv-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding: 3px 6px 3px 10px;
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--v-light-info-border);
+  background: var(--v-light-info-bg);
+  color: #000;
+  line-height: 1.35;
+}
+
+.conv-info__text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.conv-info .v-btn {
+  flex: none;
+}
+
+.conv-info__close {
+  --v-btn-icon-size: 22px;
+}
+
+.conv-info.is-floating,
+.conv-notices.is-floating .conv-info {
+  border: 1px solid var(--v-light-info-border);
+  border-radius: 3px;
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.35);
+}
+
+.conv-info.is-floating {
+  position: fixed;
+  top: max(12px, env(safe-area-inset-top));
+  left: 50%;
+  z-index: 50;
+  width: min(560px, calc(100% - 32px));
+  transform: translateX(-50%);
+}
+
+/* An information orb: blue (an update is not a warning, and green is speaking only). */
+.conv-orb--info {
+  background: radial-gradient(circle at 35% 30%, #e8fbff 0%, #3fa9e8 45%, #0b4f8c 100%);
+}
+
+/* ═════════════════════════════════════════════════════════════ Panes ══ */
+
+.conv-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.conv-pane {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.conv-pane > * {
+  flex: 1;
+  min-height: 0;
+}
+
+.conv-pane--left {
+  width: 250px;
+  border-right: 1px solid var(--v-dark-line);
+  background: var(--v-dark-pane);
+}
+
+.conv-pane--right {
+  width: 230px;
+  border-left: 1px solid var(--v-dark-line);
+  background: var(--v-dark-pane-right);
+}
+
+.conv-pane__title {
+  margin: 0;
+  padding: 10px 12px 6px;
+  color: var(--v-dark-text-strong);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* Folded, a pane is a drawer over the conversation (and a scrim). */
+.conv-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: rgb(0 0 0 / 0.45);
+  cursor: pointer;
+  animation: v-fade-in 0.2s ease-out;
+}
+
+/* ═════════════════════════════════════════════════════════ Channel tree ══ */
+
+.conv-rail {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.conv-rail__scroll {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 0 6px 6px;
+  overflow: auto;
+}
+
+.conv-rail__children {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.conv-rail__empty,
+.conv-members__empty {
+  padding: 6px 8px;
+  color: var(--v-dark-text-faint);
+}
+
+.conv-rail__group,
+.conv-members__group {
+  margin: 10px 6px 4px;
+  font-size: 11px;
+}
+
+.conv-row {
+  width: 100%;
+  min-height: 24px;
+  padding-right: 6px;
+  color: var(--v-dark-text);
+  cursor: default;
+}
+
+.conv-row__toggle {
+  width: 12px;
+  height: 22px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--v-dark-text-faint);
+  cursor: pointer;
+}
+
+.conv-row__toggle:hover {
+  color: var(--v-dark-text-strong);
+}
+
+.conv-row__toggle:focus-visible,
+.conv-row__main:focus-visible {
+  outline: var(--v-focus-outline);
+  outline-offset: -1px;
+}
+
+.conv-expander {
+  display: block;
+}
+
+.conv-row__main {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.conv-row__server {
+  color: var(--v-dark-icon-accent);
+}
+
+.conv-row__speaker {
+  color: #7fb8f0;
+}
+
+.conv-row__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.channel-row.is-selected .conv-row__name {
+  color: #fff;
+}
+
+.conv-row__main.is-locked .conv-row__name {
+  opacity: 0.6;
+}
+
+.conv-row__icons {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  color: var(--v-dark-text-muted);
+}
+
+.conv-row__icon {
+  display: inline-flex;
+}
+
+.conv-row__icon.is-listening {
+  color: #7fb8f0;
+}
+
+.conv-row__count {
+  flex: none;
+  color: var(--v-dark-text-faint);
+  font-size: 11px;
+}
+
+.channel-row.is-drop-target {
+  border-color: var(--v-dark-sel-border);
+  border-style: dashed;
+}
+
+.conv-tree-user {
+  gap: 6px;
+  min-height: 22px;
+  color: #cfd9e3;
+}
+
+.conv-tree-user.is-self .conv-row__name {
+  font-weight: 600;
+}
+
+.conv-tree-user.is-listener {
+  color: var(--v-dark-text-muted);
+  font-style: italic;
+}
+
+.conv-tree-user__ear {
+  display: inline-flex;
+  color: #7fb8f0;
+}
+
+/* The foot of the channel pane: the connection. */
+.conv-conn {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--v-dark-card-border);
+  border-radius: 3px;
+  background: var(--v-dark-card);
+  color: var(--v-dark-icon);
+}
+
+.conv-conn__text {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Status icons beside a user; muted / deafened in red. */
+.conv-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  color: var(--v-dark-text-muted);
+}
+
+.conv-state:empty {
+  display: none;
+}
+
+.conv-state__icon {
+  display: inline-flex;
+}
+
+.conv-state__icon.is-silenced {
+  color: var(--v-danger);
+}
+
+/* Neutral tags (REC, temp, suppressed); your own silenced state in red. */
+.conv-tag {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--v-dark-text-faint);
+  border-radius: 3px;
+  color: var(--v-dark-text-muted);
+  font-size: 10px;
+  font-weight: 700;
+  font-style: normal;
+  letter-spacing: 0.04em;
+  line-height: 14px;
+}
+
+.conv-tag.is-own {
+  border-color: var(--v-danger-on-dark);
+  color: var(--v-danger-on-dark);
+}
+
+/* ═══════════════════════════════════════════════════════════ Avatars ══ */
+
+.conv-tile {
+  overflow: visible;
+  background-image: linear-gradient(135deg, rgb(255 255 255 / 0.2), rgb(0 0 0 / 0.28));
+  line-height: 1;
+  user-select: none;
+}
+
+.conv-tile.has-image {
+  background: #0f1418;
+}
+
+.conv-tile img {
+  width: 100%;
+  height: 100%;
+  border-radius: 2px;
+  object-fit: cover;
+}
+
+.conv-tile--small {
+  width: 18px;
+  height: 18px;
+  border-width: 1px;
+  border-radius: 3px;
+  font-size: 9px;
+  box-shadow: none;
+  --v-speak-ring: 0 0 0 1px var(--v-speaking), 0 0 5px rgb(59 165 93 / 0.85);
+}
+
+.conv-tile--large {
+  width: 52px;
+  height: 52px;
+  border-width: 3px;
+  border-radius: 5px;
+  font-size: 18px;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.35);
+  --v-speak-ring: 0 0 10px rgb(59 165 93 / 0.85);
+}
+
+/* ══════════════════════════════════════════════════════════ LIVE pill ══ */
+
+button.conv-live {
+  margin: 0;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+button.conv-live:hover {
+  filter: brightness(1.12);
+}
+
+button.conv-live[aria-pressed='true'] {
+  box-shadow:
+    inset 0 1px 3px rgb(0 0 0 / 0.45),
+    0 0 0 1px #ffd2c2;
+}
+
+button.conv-live:focus-visible {
+  outline: 1px dotted #fff;
+  outline-offset: 1px;
+}
+
+/* ═══════════════════════════════════════════════════════ Main column ══ */
+
+.conv-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.conv-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 10px 18px 9px;
+  border-bottom: 1px solid var(--v-dark-line);
+  background: var(--v-dark-header);
+}
+
+.conv-header__name {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--v-dark-text-strong);
+  font-size: 18px;
+  font-weight: 400;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.conv-header__topic {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--v-dark-text-muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.conv-header__spacer {
+  flex: 1;
+}
+
+.conv-header__count {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 2px 6px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: none;
+  color: var(--v-dark-text-muted);
+  font: inherit;
+  white-space: nowrap;
+}
+
+/* Folded member list: the count is the button that opens it. */
+.conv-header__count.is-toggle {
+  border-color: var(--v-gloss-border);
+  background: var(--v-gloss);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.35);
+  color: #eef3f7;
+  cursor: pointer;
+}
+
+.conv-header__count.is-toggle:hover {
+  background: var(--v-gloss-hover);
+}
+
+.conv-header__count.is-toggle[aria-expanded='true'] {
+  background: var(--v-gloss-on);
+}
+
+.conv-header__count.is-toggle:focus-visible {
+  outline: var(--v-focus-outline);
+  outline-offset: -4px;
+}
+
+.conv-main__split {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ═══════════════════════════════════════════════════════════════ Chat ══ */
+
+.conv-chat {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.conv-chat__log {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 18px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.conv-chat__day {
+  flex: none;
+}
+
+.conv-chat__empty {
+  margin: auto;
+  max-width: 360px;
+  color: var(--v-dark-text-muted);
+  text-align: center;
+}
+
+.conv-chat__empty-title {
+  margin: 0 0 6px;
+  color: var(--v-dark-text-strong);
+  font-size: 16px;
+  font-weight: 400;
+}
+
+.conv-msg {
+  display: flex;
+  gap: 10px;
+  min-width: 0;
+}
+
+.conv-msg > .conv-tile {
+  margin-top: 1px;
+}
+
+.conv-msg.is-grouped {
+  margin-top: -8px;
+  padding-left: 42px;
+}
+
+.conv-msg__body {
+  flex: 1;
+  min-width: 0;
+}
+
+.conv-msg__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 8px;
+}
+
+.conv-msg__author {
+  color: var(--v-dark-text-strong);
+  font-weight: 600;
+}
+
+.conv-msg__time {
+  color: var(--v-dark-text-time);
+  font-size: 11px;
+}
+
+.conv-msg__scope {
+  color: var(--v-dark-text-faint);
+  font-size: 11px;
+}
+
+.conv-msg__text {
+  margin: 2px 0 0;
+  line-height: 1.45;
+}
+
+.conv-msg.is-direct .conv-msg__body {
+  padding-left: 8px;
+  border-left: 2px solid var(--v-dark-sel-border);
+}
+
+.conv-msg.is-mention {
+  margin-inline: -6px;
+  padding: 4px 6px;
+  border-radius: 3px;
+  background: rgb(255 196 90 / 0.08);
+  box-shadow: inset 2px 0 0 #e8a33d;
+}
+
+.conv-msg.is-system {
+  display: block;
+  padding-left: 42px;
+  color: var(--v-dark-text-muted);
+}
+
+.conv-msg.is-welcome {
+  margin-left: 42px;
+  padding: 10px 12px;
+  border: 1px solid var(--v-dark-card-border);
+  border-radius: 4px;
+  background: var(--v-dark-card);
+  color: var(--v-dark-text);
+}
+
+.conv-msg__welcome {
+  margin-bottom: 4px;
+  color: var(--v-dark-text-faint);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.conv-msg__attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.conv-attachment {
+  color: var(--v-dark-link);
+}
+
+.conv-attachment.is-loading,
+.conv-attachment.is-error {
+  color: var(--v-dark-text-faint);
+  font-style: italic;
+}
+
+.conv-attachment.is-image img {
+  display: block;
+  max-width: min(320px, 100%);
+  max-height: 240px;
+  border: 1px solid var(--v-dark-card-border);
+  border-radius: 3px;
+}
+
+/* Someone in your channel shares a screen you are not watching. */
+.conv-sharecard {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: 420px;
+  margin-left: 42px;
+  padding: 10px 12px;
+  border: 1px solid var(--v-dark-card-border);
+  border-radius: 4px;
+  background: var(--v-dark-card);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.08);
+}
+
+.conv-sharecard__icon {
+  color: #7fb8f0;
+  stroke-width: 1;
+}
+
+.conv-sharecard__icon rect {
+  fill: #2c4a66;
+}
+
+.conv-sharecard__text {
+  flex: 1;
+  min-width: 0;
+}
+
+.conv-sharecard__title {
+  color: var(--v-dark-text-strong);
+  font-weight: 600;
+}
+
+.conv-sharecard__sub {
+  color: var(--v-dark-text-muted);
+}
+
+/* ═══════════════════════════════════════════════════════════ Composer ══ */
+
+.conv-composer {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 18px 12px;
+  border-top: 1px solid var(--v-dark-line-soft);
+  background: var(--v-dark-composer);
+}
+
+.conv-composer__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.conv-composer__field {
+  flex: 1;
+  height: 26px;
+  padding: 0 8px;
+}
+
+.conv-composer__field > input:disabled {
+  cursor: not-allowed;
+}
+
+.conv-composer__send {
+  height: 26px;
+  flex: none;
+}
+
+/* Send to: #channel / Tree / @user. */
+.conv-target {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 11px;
+}
+
+.conv-target__label {
+  color: var(--v-dark-text-faint);
+}
+
+.conv-target__item,
+.conv-target__clear {
+  height: 18px;
+  margin: 0;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: none;
+  color: var(--v-dark-text-muted);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.conv-target__item {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.conv-target__item:hover,
+.conv-target__clear:hover {
+  border-color: var(--v-dark-hover-border);
+  background: var(--v-dark-hover-bg);
+  color: var(--v-dark-text);
+}
+
+.conv-target__item[aria-checked='true'] {
+  border-color: var(--v-dark-sel-border);
+  background: var(--v-dark-sel-bg);
+  box-shadow: var(--v-dark-sel-shadow);
+  color: #fff;
+}
+
+.conv-target__clear {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 3px;
+}
+
+.conv-target__item:focus-visible,
+.conv-target__clear:focus-visible {
+  outline: var(--v-focus-outline);
+  outline-offset: -2px;
+}
+
+/* ═════════════════════════════════════════════════════════════ Members ══ */
+
+.conv-members {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.conv-members__list {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 6px 6px;
+  overflow: auto;
+}
+
+.conv-member {
+  gap: 10px;
+  padding: 5px 6px;
+  color: var(--v-dark-text);
+  cursor: default;
+}
+
+.conv-member__text {
+  flex: 1;
+  min-width: 0;
+}
+
+.conv-member__name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.conv-member__label {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--v-dark-text-strong);
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.conv-member__you {
+  color: var(--v-dark-text-muted);
+  font-weight: 400;
+}
+
+.conv-member__status {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--v-dark-text-muted);
+  font-size: 11px;
+}
+
+.conv-member__status-text {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.conv-member.is-listener {
+  opacity: 0.8;
+}
+
+/* ═══════════════════════════════════════════════════════════ Voice bar ══ */
+
+.conv-footer {
+  flex: none;
+  height: 78px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+  padding: 0 16px;
+  border-top: 1px solid var(--v-dark-footer-line);
+  background: var(--v-dark-footer);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.18);
+}
+
+.conv-footer__you {
+  flex: 0 1 300px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.conv-footer__text {
+  min-width: 0;
+}
+
+.conv-footer__name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--v-dark-text-strong);
+  font-size: 15px;
+}
+
+.conv-footer__label {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.conv-footer__status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  overflow: hidden;
+  color: var(--v-dark-text-muted);
+  white-space: nowrap;
+}
+
+/* Amber for quality warnings (slow round trip, fallback stream, relay); red when not connected. */
+.conv-footer__status.is-warn {
+  color: #f0c36a;
+}
+
+.conv-footer__status.is-bad {
+  color: #ff8a7a;
+}
+
+.conv-footer__controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  flex: none;
+}
+
+.conv-footer .v-btn,
+.conv-viewer .v-btn,
+.conv-diag .v-btn {
+  --v-btn-icon-size: 30px;
+}
+
+/* A button whose menu or panel is open reads as latched. */
+.conv-footer .v-btn[aria-expanded='true'] {
+  border-color: var(--v-btn-active-border);
+  background: var(--v-btn-active-bg);
+  box-shadow: var(--v-btn-active-shadow);
+}
+
+.conv-foot-btn {
+  height: 30px;
+  min-width: 0;
+  padding: 0 10px;
+}
+
+.conv-footer .conv-glyph:not(.conv-glyph--danger),
+.conv-viewer .conv-glyph,
+.conv-diag .conv-glyph {
+  color: var(--v-dark-icon);
+}
+
+.conv-footer .v-btn[aria-pressed='true'] .conv-glyph {
+  color: #fff;
+}
+
+.conv-sq--rec[aria-pressed='true'] .conv-glyph {
+  color: var(--v-danger-on-dark);
+}
+
+.conv-share {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.conv-share__mode {
+  font-size: 11px;
+  font-weight: 700;
+}
+
+/* A phone has room for one live share button: share audio moves into the mode panel. */
+.share-panel-live-audio {
+  display: none;
+}
+
+@media (max-width: 400px) {
+  .conv-share__audio {
+    display: none;
+  }
+
+  .share-panel-live-audio {
+    display: flex;
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════ Flyouts ══ */
+
+/* A small dark Vista flyout: the share panel (above its button), the volume popover. */
+.conv-flyout {
+  box-sizing: border-box;
+  padding: 12px;
+  border: 1px solid var(--v-gloss-border);
+  border-radius: 4px;
+  background: linear-gradient(#2b3843, #1b2229 64px);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.22),
+    2px 4px 16px rgb(0 0 0 / 0.6);
+  color: var(--v-dark-text);
+  animation: v-menu-in-up var(--v-menu-in);
+}
+
+.conv-flyout__title {
+  margin-bottom: 8px;
+  color: var(--v-dark-text-strong);
+  font-weight: 600;
+}
+
+.conv-flyout__hint {
+  display: block;
+  margin-top: 4px;
+  color: var(--v-dark-text-muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.conv-flyout__title .conv-flyout__hint {
+  display: inline;
+}
+
+.conv-flyout__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.conv-share-panel {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 30;
+  width: 300px;
+}
+
+.conv-share-panel .share-mode {
+  margin: 0 0 10px;
+  padding: 0;
+  border: none;
+  min-width: 0;
+}
+
+.conv-share-panel__audio {
+  margin-top: 8px;
+}
+
+/* The mode: two glossy segments (real radios underneath). */
+.conv-seg {
+  display: flex;
+  border: 1px solid var(--v-gloss-border);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.conv-seg label {
+  position: relative;
+  flex: 1;
+}
+
+.conv-seg label + label {
+  border-left: 1px solid var(--v-gloss-border);
+}
+
+.conv-seg input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.conv-seg span {
+  display: block;
+  padding: 4px 8px;
+  background: var(--v-gloss);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.3);
+  color: #eef3f7;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.conv-seg label:hover span {
+  background: var(--v-gloss-hover);
+}
+
+.conv-seg input:checked + span {
+  background: var(--v-gloss-on);
+  box-shadow: inset 0 2px 4px rgb(0 0 0 / 0.6);
+}
+
+.conv-seg input:focus-visible + span {
+  outline: var(--v-focus-outline);
+  outline-offset: -4px;
+}
+
+/* Local volume (opened from a user's menu, at the pointer). */
+.conv-volume {
+  position: fixed;
+  z-index: 60;
+  width: 240px;
+  animation-name: v-menu-in;
+}
+
+.conv-volume__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.conv-volume__row .v-range {
+  flex: 1;
+  min-width: 0;
+}
+
+.conv-volume__pct,
+.conv-viewer__pct {
+  min-width: 36px;
+  color: var(--v-dark-text-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.conv-volume__mute {
+  margin-right: auto;
+}
+
+/* ═══════════════════════════════════════════════════════ Screen viewer ══ */
+
+.conv-viewer {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: #000;
+}
+
+.conv-viewer.is-fullscreen {
+  height: 100% !important;
+}
+
+.conv-viewer__bar {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-height: 38px;
+  padding: 3px 8px 3px 12px;
+  border-bottom: 1px solid var(--v-dark-line);
+  background: var(--v-dark-header);
+}
+
+.conv-viewer__title {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--v-dark-text-strong);
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.conv-viewer__meta {
+  flex: none;
+  color: var(--v-dark-text-faint);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.conv-viewer__spacer {
+  flex: 1;
+}
+
+.conv-viewer__audio {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.conv-viewer__audio .v-range {
+  width: 110px;
+}
+
+.conv-viewer__stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* The share keeps its aspect ratio inside whatever the split leaves it
+   (out of the flow: sized by the stage, not by its intrinsic ratio). */
+.conv-viewer__canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.conv-viewer__stats {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  max-width: calc(100% - 16px);
+  padding: 4px 8px;
+  border-radius: 3px;
+  background: rgb(11 16 20 / 0.8);
+  color: var(--v-dark-text);
+  font: 11px var(--v-font-mono);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.conv-splitter {
+  position: relative;
+  flex: none;
+  height: 6px;
+  border-bottom: 1px solid var(--v-dark-line);
+  background: var(--v-dark-strip);
+  cursor: row-resize;
+  touch-action: none;
+}
+
+/* A bigger hit area than the 6px it paints. */
+.conv-splitter::before {
+  content: '';
+  position: absolute;
+  inset: -6px 0;
+}
+
+.conv-splitter::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 50%;
+  width: 36px;
+  height: 2px;
+  margin-left: -18px;
+  border-radius: 1px;
+  background: var(--v-dark-text-faint);
+}
+
+.conv-splitter:hover::after,
+.conv-splitter:focus-visible::after {
+  background: var(--v-dark-sel-border);
+}
+
+.conv-splitter:focus-visible {
+  outline: var(--v-focus-outline);
+  outline-offset: -1px;
+}
+
+/* ═══════════════════════════════════════════════════════ Diagnostics ══ */
+
+.conv-diag {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px 4px 12px;
+  border-top: 1px solid var(--v-dark-line-soft);
+  background: var(--v-dark-composer);
+  color: var(--v-dark-text-muted);
+}
+
+.conv-diag__text {
+  flex: 1;
+  min-width: 0;
+  font: 11px var(--v-font-mono);
+  overflow-wrap: anywhere;
+}
+
+/* ═════════════════════════════════════════════════════════ Context menu ══ */
+
+.conv-ctx {
+  position: fixed;
+  z-index: 70;
+  min-width: 200px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+}
+
+.conv-ctx__danger .v-menu__label {
+  color: var(--v-danger-on-dark);
+}
+
+.conv-ctx__danger:focus .v-menu__label {
+  color: #fff;
+}
+
+/* ════════════════════════════════════════════════════════════ Toasts ══ */
+
+/* Vista notification balloons, bottom centre above the voice bar (dialog
+   footers keep their buttons at the edges; the middle covers nothing). */
+.conv-toasts {
+  position: fixed;
+  bottom: 110px;
+  left: 50%;
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(400px, calc(100vw - 32px));
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.conv-toasts__stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.conv-toasts__stack:empty {
+  display: none;
+}
+
+.conv-toast {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 8px 9px 10px;
+  border: 1px solid #767676;
+  border-radius: 4px;
+  background: linear-gradient(#fff, #e4e5f0);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.4);
+  color: #000;
+  line-height: 1.4;
+  pointer-events: auto;
+  animation: v-menu-in-up 0.15s ease-out;
+}
+
+.conv-toast__glyph {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #cfe8ff, #2c7bd0 60%, #134b8c);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.conv-toast.is-error .conv-toast__glyph {
+  background: radial-gradient(circle at 35% 30%, #ffc4b8, #d8341b 60%, #8a1404);
+}
+
+.conv-toast.is-success .conv-toast__glyph {
+  background: radial-gradient(circle at 35% 30%, #d6f7cc, #2e9e2b 60%, #176015);
+}
+
+.conv-toast__text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.conv-toast__close {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: none;
+  color: #444;
+  font: 14px/1 var(--v-font);
+  cursor: pointer;
+}
+
+.conv-toast__close:hover {
+  border-color: #3c7fb1;
+  background: linear-gradient(#eaf6fd, #a7d9f5);
+}
+
+.conv-toast__close:focus-visible {
+  outline: 1px dotted #000;
+}
+
+/* ═════════════════════════════════════════════════════════ Responsive ══ */
+
+@container conv (max-width: 1100px) {
+  .conv:not(.conv--pinned) .conv-pane--right {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 6;
+    box-shadow: -8px 0 24px rgb(0 0 0 / 0.55);
+    transform: translateX(105%);
+    visibility: hidden;
+    transition:
+      transform var(--v-drawer-time) var(--v-drawer-ease),
+      visibility var(--v-drawer-time);
+  }
+
+  .conv:not(.conv--pinned) .conv-pane--right.is-open {
+    transform: none;
+    visibility: visible;
+  }
+}
+
+@container conv (max-width: 860px) {
+  .conv-pane--left,
+  .conv-pane--right {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    z-index: 6;
+    visibility: hidden;
+    transition:
+      transform var(--v-drawer-time) var(--v-drawer-ease),
+      visibility var(--v-drawer-time);
+  }
+
+  .conv-pane--left {
+    left: 0;
+    box-shadow: 8px 0 24px rgb(0 0 0 / 0.55);
+    transform: translateX(-105%);
+  }
+
+  .conv-pane--right {
+    right: 0;
+    box-shadow: -8px 0 24px rgb(0 0 0 / 0.55);
+    transform: translateX(105%);
+  }
+
+  .conv-pane.is-open {
+    transform: none;
+    visibility: visible;
+  }
+
+  /* Icon-only commands; the names stay for screen readers. */
+  .conv-lbl {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+
+  .conv-foot-btn:not(.conv-share__mode) {
+    width: 30px;
+    padding: 0;
+  }
+
+  .conv-footer .v-menu-anchor .conv-foot-btn {
+    width: auto;
+    padding: 0 6px;
+    gap: 3px;
+  }
+
+  .conv-header__topic,
+  .conv-footer__status-long {
+    display: none;
+  }
+
+  .conv-footer {
+    gap: 10px;
+    padding: 0 12px;
+  }
+
+  .conv-footer__you {
+    gap: 10px;
+  }
+}
+
+@container conv (max-width: 560px) {
+  .conv-chat__log,
+  .conv-header,
+  .conv-composer {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+
+  .conv-footer__controls {
+    gap: 4px;
+  }
+}
+
+/* ═════════════════════════════════════════════════════ Reduced motion ══ */
+
+@media (prefers-reduced-motion: reduce) {
+  .conv-pane,
+  .conv-scrim,
+  .conv-flyout,
+  .conv-toast {
+    transition-duration: 0s !important;
+    animation: none !important;
+  }
+}
+
+:root[data-reduce-motion] :is(.conv-pane, .conv-scrim, .conv-flyout, .conv-toast) {
+  transition-duration: 0s !important;
+  animation: none !important;
+}

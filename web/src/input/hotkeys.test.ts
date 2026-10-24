@@ -97,6 +97,25 @@ describe('hotkeys', () => {
     ])
   })
 
+  it('a latched target (Whisper menu) takes normal talk without opening the mic; a held binding still wins', () => {
+    const { hk, sent } = setup({ bindings: [{ id: 2, key: 'KeyF' }] })
+    hk.latch(5)
+    hk.keydown(key('Space'))
+    hk.keydown(key('KeyF'))
+    hk.keyup(key('KeyF'))
+    hk.keyup(key('Space'))
+    hk.releaseAll()
+    hk.latch(0)
+    expect(sent).toEqual([
+      { pttDown: false, target: 5 },
+      { pttDown: true, target: 5 },
+      { pttDown: true, target: 2 },
+      { pttDown: true, target: 5 },
+      { pttDown: false, target: 5 },
+      { pttDown: false, target: 0 },
+    ])
+  })
+
   it('a binding on M takes precedence over mute', () => {
     const { hk, sent, actions } = setup({ bindings: [{ id: 1, key: 'KeyM' }] })
     hk.keydown(key('KeyM'))

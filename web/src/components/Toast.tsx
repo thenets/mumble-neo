@@ -94,12 +94,12 @@ function ToastView({ item }: { item: ToastItem }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [item.id])
   return (
-    <div className={`toast is-${item.kind}`} onMouseEnter={stop} onMouseLeave={start} onFocus={stop} onBlur={start}>
-      <span className="toast-glyph" aria-hidden="true">
+    <div className={`conv-toast is-${item.kind}`} data-toast={item.kind} onMouseEnter={stop} onMouseLeave={start} onFocus={stop} onBlur={start}>
+      <span className="conv-toast__glyph" aria-hidden="true">
         {item.kind === 'error' ? '!' : item.kind === 'success' ? '✓' : 'i'}
       </span>
-      <span className="toast-text">{item.message}</span>
-      <button type="button" className="toast-close" aria-label="Dismiss notification" onClick={() => dismissToast(item.id)}>
+      <span className="conv-toast__text">{item.message}</span>
+      <button type="button" className="conv-toast__close" aria-label="Dismiss notification" onClick={() => dismissToast(item.id)}>
         ×
       </button>
     </div>
@@ -109,13 +109,13 @@ function ToastView({ item }: { item: ToastItem }) {
 export function ToastHost() {
   const list = useSyncExternalStore(subscribe, get, get)
   return createPortal(
-    <div className="toast-region" data-modal-keep="">
-      <div aria-live="assertive" aria-relevant="additions" className="toast-stack">
+    <div className="v-light conv-toasts" data-modal-keep="">
+      <div aria-live="assertive" aria-relevant="additions" className="conv-toasts__stack">
         {list.filter((t) => t.kind === 'error').map((t) => (
           <ToastView key={t.id} item={t} />
         ))}
       </div>
-      <div aria-live="polite" aria-relevant="additions" className="toast-stack">
+      <div aria-live="polite" aria-relevant="additions" className="conv-toasts__stack">
         {list.filter((t) => t.kind !== 'error').map((t) => (
           <ToastView key={t.id} item={t} />
         ))}

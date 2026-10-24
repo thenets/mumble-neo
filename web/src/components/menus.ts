@@ -95,14 +95,7 @@ export function channelMenu(engine: AppEngine, channel: ChannelId): MenuItem[] {
     },
     { label: 'Access control…', disabled: !write, onSelect: () => openDialog({ kind: 'acl', channelId: channel }) },
     ...(isRoot
-      ? [
-          SEP,
-          { label: 'Server info…', onSelect: () => openDialog({ kind: 'serverInfo' }) },
-          ...(can(s, ROOT_CHANNEL, Perm.Ban) ? [{ label: 'Ban list…', onSelect: () => openDialog({ kind: 'banList' }) }] : []),
-          ...(can(s, ROOT_CHANNEL, Perm.Register)
-            ? [{ label: 'Registered users…', onSelect: () => openDialog({ kind: 'registeredUsers' }) }]
-            : []),
-        ]
+      ? [SEP, ...serverItems(engine)]
       : [
           SEP,
           {
@@ -112,6 +105,21 @@ export function channelMenu(engine: AppEngine, channel: ChannelId): MenuItem[] {
             onSelect: () => void run(engine, { type: 'channelRemove', channel }),
           },
         ]),
+  ]
+}
+
+/**
+ * The server's own dialogs, as far as your permissions go: Server info,
+ * Registered users (Register), Ban list (Ban). The root channel's context
+ * menu and the command bar's Server menu both list them.
+ */
+export function serverItems(engine: AppEngine): MenuItem[] {
+  ensurePermissions(engine, ROOT_CHANNEL)
+  const s = appStore.get()
+  return [
+    { label: 'Server info…', onSelect: () => openDialog({ kind: 'serverInfo' }) },
+    ...(can(s, ROOT_CHANNEL, Perm.Register) ? [{ label: 'Registered users…', onSelect: () => openDialog({ kind: 'registeredUsers' }) }] : []),
+    ...(can(s, ROOT_CHANNEL, Perm.Ban) ? [{ label: 'Ban list…', onSelect: () => openDialog({ kind: 'banList' }) }] : []),
   ]
 }
 

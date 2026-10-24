@@ -1,15 +1,15 @@
 // The LIVE badge on a user who shares their screen, in the channel tree and
-// the member list. Accent, not green: green means speaking and nothing else
-// (DESIGN.md), and the badge is an action, Watch, where the sharer is in your
-// channel and this browser can decode VP9. Anywhere else it is a plain tag
-// that says why it cannot be watched.
+// the member list: the glossy red-orange Vista pill (.v-live). Not green:
+// green means speaking and nothing else. The badge is an action, Watch,
+// where the sharer is in your channel and this browser can decode VP9.
+// Anywhere else it is a plain tag that says why it cannot be watched.
 
 import type { User } from '../contracts/domain'
 import { useApp } from '../state/app'
 import { useEngine } from '../state/engine'
 import { startWatching, stopWatching, useShareSupport, watchBlocker } from '../state/share'
 import { useUi } from '../state/ui'
-import { Icon } from './icons'
+import { ScreenGlyph } from '../vista/icons'
 
 export function ShareBadge({ user, own }: { user: User; own: boolean }) {
   const engine = useEngine()
@@ -24,14 +24,18 @@ export function ShareBadge({ user, own }: { user: User; own: boolean }) {
 
   if (own || blocked) {
     return (
-      <span className={`live-badge is-static${own ? ' is-own' : ''}`} title={own ? `You are sharing your screen${how}` : `Sharing their screen${how}${audio}. ${blocked}`}>
+      <span
+        className={`live-badge v-live conv-live is-static${own ? ' is-own' : ''}`}
+        title={own ? `You are sharing your screen${how}` : `Sharing their screen${how}${audio}. ${blocked}`}
+      >
+        <ScreenGlyph />
         LIVE
       </span>
     )
   }
   return (
     <button
-      className={`live-badge${watching ? ' is-watching' : ''}`}
+      className={`live-badge v-live conv-live${watching ? ' is-watching' : ''}`}
       type="button"
       data-share-badge={user.session}
       aria-pressed={watching}
@@ -44,7 +48,7 @@ export function ShareBadge({ user, own }: { user: User; own: boolean }) {
       }}
       onKeyDown={(e) => e.stopPropagation()}
     >
-      <Icon name="screen" size={12} />
+      <ScreenGlyph />
       LIVE
     </button>
   )

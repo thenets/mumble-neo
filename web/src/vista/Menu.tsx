@@ -12,6 +12,8 @@
 // Space activate, Escape closes back to the button and Tab closes and moves
 // on. A click outside closes it. Plain items close the menu when chosen;
 // checkbox and radio items keep it open (closeOnSelect to change that).
+// A note is a line of muted text inside the menu ("Hold a target's key to
+// talk only to it"): not an item, skipped by the keyboard.
 
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import { CheckMark, RadioDot } from './icons'
@@ -30,9 +32,10 @@ export type MenuEntry =
   | (EntryBase & { kind: 'checkbox'; checked: boolean; onChange: (checked: boolean) => void })
   | (EntryBase & { kind: 'radio'; checked: boolean; onSelect: () => void })
   | { kind: 'separator' }
+  | { kind: 'note'; label: string }
 
-type Actionable = Exclude<MenuEntry, { kind: 'separator' }>
-const actionable = (e: MenuEntry): e is Actionable => e.kind !== 'separator'
+type Actionable = Exclude<MenuEntry, { kind: 'separator' } | { kind: 'note' }>
+const actionable = (e: MenuEntry): e is Actionable => e.kind !== 'separator' && e.kind !== 'note'
 
 export interface MenuTriggerProps {
   ref: (el: HTMLElement | null) => void
@@ -185,6 +188,13 @@ export function Menu({ trigger, items, label, theme, placement = 'down', align =
           onKeyDown={onMenuKeyDown}
         >
           {items.map((entry, k) => {
+            if (entry.kind === 'note') {
+              return (
+                <div key={`note-${k}`} role="presentation" className="v-menu__note">
+                  {entry.label}
+                </div>
+              )
+            }
             if (!actionable(entry)) return <div key={`sep-${k}`} role="separator" className="v-menu__sep" />
             const i = ++n
             const role = entry.kind === 'checkbox' ? 'menuitemcheckbox' : entry.kind === 'radio' ? 'menuitemradio' : 'menuitem'

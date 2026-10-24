@@ -149,7 +149,7 @@ async function main() {
     const me = p.name
     return until(async () => (await users(p)).find((u) => u.name === me)?.channel === id, 8000)
   }
-  const menuItem = (p, text) => p.page.locator('.context-menu [role=menuitem]', { hasText: text }).first()
+  const menuItem = (p, text) => p.page.locator('[data-context-menu] [role=menuitem]', { hasText: text }).first()
 
   const MODE_LABEL = { quality: 'High quality', fast: 'Fast' }
   /** Share through the UI: the Share screen button, the mode, Share audio, Choose screen. */
@@ -161,7 +161,7 @@ async function main() {
     const box = panel.locator('input[type=checkbox]')
     if (audio) await box.check()
     else await box.uncheck()
-    await panel.locator('.button-primary').click()
+    await panel.locator('[data-share-primary]').click()
     return until(async () => (await share(p))?.local?.phase === 'live', 10000)
   }
   /** The mode switch of a live share: the mode button, the segment, Done. Resolves with the new local state once live in it. */
@@ -175,7 +175,7 @@ async function main() {
       const x = (await share(p))?.local
       return x?.phase === 'live' && x.mode === mode && x.shareId !== before ? x : null
     }, 10000, 100)
-    await panel.locator('.button-primary').click().catch(() => undefined)
+    await panel.locator('[data-share-primary]').click().catch(() => undefined)
     return l
   }
   /** The viewer's pacing numbers, one line. */
@@ -451,7 +451,7 @@ async function main() {
     h.check(`C sees A's LIVE tag in the channel tree`, await until(async () => (await tag.count()) === 1, 5000))
     h.check('…which is not a Watch button and says why', (await tag.evaluate((el) => el.tagName)) === 'SPAN' && /join their channel/i.test((await tag.getAttribute('title')) ?? ''), (await tag.getAttribute('title')) ?? '')
     await c.page.locator(`.rail .tree-user[data-session="${cA}"]`).first().click({ button: 'right' })
-    await c.page.waitForSelector('.context-menu', { timeout: 5000 }).catch(() => undefined)
+    await c.page.waitForSelector('[data-context-menu]', { timeout: 5000 }).catch(() => undefined)
     h.check(`…and A's menu offers no Watch screen`, (await menuItem(c, 'Watch screen').count()) === 0)
     await c.page.keyboard.press('Escape')
     const r = await c.page.evaluate((s) => window.__mumbleNeo.share.watch(s), cA)

@@ -16,7 +16,8 @@ import { useEngine } from '../state/engine'
 import { stopWatching, useShareStats } from '../state/share'
 import { setUi, uiStore, useUi, VIEWER_SPLIT_RANGE } from '../state/ui'
 import { shareVolumes, volumeKey } from '../settings/localVolumes'
-import { Icon } from './icons'
+import { LiveBadge } from '../vista'
+import { Glyph } from './convIcons'
 
 /** Canvases already handed to the engine (StrictMode runs the attach effect twice). */
 const transferred = new WeakSet<HTMLCanvasElement>()
@@ -62,27 +63,25 @@ function Viewer({ session }: { session: SessionId }) {
   return (
     <>
       <section
-        className={`viewer${full ? ' is-fullscreen' : ''}`}
+        className={`viewer conv-viewer${full ? ' is-fullscreen' : ''}`}
         ref={root}
         aria-label={name}
         style={{ height: `${split * 100}%` }}
         data-viewer-session={session}
       >
-        <div className="viewer-bar">
-          <span className="live-badge is-static" aria-hidden="true">
-            LIVE
-          </span>
-          <span className="viewer-title" title={name}>
+        <div className="viewer-bar conv-viewer__bar">
+          <LiveBadge decorative />
+          <span className="conv-viewer__title" title={name}>
             {name}
           </span>
-          <span className="viewer-meta">
+          <span className="conv-viewer__meta">
             {share.width}×{share.height}
           </span>
-          <span className="spacer" />
+          <span className="conv-viewer__spacer" />
           {hasAudioTrack ? (
-            <div className="viewer-audio" role="group" aria-label="Screen audio">
+            <div className="conv-viewer__audio" role="group" aria-label="Screen audio">
               <button
-                className={`control${v.muted ? ' is-on' : ''}`}
+                className="v-btn v-btn--icon conv-sq"
                 type="button"
                 data-viewer-mute
                 aria-pressed={v.muted}
@@ -92,10 +91,10 @@ function Viewer({ session }: { session: SessionId }) {
                 }
                 onClick={() => shareVolumes.set(key, { muted: !v.muted })}
               >
-                <Icon name={v.muted || !share.hasAudio ? 'speaker-off' : 'speaker'} size={18} />
+                <Glyph name={v.muted || !share.hasAudio ? 'speaker-off' : 'speaker'} />
               </button>
               <input
-                className="slider viewer-volume"
+                className="v-range viewer-volume"
                 type="range"
                 min={0}
                 max={200}
@@ -103,18 +102,17 @@ function Viewer({ session }: { session: SessionId }) {
                 value={pct}
                 aria-label="Screen audio volume"
                 aria-valuetext={`${pct}%`}
-                style={{ ['--fill' as string]: `${pct / 2}%` }}
                 onChange={(e) => shareVolumes.set(key, { volume: Number(e.currentTarget.value) / 100 })}
               />
-              <span className="slider-value">{pct}%</span>
+              <span className="conv-viewer__pct">{pct}%</span>
             </div>
           ) : (
-            <span className="viewer-meta" title="This share was started without audio">
+            <span className="conv-viewer__meta" title="This share was started without audio">
               no audio
             </span>
           )}
           <button
-            className="control"
+            className="v-btn v-btn--icon conv-sq"
             type="button"
             data-viewer-fullscreen
             aria-pressed={full}
@@ -122,20 +120,20 @@ function Viewer({ session }: { session: SessionId }) {
             title={full ? 'Leave full screen (Esc)' : 'Full screen'}
             onClick={toggleFull}
           >
-            <Icon name={full ? 'shrink' : 'expand'} size={18} />
+            <Glyph name={full ? 'shrink' : 'expand'} />
           </button>
           <button
-            className="control"
+            className="v-btn v-btn--icon conv-sq"
             type="button"
             data-viewer-close
             aria-label="Stop watching"
             title="Stop watching"
             onClick={() => stopWatching(engine)}
           >
-            <Icon name="close" size={18} />
+            <Glyph name="close" />
           </button>
         </div>
-        <div className="viewer-stage" onDoubleClick={toggleFull}>
+        <div className="conv-viewer__stage" onDoubleClick={toggleFull}>
           <ShareCanvas key={`${session}:${epoch}`} session={session} label={name} />
           {diagnostics ? <StatsOverlay stats={stats} /> : null}
         </div>
@@ -154,7 +152,7 @@ function ShareCanvas({ session, label }: { session: SessionId; label: string }) 
     transferred.add(c)
     engine.attachShareCanvas(session, c)
   }, [engine, session])
-  return <canvas className="viewer-canvas" ref={ref} role="img" aria-label={label} />
+  return <canvas className="viewer-canvas conv-viewer__canvas" ref={ref} role="img" aria-label={label} />
 }
 
 export function formatBitrate(bps: number): string {
@@ -163,7 +161,7 @@ export function formatBitrate(bps: number): string {
 
 function StatsOverlay({ stats }: { stats: ShareStats | null }) {
   return (
-    <div className="viewer-stats" data-viewer-stats>
+    <div className="viewer-stats conv-viewer__stats" data-viewer-stats>
       {stats ? (
         <>
           <span>{Math.round(stats.fps)} fps</span>
@@ -209,7 +207,7 @@ function Splitter({ split }: { split: number }) {
   const pct = Math.round(split * 100)
   return (
     <div
-      className="viewer-splitter"
+      className="viewer-splitter conv-splitter"
       role="separator"
       aria-orientation="horizontal"
       aria-label="Resize the screen viewer"

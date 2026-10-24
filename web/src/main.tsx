@@ -9,6 +9,7 @@ import './vista/index.css'
 // Screen areas, after the primitives they build on.
 import './components/join.css'
 import './components/dialogs/dialogs.css'
+import './components/conversation.css'
 import { Wallpaper } from './vista'
 
 const root = document.getElementById('root')

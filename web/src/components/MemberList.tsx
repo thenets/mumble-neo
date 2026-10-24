@@ -1,6 +1,10 @@
 // The member list: who is in your channel, talkers first (who is speaking
-// is what a voice user scans for), then whoever listens in. Below 1100px the
-// panel becomes a drawer rather than disappearing.
+// is what a voice user scans for), then whoever listens in. Each member is a
+// tile: the avatar with the speaking ring and, while they share their
+// screen, the LIVE corner badge; the name with the LIVE pill (Watch); a status
+// line with the voice orb (grey, green while speaking); a red mic when muted.
+// Click picks the member (the Whisper menu offers "Whisper to" them); the
+// context menu has the rest. Below 1100px the pane becomes a drawer.
 
 import { memo } from 'react'
 import type { User } from '../contracts/domain'
@@ -10,6 +14,7 @@ import { useEngine } from '../state/engine'
 import { shallowArray } from '../state/store'
 import { useTalking, useTalkingAll } from '../state/talking'
 import { compareUsers } from '../state/tree'
+import { selectUser, useUi } from '../state/ui'
 import { Avatar } from './Avatar'
 import { UserStateIcons } from './ChannelTree'
 import { userMenu } from './menus'
@@ -18,7 +23,6 @@ import { useLongPress } from './useLongPress'
 
 export function MemberList() {
   const channelId = useApp((s) => selfUser(s)?.channel ?? null)
-  const channelName = useApp((s) => (channelId === null ? '' : (s.channels.get(channelId)?.name ?? '')))
   const here = useApp(
     (s) => [...s.users.values()].filter((u) => u.channel === channelId).sort(compareUsers),
     shallowArray,
@@ -28,53 +32,58 @@ export function MemberList() {
     shallowArray,
   )
   const talking = useTalkingAll()
-  const loud = here.filter((u) => talking.has(u.session))
-  const quiet = here.filter((u) => !talking.has(u.session))
+  const ordered = [...here.filter((u) => talking.has(u.session)), ...here.filter((u) => !talking.has(u.session))]
 
   return (
-    <aside className="members" aria-label="Members">
-      {loud.length > 0 ? (
-        <>
-          <div className="member-group-label">Speaking — {loud.length}</div>
-          {loud.map((u) => (
-            <MemberRow key={u.session} user={u} />
-          ))}
-        </>
-      ) : null}
-      <div className="member-group-label">
-        {channelName || 'Channel'} — {quiet.length}
+    <aside className="conv-members members" aria-label="Members">
+      <h2 className="conv-pane__title">In this channel</h2>
+      <div className="conv-members__list">
+        {ordered.map((u) => (
+          <MemberRow key={u.session} user={u} />
+        ))}
+        {here.length === 0 ? <div className="conv-members__empty">Nobody here yet</div> : null}
+        {listeners.length > 0 ? (
+          <>
+            <h3 className="v-group-head conv-members__group">Listening — {listeners.length}</h3>
+            {listeners.map((u) => (
+              <MemberRow key={u.session} user={u} listener />
+            ))}
+          </>
+        ) : null}
       </div>
-      {quiet.map((u) => (
-        <MemberRow key={u.session} user={u} />
-      ))}
-      {here.length === 0 ? <div className="member is-empty">Nobody here yet</div> : null}
-      {listeners.length > 0 ? (
-        <>
-          <div className="member-group-label">Listening — {listeners.length}</div>
-          {listeners.map((u) => (
-            <MemberRow key={u.session} user={u} listener />
-          ))}
-        </>
-      ) : null}
     </aside>
   )
 }
 
-const MemberRow = memo(function MemberRow({ user, listener }: { user: User; listener?: boolean }) {
+/** The status line under a member's name. */
+export function memberStatus(u: User, speaking: boolean, listener: boolean): string {
+  const sharing = u.screenShare ? ' · sharing screen' : ''
+  if (u.deaf || u.selfDeaf) return `${u.deaf ? 'Deafened by the server' : 'Deafened'}${sharing}`
+  if (u.mute) return `Muted by the server${sharing}`
+  if (u.selfMute) return `Muted${sharing}`
+  if (u.suppress) return `Suppressed${sharing}`
+  if (speaking) return `Speaking${sharing}`
+  if (listener) return 'Listening in'
+  return u.screenShare ? 'Sharing screen' : 'Not speaking'
+}
+
+const MemberRow = memo(function MemberRow({ user, listener = false }: { user: User; listener?: boolean }) {
   const engine = useEngine()
   const own = useApp((s) => s.session === user.session)
   const speaking = useTalking(user.session) !== null
+  const selected = useUi((s) => s.selectedUser === user.session)
   const deaf = user.deaf || user.selfDeaf
   const muted = user.mute || user.selfMute
   const menu = (p: { clientX: number; clientY: number; preventDefault?: () => void }) =>
     showContextMenu(p, () => userMenu(engine, user.session, { x: p.clientX, y: p.clientY }))
   const longPress = useLongPress(menu)
-  const cls = ['member']
+  const cls = ['member', 'v-row', 'conv-member']
   if (deaf) cls.push('is-deafened')
   else if (muted || user.suppress) cls.push('is-muted')
   if (speaking) cls.push('is-speaking')
   if (own) cls.push('is-self')
   if (listener) cls.push('is-listener')
+  if (selected) cls.push('is-selected')
 
   return (
     <div
@@ -82,42 +91,40 @@ const MemberRow = memo(function MemberRow({ user, listener }: { user: User; list
       data-member-session={user.session}
       title={user.comment || user.name}
       tabIndex={0}
+      aria-current={selected || undefined}
+      onClick={() => selectUser(user.session)}
       onContextMenu={(e) => menu(e)}
       onKeyDown={(e) => {
         if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
           const r = e.currentTarget.getBoundingClientRect()
           menu({ clientX: r.left + 24, clientY: r.bottom, preventDefault: () => e.preventDefault() })
+        } else if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) {
+          e.preventDefault()
+          selectUser(user.session)
         }
       }}
       {...longPress}
     >
-      <Avatar
-        name={user.name}
-        session={user.session}
-        avatarHash={user.avatarHash}
-        speaking={speaking}
-        badge={deaf ? 'deafened' : muted ? 'muted' : user.suppress ? 'suppressed' : null}
-        own={own}
-      />
-      <span className="member-name">
-        {user.name}
-        {own ? <span className="member-you"> (you)</span> : null}
-      </span>
-      {user.suppress && !deaf && !muted ? (
-        <span className="member-tag" title="Suppressed: no Speak permission here, or a moderator suppressed them">
-          suppressed
-        </span>
-      ) : null}
-      {user.recording ? (
-        <span className="member-tag" title="Recording this conversation">
-          REC
-        </span>
-      ) : null}
-      <ShareBadge user={user} own={own} />
-      <UserStateIcons
-        user={{ ...user, selfMute: false, selfDeaf: false, mute: false, deaf: false, suppress: false, recording: false }}
-        own={own}
-      />
+      <Avatar name={user.name} session={user.session} avatarHash={user.avatarHash} speaking={speaking} live={Boolean(user.screenShare)} />
+      <div className="conv-member__text">
+        <div className="conv-member__name">
+          <span className="conv-member__label">
+            {user.name}
+            {own ? <span className="conv-member__you"> (you)</span> : null}
+          </span>
+          <ShareBadge user={user} own={own} />
+          {user.recording ? (
+            <span className="conv-tag" title="Recording this conversation">
+              REC
+            </span>
+          ) : null}
+        </div>
+        <div className="conv-member__status">
+          <span className={`v-orb v-orb--voice${speaking ? ' is-speaking' : ''}`} aria-hidden="true" />
+          <span className="conv-member__status-text">{memberStatus(user, speaking, listener)}</span>
+        </div>
+      </div>
+      <UserStateIcons user={{ ...user, recording: false }} />
     </div>
   )
 })

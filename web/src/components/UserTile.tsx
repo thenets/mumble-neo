@@ -1,24 +1,29 @@
-// The voice bar: who you are, what the connection is doing, and the four
-// controls you actually need (automatic audio, mic, headphones, power) plus settings.
-// Mute and deafen are latched buttons, because a toggle whose state you
-// cannot see is a toggle you get wrong; deafening implies muting.
+// The voice bar, the conversation window's footer: you (your avatar with
+// the speaking border, your name, the connection line), then the controls
+// you actually need: Mute and Deafen (square, icon-only, latched), the
+// Auto-enhance menu (input / output), REC where the server allows it, screen
+// sharing, and Disconnect. A toggle whose state you cannot see is a toggle
+// you get wrong, so mute and deafen are latched buttons; deafening implies
+// muting.
 //
-// Screen sharing sits beside REC and works like it: a latched button, shown
-// while the server allows sharing. Starting opens a small panel with the
-// Share audio checkbox and the mode (High quality / Fast, a segmented
-// control), both remembered, and the button whose click opens the browser's
-// screen picker; while live, a second latched button turns share audio on and
-// off, and a text button names the mode ("HQ" / "Fast") and opens the same
-// panel to switch it (the share restarts; viewers keep watching). Below
-// 400px there is no room for both live buttons: the share audio button gives
-// way and its switch moves into that panel. A button that cannot act stays
-// focusable (aria-disabled) and says why in its tooltip.
+// Screen sharing works like REC: a latched button, shown while the server
+// allows sharing (the command bar has a second one; both go through
+// useShareCommand). Starting opens a small panel with the Share audio
+// checkbox and the mode (High quality / Fast, a segmented control), both
+// remembered, and the button whose click opens the browser's screen picker;
+// while live, a second latched button turns share audio on and off, and a
+// text button names the mode ("HQ" / "Fast") and opens the same panel to
+// switch it (the share restarts; viewers keep watching). Below 400px there
+// is no room for both live buttons: the share audio button gives way and its
+// switch moves into that panel. A button that cannot act stays focusable
+// (aria-disabled) and says why in its tooltip.
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef } from 'react'
 import type { User } from '../contracts/domain'
 import type { ConnectionStatus, EngineStats, ShareMode, TransmitState, TransportPath } from '../contracts/engine'
 import { selfUser, useApp } from '../state/app'
 import { useEngine } from '../state/engine'
+import type { AppEngine } from '../engineFactory'
 import { setRecording, useLocalRecording } from '../state/recording'
 import {
   SHARE_MODE_INFO,
@@ -32,12 +37,14 @@ import {
   useShareSupport,
 } from '../state/share'
 import { useStats } from '../state/stats'
+import { createStore, useStore } from '../state/store'
 import { useTalking } from '../state/talking'
-import { setUi } from '../state/ui'
+import { AUTO_ENHANCE_KEY } from '../settings/autoEnhance'
 import { setSetting } from '../settings/store'
 import { useSetting } from '../settings/useSettings'
+import { Caret, Menu } from '../vista'
 import { Avatar } from './Avatar'
-import { Icon } from './icons'
+import { Glyph } from './convIcons'
 
 /** RTT above this is shown as a quality warning (amber). */
 export const RTT_WARN_MS = 250
@@ -102,6 +109,7 @@ export function UserTile({ listenOnly }: { listenOnly: boolean }) {
   const status = useApp((s) => s.status)
   const stats = useStats()
   const audioAuto = useSetting('audioAuto')
+  const outputAuto = useSetting('outputAuto')
   const speaking = useTalking(self?.session ?? -1) !== null
   const allowRecording = useApp((s) => s.config?.allowRecording ?? false)
   const recordingFile = useLocalRecording()
@@ -114,35 +122,34 @@ export function UserTile({ listenOnly }: { listenOnly: boolean }) {
   const tail = rest.join(' · ')
 
   return (
-    <div className="user-tile">
-      <div className="user-tile-identity" title={st.detail || 'Connection details'}>
+    <footer className="conv-footer user-tile" aria-label="Your voice">
+      <div className="conv-footer__you" title={st.detail || 'Connection details'}>
         <Avatar
           name={self.name}
           session={self.session}
           avatarHash={self.avatarHash}
-          speaking={speaking}
-          badge={deaf ? 'deafened' : muted ? 'muted' : self.suppress ? 'suppressed' : null}
-          own
+          speaking={speaking && !muted}
+          live={Boolean(self.screenShare)}
           size="large"
         />
-        <div className="user-tile-text">
-          <div className="user-tile-name">
-            {self.name}
+        <div className="conv-footer__text">
+          <div className="conv-footer__name">
+            <span className="conv-footer__label">{self.name}</span>
             {self.mute ? (
-              <span className="member-tag is-own" title="A moderator muted you">
+              <span className="conv-tag is-own" title="A moderator muted you">
                 server muted
               </span>
             ) : self.suppress ? (
-              <span className="member-tag is-own" title="You cannot speak in this channel (no Speak permission, or a moderator suppressed you)">
+              <span className="conv-tag is-own" title="You cannot speak in this channel (no Speak permission, or a moderator suppressed you)">
                 suppressed
               </span>
             ) : null}
           </div>
-          <div className={`user-tile-sub is-${st.tone}`} title={st.detail}>
-            <span className={`dot is-${st.tone}`} aria-hidden="true" />
+          <div className={`conv-footer__status user-tile-sub is-${st.tone}`} title={st.detail}>
+            <span className={`v-orb ${st.tone === 'ok' ? 'v-orb--on' : st.tone === 'warn' ? 'v-orb--away' : 'v-orb--busy'}`} aria-hidden="true" />
             {tail ? (
               <>
-                <span className="tile-sub-long">{head} · </span>
+                <span className="conv-footer__status-long">{head} · </span>
                 {tail}
               </>
             ) : (
@@ -152,22 +159,57 @@ export function UserTile({ listenOnly }: { listenOnly: boolean }) {
         </div>
       </div>
 
-      <div className="controls">
-        <button className="control" type="button" onClick={() => setUi({ view: 'settings' })} title="Settings" aria-label="Settings">
-          <Icon name="gear" size={18} />
+      <div className="conv-footer__controls">
+        <button
+          className="v-btn v-btn--icon conv-sq conv-sq--toggle"
+          type="button"
+          onClick={() => engine.setTransmit(toggleMute(self))}
+          aria-pressed={muted}
+          aria-label="Mute"
+          title={muted ? 'Unmute (M)' : 'Mute (M)'}
+        >
+          <Glyph name={muted ? 'mic-off' : 'mic'} />
         </button>
         <button
-          className={`control control-text${audioAuto ? ' is-on' : ''}`}
+          className="v-btn v-btn--icon conv-sq conv-sq--toggle"
           type="button"
-          onClick={() => setSetting('audioAuto', !audioAuto)}
-          title={audioAuto ? 'Automatic audio: on (volume, noise removal and mic threshold)' : 'Automatic audio: off'}
-          aria-pressed={audioAuto}
+          onClick={() => engine.setTransmit(toggleDeaf(self))}
+          aria-pressed={deaf}
+          aria-label="Deafen"
+          title={deaf ? 'Undeafen (D)' : 'Deafen (D)'}
         >
-          Auto
+          <Glyph name={deaf ? 'headphones-off' : 'headphones'} />
         </button>
+        <Menu
+          label="Auto-enhance"
+          placement="up"
+          trigger={(p) => (
+            <button className="v-btn conv-foot-btn" type="button" title="Auto-enhance: automatic noise removal and levels" {...p}>
+              <Glyph name="enhance" />
+              <span className="conv-lbl">Auto-enhance</span>
+              <Caret />
+            </button>
+          )}
+          items={[
+            {
+              kind: 'checkbox',
+              label: 'Input',
+              hint: 'your microphone',
+              checked: audioAuto,
+              onChange: (on) => setSetting(AUTO_ENHANCE_KEY.input, on),
+            },
+            {
+              kind: 'checkbox',
+              label: 'Output',
+              hint: 'what you hear',
+              checked: outputAuto,
+              onChange: (on) => setSetting(AUTO_ENHANCE_KEY.output, on),
+            },
+          ]}
+        />
         {allowRecording || self.recording ? (
           <button
-            className={`control${self.recording ? ' is-on' : ''}`}
+            className="v-btn v-btn--icon conv-sq conv-sq--rec"
             type="button"
             onClick={() => void setRecording(engine, !self.recording)}
             aria-pressed={self.recording}
@@ -178,86 +220,107 @@ export function UserTile({ listenOnly }: { listenOnly: boolean }) {
                 : 'Record: everyone sees a REC flag next to your name'
             }
           >
-            <Icon name="rec" size={18} />
+            <Glyph name="rec" />
           </button>
         ) : null}
         <ShareControls self={self} />
-        <button
-          className={`control${muted ? ' is-on is-on-danger' : ''}`}
-          type="button"
-          onClick={() => engine.setTransmit(toggleMute(self))}
-          aria-pressed={muted}
-          title={muted ? 'Unmute (M)' : 'Mute (M)'}
-        >
-          <Icon name={muted ? 'mic-off' : 'mic'} size={18} />
-        </button>
-        <button
-          className={`control${deaf ? ' is-on is-on-danger' : ''}`}
-          type="button"
-          onClick={() => engine.setTransmit(toggleDeaf(self))}
-          aria-pressed={deaf}
-          title={deaf ? 'Undeafen (D)' : 'Deafen (D)'}
-        >
-          <Icon name={deaf ? 'headphones-off' : 'headphones'} size={18} />
-        </button>
-        <button className="control is-danger" type="button" onClick={() => engine.disconnect()} title="Disconnect" aria-label="Disconnect">
-          <Icon name="power" size={18} />
+        <button className="v-btn conv-foot-btn" type="button" onClick={() => engine.disconnect()} title="Disconnect" aria-label="Disconnect">
+          <Glyph name="power" className="conv-glyph--danger" />
+          <span className="conv-lbl">Disconnect</span>
         </button>
       </div>
-    </div>
+    </footer>
   )
 }
 
-function ShareControls({ self }: { self: User }) {
+/** Which share panel is open ('start': before a share; 'live': the mode switch), shared by both share buttons. */
+const sharePanelStore = createStore<'start' | 'live' | null>(null)
+const setPanel = (next: 'start' | 'live' | null | ((p: 'start' | 'live' | null) => 'start' | 'live' | null)) => sharePanelStore.set(next)
+
+/** The share buttons that open the start panel (focus returns to the first of them). */
+const SHARE_OPENERS = '[data-share-toggle], [data-share-command]'
+
+export interface ShareCommand {
+  /** False while the server does not allow sharing (and you are not sharing). */
+  visible: boolean
+  /** Sharing, or starting to. */
+  pressed: boolean
+  /** Why it cannot start now, or null. */
+  blocked: string | null
+  title: string
+  onClick: () => void
+}
+
+/** The Share screen button's state and action: start (opens the panel), cancel, or stop. */
+export function useShareCommand(): ShareCommand {
   const engine = useEngine()
+  const self = useApp(selfUser)
   const local = useLocalShare()
   const support = useShareSupport()
   const enabled = useApp((s) => s.config?.screenShare.enabled ?? false)
   const blocked = useApp((s) => shareBlocker(s, support))
-  const shareAudio = useSetting('shareAudio')
-  const shareMode = useSetting('shareMode')
-  /** 'start': before a share; 'live': the mode switch of a live share. */
-  const [panel, setPanel] = useState<'start' | 'live' | null>(null)
   const own = ownShare(local, self)
-  // A live share that is restarting (a mode switch, a reconnect) keeps its mode button.
-  const wasLive = useRef(false)
-  if (own.phase === 'live') wasLive.current = true
-  else if (own.phase === 'idle') wasLive.current = false
-  if (!enabled && own.phase === 'idle') return null
-  const liveMode: ShareMode | null = own.phase === 'live' ? own.mode : wasLive.current ? shareMode : null
-
   const title =
     own.phase === 'live'
       ? 'Stop sharing your screen'
       : own.phase === 'starting'
         ? 'Starting your screen share… (click to cancel)'
         : (blocked ?? 'Share your screen with this channel')
-  const onClick = () => {
-    if (own.phase !== 'idle') {
-      setPanel(null)
-      stopSharing(engine)
-    } else if (!blocked) setPanel((v) => (v === 'start' ? null : 'start'))
+  return {
+    visible: enabled || own.phase !== 'idle',
+    pressed: own.phase !== 'idle',
+    blocked: own.phase === 'idle' ? blocked : null,
+    title,
+    onClick: () => shareClick(engine, own.phase !== 'idle', blocked),
   }
+}
+
+function shareClick(engine: AppEngine, active: boolean, blocked: string | null): void {
+  if (active) {
+    setPanel(null)
+    stopSharing(engine)
+  } else if (!blocked) setPanel((v) => (v === 'start' ? null : 'start'))
+}
+
+function ShareControls({ self }: { self: User }) {
+  const engine = useEngine()
+  const local = useLocalShare()
+  const cmd = useShareCommand()
+  const shareAudio = useSetting('shareAudio')
+  const shareMode = useSetting('shareMode')
+  const panel = useStore(sharePanelStore, (p) => p)
+  const own = ownShare(local, self)
+  // A live share that is restarting (a mode switch, a reconnect) keeps its mode button.
+  const wasLive = useRef(false)
+  if (own.phase === 'live') wasLive.current = true
+  else if (own.phase === 'idle') wasLive.current = false
+  // A panel left open when the share ends (or never could start) goes with it.
+  useEffect(() => {
+    if (panel === 'live' && own.phase === 'idle') setPanel(null)
+  }, [panel, own.phase])
+  if (!cmd.visible) return null
+  const liveMode: ShareMode | null = own.phase === 'live' ? own.mode : wasLive.current ? shareMode : null
 
   return (
-    <div className="share-controls">
+    <div className="conv-share share-controls">
       <button
-        className={`control${own.phase !== 'idle' ? ' is-on' : ''}`}
+        className="v-btn conv-foot-btn"
         type="button"
         data-share-toggle
-        onClick={onClick}
-        aria-pressed={own.phase !== 'idle'}
-        aria-disabled={own.phase === 'idle' && blocked !== null ? true : undefined}
+        onClick={cmd.onClick}
+        aria-pressed={cmd.pressed}
+        aria-disabled={cmd.blocked !== null ? true : undefined}
         aria-busy={own.phase === 'starting' || undefined}
         aria-expanded={own.phase === 'idle' ? panel === 'start' : undefined}
         aria-label="Share screen"
-        title={title}
+        title={cmd.title}
       >
-        <Icon name="screen" size={18} />
+        <Glyph name="screen" />
+        <span className="conv-lbl">Share screen</span>
       </button>
       {own.phase === 'live' ? (
         <button
-          className={`control${own.hasAudio ? ' is-on' : ''}`}
+          className="v-btn v-btn--icon conv-sq conv-share__audio"
           type="button"
           data-share-audio
           aria-pressed={own.hasAudio}
@@ -274,12 +337,12 @@ function ShareControls({ self }: { self: User }) {
             if (own.audioCaptured) void setSharingAudio(engine, !own.hasAudio)
           }}
         >
-          <Icon name={own.hasAudio ? 'speaker' : 'speaker-off'} size={18} />
+          <Glyph name={own.hasAudio ? 'speaker' : 'speaker-off'} />
         </button>
       ) : null}
       {liveMode ? (
         <button
-          className={`control control-text share-mode-control${panel === 'live' ? ' is-on' : ''}`}
+          className="v-btn conv-foot-btn conv-share__mode"
           type="button"
           data-share-mode={liveMode}
           aria-expanded={panel === 'live'}
@@ -290,7 +353,7 @@ function ShareControls({ self }: { self: User }) {
           {SHARE_MODE_INFO[liveMode].short}
         </button>
       ) : null}
-      {panel === 'start' && own.phase === 'idle' && !blocked ? (
+      {panel === 'start' && own.phase === 'idle' && !cmd.blocked ? (
         <SharePanel
           shareAudio={shareAudio}
           mode={shareMode}
@@ -341,7 +404,7 @@ export function SharePanel({ live = false, shareAudio = false, mode, onMode, onC
   const ref = useRef<HTMLDivElement>(null)
   const close = useRef(onClose)
   close.current = onClose
-  const opener = live ? '[data-share-mode]' : '[data-share-toggle]'
+  const opener = live ? '[data-share-mode]' : SHARE_OPENERS
 
   useEffect(() => {
     const onClose = () => close.current()
@@ -350,25 +413,33 @@ export function SharePanel({ live = false, shareAudio = false, mode, onMode, onC
       if (ref.current && !ref.current.contains(t) && !t.closest?.(opener)) onClose()
     }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
+      if (e.key !== 'Escape' || e.defaultPrevented) return
+      // Taken (capture phase): an open drawer underneath stays open.
+      e.preventDefault()
       onClose()
       document.querySelector<HTMLElement>(opener)?.focus()
     }
     window.addEventListener('pointerdown', onDown, true)
-    window.addEventListener('keydown', onKey)
-    ref.current?.querySelector<HTMLElement>(live ? 'input:checked' : '.button-primary')?.focus()
+    window.addEventListener('keydown', onKey, true)
+    ref.current?.querySelector<HTMLElement>(live ? 'input:checked' : '[data-share-primary]')?.focus()
     return () => {
       window.removeEventListener('pointerdown', onDown, true)
-      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('keydown', onKey, true)
     }
   }, [live, opener])
 
   return (
-    <div className="share-panel" ref={ref} role="dialog" aria-label={live ? 'Share mode' : 'Share your screen'} data-share-panel={live ? 'live' : 'start'}>
-      <div className="share-panel-title">{live ? 'Share mode' : 'Share your screen'}</div>
+    <div
+      className="conv-flyout conv-share-panel share-panel"
+      ref={ref}
+      role="dialog"
+      aria-label={live ? 'Share mode' : 'Share your screen'}
+      data-share-panel={live ? 'live' : 'start'}
+    >
+      <div className="conv-flyout__title">{live ? 'Share mode' : 'Share your screen'}</div>
       <fieldset className="share-mode">
         <legend className="sr-only">Share mode</legend>
-        <div className="share-mode-track">
+        <div className="conv-seg">
           {MODES.map((m) => (
             <label key={m} title={SHARE_MODE_INFO[m].hint}>
               <input type="radio" name="share-mode" value={m} checked={mode === m} onChange={() => onMode(m)} />
@@ -376,13 +447,13 @@ export function SharePanel({ live = false, shareAudio = false, mode, onMode, onC
             </label>
           ))}
         </div>
-        <span className="share-panel-hint" data-share-mode-hint>
+        <span className="conv-flyout__hint" data-share-mode-hint>
           {SHARE_MODE_INFO[mode].hint}
           {live ? ' Switching restarts the share; viewers keep watching.' : ''}
         </span>
       </fieldset>
       {live && liveAudio ? (
-        <label className="checkbox share-panel-audio share-panel-live-audio">
+        <label className="v-check v-check--top conv-share-panel__audio share-panel-live-audio">
           <input
             type="checkbox"
             checked={liveAudio.on}
@@ -391,32 +462,32 @@ export function SharePanel({ live = false, shareAudio = false, mode, onMode, onC
           />
           <span>
             Share audio
-            <span className="share-panel-hint">
+            <span className="conv-flyout__hint">
               {liveAudio.captured ? 'Sent to viewers while checked.' : 'This share was started without audio: stop and share again to add it.'}
             </span>
           </span>
         </label>
       ) : null}
       {live ? null : (
-        <label className="checkbox share-panel-audio">
+        <label className="v-check v-check--top conv-share-panel__audio">
           <input type="checkbox" checked={shareAudio} onChange={(e) => setSetting('shareAudio', e.currentTarget.checked)} />
           <span>
             Share audio
-            <span className="share-panel-hint">The tab’s or the system’s sound, where the browser offers it. Can be paused while sharing.</span>
+            <span className="conv-flyout__hint">The tab’s or the system’s sound, where the browser offers it. Can be paused while sharing.</span>
           </span>
         </label>
       )}
-      <div className="share-panel-actions">
+      <div className="conv-flyout__actions">
         {live ? (
-          <button className="button-primary" type="button" onClick={onClose}>
+          <button className="v-btn v-btn--default" type="button" data-share-primary onClick={onClose}>
             Done
           </button>
         ) : (
           <>
-            <button className="button-quiet" type="button" onClick={onClose}>
+            <button className="v-btn" type="button" onClick={onClose}>
               Cancel
             </button>
-            <button className="button-primary" type="button" onClick={onStart}>
+            <button className="v-btn v-btn--default" type="button" data-share-primary onClick={onStart}>
               Choose screen…
             </button>
           </>
