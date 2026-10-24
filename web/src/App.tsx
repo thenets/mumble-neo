@@ -270,20 +270,20 @@ function Diagnostics() {
  */
 const MAXIMIZED_KEY = 'mumble-neo:window:maximized'
 
-/** Whether the conversation window fills the browser, remembered in this browser (best effort). */
+/** Whether the conversation window fills the browser: yes by default; restoring it is remembered in this browser (best effort). */
 function useMaximized(): [boolean, (on: boolean) => void] {
   const [on, setOn] = useState(() => {
     try {
-      return localStorage.getItem(MAXIMIZED_KEY) === '1'
+      return localStorage.getItem(MAXIMIZED_KEY) !== '0'
     } catch {
-      return false
+      return true
     }
   })
   const set = useCallback((next: boolean) => {
     setOn(next)
     try {
-      if (next) localStorage.setItem(MAXIMIZED_KEY, '1')
-      else localStorage.removeItem(MAXIMIZED_KEY)
+      if (next) localStorage.removeItem(MAXIMIZED_KEY)
+      else localStorage.setItem(MAXIMIZED_KEY, '0')
     } catch {
       // Private mode or blocked storage: the choice just doesn't outlive the page.
     }
