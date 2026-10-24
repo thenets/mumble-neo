@@ -1024,7 +1024,14 @@ button.conv-live:focus-visible {
   white-space: nowrap;
 }
 
-/* Amber for quality warnings (slow round trip, fallback stream, relay); red when not connected. */
+.conv-footer__status-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Amber for quality warnings (slow round trip, fallback stream, relay); red when not connected.
+   While connected the line names your role and channel: only its orb takes the tone. */
 .conv-footer__status.is-warn {
   color: #f0c36a;
 }

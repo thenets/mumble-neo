@@ -73,7 +73,7 @@ async function main() {
     const banner = await p.page.waitForSelector('.listen-only', { timeout: 10000 }).then((e) => e.innerText()).catch(() => '')
     h.check('the listen-only banner explains why nobody will hear you', /listen only/i.test(banner), banner.replace(/\s+/g, ' ').slice(0, 80))
     const tile = await p.page.locator('.user-tile-sub').innerText().catch(() => '')
-    h.check('the voice bar says listen only', /listen only/i.test(tile), tile.replace(/\s+/g, ' '))
+    h.check('the voice bar says listen only', /^listen only · /i.test(tile.trim()), tile.replace(/\s+/g, ' '))
   }
 
   await h.finish('unsupported browsers are told what is missing.')

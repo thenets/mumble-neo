@@ -1,5 +1,6 @@
 // The voice bar, the conversation window's footer: you (your avatar with
-// the speaking border, your name, the connection line), then the controls
+// the speaking border, your name, and under it your role and channel, its
+// orb and tooltip carrying the connection's health), then the controls
 // you actually need: Mute and Deafen (square, icon-only, latched), the
 // Auto-enhance menu (input / output), REC where the server allows it, screen
 // sharing, and Disconnect. A toggle whose state you cannot see is a toggle
@@ -19,9 +20,9 @@
 // (aria-disabled) and says why in its tooltip.
 
 import { useEffect, useRef } from 'react'
-import type { User } from '../contracts/domain'
+import { ROOT_CHANNEL, type User } from '../contracts/domain'
 import type { ConnectionStatus, EngineStats, ShareMode, TransmitState, TransportPath } from '../contracts/engine'
-import { selfUser, useApp } from '../state/app'
+import { permissionKnown, selfUser, useApp } from '../state/app'
 import { useEngine } from '../state/engine'
 import type { AppEngine } from '../engineFactory'
 import { setRecording, useLocalRecording } from '../state/recording'
@@ -36,6 +37,7 @@ import {
   useLocalShare,
   useShareSupport,
 } from '../state/share'
+import { roleOf, type Role } from '../state/role'
 import { useStats } from '../state/stats'
 import { createStore, useStore } from '../state/store'
 import { useTalking } from '../state/talking'
@@ -45,6 +47,7 @@ import { useSetting } from '../settings/useSettings'
 import { Caret, DockItem, Menu } from '../vista'
 import { Avatar } from './Avatar'
 import { Glyph } from './convIcons'
+import { ensurePermissions } from './menus'
 
 /** RTT above this is shown as a quality warning (amber). */
 export const RTT_WARN_MS = 250
@@ -94,6 +97,22 @@ export function tileStatus(status: ConnectionStatus, stats: EngineStats | null, 
   }
 }
 
+/**
+ * The line under your name while connected: "Admin · Lobby", "Moderator ·
+ * Squad A", or just "Lobby" for everyone else; listen-only says so first.
+ * Null otherwise: then the line shows the connection state (tileStatus).
+ */
+export function selfLine(status: ConnectionStatus, listenOnly: boolean, role: Role | null, channel: string): string | null {
+  if (status.phase !== 'connected') return null
+  return [...(listenOnly ? ['Listen only'] : []), ...(role ? [role] : []), channel].join(' · ')
+}
+
+/** The full connection state for a tooltip: "Connected · 18 ms. QUIC: sent …". */
+export function statusTitle(st: TileStatus): string {
+  const label = st.label.charAt(0).toUpperCase() + st.label.slice(1)
+  return st.detail ? `${label}. ${st.detail}` : label
+}
+
 /** Flips self-mute only; deafen is left as it is. */
 export function toggleMute(u: Pick<User, 'selfMute'>): TransmitState {
   return { selfMute: !u.selfMute }
@@ -114,17 +133,36 @@ export function UserTile({ listenOnly }: { listenOnly: boolean }) {
   const speaking = useTalking(self?.session ?? -1) !== null
   const allowRecording = useApp((s) => s.config?.allowRecording ?? false)
   const recordingFile = useLocalRecording()
+  const channelId = self?.channel ?? ROOT_CHANNEL
+  const role = useApp((s) => roleOf(s, channelId))
+  const serverName = useApp((s) => s.config?.serverName || 'Mumble Neo')
+  // The root reads as the server's name, as in the channel tree.
+  const channelName = useApp((s) => {
+    const ch = s.channels.get(channelId)
+    return !ch || ch.parent === null ? serverName : ch.name || 'Unnamed'
+  })
+  const connected = status.phase === 'connected'
+  const rootKnown = useApp((s) => permissionKnown(s, ROOT_CHANNEL))
+  const channelKnown = useApp((s) => permissionKnown(s, channelId))
+  // The role needs both masks; menus only ask for them when they open.
+  useEffect(() => {
+    if (!connected) return
+    ensurePermissions(engine, ROOT_CHANNEL)
+    ensurePermissions(engine, channelId)
+  }, [engine, connected, channelId, rootKnown, channelKnown])
   if (!self) return null
 
   const muted = self.selfMute
   const deaf = self.selfDeaf
   const st = tileStatus(status, stats, listenOnly)
+  const title = statusTitle(st)
+  const line = selfLine(status, listenOnly, role, channelName)
   const [head, ...rest] = st.label.split(' · ')
   const tail = rest.join(' · ')
 
   return (
     <footer className="conv-footer user-tile" aria-label="Your voice">
-      <div className="conv-footer__you" title={st.detail || 'Connection details'}>
+      <div className="conv-footer__you" title={title}>
         <Avatar
           name={self.name}
           session={self.session}
@@ -146,9 +184,11 @@ export function UserTile({ listenOnly }: { listenOnly: boolean }) {
               </span>
             ) : null}
           </div>
-          <div className={`conv-footer__status user-tile-sub is-${st.tone}`} title={st.detail}>
+          <div className={`conv-footer__status user-tile-sub${line === null ? ` is-${st.tone}` : ''}`} title={title}>
             <span className={`v-orb ${st.tone === 'ok' ? 'v-orb--on' : st.tone === 'warn' ? 'v-orb--away' : 'v-orb--busy'}`} aria-hidden="true" />
-            {tail ? (
+            {line !== null ? (
+              <span className="conv-footer__status-text">{line}</span>
+            ) : tail ? (
               <>
                 <span className="conv-footer__status-long">{head} · </span>
                 {tail}

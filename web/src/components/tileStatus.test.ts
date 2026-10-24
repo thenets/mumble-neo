@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { EngineStats } from '../contracts/engine'
-import { pathLabel, tileStatus, toggleDeaf, toggleMute } from './UserTile'
+import { pathLabel, selfLine, statusTitle, tileStatus, toggleDeaf, toggleMute } from './UserTile'
 
 const stats = (over: Partial<EngineStats> = {}): EngineStats => ({
   transport: 'quic',
@@ -36,6 +36,26 @@ describe('the connection line names the path', () => {
   it('labels', () => {
     expect(pathLabel('quic')).toBe('QUIC')
     expect(pathLabel('relay')).toBe('Relay (TCP)')
+  })
+})
+
+describe('the line under your name', () => {
+  it('names your role and channel while connected', () => {
+    expect(selfLine(connected, false, 'Admin', 'Lobby')).toBe('Admin · Lobby')
+    expect(selfLine(connected, false, 'Moderator', 'Squad A')).toBe('Moderator · Squad A')
+    expect(selfLine(connected, false, null, 'Lobby')).toBe('Lobby')
+    expect(selfLine(connected, true, null, 'Lobby')).toBe('Listen only · Lobby')
+    expect(selfLine(connected, true, 'Admin', 'Lobby')).toBe('Listen only · Admin · Lobby')
+  })
+
+  it('leaves the connection state to tileStatus otherwise', () => {
+    expect(selfLine({ phase: 'reconnecting', attempt: 2, lastError: { code: 'x', message: 'gone' } } as never, false, 'Admin', 'Lobby')).toBeNull()
+    expect(selfLine({ phase: 'idle' } as never, false, null, 'Lobby')).toBeNull()
+  })
+
+  it('its tooltip carries the connection state and detail', () => {
+    expect(statusTitle(tileStatus(connected, stats(), false))).toMatch(/^Connected · 18 ms\. QUIC: sent 1/)
+    expect(statusTitle({ label: 'not connected', detail: '', tone: 'bad' })).toBe('Not connected')
   })
 })
 

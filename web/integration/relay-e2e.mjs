@@ -268,9 +268,9 @@ async function main() {
   }
   /** The status line under your name and its tooltip. */
   const statusLine = async (peer) => {
-    const el = peer.page.locator('.user-tile-sub').first()
+    const el = peer.page.locator('.conv-conn').first()
     await peer.page
-      .waitForFunction(() => /^connected ·/.test(document.querySelector('.user-tile-sub')?.textContent?.trim() ?? ''), null, { timeout: 10000 })
+      .waitForFunction(() => /^Connected · (Relay|.*\d+ ms)/.test(document.querySelector('.conv-conn')?.textContent?.trim() ?? ''), null, { timeout: 10000 })
       .catch(() => undefined)
     return { text: ((await el.textContent().catch(() => '')) ?? '').replace(/\s+/g, ' ').trim(), title: (await el.getAttribute('title').catch(() => '')) ?? '' }
   }
@@ -289,10 +289,10 @@ async function main() {
   const checkUi = async (peer, path) => {
     const s = await statusLine(peer)
     if (path === 'relay') {
-      h.check(`${peer.name}'s status line says relay`, /^connected · relay/.test(s.text), JSON.stringify(s.text))
+      h.check(`${peer.name}'s status line says relay`, /^Connected · Relay \(TCP\)/.test(s.text), JSON.stringify(s.text))
       h.check(`${peer.name}'s status tooltip starts "Relay (TCP)"`, s.title.startsWith('Relay (TCP)'), JSON.stringify(s.title.slice(0, 60)))
     } else {
-      h.check(`${peer.name}'s status line is plain (QUIC)`, /^connected · \d+ ms/.test(s.text), JSON.stringify(s.text))
+      h.check(`${peer.name}'s status line is plain (QUIC)`, /^Connected · QUIC · \d+ ms/.test(s.text), JSON.stringify(s.text))
       h.check(`${peer.name}'s status tooltip starts "QUIC"`, s.title.startsWith('QUIC'), JSON.stringify(s.title.slice(0, 60)))
     }
   }
