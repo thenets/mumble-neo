@@ -45,6 +45,7 @@ import { join as pathJoin } from 'node:path'
 import { deflateSync } from 'node:zlib'
 
 import { Harness, fillJoin, parseArgs, RUN, serverCtl, sleep } from './harness.mjs'
+import { checkServerSawCiphertext, e2eeStats, sessionOf } from './e2ee-checks.mjs'
 
 const args = { ...parseArgs(), voices: ['alice', 'bob'] }
 
@@ -399,6 +400,11 @@ async function main() {
     const r = await h.seesAll(alice, [bob.name])
     h.check(`${alice.name} sees ${bob.name}`, r.ok)
     await hearBoth(alice, bob)
+    // End-to-end encrypted on the relay too: the WebSocket (and any proxy
+    // terminating TLS in front of it) carries the same ciphertext.
+    const be = await e2eeStats(bob)
+    h.check(`${bob.name} (relay) opened ${alice.name}'s frames, none failed authentication`, be && be.framesOpened > 0 && be.authFailed === 0, be ? `opened ${be.framesOpened}` : 'no stats')
+    await checkServerSawCiphertext(h, alice, bob, await sessionOf(alice, bob.name), { label: 'voice over the relay' })
     await checkUi(alice, 'quic')
     await checkUi(bob, 'relay')
     const st = await settingsTransport(alice)

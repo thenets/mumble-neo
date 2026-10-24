@@ -12,7 +12,8 @@ import (
 )
 
 // VoiceTapEnv names a file the server appends every relayed voice and share
-// audio body to, one line each: "<sender session> <body hex>". It is a test
+// audio body to (the c->s datagram, header included), one line each:
+// "<sender session> <body hex>". It is a test
 // hook for the browser suites, which use it to prove that what the server
 // relays is not readable audio (docs/e2ee.md); it is not a flag and is never
 // set in production. The file holds at most voiceTapMax lines.

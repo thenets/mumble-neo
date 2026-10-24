@@ -44,6 +44,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { Harness, parseArgs, RUN, serverCtl, sleep } from './harness.mjs'
+import { checkServerSawCiphertext, e2eeStats } from './e2ee-checks.mjs'
 
 const args = parseArgs()
 const TOKEN = process.env.E2E_ADMIN_TOKEN ?? ''
@@ -339,6 +340,10 @@ async function main() {
   const sa2 = (await share(b))?.audio?.[aS]
   h.check('…its frames keep decoding', (sa2?.framesDecoded ?? 0) > (sa1?.framesDecoded ?? 0) && (sa1?.framesDecoded ?? 0) > 0, `${sa1?.framesDecoded} -> ${sa2?.framesDecoded}`)
   h.check(`A (self-muted) is never shown talking on B's side while share audio plays`, !(await everTalking(b, aS)))
+  // Share audio is end-to-end encrypted on its own stream (docs/e2ee.md).
+  const be = await e2eeStats(b)
+  h.check('B opened the share audio, none failed authentication', be && be.framesOpened > 0 && be.authFailed === 0, be ? `opened ${be.framesOpened}` : 'no stats')
+  await checkServerSawCiphertext(h, b, { name: aName, signature: [TONE_HZ] }, aS, { label: 'share audio', type: 2 })
   const lb = await letterbox(b)
   h.check('the picture is letterboxed (whole, centred, 16:9), not cropped or stretched', lb.ok, lb.detail)
   // Fast, the default mode: 30 fps on the frame clock, paced on the viewer.

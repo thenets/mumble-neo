@@ -22,6 +22,7 @@
  * Usage: E2E_TARGET=default-voice-e2e.mjs web/integration/run.sh (make e2e-default)
  */
 import { Harness, parseArgs, RUN, sleep } from './harness.mjs'
+import { e2eeStats } from './e2ee-checks.mjs'
 
 const args = { ...parseArgs(), voices: ['alice', 'carol'] }
 
@@ -102,6 +103,8 @@ async function main() {
   const hook = await alice.hook()
   const decoded = Object.values(hook?.speakers ?? {}).reduce((n, s) => n + s.framesDecoded, 0)
   h.check(`${alice.name} decoded carol's frames`, decoded > 0, `${decoded} frames, ${hook?.stats?.datagramsRecv} datagrams`)
+  const e = await e2eeStats(alice)
+  h.check(`…every one of them decrypted and authenticated (end-to-end encrypted)`, e && e.framesOpened > 0 && e.authFailed === 0 && e.replayed === 0, e ? `opened ${e.framesOpened}, keys ${e.keysReceived}` : 'no stats')
 
   console.log('\n  silence is still a claim the app has to earn')
   await h.setMuted(carol, true)
