@@ -1,5 +1,7 @@
 /**
- * The connection line under your name in the voice bar (.user-tile-sub).
+ * The connection card at the foot of the channel rail (.conv-conn), and the
+ * line under your name in the voice bar (.user-tile-sub): your channel (no
+ * role for a plain guest), its tooltip carrying the connection state.
  *
  * Once the page has stats it must say what they say: "connected" while the
  * debug hook reports a live session, never "connecting…", and never a
@@ -25,29 +27,38 @@ async function main() {
   await h.statsFlowing(p, 15000)
   await sleep(1500)
 
-  const tile = () => p.page.locator('.user-tile-sub').innerText().then((t) => t.replace(/\s+/g, ' ').trim()).catch(() => '')
+  const tile = () => p.page.locator('.conv-conn').innerText().then((t) => t.replace(/\s+/g, ' ').trim()).catch(() => '')
   const stats = await p.stats()
   const line = await tile()
-  console.log(`   stats.connected=${stats?.connected}, tile reads ${JSON.stringify(line)}`)
-  const want = stats?.connected ? /^connected/ : /^not connected/
+  console.log(`   stats.connected=${stats?.connected}, card reads ${JSON.stringify(line)}`)
+  const want = stats?.connected ? /^connected/i : /^not connected/i
   h.check('the connection line reflects the stats', !/connecting/.test(line) && want.test(line), line)
-  h.check('the connection line does not repeat itself', !/^(.+) · \1$/.test(line), line)
+  h.check('the connection line does not repeat itself', !/^(.+) · \1$/i.test(line), line)
+
+  const here = ((await p.page.locator('[aria-current=location] .channel-name').first().innerText().catch(() => '')) ?? '').trim()
+  const sub = p.page.locator('.user-tile-sub')
+  const subText = ((await sub.innerText().catch(() => '')) ?? '').replace(/\s+/g, ' ').trim()
+  h.check('the voice bar names your channel, no role for a guest', here !== '' && subText === here, `${JSON.stringify(subText)} vs ${JSON.stringify(here)}`)
+  const subTitle = (await sub.getAttribute('title').catch(() => '')) ?? ''
+  h.check('its tooltip carries the connection state', /^Connected/.test(subTitle), JSON.stringify(subTitle.slice(0, 60)))
 
   const ctl = serverCtl()
   if (ctl) {
     console.log('\n  the server goes away')
     ctl('kill')
     const gone = await p.page
-      .waitForFunction(() => /reconnecting|not connected/.test(document.querySelector('.user-tile-sub')?.textContent ?? ''), null, { timeout: 30000 })
+      .waitForFunction(() => /reconnecting|not connected/i.test(document.querySelector('.conv-conn')?.textContent ?? ''), null, { timeout: 30000 })
       .then(() => true)
       .catch(() => false)
     h.check('the line stops saying connected once the server is gone', gone, await tile())
+    const subGone = ((await sub.innerText().catch(() => '')) ?? '').replace(/\s+/g, ' ').trim()
+    h.check('the voice bar shows the connection state instead of your channel', /reconnecting|not connected/.test(subGone), subGone)
     const hook = await p.hook()
     h.check('the debug hook agrees', hook?.phase !== 'connected' && hook?.stats?.connected === false, `phase=${hook?.phase} connected=${hook?.stats?.connected}`)
 
     ctl('start')
     const back = await p.page
-      .waitForFunction(() => /^connected/.test(document.querySelector('.user-tile-sub')?.textContent?.trim() ?? ''), null, { timeout: 45000 })
+      .waitForFunction(() => /^connected/i.test(document.querySelector('.conv-conn')?.textContent?.trim() ?? ''), null, { timeout: 45000 })
       .then(() => true)
       .catch(() => false)
     h.check('it reads connected again once the server is back', back, await tile())

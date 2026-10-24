@@ -97,6 +97,14 @@ async function main() {
   }
   const channelRow = (p, id) => p.page.locator(`[data-channel-id="${id}"] > .channel-row`).first()
   const dialog = (p) => p.page.locator('[role=dialog]').last()
+  /** The line under your name in the voice bar, once it reads `want` (the role arrives with the permissions). */
+  const footerLine = async (p, want) => {
+    await p.page
+      .waitForFunction((w) => document.querySelector('.user-tile-sub')?.textContent?.trim() === w, want, { timeout: 10000 })
+      .catch(() => undefined)
+    return ((await p.page.locator('.user-tile-sub').first().textContent().catch(() => '')) ?? '').trim()
+  }
+  const hereName = async (p) => ((await p.page.locator('[aria-current=location] .channel-name').first().textContent().catch(() => '')) ?? '').trim()
   const userByName = (p, name) => p.page.evaluate((n) => window.mumbleNeo?.getUsers().find((u) => u.name === n) ?? null, name)
 
   // 1.
@@ -114,6 +122,11 @@ async function main() {
     await a.page.keyboard.press('Escape')
     return { ok: ban === 1 }
   })) && adminOk
+  {
+    const want = `Admin · ${await hereName(a)}`
+    const got = await footerLine(a, want)
+    h.check('A\'s voice bar reads "Admin · <channel>"', got === want, `${JSON.stringify(got)} vs ${JSON.stringify(want)}`)
+  }
 
   // 2.
   console.log('\n  A creates a channel')
@@ -177,6 +190,13 @@ async function main() {
       const me = await userByName(a, adminName)
       return { ok: me?.channel === channelId, detail: `A in channel ${me?.channel}` }
     })
+    const got = await footerLine(a, `Admin · ${chName}`)
+    h.check('A\'s voice bar follows A into the new channel', got === `Admin · ${chName}`, JSON.stringify(got))
+  }
+  {
+    const want = await hereName(b)
+    const got = await footerLine(b, want)
+    h.check('B\'s voice bar names B\'s channel and no role', want !== '' && got === want, `${JSON.stringify(got)} vs ${JSON.stringify(want)}`)
   }
 
   // 5.
