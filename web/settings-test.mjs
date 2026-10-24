@@ -80,7 +80,7 @@ try {
   await tocItem('Identity').click()
   await page.waitForTimeout(300)
   const fingerprint = (await page.locator('#section-identity .set-value').first().innerText().catch(() => '')).trim()
-  check('Identity shows this browser\'s fingerprint', /^[0-9a-f]{64}$/.test(fingerprint), fingerprint.slice(0, 16))
+  check('Identity shows this browser\'s fingerprint', /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(fingerprint), fingerprint.slice(0, 23))
 
   // 3. A preference survives a reload, which is the whole point of the store.
   await tocItem('Appearance').click()

@@ -13,6 +13,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { dbToFraction, LEVEL_MAX_DB, LEVEL_MIN_DB } from '../audio/gate'
 import { keyLabel } from '../input/hotkeys'
+import { formatFingerprint } from '../net/identity'
 import { AUTO_ENHANCE_KEY, autoEnhanceOf } from '../settings/autoEnhance'
 import {
   forgetPasswords,
@@ -657,7 +658,7 @@ function IdentitySection() {
           hint="SHA-256 of your public key. Registration, bans and admin rights attach to it. The private key never leaves this browser."
         >
           <span className="set-value set-value--mono set-value--wrap" id="set-fp">
-            {fingerprint ?? '—'}
+            {fingerprint ? formatFingerprint(fingerprint) : '—'}
           </span>
           {fingerprint && navigator.clipboard ? (
             <button
