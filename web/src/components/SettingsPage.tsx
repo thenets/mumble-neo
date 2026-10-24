@@ -176,6 +176,7 @@ export function SettingsPage() {
       clientClassName={`set-client${touch ? ' v-touch' : ''}`}
       onClose={close}
       captionLabels={{ close: 'Close settings' }}
+      captionsDisabled={['min', 'max']}
       toolbar={
         <>
           <button type="button" className="set-back" onClick={close} aria-label="Back to conversation" title="Back to conversation">

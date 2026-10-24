@@ -383,7 +383,6 @@ export function JoinScreen(props: Props) {
             </div>
           </div>
           <h1>Mumble Neo</h1>
-          <p>Pick a name and talk.</p>
         </header>
         <form className="join-pform" noValidate aria-busy={busy} onSubmit={submit} inert={details}>
           {nameRow}
@@ -393,7 +392,6 @@ export function JoinScreen(props: Props) {
           {advancedToggle}
           {advancedFields}
           {notes}
-          <span className="join-pspacer" />
           <button className="v-btn v-btn--blue v-btn--touch join-pconnect" type="submit" disabled={busy || !canSubmit}>
             Connect
           </button>

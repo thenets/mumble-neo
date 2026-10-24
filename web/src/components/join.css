@@ -4,7 +4,7 @@
  *
  *   .join-desk   ≥ 640px: light Vista task dialog(s) in glass windows on the
  *                wallpaper, wrapping side by side / below each other
- *   .join-phone  < 640px: the dark full-height phone sign-in
+ *   .join-phone  < 640px: the dark phone sign-in, logo and form centred
  */
 
 /* ════════════════════════════════════════════════ Desktop and tablet ══ */
@@ -263,10 +263,15 @@
 
 .join-phone {
   position: relative;
+  box-sizing: border-box;
   height: 100%;
-  overflow: hidden;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
+  /* The logo, the name and the form sit together in the middle of the screen. */
+  justify-content: safe center;
+  padding: calc(clamp(16px, 4vh, 32px) + env(safe-area-inset-top)) 0 calc(clamp(16px, 4vh, 32px) + env(safe-area-inset-bottom));
   background:
     radial-gradient(ellipse 90% 40% at 20% 30%, rgb(118 226 160 / 0.35), rgb(118 226 160 / 0) 70%),
     radial-gradient(ellipse 80% 40% at 90% 0%, rgb(76 168 232 / 0.5), rgb(76 168 232 / 0) 70%),
@@ -279,12 +284,11 @@
   flex-direction: column;
   align-items: center;
   gap: 14px;
-  padding: calc(clamp(20px, 7vh, 56px) + env(safe-area-inset-top)) 24px clamp(16px, 3.5vh, 26px);
+  padding: 0 24px clamp(16px, 3vh, 22px);
   text-align: center;
 }
 
-.join-hero h1,
-.join-hero p {
+.join-hero h1 {
   margin: 0;
   text-shadow:
     0 0 8px rgb(0 0 0 / 0.55),
@@ -295,11 +299,6 @@
   font-size: 24px;
   font-weight: 600;
   color: #fff;
-}
-
-.join-hero p {
-  color: #cfe3f0;
-  font-size: 15px;
 }
 
 /* The logo: a frosted glass tile in a translucent blue frame, a thin white mic. */
@@ -375,22 +374,21 @@
 }
 
 .join-pform {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  margin: 0;
-  padding: 22px 20px calc(26px + env(safe-area-inset-bottom));
+  flex: none;
+  box-sizing: border-box;
+  width: calc(100% - 32px);
+  max-width: 440px;
+  margin: 0 auto;
+  padding: 22px 20px;
   display: flex;
   flex-direction: column;
   gap: 16px;
   border: 1px solid rgb(0 0 0 / 0.8);
-  border-bottom: none;
-  border-radius: 14px 14px 0 0;
+  border-radius: 14px;
   background: linear-gradient(#2b3843, #1b2229 70px);
   box-shadow:
     inset 0 1px 0 rgb(255 255 255 / 0.22),
-    0 -10px 30px rgb(0 0 0 / 0.45);
+    0 10px 30px rgb(0 0 0 / 0.45);
 }
 
 .join-pstack {
@@ -547,10 +545,6 @@
 
 .join-plink[aria-expanded='true'] .join-plink__chev {
   transform: rotate(180deg);
-}
-
-.join-pspacer {
-  flex: 1;
 }
 
 .join-pconnect {

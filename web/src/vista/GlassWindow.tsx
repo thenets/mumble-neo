@@ -5,7 +5,8 @@
 //
 // Caption buttons are real buttons only when they have a handler; without one
 // they are drawn but hidden from assistive tech and the tab order (there is
-// no OS window to minimise). The window is labelled by its title unless an
+// no OS window to minimise). Ones listed in `disabled` look greyed out, as
+// Vista draws a caption button the window does not support. The window is labelled by its title unless an
 // aria-label / aria-labelledby is passed.
 
 import { useCallback, useId, useRef, type CSSProperties, type HTMLAttributes, type ReactNode, type Ref } from 'react'
@@ -24,18 +25,21 @@ export interface CaptionButtonsProps {
   onClose?: () => void
   /** Accessible names, e.g. { close: 'Close settings' }. */
   labels?: Partial<Record<CaptionKind, string>>
+  /** Drawn greyed out, with no hover or pressed look. */
+  disabled?: readonly CaptionKind[]
 }
 
 /** The measured min / max / close buttons (25 / 25 / 43 × 17). */
-export function CaptionButtons({ kinds = ['min', 'max', 'close'], onMinimize, onMaximize, onClose, labels }: CaptionButtonsProps) {
+export function CaptionButtons({ kinds = ['min', 'max', 'close'], onMinimize, onMaximize, onClose, labels, disabled }: CaptionButtonsProps) {
   const gradient = useId()
   const handler: Record<CaptionKind, (() => void) | undefined> = { min: onMinimize, max: onMaximize, close: onClose }
   return (
     <div className="v-caps">
       {kinds.map((k) => {
-        const cls = `v-cap v-cap--${k}`
+        const off = disabled?.includes(k) ?? false
+        const cls = `v-cap v-cap--${k}${off ? ' v-cap--disabled' : ''}`
         const glyph = <CaptionGlyph kind={k} gradient={gradient} />
-        const on = handler[k]
+        const on = off ? undefined : handler[k]
         return on ? (
           <button key={k} type="button" className={cls} aria-label={labels?.[k] ?? CAPTION_LABEL[k]} title={labels?.[k] ?? CAPTION_LABEL[k]} onClick={on}>
             {glyph}
@@ -63,6 +67,8 @@ export interface GlassWindowProps extends Omit<HTMLAttributes<HTMLElement>, 'tit
   onMaximize?: () => void
   onClose?: () => void
   captionLabels?: Partial<Record<CaptionKind, string>>
+  /** Caption buttons drawn greyed out (a window that cannot be minimized or maximized). */
+  captionsDisabled?: readonly CaptionKind[]
   /** A row on the glass between the title bar and the client area (address bar, search). */
   toolbar?: ReactNode
   /** Theme of the client area. Default 'light'. */
@@ -97,6 +103,7 @@ export function GlassWindow({
   onMaximize,
   onClose,
   captionLabels,
+  captionsDisabled,
   toolbar,
   client = 'light',
   clientClassName,
@@ -149,7 +156,7 @@ export function GlassWindow({
           {title}
         </span>
         {captions.length ? (
-          <CaptionButtons kinds={captions} onMinimize={onMinimize} onMaximize={onMaximize} onClose={onClose} labels={captionLabels} />
+          <CaptionButtons kinds={captions} onMinimize={onMinimize} onMaximize={onMaximize} onClose={onClose} labels={captionLabels} disabled={captionsDisabled} />
         ) : null}
       </div>
       {toolbar ? <div className="v-glass__toolbar">{toolbar}</div> : null}
