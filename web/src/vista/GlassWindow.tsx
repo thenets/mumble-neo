@@ -71,6 +71,10 @@ export interface GlassWindowProps extends Omit<HTMLAttributes<HTMLElement>, 'tit
   clientRef?: Ref<HTMLDivElement>
   /** Fill the viewport with the standard margins (position: fixed). */
   fill?: boolean
+  /** With `fill`: drop the frame, title bar and glass toolbar and take the whole viewport. */
+  maximized?: boolean
+  /** Double-clicking the title bar, as on the desktop (usually maximize). */
+  onTitleDoubleClick?: () => void
   /** Colour leak from the client area into the frame. Default on. */
   leak?: boolean
   /** The glass tint colour (default --v-glass-tint). */
@@ -98,6 +102,8 @@ export function GlassWindow({
   clientClassName,
   clientRef,
   fill = false,
+  maximized = false,
+  onTitleDoubleClick,
   leak = true,
   tint,
   ref,
@@ -111,7 +117,7 @@ export function GlassWindow({
   const frameRef = useRef<HTMLElement | null>(null)
   const innerRef = useRef<HTMLDivElement | null>(null)
   const leakRef = useRef<HTMLDivElement | null>(null)
-  useGlassLeak(frameRef, innerRef, leakRef, { enabled: leak })
+  useGlassLeak(frameRef, innerRef, leakRef, { enabled: leak && !maximized })
 
   const setFrame = useCallback(
     (el: HTMLElement | null) => {
@@ -129,7 +135,7 @@ export function GlassWindow({
   )
 
   const labelled = rest['aria-label'] !== undefined || rest['aria-labelledby'] !== undefined
-  const cls = ['v-glass', fill ? 'v-glass--fill' : '', className ?? ''].filter(Boolean).join(' ')
+  const cls = ['v-glass', fill ? 'v-glass--fill' : '', fill && maximized ? 'v-glass--max' : '', className ?? ''].filter(Boolean).join(' ')
   const frameStyle = tint ? ({ ...style, '--v-glass-tint': tint } as CSSProperties) : style
 
   return (
@@ -137,7 +143,7 @@ export function GlassWindow({
       <div className="v-glass__tint" aria-hidden="true" />
       <div className="v-glass__glare" aria-hidden="true" />
       {leak ? <div className="v-glass__leak" ref={leakRef} aria-hidden="true" /> : null}
-      <div className="v-glass__titlebar">
+      <div className="v-glass__titlebar" onDoubleClick={onTitleDoubleClick}>
         {icon === undefined ? <AppIcon /> : icon}
         <span id={tid} className="v-glass__title">
           {title}

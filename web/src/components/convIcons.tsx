@@ -26,9 +26,11 @@ export type ConvGlyph =
   | 'expand'
   | 'shrink'
   | 'close'
+  | 'restore'
 
 const PATHS: Record<ConvGlyph, ReactNode> = {
   menu: <path d="M2.5 4h11M2.5 8h11M2.5 12h11" />,
+  restore: <path d="M5.5 2.5h8v8M2.5 5.5h8v8h-8z" />,
   server: (
     <>
       <rect x="2.5" y="2.5" width="11" height="4.5" rx="1" />

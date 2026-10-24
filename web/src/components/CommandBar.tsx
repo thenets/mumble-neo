@@ -78,11 +78,14 @@ export function CommandBar({
   railOpen,
   onToggleRail,
   railToggleRef,
+  onRestore,
 }: {
   railFolded: boolean
   railOpen: boolean
   onToggleRail: () => void
   railToggleRef: Ref<HTMLButtonElement>
+  /** Set while the window is maximized: shows the Restore button at the right end. */
+  onRestore?: () => void
 }) {
   const engine = useEngine()
   const share = useShareCommand()
@@ -165,6 +168,11 @@ export function CommandBar({
         </span>
       </button>
       <span className="v-cmdbar__spacer" />
+      {onRestore ? (
+        <button className="v-cmd conv-cmd" type="button" data-window-restore aria-label="Restore window" title="Restore window" onClick={onRestore}>
+          <Glyph name="restore" />
+        </button>
+      ) : null}
     </nav>
   )
 }

@@ -144,6 +144,28 @@
   inset: var(--v-glass-inset-y) var(--v-glass-inset-x);
 }
 
+/* Maximized: no frame, title bar or glass toolbar; the client takes the whole viewport. */
+.v-glass--max {
+  inset: 0;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.v-glass--max::after,
+.v-glass--max > .v-glass__tint,
+.v-glass--max > .v-glass__glare,
+.v-glass--max > .v-glass__titlebar,
+.v-glass--max > .v-glass__toolbar {
+  display: none;
+}
+
+.v-glass--max > .v-glass__client {
+  border: none;
+  box-shadow: none;
+}
+
 /* Prismatic rim: a 2px ring of shifting light around the frame. */
 .v-glass::after {
   content: '';

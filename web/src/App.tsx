@@ -230,6 +230,7 @@ function Shell({ listenOnly }: { listenOnly: boolean }) {
   const view = useUi((s) => s.view)
   const [listenOnlyDismissed, setListenOnlyDismissed] = useState(false)
   const phone = useNarrow(PHONE_MAX)
+  const [maximized, setMaximized] = useMaximized()
   useHotkeys(engine)
 
   const notices = (
@@ -240,17 +241,20 @@ function Shell({ listenOnly }: { listenOnly: boolean }) {
     </>
   )
 
-  // Settings draws its own window; the notices float above it.
+  // Settings draws its own window; the notices float above it. Over a
+  // maximized conversation window it floats on top, the conversation staying
+  // visible (and inert) behind it.
   if (view === 'settings') {
     return (
       <>
+        {maximized && !phone ? <Workspace listenOnly={listenOnly} notices={null} maximized setMaximized={setMaximized} inert /> : null}
         <div className="conv-notices is-floating">{notices}</div>
         <SettingsPage />
       </>
     )
   }
   if (phone) return <PhoneWorkspace notices={notices} diagnostics={<Diagnostics />} />
-  return <Workspace listenOnly={listenOnly} notices={notices} />
+  return <Workspace listenOnly={listenOnly} notices={notices} maximized={maximized} setMaximized={setMaximized} />
 }
 
 function Diagnostics() {
@@ -264,7 +268,43 @@ function Diagnostics() {
  * (container queries in conversation.css; Drawer.tsx useFold tells the
  * components the same widths).
  */
-function Workspace({ listenOnly, notices }: { listenOnly: boolean; notices: ReactNode }) {
+const MAXIMIZED_KEY = 'mumble-neo:window:maximized'
+
+/** Whether the conversation window fills the browser, remembered in this browser (best effort). */
+function useMaximized(): [boolean, (on: boolean) => void] {
+  const [on, setOn] = useState(() => {
+    try {
+      return localStorage.getItem(MAXIMIZED_KEY) === '1'
+    } catch {
+      return false
+    }
+  })
+  const set = useCallback((next: boolean) => {
+    setOn(next)
+    try {
+      if (next) localStorage.setItem(MAXIMIZED_KEY, '1')
+      else localStorage.removeItem(MAXIMIZED_KEY)
+    } catch {
+      // Private mode or blocked storage: the choice just doesn't outlive the page.
+    }
+  }, [])
+  return [on, set]
+}
+
+function Workspace({
+  listenOnly,
+  notices,
+  maximized,
+  setMaximized,
+  inert = false,
+}: {
+  listenOnly: boolean
+  notices: ReactNode
+  maximized: boolean
+  setMaximized: (on: boolean) => void
+  /** Behind a floating window (Settings): shown but not interactive. */
+  inert?: boolean
+}) {
   const alwaysShowMembers = useSetting('alwaysShowMembers')
   const diagnosticsOpen = useUi((s) => s.diagnosticsOpen)
   const windowRef = useRef<HTMLElement>(null)
@@ -326,6 +366,11 @@ function Workspace({ listenOnly, notices }: { listenOnly: boolean; notices: Reac
     <GlassWindow
       ref={windowRef}
       fill
+      maximized={maximized}
+      inert={inert || undefined}
+      aria-hidden={inert || undefined}
+      onMaximize={() => setMaximized(true)}
+      onTitleDoubleClick={() => setMaximized(true)}
       client="dark"
       className="conv-window"
       clientClassName={`conv${alwaysShowMembers ? ' conv--pinned' : ''}`}
@@ -349,6 +394,7 @@ function Workspace({ listenOnly, notices }: { listenOnly: boolean; notices: Reac
         railFolded={fold.rail}
         railOpen={railActive}
         railToggleRef={railToggle}
+        onRestore={maximized ? () => setMaximized(false) : undefined}
         onToggleRail={() => {
           setRailOpen((v) => !v)
           setMembersOpen(false)
