@@ -131,6 +131,8 @@ export interface SpeakerStats {
   bufferedMs: number
   targetMs: number
   underruns: number
+  /** Automatic playback's gain on this speaker, dB; absent while it is off. */
+  levelDb?: number
 }
 
 /** Also published as window.__mumbleNeo.stats (see api.ts). */
@@ -147,6 +149,11 @@ export interface PlayoutSettings {
   /** Jitter buffer bounds, ms. */
   minMs: number
   maxMs: number
+  /**
+   * Automatic playback: remove noise from each remote voice and bring them
+   * all to the same loudness (audio/outputAuto.ts). Default off.
+   */
+  auto?: boolean
 }
 
 /** Which path the session rides: QUIC (WebTransport, UDP) or the WebSocket relay (TCP). */

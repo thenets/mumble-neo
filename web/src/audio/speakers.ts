@@ -1,7 +1,11 @@
 // Worker side of playback: one entry per remote speaker, holding its reorder
 // stage, Opus decoder and the MessagePort of its 'neo-playback' worklet.
 //
-//   receive(session, packet) -> Reorder -> VoiceDecoder -> port (PlaybackIn)
+//   receive(session, packet) -> Reorder -> VoiceDecoder -> [VoiceProcessor] -> port (PlaybackIn)
+//
+// The optional VoiceProcessor (automatic playback: outputAuto.ts) cleans each
+// decoded frame in sequence order, so its per-speaker state sees one
+// continuous stream. setProcessor swaps it for every speaker at once.
 //
 // A speaker is created lazily on its first packet, which fires needSpeaker so
 // the main thread builds a worklet node and hands its port over
@@ -28,7 +32,20 @@ export interface SpeakerStatsSnapshot {
   bufferedMs: number
   targetMs: number
   underruns: number
+  /** Automatic playback's gain on this speaker, dB (only while it runs). */
+  levelDb?: number
 }
+
+/** Per-speaker processing of decoded mono frames (outputAuto.ts SpeakerCleaner). */
+export interface VoiceProcessor {
+  /** Process one decoded frame in place. */
+  process(pcm: Float32Array): void
+  /** Its gain, dB, reported in stats. */
+  readonly gainDb?: number
+  destroy(): void
+}
+
+export type VoiceProcessorFactory = (session: number) => VoiceProcessor
 
 export interface SpeakerManagerOptions {
   /** Build a playback worklet for session and call attachPort. */
@@ -69,11 +86,13 @@ class Speaker {
   lastActive = 0
   timer: ReturnType<typeof setTimeout> | null = null
   playback: PlaybackOut | null = null
+  processor: VoiceProcessor | null = null
 
   constructor(
     readonly session: number,
     private readonly mgr: SpeakerManager,
   ) {
+    this.processor = mgr.newProcessor(session)
     this.reorder = new Reorder((e) => this.onReorder(e))
     this.decoder = new VoiceDecoder({
       channels: mgr.channelsOf(session),
@@ -142,7 +161,11 @@ class Speaker {
         o.ready = true
       }
       this.order.shift()
-      if (o.t === 'pcm' && o.pcm) this.send({ t: 'pcm', seq: o.seq, pcm: o.pcm })
+      if (o.t === 'pcm' && o.pcm) {
+        // Mono voice only: a stereo (share audio) frame is interleaved.
+        if (this.processor && this.decoder.channels === 1) this.processor.process(o.pcm)
+        this.send({ t: 'pcm', seq: o.seq, pcm: o.pcm })
+      }
       else if (o.t === 'end') this.send({ t: 'end' })
       else this.send({ t: 'lost', seq: o.seq })
     }
@@ -209,6 +232,8 @@ class Speaker {
     if (this.timer !== null) clearTimeout(this.timer)
     this.timer = null
     this.decoder.close()
+    this.processor?.destroy()
+    this.processor = null
     if (this.port) {
       // End the processor: it holds the only port, so the main thread cannot.
       this.port.postMessage({ t: 'dispose' } satisfies PlaybackIn)
@@ -221,7 +246,7 @@ class Speaker {
   stats(): SpeakerStatsSnapshot {
     const r = this.reorder.stats
     const p = this.playback
-    return {
+    const out: SpeakerStatsSnapshot = {
       framesDecoded: this.decoder.stats.decoded,
       lost: r.lost,
       late: r.late + r.dup,
@@ -230,6 +255,8 @@ class Speaker {
       targetMs: p?.targetMs ?? 0,
       underruns: p?.underruns ?? 0,
     }
+    if (this.processor?.gainDb !== undefined) out.levelDb = this.processor.gainDb
+    return out
   }
 }
 
@@ -240,6 +267,7 @@ export class SpeakerManager {
   readonly decodeTimeoutMs: number
   readonly now: () => number
   playoutConfig: PlaybackIn | null = null
+  private processorFactory: VoiceProcessorFactory | null = null
   private sweeper: ReturnType<typeof setInterval> | null = null
 
   constructor(private readonly options: SpeakerManagerOptions) {
@@ -289,6 +317,23 @@ export class SpeakerManager {
   setPlayout(minMs: number, maxMs: number): void {
     this.playoutConfig = { t: 'config', minMs, maxMs }
     for (const s of this.speakers.values()) s.port?.postMessage(this.playoutConfig)
+  }
+
+  /**
+   * Process every speaker's decoded frames with a fresh processor from
+   * `factory`, now and for speakers to come; null stops processing.
+   */
+  setProcessor(factory: VoiceProcessorFactory | null): void {
+    this.processorFactory = factory
+    for (const s of this.speakers.values()) {
+      s.processor?.destroy()
+      s.processor = this.newProcessor(s.session)
+    }
+  }
+
+  /** @internal */
+  newProcessor(session: number): VoiceProcessor | null {
+    return this.processorFactory?.(session) ?? null
   }
 
   /** Tear down a speaker now (user left). */

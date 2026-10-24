@@ -38,7 +38,7 @@ interface CommonProps {
 const SECTIONS = [
   { id: 'profile', label: 'Profile', rows: 3 },
   { id: 'voice', label: 'Voice', rows: 6 },
-  { id: 'playback', label: 'Playback', rows: 3 },
+  { id: 'playback', label: 'Playback', rows: 4 },
   { id: 'shortcuts', label: 'Shortcuts', rows: 3 },
   { id: 'text', label: 'Text & chat', rows: 4 },
   { id: 'appearance', label: 'Appearance', rows: 3 },
@@ -360,6 +360,9 @@ function PlaybackSection({ settings, set }: CommonProps) {
         onChange={(v) => set('outputDeviceId', v)}
         kind="audiooutput"
       />
+      <Row label="Automatic playback" hint="Removes background noise from each person you hear and evens out their volumes, so nobody is too quiet or too loud.">
+        <Switch checked={settings.outputAuto} label="Automatic playback" onChange={(v) => set('outputAuto', v)} />
+      </Row>
       <PositionalRow settings={settings} set={set} />
       <Advanced notice={null}>
         <Row label="Jitter buffer floor" hint="The least audio held per speaker. Lower is snappier; too low crackles on a busy network.">

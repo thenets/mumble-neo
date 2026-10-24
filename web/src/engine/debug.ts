@@ -52,6 +52,7 @@ export function debugSnapshot(
       targetMs: sp.targetMs,
       underruns: sp.underruns,
     }
+    if (sp.levelDb !== undefined) out.speakers[Number(id)]!.levelDb = sp.levelDb
   }
   return out
 }

@@ -1,4 +1,4 @@
-// Persisted user preferences, schema version 7: the shape, the defaults, and
+// Persisted user preferences, schema version 8: the shape, the defaults, and
 // the coercion that turns any parsed payload (hand-edited, half-written, or
 // from an older version) into a complete Settings. Pure: no storage access,
 // so it is unit-tested directly.
@@ -9,7 +9,7 @@
 
 import type { ChannelId } from '../contracts/domain'
 
-export const SCHEMA_VERSION = 7
+export const SCHEMA_VERSION = 8
 
 export type MicMode = 'vad' | 'ptt' | 'ptt-mute'
 export type SendKey = 'enter' | 'ctrl-enter'
@@ -78,6 +78,11 @@ export interface Settings {
 
   /* Playback */
   outputDeviceId: string
+  /**
+   * Automatic playback: remove noise from each person you hear and even out
+   * their volumes (audio/outputAuto.ts).
+   */
+  outputAuto: boolean
   /** Jitter buffer floor and ceiling, ms. */
   jitterMinMs: number
   jitterMaxMs: number
@@ -142,6 +147,7 @@ export const DEFAULT_SETTINGS: Settings = {
   autoGain: true,
 
   outputDeviceId: '',
+  outputAuto: true,
   jitterMinMs: 40,
   jitterMaxMs: 300,
 
@@ -320,7 +326,7 @@ export function withTokens(all: Record<string, string[]>, address: string, token
 
 export const LEGACY_PLUGIN_ORIGINS_KEY = 'mumble-neo:plugin-origins'
 
-/** Coerce an arbitrary parsed payload into a complete v7 Settings. */
+/** Coerce an arbitrary parsed payload into a complete v8 Settings. */
 export function coerce(raw: unknown): Settings {
   if (!isObj(raw)) return { ...DEFAULT_SETTINGS }
   const o = raw
@@ -343,6 +349,7 @@ export function coerce(raw: unknown): Settings {
     autoGain: bool(o.autoGain, d.autoGain),
 
     outputDeviceId: str(o.outputDeviceId, 256),
+    outputAuto: bool(o.outputAuto, d.outputAuto),
     jitterMinMs,
     jitterMaxMs: Math.max(jitterMinMs + 20, numIn(o.jitterMaxMs, JITTER_MAX_RANGE[0], JITTER_MAX_RANGE[1], d.jitterMaxMs)),
 
@@ -373,7 +380,7 @@ const V2_DEFAULT_HOLD_MS = 200
 const V2_DEFAULT_RELEASE_MS = 500
 
 /**
- * Bring a stored payload of any known version to v7. Unknown versions are
+ * Bring a stored payload of any known version to v8. Unknown versions are
  * discarded wholesale (defaults), as the design asks.
  *
  * v1 -> v2: a threshold still at v1's -32 default is taken as never chosen.
@@ -389,9 +396,10 @@ const V2_DEFAULT_RELEASE_MS = 500
  *   (on), and `shareAudio` (off). The old threshold, release, AGC and jitter values are kept for
  *   when automatic audio is switched off.
  * v6 -> v7: adds `shareMode` ('fast': 30 fps, as every share was before).
+ * v7 -> v8: adds `outputAuto` (on: automatic playback).
  */
 export function migrate(version: unknown, settings: unknown): Settings {
-  if (version === SCHEMA_VERSION || version === 6 || version === 5 || version === 4 || version === 3) return coerce(settings)
+  if (version === SCHEMA_VERSION || version === 7 || version === 6 || version === 5 || version === 4 || version === 3) return coerce(settings)
   if (version !== 1 && version !== 2) return { ...DEFAULT_SETTINGS }
   const o: Record<string, unknown> = isObj(settings) ? { ...settings } : {}
   if (version === 1 && o.openThresholdDb === V1_DEFAULT_OPEN_THRESHOLD_DB) o.openThresholdDb = DEFAULT_SETTINGS.openThresholdDb

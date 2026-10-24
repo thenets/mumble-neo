@@ -36,9 +36,9 @@ const V2 = {
   alwaysShowMembers: true,
 }
 
-describe('settings schema v7', () => {
-  it('is version 7 and coerces garbage to defaults', () => {
-    expect(SCHEMA_VERSION).toBe(7)
+describe('settings schema v8', () => {
+  it('is version 8 and coerces garbage to defaults', () => {
+    expect(SCHEMA_VERSION).toBe(8)
     expect(coerce(null)).toEqual(DEFAULT_SETTINGS)
     expect(coerce('nope')).toEqual(DEFAULT_SETTINGS)
     expect(coerce([1, 2])).toEqual(DEFAULT_SETTINGS)
@@ -240,7 +240,7 @@ describe('settings migration v2 -> v4', () => {
   })
 
   it('discards unknown versions wholesale', () => {
-    expect(migrate(8, V2)).toEqual(DEFAULT_SETTINGS)
+    expect(migrate(9, V2)).toEqual(DEFAULT_SETTINGS)
     expect(migrate(undefined, V2)).toEqual(DEFAULT_SETTINGS)
   })
 })
@@ -296,6 +296,20 @@ describe('v6 -> v7: share mode', () => {
   it('round-trips a full v7 payload unchanged', () => {
     const v7 = { ...DEFAULT_SETTINGS, shareMode: 'quality' as const }
     expect(migrate(7, JSON.parse(JSON.stringify(v7)))).toEqual(v7)
+  })
+})
+
+describe('v7 -> v8: automatic playback', () => {
+  it('a v7 payload gets automatic playback on and keeps everything else', () => {
+    const v7 = { ...DEFAULT_SETTINGS, shareMode: 'quality', displayName: 'kept' } as Record<string, unknown>
+    delete v7.outputAuto
+    expect(migrate(7, JSON.parse(JSON.stringify(v7)))).toEqual({ ...DEFAULT_SETTINGS, shareMode: 'quality', displayName: 'kept', outputAuto: true })
+  })
+
+  it('keeps a stored choice and rejects anything but a boolean', () => {
+    expect(migrate(8, { ...DEFAULT_SETTINGS, outputAuto: false }).outputAuto).toBe(false)
+    expect(coerce({ outputAuto: 'no' }).outputAuto).toBe(true)
+    expect(migrate(1, {}).outputAuto).toBe(true)
   })
 })
 

@@ -5,6 +5,7 @@
 //   capture port --frames--> Denoiser (RNNoise or DeepFilterNet) --> AutoLevel / gain + limiter
 //                --> Gate --> VoiceEncoder --> NetSession.sendVoice
 //   NetSession 'voice' --> (deafen / local mute filter) --> SpeakerManager
+//                          (automatic playback: a SpeakerCleaner per voice)
 //                      \-> talking edges (250 ms timeout), positions (40 ms batch)
 //   NetSession 'sync'/'message' --> mapping --> 'event'
 //   screen sharing (send and watch) --> engine/share.ts
@@ -41,7 +42,8 @@ import { analysisDb, applyGain, AutoLevel, AUTO_RELEASE_MS, framePeakDb, type Au
 import { DeepFilter } from '../audio/deepfilter'
 import { Denoiser } from '../audio/denoise'
 import { frameDb, Gate } from '../audio/gate'
-import { SpeakerManager, type SpeakerManagerOptions } from '../audio/speakers'
+import { SpeakerCleaner } from '../audio/outputAuto'
+import { SpeakerManager, type SpeakerManagerOptions, type VoiceProcessorFactory } from '../audio/speakers'
 import { BlobClient, cacheStorageBlobCache, type BlobCache, type BlobData } from '../net/blobs'
 import { contextName, type IncomingVoice, type Position } from '../net/datagram'
 import { loadBrowserIdentity, type Identity } from '../net/identity'
@@ -73,7 +75,8 @@ export interface DenoiserLike {
 export type SpeakersLike = Pick<
   SpeakerManager,
   'receive' | 'attachPort' | 'reset' | 'resetAll' | 'remove' | 'setPlayout' | 'stats' | 'dispose'
->
+> &
+  Partial<Pick<SpeakerManager, 'setProcessor'>>
 
 export interface CoreDeps {
   /** Overrides for the NetSession (tests: dial, fetchInfo, timers). */
@@ -92,6 +95,8 @@ export interface CoreDeps {
   positionsBatchMs?: number
   /** Level events: one every n capture frames (default 3, ~17/s). */
   levelEvery?: number
+  /** Automatic playback's per-speaker processor (default: a SpeakerCleaner). */
+  voiceProcessor?: VoiceProcessorFactory
   /** Loads a noise remover (default: Denoiser.load for RNNoise, DeepFilter.load for DeepFilterNet). */
   denoiser?: (kind: DenoiserKind) => Promise<DenoiserLike>
   client?: SessionDeps['client']
@@ -499,8 +504,11 @@ export class EngineCore {
   }
 
   setPlayout(p: PlayoutSettings): void {
+    const wasAuto = this.playout?.auto ?? false
     this.playout = { ...p }
     this.speakers.setPlayout(p.minMs, p.maxMs)
+    const auto = p.auto ?? false
+    if (auto !== wasAuto) this.speakers.setProcessor?.(auto ? (this.deps.voiceProcessor ?? (() => new SpeakerCleaner())) : null)
   }
 
   // ─── ports ──────────────────────────────────────────────────────────────

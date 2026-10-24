@@ -303,8 +303,10 @@ Sections, ordered by how often they are touched:
    default), input level, push-to-talk key. A collapsed **Advanced** holds the
    manual knobs, which apply only with automatic audio off: input gain, noise
    suppression (RNNoise / DeepFilter / browser / off), echo cancellation,
-   browser AGC, open threshold, release-after. Playback keeps its jitter bounds
-   under its own Advanced.
+   browser AGC, open threshold, release-after. Playback has output device,
+   automatic playback (on by default: RNNoise on each remote voice, then every
+   voice brought to the same speech level), positional audio, and keeps its
+   jitter bounds under its own Advanced.
 3. **Text & chat** — send on Enter vs Ctrl+Enter, notification sound, mention
    highlight, message grouping.
 4. **Appearance** — text scale, reduce motion, always show member list.

@@ -2,6 +2,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import type { CaptureOut, PlaybackIn } from '../contracts/worklet'
 import type { DenoiserKind, EngineEvents } from '../contracts/engine'
 import { VoiceEncoder } from '../audio/encoder'
+import { SpeakerManager, type SpeakerManagerOptions } from '../audio/speakers'
 import { decodeClientVoice, encodeServerVoice } from '../net/datagram'
 import { FakeTransport } from '../net/fakeTransport'
 import { loadIdentity, memoryStore, type Identity } from '../net/identity'
@@ -487,6 +488,32 @@ describe('EngineCore voice in', () => {
     t.end(205)
     await until(() => h.core.status().phase === 'reconnecting')
     expect(h.of('releaseSpeaker')).toEqual([{ session: 50 }, { session: 51 }])
+  })
+})
+
+describe('EngineCore automatic playback', () => {
+  it('gives every speaker a processor while it is on, and only switches on a change', () => {
+    const calls: (string | null)[] = []
+    const made: number[] = []
+    const speakers = (o: SpeakerManagerOptions) => {
+      const m = new SpeakerManager(o)
+      const set = m.setProcessor.bind(m)
+      m.setProcessor = (f) => {
+        calls.push(f ? 'on' : null)
+        set(f)
+      }
+      return m
+    }
+    const h = harness({
+      speakers,
+      voiceProcessor: (session) => (made.push(session), { process: () => {}, destroy: () => {} }),
+    })
+    h.core.setPlayout({ minMs: 40, maxMs: 300 })
+    h.core.setPlayout({ minMs: 40, maxMs: 300, auto: true })
+    h.core.setPlayout({ minMs: 60, maxMs: 300, auto: true })
+    h.core.setPlayout({ minMs: 60, maxMs: 300, auto: false })
+    expect(calls).toEqual(['on', null])
+    h.core.dispose()
   })
 })
 

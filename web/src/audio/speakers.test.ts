@@ -116,6 +116,39 @@ describe('SpeakerManager', () => {
     m.dispose()
   })
 
+  it('runs every mono frame through the processor, in order, and swaps it live', () => {
+    const { m } = make()
+    const seen: number[] = []
+    const destroyed: number[] = []
+    let n = 0
+    m.setProcessor((session) => {
+      const id = ++n
+      return {
+        gainDb: 3,
+        process: (pcm: Float32Array) => {
+          seen.push(pcm[0]!)
+          pcm.fill(pcm[0]! * 2)
+        },
+        destroy: () => destroyed.push(id * 100 + session),
+      }
+    })
+    const { port, sent } = fakePort()
+    m.attachPort(4, port)
+    m.receive(4, pkt(0, 1))
+    m.receive(4, pkt(2, 2))
+    vi.advanceTimersByTime(50)
+    expect(seen).toEqual([1, 2])
+    expect(trace(sent.slice(0))).toEqual(['p0:2', 'p2:4'])
+    expect(m.stats()[4]!.levelDb).toBe(3)
+    m.setProcessor(null)
+    expect(destroyed).toEqual([104])
+    expect(m.stats()[4]!.levelDb).toBeUndefined()
+    m.receive(4, pkt(4, 3))
+    vi.advanceTimersByTime(50)
+    expect(trace(sent).at(-1)).toBe('p4:3')
+    m.dispose()
+  })
+
   it('reports spurt edges', () => {
     const { m, spurts } = make()
     m.receive(1, pkt(0))

@@ -57,6 +57,8 @@ async function main() {
     h.check(`${peer.name} sent and received datagrams`, (s?.datagramsSent ?? 0) > 0 && (s?.datagramsRecv ?? 0) > 0, `sent=${s?.datagramsSent} recv=${s?.datagramsRecv} encoded=${s?.framesEncoded}`)
     const decoded = Object.values(hook?.speakers ?? {}).reduce((n, sp) => n + sp.framesDecoded, 0)
     h.check(`${peer.name} decoded frames from a speaker`, decoded > 0, `${decoded} frames`)
+    const levels = Object.values(hook?.speakers ?? {}).map((sp) => sp.levelDb)
+    h.check(`${peer.name} levels its speakers (automatic playback, the default)`, levels.length > 0 && levels.every((l) => typeof l === 'number'), `levelDb ${levels.join(', ')}`)
     h.check(`${peer.name} has a fingerprint`, /^[0-9a-f]{64}$/.test(hook?.identity?.fingerprint ?? ''))
     h.check(`${peer.name} reports fallbackStream`, typeof s?.fallbackStream === 'boolean', `fallbackStream=${s?.fallbackStream}`)
   }

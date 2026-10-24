@@ -85,7 +85,7 @@ try {
   await page.locator('.row', { hasText: 'Always show member list' }).locator('.switch').click()
   await page.waitForTimeout(400)
   const stored = await page.evaluate(() => localStorage.getItem('mumble-neo:settings:v1'))
-  check('settings persist to localStorage', !!stored && stored.includes(`"version":7`))
+  check('settings persist to localStorage', !!stored && stored.includes(`"version":8`))
 
   await page.reload({ waitUntil: 'domcontentloaded' })
   await page.waitForSelector('#display-name', { timeout: 20000 })
@@ -124,6 +124,17 @@ try {
     nums.every(Number.isFinite) && new Set(nums).size > 1 && Math.max(...nums) > -60,
     levels.join(' '),
   )
+
+  // Automatic playback is on by default, and stays as it is switched.
+  const playback = page.locator('#section-playback')
+  const outSwitch = playback.getByRole('switch', { name: 'Automatic playback', exact: true })
+  check('automatic playback is on by default', (await outSwitch.getAttribute('aria-checked')) === 'true')
+  await outSwitch.click()
+  await page.waitForTimeout(200)
+  const outOff = await page.evaluate(() => JSON.parse(localStorage.getItem('mumble-neo:settings:v1') ?? '{}').settings?.outputAuto)
+  check('switching automatic playback off is saved', outOff === false, String(outOff))
+  await outSwitch.click()
+  await page.waitForTimeout(200)
 
   // Automatic audio is the default, and RNNoise runs in the engine worker.
   const voice = page.locator('#section-voice')

@@ -10,4 +10,5 @@ each script pins its source and toolchain image and needs docker.
 | `deepfilter/` | DeepFilterNet 3's libDF (`df.js`, `df_bg.wasm`) and its model, `DeepFilterNet3_onnx.tar.gz.bin` (the `.tar.gz`, renamed so no server sends it gzip-encoded) | [Rikorose/DeepFilterNet](https://github.com/Rikorose/DeepFilterNet) at the pinned commit; the JS API is `scripts/deepfilter-wasm.rs` | MIT or Apache-2.0 (`LICENSE-*`) | `make wasm-deepfilter` |
 
 `web/src/audio/denoise.ts` and `web/src/audio/deepfilter.ts` load them in the
-engine worker; the `.d.ts` files beside each loader describe the parts they use.
+engine worker (RNNoise also once per remote voice, for automatic playback:
+`web/src/audio/outputAuto.ts`); the `.d.ts` files beside each loader describe the parts they use.
