@@ -43,7 +43,10 @@ import { DeepFilter } from '../audio/deepfilter'
 import { Denoiser } from '../audio/denoise'
 import { frameDb, Gate } from '../audio/gate'
 import { SpeakerCleaner } from '../audio/outputAuto'
-import { SpeakerManager, type SpeakerManagerOptions, type VoiceProcessorFactory } from '../audio/speakers'
+
+/** Which halves of playback processing a speaker's processor runs. */
+export type VoiceProcessorOptions = { denoise: boolean; level: boolean }
+import { SpeakerManager, type SpeakerManagerOptions, type VoiceProcessor } from '../audio/speakers'
 import { BlobClient, cacheStorageBlobCache, type BlobCache, type BlobData } from '../net/blobs'
 import { contextName, type IncomingVoice, type Position } from '../net/datagram'
 import { loadBrowserIdentity, type Identity } from '../net/identity'
@@ -95,8 +98,8 @@ export interface CoreDeps {
   positionsBatchMs?: number
   /** Level events: one every n capture frames (default 3, ~17/s). */
   levelEvery?: number
-  /** Automatic playback's per-speaker processor (default: a SpeakerCleaner). */
-  voiceProcessor?: VoiceProcessorFactory
+  /** The per-speaker processor for playback's noise removal and levelling (default: a SpeakerCleaner). */
+  voiceProcessor?: (o: VoiceProcessorOptions) => VoiceProcessor
   /** Loads a noise remover (default: Denoiser.load for RNNoise, DeepFilter.load for DeepFilterNet). */
   denoiser?: (kind: DenoiserKind) => Promise<DenoiserLike>
   client?: SessionDeps['client']
@@ -503,11 +506,14 @@ export class EngineCore {
   }
 
   setPlayout(p: PlayoutSettings): void {
-    const wasAuto = this.playout?.auto ?? false
+    const was = this.playout
     this.playout = { ...p }
     this.speakers.setPlayout(p.minMs, p.maxMs)
-    const auto = p.auto ?? false
-    if (auto !== wasAuto) this.speakers.setProcessor?.(auto ? (this.deps.voiceProcessor ?? (() => new SpeakerCleaner())) : null)
+    const denoise = p.denoise ?? false
+    const level = p.level ?? false
+    if (denoise === (was?.denoise ?? false) && level === (was?.level ?? false)) return
+    const make = this.deps.voiceProcessor ?? ((o: VoiceProcessorOptions) => new SpeakerCleaner(o))
+    this.speakers.setProcessor?.(denoise || level ? () => make({ denoise, level }) : null)
   }
 
   // ─── ports ──────────────────────────────────────────────────────────────

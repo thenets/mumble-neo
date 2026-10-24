@@ -514,6 +514,18 @@ function PlaybackSection({ settings, set, touch }: CommonProps & { touch: boolea
       />
       {!auto ? (
         <Advanced title="Advanced output settings">
+          <Check
+            label="Noise removal"
+            hint="RNNoise removes background noise from each person you hear, whatever their own settings. A little CPU for each person talking."
+            checked={settings.outputDenoise}
+            onChange={(v) => set('outputDenoise', v)}
+          />
+          <Check
+            label="Even out volumes"
+            hint="Brings everyone's speech to the same loudness, so a quiet mic and a loud one play about the same. The volume you set for a person still applies on top."
+            checked={settings.outputLevel}
+            onChange={(v) => set('outputLevel', v)}
+          />
           <Row label="Jitter buffer floor" id="set-jmin" value={`${settings.jitterMinMs} ms`} hint="The least audio held per speaker. Lower is snappier; too low crackles on a busy network.">
             <Range
               id="set-jmin"

@@ -71,7 +71,7 @@ describe('SpeakerCleaner', () => {
   it('denoises, then levels and limits, in place', async () => {
     const calls: number[] = []
     const dn: FrameDenoiser = { process: (pcm) => (calls.push(pcm.length), 0.9), destroy: () => {} }
-    const c = new SpeakerCleaner(async () => dn)
+    const c = new SpeakerCleaner({ load: async () => dn })
     await Promise.resolve()
     await Promise.resolve()
     let f = tone(0.03) // about -33 dBFS RMS
@@ -87,18 +87,43 @@ describe('SpeakerCleaner', () => {
   })
 
   it('levels by energy until (or unless) RNNoise loads, and frees it on destroy', async () => {
-    const failed = new SpeakerCleaner(() => Promise.reject(new Error('no wasm')))
+    const failed = new SpeakerCleaner({ load: () => Promise.reject(new Error('no wasm')) })
     await Promise.resolve()
     const f = tone(0.5)
     expect(() => failed.process(f)).not.toThrow()
 
     let destroyed = false
     let resolve!: (d: FrameDenoiser) => void
-    const late = new SpeakerCleaner(() => new Promise((r) => (resolve = r)))
+    const late = new SpeakerCleaner({ load: () => new Promise((r) => (resolve = r)) })
     late.destroy()
     resolve({ process: () => 1, destroy: () => (destroyed = true) })
     await Promise.resolve()
     await Promise.resolve()
     expect(destroyed).toBe(true)
+  })
+
+  it('with levelling off only denoises: the level is left as it came', async () => {
+    let calls = 0
+    const c = new SpeakerCleaner({ level: false, load: async () => ({ process: () => (calls++, 0.9), destroy: () => {} }) })
+    await Promise.resolve()
+    await Promise.resolve()
+    let f = tone(0.03)
+    for (let i = 0; i < 300; i++) c.process((f = tone(0.03)))
+    expect(calls).toBe(300)
+    expect(c.gainDb).toBeUndefined()
+    expect(analysisDb(f)).toBeCloseTo(analysisDb(tone(0.03)), 5)
+  })
+
+  it('with noise removal off never loads RNNoise, and still levels', async () => {
+    let loads = 0
+    const c = new SpeakerCleaner({ denoise: false, load: async () => (loads++, { process: () => 1, destroy: () => {} }) })
+    await Promise.resolve()
+    // Without a speech probability the energy rule needs some quiet between words to find the floor.
+    for (let i = 0; i < 300; i++) {
+      c.process(new Float32Array(960))
+      c.process(tone(0.03))
+    }
+    expect(loads).toBe(0)
+    expect(c.gainDb).toBeGreaterThan(10)
   })
 })

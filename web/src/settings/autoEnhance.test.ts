@@ -22,8 +22,8 @@ describe('auto-enhance', () => {
     expect(autoEnhancePatch('output', true)).toEqual({ outputAuto: true })
   })
 
-  it('needs no schema change: stored settings of every version keep their meaning', () => {
-    expect(SCHEMA_VERSION).toBe(8)
+  it('stored settings of every version keep their meaning', () => {
+    expect(SCHEMA_VERSION).toBe(9)
     // v7 had automatic audio but not automatic playback: playback starts on.
     const v7 = { ...DEFAULT_SETTINGS, audioAuto: false } as Record<string, unknown>
     delete v7.outputAuto
@@ -44,13 +44,19 @@ describe('auto-enhance', () => {
     for (const k of [...INPUT_MANUAL_KEYS, ...OUTPUT_MANUAL_KEYS]) expect(DEFAULT_SETTINGS).toHaveProperty(k)
   })
 
-  it('buffers playback with the defaults while output is automatic, the stored range otherwise', () => {
-    const tuned = { ...DEFAULT_SETTINGS, jitterMinMs: 120, jitterMaxMs: 800 }
+  it('automatic output removes noise, levels and buffers with the defaults; off, each is the stored choice', () => {
+    const tuned = { ...DEFAULT_SETTINGS, jitterMinMs: 120, jitterMaxMs: 800, outputDenoise: false, outputLevel: false }
     expect(playoutFromSettings({ ...tuned, outputAuto: true })).toEqual({
       minMs: DEFAULT_SETTINGS.jitterMinMs,
       maxMs: DEFAULT_SETTINGS.jitterMaxMs,
-      auto: true,
+      denoise: true,
+      level: true,
     })
-    expect(playoutFromSettings({ ...tuned, outputAuto: false })).toEqual({ minMs: 120, maxMs: 800, auto: false })
+    expect(playoutFromSettings({ ...tuned, outputAuto: false })).toEqual({ minMs: 120, maxMs: 800, denoise: false, level: false })
+    expect(playoutFromSettings({ ...tuned, outputAuto: false, outputLevel: true })).toMatchObject({ denoise: false, level: true })
+  })
+
+  it("lists noise removal and levelling among the output side's manual controls", () => {
+    expect(OUTPUT_MANUAL_KEYS).toEqual(['outputDenoise', 'outputLevel', 'jitterMinMs', 'jitterMaxMs'])
   })
 })

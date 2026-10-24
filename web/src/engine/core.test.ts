@@ -500,25 +500,30 @@ describe('EngineCore voice in', () => {
 describe('EngineCore automatic playback', () => {
   it('gives every speaker a processor while it is on, and only switches on a change', () => {
     const calls: (string | null)[] = []
-    const made: number[] = []
     const speakers = (o: SpeakerManagerOptions) => {
       const m = new SpeakerManager(o)
       const set = m.setProcessor.bind(m)
       m.setProcessor = (f) => {
         calls.push(f ? 'on' : null)
+        f?.(5)
         set(f)
       }
       return m
     }
+    const made: string[] = []
     const h = harness({
       speakers,
-      voiceProcessor: (session) => (made.push(session), { process: () => {}, destroy: () => {} }),
+      voiceProcessor: (o) => (made.push(`${o.denoise}/${o.level}`), { process: () => {}, destroy: () => {} }),
     })
     h.core.setPlayout({ minMs: 40, maxMs: 300 })
-    h.core.setPlayout({ minMs: 40, maxMs: 300, auto: true })
-    h.core.setPlayout({ minMs: 60, maxMs: 300, auto: true })
-    h.core.setPlayout({ minMs: 60, maxMs: 300, auto: false })
-    expect(calls).toEqual(['on', null])
+    h.core.setPlayout({ minMs: 40, maxMs: 300, denoise: true, level: true })
+    h.core.setPlayout({ minMs: 60, maxMs: 300, denoise: true, level: true })
+    // Each half alone is a change too.
+    h.core.setPlayout({ minMs: 60, maxMs: 300, denoise: false, level: true })
+    h.core.setPlayout({ minMs: 60, maxMs: 300, denoise: false, level: false })
+    expect(calls).toEqual(['on', 'on', null])
+    // Each speaker's processor is told which halves to run.
+    expect(made).toEqual(['true/true', 'false/true'])
     h.core.dispose()
   })
 })

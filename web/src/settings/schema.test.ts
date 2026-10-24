@@ -36,9 +36,9 @@ const V2 = {
   alwaysShowMembers: true,
 }
 
-describe('settings schema v8', () => {
-  it('is version 8 and coerces garbage to defaults', () => {
-    expect(SCHEMA_VERSION).toBe(8)
+describe('settings schema v9', () => {
+  it('is version 9 and coerces garbage to defaults', () => {
+    expect(SCHEMA_VERSION).toBe(9)
     expect(coerce(null)).toEqual(DEFAULT_SETTINGS)
     expect(coerce('nope')).toEqual(DEFAULT_SETTINGS)
     expect(coerce([1, 2])).toEqual(DEFAULT_SETTINGS)
@@ -240,7 +240,7 @@ describe('settings migration v2 -> v4', () => {
   })
 
   it('discards unknown versions wholesale', () => {
-    expect(migrate(9, V2)).toEqual(DEFAULT_SETTINGS)
+    expect(migrate(10, V2)).toEqual(DEFAULT_SETTINGS)
     expect(migrate(undefined, V2)).toEqual(DEFAULT_SETTINGS)
   })
 })
@@ -310,6 +310,20 @@ describe('v7 -> v8: automatic playback', () => {
     expect(migrate(8, { ...DEFAULT_SETTINGS, outputAuto: false }).outputAuto).toBe(false)
     expect(coerce({ outputAuto: 'no' }).outputAuto).toBe(true)
     expect(migrate(1, {}).outputAuto).toBe(true)
+  })
+})
+
+describe('v8 -> v9: manual playback processing', () => {
+  it('a v8 payload gets noise removal and levelling on, and keeps everything else', () => {
+    const v8 = { ...DEFAULT_SETTINGS, outputAuto: false, displayName: 'kept' } as Record<string, unknown>
+    delete v8.outputDenoise
+    delete v8.outputLevel
+    expect(migrate(8, JSON.parse(JSON.stringify(v8)))).toEqual({ ...DEFAULT_SETTINGS, outputAuto: false, displayName: 'kept' })
+  })
+
+  it('keeps a stored choice and rejects anything but a boolean', () => {
+    expect(migrate(9, { ...DEFAULT_SETTINGS, outputDenoise: false }).outputDenoise).toBe(false)
+    expect(coerce({ outputLevel: 'no' }).outputLevel).toBe(true)
   })
 })
 

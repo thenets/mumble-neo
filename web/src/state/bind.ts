@@ -211,7 +211,7 @@ export function bindEngine(engine: AppEngine, kind: EngineKind = 'real'): () => 
     // Devices before capture: a new input reopens the mic with the capture settings that follow.
     if (changed('inputDeviceId', 'outputDeviceId', 'autoGain', 'echoCancellation')) engine.setDevices?.(devicesFromSettings(s))
     if (changed('audioAuto', 'inputGainDb', 'noiseSuppression', 'inputDeviceId')) engine.setCapture(captureFromSettings(s))
-    if (changed('jitterMinMs', 'jitterMaxMs', 'outputAuto')) {
+    if (changed('jitterMinMs', 'jitterMaxMs', 'outputAuto', 'outputDenoise', 'outputLevel')) {
       engine.setPlayout?.(playoutFromSettings(s))
     }
     if (!p || p.positionalAudio !== s.positionalAudio) engine.setPositional?.(positionalFromSetting(s.positionalAudio))

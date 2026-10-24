@@ -149,11 +149,10 @@ export interface PlayoutSettings {
   /** Jitter buffer bounds, ms. */
   minMs: number
   maxMs: number
-  /**
-   * Automatic playback: remove noise from each remote voice and bring them
-   * all to the same loudness (audio/outputAuto.ts). Default off.
-   */
-  auto?: boolean
+  /** Remove noise from each remote voice with its own RNNoise (audio/outputAuto.ts). Default off. */
+  denoise?: boolean
+  /** Bring every remote voice to the same loudness (audio/outputAuto.ts PlaybackLevel). Default off. */
+  level?: boolean
 }
 
 /** Which path the session rides: QUIC (WebTransport, UDP) or the WebSocket relay (TCP). */

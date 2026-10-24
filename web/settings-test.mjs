@@ -100,7 +100,7 @@ try {
   await box('Always show member list').click()
   await page.waitForTimeout(400)
   const stored = await page.evaluate(() => localStorage.getItem('mumble-neo:settings:v1'))
-  check('settings persist to localStorage', !!stored && stored.includes(`"version":8`))
+  check('settings persist to localStorage', !!stored && stored.includes(`"version":9`))
 
   await page.reload({ waitUntil: 'domcontentloaded' })
   // Joined before, no password: the page joins again by itself, under the remembered name.
@@ -152,6 +152,17 @@ try {
   const outOff = await page.evaluate(() => JSON.parse(localStorage.getItem('mumble-neo:settings:v1') ?? '{}').settings?.outputAuto)
   check('switching auto-enhance output off is saved', outOff === false, String(outOff))
   check('switching it off shows the jitter buffer', await playback.getByRole('slider', { name: 'Jitter buffer floor' }).isVisible())
+  const denoise = box('Noise removal')
+  const level = box('Even out volumes')
+  check('switching it off shows noise removal and levelling, both on', (await denoise.isChecked()) && (await level.isChecked()))
+  await level.click()
+  await page.waitForTimeout(200)
+  const halves = await page.evaluate(() => {
+    const s = JSON.parse(localStorage.getItem('mumble-neo:settings:v1') ?? '{}').settings ?? {}
+    return `${s.outputDenoise}/${s.outputLevel}`
+  })
+  check('turning levelling off alone is saved', halves === 'true/false', halves)
+  await level.click()
   await outSwitch.click()
   await page.waitForTimeout(200)
   await tocItem('Voice').click()

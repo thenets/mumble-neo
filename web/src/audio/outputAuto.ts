@@ -98,17 +98,30 @@ export interface FrameDenoiser {
   destroy(): void
 }
 
+export interface SpeakerCleanerOptions {
+  /** Remove noise with RNNoise (default on). */
+  denoise?: boolean
+  /** Bring the voice to OUT_TARGET_DB (default on). */
+  level?: boolean
+  /** Loads the noise remover (default: RNNoise). */
+  load?: () => Promise<FrameDenoiser>
+}
+
 /**
  * Noise removal and loudness normalisation for one remote voice
- * (speakers.ts VoiceProcessor). RNNoise loads in the background; until it
- * has, or where it cannot, frames are only levelled, by the energy rule.
+ * (speakers.ts VoiceProcessor), each of which can be switched off. RNNoise
+ * loads in the background; until it has, or where it cannot, frames are only
+ * levelled, by the energy rule.
  */
 export class SpeakerCleaner {
   readonly level = new PlaybackLevel()
+  private readonly levels: boolean
   private denoiser: FrameDenoiser | null = null
   private destroyed = false
 
-  constructor(load: () => Promise<FrameDenoiser> = () => Denoiser.load()) {
+  constructor({ denoise = true, level = true, load = () => Denoiser.load() }: SpeakerCleanerOptions = {}) {
+    this.levels = level
+    if (!denoise) return
     load().then(
       (d) => {
         if (this.destroyed) d.destroy()
@@ -122,14 +135,15 @@ export class SpeakerCleaner {
   process(pcm: Float32Array): void {
     if (this.destroyed) return
     const p = this.denoiser ? this.denoiser.process(pcm) : null
+    if (!this.levels) return
     const from = this.level.gainDb
     const gain = this.level.analyse(analysisDb(pcm), p)
     applyGain(pcm, gain, from)
   }
 
-  /** The gain applied to the last frame, dB. */
-  get gainDb(): number {
-    return this.level.gainDb
+  /** The gain applied to the last frame, dB; undefined while levelling is off. */
+  get gainDb(): number | undefined {
+    return this.levels ? this.level.gainDb : undefined
   }
 
   destroy(): void {
