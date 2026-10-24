@@ -4,6 +4,7 @@ import {
   authTranscript,
   authorityOf,
   fingerprintOf,
+  formatFingerprint,
   fromHex,
   indexedDbStore,
   loadBrowserIdentity,
@@ -93,6 +94,17 @@ const challenge = new Uint8Array(32).fill(0xaa)
 const serverId = new Uint8Array(16).fill(0xbb)
 
 describe('identity', () => {
+  it('formats a fingerprint as colon-separated uppercase byte pairs', async () => {
+    expect(formatFingerprint('7c1e94a0')).toBe('7C:1E:94:A0')
+    const fp = await fingerprintOf(new Uint8Array([1, 2, 3]))
+    const shown = formatFingerprint(fp)
+    expect(shown.split(':')).toHaveLength(32)
+    expect(shown.replaceAll(':', '').toLowerCase()).toBe(fp)
+    expect(formatFingerprint('')).toBe('')
+    expect(formatFingerprint('abc')).toBe('abc')
+    expect(formatFingerprint('zz')).toBe('zz')
+  })
+
   it('builds the documented transcript', () => {
     expect(TRANSCRIPT_PREFIX.length).toBe(18)
     const t = authTranscript('h:1', challenge, serverId)

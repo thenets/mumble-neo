@@ -14,7 +14,8 @@ import { useSetting } from '../../settings/useSettings'
 import { Modal } from '../Modal'
 import { toast } from '../Toast'
 import { useServerState } from './serverState'
-import { Field, channelTree } from './ui'
+import { Select } from '../../vista'
+import { Field, channelTree, indent, selectProps } from './ui'
 import {
   MAX_TARGET,
   cleanBindings,
@@ -69,10 +70,10 @@ export function VoiceTargetsEditorDialog({ onClose }: { onClose: () => void }) {
       onClose={onClose}
       footer={
         <>
-          <button type="button" className="dlg-btn" onClick={onClose}>
+          <button type="button" className="v-btn dlg-btn" onClick={onClose}>
             Cancel
           </button>
-          <button type="button" className="dlg-btn is-primary" disabled={!dirty} onClick={save}>
+          <button type="button" className="v-btn dlg-btn is-primary" disabled={!dirty} onClick={save}>
             Save
           </button>
         </>
@@ -105,10 +106,10 @@ export function VoiceTargetsEditorDialog({ onClose }: { onClose: () => void }) {
             {list.length === 0 && <li className="dlg-empty">No voice targets yet.</li>}
           </ul>
           <div className="dlg-row-actions">
-            <button type="button" className="dlg-btn is-small" disabled={list.length >= MAX_TARGET} onClick={add}>
+            <button type="button" className="v-btn dlg-btn is-small" disabled={list.length >= MAX_TARGET} onClick={add}>
               New target
             </button>
-            <button type="button" className="dlg-btn is-small is-danger-quiet" disabled={!t} onClick={remove}>
+            <button type="button" className="v-btn dlg-btn is-small is-danger-quiet" disabled={!t} onClick={remove}>
               Delete
             </button>
           </div>
@@ -146,7 +147,7 @@ function TargetEditor({
   const setEntry = (i: number, e: StoredVoiceTarget) => onChange({ targets: target.targets.map((x, k) => (k === i ? e : x)) })
   return (
     <div className="vt-editor">
-      <Field label="Name">{(p) => <input {...p} className="dlg-input" value={target.label} maxLength={64} onChange={(e) => onChange({ label: e.target.value })} />}</Field>
+      <Field label="Name">{(p) => <input {...p} className="v-field dlg-input" value={target.label} maxLength={64} onChange={(e) => onChange({ label: e.target.value })} />}</Field>
       <KeyCapture binding={target.key || undefined} conflict={conflict} onBinding={(k) => onChange({ key: k ?? '' })} />
       <h3 className="dlg-subhead">Talks to</h3>
       {target.targets.length === 0 && <p className="dlg-hint">Add people or channels below.</p>}
@@ -160,10 +161,10 @@ function TargetEditor({
         />
       ))}
       <div className="dlg-row-actions">
-        <button type="button" className="dlg-btn is-small" onClick={() => onChange({ targets: [...target.targets, { fingerprints: [] }] })}>
+        <button type="button" className="v-btn dlg-btn is-small" onClick={() => onChange({ targets: [...target.targets, { fingerprints: [] }] })}>
           Add people
         </button>
-        <button type="button" className="dlg-btn is-small" onClick={() => onChange({ targets: [...target.targets, { currentChannel: true }] })}>
+        <button type="button" className="v-btn dlg-btn is-small" onClick={() => onChange({ targets: [...target.targets, { currentChannel: true }] })}>
           Add channel
         </button>
       </div>
@@ -183,7 +184,7 @@ function KeyCapture({ binding, conflict, onBinding }: { binding: string | undefi
       <div className="dlg-inline">
         <button
           type="button"
-          className={`dlg-btn key-capture${capturing ? ' is-capturing' : ''}`}
+          className={`v-btn dlg-btn key-capture${capturing ? ' is-capturing' : ''}`}
           aria-labelledby={`${id}-l ${id}-v`}
           aria-describedby={`${id}-h`}
           onClick={() => {
@@ -219,7 +220,7 @@ function KeyCapture({ binding, conflict, onBinding }: { binding: string | undefi
           <span id={`${id}-v`}>{capturing ? 'Press a key…' : binding ? keyLabel(binding) : 'Not bound'}</span>
         </button>
         {binding && !capturing && (
-          <button type="button" className="dlg-btn is-small" onClick={() => onBinding(null)}>
+          <button type="button" className="v-btn dlg-btn is-small" onClick={() => onBinding(null)}>
             Clear
           </button>
         )}
@@ -256,7 +257,7 @@ function EntryCard({ index, entry, onChange, onRemove }: { index: number; entry:
     <section className="vt-entry" aria-label={label}>
       <header className="vt-entry-head">
         <span className="dlg-label">{isChannel ? 'Channel' : 'People'}</span>
-        <button type="button" className="dlg-btn is-small is-danger-quiet" aria-label={`Remove ${label}`} onClick={onRemove}>
+        <button type="button" className="v-btn dlg-btn is-small is-danger-quiet" aria-label={`Remove ${label}`} onClick={onRemove}>
           Remove
         </button>
       </header>
@@ -264,31 +265,27 @@ function EntryCard({ index, entry, onChange, onRemove }: { index: number; entry:
         <div className="vt-channel">
           <Field label="Channel">
             {(p) => (
-              <select
-                {...p}
-                className="dlg-input"
-                value={entry.currentChannel ? CURRENT : (entry.channel ?? ROOT_CHANNEL)}
-                onChange={(e) => {
-                  const v = Number(e.target.value)
+              <Select
+                {...selectProps(p)}
+                className="dlg-select"
+                value={String(entry.currentChannel ? CURRENT : (entry.channel ?? ROOT_CHANNEL))}
+                options={[
+                  { value: String(CURRENT), label: 'Your current channel' },
+                  ...channelTree(s.channels).map(({ channel: c, depth }) => ({ value: String(c.id), label: indent(depth) + (c.name || 'Root') })),
+                  ...(!entry.currentChannel && entry.channel !== undefined && !s.channels.has(entry.channel)
+                    ? [{ value: String(entry.channel), label: `Channel ${entry.channel} (gone)` }]
+                    : []),
+                ]}
+                onChange={(value) => {
+                  const v = Number(value)
                   const { channel: _c, currentChannel: _cc, ...rest } = entry
                   onChange(v === CURRENT ? { ...rest, currentChannel: true } : { ...rest, channel: v as ChannelId })
                 }}
-              >
-                <option value={CURRENT}>Your current channel</option>
-                {channelTree(s.channels).map(({ channel: c, depth }) => (
-                  <option key={c.id} value={c.id}>
-                    {'  '.repeat(depth)}
-                    {c.name || 'Root'}
-                  </option>
-                ))}
-                {!entry.currentChannel && entry.channel !== undefined && !s.channels.has(entry.channel) && (
-                  <option value={entry.channel}>Channel {entry.channel} (gone)</option>
-                )}
-              </select>
+              />
             )}
           </Field>
           <Field label="Only group" hint="Optional, e.g. admin or ~in. Empty = everyone in it.">
-            {(p) => <input {...p} className="dlg-input" value={entry.group ?? ''} spellCheck={false} onChange={(e) => onChange({ ...entry, group: e.target.value })} />}
+            {(p) => <input {...p} className="v-field dlg-input" value={entry.group ?? ''} spellCheck={false} onChange={(e) => onChange({ ...entry, group: e.target.value })} />}
           </Field>
           <div className="dlg-inline">
             <label className="dlg-check">
@@ -305,7 +302,7 @@ function EntryCard({ index, entry, onChange, onRemove }: { index: number; entry:
       ) : (
         <div className="vt-people">
           {users.length > 6 && (
-            <input className="dlg-input dlg-search" type="search" aria-label="Filter people" placeholder="Filter people" value={filter} onChange={(e) => setFilter(e.target.value)} />
+            <input className="v-field dlg-input dlg-search" type="search" aria-label="Filter people" placeholder="Filter people" value={filter} onChange={(e) => setFilter(e.target.value)} />
           )}
           <ul className="dlg-list is-nested is-compact" aria-label="People">
             {shown.map((u) => (

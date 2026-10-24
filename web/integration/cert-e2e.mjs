@@ -44,7 +44,7 @@ async function attempt(h, label, beforeGoto) {
   const usable = await p.page
     .waitForFunction(() => {
       const b = document.querySelector('button[type=submit]')
-      return b && !b.disabled && b.textContent?.trim() === 'Join'
+      return b && !b.disabled && b.textContent?.trim() === 'Connect'
     }, null, { timeout: 5000 })
     .then(() => true)
     .catch(() => false)

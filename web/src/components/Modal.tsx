@@ -2,9 +2,16 @@
 // labelled by its title, focus moved in on open and restored on close, Tab
 // trapped inside, Escape and a scrim click close it, and the rest of the page
 // is `inert` while it is open (toasts excepted: data-modal-keep).
+//
+// Drawn as a light Vista dialog (dialogs.css): a glass frame with a caption
+// and its close button, a white client with the title as the main
+// instruction (blue, 16px) and the description under it, the scrolling body,
+// then the grey command area holding the footer buttons. Below 640px it is a
+// full-width sheet at the bottom of the screen with touch-sized controls.
 
 import { useId, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { GlassWindow } from '../vista'
 
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"]), [contenteditable="true"]'
@@ -16,7 +23,10 @@ export function focusables(root: HTMLElement): HTMLElement[] {
 }
 
 export interface ModalProps {
+  /** The main instruction; the dialog's accessible name. */
   title: ReactNode
+  /** The glass caption above it (default "Mumble Neo"). */
+  caption?: ReactNode
   onClose: () => void
   children: ReactNode
   /** Buttons row; rendered in a sticky footer. */
@@ -32,10 +42,10 @@ export interface ModalProps {
 let openCount = 0
 const stack: HTMLElement[] = []
 
-export function Modal({ title, onClose, children, footer, description, size = 'md', className, initialFocus }: ModalProps) {
+export function Modal({ title, caption = 'Mumble Neo', onClose, children, footer, description, size = 'md', className, initialFocus }: ModalProps) {
   const titleId = useId()
   const descId = useId()
-  const ref = useRef<HTMLDivElement>(null)
+  const ref = useRef<HTMLElement>(null)
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
 
@@ -132,7 +142,7 @@ export function Modal({ title, onClose, children, footer, description, size = 'm
         if (e.target === e.currentTarget) onCloseRef.current()
       }}
     >
-      <div
+      <GlassWindow
         ref={ref}
         className={`modal modal-${size}${className ? ` ${className}` : ''}`}
         role="dialog"
@@ -141,25 +151,24 @@ export function Modal({ title, onClose, children, footer, description, size = 'm
         aria-describedby={description ? descId : undefined}
         tabIndex={-1}
         onKeyDown={onKeyDown}
+        title={caption}
+        captions={['close']}
+        onClose={() => onCloseRef.current()}
+        clientClassName="modal-client"
       >
         <header className="modal-header">
-          <div className="modal-heading">
-            <h2 id={titleId} className="modal-title">
-              {title}
-            </h2>
-            {description && (
-              <p id={descId} className="modal-desc">
-                {description}
-              </p>
-            )}
-          </div>
-          <button type="button" className="modal-close" aria-label="Close" onClick={() => onCloseRef.current()}>
-            ×
-          </button>
+          <h2 id={titleId} className="v-instruction modal-title">
+            {title}
+          </h2>
+          {description && (
+            <p id={descId} className="modal-desc">
+              {description}
+            </p>
+          )}
         </header>
         <div className="modal-body">{children}</div>
         {footer && <footer className="modal-footer">{footer}</footer>}
-      </div>
+      </GlassWindow>
     </div>,
     document.body,
   )

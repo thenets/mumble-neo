@@ -86,13 +86,13 @@ function OwnComment({ onClose }: { onClose: () => void }) {
       onClose={onClose}
       footer={
         <>
-          <button type="button" className="dlg-btn is-danger-quiet dlg-footer-start" disabled={busy || (!current.text && !value)} onClick={() => void save('')}>
+          <button type="button" className="v-btn dlg-btn is-danger-quiet dlg-footer-start" disabled={busy || (!current.text && !value)} onClick={() => void save('')}>
             Clear
           </button>
-          <button type="button" className="dlg-btn" onClick={onClose}>
+          <button type="button" className="v-btn dlg-btn" onClick={onClose}>
             Cancel
           </button>
-          <button type="button" className="dlg-btn is-primary" disabled={busy || !dirty || over || !me} onClick={() => void save(value)}>
+          <button type="button" className="v-btn dlg-btn is-primary" disabled={busy || !dirty || over || !me} onClick={() => void save(value)}>
             Save
           </button>
         </>
@@ -137,15 +137,15 @@ function OtherComment({ session, onClose }: { session: SessionId; onClose: () =>
         <>
           {can && (
             <>
-              <button type="button" className="dlg-btn is-danger-quiet" disabled={busy || !u || (!u.comment && !u.commentHash)} onClick={() => void reset('comment')}>
+              <button type="button" className="v-btn dlg-btn is-danger-quiet" disabled={busy || !u || (!u.comment && !u.commentHash)} onClick={() => void reset('comment')}>
                 Reset comment
               </button>
-              <button type="button" className="dlg-btn is-danger-quiet" disabled={busy || !u || !u.avatarHash} onClick={() => void reset('avatar')}>
+              <button type="button" className="v-btn dlg-btn is-danger-quiet" disabled={busy || !u || !u.avatarHash} onClick={() => void reset('avatar')}>
                 Reset avatar
               </button>
             </>
           )}
-          <button type="button" className="dlg-btn" onClick={onClose} data-autofocus="">
+          <button type="button" className="v-btn dlg-btn" onClick={onClose} data-autofocus="">
             Close
           </button>
         </>

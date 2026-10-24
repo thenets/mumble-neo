@@ -59,10 +59,10 @@ export function ChannelLinkDialog({ channelId, onClose }: { channelId: ChannelId
           <span className="dlg-footer-start dlg-hint" aria-live="polite">
             {dirty ? `${diff.add.length} to link, ${diff.remove.length} to unlink` : `${wanted.size} linked`}
           </span>
-          <button type="button" className="dlg-btn" onClick={onClose}>
+          <button type="button" className="v-btn dlg-btn" onClick={onClose}>
             Cancel
           </button>
-          <button type="button" className="dlg-btn is-primary" disabled={busy || can === false || !ch || !dirty} onClick={() => void save()}>
+          <button type="button" className="v-btn dlg-btn is-primary" disabled={busy || can === false || !ch || !dirty} onClick={() => void save()}>
             Save
           </button>
         </>
@@ -71,7 +71,7 @@ export function ChannelLinkDialog({ channelId, onClose }: { channelId: ChannelId
       {!ch && <Notice tone="warn">This channel no longer exists.</Notice>}
       {can === false && <Notice tone="warn">You do not have Link channel permission here.</Notice>}
       <input
-        className="dlg-input dlg-search"
+        className="v-field dlg-input dlg-search"
         type="search"
         placeholder="Filter channels"
         aria-label="Filter channels"

@@ -10,7 +10,8 @@ import { useEngine } from './engineContext'
 import { MarkdownEditor } from './MarkdownEditor'
 import { errorContext } from './resultText'
 import { useCan, useServerState } from './serverState'
-import { Field, Notice, Switch, channelPath, channelTree, useBusy, utf8Length } from './ui'
+import { Select } from '../../vista'
+import { Field, Notice, Switch, channelPath, channelTree, indent, selectProps, useBusy, utf8Length } from './ui'
 
 const DEFAULT_INLINE = 128
 
@@ -160,17 +161,17 @@ export function ChannelEditDialog({ channelId, parent, onClose }: { channelId?: 
           {editing && !isRoot && (
             <button
               type="button"
-              className={`dlg-btn ${confirmDelete ? 'is-danger' : 'is-danger-quiet'} dlg-footer-start`}
+              className={`v-btn dlg-btn ${confirmDelete ? 'is-danger' : 'is-danger-quiet'} dlg-footer-start`}
               disabled={disabled}
               onClick={() => (confirmDelete ? void remove() : setConfirmDelete(true))}
             >
               {confirmDelete ? 'Really delete?' : 'Delete channel'}
             </button>
           )}
-          <button type="button" className="dlg-btn" onClick={onClose}>
+          <button type="button" className="v-btn dlg-btn" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" form="channel-edit-form" className="dlg-btn is-primary" disabled={disabled}>
+          <button type="submit" form="channel-edit-form" className="v-btn dlg-btn is-primary" disabled={disabled}>
             {editing ? 'Save' : 'Create'}
           </button>
         </>
@@ -198,7 +199,7 @@ export function ChannelEditDialog({ channelId, parent, onClose }: { channelId?: 
           {(p) => (
             <input
               {...p}
-              className="dlg-input"
+              className="v-field dlg-input"
               value={name}
               maxLength={128}
               autoComplete="off"
@@ -217,23 +218,22 @@ export function ChannelEditDialog({ channelId, parent, onClose }: { channelId?: 
         />
         <div className="dlg-grid-2">
           <Field label="Position" hint="Lower sorts first.">
-            {(p) => <input {...p} className="dlg-input" type="number" inputMode="numeric" step={1} value={position} onChange={(e) => setPosition(e.target.value)} />}
+            {(p) => <input {...p} className="v-field dlg-input" type="number" inputMode="numeric" step={1} value={position} onChange={(e) => setPosition(e.target.value)} />}
           </Field>
           <Field label="Max users" hint="0 = unlimited.">
-            {(p) => <input {...p} className="dlg-input" type="number" inputMode="numeric" min={0} step={1} value={maxUsers} onChange={(e) => setMaxUsers(e.target.value)} />}
+            {(p) => <input {...p} className="v-field dlg-input" type="number" inputMode="numeric" min={0} step={1} value={maxUsers} onChange={(e) => setMaxUsers(e.target.value)} />}
           </Field>
         </div>
         {editing && !isRoot && (
           <Field label="Parent channel">
             {(p) => (
-              <select {...p} className="dlg-input" value={newParent} onChange={(e) => setNewParent(Number(e.target.value))}>
-                {parents.map(({ channel, depth }) => (
-                  <option key={channel.id} value={channel.id}>
-                    {'  '.repeat(depth)}
-                    {channel.name || 'Root'}
-                  </option>
-                ))}
-              </select>
+              <Select
+                {...selectProps(p)}
+                className="dlg-select"
+                value={String(newParent)}
+                options={parents.map(({ channel, depth }) => ({ value: String(channel.id), label: indent(depth) + (channel.name || 'Root') }))}
+                onChange={(v) => setNewParent(Number(v))}
+              />
             )}
           </Field>
         )}

@@ -48,7 +48,7 @@ export function MarkdownEditor({
       <div {...tabPanelProps(id, 'write')} hidden={tab !== 'write'}>
         <textarea
           id={`${id}-ta`}
-          className="dlg-input dlg-textarea"
+          className="v-field dlg-input dlg-textarea"
           value={value}
           rows={rows}
           disabled={disabled}

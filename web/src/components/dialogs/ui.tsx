@@ -52,6 +52,16 @@ export function Field({
   )
 }
 
+/** Field's control props for a Vista <Select> (it has no aria-invalid). */
+export function selectProps(p: FieldControlProps): { id: string; 'aria-describedby'?: string } {
+  return p['aria-describedby'] ? { id: p.id, 'aria-describedby': p['aria-describedby'] } : { id: p.id }
+}
+
+/** Tree depth as leading no-break spaces, for channel names in a dropdown. */
+export function indent(depth: number): string {
+  return '\u00a0\u00a0\u00a0'.repeat(depth)
+}
+
 /** An on/off switch (role="switch"), with its label as visible text. */
 export function Switch({
   checked,
@@ -115,7 +125,7 @@ export function Tabs<T extends string>({ tabs, value, onChange, label, idBase }:
     refs.current[to]?.focus()
   }
   return (
-    <div className="dlg-tabs" role="tablist" aria-label={label}>
+    <div className="v-tabs dlg-tabs" role="tablist" aria-label={label}>
       {tabs.map((t, i) => (
         <button
           key={t.id}
@@ -128,7 +138,7 @@ export function Tabs<T extends string>({ tabs, value, onChange, label, idBase }:
           aria-controls={`${idBase}-panel-${t.id}`}
           aria-selected={value === t.id}
           tabIndex={value === t.id ? 0 : -1}
-          className="dlg-tab"
+          className="v-tab dlg-tab"
           onClick={() => onChange(t.id)}
           onKeyDown={(e) => onKey(e, i)}
         >

@@ -25,7 +25,8 @@ import {
 import { useEngine } from './engineContext'
 import { describeError, errorContext } from './resultText'
 import { useCan, useServerState } from './serverState'
-import { Field, Notice, formatDateTime, useBusy } from './ui'
+import { Select } from '../../vista'
+import { Field, Notice, formatDateTime, selectProps, useBusy } from './ui'
 
 export function BanListDialog({ onClose }: { onClose: () => void }) {
   const engine = useEngine()
@@ -72,15 +73,15 @@ export function BanListDialog({ onClose }: { onClose: () => void }) {
       footer={
         <>
           {!readOnly && (
-            <button type="button" className="dlg-btn dlg-footer-start" disabled={!original || !!editing} onClick={() => setEditing({ index: null, draft: { ...EMPTY_BAN_DRAFT, durationS: 86_400 } })}>
+            <button type="button" className="v-btn dlg-btn dlg-footer-start" disabled={!original || !!editing} onClick={() => setEditing({ index: null, draft: { ...EMPTY_BAN_DRAFT, durationS: 86_400 } })}>
               Add ban
             </button>
           )}
-          <button type="button" className="dlg-btn" onClick={onClose}>
+          <button type="button" className="v-btn dlg-btn" onClick={onClose}>
             {readOnly ? 'Close' : 'Cancel'}
           </button>
           {!readOnly && (
-            <button type="button" className="dlg-btn is-primary" disabled={busy || !dirty || !!editing} onClick={() => void save()}>
+            <button type="button" className="v-btn dlg-btn is-primary" disabled={busy || !dirty || !!editing} onClick={() => void save()}>
               Save
             </button>
           )}
@@ -105,9 +106,9 @@ export function BanListDialog({ onClose }: { onClose: () => void }) {
       {original && !editing && (
         <>
           <div className="dlg-toolbar">
-            <input className="dlg-input dlg-search" type="search" placeholder="Filter bans" aria-label="Filter bans" value={filter} onChange={(e) => setFilter(e.target.value)} />
+            <input className="v-field dlg-input dlg-search" type="search" placeholder="Filter bans" aria-label="Filter bans" value={filter} onChange={(e) => setFilter(e.target.value)} />
             {expiredCount > 0 && !readOnly && (
-              <button type="button" className="dlg-btn is-small" onClick={() => setBans(pruneExpired(bans, now))}>
+              <button type="button" className="v-btn dlg-btn is-small" onClick={() => setBans(pruneExpired(bans, now))}>
                 Remove {expiredCount} expired
               </button>
             )}
@@ -152,12 +153,12 @@ export function BanListDialog({ onClose }: { onClose: () => void }) {
                   </div>
                   {!readOnly && (
                     <div className="dlg-row-actions">
-                      <button type="button" className="dlg-btn is-small" aria-label={`Edit ban ${b.name || formatAddress(b)}`} onClick={() => setEditing({ index: i, draft: draftFromBan(b) })}>
+                      <button type="button" className="v-btn dlg-btn is-small" aria-label={`Edit ban ${b.name || formatAddress(b)}`} onClick={() => setEditing({ index: i, draft: draftFromBan(b) })}>
                         Edit
                       </button>
                       <button
                         type="button"
-                        className="dlg-btn is-small is-danger-quiet"
+                        className="v-btn dlg-btn is-small is-danger-quiet"
                         aria-label={`Remove ban ${b.name || formatAddress(b)}`}
                         onClick={() => setBans(removeBan(bans, i))}
                       >
@@ -196,26 +197,28 @@ function BanForm({ initial, isNew, onCancel, onDone }: { initial: BanDraft; isNe
       <h3 className="dlg-subhead">{isNew ? 'New ban' : 'Edit ban'}</h3>
       <div className="dlg-grid-2">
         <Field label="Address" hint="IPv4 or IPv6; add /mask for a range." error={tried ? errors.address : undefined}>
-          {(p) => <input {...p} className="dlg-input mono" value={d.address} placeholder="203.0.113.0/24" spellCheck={false} data-autofocus="" onChange={(e) => set({ address: e.target.value })} />}
+          {(p) => <input {...p} className="v-field dlg-input mono" value={d.address} placeholder="203.0.113.0/24" spellCheck={false} data-autofocus="" onChange={(e) => set({ address: e.target.value })} />}
         </Field>
         <Field label="Name" hint="For your reference.">
-          {(p) => <input {...p} className="dlg-input" value={d.name} onChange={(e) => set({ name: e.target.value })} />}
+          {(p) => <input {...p} className="v-field dlg-input" value={d.name} onChange={(e) => set({ name: e.target.value })} />}
         </Field>
       </div>
       <Field label="Fingerprint" hint="The identity's SHA-256, 64 hex characters." error={tried ? errors.fingerprint : undefined}>
-        {(p) => <input {...p} className="dlg-input mono" value={d.fingerprint} spellCheck={false} onChange={(e) => set({ fingerprint: e.target.value })} />}
+        {(p) => <input {...p} className="v-field dlg-input mono" value={d.fingerprint} spellCheck={false} onChange={(e) => set({ fingerprint: e.target.value })} />}
       </Field>
-      <Field label="Reason">{(p) => <input {...p} className="dlg-input" value={d.reason} onChange={(e) => set({ reason: e.target.value })} />}</Field>
+      <Field label="Reason">{(p) => <input {...p} className="v-field dlg-input" value={d.reason} onChange={(e) => set({ reason: e.target.value })} />}</Field>
       <Field label="Duration">
         {(p) => (
-          <select {...p} className="dlg-input" value={d.durationS} onChange={(e) => set({ durationS: Number(e.target.value) })}>
-            {custom && <option value={d.durationS}>{durationLabel(d.durationS)} (current)</option>}
-            {DURATION_PRESETS.map((x) => (
-              <option key={x.seconds} value={x.seconds}>
-                {x.label}
-              </option>
-            ))}
-          </select>
+          <Select
+            {...selectProps(p)}
+            className="dlg-select"
+            value={String(d.durationS)}
+            options={[
+              ...(custom ? [{ value: String(d.durationS), label: `${durationLabel(d.durationS)} (current)` }] : []),
+              ...DURATION_PRESETS.map((x) => ({ value: String(x.seconds), label: x.label })),
+            ]}
+            onChange={(v) => set({ durationS: Number(v) })}
+          />
         )}
       </Field>
       {tried && errors.match && (
@@ -224,10 +227,10 @@ function BanForm({ initial, isNew, onCancel, onDone }: { initial: BanDraft; isNe
         </p>
       )}
       <div className="dlg-row-actions is-end">
-        <button type="button" className="dlg-btn" onClick={onCancel}>
+        <button type="button" className="v-btn dlg-btn" onClick={onCancel}>
           Back
         </button>
-        <button type="submit" className="dlg-btn is-primary">
+        <button type="submit" className="v-btn dlg-btn is-primary">
           {isNew ? 'Add to list' : 'Apply'}
         </button>
       </div>

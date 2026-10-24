@@ -4,9 +4,11 @@ import App from './App'
 import { createEngine } from './engineFactory'
 import { initUpdates } from './update/controller'
 import './styles.css'
-import './components/dialogs/dialogs.css'
-// After the old sheets: the Vista primitives (v-*) win their ties with them.
+// After the old sheet: the Vista primitives (v-*) win their ties with it.
 import './vista/index.css'
+// Screen areas, after the primitives they build on.
+import './components/join.css'
+import './components/dialogs/dialogs.css'
 import { Wallpaper } from './vista'
 
 const root = document.getElementById('root')

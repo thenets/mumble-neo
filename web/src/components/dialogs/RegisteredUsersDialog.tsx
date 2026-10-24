@@ -43,7 +43,7 @@ export function RegisteredUsersDialog({ onClose }: { onClose: () => void }) {
       description={users ? `${users.length} account${users.length === 1 ? '' : 's'}` : undefined}
       onClose={onClose}
       footer={
-        <button type="button" className="dlg-btn" onClick={onClose}>
+        <button type="button" className="v-btn dlg-btn" onClick={onClose}>
           Close
         </button>
       }
@@ -53,7 +53,7 @@ export function RegisteredUsersDialog({ onClose }: { onClose: () => void }) {
       {!users && !loadError && <p className="dlg-hint">Loading…</p>}
       {users && (
         <>
-          <input className="dlg-input dlg-search" type="search" placeholder="Filter by name" aria-label="Filter registered users" value={filter} onChange={(e) => setFilter(e.target.value)} />
+          <input className="v-field dlg-input dlg-search" type="search" placeholder="Filter by name" aria-label="Filter registered users" value={filter} onChange={(e) => setFilter(e.target.value)} />
           <ul className="dlg-list" aria-label="Registered users">
             {shown.map((u) => (
               <UserRow
@@ -133,7 +133,7 @@ function UserRow({
             }}
           >
             <input
-              className="dlg-input"
+              className="v-field dlg-input"
               aria-label={`New name for ${user.name}`}
               value={name}
               autoFocus
@@ -146,7 +146,7 @@ function UserRow({
                 }
               }}
             />
-            <button type="submit" className="dlg-btn is-small is-primary" disabled={busy}>
+            <button type="submit" className="v-btn dlg-btn is-small is-primary" disabled={busy}>
               Save
             </button>
           </form>
@@ -164,18 +164,18 @@ function UserRow({
         {expanded && <KeyList id={keysId} userId={user.userId} readOnly={readOnly} ctx={ctx} onCount={(n) => n !== user.keyCount && onChanged({ ...user, keyCount: n })} />}
       </div>
       <div className="dlg-row-actions">
-        <button type="button" className="dlg-btn is-small" aria-expanded={expanded} aria-controls={keysId} onClick={onToggle}>
+        <button type="button" className="v-btn dlg-btn is-small" aria-expanded={expanded} aria-controls={keysId} onClick={onToggle}>
           Keys
         </button>
         {!readOnly && !renaming && (
-          <button type="button" className="dlg-btn is-small" aria-label={`Rename ${user.name}`} onClick={() => setRenaming(true)}>
+          <button type="button" className="v-btn dlg-btn is-small" aria-label={`Rename ${user.name}`} onClick={() => setRenaming(true)}>
             Rename
           </button>
         )}
         {!readOnly && (
           <button
             type="button"
-            className={`dlg-btn is-small ${confirm ? 'is-danger' : 'is-danger-quiet'}`}
+            className={`v-btn dlg-btn is-small ${confirm ? 'is-danger' : 'is-danger-quiet'}`}
             aria-label={confirm ? `Really unregister ${user.name}?` : `Unregister ${user.name}`}
             disabled={busy}
             onClick={() => (confirm ? void remove() : setConfirm(true))}
@@ -231,7 +231,7 @@ function KeyList({ id, userId, readOnly, ctx, onCount }: { id: string; userId: U
                 {k}
               </span>
               {!readOnly && (
-                <button type="button" className="dlg-btn is-small is-danger-quiet" aria-label={`Remove key ${k.slice(0, 12)}`} disabled={busy} onClick={() => void remove(k)}>
+                <button type="button" className="v-btn dlg-btn is-small is-danger-quiet" aria-label={`Remove key ${k.slice(0, 12)}`} disabled={busy} onClick={() => void remove(k)}>
                   Remove
                 </button>
               )}

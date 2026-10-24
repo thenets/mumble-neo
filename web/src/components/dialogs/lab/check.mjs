@@ -91,7 +91,7 @@ async function checkDialog(page, label, width) {
     await dlg.waitFor({ state: 'detached', timeout: 2000 })
   } catch {
     fail(`${where}: Escape did not close`)
-    await page.locator('.modal-close').click()
+    await page.locator('[role=dialog] .v-cap--close').click()
   }
   const back = await opener.evaluate((el) => el === document.activeElement)
   if (!back) fail(`${where}: focus did not return to the opener`)
@@ -135,7 +135,7 @@ async function toastText(page, re, where) {
   } catch {
     const seen = await page.$$eval('.toast-text', (els) => els.map((e) => e.textContent))
     fail(`${where}: no toast matching ${re} (toasts: ${JSON.stringify(seen)})`)
-    if (await page.locator('[role=dialog]').count()) await page.locator('.modal-close').click()
+    if (await page.locator('[role=dialog]').count()) await page.locator('[role=dialog] .v-cap--close').click()
   }
 }
 

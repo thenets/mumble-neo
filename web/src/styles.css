@@ -573,62 +573,7 @@ input {
   background: var(--danger);
 }
 
-/* ------------------------------------------------------------------ join -- */
-
-.join {
-  display: grid;
-  place-items: center;
-  height: 100%;
-  padding: 24px;
-}
-
-.join-card {
-  width: min(420px, 100%);
-  background: var(--bg-panel);
-  border: 1px solid rgb(255 255 255 / 0.06);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow);
-  padding: 28px;
-}
-
-.join-card h1 {
-  margin: 0 0 4px;
-  font-size: 22px;
-}
-
-.join-card p {
-  margin: 0 0 20px;
-  color: var(--text-muted);
-  font-size: 14px;
-}
-
-.field {
-  display: block;
-  margin-bottom: 16px;
-}
-
-.field span {
-  display: block;
-  margin-bottom: 6px;
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--text-faint);
-}
-
-.field input {
-  width: 100%;
-  padding: 10px 12px;
-  background: var(--bg-deepest);
-  border: 1px solid rgb(255 255 255 / 0.08);
-  border-radius: var(--radius);
-  outline: none;
-}
-
-.field input:focus {
-  border-color: var(--accent);
-}
+/* --------------------------------------------------------------- buttons -- */
 
 .button-primary {
   width: 100%;
@@ -1586,130 +1531,6 @@ input {
   letter-spacing: 0.02em;
 }
 
-/* ------------------------------------------------------------------ join --- */
-
-.join {
-  /* A tall card on a short phone: fall back to start alignment, never crop the top. */
-  place-items: safe center;
-  overflow-y: auto;
-}
-
-.join-card-wide {
-  width: min(480px, 100%);
-}
-
-.join-error {
-  margin: 0 0 14px;
-  padding: 9px 12px;
-  border-radius: var(--radius);
-  background: rgb(237 66 69 / 0.14);
-  color: #ffb3b4;
-  font-size: 13px;
-}
-
-.join-card .field-hint {
-  margin: 6px 0 0;
-  font-size: 13px;
-  color: var(--text-muted);
-}
-
-.join-card label.field + .field-hint {
-  margin: -10px 0 16px;
-}
-
-.join-card .field-error {
-  margin: -8px 0 14px;
-}
-
-.field input[aria-invalid='true'] {
-  border-color: var(--danger);
-}
-
-.field input:disabled {
-  opacity: 0.6;
-}
-
-.field .field-row {
-  display: flex;
-  gap: 6px;
-  margin: 0;
-  text-transform: none;
-  letter-spacing: 0;
-  font-weight: 400;
-}
-
-.field-row input {
-  flex: 1;
-  min-width: 0;
-}
-
-.field-button {
-  flex: none;
-  padding: 0 12px;
-  border-radius: var(--radius);
-  background: var(--bg-raised);
-  color: var(--text-muted);
-  font-size: 13px;
-}
-
-.field-button:hover {
-  color: var(--text);
-  background: var(--bg-hover);
-}
-
-.join-advanced {
-  margin: 0 0 16px;
-  font-size: 14px;
-  color: var(--text-muted);
-}
-
-.join-advanced summary {
-  cursor: pointer;
-  margin-bottom: 12px;
-}
-
-.join-card .join-advanced .field-hint {
-  margin: -10px 0 16px;
-}
-
-.join-identity code {
-  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
-  font-size: 12px;
-}
-
-.join-card .join-identity {
-  margin-top: 14px;
-  text-align: center;
-  font-size: 12px;
-  color: var(--text-faint);
-}
-
-.join-card .join-temporary {
-  text-align: center;
-  font-size: 12px;
-  color: var(--warning);
-}
-
-.join-card .join-fake {
-  text-align: center;
-  font-size: 12px;
-  color: var(--text-faint);
-}
-
-.unsupported h1 {
-  margin-bottom: 8px;
-}
-
-.unsupported-list {
-  margin: 0 0 16px;
-  padding-left: 20px;
-  color: var(--text);
-}
-
-.unsupported-list li + li {
-  margin-top: 4px;
-}
-
 /* ------------------------------------------------------- volume popover --- */
 
 .volume-popover {
@@ -2127,19 +1948,6 @@ button.live-badge:hover {
 }
 
 @media (max-width: 560px) {
-  .join {
-    padding: 12px;
-  }
-
-  .join-card {
-    padding: 20px 16px;
-  }
-
-  .join-card .button-primary,
-  .field-button {
-    min-height: 44px;
-  }
-
   .main-header .name {
     max-width: none;
     flex: 1;

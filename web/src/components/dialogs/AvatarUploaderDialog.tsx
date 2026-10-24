@@ -161,13 +161,13 @@ export function AvatarUploaderDialog({ onClose }: { onClose: () => void }) {
       onClose={onClose}
       footer={
         <>
-          <button type="button" className="dlg-btn is-danger-quiet dlg-footer-start" disabled={busy || !me?.avatarHash} onClick={() => void reset()}>
+          <button type="button" className="v-btn dlg-btn is-danger-quiet dlg-footer-start" disabled={busy || !me?.avatarHash} onClick={() => void reset()}>
             Remove avatar
           </button>
-          <button type="button" className="dlg-btn" onClick={onClose}>
+          <button type="button" className="v-btn dlg-btn" onClick={onClose}>
             Cancel
           </button>
-          <button type="button" className="dlg-btn is-primary" disabled={busy || !img || !me} onClick={() => void upload()}>
+          <button type="button" className="v-btn dlg-btn is-primary" disabled={busy || !img || !me} onClick={() => void upload()}>
             Upload
           </button>
         </>
@@ -176,7 +176,7 @@ export function AvatarUploaderDialog({ onClose }: { onClose: () => void }) {
       {!me && <Notice tone="warn">Not connected.</Notice>}
       <div className="avatar-pick">
         <input ref={fileRef} type="file" accept="image/*" className="sr-only" id="avatar-file" onChange={(e) => pick(e.target.files?.[0])} tabIndex={-1} />
-        <button type="button" className="dlg-btn" data-autofocus="" onClick={() => fileRef.current?.click()}>
+        <button type="button" className="v-btn dlg-btn" data-autofocus="" onClick={() => fileRef.current?.click()}>
           {img ? 'Choose another image…' : 'Choose an image…'}
         </button>
         {currentUrl && (
@@ -231,6 +231,7 @@ export function AvatarUploaderDialog({ onClose }: { onClose: () => void }) {
           <label className="dlg-field avatar-zoom">
             <span className="dlg-label">Zoom</span>
             <input
+              className="v-range"
               type="range"
               min={1}
               max={MAX_ZOOM}

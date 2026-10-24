@@ -40,10 +40,10 @@ export function KickBanDialog({ session, ban, onClose }: { session: SessionId; b
       onClose={onClose}
       footer={
         <>
-          <button type="button" className="dlg-btn" onClick={onClose}>
+          <button type="button" className="v-btn dlg-btn" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" form="kick-form" className="dlg-btn is-danger" disabled={busy || can === false || !target || self}>
+          <button type="submit" form="kick-form" className="v-btn dlg-btn is-danger" disabled={busy || can === false || !target || self}>
             {ban ? 'Ban' : 'Kick'}
           </button>
         </>
@@ -62,7 +62,7 @@ export function KickBanDialog({ session, ban, onClose }: { session: SessionId; b
       >
         <Field label="Reason" hint="Shown to them.">
           {(p) => (
-            <textarea {...p} className="dlg-input dlg-textarea" rows={3} maxLength={512} value={reason} data-autofocus="" onChange={(e) => setReason(e.target.value)} />
+            <textarea {...p} className="v-field dlg-input dlg-textarea" rows={3} maxLength={512} value={reason} data-autofocus="" onChange={(e) => setReason(e.target.value)} />
           )}
         </Field>
         {ban && (

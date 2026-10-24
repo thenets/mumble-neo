@@ -7,7 +7,9 @@
 import { StrictMode, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import '../../../styles.css'
+import '../../../vista/index.css'
 import '../dialogs.css'
+import { Wallpaper } from '../../../vista'
 import type { InfoResponse } from '../../../contracts/api'
 import { PERM_ALL, PERM_DEFAULT } from '../../../contracts/domain'
 import { FakeEngine } from '../../../contracts/fakeEngine'
@@ -79,7 +81,7 @@ function Lab() {
   useEffect(() => limit(limited), [limited])
 
   return (
-    <main className="lab">
+    <main className="lab v-light">
       <h1>Dialogs lab</h1>
       <p className="lab-status" data-testid="status">
         {s.session === null ? 'connecting…' : `connected as session ${s.session} · ${s.channels.size} channels · ${s.users.size} users`}
@@ -89,13 +91,13 @@ function Lab() {
       </label>
       <div className="lab-grid">
         {LAB_DIALOGS.map((d) => (
-          <button key={d.label} type="button" className="dlg-btn" data-lab={d.label} onClick={() => openDialog(d.req)}>
+          <button key={d.label} type="button" className="v-btn dlg-btn" data-lab={d.label} onClick={() => openDialog(d.req)}>
             {d.label}
           </button>
         ))}
         <button
           type="button"
-          className="dlg-btn"
+          className="v-btn dlg-btn"
           data-lab="Context menu"
           onClick={(e) => {
             const r = e.currentTarget.getBoundingClientRect()
@@ -111,7 +113,7 @@ function Lab() {
         >
           Context menu
         </button>
-        <button type="button" className="dlg-btn" data-lab="Toasts" onClick={() => {
+        <button type="button" className="v-btn dlg-btn" data-lab="Toasts" onClick={() => {
           toast('Saved.', { kind: 'success' })
           toast('Permission denied: you need “Write ACL” in #Lobby.', { kind: 'error' })
         }}>
@@ -127,7 +129,7 @@ function Lab() {
 const style = document.createElement('style')
 style.textContent = `
   body { overflow: auto; }
-  .lab { padding: 16px; max-width: 900px; margin: 0 auto; }
+  .lab { padding: 16px; max-width: 900px; margin: 16px auto; background: rgb(255 255 255 / 0.92); border: 1px solid rgb(0 0 0 / 0.5); }
   .lab h1 { font-size: 22px; margin: 0 0 4px; }
   .lab-status { color: var(--text-muted); margin: 0 0 12px; font-size: 13px; }
   .lab-limit { display: inline-flex; gap: 8px; align-items: center; margin-bottom: 16px; font-size: 14px; }
@@ -139,6 +141,7 @@ document.head.appendChild(style)
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <EngineContext.Provider value={engine}>
+      <Wallpaper />
       <Lab />
       <ToastHost />
       <ContextMenu />

@@ -2,20 +2,32 @@
  * Styles for components/dialogs/** (ChannelEdit, ChannelLink, AclEditor,
  * KickBan, BanList, RegisteredUsers, UserInfo, CommentEditor,
  * AvatarUploader, VoiceTargetsEditor, ServerInfo, Identity), Modal,
- * ContextMenu, Toast and the Markdown preview. Core layout, the .md rendering and
- * the colour tokens (--bg-*, --text*, --accent, ...) live in src/styles.css;
- * use the tokens rather than new colours.
+ * ContextMenu, Toast and the Markdown preview.
  *
- * Grammar follows design/design-system/DESIGN.md: section labels are 11px
- * uppercase --text-faint, inputs are --bg-raised with a dark border that turns
- * --accent on focus, rows separate with rgb(255 255 255 / 0.06), green is
- * never used (it means "speaking"), motion is 90ms only.
+ * The dialogs are light Vista dialogs (Modal.tsx): a glass frame
+ * (vista/GlassWindow) around a white client, the title as the blue main
+ * instruction, then the grey command area with the footer buttons. Their
+ * controls are the Vista primitives (.v-btn, .v-field, Select, .v-tab,
+ * .v-range); the dlg-* classes below only add the dialog layout and the
+ * pieces the primitives do not have (list views, group boxes, the switch,
+ * the segmented radios, tags, tables). Colours come from the vista tokens.
+ * Below 640px a dialog is a full-width sheet at the bottom of the screen
+ * with touch-sized controls.
+ *
+ * The context menu and toast sections further down still use the old dark
+ * tokens of src/styles.css.
  */
 
 :root {
   --dlg-focus: var(--focus-ring);
   --dlg-motion: var(--motion-fast);
   --dlg-line: rgb(255 255 255 / 0.06);
+  /* Vista list view / list box. */
+  --dlg-list-border: #828790;
+  --dlg-head-bg: linear-gradient(#fff, #f1f2f4);
+  --dlg-head-line: #d5d5d5;
+  --dlg-head-fg: #4c607a;
+  --dlg-row-line: #eaeaea;
 }
 
 /* ------------------------------------------------------------- modal ---- */
@@ -23,25 +35,20 @@
 .modal-scrim {
   position: fixed;
   inset: 0;
-  background: rgb(0 0 0 / 0.55);
+  z-index: 50;
   display: grid;
   place-items: center;
   padding: 16px;
-  z-index: 50;
+  background: rgb(0 0 0 / 0.35);
+  animation: dlg-fade 0.15s ease-out;
 }
 
 .modal {
-  display: flex;
-  flex-direction: column;
-  background: var(--bg-panel);
-  color: var(--text);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow);
-  border: 1px solid rgb(0 0 0 / 0.3);
   width: min(560px, 100%);
   max-height: calc(100dvh - 32px);
   min-width: 0;
   outline: none;
+  animation: dlg-open 0.18s cubic-bezier(0.2, 0.8, 0.3, 1);
 }
 
 .modal-sm {
@@ -52,148 +59,97 @@
   width: min(880px, 100%);
 }
 
-.modal-header {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  padding: 16px 16px 12px 20px;
-  border-bottom: 1px solid var(--dlg-line);
+.modal-client {
+  min-height: 0;
 }
 
-.modal-heading {
-  flex: 1;
-  min-width: 0;
+.modal-header {
+  flex: none;
+  padding: 14px 20px 0;
 }
 
 .modal-title {
   margin: 0;
-  font-size: 17px;
-  font-weight: 600;
-  line-height: 1.35;
   overflow-wrap: anywhere;
 }
 
 .modal-desc {
-  margin: 2px 0 0;
-  font-size: 13px;
-  color: var(--text-muted);
+  margin: 0;
+  color: var(--v-light-text-secondary);
   overflow-wrap: anywhere;
-}
-
-.modal-close {
-  flex: none;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--radius);
-  font-size: 22px;
-  line-height: 1;
-  color: var(--text-muted);
-  transition: background-color var(--dlg-motion) ease, color var(--dlg-motion) ease;
-}
-
-.modal-close:hover {
-  background: var(--bg-hover);
-  color: var(--text);
 }
 
 .modal-body {
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
-  padding: 16px 20px 20px;
+  padding: 12px 20px 16px;
   overscroll-behavior: contain;
 }
 
+/* The command area. */
 .modal-footer {
+  flex: none;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  padding: 12px 20px;
-  border-top: 1px solid var(--dlg-line);
-  background: var(--bg-sidebar);
-  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+  padding: 10px 14px;
+  border-top: 1px solid var(--v-light-face-line);
+  background: var(--v-light-face);
 }
 
 .dlg-footer-start {
   margin-inline-end: auto;
 }
 
-.modal :focus-visible,
+/* Vista's dotted focus rectangle for everything the primitives do not cover. */
+:where(.modal) :focus-visible {
+  outline: var(--v-focus-outline);
+  outline-offset: 1px;
+  box-shadow: none;
+}
+
 .context-menu :focus-visible,
 .toast :focus-visible {
   outline: none;
   box-shadow: var(--dlg-focus);
 }
 
+@keyframes dlg-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes dlg-open {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
 /* ----------------------------------------------------------- buttons ---- */
 
-.dlg-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-height: 36px;
-  padding: 7px 14px;
-  border-radius: var(--radius);
-  background: var(--bg-raised);
-  border: 1px solid rgb(0 0 0 / 0.3);
-  color: var(--text);
-  font-size: 14px;
-  font-weight: 500;
-  white-space: nowrap;
-  transition: background-color var(--dlg-motion) ease, color var(--dlg-motion) ease;
+/* .v-btn draws them; these are the dialog variants. */
+.dlg-btn.is-primary:not(:disabled) {
+  border-color: var(--v-btn-default-border);
+  animation: var(--v-btn-pulse) 2s ease-in-out infinite alternate;
 }
 
-.dlg-btn:hover:not(:disabled) {
-  background: var(--bg-hover);
+.dlg-btn.is-danger:not(:disabled) {
+  color: var(--v-danger);
+  font-weight: 600;
 }
 
-.dlg-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.dlg-btn.is-primary {
-  background: var(--accent);
-  border-color: transparent;
-  color: #fff;
-}
-
-.dlg-btn.is-primary:hover:not(:disabled) {
-  background: var(--accent-hover);
-}
-
-.dlg-btn.is-danger {
-  background: var(--danger);
-  border-color: transparent;
-  color: #fff;
-}
-
-.dlg-btn.is-danger:hover:not(:disabled) {
-  background: #c93a3c;
-}
-
-.dlg-btn.is-danger-quiet {
-  color: #ff9d9f;
-}
-
-.dlg-btn.is-danger-quiet:hover:not(:disabled) {
-  background: rgb(237 66 69 / 0.16);
+.dlg-btn.is-danger-quiet:not(:disabled) {
+  color: var(--v-danger);
 }
 
 .dlg-btn.is-small {
-  min-height: 30px;
-  padding: 4px 10px;
-  font-size: 13px;
-}
-
-.dlg-btn.is-link {
-  background: none;
-  border: none;
-  color: var(--accent);
-  padding-inline: 0;
+  min-width: 0;
+  padding: 0 8px;
 }
 
 /* ------------------------------------------------------------ fields ---- */
@@ -201,87 +157,56 @@
 .dlg-form {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
 }
 
 .dlg-field {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
 }
 
 .dlg-label {
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--text-faint);
   padding: 0;
+  color: var(--v-light-text);
 }
 
 .dlg-hint {
   margin: 0;
-  font-size: 12px;
-  color: var(--text-muted);
+  color: var(--v-light-text-label);
   overflow-wrap: anywhere;
 }
 
 .dlg-hint.is-warn {
-  color: var(--warning);
+  color: #9c5700;
 }
 
 .dlg-error {
   margin: 0;
-  font-size: 12px;
-  color: #ffb3b4;
+  color: var(--v-danger);
 }
 
 .dlg-input {
   width: 100%;
-  min-width: 0;
-  min-height: 38px;
-  padding: 8px 12px;
-  background: var(--bg-raised);
-  border: 1px solid rgb(0 0 0 / 0.3);
-  border-radius: var(--radius);
-  color: var(--text);
-  font: inherit;
-  font-size: 14px;
-  outline: none;
-  transition: border-color var(--dlg-motion) ease;
-}
-
-.dlg-input:focus,
-.dlg-input:focus-visible {
-  border-color: var(--accent);
-  box-shadow: none;
 }
 
 .dlg-input[aria-invalid='true'] {
-  border-color: var(--danger);
-}
-
-.dlg-input:disabled {
-  opacity: 0.6;
-}
-
-.dlg-input::placeholder {
-  color: var(--text-faint);
-}
-
-select.dlg-input {
-  cursor: pointer;
+  border-color: var(--v-danger);
 }
 
 .dlg-textarea {
-  resize: vertical;
   min-height: 96px;
   line-height: 1.45;
 }
 
+.dlg-select {
+  display: block;
+  width: 100%;
+}
+
 .dlg-search {
-  margin-bottom: 10px;
+  margin-bottom: 8px;
 }
 
 .dlg-grid-2 {
@@ -294,14 +219,14 @@ select.dlg-input {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 16px;
+  gap: 6px 16px;
 }
 
 .dlg-inline-form {
   display: flex;
   align-items: flex-end;
   gap: 8px;
-  margin-top: 10px;
+  margin-top: 8px;
 }
 
 .dlg-inline-form > .dlg-input,
@@ -310,14 +235,21 @@ select.dlg-input {
   min-width: 0;
 }
 
+/* A Vista group box. */
 .dlg-fieldset {
-  border: none;
-  margin: 0 0 14px;
-  padding: 0;
-  min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
+  min-width: 0;
+  margin: 0 0 12px;
+  padding: 6px 12px 10px;
+  border: 1px solid var(--v-light-gbox-border);
+  border-radius: 3px;
+}
+
+.dlg-fieldset > legend {
+  padding: 0 4px;
+  color: var(--v-group-fg);
 }
 
 .dlg-fieldset:disabled {
@@ -327,29 +259,35 @@ select.dlg-input {
 .dlg-check {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  min-height: 30px;
-  font-size: 14px;
-  cursor: pointer;
+  gap: 6px;
+  min-height: 20px;
   min-width: 0;
+  cursor: pointer;
 }
 
 .dlg-check input,
 .perm-grid input[type='checkbox'] {
-  width: 16px;
-  height: 16px;
-  margin: 0;
-  accent-color: var(--accent);
   flex: none;
+  margin: 0;
+  accent-color: var(--v-check);
 }
 
+/* Section heading: Vista's blue group label with a fading rule. */
 .dlg-subhead {
-  margin: 18px 0 8px;
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--text-faint);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 16px 0 8px;
+  color: var(--v-group-fg);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.dlg-subhead::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--v-group-line);
 }
 
 .dlg-subhead:first-child {
@@ -358,25 +296,24 @@ select.dlg-input {
 
 .dlg-notice {
   margin: 0 0 12px;
-  padding: 8px 12px;
-  border-radius: var(--radius);
-  font-size: 13px;
-  background: var(--bg-raised);
-  color: var(--text-muted);
+  padding: 6px 8px;
+  border: 1px solid var(--v-light-nav-line);
+  background: #f3f7fc;
+  color: var(--v-light-text);
 }
 
 .dlg-notice.is-warn {
-  background: rgb(250 166 26 / 0.12);
-  color: #ffd38a;
+  border-color: var(--v-light-info-border);
+  background: var(--v-light-info-bg);
 }
 
-/* Switch: same pill as the settings page. */
+/* Switch: a small Vista-blue toggle (role="switch"). */
 .dlg-switch-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 8px 0;
+  padding: 6px 0;
 }
 
 .dlg-switch-text {
@@ -386,59 +323,59 @@ select.dlg-input {
   min-width: 0;
 }
 
-.dlg-switch-label {
-  font-size: 14px;
-}
-
 .dlg-switch {
   position: relative;
   flex: none;
-  width: 40px;
-  height: 24px;
-  border-radius: 9999px;
-  background: var(--bg-raised);
-  border: 1px solid rgb(0 0 0 / 0.3);
-  transition: background-color var(--dlg-motion) ease;
+  width: 36px;
+  height: 18px;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  border: 1px solid #8e8f8f;
+  border-radius: 9px;
+  background: linear-gradient(#e2e2e2, #fbfbfb);
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.15);
+  cursor: pointer;
+  transition: background-color 0.15s;
 }
 
 .dlg-switch[aria-checked='true'] {
-  background: var(--accent);
+  border-color: #2c628b;
+  background: linear-gradient(#5aa7e8, #2c7bd0);
 }
 
 .dlg-switch-knob {
   position: absolute;
-  top: 3px;
-  left: 3px;
-  width: 16px;
-  height: 16px;
+  top: 1px;
+  left: 1px;
+  width: 14px;
+  height: 14px;
+  box-sizing: border-box;
+  border: 1px solid #707070;
   border-radius: 50%;
-  background: var(--text);
-  transition: transform var(--dlg-motion) ease;
+  background: var(--v-btn-bg);
+  transition: transform 0.15s;
 }
 
 .dlg-switch[aria-checked='true'] .dlg-switch-knob {
-  transform: translateX(16px);
+  transform: translateX(18px);
 }
 
 .dlg-switch:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
+  opacity: 0.5;
+  cursor: default;
 }
 
-/* Segmented: real radios, latched segment on --bg-active. */
+/* Segmented: real radios drawn as joined push buttons; the chosen one pressed. */
 .dlg-segmented {
   display: inline-flex;
   align-self: flex-start;
   max-width: 100%;
-  padding: 3px;
-  gap: 3px;
-  background: var(--bg-raised);
-  border: 1px solid rgb(0 0 0 / 0.3);
-  border-radius: var(--radius);
 }
 
 .dlg-segmented.is-wrap {
   flex-wrap: wrap;
+  gap: 4px;
 }
 
 .dlg-segmented label {
@@ -448,74 +385,83 @@ select.dlg-input {
 
 .dlg-segmented input {
   position: absolute;
-  opacity: 0;
   inset: 0;
   margin: 0;
+  opacity: 0;
   cursor: pointer;
 }
 
 .dlg-segmented span {
-  padding: 5px 12px;
-  border-radius: 6px;
-  font-size: 13px;
-  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  min-height: var(--v-btn-h);
+  box-sizing: border-box;
+  padding: 0 10px;
+  border: 1px solid var(--v-btn-border);
+  margin-left: -1px;
+  background: var(--v-btn-bg);
+  box-shadow: var(--v-btn-shadow);
+  line-height: 19px;
   white-space: nowrap;
-  transition: background-color var(--dlg-motion) ease, color var(--dlg-motion) ease;
+}
+
+.dlg-segmented label:first-child span {
+  margin-left: 0;
+  border-radius: 3px 0 0 3px;
+}
+
+.dlg-segmented label:last-child span {
+  border-radius: 0 3px 3px 0;
+}
+
+.dlg-segmented.is-wrap span {
+  margin-left: 0;
+  border-radius: 3px;
+}
+
+.dlg-segmented input:hover + span {
+  border-color: var(--v-btn-hover-border);
+  background: var(--v-btn-hover-bg);
 }
 
 .dlg-segmented input:checked + span {
-  background: var(--bg-active);
-  color: var(--text);
+  position: relative;
+  border-color: var(--v-btn-active-border);
+  background: var(--v-btn-active-bg);
+  box-shadow: var(--v-btn-active-shadow);
 }
 
 .dlg-segmented input:focus-visible + span {
-  box-shadow: var(--dlg-focus);
+  outline: var(--v-focus-outline);
+  outline-offset: -4px;
 }
 
-/* Tabs */
+/* Tabs (.v-tabs / .v-tab): sitting on a rule. */
 .dlg-tabs {
-  display: flex;
-  gap: 4px;
-  margin: 12px 0;
-  border-bottom: 1px solid var(--dlg-line);
+  margin: 8px 0 10px;
+  padding: 2px 2px 0;
+  border-bottom: 1px solid #898c95;
   overflow-x: auto;
 }
 
 .dlg-tab {
-  padding: 8px 12px;
-  margin-bottom: -1px;
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--text-muted);
-  border-bottom: 2px solid transparent;
-  white-space: nowrap;
-  transition: color var(--dlg-motion) ease;
-}
-
-.dlg-tab:hover {
-  color: var(--text);
-}
-
-.dlg-tab[aria-selected='true'] {
-  color: var(--text);
-  border-bottom-color: var(--accent);
+  flex: none;
 }
 
 /* --------------------------------------------------------------- lists -- */
 
+/* A Vista list box: white, a grey frame, rows with the blue hover / selection. */
 .dlg-list {
   list-style: none;
   margin: 0;
-  padding: 0;
-  border: 1px solid rgb(0 0 0 / 0.3);
-  border-radius: var(--radius);
-  background: var(--bg-sidebar);
+  padding: 1px;
+  border: 1px solid var(--dlg-list-border);
+  background: #fff;
   overflow: hidden;
 }
 
 .dlg-list.is-nested {
-  margin-top: 8px;
-  background: var(--bg-rail);
+  margin-top: 6px;
 }
 
 .dlg-list.is-compact {
@@ -527,14 +473,12 @@ select.dlg-input {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 40px;
-  padding: 6px 10px;
-  border-top: 1px solid var(--dlg-line);
+  min-height: 24px;
   min-width: 0;
-}
-
-.dlg-list-row:first-child {
-  border-top: none;
+  box-sizing: border-box;
+  padding: 2px 6px;
+  border: 1px solid transparent;
+  border-radius: 3px;
 }
 
 .dlg-list-row > .dlg-truncate,
@@ -543,31 +487,33 @@ select.dlg-input {
 }
 
 .dlg-list-row.is-selectable {
-  cursor: pointer;
-  transition: background-color var(--dlg-motion) ease;
+  cursor: default;
 }
 
 .dlg-list-row.is-selectable:hover {
-  background: rgb(255 255 255 / 0.04);
+  border-color: var(--v-row-hover-border);
+  background: var(--v-row-hover-bg);
 }
 
-.dlg-list-row.is-selected {
-  background: var(--bg-active);
+.dlg-list-row.is-selected,
+.dlg-list-row.is-selected:hover {
+  border-color: var(--v-row-sel-border);
+  background: var(--v-row-sel-bg);
+  box-shadow: var(--v-row-sel-shadow);
 }
 
 .dlg-list-row.is-inherited {
-  color: var(--text-muted);
+  color: var(--v-light-text-label);
 }
 
 .dlg-list-row:focus-visible {
-  outline: none;
-  box-shadow: inset var(--dlg-focus);
+  outline: var(--v-focus-outline);
+  outline-offset: -3px;
 }
 
 .dlg-empty {
-  padding: 12px;
-  font-size: 13px;
-  color: var(--text-muted);
+  padding: 8px;
+  color: var(--v-light-text-label);
 }
 
 .dlg-row-actions {
@@ -578,8 +524,8 @@ select.dlg-input {
 }
 
 .dlg-list-row .dlg-row-actions {
-  margin-top: 0;
   flex: none;
+  margin-top: 0;
 }
 
 .dlg-row-actions.is-end {
@@ -609,28 +555,31 @@ select.dlg-input {
 }
 
 .mono {
-  font-family: ui-monospace, 'SF Mono', 'Cascadia Code', Menlo, Consolas, monospace;
-  font-size: 12.5px;
+  font-family: var(--v-font-mono);
+  font-size: 11px;
 }
 
 .dlg-tag {
   flex: none;
-  padding: 1px 7px;
-  border-radius: 9999px;
-  border: 1px solid rgb(255 255 255 / 0.1);
+  padding: 0 6px;
+  border: 1px solid #c5ccd6;
+  border-radius: 2px;
+  background: linear-gradient(#fff, #eef1f5);
+  color: var(--v-light-text-secondary);
   font-size: 11px;
-  color: var(--text-muted);
+  line-height: 16px;
   white-space: nowrap;
 }
 
 .dlg-tag.is-quiet {
   border-color: transparent;
-  background: rgb(255 255 255 / 0.05);
+  background: #eef1f5;
 }
 
 .dlg-tag.is-accent {
-  border-color: rgb(88 101 242 / 0.5);
-  color: #c3c8ff;
+  border-color: #84acdd;
+  background: linear-gradient(#f1f8fd, #d5effc);
+  color: #0c3b85;
 }
 
 .dlg-tags {
@@ -642,25 +591,24 @@ select.dlg-input {
 
 .dlg-kbd {
   flex: none;
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: var(--bg-deepest);
-  border: 1px solid rgb(255 255 255 / 0.1);
-  font: 12px ui-monospace, Menlo, Consolas, monospace;
-  color: var(--text-muted);
+  padding: 0 5px;
+  border: 1px solid #b5b5b5;
+  border-radius: 3px;
+  background: linear-gradient(#fff, #e9e9e9);
+  color: #333;
+  font: 11px var(--v-font-mono);
 }
 
 /* key/value list */
 .dlg-kv {
   display: grid;
   grid-template-columns: minmax(96px, max-content) minmax(0, 1fr);
-  gap: 6px 16px;
+  gap: 5px 12px;
   margin: 0;
-  font-size: 14px;
 }
 
 .dlg-kv dt {
-  color: var(--text-muted);
+  color: var(--v-light-text-label);
 }
 
 .dlg-kv dd {
@@ -681,20 +629,21 @@ select.dlg-input {
 
 .dlg-table-wrap {
   overflow-x: auto;
+  border: 1px solid var(--dlg-list-border);
 }
 
+/* Tables: a Vista list view header, rows on faint lines. */
 .stats-table,
 .perm-grid {
   width: 100%;
   border-collapse: collapse;
-  font-size: 14px;
 }
 
 .stats-table th,
 .stats-table td {
-  padding: 6px 8px;
+  padding: 3px 8px;
   text-align: right;
-  border-top: 1px solid var(--dlg-line);
+  border-top: 1px solid var(--dlg-row-line);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -702,33 +651,53 @@ select.dlg-input {
 .stats-table th[scope='row'],
 .stats-table thead th:first-child {
   text-align: left;
-  color: var(--text-muted);
+  color: var(--v-light-text-label);
   font-weight: 400;
 }
 
-.stats-table thead th {
+.stats-table thead th,
+.perm-grid thead th {
   border-top: none;
-  font-size: 12px;
-  color: var(--text-muted);
-  font-weight: 600;
+  border-bottom: 1px solid var(--dlg-head-line);
+  border-right: 1px solid #e3e5e8;
+  background: var(--dlg-head-bg);
+  color: var(--dlg-head-fg);
+  font-weight: 400;
 }
 
 /* ---------------------------------------------------------- markdown ---- */
 
-/* .md itself is styled once in styles.css; the dialogs add the preview pane
-   and slightly roomier paragraphs. */
+/* .md itself is styled once in styles.css (for the dark chat); the dialogs
+   add the preview pane, roomier paragraphs and the light colours. */
 
 .modal .md p + p {
   margin-top: 8px;
 }
 
+.modal .md code,
+.modal .md pre {
+  background: #f4f4f4;
+  border: 1px solid #e3e3e3;
+}
+
+.modal .md pre code {
+  border: none;
+}
+
+.modal .md blockquote {
+  color: var(--v-light-text-secondary);
+}
+
+.modal .md a {
+  color: var(--v-link);
+}
+
 .md-preview {
   min-height: 96px;
-  padding: 10px 12px;
-  border-radius: var(--radius);
-  background: var(--bg-sidebar);
-  border: 1px solid rgb(0 0 0 / 0.3);
-  font-size: 14px;
+  padding: 6px 8px;
+  border: 1px solid;
+  border-color: var(--v-field-border);
+  background: #fff;
 }
 
 .md-editor-head {
@@ -744,8 +713,7 @@ select.dlg-input {
 }
 
 .md-editor-head .dlg-tab {
-  padding: 2px 8px;
-  font-size: 12px;
+  padding: 0 10px;
 }
 
 .md-editor-help {
@@ -756,7 +724,7 @@ select.dlg-input {
 }
 
 .md-editor-help .is-over {
-  color: #ffb3b4;
+  color: var(--v-danger);
 }
 
 /* --------------------------------------------------------- ACL editor --- */
@@ -794,15 +762,11 @@ select.dlg-input {
 
 .perm-grid th,
 .perm-grid td {
-  padding: 5px 8px;
-  border-top: 1px solid var(--dlg-line);
+  padding: 3px 8px;
+  border-top: 1px solid var(--dlg-row-line);
 }
 
 .perm-grid thead th {
-  border-top: none;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-muted);
   text-align: center;
 }
 
@@ -822,22 +786,22 @@ select.dlg-input {
 }
 
 .perm-grid tr.is-allow th[scope='row'] {
-  color: var(--text);
+  color: var(--v-light-text);
 }
 
 .perm-grid tr.is-deny th[scope='row'] {
-  color: #ff9d9f;
+  color: var(--v-danger);
 }
 
 .perm-grid tr.is-unset th[scope='row'] {
-  color: var(--text-muted);
+  color: var(--v-light-text-label);
 }
 
 /* -------------------------------------------------------------- bans ---- */
 
 .ban-row {
   align-items: flex-start;
-  padding: 10px;
+  padding: 6px 8px;
 }
 
 .ban-main,
@@ -852,36 +816,37 @@ select.dlg-input {
   align-items: center;
   gap: 8px;
   min-width: 0;
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .ban-meta {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
-  gap: 2px 12px;
-  margin: 6px 0 0;
-  font-size: 13px;
+  gap: 1px 12px;
+  margin: 4px 0 0;
 }
 
 .ban-meta dt {
-  color: var(--text-faint);
+  color: var(--v-light-text-label);
 }
 
 .ban-meta dd {
   margin: 0;
   min-width: 0;
-  color: var(--text-muted);
+  color: var(--v-light-text-secondary);
 }
 
 .ban-form {
-  padding: 12px;
-  border-radius: var(--radius);
-  background: var(--bg-sidebar);
+  margin-top: 12px;
+  padding: 10px 12px 12px;
+  border: 1px solid var(--v-light-gbox-border);
+  border-radius: 3px;
+  background: var(--v-light-panel);
 }
 
 .reg-row {
   align-items: flex-start;
-  padding: 10px;
+  padding: 6px 8px;
 }
 
 .key-list {
@@ -905,8 +870,9 @@ select.dlg-input {
 }
 
 .avatar-current img {
-  border-radius: 50%;
+  border-radius: 3px;
   object-fit: cover;
+  box-shadow: 0 0 0 1px #abadb3;
 }
 
 .avatar-crop {
@@ -922,19 +888,14 @@ select.dlg-input {
   aspect-ratio: 1;
   height: auto !important;
   border-radius: 50%;
-  background: var(--bg-deepest);
+  background: #e9eef3;
   cursor: grab;
   touch-action: none;
-  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.1);
+  box-shadow: 0 0 0 1px #abadb3;
 }
 
 .avatar-crop-view:active {
   cursor: grabbing;
-}
-
-.avatar-crop-view:focus-visible {
-  outline: none;
-  box-shadow: var(--dlg-focus);
 }
 
 .avatar-zoom {
@@ -943,7 +904,6 @@ select.dlg-input {
 
 .avatar-zoom input {
   width: 100%;
-  accent-color: var(--accent);
 }
 
 .link-code {
@@ -954,10 +914,10 @@ select.dlg-input {
 }
 
 .link-code-value {
-  padding: 6px 12px;
-  border-radius: var(--radius);
-  background: var(--bg-deepest);
-  font: 600 18px ui-monospace, Menlo, Consolas, monospace;
+  padding: 3px 10px;
+  border: 1px solid #abadb3;
+  background: #fff;
+  font: 600 16px var(--v-font-mono);
   letter-spacing: 0.06em;
   overflow-wrap: anywhere;
 }
@@ -974,11 +934,12 @@ select.dlg-input {
   margin: 6px 0 0;
 }
 
+/* Each target entry is a group box. */
 .vt-entry {
-  padding: 10px 12px 12px;
-  border-radius: var(--radius);
-  background: var(--bg-sidebar);
-  border: 1px solid rgb(0 0 0 / 0.3);
+  padding: 8px 12px 12px;
+  border: 1px solid var(--v-light-gbox-border);
+  border-radius: 3px;
+  background: var(--v-light-panel);
 }
 
 .vt-entry-head {
@@ -986,6 +947,10 @@ select.dlg-input {
   align-items: center;
   justify-content: space-between;
   margin-bottom: 8px;
+}
+
+.vt-entry-head .dlg-label {
+  color: var(--v-group-fg);
 }
 
 .vt-channel {
@@ -996,12 +961,13 @@ select.dlg-input {
 
 .key-capture {
   min-width: 140px;
-  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-family: var(--v-font-mono);
 }
 
 .key-capture.is-capturing {
-  border-color: var(--accent);
-  color: #c3c8ff;
+  border-color: var(--v-btn-active-border);
+  background: var(--v-btn-active-bg);
+  color: #0c3b85;
 }
 
 /* ------------------------------------------------------- context menu --- */
@@ -1170,9 +1136,11 @@ select.dlg-input {
   }
 }
 
-@media (max-width: 560px) {
+/* Phones: a full-width sheet at the bottom, 14px text, touch-sized controls
+   (16px in text fields so iOS does not zoom). */
+@media (max-width: 639px) {
   .modal-scrim {
-    padding: 8px;
+    padding: 8px 4px calc(4px + env(safe-area-inset-bottom));
     place-items: end stretch;
   }
 
@@ -1180,19 +1148,56 @@ select.dlg-input {
   .modal-sm,
   .modal-lg {
     width: 100%;
-    max-height: calc(100dvh - 16px);
+    max-height: calc(100dvh - 12px - env(safe-area-inset-bottom));
+    --v-glass-pad: 4px;
+  }
+
+  .modal .modal-client {
+    font-size: 14px;
+    --v-btn-h: 40px;
   }
 
   .modal-header {
-    padding: 12px 12px 10px 16px;
+    padding: 12px 14px 0;
   }
 
   .modal-body {
-    padding: 12px 16px 16px;
+    padding: 10px 14px 14px;
   }
 
   .modal-footer {
-    padding: 10px 16px;
+    padding: 8px 10px;
+  }
+
+  .modal .v-field {
+    height: 40px;
+    font-size: 16px;
+  }
+
+  .modal textarea.v-field {
+    height: auto;
+  }
+
+  .modal .v-select__button {
+    height: 40px;
+    font-size: 16px;
+  }
+
+  .modal .v-select .v-menu__item {
+    height: 40px;
+  }
+
+  .modal .v-btn {
+    padding: 0 14px;
+  }
+
+  .modal .dlg-btn.is-small {
+    min-height: 36px;
+  }
+
+  .modal .v-cap--close {
+    width: 52px;
+    height: 24px;
   }
 
   .dlg-grid-2 {
@@ -1208,15 +1213,19 @@ select.dlg-input {
     margin-bottom: 8px;
   }
 
-  .dlg-btn,
-  .modal-close,
   .dlg-list-row,
   .context-menu-item {
     min-height: 44px;
   }
 
-  .dlg-btn.is-small {
-    min-height: 36px;
+  .dlg-check {
+    min-height: 32px;
+  }
+
+  .dlg-check input,
+  .perm-grid input[type='checkbox'] {
+    width: 18px;
+    height: 18px;
   }
 
   .dlg-list-row.ban-row,
@@ -1240,11 +1249,21 @@ select.dlg-input {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .modal-scrim,
+  .modal {
+    animation: none;
+  }
+
   .modal *,
   .context-menu *,
   .toast * {
     transition-duration: 0ms !important;
   }
+}
+
+:root[data-reduce-motion] .modal-scrim,
+:root[data-reduce-motion] .modal {
+  animation: none;
 }
 
 :root[data-reduce-motion] .modal *,

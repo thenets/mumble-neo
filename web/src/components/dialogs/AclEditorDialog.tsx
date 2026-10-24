@@ -86,11 +86,11 @@ export function AclEditorDialog({ channelId, onClose }: { channelId: ChannelId; 
       onClose={onClose}
       footer={
         <>
-          <button type="button" className="dlg-btn" onClick={onClose}>
+          <button type="button" className="v-btn dlg-btn" onClick={onClose}>
             {readOnly ? 'Close' : 'Cancel'}
           </button>
           {!readOnly && (
-            <button type="button" className="dlg-btn is-primary" disabled={busy || !draft || !dirty} onClick={() => void save()}>
+            <button type="button" className="v-btn dlg-btn is-primary" disabled={busy || !draft || !dirty} onClick={() => void save()}>
               Save
             </button>
           )}
@@ -198,7 +198,7 @@ function AclEntries({
           <div className="dlg-row-actions">
             <button
               type="button"
-              className="dlg-btn is-small"
+              className="v-btn dlg-btn is-small"
               onClick={() => {
                 setDraft(addEntry(draft))
                 setSel(draft.acls.length)
@@ -206,12 +206,12 @@ function AclEntries({
             >
               Add
             </button>
-            <button type="button" className="dlg-btn is-small" disabled={!entry || entry.inherited} onClick={() => { setDraft(removeEntry(draft, sel)); select(sel - 1) }}>
+            <button type="button" className="v-btn dlg-btn is-small" disabled={!entry || entry.inherited} onClick={() => { setDraft(removeEntry(draft, sel)); select(sel - 1) }}>
               Remove
             </button>
             <button
               type="button"
-              className="dlg-btn is-small"
+              className="v-btn dlg-btn is-small"
               aria-label="Move entry up"
               disabled={!entry || entry.inherited || draft.acls[sel - 1]?.inherited !== false}
               onClick={() => {
@@ -223,7 +223,7 @@ function AclEntries({
             </button>
             <button
               type="button"
-              className="dlg-btn is-small"
+              className="v-btn dlg-btn is-small"
               aria-label="Move entry down"
               disabled={!entry || entry.inherited || draft.acls[sel + 1]?.inherited !== false}
               onClick={() => {
@@ -355,7 +355,7 @@ function EntryEditor({
               <>
                 <input
                   {...p}
-                  className="dlg-input"
+                  className="v-field dlg-input"
                   list={datalist}
                   value={groupText}
                   autoComplete="off"
@@ -382,7 +382,7 @@ function EntryEditor({
             {(p) => (
               <input
                 {...p}
-                className="dlg-input"
+                className="v-field dlg-input"
                 value={userText}
                 autoComplete="off"
                 onChange={(e) => setUserText(e.target.value)}
@@ -535,8 +535,8 @@ function AclGroups({
               create()
             }}
           >
-            <input className="dlg-input" aria-label="New group name" placeholder="New group" value={newName} onChange={(e) => setNewName(e.target.value)} />
-            <button type="submit" className="dlg-btn is-small" disabled={!newName.trim()}>
+            <input className="v-field dlg-input" aria-label="New group name" placeholder="New group" value={newName} onChange={(e) => setNewName(e.target.value)} />
+            <button type="submit" className="v-btn dlg-btn is-small" disabled={!newName.trim()}>
               Add
             </button>
           </form>
@@ -573,7 +573,7 @@ function AclGroups({
                     {!readOnly && (
                       <button
                         type="button"
-                        className="dlg-btn is-small is-danger-quiet"
+                        className="v-btn dlg-btn is-small is-danger-quiet"
                         aria-label={`${inherited ? 'Exclude' : 'Remove'} ${label(id)}`}
                         onClick={() => setDraft(removeMember(draft, g.name, id))}
                       >
@@ -593,7 +593,7 @@ function AclGroups({
                     <li key={id} className="dlg-list-row is-inherited">
                       <span className="dlg-truncate">{label(id)}</span>
                       {!readOnly && (
-                        <button type="button" className="dlg-btn is-small" aria-label={`Restore ${label(id)}`} onClick={() => setDraft(addMember(draft, g.name, id))}>
+                        <button type="button" className="v-btn dlg-btn is-small" aria-label={`Restore ${label(id)}`} onClick={() => setDraft(addMember(draft, g.name, id))}>
                           Restore
                         </button>
                       )}
@@ -611,9 +611,9 @@ function AclGroups({
                 }}
               >
                 <Field label="Add a registered user" error={memberError} className="dlg-grow">
-                  {(p) => <input {...p} className="dlg-input" value={member} autoComplete="off" placeholder="Name" onChange={(e) => setMember(e.target.value)} />}
+                  {(p) => <input {...p} className="v-field dlg-input" value={member} autoComplete="off" placeholder="Name" onChange={(e) => setMember(e.target.value)} />}
                 </Field>
-                <button type="submit" className="dlg-btn is-small" disabled={!member.trim()}>
+                <button type="submit" className="v-btn dlg-btn is-small" disabled={!member.trim()}>
                   Add member
                 </button>
               </form>
@@ -621,7 +621,7 @@ function AclGroups({
             {!readOnly && !g.inherited && (
               <button
                 type="button"
-                className="dlg-btn is-small is-danger-quiet"
+                className="v-btn dlg-btn is-small is-danger-quiet"
                 onClick={() => {
                   const next = removeGroup(draft, g.name, inheritedOriginal)
                   setDraft(next)

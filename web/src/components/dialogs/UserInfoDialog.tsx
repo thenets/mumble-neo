@@ -55,7 +55,7 @@ export function UserInfoDialog({ session, onClose }: { session: SessionId; onClo
       description={user ? `in ${channelPath(s.channels, user.channel)}` : undefined}
       onClose={onClose}
       footer={
-        <button type="button" className="dlg-btn" onClick={onClose} data-autofocus="">
+        <button type="button" className="v-btn dlg-btn" onClick={onClose} data-autofocus="">
           Close
         </button>
       }
@@ -81,7 +81,7 @@ export function UserInfoDialog({ session, onClose }: { session: SessionId; onClo
               <span className="kv-copy">
                 <span className="mono dlg-break">{stats.fingerprint || '–'}</span>
                 {stats.fingerprint && (
-                  <button type="button" className="dlg-btn is-small" onClick={() => void copyText(stats.fingerprint, 'Fingerprint copied')}>
+                  <button type="button" className="v-btn dlg-btn is-small" onClick={() => void copyText(stats.fingerprint, 'Fingerprint copied')}>
                     Copy
                   </button>
                 )}

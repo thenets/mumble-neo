@@ -44,7 +44,7 @@ export function ServerInfoDialog({ onClose, fetchInfo = fetchServerInfo }: { onC
       description={info ? `mumble-neo ${info.version} · protocol ${info.protocol}` : undefined}
       onClose={onClose}
       footer={
-        <button type="button" className="dlg-btn" onClick={onClose} data-autofocus="">
+        <button type="button" className="v-btn dlg-btn" onClick={onClose} data-autofocus="">
           Close
         </button>
       }
@@ -80,7 +80,7 @@ export function ServerInfoDialog({ onClose, fetchInfo = fetchServerInfo }: { onC
             <Row key={h} k={i === 0 ? 'Current hash' : 'Next hash'}>
               <span className="kv-copy">
                 <span className="mono dlg-break">{h}</span>
-                <button type="button" className="dlg-btn is-small" aria-label={`Copy ${i === 0 ? 'current' : 'next'} certificate hash`} onClick={() => void copyText(h, 'Hash copied')}>
+                <button type="button" className="v-btn dlg-btn is-small" aria-label={`Copy ${i === 0 ? 'current' : 'next'} certificate hash`} onClick={() => void copyText(h, 'Hash copied')}>
                   Copy
                 </button>
               </span>

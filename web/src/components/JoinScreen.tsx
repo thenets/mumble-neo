@@ -5,10 +5,24 @@
 // It stays mounted through the connection phases, so a refusal before the
 // first sync (wrong password, name taken, unreachable) returns the same form
 // with everything still typed in and the error under the field it concerns.
+//
+// Two layouts over the same state (styles in join.css):
+//   ≥ 640px  a light Vista task dialog in a glass window on the wallpaper;
+//            "Encryption details" opens a second window beside it (wrapping
+//            below it when there is no room)
+//   < 640px  the phone sign-in: dark, full height, 48px fields; encryption
+//            details in a bottom sheet
+// The fixed ids (#display-name, #server-address, #server-password,
+// #admin-token, #link-code, #join-error-<field>) are what the browser suites
+// drive; only one layout is mounted at a time.
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { ConnectionStatus, ConnectOptions } from '../contracts/engine'
 import type { ClientError } from '../contracts/errors'
+import { EngineContext } from '../state/engine'
+import { BusyRing, GlassWindow } from '../vista'
+import { useNarrow } from './Drawer'
+import { EncryptionSheet, EncryptionWindow, ShieldIcon } from './EncryptionDetails'
 
 interface Props {
   status: ConnectionStatus
@@ -20,11 +34,11 @@ interface Props {
   passwordFor: (address: string) => string
   rememberPassword: boolean
   onRememberPassword: (v: boolean) => void
-  /** This browser's identity fingerprint, once known. */
+  /** This browser's identity fingerprint, once known (the encryption details read the full identity themselves). */
   fingerprint?: string | undefined
   /** The identity lives in memory only (no IndexedDB): it ends with the page. */
   temporaryIdentity?: boolean | undefined
-  /** Running against the scripted fake engine. */
+  /** Running against the scripted fake engine (?fake). */
   fake?: boolean
   onJoin: (options: ConnectOptions) => void
 }
@@ -37,6 +51,9 @@ const PHASE_LABEL: Record<string, string> = {
   authenticating: 'Signing in…',
   syncing: 'Loading channels…',
 }
+
+/** Below this width the phone sign-in replaces the dialog. */
+const PHONE_MAX = 639
 
 /** The field an error belongs to (the contract leaves some unset). */
 export function errorField(e: ClientError | null): Field | null {
@@ -55,32 +72,62 @@ function errorText(e: ClientError, address: string): string {
   return e.message
 }
 
+/** The 40px task-dialog icon: the app orb with a microphone. */
+function OrbIcon() {
+  return (
+    <svg className="join-orb" width="40" height="40" viewBox="0 0 40 40" aria-hidden="true">
+      <defs>
+        <radialGradient id="join-orb-g" cx="35%" cy="28%" r="78%">
+          <stop offset="0" stopColor="#f2fdff" />
+          <stop offset=".4" stopColor="#46b1ee" />
+          <stop offset="1" stopColor="#0a467e" />
+        </radialGradient>
+      </defs>
+      <circle cx="20" cy="20" r="18.5" fill="url(#join-orb-g)" stroke="#06325a" strokeWidth="1" />
+      <ellipse cx="20" cy="11" rx="12" ry="6.5" fill="#fff" opacity=".35" />
+      <path d={MIC_PATH} fill="none" stroke="#fff" strokeWidth="2.2" strokeLinecap="round" />
+    </svg>
+  )
+}
+
+const MIC_PATH = 'M20 10.5a3.4 3.4 0 0 0-3.4 3.4v6.2a3.4 3.4 0 0 0 6.8 0v-6.2a3.4 3.4 0 0 0-3.4-3.4zM13.8 19.2a6.2 6.2 0 0 0 12.4 0M20 25.4v3.8M16.6 29.2h6.8'
+
 export function JoinScreen(props: Props) {
-  const { status, error, initialAddress, initialName, passwordFor, rememberPassword, onRememberPassword, fingerprint, temporaryIdentity, fake, onJoin } = props
+  const { status, error, initialAddress, initialName, passwordFor, rememberPassword, onRememberPassword, temporaryIdentity, fake, onJoin } = props
+  const engine = useContext(EngineContext)
+  const phone = useNarrow(PHONE_MAX)
   const [name, setName] = useState(initialName)
   const [address, setAddress] = useState(initialAddress)
   const [password, setPassword] = useState(() => (rememberPassword ? passwordFor(initialAddress) : ''))
   const [showPassword, setShowPassword] = useState(false)
   const [adminToken, setAdminToken] = useState('')
   const [linkCode, setLinkCode] = useState('')
+  const [advanced, setAdvanced] = useState(false)
+  const [details, setDetails] = useState(false)
   const refs = {
     name: useRef<HTMLInputElement>(null),
     address: useRef<HTMLInputElement>(null),
     password: useRef<HTMLInputElement>(null),
     linkCode: useRef<HTMLInputElement>(null),
   }
-  const advancedRef = useRef<HTMLDetailsElement>(null)
+  const detailsButton = useRef<HTMLButtonElement>(null)
+  const closeDetails = useCallback(() => setDetails(false), [])
 
   const busy = status.phase in PHASE_LABEL
   const field = errorField(error)
 
-  // Put the cursor where the problem is.
+  // Put the cursor where the problem is (opening the advanced options first
+  // when the link code was refused).
   useEffect(() => {
     if (!field) return
-    if (field === 'linkCode' && advancedRef.current) advancedRef.current.open = true
-    const el = refs[field].current
-    el?.focus()
-    el?.select()
+    if (field === 'linkCode') setAdvanced(true)
+    // After the advanced fields render.
+    const t = setTimeout(() => {
+      const el = refs[field].current
+      el?.focus()
+      el?.select()
+    })
+    return () => clearTimeout(t)
     // refs are stable; react to a new error only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [error])
@@ -94,155 +141,334 @@ export function JoinScreen(props: Props) {
     ) : null
   const invalid = (f: Field) => (field === f ? { 'aria-invalid': true, 'aria-describedby': `join-error-${f}` } : {})
 
-  return (
-    <div className="join">
-      <form
-        className="join-card join-card-wide"
-        noValidate
-        aria-busy={busy}
-        onSubmit={(e) => {
-          e.preventDefault()
-          if (busy) return
-          if (!canSubmit) {
-            refs.name.current?.focus()
-            return
-          }
-          const options: ConnectOptions = { name: name.trim() }
-          if (address.trim()) options.address = address.trim()
-          if (password) options.password = password
-          if (adminToken.trim()) options.adminToken = adminToken.trim()
-          if (linkCode.trim()) options.linkCode = linkCode.trim()
-          onJoin(options)
-        }}
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault()
+    if (busy) return
+    if (!canSubmit) {
+      refs.name.current?.focus()
+      return
+    }
+    const options: ConnectOptions = { name: name.trim() }
+    if (address.trim()) options.address = address.trim()
+    if (password) options.password = password
+    if (adminToken.trim()) options.adminToken = adminToken.trim()
+    if (linkCode.trim()) options.linkCode = linkCode.trim()
+    onJoin(options)
+  }
+
+  const input = phone ? 'v-field v-field--touch join-input' : 'v-field join-input'
+  /** A labelled row: label beside the control on the dialog, above it on the phone. */
+  const row = (id: string, label: string, control: ReactNode, below?: ReactNode) =>
+    phone ? (
+      <div className="join-prow">
+        <label className="join-plabel" htmlFor={id}>
+          {label}
+        </label>
+        {control}
+        {below}
+      </div>
+    ) : (
+      <>
+        <label className="join-label" htmlFor={id}>
+          {label}:
+        </label>
+        <div className="join-cell">
+          {control}
+          {below}
+        </div>
+      </>
+    )
+
+  const nameRow = row(
+    'display-name',
+    'Display name',
+    <input
+      ref={refs.name}
+      className={input}
+      id="display-name"
+      name="display-name"
+      value={name}
+      onChange={(e) => setName(e.target.value)}
+      placeholder="guest"
+      maxLength={64}
+      autoComplete="nickname"
+      autoCapitalize="none"
+      autoCorrect="off"
+      spellCheck={false}
+      enterKeyHint="next"
+      autoFocus={!phone}
+      disabled={busy}
+      {...invalid('name')}
+    />,
+    fieldError('name'),
+  )
+
+  const addressRow = row(
+    'server-address',
+    'Server address',
+    <input
+      ref={refs.address}
+      className={input}
+      id="server-address"
+      name="server-address"
+      value={address}
+      onChange={(e) => {
+        const next = e.target.value
+        setAddress(next)
+        if (rememberPassword) setPassword(passwordFor(next.trim()))
+      }}
+      placeholder={location.host}
+      autoComplete="off"
+      autoCapitalize="none"
+      autoCorrect="off"
+      spellCheck={false}
+      inputMode="url"
+      enterKeyHint="next"
+      disabled={busy}
+      {...invalid('address')}
+    />,
+    <>
+      {fieldError('address')}
+      {field !== 'address' ? <p className="join-hint">Leave empty to join this page&apos;s server ({location.host}).</p> : null}
+    </>,
+  )
+
+  const passwordRow = row(
+    'server-password',
+    'Server password',
+    <span className={`${input} v-field--box join-pwbox`} aria-disabled={busy || undefined}>
+      <input
+        ref={refs.password}
+        id="server-password"
+        name="server-password"
+        type={showPassword ? 'text' : 'password'}
+        value={password}
+        onChange={(e) => setPassword(e.target.value)}
+        placeholder="Only if the server asks"
+        autoComplete="off"
+        autoCapitalize="none"
+        autoCorrect="off"
+        spellCheck={false}
+        enterKeyHint="go"
+        disabled={busy}
+        {...invalid('password')}
+      />
+      <button
+        type="button"
+        className="join-reveal"
+        onClick={() => setShowPassword((v) => !v)}
+        aria-pressed={showPassword}
+        aria-label={showPassword ? 'Hide password' : 'Show password'}
       >
-        <h1>Mumble Neo</h1>
-        <p>Voice chat in the browser. Pick a name and talk.</p>
+        {showPassword ? 'Hide' : 'Show'}
+      </button>
+    </span>,
+    fieldError('password'),
+  )
 
-        <label className="field">
-          <span>Display name</span>
-          <input
-            ref={refs.name}
-            id="display-name"
-            name="display-name"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="guest"
-            maxLength={64}
-            autoComplete="nickname"
-            autoFocus
-            disabled={busy}
-            {...invalid('name')}
-          />
-        </label>
-        {fieldError('name')}
+  const remember = phone ? (
+    <label className="join-pcheck">
+      <input type="checkbox" checked={rememberPassword} onChange={(e) => onRememberPassword(e.target.checked)} />
+      <span className="join-pcheck__box" aria-hidden="true" />
+      Remember server password
+    </label>
+  ) : (
+    <label className="v-check join-indent">
+      <input type="checkbox" checked={rememberPassword} onChange={(e) => onRememberPassword(e.target.checked)} />
+      Remember server password
+    </label>
+  )
 
-        <label className="field">
-          <span>Server address</span>
-          <input
-            ref={refs.address}
-            id="server-address"
-            name="server-address"
-            value={address}
-            onChange={(e) => {
-              const next = e.target.value
-              setAddress(next)
-              if (rememberPassword) setPassword(passwordFor(next.trim()))
-            }}
-            placeholder={location.host}
-            autoComplete="off"
-            spellCheck={false}
-            inputMode="url"
-            disabled={busy}
-            {...invalid('address')}
-          />
-        </label>
-        {fieldError('address')}
-        {field !== 'address' ? <p className="field-hint">Leave empty to join this page&apos;s server ({location.host}).</p> : null}
+  const advancedToggle = (
+    <button
+      type="button"
+      id="join-advanced-toggle"
+      className={phone ? 'join-plink' : 'v-expando'}
+      aria-expanded={advanced}
+      aria-controls="join-advanced"
+      onClick={() => setAdvanced((v) => !v)}
+    >
+      {phone ? (
+        <svg className="join-plink__chev" width="14" height="14" viewBox="0 0 9 9" aria-hidden="true">
+          <path d="M1.5 3l3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.4" />
+        </svg>
+      ) : (
+        <span className="v-chev" aria-hidden="true" />
+      )}
+      {advanced ? 'Hide advanced options' : phone ? 'Advanced options' : 'Show advanced options'}
+    </button>
+  )
 
-        <label className="field">
-          <span>Server password</span>
-          <span className="field-row">
-            <input
-              ref={refs.password}
-              id="server-password"
-              name="server-password"
-              type={showPassword ? 'text' : 'password'}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="leave empty for a public server"
-              autoComplete="off"
-              disabled={busy}
-              {...invalid('password')}
-            />
-            <button
-              type="button"
-              className="field-button"
-              onClick={() => setShowPassword((v) => !v)}
-              aria-pressed={showPassword}
-              aria-label={showPassword ? 'Hide password' : 'Show password'}
-            >
-              {showPassword ? 'Hide' : 'Show'}
-            </button>
-          </span>
-        </label>
-        {fieldError('password')}
-
-        <label className="checkbox">
-          <input type="checkbox" checked={rememberPassword} onChange={(e) => onRememberPassword(e.target.checked)} />
-          Remember the password in this browser
-        </label>
-
-        <details className="join-advanced" ref={advancedRef}>
-          <summary>Admin token or account link code</summary>
-          <label className="field">
-            <span>Admin bootstrap token</span>
-            <input id="admin-token" value={adminToken} onChange={(e) => setAdminToken(e.target.value)} autoComplete="off" spellCheck={false} disabled={busy} />
-          </label>
-          <p className="field-hint">Printed once in the server log on first start. The first identity to present it becomes admin.</p>
-          <label className="field">
-            <span>Account link code</span>
-            <input
-              ref={refs.linkCode}
-              id="link-code"
-              value={linkCode}
-              onChange={(e) => setLinkCode(e.target.value)}
-              autoComplete="off"
-              spellCheck={false}
-              disabled={busy}
-              {...invalid('linkCode')}
-            />
-          </label>
+  const advancedFields = advanced ? (
+    <div id="join-advanced" className={`${phone ? 'join-pstack' : 'join-grid'} join-advanced v-reveal`}>
+      {row(
+        'admin-token',
+        'Admin bootstrap token',
+        <input
+          id="admin-token"
+          className={input}
+          value={adminToken}
+          onChange={(e) => setAdminToken(e.target.value)}
+          placeholder="Paste the token from the server log"
+          autoComplete="off"
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
+          enterKeyHint="go"
+          disabled={busy}
+        />,
+        <p className="join-hint">Printed once in the server log on first start. The first identity to present it becomes admin.</p>,
+      )}
+      {row(
+        'link-code',
+        'Account link code',
+        <input
+          ref={refs.linkCode}
+          id="link-code"
+          className={input}
+          value={linkCode}
+          onChange={(e) => setLinkCode(e.target.value)}
+          placeholder="Paste a link code"
+          autoComplete="off"
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
+          enterKeyHint="go"
+          disabled={busy}
+          {...invalid('linkCode')}
+        />,
+        <>
           {fieldError('linkCode')}
-          <p className="field-hint">From another browser of yours (Identity, “Link a browser”), to sign this one in to the same account.</p>
-        </details>
+          <p className="join-hint">From another browser of yours (Identity, “Link a browser”), to sign this one in to the same account.</p>
+        </>,
+      )}
+    </div>
+  ) : null
 
-        {error && !field ? (
-          <p className="join-error" role="alert">
-            {errorText(error, address)}
-          </p>
-        ) : null}
-
-        <button className="button-primary" type="submit" disabled={busy || !canSubmit}>
-          {busy ? (PHASE_LABEL[status.phase] ?? 'Connecting…') : 'Join'}
-        </button>
-
-        <p className="field-hint join-identity" title={fingerprint}>
-          {fingerprint ? (
-            <>
-              Identity <code>{fingerprint.slice(0, 16)}…</code> · kept in this browser only
-            </>
-          ) : (
-            'Creating this browser’s identity…'
-          )}
+  const notes = (
+    <>
+      {error && !field ? (
+        <p className="join-error" role="alert">
+          {errorText(error, address)}
         </p>
-        {temporaryIdentity ? (
-          <p className="field-hint join-temporary" role="note">
-            Temporary identity: this browser cannot store one (private mode or blocked storage), so you will be a new
-            user after closing this page. Registration and admin rights will not carry over.
-          </p>
-        ) : null}
-        {fake ? <p className="field-hint join-fake">Demo mode: a scripted fake server, nothing leaves this page.</p> : null}
-      </form>
+      ) : null}
+      {temporaryIdentity ? (
+        <p className="join-note join-temporary" role="note">
+          Temporary identity: this browser cannot store one (private mode or blocked storage), so you will be a new user after
+          closing this page. Registration and admin rights will not carry over.
+        </p>
+      ) : null}
+      {fake ? <p className="join-hint join-fake">Demo mode: a scripted fake server, nothing leaves this page.</p> : null}
+    </>
+  )
+
+  const progress = busy ? (
+    <span className="join-status" role="status">
+      <BusyRing />
+      {PHASE_LABEL[status.phase] ?? 'Connecting…'}
+    </span>
+  ) : null
+
+  const cancel = () => engine?.disconnect()
+
+  if (phone) {
+    return (
+      <div className="join-phone v-dark v-touch">
+        <header className="join-hero" inert={details}>
+          <div className="join-logo" aria-hidden="true">
+            <div className="join-logo__in">
+              <svg width="60" height="60" viewBox="0 0 40 40" aria-hidden="true">
+                <path d={MIC_PATH} fill="none" stroke="#fff" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </div>
+          </div>
+          <h1>Mumble Neo</h1>
+          <p>Pick a name and talk.</p>
+        </header>
+        <form className="join-pform" noValidate aria-busy={busy} onSubmit={submit} inert={details}>
+          {nameRow}
+          {addressRow}
+          {passwordRow}
+          {remember}
+          {advancedToggle}
+          {advancedFields}
+          {notes}
+          <span className="join-pspacer" />
+          <button className="v-btn v-btn--blue v-btn--touch join-pconnect" type="submit" disabled={busy || !canSubmit}>
+            Connect
+          </button>
+          {busy ? (
+            <div className="join-pbusy">
+              {progress}
+              <button type="button" className="join-plink" onClick={cancel}>
+                Cancel
+              </button>
+            </div>
+          ) : null}
+          <button ref={detailsButton} type="button" className="join-plink join-plink--center" aria-haspopup="dialog" onClick={() => setDetails(true)}>
+            <ShieldIcon size={18} stroke="#9fd0ff" />
+            Encryption details
+          </button>
+        </form>
+        <EncryptionSheet open={details} onClose={closeDetails} returnFocus={detailsButton} />
+      </div>
+    )
+  }
+
+  return (
+    <div className="join-desk">
+      <GlassWindow className="join-win join-main" title="Connect to Mumble Neo" captions={['close']}>
+        <form className="join-form" noValidate aria-busy={busy} onSubmit={submit}>
+          <div className="join-body">
+            <OrbIcon />
+            <div className="join-content">
+              <div>
+                <h1 className="v-instruction">Pick a name and talk</h1>
+                <p className="join-lede">Voice chat in the browser. Your identity is a key kept in this browser, so there is no account or password to create.</p>
+              </div>
+              <div className="join-grid">
+                {nameRow}
+                {addressRow}
+                {passwordRow}
+              </div>
+              {remember}
+              <div>
+                {advancedToggle}
+                {advancedFields}
+              </div>
+              {notes}
+            </div>
+          </div>
+          <div className="join-foot">
+            <ShieldIcon />
+            <button
+              ref={detailsButton}
+              type="button"
+              className="v-expando join-enc-toggle"
+              aria-expanded={details}
+              onClick={() => setDetails((v) => !v)}
+            >
+              {details ? 'Hide encryption details' : 'Encryption details'}
+            </button>
+            <span className="join-foot__spacer" />
+            {progress}
+            <button className="v-btn v-btn--default" type="submit" disabled={busy || !canSubmit}>
+              Connect
+            </button>
+            <button className="v-btn" type="button" disabled={!busy} onClick={cancel}>
+              Cancel
+            </button>
+          </div>
+        </form>
+      </GlassWindow>
+      {details ? (
+        <EncryptionWindow
+          onClose={() => {
+            setDetails(false)
+            detailsButton.current?.focus({ preventScroll: true })
+          }}
+        />
+      ) : null}
     </div>
   )
 }

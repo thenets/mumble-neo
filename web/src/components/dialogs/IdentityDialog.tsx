@@ -74,7 +74,7 @@ export function IdentityDialog({ onClose }: { onClose: () => void }) {
       description="Your identity is a key pair kept in this browser; there is no password."
       onClose={onClose}
       footer={
-        <button type="button" className="dlg-btn" onClick={onClose}>
+        <button type="button" className="v-btn dlg-btn" onClick={onClose}>
           Close
         </button>
       }
@@ -86,7 +86,7 @@ export function IdentityDialog({ onClose }: { onClose: () => void }) {
           <span className="kv-copy">
             <span className="mono dlg-break">{identity?.fingerprint ?? '…'}</span>
             {identity && (
-              <button type="button" className="dlg-btn is-small" data-autofocus="" onClick={() => void copyText(identity.fingerprint, 'Fingerprint copied')}>
+              <button type="button" className="v-btn dlg-btn is-small" data-autofocus="" onClick={() => void copyText(identity.fingerprint, 'Fingerprint copied')}>
                 Copy
               </button>
             )}
@@ -107,7 +107,7 @@ export function IdentityDialog({ onClose }: { onClose: () => void }) {
           <h3 className="dlg-subhead">Register</h3>
           <p className="dlg-hint">Registering reserves your name and lets you link other devices. Admins can then add you to groups.</p>
           {canSelfRegister === false && <Notice tone="warn">This server does not let you register yourself; ask an admin.</Notice>}
-          <button type="button" className="dlg-btn is-primary" disabled={busy || canSelfRegister === false} onClick={() => void register()}>
+          <button type="button" className="v-btn dlg-btn is-primary" disabled={busy || canSelfRegister === false} onClick={() => void register()}>
             Register as {me.name}
           </button>
         </>
@@ -120,13 +120,13 @@ export function IdentityDialog({ onClose }: { onClose: () => void }) {
           {code && codeLeft > 0 ? (
             <div className="link-code" aria-live="polite">
               <code className="link-code-value">{code.code}</code>
-              <button type="button" className="dlg-btn is-small" onClick={() => void copyText(code.code, 'Code copied')}>
+              <button type="button" className="v-btn dlg-btn is-small" onClick={() => void copyText(code.code, 'Code copied')}>
                 Copy
               </button>
               <span className="dlg-hint">expires in {formatSpan(codeLeft)}</span>
             </div>
           ) : (
-            <button type="button" className="dlg-btn" disabled={busy} onClick={() => void createCode()}>
+            <button type="button" className="v-btn dlg-btn" disabled={busy} onClick={() => void createCode()}>
               {code ? 'The code expired; create a new one' : 'Create link code'}
             </button>
           )}
@@ -146,7 +146,7 @@ export function IdentityDialog({ onClose }: { onClose: () => void }) {
                     {mine && <span className="dlg-tag is-accent">this browser</span>}
                     <button
                       type="button"
-                      className={`dlg-btn is-small ${confirmKey === k ? 'is-danger' : 'is-danger-quiet'}`}
+                      className={`v-btn dlg-btn is-small ${confirmKey === k ? 'is-danger' : 'is-danger-quiet'}`}
                       disabled={busy || keys.length <= 1}
                       aria-label={confirmKey === k ? `Really remove key ${k.slice(0, 12)}?` : `Remove key ${k.slice(0, 12)}`}
                       title={keys.length <= 1 ? 'The last key cannot be removed' : undefined}

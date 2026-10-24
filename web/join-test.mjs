@@ -1,10 +1,10 @@
 /**
  * The join form: usable, honest about refusals, and usable again after one.
  *
- *   1. Join is disabled with no name and enabled once one is typed.
+ *   1. Connect is disabled with no name and enabled once one is typed.
  *   2. ?address= prefills the address field.
  *   3. A join nothing answers (127.0.0.1:1) shows why (.join-error under the
- *      address) and gives the form back, Join enabled, to correct and retry.
+ *      address) and gives the form back, Connect enabled, to correct and retry.
  *   4. A name somebody else is using is refused under the name field.
  *   5. With run.sh's server control: the server is restarted behind a
  *      password; a wrong password is refused under the password field, the
@@ -22,7 +22,7 @@ async function formUsable(page) {
   return page
     .waitForFunction(() => {
       const b = document.querySelector('button[type=submit]')
-      return b && !b.disabled && b.textContent?.trim() === 'Join'
+      return b && !b.disabled && b.textContent?.trim() === 'Connect'
     }, null, { timeout: 8000 })
     .then(() => true)
     .catch(() => false)
@@ -43,10 +43,10 @@ async function main() {
   // 1.
   {
     const p = await h.open({ name: 'empty' })
-    h.check('Join starts disabled with no name', await p.page.isDisabled('button[type=submit]'))
+    h.check('Connect starts disabled with no name', await p.page.isDisabled('button[type=submit]'))
     await p.page.fill('#display-name', 'Alice')
     await sleep(200)
-    h.check('Join is enabled once a name is typed', !(await p.page.isDisabled('button[type=submit]')))
+    h.check('Connect is enabled once a name is typed', !(await p.page.isDisabled('button[type=submit]')))
     h.check('the address field is offered', await p.page.isVisible('#server-address'))
     await p.close()
   }
@@ -69,7 +69,7 @@ async function main() {
     const err = await errorText(p.page)
     h.check('a join nothing answers shows why', !!err, err ? JSON.stringify(err) : 'no .join-error')
     h.check('…under the address field', (await p.page.locator('#join-error-address').count()) === 1)
-    h.check('…and Join is usable again', await formUsable(p.page), await p.page.textContent('button[type=submit]').catch(() => '?'))
+    h.check('…and Connect is usable again', await formUsable(p.page), await p.page.textContent('button[type=submit]').catch(() => '?'))
     await p.page.fill('#server-address', '')
     await p.page.click('button[type=submit]')
     const ok = await p.page.waitForSelector('.workspace', { timeout: args.timeout }).then(() => true).catch(() => false)
@@ -87,7 +87,7 @@ async function main() {
     const err = await errorText(second.page)
     h.check('a name in use is refused', !!err, err ? JSON.stringify(err) : 'no .join-error')
     h.check('…under the name field', (await second.page.locator('#join-error-name').count()) === 1)
-    h.check('…and Join is usable again', await formUsable(second.page))
+    h.check('…and Connect is usable again', await formUsable(second.page))
     await first.close()
     await second.close()
   }
@@ -103,7 +103,7 @@ async function main() {
     const err = await errorText(p.page)
     h.check('a wrong password is refused', !!err, err ? JSON.stringify(err) : 'no .join-error')
     h.check('…under the password field', (await p.page.locator('#join-error-password').count()) === 1)
-    h.check('…and Join is usable again', await formUsable(p.page))
+    h.check('…and Connect is usable again', await formUsable(p.page))
     await p.page.fill('#server-password', 'opensesame')
     await p.page.click('button[type=submit]')
     const ok = await p.page.waitForSelector('.workspace', { timeout: args.timeout }).then(() => true).catch(() => false)

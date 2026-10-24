@@ -376,7 +376,8 @@ export async function fillJoin(page, { name, address, password, adminToken }) {
   if (address !== undefined) await page.fill('#server-address', address)
   if (password) await page.fill('#server-password', password)
   if (adminToken) {
-    await page.click('.join-advanced summary')
+    // The advanced options (admin token, link code) are folded away.
+    if ((await page.locator('#admin-token').count()) === 0) await page.click('#join-advanced-toggle')
     await page.fill('#admin-token', adminToken)
   }
   await page.fill('#display-name', name)

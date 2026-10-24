@@ -94,6 +94,16 @@ export async function fingerprintOf(spki: Uint8Array<ArrayBuffer>, subtle: Subtl
   return toHex(new Uint8Array(await subtle.digest('SHA-256', spki)))
 }
 
+/**
+ * A fingerprint for people to read and compare: the SHA-256 hex in
+ * uppercase byte pairs joined by colons ("7C:1E:94:…"). Anything that is not
+ * an even-length hex string comes back unchanged.
+ */
+export function formatFingerprint(hex: string): string {
+  if (!hex || hex.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(hex)) return hex
+  return hex.toUpperCase().match(/../g)!.join(':')
+}
+
 /** Verify a P1363 signature over data with an SPKI public key. */
 export async function verifySignature(
   spki: Uint8Array<ArrayBuffer>,
