@@ -483,6 +483,26 @@ describe('EngineCore voice in', () => {
     expect(h.core.e2ee.stats().framesOpened).toBe(4)
   })
 
+  it('a frame that decrypts after its spurt ended does not light the talking indicator again', async () => {
+    const t = await connected()
+    await heard(t, 50, 10)
+    const peer = h.peers.get(50)!
+    const late = (await peer.seal(0, { type: 0, seq: 12, terminator: false, opus: opusFor(12) }))!
+    const term = (await peer.seal(0, { type: 0, seq: 14, terminator: true, opus: new Uint8Array(0) }))!
+    let n = processed()
+    t.deliver(encodeServerVoice({ context: 0, sender: 50, seq: 14, terminator: true, body: term.body }))
+    await until(() => processed() > n)
+    expect(h.of('talking').at(-1)).toEqual({ session: 50, on: false, ctx: 'normal' })
+    n = processed()
+    t.deliver(encodeServerVoice({ context: 0, sender: 50, seq: 12, terminator: false, body: late.body }))
+    await until(() => processed() > n)
+    await sleep(5)
+    expect(h.of('talking').at(-1)).toEqual({ session: 50, on: false, ctx: 'normal' })
+    // The next spurt lights it again.
+    await heard(t, 50, 300)
+    expect(h.of('talking').at(-1)).toEqual({ session: 50, on: true, ctx: 'normal' })
+  })
+
   it('feeds the speaker port and reports per-speaker stats', async () => {
     const t = await connected()
     const pb = playbackPort()

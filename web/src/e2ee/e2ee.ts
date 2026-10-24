@@ -28,6 +28,7 @@ import type { Identity } from '../net/identity'
 import { isVoicePacket } from '../audio/opusToc'
 import {
   bodyKey,
+  bytesEqual,
   deriveFrameKey,
   deriveWrapKey,
   generateAgreementKey,
@@ -66,6 +67,8 @@ const KEYS_PER_STREAM = 4
 const FORGOTTEN_IDS = 64
 /** Frames held per sender for an unknown key. */
 const HOLD_FRAMES = 64
+/** Key requests answered per second, from everyone together. */
+const ANSWERS_PER_SECOND = 10
 
 // E2eeStats (contracts/engine.ts): peers verified / failed; keys made
 // (rekeys), wrapped copies sent, distributions refused; keys accepted and
@@ -132,8 +135,10 @@ interface Peer {
 interface TxKey {
   keyId: number
   stream: number
-  /** Raw sender key, kept to answer key requests; dropped when replaced. */
+  /** Raw sender key, kept to answer key requests; zeroed and dropped when retired. */
   raw: Uint8Array<ArrayBuffer> | null
+  /** No frame is sealed under it any more. */
+  retired: boolean
   fk: Promise<CryptoKey>
   counter: number
   recipients: Set<number>
@@ -169,6 +174,8 @@ interface Held {
 interface RxSender {
   keys: Map<number, RxKey>
   maxByStream: Map<number, number>
+  /** Key ids past the replay check whose frame key is still being derived. */
+  deriving: Set<number>
   forgotten: number[]
   held: Held[]
   /** Since when frames keep arriving under unknown key ids. */
@@ -207,6 +214,11 @@ export class E2ee {
   private nextKeyId = 1
   /** When each requester last got our keys re-sent. */
   private answered = new Map<number, number>()
+  /** When the answers of the last second went out. */
+  private answerTimes: number[] = []
+  /** Bumped when a voice target definition changes (audiences are cached against it and the roster). */
+  private targetsVersion = 0
+  private audienceCache = new Map<number, { version: string; set: Set<number> }>()
   private sweepTimer: ReturnType<typeof setTimeout> | null = null
   private st = zeroStats()
 
@@ -261,7 +273,11 @@ export class E2ee {
   reset(): void {
     this.epoch++
     this.conn = null
-    for (const r of this.rx.values()) for (const h of r.held) h.resolve(null)
+    for (const s of [...this.rx.keys()]) this.dropRx(s)
+    for (const st of this.streams.values()) {
+      this.retire(st, 'cur')
+      this.retire(st, 'next')
+    }
     this.peers = new Map()
     this.streams = new Map()
     this.rx = new Map()
@@ -284,7 +300,15 @@ export class E2ee {
     const c = m.msg
     switch (c.case) {
       case 'userState': {
-        if (!this.roster.user(c.value)) this.warn(`session ${c.value.session} announced a second agreement key; ignored`)
+        if (!this.roster.user(c.value)) {
+          // A fingerprint or agreement key replaced mid-session: the UI may
+          // now show something other than what was verified. Never trust
+          // that session again; its keys go, and every stream it was in
+          // gets a new key at its next frame.
+          this.warn(`session ${c.value.session} changed its fingerprint or agreement key; it no longer gets or gives keys`)
+          this.peers.delete(c.value.session)
+          this.dropRx(c.value.session)
+        }
         this.prewarm()
         break
       }
@@ -313,8 +337,15 @@ export class E2ee {
     this.roster.removeUser(s)
     this.peers.delete(s)
     this.answered.delete(s)
+    this.dropRx(s)
+  }
+
+  /** Forget everything received from a session; its held frames are dropped. */
+  private dropRx(s: number): void {
     const r = this.rx.get(s)
-    if (r) for (const h of r.held) h.resolve(null)
+    if (!r) return
+    this.st.held -= r.held.length
+    for (const h of r.held) h.resolve(this.drop('noKey'))
     this.rx.delete(s)
   }
 
@@ -332,6 +363,7 @@ export class E2ee {
       this.targets.set(id, t)
     }
     t.sent.push(copy)
+    this.targetsVersion++
     return (ok) => {
       if (epoch !== this.epoch) return
       const cur = this.targets.get(id)
@@ -340,6 +372,7 @@ export class E2ee {
       if (i < 0) return
       cur.sent.splice(i, 1)
       if (ok) cur.accepted = copy
+      this.targetsVersion++
     }
   }
 
@@ -355,7 +388,7 @@ export class E2ee {
   /** Start (or join) verification of a peer's agreement key. */
   private peer(s: number): Peer | null {
     const u = this.roster.users.get(s)
-    if (!u?.key) return null
+    if (!u?.key || u.tainted) return null
     let p = this.peers.get(s)
     if (p && p.key !== u.key) p = undefined
     if (!p) {
@@ -367,6 +400,19 @@ export class E2ee {
   }
 
   private async verify(s: number, p: Peer): Promise<{ to: CryptoKey; from: CryptoKey } | null> {
+    try {
+      return await this.verifyOnce(s, p)
+    } catch {
+      // A WebCrypto failure counts as a failed verification, never a rejection.
+      if (p.ok === undefined) {
+        p.ok = false
+        this.st.peersFailed++
+      }
+      return null
+    }
+  }
+
+  private async verifyOnce(s: number, p: Peer): Promise<{ to: CryptoKey; from: CryptoKey } | null> {
     const c = this.conn
     if (!c) return null
     const epoch = this.epoch
@@ -379,8 +425,8 @@ export class E2ee {
       return null
     }
     // Not our own key, nor one another live session announced (a replay).
-    if (eq(k.dhPublic, c.dh.publicRaw)) return fail()
-    for (const [other, u] of this.roster.users) if (other !== s && u.key && eq(u.key.dhPublic, k.dhPublic)) return fail()
+    if (bytesEqual(k.dhPublic, c.dh.publicRaw)) return fail()
+    for (const [other, u] of this.roster.users) if (other !== s && u.key && bytesEqual(u.key.dhPublic, k.dhPublic)) return fail()
     if (k.identitySpki.length !== 91) return fail()
     const pub = await verifyAgreementKey(
       { dhPublic: new Uint8Array(k.dhPublic), signature: new Uint8Array(k.signature), identitySpki: new Uint8Array(k.identitySpki) },
@@ -399,9 +445,20 @@ export class E2ee {
     return { to, from }
   }
 
+  /** The stream's audience from the roster, cached until the roster or a voice target changes. */
+  private audience(stream: number): Set<number> {
+    if (stream === STREAM_LOOPBACK) return new Set()
+    const version = `${this.roster.version}:${this.targetsVersion}`
+    const hit = this.audienceCache.get(stream)
+    if (hit && hit.version === version) return hit.set
+    const set = this.roster.audience(stream, this.targetDef(stream))
+    this.audienceCache.set(stream, { version, set })
+    return set
+  }
+
   /** The stream's audience among verified peers; starts verifying the others. */
   private eligible(stream: number): Set<number> {
-    const aud = stream === STREAM_LOOPBACK ? new Set<number>() : this.roster.audience(stream, this.targetDef(stream))
+    const aud = this.audience(stream)
     const out = new Set<number>()
     for (const s of aud) {
       const p = this.peer(s)
@@ -421,21 +478,39 @@ export class E2ee {
     const c = this.conn
     if (!c?.synced) return null
     const epoch = this.epoch
-    const key = await this.keyFor(stream)
-    if (!key || epoch !== this.epoch) return null
-    if (key.counter > 0xffffffff) {
-      // Spent (994 days of speech): retire it; the next frame makes another.
+    // A key retired while this frame waited (a member left meanwhile) is
+    // never used: take the stream's key again. A burned counter is harmless.
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const key = await this.keyFor(stream)
+      if (!key || epoch !== this.epoch) return null
       const st = this.streams.get(stream)
-      if (st?.cur === key) st.cur = null
-      return null
+      if (key.counter > 0xffffffff) {
+        // Spent (994 days of speech): retire it; the next frame makes another.
+        if (st?.cur === key) this.retire(st, 'cur')
+        return null
+      }
+      const counter = key.counter++
+      const fk = await key.fk
+      if (epoch !== this.epoch) return null
+      if (!this.usable(key)) continue
+      const out = await sealFrame(fk, { type: f.type, terminator: f.terminator, sender: c.self, seq: f.seq, keyId: key.keyId, counter }, f.opus, f.pos, this.subtle)
+      if (epoch !== this.epoch) return null
+      // Retired during the encryption itself: not sent.
+      if (!this.usable(key)) continue
+      this.st.framesSealed++
+      return out
     }
-    const counter = key.counter++
-    const fk = await key.fk
-    if (epoch !== this.epoch) return null
-    const out = await sealFrame(fk, { type: f.type, terminator: f.terminator, sender: c.self, seq: f.seq, keyId: key.keyId, counter }, f.opus, f.pos, this.subtle)
-    if (epoch !== this.epoch) return null
-    this.st.framesSealed++
-    return out
+    return null
+  }
+
+  /** A key may still seal: not retired, and nobody it went to has left the stream. */
+  private usable(key: TxKey): boolean {
+    if (key.retired) return false
+    if (subset(key.recipients, this.eligible(key.stream))) return true
+    const st = this.streams.get(key.stream)
+    if (st?.cur === key) this.retire(st, 'cur')
+    if (st?.next === key) this.retire(st, 'next')
+    return false
   }
 
   /** The key to seal the next frame of a stream with, making one when needed. */
@@ -471,7 +546,11 @@ export class E2ee {
 
   private retire(st: Stream, which: 'cur' | 'next'): void {
     const k = st[which]
-    if (k) k.raw = null
+    if (k) {
+      k.retired = true
+      k.raw?.fill(0)
+      k.raw = null
+    }
     st[which] = null
   }
 
@@ -495,6 +574,7 @@ export class E2ee {
         counter: 0,
         recipients,
         acked: recipients.size === 0,
+        retired: false,
       }
       k.fk.catch(() => undefined)
       this.st.rekeys++
@@ -518,7 +598,9 @@ export class E2ee {
       return
     }
     const delay = wait > 0 ? new Promise<void>((r) => setTimeout(r, wait)) : null
-    st.pending = Promise.all([delay, ...verifying]).then(() => {
+    // verify() never rejects; the catch is a backstop so a stream can never
+    // be left waiting on a rejected promise.
+    st.pending = Promise.all([delay, ...verifying]).catch(() => undefined).then(() => {
       const k = make()
       // Callers waiting on the pending key take it (and seal under it at once).
       if (k && !st.cur) {
@@ -533,7 +615,7 @@ export class E2ee {
   private verifying(stream: number): Promise<unknown>[] {
     if (stream === STREAM_LOOPBACK) return []
     const out: Promise<unknown>[] = []
-    for (const s of this.roster.audience(stream, this.targetDef(stream))) {
+    for (const s of this.audience(stream)) {
       const p = this.peer(s)
       if (p && p.ok === undefined && p.ready) out.push(p.ready)
     }
@@ -550,8 +632,17 @@ export class E2ee {
   /** Wrap k for recipients and send it; mark it acked once every chunk is answered. */
   private async distribute(st: Stream, k: TxKey, recipients: Set<number>): Promise<void> {
     const c = this.conn
-    const raw = k.raw
+    // A copy: the key may be retired (and zeroed) while the wraps run.
+    const raw = k.raw?.slice()
     if (!c || !raw) return
+    try {
+      await this.distributeWith(st, k, recipients, c, raw)
+    } finally {
+      raw.fill(0)
+    }
+  }
+
+  private async distributeWith(st: Stream, k: TxKey, recipients: Set<number>, c: Conn, raw: Uint8Array<ArrayBuffer>): Promise<void> {
     const epoch = this.epoch
     const entries: { session: number; wrapped: Uint8Array<ArrayBuffer> }[] = []
     await Promise.all(
@@ -590,17 +681,29 @@ export class E2ee {
   /** A session asked for our keys: re-send the current key of every stream it already holds a key of. */
   private async answerRequest(from: number): Promise<void> {
     const c = this.conn
-    if (!c) return
+    const epoch = this.epoch
+    // Only sessions in the roster (the map stays bounded by it).
+    if (!c || !this.roster.users.has(from)) return
     const now = this.now()
     if (now - (this.answered.get(from) ?? -Infinity) < 1000) return
+    // At most ANSWERS_PER_SECOND answers in all, so requests from many
+    // sessions cannot spend the sender's key budget on the server.
+    this.answerTimes = this.answerTimes.filter((t) => now - t < 1000)
+    if (this.answerTimes.length >= ANSWERS_PER_SECOND) return
+    this.answerTimes.push(now)
     this.answered.set(from, now)
     const w = await this.peer(from)?.ready
-    if (!w) return
-    const epoch = this.epoch
+    // A reconnect meanwhile: these wrap keys and this session are gone.
+    if (!w || epoch !== this.epoch) return
     for (const st of this.streams.values()) {
+      // Only to a requester still in the stream's audience, and only the
+      // keys it was given already: nothing new is disclosed.
+      if (!this.eligible(st.id).has(from)) continue
       for (const k of [st.cur, st.next]) {
-        if (!k?.raw || !k.recipients.has(from) || epoch !== this.epoch) continue
-        const wrapped = await wrapSenderKey(w.to, k.raw, c.self, from, k.stream, k.keyId, undefined, this.subtle)
+        if (!k?.raw || k.retired || !k.recipients.has(from) || epoch !== this.epoch) continue
+        const raw = k.raw.slice()
+        const wrapped = await wrapSenderKey(w.to, raw, c.self, from, k.stream, k.keyId, undefined, this.subtle)
+        raw.fill(0)
         if (epoch !== this.epoch) return
         const o = await this.deps.request({ case: 'senderKeys', value: { stream: k.stream, keyId: k.keyId, entries: [{ session: from, wrapped }] } })
         if (o.ok) this.st.keysSent++
@@ -614,7 +717,7 @@ export class E2ee {
   private rxOf(s: number): RxSender {
     let r = this.rx.get(s)
     if (!r) {
-      r = { keys: new Map(), maxByStream: new Map(), forgotten: [], held: [], unknownSince: undefined, lastRequestAt: -Infinity }
+      r = { keys: new Map(), maxByStream: new Map(), deriving: new Set(), forgotten: [], held: [], unknownSince: undefined, lastRequestAt: -Infinity }
       this.rx.set(s, r)
     }
     return r
@@ -632,16 +735,41 @@ export class E2ee {
     const w = await this.peer(sender)?.ready
     if (!w || epoch !== this.epoch) return reject()
     const raw = await unwrapSenderKey(w.from, wrapped, sender, c.self, stream, keyId, this.subtle)
-    if (!raw || epoch !== this.epoch || !this.roster.users.has(sender)) return reject()
+    if (!raw) return reject()
+    if (epoch !== this.epoch || !this.roster.users.has(sender)) {
+      raw.fill(0)
+      return reject()
+    }
     const r = this.rxOf(sender)
-    if (keyId <= (r.maxByStream.get(stream) ?? 0)) return reject() // replayed, duplicate or older
-    r.maxByStream.set(stream, keyId)
-    const fk = await deriveFrameKey(raw, sender, stream, keyId, this.subtle)
-    raw.fill(0)
+    if (keyId <= (r.maxByStream.get(stream) ?? 0) || r.deriving.has(keyId) || r.keys.has(keyId)) {
+      raw.fill(0)
+      return reject() // replayed, duplicate or older
+    }
+    // Keys of one stream may finish deriving out of order: an id is spent
+    // once it passed this check, and one overtaken by a newer key is still
+    // installed (retired, for the frames in flight under it).
+    r.deriving.add(keyId)
+    let fk: CryptoKey
+    try {
+      fk = await deriveFrameKey(raw, sender, stream, keyId, this.subtle)
+    } catch {
+      return reject()
+    } finally {
+      raw.fill(0)
+      r.deriving.delete(keyId)
+    }
     if (epoch !== this.epoch || this.rx.get(sender) !== r) return
+    r.maxByStream.set(stream, Math.max(keyId, r.maxByStream.get(stream) ?? 0))
     const now = this.now()
-    for (const k of r.keys.values()) if (k.stream === stream && k.retiredAt === undefined) k.retiredAt = now
-    r.keys.set(keyId, { stream, fk, replay: new ReplayWindow(), retiredAt: undefined })
+    // Keys of one stream may finish deriving out of order: only older ids
+    // retire, and one that a newer key overtook arrives already retired.
+    let newer = false
+    for (const [id, k] of r.keys) {
+      if (k.stream !== stream) continue
+      if (id < keyId) k.retiredAt ??= now
+      else newer = true
+    }
+    r.keys.set(keyId, { stream, fk, replay: new ReplayWindow(), retiredAt: newer ? now : undefined })
     // Keep KEYS_PER_STREAM per stream: forget the oldest.
     const ofStream = [...r.keys].filter(([, k]) => k.stream === stream).map(([id]) => id).sort((a, b) => a - b)
     while (ofStream.length > KEYS_PER_STREAM) this.forget(r, ofStream.shift()!)
@@ -783,11 +911,6 @@ function setEq(a: Set<number>, b: Set<number>): boolean {
   return a.size === b.size && subset(a, b)
 }
 
-function eq(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
-  return true
-}
 
 function zeroStats(): Omit<E2eeStats, 'streams'> {
   return {

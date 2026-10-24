@@ -50,7 +50,7 @@ import { frameDb, Gate } from '../audio/gate'
 import { SpeakerCleaner } from '../audio/outputAuto'
 import { SpeakerManager, type SpeakerManagerOptions, type VoiceProcessorFactory } from '../audio/speakers'
 import { BlobClient, cacheStorageBlobCache, type BlobCache, type BlobData } from '../net/blobs'
-import { contextName, DGRAM_TYPE_VOICE, type IncomingVoice, type Position } from '../net/datagram'
+import { contextName, DGRAM_TYPE_VOICE, seqBefore, type IncomingVoice, type Position } from '../net/datagram'
 import { loadBrowserIdentity, type Identity } from '../net/identity'
 import { NetSession, type SessionConnectOptions, type SessionDeps, type SyncSnapshot } from '../net/session'
 import { E2ee, type E2eeDeps } from '../e2ee/e2ee'
@@ -183,6 +183,8 @@ export class EngineCore {
   private readonly local = new Map<SessionId, LocalUserSettings>()
   private readonly talking = new Map<SessionId, { ctx: VoiceContext; timer: ReturnType<typeof setTimeout> }>()
   private pendingPositions = new Map<SessionId, Position>()
+  /** The seq of each sender's last terminator, until its next spurt starts. */
+  private readonly spurtEnd = new Map<SessionId, { seq: number; at: number }>()
   private positionsTimer: ReturnType<typeof setTimeout> | null = null
   private capture: MessagePort | null = null
   private frameNo = 0
@@ -737,6 +739,7 @@ export class EngineCore {
     for (const id of Object.keys(this.speakers.stats())) this.speakers.remove(Number(id))
     for (const id of [...this.talking.keys()]) this.talkOff(id)
     this.pendingPositions.clear()
+    this.spurtEnd.clear()
   }
 
   private onSync(snap: SyncSnapshot): void {
@@ -874,6 +877,7 @@ export class EngineCore {
       this.local.delete(s)
       this.speakers.remove(s)
       this.talkOff(s)
+      this.spurtEnd.delete(s)
       this.share.onUserRemoved(s)
     } else if (c.case === 'keyframeRequest') {
       this.share.onKeyframeRequest(c.value.shareId)
@@ -923,8 +927,19 @@ export class EngineCore {
   private onOpened(v: IncomingVoice, opus: Uint8Array, pos: Position | undefined): void {
     this.speakers.receive(v.sender, { seq: v.seq, payload: opus, terminator: v.terminator })
     if (v.sender !== this.self) {
-      if (v.terminator) this.talkOff(v.sender)
-      else this.talkOn(v.sender, contextName(v.context) ?? 'normal')
+      // Decryption is asynchronous, so a spurt's last frame can come out
+      // after its terminator: it still plays, but does not light the
+      // indicator again.
+      // (A new spurt may start at any seq: only frames within a second of
+      // the terminator are taken for stragglers.)
+      const end = this.spurtEnd.get(v.sender)
+      if (v.terminator) {
+        this.spurtEnd.set(v.sender, { seq: v.seq, at: this.now() })
+        this.talkOff(v.sender)
+      } else if (end === undefined || !seqBefore(v.seq, end.seq) || this.now() - end.at > 1000) {
+        this.spurtEnd.delete(v.sender)
+        this.talkOn(v.sender, contextName(v.context) ?? 'normal')
+      }
     }
     if (pos) {
       this.pendingPositions.set(v.sender, pos)

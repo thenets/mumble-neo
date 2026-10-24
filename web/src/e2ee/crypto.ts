@@ -5,10 +5,14 @@
 // server/internal/e2ee/testdata/vectors.json.
 //
 // Every key is a non-extractable CryptoKey except a sender key's 32 raw
-// bytes, which exist only while being wrapped (sender) or unwrapped
-// (recipient) and are never logged or stored.
+// bytes: a recipient holds them only between unwrapping and deriving the
+// frame key; a sender keeps its current keys' bytes inside the E2ee object
+// (to answer key requests) and zeroes them when the key is retired. They
+// are never logged or stored.
 //
 // Uses only globals common to the DOM and WebWorker libs.
+
+import { toHex } from '../net/identity'
 
 const te = new TextEncoder()
 
@@ -133,10 +137,11 @@ export async function verifyAgreementKey(
   }
 }
 
-function toHex(b: Uint8Array): string {
-  let s = ''
-  for (const x of b) s += x.toString(16).padStart(2, '0')
-  return s
+/** Byte-wise equality (public values only: not constant time). */
+export function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+  return true
 }
 
 // ─── pairwise wrap keys ─────────────────────────────────────────────────────

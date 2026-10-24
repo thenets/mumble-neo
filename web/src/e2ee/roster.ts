@@ -9,7 +9,7 @@
 // Uses only globals common to the DOM and WebWorker libs.
 
 import type { ChannelState, E2eeKey, UserState } from '../net/proto/gen/neo/v1/neo_pb'
-import { STREAM_NORMAL, STREAM_SHARE_AUDIO } from './crypto'
+import { bytesEqual, STREAM_NORMAL, STREAM_SHARE_AUDIO } from './crypto'
 
 /** One VoiceTargetSet entry, as the engine sent it. */
 export interface TargetEntry {
@@ -25,6 +25,12 @@ export interface RosterUser {
   fingerprint: string
   /** The agreement key the snapshot or join published; never replaced. */
   key: E2eeKey | undefined
+  /**
+   * The server later announced another fingerprint or agreement key for
+   * this session: what the UI shows may no longer be what was verified, so
+   * the session is never trusted again (docs/e2ee.md section 2.1).
+   */
+  tainted: boolean
 }
 
 interface RosterChannel {
@@ -34,11 +40,14 @@ interface RosterChannel {
 
 export class Roster {
   self = 0
+  /** Bumped on every change (audiences are cached against it). */
+  version = 0
   readonly users = new Map<number, RosterUser>()
   private readonly channels = new Map<number, RosterChannel>()
 
   /** Replace everything with a sync snapshot. */
   reset(self: number, users: readonly UserState[], channels: readonly ChannelState[]): void {
+    this.version++
     this.self = self
     this.users.clear()
     this.channels.clear()
@@ -48,6 +57,7 @@ export class Roster {
 
   /** Apply a ChannelState (snapshot or delta). */
   channel(c: ChannelState): void {
+    this.version++
     let ch = this.channels.get(c.channelId)
     if (!ch) {
       ch = { parent: undefined, links: new Set() }
@@ -62,34 +72,41 @@ export class Roster {
   }
 
   removeChannel(id: number): void {
+    this.version++
     this.channels.delete(id)
   }
 
   /**
-   * Apply a UserState (snapshot or delta). Returns false when it carries an
-   * agreement key different from the one the session already published (the
-   * key never changes for a session: the change is ignored).
+   * Apply a UserState (snapshot or delta). Returns false when it changes the
+   * session's fingerprint or agreement key after the first: neither ever
+   * changes for a session, so the session is tainted (never trusted again).
    */
   user(u: UserState): boolean {
+    this.version++
     let cur = this.users.get(u.session)
     if (!cur) {
-      cur = { channel: 0, listening: new Set(), fingerprint: '', key: undefined }
+      cur = { channel: 0, listening: new Set(), fingerprint: '', key: undefined, tainted: false }
       this.users.set(u.session, cur)
     }
     if (u.channelId !== undefined) cur.channel = u.channelId
-    if (u.fingerprint !== undefined && cur.fingerprint === '') cur.fingerprint = u.fingerprint
+    let ok = true
+    if (u.fingerprint !== undefined && u.fingerprint !== '') {
+      if (cur.fingerprint === '') cur.fingerprint = u.fingerprint
+      else if (cur.fingerprint !== u.fingerprint) ok = false
+    }
     if (u.listening.length > 0) cur.listening = new Set(u.listening)
     for (const l of u.listeningAdd) cur.listening.add(l)
     for (const l of u.listeningRemove) cur.listening.delete(l)
-    let ok = true
     if (u.e2eeKey !== undefined) {
       if (cur.key === undefined) cur.key = u.e2eeKey
       else if (!sameKey(cur.key, u.e2eeKey)) ok = false
     }
+    if (!ok) cur.tainted = true
     return ok
   }
 
   removeUser(session: number): void {
+    this.version++
     this.users.delete(session)
   }
 
@@ -175,11 +192,6 @@ export class Roster {
 }
 
 function sameKey(a: E2eeKey, b: E2eeKey): boolean {
-  return eq(a.dhPublic, b.dhPublic) && eq(a.signature, b.signature) && eq(a.identitySpki, b.identitySpki)
+  return bytesEqual(a.dhPublic, b.dhPublic) && bytesEqual(a.signature, b.signature) && bytesEqual(a.identitySpki, b.identitySpki)
 }
 
-function eq(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
-  return true
-}
