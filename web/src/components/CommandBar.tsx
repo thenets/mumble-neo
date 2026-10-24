@@ -1,7 +1,7 @@
 // The conversation window's teal command bar: the channels toggle (only
 // while the channel pane is folded), the Server menu (the server's dialogs as
 // far as your permissions go, your identity, comment and avatar, Disconnect),
-// Share screen, the Whisper menu and Settings. Below 860px the items go
+// the Whisper menu and Settings (sharing lives in the voice dock). Below 860px the items go
 // icon-only; their names stay for screen readers (.conv-lbl). The phone
 // layout puts the same menus (useServerMenu, useWhisperMenu) and Settings at
 // the foot of its channels drawer.
@@ -27,7 +27,6 @@ import { Caret, Menu, type MenuEntry } from '../vista'
 import { Glyph } from './convIcons'
 import { ensurePermissions, serverItems } from './menus'
 import { toast } from './Toast'
-import { useShareCommand } from './UserTile'
 
 /** "people", "shout" or both: what a voice target reaches. */
 export function targetKind(b: Pick<VoiceTargetBinding, 'targets'>): string {
@@ -88,7 +87,6 @@ export function CommandBar({
   onRestore?: () => void
 }) {
   const engine = useEngine()
-  const share = useShareCommand()
   const serverMenu = useServerMenu()
   const { items: whisperMenu, latched } = useWhisperMenu()
 
@@ -129,20 +127,6 @@ export function CommandBar({
           </button>
         )}
       />
-      {share.visible ? (
-        <button
-          className="v-cmd conv-cmd"
-          type="button"
-          data-share-command
-          aria-pressed={share.pressed}
-          aria-disabled={share.blocked !== null ? true : undefined}
-          title={share.title}
-          onClick={share.onClick}
-        >
-          <Glyph name="screen" />
-          <span className="conv-lbl">Share screen</span>
-        </button>
-      ) : null}
       <Menu
         label="Whisper"
         items={whisperMenu}

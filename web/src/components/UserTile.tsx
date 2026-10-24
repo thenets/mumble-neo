@@ -7,10 +7,10 @@
 // muting.
 //
 // Screen sharing works like REC: a latched button, shown while the server
-// allows sharing (the command bar has a second one; both go through
-// useShareCommand). Starting opens a small panel with the Share audio
-// checkbox and the mode (High quality / Fast, a segmented control), both
-// remembered, and the button whose click opens the browser's screen picker;
+// allows sharing (its state and action come from useShareCommand). Starting
+// opens a small panel with the Share audio checkbox and the mode (High
+// quality / Fast, a segmented control), both remembered, and the button whose
+// click opens the browser's screen picker;
 // while live, a second latched button turns share audio on and off, and a
 // text button names the mode ("HQ" / "Fast") and opens the same panel to
 // switch it (the share restarts; viewers keep watching). Below 400px there
@@ -233,12 +233,12 @@ export function UserTile({ listenOnly }: { listenOnly: boolean }) {
   )
 }
 
-/** Which share panel is open ('start': before a share; 'live': the mode switch), shared by both share buttons. */
+/** Which share panel is open ('start': before a share; 'live': the mode switch), shared by the share buttons. */
 const sharePanelStore = createStore<'start' | 'live' | null>(null)
 const setPanel = (next: 'start' | 'live' | null | ((p: 'start' | 'live' | null) => 'start' | 'live' | null)) => sharePanelStore.set(next)
 
-/** The share buttons that open the start panel (focus returns to the first of them). */
-const SHARE_OPENERS = '[data-share-toggle], [data-share-command]'
+/** The share button that opens the start panel (focus returns to it). */
+const SHARE_OPENERS = '[data-share-toggle]'
 
 export interface ShareCommand {
   /** False while the server does not allow sharing (and you are not sharing). */
