@@ -329,9 +329,8 @@
   color: #fff;
 }
 
-/* A selected person, and your channel while a person is selected, get a
-   quiet highlight: the strong Vista selection stays with the channel alone. */
-.conv-tree-user[aria-selected='true'],
+/* While a person is selected, they get the strong Vista selection and your
+   channel steps down to a quiet highlight. */
 .conv-rail:has(.conv-tree-user[aria-selected='true']) .channel-row.is-selected {
   border-color: rgb(91 147 198 / 0.3);
   background: rgb(91 147 198 / 0.14);
