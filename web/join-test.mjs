@@ -9,14 +9,71 @@
  *   5. With run.sh's server control: the server is restarted behind a
  *      password; a wrong password is refused under the password field, the
  *      form works again, and the right password gets in.
+ *   6. Joining again on load: after a join, a reload joins by itself
+ *      ("Connecting to <server> as <name>…", the form never shown); Cancel
+ *      while it is under way gives the filled-in form back, and so does
+ *      Disconnect, and the next reload stays there until a join by hand; the
+ *      same on a phone-sized page.
+ *   7. With the server control, behind a password: a browser that last
+ *      joined without one tries once and the form asks for it; one that
+ *      joined with a password it did not remember is asked without a try;
+ *      once remembered, a reload joins by itself.
+ *
+ * E2E_SHOTS=<dir> saves the "Connecting to …" state (desktop and phone).
  *
  * Usage:
  *   node join-test.mjs [--url https://host:port/]
  *   E2E_TARGET=../join-test.mjs integration/run.sh   (make test-join)
  */
+import { join } from 'node:path'
 import { Harness, fillJoin, parseArgs, RUN, serverCtl, sleep } from './integration/harness.mjs'
 
 const args = parseArgs()
+const SHOTS = process.env.E2E_SHOTS ?? ''
+const INFO = '**/api/v1/info'
+
+/**
+ * An init script: records, from the first render on, whether the page showed
+ * the automatic "Connecting to …" state (its text) and whether it showed the
+ * form. Reset by every load.
+ */
+function watchJoin() {
+  const seen = { auto: '', form: false }
+  window.__joinSeen = seen
+  new MutationObserver(() => {
+    const a = document.querySelector('.join-auto')
+    if (a && !seen.auto) seen.auto = a.querySelector('.join-auto__title')?.textContent ?? '?'
+    if (document.querySelector('#display-name')) seen.form = true
+  }).observe(document, { childList: true, subtree: true })
+}
+
+const seen = (page) => page.evaluate(() => window.__joinSeen ?? null).catch(() => null)
+
+async function reached(page, selector, timeout = args.timeout) {
+  return page
+    .waitForSelector(selector, { timeout })
+    .then(() => true)
+    .catch(() => false)
+}
+
+/** Reload and wait until the page has settled on the form or the workspace. */
+async function reload(page) {
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await page.waitForSelector('#display-name, .workspace', { timeout: args.timeout }).catch(() => undefined)
+}
+
+/** Hold /api/v1/info (the engine fetches it first) so the attempt stays under way. */
+async function holdInfo(page) {
+  await page.context().route(INFO, async (r) => {
+    await sleep(6000)
+    await r.continue().catch(() => undefined)
+  })
+}
+
+async function focusedId(page) {
+  await page.waitForFunction(() => document.activeElement?.id === 'server-password', null, { timeout: 3000 }).catch(() => undefined)
+  return page.evaluate(() => document.activeElement?.id ?? '')
+}
 
 async function formUsable(page) {
   return page
@@ -92,10 +149,71 @@ async function main() {
     await second.close()
   }
 
+  // 6.
+  {
+    const name = `again${RUN}`
+    const host = new URL(h.url).host
+    const p = await h.join({ name })
+    await p.page.addInitScript(watchJoin)
+    await reload(p.page)
+    let s = await seen(p.page)
+    h.check('after a join, a reload joins again by itself', (await reached(p.page, '.workspace')) && (await h.connected(p)))
+    h.check(`…saying "Connecting to ${host} as ${name}…"`, s?.auto === `Connecting to ${host} as ${name}…`, JSON.stringify(s?.auto))
+    h.check('…without showing the form', s?.form === false)
+
+    // Cancel while it is under way.
+    await holdInfo(p.page)
+    await p.page.reload({ waitUntil: 'domcontentloaded' })
+    h.check('the "Connecting to …" state has a Cancel', await reached(p.page, '.join-auto__cancel', 10000))
+    if (SHOTS) await p.page.screenshot({ path: join(SHOTS, 'auto-join-desktop.png') })
+    await p.page.click('.join-auto__cancel')
+    h.check('Cancel gives the form back', await reached(p.page, '#display-name', 5000))
+    h.check('…filled in', (await p.page.inputValue('#display-name').catch(() => '')) === name)
+    h.check('…without an error', (await p.page.locator('.join-error').count()) === 0)
+    h.check('…and usable', await formUsable(p.page))
+    await p.page.context().unroute(INFO)
+    await reload(p.page)
+    await sleep(2500)
+    s = await seen(p.page)
+    h.check('after Cancel a reload stays on the form', s?.auto === '' && (await p.page.isVisible('#display-name')), JSON.stringify(s))
+
+    // Disconnect, the same; a join by hand ends it.
+    await p.page.click('button[type=submit]')
+    h.check('a join by hand gets in', await reached(p.page, '.workspace'))
+    await p.page.click('[aria-label="Disconnect"]')
+    h.check('Disconnect gives the form back', await reached(p.page, '#display-name', 10000))
+    await reload(p.page)
+    await sleep(2500)
+    s = await seen(p.page)
+    h.check('after Disconnect a reload stays on the form', s?.auto === '' && (await p.page.isVisible('#display-name')), JSON.stringify(s))
+    await p.page.click('button[type=submit]')
+    await reached(p.page, '.workspace')
+    await reload(p.page)
+    h.check('after the next join by hand, a reload joins by itself again', (await reached(p.page, '.workspace')) && !!(await seen(p.page))?.auto)
+
+    // On a phone.
+    await p.page.setViewportSize({ width: 390, height: 844 })
+    await holdInfo(p.page)
+    await p.page.reload({ waitUntil: 'domcontentloaded' })
+    const phone = await reached(p.page, '.join-phone .join-auto__cancel', 10000)
+    const title = phone ? await p.page.locator('.join-auto__title').innerText() : ''
+    h.check('the phone shows "Connecting to …" and Cancel', title === `Connecting to ${host} as ${name}…`, JSON.stringify(title))
+    if (SHOTS) await p.page.screenshot({ path: join(SHOTS, 'auto-join-phone.png') })
+    await p.page.click('.join-auto__cancel')
+    h.check('…and Cancel gives the phone form back', await reached(p.page, '.join-phone #display-name', 5000))
+    await p.page.context().unroute(INFO)
+    await p.close()
+  }
+
   // 5.
   const ctl = serverCtl()
   if (ctl) {
     console.log('\n  behind a server password')
+    // Last joined before the server wanted a password; away while it restarts.
+    const before = await h.join({ name: `pwa${RUN}` })
+    await before.page.addInitScript(watchJoin)
+    await before.page.goto('about:blank')
+
     ctl('restart', '-server-password', 'opensesame')
     const p = await h.open({ name: 'password' })
     await fillJoin(p.page, { name: `pw${RUN}`, password: 'wrong' })
@@ -108,6 +226,39 @@ async function main() {
     await p.page.click('button[type=submit]')
     const ok = await p.page.waitForSelector('.workspace', { timeout: args.timeout }).then(() => true).catch(() => false)
     h.check('the right password gets in', ok)
+
+    // 7.
+    await before.page.goto(h.url, { waitUntil: 'domcontentloaded' })
+    const tried = await before.page
+      .waitForSelector('#join-error-password', { timeout: args.timeout })
+      .then((e) => e.innerText())
+      .catch(() => '')
+    h.check(
+      'last joined without a password, now one is wanted: one try, then the form asks for it',
+      !!(await seen(before.page))?.auto && tried === 'This server needs a password.',
+      JSON.stringify(tried),
+    )
+    h.check('…the cursor in the password field', (await focusedId(before.page)) === 'server-password')
+    h.check('…the name kept', (await before.page.inputValue('#display-name')) === before.name)
+    await before.close()
+
+    await p.page.addInitScript(watchJoin)
+    await reload(p.page)
+    const asked = await p.page.locator('#join-error-password').innerText().catch(() => '')
+    const pAsked = await seen(p.page)
+    h.check(
+      'joined with a password not remembered: a reload asks for it, without a try',
+      asked === 'This server needs a password.' && pAsked?.auto === '',
+      JSON.stringify({ asked, seen: pAsked }),
+    )
+    h.check('…the cursor in the password field', (await focusedId(p.page)) === 'server-password')
+    await p.page.getByLabel('Remember server password').check()
+    await p.page.fill('#server-password', 'opensesame')
+    await p.page.click('button[type=submit]')
+    h.check('…remembering it, the join gets in', await reached(p.page, '.workspace'))
+    await reload(p.page)
+    const pSeen = await seen(p.page)
+    h.check('with the password remembered, a reload joins by itself', (await reached(p.page, '.workspace')) && !!pSeen?.auto && !pSeen.form, JSON.stringify(pSeen))
     await p.close()
     ctl('restart')
   } else {

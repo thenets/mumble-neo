@@ -200,6 +200,16 @@
   transform: scale(0.75);
 }
 
+/* ── Joining again by itself on load: who, where, Cancel ── */
+
+.join-auto__what {
+  overflow-wrap: anywhere;
+}
+
+.join-auto .join-content {
+  gap: 10px;
+}
+
 /* ── The encryption details window ── */
 
 .join-enc {
@@ -567,6 +577,22 @@
 
 .join-phone .join-status {
   color: var(--v-dark-text-muted);
+}
+
+.join-phone .join-auto__title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--v-dark-text);
+}
+
+.join-phone .join-auto__what {
+  color: #fff;
+}
+
+.join-phone .join-auto .join-status {
+  font-size: 15px;
 }
 
 /* ── The encryption details bottom sheet ── */

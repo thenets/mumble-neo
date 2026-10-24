@@ -23,6 +23,7 @@ import type { User } from '../contracts/domain'
 import type { ConnectionStatus, EngineStats, ShareMode, TransmitState, TransportPath } from '../contracts/engine'
 import { selfUser, useApp } from '../state/app'
 import { useEngine } from '../state/engine'
+import { leave } from '../state/joinMemory'
 import type { AppEngine } from '../engineFactory'
 import { setRecording, useLocalRecording } from '../state/recording'
 import {
@@ -225,7 +226,7 @@ export function UserTile({ listenOnly }: { listenOnly: boolean }) {
           </button>
         ) : null}
         <ShareControls self={self} />
-        <button className="v-btn conv-foot-btn" type="button" onClick={() => engine.disconnect()} title="Disconnect" aria-label="Disconnect">
+        <button className="v-btn conv-foot-btn" type="button" onClick={() => leave(engine)} title="Disconnect" aria-label="Disconnect">
           <Glyph name="power" className="conv-glyph--danger" />
           <span className="conv-lbl">Disconnect</span>
         </button>

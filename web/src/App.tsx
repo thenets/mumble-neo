@@ -5,7 +5,9 @@
 //   probing           nothing yet (a few ms)
 //   unsupported       UnsupportedScreen (.unsupported)
 //   join              JoinScreen, also through the connection phases until
-//                     the first sync, so a refusal returns the usable form
+//                     the first sync, so a refusal returns the usable form;
+//                     while the page joins again by itself on load
+//                     (state/autoJoin.ts), only "Connecting to … as …"
 //   workspace         the conversation window (channels + chat + members,
 //                     the voice bar; under 640px wide the phone layout,
 //                     PhoneWorkspace), or the settings page; a
@@ -38,12 +40,14 @@ import { UnsupportedScreen } from './components/UnsupportedScreen'
 import { UpdateNotice } from './components/UpdateNotice'
 import { toggleDeaf, toggleMute, UserTile } from './components/UserTile'
 import type { ConnectOptions } from './contracts/engine'
+import type { ClientError } from './contracts/errors'
 import type { AppEngine, EngineKind } from './engineFactory'
 import { attachHotkeys, Hotkeys, type HotkeyConfig } from './input/hotkeys'
 import { appStore, dispatch, selfUser, useApp } from './state/app'
 import { bindEngine } from './state/bind'
 import { dialogStore } from './state/dialogs'
 import { EngineContext, useEngine } from './state/engine'
+import { autoJoinPlan, claimAutoJoin, joinedElsewhere, noteJoin, readJoinRecord, startJoinMemory } from './state/joinMemory'
 import { shareStatsStore } from './state/share'
 import { useIdentity, useStats } from './state/stats'
 import { shallowArray, useStore } from './state/store'
@@ -59,6 +63,7 @@ const CONNECTING = new Set(['fetching-info', 'connecting', 'authenticating', 'sy
 export default function App({ engine, kind }: { engine: AppEngine; kind: EngineKind }) {
   useEffect(() => bindEngine(engine, kind), [engine, kind])
   useEffect(() => startUpdates(), [])
+  useEffect(() => startJoinMemory(), [])
   useSettingsEffects()
   const compat = useCompat(kind)
   const status = useApp((s) => s.status)
@@ -105,10 +110,13 @@ function useCompat(kind: EngineKind): CompatReport | null {
   return report
 }
 
+/** The form's prompt when the server wants a password it was not given. */
+const NEEDS_PASSWORD: ClientError = { code: 'wrong-password', message: 'This server needs a password.', retriable: false, field: 'password' }
+
 function Join({ fake }: { fake: boolean }) {
   const engine = useEngine()
   const status = useApp((s) => s.status)
-  const error = useApp((s) => s.joinError)
+  const joinError = useApp((s) => s.joinError)
   const identity = useIdentity()
   const rememberPassword = useSetting('rememberPassword')
   const [initial] = useState(() => {
@@ -117,12 +125,32 @@ function Join({ fake }: { fake: boolean }) {
     if (resume) return { address: resume.address, name: resume.name }
     return { address: new URLSearchParams(location.search).get('address') ?? s.defaultAddress, name: s.displayName }
   })
+  // Joining again by itself on load (state/autoJoin.ts). While that attempt
+  // runs the form is only "Connecting to … as …" and Cancel.
+  const [plan] = useState(() =>
+    autoJoinPlan(() => ({
+      record: readJoinRecord(),
+      name: initial.name,
+      address: initial.address,
+      password: settingsStore.get().rememberPassword ? loadPassword(initial.address) : '',
+      resume: peekResume() !== null,
+      host: location.host,
+    })),
+  )
+  const [auto, setAuto] = useState(() =>
+    plan?.kind === 'join' ? { server: plan.address || location.host, name: plan.name, password: plan.password !== '' } : null,
+  )
+  // In place of the engine's error: the server wants a password it was not given.
+  const [prompt, setPrompt] = useState(() => (plan?.kind === 'form' && plan.reason === 'needs-password' ? NEEDS_PASSWORD : null))
+  const error = prompt ?? joinError
 
   const join = (o: ConnectOptions) => {
     dispatch({ type: 'connecting' })
+    setPrompt(null)
     setSetting('displayName', o.name)
     if (settingsStore.get().rememberPassword) savePassword(o.address ?? '', o.password ?? '')
     setUi({ address: o.address ?? '' })
+    noteJoin(o)
     const tokens = tokensFor(settingsStore.get(), o.address ?? '')
     // Synchronously inside the submit gesture: audio needs it.
     engine.connect(prepareConnect(tokens.length ? { ...o, tokens } : o))
@@ -149,6 +177,34 @@ function Join({ fake }: { fake: boolean }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // The one automatic attempt of this page load, without a gesture (the
+  // engine starts the audio on the first click or key). Not while another
+  // tab is in a session: joining would replace that one.
+  const cancelled = useRef(false)
+  useEffect(() => {
+    const p = claimAutoJoin()
+    if (p?.kind !== 'join') return
+    void joinedElsewhere().then((elsewhere) => {
+      if (cancelled.current) return
+      if (elsewhere) setAuto(null)
+      else join({ name: p.name, ...(p.address ? { address: p.address } : {}), ...(p.password ? { password: p.password } : {}) })
+    })
+    // Once per page load (claimAutoJoin), on the first render of the join form.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // The attempt stopped short of a sync: back to the form, the reason under
+  // its field. Refused for the password without one sent: the server wants one.
+  const attempting = useRef(false)
+  useEffect(() => {
+    if (!auto) return
+    if (CONNECTING.has(status.phase)) attempting.current = true
+    else if (status.phase === 'idle' && attempting.current) {
+      if (status.error?.code === 'wrong-password' && !auto.password) setPrompt(NEEDS_PASSWORD)
+      setAuto(null)
+    }
+  }, [auto, status])
+
   return (
     <>
       <UpdateNotice floating />
@@ -163,6 +219,11 @@ function Join({ fake }: { fake: boolean }) {
         fingerprint={identity?.fingerprint}
         temporaryIdentity={identity?.temporary}
         fake={fake}
+        auto={auto}
+        onCancel={() => {
+          cancelled.current = true
+          setAuto(null)
+        }}
         onJoin={join}
       />
     </>

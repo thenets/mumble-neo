@@ -12,6 +12,9 @@
 //            below it when there is no room)
 //   < 640px  the phone sign-in: dark, full height, 48px fields; encryption
 //            details in a bottom sheet
+// While the page joins again by itself on load (auto, state/autoJoin.ts) both
+// show only "Connecting to <server> as <name>…", the step and Cancel
+// (.join-auto); the form, its state kept, comes back if that fails.
 // The fixed ids (#display-name, #server-address, #server-password,
 // #admin-token, #link-code, #join-error-<field>) are what the browser suites
 // drive; only one layout is mounted at a time.
@@ -20,6 +23,7 @@ import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } 
 import type { ConnectionStatus, ConnectOptions } from '../contracts/engine'
 import type { ClientError } from '../contracts/errors'
 import { EngineContext } from '../state/engine'
+import { leave } from '../state/joinMemory'
 import { BusyRing, GlassWindow } from '../vista'
 import { useNarrow } from './Drawer'
 import { EncryptionSheet, EncryptionWindow, ShieldIcon } from './EncryptionDetails'
@@ -40,6 +44,10 @@ interface Props {
   temporaryIdentity?: boolean | undefined
   /** Running against the scripted fake engine (?fake). */
   fake?: boolean
+  /** Joining again by itself on load: only "Connecting to server as name…" and Cancel. */
+  auto?: { server: string; name: string } | null
+  /** Cancel was pressed (after the engine was told to stop). */
+  onCancel?: () => void
   onJoin: (options: ConnectOptions) => void
 }
 
@@ -93,7 +101,8 @@ function OrbIcon() {
 const MIC_PATH = 'M20 10.5a3.4 3.4 0 0 0-3.4 3.4v6.2a3.4 3.4 0 0 0 6.8 0v-6.2a3.4 3.4 0 0 0-3.4-3.4zM13.8 19.2a6.2 6.2 0 0 0 12.4 0M20 25.4v3.8M16.6 29.2h6.8'
 
 export function JoinScreen(props: Props) {
-  const { status, error, initialAddress, initialName, passwordFor, rememberPassword, onRememberPassword, temporaryIdentity, fake, onJoin } = props
+  const { status, error, initialAddress, initialName, passwordFor, rememberPassword, onRememberPassword, temporaryIdentity, fake, auto, onCancel, onJoin } =
+    props
   const engine = useContext(EngineContext)
   const phone = useNarrow(PHONE_MAX)
   const [name, setName] = useState(initialName)
@@ -115,11 +124,13 @@ export function JoinScreen(props: Props) {
 
   const busy = status.phase in PHASE_LABEL
   const field = errorField(error)
+  const autoOn = Boolean(auto)
 
   // Put the cursor where the problem is (opening the advanced options first
-  // when the link code was refused).
+  // when the link code was refused); after an automatic attempt too, once
+  // the form is back.
   useEffect(() => {
-    if (!field) return
+    if (!field || autoOn) return
     if (field === 'linkCode') setAdvanced(true)
     // After the advanced fields render.
     const t = setTimeout(() => {
@@ -128,9 +139,9 @@ export function JoinScreen(props: Props) {
       el?.select()
     })
     return () => clearTimeout(t)
-    // refs are stable; react to a new error only.
+    // refs are stable; react to a new error (or the form coming back) only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [error])
+  }, [error, autoOn])
 
   const canSubmit = name.trim().length > 0
   const fieldError = (f: Field) =>
@@ -369,7 +380,73 @@ export function JoinScreen(props: Props) {
     </span>
   ) : null
 
-  const cancel = () => engine?.disconnect()
+  // Stopping by hand also keeps the next load on this form (state/joinMemory.ts).
+  const cancel = () => {
+    if (engine) leave(engine)
+    onCancel?.()
+  }
+
+  if (auto) {
+    // Joining again by itself: who, where, how far, and the way out. The
+    // form (state kept) comes back if it fails or is cancelled.
+    const what = (
+      <>
+        Connecting to <span className="join-auto__what">{auto.server}</span> as <span className="join-auto__what">{auto.name}</span>…
+      </>
+    )
+    // The phone keeps the app name as its heading.
+    const headline = phone ? <h2 className="join-auto__title">{what}</h2> : <h1 className="v-instruction join-auto__title">{what}</h1>
+    const step = (
+      <span className="join-status" role="status">
+        <BusyRing />
+        {PHASE_LABEL[status.phase] ?? 'Connecting…'}
+      </span>
+    )
+    if (phone) {
+      return (
+        <div className="join-phone v-dark v-touch">
+          <header className="join-hero">
+            <div className="join-logo" aria-hidden="true">
+              <div className="join-logo__in">
+                <svg width="60" height="60" viewBox="0 0 40 40" aria-hidden="true">
+                  <path d={MIC_PATH} fill="none" stroke="#fff" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </div>
+            </div>
+            <h1>Mumble Neo</h1>
+          </header>
+          <div className="join-pform join-auto" aria-busy="true">
+            {headline}
+            {step}
+            <button type="button" className="v-btn v-btn--touch join-pconnect join-auto__cancel" onClick={cancel}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )
+    }
+    return (
+      <div className="join-desk">
+        <GlassWindow className="join-win join-main" title="Connect to Mumble Neo" captions={['close']}>
+          <div className="join-form join-auto" aria-busy="true">
+            <div className="join-body">
+              <OrbIcon />
+              <div className="join-content">
+                {headline}
+                <p className="join-lede">Joining again with what this browser remembers. Cancel to change the name, the server or the password.</p>
+                {step}
+              </div>
+            </div>
+            <div className="join-foot join-foot--end">
+              <button className="v-btn v-btn--default join-auto__cancel" type="button" onClick={cancel} autoFocus>
+                Cancel
+              </button>
+            </div>
+          </div>
+        </GlassWindow>
+      </div>
+    )
+  }
 
   if (phone) {
     return (
