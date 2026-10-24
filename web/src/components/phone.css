@@ -412,6 +412,16 @@
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.18);
 }
 
+/* While you type, the dock steps aside so the composer and the conversation keep
+   the room the on-screen keyboard leaves; the composer then pads the home indicator. */
+.phone:has(.phone-composer:focus-within) .phone-dock {
+  display: none;
+}
+
+.phone:has(.phone-composer:focus-within) .phone-composer {
+  padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+}
+
 /* The share segments sit in the bar itself; their panels open above the dock. */
 .phone-dock .conv-share {
   display: contents;
