@@ -101,7 +101,7 @@ func Default() Config {
 		DataDir:                   "data",
 		ServerName:                "mumble-neo",
 		MaxUsers:                  100,
-		MaxBandwidth:              72000,
+		MaxBandwidth:              82000,
 		TextMessageLength:         5000,
 		MaxAvatarBytes:            128 << 10,
 		MaxAttachmentBytes:        4 << 20,
@@ -130,7 +130,7 @@ func Default() Config {
 		MaxVideoHeight:            1080,
 		MaxVideoFPS:               30,
 		MaxScreenSharesPerChannel: 2,
-		MaxShareAudioBandwidth:    128_000,
+		MaxShareAudioBandwidth:    138_000,
 		LogLevel:                  "info",
 		LogFormat:                 "text",
 	}

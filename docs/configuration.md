@@ -67,7 +67,7 @@ trusts it through `serverCertificateHashes`. See
 
 | Flag | Environment | Default | Meaning |
 |---|---|---|---|
-| `-max-bandwidth` | `MUMBLE_NEO_MAX_BANDWIDTH` | `72000` | Voice bandwidth per user, bits/s (minimum 8000). Clients pick their bitrate under it; excess frames are dropped. |
+| `-max-bandwidth` | `MUMBLE_NEO_MAX_BANDWIDTH` | `82000` | Voice bandwidth per user, bits/s (minimum 8000); the default fits 40 kbit/s Opus with its packet and encryption overhead. Clients pick their bitrate under it; excess frames are dropped. |
 | `-text-message-length` | `MUMBLE_NEO_TEXT_MESSAGE_LENGTH` | `5000` | Text message length (1–200000). |
 | `-max-avatar-bytes` | `MUMBLE_NEO_MAX_AVATAR_BYTES` | `131072` (128 KiB) | Avatar size (≤ 16 MiB). |
 | `-max-attachment-bytes` | `MUMBLE_NEO_MAX_ATTACHMENT_BYTES` | `4194304` (4 MiB) | Text-message attachment size (≤ 256 MiB). |
@@ -111,7 +111,7 @@ Sent to clients in `ServerConfig.screen_share`. See
 | `-max-video-height` | `MUMBLE_NEO_MAX_VIDEO_HEIGHT` | `1080` | Largest coded height a share may declare (even, 16–4320). |
 | `-max-video-fps` | `MUMBLE_NEO_MAX_VIDEO_FPS` | `30` | Highest frame rate a share may declare (1–60). |
 | `-max-screen-shares-per-channel` | `MUMBLE_NEO_MAX_SCREEN_SHARES_PER_CHANNEL` | `2` | Concurrent shares in one channel (at least 1). |
-| `-max-share-audio-bandwidth` | `MUMBLE_NEO_MAX_SHARE_AUDIO_BANDWIDTH` | `128000` | Share audio bits/s per share (minimum 16000); excess packets are dropped. |
+| `-max-share-audio-bandwidth` | `MUMBLE_NEO_MAX_SHARE_AUDIO_BANDWIDTH` | `138000` | Share audio bits/s per share (minimum 16000); the default fits 96 kbit/s Opus with its packet and encryption overhead; excess packets are dropped. |
 
 ## Client suggestions
 
