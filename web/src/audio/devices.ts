@@ -102,6 +102,29 @@ export function onDeviceChange(f: () => void): () => void {
   return () => md.removeEventListener('devicechange', f)
 }
 
+/** One entry of a device picker: '' is the system default. */
+export interface DeviceChoice {
+  value: string
+  label: string
+}
+
+/**
+ * What a device picker offers (Settings' Select, the footer's device menus):
+ * "Default" first, then each device of the kind. The browser's own "default"
+ * alias is left out (Default covers it). Labels are empty until the page has
+ * had microphone permission, so a device is "Microphone 2" / "Output 2" then.
+ */
+export function deviceChoices(
+  devices: readonly Pick<MediaDeviceInfo, 'deviceId' | 'kind' | 'label'>[],
+  kind: 'audioinput' | 'audiooutput',
+): DeviceChoice[] {
+  const own = devices.filter((d) => d.kind === kind && d.deviceId !== 'default' && d.deviceId !== '')
+  return [
+    { value: '', label: 'Default' },
+    ...own.map((d, i) => ({ value: d.deviceId, label: d.label || `${kind === 'audioinput' ? 'Microphone' : 'Output'} ${i + 1}` })),
+  ]
+}
+
 /** Whether audio output can be routed to a chosen device at all. */
 export function canSelectOutput(): boolean {
   return (

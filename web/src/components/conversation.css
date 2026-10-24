@@ -1074,6 +1074,70 @@ button.conv-live:focus-visible {
   color: var(--v-danger-on-dark);
 }
 
+/* Mute / Deafen as split buttons: the latched toggle and a narrow caret that
+   opens the device menu, joined into one button (one shared border line
+   between the halves; each half lights on its own hover). The menu opens
+   from the whole button's left edge, not the caret's. */
+.conv-split {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
+.conv-split__main {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.conv-split__anchor {
+  position: static;
+}
+
+.conv-footer .conv-split__caret {
+  position: relative;
+  min-width: 0;
+  width: 15px;
+  height: var(--v-btn-icon-size);
+  margin-left: -1px;
+  padding: 0;
+  border-radius: 0 var(--v-btn-radius) var(--v-btn-radius) 0;
+  color: var(--v-dark-icon);
+}
+
+/* The half under the pointer (or open) draws its whole border over the shared line. */
+.conv-split__main:hover,
+.conv-split__main:focus-visible,
+.conv-split__caret:hover,
+.conv-split__caret:focus-visible,
+.conv-split__caret[aria-expanded='true'] {
+  position: relative;
+  z-index: 1;
+}
+
+/* Touch: the caret stays narrow to the eye but takes a 44px-tall target. */
+@media (pointer: coarse) {
+  .conv-footer .conv-split__caret {
+    width: 20px;
+  }
+
+  .conv-split__caret::after {
+    content: '';
+    position: absolute;
+    inset: -7px -2px;
+  }
+}
+
+.conv-devmenu {
+  min-width: 220px;
+  max-width: min(360px, calc(100vw - 32px));
+}
+
+/* The menu's heading ("Microphone", "Speakers"); later notes stay muted. */
+.conv-devmenu .v-menu__note:first-child {
+  color: var(--v-menu-fg);
+  font-weight: 600;
+}
+
 .conv-share {
   position: relative;
   display: flex;
