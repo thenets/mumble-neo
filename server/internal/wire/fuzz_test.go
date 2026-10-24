@@ -2,22 +2,17 @@ package wire
 
 import (
 	"bytes"
-	"math"
 	"testing"
 
 	"github.com/mumble-neo/server/internal/pb"
 )
 
-// posBitsEqual compares positions bit for bit (NaN is valid on the wire).
-func posBitsEqual(a, b Position) bool {
-	return math.Float32bits(a.X) == math.Float32bits(b.X) &&
-		math.Float32bits(a.Y) == math.Float32bits(b.Y) &&
-		math.Float32bits(a.Z) == math.Float32bits(b.Z)
-}
+// posBitsEqual compares sealed positions (opaque bytes).
+func posBitsEqual(a, b Position) bool { return a == b }
 
 func FuzzClientVoice(f *testing.F) {
 	f.Add([]byte{0x00, 0, 0, 2, 0xF8, 1, 2})
-	f.Add([]byte{0x03, 31, 0xff, 0xff, 0, 0, 0x80, 0x3f, 0, 0, 0, 0x40, 0, 0, 0x40, 0x40})
+	f.Add(append([]byte{0x03, 31, 0xff, 0xff}, make([]byte, PositionSize+2)...))
 	f.Fuzz(func(t *testing.T, b []byte) {
 		v, err := ParseClientVoice(b)
 		if err != nil {
@@ -33,7 +28,7 @@ func FuzzClientVoice(f *testing.F) {
 			t.Fatalf("relay does not parse: %v", err)
 		}
 		if sv.Seq != v.Seq || sv.Terminator != v.Terminator || sv.HasPos != v.HasPos ||
-			!posBitsEqual(sv.Pos, v.Pos) || !bytes.Equal(sv.Opus, v.Opus) || sv.Sender != 12345 {
+			!posBitsEqual(sv.Pos, v.Pos) || !bytes.Equal(sv.Body, v.Body) || sv.Sender != 12345 {
 			t.Fatalf("relay lost data: %+v vs %+v", sv, v)
 		}
 	})
@@ -52,7 +47,7 @@ func FuzzServerVoice(f *testing.F) {
 			t.Fatalf("re-encode does not parse: %v", err)
 		}
 		if again.Sender != v.Sender || again.Seq != v.Seq || again.Context != v.Context ||
-			!posBitsEqual(again.Pos, v.Pos) || !bytes.Equal(again.Opus, v.Opus) {
+			!posBitsEqual(again.Pos, v.Pos) || !bytes.Equal(again.Body, v.Body) {
 			t.Fatalf("round trip: %+v vs %+v", again, v)
 		}
 	})

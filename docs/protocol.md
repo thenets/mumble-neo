@@ -1,4 +1,4 @@
-# mumble-neo wire protocol (v1)
+# mumble-neo wire protocol (v2)
 
 This is the human-readable contract between the mumble-neo server and its
 clients. The message schema is [`proto/neo/v1/neo.proto`](../proto/neo/v1/neo.proto);
@@ -9,6 +9,11 @@ of them is a bug: fix both in the same commit.
 
 mumble-neo is **not** compatible with Mumble. It keeps Mumble's feature set and
 permission numbers, nothing else.
+
+All audio is **end-to-end encrypted** between clients; the server routes
+frames it cannot read. [`e2ee.md`](e2ee.md) is the design (keys, rekeying,
+threat model); this page has its wire format (sections 3, 4, 5, 9 and 11).
+Session protocol version 2 is version 1 plus that encryption.
 
 ## 1. Endpoints
 
@@ -50,8 +55,11 @@ certificate rotates.
   uses its self-signed development certificates; pass them as
   `new WebTransport(url, { serverCertificateHashes: [{algorithm: "sha-256", value}] })`.
   It is empty (`[]`) with a CA-issued certificate (`-tls-cert` or ACME).
-- `protocol` is the wire major version; a client that does not speak it must
-  not connect.
+- `protocol` is the info and transport layer's major version, still `1`
+  (the session's own version, 2, is negotiated in `Hello`, section 3); a
+  client that does not speak it must not connect. It stayed at 1 so that a
+  cached page from before session version 2 still reaches its `ui`
+  auto-update check (which runs after this one) and reloads.
 - `relay.url` is where the WebSocket relay is (§10), **relative to the URL the
   info was fetched from**: resolve it with `new URL(relay.url, infoUrl)` and
   swap `https:` for `wss:`. It is always on the TCP origin that answered,
@@ -166,7 +174,7 @@ a `ServerMessage{req, state_version, oneof msg}`.
 ```
 client                                   server
   | open stream 0x00                        |
-  | Hello{proto_major:1,…}  (≤5 s)  ──────► |
+  | Hello{proto_major:2,…}  (≤5 s)  ──────► |
   | ◄──────  ServerHello{challenge[32], server_id[16], password_required}
   | Authenticate{spki, signature, …} (≤10 s) ─► |
   | ◄──────  Reject{reason}  + close 100+reason      (failure)
@@ -213,7 +221,9 @@ Example: authority `h:1`, challenge `AA×32`, server_id `BB×16`:
 
 ### Admission checks, in order
 
-1. signature (and key type `KEY_TYPE_ECDSA_P256_SHA256`) → `BAD_SIGNATURE`
+1. signature (and key type `KEY_TYPE_ECDSA_P256_SHA256`), and the end-to-end
+   encryption agreement key `Authenticate.e2ee_key` (required; section 11)
+   → `BAD_SIGNATURE`
 2. bans (address prefix or fingerprint) → `BANNED` (+ `ban_expires_unix`);
    an `-admin-fingerprints` superuser is never refused by a ban
 3. `key_link_code` / `admin_bootstrap_token`, when given → `INVALID_LINK_CODE`
@@ -254,7 +264,8 @@ After admission the server sends one atomic **snapshot**:
 
 1. `ServerConfig`
 2. every `ChannelState`, **parents before children** (all fields set; `links` complete)
-3. every `UserState` (all fields set; `listening` complete), the new user included
+3. every `UserState` (all fields set; `listening` complete; `e2ee_key`, the
+   session's verified agreement key, section 11), the new user included
 4. `ServerSync{session, welcome_text, root_permissions}` with `state_version = V`
 
 Snapshot messages before `ServerSync` carry `state_version = 0`. Then only
@@ -276,8 +287,10 @@ are sent as `comment_hash` / `description_hash` only; fetch the blob.
 ## 5. Voice datagrams
 
 Voice and pings travel as **QUIC datagrams**. Multi-byte integers are big
-endian; positions are three IEEE-754 float32 **little endian** (x right, y up,
-z forward, metres).
+endian. The audio itself is end-to-end encrypted (section 11): what follows
+the header is a **body** the server cannot read, and a position is
+**sealed** (28 opaque bytes; inside, three IEEE-754 float32 little endian: x
+right, y up, z forward, metres).
 
 Header byte: `type << 4 | flags`
 
@@ -290,13 +303,13 @@ Header byte: `type << 4 | flags`
 | Flag | Bit | Meaning |
 | --- | --- | --- |
 | T | `0x1` | terminator: last frame of a talk spurt (payload may be empty) |
-| P | `0x2` | a 12-byte position follows the sequence number |
+| P | `0x2` | a 28-byte sealed position follows the sequence number |
 | — | `0x4`, `0x8` | reserved, must be 0 (datagram dropped otherwise) |
 
 ### Client → server voice
 
 ```
-[hdr][target u8][seq u16][pos 3×f32 LE, if P][opus …]
+[hdr][target u8][seq u16][sealed position 28, if P][body …]
 ```
 
 | target | Routed to |
@@ -317,7 +330,7 @@ re-apply all 30 targets after a reconnect); excess requests get
 ### Server → client voice
 
 ```
-[hdr][context u8][uvarint sender session][seq u16][pos 3×f32 LE, if P][opus …]
+[hdr][context u8][uvarint sender session][seq u16][sealed position 28, if P][body …]
 ```
 
 | context | Why you hear it |
@@ -335,11 +348,13 @@ only stops what you hear: it neither sets self-mute nor stops you talking.
 
 ### Sequence numbers
 
-Every voice frame is **one 20 ms Opus packet**: the server drops a payload
+Every voice frame is **one 20 ms Opus packet**, encrypted. The server
+cannot read it; it drops a body that is not 24 to 1299 bytes (an encrypted
+frame's size, section 11), and recipients drop, after decrypting, a payload
 whose duration (from its TOC, RFC 6716 §3.1) is anything but 20 ms. A packet
 of two 10 ms frames or four 5 ms frames is still 20 ms and is accepted; a
-10 ms, 40 ms or 60 ms packet is not. A terminator may have an empty payload;
-a non-empty one follows the same rule.
+10 ms, 40 ms or 60 ms packet is not. A terminator's payload is empty (its
+body is the 24-byte minimum); recipients drop one that is not.
 
 `seq` counts **10 ms units** of audio, so it always advances by **2** per
 frame, and wraps at 16 bits. Both copies of a terminator carry the same
@@ -370,12 +385,13 @@ Exact limits:
 
 | | Limit |
 | --- | --- |
-| Opus payload | ≤ **1275** bytes (one 20 ms packet, RFC 6716's frame limit, TOC included); larger frames are dropped |
-| c→s body | ≤ 1 + 1 + 2 + 12 + 1275 = **1291** bytes |
-| s→c body | ≤ 1 + 1 + 5 (sender varint) + 2 + 12 + 1275 = **1296** bytes |
+| Opus payload | ≤ **1275** bytes (one 20 ms packet, RFC 6716's frame limit, TOC included) |
+| encrypted body | 8 + Opus + 16: **24** to **1299** bytes; others are dropped |
+| c→s datagram | ≤ 1 + 1 + 2 + 28 + 1299 = **1331** bytes |
+| s→c datagram | ≤ 1 + 1 + 5 (sender varint) + 2 + 28 + 1299 = **1336** bytes |
 | any body on a fallback stream | ≤ **4096** bytes; a reader may treat a larger length as a protocol error |
 
-The server only relays payloads within the Opus limit, so every s→c body it
+The server only relays bodies within the encrypted body limit, so every s→c body it
 sends fits the 4096-byte fallback limit by construction.
 
 Each side has **at most one fallback stream open at a time, and either side
@@ -666,12 +682,13 @@ first frame's tile data ends, so they only hold for the first frame.
 ### Share audio (datagram type 2)
 
 ```
-c→s: [0x20|flags][seq u16][opus …]
-s→c: [0x20|flags][uvarint sender session][seq u16][opus …]
+c→s: [0x20|flags][seq u16][body …]
+s→c: [0x20|flags][uvarint sender session][seq u16][body …]
 ```
 
 Flag T (`0x1`) ends a burst as for voice; `0x2`–`0x8` are reserved. Every
-packet is one 20 ms Opus packet (same TOC rule as voice), `seq` counts 10 ms
+packet is one encrypted 20 ms Opus packet (same body limits and TOC rule as
+voice, stream 32 of section 11), `seq` counts 10 ms
 units. It never touches the voice router: no mute/whisper routing, no voice
 bandwidth bucket. The server forwards it only to the share's subscribers,
 only while `has_audio` is on, under `max_audio_bitrate`; full send queues
@@ -829,3 +846,68 @@ Close and liveness:
   code `1`.
 - The 60 s "no control traffic" rule of §2 and everything above the
   transport are unchanged.
+
+## 11. End-to-end encrypted audio
+
+The design, the threat model and the rekeying rules are in
+[`e2ee.md`](e2ee.md); the Go and TypeScript implementations
+(`server/internal/e2ee`, `web/src/e2ee/crypto.ts`) are pinned to
+`server/internal/e2ee/testdata/vectors.json`. This section is the wire
+contract.
+
+### Agreement key
+
+Each connection makes a fresh ECDH P-256 key and sends, in
+`Authenticate.e2ee_key`, its public point (`dh_public`, 65 bytes
+uncompressed) and the identity key's P1363 signature over
+
+```
+"mumble-neo/1 e2ee-key\x00" || server_id(16) || SHA-256(identity SPKI)(32) || dh_public(65)
+```
+
+The server refuses the join with `BAD_SIGNATURE` unless the point is valid
+and the signature verifies under `public_key_spki`, then publishes
+`E2eeKey{dh_public, signature, identity_spki}` in the session's `UserState`
+(snapshot and join; never in a delta). Clients verify it themselves before
+use (e2ee.md section 2.1).
+
+### Sender keys
+
+```
+E2eeSenderKeys{stream, key_id, entries[{session, wrapped}]}   client → server, reply Result
+E2eeSenderKey{sender, stream, key_id, wrapped}                server → each listed recipient
+E2eeKeyRequest{session}                                       client → server (the sender asked), reply Result;
+                                                              server → that sender (session = the requester)
+```
+
+| Field | Rule |
+| --- | --- |
+| `stream` | `0` target 0, `1`–`30` voice target *n*, `32` share audio (`31`, loopback, is never sent) |
+| `key_id` | > 0, increasing per connection across all streams |
+| `entries` | 1 to 1024, distinct sessions, not yourself; a larger audience takes several messages with the same `stream` and `key_id` |
+| `wrapped` | exactly 60 bytes: `nonce(12) || AES-256-GCM(W(sender→recipient), sender key(32))` |
+
+Anything else is `CODE_INVALID_ARGUMENT`. Entries for sessions not online
+are skipped. Each recipient receives only its own entry, in order with the
+roster deltas, and the sender's `Result` follows the fan-out.
+`E2eeSenderKeys` is limited to 50 messages per second (burst 200) and 2048
+entries per second (burst 8192); `E2eeKeyRequest` to 5 per second (burst
+20); excess gets `CODE_RATE_LIMITED`. `E2eeKeyRequest` for an unknown
+session is `CODE_NOT_FOUND`, for yourself `CODE_INVALID_ARGUMENT`.
+
+### Frames
+
+```
+body       = key_id u32 || counter u32 || AES-256-GCM(FK, nonce(0), opus, aad)
+sealed pos = AES-256-GCM(FK, nonce(1), x f32 LE || y f32 LE || z f32 LE, aad)     ; 28 bytes
+nonce(d)   = u8 d || 0x000000 || u32 key_id || u32 counter
+aad        = u8 (type << 4 | T) || u32 sender session || u16 seq || u32 key_id || u32 counter
+FK         = HKDF-SHA256(sender key, salt "", "mumble-neo/1 e2ee frame\x00" || u32 sender || u8 stream || u32 key_id)
+W(A→B)     = HKDF-SHA256(ECDH(A, B), salt "", "mumble-neo/1 e2ee wrap\x00" || A.dh_public || B.dh_public)
+wrap aad   = "mumble-neo/1 e2ee sender-key\x00" || u32 sender || u32 recipient || u8 stream || u32 key_id
+```
+
+`type` is the datagram type (0 voice, 2 share audio); `counter` starts at 0
+for each key and never repeats under it. The server reads none of this; it
+only checks the body's length and forwards the body and the sealed position
+unchanged (or drops the position between different plugin contexts).

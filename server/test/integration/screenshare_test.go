@@ -10,6 +10,7 @@ import (
 
 	"github.com/mumble-neo/server/internal/neoclient"
 	"github.com/mumble-neo/server/internal/pb"
+	"github.com/mumble-neo/server/internal/voiceprobe"
 	"github.com/mumble-neo/server/internal/wire"
 )
 
@@ -106,7 +107,7 @@ func TestScreenShareEndToEnd(t *testing.T) {
 		}
 	}
 	change(t, alice, &pb.UserStateChange{SelfMute: yes})
-	opus := []byte{0x78, 1, 2, 3} // SILK WB 20 ms
+	opus := voiceprobe.Frame(9, 1) // an encrypted body, as far as the server can tell
 	for seq := uint16(0); seq < 10; seq += 2 {
 		if err := alice.SendShareAudio(seq, opus, false, false); err != nil {
 			t.Fatal(err)

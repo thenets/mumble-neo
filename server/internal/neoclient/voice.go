@@ -24,15 +24,16 @@ type AudioFrame struct {
 	Terminator bool
 	HasPos     bool
 	Pos        wire.Position
-	Opus       []byte
-	At         time.Time
+	// Body is the frame's (end-to-end encrypted) audio, as relayed.
+	Body []byte
+	At   time.Time
 	// Stream is true when it came on the 0x13 fallback stream rather than as
 	// a datagram.
 	Stream bool
 }
 
 // Probe reports which voiceprobe peer produced the payload, if it is one.
-func (f AudioFrame) Probe() (id byte, ok bool) { return voiceprobe.ID(f.Opus) }
+func (f AudioFrame) Probe() (id byte, ok bool) { return voiceprobe.ID(f.Body) }
 
 // ContextName names Context for failure messages.
 func (f AudioFrame) ContextName() string { return ContextName(f.Context) }
@@ -78,7 +79,7 @@ type VoiceFlags struct {
 // smaller), QUIC refuses it as too large, or flags.Stream is set; then it
 // goes on the voice fallback stream, which is opened on first use.
 func (c *Client) SendVoice(target uint8, seq uint16, payload []byte, flags VoiceFlags) error {
-	v := wire.ClientVoice{Target: target, Seq: seq, Terminator: flags.Terminator, Opus: payload}
+	v := wire.ClientVoice{Target: target, Seq: seq, Terminator: flags.Terminator, Body: payload}
 	if flags.Pos != nil {
 		v.HasPos, v.Pos = true, *flags.Pos
 	}
@@ -292,7 +293,7 @@ func (c *Client) handleVoiceBody(b []byte, stream bool) {
 	}
 	f := AudioFrame{
 		Sender: v.Sender, Context: v.Context, Seq: v.Seq, Terminator: v.Terminator,
-		HasPos: v.HasPos, Pos: v.Pos, Opus: v.Opus, At: now, Stream: stream,
+		HasPos: v.HasPos, Pos: v.Pos, Body: v.Body, At: now, Stream: stream,
 	}
 	l := c.audio[v.Sender]
 	if l == nil {
@@ -440,7 +441,7 @@ func (c *Client) AwaitProbe(t testing.TB, from uint32, probeID byte, within time
 			return false
 		}
 		for i := len(l.frames) - 1; i >= 0; i-- {
-			if voiceprobe.Verify(probeID, l.frames[i].Opus) {
+			if voiceprobe.Verify(probeID, l.frames[i].Body) {
 				got = l.frames[i]
 				return true
 			}
@@ -450,7 +451,7 @@ func (c *Client) AwaitProbe(t testing.TB, from uint32, probeID byte, within time
 	if err != nil {
 		desc := "nothing"
 		if fs := c.Frames(from); len(fs) > 0 {
-			desc = voiceprobe.Describe(fs[len(fs)-1].Opus)
+			desc = voiceprobe.Describe(fs[len(fs)-1].Body)
 		}
 		t.Fatalf("%s: no intact probe %d from session %d within %s (last: %s): %v",
 			c.opts.Name, probeID, from, within, desc, err)
@@ -526,7 +527,7 @@ func (c *Client) sendProbe(target uint8, flags VoiceFlags) error {
 	p.seq += 2
 	p.n++
 	p.mu.Unlock()
-	var payload []byte
+	payload := voiceprobe.Terminator()
 	if !flags.Terminator {
 		payload = voiceprobe.Frame(c.opts.ProbeID, n)
 	}

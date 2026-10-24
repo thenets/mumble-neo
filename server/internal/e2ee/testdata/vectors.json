@@ -1,0 +1,84 @@
+{
+  "comment": "docs/e2ee.md test vectors; regenerate: go test ./internal/e2ee -run Vectors -update",
+  "serverId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "identitySpki": "3059301306072a8648ce3d020106082a8648ce3d030107034200040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794",
+  "fingerprint": "76805a63a6980c18075424a13f32772d02d7c71b4965754c1ce84f5841220327",
+  "keyTranscript": "6d756d626c652d6e656f2f3120653265652d6b657900bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb76805a63a6980c18075424a13f32772d02d7c71b4965754c1ce84f584122032704462dba1ae4fc1a968b4dacf20cdd6dbe1fae34aa971514a63d3405c3d1cfd383b58bbb08c13383428c5853c71c4c851e134b056821e468fe0a977abf4313dde1",
+  "signature": "bb0359691e2fe79f0ff66feca4d24d5607012b99a6a8dea9a90afe512985aae8b866a653fa9e2ccfa63e8979be7b013b635fb012adbbec46952e062a569685b2",
+  "sender": {
+    "session": 7,
+    "dhPublic": "04462dba1ae4fc1a968b4dacf20cdd6dbe1fae34aa971514a63d3405c3d1cfd383b58bbb08c13383428c5853c71c4c851e134b056821e468fe0a977abf4313dde1",
+    "dhJwk": {
+      "kty": "EC",
+      "crv": "P-256",
+      "d": "ISEhISEhISEhISEhISEhISEhISEhISEhISEhISEhISE",
+      "x": "Ri26GuT8GpaLTazyDN1tvh-uNKqXFRSmPTQFw9HP04M",
+      "y": "tYu7CMEzg0KMWFPHHEyFHhNLBWgh5Gj-Cpd6v0MT3eE"
+    }
+  },
+  "recipient": {
+    "session": 300,
+    "dhPublic": "043ad3861a95621392516bb593ef05583ed2e5866f5cb6260a3017237fd89b90afd0961c7e37075a6791a39c61f56295b02b6d26567b615e60aa41ee1c8e83388d",
+    "dhJwk": {
+      "kty": "EC",
+      "crv": "P-256",
+      "d": "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI",
+      "x": "OtOGGpViE5JRa7WT7wVYPtLlhm9ctiYKMBcjf9ibkK8",
+      "y": "0JYcfjcHWmeRo5xh9WKVsCttJlZ7YV5gqkHuHI6DOI0"
+    }
+  },
+  "stream": 5,
+  "keyId": 16909060,
+  "senderKey": "5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c",
+  "wrapNonce": "0a0a0a0a0a0a0a0a0a0a0a0a",
+  "senderKeyAad": "6d756d626c652d6e656f2f3120653265652073656e6465722d6b657900000000070000012c0501020304",
+  "wrapped": "0a0a0a0a0a0a0a0a0a0a0a0a26d5ff367c53d80fcb89d1c541b0fb27683ccfbf423e70fc620d164f7ee04ebd51373e2a39ccb4c2b19f5477ebf5121d",
+  "frames": [
+    {
+      "type": 0,
+      "terminator": false,
+      "seq": 65534,
+      "keyId": 16909060,
+      "counter": 0,
+      "opus": "f8fffe0102030405",
+      "aad": "0000000007fffe0102030400000000",
+      "body": "01020304000000003ff8ddb1c84472c0f83727ac6c2acfe547ccddfaab8cbfa9"
+    },
+    {
+      "type": 0,
+      "terminator": false,
+      "seq": 2,
+      "keyId": 16909060,
+      "counter": 4294967294,
+      "opus": "f80a0b",
+      "pos": [
+        1.5,
+        -2.25,
+        1000000
+      ],
+      "aad": "0000000007000201020304fffffffe",
+      "body": "01020304fffffffe7f22458bbaaacf6ff644f5304cb73700c35707",
+      "sealedPos": "a55c2c744e0f8f85eb32c04d7125161da524a7ab8941adf5d918f0ea"
+    },
+    {
+      "type": 0,
+      "terminator": true,
+      "seq": 4,
+      "keyId": 16909060,
+      "counter": 9,
+      "opus": "",
+      "aad": "010000000700040102030400000009",
+      "body": "0102030400000009b5b51ea7d06b15b0c4a9e4c00f56f606"
+    },
+    {
+      "type": 2,
+      "terminator": false,
+      "seq": 9,
+      "keyId": 16909060,
+      "counter": 1,
+      "opus": "fc00",
+      "aad": "200000000700090102030400000001",
+      "body": "0102030400000001c7ae6117ff92dd34a7eb9d15ac868b29734a"
+    }
+  ]
+}

@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/mumble-neo/server/internal/e2ee"
 	"github.com/mumble-neo/server/internal/model"
 	"github.com/mumble-neo/server/internal/opus"
 	"github.com/mumble-neo/server/internal/wire"
@@ -29,21 +30,35 @@ var (
 	ErrNoSuchTarget = errors.New("voice: undefined voice target")
 	// ErrBandwidth: the sender exceeded max_bandwidth.
 	ErrBandwidth = errors.New("voice: bandwidth exceeded")
-	// ErrBadOpus: the payload is not a 20 ms Opus packet of at most
-	// opus.MaxPacketBytes (or is empty
-	// without the terminator flag).
-	ErrBadOpus = errors.New("voice: opus packet is not 20 ms")
+	// ErrBadBody: the body is not the size of an end-to-end encrypted
+	// frame (MinBody..MaxBody bytes). The server cannot read the audio
+	// inside (docs/e2ee.md); recipients check that it is one 20 ms Opus
+	// packet once they have decrypted it.
+	ErrBadBody = errors.New("voice: body is not an encrypted frame")
 )
 
 // FrameDuration is the only Opus packet duration the protocol carries: every
 // voice frame is 20 ms, so seq always advances by 2 (10 ms units) per frame.
 const FrameDuration = 20 * time.Millisecond
 
+// Body size limits of an end-to-end encrypted frame (docs/e2ee.md section
+// 3.1): key id and counter, then the AES-GCM ciphertext of at most one
+// opus.MaxPacketBytes packet and its tag. A terminator's empty packet makes
+// the smallest body.
+const (
+	MinBody = e2ee.MinBody
+	MaxBody = e2ee.BodyHeaderSize + opus.MaxPacketBytes + e2ee.TagSize
+)
+
+// BodyOK reports whether body has the size of an encrypted frame. It is all
+// the server can check: the audio inside is not readable to it.
+func BodyOK(body []byte) bool { return len(body) >= MinBody && len(body) <= MaxBody }
+
 // MaxRelayBody is the largest s->c voice body the router can produce: header,
-// context, a 5-byte sender varint, seq, a position and opus.MaxPacketBytes of
-// Opus (the router refuses larger payloads). It is below wire.MaxVoiceBody by
+// context, a 5-byte sender varint, seq, a sealed position and MaxBody (the
+// router refuses larger bodies). It is below wire.MaxVoiceBody by
 // construction, so a relayed frame always fits a client's fallback reader.
-const MaxRelayBody = 1 + 1 + 5 + 2 + wire.PositionSize + opus.MaxPacketBytes
+const MaxRelayBody = 1 + 1 + 5 + 2 + wire.PositionSize + MaxBody
 
 var _ = [wire.MaxVoiceBody - MaxRelayBody]struct{}{} // compile-time MaxRelayBody <= MaxVoiceBody
 
@@ -198,7 +213,7 @@ type Router struct {
 	now  func() int64 // monotonic nanoseconds; tests override
 
 	received, forwarded, fallback, sendErrors            atomic.Uint64
-	malformed, unknown, muted, badOpus, noTarget, bwDrop atomic.Uint64
+	malformed, unknown, muted, badBody, noTarget, bwDrop atomic.Uint64
 }
 
 // NewRouter returns a router with an empty snapshot.
@@ -227,7 +242,7 @@ type Stats struct {
 	// Dropped is the sum of the per-reason drop counters below.
 	Dropped uint64
 
-	Malformed, UnknownSender, CannotTransmit, BadOpus, NoSuchTarget, Bandwidth uint64
+	Malformed, UnknownSender, CannotTransmit, BadBody, NoSuchTarget, Bandwidth uint64
 }
 
 // Stats returns the cumulative counters.
@@ -240,10 +255,10 @@ func (r *Router) Stats() Stats {
 		Malformed:      r.malformed.Load(),
 		UnknownSender:  r.unknown.Load(),
 		CannotTransmit: r.muted.Load(),
-		BadOpus:        r.badOpus.Load(),
+		BadBody:        r.badBody.Load(),
 		NoSuchTarget:   r.noTarget.Load(),
 		Bandwidth:      r.bwDrop.Load(),
 	}
-	s.Dropped = s.Malformed + s.UnknownSender + s.CannotTransmit + s.BadOpus + s.NoSuchTarget + s.Bandwidth
+	s.Dropped = s.Malformed + s.UnknownSender + s.CannotTransmit + s.BadBody + s.NoSuchTarget + s.Bandwidth
 	return s
 }

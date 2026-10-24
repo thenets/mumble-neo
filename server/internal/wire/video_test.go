@@ -89,7 +89,7 @@ func TestVideoFrames(t *testing.T) {
 }
 
 func TestShareAudio(t *testing.T) {
-	c := ShareAudio{Seq: 0x1234, Terminator: true, Opus: []byte{0xf8, 1, 2}}
+	c := ShareAudio{Seq: 0x1234, Terminator: true, Body: []byte{0xf8, 1, 2}}
 	b := c.AppendClient(nil)
 	if !bytes.Equal(b, []byte{0x21, 0x12, 0x34, 0xf8, 1, 2}) {
 		t.Fatalf("client body % x", b)
@@ -99,7 +99,7 @@ func TestShareAudio(t *testing.T) {
 		t.Fatalf("client parse %+v %v", got, err)
 	}
 
-	s := ShareAudio{Sender: 200, Seq: 2, Opus: []byte{0xf8}}
+	s := ShareAudio{Sender: 200, Seq: 2, Body: []byte{0xf8}}
 	b = s.AppendServer(nil)
 	if !bytes.Equal(b, []byte{0x20, 0xc8, 0x01, 0, 2, 0xf8}) {
 		t.Fatalf("server body % x", b)

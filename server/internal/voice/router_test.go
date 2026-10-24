@@ -1,6 +1,7 @@
 package voice
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"math"
@@ -12,7 +13,6 @@ import (
 	"unsafe"
 
 	"github.com/mumble-neo/server/internal/model"
-	"github.com/mumble-neo/server/internal/opus"
 	"github.com/mumble-neo/server/internal/wire"
 )
 
@@ -68,11 +68,15 @@ func (f *fakeSink) reset() {
 	f.dgrams, f.fallbacks, f.ptrs = nil, nil, nil
 }
 
-// opus20 is a CELT FB 20 ms single-frame packet.
-var opus20 = []byte{31 << 3, 0xaa, 0xbb, 0xcc}
+// body is an encrypted frame's body as far as the router can tell: the
+// router never reads it (docs/e2ee.md), only its size.
+var body = append([]byte{0, 0, 0, 1, 0, 0, 0, 9}, bytes.Repeat([]byte{0xab}, 20)...)
+
+// sealedPos stands in for a sealed position.
+var sealedPos = wire.Position{1, 2, 3, 27: 4}
 
 func frame(target uint8, pos bool) []byte {
-	v := wire.ClientVoice{Target: target, Seq: 0x1234, HasPos: pos, Pos: wire.Position{X: 1, Y: 2, Z: 3}, Opus: opus20}
+	v := wire.ClientVoice{Target: target, Seq: 0x1234, HasPos: pos, Pos: sealedPos, Body: body}
 	return v.AppendTo(nil)
 }
 
@@ -245,7 +249,7 @@ func TestRouteNormal(t *testing.T) {
 	}
 	got := w.sinks[2].all()[0]
 	want := []byte{0x00, wire.ContextNormal, 1, 0x12, 0x34}
-	want = append(want, opus20...)
+	want = append(want, body...)
 	if !slices.Equal(got, want) {
 		t.Fatalf("relay = % x, want % x", got, want)
 	}
@@ -549,7 +553,7 @@ func TestRouteFallback(t *testing.T) {
 
 	// A 500 B frame: over small's limit. An 1100 B frame: over the protocol limit.
 	for _, size := range []int{500, 1100} {
-		v := wire.ClientVoice{Seq: 1, Opus: append([]byte{31 << 3}, make([]byte, size)...)}
+		v := wire.ClientVoice{Seq: 1, Body: append([]byte{31 << 3}, make([]byte, size)...)}
 		if err := w.router.Route(1, v.AppendTo(nil)); err != nil {
 			t.Fatal(err)
 		}
@@ -594,13 +598,17 @@ func TestRouteMalformed(t *testing.T) {
 	w.expect(42, frame(0, false), ErrUnknownSender, heardMap{})
 }
 
-func TestRouteOpusTOC(t *testing.T) {
+// TestRouteBodySize: the router cannot read the audio (it is end-to-end
+// encrypted), so it checks only that a body has an encrypted frame's size,
+// terminators included, and relays any such body byte for byte, whatever it
+// would mean as Opus.
+func TestRouteBodySize(t *testing.T) {
 	w := newWorld(t, tree()...)
 	w.user(User{Session: 1, Channel: 1})
 	w.user(User{Session: 2, Channel: 1})
 	w.publish()
-	body := func(term bool, opus ...byte) []byte {
-		v := wire.ClientVoice{Seq: 9, Terminator: term, Opus: opus}
+	frameOf := func(term bool, n int) []byte {
+		v := wire.ClientVoice{Seq: 9, Terminator: term, Body: bytes.Repeat([]byte{11 << 3}, n)}
 		return v.AppendTo(nil)
 	}
 	ok := heardMap{2: one("normal")}
@@ -609,26 +617,15 @@ func TestRouteOpusTOC(t *testing.T) {
 		body []byte
 		err  error
 	}{
-		{"CELT 20ms", body(false, 31<<3, 1), nil},
-		{"CELT 10ms", body(false, 30<<3, 1), ErrBadOpus},
-		{"SILK 20ms", body(false, 9<<3, 1), nil},
-		{"hybrid 10ms", body(false, 14<<3, 1), ErrBadOpus},
-		{"SILK 10ms", body(false, 8<<3, 1), ErrBadOpus},
-		{"terminator, 10ms", body(true, 30<<3), ErrBadOpus},
-		{"two 10ms frames", body(false, 30<<3|1, 1, 2), nil},
-		{"four 5ms frames", body(false, 29<<3|3, 4), nil},
-		{"terminator, empty", body(true), nil},
-		{"terminator, 20ms", body(true, 31<<3), nil},
-		{"empty, no terminator", body(false), ErrBadOpus},
-		{"SILK 40ms", body(false, 10<<3, 1), ErrBadOpus},
-		{"SILK 60ms", body(false, 11<<3, 1), ErrBadOpus},
-		{"CELT 2.5ms", body(false, 28<<3, 1), ErrBadOpus},
-		{"two 20ms frames", body(false, 31<<3|1, 1, 2), ErrBadOpus},
-		{"code 3 zero count", body(false, 31<<3|3, 0), ErrBadOpus},
-		{"terminator, 40ms", body(true, 10<<3), ErrBadOpus},
-		{"20ms at the size cap", body(false, append([]byte{31 << 3}, make([]byte, opus.MaxPacketBytes-1)...)...), nil},
-		{"20ms over the size cap", body(false, append([]byte{31 << 3}, make([]byte, opus.MaxPacketBytes)...)...), ErrBadOpus},
-		{"20ms near MaxVoiceBody", body(false, append([]byte{31 << 3}, make([]byte, wire.MaxVoiceBody-6)...)...), ErrBadOpus},
+		{"smallest body", frameOf(false, MinBody), nil},
+		{"terminator, smallest body", frameOf(true, MinBody), nil},
+		{"a 60 ms TOC is not the server's business", frameOf(false, 40), nil},
+		{"largest body", frameOf(false, MaxBody), nil},
+		{"empty", frameOf(false, 0), ErrBadBody},
+		{"terminator, empty", frameOf(true, 0), ErrBadBody},
+		{"one byte short", frameOf(false, MinBody-1), ErrBadBody},
+		{"one byte over", frameOf(false, MaxBody+1), ErrBadBody},
+		{"near MaxVoiceBody", frameOf(false, wire.MaxVoiceBody-6), ErrBadBody},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			want := ok
@@ -638,6 +635,9 @@ func TestRouteOpusTOC(t *testing.T) {
 			w.expect(1, tc.body, tc.err, want)
 		})
 	}
+	if st := w.router.Stats(); st.BadBody != 5 {
+		t.Fatalf("stats %+v", st)
+	}
 }
 
 // TestRelayFitsFallbackBody: the largest c->s frame the router accepts
@@ -645,10 +645,9 @@ func TestRouteOpusTOC(t *testing.T) {
 // wire.MaxVoiceBody, whatever the sender id, so a client's fallback reader
 // never sees an oversize body.
 func TestRelayFitsFallbackBody(t *testing.T) {
-	v := wire.ClientVoice{Target: 1, HasPos: true, Opus: make([]byte, opus.MaxPacketBytes)}
-	v.Opus[0] = 31 << 3
-	if d, err := opus.Duration(v.Opus); err != nil || d != FrameDuration {
-		t.Fatalf("Duration = %v, %v", d, err)
+	v := wire.ClientVoice{Target: 1, HasPos: true, Body: make([]byte, MaxBody)}
+	if !BodyOK(v.Body) {
+		t.Fatal("MaxBody is not a valid body")
 	}
 	out := wire.AppendRelay(nil, &v, wire.ContextWhisper, math.MaxUint32, true)
 	if len(out) > MaxRelayBody || MaxRelayBody > wire.MaxVoiceBody {

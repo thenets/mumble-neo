@@ -222,7 +222,7 @@ func TestRejectAndClose(t *testing.T) {
 		t.Fatalf("reject %+v", rj)
 	}
 	o := s.opts("old", 1)
-	o.ProtoMajor = 2
+	o.ProtoMajor = 1 // the protocol before end-to-end encrypted audio
 	if rj := neoclient.JoinRejected(t, s.url, o); rj.Reason != pb.RejectReason_REJECT_REASON_WRONG_VERSION {
 		t.Fatalf("version reject %+v", rj)
 	}

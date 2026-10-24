@@ -334,7 +334,7 @@ func TestVoiceDatagrams(t *testing.T) {
 	deadline := time.Now().Add(wait)
 	for {
 		fs := b.Frames(a.Session())
-		if n := len(fs); n >= 2 && fs[n-1].Terminator && fs[n-2].Terminator && len(fs[n-1].Opus) == 0 {
+		if n := len(fs); n >= 2 && fs[n-1].Terminator && fs[n-2].Terminator && len(fs[n-1].Body) == voiceprobe.TerminatorSize {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -363,7 +363,7 @@ func TestVoiceDatagrams(t *testing.T) {
 	b.ExpectNoNewAudioFrom(t, a.Session(), baseB, 200*time.Millisecond)
 
 	// Whisper stand-in with a position.
-	pos := wire.Position{X: 1.5, Y: -2, Z: 3.25}
+	pos := wire.Position{1, 5, 2, 27: 9} // a sealed position: opaque bytes
 	if err := a.SendVoice(uint8(b.Session()), 100, voiceprobe.Frame(1, 7), neoclient.VoiceFlags{Pos: &pos}); err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +371,7 @@ func TestVoiceDatagrams(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if wf.Context != wire.ContextWhisper || !wf.HasPos || wf.Pos != pos || wf.Seq != 100 || voiceprobe.Seq(wf.Opus) != 7 {
+	if wf.Context != wire.ContextWhisper || !wf.HasPos || wf.Pos != pos || wf.Seq != 100 || voiceprobe.Seq(wf.Body) != 7 {
 		t.Fatalf("whisper %+v", wf)
 	}
 	if st := a.VoiceStats(); st.DatagramsSent == 0 || st.StreamSent != 0 {
@@ -420,8 +420,8 @@ func TestVoiceFallbackStreams(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(h.Opus, big) {
-		t.Fatalf("oversize frame changed: %d bytes", len(h.Opus))
+	if !bytes.Equal(h.Body, big) {
+		t.Fatalf("oversize frame changed: %d bytes", len(h.Body))
 	}
 	if st := a.VoiceStats(); st.StreamSent != 1 {
 		t.Fatalf("alice stats %+v", st)
@@ -500,7 +500,7 @@ func TestRejections(t *testing.T) {
 	}
 
 	o.Authority = ""
-	o.ProtoMajor = 2
+	o.ProtoMajor = 1 // the protocol before end-to-end encrypted audio
 	if re := neoclient.JoinRejected(t, s.URL, o); re.Reason != pb.RejectReason_REJECT_REASON_WRONG_VERSION {
 		t.Fatalf("version: %+v", re)
 	}

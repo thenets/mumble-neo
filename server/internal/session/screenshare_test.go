@@ -57,8 +57,9 @@ func (s *testServer) sharer(t *testing.T, name string, probe byte) *neoclient.Cl
 	return neoclient.Join(t, s.url, o)
 }
 
-// opus20 is a 20 ms CELT fullband Opus packet (TOC 0xf8, code 0).
-var opus20 = []byte{0xf8, 0xff, 0xfe, 0x01, 0x02}
+// opus20 stands in for an encrypted share audio body (the server checks
+// only its size, docs/e2ee.md).
+var opus20 = append([]byte{0xf8, 0xff, 0xfe, 0x01, 0x02}, make([]byte, 24)...)
 
 func TestScreenShareRelay(t *testing.T) {
 	s := startServer(t, nil)
@@ -129,7 +130,7 @@ func TestScreenShareRelay(t *testing.T) {
 	if err := alice.SendShareAudio(2, opus20, false, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := alice.SendShareAudio(4, []byte{0xf0, 1}, false, false); err != nil { // 10 ms
+	if err := alice.SendShareAudio(4, []byte{0xf0, 1}, false, false); err != nil { // too short for an encrypted body
 		t.Fatal(err)
 	}
 	if err := alice.SendShareAudio(6, opus20, false, true); err != nil { // on the 0x03 fallback stream
@@ -140,7 +141,7 @@ func TestScreenShareRelay(t *testing.T) {
 	}
 	// The datagram and the fallback stream body may arrive in either order.
 	got := bob.ShareAudio(alice.Session())
-	if got[0].Seq+got[1].Seq != 8 || !bytes.Equal(got[0].Opus, opus20) || !bytes.Equal(got[1].Opus, opus20) {
+	if got[0].Seq+got[1].Seq != 8 || !bytes.Equal(got[0].Body, opus20) || !bytes.Equal(got[1].Body, opus20) {
 		t.Fatalf("share audio %+v", got)
 	}
 	if err := alice.ShareUpdate(ctxT(t), false); err != nil {

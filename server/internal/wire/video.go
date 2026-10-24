@@ -176,8 +176,9 @@ type ShareAudio struct {
 	Sender     uint32
 	Seq        uint16
 	Terminator bool
-	// Opus aliases the parsed buffer.
-	Opus []byte
+	// Body (the end-to-end encrypted audio, docs/e2ee.md) aliases the
+	// parsed buffer.
+	Body []byte
 }
 
 func shareAudioHeader(b []byte) (bool, error) {
@@ -214,14 +215,14 @@ func ParseClientShareAudio(b []byte) (ShareAudio, error) {
 	if len(b) < 3 {
 		return ShareAudio{}, ErrShortDatagram
 	}
-	return ShareAudio{Seq: binary.BigEndian.Uint16(b[1:3]), Terminator: term, Opus: b[3:]}, nil
+	return ShareAudio{Seq: binary.BigEndian.Uint16(b[1:3]), Terminator: term, Body: b[3:]}, nil
 }
 
 // AppendClient encodes s as a c->s body after dst.
 func (s *ShareAudio) AppendClient(dst []byte) []byte {
 	dst = append(dst, shareAudioHdr(s.Terminator))
 	dst = binary.BigEndian.AppendUint16(dst, s.Seq)
-	return append(dst, s.Opus...)
+	return append(dst, s.Body...)
 }
 
 // ParseServerShareAudio parses an s->c share audio datagram (or fallback
@@ -242,7 +243,7 @@ func ParseServerShareAudio(b []byte) (ShareAudio, error) {
 	if len(rest) < 2 {
 		return ShareAudio{}, ErrShortDatagram
 	}
-	return ShareAudio{Sender: uint32(sender), Seq: binary.BigEndian.Uint16(rest), Terminator: term, Opus: rest[2:]}, nil
+	return ShareAudio{Sender: uint32(sender), Seq: binary.BigEndian.Uint16(rest), Terminator: term, Body: rest[2:]}, nil
 }
 
 // AppendServer encodes s as an s->c body (with s.Sender) after dst.
@@ -250,5 +251,5 @@ func (s *ShareAudio) AppendServer(dst []byte) []byte {
 	dst = append(dst, shareAudioHdr(s.Terminator))
 	dst = binary.AppendUvarint(dst, uint64(s.Sender))
 	dst = binary.BigEndian.AppendUint16(dst, s.Seq)
-	return append(dst, s.Opus...)
+	return append(dst, s.Body...)
 }

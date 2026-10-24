@@ -9,7 +9,7 @@ import (
 	"github.com/mumble-neo/server/internal/wire"
 )
 
-// Every test here sends voiceprobe frames: synthetic Opus-shaped payloads
+// Every test here sends voiceprobe frames: synthetic stand-ins for encrypted bodies
 // that carry the sender's probe id and a counter, so a receiver can prove
 // that *these bytes from this peer* arrived unaltered (byte-exact routing),
 // and in which context.
@@ -28,11 +28,11 @@ func heard(t *testing.T, rx, tx *neoclient.Client, probeID byte, want uint8) int
 			t.Fatalf("%s heard %s in context %s, want %s", rx.Self().GetName(), tx.Self().GetName(),
 				f.ContextName(), neoclient.ContextName(want))
 		}
-		if f.Terminator && len(f.Opus) == 0 {
+		if f.Terminator { // a terminator stand-in, not a probe
 			continue
 		}
-		if !voiceprobe.Verify(probeID, f.Opus) {
-			t.Fatalf("%s got a corrupted frame from %s: %s", rx.Self().GetName(), tx.Self().GetName(), voiceprobe.Describe(f.Opus))
+		if !voiceprobe.Verify(probeID, f.Body) {
+			t.Fatalf("%s got a corrupted frame from %s: %s", rx.Self().GetName(), tx.Self().GetName(), voiceprobe.Describe(f.Body))
 		}
 		n++
 	}
@@ -323,7 +323,7 @@ func TestVoiceFallbackStream(t *testing.T) {
 	if err != nil {
 		t.Fatalf("oversize loopback frame: %v", err)
 	}
-	if string(f.Opus) != string(big) || f.Context != wire.ContextLoopback || f.Seq != 9000 || !f.Stream {
-		t.Fatalf("oversize frame came back as %d bytes in context %s", len(f.Opus), f.ContextName())
+	if string(f.Body) != string(big) || f.Context != wire.ContextLoopback || f.Seq != 9000 || !f.Stream {
+		t.Fatalf("oversize frame came back as %d bytes in context %s", len(f.Body), f.ContextName())
 	}
 }

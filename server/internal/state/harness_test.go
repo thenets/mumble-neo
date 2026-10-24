@@ -179,6 +179,10 @@ func wrap(req uint32, body proto.Message) *pb.ClientMessage {
 		m.Msg = &pb.ClientMessage_VoiceTarget{VoiceTarget: b}
 	case *pb.PermissionQuery:
 		m.Msg = &pb.ClientMessage_PermissionQuery{PermissionQuery: b}
+	case *pb.E2EeSenderKeys:
+		m.Msg = &pb.ClientMessage_SenderKeys{SenderKeys: b}
+	case *pb.E2EeKeyRequest:
+		m.Msg = &pb.ClientMessage_KeyRequest{KeyRequest: b}
 	default:
 		panic("wrap: unsupported body")
 	}

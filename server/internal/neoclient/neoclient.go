@@ -3,7 +3,9 @@ package neoclient
 import (
 	"bufio"
 	"context"
+	"crypto/ecdh"
 	"crypto/ecdsa"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -21,6 +23,7 @@ import (
 	"github.com/quic-go/webtransport-go"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/mumble-neo/server/internal/e2ee"
 	"github.com/mumble-neo/server/internal/identity"
 	"github.com/mumble-neo/server/internal/model"
 	"github.com/mumble-neo/server/internal/pb"
@@ -69,7 +72,7 @@ type Options struct {
 	// the URL's host:port exactly as dialled). Tests use it to prove the
 	// server checks it.
 	Authority string
-	// ProtoMajor overrides Hello.proto_major (0 = 1).
+	// ProtoMajor overrides Hello.proto_major (0 = wire.ProtoMajor).
 	ProtoMajor    uint32
 	ClientName    string // default "neoclient"
 	ClientVersion string
@@ -96,6 +99,11 @@ type Options struct {
 	// ProbeID names this client in the voiceprobe frames SendProbe/StartAudio
 	// produce, so a receiver can tell whose bytes arrived.
 	ProbeID byte
+	// E2eeKey, when set, replaces the agreement key announcement sent in
+	// Authenticate (given the one neoclient made), so a test can send a
+	// missing or forged one.
+	E2eeKey func(serverID []byte, made *pb.E2EeKey) *pb.E2EeKey
+
 	// AllowViolations stops Join's cleanup from failing the test on a
 	// protocol contract violation (see Client.Violations).
 	AllowViolations bool
@@ -210,7 +218,11 @@ type Client struct {
 	authority string
 	key       *ecdsa.PrivateKey
 	spki      []byte
-	fp        model.Fingerprint
+	// dh is this connection's end-to-end encryption agreement key
+	// (docs/e2ee.md section 2.1), announced in Authenticate.
+	dh       *ecdh.PrivateKey
+	fp       model.Fingerprint
+	serverID []byte
 
 	dialer *webtransport.Dialer // nil over the relay
 	sess   conn
@@ -440,7 +452,7 @@ func (c *Client) handshake(ctx context.Context) error {
 	}
 	major := c.opts.ProtoMajor
 	if major == 0 {
-		major = 1
+		major = wire.ProtoMajor
 	}
 	hello := &pb.ClientMessage{Msg: &pb.ClientMessage_Hello{Hello: &pb.Hello{
 		ProtoMajor:      major,
@@ -471,6 +483,18 @@ func (c *Client) handshake(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if c.dh, err = ecdh.P256().GenerateKey(rand.Reader); err != nil {
+		return err
+	}
+	c.serverID = slices.Clone(sh.ServerId)
+	ekSig, err := identity.SignP1363(c.key, e2ee.KeyTranscript(sh.ServerId, c.spki, c.dh.PublicKey().Bytes()))
+	if err != nil {
+		return err
+	}
+	ek := &pb.E2EeKey{DhPublic: c.dh.PublicKey().Bytes(), Signature: ekSig}
+	if c.opts.E2eeKey != nil {
+		ek = c.opts.E2eeKey(sh.ServerId, ek)
+	}
 	auth := &pb.ClientMessage{Msg: &pb.ClientMessage_Authenticate{Authenticate: &pb.Authenticate{
 		KeyType:             pb.KeyType_KEY_TYPE_ECDSA_P256_SHA256,
 		PublicKeySpki:       c.spki,
@@ -480,6 +504,7 @@ func (c *Client) handshake(ctx context.Context) error {
 		Tokens:              c.opts.Tokens,
 		AdminBootstrapToken: c.opts.AdminToken,
 		KeyLinkCode:         c.opts.LinkCode,
+		E2EeKey:             ek,
 	}}}
 	if err := c.writeFrame(auth); err != nil {
 		return c.handshakeErr(err)
@@ -499,6 +524,9 @@ func (c *Client) handshake(ctx context.Context) error {
 
 func (c *Client) capabilities() []string {
 	caps := slices.Clone(c.opts.Capabilities)
+	if !slices.Contains(caps, wire.CapE2eeAudio) {
+		caps = append(caps, wire.CapE2eeAudio)
+	}
 	if c.opts.ScreenShare && !slices.Contains(caps, wire.CapScreenShare) {
 		caps = append(caps, wire.CapScreenShare)
 	}
@@ -816,6 +844,13 @@ func (c *Client) Key() *ecdsa.PrivateKey { return c.key }
 
 // SPKI is the DER public key sent in Authenticate.
 func (c *Client) SPKI() []byte { return c.spki }
+
+// AgreementKey is this connection's end-to-end encryption agreement key
+// (docs/e2ee.md), for tests that encrypt and decrypt audio themselves.
+func (c *Client) AgreementKey() *ecdh.PrivateKey { return c.dh }
+
+// ServerID is ServerHello.server_id, which agreement key announcements bind.
+func (c *Client) ServerID() []byte { return c.serverID }
 
 // Session is our session id.
 func (c *Client) Session() uint32 {

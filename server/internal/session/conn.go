@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/mumble-neo/server/internal/e2ee"
 	"github.com/mumble-neo/server/internal/identity"
 	"github.com/mumble-neo/server/internal/model"
 	"github.com/mumble-neo/server/internal/pb"
@@ -53,6 +54,19 @@ const (
 const (
 	queryUsersRate  = 2
 	queryUsersBurst = 10
+)
+
+// E2eeSenderKeys is limited by messages and by wrapped keys (entries):
+// rekeying is lazy and coalesced to one key per stream per 100 ms, so a
+// talking client stays far below this even in a busy channel
+// (docs/e2ee.md section 7).
+const (
+	senderKeysRate        = 50
+	senderKeysBurst       = 200
+	senderKeyEntriesRate  = 2048
+	senderKeyEntriesBurst = 8192
+	keyRequestRate        = 5
+	keyRequestBurst       = 20
 )
 
 // ScreenShareStart / Update / Stop / Watch share one bucket.
@@ -341,9 +355,9 @@ func (c *conn) handshake(r *wire.Reader, start time.Time) (model.SessionID, *pb.
 		c.Close(wire.CloseProtocolError, "expected Hello")
 		return 0, nil, false
 	}
-	if hello.ProtoMajor != 1 {
+	if hello.ProtoMajor != wire.ProtoMajor {
 		c.rejectWith(&pb.Reject{Reason: pb.RejectReason_REJECT_REASON_WRONG_VERSION,
-			Message: fmt.Sprintf("protocol %d is not supported (server speaks 1)", hello.ProtoMajor)})
+			Message: fmt.Sprintf("protocol %d is not supported (server speaks %d)", hello.ProtoMajor, wire.ProtoMajor)})
 		return 0, nil, false
 	}
 	n := int64(hello.MaxDatagramSize)
@@ -356,7 +370,7 @@ func (c *conn) handshake(r *wire.Reader, start time.Time) (model.SessionID, *pb.
 	challenge := make([]byte, identity.ChallengeSize)
 	_, _ = rand.Read(challenge)
 	sh := &pb.ServerMessage{Msg: &pb.ServerMessage_ServerHello{ServerHello: &pb.ServerHello{
-		ProtoMajor:       1,
+		ProtoMajor:       wire.ProtoMajor,
 		ServerVersion:    c.m.opts.Version,
 		Challenge:        challenge,
 		ServerId:         c.m.serverID,
@@ -393,6 +407,15 @@ func (c *conn) handshake(r *wire.Reader, start time.Time) (model.SessionID, *pb.
 			return badSig(err.Error())
 		}
 	}
+	// The end-to-end encryption agreement key (docs/e2ee.md section 2.1):
+	// required, there is no unencrypted client.
+	ek := auth.GetE2EeKey()
+	if ek == nil {
+		return badSig("no e2ee key")
+	}
+	if err := e2ee.VerifyAgreementKey(auth.PublicKeySpki, c.m.serverID, ek.DhPublic, ek.Signature); err != nil {
+		return badSig("e2ee key: " + err.Error())
+	}
 
 	done := make(chan state.JoinResult, 1)
 	join := &state.Join{
@@ -401,8 +424,13 @@ func (c *conn) handshake(r *wire.Reader, start time.Time) (model.SessionID, *pb.
 		Auth:        auth,
 		Fingerprint: identity.Fingerprint(auth.PublicKeySpki),
 		PublicKey:   auth.PublicKeySpki,
-		Addr:        c.s.RemoteAddr().Addr().Unmap(),
-		Done:        done,
+		E2eeKey: &pb.E2EeKey{
+			DhPublic:     slices.Clone(ek.DhPublic),
+			Signature:    slices.Clone(ek.Signature),
+			IdentitySpki: slices.Clone(auth.PublicKeySpki),
+		},
+		Addr: c.s.RemoteAddr().Addr().Unmap(),
+		Done: done,
 	}
 	if err := c.m.actor.Submit(c.ctx, join); err != nil {
 		c.Close(wire.RemoveCode(pb.RemoveReason_REMOVE_REASON_SHUTDOWN), "server shutting down")
@@ -444,6 +472,9 @@ func (c *conn) readControl(r *wire.Reader, sess model.SessionID) (pb.RemoveReaso
 	targets := ratelimit.New(voiceTargetRate, voiceTargetBurst)
 	queries := ratelimit.New(queryUsersRate, queryUsersBurst)
 	shares := ratelimit.New(screenShareRate, screenShareBurst)
+	senderKeys := ratelimit.New(senderKeysRate, senderKeysBurst)
+	senderKeyEntries := ratelimit.New(senderKeyEntriesRate, senderKeyEntriesBurst)
+	keyRequests := ratelimit.New(keyRequestRate, keyRequestBurst)
 	for {
 		m := &pb.ClientMessage{}
 		if err := r.Read(m); err != nil {
@@ -469,7 +500,8 @@ func (c *conn) readControl(r *wire.Reader, sess model.SessionID) (pb.RemoveReaso
 		}
 		now := time.Now()
 		var b *ratelimit.Bucket
-		switch m.Msg.(type) {
+		allowed := true
+		switch msg := m.Msg.(type) {
 		case *pb.ClientMessage_Ping:
 			b = ping
 		case *pb.ClientMessage_VoiceTarget:
@@ -483,10 +515,19 @@ func (c *conn) readControl(r *wire.Reader, sess model.SessionID) (pb.RemoveReaso
 			b = text
 		case *pb.ClientMessage_PluginData:
 			b = plugin
+		case *pb.ClientMessage_SenderKeys:
+			b = senderKeys
+			// More entries than a message may carry is refused by the
+			// handler, not charged here.
+			if n := len(msg.SenderKeys.GetEntries()); n <= senderKeyEntriesBurst {
+				allowed = senderKeyEntries.AllowN(now, n)
+			}
+		case *pb.ClientMessage_KeyRequest:
+			b = keyRequests
 		default:
 			b = flood
 		}
-		if b != nil && !b.Allow(now) {
+		if !allowed || (b != nil && !b.Allow(now)) {
 			if m.Req != 0 {
 				res := &pb.ServerMessage{Req: m.Req, Msg: &pb.ServerMessage_Result{Result: &pb.Result{
 					Code: pb.Code_CODE_RATE_LIMITED, Message: "rate limited",
@@ -528,10 +569,10 @@ func (c *conn) readDatagrams(sess model.SessionID) {
 		case wire.TypeVoice:
 			c.dgRecv.Add(1)
 			c.vstats.datagram(b, time.Now())
-			_ = c.m.router.Route(sess, b)
+			c.tap(sess, b, c.m.router.Route(sess, b))
 		case wire.TypeShareAudio:
 			if c.screenShare.Load() {
-				_ = c.m.video.RouteShareAudio(sess, b)
+				c.tap(sess, b, c.m.video.RouteShareAudio(sess, b))
 			}
 		}
 	}
@@ -542,12 +583,20 @@ func (c *conn) readDatagrams(sess model.SessionID) {
 func (c *conn) routeBody(sess model.SessionID, body []byte) {
 	if body[0]>>4 == wire.TypeShareAudio {
 		if c.screenShare.Load() {
-			_ = c.m.video.RouteShareAudio(sess, body)
+			c.tap(sess, body, c.m.video.RouteShareAudio(sess, body))
 		}
 		return
 	}
 	c.vstats.bytes(len(body), time.Now())
-	_ = c.m.router.Route(sess, body)
+	c.tap(sess, body, c.m.router.Route(sess, body))
+}
+
+// tap hands a body the router or the share audio relay accepted to
+// Options.VoiceTap (a test hook: what the server relays).
+func (c *conn) tap(sess model.SessionID, body []byte, err error) {
+	if err == nil && c.m.opts.VoiceTap != nil {
+		c.m.opts.VoiceTap(sess, body)
+	}
 }
 
 // serveVideoUp hands a 0x04 stream to the relay: refused (0x13) without

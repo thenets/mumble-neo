@@ -532,11 +532,13 @@ timing still leaks who speaks when.
 
 ## 7. Protocol changes
 
-`proto/neo/v1/neo.proto`, documented in `protocol.md`. The protocol major
-version becomes **2** (`Hello.proto_major`, `ServerHello.proto_major`,
-`/api/v1/info` `protocol`): an old cached client gets `WRONG_VERSION`
-("the server speaks a different protocol version"), not a confusing
-signature error.
+`proto/neo/v1/neo.proto`, documented in `protocol.md`. The session's
+protocol major version becomes **2** (`Hello.proto_major`,
+`ServerHello.proto_major`): an old client gets `WRONG_VERSION` ("the server
+speaks a different protocol version"), not a confusing signature error.
+`/api/v1/info` keeps `"protocol": 1`: an old cached page parses that before
+its auto-update check (`ui`), and would refuse a 2 instead of reloading
+itself into the new client.
 
 ```proto
 message E2eeKey {
@@ -647,7 +649,7 @@ the decisions taken:
 | D3 | Rekeying mid-spurt makes every existing listener hold, then burst, frames under the new key, because keys travel slower than datagrams. | **Make before break** for additions (section 5.2); removals still switch at once (the glitch is the price of the leaver guarantee). |
 | D4 | "Hold only key ids above the newest seen" is wrong when key ids are shared across streams. | Hold **any unknown** key id, bounded; drop only ids accepted and forgotten (section 3.4). |
 | D5 | Voice target changes apply on the server before the client learns the `Result`: a round trip of whispers lost after every edit, and a narrowing kept the dropped recipient in the key audience. | The audience follows the **latest definition sent**, reverting on refusal (section 4.2). The sender's own moves and admin moves keep a one-round-trip gap (section 5.2). |
-| D6 | Refusing old clients with `BAD_SIGNATURE` tells them their identity is wrong. | **Protocol major 2** (section 7). |
+| D6 | Refusing old clients with `BAD_SIGNATURE` tells them their identity is wrong. | **Session protocol major 2** (section 7); `/api/v1/info` stays at 1 so old pages still auto-update. |
 | D7 | The threat model overstated protection against an active server (no fingerprint pinning), did not say a superset audience leaves ACL-narrowed whispers resting on honest routing, and omitted delays, context relabelling, positions across plugin contexts, and metadata (plugin context, key ids and counters, distribution lists). | Section 1 rewritten to say all of it. Server-published audiences (to narrow the superset) were considered and not done: a malicious server chooses routing anyway, and it adds a message per routing change. |
 | D8 | The server can delay authentic frames and deliver them later, also under a replaced key kept indefinitely. | Replaced keys are accepted for **2 s** only (section 2.4); the remaining delay window is stated in section 1; sender timestamps are a follow-up. |
 | D9 | An old announcement can be replayed under a ghost session. | Clients refuse a `dh_public` already announced by another live session or equal to their own (section 2.1). Binding the challenge was rejected: the server picks it and peers cannot check it. |

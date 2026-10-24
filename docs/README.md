@@ -8,6 +8,8 @@
 - **[Wire protocol](protocol.md)**: the WebTransport session, stream kinds,
   framing, handshake, sync, datagram layouts, close codes, blobs,
   `/api/v1/info` and permission bits. `proto/neo/v1/neo.proto` is the schema.
+- **[End-to-end encrypted audio](e2ee.md)**: the threat model, keys,
+  rekeying, frame encryption, and what the server can and cannot see.
 - [CI and the container image](ci.md): what runs on Forgejo, publishing,
   releases.
 - [Examples](examples/): a compose file.

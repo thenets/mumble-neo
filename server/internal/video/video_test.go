@@ -12,6 +12,7 @@ import (
 
 	"github.com/mumble-neo/server/internal/model"
 	"github.com/mumble-neo/server/internal/transport"
+	"github.com/mumble-neo/server/internal/voice"
 	"github.com/mumble-neo/server/internal/vp9"
 	"github.com/mumble-neo/server/internal/wire"
 )
@@ -361,8 +362,8 @@ func TestShareAudio(t *testing.T) {
 	w.maxDg = 0 // no datagrams: fallback stream
 	publishOne(r, map[model.SessionID]Sink{2: v, 3: w})
 
-	opus20 := []byte{0xf8, 1, 2, 3} // CELT FB 20 ms, code 0
-	body := (&wire.ShareAudio{Seq: 4, Opus: opus20}).AppendClient(nil)
+	encBody := bytes.Repeat([]byte{0xf8}, voice.MinBody) // an encrypted body, as far as the relay can tell
+	body := (&wire.ShareAudio{Seq: 4, Body: encBody}).AppendClient(nil)
 	if err := r.RouteShareAudio(1, body); err != nil {
 		t.Fatal(err)
 	}
@@ -370,11 +371,11 @@ func TestShareAudio(t *testing.T) {
 		t.Fatalf("deliveries: %d datagrams, %d fallback", len(v.dgrams), len(w.fb))
 	}
 	got, err := wire.ParseServerShareAudio(v.dgrams[0])
-	if err != nil || got.Sender != 1 || got.Seq != 4 || !bytes.Equal(got.Opus, opus20) {
+	if err != nil || got.Sender != 1 || got.Seq != 4 || !bytes.Equal(got.Body, encBody) {
 		t.Fatalf("relayed %+v %v", got, err)
 	}
-	if err := r.RouteShareAudio(1, (&wire.ShareAudio{Terminator: true}).AppendClient(nil)); err != nil {
-		t.Fatalf("empty terminator: %v", err)
+	if err := r.RouteShareAudio(1, (&wire.ShareAudio{Terminator: true, Body: encBody}).AppendClient(nil)); err != nil {
+		t.Fatalf("terminator: %v", err)
 	}
 
 	for _, tc := range []struct {
@@ -384,8 +385,8 @@ func TestShareAudio(t *testing.T) {
 		want error
 	}{
 		{"not a sharer", 2, body, ErrNoShare},
-		{"10 ms opus", 1, (&wire.ShareAudio{Opus: []byte{0xf0, 1}}).AppendClient(nil), ErrBadOpus},
-		{"empty without terminator", 1, (&wire.ShareAudio{}).AppendClient(nil), ErrBadOpus},
+		{"body too short", 1, (&wire.ShareAudio{Body: make([]byte, voice.MinBody-1)}).AppendClient(nil), ErrBadBody},
+		{"empty terminator", 1, (&wire.ShareAudio{Terminator: true}).AppendClient(nil), ErrBadBody},
 		{"voice type", 1, []byte{0x00, 0, 0, 0xf8}, wire.ErrDatagramType},
 	} {
 		if err := r.RouteShareAudio(tc.from, tc.body); !errors.Is(err, tc.want) {
@@ -403,7 +404,7 @@ func TestShareAudio(t *testing.T) {
 	// The bucket: 16 kbit/s holds 1000 bytes over 500 ms.
 	r.Publish(&Input{MaxBitrate: 1_000_000, MaxAudioBitrate: 16_000, MaxFrameBytes: 1 << 20,
 		Shares: []Share{{ID: 8, Sender: 1, HasAudio: true, Config: vp9.Config{Width: 64, Height: 64}}}})
-	big := (&wire.ShareAudio{Opus: append([]byte{0xf8}, make([]byte, 400)...)}).AppendClient(nil)
+	big := (&wire.ShareAudio{Body: append([]byte{0xf8}, make([]byte, 400)...)}).AppendClient(nil)
 	var refused int
 	for i := 0; i < 5; i++ {
 		if errors.Is(r.RouteShareAudio(1, big), ErrBandwidth) {

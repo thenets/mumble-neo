@@ -74,6 +74,7 @@ type client struct {
 	name        string
 	fingerprint model.Fingerprint
 	publicKey   []byte
+	e2eeKey     *pb.E2EeKey // agreement key, verified at the handshake (docs/e2ee.md)
 	userID      model.UserID
 	channel     model.ChannelID
 	tokens      []string

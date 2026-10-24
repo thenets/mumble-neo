@@ -132,8 +132,8 @@ func TestReorderRecoverableBySeq(t *testing.T) {
 
 	sort.SliceStable(fs, func(i, j int) bool { return wire.SeqLess(fs[i].Seq, fs[j].Seq) })
 	for i, f := range fs {
-		if !voiceprobe.Verify(1, f.Opus) {
-			t.Fatalf("frame %d corrupted: %s", i, voiceprobe.Describe(f.Opus))
+		if !voiceprobe.Verify(1, f.Body) {
+			t.Fatalf("frame %d corrupted: %s", i, voiceprobe.Describe(f.Body))
 		}
 		if i == 0 {
 			continue
@@ -145,7 +145,7 @@ func TestReorderRecoverableBySeq(t *testing.T) {
 		// The payload counter is the sender's true order: after sorting by
 		// wire seq it must be strictly increasing, and seq must advance by
 		// exactly 2 per frame between them.
-		pn, n := voiceprobe.Seq(prev.Opus), voiceprobe.Seq(f.Opus)
+		pn, n := voiceprobe.Seq(prev.Body), voiceprobe.Seq(f.Body)
 		if n <= pn || uint16(f.Seq-prev.Seq) != uint16(2*(n-pn)) {
 			t.Fatalf("after sorting by seq: frame #%d (seq %d) follows #%d (seq %d)", n, f.Seq, pn, prev.Seq)
 		}

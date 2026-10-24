@@ -114,6 +114,12 @@ func (a *Actor) dispatch(c *client, m *pb.ClientMessage) {
 	case *pb.ClientMessage_ScreenShareWatch:
 		st = a.handleScreenShareWatch(k, msg.ScreenShareWatch)
 
+	// handle_e2ee.go
+	case *pb.ClientMessage_SenderKeys:
+		st = a.handleSenderKeys(k, msg.SenderKeys)
+	case *pb.ClientMessage_KeyRequest:
+		st = a.handleKeyRequest(k, msg.KeyRequest)
+
 	default:
 		st = unimplemented("this request")
 	}

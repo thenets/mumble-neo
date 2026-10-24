@@ -106,8 +106,9 @@ var (
 	ErrNoShare = errors.New("video: sender has no live share")
 	// ErrAudioOff: the share's audio is off (ScreenShareUpdate).
 	ErrAudioOff = errors.New("video: share audio is off")
-	// ErrBadOpus: not a 20 ms Opus packet of at most opus.MaxPacketBytes.
-	ErrBadOpus = errors.New("video: share audio is not a 20 ms opus packet")
+	// ErrBadBody: not the size of an end-to-end encrypted frame
+	// (voice.BodyOK); the audio inside is not readable to the server.
+	ErrBadBody = errors.New("video: share audio body is not an encrypted frame")
 	// ErrBandwidth: over -max-share-audio-bandwidth.
 	ErrBandwidth = errors.New("video: share audio bandwidth exceeded")
 )
