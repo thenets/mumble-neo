@@ -1,6 +1,6 @@
 // The voice bar, the conversation window's footer: you (your avatar with
 // the speaking border, your name, and under it your role and channel, its
-// orb and tooltip carrying the connection's health), then the controls
+// tooltip carrying the connection's health), then the controls
 // you actually need: Mute and Deafen (square, icon-only, latched), the
 // Auto-enhance menu (input / output), REC where the server allows it, screen
 // sharing, and Disconnect. A toggle whose state you cannot see is a toggle
@@ -186,7 +186,6 @@ export function UserTile({ listenOnly }: { listenOnly: boolean }) {
             ) : null}
           </div>
           <div className={`conv-footer__status user-tile-sub${line === null ? ` is-${st.tone}` : ''}`} title={title}>
-            <span className={`v-orb ${st.tone === 'ok' ? 'v-orb--on' : st.tone === 'warn' ? 'v-orb--away' : 'v-orb--busy'}`} aria-hidden="true" />
             {line !== null ? (
               <span className="conv-footer__status-text">{line}</span>
             ) : tail ? (

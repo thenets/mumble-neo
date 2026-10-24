@@ -1030,8 +1030,8 @@ button.conv-live:focus-visible {
   text-overflow: ellipsis;
 }
 
-/* Amber for quality warnings (slow round trip, fallback stream, relay); red when not connected.
-   While connected the line names your role and channel: only its orb takes the tone. */
+/* While connected the line names your role and channel, untinted (the rail's connection
+   card carries the connection health); otherwise amber while connecting, red when not connected. */
 .conv-footer__status.is-warn {
   color: #f0c36a;
 }
