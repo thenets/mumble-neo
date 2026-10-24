@@ -341,6 +341,20 @@ async function main() {
     await hearBoth(alice, bob)
     await chat(alice, bob, `over the relay ${RUN}`)
     for (const p of [alice, bob]) await checkUi(p, 'relay')
+    // The diagnostics bar names the relay (it once said "webtransport" on any
+    // path) and why QUIC was not used: the error names the advertised URL.
+    {
+      const why = (await alice.stats().catch(() => null))?.fallbackReason ?? ''
+      h.check(`${alice.name}'s stats say why not QUIC, naming the advertised URL`, why.includes(`${HOST}:${closed}`), JSON.stringify(why))
+      await alice.page.click('[data-diagnostics-toggle]')
+      const diag = ((await alice.page.locator('#conv-diagnostics').textContent({ timeout: 5000 }).catch(() => '')) ?? '').replace(/\s+/g, ' ')
+      h.check(
+        `${alice.name}'s diagnostics bar reads "relay (TCP)", not "webtransport", and says why`,
+        /^relay \(TCP\) · connected/.test(diag) && !/^webtransport/i.test(diag) && diag.includes(`why not QUIC: QUIC to https://${HOST}:${closed}/neo/v1 failed`),
+        JSON.stringify(diag.slice(0, 160)),
+      )
+      await alice.page.click('[data-diagnostics-toggle]')
+    }
     const st = await settingsTransport(bob)
     h.check(`${bob.name}'s Settings › Connection › Transport reads "Relay (TCP)"`, st === 'Relay (TCP)', JSON.stringify(st))
     for (const p of [alice, bob]) {

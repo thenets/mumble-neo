@@ -9,6 +9,9 @@
 //     (an older server): QUIC alone, exactly as before the relay existed.
 //   - Both failed: one retriable error that says both were tried, never the
 //     QUIC-only message (UDP being blocked is the case the relay is for).
+//   - A relay session carries fallbackReason: why it is not on QUIC (the QUIC
+//     error, QUIC not ready in time, no WebTransport, or forced), for the
+//     diagnostics bar and the connection card's tooltip.
 //   - Aborted (signal): rejects with an AbortError at once, starts nothing
 //     more, and closes whatever still connects.
 //
@@ -50,7 +53,10 @@ export function dialServer(info: ServerInfo, opts: DialOptions = {}): Promise<Tr
   const hasWT = opts.hasWebTransport ?? typeof (globalThis as { WebTransport?: unknown }).WebTransport === 'function'
   const hasRelay = info.relayUrl !== undefined
   if (outer.aborted) return Promise.reject(abortError())
-  if (opts.only === 'relay' || (opts.only !== 'quic' && !hasWT && hasRelay)) return relay(info, outer)
+  if (opts.only === 'relay' || (opts.only !== 'quic' && !hasWT && hasRelay)) {
+    const why = opts.only === 'relay' ? 'The relay was forced (?transport=relay).' : 'This browser has no WebTransport.'
+    return relay(info, outer).then((t) => withReason(t, why))
+  }
   if (opts.only === 'quic' || !hasRelay) return quic(info, outer)
 
   return new Promise<Transport>((resolve, reject) => {
@@ -63,6 +69,9 @@ export function dialServer(info: ServerInfo, opts: DialOptions = {}): Promise<Tr
     let relayReady: Transport | null = null
     let relayTimer: ReturnType<typeof setTimeout> | undefined
     let tieTimer: ReturnType<typeof setTimeout> | undefined
+    const delayMs = opts.relayDelayMs ?? RELAY_DELAY_MS
+    // Why the relay is in the race; replaced by the QUIC error if one comes first.
+    let quicWhy = `QUIC (${info.url}) was not ready after ${delayMs / 1000} s.`
 
     const onAbort = () => {
       if (settled) return
@@ -102,7 +111,7 @@ export function dialServer(info: ServerInfo, opts: DialOptions = {}): Promise<Tr
           // Give a QUIC session that is ready in the same instant the win.
           relayReady = t
           tieTimer = setTimeout(() => {
-            if (!settled) win(t, qCtl)
+            if (!settled) win(withReason(t, quicWhy), qCtl)
           }, 0)
         },
         () => {
@@ -111,7 +120,7 @@ export function dialServer(info: ServerInfo, opts: DialOptions = {}): Promise<Tr
         },
       )
     }
-    relayTimer = setTimeout(startRelay, opts.relayDelayMs ?? RELAY_DELAY_MS)
+    relayTimer = setTimeout(startRelay, delayMs)
 
     quic(info, qCtl.signal).then(
       (t) => {
@@ -123,12 +132,32 @@ export function dialServer(info: ServerInfo, opts: DialOptions = {}): Promise<Tr
         win(t, rCtl)
         r?.close(0, '')
       },
-      () => {
+      (e: unknown) => {
         quicFailed = true
         if (settled) return
+        quicWhy = `QUIC to ${info.url} failed: ${quicCause(e)}`
         if (relayFailed) bothFailed()
         else startRelay()
       },
     )
   })
+}
+
+function withReason(t: Transport, why: string): Transport {
+  t.fallbackReason = why
+  return t
+}
+
+/**
+ * What went wrong with QUIC, for fallbackReason: the browser's own error when
+ * openSession kept it (never the QUIC-only message, which the relay exists to
+ * spare the user), else the error's message.
+ */
+function quicCause(e: unknown): string {
+  if (e instanceof Error) {
+    const c = e.cause
+    if (c !== undefined) return String(c)
+    return e.message || e.name
+  }
+  return String(e)
 }

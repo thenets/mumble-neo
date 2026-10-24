@@ -209,6 +209,7 @@ export class NetSession {
   private readonly events = new Emitter<SessionEvents>()
   private current: ConnectionStatus = { phase: 'idle' }
   private lastPath: TransportPath = 'quic'
+  private lastFallbackReason: string | undefined
   private opts: SessionConnectOptions | null = null
   /** Bumped whenever an attempt or session is abandoned; stale callbacks compare it. */
   private epoch = 0
@@ -246,6 +247,11 @@ export class NetSession {
   /** The path of the live (or last) session; 'quic' before the first one. */
   path(): TransportPath {
     return this.lastPath
+  }
+
+  /** On the relay: why the live (or last) session is not on QUIC. */
+  fallbackReason(): string | undefined {
+    return this.lastFallbackReason
   }
 
   /** The live transport while connected (blobs use it), else null. */
@@ -487,6 +493,7 @@ export class NetSession {
       }
       this.t = t
       this.lastPath = t.path
+      this.lastFallbackReason = t.path === 'relay' ? t.fallbackReason : undefined
       t.onDatagram((d) => this.onDatagram(epoch, d))
       t.onVideoStream((v) => this.onVideoStream(epoch, v))
       void t.closed.then((err) => this.lost(epoch, err))

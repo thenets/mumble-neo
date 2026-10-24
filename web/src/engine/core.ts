@@ -961,6 +961,8 @@ export class EngineCore {
     }
     if (this.auto) out.noiseDb = this.auto.noiseDb
     if (l.rttMs !== undefined) out.rttMs = l.rttMs
+    const why = this.net.fallbackReason()
+    if (why !== undefined) out.fallbackReason = why
     if (l.voiceRttMs !== undefined) out.voiceRttMs = l.voiceRttMs
     return out
   }

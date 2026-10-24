@@ -64,6 +64,7 @@ function pipe(): { readable: ReadableStream<Uint8Array>; writable: WritableStrea
 export class FakeTransport implements Transport {
   /** Set to 'relay' to pose as the WebSocket relay. */
   path: TransportPath = 'quic'
+  fallbackReason?: string
   readonly authority: string
   maxDatagramSize: number
   readonly control: ByteStream
