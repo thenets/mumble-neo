@@ -6,6 +6,7 @@ require (
 	github.com/coder/websocket v1.8.14
 	github.com/quic-go/quic-go v0.60.0
 	github.com/quic-go/webtransport-go v0.11.1
+	github.com/tetratelabs/wazero v1.12.0
 	golang.org/x/crypto v0.51.0
 	golang.org/x/sys v0.48.0
 	google.golang.org/protobuf v1.36.11
