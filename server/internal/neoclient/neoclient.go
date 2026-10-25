@@ -24,6 +24,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/mumble-neo/server/internal/e2ee"
+	e2eeclient "github.com/mumble-neo/server/internal/e2ee/client"
 	"github.com/mumble-neo/server/internal/identity"
 	"github.com/mumble-neo/server/internal/model"
 	"github.com/mumble-neo/server/internal/pb"
@@ -103,6 +104,14 @@ type Options struct {
 	// Authenticate (given the one neoclient made), so a test can send a
 	// missing or forged one.
 	E2eeKey func(serverID []byte, made *pb.E2EeKey) *pb.E2EeKey
+	// E2ee, when set, runs the client side of end-to-end encrypted audio
+	// (internal/e2ee/client) on this session, as the web client does: its
+	// agreement key is the one announced, it sees every ServerMessage,
+	// sends its key messages on the control stream, and opens every voice
+	// frame received (see Decrypted, SendEncrypted). Send and NewReq are
+	// filled in by neoclient. AgreementKey is then nil: the key stays inside
+	// the e2ee client.
+	E2ee *e2eeclient.Options
 
 	// AllowViolations stops Join's cleanup from failing the test on a
 	// protocol contract violation (see Client.Violations).
@@ -257,6 +266,11 @@ type Client struct {
 		dgramSent, streamSent, dgramRecv, streamRecv, dgramDropped atomic.Uint64
 	}
 	probe probeSender
+
+	// e2ee is the end-to-end encryption state machine (Options.E2ee);
+	// plain the frames it opened, by sender (guarded by mu).
+	e2ee  *e2eeclient.Client
+	plain map[uint32][]e2eeclient.Opened
 }
 
 // Dial connects to a session URL, completes the handshake and waits for
@@ -317,6 +331,15 @@ func Dial(ctx context.Context, rawURL string, opts Options) (*Client, error) {
 		return nil, err
 	}
 	c.fp = identity.Fingerprint(c.spki)
+	if opts.E2ee != nil {
+		eo := *opts.E2ee
+		eo.Send, eo.NewReq = c.writeFrame, c.nextReq
+		if eo.Logf == nil {
+			eo.Logf = c.logf
+		}
+		c.e2ee = e2eeclient.New(eo)
+		c.plain = map[uint32][]e2eeclient.Opened{}
+	}
 
 	var sess conn
 	if u.Scheme == "wss" {
@@ -342,6 +365,10 @@ func Dial(ctx context.Context, rawURL string, opts Options) (*Client, error) {
 	c.wg.Add(2)
 	go c.readControl()
 	go c.readDatagrams()
+	if c.e2ee != nil {
+		c.wg.Add(1)
+		go c.tickE2ee()
+	}
 	c.logf("joined as session %d (%s)", c.Session(), c.fp)
 	return c, nil
 }
@@ -483,15 +510,22 @@ func (c *Client) handshake(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if c.dh, err = ecdh.P256().GenerateKey(rand.Reader); err != nil {
-		return err
-	}
 	c.serverID = slices.Clone(sh.ServerId)
-	ekSig, err := identity.SignP1363(c.key, e2ee.KeyTranscript(sh.ServerId, c.spki, c.dh.PublicKey().Bytes()))
-	if err != nil {
-		return err
+	var ek *pb.E2EeKey
+	if c.e2ee != nil {
+		if ek, err = c.e2ee.Announce(c.key, c.spki, sh.ServerId); err != nil {
+			return err
+		}
+	} else {
+		if c.dh, err = ecdh.P256().GenerateKey(rand.Reader); err != nil {
+			return err
+		}
+		ekSig, err := identity.SignP1363(c.key, e2ee.KeyTranscript(sh.ServerId, c.spki, c.dh.PublicKey().Bytes()))
+		if err != nil {
+			return err
+		}
+		ek = &pb.E2EeKey{DhPublic: c.dh.PublicKey().Bytes(), Signature: ekSig}
 	}
-	ek := &pb.E2EeKey{DhPublic: c.dh.PublicKey().Bytes(), Signature: ekSig}
 	if c.opts.E2eeKey != nil {
 		ek = c.opts.E2eeKey(sh.ServerId, ek)
 	}
@@ -629,8 +663,16 @@ func (c *Client) notifyLocked() {
 // record logs a server message, applies it to the mirror and resolves a
 // pending request.
 func (c *Client) record(sm *pb.ServerMessage) {
+	// The e2ee client runs outside mu: it may write on the control stream.
+	var released []e2eeclient.Opened
+	if c.e2ee != nil {
+		released = c.e2ee.Apply(sm)
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	for _, o := range released {
+		c.plain[o.Sender] = append(c.plain[o.Sender], o)
+	}
 	c.log = append(c.log, logged{msg: sm, at: time.Now()})
 	if v := c.state.apply(sm); v != "" {
 		c.violations = append(c.violations, v)

@@ -11,6 +11,7 @@ import (
 
 	"github.com/quic-go/quic-go"
 
+	e2eeclient "github.com/mumble-neo/server/internal/e2ee/client"
 	"github.com/mumble-neo/server/internal/transport/relaymux"
 	"github.com/mumble-neo/server/internal/voiceprobe"
 	"github.com/mumble-neo/server/internal/wire"
@@ -279,8 +280,21 @@ func (c *Client) handleVoiceBody(b []byte, stream bool) {
 		return
 	}
 	v, err := wire.ParseServerVoice(b)
+	var opened *e2eeclient.Opened
+	if err == nil && c.e2ee != nil {
+		r := e2eeclient.Received{Type: wire.TypeVoice, Context: v.Context, Sender: v.Sender, Seq: v.Seq, Terminator: v.Terminator, Body: v.Body}
+		if v.HasPos {
+			r.Pos = v.Pos[:]
+		}
+		if o, st := c.e2ee.Open(r); st == e2eeclient.StatusOpened {
+			opened = &o
+		}
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if opened != nil {
+		c.plain[v.Sender] = append(c.plain[v.Sender], *opened)
+	}
 	if err != nil {
 		c.badVoice++
 		c.notifyLocked()

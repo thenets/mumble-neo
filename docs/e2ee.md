@@ -528,6 +528,20 @@ cannot read and that the two implementations agree. Shared test vectors
 derivations and frame encodings for both. `voiceprobe` frames still prove
 the router relays bodies byte for byte; they no longer pretend to be Opus.
 
+`server/internal/e2ee/client` is the client side in Go: a port of the `E2ee`
+class (agreement key, on-demand peer verification, roster and audiences,
+lazy rekeying, received keys, held frames, key requests, stats) with
+synchronous calls, an injectable clock and the messages to send handed to
+a callback. It is what a server-side bridge for classic Mumble clients
+runs on each classic user's behalf, and `neoclient` uses it when
+`Options.E2ee` is set, so the integration suite rekeys through the real
+server (`test/integration/e2ee_client_test.go`). Being synchronous, it
+never waits: verification completes in the call that needs it, and where
+the web client's `seal` would wait for a key (after a removal, inside the
+coalescing interval) `Seal` returns `ErrWait` and the frame is not sent.
+Its tests port `web/src/e2ee/*.test.ts` and check it against the shared
+vectors in both directions.
+
 ### 6.4 Constant bitrate
 
 Voice and share audio encoders ask WebCodecs for `bitrateMode:
