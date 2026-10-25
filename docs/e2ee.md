@@ -119,6 +119,7 @@ reviews found and what was decided.
   the encryption details. An honest server's flag is what that warning
   rests on: a malicious server can hide it, but it can already add ghosts
   (above). The admin can turn classic clients off (`-mumble-classic=false`).
+  The gateway itself is described in [mumble-classic.md](mumble-classic.md).
 
 ## 2. Keys
 

@@ -12,7 +12,6 @@ package bridge
 import (
 	"context"
 	"crypto/ecdsa"
-	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -169,14 +168,21 @@ func (c *neoConn) Send(m *pb.ClientMessage) error {
 // Request sends m with a fresh request id and returns the id; the reply
 // comes through Read like everything else.
 func (c *neoConn) Request(m *pb.ClientMessage) (uint32, error) {
+	m.Req = c.NextReq()
+	return m.Req, c.Send(m)
+}
+
+// NextReq allocates a request id. The e2ee client draws its ids from here
+// too (e2eeclient.Options.NewReq), so the bridge's own requests and the
+// e2ee client's never collide and each Result finds its owner.
+func (c *neoConn) NextReq() uint32 {
 	c.wmu.Lock()
+	defer c.wmu.Unlock()
 	c.req++
 	if c.req == 0 {
 		c.req = 1
 	}
-	m.Req = c.req
-	c.wmu.Unlock()
-	return m.Req, c.Send(m)
+	return c.req
 }
 
 // SendDatagram sends one voice datagram (it never blocks).
@@ -187,10 +193,14 @@ func (c *neoConn) ReceiveDatagram(ctx context.Context) ([]byte, error) {
 	return c.mux.ReceiveDatagram(ctx)
 }
 
+// AcceptUniStream blocks for the next server-opened uni stream (the voice
+// fallback stream, kind 0x13, carries frames too large for a datagram).
+func (c *neoConn) AcceptUniStream(ctx context.Context) (*relaymux.ReceiveStream, error) {
+	return c.mux.AcceptUniStream(ctx)
+}
+
 // Close ends the neo session.
 func (c *neoConn) Close() { _ = c.mux.CloseWithError(0, "") }
 
 // Done is closed when the neo session ends.
 func (c *neoConn) Done() <-chan struct{} { return c.mux.Context().Done() }
-
-var errClosed = errors.New("bridge: closed")

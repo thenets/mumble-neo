@@ -7,11 +7,19 @@ mumble-neo is one program. It serves the web client and the voice server on
 |---|---|---|
 | 8443/tcp | HTTPS (HTTP/1.1, HTTP/2) | loading the web page, `/api/v1/info`, `/healthz`, and the WebSocket relay `/neo/v1/ws` |
 | 8443/udp | HTTP/3 + WebTransport (QUIC) | the session itself: control messages, voice, avatars and attachments |
+| 64738/tcp | TLS + Mumble protocol | classic Mumble clients' connection ([mumble-classic.md](mumble-classic.md)) |
+| 64738/udp | Mumble UDP voice | classic Mumble clients' voice |
 
 UDP is the fast path. A client whose network blocks UDP to the server falls
 back to the WebSocket relay on the TCP port (the same session, carried over
 TCP: it works, but loss on the path delays voice instead of dropping a
 frame). Open both, with the same number.
+
+Port 64738 serves stock Mumble clients (on by default; `-mumble-classic=false`
+turns it off, `-mumble-classic-listen` moves it). Their audio is decrypted by
+the server, so it is not end-to-end encrypted; see
+[mumble-classic.md](mumble-classic.md). Open it for TCP and UDP too if you
+want them.
 
 There is no database server, no TURN server and no Mumble server to run next
 to it: state is one SQLite file in the data directory.
@@ -53,6 +61,7 @@ WantedBy=multi-user.target
 ```sh
 docker run -d --name mumble-neo --restart unless-stopped \
   -p 8443:8443/tcp -p 8443:8443/udp \
+  -p 64738:64738/tcp -p 64738:64738/udp \
   -v mumble-neo:/data \
   quay.io/dednets/mumble-neo:latest
 docker logs mumble-neo 2>&1 | grep admin_bootstrap_token   # first start only
@@ -86,6 +95,8 @@ services:
       - "443:443/tcp"
       - "443:443/udp"
       - "80:80/tcp"
+      - "64738:64738/tcp"
+      - "64738:64738/udp"
     volumes:
       - mumble-neo-data:/data
 volumes:
@@ -219,7 +230,9 @@ sudo ufw allow 8443/udp
 sudo firewall-cmd --permanent --add-port=8443/tcp --add-port=8443/udp && sudo firewall-cmd --reload
 ```
 
-Plus 80/tcp if you use `-acme-http-listen :80`. Cloud security groups and
+Plus 80/tcp if you use `-acme-http-listen :80`, and 64738/tcp and 64738/udp
+for classic Mumble clients (without the UDP rule they fall back to voice over
+TCP). Cloud security groups and
 home-router port forwards need the UDP rule as well; it is the one most often
 forgotten. A symptom of blocked UDP is a connection status that says the
 relay (TCP) instead of QUIC: everything works, voice just rides TCP.

@@ -10,6 +10,9 @@
   `/api/v1/info` and permission bits. `proto/neo/v1/neo.proto` is the schema.
 - **[End-to-end encrypted audio](e2ee.md)**: the threat model, keys,
   rekeying, frame encryption, and what the server can and cannot see.
+- **[Classic Mumble clients](mumble-classic.md)**: stock Mumble clients on
+  port 64738, what works, identity, Opus normalisation, and why their audio
+  is not end-to-end encrypted.
 - [CI and the container image](ci.md): what runs on Forgejo, publishing,
   releases.
 - [Examples](examples/): a compose file.

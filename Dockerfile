@@ -99,7 +99,10 @@ WORKDIR /data
 # One port, both protocols: HTTPS (the web client, /healthz, /api/v1/info) on
 # TCP and HTTP/3 + WebTransport (control and voice) on UDP. Publish both with
 # the same number: -p 8443:8443/tcp -p 8443:8443/udp.
-EXPOSE 8443/tcp 8443/udp
+# 64738, also both protocols, is for classic Mumble clients
+# (docs/mumble-classic.md; MUMBLE_NEO_MUMBLE_CLASSIC=false turns it off):
+# -p 64738:64738/tcp -p 64738:64738/udp.
+EXPOSE 8443/tcp 8443/udp 64738/tcp 64738/udp
 
 USER 65532:65532
 

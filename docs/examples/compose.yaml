@@ -4,7 +4,8 @@
 #   1. Point voice.example.com at this host (replace it below).
 #   2. Open the firewall: 443/tcp AND 443/udp (the session, voice included,
 #      is HTTP/3 over UDP; there is no TCP fallback), and 80/tcp for the
-#      ACME HTTP-01 challenge.
+#      ACME HTTP-01 challenge. For classic Mumble clients (on by default,
+#      docs/mumble-classic.md), 64738/tcp AND 64738/udp too.
 #   3. After the first start, read the one-time admin token:
 #        docker compose logs mumble-neo | grep admin_bootstrap_token
 #
@@ -38,6 +39,10 @@ services:
       - "443:443/tcp"
       - "443:443/udp"
       - "80:80/tcp"
+      # Classic Mumble clients (MUMBLE_NEO_MUMBLE_CLASSIC=false turns them
+      # off; their audio is not end-to-end encrypted).
+      - "64738:64738/tcp"
+      - "64738:64738/udp"
     volumes:
       # neo.db (channels, ACLs, registrations, bans, avatars), the ACME
       # account and certificates. Back it up.
