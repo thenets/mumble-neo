@@ -81,6 +81,10 @@ type Config struct {
 	MaxScreenSharesPerChannel uint32 // -max-screen-shares-per-channel
 	MaxShareAudioBandwidth    uint32 // -max-share-audio-bandwidth: bits/s of share audio per share
 
+	// Classic Mumble clients (the bridge; docs/mumble-classic.md).
+	Classic       bool   // -mumble-classic: accept classic Mumble clients
+	ClassicListen string // -mumble-classic-listen: host:port for their TLS control (TCP) and voice (UDP)
+
 	// Client suggestions.
 	AllowRecording    bool // -allow-recording
 	SuggestPositional bool // -suggest-positional
@@ -124,6 +128,8 @@ func Default() Config {
 		DefaultChannel:            0,
 		RememberChannel:           true,
 		ScreenShare:               true,
+		Classic:                   true,
+		ClassicListen:             ":64738",
 		MaxVideoBandwidth:         4_000_000,
 		MaxVideoFrameBytes:        1 << 20,
 		MaxVideoWidth:             1920,
@@ -194,6 +200,8 @@ func (c *Config) RegisterFlags(fs *flag.FlagSet) {
 	uintVar(fs, &c.MaxScreenSharesPerChannel, "max-screen-shares-per-channel", "maximum concurrent screen shares in one channel")
 	uintVar(fs, &c.MaxShareAudioBandwidth, "max-share-audio-bandwidth", "maximum screen share audio bandwidth per share, bits per second")
 
+	fs.BoolVar(&c.Classic, "mumble-classic", c.Classic, "accept classic Mumble clients (their audio is decrypted by the server: not end-to-end encrypted)")
+	fs.StringVar(&c.ClassicListen, "mumble-classic-listen", c.ClassicListen, "host:port for classic Mumble clients, TCP (TLS control) and UDP (voice)")
 	fs.BoolVar(&c.AllowRecording, "allow-recording", c.AllowRecording, "allow clients to record")
 	fs.BoolVar(&c.SuggestPositional, "suggest-positional", c.SuggestPositional, "suggest clients enable positional audio")
 	fs.BoolVar(&c.SuggestPushToTalk, "suggest-push-to-talk", c.SuggestPushToTalk, "suggest clients use push-to-talk")
@@ -316,6 +324,11 @@ func (c *Config) Validate() error {
 		}
 		if c.MaxShareAudioBandwidth < 16000 {
 			bad("-max-share-audio-bandwidth %d is below the 16000 bit/s minimum", c.MaxShareAudioBandwidth)
+		}
+	}
+	if c.Classic {
+		if _, _, err := net.SplitHostPort(c.ClassicListen); err != nil {
+			bad("-mumble-classic-listen %q: %v", c.ClassicListen, err)
 		}
 	}
 	if _, err := CompileFull(c.UsernameRegex); err != nil {
