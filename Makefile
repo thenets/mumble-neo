@@ -40,6 +40,10 @@ DOCKER_BUILD = DOCKER_BUILDKIT=1 $(DOCKER) build --build-arg VERSION=$(VERSION) 
 PROTO_SRC := proto/neo/v1/neo.proto
 PB_GO     := server/internal/pb
 PB_TS     := web/src/net/proto/gen
+# Mumble's own protocol (vendored, BSD-3; proto/mumble/README.md), Go only.
+MUMBLE_PROTO  := proto/mumble
+MUMBLE_PB_GO  := server/internal/mumble/mumblepb
+MUMBLE_PB_PKG := github.com/mumble-neo/server/internal/mumble/mumblepb
 
 .DEFAULT_GOAL := help
 .PHONY: help tools proto proto-check web web-dev web-test server run dev \
@@ -67,7 +71,7 @@ web/node_modules: web/package.json web/package-lock.json
 
 # --- code generation ---------------------------------------------------------
 
-proto: web/node_modules ## Regenerate Go and TypeScript code from proto/neo/v1/neo.proto
+proto: web/node_modules ## Regenerate Go and TypeScript code from proto/neo/v1/neo.proto (and Go from proto/mumble)
 	rm -rf $(PB_GO)/*.pb.go $(PB_TS)
 	mkdir -p $(PB_GO) $(PB_TS)
 	$(PROTOC) -I proto \
@@ -75,10 +79,17 @@ proto: web/node_modules ## Regenerate Go and TypeScript code from proto/neo/v1/n
 		--plugin=protoc-gen-es=web/node_modules/.bin/protoc-gen-es \
 		--es_out=$(PB_TS) --es_opt=target=ts,import_extension=none \
 		$(PROTO_SRC)
+	rm -f $(MUMBLE_PB_GO)/*.pb.go $(MUMBLE_PB_GO)/udppb/*.pb.go
+	mkdir -p $(MUMBLE_PB_GO)/udppb
+	$(PROTOC) -I $(MUMBLE_PROTO) \
+		--go_out=$(MUMBLE_PB_GO) --go_opt=module=$(MUMBLE_PB_PKG) \
+		--go_opt=MMumble.proto=$(MUMBLE_PB_PKG) \
+		--go_opt=MMumbleUDP.proto=$(MUMBLE_PB_PKG)/udppb \
+		$(MUMBLE_PROTO)/Mumble.proto $(MUMBLE_PROTO)/MumbleUDP.proto
 
-proto-check: proto ## Fail if the committed generated code differs from neo.proto
-	@if [ -n "$$(git status --porcelain -- $(PB_GO) $(PB_TS))" ]; then \
-		git status --short -- $(PB_GO) $(PB_TS); \
+proto-check: proto ## Fail if the committed generated code differs from neo.proto or proto/mumble
+	@if [ -n "$$(git status --porcelain -- $(PB_GO) $(PB_TS) $(MUMBLE_PB_GO))" ]; then \
+		git status --short -- $(PB_GO) $(PB_TS) $(MUMBLE_PB_GO); \
 		echo "generated code is out of date: run make proto and commit"; exit 1; \
 	fi
 	@echo "generated code is up to date"
