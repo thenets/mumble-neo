@@ -38,6 +38,8 @@ import { followViewer, localShareStore, resetShares, shareStatsStore, shareSuppo
 import { toast } from '../components/Toast'
 import { identityStore, levelStore, statsStore } from './stats'
 import { talking } from './talking'
+import { presenceCue } from './presence'
+import { presenceChime } from '../components/beep'
 import { uiStore } from './ui'
 
 /** Resolve stored bindings into the VoiceTarget commands to send now. */
@@ -145,7 +147,16 @@ export function bindEngine(engine: AppEngine, kind: EngineKind = 'real'): () => 
         appliedShare.clear()
         syncing = true
       }
+      const before = appStore.get()
       dispatch({ type: 'event', event })
+      if ((event.kind === 'userState' || event.kind === 'userRemoved') && settingsStore.get().presenceSound) {
+        const cue = presenceCue(before, appStore.get())
+        try {
+          if (cue) presenceChime(cue)
+        } catch {
+          // No audio output: the member list still shows it.
+        }
+      }
       if (event.kind === 'sync') {
         syncing = false
         restoreRecording(engine)

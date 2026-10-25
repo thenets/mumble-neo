@@ -121,6 +121,8 @@ export interface Settings {
   /* Text & chat */
   sendKey: SendKey
   notifySound: boolean
+  /** A chime when someone enters or leaves your channel. */
+  presenceSound: boolean
   highlightMentions: boolean
   groupMessages: boolean
 
@@ -174,6 +176,7 @@ export const DEFAULT_SETTINGS: Settings = {
 
   sendKey: 'enter',
   notifySound: true,
+  presenceSound: true,
   highlightMentions: true,
   groupMessages: true,
 
@@ -375,6 +378,7 @@ export function coerce(raw: unknown): Settings {
 
     sendKey: oneOf(o.sendKey, ['enter', 'ctrl-enter'], d.sendKey),
     notifySound: bool(o.notifySound, d.notifySound),
+    presenceSound: bool(o.presenceSound, d.presenceSound),
     highlightMentions: bool(o.highlightMentions, d.highlightMentions),
     groupMessages: bool(o.groupMessages, d.groupMessages),
 

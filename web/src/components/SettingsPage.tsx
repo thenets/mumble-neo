@@ -656,6 +656,12 @@ function TextSection({ settings, set, touch }: CommonProps & { touch: boolean })
         checked={settings.notifySound}
         onChange={(v) => set('notifySound', v)}
       />
+      <Check
+        label="Join and leave sounds"
+        hint="A rising chime when someone enters your channel, a falling one when they leave."
+        checked={settings.presenceSound}
+        onChange={(v) => set('presenceSound', v)}
+      />
       <Check label="Highlight mentions" hint="Tints messages that mention your display name." checked={settings.highlightMentions} onChange={(v) => set('highlightMentions', v)} />
       <Check
         label="Message grouping"
