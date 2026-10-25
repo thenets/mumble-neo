@@ -22,6 +22,12 @@ const MaxPacketDuration = 120 * time.Millisecond
 // TOC byte included. Real encoders stay far below it (510 kbit/s).
 const MaxPacketBytes = 1275
 
+// FrameDuration is the duration of each frame in a packet whose table of
+// contents byte is toc (RFC 6716 table 2): 2.5 ms up to 60 ms.
+func FrameDuration(toc byte) time.Duration {
+	return time.Duration(frameTenths[toc>>3]) * 100 * time.Microsecond
+}
+
 // Duration is the exact audio duration of an Opus packet, read from its table
 // of contents (RFC 6716 section 3.1) without decoding anything.
 //
@@ -35,7 +41,7 @@ func Duration(packet []byte) (time.Duration, error) {
 		return 0, ErrEmpty
 	}
 	toc := packet[0]
-	per := time.Duration(frameTenths[toc>>3]) * 100 * time.Microsecond
+	per := FrameDuration(toc)
 
 	var frames int
 	switch toc & 0x3 {
