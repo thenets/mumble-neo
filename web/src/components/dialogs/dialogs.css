@@ -566,6 +566,16 @@
   background: #eef1f5;
 }
 
+.dlg-tag.is-warn {
+  border-color: var(--v-light-info-border);
+  background: var(--v-light-info-bg);
+  color: var(--v-warn);
+}
+
+.dlg-classic-where {
+  color: var(--v-light-text-label);
+}
+
 .dlg-tag.is-accent {
   border-color: #84acdd;
   background: linear-gradient(#f1f8fd, #d5effc);

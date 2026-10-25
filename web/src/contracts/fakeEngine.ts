@@ -16,6 +16,9 @@
 // moving test pattern drawn from the main thread, plus shareStats once a
 // second. setShareVolume is only recorded (shareState() reads it back).
 //
+// Frank, in Gaming, is a classic Mumble client (User.bridged), so the
+// Classic badge and the not-end-to-end-encrypted warning can be seen there.
+//
 // Use: new FakeEngine() in the app (?fake=1), or new FakeEngine({ script:
 // false, setTimeout: fake, ... }) in tests.
 
@@ -175,6 +178,9 @@ export function fakeUsers(selfName: string): User[] {
     user(3, 'Bob', 1, { selfMute: true }),
     user(4, 'Carol', 2, { userId: 2, prioritySpeaker: true, screenShare: fakeShare(102, false, 1920, 1080) }),
     user(5, 'Dave', 3, { selfDeaf: true, selfMute: true }),
+    // A classic Mumble client behind the server's bridge: Gaming (and Music,
+    // linked to it) are not end-to-end encrypted while he is there.
+    user(6, 'Frank', 2, { bridged: true }),
   ]
 }
 

@@ -172,6 +172,7 @@ export function useServerMenu(): MenuEntry[] {
     ...toEntries(serverItems(engine)),
     { kind: 'separator' },
     { label: 'Identity and linked browsers…', onSelect: () => openDialog({ kind: 'identity' }) },
+    { label: 'Encryption details…', onSelect: () => openDialog({ kind: 'encryption' }) },
     { label: 'Edit comment…', onSelect: () => openDialog({ kind: 'comment' }) },
     { label: 'Change avatar…', onSelect: () => openDialog({ kind: 'avatar' }) },
     { kind: 'separator' },

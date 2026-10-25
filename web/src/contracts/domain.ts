@@ -68,6 +68,13 @@ export interface User {
   avatarHash?: Uint8Array
   /** Lowercase hex SHA-256 of the identity SPKI. */
   fingerprint?: string
+  /**
+   * A classic Mumble client connected through the server's bridge
+   * (UserState.bridged): the server encrypts and decrypts its audio, so what
+   * it says and hears is not end-to-end encrypted (docs/e2ee.md section 1).
+   * Absent for neo clients; never changes for a session.
+   */
+  bridged?: boolean
   /** Channels this user listens to. */
   listening: ChannelId[]
   /** Per-channel listener volume (only known for yourself). */

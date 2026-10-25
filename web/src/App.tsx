@@ -22,6 +22,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { probeCompat, type CompatReport } from './compat/probe'
 import { ChannelTree } from './components/ChannelTree'
 import { ChatPanel } from './components/ChatPanel'
+import { ClassicWarning } from './components/Classic'
 import { ConnectionBanner, ListenOnlyBanner } from './components/ConnectionBanner'
 import { ContextMenu } from './components/ContextMenu'
 import { DialogHost } from './components/DialogHost'
@@ -299,6 +300,7 @@ function Shell({ listenOnly }: { listenOnly: boolean }) {
     <>
       <ConnectionBanner />
       <UpdateNotice />
+      <ClassicWarning />
       {listenOnly && !listenOnlyDismissed ? <ListenOnlyBanner onDismiss={() => setListenOnlyDismissed(true)} /> : null}
     </>
   )

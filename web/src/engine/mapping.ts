@@ -258,6 +258,8 @@ export function userDelta(u: pb.UserState): UserDelta {
   if (u.commentHash !== undefined) d.commentHash = new Uint8Array(u.commentHash)
   if (u.avatarHash !== undefined) d.avatarHash = new Uint8Array(u.avatarHash)
   if (u.fingerprint !== undefined) d.fingerprint = u.fingerprint
+  // Set on the join (never in a later delta); only true is kept.
+  if (u.bridged) d.bridged = true
   if (u.listening.length > 0) d.listening = [...u.listening]
   if (u.listeningAdd.length > 0) d.listeningAdd = [...u.listeningAdd]
   if (u.listeningRemove.length > 0) d.listeningRemove = [...u.listeningRemove]
@@ -290,6 +292,7 @@ export function userFull(u: pb.UserState): User {
   const ah = bytes(u.avatarHash)
   if (ah) user.avatarHash = ah
   if (u.fingerprint !== undefined) user.fingerprint = u.fingerprint
+  if (u.bridged) user.bridged = true
   const lv = listeningVolume(u.listeningVolume)
   if (lv) user.listeningVolume = lv
   if (u.pluginIdentity !== undefined && u.pluginIdentity !== '') user.pluginIdentity = u.pluginIdentity

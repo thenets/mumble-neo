@@ -17,6 +17,7 @@ import {
   serverEvent,
   syncEvent,
   toClientMessage,
+  userFull,
 } from './mapping'
 
 /** Encode as the session would, decode as the server would. */
@@ -193,6 +194,15 @@ describe('ServerMessage -> ServerEvent', () => {
       session: 7, name: 'me', channel: 1, mute: false, deaf: false, suppress: false, selfMute: false, selfDeaf: false,
       prioritySpeaker: false, recording: false, screenShare: null, listening: [2],
     })
+  })
+
+  it('keeps UserState.bridged only when true, in the snapshot and the join', () => {
+    const us = (bridged: boolean) => server({ msg: { case: 'userState', value: { session: 8, name: 'm', channelId: 1, bridged } } })
+    expect(userFull(us(true).msg.value as never).bridged).toBe(true)
+    expect('bridged' in userFull(us(false).msg.value as never)).toBe(false)
+    expect(serverEvent(us(true))).toMatchObject({ kind: 'userState', user: { session: 8, bridged: true } })
+    const plain = serverEvent(us(false)) as { user: object }
+    expect('bridged' in plain.user).toBe(false)
   })
 })
 

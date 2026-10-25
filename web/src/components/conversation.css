@@ -139,6 +139,25 @@
   flex: none;
 }
 
+.conv-info__icon {
+  flex: none;
+  display: inline-flex;
+}
+
+/* Not end-to-end encrypted: the information bar with an amber edge and padlock. */
+.conv-info--classic {
+  border-left: 4px solid var(--v-warn-on-dark);
+  padding-left: 8px;
+}
+
+.conv-info--classic .conv-info__icon {
+  color: var(--v-warn);
+}
+
+.conv-info__who {
+  color: var(--v-light-text-secondary);
+}
+
 .conv-info__close {
   --v-btn-icon-size: 22px;
 }
@@ -471,6 +490,22 @@ button.conv-conn:focus-visible {
 .conv-tag.is-own {
   border-color: var(--v-danger-on-dark);
   color: var(--v-danger-on-dark);
+}
+
+/* A classic Mumble client (not end-to-end encrypted): amber, an open padlock. */
+.conv-classic {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding-left: 3px;
+  border-color: var(--v-warn-on-dark);
+  background: rgb(240 184 74 / 0.12);
+  color: var(--v-warn-on-dark);
+  cursor: help;
+}
+
+.conv-classic .icon {
+  flex: none;
 }
 
 /* ═══════════════════════════════════════════════════════════ Avatars ══ */

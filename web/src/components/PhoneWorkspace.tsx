@@ -28,6 +28,7 @@ import { leave } from '../state/joinMemory'
 import { setRecording } from '../state/recording'
 import { shallowArray } from '../state/store'
 import { useTalking } from '../state/talking'
+import { CLASSIC_TOOLTIP } from '../state/classic'
 import { compareUsers } from '../state/tree'
 import { selectUser, setUi, useUi } from '../state/ui'
 import { AUTO_ENHANCE_KEY } from '../settings/autoEnhance'
@@ -39,6 +40,7 @@ import { ChannelTree } from './ChannelTree'
 import { ChatPanel } from './ChatPanel'
 import { useServerMenu, useWhisperMenu, whisperLabel } from './CommandBar'
 import { Glyph } from './convIcons'
+import { Icon } from './icons'
 import { useEscape } from './Drawer'
 import { memberStatus, MemberList } from './MemberList'
 import { ensurePermissions, userMenu } from './menus'
@@ -298,7 +300,7 @@ const StripTile = memo(function StripTile({ user, own }: { user: User; own: bool
       type="button"
       data-strip-session={user.session}
       aria-pressed={selected}
-      aria-label={`${user.name}${own ? ' (you)' : ''}: ${memberStatus(user, speaking, false)}`}
+      aria-label={`${user.name}${own ? ' (you)' : ''}: ${memberStatus(user, speaking, false)}${user.bridged ? ' · classic Mumble client, not end-to-end encrypted' : ''}`}
       title={user.comment || user.name}
       onClick={() => selectUser(user.session)}
       onContextMenu={(e) => menu(e)}
@@ -315,6 +317,11 @@ const StripTile = memo(function StripTile({ user, own }: { user: User; own: bool
         {silenced ? (
           <span className="phone-tile__muted" aria-hidden="true">
             <Glyph name={deaf ? 'headphones-off' : 'mic-off'} size={12} />
+          </span>
+        ) : null}
+        {user.bridged ? (
+          <span className="phone-tile__classic" data-classic-badge={user.session} title={CLASSIC_TOOLTIP} aria-hidden="true">
+            <Icon name="unlock" size={11} />
           </span>
         ) : null}
       </span>

@@ -180,6 +180,29 @@
   color: #ff6a55;
 }
 
+/* The not-end-to-end-encrypted bar's Details… is a touch target. */
+.phone-notices .conv-info--classic .v-btn {
+  min-height: 44px;
+}
+
+/* A classic Mumble client: an amber open padlock at the tile's bottom left. */
+.phone-tile__classic {
+  position: absolute;
+  bottom: -6px;
+  left: -6px;
+  z-index: 1;
+  box-sizing: border-box;
+  width: 20px;
+  height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #000;
+  border-radius: 50%;
+  background: var(--v-warn-on-dark);
+  color: #1b1200;
+}
+
 .phone-tile__name {
   max-width: 60px;
   box-sizing: border-box;

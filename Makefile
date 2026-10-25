@@ -21,6 +21,8 @@ DIALOGS_LAB_PORT ?= 5291
 VISTA_LAB_PORT ?= 5293
 # Vite's port for `make screenshare-ui`.
 SCREENSHARE_UI_PORT ?= 5321
+# Vite's port for `make classic-ui`.
+CLASSIC_UI_PORT ?= 5325
 
 # Container image. CI overrides TAGS, VERSION and PLATFORMS; see
 # .forgejo/workflows/ci.yaml.
@@ -244,3 +246,10 @@ screenshare-ui: web/node_modules ## Screen sharing UI check against the fake eng
 		trap 'kill $$vite 2>/dev/null' EXIT; \
 		for i in $$(seq 100); do curl -sf -o /dev/null http://127.0.0.1:$(SCREENSHARE_UI_PORT)/ && break; sleep 0.2; done; \
 		LAB_URL=http://127.0.0.1:$(SCREENSHARE_UI_PORT)/ SHOTS="$${SHOTS:-$$(mktemp -d)}" node screenshare-ui-test.mjs; }
+
+.PHONY: classic-ui
+classic-ui: web/node_modules ## Classic Mumble client UI check against the fake engine: Classic badge, not-E2EE warning, encryption details, tiers
+	@cd web && { ./node_modules/.bin/vite --host 0.0.0.0 --port $(CLASSIC_UI_PORT) --strictPort >/dev/null 2>&1 & vite=$$!; \
+		trap 'kill $$vite 2>/dev/null' EXIT; \
+		for i in $$(seq 100); do curl -sf -o /dev/null http://127.0.0.1:$(CLASSIC_UI_PORT)/ && break; sleep 0.2; done; \
+		LAB_URL=http://127.0.0.1:$(CLASSIC_UI_PORT)/ SHOTS="$${SHOTS:-$$(mktemp -d)}" node classic-ui-test.mjs; }

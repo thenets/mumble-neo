@@ -5,6 +5,7 @@
 
 import { useState, type ReactNode } from 'react'
 import type { PingStats, SessionId, UserStats } from '../../contracts/domain'
+import { CLASSIC_TOOLTIP } from '../../state/classic'
 import { Modal } from '../Modal'
 import { useEngine } from './engineContext'
 import { describeError } from './resultText'
@@ -61,6 +62,12 @@ export function UserInfoDialog({ session, onClose }: { session: SessionId; onClo
       }
     >
       {!user && <Notice tone="warn">{name} has left the server.</Notice>}
+      {user?.bridged && (
+        <Notice tone="warn">
+          <strong>Classic Mumble client.</strong> {CLASSIC_TOOLTIP} The server’s bridge does their end-to-end encryption, so nothing said where they
+          can hear it is end-to-end encrypted.
+        </Notice>
+      )}
       {error && <Notice tone="warn">{error}</Notice>}
       {flags.length > 0 && (
         <p className="dlg-tags">
