@@ -18,6 +18,10 @@
  *      joined without one tries once and the form asks for it; one that
  *      joined with a password it did not remember is asked without a try;
  *      once remembered, a reload joins by itself.
+ *   8. On a short phone (360x640) the form scrolls only as far as its last
+ *      line, and Encryption details, opened from the bottom of that scroll,
+ *      fills the bottom of the screen: nothing above or below it is cut off
+ *      or left as a gap.
  *
  * E2E_SHOTS=<dir> saves the "Connecting to …" state (desktop and phone).
  *
@@ -115,6 +119,35 @@ async function main() {
     await p.page.waitForSelector('#server-address')
     const v = await p.page.inputValue('#server-address')
     h.check('?address= prefills the address field', v === 'example.test:8443', `got "${v}"`)
+    await p.close()
+  }
+
+  // 8.
+  {
+    const p = await h.open({ name: 'shortphone' })
+    await p.page.setViewportSize({ width: 360, height: 640 })
+    await p.page.waitForSelector('.join-phone #display-name')
+    const room = await p.page.evaluate(() => {
+      const s = document.querySelector('.join-phone')
+      const form = s.querySelector('.join-pform').getBoundingClientRect()
+      const pad = parseFloat(getComputedStyle(s).paddingBottom)
+      return { blank: Math.round(s.scrollHeight - (form.bottom - s.getBoundingClientRect().top + s.scrollTop) - pad), scroll: s.scrollHeight }
+    })
+    h.check('a short phone scrolls no further than the form', room.blank <= 1, `${room.blank}px of blank scroll below it`)
+    await p.page.locator('.join-phone').evaluate((e) => e.scrollTo(0, e.scrollHeight))
+    await p.page.getByRole('button', { name: 'Encryption details' }).click()
+    await p.page.waitForFunction(() => {
+      const r = document.querySelector('.join-psheet.is-open')?.getBoundingClientRect()
+      return r && Math.abs(r.bottom - innerHeight) < 1
+    }, null, { timeout: 2000 }).catch(() => undefined)
+    const sheet = await p.page.evaluate(() => {
+      const r = document.querySelector('.join-psheet').getBoundingClientRect()
+      const scrim = document.querySelector('.join-scrim').getBoundingClientRect()
+      return { top: Math.round(r.top), bottom: Math.round(r.bottom), scrimTop: Math.round(scrim.top), scrimBottom: Math.round(scrim.bottom), vh: innerHeight }
+    })
+    h.check('…Encryption details, opened down there, sits on the bottom of the screen', sheet.bottom === sheet.vh && sheet.top >= 0, JSON.stringify(sheet))
+    h.check('…and its scrim covers the whole screen', sheet.scrimTop <= 0 && sheet.scrimBottom >= sheet.vh, JSON.stringify(sheet))
+    if (SHOTS) await p.page.screenshot({ path: join(SHOTS, 'encryption-short-phone.png') })
     await p.close()
   }
 

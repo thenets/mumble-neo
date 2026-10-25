@@ -597,6 +597,14 @@
 
 /* ── The encryption details bottom sheet ── */
 
+/* Fixed, not absolute: .join-phone scrolls, and an absolute sheet would ride
+   with the form (opened at the bottom of a scroll, it lands above a gap) and,
+   slid out of sight while closed, would add its height as blank scroll. */
+.join-scrim,
+.join-psheet {
+  position: fixed;
+}
+
 .join-psheet {
   max-height: 82%;
   padding-bottom: calc(26px + env(safe-area-inset-bottom));
