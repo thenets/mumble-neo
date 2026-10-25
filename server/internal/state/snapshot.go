@@ -99,6 +99,7 @@ func (a *Actor) userStateFull(c *client, viewer *client) *pb.UserState {
 		UserId:          proto.Uint32(uint32(c.userID)),
 		ScreenShare:     c.shareInfo(),
 		E2EeKey:         c.e2eeKey,
+		Bridged:         proto.Bool(c.bridged),
 	}
 	if !c.commentHash.IsZero() {
 		us.CommentHash = c.commentHash[:]

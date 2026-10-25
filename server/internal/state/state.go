@@ -100,6 +100,11 @@ type Join struct {
 	// (identity_spki filled in), published in the session's UserState.
 	E2eeKey *pb.E2EeKey
 	Addr    netip.Addr
+	// Bridged marks a classic Mumble client connected through the server's
+	// bridge (transport.IsBridged), published as UserState.bridged. The
+	// session layer sets it from the transport session, never from a
+	// client message.
+	Bridged bool
 	// Done receives exactly one JoinResult (buffered by the sender).
 	Done chan<- JoinResult
 }

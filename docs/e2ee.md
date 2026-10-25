@@ -104,6 +104,21 @@ reviews found and what was decided.
 - **Text chat, comments, avatars, screen share video** are not end-to-end
   encrypted by this design.
 - **Endpoint compromise** (malware, XSS in the client) is out of scope.
+- **Classic Mumble clients.** A stock Mumble client cannot do any of this,
+  so it connects through a bridge inside the server, which does end-to-end
+  encryption on its behalf: the bridge holds that user's agreement key and
+  sender keys and decrypts and encrypts their audio in the server process.
+  Audio **to or from a classic user** is therefore readable by the server,
+  and so is every stream whose audience includes one: with a classic user
+  in your channel (or listening to it, linked to it, or in your whisper
+  target), the server can hear what you say there. Audio among neo clients
+  only, in audiences without a classic user, stays end-to-end encrypted.
+  The server marks those sessions (`UserState.bridged`), and the web client
+  shows a "Classic" badge on the user, a warning on the channel when one is
+  in your audience or among the people you hear, and the bridged users in
+  the encryption details. An honest server's flag is what that warning
+  rests on: a malicious server can hide it, but it can already add ghosts
+  (above). The admin can turn classic clients off (`-mumble-classic=false`).
 
 ## 2. Keys
 
@@ -355,6 +370,13 @@ group filters only ever shrink the server's set.
 
 Recipients are always other sessions; the sender never wraps for itself.
 
+Bridged sessions (classic Mumble clients, `UserState.bridged`, section 1)
+are ordinary recipients: their agreement key is signed by the identity the
+roster shows like anyone's, so senders wrap for them by the same rules. That
+key, and the sender keys it unwraps, are held by the server's bridge, so the
+server can read every stream whose audience contains one. Clients do not
+leave them out (that would silence the classic user); they warn instead.
+
 ### 4.1 Stream 0 (target 0)
 
 Your channel `C` and its transitive link closure `L(C)` (links are
@@ -517,6 +539,14 @@ counters only (section 9).
   1299 bytes) and the position becomes 28 opaque bytes (`wire.PositionSize`,
   `MaxRelayBody`, the share audio relay's buffer). Nothing else on the
   server reads audio (`voicestats` reads only `seq`).
+
+- Bridged sessions: the classic Mumble bridge serves each classic client as
+  an ordinary session over an in-memory transport session that implements
+  `transport.Bridged`; the session layer passes that to the state actor as
+  `Join.Bridged`, which publishes it as `UserState.bridged` (snapshot and
+  join, never settable by a client message). To the router, the state actor
+  and the other clients, the bridge is a key recipient and sender like any
+  other; it simply holds its keys in the server process.
 
 ### 6.3 Go test client
 

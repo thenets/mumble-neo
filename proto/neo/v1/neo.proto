@@ -533,6 +533,12 @@ message UserState {
   // The session's end-to-end encryption agreement key (docs/e2ee.md). Set in
   // the snapshot and when the user joins; never changes for a session.
   optional E2eeKey e2ee_key = 23;
+  // This session is a classic Mumble client connected through the server's
+  // bridge: the server decrypts and encrypts its audio on its behalf, so
+  // audio to or from it is not end-to-end encrypted (docs/e2ee.md section
+  // 1). Set by the server only, in the snapshot and when the user joins;
+  // never changes for a session.
+  optional bool bridged = 24;
 }
 
 // ScreenShareInfo describes a live screen share.

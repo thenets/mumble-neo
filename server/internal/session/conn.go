@@ -431,8 +431,9 @@ func (c *conn) handshake(r *wire.Reader, start time.Time) (model.SessionID, *pb.
 			Signature:    slices.Clone(ek.Signature),
 			IdentitySpki: slices.Clone(auth.PublicKeySpki),
 		},
-		Addr: c.s.RemoteAddr().Addr().Unmap(),
-		Done: done,
+		Addr:    c.s.RemoteAddr().Addr().Unmap(),
+		Bridged: transport.IsBridged(c.s),
+		Done:    done,
 	}
 	if err := c.m.actor.Submit(c.ctx, join); err != nil {
 		c.Close(wire.RemoveCode(pb.RemoveReason_REMOVE_REASON_SHUTDOWN), "server shutting down")
