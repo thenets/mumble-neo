@@ -1,4 +1,4 @@
-package bridge
+package bridge_test
 
 import (
 	"context"
@@ -15,13 +15,14 @@ import (
 	"github.com/mumble-neo/server/internal/config"
 	"github.com/mumble-neo/server/internal/e2ee"
 	"github.com/mumble-neo/server/internal/identity"
+	"github.com/mumble-neo/server/internal/mumble/bridge"
 	"github.com/mumble-neo/server/internal/neotest"
 	"github.com/mumble-neo/server/internal/pb"
 	"github.com/mumble-neo/server/internal/transport"
 )
 
 // testNeo opens a bridge-side neo session to s through a pipe.
-func testNeo(t *testing.T, s *neotest.Server, name string) (*neoConn, []*pb.ServerMessage, error) {
+func testNeo(t *testing.T, s *neotest.Server, name string) (*bridge.NeoConn, []*pb.ServerMessage, error) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -45,7 +46,7 @@ func testNeo(t *testing.T, s *neotest.Server, name string) (*neoConn, []*pb.Serv
 	t.Cleanup(func() { _ = cli.CloseWithError(0, "") })
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	return dialNeo(ctx, cli, neoOptions{
+	return bridge.DialNeo(ctx, cli, bridge.NeoOptions{
 		Key: key, SPKI: spki, Authority: authority, Name: name,
 		ClientName: "Mumble", ClientVersion: "1.5.735",
 		E2eeKey: func(serverID []byte) (*pb.E2EeKey, error) {
@@ -65,8 +66,8 @@ func TestDialNeoThroughPipe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.hello == nil || len(c.hello.ServerId) != 16 {
-		t.Fatalf("ServerHello %v", c.hello)
+	if c.Hello() == nil || len(c.Hello().ServerId) != 16 {
+		t.Fatalf("ServerHello %v", c.Hello())
 	}
 	if sync[len(sync)-1].GetServerSync() == nil {
 		t.Fatal("sync does not end with ServerSync")
@@ -92,7 +93,7 @@ func TestDialNeoThroughPipe(t *testing.T) {
 func TestDialNeoRejected(t *testing.T) {
 	s := neotest.Start(t, neotest.Options{Memory: true, Configure: func(c *config.Config) { c.ServerPassword = "secret" }})
 	_, _, err := testNeo(t, s, "zed")
-	var rj *RejectError
+	var rj *bridge.RejectError
 	if !errors.As(err, &rj) || rj.Reject.Reason != pb.RejectReason_REJECT_REASON_WRONG_SERVER_PASSWORD {
 		t.Fatalf("err = %v, want a RejectError", err)
 	}

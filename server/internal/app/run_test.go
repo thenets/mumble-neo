@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/mumble-neo/server/internal/config"
+	"github.com/mumble-neo/server/internal/mumble/classictest"
 	"github.com/mumble-neo/server/internal/neoclient"
 	"github.com/mumble-neo/server/internal/pb"
 	"github.com/mumble-neo/server/internal/web"
@@ -28,6 +30,8 @@ func startRun(t *testing.T) (Listening, func() error) {
 	c.DataDir = t.TempDir()
 	c.ServerName = "run test"
 	c.ServerPassword = "secret"
+	// The classic Mumble gateway on a free port, never the shared 64738.
+	c.ClassicListen = "127.0.0.1:0"
 	ctx, cancel := context.WithCancel(context.Background())
 	ready := make(chan Listening, 1)
 	done := make(chan error, 1)
@@ -135,6 +139,40 @@ func TestRunServesInfoHealthAndWebTransport(t *testing.T) {
 	}
 	if _, err := client.Get(base + "/healthz"); err == nil {
 		t.Error("server still answering after shutdown")
+	}
+}
+
+// The classic Mumble gateway runs with the server: it serves the HTTPS
+// listener's certificate (the long-lived one, not the rotating QUIC one)
+// and admits a classic client through to the session backend.
+func TestRunServesClassicMumble(t *testing.T) {
+	l, _ := startRun(t)
+	if l.Classic == nil {
+		t.Fatal("no classic gateway address")
+	}
+	conn, err := tls.Dial("tcp", l.Classic.String(), &tls.Config{InsecureSkipVerify: true}) //nolint:gosec // self-signed
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := conn.ConnectionState().PeerCertificates[0].Raw
+	conn.Close()
+	want, err := l.TCPCerts.GetCertificate(&tls.ClientHelloInfo{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want.Certificate[0]) {
+		t.Fatal("the classic gateway does not serve the HTTPS certificate")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c, err := classictest.Dial(ctx, classictest.Config{Addr: l.Classic.String(), Username: "classic", Password: "secret"})
+	if err != nil {
+		t.Fatalf("classic join: %v", err)
+	}
+	defer c.Close()
+	if c.Session() == 0 {
+		t.Fatal("no session")
 	}
 }
 

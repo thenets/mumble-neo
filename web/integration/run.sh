@@ -83,13 +83,15 @@ voicetap="$workdir/voice-tap"
 
 # The control script. Written out rather than a shell function so a node suite
 # can call it (reconnect-e2e stops and restarts the server mid-call).
+# The classic Mumble gateway stays off (-mumble-classic=false): its fixed
+# default port, 64738, would collide between suites running side by side.
 ctl="$workdir/ctl.sh"
 cat >"$ctl" <<EOF
 #!/usr/bin/env bash
 set -uo pipefail
 pidfile="$pidfile"
 start() {
-	NEO_E2E_VOICE_TAP="$voicetap" "$binary" -listen "0.0.0.0:$port" -data-dir "$workdir/data" -log-level info ${E2E_SERVER_ARGS:-} "\$@" >>"$serverlog" 2>&1 &
+	NEO_E2E_VOICE_TAP="$voicetap" "$binary" -listen "0.0.0.0:$port" -data-dir "$workdir/data" -log-level info -mumble-classic=false ${E2E_SERVER_ARGS:-} "\$@" >>"$serverlog" 2>&1 &
 	echo \$! >"\$pidfile"
 	for _ in \$(seq 1 100); do
 		curl -fsSk "https://127.0.0.1:$port/healthz" >/dev/null 2>&1 && return 0
