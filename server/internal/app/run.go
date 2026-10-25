@@ -24,6 +24,7 @@ import (
 
 	"github.com/mumble-neo/server/internal/certs"
 	"github.com/mumble-neo/server/internal/config"
+	"github.com/mumble-neo/server/internal/mumble/bridge"
 	"github.com/mumble-neo/server/internal/transport"
 	"github.com/mumble-neo/server/internal/web"
 	webdist "github.com/mumble-neo/server/web"
@@ -42,6 +43,9 @@ type RunOptions struct {
 	// Transport, if set, adjusts the WebTransport server's options before
 	// it starts (tests: a short QUIC idle timeout, no per-IP CONNECT limit).
 	Transport func(*transport.Options)
+	// Classic, if set, adjusts the classic Mumble gateway's options before
+	// it starts (tests: no per-IP connection limit).
+	Classic func(*bridge.Options)
 }
 
 // Listening describes a running server (for Ready).
@@ -56,6 +60,9 @@ type Listening struct {
 	// Backend is what the BackendFactory returned (tests reach the session
 	// manager through it, e.g. for the admin bootstrap token).
 	Backend Backend
+	// Classic is the classic Mumble gateway's address (TCP and UDP, the
+	// same port); nil when -mumble-classic is off.
+	Classic net.Addr
 }
 
 const shutdownTimeout = 5 * time.Second
@@ -83,13 +90,22 @@ func Run(ctx context.Context, cfg config.Config, newBackend BackendFactory, ro R
 	}
 
 	// Listen before building the backend so a busy port fails fast.
-	tcpLn, udpConn, err := listenBoth(cfg.Listen)
+	tcpLn, udpConn, err := listenBoth("-listen", cfg.Listen)
 	if err != nil {
 		return err
 	}
 	defer tcpLn.Close()
 	defer udpConn.Close()
 	port := tcpLn.Addr().(*net.TCPAddr).Port
+	var classicLn net.Listener
+	var classicUDP *net.UDPConn
+	if cfg.Classic {
+		if classicLn, classicUDP, err = listenBoth("-mumble-classic-listen", cfg.ClassicListen); err != nil {
+			return err
+		}
+		defer classicLn.Close()
+		defer classicUDP.Close()
+	}
 
 	// The backend outlives ctx: it must keep running while the transport
 	// closes the sessions at shutdown.
@@ -179,9 +195,19 @@ func Run(ctx context.Context, cfg config.Config, newBackend BackendFactory, ro R
 		ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelDebug),
 	}
 
-	errc := make(chan error, 3)
+	var gw *bridge.Gateway
+	if cfg.Classic {
+		if gw, err = newClassicGateway(cfg, backend, tcpCerts, sessions, log, ro); err != nil {
+			return err
+		}
+	}
+
+	errc := make(chan error, 4)
 	go func() { errc <- serveErr("https", httpSrv.ServeTLS(tcpLn, "", "")) }()
 	go func() { errc <- serveErr("http/3", tsrv.Serve(udpConn)) }()
+	if gw != nil {
+		go func() { errc <- serveErr("mumble classic", gw.Serve(classicLn, classicUDP)) }()
+	}
 
 	var acmeHTTP *http.Server
 	if acmeSrc != nil && ro.ACMEHTTPListen != "" {
@@ -190,8 +216,14 @@ func Run(ctx context.Context, cfg config.Config, newBackend BackendFactory, ro R
 	}
 
 	logListening(log, cfg, port)
+	l := Listening{TCP: tcpLn.Addr(), UDP: udpConn.LocalAddr(), QUICCerts: quicCerts, TCPCerts: tcpCerts, Backend: backend}
+	if gw != nil {
+		l.Classic = classicLn.Addr()
+		log.Warn("classic Mumble clients accepted: their audio, and the audio of every channel they are in, is decrypted by this server (not end-to-end encrypted); -mumble-classic=false turns them off",
+			"listen", cfg.ClassicListen, "port", classicLn.Addr().(*net.TCPAddr).Port)
+	}
 	if ro.Ready != nil {
-		ro.Ready(Listening{TCP: tcpLn.Addr(), UDP: udpConn.LocalAddr(), QUICCerts: quicCerts, TCPCerts: tcpCerts, Backend: backend})
+		ro.Ready(l)
 	}
 
 	var runErr error
@@ -204,6 +236,11 @@ func Run(ctx context.Context, cfg config.Config, newBackend BackendFactory, ro R
 
 	sctx, scancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer scancel()
+	if gw != nil {
+		if err := gw.Shutdown(sctx); err != nil {
+			log.Warn("mumble classic shutdown", "err", err)
+		}
+	}
 	if err := tsrv.Shutdown(sctx); err != nil {
 		log.Warn("http/3 shutdown", "err", err)
 	}
@@ -280,10 +317,10 @@ func setupCerts(ctx context.Context, cfg config.Config, log *slog.Logger) (tcp, 
 
 // listenBoth binds TCP and UDP on the same port. With port 0 it retries until
 // the kernel's TCP pick is also free for UDP.
-func listenBoth(addr string) (net.Listener, *net.UDPConn, error) {
+func listenBoth(flag, addr string) (net.Listener, *net.UDPConn, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
-		return nil, nil, fmt.Errorf("-listen %q: %w", addr, err)
+		return nil, nil, fmt.Errorf("%s %q: %w", flag, addr, err)
 	}
 	for attempt := 0; ; attempt++ {
 		tcpLn, err := net.Listen("tcp", addr)

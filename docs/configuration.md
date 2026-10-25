@@ -123,6 +123,17 @@ Sent to clients in `ServerConfig`.
 | `-suggest-positional` | `MUMBLE_NEO_SUGGEST_POSITIONAL` | `false` | Suggest positional audio. |
 | `-suggest-push-to-talk` | `MUMBLE_NEO_SUGGEST_PUSH_TO_TALK` | `false` | Suggest push-to-talk. |
 
+## Classic Mumble clients
+
+Stock Mumble clients connect through a gateway inside the server; their
+audio is decrypted by the server, so it is not end-to-end encrypted. See
+[mumble-classic.md](mumble-classic.md).
+
+| Flag | Environment | Default | Meaning |
+|---|---|---|---|
+| `-mumble-classic` | `MUMBLE_NEO_MUMBLE_CLASSIC` | `true` | Accept classic Mumble clients (1.3 to 1.5). `false` closes the port. |
+| `-mumble-classic-listen` | `MUMBLE_NEO_MUMBLE_CLASSIC_LISTEN` | `:64738` | host:port for them: TLS control (TCP) **and** voice (UDP), the same number. Uses the HTTPS listener's certificate. |
+
 ## Logging and development
 
 | Flag | Environment | Default | Meaning |

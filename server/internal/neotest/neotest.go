@@ -36,6 +36,7 @@ import (
 
 	"github.com/mumble-neo/server/internal/app"
 	"github.com/mumble-neo/server/internal/config"
+	"github.com/mumble-neo/server/internal/mumble/bridge"
 	"github.com/mumble-neo/server/internal/neoclient"
 	"github.com/mumble-neo/server/internal/netimpair"
 	"github.com/mumble-neo/server/internal/session"
@@ -69,6 +70,10 @@ type Options struct {
 	// LogLevel is the server log level written to the test log (default
 	// warn; NEOTEST_LOG=debug|info|warn|error overrides).
 	LogLevel slog.Level
+	// Classic turns on the classic Mumble gateway, on its own random
+	// 127.0.0.1 port (ClassicAddr). Off by default, so tests never bind
+	// the production default :64738 and collide with each other.
+	Classic bool
 }
 
 // Server is a running test server.
@@ -94,6 +99,9 @@ type Server struct {
 	AdminToken string
 	// DataDir is the server's data directory (kept across Restart).
 	DataDir string
+	// ClassicAddr is the classic Mumble gateway's 127.0.0.1:port (TCP and
+	// UDP), with Options.Classic; kept across Restart when the port is free.
+	ClassicAddr string
 
 	opts   Options
 	memory *memstore.Store
@@ -149,6 +157,11 @@ func (s *Server) start(listen string) error {
 	}
 	cfg.Listen = listen
 	cfg.DataDir = s.DataDir
+	cfg.Classic = s.opts.Classic
+	cfg.ClassicListen = "127.0.0.1:0"
+	if s.ClassicAddr != "" {
+		cfg.ClassicListen = s.ClassicAddr
+	}
 
 	factory := app.NewSessionBackend
 	if s.memory != nil {
@@ -181,6 +194,8 @@ func (s *Server) start(listen string) error {
 					s.opts.Transport(o)
 				}
 			},
+			// Every classic test client dials from 127.0.0.1 too.
+			Classic: func(o *bridge.Options) { o.ConnectRate, o.ConnectBurst = 1e6, 1e6 },
 		})
 	}()
 	var l app.Listening
@@ -198,6 +213,9 @@ func (s *Server) start(listen string) error {
 	defer s.mu.Unlock()
 	s.cfg, s.backend, s.cancel, s.done, s.running = cfg, l.Backend, cancel, done, true
 	s.Addr = l.TCP.String()
+	if l.Classic != nil {
+		s.ClassicAddr = l.Classic.String()
+	}
 	s.BaseURL = "https://" + s.Addr
 	s.URL = s.BaseURL + "/neo/v1"
 	s.RelayURL = "wss://" + s.Addr + "/neo/v1/ws"
