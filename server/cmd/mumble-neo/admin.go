@@ -33,7 +33,10 @@ const adminUsage = `usage:
       register the identity (as NAME, when it is not registered yet) and add
       it to the root channel's admin group
   mumble-neo admin users [-data-dir DIR]
-      list registered users`
+      list registered users
+  mumble-neo admin channel <name> [-parent ID] [-data-dir DIR]
+      create a permanent channel (under root unless -parent), e.g. to carry
+      over a murmur's channels; prints its id. Stop the server first.`
 
 // runAdmin implements offline admin subcommands against -data-dir.
 func runAdmin(args []string) error { return adminMain(args, os.Stdout, os.LookupEnv) }
@@ -50,6 +53,7 @@ func adminMain(args []string, out io.Writer, lookup func(string) (string, bool))
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&dataDir, "data-dir", dataDir, "directory holding neo.db")
 	name := fs.String("name", "", "name for a new account (grant)")
+	parent := fs.Uint("parent", uint(model.RootChannel), "parent channel id (channel)")
 	pos, err := parseInterspersed(fs, args[1:])
 	if err != nil {
 		return fmt.Errorf("%v\n%s", err, adminUsage)
@@ -86,6 +90,27 @@ func adminMain(args []string, out io.Writer, lookup func(string) (string, bool))
 		fmt.Fprintf(out, "%s is now an admin (%s user %d %q); restart a running server to apply it\n", fp, verb, uid, u.Name)
 		return nil
 
+	case "channel":
+		if len(pos) != 1 || strings.TrimSpace(pos[0]) == "" {
+			return errors.New(adminUsage)
+		}
+		if _, err := os.Stat(filepath.Join(dataDir, sqlite.FileName)); err != nil {
+			return fmt.Errorf("no database in %s (start the server once first): %w", dataDir, err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		st, err := sqlite.OpenDir(ctx, dataDir)
+		if err != nil {
+			return err
+		}
+		defer st.Close()
+		id, err := addChannel(ctx, st, strings.TrimSpace(pos[0]), model.ChannelID(*parent))
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "channel %d %q created\n", id, strings.TrimSpace(pos[0]))
+		return nil
+
 	case "users":
 		if len(pos) != 0 {
 			return errors.New(adminUsage)
@@ -103,6 +128,30 @@ func adminMain(args []string, out io.Writer, lookup func(string) (string, bool))
 		return listUsers(ctx, st, out)
 	}
 	return fmt.Errorf("unknown admin subcommand %q\n%s", args[0], adminUsage)
+}
+
+// addChannel stores a permanent channel under parent with the next free id.
+// A sibling of the same name is refused, as the server would.
+func addChannel(ctx context.Context, st store.Store, name string, parent model.ChannelID) (model.ChannelID, error) {
+	chans, err := st.Channels(ctx)
+	if err != nil {
+		return 0, err
+	}
+	var next model.ChannelID
+	found := false
+	for _, c := range chans {
+		next = max(next, c.ID+1)
+		if c.ID == parent {
+			found = true
+		}
+		if c.ID != model.RootChannel && c.Parent == parent && strings.EqualFold(c.Name, name) {
+			return 0, fmt.Errorf("channel %d already has a channel named %q", parent, name)
+		}
+	}
+	if !found {
+		return 0, fmt.Errorf("no channel %d", parent)
+	}
+	return next, st.PutChannel(ctx, model.Channel{ID: next, Parent: parent, Name: name, InheritACL: true})
 }
 
 // listUsers prints every registered user with key count, last seen and

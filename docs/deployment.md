@@ -265,6 +265,16 @@ join: that browser identity is registered and added to the root channel's
 `-admin-token <secret>` to choose it, or `-admin-fingerprints <fp>` to make an
 identity a permanent superuser (the fingerprint is shown on the join screen).
 
+### Channels from a murmur
+
+To carry over a murmur's channels, start the new server once (it creates
+`neo.db`), stop it, and add each channel offline:
+
+```sh
+mumble-neo admin channel "Lobby"              # under root; prints its id
+mumble-neo admin channel "Sub" -parent 1
+```
+
 ## Updating
 
 Replace the binary (or the image) and restart it on the same data directory.
