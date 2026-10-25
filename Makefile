@@ -49,7 +49,7 @@ MUMBLE_PB_PKG := github.com/mumble-neo/server/internal/mumble/mumblepb
 .PHONY: help tools proto proto-check web web-dev web-test server run dev \
 	test test-race integration integration-race \
 	e2e e2e-real e2e-default e2e-e2ee e2e-speaker e2e-speaker-one test-join test-settings \
-	test-status test-unsupported e2e-reconnect e2e-admin e2e-cert e2e-relay e2e-update e2e-all \
+	test-status test-unsupported e2e-reconnect e2e-admin e2e-cert e2e-relay e2e-update e2e-all e2e-mumble \
 	audio-lab dialogs-lab vista-lab image image-test publish clean
 
 help: ## List the targets
@@ -193,6 +193,9 @@ e2e-speaker: ## Record a real audio output (PulseAudio in docker) and prove what
 
 e2e-speaker-one: ## One speaker scenario by name (SCENARIO=...)
 	./web/integration/speaker-e2e.sh --scenarios "$(SCENARIO)"
+
+e2e-mumble: ## The real Mumble desktop client (headless): stays connected, UDP both ways, tones both ways, UDP blocked and lost (MUMBLE_E2E_SERVER=murmur|neo, MUMBLE_E2E_SOAK=2m)
+	./scripts/mumble-client-e2e/run.sh
 
 test-join: ## The join form: usable, refusals shown under the right field, usable again
 	E2E_TARGET=../join-test.mjs ./web/integration/run.sh

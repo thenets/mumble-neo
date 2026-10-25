@@ -315,9 +315,12 @@ func (s *decoderState) decode(packet []byte) ([]float32, error) {
 		return nil, fmt.Errorf("opusprobe: %s", C.GoString(C.mn_last_error()))
 	}
 
-	out := make([]float32, int(n))
+	// libopus returns samples per channel; the buffer holds them interleaved
+	// for the decoder's two channels.
+	total := int(n) * 2
+	out := make([]float32, total)
 	if n > 0 {
-		src := unsafe.Slice(pcm, int(n))
+		src := unsafe.Slice(pcm, total)
 		for i := range out {
 			out[i] = float32(src[i])
 		}
