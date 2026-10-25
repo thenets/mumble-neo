@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ShareMode } from '../contracts/engine'
 import type { AppEngine } from '../engineFactory'
 import { setSetting, settingsStore } from '../settings/store'
-import { SHARE_MODE_INFO, localShareStore, setSharingMode, startSharing } from '../state/share'
+import { SHARE_MODE_INFO, isChromium, localShareStore, setSharingMode, startSharing } from '../state/share'
 import { SharePanel, type SharePanelProps } from './UserTile'
 
 const render = (p: Partial<SharePanelProps> = {}) =>
@@ -59,11 +59,38 @@ describe('SharePanel', () => {
     expect(html).toContain('>Done<')
   })
 
+  it('outside Chromium, before a share, warns that sharing is not well supported', () => {
+    const warned = render({ chromium: false })
+    expect(warned).toContain('data-share-browser-warning')
+    expect(warned).toMatch(/not very well supported outside Chromium-based browsers/)
+    expect(render({ chromium: true })).not.toContain('data-share-browser-warning')
+    // A share already running needs no warning.
+    expect(render({ live: true, chromium: false })).not.toContain('data-share-browser-warning')
+  })
+
   it('names both modes with the rate the user can expect', () => {
     expect(SHARE_MODE_INFO.quality.label).toBe('High quality')
     expect(SHARE_MODE_INFO.fast.label).toBe('Fast')
     expect(SHARE_MODE_INFO.quality.hint).toMatch(/5 fps/)
     expect(SHARE_MODE_INFO.fast.hint).toMatch(/30 fps/)
+  })
+})
+
+describe('isChromium', () => {
+  const ua = (userAgent: string, brands?: string[]) => ({ userAgent, ...(brands ? { userAgentData: { brands: brands.map((brand) => ({ brand })) } } : {}) })
+
+  it('trusts the reported brands', () => {
+    expect(isChromium(ua('', ['Not)A;Brand', 'Chromium', 'Google Chrome']))).toBe(true)
+    expect(isChromium(ua('', ['Not)A;Brand', 'Chromium', 'Microsoft Edge']))).toBe(true)
+    expect(isChromium(ua('Mozilla/5.0 Chrome/130.0.0.0', ['Some Browser']))).toBe(false)
+  })
+
+  it('falls back to the user agent', () => {
+    expect(isChromium(ua('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36'))).toBe(true)
+    expect(isChromium(ua('Mozilla/5.0 (X11; Linux x86_64; rv:131.0) Gecko/20100101 Firefox/131.0'))).toBe(false)
+    expect(isChromium(ua('Mozilla/5.0 (Macintosh; Intel Mac OS X 14_6) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15'))).toBe(false)
+    // Chrome on iOS is WebKit.
+    expect(isChromium(ua('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/130.0.6723.90 Mobile/15E148 Safari/604.1'))).toBe(false)
   })
 })
 

@@ -29,6 +29,7 @@ import type { AppEngine } from '../engineFactory'
 import { setRecording, useLocalRecording } from '../state/recording'
 import {
   SHARE_MODE_INFO,
+  isChromium,
   ownShare,
   setSharingAudio,
   setSharingMode,
@@ -458,6 +459,8 @@ export interface SharePanelProps {
   onStart?: () => void
   /** A live share's audio switch (shown only where the voice bar has no room for its own button). */
   liveAudio?: { on: boolean; captured: boolean; onToggle: (on: boolean) => void }
+  /** Whether this is a Chromium-based browser; elsewhere, before a share, the panel warns. */
+  chromium?: boolean
 }
 
 const MODES: ShareMode[] = ['quality', 'fast']
@@ -466,7 +469,7 @@ const MODES: ShareMode[] = ['quality', 'fast']
  * Before a share: Share audio, the mode, and the button that opens the
  * browser's picker. While live: the mode, switched at once.
  */
-export function SharePanel({ live = false, shareAudio = false, mode, onMode, onClose, onStart, liveAudio }: SharePanelProps) {
+export function SharePanel({ live = false, shareAudio = false, mode, onMode, onClose, onStart, liveAudio, chromium = isChromium() }: SharePanelProps) {
   const ref = useRef<HTMLDivElement>(null)
   const close = useRef(onClose)
   close.current = onClose
@@ -542,6 +545,12 @@ export function SharePanel({ live = false, shareAudio = false, mode, onMode, onC
             <span className="conv-flyout__hint">The tab’s or the system’s sound, where the browser offers it. Can be paused while sharing.</span>
           </span>
         </label>
+      )}
+      {live || chromium ? null : (
+        <p className="conv-share-panel__warn" role="note" data-share-browser-warning>
+          Screen sharing is not very well supported outside Chromium-based browsers (Chrome, Edge, Brave…). The picture or the sound may not
+          work in this one.
+        </p>
       )}
       <div className="conv-flyout__actions">
         {live ? (

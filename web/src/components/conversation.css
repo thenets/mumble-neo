@@ -1268,6 +1268,18 @@ button.conv-live:focus-visible {
   margin-top: 8px;
 }
 
+/* Outside Chromium, before a share: amber, like the voice bar's warnings. */
+.conv-share-panel__warn {
+  margin: 10px 0 0;
+  padding: 6px 8px;
+  border: 1px solid rgb(240 195 106 / 0.35);
+  border-radius: 3px;
+  background: rgb(240 195 106 / 0.08);
+  color: #f0c36a;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
 /* The mode: two glossy segments (real radios underneath). */
 .conv-seg {
   display: flex;
