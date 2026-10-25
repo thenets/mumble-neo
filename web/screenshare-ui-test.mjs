@@ -234,6 +234,7 @@ try {
   check('…and the mode as a two-option segmented control, Fast by default', (await panel.locator('fieldset.share-mode input[type=radio]').count()) === 2 && (await modeRadio(panel, 'fast').isChecked()))
   const hintOf = () => panel.locator('[data-share-mode-hint]').innerText()
   check('…with the chosen mode’s hint', /30 fps/.test(await hintOf()), await hintOf())
+  check('…and, in Chromium, no unsupported-browser warning', (await panel.locator('[data-share-browser-warning]').count()) === 0)
   await panel.locator('label', { hasText: 'High quality' }).click()
   check('High quality can be chosen; its hint follows', (await modeRadio(panel, 'quality').isChecked()) && /5 fps/.test(await hintOf()), await hintOf())
   await audioBox.check()

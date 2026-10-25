@@ -68,6 +68,21 @@ export function shareBlocker(s: AppState, support: ShareSupport | null): string 
   return null
 }
 
+type BrowserInfo = Pick<Navigator, 'userAgent'> & { userAgentData?: { brands?: readonly { brand: string }[] } }
+
+/**
+ * Whether this browser is Chromium-based (Chrome, Edge, Brave, Opera…), the
+ * engine screen sharing is built and tested on. The brands where the browser
+ * reports them (secure contexts), else the user agent; Chrome on iOS
+ * ("CriOS") is WebKit and is not.
+ */
+export function isChromium(nav: BrowserInfo | undefined = globalThis.navigator): boolean {
+  if (!nav) return true
+  const brands = nav.userAgentData?.brands
+  if (brands) return brands.some((b) => b.brand === 'Chromium')
+  return /\b(?:Chrome|Chromium)\//.test(nav.userAgent)
+}
+
 /** Why you cannot watch this user's share, or null when you can. */
 export function watchBlocker(s: AppState, session: SessionId, support: ShareSupport | null): string | null {
   const me = selfUser(s)
