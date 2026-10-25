@@ -78,6 +78,15 @@
 //	    "still arriving" (a leak) from "draining" (a short tail)
 //	IsTalking(from)
 //
+// End-to-end encrypted voice (Options.E2ee: the internal/e2ee/client state
+// machine runs on the session, keys and rekeys like the web client)
+//
+//	SendEncrypted(target, seq, opus, terminator, pos)  sealed under target's stream key;
+//	                                           e2eeclient.ErrWait right after a removal
+//	Decrypted(from), WaitDecrypted(from, baseline, within)   frames that opened, held ones
+//	                                           included once their key arrived
+//	E2ee() *e2eeclient.Client                  SetVoiceTarget, Stats, Seal/Open by hand
+//
 // Blobs
 //
 //	BlobGet(ctx, hash) (*pb.BlobHeader, []byte, error)   stream 0x01, hash-checked
