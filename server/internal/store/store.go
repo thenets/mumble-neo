@@ -60,6 +60,13 @@ type Store interface {
 	SetConfigValue(ctx context.Context, key, value string) error
 	DeleteConfigValue(ctx context.Context, key string) error
 
+	// ClassicIdentity returns the neo identity key (PKCS#8 DER) the bridge
+	// uses for a classic Mumble client certificate, keyed by the
+	// certificate's hash as Mumble shows it (lowercase hex SHA-1 of the DER).
+	// When there is none yet it stores fresh and returns it, atomically, so
+	// two connections with one certificate end up with the same key.
+	ClassicIdentity(ctx context.Context, certHash string, fresh []byte) ([]byte, error)
+
 	// Channels returns every persisted channel, root included, ordered by id.
 	Channels(ctx context.Context) ([]model.Channel, error)
 	// PutChannel inserts or replaces a channel (Temporary must be false).

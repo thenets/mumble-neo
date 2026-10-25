@@ -58,6 +58,7 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 	t.Run("FreshSeed", func(t *testing.T) { testFreshSeed(t, fresh(t)) })
 	t.Run("Meta", func(t *testing.T) { testMeta(t, fresh(t)) })
 	t.Run("Config", func(t *testing.T) { testConfig(t, fresh(t)) })
+	t.Run("ClassicIdentity", func(t *testing.T) { testClassicIdentity(t, fresh(t)) })
 	t.Run("Channels", func(t *testing.T) { testChannels(t, fresh(t)) })
 	t.Run("Links", func(t *testing.T) { testLinks(t, fresh(t)) })
 	t.Run("ChannelsCascade", func(t *testing.T) { testChannelsCascade(t, fresh(t)) })
@@ -140,6 +141,26 @@ func testMeta(t *testing.T, s store.Store) {
 	_, err = s.GetMeta(bg, "x")
 	wantErr(t, err, store.ErrNotFound, "deleted meta")
 	must(t, s.DeleteMeta(bg, "never-set"))
+}
+
+// The first key stored for a certificate is the one every later
+// connection with it gets.
+func testClassicIdentity(t *testing.T, s store.Store) {
+	k, err := s.ClassicIdentity(bg, "aa", []byte{1, 2})
+	must(t, err)
+	if !bytes.Equal(k, []byte{1, 2}) {
+		t.Fatalf("first identity = %x", k)
+	}
+	k, err = s.ClassicIdentity(bg, "aa", []byte{3})
+	must(t, err)
+	if !bytes.Equal(k, []byte{1, 2}) {
+		t.Fatalf("second identity = %x, want the first", k)
+	}
+	k, err = s.ClassicIdentity(bg, "bb", []byte{3})
+	must(t, err)
+	if !bytes.Equal(k, []byte{3}) {
+		t.Fatalf("other certificate = %x", k)
+	}
 }
 
 func testConfig(t *testing.T, s store.Store) {

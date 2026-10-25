@@ -31,6 +31,7 @@ type Store struct {
 	keys     map[model.Fingerprint]model.UserKey
 	bans     []model.Ban
 	blobs    map[model.Hash]memBlob
+	classic  map[string][]byte
 }
 
 type memBlob struct {
@@ -78,6 +79,22 @@ func (s *Store) Close() error {
 	defer s.mu.Unlock()
 	s.closed = true
 	return nil
+}
+
+// ClassicIdentity implements store.Store.
+func (s *Store) ClassicIdentity(_ context.Context, certHash string, fresh []byte) ([]byte, error) {
+	if err := s.lock(); err != nil {
+		return nil, err
+	}
+	defer s.mu.Unlock()
+	if s.classic == nil {
+		s.classic = map[string][]byte{}
+	}
+	if k, ok := s.classic[certHash]; ok {
+		return slices.Clone(k), nil
+	}
+	s.classic[certHash] = slices.Clone(fresh)
+	return slices.Clone(fresh), nil
 }
 
 // GetMeta implements store.Store.

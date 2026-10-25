@@ -381,6 +381,19 @@ func (s *Store) DeleteMeta(ctx context.Context, key string) error {
 	return s.deleteKV(ctx, "meta", key)
 }
 
+// ClassicIdentity implements store.Store.
+func (s *Store) ClassicIdentity(ctx context.Context, certHash string, fresh []byte) ([]byte, error) {
+	var key []byte
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO classic_identities(cert_hash, key) VALUES(?, ?)
+			ON CONFLICT(cert_hash) DO NOTHING`, certHash, fresh); err != nil {
+			return err
+		}
+		return tx.QueryRowContext(ctx, `SELECT key FROM classic_identities WHERE cert_hash=?`, certHash).Scan(&key)
+	})
+	return key, s.mapErr(err)
+}
+
 // ConfigValues implements store.Store.
 func (s *Store) ConfigValues(ctx context.Context) (map[string]string, error) {
 	r, err := s.reader()

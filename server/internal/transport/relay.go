@@ -94,14 +94,15 @@ func (s *Server) serveRelay(w http.ResponseWriter, r *http.Request) {
 		KeepAlive:   s.opts.KeepAlive,
 	})
 	rs := &relaySession{
-		srv:       s,
-		mux:       mux,
-		remote:    remote,
-		authority: r.Host,
-		origin:    origin,
-		log:       log,
-		bidi:      make(chan acceptedBidi),
-		uni:       make(chan acceptedUni),
+		srv:         s,
+		mux:         mux,
+		kindTimeout: s.opts.StreamKindTimeout,
+		remote:      remote,
+		authority:   r.Host,
+		origin:      origin,
+		log:         log,
+		bidi:        make(chan acceptedBidi),
+		uni:         make(chan acceptedUni),
 	}
 	if !s.track(rs, nil) {
 		rs.releaseUnauth()
@@ -226,12 +227,15 @@ func headerHasToken(h http.Header, key, token string) bool {
 
 // relaySession is a Session over relaymux.
 type relaySession struct {
-	srv       *Server
-	mux       *relaymux.Mux
-	remote    netip.AddrPort
-	authority string
-	origin    string
-	log       *slog.Logger
+	srv *Server // nil for a pipe (pipe.go)
+	mux *relaymux.Mux
+	// kindTimeout bounds how long a new stream may take to deliver its
+	// kind byte (Options.StreamKindTimeout).
+	kindTimeout time.Duration
+	remote      netip.AddrPort
+	authority   string
+	origin      string
+	log         *slog.Logger
 
 	bidi chan acceptedBidi
 	uni  chan acceptedUni
@@ -243,7 +247,7 @@ type relaySession struct {
 var _ Session = (*relaySession)(nil)
 
 func (s *relaySession) releaseUnauth() {
-	if s.released.CompareAndSwap(false, true) {
+	if s.released.CompareAndSwap(false, true) && s.srv != nil {
 		s.srv.unauth.Add(-1)
 	}
 }
@@ -305,7 +309,7 @@ func (s *relaySession) demuxUni() {
 			return
 		}
 		go func() {
-			_ = str.SetReadDeadline(time.Now().Add(s.srv.opts.StreamKindTimeout))
+			_ = str.SetReadDeadline(time.Now().Add(s.kindTimeout))
 			var b [1]byte
 			if _, err := io.ReadFull(str, b[:]); err != nil {
 				str.CancelRead(uint32(StreamCodeKindTimeout))
@@ -327,7 +331,7 @@ func (s *relaySession) demuxUni() {
 }
 
 func (s *relaySession) readKind(str *relaymux.Stream) (wire.StreamKind, bool) {
-	_ = str.SetReadDeadline(time.Now().Add(s.srv.opts.StreamKindTimeout))
+	_ = str.SetReadDeadline(time.Now().Add(s.kindTimeout))
 	var b [1]byte
 	if _, err := io.ReadFull(str, b[:]); err != nil {
 		relayResetBidi(str, StreamCodeKindTimeout)
