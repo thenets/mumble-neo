@@ -1,10 +1,13 @@
 package app
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/url"
+	"time"
 
 	"github.com/mumble-neo/server/internal/certs"
 	"github.com/mumble-neo/server/internal/config"
@@ -17,7 +20,18 @@ import (
 // certificate source: the long-lived development certificate, the
 // -tls-cert files or ACME, never the rotating QUIC certificate, which a
 // Mumble client would have to accept again every few days.
-func newClassicGateway(cfg config.Config, backend Backend, tcpCerts certs.Source, users func() int, log *slog.Logger, ro RunOptions) (*bridge.Gateway, error) {
+// -mumble-classic-tls-cert replaces it on the classic port alone.
+func newClassicGateway(ctx context.Context, cfg config.Config, backend Backend, tcpCerts certs.Source, users func() int, log *slog.Logger, ro RunOptions) (*bridge.Gateway, error) {
+	getCert := tcpCerts.GetCertificate
+	if cfg.ClassicTLSCert != "" {
+		fsrc, err := certs.NewFileSource(cfg.ClassicTLSCert, cfg.ClassicTLSKey)
+		if err != nil {
+			return nil, fmt.Errorf("-mumble-classic-tls-cert: %w", err)
+		}
+		go fsrc.Watch(ctx, 10*time.Second, log)
+		getCert = fsrc.GetCertificate
+		log.Info("tls: classic Mumble certificate files", "cert", cfg.ClassicTLSCert, "not_after", fsrc.NotAfter())
+	}
 	st, ok := backend.(interface{ Store() store.Store })
 	if !ok {
 		return nil, errors.New("-mumble-classic: the backend has no store for classic identities")
@@ -36,7 +50,7 @@ func newClassicGateway(cfg config.Config, backend Backend, tcpCerts certs.Source
 	opts := bridge.Options{
 		Handler:           backend,
 		Identities:        st.Store(),
-		GetCertificate:    tcpCerts.GetCertificate,
+		GetCertificate:    getCert,
 		DefaultServerName: host,
 		Authority:         net.JoinHostPort(authority, port),
 		Version:           ro.Version,

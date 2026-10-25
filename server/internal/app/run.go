@@ -197,7 +197,7 @@ func Run(ctx context.Context, cfg config.Config, newBackend BackendFactory, ro R
 
 	var gw *bridge.Gateway
 	if cfg.Classic {
-		if gw, err = newClassicGateway(cfg, backend, tcpCerts, sessions, log, ro); err != nil {
+		if gw, err = newClassicGateway(ctx, cfg, backend, tcpCerts, sessions, log, ro); err != nil {
 			return err
 		}
 	}

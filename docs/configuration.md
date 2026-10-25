@@ -132,7 +132,9 @@ audio is decrypted by the server, so it is not end-to-end encrypted. See
 | Flag | Environment | Default | Meaning |
 |---|---|---|---|
 | `-mumble-classic` | `MUMBLE_NEO_MUMBLE_CLASSIC` | `true` | Accept classic Mumble clients (1.3 to 1.5). `false` closes the port. |
-| `-mumble-classic-listen` | `MUMBLE_NEO_MUMBLE_CLASSIC_LISTEN` | `:64738` | host:port for them: TLS control (TCP) **and** voice (UDP), the same number. Uses the HTTPS listener's certificate. |
+| `-mumble-classic-listen` | `MUMBLE_NEO_MUMBLE_CLASSIC_LISTEN` | `:64738` | host:port for them: TLS control (TCP) **and** voice (UDP), the same number. Uses the HTTPS listener's certificate unless the next two are set. |
+| `-mumble-classic-tls-cert` | `MUMBLE_NEO_MUMBLE_CLASSIC_TLS_CERT` | | PEM certificate chain for the classic port only, reloaded on change. Give it the certificate a murmur you replace used to serve, so desktop clients that accepted it are not asked again. |
+| `-mumble-classic-tls-key` | `MUMBLE_NEO_MUMBLE_CLASSIC_TLS_KEY` | | PEM private key for `-mumble-classic-tls-cert`. |
 
 ## Logging and development
 

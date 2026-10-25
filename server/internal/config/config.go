@@ -84,6 +84,11 @@ type Config struct {
 	// Classic Mumble clients (the bridge; docs/mumble-classic.md).
 	Classic       bool   // -mumble-classic: accept classic Mumble clients
 	ClassicListen string // -mumble-classic-listen: host:port for their TLS control (TCP) and voice (UDP)
+	// -mumble-classic-tls-cert / -key: a certificate for the classic port only
+	// (default: the HTTPS one), e.g. the one a migrated murmur served, so
+	// desktop clients that accepted it are not asked again.
+	ClassicTLSCert string
+	ClassicTLSKey  string
 
 	// Client suggestions.
 	AllowRecording    bool // -allow-recording
@@ -202,6 +207,8 @@ func (c *Config) RegisterFlags(fs *flag.FlagSet) {
 
 	fs.BoolVar(&c.Classic, "mumble-classic", c.Classic, "accept classic Mumble clients (their audio is decrypted by the server: not end-to-end encrypted)")
 	fs.StringVar(&c.ClassicListen, "mumble-classic-listen", c.ClassicListen, "host:port for classic Mumble clients, TCP (TLS control) and UDP (voice)")
+	fs.StringVar(&c.ClassicTLSCert, "mumble-classic-tls-cert", c.ClassicTLSCert, "PEM certificate chain for the classic port only (default: the HTTPS certificate); reloaded on change")
+	fs.StringVar(&c.ClassicTLSKey, "mumble-classic-tls-key", c.ClassicTLSKey, "PEM private key for -mumble-classic-tls-cert")
 	fs.BoolVar(&c.AllowRecording, "allow-recording", c.AllowRecording, "allow clients to record")
 	fs.BoolVar(&c.SuggestPositional, "suggest-positional", c.SuggestPositional, "suggest clients enable positional audio")
 	fs.BoolVar(&c.SuggestPushToTalk, "suggest-push-to-talk", c.SuggestPushToTalk, "suggest clients use push-to-talk")
@@ -329,6 +336,9 @@ func (c *Config) Validate() error {
 	if c.Classic {
 		if _, _, err := net.SplitHostPort(c.ClassicListen); err != nil {
 			bad("-mumble-classic-listen %q: %v", c.ClassicListen, err)
+		}
+		if (c.ClassicTLSCert == "") != (c.ClassicTLSKey == "") {
+			bad("-mumble-classic-tls-cert and -mumble-classic-tls-key go together")
 		}
 	}
 	if _, err := CompileFull(c.UsernameRegex); err != nil {

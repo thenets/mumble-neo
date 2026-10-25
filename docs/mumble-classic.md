@@ -18,6 +18,7 @@ It is **on by default**. Turn it off with `-mumble-classic=false`.
 |---|---|---|---|
 | `-mumble-classic` | `MUMBLE_NEO_MUMBLE_CLASSIC` | `true` | Accept classic Mumble clients. |
 | `-mumble-classic-listen` | `MUMBLE_NEO_MUMBLE_CLASSIC_LISTEN` | `:64738` | host:port for them, TCP and UDP (the same number). |
+| `-mumble-classic-tls-cert`, `-mumble-classic-tls-key` | `MUMBLE_NEO_MUMBLE_CLASSIC_TLS_CERT`, `_KEY` | | A certificate for this port only (default: the HTTPS one). Replacing a murmur? Export its certificate and key and pass them here: Mumble clients remember the server certificate they accepted and warn when it changes. |
 
 Publish and open **both** protocols on that port (the container:
 `-p 64738:64738/tcp -p 64738:64738/udp`; see [deployment.md](deployment.md)).

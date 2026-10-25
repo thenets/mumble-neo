@@ -11,10 +11,12 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/mumble-neo/server/internal/certs"
 	"github.com/mumble-neo/server/internal/config"
 	"github.com/mumble-neo/server/internal/mumble/classictest"
 	"github.com/mumble-neo/server/internal/neoclient"
@@ -23,7 +25,7 @@ import (
 	"github.com/mumble-neo/server/internal/wire"
 )
 
-func startRun(t *testing.T) (Listening, func() error) {
+func startRun(t *testing.T, configure ...func(*config.Config)) (Listening, func() error) {
 	t.Helper()
 	c := config.Default()
 	c.Listen = "127.0.0.1:0"
@@ -32,6 +34,9 @@ func startRun(t *testing.T) (Listening, func() error) {
 	c.ServerPassword = "secret"
 	// The classic Mumble gateway on a free port, never the shared 64738.
 	c.ClassicListen = "127.0.0.1:0"
+	for _, f := range configure {
+		f(&c)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	ready := make(chan Listening, 1)
 	done := make(chan error, 1)
@@ -173,6 +178,37 @@ func TestRunServesClassicMumble(t *testing.T) {
 	defer c.Close()
 	if c.Session() == 0 {
 		t.Fatal("no session")
+	}
+}
+
+// -mumble-classic-tls-cert puts a certificate of its own (a migrated
+// murmur's) on the classic port, and leaves HTTPS alone.
+func TestRunClassicCertificate(t *testing.T) {
+	dir := t.TempDir()
+	certPath, keyPath := filepath.Join(dir, "murmur.pem"), filepath.Join(dir, "murmur.key")
+	if err := certs.Ensure(certPath, keyPath); err != nil {
+		t.Fatal(err)
+	}
+	l, _ := startRun(t, func(c *config.Config) { c.ClassicTLSCert, c.ClassicTLSKey = certPath, keyPath })
+	conn, err := tls.Dial("tcp", l.Classic.String(), &tls.Config{InsecureSkipVerify: true}) //nolint:gosec // self-signed
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := conn.ConnectionState().PeerCertificates[0].Raw
+	conn.Close()
+	want, err := tls.LoadX509KeyPair(certPath, keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want.Certificate[0]) {
+		t.Fatal("the classic port does not serve -mumble-classic-tls-cert")
+	}
+	https, err := l.TCPCerts.GetCertificate(&tls.ClientHelloInfo{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(https.Certificate[0], got) {
+		t.Fatal("HTTPS took the classic certificate too")
 	}
 }
 
