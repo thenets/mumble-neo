@@ -137,6 +137,9 @@
   --v-speaking-out: 0.6s ease-in;
   --v-danger: #c42b1c;
   --v-danger-on-dark: #ff6a55;
+  /* Not end-to-end encrypted (a classic Mumble client): amber, never red or green. */
+  --v-warn: #8a5000;
+  --v-warn-on-dark: #f0b84a;
   --v-check: #2c7bd0; /* accent-color of native checkboxes and radios */
   --v-live:
     linear-gradient(#f08a6c 0%, #d8441e 48%, #b52a05 52%, #d0451c 100%);

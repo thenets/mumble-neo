@@ -16,6 +16,7 @@ import { useTalking } from '../state/talking'
 import { compareUsers } from '../state/tree'
 import { selectUser, useUi } from '../state/ui'
 import { Avatar } from './Avatar'
+import { ClassicBadge } from './Classic'
 import { UserStateIcons } from './ChannelTree'
 import { userMenu } from './menus'
 import { ShareBadge } from './ShareBadge'
@@ -116,6 +117,7 @@ const MemberRow = memo(function MemberRow({ user, listener = false }: { user: Us
             {own ? <span className="conv-member__you"> (you)</span> : null}
           </span>
           <ShareBadge user={user} own={own} />
+          <ClassicBadge user={user} />
           {user.recording ? (
             <span className="conv-tag" title="Recording this conversation">
               REC

@@ -2873,7 +2873,13 @@ type UserState struct {
 	ScreenShare *ScreenShareInfo `protobuf:"bytes,22,opt,name=screen_share,json=screenShare,proto3,oneof" json:"screen_share,omitempty"`
 	// The session's end-to-end encryption agreement key (docs/e2ee.md). Set in
 	// the snapshot and when the user joins; never changes for a session.
-	E2EeKey       *E2EeKey `protobuf:"bytes,23,opt,name=e2ee_key,json=e2eeKey,proto3,oneof" json:"e2ee_key,omitempty"`
+	E2EeKey *E2EeKey `protobuf:"bytes,23,opt,name=e2ee_key,json=e2eeKey,proto3,oneof" json:"e2ee_key,omitempty"`
+	// This session is a classic Mumble client connected through the server's
+	// bridge: the server decrypts and encrypts its audio on its behalf, so
+	// audio to or from it is not end-to-end encrypted (docs/e2ee.md section
+	// 1). Set by the server only, in the snapshot and when the user joins;
+	// never changes for a session.
+	Bridged       *bool `protobuf:"varint,24,opt,name=bridged,proto3,oneof" json:"bridged,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3067,6 +3073,13 @@ func (x *UserState) GetE2EeKey() *E2EeKey {
 		return x.E2EeKey
 	}
 	return nil
+}
+
+func (x *UserState) GetBridged() bool {
+	if x != nil && x.Bridged != nil {
+		return *x.Bridged
+	}
+	return false
 }
 
 // ScreenShareInfo describes a live screen share.
@@ -6820,7 +6833,7 @@ const file_neo_v1_neo_proto_rawDesc = "" +
 	"\x0eChannelRemoved\x12\x1d\n" +
 	"\n" +
 	"channel_id\x18\x01 \x01(\rR\tchannelId\x12\x14\n" +
-	"\x05actor\x18\x02 \x01(\rR\x05actor\"\xaa\t\n" +
+	"\x05actor\x18\x02 \x01(\rR\x05actor\"\xd5\t\n" +
 	"\tUserState\x12\x18\n" +
 	"\asession\x18\x01 \x01(\rR\asession\x12\x1c\n" +
 	"\auser_id\x18\x02 \x01(\rH\x00R\x06userId\x88\x01\x01\x12\x17\n" +
@@ -6848,7 +6861,8 @@ const file_neo_v1_neo_proto_rawDesc = "" +
 	"\x0fplugin_identity\x18\x14 \x01(\tH\x0eR\x0epluginIdentity\x88\x01\x01\x12\x14\n" +
 	"\x05actor\x18\x15 \x01(\rR\x05actor\x12?\n" +
 	"\fscreen_share\x18\x16 \x01(\v2\x17.neo.v1.ScreenShareInfoH\x0fR\vscreenShare\x88\x01\x01\x12/\n" +
-	"\be2ee_key\x18\x17 \x01(\v2\x0f.neo.v1.E2eeKeyH\x10R\ae2eeKey\x88\x01\x01\x1aB\n" +
+	"\be2ee_key\x18\x17 \x01(\v2\x0f.neo.v1.E2eeKeyH\x10R\ae2eeKey\x88\x01\x01\x12\x1d\n" +
+	"\abridged\x18\x18 \x01(\bH\x11R\abridged\x88\x01\x01\x1aB\n" +
 	"\x14ListeningVolumeEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\rR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\x02R\x05value:\x028\x01B\n" +
@@ -6873,7 +6887,9 @@ const file_neo_v1_neo_proto_rawDesc = "" +
 	"\f_fingerprintB\x12\n" +
 	"\x10_plugin_identityB\x0f\n" +
 	"\r_screen_shareB\v\n" +
-	"\t_e2ee_key\"\xd2\x01\n" +
+	"\t_e2ee_keyB\n" +
+	"\n" +
+	"\b_bridged\"\xd2\x01\n" +
 	"\x0fScreenShareInfo\x12\x19\n" +
 	"\bshare_id\x18\x01 \x01(\rR\ashareId\x12\x14\n" +
 	"\x05codec\x18\x02 \x01(\tR\x05codec\x12\x14\n" +

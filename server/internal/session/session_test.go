@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,7 +30,15 @@ type testServer struct {
 	hashes [][32]byte
 	m      *session.Manager
 	rot    *certs.Rotating
+	// bridgeNext makes the next accepted session a bridged one (as the
+	// classic Mumble bridge's in-memory sessions are).
+	bridgeNext atomic.Bool
 }
+
+// bridgedSession is a transport session that says it is bridged.
+type bridgedSession struct{ transport.Session }
+
+func (bridgedSession) Bridged() bool { return true }
 
 func startServer(t *testing.T, tweak func(*config.Config, *session.Options)) *testServer {
 	t.Helper()
@@ -52,10 +61,16 @@ func startServer(t *testing.T, tweak func(*config.Config, *session.Options)) *te
 	if err != nil {
 		t.Fatal(err)
 	}
+	ts := &testServer{m: m, rot: rot, hashes: rot.Hashes()}
 	var srv *transport.Server
 	srv, err = transport.NewServer(transport.Options{
-		TLSConfig:   &tls.Config{GetCertificate: rot.GetCertificate},
-		Handler:     m,
+		TLSConfig: &tls.Config{GetCertificate: rot.GetCertificate},
+		Handler: transport.HandlerFunc(func(s transport.Session) {
+			if ts.bridgeNext.Swap(false) {
+				s = bridgedSession{s}
+			}
+			m.ServeSession(s)
+		}),
 		CheckOrigin: func(string, *http.Request) bool { return true },
 		HTTP:        http.NotFoundHandler(),
 	})
@@ -77,11 +92,30 @@ func startServer(t *testing.T, tweak func(*config.Config, *session.Options)) *te
 		conn.Close()
 	})
 	port := conn.LocalAddr().(*net.UDPAddr).Port
-	return &testServer{
-		url:    "https://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(port)) + transport.SessionPath,
-		hashes: rot.Hashes(),
-		m:      m,
-		rot:    rot,
+	ts.url = "https://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(port)) + transport.SessionPath
+	return ts
+}
+
+// A transport session that implements transport.Bridged (the classic Mumble
+// bridge's) is published as UserState.bridged; network sessions are not.
+func TestBridgedSessionIsMarked(t *testing.T) {
+	s := startServer(t, nil)
+	alice := neoclient.Join(t, s.url, s.opts("alice", 1))
+	s.bridgeNext.Store(true)
+	bob := neoclient.Join(t, s.url, s.opts("bob", 2))
+
+	us, err := alice.WaitUser("bob", 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !us.GetBridged() {
+		t.Fatal("alice does not see bob as bridged")
+	}
+	if !bob.Self().GetBridged() {
+		t.Fatal("bob's own state is not bridged")
+	}
+	if a := bob.UserNamed("alice"); a == nil || a.Bridged == nil || a.GetBridged() {
+		t.Fatalf("bob's snapshot of alice: %v", a)
 	}
 }
 

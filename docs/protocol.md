@@ -265,7 +265,8 @@ After admission the server sends one atomic **snapshot**:
 1. `ServerConfig`
 2. every `ChannelState`, **parents before children** (all fields set; `links` complete)
 3. every `UserState` (all fields set; `listening` complete; `e2ee_key`, the
-   session's verified agreement key, section 11), the new user included
+   session's verified agreement key, section 11; `bridged`, below), the new
+   user included
 4. `ServerSync{session, welcome_text, root_permissions}` with `state_version = V`
 
 Snapshot messages before `ServerSync` carry `state_version = 0`. Then only
@@ -870,6 +871,18 @@ and the signature verifies under `public_key_spki`, then publishes
 `E2eeKey{dh_public, signature, identity_spki}` in the session's `UserState`
 (snapshot and join; never in a delta). Clients verify it themselves before
 use (e2ee.md section 2.1).
+
+### Bridged sessions
+
+`UserState.bridged = true` marks a classic Mumble client connected through
+the server's bridge. The bridge is an ordinary session that does everything
+above on the classic user's behalf, so its agreement key and sender keys
+are held by the server, and audio to or from that user (including every
+stream whose audience contains it) is readable by the server. The server sets
+the field in the snapshot and the join (`false` for everyone else; never in a
+delta), and only for sessions the bridge created; no client message can set
+it. Clients should show it on the user and warn when a bridged session is in
+the audience of what they send or among what they hear (e2ee.md section 1).
 
 ### Sender keys
 

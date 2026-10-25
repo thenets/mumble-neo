@@ -21,6 +21,8 @@ export type DialogRequest =
   | { kind: 'voiceTargets' }
   | { kind: 'serverInfo' }
   | { kind: 'identity' }
+  /** In-call encryption details: is your channel end-to-end encrypted, who uses a classic client. */
+  | { kind: 'encryption' }
 
 export type DialogKind = DialogRequest['kind']
 

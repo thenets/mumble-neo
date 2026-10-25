@@ -15,6 +15,7 @@ import { BanListDialog } from './dialogs/BanListDialog'
 import { ChannelEditDialog } from './dialogs/ChannelEditDialog'
 import { ChannelLinkDialog } from './dialogs/ChannelLinkDialog'
 import { CommentEditorDialog } from './dialogs/CommentEditorDialog'
+import { EncryptionDialog } from './dialogs/EncryptionDialog'
 import { IdentityDialog } from './dialogs/IdentityDialog'
 import { KickBanDialog } from './dialogs/KickBanDialog'
 import { RegisteredUsersDialog } from './dialogs/RegisteredUsersDialog'
@@ -57,6 +58,8 @@ export function DialogHost(props: DialogHostProps = {}) {
       return <ServerInfoDialog key={key} onClose={onClose} {...(props.fetchInfo ? { fetchInfo: props.fetchInfo } : {})} />
     case 'identity':
       return <IdentityDialog key={key} onClose={onClose} />
+    case 'encryption':
+      return <EncryptionDialog key={key} onClose={onClose} />
     default: {
       const never: never = d
       void never

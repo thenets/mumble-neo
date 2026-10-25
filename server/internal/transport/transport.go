@@ -106,6 +106,25 @@ type Session interface {
 	CloseWithError(code wire.CloseCode, msg string) error
 }
 
+// Bridged is implemented by sessions that the classic Mumble bridge creates
+// in-process for a classic client (an in-memory Session). Such a session's
+// end-to-end encryption is done by the server on the classic user's behalf,
+// and the session layer publishes that as UserState.bridged. Network
+// sessions do not implement it, so no client can claim it.
+type Bridged interface {
+	Session
+	// Bridged reports whether the session is a classic Mumble client
+	// connected through the server's bridge.
+	Bridged() bool
+}
+
+// IsBridged reports whether s is a bridged classic Mumble session (see
+// Bridged).
+func IsBridged(s Session) bool {
+	b, ok := s.(Bridged)
+	return ok && b.Bridged()
+}
+
 // Handler serves accepted sessions. ServeSession runs on its own goroutine
 // per session; the session is closed when it returns (if not already).
 type Handler interface {

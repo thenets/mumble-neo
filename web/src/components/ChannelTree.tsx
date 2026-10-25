@@ -17,6 +17,7 @@ import { canReparent, type TreeNode } from '../state/tree'
 import { useStats } from '../state/stats'
 import { selectUser, setUi, toggleCollapsed, useUi } from '../state/ui'
 import { Avatar } from './Avatar'
+import { ClassicBadge } from './Classic'
 import { Expander, Glyph } from './convIcons'
 import { Icon } from './icons'
 import { channelMenu, joinChannel, userMenu } from './menus'
@@ -302,7 +303,7 @@ const TreeUser = memo(function TreeUser({ user, depth }: { user: User; depth: nu
       role="treeitem"
       aria-selected={selected}
       onClick={() => selectUser(user.session)}
-      aria-label={`${user.name}${own ? ' (you)' : ''}${user.screenShare ? ', sharing their screen' : ''}`}
+      aria-label={`${user.name}${own ? ' (you)' : ''}${user.screenShare ? ', sharing their screen' : ''}${user.bridged ? ', classic Mumble client (not end-to-end encrypted)' : ''}`}
       draggable={canMove}
       onDragStart={(e) => {
         dragging = { kind: 'user', session: user.session }
@@ -327,6 +328,7 @@ const TreeUser = memo(function TreeUser({ user, depth }: { user: User; depth: nu
       <span className="conv-row__name">{user.name}</span>
       {user.userId === undefined ? null : <span className="v-sr-only">registered</span>}
       <ShareBadge user={user} own={own} />
+      <ClassicBadge user={user} />
       <UserStateIcons user={user} />
     </div>
   )
@@ -350,6 +352,7 @@ function TreeListener({ user, depth, channel }: { user: User; depth: number; cha
         <Icon name="ear" size={14} />
       </span>
       <span className="conv-row__name">{user.name}</span>
+      <ClassicBadge user={user} />
     </div>
   )
 }
