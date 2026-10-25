@@ -60,6 +60,8 @@ type Listening struct {
 	// Backend is what the BackendFactory returned (tests reach the session
 	// manager through it, e.g. for the admin bootstrap token).
 	Backend Backend
+	// HTTP is the -http-listen address; nil when it is not set.
+	HTTP net.Addr
 	// Classic is the classic Mumble gateway's address (TCP and UDP, the
 	// same port); nil when -mumble-classic is off.
 	Classic net.Addr
@@ -97,6 +99,13 @@ func Run(ctx context.Context, cfg config.Config, newBackend BackendFactory, ro R
 	defer tcpLn.Close()
 	defer udpConn.Close()
 	port := tcpLn.Addr().(*net.TCPAddr).Port
+	var plainLn net.Listener
+	if cfg.HTTPListen != "" {
+		if plainLn, err = net.Listen("tcp", cfg.HTTPListen); err != nil {
+			return fmt.Errorf("-http-listen: %w", err)
+		}
+		defer plainLn.Close()
+	}
 	var classicLn net.Listener
 	var classicUDP *net.UDPConn
 	if cfg.Classic {
@@ -195,6 +204,17 @@ func Run(ctx context.Context, cfg config.Config, newBackend BackendFactory, ro R
 		ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelDebug),
 	}
 
+	// The same handler in plain HTTP, for a proxy that terminated TLS.
+	var plainSrv *http.Server
+	if plainLn != nil {
+		plainSrv = &http.Server{
+			Handler:           httpHandler,
+			ReadHeaderTimeout: 10 * time.Second,
+			IdleTimeout:       2 * time.Minute,
+			ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelDebug),
+		}
+	}
+
 	var gw *bridge.Gateway
 	if cfg.Classic {
 		if gw, err = newClassicGateway(ctx, cfg, backend, tcpCerts, sessions, log, ro); err != nil {
@@ -202,8 +222,12 @@ func Run(ctx context.Context, cfg config.Config, newBackend BackendFactory, ro R
 		}
 	}
 
-	errc := make(chan error, 4)
+	errc := make(chan error, 5)
 	go func() { errc <- serveErr("https", httpSrv.ServeTLS(tcpLn, "", "")) }()
+	if plainSrv != nil {
+		go func() { errc <- serveErr("http", plainSrv.Serve(plainLn)) }()
+		log.Info("plain HTTP for a reverse proxy", "listen", plainLn.Addr().String())
+	}
 	go func() { errc <- serveErr("http/3", tsrv.Serve(udpConn)) }()
 	if gw != nil {
 		go func() { errc <- serveErr("mumble classic", gw.Serve(classicLn, classicUDP)) }()
@@ -216,7 +240,7 @@ func Run(ctx context.Context, cfg config.Config, newBackend BackendFactory, ro R
 	}
 
 	logListening(log, cfg, port)
-	l := Listening{TCP: tcpLn.Addr(), UDP: udpConn.LocalAddr(), QUICCerts: quicCerts, TCPCerts: tcpCerts, Backend: backend}
+	l := Listening{HTTP: addrOf(plainLn), TCP: tcpLn.Addr(), UDP: udpConn.LocalAddr(), QUICCerts: quicCerts, TCPCerts: tcpCerts, Backend: backend}
 	if gw != nil {
 		l.Classic = classicLn.Addr()
 		log.Warn("classic Mumble clients accepted: their audio, and the audio of every channel they are in, is decrypted by this server (not end-to-end encrypted); -mumble-classic=false turns them off",
@@ -246,6 +270,9 @@ func Run(ctx context.Context, cfg config.Config, newBackend BackendFactory, ro R
 	}
 	if err := httpSrv.Shutdown(sctx); err != nil {
 		log.Warn("https shutdown", "err", err)
+	}
+	if plainSrv != nil {
+		_ = plainSrv.Shutdown(sctx)
 	}
 	if acmeHTTP != nil {
 		_ = acmeHTTP.Shutdown(sctx)
@@ -390,4 +417,11 @@ func logListening(log *slog.Logger, cfg config.Config, port int) {
 	}
 	log.Info("mumble-neo listening (HTTPS on tcp, HTTP/3 + WebTransport on udp)",
 		"listen", cfg.Listen, "port", port, "tls", string(cfg.TLSMode()), "urls", urls)
+}
+
+func addrOf(l net.Listener) net.Addr {
+	if l == nil {
+		return nil
+	}
+	return l.Addr()
 }

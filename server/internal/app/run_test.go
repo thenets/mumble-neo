@@ -11,7 +11,11 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -210,6 +214,42 @@ func TestRunClassicCertificate(t *testing.T) {
 	if bytes.Equal(https.Certificate[0], got) {
 		t.Fatal("HTTPS took the classic certificate too")
 	}
+}
+
+// -http-listen serves the same site in plain HTTP for a reverse proxy on the
+// same machine that terminated TLS (a DedNets http export), the relay
+// included: a session through such a proxy is admitted.
+func TestRunPlainHTTPBehindProxy(t *testing.T) {
+	l, _ := startRun(t, func(c *config.Config) {
+		c.HTTPListen = "127.0.0.1:0"
+		c.TrustedProxies = []string{"127.0.0.1"}
+	})
+	if l.HTTP == nil {
+		t.Fatal("no -http-listen address")
+	}
+	resp, err := http.Get("http://" + l.HTTP.String() + "/api/v1/info")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("info over plain HTTP: %s", resp.Status)
+	}
+
+	upstream := &url.URL{Scheme: "http", Host: l.HTTP.String()}
+	proxy := httptest.NewTLSServer(&httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) {
+		r.SetURL(upstream)
+		r.SetXForwarded()
+	}})
+	t.Cleanup(proxy.Close)
+	addr := strings.TrimPrefix(proxy.URL, "https://")
+	c, err := neoclient.Dial(context.Background(), "wss://"+addr+"/neo/v1/ws", neoclient.Options{
+		Name: "proxied", Password: "secret", Origin: proxy.URL, InsecureSkipVerify: true,
+	})
+	if err != nil {
+		t.Fatalf("relay through the plain HTTP listener: %v", err)
+	}
+	c.Close()
 }
 
 func TestRunRejectsBadConfig(t *testing.T) {

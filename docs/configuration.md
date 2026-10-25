@@ -20,6 +20,7 @@ List values (`-allowed-origins`, `-trusted-proxies`, `-acme-domains`,
 | Flag | Environment | Default | Meaning |
 |---|---|---|---|
 | `-listen` | `MUMBLE_NEO_LISTEN` | `:8443` | host:port for HTTPS (TCP) **and** HTTP/3 + WebTransport (UDP). Both protocols use the same number. |
+| `-http-listen` | `MUMBLE_NEO_HTTP_LISTEN` | off | Also serve the site, `/api/v1/info` and the WebSocket relay in **plain HTTP** on this **loopback** host:port, for a reverse proxy on the same machine that terminates TLS and can only speak plain HTTP upstream (a DedNets http export). Set `-trusted-proxies 127.0.0.1` with it. |
 | `-public-url` | `MUMBLE_NEO_PUBLIC_URL` | derived from the request `Host` | Base URL advertised in `/api/v1/info` (the WebTransport URL is this + `/neo/v1`). Must be `https://`. Set it when clients reach the server under a name or port the request does not show. |
 | `-allowed-origins` | `MUMBLE_NEO_ALLOWED_ORIGINS` | same host only | Extra page Origins (`scheme://host[:port]`) allowed to open a WebTransport session or relay WebSocket, for a web client hosted elsewhere. |
 | `-allow-any-origin` | `MUMBLE_NEO_ALLOW_ANY_ORIGIN` | `false` | Skip the Origin check. Development only: any web page could then connect on a visitor's behalf. |

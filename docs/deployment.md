@@ -180,6 +180,13 @@ or address:
   with ACME on a non-443 port also expose `-acme-http-listen` on a port 80 that
   the proxy does not own, or use certificate files).
 - **A separate address**: a second IP or host for voice, with 443 to itself.
+- **A proxy that only speaks plain HTTP upstream** (a DedNets http export,
+  for one): `-http-listen 127.0.0.1:50018 -trusted-proxies 127.0.0.1`. The
+  same site and relay are served without TLS on that loopback port only;
+  QUIC still needs its UDP port reachable, advertised with `-public-url`
+  (an IP works: the development QUIC certificate is pinned by hash), and
+  `-allowed-origins https://<the page's name>` since the page's origin then
+  differs from the QUIC address.
 
 `-public-url` overrides what `/api/v1/info` advertises if clients reach the
 server under a name or port the HTTP request does not show (port mapping that

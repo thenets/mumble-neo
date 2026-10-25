@@ -19,7 +19,11 @@ import (
 // Config is the complete server configuration.
 type Config struct {
 	// Network.
-	Listen         string   // -listen: host:port for TCP (HTTPS) and UDP (HTTP/3 + WebTransport)
+	Listen string // -listen: host:port for TCP (HTTPS) and UDP (HTTP/3 + WebTransport)
+	// -http-listen: plain HTTP (no TLS) on a loopback host:port, for a
+	// reverse proxy on the same machine that terminates TLS itself and can
+	// only speak plain HTTP to its upstream (a DedNets http export).
+	HTTPListen     string
 	PublicURL      string   // -public-url: base URL advertised in /api/v1/info (default: derived from the request Host)
 	AllowedOrigins []string // -allowed-origins: Origins allowed to open a WebTransport session (comma separated)
 	AllowAnyOrigin bool     // -allow-any-origin: skip the Origin check (development only)
@@ -152,6 +156,7 @@ func Default() Config {
 // not here: they are actions, defined by cmd/mumble-neo.
 func (c *Config) RegisterFlags(fs *flag.FlagSet) {
 	fs.StringVar(&c.Listen, "listen", c.Listen, "host:port for HTTPS (TCP) and HTTP/3 + WebTransport (UDP)")
+	fs.StringVar(&c.HTTPListen, "http-listen", c.HTTPListen, "also serve plain HTTP (no TLS) on this loopback host:port, for a TLS-terminating reverse proxy on the same machine")
 	fs.StringVar(&c.PublicURL, "public-url", c.PublicURL, "base URL advertised to clients (default: derived from the request Host)")
 	fs.Var((*listValue)(&c.AllowedOrigins), "allowed-origins", "comma-separated Origins allowed to connect (default: same host only)")
 	fs.BoolVar(&c.AllowAnyOrigin, "allow-any-origin", c.AllowAnyOrigin, "accept any Origin (development only)")
@@ -331,6 +336,12 @@ func (c *Config) Validate() error {
 		}
 		if c.MaxShareAudioBandwidth < 16000 {
 			bad("-max-share-audio-bandwidth %d is below the 16000 bit/s minimum", c.MaxShareAudioBandwidth)
+		}
+	}
+	if c.HTTPListen != "" {
+		host, _, err := net.SplitHostPort(c.HTTPListen)
+		if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() {
+			bad("-http-listen %q: want a loopback address and port (e.g. 127.0.0.1:8080): plain HTTP must never leave the machine", c.HTTPListen)
 		}
 	}
 	if c.Classic {

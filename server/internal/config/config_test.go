@@ -67,6 +67,8 @@ func TestValidateRejects(t *testing.T) {
 		"public url":  func(c *Config) { c.PublicURL = "http://x" },
 		"log level":   func(c *Config) { c.LogLevel = "loud" },
 		"bandwidth":   func(c *Config) { c.MaxBandwidth = 100 },
+		"http listen": func(c *Config) { c.HTTPListen = "0.0.0.0:8080" },
+		"classic tls": func(c *Config) { c.ClassicTLSCert = "a.pem" },
 	}
 	for name, mutate := range cases {
 		c := Default()
