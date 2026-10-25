@@ -72,7 +72,7 @@ type PipeSession struct {
 	bridged bool
 }
 
-var _ Session = (*PipeSession)(nil)
+var _ Bridged = (*PipeSession)(nil)
 
 // Bridged reports whether the session is a classic Mumble client served by
 // the bridge.
