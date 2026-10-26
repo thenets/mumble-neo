@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { fakeChannels, fakeUsers } from '../contracts/fakeEngine'
 import type { Channel, ChannelId, User } from '../contracts/domain'
-import { ancestors, buildTree, canReparent, channelPath, isWithin, subtree, type TreeNode } from './tree'
+import { ancestors, buildTree, canReparent, channelPath, compareMembers, isWithin, subtree, type TreeNode } from './tree'
 
 const chans = (list: Channel[]) => new Map<ChannelId, Channel>(list.map((c) => [c.id, c]))
 const users = (list: User[]) => new Map(list.map((u) => [u.session, u]))
@@ -70,5 +70,16 @@ describe('tree', () => {
     expect(canReparent(m, 0, 1)).toBe(false) // root never moves
     expect(canReparent(m, 3, 0)).toBe(true)
     expect(canReparent(m, 3, 2)).toBe(false) // already there
+  })
+})
+
+describe('compareMembers', () => {
+  it('orders by name and puts yourself last', () => {
+    const list = fakeUsers('Alex')
+    const self = list.find((u) => u.name === 'Alex')!.session
+    const order = [...list].sort(compareMembers(self)).map((u) => u.name)
+    expect(order.at(-1)).toBe('Alex')
+    expect(order.slice(0, -1)).toEqual([...order.slice(0, -1)].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' })))
+    expect([...list].sort(compareMembers(null)).map((u) => u.name)[0]).toBe('Alex')
   })
 })

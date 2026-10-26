@@ -42,6 +42,12 @@
   white-space: nowrap;
 }
 
+/* A command drawn as text only at full width (Server) still needs its icon
+   once the bar goes icon-only. */
+.conv-cmd__narrow-icon {
+  display: none;
+}
+
 .conv-glyph {
   display: block;
   flex: none;
@@ -946,6 +952,16 @@ button.conv-live:focus-visible {
   flex: none;
 }
 
+/* Nothing to send: still the default button (its blue edge and ring),
+   dimmed, as the design draws it, not the grey disabled button. */
+.conv-composer__send.v-btn--default:disabled {
+  border-color: var(--v-btn-default-border);
+  background: var(--v-btn-bg);
+  box-shadow: var(--v-btn-default-shadow);
+  color: var(--v-btn-fg);
+  opacity: 0.55;
+}
+
 /* Send to: #channel / Tree / @user. */
 .conv-target {
   display: flex;
@@ -1052,8 +1068,9 @@ button.conv-live:focus-visible {
 }
 
 .conv-member__you {
-  color: var(--v-fg-muted);
-  font-weight: 400;
+  /* "alex (you)" reads as one bold name, as the design draws it. */
+  color: inherit;
+  font-weight: inherit;
 }
 
 .conv-member__status {
@@ -1223,9 +1240,22 @@ button.conv-live:focus-visible {
 .conv-footer__controls {
   display: flex;
   align-items: center;
-  gap: 8px;
+  /* As the design measures: 14px between the mic and speaker groups, 15px
+     on to Auto-enhance, 16px between the plain buttons (their 1px margin). */
+  gap: 14px;
   margin-left: auto;
   flex: none;
+}
+
+.conv-footer__controls > .v-menu-anchor,
+.conv-footer__controls > .v-btn {
+  margin: 0 1px;
+}
+
+/* Your avatar, 58px as the design draws it. */
+.conv-footer .conv-tile--large {
+  width: 58px;
+  height: 58px;
 }
 
 .conv-footer .v-btn,
@@ -1283,7 +1313,7 @@ button.conv-live:focus-visible {
 .conv-footer .conv-split__caret {
   position: relative;
   min-width: 0;
-  width: 15px;
+  width: 16px;
   height: var(--v-btn-icon-size);
   margin-left: -1px;
   padding: 0;
@@ -1822,6 +1852,10 @@ button.conv-live:focus-visible {
     visibility: visible;
   }
 
+  .conv-cmd__narrow-icon {
+    display: contents;
+  }
+
   /* Icon-only commands; the names stay for screen readers. */
   .conv-lbl {
     position: absolute;
@@ -1868,6 +1902,11 @@ button.conv-live:focus-visible {
 
   .conv-footer__controls {
     gap: 4px;
+  }
+
+  .conv-footer__controls > .v-menu-anchor,
+  .conv-footer__controls > .v-btn {
+    margin: 0;
   }
 }
 

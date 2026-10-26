@@ -35,7 +35,6 @@ const choices = [
 ]
 
 const model = (over: Partial<DeviceMenuModel> = {}): DeviceMenuModel => ({
-  title: 'Microphone',
   choices,
   current: 'b',
   canChoose: true,
@@ -52,19 +51,19 @@ const shape = (es: MenuEntry[]) =>
       : e.kind === 'note'
         ? `~ ${e.label}`
         : e.kind === 'radio'
-          ? `${e.checked ? '(*)' : '( )'} ${e.label}`
+          ? `${e.checked ? (e.mark === 'check' ? '(v)' : '(*)') : '( )'} ${e.label}`
           : e.kind === 'checkbox'
             ? `[${e.checked ? 'x' : ' '}] ${e.label}`
             : e.label,
   )
 
 describe('deviceMenuEntries', () => {
-  it('lists the heading, the choices with the current one checked, then Sound settings', () => {
-    expect(shape(deviceMenuEntries(model()))).toEqual(['~ Microphone', '( ) Default', '( ) USB mic', '(*) Headset', '-', 'Sound settings…'])
+  it('lists the choices with a check mark on the current one (no heading), then Sound settings', () => {
+    expect(shape(deviceMenuEntries(model()))).toEqual(['( ) Default', '( ) USB mic', '(v) Headset', '-', 'Sound settings…'])
   })
 
   it('checks Default when the remembered device is gone', () => {
-    expect(shape(deviceMenuEntries(model({ current: 'gone' })))).toContain('(*) Default')
+    expect(shape(deviceMenuEntries(model({ current: 'gone' })))).toContain('(v) Default')
   })
 
   it('chooses through onChoose and opens settings through onSettings', () => {
@@ -82,9 +81,8 @@ describe('deviceMenuEntries', () => {
   })
 
   it('offers only Default, and says why, where speakers cannot be chosen', () => {
-    expect(shape(deviceMenuEntries(model({ title: 'Speakers', canChoose: false })))).toEqual([
-      '~ Speakers',
-      '(*) Default',
+    expect(shape(deviceMenuEntries(model({ canChoose: false })))).toEqual([
+      '(v) Default',
       `~ ${NO_OUTPUT_CHOICE}`,
       '-',
       'Sound settings…',
@@ -94,10 +92,9 @@ describe('deviceMenuEntries', () => {
   it('the microphone menu adds the Voice activation group before Sound settings', () => {
     const es = deviceMenuEntries(model({ micMode: { current: 'ptt', pttKey: 'ControlLeft', onChoose: () => {} } }))
     expect(shape(es)).toEqual([
-      '~ Microphone',
       '( ) Default',
       '( ) USB mic',
-      '(*) Headset',
+      '(v) Headset',
       '-',
       `~ ${MIC_MODE_HEADING}`,
       '( ) Voice activity',
@@ -123,6 +120,6 @@ describe('deviceMenuEntries', () => {
   })
 
   it('without micMode (the speakers menu) there is no group', () => {
-    expect(shape(deviceMenuEntries(model({ title: 'Speakers' })))).not.toContain(`~ ${MIC_MODE_HEADING}`)
+    expect(shape(deviceMenuEntries(model()))).not.toContain(`~ ${MIC_MODE_HEADING}`)
   })
 })

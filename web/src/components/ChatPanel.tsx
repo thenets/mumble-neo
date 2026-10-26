@@ -158,6 +158,7 @@ export function ChatPanel({ touch = false }: { touch?: boolean }) {
 
   return (
     <div className="conv-chat">
+      {touch ? <ShareCards touch /> : null}
       <div
         className="conv-chat__log chat"
         ref={scrollRef}
@@ -185,7 +186,7 @@ export function ChatPanel({ touch = false }: { touch?: boolean }) {
             </Fragment>
           ))
         )}
-        <ShareCards />
+        {touch ? null : <ShareCards />}
       </div>
 
       {touch ? (
@@ -369,8 +370,13 @@ export function dayLabels(lines: readonly Pick<ChatLine, 'at'>[], now = Date.now
   })
 }
 
-/** A card for each screen share in your channel you could watch and are not watching. */
-function ShareCards() {
+/**
+ * A card for each screen share in your channel you could watch and are not
+ * watching: at the foot of the chat log on the desktop; on the phone pinned
+ * above the chat, under the strip of tiles (it never scrolls away), its Watch
+ * the blue gloss.
+ */
+function ShareCards({ touch = false }: { touch?: boolean }) {
   const engine = useEngine()
   const support = useShareSupport()
   const viewing = useUi((s) => s.viewing)
@@ -384,7 +390,7 @@ function ShareCards() {
   )
   const shown = sharers.filter((u) => u.session !== viewing)
   if (!shown.length) return null
-  return (
+  const cards = (
     <>
       {shown.map((u) => {
         const fps = u.screenShare?.framerate ?? 0
@@ -399,7 +405,12 @@ function ShareCards() {
                 {u.screenShare && u.screenShare.audioChannels > 0 ? ' · with audio' : ''}
               </div>
             </div>
-            <button className="v-btn v-btn--default" type="button" aria-label={`Watch ${u.name}’s screen`} onClick={() => startWatching(engine, u.session)}>
+            <button
+              className={`v-btn ${touch ? 'v-btn--blue' : 'v-btn--default'}`}
+              type="button"
+              aria-label={`Watch ${u.name}’s screen`}
+              onClick={() => startWatching(engine, u.session)}
+            >
               Watch
             </button>
           </div>
@@ -407,6 +418,7 @@ function ShareCards() {
       })}
     </>
   )
+  return touch ? <div className="conv-sharecards--pinned">{cards}</div> : cards
 }
 
 function TargetPicker({ target, dmName, channelName }: { target: ChatTarget; dmName: string | null; channelName: string }) {
