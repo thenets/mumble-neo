@@ -581,7 +581,8 @@ describe('EngineCore voice in', () => {
     await heard(t, 50, 10, { pos: { x: 1, y: 0, z: 0 } })
     await heard(t, 50, 12, { pos: { x: 2, y: 0, z: 0 } })
     await heard(t, 51, 12, { pos: { x: 3, y: 0, z: 0 } })
-    await until(() => h.of('positions').length > 0)
+    // Batches flush on a timer, so under load the two may land in separate ones.
+    await until(() => h.of('positions').flat().some((p) => p.session === 51))
     expect(h.of('positions').flat()).toEqual(expect.arrayContaining([{ session: 50, x: 2, y: 0, z: 0 }, { session: 51, x: 3, y: 0, z: 0 }]))
   })
 
@@ -690,8 +691,11 @@ describe('EngineCore voice out', () => {
     cap.frame(-60)
     cap.frame(-60)
     await until(() => t.datagrams.length >= 2)
-    expect(decodeClientVoice(t.datagrams[0]!)).toMatchObject({ target: 3, seq: 100 })
-    expect(decodeClientVoice(t.datagrams[1]!)).toMatchObject({ target: 3, seq: 102 })
+    // Sealing is asynchronous (WebCrypto), so the two may go out in either
+    // order; receivers reorder by seq.
+    const sent = t.datagrams.slice(0, 2).map((d) => decodeClientVoice(d)!).sort((x, y) => x.seq - y.seq)
+    expect(sent[0]).toMatchObject({ target: 3, seq: 100 })
+    expect(sent[1]).toMatchObject({ target: 3, seq: 102 })
     expect(h.core.stats()).toMatchObject({ gateOpen: true, framesEncoded: 2, datagramsSent: 2 })
 
     h.core.setTransmit({ pttDown: false, target: 0 })
