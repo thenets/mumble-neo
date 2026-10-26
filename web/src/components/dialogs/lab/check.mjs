@@ -229,6 +229,54 @@ async function toastText(page, re, where) {
   }
 }
 
+// Dismiss every toast with its × (the lab's sample toasts, among them a
+// sample "Permission denied" error, must not leak into the flows).
+async function dismissToasts(page) {
+  while (await page.locator('.conv-toast__close').count()) await page.locator('.conv-toast__close').first().click()
+}
+
+// No error toast showing (a failed command would raise one).
+async function noErrorToast(page, where) {
+  const seen = await page.$$eval('.conv-toast.is-error .conv-toast__text', (els) => els.map((e) => e.textContent))
+  if (seen.length) fail(`${where}: error toast showing: ${JSON.stringify(seen)}`)
+}
+
+// With toasts showing, an open dialog's footer buttons stay clickable: the
+// point at each button's centre is the button, not a toast over it.
+async function checkToastsClearOfFooter(page, width) {
+  for (const label of (await labels(page)).filter((l) => l !== 'Context menu' && l !== 'Toasts')) {
+    await page.click('[data-lab="Toasts"]')
+    await page.locator('.conv-toast').first().waitFor()
+    await page.click(`[data-lab="${label}"]`)
+    const dlg = page.locator('[role=dialog]')
+    await dlg.waitFor()
+    await page.waitForTimeout(300) // the dialog's open animation
+    const m = await dlg.evaluate((el) => {
+      const footer = el.querySelector('.modal-footer')
+      const f = footer.getBoundingClientRect()
+      const buttons = [...footer.querySelectorAll('button')]
+        .filter((b) => b.offsetParent !== null)
+        .map((b) => {
+          const r = b.getBoundingClientRect()
+          const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+          return { name: b.textContent.trim(), ok: !!at && b.contains(at), at: at ? `${at.tagName.toLowerCase()}.${[...at.classList].join('.')}` : 'nothing' }
+        })
+      // Nor does a toast overlap the command area itself (a touch near a
+      // button's edge would land on the toast).
+      const over = [...document.querySelectorAll('.conv-toast')]
+        .map((t) => t.getBoundingClientRect())
+        .filter((t) => t.top < f.bottom && t.bottom > f.top && t.left < f.right && t.right > f.left)
+        .map((t) => Math.round(t.bottom - f.top))
+      return { buttons, over }
+    })
+    for (const h of m.buttons.filter((x) => !x.ok)) fail(`toasts @${width} ${theme()}: ${label}'s ${h.name} button is covered by ${h.at}`)
+    if (m.over.length) fail(`toasts @${width} ${theme()}: a toast overlaps ${label}'s footer by ${m.over.join(', ')}px`)
+    if (label === 'Kick') await page.screenshot({ path: `${SHOTS}/toasts-over-dialog-${width}-${theme()}.png` })
+    await page.keyboard.press('Escape')
+    await dlg.waitFor({ state: 'detached' })
+  }
+}
+
 async function flows(page) {
   // Create a channel.
   await page.click('[data-lab="Create channel"]')
@@ -243,6 +291,7 @@ async function flows(page) {
   await page.screenshot({ path: `${SHOTS}/${theme()}-${page.viewportSize().width}-flow-acl-entry.png` })
   await page.click('[role=dialog] button:has-text("Save")')
   await toastText(page, /Saved the ACL/, 'acl save')
+  await noErrorToast(page, 'acl save')
 
   // ACL groups: add a member by name (QueryUsers resolves Alice).
   await page.click('[data-lab="ACL (root)"]')
@@ -354,7 +403,9 @@ const passes = [
       await page.click('[data-lab="Toasts"]')
       await page.locator('.conv-toast').first().waitFor()
       await page.screenshot({ path: `${SHOTS}/toasts-${width}-${theme()}.png` })
+      if (width === 320 || width === 400) await checkToastsClearOfFooter(page, width)
       if (width === 1280 || width === 400) {
+        await dismissToasts(page)
         await flows(page)
       }
       if (errors.length) fail(`console @${width}: ${errors.join(' | ')}`)

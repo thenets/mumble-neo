@@ -209,15 +209,21 @@ function PhotoViewer({ state }: { state: PhotoViewerState }) {
     },
     [photos, key],
   )
+  // The countdown restarts only when the slide changes or the show is started,
+  // never because the chat moved on: any new line makes a new `photos` list, and
+  // a busy chat would keep the show from ever stepping. The timer reads the
+  // latest list when it fires, so a picture that arrived meanwhile is in place.
+  const photosRef = useRef(photos)
+  photosRef.current = photos
   useEffect(() => {
     if (!playing) return
     const t = setTimeout(() => {
-      const next = nextSlide(photos, key)
+      const next = nextSlide(photosRef.current, key)
       if (next) showPhoto(next)
       else setPlaying(false)
     }, SLIDE_MS)
     return () => clearTimeout(t)
-  }, [playing, key, photos])
+  }, [playing, key])
 
   /* ── Status line ── */
   const statusTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
