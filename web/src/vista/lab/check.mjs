@@ -60,6 +60,10 @@ const sizes = await page.evaluate(() => {
     })[0],
     progress: r('[data-lab=light-window] .v-progress'),
     busy: r('.v-busy'),
+    roundbtn: r('[data-lab=roundbtn]'),
+    playorb: r('[data-lab=playorb]'),
+    ctlbar: r('[data-lab=viewer-controls] .v-ctlbar'),
+    bluebar: r('[data-lab=viewer-controls] .v-cmdbar--blue'),
     font: getComputedStyle(document.querySelector('[data-lab=light-window] .v-btn')).fontFamily,
     fontLoaded: document.fonts.check('12px "Open Sans"'),
   }
@@ -69,6 +73,8 @@ check(sizes.cmdbar?.[1] === 30, 'command bar is 30px tall', sizes.cmdbar)
 check(sizes.cancel?.[0] === 73 && sizes.cancel?.[1] === 21, 'light push button is 73 × 21', sizes.cancel)
 check(sizes.progress?.[1] === 15, 'progress bar is 15px tall', sizes.progress)
 check(String(sizes.busy) === '22,22', 'busy ring is 22px', sizes.busy)
+check(String(sizes.roundbtn) === '32,32' && String(sizes.playorb) === '48,48', 'control bar buttons are 32px, the play orb 48px', { round: sizes.roundbtn, orb: sizes.playorb })
+check(sizes.ctlbar?.[1] === 64 && sizes.bluebar?.[1] === 30, 'control bar is 64px tall, the blue strip 30px', { ctl: sizes.ctlbar, strip: sizes.bluebar })
 check(sizes.fontLoaded, 'Open Sans (vendored) is loaded', sizes.font)
 
 console.log('glass leak:')
@@ -82,6 +88,7 @@ for (const [name, sel] of [
   ['light-window', '[data-lab=light-window]'],
   ['phone', '[data-lab=phone]'],
   ['dialog', '[data-lab=dialog]'],
+  ['viewer-controls', '[data-lab=viewer-controls]'],
 ]) {
   await page.locator(sel).screenshot({ path: `${SHOTS}/${name}.png` })
   console.log(`  ${SHOTS}/${name}.png`)

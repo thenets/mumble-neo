@@ -562,6 +562,35 @@
   box-shadow: none;
 }
 
+/* The blue variant (Windows Photo Gallery's strip): no teal wash on the right. */
+.v-cmdbar--blue {
+  border: 1px solid #0b2234;
+  border-bottom: none;
+  border-image: none;
+  background: linear-gradient(
+    #b0c8d8 0 1px,
+    #7fa6bf 1px,
+    #39759c 15px,
+    #044875 15px,
+    #064975 18px,
+    #0f4f7a 22px,
+    #205d85 25px,
+    #4a8ab3 29px,
+    #7fb4d6 29px
+  );
+}
+
+.v-cmdbar--blue::before {
+  display: none;
+}
+
+/* Quiet white text on the strip (a status, a count). */
+.v-cmdbar__text {
+  color: #dbe9f5;
+  text-shadow: 0 1px 1px rgb(0 0 0 / 0.5);
+  white-space: nowrap;
+}
+
 /* ═══════════════════════════════════════════════════════════ Buttons ══ */
 
 .v-btn {
@@ -1513,6 +1542,40 @@ textarea.v-field {
   outline-offset: 1px;
 }
 
+/* A vertical trackbar (bottom = min): set its height on the screen's CSS.
+   The thumb lies across the track, as Vista draws a vertical one. */
+.v-range--vertical {
+  writing-mode: vertical-lr;
+  direction: rtl;
+  width: 22px;
+  height: 140px;
+}
+
+.v-range--vertical::-webkit-slider-runnable-track {
+  width: 3px;
+  height: 100%;
+  margin: 0 auto;
+  background: var(--v-trk-track-v);
+}
+
+.v-range--vertical::-moz-range-track {
+  width: 3px;
+  background: var(--v-trk-track-v);
+}
+
+.v-range--vertical::-webkit-slider-thumb {
+  width: 20px;
+  height: 10px;
+  margin: 0 0 0 -8px;
+  border-radius: 2px 5px 5px 2px;
+}
+
+.v-range--vertical::-moz-range-thumb {
+  width: 20px;
+  height: 10px;
+  border-radius: 2px 5px 5px 2px;
+}
+
 /* Tick marks under a trackbar: <div class="v-ticks" aria-hidden="true">. */
 .v-ticks {
   height: 4px;
@@ -1807,6 +1870,135 @@ textarea.v-field {
 .v-orb--voice[data-speaking='true']::after {
   opacity: 1;
   transition: opacity var(--v-speaking-in);
+}
+
+/* ═══════════════════════════════════════════════════ Control bar ══ */
+
+/* A glossy bar of round buttons around a big blue orb (the photo viewer's
+   controls, after Windows Photo Gallery). Role tokens: --v-ctlbar-*,
+   --v-roundbtn-*. */
+.v-ctlbar {
+  position: relative;
+  box-sizing: border-box;
+  height: 64px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  border: 1px solid var(--v-ctlbar-border);
+  border-top-color: var(--v-ctlbar-border-top);
+  background: var(--v-ctlbar-bg);
+  box-shadow: var(--v-ctlbar-shadow);
+}
+
+.v-ctlbar__sep {
+  width: 1px;
+  height: 30px;
+  flex: none;
+  background: var(--v-ctlbar-sep);
+  box-shadow: var(--v-ctlbar-sep-shadow);
+}
+
+.v-roundbtn {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--v-roundbtn-border);
+  border-radius: 50%;
+  background: var(--v-roundbtn-bg);
+  box-shadow: var(--v-roundbtn-shadow);
+  color: var(--v-roundbtn-icon);
+  cursor: pointer;
+  transition:
+    box-shadow 0.15s,
+    border-color 0.15s;
+}
+
+.v-roundbtn:hover {
+  border-color: var(--v-roundbtn-hover-border);
+  background: var(--v-roundbtn-hover-bg);
+  box-shadow: var(--v-roundbtn-hover-shadow);
+}
+
+.v-roundbtn:active,
+.v-roundbtn[aria-pressed='true'],
+.v-roundbtn[aria-expanded='true'] {
+  border-color: var(--v-roundbtn-on-border);
+  background: var(--v-roundbtn-on-bg);
+  box-shadow: var(--v-roundbtn-on-shadow);
+}
+
+.v-roundbtn:disabled {
+  border-color: var(--v-roundbtn-disabled-border);
+  background: var(--v-roundbtn-disabled-bg);
+  box-shadow: none;
+  opacity: var(--v-roundbtn-disabled-opacity);
+  cursor: default;
+}
+
+.v-roundbtn:focus-visible,
+.v-playorb:focus-visible {
+  outline: var(--v-focus-outline);
+  outline-offset: 2px;
+}
+
+/* The big blue orb (play): theme-neutral. */
+.v-playorb {
+  width: 48px;
+  height: 48px;
+  flex: none;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 0;
+  border: 1px solid #0b2f57;
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 28%, #d6f0ff 0%, #5db2ec 38%, #0d5aa7 56%, #2f8fdc 85%, #7cc6f5 100%);
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 0.5),
+    0 0 6px rgb(80 170 240 / 0.55),
+    0 2px 4px rgb(0 0 0 / 0.3);
+  cursor: pointer;
+  transition: box-shadow 0.15s;
+}
+
+.v-playorb:hover {
+  background: radial-gradient(circle at 50% 28%, #e6f7ff 0%, #77c4f6 38%, #1767b8 56%, #46a6ec 85%, #9ad7fb 100%);
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 0.6),
+    0 0 12px rgb(90 190 255 / 0.8),
+    0 2px 4px rgb(0 0 0 / 0.3);
+}
+
+.v-playorb:active {
+  background: radial-gradient(circle at 50% 35%, #a6d8f7 0%, #3b8ed0 45%, #08467f 65%, #1f6fb2 100%);
+}
+
+.v-playorb:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* A small popup panel above its button (the zoom slider): place it with the screen's CSS. */
+.v-popup {
+  position: absolute;
+  z-index: 10;
+  box-sizing: border-box;
+  padding: 10px 8px;
+  border: 1px solid var(--v-popup-border);
+  border-radius: 3px;
+  background: var(--v-popup-bg);
+  box-shadow: var(--v-popup-shadow);
+  animation: v-menu-in-up var(--v-menu-in);
 }
 
 /* ═══════════════════════════════════════════════════ Reduced motion ══ */

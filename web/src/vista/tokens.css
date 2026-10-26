@@ -238,6 +238,7 @@
 
   /* Trackbar. */
   --v-trk-track: linear-gradient(#b0b0b0 0 1px, #e8eae9 1px);
+  --v-trk-track-v: linear-gradient(90deg, #b0b0b0 0 1px, #e8eae9 1px);
   --v-trk-thumb-border: #929292;
   --v-trk-thumb: linear-gradient(#fcfcfc, #dcdcdc);
   --v-trk-thumb-shadow: inset 0 0 0 1px #fff;
@@ -253,6 +254,31 @@
   --v-chev-icon: #3b3b3b;
   --v-expando-fg: var(--v-light-group);
   --v-expando-hover: var(--v-light-link-hover);
+
+  /* Glossy control bar and its round buttons (the photo viewer, after Windows Photo Gallery). */
+  --v-ctlbar-bg: linear-gradient(#f6f9fc 0%, #e7eef5 48%, #d3dde8 52%, #e1e9f1 100%);
+  --v-ctlbar-border: #8b9aab;
+  --v-ctlbar-border-top: #a9b8c8;
+  --v-ctlbar-shadow: inset 0 1px 0 #fff;
+  --v-ctlbar-sep: linear-gradient(rgb(120 140 160 / 0), #9fb0c2 30% 70%, rgb(120 140 160 / 0));
+  --v-ctlbar-sep-shadow: 1px 0 0 #fff;
+  --v-roundbtn-icon: #24425e;
+  --v-roundbtn-border: #6f7f90;
+  --v-roundbtn-bg: radial-gradient(circle at 50% 30%, #ffffff 0%, #eef3f8 40%, #cfd9e4 62%, #e6edf4 100%);
+  --v-roundbtn-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.9), 0 1px 2px rgb(0 0 0 / 0.18);
+  --v-roundbtn-hover-border: #3c7fb1;
+  --v-roundbtn-hover-bg: radial-gradient(circle at 50% 30%, #ffffff 0%, #e2f3fd 40%, #a9d8f5 62%, #d2ecfb 100%);
+  --v-roundbtn-hover-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.9), 0 0 6px rgb(60 160 230 / 0.55);
+  --v-roundbtn-on-border: #2c628b;
+  --v-roundbtn-on-bg: radial-gradient(circle at 50% 35%, #d7eefb 0%, #9fd2f1 50%, #69b2de 75%, #a7d4ef 100%);
+  --v-roundbtn-on-shadow: inset 0 1px 3px rgb(0 0 0 / 0.35);
+  --v-roundbtn-disabled-border: var(--v-roundbtn-border);
+  --v-roundbtn-disabled-bg: var(--v-roundbtn-bg);
+  --v-roundbtn-disabled-opacity: 0.45;
+  /* A small popup panel (the zoom slider's). */
+  --v-popup-border: #979797;
+  --v-popup-bg: linear-gradient(#ffffff, #eef2f6);
+  --v-popup-shadow: 2px 2px 6px rgb(0 0 0 / 0.3);
 }
 
 /* ════════════════════════════════════════════════════════════ Dark roles ══ */
@@ -327,6 +353,7 @@
   --v-prog-track: linear-gradient(#2a3138, #1d2329 50%, #151a1f 50%, #20272d);
 
   --v-trk-track: linear-gradient(#05080a 0 1px, #3a4652 1px);
+  --v-trk-track-v: linear-gradient(90deg, #05080a 0 1px, #3a4652 1px);
   --v-trk-thumb-border: var(--v-gloss-border);
   --v-trk-thumb: linear-gradient(#7a8792, #414d57 50%, #28323a 51%, #4f5c67);
   --v-trk-thumb-shadow: inset 0 1px 0 rgb(255 255 255 / 0.35);
@@ -341,4 +368,27 @@
   --v-chev-icon: #e8edf2;
   --v-expando-fg: #9fc4ff;
   --v-expando-hover: var(--v-dark-link-hover);
+
+  --v-ctlbar-bg: linear-gradient(#4a5a68 0%, #26323c 50%, #141b21 100%);
+  --v-ctlbar-border: var(--v-dark-line);
+  --v-ctlbar-border-top: #0e1418;
+  --v-ctlbar-shadow: inset 0 1px 0 rgb(255 255 255 / 0.18);
+  --v-ctlbar-sep: linear-gradient(rgb(5 8 10 / 0), #05080a 30% 70%, rgb(5 8 10 / 0));
+  --v-ctlbar-sep-shadow: 1px 0 0 rgb(255 255 255 / 0.12);
+  --v-roundbtn-icon: #b8c7d6;
+  --v-roundbtn-border: var(--v-gloss-border);
+  --v-roundbtn-bg: var(--v-gloss);
+  --v-roundbtn-shadow: inset 0 1px 0 rgb(255 255 255 / 0.35), inset 0 0 0 1px rgb(255 255 255 / 0.07), 0 1px 2px rgb(0 0 0 / 0.5);
+  --v-roundbtn-hover-border: var(--v-gloss-border);
+  --v-roundbtn-hover-bg: var(--v-gloss-hover);
+  --v-roundbtn-hover-shadow: inset 0 1px 0 rgb(255 255 255 / 0.35), inset 0 0 0 1px rgb(255 255 255 / 0.07), 0 0 6px rgb(90 180 255 / 0.45);
+  --v-roundbtn-on-border: var(--v-gloss-border);
+  --v-roundbtn-on-bg: var(--v-gloss-on);
+  --v-roundbtn-on-shadow: inset 0 2px 4px rgb(0 0 0 / 0.6);
+  --v-roundbtn-disabled-border: var(--v-dark-line);
+  --v-roundbtn-disabled-bg: linear-gradient(#36414b, #252e36);
+  --v-roundbtn-disabled-opacity: 0.6;
+  --v-popup-border: #05080a;
+  --v-popup-bg: linear-gradient(#262f37, #1f272e);
+  --v-popup-shadow: 2px 3px 10px rgb(0 0 0 / 0.6);
 }

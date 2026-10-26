@@ -52,7 +52,8 @@ Palette (`:root`), use directly for one-off surfaces:
 Role tokens (set by `.v-light` / `.v-dark`; override locally if needed):
 `--v-fg`, `--v-fg-muted`, `--v-link`, `--v-placeholder`, `--v-focus-outline`,
 `--v-client-*`, `--v-btn-*` (incl. `--v-btn-min-w` 73px, `--v-btn-h` 21px light / 24px dark, `--v-btn-icon-size`),
-`--v-field-*`, `--v-menu-*`, `--v-row-*`, `--v-group-*`, `--v-prog-*`, `--v-trk-*`, `--v-chev-*`, `--v-expando-*`.
+`--v-field-*`, `--v-menu-*`, `--v-row-*`, `--v-group-*`, `--v-prog-*`, `--v-trk-*` (incl. `--v-trk-track-v` for a vertical track), `--v-chev-*`, `--v-expando-*`,
+`--v-ctlbar-*` and `--v-roundbtn-*` (the photo viewer's control bar), `--v-popup-*` (a small popup panel).
 
 ## CSS primitives
 
@@ -63,6 +64,9 @@ Role tokens (set by `.v-light` / `.v-dark`; override locally if needed):
 | `.v-address` (+`--light`) | Address/breadcrumb field on the glass toolbar. |
 | `.v-caps`, `.v-cap--min/max/close` | Use `<CaptionButtons>` (25 / 25 / 43 × 17, measured hover/pressed glows). |
 | `.v-cmdbar`, `.v-cmd`, `.v-cmdbar__spacer` | Teal command bar (30px, blue→teal). `.v-cmd` items take `aria-pressed` / `aria-expanded` states. |
+| `.v-cmdbar--blue`, `.v-cmdbar__text` | The blue strip (Windows Photo Gallery's: no teal wash, a dark rim); `__text` is quiet white text on any command bar (a count, a status). |
+| `.v-ctlbar`, `.v-ctlbar__sep`, `.v-roundbtn`, `.v-playorb` | Glossy 64px control bar of 32px round icon buttons (icon in `currentColor` = `--v-roundbtn-icon`; `aria-pressed` / `aria-expanded` / `:disabled` states) around the 48px blue play orb (theme-neutral). The photo viewer's. |
+| `.v-popup` | Small popup panel (border, gradient, shadow, upward entrance); position it in the screen's CSS. |
 | `.v-btn` (+`--default`, `--icon`, `--touch`, `--blue`, `.is-on` / `aria-pressed`) | Push button. Light: 73×21, split 47%, `--default` cyan pulse. Dark: gloss. |
 | `.v-cmdlink` (+`__title`, `__note`) | Light command link. |
 | `.v-orbbtn` | Phone header round button. |
@@ -79,7 +83,7 @@ Role tokens (set by `.v-light` / `.v-dark`; override locally if needed):
 | `.v-expando`, `.v-chev` (+`--lg`) | `<button class="v-expando" aria-expanded={open}><span class="v-chev" aria-hidden="true"/>Details</button>`; the chevron flips with `aria-expanded`. |
 | `.v-progress` (+`--paused`, `--error`, `--indeterminate`, `--static`), `.v-progress__fill` | `<div class="v-progress" role="progressbar" aria-valuenow><div class="v-progress__fill" style={{width}}/></div>`. `--static` drops the glint (level meters). Indeterminate: fill without width. |
 | `.v-busy` | Use `<BusyRing/>` (22px teal torus, 18 steps / 0.6s). |
-| `.v-range`, `.v-ticks` | `<input type=range class="v-range">` + optional `<div class="v-ticks" aria-hidden/>`. |
+| `.v-range` (+`--vertical`), `.v-ticks` | `<input type=range class="v-range">` + optional `<div class="v-ticks" aria-hidden/>`. `--vertical`: bottom = min, 22×140 (set the height), the thumb across the track. |
 | `.v-tabs`, `.v-tab` (`aria-selected`), `.v-tabpanel` | Light tabs. |
 | `.v-scrim`, `.v-drawer` (+`--left`, `--right`, `--flat`, `.is-open`), `.v-sheet` (+`.is-open`, `__grip`) | Absolute inside a positioned container. Closed drawers are `visibility: hidden` (out of the tab order). `--flat` keeps the pane's own width/background (window panes folding into drawers at narrow widths). |
 | `.v-tile` | Avatar tile (32px, 2px border). |

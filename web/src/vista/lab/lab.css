@@ -378,3 +378,31 @@ body {
   flex-direction: column;
   gap: 14px;
 }
+
+/* The photo viewer's strip and control bar, light beside dark. */
+.lab-viewer {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+
+.lab-viewer__pane {
+  display: flex;
+  flex-direction: column;
+  background: var(--v-client-bg);
+}
+
+.lab-viewer__stage {
+  position: relative;
+  height: 200px;
+  display: flex;
+  justify-content: center;
+}
+
+.lab-viewer__pop {
+  bottom: 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}

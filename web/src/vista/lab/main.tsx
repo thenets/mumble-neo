@@ -1,6 +1,7 @@
 // Vista lab (dev only, /vista-lab.html): every primitive of web/src/vista in
 // the dark theme (a conversation-style window and a phone) and the light one
-// (a settings-style window and a dialog), on the wallpaper. Driven by the
+// (a settings-style window and a dialog), and the photo viewer's controls in
+// both, on the wallpaper. Driven by the
 // Playwright check in lab/check.mjs (`make vista-lab`), which also saves
 // screenshots to compare with the design mocks.
 
@@ -588,6 +589,70 @@ function Drawer({ side, open, title, children }: { side: 'left' | 'right'; open:
   )
 }
 
+/* ── Light and dark: the photo viewer's strip and control bar ───────────── */
+
+const ROUND: [string, string][] = [
+  ['Previous', 'M9.5 3.5L5 8l4.5 4.5'],
+  ['Next', 'M6.5 3.5L11 8l-4.5 4.5'],
+  ['Rotate clockwise', 'M12.5 6A5 5 0 1 0 13 9.5M12.8 2.8V6H9.6'],
+]
+
+function ViewerControls() {
+  const [zoom, setZoom] = useState(100)
+  const [playing, setPlaying] = useState(false)
+  return (
+    <section className="lab-viewer" data-lab="viewer-controls" aria-label="Viewer controls">
+      {(['light', 'dark'] as const).map((t) => (
+        <div key={t} className={`v-${t} lab-viewer__pane`}>
+          <div className="v-cmdbar v-cmdbar--blue" role="toolbar" aria-label={`Photo commands (${t})`}>
+            <button className="v-cmd" type="button">
+              File
+              <Caret />
+            </button>
+            <button className="v-cmd" type="button" aria-pressed="true">
+              Info
+            </button>
+            <span className="v-cmdbar__spacer" />
+            <span className="v-cmdbar__text">1 of 3 pictures</span>
+          </div>
+          <div className="lab-viewer__stage">
+            <div className="v-popup lab-viewer__pop">
+              <span>{zoom}%</span>
+              <input
+                className="v-range v-range--vertical"
+                type="range"
+                min={10}
+                max={800}
+                step={5}
+                value={zoom}
+                aria-label={`Display size (${t})`}
+                onChange={(e) => setZoom(Number(e.currentTarget.value))}
+              />
+            </div>
+          </div>
+          <div className="v-ctlbar" role="toolbar" aria-label={`Viewer controls (${t})`}>
+            <button className="v-roundbtn" type="button" aria-label="Change the display size" aria-expanded="true" data-lab="roundbtn">
+              <Ico d={SEARCH} stroke="currentColor" size={18} />
+            </button>
+            <span className="v-ctlbar__sep" aria-hidden="true" />
+            <button className="v-roundbtn" type="button" aria-label="Previous" disabled>
+              <Ico d={ROUND[0]![1]} stroke="currentColor" size={18} />
+            </button>
+            <button className="v-playorb" type="button" aria-label="Play" aria-pressed={playing} data-lab="playorb" onClick={() => setPlaying(!playing)}>
+              <Ico d={playing ? 'M5 3.5v9M11 3.5v9' : 'M5.5 3.2v9.6L13 8z'} stroke="#fff" fill={playing ? 'none' : '#fff'} size={20} />
+            </button>
+            {ROUND.slice(1).map(([label, d]) => (
+              <button key={label} className="v-roundbtn" type="button" aria-label={label}>
+                <Ico d={d} stroke="currentColor" size={18} />
+              </button>
+            ))}
+          </div>
+        </div>
+      ))}
+    </section>
+  )
+}
+
 /* ── The page ────────────────────────────────────────────────────────── */
 
 function Lab() {
@@ -625,6 +690,7 @@ function Lab() {
         <LightWindow />
         <Phone speaking={speaking} />
         <LightDialog />
+        <ViewerControls />
       </div>
     </>
   )
