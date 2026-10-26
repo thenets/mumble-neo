@@ -135,6 +135,12 @@ export const AdminIcons = {
   up: svg(<path d="M8 2.5l5 5H10v6H6v-6H3z" fill="#7cc4f2" stroke="#2a5f8f" strokeLinejoin="round" />),
   down: svg(<path d="M8 13.5l5-5H10v-6H6v6H3z" fill="#7cc4f2" stroke="#2a5f8f" strokeLinejoin="round" />),
   remove: svg(<path d="M4 4l8 8M12 4l-8 8" stroke="#c42b1c" strokeWidth="2.4" strokeLinecap="round" />),
+  moveInto: svg([
+    <path key="l" d="M3 2.5v6.5h6" fill="none" stroke="#2a5f8f" strokeWidth="1.3" />,
+    <path key="a" d="M8 6.5l3 2.5-3 2.5z" fill="#7cc4f2" stroke="#2a5f8f" strokeLinejoin="round" />,
+    <rect key="r" x="11" y="10.5" width="3.5" height="4" rx=".6" fill="#9cc8f0" stroke="#2a5f8f" />,
+  ]),
+  pointer: svg(<path d="M5 2.5v8l2-1.8 1.4 3.3 1.5-.6-1.4-3.3H11z" fill="#fff" stroke="#3b3b3b" strokeLinejoin="round" />),
   admin: svg([
     <path key="s" d="M8 1.5l5.5 2v4c0 3.4-2.4 5.9-5.5 7-3.1-1.1-5.5-3.6-5.5-7v-4z" fill="#f5d36a" stroke="#a07408" strokeLinejoin="round" />,
     <path key="c" d="M5.5 8l1.8 1.8L10.8 6" fill="none" stroke="#5a3e00" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />,

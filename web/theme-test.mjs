@@ -96,16 +96,15 @@ const look = (page) =>
   })
 
 /**
- * look(), again until `ok` holds or 3 s pass: a theme change lands within a
- * frame or two, but with other suites loading the machine (make gate) a fixed
- * short sleep is not always enough.
+ * look(), read again until `ok` holds or 3 s pass: a device or setting
+ * change reaches the page a render later. Returns the last reading.
  */
 async function lookUntil(page, ok, ms = 3000) {
-  const end = Date.now() + ms
+  const deadline = Date.now() + ms
   for (;;) {
     const l = await look(page)
-    if (ok(l) || Date.now() > end) return l
-    await sleep(50)
+    if (ok(l) || Date.now() > deadline) return l
+    await sleep(25)
   }
 }
 
@@ -116,7 +115,6 @@ async function pickTheme(page, label) {
   await page.getByRole('button', { name: 'Appearance' }).click()
   await page.click('#set-theme')
   await page.getByRole('option', { name: label, exact: true }).click()
-  await sleep(100)
 }
 
 async function sendPicture(page) {
@@ -142,14 +140,16 @@ console.log('system default (desktop)')
   let l = await look(page)
   check('the default follows a light device: the join form is light', l.doc === 'light' && l.join === 'light' && l.scheme === 'light', JSON.stringify(l))
   await page.emulateMedia({ colorScheme: 'dark' })
-  l = await lookUntil(page, (l) => l.doc === 'dark' && l.join === 'dark+darkglass' && l.scheme === 'dark')
-  check('the device turns dark: the join form follows live, on the darker glass', l.doc === 'dark' && l.join === 'dark+darkglass' && l.scheme === 'dark', JSON.stringify(l))
+  const joinDark = (l) => l.doc === 'dark' && l.join === 'dark+darkglass' && l.scheme === 'dark'
+  l = await lookUntil(page, joinDark)
+  check('the device turns dark: the join form follows live, on the darker glass', joinDark(l), JSON.stringify(l))
   await joinIn(page)
   l = await look(page)
   check('the conversation window is dark', l.conv === 'dark+darkglass', JSON.stringify(l))
   await page.emulateMedia({ colorScheme: 'light' })
-  l = await lookUntil(page, (l) => l.conv === 'light' && l.doc === 'light')
-  check('…and turns light with the device', l.conv === 'light' && l.doc === 'light', JSON.stringify(l))
+  const convLight = (l) => l.conv === 'light' && l.doc === 'light'
+  l = await lookUntil(page, convLight)
+  check('…and turns light with the device', convLight(l), JSON.stringify(l))
 
   console.log('Settings > Appearance > Theme')
   await page.click('[aria-label="Settings"]')
@@ -159,21 +159,23 @@ console.log('system default (desktop)')
   check('Theme shows System default', (await select.textContent())?.trim() === 'System default', await select.textContent())
   check('with its hint', (await page.locator('#set-theme-h').textContent()) === "System default follows your device's light or dark mode.")
   await pickTheme(page, 'Dark')
-  l = await lookUntil(page, (l) => l.settings === 'dark+darkglass' && l.doc === 'dark' && l.scheme === 'dark' && l.stored === 'dark')
-  check('Dark: Settings turns dark at once, over a light device', l.settings === 'dark+darkglass' && l.doc === 'dark' && l.scheme === 'dark', JSON.stringify(l))
+  const settingsDark = (l) => l.settings === 'dark+darkglass' && l.doc === 'dark' && l.scheme === 'dark'
+  l = await lookUntil(page, settingsDark)
+  check('Dark: Settings turns dark at once, over a light device', settingsDark(l), JSON.stringify(l))
   check('and it is stored', l.stored === 'dark')
   await page.screenshot({ path: join(SHOTS, 'settings-dark.png') })
   await page.emulateMedia({ colorScheme: 'light' })
   await sleep(100)
   check('a device change no longer moves it', (await look(page)).settings === 'dark+darkglass')
   await pickTheme(page, 'Light')
-  l = await lookUntil(page, (l) => l.settings === 'light' && l.doc === 'light' && l.stored === 'light')
-  check('Light: Settings turns light at once', l.settings === 'light' && l.doc === 'light' && l.stored === 'light', JSON.stringify(l))
+  const settingsLight = (l) => l.settings === 'light' && l.doc === 'light' && l.stored === 'light'
+  l = await lookUntil(page, settingsLight)
+  check('Light: Settings turns light at once', settingsLight(l), JSON.stringify(l))
   await page.screenshot({ path: join(SHOTS, 'settings-light.png') })
   await pickTheme(page, 'Dark')
   await page.getByRole('button', { name: 'Back to conversation' }).first().click()
   await page.waitForSelector('.conv-window')
-  l = await look(page)
+  l = await lookUntil(page, (l) => l.conv === 'dark+darkglass')
   check('back in the conversation window: dark', l.conv === 'dark+darkglass', JSON.stringify(l))
   await page.screenshot({ path: join(SHOTS, 'conversation-dark.png') })
 
@@ -195,9 +197,13 @@ console.log('system default (desktop)')
   const skin = () => page.locator('.pv-window .v-wmpglyph').first().evaluate((e) => getComputedStyle(e).color)
   check('the photo viewer opens light, its transport bar in the light skin', l.viewer === 'light' && (await skin()) === 'rgb(43, 58, 74)', JSON.stringify(l))
   await page.emulateMedia({ colorScheme: 'dark' })
-  l = await lookUntil(page, (l) => l.viewer === 'dark+darkglass')
-  await sleep(150) // then the bar's skin
-  check('and turns dark while open, the bar in the dark skin', l.viewer === 'dark+darkglass' && (await skin()) === 'rgb(243, 245, 248)', JSON.stringify(l))
+  let barDark = false
+  for (const deadline = Date.now() + 3000; ; await sleep(25)) {
+    l = await look(page)
+    barDark = l.viewer === 'dark+darkglass' && (await skin()) === 'rgb(243, 245, 248)'
+    if (barDark || Date.now() > deadline) break
+  }
+  check('and turns dark while open, the bar in the dark skin', barDark, JSON.stringify(l))
   await page.screenshot({ path: join(SHOTS, 'viewer-dark.png') })
   check('no page errors', errors.length === 0, errors.join(' | '))
   await ctx.close()

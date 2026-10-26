@@ -184,9 +184,23 @@
   color: var(--v-danger-fg);
 }
 
-/* The not-end-to-end-encrypted bar's Details… is a touch target. */
-.phone-notices .conv-info--classic .v-btn {
+/* The not-end-to-end-encrypted bar's Details… and the mic bar's Try again are touch targets. */
+.phone-notices .conv-info--classic .v-btn,
+.phone-notices .conv-info--mic .v-btn {
   min-height: 44px;
+}
+
+/* Picture transfers in the chat: the full width, touch-sized buttons. */
+.phone .conv-transfer,
+.phone .conv-transfer.is-out {
+  width: 100%;
+  margin-left: 0;
+  border-radius: 6px;
+}
+
+.phone .conv-transfer .v-btn {
+  min-height: 44px;
+  padding: 0 14px;
 }
 
 /* A classic Mumble client: an amber open padlock at the tile's bottom left. */
@@ -292,17 +306,23 @@
   font-size: 13px;
 }
 
+/* Pinned under the strip of tiles, above the scrolling chat. */
+.conv-sharecards--pinned {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 14px 0;
+}
+
+.conv-sharecards--pinned .conv-sharecard {
+  margin: 0;
+}
+
 .phone .conv-sharecard .v-btn {
   min-height: 44px;
   padding: 0 14px;
   border-radius: 4px;
-  background: var(--v-gloss-blue);
-  animation: none;
-}
-
-.v-light.phone .conv-sharecard .v-btn {
-  border-color: #0b3a64;
-  color: #fff;
 }
 
 .phone .conv-viewer .v-btn {
@@ -420,22 +440,11 @@
   cursor: not-allowed;
 }
 
-.phone-composer__send,
+/* Send is the blue gloss (.v-btn--blue: white glyph, dimmed when there is
+   nothing to send). Light theme (MobileLight): disabled it is a plain
+   disabled button. */
 .phone-composer__send:disabled {
-  color: #fff;
-  background: var(--v-gloss-blue);
-}
-
-.phone-composer__send:disabled {
-  border-color: var(--v-gloss-border);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.35);
-  opacity: 0.45;
   cursor: default;
-}
-
-/* Light theme (MobileLight): Send keeps its blue edge; disabled it is a plain disabled button. */
-.v-light .phone-composer__send {
-  border-color: #0b3a64;
 }
 
 .v-light .phone-composer__send:disabled {

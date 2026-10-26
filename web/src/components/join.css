@@ -709,3 +709,18 @@
 :root[data-reduce-motion] .join-encwin {
   animation: none;
 }
+
+/* Light theme: "Show advanced options" and "Encryption details" are plain
+   dark text, as the design draws them, not blue links. Hover still turns
+   them link blue; focus keeps the dotted outline. */
+.v-light .join-quiet {
+  color: var(--v-fg);
+}
+
+.v-light .join-quiet:hover {
+  color: var(--v-link-hover);
+}
+
+.v-light .join-quiet .join-plink__chev {
+  color: var(--v-link);
+}

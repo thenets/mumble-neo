@@ -3,6 +3,7 @@
 // this on its global scope; ?engine=main calls it on a MessagePort.
 
 import { BlobError } from '../net/blobs'
+import type { BlobProgress, BlobTransferOptions } from '../contracts/engine'
 import { EngineCore, type CoreDeps } from './core'
 import type { Endpoint, FromWorker, RpcError, ToWorker } from './rpc'
 
@@ -19,6 +20,13 @@ export function serveEngine(ep: Endpoint, deps: CoreDeps = {}): EngineCore {
       (value) => post({ t: 'reply', id, ok: true, value }, transfer ? transfer(value) : []),
       (e: unknown) => post({ t: 'reply', id, ok: false, error: rpcError(e) }),
     )
+  }
+  // Blob transfers that can be cancelled (cancelBlob), by request id.
+  const transfers = new Map<number, AbortController>()
+  const transfer = (id: number, progress?: boolean): BlobTransferOptions => {
+    const ctl = new AbortController()
+    transfers.set(id, ctl)
+    return { signal: ctl.signal, ...(progress ? { onProgress: (p: BlobProgress) => post({ t: 'progress', id, p }) } : {}) }
   }
   ep.addEventListener('message', (ev: MessageEvent<ToWorker>) => {
     const m = ev.data
@@ -54,11 +62,15 @@ export function serveEngine(ep: Endpoint, deps: CoreDeps = {}): EngineCore {
       case 'fetchBlob':
         return answer(
           m.id,
-          core.fetchBlob(m.hash).then((d) => ({ bytes: d.bytes.slice(), mime: d.mime })),
+          core.fetchBlob(m.hash, transfer(m.id, m.progress)).then((d) => ({ bytes: d.bytes.slice(), mime: d.mime })).finally(() => transfers.delete(m.id)),
           (v) => [(v as { bytes: Uint8Array }).bytes.buffer as ArrayBuffer],
         )
       case 'putBlob':
-        return answer(m.id, core.putBlob(m.kind, m.bytes, m.mime, m.targetId))
+        return answer(m.id, core.putBlob(m.kind, m.bytes, m.mime, m.targetId, transfer(m.id, m.progress)).finally(() => transfers.delete(m.id)))
+      case 'cancelBlob':
+        transfers.get(m.id)?.abort()
+        transfers.delete(m.id)
+        return
       case 'identity':
         return answer(m.id, core.getIdentity())
       case 'startShare':

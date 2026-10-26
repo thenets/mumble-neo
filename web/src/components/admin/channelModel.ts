@@ -150,3 +150,64 @@ export function channelLabel(c: Channel | undefined): string {
   if (!c) return 'the channel'
   return c.name || (c.id === ROOT_CHANNEL ? 'Root' : `#${c.id}`)
 }
+
+/** Where a dragged channel lands relative to the row it is dropped on. */
+export type DropPlace = 'before' | 'after' | 'into'
+
+/** The drop place for a pointer `y` px into a row `height` px tall: the top and bottom quarters reorder, the middle nests. */
+export function dropPlace(y: number, height: number): DropPlace {
+  if (y < height / 4) return 'before'
+  if (y > (height * 3) / 4) return 'after'
+  return 'into'
+}
+
+/** Whether `id` may be dropped `place` the channel `target` (never root, never into its own subtree, never a no-op). */
+export function canDrop(channels: ReadonlyMap<ChannelId, Channel>, id: ChannelId, target: ChannelId, place: DropPlace): boolean {
+  return dropUpdates(channels, id, target, place).length > 0
+}
+
+/**
+ * The ChannelUpdates for dropping `id` `place` the channel `target`: the moved
+ * channel first (its new parent when that changes, and its position), then
+ * its new siblings renumbered 0, 1, 2, … Empty when it cannot move there or
+ * nothing would change.
+ */
+export function dropUpdates(
+  channels: ReadonlyMap<ChannelId, Channel>,
+  id: ChannelId,
+  target: ChannelId,
+  place: DropPlace,
+): { channel: ChannelId; parent?: ChannelId; position: number }[] {
+  const ch = channels.get(id)
+  const t = channels.get(target)
+  if (!ch || !t || ch.parent === null || id === target) return []
+  const parent = place === 'into' ? t.id : t.parent
+  if (parent === null || subtree(channels, id).has(parent)) return []
+  const order = siblings(channels, parent).filter((c) => c.id !== id)
+  const at = place === 'into' ? order.length : order.findIndex((c) => c.id === t.id) + (place === 'after' ? 1 : 0)
+  order.splice(at, 0, ch)
+  const out: { channel: ChannelId; parent?: ChannelId; position: number }[] = []
+  order.forEach((c, pos) => {
+    if (c.id === id) {
+      if (parent !== ch.parent || ch.position !== pos) out.unshift({ channel: id, ...(parent !== ch.parent ? { parent } : {}), position: pos })
+    } else if (c.position !== pos) out.push({ channel: c.id, position: pos })
+  })
+  return out
+}
+
+/** The channels `id` can be moved into (the keyboard's "Move into…"), in tree order: all outside its subtree but its current parent. */
+export function moveTargets(channels: ReadonlyMap<ChannelId, Channel>, id: ChannelId): Channel[] {
+  const ch = channels.get(id)
+  if (!ch || ch.parent === null) return []
+  const inside = subtree(channels, id)
+  const out: Channel[] = []
+  const walk = (parent: ChannelId | null) => {
+    for (const c of siblings(channels, parent)) {
+      if (inside.has(c.id)) continue
+      if (c.id !== ch.parent) out.push(c)
+      walk(c.id)
+    }
+  }
+  walk(null)
+  return out
+}

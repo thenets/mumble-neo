@@ -29,6 +29,8 @@ PHOTO_VIEWER_PORT ?= 5329
 AVATAR_UI_PORT ?= 5327
 # Vite's port for `make theme-ui`.
 THEME_UI_PORT ?= 5333
+# Vite's port for `make transfers-ui`.
+TRANSFERS_UI_PORT ?= 5335
 
 # Container image. CI overrides TAGS, VERSION and PLATFORMS; see
 # .forgejo/workflows/ci.yaml.
@@ -188,6 +190,10 @@ e2e-admin-settings: ## Settings > Administration: admins only; channels, groups,
 e2e-avatar: ## Avatars: a big JPEG, a transparent PNG, the limit lowered live; the server takes what the client fits
 	E2E_TARGET=avatar-e2e.mjs ./web/integration/run.sh
 
+.PHONY: e2e-transfers
+e2e-transfers: ## Real browsers: a big picture fitted under a 1 MB limit crosses with progress over QUIC and the relay; a refused microphone shows the bar, listening goes on, granting it hides the bar
+	E2E_TARGET=transfers-e2e.mjs E2E_SERVER_ARGS='-max-attachment-bytes 1048576' ./web/integration/run.sh
+
 .PHONY: e2e-screenshare
 e2e-screenshare: ## Real browsers: share, watch, share audio, volumes, refusals, late joiner, server restart
 	E2E_TARGET=screenshare-e2e.mjs ./web/integration/run.sh
@@ -234,7 +240,7 @@ E2E_JOBS ?= 6
 e2e-list:
 	@echo $(E2E_ALL)
 
-e2e-all: ## Every browser suite except the speaker recording, each against a fresh server, E2E_JOBS (6) at a time
+e2e-all: ## Every browser suite except the speaker recording, each against a fresh server, E2E_JOBS (6) at a time (above 1 it also runs e2e-transfers)
 ifeq ($(E2E_JOBS),1)
 	@failed=""; for t in $(E2E_ALL); do \
 		echo "=== $$t"; E2E_TARGET=$$t ./web/integration/run.sh || failed="$$failed $$t"; \
@@ -325,3 +331,10 @@ theme-ui: web/node_modules ## Theme check against the fake engine: system defaul
 		trap 'kill $$vite 2>/dev/null' EXIT; \
 		for i in $$(seq 100); do curl -sf -o /dev/null http://127.0.0.1:$(THEME_UI_PORT)/ && break; sleep 0.2; done; \
 		LAB_URL=http://127.0.0.1:$(THEME_UI_PORT)/ SHOTS="$${SHOTS:-$$(mktemp -d)}" node theme-test.mjs; }
+
+.PHONY: transfers-ui
+transfers-ui: web/node_modules ## Chat picture transfers and the mic bar against the fake engine: any image fitted to the live limits, send/receive progress, cancel, retry, mic refused/allowed; both themes, phone
+	@cd web && { ./node_modules/.bin/vite --host 0.0.0.0 --port $(TRANSFERS_UI_PORT) --strictPort >/dev/null 2>&1 & vite=$$!; \
+		trap 'kill $$vite 2>/dev/null' EXIT; \
+		for i in $$(seq 100); do curl -sf -o /dev/null http://127.0.0.1:$(TRANSFERS_UI_PORT)/ && break; sleep 0.2; done; \
+		LAB_URL=http://127.0.0.1:$(TRANSFERS_UI_PORT)/ SHOTS="$${SHOTS:-$$(mktemp -d)}" node transfers-test.mjs; }

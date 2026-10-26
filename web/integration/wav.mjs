@@ -103,6 +103,13 @@ export function render({ frequencies, onMs, periodMs, seconds, amplitude = 0.32,
   const periodFrames = Math.round((periodMs / 1000) * SAMPLE_RATE)
   const data = Buffer.alloc(frames * CHANNELS * (BITS_PER_SAMPLE / 8))
   const parts = partials(frequencies, f0)
+  // The mix repeats exactly: a whole number of Hz is back in phase after
+  // SAMPLE_RATE / gcd(f, SAMPLE_RATE) samples. Sum one cycle of it once
+  // instead of every partial at every sample (carol's 39 partials over two
+  // minutes took seconds).
+  const cycle = parts.every(([f]) => Number.isInteger(f)) ? parts.reduce((c, [f]) => lcm(c, SAMPLE_RATE / gcd(f, SAMPLE_RATE)), 1) : 0
+  const mix = (i) => parts.reduce((sum, [f, w]) => sum + w * Math.sin((2 * Math.PI * f * i) / SAMPLE_RATE), 0)
+  const table = cycle && cycle <= frames ? Float64Array.from({ length: cycle }, (_, i) => mix(i)) : null
 
   for (let i = 0; i < frames; i++) {
     // Bursts start on the period boundary, so the cadence is exact rather than
@@ -110,9 +117,7 @@ export function render({ frequencies, onMs, periodMs, seconds, amplitude = 0.32,
     const phase = i % periodFrames
     let sample = 0
     if (phase < onFrames) {
-      for (const [f, w] of parts) {
-        sample += w * Math.sin((2 * Math.PI * f * i) / SAMPLE_RATE)
-      }
+      sample = table ? table[i % cycle] : mix(i)
       // A short fade in and out on each burst, so the signal has edges without
       // which the encoder's onset behaviour and the level detector both behave
       // differently from real speech.
@@ -122,6 +127,15 @@ export function render({ frequencies, onMs, periodMs, seconds, amplitude = 0.32,
     data.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(sample * 32767))), i * 2)
   }
   return data
+}
+
+function gcd(a, b) {
+  while (b) [a, b] = [b, a % b]
+  return a
+}
+
+function lcm(a, b) {
+  return (a / gcd(a, b)) * b
 }
 
 /** wav wraps PCM samples in a RIFF/WAVE header Chromium will accept. */

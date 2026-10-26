@@ -24,7 +24,15 @@ async function main() {
   console.log(`status line test against ${h.url}`)
 
   const p = await h.join({ name: `st${RUN}` })
-  await h.statsFlowing(p, 15000)
+  // Wait for the first stats. Not h.statsFlowing: that also wants datagrams
+  // received, and alone in the channel with no voice this one receives none,
+  // so it always ran out its 15 s.
+  await p.page
+    .waitForFunction(() => {
+      const s = window.__mumbleNeo?.stats
+      return s?.connected && s.datagramsSent > 0
+    }, null, { timeout: 15000 })
+    .catch(() => undefined)
   await sleep(1500)
 
   const tile = () => p.page.locator('.conv-conn').innerText().then((t) => t.replace(/\s+/g, ' ').trim()).catch(() => '')

@@ -16,6 +16,7 @@ import (
 // TestPingPongOverQUIC checks Pong against a real QUIC connection: the echo,
 // the server clock, the datagram counter and QUIC's RTT.
 func TestPingPongOverQUIC(t *testing.T) {
+	t.Parallel()
 	s := startServer(t, nil)
 	alice := neoclient.Join(t, s.url, s.opts("alice", 1))
 
@@ -62,6 +63,7 @@ func TestPingPongOverQUIC(t *testing.T) {
 
 // TestUserStatsOverQUIC checks what a peer sees versus the user itself.
 func TestUserStatsOverQUIC(t *testing.T) {
+	t.Parallel()
 	s := startServer(t, nil)
 	o := s.opts("alice", 1)
 	o.ClientName, o.ClientVersion, o.OS = "neo-test", "9.9", "TestOS"
@@ -98,6 +100,7 @@ func TestUserStatsOverQUIC(t *testing.T) {
 
 // TestPluginDataOverQUIC checks delivery, limits and the plugin rate bucket.
 func TestPluginDataOverQUIC(t *testing.T) {
+	t.Parallel()
 	s := startServer(t, func(c *config.Config, _ *session.Options) { c.PluginMessageLimit = 1; c.PluginMessageBurst = 2 })
 	alice := neoclient.Join(t, s.url, s.opts("alice", 1))
 	bob := neoclient.Join(t, s.url, s.opts("bob", 2))
@@ -145,6 +148,7 @@ func TestPluginDataOverQUIC(t *testing.T) {
 // position reaches a listener in the same plugin_context and is stripped
 // for one in another context.
 func TestPositionalContext(t *testing.T) {
+	t.Parallel()
 	s := startServer(t, nil)
 	alice := neoclient.Join(t, s.url, s.opts("alice", 1))
 	bob := neoclient.Join(t, s.url, s.opts("bob", 2))
@@ -215,6 +219,7 @@ func TestPositionalContext(t *testing.T) {
 // datagrams as lost (20 ms frames advance seq by 2; a new spurt after a
 // terminator starts anywhere) and reports its inbound voice byte rate.
 func TestVoiceLossAndBandwidth(t *testing.T) {
+	t.Parallel()
 	s := startServer(t, nil)
 	alice := neoclient.Join(t, s.url, s.opts("alice", 1))
 	send := func(seq uint16, term bool) {

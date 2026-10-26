@@ -29,6 +29,14 @@ export function compareUsers(a: User, b: User): number {
   return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) || a.session - b.session
 }
 
+/**
+ * The member list's order: everyone by name, then yourself last (the design
+ * lists "alex (you)" at the foot of the list).
+ */
+export function compareMembers(self: number | null): (a: User, b: User) => number {
+  return (a, b) => Number(a.session === self) - Number(b.session === self) || compareUsers(a, b)
+}
+
 /** Children of every channel, sorted for display. */
 export function childIndex(channels: ReadonlyMap<ChannelId, Channel>): Map<ChannelId, Channel[]> {
   const byParent = new Map<ChannelId, Channel[]>()

@@ -174,10 +174,10 @@ export function sniffImage(b: Uint8Array, name = '', type = ''): ImageInfo {
 }
 
 /** The sentence for a file the browser would not decode. */
-export function undecodableMessage(info: ImageInfo): string {
+export function undecodableMessage(info: ImageInfo, choose = 'Choose a PNG, JPEG, WebP or GIF image.'): string {
   const f = info.format
-  if (!f) return 'That file is not an image this browser can open. Choose a PNG, JPEG, WebP or GIF image.'
-  if (f === 'PDF') return 'That is a PDF, not an image. Choose a PNG, JPEG, WebP or GIF image.'
+  if (!f) return `That file is not an image this browser can open. ${choose}`
+  if (f === 'PDF') return `That is a PDF, not an image. ${choose}`
   if (COMMON.has(f)) return `That ${f} image could not be read; the file may be damaged. Try another image.`
   return `This browser cannot open ${f} images. Save the picture as PNG or JPEG and choose it again.`
 }

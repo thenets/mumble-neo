@@ -17,6 +17,7 @@ import (
 // session; another connected user is told to flush, loses can_enter, is
 // suppressed, and regains entry with an access token.
 func TestACLOverQUIC(t *testing.T) {
+	t.Parallel()
 	key, err := identity.GenerateKey()
 	if err != nil {
 		t.Fatal(err)

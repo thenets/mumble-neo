@@ -41,13 +41,16 @@ async function attempt(h, label, beforeGoto) {
   ]).catch(() => 'timeout')
   const error = outcome === 'refused' ? (await p.page.innerText('.join-error')).trim() : ''
   const underAddress = (await p.page.locator('#join-error-address').count()) === 1
-  const usable = await p.page
-    .waitForFunction(() => {
-      const b = document.querySelector('button[type=submit]')
-      return b && !b.disabled && b.textContent?.trim() === 'Connect'
-    }, null, { timeout: 5000 })
-    .then(() => true)
-    .catch(() => false)
+  // Only a refusal hands the form back (a join has no form to wait 5 s for).
+  const usable =
+    outcome !== 'joined' &&
+    (await p.page
+      .waitForFunction(() => {
+        const b = document.querySelector('button[type=submit]')
+        return b && !b.disabled && b.textContent?.trim() === 'Connect'
+      }, null, { timeout: 5000 })
+      .then(() => true)
+      .catch(() => false))
   await p.close()
   return { outcome, error, underAddress, usable }
 }

@@ -30,7 +30,9 @@ interface EntryBase {
 export type MenuEntry =
   | (EntryBase & { kind?: 'item'; icon?: ReactNode; onSelect: () => void })
   | (EntryBase & { kind: 'checkbox'; checked: boolean; onChange: (checked: boolean) => void })
-  | (EntryBase & { kind: 'radio'; checked: boolean; onSelect: () => void })
+  /** A radio choice; `mark: 'check'` draws the chosen one with a check mark
+   *  instead of a dot (a device list, as the design draws it). */
+  | (EntryBase & { kind: 'radio'; checked: boolean; mark?: 'dot' | 'check'; onSelect: () => void })
   | { kind: 'separator' }
   | { kind: 'note'; label: string }
 
@@ -200,7 +202,7 @@ export function Menu({ trigger, items, label, theme, placement = 'down', align =
             const role = entry.kind === 'checkbox' ? 'menuitemcheckbox' : entry.kind === 'radio' ? 'menuitemradio' : 'menuitem'
             const checked = entry.kind === 'checkbox' || entry.kind === 'radio' ? entry.checked : undefined
             const gutter =
-              entry.kind === 'checkbox' ? (entry.checked ? <CheckMark /> : null) : entry.kind === 'radio' ? (entry.checked ? <RadioDot /> : null) : (entry.icon ?? null)
+              entry.kind === 'checkbox' ? (entry.checked ? <CheckMark /> : null) : entry.kind === 'radio' ? (entry.checked ? entry.mark === 'check' ? <CheckMark /> : <RadioDot /> : null) : (entry.icon ?? null)
             return (
               <button
                 key={`${k}-${entry.label}`}

@@ -3,8 +3,7 @@
 // app state, GET /api/v1/info of the server you are on, GET /healthz when
 // that is this page's own origin (uptime and commit; it sends no CORS
 // header), the registry and ban list, and each person's UserStats (connected
-// for, ping). Per-person transport is not something the server reports, so
-// the mock's Transport column is left out. Refreshes every few seconds.
+// for, ping, transport). Refreshes every few seconds.
 
 import { useEffect, useState, type ReactNode } from 'react'
 import { HEALTH_PATH, type HealthResponse } from '../../contracts/api'
@@ -19,7 +18,7 @@ import { loadBans, loadRegisteredUsers } from '../dialogs/registryOps'
 import { useServerState } from '../dialogs/serverState'
 import { useInterval } from '../dialogs/ui'
 import { Group } from '../settingsLayout'
-import { certificateText, formatUptime, load, pingMs, transportText, whoCanJoin } from './overviewModel'
+import { certificateText, formatUptime, load, pingMs, sessionTransportText, transportText, whoCanJoin } from './overviewModel'
 import { welcomeChange } from './serverConfigForm'
 import { useSaveServerConfig } from './useSaveServerConfig'
 import './admin.css'
@@ -114,12 +113,8 @@ export function AdminOverview() {
               </dd>
               <dt>Transport</dt>
               <dd>{transportText(info, yours)}</dd>
-              {info ? (
-                <>
-                  <dt>Certificate</dt>
-                  <dd>{certificateText(info, (ms) => new Date(ms).toLocaleDateString())}</dd>
-                </>
-              ) : null}
+              <dt>Certificate</dt>
+              <dd>{info ? certificateText(info, (ms) => new Date(ms).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })) : '—'}</dd>
               <dt>Who can join</dt>
               <dd>{c ? whoCanJoin(c.registeredOnly, info?.passwordRequired) : '—'}</dd>
             </dl>
@@ -132,6 +127,7 @@ export function AdminOverview() {
                     <th scope="col">Name</th>
                     <th scope="col">Channel</th>
                     <th scope="col">Connected</th>
+                    <th scope="col">Transport</th>
                     <th scope="col" className="adm-lv__fill">
                       Ping
                     </th>
@@ -146,6 +142,7 @@ export function AdminOverview() {
                         <th scope="row">{u.name}</th>
                         <td>{s.channels.get(u.channel)?.name || 'Root'}</td>
                         <td>{st ? formatUptime(st.onlineSecs) : '—'}</td>
+                        <td>{sessionTransportText(st?.transport)}</td>
                         <td>{ping !== undefined ? `${ping} ms` : '—'}</td>
                       </tr>
                     )

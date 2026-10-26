@@ -74,6 +74,10 @@ lab screenshare-ui SCREENSHARE_UI_PORT
 lab photo-viewer PHOTO_VIEWER_PORT
 lab classic-ui CLASSIC_UI_PORT
 lab avatar-ui AVATAR_UI_PORT
+lab transfers-ui TRANSFERS_UI_PORT
+# Not in E2E_ALL: it needs a server with a 1 MB attachment limit, which its
+# make target passes to run.sh (E2E_SERVER_ARGS).
+add transfers e2e 'make -s --no-print-directory e2e-transfers'
 # Not in the default gate; ask for them by name.
 add integration extra 'cd server && go test -count=1 ./test/integration/...'
 
@@ -83,7 +87,7 @@ add integration extra 'cd server && go test -count=1 ./test/integration/...'
 # left running alone at the end. Seconds each took alone on the dev
 # box (JOBS=1); a suite not listed counts as 30.
 declare -A EST=(
-	[dialogs-lab]=120 [screenshare]=70 [go]=60 [update]=42 [screenshare-ui]=42
+	[dialogs-lab]=120 [transfers-ui]=110 [screenshare]=70 [go]=60 [update]=42 [screenshare-ui]=42
 	[settings]=28 [photo-viewer]=28 [avatar-ui]=27 [admin-settings]=26
 	[default-voice]=26 [e2ee]=24 [status]=19 [vista-lab]=18 [classic-ui]=16
 	[admin]=15 [join]=15 [voice]=14 [theme-ui]=14 [reconnect]=11 [avatar]=10

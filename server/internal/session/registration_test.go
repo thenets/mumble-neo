@@ -28,6 +28,7 @@ func newKey(t *testing.T) *ecdsa.PrivateKey {
 // same account (replacing the first session), and the bootstrap token makes
 // an admin exactly once.
 func TestRegistrationOverQUIC(t *testing.T) {
+	t.Parallel()
 	s := startServer(t, func(c *config.Config, _ *session.Options) { c.ServerPassword = "pw" })
 	ctx := ctxT(t)
 

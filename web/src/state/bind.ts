@@ -36,7 +36,8 @@ import type { AppState } from './reducer'
 import { endRecording, restoreRecording } from './recording'
 import { followViewer, localShareStore, resetShares, shareStatsStore, shareSupportStore } from './share'
 import { toast } from '../components/Toast'
-import { identityStore, levelStore, statsStore } from './stats'
+import { identityStore, levelStore, micStore, statsStore } from './stats'
+import { clearSending } from './transfers'
 import { talking } from './talking'
 import { presenceCue } from './presence'
 import { presenceChime } from '../components/beep'
@@ -117,7 +118,13 @@ export function captureFromSettings(s: Settings, learned: (device: string) => nu
 }
 
 export function devicesFromSettings(s: Settings): DeviceSettings {
-  return { inputDeviceId: s.inputDeviceId, outputDeviceId: s.outputDeviceId, autoGain: s.autoGain, echoCancellation: s.echoCancellation }
+  return {
+    inputDeviceId: s.inputDeviceId,
+    outputDeviceId: s.outputDeviceId,
+    autoGain: s.autoGain,
+    echoCancellation: s.echoCancellation,
+    outputVolume: s.outputVolume / 100,
+  }
 }
 
 /**
@@ -133,6 +140,7 @@ export function bindEngine(engine: AppEngine, kind: EngineKind = 'real'): () => 
       dispatch({ type: 'status', status })
       if (status.phase !== 'connected') talking.clear()
       if (status.phase === 'idle') {
+        clearSending()
         sentTargets.clear()
         sentTokens = null
         endRecording(engine)
@@ -193,7 +201,10 @@ export function bindEngine(engine: AppEngine, kind: EngineKind = 'real'): () => 
       shareStatsStore.set(st)
     }),
     engine.on('autoGain', (g) => rememberGain(g.device, g.gainDb)),
+    engine.on('mic', (m) => micStore.set(m)),
   )
+  // Partial engines (tests) may not report the mic.
+  micStore.set(typeof engine.micStatus === 'function' ? engine.micStatus() : { state: 'off' })
   shareSupportStore.set(null)
   void engine
     .shareSupport()
@@ -220,7 +231,7 @@ export function bindEngine(engine: AppEngine, kind: EngineKind = 'real'): () => 
     const changed = (...keys: (keyof Settings)[]) => !p || keys.some((k) => p[k] !== s[k])
     if (changed('micMode', 'openThresholdDb', 'releaseAfterMs', 'audioAuto')) engine.setGate(gateFromSettings(s))
     // Devices before capture: a new input reopens the mic with the capture settings that follow.
-    if (changed('inputDeviceId', 'outputDeviceId', 'autoGain', 'echoCancellation')) engine.setDevices?.(devicesFromSettings(s))
+    if (changed('inputDeviceId', 'outputDeviceId', 'autoGain', 'echoCancellation', 'outputVolume')) engine.setDevices?.(devicesFromSettings(s))
     if (changed('audioAuto', 'inputGainDb', 'noiseSuppression', 'inputDeviceId')) engine.setCapture(captureFromSettings(s))
     if (changed('jitterMinMs', 'jitterMaxMs', 'outputAuto', 'outputDenoise', 'outputLevel')) {
       engine.setPlayout?.(playoutFromSettings(s))

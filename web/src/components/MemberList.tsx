@@ -1,5 +1,6 @@
-// The member list: who is in your channel, in a steady order (speaking never
-// moves anyone; the ring shows who talks), then whoever listens in. Each member is a
+// The member list: who is in your channel, in a steady order (by name,
+// yourself last; speaking never moves anyone, the ring shows who talks), then
+// whoever listens in. Each member is a
 // tile: the avatar with the speaking ring and, while they share their
 // screen, the LIVE corner badge; the name with the LIVE pill (Watch); a status
 // line with the voice orb (grey, green while speaking); a red mic when muted.
@@ -13,7 +14,7 @@ import { showContextMenu } from '../state/contextMenu'
 import { useEngine } from '../state/engine'
 import { shallowArray } from '../state/store'
 import { useTalking } from '../state/talking'
-import { compareUsers } from '../state/tree'
+import { compareMembers, compareUsers } from '../state/tree'
 import { selectUser, useUi } from '../state/ui'
 import { Avatar } from './Avatar'
 import { ClassicBadge } from './Classic'
@@ -25,7 +26,7 @@ import { useLongPress } from './useLongPress'
 export function MemberList() {
   const channelId = useApp((s) => selfUser(s)?.channel ?? null)
   const here = useApp(
-    (s) => [...s.users.values()].filter((u) => u.channel === channelId).sort(compareUsers),
+    (s) => [...s.users.values()].filter((u) => u.channel === channelId).sort(compareMembers(s.session)),
     shallowArray,
   )
   const listeners = useApp(

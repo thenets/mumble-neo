@@ -10,7 +10,7 @@
 import { create, fromBinary } from '@bufbuild/protobuf'
 import type { ResultCode } from '../contracts/commands'
 import { RESULT_CODES } from '../contracts/commands'
-import type { BlobKind } from '../contracts/engine'
+import type { BlobKind, BlobProgress, BlobTransferOptions } from '../contracts/engine'
 import { encodeMessageFrame } from './framing'
 import { toHex } from './identity'
 import {
@@ -24,6 +24,42 @@ import {
 import { STREAM_BLOB_GET, STREAM_BLOB_PUT, type BlobStreamKind, type ByteStream } from './transport'
 
 export const MAX_BLOB_STREAMS = 4
+/** An upload is written in pieces this big, so its progress is real (each resolves as the transport takes it). */
+export const PUT_CHUNK = 128 * 1024
+/** Progress is reported at most this often by default (and always at the start and the end). */
+const PROGRESS_MS = 50
+
+/** What a cancelled transfer rejects with. */
+export function abortError(): Error {
+  return typeof DOMException === 'function' ? new DOMException('The transfer was cancelled.', 'AbortError') : Object.assign(new Error('The transfer was cancelled.'), { name: 'AbortError' })
+}
+
+export function isAbortError(e: unknown): boolean {
+  return (e as { name?: unknown } | null)?.name === 'AbortError'
+}
+
+/** onProgress, at most every PROGRESS_MS except the final report. */
+function throttled(f: ((p: BlobProgress) => void) | undefined, ms: number): (p: BlobProgress) => void {
+  if (!f) return () => undefined
+  let last = -Infinity
+  return (p) => {
+    const now = Date.now()
+    if (p.done < p.total && p.done > 0 && now - last < ms) return
+    last = now
+    f(p)
+  }
+}
+
+/** A download in flight, shared by everyone fetching the same hash. */
+interface Inflight {
+  p: Promise<BlobData>
+  listeners: Set<(p: BlobProgress) => void>
+  last: BlobProgress | null
+  /** Waiters that could still cancel; at 0 with no uncancellable waiter the stream is aborted. */
+  cancellable: number
+  pinned: boolean
+  ctl: AbortController
+}
 
 export interface BlobData {
   bytes: Uint8Array<ArrayBuffer>
@@ -88,6 +124,8 @@ export interface BlobClientOptions {
   /** Largest blob accepted from the server (default 32 MiB). */
   maxBlobBytes?: number
   subtle?: SubtleCrypto
+  /** Report progress at most this often, ms (default 50; 0: every chunk). */
+  progressMs?: number
 }
 
 async function sha256(subtle: SubtleCrypto, b: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
@@ -108,7 +146,7 @@ export class BlobClient {
   private readonly o: BlobClientOptions
   private readonly lru = new Map<string, BlobData>()
   private lruBytes = 0
-  private readonly inflight = new Map<string, Promise<BlobData>>()
+  private readonly inflight = new Map<string, Inflight>()
   private active = 0
   private readonly waiters: (() => void)[] = []
 
@@ -170,26 +208,90 @@ export class BlobClient {
     return s
   }
 
-  /** Fetch a blob by SHA-256 (cache, then the server). Throws BlobError. */
-  fetch(hash: Uint8Array): Promise<BlobData> {
+  /**
+   * Fetch a blob by SHA-256 (cache, then the server). Throws BlobError, or
+   * an AbortError once o.signal fires. Concurrent fetches of one hash share
+   * a stream (and its progress); the stream is only aborted when every
+   * waiter on it has cancelled.
+   */
+  fetch(hash: Uint8Array, o: BlobTransferOptions = {}): Promise<BlobData> {
     const hex = toHex(hash)
     const hit = this.cached(hash)
-    if (hit) return Promise.resolve(hit)
-    const running = this.inflight.get(hex)
-    if (running) return running
-    const p = this.fetchUncached(new Uint8Array(hash), hex).finally(() => this.inflight.delete(hex))
-    this.inflight.set(hex, p)
-    return p
+    if (hit) {
+      o.onProgress?.({ done: hit.bytes.length, total: hit.bytes.length, mime: hit.mime })
+      return Promise.resolve(hit)
+    }
+    if (o.signal?.aborted) return Promise.reject(abortError())
+    let f = this.inflight.get(hex)
+    if (!f) {
+      const ctl = new AbortController()
+      const listeners = new Set<(p: BlobProgress) => void>()
+      const rec: Inflight = { p: Promise.resolve(null as unknown as BlobData), listeners, last: null, cancellable: 0, pinned: false, ctl }
+      rec.p = this.fetchUncached(new Uint8Array(hash), hex, ctl.signal, (pr) => {
+        rec.last = pr
+        for (const l of listeners) l(pr)
+      }).finally(() => {
+        if (this.inflight.get(hex) === rec) this.inflight.delete(hex)
+      })
+      this.inflight.set(hex, rec)
+      f = rec
+    }
+    const rec = f
+    const listen = o.onProgress
+    if (listen) {
+      rec.listeners.add(listen)
+      if (rec.last) listen(rec.last)
+    }
+    const signal = o.signal
+    if (!signal) {
+      rec.pinned = true
+      return rec.p.finally(() => listen && rec.listeners.delete(listen))
+    }
+    rec.cancellable++
+    return new Promise<BlobData>((resolve, reject) => {
+      let settled = false
+      const done = () => {
+        settled = true
+        signal.removeEventListener('abort', onAbort)
+        if (listen) rec.listeners.delete(listen)
+      }
+      const onAbort = () => {
+        if (settled) return
+        done()
+        reject(abortError())
+        if (--rec.cancellable === 0 && !rec.pinned) {
+          // Nobody else wants it: stop the stream, and let the next fetch start afresh.
+          if (this.inflight.get(hex) === rec) this.inflight.delete(hex)
+          rec.ctl.abort()
+        }
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+      rec.p.then(
+        (v) => {
+          if (settled) return
+          done()
+          resolve(v)
+        },
+        (e: unknown) => {
+          if (settled) return
+          done()
+          reject(e)
+        },
+      )
+    })
   }
 
-  private async fetchUncached(hash: Uint8Array<ArrayBuffer>, hex: string): Promise<BlobData> {
+  private async fetchUncached(hash: Uint8Array<ArrayBuffer>, hex: string, signal: AbortSignal, onProgress: (p: BlobProgress) => void): Promise<BlobData> {
     const persisted = await this.o.cache?.get(hex)
     if (persisted && equal(await sha256(this.subtle, persisted.bytes), hash)) {
       this.remember(hex, persisted)
       return persisted
     }
     const data = await this.slot(async () => {
+      if (signal.aborted) throw abortError()
       const s = await this.openOrFail(STREAM_BLOB_GET)
+      const stop = () => s.abort(abortError())
+      signal.addEventListener('abort', stop, { once: true })
       try {
         await s.write(encodeMessageFrame(BlobGetSchema, create(BlobGetSchema, { hash })))
         await s.finish()
@@ -199,14 +301,19 @@ export class BlobClient {
         if (h.code !== Code.OK) throw new BlobError(codeName(h.code), `Blob unavailable (${codeName(h.code)}).`)
         const size = Number(h.size)
         if (size > (this.o.maxBlobBytes ?? 32 * 1024 * 1024)) throw new BlobError('blob-too-large', 'Blob too large.')
-        const bytes = (await s.reader.readBytes(size)) as Uint8Array<ArrayBuffer>
+        const report = throttled(onProgress, this.o.progressMs ?? PROGRESS_MS)
+        report({ done: 0, total: size, mime: h.mime })
+        const bytes = (await s.reader.readBytes(size, (done) => report({ done, total: size, mime: h.mime }))) as Uint8Array<ArrayBuffer>
         // Hold the slot until the server's FIN: the stream counts against the limit until then.
         if (!(await s.reader.atEnd())) throw new BlobError('internal', 'The server sent more than the blob.')
         return { bytes, mime: h.mime }
       } catch (e) {
         s.abort()
+        if (signal.aborted) throw abortError()
         if (e instanceof BlobError) throw e
         throw new BlobError('internal', `Blob fetch failed: ${e instanceof Error ? e.message : String(e)}`)
+      } finally {
+        signal.removeEventListener('abort', stop)
       }
     })
     if (!equal(await sha256(this.subtle, data.bytes), hash)) {
@@ -221,10 +328,16 @@ export class BlobClient {
    * Upload bytes for purpose; resolves with the server's hash (verified to
    * equal ours). Throws BlobError with the Result code on refusal.
    */
-  async put(kind: BlobKind, bytes: Uint8Array<ArrayBuffer>, mime: string, targetId = 0): Promise<Uint8Array<ArrayBuffer>> {
+  async put(kind: BlobKind, bytes: Uint8Array<ArrayBuffer>, mime: string, targetId = 0, o: BlobTransferOptions = {}): Promise<Uint8Array<ArrayBuffer>> {
+    const signal = o.signal
+    if (signal?.aborted) throw abortError()
     const hash = await sha256(this.subtle, bytes)
+    const report = throttled(o.onProgress, this.o.progressMs ?? PROGRESS_MS)
     await this.slot(async () => {
+      if (signal?.aborted) throw abortError()
       const s = await this.openOrFail(STREAM_BLOB_PUT)
+      const stop = () => s.abort(abortError())
+      signal?.addEventListener('abort', stop, { once: true })
       try {
         const put = create(BlobPutSchema, {
           purpose: PURPOSE_OF[kind],
@@ -240,7 +353,14 @@ export class BlobClient {
         const result = s.reader.read()
         const writing = (async () => {
           await s.write(encodeMessageFrame(BlobPutSchema, put))
-          if (bytes.length > 0) await s.write(bytes)
+          report({ done: 0, total: bytes.length })
+          // In pieces: each write resolves as the transport takes it, so the progress is the bytes really sent.
+          for (let off = 0; off < bytes.length; off += PUT_CHUNK) {
+            if (signal?.aborted) throw abortError()
+            const end = Math.min(bytes.length, off + PUT_CHUNK)
+            await s.write(bytes.subarray(off, end))
+            report({ done: end, total: bytes.length })
+          }
           await s.finish()
         })().then(
           () => ({ werr: null as unknown }),
@@ -270,8 +390,11 @@ export class BlobClient {
         await s.reader.atEnd()
       } catch (e) {
         s.abort()
+        if (signal?.aborted) throw abortError()
         if (e instanceof BlobError) throw e
         throw new BlobError('internal', `Blob upload failed: ${e instanceof Error ? e.message : String(e)}`)
+      } finally {
+        signal?.removeEventListener('abort', stop)
       }
     })
     this.remember(toHex(hash), { bytes, mime })

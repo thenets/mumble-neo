@@ -2,7 +2,7 @@
 // components that show it re-render: the mic level (~20 Hz), the engine
 // stats (~1 Hz), and the browser identity.
 
-import type { EngineStats, IdentityInfo } from '../contracts/engine'
+import type { EngineStats, IdentityInfo, MicStatus } from '../contracts/engine'
 import { createStore, useStore } from './store'
 
 export interface Level {
@@ -23,3 +23,7 @@ export const identityStore = createStore<IdentityInfo | null>(null)
 export const useLevel = (): Level => useStore(levelStore, (s) => s)
 export const useStats = (): EngineStats | null => useStore(statsStore, (s) => s)
 export const useIdentity = (): IdentityInfo | null => useStore(identityStore, (s) => s)
+
+/** The microphone as the engine last reported it (the mic information bar). */
+export const micStore = createStore<MicStatus>({ state: 'off' })
+export const useMic = (): MicStatus => useStore(micStore, (s) => s)

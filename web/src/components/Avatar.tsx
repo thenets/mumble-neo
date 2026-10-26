@@ -7,6 +7,7 @@ import { useEffect, useState } from 'react'
 import type { AppEngine } from '../engineFactory'
 import { useEngine } from '../state/engine'
 import { useTalking } from '../state/talking'
+import { markCancelled, reportIncoming } from '../state/transfers'
 import { colorFor, initials } from './avatar'
 import { LiveBadge } from '../vista'
 
@@ -35,6 +36,8 @@ interface Entry {
   size: number
   refs: number
   url: string | null
+  /** Cancels the download (cancelBlob). */
+  ctl: AbortController
 }
 
 let maxCachedBytes = 32 * 1024 * 1024
@@ -68,9 +71,12 @@ export function retainBlob(engine: AppEngine, hash: Uint8Array): { info: Promise
     cache.delete(key) // most recently used last
     cache.set(key, e)
   } else {
-    const entry: Entry = { blob: Promise.resolve(null), size: 0, refs: 0, url: null }
-    entry.blob = engine.fetchBlob(hash).then(
+    const entry: Entry = { blob: Promise.resolve(null), size: 0, refs: 0, url: null, ctl: new AbortController() }
+    markCancelled(key, false)
+    // How far it has got, for the chat's "Receiving …" item (state/transfers.ts).
+    entry.blob = engine.fetchBlob(hash, { signal: entry.ctl.signal, onProgress: (p) => reportIncoming(key, p) }).then(
       (b) => {
+        reportIncoming(key, null)
         if (cache.get(key) === entry) {
           entry.size = b.size
           cachedBytes += b.size
@@ -79,6 +85,7 @@ export function retainBlob(engine: AppEngine, hash: Uint8Array): { info: Promise
         return b
       },
       () => {
+        reportIncoming(key, null)
         if (cache.get(key) === entry) cache.delete(key)
         return null
       },
@@ -105,8 +112,26 @@ export function retainBlob(engine: AppEngine, hash: Uint8Array): { info: Promise
   return { info, release }
 }
 
-/** A blob's object URL and type while the component is mounted: null while loading, 'error' when unavailable. */
-export function useBlob(hash: Uint8Array | undefined): BlobInfo | 'error' | null {
+/**
+ * Stop downloading a blob (the chat's Cancel on a picture being received):
+ * its holders get null (unavailable) and it is marked cancelled until it is
+ * fetched again.
+ */
+export function cancelBlob(hash: Uint8Array): void {
+  const key = hex(hash)
+  const e = cache.get(key)
+  if (!e || e.size > 0) return
+  markCancelled(key, true)
+  cache.delete(key)
+  e.ctl.abort()
+}
+
+/**
+ * A blob's object URL and type while the component is mounted: null while
+ * loading, 'error' when unavailable. A new `attempt` fetches it again (after
+ * a cancel or a failure).
+ */
+export function useBlob(hash: Uint8Array | undefined, attempt = 0): BlobInfo | 'error' | null {
   const engine = useEngine()
   const [info, setInfo] = useState<BlobInfo | 'error' | null>(null)
   const key = hash && hash.length ? hex(hash) : ''
@@ -121,7 +146,7 @@ export function useBlob(hash: Uint8Array | undefined): BlobInfo | 'error' | null
       r.release()
     }
     // key stands for hash's contents.
-  }, [engine, key])
+  }, [engine, key, attempt])
   return info
 }
 

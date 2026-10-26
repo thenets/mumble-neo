@@ -119,7 +119,8 @@ async function main() {
   await p.locator('.set-footer button', { hasText: 'Apply' }).click()
   const applied = await until(async () => p.locator('.set-footer button', { hasText: 'Apply' }).isDisabled(), 10000)
   h.check('A applies max_avatar_bytes = 3 KB', !!applied)
-  await p.locator('.set-footer button', { hasText: 'Done' }).click()
+  // Admin pages close with Close; the Settings pages with Done.
+  await p.locator('.set-footer button', { hasText: 'Close' }).click()
   await p.waitForSelector('.workspace', { timeout: 10000 })
   const png = await drawn(p, { w: 1600, h: 1200, type: 'image/png', kind: 'disc' })
   const r2 = await pick({ name: 'logo.png', mimeType: 'image/png', buffer: png })

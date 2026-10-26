@@ -122,7 +122,11 @@ export function CommandBar({
               p.onClick(e)
             }}
           >
-            <Glyph name="server" />
+            {/* Text only, as the design draws it; the icon stands in for
+                the name only where the bar goes icon-only. */}
+            <span className="conv-cmd__narrow-icon">
+              <Glyph name="server" />
+            </span>
             <span className="conv-lbl">Server</span>
             <Caret />
           </button>

@@ -30,6 +30,7 @@ func attachmentPut(data []byte) *pb.BlobPut {
 // An upload the actor would refuse is answered from its header, before any
 // body byte, and nothing is stored.
 func TestBlobUploadRefusedBeforeBody(t *testing.T) {
+	t.Parallel()
 	s := startServer(t, withBlobs)
 	alice := neoclient.Join(t, s.url, s.opts("alice", 1))
 	bob := neoclient.Join(t, s.url, s.opts("bob", 2))
@@ -60,6 +61,7 @@ func TestBlobUploadRefusedBeforeBody(t *testing.T) {
 
 // Each session may upload a bounded number of bytes per minute.
 func TestBlobUploadQuota(t *testing.T) {
+	t.Parallel()
 	s := startServer(t, func(c *config.Config, o *session.Options) {
 		withBlobs(c, o)
 		c.MaxAttachmentBytes = 256 << 10
@@ -88,6 +90,7 @@ func TestBlobUploadQuota(t *testing.T) {
 // The store holds at most -blob-store-max-bytes of blobs; content already
 // stored can still be uploaded again.
 func TestBlobStoreCap(t *testing.T) {
+	t.Parallel()
 	s := startServer(t, func(c *config.Config, o *session.Options) {
 		withBlobs(c, o)
 		c.BlobStoreMaxBytes = 300 << 10
@@ -111,6 +114,7 @@ func TestBlobStoreCap(t *testing.T) {
 
 // An upload that stalls below the minimum throughput is aborted.
 func TestBlobUploadTooSlow(t *testing.T) {
+	t.Parallel()
 	s := startServer(t, func(c *config.Config, o *session.Options) {
 		withBlobs(c, o)
 		o.UploadGrace = 500 * time.Millisecond
@@ -137,6 +141,7 @@ func TestBlobUploadTooSlow(t *testing.T) {
 
 // Uploads in flight across all sessions are bounded by their declared size.
 func TestBlobUploadsInFlightCap(t *testing.T) {
+	t.Parallel()
 	s := startServer(t, func(c *config.Config, o *session.Options) {
 		withBlobs(c, o)
 		c.MaxAttachmentBytes = 256 << 10

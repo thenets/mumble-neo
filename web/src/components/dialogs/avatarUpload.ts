@@ -58,14 +58,14 @@ export interface AvatarResult {
   type: string
 }
 
-function canvas(w: number, h: number): HTMLCanvasElement {
+export function canvas(w: number, h: number): HTMLCanvasElement {
   const c = document.createElement('canvas')
   c.width = w
   c.height = h
   return c
 }
 
-function context(c: HTMLCanvasElement): CanvasRenderingContext2D {
+export function context(c: HTMLCanvasElement): CanvasRenderingContext2D {
   const g = c.getContext('2d')
   if (!g) throw new Error('Canvas is unavailable.')
   g.imageSmoothingEnabled = true
@@ -73,18 +73,26 @@ function context(c: HTMLCanvasElement): CanvasRenderingContext2D {
   return g
 }
 
-async function fromBitmap(f: File, info: ImageInfo): Promise<AvatarSource> {
+/** The size to decode a w×h picture at (scaled: smaller than stored), and the size to rasterise a vector at. */
+export interface SourceSizing {
+  work: (w: number, h: number) => { width: number; height: number; scaled: boolean }
+  raster: (w: number, h: number) => { width: number; height: number }
+}
+
+const AVATAR_SIZING: SourceSizing = { work: workingSize, raster: rasterSize }
+
+async function fromBitmap(f: File, info: ImageInfo, sizing: SourceSizing): Promise<AvatarSource> {
   if (typeof createImageBitmap !== 'function') throw new Error('no createImageBitmap')
   const opts: ImageBitmapOptions = { imageOrientation: 'from-image' }
   if (info.width && info.height) {
     // The resize applies to the oriented picture.
     const o = orientedSize(info.width, info.height, info.orientation)
-    const t = workingSize(o.width, o.height)
+    const t = sizing.work(o.width, o.height)
     if (t.scaled) Object.assign(opts, { resizeWidth: t.width, resizeHeight: t.height, resizeQuality: 'high' })
   }
   let bmp = await createImageBitmap(f, opts)
   // The header did not say (AVIF, ICO), or lied: scale the decoded copy.
-  const t = workingSize(bmp.width, bmp.height)
+  const t = sizing.work(bmp.width, bmp.height)
   if (t.scaled) {
     const small = await createImageBitmap(bmp, { resizeWidth: t.width, resizeHeight: t.height, resizeQuality: 'high' })
     bmp.close()
@@ -95,7 +103,7 @@ async function fromBitmap(f: File, info: ImageInfo): Promise<AvatarSource> {
 }
 
 /** Through an <img>: SVG (rasterised at WORK_SHORT), and what createImageBitmap refused but the element opens (HEIC in Safari). */
-async function fromElement(f: File, info: ImageInfo): Promise<AvatarSource> {
+async function fromElement(f: File, info: ImageInfo, sizing: SourceSizing): Promise<AvatarSource> {
   const url = URL.createObjectURL(f)
   try {
     const el = new Image()
@@ -109,7 +117,7 @@ async function fromElement(f: File, info: ImageInfo): Promise<AvatarSource> {
       if (!info.svg) throw new Error('no size')
       w = h = 1
     }
-    const t = info.svg ? rasterSize(w, h) : workingSize(w, h)
+    const t = info.svg ? sizing.raster(w, h) : sizing.work(w, h)
     const c = canvas(t.width, t.height)
     context(c).drawImage(el, 0, 0, t.width, t.height)
     return { image: c, width: c.width, height: c.height, format: info.format || 'image', close: () => void (c.width = c.height = 0) }
@@ -118,29 +126,43 @@ async function fromElement(f: File, info: ImageInfo): Promise<AvatarSource> {
   }
 }
 
-/** Open a picked file as a picture; rejects with the sentence to show. */
-export async function loadAvatarSource(f: File): Promise<AvatarSource> {
+/** What a file is, from its first bytes (sniffImage). */
+export async function sniffFile(f: File): Promise<ImageInfo> {
+  return sniffImage(new Uint8Array(await f.slice(0, HEAD_BYTES).arrayBuffer()), f.name, f.type)
+}
+
+/**
+ * Open a file as a picture, oriented, decoded at sizing.work (SVG
+ * rasterised at sizing.raster); rejects with the sentence to show. The avatar
+ * dialog and the chat attachments share it.
+ */
+export async function loadImageSource(f: File, sizing: SourceSizing, sniffed?: ImageInfo): Promise<AvatarSource> {
   if (f.size === 0) throw new Error('That file is empty.')
-  const info = sniffImage(new Uint8Array(await f.slice(0, HEAD_BYTES).arrayBuffer()), f.name, f.type)
+  const info = sniffed ?? (await sniffFile(f))
   if (!info.svg) {
     try {
-      return await fromBitmap(f, info)
+      return await fromBitmap(f, info, sizing)
     } catch {
       // The element may still open it.
     }
   }
   try {
-    return await fromElement(f, info)
+    return await fromElement(f, info, sizing)
   } catch {
     throw new Error(undecodableMessage(info))
   }
 }
 
-function canvasBlob(c: HTMLCanvasElement, type: string, quality?: number): Promise<Blob | null> {
+/** Open a picked file as a picture for the avatar crop; rejects with the sentence to show. */
+export function loadAvatarSource(f: File): Promise<AvatarSource> {
+  return loadImageSource(f, AVATAR_SIZING)
+}
+
+export function canvasBlob(c: HTMLCanvasElement, type: string, quality?: number): Promise<Blob | null> {
   return new Promise((resolve) => c.toBlob(resolve, type, quality))
 }
 
-function hasAlpha(c: HTMLCanvasElement): boolean {
+export function hasAlpha(c: HTMLCanvasElement): boolean {
   const d = context(c).getImageData(0, 0, c.width, c.height).data
   for (let i = 3; i < d.length; i += 4) if (d[i]! < 255) return true
   return false

@@ -2,6 +2,10 @@
   // Build tooling (Vite, Vitest) running in Node.
   "extends": "./tsconfig.base.json",
   "compilerOptions": {
+    // Re-check only what changed since the last run (make server and make
+    // test both typecheck); the state lives with node_modules, not in git.
+    "incremental": true,
+    "tsBuildInfoFile": "./node_modules/.cache/tsc/node.tsbuildinfo",
     "lib": ["ES2022", "DOM"],
     "types": []
   },

@@ -8,22 +8,28 @@
 //   LAB_URL=http://192.168.1.10:5291/dialogs-lab.html SHOTS=/some/dir node src/components/dialogs/lab/check.mjs
 
 import { mkdirSync } from 'node:fs'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { chromium } from 'playwright'
 
 const URL = process.env.LAB_URL ?? 'http://127.0.0.1:5291/dialogs-lab.html'
 const SHOTS = process.env.SHOTS ?? './lab-shots'
 mkdirSync(SHOTS, { recursive: true })
 
+// The six passes (theme x width) run side by side, each in its own page; a
+// pass's output is held and printed in order once it is done.
+const pass = new AsyncLocalStorage()
+const say = (...a) => (pass.getStore()?.lines.push(a.join(' ')) ?? console.log(...a))
 const failures = []
 const fail = (msg) => {
   failures.push(msg)
-  console.log('  FAIL', msg)
+  say('  FAIL', msg)
 }
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
 
 const browser = await chromium.launch()
 
-let theme = 'light'
+/** The theme of the pass this code runs in. */
+const theme = () => pass.getStore().theme
 
 async function newPage(width, height) {
   const ctx = await browser.newContext({ viewport: { width, height }, permissions: ['clipboard-read', 'clipboard-write'] })
@@ -34,7 +40,7 @@ async function newPage(width, height) {
   })
   page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
   const u = new globalThis.URL(URL)
-  u.searchParams.set('theme', theme)
+  u.searchParams.set('theme', theme())
   await page.goto(u.href)
   await page.waitForFunction(() => document.querySelector('[data-testid=status]')?.textContent?.startsWith('connected'))
   return { page, errors, ctx }
@@ -88,13 +94,21 @@ async function checkDialog(page, label, width) {
   await opener.click()
   const dlg = page.locator('[role=dialog]')
   await dlg.waitFor({ timeout: 3000 })
-  await page.waitForTimeout(250) // let async loads settle
-  const where = `${label} @${width} ${theme}`
+  // Let async loads settle (no "Loading…" left) and the entrance animation
+  // finish, so the layout measured below is the final one.
+  await page.waitForFunction(() => {
+    const el = document.querySelector('[role=dialog]')
+    if (!el) return false
+    const loading = [...el.querySelectorAll('.dlg-hint, [placeholder]')].some((e) => /Loading/.test(e.textContent ?? '') || /Loading/.test(e.getAttribute('placeholder') ?? ''))
+    const running = (el.closest('.v-glass') ?? el).getAnimations({ subtree: true }).some((a) => a.playState === 'running' && a.effect?.getComputedTiming().iterations !== Infinity)
+    return !loading && !running
+  }, null, { polling: 'raf', timeout: 5000 }).catch(() => fail(`${label} @${width} ${theme()}: still loading or animating after 5 s`))
+  const where = `${label} @${width} ${theme()}`
   const drawn = await dlg.evaluate((el) => {
     const win = el.closest('.v-glass') ?? el.querySelector('.v-glass')
     return `${win?.querySelector('.v-glass__client')?.classList.contains('v-dark') ? 'dark' : 'light'}${win?.classList.contains('v-glass--dark') ? '+darkglass' : ''}`
   })
-  if (drawn !== (theme === 'dark' ? 'dark+darkglass' : 'light')) fail(`${where}: drawn ${drawn}`)
+  if (drawn !== (theme() === 'dark' ? 'dark+darkglass' : 'light')) fail(`${where}: drawn ${drawn}`)
 
   const info = await dlg.evaluate((el) => {
     const t = document.getElementById(el.getAttribute('aria-labelledby') ?? '')
@@ -121,19 +135,31 @@ async function checkDialog(page, label, width) {
   if (info.bodyOverflow > 1) fail(`${where}: dialog body overflows horizontally by ${info.bodyOverflow}px`)
   await checkCentred(page, where)
 
-  // Focus trap: Tab and Shift+Tab never leave the dialog.
+  // Focus trap: Tab and Shift+Tab never leave the dialog. The page checks
+  // where focus is after every press (on its keyup, so after the Tab's
+  // default action), which saves a round trip per press; a press whose keyup
+  // never reached the page (focus left it) counts as an escape too.
   for (const key of ['Tab', 'Shift+Tab']) {
-    for (let i = 0; i < 30; i++) {
-      await page.keyboard.press(key)
-      const inside = await dlg.evaluate((el) => el.contains(document.activeElement))
-      if (!inside) {
-        fail(`${where}: ${key} #${i + 1} escaped the dialog`)
-        break
+    await dlg.evaluate((el) => {
+      const t = { presses: 0, escaped: 0 }
+      window.__labTrap = t
+      window.__labTrapKeyup = (e) => {
+        if (e.key !== 'Tab') return
+        t.presses++
+        if (!t.escaped && !el.contains(document.activeElement)) t.escaped = t.presses
       }
-    }
+      window.addEventListener('keyup', window.__labTrapKeyup, true)
+    })
+    for (let i = 0; i < 30; i++) await page.keyboard.press(key)
+    const t = await page.evaluate(() => {
+      window.removeEventListener('keyup', window.__labTrapKeyup, true)
+      return window.__labTrap
+    })
+    if (t.escaped) fail(`${where}: ${key} #${t.escaped} escaped the dialog`)
+    else if (t.presses !== 30) fail(`${where}: ${key} escaped the page (${t.presses} of 30 presses seen)`)
   }
 
-  await page.screenshot({ path: `${SHOTS}/${slug(label)}-${width}-${theme}.png`, fullPage: false })
+  await page.screenshot({ path: `${SHOTS}/${slug(label)}-${width}-${theme()}.png`, fullPage: false })
 
   // Escape closes, focus returns to the opener.
   await page.keyboard.press('Escape')
@@ -150,14 +176,14 @@ async function checkDialog(page, label, width) {
 async function checkContextMenu(page, width) {
   const where = `context menu @${width}`
   const btn = page.locator('[data-lab="Context menu"]')
-  const box = await btn.boundingBox()
-  // Open near the bottom-right corner to exercise clamping.
+  // Bring the opener into view first, and let that scroll's event fire: on a
+  // short phone page it sits below the fold, and the scroll Playwright makes
+  // before clicking would otherwise land after the menu opened and close it.
   await page.evaluate(() => window.scrollTo(0, 0))
-  // The menu closes on scroll: bring the button into view and let that
-  // scroll event pass before the click opens it (on a loaded machine the
-  // event can otherwise land after the menu is open and close it).
   await btn.scrollIntoViewIfNeeded()
   await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
+  const box = await btn.boundingBox()
+  // Open near the bottom-right corner to exercise clamping.
   await btn.click({ position: { x: box.width - 10, y: box.height / 2 } })
   const menu = page.locator('[role=menu]')
   await menu.waitFor()
@@ -190,6 +216,12 @@ async function checkContextMenu(page, width) {
 async function toastText(page, re, where) {
   try {
     await page.locator('.conv-toast', { hasText: re }).first().waitFor({ timeout: 3000 })
+    // Seen; dismiss it and any other toast up, as a person would. On a phone
+    // they sit over the next dialog's buttons, and the next click there would
+    // wait out their timers (~5 s).
+    for (let i = 0; i < 10 && (await page.locator('.conv-toast__close').count()); i++) {
+      await page.locator('.conv-toast__close').first().click({ timeout: 2000 }).catch(() => undefined)
+    }
   } catch {
     const seen = await page.$$eval('.conv-toast__text', (els) => els.map((e) => e.textContent))
     fail(`${where}: no toast matching ${re} (toasts: ${JSON.stringify(seen)})`)
@@ -208,7 +240,7 @@ async function flows(page) {
   await page.click('[data-lab="ACL (Gaming)"]')
   await page.locator('[role=dialog] button:has-text("Add")').first().click()
   await page.check('[role=dialog] input[aria-label="Allow Enter"]')
-  await page.screenshot({ path: `${SHOTS}/${theme}-flow-acl-entry.png` })
+  await page.screenshot({ path: `${SHOTS}/${theme()}-${page.viewportSize().width}-flow-acl-entry.png` })
   await page.click('[role=dialog] button:has-text("Save")')
   await toastText(page, /Saved the ACL/, 'acl save')
 
@@ -218,7 +250,7 @@ async function flows(page) {
   await page.fill('[role=dialog] input[placeholder="Name"]', 'Carol')
   await page.click('[role=dialog] button:has-text("Add member")')
   await page.locator('[role=dialog] li', { hasText: 'Carol' }).waitFor({ timeout: 3000 }).catch(() => fail('acl group: Carol not added'))
-  await page.screenshot({ path: `${SHOTS}/${theme}-flow-acl-groups.png` })
+  await page.screenshot({ path: `${SHOTS}/${theme()}-${page.viewportSize().width}-flow-acl-groups.png` })
   await page.keyboard.press('Escape')
 
   // Ban list: add a ban by address, save.
@@ -253,7 +285,7 @@ async function flows(page) {
   await page.click('[role=dialog] button:has-text("Register as")')
   await page.click('[role=dialog] button:has-text("Create link code")')
   await page.locator('.link-code-value').waitFor().catch(() => fail('identity: no link code'))
-  await page.screenshot({ path: `${SHOTS}/${theme}-flow-identity.png` })
+  await page.screenshot({ path: `${SHOTS}/${theme()}-${page.viewportSize().width}-flow-identity.png` })
   await page.keyboard.press('Escape')
 
   // Comment: save a short comment.
@@ -283,7 +315,7 @@ async function flows(page) {
   await page.locator('.avatar-crop-view').focus()
   await page.keyboard.press('+')
   await page.keyboard.press('ArrowLeft')
-  await page.screenshot({ path: `${SHOTS}/${theme}-flow-avatar.png` })
+  await page.screenshot({ path: `${SHOTS}/${theme()}-${page.viewportSize().width}-flow-avatar.png` })
   await page.click('[role=dialog] button:has-text("Upload")')
   await toastText(page, /Avatar updated/, 'avatar')
 
@@ -293,7 +325,7 @@ async function flows(page) {
   await page.click('[data-lab="Ban list"]')
   await page.locator('[role=dialog] .dlg-notice', { hasText: 'Ban permission' }).waitFor().catch(() => fail('limited: ban list notice missing'))
   if (await page.locator('[role=dialog] button:has-text("Add ban")').count()) fail('limited: Add ban still offered')
-  await page.screenshot({ path: `${SHOTS}/${theme}-flow-limited-banlist.png` })
+  await page.screenshot({ path: `${SHOTS}/${theme()}-${page.viewportSize().width}-flow-limited-banlist.png` })
   await page.keyboard.press('Escape')
   await page.click('[data-lab="ACL (Gaming)"]')
   await page.locator('[role=dialog] .dlg-notice', { hasText: 'read only' }).waitFor().catch(() => fail('limited: ACL read-only notice missing'))
@@ -301,31 +333,39 @@ async function flows(page) {
   await page.uncheck('.lab-limit input')
 }
 
-for (const [t, width, height] of [
+const passes = [
   ['light', 1280, 800],
   ['light', 400, 760],
   ['light', 320, 640],
   ['dark', 1280, 800],
   ['dark', 400, 760],
   ['dark', 320, 640],
-]) {
-  theme = t
-  console.log(`viewport ${width}x${height}, ${theme}`)
-  const { page, errors, ctx } = await newPage(width, height)
-  for (const label of await labels(page)) {
-    if (label === 'Context menu' || label === 'Toasts') continue
-    await checkDialog(page, label, width)
-  }
-  await checkContextMenu(page, width)
-  await page.click('[data-lab="Toasts"]')
-  await page.locator('.conv-toast').first().waitFor()
-  await page.screenshot({ path: `${SHOTS}/toasts-${width}-${theme}.png` })
-  if (width === 1280 || width === 400) {
-    await flows(page)
-  }
-  if (errors.length) fail(`console @${width}: ${errors.join(' | ')}`)
-  await ctx.close()
-}
+].map(([t, width, height]) =>
+  pass.run({ theme: t, lines: [] }, async () => {
+    const { lines } = pass.getStore()
+    say(`viewport ${width}x${height}, ${theme()}`)
+    try {
+      const { page, errors, ctx } = await newPage(width, height)
+      for (const label of await labels(page)) {
+        if (label === 'Context menu' || label === 'Toasts') continue
+        await checkDialog(page, label, width)
+      }
+      await checkContextMenu(page, width)
+      await page.click('[data-lab="Toasts"]')
+      await page.locator('.conv-toast').first().waitFor()
+      await page.screenshot({ path: `${SHOTS}/toasts-${width}-${theme()}.png` })
+      if (width === 1280 || width === 400) {
+        await flows(page)
+      }
+      if (errors.length) fail(`console @${width}: ${errors.join(' | ')}`)
+      await ctx.close()
+    } catch (err) {
+      fail(`@${width} ${theme()}: ${err.stack ?? err}`)
+    }
+    return lines
+  }),
+)
+for (const lines of await Promise.all(passes)) for (const l of lines) console.log(l)
 
 await browser.close()
 if (failures.length) {

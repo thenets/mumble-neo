@@ -105,6 +105,10 @@ type Join struct {
 	// session layer sets it from the transport session, never from a
 	// client message.
 	Bridged bool
+	// Transport is how the session reaches the server (QUIC, the WebSocket
+	// relay or the classic bridge), reported in UserStats.transport. Set by
+	// the session layer from the transport session.
+	Transport pb.SessionTransport
 	// Done receives exactly one JoinResult (buffered by the sender).
 	Done chan<- JoinResult
 }

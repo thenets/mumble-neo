@@ -214,7 +214,13 @@
   --v-btn-disabled-bg: #f4f4f4;
   --v-btn-disabled-shadow: inset 0 0 0 1px #fff;
   --v-btn-default-border: #3c7fb1;
+  /* The default button's light-blue inner ring (its resting glow). */
+  --v-btn-default-shadow: inset 0 0 0 1px #9ddcf9;
   --v-btn-pulse: v-pulse-light;
+  /* Blue gloss call to action: white text on blue in both themes. */
+  --v-btn-blue-fg: #fff;
+  --v-btn-blue-border: #0b3a64;
+  --v-btn-blue-shadow: inset 0 1px 0 rgb(255 255 255 / 0.45), inset 0 0 0 1px rgb(255 255 255 / 0.12);
   --v-btn-min-w: 73px;
   --v-btn-h: 21px;
   --v-btn-radius: 3px;
@@ -473,7 +479,11 @@
   --v-btn-disabled-bg: linear-gradient(#36414b, #252e36);
   --v-btn-disabled-shadow: none;
   --v-btn-default-border: var(--v-gloss-border);
+  --v-btn-default-shadow: inset 0 1px 0 rgb(255 255 255 / 0.35), 0 0 0 1px rgb(72 216 251 / 0.45);
   --v-btn-pulse: v-pulse-dark;
+  --v-btn-blue-fg: #fff;
+  --v-btn-blue-border: var(--v-gloss-border);
+  --v-btn-blue-shadow: var(--v-btn-shadow);
   --v-btn-min-w: 73px;
   --v-btn-h: 24px;
   --v-btn-radius: 3px;
