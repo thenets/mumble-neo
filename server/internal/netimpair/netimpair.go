@@ -462,10 +462,12 @@ func (p *Proxy) relay(dst io.Writer, src io.Reader, counter *atomic.Uint64) {
 				if d := p.delay(); d > 0 {
 					time.Sleep(d)
 				}
+				// Counted before the write: once the far end has the bytes,
+				// Stats must already include them.
+				counter.Add(uint64(n))
 				//nolint:errcheck // a failed write means the far end is gone, and
 				// the read loop will notice on its next pass.
 				_, _ = dst.Write(buf[:n])
-				counter.Add(uint64(n))
 			} else {
 				time.Sleep(20 * time.Millisecond)
 			}
