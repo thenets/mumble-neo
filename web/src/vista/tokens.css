@@ -359,6 +359,13 @@
   --v-card-shadow: inset 0 0 0 1px #fff;
   --v-meter-border: #b6c3d2;
   --v-meter-bg: #eef2f7;
+  --v-switch-bg: linear-gradient(#e2e2e2, #fbfbfb);
+  --v-switch-shadow: inset 0 1px 2px rgb(0 0 0 / 0.15);
+  --v-tag-quiet-bg: #eef1f5;
+  /* Markdown code and quotes (chat, comments, descriptions). */
+  --v-code-bg: #f4f4f4;
+  --v-code-border: #e3e3e3;
+  --v-quote-line: #c5d5e8;
   --v-line: var(--v-light-face-line);
   --v-line-soft: var(--v-light-face-line);
   --v-pane: var(--v-light-nav);
@@ -588,6 +595,12 @@
   --v-card-shadow: inset 0 1px 0 rgb(255 255 255 / 0.06);
   --v-meter-border: var(--v-dark-card-border);
   --v-meter-bg: var(--v-dark-field-bg);
+  --v-switch-bg: linear-gradient(#0f1418, #1a2228);
+  --v-switch-shadow: inset 0 1px 2px rgb(0 0 0 / 0.6);
+  --v-tag-quiet-bg: rgb(255 255 255 / 0.06);
+  --v-code-bg: var(--v-dark-field-bg);
+  --v-code-border: rgb(255 255 255 / 0.08);
+  --v-quote-line: #3a4652;
   --v-line: var(--v-dark-line);
   --v-line-soft: var(--v-dark-line-soft);
   --v-pane: var(--v-dark-pane);

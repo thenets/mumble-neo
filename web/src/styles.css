@@ -116,7 +116,8 @@ input {
 }
 
 /* The shared Markdown rendering (components/dialogs/markdown.tsx): chat,
-   comments, descriptions, the welcome text. */
+   comments, descriptions, the welcome text; light or dark with the surface
+   it sits on (the vista role tokens). */
 .md {
   overflow-wrap: anywhere;
 }
@@ -145,13 +146,15 @@ input {
 .md code {
   font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
   font-size: 0.9em;
-  background: var(--bg-deepest);
+  background: var(--v-code-bg, var(--bg-deepest));
+  border: 1px solid var(--v-code-border, transparent);
   border-radius: 4px;
   padding: 1px 4px;
 }
 
 .md pre {
-  background: var(--bg-deepest);
+  background: var(--v-code-bg, var(--bg-deepest));
+  border: 1px solid var(--v-code-border, transparent);
   border-radius: var(--radius);
   padding: 8px 10px;
   overflow-x: auto;
@@ -160,17 +163,18 @@ input {
 
 .md pre code {
   background: none;
+  border: none;
   padding: 0;
 }
 
 .md blockquote {
-  border-left: 3px solid var(--bg-active);
+  border-left: 3px solid var(--v-quote-line, var(--bg-active));
   padding-left: 10px;
-  color: var(--text-muted);
+  color: var(--v-fg-muted, var(--text-muted));
 }
 
 .md a {
-  color: #8f99ff;
+  color: var(--v-link, #8f99ff);
   text-decoration: none;
 }
 

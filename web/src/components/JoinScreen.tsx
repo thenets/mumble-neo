@@ -82,6 +82,9 @@ function errorText(e: ClientError, address: string): string {
 }
 
 /** The 40px task-dialog icon: the app orb with a microphone. */
+/** The shield's edge: dark blue on light surfaces, pale blue on dark ones (JoinDark). */
+const SHIELD_EDGE = { light: '#1d4f86', dark: '#9fd0ff' } as const
+
 function OrbIcon() {
   return (
     <svg className="join-orb" width="40" height="40" viewBox="0 0 40 40" aria-hidden="true">
@@ -483,7 +486,7 @@ export function JoinScreen(props: Props) {
             </div>
           ) : null}
           <button ref={detailsButton} type="button" className="join-plink join-plink--center" aria-haspopup="dialog" onClick={() => setDetails(true)}>
-            <ShieldIcon size={18} stroke="#9fd0ff" />
+            <ShieldIcon size={18} stroke={SHIELD_EDGE[theme]} />
             Encryption details
           </button>
         </form>
@@ -517,7 +520,7 @@ export function JoinScreen(props: Props) {
             </div>
           </div>
           <div className="join-foot">
-            <ShieldIcon />
+            <ShieldIcon stroke={SHIELD_EDGE[theme]} />
             <button
               ref={detailsButton}
               type="button"

@@ -4,9 +4,10 @@
  * AvatarUploader, VoiceTargetsEditor, ServerInfo, Identity), Modal,
  * ContextMenu, Toast and the Markdown preview.
  *
- * The dialogs are light Vista dialogs (Modal.tsx): a glass frame
- * (vista/GlassWindow) around a white client, the title as the blue main
- * instruction, then the grey command area with the footer buttons. Their
+ * The dialogs are Vista dialogs (Modal.tsx) in the app's theme (Controls /
+ * ControlsDark): a glass frame (vista/GlassWindow) around the client, the
+ * title as the main instruction, then the command area with the footer
+ * buttons. Their
  * controls are the Vista primitives (.v-btn, .v-field, Select, .v-tab,
  * .v-range); the dlg-* classes below only add the dialog layout and the
  * pieces the primitives do not have (list views, group boxes, the switch,
@@ -18,12 +19,6 @@
 :root {
   --dlg-motion: var(--motion-fast);
   --dlg-line: rgb(255 255 255 / 0.06);
-  /* Vista list view / list box. */
-  --dlg-list-border: #828790;
-  --dlg-head-bg: linear-gradient(#fff, #f1f2f4);
-  --dlg-head-line: #d5d5d5;
-  --dlg-head-fg: #4c607a;
-  --dlg-row-line: #eaeaea;
 }
 
 /* ------------------------------------------------------------- modal ---- */
@@ -71,7 +66,7 @@
 
 .modal-desc {
   margin: 0;
-  color: var(--v-light-text-secondary);
+  color: var(--v-fg-muted);
   overflow-wrap: anywhere;
 }
 
@@ -92,8 +87,9 @@
   justify-content: flex-end;
   gap: 8px;
   padding: 10px 14px;
-  border-top: 1px solid var(--v-light-face-line);
-  background: var(--v-light-face);
+  border-top: 1px solid var(--v-line);
+  background: var(--v-face);
+  box-shadow: var(--v-face-shadow);
 }
 
 .dlg-footer-start {
@@ -129,12 +125,12 @@
 }
 
 .dlg-btn.is-danger:not(:disabled) {
-  color: var(--v-danger);
+  color: var(--v-danger-fg);
   font-weight: 600;
 }
 
 .dlg-btn.is-danger-quiet:not(:disabled) {
-  color: var(--v-danger);
+  color: var(--v-danger-fg);
 }
 
 .dlg-btn.is-small {
@@ -159,22 +155,22 @@
 
 .dlg-label {
   padding: 0;
-  color: var(--v-light-text);
+  color: var(--v-fg);
 }
 
 .dlg-hint {
   margin: 0;
-  color: var(--v-light-text-label);
+  color: var(--v-fg-label);
   overflow-wrap: anywhere;
 }
 
 .dlg-hint.is-warn {
-  color: #9c5700;
+  color: var(--v-warn-fg);
 }
 
 .dlg-error {
   margin: 0;
-  color: var(--v-danger);
+  color: var(--v-danger-fg);
 }
 
 .dlg-input {
@@ -182,7 +178,7 @@
 }
 
 .dlg-input[aria-invalid='true'] {
-  border-color: var(--v-danger);
+  border-color: var(--v-danger-fg);
 }
 
 .dlg-textarea {
@@ -233,7 +229,7 @@
   min-width: 0;
   margin: 0 0 12px;
   padding: 6px 12px 10px;
-  border: 1px solid var(--v-light-gbox-border);
+  border: 1px solid var(--v-panel-border);
   border-radius: 3px;
 }
 
@@ -287,14 +283,15 @@
 .dlg-notice {
   margin: 0 0 12px;
   padding: 6px 8px;
-  border: 1px solid var(--v-light-nav-line);
-  background: #f3f7fc;
-  color: var(--v-light-text);
+  border: 1px solid var(--v-card-border);
+  background: var(--v-card);
+  color: var(--v-fg);
 }
 
 .dlg-notice.is-warn {
-  border-color: var(--v-light-info-border);
-  background: var(--v-light-info-bg);
+  border-color: var(--v-info-border);
+  background: var(--v-info-bg);
+  color: var(--v-info-fg);
 }
 
 /* Switch: a small Vista-blue toggle (role="switch"). */
@@ -321,16 +318,16 @@
   box-sizing: border-box;
   margin: 0;
   padding: 0;
-  border: 1px solid #8e8f8f;
+  border: 1px solid var(--v-chk-border);
   border-radius: 9px;
-  background: linear-gradient(#e2e2e2, #fbfbfb);
-  box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.15);
+  background: var(--v-switch-bg);
+  box-shadow: var(--v-switch-shadow);
   cursor: pointer;
   transition: background-color 0.15s;
 }
 
 .dlg-switch[aria-checked='true'] {
-  border-color: #2c628b;
+  border-color: var(--v-chk-on-border);
   background: linear-gradient(#5aa7e8, #2c7bd0);
 }
 
@@ -341,7 +338,7 @@
   width: 14px;
   height: 14px;
   box-sizing: border-box;
-  border: 1px solid #707070;
+  border: 1px solid var(--v-btn-border);
   border-radius: 50%;
   background: var(--v-btn-bg);
   transition: transform 0.15s;
@@ -430,7 +427,7 @@
 .dlg-tabs {
   margin: 8px 0 10px;
   padding: 2px 2px 0;
-  border-bottom: 1px solid #898c95;
+  border-bottom: 1px solid var(--v-tab-border);
   overflow-x: auto;
 }
 
@@ -440,13 +437,13 @@
 
 /* --------------------------------------------------------------- lists -- */
 
-/* A Vista list box: white, a grey frame, rows with the blue hover / selection. */
+/* A Vista list box: the well, a frame, rows with the blue hover / selection. */
 .dlg-list {
   list-style: none;
   margin: 0;
   padding: 1px;
-  border: 1px solid var(--dlg-list-border);
-  background: #fff;
+  border: 1px solid var(--v-well-border);
+  background: var(--v-well);
   overflow: hidden;
 }
 
@@ -490,10 +487,11 @@
   border-color: var(--v-row-sel-border);
   background: var(--v-row-sel-bg);
   box-shadow: var(--v-row-sel-shadow);
+  color: var(--v-fg-on-sel);
 }
 
 .dlg-list-row.is-inherited {
-  color: var(--v-light-text-label);
+  color: var(--v-fg-label);
 }
 
 .dlg-list-row:focus-visible {
@@ -503,7 +501,7 @@
 
 .dlg-empty {
   padding: 8px;
-  color: var(--v-light-text-label);
+  color: var(--v-fg-label);
 }
 
 .dlg-row-actions {
@@ -552,10 +550,10 @@
 .dlg-tag {
   flex: none;
   padding: 0 6px;
-  border: 1px solid #c5ccd6;
+  border: 1px solid var(--v-chip-border);
   border-radius: 2px;
-  background: linear-gradient(#fff, #eef1f5);
-  color: var(--v-light-text-secondary);
+  background: var(--v-chip-bg);
+  color: var(--v-fg-muted);
   font-size: 11px;
   line-height: 16px;
   white-space: nowrap;
@@ -563,23 +561,23 @@
 
 .dlg-tag.is-quiet {
   border-color: transparent;
-  background: #eef1f5;
+  background: var(--v-tag-quiet-bg);
 }
 
 .dlg-tag.is-warn {
-  border-color: var(--v-light-info-border);
-  background: var(--v-light-info-bg);
-  color: var(--v-warn);
+  border-color: var(--v-info-border);
+  background: var(--v-info-bg);
+  color: var(--v-warn-fg);
 }
 
 .dlg-classic-where {
-  color: var(--v-light-text-label);
+  color: var(--v-fg-label);
 }
 
 .dlg-tag.is-accent {
-  border-color: #84acdd;
-  background: linear-gradient(#f1f8fd, #d5effc);
-  color: #0c3b85;
+  border-color: var(--v-pill-border);
+  background: var(--v-pill-bg);
+  color: var(--v-menu-check);
 }
 
 .dlg-tags {
@@ -592,10 +590,10 @@
 .dlg-kbd {
   flex: none;
   padding: 0 5px;
-  border: 1px solid #b5b5b5;
+  border: 1px solid var(--v-keycap-border);
   border-radius: 3px;
-  background: linear-gradient(#fff, #e9e9e9);
-  color: #333;
+  background: var(--v-keycap-bg);
+  color: var(--v-kbd-fg);
   font: 11px var(--v-font-mono);
 }
 
@@ -608,7 +606,7 @@
 }
 
 .dlg-kv dt {
-  color: var(--v-light-text-label);
+  color: var(--v-fg-label);
 }
 
 .dlg-kv dd {
@@ -629,7 +627,8 @@
 
 .dlg-table-wrap {
   overflow-x: auto;
-  border: 1px solid var(--dlg-list-border);
+  border: 1px solid var(--v-well-border);
+  background: var(--v-well);
 }
 
 /* Tables: a Vista list view header, rows on faint lines. */
@@ -643,7 +642,7 @@
 .stats-table td {
   padding: 3px 8px;
   text-align: right;
-  border-top: 1px solid var(--dlg-row-line);
+  border-top: 1px solid var(--v-lv-row-line);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -651,45 +650,27 @@
 .stats-table th[scope='row'],
 .stats-table thead th:first-child {
   text-align: left;
-  color: var(--v-light-text-label);
+  color: var(--v-fg-label);
   font-weight: 400;
 }
 
 .stats-table thead th,
 .perm-grid thead th {
   border-top: none;
-  border-bottom: 1px solid var(--dlg-head-line);
-  border-right: 1px solid #e3e5e8;
-  background: var(--dlg-head-bg);
-  color: var(--dlg-head-fg);
+  border-bottom: 1px solid var(--v-lvhead-line);
+  border-right: 1px solid var(--v-lvhead-sep);
+  background: var(--v-lvhead-bg);
+  color: var(--v-lvhead-fg);
   font-weight: 400;
 }
 
 /* ---------------------------------------------------------- markdown ---- */
 
-/* .md itself is styled once in styles.css (for the dark chat); the dialogs
-   add the preview pane, roomier paragraphs and the light colours. */
+/* .md itself is styled once in styles.css (the chat, in either theme); the
+   dialogs add the preview pane and roomier paragraphs. */
 
 .modal .md p + p {
   margin-top: 8px;
-}
-
-.modal .md code,
-.modal .md pre {
-  background: #f4f4f4;
-  border: 1px solid #e3e3e3;
-}
-
-.modal .md pre code {
-  border: none;
-}
-
-.modal .md blockquote {
-  color: var(--v-light-text-secondary);
-}
-
-.modal .md a {
-  color: var(--v-link);
 }
 
 .md-preview {
@@ -697,7 +678,7 @@
   padding: 6px 8px;
   border: 1px solid;
   border-color: var(--v-field-border);
-  background: #fff;
+  background: var(--v-field-bg);
 }
 
 .md-editor-head {
@@ -724,7 +705,7 @@
 }
 
 .md-editor-help .is-over {
-  color: var(--v-danger);
+  color: var(--v-danger-fg);
 }
 
 /* --------------------------------------------------------- ACL editor --- */
@@ -763,7 +744,7 @@
 .perm-grid th,
 .perm-grid td {
   padding: 3px 8px;
-  border-top: 1px solid var(--dlg-row-line);
+  border-top: 1px solid var(--v-lv-row-line);
 }
 
 .perm-grid thead th {
@@ -786,15 +767,15 @@
 }
 
 .perm-grid tr.is-allow th[scope='row'] {
-  color: var(--v-light-text);
+  color: var(--v-fg);
 }
 
 .perm-grid tr.is-deny th[scope='row'] {
-  color: var(--v-danger);
+  color: var(--v-danger-fg);
 }
 
 .perm-grid tr.is-unset th[scope='row'] {
-  color: var(--v-light-text-label);
+  color: var(--v-fg-label);
 }
 
 /* -------------------------------------------------------------- bans ---- */
@@ -827,21 +808,21 @@
 }
 
 .ban-meta dt {
-  color: var(--v-light-text-label);
+  color: var(--v-fg-label);
 }
 
 .ban-meta dd {
   margin: 0;
   min-width: 0;
-  color: var(--v-light-text-secondary);
+  color: var(--v-fg-muted);
 }
 
 .ban-form {
   margin-top: 12px;
   padding: 10px 12px 12px;
-  border: 1px solid var(--v-light-gbox-border);
+  border: 1px solid var(--v-panel-border);
   border-radius: 3px;
-  background: var(--v-light-panel);
+  background: var(--v-panel);
 }
 
 .reg-row {
@@ -875,9 +856,9 @@
   gap: 10px;
   min-width: 0;
   padding: 6px;
-  border: 1px solid var(--v-light-face-line);
+  border: 1px solid var(--v-line);
   border-radius: 3px;
-  background: var(--v-light-bg);
+  background: var(--v-client-bg);
 }
 
 .attach-thumb {
@@ -886,8 +867,8 @@
   place-items: center;
   width: 56px;
   height: 56px;
-  border: 1px solid var(--v-light-gbox-border);
-  background: var(--v-light-face);
+  border: 1px solid var(--v-panel-border);
+  background: var(--v-face);
   overflow: hidden;
 }
 
@@ -928,7 +909,7 @@
 
 .attach-name {
   overflow: hidden;
-  color: var(--v-light-text);
+  color: var(--v-fg);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -952,7 +933,7 @@
 .avatar-current img {
   border-radius: 3px;
   object-fit: cover;
-  box-shadow: 0 0 0 1px #abadb3;
+  box-shadow: 0 0 0 1px var(--v-well-border);
 }
 
 .avatar-crop {
@@ -968,10 +949,10 @@
   aspect-ratio: 1;
   height: auto !important;
   border-radius: 50%;
-  background: #e9eef3;
+  background: var(--v-face);
   cursor: grab;
   touch-action: none;
-  box-shadow: 0 0 0 1px #abadb3;
+  box-shadow: 0 0 0 1px var(--v-well-border);
 }
 
 .avatar-crop-view:active {
@@ -995,8 +976,8 @@
 
 .link-code-value {
   padding: 3px 10px;
-  border: 1px solid #abadb3;
-  background: #fff;
+  border: 1px solid var(--v-well-border);
+  background: var(--v-field-bg);
   font: 600 16px var(--v-font-mono);
   letter-spacing: 0.06em;
   overflow-wrap: anywhere;
@@ -1017,9 +998,9 @@
 /* Each target entry is a group box. */
 .vt-entry {
   padding: 8px 12px 12px;
-  border: 1px solid var(--v-light-gbox-border);
+  border: 1px solid var(--v-panel-border);
   border-radius: 3px;
-  background: var(--v-light-panel);
+  background: var(--v-panel);
 }
 
 .vt-entry-head {
@@ -1047,7 +1028,7 @@
 .key-capture.is-capturing {
   border-color: var(--v-btn-active-border);
   background: var(--v-btn-active-bg);
-  color: #0c3b85;
+  color: var(--v-btn-fg);
 }
 
 /* --------------------------------------------------------- responsive --- */

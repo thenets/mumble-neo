@@ -48,7 +48,12 @@
 }
 
 .conv-glyph--danger {
-  color: var(--v-danger);
+  color: var(--v-danger-fg);
+}
+
+/* The speaker's body in the channel glyph. */
+.conv-glyph__fill {
+  fill: var(--v-icon-fill);
 }
 
 /* Breadcrumb on the glass. */
