@@ -31,13 +31,26 @@ page.on('console', (m) => {
   if (m.type() === 'error' || m.type() === 'warning') errors.push(`${m.type()}: ${m.text()}`)
 })
 page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
+/**
+ * Wait (up to 5 s) for the glass leak's first scan to paint and for every
+ * finite transition and animation to end: what a fixed 1.5 s was for.
+ */
+const settled = () =>
+  page
+    .waitForFunction(() => {
+      const painted = [...document.querySelectorAll('.v-glass__leak')].some((e) => (e.style.background || '').includes('radial-gradient'))
+      const moving = document.getAnimations().some((a) => a.playState === 'running' && a.effect?.getComputedTiming().iterations !== Infinity)
+      return painted && !moving
+    }, null, { polling: 50, timeout: 5000 })
+    .catch(() => undefined)
+
 await page.goto(URL)
 await page.waitForSelector('[data-lab=dark-window]')
 await page.evaluate(() => document.fonts.ready)
 // Stop the speaking simulation so screenshots are stable; speaking on.
 await page.uncheck('[data-lab=cycle]')
 await page.check('[data-lab=speaking]')
-await page.waitForTimeout(1500) // first glass-leak scan, transitions
+await settled() // first glass-leak scan, transitions
 
 const active = () => page.evaluate(() => {
   const a = document.activeElement
@@ -318,7 +331,7 @@ check(off.length === 0, 'taller tabs with touch type (30px, 15px)', off)
 
 console.log('reduced motion:')
 await page.emulateMedia({ reducedMotion: 'reduce' })
-await page.waitForTimeout(1500)
+await page.waitForFunction(() => [...document.querySelectorAll('.v-glass__leak')].every((e) => !e.style.background || e.style.background === 'none'), null, { polling: 50, timeout: 3000 }).catch(() => undefined)
 check((await leak()).every((b) => b === '' || b === 'none'), 'the glass leak clears', (await leak()).map((b) => b.slice(0, 30)))
 const anim = await page.evaluate(() => getComputedStyle(document.querySelector('.v-wallpaper__streak')).animationName)
 check(anim === 'none', 'the wallpaper streaks stop', anim)
@@ -334,7 +347,7 @@ await page.waitForSelector('[data-lab=dark-window]')
 await page.evaluate(() => document.fonts.ready)
 await page.uncheck('[data-lab=cycle]')
 await page.check('[data-lab=speaking]')
-await page.waitForTimeout(1500)
+await settled()
 const sdg = await glass('[data-lab=dark-window]')
 const slg = await glass('[data-lab=light-window]')
 check(!sdg.dark && sdg.client === 'light', 'the conversation-style window is light', sdg)
