@@ -19,6 +19,10 @@ export function hex(hash: Uint8Array): string {
 export interface BlobInfo {
   url: string
   type: string
+  /** Bytes. */
+  size: number
+  /** The blob itself (copying a picture to the clipboard reads it). */
+  blob: Blob
 }
 
 /**
@@ -88,7 +92,7 @@ export function retainBlob(engine: AppEngine, hash: Uint8Array): { info: Promise
   const info = entry.blob.then((b) => {
     if (!b || !held) return null
     entry.url ??= URL.createObjectURL(b)
-    return { url: entry.url, type: b.type }
+    return { url: entry.url, type: b.type, size: b.size, blob: b }
   })
   const release = () => {
     if (!held) return

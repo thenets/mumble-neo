@@ -14,9 +14,9 @@
 //                     ConnectionBanner while reconnecting; the screen share
 //                     viewer above the chat while you watch one
 //
-// Dialogs, the context menu, the local-volume popover and the toasts are
-// rendered once here and opened through their stores (a failed command is a
-// toast: state/engine.ts run()).
+// Dialogs, the photo viewer, the context menu, the local-volume popover and
+// the toasts are rendered once here and opened through their stores (a failed
+// command is a toast: state/engine.ts run()).
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { probeCompat, type CompatReport } from './compat/probe'
@@ -36,6 +36,7 @@ import { JoinScreen } from './components/JoinScreen'
 import { LocalVolumePopover } from './components/LocalVolumePopover'
 import { markdownToText } from './components/dialogs/markdown'
 import { MemberList } from './components/MemberList'
+import { PhotoViewerHost } from './components/photo/PhotoViewer'
 import { formatBitrate, ScreenViewer } from './components/ScreenViewer'
 import { SettingsPage } from './components/SettingsPage'
 import { ToastHost } from './components/Toast'
@@ -84,6 +85,7 @@ export default function App({ engine, kind }: { engine: AppEngine; kind: EngineK
     <EngineContext.Provider value={engine}>
       {screen}
       <DialogHost />
+      <PhotoViewerHost />
       <ContextMenu />
       <LocalVolumePopover />
       <ToastHost />

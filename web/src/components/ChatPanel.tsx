@@ -6,7 +6,8 @@
 // types up to its size limit). Images pasted into the field, dropped on the
 // window (FileDrop) or picked with the paperclip all wait in one
 // confirmation dialog (AttachDialog) before they go. Message text is the
-// sanitised Markdown subset; attachments are blobs fetched through the engine.
+// sanitised Markdown subset; attachments are blobs fetched through the engine,
+// and a picture opens in the photo viewer (photo/PhotoViewer.tsx).
 
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ClipboardEvent } from 'react'
 import { Perm, type ChatLine } from '../contracts/domain'
@@ -14,6 +15,7 @@ import type { TextCommand } from '../contracts/commands'
 import { can, dispatch, selfUser, useApp } from '../state/app'
 import { run, useEngine } from '../state/engine'
 import { SHARE_MODE_INFO, startWatching, useShareSupport, watchBlocker } from '../state/share'
+import { openPhoto } from '../state/photo'
 import { shallowArray } from '../state/store'
 import { offerAttachments, setUi, useUi, type ChatTarget } from '../state/ui'
 import { useSetting } from '../settings/useSettings'
@@ -23,6 +25,7 @@ import { Glyph } from './convIcons'
 import { AttachDialog } from './dialogs/AttachDialog'
 import { ATTACHMENT_TYPES, transferFiles } from './dialogs/attachModel'
 import { Markdown } from './dialogs/markdown'
+import { photoFileName, photoKey, sizeLabel } from './photo/photoModel'
 import { useComposerTarget } from './FileDrop'
 import { toast, toastError } from './Toast'
 
@@ -495,7 +498,7 @@ const Message = memo(function Message({ line, grouped, mention }: { line: ChatLi
         {line.attachments?.length ? (
           <div className="conv-msg__attachments">
             {line.attachments.map((h, i) => (
-              <Attachment key={i} hash={h} />
+              <Attachment key={i} hash={h} photo={photoKey(line.id, i)} />
             ))}
           </div>
         ) : null}
@@ -504,22 +507,42 @@ const Message = memo(function Message({ line, grouped, mention }: { line: ChatLi
   )
 })
 
-function Attachment({ hash }: { hash: Uint8Array }) {
+function Attachment({ hash, photo }: { hash: Uint8Array; photo: string }) {
   const blob = useBlob(hash)
-  const state = blob && blob !== 'error' ? { url: blob.url, mime: blob.type } : blob
-  if (state === null) return <span className="conv-attachment is-loading">Loading attachment…</span>
-  if (state === 'error') return <span className="conv-attachment is-error">Attachment unavailable</span>
+  if (blob === null) return <span className="conv-attachment is-loading">Loading attachment…</span>
+  if (blob === 'error') return <span className="conv-attachment is-error">Attachment unavailable</span>
   // fetchBlob only keeps raster image types (safeBlobType); anything else is
   // application/octet-stream, offered as a download, never as a page.
-  if (/^image\/(png|jpeg|gif|webp)$/.test(state.mime)) {
+  if (/^image\/(png|jpeg|gif|webp)$/.test(blob.type)) {
+    const name = photoFileName(hash, blob.type)
+    // A plain click opens the photo viewer; a modified or middle click still
+    // opens the picture in a tab.
     return (
-      <a className="conv-attachment is-image" href={state.url} target="_blank" rel="noopener noreferrer">
-        <img src={state.url} alt="Attachment" loading="lazy" />
-      </a>
+      <figure className="conv-photo">
+        <a
+          className="conv-attachment is-image conv-photo__open"
+          href={blob.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          data-photo-key={photo}
+          aria-label={`${name}: open in the photo viewer`}
+          title="Open in the photo viewer"
+          onClick={(e) => {
+            if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return
+            e.preventDefault()
+            openPhoto(photo)
+          }}
+        >
+          <img src={blob.url} alt="" loading="lazy" />
+        </a>
+        <figcaption className="conv-photo__caption">
+          {name} · {sizeLabel(blob.size)}
+        </figcaption>
+      </figure>
     )
   }
   return (
-    <a className="conv-attachment" href={state.url} download="attachment">
+    <a className="conv-attachment" href={blob.url} download="attachment">
       Download attachment
     </a>
   )

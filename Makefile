@@ -23,6 +23,8 @@ VISTA_LAB_PORT ?= 5293
 SCREENSHARE_UI_PORT ?= 5321
 # Vite's port for `make classic-ui`.
 CLASSIC_UI_PORT ?= 5325
+# Vite's port for `make photo-viewer`.
+PHOTO_VIEWER_PORT ?= 5329
 
 # Container image. CI overrides TAGS, VERSION and PLATFORMS; see
 # .forgejo/workflows/ci.yaml.
@@ -273,3 +275,10 @@ classic-ui: web/node_modules ## Classic Mumble client UI check against the fake 
 		trap 'kill $$vite 2>/dev/null' EXIT; \
 		for i in $$(seq 100); do curl -sf -o /dev/null http://127.0.0.1:$(CLASSIC_UI_PORT)/ && break; sleep 0.2; done; \
 		LAB_URL=http://127.0.0.1:$(CLASSIC_UI_PORT)/ SHOTS="$${SHOTS:-$$(mktemp -d)}" node classic-ui-test.mjs; }
+
+.PHONY: photo-viewer
+photo-viewer: web/node_modules ## Photo viewer check against the fake engine: open from the chat, fit, zoom, pan, rotate, prev/next, slide show, Info, save, phone
+	@cd web && { ./node_modules/.bin/vite --host 0.0.0.0 --port $(PHOTO_VIEWER_PORT) --strictPort >/dev/null 2>&1 & vite=$$!; \
+		trap 'kill $$vite 2>/dev/null' EXIT; \
+		for i in $$(seq 100); do curl -sf -o /dev/null http://127.0.0.1:$(PHOTO_VIEWER_PORT)/ && break; sleep 0.2; done; \
+		LAB_URL=http://127.0.0.1:$(PHOTO_VIEWER_PORT)/ SHOTS="$${SHOTS:-$$(mktemp -d)}" node photo-viewer-test.mjs; }
