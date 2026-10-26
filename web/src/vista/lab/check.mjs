@@ -2,7 +2,8 @@
 // and dropdown keyboard models end to end (open, move, choose, Escape, Tab,
 // outside click, focus return), the caption close button, the speaking ring,
 // the glass leak painting (and clearing under reduced motion), measured
-// control sizes; saves screenshots of every window to compare with the
+// control sizes, content centred in buttons, caption buttons and tabs (also
+// when a screen resizes them); saves screenshots of every window to compare with the
 // design mocks.
 //
 //   LAB_URL=http://192.168.1.10:5293/vista-lab.html SHOTS=/some/dir node src/vista/lab/check.mjs
@@ -239,6 +240,44 @@ await pressed.click()
 check((await page.locator('[data-lab=phone] .v-dock__item[aria-pressed=true]').count()) === 1, 'a dock toggle reports aria-pressed')
 await page.waitForTimeout(300)
 await page.locator('[data-lab=phone] .lab-phone-dock').screenshot({ path: `${SHOTS}/dock.png` })
+
+console.log('content centred (labels and icons, within 1px):')
+// Screens resize these primitives (a phone dialog's 52×24 close button, a
+// 30px touch tab); the content must stay in the middle at any size.
+const offCentre = (sel, size) =>
+  page.evaluate(
+    ([sel, size]) => {
+      const out = []
+      for (const el of document.querySelectorAll(sel)) {
+        const saved = el.getAttribute('style')
+        if (size) Object.assign(el.style, size)
+        const b = el.getBoundingClientRect()
+        const range = document.createRange()
+        range.selectNodeContents(el)
+        const c = range.getBoundingClientRect()
+        // A tab has no bottom border, a caption button no top one: centre in the box between them.
+        const top = b.top + (el.classList.contains('v-tab') ? 1 : 0)
+        const bottom = b.bottom - (el.classList.contains('v-cap') ? 1 : 0)
+        const dx = c.left + c.width / 2 - (b.left + b.width / 2)
+        const dy = c.top + c.height / 2 - (top + bottom) / 2
+        if (saved === null) el.removeAttribute('style')
+        else el.setAttribute('style', saved)
+        if (b.width && (Math.abs(dx) > 1 || Math.abs(dy) > 1)) out.push(`${el.className} ${(el.textContent || el.getAttribute('aria-label') || '').trim()}: dx ${dx.toFixed(1)} dy ${dy.toFixed(1)}`)
+      }
+      return out
+    },
+    [sel, size],
+  )
+let off = await offCentre('[data-lab=phone] .v-dock__item, [data-lab=phone] .v-btn--touch, [data-lab=phone] .v-orbbtn')
+check(off.length === 0, 'phone: dock segments, touch buttons and orbs', off)
+off = await offCentre('.v-cap')
+check(off.length === 0, 'caption buttons', off)
+off = await offCentre('.v-cap--close', { width: '52px', height: '24px' })
+check(off.length === 0, 'a taller close button (a phone dialog: 52 × 24)', off)
+off = await offCentre('.v-tab')
+check(off.length === 0, 'tabs', off)
+off = await offCentre('.v-tab', { height: '30px', fontSize: '15px' })
+check(off.length === 0, 'taller tabs with touch type (30px, 15px)', off)
 
 console.log('reduced motion:')
 await page.emulateMedia({ reducedMotion: 'reduce' })

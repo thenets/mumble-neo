@@ -318,10 +318,11 @@
   box-sizing: border-box;
   height: 17px;
   margin: 0;
-  padding: 3px 0 0;
+  padding: 0;
+  /* The glyph in the middle at any size (3px down at 17px; a phone dialog's close is 24px). */
   display: flex;
   justify-content: center;
-  align-items: flex-start;
+  align-items: center;
   border: 1px solid rgb(0 0 0 / 0.6);
   border-top: 0;
   cursor: default;

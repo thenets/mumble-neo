@@ -1126,6 +1126,16 @@
     height: 24px;
   }
 
+  /* Room for the larger type inside the dotted focus ring (4px in); the chosen
+     tab still stands 2px taller, its label 1px higher, as on the desktop. */
+  .modal .v-tab {
+    height: 28px;
+  }
+
+  .modal .v-tab[aria-selected='true'] {
+    height: 30px;
+  }
+
   .dlg-grid-2 {
     grid-template-columns: minmax(0, 1fr);
   }
