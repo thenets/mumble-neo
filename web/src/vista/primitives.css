@@ -138,6 +138,24 @@
   -webkit-font-smoothing: antialiased;
 }
 
+/* The glass toolbar sits outside the themed client area, so the frame
+   carries the address field's colours: light on light glass, dark on dark. */
+.v-glass {
+  --v-address-bg: rgb(255 255 255 / 0.88);
+  --v-address-border: rgb(0 0 0 / 0.45);
+  --v-address-fg: var(--v-light-text);
+  --v-address-icon: #2a5f8f;
+  --v-address-step: #333;
+}
+
+.v-glass--dark {
+  --v-address-bg: rgb(12 17 21 / 0.72);
+  --v-address-border: rgb(0 0 0 / 0.7);
+  --v-address-fg: var(--v-dark-text);
+  --v-address-icon: var(--v-dark-icon-accent);
+  --v-address-step: #c0cdd8;
+}
+
 /* One window filling the viewport, with margins. */
 .v-glass--fill {
   position: fixed;
@@ -166,6 +184,34 @@
   box-shadow: none;
 }
 
+/* A dark-theme window: darker, smokier glass (tokens.css --v-glass-dark-*).
+   GlassWindow adds the class when its client area is dark. */
+.v-glass--dark {
+  --v-glass-bg: var(--v-glass-dark-bg);
+  --v-glass-tint: var(--v-glass-dark-tint);
+  --v-glass-tint-opacity: var(--v-glass-dark-tint-opacity);
+  --v-glass-blur: var(--v-glass-dark-blur);
+  --v-glass-border: var(--v-glass-dark-border);
+  --v-glass-shadow: var(--v-glass-dark-shadow);
+  --v-glass-rim: conic-gradient(
+    from 200deg,
+    rgb(255 255 255 / 0.45),
+    rgb(140 200 245 / 0.1) 18%,
+    rgb(255 255 255 / 0.03) 35%,
+    rgb(220 175 240 / 0.13) 52%,
+    rgb(255 255 255 / 0.34) 68%,
+    rgb(160 235 205 / 0.1) 85%,
+    rgb(255 255 255 / 0.45)
+  );
+  --v-glass-glare-opacity: 0.5;
+  --v-glass-leak-opacity: 0.6;
+  --v-glass-title-fg: #f2f6fa;
+  --v-glass-title-glow:
+    0 0 8px rgb(0 0 0 / 0.85),
+    0 0 4px rgb(0 0 0 / 0.75),
+    0 1px 1px #000;
+}
+
 /* Prismatic rim: a 2px ring of shifting light around the frame. */
 .v-glass::after {
   content: '';
@@ -174,15 +220,18 @@
   border-radius: inherit;
   padding: 2px;
   pointer-events: none;
-  background: conic-gradient(
-    from 200deg,
-    rgb(255 255 255 / 0.7),
-    rgb(160 220 255 / 0.15) 18%,
-    rgb(255 255 255 / 0.05) 35%,
-    rgb(255 200 240 / 0.22) 52%,
-    rgb(255 255 255 / 0.55) 68%,
-    rgb(180 255 220 / 0.15) 85%,
-    rgb(255 255 255 / 0.7)
+  background: var(
+    --v-glass-rim,
+    conic-gradient(
+      from 200deg,
+      rgb(255 255 255 / 0.7),
+      rgb(160 220 255 / 0.15) 18%,
+      rgb(255 255 255 / 0.05) 35%,
+      rgb(255 200 240 / 0.22) 52%,
+      rgb(255 255 255 / 0.55) 68%,
+      rgb(180 255 220 / 0.15) 85%,
+      rgb(255 255 255 / 0.7)
+    )
   );
   -webkit-mask:
     linear-gradient(#000 0 0) content-box,
@@ -208,6 +257,7 @@
 }
 
 .v-glass__glare {
+  opacity: var(--v-glass-glare-opacity, 1);
   background: linear-gradient(
     112deg,
     rgb(255 255 255 / 0.42) 0%,
@@ -224,6 +274,7 @@
   border-radius: inherit;
   mix-blend-mode: screen;
   filter: blur(5px) saturate(1.3);
+  opacity: var(--v-glass-leak-opacity, 1);
 }
 
 .v-glass__titlebar {
@@ -246,15 +297,12 @@
   min-width: 0;
   margin: 0;
   overflow: hidden;
-  color: #000;
+  color: var(--v-glass-title-fg, #000);
   font-size: 12px;
   font-weight: 400;
   white-space: nowrap;
   text-overflow: ellipsis;
-  text-shadow:
-    0 0 8px #fff,
-    0 0 8px #fff,
-    0 0 4px #fff;
+  text-shadow: var(--v-glass-title-glow, 0 0 8px #fff, 0 0 8px #fff, 0 0 4px #fff);
 }
 
 /* A row on the glass under the title (address bar, search). */
@@ -290,18 +338,12 @@
   align-items: center;
   gap: 4px;
   padding: 0 6px;
-  border: 1px solid rgb(0 0 0 / 0.7);
+  border: 1px solid var(--v-address-border);
   border-radius: 2px;
-  background: rgb(12 17 21 / 0.72);
-  color: var(--v-dark-text);
+  background: var(--v-address-bg);
+  color: var(--v-address-fg);
   white-space: nowrap;
   overflow: hidden;
-}
-
-.v-address--light {
-  border-color: rgb(0 0 0 / 0.45);
-  background: rgb(255 255 255 / 0.88);
-  color: #000;
 }
 
 /* ════════════════════════════════════════════════════ Caption buttons ══ */
@@ -704,7 +746,7 @@
   }
 }
 
-/* Light command link (a big link-like choice with a green arrow). */
+/* Command link (a big link-like choice with a green arrow). */
 .v-cmdlink {
   display: flex;
   gap: 10px;
@@ -723,19 +765,19 @@
 }
 
 .v-cmdlink:hover {
-  border-color: #c6e4f9;
-  background: linear-gradient(#f8fcfe, #e6f4fc);
+  border-color: var(--v-cmdlink-hover-border);
+  background: var(--v-cmdlink-hover-bg);
 }
 
 .v-cmdlink__title {
   display: block;
   font-size: 14px;
-  color: var(--v-instruction-color);
+  color: var(--v-cmdlink-fg);
 }
 
 .v-cmdlink__note {
   display: block;
-  color: var(--v-light-text-secondary);
+  color: var(--v-fg-muted);
 }
 
 /* Round glossy header button of the phone layout. */
@@ -767,6 +809,26 @@
   background:
     radial-gradient(circle at 50% 100%, rgb(120 220 255 / 0.8), rgb(120 220 255 / 0) 70%),
     linear-gradient(#2f5272, #12283b);
+}
+
+/* Light theme: light glass on the aurora header, dark glyphs. */
+.v-light .v-orbbtn {
+  border-color: rgb(0 0 0 / 0.55);
+  color: #10304a;
+  background:
+    radial-gradient(ellipse 80% 55% at 50% 22%, rgb(255 255 255 / 0.95), rgb(255 255 255 / 0) 70%),
+    radial-gradient(circle at 50% 110%, rgb(120 220 255 / 0.6), rgb(120 220 255 / 0) 60%),
+    linear-gradient(#eef4f9, #bfd3e3);
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 0.7),
+    0 1px 3px rgb(0 0 0 / 0.45);
+}
+
+.v-light .v-orbbtn:active,
+.v-light .v-orbbtn[aria-expanded='true'] {
+  background:
+    radial-gradient(circle at 50% 100%, rgb(120 220 255 / 0.8), rgb(120 220 255 / 0) 70%),
+    linear-gradient(#e5f4fc, #c4e5f6 50%, #98d1ef 50%, #68b3db);
 }
 
 /* ═════════════════════════════════════════════════════ Segmented dock ══ */
@@ -850,6 +912,73 @@
   color: #8a8a8a;
   cursor: default;
   background: var(--v-seg);
+}
+
+/* Light theme (MobileLight): light Vista segments; the pressed (red-orange)
+   and amber states keep their colour, with white glyphs. */
+.v-light .v-dock {
+  border-color: var(--v-btn-border);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.18);
+}
+
+.v-light .v-dock__item {
+  border-left-color: #a0a0a0;
+  color: #000;
+  background: var(--v-btn-bg);
+  box-shadow: var(--v-btn-shadow);
+}
+
+.v-light .v-dock__item svg {
+  filter: none;
+}
+
+@media (hover: hover) {
+  .v-light .v-dock__item:hover {
+    background: var(--v-btn-hover-bg);
+  }
+}
+
+.v-light .v-dock__item:active {
+  background: var(--v-btn-active-bg);
+  box-shadow: var(--v-btn-active-shadow);
+}
+
+.v-light .v-dock__item[aria-pressed='true'],
+.v-light .v-dock__item.is-on,
+.v-light .v-dock__item--amber {
+  color: #fff;
+  text-shadow: 0 1px 1px rgb(0 0 0 / 0.6);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.4);
+}
+
+.v-light .v-dock__item[aria-pressed='true'],
+.v-light .v-dock__item.is-on {
+  background: var(--v-seg-on-light);
+}
+
+.v-light .v-dock__item--amber {
+  background: var(--v-seg-amber-light);
+}
+
+@media (hover: hover) {
+  .v-light .v-dock__item--amber:hover {
+    background: var(--v-seg-amber-hover);
+  }
+}
+
+.v-light .v-dock__item[aria-pressed='true'] svg,
+.v-light .v-dock__item.is-on svg,
+.v-light .v-dock__item--amber svg {
+  filter: drop-shadow(0 1px 1px rgb(0 0 0 / 0.7));
+}
+
+.v-light .v-dock__item:focus-visible {
+  outline-color: #000;
+}
+
+.v-light .v-dock__item:disabled {
+  color: var(--v-btn-disabled-fg);
+  background: var(--v-btn-disabled-bg);
 }
 
 .v-dock__label {
@@ -1244,12 +1373,12 @@ textarea.v-field {
   font-size: 13px;
 }
 
-/* A light page's or dialog's headline (Vista "main instruction"). */
+/* A page's or dialog's headline (Vista "main instruction"). */
 .v-instruction {
   margin: 0 0 4px;
   font-size: var(--v-instruction-size);
   font-weight: 400;
-  color: var(--v-instruction-color);
+  color: var(--v-instruction-fg);
 }
 
 /* A Vista group box. */
@@ -1257,7 +1386,7 @@ textarea.v-field {
   margin: 0;
   min-width: 0;
   padding: 10px 12px 12px;
-  border: 1px solid var(--v-light-gbox-border);
+  border: 1px solid var(--v-panel-border);
   border-radius: 3px;
 }
 
@@ -1596,34 +1725,34 @@ textarea.v-field {
   height: 21px;
   margin: 0 -1px 0 0;
   padding: 0 14px;
-  border: 1px solid #898c95;
+  border: 1px solid var(--v-tab-border);
   border-bottom: none;
   border-radius: 3px 3px 0 0;
-  background: linear-gradient(#fcfcfc, #f3f3f3 50%, #e6e6e6 50%, #dcdcdc);
-  color: #000;
+  background: var(--v-tab-bg);
+  color: var(--v-tab-fg);
   font: inherit;
   cursor: pointer;
 }
 
 .v-tab:hover {
-  background: linear-gradient(#eaf6fd, #d9f0fc 50%, #bee6fd 50%, #a7d9f5);
+  background: var(--v-tab-hover-bg);
 }
 
 .v-tab[aria-selected='true'] {
   z-index: 1;
   height: 23px;
   margin-top: -2px;
-  background: #fff;
+  background: var(--v-client-bg);
 }
 
 .v-tab:focus-visible {
-  outline: 1px dotted #000;
+  outline: var(--v-focus-outline);
   outline-offset: -4px;
 }
 
 .v-tabpanel {
-  border: 1px solid #898c95;
-  background: #fff;
+  border: 1px solid var(--v-tab-border);
+  background: var(--v-client-bg);
 }
 
 /* ═════════════════════════════════════════════ Drawers, sheet, scrim ══ */
@@ -1635,7 +1764,7 @@ textarea.v-field {
   margin: 0;
   padding: 0;
   border: none;
-  background: rgb(0 0 0 / 0.5);
+  background: var(--v-modal-scrim, rgb(0 0 0 / 0.5));
   cursor: pointer;
   animation: v-fade-in 0.2s ease-out;
 }
@@ -1653,11 +1782,9 @@ textarea.v-field {
   display: flex;
   flex-direction: column;
   padding: 14px 0 22px;
-  border: 1px solid rgb(0 0 0 / 0.8);
-  background: var(--v-dark-drawer);
-  box-shadow:
-    0 0 30px rgb(0 0 0 / 0.6),
-    inset 0 1px 0 rgb(255 255 255 / 0.22);
+  border: 1px solid var(--v-sheet-border);
+  background: var(--v-drawer-bg);
+  box-shadow: var(--v-drawer-box-shadow);
   visibility: hidden;
   transition:
     transform var(--v-drawer-time) var(--v-drawer-ease),
@@ -1686,11 +1813,11 @@ textarea.v-field {
   border: none;
   border-radius: 0;
   background: none;
-  box-shadow: 8px 0 24px rgb(0 0 0 / 0.55);
+  box-shadow: 8px 0 24px var(--v-drawer-shadow);
 }
 
 .v-drawer--flat.v-drawer--right {
-  box-shadow: -8px 0 24px rgb(0 0 0 / 0.55);
+  box-shadow: -8px 0 24px var(--v-drawer-shadow);
 }
 
 .v-drawer.is-open,
@@ -1711,13 +1838,11 @@ textarea.v-field {
   display: flex;
   flex-direction: column;
   padding-bottom: 22px;
-  border: 1px solid rgb(0 0 0 / 0.8);
+  border: 1px solid var(--v-sheet-border);
   border-bottom: none;
   border-radius: 12px 12px 0 0;
-  background: linear-gradient(#2b3843, #1b2229 64px);
-  box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 0.22),
-    0 -8px 30px rgb(0 0 0 / 0.6);
+  background: var(--v-sheet-bg);
+  box-shadow: var(--v-sheet-box-shadow);
   transform: translateY(100%);
   visibility: hidden;
   transition:
@@ -1730,7 +1855,7 @@ textarea.v-field {
   height: 5px;
   margin: 8px auto 4px;
   border-radius: 3px;
-  background: rgb(255 255 255 / 0.3);
+  background: var(--v-grip);
 }
 
 @keyframes v-fade-in {
@@ -1754,17 +1879,13 @@ textarea.v-field {
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 2px solid var(--v-dark-tile-border);
+  border: 2px solid var(--v-tile-border);
   border-radius: 4px;
   color: #fff;
   font-size: 12px;
   font-weight: 700;
   text-shadow: 0 1px 1px rgb(0 0 0 / 0.4);
-  box-shadow: 0 1px 3px rgb(0 0 0 / 0.35);
-}
-
-.v-light .v-tile {
-  border-color: #fff;
+  box-shadow: var(--v-tile-shadow);
 }
 
 /* Speaking: a green border and glow, in fast (.25 s) and out slow (.6 s).

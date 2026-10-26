@@ -1,7 +1,9 @@
 // An Aero glass window: translucent blurred frame with tint, glare,
 // prismatic rim and colour leak, a title bar with the app icon and caption
 // buttons, an optional toolbar row on the glass, and the client area (light
-// or dark) holding `children`.
+// or dark) holding `children`. The client follows the app's theme (Settings >
+// Appearance) unless `client` forces one; a dark window gets the darker,
+// smokier glass frame (.v-glass--dark).
 //
 // Caption buttons are real buttons only when they have a handler; without one
 // they are drawn but hidden from assistive tech and the tab order (there is
@@ -12,6 +14,7 @@
 import { useCallback, useId, useRef, type CSSProperties, type HTMLAttributes, type ReactNode, type Ref } from 'react'
 import { AppIcon, CaptionGlyph, CaptionGradient } from './icons'
 import { useGlassLeak } from './useGlassLeak'
+import { useTheme } from '../settings/theme'
 
 export type CaptionKind = 'min' | 'max' | 'close'
 
@@ -71,7 +74,7 @@ export interface GlassWindowProps extends Omit<HTMLAttributes<HTMLElement>, 'tit
   captionsDisabled?: readonly CaptionKind[]
   /** A row on the glass between the title bar and the client area (address bar, search). */
   toolbar?: ReactNode
-  /** Theme of the client area. Default 'light'. */
+  /** Theme of the client area (and the frame's glass). Default: the app's theme. */
   client?: 'light' | 'dark'
   clientClassName?: string
   clientRef?: Ref<HTMLDivElement>
@@ -105,7 +108,7 @@ export function GlassWindow({
   captionLabels,
   captionsDisabled,
   toolbar,
-  client = 'light',
+  client: clientTheme,
   clientClassName,
   clientRef,
   fill = false,
@@ -119,6 +122,8 @@ export function GlassWindow({
   children,
   ...rest
 }: GlassWindowProps) {
+  const theme = useTheme()
+  const client = clientTheme ?? theme
   const autoId = useId()
   const tid = titleId ?? `${autoId}-title`
   const frameRef = useRef<HTMLElement | null>(null)
@@ -142,7 +147,7 @@ export function GlassWindow({
   )
 
   const labelled = rest['aria-label'] !== undefined || rest['aria-labelledby'] !== undefined
-  const cls = ['v-glass', fill ? 'v-glass--fill' : '', fill && maximized ? 'v-glass--max' : '', className ?? ''].filter(Boolean).join(' ')
+  const cls = ['v-glass', client === 'dark' ? 'v-glass--dark' : '', fill ? 'v-glass--fill' : '', fill && maximized ? 'v-glass--max' : '', className ?? ''].filter(Boolean).join(' ')
   const frameStyle = tint ? ({ ...style, '--v-glass-tint': tint } as CSSProperties) : style
 
   return (

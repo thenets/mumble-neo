@@ -12,8 +12,15 @@
  *      window still gets light controls (custom properties inherit from the
  *      nearest themed ancestor).
  *
- * Light = Join, Settings, dialogs (measured Vista Aero). Dark = the
- * conversation window and the phone layout (the Messenger-style dark theme).
+ * Every screen comes in both themes (Settings > Appearance > Theme;
+ * settings/theme.ts resolves it): light is measured Vista Aero, dark the
+ * Messenger-style dark theme. Screens paint with the "screen surface" role
+ * tokens at the end of each block (--v-fg-strong, --v-pane, --v-header-bg,
+ * --v-face, --v-card, --v-icon, ...) rather than with the --v-light-* /
+ * --v-dark-* palette, so one stylesheet draws both themes. Values: the
+ * design canvas's light and dark artboards (MainLight / Main, Join /
+ * JoinDark, Settings / SettingsDark, Admin / AdminDark, Controls /
+ * ControlsDark, ImageViewer / ImageViewerDark, MobileLight / Mobile).
  */
 
 :root {
@@ -45,6 +52,14 @@
   --v-glass-radius: 8px 8px 6px 6px;
   --v-glass-pad: 8px;
   --v-glass-title-h: 30px;
+  /* The darker glass of a dark-theme window (.v-glass--dark): a smoky tint,
+     a dimmed backdrop, a fainter rim and glare, a black outer edge. */
+  --v-glass-dark-bg: rgb(16 26 36 / 0.5);
+  --v-glass-dark-tint: #3a6488;
+  --v-glass-dark-tint-opacity: 0.18;
+  --v-glass-dark-blur: blur(17px) saturate(1.4) brightness(0.78);
+  --v-glass-dark-border: rgb(0 0 0 / 0.85);
+  --v-glass-dark-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.18), inset 0 1px 1px rgb(255 255 255 / 0.45), 0 18px 50px rgb(0 0 0 / 0.65);
   /* Margins of a window that fills the viewport. */
   --v-glass-inset-x: clamp(8px, 4%, 60px);
   --v-glass-inset-y: clamp(8px, 3vh, 28px);
@@ -111,6 +126,13 @@
   --v-seg-amber:
     radial-gradient(ellipse 70% 60% at 50% 100%, rgb(255 196 90 / 0.75), rgb(255 196 90 / 0)),
     linear-gradient(#d4b78a 0%, #a07a46 46%, #5c3b0e 52%, #6e4a16 78%, #9b6a26 100%);
+  /* The same on the light theme's light segments (MobileLight): a lighter top. */
+  --v-seg-on-light:
+    radial-gradient(ellipse 80% 60% at 50% 100%, rgb(255 110 80 / 0.75), rgb(255 110 80 / 0)),
+    linear-gradient(#b5634f 0%, #8f4230 46%, #5a1608 52%, #6e2210 78%, #9b3a22 100%);
+  --v-seg-amber-light:
+    radial-gradient(ellipse 70% 60% at 50% 100%, rgb(255 196 90 / 0.75), rgb(255 196 90 / 0)),
+    linear-gradient(#b8945e 0%, #8f6936 46%, #5c3b0e 52%, #6e4a16 78%, #9b6a26 100%);
   --v-seg-amber-hover:
     radial-gradient(ellipse 80% 70% at 50% 100%, rgb(255 214 120 / 0.95), rgb(255 214 120 / 0)),
     linear-gradient(#e2c79c 0%, #b08a52 46%, #6a4512 52%, #7d5419 78%, #b07a2c 100%);
@@ -279,6 +301,102 @@
   --v-popup-border: #979797;
   --v-popup-bg: linear-gradient(#ffffff, #eef2f6);
   --v-popup-shadow: 2px 2px 6px rgb(0 0 0 / 0.3);
+
+  /* ── Screen surfaces and text (MainLight, Settings, Admin, Controls, MobileLight) ── */
+  --v-fg-strong: var(--v-light-text);
+  --v-fg-faint: var(--v-light-text-label);
+  --v-fg-time: var(--v-light-text-label);
+  --v-fg-label: var(--v-light-text-label);
+  --v-fg-on-sel: #000;
+  --v-instruction-fg: var(--v-instruction-color);
+  --v-pane-head: #1e395b;
+  --v-icon: #33475b;
+  --v-icon-accent: #2a5f8f;
+  --v-icon-fill: #d6e8f8;
+  --v-icon-sound: #2a5f8f;
+  --v-fg-soft: var(--v-light-text);
+  --v-drop-veil: rgb(240 244 248 / 0.78);
+  --v-strip-bg: var(--v-card);
+  --v-strip-line: var(--v-light-gbox-border);
+  --v-badge-edge: #8e8f8f;
+  --v-chk-border: #8e8f8f;
+  --v-chk-bg: linear-gradient(#e6e6e6, #fff);
+  --v-chk-shadow: inset 0 0 0 1px #fff;
+  --v-chk-on-border: #2c628b;
+  --v-chk-on-top: #5a96cc;
+  --v-error-bg: #fdf0ef;
+  --v-error-border: #e3a7a1;
+  /* The phone sign-in (MobileJoinLight): a white form card on the aurora. */
+  --v-pform-bg: #fff;
+  --v-pform-border: rgb(0 0 0 / 0.55);
+  --v-pform-shadow: 0 0 0 1px rgb(255 255 255 / 0.35), 0 10px 30px rgb(0 0 0 / 0.45);
+  --v-plabel-fg: var(--v-light-text-secondary);
+  --v-plink-fg: var(--v-light-link);
+  --v-sheet-title: var(--v-instruction-color);
+  --v-kv-line: #e0e0e0;
+  --v-strip-tile-border: #b9c4ce;
+  --v-line: var(--v-light-face-line);
+  --v-line-soft: var(--v-light-face-line);
+  --v-pane: var(--v-light-nav);
+  --v-pane-right: linear-gradient(90deg, #f6f9fd 0%, #eef4fb 30%, #dbe8f6 100%);
+  --v-pane-line: var(--v-light-nav-line);
+  --v-pane-rule: var(--v-light-nav-line);
+  --v-header-bg: linear-gradient(#fff 0%, #f8fafc 55%, #eef3f8 100%);
+  --v-header-fg: var(--v-instruction-color);
+  --v-footer-bg: linear-gradient(#fbfbfb 0%, #f0f0f0 50%, #e4e8ec 100%);
+  --v-footer-line: var(--v-light-face-line);
+  --v-footer-shadow: inset 0 1px 0 #fff;
+  --v-face: var(--v-light-face);
+  --v-face-shadow: none;
+  --v-card: linear-gradient(#fff, #f1f6fc);
+  --v-card-border: #c5d5e8;
+  --v-panel: var(--v-light-panel);
+  --v-panel-border: var(--v-light-gbox-border);
+  --v-well: #fff;
+  --v-well-border: #828790;
+  --v-tile-border: #fff;
+  --v-tile-shadow: 0 1px 3px rgb(0 0 0 / 0.25);
+  --v-pill-bg: linear-gradient(#f1f8fd, #d5effc);
+  --v-pill-border: #84acdd;
+  --v-pill-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.7);
+  --v-pill-icon: #2a5f8f;
+  --v-kbd-bg: #f4f4f4;
+  --v-kbd-border: #adb2b5;
+  --v-kbd-fg: #333;
+  --v-scrim: rgb(0 0 0 / 0.25);
+  --v-drawer-shadow: rgb(0 0 0 / 0.25);
+  --v-flyout-bg: linear-gradient(#eef4fb, #fff 64px);
+  --v-flyout-border: rgb(0 0 0 / 0.45);
+  --v-flyout-shadow: inset 0 1px 0 #fff, 2px 4px 16px rgb(0 0 0 / 0.35);
+  --v-grip: rgb(0 0 0 / 0.25);
+  --v-info-bg: var(--v-light-info-bg);
+  --v-info-border: var(--v-light-info-border);
+  --v-info-fg: #000;
+  --v-balloon-bg: linear-gradient(#fff, #e4e5f0);
+  --v-balloon-border: #767676;
+  --v-balloon-fg: #000;
+  /* Status colours readable on this theme's surfaces. Speaking is a deeper
+     green on white (MainLight), still green and nothing else. */
+  --v-speaking: #2e8b4a;
+  --v-speaking-ring: 0 0 0 2px #2e8b4a, 0 0 8px rgb(46 139 74 / 0.7);
+  --v-speaking-glow: rgb(46 139 74 / 0.7);
+  --v-danger-fg: var(--v-danger);
+  --v-warn-fg: var(--v-warn);
+  --v-warn-edge: #d99a1e;
+  --v-ok-fg: #2e7d32;
+  --v-cmdlink-fg: var(--v-instruction-color);
+  --v-cmdlink-hover-border: #c6e4f9;
+  --v-cmdlink-hover-bg: linear-gradient(#f8fcfe, #e6f4fc);
+  --v-tab-fg: #000;
+  --v-tab-border: #898c95;
+  --v-tab-bg: linear-gradient(#fcfcfc, #f3f3f3 50%, #e6e6e6 50%, #dcdcdc);
+  --v-tab-hover-bg: linear-gradient(#eaf6fd, #d9f0fc 50%, #bee6fd 50%, #a7d9f5);
+  --v-modal-scrim: rgb(0 0 0 / 0.4);
+  --v-drawer-bg: linear-gradient(#eef4fb, #fff 72px);
+  --v-sheet-bg: linear-gradient(#eef4fb, #fff 64px);
+  --v-sheet-border: rgb(0 0 0 / 0.45);
+  --v-drawer-box-shadow: 0 0 30px rgb(0 0 0 / 0.35), inset 0 1px 0 #fff;
+  --v-sheet-box-shadow: inset 0 1px 0 #fff, 0 -8px 30px rgb(0 0 0 / 0.35);
 }
 
 /* ════════════════════════════════════════════════════════════ Dark roles ══ */
@@ -391,4 +509,99 @@
   --v-popup-border: #05080a;
   --v-popup-bg: linear-gradient(#262f37, #1f272e);
   --v-popup-shadow: 2px 3px 10px rgb(0 0 0 / 0.6);
+
+  /* ── Screen surfaces and text (Main, Mobile, JoinDark, SettingsDark, AdminDark, ControlsDark) ── */
+  --v-fg-strong: var(--v-dark-text-strong);
+  --v-fg-faint: var(--v-dark-text-faint);
+  --v-fg-time: var(--v-dark-text-time);
+  --v-fg-label: var(--v-dark-text-muted);
+  --v-fg-on-sel: #fff;
+  --v-instruction-fg: #9fc4ff;
+  --v-pane-head: var(--v-dark-text-strong);
+  --v-icon: var(--v-dark-icon);
+  --v-icon-accent: var(--v-dark-icon-accent);
+  --v-icon-fill: #2c4a66;
+  --v-icon-sound: #7fb8f0;
+  --v-fg-soft: #cfd9e3;
+  --v-drop-veil: rgb(14 20 26 / 0.72);
+  --v-strip-bg: var(--v-dark-strip);
+  --v-strip-line: var(--v-dark-line);
+  --v-badge-edge: #000;
+  --v-chk-border: var(--v-gloss-border);
+  --v-chk-bg: linear-gradient(#0f1418, #1a2228);
+  --v-chk-shadow: inset 0 1px 2px rgb(0 0 0 / 0.6);
+  --v-chk-on-border: var(--v-gloss-border);
+  --v-chk-on-top: #6aa4d6;
+  --v-error-bg: rgb(255 106 85 / 0.12);
+  --v-error-border: rgb(255 106 85 / 0.45);
+  --v-pform-bg: linear-gradient(#2b3843, #1b2229 70px);
+  --v-pform-border: rgb(0 0 0 / 0.8);
+  --v-pform-shadow: inset 0 1px 0 rgb(255 255 255 / 0.22), 0 10px 30px rgb(0 0 0 / 0.45);
+  --v-plabel-fg: var(--v-dark-icon);
+  --v-plink-fg: #9fd0ff;
+  --v-sheet-title: var(--v-dark-text);
+  --v-kv-line: var(--v-dark-line-soft);
+  --v-strip-tile-border: var(--v-dark-tile-border);
+  --v-line: var(--v-dark-line);
+  --v-line-soft: var(--v-dark-line-soft);
+  --v-pane: var(--v-dark-pane);
+  --v-pane-right: var(--v-dark-pane-right);
+  --v-pane-line: var(--v-dark-line);
+  --v-pane-rule: #3a4652;
+  --v-header-bg: var(--v-dark-header);
+  --v-header-fg: var(--v-dark-text-strong);
+  --v-footer-bg: var(--v-dark-footer);
+  --v-footer-line: var(--v-dark-footer-line);
+  --v-footer-shadow: inset 0 1px 0 rgb(255 255 255 / 0.18);
+  --v-face: var(--v-dark-composer);
+  --v-face-shadow: inset 0 1px 0 rgb(255 255 255 / 0.07);
+  --v-card: var(--v-dark-card);
+  --v-card-border: var(--v-dark-card-border);
+  --v-panel: var(--v-dark-card);
+  --v-panel-border: var(--v-dark-card-border);
+  --v-well: var(--v-dark-composer);
+  --v-well-border: #3a4652;
+  --v-tile-border: var(--v-dark-tile-border);
+  --v-tile-shadow: 0 1px 3px rgb(0 0 0 / 0.35);
+  --v-pill-bg: var(--v-dark-pill);
+  --v-pill-border: var(--v-gloss-border);
+  --v-pill-shadow: inset 0 1px 0 rgb(255 255 255 / 0.12);
+  --v-pill-icon: var(--v-dark-pill-icon);
+  --v-kbd-bg: var(--v-dark-composer);
+  --v-kbd-border: #3a4652;
+  --v-kbd-fg: var(--v-dark-icon);
+  --v-scrim: rgb(0 0 0 / 0.45);
+  --v-drawer-shadow: rgb(0 0 0 / 0.55);
+  --v-flyout-bg: linear-gradient(#2b3843, #1b2229 64px);
+  --v-flyout-border: var(--v-gloss-border);
+  --v-flyout-shadow: inset 0 1px 0 rgb(255 255 255 / 0.22), 2px 4px 16px rgb(0 0 0 / 0.6);
+  --v-grip: rgb(255 255 255 / 0.3);
+  --v-info-bg: #2b2615;
+  --v-info-border: #6b5a1e;
+  --v-info-fg: #f3e3b5;
+  --v-balloon-bg: var(--v-dark-card);
+  --v-balloon-border: var(--v-dark-card-border);
+  --v-balloon-fg: var(--v-dark-text);
+  --v-speaking: #3ba55d;
+  --v-speaking-ring: 0 0 0 2px #3ba55d, 0 0 8px rgb(59 165 93 / 0.85);
+  --v-speaking-glow: rgb(59 165 93 / 0.85);
+  --v-danger-fg: var(--v-danger-on-dark);
+  --v-warn-fg: var(--v-warn-on-dark);
+  --v-warn-edge: var(--v-warn-on-dark);
+  --v-ok-fg: #8fd07a;
+  --v-cmdlink-fg: var(--v-dark-link);
+  --v-cmdlink-hover-border: var(--v-dark-hover-border);
+  --v-cmdlink-hover-bg: var(--v-dark-hover-bg);
+  --v-tab-fg: var(--v-dark-text);
+  --v-tab-border: #3a4652;
+  --v-tab-bg: linear-gradient(#3b4a57, #2c3843 50%, #1f2830 50%, #26313b);
+  --v-tab-hover-bg:
+    radial-gradient(ellipse 70% 60% at 50% 100%, rgb(120 200 255 / 0.45), rgb(120 200 255 / 0)),
+    linear-gradient(#4a5a68, #33414d 50%, #222c34 50%, #2e3a44);
+  --v-modal-scrim: rgb(0 0 0 / 0.5);
+  --v-drawer-bg: var(--v-dark-drawer);
+  --v-sheet-bg: linear-gradient(#2b3843, #1b2229 64px);
+  --v-sheet-border: rgb(0 0 0 / 0.8);
+  --v-drawer-box-shadow: 0 0 30px rgb(0 0 0 / 0.6), inset 0 1px 0 rgb(255 255 255 / 0.22);
+  --v-sheet-box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.22), 0 -8px 30px rgb(0 0 0 / 0.6);
 }
