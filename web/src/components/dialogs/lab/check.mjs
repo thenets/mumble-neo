@@ -232,7 +232,11 @@ async function toastText(page, re, where) {
 // Dismiss every toast with its × (the lab's sample toasts, among them a
 // sample "Permission denied" error, must not leak into the flows).
 async function dismissToasts(page) {
-  while (await page.locator('.conv-toast__close').count()) await page.locator('.conv-toast__close').first().click()
+  // A toast may time out between the count and the click: then the click
+  // finds nothing, which is just as good.
+  for (let i = 0; i < 10 && (await page.locator('.conv-toast__close').count()); i++) {
+    await page.locator('.conv-toast__close').first().click({ timeout: 2000 }).catch(() => {})
+  }
 }
 
 // No error toast showing (a failed command would raise one).

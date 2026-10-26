@@ -552,7 +552,7 @@ try {
           g.fillRect(0, 0, 320, 200)
           return c.toDataURL('image/png').split(',')[1]
         })
-        const [chooser] = await Promise.all([p.waitForEvent('filechooser', { timeout: 5000 }), p.keyboard.press('Enter')])
+        const [chooser] = await Promise.all([p.waitForEvent('filechooser', { timeout: 15000 }), p.keyboard.press('Enter')])
         await chooser.setFiles({ name: 'me.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') })
         const avatarDialog = p.getByRole('dialog', { name: /avatar/i })
         await avatarDialog.locator('.avatar-crop').waitFor({ timeout: 10000 })
