@@ -129,8 +129,8 @@ say() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
 # Copies a suite's output to its log and, unless GATE_QUIET, to the terminal
 # with the suite's name in front of every line.
 prefixed() {
-	if [ "$GATE_QUIET" = 1 ]; then cat >"$2"; else
-		tee "$2" | awk -v p="$(printf "[%-${width}s] " "$1")" '{ print p $0; fflush() }'
+	if [ "$GATE_QUIET" = 1 ]; then cat >>"$2"; else
+		tee -a "$2" | awk -v p="$(printf "[%-${width}s] " "$1")" '{ print p $0; fflush() }'
 	fi
 }
 
@@ -142,6 +142,7 @@ mmss() { printf '%d:%02d' $(($1 / 60)) $(($1 % 60)); }
 if [ "$GATE_BUILD" != 0 ]; then
 	say "build: make server"
 	b0=$EPOCHREALTIME
+	: >"$logs/build.log"
 	make --no-print-directory server > >(prefixed build "$logs/build.log") 2>&1
 	rc=$?
 	wait # the prefixer
@@ -158,13 +159,16 @@ fi
 # Vite, every Chromium.
 run_one() {
 	local name="$1" s0=$EPOCHREALTIME rc
+	: >"$logs/$name.log"
 	setsid bash -c "${CMD[$name]}" </dev/null > >(prefixed "$name" "$logs/$name.log") 2>&1 &
 	local pid=$!
 	echo "$pid" >"$logs/.$name.pid"
 	(
 		for ((i = 0; i < GATE_TIMEOUT; i++)); do kill -0 "$pid" 2>/dev/null || exit 0; sleep 1; done
 		echo "gate: $name timed out after ${GATE_TIMEOUT}s" >>"$logs/$name.log"
-		kill -TERM -- "-$pid" 2>/dev/null; sleep 20; kill -KILL -- "-$pid" 2>/dev/null
+		kill -TERM -- "-$pid" 2>/dev/null
+		for ((i = 0; i < 20; i++)); do kill -0 -- "-$pid" 2>/dev/null || exit 0; sleep 1; done
+		kill -KILL -- "-$pid" 2>/dev/null
 	) &
 	wait "$pid"
 	rc=$?
