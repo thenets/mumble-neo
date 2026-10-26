@@ -100,7 +100,7 @@ try {
   await box('Always show member list').click()
   await page.waitForTimeout(400)
   const stored = await page.evaluate(() => localStorage.getItem('mumble-neo:settings:v1'))
-  check('settings persist to localStorage', !!stored && stored.includes(`"version":10`))
+  check('settings persist to localStorage', !!stored && stored.includes(`"version":11`))
 
   await page.reload({ waitUntil: 'domcontentloaded' })
   // Joined before, no password: the page joins again by itself, under the remembered name.
@@ -138,20 +138,22 @@ try {
     levels.join(' '),
   )
 
-  // Auto-enhance output is on by default, and stays as it is switched. Its
-  // manual controls (the jitter buffer) show only while it is off.
-  await tocItem('Playback').click()
-  await page.waitForTimeout(300)
-  const playback = page.locator('#section-playback')
+  // Output lives on the Voice page. Auto-enhance output is off by default,
+  // and stays as it is switched; its manual controls (volume, jitter buffer)
+  // show only while it is off.
+  const playback = page.locator('#section-voice')
   const outSwitch = box('Auto-enhance output')
-  check('auto-enhance output is on by default', await outSwitch.isChecked())
-  check('the output device picker shows with auto-enhance on', await playback.getByRole('combobox', { name: 'Output device' }).isVisible())
-  check('advanced output settings are hidden while it is on', (await playback.locator('.set-adv').count()) === 0)
+  check('auto-enhance output is off by default', !(await outSwitch.isChecked()))
+  check('the output device picker is on the Voice page', await playback.getByRole('combobox', { name: 'Output device' }).isVisible())
+  check('…with the output volume and the jitter buffer', (await playback.getByRole('slider', { name: 'Output volume' }).isVisible()) && (await playback.getByRole('slider', { name: 'Jitter buffer floor' }).isVisible()))
   await outSwitch.click()
   await page.waitForTimeout(200)
-  const outOff = await page.evaluate(() => JSON.parse(localStorage.getItem('mumble-neo:settings:v1') ?? '{}').settings?.outputAuto)
-  check('switching auto-enhance output off is saved', outOff === false, String(outOff))
-  check('switching it off shows the jitter buffer', await playback.getByRole('slider', { name: 'Jitter buffer floor' }).isVisible())
+  const outOn = await page.evaluate(() => JSON.parse(localStorage.getItem('mumble-neo:settings:v1') ?? '{}').settings?.outputAuto)
+  check('switching auto-enhance output on is saved', outOn === true, String(outOn))
+  check('…and hides the advanced output settings', (await playback.getByRole('slider', { name: 'Jitter buffer floor' }).count()) === 0)
+  await outSwitch.click()
+  await page.waitForTimeout(200)
+  check('switching it off shows the jitter buffer again', await playback.getByRole('slider', { name: 'Jitter buffer floor' }).isVisible())
   const denoise = box('Noise removal')
   const level = box('Even out volumes')
   check('switching it off shows noise removal and levelling, both on', (await denoise.isChecked()) && (await level.isChecked()))
@@ -163,10 +165,7 @@ try {
   })
   check('turning levelling off alone is saved', halves === 'true/false', halves)
   await level.click()
-  await outSwitch.click()
   await page.waitForTimeout(200)
-  await tocItem('Voice').click()
-  await page.waitForTimeout(300)
 
   // Auto-enhance input is the default, and RNNoise runs in the engine worker.
   const voice = page.locator('#section-voice')

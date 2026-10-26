@@ -143,6 +143,8 @@ export interface DeviceSettings {
   autoGain: boolean
   /** The browser's echo cancellation (default on); on whatever this says while automatic audio is on. */
   echoCancellation?: boolean
+  /** Everything you hear, scaled (1 = as is; default 1). */
+  outputVolume?: number
 }
 
 export interface PlayoutSettings {

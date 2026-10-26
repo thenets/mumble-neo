@@ -27,6 +27,7 @@ import {
   forgetPasswords,
   INPUT_GAIN_RANGE,
   JITTER_MAX_RANGE,
+  OUTPUT_VOLUME_RANGE,
   JITTER_MIN_RANGE,
   MAX_TOKEN_LENGTH,
   MAX_TOKENS_PER_SERVER,
@@ -75,7 +76,7 @@ interface SectionInfo {
 const SECTIONS: readonly SectionInfo[] = [
   { id: 'profile', label: 'Profile', instruction: 'Choose who you are when you join', sub: 'Your name, your picture, and the server the sign-in screen starts with.' },
   { id: 'voice', label: 'Voice', instruction: 'Choose how your voice is sent and heard', sub: 'Changes apply right away and are saved to this browser.' },
-  { id: 'playback', label: 'Playback', instruction: 'Choose how you hear everyone else', sub: 'Where voices come out, and how they are placed around you.' },
+  { id: 'playback', label: 'Playback', instruction: 'Choose how you hear everyone else', sub: 'How voices are placed around you. Where they come out is on the Voice page.' },
   { id: 'shortcuts', label: 'Shortcuts', instruction: 'Keys that work anywhere in the app', sub: 'Except while you type in a field.' },
   { id: 'text', label: 'Text & chat', instruction: 'Choose how messages behave', sub: 'Sending, sounds and how the chat is laid out.' },
   {
@@ -570,13 +571,14 @@ function VoiceSection({ settings, set, touch }: CommonProps & { touch: boolean }
           </Advanced>
         ) : null}
       </Group>
+
+      <OutputGroup settings={settings} set={set} touch={touch} />
     </>
   )
 }
 
-/* ──────────────────────────────────────────────────────────────── Playback -- */
-
-function PlaybackSection({ settings, set, touch }: CommonProps & { touch: boolean }) {
+/** Voice > Output, as the design has it: the device, Auto-enhance output, and its advanced settings. */
+function OutputGroup({ settings, set, touch }: CommonProps & { touch: boolean }) {
   const auto = autoEnhanceOf(settings).output
   return (
     <Group title="Output">
@@ -589,7 +591,6 @@ function PlaybackSection({ settings, set, touch }: CommonProps & { touch: boolea
         kind="audiooutput"
         touch={touch}
       />
-      <PositionalCheck settings={settings} set={set} />
       <Check
         label="Auto-enhance output"
         hint="Mumble Neo removes background noise from each person you hear, evens out their volumes and buffers playback for you."
@@ -598,6 +599,18 @@ function PlaybackSection({ settings, set, touch }: CommonProps & { touch: boolea
       />
       {!auto ? (
         <Advanced title="Advanced output settings">
+          <Row label="Output volume" id="set-outvol" value={`${settings.outputVolume}%`} hint="Everything you hear. The volume you set for a person applies on top.">
+            <Range
+              id="set-outvol"
+              min={OUTPUT_VOLUME_RANGE[0]}
+              max={OUTPUT_VOLUME_RANGE[1]}
+              step={5}
+              ticks={9}
+              value={settings.outputVolume}
+              text={`${settings.outputVolume}%`}
+              onChange={(v) => set('outputVolume', v)}
+            />
+          </Row>
           <Check
             label="Noise removal"
             hint="RNNoise removes background noise from each person you hear, whatever their own settings. A little CPU for each person talking."
@@ -639,6 +652,16 @@ function PlaybackSection({ settings, set, touch }: CommonProps & { touch: boolea
           </Row>
         </Advanced>
       ) : null}
+    </Group>
+  )
+}
+
+/* ──────────────────────────────────────────────────────────────── Playback -- */
+
+function PlaybackSection({ settings, set }: CommonProps & { touch: boolean }) {
+  return (
+    <Group title="Placement">
+      <PositionalCheck settings={settings} set={set} />
     </Group>
   )
 }
