@@ -170,10 +170,12 @@ async function main() {
     await until(async () => (await row(second).getAttribute('aria-selected')) === 'true')
     const before = (await ids()).indexOf(id)
     await a.page.getByRole('button', { name: 'Move up' }).click()
-    const after = await until(async () => {
+    // until() stops on a truthy value, and the new index is often 0: wrap it.
+    const moved = await until(async () => {
       const i = (await ids()).indexOf(id)
-      return i === before - 1 ? i : 0
+      return i === before - 1 ? { i } : null
     })
+    const after = moved?.i ?? (await ids()).indexOf(id)
     h.check('Move up moves it one place up', before > 0 && after === before - 1, `${before} -> ${after}`)
     await shot(a, 'admin-channels')
   }
