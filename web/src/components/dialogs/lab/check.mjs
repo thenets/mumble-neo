@@ -193,6 +193,18 @@ async function toastText(page, re, where) {
   }
 }
 
+// Dismiss every toast with its × (the lab's sample toasts, among them a
+// sample "Permission denied" error, must not leak into the flows).
+async function dismissToasts(page) {
+  while (await page.locator('.conv-toast__close').count()) await page.locator('.conv-toast__close').first().click()
+}
+
+// No error toast showing (a failed command would raise one).
+async function noErrorToast(page, where) {
+  const seen = await page.$$eval('.conv-toast.is-error .conv-toast__text', (els) => els.map((e) => e.textContent))
+  if (seen.length) fail(`${where}: error toast showing: ${JSON.stringify(seen)}`)
+}
+
 // With toasts showing, an open dialog's footer buttons stay clickable: the
 // point at each button's centre is the button, not a toast over it.
 async function checkToastsClearOfFooter(page, width) {
@@ -243,6 +255,7 @@ async function flows(page) {
   await page.screenshot({ path: `${SHOTS}/${theme}-flow-acl-entry.png` })
   await page.click('[role=dialog] button:has-text("Save")')
   await toastText(page, /Saved the ACL/, 'acl save')
+  await noErrorToast(page, 'acl save')
 
   // ACL groups: add a member by name (QueryUsers resolves Alice).
   await page.click('[data-lab="ACL (root)"]')
@@ -354,6 +367,7 @@ for (const [t, width, height] of [
   await page.screenshot({ path: `${SHOTS}/toasts-${width}-${theme}.png` })
   if (width === 320 || width === 400) await checkToastsClearOfFooter(page, width)
   if (width === 1280 || width === 400) {
+    await dismissToasts(page)
     await flows(page)
   }
   if (errors.length) fail(`console @${width}: ${errors.join(' | ')}`)
