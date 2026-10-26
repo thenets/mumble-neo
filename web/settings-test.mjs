@@ -184,7 +184,7 @@ try {
   await page.locator('input[name="mic-mode"][value="vad"]').check()
   await page.waitForTimeout(300)
   check('auto-enhance input hides the threshold row', (await visibleRows('Open threshold')) === 0)
-  const advanced = voice.locator('.set-adv')
+  const advanced = voice.getByRole('group', { name: 'Advanced input settings' })
   check('advanced input settings are hidden while auto-enhance input is on', (await advanced.count()) === 0)
 
   await autoSwitch.click()

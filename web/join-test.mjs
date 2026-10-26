@@ -281,6 +281,9 @@ async function main() {
     h.check('a wrong password is refused', !!err, err ? JSON.stringify(err) : 'no .join-error')
     h.check('…under the password field', (await p.page.locator('#join-error-password').count()) === 1)
     h.check('…and Connect is usable again', await formUsable(p.page))
+    // Remember is on by default; this browser joins without remembering (case 7).
+    h.check('"Remember server password" starts checked', await p.page.getByLabel('Remember server password').isChecked())
+    await p.page.getByLabel('Remember server password').uncheck()
     await p.page.fill('#server-password', 'opensesame')
     await p.page.click('button[type=submit]')
     const ok = await p.page.waitForSelector('.workspace', { timeout: args.timeout }).then(() => true).catch(() => false)
