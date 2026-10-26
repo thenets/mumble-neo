@@ -3,8 +3,9 @@
  *
  *   1. B (a guest) opens Settings: no Administration group, no Admin item in
  *      the command bar. B registers itself (Identity dialog).
- *   2. A joins with the admin bootstrap token: the command bar's Admin item
- *      opens Settings on Administration > Overview.
+ *   2. A joins with the admin bootstrap token: A's Settings has the
+ *      Administration group (and the command bar no Admin item); its
+ *      Overview opens.
  *   3. Channels: A creates a channel, renames it and moves it up.
  *   4. Groups & permissions: a tick marks the channel's rules unsaved; Revert
  *      drops it.
@@ -103,15 +104,16 @@ async function main() {
   h.check('B registers itself', registered)
 
   // 2.
-  console.log('\n  the admin opens Administration from the command bar')
+  console.log('\n  the admin opens Administration from Settings')
   const aName = `admin${RUN}`
   const a = await h.join({ name: aName, adminToken: TOKEN })
-  const cmd = a.page.locator('[data-admin-cmd]')
-  h.check('A has the Admin item in the command bar', await cmd.waitFor({ timeout: 10000 }).then(() => true, () => false))
-  await cmd.click()
-  await a.page.waitForSelector('.set-layout', { timeout: 10000 })
+  await openSettings(a)
+  const overview = a.page.locator('.set-pane__head--group + .set-pane__list .set-nav', { hasText: 'Overview' })
+  h.check("A's Settings has the Administration group", await overview.waitFor({ timeout: 10000 }).then(() => true, () => false))
+  h.check('the command bar has no Admin item, admin or not', (await a.page.locator('[data-admin-cmd]').count()) === 0)
+  await overview.click()
   const current = (await a.page.locator('.set-nav[aria-current=page]').innerText().catch(() => '')).trim()
-  h.check('…which opens Settings on Administration > Overview', current === 'Overview' && /at a glance$/.test(await title(a)), `${current} / ${await title(a)}`)
+  h.check('…whose Overview opens', current === 'Overview' && /at a glance$/.test(await title(a)), `${current} / ${await title(a)}`)
   h.check('the Administration group lists six sections', (await a.page.locator('.set-pane__head--group + .set-pane__list .set-nav').count()) === 6)
   const online = await until(async () => ((await a.page.locator('.adm-tile__n').first().innerText()).trim() === '2' ? '2' : ''), 10000)
   h.check('Overview counts the two people online', online === '2', online)
