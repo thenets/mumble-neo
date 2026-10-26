@@ -1856,8 +1856,10 @@ button.conv-live:focus-visible {
 
 /* ════════════════════════════════════════════════════════════ Toasts ══ */
 
-/* Vista notification balloons, bottom centre above the voice bar (dialog
-   footers keep their buttons at the edges; the middle covers nothing). */
+/* Vista notification balloons, bottom centre above the voice bar. Over an
+   open dialog whose footer reaches this band (a phone's bottom sheet, a
+   wrapped footer, a short screen), Toast.tsx raises the stack (an inline
+   bottom) to just above the footer, so its buttons stay clickable. */
 .conv-toasts {
   position: fixed;
   bottom: 110px;
