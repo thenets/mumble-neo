@@ -1,7 +1,8 @@
 // The conversation window's teal command bar: the channels toggle (only
 // while the channel pane is folded), the Server menu (the server's dialogs as
 // far as your permissions go, your identity, comment and avatar, Disconnect),
-// the Whisper menu and Settings (sharing lives in the voice dock). Below 860px the items go
+// Admin (only for an admin: Settings on Administration > Overview), the
+// Whisper menu and Settings (sharing lives in the voice dock). Below 860px the items go
 // icon-only; their names stay for screen readers (.conv-lbl). The phone
 // layout puts the same menus (useServerMenu, useWhisperMenu) and Settings at
 // the foot of its channels drawer.
@@ -19,6 +20,7 @@ import { keyLabel } from '../input/hotkeys'
 import { appStore, useApp } from '../state/app'
 import type { MenuItem } from '../state/contextMenu'
 import { openDialog } from '../state/dialogs'
+import { isAdmin } from '../state/role'
 import { useEngine } from '../state/engine'
 import { leave } from '../state/joinMemory'
 import { setUi, useUi } from '../state/ui'
@@ -27,6 +29,7 @@ import { useSetting } from '../settings/useSettings'
 import { Caret, Menu, type MenuEntry } from '../vista'
 import { Glyph } from './convIcons'
 import { ensurePermissions, serverItems } from './menus'
+import { openSettings } from './SettingsPage'
 import { toast } from './Toast'
 
 /** "people", "shout" or both: what a voice target reaches. */
@@ -90,6 +93,7 @@ export function CommandBar({
   const engine = useEngine()
   const serverMenu = useServerMenu()
   const { items: whisperMenu, latched } = useWhisperMenu()
+  const admin = useApp(isAdmin)
 
   return (
     <nav className="v-cmdbar conv-cmdbar" aria-label="Commands">
@@ -128,6 +132,21 @@ export function CommandBar({
           </button>
         )}
       />
+      {admin ? (
+        <button
+          className="v-cmd conv-cmd"
+          type="button"
+          aria-label="Admin"
+          title="Server administration (you are an admin)"
+          data-admin-cmd=""
+          onClick={() => openSettings('admin-overview')}
+        >
+          <Glyph name="shield" />
+          <span className="conv-lbl" aria-hidden="true">
+            Admin
+          </span>
+        </button>
+      ) : null}
       <Menu
         label="Whisper"
         items={whisperMenu}

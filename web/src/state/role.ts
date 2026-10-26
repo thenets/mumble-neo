@@ -18,3 +18,8 @@ export function roleOf(s: AppState, channel: ChannelId): Role | null {
   if (can(s, channel, Perm.MuteDeafen) || can(s, channel, Perm.Move)) return 'Moderator'
   return null
 }
+
+/** Whether you administer this server (Write on root); false while root is unknown. */
+export function isAdmin(s: AppState): boolean {
+  return roleOf(s, ROOT_CHANNEL) === 'Admin'
+}

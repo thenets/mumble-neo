@@ -1,0 +1,619 @@
+/*
+ * Settings > Administration (admin/*.tsx), after the Admin mock: the command
+ * strips above lists, the channel tree, list views (tables), the overview's
+ * tiles, chips and the apply bars. The page frame, groups and rows are the
+ * settings page's own (settings.css); controls come from src/vista.
+ *
+ * Widths: the two-pane layouts (channels, groups) stack below 820px of page
+ * (container query on .set-main).
+ */
+
+/* Admin pages use the whole width the page offers, not the 760px column. */
+.set-groups.adm-wide {
+  max-width: 1180px;
+}
+
+.adm-unit,
+.adm-note {
+  color: var(--v-light-text-label);
+}
+
+p.adm-note {
+  margin: 4px 0 0;
+}
+
+.adm-mono {
+  font-family: Consolas, 'Lucida Console', ui-monospace, monospace;
+  font-size: 11px;
+  color: #33475b;
+}
+
+/* ════════════════════════════════════════════════════ Command strip ══ */
+
+.adm-strip {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-wrap: wrap;
+  min-height: 28px;
+  box-sizing: border-box;
+  padding: 2px 4px;
+  border: 1px solid #828790;
+  border-bottom: none;
+  background: linear-gradient(#fdfdfe, #f1f4f9 50%, #e5ebf3 50%, #edf1f7);
+}
+
+.adm-strip__spacer {
+  flex: 1;
+}
+
+.adm-strip__count {
+  padding-right: 6px;
+  color: var(--v-light-text-label);
+  white-space: nowrap;
+}
+
+.adm-tbtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: none;
+  color: #1e1e1e;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.adm-tbtn:hover:not(:disabled) {
+  border-color: #aecff7;
+  background: linear-gradient(#f2f8fe, #dbeafb);
+}
+
+.adm-tbtn:active:not(:disabled) {
+  border-color: #7da2ce;
+  background: linear-gradient(#dcebfc, #c1dbfc);
+}
+
+.adm-tbtn:disabled {
+  color: #9a9a9a;
+  cursor: default;
+}
+
+.adm-tbtn:disabled svg {
+  opacity: 0.4;
+  filter: grayscale(1);
+}
+
+.adm-tbtn:focus-visible {
+  outline: var(--v-focus-outline);
+  outline-offset: -3px;
+}
+
+.adm-tbtn svg {
+  flex: none;
+}
+
+.adm-sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 3px;
+  background: #c5cfdc;
+  box-shadow: 1px 0 #fff;
+}
+
+/* ═══════════════════════════════════════════════════════ Two panes ══ */
+
+.adm-split {
+  display: flex;
+  gap: 22px;
+  align-items: flex-start;
+}
+
+.adm-split__side {
+  width: 440px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+}
+
+.adm-split__side--narrow {
+  width: 220px;
+}
+
+.adm-split__main {
+  flex: 1;
+  min-width: 0;
+}
+
+@container set-main (max-width: 819px) {
+  .adm-split {
+    flex-direction: column;
+  }
+
+  .adm-split__side,
+  .adm-split__side--narrow {
+    width: 100%;
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════ Tree ══ */
+
+.adm-tree {
+  height: 420px;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 2px 0;
+  overflow: auto;
+  list-style: none;
+  border: 1px solid #828790;
+  background: #fff;
+}
+
+.adm-tree--short {
+  height: 300px;
+}
+
+.adm-trow {
+  height: 22px;
+  margin: 1px 2px;
+  padding-right: 8px;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.adm-trow--tall {
+  height: auto;
+  min-height: 34px;
+  padding: 2px 8px 2px 6px;
+}
+
+.adm-trow__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.adm-trow__sub {
+  display: block;
+  color: #6d6d6d;
+  font-size: 11px;
+}
+
+.adm-twisty {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #595959;
+}
+
+.adm-count {
+  margin-left: auto;
+  color: #6d6d6d;
+}
+
+.adm-tag {
+  color: #6d6d6d;
+}
+
+/* ════════════════════════════════════════════════ Properties form ══ */
+
+.adm-props {
+  display: grid;
+  grid-template-columns: 140px minmax(0, 1fr);
+  gap: 12px;
+  align-content: start;
+  align-items: start;
+  padding-left: 10px;
+}
+
+.adm-props > .adm-props__label {
+  padding-top: 4px;
+}
+
+/* Server settings: the mock's 200px label column. */
+.adm-props--wide {
+  grid-template-columns: 200px minmax(0, 1fr);
+  align-items: center;
+}
+
+.adm-props--wide > .adm-props__label {
+  padding-top: 0;
+}
+
+.adm-props__inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.adm-props__stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.adm-field {
+  width: 100%;
+  max-width: 420px;
+}
+
+.adm-num {
+  width: 80px;
+}
+
+.adm-error {
+  margin: 3px 0 0;
+  color: var(--v-danger);
+}
+
+@container set-main (max-width: 559px) {
+  .adm-props {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+    padding-left: 0;
+  }
+
+  .adm-props > .adm-props__label {
+    padding-top: 8px;
+  }
+}
+
+/* ══════════════════════════════════════════════════════════ Chips ══ */
+
+.adm-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 21px;
+  box-sizing: border-box;
+  padding: 0 2px 0 7px;
+  border: 1px solid #b5c9e2;
+  border-radius: 3px;
+  background: linear-gradient(#fbfdff, #e3edf8);
+}
+
+.adm-chip__x {
+  width: 16px;
+  height: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: none;
+  cursor: pointer;
+}
+
+.adm-chip__x:hover {
+  border-color: #aecff7;
+  background: linear-gradient(#f2f8fe, #dbeafb);
+}
+
+.adm-chip__x:focus-visible {
+  outline: var(--v-focus-outline);
+}
+
+/* ═══════════════════════════════════════════════════════ Apply bar ══ */
+
+.adm-applybar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 16px;
+  padding: 12px 0 0 10px;
+  border-top: 1px solid #e3e8ee;
+}
+
+.adm-applybar__note {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--v-light-text-secondary);
+}
+
+.adm-applybar__spacer {
+  flex: 1;
+}
+
+/* A confirmation in place (delete, unregister). */
+.adm-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--v-light-info-border);
+  background: var(--v-light-info-bg);
+}
+
+/* ═════════════════════════════════════════════════════ List views ══ */
+
+.adm-lvbox {
+  overflow: auto;
+  border: 1px solid #828790;
+  background: #fff;
+}
+
+.adm-lv {
+  width: 100%;
+  border-collapse: collapse;
+  background: #fff;
+}
+
+.adm-lv th {
+  height: 25px;
+  padding: 0 8px;
+  text-align: left;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.adm-lv thead th {
+  color: #4c607a;
+  background: linear-gradient(#fff, #fff 50%, #f7f8f9 50%, #f1f2f4);
+  border-right: 1px solid #e3e8ee;
+  border-bottom: 1px solid #d5d5d5;
+}
+
+.adm-lv tbody th {
+  color: #1e1e1e;
+}
+
+.adm-lv td {
+  height: 24px;
+  padding: 0 8px;
+  white-space: nowrap;
+}
+
+.adm-lv tbody td,
+.adm-lv tbody th {
+  border-top: 1px solid transparent;
+  border-bottom: 1px solid transparent;
+}
+
+.adm-lv .adm-lv__fill {
+  width: 100%;
+}
+
+.adm-lv .adm-lv__center {
+  text-align: center;
+}
+
+.adm-lv .adm-lv__muted {
+  color: #5a5a5a;
+}
+
+.adm-lv tr.is-pickable {
+  cursor: default;
+}
+
+.adm-lv tr.is-pickable:hover > * {
+  border-color: var(--v-row-hover-border);
+  background: var(--v-row-hover-bg);
+}
+
+.adm-lv tr[aria-selected='true'] > * {
+  border-color: #7da2ce;
+  background: linear-gradient(#dcebfc, #c1dbfc);
+}
+
+.adm-lv tr.is-pickable:focus-visible {
+  outline: var(--v-focus-outline);
+  outline-offset: -2px;
+}
+
+.adm-lv .adm-lv__empty {
+  height: 32px;
+  color: var(--v-light-text-label);
+  white-space: normal;
+}
+
+.adm-lv input[type='checkbox'] {
+  accent-color: #2c7bd0;
+}
+
+.adm-lv input.adm-deny {
+  accent-color: #c42b1c;
+}
+
+/* ═══════════════════════════════════════════════════════ Overview ══ */
+
+.adm-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 12px;
+}
+
+.adm-tile {
+  min-width: 0;
+  padding: 10px 14px;
+  border: 1px solid #c5d5e8;
+  border-radius: 4px;
+  background: linear-gradient(#fff, #f1f6fc);
+  box-shadow: inset 0 0 0 1px #fff;
+}
+
+.adm-tile__n {
+  display: block;
+  color: var(--v-instruction-color);
+  font-size: 22px;
+  line-height: 1.2;
+}
+
+.adm-tile__what {
+  color: var(--v-light-text-secondary);
+}
+
+.adm-meter {
+  position: relative;
+  height: 6px;
+  margin-top: 6px;
+  overflow: hidden;
+  border: 1px solid #b6c3d2;
+  border-radius: 2px;
+  background: #eef2f7;
+}
+
+.adm-meter > i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: linear-gradient(#9ce3ff, #2f8fd8);
+}
+
+.adm-columns {
+  display: flex;
+  gap: 28px;
+  align-items: flex-start;
+}
+
+.adm-columns__main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+
+.adm-columns__side {
+  width: 360px;
+  flex: none;
+}
+
+@container set-main (max-width: 819px) {
+  .adm-columns {
+    flex-direction: column;
+  }
+
+  .adm-columns__side {
+    width: 100%;
+  }
+}
+
+.adm-dl {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr);
+  gap: 6px 12px;
+  margin: 0;
+}
+
+.adm-dl dt {
+  color: var(--v-light-text-secondary);
+}
+
+.adm-dl dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.adm-card {
+  padding: 12px 14px;
+  border: 1px solid var(--v-light-gbox-border);
+  border-radius: 3px;
+  background: var(--v-light-panel);
+}
+
+.adm-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.adm-welcome {
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.adm-welcome > :first-child {
+  margin-top: 0;
+}
+
+.adm-welcome > :last-child {
+  margin-bottom: 0;
+}
+
+/* The new-ban panel under the list. */
+.adm-panel {
+  max-width: 640px;
+  margin-top: 16px;
+}
+
+.adm-panel__head {
+  margin: 0 0 12px;
+  color: var(--v-light-group);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.adm-form {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr);
+  gap: 10px 12px;
+  align-items: center;
+}
+
+@container set-main (max-width: 559px) {
+  .adm-form,
+  .adm-dl {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+}
+
+/* Server settings: number fields with their unit after them. */
+.adm-pair {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Footer Apply / Revert sit before Done. */
+.set-footer .adm-saving {
+  color: var(--v-light-text-label);
+}
+
+/* Phones: the strip's buttons grow to touch size. */
+@media (max-width: 639px) {
+  .adm-strip {
+    flex-wrap: wrap;
+    padding: 4px;
+  }
+
+  .adm-tbtn {
+    height: 40px;
+  }
+
+  .adm-trow {
+    height: 36px;
+  }
+
+  .adm-lv td,
+  .adm-lv th {
+    height: 36px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .adm-tbtn,
+  .adm-chip__x {
+    transition: none;
+  }
+}

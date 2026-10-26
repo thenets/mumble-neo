@@ -9,6 +9,12 @@
 // pickers, mic mode, push-to-talk key and positional audio always apply and
 // always show; the controls a side's auto-enhance overrides
 // (INPUT_MANUAL_KEYS, OUTPUT_MANUAL_KEYS) show only while that side is off.
+//
+// An admin (Write on the root channel, state/role.ts) also gets the
+// Administration group: Overview, Channels, Groups & permissions, Registered
+// users, Bans and Server settings (admin/). It appears once the root
+// permissions are known, and an admin section open when the rights go falls
+// back to Profile.
 
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { deviceChoices } from '../audio/devices'
@@ -31,12 +37,23 @@ import {
   type Settings,
 } from '../settings/store'
 import { useSettings } from '../settings/useSettings'
+import { ROOT_CHANNEL, type ChannelId } from '../contracts/domain'
 import { selfUser, useApp } from '../state/app'
 import { openDialog } from '../state/dialogs'
+import { isAdmin } from '../state/role'
 import { useIdentity, useLevel, useStats } from '../state/stats'
 import { setUi, useUi } from '../state/ui'
 import { GlassWindow, Select, type SelectOption } from '../vista'
+import { AdminBans } from './admin/AdminBans'
+import { AdminChannels } from './admin/AdminChannels'
+import { AdminGroups } from './admin/AdminGroups'
+import { AdminOverview, serverAddress } from './admin/AdminOverview'
+import { AdminServerSettings, ServerSettingsActions, useServerConfigDraft } from './admin/AdminServerSettings'
+import { AdminUsers } from './admin/AdminUsers'
+import { ADMIN_SECTIONS, fillServer, isAdminSection, shownSection } from './admin/sections'
 import { Avatar } from './Avatar'
+import { usePermissions } from './dialogs/serverState'
+import { Check, Group, Row } from './settingsLayout'
 import { BackArrow, CrumbArrow, GearIcon, InfoIcon, SECTION_ICONS, WarningIcon, type SettingsSectionId } from './settingsIcons'
 import './settings.css'
 
@@ -88,9 +105,12 @@ const SECTIONS: readonly SectionInfo[] = [
 ]
 
 const SECTION_OPTIONS: SelectOption<SettingsSectionId>[] = SECTIONS.map((s) => ({ value: s.id, label: s.label }))
+const ADMIN_OPTIONS: SelectOption<SettingsSectionId>[] = ADMIN_SECTIONS.map((s) => ({ value: s.id, label: s.label, hint: 'Administration' }))
 
 // The page shown when settings opens again: the last one, or one asked for.
 let lastSection: SettingsSectionId = 'profile'
+// The channel Groups & permissions shows (Channels' "Access control…" picks it).
+let lastAclChannel: ChannelId = ROOT_CHANNEL
 
 /** Open the settings view, optionally on one section (e.g. 'voice' from an audio menu). */
 export function openSettings(section?: SettingsSectionId): void {
@@ -115,15 +135,28 @@ function useMedia(query: string): boolean {
 export function SettingsPage() {
   const { settings, set, reset } = useSettings()
   const [section, setSection] = useState<SettingsSectionId>(lastSection)
+  const [aclChannel, setAclChannel] = useState<ChannelId>(lastAclChannel)
   const touch = useMedia('(max-width: 639px)')
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const close = () => setUi({ view: 'conversation' })
-  const info = SECTIONS.find((s) => s.id === section) ?? SECTIONS[0]!
+  // Asks for the root permissions once; the Administration group waits for them.
+  usePermissions(ROOT_CHANNEL)
+  const admin = useApp(isAdmin)
+  const address = useUi((u) => u.address)
+  const server = useApp((s) => s.config?.serverName) || serverAddress(address)
+  const serverDraft = useServerConfigDraft()
+  const shown = shownSection(section, admin, 'profile')
+  const adminInfo = isAdminSection(shown) ? ADMIN_SECTIONS.find((s) => s.id === shown) : undefined
+  const info = adminInfo ?? SECTIONS.find((s) => s.id === shown) ?? SECTIONS[0]!
 
   const goTo = (id: SettingsSectionId) => {
     lastSection = id
     setSection(id)
     scrollRef.current?.scrollTo({ top: 0 })
+  }
+  const pickAclChannel = (id: ChannelId) => {
+    lastAclChannel = id
+    setAclChannel(id)
   }
 
   useEffect(() => {
@@ -136,7 +169,7 @@ export function SettingsPage() {
 
   const common = { settings, set }
   let page: ReactNode
-  switch (section) {
+  switch (shown) {
     case 'profile':
       page = <ProfileSection {...common} />
       break
@@ -167,6 +200,31 @@ export function SettingsPage() {
     case 'diagnostics':
       page = <DiagnosticsSection />
       break
+    case 'admin-overview':
+      page = <AdminOverview />
+      break
+    case 'admin-channels':
+      page = (
+        <AdminChannels
+          onAccess={(id) => {
+            pickAclChannel(id)
+            goTo('admin-groups')
+          }}
+        />
+      )
+      break
+    case 'admin-groups':
+      page = <AdminGroups channel={aclChannel} onChannel={pickAclChannel} touch={touch} />
+      break
+    case 'admin-users':
+      page = <AdminUsers />
+      break
+    case 'admin-bans':
+      page = <AdminBans touch={touch} />
+      break
+    case 'admin-server':
+      page = <AdminServerSettings d={serverDraft} touch={touch} />
+      break
   }
 
   return (
@@ -188,6 +246,12 @@ export function SettingsPage() {
             <GearIcon />
             <span className="set-crumbs__part">Settings</span>
             <CrumbArrow />
+            {adminInfo ? (
+              <>
+                <span className="set-crumbs__part">Administration</span>
+                <CrumbArrow />
+              </>
+            ) : null}
             <span className="set-crumbs__part" aria-current="page">
               {info.label}
             </span>
@@ -204,7 +268,7 @@ export function SettingsPage() {
                 <button
                   type="button"
                   className="set-nav"
-                  aria-current={section === s.id ? 'page' : undefined}
+                  aria-current={shown === s.id ? 'page' : undefined}
                   onClick={() => goTo(s.id)}
                 >
                   {SECTION_ICONS[s.id]}
@@ -213,6 +277,23 @@ export function SettingsPage() {
               </li>
             ))}
           </ul>
+          {admin ? (
+            <>
+              <div className="set-pane__head set-pane__head--group" id="set-admin-head">
+                Administration
+              </div>
+              <ul className="set-pane__list" aria-labelledby="set-admin-head">
+                {ADMIN_SECTIONS.map((s) => (
+                  <li key={s.id}>
+                    <button type="button" className="set-nav" aria-current={shown === s.id ? 'page' : undefined} onClick={() => goTo(s.id)}>
+                      {SECTION_ICONS[s.id]}
+                      {s.label}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </>
+          ) : null}
           <div className="set-pane__also">
             <div className="set-pane__head">See also</div>
             <button type="button" className="set-link" onClick={close}>
@@ -226,23 +307,36 @@ export function SettingsPage() {
             <label id="set-section-l" htmlFor="set-section">
               Section:
             </label>
-            <Select id="set-section" labelledBy="set-section-l" value={section} options={SECTION_OPTIONS} onChange={goTo} touch={touch} className="set-sectionbar__select" />
+            <Select
+              id="set-section"
+              labelledBy="set-section-l"
+              value={shown}
+              options={admin ? [...SECTION_OPTIONS, ...ADMIN_OPTIONS] : SECTION_OPTIONS}
+              onChange={goTo}
+              touch={touch}
+              className="set-sectionbar__select"
+            />
           </div>
           <div className="set-scroll" ref={scrollRef}>
             <section className="set-page" id={`section-${info.id}`} aria-labelledby={`section-${info.id}-title`}>
               <h1 className="v-instruction set-page__title" id={`section-${info.id}-title`}>
-                {info.instruction}
+                {fillServer(info.instruction, server)}
               </h1>
-              <p className="set-page__sub">{info.sub}</p>
-              <div className="set-groups">{page}</div>
+              <p className="set-page__sub">{fillServer(info.sub, server)}</p>
+              <div className={`set-groups${adminInfo ? ' adm-wide' : ''}`}>{page}</div>
             </section>
           </div>
           <footer className="set-footer">
             <InfoIcon />
-            <span className="set-footer__text">
-              These settings live in this browser only.
-              <span className="set-footer__more"> The server keeps your registration and comment; clearing site data resets everything here, your identity with it.</span>
-            </span>
+            {adminInfo ? (
+              <span className="set-footer__text">{adminInfo.id === 'admin-server' && serverDraft.dirty ? 'You have changes that are not applied yet.' : adminInfo.foot}</span>
+            ) : (
+              <span className="set-footer__text">
+                These settings live in this browser only.
+                <span className="set-footer__more"> The server keeps your registration and comment; clearing site data resets everything here, your identity with it.</span>
+              </span>
+            )}
+            {shown === 'admin-server' ? <ServerSettingsActions d={serverDraft} touch={touch} /> : null}
             <button type="button" className={`v-btn v-btn--default${touch ? ' v-btn--touch' : ''}`} onClick={close}>
               Done
             </button>
@@ -1043,63 +1137,6 @@ function DeviceRow(props: { label: string; id: string; hint: string; value: stri
         onChange={onChange}
       />
     </Row>
-  )
-}
-
-/* ───────────────────────────────────────────────────────────────── layout -- */
-
-function Group({ title, children }: { title: string; children: ReactNode }) {
-  const id = useId()
-  return (
-    <section className="set-group" aria-labelledby={id}>
-      <h2 className="v-group-head" id={id}>
-        {title}
-      </h2>
-      <div className="set-group__body">{children}</div>
-    </section>
-  )
-}
-
-/**
- * One labelled line: "Label:" | control | value, with the hint under the
- * control. The label is `${id}-l` and the hint `${id}-h`, for controls that
- * reference them (Select's labelledBy, aria-describedby).
- */
-function Row(props: { label: string; id: string; hint?: ReactNode; hintClass?: string; value?: string; valueClass?: string; children: ReactNode }) {
-  const { label, id, hint, hintClass, value, valueClass, children } = props
-  return (
-    <div className="set-row">
-      <label className="set-row__label" id={`${id}-l`} htmlFor={id}>
-        {label}:
-      </label>
-      <div className="set-row__control">{children}</div>
-      <span className={`set-row__value${valueClass ? ` ${valueClass}` : ''}`} aria-hidden={value ? 'true' : undefined}>
-        {value}
-      </span>
-      {hint ? (
-        <p className={`set-row__hint${hintClass ? ` ${hintClass}` : ''}`} id={`${id}-h`}>
-          {hint}
-        </p>
-      ) : null}
-    </div>
-  )
-}
-
-/** A checkbox with its explanation under the label, indented to the control column. */
-function Check({ label, hint, checked, onChange }: { label: string; hint?: ReactNode; checked: boolean; onChange: (v: boolean) => void }) {
-  const id = useId()
-  return (
-    <div className="set-indent">
-      <label className="v-check v-check--top set-check">
-        <input type="checkbox" checked={checked} aria-describedby={hint ? id : undefined} onChange={(e) => onChange(e.currentTarget.checked)} />
-        <span className="set-check__label">{label}</span>
-      </label>
-      {hint ? (
-        <p className="set-check__hint set-check__hint--below" id={id}>
-          {hint}
-        </p>
-      ) : null}
-    </div>
   )
 }
 
