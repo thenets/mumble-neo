@@ -6,6 +6,10 @@
   // contracts/worklet) must compile under all three runtime projects.
   "extends": "./tsconfig.base.json",
   "compilerOptions": {
+    // Re-check only what changed since the last run (make server and make
+    // test both typecheck); the state lives with node_modules, not in git.
+    "incremental": true,
+    "tsBuildInfoFile": "./node_modules/.cache/tsc/app.tsbuildinfo",
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "jsx": "react-jsx",
     "types": ["vite/client"]
