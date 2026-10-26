@@ -7,15 +7,33 @@
 // in it, offset by `pan` (stage pixels, from the centre) and rotated about its
 // own centre in quarter turns. `zoom` null means "fit": as large as fits the
 // stage less a margin, never above 100 %.
+//
+// Zoom is multiplicative and keeps one point still: the picture point under
+// the pointer (wheel, double-click, pinch midpoint) or the stage centre
+// (keys, slider, Fit button). Then the pan is clamped: a picture larger than
+// the stage leaves no gap at its edges, a smaller one is centred.
 
 import type { ChatLine } from '../../contracts/domain'
 
 /** Smallest and largest display size (the slider's 10–800 %). */
 export const ZOOM_MIN = 0.1
 export const ZOOM_MAX = 8
-/** One + / - key press or wheel notch. */
-export const ZOOM_STEP = 1.25
-export const WHEEL_STEP = 1.15
+/**
+ * The display sizes + / - step through (fit joins them wherever it falls),
+ * and the ones the slider snaps to.
+ */
+export const ZOOM_STOPS = [0.1, 0.25, 0.5, 0.67, 1, 1.5, 2, 3, 4, 6, 8] as const
+/** One mouse wheel notch (100 px of wheel delta) zooms by this much. */
+export const WHEEL_NOTCH = 1.2
+/** Wheel delta, in pixels, of one notch (Chromium and Safari: 100; Firefox: 3 lines). */
+export const NOTCH_PX = 100
+/** The most one wheel event may zoom by, however large its delta. */
+export const WHEEL_MAX = 1.25
+/**
+ * The browser's trackpad pinch arrives as ctrl + wheel with a delta of
+ * -100 · ln(scale): following it 1:1 means e^(-deltaY / 100).
+ */
+export const PINCH_PX = 100
 /** Space kept around a fitted picture, per side. */
 export const FIT_MARGIN = 24
 /** The slide show's pace. */
@@ -86,15 +104,119 @@ export function zoomTo(view: View, next: number, img: Size, stage: Size, at: Poi
   const fit = fitScale(img, stage, view.rot)
   const from = scaleOf(view, img, stage)
   const to = clampZoom(next)
-  if (Math.abs(to - fit) < 0.005) return { ...view, zoom: null, pan: { x: 0, y: 0 } }
+  // Within half a percent of fit is fit (the fitted picture is inside the stage: centred).
+  if (Math.abs(to / fit - 1) < 0.005) return fitView(view)
   const k = to / from
   const pan = { x: at.x - (at.x - view.pan.x) * k, y: at.y - (at.y - view.pan.y) * k }
   return { ...view, zoom: to, pan: clampPan(pan, img, to, view.rot, stage) }
 }
 
-/** Fit ↔ actual size (the Fit button, double-click, and 0 for fit). */
-export function toggleFit(view: View, img: Size, stage: Size): View {
-  return view.zoom === null ? zoomTo(view, 1, img, stage) : { ...view, zoom: null, pan: { x: 0, y: 0 } }
+/** Back to fit, centred, keeping the rotation (0, and the second double-click). */
+export function fitView(view: View): View {
+  return { ...view, zoom: null, pan: { x: 0, y: 0 } }
+}
+
+/**
+ * Fit ↔ actual size (the Fit button and double-click): actual size keeps the
+ * picture point under `at` (the double-click's pointer) where it is.
+ */
+export function toggleFit(view: View, img: Size, stage: Size, at?: Point): View {
+  return view.zoom === null ? zoomTo(view, 1, img, stage, at) : fitView(view)
+}
+
+/**
+ * The scale one + / - step goes to: the next zoom stop up or down, the
+ * fitted scale counting as a stop. Stays put at either end.
+ */
+export function stepScale(scale: number, fit: number, dir: 1 | -1): number {
+  const stops = [...ZOOM_STOPS, fit].sort((a, b) => a - b)
+  // A stop within half a percent of where we are is where we are.
+  const next = dir > 0 ? stops.find((z) => z > scale * 1.005) : stops.reverse().find((z) => z < scale / 1.005)
+  return next ?? scale
+}
+
+/** One + / - step around `at` (the stage centre by default). */
+export function stepZoom(view: View, dir: 1 | -1, img: Size, stage: Size, at?: Point): View {
+  const fit = fitScale(img, stage, view.rot)
+  return zoomTo(view, stepScale(scaleOf(view, img, stage), fit, dir), img, stage, at)
+}
+
+/** What a wheel event carries: WheelEvent's own fields. */
+export interface WheelLike {
+  deltaY: number
+  deltaMode: number
+  ctrlKey: boolean
+}
+
+/** A wheel delta in pixels, whatever its unit (pixels, lines, pages). */
+export function wheelPixels(e: WheelLike, pageHeight = 800): number {
+  if (e.deltaMode === 1) return (e.deltaY * NOTCH_PX) / 3 // Firefox: 3 lines a notch
+  if (e.deltaMode === 2) return e.deltaY * pageHeight
+  return e.deltaY
+}
+
+/**
+ * The zoom factor of one wheel event, in proportion to its delta (up is in):
+ * a mouse notch (100 px) is ×1.2, a trackpad's stream of small deltas adds
+ * up to the same per 100 px, and a pinch (ctrl + wheel with a small delta)
+ * follows the fingers. Sideways scrolling (no deltaY) does not zoom. No
+ * single event zooms by more than WHEEL_MAX either way.
+ */
+export function wheelFactor(e: WheelLike, pageHeight?: number): number {
+  const px = wheelPixels(e, pageHeight)
+  // Ctrl + a real mouse notch is a notch, not a huge pinch.
+  const pinch = e.ctrlKey && Math.abs(px) < NOTCH_PX / 2
+  const log = pinch ? -px / PINCH_PX : (-px / NOTCH_PX) * Math.log(WHEEL_NOTCH)
+  const cap = Math.log(WHEEL_MAX)
+  return Math.exp(Math.min(cap, Math.max(-cap, log)))
+}
+
+/**
+ * A two-finger pinch: from the view when the fingers landed (`start`, their
+ * midpoint `from`), the picture point that was under the midpoint follows
+ * it to `to` while the scale follows the fingers' spread (`ratio`).
+ */
+export function pinchView(start: View, from: Point, to: Point, ratio: number, img: Size, stage: Size): View {
+  // Carry the picture along with the midpoint, then scale about it.
+  const moved = { ...start, pan: { x: start.pan.x + to.x - from.x, y: start.pan.y + to.y - from.y } }
+  return zoomTo(moved, scaleOf(start, img, stage) * ratio, img, stage, to)
+}
+
+/* The slider: logarithmic, so every part of its travel zooms by the same
+   ratio (10 → 20 % takes as far as 400 → 800 %). */
+export const SLIDER_STEPS = 100
+const LOG_SPAN = Math.log(ZOOM_MAX / ZOOM_MIN)
+
+/** The slider position (0–SLIDER_STEPS) of a scale. */
+export function sliderPos(scale: number): number {
+  return Math.round((Math.log(clampZoom(scale) / ZOOM_MIN) / LOG_SPAN) * SLIDER_STEPS)
+}
+
+/**
+ * The scale of a slider position: snapped to a zoom stop or the fitted
+ * scale within half a position (so 100 % and fit can be hit exactly).
+ */
+export function sliderScale(pos: number, fit: number): number {
+  const s = ZOOM_MIN * Math.exp((Math.min(SLIDER_STEPS, Math.max(0, pos)) / SLIDER_STEPS) * LOG_SPAN)
+  const half = Math.exp(LOG_SPAN / SLIDER_STEPS / 2)
+  for (const z of [fit, ...ZOOM_STOPS]) if (s >= z / half && s <= z * half) return z
+  return s
+}
+
+/**
+ * Where the picture's box goes: its layout size and its top left corner in
+ * stage pixels, before the quarter turns (made about its centre). The
+ * turned footprint's corner lands on a whole pixel, so at 100 % every
+ * picture pixel is one screen pixel, sharp.
+ */
+export function placement(view: View, img: Size, stage: Size): { w: number; h: number; left: number; top: number } {
+  const s = scaleOf(view, img, stage)
+  const w = img.w * s
+  const h = img.h * s
+  const r = rotatedSize({ w, h }, view.rot)
+  const cx = Math.round(stage.w / 2 + view.pan.x - r.w / 2) + r.w / 2
+  const cy = Math.round(stage.h / 2 + view.pan.y - r.h / 2) + r.h / 2
+  return { w, h, left: cx - w / 2, top: cy - h / 2 }
 }
 
 /** A quarter turn (dir 1 clockwise, -1 counterclockwise); the picture fits again. */

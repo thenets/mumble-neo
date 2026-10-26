@@ -112,23 +112,17 @@
   color: var(--v-fg-muted);
 }
 
+/* Placed by PhotoViewer.tsx (left / top / size in stage pixels, the quarter
+   turns about its centre). No transition: a zoom, a pan or a turn shows at
+   once, so the picture never slides, lags behind the wheel or drifts. */
 .pv-img {
   position: absolute;
-  left: 50%;
-  top: 50%;
+  left: 0;
+  top: 0;
   max-width: none;
   background: var(--v-pv-matte);
   box-shadow: var(--v-pv-shadow);
-  transition:
-    width 0.18s ease-out,
-    height 0.18s ease-out,
-    transform 0.18s ease-out;
   pointer-events: none;
-}
-
-/* Dragging, and until the picture is first painted in place: no transition. */
-.pv-img.is-still {
-  transition: none;
 }
 
 .pv-zoomlbl {
@@ -373,14 +367,13 @@
 
 /* Reduce motion: the screen-class transitions stop too (v-* ones already do). */
 @media (prefers-reduced-motion: reduce) {
-  .pv-img,
   .pv-zoomlbl {
     transition: none;
     animation: none;
   }
 }
 
-:root[data-reduce-motion] :is(.pv-img, .pv-zoomlbl) {
+:root[data-reduce-motion] .pv-zoomlbl {
   transition: none;
   animation: none;
 }

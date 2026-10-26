@@ -6,15 +6,20 @@
 //                   tab, Close), Info, Copy, Save a copy…; a transient status
 //                   and "N of M pictures in this conversation" on the right
 //   stage           the picture centred and shadowed, fitted at first (never
-//                   above 100 %); the wheel zooms around the pointer, a drag
-//                   pans a picture larger than the stage, two fingers pinch,
-//                   double-click toggles fit / actual size; keys: Left /
-//                   Right previous / next, + / - zoom, 0 fit, Escape closes
+//                   above 100 %); the wheel zooms around the pointer (×1.2 a
+//                   mouse notch, a trackpad or a pinch in proportion to its
+//                   delta), a drag pans a picture larger than the stage, two
+//                   fingers pinch, double-click toggles fit / actual size
+//                   around the point clicked; keys: Left / Right previous /
+//                   next, + / - the next zoom stop (10, 25, 50, 67, 100, 150,
+//                   200, 300, 400, 600, 800 % and fit) around the centre, 0
+//                   fit, Escape closes. Every change shows at once: no
+//                   transition, so nothing slides, lags or drifts
 //   Info pane       file name, sent by, where, when, dimensions, size, type
 //                   (a row the app cannot fill truthfully is left out), Show
 //                   in conversation
-//   control bar     zoom slider (10–800 %), fit / actual size, Copy, previous,
-//                   the slide show orb (3 s a picture; any manual step or
+//   control bar     zoom slider (10–800 %, logarithmic, snapping to the
+//                   stops), fit / actual size, Copy, previous, the slide show orb (3 s a picture; any manual step or
 //                   closing stops it), next, rotate both ways, Save a copy:
 //                   the Windows Media Player 11 style transport bar (light or
 //                   dark skin), or round buttons where the window is too
@@ -42,23 +47,28 @@ import {
   conversationPhotos,
   dimensionsLabel,
   FIT_VIEW,
+  fitScale,
+  fitView,
   panBy,
+  pinchView,
+  placement,
   pannable,
   photoFileName,
   positionLabel,
   rotate,
   scaleOf,
   sizeLabel,
+  SLIDER_STEPS,
+  sliderPos,
+  sliderScale,
   SLIDE_MS,
   stepPhoto,
+  stepZoom,
   nextSlide,
   toggleFit,
   typeLabel,
   whenLabel,
-  WHEEL_STEP,
-  ZOOM_MAX,
-  ZOOM_MIN,
-  ZOOM_STEP,
+  wheelFactor,
   zoomLabel,
   zoomTo,
   type PhotoRef,
@@ -124,6 +134,7 @@ function PhotoViewer({ state }: { state: PhotoViewerState }) {
   }, [cur])
 
   /* ── Modal plumbing ── */
+  const escapeRef = useRef<() => void>(() => {})
   useLayoutEffect(() => {
     const host = hostRef.current!
     const touched: Element[] = []
@@ -139,8 +150,26 @@ function PhotoViewer({ state }: { state: PhotoViewerState }) {
       ;(stageRef.current ?? host).focus({ preventScroll: true })
     }
     document.addEventListener('focusin', onFocusIn)
+    // Focus can still fall to <body>: a click on the bar's bare background,
+    // on text, on a button that turns disabled, or on any button in Safari
+    // and Firefox on macOS (they do not focus a clicked button). The keys
+    // pressed there never reach .pv-host's onKeyDown, so Escape and Tab are
+    // taken here too (as Modal.tsx does).
+    const onDocKey = (e: globalThis.KeyboardEvent) => {
+      const t = e.target as Node | null
+      if (e.defaultPrevented || (t && host.contains(t)) || (t as Element | null)?.closest?.('[data-modal-keep]')) return
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        escapeRef.current()
+      } else if (e.key === 'Tab') {
+        e.preventDefault()
+        ;(stageRef.current ?? host).focus({ preventScroll: true })
+      }
+    }
+    document.addEventListener('keydown', onDocKey)
     return () => {
       document.removeEventListener('focusin', onFocusIn)
+      document.removeEventListener('keydown', onDocKey)
       for (const el of touched) el.removeAttribute('inert')
       const { key, locate } = returnRef.current
       const pic = chatPicture(key)
@@ -197,7 +226,11 @@ function PhotoViewer({ state }: { state: PhotoViewerState }) {
   const scale = scaleOf(view, img, stage)
   const canPan = natural !== null && pannable(img, scale, view.rot, stage)
 
-  const zoomBy = (factor: number, at?: Point) => update((v) => zoomTo(v, scaleOf(v, img, stage) * factor, img, stage, at))
+  // Every zoom is applied at once, with no transition: a CSS transition on
+  // the size and the position ran as two animations out of step (the point
+  // under the pointer slid away and back) and lagged behind a stream of
+  // wheel events. + / - step through ZOOM_STOPS around the stage centre.
+  const zoomStep = (dir: 1 | -1) => update((v) => stepZoom(v, dir, img, stage))
 
   /* ── Navigation and the slide show ── */
   const go = useCallback(
@@ -255,7 +288,12 @@ function PhotoViewer({ state }: { state: PhotoViewerState }) {
   wheelRef.current = (e: WheelEvent) => {
     if (!natural) return
     e.preventDefault()
-    zoomBy(e.deltaY < 0 ? WHEEL_STEP : 1 / WHEEL_STEP, stagePoint(stageRef.current!, e.clientX, e.clientY))
+    // In proportion to the delta: a mouse notch ×1.2, a trackpad's small
+    // deltas add up the same way, a pinch (ctrl) follows the fingers.
+    const factor = wheelFactor(e, stage.h)
+    if (factor === 1) return
+    const at = stagePoint(stageRef.current!, e.clientX, e.clientY)
+    update((v) => zoomTo(v, scaleOf(v, img, stage) * factor, img, stage, at))
   }
   useEffect(() => {
     const el = stageRef.current
@@ -267,14 +305,14 @@ function PhotoViewer({ state }: { state: PhotoViewerState }) {
 
   /* ── Drag to pan, two fingers to pinch ── */
   const pointers = useRef(new Map<number, Point>())
-  const pinch = useRef<{ dist: number; scale: number; view: View } | null>(null)
+  const pinch = useRef<{ dist: number; mid: Point; view: View } | null>(null)
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (!natural || (e.pointerType === 'mouse' && e.button !== 0)) return
     e.currentTarget.setPointerCapture?.(e.pointerId)
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
     if (pointers.current.size === 2) {
       const [a, b] = [...pointers.current.values()] as [Point, Point]
-      pinch.current = { dist: Math.hypot(a.x - b.x, a.y - b.y) || 1, scale, view }
+      pinch.current = { dist: Math.hypot(a.x - b.x, a.y - b.y) || 1, mid: stagePoint(stageRef.current!, (a.x + b.x) / 2, (a.y + b.y) / 2), view }
     }
     if (canPan || pointers.current.size === 2) setDragging(true)
   }
@@ -288,7 +326,7 @@ function PhotoViewer({ state }: { state: PhotoViewerState }) {
       const [a, b] = [...pointers.current.values()] as [Point, Point]
       const mid = stagePoint(stageRef.current!, (a.x + b.x) / 2, (a.y + b.y) / 2)
       const ratio = Math.hypot(a.x - b.x, a.y - b.y) / p.dist
-      update(() => zoomTo(p.view, p.scale * ratio, img, stage, mid))
+      update(() => pinchView(p.view, p.mid, mid, ratio, img, stage))
     } else if (canPan) {
       update((v) => panBy(v, { x: now.x - prev.x, y: now.y - prev.y }, img, stage), false)
     }
@@ -304,20 +342,24 @@ function PhotoViewer({ state }: { state: PhotoViewerState }) {
     if (e.altKey || e.ctrlKey || e.metaKey) return
     if (e.key === 'ArrowLeft') go(-1)
     else if (e.key === 'ArrowRight') go(1)
-    else if (e.key === '+' || e.key === '=') zoomBy(ZOOM_STEP)
-    else if (e.key === '-' || e.key === '_') zoomBy(1 / ZOOM_STEP)
-    else if (e.key === '0') update(() => ({ ...view, zoom: null, pan: { x: 0, y: 0 } }))
+    else if (e.key === '+' || e.key === '=') zoomStep(1)
+    else if (e.key === '-' || e.key === '_') zoomStep(-1)
+    else if (e.key === '0') update(fitView)
     else return
     e.preventDefault()
   }
   const zoomBtn = useRef<HTMLButtonElement>(null)
+  // Escape: an open zoom popover first (the File menu takes its own), then the viewer.
+  escapeRef.current = () => {
+    if (zoomOpen) {
+      setZoomOpen(false)
+      zoomBtn.current?.focus()
+    } else close()
+  }
   const onRootKey = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key === 'Escape' && !e.defaultPrevented) {
       e.preventDefault()
-      if (zoomOpen) {
-        setZoomOpen(false)
-        zoomBtn.current?.focus()
-      } else close()
+      escapeRef.current()
       return
     }
     if (e.key !== 'Tab') return
@@ -360,18 +402,9 @@ function PhotoViewer({ state }: { state: PhotoViewerState }) {
   const fitLabel = fitted ? 'Actual size (0)' : 'Fit to window (0)'
   const title = `${name} - Mumble Neo Photo Viewer`
   const showImage = isImage && natural !== null && stage.w > 0
-  // A picture is drawn where it belongs straight away: its zoom and pan
-  // transitions start only once it has been painted in place (otherwise the
-  // first placement, which lands a frame after the <img>, would slide in).
-  const [placed, setPlaced] = useState<string | null>(null)
-  useEffect(() => {
-    if (!showImage || placed === state.key) return
-    let raf = requestAnimationFrame(() => {
-      raf = requestAnimationFrame(() => setPlaced(state.key))
-    })
-    return () => cancelAnimationFrame(raf)
-  }, [showImage, placed, state.key])
-  const still = placed !== state.key
+  // The picture is drawn straight where it belongs, with no transition: it
+  // neither slides in when it opens nor glides after a zoom.
+  const place = natural ? placement(view, natural, stage) : null
 
   // The control bar's buttons, the same in both bars: the media transport
   // bar (ImageViewer / ImageViewerDark) and, where it does not fit, the round
@@ -398,17 +431,18 @@ function PhotoViewer({ state }: { state: PhotoViewerState }) {
       <input
         className="v-range v-range--vertical"
         type="range"
-        min={ZOOM_MIN * 100}
-        max={ZOOM_MAX * 100}
-        step={5}
-        value={Math.min(ZOOM_MAX * 100, Math.max(ZOOM_MIN * 100, pct))}
+        min={0}
+        max={SLIDER_STEPS}
+        step={1}
+        value={sliderPos(scale)}
         aria-label="Display size, percent"
         aria-valuetext={`${pct}%`}
         data-pv-slider=""
         autoFocus
         onChange={(e) => {
-          const z = Number(e.currentTarget.value) / 100
-          update((v) => zoomTo(v, z, img, stage))
+          // Logarithmic, snapping to the zoom stops and fit; around the stage centre.
+          const pos = Number(e.currentTarget.value)
+          update((v) => zoomTo(v, sliderScale(pos, fitScale(img, stage, v.rot)), img, stage))
         }}
       />
       <span className="pv-pop__min">10%</span>
@@ -477,7 +511,11 @@ function PhotoViewer({ state }: { state: PhotoViewerState }) {
             aria-roledescription="image viewer"
             aria-label={`${name}. Arrow keys: previous or next. Plus and minus: zoom. 0: fit.`}
             onKeyDown={onStageKey}
-            onDoubleClick={() => natural && update((v) => toggleFit(v, img, stage))}
+            onDoubleClick={(e) => {
+              if (!natural) return
+              const at = stagePoint(e.currentTarget, e.clientX, e.clientY)
+              update((v) => toggleFit(v, img, stage, at))
+            }}
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
@@ -489,18 +527,20 @@ function PhotoViewer({ state }: { state: PhotoViewerState }) {
             {loaded && isImage ? (
               <img
                 key={key}
-                className={`pv-img${dragging || still ? ' is-still' : ''}`}
+                className="pv-img"
                 src={loaded.url}
                 alt={name}
                 draggable={false}
                 data-pv-image=""
                 onLoad={(e) => setNat({ key, size: { w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight } })}
                 style={
-                  natural
+                  place
                     ? {
-                        width: `${natural.w * scale}px`,
-                        height: `${natural.h * scale}px`,
-                        transform: `translate(calc(-50% + ${view.pan.x}px), calc(-50% + ${view.pan.y}px)) rotate(${view.rot}deg)`,
+                        width: `${place.w}px`,
+                        height: `${place.h}px`,
+                        left: `${place.left}px`,
+                        top: `${place.top}px`,
+                        transform: `rotate(${view.rot}deg)`,
                         visibility: showImage ? undefined : 'hidden',
                       }
                     : { visibility: 'hidden' }

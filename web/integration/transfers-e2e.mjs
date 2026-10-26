@@ -120,6 +120,59 @@ async function opensCentred(peer, caption) {
   return { ok: seen.length > 0 && off.length === 0, detail: `${seen.length} frames, ${off.length} off-centre or moving, first ${JSON.stringify(off[0] ?? null)}` }
 }
 
+/**
+ * The viewer's zoom on a real server's picture: at actual size, three quick
+ * mouse wheel notches around a point off centre zoom ×1.2 each, at once,
+ * with the picture point under the pointer still on every frame, no CSS
+ * transition and nothing moving once the wheel stops (the fake engine's
+ * instant pictures could hide a placement that waits on the load).
+ */
+async function zoomsCalmly(peer, caption) {
+  const page = peer.page
+  const body = page.locator('.conv-msg__body', { hasText: caption })
+  await body.locator('.conv-msg__attachments img').click()
+  await page.waitForFunction(() => document.querySelector('[data-pv-image]')?.naturalWidth > 0, null, { timeout: 10000 })
+  const stage = page.locator('.pv-stage')
+  const sb = await stage.boundingBox()
+  await stage.focus()
+  await page.keyboard.press('0')
+  await stage.dblclick({ position: { x: sb.width / 2, y: sb.height / 2 } })
+  await sleep(300)
+  const at = { x: sb.x + sb.width / 2 + 150, y: sb.y + sb.height / 2 + 80 }
+  await page.mouse.move(at.x, at.y)
+  await page.evaluate(() => {
+    const frames = (window.__pvz = [])
+    window.__pvzOn = true
+    const tick = () => {
+      const img = document.querySelector('[data-pv-image]')
+      if (!img || !window.__pvzOn) return
+      const r = img.getBoundingClientRect()
+      frames.push({ t: performance.now(), x: r.x, y: r.y, w: r.width, h: r.height, anim: img.getAnimations().length })
+      requestAnimationFrame(tick)
+    }
+    requestAnimationFrame(tick)
+  })
+  await sleep(50)
+  for (let i = 0; i < 3; i++) {
+    await page.mouse.wheel(0, -100)
+    await sleep(40)
+  }
+  await sleep(500)
+  const frames = await page.evaluate(() => {
+    window.__pvzOn = false
+    return window.__pvz
+  })
+  await page.keyboard.press('Escape')
+  const [f0, last] = [frames[0], frames.at(-1)]
+  const u = { x: (at.x - f0.x) / f0.w, y: (at.y - f0.y) / f0.h }
+  const drift = Math.max(...frames.map((f) => Math.hypot(f.x + u.x * f.w - at.x, f.y + u.y * f.h - at.y)))
+  const animated = frames.filter((f) => f.anim).length
+  const moving = frames.filter((f) => f.t > last.t - 300 && (Math.abs(f.x - last.x) > 0.5 || Math.abs(f.w - last.w) > 0.5)).length
+  const ratio = last.w / f0.w
+  const ok = ratio > 1.6 && ratio < 1.85 && drift <= 2 && animated === 0 && moving === 0
+  return { ok, detail: `×${ratio.toFixed(3)} over ${frames.length} frames, drift ${drift.toFixed(2)}px, ${animated} animated, ${moving} moving after` }
+}
+
 async function main() {
   const h = new Harness(args)
   await h.requireServer()
@@ -156,6 +209,8 @@ async function main() {
     h.check(`${via}: …under the limit and the side`, theirs && kb * 1024 <= limit && Math.max(theirs.w, theirs.h) <= 4096, JSON.stringify(theirs))
     const shown = await opensCentred(receiver, caption)
     h.check(`${via}: the photo viewer shows it centred from the first frame, without sliding in`, shown.ok, shown.detail)
+    const zoom = await zoomsCalmly(receiver, caption)
+    h.check(`${via}: three wheel notches zoom ×1.2 each around the pointer, at once, without sliding`, zoom.ok, zoom.detail)
   }
 
   // The microphone refused by the browser: carol (Chromium's prompt answers no).
