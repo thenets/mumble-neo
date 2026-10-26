@@ -16,11 +16,14 @@ side branch.
 
 ## Which checks: affected locally, the full gate before a release
 
-The full gate is `make server && make test integration proto-check vista-lab
-dialogs-lab screenshare-ui photo-viewer avatar-ui theme-ui classic-ui e2e-all`
-(12 to 15 minutes on the sandbox when it passes). `make test-changed` runs only the parts of it that cover
+The full gate is `make gate` (build once, then Go, vitest, the lab and
+fake-engine suites and every browser suite, `JOBS=6` at a time, with a
+summary table and a log per suite in `.gate/logs/`); `make gate
+SUITES="e2e go theme-ui"` runs a subset (`scripts/gate.sh --list`).
+`make test-changed` runs only the parts of it that cover
 what changed since `origin/main` (committed, staged, unstaged and untracked),
-and prints each file, the targets it selected and why:
+and prints each file, the targets it selected and why, then runs them
+through `scripts/gate.sh`:
 
 - `make test-changed DRY_RUN=1` (or `node scripts/affected.mjs --dry-run`)
   shows the selection without running it; `BASE=<ref>` compares with
