@@ -112,6 +112,57 @@ func TestAdminChannel(t *testing.T) {
 	}
 }
 
+// admin settings lists what ServerConfigSet stored and resets it by flag or
+// field name, or all.
+func TestAdminSettings(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+	st, err := sqlite.OpenDir(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateConfigValues(ctx, map[string]string{
+		"max-users": "7", "server-name": "Den", "welcome-text": "hi\nthere", "registered-only": "true",
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+
+	var out bytes.Buffer
+	if err := adminMain([]string{"settings", "-data-dir", dir}, &out, noEnv); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`server_name`, `"Den"`, `-max-users`, `"7"`, `"hi\nthere"`} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("settings output lacks %q:\n%s", want, out.String())
+		}
+	}
+	if err := adminMain([]string{"settings", "-reset", "max_users,-server-name", "-data-dir", dir}, io.Discard, noEnv); err != nil {
+		t.Fatal(err)
+	}
+	if err := adminMain([]string{"settings", "-reset", "listen", "-data-dir", dir}, io.Discard, noEnv); err == nil {
+		t.Fatal("reset of a non-runtime flag accepted")
+	}
+	st, err = sqlite.OpenDir(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m, _ := st.ConfigValues(ctx); len(m) != 2 || m["welcome-text"] == "" || m["registered-only"] != "true" {
+		t.Fatalf("after reset: %v", m)
+	}
+	st.Close()
+	if err := adminMain([]string{"settings", "-reset", "all", "-data-dir", dir}, io.Discard, noEnv); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := adminMain([]string{"settings", "-data-dir", dir}, &out, noEnv); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "no stored settings") {
+		t.Fatalf("after reset all:\n%s", out.String())
+	}
+}
+
 func TestAdminErrors(t *testing.T) {
 	dir := t.TempDir()
 	for _, args := range [][]string{

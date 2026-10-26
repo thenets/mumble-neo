@@ -220,6 +220,55 @@ export interface ScreenShareWatchCommand {
   watch: boolean
 }
 
+/**
+ * The server-wide settings an admin may change at runtime (ServerConfigSet).
+ * Every field is optional: absent = unchanged. A value set is stored on the
+ * server and wins over its flag until reset.
+ */
+export interface ServerConfigChanges {
+  /** 1 to 128 bytes, not only white space. */
+  serverName?: string
+  /** 1 to 100000; sessions already admitted stay. */
+  maxUsers?: number
+  registeredOnly?: boolean
+  /** Voice bits/s per user, 8000 to 1000000. */
+  maxBandwidth?: number
+  allowRecording?: boolean
+  /** ServerConfig.screenShare.enabled only; off ends every live share. */
+  screenShareEnabled?: boolean
+  /** 1 to 200000 bytes. */
+  textMessageLength?: number
+  /** Up to 256 MiB. */
+  maxAttachmentBytes?: number
+  /** Up to 16 MiB. */
+  maxAvatarBytes?: number
+  /** Text messages per second per user, 0 to 1000. */
+  messageLimit?: number
+  /** 1 to 10000. */
+  messageBurst?: number
+  /** 1 to 1000. */
+  channelNestingLimit?: number
+  /** Markdown subset, at most maxCommentLength bytes; '' = none. */
+  welcomeText?: string
+}
+
+/** A setting of ServerConfigChanges, by name. */
+export type ServerConfigField = keyof ServerConfigChanges
+
+/**
+ * Change server-wide settings (admin: Write in root). Every session then
+ * gets a 'config' event with the new configuration. An out-of-range value
+ * fails with 'invalid-argument' and a message that starts with the field's
+ * protocol name (e.g. "max_users must be between 1 and 100000"); nothing
+ * is applied then.
+ */
+export interface ServerConfigSetCommand {
+  type: 'serverConfigSet'
+  changes: ServerConfigChanges
+  /** Settings to put back to the server's flag value (and forget). A field may not be both changed and reset. */
+  reset?: ServerConfigField[]
+}
+
 export type ClientCommand =
   | UserStateCommand
   | ChannelCreateCommand
@@ -247,6 +296,7 @@ export type ClientCommand =
   | ScreenShareUpdateCommand
   | ScreenShareStopCommand
   | ScreenShareWatchCommand
+  | ServerConfigSetCommand
 
 export type CommandType = ClientCommand['type']
 
@@ -278,6 +328,7 @@ export const COMMAND_TYPES = [
   'screenShareUpdate',
   'screenShareStop',
   'screenShareWatch',
+  'serverConfigSet',
 ] as const satisfies readonly CommandType[]
 
 /** What a successful command resolves with. */
@@ -308,6 +359,7 @@ export interface CommandReplies {
   screenShareUpdate: void
   screenShareStop: void
   screenShareWatch: void
+  serverConfigSet: void
 }
 
 /** neo.proto Code values, kebab-cased, plus two client-side outcomes. */

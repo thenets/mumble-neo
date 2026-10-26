@@ -165,12 +165,16 @@ func (u *udpServer) unconnectedPing(pkt []byte, from netip.AddrPort) {
 		return
 	}
 	o := u.g.opts
+	maxUsers, maxBandwidth := o.MaxUsers, o.MaxBandwidth
+	if o.Limits != nil {
+		maxUsers, maxBandwidth = o.Limits()
+	}
 	reply := mumblewire.Ping{
 		Timestamp:           p.Timestamp,
 		Extended:            true,
 		ServerVersion:       ServerVersion,
-		MaxUserCount:        o.MaxUsers,
-		MaxBandwidthPerUser: classicBandwidth(o.MaxBandwidth),
+		MaxUserCount:        maxUsers,
+		MaxBandwidthPerUser: classicBandwidth(maxBandwidth),
 	}
 	if o.Users != nil {
 		reply.UserCount = uint32(max(o.Users(), 0))

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"sync/atomic"
 	"time"
 
 	"github.com/mumble-neo/server/internal/acl"
@@ -44,8 +45,14 @@ const storeTimeout = 10 * time.Second
 
 // Actor owns all server state. Create with New, start with Run.
 type Actor struct {
-	opts    Options
+	opts Options
+	// cfg is the configuration in effect: the flags (base) with the
+	// runtime settings an admin stored laid over them. ServerConfigSet
+	// replaces it (it is never modified in place) and publishes it in live
+	// for the other goroutines (Config).
 	cfg     *config.Config
+	base    *config.Config
+	live    atomic.Pointer[config.Config]
 	log     *slog.Logger
 	inbox   chan Command
 	stopped chan struct{}
@@ -106,6 +113,7 @@ func New(opts Options) (*Actor, error) {
 	a := &Actor{
 		opts:            opts,
 		cfg:             opts.Config,
+		base:            opts.Config,
 		log:             opts.Logger,
 		inbox:           make(chan Command, opts.InboxSize),
 		stopped:         make(chan struct{}),
@@ -129,7 +137,13 @@ func New(opts Options) (*Actor, error) {
 	if a.channelRe, err = config.CompileFull(opts.Config.ChannelNameRegex); err != nil {
 		return nil, fmt.Errorf("state: channel name regex: %w", err)
 	}
-	if a.welcome, err = opts.Config.Welcome(); err != nil {
+	if err := a.loadSettings(); err != nil {
+		return nil, err
+	}
+	a.live.Store(a.cfg)
+	// A stored welcome text replaces -welcome-text-file, which is then
+	// not read.
+	if a.welcome, err = a.cfg.Welcome(); err != nil {
 		return nil, err
 	}
 	if err := a.load(); err != nil {
@@ -140,6 +154,33 @@ func New(opts Options) (*Actor, error) {
 	})
 	return a, nil
 }
+
+// loadSettings lays the runtime settings an admin stored (ServerConfigSet)
+// over the flag configuration. A stored value that no longer fits (the
+// flags changed since) is skipped with a warning and stays stored.
+func (a *Actor) loadSettings() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	stored, err := a.opts.Store.ConfigValues(ctx)
+	if err != nil {
+		return fmt.Errorf("state: load settings: %w", err)
+	}
+	if len(stored) == 0 {
+		return nil
+	}
+	cfg, skipped := a.base.WithStored(stored)
+	for _, err := range skipped {
+		a.log.Warn("state: stored setting ignored", "err", err)
+	}
+	a.cfg = cfg
+	a.log.Info("runtime settings from the database win over their flags", "stored", len(stored), "ignored", len(skipped))
+	return nil
+}
+
+// Config is the configuration in effect (flags plus stored runtime
+// settings). Safe from any goroutine. The value must not be modified:
+// ServerConfigSet replaces it rather than changing it.
+func (a *Actor) Config() *config.Config { return a.live.Load() }
 
 // load reads channels, links, ACLs and bans and arms the bootstrap token.
 func (a *Actor) load() error {

@@ -70,6 +70,10 @@ type Options struct {
 	Users        func() int
 	MaxUsers     uint32
 	MaxBandwidth uint32
+	// Limits, if set, gives the user limit and max_bandwidth in effect at
+	// each ping instead of MaxUsers and MaxBandwidth (an admin may change
+	// them while the server runs).
+	Limits func() (maxUsers, maxBandwidth uint32)
 
 	ConnectRate        float64
 	ConnectBurst       int

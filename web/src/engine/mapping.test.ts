@@ -1,6 +1,6 @@
 import { create, fromBinary, toBinary, type MessageInitShape } from '@bufbuild/protobuf'
 import { describe, expect, it } from 'vitest'
-import { COMMAND_TYPES, type ClientCommand } from '../contracts/commands'
+import { COMMAND_TYPES, type ClientCommand, type ServerConfigChanges, type ServerConfigField } from '../contracts/commands'
 import { Perm } from '../contracts/domain'
 import {
   ClientMessageSchema,
@@ -89,6 +89,10 @@ const COMMANDS: { cmd: ClientCommand; expect: [string, Record<string, unknown>] 
   { cmd: { type: 'screenShareUpdate', hasAudio: false }, expect: ['screenShareUpdate', { hasAudio: false }] },
   { cmd: { type: 'screenShareStop' }, expect: ['screenShareStop', {}] },
   { cmd: { type: 'screenShareWatch', session: 4, watch: true }, expect: ['screenShareWatch', { session: 4, watch: true }] },
+  {
+    cmd: { type: 'serverConfigSet', changes: { serverName: 'Den', maxUsers: 7, registeredOnly: false, welcomeText: '' }, reset: ['maxBandwidth'] },
+    expect: ['serverConfigSet', { serverName: 'Den', maxUsers: 7, registeredOnly: false, welcomeText: '', resetFields: ['max_bandwidth'] }],
+  },
 ]
 
 describe('ClientCommand -> ClientMessage', () => {
@@ -100,6 +104,41 @@ describe('ClientCommand -> ClientMessage', () => {
     const m = wire(c.cmd)
     expect(m.msg.case).toBe(c.expect[0])
     expect(m.msg.value).toMatchObject(c.expect[1])
+  })
+
+  it('maps every ServerConfigChanges field, and reset names to the protocol field names', () => {
+    const changes = {
+      serverName: 'n',
+      maxUsers: 1,
+      registeredOnly: true,
+      maxBandwidth: 8000,
+      allowRecording: false,
+      screenShareEnabled: false,
+      textMessageLength: 2,
+      maxAttachmentBytes: 3,
+      maxAvatarBytes: 4,
+      messageLimit: 0,
+      messageBurst: 5,
+      channelNestingLimit: 6,
+      welcomeText: 'w',
+    } satisfies Required<ServerConfigChanges>
+    const m = wire({ type: 'serverConfigSet', changes })
+    if (m.msg.case !== 'serverConfigSet') throw new Error()
+    const { resetFields, ...value } = m.msg.value
+    expect(value).toMatchObject(changes)
+    expect(resetFields).toEqual([])
+    const all = Object.keys(changes) as ServerConfigField[]
+    const r = wire({ type: 'serverConfigSet', changes: {}, reset: [...all, 'maxUsers'] })
+    if (r.msg.case !== 'serverConfigSet') throw new Error()
+    expect(r.msg.value.resetFields).toEqual([
+      'server_name', 'max_users', 'registered_only', 'max_bandwidth', 'allow_recording', 'screen_share_enabled',
+      'text_message_length', 'max_attachment_bytes', 'max_avatar_bytes', 'message_limit', 'message_burst',
+      'channel_nesting_limit', 'welcome_text',
+    ])
+    // Unset changes stay unset on the wire (unchanged, not zero).
+    expect(r.msg.value.maxUsers).toBeUndefined()
+    expect(r.msg.value.welcomeText).toBeUndefined()
+    expect(r.msg.value.registeredOnly).toBeUndefined()
   })
 
   it('leaves unset optional fields unset', () => {
@@ -114,6 +153,11 @@ describe('ClientCommand -> ClientMessage', () => {
 describe('ServerMessage -> ServerEvent', () => {
   const cases: [MessageInitShape<typeof ServerMessageSchema>, unknown][] = [
     [{ msg: { case: 'serverConfig', value: { serverName: 's', maxBandwidth: 72000 } } }, { kind: 'config', config: expect.objectContaining({ serverName: 's', maxBandwidth: 72000 }) }],
+    // Re-sent after ServerConfigSet: the new welcome text (even '') and who changed it.
+    [
+      { msg: { case: 'serverConfig', value: { serverName: 't', welcomeText: '', actor: 4 } } },
+      { kind: 'config', config: expect.objectContaining({ serverName: 't' }), welcomeText: '', actor: 4 },
+    ],
     [
       { stateVersion: 12n, msg: { case: 'channelState', value: { channelId: 3, name: 'x', linksAdd: [1], actor: 2, canEnter: false } } },
       { kind: 'channelState', version: 12, actor: 2, channel: { id: 3, name: 'x', linksAdd: [1], canEnter: false } },

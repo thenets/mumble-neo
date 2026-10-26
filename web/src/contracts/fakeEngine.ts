@@ -22,7 +22,16 @@
 // Use: new FakeEngine() in the app (?fake=1), or new FakeEngine({ script:
 // false, setTimeout: fake, ... }) in tests.
 
-import type { ClientCommand, CommandReplies, CommandResult, ResultCode, ScreenShareUpdateCommand, ScreenShareWatchCommand } from './commands'
+import type {
+  ClientCommand,
+  CommandReplies,
+  CommandResult,
+  ResultCode,
+  ScreenShareUpdateCommand,
+  ScreenShareWatchCommand,
+  ServerConfigChanges,
+  ServerConfigSetCommand,
+} from './commands'
 import {
   Perm,
   PERM_ALL,
@@ -86,6 +95,7 @@ export interface FakeEngineOptions {
 }
 
 export const FAKE_SELF_SESSION: SessionId = 1
+export const FAKE_WELCOME = '**Welcome** to the fake server. Nothing here is real.'
 export const FAKE_FINGERPRINT = 'f'.repeat(16) + '0123456789abcdef'.repeat(3)
 
 export const FAKE_CONFIG: ServerConfig = {
@@ -210,6 +220,18 @@ function fail<C extends ClientCommand>(code: ResultCode, message: string): Comma
   return { ok: false, error: { code, message } }
 }
 
+/** The ranges the server enforces on ServerConfigSet (neo.proto), by protocol field name. */
+const FAKE_SETTING_RANGES: Partial<Record<keyof ServerConfigChanges, [field: string, lo: number, hi: number]>> = {
+  maxUsers: ['max_users', 1, 100_000],
+  maxBandwidth: ['max_bandwidth', 8000, 1_000_000],
+  textMessageLength: ['text_message_length', 1, 200_000],
+  maxAttachmentBytes: ['max_attachment_bytes', 0, 256 << 20],
+  maxAvatarBytes: ['max_avatar_bytes', 0, 16 << 20],
+  messageLimit: ['message_limit', 0, 1000],
+  messageBurst: ['message_burst', 1, 10_000],
+  channelNestingLimit: ['channel_nesting_limit', 1, 1000],
+}
+
 export class FakeEngine implements Engine {
   private readonly opts: Required<Omit<FakeEngineOptions, 'failWith'>> & { failWith?: ClientError }
   private readonly listeners: Listeners = {
@@ -241,6 +263,9 @@ export class FakeEngine implements Engine {
   private acls = new Map<ChannelId, AclState>()
   private keys = [FAKE_FINGERPRINT]
   private tokens: string[] = []
+  /** The fake server's settings: FAKE_CONFIG / FAKE_WELCOME until serverConfigSet changes them. */
+  private config: ServerConfig = { ...FAKE_CONFIG, screenShare: { ...FAKE_CONFIG.screenShare } }
+  private welcome = FAKE_WELCOME
   /** The path stats report: the connect option's transport (the fake has no network). */
   private path: TransportPath = 'quic'
   private gate: GateConfig = { mode: 'vad', thresholdDb: -45, releaseMs: 300, preRollFrames: 2 }
@@ -394,7 +419,7 @@ export class FakeEngine implements Engine {
         return ok<typeof cmd>(undefined)
       }
       case 'text':
-        if (cmd.message.length > FAKE_CONFIG.textMessageLength) return fail('text-too-long', 'message too long')
+        if (cmd.message.length > this.config.textMessageLength) return fail('text-too-long', 'message too long')
         return ok<typeof cmd>(undefined)
       case 'voiceTarget':
         if (cmd.id < 1 || cmd.id > 30) return fail('invalid-argument', 'voice target id must be 1..30')
@@ -509,7 +534,7 @@ export class FakeEngine implements Engine {
         return ok<typeof cmd>(undefined)
       case 'screenShareStart': {
         const me = this.users.get(self)!
-        const cfg = FAKE_CONFIG.screenShare
+        const cfg = this.config.screenShare
         if (!cfg.enabled) return fail('unimplemented', 'screen sharing is disabled on this server')
         if (!(this.permsFor(me.channel) & Perm.ScreenShare)) {
           return { ok: false, error: { code: 'permission-denied', message: 'permission denied: ScreenShare', permission: Perm.ScreenShare, channel: me.channel } }
@@ -547,11 +572,64 @@ export class FakeEngine implements Engine {
         this.ensureShareLoop()
         return ok<typeof cmd>(undefined)
       }
+      case 'serverConfigSet':
+        return this.setServerConfig(cmd)
       default: {
         const never: never = cmd
         return fail('unimplemented', `unknown command ${(never as { type: string }).type}`)
       }
     }
+  }
+
+  /** serverConfigSet: Write in root, the server's ranges, then a 'config' event as the server broadcasts it. */
+  private setServerConfig(cmd: ServerConfigSetCommand): CommandResult {
+    if (!(this.permsFor(ROOT_CHANNEL) & Perm.Write)) {
+      return { ok: false, error: { code: 'permission-denied', message: 'permission denied: Write', permission: Perm.Write, channel: ROOT_CHANNEL } }
+    }
+    const c = cmd.changes
+    for (const f of cmd.reset ?? []) {
+      if (c[f] !== undefined) return fail('invalid-argument', `${f} is both set and reset`)
+    }
+    for (const [key, [field, lo, hi]] of Object.entries(FAKE_SETTING_RANGES) as [keyof ServerConfigChanges, [string, number, number]][]) {
+      const v = c[key]
+      if (typeof v === 'number' && (v < lo || v > hi || !Number.isInteger(v))) return fail('invalid-argument', `${field} must be between ${lo} and ${hi}`)
+    }
+    if (c.serverName !== undefined && (!c.serverName.trim() || c.serverName.length > 128)) {
+      return fail('invalid-argument', 'server_name must not be empty, at most 128 bytes')
+    }
+    if (c.welcomeText !== undefined && c.welcomeText.length > this.config.maxCommentLength) {
+      return fail('invalid-argument', `welcome_text must be at most ${this.config.maxCommentLength} bytes (max_comment_length)`)
+    }
+    const next: ServerConfig = { ...this.config, screenShare: { ...this.config.screenShare } }
+    const flags: ServerConfig = FAKE_CONFIG
+    const set = <K extends keyof ServerConfig>(k: K, v: ServerConfig[K] | undefined) => {
+      if (v !== undefined) next[k] = v
+    }
+    for (const f of cmd.reset ?? []) {
+      if (f === 'screenShareEnabled') next.screenShare.enabled = flags.screenShare.enabled
+      else if (f !== 'welcomeText') set(f, flags[f])
+    }
+    set('serverName', c.serverName)
+    set('maxUsers', c.maxUsers)
+    set('registeredOnly', c.registeredOnly)
+    set('maxBandwidth', c.maxBandwidth)
+    set('allowRecording', c.allowRecording)
+    set('textMessageLength', c.textMessageLength)
+    set('maxAttachmentBytes', c.maxAttachmentBytes)
+    set('maxAvatarBytes', c.maxAvatarBytes)
+    set('messageLimit', c.messageLimit)
+    set('messageBurst', c.messageBurst)
+    set('channelNestingLimit', c.channelNestingLimit)
+    if (c.screenShareEnabled !== undefined) next.screenShare.enabled = c.screenShareEnabled
+    const welcome = c.welcomeText ?? (cmd.reset?.includes('welcomeText') ? FAKE_WELCOME : this.welcome)
+    this.config = next
+    if (!next.screenShare.enabled) {
+      for (const u of [...this.users.values()]) if (u.screenShare) this.userDelta({ session: u.session, screenShare: null }, FAKE_SELF_SESSION)
+    }
+    const ev: Extract<ServerEvent, { kind: 'config' }> = { kind: 'config', config: { ...next, screenShare: { ...next.screenShare } }, actor: FAKE_SELF_SESSION }
+    if (welcome !== this.welcome) ev.welcomeText = this.welcome = welcome
+    this.emitEvent(ev)
+    return ok<ServerConfigSetCommand>(undefined)
   }
 
   // ─── Engine: audio / transmit (simulated) ───────────────────────────────
@@ -783,9 +861,9 @@ export class FakeEngine implements Engine {
     this.emitEvent({
       kind: 'sync',
       session: FAKE_SELF_SESSION,
-      welcomeText: '**Welcome** to the fake server. Nothing here is real.',
+      welcomeText: this.welcome,
       rootPermissions: this.permsFor(ROOT_CHANNEL),
-      config: { ...FAKE_CONFIG },
+      config: { ...this.config, screenShare: { ...this.config.screenShare } },
       channels: [...this.channels.values()].map((c) => ({ ...c, links: [...c.links] })),
       users: [...this.users.values()].map((u) => ({ ...u })),
       version: this.version,

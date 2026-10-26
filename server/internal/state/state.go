@@ -13,7 +13,7 @@
 //   - actor.go, snapshot.go, helpers.go, model.go: the actor core.
 //   - handle_<feature>.go (+ <feature>_support.go): one file per feature
 //     (auth, users, channels, text, voice targets, ACL, bans,
-//     registration, blobs, stats, plugin, screenshare).
+//     registration, blobs, stats, plugin, screenshare, settings).
 package state
 
 import (

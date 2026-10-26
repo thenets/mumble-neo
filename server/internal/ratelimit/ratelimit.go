@@ -37,6 +37,14 @@ func (b *Bucket) AllowN(now time.Time, n int) bool {
 	return true
 }
 
+// SetLimit changes the rate and burst at now. The tokens in the bucket
+// stay (capped at the new burst): a change neither refills nor drains it.
+func (b *Bucket) SetLimit(now time.Time, rate float64, burst int) {
+	b.refill(now)
+	b.rate, b.burst = rate, float64(burst)
+	b.tokens = min(b.tokens, b.burst)
+}
+
 // Tokens reports the tokens available at now (for tests and stats).
 func (b *Bucket) Tokens(now time.Time) float64 {
 	b.refill(now)

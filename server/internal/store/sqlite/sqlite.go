@@ -426,6 +426,24 @@ func (s *Store) DeleteConfigValue(ctx context.Context, key string) error {
 	return s.deleteKV(ctx, "config", key)
 }
 
+// UpdateConfigValues implements store.Store.
+func (s *Store) UpdateConfigValues(ctx context.Context, set map[string]string, remove []string) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		for _, k := range remove {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM config WHERE key=?`, k); err != nil {
+				return err
+			}
+		}
+		for k, v := range set {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO config(key, value) VALUES(?, ?)
+				ON CONFLICT(key) DO UPDATE SET value=excluded.value`, k, v); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // --- channels & links ---
 
 // Channels implements store.Store.

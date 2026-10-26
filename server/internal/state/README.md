@@ -84,6 +84,18 @@ live bandwidth bucket.
 - `a.putBlob(data, mime)` / `a.textAsBlob(text)`: content-addressed blobs.
 - `a.voiceDirty = true`: anything affecting routing (bumps do it implicitly).
 
+## Configuration (handle_settings.go)
+
+`a.cfg` is the configuration in effect: the flags (`a.base`) with the
+runtime settings an admin stored (`config.Settings`, the store's config
+table) laid over them at start. `ServerConfigSet` never modifies it: it
+builds a new one and `a.applyConfig` swaps it in, publishes it for other
+goroutines (`a.Config()`, what `session.Manager.Config` returns) and
+re-sends `ServerConfig` to everyone. So always read `a.cfg.X` where you
+need it (never keep a copy of a value), and outside the actor read
+`Config()` per use. Something that sizes itself from a setting once (a
+rate limit bucket, a cap) must notice a new pointer and adjust.
+
 ## Store
 
 `a.store()` (or `a.opts.Store`) with `ctx, cancel := a.storeCtx()`. Writes are

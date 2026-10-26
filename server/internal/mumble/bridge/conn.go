@@ -556,8 +556,16 @@ func (c *conn) fromNeo(sm *pb.ServerMessage) {
 			Flush:       proto.Bool(p.Flush),
 		})
 	case *pb.ServerMessage_ServerConfig:
+		// Re-sent after an admin changed a setting (ServerConfigSet):
+		// classic's ServerConfig carries the limits it knows and a new
+		// welcome text, which the client shows. The server name has no
+		// classic equivalent.
 		c.reencBps.Store(int64(opusBitrateCap(v.ServerConfig.MaxBandwidth)))
-		c.send(serverConfigToMumble(v.ServerConfig))
+		m := serverConfigToMumble(v.ServerConfig)
+		if w := v.ServerConfig.WelcomeText; w != nil {
+			m.WelcomeText = proto.String(markdownToHTML(*w))
+		}
+		c.send(m)
 	case *pb.ServerMessage_Result:
 		if sm.Req == 0 {
 			return

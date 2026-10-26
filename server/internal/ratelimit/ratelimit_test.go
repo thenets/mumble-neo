@@ -35,6 +35,26 @@ func TestBucketBurstAndRefill(t *testing.T) {
 	}
 }
 
+func TestBucketSetLimit(t *testing.T) {
+	t0 := time.Unix(1000, 0)
+	b := New(1, 5)
+	b.AllowN(t0, 4) // 1 left
+	// Refilled at the old rate up to now, then capped at the new burst.
+	b.SetLimit(t0.Add(2*time.Second), 10, 2)
+	if got := b.Tokens(t0.Add(2 * time.Second)); got != 2 {
+		t.Fatalf("tokens after SetLimit = %v, want 2", got)
+	}
+	b.AllowN(t0.Add(2*time.Second), 2)
+	if got := b.Tokens(t0.Add(2100 * time.Millisecond)); got < 0.99 || got > 1.01 {
+		t.Fatalf("tokens 0.1 s later at the new rate = %v, want 1", got)
+	}
+	// A larger burst does not refill by itself.
+	b.SetLimit(t0.Add(2100*time.Millisecond), 0, 100)
+	if got := b.Tokens(t0.Add(time.Hour)); got < 0.99 || got > 1.01 {
+		t.Fatalf("tokens with rate 0 = %v, want 1", got)
+	}
+}
+
 func TestKeyedSeparatesAndEvicts(t *testing.T) {
 	t0 := time.Unix(1000, 0)
 	k := NewKeyed[string](1, 1, time.Minute)

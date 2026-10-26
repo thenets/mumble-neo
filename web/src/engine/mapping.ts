@@ -17,6 +17,7 @@ import type {
   CommandError,
   CommandReplies,
   CommandResult,
+  ServerConfigField,
 } from '../contracts/commands'
 import type {
   AclEntry,
@@ -418,8 +419,13 @@ export function serverEvent(m: pb.ServerMessage): ServerEvent | null {
   const version = Number(m.stateVersion)
   const c = m.msg
   switch (c.case) {
-    case 'serverConfig':
-      return { kind: 'config', config: serverConfig(c.value) }
+    case 'serverConfig': {
+      // Re-sent after ServerConfigSet: the new welcome text when it changed.
+      const ev: Extract<ServerEvent, { kind: 'config' }> = { kind: 'config', config: serverConfig(c.value) }
+      if (c.value.welcomeText !== undefined) ev.welcomeText = c.value.welcomeText
+      if (c.value.actor) ev.actor = c.value.actor
+      return ev
+    }
     case 'channelState':
       return { kind: 'channelState', channel: channelDelta(c.value), actor: c.value.actor, version }
     case 'channelRemoved':
@@ -654,7 +660,32 @@ export function toClientMessage(cmd: ClientCommand): ClientMsgInit {
       return { case: 'screenShareStop', value: {} }
     case 'screenShareWatch':
       return { case: 'screenShareWatch', value: { session: cmd.session, watch: cmd.watch } }
+    case 'serverConfigSet':
+      return {
+        case: 'serverConfigSet',
+        value: {
+          ...defined(cmd.changes),
+          resetFields: [...new Set(cmd.reset ?? [])].map((f) => SERVER_CONFIG_FIELDS[f]),
+        },
+      }
   }
+}
+
+/** ServerConfigSet's field names (what resetFields lists), by ServerConfigChanges key. */
+export const SERVER_CONFIG_FIELDS: Readonly<Record<ServerConfigField, string>> = {
+  serverName: 'server_name',
+  maxUsers: 'max_users',
+  registeredOnly: 'registered_only',
+  maxBandwidth: 'max_bandwidth',
+  allowRecording: 'allow_recording',
+  screenShareEnabled: 'screen_share_enabled',
+  textMessageLength: 'text_message_length',
+  maxAttachmentBytes: 'max_attachment_bytes',
+  maxAvatarBytes: 'max_avatar_bytes',
+  messageLimit: 'message_limit',
+  messageBurst: 'message_burst',
+  channelNestingLimit: 'channel_nesting_limit',
+  welcomeText: 'welcome_text',
 }
 
 // ─── replies ────────────────────────────────────────────────────────────────
