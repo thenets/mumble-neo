@@ -61,6 +61,15 @@ async function main() {
     const b = await h.hearPeer(bob, alice, args.settle)
     h.check(`${bob.name} hears ${alice.name} again`, b.heard, b.heard ? `${b.peakHz} Hz in session ${b.session}` : '')
     // A reconnect is a new connection: new agreement keys, new sender keys.
+    // The counters start again at zero and reach the debug hook once a
+    // second, so bob can already hear alice while the hook still shows the
+    // new session's zeros: wait (up to 5 s) for them to catch up.
+    await bob.page
+      .waitForFunction(() => {
+        const e = window.__mumbleNeo?.stats?.e2ee
+        return e && e.keysReceived > 0 && e.framesOpened > 0
+      }, null, { timeout: 5000 })
+      .catch(() => undefined)
     const e = await e2eeStats(bob)
     h.check(`${bob.name} decrypts ${alice.name}'s new keys after the reconnect`, e && e.keysReceived > 0 && e.framesOpened > 0 && e.authFailed === 0, e ? `keys ${e.keysReceived}, opened ${e.framesOpened}` : 'no stats')
   }
