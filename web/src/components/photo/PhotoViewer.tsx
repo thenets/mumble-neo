@@ -1,6 +1,6 @@
 // The photo viewer, after Windows Vista's Windows Photo Gallery (the
-// ImageViewer mock): clicking a picture in the chat opens it in a light glass
-// window over the app, titled "<file> - Mumble Neo Photo Viewer".
+// ImageViewer / ImageViewerDark mocks): clicking a picture in the chat opens it in a glass
+// window over the app (the app's theme), titled "<file> - Mumble Neo Photo Viewer".
 //
 //   command strip   File menu (Save a copy…, Copy, Open original in a new
 //                   tab, Close), Info, Copy, Save a copy…; a transient status
@@ -352,7 +352,6 @@ function PhotoViewer({ state }: { state: PhotoViewerState }) {
     <div className="pv-host" ref={hostRef} onKeyDown={onRootKey}>
       <GlassWindow
         fill
-        client="light"
         role="dialog"
         aria-modal="true"
         title={title}

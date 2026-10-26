@@ -366,6 +366,15 @@
   --v-code-bg: #f4f4f4;
   --v-code-border: #e3e3e3;
   --v-quote-line: #c5d5e8;
+  /* A label over a picture or video (the photo viewer's zoom). */
+  --v-overlay-bg: rgb(255 255 255 / 0.85);
+  --v-overlay-border: rgb(0 0 0 / 0.18);
+  --v-overlay-fg: #33475b;
+  /* The photo viewer's stage (ImageViewer). */
+  --v-pv-stage: radial-gradient(ellipse 70% 60% at 50% 40%, #fff 0%, #f3f7fb 55%, #dfe8f2 100%);
+  --v-pv-matte: #fff;
+  --v-pv-shadow: 0 2px 3px rgb(0 0 0 / 0.25), 0 8px 24px rgb(30 60 90 / 0.28);
+  --v-pv-edge: #8b9aab;
   --v-line: var(--v-light-face-line);
   --v-line-soft: var(--v-light-face-line);
   --v-pane: var(--v-light-nav);
@@ -601,6 +610,14 @@
   --v-code-bg: var(--v-dark-field-bg);
   --v-code-border: rgb(255 255 255 / 0.08);
   --v-quote-line: #3a4652;
+  --v-overlay-bg: rgb(12 17 21 / 0.72);
+  --v-overlay-border: rgb(255 255 255 / 0.12);
+  --v-overlay-fg: var(--v-dark-text);
+  /* ImageViewerDark: a dark stage, the picture lifted by a deep shadow. */
+  --v-pv-stage: radial-gradient(ellipse 70% 60% at 50% 40%, #26313b 0%, #161d24 55%, #0a0f14 100%);
+  --v-pv-matte: var(--v-dark-field-bg);
+  --v-pv-shadow: 0 2px 4px rgb(0 0 0 / 0.6), 0 10px 30px rgb(0 0 0 / 0.65);
+  --v-pv-edge: var(--v-dark-line);
   --v-line: var(--v-dark-line);
   --v-line-soft: var(--v-dark-line-soft);
   --v-pane: var(--v-dark-pane);
