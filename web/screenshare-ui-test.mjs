@@ -973,7 +973,8 @@ try {
         // A wide picture on a phone in portrait: landscape.
         const a = await watching('lock', { width: 390, height: 844 })
         await a.fsBtn.click()
-        await sleep(400)
+        // The lock follows the fullscreenchange event; wait for it, not a fixed time.
+        await a.page.waitForFunction(() => window.__orient.length > 0, null, { timeout: 5000 }).catch(() => {})
         check('phone in portrait: full screen on a wide share is full screen', await isFull(a.page))
         check('…and locks the phone to landscape', JSON.stringify(await calls(a.page)) === '["lock:landscape"]', JSON.stringify(await calls(a.page)))
         // The sharer's picture turns tall: back to portrait.
