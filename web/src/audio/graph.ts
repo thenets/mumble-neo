@@ -363,6 +363,11 @@ export class AudioGraph {
     this.tap = null
   }
 
+  /** Scale everything you hear (1 = as is). */
+  setOutputVolume(v: number): void {
+    this.master.gain.value = Math.max(0, Math.min(2, v))
+  }
+
   // --- output device ---
 
   /** Route all playback to sinkId ('' = default). */

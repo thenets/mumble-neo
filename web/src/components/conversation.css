@@ -42,6 +42,12 @@
   white-space: nowrap;
 }
 
+/* A command drawn as text only at full width (Server) still needs its icon
+   once the bar goes icon-only. */
+.conv-cmd__narrow-icon {
+  display: none;
+}
+
 .conv-glyph {
   display: block;
   flex: none;
@@ -875,6 +881,154 @@ button.conv-live:focus-visible {
   }
 }
 
+/* Pictures moving through the chat (ChatTransfers.tsx), inline in the log:
+   the design's file-copy progress, as a card. Sending sits at the end of the
+   log until the message replaces it; receiving stands in for the picture. */
+.conv-transfer {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  box-sizing: border-box;
+  width: min(420px, 100%);
+  padding: 10px 12px;
+  border: 1px solid var(--v-card-border);
+  border-radius: 4px;
+  background: var(--v-card);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.08);
+}
+
+.conv-transfer.is-out {
+  width: min(420px, calc(100% - 42px));
+  margin-left: 42px;
+}
+
+.conv-transfer__title {
+  overflow: hidden;
+  color: var(--v-instruction-fg);
+  font-size: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.conv-transfer__sub {
+  color: var(--v-fg);
+  overflow-wrap: anywhere;
+}
+
+.conv-transfer.is-failed .conv-transfer__sub {
+  color: var(--v-danger-fg);
+}
+
+.conv-transfer__bar {
+  margin-top: 6px;
+}
+
+.conv-transfer__foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.conv-transfer__detail {
+  flex: 1;
+  min-width: 0;
+  color: var(--v-fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.conv-transfer__ends {
+  display: flex;
+  justify-content: space-between;
+  color: var(--v-fg-muted);
+  font-size: 11px;
+}
+
+/* The two monitors and the packets running between them, small. */
+.conv-transfer__stage {
+  position: relative;
+  height: 40px;
+  margin-top: 4px;
+}
+
+.conv-transfer__monitor {
+  position: absolute;
+  top: 2px;
+  left: 4px;
+}
+
+.conv-transfer__monitor:last-child {
+  right: 4px;
+  left: auto;
+}
+
+.conv-transfer__wire {
+  position: absolute;
+  top: 16px;
+  right: 52px;
+  left: 52px;
+  height: 2px;
+  background: repeating-linear-gradient(90deg, #9fb3c5 0 4px, transparent 4px 8px);
+}
+
+.conv-transfer__pkt {
+  position: absolute;
+  top: 14px;
+  left: 52px;
+  width: 9px;
+  height: 6px;
+  border-radius: 2px;
+  background: linear-gradient(#cdfbbf, #22b51b);
+  box-shadow: 0 0 5px rgb(80 220 60 / 0.9);
+  opacity: 0;
+  animation: conv-packet 1.4s linear infinite;
+}
+
+.conv-transfer__pkt.p2 {
+  animation-delay: 0.47s;
+}
+
+.conv-transfer__pkt.p3 {
+  animation-delay: 0.93s;
+}
+
+@keyframes conv-packet {
+  0% {
+    left: 52px;
+    opacity: 0;
+  }
+  12%,
+  88% {
+    opacity: 1;
+  }
+  100% {
+    left: calc(100% - 61px);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .conv-transfer__pkt {
+    animation: none;
+    opacity: 1;
+  }
+  .conv-transfer__pkt.p2,
+  .conv-transfer__pkt.p3 {
+    display: none;
+  }
+}
+
+:root[data-reduce-motion] .conv-transfer__pkt {
+  animation: none;
+  opacity: 1;
+}
+
+:root[data-reduce-motion] .conv-transfer__pkt.p2,
+:root[data-reduce-motion] .conv-transfer__pkt.p3 {
+  display: none;
+}
+
 /* Someone in your channel shares a screen you are not watching. */
 .conv-sharecard {
   flex: none;
@@ -944,6 +1098,16 @@ button.conv-live:focus-visible {
 .conv-composer__send {
   height: 26px;
   flex: none;
+}
+
+/* Nothing to send: still the default button (its blue edge and ring),
+   dimmed, as the design draws it, not the grey disabled button. */
+.conv-composer__send.v-btn--default:disabled {
+  border-color: var(--v-btn-default-border);
+  background: var(--v-btn-bg);
+  box-shadow: var(--v-btn-default-shadow);
+  color: var(--v-btn-fg);
+  opacity: 0.55;
 }
 
 /* Send to: #channel / Tree / @user. */
@@ -1052,8 +1216,9 @@ button.conv-live:focus-visible {
 }
 
 .conv-member__you {
-  color: var(--v-fg-muted);
-  font-weight: 400;
+  /* "alex (you)" reads as one bold name, as the design draws it. */
+  color: inherit;
+  font-weight: inherit;
 }
 
 .conv-member__status {
@@ -1223,9 +1388,22 @@ button.conv-live:focus-visible {
 .conv-footer__controls {
   display: flex;
   align-items: center;
-  gap: 8px;
+  /* As the design measures: 14px between the mic and speaker groups, 15px
+     on to Auto-enhance, 16px between the plain buttons (their 1px margin). */
+  gap: 14px;
   margin-left: auto;
   flex: none;
+}
+
+.conv-footer__controls > .v-menu-anchor,
+.conv-footer__controls > .v-btn {
+  margin: 0 1px;
+}
+
+/* Your avatar, 58px as the design draws it. */
+.conv-footer .conv-tile--large {
+  width: 58px;
+  height: 58px;
 }
 
 .conv-footer .v-btn,
@@ -1283,7 +1461,7 @@ button.conv-live:focus-visible {
 .conv-footer .conv-split__caret {
   position: relative;
   min-width: 0;
-  width: 15px;
+  width: 16px;
   height: var(--v-btn-icon-size);
   margin-left: -1px;
   padding: 0;
@@ -1822,6 +2000,10 @@ button.conv-live:focus-visible {
     visibility: visible;
   }
 
+  .conv-cmd__narrow-icon {
+    display: contents;
+  }
+
   /* Icon-only commands; the names stay for screen readers. */
   .conv-lbl {
     position: absolute;
@@ -1868,6 +2050,11 @@ button.conv-live:focus-visible {
 
   .conv-footer__controls {
     gap: 4px;
+  }
+
+  .conv-footer__controls > .v-menu-anchor,
+  .conv-footer__controls > .v-btn {
+    margin: 0;
   }
 }
 

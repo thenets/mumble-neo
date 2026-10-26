@@ -125,6 +125,34 @@ func IsBridged(s Session) bool {
 	return ok && b.Bridged()
 }
 
+// Kind is how a session reaches the server.
+type Kind int
+
+const (
+	// KindUnknown: an in-memory session that is not the classic bridge (tests).
+	KindUnknown Kind = iota
+	// KindQUIC: WebTransport over QUIC.
+	KindQUIC
+	// KindRelay: the WebSocket relay.
+	KindRelay
+	// KindClassic: a classic Mumble client through the bridge (IsBridged).
+	KindClassic
+)
+
+// KindOf reports how s reaches the server.
+func KindOf(s Session) Kind {
+	switch s.(type) {
+	case *session:
+		return KindQUIC
+	case *relaySession:
+		return KindRelay
+	}
+	if IsBridged(s) {
+		return KindClassic
+	}
+	return KindUnknown
+}
+
 // Handler serves accepted sessions. ServeSession runs on its own goroutine
 // per session; the session is closed when it returns (if not already).
 type Handler interface {

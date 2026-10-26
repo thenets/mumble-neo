@@ -12,8 +12,8 @@ import { coerce, DEFAULT_SETTINGS, migrate, SCHEMA_VERSION } from './schema'
 describe('auto-enhance', () => {
   it('is the two automatic modes the settings already have', () => {
     expect(AUTO_ENHANCE_KEY).toEqual({ input: 'audioAuto', output: 'outputAuto' })
-    expect(autoEnhanceOf(DEFAULT_SETTINGS)).toEqual({ input: true, output: true })
-    expect(autoEnhanceOf({ ...DEFAULT_SETTINGS, audioAuto: false })).toEqual({ input: false, output: true })
+    expect(autoEnhanceOf(DEFAULT_SETTINGS)).toEqual({ input: true, output: false })
+    expect(autoEnhanceOf({ ...DEFAULT_SETTINGS, audioAuto: false, outputAuto: true })).toEqual({ input: false, output: true })
     expect(autoEnhanceOf({ ...DEFAULT_SETTINGS, outputAuto: false })).toEqual({ input: true, output: false })
   })
 
@@ -23,17 +23,19 @@ describe('auto-enhance', () => {
   })
 
   it('stored settings of every version keep their meaning', () => {
-    expect(SCHEMA_VERSION).toBe(10)
-    // v7 had automatic audio but not automatic playback: playback starts on.
+    expect(SCHEMA_VERSION).toBe(11)
+    // v7 had automatic audio but not automatic playback: playback starts at its default, off.
     const v7 = { ...DEFAULT_SETTINGS, audioAuto: false } as Record<string, unknown>
     delete v7.outputAuto
-    expect(autoEnhanceOf(migrate(7, v7))).toEqual({ input: false, output: true })
-    // v5 had neither: both start on.
+    expect(autoEnhanceOf(migrate(7, v7))).toEqual({ input: false, output: false })
+    // v5 had neither: input starts on, output off.
     const v5 = { ...DEFAULT_SETTINGS } as Record<string, unknown>
     delete v5.audioAuto
     delete v5.outputAuto
-    expect(autoEnhanceOf(migrate(5, v5))).toEqual({ input: true, output: true })
-    expect(autoEnhanceOf(coerce({ audioAuto: 'yes', outputAuto: 0 }))).toEqual({ input: true, output: true })
+    expect(autoEnhanceOf(migrate(5, v5))).toEqual({ input: true, output: false })
+    // v8..v10 stored a value: it is kept.
+    expect(autoEnhanceOf(migrate(10, { ...DEFAULT_SETTINGS, outputAuto: true }))).toEqual({ input: true, output: true })
+    expect(autoEnhanceOf(coerce({ audioAuto: 'yes', outputAuto: 0 }))).toEqual({ input: true, output: false })
   })
 
   it('lists the manual controls each side overrides, never the devices or the push-to-talk key', () => {

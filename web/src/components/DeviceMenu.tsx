@@ -24,8 +24,6 @@ import { openSettings } from './SettingsPage'
 type Kind = 'audioinput' | 'audiooutput'
 
 export interface DeviceMenuModel {
-  /** The menu's heading ("Microphone", "Speakers"). */
-  title: string
   choices: readonly DeviceChoice[]
   /** The stored device id ('' = default). */
   current: string
@@ -51,16 +49,16 @@ export const MIC_MODE_HEADING = 'Voice activation'
 export const NO_OUTPUT_CHOICE = "This browser can't choose speakers"
 
 /**
- * The menu's entries: the heading, one radio item per choice (a remembered
- * device that is no longer connected checks Default, as Settings shows it),
+ * The menu's entries: one radio item per choice, the current one marked with
+ * a check (a remembered device that is no longer connected checks Default,
+ * as Settings shows it),
  * the Voice activation group when there is one, then "Sound settings…".
  */
 export function deviceMenuEntries(m: DeviceMenuModel): MenuEntry[] {
   const shown = m.canChoose ? m.choices : m.choices.slice(0, 1)
   const current = m.canChoose && shown.some((c) => c.value === m.current) ? m.current : ''
   return [
-    { kind: 'note', label: m.title },
-    ...shown.map((c): MenuEntry => ({ kind: 'radio', label: c.label, checked: c.value === current, onSelect: () => m.onChoose(c.value) })),
+    ...shown.map((c): MenuEntry => ({ kind: 'radio', mark: 'check', label: c.label, checked: c.value === current, onSelect: () => m.onChoose(c.value) })),
     ...(m.canChoose ? [] : [{ kind: 'note', label: NO_OUTPUT_CHOICE } as const]),
     ...(m.micMode ? micModeEntries(m.micMode) : []),
     { kind: 'separator' },
@@ -108,7 +106,6 @@ export function DeviceMenu({ kind }: { kind: Kind }) {
   const pttKey = useSetting('pttKey')
   const [choices, refresh] = useDeviceChoices(kind)
   const items = deviceMenuEntries({
-    title: input ? 'Microphone' : 'Speakers',
     choices,
     current,
     canChoose: input || canSelectOutput(),

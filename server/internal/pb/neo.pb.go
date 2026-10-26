@@ -253,6 +253,63 @@ func (RemoveReason) EnumDescriptor() ([]byte, []int) {
 	return file_neo_v1_neo_proto_rawDescGZIP(), []int{2}
 }
 
+// SessionTransport is how a session reaches the server.
+type SessionTransport int32
+
+const (
+	// Unknown (or not reported).
+	SessionTransport_SESSION_TRANSPORT_UNSPECIFIED SessionTransport = 0
+	// WebTransport over QUIC.
+	SessionTransport_SESSION_TRANSPORT_QUIC SessionTransport = 1
+	// The WebSocket relay (WebTransport blocked).
+	SessionTransport_SESSION_TRANSPORT_RELAY SessionTransport = 2
+	// A classic Mumble client (TCP/UDP) through the server's bridge.
+	SessionTransport_SESSION_TRANSPORT_CLASSIC SessionTransport = 3
+)
+
+// Enum value maps for SessionTransport.
+var (
+	SessionTransport_name = map[int32]string{
+		0: "SESSION_TRANSPORT_UNSPECIFIED",
+		1: "SESSION_TRANSPORT_QUIC",
+		2: "SESSION_TRANSPORT_RELAY",
+		3: "SESSION_TRANSPORT_CLASSIC",
+	}
+	SessionTransport_value = map[string]int32{
+		"SESSION_TRANSPORT_UNSPECIFIED": 0,
+		"SESSION_TRANSPORT_QUIC":        1,
+		"SESSION_TRANSPORT_RELAY":       2,
+		"SESSION_TRANSPORT_CLASSIC":     3,
+	}
+)
+
+func (x SessionTransport) Enum() *SessionTransport {
+	p := new(SessionTransport)
+	*p = x
+	return p
+}
+
+func (x SessionTransport) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (SessionTransport) Descriptor() protoreflect.EnumDescriptor {
+	return file_neo_v1_neo_proto_enumTypes[3].Descriptor()
+}
+
+func (SessionTransport) Type() protoreflect.EnumType {
+	return &file_neo_v1_neo_proto_enumTypes[3]
+}
+
+func (x SessionTransport) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use SessionTransport.Descriptor instead.
+func (SessionTransport) EnumDescriptor() ([]byte, []int) {
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{3}
+}
+
 // Code is the outcome of a request.
 type Code int32
 
@@ -358,11 +415,11 @@ func (x Code) String() string {
 }
 
 func (Code) Descriptor() protoreflect.EnumDescriptor {
-	return file_neo_v1_neo_proto_enumTypes[3].Descriptor()
+	return file_neo_v1_neo_proto_enumTypes[4].Descriptor()
 }
 
 func (Code) Type() protoreflect.EnumType {
-	return &file_neo_v1_neo_proto_enumTypes[3]
+	return &file_neo_v1_neo_proto_enumTypes[4]
 }
 
 func (x Code) Number() protoreflect.EnumNumber {
@@ -371,7 +428,7 @@ func (x Code) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use Code.Descriptor instead.
 func (Code) EnumDescriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{3}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{4}
 }
 
 // BlobPurpose says what an uploaded blob is for, which decides its size limit
@@ -420,11 +477,11 @@ func (x BlobPurpose) String() string {
 }
 
 func (BlobPurpose) Descriptor() protoreflect.EnumDescriptor {
-	return file_neo_v1_neo_proto_enumTypes[4].Descriptor()
+	return file_neo_v1_neo_proto_enumTypes[5].Descriptor()
 }
 
 func (BlobPurpose) Type() protoreflect.EnumType {
-	return &file_neo_v1_neo_proto_enumTypes[4]
+	return &file_neo_v1_neo_proto_enumTypes[5]
 }
 
 func (x BlobPurpose) Number() protoreflect.EnumNumber {
@@ -433,7 +490,7 @@ func (x BlobPurpose) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use BlobPurpose.Descriptor instead.
 func (BlobPurpose) EnumDescriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{4}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{5}
 }
 
 // ClientMessage is every message a client sends on the control stream.
@@ -4590,7 +4647,12 @@ type Ban struct {
 	// When the ban started.
 	StartUnix int64 `protobuf:"varint,6,opt,name=start_unix,json=startUnix,proto3" json:"start_unix,omitempty"`
 	// Duration in seconds (0 = permanent).
-	DurationS     uint32 `protobuf:"varint,7,opt,name=duration_s,json=durationS,proto3" json:"duration_s,omitempty"`
+	DurationS uint32 `protobuf:"varint,7,opt,name=duration_s,json=durationS,proto3" json:"duration_s,omitempty"`
+	// Name of the admin who made the ban ("" = not recorded, older bans). Set
+	// by the server: ignored in BanListSet, where an entry that matches a
+	// current ban (address, fingerprint, start) keeps that ban's value and a
+	// new one is credited to the caller.
+	BannedBy      string `protobuf:"bytes,8,opt,name=banned_by,json=bannedBy,proto3" json:"banned_by,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4672,6 +4734,13 @@ func (x *Ban) GetDurationS() uint32 {
 		return x.DurationS
 	}
 	return 0
+}
+
+func (x *Ban) GetBannedBy() string {
+	if x != nil {
+		return x.BannedBy
+	}
+	return ""
 }
 
 // BanListGet reads the ban list (needs Ban). Reply: BanList.
@@ -5543,7 +5612,10 @@ type UserStats struct {
 	// The server's view of the user's datagrams.
 	FromServer *Pong `protobuf:"bytes,11,opt,name=from_server,json=fromServer,proto3" json:"from_server,omitempty"`
 	// Whether the user is registered.
-	Registered    bool `protobuf:"varint,12,opt,name=registered,proto3" json:"registered,omitempty"`
+	Registered bool `protobuf:"varint,12,opt,name=registered,proto3" json:"registered,omitempty"`
+	// How the user is connected (with the link stats: yourself, same channel
+	// or extended).
+	Transport     SessionTransport `protobuf:"varint,13,opt,name=transport,proto3,enum=neo.v1.SessionTransport" json:"transport,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -5660,6 +5732,13 @@ func (x *UserStats) GetRegistered() bool {
 		return x.Registered
 	}
 	return false
+}
+
+func (x *UserStats) GetTransport() SessionTransport {
+	if x != nil {
+		return x.Transport
+	}
+	return SessionTransport_SESSION_TRANSPORT_UNSPECIFIED
 }
 
 // PluginDataSend sends opaque data to other users (rate limited by
@@ -7274,7 +7353,7 @@ const file_neo_v1_neo_proto_rawDesc = "" +
 	"\asession\x18\x01 \x01(\rR\asession\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\x12\x10\n" +
 	"\x03ban\x18\x03 \x01(\bR\x03ban\x12$\n" +
-	"\x0eban_duration_s\x18\x04 \x01(\rR\fbanDurationS\"\xc8\x01\n" +
+	"\x0eban_duration_s\x18\x04 \x01(\rR\fbanDurationS\"\xe5\x01\n" +
 	"\x03Ban\x12\x18\n" +
 	"\aaddress\x18\x01 \x01(\fR\aaddress\x12\x1b\n" +
 	"\tmask_bits\x18\x02 \x01(\rR\bmaskBits\x12 \n" +
@@ -7284,7 +7363,8 @@ const file_neo_v1_neo_proto_rawDesc = "" +
 	"\n" +
 	"start_unix\x18\x06 \x01(\x03R\tstartUnix\x12\x1d\n" +
 	"\n" +
-	"duration_s\x18\a \x01(\rR\tdurationS\"\f\n" +
+	"duration_s\x18\a \x01(\rR\tdurationS\x12\x1b\n" +
+	"\tbanned_by\x18\b \x01(\tR\bbannedBy\"\f\n" +
 	"\n" +
 	"BanListGet\"-\n" +
 	"\n" +
@@ -7345,7 +7425,7 @@ const file_neo_v1_neo_proto_rawDesc = "" +
 	"\fUserStatsGet\x12\x18\n" +
 	"\asession\x18\x01 \x01(\rR\asession\x12\x1d\n" +
 	"\n" +
-	"stats_only\x18\x02 \x01(\bR\tstatsOnly\"\x93\x03\n" +
+	"stats_only\x18\x02 \x01(\bR\tstatsOnly\"\xcb\x03\n" +
 	"\tUserStats\x12\x18\n" +
 	"\asession\x18\x01 \x01(\rR\asession\x12 \n" +
 	"\vfingerprint\x18\x02 \x01(\tR\vfingerprint\x12\x1f\n" +
@@ -7365,7 +7445,8 @@ const file_neo_v1_neo_proto_rawDesc = "" +
 	"fromServer\x12\x1e\n" +
 	"\n" +
 	"registered\x18\f \x01(\bR\n" +
-	"registered\"[\n" +
+	"registered\x126\n" +
+	"\ttransport\x18\r \x01(\x0e2\x18.neo.v1.SessionTransportR\ttransport\"[\n" +
 	"\x0ePluginDataSend\x12\x1c\n" +
 	"\treceivers\x18\x01 \x03(\rR\treceivers\x12\x17\n" +
 	"\adata_id\x18\x02 \x01(\tR\x06dataId\x12\x12\n" +
@@ -7456,7 +7537,12 @@ const file_neo_v1_neo_proto_rawDesc = "" +
 	"\x16REMOVE_REASON_REPLACED\x10\x04\x12\x1a\n" +
 	"\x16REMOVE_REASON_SHUTDOWN\x10\x05\x12\x1f\n" +
 	"\x1bREMOVE_REASON_SLOW_CONSUMER\x10\x06\x12 \n" +
-	"\x1cREMOVE_REASON_PROTOCOL_ERROR\x10\a*\xf9\x03\n" +
+	"\x1cREMOVE_REASON_PROTOCOL_ERROR\x10\a*\x8d\x01\n" +
+	"\x10SessionTransport\x12!\n" +
+	"\x1dSESSION_TRANSPORT_UNSPECIFIED\x10\x00\x12\x1a\n" +
+	"\x16SESSION_TRANSPORT_QUIC\x10\x01\x12\x1b\n" +
+	"\x17SESSION_TRANSPORT_RELAY\x10\x02\x12\x1d\n" +
+	"\x19SESSION_TRANSPORT_CLASSIC\x10\x03*\xf9\x03\n" +
 	"\x04Code\x12\v\n" +
 	"\aCODE_OK\x10\x00\x12\x1a\n" +
 	"\x16CODE_PERMISSION_DENIED\x10\x01\x12\x18\n" +
@@ -7498,171 +7584,173 @@ func file_neo_v1_neo_proto_rawDescGZIP() []byte {
 	return file_neo_v1_neo_proto_rawDescData
 }
 
-var file_neo_v1_neo_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
+var file_neo_v1_neo_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
 var file_neo_v1_neo_proto_msgTypes = make([]protoimpl.MessageInfo, 71)
 var file_neo_v1_neo_proto_goTypes = []any{
 	(KeyType)(0),                  // 0: neo.v1.KeyType
 	(RejectReason)(0),             // 1: neo.v1.RejectReason
 	(RemoveReason)(0),             // 2: neo.v1.RemoveReason
-	(Code)(0),                     // 3: neo.v1.Code
-	(BlobPurpose)(0),              // 4: neo.v1.BlobPurpose
-	(*ClientMessage)(nil),         // 5: neo.v1.ClientMessage
-	(*ServerMessage)(nil),         // 6: neo.v1.ServerMessage
-	(*Hello)(nil),                 // 7: neo.v1.Hello
-	(*ServerHello)(nil),           // 8: neo.v1.ServerHello
-	(*Authenticate)(nil),          // 9: neo.v1.Authenticate
-	(*E2EeKey)(nil),               // 10: neo.v1.E2eeKey
-	(*Reject)(nil),                // 11: neo.v1.Reject
-	(*ServerConfig)(nil),          // 12: neo.v1.ServerConfig
-	(*ScreenShareConfig)(nil),     // 13: neo.v1.ScreenShareConfig
-	(*ServerSync)(nil),            // 14: neo.v1.ServerSync
-	(*ChannelState)(nil),          // 15: neo.v1.ChannelState
-	(*ChannelCreate)(nil),         // 16: neo.v1.ChannelCreate
-	(*ChannelUpdate)(nil),         // 17: neo.v1.ChannelUpdate
-	(*ChannelRemove)(nil),         // 18: neo.v1.ChannelRemove
-	(*ChannelRemoved)(nil),        // 19: neo.v1.ChannelRemoved
-	(*UserState)(nil),             // 20: neo.v1.UserState
-	(*ScreenShareInfo)(nil),       // 21: neo.v1.ScreenShareInfo
-	(*UserStateChange)(nil),       // 22: neo.v1.UserStateChange
-	(*UserRemoved)(nil),           // 23: neo.v1.UserRemoved
-	(*TextMessageSend)(nil),       // 24: neo.v1.TextMessageSend
-	(*TextMessage)(nil),           // 25: neo.v1.TextMessage
-	(*VoiceTargetSet)(nil),        // 26: neo.v1.VoiceTargetSet
-	(*PermissionQuery)(nil),       // 27: neo.v1.PermissionQuery
-	(*PermissionInfo)(nil),        // 28: neo.v1.PermissionInfo
-	(*Group)(nil),                 // 29: neo.v1.Group
-	(*AclEntry)(nil),              // 30: neo.v1.AclEntry
-	(*AclGet)(nil),                // 31: neo.v1.AclGet
-	(*AclState)(nil),              // 32: neo.v1.AclState
-	(*AclSet)(nil),                // 33: neo.v1.AclSet
-	(*QueryUsers)(nil),            // 34: neo.v1.QueryUsers
-	(*QueryUsersResult)(nil),      // 35: neo.v1.QueryUsersResult
-	(*ServerConfigSet)(nil),       // 36: neo.v1.ServerConfigSet
-	(*Kick)(nil),                  // 37: neo.v1.Kick
-	(*Ban)(nil),                   // 38: neo.v1.Ban
-	(*BanListGet)(nil),            // 39: neo.v1.BanListGet
-	(*BanListSet)(nil),            // 40: neo.v1.BanListSet
-	(*BanList)(nil),               // 41: neo.v1.BanList
-	(*RegisterUser)(nil),          // 42: neo.v1.RegisterUser
-	(*UserListGet)(nil),           // 43: neo.v1.UserListGet
-	(*UserList)(nil),              // 44: neo.v1.UserList
-	(*UserListUpdate)(nil),        // 45: neo.v1.UserListUpdate
-	(*KeyLinkCreate)(nil),         // 46: neo.v1.KeyLinkCreate
-	(*KeyLinkCode)(nil),           // 47: neo.v1.KeyLinkCode
-	(*KeyList)(nil),               // 48: neo.v1.KeyList
-	(*KeyListResult)(nil),         // 49: neo.v1.KeyListResult
-	(*KeyRemove)(nil),             // 50: neo.v1.KeyRemove
-	(*TokensSet)(nil),             // 51: neo.v1.TokensSet
-	(*Ping)(nil),                  // 52: neo.v1.Ping
-	(*Pong)(nil),                  // 53: neo.v1.Pong
-	(*UserStatsGet)(nil),          // 54: neo.v1.UserStatsGet
-	(*UserStats)(nil),             // 55: neo.v1.UserStats
-	(*PluginDataSend)(nil),        // 56: neo.v1.PluginDataSend
-	(*PluginData)(nil),            // 57: neo.v1.PluginData
-	(*ScreenShareStart)(nil),      // 58: neo.v1.ScreenShareStart
-	(*ScreenShareStarted)(nil),    // 59: neo.v1.ScreenShareStarted
-	(*ScreenShareUpdate)(nil),     // 60: neo.v1.ScreenShareUpdate
-	(*ScreenShareStop)(nil),       // 61: neo.v1.ScreenShareStop
-	(*ScreenShareWatch)(nil),      // 62: neo.v1.ScreenShareWatch
-	(*KeyframeRequest)(nil),       // 63: neo.v1.KeyframeRequest
-	(*E2EeSenderKeys)(nil),        // 64: neo.v1.E2eeSenderKeys
-	(*E2EeSenderKey)(nil),         // 65: neo.v1.E2eeSenderKey
-	(*E2EeKeyRequest)(nil),        // 66: neo.v1.E2eeKeyRequest
-	(*Result)(nil),                // 67: neo.v1.Result
-	(*BlobGet)(nil),               // 68: neo.v1.BlobGet
-	(*BlobHeader)(nil),            // 69: neo.v1.BlobHeader
-	(*BlobPut)(nil),               // 70: neo.v1.BlobPut
-	nil,                           // 71: neo.v1.UserState.ListeningVolumeEntry
-	nil,                           // 72: neo.v1.UserStateChange.ListeningVolumeEntry
-	(*VoiceTargetSet_Target)(nil), // 73: neo.v1.VoiceTargetSet.Target
-	(*UserList_Entry)(nil),        // 74: neo.v1.UserList.Entry
-	(*E2EeSenderKeys_Entry)(nil),  // 75: neo.v1.E2eeSenderKeys.Entry
+	(SessionTransport)(0),         // 3: neo.v1.SessionTransport
+	(Code)(0),                     // 4: neo.v1.Code
+	(BlobPurpose)(0),              // 5: neo.v1.BlobPurpose
+	(*ClientMessage)(nil),         // 6: neo.v1.ClientMessage
+	(*ServerMessage)(nil),         // 7: neo.v1.ServerMessage
+	(*Hello)(nil),                 // 8: neo.v1.Hello
+	(*ServerHello)(nil),           // 9: neo.v1.ServerHello
+	(*Authenticate)(nil),          // 10: neo.v1.Authenticate
+	(*E2EeKey)(nil),               // 11: neo.v1.E2eeKey
+	(*Reject)(nil),                // 12: neo.v1.Reject
+	(*ServerConfig)(nil),          // 13: neo.v1.ServerConfig
+	(*ScreenShareConfig)(nil),     // 14: neo.v1.ScreenShareConfig
+	(*ServerSync)(nil),            // 15: neo.v1.ServerSync
+	(*ChannelState)(nil),          // 16: neo.v1.ChannelState
+	(*ChannelCreate)(nil),         // 17: neo.v1.ChannelCreate
+	(*ChannelUpdate)(nil),         // 18: neo.v1.ChannelUpdate
+	(*ChannelRemove)(nil),         // 19: neo.v1.ChannelRemove
+	(*ChannelRemoved)(nil),        // 20: neo.v1.ChannelRemoved
+	(*UserState)(nil),             // 21: neo.v1.UserState
+	(*ScreenShareInfo)(nil),       // 22: neo.v1.ScreenShareInfo
+	(*UserStateChange)(nil),       // 23: neo.v1.UserStateChange
+	(*UserRemoved)(nil),           // 24: neo.v1.UserRemoved
+	(*TextMessageSend)(nil),       // 25: neo.v1.TextMessageSend
+	(*TextMessage)(nil),           // 26: neo.v1.TextMessage
+	(*VoiceTargetSet)(nil),        // 27: neo.v1.VoiceTargetSet
+	(*PermissionQuery)(nil),       // 28: neo.v1.PermissionQuery
+	(*PermissionInfo)(nil),        // 29: neo.v1.PermissionInfo
+	(*Group)(nil),                 // 30: neo.v1.Group
+	(*AclEntry)(nil),              // 31: neo.v1.AclEntry
+	(*AclGet)(nil),                // 32: neo.v1.AclGet
+	(*AclState)(nil),              // 33: neo.v1.AclState
+	(*AclSet)(nil),                // 34: neo.v1.AclSet
+	(*QueryUsers)(nil),            // 35: neo.v1.QueryUsers
+	(*QueryUsersResult)(nil),      // 36: neo.v1.QueryUsersResult
+	(*ServerConfigSet)(nil),       // 37: neo.v1.ServerConfigSet
+	(*Kick)(nil),                  // 38: neo.v1.Kick
+	(*Ban)(nil),                   // 39: neo.v1.Ban
+	(*BanListGet)(nil),            // 40: neo.v1.BanListGet
+	(*BanListSet)(nil),            // 41: neo.v1.BanListSet
+	(*BanList)(nil),               // 42: neo.v1.BanList
+	(*RegisterUser)(nil),          // 43: neo.v1.RegisterUser
+	(*UserListGet)(nil),           // 44: neo.v1.UserListGet
+	(*UserList)(nil),              // 45: neo.v1.UserList
+	(*UserListUpdate)(nil),        // 46: neo.v1.UserListUpdate
+	(*KeyLinkCreate)(nil),         // 47: neo.v1.KeyLinkCreate
+	(*KeyLinkCode)(nil),           // 48: neo.v1.KeyLinkCode
+	(*KeyList)(nil),               // 49: neo.v1.KeyList
+	(*KeyListResult)(nil),         // 50: neo.v1.KeyListResult
+	(*KeyRemove)(nil),             // 51: neo.v1.KeyRemove
+	(*TokensSet)(nil),             // 52: neo.v1.TokensSet
+	(*Ping)(nil),                  // 53: neo.v1.Ping
+	(*Pong)(nil),                  // 54: neo.v1.Pong
+	(*UserStatsGet)(nil),          // 55: neo.v1.UserStatsGet
+	(*UserStats)(nil),             // 56: neo.v1.UserStats
+	(*PluginDataSend)(nil),        // 57: neo.v1.PluginDataSend
+	(*PluginData)(nil),            // 58: neo.v1.PluginData
+	(*ScreenShareStart)(nil),      // 59: neo.v1.ScreenShareStart
+	(*ScreenShareStarted)(nil),    // 60: neo.v1.ScreenShareStarted
+	(*ScreenShareUpdate)(nil),     // 61: neo.v1.ScreenShareUpdate
+	(*ScreenShareStop)(nil),       // 62: neo.v1.ScreenShareStop
+	(*ScreenShareWatch)(nil),      // 63: neo.v1.ScreenShareWatch
+	(*KeyframeRequest)(nil),       // 64: neo.v1.KeyframeRequest
+	(*E2EeSenderKeys)(nil),        // 65: neo.v1.E2eeSenderKeys
+	(*E2EeSenderKey)(nil),         // 66: neo.v1.E2eeSenderKey
+	(*E2EeKeyRequest)(nil),        // 67: neo.v1.E2eeKeyRequest
+	(*Result)(nil),                // 68: neo.v1.Result
+	(*BlobGet)(nil),               // 69: neo.v1.BlobGet
+	(*BlobHeader)(nil),            // 70: neo.v1.BlobHeader
+	(*BlobPut)(nil),               // 71: neo.v1.BlobPut
+	nil,                           // 72: neo.v1.UserState.ListeningVolumeEntry
+	nil,                           // 73: neo.v1.UserStateChange.ListeningVolumeEntry
+	(*VoiceTargetSet_Target)(nil), // 74: neo.v1.VoiceTargetSet.Target
+	(*UserList_Entry)(nil),        // 75: neo.v1.UserList.Entry
+	(*E2EeSenderKeys_Entry)(nil),  // 76: neo.v1.E2eeSenderKeys.Entry
 }
 var file_neo_v1_neo_proto_depIdxs = []int32{
-	7,  // 0: neo.v1.ClientMessage.hello:type_name -> neo.v1.Hello
-	9,  // 1: neo.v1.ClientMessage.authenticate:type_name -> neo.v1.Authenticate
-	52, // 2: neo.v1.ClientMessage.ping:type_name -> neo.v1.Ping
-	51, // 3: neo.v1.ClientMessage.tokens:type_name -> neo.v1.TokensSet
-	22, // 4: neo.v1.ClientMessage.user_state:type_name -> neo.v1.UserStateChange
-	16, // 5: neo.v1.ClientMessage.channel_create:type_name -> neo.v1.ChannelCreate
-	17, // 6: neo.v1.ClientMessage.channel_update:type_name -> neo.v1.ChannelUpdate
-	18, // 7: neo.v1.ClientMessage.channel_remove:type_name -> neo.v1.ChannelRemove
-	24, // 8: neo.v1.ClientMessage.text:type_name -> neo.v1.TextMessageSend
-	26, // 9: neo.v1.ClientMessage.voice_target:type_name -> neo.v1.VoiceTargetSet
-	27, // 10: neo.v1.ClientMessage.permission_query:type_name -> neo.v1.PermissionQuery
-	31, // 11: neo.v1.ClientMessage.acl_get:type_name -> neo.v1.AclGet
-	33, // 12: neo.v1.ClientMessage.acl_set:type_name -> neo.v1.AclSet
-	34, // 13: neo.v1.ClientMessage.query_users:type_name -> neo.v1.QueryUsers
-	37, // 14: neo.v1.ClientMessage.kick:type_name -> neo.v1.Kick
-	39, // 15: neo.v1.ClientMessage.ban_list_get:type_name -> neo.v1.BanListGet
-	40, // 16: neo.v1.ClientMessage.ban_list_set:type_name -> neo.v1.BanListSet
-	42, // 17: neo.v1.ClientMessage.register:type_name -> neo.v1.RegisterUser
-	43, // 18: neo.v1.ClientMessage.user_list_get:type_name -> neo.v1.UserListGet
-	45, // 19: neo.v1.ClientMessage.user_list_update:type_name -> neo.v1.UserListUpdate
-	46, // 20: neo.v1.ClientMessage.key_link_create:type_name -> neo.v1.KeyLinkCreate
-	48, // 21: neo.v1.ClientMessage.key_list:type_name -> neo.v1.KeyList
-	50, // 22: neo.v1.ClientMessage.key_remove:type_name -> neo.v1.KeyRemove
-	36, // 23: neo.v1.ClientMessage.server_config_set:type_name -> neo.v1.ServerConfigSet
-	54, // 24: neo.v1.ClientMessage.user_stats_get:type_name -> neo.v1.UserStatsGet
-	56, // 25: neo.v1.ClientMessage.plugin_data:type_name -> neo.v1.PluginDataSend
-	58, // 26: neo.v1.ClientMessage.screen_share_start:type_name -> neo.v1.ScreenShareStart
-	60, // 27: neo.v1.ClientMessage.screen_share_update:type_name -> neo.v1.ScreenShareUpdate
-	61, // 28: neo.v1.ClientMessage.screen_share_stop:type_name -> neo.v1.ScreenShareStop
-	62, // 29: neo.v1.ClientMessage.screen_share_watch:type_name -> neo.v1.ScreenShareWatch
-	64, // 30: neo.v1.ClientMessage.sender_keys:type_name -> neo.v1.E2eeSenderKeys
-	66, // 31: neo.v1.ClientMessage.key_request:type_name -> neo.v1.E2eeKeyRequest
-	8,  // 32: neo.v1.ServerMessage.server_hello:type_name -> neo.v1.ServerHello
-	11, // 33: neo.v1.ServerMessage.reject:type_name -> neo.v1.Reject
-	12, // 34: neo.v1.ServerMessage.server_config:type_name -> neo.v1.ServerConfig
-	14, // 35: neo.v1.ServerMessage.server_sync:type_name -> neo.v1.ServerSync
-	53, // 36: neo.v1.ServerMessage.pong:type_name -> neo.v1.Pong
-	67, // 37: neo.v1.ServerMessage.result:type_name -> neo.v1.Result
-	15, // 38: neo.v1.ServerMessage.channel_state:type_name -> neo.v1.ChannelState
-	19, // 39: neo.v1.ServerMessage.channel_removed:type_name -> neo.v1.ChannelRemoved
-	20, // 40: neo.v1.ServerMessage.user_state:type_name -> neo.v1.UserState
-	23, // 41: neo.v1.ServerMessage.user_removed:type_name -> neo.v1.UserRemoved
-	25, // 42: neo.v1.ServerMessage.text:type_name -> neo.v1.TextMessage
-	28, // 43: neo.v1.ServerMessage.permission:type_name -> neo.v1.PermissionInfo
-	32, // 44: neo.v1.ServerMessage.acl:type_name -> neo.v1.AclState
-	35, // 45: neo.v1.ServerMessage.query_users:type_name -> neo.v1.QueryUsersResult
-	41, // 46: neo.v1.ServerMessage.ban_list:type_name -> neo.v1.BanList
-	44, // 47: neo.v1.ServerMessage.user_list:type_name -> neo.v1.UserList
-	47, // 48: neo.v1.ServerMessage.key_link_code:type_name -> neo.v1.KeyLinkCode
-	49, // 49: neo.v1.ServerMessage.keys:type_name -> neo.v1.KeyListResult
-	55, // 50: neo.v1.ServerMessage.user_stats:type_name -> neo.v1.UserStats
-	57, // 51: neo.v1.ServerMessage.plugin_data:type_name -> neo.v1.PluginData
-	59, // 52: neo.v1.ServerMessage.screen_share_started:type_name -> neo.v1.ScreenShareStarted
-	63, // 53: neo.v1.ServerMessage.keyframe_request:type_name -> neo.v1.KeyframeRequest
-	65, // 54: neo.v1.ServerMessage.sender_key:type_name -> neo.v1.E2eeSenderKey
-	66, // 55: neo.v1.ServerMessage.key_request:type_name -> neo.v1.E2eeKeyRequest
+	8,  // 0: neo.v1.ClientMessage.hello:type_name -> neo.v1.Hello
+	10, // 1: neo.v1.ClientMessage.authenticate:type_name -> neo.v1.Authenticate
+	53, // 2: neo.v1.ClientMessage.ping:type_name -> neo.v1.Ping
+	52, // 3: neo.v1.ClientMessage.tokens:type_name -> neo.v1.TokensSet
+	23, // 4: neo.v1.ClientMessage.user_state:type_name -> neo.v1.UserStateChange
+	17, // 5: neo.v1.ClientMessage.channel_create:type_name -> neo.v1.ChannelCreate
+	18, // 6: neo.v1.ClientMessage.channel_update:type_name -> neo.v1.ChannelUpdate
+	19, // 7: neo.v1.ClientMessage.channel_remove:type_name -> neo.v1.ChannelRemove
+	25, // 8: neo.v1.ClientMessage.text:type_name -> neo.v1.TextMessageSend
+	27, // 9: neo.v1.ClientMessage.voice_target:type_name -> neo.v1.VoiceTargetSet
+	28, // 10: neo.v1.ClientMessage.permission_query:type_name -> neo.v1.PermissionQuery
+	32, // 11: neo.v1.ClientMessage.acl_get:type_name -> neo.v1.AclGet
+	34, // 12: neo.v1.ClientMessage.acl_set:type_name -> neo.v1.AclSet
+	35, // 13: neo.v1.ClientMessage.query_users:type_name -> neo.v1.QueryUsers
+	38, // 14: neo.v1.ClientMessage.kick:type_name -> neo.v1.Kick
+	40, // 15: neo.v1.ClientMessage.ban_list_get:type_name -> neo.v1.BanListGet
+	41, // 16: neo.v1.ClientMessage.ban_list_set:type_name -> neo.v1.BanListSet
+	43, // 17: neo.v1.ClientMessage.register:type_name -> neo.v1.RegisterUser
+	44, // 18: neo.v1.ClientMessage.user_list_get:type_name -> neo.v1.UserListGet
+	46, // 19: neo.v1.ClientMessage.user_list_update:type_name -> neo.v1.UserListUpdate
+	47, // 20: neo.v1.ClientMessage.key_link_create:type_name -> neo.v1.KeyLinkCreate
+	49, // 21: neo.v1.ClientMessage.key_list:type_name -> neo.v1.KeyList
+	51, // 22: neo.v1.ClientMessage.key_remove:type_name -> neo.v1.KeyRemove
+	37, // 23: neo.v1.ClientMessage.server_config_set:type_name -> neo.v1.ServerConfigSet
+	55, // 24: neo.v1.ClientMessage.user_stats_get:type_name -> neo.v1.UserStatsGet
+	57, // 25: neo.v1.ClientMessage.plugin_data:type_name -> neo.v1.PluginDataSend
+	59, // 26: neo.v1.ClientMessage.screen_share_start:type_name -> neo.v1.ScreenShareStart
+	61, // 27: neo.v1.ClientMessage.screen_share_update:type_name -> neo.v1.ScreenShareUpdate
+	62, // 28: neo.v1.ClientMessage.screen_share_stop:type_name -> neo.v1.ScreenShareStop
+	63, // 29: neo.v1.ClientMessage.screen_share_watch:type_name -> neo.v1.ScreenShareWatch
+	65, // 30: neo.v1.ClientMessage.sender_keys:type_name -> neo.v1.E2eeSenderKeys
+	67, // 31: neo.v1.ClientMessage.key_request:type_name -> neo.v1.E2eeKeyRequest
+	9,  // 32: neo.v1.ServerMessage.server_hello:type_name -> neo.v1.ServerHello
+	12, // 33: neo.v1.ServerMessage.reject:type_name -> neo.v1.Reject
+	13, // 34: neo.v1.ServerMessage.server_config:type_name -> neo.v1.ServerConfig
+	15, // 35: neo.v1.ServerMessage.server_sync:type_name -> neo.v1.ServerSync
+	54, // 36: neo.v1.ServerMessage.pong:type_name -> neo.v1.Pong
+	68, // 37: neo.v1.ServerMessage.result:type_name -> neo.v1.Result
+	16, // 38: neo.v1.ServerMessage.channel_state:type_name -> neo.v1.ChannelState
+	20, // 39: neo.v1.ServerMessage.channel_removed:type_name -> neo.v1.ChannelRemoved
+	21, // 40: neo.v1.ServerMessage.user_state:type_name -> neo.v1.UserState
+	24, // 41: neo.v1.ServerMessage.user_removed:type_name -> neo.v1.UserRemoved
+	26, // 42: neo.v1.ServerMessage.text:type_name -> neo.v1.TextMessage
+	29, // 43: neo.v1.ServerMessage.permission:type_name -> neo.v1.PermissionInfo
+	33, // 44: neo.v1.ServerMessage.acl:type_name -> neo.v1.AclState
+	36, // 45: neo.v1.ServerMessage.query_users:type_name -> neo.v1.QueryUsersResult
+	42, // 46: neo.v1.ServerMessage.ban_list:type_name -> neo.v1.BanList
+	45, // 47: neo.v1.ServerMessage.user_list:type_name -> neo.v1.UserList
+	48, // 48: neo.v1.ServerMessage.key_link_code:type_name -> neo.v1.KeyLinkCode
+	50, // 49: neo.v1.ServerMessage.keys:type_name -> neo.v1.KeyListResult
+	56, // 50: neo.v1.ServerMessage.user_stats:type_name -> neo.v1.UserStats
+	58, // 51: neo.v1.ServerMessage.plugin_data:type_name -> neo.v1.PluginData
+	60, // 52: neo.v1.ServerMessage.screen_share_started:type_name -> neo.v1.ScreenShareStarted
+	64, // 53: neo.v1.ServerMessage.keyframe_request:type_name -> neo.v1.KeyframeRequest
+	66, // 54: neo.v1.ServerMessage.sender_key:type_name -> neo.v1.E2eeSenderKey
+	67, // 55: neo.v1.ServerMessage.key_request:type_name -> neo.v1.E2eeKeyRequest
 	0,  // 56: neo.v1.Authenticate.key_type:type_name -> neo.v1.KeyType
-	10, // 57: neo.v1.Authenticate.e2ee_key:type_name -> neo.v1.E2eeKey
+	11, // 57: neo.v1.Authenticate.e2ee_key:type_name -> neo.v1.E2eeKey
 	1,  // 58: neo.v1.Reject.reason:type_name -> neo.v1.RejectReason
-	13, // 59: neo.v1.ServerConfig.screen_share:type_name -> neo.v1.ScreenShareConfig
-	71, // 60: neo.v1.UserState.listening_volume:type_name -> neo.v1.UserState.ListeningVolumeEntry
-	21, // 61: neo.v1.UserState.screen_share:type_name -> neo.v1.ScreenShareInfo
-	10, // 62: neo.v1.UserState.e2ee_key:type_name -> neo.v1.E2eeKey
-	72, // 63: neo.v1.UserStateChange.listening_volume:type_name -> neo.v1.UserStateChange.ListeningVolumeEntry
+	14, // 59: neo.v1.ServerConfig.screen_share:type_name -> neo.v1.ScreenShareConfig
+	72, // 60: neo.v1.UserState.listening_volume:type_name -> neo.v1.UserState.ListeningVolumeEntry
+	22, // 61: neo.v1.UserState.screen_share:type_name -> neo.v1.ScreenShareInfo
+	11, // 62: neo.v1.UserState.e2ee_key:type_name -> neo.v1.E2eeKey
+	73, // 63: neo.v1.UserStateChange.listening_volume:type_name -> neo.v1.UserStateChange.ListeningVolumeEntry
 	2,  // 64: neo.v1.UserRemoved.reason:type_name -> neo.v1.RemoveReason
-	73, // 65: neo.v1.VoiceTargetSet.targets:type_name -> neo.v1.VoiceTargetSet.Target
-	29, // 66: neo.v1.AclState.groups:type_name -> neo.v1.Group
-	30, // 67: neo.v1.AclState.acls:type_name -> neo.v1.AclEntry
-	29, // 68: neo.v1.AclSet.groups:type_name -> neo.v1.Group
-	30, // 69: neo.v1.AclSet.acls:type_name -> neo.v1.AclEntry
-	38, // 70: neo.v1.BanListSet.bans:type_name -> neo.v1.Ban
-	38, // 71: neo.v1.BanList.bans:type_name -> neo.v1.Ban
-	74, // 72: neo.v1.UserList.users:type_name -> neo.v1.UserList.Entry
-	52, // 73: neo.v1.UserStats.from_client:type_name -> neo.v1.Ping
-	53, // 74: neo.v1.UserStats.from_server:type_name -> neo.v1.Pong
-	75, // 75: neo.v1.E2eeSenderKeys.entries:type_name -> neo.v1.E2eeSenderKeys.Entry
-	3,  // 76: neo.v1.Result.code:type_name -> neo.v1.Code
-	3,  // 77: neo.v1.BlobHeader.code:type_name -> neo.v1.Code
-	4,  // 78: neo.v1.BlobPut.purpose:type_name -> neo.v1.BlobPurpose
-	79, // [79:79] is the sub-list for method output_type
-	79, // [79:79] is the sub-list for method input_type
-	79, // [79:79] is the sub-list for extension type_name
-	79, // [79:79] is the sub-list for extension extendee
-	0,  // [0:79] is the sub-list for field type_name
+	74, // 65: neo.v1.VoiceTargetSet.targets:type_name -> neo.v1.VoiceTargetSet.Target
+	30, // 66: neo.v1.AclState.groups:type_name -> neo.v1.Group
+	31, // 67: neo.v1.AclState.acls:type_name -> neo.v1.AclEntry
+	30, // 68: neo.v1.AclSet.groups:type_name -> neo.v1.Group
+	31, // 69: neo.v1.AclSet.acls:type_name -> neo.v1.AclEntry
+	39, // 70: neo.v1.BanListSet.bans:type_name -> neo.v1.Ban
+	39, // 71: neo.v1.BanList.bans:type_name -> neo.v1.Ban
+	75, // 72: neo.v1.UserList.users:type_name -> neo.v1.UserList.Entry
+	53, // 73: neo.v1.UserStats.from_client:type_name -> neo.v1.Ping
+	54, // 74: neo.v1.UserStats.from_server:type_name -> neo.v1.Pong
+	3,  // 75: neo.v1.UserStats.transport:type_name -> neo.v1.SessionTransport
+	76, // 76: neo.v1.E2eeSenderKeys.entries:type_name -> neo.v1.E2eeSenderKeys.Entry
+	4,  // 77: neo.v1.Result.code:type_name -> neo.v1.Code
+	4,  // 78: neo.v1.BlobHeader.code:type_name -> neo.v1.Code
+	5,  // 79: neo.v1.BlobPut.purpose:type_name -> neo.v1.BlobPurpose
+	80, // [80:80] is the sub-list for method output_type
+	80, // [80:80] is the sub-list for method input_type
+	80, // [80:80] is the sub-list for extension type_name
+	80, // [80:80] is the sub-list for extension extendee
+	0,  // [0:80] is the sub-list for field type_name
 }
 
 func init() { file_neo_v1_neo_proto_init() }
@@ -7745,7 +7833,7 @@ func file_neo_v1_neo_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_neo_v1_neo_proto_rawDesc), len(file_neo_v1_neo_proto_rawDesc)),
-			NumEnums:      5,
+			NumEnums:      6,
 			NumMessages:   71,
 			NumExtensions: 0,
 			NumServices:   0,

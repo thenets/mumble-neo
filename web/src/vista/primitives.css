@@ -680,6 +680,7 @@
 /* The default button (Enter activates it): a slow cyan pulse. */
 .v-btn--default {
   border-color: var(--v-btn-default-border);
+  box-shadow: var(--v-btn-default-shadow);
   animation: var(--v-btn-pulse) 2s ease-in-out infinite alternate;
 }
 
@@ -715,15 +716,34 @@
   --v-btn-icon-size: 44px;
 }
 
-/* Blue gloss (a call to action on the dark theme: Watch, Send). */
+/* Blue gloss (a call to action: the phone's Connect and Send). White text
+   in both themes; the light theme's black button text is unreadable on it. */
 .v-btn--blue,
 .v-btn--blue:hover {
+  border-color: var(--v-btn-blue-border);
   background: var(--v-gloss-blue);
+  box-shadow: var(--v-btn-blue-shadow);
+  color: var(--v-btn-blue-fg);
+}
+
+.v-btn--blue:active {
+  background: var(--v-gloss-on);
+  box-shadow: inset 0 2px 4px rgb(0 0 0 / 0.5);
+}
+
+/* Disabled, it stays blue, dimmed (not the grey disabled button). */
+.v-btn--blue:disabled,
+.v-btn--blue[aria-disabled='true'] {
+  border-color: var(--v-btn-blue-border);
+  background: var(--v-gloss-blue);
+  box-shadow: var(--v-btn-blue-shadow);
+  color: var(--v-btn-blue-fg);
+  opacity: 0.45;
 }
 
 @keyframes v-pulse-light {
   from {
-    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.85);
+    box-shadow: inset 0 0 0 1px #9ddcf9;
   }
   to {
     box-shadow:

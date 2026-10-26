@@ -59,6 +59,8 @@ import {
 } from './domain'
 import type {
   BlobKind,
+  BlobProgress,
+  BlobTransferOptions,
   CaptureConfig,
   ConnectionStatus,
   ConnectOptions,
@@ -74,6 +76,8 @@ import type {
   TransmitState,
   TransportPath,
   LocalShareState,
+  MicProblem,
+  MicStatus,
   ShareCanvas,
   ShareMode,
   ShareStartOptions,
@@ -101,6 +105,8 @@ export interface FakeEngineOptions {
 export const FAKE_SELF_SESSION: SessionId = 1
 export const FAKE_WELCOME = '**Welcome** to the fake server. Nothing here is real.'
 export const FAKE_FINGERPRINT = 'f'.repeat(16) + '0123456789abcdef'.repeat(3)
+/** When the fake identity was "created" (shown as Encryption details > Key created). */
+export const FAKE_KEY_CREATED = Date.UTC(2026, 9, 24, 12)
 
 export const FAKE_CONFIG: ServerConfig = {
   serverName: 'Fake Neo',
@@ -230,6 +236,7 @@ function sniffMime(b: Uint8Array): string {
   if (at(0, '\x89PNG\r\n\x1a\n')) return 'image/png'
   if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg'
   if (at(0, 'RIFF') && at(8, 'WEBPVP')) return 'image/webp'
+  if (at(0, 'GIF8')) return 'image/gif'
   return ''
 }
 
@@ -265,6 +272,7 @@ export class FakeEngine implements Engine {
     shareStats: new Set(),
     autoGain: new Set(),
     denoiser: new Set(),
+    mic: new Set(),
   }
   private current: ConnectionStatus = { phase: 'idle' }
   private timers = new Set<unknown>()
@@ -313,6 +321,13 @@ export class FakeEngine implements Engine {
   private shareVolume = new Map<SessionId, ShareVolume>()
   private shareFrames = 0
   private shareLoop = false
+  // The microphone (simulated): opens on connect unless failMic set a failure.
+  private mic: MicStatus = { state: 'off' }
+  private micFailure: MicProblem | null = null
+  private micPermission: MicStatus['permission'] | undefined
+  // Attachment transfers: bytes per second (0: at once), and a refusal for the next upload.
+  private blobRate = 0
+  private failPutWith: string | null = null
 
   constructor(options: FakeEngineOptions = {}) {
     this.opts = {
@@ -351,7 +366,45 @@ export class FakeEngine implements Engine {
     this.talking.clear()
     this.dropShares(false)
     this.setStatus({ phase: 'idle' })
+    if (this.mic.state !== 'off') this.setMic({ state: 'off' })
   }
+
+  // ─── Engine: microphone (simulated) ─────────────────────────────────────
+
+  micStatus(): MicStatus {
+    return this.mic
+  }
+
+  retryMic(): void {
+    if (this.current.phase === 'connected') this.openMic()
+  }
+
+  private openMic(): void {
+    const problem = this.micFailure
+    this.setMic({ state: 'opening', ...(this.mic.problem ? { problem: this.mic.problem } : {}) })
+    this.later(30, () => this.setMic(problem ? { state: 'failed', problem, message: `simulated ${problem}` } : { state: 'open' }))
+  }
+
+  private setMic(m: MicStatus): void {
+    this.mic = { ...m, ...(this.micPermission ? { permission: this.micPermission } : {}) }
+    this.emit('mic', this.mic)
+  }
+
+  /** From now on the microphone fails this way (null: it opens); applied at once while connected unless `apply` is false (then on the next retryMic). */
+  failMic(problem: MicProblem | null, permission?: MicStatus['permission'], apply = true): void {
+    this.micFailure = problem
+    this.micPermission = permission ?? (problem === 'denied' ? 'denied' : problem === null ? 'granted' : this.micPermission)
+    if (apply && this.current.phase === 'connected') this.openMic()
+  }
+
+  /** The site's microphone permission changes (as navigator.permissions reports it): granted opens a failed mic, as the real engine does. */
+  setMicPermission(permission: NonNullable<MicStatus['permission']>): void {
+    this.micPermission = permission
+    if (permission === 'granted') this.micFailure = null
+    if (this.mic.state === 'failed' && permission === 'granted' && this.current.phase === 'connected') this.openMic()
+    else this.setMic(this.mic)
+  }
+
 
   retryNow(): void {
     // The fake only drops a connection through simulateReconnect().
@@ -477,7 +530,7 @@ export class FakeEngine implements Engine {
         if (!u) return fail('not-found', 'no such session')
         if (cmd.session === self) return fail('invalid-argument', 'you cannot kick yourself')
         if (cmd.ban) {
-          this.bans.push({ ...(u.fingerprint ? { fingerprint: u.fingerprint } : {}), maskBits: 0, name: u.name, reason: cmd.reason ?? '', start: this.opts.now(), durationS: cmd.banDurationS ?? 0 })
+          this.bans.push({ ...(u.fingerprint ? { fingerprint: u.fingerprint } : {}), maskBits: 0, name: u.name, reason: cmd.reason ?? '', start: this.opts.now(), durationS: cmd.banDurationS ?? 0, bannedBy: this.users.get(self)?.name ?? '' })
         }
         this.removeUser(cmd.session, cmd.ban ? 'banned' : 'kicked', self, cmd.reason ?? '')
         return ok<typeof cmd>(undefined)
@@ -485,9 +538,16 @@ export class FakeEngine implements Engine {
       case 'banListGet':
         this.emitEvent({ kind: 'banList', bans: [...this.bans] })
         return ok<typeof cmd>([...this.bans])
-      case 'banListSet':
-        this.bans = [...cmd.bans]
+      case 'banListSet': {
+        // As the server: a ban already on the list keeps its author, a new one is yours.
+        const me = this.users.get(self)?.name ?? ''
+        this.bans = cmd.bans.map(({ bannedBy: _, ...b }) => {
+          const old = this.bans.find((o) => o.address === b.address && o.fingerprint === b.fingerprint && o.start === b.start)
+          const by = old ? old.bannedBy : me
+          return by ? { ...b, bannedBy: by } : b
+        })
         return ok<typeof cmd>(undefined)
+      }
       case 'register': {
         const target = cmd.session || self
         const u = this.users.get(target)
@@ -550,6 +610,7 @@ export class FakeEngine implements Engine {
           fromClient: { dgramRecv: 1000, dgramLost: 3, dgramLate: 1, dgramReordered: 0, rttMs: 18, rttVarMs: 2 },
           fromServer: { dgramRecv: 998, dgramLost: 2, quicRttUs: 17500 },
           registered: u.userId !== undefined,
+          transport: u.bridged ? ('classic' as const) : u.session === 4 ? ('relay' as const) : ('quic' as const),
         }
         this.emitEvent({ kind: 'userStats', stats })
         return ok<typeof cmd>(stats)
@@ -694,15 +755,85 @@ export class FakeEngine implements Engine {
     port.close()
   }
 
-  async fetchBlob(hash: Uint8Array): Promise<Blob> {
-    const kept = this.attachmentBlobs.get(hexOf(hash)) ?? this.avatarBlobs.get(hexOf(hash))
+  async fetchBlob(hash: Uint8Array, o: BlobTransferOptions = {}): Promise<Blob> {
+    const att = this.attachmentBlobs.get(hexOf(hash))
+    if (att) {
+      if (!this.sentHere.has(hexOf(hash))) await this.trickle(att.size, att.type, o)
+      return att
+    }
+    const kept = this.avatarBlobs.get(hexOf(hash))
     if (kept) return kept
     const hue = (hash[0] ?? 0) * 1.4
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="hsl(${hue} 60% 50%)"/></svg>`
     return new Blob([svg], { type: 'image/svg+xml' })
   }
 
-  async putBlob(kind: BlobKind, bytes: Uint8Array, mime: string, targetId?: number): Promise<Uint8Array> {
+  /** Attachments this side uploaded (fetched back at once, like the real engine's cache). */
+  private sentHere = new Set<string>()
+
+  /** Move `total` bytes at blobRate, in 64 KiB steps, reporting progress; rejects with an AbortError on o.signal. */
+  private trickle(total: number, mime: string | undefined, o: BlobTransferOptions): Promise<void> {
+    const report = (done: number) => o.onProgress?.({ done, total, ...(mime ? { mime } : {}) } satisfies BlobProgress)
+    const aborted = () => Object.assign(new Error('The transfer was cancelled.'), { name: 'AbortError' })
+    if (o.signal?.aborted) return Promise.reject(aborted())
+    if (this.blobRate <= 0) {
+      report(total)
+      return Promise.resolve()
+    }
+    const step = 64 * 1024
+    const ms = Math.max(5, (step / this.blobRate) * 1000)
+    return new Promise((resolve, reject) => {
+      let done = 0
+      let h: ReturnType<typeof setTimeout> | undefined
+      const onAbort = () => {
+        clearTimeout(h)
+        reject(aborted())
+      }
+      o.signal?.addEventListener('abort', onAbort, { once: true })
+      const tick = () => {
+        done = Math.min(total, done + step)
+        report(done)
+        if (done >= total) {
+          o.signal?.removeEventListener('abort', onAbort)
+          resolve()
+        } else h = setTimeout(tick, ms)
+      }
+      report(0)
+      h = setTimeout(tick, ms)
+    })
+  }
+
+  /** Attachments move at this many bytes per second (0: at once). */
+  setBlobRate(bytesPerSecond: number): void {
+    this.blobRate = Math.max(0, bytesPerSecond)
+  }
+
+  /** The next attachment upload is refused with this message (after its bytes went out, as the server's Result would). */
+  failNextAttachment(message: string): void {
+    this.failPutWith = message
+  }
+
+  /** Someone else sends a picture: stored as the server would, then their message arrives (fetched at blobRate). Returns the hash, hex. */
+  async receiveImage(from: SessionId, bytes: Uint8Array, mime: string, message = ''): Promise<string> {
+    const hash = await fakeHash(bytes)
+    this.attachmentBlobs.set(hexOf(hash), new Blob([bytes.slice()], { type: mime }))
+    const u = this.users.get(from)
+    this.emitEvent({ kind: 'text', message: { actor: from, sessions: [], channels: [u?.channel ?? 1], trees: [], message, attachments: [hash] } })
+    return hexOf(hash)
+  }
+
+  async putBlob(kind: BlobKind, bytes: Uint8Array, mime: string, targetId?: number, o: BlobTransferOptions = {}): Promise<Uint8Array> {
+    if (kind === 'attachment') {
+      await this.trickle(bytes.length, undefined, o)
+      if (this.failPutWith !== null) {
+        const m = this.failPutWith
+        this.failPutWith = null
+        throw new Error(m)
+      }
+      if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(mime)) throw new Error(`mime type "${mime}" not allowed here`)
+      if (bytes.length === 0 || bytes.length > this.config.maxAttachmentBytes) throw new Error(`blob larger than ${this.config.maxAttachmentBytes} bytes`)
+      if (sniffMime(bytes) !== mime) throw new Error(`content is ${sniffMime(bytes)}, not ${mime}`)
+    }
     // The server's checkPut / checkContent for avatars (session/blob_server.go): its types, its live limit, the bytes are what they claim.
     if (kind === 'avatar') {
       if (!['image/png', 'image/jpeg', 'image/webp'].includes(mime)) throw new Error(`mime type "${mime}" not allowed here`)
@@ -714,7 +845,10 @@ export class FakeEngine implements Engine {
       this.avatarBlobs.set(hexOf(hash), new Blob([bytes.slice()], { type: mime }))
       this.avatarPuts.push(hexOf(hash))
     }
-    if (kind === 'attachment') this.attachmentBlobs.set(hexOf(hash), new Blob([bytes.slice()], { type: mime }))
+    if (kind === 'attachment') {
+      this.attachmentBlobs.set(hexOf(hash), new Blob([bytes.slice()], { type: mime }))
+      this.sentHere.add(hexOf(hash))
+    }
     if (kind === 'avatar') this.userDelta({ session: targetId || FAKE_SELF_SESSION, avatarHash: hash }, FAKE_SELF_SESSION)
     if (kind === 'comment') this.userDelta({ session: targetId || FAKE_SELF_SESSION, commentHash: hash }, FAKE_SELF_SESSION)
     if (kind === 'description' && targetId !== undefined && this.channels.has(targetId)) {
@@ -800,7 +934,7 @@ export class FakeEngine implements Engine {
   }
 
   async getIdentity(): Promise<IdentityInfo> {
-    return { fingerprint: FAKE_FINGERPRINT, created: 0 }
+    return { fingerprint: FAKE_FINGERPRINT, created: FAKE_KEY_CREATED }
   }
 
   on<K extends keyof EngineEvents>(k: K, f: (e: EngineEvents[K]) => void): () => void {
@@ -837,6 +971,11 @@ export class FakeEngine implements Engine {
     return { attachments: this.attachmentBlobs.size, sent: this.sentTexts.map((t) => ({ ...t })) }
   }
 
+  /** The attachments uploaded by you, oldest first (the Playwright checks decode them). */
+  attachmentUploads(): Blob[] {
+    return [...this.sentHere].map((h) => this.attachmentBlobs.get(h)!)
+  }
+
   /** The avatars uploaded, oldest first (the Playwright checks decode them). */
   avatarUploads(): Blob[] {
     return this.avatarPuts.map((h) => this.avatarBlobs.get(h)!)
@@ -856,6 +995,13 @@ export class FakeEngine implements Engine {
   setRemoteShare(session: SessionId, audio: boolean | null): void {
     if (!this.users.has(session) || session === FAKE_SELF_SESSION) return
     this.userDelta({ session, screenShare: audio === null ? null : fakeShare(this.nextShareId++ + 200, audio) }, session)
+  }
+
+  /** Simulate a remote sharer's picture changing shape (they resized the window they share). */
+  resizeRemoteShare(session: SessionId, width: number, height: number): void {
+    const share = this.users.get(session)?.screenShare
+    if (!share || session === FAKE_SELF_SESSION) return
+    this.userDelta({ session, screenShare: { ...share, width, height } }, session)
   }
 
   /** Simulate a remote user starting/stopping to talk. */
@@ -903,7 +1049,7 @@ export class FakeEngine implements Engine {
       { userId: 1, name: 'Alice', lastChannel: 1, keyCount: 2 },
       { userId: 2, name: 'Carol', lastChannel: 2, keyCount: 1, lastSeen: this.opts.now() - 86_400_000 },
     ]
-    this.bans = [{ address: '203.0.113.7', maskBits: 32, name: 'spammer', reason: 'spam', start: this.opts.now() - 3_600_000, durationS: 0 }]
+    this.bans = [{ address: '203.0.113.7', maskBits: 32, name: 'spammer', reason: 'spam', start: this.opts.now() - 3_600_000, durationS: 0, bannedBy: 'Alice' }]
     this.version = 1
     this.emitEvent({
       kind: 'sync',
@@ -916,6 +1062,7 @@ export class FakeEngine implements Engine {
       version: this.version,
     })
     this.setStatus({ phase: 'connected', session: FAKE_SELF_SESSION })
+    if (this.mic.state !== 'open') this.openMic()
     if (lastChannel !== undefined && lastChannel !== 1 && this.channels.get(lastChannel)?.canEnter) {
       this.userDelta({ session: FAKE_SELF_SESSION, channel: lastChannel }, FAKE_SELF_SESSION)
     }

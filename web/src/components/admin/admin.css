@@ -68,7 +68,7 @@ p.adm-note {
   height: 22px;
   box-sizing: border-box;
   margin: 0;
-  padding: 0 6px;
+  padding: 0 5px;
   border: 1px solid transparent;
   border-radius: 3px;
   background: none;
@@ -105,6 +105,14 @@ p.adm-note {
 
 .adm-tbtn svg {
   flex: none;
+}
+
+/* Icon-only commands (they carry an aria-label) sit tighter, so the
+   Channels strip keeps its seven commands on one line. */
+.adm-tbtn[aria-label] {
+  justify-content: center;
+  width: 24px;
+  padding: 0;
 }
 
 .adm-sep {
@@ -153,7 +161,8 @@ p.adm-note {
 /* ═══════════════════════════════════════════════════════════ Tree ══ */
 
 .adm-tree {
-  height: 420px;
+  /* 507px, as the design's channel tree. */
+  height: 507px;
   box-sizing: border-box;
   margin: 0;
   padding: 2px 0;
@@ -161,6 +170,38 @@ p.adm-note {
   list-style: none;
   border: 1px solid var(--v-well-border);
   background: var(--v-well);
+}
+
+/* Drag and drop (Channels): the row being dragged is dimmed; the drop target
+   shows a line above or below it (reorder) or is ringed (nest). */
+.adm-trow.is-dragging {
+  opacity: 0.5;
+}
+
+.adm-trow.is-drop-into {
+  border-color: var(--v-lv-sel-border);
+  background: var(--v-lv-sel-bg);
+}
+
+.adm-trow.is-drop-before {
+  box-shadow: inset 0 2px 0 var(--v-lv-sel-border);
+}
+
+.adm-trow.is-drop-after {
+  box-shadow: inset 0 -2px 0 var(--v-lv-sel-border);
+}
+
+/* "Drag a channel onto another…" under the tree. */
+.adm-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0 0;
+  color: var(--v-fg-muted);
+}
+
+.adm-into-menu {
+  max-height: 320px;
 }
 
 .adm-tree--short {
@@ -253,6 +294,11 @@ p.adm-note {
 .adm-field {
   width: 100%;
   max-width: 420px;
+}
+
+/* Server settings > Server name: 300px, as the design draws it. */
+.adm-field--name {
+  max-width: 300px;
 }
 
 .adm-num {
@@ -461,6 +507,7 @@ p.adm-note {
   display: block;
   color: var(--v-instruction-fg);
   font-size: 22px;
+  font-weight: 400;
   line-height: 1.2;
 }
 

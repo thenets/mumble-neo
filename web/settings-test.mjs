@@ -117,7 +117,7 @@ try {
   await box('Always show member list').click()
   await until(() => storedSettings(page), (st) => st.alwaysShowMembers === true)
   const stored = await page.evaluate(() => localStorage.getItem('mumble-neo:settings:v1'))
-  check('settings persist to localStorage', !!stored && stored.includes(`"version":10`))
+  check('settings persist to localStorage', !!stored && stored.includes(`"version":11`))
 
   await page.reload({ waitUntil: 'domcontentloaded' })
   // Joined before, no password: the page joins again by itself, under the remembered name.
@@ -153,18 +153,21 @@ try {
     levels.join(' '),
   )
 
-  // Auto-enhance output is on by default, and stays as it is switched. Its
-  // manual controls (the jitter buffer) show only while it is off.
-  await goTo('Playback', 'playback')
-  const playback = page.locator('#section-playback')
+  // Output lives on the Voice page. Auto-enhance output is off by default,
+  // and stays as it is switched; its manual controls (volume, jitter buffer)
+  // show only while it is off.
+  const playback = page.locator('#section-voice')
   const outSwitch = box('Auto-enhance output')
-  check('auto-enhance output is on by default', await outSwitch.isChecked())
-  check('the output device picker shows with auto-enhance on', await playback.getByRole('combobox', { name: 'Output device' }).isVisible())
-  check('advanced output settings are hidden while it is on', (await playback.locator('.set-adv').count()) === 0)
+  check('auto-enhance output is off by default', !(await outSwitch.isChecked()))
+  check('the output device picker is on the Voice page', await playback.getByRole('combobox', { name: 'Output device' }).isVisible())
+  check('…with the output volume and the jitter buffer', (await playback.getByRole('slider', { name: 'Output volume' }).isVisible()) && (await playback.getByRole('slider', { name: 'Jitter buffer floor' }).isVisible()))
   await outSwitch.click()
-  const outOff = (await until(() => storedSettings(page), (st) => st.outputAuto === false)).outputAuto
-  check('switching auto-enhance output off is saved', outOff === false, String(outOff))
-  check('switching it off shows the jitter buffer', await playback.getByRole('slider', { name: 'Jitter buffer floor' }).isVisible())
+  const outOn = (await until(() => storedSettings(page), (st) => st.outputAuto === true)).outputAuto
+  check('switching auto-enhance output on is saved', outOn === true, String(outOn))
+  check('…and hides the advanced output settings', (await playback.getByRole('slider', { name: 'Jitter buffer floor' }).count()) === 0)
+  await outSwitch.click()
+  await until(() => storedSettings(page), (st) => st.outputAuto === false)
+  check('switching it off shows the jitter buffer again', await playback.getByRole('slider', { name: 'Jitter buffer floor' }).isVisible())
   const denoise = box('Noise removal')
   const level = box('Even out volumes')
   check('switching it off shows noise removal and levelling, both on', (await denoise.isChecked()) && (await level.isChecked()))
@@ -175,9 +178,7 @@ try {
   )
   check('turning levelling off alone is saved', halves === 'true/false', halves)
   await level.click()
-  await outSwitch.click()
-  await until(() => storedSettings(page), (st) => st.outputAuto === true && st.outputLevel === true)
-  await goTo('Voice', 'voice')
+  await until(() => storedSettings(page), (st) => st.outputLevel === true)
 
   // Auto-enhance input is the default, and RNNoise runs in the engine worker.
   const voice = page.locator('#section-voice')
@@ -196,7 +197,7 @@ try {
   await page.locator('input[name="mic-mode"][value="vad"]').check()
   await page.waitForTimeout(300)
   check('auto-enhance input hides the threshold row', (await visibleRows('Open threshold')) === 0)
-  const advanced = voice.locator('.set-adv')
+  const advanced = voice.getByRole('group', { name: 'Advanced input settings' })
   check('advanced input settings are hidden while auto-enhance input is on', (await advanced.count()) === 0)
 
   await autoSwitch.click()

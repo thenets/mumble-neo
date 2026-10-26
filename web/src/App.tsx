@@ -23,6 +23,7 @@ import { probeCompat, type CompatReport } from './compat/probe'
 import { ChannelTree } from './components/ChannelTree'
 import { ChatPanel } from './components/ChatPanel'
 import { ClassicWarning } from './components/Classic'
+import { MicBar } from './components/MicBar'
 import { ConnectionBanner, ListenOnlyBanner } from './components/ConnectionBanner'
 import { ContextMenu } from './components/ContextMenu'
 import { DialogHost } from './components/DialogHost'
@@ -304,6 +305,7 @@ function Shell({ listenOnly }: { listenOnly: boolean }) {
       <ConnectionBanner />
       <UpdateNotice />
       <ClassicWarning />
+      <MicBar phone={phone} />
       {listenOnly && !listenOnlyDismissed ? <ListenOnlyBanner onDismiss={() => setListenOnlyDismissed(true)} /> : null}
     </>
   )

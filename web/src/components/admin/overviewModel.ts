@@ -2,7 +2,7 @@
 // GET /api/v1/info, GET /healthz (same origin only: it has no CORS) and
 // UserStats. Pure, tested in overviewModel.test.ts.
 
-import type { UserStats } from '../../contracts/domain'
+import type { SessionTransport, UserStats } from '../../contracts/domain'
 import type { TransportPath } from '../../contracts/engine'
 import type { ServerInfo } from '../../net/info'
 
@@ -48,4 +48,9 @@ export function pingMs(st: Pick<UserStats, 'fromServer' | 'fromClient'> | undefi
 export function load(online: number, max: number): { label: string; fraction: number | null } {
   if (max <= 0) return { label: `${online} online, no limit`, fraction: null }
   return { label: `${online} of ${max} places in use`, fraction: Math.min(1, online / max) }
+}
+
+/** The Online now table's Transport cell for one session. */
+export function sessionTransportText(t: SessionTransport | undefined): string {
+  return t === 'quic' ? 'WebTransport' : t === 'relay' ? 'WebSocket' : t === 'classic' ? 'Classic (TCP/UDP)' : '—'
 }

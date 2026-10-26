@@ -138,15 +138,16 @@ export class Harness {
    * @param {(page) => Promise<void>} [o.beforeGoto]  routes, extra init scripts
    * @param {string} [o.query]         appended to the page URL (e.g. '?transport=relay')
    */
-  async open({ name, voice, args = [], beforeGoto, query = '' }) {
-    const launchArgs = [...BASE_ARGS, ...args]
+  async open({ name, voice, args = [], beforeGoto, query = '', micDenied = false }) {
+    // micDenied: Chromium's fake permission prompt answers no, so getUserMedia is refused (NotAllowedError).
+    const launchArgs = [...BASE_ARGS, ...args].map((a) => (micDenied && a === '--use-fake-ui-for-media-stream' ? `${a}=deny` : a))
     if (voice) {
       const wav = this.voices[voice]
       if (!wav) throw new Error(`no fixture named ${voice}`)
       launchArgs.push(`--use-file-for-fake-audio-capture=${wav}`)
     }
     const browser = await chromium.launch({ args: launchArgs })
-    const context = await browser.newContext({ permissions: ['microphone'], ignoreHTTPSErrors: true, viewport: VIEWPORT })
+    const context = await browser.newContext({ permissions: micDenied ? [] : ['microphone'], ignoreHTTPSErrors: true, viewport: VIEWPORT })
     const page = await context.newPage()
     const errors = []
     page.on('pageerror', (e) => errors.push(String(e)))
@@ -167,8 +168,8 @@ export class Harness {
    * Open a browser and join through the real UI: name, optional address,
    * password and admin token, Join, then wait for the workspace.
    */
-  async join({ name, voice, args, beforeGoto, query, address, password, adminToken, wait = true }) {
-    const peer = await this.open({ name, voice, args, beforeGoto, query })
+  async join({ name, voice, args, beforeGoto, query, address, password, adminToken, wait = true, micDenied = false }) {
+    const peer = await this.open({ name, voice, args, beforeGoto, query, micDenied })
     await fillJoin(peer.page, { name, address, password: password ?? process.env.MUMBLE_PASSWORD ?? '', adminToken })
     await peer.page.click('button[type=submit]')
     if (wait) {

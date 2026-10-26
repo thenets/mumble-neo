@@ -14,12 +14,12 @@ export interface MicModeInfo {
 }
 
 export const MIC_MODES: readonly MicModeInfo[] = [
-  { value: 'vad', label: 'Voice activity', hint: 'The mic opens when you start speaking and closes shortly after you stop.' },
-  { value: 'ptt', label: 'Push to talk', hint: 'The mic stays closed until you hold the key. Nothing you say reaches the server otherwise.' },
+  { value: 'vad', label: 'Voice activity', hint: 'Sends when your voice crosses the open threshold.' },
+  { value: 'ptt', label: 'Push to talk', hint: 'Sends only while you hold the key.' },
   {
     value: 'ptt-mute',
     label: 'Push to talk and mute',
-    hint: 'Like push to talk, but releasing the key mutes you completely: no room tone leaks out between phrases.',
+    hint: 'Like push to talk, and mutes you whenever the key is up.',
   },
 ]
 

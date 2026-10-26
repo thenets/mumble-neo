@@ -42,6 +42,7 @@ func (a *Actor) handleKick(k *call, m *pb.Kick) *Status {
 			Reason:      m.Reason,
 			Start:       a.opts.Now().Truncate(time.Second),
 			Duration:    time.Duration(m.BanDurationS) * time.Second,
+			BannedBy:    k.c.name,
 		}
 		if t.addr.IsValid() {
 			b.Address = hostPrefix(t.addr)
@@ -103,6 +104,7 @@ func (a *Actor) handleBanListSet(k *call, m *pb.BanListSet) *Status {
 		if b.Fingerprint != "" && a.superFPs[b.Fingerprint] && !a.hasFingerprintBan(b.Fingerprint) {
 			return statusf(pb.Code_CODE_ADMIN_PROTECTED, "ban %d: the fingerprint is a protected administrator's", i)
 		}
+		b.BannedBy = a.bannedBy(b, k.c.name)
 		bans = append(bans, b)
 	}
 	if st := a.replaceBans(bans); st != nil {
@@ -151,4 +153,18 @@ func (a *Actor) hasFingerprintBan(fp model.Fingerprint) bool {
 		}
 	}
 	return false
+}
+
+// bannedBy is who an entry of a BanListSet is credited to: a ban that is
+// already on the list (same address, fingerprint and start) keeps its
+// author; a new one is the caller's. Clients cannot set it.
+func (a *Actor) bannedBy(b model.Ban, caller string) string {
+	addr := normBanPrefix(b.Address)
+	fp := store.NormFingerprint(b.Fingerprint)
+	for _, old := range a.bans {
+		if old.Address == addr && old.Fingerprint == fp && old.Start.Equal(b.Start) {
+			return old.BannedBy
+		}
+	}
+	return caller
 }

@@ -31,6 +31,10 @@
  *     Remove, Cancel / Escape send nothing, Send / Enter upload and send); the
  *     drop target shows for files only and clears on leave, drop and Escape;
  *     text paste is untouched; the size limit, attachments off, no permission
+ *   - full screen on a phone turns it to the shared picture's orientation
+ *     (screen.orientation.lock, stubbed): landscape for a wide picture in
+ *     portrait, nothing when it already fits, again when the picture changes
+ *     shape; unlocked on leaving; silent where lock is missing or rejects
  *   - screenshots (dark and light colour schemes, wide and narrow) into $SHOTS
  *
  * Usage (COLOR_SCHEME=light|dark picks the theme, dark by default):
@@ -58,10 +62,17 @@ const check = (label, ok, detail = '') => {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 const browser = await chromium.launch({ args: ['--no-sandbox', '--disable-dev-shm-usage'] })
+/** A browser of its own, for a part that goes full screen: that wants the page in front, and the other parts open pages alongside. */
 const cleanups = []
+const ownBrowser = async () => {
+  const b = await chromium.launch({ args: ['--no-sandbox', '--disable-dev-shm-usage'] })
+  cleanups.push(() => b.close())
+  return b
+}
 
-async function joined({ width = 1440, height = 900, colorScheme = SCHEME, via = browser } = {}) {
+async function joined({ width = 1440, height = 900, colorScheme = SCHEME, init = null, via = browser } = {}) {
   const ctx = await via.newContext({ viewport: { width, height }, colorScheme })
+  if (init) await ctx.addInitScript(...init)
   const page = await ctx.newPage()
   const errors = []
   page.on('pageerror', (e) => errors.push(String(e)))
@@ -125,11 +136,7 @@ const offCentre = (page, selector) =>
 try {
   await concurrently(
     async () => {
-      // A browser of its own: full screen wants the page in front, and the
-      // other parts open pages alongside.
-      const own = await chromium.launch({ args: ['--no-sandbox', '--disable-dev-shm-usage'] })
-      cleanups.push(() => own.close())
-      const { page, errors } = await joined({ via: own })
+      const { page, errors } = await joined({ via: await ownBrowser() })
 
       // 1. LIVE badges.
       const aliceBadge = page.locator('.members [data-member-session="2"] .live-badge')
@@ -467,11 +474,8 @@ try {
       await sleep(100)
       check('the voice bar shows while the message field is not focused', await dock.isVisible())
       const composer = page.locator('.phone-composer')
-      const chip = composer.locator('.conv-target__item').first()
-      const tree = composer.locator('.conv-target__item', { hasText: 'Tree' })
+      check('the composer has no To: row (messages go to the channel)', (await composer.locator('.conv-target').count()) === 0)
       for (const [name, tap] of [
-        ['the To: chip', () => chip.click()],
-        ['Tree', () => tree.click()],
         ['the attach button', () => Promise.all([page.waitForEvent('filechooser', { timeout: 3000 }).catch(() => null), attachBtn.click()])],
         ['empty composer space', () => composer.click({ position: { x: (page.viewportSize()?.width ?? 390) - 6, y: 4 } })],
       ]) {
@@ -479,18 +483,12 @@ try {
         await sleep(100)
         check(`…and stays after tapping ${name}`, await dock.isVisible(), `focus on ${await focusedIn()}`)
       }
-      await chip.click()
       await field.click()
       await sleep(100)
       check('…hides while the message field has focus (the keyboard is up)', !(await dock.isVisible()))
       await field.evaluate((el) => el.blur())
       await sleep(100)
       check('…and comes back when the field loses focus', await dock.isVisible())
-      await field.click()
-      await tree.click()
-      await sleep(100)
-      check('…or when a To: chip takes the focus from the field', await dock.isVisible(), `focus on ${await focusedIn()}`)
-      await chip.click()
       for (const vp of [{ width: 360, height: 740 }, { width: 639, height: 800 }]) {
         await page.setViewportSize(vp)
         await sleep(250)
@@ -684,6 +682,8 @@ try {
         const overlay = p.locator('[data-file-drop]')
         const field = p.locator('.conv-composer .composer-input')
         const imgsInLog = () => p.locator('.conv-msg__attachments img').count()
+        // Send closes the dialog at once; the upload's progress item gives way to the message.
+        const uploaded = () => p.waitForFunction(() => !document.querySelector('[data-transfer=send]'), null, { timeout: 10000 })
         // Builds files in the page: { name, type, w?, h?, hue?, bytes? } (a drawn image when w is set).
         await p.evaluate(() => {
           window.__files = async (specs) => {
@@ -804,7 +804,8 @@ try {
         await paste([{ name: 'notes.pdf', type: 'application/pdf', bytes: 23 * 1024 }])
         await dialog.waitFor({ timeout: 3000 })
         check('a non-image file shows a file icon, its name and size', (await dialog.locator('.attach-fileicon').count()) === 1 && /notes\.pdf/.test(await dialog.textContent()) && /23 KB/.test(await dialog.textContent()))
-        check('…says only images can be attached', /Only PNG, JPEG, WebP and GIF images can be attached\./.test(await dialog.textContent()))
+        await p.waitForFunction(() => document.querySelector('.attach-dialog [data-attach-state=error]'))
+        check('…says it is not a picture', /That is a PDF, not an image\. Only pictures can be sent\./.test(await dialog.textContent()))
         check('…and cannot be sent', await dialog.getByRole('button', { name: 'Send' }).isDisabled())
         await p.screenshot({ path: join(SHOTS, 'attach-dialog-file.png'), animations: 'disabled' })
         await p.keyboard.press('Escape')
@@ -824,6 +825,7 @@ try {
         check('…Remove takes it out', (await dialog.locator('.attach-item').count()) === 2 && !(await dialog.getByRole('button', { name: 'Send' }).isDisabled()))
         await dialog.getByRole('button', { name: 'Send' }).click()
         await dialog.waitFor({ state: 'detached', timeout: 5000 })
+        await uploaded()
         after = await chat()
         check('…and Send sends both in one message', after.sent.at(-1)?.attachments === 2, JSON.stringify(after.sent.at(-1)))
 
@@ -858,6 +860,7 @@ try {
         await dialog.waitFor({ timeout: 3000 })
         await dialog.getByRole('button', { name: 'Send' }).click()
         await dialog.waitFor({ state: 'detached', timeout: 5000 })
+        await uploaded()
         after = await chat()
         check('…and Send sends the dropped image', after.sent.length === sentBeforeDrop + 1 && after.sent.at(-1).attachments === 1)
 
@@ -873,11 +876,13 @@ try {
 
         // The server's limit, then attachments off.
         const setMax = (n) => fake(p, (n) => window.__mumbleNeoFake.send({ type: 'serverConfigSet', changes: { maxAttachmentBytes: n } }), n)
-        await setMax(2048)
+        // (A picture over the limit is made to fit: transfers-test.mjs. One that cannot fit even small is refused.)
+        await setMax(200)
         await sleep(150)
         await paste([PNG])
         await dialog.waitFor({ timeout: 3000 })
-        check('an image over the limit says so and cannot be sent', /Attachments are limited to 2 KB\./.test(await dialog.textContent()) && (await dialog.getByRole('button', { name: 'Send' }).isDisabled()))
+        await p.waitForFunction(() => document.querySelector('.attach-dialog [data-attach-state=error]'), null, { timeout: 20000 })
+        check('an image that cannot fit the limit says so and cannot be sent', /does not fit the server’s 200 bytes limit/.test(await dialog.textContent()) && (await dialog.getByRole('button', { name: 'Send' }).isDisabled()))
         await p.keyboard.press('Escape')
         await setMax(0)
         await sleep(150)
@@ -927,6 +932,93 @@ try {
         const real = c.errors.filter((e) => !/favicon|play\(\)|Autoplay|user gesture|ERR_FILE_NOT_FOUND/i.test(e))
         check('attachments: no unexpected browser errors', real.length === 0, real.slice(0, 3).join(' | '))
         await c.ctx.close()
+      }
+    },
+    async () => {
+      // 15. Full screen on a phone turns it to the orientation that shows the
+      //     shared picture bigger. screen.orientation.lock / unlock are stubbed
+      //     (headless Chromium has no rotation) and record their calls.
+      {
+        const own = await ownBrowser()
+      const stubOrientation = (mode) => {
+          window.__orient = []
+          const proto = window.ScreenOrientation?.prototype
+          if (!proto) return
+          if (mode === 'missing') {
+            delete proto.lock
+          } else {
+            proto.lock = function (o) {
+              window.__orient.push(`lock:${o}`)
+              return mode === 'reject' ? Promise.reject(new DOMException('screen.orientation.lock() is not available on this device.', 'NotSupportedError')) : Promise.resolve()
+            }
+          }
+          proto.unlock = function () {
+            window.__orient.push('unlock')
+          }
+        }
+        const calls = (p) => p.evaluate(() => window.__orient.slice())
+        const isFull = (p) => p.evaluate(() => document.fullscreenElement?.classList.contains('viewer') ?? false)
+        // Watch Alice's 1280×720 share, then hold the page at the given size.
+        const watching = async (mode, size) => {
+          const c = await joined({ init: [stubOrientation, mode], via: own })
+          await c.page.locator('.members [data-member-session="2"] .live-badge').click()
+          const v = c.page.locator('.viewer[data-viewer-session="2"]')
+          await v.waitFor({ timeout: 5000 })
+          await c.page.setViewportSize(size)
+          await sleep(300)
+          return { ...c, v, fsBtn: v.locator('[data-viewer-fullscreen]') }
+        }
+        const unexpected = (errors) => errors.filter((e) => !/favicon/i.test(e))
+
+        // A wide picture on a phone in portrait: landscape.
+        const a = await watching('lock', { width: 390, height: 844 })
+        await a.fsBtn.click()
+        await sleep(400)
+        check('phone in portrait: full screen on a wide share is full screen', await isFull(a.page))
+        check('…and locks the phone to landscape', JSON.stringify(await calls(a.page)) === '["lock:landscape"]', JSON.stringify(await calls(a.page)))
+        // The sharer's picture turns tall: back to portrait.
+        await fake(a.page, () => window.__mumbleNeoFake.resizeRemoteShare(2, 720, 1280))
+        await sleep(300)
+        check('…a picture that turns tall in full screen locks to portrait', (await calls(a.page)).at(-1) === 'lock:portrait', JSON.stringify(await calls(a.page)))
+        await fake(a.page, () => window.__mumbleNeoFake.resizeRemoteShare(2, 1280, 720))
+        await sleep(300)
+        check('…and wide again, to landscape', (await calls(a.page)).at(-1) === 'lock:landscape', JSON.stringify(await calls(a.page)))
+        await a.fsBtn.click()
+        await sleep(300)
+        check('leaving full screen with the button unlocks the orientation', !(await isFull(a.page)) && (await calls(a.page)).at(-1) === 'unlock', JSON.stringify(await calls(a.page)))
+        // Esc and the back gesture end full screen without the button.
+        await a.page.evaluate(() => (window.__orient.length = 0))
+        await a.fsBtn.click()
+        await sleep(400)
+        await a.page.evaluate(() => document.exitFullscreen())
+        await sleep(300)
+        check('leaving full screen another way (Esc, back) unlocks too', JSON.stringify(await calls(a.page)) === '["lock:landscape","unlock"]', JSON.stringify(await calls(a.page)))
+        check('orientation lock: no unexpected browser errors', unexpected(a.errors).length === 0, unexpected(a.errors).slice(0, 3).join(' | '))
+        await a.ctx.close()
+
+        // A wide picture with the phone already in landscape: nothing to turn.
+        const b = await watching('lock', { width: 844, height: 390 })
+        await b.fsBtn.click()
+        await sleep(400)
+        check('phone in landscape: full screen on a wide share does not lock', (await isFull(b.page)) && !(await calls(b.page)).some((x) => x.startsWith('lock:')), JSON.stringify(await calls(b.page)))
+        await b.fsBtn.click()
+        await sleep(300)
+        await b.ctx.close()
+
+        // No lock at all (iOS Safari), and a lock that rejects (desktop): silent.
+        for (const mode of ['missing', 'reject']) {
+          const c = await watching(mode, { width: 390, height: 844 })
+          await c.fsBtn.click()
+          await sleep(400)
+          const on = await isFull(c.page)
+          await c.fsBtn.click()
+          await sleep(300)
+          const off = !(await isFull(c.page))
+          const tried = (await calls(c.page)).some((x) => x.startsWith('lock:'))
+          check(`lock ${mode === 'missing' ? 'missing' : 'rejecting'}: full screen still works, in and out`, on && off && tried === (mode === 'reject'), JSON.stringify(await calls(c.page)))
+          check('…with no browser errors', unexpected(c.errors).length === 0, unexpected(c.errors).slice(0, 3).join(' | '))
+          await c.ctx.close()
+        }
       }
     },
   )

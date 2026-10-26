@@ -154,7 +154,7 @@ export function AdminServerSettings({ d, touch }: { d: ServerConfigDraft; touch:
           <div>
             <input
               id="ss-name"
-              className="v-field adm-field"
+              className="v-field adm-field adm-field--name"
               type="text"
               value={f.serverName}
               aria-invalid={e.serverName ? true : undefined}
