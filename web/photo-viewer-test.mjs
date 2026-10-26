@@ -54,11 +54,12 @@ const near = (a, b, tol = 2) => Math.abs(a - b) <= tol
 // of them copy to the clipboard, which a browser shares between its contexts.
 const browsers = []
 
-async function joined({ width = 1440, height = 900, colorScheme = 'light' } = {}) {
+async function joined({ width = 1440, height = 900, colorScheme = 'light', motion = false } = {}) {
   const browser = await chromium.launch({ args: ['--no-sandbox', '--disable-dev-shm-usage'] })
   browsers.push(browser)
-  // Reduced motion: no size / transform transition, so boxes read back final.
-  const ctx = await browser.newContext({ viewport: { width, height }, colorScheme, acceptDownloads: true, reducedMotion: 'reduce' })
+  // Reduced motion, except for the zoom checks (which must see any motion
+  // the viewer makes): boxes read back final.
+  const ctx = await browser.newContext({ viewport: { width, height }, colorScheme, acceptDownloads: true, reducedMotion: motion ? 'no-preference' : 'reduce' })
   await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new globalThis.URL(BASE).origin })
   const page = await ctx.newPage()
   const errors = []
@@ -239,7 +240,98 @@ const boxes = (page) =>
   })
 /** Let React render (transitions are off: reduced motion). */
 const settle = () => sleep(120)
+
+/**
+ * Escape closes the viewer whatever has the focus: after a click on any
+ * control of the bar (the transport bar, and the round buttons under 720px),
+ * on the strip, on the bar's bare background, in the Info pane, and with the
+ * focus fallen to <body> (Safari and Firefox on macOS do not focus a clicked
+ * button). An open File menu or zoom popover takes the first Escape; the
+ * next one closes the viewer. The focus goes back to the chat picture.
+ */
+async function escapeEverywhere() {
+  console.log('Escape closes the viewer from anywhere')
+  const { page, ctx, errors } = await joined()
+  await sendPictures(page, [
+    { w: 1200, h: 800, type: 'image/png', hue: 20 },
+    { w: 800, h: 600, type: 'image/png', hue: 250 },
+  ])
+  const pic = page.locator('[data-photo-key]').first()
+  await pic.waitFor()
+  const opener = await pic.getAttribute('data-photo-key')
+  const bar = (name) => viewer(page).locator('.pv-ctl').getByRole('button', { name, exact: true })
+  const strip = (name) => viewer(page).locator('.pv-bar').getByRole('button', { name, exact: true })
+  const tries = {
+    Previous: () => bar('Previous picture').click(),
+    'the orb': () => bar('Play a slide show of this conversation’s pictures').click(),
+    Next: () => bar('Next picture').click(),
+    'fit / actual size': () => bar('Actual size (0)').click(),
+    'rotate counterclockwise': () => bar('Rotate counterclockwise').click(),
+    'rotate clockwise': () => bar('Rotate clockwise').click(),
+    'Save a copy': async () => {
+      const dl = page.waitForEvent('download')
+      await bar('Save a copy').click()
+      await dl
+    },
+    'the strip’s Info': () => strip('Info').click(),
+    'the Info pane’s text': async () => {
+      await strip('Info').click()
+      await viewer(page).locator('.pv-info__list').click()
+    },
+    'the bar’s bare background': async () => {
+      const b = await page.locator('.pv-ctl').boundingBox()
+      await page.mouse.click(b.x + 6, b.y + b.height / 2)
+    },
+    'the strip’s position text': () => viewer(page).locator('[data-pv-position]').click(),
+    'Next, the focus left on <body> (Safari)': async () => {
+      await bar('Next picture').click()
+      await page.evaluate(() => document.activeElement?.blur())
+    },
+  }
+  const open = async () => {
+    await pic.click()
+    await viewer(page).waitFor()
+    await page.waitForFunction(() => document.querySelector('[data-pv-image]')?.naturalWidth > 0)
+  }
+  const closesOnEscape = async (label, act) => {
+    await open()
+    await act()
+    await sleep(100)
+    const focus = await page.evaluate(() => document.activeElement?.tagName.toLowerCase() + (document.activeElement?.className ? '.' + document.activeElement.className.split(' ')[0] : ''))
+    await page.keyboard.press('Escape')
+    const closed = await viewer(page).waitFor({ state: 'detached', timeout: 1500 }).then(() => true, () => false)
+    const back = closed && (await page.evaluate(() => document.activeElement?.getAttribute('data-photo-key')))
+    check(`${label}: Escape closes the viewer, the focus back on the chat picture`, closed && back === opener, `focus was on ${focus}; ${closed ? `focus now on ${back}` : 'still open'}`)
+    if (!closed) await viewer(page).getByRole('button', { name: 'Close the photo viewer' }).first().click()
+  }
+  const firstEscapeCloses = async (label, openIt, popup) => {
+    await open()
+    await openIt()
+    await page.locator(popup).waitFor()
+    await page.keyboard.press('Escape')
+    await sleep(150)
+    const popupGone = (await page.locator(popup).count()) === 0
+    const stillOpen = (await viewer(page).count()) === 1
+    await page.keyboard.press('Escape')
+    const closed = await viewer(page).waitFor({ state: 'detached', timeout: 1500 }).then(() => true, () => false)
+    check(`${label}: the first Escape closes only it, the next one the viewer`, popupGone && stillOpen && closed, JSON.stringify({ popupGone, stillOpen, closed }))
+    if (!closed) await viewer(page).getByRole('button', { name: 'Close the photo viewer' }).first().click()
+  }
+  for (const [width, layout] of [
+    [1440, 'transport bar'],
+    [700, 'round buttons'],
+  ]) {
+    await page.setViewportSize({ width, height: 900 })
+    await sleep(200)
+    for (const [name, act] of Object.entries(tries)) await closesOnEscape(`${layout}: ${name}`, act)
+    await firstEscapeCloses(`${layout}: the File menu`, () => strip('File').click(), '[role=menu]')
+    await firstEscapeCloses(`${layout}: the zoom popover`, () => bar('Change the display size').click(), '[data-pv-slider]')
+  }
+  check('Escape: no page errors', errors.length === 0, errors.join(' | '))
+  await ctx.close()
+}
 await concurrently(
+  escapeEverywhere,
   async () => {
     /* ── Desktop ─────────────────────────────────────────────────────────── */
 

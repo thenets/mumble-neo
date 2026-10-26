@@ -124,6 +124,7 @@ function PhotoViewer({ state }: { state: PhotoViewerState }) {
   }, [cur])
 
   /* ── Modal plumbing ── */
+  const escapeRef = useRef<() => void>(() => {})
   useLayoutEffect(() => {
     const host = hostRef.current!
     const touched: Element[] = []
@@ -139,8 +140,26 @@ function PhotoViewer({ state }: { state: PhotoViewerState }) {
       ;(stageRef.current ?? host).focus({ preventScroll: true })
     }
     document.addEventListener('focusin', onFocusIn)
+    // Focus can still fall to <body>: a click on the bar's bare background,
+    // on text, on a button that turns disabled, or on any button in Safari
+    // and Firefox on macOS (they do not focus a clicked button). The keys
+    // pressed there never reach .pv-host's onKeyDown, so Escape and Tab are
+    // taken here too (as Modal.tsx does).
+    const onDocKey = (e: globalThis.KeyboardEvent) => {
+      const t = e.target as Node | null
+      if (e.defaultPrevented || (t && host.contains(t)) || (t as Element | null)?.closest?.('[data-modal-keep]')) return
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        escapeRef.current()
+      } else if (e.key === 'Tab') {
+        e.preventDefault()
+        ;(stageRef.current ?? host).focus({ preventScroll: true })
+      }
+    }
+    document.addEventListener('keydown', onDocKey)
     return () => {
       document.removeEventListener('focusin', onFocusIn)
+      document.removeEventListener('keydown', onDocKey)
       for (const el of touched) el.removeAttribute('inert')
       const { key, locate } = returnRef.current
       const pic = chatPicture(key)
@@ -311,13 +330,17 @@ function PhotoViewer({ state }: { state: PhotoViewerState }) {
     e.preventDefault()
   }
   const zoomBtn = useRef<HTMLButtonElement>(null)
+  // Escape: an open zoom popover first (the File menu takes its own), then the viewer.
+  escapeRef.current = () => {
+    if (zoomOpen) {
+      setZoomOpen(false)
+      zoomBtn.current?.focus()
+    } else close()
+  }
   const onRootKey = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key === 'Escape' && !e.defaultPrevented) {
       e.preventDefault()
-      if (zoomOpen) {
-        setZoomOpen(false)
-        zoomBtn.current?.focus()
-      } else close()
+      escapeRef.current()
       return
     }
     if (e.key !== 'Tab') return
