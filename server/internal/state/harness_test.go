@@ -36,6 +36,8 @@ type tconn struct {
 	isShut bool
 	reason string
 	sink   voice.Sink
+	// onSend, when set, sees each message as the actor hands it over.
+	onSend func(*pb.ServerMessage)
 }
 
 func (c *tconn) Send(b []byte) bool {
@@ -55,6 +57,9 @@ func (c *tconn) Send(b []byte) bool {
 			return true
 		}
 		c.msgs = append(c.msgs, &m)
+		if c.onSend != nil {
+			c.onSend(&m)
+		}
 	}
 }
 func (c *tconn) Voice() voice.Sink { return c.sink }

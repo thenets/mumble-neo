@@ -99,7 +99,11 @@ func (a *Actor) handleScreenShareStart(k *call, m *pb.ScreenShareStart) *Status 
 	}
 	c.share = s
 	a.shares[s.id] = c
-	a.videoDirty = true
+	// Published now, not after the drain: the sender opens its first GOP
+	// stream as soon as it reads the reply, and a relay that does not know
+	// the share yet resets that stream with 0x13.
+	a.videoDirty = false
+	a.publishVideo()
 	k.reply(a, &pb.ServerMessage{Msg: &pb.ServerMessage_ScreenShareStarted{ScreenShareStarted: &pb.ScreenShareStarted{ShareId: s.id}}})
 	a.broadcastUser(c, &pb.UserState{Session: uint32(c.session), ScreenShare: s.info(), Actor: uint32(c.session)})
 	return nil

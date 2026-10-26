@@ -62,6 +62,25 @@ func keyframeRequests(msgs []*pb.ServerMessage) []uint32 {
 	return out
 }
 
+// The relay knows a share by the time its sender hears ScreenShareStarted:
+// a client opens its first GOP stream as soon as the reply arrives, and a
+// relay that has not caught up resets it with 0x13.
+func TestScreenShareStartedAfterRelayKnows(t *testing.T) {
+	h, relay := shareHarness(t, nil)
+	_, alice := h.join("alice", capable())
+	known := make(chan bool, 1)
+	alice.conn.(*tconn).onSend = func(m *pb.ServerMessage) {
+		if st := m.GetScreenShareStarted(); st != nil {
+			_, _, ok := relay.Snapshot().Viewers(st.ShareId)
+			known <- ok
+		}
+	}
+	startShare(h, alice)
+	if !<-known {
+		t.Fatal("ScreenShareStarted sent before the relay had the share")
+	}
+}
+
 func TestScreenShareStart(t *testing.T) {
 	h, relay := shareHarness(t, nil)
 	_, alice := h.join("alice", capable())
