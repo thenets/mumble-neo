@@ -39,6 +39,20 @@ await page.uncheck('[data-lab=cycle]')
 await page.check('[data-lab=speaking]')
 await page.waitForTimeout(1500) // first glass-leak scan, transitions
 
+// Every blue gloss button (the phone's Connect and Send) has white text, in
+// whichever theme it sits: the light theme's black button text is unreadable
+// on the blue.
+const blueText = () =>
+  page.locator('.v-btn--blue').evaluateAll((els) =>
+    els.map((el) => `${el.closest('.v-light, .v-dark')?.classList.contains('v-light') ? 'light' : 'dark'}:${getComputedStyle(el).color}`),
+  )
+const checkBlue = async (when) => {
+  const seen = await blueText()
+  check(seen.length > 0 && seen.every((c) => c.endsWith('rgb(255, 255, 255)')), `blue gloss buttons have white text (${when})`, seen)
+  return seen
+}
+const blueThemes = new Set((await checkBlue('as drawn')).map((c) => c.split(':')[0]))
+
 const active = () => page.evaluate(() => {
   const a = document.activeElement
   return a ? `${a.getAttribute('role') ?? a.tagName.toLowerCase()}:${(a.textContent ?? '').trim().slice(0, 40)}` : ''
@@ -343,6 +357,8 @@ check((await page.locator('[data-lab=phone]').getAttribute('class'))?.includes('
 check((await ring()) === 'rgb(46, 139, 74)', 'speaking on light: the deeper green border', await ring())
 const lightDock = await page.locator('[data-lab=phone] .v-dock__item').first().evaluate((el) => getComputedStyle(el).color)
 check(lightDock === 'rgb(0, 0, 0)', 'the light dock has dark labels', lightDock)
+for (const c of await checkBlue('themes swapped')) blueThemes.add(c.split(':')[0])
+check(blueThemes.has('light') && blueThemes.has('dark'), 'the blue gloss buttons were checked in both themes', [...blueThemes])
 for (const [name, sel] of [
   ['dark-window', '[data-lab=dark-window]'],
   ['light-window', '[data-lab=light-window]'],
