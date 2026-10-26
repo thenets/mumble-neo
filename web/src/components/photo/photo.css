@@ -3,10 +3,10 @@
  * mocks: a glass window over the app in the app's theme, the blue command
  * strip (v-cmdbar--blue, the same in both), the stage, the Info pane and the
  * glossy control bar (v-ctlbar, v-roundbtn, v-playorb, v-popup,
- * v-range--vertical, all from src/vista). In the dark theme the control bar
- * is the Windows Media Player 11 style transport bar instead (v-wmpbar,
- * v-wmpglyph, v-wmptrans, v-wmplobe, v-wmporb), where the window has room
- * for its 607px rig; the round buttons otherwise.
+ * v-range--vertical, all from src/vista). Where the window has room for its
+ * 607px rig the control bar is the Windows Media Player 11 style transport
+ * bar instead (v-wmpbar, v-wmpglyph, v-wmptrans, v-wmplobe, v-wmporb; the
+ * light or dark skin with the theme).
  *
  * Below 640px of viewport the window drops its frame and title bar and takes
  * the whole screen; the strip shows icons only and a close button, and the
@@ -240,7 +240,7 @@
   font-size: 11px;
 }
 
-/* The dark theme's bar (vista .v-wmpbar, ImageViewerDark): the buttons'
+/* The transport bar (vista .v-wmpbar, ImageViewer / ImageViewerDark): the buttons'
    places in the 607px rig, at 1x of the Windows Media Player 11 bar. */
 .pv-wmp__zoom {
   position: absolute;

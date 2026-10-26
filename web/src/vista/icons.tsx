@@ -105,14 +105,15 @@ export function CaptionGradient({ id }: { id: string }) {
 }
 
 /**
- * The media transport bar's gradients (.v-wmplobe and .v-wmporb glyphs):
- * render once inside the .v-wmpbar. Coordinates are the WMP bar's own.
+ * The media transport bar's gradients (.v-wmplobe and .v-wmporb glyphs, both
+ * skins) and the Copy glyph's mask: render once inside the .v-wmpbar.
+ * Coordinates are the WMP bar's own.
  */
 export function WmpDefs() {
   return (
     <svg width="0" height="0" style={{ position: 'absolute' }} aria-hidden="true" focusable="false">
       <defs>
-        <linearGradient id="v-wmp-lobe" gradientUnits="userSpaceOnUse" x1="0" y1="63" x2="0" y2="91">
+        <linearGradient id="v-wmp-lobe-dark" gradientUnits="userSpaceOnUse" x1="0" y1="63" x2="0" y2="91">
           <stop offset="0" stopColor="rgb(147,157,182)" />
           <stop offset=".32" stopColor="rgb(144,151,173)" />
           <stop offset=".39" stopColor="rgb(133,139,161)" />
@@ -121,10 +122,25 @@ export function WmpDefs() {
           <stop offset=".61" stopColor="rgb(88,88,92)" />
           <stop offset="1" stopColor="rgb(92,92,96)" />
         </linearGradient>
-        <linearGradient id="v-wmp-lobe-hot" gradientUnits="userSpaceOnUse" x1="0" y1="63" x2="0" y2="91">
+        <linearGradient id="v-wmp-lobe-hot-dark" gradientUnits="userSpaceOnUse" x1="0" y1="63" x2="0" y2="91">
           <stop offset="0" stopColor="#f2f6ff" />
           <stop offset=".5" stopColor="#c8d8f4" />
           <stop offset="1" stopColor="#aec4ea" />
+        </linearGradient>
+        <linearGradient id="v-wmp-lobe-light" gradientUnits="userSpaceOnUse" x1="0" y1="63" x2="0" y2="91">
+          <stop offset="0" stopColor="#5d6f86" />
+          <stop offset=".45" stopColor="#46586d" />
+          <stop offset=".55" stopColor="#34455a" />
+          <stop offset="1" stopColor="#2b3a4a" />
+        </linearGradient>
+        <linearGradient id="v-wmp-lobe-hot-light" gradientUnits="userSpaceOnUse" x1="0" y1="63" x2="0" y2="91">
+          <stop offset="0" stopColor="#3f8fe0" />
+          <stop offset=".5" stopColor="#1f68b8" />
+          <stop offset="1" stopColor="#16508f" />
+        </linearGradient>
+        <linearGradient id="v-wmp-lobe-down-light" gradientUnits="userSpaceOnUse" x1="0" y1="63" x2="0" y2="91">
+          <stop offset="0" stopColor="#1d4f86" />
+          <stop offset="1" stopColor="#123660" />
         </linearGradient>
         <linearGradient id="v-wmp-play" gradientUnits="userSpaceOnUse" x1="0" y1="50" x2="0" y2="104">
           <stop offset="0" stopColor="rgb(222,238,255)" />
@@ -135,6 +151,11 @@ export function WmpDefs() {
           <stop offset=".74" stopColor="rgb(208,224,250)" />
           <stop offset="1" stopColor="rgb(182,234,253)" />
         </linearGradient>
+        {/* The Copy glyph's gap: the back sheet stops short of the front one. */}
+        <mask id="v-wmp-copy-cut" maskUnits="userSpaceOnUse" x="0" y="0" width="56" height="52">
+          <rect width="56" height="52" fill="#fff" />
+          <rect x="22" y="17" width="23" height="27" rx="3.5" fill="#000" stroke="#000" strokeWidth="3" />
+        </mask>
       </defs>
     </svg>
   )

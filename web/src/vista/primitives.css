@@ -2198,12 +2198,15 @@ textarea.v-field {
   animation: v-menu-in-up var(--v-menu-in);
 }
 
-/* ════════════════════════════════════ Media transport bar (dark theme) ══ */
+/* ═══════════════════════════════════════════════ Media transport bar ══ */
 
-/* After Windows Media Player 11's transport bar (ImageViewerDark; the photo
-   viewer's control bar in the dark theme): black glass, one long dark pill,
-   chrome-less embossed glyphs, separators, a glass capsule whose two lobes
-   are Previous and Next, and the blue play orb over its middle. The geometry
+/* After Windows Media Player 11's transport bar (the photo viewer's control
+   bar: ImageViewerDark, ImageViewer): one long pill, chrome-less embossed
+   glyphs, separators, a glass capsule whose two lobes are Previous and Next,
+   and the blue play orb over its middle. The dark skin (below, the default)
+   is black glass with white glyphs; under .v-light the bar is silver-blue
+   glass with dark-slate glyphs on a white emboss (the light skin, after this
+   block). The geometry is the same in both. The geometry
    is fixed, at 1x of the WMP bar: the screen centres a 607px rig
    (.v-wmpbar__rig) and places the buttons in it. The gradients for the lobe
    and play glyphs come from <WmpDefs/> (icons.tsx: WmpLobeGlyph,
@@ -2331,12 +2334,14 @@ textarea.v-field {
   outline-offset: 1px;
 }
 
-/* A chrome-less glyph: embossed white, a blue halo on hover or while open. */
+/* A chrome-less glyph: embossed white, a blue halo on hover or while open.
+   Its SVG paints .s strokes, .g fills and .e edges in currentColor. */
 .v-wmpglyph {
   top: 26px;
   width: 28px;
   height: 26px;
   border-radius: 5px;
+  color: #f3f5f8;
 }
 
 .v-wmpglyph svg {
@@ -2344,16 +2349,16 @@ textarea.v-field {
 }
 
 .v-wmpglyph .g {
-  fill: #f3f5f8;
+  fill: currentColor;
 }
 
 .v-wmpglyph .s {
   fill: none;
-  stroke: #f3f5f8;
+  stroke: currentColor;
 }
 
 .v-wmpglyph .e {
-  stroke: #f3f5f8;
+  stroke: currentColor;
 }
 
 .v-wmpglyph:hover:not(:disabled) svg,
@@ -2366,12 +2371,8 @@ textarea.v-field {
   filter: drop-shadow(0 0 3px rgb(60 140 255 / 0.85));
 }
 
-.v-wmpglyph:active:not(:disabled) .g {
-  fill: #c9d6ea;
-}
-
-.v-wmpglyph:active:not(:disabled) :is(.s, .e) {
-  stroke: #c9d6ea;
+.v-wmpglyph:active:not(:disabled) {
+  color: #c9d6ea;
 }
 
 .v-wmpglyph:disabled {
@@ -2455,7 +2456,7 @@ textarea.v-field {
 }
 
 .v-wmplobe .gf {
-  fill: url(#v-wmp-lobe);
+  fill: url(#v-wmp-lobe-dark);
 }
 
 .v-wmplobe svg {
@@ -2471,7 +2472,7 @@ textarea.v-field {
 }
 
 .v-wmplobe:hover:not(:disabled) .gf {
-  fill: url(#v-wmp-lobe-hot);
+  fill: url(#v-wmp-lobe-hot-dark);
 }
 
 .v-wmplobe:active:not(:disabled) {
@@ -2492,7 +2493,7 @@ textarea.v-field {
 
 /* The play orb: a dark glass socket and the blue ball inside it. */
 .v-wmporb {
-  left: 73px;
+  left: 72.5px;
   top: 4.5px;
   z-index: 1;
   width: 70px;
@@ -2624,6 +2625,164 @@ textarea.v-field {
 
 .v-wmporb:disabled .v-wmporb__ball {
   filter: saturate(0.4) brightness(0.7);
+}
+
+/* The light skin (ImageViewer): silver-blue glass, a light pill groove,
+   dark-slate glyphs with a white emboss, a silver capsule, the same blue orb
+   in a blue-grey ring, etched separators. */
+.v-light .v-wmpbar {
+  border-color: #8b9aab;
+  background: linear-gradient(
+    #a3b3c4 0 1px,
+    #fff 1px 2px,
+    #f7fafd 2px,
+    #eff4f9 10px,
+    #e8eef5 20px,
+    #e1e8f0 30px,
+    #dbe3ec 38px,
+    #fff 38px 39px,
+    #cdd8e4 39px,
+    #d2dce7 44px,
+    #d9e2ec 60px,
+    #e1e8f0 72px,
+    #e8eef4 75px
+  );
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.35);
+}
+
+.v-light .v-wmpbar__pill::before {
+  background: linear-gradient(
+    rgb(64 84 110 / 0.5) 0,
+    rgb(64 84 110 / 0.4) 40%,
+    rgb(64 84 110 / 0.12) 50%,
+    rgb(255 255 255 / 0.55) 60%,
+    rgb(255 255 255 / 0.95) 85%,
+    #fff 100%
+  );
+}
+
+.v-light .v-wmpbar__pill::after {
+  content: '';
+  position: absolute;
+  inset: 1.5px;
+  border-radius: 21.75px;
+  box-shadow: inset 0 1px 1px rgb(64 84 110 / 0.12);
+}
+
+.v-light .v-wmpbar__sep {
+  width: 2px;
+  background: linear-gradient(90deg, rgb(70 90 115 / 0.42) 0 1px, rgb(255 255 255 / 0.95) 1px 2px);
+  -webkit-mask: linear-gradient(transparent, #000 5px, #000 25px, transparent 30px);
+  mask: linear-gradient(transparent, #000 5px, #000 25px, transparent 30px);
+}
+
+.v-light .v-wmpbar button:focus-visible {
+  outline-color: #1e2f40;
+}
+
+.v-light .v-wmpglyph {
+  color: #2b3a4a;
+}
+
+.v-light .v-wmpglyph svg {
+  filter: drop-shadow(0 1px 0 rgb(255 255 255 / 0.95));
+}
+
+.v-light .v-wmpglyph:hover:not(:disabled),
+.v-light .v-wmpglyph[aria-expanded='true'] {
+  color: #1d3f66;
+}
+
+.v-light .v-wmpglyph:hover:not(:disabled) svg,
+.v-light .v-wmpglyph[aria-expanded='true'] svg {
+  filter: drop-shadow(0 1px 0 rgb(255 255 255 / 0.95)) drop-shadow(0 0 2.5px rgb(40 140 255 / 0.9)) drop-shadow(0 0 5px rgb(60 150 255 / 0.55));
+}
+
+.v-light .v-wmpglyph:active:not(:disabled) {
+  color: #141d27;
+}
+
+.v-light .v-wmpglyph:active:not(:disabled) svg {
+  filter: drop-shadow(0 1px 0 rgb(255 255 255 / 0.7)) drop-shadow(0 0 3px rgb(30 110 230 / 0.75));
+}
+
+.v-light .v-wmptrans__caps {
+  box-shadow:
+    0 0 0 1px rgb(98 118 145 / 0.62),
+    0 1px 0 1px rgb(255 255 255 / 0.75);
+  background: linear-gradient(#fdfeff 0, #f6f9fc 3px, #eef3f8 9px, #e6edf4 15px, #e1e8f0 17px, #c8d3df 18px, #cbd6e2 22px, #d3dde7 28px, #dee6ee 33px, #e8eef4 37px);
+}
+
+.v-light .v-wmptrans__caps::after {
+  background: linear-gradient(
+    #fff 0,
+    rgb(255 255 255 / 0.85) 30%,
+    rgb(255 255 255 / 0.35) 48%,
+    rgb(255 255 255 / 0.2) 55%,
+    rgb(255 255 255 / 0.6) 85%,
+    rgb(255 255 255 / 0.9) 100%
+  );
+}
+
+.v-light .v-wmplobe .gf {
+  fill: url(#v-wmp-lobe-light);
+}
+
+.v-light .v-wmplobe svg {
+  filter: drop-shadow(0 1px 0 rgb(255 255 255 / 0.95));
+}
+
+.v-light .v-wmplobe:hover:not(:disabled) {
+  background: radial-gradient(ellipse 60% 70% at 50% 55%, rgb(70 155 255 / 0.3), rgb(70 155 255 / 0));
+}
+
+.v-light .v-wmplobe:hover:not(:disabled) svg {
+  filter: drop-shadow(0 1px 0 rgb(255 255 255 / 0.95)) drop-shadow(0 0 2px rgb(60 150 255 / 0.85));
+}
+
+.v-light .v-wmplobe:hover:not(:disabled) .gf {
+  fill: url(#v-wmp-lobe-hot-light);
+}
+
+.v-light .v-wmplobe:active:not(:disabled) {
+  background: radial-gradient(ellipse 60% 70% at 50% 55%, rgb(30 90 200 / 0.32), rgb(30 90 200 / 0));
+}
+
+.v-light .v-wmplobe:active:not(:disabled) .gf {
+  fill: url(#v-wmp-lobe-down-light);
+}
+
+.v-light .v-wmplobe:disabled svg {
+  opacity: 0.38;
+  filter: none;
+}
+
+.v-light .v-wmporb {
+  background: linear-gradient(
+    rgb(150 164 186) 0,
+    rgb(168 181 201) 8%,
+    rgb(176 189 208) 16%,
+    rgb(160 175 197) 28%,
+    rgb(140 157 182) 40%,
+    rgb(120 139 168) 52%,
+    rgb(108 128 158) 66%,
+    rgb(118 137 166) 82%,
+    rgb(150 166 190) 100%
+  ) !important;
+  box-shadow:
+    inset 0 0 0 1px rgb(86 104 132 / 0.85),
+    0 0 0 0.5px rgb(86 104 132 / 0.5);
+}
+
+.v-light .v-wmporb::after {
+  background: linear-gradient(rgb(255 255 255 / 0) 0, rgb(255 255 255 / 0) 45%, rgb(255 255 255 / 0.6) 62%, rgb(255 255 255 / 0.95) 100%);
+}
+
+.v-light .v-wmporb:hover:not(:disabled) {
+  box-shadow:
+    inset 0 0 0 1px rgb(86 104 132 / 0.85),
+    0 0 0 0.5px rgb(86 104 132 / 0.5),
+    0 0 7px 2px rgb(60 150 255 / 0.75);
 }
 
 /* ═══════════════════════════════════════════════════ Reduced motion ══ */

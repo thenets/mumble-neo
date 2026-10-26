@@ -13,9 +13,12 @@
 //   Info pane       file name, sent by, where, when, dimensions, size, type
 //                   (a row the app cannot fill truthfully is left out), Show
 //                   in conversation
-//   control bar     zoom slider (10–800 %), fit / actual size, previous, the
-//                   slide show orb (3 s a picture; any manual step or closing
-//                   stops it), next, rotate both ways, Save a copy
+//   control bar     zoom slider (10–800 %), fit / actual size, Copy, previous,
+//                   the slide show orb (3 s a picture; any manual step or
+//                   closing stops it), next, rotate both ways, Save a copy:
+//                   the Windows Media Player 11 style transport bar (light or
+//                   dark skin), or round buttons where the window is too
+//                   narrow for its 607px rig (the phone, under 720px)
 //
 // Previous / next walk the pictures of the chat log in message order
 // (photoModel.ts) and wrap; the list follows new messages while open. The
@@ -30,7 +33,6 @@ import { createPortal } from 'react-dom'
 import { selfUser, useApp } from '../../state/app'
 import { closePhoto, showPhoto, usePhoto, type PhotoViewerState } from '../../state/photo'
 import { BusyRing, GlassWindow, Menu, WmpDefs, WmpLobeGlyph, WmpPlayGlyph, type MenuEntry } from '../../vista'
-import { useTheme } from '../../settings/theme'
 import { useBlob } from '../Avatar'
 import { useNarrow } from '../Drawer'
 import { focusables } from '../Modal'
@@ -89,9 +91,8 @@ function PhotoViewer({ state }: { state: PhotoViewerState }) {
   const photos = useMemo(() => conversationPhotos(lines), [lines])
   const cur = photos.find((p) => p.key === state.key) ?? null
   const phone = useNarrow(PHONE_MAX)
-  // The dark theme's media transport bar needs a 607px rig: below this, the round buttons.
-  const roomy = !useNarrow(WMP_MIN)
-  const wmp = useTheme() === 'dark' && roomy
+  // The media transport bar needs a 607px rig: below this, the round buttons.
+  const wmp = !useNarrow(WMP_MIN)
 
   const hostRef = useRef<HTMLDivElement>(null)
   const stageRef = useRef<HTMLDivElement>(null)
@@ -354,9 +355,9 @@ function PhotoViewer({ state }: { state: PhotoViewerState }) {
   const title = `${name} - Mumble Neo Photo Viewer`
   const showImage = isImage && natural !== null && stage.w > 0
 
-  // The control bar's buttons, the same in both bars: the round buttons
-  // (light theme, and the phone) and the media transport bar (dark theme,
-  // ImageViewerDark, where there is room for its 607px rig).
+  // The control bar's buttons, the same in both bars: the media transport
+  // bar (ImageViewer / ImageViewerDark) and, where it does not fit, the round
+  // buttons.
   const playLabel = playing ? 'Stop the slide show' : 'Play a slide show of this conversation’s pictures'
   const zoomButton = {
     'aria-label': 'Change the display size',

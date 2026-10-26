@@ -59,8 +59,8 @@ export function PlayGlyph({ playing }: { playing: boolean }) {
 export type WmpGlyphName = 'zoom' | 'fit' | 'actual' | 'copy' | 'rotl' | 'rotr' | 'save'
 
 /**
- * The dark theme's control bar glyphs (ImageViewerDark, after Windows Media
- * Player 11): chrome-less and embossed, 56×52 units drawn into a 28×26
+ * The control bar's glyphs (ImageViewer / ImageViewerDark, after Windows
+ * Media Player 11): chrome-less and embossed, 56×52 units drawn into a 28×26
  * button. Classes: .s strokes, .g fills, .e an edge round a fill (vista
  * .v-wmpglyph paints them).
  */
@@ -81,8 +81,8 @@ export function WmpGlyph({ name }: { name: WmpGlyphName }) {
         </>
       ) : name === 'copy' ? (
         <>
-          <rect className="s" x="11" y="8" width="21" height="25" rx="3.5" strokeWidth="5.5" />
-          <rect className="g" x="22" y="17" width="23" height="27" rx="3.5" stroke="#0a0d11" strokeWidth="3" />
+          <rect className="s" x="11" y="8" width="21" height="25" rx="3.5" strokeWidth="5.5" mask="url(#v-wmp-copy-cut)" />
+          <rect className="g" x="22" y="17" width="23" height="27" rx="3.5" />
         </>
       ) : name === 'actual' ? (
         <path className="s" d="M9 20v-8h9M38 12h9v8M47 32v8h-9M18 40H9v-8" strokeWidth="5.5" strokeLinecap="round" strokeLinejoin="round" />

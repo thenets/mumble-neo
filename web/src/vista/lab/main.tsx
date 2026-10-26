@@ -653,9 +653,10 @@ function ViewerControls() {
           </div>
         </div>
       ))}
-      <div className="v-dark lab-viewer__wmp">
-        <div className="v-wmpbar" role="toolbar" aria-label="Media transport (dark)" data-lab="wmpbar">
-          <WmpDefs />
+      {(['dark', 'light'] as const).map((t) => (
+      <div key={t} className={`v-${t} lab-viewer__wmp`}>
+        <div className="v-wmpbar" role="toolbar" aria-label={`Media transport (${t})`} data-lab={t === 'dark' ? 'wmpbar' : 'wmpbar-light'}>
+          {t === 'dark' ? <WmpDefs /> : null}
           <div className="v-wmpbar__rig">
             <span className="v-wmpbar__pill" aria-hidden="true" />
             <button className="v-wmpglyph lab-wmp__a" type="button" aria-label="Zoom">
@@ -681,6 +682,7 @@ function ViewerControls() {
           </div>
         </div>
       </div>
+      ))}
     </section>
   )
 }
