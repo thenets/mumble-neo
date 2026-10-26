@@ -36,9 +36,9 @@ const V2 = {
   alwaysShowMembers: true,
 }
 
-describe('settings schema v9', () => {
-  it('is version 9 and coerces garbage to defaults', () => {
-    expect(SCHEMA_VERSION).toBe(9)
+describe('settings schema v10', () => {
+  it('is version 10 and coerces garbage to defaults', () => {
+    expect(SCHEMA_VERSION).toBe(10)
     expect(coerce(null)).toEqual(DEFAULT_SETTINGS)
     expect(coerce('nope')).toEqual(DEFAULT_SETTINGS)
     expect(coerce([1, 2])).toEqual(DEFAULT_SETTINGS)
@@ -240,7 +240,7 @@ describe('settings migration v2 -> v4', () => {
   })
 
   it('discards unknown versions wholesale', () => {
-    expect(migrate(10, V2)).toEqual(DEFAULT_SETTINGS)
+    expect(migrate(11, V2)).toEqual(DEFAULT_SETTINGS)
     expect(migrate(undefined, V2)).toEqual(DEFAULT_SETTINGS)
   })
 })
@@ -324,6 +324,21 @@ describe('v8 -> v9: manual playback processing', () => {
   it('keeps a stored choice and rejects anything but a boolean', () => {
     expect(migrate(9, { ...DEFAULT_SETTINGS, outputDenoise: false }).outputDenoise).toBe(false)
     expect(coerce({ outputLevel: 'no' }).outputLevel).toBe(true)
+  })
+})
+
+describe('v9 -> v10: theme', () => {
+  it('a v9 payload follows the system theme and keeps everything else', () => {
+    const v9 = { ...DEFAULT_SETTINGS, textScale: 2, displayName: 'kept' } as Record<string, unknown>
+    delete v9.theme
+    expect(migrate(9, JSON.parse(JSON.stringify(v9)))).toEqual({ ...DEFAULT_SETTINGS, textScale: 2, displayName: 'kept' })
+    expect(DEFAULT_SETTINGS.theme).toBe('system')
+  })
+
+  it('keeps a stored choice and rejects anything else', () => {
+    expect(migrate(10, { ...DEFAULT_SETTINGS, theme: 'light' }).theme).toBe('light')
+    expect(migrate(10, { ...DEFAULT_SETTINGS, theme: 'dark' }).theme).toBe('dark')
+    expect(coerce({ theme: 'sepia' }).theme).toBe('system')
   })
 })
 

@@ -23,7 +23,7 @@ describe('auto-enhance', () => {
   })
 
   it('stored settings of every version keep their meaning', () => {
-    expect(SCHEMA_VERSION).toBe(9)
+    expect(SCHEMA_VERSION).toBe(10)
     // v7 had automatic audio but not automatic playback: playback starts on.
     const v7 = { ...DEFAULT_SETTINGS, audioAuto: false } as Record<string, unknown>
     delete v7.outputAuto
