@@ -2493,7 +2493,7 @@ textarea.v-field {
 /* The play orb: a dark glass socket and the blue ball inside it. */
 .v-wmporb {
   left: 73px;
-  top: 3.5px;
+  top: 4.5px;
   z-index: 1;
   width: 70px;
   height: 70px;
@@ -2526,7 +2526,7 @@ textarea.v-field {
 .v-wmporb__ball {
   position: absolute;
   left: 5px;
-  top: 6.5px;
+  top: 5px;
   width: 60px;
   height: 60px;
   overflow: hidden;

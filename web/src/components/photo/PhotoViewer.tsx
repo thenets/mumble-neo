@@ -512,6 +512,9 @@ function PhotoViewer({ state }: { state: PhotoViewerState }) {
                 <WmpGlyph name={fitted ? 'fit' : 'actual'} />
               </button>
               <span className="v-wmpbar__sep pv-wmp__sep1" aria-hidden="true" />
+              <button className="v-wmpglyph pv-wmp__copy" type="button" aria-label="Copy the picture" title="Copy" disabled={!isImage} onClick={copy}>
+                <WmpGlyph name="copy" />
+              </button>
               <div className="v-wmptrans pv-wmp__trans" role="group" aria-label="Picture navigation">
                 <span className="v-wmptrans__caps" aria-hidden="true" />
                 <button className="v-wmplobe v-wmplobe--prev" type="button" {...prevButton}>

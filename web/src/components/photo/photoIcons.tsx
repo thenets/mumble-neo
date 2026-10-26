@@ -56,7 +56,7 @@ export function PlayGlyph({ playing }: { playing: boolean }) {
   )
 }
 
-export type WmpGlyphName = 'zoom' | 'fit' | 'actual' | 'rotl' | 'rotr' | 'save'
+export type WmpGlyphName = 'zoom' | 'fit' | 'actual' | 'copy' | 'rotl' | 'rotr' | 'save'
 
 /**
  * The dark theme's control bar glyphs (ImageViewerDark, after Windows Media
@@ -78,6 +78,11 @@ export function WmpGlyph({ name }: { name: WmpGlyphName }) {
           <path className="s" d="M19.5 19.5v13M36.5 19.5v13" strokeWidth="5" strokeLinecap="round" />
           <circle className="g" cx="28" cy="22" r="2.6" />
           <circle className="g" cx="28" cy="30" r="2.6" />
+        </>
+      ) : name === 'copy' ? (
+        <>
+          <rect className="s" x="11" y="8" width="21" height="25" rx="3.5" strokeWidth="5.5" />
+          <rect className="g" x="22" y="17" width="23" height="27" rx="3.5" stroke="#0a0d11" strokeWidth="3" />
         </>
       ) : name === 'actual' ? (
         <path className="s" d="M9 20v-8h9M38 12h9v8M47 32v8h-9M18 40H9v-8" strokeWidth="5.5" strokeLinecap="round" strokeLinejoin="round" />

@@ -401,7 +401,20 @@ console.log('dark theme (the browser asks for dark)')
   check('dark: the media transport bar, not the round buttons', look.wmp && look.round === 0, JSON.stringify(look))
   check('dark: the bar is 75px plus its border, the 607px rig centred', look.height === 76 && look.rigWidth === 607 && look.centred < 1, JSON.stringify(look))
   check('dark: the capsule holds Previous, the orb, Next', (await page.locator('.v-wmptrans button').evaluateAll((bs) => bs.map((b) => b.getAttribute('aria-label')).join(' | '))) === 'Previous picture | Play a slide show of this conversation’s pictures | Next picture')
+  const centres = await page.evaluate(() => {
+    const mid = (el) => {
+      const b = el.getBoundingClientRect()
+      return b.y + b.height / 2
+    }
+    const q = (sel) => document.querySelector(`.v-wmpbar ${sel}`)
+    return { ring: mid(q('.v-wmporb')), ball: mid(q('.v-wmporb__ball')), play: mid(q('.v-wmporb svg path, .v-wmporb svg rect')), prev: mid(q('.v-wmplobe--prev')), next: mid(q('.v-wmplobe--next')) }
+  })
+  const ys = Object.values(centres)
+  check('dark: ring, ball, play glyph and lobes share one centre line', Math.max(...ys) - Math.min(...ys) <= 0.5, JSON.stringify(centres))
   await page.locator('.pv-ctl').screenshot({ path: join(SHOTS, 'viewer-bar-dark.png') })
+  await viewer(page).getByRole('button', { name: 'Copy the picture' }).click()
+  await page.waitForFunction(() => document.querySelector('.pv-status')?.textContent === 'Copied to the clipboard', null, { timeout: 5000 }).catch(() => {})
+  check('dark: the bar’s Copy copies the picture', (await page.locator('.pv-status').innerText()) === 'Copied to the clipboard')
   await page.screenshot({ path: join(SHOTS, 'viewer-dark.png') })
   await viewer(page).getByRole('button', { name: 'Next picture' }).click()
   check('dark: the Next lobe steps', (await position(page)).startsWith('2 of 2'))
