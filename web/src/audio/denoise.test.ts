@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { Denoiser, RNNOISE_FRAME, type RnnoiseModule } from './denoise'
+import { describe, expect, it, vi } from 'vitest'
+import { Denoiser, RNNOISE_FRAME, quietly, type RnnoiseModule } from './denoise'
 
 /** A stand-in for the WASM module: halves every sample and reports the frame's index as its speech probability. */
 function stubModule() {
@@ -49,5 +49,30 @@ describe('Denoiser', () => {
     const pcm = new Float32Array(960).fill(0.5)
     expect(d.process(pcm)).toBe(0)
     expect(pcm[0]).toBe(0.5)
+  })
+})
+
+describe('quietly', () => {
+  it("puts the Emscripten glue's messages on console.warn, even those logged after it returns", async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      // Like the glue: console.error is bound as the factory starts, used later.
+      const factory = async () => {
+        const err = console.error.bind(console)
+        await Promise.resolve()
+        err('wasm streaming compile failed: TypeError: Failed to fetch')
+        err('falling back to ArrayBuffer instantiation')
+        return 'module'
+      }
+      const p = quietly(factory)
+      expect(console.error).toBe(error) // restored at once
+      expect(await p).toBe('module')
+      expect(error).not.toHaveBeenCalled()
+      expect(warn).toHaveBeenCalledWith('rnnoise:', 'falling back to ArrayBuffer instantiation')
+    } finally {
+      error.mockRestore()
+      warn.mockRestore()
+    }
   })
 })

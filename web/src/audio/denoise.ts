@@ -29,6 +29,25 @@ export interface RnnoiseModule {
 
 let modulePromise: Promise<RnnoiseModule> | null = null
 
+/**
+ * Run the Emscripten factory with its messages on console.warn. The glue binds
+ * console.error for them as the factory starts (synchronously), and none is
+ * an error of its own: a download cut short (the server restarting mid-load,
+ * say for an update) logs "wasm streaming compile failed" and "falling back
+ * to ArrayBuffer instantiation", then fetches the bytes again and loads
+ * fine; a load that really fails also rejects the factory's promise,
+ * which the caller reports (the engine warns and goes without RNNoise).
+ */
+export function quietly<T>(run: () => T): T {
+  const error = console.error
+  console.error = (...args: unknown[]) => console.warn('rnnoise:', ...args)
+  try {
+    return run()
+  } finally {
+    console.error = error
+  }
+}
+
 /** Load the WASM module once per scope; a failure is not cached, so a later call retries. */
 function loadModule(): Promise<RnnoiseModule> {
   if (!modulePromise) {
@@ -37,7 +56,7 @@ function loadModule(): Promise<RnnoiseModule> {
         import('../../vendor/rnnoise/rnnoise.js'),
         import('../../vendor/rnnoise/rnnoise.wasm?url'),
       ])
-      return (await create({ locateFile: () => wasmUrl })) as RnnoiseModule
+      return (await quietly(() => create({ locateFile: () => wasmUrl }))) as RnnoiseModule
     })()
     modulePromise.catch(() => (modulePromise = null))
   }
