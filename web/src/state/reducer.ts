@@ -261,6 +261,8 @@ function normalizeUser(u: User): User {
   const out: User = { ...u, listening: [...new Set(u.listening)] }
   if (EMPTY_HASH(out.avatarHash)) delete out.avatarHash
   if (EMPTY_HASH(out.commentHash)) delete out.commentHash
+  // User id 0 is no registration (neo.proto UserState.user_id: "unset, or cleared to 0").
+  if (out.userId === 0) delete out.userId
   return out
 }
 
