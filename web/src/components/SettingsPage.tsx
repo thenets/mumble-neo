@@ -81,8 +81,8 @@ const SECTIONS: readonly SectionInfo[] = [
   {
     id: 'appearance',
     label: 'Appearance',
-    instruction: 'Make the interface easier to read',
-    sub: 'The palette is fixed: green means speaking, and nothing else.',
+    instruction: 'Choose how the interface looks',
+    sub: 'Light or dark, and how large. In either theme green means speaking, and nothing else.',
   },
   {
     id: 'identity',

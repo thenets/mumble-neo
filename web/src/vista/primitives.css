@@ -146,6 +146,7 @@
   --v-address-fg: var(--v-light-text);
   --v-address-icon: #2a5f8f;
   --v-address-step: #333;
+  --v-glass-focus: 1px dotted #000;
 }
 
 .v-glass--dark {
@@ -154,6 +155,7 @@
   --v-address-fg: var(--v-dark-text);
   --v-address-icon: var(--v-dark-icon-accent);
   --v-address-step: #c0cdd8;
+  --v-glass-focus: 1px dotted #cfe3f5;
 }
 
 /* One window filling the viewport, with margins. */
@@ -1865,6 +1867,80 @@ textarea.v-field {
   to {
     opacity: 1;
   }
+}
+
+/* ═══════════════════════════════════════════════════ Vista icons ══ */
+
+/* The 16px task icons (settings sections, admin strips: class .v-ico) are
+   drawn in the light Vista palette. On a dark surface each of those colours
+   takes its SettingsDark / AdminDark counterpart: light strokes, dark fills,
+   the accent colours kept. (CSS beats SVG presentation attributes.) */
+.v-dark .v-ico [stroke='#2a5f8f'] {
+  stroke: #9fd0ff;
+}
+
+.v-dark .v-ico :is([stroke='#5f5f5f'], [stroke='#3b3b3b'], [stroke='#555'], [stroke='#333']) {
+  stroke: var(--v-dark-icon);
+}
+
+.v-dark .v-ico [stroke='#a6a6a6'] {
+  stroke: var(--v-dark-text-faint);
+}
+
+.v-dark .v-ico [stroke='#1e1e1e'] {
+  stroke: var(--v-dark-text);
+}
+
+.v-dark .v-ico [stroke='#a07408'] {
+  stroke: #e0b84a;
+}
+
+.v-dark .v-ico [stroke='#7a5a2a'] {
+  stroke: #d9b98a;
+}
+
+.v-dark .v-ico [stroke='#3d7a2a'] {
+  stroke: #8fd07a;
+}
+
+.v-dark .v-ico [stroke='#c42b1c'] {
+  stroke: #f0614f;
+}
+
+.v-dark .v-ico [fill='#d6e8f8'] {
+  fill: #2f5272;
+}
+
+.v-dark .v-ico :is([fill='#f4f4f4'], [fill='#e4e8ee']) {
+  fill: var(--v-dark-tile-border);
+}
+
+.v-dark .v-ico [fill='#e9f3fc'] {
+  fill: #22323f;
+}
+
+.v-dark .v-ico [fill='#bfe3f7'] {
+  fill: #22425e;
+}
+
+.v-dark .v-ico [fill='#fff3c4'] {
+  fill: #4a4126;
+}
+
+.v-dark .v-ico [fill='#f7f1e3'] {
+  fill: #3d362c;
+}
+
+.v-dark .v-ico [fill='#cfe6c4'] {
+  fill: #2c4a2a;
+}
+
+.v-dark .v-ico [fill='#fff'] {
+  fill: var(--v-dark-bg);
+}
+
+.v-dark .v-ico [fill='#595959'] {
+  fill: var(--v-dark-icon);
 }
 
 /* ═════════════════════════════════════════ Tiles, speaking, LIVE, orbs ══ */

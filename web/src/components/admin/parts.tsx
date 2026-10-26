@@ -110,7 +110,7 @@ export function ApplyBar({
 }
 
 const svg = (children: ReactElement | ReactElement[], size = 16) => (
-  <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true">
+  <svg className="v-ico" width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true">
     {children}
   </svg>
 )
@@ -187,7 +187,7 @@ export const AdminIcons = {
 /** The tree's expander: open (filled, down-right) or closed (outlined, right). */
 export function Twisty({ open }: { open: boolean }) {
   return (
-    <svg width="9" height="9" viewBox="0 0 9 9" aria-hidden="true">
+    <svg className="v-ico" width="9" height="9" viewBox="0 0 9 9" aria-hidden="true">
       {open ? <path d="M7.5 2v5.5H2z" fill="#595959" /> : <path d="M2.5 1l4 3.5-4 3.5z" fill="#fff" stroke="#a6a6a6" />}
     </svg>
   )
