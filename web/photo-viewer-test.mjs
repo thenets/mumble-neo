@@ -17,7 +17,12 @@
  *   - Escape closes with the focus back on the chat picture; Show in
  *     conversation closes and lights up the message
  *   - the phone layout (under 640px) is full screen with every control
- *   - screenshots (desktop and phone) into $SHOTS
+ *   - the light theme (the browser's light scheme, Settings' "System
+ *     default") draws the round-button control bar; the dark theme the darker
+ *     glass, a dark stage and the Windows Media Player style transport bar
+ *     (ImageViewerDark), whose glyphs, lobes and orb do the same things; the
+ *     round buttons where the window is too narrow for it
+ *   - screenshots (desktop and phone, light and dark) into $SHOTS
  *
  * Usage:
  *   LAB_URL=http://192.168.1.10:5329/ SHOTS=/some/dir node photo-viewer-test.mjs
@@ -42,9 +47,9 @@ const near = (a, b, tol = 2) => Math.abs(a - b) <= tol
 
 const browser = await chromium.launch({ args: ['--no-sandbox', '--disable-dev-shm-usage'] })
 
-async function joined({ width = 1440, height = 900 } = {}) {
+async function joined({ width = 1440, height = 900, colorScheme = 'light' } = {}) {
   // Reduced motion: no size / transform transition, so boxes read back final.
-  const ctx = await browser.newContext({ viewport: { width, height }, acceptDownloads: true, reducedMotion: 'reduce' })
+  const ctx = await browser.newContext({ viewport: { width, height }, colorScheme, acceptDownloads: true, reducedMotion: 'reduce' })
   await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new globalThis.URL(BASE).origin })
   const page = await ctx.newPage()
   const errors = []
@@ -325,7 +330,7 @@ console.log('desktop, light')
   await page.waitForFunction(() => document.querySelector('[data-pv-position]')?.textContent.startsWith('4 of 4'), null, { timeout: 5000 }).catch(() => {})
   check('and again', (await position(page)).startsWith('4 of 4'))
   await viewer(page).getByRole('button', { name: 'Previous picture' }).click()
-  check('a manual step stops it', (await page.locator('.v-playorb').getAttribute('aria-pressed')) === 'false')
+  check('a manual step stops it', (await orb.getAttribute('aria-pressed')) === 'false')
   await sleep(3400)
   check('stopped: no further step', (await position(page)).startsWith('3 of 4'))
 
@@ -357,6 +362,71 @@ console.log('desktop, light')
   await viewer(page).getByRole('button', { name: 'Close the photo viewer' }).first().click()
   check('the caption Close button closes it', (await viewer(page).count()) === 0)
   check('no page errors', errors.length === 0, errors.join(' | '))
+  await ctx.close()
+}
+
+/* ── Dark theme ──────────────────────────────────────────────────────── */
+
+console.log('dark theme (the browser asks for dark)')
+{
+  const { page, ctx, errors } = await joined({ colorScheme: 'dark' })
+  await sendPictures(page, [
+    { w: 1920, h: 1080, type: 'image/png', hue: 210 },
+    { w: 1600, h: 1200, type: 'image/jpeg', hue: 140 },
+  ])
+  const pic = page.locator('[data-photo-key]').first()
+  await pic.waitFor()
+  await pic.click()
+  await viewer(page).waitFor()
+  await page.waitForFunction(() => document.querySelector('[data-pv-image]')?.naturalWidth > 0)
+  await settle()
+  const look = await page.evaluate(() => {
+    const win = document.querySelector('.pv-window')
+    const bar = document.querySelector('.pv-ctl')
+    const rig = bar?.querySelector('.v-wmpbar__rig')?.getBoundingClientRect()
+    const b = bar?.getBoundingClientRect()
+    return {
+      glass: win.classList.contains('v-glass--dark'),
+      client: win.querySelector('.v-glass__client').classList.contains('v-dark'),
+      stage: getComputedStyle(document.querySelector('.pv-stage')).backgroundImage,
+      wmp: bar?.classList.contains('v-wmpbar') ?? false,
+      round: document.querySelectorAll('.pv-window .v-roundbtn').length,
+      height: b?.height,
+      centred: rig && b ? Math.abs(rig.x + rig.width / 2 - (b.x + b.width / 2)) : null,
+      rigWidth: rig?.width,
+    }
+  })
+  check('dark: the darker glass and a dark client', look.glass && look.client)
+  check('dark: a dark stage', look.stage.includes('rgb(38, 49, 59)'), look.stage.slice(0, 60))
+  check('dark: the media transport bar, not the round buttons', look.wmp && look.round === 0, JSON.stringify(look))
+  check('dark: the bar is 75px plus its border, the 607px rig centred', look.height === 76 && look.rigWidth === 607 && look.centred < 1, JSON.stringify(look))
+  check('dark: the capsule holds Previous, the orb, Next', (await page.locator('.v-wmptrans button').evaluateAll((bs) => bs.map((b) => b.getAttribute('aria-label')).join(' | '))) === 'Previous picture | Play a slide show of this conversation’s pictures | Next picture')
+  await page.locator('.pv-ctl').screenshot({ path: join(SHOTS, 'viewer-bar-dark.png') })
+  await page.screenshot({ path: join(SHOTS, 'viewer-dark.png') })
+  await viewer(page).getByRole('button', { name: 'Next picture' }).click()
+  check('dark: the Next lobe steps', (await position(page)).startsWith('2 of 2'))
+  await viewer(page).getByRole('button', { name: 'Previous picture' }).click()
+  check('dark: the Previous lobe steps back', (await position(page)).startsWith('1 of 2'))
+  const orb = viewer(page).getByRole('button', { name: /slide show/ })
+  await orb.click()
+  check('dark: the orb plays', (await orb.getAttribute('aria-pressed')) === 'true')
+  await orb.click()
+  check('dark: and stops', (await orb.getAttribute('aria-pressed')) === 'false')
+  await viewer(page).getByRole('button', { name: 'Change the display size' }).click()
+  const slider = page.locator('[data-pv-slider]')
+  check('dark: the magnifier opens the slider', await slider.isVisible())
+  const pop = await page.locator('.pv-pop').boundingBox()
+  const barBox = await page.locator('.pv-ctl').boundingBox()
+  check('dark: the slider popup sits above the bar', pop && pop.y + pop.height <= barBox.y + 1, JSON.stringify({ pop, bar: barBox.y }))
+  await page.locator('.pv-ctl').screenshot({ path: join(SHOTS, 'viewer-bar-dark-zoom.png') })
+  await page.keyboard.press('Escape')
+  await viewer(page).getByRole('button', { name: 'Rotate clockwise' }).click()
+  await settle()
+  check('dark: rotate turns the picture', (await boxes(page)).transform.includes('rotate(90deg)'), (await boxes(page)).transform)
+  await page.setViewportSize({ width: 700, height: 800 })
+  await settle()
+  check('dark, 700px: too narrow for the transport, the round buttons', (await page.locator('.pv-window .v-roundbtn').count()) > 0 && (await page.locator('.v-wmpbar').count()) === 0)
+  check('dark: no page errors', errors.length === 0, errors.join(' | '))
   await ctx.close()
 }
 

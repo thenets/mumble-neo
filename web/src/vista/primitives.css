@@ -2198,6 +2198,434 @@ textarea.v-field {
   animation: v-menu-in-up var(--v-menu-in);
 }
 
+/* ════════════════════════════════════ Media transport bar (dark theme) ══ */
+
+/* After Windows Media Player 11's transport bar (ImageViewerDark; the photo
+   viewer's control bar in the dark theme): black glass, one long dark pill,
+   chrome-less embossed glyphs, separators, a glass capsule whose two lobes
+   are Previous and Next, and the blue play orb over its middle. The geometry
+   is fixed, at 1x of the WMP bar: the screen centres a 607px rig
+   (.v-wmpbar__rig) and places the buttons in it. The gradients for the lobe
+   and play glyphs come from <WmpDefs/> (icons.tsx: WmpLobeGlyph,
+   WmpPlayGlyph); a .v-wmpglyph's own glyph paints its .s strokes, .g fills
+   and .e edges in the bar's white. */
+.v-wmpbar {
+  position: relative;
+  box-sizing: content-box;
+  height: 75px;
+  flex: none;
+  border: 1px solid #000;
+  border-top: none;
+  background: linear-gradient(
+    rgb(97 104 128) 0,
+    rgb(82 89 114) 2px,
+    rgb(82 89 114) 6px,
+    rgb(75 81 103) 10px,
+    rgb(74 80 102) 17px,
+    rgb(66 73 88) 21px,
+    rgb(66 73 88) 28px,
+    rgb(60 65 84) 30.25px,
+    rgb(58 63 84) 32.25px,
+    rgb(59 64 83) 33px,
+    rgb(58 64 79) 34px,
+    rgb(59 64 77) 36.25px,
+    rgb(57 62 75) 36.75px,
+    rgb(51 57 69) 37.25px,
+    rgb(41 47 58) 37.75px,
+    rgb(29 35 45) 38.25px,
+    rgb(21 26 35) 38.75px,
+    rgb(18 20 24) 39.25px,
+    rgb(14 15 16) 39.75px,
+    rgb(14 14 15) 40.25px,
+    rgb(16 16 16) 42px,
+    rgb(16 16 16) 70px,
+    rgb(16 15 20) 74px,
+    rgb(14 15 25) 75px
+  );
+}
+
+.v-wmpbar__rig {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  width: 607px;
+  height: 75px;
+  margin-left: -303.5px;
+}
+
+/* The long dark pill the glyphs sit in: only its rim, darker above, lighter below. */
+.v-wmpbar__pill {
+  position: absolute;
+  left: 0;
+  top: 17px;
+  width: 607px;
+  height: 46.5px;
+  pointer-events: none;
+}
+
+.v-wmpbar__pill::before,
+.v-wmptrans__caps::after,
+.v-wmporb::after {
+  content: '';
+  position: absolute;
+  box-sizing: border-box;
+  pointer-events: none;
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box exclude,
+    linear-gradient(#000 0 0);
+  mask:
+    linear-gradient(#000 0 0) content-box exclude,
+    linear-gradient(#000 0 0);
+}
+
+.v-wmpbar__pill::before {
+  inset: 0;
+  padding: 1.5px;
+  border-radius: 23.25px;
+  background: linear-gradient(
+    rgb(10 14 26 / 0.56) 0,
+    rgb(10 14 26 / 0.5) 45%,
+    rgb(0 0 0 / 0.25) 52%,
+    rgb(210 215 230 / 0.13) 75%,
+    rgb(215 220 235 / 0.17) 100%
+  );
+}
+
+.v-wmpbar__sep {
+  position: absolute;
+  top: 26px;
+  width: 1.5px;
+  height: 31px;
+  background: linear-gradient(
+    rgb(20 24 34 / 0),
+    rgb(20 24 34 / 0.45) 4px,
+    rgb(20 24 34 / 0.45) 11px,
+    rgb(20 24 34 / 0.3) 12.5px,
+    rgb(46 46 50 / 0.6) 15px,
+    rgb(46 46 50 / 0.6) 26px,
+    rgb(46 46 50 / 0) 30px
+  );
+}
+
+.v-wmpbar button {
+  position: absolute;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.v-wmpbar button svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.v-wmpbar button:focus-visible {
+  outline: 1px dotted #cfe3f5;
+  outline-offset: 1px;
+}
+
+/* A chrome-less glyph: embossed white, a blue halo on hover or while open. */
+.v-wmpglyph {
+  top: 26px;
+  width: 28px;
+  height: 26px;
+  border-radius: 5px;
+}
+
+.v-wmpglyph svg {
+  filter: drop-shadow(0 1px 0.6px rgb(0 0 0 / 0.85));
+}
+
+.v-wmpglyph .g {
+  fill: #f3f5f8;
+}
+
+.v-wmpglyph .s {
+  fill: none;
+  stroke: #f3f5f8;
+}
+
+.v-wmpglyph .e {
+  stroke: #f3f5f8;
+}
+
+.v-wmpglyph:hover:not(:disabled) svg,
+.v-wmpglyph[aria-expanded='true'] svg {
+  filter: drop-shadow(0 1px 0.6px rgb(0 0 0 / 0.85)) drop-shadow(0 0 3px rgb(90 170 255 / 0.95)) drop-shadow(0 0 6px rgb(60 140 255 / 0.6));
+}
+
+.v-wmpglyph:active:not(:disabled) svg {
+  transform: translateY(0.5px);
+  filter: drop-shadow(0 0 3px rgb(60 140 255 / 0.85));
+}
+
+.v-wmpglyph:active:not(:disabled) .g {
+  fill: #c9d6ea;
+}
+
+.v-wmpglyph:active:not(:disabled) :is(.s, .e) {
+  stroke: #c9d6ea;
+}
+
+.v-wmpglyph:disabled {
+  cursor: default;
+}
+
+.v-wmpglyph:disabled svg {
+  opacity: 0.35;
+}
+
+/* The transport: the capsule, its Previous / Next lobes, the orb over the middle. */
+.v-wmptrans {
+  position: absolute;
+  top: 0;
+  width: 215px;
+  height: 75px;
+}
+
+.v-wmptrans__caps {
+  position: absolute;
+  left: 0;
+  top: 21px;
+  width: 215px;
+  height: 37px;
+  border-radius: 12px;
+  box-shadow: 0 0 0 0.5px rgb(20 24 36 / 0.35);
+  background: linear-gradient(
+    rgb(73 84 108) 0,
+    rgb(97 111 137) 1px,
+    rgb(130 145 173) 2px,
+    rgb(143 160 190) 3px,
+    rgb(139 156 187) 4px,
+    rgb(123 143 175) 5px,
+    rgb(99 119 152) 7px,
+    rgb(88 105 138) 9px,
+    rgb(82 96 128) 11px,
+    rgb(79 90 116) 13px,
+    rgb(76 82 105) 15px,
+    rgb(66 72 95) 16px,
+    rgb(34 39 61) 17px,
+    rgb(12 14 26) 18px,
+    rgb(3 3 7) 19px,
+    rgb(10 9 14) 23px,
+    rgb(6 6 7) 27px,
+    rgb(15 15 16) 32px,
+    rgb(20 20 23) 33.5px,
+    rgb(52 51 56) 35.5px,
+    rgb(27 26 31) 36.5px,
+    rgb(12 11 16 / 0) 37px
+  );
+}
+
+.v-wmptrans__caps::after {
+  inset: 1px;
+  padding: 1px;
+  border-radius: 11px;
+  background: linear-gradient(
+    rgb(170 180 215 / 0) 0,
+    rgb(170 180 215 / 0) 12%,
+    rgb(170 180 215 / 0.5) 22%,
+    rgb(150 158 185 / 0.4) 45%,
+    rgb(110 110 122 / 0.45) 55%,
+    rgb(110 110 122 / 0.4) 85%,
+    rgb(110 110 122 / 0) 100%
+  );
+}
+
+.v-wmplobe {
+  top: 21px;
+  width: 70px;
+  height: 37px;
+  border-radius: 12px;
+}
+
+.v-wmplobe--prev {
+  left: 0;
+}
+
+.v-wmplobe--next {
+  left: 145px;
+}
+
+.v-wmplobe .gf {
+  fill: url(#v-wmp-lobe);
+}
+
+.v-wmplobe svg {
+  filter: drop-shadow(0 1px 0.5px rgb(0 0 0 / 0.6));
+}
+
+.v-wmplobe:hover:not(:disabled) {
+  background: radial-gradient(ellipse 60% 70% at 50% 55%, rgb(80 160 255 / 0.35), rgb(80 160 255 / 0));
+}
+
+.v-wmplobe:hover:not(:disabled) svg {
+  filter: drop-shadow(0 0 2px rgb(120 190 255 / 0.9));
+}
+
+.v-wmplobe:hover:not(:disabled) .gf {
+  fill: url(#v-wmp-lobe-hot);
+}
+
+.v-wmplobe:active:not(:disabled) {
+  background: radial-gradient(ellipse 60% 70% at 50% 55%, rgb(30 90 200 / 0.45), rgb(30 90 200 / 0));
+}
+
+.v-wmplobe:active:not(:disabled) svg {
+  transform: translateY(0.5px);
+}
+
+.v-wmplobe:disabled {
+  cursor: default;
+}
+
+.v-wmplobe:disabled svg {
+  opacity: 0.35;
+}
+
+/* The play orb: a dark glass socket and the blue ball inside it. */
+.v-wmporb {
+  left: 73px;
+  top: 3.5px;
+  z-index: 1;
+  width: 70px;
+  height: 70px;
+  border-radius: 50%;
+  background: linear-gradient(
+    rgb(60 68 94) 0,
+    rgb(74 83 114) 6%,
+    rgb(78 88 124) 11%,
+    rgb(62 74 100) 20%,
+    rgb(56 70 105) 30%,
+    rgb(50 64 104) 38%,
+    rgb(24 34 80) 46%,
+    rgb(15 25 65) 60%,
+    rgb(8 18 50) 80%,
+    rgb(4 12 32) 100%
+  ) !important;
+  box-shadow:
+    inset 0 0 0 1.5px rgb(34 40 56 / 0.8),
+    0 0 0 0.5px rgb(30 34 44 / 0.6);
+  transition: box-shadow 0.15s;
+}
+
+.v-wmporb::after {
+  inset: -1.5px;
+  padding: 1.5px;
+  border-radius: 50%;
+  background: linear-gradient(rgb(0 0 0 / 0) 0, rgb(0 0 0 / 0) 45%, rgb(120 126 136 / 0.25) 60%, rgb(120 126 136 / 0.38) 100%);
+}
+
+.v-wmporb__ball {
+  position: absolute;
+  left: 5px;
+  top: 6.5px;
+  width: 60px;
+  height: 60px;
+  overflow: hidden;
+  border-radius: 50%;
+  background:
+    radial-gradient(
+      ellipse 80% 46% at 50% 100%,
+      rgb(156 240 255) 0,
+      rgb(156 240 255) 9%,
+      rgb(114 233 255) 18%,
+      rgb(88 213 247) 27%,
+      rgb(51 196 244) 36%,
+      rgb(36 178 244) 44%,
+      rgb(23 154 248) 51%,
+      rgb(20 130 245) 58%,
+      rgb(13 103 218) 66%,
+      rgb(5 70 180 / 0.6) 80%,
+      rgb(0 40 170 / 0) 100%
+    ),
+    linear-gradient(rgb(0 27 154) 46%, rgb(0 30 165) 70%, rgb(0 40 178) 100%);
+  box-shadow:
+    0 1.5px 1px 0.5px rgb(4 14 46 / 0.7),
+    inset 0 -2px 2px -0.5px rgb(90 150 240 / 0.5),
+    inset 0 0 2px 1px rgb(0 0 60 / 0.35);
+}
+
+.v-wmporb__ball::before,
+.v-wmporb__ball::after {
+  content: '';
+  position: absolute;
+  left: 1.5px;
+  right: 1.5px;
+  top: 1px;
+  height: 27.5px;
+}
+
+.v-wmporb__ball::before {
+  border-radius: 50% 50% 6px 6px / 100% 100% 3px 3px;
+  background: radial-gradient(
+    ellipse 28.5px 26.5px at 50% 100%,
+    rgb(40 70 196) 0,
+    rgb(56 88 206) 35%,
+    rgb(70 100 208) 50%,
+    rgb(80 104 205) 60%,
+    rgb(100 122 206) 71%,
+    rgb(116 136 210) 81%,
+    rgb(126 146 214) 90%,
+    rgb(132 152 218) 96%,
+    rgb(120 140 210) 100%
+  );
+  -webkit-mask: linear-gradient(#000 calc(100% - 2.5px), rgb(0 0 0 / 0.3));
+  mask: linear-gradient(#000 calc(100% - 2.5px), rgb(0 0 0 / 0.3));
+}
+
+.v-wmporb__ball::after {
+  border-radius: 50% 50% 3px 3px / 100% 100% 3px 3px;
+  background: radial-gradient(
+    ellipse 28.5px 26.5px at 50% 100%,
+    rgb(150 164 224 / 0) 72%,
+    rgb(150 164 224 / 0.55) 84%,
+    rgb(189 200 242 / 0.95) 94%,
+    rgb(199 211 250) 98%,
+    rgb(160 175 235 / 0.9) 100%
+  );
+  -webkit-mask: linear-gradient(#000 0, #000 25%, transparent 65%);
+  mask: linear-gradient(#000 0, #000 25%, transparent 65%);
+}
+
+.v-wmporb svg {
+  filter: drop-shadow(0 0.5px 0.6px rgb(0 20 80 / 0.55));
+}
+
+.v-wmporb:hover:not(:disabled) {
+  box-shadow:
+    inset 0 0 0 1.5px rgb(34 40 56 / 0.8),
+    0 0 0 0.5px rgb(30 34 44 / 0.6),
+    0 0 7px 2px rgb(60 150 255 / 0.8);
+}
+
+.v-wmporb:hover:not(:disabled) .v-wmporb__ball {
+  filter: brightness(1.16) saturate(1.1);
+}
+
+.v-wmporb:active:not(:disabled) .v-wmporb__ball {
+  filter: brightness(0.8) saturate(1.1);
+}
+
+.v-wmporb:active:not(:disabled) svg {
+  transform: translateY(0.5px);
+}
+
+.v-wmporb:disabled {
+  cursor: default;
+}
+
+.v-wmporb:disabled .v-wmporb__ball {
+  filter: saturate(0.4) brightness(0.7);
+}
+
 /* ═══════════════════════════════════════════════════ Reduced motion ══ */
 
 /* The OS setting and the Appearance setting (data-reduce-motion on <html>):

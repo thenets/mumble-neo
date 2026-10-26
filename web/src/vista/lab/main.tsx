@@ -11,7 +11,7 @@ import { createRoot } from 'react-dom/client'
 import '../index.css'
 import './lab.css'
 import { BusyRing, DockItem, GlassWindow, LiveBadge, Menu, SegmentedDock, Select, Wallpaper, type MenuEntry } from '..'
-import { Caret } from '../icons'
+import { Caret, WmpDefs, WmpLobeGlyph, WmpPlayGlyph } from '../icons'
 
 /* ── Icons (stroke, 16px) ─────────────────────────────────────────────── */
 
@@ -653,6 +653,34 @@ function ViewerControls() {
           </div>
         </div>
       ))}
+      <div className="v-dark lab-viewer__wmp">
+        <div className="v-wmpbar" role="toolbar" aria-label="Media transport (dark)" data-lab="wmpbar">
+          <WmpDefs />
+          <div className="v-wmpbar__rig">
+            <span className="v-wmpbar__pill" aria-hidden="true" />
+            <button className="v-wmpglyph lab-wmp__a" type="button" aria-label="Zoom">
+              <svg viewBox="0 0 56 52" aria-hidden="true">
+                <circle className="s" cx="24.5" cy="23" r="9.5" strokeWidth="6" />
+                <path className="s" d="M31.5 30l7.5 7.5" strokeWidth="7" strokeLinecap="round" />
+              </svg>
+            </button>
+            <span className="v-wmpbar__sep lab-wmp__sep" aria-hidden="true" />
+            <div className="v-wmptrans lab-wmp__trans" role="group" aria-label="Navigation">
+              <span className="v-wmptrans__caps" aria-hidden="true" />
+              <button className="v-wmplobe v-wmplobe--prev" type="button" aria-label="Previous">
+                <WmpLobeGlyph dir="prev" />
+              </button>
+              <button className="v-wmporb" type="button" aria-label="Play" aria-pressed={playing} onClick={() => setPlaying(!playing)}>
+                <span className="v-wmporb__ball" aria-hidden="true" />
+                <WmpPlayGlyph playing={playing} />
+              </button>
+              <button className="v-wmplobe v-wmplobe--next" type="button" aria-label="Next" disabled>
+                <WmpLobeGlyph dir="next" />
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
     </section>
   )
 }

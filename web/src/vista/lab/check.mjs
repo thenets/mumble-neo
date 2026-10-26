@@ -79,6 +79,27 @@ check(String(sizes.roundbtn) === '32,32' && String(sizes.playorb) === '48,48', '
 check(sizes.ctlbar?.[1] === 64 && sizes.bluebar?.[1] === 30, 'control bar is 64px tall, the blue strip 30px', { ctl: sizes.ctlbar, strip: sizes.bluebar })
 check(sizes.fontLoaded, 'Open Sans (vendored) is loaded', sizes.font)
 
+console.log('media transport bar (dark):')
+const wmp = await page.evaluate(() => {
+  const bar = document.querySelector('[data-lab=wmpbar]')
+  const r = (el) => {
+    const b = el.getBoundingClientRect()
+    return [Math.round(b.width * 2) / 2, Math.round(b.height * 2) / 2]
+  }
+  return {
+    bar: r(bar)[1],
+    rig: r(bar.querySelector('.v-wmpbar__rig')),
+    orb: r(bar.querySelector('.v-wmporb')),
+    lobe: r(bar.querySelector('.v-wmplobe')),
+    glyph: r(bar.querySelector('.v-wmpglyph')),
+    lobeFill: getComputedStyle(bar.querySelector('.v-wmplobe .gf')).fill,
+  }
+})
+check(wmp.bar === 76 && String(wmp.rig) === '607,75', 'the bar is 75px plus its border, the rig 607px', wmp)
+check(String(wmp.orb) === '70,70' && String(wmp.lobe) === '70,37' && String(wmp.glyph) === '28,26', 'orb 70px, lobes 70 × 37, glyphs 28 × 26', wmp)
+check(wmp.lobeFill.includes('v-wmp-lobe'), 'the lobe glyphs take the WmpDefs gradient', wmp.lobeFill)
+await page.locator('[data-lab=wmpbar]').screenshot({ path: `${SHOTS}/wmpbar.png` })
+
 console.log('glass leak:')
 const leak = () => page.$$eval('.v-glass__leak', (els) => els.map((e) => e.style.background || ''))
 const painted = await leak()

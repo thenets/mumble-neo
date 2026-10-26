@@ -103,3 +103,74 @@ export function CaptionGradient({ id }: { id: string }) {
     </svg>
   )
 }
+
+/**
+ * The media transport bar's gradients (.v-wmplobe and .v-wmporb glyphs):
+ * render once inside the .v-wmpbar. Coordinates are the WMP bar's own.
+ */
+export function WmpDefs() {
+  return (
+    <svg width="0" height="0" style={{ position: 'absolute' }} aria-hidden="true" focusable="false">
+      <defs>
+        <linearGradient id="v-wmp-lobe" gradientUnits="userSpaceOnUse" x1="0" y1="63" x2="0" y2="91">
+          <stop offset="0" stopColor="rgb(147,157,182)" />
+          <stop offset=".32" stopColor="rgb(144,151,173)" />
+          <stop offset=".39" stopColor="rgb(133,139,161)" />
+          <stop offset=".46" stopColor="rgb(108,113,134)" />
+          <stop offset=".54" stopColor="rgb(93,94,106)" />
+          <stop offset=".61" stopColor="rgb(88,88,92)" />
+          <stop offset="1" stopColor="rgb(92,92,96)" />
+        </linearGradient>
+        <linearGradient id="v-wmp-lobe-hot" gradientUnits="userSpaceOnUse" x1="0" y1="63" x2="0" y2="91">
+          <stop offset="0" stopColor="#f2f6ff" />
+          <stop offset=".5" stopColor="#c8d8f4" />
+          <stop offset="1" stopColor="#aec4ea" />
+        </linearGradient>
+        <linearGradient id="v-wmp-play" gradientUnits="userSpaceOnUse" x1="0" y1="50" x2="0" y2="104">
+          <stop offset="0" stopColor="rgb(222,238,255)" />
+          <stop offset=".11" stopColor="rgb(238,252,255)" />
+          <stop offset=".37" stopColor="rgb(240,250,255)" />
+          <stop offset=".5" stopColor="rgb(228,226,240)" />
+          <stop offset=".59" stopColor="rgb(214,222,242)" />
+          <stop offset=".74" stopColor="rgb(208,224,250)" />
+          <stop offset="1" stopColor="rgb(182,234,253)" />
+        </linearGradient>
+      </defs>
+    </svg>
+  )
+}
+
+/** A transport lobe's glyph: one blunt-tipped arrow, left (previous) or right (next). */
+export function WmpLobeGlyph({ dir }: { dir: 'prev' | 'next' }) {
+  return dir === 'prev' ? (
+    <svg viewBox="440 42 140 74" aria-hidden="true">
+      <path
+        className="gf"
+        d="M529 63 L506 73.5 Q504 77 506 80.5 L529 91 Z"
+      />
+    </svg>
+  ) : (
+    <svg viewBox="730 42 140 74" aria-hidden="true">
+      <path
+        className="gf"
+        d="M786 63 L809 73.5 Q811 77 809 80.5 L786 91 Z"
+      />
+    </svg>
+  )
+}
+
+/** The play orb's triangle, or its pause bars while playing. */
+export function WmpPlayGlyph({ playing }: { playing: boolean }) {
+  return (
+    <svg viewBox="586 7 140 140" aria-hidden="true">
+      {playing ? (
+        <>
+          <rect x="634" y="52" width="15" height="50" rx="3.5" fill="url(#v-wmp-play)" />
+          <rect x="663" y="52" width="15" height="50" rx="3.5" fill="url(#v-wmp-play)" />
+        </>
+      ) : (
+        <path fill="url(#v-wmp-play)" d="M642.5 49.3 L682 70.6 Q690 77 682 83.4 L642.5 104.7 Q638 107 638 102 L638 52 Q638 47 642.5 49.3 Z" />
+      )}
+    </svg>
+  )
+}

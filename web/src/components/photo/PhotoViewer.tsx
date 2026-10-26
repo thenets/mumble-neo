@@ -29,12 +29,13 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { createPortal } from 'react-dom'
 import { selfUser, useApp } from '../../state/app'
 import { closePhoto, showPhoto, usePhoto, type PhotoViewerState } from '../../state/photo'
-import { BusyRing, GlassWindow, Menu, type MenuEntry } from '../../vista'
+import { BusyRing, GlassWindow, Menu, WmpDefs, WmpLobeGlyph, WmpPlayGlyph, type MenuEntry } from '../../vista'
+import { useTheme } from '../../settings/theme'
 import { useBlob } from '../Avatar'
 import { useNarrow } from '../Drawer'
 import { focusables } from '../Modal'
 import { toastError } from '../Toast'
-import { PhotoGlyph, PlayGlyph, type PhotoGlyphName } from './photoIcons'
+import { PhotoGlyph, PlayGlyph, WmpGlyph, type PhotoGlyphName } from './photoIcons'
 import {
   conversationPhotos,
   dimensionsLabel,
@@ -67,6 +68,8 @@ import './photo.css'
 
 /** The phone layout's width (PhoneWorkspace.tsx PHONE_MAX). */
 const PHONE_MAX = 639
+/** The narrowest viewport whose viewer window holds the transport bar's 607px rig. */
+const WMP_MIN = 719
 const FLASH_MS = 1200
 const STATUS_MS = 2200
 
@@ -86,6 +89,9 @@ function PhotoViewer({ state }: { state: PhotoViewerState }) {
   const photos = useMemo(() => conversationPhotos(lines), [lines])
   const cur = photos.find((p) => p.key === state.key) ?? null
   const phone = useNarrow(PHONE_MAX)
+  // The dark theme's media transport bar needs a 607px rig: below this, the round buttons.
+  const roomy = !useNarrow(WMP_MIN)
+  const wmp = useTheme() === 'dark' && roomy
 
   const hostRef = useRef<HTMLDivElement>(null)
   const stageRef = useRef<HTMLDivElement>(null)
@@ -348,6 +354,48 @@ function PhotoViewer({ state }: { state: PhotoViewerState }) {
   const title = `${name} - Mumble Neo Photo Viewer`
   const showImage = isImage && natural !== null && stage.w > 0
 
+  // The control bar's buttons, the same in both bars: the round buttons
+  // (light theme, and the phone) and the media transport bar (dark theme,
+  // ImageViewerDark, where there is room for its 607px rig).
+  const playLabel = playing ? 'Stop the slide show' : 'Play a slide show of this conversation’s pictures'
+  const zoomButton = {
+    'aria-label': 'Change the display size',
+    title: 'Change the display size',
+    'aria-haspopup': true,
+    'aria-expanded': zoomOpen,
+    disabled: !natural,
+    onClick: () => setZoomOpen((v) => !v),
+  } as const
+  const fitButton = { 'aria-label': fitLabel, title: fitLabel, disabled: !natural, onClick: () => update((v) => toggleFit(v, img, stage)) }
+  const prevButton = { 'aria-label': 'Previous picture', title: 'Previous (Left arrow)', disabled: !many, onClick: () => go(-1) }
+  const nextButton = { 'aria-label': 'Next picture', title: 'Next (Right arrow)', disabled: !many, onClick: () => go(1) }
+  const playButton = { 'aria-label': playLabel, title: playLabel, 'aria-pressed': playing, disabled: !many, onClick: () => setPlaying((v) => !v) }
+  const rotlButton = { 'aria-label': 'Rotate counterclockwise', title: 'Rotate counterclockwise', disabled: !natural, onClick: () => update((v) => rotate(v, -1)) }
+  const rotrButton = { 'aria-label': 'Rotate clockwise', title: 'Rotate clockwise', disabled: !natural, onClick: () => update((v) => rotate(v, 1)) }
+  const saveButton = { 'aria-label': 'Save a copy', title: 'Save a copy', disabled: !loaded, onClick: save }
+  const zoomPop = zoomOpen ? (
+    <div className="v-popup pv-pop" role="group" aria-label="Display size">
+      <span className="pv-pop__value">{zoomLabel(view, img, stage)}</span>
+      <input
+        className="v-range v-range--vertical"
+        type="range"
+        min={ZOOM_MIN * 100}
+        max={ZOOM_MAX * 100}
+        step={5}
+        value={Math.min(ZOOM_MAX * 100, Math.max(ZOOM_MIN * 100, pct))}
+        aria-label="Display size, percent"
+        aria-valuetext={`${pct}%`}
+        data-pv-slider=""
+        autoFocus
+        onChange={(e) => {
+          const z = Number(e.currentTarget.value) / 100
+          update((v) => zoomTo(v, z, img, stage))
+        }}
+      />
+      <span className="pv-pop__min">10%</span>
+    </div>
+  ) : null
+
   return createPortal(
     <div className="pv-host" ref={hostRef} onKeyDown={onRootKey}>
       <GlassWindow
@@ -449,85 +497,83 @@ function PhotoViewer({ state }: { state: PhotoViewerState }) {
           {info && cur ? <InfoPane photo={cur} name={name} natural={natural} size={loaded?.size} mime={loaded?.type} onLocate={() => close(true)} /> : null}
         </div>
 
-        <div className="v-ctlbar pv-ctl" role="toolbar" aria-label="Viewer controls">
-          <div className="pv-zoom" ref={zoomWrap}>
-            <button
-              ref={zoomBtn}
-              className="v-roundbtn"
-              type="button"
-              aria-label="Change the display size"
-              title="Change the display size"
-              aria-haspopup="true"
-              aria-expanded={zoomOpen}
-              disabled={!natural}
-              onClick={() => setZoomOpen((v) => !v)}
-            >
-              <PhotoGlyph name="zoom" />
-            </button>
-            {zoomOpen ? (
-              <div className="v-popup pv-pop" role="group" aria-label="Display size">
-                <span className="pv-pop__value">{zoomLabel(view, img, stage)}</span>
-                <input
-                  className="v-range v-range--vertical"
-                  type="range"
-                  min={ZOOM_MIN * 100}
-                  max={ZOOM_MAX * 100}
-                  step={5}
-                  value={Math.min(ZOOM_MAX * 100, Math.max(ZOOM_MIN * 100, pct))}
-                  aria-label="Display size, percent"
-                  aria-valuetext={`${pct}%`}
-                  data-pv-slider=""
-                  autoFocus
-                  onChange={(e) => {
-                    const z = Number(e.currentTarget.value) / 100
-                    update((v) => zoomTo(v, z, img, stage))
-                  }}
-                />
-                <span className="pv-pop__min">10%</span>
+        {wmp ? (
+          <div className="v-wmpbar pv-ctl pv-wmp" role="toolbar" aria-label="Viewer controls">
+            <WmpDefs />
+            <div className="v-wmpbar__rig">
+              <span className="v-wmpbar__pill" aria-hidden="true" />
+              <div className="pv-wmp__zoom" ref={zoomWrap}>
+                <button ref={zoomBtn} className="v-wmpglyph" type="button" {...zoomButton}>
+                  <WmpGlyph name="zoom" />
+                </button>
+                {zoomPop}
               </div>
-            ) : null}
+              <button className="v-wmpglyph pv-wmp__fit" type="button" {...fitButton}>
+                <WmpGlyph name={fitted ? 'fit' : 'actual'} />
+              </button>
+              <span className="v-wmpbar__sep pv-wmp__sep1" aria-hidden="true" />
+              <div className="v-wmptrans pv-wmp__trans" role="group" aria-label="Picture navigation">
+                <span className="v-wmptrans__caps" aria-hidden="true" />
+                <button className="v-wmplobe v-wmplobe--prev" type="button" {...prevButton}>
+                  <WmpLobeGlyph dir="prev" />
+                </button>
+                <button className="v-wmporb" type="button" {...playButton}>
+                  <span className="v-wmporb__ball" aria-hidden="true" />
+                  <WmpPlayGlyph playing={playing} />
+                </button>
+                <button className="v-wmplobe v-wmplobe--next" type="button" {...nextButton}>
+                  <WmpLobeGlyph dir="next" />
+                </button>
+              </div>
+              <button className="v-wmpglyph pv-wmp__rotl" type="button" {...rotlButton}>
+                <WmpGlyph name="rotl" />
+              </button>
+              <button className="v-wmpglyph pv-wmp__rotr" type="button" {...rotrButton}>
+                <WmpGlyph name="rotr" />
+              </button>
+              <span className="v-wmpbar__sep pv-wmp__sep2" aria-hidden="true" />
+              <button className="v-wmpglyph pv-wmp__save" type="button" {...saveButton}>
+                <WmpGlyph name="save" />
+              </button>
+            </div>
           </div>
-          <button
-            className="v-roundbtn"
-            type="button"
-            aria-label={fitLabel}
-            title={fitLabel}
-            disabled={!natural}
-            onClick={() => update((v) => toggleFit(v, img, stage))}
-          >
-            <PhotoGlyph name={fitted ? 'fit' : 'actual'} />
-          </button>
-          <span className="v-ctlbar__sep" aria-hidden="true" />
-          <RoundButton glyph="prev" label="Previous picture" title="Previous (Left arrow)" disabled={!many} onClick={() => go(-1)} />
-          <button
-            className="v-playorb"
-            type="button"
-            aria-label={playing ? 'Stop the slide show' : 'Play a slide show of this conversation’s pictures'}
-            title={playing ? 'Stop the slide show' : 'Play a slide show of this conversation’s pictures'}
-            aria-pressed={playing}
-            disabled={!many}
-            onClick={() => setPlaying((v) => !v)}
-          >
-            <PlayGlyph playing={playing} />
-          </button>
-          <RoundButton glyph="next" label="Next picture" title="Next (Right arrow)" disabled={!many} onClick={() => go(1)} />
-          <span className="v-ctlbar__sep" aria-hidden="true" />
-          <RoundButton glyph="rotl" label="Rotate counterclockwise" disabled={!natural} onClick={() => update((v) => rotate(v, -1))} />
-          <RoundButton glyph="rotr" label="Rotate clockwise" disabled={!natural} onClick={() => update((v) => rotate(v, 1))} />
-          <span className="v-ctlbar__sep" aria-hidden="true" />
-          <RoundButton glyph="save" label="Save a copy" disabled={!loaded} onClick={save} />
-        </div>
+        ) : (
+          <div className="v-ctlbar pv-ctl" role="toolbar" aria-label="Viewer controls">
+            <div className="pv-zoom" ref={zoomWrap}>
+              <button ref={zoomBtn} className="v-roundbtn" type="button" {...zoomButton}>
+                <PhotoGlyph name="zoom" />
+              </button>
+              {zoomPop}
+            </div>
+            <button className="v-roundbtn" type="button" {...fitButton}>
+              <PhotoGlyph name={fitted ? 'fit' : 'actual'} />
+            </button>
+            <span className="v-ctlbar__sep" aria-hidden="true" />
+            <button className="v-roundbtn" type="button" {...prevButton}>
+              <PhotoGlyph name="prev" />
+            </button>
+            <button className="v-playorb" type="button" {...playButton}>
+              <PlayGlyph playing={playing} />
+            </button>
+            <button className="v-roundbtn" type="button" {...nextButton}>
+              <PhotoGlyph name="next" />
+            </button>
+            <span className="v-ctlbar__sep" aria-hidden="true" />
+            <button className="v-roundbtn" type="button" {...rotlButton}>
+              <PhotoGlyph name="rotl" />
+            </button>
+            <button className="v-roundbtn" type="button" {...rotrButton}>
+              <PhotoGlyph name="rotr" />
+            </button>
+            <span className="v-ctlbar__sep" aria-hidden="true" />
+            <button className="v-roundbtn" type="button" {...saveButton}>
+              <PhotoGlyph name="save" />
+            </button>
+          </div>
+        )}
       </GlassWindow>
     </div>,
     document.body,
-  )
-}
-
-function RoundButton({ glyph, label, title, disabled, onClick }: { glyph: PhotoGlyphName; label: string; title?: string; disabled?: boolean; onClick: () => void }) {
-  return (
-    <button className="v-roundbtn" type="button" aria-label={label} title={title ?? label} disabled={disabled} onClick={onClick}>
-      <PhotoGlyph name={glyph} />
-    </button>
   )
 }
 

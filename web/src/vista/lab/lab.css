@@ -406,3 +406,20 @@ body {
   align-items: center;
   gap: 6px;
 }
+
+/* The dark theme's media transport bar, under the two viewer panes. */
+.lab-viewer__wmp {
+  grid-column: 1 / -1;
+}
+
+.lab-wmp__a {
+  left: 90px;
+}
+
+.lab-wmp__sep {
+  left: 145.5px;
+}
+
+.lab-wmp__trans {
+  left: 195.5px;
+}

@@ -168,6 +168,7 @@ for their white text.
 | `.v-speak` (+`.is-speaking` / `data-speaking="true"`) | Speaking ring on a tile: green border + glow, .25s in, .6s out. Override the glow with `--v-speak-ring` (your own 52px tile uses `0 0 10px rgb(59 165 93 / .85)`). Green means speaking only. |
 | `.v-live`, `.v-live-corner` (+`--lg`) | Use `<LiveBadge>`. |
 | `.v-orb` (+`--on`, `--away`, `--busy`, `--voice` + `.is-speaking`) | Status dots; `--voice` fades grey→green with the speaking timing. |
+| `.v-wmpbar` (+`__rig`, `__pill`, `__sep`), `.v-wmpglyph`, `.v-wmptrans` (+`__caps`), `.v-wmplobe` (+`--prev`, `--next`), `.v-wmporb` (+`__ball`) | The dark theme's media transport bar (ImageViewerDark, after Windows Media Player 11): a 75px black glass bar (+1px border), a centred 607px rig (`__rig`, the screen places the buttons in it), the long pill, chrome-less embossed glyph buttons (their SVG paints `.s` strokes, `.g` fills, `.e` edges), separators, the glass capsule whose lobes are Previous / Next (one arrow each), and the blue play orb over it. Render `<WmpDefs/>` once inside the bar; `WmpLobeGlyph`, `WmpPlayGlyph` draw the lobe and orb glyphs. Crisp: no blur filters, only glows. |
 | `.v-sr-only` | Visually hidden text. |
 
 Reduced motion: every `v-*` animation and transition stops under
