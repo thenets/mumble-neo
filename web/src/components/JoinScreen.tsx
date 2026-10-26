@@ -15,9 +15,13 @@
 // While the page joins again by itself on load (auto, state/autoJoin.ts) both
 // show only "Connecting to <server> as <name>…", the step and Cancel
 // (.join-auto); the form, its state kept, comes back if that fails.
+// The advanced options are one field, "Admin token or account link code"
+// (#admin-token): joinCode.ts tells a link code from an admin token.
+// Cancel stops a join in progress; with nothing in progress it puts the form
+// back as it opened (there is nothing to go back to from here).
 // The fixed ids (#display-name, #server-address, #server-password,
-// #admin-token, #link-code, #join-error-<field>) are what the browser suites
-// drive; only one layout is mounted at a time.
+// #admin-token, #join-error-<field>) are what the browser suites drive; only
+// one layout is mounted at a time.
 
 import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { ConnectionStatus, ConnectOptions } from '../contracts/engine'
@@ -28,6 +32,7 @@ import { leave } from '../state/joinMemory'
 import { BusyRing, GlassWindow } from '../vista'
 import { useNarrow } from './Drawer'
 import { EncryptionSheet, EncryptionWindow, ShieldIcon } from './EncryptionDetails'
+import { classifyJoinCode } from './joinCode'
 
 interface Props {
   status: ConnectionStatus
@@ -114,8 +119,7 @@ export function JoinScreen(props: Props) {
   const [address, setAddress] = useState(initialAddress)
   const [password, setPassword] = useState(() => (rememberPassword ? passwordFor(initialAddress) : ''))
   const [showPassword, setShowPassword] = useState(false)
-  const [adminToken, setAdminToken] = useState('')
-  const [linkCode, setLinkCode] = useState('')
+  const [code, setCode] = useState('')
   const [advanced, setAdvanced] = useState(false)
   const [details, setDetails] = useState(false)
   const refs = {
@@ -167,8 +171,7 @@ export function JoinScreen(props: Props) {
     const options: ConnectOptions = { name: name.trim() }
     if (address.trim()) options.address = address.trim()
     if (password) options.password = password
-    if (adminToken.trim()) options.adminToken = adminToken.trim()
-    if (linkCode.trim()) options.linkCode = linkCode.trim()
+    Object.assign(options, classifyJoinCode(code))
     onJoin(options)
   }
 
@@ -319,32 +322,14 @@ export function JoinScreen(props: Props) {
     <div id="join-advanced" className={`${phone ? 'join-pstack' : 'join-grid'} join-advanced v-reveal`}>
       {row(
         'admin-token',
-        'Admin bootstrap token',
-        <input
-          id="admin-token"
-          className={input}
-          value={adminToken}
-          onChange={(e) => setAdminToken(e.target.value)}
-          placeholder="Paste the token from the server log"
-          autoComplete="off"
-          autoCapitalize="none"
-          autoCorrect="off"
-          spellCheck={false}
-          enterKeyHint="go"
-          disabled={busy}
-        />,
-        <p className="join-hint">Printed once in the server log on first start. The first identity to present it becomes admin.</p>,
-      )}
-      {row(
-        'link-code',
-        'Account link code',
+        'Admin token or account link code',
         <input
           ref={refs.linkCode}
-          id="link-code"
+          id="admin-token"
           className={input}
-          value={linkCode}
-          onChange={(e) => setLinkCode(e.target.value)}
-          placeholder="Paste a link code"
+          value={code}
+          onChange={(e) => setCode(e.target.value)}
+          placeholder="Paste a token or a link code"
           autoComplete="off"
           autoCapitalize="none"
           autoCorrect="off"
@@ -353,10 +338,7 @@ export function JoinScreen(props: Props) {
           disabled={busy}
           {...invalid('linkCode')}
         />,
-        <>
-          {fieldError('linkCode')}
-          <p className="join-hint">From another browser of yours (Identity, “Link a browser”), to sign this one in to the same account.</p>
-        </>,
+        fieldError('linkCode'),
       )}
     </div>
   ) : null
@@ -389,6 +371,18 @@ export function JoinScreen(props: Props) {
   const cancel = () => {
     if (engine) leave(engine)
     onCancel?.()
+  }
+
+  // Cancel with nothing in progress: the form as it opened.
+  const reset = () => {
+    setName(initialName)
+    setAddress(initialAddress)
+    setPassword(rememberPassword ? passwordFor(initialAddress) : '')
+    setShowPassword(false)
+    setCode('')
+    setAdvanced(false)
+    setDetails(false)
+    refs.name.current?.focus()
   }
 
   if (auto) {
@@ -535,7 +529,7 @@ export function JoinScreen(props: Props) {
             <button className="v-btn v-btn--default" type="submit" disabled={busy || !canSubmit}>
               Connect
             </button>
-            <button className="v-btn" type="button" disabled={!busy} onClick={cancel}>
+            <button className="v-btn" type="button" onClick={busy ? cancel : reset}>
               Cancel
             </button>
           </div>

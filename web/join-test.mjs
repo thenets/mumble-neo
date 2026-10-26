@@ -5,7 +5,9 @@
  *   2. ?address= prefills the address field.
  *   3. A join nothing answers (127.0.0.1:1) shows why (.join-error under the
  *      address) and gives the form back, Connect enabled, to correct and retry.
- *   4. A name somebody else is using is refused under the name field.
+ *   4. A name somebody else is using is refused under the name field. The
+ *      one advanced field sends a link code as one (an unknown code is
+ *      refused under it), and Cancel with nothing in progress resets the form.
  *   5. With run.sh's server control: the server is restarted behind a
  *      password; a wrong password is refused under the password field, the
  *      form works again, and the right password gets in.
@@ -182,6 +184,28 @@ async function main() {
     h.check('…and Connect is usable again', await formUsable(second.page))
     await first.close()
     await second.close()
+  }
+
+  // 4b. The one advanced field takes a link code too: the server answers it as
+  //     one (unknown code, under that field). Cancel, idle, puts the form back.
+  {
+    const p = await h.open({ name: 'linkcode' })
+    const initialName = await p.page.inputValue('#display-name')
+    await fillJoin(p.page, { name: `link${RUN}` })
+    await p.page.click('#join-advanced-toggle')
+    h.check('the advanced options are one field for an admin token or a link code', (await p.page.getByLabel(/Admin token or account link code/).count()) === 1)
+    await p.page.fill('#admin-token', 'ABCDE-FGH23')
+    await p.page.click('button[type=submit]')
+    const err = await errorText(p.page)
+    h.check('a pasted link code is sent as one (unknown code refused)', /code/i.test(err ?? ''), JSON.stringify(err))
+    h.check('…under that field', (await p.page.locator('#join-error-linkCode').count()) === 1)
+    const cancel = p.page.locator('.join-foot button', { hasText: 'Cancel' })
+    if ((await cancel.count()) === 1) {
+      h.check('Cancel is enabled with nothing in progress', await cancel.isEnabled())
+      await cancel.click()
+      h.check('…and puts the form back as it opened', (await p.page.inputValue('#display-name')) === initialName && (await p.page.locator('#admin-token').count()) === 0)
+    }
+    await p.close()
   }
 
   // 6.
