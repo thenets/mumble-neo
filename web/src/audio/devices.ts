@@ -1,6 +1,7 @@
 // Microphone and speaker devices (main thread only).
 
 import type { CaptureConfig, DeviceSettings } from '../contracts/engine'
+import { micProblem } from './micModel'
 
 export interface MicrophoneOptions {
   /** '' or absent: the system default. */
@@ -57,9 +58,21 @@ export function microphoneOptions(
   return o
 }
 
-/** Open the microphone. Rejects with the browser's NotAllowedError/NotFoundError/... */
+/**
+ * Open the microphone. Rejects with the browser's NotAllowedError/NotFoundError/...
+ * A chosen device that is not found opens the default instead: it may be
+ * unplugged, and Safari and Brave give every device a new id each session,
+ * so a choice saved earlier stops matching the very same microphone.
+ */
 export async function openMicrophone(o: MicrophoneOptions = {}): Promise<MediaStream> {
-  return navigator.mediaDevices.getUserMedia({ audio: microphoneConstraints(o), video: false })
+  const open = (o: MicrophoneOptions) => navigator.mediaDevices.getUserMedia({ audio: microphoneConstraints(o), video: false })
+  try {
+    return await open(o)
+  } catch (e) {
+    if (!o.deviceId || micProblem(e) !== 'no-device') throw e
+    const { deviceId: _, ...rest } = o
+    return open(rest)
+  }
 }
 
 /** Switch AGC, noise suppression and echo cancellation on the live track without reopening the device. */
