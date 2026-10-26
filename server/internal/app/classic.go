@@ -21,7 +21,7 @@ import (
 // -tls-cert files or ACME, never the rotating QUIC certificate, which a
 // Mumble client would have to accept again every few days.
 // -mumble-classic-tls-cert replaces it on the classic port alone.
-func newClassicGateway(ctx context.Context, cfg config.Config, backend Backend, tcpCerts certs.Source, users func() int, log *slog.Logger, ro RunOptions) (*bridge.Gateway, error) {
+func newClassicGateway(ctx context.Context, cfg config.Config, live func() *config.Config, backend Backend, tcpCerts certs.Source, users func() int, log *slog.Logger, ro RunOptions) (*bridge.Gateway, error) {
 	getCert := tcpCerts.GetCertificate
 	if cfg.ClassicTLSCert != "" {
 		fsrc, err := certs.NewFileSource(cfg.ClassicTLSCert, cfg.ClassicTLSKey)
@@ -57,7 +57,11 @@ func newClassicGateway(ctx context.Context, cfg config.Config, backend Backend, 
 		Users:             users,
 		MaxUsers:          cfg.MaxUsers,
 		MaxBandwidth:      cfg.MaxBandwidth,
-		Logger:            log,
+		Limits: func() (uint32, uint32) {
+			c := live()
+			return c.MaxUsers, c.MaxBandwidth
+		},
+		Logger: log,
 	}
 	if ro.Classic != nil {
 		ro.Classic(&opts)

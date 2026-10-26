@@ -148,6 +148,13 @@ func (s *State) apply(sm *pb.ServerMessage) (violation string) {
 		s.Hello = m.ServerHello
 	case *pb.ServerMessage_ServerConfig:
 		s.Config = m.ServerConfig
+		// Re-sent after ServerConfigSet: a new welcome text replaces the
+		// one ServerSync carried.
+		if w := m.ServerConfig.WelcomeText; w != nil && s.Sync != nil {
+			sync := proto.Clone(s.Sync).(*pb.ServerSync)
+			sync.WelcomeText = *w
+			s.Sync = sync
+		}
 	case *pb.ServerMessage_ServerSync:
 		if s.Synced {
 			return join(violation, "second ServerSync")

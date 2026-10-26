@@ -88,6 +88,9 @@ message ClientMessage {
     // Remove a key from a registered account.
     KeyRemove key_remove = 55;
 
+    // Change or reset server-wide settings (admin: Write in root). Reply: Result.
+    ServerConfigSet server_config_set = 60;
+
     // Ask for another user's connection statistics; replied to with UserStats.
     UserStatsGet user_stats_get = 70;
     // Send opaque plugin data to other users.
@@ -124,7 +127,9 @@ message ServerMessage {
     ServerHello server_hello = 10;
     // Authentication failed; the session is closed right after (close code 100 + reason).
     Reject reject = 11;
-    // Server limits and suggestions. First message of the snapshot; may be re-sent later.
+    // Server limits and suggestions. First message of the snapshot; re-sent
+    // to everyone, complete, whenever an admin changes a setting
+    // (ServerConfigSet).
     ServerConfig server_config = 12;
     // Ends the initial snapshot.
     ServerSync server_sync = 13;
@@ -352,6 +357,13 @@ message ServerConfig {
   bool registered_only = 19;
   // Screen sharing limits. Unset or enabled=false: the server relays no shares.
   ScreenShareConfig screen_share = 20;
+  // The new welcome text (Markdown subset). Set only on a ServerConfig
+  // re-sent after ServerConfigSet changed or reset it; never in the
+  // snapshot, where ServerSync.welcome_text carries it.
+  optional string welcome_text = 21;
+  // On a re-sent ServerConfig: the session whose ServerConfigSet caused it
+  // (0 in the snapshot).
+  uint32 actor = 22;
 }
 
 // ScreenShareConfig carries the server's screen sharing limits.
@@ -796,6 +808,54 @@ message QueryUsersResult {
   repeated uint32 ids = 1;
   // Corresponding names.
   repeated string names = 2;
+}
+
+// ---------------------------------------------------------------------------
+// Server settings
+// ---------------------------------------------------------------------------
+
+// ServerConfigSet changes server-wide settings while the server runs. Needs
+// Write in the root channel (what the web client calls admin); a classic
+// Mumble client behind the bridge may not. Every value set is stored and
+// wins over the server's flag for it, across restarts. Unset fields are
+// unchanged. A field named in reset_fields goes back to the flag's value
+// and is no longer stored. An out-of-range value is CODE_INVALID_ARGUMENT
+// with a message naming the field, and nothing is applied. On success
+// every session gets the new ServerConfig (with welcome_text when it
+// changed) before the requester's Result. Reply: Result.
+message ServerConfigSet {
+  // Display name: 1 to 128 bytes, not only white space.
+  optional string server_name = 1;
+  // Concurrent users, 1 to 100000. Sessions already admitted stay.
+  optional uint32 max_users = 2;
+  // Refuse unregistered identities at join (sessions already admitted stay).
+  optional bool registered_only = 3;
+  // Voice bandwidth per user, bits per second, 8000 to 1000000.
+  optional uint32 max_bandwidth = 4;
+  // Whether clients may record.
+  optional bool allow_recording = 5;
+  // Relay screen shares (ScreenShareConfig.enabled; the other share limits
+  // stay as configured). Turning it off ends every live share.
+  optional bool screen_share_enabled = 6;
+  // TextMessage length in bytes, 1 to 200000.
+  optional uint32 text_message_length = 7;
+  // ATTACHMENT blob size in bytes, up to 256 MiB.
+  optional uint32 max_attachment_bytes = 8;
+  // AVATAR blob size in bytes, up to 16 MiB.
+  optional uint32 max_avatar_bytes = 9;
+  // Text messages per second per user (token bucket rate), 0 to 1000.
+  optional uint32 message_limit = 10;
+  // Text message burst per user, 1 to 10000.
+  optional uint32 message_burst = 11;
+  // Maximum channel depth below root, 1 to 1000. Deeper existing channels stay.
+  optional uint32 channel_nesting_limit = 12;
+  // Welcome text (Markdown subset), at most max_comment_length bytes; ""
+  // means none. Wins over -welcome-text and -welcome-text-file.
+  optional string welcome_text = 13;
+  // Settings to put back to their flag value, by the field names above
+  // (e.g. "max_users"). An unknown name, or a field both set and reset, is
+  // CODE_INVALID_ARGUMENT.
+  repeated string reset_fields = 14;
 }
 
 // ---------------------------------------------------------------------------

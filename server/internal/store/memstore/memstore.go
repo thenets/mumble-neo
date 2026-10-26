@@ -163,6 +163,21 @@ func (s *Store) DeleteConfigValue(_ context.Context, key string) error {
 	return nil
 }
 
+// UpdateConfigValues implements store.Store.
+func (s *Store) UpdateConfigValues(_ context.Context, set map[string]string, remove []string) error {
+	if err := s.lock(); err != nil {
+		return err
+	}
+	defer s.mu.Unlock()
+	for _, k := range remove {
+		delete(s.config, k)
+	}
+	for k, v := range set {
+		s.config[k] = v
+	}
+	return nil
+}
+
 // Channels implements store.Store.
 func (s *Store) Channels(context.Context) ([]model.Channel, error) {
 	if err := s.lock(); err != nil {

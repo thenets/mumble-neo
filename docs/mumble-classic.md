@@ -128,7 +128,11 @@ are dropped.
   a classic client silent for 30 s on TCP (murmur's default) is dropped; the
   bridge keeps its neo session alive by itself.
 - The channel tree with links, users with their state, the welcome text,
-  permissions (PermissionQuery), server limits; every change live.
+  permissions (PermissionQuery), server limits; every change live. When an
+  admin changes a server setting from the web client, the classic client
+  gets a new ServerConfig (message length, user limit, recording,
+  bandwidth, and the welcome text, which it shows); the server name has
+  no classic equivalent. Classic clients cannot change settings.
 - Voice both ways over UDP or the TCP tunnel; whispers and shouts
   (VoiceTarget: sessions, channels, links, children, groups), listening to
   channels, server loopback.

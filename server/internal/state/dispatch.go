@@ -100,6 +100,10 @@ func (a *Actor) dispatch(c *client, m *pb.ClientMessage) {
 	case *pb.ClientMessage_KeyRemove:
 		st = a.handleKeyRemove(k, msg.KeyRemove)
 
+	// handle_settings.go
+	case *pb.ClientMessage_ServerConfigSet:
+		st = a.handleServerConfigSet(k, msg.ServerConfigSet)
+
 	// handle_plugin.go
 	case *pb.ClientMessage_PluginData:
 		st = a.handlePluginData(k, msg.PluginData)

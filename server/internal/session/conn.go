@@ -114,7 +114,8 @@ type conn struct {
 	session  atomic.Uint32
 	maxDgram atomic.Int64
 	// screenShare: Hello.capabilities had screen-share-v1, so the
-	// session's 0x04 streams and type-2 datagrams are accepted.
+	// session's 0x04 streams and type-2 datagrams are accepted while the
+	// server relays shares (shareOn).
 	screenShare atomic.Bool
 	videoUp     chan struct{} // open 0x04 streams (wire.MaxVideoUpStreams)
 
@@ -141,7 +142,7 @@ func newConn(m *Manager, s transport.Session) *conn {
 		wdone:    make(chan struct{}),
 		blobs:    make(chan struct{}, wire.MaxBlobStreams),
 		videoUp:  make(chan struct{}, wire.MaxVideoUpStreams),
-		upQ:      newUploadQuota(m.cfg),
+		upQ:      newUploadQuota(m.Config()),
 		fbQ:      make(chan []byte, fallbackQueue),
 	}
 	c.logp.Store(m.log.With("remote", s.RemoteAddr().String()))
@@ -367,7 +368,7 @@ func (c *conn) handshake(r *wire.Reader, start time.Time) (model.SessionID, *pb.
 		n = wire.MaxVoiceDatagram
 	}
 	c.maxDgram.Store(n)
-	c.screenShare.Store(c.m.cfg.ScreenShare && slices.Contains(hello.Capabilities, wire.CapScreenShare))
+	c.screenShare.Store(slices.Contains(hello.Capabilities, wire.CapScreenShare))
 
 	challenge := make([]byte, identity.ChallengeSize)
 	_, _ = rand.Read(challenge)
@@ -376,7 +377,7 @@ func (c *conn) handshake(r *wire.Reader, start time.Time) (model.SessionID, *pb.
 		ServerVersion:    c.m.opts.Version,
 		Challenge:        challenge,
 		ServerId:         c.m.serverID,
-		PasswordRequired: c.m.cfg.ServerPassword != "",
+		PasswordRequired: c.m.Config().ServerPassword != "",
 	}}}
 	frame, err := wire.EncodeFrame(sh)
 	if err != nil || !c.Send(frame) {
@@ -467,7 +468,7 @@ func (c *conn) handshake(r *wire.Reader, start time.Time) (model.SessionID, *pb.
 
 // readControl reads requests until the stream ends; it returns why.
 func (c *conn) readControl(r *wire.Reader, sess model.SessionID) (pb.RemoveReason, string) {
-	cfg := c.m.cfg
+	cfg := c.m.Config()
 	text := ratelimit.New(float64(cfg.MessageLimit), int(cfg.MessageBurst))
 	plugin := ratelimit.New(float64(cfg.PluginMessageLimit), int(cfg.PluginMessageBurst))
 	flood := ratelimit.New(controlRate, controlBurst)
@@ -515,6 +516,12 @@ func (c *conn) readControl(r *wire.Reader, sess model.SessionID) (pb.RemoveReaso
 			*pb.ClientMessage_ScreenShareStop, *pb.ClientMessage_ScreenShareWatch:
 			b = shares
 		case *pb.ClientMessage_Text:
+			// An admin may change the text limits while we run
+			// (ServerConfigSet): the bucket keeps its tokens.
+			if cur := c.m.Config(); cur != cfg {
+				cfg = cur
+				text.SetLimit(now, float64(cfg.MessageLimit), int(cfg.MessageBurst))
+			}
 			b = text
 		case *pb.ClientMessage_PluginData:
 			b = plugin
@@ -575,7 +582,7 @@ func (c *conn) readDatagrams(sess model.SessionID) {
 			c.vstats.datagram(b, time.Now())
 			c.tap(sess, b, c.m.router.Route(sess, b))
 		case wire.TypeShareAudio:
-			if c.screenShare.Load() {
+			if c.shareOn() {
 				c.tap(sess, b, c.m.video.RouteShareAudio(sess, b))
 			}
 		}
@@ -586,7 +593,7 @@ func (c *conn) readDatagrams(sess model.SessionID) {
 // voice to the router, share audio to the video relay.
 func (c *conn) routeBody(sess model.SessionID, body []byte) {
 	if body[0]>>4 == wire.TypeShareAudio {
-		if c.screenShare.Load() {
+		if c.shareOn() {
 			c.tap(sess, body, c.m.video.RouteShareAudio(sess, body))
 		}
 		return
@@ -603,11 +610,15 @@ func (c *conn) tap(sess model.SessionID, body []byte, err error) {
 	}
 }
 
+// shareOn: the session may send screen share video and audio (it has the
+// capability and the server relays shares; an admin may turn that off).
+func (c *conn) shareOn() bool { return c.screenShare.Load() && c.m.Config().ScreenShare }
+
 // serveVideoUp hands a 0x04 stream to the relay: refused (0x13) without
 // the capability or with screen sharing off, refused (StreamCodeRefused)
 // beyond wire.MaxVideoUpStreams open at once.
 func (c *conn) serveVideoUp(sess model.SessionID, rs transport.ReceiveStream) {
-	if !c.screenShare.Load() {
+	if !c.shareOn() {
 		rs.CancelRead(transport.StreamErrorCode(wire.VideoResetEnded))
 		return
 	}

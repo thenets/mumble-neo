@@ -282,28 +282,22 @@ func (c *Config) Validate() error {
 	if len(c.ACMEDomains) > 0 && c.TLSCert != "" {
 		bad("-acme-domains and -tls-cert are mutually exclusive")
 	}
-	if c.ServerName == "" {
-		bad("-server-name must not be empty")
-	}
 	for _, fp := range c.AdminFingerprints {
 		if !isFingerprint(fp) {
 			bad("-admin-fingerprints: %q is not a 64-character lowercase hex SHA-256", fp)
 		}
 	}
-	if c.MaxUsers == 0 {
-		bad("-max-users must be at least 1")
+	if c.MaxCommentLength == 0 || c.MaxCommentLength > MaxTextLength {
+		bad("-max-comment-length must be between 1 and %d", MaxTextLength)
 	}
-	if c.MaxBandwidth < 8000 {
-		bad("-max-bandwidth %d is below the 8000 bit/s minimum", c.MaxBandwidth)
-	}
-	if c.TextMessageLength == 0 || c.TextMessageLength > 200000 {
-		bad("-text-message-length must be between 1 and 200000")
-	}
-	if c.MaxCommentLength == 0 || c.MaxCommentLength > 200000 {
-		bad("-max-comment-length must be between 1 and 200000")
-	}
-	if c.MaxAvatarBytes > 16<<20 || c.MaxAttachmentBytes > 256<<20 {
-		bad("-max-avatar-bytes (<= 16 MiB) or -max-attachment-bytes (<= 256 MiB) too large")
+	// The runtime settings (settings.go), checked by the same rules as
+	// ServerConfigSet.
+	for _, s := range Settings {
+		if s.check != nil {
+			if why := s.check(c); why != "" {
+				bad("-%s %s", s.Flag, why)
+			}
+		}
 	}
 	if c.BlobUploadsInFlightBytes != 0 && c.BlobUploadsInFlightBytes < uint64(c.MaxBlobBytes()) {
 		bad("-blob-uploads-in-flight-bytes must be 0 or at least the largest blob limit (%d)", c.MaxBlobBytes())
@@ -311,32 +305,11 @@ func (c *Config) Validate() error {
 	if c.BlobGCAge < time.Minute {
 		bad("-blob-gc-age must be at least 1m")
 	}
-	if c.MessageBurst == 0 || c.PluginMessageBurst == 0 {
-		bad("-message-burst and -plugin-message-burst must be at least 1")
+	if c.PluginMessageBurst == 0 {
+		bad("-plugin-message-burst must be at least 1")
 	}
-	if c.ChannelNestingLimit == 0 || c.ChannelCountLimit == 0 {
-		bad("-channel-nesting-limit and -channel-count-limit must be at least 1")
-	}
-	if c.ScreenShare {
-		if c.MaxVideoWidth < 16 || c.MaxVideoWidth > 7680 || c.MaxVideoWidth%2 != 0 ||
-			c.MaxVideoHeight < 16 || c.MaxVideoHeight > 4320 || c.MaxVideoHeight%2 != 0 {
-			bad("-max-video-width (16..7680) and -max-video-height (16..4320) must be even and in range")
-		}
-		if c.MaxVideoFPS == 0 || c.MaxVideoFPS > 60 {
-			bad("-max-video-fps must be between 1 and 60")
-		}
-		if c.MaxVideoBandwidth < 100_000 {
-			bad("-max-video-bandwidth %d is below the 100000 bit/s minimum", c.MaxVideoBandwidth)
-		}
-		if c.MaxVideoFrameBytes < 16<<10 || c.MaxVideoFrameBytes > 16<<20 {
-			bad("-max-video-frame-bytes must be between 16 KiB and 16 MiB")
-		}
-		if c.MaxScreenSharesPerChannel == 0 {
-			bad("-max-screen-shares-per-channel must be at least 1")
-		}
-		if c.MaxShareAudioBandwidth < 16000 {
-			bad("-max-share-audio-bandwidth %d is below the 16000 bit/s minimum", c.MaxShareAudioBandwidth)
-		}
+	if c.ChannelCountLimit == 0 {
+		bad("-channel-count-limit must be at least 1")
 	}
 	if c.HTTPListen != "" {
 		host, _, err := net.SplitHostPort(c.HTTPListen)

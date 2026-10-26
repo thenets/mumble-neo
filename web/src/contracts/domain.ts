@@ -345,7 +345,12 @@ export type ServerEvent =
       users: User[]
       version: number
     }
-  | { kind: 'config'; config: ServerConfig }
+  /**
+   * The complete configuration again, after an admin changed a setting
+   * (serverConfigSet): welcomeText is set when the welcome text changed
+   * ('' = none now), actor is the admin's session.
+   */
+  | { kind: 'config'; config: ServerConfig; welcomeText?: string; actor?: SessionId }
   | { kind: 'channelState'; channel: ChannelDelta; actor: SessionId; version: number }
   | { kind: 'channelRemoved'; id: ChannelId; actor: SessionId; version: number }
   /** A session seen for the first time is a join and carries every field. */

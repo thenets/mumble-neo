@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { EngineStats } from '../contracts/engine'
-import { pathLabel, selfLine, statusTitle, tileStatus, toggleDeaf, toggleMute } from './UserTile'
+import { pathLabel, photoMenuEntries, selfLine, statusTitle, tileStatus, toggleDeaf, toggleMute } from './UserTile'
 
 const stats = (over: Partial<EngineStats> = {}): EngineStats => ({
   transport: 'quic',
@@ -75,5 +75,22 @@ describe('mute and deafen toggle independently', () => {
     expect(toggleMute({ selfMute: false })).toEqual({ selfMute: true })
     expect(toggleMute({ selfMute: true })).toEqual({ selfMute: false })
     expect(toggleMute({ selfMute: false, selfDeaf: true } as { selfMute: boolean })).toEqual({ selfMute: true })
+  })
+})
+
+describe('the voice bar photo menu', () => {
+  const labels = (hasPhoto: boolean) => photoMenuEntries(hasPhoto, () => {}, () => {}).map((e) => (e.kind === 'separator' ? '-' : e.label))
+
+  it('offers Remove photo only while you have one', () => {
+    expect(labels(false)).toEqual(['Change profile photo…'])
+    expect(labels(true)).toEqual(['Change profile photo…', 'Remove photo'])
+  })
+
+  it('wires change and remove to their actions', () => {
+    const change = vi.fn()
+    const remove = vi.fn()
+    for (const e of photoMenuEntries(true, change, remove)) if (e.kind === undefined || e.kind === 'item') e.onSelect()
+    expect(change).toHaveBeenCalledOnce()
+    expect(remove).toHaveBeenCalledOnce()
   })
 })

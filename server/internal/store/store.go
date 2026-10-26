@@ -55,10 +55,14 @@ type Store interface {
 	DeleteMeta(ctx context.Context, key string) error
 
 	// Config holds runtime overrides of config values set by admins
-	// (key = flag name). Values are strings in flag syntax.
+	// (key = flag name; config.Settings). Values are strings in flag syntax.
 	ConfigValues(ctx context.Context) (map[string]string, error)
 	SetConfigValue(ctx context.Context, key, value string) error
 	DeleteConfigValue(ctx context.Context, key string) error
+	// UpdateConfigValues sets every key of set and deletes every key of
+	// remove (absent keys are ignored), atomically: one ServerConfigSet is
+	// stored whole or not at all.
+	UpdateConfigValues(ctx context.Context, set map[string]string, remove []string) error
 
 	// ClassicIdentity returns the neo identity key (PKCS#8 DER) the bridge
 	// uses for a classic Mumble client certificate, keyed by the
