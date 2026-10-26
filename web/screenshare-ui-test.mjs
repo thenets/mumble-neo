@@ -74,6 +74,9 @@ async function joined({ width = 1440, height = 900, colorScheme = SCHEME, init =
   const ctx = await via.newContext({ viewport: { width, height }, colorScheme })
   if (init) await ctx.addInitScript(...init)
   const page = await ctx.newPage()
+  // Parts run side by side in one browser: keep each page focused, or one
+  // taking focus blurs another's window, which closes its open menus.
+  await (await ctx.newCDPSession(page)).send('Emulation.setFocusEmulationEnabled', { enabled: true })
   const errors = []
   page.on('pageerror', (e) => errors.push(String(e)))
   page.on('console', (m) => {

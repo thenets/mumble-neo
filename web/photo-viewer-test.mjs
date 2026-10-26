@@ -308,8 +308,12 @@ function analyse(frames, at) {
     return true
   }
   const monotone = oneWay('x') && oneWay('y') && oneWay('w')
-  const tail = frames.filter((f) => f.t > last.t - 300)
-  const moving = tail.filter((f) => Math.abs(f.x - last.x) > 0.5 || Math.abs(f.y - last.y) > 0.5 || Math.abs(f.w - last.w) > 0.5).length
+  // Drift after: frames that leave the final place once the picture has
+  // reached it. (A busy machine may land the last input a frame late; that
+  // is not drift, and a running transition shows up in `animated`.)
+  const off = (f) => Math.abs(f.x - last.x) > 0.5 || Math.abs(f.y - last.y) > 0.5 || Math.abs(f.w - last.w) > 0.5
+  const landed = frames.findIndex((f) => !off(f))
+  const moving = frames.slice(landed).filter(off).length
   return { drift: +drift.toFixed(2), animated, monotone, moving, frames: frames.length }
 }
 
