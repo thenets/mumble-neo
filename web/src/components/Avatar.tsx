@@ -140,10 +140,13 @@ interface Props {
   live?: boolean
   /** 18px in the tree, 32px in lists and the chat, 52px for you in the voice bar. */
   size?: 'small' | 'normal' | 'large'
+  /** An image URL shown instead of the avatar blob (the avatar dialog's preview). */
+  src?: string | undefined
 }
 
-export function Avatar({ name, session, avatarHash, speaking, live = false, size = 'normal' }: Props) {
-  const url = useBlobUrl(avatarHash)
+export function Avatar({ name, session, avatarHash, speaking, live = false, size = 'normal', src }: Props) {
+  const blobUrl = useBlobUrl(src ? undefined : avatarHash)
+  const url = src ?? blobUrl
   const ring = useTalking(session) !== null
   const on = speaking ?? ring
   const cls = ['avatar', 'v-tile', 'v-speak', 'conv-tile', `conv-tile--${size}`, on ? 'is-speaking' : '', url ? 'has-image' : '']

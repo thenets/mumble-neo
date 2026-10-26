@@ -51,7 +51,7 @@ export function DialogHost(props: DialogHostProps = {}) {
     case 'comment':
       return <CommentEditorDialog key={key} session={d.session} onClose={onClose} />
     case 'avatar':
-      return <AvatarUploaderDialog key={key} onClose={onClose} />
+      return <AvatarUploaderDialog key={key} file={d.file} onClose={onClose} />
     case 'voiceTargets':
       return <VoiceTargetsEditorDialog key={key} onClose={onClose} />
     case 'serverInfo':

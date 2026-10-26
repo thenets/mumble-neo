@@ -224,6 +224,15 @@ function ok<C extends ClientCommand>(value: CommandReplies[C['type']]): CommandR
   return { ok: true, value }
 }
 
+/** The image type the bytes start with, as Go's http.DetectContentType names it ('' for others). */
+function sniffMime(b: Uint8Array): string {
+  const at = (i: number, s: string) => [...s].every((ch, k) => b[i + k] === ch.charCodeAt(0))
+  if (at(0, '\x89PNG\r\n\x1a\n')) return 'image/png'
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg'
+  if (at(0, 'RIFF') && at(8, 'WEBPVP')) return 'image/webp'
+  return ''
+}
+
 function fail<C extends ClientCommand>(code: ResultCode, message: string): CommandResult<C> {
   return { ok: false, error: { code, message } }
 }
@@ -264,6 +273,9 @@ export class FakeEngine implements Engine {
   private users = new Map<SessionId, User>()
   private nextChannel = 100
   private attachmentBlobs = new Map<string, Blob>()
+  /** Avatars uploaded (fetchBlob serves them back), in order: the Playwright checks read them. */
+  private avatarBlobs = new Map<string, Blob>()
+  private avatarPuts: string[] = []
   private sentTexts: { message: string; attachments: number }[] = []
   private nextSession = 10
   private nextUserId = 10
@@ -683,7 +695,7 @@ export class FakeEngine implements Engine {
   }
 
   async fetchBlob(hash: Uint8Array): Promise<Blob> {
-    const kept = this.attachmentBlobs.get(hexOf(hash))
+    const kept = this.attachmentBlobs.get(hexOf(hash)) ?? this.avatarBlobs.get(hexOf(hash))
     if (kept) return kept
     const hue = (hash[0] ?? 0) * 1.4
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="hsl(${hue} 60% 50%)"/></svg>`
@@ -691,7 +703,17 @@ export class FakeEngine implements Engine {
   }
 
   async putBlob(kind: BlobKind, bytes: Uint8Array, mime: string, targetId?: number): Promise<Uint8Array> {
+    // The server's checkPut / checkContent for avatars (session/blob_server.go): its types, its live limit, the bytes are what they claim.
+    if (kind === 'avatar') {
+      if (!['image/png', 'image/jpeg', 'image/webp'].includes(mime)) throw new Error(`mime type "${mime}" not allowed here`)
+      if (bytes.length === 0 || bytes.length > this.config.maxAvatarBytes) throw new Error(`blob larger than ${this.config.maxAvatarBytes} bytes`)
+      if (sniffMime(bytes) !== mime) throw new Error(`content is ${sniffMime(bytes)}, not ${mime}`)
+    }
     const hash = await fakeHash(bytes)
+    if (kind === 'avatar') {
+      this.avatarBlobs.set(hexOf(hash), new Blob([bytes.slice()], { type: mime }))
+      this.avatarPuts.push(hexOf(hash))
+    }
     if (kind === 'attachment') this.attachmentBlobs.set(hexOf(hash), new Blob([bytes.slice()], { type: mime }))
     if (kind === 'avatar') this.userDelta({ session: targetId || FAKE_SELF_SESSION, avatarHash: hash }, FAKE_SELF_SESSION)
     if (kind === 'comment') this.userDelta({ session: targetId || FAKE_SELF_SESSION, commentHash: hash }, FAKE_SELF_SESSION)
@@ -813,6 +835,11 @@ export class FakeEngine implements Engine {
   /** The attachments uploaded and the text messages you sent (the Playwright checks). */
   chatState(): { attachments: number; sent: { message: string; attachments: number }[] } {
     return { attachments: this.attachmentBlobs.size, sent: this.sentTexts.map((t) => ({ ...t })) }
+  }
+
+  /** The avatars uploaded, oldest first (the Playwright checks decode them). */
+  avatarUploads(): Blob[] {
+    return this.avatarPuts.map((h) => this.avatarBlobs.get(h)!)
   }
 
   /** What shareSupport() answers from now on. */

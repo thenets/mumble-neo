@@ -21,8 +21,8 @@
  *   - the phone layout (under 640px): 44px targets, the drawers and the
  *     Auto-enhance sheet (modal, Escape, focus), the composer (textarea,
  *     Shift+Enter, Enter sends, grows and shrinks, attach steps aside)
- *   - the voice bar: your avatar's photo menu (keyboard, pick → upload,
- *     Remove only with a photo) and the Mute caret's Voice activation group
+ *   - the voice bar: your avatar's photo menu (keyboard, pick → the avatar
+ *     dialog on its crop → Upload, Remove only with a photo) and the Mute caret's Voice activation group
  *     (modes, the push-to-talk badge, hidden where it does not fit)
  *   - chat attachments: a pasted image, files dropped on the window and the
  *     paperclip open one confirmation dialog (preview, file icon, errors,
@@ -473,7 +473,7 @@ try {
     check('Enter opens the photo menu on its first item', (await focused()).startsWith('Change profile photo'), await focused())
     check('without a photo it offers only Change', JSON.stringify(await items(photoMenu)) === JSON.stringify(['Change profile photo…']), JSON.stringify(await items(photoMenu)))
 
-    // A picked image goes up at once (the fake engine stores it as your avatar).
+    // A picked image opens the avatar dialog on its crop; Upload sends it (the fake engine stores it as your avatar).
     const png = await p.evaluate(() => {
       const c = document.createElement('canvas')
       c.width = 320
@@ -488,12 +488,17 @@ try {
     })
     const [chooser] = await Promise.all([p.waitForEvent('filechooser', { timeout: 5000 }), p.keyboard.press('Enter')])
     await chooser.setFiles({ name: 'me.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') })
+    const avatarDialog = p.getByRole('dialog', { name: /avatar/i })
+    await avatarDialog.locator('.avatar-crop').waitFor({ timeout: 10000 })
+    check('picking an image opens the avatar dialog on its crop', true)
+    await p.waitForFunction(() => /KB/.test(document.querySelector('[data-avatar-readout]')?.textContent ?? ''), null, { timeout: 10000 })
+    await avatarDialog.getByRole('button', { name: 'Upload' }).click()
     const shown = await bar
       .locator('.conv-footer__photo img')
       .waitFor({ timeout: 5000 })
       .then(() => true)
       .catch(() => false)
-    check('picking an image uploads it: the voice bar shows it', shown)
+    check('Upload sends it: the voice bar shows it', shown)
     check('…and says so', (await p.locator('[data-toast=success]', { hasText: 'Avatar updated' }).count()) === 1)
     check('focus is back on the avatar', (await focused()) === 'Your profile photo', await focused())
 
