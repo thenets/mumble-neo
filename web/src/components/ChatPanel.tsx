@@ -1,8 +1,8 @@
 // Chat: the log (scrolled to the bottom unless the reader has scrolled up,
 // because yanking the view down is the classic chat bug), grouped under day
 // headings ("Today"), with a card for each screen share you can watch; and
-// the composer, which sends to your channel, your channel's whole tree, or
-// one user, and attaches images (putBlob('attachment'), the server's raster
+// the composer, which sends to your channel (or, from a member's menu, to
+// one user), and attaches images (putBlob('attachment'), the server's raster
 // types up to its size limit). Images pasted into the field, dropped on the
 // window (FileDrop) or picked with the paperclip all wait in one
 // confirmation dialog (AttachDialog) before they go. Message text is the
@@ -35,7 +35,6 @@ export function ChatPanel({ touch = false }: { touch?: boolean }) {
   const lines = useApp((s) => s.chat)
   const connected = useApp((s) => s.status.phase === 'connected')
   const self = useApp(selfUser)
-  const channelName = useApp((s) => (self ? (s.channels.get(self.channel)?.name ?? '') : ''))
   const target = useUi((s) => s.chatTarget)
   const dmUser = useApp((s) => (target.kind === 'user' ? (s.users.get(target.session) ?? null) : null))
   const canText = useApp((s) => (self ? can(s, self.channel, Perm.TextMessage) : false))
@@ -197,7 +196,7 @@ export function ChatPanel({ touch = false }: { touch?: boolean }) {
             send()
           }}
         >
-          <TargetPicker target={target} dmName={dmUser?.name ?? null} channelName={channelName} />
+          <DirectTo target={target} dmName={dmUser?.name ?? null} />
           <div className="phone-composer__row">
             <button
               className="v-btn v-btn--touch v-btn--icon phone-composer__attach"
@@ -238,7 +237,7 @@ export function ChatPanel({ touch = false }: { touch?: boolean }) {
         </form>
       ) : (
       <div className="conv-composer composer">
-        <TargetPicker target={target} dmName={dmUser?.name ?? null} channelName={channelName} />
+        <DirectTo target={target} dmName={dmUser?.name ?? null} />
         <div className="conv-composer__row">
           <button
             className="v-btn v-btn--icon conv-composer__attach"
@@ -421,38 +420,25 @@ function ShareCards({ touch = false }: { touch?: boolean }) {
   return touch ? <div className="conv-sharecards--pinned">{cards}</div> : cards
 }
 
-function TargetPicker({ target, dmName, channelName }: { target: ChatTarget; dmName: string | null; channelName: string }) {
-  const opts: { t: ChatTarget; label: string; title: string }[] = [
-    { t: { kind: 'channel' }, label: `#${channelName}`, title: 'Send to your channel' },
-    { t: { kind: 'tree' }, label: 'Tree', title: 'Send to your channel and every channel below it' },
-  ]
-  if (target.kind === 'user' && dmName !== null) opts.push({ t: target, label: `@${dmName}`, title: `Direct message to ${dmName}` })
+/**
+ * Messages go to your channel, as the design's composer has it (no "To:"
+ * row; the placeholder says where). Only a direct message (a member's menu,
+ * "Send message") shows who it goes to, with the way back to the channel.
+ */
+function DirectTo({ target, dmName }: { target: ChatTarget; dmName: string | null }) {
+  if (target.kind === 'channel') return null
+  const label = target.kind === 'user' ? `@${dmName ?? '…'}` : 'your channel and every channel below it'
   return (
-    <div className="conv-target" role="radiogroup" aria-label="Send to">
+    <div className="conv-target" role="group" aria-label="Send to">
       <span className="conv-target__label" aria-hidden="true">
         To:
       </span>
-      {opts.map((o) => {
-        const on = o.t.kind === target.kind
-        return (
-          <button
-            key={o.t.kind}
-            type="button"
-            role="radio"
-            aria-checked={on}
-            className="conv-target__item"
-            title={o.title}
-            onClick={() => setUi({ chatTarget: o.t })}
-          >
-            {o.label}
-          </button>
-        )
-      })}
-      {target.kind === 'user' ? (
-        <button type="button" className="conv-target__clear" aria-label="Stop direct message" onClick={() => setUi({ chatTarget: { kind: 'channel' } })}>
-          <Glyph name="close" size={12} />
-        </button>
-      ) : null}
+      <span className="conv-target__item" aria-current="true">
+        {label}
+      </span>
+      <button type="button" className="conv-target__clear" aria-label="Back to the channel" title="Back to the channel" onClick={() => setUi({ chatTarget: { kind: 'channel' } })}>
+        <Glyph name="close" size={12} />
+      </button>
     </div>
   )
 }

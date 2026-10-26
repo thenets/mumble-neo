@@ -464,11 +464,8 @@ try {
   await sleep(100)
   check('the voice bar shows while the message field is not focused', await dock.isVisible())
   const composer = page.locator('.phone-composer')
-  const chip = composer.locator('.conv-target__item').first()
-  const tree = composer.locator('.conv-target__item', { hasText: 'Tree' })
+  check('the composer has no To: row (messages go to the channel)', (await composer.locator('.conv-target').count()) === 0)
   for (const [name, tap] of [
-    ['the To: chip', () => chip.click()],
-    ['Tree', () => tree.click()],
     ['the attach button', () => Promise.all([page.waitForEvent('filechooser', { timeout: 3000 }).catch(() => null), attachBtn.click()])],
     ['empty composer space', () => composer.click({ position: { x: (page.viewportSize()?.width ?? 390) - 6, y: 4 } })],
   ]) {
@@ -476,18 +473,12 @@ try {
     await sleep(100)
     check(`…and stays after tapping ${name}`, await dock.isVisible(), `focus on ${await focusedIn()}`)
   }
-  await chip.click()
   await field.click()
   await sleep(100)
   check('…hides while the message field has focus (the keyboard is up)', !(await dock.isVisible()))
   await field.evaluate((el) => el.blur())
   await sleep(100)
   check('…and comes back when the field loses focus', await dock.isVisible())
-  await field.click()
-  await tree.click()
-  await sleep(100)
-  check('…or when a To: chip takes the focus from the field', await dock.isVisible(), `focus on ${await focusedIn()}`)
-  await chip.click()
   for (const vp of [{ width: 360, height: 740 }, { width: 639, height: 800 }]) {
     await page.setViewportSize(vp)
     await sleep(250)
