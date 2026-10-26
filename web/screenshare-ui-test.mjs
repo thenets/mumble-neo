@@ -678,6 +678,8 @@ try {
     const overlay = p.locator('[data-file-drop]')
     const field = p.locator('.conv-composer .composer-input')
     const imgsInLog = () => p.locator('.conv-msg__attachments img').count()
+    // Send closes the dialog at once; the upload's progress item gives way to the message.
+    const uploaded = () => p.waitForFunction(() => !document.querySelector('[data-transfer=send]'), null, { timeout: 10000 })
     // Builds files in the page: { name, type, w?, h?, hue?, bytes? } (a drawn image when w is set).
     await p.evaluate(() => {
       window.__files = async (specs) => {
@@ -798,7 +800,8 @@ try {
     await paste([{ name: 'notes.pdf', type: 'application/pdf', bytes: 23 * 1024 }])
     await dialog.waitFor({ timeout: 3000 })
     check('a non-image file shows a file icon, its name and size', (await dialog.locator('.attach-fileicon').count()) === 1 && /notes\.pdf/.test(await dialog.textContent()) && /23 KB/.test(await dialog.textContent()))
-    check('…says only images can be attached', /Only PNG, JPEG, WebP and GIF images can be attached\./.test(await dialog.textContent()))
+    await p.waitForFunction(() => document.querySelector('.attach-dialog [data-attach-state=error]'))
+    check('…says it is not a picture', /That is a PDF, not an image\. Only pictures can be sent\./.test(await dialog.textContent()))
     check('…and cannot be sent', await dialog.getByRole('button', { name: 'Send' }).isDisabled())
     await p.screenshot({ path: join(SHOTS, 'attach-dialog-file.png'), animations: 'disabled' })
     await p.keyboard.press('Escape')
@@ -818,6 +821,7 @@ try {
     check('…Remove takes it out', (await dialog.locator('.attach-item').count()) === 2 && !(await dialog.getByRole('button', { name: 'Send' }).isDisabled()))
     await dialog.getByRole('button', { name: 'Send' }).click()
     await dialog.waitFor({ state: 'detached', timeout: 5000 })
+    await uploaded()
     after = await chat()
     check('…and Send sends both in one message', after.sent.at(-1)?.attachments === 2, JSON.stringify(after.sent.at(-1)))
 
@@ -852,6 +856,7 @@ try {
     await dialog.waitFor({ timeout: 3000 })
     await dialog.getByRole('button', { name: 'Send' }).click()
     await dialog.waitFor({ state: 'detached', timeout: 5000 })
+    await uploaded()
     after = await chat()
     check('…and Send sends the dropped image', after.sent.length === sentBeforeDrop + 1 && after.sent.at(-1).attachments === 1)
 
@@ -867,11 +872,13 @@ try {
 
     // The server's limit, then attachments off.
     const setMax = (n) => fake(p, (n) => window.__mumbleNeoFake.send({ type: 'serverConfigSet', changes: { maxAttachmentBytes: n } }), n)
-    await setMax(2048)
+    // (A picture over the limit is made to fit: transfers-test.mjs. One that cannot fit even small is refused.)
+    await setMax(200)
     await sleep(150)
     await paste([PNG])
     await dialog.waitFor({ timeout: 3000 })
-    check('an image over the limit says so and cannot be sent', /Attachments are limited to 2 KB\./.test(await dialog.textContent()) && (await dialog.getByRole('button', { name: 'Send' }).isDisabled()))
+    await p.waitForFunction(() => document.querySelector('.attach-dialog [data-attach-state=error]'), null, { timeout: 20000 })
+    check('an image that cannot fit the limit says so and cannot be sent', /does not fit the server’s 200 bytes limit/.test(await dialog.textContent()) && (await dialog.getByRole('button', { name: 'Send' }).isDisabled()))
     await p.keyboard.press('Escape')
     await setMax(0)
     await sleep(150)
