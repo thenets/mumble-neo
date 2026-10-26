@@ -18,6 +18,7 @@ import (
 // address are refused on reconnect, and BanListSet both lifts the address
 // ban and removes a newly banned online user.
 func TestKickBanOverQUIC(t *testing.T) {
+	t.Parallel()
 	adminKey, err := identity.GenerateKey()
 	if err != nil {
 		t.Fatal(err)

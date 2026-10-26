@@ -31,6 +31,7 @@ func fakePNG(t *testing.T, n int) []byte {
 }
 
 func TestBlobAvatarRoundTrip(t *testing.T) {
+	t.Parallel()
 	s := startServer(t, withBlobs)
 	alice := neoclient.Join(t, s.url, s.opts("alice", 1))
 	bob := neoclient.Join(t, s.url, s.opts("bob", 2))
@@ -80,6 +81,7 @@ func TestBlobAvatarRoundTrip(t *testing.T) {
 func protoBool(b bool) *bool { return &b }
 
 func TestBlobCommentDescriptionAttachment(t *testing.T) {
+	t.Parallel()
 	s := startServer(t, func(c *config.Config, o *session.Options) {
 		withBlobs(c, o)
 		c.InlineTextThreshold = 16
@@ -132,6 +134,7 @@ func TestBlobCommentDescriptionAttachment(t *testing.T) {
 }
 
 func TestBlobUploadRejects(t *testing.T) {
+	t.Parallel()
 	s := startServer(t, func(c *config.Config, o *session.Options) {
 		withBlobs(c, o)
 		c.MaxAvatarBytes = 1000
@@ -239,6 +242,7 @@ func (g *gate) ServeBlob(ctx context.Context, b *session.BlobStream) {
 }
 
 func TestBlobConcurrencyLimit(t *testing.T) {
+	t.Parallel()
 	g := &gate{inner: session.Blobs{}, entered: make(chan struct{}, 16), release: make(chan struct{})}
 	s := startServer(t, func(_ *config.Config, o *session.Options) { o.Blobs = g })
 	a := neoclient.Join(t, s.url, s.opts("a", 1))

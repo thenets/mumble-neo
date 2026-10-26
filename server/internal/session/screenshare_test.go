@@ -62,6 +62,7 @@ func (s *testServer) sharer(t *testing.T, name string, probe byte) *neoclient.Cl
 var opus20 = append([]byte{0xf8, 0xff, 0xfe, 0x01, 0x02}, make([]byte, 24)...)
 
 func TestScreenShareRelay(t *testing.T) {
+	t.Parallel()
 	s := startServer(t, nil)
 	alice := s.sharer(t, "alice", 1)
 	bob := s.sharer(t, "bob", 2)
@@ -196,6 +197,7 @@ func expectReset(t *testing.T, u *neoclient.VideoUp, err error, want uint32, wha
 }
 
 func TestScreenShareRejects(t *testing.T) {
+	t.Parallel()
 	s := startServer(t, func(c *config.Config, _ *session.Options) { c.MaxVideoFrameBytes = 16 << 10 })
 	alice := s.sharer(t, "alice", 1)
 	bob := s.sharer(t, "bob", 2)
@@ -334,6 +336,7 @@ func TestScreenShareRejects(t *testing.T) {
 }
 
 func TestScreenShareStrikeRule(t *testing.T) {
+	t.Parallel()
 	s := startServer(t, nil)
 	alice := s.sharer(t, "alice", 1)
 	bob := s.sharer(t, "bob", 2)
@@ -370,6 +373,7 @@ func TestScreenShareStrikeRule(t *testing.T) {
 // streams are reset with 0x11 or 0x12) and makes the server ask the sharer
 // for keyframes, while a viewer on a good link gets every frame.
 func TestScreenShareSlowViewer(t *testing.T) {
+	t.Parallel()
 	s := startServer(t, func(_ *config.Config, o *session.Options) { o.Video.QueueBytes = 24 << 10 })
 	alice := s.sharer(t, "alice", 1)
 	fast := s.sharer(t, "fast", 2)
@@ -452,6 +456,7 @@ func TestScreenShareSlowViewer(t *testing.T) {
 }
 
 func TestScreenShareRateLimit(t *testing.T) {
+	t.Parallel()
 	s := startServer(t, nil)
 	alice := s.sharer(t, "alice", 1)
 	limited := 0

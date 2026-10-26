@@ -13,6 +13,7 @@ func vdg(seq uint16, term bool, size int) []byte {
 }
 
 func TestVoiceStatsLoss(t *testing.T) {
+	t.Parallel()
 	t0 := time.Unix(1000, 0)
 	for _, tc := range []struct {
 		name string
@@ -43,6 +44,7 @@ func TestVoiceStatsLoss(t *testing.T) {
 }
 
 func TestVoiceStatsRate(t *testing.T) {
+	t.Parallel()
 	var v voiceStats
 	now := time.Unix(1000, 0)
 	// 100-byte frames every 20 ms for 5 s: 5000 B/s.

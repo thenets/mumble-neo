@@ -99,6 +99,7 @@ func startServer(t *testing.T, tweak func(*config.Config, *session.Options)) *te
 // A transport session that implements transport.Bridged (the classic Mumble
 // bridge's) is published as UserState.bridged; network sessions are not.
 func TestBridgedSessionIsMarked(t *testing.T) {
+	t.Parallel()
 	s := startServer(t, nil)
 	alice := neoclient.Join(t, s.url, s.opts("alice", 1))
 	s.bridgeNext.Store(true)
@@ -132,6 +133,7 @@ func ctxT(t *testing.T) context.Context {
 // TestTwoClientsTalk is the end-to-end path: two clients join, see each
 // other, exchange a text message and a voiceprobe datagram.
 func TestTwoClientsTalk(t *testing.T) {
+	t.Parallel()
 	s := startServer(t, nil)
 	alice := neoclient.Join(t, s.url, s.opts("alice", 1))
 	bob := neoclient.Join(t, s.url, s.opts("bob", 2))
@@ -180,6 +182,7 @@ func TestTwoClientsTalk(t *testing.T) {
 }
 
 func TestFallbackStreams(t *testing.T) {
+	t.Parallel()
 	s := startServer(t, nil)
 	o := s.opts("nodgram", 3)
 	o.NoDatagrams = true
@@ -197,6 +200,7 @@ func TestFallbackStreams(t *testing.T) {
 // (cleanly or with a reset) and open a new one; the server reads the new
 // one.
 func TestFallbackStreamReplacedByClient(t *testing.T) {
+	t.Parallel()
 	s := startServer(t, nil)
 	o := s.opts("nodgram", 3)
 	o.NoDatagrams = true
@@ -229,6 +233,7 @@ func TestFallbackStreamReplacedByClient(t *testing.T) {
 // server's 0x13 stream, the server opens a new one instead of giving up on
 // fallback delivery for the rest of the session.
 func TestFallbackStreamReopenedByServer(t *testing.T) {
+	t.Parallel()
 	s := startServer(t, nil)
 	o := s.opts("nodgram", 3)
 	o.NoDatagrams = true
@@ -249,6 +254,7 @@ func TestFallbackStreamReopenedByServer(t *testing.T) {
 }
 
 func TestRejectAndClose(t *testing.T) {
+	t.Parallel()
 	s := startServer(t, func(c *config.Config, _ *session.Options) { c.ServerPassword = "pw" })
 	rj := neoclient.JoinRejected(t, s.url, s.opts("x", 1))
 	if rj.Reason != pb.RejectReason_REJECT_REASON_WRONG_SERVER_PASSWORD || rj.Reject == nil ||
@@ -263,6 +269,7 @@ func TestRejectAndClose(t *testing.T) {
 }
 
 func TestReplacedClosesOldSession(t *testing.T) {
+	t.Parallel()
 	s := startServer(t, nil)
 	o := s.opts("same", 1)
 	o.AllowViolations = true
@@ -279,6 +286,7 @@ func TestReplacedClosesOldSession(t *testing.T) {
 }
 
 func TestHelloTimeout(t *testing.T) {
+	t.Parallel()
 	s := startServer(t, func(_ *config.Config, o *session.Options) { o.HelloTimeout = 300 * time.Millisecond })
 	d := &webtransport.Dialer{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}} //nolint:gosec // test
 	defer d.Close()
@@ -305,6 +313,7 @@ func TestHelloTimeout(t *testing.T) {
 }
 
 func TestRateLimitedText(t *testing.T) {
+	t.Parallel()
 	s := startServer(t, func(c *config.Config, _ *session.Options) { c.MessageLimit = 1; c.MessageBurst = 2 })
 	a := neoclient.Join(t, s.url, s.opts("a", 1))
 	neoclient.Join(t, s.url, s.opts("b", 2))
@@ -328,6 +337,7 @@ func TestRateLimitedText(t *testing.T) {
 // bucket is empty, so it cannot fill the actor inbox; other requests keep
 // their own budget.
 func TestRateLimitedPing(t *testing.T) {
+	t.Parallel()
 	s := startServer(t, nil)
 	a := neoclient.Join(t, s.url, s.opts("a", 1))
 	var limited, ok int
@@ -354,6 +364,7 @@ func TestRateLimitedPing(t *testing.T) {
 // snapshot rebuild) has its own tight bucket, roomy enough for a client
 // re-applying all 30 targets after a reconnect.
 func TestRateLimitedVoiceTargetSet(t *testing.T) {
+	t.Parallel()
 	s := startServer(t, nil)
 	a := neoclient.Join(t, s.url, s.opts("a", 1))
 	var limited, ok int
@@ -379,6 +390,7 @@ func TestRateLimitedVoiceTargetSet(t *testing.T) {
 // TestRateLimitedQueryUsers: QueryUsers (a store read on the actor) has its
 // own tight bucket.
 func TestRateLimitedQueryUsers(t *testing.T) {
+	t.Parallel()
 	s := startServer(t, nil)
 	a := neoclient.Join(t, s.url, s.opts("a", 1))
 	var limited, ok int
@@ -402,6 +414,7 @@ func TestRateLimitedQueryUsers(t *testing.T) {
 }
 
 func TestBlobDefaultUnimplemented(t *testing.T) {
+	t.Parallel()
 	s := startServer(t, nil)
 	a := neoclient.Join(t, s.url, s.opts("a", 1))
 	hdr, _, err := a.BlobGet(ctxT(t), make([]byte, 32))

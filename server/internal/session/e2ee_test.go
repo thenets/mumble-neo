@@ -13,6 +13,7 @@ import (
 // The handshake requires a valid end-to-end encryption agreement key
 // (docs/e2ee.md section 2.1): there is no unencrypted client.
 func TestAuthenticateRequiresE2eeKey(t *testing.T) {
+	t.Parallel()
 	s := startServer(t, nil)
 	other, err := identity.GenerateKey()
 	if err != nil {
@@ -68,6 +69,7 @@ func TestAuthenticateRequiresE2eeKey(t *testing.T) {
 // E2eeSenderKeys is limited by messages and by entries (docs/e2ee.md
 // section 7); refused requests get CODE_RATE_LIMITED.
 func TestSenderKeysRateLimit(t *testing.T) {
+	t.Parallel()
 	s := startServer(t, nil)
 	alice := neoclient.Join(t, s.url, s.opts("alice", 1))
 	bob := neoclient.Join(t, s.url, s.opts("bob", 2))
