@@ -20,7 +20,11 @@ import (
 // private murmur (mumble-server 1.5) with two classictest clients. They are
 // skipped when no murmur binary is found (MUMBLE_SERVER_BIN, else
 // mumble-server or murmurd on PATH). The stay-connected soak lasts
-// MURMUR_SOAK (default 30s; 0 skips it, as does -short).
+// MURMUR_SOAK (default 20s; 0 skips it, as does -short): twice murmur's
+// idle timeout, which these tests set to 10 s (murmurTimeout). murmur sweeps
+// for idle clients every few seconds, so one that stops pinging is dropped
+// about 15 s in, well inside the soak. (With murmur's default 30 s timeout a
+// 30 s soak could end before the drop.)
 
 func murmurBinary(t *testing.T) string {
 	t.Helper()
@@ -76,8 +80,8 @@ allowping=true
 autobanAttempts=0
 registerName=
 opusthreshold=0
-timeout=30
-`, filepath.Join(dir, "murmur.sqlite"), port, filepath.Join(dir, "murmur.log"))
+timeout=%d
+`, filepath.Join(dir, "murmur.sqlite"), port, filepath.Join(dir, "murmur.log"), int(murmurTimeout/time.Second))
 	iniPath := filepath.Join(dir, "murmur.ini")
 	if err := os.WriteFile(iniPath, []byte(ini), 0o600); err != nil {
 		t.Fatal(err)
@@ -122,6 +126,10 @@ timeout=30
 	}
 }
 
+// murmurTimeout is the idle timeout the private murmur runs with (its
+// default is 30 s). The soak outlasts it, twice over.
+const murmurTimeout = 10 * time.Second
+
 func soakDuration(t *testing.T) time.Duration {
 	if testing.Short() {
 		return 0
@@ -133,7 +141,7 @@ func soakDuration(t *testing.T) time.Duration {
 		}
 		return d
 	}
-	return 30 * time.Second
+	return 2 * murmurTimeout
 }
 
 var (
