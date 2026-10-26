@@ -162,8 +162,19 @@ function applyEvent(state: AppState, e: ServerEvent): AppState {
       }
       return next
     }
-    case 'config':
-      return { ...state, config: e.config }
+    case 'config': {
+      // Re-sent when an admin changed a setting: the whole configuration,
+      // plus the welcome text when that changed, which opens in the chat
+      // as it does on joining.
+      let next: AppState = { ...state, config: e.config }
+      if (e.welcomeText !== undefined && e.welcomeText !== state.welcomeText) {
+        next = { ...next, welcomeText: e.welcomeText }
+        if (e.welcomeText.trim()) {
+          next = pushChat(next, { from: 'server', fromSession: 0, text: e.welcomeText, scope: 'system', at: Date.now(), welcome: true })
+        }
+      }
+      return next
+    }
     case 'channelState':
       if (isStale(state, e.version)) return state
       return { ...state, channels: upsertChannel(state.channels, e.channel), version: Math.max(state.version, e.version) }

@@ -100,6 +100,35 @@ describe('FakeEngine', () => {
     expect(new Set(versions).size).toBe(versions.length)
   })
 
+  it('changes and resets server settings, broadcast as a config event', async () => {
+    const { engine, clock, events } = setup()
+    engine.connect({ name: 'Zed' })
+    clock.advance(1000)
+    const set = await engine.send({ type: 'serverConfigSet', changes: { serverName: 'Den', textMessageLength: 4, welcomeText: 'new', screenShareEnabled: false } })
+    expect(set.ok).toBe(true)
+    expect(events.at(-1)).toMatchObject({
+      kind: 'config',
+      config: { serverName: 'Den', textMessageLength: 4, screenShare: { enabled: false } },
+      welcomeText: 'new',
+      actor: FAKE_SELF_SESSION,
+    })
+    expect(await engine.send({ type: 'text', channels: [0], message: 'too long' })).toMatchObject({ ok: false, error: { code: 'text-too-long' } })
+    expect(await engine.send({ type: 'serverConfigSet', changes: { maxUsers: 0 } })).toMatchObject({
+      ok: false,
+      error: { code: 'invalid-argument', message: expect.stringMatching(/^max_users /) },
+    })
+    expect(await engine.send({ type: 'serverConfigSet', changes: { maxUsers: 5 }, reset: ['maxUsers'] })).toMatchObject({ ok: false, error: { code: 'invalid-argument' } })
+    expect((await engine.send({ type: 'serverConfigSet', changes: {}, reset: ['serverName', 'welcomeText'] })).ok).toBe(true)
+    const last = events.at(-1)
+    expect(last).toMatchObject({ kind: 'config', config: { serverName: 'Fake Neo', textMessageLength: 4 } })
+    expect(last?.kind === 'config' && last.welcomeText).toMatch(/fake server/)
+    // A reconnect's snapshot carries the settings in effect.
+    engine.disconnect()
+    engine.connect({ name: 'Zed' })
+    clock.advance(1000)
+    expect(events.filter((e) => e.kind === 'sync').at(-1)).toMatchObject({ config: { textMessageLength: 4 } })
+  })
+
   it('reflects self mute and deafen from setTransmit, independently', () => {
     const { engine, clock, events } = setup()
     engine.connect({ name: 'Zed' })

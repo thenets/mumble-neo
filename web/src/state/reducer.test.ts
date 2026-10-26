@@ -206,3 +206,31 @@ describe('reducer: chat', () => {
     expect(s.chat[s.chat.length - 1]?.id).toBe(MAX_CHAT_LINES + 25)
   })
 })
+
+describe('reducer: server settings', () => {
+  it('a re-sent ServerConfig replaces the config; a new welcome text is kept and opens in the chat', () => {
+    let s = sync(initialState, 'Hi')
+    const config = { ...FAKE_CONFIG, serverName: 'Den', maxUsers: 3 }
+    s = reduce(s, ev({ kind: 'config', config, welcomeText: '**New** welcome', actor: 2 }))
+    expect(s.config).toEqual(config)
+    expect(s.welcomeText).toBe('**New** welcome')
+    expect(s.chat.at(-1)).toMatchObject({ text: '**New** welcome', welcome: true, scope: 'system', from: 'server' })
+    expect(s.version).toBe(10) // not a state delta
+  })
+
+  it('leaves the welcome text alone without one, and logs nothing for an unchanged or empty one', () => {
+    let s = sync(initialState, 'Hi')
+    const lines = s.chat.length
+    s = reduce(s, ev({ kind: 'config', config: { ...FAKE_CONFIG, textMessageLength: 10 } }))
+    expect(s.config?.textMessageLength).toBe(10)
+    expect(s.welcomeText).toBe('Hi')
+    s = reduce(s, ev({ kind: 'config', config: FAKE_CONFIG, welcomeText: 'Hi' }))
+    expect(s.chat).toHaveLength(lines)
+    s = reduce(s, ev({ kind: 'config', config: FAKE_CONFIG, welcomeText: '' }))
+    expect(s.welcomeText).toBe('')
+    expect(s.chat).toHaveLength(lines)
+    // A reconnect afterwards does not repeat a welcome text that did not change.
+    s = sync(s, '')
+    expect(s.chat.filter((l) => l.welcome)).toHaveLength(1)
+  })
+})
