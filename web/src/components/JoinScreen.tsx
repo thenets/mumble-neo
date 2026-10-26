@@ -299,7 +299,7 @@ export function JoinScreen(props: Props) {
     <button
       type="button"
       id="join-advanced-toggle"
-      className={phone ? 'join-plink' : 'v-expando'}
+      className={`${phone ? 'join-plink' : 'v-expando'} join-quiet`}
       aria-expanded={advanced}
       aria-controls="join-advanced"
       onClick={() => setAdvanced((v) => !v)}
@@ -485,7 +485,7 @@ export function JoinScreen(props: Props) {
               </button>
             </div>
           ) : null}
-          <button ref={detailsButton} type="button" className="join-plink join-plink--center" aria-haspopup="dialog" onClick={() => setDetails(true)}>
+          <button ref={detailsButton} type="button" className="join-plink join-plink--center join-quiet" aria-haspopup="dialog" onClick={() => setDetails(true)}>
             <ShieldIcon size={18} stroke={SHIELD_EDGE[theme]} />
             Encryption details
           </button>
@@ -524,7 +524,7 @@ export function JoinScreen(props: Props) {
             <button
               ref={detailsButton}
               type="button"
-              className="v-expando join-enc-toggle"
+              className="v-expando join-enc-toggle join-quiet"
               aria-expanded={details}
               onClick={() => setDetails((v) => !v)}
             >

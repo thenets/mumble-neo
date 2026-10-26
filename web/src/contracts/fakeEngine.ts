@@ -101,6 +101,8 @@ export interface FakeEngineOptions {
 export const FAKE_SELF_SESSION: SessionId = 1
 export const FAKE_WELCOME = '**Welcome** to the fake server. Nothing here is real.'
 export const FAKE_FINGERPRINT = 'f'.repeat(16) + '0123456789abcdef'.repeat(3)
+/** When the fake identity was "created" (shown as Encryption details > Key created). */
+export const FAKE_KEY_CREATED = Date.UTC(2026, 9, 24, 12)
 
 export const FAKE_CONFIG: ServerConfig = {
   serverName: 'Fake Neo',
@@ -800,7 +802,7 @@ export class FakeEngine implements Engine {
   }
 
   async getIdentity(): Promise<IdentityInfo> {
-    return { fingerprint: FAKE_FINGERPRINT, created: 0 }
+    return { fingerprint: FAKE_FINGERPRINT, created: FAKE_KEY_CREATED }
   }
 
   on<K extends keyof EngineEvents>(k: K, f: (e: EngineEvents[K]) => void): () => void {

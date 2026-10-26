@@ -147,6 +147,8 @@ async function main() {
     })
     h.check('…Encryption details, opened down there, sits on the bottom of the screen', sheet.bottom === sheet.vh && sheet.top >= 0, JSON.stringify(sheet))
     h.check('…and its scrim covers the whole screen', sheet.scrimTop <= 0 && sheet.scrimBottom >= sheet.vh, JSON.stringify(sheet))
+    const created = await p.page.locator('.join-psheet').getByText('Key created').count()
+    h.check('…it says when the identity key was created', created === 1)
     if (SHOTS) await p.page.screenshot({ path: join(SHOTS, 'encryption-short-phone.png') })
     await p.close()
   }
