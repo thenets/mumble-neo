@@ -8,8 +8,9 @@
  * came out, by frequency; this one is the fast smoke test.
  *
  * Asserts, for both browsers: the debug hook says connected over QUIC,
- * datagramsRecv > 0 with a speaker decoding, both names are in .members, and
- * the rail shows the server's name (.rail-title).
+ * datagramsRecv > 0 with a speaker decoding, both names are in .members,
+ * the rail shows the server's name (.rail-title), and an image pasted into one
+ * composer (through the confirmation dialog) shows in the other's chat.
  *
  * Usage:
  *   node e2e.mjs [--url https://host:port/] [--timeout 30000]
@@ -52,6 +53,43 @@ async function main() {
 
   const rail = (await a.page.innerText('.rail-title').catch(() => '')).trim()
   h.check('the rail shows the server name', rail.length > 0, rail || '(none)')
+
+  // An image pasted into alice's composer waits in the confirmation dialog,
+  // goes up as an attachment blob and shows in bob's chat.
+  const caption = `pasted ${RUN}`
+  const took = await a.page.evaluate(async () => {
+    const cv = document.createElement('canvas')
+    cv.width = 120
+    cv.height = 80
+    const g = cv.getContext('2d')
+    g.fillStyle = '#3a7bd5'
+    g.fillRect(0, 0, 120, 80)
+    const blob = await new Promise((r) => cv.toBlob(r, 'image/png'))
+    const dt = new DataTransfer()
+    dt.items.add(new File([blob], 'image.png', { type: 'image/png' }))
+    const el = document.querySelector('.composer-input')
+    el.focus()
+    return !el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))
+  })
+  const dialog = a.page.locator('[role=dialog].attach-dialog')
+  const opened = await dialog.waitFor({ timeout: 5000 }).then(() => true, () => false)
+  h.check(`pasting an image into ${a.name}'s composer opens the confirmation dialog`, took && opened)
+  if (opened) {
+    await dialog.locator('input.dlg-input').fill(caption)
+    await dialog.getByRole('button', { name: 'Send' }).click()
+    await dialog.waitFor({ state: 'detached', timeout: 10000 }).catch(() => undefined)
+    const shown = await b.page
+      .waitForFunction(
+        (m) =>
+          [...document.querySelectorAll('.conv-msg__body')].some(
+            (el) => el.textContent.includes(m) && [...el.querySelectorAll('.conv-msg__attachments img')].some((img) => img.naturalWidth === 120),
+          ),
+        caption,
+        { timeout: args.timeout },
+      )
+      .then(() => true, () => false)
+    h.check(`the image and its caption reach ${b.name}`, shown)
+  }
 
   const errs = h.pageErrors()
   for (const e of errs.slice(0, 8)) console.log(`   ! ${e}`)

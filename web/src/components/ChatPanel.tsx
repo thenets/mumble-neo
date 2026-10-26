@@ -3,26 +3,28 @@
 // headings ("Today"), with a card for each screen share you can watch; and
 // the composer, which sends to your channel, your channel's whole tree, or
 // one user, and attaches images (putBlob('attachment'), the server's raster
-// types up to its size limit). Message text is the sanitised Markdown subset;
-// attachments are blobs fetched through the engine.
+// types up to its size limit). Images pasted into the field, dropped on the
+// window (FileDrop) or picked with the paperclip all wait in one
+// confirmation dialog (AttachDialog) before they go. Message text is the
+// sanitised Markdown subset; attachments are blobs fetched through the engine.
 
-import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent } from 'react'
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ClipboardEvent } from 'react'
 import { Perm, type ChatLine } from '../contracts/domain'
 import type { TextCommand } from '../contracts/commands'
 import { can, dispatch, selfUser, useApp } from '../state/app'
 import { run, useEngine } from '../state/engine'
 import { SHARE_MODE_INFO, startWatching, useShareSupport, watchBlocker } from '../state/share'
 import { shallowArray } from '../state/store'
-import { setUi, useUi, type ChatTarget } from '../state/ui'
+import { offerAttachments, setUi, useUi, type ChatTarget } from '../state/ui'
 import { useSetting } from '../settings/useSettings'
 import { Avatar, useBlob } from './Avatar'
 import { beep } from './beep'
 import { Glyph } from './convIcons'
+import { AttachDialog } from './dialogs/AttachDialog'
+import { ATTACHMENT_TYPES, transferFiles } from './dialogs/attachModel'
 import { Markdown } from './dialogs/markdown'
+import { useComposerTarget } from './FileDrop'
 import { toast, toastError } from './Toast'
-
-/** The raster types the server takes as attachments (session/blob_server.go). */
-const ATTACHMENT_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
 
 /** `touch`: the phone layout's composer (a growing textarea, 44px buttons; Enter sends). */
 export function ChatPanel({ touch = false }: { touch?: boolean }) {
@@ -34,6 +36,8 @@ export function ChatPanel({ touch = false }: { touch?: boolean }) {
   const target = useUi((s) => s.chatTarget)
   const dmUser = useApp((s) => (target.kind === 'user' ? (s.users.get(target.session) ?? null) : null))
   const canText = useApp((s) => (self ? can(s, self.channel, Perm.TextMessage) : false))
+  const { to } = useComposerTarget()
+  const offer = useUi((s) => s.attachOffer)
   const maxLength = useApp((s) => s.config?.textMessageLength || 5000)
   const maxAttachment = useApp((s) => s.config?.maxAttachmentBytes ?? 0)
   const groupMessages = useSetting('groupMessages')
@@ -46,7 +50,6 @@ export function ChatPanel({ touch = false }: { touch?: boolean }) {
   const pinnedRef = useRef(true)
   const fileRef = useRef<HTMLInputElement>(null)
   const [draft, setDraft] = useState('')
-  const [uploading, setUploading] = useState(false)
 
   // A direct-message target that left falls back to the channel.
   useEffect(() => {
@@ -72,27 +75,25 @@ export function ChatPanel({ touch = false }: { touch?: boolean }) {
 
   useNotifySound(lines, notify, self?.session ?? null)
 
-  const placeholder =
-    target.kind === 'user' ? `Message @${dmUser?.name ?? ''}` : target.kind === 'tree' ? `Message #${channelName} and its subchannels` : `Message #${channelName}`
+  // Files left waiting when the chat goes away (a disconnect) are dropped with it.
+  useEffect(() => () => setUi({ attachOffer: null }), [])
 
-  const send = (attachments?: Uint8Array[]) => {
-    const text = draft.trim()
-    if ((!text && !attachments?.length) || !self) return
+  const placeholder = `Message ${to}`
+
+  /** Send one message; true once the server took it (and it is in the log). */
+  const post = async (text: string, attachments?: Uint8Array[]): Promise<boolean> => {
+    if ((!text && !attachments?.length) || !self) return false
     if (text.length > maxLength) {
       toast(`Messages are limited to ${maxLength} characters.`, { kind: 'error' })
-      return
+      return false
     }
     const cmd: TextCommand = { type: 'text', message: text, ...(attachments?.length ? { attachments } : {}) }
     if (target.kind === 'user') cmd.sessions = [target.session]
     else if (target.kind === 'tree') cmd.trees = [self.channel]
     else cmd.channels = [self.channel]
-    setDraft('')
-    void run(engine, cmd).then((r) => {
-      if (!r.ok) {
-        setDraft(text)
-        return
-      }
-      dispatch({
+    const r = await run(engine, cmd)
+    if (!r.ok) return false
+    dispatch({
         type: 'chat',
         line: {
           from: self.name,
@@ -102,33 +103,51 @@ export function ChatPanel({ touch = false }: { touch?: boolean }) {
           targetId: target.kind === 'user' ? target.session : self.channel,
           at: Date.now(),
           ...(attachments?.length ? { attachments } : {}),
-        },
-      })
+      },
+    })
+    return true
+  }
+
+  /** The composer's Send: the field empties at once and gets its text back if the send fails. */
+  const send = () => {
+    const text = draft.trim()
+    if (!text) return
+    setDraft('')
+    void post(text).then((ok) => {
+      if (!ok) setDraft(text)
     })
   }
 
-  // An image picked with the attach button goes out at once, with the draft as its text.
-  const attach = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.currentTarget.files?.[0]
-    e.currentTarget.value = ''
-    if (!file) return
-    if (!ATTACHMENT_TYPES.includes(file.type)) {
-      toast('Only PNG, JPEG, WebP and GIF images can be attached.', { kind: 'error' })
-      return
-    }
-    if (file.size > maxAttachment) {
-      toast(`Attachments are limited to ${Math.floor(maxAttachment / 1024)} KB.`, { kind: 'error' })
-      return
-    }
-    setUploading(true)
+  // The confirmation dialog's Send: every file up (putBlob checks type and
+  // size again), then one message with the caption as its text.
+  const sendFiles = async (files: readonly File[], caption: string): Promise<boolean> => {
+    const hashes: Uint8Array[] = []
     try {
-      const hash = await engine.putBlob('attachment', new Uint8Array(await file.arrayBuffer()), file.type)
-      send([hash])
+      for (const f of files) hashes.push(await engine.putBlob('attachment', new Uint8Array(await f.arrayBuffer()), f.type))
     } catch (err) {
-      toastError(err, 'Attaching the image')
-    } finally {
-      setUploading(false)
+      toastError(err, files.length > 1 ? 'Attaching the images' : 'Attaching the image')
+      return false
     }
+    if (!(await post(caption, hashes))) return false
+    setDraft('')
+    return true
+  }
+  const closeOffer = useCallback(() => setUi({ attachOffer: null }), [])
+
+  // Images picked with the attach button wait in the confirmation dialog, like pasted ones.
+  const attach = (e: ChangeEvent<HTMLInputElement>) => {
+    const files = [...(e.currentTarget.files ?? [])]
+    e.currentTarget.value = ''
+    offerAttachments(files)
+  }
+
+  // A paste that carries files (a screenshot, files copied in a file manager)
+  // offers them instead of pasting their names; text pastes as ever.
+  const paste = (e: ClipboardEvent<HTMLElement>) => {
+    const files = transferFiles(e.clipboardData)
+    if (!files.length) return
+    e.preventDefault()
+    offerAttachments(files)
   }
 
   const canSend = connected && canText
@@ -181,13 +200,12 @@ export function ChatPanel({ touch = false }: { touch?: boolean }) {
               type="button"
               aria-label="Attach an image"
               title={maxAttachment > 0 ? 'Attach an image (PNG, JPEG, WebP, GIF)' : 'This server does not take attachments'}
-              disabled={!canSend || maxAttachment <= 0 || uploading}
-              aria-busy={uploading || undefined}
+              disabled={!canSend || maxAttachment <= 0}
               onClick={() => fileRef.current?.click()}
             >
               <Glyph name="attach" size={20} />
             </button>
-            <input ref={fileRef} type="file" accept={ATTACHMENT_TYPES.join(',')} hidden tabIndex={-1} onChange={(e) => void attach(e)} />
+            <input ref={fileRef} type="file" accept={ATTACHMENT_TYPES.join(',')} multiple hidden tabIndex={-1} onChange={attach} />
             <label className="phone-composer__field">
               <span className="v-sr-only">Message</span>
               <GrowingTextarea
@@ -197,7 +215,8 @@ export function ChatPanel({ touch = false }: { touch?: boolean }) {
                 value={draft}
                 maxLength={maxLength}
                 onChange={setDraft}
-                onSend={() => send()}
+                onPaste={paste}
+                onSend={send}
               />
             </label>
             <button
@@ -222,13 +241,12 @@ export function ChatPanel({ touch = false }: { touch?: boolean }) {
             type="button"
             aria-label="Attach an image"
             title={maxAttachment > 0 ? 'Attach an image (PNG, JPEG, WebP, GIF)' : 'This server does not take attachments'}
-            disabled={!canSend || maxAttachment <= 0 || uploading}
-            aria-busy={uploading || undefined}
+            disabled={!canSend || maxAttachment <= 0}
             onClick={() => fileRef.current?.click()}
           >
             <Glyph name="attach" />
           </button>
-          <input ref={fileRef} type="file" accept={ATTACHMENT_TYPES.join(',')} hidden tabIndex={-1} onChange={(e) => void attach(e)} />
+          <input ref={fileRef} type="file" accept={ATTACHMENT_TYPES.join(',')} multiple hidden tabIndex={-1} onChange={attach} />
           <label className="v-field v-field--box conv-composer__field">
             <span className="v-sr-only">Message</span>
             <input
@@ -239,6 +257,7 @@ export function ChatPanel({ touch = false }: { touch?: boolean }) {
               value={draft}
               maxLength={maxLength}
               onChange={(e) => setDraft(e.currentTarget.value)}
+              onPaste={paste}
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing || e.key !== 'Enter') return
                 const mod = e.ctrlKey || e.metaKey
@@ -254,6 +273,9 @@ export function ChatPanel({ touch = false }: { touch?: boolean }) {
         </div>
       </div>
       )}
+      {offer ? (
+        <AttachDialog files={offer} to={to} maxBytes={maxAttachment} maxLength={maxLength} caption={draft} onSend={sendFiles} onClose={closeOffer} />
+      ) : null}
     </div>
   )
 }
@@ -275,6 +297,7 @@ function GrowingTextarea({
   value,
   maxLength,
   onChange,
+  onPaste,
   onSend,
 }: {
   className: string
@@ -283,6 +306,7 @@ function GrowingTextarea({
   value: string
   maxLength: number
   onChange: (v: string) => void
+  onPaste: (e: ClipboardEvent<HTMLTextAreaElement>) => void
   onSend: () => void
 }) {
   const ref = useRef<HTMLTextAreaElement>(null)
@@ -307,6 +331,7 @@ function GrowingTextarea({
       autoComplete="off"
       spellCheck
       onChange={(e) => onChange(e.currentTarget.value)}
+      onPaste={onPaste}
       onKeyDown={(e) => {
         // keyCode 229: a key the IME is still processing (Safari ends compositions this way).
         if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return

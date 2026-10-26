@@ -30,6 +30,7 @@ import { diagnosticsLine } from './components/diagnostics'
 import { CommandBar } from './components/CommandBar'
 import { Glyph } from './components/convIcons'
 import { Pane, useDrawerFocus, useEscape, useFold, useNarrow } from './components/Drawer'
+import { FileDropOverlay } from './components/FileDrop'
 import { PHONE_MAX, PhoneWorkspace } from './components/PhoneWorkspace'
 import { JoinScreen } from './components/JoinScreen'
 import { LocalVolumePopover } from './components/LocalVolumePopover'
@@ -521,6 +522,7 @@ function Workspace({
 
       {diagnosticsOpen ? <DiagnosticsPanel /> : null}
       <UserTile listenOnly={listenOnly} />
+      <FileDropOverlay rootRef={windowRef} enabled={!inert} />
     </GlassWindow>
   )
 }

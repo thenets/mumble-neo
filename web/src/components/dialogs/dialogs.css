@@ -853,6 +853,86 @@
   margin-top: 4px;
 }
 
+/* ------------------------------------------------------ attachments ---- */
+
+/* Send files to the chat (AttachDialog.tsx): one row per file, a thumbnail
+   or a file icon, its name, size and any error; a single image gets a
+   bigger preview. The list scrolls inside the dialog body. */
+.attach-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 300px;
+  margin: 0 0 12px;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.attach-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 6px;
+  border: 1px solid var(--v-light-face-line);
+  border-radius: 3px;
+  background: var(--v-light-bg);
+}
+
+.attach-thumb {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  border: 1px solid var(--v-light-gbox-border);
+  background: var(--v-light-face);
+  overflow: hidden;
+}
+
+.attach-thumb img {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.attach-list.is-single {
+  max-height: none;
+}
+
+.attach-list.is-single .attach-item {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.attach-list.is-single .attach-thumb {
+  width: auto;
+  height: auto;
+  min-height: 64px;
+  max-height: 260px;
+}
+
+.attach-list.is-single .attach-thumb img {
+  max-height: 258px;
+}
+
+.attach-meta {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.attach-name {
+  overflow: hidden;
+  color: var(--v-light-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* ------------------------------------------------- avatar / identity --- */
 
 .avatar-pick {

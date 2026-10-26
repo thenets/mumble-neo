@@ -1,7 +1,8 @@
 // View state that is not server state: which page is showing, where the
 // composer sends, which channels are collapsed, the local-volume popover,
 // which screen share the viewer shows (state/share.ts drives it), the user
-// picked in the roster and the Whisper menu's target.
+// picked in the roster, the Whisper menu's target and the files waiting in
+// the attachment dialog.
 
 import type { ChannelId, SessionId } from '../contracts/domain'
 import { createStore, useStore } from './store'
@@ -30,6 +31,8 @@ export interface UiState {
   selectedUser: SessionId | null
   /** VoiceTarget id chosen in the Whisper menu (0: talk to your channel); held binding keys still win. */
   whisperTarget: number
+  /** Files pasted, dropped or picked for the chat, waiting in the confirmation dialog (ChatPanel). */
+  attachOffer: readonly File[] | null
 }
 
 export const VIEWER_SPLIT_RANGE = [0.2, 0.85] as const
@@ -47,6 +50,7 @@ export const uiStore = createStore<UiState>({
   viewerSplit: 0.6,
   selectedUser: null,
   whisperTarget: 0,
+  attachOffer: null,
 })
 
 export function useUi<T>(selector: (s: UiState) => T): T {
@@ -69,6 +73,11 @@ export function toggleCollapsed(id: ChannelId): void {
 /** Pick a user in the roster or the tree; picking the picked one again clears it. */
 export function selectUser(session: SessionId): void {
   uiStore.set((s) => ({ ...s, selectedUser: s.selectedUser === session ? null : session }))
+}
+
+/** Offer files to the chat: the composer's confirmation dialog opens with them. */
+export function offerAttachments(files: readonly File[]): void {
+  if (files.length) setUi({ attachOffer: files })
 }
 
 /** Point the composer at a user (direct message). */

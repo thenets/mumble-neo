@@ -38,6 +38,7 @@ import { Caret, CheckMark, DockItem, Menu, SegmentedDock } from '../vista'
 import { Avatar } from './Avatar'
 import { ChannelTree } from './ChannelTree'
 import { ChatPanel } from './ChatPanel'
+import { FileDropOverlay } from './FileDrop'
 import { useServerMenu, useWhisperMenu, whisperLabel } from './CommandBar'
 import { Glyph } from './convIcons'
 import { Icon } from './icons'
@@ -83,6 +84,7 @@ export function PhoneWorkspace({ notices, diagnostics }: { notices: ReactNode; d
         <Dock enhanceOpen={sheet === 'enhance'} onEnhance={() => open('enhance')} />
       </div>
 
+      <FileDropOverlay rootRef={rootRef} enabled={sheet === null} />
       {sheet ? <button className="v-scrim phone-scrim" type="button" tabIndex={-1} aria-label="Close" onClick={close} /> : null}
 
       <Panel kind="channels" open={sheet === 'channels'} title="Channels" panelRef={panels.channels} onClose={close}>

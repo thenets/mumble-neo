@@ -24,6 +24,11 @@
  *   - the voice bar: your avatar's photo menu (keyboard, pick → upload,
  *     Remove only with a photo) and the Mute caret's Voice activation group
  *     (modes, the push-to-talk badge, hidden where it does not fit)
+ *   - chat attachments: a pasted image, files dropped on the window and the
+ *     paperclip open one confirmation dialog (preview, file icon, errors,
+ *     Remove, Cancel / Escape send nothing, Send / Enter upload and send); the
+ *     drop target shows for files only and clears on leave, drop and Escape;
+ *     text paste is untouched; the size limit, attachments off, no permission
  *   - screenshots (dark and light colour schemes, wide and narrow) into $SHOTS
  *
  * Usage:
@@ -591,6 +596,263 @@ try {
     const real = v.errors.filter((e) => !/favicon|play\(\)|Autoplay|user gesture/i.test(e))
     check('voice bar: no unexpected browser errors', real.length === 0, real.slice(0, 3).join(' | '))
     await v.ctx.close()
+  }
+
+  // 14. Chat attachments: a pasted image, files dropped on the window and the
+  // paperclip all wait in one confirmation dialog; text paste and dragged
+  // text are left alone.
+  {
+    const c = await joined({ width: 1440, height: 900 })
+    const p = c.page
+    await c.ctx.grantPermissions(['clipboard-read', 'clipboard-write'])
+    const chat = () => fake(p, () => window.__mumbleNeoFake.chatState())
+    const dialog = p.locator('[role=dialog].attach-dialog')
+    const overlay = p.locator('[data-file-drop]')
+    const field = p.locator('.conv-composer .composer-input')
+    const imgsInLog = () => p.locator('.conv-msg__attachments img').count()
+    // Builds files in the page: { name, type, w?, h?, hue?, bytes? } (a drawn image when w is set).
+    await p.evaluate(() => {
+      window.__files = async (specs) => {
+        const out = []
+        for (const s of specs) {
+          if (s.w) {
+            const cv = document.createElement('canvas')
+            cv.width = s.w
+            cv.height = s.h
+            const g = cv.getContext('2d')
+            const grad = g.createLinearGradient(0, 0, s.w, s.h)
+            grad.addColorStop(0, `hsl(${s.hue ?? 200} 70% 55%)`)
+            grad.addColorStop(1, `hsl(${(s.hue ?? 200) + 60} 70% 35%)`)
+            g.fillStyle = grad
+            g.fillRect(0, 0, s.w, s.h)
+            g.fillStyle = '#fff'
+            g.font = `${Math.round(s.h / 6)}px sans-serif`
+            g.fillText('Screenshot', s.w / 10, s.h / 2)
+            const blob = await new Promise((r) => cv.toBlob(r, s.type))
+            out.push(new File([blob], s.name, { type: s.type }))
+          } else out.push(new File([new Uint8Array(s.bytes ?? 2048).fill(65)], s.name, { type: s.type }))
+        }
+        return out
+      }
+      window.__transfer = async (specs, text) => {
+        const dt = new DataTransfer()
+        for (const f of await window.__files(specs)) dt.items.add(f)
+        if (text) dt.setData('text/plain', text)
+        return dt
+      }
+    })
+    /** Paste into the composer; true when the app took the paste (default prevented). */
+    const paste = (specs, text) =>
+      p.evaluate(
+        async ([specs, text]) => {
+          const dt = await window.__transfer(specs, text)
+          const el = document.querySelector('.conv-composer .composer-input')
+          el.focus()
+          return !el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))
+        },
+        [specs, text],
+      )
+    /** Drag events, [type, selector, relatedTarget selector?] each; specs null reuses the last transfer. */
+    const drag = (specs, steps, text) =>
+      p.evaluate(
+        async ([specs, steps, text]) => {
+          const dt = window.__dt && !specs && !text ? window.__dt : (window.__dt = await window.__transfer(specs ?? [], text))
+          for (const [type, sel, rel] of steps) {
+            const el = document.querySelector(sel)
+            const r = el.getBoundingClientRect()
+            el.dispatchEvent(
+              new DragEvent(type, {
+                dataTransfer: dt,
+                bubbles: true,
+                cancelable: true,
+                clientX: r.left + r.width / 2,
+                clientY: r.top + r.height / 2,
+                relatedTarget: rel ? document.querySelector(rel) : null,
+              }),
+            )
+          }
+        },
+        [specs, steps, text],
+      )
+    const shown = async () => (await overlay.count()) > 0 && (await overlay.isVisible())
+    const PNG = { name: 'image.png', type: 'image/png', w: 640, h: 400 }
+
+    // Text paste: untouched, and a real Ctrl+V still types into the field.
+    check('a text-only paste is left to the field (not prevented)', !(await paste([], 'just text')) && (await dialog.count()) === 0)
+    await p.evaluate(() => navigator.clipboard.writeText('pasted words'))
+    await field.click()
+    await p.keyboard.press('Control+V')
+    await sleep(150)
+    check('…and Ctrl+V pastes text as before', (await field.inputValue()) === 'pasted words', await field.inputValue())
+    await field.fill('look at this')
+
+    // Paste an image: the dialog, with a preview; Cancel sends nothing.
+    const before = await chat()
+    check('pasting an image is taken over (no text pasted)', await paste([PNG]))
+    await dialog.waitFor({ timeout: 3000 })
+    const thumb = dialog.locator('.attach-thumb img')
+    await p.waitForFunction(() => document.querySelector('.attach-dialog .attach-thumb img')?.naturalWidth > 0)
+    check('…opens the confirmation dialog with an image preview', (await thumb.count()) === 1 && (await thumb.evaluate((el) => el.src.startsWith('blob:'))))
+    check('…titled for one image, naming the target', /Send this image\?/.test(await dialog.textContent()) && (await dialog.textContent()).includes('To #'))
+    check('…the draft is offered as its message', (await dialog.locator('input.dlg-input').inputValue()) === 'look at this')
+    check('…which has the focus (Enter sends)', await dialog.locator('input.dlg-input').evaluate((el) => el === document.activeElement))
+    await p.screenshot({ path: join(SHOTS, 'attach-dialog-image.png'), animations: 'disabled' })
+    const thumbUrl = await thumb.getAttribute('src')
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    await sleep(200)
+    let after = await chat()
+    check('Cancel closes it and sends nothing', (await dialog.count()) === 0 && after.sent.length === before.sent.length && after.attachments === before.attachments)
+    check('…the preview URL is revoked', await p.evaluate((u) => fetch(u).then(() => false, () => true), thumbUrl))
+    check('…and the draft is still there', (await field.inputValue()) === 'look at this')
+
+    // Paste again and send with Enter from the message field.
+    const logImgs = await imgsInLog()
+    await paste([PNG])
+    await dialog.waitFor({ timeout: 3000 })
+    await dialog.locator('input.dlg-input').fill('my screenshot')
+    await p.keyboard.press('Enter')
+    await dialog.waitFor({ state: 'detached', timeout: 5000 })
+    await p.waitForFunction((n) => document.querySelectorAll('.conv-msg__attachments img').length > n, logImgs, { timeout: 5000 })
+    after = await chat()
+    const last = after.sent.at(-1)
+    check('Enter uploads and sends one message with the image and the caption', last?.attachments === 1 && last.message === 'my screenshot' && after.attachments === before.attachments + 1, JSON.stringify(last))
+    check('…the message shows the image in the log', (await imgsInLog()) === logImgs + 1)
+    check('…and the composer is empty', (await field.inputValue()) === '')
+
+    // Escape cancels.
+    await paste([PNG])
+    await dialog.waitFor({ timeout: 3000 })
+    await p.keyboard.press('Escape')
+    await sleep(200)
+    check('Escape cancels the dialog', (await dialog.count()) === 0 && (await chat()).sent.length === after.sent.length)
+
+    // A non-image file: a file icon, name and size, the attach button's error, no Send.
+    await paste([{ name: 'notes.pdf', type: 'application/pdf', bytes: 23 * 1024 }])
+    await dialog.waitFor({ timeout: 3000 })
+    check('a non-image file shows a file icon, its name and size', (await dialog.locator('.attach-fileicon').count()) === 1 && /notes\.pdf/.test(await dialog.textContent()) && /23 KB/.test(await dialog.textContent()))
+    check('…says only images can be attached', /Only PNG, JPEG, WebP and GIF images can be attached\./.test(await dialog.textContent()))
+    check('…and cannot be sent', await dialog.getByRole('button', { name: 'Send' }).isDisabled())
+    await p.screenshot({ path: join(SHOTS, 'attach-dialog-file.png'), animations: 'disabled' })
+    await p.keyboard.press('Escape')
+
+    // Several files: listed, one removed, the rest sent together.
+    await paste([
+      { ...PNG, name: 'one.png', hue: 10 },
+      { name: 'report.pdf', type: 'application/pdf', bytes: 5000 },
+      { name: 'two.jpg', type: 'image/jpeg', w: 300, h: 300, hue: 120 },
+    ])
+    await dialog.waitFor({ timeout: 3000 })
+    check('several files are listed', (await dialog.locator('.attach-item').count()) === 3)
+    check('…Send waits while one cannot go', await dialog.getByRole('button', { name: 'Send' }).isDisabled())
+    await sleep(200)
+    await p.screenshot({ path: join(SHOTS, 'attach-dialog-several.png'), animations: 'disabled' })
+    await dialog.getByRole('button', { name: 'Remove report.pdf' }).click()
+    check('…Remove takes it out', (await dialog.locator('.attach-item').count()) === 2 && !(await dialog.getByRole('button', { name: 'Send' }).isDisabled()))
+    await dialog.getByRole('button', { name: 'Send' }).click()
+    await dialog.waitFor({ state: 'detached', timeout: 5000 })
+    after = await chat()
+    check('…and Send sends both in one message', after.sent.at(-1)?.attachments === 2, JSON.stringify(after.sent.at(-1)))
+
+    // Drag and drop on the message list.
+    await drag(null, [['dragenter', '.conv-chat__log'], ['dragover', '.conv-chat__log']], 'a link')
+    check('dragging text over the window shows no drop target', !(await shown()))
+    await drag(null, [['dragleave', '.conv-chat__log']])
+    await drag([PNG], [['dragenter', '.conv-chat__log'], ['dragover', '.conv-chat__log']])
+    check('dragging files over the message list shows the drop target', await shown())
+    check('…naming where they go', /Drop to send to #/.test(await overlay.textContent()), await overlay.textContent())
+    await p.screenshot({ path: join(SHOTS, 'attach-drop-overlay.png'), animations: 'disabled' })
+    // Crossing into a child: enter fires on the child before leave on the parent.
+    await drag(null, [['dragenter', '.conv-header'], ['dragleave', '.conv-chat__log', '.conv-header'], ['dragover', '.conv-header']])
+    check('…stays up while the pointer crosses into another part of the window', await shown())
+    await drag(null, [['dragleave', '.conv-header', 'body']])
+    await sleep(50)
+    check('…and goes when it leaves the window', !(await shown()))
+    await drag(null, [['dragenter', '.conv-chat__log'], ['dragover', '.conv-chat__log']])
+    await p.keyboard.press('Escape')
+    await sleep(50)
+    check('…Escape clears it', !(await shown()))
+    await drag(null, [['dragenter', '.conv-composer'], ['dragover', '.conv-composer'], ['dragleave', '.conv-composer']])
+    await sleep(50)
+    check('…a lone enter and leave (no relatedTarget) clears it by count', !(await shown()))
+    const sentBeforeDrop = (await chat()).sent.length
+    await drag(null, [['dragenter', '.conv-chat__log'], ['dragover', '.conv-chat__log'], ['drop', '.conv-chat__log']])
+    await dialog.waitFor({ timeout: 3000 })
+    check('dropping opens the same dialog and the drop target goes', !(await shown()) && (await dialog.locator('.attach-thumb img').count()) === 1)
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    await sleep(150)
+    await drag(null, [['dragenter', '.conv-chat__log'], ['dragover', '.conv-chat__log'], ['drop', '.conv-chat__log']])
+    await dialog.waitFor({ timeout: 3000 })
+    await dialog.getByRole('button', { name: 'Send' }).click()
+    await dialog.waitFor({ state: 'detached', timeout: 5000 })
+    after = await chat()
+    check('…and Send sends the dropped image', after.sent.length === sentBeforeDrop + 1 && after.sent.at(-1).attachments === 1)
+
+    // The paperclip goes through the dialog too, several files at once.
+    const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+    await p.locator('.conv-composer input[type=file]').setInputFiles([
+      { name: 'a.png', mimeType: 'image/png', buffer: Buffer.from(pixel, 'base64') },
+      { name: 'b.png', mimeType: 'image/png', buffer: Buffer.from(pixel, 'base64') },
+    ])
+    await dialog.waitFor({ timeout: 3000 })
+    check('the paperclip opens the same dialog, with every picked file', (await dialog.locator('.attach-item').count()) === 2)
+    await p.keyboard.press('Escape')
+
+    // The server's limit, then attachments off.
+    const setMax = (n) => fake(p, (n) => window.__mumbleNeoFake.send({ type: 'serverConfigSet', changes: { maxAttachmentBytes: n } }), n)
+    await setMax(2048)
+    await sleep(150)
+    await paste([PNG])
+    await dialog.waitFor({ timeout: 3000 })
+    check('an image over the limit says so and cannot be sent', /Attachments are limited to 2 KB\./.test(await dialog.textContent()) && (await dialog.getByRole('button', { name: 'Send' }).isDisabled()))
+    await p.keyboard.press('Escape')
+    await setMax(0)
+    await sleep(150)
+    await paste([PNG])
+    await dialog.waitFor({ timeout: 3000 })
+    check('with attachments off the dialog says so and offers no Send', /does not take attachments/.test(await dialog.textContent()) && (await dialog.getByRole('button', { name: 'Send' }).count()) === 0)
+    await p.keyboard.press('Escape')
+    await sleep(150)
+    await drag([PNG], [['dragenter', '.conv-chat__log'], ['dragover', '.conv-chat__log'], ['drop', '.conv-chat__log']])
+    await sleep(150)
+    check('…and a drop opens nothing', (await dialog.count()) === 0 && !(await shown()))
+    await setMax(4 << 20)
+    await sleep(150)
+
+    // Without permission to send text: the drop target says so and a drop does nothing.
+    await fake(p, () => {
+      for (const id of [0, 1, 2, 3, 4, 5]) window.__mumbleNeoFake.inject({ kind: 'permission', channel: id, permissions: 0x7fffffff & ~0x200, flush: false })
+    })
+    await sleep(150)
+    check('without Text message permission the composer is disabled', await field.isDisabled())
+    await drag([PNG], [['dragenter', '.conv-chat__log'], ['dragover', '.conv-chat__log']])
+    check('…the drop target says you cannot send there', (await shown()) && /You cannot send messages to #/.test(await overlay.textContent()), await overlay.textContent())
+    await drag(null, [['drop', '.conv-chat__log']])
+    await sleep(150)
+    check('…and the drop opens nothing', (await dialog.count()) === 0 && !(await shown()))
+
+    // The phone composer takes a pasted image the same way.
+    await fake(p, () => {
+      for (const id of [0, 1, 2, 3, 4, 5]) window.__mumbleNeoFake.inject({ kind: 'permission', channel: id, permissions: 0x7fffffff, flush: false })
+    })
+    await p.setViewportSize({ width: 390, height: 844 })
+    await p.locator('.phone-composer__input').waitFor({ timeout: 3000 })
+    const took = await p.evaluate(async (spec) => {
+      const dt = await window.__transfer([spec])
+      const el = document.querySelector('.phone-composer__input')
+      el.focus()
+      return !el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))
+    }, PNG)
+    await dialog.waitFor({ timeout: 3000 })
+    check('phone: pasting an image opens the dialog', took && (await dialog.locator('.attach-thumb img').count()) === 1)
+    const ox = await p.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)
+    check('…without horizontal overflow', !ox)
+    await p.screenshot({ path: join(SHOTS, 'attach-dialog-phone.png'), animations: 'disabled' })
+    await p.keyboard.press('Escape')
+
+    // ERR_FILE_NOT_FOUND: the fetch above that proves the preview URL was revoked.
+    const real = c.errors.filter((e) => !/favicon|play\(\)|Autoplay|user gesture|ERR_FILE_NOT_FOUND/i.test(e))
+    check('attachments: no unexpected browser errors', real.length === 0, real.slice(0, 3).join(' | '))
+    await c.ctx.close()
   }
 } finally {
   await browser.close()

@@ -16,6 +16,10 @@
 // moving test pattern drawn from the main thread, plus shareStats once a
 // second. setShareVolume is only recorded (shareState() reads it back).
 //
+// Attachments are kept (fetchBlob gives them back, so a sent image shows in
+// the log) and the text messages you send are recorded: chatState() reads
+// both back.
+//
 // Frank, in Gaming, is a classic Mumble client (User.bridged), so the
 // Classic badge and the not-end-to-end-encrypted warning can be seen there.
 //
@@ -212,6 +216,10 @@ async function fakeHash(bytes: Uint8Array): Promise<Uint8Array> {
   return out
 }
 
+function hexOf(b: Uint8Array): string {
+  return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('')
+}
+
 function ok<C extends ClientCommand>(value: CommandReplies[C['type']]): CommandResult<C> {
   return { ok: true, value }
 }
@@ -255,6 +263,8 @@ export class FakeEngine implements Engine {
   private channels = new Map<ChannelId, Channel>()
   private users = new Map<SessionId, User>()
   private nextChannel = 100
+  private attachmentBlobs = new Map<string, Blob>()
+  private sentTexts: { message: string; attachments: number }[] = []
   private nextSession = 10
   private nextUserId = 10
   private talking = new Set<SessionId>()
@@ -420,6 +430,8 @@ export class FakeEngine implements Engine {
       }
       case 'text':
         if (cmd.message.length > this.config.textMessageLength) return fail('text-too-long', 'message too long')
+        if (cmd.attachments?.some((h) => !this.attachmentBlobs.has(hexOf(h)))) return fail('not-found', 'no such attachment')
+        this.sentTexts.push({ message: cmd.message, attachments: cmd.attachments?.length ?? 0 })
         return ok<typeof cmd>(undefined)
       case 'voiceTarget':
         if (cmd.id < 1 || cmd.id > 30) return fail('invalid-argument', 'voice target id must be 1..30')
@@ -671,13 +683,16 @@ export class FakeEngine implements Engine {
   }
 
   async fetchBlob(hash: Uint8Array): Promise<Blob> {
+    const kept = this.attachmentBlobs.get(hexOf(hash))
+    if (kept) return kept
     const hue = (hash[0] ?? 0) * 1.4
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="hsl(${hue} 60% 50%)"/></svg>`
     return new Blob([svg], { type: 'image/svg+xml' })
   }
 
-  async putBlob(kind: BlobKind, bytes: Uint8Array, _mime: string, targetId?: number): Promise<Uint8Array> {
+  async putBlob(kind: BlobKind, bytes: Uint8Array, mime: string, targetId?: number): Promise<Uint8Array> {
     const hash = await fakeHash(bytes)
+    if (kind === 'attachment') this.attachmentBlobs.set(hexOf(hash), new Blob([bytes.slice()], { type: mime }))
     if (kind === 'avatar') this.userDelta({ session: targetId || FAKE_SELF_SESSION, avatarHash: hash }, FAKE_SELF_SESSION)
     if (kind === 'comment') this.userDelta({ session: targetId || FAKE_SELF_SESSION, commentHash: hash }, FAKE_SELF_SESSION)
     if (kind === 'description' && targetId !== undefined && this.channels.has(targetId)) {
@@ -793,6 +808,11 @@ export class FakeEngine implements Engine {
       volumes: Object.fromEntries(this.shareVolume),
       frames: this.shareFrames,
     }
+  }
+
+  /** The attachments uploaded and the text messages you sent (the Playwright checks). */
+  chatState(): { attachments: number; sent: { message: string; attachments: number }[] } {
+    return { attachments: this.attachmentBlobs.size, sent: this.sentTexts.map((t) => ({ ...t })) }
   }
 
   /** What shareSupport() answers from now on. */
