@@ -184,9 +184,23 @@
   color: var(--v-danger-fg);
 }
 
-/* The not-end-to-end-encrypted bar's Details… is a touch target. */
-.phone-notices .conv-info--classic .v-btn {
+/* The not-end-to-end-encrypted bar's Details… and the mic bar's Try again are touch targets. */
+.phone-notices .conv-info--classic .v-btn,
+.phone-notices .conv-info--mic .v-btn {
   min-height: 44px;
+}
+
+/* Picture transfers in the chat: the full width, touch-sized buttons. */
+.phone .conv-transfer,
+.phone .conv-transfer.is-out {
+  width: 100%;
+  margin-left: 0;
+  border-radius: 6px;
+}
+
+.phone .conv-transfer .v-btn {
+  min-height: 44px;
+  padding: 0 14px;
 }
 
 /* A classic Mumble client: an amber open padlock at the tile's bottom left. */

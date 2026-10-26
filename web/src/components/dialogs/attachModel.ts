@@ -1,11 +1,9 @@
 // Files offered to the chat (pasted into the composer, dropped on the
 // conversation window, picked with the paperclip): which files a paste or a
-// drop carries, whether each one can go out as an attachment (the server's
-// raster types and size limit, its 16 per message), and the list the
-// confirmation dialog edits. Pure; AttachDialog and FileDrop use it.
-
-/** The raster types the server takes as attachments (session/blob_server.go). */
-export const ATTACHMENT_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
+// drop carries, whether the offer can go at all (attachments on, the
+// server's 16 per message), and the list the confirmation dialog edits.
+// Whether each picture fits is chatImage.ts's job (any decodable image is
+// made to fit the live limits). Pure; AttachDialog and FileDrop use it.
 
 /** Attachments in one message (state/handle_text.go maxAttachments). */
 export const MAX_ATTACHMENTS = 16
@@ -43,14 +41,6 @@ export function carriesFiles(dt: TransferLike | null | undefined): boolean {
   return Array.from(dt.items ?? []).some((it) => it.kind === 'file')
 }
 
-/** Why this file cannot be attached (the attach button's wording), or null. */
-export function attachmentError(file: Pick<File, 'type' | 'size'>, maxBytes: number): string | null {
-  if (!ATTACHMENT_TYPES.includes(file.type)) return 'Only PNG, JPEG, WebP and GIF images can be attached.'
-  if (file.size === 0) return 'This file is empty.'
-  if (file.size > maxBytes) return `Attachments are limited to ${Math.floor(maxBytes / 1024)} KB.`
-  return null
-}
-
 /** Why the offer as a whole cannot be sent (attachments off, too many files), or null. */
 export function offerError(count: number, maxBytes: number): string | null {
   if (maxBytes <= 0) return 'This server does not take attachments.'
@@ -58,19 +48,9 @@ export function offerError(count: number, maxBytes: number): string | null {
   return null
 }
 
-/** True when every file can go out in one message. */
-export function canSendFiles(files: readonly Pick<File, 'type' | 'size'>[], maxBytes: number): boolean {
-  return files.length > 0 && offerError(files.length, maxBytes) === null && files.every((f) => attachmentError(f, maxBytes) === null)
-}
-
 /** The list without its i-th entry (the dialog's Remove). */
 export function removeAt<T>(list: readonly T[], i: number): T[] {
   return list.filter((_, j) => j !== i)
-}
-
-/** Whether the dialog tries a picture for it (anything else gets a file icon). */
-export function previewable(file: Pick<File, 'type'>): boolean {
-  return file.type.startsWith('image/')
 }
 
 /** "512 bytes", "12 KB", "1.5 MB". */

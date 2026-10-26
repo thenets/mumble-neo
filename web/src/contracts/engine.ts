@@ -114,6 +114,37 @@ export interface PositionUpdate {
 
 export type BlobKind = 'avatar' | 'comment' | 'description' | 'attachment'
 
+/** How far a blob upload or download has got: bytes moved of the blob's size (mime: a download's type, once its header arrived). */
+export interface BlobProgress {
+  done: number
+  total: number
+  mime?: string
+}
+
+/**
+ * Optional for fetchBlob / putBlob: progress as the bytes move (an upload's
+ * written in chunks, a download's read in chunks; done === total on an
+ * upload means every byte is out and the server's answer is awaited), and a
+ * signal that cancels the transfer (the promise rejects with an AbortError).
+ */
+export interface BlobTransferOptions {
+  onProgress?: (p: BlobProgress) => void
+  signal?: AbortSignal
+}
+
+/** Why the microphone could not be opened (getUserMedia's error, classified). */
+export type MicProblem = 'denied' | 'no-device' | 'in-use' | 'other'
+
+/** The microphone as the engine last saw it. 'failed' leaves you listen-only until retryMic or a permission change opens it. */
+export interface MicStatus {
+  state: 'off' | 'opening' | 'open' | 'failed'
+  problem?: MicProblem
+  /** The browser's own message, for the console and diagnostics. */
+  message?: string
+  /** navigator.permissions' answer for 'microphone', where the browser has one. */
+  permission?: 'granted' | 'denied' | 'prompt'
+}
+
 export interface IdentityInfo {
   /** Lowercase hex SHA-256 of the SPKI. */
   fingerprint: string
@@ -323,6 +354,8 @@ export interface EngineEvents {
   localShare: LocalShareState
   /** About once per second while sharing or watching. */
   shareStats: { outgoing?: ShareStats; incoming: Record<SessionId, ShareStats> }
+  /** The microphone opened, failed (denied, no device, in use) or closed. */
+  mic: MicStatus
 }
 
 export interface Engine {
@@ -354,9 +387,14 @@ export interface Engine {
   /** Hand over the MessagePort of the 'neo-capture' worklet node. */
   attachCapturePort(port: MessagePort): void
 
-  fetchBlob(hash: Uint8Array): Promise<Blob>
+  fetchBlob(hash: Uint8Array, o?: BlobTransferOptions): Promise<Blob>
   /** Upload and apply a blob; resolves with its SHA-256. targetId: channel for 'description', session for another user's avatar/comment. */
-  putBlob(kind: BlobKind, bytes: Uint8Array, mime: string, targetId?: number): Promise<Uint8Array>
+  putBlob(kind: BlobKind, bytes: Uint8Array, mime: string, targetId?: number, o?: BlobTransferOptions): Promise<Uint8Array>
+
+  /** The microphone's state (the last 'mic' event). */
+  micStatus(): MicStatus
+  /** Ask for the microphone again (after a refusal, a missing device, or one in use). */
+  retryMic(): void
 
   /** Probe WebCodecs VP9 support (cached after the first call). */
   shareSupport(): Promise<ShareSupport>

@@ -129,7 +129,7 @@ export function FileDropOverlay({ rootRef, enabled }: { rootRef: RefObject<HTMLE
       <div className="conv-drop__box">
         <Glyph name="attach" size={32} className="conv-drop__icon" />
         <div className="conv-drop__title">{title}</div>
-        {accepts ? <div className="conv-drop__sub">PNG, JPEG, WebP or GIF, up to {formatBytes(maxBytes)} each</div> : null}
+        {accepts ? <div className="conv-drop__sub">Pictures, made to fit {formatBytes(maxBytes)} each</div> : null}
       </div>
     </div>
   )

@@ -141,12 +141,16 @@ export class FrameReader {
     return this.readBytes(len)
   }
 
-  /** Exactly n raw bytes. Throws FrameError('truncated') if the stream ends first. */
-  async readBytes(n: number): Promise<Uint8Array> {
+  /**
+   * Exactly n raw bytes. Throws FrameError('truncated') if the stream ends
+   * first. onProgress hears how many have arrived after each chunk read.
+   */
+  async readBytes(n: number, onProgress?: (filled: number) => void): Promise<Uint8Array> {
     if (n === 0) return new Uint8Array(0)
     if (this.available >= n) {
       const out = this.buf.slice(this.pos, this.pos + n)
       this.pos += n
+      onProgress?.(n)
       return out
     }
     const out = new Uint8Array(n)
@@ -162,6 +166,7 @@ export class FrameReader {
       out.set(this.buf.subarray(this.pos, this.pos + take), filled)
       this.pos += take
       filled += take
+      onProgress?.(filled)
     }
     return out
   }

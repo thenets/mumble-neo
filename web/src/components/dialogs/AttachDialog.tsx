@@ -1,14 +1,21 @@
-// Send pasted, dropped or picked files to the chat: each file with a
-// thumbnail (images, from an object URL revoked when it leaves the list or
-// the dialog closes) or a file icon, its name and size, and why it cannot go
-// (the attach button's wording); Remove takes one out of a longer list, an
-// optional message goes with them, Send (Enter in the message) uploads them
-// and sends one message, Cancel (Escape) sends nothing. Rendered by
-// ChatPanel, which owns the upload and the send (onSend).
+// Send pasted, dropped or picked pictures to the chat. Each file is made to
+// fit the server's live limits as soon as it is offered (chatImage.ts: any
+// image the browser decodes, converted and resized or compressed when it
+// has to be, never cropped), and the list shows what will really go: a
+// thumbnail of it, its name, type, size in pixels and bytes, and what it was
+// made from; a file that is not a picture, or one that cannot be made small
+// enough, says why. Remove takes one out of a longer list, an optional
+// message goes with them, Send (Enter in the message) closes the dialog and
+// the upload's progress shows in the chat (ChatTransfers); Cancel (Escape)
+// sends nothing. When an admin changes the limit while it is open, every
+// picture is fitted again. Rendered by ChatPanel, which owns the send
+// (onSend).
 
 import { useEffect, useRef, useState } from 'react'
 import { Modal } from '../Modal'
-import { attachmentError, canSendFiles, formatBytes, offerError, previewable, removeAt } from './attachModel'
+import { formatBytes, offerError, removeAt } from './attachModel'
+import { prepareChatImage, type PreparedImage } from './chatImage'
+import { CHAT_MAX_SIDE, chatTypeLabel } from './chatImageFit'
 import { Field, Notice, useBusy } from './ui'
 
 export interface AttachDialogProps {
@@ -17,26 +24,34 @@ export interface AttachDialogProps {
   to: string
   /** The server's attachment limit (0: attachments off). */
   maxBytes: number
+  /** The longest side a picture is sent at (default CHAT_MAX_SIDE). */
+  maxSide?: number
   /** The message length limit. */
   maxLength: number
   /** The composer's draft, offered as the message. */
   caption: string
-  /** Upload and send; resolves true once the message is out (the dialog closes). */
-  onSend: (files: readonly File[], caption: string) => Promise<boolean>
+  /** Send the prepared pictures; resolves true once it has started (the dialog closes). */
+  onSend: (images: readonly PreparedImage[], caption: string) => Promise<boolean>
   onClose: () => void
 }
 
-export function AttachDialog({ files: offered, to, maxBytes, maxLength, caption: draft, onSend, onClose }: AttachDialogProps) {
+type Prep = { state: 'preparing' } | { state: 'ready'; img: PreparedImage } | { state: 'error'; message: string }
+
+export function AttachDialog({ files: offered, to, maxBytes, maxSide = CHAT_MAX_SIDE, maxLength, caption: draft, onSend, onClose }: AttachDialogProps) {
   const [files, setFiles] = useState(offered)
   const [caption, setCaption] = useState(draft)
   const [busy, run] = useBusy()
-  const urls = useObjectUrls(files)
+  const preps = usePrepared(files, maxBytes, maxSide)
+  const urls = useObjectUrls(files, preps)
   const off = maxBytes <= 0
   const problem = offerError(files.length, maxBytes)
-  const ready = canSendFiles(files, maxBytes)
-  const bad = files.filter((f) => attachmentError(f, maxBytes) !== null).length
-  const images = files.every((f) => previewable(f))
-  const noun = files.length === 1 ? (images ? 'this image' : 'this file') : `${files.length} ${images ? 'images' : 'files'}`
+  const states = files.map((f) => preps.get(f) ?? { state: 'preparing' as const })
+  const ready = states.filter((p): p is Extract<Prep, { state: 'ready' }> => p.state === 'ready')
+  const bad = states.filter((p) => p.state === 'error').length
+  const preparing = states.some((p) => p.state === 'preparing')
+  const canSend = !problem && files.length > 0 && ready.length === files.length
+  const noun = files.length === 1 ? 'this image' : `${files.length} images`
+  const total = ready.reduce((n, p) => n + p.img.blob.size, 0)
 
   // Removing the last file leaves nothing to send.
   useEffect(() => {
@@ -44,9 +59,13 @@ export function AttachDialog({ files: offered, to, maxBytes, maxLength, caption:
   }, [files.length, onClose])
 
   const send = () => {
-    if (!ready || busy) return
+    if (!canSend || busy) return
     void run(async () => {
-      if (await onSend(files, caption.trim())) onClose()
+      if (await onSend(
+        ready.map((p) => p.img),
+        caption.trim(),
+      ))
+        onClose()
     })
   }
 
@@ -55,7 +74,7 @@ export function AttachDialog({ files: offered, to, maxBytes, maxLength, caption:
       size="sm"
       className="attach-dialog"
       title={off ? 'Attachments are off' : `Send ${noun}?`}
-      description={`To ${to} · ${formatBytes(files.reduce((n, f) => n + f.size, 0))}`}
+      description={`To ${to} · ${preparing ? 'Fitting to the server’s limits…' : formatBytes(total)}`}
       onClose={onClose}
       footer={
         off ? (
@@ -67,8 +86,8 @@ export function AttachDialog({ files: offered, to, maxBytes, maxLength, caption:
             <button type="button" className="v-btn dlg-btn" onClick={onClose}>
               Cancel
             </button>
-            <button type="submit" form="attach-form" className="v-btn dlg-btn is-primary" disabled={!ready || busy} aria-busy={busy || undefined}>
-              {busy ? 'Sending…' : 'Send'}
+            <button type="submit" form="attach-form" className="v-btn dlg-btn is-primary" disabled={!canSend || busy} aria-busy={busy || preparing || undefined}>
+              Send
             </button>
           </>
         )
@@ -81,19 +100,35 @@ export function AttachDialog({ files: offered, to, maxBytes, maxLength, caption:
       )}
       <ul className={`attach-list${files.length === 1 && urls.has(files[0]!) ? ' is-single' : ''}`} aria-label="Files to send">
         {files.map((f, i) => {
-          const err = attachmentError(f, maxBytes)
+          const p = states[i]!
           const url = urls.get(f)
           return (
-            <li key={fileKey(f)} className="attach-item" data-attach-item={f.name}>
+            <li key={fileKey(f)} className="attach-item" data-attach-item={f.name} data-attach-state={p.state}>
               <span className="attach-thumb">{url ? <Thumb url={url} /> : <FileIcon />}</span>
               <span className="attach-meta">
                 <span className="attach-name" title={f.name}>
-                  {f.name || 'Pasted image'}
+                  {p.state === 'ready' ? p.img.name : f.name || 'Pasted image'}
                 </span>
-                <span className="dlg-hint">
-                  {typeLabel(f)} · {formatBytes(f.size)}
-                </span>
-                {err && !off && <span className="dlg-error">{err}</span>}
+                {p.state === 'ready' ? (
+                  <>
+                    <span className="dlg-hint attach-out" data-attach-out="">
+                      {chatTypeLabel(p.img.type)} · {p.img.width} × {p.img.height} · {formatBytes(p.img.blob.size)}
+                    </span>
+                    <span className="dlg-hint attach-from">
+                      {p.img.converted
+                        ? `Made to fit from ${p.img.source.format} · ${p.img.source.width} × ${p.img.source.height} · ${formatBytes(p.img.source.size)}`
+                        : 'Sent as it is'}
+                      {p.img.firstFrameOnly ? ' (first frame only)' : ''}
+                    </span>
+                  </>
+                ) : p.state === 'preparing' ? (
+                  <span className="dlg-hint">{formatBytes(f.size)} · Fitting to the server’s limits…</span>
+                ) : (
+                  <>
+                    <span className="dlg-hint">{formatBytes(f.size)}</span>
+                    {!off && <span className="dlg-error">{p.message}</span>}
+                  </>
+                )}
               </span>
               {files.length > 1 && (
                 <button type="button" className="v-btn dlg-btn is-small" aria-label={`Remove ${f.name || 'this file'}`} disabled={busy} onClick={() => setFiles((l) => removeAt(l, i))}>
@@ -133,9 +168,45 @@ export function AttachDialog({ files: offered, to, maxBytes, maxLength, caption:
   )
 }
 
-/** A thumbnail that falls back to the file icon for images the browser cannot draw (HEIC…). */
+/**
+ * Each file fitted to the limits, one at a time (a 4096 px canvas is 64 MB).
+ * A file keeps its result while the limits stay (Remove fits nothing again);
+ * new limits fit every file again. Results of an older round are dropped.
+ */
+function usePrepared(files: readonly File[], maxBytes: number, maxSide: number): ReadonlyMap<File, Prep> {
+  const limits = `${maxBytes}/${maxSide}`
+  const [preps, setPreps] = useState<{ limits: string; map: ReadonlyMap<File, Prep> }>({ limits, map: new Map() })
+  const current = preps.limits === limits ? preps.map : new Map<File, Prep>()
+  const doneRef = useRef(current)
+  doneRef.current = current
+  useEffect(() => {
+    let live = true
+    if (maxBytes <= 0) return
+    void (async () => {
+      for (const f of files) {
+        if (!live) return
+        if (doneRef.current.has(f)) continue
+        let p: Prep
+        try {
+          p = { state: 'ready', img: await prepareChatImage(f, { maxBytes, maxSide }) }
+        } catch (e) {
+          p = { state: 'error', message: e instanceof Error ? e.message : String(e) }
+        }
+        if (!live) return
+        setPreps((s) => ({ limits, map: new Map(s.limits === limits ? s.map : []).set(f, p) }))
+      }
+    })()
+    return () => {
+      live = false
+    }
+  }, [files, maxBytes, maxSide, limits])
+  return current
+}
+
+/** A thumbnail that falls back to the file icon for pictures the browser cannot draw. */
 function Thumb({ url }: { url: string }) {
   const [broken, setBroken] = useState(false)
+  useEffect(() => setBroken(false), [url])
   return broken ? <FileIcon /> : <img src={url} alt="" draggable={false} onError={() => setBroken(true)} />
 }
 
@@ -149,15 +220,6 @@ function FileIcon() {
   )
 }
 
-/** "PNG image", "PDF file", "File". */
-function typeLabel(f: File): string {
-  const sub = f.type.split('/')[1]?.split(/[+;.-]/)[0]?.toUpperCase()
-  const ext = /\.([a-z0-9]{1,5})$/i.exec(f.name)?.[1]?.toUpperCase()
-  const name = sub === 'JPEG' ? 'JPEG' : (sub ?? ext)
-  if (!name) return 'File'
-  return previewable(f) ? `${name} image` : `${name} file`
-}
-
 /** A stable list key per File (names repeat: every pasted screenshot is image.png). */
 const ids = new WeakMap<File, number>()
 let nextId = 0
@@ -167,34 +229,42 @@ function fileKey(f: File): number {
   return id
 }
 
-/** Object URLs for the images in the list: made once per file, revoked when it leaves or on unmount. */
-function useObjectUrls(files: readonly File[]): ReadonlyMap<File, string> {
-  const made = useRef(new Map<File, string>())
+/**
+ * Object URLs for the thumbnails: the picture that will be sent once it is
+ * ready, the picked file before (an image type only); revoked when replaced,
+ * when the file leaves the list, and on unmount.
+ */
+function useObjectUrls(files: readonly File[], preps: ReadonlyMap<File, Prep>): ReadonlyMap<File, string> {
+  const made = useRef(new Map<File, { src: Blob; url: string }>())
   const [, bump] = useState(0)
   useEffect(() => {
     const m = made.current
     let changed = false
     for (const f of files) {
-      if (!m.has(f) && previewable(f)) {
-        m.set(f, URL.createObjectURL(f))
-        changed = true
-      }
+      const p = preps.get(f)
+      const src = p?.state === 'ready' ? p.img.blob : p?.state === 'error' || !f.type.startsWith('image/') ? null : f
+      const cur = m.get(f)
+      if (cur?.src === src) continue
+      if (cur) URL.revokeObjectURL(cur.url)
+      if (src) m.set(f, { src, url: URL.createObjectURL(src) })
+      else m.delete(f)
+      changed = true
     }
-    for (const [f, url] of m) {
+    for (const [f, e] of m) {
       if (!files.includes(f)) {
-        URL.revokeObjectURL(url)
+        URL.revokeObjectURL(e.url)
         m.delete(f)
         changed = true
       }
     }
     if (changed) bump((n) => n + 1)
-  }, [files])
+  }, [files, preps])
   useEffect(() => {
     const m = made.current
     return () => {
-      for (const url of m.values()) URL.revokeObjectURL(url)
+      for (const e of m.values()) URL.revokeObjectURL(e.url)
       m.clear()
     }
   }, [])
-  return made.current
+  return new Map([...made.current].map(([f, e]) => [f, e.url]))
 }

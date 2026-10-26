@@ -36,7 +36,8 @@ import type { AppState } from './reducer'
 import { endRecording, restoreRecording } from './recording'
 import { followViewer, localShareStore, resetShares, shareStatsStore, shareSupportStore } from './share'
 import { toast } from '../components/Toast'
-import { identityStore, levelStore, statsStore } from './stats'
+import { identityStore, levelStore, micStore, statsStore } from './stats'
+import { clearSending } from './transfers'
 import { talking } from './talking'
 import { presenceCue } from './presence'
 import { presenceChime } from '../components/beep'
@@ -139,6 +140,7 @@ export function bindEngine(engine: AppEngine, kind: EngineKind = 'real'): () => 
       dispatch({ type: 'status', status })
       if (status.phase !== 'connected') talking.clear()
       if (status.phase === 'idle') {
+        clearSending()
         sentTargets.clear()
         sentTokens = null
         endRecording(engine)
@@ -199,7 +201,10 @@ export function bindEngine(engine: AppEngine, kind: EngineKind = 'real'): () => 
       shareStatsStore.set(st)
     }),
     engine.on('autoGain', (g) => rememberGain(g.device, g.gainDb)),
+    engine.on('mic', (m) => micStore.set(m)),
   )
+  // Partial engines (tests) may not report the mic.
+  micStore.set(typeof engine.micStatus === 'function' ? engine.micStatus() : { state: 'off' })
   shareSupportStore.set(null)
   void engine
     .shareSupport()
