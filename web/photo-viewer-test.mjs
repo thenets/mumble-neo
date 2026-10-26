@@ -32,7 +32,7 @@
  *   LAB_URL=http://192.168.1.10:5329/ SHOTS=/some/dir node photo-viewer-test.mjs
  *   make photo-viewer      (starts Vite itself)
  */
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { chromium } from 'playwright'
 import { concurrently } from './integration/concurrently.mjs'
@@ -241,6 +241,288 @@ const boxes = (page) =>
 /** Let React render (transitions are off: reduced motion). */
 const settle = () => sleep(120)
 
+/* ── Zoom feel: the zoom as the hand meets it, with motion on ──────────────
+ *
+ * Each input is watched frame by frame (requestAnimationFrame, the picture's
+ * drawn box): how far the zoom goes per wheel notch, per trackpad stream and
+ * per pinch; whether the picture point under the pointer (wheel, double-click)
+ * or the stage centre (keys, slider) stays put on every frame; that no CSS
+ * transition or animation runs on the picture; and that it moves one way to
+ * its final place and then holds still (no lag, overshoot or drift).
+ * Traces go to $SHOTS/zoom-*.json.
+ */
+const ZOOM_STOPS = [0.1, 0.25, 0.5, 0.67, 1, 1.5, 2, 3, 4, 6, 8]
+
+/** Start recording the picture's box every frame; the returned stop() gives the frames. */
+async function record(page) {
+  await page.evaluate(() => {
+    const frames = (window.__pvFrames = [])
+    window.__pvRec = true
+    const tick = () => {
+      const img = document.querySelector('[data-pv-image]')
+      if (img) {
+        const r = img.getBoundingClientRect()
+        frames.push({ t: Math.round(performance.now()), x: r.x, y: r.y, w: r.width, h: r.height, anim: img.getAnimations().map((a) => a.transitionProperty ?? a.animationName).join(',') })
+      }
+      if (window.__pvRec) requestAnimationFrame(tick)
+    }
+    requestAnimationFrame(tick)
+  })
+  return async (name, settleMs = 450) => {
+    await sleep(settleMs)
+    const frames = await page.evaluate(() => {
+      window.__pvRec = false
+      return window.__pvFrames
+    })
+    writeFileSync(join(SHOTS, `zoom-${name}.json`), JSON.stringify(frames))
+    return frames
+  }
+}
+
+/** The picture's display scale from its drawn box (any quarter turn). */
+const scaleOfBox = (f, nat) => Math.sqrt((f.w * f.h) / (nat.w * nat.h))
+
+/**
+ * What a trace shows: the worst distance of the anchor (client point `at`,
+ * as a fraction of the first frame's box) from where it started; frames
+ * with an animation running; whether x, y and width move one way only (no
+ * overshoot); and frames still moving in the last 300 ms, when the input
+ * has long ended (lag, drift).
+ */
+function analyse(frames, at) {
+  const f0 = frames[0]
+  const u = { x: (at.x - f0.x) / f0.w, y: (at.y - f0.y) / f0.h }
+  let drift = 0
+  for (const f of frames) drift = Math.max(drift, Math.hypot(f.x + u.x * f.w - at.x, f.y + u.y * f.h - at.y))
+  const animated = frames.filter((f) => f.anim).length
+  const last = frames[frames.length - 1]
+  const oneWay = (k) => {
+    let dir = 0
+    for (let i = 1; i < frames.length; i++) {
+      const d = frames[i][k] - frames[i - 1][k]
+      if (Math.abs(d) < 0.5) continue
+      const s = Math.sign(d)
+      if (dir && s !== dir) return false
+      dir = s
+    }
+    return true
+  }
+  const monotone = oneWay('x') && oneWay('y') && oneWay('w')
+  const tail = frames.filter((f) => f.t > last.t - 300)
+  const moving = tail.filter((f) => Math.abs(f.x - last.x) > 0.5 || Math.abs(f.y - last.y) > 0.5 || Math.abs(f.w - last.w) > 0.5).length
+  return { drift: +drift.toFixed(2), animated, monotone, moving, frames: frames.length }
+}
+
+async function zoomFeel() {
+  console.log('zoom feel (motion on)')
+  const { page, ctx, errors } = await joined({ motion: true })
+  const nat = { w: 1920, h: 1080 }
+  await sendPictures(page, [{ ...nat, type: 'image/png', hue: 210 }])
+  await page.locator('[data-photo-key]').first().click()
+  await viewer(page).waitFor()
+  await page.waitForFunction(() => document.querySelector('[data-pv-image]')?.naturalWidth > 0)
+  await sleep(400)
+  const stageBox = (await boxes(page)).stage
+  const cx = stageBox.x + stageBox.w / 2
+  const cy = stageBox.y + stageBox.h / 2
+  const fit = Math.min(1, (stageBox.w - 48) / nat.w, (stageBox.h - 48) / nat.h)
+  const scale = async () => scaleOfBox((await boxes(page)).img, nat)
+  const stage = page.locator('.pv-stage')
+  const toActual = async () => {
+    await stage.focus()
+    await page.keyboard.press('0')
+    await sleep(300)
+    await stage.dblclick({ position: { x: stageBox.w / 2, y: stageBox.h / 2 } })
+    await sleep(400)
+  }
+  const wheel = async (n, dx, dy, gap) => {
+    for (let i = 0; i < n; i++) {
+      await page.mouse.wheel(dx, dy)
+      if (gap) await sleep(gap)
+    }
+  }
+  const P = { x: cx + 180, y: cy + 90 }
+  const say = (r) => `drift ${r.drift}px, ${r.animated}/${r.frames} frames animated, ${r.monotone ? 'one way' : 'back and forth'}, ${r.moving} frames moving after`
+  const times = (a, b) => `${a.toFixed(3)} → ${b.toFixed(3)} (×${(b / a).toFixed(3)})`
+
+  // A mouse wheel notch (Chromium: 100 px a notch), around the pointer.
+  await toActual()
+  await page.mouse.move(P.x, P.y)
+  const sA = await scale()
+  let stop = await record(page)
+  await wheel(1, 0, -100, 0)
+  let r = analyse(await stop('mouse-1-notch'), P)
+  let s1 = await scale()
+  check('mouse: one notch zooms in by 1.1–1.25×', s1 / sA >= 1.1 && s1 / sA <= 1.25, times(sA, s1))
+  check('mouse: one notch keeps the point under the pointer, no transition, no drift after', r.drift <= 2 && r.animated === 0 && r.moving === 0, say(r))
+  let s0 = s1
+  stop = await record(page)
+  await wheel(3, 0, -100, 40)
+  r = analyse(await stop('mouse-3-notches-fast'), P)
+  s1 = await scale()
+  check('mouse: three quick notches zoom 1.33–1.95×', s1 / s0 >= 1.33 && s1 / s0 <= 1.95, times(s0, s1))
+  check('mouse: quick notches follow the wheel, the pointer’s point still on every frame', r.drift <= 2 && r.animated === 0, say(r))
+  check('mouse: it moves one way and stops (no overshoot, no drift after)', r.monotone && r.moving === 0, say(r))
+  stop = await record(page)
+  await wheel(4, 0, 100, 40)
+  r = analyse(await stop('mouse-4-notches-out'), P)
+  s1 = await scale()
+  check('mouse: as many notches out return to the size before, around the pointer', Math.abs(s1 / sA - 1) < 0.01 && r.drift <= 2 && r.animated === 0, `${times(sA, s1)}, ${say(r)}`)
+
+  // A trackpad: a stream of small deltas (a gentle two-finger swipe, 150 px in all).
+  await toActual()
+  await page.mouse.move(P.x, P.y)
+  s0 = await scale()
+  stop = await record(page)
+  await wheel(50, 0, -3, 8)
+  r = analyse(await stop('trackpad-swipe-in'), P)
+  s1 = await scale()
+  check('trackpad: 50 small deltas (150 px) zoom like 1.5 notches, 1.15–1.6×', s1 / s0 >= 1.15 && s1 / s0 <= 1.6, times(s0, s1))
+  check('trackpad: the point under the pointer stays, no transition, no drift after', r.drift <= 2 && r.animated === 0 && r.moving === 0, say(r))
+  stop = await record(page)
+  await wheel(50, 0, 3, 8)
+  r = analyse(await stop('trackpad-swipe-out'), P)
+  const s2 = await scale()
+  check('trackpad: the same swipe back returns to the size before', Math.abs(s2 / s0 - 1) < 0.01 && r.drift <= 2, `${times(s0, s2)}, ${say(r)}`)
+  await toActual()
+  await page.mouse.move(P.x, P.y)
+  s0 = await scale()
+  await wheel(6, 60, 0, 10)
+  await sleep(300)
+  s1 = await scale()
+  check('trackpad: sideways scrolling does not zoom', Math.abs(s1 / s0 - 1) < 0.001, times(s0, s1))
+
+  // The browser's pinch: ctrl + small wheel deltas (Chromium: scale = e^(-deltaY / 100)).
+  await toActual()
+  await page.mouse.move(P.x, P.y)
+  s0 = await scale()
+  stop = await record(page)
+  await page.keyboard.down('Control')
+  await wheel(20, 0, -2.5, 8)
+  await page.keyboard.up('Control')
+  r = analyse(await stop('pinch-in'), P)
+  s1 = await scale()
+  check('pinch: spreading by e^0.5 zooms ×1.4–1.9 (follows the fingers)', s1 / s0 >= 1.4 && s1 / s0 <= 1.9, times(s0, s1))
+  check('pinch: the point between the fingers stays, no transition', r.drift <= 2 && r.animated === 0 && r.moving === 0, say(r))
+
+  // Keys: the zoom stops, around the stage centre (from a picture panned off centre).
+  await toActual()
+  await page.mouse.move(cx, cy)
+  await page.mouse.down()
+  await page.mouse.move(cx - 150, cy - 60, { steps: 5 })
+  await page.mouse.up()
+  await sleep(300)
+  await stage.focus()
+  const C = { x: cx, y: cy }
+  const seq = []
+  for (const k of ['+', '+', '-', '-', '-']) {
+    stop = await record(page)
+    await page.keyboard.press(k)
+    r = analyse(await stop(`key-${seq.length}`), C)
+    seq.push({ k, s: await scale(), ...r })
+  }
+  const below = ZOOM_STOPS.filter((z) => z < 1 && z > fit + 0.005).pop() ?? fit
+  const want = [1.5, 2, 1.5, 1, below]
+  check('keys: + and - walk the zoom stops (100 → 150 → 200 → 150 → 100 → the stop below)', seq.every((x, i) => Math.abs(x.s - want[i]) < 0.006), seq.map((x) => `${x.k}${Math.round(x.s * 100)}%`).join(' '))
+  check('keys: the stage centre’s point stays on every frame, landing at once', seq.every((x) => x.drift <= 2 && x.monotone && x.moving === 0), seq.map((x) => say(x)).join(' | '))
+  await page.keyboard.press('0')
+  await sleep(300)
+  stop = await record(page)
+  await page.keyboard.press('+')
+  r = analyse(await stop('key-from-fit'), C)
+  const above = ZOOM_STOPS.find((z) => z > fit + 0.005)
+  s1 = await scale()
+  check(`keys: + from fit goes to the next stop (${Math.round(above * 100)} %)`, Math.abs(s1 - above) < 0.006 && r.monotone && r.moving === 0, `${Math.round(fit * 100)} → ${Math.round(s1 * 100)} %, ${say(r)}`)
+  await page.keyboard.press('-')
+  await sleep(300)
+  s1 = await scale()
+  check('keys: - comes back to fit', Math.abs(s1 - fit) < 0.006, `${s1.toFixed(3)} vs ${fit.toFixed(3)}`)
+
+  // The slider: around the stage centre, from a panned picture.
+  await toActual()
+  await page.mouse.move(cx, cy)
+  await page.mouse.down()
+  await page.mouse.move(cx + 120, cy + 50, { steps: 5 })
+  await page.mouse.up()
+  await sleep(300)
+  await viewer(page).getByRole('button', { name: 'Change the display size' }).click()
+  await page.locator('[data-pv-slider]').waitFor()
+  s0 = await scale()
+  stop = await record(page)
+  for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowUp')
+  r = analyse(await stop('slider-up'), C)
+  s1 = await scale()
+  check('slider: three steps up zoom in a little (×1.05–1.5)', s1 / s0 >= 1.05 && s1 / s0 <= 1.5, times(s0, s1))
+  check('slider: the stage centre’s point stays, no transition, no drift after', r.drift <= 2 && r.animated === 0 && r.moving === 0, say(r))
+  await page.keyboard.press('Escape')
+
+  // Double-click: actual size around the point clicked, then fit.
+  await stage.focus()
+  await page.keyboard.press('0')
+  await sleep(300)
+  const D = { x: cx + 120, y: cy + 60 }
+  stop = await record(page)
+  await page.mouse.dblclick(D.x, D.y)
+  r = analyse(await stop('dblclick'), D)
+  s1 = await scale()
+  check('double-click: actual size, the point clicked stays under the pointer', Math.abs(s1 - 1) < 0.006 && r.drift <= 2 && r.monotone && r.moving === 0, `${s1.toFixed(3)}, ${say(r)}`)
+  stop = await record(page)
+  await page.mouse.dblclick(D.x, D.y)
+  r = analyse(await stop('dblclick-fit'), D)
+  const fb = await boxes(page)
+  s1 = await scale()
+  check('double-click again: fit, centred, landing at once', Math.abs(s1 - fit) < 0.006 && near(fb.img.x + fb.img.w / 2, cx, 1) && near(fb.img.y + fb.img.h / 2, cy, 1) && r.monotone && r.moving === 0, say(r))
+
+  // Rotated a quarter turn: the wheel still zooms around the pointer.
+  await viewer(page).getByRole('button', { name: 'Rotate clockwise' }).click()
+  await sleep(300)
+  // Up the stops until the turned picture overhangs the stage both ways (so
+  // nothing is held centred and the pointer's point can stay exactly).
+  await stage.focus()
+  for (let i = 0; i < 8; i++) {
+    const { img } = await boxes(page)
+    if (img.w > stageBox.w && img.h > stageBox.h) break
+    await page.keyboard.press('+')
+    await sleep(100)
+  }
+  await page.mouse.move(P.x, P.y)
+  s0 = await scale()
+  stop = await record(page)
+  await wheel(3, 0, -100, 40)
+  r = analyse(await stop('rotated-wheel'), P)
+  s1 = await scale()
+  check('rotated: the wheel zooms around the pointer, no transition', s1 > s0 * 1.3 && r.drift <= 2 && r.animated === 0 && r.moving === 0, `${times(s0, s1)}, ${say(r)}`)
+  // Zoomed out hard: the picture comes back to the centre, never adrift.
+  await wheel(30, 0, 100, 5)
+  await sleep(300)
+  const rb = await boxes(page)
+  check('zoomed all the way out: the picture is centred, not left adrift', near(rb.img.x + rb.img.w / 2, cx, 1) && near(rb.img.y + rb.img.h / 2, cy, 1), `centre off by ${(rb.img.x + rb.img.w / 2 - cx).toFixed(1)},${(rb.img.y + rb.img.h / 2 - cy).toFixed(1)}`)
+  await viewer(page).getByRole('button', { name: 'Rotate counterclockwise' }).click()
+  await sleep(300)
+
+  // Zoomed in and dragged to a corner, then zoomed out at that corner: no gap
+  // opens between the picture and the stage edge while it is the larger.
+  await toActual()
+  for (let i = 0; i < 2; i++) await page.keyboard.press('+')
+  await sleep(300)
+  await page.mouse.move(cx, cy)
+  await page.mouse.down()
+  await page.mouse.move(cx + 3000, cy + 3000, { steps: 4 })
+  await page.mouse.up()
+  await page.mouse.move(stageBox.x + stageBox.w - 20, stageBox.y + stageBox.h - 20)
+  stop = await record(page)
+  await wheel(2, 0, 100, 40)
+  const corner = await stop('corner-out')
+  let gap = 0
+  for (const f of corner) {
+    if (f.w > stageBox.w && f.h > stageBox.h) gap = Math.max(gap, f.x - stageBox.x, f.y - stageBox.y, stageBox.x + stageBox.w - (f.x + f.w), stageBox.y + stageBox.h - (f.y + f.h))
+  }
+  check('zooming out at a corner opens no gap at the edges, on any frame', gap <= 0.5, `worst gap ${gap.toFixed(1)}px over ${corner.length} frames`)
+
+  check('zoom feel: no page errors', errors.length === 0, errors.join(' | '))
+  await ctx.close()
+}
+
 /**
  * Escape closes the viewer whatever has the focus: after a click on any
  * control of the bar (the transport bar, and the round buttons under 720px),
@@ -331,6 +613,7 @@ async function escapeEverywhere() {
   await ctx.close()
 }
 await concurrently(
+  zoomFeel,
   escapeEverywhere,
   async () => {
     /* ── Desktop ─────────────────────────────────────────────────────────── */
@@ -379,8 +662,8 @@ await concurrently(
       await viewer(page).getByRole('button', { name: 'Change the display size' }).click()
       const slider = page.locator('[data-pv-slider]')
       await slider.waitFor()
-      check('the slider spans 10–800 %', (await slider.getAttribute('min')) === '10' && (await slider.getAttribute('max')) === '800')
-      check('the slider takes the focus at the fitted size', await slider.evaluate((e, f) => e === document.activeElement && Math.abs(Number(e.value) - f * 100) <= 5, fit))
+      check('the slider is logarithmic: 100 even steps', (await slider.getAttribute('min')) === '0' && (await slider.getAttribute('max')) === '100')
+      check('the slider takes the focus at the fitted size', await slider.evaluate((e, f) => e === document.activeElement && e.getAttribute('aria-valuetext') === `${Math.round(f * 100)}%`, fit))
       await page.screenshot({ path: join(SHOTS, 'viewer-zoom-slider.png') })
       await page.keyboard.press('End')
       await settle()
@@ -393,7 +676,8 @@ await concurrently(
       check('Home zooms to 10 %', near(b.width, 192), String(b.width))
       await slider.evaluate((e) => {
         const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
-        set.call(e, '100')
+        // The position of 100 % (log 10 / log 80 of the way up), which snaps to it.
+        set.call(e, String(Math.round((Math.log(10) / Math.log(80)) * 100)))
         e.dispatchEvent(new Event('input', { bubbles: true }))
       })
       await settle()
@@ -411,13 +695,14 @@ await concurrently(
       await page.keyboard.press('+')
       await settle()
       b = await boxes(page)
-      check('+ zooms in by a step', near(b.width, 1920 * fit * 1.25), String(b.width))
+      const stopAbove = ZOOM_STOPS.find((z) => z > fit * 1.005)
+      check('+ zooms in to the next zoom stop', near(b.width, 1920 * stopAbove), `${b.width} (${Math.round(stopAbove * 100)} %)`)
       await page.keyboard.press('-')
       await settle()
       b = await boxes(page)
       check('- zooms back to fit', near(b.width, 1920 * fit), String(b.width))
 
-      // The wheel, around the pointer (from 156 %, so the pan has room either way).
+      // The wheel, around the pointer (from 100 %, so the pan has room either way).
       await page.keyboard.press('+')
       await page.keyboard.press('+')
       await settle()
