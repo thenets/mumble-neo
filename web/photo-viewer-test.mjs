@@ -33,6 +33,7 @@
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { chromium } from 'playwright'
+import { concurrently } from './integration/concurrently.mjs'
 
 const BASE = (process.env.LAB_URL ?? 'http://127.0.0.1:5329/').replace(/\/?$/, '/')
 const URL = `${BASE}?fake=1`
@@ -47,9 +48,13 @@ const check = (label, ok, detail = '') => {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const near = (a, b, tol = 2) => Math.abs(a - b) <= tol
 
-const browser = await chromium.launch({ args: ['--no-sandbox', '--disable-dev-shm-usage'] })
+// The three parts below run side by side, each in a browser of its own: two
+// of them copy to the clipboard, which a browser shares between its contexts.
+const browsers = []
 
 async function joined({ width = 1440, height = 900, colorScheme = 'light' } = {}) {
+  const browser = await chromium.launch({ args: ['--no-sandbox', '--disable-dev-shm-usage'] })
+  browsers.push(browser)
   // Reduced motion: no size / transform transition, so boxes read back final.
   const ctx = await browser.newContext({ viewport: { width, height }, colorScheme, acceptDownloads: true, reducedMotion: 'reduce' })
   await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new globalThis.URL(BASE).origin })
@@ -165,358 +170,363 @@ const boxes = (page) =>
   })
 /** Let React render (transitions are off: reduced motion). */
 const settle = () => sleep(120)
+await concurrently(
+  async () => {
+    /* ── Desktop ─────────────────────────────────────────────────────────── */
 
-/* ── Desktop ─────────────────────────────────────────────────────────── */
+    console.log('desktop, light')
+    {
+      const { page, ctx, errors } = await joined()
+      const first = await sendPictures(page, [{ w: 1920, h: 1080, type: 'image/png', hue: 210 }], 'the draft board')
+      const more = await sendPictures(page, [
+        { w: 800, h: 1200, type: 'image/jpeg', hue: 120 },
+        { w: 400, h: 300, type: 'image/png', hue: 30 },
+      ])
+      const names = [...first.names, ...more.names]
+      const sizes = [...first.sizes, ...more.sizes]
+      const pictures = page.locator('[data-photo-key]')
+      await page.waitForFunction(() => [...document.querySelectorAll('[data-photo-key] img')].filter((i) => i.complete && i.naturalWidth).length === 3)
+      check('the chat shows three pictures, each with its name and size under it', (await pictures.count()) === 3)
+      const caption = await page.locator('.conv-photo__caption').first().innerText()
+      check('the caption names the file and its size', caption.startsWith(names[0]) && /KB|bytes/.test(caption), caption)
+      check('the chat picture has the zoom-in cursor', (await pictures.first().evaluate((e) => getComputedStyle(e).cursor)) === 'zoom-in')
+      await page.screenshot({ path: join(SHOTS, 'chat-pictures.png') })
 
-console.log('desktop, light')
-{
-  const { page, ctx, errors } = await joined()
-  const first = await sendPictures(page, [{ w: 1920, h: 1080, type: 'image/png', hue: 210 }], 'the draft board')
-  const more = await sendPictures(page, [
-    { w: 800, h: 1200, type: 'image/jpeg', hue: 120 },
-    { w: 400, h: 300, type: 'image/png', hue: 30 },
-  ])
-  const names = [...first.names, ...more.names]
-  const sizes = [...first.sizes, ...more.sizes]
-  const pictures = page.locator('[data-photo-key]')
-  await page.waitForFunction(() => [...document.querySelectorAll('[data-photo-key] img')].filter((i) => i.complete && i.naturalWidth).length === 3)
-  check('the chat shows three pictures, each with its name and size under it', (await pictures.count()) === 3)
-  const caption = await page.locator('.conv-photo__caption').first().innerText()
-  check('the caption names the file and its size', caption.startsWith(names[0]) && /KB|bytes/.test(caption), caption)
-  check('the chat picture has the zoom-in cursor', (await pictures.first().evaluate((e) => getComputedStyle(e).cursor)) === 'zoom-in')
-  await page.screenshot({ path: join(SHOTS, 'chat-pictures.png') })
+      await pictures.first().click()
+      await viewer(page).waitFor()
+      await page.waitForFunction(() => document.querySelector('[data-pv-image]')?.naturalWidth > 0)
+      await settle()
+      const title = await viewer(page).getAttribute('aria-labelledby').then((id) => page.locator(`[id="${id}"]`).innerText())
+      check('the viewer is titled after the file', title === `${names[0]} - Mumble Neo Photo Viewer`, title)
+      check('it is a modal dialog', (await viewer(page).getAttribute('role')) === 'dialog' && (await viewer(page).getAttribute('aria-modal')) === 'true')
+      check('the page behind is inert', await page.evaluate(() => document.getElementById('root').hasAttribute('inert')))
+      check('position reads 1 of 3', (await position(page)).replace(/\s+/g, ' ').trim() === '1 of 3 pictures in this conversation', await position(page))
+      check('the stage has the focus', await page.evaluate(() => document.activeElement?.classList.contains('pv-stage')))
+      await transportBar(page, 'light')
 
-  await pictures.first().click()
-  await viewer(page).waitFor()
-  await page.waitForFunction(() => document.querySelector('[data-pv-image]')?.naturalWidth > 0)
-  await settle()
-  const title = await viewer(page).getAttribute('aria-labelledby').then((id) => page.locator(`[id="${id}"]`).innerText())
-  check('the viewer is titled after the file', title === `${names[0]} - Mumble Neo Photo Viewer`, title)
-  check('it is a modal dialog', (await viewer(page).getAttribute('role')) === 'dialog' && (await viewer(page).getAttribute('aria-modal')) === 'true')
-  check('the page behind is inert', await page.evaluate(() => document.getElementById('root').hasAttribute('inert')))
-  check('position reads 1 of 3', (await position(page)).replace(/\s+/g, ' ').trim() === '1 of 3 pictures in this conversation', await position(page))
-  check('the stage has the focus', await page.evaluate(() => document.activeElement?.classList.contains('pv-stage')))
-  await transportBar(page, 'light')
+      // Fit.
+      let b = await boxes(page)
+      const fit = Math.min(1, (b.stage.w - 48) / 1920, (b.stage.h - 48) / 1080)
+      check('the picture is fitted to the stage', near(b.img.w, 1920 * fit) && near(b.img.h, 1080 * fit), `${b.img.w}×${b.img.h}, fit ${fit.toFixed(3)}`)
+      check('the fitted picture is centred', near(b.img.x + b.img.w / 2, b.stage.x + b.stage.w / 2) && near(b.img.y + b.img.h / 2, b.stage.y + b.stage.h / 2))
+      await page.screenshot({ path: join(SHOTS, 'viewer-desktop-light.png') })
 
-  // Fit.
-  let b = await boxes(page)
-  const fit = Math.min(1, (b.stage.w - 48) / 1920, (b.stage.h - 48) / 1080)
-  check('the picture is fitted to the stage', near(b.img.w, 1920 * fit) && near(b.img.h, 1080 * fit), `${b.img.w}×${b.img.h}, fit ${fit.toFixed(3)}`)
-  check('the fitted picture is centred', near(b.img.x + b.img.w / 2, b.stage.x + b.stage.w / 2) && near(b.img.y + b.img.h / 2, b.stage.y + b.stage.h / 2))
-  await page.screenshot({ path: join(SHOTS, 'viewer-desktop-light.png') })
+      // The slider.
+      await viewer(page).getByRole('button', { name: 'Change the display size' }).click()
+      const slider = page.locator('[data-pv-slider]')
+      await slider.waitFor()
+      check('the slider spans 10–800 %', (await slider.getAttribute('min')) === '10' && (await slider.getAttribute('max')) === '800')
+      check('the slider takes the focus at the fitted size', await slider.evaluate((e, f) => e === document.activeElement && Math.abs(Number(e.value) - f * 100) <= 5, fit))
+      await page.screenshot({ path: join(SHOTS, 'viewer-zoom-slider.png') })
+      await page.keyboard.press('End')
+      await settle()
+      b = await boxes(page)
+      check('End on the slider zooms to 800 %', near(b.width, 1920 * 8), String(b.width))
+      check('the zoom label flashes the new size', (await page.locator('[data-pv-zoomlabel]').innerText()) === '800%')
+      await page.keyboard.press('Home')
+      await settle()
+      b = await boxes(page)
+      check('Home zooms to 10 %', near(b.width, 192), String(b.width))
+      await slider.evaluate((e) => {
+        const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+        set.call(e, '100')
+        e.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      await settle()
+      b = await boxes(page)
+      check('the slider sets 100 %', near(b.width, 1920), String(b.width))
+      await page.keyboard.press('Escape')
+      check('Escape closes the slider first, not the viewer', (await page.locator('[data-pv-slider]').count()) === 0 && (await viewer(page).count()) === 1)
 
-  // The slider.
-  await viewer(page).getByRole('button', { name: 'Change the display size' }).click()
-  const slider = page.locator('[data-pv-slider]')
-  await slider.waitFor()
-  check('the slider spans 10–800 %', (await slider.getAttribute('min')) === '10' && (await slider.getAttribute('max')) === '800')
-  check('the slider takes the focus at the fitted size', await slider.evaluate((e, f) => e === document.activeElement && Math.abs(Number(e.value) - f * 100) <= 5, fit))
-  await page.screenshot({ path: join(SHOTS, 'viewer-zoom-slider.png') })
-  await page.keyboard.press('End')
-  await settle()
-  b = await boxes(page)
-  check('End on the slider zooms to 800 %', near(b.width, 1920 * 8), String(b.width))
-  check('the zoom label flashes the new size', (await page.locator('[data-pv-zoomlabel]').innerText()) === '800%')
-  await page.keyboard.press('Home')
-  await settle()
-  b = await boxes(page)
-  check('Home zooms to 10 %', near(b.width, 192), String(b.width))
-  await slider.evaluate((e) => {
-    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
-    set.call(e, '100')
-    e.dispatchEvent(new Event('input', { bubbles: true }))
-  })
-  await settle()
-  b = await boxes(page)
-  check('the slider sets 100 %', near(b.width, 1920), String(b.width))
-  await page.keyboard.press('Escape')
-  check('Escape closes the slider first, not the viewer', (await page.locator('[data-pv-slider]').count()) === 0 && (await viewer(page).count()) === 1)
+      // Keys on the stage.
+      await page.locator('.pv-stage').focus()
+      await page.keyboard.press('0')
+      await settle()
+      b = await boxes(page)
+      check('0 fits again', near(b.width, 1920 * fit), String(b.width))
+      await page.keyboard.press('+')
+      await settle()
+      b = await boxes(page)
+      check('+ zooms in by a step', near(b.width, 1920 * fit * 1.25), String(b.width))
+      await page.keyboard.press('-')
+      await settle()
+      b = await boxes(page)
+      check('- zooms back to fit', near(b.width, 1920 * fit), String(b.width))
 
-  // Keys on the stage.
-  await page.locator('.pv-stage').focus()
-  await page.keyboard.press('0')
-  await settle()
-  b = await boxes(page)
-  check('0 fits again', near(b.width, 1920 * fit), String(b.width))
-  await page.keyboard.press('+')
-  await settle()
-  b = await boxes(page)
-  check('+ zooms in by a step', near(b.width, 1920 * fit * 1.25), String(b.width))
-  await page.keyboard.press('-')
-  await settle()
-  b = await boxes(page)
-  check('- zooms back to fit', near(b.width, 1920 * fit), String(b.width))
+      // The wheel, around the pointer (from 156 %, so the pan has room either way).
+      await page.keyboard.press('+')
+      await page.keyboard.press('+')
+      await settle()
+      const cx = b.stage.x + b.stage.w / 2
+      const cy = b.stage.y + b.stage.h / 2
+      await page.mouse.move(cx + 200, cy + 100)
+      const before = await boxes(page)
+      const ptX = (cx + 200 - before.img.x) / before.img.w
+      await page.mouse.wheel(0, -100)
+      await settle()
+      b = await boxes(page)
+      check('the wheel zooms in', b.img.w > before.img.w * 1.1, `${before.img.w} → ${b.img.w}`)
+      check('the wheel keeps the point under the pointer', near(b.img.x + ptX * b.img.w, cx + 200, 3), `${(b.img.x + ptX * b.img.w).toFixed(1)} vs ${cx + 200}`)
 
-  // The wheel, around the pointer (from 156 %, so the pan has room either way).
-  await page.keyboard.press('+')
-  await page.keyboard.press('+')
-  await settle()
-  const cx = b.stage.x + b.stage.w / 2
-  const cy = b.stage.y + b.stage.h / 2
-  await page.mouse.move(cx + 200, cy + 100)
-  const before = await boxes(page)
-  const ptX = (cx + 200 - before.img.x) / before.img.w
-  await page.mouse.wheel(0, -100)
-  await settle()
-  b = await boxes(page)
-  check('the wheel zooms in', b.img.w > before.img.w * 1.1, `${before.img.w} → ${b.img.w}`)
-  check('the wheel keeps the point under the pointer', near(b.img.x + ptX * b.img.w, cx + 200, 3), `${(b.img.x + ptX * b.img.w).toFixed(1)} vs ${cx + 200}`)
+      // Drag to pan (actual size: 1920×1080 overhangs the stage).
+      await page.keyboard.press('0')
+      await page.locator('.pv-stage').dblclick({ position: { x: 20, y: 20 } })
+      await settle()
+      b = await boxes(page)
+      check('double-click toggles to actual size', near(b.width, 1920), String(b.width))
+      const dblFit = b
+      await page.mouse.move(cx, cy)
+      await page.mouse.down()
+      await page.mouse.move(cx - 120, cy - 40, { steps: 6 })
+      await page.mouse.up()
+      b = await boxes(page)
+      check('dragging pans the picture', near(b.img.x, dblFit.img.x - 120) && near(b.img.y, dblFit.img.y - 40), `${dblFit.img.x},${dblFit.img.y} → ${b.img.x},${b.img.y}`)
+      await page.mouse.move(cx, cy)
+      await page.mouse.down()
+      await page.mouse.move(cx - 3000, cy - 3000, { steps: 6 })
+      await page.mouse.up()
+      b = await boxes(page)
+      check('panning stops at the picture’s edge', near(b.img.x + b.img.w, b.stage.x + b.stage.w) && near(b.img.y + b.img.h, b.stage.y + b.stage.h))
+      check('the stage shows the grab cursor while zoomed', (await page.locator('.pv-stage').evaluate((e) => getComputedStyle(e).cursor)) === 'grab')
+      await page.locator('.pv-stage').dblclick()
+      await settle()
+      b = await boxes(page)
+      check('double-click fits again', near(b.width, 1920 * fit), String(b.width))
 
-  // Drag to pan (actual size: 1920×1080 overhangs the stage).
-  await page.keyboard.press('0')
-  await page.locator('.pv-stage').dblclick({ position: { x: 20, y: 20 } })
-  await settle()
-  b = await boxes(page)
-  check('double-click toggles to actual size', near(b.width, 1920), String(b.width))
-  const dblFit = b
-  await page.mouse.move(cx, cy)
-  await page.mouse.down()
-  await page.mouse.move(cx - 120, cy - 40, { steps: 6 })
-  await page.mouse.up()
-  b = await boxes(page)
-  check('dragging pans the picture', near(b.img.x, dblFit.img.x - 120) && near(b.img.y, dblFit.img.y - 40), `${dblFit.img.x},${dblFit.img.y} → ${b.img.x},${b.img.y}`)
-  await page.mouse.move(cx, cy)
-  await page.mouse.down()
-  await page.mouse.move(cx - 3000, cy - 3000, { steps: 6 })
-  await page.mouse.up()
-  b = await boxes(page)
-  check('panning stops at the picture’s edge', near(b.img.x + b.img.w, b.stage.x + b.stage.w) && near(b.img.y + b.img.h, b.stage.y + b.stage.h))
-  check('the stage shows the grab cursor while zoomed', (await page.locator('.pv-stage').evaluate((e) => getComputedStyle(e).cursor)) === 'grab')
-  await page.locator('.pv-stage').dblclick()
-  await settle()
-  b = await boxes(page)
-  check('double-click fits again', near(b.width, 1920 * fit), String(b.width))
+      // Rotate.
+      await viewer(page).getByRole('button', { name: 'Rotate clockwise' }).click()
+      await settle()
+      b = await boxes(page)
+      const fitR = Math.min(1, (b.stage.w - 48) / 1080, (b.stage.h - 48) / 1920)
+      check('rotating clockwise turns the picture a quarter', b.transform.includes('rotate(90deg)'), b.transform)
+      check('the rotated picture fits the stage on its side', near(b.img.w, 1080 * fitR) && near(b.img.h, 1920 * fitR), `${b.img.w}×${b.img.h}`)
+      await viewer(page).getByRole('button', { name: 'Rotate counterclockwise' }).click()
+      await settle()
+      b = await boxes(page)
+      check('rotating back restores the fit', b.transform.includes('rotate(0deg)') && near(b.img.w, 1920 * fit))
 
-  // Rotate.
-  await viewer(page).getByRole('button', { name: 'Rotate clockwise' }).click()
-  await settle()
-  b = await boxes(page)
-  const fitR = Math.min(1, (b.stage.w - 48) / 1080, (b.stage.h - 48) / 1920)
-  check('rotating clockwise turns the picture a quarter', b.transform.includes('rotate(90deg)'), b.transform)
-  check('the rotated picture fits the stage on its side', near(b.img.w, 1080 * fitR) && near(b.img.h, 1920 * fitR), `${b.img.w}×${b.img.h}`)
-  await viewer(page).getByRole('button', { name: 'Rotate counterclockwise' }).click()
-  await settle()
-  b = await boxes(page)
-  check('rotating back restores the fit', b.transform.includes('rotate(0deg)') && near(b.img.w, 1920 * fit))
+      // Info.
+      await viewer(page).getByRole('button', { name: 'Info' }).click()
+      const info = page.locator('[data-pv-info]')
+      await info.waitFor()
+      const row = (k) => info.locator(`[data-pv-row="${k}"] dd`).innerText()
+      const alice = await page.evaluate(() => window.__mumbleNeoFake.snapshotUsers().find((u) => u.session === 2)?.name)
+      check('Info: the file name', (await info.locator('.pv-info__name').innerText()) === names[0])
+      check('Info: sent by', (await row('Sent by')) === alice, await row('Sent by'))
+      check('Info: where', (await row('Where')).startsWith('#'), await row('Where'))
+      check('Info: when', (await row('When')).startsWith('Today, '), await row('When'))
+      check('Info: dimensions', (await row('Dimensions')) === '1920 × 1080 pixels', await row('Dimensions'))
+      check('Info: size', (await row('Size')) === `${Math.round(sizes[0] / 1024)} KB`, await row('Size'))
+      check('Info: type', (await row('Type')) === 'PNG image', await row('Type'))
+      await settle()
+      b = await boxes(page)
+      const fitInfo = Math.min(1, (b.stage.w - 48) / 1920, (b.stage.h - 48) / 1080)
+      check('the picture fits the narrower stage beside Info', near(b.img.w, 1920 * fitInfo))
+      await page.screenshot({ path: join(SHOTS, 'viewer-desktop-info.png') })
 
-  // Info.
-  await viewer(page).getByRole('button', { name: 'Info' }).click()
-  const info = page.locator('[data-pv-info]')
-  await info.waitFor()
-  const row = (k) => info.locator(`[data-pv-row="${k}"] dd`).innerText()
-  const alice = await page.evaluate(() => window.__mumbleNeoFake.snapshotUsers().find((u) => u.session === 2)?.name)
-  check('Info: the file name', (await info.locator('.pv-info__name').innerText()) === names[0])
-  check('Info: sent by', (await row('Sent by')) === alice, await row('Sent by'))
-  check('Info: where', (await row('Where')).startsWith('#'), await row('Where'))
-  check('Info: when', (await row('When')).startsWith('Today, '), await row('When'))
-  check('Info: dimensions', (await row('Dimensions')) === '1920 × 1080 pixels', await row('Dimensions'))
-  check('Info: size', (await row('Size')) === `${Math.round(sizes[0] / 1024)} KB`, await row('Size'))
-  check('Info: type', (await row('Type')) === 'PNG image', await row('Type'))
-  await settle()
-  b = await boxes(page)
-  const fitInfo = Math.min(1, (b.stage.w - 48) / 1920, (b.stage.h - 48) / 1080)
-  check('the picture fits the narrower stage beside Info', near(b.img.w, 1920 * fitInfo))
-  await page.screenshot({ path: join(SHOTS, 'viewer-desktop-info.png') })
+      // Save a copy, Copy.
+      const dl = page.waitForEvent('download')
+      await page.locator('.pv-bar').getByRole('button', { name: 'Save a copy…' }).click()
+      const download = await dl
+      check('Save a copy downloads under the shown name', download.suggestedFilename() === names[0], download.suggestedFilename())
+      await page.locator('.pv-bar').getByRole('button', { name: 'Copy', exact: true }).click()
+      await page.waitForFunction(() => document.querySelector('.pv-status')?.textContent === 'Copied to the clipboard', null, { timeout: 5000 }).catch(() => {})
+      check('Copy says so in the strip', (await page.locator('.pv-status').innerText()) === 'Copied to the clipboard')
+      const clipType = await page.evaluate(async () => (await navigator.clipboard.read())[0]?.types.join(',')).catch((e) => String(e))
+      check('the clipboard holds a PNG', clipType.includes('image/png'), clipType)
+      await viewer(page).getByRole('button', { name: 'File' }).click()
+      const menuItems = await viewer(page).getByRole('menuitem').allInnerTexts()
+      check('the File menu has its four commands', ['Save a copy…', 'Copy', 'Open original in a new tab', 'Close'].every((t) => menuItems.includes(t)), menuItems.join(' | '))
+      const popup = ctx.waitForEvent('page')
+      await viewer(page).getByRole('menuitem', { name: 'Open original in a new tab' }).click()
+      const tab = await popup
+      check('Open original opens the blob in a new tab', tab.url().startsWith('blob:'), tab.url())
+      await tab.close()
 
-  // Save a copy, Copy.
-  const dl = page.waitForEvent('download')
-  await page.locator('.pv-bar').getByRole('button', { name: 'Save a copy…' }).click()
-  const download = await dl
-  check('Save a copy downloads under the shown name', download.suggestedFilename() === names[0], download.suggestedFilename())
-  await page.locator('.pv-bar').getByRole('button', { name: 'Copy', exact: true }).click()
-  await page.waitForFunction(() => document.querySelector('.pv-status')?.textContent === 'Copied to the clipboard', null, { timeout: 5000 }).catch(() => {})
-  check('Copy says so in the strip', (await page.locator('.pv-status').innerText()) === 'Copied to the clipboard')
-  const clipType = await page.evaluate(async () => (await navigator.clipboard.read())[0]?.types.join(',')).catch((e) => String(e))
-  check('the clipboard holds a PNG', clipType.includes('image/png'), clipType)
-  await viewer(page).getByRole('button', { name: 'File' }).click()
-  const menuItems = await viewer(page).getByRole('menuitem').allInnerTexts()
-  check('the File menu has its four commands', ['Save a copy…', 'Copy', 'Open original in a new tab', 'Close'].every((t) => menuItems.includes(t)), menuItems.join(' | '))
-  const popup = ctx.waitForEvent('page')
-  await viewer(page).getByRole('menuitem', { name: 'Open original in a new tab' }).click()
-  const tab = await popup
-  check('Open original opens the blob in a new tab', tab.url().startsWith('blob:'), tab.url())
-  await tab.close()
+      // Next / previous.
+      await viewer(page).getByRole('button', { name: 'Next picture' }).click()
+      await page.waitForFunction(() => document.querySelector('[data-pv-image]')?.naturalWidth === 800)
+      check('Next shows the second picture', (await position(page)).startsWith('2 of 3'))
+      check('Info follows: JPEG, 800 × 1200', (await row('Type')) === 'JPEG image' && (await row('Dimensions')) === '800 × 1200 pixels')
+      await page.locator('.pv-stage').focus()
+      await page.keyboard.press('ArrowRight')
+      await page.waitForFunction(() => document.querySelector('[data-pv-image]')?.naturalWidth === 400)
+      await settle()
+      b = await boxes(page)
+      check('Right arrow shows the third picture', (await position(page)).startsWith('3 of 3'))
+      check('a small picture is shown at 100 %, not upscaled', near(b.img.w, 400) && near(b.img.h, 300), `${b.img.w}×${b.img.h}`)
+      await page.keyboard.press('ArrowRight')
+      await page.waitForFunction(() => document.querySelector('[data-pv-image]')?.naturalWidth === 1920)
+      check('next from the last wraps to the first', (await position(page)).startsWith('1 of 3'))
+      await page.keyboard.press('ArrowLeft')
+      await page.waitForFunction(() => document.querySelector('[data-pv-image]')?.naturalWidth === 400)
+      check('Left arrow from the first wraps to the last', (await position(page)).startsWith('3 of 3'))
+      await viewer(page).getByRole('button', { name: 'Previous picture' }).click()
+      check('Previous steps back', (await position(page)).startsWith('2 of 3'))
 
-  // Next / previous.
-  await viewer(page).getByRole('button', { name: 'Next picture' }).click()
-  await page.waitForFunction(() => document.querySelector('[data-pv-image]')?.naturalWidth === 800)
-  check('Next shows the second picture', (await position(page)).startsWith('2 of 3'))
-  check('Info follows: JPEG, 800 × 1200', (await row('Type')) === 'JPEG image' && (await row('Dimensions')) === '800 × 1200 pixels')
-  await page.locator('.pv-stage').focus()
-  await page.keyboard.press('ArrowRight')
-  await page.waitForFunction(() => document.querySelector('[data-pv-image]')?.naturalWidth === 400)
-  await settle()
-  b = await boxes(page)
-  check('Right arrow shows the third picture', (await position(page)).startsWith('3 of 3'))
-  check('a small picture is shown at 100 %, not upscaled', near(b.img.w, 400) && near(b.img.h, 300), `${b.img.w}×${b.img.h}`)
-  await page.keyboard.press('ArrowRight')
-  await page.waitForFunction(() => document.querySelector('[data-pv-image]')?.naturalWidth === 1920)
-  check('next from the last wraps to the first', (await position(page)).startsWith('1 of 3'))
-  await page.keyboard.press('ArrowLeft')
-  await page.waitForFunction(() => document.querySelector('[data-pv-image]')?.naturalWidth === 400)
-  check('Left arrow from the first wraps to the last', (await position(page)).startsWith('3 of 3'))
-  await viewer(page).getByRole('button', { name: 'Previous picture' }).click()
-  check('Previous steps back', (await position(page)).startsWith('2 of 3'))
+      // A picture arrives while the viewer is open.
+      names.push(...(await sendPictures(page, [{ w: 640, h: 480, type: 'image/png', hue: 300 }])).names)
+      await page.waitForFunction(() => document.querySelector('[data-pv-position]')?.textContent.includes('of 4'))
+      check('the count follows a picture that arrives', (await position(page)).startsWith('2 of 4'))
 
-  // A picture arrives while the viewer is open.
-  names.push(...(await sendPictures(page, [{ w: 640, h: 480, type: 'image/png', hue: 300 }])).names)
-  await page.waitForFunction(() => document.querySelector('[data-pv-position]')?.textContent.includes('of 4'))
-  check('the count follows a picture that arrives', (await position(page)).startsWith('2 of 4'))
+      // The slide show.
+      const orb = viewer(page).getByRole('button', { name: /slide show/ })
+      await orb.click()
+      check('the orb shows it is playing', (await orb.getAttribute('aria-pressed')) === 'true' && (await orb.getAttribute('aria-label')) === 'Stop the slide show')
+      // A step is 3 s, but a line arriving in the chat restarts the timer (the
+      // fake's ambient script posts some, e.g. Eve leaving 14 s in), so allow
+      // for one restart.
+      await page.waitForFunction(() => document.querySelector('[data-pv-position]')?.textContent.startsWith('3 of 4'), null, { timeout: 7000 }).catch(() => {})
+      check('the slide show steps after 3 s', (await position(page)).startsWith('3 of 4'))
+      await page.waitForFunction(() => document.querySelector('[data-pv-position]')?.textContent.startsWith('4 of 4'), null, { timeout: 7000 }).catch(() => {})
+      check('and again', (await position(page)).startsWith('4 of 4'))
+      await viewer(page).getByRole('button', { name: 'Previous picture' }).click()
+      check('a manual step stops it', (await orb.getAttribute('aria-pressed')) === 'false')
+      await sleep(3400)
+      check('stopped: no further step', (await position(page)).startsWith('3 of 4'))
 
-  // The slide show.
-  const orb = viewer(page).getByRole('button', { name: /slide show/ })
-  await orb.click()
-  check('the orb shows it is playing', (await orb.getAttribute('aria-pressed')) === 'true' && (await orb.getAttribute('aria-label')) === 'Stop the slide show')
-  // A step is 3 s, but a line arriving in the chat restarts the timer (the
-  // fake's ambient script posts some, e.g. Eve leaving 14 s in), so allow
-  // for one restart.
-  await page.waitForFunction(() => document.querySelector('[data-pv-position]')?.textContent.startsWith('3 of 4'), null, { timeout: 7000 }).catch(() => {})
-  check('the slide show steps after 3 s', (await position(page)).startsWith('3 of 4'))
-  await page.waitForFunction(() => document.querySelector('[data-pv-position]')?.textContent.startsWith('4 of 4'), null, { timeout: 7000 }).catch(() => {})
-  check('and again', (await position(page)).startsWith('4 of 4'))
-  await viewer(page).getByRole('button', { name: 'Previous picture' }).click()
-  check('a manual step stops it', (await orb.getAttribute('aria-pressed')) === 'false')
-  await sleep(3400)
-  check('stopped: no further step', (await position(page)).startsWith('3 of 4'))
+      // Escape closes; the focus goes back to the picture that opened the viewer.
+      await page.locator('.pv-stage').focus()
+      await page.keyboard.press('Escape')
+      await viewer(page).waitFor({ state: 'detached' })
+      const focused = await page.evaluate(() => document.activeElement?.getAttribute('data-photo-key'))
+      const firstKey = await pictures.first().getAttribute('data-photo-key')
+      check('Escape closes the viewer', (await viewer(page).count()) === 0)
+      check('the focus is back on the chat picture that opened it', focused === firstKey, `${focused} vs ${firstKey}`)
+      check('the page is no longer inert', await page.evaluate(() => !document.getElementById('root').hasAttribute('inert')))
 
-  // Escape closes; the focus goes back to the picture that opened the viewer.
-  await page.locator('.pv-stage').focus()
-  await page.keyboard.press('Escape')
-  await viewer(page).waitFor({ state: 'detached' })
-  const focused = await page.evaluate(() => document.activeElement?.getAttribute('data-photo-key'))
-  const firstKey = await pictures.first().getAttribute('data-photo-key')
-  check('Escape closes the viewer', (await viewer(page).count()) === 0)
-  check('the focus is back on the chat picture that opened it', focused === firstKey, `${focused} vs ${firstKey}`)
-  check('the page is no longer inert', await page.evaluate(() => !document.getElementById('root').hasAttribute('inert')))
+      // Show in conversation.
+      await pictures.nth(2).click()
+      await viewer(page).waitFor()
+      await viewer(page).getByRole('button', { name: 'Info' }).click()
+      await viewer(page).getByRole('button', { name: 'Show in conversation' }).click()
+      await viewer(page).waitFor({ state: 'detached' })
+      const located = await page.evaluate(() => {
+        const a = document.activeElement
+        return { key: a?.getAttribute('data-photo-key'), lit: !!a?.closest('.conv-msg')?.classList.contains('is-located') }
+      })
+      check('Show in conversation closes and lights up the message', located.lit && located.key === (await pictures.nth(2).getAttribute('data-photo-key')), JSON.stringify(located))
 
-  // Show in conversation.
-  await pictures.nth(2).click()
-  await viewer(page).waitFor()
-  await viewer(page).getByRole('button', { name: 'Info' }).click()
-  await viewer(page).getByRole('button', { name: 'Show in conversation' }).click()
-  await viewer(page).waitFor({ state: 'detached' })
-  const located = await page.evaluate(() => {
-    const a = document.activeElement
-    return { key: a?.getAttribute('data-photo-key'), lit: !!a?.closest('.conv-msg')?.classList.contains('is-located') }
-  })
-  check('Show in conversation closes and lights up the message', located.lit && located.key === (await pictures.nth(2).getAttribute('data-photo-key')), JSON.stringify(located))
-
-  // The caption close button.
-  await pictures.first().click()
-  await viewer(page).waitFor()
-  await viewer(page).getByRole('button', { name: 'Close the photo viewer' }).first().click()
-  check('the caption Close button closes it', (await viewer(page).count()) === 0)
-  check('no page errors', errors.length === 0, errors.join(' | '))
-  await ctx.close()
-}
-
-/* ── Dark theme ──────────────────────────────────────────────────────── */
-
-console.log('dark theme (the browser asks for dark)')
-{
-  const { page, ctx, errors } = await joined({ colorScheme: 'dark' })
-  await sendPictures(page, [
-    { w: 1920, h: 1080, type: 'image/png', hue: 210 },
-    { w: 1600, h: 1200, type: 'image/jpeg', hue: 140 },
-  ])
-  const pic = page.locator('[data-photo-key]').first()
-  await pic.waitFor()
-  await pic.click()
-  await viewer(page).waitFor()
-  await page.waitForFunction(() => document.querySelector('[data-pv-image]')?.naturalWidth > 0)
-  await settle()
-  const look = await page.evaluate(() => {
-    const win = document.querySelector('.pv-window')
-    return {
-      glass: win.classList.contains('v-glass--dark'),
-      client: win.querySelector('.v-glass__client').classList.contains('v-dark'),
-      stage: getComputedStyle(document.querySelector('.pv-stage')).backgroundImage,
+      // The caption close button.
+      await pictures.first().click()
+      await viewer(page).waitFor()
+      await viewer(page).getByRole('button', { name: 'Close the photo viewer' }).first().click()
+      check('the caption Close button closes it', (await viewer(page).count()) === 0)
+      check('no page errors', errors.length === 0, errors.join(' | '))
+      await ctx.close()
     }
-  })
-  check('dark: the darker glass and a dark client', look.glass && look.client)
-  check('dark: a dark stage', look.stage.includes('rgb(38, 49, 59)'), look.stage.slice(0, 60))
-  await transportBar(page, 'dark')
-  await viewer(page).getByRole('button', { name: 'Copy the picture' }).click()
-  await page.waitForFunction(() => document.querySelector('.pv-status')?.textContent === 'Copied to the clipboard', null, { timeout: 5000 }).catch(() => {})
-  check('dark: the bar’s Copy copies the picture', (await page.locator('.pv-status').innerText()) === 'Copied to the clipboard')
-  await page.screenshot({ path: join(SHOTS, 'viewer-dark.png') })
-  await viewer(page).getByRole('button', { name: 'Next picture' }).click()
-  check('dark: the Next lobe steps', (await position(page)).startsWith('2 of 2'))
-  await viewer(page).getByRole('button', { name: 'Previous picture' }).click()
-  check('dark: the Previous lobe steps back', (await position(page)).startsWith('1 of 2'))
-  const orb = viewer(page).getByRole('button', { name: /slide show/ })
-  await orb.click()
-  check('dark: the orb plays', (await orb.getAttribute('aria-pressed')) === 'true')
-  await orb.click()
-  check('dark: and stops', (await orb.getAttribute('aria-pressed')) === 'false')
-  await viewer(page).getByRole('button', { name: 'Change the display size' }).click()
-  const slider = page.locator('[data-pv-slider]')
-  check('dark: the magnifier opens the slider', await slider.isVisible())
-  const pop = await page.locator('.pv-pop').boundingBox()
-  const barBox = await page.locator('.pv-ctl').boundingBox()
-  check('dark: the slider popup sits above the bar', pop && pop.y + pop.height <= barBox.y + 1, JSON.stringify({ pop, bar: barBox.y }))
-  await page.locator('.pv-ctl').screenshot({ path: join(SHOTS, 'viewer-bar-dark-zoom.png') })
-  await page.keyboard.press('Escape')
-  await viewer(page).getByRole('button', { name: 'Rotate clockwise' }).click()
-  await settle()
-  check('dark: rotate turns the picture', (await boxes(page)).transform.includes('rotate(90deg)'), (await boxes(page)).transform)
-  await page.setViewportSize({ width: 700, height: 800 })
-  // The layout follows the resize a render later; wait for it (up to 3 s) rather than a fixed 120 ms.
-  await page.waitForFunction(() => document.querySelector('.pv-window .v-roundbtn') && !document.querySelector('.v-wmpbar'), null, { timeout: 3000 }).catch(() => {})
-  check('dark, 700px: too narrow for the transport, the round buttons', (await page.locator('.pv-window .v-roundbtn').count()) > 0 && (await page.locator('.v-wmpbar').count()) === 0)
-  check('dark: no page errors', errors.length === 0, errors.join(' | '))
-  await ctx.close()
-}
+  },
+  async () => {
+    /* ── Dark theme ──────────────────────────────────────────────────────── */
 
-/* ── Phone ───────────────────────────────────────────────────────────── */
+    console.log('dark theme (the browser asks for dark)')
+    {
+      const { page, ctx, errors } = await joined({ colorScheme: 'dark' })
+      await sendPictures(page, [
+        { w: 1920, h: 1080, type: 'image/png', hue: 210 },
+        { w: 1600, h: 1200, type: 'image/jpeg', hue: 140 },
+      ])
+      const pic = page.locator('[data-photo-key]').first()
+      await pic.waitFor()
+      await pic.click()
+      await viewer(page).waitFor()
+      await page.waitForFunction(() => document.querySelector('[data-pv-image]')?.naturalWidth > 0)
+      await settle()
+      const look = await page.evaluate(() => {
+        const win = document.querySelector('.pv-window')
+        return {
+          glass: win.classList.contains('v-glass--dark'),
+          client: win.querySelector('.v-glass__client').classList.contains('v-dark'),
+          stage: getComputedStyle(document.querySelector('.pv-stage')).backgroundImage,
+        }
+      })
+      check('dark: the darker glass and a dark client', look.glass && look.client)
+      check('dark: a dark stage', look.stage.includes('rgb(38, 49, 59)'), look.stage.slice(0, 60))
+      await transportBar(page, 'dark')
+      await viewer(page).getByRole('button', { name: 'Copy the picture' }).click()
+      await page.waitForFunction(() => document.querySelector('.pv-status')?.textContent === 'Copied to the clipboard', null, { timeout: 5000 }).catch(() => {})
+      check('dark: the bar’s Copy copies the picture', (await page.locator('.pv-status').innerText()) === 'Copied to the clipboard')
+      await page.screenshot({ path: join(SHOTS, 'viewer-dark.png') })
+      await viewer(page).getByRole('button', { name: 'Next picture' }).click()
+      check('dark: the Next lobe steps', (await position(page)).startsWith('2 of 2'))
+      await viewer(page).getByRole('button', { name: 'Previous picture' }).click()
+      check('dark: the Previous lobe steps back', (await position(page)).startsWith('1 of 2'))
+      const orb = viewer(page).getByRole('button', { name: /slide show/ })
+      await orb.click()
+      check('dark: the orb plays', (await orb.getAttribute('aria-pressed')) === 'true')
+      await orb.click()
+      check('dark: and stops', (await orb.getAttribute('aria-pressed')) === 'false')
+      await viewer(page).getByRole('button', { name: 'Change the display size' }).click()
+      const slider = page.locator('[data-pv-slider]')
+      check('dark: the magnifier opens the slider', await slider.isVisible())
+      const pop = await page.locator('.pv-pop').boundingBox()
+      const barBox = await page.locator('.pv-ctl').boundingBox()
+      check('dark: the slider popup sits above the bar', pop && pop.y + pop.height <= barBox.y + 1, JSON.stringify({ pop, bar: barBox.y }))
+      await page.locator('.pv-ctl').screenshot({ path: join(SHOTS, 'viewer-bar-dark-zoom.png') })
+      await page.keyboard.press('Escape')
+      await viewer(page).getByRole('button', { name: 'Rotate clockwise' }).click()
+      await settle()
+      check('dark: rotate turns the picture', (await boxes(page)).transform.includes('rotate(90deg)'), (await boxes(page)).transform)
+      await page.setViewportSize({ width: 700, height: 800 })
+      // The layout follows the resize a render later; wait for it (up to 3 s) rather than a fixed 120 ms.
+      await page.waitForFunction(() => document.querySelector('.pv-window .v-roundbtn') && !document.querySelector('.v-wmpbar'), null, { timeout: 3000 }).catch(() => {})
+      check('dark, 700px: too narrow for the transport, the round buttons', (await page.locator('.pv-window .v-roundbtn').count()) > 0 && (await page.locator('.v-wmpbar').count()) === 0)
+      check('dark: no page errors', errors.length === 0, errors.join(' | '))
+      await ctx.close()
+    }
+  },
+  async () => {
+    /* ── Phone ───────────────────────────────────────────────────────────── */
 
-console.log('phone (390×844)')
-{
-  const { page, ctx, errors } = await joined({ width: 390, height: 844 })
-  await sendPictures(page, [
-    { w: 1600, h: 1200, type: 'image/png', hue: 200 },
-    { w: 1200, h: 1600, type: 'image/jpeg', hue: 90 },
-  ])
-  const pic = page.locator('[data-photo-key]').first()
-  await pic.waitFor()
-  await pic.click()
-  await viewer(page).waitFor()
-  await page.waitForFunction(() => document.querySelector('[data-pv-image]')?.naturalWidth > 0)
-  await settle()
-  const win = await viewer(page).boundingBox()
-  check('the viewer fills the screen', win.x === 0 && win.y === 0 && near(win.width, 390) && near(win.height, 844), JSON.stringify(win))
-  check('no title bar on the phone', !(await page.locator('.pv-window > .v-glass__titlebar').isVisible()))
-  const overflow = await page.evaluate(() => {
-    const ctl = document.querySelector('.pv-ctl')
-    const bar = document.querySelector('.pv-bar')
-    const out = (el) => [...el.children].some((c) => c.getBoundingClientRect().right > innerWidth + 0.5 || c.getBoundingClientRect().left < -0.5)
-    return { ctl: out(ctl), bar: out(bar), page: document.documentElement.scrollWidth > innerWidth }
-  })
-  check('every control fits across the screen', !overflow.ctl && !overflow.bar && !overflow.page, JSON.stringify(overflow))
-  for (const name of ['Change the display size', 'Actual size (0)', 'Previous picture', 'Next picture', 'Rotate counterclockwise', 'Rotate clockwise', 'Save a copy']) {
-    check(`phone: ${name} is there`, await viewer(page).getByRole('button', { name, exact: true }).isVisible())
-  }
-  const b = await boxes(page)
-  const fit = Math.min(1, (b.stage.w - 48) / 1600, (b.stage.h - 48) / 1200)
-  check('phone: fitted', near(b.img.w, 1600 * fit), `${b.img.w}`)
-  await page.screenshot({ path: join(SHOTS, 'viewer-phone.png') })
-  await viewer(page).getByRole('button', { name: 'Change the display size' }).click()
-  await page.keyboard.press('End')
-  await settle()
-  check('phone: the slider zooms', near((await boxes(page)).width, 1600 * 8))
-  await page.screenshot({ path: join(SHOTS, 'viewer-phone-zoom.png') })
-  await page.keyboard.press('Escape')
-  await viewer(page).getByRole('button', { name: 'Next picture' }).click()
-  check('phone: next', (await position(page)).startsWith('2 of 2'))
-  await viewer(page).getByRole('button', { name: 'Info' }).click()
-  await page.screenshot({ path: join(SHOTS, 'viewer-phone-info.png') })
-  await viewer(page).getByRole('button', { name: 'Info' }).click()
-  await viewer(page).getByRole('button', { name: 'Close the photo viewer' }).click()
-  check('phone: the strip’s Close closes it', (await viewer(page).count()) === 0)
-  check('phone: no page errors', errors.length === 0, errors.join(' | '))
-  await ctx.close()
-}
+    console.log('phone (390×844)')
+    {
+      const { page, ctx, errors } = await joined({ width: 390, height: 844 })
+      await sendPictures(page, [
+        { w: 1600, h: 1200, type: 'image/png', hue: 200 },
+        { w: 1200, h: 1600, type: 'image/jpeg', hue: 90 },
+      ])
+      const pic = page.locator('[data-photo-key]').first()
+      await pic.waitFor()
+      await pic.click()
+      await viewer(page).waitFor()
+      await page.waitForFunction(() => document.querySelector('[data-pv-image]')?.naturalWidth > 0)
+      await settle()
+      const win = await viewer(page).boundingBox()
+      check('the viewer fills the screen', win.x === 0 && win.y === 0 && near(win.width, 390) && near(win.height, 844), JSON.stringify(win))
+      check('no title bar on the phone', !(await page.locator('.pv-window > .v-glass__titlebar').isVisible()))
+      const overflow = await page.evaluate(() => {
+        const ctl = document.querySelector('.pv-ctl')
+        const bar = document.querySelector('.pv-bar')
+        const out = (el) => [...el.children].some((c) => c.getBoundingClientRect().right > innerWidth + 0.5 || c.getBoundingClientRect().left < -0.5)
+        return { ctl: out(ctl), bar: out(bar), page: document.documentElement.scrollWidth > innerWidth }
+      })
+      check('every control fits across the screen', !overflow.ctl && !overflow.bar && !overflow.page, JSON.stringify(overflow))
+      for (const name of ['Change the display size', 'Actual size (0)', 'Previous picture', 'Next picture', 'Rotate counterclockwise', 'Rotate clockwise', 'Save a copy']) {
+        check(`phone: ${name} is there`, await viewer(page).getByRole('button', { name, exact: true }).isVisible())
+      }
+      const b = await boxes(page)
+      const fit = Math.min(1, (b.stage.w - 48) / 1600, (b.stage.h - 48) / 1200)
+      check('phone: fitted', near(b.img.w, 1600 * fit), `${b.img.w}`)
+      await page.screenshot({ path: join(SHOTS, 'viewer-phone.png') })
+      await viewer(page).getByRole('button', { name: 'Change the display size' }).click()
+      await page.keyboard.press('End')
+      await settle()
+      check('phone: the slider zooms', near((await boxes(page)).width, 1600 * 8))
+      await page.screenshot({ path: join(SHOTS, 'viewer-phone-zoom.png') })
+      await page.keyboard.press('Escape')
+      await viewer(page).getByRole('button', { name: 'Next picture' }).click()
+      check('phone: next', (await position(page)).startsWith('2 of 2'))
+      await viewer(page).getByRole('button', { name: 'Info' }).click()
+      await page.screenshot({ path: join(SHOTS, 'viewer-phone-info.png') })
+      await viewer(page).getByRole('button', { name: 'Info' }).click()
+      await viewer(page).getByRole('button', { name: 'Close the photo viewer' }).click()
+      check('phone: the strip’s Close closes it', (await viewer(page).count()) === 0)
+      check('phone: no page errors', errors.length === 0, errors.join(' | '))
+      await ctx.close()
+    }
+  },
+)
 
-await browser.close()
+for (const b of browsers) await b.close()
 console.log(failures ? `photo viewer: ${failures} FAILED` : 'photo viewer: all checks passed')
 process.exit(failures ? 1 : 0)
