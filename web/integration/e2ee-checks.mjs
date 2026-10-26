@@ -207,8 +207,13 @@ export async function checkServerSawCiphertext(h, decoderPeer, speaker, session,
   return true
 }
 
-/** window.__mumbleNeo.stats.e2ee of a peer (counters only), or null. */
+/**
+ * window.__mumbleNeo.stats.e2ee of a peer (counters only), or null. The hook
+ * gets stats once a second, so a peer that connected a moment ago has none
+ * yet: wait for the first (up to 5 s) rather than read too early.
+ */
 export async function e2eeStats(peer) {
+  await peer.page.waitForFunction(() => Boolean(window.__mumbleNeo?.stats?.e2ee), null, { timeout: 5000 }).catch(() => undefined)
   return peer.page.evaluate(() => window.__mumbleNeo?.stats?.e2ee ?? null)
 }
 
