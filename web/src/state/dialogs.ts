@@ -17,7 +17,8 @@ export type DialogRequest =
   | { kind: 'userInfo'; session: SessionId }
   /** Edit a comment: yours when session is absent. */
   | { kind: 'comment'; session?: SessionId }
-  | { kind: 'avatar' }
+  /** Your avatar; with a file (the voice bar's pick), it opens on its crop. */
+  | { kind: 'avatar'; file?: File }
   | { kind: 'voiceTargets' }
   | { kind: 'serverInfo' }
   | { kind: 'identity' }

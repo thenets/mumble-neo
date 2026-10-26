@@ -23,6 +23,8 @@ VISTA_LAB_PORT ?= 5293
 SCREENSHARE_UI_PORT ?= 5321
 # Vite's port for `make classic-ui`.
 CLASSIC_UI_PORT ?= 5325
+# Vite's port for `make avatar-ui`.
+AVATAR_UI_PORT ?= 5327
 
 # Container image. CI overrides TAGS, VERSION and PLATFORMS; see
 # .forgejo/workflows/ci.yaml.
@@ -178,6 +180,10 @@ e2e-admin: ## Bootstrap admin: create a channel, ACL, kick, ban, unban through t
 e2e-admin-settings: ## Settings > Administration: admins only; channels, groups, admin rights, bans, server settings (E2E_SHOTS=dir for screenshots)
 	E2E_TARGET=admin-settings-e2e.mjs ./web/integration/run.sh
 
+.PHONY: e2e-avatar
+e2e-avatar: ## Avatars: a big JPEG, a transparent PNG, the limit lowered live; the server takes what the client fits
+	E2E_TARGET=avatar-e2e.mjs ./web/integration/run.sh
+
 .PHONY: e2e-screenshare
 e2e-screenshare: ## Real browsers: share, watch, share audio, volumes, refusals, late joiner, server restart
 	E2E_TARGET=screenshare-e2e.mjs ./web/integration/run.sh
@@ -214,7 +220,7 @@ test-unsupported: ## Browsers without WebTransport and WebSocket / an Opus encod
 
 E2E_ALL := ../e2e.mjs voice-e2e.mjs default-voice-e2e.mjs reconnect-e2e.mjs admin-e2e.mjs admin-settings-e2e.mjs cert-e2e.mjs \
 	../join-test.mjs ../settings-test.mjs ../status-test.mjs ../unsupported-test.mjs \
-	screenshare-e2e.mjs relay-e2e.mjs update-e2e.mjs e2ee-e2e.mjs
+	avatar-e2e.mjs screenshare-e2e.mjs relay-e2e.mjs update-e2e.mjs e2ee-e2e.mjs
 
 e2e-all: ## Every browser suite except the speaker recording, each against a fresh server
 	@failed=""; for t in $(E2E_ALL); do \
@@ -266,6 +272,13 @@ screenshare-ui: web/node_modules ## Screen sharing UI check against the fake eng
 		trap 'kill $$vite 2>/dev/null' EXIT; \
 		for i in $$(seq 100); do curl -sf -o /dev/null http://127.0.0.1:$(SCREENSHARE_UI_PORT)/ && break; sleep 0.2; done; \
 		LAB_URL=http://127.0.0.1:$(SCREENSHARE_UI_PORT)/ SHOTS="$${SHOTS:-$$(mktemp -d)}" node screenshare-ui-test.mjs; }
+
+.PHONY: avatar-ui
+avatar-ui: web/node_modules ## Avatar upload check against the fake engine: any image in, crop, fit under the live limit, refusals
+	@cd web && { ./node_modules/.bin/vite --host 0.0.0.0 --port $(AVATAR_UI_PORT) --strictPort >/dev/null 2>&1 & vite=$$!; \
+		trap 'kill $$vite 2>/dev/null' EXIT; \
+		for i in $$(seq 100); do curl -sf -o /dev/null http://127.0.0.1:$(AVATAR_UI_PORT)/ && break; sleep 0.2; done; \
+		LAB_URL=http://127.0.0.1:$(AVATAR_UI_PORT)/ SHOTS="$${SHOTS:-$$(mktemp -d)}" node avatar-ui-test.mjs; }
 
 .PHONY: classic-ui
 classic-ui: web/node_modules ## Classic Mumble client UI check against the fake engine: Classic badge, not-E2EE warning, encryption details, tiers

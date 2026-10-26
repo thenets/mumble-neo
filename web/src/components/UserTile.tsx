@@ -21,15 +21,16 @@
 // switch moves into that panel. A button that cannot act stays focusable
 // (aria-disabled) and says why in its tooltip.
 //
-// Your avatar is a menu button: Change profile photo… picks an image, which
-// goes up at once, centre-cropped (the avatar dialog's pipeline,
-// avatarUpload.ts; the dialog, from Settings or the server menu, is where
-// you pick the crop yourself), and Remove photo while you have one.
+// Your avatar is a menu button: Change profile photo… picks an image and
+// opens the avatar dialog with it, on its crop (the same dialog as Settings
+// and the server menu: you frame it, see the size, then Upload), and Remove
+// photo while you have one.
 
 import { useEffect, useRef } from 'react'
 import { ROOT_CHANNEL, type User } from '../contracts/domain'
 import type { ConnectionStatus, EngineStats, ShareMode, TransmitState, TransportPath } from '../contracts/engine'
 import { appStore, permissionKnown, selfUser, useApp } from '../state/app'
+import { openDialog } from '../state/dialogs'
 import { useEngine } from '../state/engine'
 import { leave } from '../state/joinMemory'
 import type { AppEngine } from '../engineFactory'
@@ -58,7 +59,7 @@ import { Caret, DockItem, Menu, type MenuEntry } from '../vista'
 import { Avatar } from './Avatar'
 import { DeviceMenu } from './DeviceMenu'
 import { Glyph } from './convIcons'
-import { removeAvatar, uploadAvatarFile } from './dialogs/avatarUpload'
+import { AVATAR_ACCEPT, removeAvatar } from './dialogs/avatarUpload'
 import { errorContext } from './dialogs/resultText'
 import { ensurePermissions } from './menus'
 
@@ -152,7 +153,6 @@ export function photoMenuEntries(hasPhoto: boolean, onChange: () => void, onRemo
 /** Your avatar on the voice bar, as the button of its photo menu. */
 function PhotoMenu({ self, speaking }: { self: User; speaking: boolean }) {
   const engine = useEngine()
-  const maxBytes = useApp((s) => s.config?.maxAvatarBytes || 0)
   const fileRef = useRef<HTMLInputElement>(null)
   const items = photoMenuEntries(
     Boolean(self.avatarHash?.length),
@@ -176,7 +176,7 @@ function PhotoMenu({ self, speaking }: { self: User; speaking: boolean }) {
       <input
         ref={fileRef}
         type="file"
-        accept="image/*"
+        accept={AVATAR_ACCEPT}
         className="v-sr-only"
         tabIndex={-1}
         aria-hidden="true"
@@ -185,7 +185,7 @@ function PhotoMenu({ self, speaking }: { self: User; speaking: boolean }) {
           const f = e.currentTarget.files?.[0]
           // Cleared, so picking the same file again still fires.
           e.currentTarget.value = ''
-          if (f) void uploadAvatarFile(engine, f, maxBytes)
+          if (f) openDialog({ kind: 'avatar', file: f })
         }}
       />
     </>

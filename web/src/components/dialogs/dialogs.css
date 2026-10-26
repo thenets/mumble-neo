@@ -986,6 +986,34 @@
   width: 100%;
 }
 
+/* Opening a big file: its name and size over an indeterminate bar. */
+.avatar-opening {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+/* What will be sent: the app's own tiles (52, 32, 18 px) and the readout. */
+.avatar-result {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.avatar-previews {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.avatar-result .dlg-hint {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
 .link-code {
   display: flex;
   flex-wrap: wrap;
