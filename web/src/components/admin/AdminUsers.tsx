@@ -80,122 +80,124 @@ export function AdminUsers() {
 
   return (
     <>
-      <Strip label="User commands">
-        <StripButton icon={AdminIcons.rename} label="Rename…" disabled={!selected || busy} onClick={() => selected && setRenaming({ id: selected.userId, name: selected.name })} />
-        <StripButton
-          icon={AdminIcons.admin}
-          label={adminLabel}
-          disabled={!selected || busy || !root.original || self(selected)}
-          title={self(selected) ? 'You cannot remove your own admin rights here.' : undefined}
-          onClick={() => selected && void toggleAdmin(selected)}
-        />
-        <StripSep />
-        <StripButton icon={AdminIcons.remove} label="Unregister" disabled={!selected || busy} onClick={() => setConfirm(true)} />
-        <span className="adm-strip__spacer" />
-        <span className="adm-strip__count">{users ? `${users.length} registered` : ''}</span>
-      </Strip>
-      <div className="adm-lvbox">
-        <table className="adm-lv" aria-label="Registered users">
-          <thead>
-            <tr>
-              <th scope="col">Name</th>
-              <th scope="col">Key fingerprint</th>
-              <th scope="col">Last seen</th>
-              <th scope="col" className="adm-lv__center">
-                Admin
-              </th>
-              <th scope="col" className="adm-lv__fill">
-                Groups
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {(users ?? []).map((u) => {
-              const ks = keys.get(u.userId)
-              const isOn = online.has(u.userId)
-              return (
-                <tr
-                  key={u.userId}
-                  className="is-pickable"
-                  tabIndex={0}
-                  aria-selected={sel === u.userId}
-                  data-user-id={u.userId}
-                  onClick={() => {
-                    setSel(u.userId)
-                    setConfirm(false)
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.target !== e.currentTarget) return
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault()
+      <div className="adm-listpane">
+        <Strip label="User commands">
+          <StripButton icon={AdminIcons.rename} label="Rename…" disabled={!selected || busy} onClick={() => selected && setRenaming({ id: selected.userId, name: selected.name })} />
+          <StripButton
+            icon={AdminIcons.admin}
+            label={adminLabel}
+            disabled={!selected || busy || !root.original || self(selected)}
+            title={self(selected) ? 'You cannot remove your own admin rights here.' : undefined}
+            onClick={() => selected && void toggleAdmin(selected)}
+          />
+          <StripSep />
+          <StripButton icon={AdminIcons.remove} label="Unregister" disabled={!selected || busy} onClick={() => setConfirm(true)} />
+          <span className="adm-strip__spacer" />
+          <span className="adm-strip__count">{users ? `${users.length} registered` : ''}</span>
+        </Strip>
+        <div className="adm-lvbox">
+          <table className="adm-lv" aria-label="Registered users">
+            <thead>
+              <tr>
+                <th scope="col">Name</th>
+                <th scope="col">Key fingerprint</th>
+                <th scope="col">Last seen</th>
+                <th scope="col" className="adm-lv__center">
+                  Admin
+                </th>
+                <th scope="col" className="adm-lv__fill">
+                  Groups
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {(users ?? []).map((u) => {
+                const ks = keys.get(u.userId)
+                const isOn = online.has(u.userId)
+                return (
+                  <tr
+                    key={u.userId}
+                    className="is-pickable"
+                    tabIndex={0}
+                    aria-selected={sel === u.userId}
+                    data-user-id={u.userId}
+                    onClick={() => {
                       setSel(u.userId)
-                    } else if (e.key === 'F2') {
-                      e.preventDefault()
-                      setRenaming({ id: u.userId, name: u.name })
-                    }
-                  }}
-                >
-                  <td>
-                    {renaming?.id === u.userId ? (
+                      setConfirm(false)
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget) return
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        setSel(u.userId)
+                      } else if (e.key === 'F2') {
+                        e.preventDefault()
+                        setRenaming({ id: u.userId, name: u.name })
+                      }
+                    }}
+                  >
+                    <td>
+                      {renaming?.id === u.userId ? (
+                        <input
+                          className="v-field"
+                          type="text"
+                          aria-label={`New name for ${u.name}`}
+                          value={renaming.name}
+                          autoFocus
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={(e) => setRenaming({ id: u.userId, name: e.currentTarget.value })}
+                          onBlur={() => void rename(u, renaming.name)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault()
+                              void rename(u, renaming.name)
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault()
+                              e.stopPropagation()
+                              setRenaming(null)
+                            }
+                          }}
+                        />
+                      ) : (
+                        u.name
+                      )}
+                    </td>
+                    <td className="adm-mono" title={ks?.join('\n')}>
+                      {ks === undefined ? '…' : ks.length ? `${formatFingerprint(ks[0]!).slice(0, 23)}…${ks.length > 1 ? ` +${ks.length - 1}` : ''}` : 'no key'}
+                    </td>
+                    <td>{isOn ? 'Online now' : u.lastSeen ? formatAgo(u.lastSeen) : 'Never'}</td>
+                    <td className="adm-lv__center">
                       <input
-                        className="v-field"
-                        type="text"
-                        aria-label={`New name for ${u.name}`}
-                        value={renaming.name}
-                        autoFocus
+                        type="checkbox"
+                        aria-label={`${u.name} is an admin`}
+                        checked={isAdmin(u.userId)}
+                        disabled={!root.original || busy || self(u)}
+                        title={self(u) ? 'You cannot remove your own admin rights here.' : undefined}
                         onClick={(e) => e.stopPropagation()}
-                        onChange={(e) => setRenaming({ id: u.userId, name: e.currentTarget.value })}
-                        onBlur={() => void rename(u, renaming.name)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault()
-                            void rename(u, renaming.name)
-                          } else if (e.key === 'Escape') {
-                            e.preventDefault()
-                            e.stopPropagation()
-                            setRenaming(null)
-                          }
-                        }}
+                        onChange={() => void toggleAdmin(u)}
                       />
-                    ) : (
-                      u.name
-                    )}
+                    </td>
+                    <td className="adm-lv__muted">{root.original ? groupsOfUser(root.original, u.userId).join(', ') : '…'}</td>
+                  </tr>
+                )
+              })}
+              {users && users.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="adm-lv__empty">
+                    Nobody is registered yet.
                   </td>
-                  <td className="adm-mono" title={ks?.join('\n')}>
-                    {ks === undefined ? '…' : ks.length ? `${formatFingerprint(ks[0]!).slice(0, 23)}…${ks.length > 1 ? ` +${ks.length - 1}` : ''}` : 'no key'}
-                  </td>
-                  <td>{isOn ? 'Online now' : u.lastSeen ? formatAgo(u.lastSeen) : 'Never'}</td>
-                  <td className="adm-lv__center">
-                    <input
-                      type="checkbox"
-                      aria-label={`${u.name} is an admin`}
-                      checked={isAdmin(u.userId)}
-                      disabled={!root.original || busy || self(u)}
-                      title={self(u) ? 'You cannot remove your own admin rights here.' : undefined}
-                      onClick={(e) => e.stopPropagation()}
-                      onChange={() => void toggleAdmin(u)}
-                    />
-                  </td>
-                  <td className="adm-lv__muted">{root.original ? groupsOfUser(root.original, u.userId).join(', ') : '…'}</td>
                 </tr>
-              )
-            })}
-            {users && users.length === 0 ? (
-              <tr>
-                <td colSpan={5} className="adm-lv__empty">
-                  Nobody is registered yet.
-                </td>
-              </tr>
-            ) : null}
-            {!users ? (
-              <tr>
-                <td colSpan={5} className="adm-lv__empty">
-                  {error ?? 'Loading…'}
-                </td>
-              </tr>
-            ) : null}
-          </tbody>
-        </table>
+              ) : null}
+              {!users ? (
+                <tr>
+                  <td colSpan={5} className="adm-lv__empty">
+                    {error ?? 'Loading…'}
+                  </td>
+                </tr>
+              ) : null}
+            </tbody>
+          </table>
+        </div>
       </div>
       {confirm && selected ? (
         <div className="adm-confirm" role="alert">

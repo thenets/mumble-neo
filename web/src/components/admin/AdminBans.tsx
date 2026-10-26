@@ -57,70 +57,72 @@ export function AdminBans({ touch }: { touch: boolean }) {
 
   return (
     <>
-      <Strip label="Ban commands">
-        <StripButton icon={AdminIcons.addBan} label="Add ban…" disabled={!bans || adding} onClick={() => setAdding(true)} />
-        <StripButton
-          icon={AdminIcons.remove}
-          label="Remove"
-          disabled={!selected || busy}
-          onClick={() => {
-            if (bans && sel !== null) void save(bans.filter((_, i) => i !== sel), `Lifted the ban on ${selected?.name || banTarget(selected!)}.`)
-          }}
-        />
-        <span className="adm-strip__spacer" />
-        <span className="adm-strip__count">{count}</span>
-      </Strip>
-      <div className="adm-lvbox">
-        <table className="adm-lv" aria-label="Bans">
-          <thead>
-            <tr>
-              <th scope="col">Who</th>
-              <th scope="col">Address or key</th>
-              <th scope="col">Reason</th>
-              <th scope="col" className="adm-lv__fill">
-                Expires
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {(bans ?? []).map((b, i) => (
-              <tr
-                key={`${b.start}-${i}`}
-                className="is-pickable"
-                tabIndex={0}
-                aria-selected={sel === i}
-                onClick={() => setSel(i)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault()
-                    setSel(i)
-                  }
-                }}
-              >
-                <td>{b.name || '—'}</td>
-                <td className="adm-mono" title={b.fingerprint}>
-                  {banTarget(b)}
-                </td>
-                <td>{b.reason || '—'}</td>
-                <td className={isExpired(b, now) ? 'adm-lv__muted' : undefined}>{formatExpiry(b, now)}</td>
-              </tr>
-            ))}
-            {bans && bans.length === 0 ? (
+      <div className="adm-listpane">
+        <Strip label="Ban commands">
+          <StripButton icon={AdminIcons.addBan} label="Add ban…" disabled={!bans || adding} onClick={() => setAdding(true)} />
+          <StripButton
+            icon={AdminIcons.remove}
+            label="Remove"
+            disabled={!selected || busy}
+            onClick={() => {
+              if (bans && sel !== null) void save(bans.filter((_, i) => i !== sel), `Lifted the ban on ${selected?.name || banTarget(selected!)}.`)
+            }}
+          />
+          <span className="adm-strip__spacer" />
+          <span className="adm-strip__count">{count}</span>
+        </Strip>
+        <div className="adm-lvbox">
+          <table className="adm-lv" aria-label="Bans">
+            <thead>
               <tr>
-                <td colSpan={4} className="adm-lv__empty">
-                  Nobody is banned.
-                </td>
+                <th scope="col">Who</th>
+                <th scope="col">Address or key</th>
+                <th scope="col">Reason</th>
+                <th scope="col" className="adm-lv__fill">
+                  Expires
+                </th>
               </tr>
-            ) : null}
-            {!bans ? (
-              <tr>
-                <td colSpan={4} className="adm-lv__empty">
-                  {error ?? 'Loading…'}
-                </td>
-              </tr>
-            ) : null}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {(bans ?? []).map((b, i) => (
+                <tr
+                  key={`${b.start}-${i}`}
+                  className="is-pickable"
+                  tabIndex={0}
+                  aria-selected={sel === i}
+                  onClick={() => setSel(i)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault()
+                      setSel(i)
+                    }
+                  }}
+                >
+                  <td>{b.name || '—'}</td>
+                  <td className="adm-mono" title={b.fingerprint}>
+                    {banTarget(b)}
+                  </td>
+                  <td>{b.reason || '—'}</td>
+                  <td className={isExpired(b, now) ? 'adm-lv__muted' : undefined}>{formatExpiry(b, now)}</td>
+                </tr>
+              ))}
+              {bans && bans.length === 0 ? (
+                <tr>
+                  <td colSpan={4} className="adm-lv__empty">
+                    Nobody is banned.
+                  </td>
+                </tr>
+              ) : null}
+              {!bans ? (
+                <tr>
+                  <td colSpan={4} className="adm-lv__empty">
+                    {error ?? 'Loading…'}
+                  </td>
+                </tr>
+              ) : null}
+            </tbody>
+          </table>
+        </div>
       </div>
       {adding && bans ? (
         <NewBan

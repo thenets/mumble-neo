@@ -43,6 +43,13 @@ p.adm-note {
   background: linear-gradient(#fdfdfe, #f1f4f9 50%, #e5ebf3 50%, #edf1f7);
 }
 
+/* A strip and the list it commands, as one control: the page's group gap
+   must not open between them. */
+.adm-listpane {
+  display: flex;
+  flex-direction: column;
+}
+
 .adm-strip__spacer {
   flex: 1;
 }
