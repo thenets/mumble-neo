@@ -60,6 +60,28 @@ func do(h http.Handler, method, target, host string) *httptest.ResponseRecorder 
 	return w
 }
 
+// An admin's change of the name or user limit shows in /api/v1/info at once.
+func TestInfoLive(t *testing.T) {
+	name, users := "before", uint32(5)
+	h := newTestHandler(t, func(o *Options) {
+		o.Live = func() (string, uint32) { return name, users }
+	})
+	for _, want := range []struct {
+		name  string
+		users uint32
+	}{{"before", 5}, {"after", 9}} {
+		name, users = want.name, want.users
+		w := do(h, http.MethodGet, "/api/v1/info", "192.168.1.10:8443")
+		var info Info
+		if err := json.Unmarshal(w.Body.Bytes(), &info); err != nil {
+			t.Fatal(err)
+		}
+		if info.Name != want.name || info.MaxUsers != want.users {
+			t.Fatalf("info = %+v, want %s/%d", info, want.name, want.users)
+		}
+	}
+}
+
 func TestInfo(t *testing.T) {
 	h := newTestHandler(t, nil)
 	w := do(h, http.MethodGet, "/api/v1/info", "192.168.1.10:8443")

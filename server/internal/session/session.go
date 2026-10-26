@@ -91,7 +91,6 @@ const (
 // Backend interface.
 type Manager struct {
 	opts     Options
-	cfg      *config.Config
 	log      *slog.Logger
 	st       store.Store
 	ownStore bool
@@ -135,7 +134,7 @@ func Start(ctx context.Context, opts Options) (*Manager, error) {
 	if opts.Video.Logger == nil {
 		opts.Video.Logger = opts.Logger
 	}
-	m := &Manager{opts: opts, cfg: opts.Config, log: opts.Logger, st: opts.Store, router: voice.NewRouter(),
+	m := &Manager{opts: opts, log: opts.Logger, st: opts.Store, router: voice.NewRouter(),
 		video: video.NewRelay(opts.Video)}
 	if m.st == nil {
 		s, err := sqlite.OpenDir(ctx, opts.Config.DataDir)
@@ -195,8 +194,11 @@ func (m *Manager) Video() *video.Relay { return m.video }
 // Store is the store.
 func (m *Manager) Store() store.Store { return m.st }
 
-// Config is the configuration.
-func (m *Manager) Config() *config.Config { return m.cfg }
+// Config is the configuration in effect: the flags with the runtime
+// settings an admin stored over them (state.Actor.Config). It changes while
+// the server runs, so read it where it is used rather than keeping it; the
+// value itself is never modified.
+func (m *Manager) Config() *config.Config { return m.actor.Config() }
 
 // Logger is the manager's logger.
 func (m *Manager) Logger() *slog.Logger { return m.log }

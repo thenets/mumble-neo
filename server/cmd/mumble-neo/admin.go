@@ -2,6 +2,8 @@
 //
 //	mumble-neo admin grant <fingerprint> [-name NAME] [-data-dir DIR]
 //	mumble-neo admin users [-data-dir DIR]
+//	mumble-neo admin channel <name> [-parent ID] [-data-dir DIR]
+//	mumble-neo admin settings [-reset NAME,...|all] [-data-dir DIR]
 //
 // They change the database only; a running server keeps its in-memory ACLs,
 // so run them while it is stopped (or restart it afterwards).
@@ -14,6 +16,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -36,7 +39,12 @@ const adminUsage = `usage:
       list registered users
   mumble-neo admin channel <name> [-parent ID] [-data-dir DIR]
       create a permanent channel (under root unless -parent), e.g. to carry
-      over a murmur's channels; prints its id. Stop the server first.`
+      over a murmur's channels; prints its id. Stop the server first.
+  mumble-neo admin settings [-reset NAME,...|all] [-data-dir DIR]
+      list the server settings an admin changed at runtime (they win over
+      the flags); -reset forgets the named ones (flag or field names, e.g.
+      max-users or max_users), or all, so they follow their flags again.
+      Restart a running server to apply a reset.`
 
 // runAdmin implements offline admin subcommands against -data-dir.
 func runAdmin(args []string) error { return adminMain(args, os.Stdout, os.LookupEnv) }
@@ -54,6 +62,7 @@ func adminMain(args []string, out io.Writer, lookup func(string) (string, bool))
 	fs.StringVar(&dataDir, "data-dir", dataDir, "directory holding neo.db")
 	name := fs.String("name", "", "name for a new account (grant)")
 	parent := fs.Uint("parent", uint(model.RootChannel), "parent channel id (channel)")
+	reset := fs.String("reset", "", "stored settings to forget, comma separated, or all (settings)")
 	pos, err := parseInterspersed(fs, args[1:])
 	if err != nil {
 		return fmt.Errorf("%v\n%s", err, adminUsage)
@@ -126,6 +135,25 @@ func adminMain(args []string, out io.Writer, lookup func(string) (string, bool))
 		}
 		defer st.Close()
 		return listUsers(ctx, st, out)
+
+	case "settings":
+		if len(pos) != 0 {
+			return errors.New(adminUsage)
+		}
+		if _, err := os.Stat(filepath.Join(dataDir, sqlite.FileName)); err != nil {
+			return fmt.Errorf("no database in %s: %w", dataDir, err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		st, err := sqlite.OpenDir(ctx, dataDir)
+		if err != nil {
+			return err
+		}
+		defer st.Close()
+		if *reset != "" {
+			return resetSettings(ctx, st, *reset, out)
+		}
+		return listSettings(ctx, st, out)
 	}
 	return fmt.Errorf("unknown admin subcommand %q\n%s", args[0], adminUsage)
 }
@@ -190,6 +218,68 @@ func listUsers(ctx context.Context, st store.Store, out io.Writer) error {
 		fmt.Fprintf(tw, "%d\t%s\t%d\t%s\t%s\n", u.ID, u.Name, len(keys), admin, seen)
 	}
 	return tw.Flush()
+}
+
+// listSettings prints the runtime settings stored by ServerConfigSet, in
+// config.Settings order (anything else in the table last).
+func listSettings(ctx context.Context, st store.Store, out io.Writer) error {
+	stored, err := st.ConfigValues(ctx)
+	if err != nil {
+		return err
+	}
+	if len(stored) == 0 {
+		fmt.Fprintln(out, "no stored settings: every setting follows its flag")
+		return nil
+	}
+	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "FLAG\tFIELD\tVALUE")
+	for _, s := range config.Settings {
+		if v, ok := stored[s.Flag]; ok {
+			fmt.Fprintf(tw, "-%s\t%s\t%q\n", s.Flag, s.Field, v)
+			delete(stored, s.Flag)
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(stored)) {
+		fmt.Fprintf(tw, "-%s\t(not a runtime setting: ignored)\t%q\n", k, stored[k])
+	}
+	return tw.Flush()
+}
+
+// resetSettings forgets stored settings by flag or field name, or all.
+func resetSettings(ctx context.Context, st store.Store, names string, out io.Writer) error {
+	stored, err := st.ConfigValues(ctx)
+	if err != nil {
+		return err
+	}
+	var keys []string
+	for _, n := range strings.Split(names, ",") {
+		n = strings.TrimPrefix(strings.TrimSpace(n), "-")
+		switch {
+		case n == "":
+		case n == "all":
+			keys = append(keys, slices.Collect(maps.Keys(stored))...)
+		default:
+			s, ok := config.SettingByFlag(n)
+			if !ok {
+				if s, ok = config.SettingByField(n); !ok {
+					return fmt.Errorf("-reset: %q is not a runtime setting", n)
+				}
+			}
+			keys = append(keys, s.Flag)
+		}
+	}
+	slices.Sort(keys)
+	keys = slices.Compact(keys)
+	if err := st.UpdateConfigValues(ctx, nil, keys); err != nil {
+		return err
+	}
+	for _, k := range keys {
+		if _, ok := stored[k]; ok {
+			fmt.Fprintf(out, "-%s reset: it follows its flag again\n", k)
+		}
+	}
+	fmt.Fprintln(out, "restart a running server to apply it")
+	return nil
 }
 
 // parseInterspersed parses flags that may come before or after positional

@@ -7,6 +7,7 @@
 //	mumble-neo -healthcheck            probe /healthz (container health checks)
 //	mumble-neo admin grant <fp>        add an identity to the root admin group offline (admin.go)
 //	mumble-neo admin users             list registered users offline
+//	mumble-neo admin settings          list or reset the settings admins changed at runtime
 //
 // Every flag can also be set as MUMBLE_NEO_<NAME> (see env.go).
 //

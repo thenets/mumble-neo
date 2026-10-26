@@ -15,6 +15,10 @@ image sets `MUMBLE_NEO_LISTEN=0.0.0.0:8443` and `MUMBLE_NEO_DATA_DIR=/data`.
 List values (`-allowed-origins`, `-trusted-proxies`, `-acme-domains`,
 `-admin-fingerprints`) are comma separated. Sizes are bytes.
 
+Settings marked **runtime** can also be changed by an admin from the web
+client while the server runs; a value an admin set wins over the flag (see
+[Runtime settings](#runtime-settings)).
+
 ## Network
 
 | Flag | Environment | Default | Meaning |
@@ -55,34 +59,34 @@ trusts it through `serverCertificateHashes`. See
 
 | Flag | Environment | Default | Meaning |
 |---|---|---|---|
-| `-server-name` | `MUMBLE_NEO_SERVER_NAME` | `mumble-neo` | Display name (join screen, `/api/v1/info`). |
-| `-welcome-text` | `MUMBLE_NEO_WELCOME_TEXT` | | Shown after joining (Markdown subset). |
-| `-welcome-text-file` | `MUMBLE_NEO_WELCOME_TEXT_FILE` | | Read the welcome text from this file; wins over `-welcome-text`. |
+| `-server-name` | `MUMBLE_NEO_SERVER_NAME` | `mumble-neo` | **Runtime.** Display name (join screen, `/api/v1/info`), at most 128 bytes. |
+| `-welcome-text` | `MUMBLE_NEO_WELCOME_TEXT` | | **Runtime.** Shown after joining (Markdown subset). |
+| `-welcome-text-file` | `MUMBLE_NEO_WELCOME_TEXT_FILE` | | Read the welcome text from this file; wins over `-welcome-text`. A welcome text an admin set wins over both. |
 | `-server-password` | `MUMBLE_NEO_SERVER_PASSWORD` | | Password required from unregistered users. Registered identities skip it. |
-| `-registered-only` | `MUMBLE_NEO_REGISTERED_ONLY` | `false` | Refuse unregistered identities. |
+| `-registered-only` | `MUMBLE_NEO_REGISTERED_ONLY` | `false` | **Runtime.** Refuse unregistered identities. |
 | `-admin-token` | `MUMBLE_NEO_ADMIN_TOKEN` | generated | The admin bootstrap token. On the first start with an empty database the server generates one and logs it once (`admin_bootstrap_token=…`, level warn); the first identity to present it from the join screen is registered into the root `admin` group, and the token is spent. Setting this flag arms the given token instead (logged only as "armed"), on any start while no user is registered yet or a token is still pending. A pending generated token is not logged again on later starts. |
 | `-admin-fingerprints` | `MUMBLE_NEO_ADMIN_FINGERPRINTS` | | Identity fingerprints (64 lowercase hex characters, shown on the join screen) with immutable superuser rights: every permission, cannot be kicked, banned or edited. |
-| `-max-users` | `MUMBLE_NEO_MAX_USERS` | `100` | Concurrent users (at least 1). |
+| `-max-users` | `MUMBLE_NEO_MAX_USERS` | `100` | **Runtime.** Concurrent users (1–100000). |
 
 ## Limits
 
 | Flag | Environment | Default | Meaning |
 |---|---|---|---|
-| `-max-bandwidth` | `MUMBLE_NEO_MAX_BANDWIDTH` | `82000` | Voice bandwidth per user, bits/s (minimum 8000); the default fits 40 kbit/s Opus with its packet and encryption overhead. Clients pick their bitrate under it; excess frames are dropped. |
-| `-text-message-length` | `MUMBLE_NEO_TEXT_MESSAGE_LENGTH` | `5000` | Text message length (1–200000). |
-| `-max-avatar-bytes` | `MUMBLE_NEO_MAX_AVATAR_BYTES` | `131072` (128 KiB) | Avatar size (≤ 16 MiB). |
-| `-max-attachment-bytes` | `MUMBLE_NEO_MAX_ATTACHMENT_BYTES` | `4194304` (4 MiB) | Text-message attachment size (≤ 256 MiB). |
+| `-max-bandwidth` | `MUMBLE_NEO_MAX_BANDWIDTH` | `82000` | **Runtime.** Voice bandwidth per user, bits/s (8000–1000000); the default fits 40 kbit/s Opus with its packet and encryption overhead. Clients pick their bitrate under it; excess frames are dropped. |
+| `-text-message-length` | `MUMBLE_NEO_TEXT_MESSAGE_LENGTH` | `5000` | **Runtime.** Text message length (1–200000). |
+| `-max-avatar-bytes` | `MUMBLE_NEO_MAX_AVATAR_BYTES` | `131072` (128 KiB) | **Runtime.** Avatar size (≤ 16 MiB). |
+| `-max-attachment-bytes` | `MUMBLE_NEO_MAX_ATTACHMENT_BYTES` | `4194304` (4 MiB) | **Runtime.** Text-message attachment size (≤ 256 MiB, and not above `-blob-uploads-in-flight-bytes` unless that is 0). |
 | `-blob-upload-bytes-per-minute` | `MUMBLE_NEO_BLOB_UPLOAD_BYTES_PER_MINUTE` | `8388608` (8 MiB) | Blob upload bytes per session per minute (token bucket; its burst is this or the largest blob limit, whichever is bigger). Over it an upload is refused with `CODE_RATE_LIMITED`. `0` = unlimited. |
 | `-blob-uploads-in-flight-bytes` | `MUMBLE_NEO_BLOB_UPLOADS_IN_FLIGHT_BYTES` | `67108864` (64 MiB) | Declared size of all blob uploads in progress, server-wide; a new upload past it is refused with `CODE_RATE_LIMITED`. `0` = unlimited, otherwise at least the largest blob limit. |
 | `-blob-store-max-bytes` | `MUMBLE_NEO_BLOB_STORE_MAX_BYTES` | `1073741824` (1 GiB) | Total size of stored blobs; an upload of new content past it is refused with `CODE_BLOB_TOO_LARGE`. `0` = unlimited. |
 | `-blob-gc-age` | `MUMBLE_NEO_BLOB_GC_AGE` | `6h` | Blobs nothing references (attachments, replaced avatars and comments) are deleted once not stored or fetched for this long (Go duration, at least `1m`). Checked hourly. |
 | `-max-comment-length` | `MUMBLE_NEO_MAX_COMMENT_LENGTH` | `5000` | User comment and channel description length (1–200000). |
 | `-inline-text-threshold` | `MUMBLE_NEO_INLINE_TEXT_THRESHOLD` | `128` | Longer comments/descriptions are sent as a hash and fetched as a blob. |
-| `-message-limit` | `MUMBLE_NEO_MESSAGE_LIMIT` | `1` | Text messages per second per user (token bucket rate). |
-| `-message-burst` | `MUMBLE_NEO_MESSAGE_BURST` | `5` | Text message burst per user (at least 1). |
+| `-message-limit` | `MUMBLE_NEO_MESSAGE_LIMIT` | `1` | **Runtime.** Text messages per second per user (token bucket rate, 0–1000). |
+| `-message-burst` | `MUMBLE_NEO_MESSAGE_BURST` | `5` | **Runtime.** Text message burst per user (1–10000). |
 | `-plugin-message-limit` | `MUMBLE_NEO_PLUGIN_MESSAGE_LIMIT` | `4` | Plugin data messages per second per user. |
 | `-plugin-message-burst` | `MUMBLE_NEO_PLUGIN_MESSAGE_BURST` | `15` | Plugin data burst per user (at least 1). |
-| `-channel-nesting-limit` | `MUMBLE_NEO_CHANNEL_NESTING_LIMIT` | `10` | Maximum channel depth. |
+| `-channel-nesting-limit` | `MUMBLE_NEO_CHANNEL_NESTING_LIMIT` | `10` | **Runtime.** Maximum channel depth (1–1000). |
 | `-channel-count-limit` | `MUMBLE_NEO_CHANNEL_COUNT_LIMIT` | `1000` | Maximum number of channels. |
 | `-max-listeners-per-channel` | `MUMBLE_NEO_MAX_LISTENERS_PER_CHANNEL` | `0` (unlimited) | Listeners per channel. |
 | `-max-listeners-per-user` | `MUMBLE_NEO_MAX_LISTENERS_PER_USER` | `0` (unlimited) | Channels one user may listen to. |
@@ -105,7 +109,7 @@ Sent to clients in `ServerConfig.screen_share`. See
 
 | Flag | Environment | Default | Meaning |
 |---|---|---|---|
-| `-screen-share` | `MUMBLE_NEO_SCREEN_SHARE` | `true` | Relay screen shares. Off: `ScreenShareStart` fails with `CODE_UNIMPLEMENTED` and video streams are reset. |
+| `-screen-share` | `MUMBLE_NEO_SCREEN_SHARE` | `true` | **Runtime.** Relay screen shares. Off: `ScreenShareStart` fails with `CODE_UNIMPLEMENTED` and video streams are reset. |
 | `-max-video-bandwidth` | `MUMBLE_NEO_MAX_VIDEO_BANDWIDTH` | `4000000` | Video bits/s per share (minimum 100000), with a 1 s burst. Frames over it reset the GOP stream. Clients size their encoder bitrate from it. |
 | `-max-video-frame-bytes` | `MUMBLE_NEO_MAX_VIDEO_FRAME_BYTES` | `1048576` (1 MiB) | Largest encoded video frame (16 KiB–16 MiB). |
 | `-max-video-width` | `MUMBLE_NEO_MAX_VIDEO_WIDTH` | `1920` | Largest coded width a share may declare (even, 16–7680). |
@@ -120,7 +124,7 @@ Sent to clients in `ServerConfig`.
 
 | Flag | Environment | Default | Meaning |
 |---|---|---|---|
-| `-allow-recording` | `MUMBLE_NEO_ALLOW_RECORDING` | `false` | Allow clients to record. |
+| `-allow-recording` | `MUMBLE_NEO_ALLOW_RECORDING` | `false` | **Runtime.** Allow clients to record. |
 | `-suggest-positional` | `MUMBLE_NEO_SUGGEST_POSITIONAL` | `false` | Suggest positional audio. |
 | `-suggest-push-to-talk` | `MUMBLE_NEO_SUGGEST_PUSH_TO_TALK` | `false` | Suggest push-to-talk. |
 
@@ -163,11 +167,63 @@ These do something other than serve and have no environment variable.
 |---|---|
 | `mumble-neo admin grant <fingerprint> [-name NAME]` | Register the identity (as `NAME`, required when the key is not registered yet) and add its account to the root channel's `admin` group. This is an ordinary, editable group membership, the same thing the bootstrap token grants -- not the immutable superuser of `-admin-fingerprints`. |
 | `mumble-neo admin users` | List registered users: id, name, key count, whether they are in root's `admin` group, and last seen. |
+| `mumble-neo admin settings` | List the [runtime settings](#runtime-settings) an admin changed: flag, protocol field, stored value. |
+| `mumble-neo admin settings -reset NAME,...` | Forget stored runtime settings, by flag (`max-users`) or field (`max_users`) name, or `all`, so they follow their flags again. |
 
-Both change or read the database only: a running server keeps its in-memory
-ACLs, so run `grant` while the server is stopped, or restart it afterwards.
+They change or read the database only: a running server keeps its in-memory
+ACLs and settings, so run `grant` or `settings -reset` while the server is
+stopped, or restart it afterwards.
 The fingerprint is the 64-hex-character identity fingerprint shown in the
 client's identity dialog (colons are accepted).
+
+## Runtime settings
+
+The settings marked **runtime** above can be changed by a server admin
+(anyone with Write in the root channel: the root `admin` group, an
+`-admin-fingerprints` superuser) from the web client while the server
+runs, with `ServerConfigSet` ([protocol.md](protocol.md#server-settings)):
+
+| Flag | Protocol field |
+|---|---|
+| `-server-name` | `server_name` |
+| `-max-users` | `max_users` |
+| `-registered-only` | `registered_only` |
+| `-max-bandwidth` | `max_bandwidth` |
+| `-allow-recording` | `allow_recording` |
+| `-screen-share` | `screen_share_enabled` (the other `-max-video-*`/share flags stay flag-only) |
+| `-text-message-length` | `text_message_length` |
+| `-max-attachment-bytes` | `max_attachment_bytes` |
+| `-max-avatar-bytes` | `max_avatar_bytes` |
+| `-message-limit` | `message_limit` |
+| `-message-burst` | `message_burst` |
+| `-channel-nesting-limit` | `channel_nesting_limit` |
+| `-welcome-text` (and `-welcome-text-file`) | `welcome_text` (at most `-max-comment-length` bytes) |
+
+Precedence, highest first:
+
+1. a value an admin set, stored in `neo.db` (table `config`, keyed by flag
+   name, in flag syntax);
+2. the flag or its `MUMBLE_NEO_*` variable;
+3. the default.
+
+So a flag sets the value of a fresh server, and of every setting no admin
+ever changed; changing the flag later does not override what an admin
+stored. A change applies to everyone at once, without a restart (what that
+means per setting, e.g. that a lower user limit does not disconnect anyone,
+is in [protocol.md](protocol.md#server-settings)), and survives restarts. A
+stored value that no longer fits the flags at start (say
+`-blob-uploads-in-flight-bytes` was lowered below a stored attachment
+limit) is ignored with a warning in the log, and the flag's value is used;
+it stays stored.
+
+**Going back to the flag.** A stored value is cleared, so the setting
+follows its flag again:
+
+- from the web client: the reset of a setting on the admin page
+  (`ServerConfigSet.reset_fields`), live;
+- offline: `mumble-neo admin settings -reset max-users` (or `-reset all`),
+  then restart the server; `mumble-neo admin settings` lists what is
+  stored.
 
 ## Fixed values
 

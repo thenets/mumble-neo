@@ -76,7 +76,11 @@ type Options struct {
 	PublicURL        string // optional override of the advertised base URL
 	PasswordRequired bool
 	MaxUsers         uint32
-	Certs            CertInfo
+	// Live, if set, gives the name and user limit in effect at each
+	// request instead of Name and MaxUsers (an admin may change them while
+	// the server runs).
+	Live  func() (name string, maxUsers uint32)
+	Certs CertInfo
 	// Static is the SPA (Dist() or os.DirFS(-web-dir)).
 	Static fs.FS
 	// Sessions and StoreOK feed /healthz.

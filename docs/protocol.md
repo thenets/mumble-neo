@@ -50,6 +50,8 @@ certificate rotates.
 }
 ```
 
+- `name` and `maxUsers` are the values in effect: an admin may change them
+  while the server runs (§4, server settings).
 - `url` is derived from the request's `Host` unless `-public-url` is set.
 - `certHashes` lists the current and the next QUIC certificate when the server
   uses its self-signed development certificates; pass them as
@@ -165,6 +167,11 @@ a `ServerMessage{req, state_version, oneof msg}`.
 - `AclSet` takes at most 512 entries, 256 groups and **4096 group members in
   total** (`add` plus `remove` over all groups); more is `CODE_INVALID_ARGUMENT`.
   User ids that are not registered are dropped.
+- `ServerConfigSet` (server settings, §4) needs Write in the root channel;
+  a bridged session (`UserState.bridged`) is refused. An out-of-range
+  value, an unknown name in `reset_fields`, or a field both set and reset
+  is `CODE_INVALID_ARGUMENT`, with a `message` that starts with the
+  field's name; nothing is applied then.
 - State changes caused by a request arrive as ordinary deltas (with
   `req = 0`), to every affected client including the requester, typically
   **before** the `Result`.
@@ -284,6 +291,52 @@ re-applies its own state: self-mute/deaf (`UserStateChange`), voice targets
 
 Long comments and channel descriptions (over `inline_text_threshold` bytes)
 are sent as `comment_hash` / `description_hash` only; fetch the blob.
+
+### Server settings
+
+An admin (Write in root) changes server-wide settings while the server runs
+with `ServerConfigSet`: `server_name`, `max_users`, `registered_only`,
+`max_bandwidth`, `allow_recording`, `screen_share_enabled` (only
+`ScreenShareConfig.enabled`; the other share limits stay as configured),
+`text_message_length`, `max_attachment_bytes`, `max_avatar_bytes`,
+`message_limit`, `message_burst`, `channel_nesting_limit` and
+`welcome_text`. Each is `optional`: unset is unchanged. `reset_fields`
+names settings (by those field names) that go back to the server's flag
+value. The ranges are in `neo.proto`; the welcome text may be at most
+`max_comment_length` bytes.
+
+What an admin sets is stored and wins over the server's flags, across
+restarts, until it is reset ([configuration.md](configuration.md#runtime-settings)).
+
+On success the server sends **every** session the complete new
+`ServerConfig` (the documented re-send of the snapshot's first message),
+then the requester's `Result`. On that re-send `actor` is the admin's
+session and `welcome_text` is set when the welcome text changed (`""`: there
+is none now); in the snapshot neither is set, and `ServerSync.welcome_text`
+carries the welcome text. A re-sent `ServerConfig` carries `state_version
+0`: it is not a state delta. Clients replace their whole configuration
+with it. A client that does not know `welcome_text` or `actor` ignores
+them, so older clients keep working (they only miss the new welcome text
+until they reconnect).
+
+The new values hold at once, for every session:
+
+- `max_users`, `registered_only`: checked at join; sessions already
+  admitted stay.
+- `max_bandwidth`: the voice limit of every sender from the next routed
+  frame.
+- `allow_recording`: checked when a client sets `UserState.recording`;
+  one already recording is not stopped.
+- `screen_share_enabled` off: every live share ends (`UserState.screen_share`
+  with `share_id` 0, `actor` the admin) and video and share audio are
+  refused; on: capable clients may share at once.
+- `text_message_length`, `channel_nesting_limit`: the next request (deeper
+  existing channels stay).
+- `max_attachment_bytes`, `max_avatar_bytes`: the next upload.
+- `message_limit`, `message_burst`: each session's text bucket at its next
+  text message; the tokens it holds stay, capped at the new burst.
+- `server_name`, `max_users`: also `/api/v1/info`.
+- `welcome_text`: in the `ServerSync` of every later join.
 
 ## 5. Voice datagrams
 

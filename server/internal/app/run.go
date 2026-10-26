@@ -153,6 +153,12 @@ func Run(ctx context.Context, cfg config.Config, newBackend BackendFactory, ro R
 	if c, ok := backend.(interface{ Sessions() int }); ok {
 		sessions = c.Sessions
 	}
+	// live is the configuration in effect: an admin may change the runtime
+	// settings while the server runs (ServerConfigSet).
+	live := func() *config.Config { return &cfg }
+	if c, ok := backend.(interface{ Config() *config.Config }); ok {
+		live = c.Config
+	}
 	httpHandler, err := web.NewHandler(web.Options{
 		Name:             cfg.ServerName,
 		Version:          ro.Version,
@@ -160,11 +166,15 @@ func Run(ctx context.Context, cfg config.Config, newBackend BackendFactory, ro R
 		PublicURL:        cfg.PublicURL,
 		PasswordRequired: cfg.ServerPassword != "",
 		MaxUsers:         cfg.MaxUsers,
-		Certs:            quicCerts,
-		Static:           static,
-		Sessions:         sessions,
-		StoreOK:          backend.StoreOK,
-		AltSvc:           fmt.Sprintf(`h3=":%d"; ma=86400`, port),
+		Live: func() (string, uint32) {
+			c := live()
+			return c.ServerName, c.MaxUsers
+		},
+		Certs:    quicCerts,
+		Static:   static,
+		Sessions: sessions,
+		StoreOK:  backend.StoreOK,
+		AltSvc:   fmt.Sprintf(`h3=":%d"; ma=86400`, port),
 		// tsrv is built below, before either listener serves.
 		Relay:   http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { tsrv.RelayHandler().ServeHTTP(w, r) }),
 		Started: time.Now(),
@@ -217,7 +227,7 @@ func Run(ctx context.Context, cfg config.Config, newBackend BackendFactory, ro R
 
 	var gw *bridge.Gateway
 	if cfg.Classic {
-		if gw, err = newClassicGateway(ctx, cfg, backend, tcpCerts, sessions, log, ro); err != nil {
+		if gw, err = newClassicGateway(ctx, cfg, live, backend, tcpCerts, sessions, log, ro); err != nil {
 			return err
 		}
 	}

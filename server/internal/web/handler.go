@@ -156,6 +156,9 @@ func (h *handler) buildInfo(r *http.Request) Info {
 			CertHashes: []string{},
 		},
 	}
+	if h.opts.Live != nil {
+		info.Name, info.MaxUsers = h.opts.Live()
+	}
 	if h.opts.Relay != nil {
 		info.Relay = &RelayInfo{URL: RelayPath}
 	}

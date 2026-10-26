@@ -153,7 +153,7 @@ func receiveBlob(ctx context.Context, b *BlobStream, put *pb.BlobPut) (*pb.Resul
 	if uerr := precheck(ctx, b, put); uerr != nil {
 		return nil, uerr
 	}
-	if !b.quota.allow(put.Size) {
+	if !b.quota.allow(put.Size, cfg) {
 		return nil, failf(pb.Code_CODE_RATE_LIMITED, true, "blob upload quota exceeded, try again later")
 	}
 	if !m.blobs.reserve(put.Size, cfg.BlobUploadsInFlightBytes) {

@@ -185,6 +185,16 @@ func testConfig(t *testing.T, s store.Store) {
 	if !reflect.DeepEqual(m, map[string]string{"server-name": "neo"}) {
 		t.Fatalf("config after delete = %v (returned maps must be copies)", m)
 	}
+	// One ServerConfigSet: sets and deletes together.
+	must(t, s.UpdateConfigValues(bg, map[string]string{"max-users": "5", "welcome-text": "hi\nthere", "server-name": "neo2"},
+		[]string{"absent"}))
+	must(t, s.UpdateConfigValues(bg, map[string]string{"registered-only": "true"}, []string{"server-name", "max-users"}))
+	must(t, s.UpdateConfigValues(bg, nil, nil))
+	m, err = s.ConfigValues(bg)
+	must(t, err)
+	if !reflect.DeepEqual(m, map[string]string{"welcome-text": "hi\nthere", "registered-only": "true"}) {
+		t.Fatalf("config after update = %v", m)
+	}
 }
 
 func sampleChannels() []model.Channel {

@@ -40,28 +40,41 @@ func (m *Manager) uploadPacing() uploadPacing {
 
 // uploadQuota is one session's blob upload byte bucket
 // (-blob-upload-bytes-per-minute). Its burst is at least the largest blob
-// limit, so any single allowed upload can pass on a full bucket.
+// limit, so any single allowed upload can pass on a full bucket; it follows
+// the blob limits when an admin changes them (ServerConfigSet).
 type uploadQuota struct {
-	mu sync.Mutex
-	b  *ratelimit.Bucket // nil = unlimited
+	mu    sync.Mutex
+	b     *ratelimit.Bucket // nil = unlimited
+	burst int
 }
 
 func newUploadQuota(cfg *config.Config) *uploadQuota {
 	q := &uploadQuota{}
 	if per := cfg.BlobUploadBytesPerMinute; per > 0 {
-		q.b = ratelimit.New(float64(per)/60, int(max(per, cfg.MaxBlobBytes())))
+		q.burst = quotaBurst(cfg)
+		q.b = ratelimit.New(float64(per)/60, q.burst)
 	}
 	return q
 }
 
-// allow takes n bytes from the bucket if they are available.
-func (q *uploadQuota) allow(n uint64) bool {
+func quotaBurst(cfg *config.Config) int {
+	return int(max(cfg.BlobUploadBytesPerMinute, cfg.MaxBlobBytes()))
+}
+
+// allow takes n bytes from the bucket if they are available, under cfg
+// (the configuration in effect).
+func (q *uploadQuota) allow(n uint64, cfg *config.Config) bool {
 	if q == nil || q.b == nil {
 		return true
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return q.b.AllowN(time.Now(), int(n))
+	now := time.Now()
+	if burst := quotaBurst(cfg); burst != q.burst {
+		q.burst = burst
+		q.b.SetLimit(now, float64(cfg.BlobUploadBytesPerMinute)/60, burst)
+	}
+	return q.b.AllowN(now, int(n))
 }
 
 // blobLimits holds the Manager's server-wide upload state.
