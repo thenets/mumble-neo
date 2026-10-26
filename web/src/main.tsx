@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import App from './App'
 import { createEngine } from './engineFactory'
 import { initUpdates } from './update/controller'
+import { startTheme } from './settings/theme'
 import './styles.css'
 // After the old sheet: the Vista primitives (v-*) win their ties with it.
 import './vista/index.css'
@@ -21,6 +22,10 @@ if (!root) {
 // This page's UI build id, the update loop guard and a pending resume, before
 // anything renders (web/src/update/).
 initUpdates()
+
+// The stored theme (or the device's) on <html> now, before the first render:
+// the windows paint in the right theme from the start.
+startTheme()
 
 // One engine for the page's lifetime (StrictMode re-runs effects, not this).
 void createEngine().then(({ engine, kind, reason }) => {

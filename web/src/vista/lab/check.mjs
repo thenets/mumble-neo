@@ -3,8 +3,10 @@
 // outside click, focus return), the caption close button, the speaking ring,
 // the glass leak painting (and clearing under reduced motion), measured
 // control sizes, content centred in buttons, caption buttons and tabs (also
-// when a screen resizes them); saves screenshots of every window to compare with the
-// design mocks.
+// when a screen resizes them), the darker glass of dark windows; then every
+// window again with the themes swapped (?swap: each primitive in the other
+// theme). Saves screenshots of every window, in both themes, to compare with
+// the design mocks.
 //
 //   LAB_URL=http://192.168.1.10:5293/vista-lab.html SHOTS=/some/dir node src/vista/lab/check.mjs
 
@@ -78,10 +80,45 @@ check(String(sizes.roundbtn) === '32,32' && String(sizes.playorb) === '48,48', '
 check(sizes.ctlbar?.[1] === 64 && sizes.bluebar?.[1] === 30, 'control bar is 64px tall, the blue strip 30px', { ctl: sizes.ctlbar, strip: sizes.bluebar })
 check(sizes.fontLoaded, 'Open Sans (vendored) is loaded', sizes.font)
 
+console.log('media transport bar (dark):')
+const wmp = await page.evaluate(() => {
+  const bar = document.querySelector('[data-lab=wmpbar]')
+  const r = (el) => {
+    const b = el.getBoundingClientRect()
+    return [Math.round(b.width * 2) / 2, Math.round(b.height * 2) / 2]
+  }
+  return {
+    bar: r(bar)[1],
+    rig: r(bar.querySelector('.v-wmpbar__rig')),
+    orb: r(bar.querySelector('.v-wmporb')),
+    lobe: r(bar.querySelector('.v-wmplobe')),
+    glyph: r(bar.querySelector('.v-wmpglyph')),
+    lobeFill: getComputedStyle(bar.querySelector('.v-wmplobe .gf')).fill,
+  }
+})
+check(wmp.bar === 76 && String(wmp.rig) === '607,75', 'the bar is 75px plus its border, the rig 607px', wmp)
+check(String(wmp.orb) === '70,70' && String(wmp.lobe) === '70,37' && String(wmp.glyph) === '28,26', 'orb 70px, lobes 70 × 37, glyphs 28 × 26', wmp)
+check(wmp.lobeFill.includes('v-wmp-lobe'), 'the lobe glyphs take the WmpDefs gradient', wmp.lobeFill)
+await page.locator('[data-lab=wmpbar]').screenshot({ path: `${SHOTS}/wmpbar.png` })
+
 console.log('glass leak:')
 const leak = () => page.$$eval('.v-glass__leak', (els) => els.map((e) => e.style.background || ''))
 const painted = await leak()
 check(painted.some((b) => b.includes('radial-gradient')), 'a frame shows colour leaking from its content', painted.map((b) => b.slice(0, 50)))
+
+console.log('glass by theme:')
+const glass = (sel) =>
+  page.locator(sel).evaluate((el) => ({
+    dark: el.classList.contains('v-glass--dark'),
+    client: el.querySelector('.v-glass__client')?.classList.contains('v-dark') ? 'dark' : 'light',
+    blur: getComputedStyle(el).backdropFilter,
+    title: getComputedStyle(el.querySelector('.v-glass__title')).color,
+  }))
+const dg = await glass('[data-lab=dark-window]')
+const lg = await glass('[data-lab=light-window]')
+check(dg.dark && dg.client === 'dark' && dg.blur.includes('brightness(0.78)'), 'a dark window has the darker glass', dg)
+check(dg.title === 'rgb(242, 246, 250)', 'and a light title', dg.title)
+check(!lg.dark && lg.client === 'light' && !lg.blur.includes('brightness(0.78)') && lg.title === 'rgb(0, 0, 0)', 'a light window keeps the light glass', lg)
 
 console.log('screenshots:')
 for (const [name, sel] of [
@@ -287,6 +324,40 @@ const anim = await page.evaluate(() => getComputedStyle(document.querySelector('
 check(anim === 'none', 'the wallpaper streaks stop', anim)
 const pulse = await page.evaluate(() => getComputedStyle(document.querySelector('.v-btn--default')).animationName)
 check(pulse === 'none', 'the default button stops pulsing', pulse)
+
+console.log('themes swapped (?swap):')
+await page.emulateMedia({ reducedMotion: 'no-preference' })
+const swapped = new globalThis.URL(URL)
+swapped.searchParams.set('swap', '1')
+await page.goto(swapped.href)
+await page.waitForSelector('[data-lab=dark-window]')
+await page.evaluate(() => document.fonts.ready)
+await page.uncheck('[data-lab=cycle]')
+await page.check('[data-lab=speaking]')
+await page.waitForTimeout(1500)
+const sdg = await glass('[data-lab=dark-window]')
+const slg = await glass('[data-lab=light-window]')
+check(!sdg.dark && sdg.client === 'light', 'the conversation-style window is light', sdg)
+check(slg.dark && slg.client === 'dark' && slg.blur.includes('brightness(0.78)'), 'the settings-style window is dark, on the darker glass', slg)
+check((await page.locator('[data-lab=phone]').getAttribute('class'))?.includes('v-light'), 'the phone is light')
+check((await ring()) === 'rgb(46, 139, 74)', 'speaking on light: the deeper green border', await ring())
+const lightDock = await page.locator('[data-lab=phone] .v-dock__item').first().evaluate((el) => getComputedStyle(el).color)
+check(lightDock === 'rgb(0, 0, 0)', 'the light dock has dark labels', lightDock)
+for (const [name, sel] of [
+  ['dark-window', '[data-lab=dark-window]'],
+  ['light-window', '[data-lab=light-window]'],
+  ['phone', '[data-lab=phone]'],
+  ['dialog', '[data-lab=dialog]'],
+]) {
+  await page.locator(sel).screenshot({ path: `${SHOTS}/${name}-swapped.png` })
+  console.log(`  ${SHOTS}/${name}-swapped.png`)
+}
+await page.click('[data-lab=server-menu]')
+await page.waitForTimeout(150)
+const ssb = await page.locator('[data-lab=server-menu]').boundingBox()
+await page.screenshot({ path: `${SHOTS}/menu-cmdbar-light.png`, clip: { x: ssb.x - 10, y: ssb.y - 10, width: 260, height: 170 } })
+await page.keyboard.press('Escape')
+await page.screenshot({ path: `${SHOTS}/page-swapped.png`, fullPage: true })
 
 check(errors.length === 0, 'no console errors or warnings', errors)
 await browser.close()

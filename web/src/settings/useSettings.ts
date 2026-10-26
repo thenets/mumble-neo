@@ -27,7 +27,8 @@ export function useSetting<K extends keyof Settings>(key: K): Settings[K] {
 
 /**
  * Mirror the settings that are CSS side effects, once and globally, so text
- * size and reduced motion do not depend on each control remembering.
+ * size and reduced motion do not depend on each control remembering. The
+ * theme has its own loop (theme.ts), started before the first render.
  */
 export function useSettingsEffects(): void {
   const textScale = useSetting('textScale')
@@ -40,6 +41,5 @@ export function useSettingsEffects(): void {
   useEffect(() => {
     const root = document.documentElement
     root.toggleAttribute('data-reduce-motion', reduceMotion)
-    root.style.colorScheme = 'dark'
   }, [reduceMotion])
 }

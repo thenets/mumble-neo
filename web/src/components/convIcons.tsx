@@ -41,7 +41,7 @@ const PATHS: Record<ConvGlyph, ReactNode> = {
   ),
   channel: (
     <>
-      <path d="M2.5 6h2.5l3-2.5v9L5 10H2.5z" fill="#2c4a66" />
+      <path className="conv-glyph__fill" d="M2.5 6h2.5l3-2.5v9L5 10H2.5z" />
       <path d="M10.5 5.5a3.5 3.5 0 0 1 0 5M12.5 3.5a6 6 0 0 1 0 9" />
     </>
   ),

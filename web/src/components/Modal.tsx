@@ -3,10 +3,10 @@
 // trapped inside, Escape and a scrim click close it, and the rest of the page
 // is `inert` while it is open (toasts excepted: data-modal-keep).
 //
-// Drawn as a light Vista dialog (dialogs.css): a glass frame with a caption
-// and its close button, a white client with the title as the main
-// instruction (blue, 16px) and the description under it, the scrolling body,
-// then the grey command area holding the footer buttons. Below 640px it is a
+// Drawn as a Vista dialog in the app's theme (dialogs.css): a glass frame
+// with a caption and its close button, the client with the title as the
+// main instruction (16px) and the description under it, the scrolling body,
+// then the command area holding the footer buttons. Below 640px it is a
 // full-width sheet at the bottom of the screen with touch-sized controls.
 
 import { useId, useLayoutEffect, useRef, type ReactNode } from 'react'

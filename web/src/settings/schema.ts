@@ -1,4 +1,4 @@
-// Persisted user preferences, schema version 9: the shape, the defaults, and
+// Persisted user preferences, schema version 10: the shape, the defaults, and
 // the coercion that turns any parsed payload (hand-edited, half-written, or
 // from an older version) into a complete Settings. Pure: no storage access,
 // so it is unit-tested directly.
@@ -9,7 +9,7 @@
 
 import type { ChannelId } from '../contracts/domain'
 
-export const SCHEMA_VERSION = 9
+export const SCHEMA_VERSION = 10
 
 export type MicMode = 'vad' | 'ptt' | 'ptt-mute'
 export type SendKey = 'enter' | 'ctrl-enter'
@@ -20,6 +20,8 @@ export type NoiseSuppression = 'rnnoise' | 'deepfilter' | 'browser' | 'off'
 export type PositionalMode = 'auto' | 'on' | 'off'
 /** Screen share mode (contracts/engine.ts ShareMode): high quality at 5 fps, or fast at 30. */
 export type ShareModeSetting = 'quality' | 'fast'
+/** The colour theme: 'system' follows the device's light or dark mode (theme.ts). */
+export type ThemeChoice = 'system' | 'light' | 'dark'
 
 /**
  * One whisper/shout target as stored. Sessions change on every reconnect, so
@@ -127,6 +129,7 @@ export interface Settings {
   groupMessages: boolean
 
   /* Appearance */
+  theme: ThemeChoice
   /** 0 = 100%, each step +10%. */
   textScale: TextScale
   reduceMotion: boolean
@@ -180,6 +183,7 @@ export const DEFAULT_SETTINGS: Settings = {
   highlightMentions: true,
   groupMessages: true,
 
+  theme: 'system',
   textScale: 0,
   reduceMotion: false,
   alwaysShowMembers: false,
@@ -337,7 +341,7 @@ export function withTokens(all: Record<string, string[]>, address: string, token
 
 export const LEGACY_PLUGIN_ORIGINS_KEY = 'mumble-neo:plugin-origins'
 
-/** Coerce an arbitrary parsed payload into a complete v9 Settings. */
+/** Coerce an arbitrary parsed payload into a complete v10 Settings. */
 export function coerce(raw: unknown): Settings {
   if (!isObj(raw)) return { ...DEFAULT_SETTINGS }
   const o = raw
@@ -382,6 +386,7 @@ export function coerce(raw: unknown): Settings {
     highlightMentions: bool(o.highlightMentions, d.highlightMentions),
     groupMessages: bool(o.groupMessages, d.groupMessages),
 
+    theme: oneOf(o.theme, ['system', 'light', 'dark'], d.theme),
     textScale: Math.round(numIn(o.textScale, 0, 4, d.textScale)) as TextScale,
     reduceMotion: bool(o.reduceMotion, d.reduceMotion),
     alwaysShowMembers: bool(o.alwaysShowMembers, d.alwaysShowMembers),
@@ -394,7 +399,7 @@ const V2_DEFAULT_HOLD_MS = 200
 const V2_DEFAULT_RELEASE_MS = 500
 
 /**
- * Bring a stored payload of any known version to v9. Unknown versions are
+ * Bring a stored payload of any known version to v10. Unknown versions are
  * discarded wholesale (defaults), as the design asks.
  *
  * v1 -> v2: a threshold still at v1's -32 default is taken as never chosen.
@@ -413,9 +418,10 @@ const V2_DEFAULT_RELEASE_MS = 500
  * v7 -> v8: adds `outputAuto` (on: automatic playback).
  * v8 -> v9: adds `outputDenoise` and `outputLevel` (both on), the manual
  *   halves of automatic playback for when it is off.
+ * v9 -> v10: adds `theme` ('system': follows the device's light or dark mode).
  */
 export function migrate(version: unknown, settings: unknown): Settings {
-  if (version === SCHEMA_VERSION || version === 8 || version === 7 || version === 6 || version === 5 || version === 4 || version === 3) return coerce(settings)
+  if (version === SCHEMA_VERSION || version === 9 || version === 8 || version === 7 || version === 6 || version === 5 || version === 4 || version === 3) return coerce(settings)
   if (version !== 1 && version !== 2) return { ...DEFAULT_SETTINGS }
   const o: Record<string, unknown> = isObj(settings) ? { ...settings } : {}
   if (version === 1 && o.openThresholdDb === V1_DEFAULT_OPEN_THRESHOLD_DB) o.openThresholdDb = DEFAULT_SETTINGS.openThresholdDb

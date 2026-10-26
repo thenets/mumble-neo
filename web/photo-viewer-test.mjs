@@ -17,7 +17,14 @@
  *   - Escape closes with the focus back on the chat picture; Show in
  *     conversation closes and lights up the message
  *   - the phone layout (under 640px) is full screen with every control
- *   - screenshots (desktop and phone) into $SHOTS
+ *   - the control bar is the Windows Media Player style transport bar in
+ *     both themes (the browser's scheme, Settings' "System default"): the
+ *     light skin (ImageViewer) and the dark one (ImageViewerDark, with the
+ *     darker glass and a dark stage), the same geometry (75px, a centred
+ *     607px rig, the orb concentric with its ring and centred on the
+ *     capsule), its glyphs, lobes, orb and Copy doing what the strip and
+ *     keys do; the round buttons where the window is too narrow for it
+ *   - screenshots (desktop and phone, light and dark) into $SHOTS
  *
  * Usage:
  *   LAB_URL=http://192.168.1.10:5329/ SHOTS=/some/dir node photo-viewer-test.mjs
@@ -42,9 +49,9 @@ const near = (a, b, tol = 2) => Math.abs(a - b) <= tol
 
 const browser = await chromium.launch({ args: ['--no-sandbox', '--disable-dev-shm-usage'] })
 
-async function joined({ width = 1440, height = 900 } = {}) {
+async function joined({ width = 1440, height = 900, colorScheme = 'light' } = {}) {
   // Reduced motion: no size / transform transition, so boxes read back final.
-  const ctx = await browser.newContext({ viewport: { width, height }, acceptDownloads: true, reducedMotion: 'reduce' })
+  const ctx = await browser.newContext({ viewport: { width, height }, colorScheme, acceptDownloads: true, reducedMotion: 'reduce' })
   await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new globalThis.URL(BASE).origin })
   const page = await ctx.newPage()
   const errors = []
@@ -105,6 +112,45 @@ async function sendPictures(page, pics, text = '') {
 }
 
 const viewer = (page) => page.locator('[data-photo-viewer]')
+
+/** The transport bar's geometry and skin, the same checks in both themes. */
+async function transportBar(page, theme) {
+  const g = await page.evaluate(() => {
+    const bar = document.querySelector('.pv-ctl')
+    const box = (el) => el?.getBoundingClientRect()
+    const q = (sel) => bar.querySelector(sel)
+    const rig = box(q('.v-wmpbar__rig'))
+    const b = box(bar)
+    const mid = (el) => {
+      const r = box(el)
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2 }
+    }
+    return {
+      wmp: bar.classList.contains('v-wmpbar'),
+      round: document.querySelectorAll('.pv-window .v-roundbtn').length,
+      height: b.height,
+      rigWidth: rig?.width,
+      centred: Math.abs(rig.x + rig.width / 2 - (b.x + b.width / 2)),
+      order: [...bar.querySelectorAll('.v-wmptrans button')].map((x) => x.getAttribute('aria-label')).join(' | '),
+      ring: mid(q('.v-wmporb')),
+      ball: mid(q('.v-wmporb__ball')),
+      play: mid(q('.v-wmporb svg path, .v-wmporb svg rect')),
+      prev: mid(q('.v-wmplobe--prev')),
+      next: mid(q('.v-wmplobe--next')),
+      caps: mid(q('.v-wmptrans__caps')),
+      glyph: getComputedStyle(q('.v-wmpglyph')).color,
+    }
+  })
+  check(`${theme}: the media transport bar, not the round buttons`, g.wmp && g.round === 0, JSON.stringify({ wmp: g.wmp, round: g.round }))
+  check(`${theme}: the bar is 75px plus its border, the 607px rig centred`, g.height === 76 && g.rigWidth === 607 && g.centred < 1, JSON.stringify({ h: g.height, w: g.rigWidth, c: g.centred }))
+  check(`${theme}: the capsule holds Previous, the orb, Next`, g.order === 'Previous picture | Play a slide show of this conversation’s pictures | Next picture', g.order)
+  const ys = [g.ring.y, g.ball.y, g.play.y, g.prev.y, g.next.y]
+  check(`${theme}: ring, ball, play glyph and lobes share one centre line`, Math.max(...ys) - Math.min(...ys) <= 0.5, JSON.stringify(ys))
+  check(`${theme}: the orb is concentric and centred on the capsule`, Math.abs(g.ring.x - g.ball.x) <= 0.5 && Math.abs(g.ring.x - g.caps.x) <= 0.5, JSON.stringify({ ring: g.ring.x, ball: g.ball.x, caps: g.caps.x }))
+  const skin = theme === 'dark' ? 'rgb(243, 245, 248)' : 'rgb(43, 58, 74)'
+  check(`${theme}: the ${theme} skin (glyph colour)`, g.glyph === skin, g.glyph)
+  await page.locator('.pv-ctl').screenshot({ path: join(SHOTS, `viewer-bar-${theme}.png`) })
+}
 const position = (page) => page.locator('[data-pv-position]').innerText()
 /** The picture's drawn box and the stage's, from the DOM. */
 const boxes = (page) =>
@@ -150,6 +196,7 @@ console.log('desktop, light')
   check('the page behind is inert', await page.evaluate(() => document.getElementById('root').hasAttribute('inert')))
   check('position reads 1 of 3', (await position(page)).replace(/\s+/g, ' ').trim() === '1 of 3 pictures in this conversation', await position(page))
   check('the stage has the focus', await page.evaluate(() => document.activeElement?.classList.contains('pv-stage')))
+  await transportBar(page, 'light')
 
   // Fit.
   let b = await boxes(page)
@@ -325,7 +372,7 @@ console.log('desktop, light')
   await page.waitForFunction(() => document.querySelector('[data-pv-position]')?.textContent.startsWith('4 of 4'), null, { timeout: 5000 }).catch(() => {})
   check('and again', (await position(page)).startsWith('4 of 4'))
   await viewer(page).getByRole('button', { name: 'Previous picture' }).click()
-  check('a manual step stops it', (await page.locator('.v-playorb').getAttribute('aria-pressed')) === 'false')
+  check('a manual step stops it', (await orb.getAttribute('aria-pressed')) === 'false')
   await sleep(3400)
   check('stopped: no further step', (await position(page)).startsWith('3 of 4'))
 
@@ -357,6 +404,63 @@ console.log('desktop, light')
   await viewer(page).getByRole('button', { name: 'Close the photo viewer' }).first().click()
   check('the caption Close button closes it', (await viewer(page).count()) === 0)
   check('no page errors', errors.length === 0, errors.join(' | '))
+  await ctx.close()
+}
+
+/* ── Dark theme ──────────────────────────────────────────────────────── */
+
+console.log('dark theme (the browser asks for dark)')
+{
+  const { page, ctx, errors } = await joined({ colorScheme: 'dark' })
+  await sendPictures(page, [
+    { w: 1920, h: 1080, type: 'image/png', hue: 210 },
+    { w: 1600, h: 1200, type: 'image/jpeg', hue: 140 },
+  ])
+  const pic = page.locator('[data-photo-key]').first()
+  await pic.waitFor()
+  await pic.click()
+  await viewer(page).waitFor()
+  await page.waitForFunction(() => document.querySelector('[data-pv-image]')?.naturalWidth > 0)
+  await settle()
+  const look = await page.evaluate(() => {
+    const win = document.querySelector('.pv-window')
+    return {
+      glass: win.classList.contains('v-glass--dark'),
+      client: win.querySelector('.v-glass__client').classList.contains('v-dark'),
+      stage: getComputedStyle(document.querySelector('.pv-stage')).backgroundImage,
+    }
+  })
+  check('dark: the darker glass and a dark client', look.glass && look.client)
+  check('dark: a dark stage', look.stage.includes('rgb(38, 49, 59)'), look.stage.slice(0, 60))
+  await transportBar(page, 'dark')
+  await viewer(page).getByRole('button', { name: 'Copy the picture' }).click()
+  await page.waitForFunction(() => document.querySelector('.pv-status')?.textContent === 'Copied to the clipboard', null, { timeout: 5000 }).catch(() => {})
+  check('dark: the bar’s Copy copies the picture', (await page.locator('.pv-status').innerText()) === 'Copied to the clipboard')
+  await page.screenshot({ path: join(SHOTS, 'viewer-dark.png') })
+  await viewer(page).getByRole('button', { name: 'Next picture' }).click()
+  check('dark: the Next lobe steps', (await position(page)).startsWith('2 of 2'))
+  await viewer(page).getByRole('button', { name: 'Previous picture' }).click()
+  check('dark: the Previous lobe steps back', (await position(page)).startsWith('1 of 2'))
+  const orb = viewer(page).getByRole('button', { name: /slide show/ })
+  await orb.click()
+  check('dark: the orb plays', (await orb.getAttribute('aria-pressed')) === 'true')
+  await orb.click()
+  check('dark: and stops', (await orb.getAttribute('aria-pressed')) === 'false')
+  await viewer(page).getByRole('button', { name: 'Change the display size' }).click()
+  const slider = page.locator('[data-pv-slider]')
+  check('dark: the magnifier opens the slider', await slider.isVisible())
+  const pop = await page.locator('.pv-pop').boundingBox()
+  const barBox = await page.locator('.pv-ctl').boundingBox()
+  check('dark: the slider popup sits above the bar', pop && pop.y + pop.height <= barBox.y + 1, JSON.stringify({ pop, bar: barBox.y }))
+  await page.locator('.pv-ctl').screenshot({ path: join(SHOTS, 'viewer-bar-dark-zoom.png') })
+  await page.keyboard.press('Escape')
+  await viewer(page).getByRole('button', { name: 'Rotate clockwise' }).click()
+  await settle()
+  check('dark: rotate turns the picture', (await boxes(page)).transform.includes('rotate(90deg)'), (await boxes(page)).transform)
+  await page.setViewportSize({ width: 700, height: 800 })
+  await settle()
+  check('dark, 700px: too narrow for the transport, the round buttons', (await page.locator('.pv-window .v-roundbtn').count()) > 0 && (await page.locator('.v-wmpbar').count()) === 0)
+  check('dark: no page errors', errors.length === 0, errors.join(' | '))
   await ctx.close()
 }
 

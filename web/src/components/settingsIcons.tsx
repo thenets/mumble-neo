@@ -24,7 +24,7 @@ export type SettingsSectionId =
   | 'admin-server'
 
 const svg = (children: ReactElement | ReactElement[]) => (
-  <svg className="set-icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+  <svg className="set-icon v-ico" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
     {children}
   </svg>
 )
@@ -142,7 +142,7 @@ export const SECTION_ICONS: Record<SettingsSectionId, ReactElement> = {
 /** The breadcrumb's settings gear. */
 export function GearIcon() {
   return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#2a5f8f" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true">
+    <svg className="set-crumbs__gear" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true">
       <circle cx="8" cy="8" r="2.2" />
       <path d="M12.78 6.52L14.47 6.69V9.31L12.78 9.48 12.42 10.33 13.5 11.65 11.65 13.5 10.33 12.42 9.48 12.78 9.31 14.47H6.69L6.52 12.78 5.67 12.42 4.35 13.5 2.5 11.65 3.58 10.33 3.22 9.48 1.53 9.31V6.69L3.22 6.52 3.58 5.67 2.5 4.35 4.35 2.5 5.67 3.58 6.52 3.22 6.69 1.53H9.31L9.48 3.22 10.33 3.58 11.65 2.5 13.5 4.35 12.42 5.67Z" strokeLinejoin="round" />
     </svg>
@@ -152,7 +152,7 @@ export function GearIcon() {
 /** The breadcrumb separator. */
 export function CrumbArrow() {
   return (
-    <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="#333" strokeWidth="2" aria-hidden="true">
+    <svg className="set-crumbs__arrow" width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
       <path d="M6 4l4 4-4 4" />
     </svg>
   )
@@ -170,7 +170,7 @@ export function BackArrow() {
 /** The blue round "i" of the footer and information notes. */
 export function InfoIcon() {
   return (
-    <svg className="set-icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+    <svg className="set-icon v-ico" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
       <circle cx="8" cy="8" r="7" fill="#2f7fd0" stroke="#1b5a9e" strokeWidth=".8" />
       <path d="M8 7v4.2M8 4.8h.01" stroke="#fff" strokeWidth="1.6" strokeLinecap="round" />
     </svg>
@@ -180,7 +180,7 @@ export function InfoIcon() {
 /** The yellow warning triangle. */
 export function WarningIcon() {
   return (
-    <svg className="set-icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+    <svg className="set-icon v-ico" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
       <path d="M8 1.6L15 14H1z" fill="#f7d23c" stroke="#a07408" strokeWidth="1" strokeLinejoin="round" />
       <path d="M8 6v4M8 12h.01" stroke="#3b2a00" strokeWidth="1.6" strokeLinecap="round" />
     </svg>

@@ -1,8 +1,9 @@
 // Dialogs lab (dev only, /dialogs-lab.html): every admin dialog mounted
 // against FakeEngine, bound to the core stores exactly as App binds them, with buttons to open each one, a context menu demo,
 // toasts, and a switch that drops your permissions to the defaults so the
-// disabled states can be checked. Driven by the Playwright check in
-// lab/check.mjs.
+// disabled states can be checked. The theme follows the browser's colour
+// scheme (Settings' default), or ?theme=light|dark. Driven by the
+// Playwright check in lab/check.mjs.
 
 import { StrictMode, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -21,10 +22,15 @@ import { ContextMenu } from '../../ContextMenu'
 import { DialogHost } from '../../DialogHost'
 import { ToastHost, toast } from '../../Toast'
 import { setSetting } from '../../../settings/store'
+import { startTheme, useTheme } from '../../../settings/theme'
 import { useSetting } from '../../../settings/useSettings'
 import { bindEngine } from '../../../state/bind'
 import { EngineContext } from '../engineContext'
 import { useServerState } from '../serverState'
+
+const themeParam = new URLSearchParams(location.search).get('theme')
+setSetting('theme', themeParam === 'light' || themeParam === 'dark' ? themeParam : 'system')
+startTheme()
 
 const engine = new FakeEngine({ script: false, phaseDelayMs: 0 })
 bindEngine(engine, 'fake')
@@ -80,11 +86,12 @@ function Lab() {
   const s = useServerState()
   const targets = useSetting('voiceTargets')
   const [limited, setLimited] = useState(false)
+  const theme = useTheme()
 
   useEffect(() => limit(limited), [limited])
 
   return (
-    <main className="lab v-light">
+    <main className={`lab v-${theme}`}>
       <h1>Dialogs lab</h1>
       <p className="lab-status" data-testid="status">
         {s.session === null ? 'connecting…' : `connected as session ${s.session} · ${s.channels.size} channels · ${s.users.size} users`}
@@ -132,12 +139,12 @@ function Lab() {
 const style = document.createElement('style')
 style.textContent = `
   body { overflow: auto; }
-  .lab { padding: 16px; max-width: 900px; margin: 16px auto; background: rgb(255 255 255 / 0.92); border: 1px solid rgb(0 0 0 / 0.5); }
+  .lab { padding: 16px; max-width: 900px; margin: 16px auto; background: var(--v-client-bg); border: 1px solid rgb(0 0 0 / 0.5); }
   .lab h1 { font-size: 22px; margin: 0 0 4px; }
-  .lab-status { color: var(--text-muted); margin: 0 0 12px; font-size: 13px; }
+  .lab-status { color: var(--v-fg-muted); margin: 0 0 12px; font-size: 13px; }
   .lab-limit { display: inline-flex; gap: 8px; align-items: center; margin-bottom: 16px; font-size: 14px; }
   .lab-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; }
-  .lab-state { margin-top: 16px; font-size: 11px; color: var(--text-faint); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .lab-state { margin-top: 16px; font-size: 11px; color: var(--v-fg-faint); white-space: pre-wrap; overflow-wrap: anywhere; }
 `
 document.head.appendChild(style)
 

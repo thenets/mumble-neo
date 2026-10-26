@@ -5,11 +5,13 @@
 // the form keep working underneath.
 
 import { reloadNow, useUpdateNotice } from '../update/controller'
+import { useTheme } from '../settings/theme'
 
 export function UpdateNotice({ floating = false }: { floating?: boolean }) {
   const n = useUpdateNotice()
+  const theme = useTheme()
   if (n.kind === 'none') return null
-  const cls = `v-light conv-info update-notice${floating ? ' is-floating' : ''}`
+  const cls = `v-${theme} conv-info update-notice${floating ? ' is-floating' : ''}`
   if (n.kind === 'reloading') {
     return (
       <div className={cls} role="status" aria-live="polite" data-update="reloading">

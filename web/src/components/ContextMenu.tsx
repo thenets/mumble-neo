@@ -1,5 +1,5 @@
 // The context menu opened with showContextMenu(). Mount <ContextMenu /> once.
-// It is the dark Vista menu (.v-menu in .v-dark), portalled to the body.
+// It is the Vista menu (.v-menu in the app's theme), portalled to the body.
 //
 // role="menu" with roving focus: arrows / Home / End move, Enter / Space
 // select, a letter jumps to the next item starting with it, Escape / Tab /
@@ -9,6 +9,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { useTheme } from '../settings/theme'
 import { hideContextMenu, useContextMenu, type MenuItem } from '../state/contextMenu'
 
 const MARGIN = 8
@@ -37,6 +38,7 @@ export function ContextMenu() {
 
 function MenuView({ x, y, items }: { x: number; y: number; items: MenuItem[] }) {
   const ref = useRef<HTMLDivElement>(null)
+  const theme = useTheme()
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
   const prevFocus = useRef<HTMLElement | null>(null)
 
@@ -140,7 +142,7 @@ function MenuView({ x, y, items }: { x: number; y: number; items: MenuItem[] }) 
   return createPortal(
     <div
       ref={ref}
-      className="v-menu v-dark conv-ctx"
+      className={`v-menu v-${theme} conv-ctx`}
       data-context-menu=""
       role="menu"
       aria-orientation="vertical"

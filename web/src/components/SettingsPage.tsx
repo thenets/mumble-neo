@@ -35,6 +35,7 @@ import {
   withTokens,
   type NoiseSuppression,
   type Settings,
+  type ThemeChoice,
 } from '../settings/store'
 import { useSettings } from '../settings/useSettings'
 import { ROOT_CHANNEL, type ChannelId } from '../contracts/domain'
@@ -80,8 +81,8 @@ const SECTIONS: readonly SectionInfo[] = [
   {
     id: 'appearance',
     label: 'Appearance',
-    instruction: 'Make the interface easier to read',
-    sub: 'The palette is fixed: green means speaking, and nothing else.',
+    instruction: 'Choose how the interface looks',
+    sub: 'Light or dark, and how large. In either theme green means speaking, and nothing else.',
   },
   {
     id: 'identity',
@@ -186,7 +187,7 @@ export function SettingsPage() {
       page = <TextSection {...common} touch={touch} />
       break
     case 'appearance':
-      page = <AppearanceSection {...common} />
+      page = <AppearanceSection {...common} touch={touch} />
       break
     case 'identity':
       page = <IdentitySection />
@@ -230,7 +231,6 @@ export function SettingsPage() {
   return (
     <GlassWindow
       fill
-      client="light"
       title="Mumble Neo — Settings"
       className="set-window"
       clientClassName={`set-client${touch ? ' v-touch' : ''}`}
@@ -242,7 +242,7 @@ export function SettingsPage() {
           <button type="button" className="set-back" onClick={close} aria-label="Back to conversation" title="Back to conversation">
             <BackArrow />
           </button>
-          <nav className="v-address v-address--light set-crumbs" aria-label="Location">
+          <nav className="v-address set-crumbs" aria-label="Location">
             <GearIcon />
             <span className="set-crumbs__part">Settings</span>
             <CrumbArrow />
@@ -757,26 +757,48 @@ function TextSection({ settings, set, touch }: CommonProps & { touch: boolean })
   )
 }
 
-function AppearanceSection({ settings, set }: CommonProps) {
+const THEME_OPTIONS: SelectOption<ThemeChoice>[] = [
+  { value: 'system', label: 'System default' },
+  { value: 'light', label: 'Light' },
+  { value: 'dark', label: 'Dark' },
+]
+
+function AppearanceSection({ settings, set, touch }: CommonProps & { touch: boolean }) {
   const pct = `${100 + settings.textScale * 10}%`
   return (
-    <Group title="Readability">
-      <Row label="Text size" id="set-scale" value={pct} hint="Scales the whole interface.">
-        <Range id="set-scale" min={0} max={4} step={1} ticks={5} value={settings.textScale} text={pct} onChange={(v) => set('textScale', v as Settings['textScale'])} />
-      </Row>
-      <Check
-        label="Reduce motion"
-        hint="Removes transitions. The speaking ring still appears; it just stops fading."
-        checked={settings.reduceMotion}
-        onChange={(v) => set('reduceMotion', v)}
-      />
-      <Check
-        label="Always show member list"
-        hint="Keeps the member list in the layout down to tablet width instead of moving it into a drawer."
-        checked={settings.alwaysShowMembers}
-        onChange={(v) => set('alwaysShowMembers', v)}
-      />
-    </Group>
+    <>
+      <Group title="Theme">
+        <Row label="Theme" id="set-theme" hint="System default follows your device's light or dark mode.">
+          <Select
+            id="set-theme"
+            labelledBy="set-theme-l"
+            aria-describedby="set-theme-h"
+            className="set-select set-select--short"
+            touch={touch}
+            value={settings.theme}
+            options={THEME_OPTIONS}
+            onChange={(v) => set('theme', v)}
+          />
+        </Row>
+      </Group>
+      <Group title="Readability">
+        <Row label="Text size" id="set-scale" value={pct} hint="Scales the whole interface.">
+          <Range id="set-scale" min={0} max={4} step={1} ticks={5} value={settings.textScale} text={pct} onChange={(v) => set('textScale', v as Settings['textScale'])} />
+        </Row>
+        <Check
+          label="Reduce motion"
+          hint="Removes transitions. The speaking ring still appears; it just stops fading."
+          checked={settings.reduceMotion}
+          onChange={(v) => set('reduceMotion', v)}
+        />
+        <Check
+          label="Always show member list"
+          hint="Keeps the member list in the layout down to tablet width instead of moving it into a drawer."
+          checked={settings.alwaysShowMembers}
+          onChange={(v) => set('alwaysShowMembers', v)}
+        />
+      </Group>
+    </>
   )
 }
 

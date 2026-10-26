@@ -8,6 +8,7 @@ import { useEffect, useRef } from 'react'
 import { useUser } from '../state/app'
 import { setUi, useUi } from '../state/ui'
 import { setLocalVolume, shareVolumes, useLocalVolume, volumeKey } from '../settings/localVolumes'
+import { useTheme } from '../settings/theme'
 
 export function LocalVolumePopover() {
   const anchor = useUi((s) => s.volume)
@@ -17,6 +18,7 @@ export function LocalVolumePopover() {
 
 function Popover({ session, x, y, share }: { session: number; x: number; y: number; share: boolean }) {
   const user = useUser(session)
+  const theme = useTheme()
   const key = volumeKey(user ?? { session })
   const voice = useLocalVolume(key)
   const shared = shareVolumes.use(key)
@@ -56,7 +58,7 @@ function Popover({ session, x, y, share }: { session: number; x: number; y: numb
   const top = Math.max(8, Math.min(y, window.innerHeight - 150))
 
   return (
-    <div className="v-dark conv-flyout conv-volume volume-popover" ref={ref} role="dialog" aria-label={`${what} for ${user.name}`} style={{ left, top }}>
+    <div className={`v-${theme} conv-flyout conv-volume volume-popover`} ref={ref} role="dialog" aria-label={`${what} for ${user.name}`} style={{ left, top }}>
       <div className="conv-flyout__title">
         {user.name}
         {share ? <span className="conv-flyout__hint"> · screen audio</span> : null}

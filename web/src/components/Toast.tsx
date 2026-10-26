@@ -9,6 +9,7 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { CommandResult } from '../contracts/commands'
+import { useTheme } from '../settings/theme'
 import { describeError, type ErrorContext } from './dialogs/resultText'
 
 export type ToastKind = 'info' | 'success' | 'error'
@@ -108,8 +109,9 @@ function ToastView({ item }: { item: ToastItem }) {
 
 export function ToastHost() {
   const list = useSyncExternalStore(subscribe, get, get)
+  const theme = useTheme()
   return createPortal(
-    <div className="v-light conv-toasts" data-modal-keep="">
+    <div className={`v-${theme} conv-toasts`} data-modal-keep="">
       <div aria-live="assertive" aria-relevant="additions" className="conv-toasts__stack">
         {list.filter((t) => t.kind === 'error').map((t) => (
           <ToastView key={t.id} item={t} />

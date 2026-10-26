@@ -55,3 +55,54 @@ export function PlayGlyph({ playing }: { playing: boolean }) {
     </svg>
   )
 }
+
+export type WmpGlyphName = 'zoom' | 'fit' | 'actual' | 'copy' | 'rotl' | 'rotr' | 'save'
+
+/**
+ * The control bar's glyphs (ImageViewer / ImageViewerDark, after Windows
+ * Media Player 11): chrome-less and embossed, 56×52 units drawn into a 28×26
+ * button. Classes: .s strokes, .g fills, .e an edge round a fill (vista
+ * .v-wmpglyph paints them).
+ */
+export function WmpGlyph({ name }: { name: WmpGlyphName }) {
+  return (
+    <svg viewBox="0 0 56 52" aria-hidden="true">
+      {name === 'zoom' ? (
+        <>
+          <circle className="s" cx="24.5" cy="23" r="9.5" strokeWidth="6" />
+          <path className="s" d="M31.5 30l7.5 7.5" strokeWidth="7" strokeLinecap="round" />
+        </>
+      ) : name === 'fit' ? (
+        <>
+          <rect className="s" x="9" y="12.5" width="38" height="27" rx="3" strokeWidth="4.5" />
+          <path className="s" d="M19.5 19.5v13M36.5 19.5v13" strokeWidth="5" strokeLinecap="round" />
+          <circle className="g" cx="28" cy="22" r="2.6" />
+          <circle className="g" cx="28" cy="30" r="2.6" />
+        </>
+      ) : name === 'copy' ? (
+        <>
+          <rect className="s" x="11" y="8" width="21" height="25" rx="3.5" strokeWidth="5.5" mask="url(#v-wmp-copy-cut)" />
+          <rect className="g" x="22" y="17" width="23" height="27" rx="3.5" />
+        </>
+      ) : name === 'actual' ? (
+        <path className="s" d="M9 20v-8h9M38 12h9v8M47 32v8h-9M18 40H9v-8" strokeWidth="5.5" strokeLinecap="round" strokeLinejoin="round" />
+      ) : name === 'rotl' ? (
+        <>
+          <path className="s" d="M16.6 14.6A15 15 0 1 1 13.4 33" strokeWidth="6.5" />
+          <path className="g e" d="M9.5 10.5L22 13.5L12.5 22.5Z" strokeWidth="2.5" strokeLinejoin="round" />
+        </>
+      ) : name === 'rotr' ? (
+        <>
+          <path className="s" d="M39.4 14.6A15 15 0 1 0 42.6 33" strokeWidth="6.5" />
+          <path className="g e" d="M46.5 10.5L34 13.5L43.5 22.5Z" strokeWidth="2.5" strokeLinejoin="round" />
+        </>
+      ) : (
+        <>
+          <path className="s" d="M28 9v17" strokeWidth="6.5" strokeLinecap="round" />
+          <path className="g e" d="M18 23.5h20L28 35Z" strokeWidth="3" strokeLinejoin="round" />
+          <path className="s" d="M12 42h32" strokeWidth="5.5" strokeLinecap="round" />
+        </>
+      )}
+    </svg>
+  )
+}

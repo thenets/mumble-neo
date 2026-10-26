@@ -1,8 +1,12 @@
 /*
- * The photo viewer (PhotoViewer.tsx), after the ImageViewer mock: a light
- * glass window over the app, the blue command strip (v-cmdbar--blue), the
- * stage, the Info pane and the glossy control bar (v-ctlbar, v-roundbtn,
- * v-playorb, v-popup, v-range--vertical, all from src/vista).
+ * The photo viewer (PhotoViewer.tsx), after the ImageViewer / ImageViewerDark
+ * mocks: a glass window over the app in the app's theme, the blue command
+ * strip (v-cmdbar--blue, the same in both), the stage, the Info pane and the
+ * glossy control bar (v-ctlbar, v-roundbtn, v-playorb, v-popup,
+ * v-range--vertical, all from src/vista). Where the window has room for its
+ * 607px rig the control bar is the Windows Media Player 11 style transport
+ * bar instead (v-wmpbar, v-wmpglyph, v-wmptrans, v-wmplobe, v-wmporb; the
+ * light or dark skin with the theme).
  *
  * Below 640px of viewport the window drops its frame and title bar and takes
  * the whole screen; the strip shows icons only and a close button, and the
@@ -64,7 +68,7 @@
 
 .pv-menuicon {
   display: flex;
-  color: #24425e;
+  color: var(--v-roundbtn-icon);
 }
 
 /* ═══════════════════════════════════════════════════════════════ Stage ══ */
@@ -74,7 +78,7 @@
   flex: 1;
   min-height: 0;
   display: flex;
-  border: 1px solid #8b9aab;
+  border: 1px solid var(--v-pv-edge);
   border-bottom: none;
 }
 
@@ -89,11 +93,11 @@
   justify-content: center;
   touch-action: none;
   user-select: none;
-  background: radial-gradient(ellipse 70% 60% at 50% 40%, #ffffff 0%, #f3f7fb 55%, #dfe8f2 100%);
+  background: var(--v-pv-stage);
 }
 
 .pv-stage:focus-visible {
-  box-shadow: inset 0 0 0 1px #3c7fb1;
+  box-shadow: inset 0 0 0 1px var(--v-field-focus-border);
 }
 
 .pv-stage.is-pannable {
@@ -113,10 +117,8 @@
   left: 50%;
   top: 50%;
   max-width: none;
-  background: #fff;
-  box-shadow:
-    0 2px 3px rgb(0 0 0 / 0.25),
-    0 8px 24px rgb(30 60 90 / 0.28);
+  background: var(--v-pv-matte);
+  box-shadow: var(--v-pv-shadow);
   transition:
     width 0.18s ease-out,
     height 0.18s ease-out,
@@ -133,10 +135,10 @@
   left: 12px;
   bottom: 10px;
   padding: 2px 8px;
-  border: 1px solid rgb(0 0 0 / 0.18);
+  border: 1px solid var(--v-overlay-border);
   border-radius: 10px;
-  background: rgb(255 255 255 / 0.85);
-  color: #33475b;
+  background: var(--v-overlay-bg);
+  color: var(--v-overlay-fg);
   font-size: 11px;
   pointer-events: none;
   animation: pv-fade-in 0.2s ease-out;
@@ -159,13 +161,13 @@
   box-sizing: border-box;
   padding: 16px 18px;
   overflow: auto;
-  border-left: 1px solid #c3d3e6;
-  background: linear-gradient(90deg, #dbe8f6 0%, #eef4fb 70%, #f6f9fd 100%);
-  color: #1e1e1e;
+  border-left: 1px solid var(--v-pane-line);
+  background: var(--v-pane);
+  color: var(--v-fg);
 }
 
 .pv-info__name {
-  color: #1e395b;
+  color: var(--v-pane-head);
   font-size: 13px;
   font-weight: 600;
   word-break: break-all;
@@ -177,19 +179,19 @@
 
 .pv-info__row dt {
   margin-top: 10px;
-  color: #5a6b7d;
+  color: var(--v-fg-label);
 }
 
 .pv-info__row dd {
   margin: 2px 0 0;
-  color: #000;
+  color: var(--v-fg-strong);
   word-break: break-word;
 }
 
 .pv-info__foot {
   margin-top: 14px;
   padding-top: 10px;
-  border-top: 1px solid #c3d3e6;
+  border-top: 1px solid var(--v-pane-rule);
 }
 
 .pv-info__link {
@@ -229,13 +231,66 @@
 }
 
 .pv-pop__value {
-  color: #33475b;
+  color: var(--v-fg);
   white-space: nowrap;
 }
 
 .pv-pop__min {
-  color: #5a6b7d;
+  color: var(--v-fg-label);
   font-size: 11px;
+}
+
+/* The transport bar (vista .v-wmpbar, ImageViewer / ImageViewerDark): the buttons'
+   places in the 607px rig, at 1x of the Windows Media Player 11 bar. */
+.pv-wmp__zoom {
+  position: absolute;
+  left: 40px;
+  top: 26px;
+  width: 28px;
+  height: 26px;
+  display: flex;
+  justify-content: center;
+}
+
+.pv-wmp__zoom .v-wmpglyph {
+  left: 0;
+  top: 0;
+}
+
+.pv-wmp__zoom .pv-pop {
+  bottom: 52px;
+}
+
+.pv-wmp__fit {
+  left: 90px;
+}
+
+.pv-wmp__sep1 {
+  left: 145.5px;
+}
+
+.pv-wmp__copy {
+  left: 157.25px;
+}
+
+.pv-wmp__trans {
+  left: 195.5px;
+}
+
+.pv-wmp__rotl {
+  left: 430.5px;
+}
+
+.pv-wmp__rotr {
+  left: 477px;
+}
+
+.pv-wmp__sep2 {
+  left: 525px;
+}
+
+.pv-wmp__save {
+  left: 546px;
 }
 
 /* ═══════════════════════════════════════════════════════════════ Phone ══ */

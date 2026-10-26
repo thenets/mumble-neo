@@ -1,5 +1,6 @@
 /*
- * Settings > Administration (admin/*.tsx), after the Admin mock: the command
+ * Settings > Administration (admin/*.tsx), after the Admin / AdminDark mocks
+ * (light or dark with the app's theme, role tokens only): the command
  * strips above lists, the channel tree, list views (tables), the overview's
  * tiles, chips and the apply bars. The page frame, groups and rows are the
  * settings page's own (settings.css); controls come from src/vista.
@@ -15,7 +16,7 @@
 
 .adm-unit,
 .adm-note {
-  color: var(--v-light-text-label);
+  color: var(--v-fg-label);
 }
 
 p.adm-note {
@@ -25,7 +26,7 @@ p.adm-note {
 .adm-mono {
   font-family: Consolas, 'Lucida Console', ui-monospace, monospace;
   font-size: 11px;
-  color: #33475b;
+  color: var(--v-icon);
 }
 
 /* ════════════════════════════════════════════════════ Command strip ══ */
@@ -38,9 +39,9 @@ p.adm-note {
   min-height: 28px;
   box-sizing: border-box;
   padding: 2px 4px;
-  border: 1px solid #828790;
+  border: 1px solid var(--v-cmdstrip-border);
   border-bottom: none;
-  background: linear-gradient(#fdfdfe, #f1f4f9 50%, #e5ebf3 50%, #edf1f7);
+  background: var(--v-cmdstrip-bg);
 }
 
 /* A strip and the list it commands, as one control: the page's group gap
@@ -56,7 +57,7 @@ p.adm-note {
 
 .adm-strip__count {
   padding-right: 6px;
-  color: var(--v-light-text-label);
+  color: var(--v-fg-label);
   white-space: nowrap;
 }
 
@@ -71,24 +72,24 @@ p.adm-note {
   border: 1px solid transparent;
   border-radius: 3px;
   background: none;
-  color: #1e1e1e;
+  color: var(--v-fg);
   font: inherit;
   white-space: nowrap;
   cursor: pointer;
 }
 
 .adm-tbtn:hover:not(:disabled) {
-  border-color: #aecff7;
-  background: linear-gradient(#f2f8fe, #dbeafb);
+  border-color: var(--v-tbtn-hover-border);
+  background: var(--v-tbtn-hover-bg);
 }
 
 .adm-tbtn:active:not(:disabled) {
-  border-color: #7da2ce;
-  background: linear-gradient(#dcebfc, #c1dbfc);
+  border-color: var(--v-lv-sel-border);
+  background: var(--v-lv-sel-bg);
 }
 
 .adm-tbtn:disabled {
-  color: #9a9a9a;
+  color: var(--v-fg-disabled);
   cursor: default;
 }
 
@@ -110,8 +111,8 @@ p.adm-note {
   width: 1px;
   height: 18px;
   margin: 0 3px;
-  background: #c5cfdc;
-  box-shadow: 1px 0 #fff;
+  background: var(--v-sep-line);
+  box-shadow: 1px 0 var(--v-sep-hi);
 }
 
 /* ═══════════════════════════════════════════════════════ Two panes ══ */
@@ -158,8 +159,8 @@ p.adm-note {
   padding: 2px 0;
   overflow: auto;
   list-style: none;
-  border: 1px solid #828790;
-  background: #fff;
+  border: 1px solid var(--v-well-border);
+  background: var(--v-well);
 }
 
 .adm-tree--short {
@@ -188,7 +189,7 @@ p.adm-note {
 
 .adm-trow__sub {
   display: block;
-  color: #6d6d6d;
+  color: var(--v-fg-label);
   font-size: 11px;
 }
 
@@ -199,16 +200,16 @@ p.adm-note {
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #595959;
+  color: var(--v-icon);
 }
 
 .adm-count {
   margin-left: auto;
-  color: #6d6d6d;
+  color: var(--v-fg-label);
 }
 
 .adm-tag {
-  color: #6d6d6d;
+  color: var(--v-fg-label);
 }
 
 /* ════════════════════════════════════════════════ Properties form ══ */
@@ -260,7 +261,7 @@ p.adm-note {
 
 .adm-error {
   margin: 3px 0 0;
-  color: var(--v-danger);
+  color: var(--v-danger-fg);
 }
 
 @container set-main (max-width: 559px) {
@@ -284,9 +285,9 @@ p.adm-note {
   height: 21px;
   box-sizing: border-box;
   padding: 0 2px 0 7px;
-  border: 1px solid #b5c9e2;
+  border: 1px solid var(--v-chip-border);
   border-radius: 3px;
-  background: linear-gradient(#fbfdff, #e3edf8);
+  background: var(--v-chip-bg);
 }
 
 .adm-chip__x {
@@ -304,8 +305,8 @@ p.adm-note {
 }
 
 .adm-chip__x:hover {
-  border-color: #aecff7;
-  background: linear-gradient(#f2f8fe, #dbeafb);
+  border-color: var(--v-tbtn-hover-border);
+  background: var(--v-tbtn-hover-bg);
 }
 
 .adm-chip__x:focus-visible {
@@ -321,14 +322,14 @@ p.adm-note {
   gap: 8px;
   margin-top: 16px;
   padding: 12px 0 0 10px;
-  border-top: 1px solid #e3e8ee;
+  border-top: 1px solid var(--v-line-soft);
 }
 
 .adm-applybar__note {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  color: var(--v-light-text-secondary);
+  color: var(--v-fg-muted);
 }
 
 .adm-applybar__spacer {
@@ -343,22 +344,23 @@ p.adm-note {
   gap: 8px;
   margin-top: 8px;
   padding: 8px 10px;
-  border: 1px solid var(--v-light-info-border);
-  background: var(--v-light-info-bg);
+  border: 1px solid var(--v-info-border);
+  background: var(--v-info-bg);
+  color: var(--v-info-fg);
 }
 
 /* ═════════════════════════════════════════════════════ List views ══ */
 
 .adm-lvbox {
   overflow: auto;
-  border: 1px solid #828790;
-  background: #fff;
+  border: 1px solid var(--v-well-border);
+  background: var(--v-well);
 }
 
 .adm-lv {
   width: 100%;
   border-collapse: collapse;
-  background: #fff;
+  background: var(--v-well);
 }
 
 .adm-lv th {
@@ -370,14 +372,14 @@ p.adm-note {
 }
 
 .adm-lv thead th {
-  color: #4c607a;
-  background: linear-gradient(#fff, #fff 50%, #f7f8f9 50%, #f1f2f4);
-  border-right: 1px solid #e3e8ee;
-  border-bottom: 1px solid #d5d5d5;
+  color: var(--v-lvhead-fg);
+  background: var(--v-lvhead-bg);
+  border-right: 1px solid var(--v-lvhead-sep);
+  border-bottom: 1px solid var(--v-lvhead-line);
 }
 
 .adm-lv tbody th {
-  color: #1e1e1e;
+  color: var(--v-fg);
 }
 
 .adm-lv td {
@@ -401,7 +403,7 @@ p.adm-note {
 }
 
 .adm-lv .adm-lv__muted {
-  color: #5a5a5a;
+  color: var(--v-fg-label);
 }
 
 .adm-lv tr.is-pickable {
@@ -414,8 +416,9 @@ p.adm-note {
 }
 
 .adm-lv tr[aria-selected='true'] > * {
-  border-color: #7da2ce;
-  background: linear-gradient(#dcebfc, #c1dbfc);
+  border-color: var(--v-lv-sel-border);
+  background: var(--v-lv-sel-bg);
+  color: var(--v-fg-on-sel);
 }
 
 .adm-lv tr.is-pickable:focus-visible {
@@ -425,7 +428,7 @@ p.adm-note {
 
 .adm-lv .adm-lv__empty {
   height: 32px;
-  color: var(--v-light-text-label);
+  color: var(--v-fg-label);
   white-space: normal;
 }
 
@@ -448,21 +451,21 @@ p.adm-note {
 .adm-tile {
   min-width: 0;
   padding: 10px 14px;
-  border: 1px solid #c5d5e8;
+  border: 1px solid var(--v-card-border);
   border-radius: 4px;
-  background: linear-gradient(#fff, #f1f6fc);
-  box-shadow: inset 0 0 0 1px #fff;
+  background: var(--v-card);
+  box-shadow: var(--v-card-shadow);
 }
 
 .adm-tile__n {
   display: block;
-  color: var(--v-instruction-color);
+  color: var(--v-instruction-fg);
   font-size: 22px;
   line-height: 1.2;
 }
 
 .adm-tile__what {
-  color: var(--v-light-text-secondary);
+  color: var(--v-fg-muted);
 }
 
 .adm-meter {
@@ -470,9 +473,9 @@ p.adm-note {
   height: 6px;
   margin-top: 6px;
   overflow: hidden;
-  border: 1px solid #b6c3d2;
+  border: 1px solid var(--v-meter-border);
   border-radius: 2px;
-  background: #eef2f7;
+  background: var(--v-meter-bg);
 }
 
 .adm-meter > i {
@@ -518,7 +521,7 @@ p.adm-note {
 }
 
 .adm-dl dt {
-  color: var(--v-light-text-secondary);
+  color: var(--v-fg-muted);
 }
 
 .adm-dl dd {
@@ -529,9 +532,9 @@ p.adm-note {
 
 .adm-card {
   padding: 12px 14px;
-  border: 1px solid var(--v-light-gbox-border);
+  border: 1px solid var(--v-panel-border);
   border-radius: 3px;
-  background: var(--v-light-panel);
+  background: var(--v-panel);
 }
 
 .adm-card__actions {
@@ -564,7 +567,7 @@ p.adm-note {
 
 .adm-panel__head {
   margin: 0 0 12px;
-  color: var(--v-light-group);
+  color: var(--v-group-fg);
   font-size: 12px;
   font-weight: 400;
 }
@@ -594,7 +597,7 @@ p.adm-note {
 
 /* Footer Apply / Revert sit before Done. */
 .set-footer .adm-saving {
-  color: var(--v-light-text-label);
+  color: var(--v-fg-label);
 }
 
 /* Phones: the strip's buttons grow to touch size. */

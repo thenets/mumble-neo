@@ -27,6 +27,8 @@ CLASSIC_UI_PORT ?= 5325
 PHOTO_VIEWER_PORT ?= 5329
 # Vite's port for `make avatar-ui`.
 AVATAR_UI_PORT ?= 5327
+# Vite's port for `make theme-ui`.
+THEME_UI_PORT ?= 5333
 
 # Container image. CI overrides TAGS, VERSION and PLATFORMS; see
 # .forgejo/workflows/ci.yaml.
@@ -295,3 +297,10 @@ photo-viewer: web/node_modules ## Photo viewer check against the fake engine: op
 		trap 'kill $$vite 2>/dev/null' EXIT; \
 		for i in $$(seq 100); do curl -sf -o /dev/null http://127.0.0.1:$(PHOTO_VIEWER_PORT)/ && break; sleep 0.2; done; \
 		LAB_URL=http://127.0.0.1:$(PHOTO_VIEWER_PORT)/ SHOTS="$${SHOTS:-$$(mktemp -d)}" node photo-viewer-test.mjs; }
+
+.PHONY: theme-ui
+theme-ui: web/node_modules ## Theme check against the fake engine: system default follows the device live, Settings > Appearance > Theme, dialogs and the photo viewer live, no flash on reload, phone
+	@cd web && { ./node_modules/.bin/vite --host 0.0.0.0 --port $(THEME_UI_PORT) --strictPort >/dev/null 2>&1 & vite=$$!; \
+		trap 'kill $$vite 2>/dev/null' EXIT; \
+		for i in $$(seq 100); do curl -sf -o /dev/null http://127.0.0.1:$(THEME_UI_PORT)/ && break; sleep 0.2; done; \
+		LAB_URL=http://127.0.0.1:$(THEME_UI_PORT)/ SHOTS="$${SHOTS:-$$(mktemp -d)}" node theme-test.mjs; }

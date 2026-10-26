@@ -100,7 +100,7 @@ try {
   await box('Always show member list').click()
   await page.waitForTimeout(400)
   const stored = await page.evaluate(() => localStorage.getItem('mumble-neo:settings:v1'))
-  check('settings persist to localStorage', !!stored && stored.includes(`"version":9`))
+  check('settings persist to localStorage', !!stored && stored.includes(`"version":10`))
 
   await page.reload({ waitUntil: 'domcontentloaded' })
   // Joined before, no password: the page joins again by itself, under the remembered name.

@@ -3,7 +3,7 @@
 
 export { BusyRing } from './BusyRing'
 export { CaptionButtons, GlassWindow, type CaptionButtonsProps, type CaptionKind, type GlassWindowProps } from './GlassWindow'
-export { AppIcon, Caret, CheckMark } from './icons'
+export { AppIcon, Caret, CheckMark, WmpDefs, WmpLobeGlyph, WmpPlayGlyph } from './icons'
 export { LiveBadge, type LiveBadgeProps } from './LiveBadge'
 export { Menu, type MenuEntry, type MenuProps, type MenuTriggerProps } from './Menu'
 export { DockItem, SegmentedDock, type DockItemProps, type SegmentedDockProps } from './SegmentedDock'

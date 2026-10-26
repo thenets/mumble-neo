@@ -138,6 +138,26 @@
   -webkit-font-smoothing: antialiased;
 }
 
+/* The glass toolbar sits outside the themed client area, so the frame
+   carries the address field's colours: light on light glass, dark on dark. */
+.v-glass {
+  --v-address-bg: rgb(255 255 255 / 0.88);
+  --v-address-border: rgb(0 0 0 / 0.45);
+  --v-address-fg: var(--v-light-text);
+  --v-address-icon: #2a5f8f;
+  --v-address-step: #333;
+  --v-glass-focus: 1px dotted #000;
+}
+
+.v-glass--dark {
+  --v-address-bg: rgb(12 17 21 / 0.72);
+  --v-address-border: rgb(0 0 0 / 0.7);
+  --v-address-fg: var(--v-dark-text);
+  --v-address-icon: var(--v-dark-icon-accent);
+  --v-address-step: #c0cdd8;
+  --v-glass-focus: 1px dotted #cfe3f5;
+}
+
 /* One window filling the viewport, with margins. */
 .v-glass--fill {
   position: fixed;
@@ -166,6 +186,34 @@
   box-shadow: none;
 }
 
+/* A dark-theme window: darker, smokier glass (tokens.css --v-glass-dark-*).
+   GlassWindow adds the class when its client area is dark. */
+.v-glass--dark {
+  --v-glass-bg: var(--v-glass-dark-bg);
+  --v-glass-tint: var(--v-glass-dark-tint);
+  --v-glass-tint-opacity: var(--v-glass-dark-tint-opacity);
+  --v-glass-blur: var(--v-glass-dark-blur);
+  --v-glass-border: var(--v-glass-dark-border);
+  --v-glass-shadow: var(--v-glass-dark-shadow);
+  --v-glass-rim: conic-gradient(
+    from 200deg,
+    rgb(255 255 255 / 0.45),
+    rgb(140 200 245 / 0.1) 18%,
+    rgb(255 255 255 / 0.03) 35%,
+    rgb(220 175 240 / 0.13) 52%,
+    rgb(255 255 255 / 0.34) 68%,
+    rgb(160 235 205 / 0.1) 85%,
+    rgb(255 255 255 / 0.45)
+  );
+  --v-glass-glare-opacity: 0.5;
+  --v-glass-leak-opacity: 0.6;
+  --v-glass-title-fg: #f2f6fa;
+  --v-glass-title-glow:
+    0 0 8px rgb(0 0 0 / 0.85),
+    0 0 4px rgb(0 0 0 / 0.75),
+    0 1px 1px #000;
+}
+
 /* Prismatic rim: a 2px ring of shifting light around the frame. */
 .v-glass::after {
   content: '';
@@ -174,15 +222,18 @@
   border-radius: inherit;
   padding: 2px;
   pointer-events: none;
-  background: conic-gradient(
-    from 200deg,
-    rgb(255 255 255 / 0.7),
-    rgb(160 220 255 / 0.15) 18%,
-    rgb(255 255 255 / 0.05) 35%,
-    rgb(255 200 240 / 0.22) 52%,
-    rgb(255 255 255 / 0.55) 68%,
-    rgb(180 255 220 / 0.15) 85%,
-    rgb(255 255 255 / 0.7)
+  background: var(
+    --v-glass-rim,
+    conic-gradient(
+      from 200deg,
+      rgb(255 255 255 / 0.7),
+      rgb(160 220 255 / 0.15) 18%,
+      rgb(255 255 255 / 0.05) 35%,
+      rgb(255 200 240 / 0.22) 52%,
+      rgb(255 255 255 / 0.55) 68%,
+      rgb(180 255 220 / 0.15) 85%,
+      rgb(255 255 255 / 0.7)
+    )
   );
   -webkit-mask:
     linear-gradient(#000 0 0) content-box,
@@ -208,6 +259,7 @@
 }
 
 .v-glass__glare {
+  opacity: var(--v-glass-glare-opacity, 1);
   background: linear-gradient(
     112deg,
     rgb(255 255 255 / 0.42) 0%,
@@ -224,6 +276,7 @@
   border-radius: inherit;
   mix-blend-mode: screen;
   filter: blur(5px) saturate(1.3);
+  opacity: var(--v-glass-leak-opacity, 1);
 }
 
 .v-glass__titlebar {
@@ -246,15 +299,12 @@
   min-width: 0;
   margin: 0;
   overflow: hidden;
-  color: #000;
+  color: var(--v-glass-title-fg, #000);
   font-size: 12px;
   font-weight: 400;
   white-space: nowrap;
   text-overflow: ellipsis;
-  text-shadow:
-    0 0 8px #fff,
-    0 0 8px #fff,
-    0 0 4px #fff;
+  text-shadow: var(--v-glass-title-glow, 0 0 8px #fff, 0 0 8px #fff, 0 0 4px #fff);
 }
 
 /* A row on the glass under the title (address bar, search). */
@@ -290,18 +340,12 @@
   align-items: center;
   gap: 4px;
   padding: 0 6px;
-  border: 1px solid rgb(0 0 0 / 0.7);
+  border: 1px solid var(--v-address-border);
   border-radius: 2px;
-  background: rgb(12 17 21 / 0.72);
-  color: var(--v-dark-text);
+  background: var(--v-address-bg);
+  color: var(--v-address-fg);
   white-space: nowrap;
   overflow: hidden;
-}
-
-.v-address--light {
-  border-color: rgb(0 0 0 / 0.45);
-  background: rgb(255 255 255 / 0.88);
-  color: #000;
 }
 
 /* ════════════════════════════════════════════════════ Caption buttons ══ */
@@ -705,7 +749,7 @@
   }
 }
 
-/* Light command link (a big link-like choice with a green arrow). */
+/* Command link (a big link-like choice with a green arrow). */
 .v-cmdlink {
   display: flex;
   gap: 10px;
@@ -724,19 +768,19 @@
 }
 
 .v-cmdlink:hover {
-  border-color: #c6e4f9;
-  background: linear-gradient(#f8fcfe, #e6f4fc);
+  border-color: var(--v-cmdlink-hover-border);
+  background: var(--v-cmdlink-hover-bg);
 }
 
 .v-cmdlink__title {
   display: block;
   font-size: 14px;
-  color: var(--v-instruction-color);
+  color: var(--v-cmdlink-fg);
 }
 
 .v-cmdlink__note {
   display: block;
-  color: var(--v-light-text-secondary);
+  color: var(--v-fg-muted);
 }
 
 /* Round glossy header button of the phone layout. */
@@ -768,6 +812,26 @@
   background:
     radial-gradient(circle at 50% 100%, rgb(120 220 255 / 0.8), rgb(120 220 255 / 0) 70%),
     linear-gradient(#2f5272, #12283b);
+}
+
+/* Light theme: light glass on the aurora header, dark glyphs. */
+.v-light .v-orbbtn {
+  border-color: rgb(0 0 0 / 0.55);
+  color: #10304a;
+  background:
+    radial-gradient(ellipse 80% 55% at 50% 22%, rgb(255 255 255 / 0.95), rgb(255 255 255 / 0) 70%),
+    radial-gradient(circle at 50% 110%, rgb(120 220 255 / 0.6), rgb(120 220 255 / 0) 60%),
+    linear-gradient(#eef4f9, #bfd3e3);
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 0.7),
+    0 1px 3px rgb(0 0 0 / 0.45);
+}
+
+.v-light .v-orbbtn:active,
+.v-light .v-orbbtn[aria-expanded='true'] {
+  background:
+    radial-gradient(circle at 50% 100%, rgb(120 220 255 / 0.8), rgb(120 220 255 / 0) 70%),
+    linear-gradient(#e5f4fc, #c4e5f6 50%, #98d1ef 50%, #68b3db);
 }
 
 /* ═════════════════════════════════════════════════════ Segmented dock ══ */
@@ -851,6 +915,73 @@
   color: #8a8a8a;
   cursor: default;
   background: var(--v-seg);
+}
+
+/* Light theme (MobileLight): light Vista segments; the pressed (red-orange)
+   and amber states keep their colour, with white glyphs. */
+.v-light .v-dock {
+  border-color: var(--v-btn-border);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.18);
+}
+
+.v-light .v-dock__item {
+  border-left-color: #a0a0a0;
+  color: #000;
+  background: var(--v-btn-bg);
+  box-shadow: var(--v-btn-shadow);
+}
+
+.v-light .v-dock__item svg {
+  filter: none;
+}
+
+@media (hover: hover) {
+  .v-light .v-dock__item:hover {
+    background: var(--v-btn-hover-bg);
+  }
+}
+
+.v-light .v-dock__item:active {
+  background: var(--v-btn-active-bg);
+  box-shadow: var(--v-btn-active-shadow);
+}
+
+.v-light .v-dock__item[aria-pressed='true'],
+.v-light .v-dock__item.is-on,
+.v-light .v-dock__item--amber {
+  color: #fff;
+  text-shadow: 0 1px 1px rgb(0 0 0 / 0.6);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.4);
+}
+
+.v-light .v-dock__item[aria-pressed='true'],
+.v-light .v-dock__item.is-on {
+  background: var(--v-seg-on-light);
+}
+
+.v-light .v-dock__item--amber {
+  background: var(--v-seg-amber-light);
+}
+
+@media (hover: hover) {
+  .v-light .v-dock__item--amber:hover {
+    background: var(--v-seg-amber-hover);
+  }
+}
+
+.v-light .v-dock__item[aria-pressed='true'] svg,
+.v-light .v-dock__item.is-on svg,
+.v-light .v-dock__item--amber svg {
+  filter: drop-shadow(0 1px 1px rgb(0 0 0 / 0.7));
+}
+
+.v-light .v-dock__item:focus-visible {
+  outline-color: #000;
+}
+
+.v-light .v-dock__item:disabled {
+  color: var(--v-btn-disabled-fg);
+  background: var(--v-btn-disabled-bg);
 }
 
 .v-dock__label {
@@ -1217,6 +1348,10 @@ textarea.v-field {
   border-color: var(--v-row-sel-border);
   background: var(--v-row-sel-bg);
   box-shadow: var(--v-row-sel-shadow);
+  /* Quiet text on the selection keeps its contrast. */
+  --v-fg-muted: var(--v-fg-on-sel-muted);
+  --v-fg-label: var(--v-fg-on-sel-muted);
+  --v-fg-faint: var(--v-fg-on-sel-muted);
 }
 
 .v-row:focus-visible {
@@ -1245,12 +1380,12 @@ textarea.v-field {
   font-size: 13px;
 }
 
-/* A light page's or dialog's headline (Vista "main instruction"). */
+/* A page's or dialog's headline (Vista "main instruction"). */
 .v-instruction {
   margin: 0 0 4px;
   font-size: var(--v-instruction-size);
   font-weight: 400;
-  color: var(--v-instruction-color);
+  color: var(--v-instruction-fg);
 }
 
 /* A Vista group box. */
@@ -1258,7 +1393,7 @@ textarea.v-field {
   margin: 0;
   min-width: 0;
   padding: 10px 12px 12px;
-  border: 1px solid var(--v-light-gbox-border);
+  border: 1px solid var(--v-panel-border);
   border-radius: 3px;
 }
 
@@ -1597,34 +1732,34 @@ textarea.v-field {
   height: 21px;
   margin: 0 -1px 0 0;
   padding: 0 14px;
-  border: 1px solid #898c95;
+  border: 1px solid var(--v-tab-border);
   border-bottom: none;
   border-radius: 3px 3px 0 0;
-  background: linear-gradient(#fcfcfc, #f3f3f3 50%, #e6e6e6 50%, #dcdcdc);
-  color: #000;
+  background: var(--v-tab-bg);
+  color: var(--v-tab-fg);
   font: inherit;
   cursor: pointer;
 }
 
 .v-tab:hover {
-  background: linear-gradient(#eaf6fd, #d9f0fc 50%, #bee6fd 50%, #a7d9f5);
+  background: var(--v-tab-hover-bg);
 }
 
 .v-tab[aria-selected='true'] {
   z-index: 1;
   height: 23px;
   margin-top: -2px;
-  background: #fff;
+  background: var(--v-client-bg);
 }
 
 .v-tab:focus-visible {
-  outline: 1px dotted #000;
+  outline: var(--v-focus-outline);
   outline-offset: -4px;
 }
 
 .v-tabpanel {
-  border: 1px solid #898c95;
-  background: #fff;
+  border: 1px solid var(--v-tab-border);
+  background: var(--v-client-bg);
 }
 
 /* ═════════════════════════════════════════════ Drawers, sheet, scrim ══ */
@@ -1636,7 +1771,7 @@ textarea.v-field {
   margin: 0;
   padding: 0;
   border: none;
-  background: rgb(0 0 0 / 0.5);
+  background: var(--v-modal-scrim, rgb(0 0 0 / 0.5));
   cursor: pointer;
   animation: v-fade-in 0.2s ease-out;
 }
@@ -1654,11 +1789,9 @@ textarea.v-field {
   display: flex;
   flex-direction: column;
   padding: 14px 0 22px;
-  border: 1px solid rgb(0 0 0 / 0.8);
-  background: var(--v-dark-drawer);
-  box-shadow:
-    0 0 30px rgb(0 0 0 / 0.6),
-    inset 0 1px 0 rgb(255 255 255 / 0.22);
+  border: 1px solid var(--v-sheet-border);
+  background: var(--v-drawer-bg);
+  box-shadow: var(--v-drawer-box-shadow);
   visibility: hidden;
   transition:
     transform var(--v-drawer-time) var(--v-drawer-ease),
@@ -1687,11 +1820,11 @@ textarea.v-field {
   border: none;
   border-radius: 0;
   background: none;
-  box-shadow: 8px 0 24px rgb(0 0 0 / 0.55);
+  box-shadow: 8px 0 24px var(--v-drawer-shadow);
 }
 
 .v-drawer--flat.v-drawer--right {
-  box-shadow: -8px 0 24px rgb(0 0 0 / 0.55);
+  box-shadow: -8px 0 24px var(--v-drawer-shadow);
 }
 
 .v-drawer.is-open,
@@ -1712,13 +1845,11 @@ textarea.v-field {
   display: flex;
   flex-direction: column;
   padding-bottom: 22px;
-  border: 1px solid rgb(0 0 0 / 0.8);
+  border: 1px solid var(--v-sheet-border);
   border-bottom: none;
   border-radius: 12px 12px 0 0;
-  background: linear-gradient(#2b3843, #1b2229 64px);
-  box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 0.22),
-    0 -8px 30px rgb(0 0 0 / 0.6);
+  background: var(--v-sheet-bg);
+  box-shadow: var(--v-sheet-box-shadow);
   transform: translateY(100%);
   visibility: hidden;
   transition:
@@ -1731,7 +1862,7 @@ textarea.v-field {
   height: 5px;
   margin: 8px auto 4px;
   border-radius: 3px;
-  background: rgb(255 255 255 / 0.3);
+  background: var(--v-grip);
 }
 
 @keyframes v-fade-in {
@@ -1741,6 +1872,80 @@ textarea.v-field {
   to {
     opacity: 1;
   }
+}
+
+/* ═══════════════════════════════════════════════════ Vista icons ══ */
+
+/* The 16px task icons (settings sections, admin strips: class .v-ico) are
+   drawn in the light Vista palette. On a dark surface each of those colours
+   takes its SettingsDark / AdminDark counterpart: light strokes, dark fills,
+   the accent colours kept. (CSS beats SVG presentation attributes.) */
+.v-dark .v-ico [stroke='#2a5f8f'] {
+  stroke: #9fd0ff;
+}
+
+.v-dark .v-ico :is([stroke='#5f5f5f'], [stroke='#3b3b3b'], [stroke='#555'], [stroke='#333']) {
+  stroke: var(--v-dark-icon);
+}
+
+.v-dark .v-ico [stroke='#a6a6a6'] {
+  stroke: var(--v-dark-text-faint);
+}
+
+.v-dark .v-ico [stroke='#1e1e1e'] {
+  stroke: var(--v-dark-text);
+}
+
+.v-dark .v-ico [stroke='#a07408'] {
+  stroke: #e0b84a;
+}
+
+.v-dark .v-ico [stroke='#7a5a2a'] {
+  stroke: #d9b98a;
+}
+
+.v-dark .v-ico [stroke='#3d7a2a'] {
+  stroke: #8fd07a;
+}
+
+.v-dark .v-ico [stroke='#c42b1c'] {
+  stroke: #f0614f;
+}
+
+.v-dark .v-ico [fill='#d6e8f8'] {
+  fill: #2f5272;
+}
+
+.v-dark .v-ico :is([fill='#f4f4f4'], [fill='#e4e8ee']) {
+  fill: var(--v-dark-tile-border);
+}
+
+.v-dark .v-ico [fill='#e9f3fc'] {
+  fill: #22323f;
+}
+
+.v-dark .v-ico [fill='#bfe3f7'] {
+  fill: #22425e;
+}
+
+.v-dark .v-ico [fill='#fff3c4'] {
+  fill: #4a4126;
+}
+
+.v-dark .v-ico [fill='#f7f1e3'] {
+  fill: #3d362c;
+}
+
+.v-dark .v-ico [fill='#cfe6c4'] {
+  fill: #2c4a2a;
+}
+
+.v-dark .v-ico [fill='#fff'] {
+  fill: var(--v-dark-bg);
+}
+
+.v-dark .v-ico [fill='#595959'] {
+  fill: var(--v-dark-icon);
 }
 
 /* ═════════════════════════════════════════ Tiles, speaking, LIVE, orbs ══ */
@@ -1755,17 +1960,13 @@ textarea.v-field {
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 2px solid var(--v-dark-tile-border);
+  border: 2px solid var(--v-tile-border);
   border-radius: 4px;
   color: #fff;
   font-size: 12px;
   font-weight: 700;
   text-shadow: 0 1px 1px rgb(0 0 0 / 0.4);
-  box-shadow: 0 1px 3px rgb(0 0 0 / 0.35);
-}
-
-.v-light .v-tile {
-  border-color: #fff;
+  box-shadow: var(--v-tile-shadow);
 }
 
 /* Speaking: a green border and glow, in fast (.25 s) and out slow (.6 s).
@@ -2000,6 +2201,593 @@ textarea.v-field {
   background: var(--v-popup-bg);
   box-shadow: var(--v-popup-shadow);
   animation: v-menu-in-up var(--v-menu-in);
+}
+
+/* ═══════════════════════════════════════════════ Media transport bar ══ */
+
+/* After Windows Media Player 11's transport bar (the photo viewer's control
+   bar: ImageViewerDark, ImageViewer): one long pill, chrome-less embossed
+   glyphs, separators, a glass capsule whose two lobes are Previous and Next,
+   and the blue play orb over its middle. The dark skin (below, the default)
+   is black glass with white glyphs; under .v-light the bar is silver-blue
+   glass with dark-slate glyphs on a white emboss (the light skin, after this
+   block). The geometry is the same in both. The geometry
+   is fixed, at 1x of the WMP bar: the screen centres a 607px rig
+   (.v-wmpbar__rig) and places the buttons in it. The gradients for the lobe
+   and play glyphs come from <WmpDefs/> (icons.tsx: WmpLobeGlyph,
+   WmpPlayGlyph); a .v-wmpglyph's own glyph paints its .s strokes, .g fills
+   and .e edges in the bar's white. */
+.v-wmpbar {
+  position: relative;
+  box-sizing: content-box;
+  height: 75px;
+  flex: none;
+  border: 1px solid #000;
+  border-top: none;
+  background: linear-gradient(
+    rgb(97 104 128) 0,
+    rgb(82 89 114) 2px,
+    rgb(82 89 114) 6px,
+    rgb(75 81 103) 10px,
+    rgb(74 80 102) 17px,
+    rgb(66 73 88) 21px,
+    rgb(66 73 88) 28px,
+    rgb(60 65 84) 30.25px,
+    rgb(58 63 84) 32.25px,
+    rgb(59 64 83) 33px,
+    rgb(58 64 79) 34px,
+    rgb(59 64 77) 36.25px,
+    rgb(57 62 75) 36.75px,
+    rgb(51 57 69) 37.25px,
+    rgb(41 47 58) 37.75px,
+    rgb(29 35 45) 38.25px,
+    rgb(21 26 35) 38.75px,
+    rgb(18 20 24) 39.25px,
+    rgb(14 15 16) 39.75px,
+    rgb(14 14 15) 40.25px,
+    rgb(16 16 16) 42px,
+    rgb(16 16 16) 70px,
+    rgb(16 15 20) 74px,
+    rgb(14 15 25) 75px
+  );
+}
+
+.v-wmpbar__rig {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  width: 607px;
+  height: 75px;
+  margin-left: -303.5px;
+}
+
+/* The long dark pill the glyphs sit in: only its rim, darker above, lighter below. */
+.v-wmpbar__pill {
+  position: absolute;
+  left: 0;
+  top: 17px;
+  width: 607px;
+  height: 46.5px;
+  pointer-events: none;
+}
+
+.v-wmpbar__pill::before,
+.v-wmptrans__caps::after,
+.v-wmporb::after {
+  content: '';
+  position: absolute;
+  box-sizing: border-box;
+  pointer-events: none;
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box exclude,
+    linear-gradient(#000 0 0);
+  mask:
+    linear-gradient(#000 0 0) content-box exclude,
+    linear-gradient(#000 0 0);
+}
+
+.v-wmpbar__pill::before {
+  inset: 0;
+  padding: 1.5px;
+  border-radius: 23.25px;
+  background: linear-gradient(
+    rgb(10 14 26 / 0.56) 0,
+    rgb(10 14 26 / 0.5) 45%,
+    rgb(0 0 0 / 0.25) 52%,
+    rgb(210 215 230 / 0.13) 75%,
+    rgb(215 220 235 / 0.17) 100%
+  );
+}
+
+.v-wmpbar__sep {
+  position: absolute;
+  top: 26px;
+  width: 1.5px;
+  height: 31px;
+  background: linear-gradient(
+    rgb(20 24 34 / 0),
+    rgb(20 24 34 / 0.45) 4px,
+    rgb(20 24 34 / 0.45) 11px,
+    rgb(20 24 34 / 0.3) 12.5px,
+    rgb(46 46 50 / 0.6) 15px,
+    rgb(46 46 50 / 0.6) 26px,
+    rgb(46 46 50 / 0) 30px
+  );
+}
+
+.v-wmpbar button {
+  position: absolute;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.v-wmpbar button svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.v-wmpbar button:focus-visible {
+  outline: 1px dotted #cfe3f5;
+  outline-offset: 1px;
+}
+
+/* A chrome-less glyph: embossed white, a blue halo on hover or while open.
+   Its SVG paints .s strokes, .g fills and .e edges in currentColor. */
+.v-wmpglyph {
+  top: 26px;
+  width: 28px;
+  height: 26px;
+  border-radius: 5px;
+  color: #f3f5f8;
+}
+
+.v-wmpglyph svg {
+  filter: drop-shadow(0 1px 0.6px rgb(0 0 0 / 0.85));
+}
+
+.v-wmpglyph .g {
+  fill: currentColor;
+}
+
+.v-wmpglyph .s {
+  fill: none;
+  stroke: currentColor;
+}
+
+.v-wmpglyph .e {
+  stroke: currentColor;
+}
+
+.v-wmpglyph:hover:not(:disabled) svg,
+.v-wmpglyph[aria-expanded='true'] svg {
+  filter: drop-shadow(0 1px 0.6px rgb(0 0 0 / 0.85)) drop-shadow(0 0 3px rgb(90 170 255 / 0.95)) drop-shadow(0 0 6px rgb(60 140 255 / 0.6));
+}
+
+.v-wmpglyph:active:not(:disabled) svg {
+  transform: translateY(0.5px);
+  filter: drop-shadow(0 0 3px rgb(60 140 255 / 0.85));
+}
+
+.v-wmpglyph:active:not(:disabled) {
+  color: #c9d6ea;
+}
+
+.v-wmpglyph:disabled {
+  cursor: default;
+}
+
+.v-wmpglyph:disabled svg {
+  opacity: 0.35;
+}
+
+/* The transport: the capsule, its Previous / Next lobes, the orb over the middle. */
+.v-wmptrans {
+  position: absolute;
+  top: 0;
+  width: 215px;
+  height: 75px;
+}
+
+.v-wmptrans__caps {
+  position: absolute;
+  left: 0;
+  top: 21px;
+  width: 215px;
+  height: 37px;
+  border-radius: 12px;
+  box-shadow: 0 0 0 0.5px rgb(20 24 36 / 0.35);
+  background: linear-gradient(
+    rgb(73 84 108) 0,
+    rgb(97 111 137) 1px,
+    rgb(130 145 173) 2px,
+    rgb(143 160 190) 3px,
+    rgb(139 156 187) 4px,
+    rgb(123 143 175) 5px,
+    rgb(99 119 152) 7px,
+    rgb(88 105 138) 9px,
+    rgb(82 96 128) 11px,
+    rgb(79 90 116) 13px,
+    rgb(76 82 105) 15px,
+    rgb(66 72 95) 16px,
+    rgb(34 39 61) 17px,
+    rgb(12 14 26) 18px,
+    rgb(3 3 7) 19px,
+    rgb(10 9 14) 23px,
+    rgb(6 6 7) 27px,
+    rgb(15 15 16) 32px,
+    rgb(20 20 23) 33.5px,
+    rgb(52 51 56) 35.5px,
+    rgb(27 26 31) 36.5px,
+    rgb(12 11 16 / 0) 37px
+  );
+}
+
+.v-wmptrans__caps::after {
+  inset: 1px;
+  padding: 1px;
+  border-radius: 11px;
+  background: linear-gradient(
+    rgb(170 180 215 / 0) 0,
+    rgb(170 180 215 / 0) 12%,
+    rgb(170 180 215 / 0.5) 22%,
+    rgb(150 158 185 / 0.4) 45%,
+    rgb(110 110 122 / 0.45) 55%,
+    rgb(110 110 122 / 0.4) 85%,
+    rgb(110 110 122 / 0) 100%
+  );
+}
+
+.v-wmplobe {
+  top: 21px;
+  width: 70px;
+  height: 37px;
+  border-radius: 12px;
+}
+
+.v-wmplobe--prev {
+  left: 0;
+}
+
+.v-wmplobe--next {
+  left: 145px;
+}
+
+.v-wmplobe .gf {
+  fill: url(#v-wmp-lobe-dark);
+}
+
+.v-wmplobe svg {
+  filter: drop-shadow(0 1px 0.5px rgb(0 0 0 / 0.6));
+}
+
+.v-wmplobe:hover:not(:disabled) {
+  background: radial-gradient(ellipse 60% 70% at 50% 55%, rgb(80 160 255 / 0.35), rgb(80 160 255 / 0));
+}
+
+.v-wmplobe:hover:not(:disabled) svg {
+  filter: drop-shadow(0 0 2px rgb(120 190 255 / 0.9));
+}
+
+.v-wmplobe:hover:not(:disabled) .gf {
+  fill: url(#v-wmp-lobe-hot-dark);
+}
+
+.v-wmplobe:active:not(:disabled) {
+  background: radial-gradient(ellipse 60% 70% at 50% 55%, rgb(30 90 200 / 0.45), rgb(30 90 200 / 0));
+}
+
+.v-wmplobe:active:not(:disabled) svg {
+  transform: translateY(0.5px);
+}
+
+.v-wmplobe:disabled {
+  cursor: default;
+}
+
+.v-wmplobe:disabled svg {
+  opacity: 0.35;
+}
+
+/* The play orb: a dark glass socket and the blue ball inside it. */
+.v-wmporb {
+  left: 72.5px;
+  top: 4.5px;
+  z-index: 1;
+  width: 70px;
+  height: 70px;
+  border-radius: 50%;
+  background: linear-gradient(
+    rgb(60 68 94) 0,
+    rgb(74 83 114) 6%,
+    rgb(78 88 124) 11%,
+    rgb(62 74 100) 20%,
+    rgb(56 70 105) 30%,
+    rgb(50 64 104) 38%,
+    rgb(24 34 80) 46%,
+    rgb(15 25 65) 60%,
+    rgb(8 18 50) 80%,
+    rgb(4 12 32) 100%
+  ) !important;
+  box-shadow:
+    inset 0 0 0 1.5px rgb(34 40 56 / 0.8),
+    0 0 0 0.5px rgb(30 34 44 / 0.6);
+  transition: box-shadow 0.15s;
+}
+
+.v-wmporb::after {
+  inset: -1.5px;
+  padding: 1.5px;
+  border-radius: 50%;
+  background: linear-gradient(rgb(0 0 0 / 0) 0, rgb(0 0 0 / 0) 45%, rgb(120 126 136 / 0.25) 60%, rgb(120 126 136 / 0.38) 100%);
+}
+
+.v-wmporb__ball {
+  position: absolute;
+  left: 5px;
+  top: 5px;
+  width: 60px;
+  height: 60px;
+  overflow: hidden;
+  border-radius: 50%;
+  background:
+    radial-gradient(
+      ellipse 80% 46% at 50% 100%,
+      rgb(156 240 255) 0,
+      rgb(156 240 255) 9%,
+      rgb(114 233 255) 18%,
+      rgb(88 213 247) 27%,
+      rgb(51 196 244) 36%,
+      rgb(36 178 244) 44%,
+      rgb(23 154 248) 51%,
+      rgb(20 130 245) 58%,
+      rgb(13 103 218) 66%,
+      rgb(5 70 180 / 0.6) 80%,
+      rgb(0 40 170 / 0) 100%
+    ),
+    linear-gradient(rgb(0 27 154) 46%, rgb(0 30 165) 70%, rgb(0 40 178) 100%);
+  box-shadow:
+    0 1.5px 1px 0.5px rgb(4 14 46 / 0.7),
+    inset 0 -2px 2px -0.5px rgb(90 150 240 / 0.5),
+    inset 0 0 2px 1px rgb(0 0 60 / 0.35);
+}
+
+.v-wmporb__ball::before,
+.v-wmporb__ball::after {
+  content: '';
+  position: absolute;
+  left: 1.5px;
+  right: 1.5px;
+  top: 1px;
+  height: 27.5px;
+}
+
+.v-wmporb__ball::before {
+  border-radius: 50% 50% 6px 6px / 100% 100% 3px 3px;
+  background: radial-gradient(
+    ellipse 28.5px 26.5px at 50% 100%,
+    rgb(40 70 196) 0,
+    rgb(56 88 206) 35%,
+    rgb(70 100 208) 50%,
+    rgb(80 104 205) 60%,
+    rgb(100 122 206) 71%,
+    rgb(116 136 210) 81%,
+    rgb(126 146 214) 90%,
+    rgb(132 152 218) 96%,
+    rgb(120 140 210) 100%
+  );
+  -webkit-mask: linear-gradient(#000 calc(100% - 2.5px), rgb(0 0 0 / 0.3));
+  mask: linear-gradient(#000 calc(100% - 2.5px), rgb(0 0 0 / 0.3));
+}
+
+.v-wmporb__ball::after {
+  border-radius: 50% 50% 3px 3px / 100% 100% 3px 3px;
+  background: radial-gradient(
+    ellipse 28.5px 26.5px at 50% 100%,
+    rgb(150 164 224 / 0) 72%,
+    rgb(150 164 224 / 0.55) 84%,
+    rgb(189 200 242 / 0.95) 94%,
+    rgb(199 211 250) 98%,
+    rgb(160 175 235 / 0.9) 100%
+  );
+  -webkit-mask: linear-gradient(#000 0, #000 25%, transparent 65%);
+  mask: linear-gradient(#000 0, #000 25%, transparent 65%);
+}
+
+.v-wmporb svg {
+  filter: drop-shadow(0 0.5px 0.6px rgb(0 20 80 / 0.55));
+}
+
+.v-wmporb:hover:not(:disabled) {
+  box-shadow:
+    inset 0 0 0 1.5px rgb(34 40 56 / 0.8),
+    0 0 0 0.5px rgb(30 34 44 / 0.6),
+    0 0 7px 2px rgb(60 150 255 / 0.8);
+}
+
+.v-wmporb:hover:not(:disabled) .v-wmporb__ball {
+  filter: brightness(1.16) saturate(1.1);
+}
+
+.v-wmporb:active:not(:disabled) .v-wmporb__ball {
+  filter: brightness(0.8) saturate(1.1);
+}
+
+.v-wmporb:active:not(:disabled) svg {
+  transform: translateY(0.5px);
+}
+
+.v-wmporb:disabled {
+  cursor: default;
+}
+
+.v-wmporb:disabled .v-wmporb__ball {
+  filter: saturate(0.4) brightness(0.7);
+}
+
+/* The light skin (ImageViewer): silver-blue glass, a light pill groove,
+   dark-slate glyphs with a white emboss, a silver capsule, the same blue orb
+   in a blue-grey ring, etched separators. */
+.v-light .v-wmpbar {
+  border-color: #8b9aab;
+  background: linear-gradient(
+    #a3b3c4 0 1px,
+    #fff 1px 2px,
+    #f7fafd 2px,
+    #eff4f9 10px,
+    #e8eef5 20px,
+    #e1e8f0 30px,
+    #dbe3ec 38px,
+    #fff 38px 39px,
+    #cdd8e4 39px,
+    #d2dce7 44px,
+    #d9e2ec 60px,
+    #e1e8f0 72px,
+    #e8eef4 75px
+  );
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.35);
+}
+
+.v-light .v-wmpbar__pill::before {
+  background: linear-gradient(
+    rgb(64 84 110 / 0.5) 0,
+    rgb(64 84 110 / 0.4) 40%,
+    rgb(64 84 110 / 0.12) 50%,
+    rgb(255 255 255 / 0.55) 60%,
+    rgb(255 255 255 / 0.95) 85%,
+    #fff 100%
+  );
+}
+
+.v-light .v-wmpbar__pill::after {
+  content: '';
+  position: absolute;
+  inset: 1.5px;
+  border-radius: 21.75px;
+  box-shadow: inset 0 1px 1px rgb(64 84 110 / 0.12);
+}
+
+.v-light .v-wmpbar__sep {
+  width: 2px;
+  background: linear-gradient(90deg, rgb(70 90 115 / 0.42) 0 1px, rgb(255 255 255 / 0.95) 1px 2px);
+  -webkit-mask: linear-gradient(transparent, #000 5px, #000 25px, transparent 30px);
+  mask: linear-gradient(transparent, #000 5px, #000 25px, transparent 30px);
+}
+
+.v-light .v-wmpbar button:focus-visible {
+  outline-color: #1e2f40;
+}
+
+.v-light .v-wmpglyph {
+  color: #2b3a4a;
+}
+
+.v-light .v-wmpglyph svg {
+  filter: drop-shadow(0 1px 0 rgb(255 255 255 / 0.95));
+}
+
+.v-light .v-wmpglyph:hover:not(:disabled),
+.v-light .v-wmpglyph[aria-expanded='true'] {
+  color: #1d3f66;
+}
+
+.v-light .v-wmpglyph:hover:not(:disabled) svg,
+.v-light .v-wmpglyph[aria-expanded='true'] svg {
+  filter: drop-shadow(0 1px 0 rgb(255 255 255 / 0.95)) drop-shadow(0 0 2.5px rgb(40 140 255 / 0.9)) drop-shadow(0 0 5px rgb(60 150 255 / 0.55));
+}
+
+.v-light .v-wmpglyph:active:not(:disabled) {
+  color: #141d27;
+}
+
+.v-light .v-wmpglyph:active:not(:disabled) svg {
+  filter: drop-shadow(0 1px 0 rgb(255 255 255 / 0.7)) drop-shadow(0 0 3px rgb(30 110 230 / 0.75));
+}
+
+.v-light .v-wmptrans__caps {
+  box-shadow:
+    0 0 0 1px rgb(98 118 145 / 0.62),
+    0 1px 0 1px rgb(255 255 255 / 0.75);
+  background: linear-gradient(#fdfeff 0, #f6f9fc 3px, #eef3f8 9px, #e6edf4 15px, #e1e8f0 17px, #c8d3df 18px, #cbd6e2 22px, #d3dde7 28px, #dee6ee 33px, #e8eef4 37px);
+}
+
+.v-light .v-wmptrans__caps::after {
+  background: linear-gradient(
+    #fff 0,
+    rgb(255 255 255 / 0.85) 30%,
+    rgb(255 255 255 / 0.35) 48%,
+    rgb(255 255 255 / 0.2) 55%,
+    rgb(255 255 255 / 0.6) 85%,
+    rgb(255 255 255 / 0.9) 100%
+  );
+}
+
+.v-light .v-wmplobe .gf {
+  fill: url(#v-wmp-lobe-light);
+}
+
+.v-light .v-wmplobe svg {
+  filter: drop-shadow(0 1px 0 rgb(255 255 255 / 0.95));
+}
+
+.v-light .v-wmplobe:hover:not(:disabled) {
+  background: radial-gradient(ellipse 60% 70% at 50% 55%, rgb(70 155 255 / 0.3), rgb(70 155 255 / 0));
+}
+
+.v-light .v-wmplobe:hover:not(:disabled) svg {
+  filter: drop-shadow(0 1px 0 rgb(255 255 255 / 0.95)) drop-shadow(0 0 2px rgb(60 150 255 / 0.85));
+}
+
+.v-light .v-wmplobe:hover:not(:disabled) .gf {
+  fill: url(#v-wmp-lobe-hot-light);
+}
+
+.v-light .v-wmplobe:active:not(:disabled) {
+  background: radial-gradient(ellipse 60% 70% at 50% 55%, rgb(30 90 200 / 0.32), rgb(30 90 200 / 0));
+}
+
+.v-light .v-wmplobe:active:not(:disabled) .gf {
+  fill: url(#v-wmp-lobe-down-light);
+}
+
+.v-light .v-wmplobe:disabled svg {
+  opacity: 0.38;
+  filter: none;
+}
+
+.v-light .v-wmporb {
+  background: linear-gradient(
+    rgb(150 164 186) 0,
+    rgb(168 181 201) 8%,
+    rgb(176 189 208) 16%,
+    rgb(160 175 197) 28%,
+    rgb(140 157 182) 40%,
+    rgb(120 139 168) 52%,
+    rgb(108 128 158) 66%,
+    rgb(118 137 166) 82%,
+    rgb(150 166 190) 100%
+  ) !important;
+  box-shadow:
+    inset 0 0 0 1px rgb(86 104 132 / 0.85),
+    0 0 0 0.5px rgb(86 104 132 / 0.5);
+}
+
+.v-light .v-wmporb::after {
+  background: linear-gradient(rgb(255 255 255 / 0) 0, rgb(255 255 255 / 0) 45%, rgb(255 255 255 / 0.6) 62%, rgb(255 255 255 / 0.95) 100%);
+}
+
+.v-light .v-wmporb:hover:not(:disabled) {
+  box-shadow:
+    inset 0 0 0 1px rgb(86 104 132 / 0.85),
+    0 0 0 0.5px rgb(86 104 132 / 0.5),
+    0 0 7px 2px rgb(60 150 255 / 0.75);
 }
 
 /* ═══════════════════════════════════════════════════ Reduced motion ══ */
