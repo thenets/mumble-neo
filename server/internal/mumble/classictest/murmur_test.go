@@ -144,6 +144,7 @@ var (
 // TestMurmurInterop: for each UDP format, and for a legacy and a protobuf
 // client talking to each other through murmur's re-encoding.
 func TestMurmurInterop(t *testing.T) {
+	t.Parallel() // alongside TestMurmurResync: each run has its own murmur
 	bin := murmurBinary(t)
 	soak := soakDuration(t)
 	for _, tc := range []struct {
