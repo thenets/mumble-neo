@@ -74,7 +74,7 @@ interface SectionInfo {
 
 const SECTIONS: readonly SectionInfo[] = [
   { id: 'profile', label: 'Profile', instruction: 'Choose who you are when you join', sub: 'Your name, your picture, and the server the sign-in screen starts with.' },
-  { id: 'voice', label: 'Voice', instruction: 'Choose how your voice is sent', sub: 'Changes apply right away. Voice is Opus, 20 ms frames.' },
+  { id: 'voice', label: 'Voice', instruction: 'Choose how your voice is sent and heard', sub: 'Changes apply right away and are saved to this browser.' },
   { id: 'playback', label: 'Playback', instruction: 'Choose how you hear everyone else', sub: 'Where voices come out, and how they are placed around you.' },
   { id: 'shortcuts', label: 'Shortcuts', instruction: 'Keys that work anywhere in the app', sub: 'Except while you type in a field.' },
   { id: 'text', label: 'Text & chat', instruction: 'Choose how messages behave', sub: 'Sending, sounds and how the chat is laid out.' },

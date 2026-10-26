@@ -170,13 +170,13 @@
   background: none;
   color: var(--v-link);
   font: inherit;
+  text-decoration: underline;
   text-align: left;
   cursor: pointer;
 }
 
 .set-link:hover {
   color: var(--v-link-hover);
-  text-decoration: underline;
 }
 
 /* The narrow window's replacement for the task pane. */
