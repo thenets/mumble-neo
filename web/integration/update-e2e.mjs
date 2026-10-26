@@ -28,7 +28,7 @@
  * Needs run.sh's server control (E2E_SERVER_CTL) and the web toolchain.
  * Usage: E2E_TARGET=update-e2e.mjs web/integration/run.sh   (make e2e-update)
  */
-import { spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, extname, join } from 'node:path'
@@ -40,13 +40,18 @@ const TOKEN = process.env.E2E_ADMIN_TOKEN ?? ''
 const WEB = join(dirname(fileURLToPath(import.meta.url)), '..')
 const UPDATED = 'Updated to the latest version'
 
-function build(tag, outDir) {
-  const r = spawnSync(join(WEB, 'node_modules/.bin/vite'), ['build', '--outDir', outDir, '--emptyOutDir', '--logLevel', 'error'], {
+/** vite build into `outDir` with VITE_UI_TAG=tag; resolves with the build id. */
+async function build(tag, outDir) {
+  const child = spawn(join(WEB, 'node_modules/.bin/vite'), ['build', '--outDir', outDir, '--emptyOutDir', '--logLevel', 'error'], {
     cwd: WEB,
     env: { ...process.env, VITE_UI_TAG: tag },
     stdio: ['ignore', 'inherit', 'inherit'],
   })
-  if (r.status !== 0) throw new Error(`vite build (${tag}) failed`)
+  const status = await new Promise((resolve, reject) => {
+    child.on('error', reject)
+    child.on('close', resolve)
+  })
+  if (status !== 0) throw new Error(`vite build (${tag}) failed`)
   return JSON.parse(readFileSync(join(outDir, 'ui-build.json'), 'utf8')).id
 }
 
@@ -64,9 +69,8 @@ async function main() {
   const distA = join(dir, 'a')
   const distB = join(dir, 'b')
   try {
-    console.log('  building the client twice (A and B)')
-    const idA = build('a', distA)
-    const idB = build('b', distB)
+    console.log('  building the client twice (A and B), side by side')
+    const [idA, idB] = await Promise.all([build('a', distA), build('b', distB)])
     h.check('the two builds have different ids', idA !== idB, `A=${idA} B=${idB}`)
 
     const serverUi = async () => {
