@@ -2,18 +2,17 @@
 // description (Markdown subset; long text goes up as a description blob),
 // position, max users, temporary (create only), parent (edit), delete.
 
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Perm, ROOT_CHANNEL, type ChannelId } from '../../contracts/domain'
 import { Modal } from '../Modal'
-import { toast, toastError, toastResult } from '../Toast'
+import { toastResult } from '../Toast'
+import { createChannel, DEFAULT_INLINE, updateChannel, useChannelDescription } from './channelOps'
 import { useEngine } from './engineContext'
 import { MarkdownEditor } from './MarkdownEditor'
 import { errorContext } from './resultText'
 import { useCan, useServerState } from './serverState'
 import { Select } from '../../vista'
-import { Field, Notice, Switch, channelPath, channelTree, indent, selectProps, useBusy, utf8Length } from './ui'
-
-const DEFAULT_INLINE = 128
+import { Field, Notice, Switch, channelPath, channelTree, indent, selectProps, useBusy } from './ui'
 
 export function ChannelEditDialog({ channelId, parent, onClose }: { channelId?: ChannelId; parent?: ChannelId; onClose: () => void }) {
   const engine = useEngine()
@@ -27,9 +26,11 @@ export function ChannelEditDialog({ channelId, parent, onClose }: { channelId?: 
   const canMakeTemp = useCan(editing ? undefined : parentId, Perm.MakeTempChannel)
 
   const [name, setName] = useState(existing?.name ?? '')
-  const [description, setDescription] = useState(existing?.description ?? '')
-  const [origDesc, setOrigDesc] = useState(existing?.description ?? '')
-  const [descLoaded, setDescLoaded] = useState(!existing?.descriptionHash || existing.description !== undefined)
+  // The description may live in a blob: the editor starts once it is known.
+  const loadedDesc = useChannelDescription(engine, existing)
+  const descLoaded = !editing || loadedDesc.loaded
+  const [description, setDescription] = useState<string | null>(null)
+  const shownDesc = description ?? (editing ? loadedDesc.text : '')
   const [position, setPosition] = useState(String(existing?.position ?? 0))
   const [maxUsers, setMaxUsers] = useState(String(existing?.maxUsers ?? 0))
   const [temporary, setTemporary] = useState(false)
@@ -37,29 +38,6 @@ export function ChannelEditDialog({ channelId, parent, onClose }: { channelId?: 
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [nameError, setNameError] = useState<string>()
   const [busy, run] = useBusy()
-
-  // Long descriptions live in a blob; fetch it once.
-  useEffect(() => {
-    if (descLoaded || !existing?.descriptionHash) return
-    let live = true
-    engine
-      .fetchBlob(existing.descriptionHash)
-      .then((b) => b.text())
-      .then((t) => {
-        if (live) {
-          setDescription(t)
-          setOrigDesc(t)
-          setDescLoaded(true)
-        }
-      })
-      .catch((e) => {
-        if (live) setDescLoaded(true)
-        toastError(e, 'Loading the description')
-      })
-    return () => {
-      live = false
-    }
-  }, [engine, existing?.descriptionHash, descLoaded])
 
   // Possible parents: anything but the channel itself and its descendants.
   const parents = useMemo(() => {
@@ -93,53 +71,21 @@ export function ChannelEditDialog({ channelId, parent, onClose }: { channelId?: 
         return
       }
       setNameError(undefined)
-      const pos = Number.parseInt(position, 10) || 0
-      const max = Math.max(0, Number.parseInt(maxUsers, 10) || 0)
-      const desc = description.trim() ? description : ''
-      const long = utf8Length(desc) > inlineMax
-      let id: ChannelId
+      const fields = { name: n, position: Number.parseInt(position, 10) || 0, maxUsers: Math.max(0, Number.parseInt(maxUsers, 10) || 0) }
       if (!editing) {
-        const r = await engine.send({
-          type: 'channelCreate',
-          parent: parentId,
-          name: n,
-          ...(desc && !long ? { description: desc } : {}),
-          position: pos,
-          temporary,
-          maxUsers: max,
-        })
-        if (!toastResult(r, 'Creating the channel', { ctx })) return
-        id = r.value.channel
-      } else {
-        id = channelId!
-        const cur = existing!
-        const patch: { name?: string; description?: string; position?: number; maxUsers?: number; parent?: ChannelId } = {}
-        if (n !== cur.name) patch.name = n
-        if (pos !== cur.position) patch.position = pos
-        if (max !== cur.maxUsers) patch.maxUsers = max
-        if (newParent !== cur.parent && !isRoot) patch.parent = newParent
-        const descChanged = descLoaded && desc !== (origDesc.trim() ? origDesc : '')
-        if (descChanged && !long) patch.description = desc
-        if (Object.keys(patch).length) {
-          const r = await engine.send({ type: 'channelUpdate', channel: id, ...patch })
-          if (!toastResult(r, 'Saving the channel', { ctx })) return
-        }
-        if (!(descChanged && long)) {
-          toast(`Saved #${n}.`, { kind: 'success' })
-          onClose()
-          return
-        }
+        if ((await createChannel(engine, ctx, parentId, { ...fields, description: shownDesc, temporary }, inlineMax)) !== null) onClose()
+        return
       }
-      if (desc && long) {
-        try {
-          await engine.putBlob('description', new TextEncoder().encode(desc), 'text/markdown', id)
-        } catch (e) {
-          toastError(e, 'Uploading the description')
-          if (editing) return
-        }
-      }
-      toast(editing ? `Saved #${n}.` : `Created #${n}.`, { kind: 'success' })
-      onClose()
+      // Send the description only when it was loaded and edited.
+      const descChanged = descLoaded && description !== null && description.trim() !== loadedDesc.text.trim()
+      const ok = await updateChannel(
+        engine,
+        ctx,
+        existing!,
+        { ...fields, ...(descChanged ? { description: description! } : {}), ...(!isRoot ? { parent: newParent } : {}) },
+        inlineMax,
+      )
+      if (ok) onClose()
     })
 
   const remove = () =>
@@ -211,7 +157,7 @@ export function ChannelEditDialog({ channelId, parent, onClose }: { channelId?: 
         </Field>
         <MarkdownEditor
           label="Description"
-          value={description}
+          value={shownDesc}
           onChange={setDescription}
           disabled={!descLoaded || missing}
           placeholder={descLoaded ? 'What is this channel for?' : 'Loading…'}

@@ -6,9 +6,10 @@ import { Perm, type RegisteredUser, type UserId } from '../../contracts/domain'
 import { Modal } from '../Modal'
 import { toastResult } from '../Toast'
 import { useEngine } from './engineContext'
+import { loadRegisteredUsers, renameRegistration, unregister } from './registryOps'
 import { describeError, errorContext } from './resultText'
 import { useCan, useServerState } from './serverState'
-import { Notice, channelPath, formatAgo, rememberUserNames, useBusy } from './ui'
+import { Notice, channelPath, formatAgo, useBusy } from './ui'
 
 export function RegisteredUsersDialog({ onClose }: { onClose: () => void }) {
   const engine = useEngine()
@@ -20,11 +21,10 @@ export function RegisteredUsersDialog({ onClose }: { onClose: () => void }) {
   const [open, setOpen] = useState<UserId | null>(null)
 
   const load = async () => {
-    const r = await engine.send({ type: 'userListGet' })
-    if (!r.ok) return setLoadError(describeError(r.error, 'Loading registered users'))
+    const r = await loadRegisteredUsers(engine)
+    if ('error' in r) return setLoadError(r.error)
     setLoadError(undefined)
-    rememberUserNames(engine, r.value.map((u) => [u.userId, u.name]))
-    setUsers([...r.value].sort((a, b) => a.name.localeCompare(b.name)))
+    setUsers(r.users)
   }
 
   useEffect(() => {
@@ -106,9 +106,7 @@ function UserRow({
     run(async () => {
       const n = name.trim()
       if (!n || n === user.name) return setRenaming(false)
-      const r = await engine.send({ type: 'userListUpdate', userId: user.userId, name: n })
-      if (toastResult(r, 'Renaming', { ctx, success: `Renamed to ${n}.` })) {
-        rememberUserNames(engine, [[user.userId, n]])
+      if (await renameRegistration(engine, user, n, ctx)) {
         onChanged({ ...user, name: n })
         setRenaming(false)
       }
@@ -116,8 +114,7 @@ function UserRow({
 
   const remove = () =>
     run(async () => {
-      const r = await engine.send({ type: 'userListUpdate', userId: user.userId, remove: true })
-      if (toastResult(r, 'Removing the registration', { ctx, success: `Unregistered ${user.name}.` })) onChanged(null)
+      if (await unregister(engine, user, ctx)) onChanged(null)
     })
 
   const keysId = `keys-${user.userId}`

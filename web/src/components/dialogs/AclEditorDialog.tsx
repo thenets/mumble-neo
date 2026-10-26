@@ -7,14 +7,12 @@ import { useEffect, useId, useMemo, useState } from 'react'
 import type { AclEntry, AclState, ChannelId, Group, UserId } from '../../contracts/domain'
 import { Perm, ROOT_CHANNEL } from '../../contracts/domain'
 import { Modal } from '../Modal'
-import { toastResult } from '../Toast'
 import {
   addEntry,
   addGroup,
   addMember,
   bitState,
   describeGroupExpr,
-  draftFromState,
   effectiveMembers,
   isDirty,
   isValidGroupExpr,
@@ -25,14 +23,14 @@ import {
   removeMember,
   setBit,
   setGroupFlags,
-  toAclSet,
   updateEntry,
   type AclDraft,
   type BitState,
 } from './aclModel'
+import { saveAcl, useAcl } from './aclOps'
 import { useEngine } from './engineContext'
 import { PERMISSIONS } from './permissions'
-import { describeError, errorContext } from './resultText'
+import { errorContext } from './resultText'
 import { useCan, useServerState } from './serverState'
 import { Field, Notice, Switch, Tabs, channelPath, lookupUserIds, tabPanelProps, useBusy, useUserNames } from './ui'
 
@@ -43,29 +41,10 @@ export function AclEditorDialog({ channelId, onClose }: { channelId: ChannelId; 
   const s = useServerState()
   const ch = s.channels.get(channelId)
   const canWrite = useCan(channelId, Perm.Write)
-  const [original, setOriginal] = useState<AclState | null>(null)
-  const [draft, setDraft] = useState<AclDraft | null>(null)
-  const [loadError, setLoadError] = useState<string>()
+  const { original, draft, setDraft, loadError } = useAcl(channelId, errorContext(s))
   const [tab, setTab] = useState<Tab>('acl')
   const [busy, run] = useBusy()
   const idBase = useId()
-
-  useEffect(() => {
-    let live = true
-    void engine.send({ type: 'aclGet', channel: channelId }).then((r) => {
-      if (!live) return
-      if (!r.ok) {
-        setLoadError(describeError(r.error, 'Loading the ACL', errorContext(s)))
-        return
-      }
-      setOriginal(r.value)
-      setDraft(draftFromState(r.value))
-    })
-    return () => {
-      live = false
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [engine, channelId])
 
   const names = useUserNames(draft ? referencedUserIds(draft) : [])
   const readOnly = canWrite === false
@@ -74,8 +53,7 @@ export function AclEditorDialog({ channelId, onClose }: { channelId: ChannelId; 
   const save = () =>
     run(async () => {
       if (!draft) return
-      const r = await engine.send(toAclSet(draft))
-      if (toastResult(r, 'Saving the ACL', { ctx: errorContext(s), success: `Saved the ACL of #${ch?.name ?? channelId}.` })) onClose()
+      if (await saveAcl(engine, draft, errorContext(s), `Saved the ACL of #${ch?.name ?? channelId}.`)) onClose()
     })
 
   return (

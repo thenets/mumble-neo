@@ -3,6 +3,7 @@ import type { Ban } from '../../contracts/domain'
 import {
   EMPTY_BAN_DRAFT,
   banExpiry,
+  banFromTarget,
   banFromDraft,
   draftFromBan,
   durationLabel,
@@ -12,6 +13,7 @@ import {
   ipFamily,
   isExpired,
   parseAddressMask,
+  parseFingerprint,
   pruneExpired,
   removeBan,
   upsertBan,
@@ -107,5 +109,35 @@ describe('list edits', () => {
     expect(filterBans(list, 'B')).toEqual([1])
     expect(filterBans(list, '203.0')).toEqual([0, 1])
     expect(filterBans(list, 'cdcd')).toEqual([2])
+  })
+})
+
+describe('one-field ban targets', () => {
+  const FP = 'ab'.repeat(32)
+  const people = [{ name: 'Griefer42', fingerprint: FP.toUpperCase() }, { name: 'nokey' }]
+
+  it('reads an address with or without a mask', () => {
+    expect(banFromTarget(' 203.0.113.0/24 ', people, ' spam ', 86_400, NOW)).toEqual({
+      ban: { name: '', reason: 'spam', start: NOW, durationS: 86_400, address: '203.0.113.0', maskBits: 24 },
+    })
+    expect(banFromTarget('2001:db8::1', people, '', 0, NOW)).toMatchObject({ ban: { address: '2001:db8::1', maskBits: 128 } })
+  })
+
+  it('reads a fingerprint, colons or not', () => {
+    expect(parseFingerprint(FP.toUpperCase().match(/../g)!.join(':'))).toBe(FP)
+    expect(parseFingerprint('abc')).toBeNull()
+    expect(banFromTarget(FP, people, '', 3600, NOW)).toEqual({ ban: { name: '', reason: '', start: NOW, durationS: 3600, maskBits: 0, fingerprint: FP } })
+  })
+
+  it('a connected person’s name bans their key, under their name', () => {
+    expect(banFromTarget('griefer42', people, 'mic spam', 0, NOW)).toEqual({
+      ban: { name: 'Griefer42', reason: 'mic spam', start: NOW, durationS: 0, maskBits: 0, fingerprint: FP },
+    })
+  })
+
+  it('says why it cannot ban', () => {
+    expect(banFromTarget('  ', people, '', 0, NOW)).toEqual({ error: expect.stringMatching(/Enter/) })
+    expect(banFromTarget('nokey', people, '', 0, NOW)).toEqual({ error: expect.stringMatching(/Nobody connected/) })
+    expect(banFromTarget('300.1.1.1', people, '', 0, NOW)).toEqual({ error: expect.stringMatching(/Not a valid address/) })
   })
 })
