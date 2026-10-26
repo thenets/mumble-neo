@@ -183,9 +183,10 @@ The browser suites (Playwright, Chromium) need `make server` first and
 `web/node_modules` installed; each starts its own server on a free port with a
 fresh data directory (`web/integration/run.sh`). Ports come from
 `scripts/free-port.sh` (20000-32767, below the kernel's ephemeral range), so
-suites can run side by side; `relay` is the exception: its Caddy container
-changes the host's network under every Chromium, so `make gate` runs it with
-no other browser suite beside it.
+suites can run side by side. Two are exceptions that `make gate` runs with no
+other browser suite beside them: `relay` (its Caddy container changes the
+host's network under every Chromium) and `screenshare` (it asserts on video
+frame pacing). A failed `screenshare` gets one more try alone at the end.
 
 The integration suite (`server/test/integration`) checks byte-exact voice
 routing with synthetic "probe" frames for every path (normal, linked,

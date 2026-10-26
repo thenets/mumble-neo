@@ -11,24 +11,25 @@
 # free port with a mktemp data directory; the labs get their Vite port from
 # scripts/free-port.sh. The server binary is built once here and only read.
 #
-# Two suites cannot share the machine freely (the Go tests and vitest can
-# always run beside them):
-#   relay        GATE_SERIAL: no other browser suite beside it. It starts and
-#                stops a Caddy container, and a docker bridge coming or going
-#                changes the host's network under every Chromium on it
-#                (ERR_NETWORK_CHANGED, dropped sessions).
-#   screenshare  GATE_PACED: no e2e suite and at most GATE_PACED_LABS lab
-#                beside it. It asserts on video pacing (frames drawn every
-#                ~33 ms, a send clock within 4 ms), which five other suites'
-#                Chromiums break; one lab page beside it does not.
+# Two suites run with no other browser suite beside them (GATE_SERIAL; the Go
+# tests and vitest still can):
+#   relay        starts and stops a Caddy container, and a docker bridge
+#                coming or going changes the host's network under every
+#                Chromium on it (ERR_NETWORK_CHANGED, dropped sessions);
+#   screenshare  asserts on video pacing (frames drawn every ~33 ms, a send
+#                clock within 4 ms): it missed in 4 of 5 runs with only one
+#                lab page beside it, 1 of 5 alone.
 #
 # Knobs (environment):
 #   JOBS          suites at once (default 6; JOBS=1 is the old sequential gate)
 #   GATE_BUILD    0 skips `make server` (the binary and web/dist must exist)
 #   GATE_TIMEOUT  seconds before a suite is killed and failed (default 900)
-#   GATE_SERIAL   suites with no other browser suite beside them (default relay)
-#   GATE_PACED    suites with only GATE_PACED_LABS (1) labs beside them
-#                 (default screenshare)
+#   GATE_SERIAL   suites with no other browser suite beside them, run first
+#                 in this order (default "relay screenshare")
+#   GATE_RETRY    suites that, when they fail, run once more alone at the end;
+#                 a pass there shows as "retry" in the summary, a second
+#                 failure fails the gate (default screenshare: its pacing
+#                 checks miss now and then on any busy machine, even alone)
 #   GATE_QUIET    1: no live output, only start/finish lines and the summary
 #   GATE_LOGS     where the per-suite logs go (default .gate/logs/<time>,
 #                 with .gate/logs/latest pointing at the last run)
@@ -42,9 +43,8 @@ cd "$root"
 JOBS="${JOBS:-6}"
 GATE_BUILD="${GATE_BUILD:-1}"
 GATE_TIMEOUT="${GATE_TIMEOUT:-900}"
-GATE_SERIAL="${GATE_SERIAL-relay}"
-GATE_PACED="${GATE_PACED-screenshare}"
-GATE_PACED_LABS="${GATE_PACED_LABS:-1}"
+GATE_SERIAL="${GATE_SERIAL-relay screenshare}"
+GATE_RETRY="${GATE_RETRY-screenshare}"
 GATE_QUIET="${GATE_QUIET:-0}"
 [[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "JOBS must be a positive number" >&2; exit 2; }
 
@@ -77,7 +77,7 @@ lab avatar-ui AVATAR_UI_PORT
 # Not in the default gate; ask for them by name.
 add integration extra 'cd server && go test -count=1 ./test/integration/...'
 
-# Launch order: GATE_SERIAL, then GATE_PACED (relay leads, so the Go tests
+# Launch order: GATE_SERIAL in its order (relay leads, so the Go tests
 # and vitest, which start beside it, have finished compiling by the time
 # screenshare measures frame pacing); then longest first, so no long suite is
 # left running alone at the end. Seconds each took alone on the dev
@@ -91,7 +91,7 @@ declare -A EST=(
 )
 mapfile -t ORDER < <(for n in "${ORDER[@]}"; do
 	k=99 i=0
-	for s in $GATE_SERIAL $GATE_PACED; do [ "$s" = "$n" ] && k=$i; i=$((i + 1)); done
+	for s in $GATE_SERIAL; do [ "$s" = "$n" ] && k=$i; i=$((i + 1)); done
 	printf '%02d %06d %s\n' "$k" $((999999 - ${EST[$n]:-30})) "$n"
 done | sort | awk '{ print $3 }')
 
@@ -116,7 +116,6 @@ else
 fi
 
 is_serial() { [[ " $GATE_SERIAL " == *" $1 "* ]]; }
-is_paced() { [[ " $GATE_PACED " == *" $1 "* ]]; }
 
 # --- logs and output ------------------------------------------------------------------
 stamp="$(date +%Y%m%d-%H%M%S)"
@@ -188,18 +187,17 @@ queue=("${want[@]}")
 e2es=0    # e2e suites running
 labs=0    # lab suites running
 serial="" # the GATE_SERIAL suite running, if any
-paced=""  # the GATE_PACED suite running, if any
 say "running ${#queue[@]} suites, ${JOBS} at a time; logs in $logs"
 
-# Whether n may start beside what is running now.
+# Whether n may start beside what is running now: the Go tests and vitest
+# always; a browser suite never beside a serial one, and a serial one only
+# when no browser suite runs.
 may_start() {
 	local n="$1"
 	case "${GROUP[$n]}" in e2e | labs) ;; *) return 0 ;; esac
 	[ -n "$serial" ] && return 1
-	if is_serial "$n"; then [ $((e2es + labs)) -eq 0 ] && [ -z "$paced" ]; return; fi
-	if is_paced "$n"; then [ "$e2es" -eq 0 ] && [ "$labs" -le "$GATE_PACED_LABS" ] && [ -z "$paced" ]; return; fi
-	[ -z "$paced" ] && return 0
-	[ "${GROUP[$n]}" = labs ] && [ "$labs" -lt "$GATE_PACED_LABS" ]
+	is_serial "$n" && [ $((e2es + labs)) -gt 0 ] && return 1
+	return 0
 }
 # The first queued suite that may start now, or nothing.
 next() {
@@ -211,10 +209,8 @@ count() {
 	case "${GROUP[$1]}" in e2e) e2es=$((e2es + $2)) ;; labs) labs=$((labs + $2)) ;; esac
 	if [ "$2" = 1 ]; then
 		is_serial "$1" && serial="$1"
-		is_paced "$1" && paced="$1"
 	else
 		[ "$serial" = "$1" ] && serial=""
-		[ "$paced" = "$1" ] && paced=""
 	fi
 }
 drop() { local n out=(); for n in "${queue[@]}"; do [ "$n" != "$1" ] && out+=("$n"); done; queue=("${out[@]}"); }
@@ -225,9 +221,7 @@ while [ ${#queue[@]} -gt 0 ] || [ ${#RUNNER[@]} -gt 0 ]; do
 		[ -n "$n" ] || break
 		drop "$n"
 		count "$n" 1
-		if [ "$serial" = "$n" ]; then say "start $n (no other browser suite beside it)"
-		elif [ "$paced" = "$n" ]; then say "start $n (no e2e suite and at most $GATE_PACED_LABS lab beside it)"
-		else say "start $n"; fi
+		if [ "$serial" = "$n" ]; then say "start $n (no other browser suite beside it)"; else say "start $n"; fi
 		run_one "$n" &
 		RUNNER[$!]="$n"
 	done
@@ -241,6 +235,24 @@ while [ ${#queue[@]} -gt 0 ] || [ ${#RUNNER[@]} -gt 0 ]; do
 		count "$n" -1
 		if [ "$rc" = 0 ]; then say "PASS $n ($(mmss "$secs"))"; else say "FAIL $n ($(mmss "$secs"), exit $rc)"; fi
 	done
+done
+
+# --- one more try, alone, for the timing-sensitive ones ------------------------------------
+# A GATE_RETRY suite that failed runs once more with nothing beside it, as
+# docs/ci.md says to treat timing-sensitive tests: a repeat failure is real.
+# The first attempt's log stays as <name>.try1.log.
+declare -A FLAKY=()
+for n in "${want[@]}"; do
+	[[ " $GATE_RETRY " == *" $n "* ]] || continue
+	read -r rc _ <"$logs/.$n.status" 2>/dev/null || rc=1
+	[ "$rc" = 0 ] && continue
+	read -r _ secs1 <"$logs/.$n.status" 2>/dev/null || secs1=0
+	mv "$logs/$n.log" "$logs/$n.try1.log"
+	say "retry $n alone (it failed beside the others; log of that try: $logs/$n.try1.log)"
+	run_one "$n"
+	read -r rc secs <"$logs/.$n.status" 2>/dev/null || { rc=1; secs=0; }
+	echo "$rc $((secs + secs1))" >"$logs/.$n.status"
+	if [ "$rc" = 0 ]; then FLAKY[$n]=1; say "PASS $n on the retry ($(mmss "$secs"))"; else say "FAIL $n again ($(mmss "$secs"), exit $rc)"; fi
 done
 trap - INT TERM
 
@@ -256,9 +268,10 @@ summary="$logs/summary.txt"
 for n in "${want[@]}"; do
 	read -r rc secs <"$logs/.$n.status" 2>/dev/null || { rc=1; secs=0; }
 	sum=$((sum + secs))
-	if [ "$rc" = 0 ]; then r=pass; else r=FAIL; failed+=("$n"); fi
+	if [ "$rc" != 0 ]; then r=FAIL; failed+=("$n"); elif [ -n "${FLAKY[$n]:-}" ]; then r=retry; else r=pass; fi
 	printf "%-${width}s  %-6s  %6s  %s\n" "$n" "$r" "$(mmss "$secs")" "$logs/$n.log" >>"$summary"
 done
+[ ${#FLAKY[@]} -gt 0 ] && printf '\nretry: failed beside the other suites, passed alone (first try in <name>.try1.log): %s\n' "${!FLAKY[*]}" >>"$summary"
 {
 	echo ""
 	echo "wall $(mmss "$total") with JOBS=$JOBS; the suites add up to $(mmss "$sum") one after another"

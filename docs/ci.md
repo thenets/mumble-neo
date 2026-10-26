@@ -51,6 +51,30 @@ on the run: treat it like the timing-sensitive integration tests below, re-run
 once, and investigate a repeat failure. Once the suites have a clean record on
 the runner, add `e2e` to publish's `needs` and drop `continue-on-error`.
 
+### Running the browser suites side by side
+
+Locally, `make gate` (scripts/gate.sh) runs the whole gate with `JOBS` (6)
+suites at a time and `make e2e-all` runs the browser suites `E2E_JOBS` (6) at
+a time: each suite already owns its server, port and data directory. The e2e
+job sets `E2E_JOBS=1`, because nothing here says how big the runner is. On a
+dev box with 24 cores and 12 GB the gate takes about 4 minutes at `JOBS=6`
+against about 12 one after another; each suite in flight costs one to three
+Chromium processes (300-500 MB each) and a few cores.
+
+To use that in CI:
+
+- **One job, in parallel**: once the runner is known to have spare cores and
+  4 GB or more of free memory, set `E2E_JOBS` to 3-4 (or run
+  `JOBS=4 GATE_BUILD=0 scripts/gate.sh e2e labs`, which also covers the lab
+  pages, which CI does not run today). relay and screenshare still run with no
+  other browser suite beside them, and screenshare gets one retry.
+- **Shards**: a matrix of jobs, each running `scripts/gate.sh <suite...>` on
+  its own share of `scripts/gate.sh --list`, so the shards run on separate
+  runners. Each shard pays the Go download and `make server` (about 1-2
+  minutes), so 2-3 shards is the useful range.
+- The e2e job builds the web client again (`make server`); the web job's
+  `web/dist` could be passed along as an artifact.
+
 ### Changes from the gateway era
 
 - The `integration` job (a real `mumble-server` and libopus in the image) is

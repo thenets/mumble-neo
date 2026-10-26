@@ -101,6 +101,10 @@ jobs:
       # Serve and dial on loopback: the job container's LAN address is not
       # meaningful.
       E2E_HOST: 127.0.0.1
+      # make e2e-all runs 6 suites at a time by default (scripts/gate.sh);
+      # the runner's cores and memory are not known here, so CI keeps the
+      # one-by-one loop. Raise it once the runner is sized (docs/ci.md).
+      E2E_JOBS: "1"
     steps:
       - name: Install Go and the suite's tools
         shell: bash

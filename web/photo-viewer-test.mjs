@@ -313,9 +313,11 @@ console.log('desktop, light')
   check('Info: size', (await row('Size')) === `${Math.round(sizes[0] / 1024)} KB`, await row('Size'))
   check('Info: type', (await row('Type')) === 'PNG image', await row('Type'))
   await settle()
-  b = await boxes(page)
-  const fitInfo = Math.min(1, (b.stage.w - 48) / 1920, (b.stage.h - 48) / 1080)
-  check('the picture fits the narrower stage beside Info', near(b.img.w, 1920 * fitInfo))
+  // The picture refits after the stage narrows: a frame or two, longer on a
+  // busy machine (suites side by side in make gate).
+  const fitsInfo = (b) => near(b.img.w, 1920 * Math.min(1, (b.stage.w - 48) / 1920, (b.stage.h - 48) / 1080))
+  for (const end = Date.now() + 3000; !fitsInfo((b = await boxes(page))) && Date.now() < end; ) await sleep(50)
+  check('the picture fits the narrower stage beside Info', fitsInfo(b))
   await page.screenshot({ path: join(SHOTS, 'viewer-desktop-info.png') })
 
   // Save a copy, Copy.
