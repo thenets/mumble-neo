@@ -226,11 +226,32 @@ E2E_ALL := ../e2e.mjs voice-e2e.mjs default-voice-e2e.mjs reconnect-e2e.mjs admi
 	../join-test.mjs ../settings-test.mjs ../status-test.mjs ../unsupported-test.mjs \
 	avatar-e2e.mjs screenshare-e2e.mjs relay-e2e.mjs update-e2e.mjs e2ee-e2e.mjs
 
-e2e-all: ## Every browser suite except the speaker recording, each against a fresh server
+# Browser suites e2e-all runs at once (each has its own server, port and data
+# dir; relay still runs with no other beside it). E2E_JOBS=1: one by one.
+E2E_JOBS ?= 6
+
+.PHONY: e2e-list
+e2e-list:
+	@echo $(E2E_ALL)
+
+e2e-all: ## Every browser suite except the speaker recording, each against a fresh server, E2E_JOBS (6) at a time
+ifeq ($(E2E_JOBS),1)
 	@failed=""; for t in $(E2E_ALL); do \
 		echo "=== $$t"; E2E_TARGET=$$t ./web/integration/run.sh || failed="$$failed $$t"; \
 	done; \
 	if [ -n "$$failed" ]; then echo "e2e-all: FAILED:$$failed"; exit 1; fi; echo "e2e-all: all suites passed"
+else
+	@JOBS=$(E2E_JOBS) GATE_BUILD=0 ./scripts/gate.sh e2e
+endif
+
+# The whole gate in one command, suites side by side (scripts/gate.sh):
+# build once, then go vet + Go unit tests, vitest, every lab page and every
+# browser suite, JOBS (6) at a time. Prefixed live output, a log per suite in
+# .gate/logs/latest/, a summary table. SUITES narrows it: groups unit, labs,
+# e2e, or names from `scripts/gate.sh --list`. JOBS=1 runs them one by one.
+.PHONY: gate
+gate: ## The full test gate in parallel: build once, Go + vitest + labs + browser suites, JOBS (6) at a time (SUITES="e2e go ...")
+	@$(if $(JOBS),JOBS=$(JOBS)) ./scripts/gate.sh $(SUITES)
 
 # The lab pages (web/audio-lab.html, web/dialogs-lab.html, web/vista-lab.html) run without a
 # server; these drive them headless in Chromium (Playwright).

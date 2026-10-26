@@ -10,6 +10,9 @@ server/bin/
 server/web/dist/*
 !server/web/dist/.gitkeep
 
+# Per-suite logs of scripts/gate.sh (make gate).
+.gate/
+
 # Node
 web/node_modules/
 web/dist/

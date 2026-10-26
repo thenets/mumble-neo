@@ -153,9 +153,17 @@ async function checkContextMenu(page, width) {
   const box = await btn.boundingBox()
   // Open near the bottom-right corner to exercise clamping.
   await page.evaluate(() => window.scrollTo(0, 0))
+  // The menu closes on scroll: bring the button into view and let that
+  // scroll event pass before the click opens it (on a loaded machine the
+  // event can otherwise land after the menu is open and close it).
+  await btn.scrollIntoViewIfNeeded()
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
   await btn.click({ position: { x: box.width - 10, y: box.height / 2 } })
   const menu = page.locator('[role=menu]')
   await menu.waitFor()
+  // The menu focuses its first item after it mounts; on a loaded machine
+  // (suites side by side in make gate) that can be a few frames later.
+  await page.waitForFunction(() => document.activeElement?.closest('[role=menu]'), null, { timeout: 2000 }).catch(() => undefined)
   const r = await menu.evaluate((el) => {
     const b = el.getBoundingClientRect()
     return { l: b.left, r: b.right, t: b.top, b: b.bottom, vw: innerWidth, vh: innerHeight, focus: document.activeElement?.textContent }

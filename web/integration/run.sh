@@ -44,25 +44,10 @@ binary="$root/server/bin/mumble-neo"
 [ -d "$root/web/node_modules/playwright" ] ||
 	{ echo "SKIP: web/node_modules is not installed; run: cd web && npm install"; exit 2; }
 
-# A port free for both TCP and UDP (the server binds both), never 4096 (this
-# machine's opencode server) or 5173 (the Vite dev server).
-free_port() {
-	python3 - <<'EOF'
-import socket
-while True:
-    t = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    t.bind(("0.0.0.0", 0))
-    port = t.getsockname()[1]
-    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        u.bind(("0.0.0.0", port))
-    except OSError:
-        t.close(); continue
-    u.close(); t.close()
-    if port not in (4096, 5173):
-        print(port); break
-EOF
-}
+# A port free for both TCP and UDP (the server binds both), outside the
+# kernel's ephemeral range so no outgoing socket of a suite running alongside
+# (make gate) can hold it; never 4096 (this machine's opencode server) or 5173.
+free_port() { "$root/scripts/free-port.sh"; }
 
 lan_ip() {
 	ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") { print $(i + 1); exit }}'
@@ -86,6 +71,8 @@ voicetap="$workdir/voice-tap"
 # The classic Mumble gateway stays off (-mumble-classic=false): its fixed
 # default port, 64738, would collide between suites running side by side.
 ctl="$workdir/ctl.sh"
+# Written for $port; start/restart reuse that port for the rest of the run.
+write_ctl() {
 cat >"$ctl" <<EOF
 #!/usr/bin/env bash
 set -uo pipefail
@@ -121,6 +108,8 @@ case "\$cmd" in
 esac
 EOF
 chmod +x "$ctl"
+}
+write_ctl
 
 cleanup() {
 	"$ctl" kill 2>/dev/null
@@ -128,12 +117,22 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-log "mumble-neo on 0.0.0.0:$port (tcp + udp), data in $workdir/data"
-if ! "$ctl" start; then
+# With suites running side by side (make gate), the port picked above can
+# still be taken before the server binds it: pick another and try again.
+for attempt in 1 2 3 4 5; do
+	log "mumble-neo on 0.0.0.0:$port (tcp + udp), data in $workdir/data"
+	"$ctl" start && break
+	if [ -z "${E2E_PORT:-}" ] && [ "$attempt" -lt 5 ] && grep -q 'address already in use' "$serverlog"; then
+		log "port $port was taken meanwhile; trying another"
+		: >"$serverlog"
+		port="$(free_port)"
+		write_ctl
+		continue
+	fi
 	echo "--- server output ---"
 	cat "$serverlog"
 	die "the server did not start"
-fi
+done
 
 token="$(grep -o 'admin_bootstrap_token=[0-9a-f]*' "$serverlog" | head -1 | cut -d= -f2)"
 [ -n "$token" ] || log "warning: no admin bootstrap token in the server log"

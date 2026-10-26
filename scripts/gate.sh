@@ -1,0 +1,278 @@
+#!/usr/bin/env bash
+# The test gate, suites side by side: build once, then the Go tests, vitest,
+# the lab pages and every browser suite with at most JOBS running at a time.
+#
+#   scripts/gate.sh                  everything the gate covers (make gate)
+#   scripts/gate.sh e2e              one group: unit | labs | e2e
+#   scripts/gate.sh go relay theme-ui   suites by name (--list shows them)
+#   scripts/gate.sh --list
+#
+# Every suite gets its own ports and data: run.sh starts its own server on a
+# free port with a mktemp data directory; the labs get their Vite port from
+# scripts/free-port.sh. The server binary is built once here and only read.
+#
+# Two suites cannot share the machine freely (the Go tests and vitest can
+# always run beside them):
+#   relay        GATE_SERIAL: no other browser suite beside it. It starts and
+#                stops a Caddy container, and a docker bridge coming or going
+#                changes the host's network under every Chromium on it
+#                (ERR_NETWORK_CHANGED, dropped sessions).
+#   screenshare  GATE_PACED: no e2e suite and at most GATE_PACED_LABS lab
+#                beside it. It asserts on video pacing (frames drawn every
+#                ~33 ms, a send clock within 4 ms), which five other suites'
+#                Chromiums break; one lab page beside it does not.
+#
+# Knobs (environment):
+#   JOBS          suites at once (default 6; JOBS=1 is the old sequential gate)
+#   GATE_BUILD    0 skips `make server` (the binary and web/dist must exist)
+#   GATE_TIMEOUT  seconds before a suite is killed and failed (default 900)
+#   GATE_SERIAL   suites with no other browser suite beside them (default relay)
+#   GATE_PACED    suites with only GATE_PACED_LABS (1) labs beside them
+#                 (default screenshare)
+#   GATE_QUIET    1: no live output, only start/finish lines and the summary
+#   GATE_LOGS     where the per-suite logs go (default .gate/logs/<time>,
+#                 with .gate/logs/latest pointing at the last run)
+#
+# Exit status: 0 when every suite passed, 1 otherwise.
+set -uo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$root"
+
+JOBS="${JOBS:-6}"
+GATE_BUILD="${GATE_BUILD:-1}"
+GATE_TIMEOUT="${GATE_TIMEOUT:-900}"
+GATE_SERIAL="${GATE_SERIAL-relay}"
+GATE_PACED="${GATE_PACED-screenshare}"
+GATE_PACED_LABS="${GATE_PACED_LABS:-1}"
+GATE_QUIET="${GATE_QUIET:-0}"
+[[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "JOBS must be a positive number" >&2; exit 2; }
+
+# --- the suites ------------------------------------------------------------------
+# name -> command (run with bash -c from the repo root), and its group.
+declare -A CMD GROUP
+ORDER=()
+add() { CMD[$1]="$3"; GROUP[$1]="$2"; ORDER+=("$1"); }
+
+e2e_name() { local n="${1##*/}"; n="${n%.mjs}"; n="${n%-e2e}"; echo "${n%-test}"; }
+mapfile -t E2E < <(make -s --no-print-directory e2e-list | tr ' ' '\n' | sed '/^$/d')
+[ "${#E2E[@]}" -gt 0 ] || { echo "make e2e-list printed nothing" >&2; exit 2; }
+declare -A E2E_TARGET
+for t in "${E2E[@]}"; do E2E_TARGET[$(e2e_name "$t")]="$t"; done
+e2e() { add "$1" e2e "E2E_TARGET=${E2E_TARGET[$1]} web/integration/run.sh"; unset 'E2E_TARGET[$1]'; }
+lab() { add "$1" labs "make -s --no-print-directory $1 $2=\$(scripts/free-port.sh)"; }
+
+[ -n "${E2E_TARGET[relay]:-}" ] && e2e relay
+add go unit 'cd server && go vet ./... && go test $(go list ./... | grep -v /test/integration)'
+# The typecheck `make test` runs is part of `npm run build` (make server).
+add vitest unit 'cd web && npm test'
+for n in "${!E2E_TARGET[@]}"; do e2e "$n"; done
+lab dialogs-lab DIALOGS_LAB_PORT
+lab vista-lab VISTA_LAB_PORT
+lab theme-ui THEME_UI_PORT
+lab screenshare-ui SCREENSHARE_UI_PORT
+lab photo-viewer PHOTO_VIEWER_PORT
+lab classic-ui CLASSIC_UI_PORT
+lab avatar-ui AVATAR_UI_PORT
+# Not in the default gate; ask for them by name.
+add integration extra 'cd server && go test -count=1 ./test/integration/...'
+
+# Launch order: GATE_SERIAL, then GATE_PACED (relay leads, so the Go tests
+# and vitest, which start beside it, have finished compiling by the time
+# screenshare measures frame pacing); then longest first, so no long suite is
+# left running alone at the end. Seconds each took alone on the dev
+# box (JOBS=1); a suite not listed counts as 30.
+declare -A EST=(
+	[dialogs-lab]=120 [screenshare]=70 [go]=60 [update]=42 [screenshare-ui]=42
+	[settings]=28 [photo-viewer]=28 [avatar-ui]=27 [admin-settings]=26
+	[default-voice]=26 [e2ee]=24 [status]=19 [vista-lab]=18 [classic-ui]=16
+	[admin]=15 [join]=15 [voice]=14 [theme-ui]=14 [reconnect]=11 [avatar]=10
+	[vitest]=8 [cert]=8 [e2e]=5 [unsupported]=3
+)
+mapfile -t ORDER < <(for n in "${ORDER[@]}"; do
+	k=99 i=0
+	for s in $GATE_SERIAL $GATE_PACED; do [ "$s" = "$n" ] && k=$i; i=$((i + 1)); done
+	printf '%02d %06d %s\n' "$k" $((999999 - ${EST[$n]:-30})) "$n"
+done | sort | awk '{ print $3 }')
+
+if [ "${1:-}" = --list ]; then
+	for n in "${ORDER[@]}"; do printf '%-16s %-6s %s\n' "$n" "${GROUP[$n]}" "${CMD[$n]}"; done
+	exit 0
+fi
+
+# --- which ones --------------------------------------------------------------------
+want=()
+if [ $# -eq 0 ]; then
+	for n in "${ORDER[@]}"; do [ "${GROUP[$n]}" != extra ] && want+=("$n"); done
+else
+	declare -A pick
+	for a in "$@"; do
+		case "$a" in
+			unit | labs | e2e) for n in "${ORDER[@]}"; do [ "${GROUP[$n]}" = "$a" ] && pick[$n]=1; done ;;
+			*) [ -n "${CMD[$a]:-}" ] || { echo "unknown suite: $a (scripts/gate.sh --list)" >&2; exit 2; }; pick[$a]=1 ;;
+		esac
+	done
+	for n in "${ORDER[@]}"; do [ -n "${pick[$n]:-}" ] && want+=("$n"); done
+fi
+
+is_serial() { [[ " $GATE_SERIAL " == *" $1 "* ]]; }
+is_paced() { [[ " $GATE_PACED " == *" $1 "* ]]; }
+
+# --- logs and output ------------------------------------------------------------------
+stamp="$(date +%Y%m%d-%H%M%S)"
+logs="${GATE_LOGS:-$root/.gate/logs/$stamp}"
+mkdir -p "$logs"
+[ -z "${GATE_LOGS:-}" ] && ln -sfn "$stamp" "$root/.gate/logs/latest"
+
+width=0
+for n in "${want[@]}" build; do [ ${#n} -gt $width ] && width=${#n}; done
+say() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
+# Copies a suite's output to its log and, unless GATE_QUIET, to the terminal
+# with the suite's name in front of every line.
+prefixed() {
+	if [ "$GATE_QUIET" = 1 ]; then cat >"$2"; else
+		tee "$2" | awk -v p="$(printf "[%-${width}s] " "$1")" '{ print p $0; fflush() }'
+	fi
+}
+
+t0=$EPOCHREALTIME
+elapsed() { awk -v a="$1" -v b="$EPOCHREALTIME" 'BEGIN { printf "%.0f", b - a }'; }
+mmss() { printf '%d:%02d' $(($1 / 60)) $(($1 % 60)); }
+
+# --- build once ------------------------------------------------------------------------
+if [ "$GATE_BUILD" != 0 ]; then
+	say "build: make server"
+	b0=$EPOCHREALTIME
+	make --no-print-directory server > >(prefixed build "$logs/build.log") 2>&1
+	rc=$?
+	wait # the prefixer
+	if [ $rc != 0 ]; then
+		say "build FAILED (log: $logs/build.log)"
+		exit 1
+	fi
+	say "build done in $(mmss "$(elapsed "$b0")")"
+fi
+
+# --- run --------------------------------------------------------------------------------
+# One runner per suite, in the background. The suite gets its own session
+# (setsid) so a timeout or Ctrl-C takes its whole tree down: the server,
+# Vite, every Chromium.
+run_one() {
+	local name="$1" s0=$EPOCHREALTIME rc
+	setsid bash -c "${CMD[$name]}" </dev/null > >(prefixed "$name" "$logs/$name.log") 2>&1 &
+	local pid=$!
+	echo "$pid" >"$logs/.$name.pid"
+	(
+		for ((i = 0; i < GATE_TIMEOUT; i++)); do kill -0 "$pid" 2>/dev/null || exit 0; sleep 1; done
+		echo "gate: $name timed out after ${GATE_TIMEOUT}s" >>"$logs/$name.log"
+		kill -TERM -- "-$pid" 2>/dev/null; sleep 20; kill -KILL -- "-$pid" 2>/dev/null
+	) &
+	wait "$pid"
+	rc=$?
+	wait # the watchdog and the prefixer
+	echo "$rc $(elapsed "$s0")" >"$logs/.$name.status"
+}
+
+declare -A RUNNER=() # runner pid -> name
+cancel() {
+	trap - INT TERM
+	say "interrupted: stopping the running suites"
+	for f in "$logs"/.*.pid; do [ -f "$f" ] && kill -TERM -- "-$(cat "$f")" 2>/dev/null; done
+	sleep 2
+	for f in "$logs"/.*.pid; do [ -f "$f" ] && kill -KILL -- "-$(cat "$f")" 2>/dev/null; done
+	exit 130
+}
+trap cancel INT TERM
+
+queue=("${want[@]}")
+e2es=0    # e2e suites running
+labs=0    # lab suites running
+serial="" # the GATE_SERIAL suite running, if any
+paced=""  # the GATE_PACED suite running, if any
+say "running ${#queue[@]} suites, ${JOBS} at a time; logs in $logs"
+
+# Whether n may start beside what is running now.
+may_start() {
+	local n="$1"
+	case "${GROUP[$n]}" in e2e | labs) ;; *) return 0 ;; esac
+	[ -n "$serial" ] && return 1
+	if is_serial "$n"; then [ $((e2es + labs)) -eq 0 ] && [ -z "$paced" ]; return; fi
+	if is_paced "$n"; then [ "$e2es" -eq 0 ] && [ "$labs" -le "$GATE_PACED_LABS" ] && [ -z "$paced" ]; return; fi
+	[ -z "$paced" ] && return 0
+	[ "${GROUP[$n]}" = labs ] && [ "$labs" -lt "$GATE_PACED_LABS" ]
+}
+# The first queued suite that may start now, or nothing.
+next() {
+	local n
+	for n in "${queue[@]}"; do may_start "$n" && { echo "$n"; return; }; done
+}
+# Book-keeping when a suite starts (+1) or ends (-1).
+count() {
+	case "${GROUP[$1]}" in e2e) e2es=$((e2es + $2)) ;; labs) labs=$((labs + $2)) ;; esac
+	if [ "$2" = 1 ]; then
+		is_serial "$1" && serial="$1"
+		is_paced "$1" && paced="$1"
+	else
+		[ "$serial" = "$1" ] && serial=""
+		[ "$paced" = "$1" ] && paced=""
+	fi
+}
+drop() { local n out=(); for n in "${queue[@]}"; do [ "$n" != "$1" ] && out+=("$n"); done; queue=("${out[@]}"); }
+
+while [ ${#queue[@]} -gt 0 ] || [ ${#RUNNER[@]} -gt 0 ]; do
+	while [ ${#RUNNER[@]} -lt "$JOBS" ] && [ ${#queue[@]} -gt 0 ]; do
+		n="$(next)"
+		[ -n "$n" ] || break
+		drop "$n"
+		count "$n" 1
+		if [ "$serial" = "$n" ]; then say "start $n (no other browser suite beside it)"
+		elif [ "$paced" = "$n" ]; then say "start $n (no e2e suite and at most $GATE_PACED_LABS lab beside it)"
+		else say "start $n"; fi
+		run_one "$n" &
+		RUNNER[$!]="$n"
+	done
+	wait -n
+	for pid in "${!RUNNER[@]}"; do
+		kill -0 "$pid" 2>/dev/null && continue
+		wait "$pid" 2>/dev/null
+		n="${RUNNER[$pid]}"
+		unset 'RUNNER[$pid]'
+		read -r rc secs <"$logs/.$n.status" 2>/dev/null || { rc=1; secs=0; }
+		count "$n" -1
+		if [ "$rc" = 0 ]; then say "PASS $n ($(mmss "$secs"))"; else say "FAIL $n ($(mmss "$secs"), exit $rc)"; fi
+	done
+done
+trap - INT TERM
+
+# --- summary ------------------------------------------------------------------------------
+total=$(elapsed "$t0")
+failed=()
+sum=0
+summary="$logs/summary.txt"
+{
+	echo ""
+	printf "%-${width}s  %-6s  %6s  %s\n" suite result time log
+} >"$summary"
+for n in "${want[@]}"; do
+	read -r rc secs <"$logs/.$n.status" 2>/dev/null || { rc=1; secs=0; }
+	sum=$((sum + secs))
+	if [ "$rc" = 0 ]; then r=pass; else r=FAIL; failed+=("$n"); fi
+	printf "%-${width}s  %-6s  %6s  %s\n" "$n" "$r" "$(mmss "$secs")" "$logs/$n.log" >>"$summary"
+done
+{
+	echo ""
+	echo "wall $(mmss "$total") with JOBS=$JOBS; the suites add up to $(mmss "$sum") one after another"
+	if [ ${#failed[@]} -gt 0 ]; then echo "gate: FAILED: ${failed[*]}"; else echo "gate: all ${#want[@]} suites passed"; fi
+} >>"$summary"
+cat "$summary"
+rm -f "$logs"/.*.pid
+
+if [ ${#failed[@]} -gt 0 ]; then
+	for n in "${failed[@]}"; do
+		echo ""
+		echo "--- $n (last 40 lines of $logs/$n.log) ---"
+		tail -n 40 "$logs/$n.log"
+	done
+	exit 1
+fi
+exit 0

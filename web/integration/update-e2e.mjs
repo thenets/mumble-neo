@@ -266,7 +266,10 @@ async function main() {
     h.check(`…and does not reload for it`, eLoads === 2, `${eLoads} loads`)
     await e.close()
 
-    const errs = h.pageErrors(/WebTransport|connection|closed|session|stream|reset|timed out|abort|404|Failed to load|ERR_ABORTED/i)
+    // A page that reloads itself while RNNoise is still loading cuts its
+    // streaming compile short; the loader says so and falls back (seen when
+    // the machine is busy, e.g. suites side by side in make gate).
+    const errs = h.pageErrors(/WebTransport|connection|closed|session|stream|reset|timed out|abort|404|Failed to load|ERR_ABORTED|falling back to ArrayBuffer instantiation/i)
     for (const x of errs.slice(0, 8)) console.log(`   ! ${x}`)
     h.check('no unexpected browser errors', errs.length === 0, `${errs.length} errors`)
   } finally {

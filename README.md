@@ -175,12 +175,17 @@ one that cannot encode Opus can still join and listen.
 | `make test-settings` | settings sections, persistence and the responsive tiers |
 | `make test-status` | the connection line under your name tells the truth |
 | `make test-unsupported` | browsers without WebTransport or an Opus encoder are told so |
-| `make e2e-all` | every browser suite above except `e2e-speaker`, each against a fresh server |
+| `make e2e-all` | every browser suite above except `e2e-speaker`, each against a fresh server, `E2E_JOBS` (6) at a time (`E2E_JOBS=1`: one by one) |
+| `make gate` | the whole gate at once: build once, then `go vet` + Go unit tests, vitest, every lab page and every browser suite, `JOBS` (6) at a time; prefixed live output, a log per suite in `.gate/logs/latest/`, a pass/fail + duration table, non-zero on any failure (`SUITES="e2e go theme-ui"` narrows it; `scripts/gate.sh --list`) |
 | `make audio-lab` / `dialogs-lab` | headless checks of the audio lab page (the voice pipeline looped back over a simulated network) and the dialogs lab page |
 
 The browser suites (Playwright, Chromium) need `make server` first and
 `web/node_modules` installed; each starts its own server on a free port with a
-fresh data directory (`web/integration/run.sh`).
+fresh data directory (`web/integration/run.sh`). Ports come from
+`scripts/free-port.sh` (20000-32767, below the kernel's ephemeral range), so
+suites can run side by side; `relay` is the exception: its Caddy container
+changes the host's network under every Chromium, so `make gate` runs it with
+no other browser suite beside it.
 
 The integration suite (`server/test/integration`) checks byte-exact voice
 routing with synthetic "probe" frames for every path (normal, linked,
