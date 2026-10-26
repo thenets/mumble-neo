@@ -164,7 +164,7 @@ export function GlassWindow({
           <CaptionButtons kinds={captions} onMinimize={onMinimize} onMaximize={onMaximize} onClose={onClose} labels={captionLabels} disabled={captionsDisabled} />
         ) : null}
       </div>
-      {toolbar ? <div className="v-glass__toolbar">{toolbar}</div> : null}
+      {toolbar ? <div className={`v-glass__toolbar v-${client}`}>{toolbar}</div> : null}
       <div ref={setClient} className={`v-glass__client v-${client}${clientClassName ? ` ${clientClassName}` : ''}`}>
         {children}
       </div>

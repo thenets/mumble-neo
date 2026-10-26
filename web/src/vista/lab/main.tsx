@@ -1,7 +1,8 @@
 // Vista lab (dev only, /vista-lab.html): every primitive of web/src/vista in
 // the dark theme (a conversation-style window and a phone) and the light one
 // (a settings-style window and a dialog), and the photo viewer's controls in
-// both, on the wallpaper. Driven by the
+// both, on the wallpaper. "Swap themes" (or ?swap) turns each window into the
+// other theme, so every primitive shows in both. Driven by the
 // Playwright check in lab/check.mjs (`make vista-lab`), which also saves
 // screenshots to compare with the design mocks.
 
@@ -14,7 +15,7 @@ import { Caret } from '../icons'
 
 /* ── Icons (stroke, 16px) ─────────────────────────────────────────────── */
 
-const Ico = ({ d, size = 16, stroke = '#fff', fill = 'none' }: { d: string; size?: number; stroke?: string; fill?: string }) => (
+const Ico = ({ d, size = 16, stroke = 'currentColor', fill = 'none' }: { d: string; size?: number; stroke?: string; fill?: string }) => (
   <svg width={size} height={size} viewBox="0 0 16 16" fill={fill} stroke={stroke} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <path d={d} />
   </svg>
@@ -54,7 +55,10 @@ const NOISE = [
 
 /* ── Dark: a conversation window ─────────────────────────────────────── */
 
-function DarkWindow({ speaking }: { speaking: boolean }) {
+type Theme = 'light' | 'dark'
+const other = (t: Theme): Theme => (t === 'dark' ? 'light' : 'dark')
+
+function DarkWindow({ speaking, theme }: { speaking: boolean; theme: Theme }) {
   const [sel, setSel] = useState('squad')
   const [muted, setMuted] = useState(false)
   const [deaf, setDeaf] = useState(false)
@@ -85,13 +89,13 @@ function DarkWindow({ speaking }: { speaking: boolean }) {
   return (
     <GlassWindow
       title="Mumble Neo — Squad A"
-      client="dark"
+      client={theme}
       className="lab-win lab-win--dark"
       data-lab="dark-window"
       toolbar={
         <>
           <div className="v-address">
-            <Ico d="M2.5 2.5h11v4.5h-11zM2.5 9h11v4.5h-11z" stroke="#8fb3d4" />
+            <Ico d="M2.5 2.5h11v4.5h-11zM2.5 9h11v4.5h-11z" stroke="var(--v-address-icon)" />
             <span>Mumble Neo</span>
             <Caret />
             <span>Gaming</span>
@@ -101,7 +105,7 @@ function DarkWindow({ speaking }: { speaking: boolean }) {
           <label className="v-field v-field--box lab-search">
             <span className="v-sr-only">Search chat</span>
             <input type="search" placeholder="Search chat" />
-            <Ico d={SEARCH} stroke="#8fb3d4" size={14} />
+            <Ico d={SEARCH} stroke="var(--v-address-icon)" size={14} />
           </label>
         </>
       }
@@ -282,7 +286,7 @@ function DarkWindow({ speaking }: { speaking: boolean }) {
 
 /* ── Light: a settings window ────────────────────────────────────────── */
 
-function LightWindow() {
+function LightWindow({ theme }: { theme: Theme }) {
   const [tab, setTab] = useState(0)
   const [noise, setNoise] = useState('rnnoise')
   const [device, setDevice] = useState('usb')
@@ -299,7 +303,7 @@ function LightWindow() {
   return (
     <GlassWindow
       title="Mumble Neo — Settings"
-      client="light"
+      client={theme}
       className="lab-win lab-win--light"
       data-lab="light-window"
       toolbar={
@@ -460,12 +464,12 @@ function LightWindow() {
 
 /* ── Light: a small dialog ───────────────────────────────────────────── */
 
-function LightDialog() {
+function LightDialog({ theme }: { theme: Theme }) {
   const [closed, setClosed] = useState(0)
   return (
     <GlassWindow
       title="Connect to Mumble Neo"
-      client="light"
+      client={theme}
       captions={['close']}
       onClose={() => setClosed((n) => n + 1)}
       className="lab-win lab-dialog"
@@ -499,13 +503,13 @@ function LightDialog() {
 
 /* ── Dark: the phone layout ──────────────────────────────────────────── */
 
-function Phone({ speaking }: { speaking: boolean }) {
+function Phone({ speaking, theme }: { speaking: boolean; theme: Theme }) {
   const [muted, setMuted] = useState(false)
   const [deaf, setDeaf] = useState(false)
   const [panel, setPanel] = useState<'none' | 'left' | 'right' | 'sheet'>('none')
   const [device, setDevice] = useState('default')
   return (
-    <div className="lab-phone v-dark v-touch" data-lab="phone">
+    <div className={`lab-phone v-${theme} v-touch`} data-lab="phone">
       <header className="lab-phone-head">
         <button className="v-orbbtn" type="button" aria-label="Channels" aria-expanded={panel === 'left'} onClick={() => setPanel('left')}>
           <Ico d={MENU3} size={20} />
@@ -527,7 +531,7 @@ function Phone({ speaking }: { speaking: boolean }) {
       </section>
       <div className="lab-phone-body">
         <h2 className="v-group-head">Today</h2>
-        <Select aria-label="Input device" touch value={device} options={DEVICES} onChange={setDevice} className="lab-full" theme="dark" />
+        <Select aria-label="Input device" touch value={device} options={DEVICES} onChange={setDevice} className="lab-full" theme={theme} />
         <div className="lab-row">
           <input className="v-field v-field--touch lab-grow" placeholder="Message Squad A" aria-label="Message Squad A" />
           <button className="v-btn v-btn--touch v-btn--blue v-btn--icon" type="button" aria-label="Send">
@@ -659,6 +663,8 @@ function Lab() {
   const [speaking, setSpeaking] = useState(true)
   const [cycle, setCycle] = useState(true)
   const [reduce, setReduce] = useState(false)
+  const [swap, setSwap] = useState(() => new URLSearchParams(location.search).has('swap'))
+  const dark: Theme = swap ? 'light' : 'dark'
   useEffect(() => {
     if (!cycle) return
     const t = setInterval(() => setSpeaking((s) => !s), 1400)
@@ -684,12 +690,16 @@ function Lab() {
           <input type="checkbox" checked={reduce} onChange={(e) => setReduce(e.currentTarget.checked)} />
           Reduce motion
         </label>
+        <label className="v-check">
+          <input type="checkbox" checked={swap} onChange={(e) => setSwap(e.currentTarget.checked)} data-lab="swap" />
+          Swap themes
+        </label>
       </div>
       <div className="lab-grid">
-        <DarkWindow speaking={speaking} />
-        <LightWindow />
-        <Phone speaking={speaking} />
-        <LightDialog />
+        <DarkWindow speaking={speaking} theme={dark} />
+        <LightWindow theme={other(dark)} />
+        <Phone speaking={speaking} theme={dark} />
+        <LightDialog theme={other(dark)} />
         <ViewerControls />
       </div>
     </>
