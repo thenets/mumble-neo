@@ -83,7 +83,8 @@ type client struct {
 	slow        bool
 	addr        netip.Addr
 	hello       *pb.Hello
-	bridged     bool // a classic Mumble client behind the server's bridge (Join.Bridged)
+	bridged     bool                // a classic Mumble client behind the server's bridge (Join.Bridged)
+	transport   pb.SessionTransport // Join.Transport
 
 	// lastActive is when the last control message arrived (idle timeout).
 	lastActive time.Time

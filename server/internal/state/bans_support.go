@@ -59,6 +59,7 @@ func banToPB(b model.Ban) *pb.Ban {
 		Reason:      b.Reason,
 		StartUnix:   b.Start.Unix(),
 		DurationS:   uint32(b.Duration / time.Second),
+		BannedBy:    b.BannedBy,
 	}
 	if b.Address.IsValid() {
 		out.Address = b.Address.Addr().AsSlice()

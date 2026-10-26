@@ -953,7 +953,7 @@ func (s *Store) Bans(ctx context.Context) ([]model.Ban, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.QueryContext(ctx, `SELECT address, fingerprint, name, reason, start, duration FROM bans ORDER BY id`)
+	rows, err := r.QueryContext(ctx, `SELECT address, fingerprint, name, reason, start, duration, banned_by FROM bans ORDER BY id`)
 	if err != nil {
 		return nil, s.mapErr(err)
 	}
@@ -963,7 +963,7 @@ func (s *Store) Bans(ctx context.Context) ([]model.Ban, error) {
 		var b model.Ban
 		var addr, fp string
 		var start, dur int64
-		if err := rows.Scan(&addr, &fp, &b.Name, &b.Reason, &start, &dur); err != nil {
+		if err := rows.Scan(&addr, &fp, &b.Name, &b.Reason, &start, &dur, &b.BannedBy); err != nil {
 			return nil, err
 		}
 		if addr != "" {
@@ -994,9 +994,9 @@ func (s *Store) SetBans(ctx context.Context, bans []model.Ban) error {
 			if b.Duration > 0 {
 				expires = b.Start.Add(b.Duration).UnixNano()
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO bans(address, fingerprint, name, reason, start, duration, expires)
-				VALUES(?, ?, ?, ?, ?, ?, ?)`,
-				addr, string(b.Fingerprint), b.Name, b.Reason, ns(b.Start), int64(b.Duration), expires); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO bans(address, fingerprint, name, reason, start, duration, expires, banned_by)
+				VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
+				addr, string(b.Fingerprint), b.Name, b.Reason, ns(b.Start), int64(b.Duration), expires, b.BannedBy); err != nil {
 				return err
 			}
 		}
