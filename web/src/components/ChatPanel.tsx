@@ -2,12 +2,14 @@
 // because yanking the view down is the classic chat bug), grouped under day
 // headings ("Today"), with a card for each screen share you can watch; and
 // the composer, which sends to your channel, your channel's whole tree, or
-// one user, and attaches images (putBlob('attachment'), the server's raster
-// types up to its size limit). Images pasted into the field, dropped on the
-// window (FileDrop) or picked with the paperclip all wait in one
-// confirmation dialog (AttachDialog) before they go. Message text is the
-// sanitised Markdown subset; attachments are blobs fetched through the engine,
-// and a picture opens in the photo viewer (photo/PhotoViewer.tsx).
+// one user, and attaches pictures. Images pasted into the field, dropped on
+// the window (FileDrop) or picked with the paperclip all wait in one
+// confirmation dialog (AttachDialog), which fits each to the server's live
+// limits; the upload (putBlob('attachment')) then shows its progress inline
+// in the log until the message replaces it, and a picture on its way to you
+// shows "Receiving …" until it arrives (ChatTransfers). Message text is the
+// sanitised Markdown subset; attachments are blobs fetched through the
+// engine, and a picture opens in the photo viewer (photo/PhotoViewer.tsx).
 
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ClipboardEvent } from 'react'
 import { Perm, type ChatLine } from '../contracts/domain'
@@ -19,15 +21,19 @@ import { openPhoto } from '../state/photo'
 import { shallowArray } from '../state/store'
 import { offerAttachments, setUi, useUi, type ChatTarget } from '../state/ui'
 import { useSetting } from '../settings/useSettings'
-import { Avatar, useBlob } from './Avatar'
+import { Avatar, hex, useBlob } from './Avatar'
 import { beep } from './beep'
 import { Glyph } from './convIcons'
 import { AttachDialog } from './dialogs/AttachDialog'
-import { ATTACHMENT_TYPES, transferFiles } from './dialogs/attachModel'
+import { transferFiles } from './dialogs/attachModel'
+import { AVATAR_ACCEPT as IMAGE_ACCEPT } from './dialogs/avatarUpload'
+import type { PreparedImage } from './dialogs/chatImage'
+import { CancelledTransfer, ReceivingTransfer, SendingTransfers } from './ChatTransfers'
+import { startSending, useCancelled, useOutgoing } from '../state/transfers'
 import { Markdown } from './dialogs/markdown'
 import { photoFileName, photoKey, sizeLabel } from './photo/photoModel'
 import { useComposerTarget } from './FileDrop'
-import { toast, toastError } from './Toast'
+import { toast } from './Toast'
 
 /** `touch`: the phone layout's composer (a growing textarea, 44px buttons; Enter sends). */
 export function ChatPanel({ touch = false }: { touch?: boolean }) {
@@ -59,10 +65,11 @@ export function ChatPanel({ touch = false }: { touch?: boolean }) {
     if (target.kind === 'user' && !dmUser) setUi({ chatTarget: { kind: 'channel' } })
   }, [target, dmUser])
 
+  const sending = useOutgoing().length
   useEffect(() => {
     const el = scrollRef.current
     if (el && pinnedRef.current) el.scrollTop = el.scrollHeight
-  }, [lines])
+  }, [lines, sending])
 
   // A log that shrinks (the on-screen keyboard, a growing composer, the
   // viewer opening) keeps its newest line in view while it was at the bottom.
@@ -121,17 +128,11 @@ export function ChatPanel({ touch = false }: { touch?: boolean }) {
     })
   }
 
-  // The confirmation dialog's Send: every file up (putBlob checks type and
-  // size again), then one message with the caption as its text.
-  const sendFiles = async (files: readonly File[], caption: string): Promise<boolean> => {
-    const hashes: Uint8Array[] = []
-    try {
-      for (const f of files) hashes.push(await engine.putBlob('attachment', new Uint8Array(await f.arrayBuffer()), f.type))
-    } catch (err) {
-      toastError(err, files.length > 1 ? 'Attaching the images' : 'Attaching the image')
-      return false
-    }
-    if (!(await post(caption, hashes))) return false
+  // The confirmation dialog's Send: the dialog closes and the pictures go up
+  // with their progress inline in the log (ChatTransfers), then one message
+  // with the caption as its text replaces the progress item.
+  const sendFiles = async (images: readonly PreparedImage[], caption: string): Promise<boolean> => {
+    startSending(engine, images, to, (hashes) => post(caption, hashes))
     setDraft('')
     return true
   }
@@ -185,6 +186,7 @@ export function ChatPanel({ touch = false }: { touch?: boolean }) {
             </Fragment>
           ))
         )}
+        <SendingTransfers />
         <ShareCards />
       </div>
 
@@ -202,13 +204,13 @@ export function ChatPanel({ touch = false }: { touch?: boolean }) {
               className="v-btn v-btn--touch v-btn--icon phone-composer__attach"
               type="button"
               aria-label="Attach an image"
-              title={maxAttachment > 0 ? 'Attach an image (PNG, JPEG, WebP, GIF)' : 'This server does not take attachments'}
+              title={maxAttachment > 0 ? 'Attach an image' : 'This server does not take attachments'}
               disabled={!canSend || maxAttachment <= 0}
               onClick={() => fileRef.current?.click()}
             >
               <Glyph name="attach" size={20} />
             </button>
-            <input ref={fileRef} type="file" accept={ATTACHMENT_TYPES.join(',')} multiple hidden tabIndex={-1} onChange={attach} />
+            <input ref={fileRef} type="file" accept={IMAGE_ACCEPT} multiple hidden tabIndex={-1} onChange={attach} />
             <label className="phone-composer__field">
               <span className="v-sr-only">Message</span>
               <GrowingTextarea
@@ -243,13 +245,13 @@ export function ChatPanel({ touch = false }: { touch?: boolean }) {
             className="v-btn v-btn--icon conv-composer__attach"
             type="button"
             aria-label="Attach an image"
-            title={maxAttachment > 0 ? 'Attach an image (PNG, JPEG, WebP, GIF)' : 'This server does not take attachments'}
+            title={maxAttachment > 0 ? 'Attach an image' : 'This server does not take attachments'}
             disabled={!canSend || maxAttachment <= 0}
             onClick={() => fileRef.current?.click()}
           >
             <Glyph name="attach" />
           </button>
-          <input ref={fileRef} type="file" accept={ATTACHMENT_TYPES.join(',')} multiple hidden tabIndex={-1} onChange={attach} />
+          <input ref={fileRef} type="file" accept={IMAGE_ACCEPT} multiple hidden tabIndex={-1} onChange={attach} />
           <label className="v-field v-field--box conv-composer__field">
             <span className="v-sr-only">Message</span>
             <input
@@ -498,7 +500,7 @@ const Message = memo(function Message({ line, grouped, mention }: { line: ChatLi
         {line.attachments?.length ? (
           <div className="conv-msg__attachments">
             {line.attachments.map((h, i) => (
-              <Attachment key={i} hash={h} photo={photoKey(line.id, i)} />
+              <Attachment key={i} hash={h} photo={photoKey(line.id, i)} from={line.from} />
             ))}
           </div>
         ) : null}
@@ -507,9 +509,13 @@ const Message = memo(function Message({ line, grouped, mention }: { line: ChatLi
   )
 })
 
-function Attachment({ hash, photo }: { hash: Uint8Array; photo: string }) {
-  const blob = useBlob(hash)
-  if (blob === null) return <span className="conv-attachment is-loading">Loading attachment…</span>
+function Attachment({ hash, photo, from }: { hash: Uint8Array; photo: string; from: string }) {
+  const [attempt, setAttempt] = useState(0)
+  const blob = useBlob(hash, attempt)
+  const key = hex(hash)
+  const cancelled = useCancelled(key)
+  if (cancelled) return <CancelledTransfer from={from} onRetry={() => setAttempt((n) => n + 1)} />
+  if (blob === null) return <ReceivingTransfer hash={hash} hex={key} from={from} />
   if (blob === 'error') return <span className="conv-attachment is-error">Attachment unavailable</span>
   // fetchBlob only keeps raster image types (safeBlobType); anything else is
   // application/octet-stream, offered as a download, never as a page.

@@ -1,12 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
   MAX_ATTACHMENTS,
-  attachmentError,
-  canSendFiles,
   carriesFiles,
   formatBytes,
   offerError,
-  previewable,
   removeAt,
   transferFiles,
   type TransferLike,
@@ -48,42 +45,14 @@ describe('carriesFiles', () => {
   })
 })
 
-describe('attachmentError', () => {
-  const max = 4 << 20
-  it('takes the server’s raster types up to the limit', () => {
-    for (const t of ['image/png', 'image/jpeg', 'image/webp', 'image/gif']) expect(attachmentError({ type: t, size: 1000 }, max)).toBeNull()
-    expect(attachmentError({ type: 'image/png', size: max }, max)).toBeNull()
-  })
-
-  it('says what the attach button says', () => {
-    expect(attachmentError({ type: 'application/pdf', size: 10 }, max)).toBe('Only PNG, JPEG, WebP and GIF images can be attached.')
-    expect(attachmentError({ type: 'image/svg+xml', size: 10 }, max)).toBe('Only PNG, JPEG, WebP and GIF images can be attached.')
-    expect(attachmentError({ type: '', size: 10 }, max)).toBe('Only PNG, JPEG, WebP and GIF images can be attached.')
-    expect(attachmentError({ type: 'image/png', size: max + 1 }, max)).toBe('Attachments are limited to 4096 KB.')
-  })
-
-  it('refuses an empty file (the server does too)', () => {
-    expect(attachmentError({ type: 'image/png', size: 0 }, max)).toBe('This file is empty.')
-  })
-})
-
-describe('offerError and canSendFiles', () => {
+describe('offerError', () => {
   it('says when the server takes no attachments', () => {
     expect(offerError(1, 0)).toBe('This server does not take attachments.')
-    expect(canSendFiles([{ type: 'image/png', size: 1 }], 0)).toBe(false)
   })
 
   it('caps one message at the server’s count', () => {
     expect(offerError(MAX_ATTACHMENTS, 100)).toBeNull()
     expect(offerError(MAX_ATTACHMENTS + 2, 100)).toBe(`A message takes at most ${MAX_ATTACHMENTS} images. Remove 2 to send the rest.`)
-  })
-
-  it('needs every file to be sendable, and at least one', () => {
-    const ok = { type: 'image/png', size: 5 }
-    expect(canSendFiles([ok, ok], 100)).toBe(true)
-    expect(canSendFiles([ok, { type: 'text/plain', size: 5 }], 100)).toBe(false)
-    expect(canSendFiles([ok, { type: 'image/gif', size: 101 }], 100)).toBe(false)
-    expect(canSendFiles([], 100)).toBe(false)
   })
 })
 
@@ -97,14 +66,7 @@ describe('list editing', () => {
   })
 })
 
-describe('previewable and formatBytes', () => {
-  it('tries a picture for images only', () => {
-    expect(previewable({ type: 'image/png' })).toBe(true)
-    expect(previewable({ type: 'image/heic' })).toBe(true)
-    expect(previewable({ type: 'application/pdf' })).toBe(false)
-    expect(previewable({ type: '' })).toBe(false)
-  })
-
+describe('formatBytes', () => {
   it('formats sizes', () => {
     expect(formatBytes(1)).toBe('1 byte')
     expect(formatBytes(512)).toBe('512 bytes')
