@@ -12,8 +12,12 @@
  *      Administration group, live) and back (B, left on an admin section,
  *      falls back to Profile).
  *   6. Bans: A adds a ban by address and removes it.
- *   7. Server settings: an edit is tracked and reverted; Apply stays off
- *      until the server can save (admin/saveServerConfig.ts).
+ *   7. Server settings: an edit is tracked and reverted; client and
+ *      server validation show under the field; Apply of a new server name
+ *      and max users reaches B live, and the form follows the broadcast.
+ *
+ * On Overview, A saves a welcome message (B gets it in the chat), and one
+ * the server refuses as too long shows its error.
  *
  * With E2E_SHOTS=<dir>, screenshots of every section (and the non-admin nav)
  * land there.
@@ -119,10 +123,20 @@ async function main() {
   await shot(a, 'admin-overview')
   await a.page.locator('.adm-card button', { hasText: 'Edit…' }).click()
   const save = a.page.locator('.adm-card button', { hasText: 'Save' })
-  await a.page.locator('#adm-welcome-text').fill('Hello from the e2e test')
-  h.check('the welcome editor is there, Save off until the server can save', (await save.isDisabled()) && (await a.page.locator('.adm-card', { hasText: 'needs a newer server' }).count()) === 1)
+  const welcomeText = a.page.locator('#adm-welcome-text')
+  // The server's limit is max_comment_length bytes (5000 by default).
+  await welcomeText.fill('x'.repeat(6000))
+  await save.click()
+  const refused = await a.page.locator('#adm-welcome-err').waitFor({ timeout: 10000 }).then(() => a.page.locator('#adm-welcome-err').innerText(), () => '')
+  h.check('a welcome message the server refuses shows its error', /welcome_text/.test(refused), JSON.stringify(refused))
+  const welcome = `Welcome, from the e2e test ${RUN}`
+  await welcomeText.fill(welcome)
   await shot(a, 'admin-overview-welcome-editor')
-  await a.page.locator('.adm-card button', { hasText: 'Cancel' }).click()
+  await save.click()
+  const shown = await until(async () => (await a.page.locator('.adm-card .adm-welcome').innerText()).includes(welcome), 10000)
+  h.check('A saves the welcome message, and Overview shows it', !!shown)
+  const arrived = await until(async () => (await b.page.locator('body').innerText()).includes(welcome), 10000)
+  h.check('…and it arrives at B', !!arrived)
 
   // 3.
   console.log('\n  Channels: create, rename, move')
@@ -226,13 +240,25 @@ async function main() {
   await max.fill(String(Number(was) + 1))
   const revert = a.page.locator('.set-footer button', { hasText: 'Revert' })
   const apply = a.page.locator('.set-footer button', { hasText: 'Apply' })
-  h.check('an edit enables Revert; Apply stays off until the server can save', (await revert.isEnabled()) && (await apply.isDisabled()))
+  h.check('an edit enables Revert and Apply', (await revert.isEnabled()) && (await apply.isEnabled()))
   await max.fill('0')
-  h.check('an invalid value says why', (await a.page.locator('#ss-max-err').count()) === 1)
-  await max.fill(String(Number(was) + 1))
-  await shot(a, 'admin-server-settings')
+  h.check('an invalid value says why, and Apply is off', (await a.page.locator('#ss-max-err').count()) === 1 && (await apply.isDisabled()))
   await revert.click()
   h.check('Revert puts the live value back', (await max.inputValue()) === was, `${await max.inputValue()} vs ${was}`)
+
+  const newName = `Neo ${RUN}`
+  const newMax = String(Number(was) + 1)
+  await a.page.locator('#ss-name').fill(newName)
+  await max.fill(newMax)
+  await apply.click()
+  const applied = await until(async () => (await revert.isDisabled()) && (await apply.isDisabled()), 10000)
+  h.check('Apply saves, and the form follows the broadcast (nothing left dirty)', !!applied)
+  h.check('…showing the new values', (await a.page.locator('#ss-name').inputValue()) === newName && (await max.inputValue()) === newMax)
+  h.check('the page names the new server', !!(await until(async () => (await a.page.locator('.set-page__sub').innerText()).includes(newName), 5000)))
+  const bSees = await until(async () => (await b.page.locator('body').innerText()).includes(newName), 10000)
+  h.check('B, not an admin, gets the new server name live', !!bSees)
+  await shot(a, 'admin-server-settings')
+  await shot(b, 'non-admin-after-apply')
 
   // 8.
   console.log('\n  a narrow window: the Section dropdown')
