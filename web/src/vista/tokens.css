@@ -423,6 +423,8 @@
   --v-speaking-ring: 0 0 0 2px #2e8b4a, 0 0 8px rgb(46 139 74 / 0.7);
   --v-speaking-glow: rgb(46 139 74 / 0.7);
   --v-danger-fg: var(--v-danger);
+  /* A destructive action's label on a push button. */
+  --v-danger-btn: #a31f12;
   --v-warn-fg: var(--v-warn);
   --v-warn-edge: #d99a1e;
   --v-ok-fg: #2e7d32;
@@ -665,6 +667,7 @@
   --v-speaking-ring: 0 0 0 2px #3ba55d, 0 0 8px rgb(59 165 93 / 0.85);
   --v-speaking-glow: rgb(59 165 93 / 0.85);
   --v-danger-fg: var(--v-danger-on-dark);
+  --v-danger-btn: #ff9d8f;
   --v-warn-fg: var(--v-warn-on-dark);
   --v-warn-edge: var(--v-warn-on-dark);
   --v-ok-fg: #8fd07a;

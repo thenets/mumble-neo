@@ -1,8 +1,9 @@
 // Drives /dialogs-lab.html in headless Chromium: opens every dialog at desktop
 // and phone widths, checks labelling, focus entering / staying in / returning
 // from the dialog, Escape closing it, no horizontal overflow, and no console
-// errors; runs a few end-to-end flows against the fake engine; saves
-// screenshots.
+// errors; runs a few end-to-end flows against the fake engine; all of it in
+// the light and the dark theme (?theme=), each dialog drawn in that theme
+// (the darker glass for dark); saves screenshots.
 //
 //   LAB_URL=http://192.168.1.10:5291/dialogs-lab.html SHOTS=/some/dir node src/components/dialogs/lab/check.mjs
 
@@ -22,6 +23,8 @@ const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g
 
 const browser = await chromium.launch()
 
+let theme = 'light'
+
 async function newPage(width, height) {
   const ctx = await browser.newContext({ viewport: { width, height }, permissions: ['clipboard-read', 'clipboard-write'] })
   const page = await ctx.newPage()
@@ -30,7 +33,9 @@ async function newPage(width, height) {
     if (m.type() === 'error' || m.type() === 'warning') errors.push(`${m.type()}: ${m.text()}`)
   })
   page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
-  await page.goto(URL)
+  const u = new globalThis.URL(URL)
+  u.searchParams.set('theme', theme)
+  await page.goto(u.href)
   await page.waitForFunction(() => document.querySelector('[data-testid=status]')?.textContent?.startsWith('connected'))
   return { page, errors, ctx }
 }
@@ -45,7 +50,12 @@ async function checkDialog(page, label, width) {
   const dlg = page.locator('[role=dialog]')
   await dlg.waitFor({ timeout: 3000 })
   await page.waitForTimeout(250) // let async loads settle
-  const where = `${label} @${width}`
+  const where = `${label} @${width} ${theme}`
+  const drawn = await dlg.evaluate((el) => {
+    const win = el.closest('.v-glass') ?? el.querySelector('.v-glass')
+    return `${win?.querySelector('.v-glass__client')?.classList.contains('v-dark') ? 'dark' : 'light'}${win?.classList.contains('v-glass--dark') ? '+darkglass' : ''}`
+  })
+  if (drawn !== (theme === 'dark' ? 'dark+darkglass' : 'light')) fail(`${where}: drawn ${drawn}`)
 
   const info = await dlg.evaluate((el) => {
     const t = document.getElementById(el.getAttribute('aria-labelledby') ?? '')
@@ -83,7 +93,7 @@ async function checkDialog(page, label, width) {
     }
   }
 
-  await page.screenshot({ path: `${SHOTS}/${slug(label)}-${width}.png`, fullPage: false })
+  await page.screenshot({ path: `${SHOTS}/${slug(label)}-${width}-${theme}.png`, fullPage: false })
 
   // Escape closes, focus returns to the opener.
   await page.keyboard.press('Escape')
@@ -150,7 +160,7 @@ async function flows(page) {
   await page.click('[data-lab="ACL (Gaming)"]')
   await page.locator('[role=dialog] button:has-text("Add")').first().click()
   await page.check('[role=dialog] input[aria-label="Allow Enter"]')
-  await page.screenshot({ path: `${SHOTS}/flow-acl-entry.png` })
+  await page.screenshot({ path: `${SHOTS}/${theme}-flow-acl-entry.png` })
   await page.click('[role=dialog] button:has-text("Save")')
   await toastText(page, /Saved the ACL/, 'acl save')
 
@@ -160,7 +170,7 @@ async function flows(page) {
   await page.fill('[role=dialog] input[placeholder="Name"]', 'Carol')
   await page.click('[role=dialog] button:has-text("Add member")')
   await page.locator('[role=dialog] li', { hasText: 'Carol' }).waitFor({ timeout: 3000 }).catch(() => fail('acl group: Carol not added'))
-  await page.screenshot({ path: `${SHOTS}/flow-acl-groups.png` })
+  await page.screenshot({ path: `${SHOTS}/${theme}-flow-acl-groups.png` })
   await page.keyboard.press('Escape')
 
   // Ban list: add a ban by address, save.
@@ -195,7 +205,7 @@ async function flows(page) {
   await page.click('[role=dialog] button:has-text("Register as")')
   await page.click('[role=dialog] button:has-text("Create link code")')
   await page.locator('.link-code-value').waitFor().catch(() => fail('identity: no link code'))
-  await page.screenshot({ path: `${SHOTS}/flow-identity.png` })
+  await page.screenshot({ path: `${SHOTS}/${theme}-flow-identity.png` })
   await page.keyboard.press('Escape')
 
   // Comment: save a short comment.
@@ -225,7 +235,7 @@ async function flows(page) {
   await page.locator('.avatar-crop-view').focus()
   await page.keyboard.press('+')
   await page.keyboard.press('ArrowLeft')
-  await page.screenshot({ path: `${SHOTS}/flow-avatar.png` })
+  await page.screenshot({ path: `${SHOTS}/${theme}-flow-avatar.png` })
   await page.click('[role=dialog] button:has-text("Upload")')
   await toastText(page, /Avatar updated/, 'avatar')
 
@@ -235,7 +245,7 @@ async function flows(page) {
   await page.click('[data-lab="Ban list"]')
   await page.locator('[role=dialog] .dlg-notice', { hasText: 'Ban permission' }).waitFor().catch(() => fail('limited: ban list notice missing'))
   if (await page.locator('[role=dialog] button:has-text("Add ban")').count()) fail('limited: Add ban still offered')
-  await page.screenshot({ path: `${SHOTS}/flow-limited-banlist.png` })
+  await page.screenshot({ path: `${SHOTS}/${theme}-flow-limited-banlist.png` })
   await page.keyboard.press('Escape')
   await page.click('[data-lab="ACL (Gaming)"]')
   await page.locator('[role=dialog] .dlg-notice', { hasText: 'read only' }).waitFor().catch(() => fail('limited: ACL read-only notice missing'))
@@ -243,12 +253,16 @@ async function flows(page) {
   await page.uncheck('.lab-limit input')
 }
 
-for (const [width, height] of [
-  [1280, 800],
-  [400, 760],
-  [320, 640],
+for (const [t, width, height] of [
+  ['light', 1280, 800],
+  ['light', 400, 760],
+  ['light', 320, 640],
+  ['dark', 1280, 800],
+  ['dark', 400, 760],
+  ['dark', 320, 640],
 ]) {
-  console.log(`viewport ${width}x${height}`)
+  theme = t
+  console.log(`viewport ${width}x${height}, ${theme}`)
   const { page, errors, ctx } = await newPage(width, height)
   for (const label of await labels(page)) {
     if (label === 'Context menu' || label === 'Toasts') continue
@@ -257,7 +271,7 @@ for (const [width, height] of [
   await checkContextMenu(page, width)
   await page.click('[data-lab="Toasts"]')
   await page.locator('.conv-toast').first().waitFor()
-  await page.screenshot({ path: `${SHOTS}/toasts-${width}.png` })
+  await page.screenshot({ path: `${SHOTS}/toasts-${width}-${theme}.png` })
   if (width === 1280 || width === 400) {
     await flows(page)
   }

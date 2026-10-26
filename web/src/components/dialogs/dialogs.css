@@ -125,12 +125,12 @@
 }
 
 .dlg-btn.is-danger:not(:disabled) {
-  color: var(--v-danger-fg);
+  color: var(--v-danger-btn);
   font-weight: 600;
 }
 
 .dlg-btn.is-danger-quiet:not(:disabled) {
-  color: var(--v-danger-fg);
+  color: var(--v-danger-btn);
 }
 
 .dlg-btn.is-small {
@@ -239,7 +239,7 @@
 }
 
 .dlg-fieldset:disabled {
-  opacity: 0.75;
+  opacity: 0.85;
 }
 
 .dlg-check {
@@ -480,6 +480,12 @@
 .dlg-list-row.is-selectable:hover {
   border-color: var(--v-row-hover-border);
   background: var(--v-row-hover-bg);
+}
+
+/* Quiet text on a selected row: the selection's own muted colour. */
+.dlg-list-row.is-selected {
+  --v-fg-muted: var(--v-fg-on-sel-muted);
+  --v-fg-label: var(--v-fg-on-sel-muted);
 }
 
 .dlg-list-row.is-selected,
