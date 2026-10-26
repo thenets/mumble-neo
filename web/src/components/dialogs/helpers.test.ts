@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest'
 import { Perm } from '../../contracts/domain'
 import { clampMenu } from '../ContextMenu'
-import { clampCrop, cropRect } from './AvatarUploaderDialog'
+import { clampCrop, cropRect } from './avatarUpload'
 import { linkDiff } from './ChannelLinkDialog'
 import { describeError } from './resultText'
 import { cleanBindings, cleanEntry, isPeople, keyConflict, keyFromEvent, nextFreeTargetId, splitEntries } from './voiceTargets'

@@ -16,6 +16,7 @@ import { dbToFraction, LEVEL_MAX_DB, LEVEL_MIN_DB } from '../audio/gate'
 import { keyLabel } from '../input/hotkeys'
 import { formatFingerprint } from '../net/identity'
 import { AUTO_ENHANCE_KEY, autoEnhanceOf } from '../settings/autoEnhance'
+import { MIC_MODES } from '../settings/micModes'
 import {
   forgetPasswords,
   INPUT_GAIN_RANGE,
@@ -26,7 +27,6 @@ import {
   serverKey,
   tokensFor,
   withTokens,
-  type MicMode,
   type NoiseSuppression,
   type Settings,
 } from '../settings/store'
@@ -324,16 +324,6 @@ function ProfilePicture() {
 }
 
 /* ──────────────────────────────────────────────────────────────────── Voice -- */
-
-const MIC_MODES: { value: MicMode; label: string; hint: string }[] = [
-  { value: 'vad', label: 'Voice activity', hint: 'The mic opens when you start speaking and closes shortly after you stop.' },
-  { value: 'ptt', label: 'Push to talk', hint: 'The mic stays closed until you hold the key. Nothing you say reaches the server otherwise.' },
-  {
-    value: 'ptt-mute',
-    label: 'Push to talk and mute',
-    hint: 'Like push to talk, but releasing the key mutes you completely: no room tone leaks out between phrases.',
-  },
-]
 
 const NOISE_MODES: { value: NoiseSuppression; label: string; hint: string }[] = [
   { value: 'rnnoise', label: 'RNNoise', hint: 'A small neural network in this page removes fans, hum and keyboard noise before anything is sent.' },

@@ -21,6 +21,9 @@
  *   - the phone layout (under 640px): 44px targets, the drawers and the
  *     Auto-enhance sheet (modal, Escape, focus), the composer (textarea,
  *     Shift+Enter, Enter sends, grows and shrinks, attach steps aside)
+ *   - the voice bar: your avatar's photo menu (keyboard, pick → upload,
+ *     Remove only with a photo) and the Mute caret's Voice activation group
+ *     (modes, the push-to-talk badge, hidden where it does not fit)
  *   - screenshots (dark and light colour schemes, wide and narrow) into $SHOTS
  *
  * Usage:
@@ -445,6 +448,149 @@ try {
     await sleep(800)
     await l.page.screenshot({ path: join(SHOTS, `${name}-light-watching.png`) })
     await l.ctx.close()
+  }
+
+  // 13. The voice bar: your avatar's photo menu, and the mic activation mode
+  // in the Mute caret's menu with its badge.
+  {
+    const v = await joined()
+    const p = v.page
+    const bar = p.locator('footer[aria-label="Your voice"]')
+    const photoBtn = bar.locator('button[aria-label="Your profile photo"]')
+    const photoMenu = p.locator('[role=menu][aria-label="Profile photo"]')
+    const items = (menu) => menu.locator('[role^=menuitem]').evaluateAll((els) => els.map((e) => e.textContent.trim()))
+    const focused = () => p.evaluate(() => document.activeElement?.getAttribute('aria-label') || document.activeElement?.textContent?.trim() || '')
+
+    check('your avatar is a menu button', (await photoBtn.getAttribute('aria-haspopup')) === 'menu', await photoBtn.getAttribute('title'))
+    await photoBtn.focus()
+    await p.keyboard.press('Enter')
+    await photoMenu.waitFor({ timeout: 3000 })
+    check('Enter opens the photo menu on its first item', (await focused()).startsWith('Change profile photo'), await focused())
+    check('without a photo it offers only Change', JSON.stringify(await items(photoMenu)) === JSON.stringify(['Change profile photo…']), JSON.stringify(await items(photoMenu)))
+
+    // A picked image goes up at once (the fake engine stores it as your avatar).
+    const png = await p.evaluate(() => {
+      const c = document.createElement('canvas')
+      c.width = 320
+      c.height = 200
+      const g = c.getContext('2d')
+      const grad = g.createLinearGradient(0, 0, 320, 200)
+      grad.addColorStop(0, '#e08a4a')
+      grad.addColorStop(1, '#23609e')
+      g.fillStyle = grad
+      g.fillRect(0, 0, 320, 200)
+      return c.toDataURL('image/png').split(',')[1]
+    })
+    const [chooser] = await Promise.all([p.waitForEvent('filechooser', { timeout: 5000 }), p.keyboard.press('Enter')])
+    await chooser.setFiles({ name: 'me.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') })
+    const shown = await bar
+      .locator('.conv-footer__photo img')
+      .waitFor({ timeout: 5000 })
+      .then(() => true)
+      .catch(() => false)
+    check('picking an image uploads it: the voice bar shows it', shown)
+    check('…and says so', (await p.locator('[data-toast=success]', { hasText: 'Avatar updated' }).count()) === 1)
+    check('focus is back on the avatar', (await focused()) === 'Your profile photo', await focused())
+
+    await photoBtn.click()
+    await photoMenu.waitFor({ timeout: 3000 })
+    check('with a photo it offers Remove too', JSON.stringify(await items(photoMenu)) === JSON.stringify(['Change profile photo…', 'Remove photo']), JSON.stringify(await items(photoMenu)))
+    await sleep(300) // the menu's entrance
+    await p.screenshot({ path: join(SHOTS, 'voicebar-photo-menu.png') })
+    await photoMenu.getByRole('menuitem', { name: 'Remove photo' }).click()
+    const gone = await bar
+      .locator('.conv-footer__photo img')
+      .waitFor({ state: 'detached', timeout: 5000 })
+      .then(() => true)
+      .catch(() => false)
+    check('Remove photo goes back to initials', gone)
+    await photoBtn.click()
+    await photoMenu.waitFor({ timeout: 3000 })
+    check('…and Remove is offered no more', JSON.stringify(await items(photoMenu)) === JSON.stringify(['Change profile photo…']), JSON.stringify(await items(photoMenu)))
+    await p.keyboard.press('Escape')
+    check('Escape closes it, focus on the avatar', (await photoMenu.count()) === 0 && (await focused()) === 'Your profile photo')
+
+    // Mic activation.
+    const badge = bar.locator('[role=status][aria-label^="Voice activation"]')
+    const micCaret = bar.locator('button[aria-label="Microphone options"]')
+    const micMenu = p.locator('[role=menu][aria-label="Microphone"]')
+    check('no badge for voice activity (the default)', (await badge.count()) === 0)
+    await micCaret.click()
+    await micMenu.waitFor({ timeout: 3000 })
+    check('the microphone menu has a Voice activation group', (await micMenu.locator('.v-menu__note', { hasText: 'Voice activation' }).count()) === 1)
+    const modes = await micMenu.locator('[role=menuitemradio]').evaluateAll((els) => els.map((e) => `${e.querySelector('.v-menu__label')?.textContent}|${e.getAttribute('aria-checked')}|${e.querySelector('.v-menu__hint')?.textContent ?? ''}`))
+    check(
+      '…with the three modes, Voice activity checked, the push-to-talk ones naming the key',
+      ['Voice activity|true|sends when you speak', 'Push to talk|false|hold Space', 'Push to talk and mute|false|hold Space'].every((m) => modes.includes(m)),
+      JSON.stringify(modes.slice(-3)),
+    )
+    const order = await micMenu.locator('[role^=menuitem], .v-menu__note, [role=separator]').evaluateAll((els) => els.map((e) => e.getAttribute('role') === 'separator' ? '-' : e.textContent.trim()))
+    check('…after the microphones and before Sound settings', order.slice(-7).join(' / ').startsWith('- / Voice activation / Voice activity') && order.at(-1) === 'Sound settings…', order.join(' / '))
+    await micMenu.getByRole('menuitemradio', { name: /^Push to talk hold/ }).click()
+    await badge.waitFor({ timeout: 3000 })
+    check('picking Push to talk shows the badge', (await badge.getAttribute('aria-label')) === 'Voice activation: Push to talk', (await badge.innerText()).replace(/\s+/g, ' '))
+    check('…which names the key', /Push to talk\s*hold Space/.test(await badge.innerText()))
+    check('…and the menu checks it', (await micMenu.getByRole('menuitemradio', { name: /^Push to talk hold/ }).getAttribute('aria-checked')) === 'true')
+    await sleep(300)
+    await p.screenshot({ path: join(SHOTS, 'voicebar-mic-menu.png') })
+    await p.keyboard.press('Escape')
+    await p.screenshot({ path: join(SHOTS, 'voicebar-badge-ptt.png') })
+    const stored = await p.evaluate(() => localStorage.getItem('mumble-neo:settings:v1') ?? '')
+    check('it is the micMode setting', /"micMode":"ptt"/.test(stored), stored.slice(0, 80))
+
+    // From the keyboard: ArrowUp opens on Sound settings…, one more up is Push to talk and mute.
+    await micCaret.focus()
+    await p.keyboard.press('ArrowUp')
+    await micMenu.waitFor({ timeout: 3000 })
+    await p.keyboard.press('ArrowUp')
+    check('keyboard: up from Sound settings reaches the last mode', (await focused()).startsWith('Push to talk and mute'), await focused())
+    await p.keyboard.press('Enter')
+    await sleep(100)
+    check('…Enter picks it; the badge follows', (await badge.getAttribute('aria-label')) === 'Voice activation: Push to talk and mute')
+    await p.keyboard.press('Escape')
+
+    // The badge never crowds the bar: short of room it drops its hint, then
+    // wraps onto the middle's clipped second line (hidden).
+    const seen = new Set()
+    for (const width of [1920, 1440, 1280, 1100, 1000, 900, 860, 760, 700]) {
+      await p.setViewportSize({ width, height: 800 })
+      await sleep(200)
+      const m = await p.evaluate(() => {
+        const r = (sel) => document.querySelector(sel)?.getBoundingClientRect()
+        const b = r('.conv-txbadge')
+        const mid = r('.conv-footer__mid')
+        const you = r('.conv-footer__you')
+        const ctl = r('.conv-footer__controls')
+        const de = document.documentElement
+        const visible = !!b && b.width > 0 && b.top < mid.bottom && b.bottom > mid.top
+        return {
+          visible,
+          hint: visible && (r('.conv-txbadge__hint')?.width ?? 0) > 0,
+          clear: !visible || (b.left >= you.right && b.right <= ctl.left && b.left >= mid.left && b.right <= mid.right),
+          ox: de.scrollWidth > de.clientWidth,
+        }
+      })
+      seen.add(m.visible ? (m.hint ? 'full' : 'name') : 'hidden')
+      check(`badge @ ${width}px: ${m.visible ? `shown${m.hint ? '' : ' (name only)'}, clear of the name and the controls` : 'hidden'}`, m.clear && !m.ox, JSON.stringify(m))
+    }
+    check('…all three states occur across the sweep', seen.size === 3, [...seen].join(', '))
+    await p.setViewportSize({ width: 1440, height: 900 })
+    await sleep(200)
+
+    await micCaret.click()
+    await micMenu.getByRole('menuitemradio', { name: /^Voice activity/ }).click()
+    await sleep(100)
+    check('picking Voice activity hides the badge', (await badge.count()) === 0)
+    await p.keyboard.press('Escape')
+    await bar.locator('button[aria-label="Speaker options"]').click()
+    const spk = p.locator('[role=menu][aria-label="Speakers"]')
+    await spk.waitFor({ timeout: 3000 })
+    check('the speakers menu has no Voice activation group', (await spk.locator('.v-menu__note', { hasText: 'Voice activation' }).count()) === 0)
+    await p.keyboard.press('Escape')
+
+    const real = v.errors.filter((e) => !/favicon|play\(\)|Autoplay|user gesture/i.test(e))
+    check('voice bar: no unexpected browser errors', real.length === 0, real.slice(0, 3).join(' | '))
+    await v.ctx.close()
   }
 } finally {
   await browser.close()

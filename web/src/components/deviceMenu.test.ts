@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { deviceChoices } from '../audio/devices'
 import type { MenuEntry } from '../vista'
-import { deviceMenuEntries, NO_OUTPUT_CHOICE, type DeviceMenuModel } from './DeviceMenu'
+import { deviceMenuEntries, MIC_MODE_HEADING, NO_OUTPUT_CHOICE, type DeviceMenuModel } from './DeviceMenu'
 
 const dev = (kind: MediaDeviceKind, deviceId: string, label = '') => ({ kind, deviceId, label })
 
@@ -89,5 +89,40 @@ describe('deviceMenuEntries', () => {
       '-',
       'Sound settings…',
     ])
+  })
+
+  it('the microphone menu adds the Voice activation group before Sound settings', () => {
+    const es = deviceMenuEntries(model({ micMode: { current: 'ptt', pttKey: 'ControlLeft', onChoose: () => {} } }))
+    expect(shape(es)).toEqual([
+      '~ Microphone',
+      '( ) Default',
+      '( ) USB mic',
+      '(*) Headset',
+      '-',
+      `~ ${MIC_MODE_HEADING}`,
+      '( ) Voice activity',
+      '(*) Push to talk',
+      '( ) Push to talk and mute',
+      '-',
+      'Sound settings…',
+    ])
+    const hints = es.flatMap((e) => (e.kind === 'radio' && e.hint ? [`${e.label}: ${String(e.hint)}`] : []))
+    expect(hints).toEqual(['Voice activity: sends when you speak', 'Push to talk: hold Left Ctrl', 'Push to talk and mute: hold Left Ctrl'])
+  })
+
+  it('picking a mode goes through micMode.onChoose, not the device choice', () => {
+    const onMode = vi.fn()
+    const onChoose = vi.fn()
+    const es = deviceMenuEntries(model({ onChoose, micMode: { current: 'vad', pttKey: 'Space', onChoose: onMode } }))
+    for (const label of ['Push to talk and mute', 'Voice activity']) {
+      const e = es.find((x) => x.kind === 'radio' && x.label === label)
+      if (e?.kind === 'radio') e.onSelect()
+    }
+    expect(onMode.mock.calls).toEqual([['ptt-mute'], ['vad']])
+    expect(onChoose).not.toHaveBeenCalled()
+  })
+
+  it('without micMode (the speakers menu) there is no group', () => {
+    expect(shape(deviceMenuEntries(model({ title: 'Speakers' })))).not.toContain(`~ ${MIC_MODE_HEADING}`)
   })
 })

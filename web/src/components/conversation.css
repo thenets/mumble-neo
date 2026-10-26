@@ -1033,6 +1033,81 @@ button.conv-live:focus-visible {
   min-width: 0;
 }
 
+/* Your avatar is the photo menu's button: no chrome of its own, the tile is the button. */
+.conv-footer__photo {
+  display: block;
+  flex: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.conv-footer__photo:focus-visible {
+  outline: var(--v-focus-outline);
+  outline-offset: 2px;
+}
+
+.conv-photomenu {
+  min-width: 220px;
+}
+
+/* The middle of the bar: the mic activation badge, centred in the room left.
+   The badge drops its hint where the room is short, and where even its name
+   does not fit it wraps onto a second line that the fixed height clips away:
+   hidden, never squeezed over your name or the controls. */
+.conv-footer__mid {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 26px;
+  overflow: hidden;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  container: conv-mid / inline-size;
+}
+
+.conv-footer__mid::before {
+  content: '';
+  width: 0;
+  height: 26px;
+}
+
+.conv-txbadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  height: 26px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border: 1px solid var(--v-gloss-border);
+  border-radius: 13px;
+  background: var(--v-dark-pill);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.12);
+  color: var(--v-dark-text-strong);
+  white-space: nowrap;
+}
+
+.conv-txbadge .conv-glyph {
+  flex: none;
+  color: var(--v-dark-pill-icon);
+}
+
+.conv-txbadge__hint {
+  color: var(--v-dark-text-muted);
+}
+
+@container conv-mid (max-width: 250px) {
+  .conv-txbadge__hint {
+    display: none;
+  }
+}
+
 .conv-footer__name {
   display: flex;
   align-items: center;

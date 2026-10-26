@@ -1,62 +1,17 @@
 // Your avatar: pick an image, crop it square (drag / arrow keys to pan, zoom
 // slider), downscale to 128 px WebP (PNG when the browser cannot encode
 // WebP) on a canvas, and upload with putBlob('avatar'). Reset clears it.
+// The pipeline lives in avatarUpload.ts, shared with the voice bar's photo menu.
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Modal } from '../Modal'
-import { toast, toastError, toastResult } from '../Toast'
+import { AVATAR_SIZE, MAX_ZOOM, centreCrop, clampCrop, cropRect, readImage, removeAvatar, uploadAvatar, type Crop } from './avatarUpload'
 import { useEngine } from './engineContext'
 import { errorContext } from './resultText'
 import { useServerState } from './serverState'
 import { Notice, useBusy } from './ui'
 
-export const AVATAR_SIZE = 128
 const VIEW = 240
-const MAX_ZOOM = 4
-
-export interface Crop {
-  /** Zoom ≥ 1: 1 = the short side fills the square. */
-  zoom: number
-  /** Centre of the crop in image pixels. */
-  cx: number
-  cy: number
-}
-
-/** Clamp a crop so the square stays inside the image (pure; tested). */
-export function clampCrop(c: Crop, w: number, h: number): Crop {
-  const zoom = Math.min(MAX_ZOOM, Math.max(1, c.zoom))
-  const side = Math.min(w, h) / zoom
-  const half = side / 2
-  return { zoom, cx: Math.min(w - half, Math.max(half, c.cx)), cy: Math.min(h - half, Math.max(half, c.cy)) }
-}
-
-/** The source square [sx, sy, side] for a crop. */
-export function cropRect(c: Crop, w: number, h: number): { sx: number; sy: number; side: number } {
-  const k = clampCrop(c, w, h)
-  const side = Math.min(w, h) / k.zoom
-  return { sx: k.cx - side / 2, sy: k.cy - side / 2, side }
-}
-
-function canvasBlob(canvas: HTMLCanvasElement, type: string, quality?: number): Promise<Blob | null> {
-  return new Promise((resolve) => canvas.toBlob(resolve, type, quality))
-}
-
-/** Render the crop to size×size and encode (WebP, falling back to PNG). */
-export async function encodeAvatar(img: CanvasImageSource, w: number, h: number, crop: Crop, size = AVATAR_SIZE): Promise<Blob> {
-  const canvas = document.createElement('canvas')
-  canvas.width = canvas.height = size
-  const g = canvas.getContext('2d')
-  if (!g) throw new Error('Canvas is unavailable.')
-  g.imageSmoothingEnabled = true
-  g.imageSmoothingQuality = 'high'
-  const { sx, sy, side } = cropRect(crop, w, h)
-  g.drawImage(img, sx, sy, side, side, 0, 0, size, size)
-  const webp = await canvasBlob(canvas, 'image/webp', 0.86)
-  if (webp && webp.type === 'image/webp') return webp
-  const png = await canvasBlob(canvas, 'image/png')
-  if (!png) throw new Error('Could not encode the image.')
-  return png
-}
 
 export function AvatarUploaderDialog({ onClose }: { onClose: () => void }) {
   const engine = useEngine()
@@ -96,19 +51,13 @@ export function AvatarUploaderDialog({ onClose }: { onClose: () => void }) {
   const pick = (f: File | undefined) => {
     setFileError(undefined)
     if (!f) return
-    if (!f.type.startsWith('image/')) return setFileError('Choose an image file.')
-    const url = URL.createObjectURL(f)
-    const el = new Image()
-    el.onload = () => {
-      URL.revokeObjectURL(url)
-      setImg(el)
-      setCrop({ zoom: 1, cx: el.naturalWidth / 2, cy: el.naturalHeight / 2 })
-    }
-    el.onerror = () => {
-      URL.revokeObjectURL(url)
-      setFileError('That image could not be read.')
-    }
-    el.src = url
+    readImage(f).then(
+      (el) => {
+        setImg(el)
+        setCrop(centreCrop(el.naturalWidth, el.naturalHeight))
+      },
+      (e: Error) => setFileError(e.message),
+    )
   }
 
   const w = img?.naturalWidth ?? 1
@@ -133,25 +82,12 @@ export function AvatarUploaderDialog({ onClose }: { onClose: () => void }) {
 
   const upload = () =>
     run(async () => {
-      if (!img) return
-      try {
-        const blob = await encodeAvatar(img, w, h, k)
-        if (maxBytes && blob.size > maxBytes) {
-          toast(`The image is ${Math.ceil(blob.size / 1024)} KiB; the server allows ${Math.floor(maxBytes / 1024)} KiB.`, { kind: 'error' })
-          return
-        }
-        await engine.putBlob('avatar', new Uint8Array(await blob.arrayBuffer()), blob.type)
-        toast('Avatar updated.', { kind: 'success' })
-        onClose()
-      } catch (e) {
-        toastError(e, 'Uploading the avatar')
-      }
+      if (img && (await uploadAvatar(engine, img, k, maxBytes))) onClose()
     })
 
   const reset = () =>
     run(async () => {
-      const r = await engine.send({ type: 'userState', resetAvatar: true })
-      if (toastResult(r, 'Removing the avatar', { ctx: errorContext(s), success: 'Avatar removed.' })) onClose()
+      if (await removeAvatar(engine, errorContext(s))) onClose()
     })
 
   return (

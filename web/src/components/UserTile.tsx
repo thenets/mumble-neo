@@ -1,6 +1,8 @@
 // The voice bar, the conversation window's footer: you (your avatar with
 // the speaking border, your name, and under it your role and channel, its
-// tooltip carrying the connection's health), then the controls
+// tooltip carrying the connection's health), the mic activation badge while
+// a push-to-talk mode is on (hidden for voice activity, the default, and
+// where the bar has no room), then the controls
 // you actually need: Mute and Deafen (square, icon-only, latched), the
 // Auto-enhance menu (input / output), REC where the server allows it, screen
 // sharing, and Disconnect. A toggle whose state you cannot see is a toggle
@@ -18,11 +20,16 @@
 // is no room for both live buttons: the share audio button gives way and its
 // switch moves into that panel. A button that cannot act stays focusable
 // (aria-disabled) and says why in its tooltip.
+//
+// Your avatar is a menu button: Change profile photo… picks an image, which
+// goes up at once, centre-cropped (the avatar dialog's pipeline,
+// avatarUpload.ts; the dialog, from Settings or the server menu, is where
+// you pick the crop yourself), and Remove photo while you have one.
 
 import { useEffect, useRef } from 'react'
 import { ROOT_CHANNEL, type User } from '../contracts/domain'
 import type { ConnectionStatus, EngineStats, ShareMode, TransmitState, TransportPath } from '../contracts/engine'
-import { permissionKnown, selfUser, useApp } from '../state/app'
+import { appStore, permissionKnown, selfUser, useApp } from '../state/app'
 import { useEngine } from '../state/engine'
 import { leave } from '../state/joinMemory'
 import type { AppEngine } from '../engineFactory'
@@ -44,12 +51,15 @@ import { useStats } from '../state/stats'
 import { createStore, useStore } from '../state/store'
 import { useTalking } from '../state/talking'
 import { AUTO_ENHANCE_KEY } from '../settings/autoEnhance'
+import { micModeBadge } from '../settings/micModes'
 import { setSetting } from '../settings/store'
 import { useSetting } from '../settings/useSettings'
-import { Caret, DockItem, Menu } from '../vista'
+import { Caret, DockItem, Menu, type MenuEntry } from '../vista'
 import { Avatar } from './Avatar'
 import { DeviceMenu } from './DeviceMenu'
 import { Glyph } from './convIcons'
+import { removeAvatar, uploadAvatarFile } from './dialogs/avatarUpload'
+import { errorContext } from './dialogs/resultText'
 import { ensurePermissions } from './menus'
 
 /** RTT above this is shown as a quality warning (amber). */
@@ -131,6 +141,57 @@ export function toggleDeaf(u: Pick<User, 'selfDeaf'>): TransmitState {
   return { selfDeaf: !u.selfDeaf }
 }
 
+/** The photo menu: change, and remove while you have one. */
+export function photoMenuEntries(hasPhoto: boolean, onChange: () => void, onRemove: () => void): MenuEntry[] {
+  return [
+    { label: 'Change profile photo…', icon: <Glyph name="camera" size={14} />, onSelect: onChange },
+    ...(hasPhoto ? [{ label: 'Remove photo', onSelect: onRemove }] : []),
+  ]
+}
+
+/** Your avatar on the voice bar, as the button of its photo menu. */
+function PhotoMenu({ self, speaking }: { self: User; speaking: boolean }) {
+  const engine = useEngine()
+  const maxBytes = useApp((s) => s.config?.maxAvatarBytes || 0)
+  const fileRef = useRef<HTMLInputElement>(null)
+  const items = photoMenuEntries(
+    Boolean(self.avatarHash?.length),
+    // Inside the item's click or key press: the picker needs the user gesture.
+    () => fileRef.current?.click(),
+    () => void removeAvatar(engine, errorContext(appStore.get())),
+  )
+  return (
+    <>
+      <Menu
+        label="Profile photo"
+        placement="up"
+        className="conv-photomenu"
+        items={items}
+        trigger={(p) => (
+          <button className="conv-footer__photo" type="button" aria-label="Your profile photo" title="Change profile photo" {...p}>
+            <Avatar name={self.name} session={self.session} avatarHash={self.avatarHash} speaking={speaking} live={Boolean(self.screenShare)} size="large" />
+          </button>
+        )}
+      />
+      <input
+        ref={fileRef}
+        type="file"
+        accept="image/*"
+        className="v-sr-only"
+        tabIndex={-1}
+        aria-hidden="true"
+        data-photo-file=""
+        onChange={(e) => {
+          const f = e.currentTarget.files?.[0]
+          // Cleared, so picking the same file again still fires.
+          e.currentTarget.value = ''
+          if (f) void uploadAvatarFile(engine, f, maxBytes)
+        }}
+      />
+    </>
+  )
+}
+
 export function UserTile({ listenOnly }: { listenOnly: boolean }) {
   const engine = useEngine()
   const self = useApp(selfUser)
@@ -138,6 +199,8 @@ export function UserTile({ listenOnly }: { listenOnly: boolean }) {
   const stats = useStats()
   const audioAuto = useSetting('audioAuto')
   const outputAuto = useSetting('outputAuto')
+  const micMode = useSetting('micMode')
+  const pttKey = useSetting('pttKey')
   const speaking = useTalking(self?.session ?? -1) !== null
   const allowRecording = useApp((s) => s.config?.allowRecording ?? false)
   const recordingFile = useLocalRecording()
@@ -167,18 +230,12 @@ export function UserTile({ listenOnly }: { listenOnly: boolean }) {
   const line = selfLine(status, listenOnly, role, channelName)
   const [head, ...rest] = st.label.split(' · ')
   const tail = rest.join(' · ')
+  const badge = micModeBadge(micMode, pttKey)
 
   return (
     <footer className="conv-footer user-tile" aria-label="Your voice">
       <div className="conv-footer__you" title={title}>
-        <Avatar
-          name={self.name}
-          session={self.session}
-          avatarHash={self.avatarHash}
-          speaking={speaking && !muted}
-          live={Boolean(self.screenShare)}
-          size="large"
-        />
+        <PhotoMenu self={self} speaking={speaking && !muted} />
         <div className="conv-footer__text">
           <div className="conv-footer__name">
             <span className="conv-footer__label">{self.name}</span>
@@ -205,6 +262,16 @@ export function UserTile({ listenOnly }: { listenOnly: boolean }) {
             )}
           </div>
         </div>
+      </div>
+
+      <div className="conv-footer__mid">
+        {badge ? (
+          <div className="conv-txbadge" role="status" aria-label={`Voice activation: ${badge.name}`} title={`Voice activation: ${badge.name}, ${badge.hint}`}>
+            <Glyph name="mic" size={14} />
+            <span className="conv-txbadge__name">{badge.name}</span>
+            <span className="conv-txbadge__hint">{badge.hint}</span>
+          </div>
+        ) : null}
       </div>
 
       <div className="conv-footer__controls">

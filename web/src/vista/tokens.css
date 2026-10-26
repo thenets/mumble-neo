@@ -75,6 +75,9 @@
   --v-dark-link: #6fb6ff;
   --v-dark-link-hover: #a8d4ff;
   --v-dark-tile-border: #2b3640;
+  /* A status pill on the voice bar (the mic activation badge) and its glyph. */
+  --v-dark-pill: linear-gradient(#2f3a44, #1a2229);
+  --v-dark-pill-icon: #9fd0ff;
   /* Selection (tree rows, menu hover, picked items). */
   --v-dark-sel-bg: linear-gradient(#335a7e, #264766);
   --v-dark-sel-border: #5b93c6;
