@@ -20,7 +20,8 @@
  *   - no horizontal overflow across the responsive tiers with the viewer open
  *   - the phone layout (under 640px): 44px targets, the drawers and the
  *     Auto-enhance sheet (modal, Escape, focus), the composer (textarea,
- *     Shift+Enter, Enter sends, grows and shrinks, attach steps aside)
+ *     Shift+Enter, Enter sends, grows and shrinks, attach steps aside),
+ *     segmented labels and touch button content centred
  *   - the voice bar: your avatar's photo menu (keyboard, pick → upload,
  *     Remove only with a photo) and the Mute caret's Voice activation group
  *     (modes, the push-to-talk badge, hidden where it does not fit)
@@ -97,6 +98,23 @@ async function pixels(page, locator) {
 }
 
 const isGreen = (rgb) => /rgb\(59, 165, 93/.test(rgb)
+
+/** Controls whose content (label and/or icon) is off their centre by more than 1px. */
+const offCentre = (page, selector) =>
+  page.evaluate((sel) => {
+    const out = []
+    for (const el of document.querySelectorAll(sel)) {
+      const b = el.getBoundingClientRect()
+      if (!b.width || !b.height) continue
+      const range = document.createRange()
+      range.selectNodeContents(el)
+      const c = range.getBoundingClientRect()
+      const dx = c.left + c.width / 2 - (b.left + b.width / 2)
+      const dy = c.top + c.height / 2 - (b.top + b.height / 2)
+      if (Math.abs(dx) > 1 || Math.abs(dy) > 1) out.push(`${(el.textContent || el.getAttribute('aria-label') || '').trim()}: dx ${dx.toFixed(1)} dy ${dy.toFixed(1)}`)
+    }
+    return out
+  }, selector)
 
 try {
   const { page, errors } = await joined()
@@ -361,6 +379,10 @@ try {
   await phonePanel.waitFor({ timeout: 3000 })
   const phoneAudio = phonePanel.locator('.share-panel-live-audio')
   check('…its panel carries the share audio switch (disabled: captured without audio)', (await phoneAudio.isVisible()) && (await phoneAudio.locator('input').isDisabled()))
+  const segOff = await offCentre(page, '.share-panel .conv-seg label > span')
+  check('…its High quality / Fast segments centre their labels', segOff.length === 0 && (await phonePanel.locator('.conv-seg label > span').count()) === 2, segOff.join(', '))
+  const dockOff = await offCentre(page, '.phone-dock .v-dock__item, .phone .v-btn--touch, .phone .v-orbbtn')
+  check('…and the dock segments, touch buttons and header orbs centre theirs', dockOff.length === 0, dockOff.join(', '))
   await page.screenshot({ path: join(SHOTS, 'narrow-dark-share-mode-switch.png') })
   await page.keyboard.press('Escape')
   check('Escape closes the mode panel', (await phonePanel.count()) === 0)
