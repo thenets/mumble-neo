@@ -436,12 +436,14 @@
 }
 
 /* While you type, the dock steps aside so the composer and the conversation keep
-   the room the on-screen keyboard leaves; the composer then pads the home indicator. */
-.phone:has(.phone-composer:focus-within) .phone-dock {
+   the room the on-screen keyboard leaves; the composer then pads the home indicator.
+   Only the message field brings the keyboard up: a tap on the To: chips, the attach
+   button or the composer around them (focus-within) leaves the dock where it is. */
+.phone:has(.phone-composer__input:focus) .phone-dock {
   display: none;
 }
 
-.phone:has(.phone-composer:focus-within) .phone-composer {
+.phone:has(.phone-composer__input:focus) .phone-composer {
   padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px));
 }
 

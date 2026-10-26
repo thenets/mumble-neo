@@ -20,8 +20,9 @@
  *   - no horizontal overflow across the responsive tiers with the viewer open
  *   - the phone layout (under 640px): 44px targets, the drawers and the
  *     Auto-enhance sheet (modal, Escape, focus), the composer (textarea,
- *     Shift+Enter, Enter sends, grows and shrinks, attach steps aside),
- *     segmented labels and touch button content centred
+ *     Shift+Enter, Enter sends, grows and shrinks, attach steps aside), the
+ *     voice bar hiding only while the message field has focus, segmented
+ *     labels and touch button content centred
  *   - the voice bar: your avatar's photo menu (keyboard, pick → upload,
  *     Remove only with a photo) and the Mute caret's Voice activation group
  *     (modes, the push-to-talk badge, hidden where it does not fit)
@@ -447,6 +448,38 @@ try {
   check('…Enter sends it and empties the field', (await field.inputValue()) === '' && (await page.locator('.conv-msg__text', { hasText: 'three' }).count()) === sentBefore + 1)
   const h3 = await field.evaluate((el) => el.getBoundingClientRect().height)
   check('…which shrinks back to one line', Math.abs(h3 - h1) < 2, `${h1} vs ${h3}`)
+  // The voice bar steps aside for the on-screen keyboard: only while the
+  // message field itself has focus, not for a tap anywhere in the composer.
+  const dock = page.locator('.phone-dock')
+  const focusedIn = async () => ((await page.evaluate(() => document.activeElement === document.body)) ? 'nothing' : await focused())
+  await field.evaluate((el) => el.blur())
+  await sleep(100)
+  check('the voice bar shows while the message field is not focused', await dock.isVisible())
+  const composer = page.locator('.phone-composer')
+  const chip = composer.locator('.conv-target__item').first()
+  const tree = composer.locator('.conv-target__item', { hasText: 'Tree' })
+  for (const [name, tap] of [
+    ['the To: chip', () => chip.click()],
+    ['Tree', () => tree.click()],
+    ['the attach button', () => Promise.all([page.waitForEvent('filechooser', { timeout: 3000 }).catch(() => null), attachBtn.click()])],
+    ['empty composer space', () => composer.click({ position: { x: (page.viewportSize()?.width ?? 390) - 6, y: 4 } })],
+  ]) {
+    await tap()
+    await sleep(100)
+    check(`…and stays after tapping ${name}`, await dock.isVisible(), `focus on ${await focusedIn()}`)
+  }
+  await chip.click()
+  await field.click()
+  await sleep(100)
+  check('…hides while the message field has focus (the keyboard is up)', !(await dock.isVisible()))
+  await field.evaluate((el) => el.blur())
+  await sleep(100)
+  check('…and comes back when the field loses focus', await dock.isVisible())
+  await field.click()
+  await tree.click()
+  await sleep(100)
+  check('…or when a To: chip takes the focus from the field', await dock.isVisible(), `focus on ${await focusedIn()}`)
+  await chip.click()
   for (const vp of [{ width: 360, height: 740 }, { width: 639, height: 800 }]) {
     await page.setViewportSize(vp)
     await sleep(250)
