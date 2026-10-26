@@ -7,10 +7,10 @@
 // with everything still typed in and the error under the field it concerns.
 //
 // Two layouts over the same state (styles in join.css):
-//   ≥ 640px  a light Vista task dialog in a glass window on the wallpaper;
+//   ≥ 640px  a Vista task dialog in a glass window on the wallpaper (the app's theme);
 //            "Encryption details" opens a second window beside it (wrapping
 //            below it when there is no room)
-//   < 640px  the phone sign-in: dark, full height, 48px fields; encryption
+//   < 640px  the phone sign-in on the aurora, full height, 48px fields; encryption
 //            details in a bottom sheet
 // While the page joins again by itself on load (auto, state/autoJoin.ts) both
 // show only "Connecting to <server> as <name>…", the step and Cancel
@@ -23,6 +23,7 @@ import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } 
 import type { ConnectionStatus, ConnectOptions } from '../contracts/engine'
 import type { ClientError } from '../contracts/errors'
 import { EngineContext } from '../state/engine'
+import { useTheme } from '../settings/theme'
 import { leave } from '../state/joinMemory'
 import { BusyRing, GlassWindow } from '../vista'
 import { useNarrow } from './Drawer'
@@ -105,6 +106,7 @@ export function JoinScreen(props: Props) {
     props
   const engine = useContext(EngineContext)
   const phone = useNarrow(PHONE_MAX)
+  const theme = useTheme()
   const [name, setName] = useState(initialName)
   const [address, setAddress] = useState(initialAddress)
   const [password, setPassword] = useState(() => (rememberPassword ? passwordFor(initialAddress) : ''))
@@ -404,7 +406,7 @@ export function JoinScreen(props: Props) {
     )
     if (phone) {
       return (
-        <div className="join-phone v-dark v-touch">
+        <div className={`join-phone v-${theme} v-touch`}>
           <header className="join-hero">
             <div className="join-logo" aria-hidden="true">
               <div className="join-logo__in">
@@ -450,7 +452,7 @@ export function JoinScreen(props: Props) {
 
   if (phone) {
     return (
-      <div className="join-phone v-dark v-touch">
+      <div className={`join-phone v-${theme} v-touch`}>
         <header className="join-hero" inert={details}>
           <div className="join-logo" aria-hidden="true">
             <div className="join-logo__in">

@@ -1,10 +1,11 @@
 /*
  * The join screen (JoinScreen.tsx, EncryptionDetails.tsx) and the
- * UnsupportedScreen. Values from the Join and MobileJoin design mocks.
+ * UnsupportedScreen, light or dark with the app's theme. Values from the
+ * Join / JoinDark and MobileJoinLight / MobileJoin design mocks.
  *
- *   .join-desk   ≥ 640px: light Vista task dialog(s) in glass windows on the
+ *   .join-desk   ≥ 640px: Vista task dialog(s) in glass windows on the
  *                wallpaper, wrapping side by side / below each other
- *   .join-phone  < 640px: the dark phone sign-in, logo and form centred
+ *   .join-phone  < 640px: the phone sign-in on the aurora, logo and form centred
  */
 
 /* ════════════════════════════════════════════════ Desktop and tablet ══ */
@@ -70,7 +71,7 @@
 
 .join-lede {
   margin: 0;
-  color: #333;
+  color: var(--v-fg-muted);
   line-height: 1.45;
 }
 
@@ -134,13 +135,13 @@
 
 .join-hint {
   margin: 3px 0 0;
-  color: var(--v-light-text-label);
+  color: var(--v-fg-label);
   overflow-wrap: anywhere;
 }
 
 .join-error {
   margin: 4px 0 0;
-  color: var(--v-danger);
+  color: var(--v-danger-fg);
   overflow-wrap: anywhere;
 }
 
@@ -148,22 +149,22 @@
 .join-error:not(.field-error) {
   margin: 0;
   padding: 6px 8px;
-  border: 1px solid #e3a7a1;
-  background: #fdf0ef;
+  border: 1px solid var(--v-error-border);
+  background: var(--v-error-bg);
 }
 
 .join-input[aria-invalid='true'],
 .join-pwbox:has(input[aria-invalid='true']) {
-  border-color: var(--v-danger);
+  border-color: var(--v-danger-fg);
 }
 
-/* An informational bar (Vista's pale yellow). */
+/* An informational bar (Vista's pale yellow; dark amber in the dark theme). */
 .join-note {
   margin: 0;
   padding: 6px 8px;
-  border: 1px solid var(--v-light-info-border);
-  background: var(--v-light-info-bg);
-  color: var(--v-light-text);
+  border: 1px solid var(--v-info-border);
+  background: var(--v-info-bg);
+  color: var(--v-info-fg);
 }
 
 .join-fake {
@@ -177,8 +178,9 @@
   align-items: center;
   gap: 8px;
   padding: 10px 14px;
-  border-top: 1px solid var(--v-light-face-line);
-  background: var(--v-light-face);
+  border-top: 1px solid var(--v-line);
+  background: var(--v-face);
+  box-shadow: var(--v-face-shadow);
 }
 
 .join-foot--end {
@@ -193,7 +195,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  color: var(--v-light-text-secondary);
+  color: var(--v-fg-muted);
 }
 
 .join-status .v-busy {
@@ -234,7 +236,7 @@
 }
 
 .join-enc__row dt {
-  color: var(--v-light-text-label);
+  color: var(--v-fg-label);
 }
 
 .join-enc__row dd {
@@ -259,7 +261,7 @@
 
 .join-enc__note {
   margin: 10px 0 0;
-  color: var(--v-light-text-label);
+  color: var(--v-fg-label);
 }
 
 /* Tablet widths: the grids drop the label column only when really narrow. */
@@ -393,12 +395,10 @@
   display: flex;
   flex-direction: column;
   gap: 16px;
-  border: 1px solid rgb(0 0 0 / 0.8);
+  border: 1px solid var(--v-pform-border);
   border-radius: 14px;
-  background: linear-gradient(#2b3843, #1b2229 70px);
-  box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 0.22),
-    0 10px 30px rgb(0 0 0 / 0.45);
+  background: var(--v-pform-bg);
+  box-shadow: var(--v-pform-shadow);
 }
 
 .join-pstack {
@@ -411,7 +411,7 @@
   display: block;
   margin: 0 0 6px 2px;
   font-size: 13px;
-  color: #b8c7d6;
+  color: var(--v-plabel-fg);
 }
 
 .join-phone .join-input {
@@ -434,29 +434,29 @@
 .join-phone .join-hint {
   margin-top: 6px;
   font-size: 13px;
-  color: var(--v-dark-text-muted);
+  color: var(--v-fg-muted);
 }
 
 .join-phone .join-error {
   margin-top: 6px;
   font-size: 14px;
-  color: var(--v-danger-on-dark);
+  color: var(--v-danger-fg);
 }
 
 .join-phone .join-error:not(.field-error) {
   margin: 0;
   padding: 10px 12px;
-  border: 1px solid rgb(255 106 85 / 0.45);
+  border: 1px solid var(--v-error-border);
   border-radius: 4px;
-  background: rgb(255 106 85 / 0.12);
+  background: var(--v-error-bg);
 }
 
 .join-phone .join-note {
   padding: 10px 12px;
-  border: 1px solid rgb(255 196 90 / 0.45);
+  border: 1px solid var(--v-info-border);
   border-radius: 4px;
-  background: rgb(255 196 90 / 0.1);
-  color: var(--v-dark-text);
+  background: var(--v-info-bg);
+  color: var(--v-info-fg);
   font-size: 14px;
 }
 
@@ -487,16 +487,18 @@
   height: 24px;
   flex: none;
   box-sizing: border-box;
-  border: 1px solid var(--v-gloss-border);
+  border: 1px solid var(--v-chk-border);
   border-radius: 4px;
-  background: linear-gradient(#0f1418, #1a2228);
-  box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.6);
+  background: var(--v-chk-bg);
+  box-shadow: var(--v-chk-shadow);
 }
 
 .join-pcheck input:checked + .join-pcheck__box {
+  border-color: var(--v-chk-on-border);
+  box-shadow: none;
   background:
     radial-gradient(circle at 50% 100%, rgb(120 200 255 / 0.6), rgb(120 200 255 / 0) 70%),
-    linear-gradient(#6aa4d6, #245d92);
+    linear-gradient(var(--v-chk-on-top), #245d92);
 }
 
 .join-pcheck input:checked + .join-pcheck__box::after {
@@ -530,7 +532,7 @@
   padding: 0 4px;
   border: none;
   background: none;
-  color: #9fd0ff;
+  color: var(--v-plink-fg);
   font: inherit;
   font-size: 15px;
   text-align: left;
@@ -576,7 +578,7 @@
 }
 
 .join-phone .join-status {
-  color: var(--v-dark-text-muted);
+  color: var(--v-fg-muted);
 }
 
 .join-phone .join-auto__title {
@@ -584,11 +586,11 @@
   font-size: 18px;
   font-weight: 600;
   line-height: 1.35;
-  color: var(--v-dark-text);
+  color: var(--v-fg);
 }
 
 .join-phone .join-auto__what {
-  color: #fff;
+  color: var(--v-fg-strong);
 }
 
 .join-phone .join-auto .join-status {
@@ -624,6 +626,7 @@
 .join-psheet__head h2 {
   flex: 1;
   margin: 0;
+  color: var(--v-sheet-title);
   font-size: 17px;
   font-weight: 600;
 }
@@ -639,7 +642,7 @@
   flex-direction: column;
   gap: 2px;
   padding: 10px 0;
-  border-bottom: 1px solid var(--v-dark-line-soft);
+  border-bottom: 1px solid var(--v-kv-line);
 }
 
 .join-kv:last-of-type {
@@ -648,12 +651,12 @@
 
 .join-kv__label {
   font-size: 13px;
-  color: var(--v-dark-text-muted);
+  color: var(--v-fg-muted);
 }
 
 .join-psheet .join-enc__fp {
   font-size: 13px;
-  color: var(--v-dark-text);
+  color: var(--v-fg);
 }
 
 .join-kv__copy {
@@ -664,7 +667,7 @@
 .join-psheet__note {
   margin: 8px 0 0;
   font-size: 13px;
-  color: var(--v-dark-text-muted);
+  color: var(--v-fg-muted);
 }
 
 /* ═══════════════════════════════════════════════════ Unsupported ══ */
