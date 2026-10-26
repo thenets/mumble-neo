@@ -1432,8 +1432,12 @@ button.conv-live:focus-visible {
   cursor: pointer;
 }
 
+/* A flex box, so the label stays in the middle at any height (the phone's 40px). */
 .conv-seg span {
-  display: block;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   padding: 4px 8px;
   background: var(--v-gloss);
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.3);

@@ -39,6 +39,45 @@ async function labels(page) {
   return page.$$eval('[data-lab]', (els) => els.map((e) => e.getAttribute('data-lab')))
 }
 
+// The close glyph sits in the middle of its (taller on a phone) caption
+// button; each tab's label in the middle of its tab and clear of its dotted
+// focus ring (1px, 4px in: the type size fits inside it); the chosen tab's label rides 1px above the others,
+// as on the desktop.
+async function checkCentred(page, where) {
+  const m = await page.evaluate(() => {
+    const centre = (r) => ({ x: r.left + r.width / 2, y: r.top + r.height / 2 })
+    const content = (el) => {
+      const range = document.createRange()
+      range.selectNodeContents(el)
+      return range.getBoundingClientRect()
+    }
+    const close = document.querySelector('[role=dialog] .v-cap--close')
+    const glyph = close?.querySelector('svg')
+    const cap = close && glyph ? { b: centre(close.getBoundingClientRect()), g: centre(glyph.getBoundingClientRect()) } : null
+    const tabs = [...document.querySelectorAll('[role=dialog] .v-tab')].map((el) => {
+      const b = el.getBoundingClientRect()
+      const c = content(el)
+      // The tab has no bottom border: its content box starts 1px down.
+      return { name: el.textContent, selected: el.getAttribute('aria-selected') === 'true', h: b.height, fs: parseFloat(getComputedStyle(el).fontSize), dx: centre(c).x - centre(b).x, dy: centre(c).y - (b.top + 1 + (b.height - 1) / 2), cy: centre(c).y }
+    })
+    return { cap, tabs }
+  })
+  if (m.cap) {
+    const dx = m.cap.g.x - m.cap.b.x
+    const dy = m.cap.g.y - m.cap.b.y
+    if (Math.abs(dx) > 1 || Math.abs(dy) > 1) fail(`${where}: close glyph off centre (dx ${dx.toFixed(1)}, dy ${dy.toFixed(1)})`)
+  }
+  for (const t of m.tabs) {
+    if (Math.abs(t.dx) > 1 || Math.abs(t.dy) > 1) fail(`${where}: tab ${t.name} label off centre (dx ${t.dx.toFixed(1)}, dy ${t.dy.toFixed(1)})`)
+    if (t.fs > t.h - 8) fail(`${where}: tab ${t.name} label (${t.fs}px type) does not fit inside its focus ring (${t.h}px tab)`)
+  }
+  const sel = m.tabs.find((t) => t.selected)
+  for (const t of sel ? m.tabs.filter((x) => !x.selected) : []) {
+    const lift = t.cy - sel.cy
+    if (Math.abs(lift - 1) > 0.25) fail(`${where}: chosen tab label is ${lift.toFixed(1)}px above ${t.name}'s (1px wanted)`)
+  }
+}
+
 async function checkDialog(page, label, width) {
   const opener = page.locator(`[data-lab="${label}"]`)
   await opener.click()
@@ -70,6 +109,7 @@ async function checkDialog(page, label, width) {
   if (info.rect.left < 0 || info.rect.right > info.vw + 0.5 || info.rect.top < 0 || info.rect.bottom > info.vh + 0.5) fail(`${where}: dialog outside viewport ${JSON.stringify(info.rect)}`)
   if (info.docOverflow > 0) fail(`${where}: page overflows horizontally by ${info.docOverflow}px`)
   if (info.bodyOverflow > 1) fail(`${where}: dialog body overflows horizontally by ${info.bodyOverflow}px`)
+  await checkCentred(page, where)
 
   // Focus trap: Tab and Shift+Tab never leave the dialog.
   for (const key of ['Tab', 'Shift+Tab']) {
