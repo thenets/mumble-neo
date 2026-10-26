@@ -11,7 +11,9 @@
  *   - rotating turns the footprint and fits again
  *   - previous / next (buttons and arrows) across the pictures, wrapping;
  *     "N of M pictures in this conversation" follows a picture that arrives
- *   - the slide show steps by itself and stops on a manual step
+ *   - the slide show steps by itself every 3 s, even while the chat is busy
+ *     (a picture arriving mid-slide is next, the countdown kept), and stops
+ *     on a manual step
  *   - the Info pane: sent by, where, when, dimensions, size, type
  *   - Save a copy downloads under the shown name; Copy reaches the clipboard
  *   - Escape closes with the focus back on the chat picture; Show in
@@ -152,6 +154,39 @@ async function transportBar(page, theme) {
   await page.locator('.pv-ctl').screenshot({ path: join(SHOTS, `viewer-bar-${theme}.png`) })
 }
 const position = (page) => page.locator('[data-pv-position]').innerText()
+
+/**
+ * The slide show in a busy chat: Alice posts a line every 400 ms (faster than
+ * the 3 s slide), and the show still steps every 3 s; a picture that arrives
+ * mid-slide takes its place in the sequence without restarting the countdown.
+ * Starts stopped on "3 of 4", ends stopped on "5 of 5".
+ */
+async function busySlideShow(page, orb, names) {
+  const SLIDE = 3000
+  const waitPos = async (prefix) => {
+    const t = Date.now()
+    await page.waitForFunction((p) => document.querySelector('[data-pv-position]')?.textContent.startsWith(p), prefix, { timeout: SLIDE + 1500 }).catch(() => {})
+    return Date.now() - t
+  }
+  await page.evaluate(() => {
+    const fake = window.__mumbleNeoFake
+    const me = fake.snapshotUsers().find((u) => u.session === fake.status().session)
+    let n = 0
+    window.__chatter = setInterval(() => {
+      fake.inject({ kind: 'text', message: { actor: 2, sessions: [], channels: [me.channel], trees: [], message: `chatter ${++n}`, attachments: [] } })
+    }, 400)
+  })
+  await orb.click()
+  let took = await waitPos('4 of 4')
+  check('busy chat: the slide show still steps within 3 s', (await position(page)).startsWith('4 of 4') && took <= SLIDE + 900, `${await position(page)} after ${took} ms`)
+  await sleep(1500)
+  names.push(...(await sendPictures(page, [{ w: 500, h: 500, type: 'image/png', hue: 30 }])).names)
+  took = 1500 + (await waitPos('5 of 5'))
+  check('busy chat: a picture arriving mid-slide is next, the countdown not restarted', (await position(page)).startsWith('5 of 5') && took <= SLIDE + 900, `${await position(page)} after ${took} ms`)
+  await page.evaluate(() => clearInterval(window.__chatter))
+  await orb.click()
+  check('busy chat: the orb stops it', (await orb.getAttribute('aria-pressed')) === 'false')
+}
 /** The picture's drawn box and the stage's, from the DOM. */
 const boxes = (page) =>
   page.evaluate(() => {
@@ -367,14 +402,15 @@ console.log('desktop, light')
   const orb = viewer(page).getByRole('button', { name: /slide show/ })
   await orb.click()
   check('the orb shows it is playing', (await orb.getAttribute('aria-pressed')) === 'true' && (await orb.getAttribute('aria-label')) === 'Stop the slide show')
-  await page.waitForFunction(() => document.querySelector('[data-pv-position]')?.textContent.startsWith('3 of 4'), null, { timeout: 5000 }).catch(() => {})
+  await page.waitForFunction(() => document.querySelector('[data-pv-position]')?.textContent.startsWith('3 of 4'), null, { timeout: 3800 }).catch(() => {})
   check('the slide show steps after 3 s', (await position(page)).startsWith('3 of 4'))
-  await page.waitForFunction(() => document.querySelector('[data-pv-position]')?.textContent.startsWith('4 of 4'), null, { timeout: 5000 }).catch(() => {})
+  await page.waitForFunction(() => document.querySelector('[data-pv-position]')?.textContent.startsWith('4 of 4'), null, { timeout: 3800 }).catch(() => {})
   check('and again', (await position(page)).startsWith('4 of 4'))
   await viewer(page).getByRole('button', { name: 'Previous picture' }).click()
   check('a manual step stops it', (await orb.getAttribute('aria-pressed')) === 'false')
   await sleep(3400)
   check('stopped: no further step', (await position(page)).startsWith('3 of 4'))
+  await busySlideShow(page, orb, names)
 
   // Escape closes; the focus goes back to the picture that opened the viewer.
   await page.locator('.pv-stage').focus()
