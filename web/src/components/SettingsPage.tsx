@@ -75,8 +75,8 @@ interface SectionInfo {
 
 const SECTIONS: readonly SectionInfo[] = [
   { id: 'profile', label: 'Profile', instruction: 'Choose who you are when you join', sub: 'Your name, your picture, and the server the sign-in screen starts with.' },
-  { id: 'voice', label: 'Voice', instruction: 'Choose how your voice is sent and heard', sub: 'Changes apply right away and are saved to this browser.' },
-  { id: 'playback', label: 'Playback', instruction: 'Choose how you hear everyone else', sub: 'How voices are placed around you. Where they come out is on the Voice page.' },
+  { id: 'voice', label: 'Voice', instruction: 'Choose how your voice is sent', sub: 'Changes apply right away and are saved to this browser.' },
+  { id: 'playback', label: 'Playback', instruction: 'Choose how you hear everyone else', sub: 'Where voices come out, how they are cleaned up, and where they are placed around you.' },
   { id: 'shortcuts', label: 'Shortcuts', instruction: 'Keys that work anywhere in the app', sub: 'Except while you type in a field.' },
   { id: 'text', label: 'Text & chat', instruction: 'Choose how messages behave', sub: 'Sending, sounds and how the chat is laid out.' },
   {
@@ -571,13 +571,11 @@ function VoiceSection({ settings, set, touch }: CommonProps & { touch: boolean }
           </Advanced>
         ) : null}
       </Group>
-
-      <OutputGroup settings={settings} set={set} touch={touch} />
     </>
   )
 }
 
-/** Voice > Output, as the design has it: the device, Auto-enhance output, and its advanced settings. */
+/** Playback > Output: the device, Auto-enhance output, and its advanced settings. */
 function OutputGroup({ settings, set, touch }: CommonProps & { touch: boolean }) {
   const auto = autoEnhanceOf(settings).output
   return (
@@ -658,11 +656,14 @@ function OutputGroup({ settings, set, touch }: CommonProps & { touch: boolean })
 
 /* ──────────────────────────────────────────────────────────────── Playback -- */
 
-function PlaybackSection({ settings, set }: CommonProps & { touch: boolean }) {
+function PlaybackSection({ settings, set, touch }: CommonProps & { touch: boolean }) {
   return (
-    <Group title="Placement">
-      <PositionalCheck settings={settings} set={set} />
-    </Group>
+    <>
+      <OutputGroup settings={settings} set={set} touch={touch} />
+      <Group title="Placement">
+        <PositionalCheck settings={settings} set={set} />
+      </Group>
+    </>
   )
 }
 

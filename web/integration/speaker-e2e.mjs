@@ -328,6 +328,7 @@ async function drive(args) {
       )
       await page.click('[aria-label="Settings"]')
       if (args.output === 'none') return { available: devices, chosen: '(none)' }
+      await page.locator('.set-nav', { hasText: 'Playback' }).first().click()
       await page.waitForSelector('select[aria-label="Output device"]', { timeout: 10000 })
       const options = await page.locator('select[aria-label="Output device"] option').evaluateAll((os) => os.map((o) => o.value))
       const target =

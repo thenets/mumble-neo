@@ -153,13 +153,16 @@ try {
     levels.join(' '),
   )
 
-  // Output lives on the Voice page. Auto-enhance output is off by default,
+  // Output lives on the Playback page. Auto-enhance output is off by default,
   // and stays as it is switched; its manual controls (volume, jitter buffer)
   // show only while it is off.
-  const playback = page.locator('#section-voice')
+  check('the Voice page has no output settings', (await page.locator('#section-voice').getByRole('combobox', { name: 'Output device' }).count()) === 0)
+  await goTo('Playback', 'playback')
+  const playback = page.locator('#section-playback')
   const outSwitch = box('Auto-enhance output')
   check('auto-enhance output is off by default', !(await outSwitch.isChecked()))
-  check('the output device picker is on the Voice page', await playback.getByRole('combobox', { name: 'Output device' }).isVisible())
+  check('the output device picker is on the Playback page', await playback.getByRole('combobox', { name: 'Output device' }).isVisible())
+  check('…next to positional audio', await box('Positional audio').isVisible())
   check('…with the output volume and the jitter buffer', (await playback.getByRole('slider', { name: 'Output volume' }).isVisible()) && (await playback.getByRole('slider', { name: 'Jitter buffer floor' }).isVisible()))
   await outSwitch.click()
   const outOn = (await until(() => storedSettings(page), (st) => st.outputAuto === true)).outputAuto
@@ -179,6 +182,7 @@ try {
   check('turning levelling off alone is saved', halves === 'true/false', halves)
   await level.click()
   await until(() => storedSettings(page), (st) => st.outputLevel === true)
+  await goTo('Voice', 'voice')
 
   // Auto-enhance input is the default, and RNNoise runs in the engine worker.
   const voice = page.locator('#section-voice')

@@ -362,7 +362,7 @@ describe('local volumes', () => {
   })
 })
 
-describe('v10 -> v11: Output on the Voice page', () => {
+describe('v10 -> v11: output volume, new defaults', () => {
   it('defaults: auto-enhance output off, remember password on, output volume 100%', () => {
     expect(DEFAULT_SETTINGS.outputAuto).toBe(false)
     expect(DEFAULT_SETTINGS.rememberPassword).toBe(true)
