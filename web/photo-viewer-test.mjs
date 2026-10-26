@@ -161,6 +161,40 @@ async function transportBar(page, theme) {
 const position = (page) => page.locator('[data-pv-position]').innerText()
 
 /**
+ * Watch the picture from the next frame on: every frame it is visible, how
+ * far its centre is from the stage's and whether its size is still changing.
+ * The picture must appear centred and at its size, with no slide or zoom in.
+ * (The fake engine's pictures load within the viewer's first frame, so the
+ * slide-in this guards against shows in transfers-e2e, against a real server.)
+ */
+async function watchPlacement(page) {
+  await page.evaluate(() => {
+    const seen = (window.__pvPlacement = [])
+    let t0 = performance.now() + 4000
+    const tick = () => {
+      const img = document.querySelector('[data-pv-image]')
+      const stage = document.querySelector('.pv-stage')
+      if (img && stage && getComputedStyle(img).visibility !== 'hidden') {
+        const a = img.getBoundingClientRect()
+        const b = stage.getBoundingClientRect()
+        if (!seen.length) t0 = performance.now()
+        seen.push({ dx: Math.round(a.left + a.width / 2 - (b.left + b.width / 2)), dy: Math.round(a.top + a.height / 2 - (b.top + b.height / 2)), w: Math.round(a.width), anim: img.getAnimations().map((x) => x.transitionProperty ?? x.animationName).join(',') })
+      }
+      if (performance.now() - t0 < 500) requestAnimationFrame(tick)
+    }
+    requestAnimationFrame(tick)
+  })
+  return async () => {
+    await page.waitForFunction(() => window.__pvPlacement.length > 0, null, { timeout: 5000 }).catch(() => {})
+    await sleep(600)
+    const seen = await page.evaluate(() => window.__pvPlacement)
+    const off = seen.filter((f) => Math.abs(f.dx) > 1 || Math.abs(f.dy) > 1 || f.anim)
+    const sizes = new Set(seen.map((f) => f.w))
+    return { ok: seen.length > 0 && off.length === 0 && sizes.size === 1, detail: `${seen.length} frames, ${off.length} off-centre (first ${JSON.stringify(off[0] ?? null)}), widths ${[...sizes].join('/')}` }
+  }
+}
+
+/**
  * The slide show in a busy chat: Alice posts a line every 400 ms (faster than
  * the 3 s slide), and the show still steps every 3 s; a picture that arrives
  * mid-slide takes its place in the sequence without restarting the countdown.
@@ -227,9 +261,12 @@ await concurrently(
       check('the chat picture has the zoom-in cursor', (await pictures.first().evaluate((e) => getComputedStyle(e).cursor)) === 'zoom-in')
       await page.screenshot({ path: join(SHOTS, 'chat-pictures.png') })
 
+      const placed = await watchPlacement(page)
       await pictures.first().click()
       await viewer(page).waitFor()
       await page.waitForFunction(() => document.querySelector('[data-pv-image]')?.naturalWidth > 0)
+      const opening = await placed()
+      check('the picture appears centred at its size, with no slide or zoom in', opening.ok, opening.detail)
       await settle()
       const title = await viewer(page).getAttribute('aria-labelledby').then((id) => page.locator(`[id="${id}"]`).innerText())
       check('the viewer is titled after the file', title === `${names[0]} - Mumble Neo Photo Viewer`, title)

@@ -88,6 +88,38 @@ async function received(peer, caption, timeout) {
   return null
 }
 
+/**
+ * Open the picture under `caption` in peer's photo viewer and watch every
+ * frame: it must appear centred, at its size, with no slide or zoom running.
+ */
+async function opensCentred(peer, caption) {
+  const page = peer.page
+  await page.evaluate(() => {
+    const seen = (window.__pv = [])
+    let t0 = performance.now() + 5000
+    const tick = () => {
+      const img = document.querySelector('[data-pv-image]')
+      const stage = document.querySelector('.pv-stage')
+      if (img && stage && getComputedStyle(img).visibility !== 'hidden') {
+        if (!seen.length) t0 = performance.now()
+        const a = img.getBoundingClientRect()
+        const s = stage.getBoundingClientRect()
+        seen.push({ dx: Math.round(a.left + a.width / 2 - s.left - s.width / 2), dy: Math.round(a.top + a.height / 2 - s.top - s.height / 2), moving: img.getAnimations().length })
+      }
+      if (performance.now() - t0 < 600) requestAnimationFrame(tick)
+    }
+    requestAnimationFrame(tick)
+  })
+  const body = page.locator('.conv-msg__body', { hasText: caption })
+  await body.locator('.conv-msg__attachments img').click()
+  await page.waitForFunction(() => window.__pv.length > 0, null, { timeout: 10000 }).catch(() => {})
+  await sleep(800)
+  const seen = await page.evaluate(() => window.__pv)
+  await page.keyboard.press('Escape')
+  const off = seen.filter((f) => Math.abs(f.dx) > 1 || Math.abs(f.dy) > 1 || f.moving)
+  return { ok: seen.length > 0 && off.length === 0, detail: `${seen.length} frames, ${off.length} off-centre or moving, first ${JSON.stringify(off[0] ?? null)}` }
+}
+
 async function main() {
   const h = new Harness(args)
   await h.requireServer()
@@ -122,6 +154,8 @@ async function main() {
     h.check(`${via}: …the same picture the sender sent`, theirs && mine && theirs.sha === mine.sha, `${mine?.sha} / ${theirs?.sha}`)
     const kb = Number(/· ([\d.]+) KB$/.exec(theirs?.caption ?? '')?.[1] ?? NaN)
     h.check(`${via}: …under the limit and the side`, theirs && kb * 1024 <= limit && Math.max(theirs.w, theirs.h) <= 4096, JSON.stringify(theirs))
+    const shown = await opensCentred(receiver, caption)
+    h.check(`${via}: the photo viewer shows it centred from the first frame, without sliding in`, shown.ok, shown.detail)
   }
 
   // The microphone refused by the browser: carol (Chromium's prompt answers no).

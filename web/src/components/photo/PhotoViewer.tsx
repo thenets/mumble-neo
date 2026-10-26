@@ -360,6 +360,18 @@ function PhotoViewer({ state }: { state: PhotoViewerState }) {
   const fitLabel = fitted ? 'Actual size (0)' : 'Fit to window (0)'
   const title = `${name} - Mumble Neo Photo Viewer`
   const showImage = isImage && natural !== null && stage.w > 0
+  // A picture is drawn where it belongs straight away: its zoom and pan
+  // transitions start only once it has been painted in place (otherwise the
+  // first placement, which lands a frame after the <img>, would slide in).
+  const [placed, setPlaced] = useState<string | null>(null)
+  useEffect(() => {
+    if (!showImage || placed === state.key) return
+    let raf = requestAnimationFrame(() => {
+      raf = requestAnimationFrame(() => setPlaced(state.key))
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [showImage, placed, state.key])
+  const still = placed !== state.key
 
   // The control bar's buttons, the same in both bars: the media transport
   // bar (ImageViewer / ImageViewerDark) and, where it does not fit, the round
@@ -477,7 +489,7 @@ function PhotoViewer({ state }: { state: PhotoViewerState }) {
             {loaded && isImage ? (
               <img
                 key={key}
-                className={`pv-img${dragging ? ' is-dragging' : ''}`}
+                className={`pv-img${dragging || still ? ' is-still' : ''}`}
                 src={loaded.url}
                 alt={name}
                 draggable={false}

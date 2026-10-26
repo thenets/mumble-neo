@@ -126,7 +126,8 @@
   pointer-events: none;
 }
 
-.pv-img.is-dragging {
+/* Dragging, and until the picture is first painted in place: no transition. */
+.pv-img.is-still {
   transition: none;
 }
 
