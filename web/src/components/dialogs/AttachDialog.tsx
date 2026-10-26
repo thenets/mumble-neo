@@ -58,7 +58,24 @@ export function AttachDialog({ files: offered, to, maxBytes, maxSide = CHAT_MAX_
     if (files.length === 0) onClose()
   }, [files.length, onClose])
 
+  // Enter while the pictures are still being fitted is kept and carried out
+  // once they are ready (the Send button itself waits); a picture that turns
+  // out not to be sendable drops it.
+  const [queued, setQueued] = useState(false)
+  useEffect(() => {
+    if (!queued) return
+    if (bad > 0 || problem) setQueued(false)
+    else if (canSend) {
+      setQueued(false)
+      send()
+    }
+  })
+
   const send = () => {
+    if (preparing && !problem && bad === 0 && !busy) {
+      setQueued(true)
+      return
+    }
     if (!canSend || busy) return
     void run(async () => {
       if (await onSend(
@@ -159,6 +176,13 @@ export function AttachDialog({ files: offered, to, maxBytes, maxSide = CHAT_MAX_
                 data-autofocus=""
                 disabled={busy}
                 onChange={(e) => setCaption(e.target.value)}
+                // The browser skips implicit submission while Send is
+                // disabled (still fitting), so Enter is handled here.
+                onKeyDown={(e) => {
+                  if (e.key !== 'Enter' || e.nativeEvent.isComposing) return
+                  e.preventDefault()
+                  send()
+                }}
               />
             )}
           </Field>
