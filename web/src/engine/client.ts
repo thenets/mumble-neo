@@ -921,6 +921,8 @@ export class RpcEngine implements ClientEngine {
         clockMissed: o.clockMissed,
         sendIntervalMs: o.sendIntervalMs,
         sendJitterMs: o.sendJitterMs,
+        slotLateJitterMs: o.slotLateJitterMs,
+        offGridMs: o.offGridMs,
         shareAudioSent: o.shareAudioSent,
         shareAudioDropped: o.shareAudioDropped,
         shareAudioDb: o.shareAudioDb,

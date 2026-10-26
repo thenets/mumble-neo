@@ -310,6 +310,14 @@ export interface ShareEncoderStats {
   /** Wall-clock interval between frames handed to the encoder, last ~3 s: mean and standard deviation, ms. */
   sendIntervalMs: number
   sendJitterMs: number
+  /**
+   * Frame clock: how late after its slot's grid time each of those frames was
+   * handed over (the timer's lateness, which a loaded machine adds and the
+   * clock cannot take back), standard deviation, ms; 0 without a clock.
+   */
+  slotLateJitterMs: number
+  /** Frame clock: the most any of those frames' timestamps strayed from the slot grid (whole intervals apart), ms. */
+  offGridMs: number
 }
 
 /** Mean and standard deviation of the intervals between times (ms). */
@@ -397,6 +405,8 @@ export class ShareEncoder {
   private readonly clock: FrameClock<VideoFrame> | null
   /** When frames were handed to the encoder (ms), the last SEND_TIMES. */
   private readonly sendTimes: number[] = []
+  /** Their timestamps (ms), alongside. */
+  private readonly sendStamps: number[] = []
   // The captured surface's size and since when it has had it.
   private srcW = 0
   private srcH = 0
@@ -527,7 +537,9 @@ export class ShareEncoder {
       return
     }
     this.sendTimes.push(now)
+    this.sendStamps.push(ts / 1000)
     if (this.sendTimes.length > SEND_TIMES) this.sendTimes.shift()
+    if (this.sendStamps.length > SEND_TIMES) this.sendStamps.shift()
     try {
       enc.encode(f, { keyFrame: key })
       if (key) {
@@ -741,6 +753,22 @@ export class ShareEncoder {
     }
   }
 
+  /** slotLateJitterMs and offGridMs (see ShareEncoderStats). */
+  private clockStats(): { slotLateJitterMs: number; offGridMs: number } {
+    const clock = this.clock
+    if (!clock) return { slotLateJitterMs: 0, offGridMs: 0 }
+    const late = this.sendTimes.map((t, i) => t - this.sendStamps[i]!)
+    const mean = late.reduce((a, b) => a + b, 0) / Math.max(1, late.length)
+    const slotLateJitterMs = Math.sqrt(late.reduce((a, b) => a + (b - mean) ** 2, 0) / Math.max(1, late.length))
+    let offGridMs = 0
+    const I = clock.intervalMs
+    for (let i = 1; i < this.sendStamps.length; i++) {
+      const d = this.sendStamps[i]! - this.sendStamps[i - 1]!
+      offGridMs = Math.max(offGridMs, Math.abs(d - Math.max(1, Math.round(d / I)) * I))
+    }
+    return { slotLateJitterMs, offGridMs }
+  }
+
   stats(): ShareEncoderStats {
     this.tick(this.now())
     const iv = intervalStats(this.sendTimes)
@@ -753,6 +781,7 @@ export class ShareEncoder {
       clockMissed: this.clock?.stats.missed ?? 0,
       sendIntervalMs: iv.mean,
       sendJitterMs: iv.stddev,
+      ...this.clockStats(),
       sourceWidth: this.srcW,
       sourceHeight: this.srcH,
       width: this.width,

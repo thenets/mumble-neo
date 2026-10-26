@@ -182,10 +182,38 @@ async function main() {
   /** The viewer's pacing numbers, one line. */
   const pacingOf = (v) =>
     v
-      ? `${v.paced ? 'paced' : 'not paced'}; arrival ${v.arrivalIntervalMs.toFixed(1)} ± ${v.arrivalJitterMs.toFixed(1)} ms, drawn ${v.renderIntervalMs.toFixed(1)} ± ${v.renderJitterMs.toFixed(1)} ms, playout ${v.playoutDelayMs.toFixed(0)} ms, late drops ${v.lateDrops}`
+      ? `${v.paced ? 'paced' : 'not paced'}; arrival ${v.arrivalIntervalMs.toFixed(1)} ± ${v.arrivalJitterMs.toFixed(1)} ms, drawn ${v.renderIntervalMs.toFixed(1)} ± ${v.renderJitterMs.toFixed(1)} ms, playout ${v.playoutDelayMs.toFixed(0)} ms, late drops ${v.lateDrops}; median drawn ${v.renderMedianMs.toFixed(1)} ms, browser draw callbacks ${v.callbackIntervalMs.toFixed(1)} ± ${v.callbackJitterMs.toFixed(1)} ms (median ${v.callbackMedianMs.toFixed(1)}); of ${v.pacedFrames} frames ${v.earlyDraws} drawn early, ${v.lateArrivals} decoded late`
       : 'no viewer'
+  /**
+   * The viewer paced the share, judged on what the viewer controls:
+   *   - every frame went through the playout delay (pacedFrames) and none was
+   *     drawn ahead of its timestamp (earlyDraws: a bypassed pacer shows
+   *     frames as they arrive, tens of ms early);
+   *   - the delay stayed within 100 ms and absorbed the network's jitter, so
+   *     at most 1 frame in 10 was decoded after its due time, unless the
+   *     jitter outgrew the 100 ms the protocol allows (the delay at its cap);
+   *   - frames were drawn every ~33 ms, as evenly as the browser's own draw
+   *     callbacks allow. A loaded machine delivers those late and unevenly,
+   *     and nothing can be drawn between them, so the interval and its spread
+   *     are judged against the callbacks', not against an ideal 60 Hz.
+   */
+  const pacedWell = (v) => {
+    if (v?.paced !== true || v.pacedFrames < 60 || v.earlyDraws !== 0 || v.playoutDelayMs > 100) return false
+    if (v.lateArrivals > v.pacedFrames / 10 && v.playoutDelayMs < 95) return false
+    const frame = 1000 / 30
+    if (v.renderMedianMs < frame - 4 || v.renderMedianMs > 1.5 * Math.max(frame, v.callbackMedianMs)) return false
+    return v.renderJitterMs < 10 + v.callbackJitterMs
+  }
+  /**
+   * The frame clock is even: frames go out every ~33 ms, stamped exactly on
+   * the slot grid, and their send times spread no more than 4 ms beyond what
+   * the browser's timers add (a loaded machine fires them late, which the
+   * clock does not catch up in a burst; the timestamps stay on the grid).
+   */
+  const clockEven = (o) =>
+    !!o && Math.abs(o.sendIntervalMs - 1000 / 30) < 2 && o.offGridMs < 0.5 && o.sendJitterMs < 4 + 1.5 * o.slotLateJitterMs
   const senderOf = (o) =>
-    o ? `${o.mode}, ${o.fps.toFixed(1)} fps (target ${o.targetFps}), send ${o.sendIntervalMs.toFixed(2)} ± ${o.sendJitterMs.toFixed(2)} ms, ${o.bytesPerFrame.toFixed(0)} B/frame, repeats ${o.repeated}` : 'no encoder'
+    o ? `${o.mode}, ${o.fps.toFixed(1)} fps (target ${o.targetFps}), send ${o.sendIntervalMs.toFixed(2)} ± ${o.sendJitterMs.toFixed(2)} ms (timer lateness ± ${o.slotLateJitterMs.toFixed(2)} ms, off grid ${o.offGridMs.toFixed(2)} ms), ${o.bytesPerFrame.toFixed(0)} B/frame, repeats ${o.repeated}` : 'no encoder'
   const setSource = (p) =>
     p.page.evaluate(
       ({ w, h, tone }) => {
@@ -354,9 +382,9 @@ async function main() {
     const o = (await share(a))?.outgoing
     return o && o.mode === 'fast' && o.sendIntervalMs > 0 ? o : null
   }, 5000)
-  h.check(`A's frame clock is even (send interval stddev under 4 ms)`, fastOut && fastOut.sendJitterMs < 4 && Math.abs(fastOut.sendIntervalMs - 1000 / 30) < 2, senderOf(fastOut))
+  h.check(`A's frame clock is even (on the slot grid, send interval stddev under 4 ms beyond the timers' lateness)`, clockEven(fastOut), senderOf(fastOut))
   const fastView = await viewer(b, aS)
-  h.check(`B's viewer paces the Fast share: drawn every ~33 ms, evenly, within 100 ms of playout delay`, fastView?.paced === true && Math.abs(fastView.renderIntervalMs - 1000 / 30) < 4 && fastView.renderJitterMs < 10 && fastView.playoutDelayMs <= 100, pacingOf(fastView))
+  h.check(`B's viewer paces the Fast share: on time, drawn every ~33 ms as evenly as the browser allows, within 100 ms of playout delay`, pacedWell(fastView), pacingOf(fastView))
   await shot(a, '01-sharing')
   await shot(b, '01-watching')
 
@@ -581,8 +609,8 @@ async function main() {
   const rView = await viewer(r2, rS)
   console.log(`     relay sender: ${senderOf(rOut)}`)
   console.log(`     relay viewer: ${pacingOf(rView)}`)
-  h.check(`R1's frame clock is even over the relay (send interval stddev under 4 ms)`, rOut && rOut.sendJitterMs < 4 && Math.abs(rOut.sendIntervalMs - 1000 / 30) < 2, senderOf(rOut))
-  h.check(`R2 draws evenly at ~30 fps over TCP (interval ~33 ms, stddev under 10 ms, playout within 100 ms)`, rView?.paced === true && Math.abs(rView.renderIntervalMs - 1000 / 30) < 4 && rView.renderJitterMs < 10 && rView.playoutDelayMs <= 100, pacingOf(rView))
+  h.check(`R1's frame clock is even over the relay (on the slot grid, send interval stddev under 4 ms beyond the timers' lateness)`, clockEven(rOut), senderOf(rOut))
+  h.check(`R2 draws evenly at ~30 fps over TCP (on time, interval ~33 ms as even as the browser allows, playout within 100 ms)`, pacedWell(rView), pacingOf(rView))
   await shot(r2, '09-relay-watching')
 
   const errs = h.pageErrors(/WebTransport|connection|closed|session|stream|reset|timed out|abort/i)

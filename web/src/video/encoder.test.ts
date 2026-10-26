@@ -499,6 +499,8 @@ describe('ShareEncoder: the fast frame clock', () => {
     expect(st.repeated).toBeGreaterThan(40)
     expect(st.sendJitterMs).toBeLessThan(0.5)
     expect(st.sendIntervalMs).toBeCloseTo(1000 / 30, 1)
+    expect(st.slotLateJitterMs).toBeLessThan(0.5)
+    expect(st.offGridMs).toBeLessThan(0.01)
     expect(enc.configs[0]).toMatchObject({ framerate: 30, contentHint: 'motion' })
     h.e.close()
     // Every captured frame and every clone handed to the encoder is closed.
