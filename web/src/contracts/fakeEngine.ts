@@ -858,6 +858,13 @@ export class FakeEngine implements Engine {
     this.userDelta({ session, screenShare: audio === null ? null : fakeShare(this.nextShareId++ + 200, audio) }, session)
   }
 
+  /** Simulate a remote sharer's picture changing shape (they resized the window they share). */
+  resizeRemoteShare(session: SessionId, width: number, height: number): void {
+    const share = this.users.get(session)?.screenShare
+    if (!share || session === FAKE_SELF_SESSION) return
+    this.userDelta({ session, screenShare: { ...share, width, height } }, session)
+  }
+
   /** Simulate a remote user starting/stopping to talk. */
   setTalking(session: SessionId, on: boolean, ctx: VoiceContext = 'normal'): void {
     if (on === this.talking.has(session)) return
