@@ -110,7 +110,7 @@
     linear-gradient(#2f5272 0%, #244460 46%, #12283b 52%, #1b3550 100%);
   --v-gloss-blue:
     radial-gradient(ellipse 80% 60% at 50% 100%, rgb(120 200 255 / 0.6), rgb(120 200 255 / 0)),
-    linear-gradient(#6aa4d6 0%, #3b78b0 46%, #174a7a 52%, #245d92 100%);
+    linear-gradient(#5f97c9 0%, #356fa5 46%, #174a7a 52%, #245d92 100%);
   --v-gloss-border: #05080a;
 
   /* Start-menu segmented buttons (dock, button groups). */
@@ -124,15 +124,15 @@
     linear-gradient(#c98a7a 0%, #9a4a36 46%, #5a1608 52%, #6e2210 78%, #9b3a22 100%);
   /* The primary action (join, leave): amber. */
   --v-seg-amber:
-    radial-gradient(ellipse 70% 60% at 50% 100%, rgb(255 196 90 / 0.75), rgb(255 196 90 / 0)),
-    linear-gradient(#d4b78a 0%, #a07a46 46%, #5c3b0e 52%, #6e4a16 78%, #9b6a26 100%);
+    radial-gradient(ellipse 70% 60% at 50% 100%, rgb(255 196 90 / 0.5), rgb(255 196 90 / 0)),
+    linear-gradient(#c4a77a 0%, #93703f 46%, #5c3b0e 52%, #6e4a16 78%, #9b6a26 100%);
   /* The same on the light theme's light segments (MobileLight): a lighter top. */
   --v-seg-on-light:
     radial-gradient(ellipse 80% 60% at 50% 100%, rgb(255 110 80 / 0.75), rgb(255 110 80 / 0)),
     linear-gradient(#b5634f 0%, #8f4230 46%, #5a1608 52%, #6e2210 78%, #9b3a22 100%);
   --v-seg-amber-light:
-    radial-gradient(ellipse 70% 60% at 50% 100%, rgb(255 196 90 / 0.75), rgb(255 196 90 / 0)),
-    linear-gradient(#b8945e 0%, #8f6936 46%, #5c3b0e 52%, #6e4a16 78%, #9b6a26 100%);
+    radial-gradient(ellipse 70% 60% at 50% 100%, rgb(255 196 90 / 0.5), rgb(255 196 90 / 0)),
+    linear-gradient(#a8854f 0%, #84612f 46%, #5c3b0e 52%, #6e4a16 78%, #9b6a26 100%);
   --v-seg-amber-hover:
     radial-gradient(ellipse 80% 70% at 50% 100%, rgb(255 214 120 / 0.95), rgb(255 214 120 / 0)),
     linear-gradient(#e2c79c 0%, #b08a52 46%, #6a4512 52%, #7d5419 78%, #b07a2c 100%);
@@ -166,8 +166,9 @@
   --v-warn: #8a5000;
   --v-warn-on-dark: #f0b84a;
   --v-check: #2c7bd0; /* accent-color of native checkboxes and radios */
+  /* (A shade darker than the first mock, for white text at 4.5:1.) */
   --v-live:
-    linear-gradient(#f08a6c 0%, #d8441e 48%, #b52a05 52%, #d0451c 100%);
+    linear-gradient(#e47c5e 0%, #c93c18 48%, #a82604 52%, #c23e18 100%);
   --v-live-orb: radial-gradient(circle at 50% 30%, #ffb59e 0%, #e2451f 50%, #a51c00 100%);
   --v-live-border: #5a0d00;
   --v-live-glow: rgb(255 90 40 / 0.5);
@@ -208,7 +209,7 @@
   --v-btn-active-border: #2c628b;
   --v-btn-active-bg: linear-gradient(#e5f4fc, #c4e5f6 50%, #98d1ef 50%, #68b3db);
   --v-btn-active-shadow: inset 1px 1px 0 rgb(0 0 0 / 0.2), inset -1px 0 0 rgb(0 0 0 / 0.07);
-  --v-btn-disabled-fg: #838383;
+  --v-btn-disabled-fg: #6d6d6d;
   --v-btn-disabled-border: #adb2b5;
   --v-btn-disabled-bg: #f4f4f4;
   --v-btn-disabled-shadow: inset 0 0 0 1px #fff;
@@ -241,7 +242,7 @@
   --v-menu-check: #0c3b85;
   --v-menu-hint: #6d6d6d;
   --v-menu-sep: #e0e0e0;
-  --v-menu-disabled: #8d8d8d;
+  --v-menu-disabled: #6d6d6d;
 
   /* List / tree rows. */
   --v-row-hover-bg: linear-gradient(#fafdff, #e8f5fd);
@@ -308,6 +309,7 @@
   --v-fg-time: var(--v-light-text-label);
   --v-fg-label: var(--v-light-text-label);
   --v-fg-on-sel: #000;
+  --v-fg-on-sel-muted: var(--v-light-text-secondary);
   --v-instruction-fg: var(--v-instruction-color);
   --v-pane-head: #1e395b;
   --v-icon: #33475b;
@@ -464,7 +466,7 @@
   --v-btn-active-border: var(--v-gloss-border);
   --v-btn-active-bg: var(--v-gloss-on);
   --v-btn-active-shadow: inset 0 2px 4px rgb(0 0 0 / 0.6);
-  --v-btn-disabled-fg: #6d7b88;
+  --v-btn-disabled-fg: #a3afba;
   --v-btn-disabled-border: #0b1014;
   --v-btn-disabled-bg: linear-gradient(#36414b, #252e36);
   --v-btn-disabled-shadow: none;
@@ -496,7 +498,7 @@
   --v-menu-check: #9fd0ff;
   --v-menu-hint: var(--v-dark-text-faint);
   --v-menu-sep: #3a4652;
-  --v-menu-disabled: #66737e;
+  --v-menu-disabled: #8a9aa8;
 
   --v-row-hover-bg: var(--v-dark-hover-bg);
   --v-row-hover-border: var(--v-dark-hover-border);
@@ -556,6 +558,7 @@
   --v-fg-time: var(--v-dark-text-time);
   --v-fg-label: var(--v-dark-text-muted);
   --v-fg-on-sel: #fff;
+  --v-fg-on-sel-muted: #dbe6f0;
   --v-instruction-fg: #9fc4ff;
   --v-pane-head: var(--v-dark-text-strong);
   --v-icon: var(--v-dark-icon);

@@ -372,7 +372,11 @@
 }
 
 .conv-row__main.is-locked .conv-row__name {
-  opacity: 0.6;
+  color: var(--v-fg-faint);
+}
+
+.channel-row.is-selected .conv-row__count {
+  color: var(--v-fg-on-sel-muted);
 }
 
 .conv-row__icons {
