@@ -88,7 +88,15 @@ async function checkDialog(page, label, width) {
   await opener.click()
   const dlg = page.locator('[role=dialog]')
   await dlg.waitFor({ timeout: 3000 })
-  await page.waitForTimeout(250) // let async loads settle
+  // Let async loads settle (no "Loading…" left) and the entrance animation
+  // finish, so the layout measured below is the final one.
+  await page.waitForFunction(() => {
+    const el = document.querySelector('[role=dialog]')
+    if (!el) return false
+    const loading = [...el.querySelectorAll('.dlg-hint, [placeholder]')].some((e) => /Loading/.test(e.textContent ?? '') || /Loading/.test(e.getAttribute('placeholder') ?? ''))
+    const running = (el.closest('.v-glass') ?? el).getAnimations({ subtree: true }).some((a) => a.playState === 'running' && a.effect?.getComputedTiming().iterations !== Infinity)
+    return !loading && !running
+  }, null, { polling: 'raf', timeout: 5000 }).catch(() => fail(`${label} @${width} ${theme}: still loading or animating after 5 s`))
   const where = `${label} @${width} ${theme}`
   const drawn = await dlg.evaluate((el) => {
     const win = el.closest('.v-glass') ?? el.querySelector('.v-glass')
@@ -121,16 +129,28 @@ async function checkDialog(page, label, width) {
   if (info.bodyOverflow > 1) fail(`${where}: dialog body overflows horizontally by ${info.bodyOverflow}px`)
   await checkCentred(page, where)
 
-  // Focus trap: Tab and Shift+Tab never leave the dialog.
+  // Focus trap: Tab and Shift+Tab never leave the dialog. The page checks
+  // where focus is after every press (on its keyup, so after the Tab's
+  // default action), which saves a round trip per press; a press whose keyup
+  // never reached the page (focus left it) counts as an escape too.
   for (const key of ['Tab', 'Shift+Tab']) {
-    for (let i = 0; i < 30; i++) {
-      await page.keyboard.press(key)
-      const inside = await dlg.evaluate((el) => el.contains(document.activeElement))
-      if (!inside) {
-        fail(`${where}: ${key} #${i + 1} escaped the dialog`)
-        break
+    await dlg.evaluate((el) => {
+      const t = { presses: 0, escaped: 0 }
+      window.__labTrap = t
+      window.__labTrapKeyup = (e) => {
+        if (e.key !== 'Tab') return
+        t.presses++
+        if (!t.escaped && !el.contains(document.activeElement)) t.escaped = t.presses
       }
-    }
+      window.addEventListener('keyup', window.__labTrapKeyup, true)
+    })
+    for (let i = 0; i < 30; i++) await page.keyboard.press(key)
+    const t = await page.evaluate(() => {
+      window.removeEventListener('keyup', window.__labTrapKeyup, true)
+      return window.__labTrap
+    })
+    if (t.escaped) fail(`${where}: ${key} #${t.escaped} escaped the dialog`)
+    else if (t.presses !== 30) fail(`${where}: ${key} escaped the page (${t.presses} of 30 presses seen)`)
   }
 
   await page.screenshot({ path: `${SHOTS}/${slug(label)}-${width}-${theme}.png`, fullPage: false })
@@ -187,6 +207,12 @@ async function checkContextMenu(page, width) {
 async function toastText(page, re, where) {
   try {
     await page.locator('.conv-toast', { hasText: re }).first().waitFor({ timeout: 3000 })
+    // Seen; dismiss it and any other toast up, as a person would. On a phone
+    // they sit over the next dialog's buttons, and the next click there would
+    // wait out their timers (~5 s).
+    for (let i = 0; i < 10 && (await page.locator('.conv-toast__close').count()); i++) {
+      await page.locator('.conv-toast__close').first().click({ timeout: 2000 }).catch(() => undefined)
+    }
   } catch {
     const seen = await page.$$eval('.conv-toast__text', (els) => els.map((e) => e.textContent))
     fail(`${where}: no toast matching ${re} (toasts: ${JSON.stringify(seen)})`)
