@@ -131,7 +131,9 @@ describe('Markdown subset', () => {
   })
 
   // A hostile server or user sends up to the message limit; parsing must stay
-  // linear in it, never quadratic.
+  // linear in it, never quadratic. Linear takes a few tens of ms here and
+  // quadratic many seconds, so the budget sits far from both: a tighter one
+  // failed on a loaded CI runner (109 ms against 100).
   it.each([
     ['unclosed strong', '**a '],
     ['unclosed underscore strong', '__a '],
@@ -148,13 +150,13 @@ describe('Markdown subset', () => {
     ['autolink punctuation', 'http://' + ')'.repeat(60) + ' '],
     ['code ticks', '`a``'],
     ['escapes', '\\*\\[ '],
-  ])('parses 128 KB of %s in under 100 ms', (_name, unit) => {
+  ])('parses 128 KB of %s in under 1 s', (_name, unit) => {
     const src = unit.repeat(Math.ceil((128 * 1024) / unit.length)).slice(0, 128 * 1024)
     parseMarkdown(src.slice(0, 1024)) // warm up
     const t0 = performance.now()
     parseMarkdown(src)
     parseInline(src)
-    expect(performance.now() - t0).toBeLessThan(100)
+    expect(performance.now() - t0).toBeLessThan(1000)
   })
 
   it('plain text extraction', () => {
