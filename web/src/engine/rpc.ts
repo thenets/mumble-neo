@@ -6,6 +6,7 @@ import type { ClientCommand, CommandResult, ScreenShareUpdateCommand, ScreenShar
 import type { SessionId } from '../contracts/domain'
 import type {
   BlobKind,
+  BlobProgress,
   CaptureConfig,
   EngineEvents,
   GateConfig,
@@ -35,8 +36,11 @@ export type ToWorker =
   | { t: 'playout'; p: PlayoutSettings }
   | { t: 'speakerPort'; session: SessionId; port: MessagePort }
   | { t: 'capturePort'; port: MessagePort }
-  | { t: 'fetchBlob'; id: number; hash: Uint8Array }
-  | { t: 'putBlob'; id: number; kind: BlobKind; bytes: Uint8Array; mime: string; targetId?: number }
+  /** progress: post 'progress' replies for this id as the bytes move. */
+  | { t: 'fetchBlob'; id: number; hash: Uint8Array; progress?: boolean }
+  | { t: 'putBlob'; id: number; kind: BlobKind; bytes: Uint8Array; mime: string; targetId?: number; progress?: boolean }
+  /** Cancel the fetchBlob / putBlob with this id (its reply is no longer awaited). */
+  | { t: 'cancelBlob'; id: number }
   | { t: 'identity'; id: number }
   // Screen sharing. Transferred: c.video, c.audioPort, frame, canvas, port.
   | { t: 'startShare'; id: number; c: ShareCapture }
@@ -74,6 +78,8 @@ export type FromWorker =
   | { [K in keyof EngineEvents]: { t: 'event'; k: K; e: EngineEvents[K] } }[keyof EngineEvents]
   | { t: 'reply'; id: number; ok: true; value: unknown }
   | { t: 'reply'; id: number; ok: false; error: RpcError }
+  /** How far the fetchBlob / putBlob with this id has got. */
+  | { t: 'progress'; id: number; p: BlobProgress }
   | ShareSide
 
 /** The subset of MessagePort / Worker / DedicatedWorkerGlobalScope both ends use. */

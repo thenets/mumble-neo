@@ -33,6 +33,8 @@ import type { ClientCommand, CommandResult, ScreenShareUpdateCommand, ScreenShar
 import type { SessionId, Vec3 } from '../contracts/domain'
 import type {
   BlobKind,
+  BlobProgress,
+  BlobTransferOptions,
   CaptureConfig,
   ConnectionStatus,
   ConnectOptions,
@@ -47,13 +49,16 @@ import type {
   PositionUpdate,
   TransmitState,
   LocalShareState,
+  MicStatus,
   ShareCanvas,
   ShareMode,
   ShareStartOptions,
   ShareSupport,
   ShareVolume,
 } from '../contracts/engine'
+import { abortError } from '../net/blobs'
 import { Emitter } from '../net/emitter'
+import { micProblem } from '../audio/micModel'
 import { installDebugHook } from './debug'
 import type { Endpoint, FromWorker, ReplyValues, RpcError, ToWorker } from './rpc'
 import type { ShareCapture, ShareDebugInfo, ShareSide } from './share'
@@ -97,6 +102,12 @@ export class RpcEngine implements ClientEngine {
   private current: ConnectionStatus = { phase: 'idle' }
   private nextId = 1
   private readonly pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: RpcError) => void }>()
+  /** Progress listeners of blob transfers in flight, by request id. */
+  private readonly progress = new Map<number, (p: BlobProgress) => void>()
+  private micState: MicStatus = { state: 'off' }
+  /** navigator.permissions' microphone status, watched once (null: not available). */
+  private micPermission: PermissionStatus | null = null
+  private micPermissionWatched = false
   private graph: AudioGraph | null = null
   private mic: MediaStream | null = null
   private micGen = 0
@@ -170,7 +181,36 @@ export class RpcEngine implements ClientEngine {
     })
   }
 
+  /** call() for a blob transfer: progress replies go to o.onProgress, o.signal cancels it (AbortError). */
+  private transfer<K extends 'fetchBlob' | 'putBlob'>(build: (id: number, progress: boolean) => ToWorker, transfer: Transferable[], o: BlobTransferOptions): Promise<ReplyValues[K]> {
+    if (o.signal?.aborted) return Promise.reject(abortError())
+    let reqId = 0
+    const p = this.call<K>((id) => {
+      reqId = id
+      if (o.onProgress) this.progress.set(id, o.onProgress)
+      return build(id, !!o.onProgress)
+    }, transfer)
+    const signal = o.signal
+    if (!signal) return p.finally(() => this.progress.delete(reqId))
+    return new Promise<ReplyValues[K]>((resolve, reject) => {
+      const onAbort = () => {
+        this.progress.delete(reqId)
+        if (this.pending.delete(reqId)) this.post({ t: 'cancelBlob', id: reqId })
+        reject(abortError())
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+      p.then(resolve, reject).finally(() => {
+        signal.removeEventListener('abort', onAbort)
+        this.progress.delete(reqId)
+      })
+    })
+  }
+
   private onMessage(m: FromWorker): void {
+    if (m.t === 'progress') {
+      this.progress.get(m.id)?.(m.p)
+      return
+    }
     if (m.t === 'reply') {
       const p = this.pending.get(m.id)
       if (!p) return
@@ -301,21 +341,80 @@ export class RpcEngine implements ClientEngine {
     const gen = ++this.micGen
     closeMicrophone(this.mic)
     this.mic = null
+    // A retry after a failure keeps the problem, so the bar stays (busy) until it settles.
+    this.setMic({ state: 'opening', ...(this.micState.problem ? { problem: this.micState.problem } : {}) })
+    const o = this.micOptionsNow()
+    let stream: MediaStream
     try {
-      const o = this.micOptionsNow()
-      const stream = await openMicrophone(o)
+      stream = await openMicrophone(o)
+    } catch (e) {
+      if (gen !== this.micGen || this.disposed) return
+      console.warn('mumble-neo: no microphone (listen-only)', e)
+      const message = e instanceof Error ? e.message : String(e)
+      this.setMic({ state: 'failed', problem: micProblem(e), ...(message ? { message } : {}) })
+      this.watchMicPermission()
+      return
+    }
+    try {
       if (gen !== this.micGen || this.disposed) {
         closeMicrophone(stream)
         return
       }
       this.mic = stream
       this.micOptions = JSON.stringify(o)
+      this.setMic({ state: 'open' })
       const port = await graph.startCapture(stream)
       if (gen !== this.micGen) return
       this.post({ t: 'capturePort', port }, [port])
     } catch (e) {
-      console.warn('mumble-neo: no microphone (listen-only)', e)
+      console.warn('mumble-neo: no microphone capture (listen-only)', e)
     }
+  }
+
+  private setMic(m: MicStatus): void {
+    const permission = this.micPermission?.state
+    this.micState = { ...m, ...(permission === 'granted' || permission === 'denied' || permission === 'prompt' ? { permission } : {}) }
+    this.events.emit('mic', this.micState)
+  }
+
+  micStatus(): MicStatus {
+    return this.micState
+  }
+
+  /** Ask for the microphone again (Try again on the bar: a click, so the browser may prompt). */
+  retryMic(): void {
+    if (this.disposed) return
+    this.ensureAudio()
+    void this.graph?.resume().catch(() => undefined)
+    void this.startMic()
+  }
+
+  /**
+   * Where the browser has navigator.permissions: follow the microphone
+   * permission, so the bar says the right thing and the mic opens by itself
+   * once it is allowed (from the address bar or the site settings).
+   */
+  private watchMicPermission(): void {
+    if (this.micPermissionWatched || typeof navigator === 'undefined' || !navigator.permissions?.query) return
+    this.micPermissionWatched = true
+    navigator.permissions
+      .query({ name: 'microphone' as PermissionName })
+      .then((st) => {
+        if (this.disposed) return
+        this.micPermission = st
+        const changed = () => {
+          if (this.disposed) return
+          const failed = this.micState.state === 'failed'
+          this.setMic(this.micState)
+          if (st.state === 'granted' && failed && this.graph && !this.mic) void this.startMic()
+        }
+        st.addEventListener('change', changed)
+        this.cleanups.push(() => st.removeEventListener('change', changed))
+        changed()
+      })
+      .catch(() => {
+        // Firefox before 131 and others: no 'microphone' permission to watch; Try again still works.
+      })
   }
 
   private micOptionsNow() {
@@ -343,6 +442,7 @@ export class RpcEngine implements ClientEngine {
     this.graph?.stopCapture()
     closeMicrophone(this.mic)
     this.mic = null
+    if (this.micState.state !== 'off') this.setMic({ state: 'off' })
   }
 
   private async addSpeaker(session: SessionId): Promise<void> {
@@ -507,22 +607,23 @@ export class RpcEngine implements ClientEngine {
     this.post({ t: 'capturePort', port }, [port])
   }
 
-  async fetchBlob(hash: Uint8Array): Promise<Blob> {
+  async fetchBlob(hash: Uint8Array, o: BlobTransferOptions = {}): Promise<Blob> {
     const h = new Uint8Array(hash)
     try {
-      const d = await this.call<'fetchBlob'>((id) => ({ t: 'fetchBlob', id, hash: h }))
+      const d = await this.transfer<'fetchBlob'>((id, progress) => ({ t: 'fetchBlob', id, hash: h, ...(progress ? { progress } : {}) }), [], o)
       return new Blob([d.bytes as Uint8Array<ArrayBuffer>], { type: safeBlobType(d.mime) })
     } catch (e) {
       throw rpcToError(e)
     }
   }
 
-  async putBlob(kind: BlobKind, bytes: Uint8Array, mime: string, targetId?: number): Promise<Uint8Array> {
+  async putBlob(kind: BlobKind, bytes: Uint8Array, mime: string, targetId?: number, o: BlobTransferOptions = {}): Promise<Uint8Array> {
     const b = new Uint8Array(bytes)
     try {
-      return await this.call<'putBlob'>(
-        (id) => ({ t: 'putBlob', id, kind, bytes: b, mime, ...(targetId !== undefined ? { targetId } : {}) }),
+      return await this.transfer<'putBlob'>(
+        (id, progress) => ({ t: 'putBlob', id, kind, bytes: b, mime, ...(targetId !== undefined ? { targetId } : {}), ...(progress ? { progress } : {}) }),
         [b.buffer],
+        o,
       )
     } catch (e) {
       throw rpcToError(e)

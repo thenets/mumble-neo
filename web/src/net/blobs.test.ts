@@ -70,7 +70,7 @@ function server(t: FakeTransport, store: Map<string, BlobData>, opts: { corrupt?
 }
 
 function client(t: FakeTransport | null, cache?: BlobCache) {
-  return new BlobClient({ open: async (k) => (t ? t.openStream(k) : null), cache })
+  return new BlobClient({ open: async (k) => (t ? t.openStream(k) : null), cache, progressMs: 0 })
 }
 
 describe('BlobClient', () => {
@@ -184,5 +184,68 @@ describe('BlobClient upload refused from the header', () => {
     const t = new FakeTransport()
     refusing(t, code, first)
     await expect(client(t).put('attachment', body, 'application/octet-stream')).rejects.toMatchObject({ code: name })
+  })
+})
+
+describe('BlobClient progress and cancel', () => {
+  // Uploads go in PUT_CHUNK (128 KiB) pieces; the fake server sends downloads in 333-byte pieces.
+  const big = Uint8Array.from({ length: 300 * 1024 }, (_, i) => (i * 13) & 0xff)
+  const mid = Uint8Array.from({ length: 24 * 1024 }, (_, i) => (i * 7) & 0xff)
+
+  it('reports an upload chunk by chunk, ending at the size', async () => {
+    const t = new FakeTransport()
+    server(t, new Map())
+    const seen: number[] = []
+    await client(t).put('attachment', big, 'image/png', 0, { onProgress: (p) => seen.push(p.done) })
+    expect(seen.length).toBeGreaterThan(2)
+    expect(seen[seen.length - 1]).toBe(big.length)
+    expect([...seen].sort((a, b) => a - b)).toEqual(seen)
+  })
+
+  it('reports a download as its bytes arrive, with the size and type from the header', async () => {
+    const t = new FakeTransport()
+    const store = new Map<string, BlobData>()
+    server(t, store)
+    const hash = await client(t).put('attachment', mid, 'image/png')
+    const seen: { done: number; total: number; mime?: string }[] = []
+    const got = await client(t).fetch(hash, { onProgress: (p) => seen.push(p) })
+    expect(got.bytes).toEqual(mid)
+    expect(seen.length).toBeGreaterThan(2)
+    expect(seen.every((p) => p.total === mid.length && p.mime === 'image/png')).toBe(true)
+    expect(seen[seen.length - 1]!.done).toBe(mid.length)
+  })
+
+  it('cancels a download (AbortError) and the next fetch starts afresh', async () => {
+    const t = new FakeTransport()
+    const store = new Map<string, BlobData>()
+    server(t, store)
+    const hash = await client(t).put('attachment', mid, 'image/png')
+    const c = client(t)
+    const ctl = new AbortController()
+    const p = c.fetch(hash, { signal: ctl.signal, onProgress: () => ctl.abort() })
+    await expect(p).rejects.toMatchObject({ name: 'AbortError' })
+    expect((await c.fetch(hash)).bytes).toEqual(mid)
+  })
+
+  it('a cancelled waiter does not cancel another waiting on the same blob', async () => {
+    const t = new FakeTransport()
+    const store = new Map<string, BlobData>()
+    server(t, store)
+    const hash = await client(t).put('attachment', mid, 'image/png')
+    const c = client(t)
+    const ctl = new AbortController()
+    const a = c.fetch(hash, { signal: ctl.signal })
+    const b = c.fetch(hash)
+    ctl.abort()
+    await expect(a).rejects.toMatchObject({ name: 'AbortError' })
+    expect((await b).bytes).toEqual(mid)
+  })
+
+  it('cancels an upload (AbortError)', async () => {
+    const t = new FakeTransport()
+    server(t, new Map())
+    const ctl = new AbortController()
+    const p = client(t).put('attachment', big, 'image/png', 0, { signal: ctl.signal, onProgress: () => ctl.abort() })
+    await expect(p).rejects.toMatchObject({ name: 'AbortError' })
   })
 })

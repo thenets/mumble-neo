@@ -28,6 +28,7 @@ import type { ClientCommand, CommandResult } from '../contracts/commands'
 import type { ServerEvent, SessionId, User, VoiceContext } from '../contracts/domain'
 import type {
   BlobKind,
+  BlobTransferOptions,
   CaptureConfig,
   ConnectionStatus,
   DenoiserKind,
@@ -696,12 +697,12 @@ export class EngineCore {
 
   // ─── blobs / identity ───────────────────────────────────────────────────
 
-  fetchBlob(hash: Uint8Array): Promise<BlobData> {
-    return this.blobs.fetch(hash)
+  fetchBlob(hash: Uint8Array, o?: BlobTransferOptions): Promise<BlobData> {
+    return this.blobs.fetch(hash, o)
   }
 
-  putBlob(kind: BlobKind, bytes: Uint8Array, mime: string, targetId?: number): Promise<Uint8Array> {
-    return this.blobs.put(kind, new Uint8Array(bytes), mime, targetId)
+  putBlob(kind: BlobKind, bytes: Uint8Array, mime: string, targetId?: number, o?: BlobTransferOptions): Promise<Uint8Array> {
+    return this.blobs.put(kind, new Uint8Array(bytes), mime, targetId, o)
   }
 
   identity(): Promise<Identity> {
