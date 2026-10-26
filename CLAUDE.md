@@ -8,13 +8,39 @@ side branch.
 - Work on a branch or worktree when that helps, but merge it into `main` and
   `git push origin main` as the last step. Don't ask first, and don't open a
   pull request.
-- Before pushing, run the checks that cover what changed (`make test`,
-  `make integration`, `make proto-check`, and the browser suites for UI or
-  engine work, e.g. `make e2e-all`). Don't push a red tree.
+- Before pushing, run the checks described in "Test strategy" below. Don't
+  push a red tree.
 - If `origin/main` moved meanwhile, fetch and merge it (no force-push), check
   again, then push.
 
-## Which checks: affected locally, the full gate before a release
+## Test strategy: single suites in the worktree, the full gate after the merge
+
+The suites are heavy (headless Chromium, real servers, audio and video
+timing), and several agents often work at once on this one machine. Running
+full gates side by side overloads it: timing checks fail, and every run
+gets slower. So the work is split:
+
+- **Sub-agents, in their worktrees**, run tests *individually*: one suite
+  at a time, only the ones that cover what they changed. That means the
+  unit tests they touch (`cd web && npx vitest run <files>`, `go test
+  ./<pkg>/...`), then the one or two browser suites for their area, by name
+  (`make photo-viewer`, `make e2e-admin`, …).
+  - `make test-changed DRY_RUN=1` lists which suites those are.
+  - Use non-default ports (`*_PORT=` variables), and run `make server`
+    before a real-server suite.
+  - A sub-agent does **not** run `make gate`, `make e2e-all`, `make
+    test-changed` (which runs its pick in parallel) or load generators.
+    For red-green, re-run just the suite under test.
+- **The coordinator, after merging the worktree(s) into `main`**, runs the
+  whole gate once: `make gate`, which builds once and runs everything
+  `JOBS` at a time. When several agents land close together, merge them all
+  first and gate once.
+  - A failure there is fixed on `main`, with the failing suite re-run alone.
+    Then the gate runs again before the push.
+- A small change made directly on `main`, with no sub-agent, may push after
+  `make test-changed`, as long as no other heavy run is going on.
+
+## The tools: `make gate` and `make test-changed`
 
 The full gate is `make gate` (build once, then Go, vitest, the lab and
 fake-engine suites and every browser suite, `JOBS=6` at a time, with a
@@ -38,11 +64,10 @@ through `scripts/gate.sh`:
   `SERVER_AREAS`). When you add a suite, add it to the tables there; when you
   add a feature area with its own suite, give it a `UI_AREAS` rule.
 
-Policy:
+Policy, besides the strategy above:
 
-- Before each push: `make test-changed` (always green before pushing).
-- The full gate instead, locally, before a release tag or deploy, after a
-  large merge, and whenever the selection says it is the full gate anyway.
+- The full gate, not test-changed, before a release tag or deploy, and
+  whenever the selection says it is the full gate anyway.
 - CI runs `go`, `web`, `proto` and `e2e-all` on every push; it does not run
   the lab and fake-engine suites (`vista-lab` … `classic-ui`), so a change
   that skipped one of those locally is only caught by the next full gate.
