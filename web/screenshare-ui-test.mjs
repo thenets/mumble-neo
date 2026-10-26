@@ -31,6 +31,10 @@
  *     Remove, Cancel / Escape send nothing, Send / Enter upload and send); the
  *     drop target shows for files only and clears on leave, drop and Escape;
  *     text paste is untouched; the size limit, attachments off, no permission
+ *   - full screen on a phone turns it to the shared picture's orientation
+ *     (screen.orientation.lock, stubbed): landscape for a wide picture in
+ *     portrait, nothing when it already fits, again when the picture changes
+ *     shape; unlocked on leaving; silent where lock is missing or rejects
  *   - screenshots (dark and light colour schemes, wide and narrow) into $SHOTS
  *
  * Usage (COLOR_SCHEME=light|dark picks the theme, dark by default):
@@ -58,8 +62,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 const browser = await chromium.launch({ args: ['--no-sandbox', '--disable-dev-shm-usage'] })
 
-async function joined({ width = 1440, height = 900, colorScheme = SCHEME } = {}) {
+async function joined({ width = 1440, height = 900, colorScheme = SCHEME, init = null } = {}) {
   const ctx = await browser.newContext({ viewport: { width, height }, colorScheme })
+  if (init) await ctx.addInitScript(...init)
   const page = await ctx.newPage()
   const errors = []
   page.on('pageerror', (e) => errors.push(String(e)))
@@ -916,6 +921,91 @@ try {
     const real = c.errors.filter((e) => !/favicon|play\(\)|Autoplay|user gesture|ERR_FILE_NOT_FOUND/i.test(e))
     check('attachments: no unexpected browser errors', real.length === 0, real.slice(0, 3).join(' | '))
     await c.ctx.close()
+  }
+
+  // 15. Full screen on a phone turns it to the orientation that shows the
+  //     shared picture bigger. screen.orientation.lock / unlock are stubbed
+  //     (headless Chromium has no rotation) and record their calls.
+  {
+    const stubOrientation = (mode) => {
+      window.__orient = []
+      const proto = window.ScreenOrientation?.prototype
+      if (!proto) return
+      if (mode === 'missing') {
+        delete proto.lock
+      } else {
+        proto.lock = function (o) {
+          window.__orient.push(`lock:${o}`)
+          return mode === 'reject' ? Promise.reject(new DOMException('screen.orientation.lock() is not available on this device.', 'NotSupportedError')) : Promise.resolve()
+        }
+      }
+      proto.unlock = function () {
+        window.__orient.push('unlock')
+      }
+    }
+    const calls = (p) => p.evaluate(() => window.__orient.slice())
+    const isFull = (p) => p.evaluate(() => document.fullscreenElement?.classList.contains('viewer') ?? false)
+    // Watch Alice's 1280×720 share, then hold the page at the given size.
+    const watching = async (mode, size) => {
+      const c = await joined({ init: [stubOrientation, mode] })
+      await c.page.locator('.members [data-member-session="2"] .live-badge').click()
+      const v = c.page.locator('.viewer[data-viewer-session="2"]')
+      await v.waitFor({ timeout: 5000 })
+      await c.page.setViewportSize(size)
+      await sleep(300)
+      return { ...c, v, fsBtn: v.locator('[data-viewer-fullscreen]') }
+    }
+    const unexpected = (errors) => errors.filter((e) => !/favicon/i.test(e))
+
+    // A wide picture on a phone in portrait: landscape.
+    const a = await watching('lock', { width: 390, height: 844 })
+    await a.fsBtn.click()
+    await sleep(400)
+    check('phone in portrait: full screen on a wide share is full screen', await isFull(a.page))
+    check('…and locks the phone to landscape', JSON.stringify(await calls(a.page)) === '["lock:landscape"]', JSON.stringify(await calls(a.page)))
+    // The sharer's picture turns tall: back to portrait.
+    await fake(a.page, () => window.__mumbleNeoFake.resizeRemoteShare(2, 720, 1280))
+    await sleep(300)
+    check('…a picture that turns tall in full screen locks to portrait', (await calls(a.page)).at(-1) === 'lock:portrait', JSON.stringify(await calls(a.page)))
+    await fake(a.page, () => window.__mumbleNeoFake.resizeRemoteShare(2, 1280, 720))
+    await sleep(300)
+    check('…and wide again, to landscape', (await calls(a.page)).at(-1) === 'lock:landscape', JSON.stringify(await calls(a.page)))
+    await a.fsBtn.click()
+    await sleep(300)
+    check('leaving full screen with the button unlocks the orientation', !(await isFull(a.page)) && (await calls(a.page)).at(-1) === 'unlock', JSON.stringify(await calls(a.page)))
+    // Esc and the back gesture end full screen without the button.
+    await a.page.evaluate(() => (window.__orient.length = 0))
+    await a.fsBtn.click()
+    await sleep(400)
+    await a.page.evaluate(() => document.exitFullscreen())
+    await sleep(300)
+    check('leaving full screen another way (Esc, back) unlocks too', JSON.stringify(await calls(a.page)) === '["lock:landscape","unlock"]', JSON.stringify(await calls(a.page)))
+    check('orientation lock: no unexpected browser errors', unexpected(a.errors).length === 0, unexpected(a.errors).slice(0, 3).join(' | '))
+    await a.ctx.close()
+
+    // A wide picture with the phone already in landscape: nothing to turn.
+    const b = await watching('lock', { width: 844, height: 390 })
+    await b.fsBtn.click()
+    await sleep(400)
+    check('phone in landscape: full screen on a wide share does not lock', (await isFull(b.page)) && !(await calls(b.page)).some((x) => x.startsWith('lock:')), JSON.stringify(await calls(b.page)))
+    await b.fsBtn.click()
+    await sleep(300)
+    await b.ctx.close()
+
+    // No lock at all (iOS Safari), and a lock that rejects (desktop): silent.
+    for (const mode of ['missing', 'reject']) {
+      const c = await watching(mode, { width: 390, height: 844 })
+      await c.fsBtn.click()
+      await sleep(400)
+      const on = await isFull(c.page)
+      await c.fsBtn.click()
+      await sleep(300)
+      const off = !(await isFull(c.page))
+      const tried = (await calls(c.page)).some((x) => x.startsWith('lock:'))
+      check(`lock ${mode === 'missing' ? 'missing' : 'rejecting'}: full screen still works, in and out`, on && off && tried === (mode === 'reject'), JSON.stringify(await calls(c.page)))
+      check('…with no browser errors', unexpected(c.errors).length === 0, unexpected(c.errors).slice(0, 3).join(' | '))
+      await c.ctx.close()
+    }
   }
 } finally {
   await browser.close()

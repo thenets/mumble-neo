@@ -2,7 +2,8 @@
 // above the chat, in a split you can resize by dragging the bar under it or
 // with the arrow keys, and full screen on request. Its audio has its own
 // mute and volume (0-200 %, per sharer, apart from their voice volume), and
-// in diagnostics mode the pipeline stats sit on the picture.
+// in diagnostics mode the pipeline stats sit on the picture. On a phone, full
+// screen turns it to the picture's orientation (orientation.ts).
 //
 // The engine draws into the canvas from its worker: attachShareCanvas takes
 // the element over (transferControlToOffscreen), so a new watch gets a new
@@ -18,6 +19,7 @@ import { setUi, uiStore, useUi, VIEWER_SPLIT_RANGE } from '../state/ui'
 import { shareVolumes, volumeKey } from '../settings/localVolumes'
 import { LiveBadge } from '../vista'
 import { Glyph } from './convIcons'
+import { fullscreenOrientation, lockOrientation, unlockOrientation, viewportOrientation, type Orientation } from './orientation'
 
 /** Canvases already handed to the engine (StrictMode runs the attach effect twice). */
 const transferred = new WeakSet<HTMLCanvasElement>()
@@ -49,6 +51,28 @@ function Viewer({ session }: { session: SessionId }) {
     document.addEventListener('fullscreenchange', on)
     return () => document.removeEventListener('fullscreenchange', on)
   }, [])
+
+  // In full screen, turn the phone to the orientation that shows the picture
+  // bigger, again whenever the picture changes shape (the sharer resized the
+  // window); a size not known yet waits for the first one. Leaving full screen
+  // (the button, Esc, the back gesture) or closing the viewer unlocks it.
+  const lockedTo = useRef<Orientation | null>(null)
+  const picW = user?.screenShare?.width || stats?.width || 0
+  const picH = user?.screenShare?.height || stats?.height || 0
+  useEffect(() => {
+    if (!full) return
+    return () => {
+      lockedTo.current = null
+      unlockOrientation()
+    }
+  }, [full])
+  useEffect(() => {
+    if (!full) return
+    const want = fullscreenOrientation(picW, picH, lockedTo.current ?? viewportOrientation())
+    if (!want) return
+    lockedTo.current = want
+    void lockOrientation(want)
+  }, [full, picW, picH])
 
   const share = user?.screenShare
   if (!user || !share) return null
