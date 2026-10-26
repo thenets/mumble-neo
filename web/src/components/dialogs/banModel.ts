@@ -144,6 +144,39 @@ export function pruneExpired(list: readonly Ban[], now: number): Ban[] {
   return list.filter((b) => !isExpired(b, now))
 }
 
+// ─── one-field targets (Administration > Bans) ───────────────────────────────
+
+/** A fingerprint as typed: hex, optionally with the colons formatFingerprint adds. Lowercase, or null. */
+export function parseFingerprint(input: string): string | null {
+  const hex = input.trim().replace(/[:\s]/g, '')
+  return /^[0-9a-fA-F]{64}$/.test(hex) ? hex.toLowerCase() : null
+}
+
+/**
+ * The ban for one "name, address or key" field: an address (with /mask),
+ * a key fingerprint, or the name of someone connected (their key). A name
+ * nobody connected has is an error: there is no key to ban.
+ */
+export function banFromTarget(
+  input: string,
+  people: readonly { name: string; fingerprint?: string | undefined }[],
+  reason: string,
+  durationS: number,
+  start: number,
+): { ban: Ban } | { error: string } {
+  const t = input.trim()
+  if (!t) return { error: 'Enter a name, an address or a key.' }
+  const base = { name: '', reason: reason.trim(), start, durationS: Math.max(0, Math.floor(durationS)) }
+  const am = parseAddressMask(t)
+  if (am) return { ban: { ...base, address: am.address, maskBits: am.maskBits } }
+  const fp = parseFingerprint(t)
+  if (fp) return { ban: { ...base, maskBits: 0, fingerprint: fp } }
+  const who = people.find((p) => p.name.toLowerCase() === t.toLowerCase() && p.fingerprint)
+  if (who) return { ban: { ...base, name: who.name, maskBits: 0, fingerprint: who.fingerprint!.toLowerCase() } }
+  if (/^[0-9a-fA-F:.]+(\/\d+)?$/.test(t) && /[.:]/.test(t)) return { error: 'Not a valid address: IPv4 or IPv6, optionally with /mask.' }
+  return { error: `Nobody connected is called “${t}”. Enter their address or key fingerprint instead.` }
+}
+
 /** Case-insensitive filter over name, reason, address and fingerprint. */
 export function filterBans(list: readonly Ban[], q: string): number[] {
   const s = q.trim().toLowerCase()

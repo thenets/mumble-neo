@@ -15,6 +15,7 @@
     "e2e:default": "E2E_TARGET=default-voice-e2e.mjs integration/run.sh",
     "e2e:reconnect": "E2E_TARGET=reconnect-e2e.mjs integration/run.sh",
     "e2e:admin": "E2E_TARGET=admin-e2e.mjs integration/run.sh",
+    "e2e:admin-settings": "E2E_TARGET=admin-settings-e2e.mjs integration/run.sh",
     "e2e:cert": "E2E_TARGET=cert-e2e.mjs integration/run.sh",
     "test:join": "E2E_TARGET=../join-test.mjs integration/run.sh",
     "test:settings": "E2E_TARGET=../settings-test.mjs integration/run.sh",

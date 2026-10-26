@@ -5,7 +5,6 @@
 import { useEffect, useState } from 'react'
 import { Perm, type Ban } from '../../contracts/domain'
 import { Modal } from '../Modal'
-import { toastResult } from '../Toast'
 import {
   DURATION_PRESETS,
   EMPTY_BAN_DRAFT,
@@ -23,7 +22,8 @@ import {
   type BanDraft,
 } from './banModel'
 import { useEngine } from './engineContext'
-import { describeError, errorContext } from './resultText'
+import { loadBans, saveBans } from './registryOps'
+import { errorContext } from './resultText'
 import { useCan, useServerState } from './serverState'
 import { Select } from '../../vista'
 import { Field, Notice, formatDateTime, selectProps, useBusy } from './ui'
@@ -42,11 +42,11 @@ export function BanListDialog({ onClose }: { onClose: () => void }) {
 
   useEffect(() => {
     let live = true
-    void engine.send({ type: 'banListGet' }).then((r) => {
+    void loadBans(engine).then((r) => {
       if (!live) return
-      if (!r.ok) return setLoadError(describeError(r.error, 'Loading the ban list'))
-      setOriginal(r.value)
-      setBans(r.value)
+      if ('error' in r) return setLoadError(r.error)
+      setOriginal(r.bans)
+      setBans(r.bans)
     })
     return () => {
       live = false
@@ -60,8 +60,7 @@ export function BanListDialog({ onClose }: { onClose: () => void }) {
 
   const save = () =>
     run(async () => {
-      const r = await engine.send({ type: 'banListSet', bans })
-      if (toastResult(r, 'Saving the ban list', { ctx: errorContext(s), success: 'Ban list saved.' })) onClose()
+      if (await saveBans(engine, bans, errorContext(s))) onClose()
     })
 
   return (

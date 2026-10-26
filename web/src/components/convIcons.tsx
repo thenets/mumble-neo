@@ -27,6 +27,7 @@ export type ConvGlyph =
   | 'shrink'
   | 'close'
   | 'restore'
+  | 'shield'
   | 'camera'
 
 const PATHS: Record<ConvGlyph, ReactNode> = {
@@ -111,6 +112,7 @@ const PATHS: Record<ConvGlyph, ReactNode> = {
   expand: <path d="M2.5 6V2.5H6M13.5 6V2.5H10M2.5 10v3.5H6M13.5 10v3.5H10" />,
   shrink: <path d="M6 2.5V6H2.5M10 2.5V6h3.5M6 13.5V10H2.5M10 13.5V10h3.5" />,
   close: <path d="M4 4l8 8M12 4l-8 8" />,
+  shield: <path d="M8 1.5l5.5 2v4c0 3.4-2.3 5.9-5.5 7-3.2-1.1-5.5-3.6-5.5-7v-4zM5.6 8l1.7 1.7L10.6 6.4" />,
   camera: (
     <>
       <path d="M2 5h2.5L6 3h4l1.5 2H14v8H2z" />

@@ -101,6 +101,16 @@ describe('reducer: deltas', () => {
     expect(s.users.get(1)?.avatarHash).toBeUndefined()
   })
 
+  it('treats user id 0 as unregistered (the server sends it for guests, and to unregister)', () => {
+    let s = sync()
+    s = reduce(s, ev({ kind: 'userState', user: { session: 7, name: 'Guest', channel: 1, userId: 0 }, actor: 0, version: 11 }))
+    expect(s.users.get(7)?.userId).toBeUndefined()
+    s = reduce(s, ev({ kind: 'userState', user: { session: 7, userId: 12 }, actor: 0, version: 12 }))
+    expect(s.users.get(7)?.userId).toBe(12)
+    s = reduce(s, ev({ kind: 'userState', user: { session: 7, userId: 0 }, actor: 0, version: 13 }))
+    expect(s.users.get(7)?.userId).toBeUndefined()
+  })
+
   it('removes users and logs kicks with the actor', () => {
     let s = sync()
     s = reduce(s, ev({ kind: 'userRemoved', session: 3, reason: 'kicked', actor: 2, message: 'spam', version: 11 }))

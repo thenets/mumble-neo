@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { Perm, PERM_DEFAULT, ROOT_CHANNEL } from '../contracts/domain'
 import { initialState } from './reducer'
-import { roleOf } from './role'
+import { isAdmin, roleOf } from './role'
 
 const LOBBY = 3
 const state = (perms: [number, number][]) => ({ ...initialState, permissions: new Map(perms) })
@@ -34,5 +34,14 @@ describe('roleOf', () => {
     expect(roleOf(state([[ROOT_CHANNEL, PERM_DEFAULT]]), LOBBY)).toBeNull()
     // Root alone already decides Admin.
     expect(roleOf(state([[ROOT_CHANNEL, PERM_DEFAULT | Perm.Write]]), LOBBY)).toBe('Admin')
+  })
+})
+
+describe('isAdmin', () => {
+  it('is Write on root, and false until root is known', () => {
+    expect(isAdmin(state([[ROOT_CHANNEL, PERM_DEFAULT | Perm.Write]]))).toBe(true)
+    expect(isAdmin(state([[ROOT_CHANNEL, PERM_DEFAULT | Perm.Kick | Perm.Ban]]))).toBe(false)
+    expect(isAdmin(state([[LOBBY, Perm.Write]]))).toBe(false)
+    expect(isAdmin(state([]))).toBe(false)
   })
 })

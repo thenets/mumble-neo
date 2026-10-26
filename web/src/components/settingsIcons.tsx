@@ -1,5 +1,6 @@
 // The settings page's 16px task-pane icons, the info and warning glyphs and
-// the back orb's arrow, drawn as in the Settings mock. All decorative
+// the back orb's arrow, drawn as in the Settings mock (the Administration
+// sections' as in the Admin mock). All decorative
 // (aria-hidden): the link or note around them carries the text.
 
 import type { ReactElement } from 'react'
@@ -15,6 +16,12 @@ export type SettingsSectionId =
   | 'tokens'
   | 'connection'
   | 'diagnostics'
+  | 'admin-overview'
+  | 'admin-channels'
+  | 'admin-groups'
+  | 'admin-users'
+  | 'admin-bans'
+  | 'admin-server'
 
 const svg = (children: ReactElement | ReactElement[]) => (
   <svg className="set-icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
@@ -94,6 +101,41 @@ export const SECTION_ICONS: Record<SettingsSectionId, ReactElement> = {
   diagnostics: svg([
     <rect key="s" x="1" y="2" width="14" height="12" rx="1.2" fill="#1f2a33" stroke="#3b3b3b" strokeWidth="1" />,
     <path key="w" d="M2.5 8.5h2.2l1.4-3.5 2.2 6 1.6-4 1.1 1.5h2.5" fill="none" stroke="#6ee35a" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />,
+  ]),
+  'admin-overview': svg([
+    <rect key="f" x="1.5" y="2" width="13" height="10" rx="1" fill="#e9f3fc" stroke="#2a5f8f" />,
+    <rect key="a" x="3.5" y="7" width="2" height="3.5" fill="#5a9ad6" />,
+    <rect key="b" x="7" y="5" width="2" height="5.5" fill="#2f8f2f" />,
+    <rect key="c" x="10.5" y="3.5" width="2" height="7" fill="#e0a11b" />,
+    <path key="s" d="M5 14.5h6" stroke="#2a5f8f" strokeLinecap="round" />,
+  ]),
+  'admin-channels': svg([
+    <path key="l" d="M4 5.5v7.25h4.5M4 7.75h4.5" fill="none" stroke="#5f5f5f" />,
+    <rect key="r" x="1.5" y="1.5" width="5" height="4" rx=".8" fill="#f5d36a" stroke="#a07408" />,
+    <rect key="a" x="8.5" y="6" width="6" height="3.5" rx=".8" fill="#9cc8f0" stroke="#2a5f8f" />,
+    <rect key="b" x="8.5" y="11" width="6" height="3.5" rx=".8" fill="#9cc8f0" stroke="#2a5f8f" />,
+  ]),
+  'admin-groups': svg([
+    <path key="s" d="M8 1.5l5.5 2v4c0 3.4-2.4 5.9-5.5 7-3.1-1.1-5.5-3.6-5.5-7v-4z" fill="#cfe6c4" stroke="#3d7a2a" strokeLinejoin="round" />,
+    <circle key="h" cx="8" cy="6.3" r="1.7" fill="#5a9ad6" stroke="#2a5f8f" strokeWidth=".8" />,
+    <path key="b" d="M5.2 11.2c.3-1.7 1.4-2.6 2.8-2.6s2.5.9 2.8 2.6z" fill="#5a9ad6" stroke="#2a5f8f" strokeWidth=".8" />,
+  ]),
+  'admin-users': svg([
+    <rect key="c" x="1" y="3" width="14" height="10" rx="1.2" fill="#f4f4f4" stroke="#5f5f5f" />,
+    <circle key="h" cx="5.2" cy="7" r="1.8" fill="#9cc8f0" stroke="#2a5f8f" strokeWidth=".8" />,
+    <path key="b" d="M2.6 11.3c.3-1.4 1.3-2.2 2.6-2.2s2.3.8 2.6 2.2z" fill="#5a9ad6" stroke="#2a5f8f" strokeWidth=".8" />,
+    <path key="l" d="M9.5 6.5h3.5M9.5 8.5h3.5M9.5 10.5h2" stroke="#5f5f5f" strokeLinecap="round" />,
+  ]),
+  'admin-bans': svg([
+    <circle key="c" cx="8" cy="8" r="6.2" fill="#fff" stroke="#c42b1c" strokeWidth="2" />,
+    <path key="s" d="M3.7 3.7l8.6 8.6" stroke="#c42b1c" strokeWidth="2" />,
+  ]),
+  'admin-server': svg([
+    <rect key="p" x="2" y="1.5" width="9" height="13" rx="1" fill="#e4e8ee" stroke="#5f5f5f" />,
+    <path key="l" d="M4 4h5M4 6h5" stroke="#5f5f5f" strokeLinecap="round" />,
+    <circle key="d" cx="4.5" cy="12" r=".8" fill="#2f8f2f" />,
+    <circle key="g" cx="11.5" cy="10.5" r="3" fill="#9cc8f0" stroke="#2a5f8f" />,
+    <circle key="i" cx="11.5" cy="10.5" r="1" fill="#fff" stroke="#2a5f8f" strokeWidth=".8" />,
   ]),
 }
 

@@ -49,7 +49,7 @@ MUMBLE_PB_PKG := github.com/mumble-neo/server/internal/mumble/mumblepb
 .PHONY: help tools proto proto-check web web-dev web-test server run dev \
 	test test-race integration integration-race \
 	e2e e2e-real e2e-default e2e-e2ee e2e-speaker e2e-speaker-one test-join test-settings \
-	test-status test-unsupported e2e-reconnect e2e-admin e2e-cert e2e-relay e2e-update e2e-all e2e-mumble \
+	test-status test-unsupported e2e-reconnect e2e-admin e2e-admin-settings e2e-cert e2e-relay e2e-update e2e-all e2e-mumble \
 	audio-lab dialogs-lab vista-lab image image-test publish clean
 
 help: ## List the targets
@@ -175,6 +175,9 @@ e2e-reconnect: ## The server freezes and restarts mid-call; voice comes back wit
 e2e-admin: ## Bootstrap admin: create a channel, ACL, kick, ban, unban through the dialogs
 	E2E_TARGET=admin-e2e.mjs ./web/integration/run.sh
 
+e2e-admin-settings: ## Settings > Administration: admins only; channels, groups, admin rights, bans, server settings (E2E_SHOTS=dir for screenshots)
+	E2E_TARGET=admin-settings-e2e.mjs ./web/integration/run.sh
+
 .PHONY: e2e-screenshare
 e2e-screenshare: ## Real browsers: share, watch, share audio, volumes, refusals, late joiner, server restart
 	E2E_TARGET=screenshare-e2e.mjs ./web/integration/run.sh
@@ -209,7 +212,7 @@ test-status: ## The connection line under your name tells the truth
 test-unsupported: ## Browsers without WebTransport and WebSocket / an Opus encoder are told so
 	E2E_TARGET=../unsupported-test.mjs ./web/integration/run.sh
 
-E2E_ALL := ../e2e.mjs voice-e2e.mjs default-voice-e2e.mjs reconnect-e2e.mjs admin-e2e.mjs cert-e2e.mjs \
+E2E_ALL := ../e2e.mjs voice-e2e.mjs default-voice-e2e.mjs reconnect-e2e.mjs admin-e2e.mjs admin-settings-e2e.mjs cert-e2e.mjs \
 	../join-test.mjs ../settings-test.mjs ../status-test.mjs ../unsupported-test.mjs \
 	screenshare-e2e.mjs relay-e2e.mjs update-e2e.mjs e2ee-e2e.mjs
 

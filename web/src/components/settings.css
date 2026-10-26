@@ -94,6 +94,13 @@
   font-weight: 600;
 }
 
+/* A second group of sections (Administration, for an admin). */
+.set-pane__head--group {
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--v-light-nav-line);
+}
+
 .set-pane__list {
   margin: 0;
   padding: 0;

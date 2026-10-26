@@ -110,7 +110,7 @@ async function checkContextMenu(page, width) {
     const b = el.getBoundingClientRect()
     return { l: b.left, r: b.right, t: b.top, b: b.bottom, vw: innerWidth, vh: innerHeight, focus: document.activeElement?.textContent }
   })
-  if (r.l < 0 || r.r > r.vw || r.t < 0 || r.b > r.vh) fail(`${where}: outside viewport`)
+  if (r.l < 0 || r.r > r.vw || r.t < 0 || r.b > r.vh) fail(`${where}: outside viewport (${Math.round(r.l)}..${Math.round(r.r)} x ${Math.round(r.t)}..${Math.round(r.b)} in ${r.vw}x${r.vh})`)
   if (r.focus !== 'User info') fail(`${where}: first item not focused (${r.focus})`)
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('ArrowDown') // skips the disabled item
@@ -131,9 +131,9 @@ async function checkContextMenu(page, width) {
 
 async function toastText(page, re, where) {
   try {
-    await page.locator('.toast', { hasText: re }).first().waitFor({ timeout: 3000 })
+    await page.locator('.conv-toast', { hasText: re }).first().waitFor({ timeout: 3000 })
   } catch {
-    const seen = await page.$$eval('.toast-text', (els) => els.map((e) => e.textContent))
+    const seen = await page.$$eval('.conv-toast__text', (els) => els.map((e) => e.textContent))
     fail(`${where}: no toast matching ${re} (toasts: ${JSON.stringify(seen)})`)
     if (await page.locator('[role=dialog]').count()) await page.locator('[role=dialog] .v-cap--close').click()
   }
@@ -256,7 +256,7 @@ for (const [width, height] of [
   }
   await checkContextMenu(page, width)
   await page.click('[data-lab="Toasts"]')
-  await page.locator('.toast').first().waitFor()
+  await page.locator('.conv-toast').first().waitFor()
   await page.screenshot({ path: `${SHOTS}/toasts-${width}.png` })
   if (width === 1280 || width === 400) {
     await flows(page)
