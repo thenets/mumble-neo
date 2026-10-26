@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { certificateText, formatUptime, load, pingMs, transportText, whoCanJoin } from './overviewModel'
+import { certificateText, formatUptime, load, pingMs, sessionTransportText, transportText, whoCanJoin } from './overviewModel'
 
 describe('overview wording', () => {
   it('formats uptime like the mock', () => {
@@ -40,5 +40,9 @@ describe('overview wording', () => {
     expect(load(12, 50)).toEqual({ label: '12 of 50 places in use', fraction: 0.24 })
     expect(load(3, 0)).toEqual({ label: '3 online, no limit', fraction: null })
     expect(load(60, 50).fraction).toBe(1)
+  })
+
+  it('names each session\'s transport', () => {
+    expect(['quic', 'relay', 'classic', undefined].map((t) => sessionTransportText(t as never))).toEqual(['WebTransport', 'WebSocket', 'Classic (TCP/UDP)', '—'])
   })
 })

@@ -243,7 +243,7 @@ export function SettingsPage() {
             <BackArrow />
           </button>
           <nav className="v-address set-crumbs" aria-label="Location">
-            <GearIcon />
+            {adminInfo ? <span className="set-crumbs__admin">{SECTION_ICONS['admin-server']}</span> : <GearIcon />}
             <span className="set-crumbs__part">Settings</span>
             <CrumbArrow />
             {adminInfo ? (
@@ -338,7 +338,7 @@ export function SettingsPage() {
             )}
             {shown === 'admin-server' ? <ServerSettingsActions d={serverDraft} touch={touch} /> : null}
             <button type="button" className={`v-btn v-btn--default${touch ? ' v-btn--touch' : ''}`} onClick={close}>
-              Done
+              {adminInfo ? 'Close' : 'Done'}
             </button>
           </footer>
         </main>
