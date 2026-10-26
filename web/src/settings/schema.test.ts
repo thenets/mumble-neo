@@ -37,8 +37,8 @@ const V2 = {
 }
 
 describe('settings schema v10', () => {
-  it('is version 10 and coerces garbage to defaults', () => {
-    expect(SCHEMA_VERSION).toBe(10)
+  it('is version 11 and coerces garbage to defaults', () => {
+    expect(SCHEMA_VERSION).toBe(11)
     expect(coerce(null)).toEqual(DEFAULT_SETTINGS)
     expect(coerce('nope')).toEqual(DEFAULT_SETTINGS)
     expect(coerce([1, 2])).toEqual(DEFAULT_SETTINGS)
@@ -240,7 +240,7 @@ describe('settings migration v2 -> v4', () => {
   })
 
   it('discards unknown versions wholesale', () => {
-    expect(migrate(11, V2)).toEqual(DEFAULT_SETTINGS)
+    expect(migrate(12, V2)).toEqual(DEFAULT_SETTINGS)
     expect(migrate(undefined, V2)).toEqual(DEFAULT_SETTINGS)
   })
 })
@@ -300,16 +300,16 @@ describe('v6 -> v7: share mode', () => {
 })
 
 describe('v7 -> v8: automatic playback', () => {
-  it('a v7 payload gets automatic playback on and keeps everything else', () => {
+  it('a v7 payload gets automatic playback at its default (off since v11) and keeps everything else', () => {
     const v7 = { ...DEFAULT_SETTINGS, shareMode: 'quality', displayName: 'kept' } as Record<string, unknown>
     delete v7.outputAuto
-    expect(migrate(7, JSON.parse(JSON.stringify(v7)))).toEqual({ ...DEFAULT_SETTINGS, shareMode: 'quality', displayName: 'kept', outputAuto: true })
+    expect(migrate(7, JSON.parse(JSON.stringify(v7)))).toEqual({ ...DEFAULT_SETTINGS, shareMode: 'quality', displayName: 'kept', outputAuto: false })
   })
 
   it('keeps a stored choice and rejects anything but a boolean', () => {
     expect(migrate(8, { ...DEFAULT_SETTINGS, outputAuto: false }).outputAuto).toBe(false)
-    expect(coerce({ outputAuto: 'no' }).outputAuto).toBe(true)
-    expect(migrate(1, {}).outputAuto).toBe(true)
+    expect(coerce({ outputAuto: 'no' }).outputAuto).toBe(false)
+    expect(migrate(1, {}).outputAuto).toBe(false)
   })
 })
 
@@ -359,5 +359,26 @@ describe('local volumes', () => {
     expect(
       coerceLocalVolumes({ [fp]: { volume: 5, muted: false }, ['ef'.repeat(32)]: { volume: 1, muted: false }, nothex: { volume: 0.5 } }),
     ).toEqual({ [fp]: { volume: 2, muted: false } })
+  })
+})
+
+describe('v10 -> v11: Output on the Voice page', () => {
+  it('defaults: auto-enhance output off, remember password on, output volume 100%', () => {
+    expect(DEFAULT_SETTINGS.outputAuto).toBe(false)
+    expect(DEFAULT_SETTINGS.rememberPassword).toBe(true)
+    expect(DEFAULT_SETTINGS.outputVolume).toBe(100)
+  })
+
+  it('keeps what a v10 payload stored, choices and all', () => {
+    const v10 = { ...DEFAULT_SETTINGS, outputAuto: true, rememberPassword: false, displayName: 'kept' } as Record<string, unknown>
+    delete v10.outputVolume
+    expect(migrate(10, JSON.parse(JSON.stringify(v10)))).toEqual({ ...DEFAULT_SETTINGS, outputAuto: true, rememberPassword: false, displayName: 'kept' })
+    expect(migrate(10, { ...DEFAULT_SETTINGS, outputAuto: false }).outputAuto).toBe(false)
+  })
+
+  it('takes an output volume of 0..200%, whole', () => {
+    expect(coerce({ outputVolume: 250 }).outputVolume).toBe(200)
+    expect(coerce({ outputVolume: 72.6 }).outputVolume).toBe(73)
+    expect(coerce({ outputVolume: 'loud' }).outputVolume).toBe(100)
   })
 })

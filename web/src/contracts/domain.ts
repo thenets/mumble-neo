@@ -275,6 +275,8 @@ export interface Ban {
   start: number
   /** 0 = permanent. */
   durationS: number
+  /** The admin who made the ban (set by the server; absent on older bans). */
+  bannedBy?: string
 }
 
 export interface RegisteredUser {
@@ -310,7 +312,12 @@ export interface UserStats {
   fromClient?: PingStats
   fromServer?: { dgramRecv: number; dgramLost: number; quicRttUs: number }
   registered: boolean
+  /** How they reach the server, where the server says (with the link stats). */
+  transport?: SessionTransport
 }
+
+/** QUIC (WebTransport), the WebSocket relay, or a classic Mumble client (TCP/UDP) through the bridge. */
+export type SessionTransport = 'quic' | 'relay' | 'classic'
 
 export interface PluginData {
   sender: SessionId

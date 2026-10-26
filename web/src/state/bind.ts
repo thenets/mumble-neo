@@ -117,7 +117,13 @@ export function captureFromSettings(s: Settings, learned: (device: string) => nu
 }
 
 export function devicesFromSettings(s: Settings): DeviceSettings {
-  return { inputDeviceId: s.inputDeviceId, outputDeviceId: s.outputDeviceId, autoGain: s.autoGain, echoCancellation: s.echoCancellation }
+  return {
+    inputDeviceId: s.inputDeviceId,
+    outputDeviceId: s.outputDeviceId,
+    autoGain: s.autoGain,
+    echoCancellation: s.echoCancellation,
+    outputVolume: s.outputVolume / 100,
+  }
 }
 
 /**
@@ -220,7 +226,7 @@ export function bindEngine(engine: AppEngine, kind: EngineKind = 'real'): () => 
     const changed = (...keys: (keyof Settings)[]) => !p || keys.some((k) => p[k] !== s[k])
     if (changed('micMode', 'openThresholdDb', 'releaseAfterMs', 'audioAuto')) engine.setGate(gateFromSettings(s))
     // Devices before capture: a new input reopens the mic with the capture settings that follow.
-    if (changed('inputDeviceId', 'outputDeviceId', 'autoGain', 'echoCancellation')) engine.setDevices?.(devicesFromSettings(s))
+    if (changed('inputDeviceId', 'outputDeviceId', 'autoGain', 'echoCancellation', 'outputVolume')) engine.setDevices?.(devicesFromSettings(s))
     if (changed('audioAuto', 'inputGainDb', 'noiseSuppression', 'inputDeviceId')) engine.setCapture(captureFromSettings(s))
     if (changed('jitterMinMs', 'jitterMaxMs', 'outputAuto', 'outputDenoise', 'outputLevel')) {
       engine.setPlayout?.(playoutFromSettings(s))

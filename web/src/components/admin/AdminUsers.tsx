@@ -1,5 +1,5 @@
 // Administration > Registered users: name, key fingerprint, last seen, admin
-// and groups for every registration, with Rename…, Make admin / Remove admin
+// and groups for every registration, with Rename…, Grant admin / Revoke admin
 // and Unregister, after the Admin mock. Admin is membership of the root
 // channel's "admin" group, changed with the root's AclSet (groupModel.ts);
 // groups are the root channel's. Keys come from KeyList, one request per
@@ -37,6 +37,8 @@ export function AdminUsers() {
     if ('error' in r) return setError(r.error)
     setError(undefined)
     setUsers(r.users)
+    // Keep a row selected (the first, to begin with) so the commands are live, as the design shows.
+    setSel((cur) => (cur !== null && r.users.some((u) => u.userId === cur) ? cur : (r.users[0]?.userId ?? null)))
     const ks = await Promise.all(r.users.map((u) => engine.send({ type: 'keyList', userId: u.userId })))
     setKeys(new Map(r.users.map((u, i) => [u.userId, ks[i]!.ok ? (ks[i] as { ok: true; value: string[] }).value : []])))
   }
@@ -76,7 +78,7 @@ export function AdminUsers() {
     })
 
   const self = (u: RegisteredUser | undefined) => !!u && me?.userId === u.userId
-  const adminLabel = selected && isAdmin(selected.userId) ? 'Remove admin' : 'Make admin'
+  const adminLabel = selected && isAdmin(selected.userId) ? 'Revoke admin' : 'Grant admin'
 
   return (
     <>

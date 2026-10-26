@@ -106,6 +106,7 @@ type Ban struct {
 	Reason      string
 	Start       time.Time
 	Duration    time.Duration // 0 = permanent
+	BannedBy    string        // the admin's name ("" = not recorded)
 }
 
 // Expired reports whether the ban no longer applies at now.

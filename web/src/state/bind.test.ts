@@ -147,7 +147,7 @@ describe('bindEngine', () => {
     setSetting('audioAuto', false)
     expect(h.captures.at(-1)).toEqual({ auto: false, gainDb: 4, denoise: 'rnnoise', device: 'mic-2' })
     setSetting('echoCancellation', false)
-    expect(h.devices.at(-1)).toEqual({ inputDeviceId: 'mic-2', outputDeviceId: '', autoGain: true, echoCancellation: false })
+    expect(h.devices.at(-1)).toEqual({ inputDeviceId: 'mic-2', outputDeviceId: '', autoGain: true, echoCancellation: false, outputVolume: 1 })
   })
 
   it('positional setting: auto follows the server (null), on/off force it', () => {

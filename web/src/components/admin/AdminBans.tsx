@@ -1,8 +1,8 @@
 // Administration > Bans: the ban list as a list view, Add ban… (one "name,
 // address or key" field, reason, duration) and Remove, after the Admin mock.
 // Each change is saved at once with BanListSet (the whole list, as the Bans
-// dialog does). The server does not record who set a ban, so the mock's
-// "Banned by" column is left out.
+// dialog does). "Banned by" is the admin the server recorded for the ban
+// (older bans have none: "—").
 
 import { useEffect, useState } from 'react'
 import type { Ban } from '../../contracts/domain'
@@ -78,6 +78,7 @@ export function AdminBans({ touch }: { touch: boolean }) {
                 <th scope="col">Who</th>
                 <th scope="col">Address or key</th>
                 <th scope="col">Reason</th>
+                <th scope="col">Banned by</th>
                 <th scope="col" className="adm-lv__fill">
                   Expires
                 </th>
@@ -103,19 +104,20 @@ export function AdminBans({ touch }: { touch: boolean }) {
                     {banTarget(b)}
                   </td>
                   <td>{b.reason || '—'}</td>
+                  <td>{b.bannedBy || '—'}</td>
                   <td className={isExpired(b, now) ? 'adm-lv__muted' : undefined}>{formatExpiry(b, now)}</td>
                 </tr>
               ))}
               {bans && bans.length === 0 ? (
                 <tr>
-                  <td colSpan={4} className="adm-lv__empty">
+                  <td colSpan={5} className="adm-lv__empty">
                     Nobody is banned.
                   </td>
                 </tr>
               ) : null}
               {!bans ? (
                 <tr>
-                  <td colSpan={4} className="adm-lv__empty">
+                  <td colSpan={5} className="adm-lv__empty">
                     {error ?? 'Loading…'}
                   </td>
                 </tr>

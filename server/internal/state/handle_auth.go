@@ -162,6 +162,7 @@ func (a *Actor) admit(j *Join) JoinResult {
 		publicKey:     j.PublicKey,
 		e2eeKey:       j.E2eeKey,
 		bridged:       j.Bridged,
+		transport:     j.Transport,
 		tokens:        append([]string(nil), j.Auth.Tokens...),
 		superUser:     a.superFPs[fp],
 		joined:        now,

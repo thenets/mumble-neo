@@ -61,6 +61,12 @@
   color: var(--v-address-icon);
 }
 
+/* On the Administration pages the crumb shows the admin icon instead. */
+.set-crumbs__admin {
+  display: flex;
+  flex: none;
+}
+
 .set-crumbs__arrow {
   flex: none;
   color: var(--v-address-step);
@@ -170,13 +176,13 @@
   background: none;
   color: var(--v-link);
   font: inherit;
+  text-decoration: underline;
   text-align: left;
   cursor: pointer;
 }
 
 .set-link:hover {
   color: var(--v-link-hover);
-  text-decoration: underline;
 }
 
 /* The narrow window's replacement for the task pane. */

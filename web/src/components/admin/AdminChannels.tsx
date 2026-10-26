@@ -5,10 +5,16 @@
 // ChannelCreate / ChannelUpdate (links too), the description blob for long
 // text, ChannelRemove, and the channel's AclSet for "inherit permissions".
 // A channel's temporariness is chosen when it is created; ChannelUpdate
-// cannot change it afterwards. Dragging rows to reorder or nest is left out:
-// the conversation tree has no drag and drop to reuse.
+// cannot change it afterwards.
+//
+// Drag a row onto another to nest it there (last among its children), or onto
+// the top or bottom edge of a row to put it before or after that row: one
+// ChannelUpdate with the new parent and position, then the new siblings
+// renumbered (channelModel.dropUpdates). From the keyboard: Move up / Move
+// down, and Move into… (a menu of the channels it can go under). The server
+// checks Write on the channel and on its new parent, and refuses cycles.
 
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from 'react'
 import { ROOT_CHANNEL, type ChannelId } from '../../contracts/domain'
 import { Menu, type MenuEntry } from '../../vista'
 import { editAcl, useAcl } from '../dialogs/aclOps'
@@ -19,11 +25,15 @@ import { useServerState } from '../dialogs/serverState'
 import { useBusy } from '../dialogs/ui'
 import { toast, toastResult } from '../Toast'
 import {
+  canDrop,
   canMove,
   channelLabel,
+  dropPlace,
+  dropUpdates,
   formFromChannel,
   isChannelFormDirty,
   linkChanges,
+  moveTargets,
   moveUpdates,
   newChannelForm,
   peopleIn,
@@ -31,6 +41,7 @@ import {
   treeRows,
   validateChannelForm,
   type ChannelForm,
+  type DropPlace,
 } from './channelModel'
 import { AdminIcons, ApplyBar, Chip, Strip, StripButton, StripSep, Twisty } from './parts'
 import './admin.css'
@@ -49,6 +60,8 @@ export function AdminChannels({ onAccess }: { onAccess: (channel: ChannelId) => 
   const [busy, run] = useBusy()
   const nameRef = useRef<HTMLInputElement | null>(null)
   const treeRef = useRef<HTMLUListElement | null>(null)
+  const [dragId, setDragId] = useState<ChannelId | null>(null)
+  const [dropAt, setDropAt] = useState<{ target: ChannelId; place: DropPlace } | null>(null)
 
   // The selected channel went away (deleted here or by someone else): back to its parent or root.
   const editId = mode.kind === 'edit' ? mode.id : null
@@ -97,6 +110,35 @@ export function AdminChannels({ onAccess }: { onAccess: (channel: ChannelId) => 
         if (!toastResult(r, 'Moving the channel', { ctx })) return
       }
     })
+
+  /** Move `id` before / after / into `target` (a drop, or Move into…). */
+  const moveTo = (id: ChannelId, target: ChannelId, place: DropPlace) =>
+    run(async () => {
+      for (const u of dropUpdates(s.channels, id, target, place)) {
+        const r = await engine.send({ type: 'channelUpdate', channel: u.channel, position: u.position, ...(u.parent !== undefined ? { parent: u.parent } : {}) })
+        if (!toastResult(r, 'Moving the channel', { ctx })) return
+      }
+      // Show where it went.
+      const parent = place === 'into' ? target : s.channels.get(target)?.parent
+      if (parent != null) setCollapsed((c) => new Set([...c].filter((x) => x !== parent)))
+    })
+
+  const dropTarget = (e: DragEvent<HTMLLIElement>, target: ChannelId): DropPlace | null => {
+    if (dragId === null || busy) return null
+    const r = e.currentTarget.getBoundingClientRect()
+    const place = dropPlace(e.clientY - r.top, r.height)
+    return canDrop(s.channels, dragId, target, place) ? place : null
+  }
+
+  const endDrag = () => {
+    setDragId(null)
+    setDropAt(null)
+  }
+
+  const intoItems: MenuEntry[] =
+    selectedId !== null
+      ? moveTargets(s.channels, selectedId).map((c) => ({ label: channelLabel(c), onSelect: () => void moveTo(selectedId, c.id, 'into') }))
+      : []
 
   const remove = () =>
     run(async () => {
@@ -213,6 +255,16 @@ export function AdminChannels({ onAccess }: { onAccess: (channel: ChannelId) => 
           <StripSep />
           <StripButton icon={AdminIcons.up} label="Move up" iconOnly disabled={!moves.up || busy} onClick={() => void move(-1)} />
           <StripButton icon={AdminIcons.down} label="Move down" iconOnly disabled={!moves.down || busy} onClick={() => void move(1)} />
+          <Menu
+            label="Move into"
+            items={intoItems}
+            className="adm-into-menu v-menu--scroll"
+            trigger={(p) => (
+              <button type="button" className="adm-tbtn" aria-label="Move into…" title="Move into another channel" disabled={!intoItems.length || busy} {...p}>
+                {AdminIcons.moveInto}
+              </button>
+            )}
+          />
           <StripButton
             icon={AdminIcons.remove}
             label="Delete channel"
@@ -226,11 +278,40 @@ export function AdminChannels({ onAccess }: { onAccess: (channel: ChannelId) => 
           {rows.map((r, i) => {
             const c = r.channel
             const sel = mode.kind === 'edit' && mode.id === c.id
+            const drop = dropAt?.target === c.id ? ` is-drop-${dropAt.place}` : ''
             return (
               <li
                 key={c.id}
                 role="treeitem"
-                className="v-row adm-trow"
+                className={`v-row adm-trow${drop}${dragId === c.id ? ' is-dragging' : ''}`}
+                draggable={c.parent !== null && !busy}
+                onDragStart={(e) => {
+                  e.dataTransfer.effectAllowed = 'move'
+                  e.dataTransfer.setData('text/plain', channelLabel(c))
+                  setDragId(c.id)
+                }}
+                onDragOver={(e) => {
+                  const place = dropTarget(e, c.id)
+                  if (!place) {
+                    if (dropAt?.target === c.id) setDropAt(null)
+                    return
+                  }
+                  e.preventDefault()
+                  e.dataTransfer.dropEffect = 'move'
+                  if (dropAt?.target !== c.id || dropAt.place !== place) setDropAt({ target: c.id, place })
+                }}
+                onDragLeave={(e) => {
+                  if (dropAt?.target === c.id && !e.currentTarget.contains(e.relatedTarget as Node | null)) setDropAt(null)
+                }}
+                onDrop={(e) => {
+                  const place = dropTarget(e, c.id)
+                  const id = dragId
+                  endDrag()
+                  if (!place || id === null) return
+                  e.preventDefault()
+                  void moveTo(id, c.id, place)
+                }}
+                onDragEnd={endDrag}
                 tabIndex={sel || (selectedId === null && i === 0) ? 0 : -1}
                 aria-level={r.depth + 1}
                 aria-selected={sel}
@@ -264,6 +345,10 @@ export function AdminChannels({ onAccess }: { onAccess: (channel: ChannelId) => 
             )
           })}
         </ul>
+        <p className="adm-hint">
+          {AdminIcons.pointer}
+          <span>Drag a channel onto another to nest it, or between two rows to reorder.</span>
+        </p>
         {confirmDelete && ch ? (
           <div className="adm-confirm" role="alert">
             <span>

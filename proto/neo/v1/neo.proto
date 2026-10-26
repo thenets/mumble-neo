@@ -890,6 +890,11 @@ message Ban {
   int64 start_unix = 6;
   // Duration in seconds (0 = permanent).
   uint32 duration_s = 7;
+  // Name of the admin who made the ban ("" = not recorded, older bans). Set
+  // by the server: ignored in BanListSet, where an entry that matches a
+  // current ban (address, fingerprint, start) keeps that ban's value and a
+  // new one is credited to the caller.
+  string banned_by = 8;
 }
 
 // BanListGet reads the ban list (needs Ban). Reply: BanList.
@@ -1062,6 +1067,21 @@ message UserStats {
   Pong from_server = 11;
   // Whether the user is registered.
   bool registered = 12;
+  // How the user is connected (with the link stats: yourself, same channel
+  // or extended).
+  SessionTransport transport = 13;
+}
+
+// SessionTransport is how a session reaches the server.
+enum SessionTransport {
+  // Unknown (or not reported).
+  SESSION_TRANSPORT_UNSPECIFIED = 0;
+  // WebTransport over QUIC.
+  SESSION_TRANSPORT_QUIC = 1;
+  // The WebSocket relay (WebTransport blocked).
+  SESSION_TRANSPORT_RELAY = 2;
+  // A classic Mumble client (TCP/UDP) through the server's bridge.
+  SESSION_TRANSPORT_CLASSIC = 3;
 }
 
 // ---------------------------------------------------------------------------

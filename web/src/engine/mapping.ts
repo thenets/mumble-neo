@@ -33,6 +33,7 @@ import type {
   ScreenShareInfo,
   ServerConfig,
   ServerEvent,
+  SessionTransport,
   TextMessage,
   User,
   UserDelta,
@@ -356,6 +357,7 @@ export function ban(b: pb.Ban): Ban {
   const addr = addressToText(b.address)
   if (addr !== undefined) out.address = addr
   if (b.fingerprint !== '') out.fingerprint = b.fingerprint
+  if (b.bannedBy !== '') out.bannedBy = b.bannedBy
   return out
 }
 
@@ -394,8 +396,13 @@ export function userStats(s: pb.UserStats): UserStats {
   if (s.fromServer) {
     out.fromServer = { dgramRecv: s.fromServer.dgramRecv, dgramLost: s.fromServer.dgramLost, quicRttUs: s.fromServer.quicRttUs }
   }
+  const transport = SESSION_TRANSPORTS[s.transport]
+  if (transport) out.transport = transport
   return out
 }
+
+/** pb.SessionTransport (1 QUIC, 2 relay, 3 classic; 0 unknown) by number. */
+const SESSION_TRANSPORTS: Partial<Record<number, SessionTransport>> = { 1: 'quic', 2: 'relay', 3: 'classic' }
 
 /** The 'sync' event for a (re)connect snapshot. */
 export function syncEvent(snap: SyncSnapshot): Extract<ServerEvent, { kind: 'sync' }> {

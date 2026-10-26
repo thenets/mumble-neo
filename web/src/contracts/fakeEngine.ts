@@ -101,6 +101,8 @@ export interface FakeEngineOptions {
 export const FAKE_SELF_SESSION: SessionId = 1
 export const FAKE_WELCOME = '**Welcome** to the fake server. Nothing here is real.'
 export const FAKE_FINGERPRINT = 'f'.repeat(16) + '0123456789abcdef'.repeat(3)
+/** When the fake identity was "created" (shown as Encryption details > Key created). */
+export const FAKE_KEY_CREATED = Date.UTC(2026, 9, 24, 12)
 
 export const FAKE_CONFIG: ServerConfig = {
   serverName: 'Fake Neo',
@@ -477,7 +479,7 @@ export class FakeEngine implements Engine {
         if (!u) return fail('not-found', 'no such session')
         if (cmd.session === self) return fail('invalid-argument', 'you cannot kick yourself')
         if (cmd.ban) {
-          this.bans.push({ ...(u.fingerprint ? { fingerprint: u.fingerprint } : {}), maskBits: 0, name: u.name, reason: cmd.reason ?? '', start: this.opts.now(), durationS: cmd.banDurationS ?? 0 })
+          this.bans.push({ ...(u.fingerprint ? { fingerprint: u.fingerprint } : {}), maskBits: 0, name: u.name, reason: cmd.reason ?? '', start: this.opts.now(), durationS: cmd.banDurationS ?? 0, bannedBy: this.users.get(self)?.name ?? '' })
         }
         this.removeUser(cmd.session, cmd.ban ? 'banned' : 'kicked', self, cmd.reason ?? '')
         return ok<typeof cmd>(undefined)
@@ -485,9 +487,16 @@ export class FakeEngine implements Engine {
       case 'banListGet':
         this.emitEvent({ kind: 'banList', bans: [...this.bans] })
         return ok<typeof cmd>([...this.bans])
-      case 'banListSet':
-        this.bans = [...cmd.bans]
+      case 'banListSet': {
+        // As the server: a ban already on the list keeps its author, a new one is yours.
+        const me = this.users.get(self)?.name ?? ''
+        this.bans = cmd.bans.map(({ bannedBy: _, ...b }) => {
+          const old = this.bans.find((o) => o.address === b.address && o.fingerprint === b.fingerprint && o.start === b.start)
+          const by = old ? old.bannedBy : me
+          return by ? { ...b, bannedBy: by } : b
+        })
         return ok<typeof cmd>(undefined)
+      }
       case 'register': {
         const target = cmd.session || self
         const u = this.users.get(target)
@@ -550,6 +559,7 @@ export class FakeEngine implements Engine {
           fromClient: { dgramRecv: 1000, dgramLost: 3, dgramLate: 1, dgramReordered: 0, rttMs: 18, rttVarMs: 2 },
           fromServer: { dgramRecv: 998, dgramLost: 2, quicRttUs: 17500 },
           registered: u.userId !== undefined,
+          transport: u.bridged ? ('classic' as const) : u.session === 4 ? ('relay' as const) : ('quic' as const),
         }
         this.emitEvent({ kind: 'userStats', stats })
         return ok<typeof cmd>(stats)
@@ -800,7 +810,7 @@ export class FakeEngine implements Engine {
   }
 
   async getIdentity(): Promise<IdentityInfo> {
-    return { fingerprint: FAKE_FINGERPRINT, created: 0 }
+    return { fingerprint: FAKE_FINGERPRINT, created: FAKE_KEY_CREATED }
   }
 
   on<K extends keyof EngineEvents>(k: K, f: (e: EngineEvents[K]) => void): () => void {
@@ -910,7 +920,7 @@ export class FakeEngine implements Engine {
       { userId: 1, name: 'Alice', lastChannel: 1, keyCount: 2 },
       { userId: 2, name: 'Carol', lastChannel: 2, keyCount: 1, lastSeen: this.opts.now() - 86_400_000 },
     ]
-    this.bans = [{ address: '203.0.113.7', maskBits: 32, name: 'spammer', reason: 'spam', start: this.opts.now() - 3_600_000, durationS: 0 }]
+    this.bans = [{ address: '203.0.113.7', maskBits: 32, name: 'spammer', reason: 'spam', start: this.opts.now() - 3_600_000, durationS: 0, bannedBy: 'Alice' }]
     this.version = 1
     this.emitEvent({
       kind: 'sync',

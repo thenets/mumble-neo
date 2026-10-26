@@ -182,16 +182,16 @@ describe('ServerMessage -> ServerEvent', () => {
     ],
     [{ msg: { case: 'queryUsers', value: { ids: [1], names: ['a'] } } }, { kind: 'queryUsers', ids: [1], names: ['a'] }],
     [
-      { msg: { case: 'banList', value: { bans: [{ address: new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 1, 2, 3, 4]), maskBits: 128, name: 'n', startUnix: 10n }] } } },
-      { kind: 'banList', bans: [{ address: '1.2.3.4', maskBits: 128, name: 'n', reason: '', start: 10000, durationS: 0 }] },
+      { msg: { case: 'banList', value: { bans: [{ address: new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 1, 2, 3, 4]), maskBits: 128, name: 'n', startUnix: 10n, bannedBy: 'mod' }] } } },
+      { kind: 'banList', bans: [{ address: '1.2.3.4', maskBits: 128, name: 'n', reason: '', start: 10000, durationS: 0, bannedBy: 'mod' }] },
     ],
     [
       { msg: { case: 'userList', value: { users: [{ userId: 1, name: 'a', lastSeenUnix: 2n, lastChannel: 3, keyCount: 1 }, { userId: 2, name: 'b' }] } } },
       { kind: 'userList', users: [{ userId: 1, name: 'a', lastSeen: 2000, lastChannel: 3, keyCount: 1 }, { userId: 2, name: 'b', lastChannel: 0, keyCount: 0 }] },
     ],
     [
-      { msg: { case: 'userStats', value: { session: 4, fingerprint: 'ab', fromClient: { dgramRecv: 3, rttMs: 1.5 }, fromServer: { dgramLost: 2 }, registered: true } } },
-      { kind: 'userStats', stats: expect.objectContaining({ session: 4, fingerprint: 'ab', registered: true, fromClient: expect.objectContaining({ dgramRecv: 3, rttMs: 1.5 }), fromServer: { dgramRecv: 0, dgramLost: 2, quicRttUs: 0 } }) },
+      { msg: { case: 'userStats', value: { session: 4, fingerprint: 'ab', fromClient: { dgramRecv: 3, rttMs: 1.5 }, fromServer: { dgramLost: 2 }, registered: true, transport: 2 } } },
+      { kind: 'userStats', stats: expect.objectContaining({ session: 4, fingerprint: 'ab', registered: true, transport: 'relay', fromClient: expect.objectContaining({ dgramRecv: 3, rttMs: 1.5 }), fromServer: { dgramRecv: 0, dgramLost: 2, quicRttUs: 0 } }) },
     ],
     [{ msg: { case: 'pluginData', value: { sender: 3, dataId: 'x', data: new Uint8Array([1]) } } }, { kind: 'pluginData', data: { sender: 3, dataId: 'x', data: new Uint8Array([1]) } }],
     [{ msg: { case: 'keyLinkCode', value: { code: 'ABC', expiresUnix: 100n } } }, { kind: 'keyLinkCode', code: { code: 'ABC', expiresAt: 100000 } }],

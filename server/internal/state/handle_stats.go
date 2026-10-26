@@ -51,6 +51,7 @@ func (a *Actor) handleUserStatsGet(k *call, m *pb.UserStatsGet) *Status {
 	if local {
 		us.IdleSecs = a.secsSince(lastSpoke)
 		us.Bandwidth = cs.BytesPerSec * 8
+		us.Transport = t.transport
 		us.FromServer = a.serverView(cs)
 		if t.lastPing != nil {
 			us.FromClient = cloneStatsPing(t.lastPing)

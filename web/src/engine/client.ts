@@ -289,6 +289,7 @@ export class RpcEngine implements ClientEngine {
       const opts: ConstructorParameters<typeof AudioGraph>[0] = { positional: this.positional() }
       if (this.devices.outputDeviceId) opts.sinkId = this.devices.outputDeviceId
       this.graph = new AudioGraph(opts)
+      this.graph.setOutputVolume(this.devices.outputVolume ?? 1)
     } catch (e) {
       console.warn('mumble-neo: no audio output', e)
       this.graph = null
@@ -473,6 +474,7 @@ export class RpcEngine implements ClientEngine {
     if (prev.outputDeviceId !== d.outputDeviceId) {
       g.setOutputDevice(d.outputDeviceId).catch((e: unknown) => console.warn('mumble-neo: output device', e))
     }
+    if (prev.outputVolume !== d.outputVolume) g.setOutputVolume(d.outputVolume ?? 1)
     if (prev.inputDeviceId !== d.inputDeviceId) {
       if (this.mic) void this.startMic()
     } else {

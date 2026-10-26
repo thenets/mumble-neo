@@ -692,7 +692,7 @@ func checkBans(t *testing.T, got, want []model.Ban) {
 	for i := range want {
 		g, w := got[i], want[i]
 		if g.Address != w.Address || g.Fingerprint != w.Fingerprint || g.Name != w.Name || g.Reason != w.Reason ||
-			!g.Start.Equal(w.Start) || g.Duration != w.Duration {
+			!g.Start.Equal(w.Start) || g.Duration != w.Duration || g.BannedBy != w.BannedBy {
 			t.Fatalf("ban %d = %+v, want %+v", i, g, w)
 		}
 	}
@@ -701,8 +701,8 @@ func checkBans(t *testing.T, got, want []model.Ban) {
 func testBans(t *testing.T, s store.Store) {
 	now := time.Now()
 	bans := []model.Ban{
-		{Address: netip.MustParsePrefix("203.0.113.0/24"), Name: "net", Reason: "spam", Start: t0, Duration: 0},
-		{Fingerprint: "deadbeef", Name: "key", Reason: "rude", Start: now.Add(-2 * time.Hour), Duration: time.Hour}, // expired
+		{Address: netip.MustParsePrefix("203.0.113.0/24"), Name: "net", Reason: "spam", Start: t0, Duration: 0, BannedBy: "mod"},
+		{Fingerprint: "deadbeef", Name: "key", Reason: "rude", Start: now.Add(-2 * time.Hour), Duration: time.Hour, BannedBy: "admin"}, // expired
 		{Address: netip.MustParsePrefix("2001:db8::1/128"), Fingerprint: "cafe", Start: now.Add(-time.Minute), Duration: 24 * time.Hour},
 		{Address: netip.MustParsePrefix("::ffff:198.51.100.7/128"), Start: now.Add(-time.Hour), Duration: time.Hour}, // expires exactly now-ish
 		{Name: "empty"},

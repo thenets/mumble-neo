@@ -68,7 +68,7 @@ async function main() {
     await p.page.waitForSelector('.set-layout', { timeout: 10000 })
   }
   const closeSettings = async (p) => {
-    await p.page.locator('.set-footer button', { hasText: 'Done' }).click()
+    await p.page.locator('.set-footer button', { hasText: /^(Done|Close)$/ }).click()
     await p.page.waitForSelector('.workspace', { timeout: 10000 })
   }
   const title = (p) => p.page.locator('.set-page__title').innerText().catch(() => '')
@@ -122,6 +122,7 @@ async function main() {
     return t.includes(aName) && t.includes(bName) && /\d+ ms/.test(t) ? t : ''
   }, 15000)
   h.check('Online now lists both, with a ping from their stats', !!people, JSON.stringify((people ?? '').slice(0, 120)))
+  h.check('…and how each is connected', /WebTransport|WebSocket/.test(people ?? ''), JSON.stringify((people ?? '').slice(0, 120)))
   await shot(a, 'admin-overview')
   await a.page.locator('.adm-card button', { hasText: 'Edit…' }).click()
   const save = a.page.locator('.adm-card button', { hasText: 'Save' })
@@ -175,6 +176,15 @@ async function main() {
       return i === before - 1 ? i : 0
     })
     h.check('Move up moves it one place up', before > 0 && after === before - 1, `${before} -> ${after}`)
+    // Drag it onto the renamed channel: nested under it.
+    const box = await row(renamed).boundingBox()
+    await row(second).dragTo(row(renamed), { targetPosition: { x: 60, y: box.height / 2 } })
+    h.check('dragging a channel onto another nests it', !!(await until(async () => (await row(second).getAttribute('aria-level')) === '3', 10000)))
+    // From the keyboard: Move into… Root takes it back out.
+    await row(second).click()
+    await a.page.getByRole('button', { name: 'Move into…' }).click()
+    await a.page.locator('[role=menu][aria-label="Move into"] [role=menuitem]').first().click()
+    h.check('…and Move into… moves it back under Root', !!(await until(async () => (await row(second).getAttribute('aria-level')) === '2', 10000)))
     await shot(a, 'admin-channels')
   }
 
@@ -228,6 +238,8 @@ async function main() {
   const banned = await banRow.waitFor({ timeout: 10000 }).then(() => true, () => false)
   h.check('A adds a ban by address', banned)
   if (banned) {
+    const by = await banRow.locator('td').nth(3).innerText()
+    h.check('…credited to A in Banned by', by === aName, by)
     await shot(a, 'admin-bans')
     await banRow.click()
     await a.page.locator('.adm-tbtn', { hasText: 'Remove' }).click()

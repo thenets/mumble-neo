@@ -1,4 +1,4 @@
-// Persisted user preferences, schema version 10: the shape, the defaults, and
+// Persisted user preferences, schema version 11: the shape, the defaults, and
 // the coercion that turns any parsed payload (hand-edited, half-written, or
 // from an older version) into a complete Settings. Pure: no storage access,
 // so it is unit-tested directly.
@@ -9,7 +9,7 @@
 
 import type { ChannelId } from '../contracts/domain'
 
-export const SCHEMA_VERSION = 10
+export const SCHEMA_VERSION = 11
 
 export type MicMode = 'vad' | 'ptt' | 'ptt-mute'
 export type SendKey = 'enter' | 'ctrl-enter'
@@ -81,6 +81,8 @@ export interface Settings {
 
   /* Playback */
   outputDeviceId: string
+  /** Everything you hear, percent (OUTPUT_VOLUME_RANGE; 100 = as is). */
+  outputVolume: number
   /**
    * Automatic playback: remove noise from each person you hear and even out
    * their volumes (audio/outputAuto.ts), with the default jitter buffer. The
@@ -139,7 +141,8 @@ export interface Settings {
 export const DEFAULT_SETTINGS: Settings = {
   displayName: '',
   defaultAddress: '',
-  rememberPassword: false,
+  // On, as the design: the box is right there on the join form to untick.
+  rememberPassword: true,
 
   // Voice activity, not push to talk: a default that needs a hotkey nobody
   // has been told about is indistinguishable from a broken microphone.
@@ -158,7 +161,9 @@ export const DEFAULT_SETTINGS: Settings = {
   autoGain: true,
 
   outputDeviceId: '',
-  outputAuto: true,
+  outputVolume: 100,
+  // Off: playback as people send it, until you ask for the processing.
+  outputAuto: false,
   outputDenoise: true,
   outputLevel: true,
   jitterMinMs: 40,
@@ -192,6 +197,7 @@ export const DEFAULT_SETTINGS: Settings = {
 export const INPUT_GAIN_RANGE = [-12, 24] as const
 export const JITTER_MIN_RANGE = [20, 200] as const
 export const JITTER_MAX_RANGE = [60, 1000] as const
+export const OUTPUT_VOLUME_RANGE = [0, 200] as const
 
 /* ------------------------------------------------------------------ guards -- */
 
@@ -341,7 +347,7 @@ export function withTokens(all: Record<string, string[]>, address: string, token
 
 export const LEGACY_PLUGIN_ORIGINS_KEY = 'mumble-neo:plugin-origins'
 
-/** Coerce an arbitrary parsed payload into a complete v10 Settings. */
+/** Coerce an arbitrary parsed payload into a complete v11 Settings. */
 export function coerce(raw: unknown): Settings {
   if (!isObj(raw)) return { ...DEFAULT_SETTINGS }
   const o = raw
@@ -364,6 +370,7 @@ export function coerce(raw: unknown): Settings {
     autoGain: bool(o.autoGain, d.autoGain),
 
     outputDeviceId: str(o.outputDeviceId, 256),
+    outputVolume: Math.round(numIn(o.outputVolume, OUTPUT_VOLUME_RANGE[0], OUTPUT_VOLUME_RANGE[1], d.outputVolume)),
     outputAuto: bool(o.outputAuto, d.outputAuto),
     outputDenoise: bool(o.outputDenoise, d.outputDenoise),
     outputLevel: bool(o.outputLevel, d.outputLevel),
@@ -399,7 +406,7 @@ const V2_DEFAULT_HOLD_MS = 200
 const V2_DEFAULT_RELEASE_MS = 500
 
 /**
- * Bring a stored payload of any known version to v10. Unknown versions are
+ * Bring a stored payload of any known version to v11. Unknown versions are
  * discarded wholesale (defaults), as the design asks.
  *
  * v1 -> v2: a threshold still at v1's -32 default is taken as never chosen.
@@ -419,9 +426,13 @@ const V2_DEFAULT_RELEASE_MS = 500
  * v8 -> v9: adds `outputDenoise` and `outputLevel` (both on), the manual
  *   halves of automatic playback for when it is off.
  * v9 -> v10: adds `theme` ('system': follows the device's light or dark mode).
+ * v10 -> v11: adds `outputVolume` (100%). New defaults: Auto-enhance output
+ *   (`outputAuto`) off and `rememberPassword` on. A stored payload holds
+ *   every field, so its values may be choices and are kept as they are;
+ *   payloads from before v8 (no `outputAuto`) get the new default, off.
  */
 export function migrate(version: unknown, settings: unknown): Settings {
-  if (version === SCHEMA_VERSION || version === 9 || version === 8 || version === 7 || version === 6 || version === 5 || version === 4 || version === 3) return coerce(settings)
+  if (version === SCHEMA_VERSION || version === 10 || version === 9 || version === 8 || version === 7 || version === 6 || version === 5 || version === 4 || version === 3) return coerce(settings)
   if (version !== 1 && version !== 2) return { ...DEFAULT_SETTINGS }
   const o: Record<string, unknown> = isObj(settings) ? { ...settings } : {}
   if (version === 1 && o.openThresholdDb === V1_DEFAULT_OPEN_THRESHOLD_DB) o.openThresholdDb = DEFAULT_SETTINGS.openThresholdDb
