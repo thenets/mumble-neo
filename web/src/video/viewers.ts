@@ -92,6 +92,22 @@ export interface ViewerDebug {
   /** Interval between frames drawn, last ~3 s: mean and standard deviation, ms. */
   renderIntervalMs: number
   renderJitterMs: number
+  /** Median interval between frames drawn, last ~3 s, ms. */
+  renderMedianMs: number
+  /**
+   * Interval between the draw callbacks the browser gave while a paced frame
+   * was waiting, last ~3 s: mean and standard deviation, ms. Frames can only
+   * be drawn on these, so they bound how even drawing can be (paced only).
+   */
+  callbackIntervalMs: number
+  callbackJitterMs: number
+  callbackMedianMs: number
+  /** Of the last ~3 s of paced frames: drawn more than the slack before their due time (must stay 0). */
+  earlyDraws: number
+  /** Of the last ~3 s of paced frames: decoded after their due time, so shown late. */
+  lateArrivals: number
+  /** Paced frames the two counts above are out of. */
+  pacedFrames: number
 }
 
 interface StreamState {
@@ -131,6 +147,10 @@ class Viewer {
   playout: Playout<VideoFrame> | null = null
   readonly arrivals: number[] = []
   readonly renders: number[] = []
+  /** Paced only: draw callbacks while frames waited; per drawn frame, drawn - due (ms); per decoded frame, 1 if it came after its due time. */
+  readonly callbacks: number[] = []
+  readonly drawnVsDue: number[] = []
+  readonly arrivedLate: number[] = []
   lastActive: number
   width = 0
   height = 0
@@ -153,6 +173,13 @@ class Viewer {
     arrivalJitterMs: 0,
     renderIntervalMs: 0,
     renderJitterMs: 0,
+    renderMedianMs: 0,
+    callbackIntervalMs: 0,
+    callbackJitterMs: 0,
+    callbackMedianMs: 0,
+    earlyDraws: 0,
+    lateArrivals: 0,
+    pacedFrames: 0,
   }
   dropped = 0
   keyframes = 0
@@ -189,6 +216,15 @@ class Viewer {
 function keep(times: number[], t: number): void {
   times.push(t)
   if (times.length > TIMES_KEPT) times.shift()
+}
+
+/** Median of the intervals between successive times, ms (0 with fewer than two). */
+function medianInterval(times: readonly number[]): number {
+  if (times.length < 2) return 0
+  const d = times.slice(1).map((t, i) => t - times[i]!)
+  d.sort((a, b) => a - b)
+  const m = d.length >> 1
+  return d.length % 2 ? d[m]! : (d[m - 1]! + d[m]!) / 2
 }
 
 export class ShareManager {
@@ -249,7 +285,10 @@ export class ShareManager {
     const newShare = info.shareId !== v.info.shareId
     v.info = info
     // Another share (a restart, say into the other mode) is another timeline.
-    if (newShare) v.playout?.reset()
+    if (newShare) {
+      v.playout?.reset()
+      for (const xs of [v.callbacks, v.drawnVsDue, v.arrivedLate]) xs.length = 0
+    }
     v.pace()
     if (same) return
     // A new share (or size): everything from the old one is void.
@@ -549,7 +588,7 @@ export class ShareManager {
       return
     }
     if (v.playout) {
-      v.playout.push(f, f.timestamp / 1000, now)
+      keep(v.arrivedLate, v.playout.push(f, f.timestamp / 1000, now) ? 1 : 0)
       this.scheduleDraw()
       return
     }
@@ -576,6 +615,7 @@ export class ShareManager {
       let f = v.pending
       v.pending = null
       if (v.playout) {
+        if (v.playout.queued > 0) keep(v.callbacks, now)
         // A pending frame from before the share turned paced is shown as is.
         const due = v.playout.pick(now)
         if (due) {
@@ -596,6 +636,7 @@ export class ShareManager {
           ctx.drawImage(f, 0, 0, c.width, c.height)
           v.dbg.framesRendered++
           keep(v.renders, now)
+          if (v.playout) keep(v.drawnVsDue, now - v.playout.dueAt(f.timestamp / 1000))
         }
       } catch (e) {
         this.options.onError?.(v.session, e instanceof Error ? e : new Error(String(e)))
@@ -639,6 +680,8 @@ export class ShareManager {
       const a = intervalStats(v.arrivals)
       const r = intervalStats(v.renders)
       const p = v.playout?.stats()
+      const cb = intervalStats(v.callbacks)
+      const early = -(v.playout?.slackMs ?? 0) - 1
       out[id] = {
         ...v.dbg,
         waitingKey: v.needKey,
@@ -649,6 +692,13 @@ export class ShareManager {
         arrivalJitterMs: a.stddev,
         renderIntervalMs: r.mean,
         renderJitterMs: r.stddev,
+        renderMedianMs: medianInterval(v.renders),
+        callbackIntervalMs: cb.mean,
+        callbackJitterMs: cb.stddev,
+        callbackMedianMs: medianInterval(v.callbacks),
+        earlyDraws: v.drawnVsDue.filter((e) => e < early).length,
+        lateArrivals: v.arrivedLate.reduce((a, b) => a + b, 0),
+        pacedFrames: v.arrivedLate.length,
       }
     }
     return out

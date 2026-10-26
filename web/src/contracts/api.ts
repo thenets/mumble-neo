@@ -134,6 +134,10 @@ export interface DebugShare {
     /** Interval between frames handed to the encoder, last ~3 s: mean and standard deviation, ms. */
     sendIntervalMs: number
     sendJitterMs: number
+    /** Frame clock: the timer's lateness behind each slot, standard deviation, ms (0 without a clock). */
+    slotLateJitterMs: number
+    /** Frame clock: the most a timestamp strayed from the slot grid, ms. */
+    offGridMs: number
     shareAudioSent: number
     shareAudioDropped: number
     /** Level of the captured share audio, dBFS. */
@@ -167,6 +171,16 @@ export interface DebugShare {
       /** Drawn frame interval, last ~3 s: mean and standard deviation, ms. */
       renderIntervalMs: number
       renderJitterMs: number
+      /** Drawn frame interval, last ~3 s: median, ms. */
+      renderMedianMs: number
+      /** The browser's draw callbacks while a paced frame waited, last ~3 s: mean, standard deviation and median, ms. */
+      callbackIntervalMs: number
+      callbackJitterMs: number
+      callbackMedianMs: number
+      /** Of the last ~3 s of paced frames (pacedFrames): drawn before their due time (must stay 0), and decoded after it. */
+      earlyDraws: number
+      lateArrivals: number
+      pacedFrames: number
     }
   >
   /** Share audio playback per sharer: local volume/mute, the gain applied, and the level before it. */

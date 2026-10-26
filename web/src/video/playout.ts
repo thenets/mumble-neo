@@ -86,8 +86,12 @@ export class Playout<F extends PlayoutFrame> {
     if (ms > 0) this.interval = ms
   }
 
-  /** One decoded frame with its media time (timestamp, ms), arrived at now. */
-  push(f: F, media: number, now: number): void {
+  /**
+   * One decoded frame with its media time (timestamp, ms), arrived at now.
+   * Returns whether it came after its due time even so (the latency is
+   * capped, or did not adapt): it is shown late, as soon as it can be.
+   */
+  push(f: F, media: number, now: number): boolean {
     const d = now - media
     this.recent.push({ at: now, d })
     while (this.recent.length > 0 && now - this.recent[0]!.at > this.windowMs) this.recent.shift()
@@ -124,11 +128,22 @@ export class Playout<F extends PlayoutFrame> {
       this.queue.shift()!.f.close()
       this.lateDrops++
     }
+    return d > this.L
   }
 
   /** When the frame was or will be due. */
   private due(q: Queued<F>): number {
     return q.media + this.L
+  }
+
+  /** When a frame of this media time is due under the current latency, ms (NaN before the first frame). */
+  dueAt(media: number): number {
+    return media + this.L
+  }
+
+  /** How early before its due time a frame may be shown, ms. */
+  get slackMs(): number {
+    return this.slack
   }
 
   /**

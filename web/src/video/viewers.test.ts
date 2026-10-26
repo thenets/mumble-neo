@@ -462,6 +462,13 @@ describe('ShareManager: paced playout (fast shares)', () => {
     // The decoder output came in bursts; what was drawn did not.
     expect(d.arrivalJitterMs).toBeGreaterThan(20)
     expect(d.renderJitterMs).toBeLessThan(d.arrivalJitterMs)
+    // Judged on what the viewer controls: nothing drawn ahead of its time,
+    // nothing decoded after it, drawn on (the test's 60 Hz) draw callbacks.
+    expect(d.pacedFrames).toBe(90)
+    expect(d.earlyDraws).toBe(0)
+    expect(d.lateArrivals).toBe(0)
+    expect(d.renderMedianMs).toBeCloseTo(1000 / 30, 0)
+    expect(d.callbackMedianMs).toBeCloseTo(1000 / 60, 0)
     h.m.dispose()
     expect(frames.every((f) => f.closed)).toBe(true)
   })

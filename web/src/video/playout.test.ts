@@ -54,6 +54,23 @@ function run(arrival: (k: number) => number, frames = 300, o: { maxDelayMs?: num
 }
 
 describe('Playout', () => {
+  it('says which frames came after their due time: only those beyond the delay cap', () => {
+    const p = new Playout<Frame>({ intervalMs: I })
+    const late: boolean[] = []
+    // 40 ms latency, then one frame 150 ms late (beyond the 100 ms cap), then back.
+    for (let k = 0; k < 60; k++) {
+      const f = new Frame(k * I)
+      const at = k * I + 40 + (k === 30 ? 150 : 0) + (k % 2) * 10
+      late.push(p.push(f, f.media, at))
+      const g = p.pick(at)
+      g?.close()
+      expect(p.dueAt(f.media)).toBeGreaterThan(f.media)
+    }
+    expect(late.filter(Boolean).length).toBe(1)
+    expect(late[30]).toBe(true)
+    expect(p.slackMs).toBe(8)
+  })
+
   it('turns jittered arrivals into evenly drawn frames', () => {
     const r = rng(1)
     // 40 ms base latency, up to 30 ms of jitter per frame (in order: decoder output is).
