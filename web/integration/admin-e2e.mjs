@@ -37,6 +37,16 @@ const recordToasts = (page) =>
   })
 
 const toasts = (p) => p.page.evaluate(() => window.__toasts ?? [])
+
+/** Poll `read` until `ok(value)` holds or `ms` pass; returns the last value. */
+async function until(read, ok, ms) {
+  const deadline = Date.now() + ms
+  for (;;) {
+    const v = await read()
+    if (ok(v) || Date.now() > deadline) return v
+    await sleep(100)
+  }
+}
 const UNIMPLEMENTED = /unimplemented|not implemented/i
 
 async function main() {
@@ -112,8 +122,7 @@ async function main() {
   const adminName = `admin${RUN}`
   const a = await h.join({ name: adminName, adminToken: TOKEN, beforeGoto: recordToasts })
   let adminOk = await step('A joined with the bootstrap token and is registered', a, async () => {
-    await sleep(800)
-    const me = await userByName(a, adminName)
+    const me = await until(() => userByName(a, adminName), (u) => u?.userId !== undefined, 3000)
     return { ok: me?.userId !== undefined, detail: `userId=${me?.userId}` }
   })
   adminOk = (await step('A is offered the admin items (Ban list on the root channel)', a, async () => {
@@ -178,7 +187,9 @@ async function main() {
     await step('B is refused entering the channel, with a toast', b, async () => {
       const before = (await toasts(b)).length
       await b.page.locator(`[data-channel-id="${channelId}"] > .channel-row button.channel`).click()
-      await sleep(2000)
+      // The refusal's toast ends the attempt; then B must not be in the channel.
+      const denial = (x) => /denied|permission|not allowed|cannot/i.test(x.text)
+      await until(() => toasts(b), (all) => all.slice(before).some(denial), 5000)
       const me = await userByName(b, guestName)
       const t = (await toasts(b)).slice(before).map((x) => x.text)
       const denied = t.find((x) => /denied|permission|not allowed|cannot/i.test(x))
@@ -186,8 +197,7 @@ async function main() {
     })
     await step('A can still enter it', a, async () => {
       await a.page.locator(`[data-channel-id="${channelId}"] > .channel-row button.channel`).click()
-      await sleep(1500)
-      const me = await userByName(a, adminName)
+      const me = await until(() => userByName(a, adminName), (u) => u?.channel === channelId, 5000)
       return { ok: me?.channel === channelId, detail: `A in channel ${me?.channel}` }
     })
     const got = await footerLine(a, `Admin · ${chName}`)
