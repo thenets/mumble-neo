@@ -94,9 +94,9 @@ export function AdminOverview() {
             </div>
           ) : null}
         </Tile>
-        <Tile n={s.channels.size} what="channels" />
-        <Tile n={registered ?? '—'} what="registered users" />
-        <Tile n={bans ?? '—'} what="active bans" />
+        <Tile n={s.channels.size} what={s.channels.size === 1 ? 'channel' : 'channels'} />
+        <Tile n={registered ?? '—'} what={registered === 1 ? 'registered user' : 'registered users'} />
+        <Tile n={bans ?? '—'} what={bans === 1 ? 'active ban' : 'active bans'} />
         {uptime !== undefined ? <Tile n={formatUptime(uptime)} what="uptime" /> : null}
       </div>
 
