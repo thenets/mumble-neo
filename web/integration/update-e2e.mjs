@@ -74,8 +74,18 @@ async function main() {
     h.check('the two builds have different ids', idA !== idB, `A=${idA} B=${idB}`)
 
     const serverUi = async () => {
-      const r = await fetch(new URL('api/v1/info', h.url))
-      return (await r.json()).ui ?? null
+      // Node's fetch keeps sockets alive: one opened before a restart is dead
+      // after it, and the first request on it fails ("other side closed").
+      // Retry, which opens a fresh one.
+      for (let i = 0; ; i++) {
+        try {
+          const r = await fetch(new URL('api/v1/info', h.url))
+          return (await r.json()).ui ?? null
+        } catch (err) {
+          if (i >= 2) throw err
+          await sleep(100)
+        }
+      }
     }
     const serve = async (dist, id, label) => {
       ctl('restart', '-web-dir', dist)
