@@ -19,7 +19,7 @@
  *     horizontal overflow
  *   - screenshots (dark and light colour schemes, wide and narrow) into $SHOTS
  *
- * Usage:
+ * Usage (COLOR_SCHEME=light|dark picks the theme, dark by default):
  *   LAB_URL=http://192.168.1.10:5325/ SHOTS=/some/dir node classic-ui-test.mjs
  *   make classic-ui      (starts Vite itself)
  */
@@ -30,6 +30,9 @@ import { chromium } from 'playwright'
 const BASE = (process.env.LAB_URL ?? 'http://127.0.0.1:5325/').replace(/\/?$/, '/')
 const URL = `${BASE}?fake=1`
 const SHOTS = process.env.SHOTS ?? './classic-shots'
+// The browser's colour scheme, and with it the app's theme (Settings' System
+// default): COLOR_SCHEME=light runs every check in the light theme.
+const SCHEME = process.env.COLOR_SCHEME === 'light' ? 'light' : 'dark'
 mkdirSync(SHOTS, { recursive: true })
 
 const TOOLTIP = 'Uses a classic Mumble client. The server can hear what this person says and hears.'
@@ -45,7 +48,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 const browser = await chromium.launch({ args: ['--no-sandbox', '--disable-dev-shm-usage'] })
 
-async function joined({ width = 1440, height = 900, colorScheme = 'dark' } = {}) {
+async function joined({ width = 1440, height = 900, colorScheme = SCHEME } = {}) {
   const ctx = await browser.newContext({ viewport: { width, height }, colorScheme })
   const page = await ctx.newPage()
   const errors = []
