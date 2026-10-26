@@ -1,8 +1,9 @@
 /*
- * The conversation window (App.tsx Workspace and its panels): one dark Vista
+ * The conversation window (App.tsx Workspace and its panels): one Vista
  * glass window over the aurora, the teal command bar, channels | chat |
- * members, the voice bar. Values from the design canvas (Main: the "Dark
- * theme" and "Responsive window" blocks). The window is a size container:
+ * members, the voice bar, light or dark with the app's theme (the role tokens
+ * of vista/tokens.css). Values from the design canvas (MainLight and Main:
+ * the "Light theme", "Dark theme" and "Responsive window" blocks). The window is a size container:
  * at 1100px the member list folds into a drawer from the right (860px with
  * "Always show member list"), at 860px the channels fold into one from the
  * left and the command bar and voice bar go icon-only. Drawer.tsx useFold
@@ -29,6 +30,10 @@
   background: rgb(78 104 128 / 0.82);
 }
 
+.conv-window.v-glass--dark:has(.conv-viewer) {
+  background: rgb(22 34 46 / 0.88);
+}
+
 .conv {
   overflow: hidden;
 }
@@ -48,11 +53,11 @@
 
 /* Breadcrumb on the glass. */
 .conv-address {
-  color: var(--v-dark-text);
+  color: var(--v-address-fg);
 }
 
 .conv-address__server {
-  color: var(--v-dark-icon-accent);
+  color: var(--v-address-icon);
 }
 
 .conv-address__step {
@@ -60,14 +65,14 @@
   align-items: center;
   gap: 4px;
   min-width: 0;
-  color: #c0cdd8;
+  color: var(--v-address-step);
 }
 
 .conv-address__crumb {
   min-width: 0;
   padding: 0 2px;
   overflow: hidden;
-  color: var(--v-dark-text);
+  color: var(--v-address-fg);
   text-overflow: ellipsis;
 }
 
@@ -84,10 +89,10 @@
 .conv-kbd {
   margin-left: 8px;
   padding: 0 5px;
-  border: 1px solid #3a4652;
+  border: 1px solid var(--v-kbd-border);
   border-radius: 3px;
-  background: #151b21;
-  color: var(--v-dark-icon);
+  background: var(--v-kbd-bg);
+  color: var(--v-kbd-fg);
   font: 11px var(--v-font-mono);
 }
 
@@ -115,7 +120,8 @@
   transform: translateX(-50%);
 }
 
-/* The Vista information bar: pale yellow, black text, a button at the end. */
+/* The Vista information bar: pale yellow and black text (light), dark amber
+   and pale text (dark), a button at the end. */
 .conv-info {
   display: flex;
   align-items: center;
@@ -123,9 +129,9 @@
   min-height: 30px;
   padding: 3px 6px 3px 10px;
   box-sizing: border-box;
-  border-bottom: 1px solid var(--v-light-info-border);
-  background: var(--v-light-info-bg);
-  color: #000;
+  border-bottom: 1px solid var(--v-info-border);
+  background: var(--v-info-bg);
+  color: var(--v-info-fg);
   line-height: 1.35;
 }
 
@@ -146,16 +152,16 @@
 
 /* Not end-to-end encrypted: the information bar with an amber edge and padlock. */
 .conv-info--classic {
-  border-left: 4px solid var(--v-warn-on-dark);
+  border-left: 4px solid var(--v-warn-edge);
   padding-left: 8px;
 }
 
 .conv-info--classic .conv-info__icon {
-  color: var(--v-warn);
+  color: var(--v-warn-fg);
 }
 
 .conv-info__who {
-  color: var(--v-light-text-secondary);
+  color: var(--v-fg-muted);
 }
 
 .conv-info__close {
@@ -164,7 +170,7 @@
 
 .conv-info.is-floating,
 .conv-notices.is-floating .conv-info {
-  border: 1px solid var(--v-light-info-border);
+  border: 1px solid var(--v-info-border);
   border-radius: 3px;
   box-shadow: 0 6px 18px rgb(0 0 0 / 0.35);
 }
@@ -207,20 +213,20 @@
 
 .conv-pane--left {
   width: 250px;
-  border-right: 1px solid var(--v-dark-line);
-  background: var(--v-dark-pane);
+  border-right: 1px solid var(--v-line);
+  background: var(--v-pane);
 }
 
 .conv-pane--right {
   width: 230px;
-  border-left: 1px solid var(--v-dark-line);
-  background: var(--v-dark-pane-right);
+  border-left: 1px solid var(--v-line);
+  background: var(--v-pane-right);
 }
 
 .conv-pane__title {
   margin: 0;
   padding: 10px 12px 6px;
-  color: var(--v-dark-text-strong);
+  color: var(--v-fg-strong);
   font-size: 12px;
   font-weight: 600;
 }
@@ -233,7 +239,7 @@
   margin: 0;
   padding: 0;
   border: none;
-  background: rgb(0 0 0 / 0.45);
+  background: var(--v-scrim);
   cursor: pointer;
   animation: v-fade-in 0.2s ease-out;
 }
@@ -265,7 +271,7 @@
 .conv-rail__empty,
 .conv-members__empty {
   padding: 6px 8px;
-  color: var(--v-dark-text-faint);
+  color: var(--v-fg-faint);
 }
 
 .conv-rail__group,
@@ -278,7 +284,7 @@
   width: 100%;
   min-height: 24px;
   padding-right: 6px;
-  color: var(--v-dark-text);
+  color: var(--v-fg);
   cursor: default;
 }
 
@@ -293,12 +299,12 @@
   padding: 0;
   border: none;
   background: none;
-  color: var(--v-dark-text-faint);
+  color: var(--v-fg-faint);
   cursor: pointer;
 }
 
 .conv-row__toggle:hover {
-  color: var(--v-dark-text-strong);
+  color: var(--v-fg-strong);
 }
 
 .conv-row__toggle:focus-visible,
@@ -329,11 +335,11 @@
 }
 
 .conv-row__server {
-  color: var(--v-dark-icon-accent);
+  color: var(--v-icon-accent);
 }
 
 .conv-row__speaker {
-  color: #7fb8f0;
+  color: var(--v-icon-sound);
 }
 
 .conv-row__name {
@@ -345,7 +351,7 @@
 }
 
 .channel-row.is-selected .conv-row__name {
-  color: #fff;
+  color: var(--v-fg-on-sel);
 }
 
 /* While a person is selected, they get the strong Vista selection and your
@@ -369,7 +375,7 @@
   align-items: center;
   gap: 2px;
   flex: none;
-  color: var(--v-dark-text-muted);
+  color: var(--v-fg-muted);
 }
 
 .conv-row__icon {
@@ -377,24 +383,24 @@
 }
 
 .conv-row__icon.is-listening {
-  color: #7fb8f0;
+  color: var(--v-icon-sound);
 }
 
 .conv-row__count {
   flex: none;
-  color: var(--v-dark-text-faint);
+  color: var(--v-fg-faint);
   font-size: 11px;
 }
 
 .channel-row.is-drop-target {
-  border-color: var(--v-dark-sel-border);
+  border-color: var(--v-row-sel-border);
   border-style: dashed;
 }
 
 .conv-tree-user {
   gap: 6px;
   min-height: 22px;
-  color: #cfd9e3;
+  color: var(--v-fg-soft);
 }
 
 .conv-tree-user.is-self .conv-row__name {
@@ -402,13 +408,13 @@
 }
 
 .conv-tree-user.is-listener {
-  color: var(--v-dark-text-muted);
+  color: var(--v-fg-muted);
   font-style: italic;
 }
 
 .conv-tree-user__ear {
   display: inline-flex;
-  color: #7fb8f0;
+  color: var(--v-icon-sound);
 }
 
 /* The foot of the channel pane: the connection. */
@@ -419,10 +425,10 @@
   gap: 8px;
   margin: 8px;
   padding: 8px 10px;
-  border: 1px solid var(--v-dark-card-border);
+  border: 1px solid var(--v-card-border);
   border-radius: 3px;
-  background: var(--v-dark-card);
-  color: var(--v-dark-icon);
+  background: var(--v-card);
+  color: var(--v-icon);
 }
 
 button.conv-conn {
@@ -458,7 +464,7 @@ button.conv-conn:focus-visible {
   align-items: center;
   gap: 3px;
   flex: none;
-  color: var(--v-dark-text-muted);
+  color: var(--v-fg-muted);
 }
 
 .conv-state:empty {
@@ -477,9 +483,9 @@ button.conv-conn:focus-visible {
 .conv-tag {
   flex: none;
   padding: 0 5px;
-  border: 1px solid var(--v-dark-text-faint);
+  border: 1px solid var(--v-fg-faint);
   border-radius: 3px;
-  color: var(--v-dark-text-muted);
+  color: var(--v-fg-muted);
   font-size: 10px;
   font-weight: 700;
   font-style: normal;
@@ -488,8 +494,8 @@ button.conv-conn:focus-visible {
 }
 
 .conv-tag.is-own {
-  border-color: var(--v-danger-on-dark);
-  color: var(--v-danger-on-dark);
+  border-color: var(--v-danger-fg);
+  color: var(--v-danger-fg);
 }
 
 /* A classic Mumble client (not end-to-end encrypted): amber, an open padlock. */
@@ -498,9 +504,9 @@ button.conv-conn:focus-visible {
   align-items: center;
   gap: 3px;
   padding-left: 3px;
-  border-color: var(--v-warn-on-dark);
+  border-color: var(--v-warn-fg);
   background: rgb(240 184 74 / 0.12);
-  color: var(--v-warn-on-dark);
+  color: var(--v-warn-fg);
   cursor: help;
 }
 
@@ -518,7 +524,7 @@ button.conv-conn:focus-visible {
 }
 
 .conv-tile.has-image {
-  background: #0f1418;
+  background: var(--v-field-bg);
 }
 
 .conv-tile img {
@@ -535,7 +541,7 @@ button.conv-conn:focus-visible {
   border-radius: 3px;
   font-size: 9px;
   box-shadow: none;
-  --v-speak-ring: 0 0 0 1px var(--v-speaking), 0 0 5px rgb(59 165 93 / 0.85);
+  --v-speak-ring: 0 0 0 1px var(--v-speaking), 0 0 5px var(--v-speaking-glow);
 }
 
 .conv-tile--large {
@@ -545,7 +551,7 @@ button.conv-conn:focus-visible {
   border-radius: 5px;
   font-size: 18px;
   box-shadow: 0 1px 4px rgb(0 0 0 / 0.35);
-  --v-speak-ring: 0 0 10px rgb(59 165 93 / 0.85);
+  --v-speak-ring: 0 0 10px var(--v-speaking-glow);
 }
 
 /* ══════════════════════════════════════════════════════════ LIVE pill ══ */
@@ -587,8 +593,8 @@ button.conv-live:focus-visible {
   gap: 12px;
   min-width: 0;
   padding: 10px 18px 9px;
-  border-bottom: 1px solid var(--v-dark-line);
-  background: var(--v-dark-header);
+  border-bottom: 1px solid var(--v-line);
+  background: var(--v-header-bg);
 }
 
 .conv-header__name {
@@ -596,7 +602,7 @@ button.conv-live:focus-visible {
   min-width: 0;
   margin: 0;
   overflow: hidden;
-  color: var(--v-dark-text-strong);
+  color: var(--v-header-fg);
   font-size: 18px;
   font-weight: 400;
   white-space: nowrap;
@@ -607,7 +613,7 @@ button.conv-live:focus-visible {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
-  color: var(--v-dark-text-muted);
+  color: var(--v-fg-muted);
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -626,26 +632,29 @@ button.conv-live:focus-visible {
   border: 1px solid transparent;
   border-radius: 3px;
   background: none;
-  color: var(--v-dark-text-muted);
+  color: var(--v-fg-muted);
   font: inherit;
   white-space: nowrap;
 }
 
-/* Folded member list: the count is the button that opens it. */
+/* Folded member list: the count is the button that opens it (a push button). */
 .conv-header__count.is-toggle {
-  border-color: var(--v-gloss-border);
-  background: var(--v-gloss);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.35);
-  color: #eef3f7;
+  border-color: var(--v-btn-border);
+  background: var(--v-btn-bg);
+  box-shadow: var(--v-btn-shadow);
+  color: var(--v-btn-fg);
   cursor: pointer;
 }
 
 .conv-header__count.is-toggle:hover {
-  background: var(--v-gloss-hover);
+  border-color: var(--v-btn-hover-border);
+  background: var(--v-btn-hover-bg);
 }
 
 .conv-header__count.is-toggle[aria-expanded='true'] {
-  background: var(--v-gloss-on);
+  border-color: var(--v-btn-active-border);
+  background: var(--v-btn-active-bg);
+  box-shadow: var(--v-btn-active-shadow);
 }
 
 .conv-header__count.is-toggle:focus-visible {
@@ -687,13 +696,13 @@ button.conv-live:focus-visible {
 .conv-chat__empty {
   margin: auto;
   max-width: 360px;
-  color: var(--v-dark-text-muted);
+  color: var(--v-fg-muted);
   text-align: center;
 }
 
 .conv-chat__empty-title {
   margin: 0 0 6px;
-  color: var(--v-dark-text-strong);
+  color: var(--v-fg-strong);
   font-size: 16px;
   font-weight: 400;
 }
@@ -726,17 +735,17 @@ button.conv-live:focus-visible {
 }
 
 .conv-msg__author {
-  color: var(--v-dark-text-strong);
+  color: var(--v-fg-strong);
   font-weight: 600;
 }
 
 .conv-msg__time {
-  color: var(--v-dark-text-time);
+  color: var(--v-fg-time);
   font-size: 11px;
 }
 
 .conv-msg__scope {
-  color: var(--v-dark-text-faint);
+  color: var(--v-fg-faint);
   font-size: 11px;
 }
 
@@ -747,7 +756,7 @@ button.conv-live:focus-visible {
 
 .conv-msg.is-direct .conv-msg__body {
   padding-left: 8px;
-  border-left: 2px solid var(--v-dark-sel-border);
+  border-left: 2px solid var(--v-row-sel-border);
 }
 
 .conv-msg.is-mention {
@@ -761,21 +770,21 @@ button.conv-live:focus-visible {
 .conv-msg.is-system {
   display: block;
   padding-left: 42px;
-  color: var(--v-dark-text-muted);
+  color: var(--v-fg-muted);
 }
 
 .conv-msg.is-welcome {
   margin-left: 42px;
   padding: 10px 12px;
-  border: 1px solid var(--v-dark-card-border);
+  border: 1px solid var(--v-card-border);
   border-radius: 4px;
-  background: var(--v-dark-card);
-  color: var(--v-dark-text);
+  background: var(--v-card);
+  color: var(--v-fg);
 }
 
 .conv-msg__welcome {
   margin-bottom: 4px;
-  color: var(--v-dark-text-faint);
+  color: var(--v-fg-faint);
   font-size: 11px;
   font-weight: 600;
 }
@@ -788,12 +797,12 @@ button.conv-live:focus-visible {
 }
 
 .conv-attachment {
-  color: var(--v-dark-link);
+  color: var(--v-link);
 }
 
 .conv-attachment.is-loading,
 .conv-attachment.is-error {
-  color: var(--v-dark-text-faint);
+  color: var(--v-fg-faint);
   font-style: italic;
 }
 
@@ -801,7 +810,7 @@ button.conv-live:focus-visible {
   display: block;
   max-width: min(320px, 100%);
   max-height: 240px;
-  border: 1px solid var(--v-dark-card-border);
+  border: 1px solid var(--v-card-border);
   border-radius: 3px;
 }
 
@@ -827,7 +836,7 @@ button.conv-live:focus-visible {
 }
 
 .conv-photo__open:hover img {
-  border-color: var(--v-dark-sel-border);
+  border-color: var(--v-row-sel-border);
   box-shadow:
     0 0 0 1px rgb(91 147 198 / 0.45),
     0 1px 3px rgb(0 0 0 / 0.35);
@@ -835,7 +844,7 @@ button.conv-live:focus-visible {
 
 .conv-photo__caption {
   margin-top: 3px;
-  color: var(--v-dark-text-time);
+  color: var(--v-fg-time);
   font-size: 11px;
   overflow-wrap: anywhere;
 }
@@ -849,7 +858,7 @@ button.conv-live:focus-visible {
   0%,
   40% {
     background: rgb(91 147 198 / 0.28);
-    box-shadow: inset 2px 0 0 var(--v-dark-sel-border);
+    box-shadow: inset 2px 0 0 var(--v-row-sel-border);
   }
   100% {
     background: transparent;
@@ -866,19 +875,19 @@ button.conv-live:focus-visible {
   max-width: 420px;
   margin-left: 42px;
   padding: 10px 12px;
-  border: 1px solid var(--v-dark-card-border);
+  border: 1px solid var(--v-card-border);
   border-radius: 4px;
-  background: var(--v-dark-card);
+  background: var(--v-card);
   box-shadow: 0 1px 2px rgb(0 0 0 / 0.08);
 }
 
 .conv-sharecard__icon {
-  color: #7fb8f0;
+  color: var(--v-icon-sound);
   stroke-width: 1;
 }
 
 .conv-sharecard__icon rect {
-  fill: #2c4a66;
+  fill: var(--v-icon-fill);
 }
 
 .conv-sharecard__text {
@@ -887,12 +896,12 @@ button.conv-live:focus-visible {
 }
 
 .conv-sharecard__title {
-  color: var(--v-dark-text-strong);
+  color: var(--v-fg-strong);
   font-weight: 600;
 }
 
 .conv-sharecard__sub {
-  color: var(--v-dark-text-muted);
+  color: var(--v-fg-muted);
 }
 
 /* ═══════════════════════════════════════════════════════════ Composer ══ */
@@ -903,8 +912,8 @@ button.conv-live:focus-visible {
   flex-direction: column;
   gap: 6px;
   padding: 8px 18px 12px;
-  border-top: 1px solid var(--v-dark-line-soft);
-  background: var(--v-dark-composer);
+  border-top: 1px solid var(--v-line-soft);
+  background: var(--v-face);
 }
 
 .conv-composer__row {
@@ -938,7 +947,7 @@ button.conv-live:focus-visible {
 }
 
 .conv-target__label {
-  color: var(--v-dark-text-faint);
+  color: var(--v-fg-faint);
 }
 
 .conv-target__item,
@@ -949,7 +958,7 @@ button.conv-live:focus-visible {
   border: 1px solid transparent;
   border-radius: 3px;
   background: none;
-  color: var(--v-dark-text-muted);
+  color: var(--v-fg-muted);
   font: inherit;
   white-space: nowrap;
   cursor: pointer;
@@ -963,16 +972,16 @@ button.conv-live:focus-visible {
 
 .conv-target__item:hover,
 .conv-target__clear:hover {
-  border-color: var(--v-dark-hover-border);
-  background: var(--v-dark-hover-bg);
-  color: var(--v-dark-text);
+  border-color: var(--v-row-hover-border);
+  background: var(--v-row-hover-bg);
+  color: var(--v-fg);
 }
 
 .conv-target__item[aria-checked='true'] {
-  border-color: var(--v-dark-sel-border);
-  background: var(--v-dark-sel-bg);
-  box-shadow: var(--v-dark-sel-shadow);
-  color: #fff;
+  border-color: var(--v-row-sel-border);
+  background: var(--v-row-sel-bg);
+  box-shadow: var(--v-row-sel-shadow);
+  color: var(--v-fg-on-sel);
 }
 
 .conv-target__clear {
@@ -1008,7 +1017,7 @@ button.conv-live:focus-visible {
 .conv-member {
   gap: 10px;
   padding: 5px 6px;
-  color: var(--v-dark-text);
+  color: var(--v-fg);
   cursor: default;
 }
 
@@ -1027,14 +1036,14 @@ button.conv-live:focus-visible {
 .conv-member__label {
   min-width: 0;
   overflow: hidden;
-  color: var(--v-dark-text-strong);
+  color: var(--v-fg-strong);
   font-weight: 600;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
 .conv-member__you {
-  color: var(--v-dark-text-muted);
+  color: var(--v-fg-muted);
   font-weight: 400;
 }
 
@@ -1043,7 +1052,7 @@ button.conv-live:focus-visible {
   align-items: center;
   gap: 5px;
   min-width: 0;
-  color: var(--v-dark-text-muted);
+  color: var(--v-fg-muted);
   font-size: 11px;
 }
 
@@ -1068,9 +1077,9 @@ button.conv-live:focus-visible {
   gap: 14px;
   min-width: 0;
   padding: 0 16px;
-  border-top: 1px solid var(--v-dark-footer-line);
-  background: var(--v-dark-footer);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.18);
+  border-top: 1px solid var(--v-footer-line);
+  background: var(--v-footer-bg);
+  box-shadow: var(--v-footer-shadow);
 }
 
 .conv-footer__you {
@@ -1137,21 +1146,21 @@ button.conv-live:focus-visible {
   height: 26px;
   box-sizing: border-box;
   padding: 0 12px;
-  border: 1px solid var(--v-gloss-border);
+  border: 1px solid var(--v-pill-border);
   border-radius: 13px;
-  background: var(--v-dark-pill);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.12);
-  color: var(--v-dark-text-strong);
+  background: var(--v-pill-bg);
+  box-shadow: var(--v-pill-shadow);
+  color: var(--v-fg-strong);
   white-space: nowrap;
 }
 
 .conv-txbadge .conv-glyph {
   flex: none;
-  color: var(--v-dark-pill-icon);
+  color: var(--v-pill-icon);
 }
 
 .conv-txbadge__hint {
-  color: var(--v-dark-text-muted);
+  color: var(--v-fg-muted);
 }
 
 @container conv-mid (max-width: 250px) {
@@ -1165,7 +1174,7 @@ button.conv-live:focus-visible {
   align-items: center;
   gap: 6px;
   min-width: 0;
-  color: var(--v-dark-text-strong);
+  color: var(--v-fg-strong);
   font-size: 15px;
 }
 
@@ -1182,7 +1191,7 @@ button.conv-live:focus-visible {
   gap: 6px;
   margin-top: 2px;
   overflow: hidden;
-  color: var(--v-dark-text-muted);
+  color: var(--v-fg-muted);
   white-space: nowrap;
 }
 
@@ -1195,11 +1204,11 @@ button.conv-live:focus-visible {
 /* While connected the line names your role and channel, untinted (the rail's connection
    card carries the connection health); otherwise amber while connecting, red when not connected. */
 .conv-footer__status.is-warn {
-  color: #f0c36a;
+  color: var(--v-warn-fg);
 }
 
 .conv-footer__status.is-bad {
-  color: #ff8a7a;
+  color: var(--v-danger-fg);
 }
 
 .conv-footer__controls {
@@ -1232,15 +1241,15 @@ button.conv-live:focus-visible {
 .conv-footer .conv-glyph:not(.conv-glyph--danger),
 .conv-viewer .conv-glyph,
 .conv-diag .conv-glyph {
-  color: var(--v-dark-icon);
+  color: var(--v-icon);
 }
 
 .conv-footer .v-btn[aria-pressed='true'] .conv-glyph {
-  color: #fff;
+  color: var(--v-fg-on-sel);
 }
 
 .conv-sq--rec[aria-pressed='true'] .conv-glyph {
-  color: var(--v-danger-on-dark);
+  color: var(--v-danger-fg);
 }
 
 /* Mute / Deafen as split buttons: the latched toggle and a narrow caret that
@@ -1270,7 +1279,7 @@ button.conv-live:focus-visible {
   margin-left: -1px;
   padding: 0;
   border-radius: 0 var(--v-btn-radius) var(--v-btn-radius) 0;
-  color: var(--v-dark-icon);
+  color: var(--v-icon);
 }
 
 /* The half under the pointer (or open) draws its whole border over the shared line. */
@@ -1336,30 +1345,28 @@ button.conv-live:focus-visible {
 
 /* ═══════════════════════════════════════════════════════════ Flyouts ══ */
 
-/* A small dark Vista flyout: the share panel (above its button), the volume popover. */
+/* A small Vista flyout: the share panel (above its button), the volume popover. */
 .conv-flyout {
   box-sizing: border-box;
   padding: 12px;
-  border: 1px solid var(--v-gloss-border);
+  border: 1px solid var(--v-flyout-border);
   border-radius: 4px;
-  background: linear-gradient(#2b3843, #1b2229 64px);
-  box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 0.22),
-    2px 4px 16px rgb(0 0 0 / 0.6);
-  color: var(--v-dark-text);
+  background: var(--v-flyout-bg);
+  box-shadow: var(--v-flyout-shadow);
+  color: var(--v-fg);
   animation: v-menu-in-up var(--v-menu-in);
 }
 
 .conv-flyout__title {
   margin-bottom: 8px;
-  color: var(--v-dark-text-strong);
+  color: var(--v-fg-strong);
   font-weight: 600;
 }
 
 .conv-flyout__hint {
   display: block;
   margin-top: 4px;
-  color: var(--v-dark-text-muted);
+  color: var(--v-fg-muted);
   font-size: 11px;
   font-weight: 400;
 }
@@ -1399,18 +1406,18 @@ button.conv-live:focus-visible {
 .conv-share-panel__warn {
   margin: 10px 0 0;
   padding: 6px 8px;
-  border: 1px solid rgb(240 195 106 / 0.35);
+  border: 1px solid rgb(240 195 106 / 0.45);
   border-radius: 3px;
-  background: rgb(240 195 106 / 0.08);
-  color: #f0c36a;
+  background: rgb(240 195 106 / 0.1);
+  color: var(--v-warn-fg);
   font-size: 11px;
   line-height: 1.4;
 }
 
-/* The mode: two glossy segments (real radios underneath). */
+/* The mode: two push-button segments (real radios underneath). */
 .conv-seg {
   display: flex;
-  border: 1px solid var(--v-gloss-border);
+  border: 1px solid var(--v-btn-border);
   border-radius: 3px;
   overflow: hidden;
 }
@@ -1421,7 +1428,7 @@ button.conv-live:focus-visible {
 }
 
 .conv-seg label + label {
-  border-left: 1px solid var(--v-gloss-border);
+  border-left: 1px solid var(--v-btn-border);
 }
 
 .conv-seg input {
@@ -1435,20 +1442,20 @@ button.conv-live:focus-visible {
 .conv-seg span {
   display: block;
   padding: 4px 8px;
-  background: var(--v-gloss);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.3);
-  color: #eef3f7;
+  background: var(--v-btn-bg);
+  box-shadow: var(--v-btn-shadow);
+  color: var(--v-btn-fg);
   text-align: center;
   white-space: nowrap;
 }
 
 .conv-seg label:hover span {
-  background: var(--v-gloss-hover);
+  background: var(--v-btn-hover-bg);
 }
 
 .conv-seg input:checked + span {
-  background: var(--v-gloss-on);
-  box-shadow: inset 0 2px 4px rgb(0 0 0 / 0.6);
+  background: var(--v-btn-active-bg);
+  box-shadow: var(--v-btn-active-shadow);
 }
 
 .conv-seg input:focus-visible + span {
@@ -1478,7 +1485,7 @@ button.conv-live:focus-visible {
 .conv-volume__pct,
 .conv-viewer__pct {
   min-width: 36px;
-  color: var(--v-dark-text-muted);
+  color: var(--v-fg-muted);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   text-align: right;
@@ -1510,14 +1517,14 @@ button.conv-live:focus-visible {
   gap: 4px 8px;
   min-height: 38px;
   padding: 3px 8px 3px 12px;
-  border-bottom: 1px solid var(--v-dark-line);
-  background: var(--v-dark-header);
+  border-bottom: 1px solid var(--v-line);
+  background: var(--v-header-bg);
 }
 
 .conv-viewer__title {
   min-width: 0;
   overflow: hidden;
-  color: var(--v-dark-text-strong);
+  color: var(--v-fg-strong);
   font-weight: 600;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -1525,7 +1532,7 @@ button.conv-live:focus-visible {
 
 .conv-viewer__meta {
   flex: none;
-  color: var(--v-dark-text-faint);
+  color: var(--v-fg-faint);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
@@ -1583,7 +1590,7 @@ button.conv-live:focus-visible {
   position: relative;
   flex: none;
   height: 6px;
-  border-bottom: 1px solid var(--v-dark-line);
+  border-bottom: 1px solid var(--v-line);
   background: var(--v-dark-strip);
   cursor: row-resize;
   touch-action: none;
@@ -1605,12 +1612,12 @@ button.conv-live:focus-visible {
   height: 2px;
   margin-left: -18px;
   border-radius: 1px;
-  background: var(--v-dark-text-faint);
+  background: var(--v-fg-faint);
 }
 
 .conv-splitter:hover::after,
 .conv-splitter:focus-visible::after {
-  background: var(--v-dark-sel-border);
+  background: var(--v-row-sel-border);
 }
 
 .conv-splitter:focus-visible {
@@ -1626,9 +1633,9 @@ button.conv-live:focus-visible {
   align-items: center;
   gap: 8px;
   padding: 4px 8px 4px 12px;
-  border-top: 1px solid var(--v-dark-line-soft);
-  background: var(--v-dark-composer);
-  color: var(--v-dark-text-muted);
+  border-top: 1px solid var(--v-line-soft);
+  background: var(--v-face);
+  color: var(--v-fg-muted);
 }
 
 .conv-diag__text {
@@ -1649,10 +1656,10 @@ button.conv-live:focus-visible {
 }
 
 .conv-ctx__danger .v-menu__label {
-  color: var(--v-danger-on-dark);
+  color: var(--v-danger-fg);
 }
 
-.conv-ctx__danger:focus .v-menu__label {
+.conv-ctx.v-dark .conv-ctx__danger:focus .v-menu__label {
   color: #fff;
 }
 
@@ -1688,11 +1695,11 @@ button.conv-live:focus-visible {
   align-items: flex-start;
   gap: 10px;
   padding: 9px 8px 9px 10px;
-  border: 1px solid #767676;
+  border: 1px solid var(--v-balloon-border);
   border-radius: 4px;
-  background: linear-gradient(#fff, #e4e5f0);
+  background: var(--v-balloon-bg);
   box-shadow: 0 4px 14px rgb(0 0 0 / 0.4);
-  color: #000;
+  color: var(--v-balloon-fg);
   line-height: 1.4;
   pointer-events: auto;
   animation: v-menu-in-up 0.15s ease-out;
@@ -1735,18 +1742,18 @@ button.conv-live:focus-visible {
   border: 1px solid transparent;
   border-radius: 3px;
   background: none;
-  color: #444;
+  color: var(--v-icon);
   font: 14px/1 var(--v-font);
   cursor: pointer;
 }
 
 .conv-toast__close:hover {
-  border-color: #3c7fb1;
-  background: linear-gradient(#eaf6fd, #a7d9f5);
+  border-color: var(--v-btn-hover-border);
+  background: var(--v-btn-hover-bg);
 }
 
 .conv-toast__close:focus-visible {
-  outline: 1px dotted #000;
+  outline: var(--v-focus-outline);
 }
 
 /* ═════════════════════════════════════════════════════════ Responsive ══ */
@@ -1758,7 +1765,7 @@ button.conv-live:focus-visible {
     right: 0;
     bottom: 0;
     z-index: 6;
-    box-shadow: -8px 0 24px rgb(0 0 0 / 0.55);
+    box-shadow: -8px 0 24px var(--v-drawer-shadow);
     transform: translateX(105%);
     visibility: hidden;
     transition:
@@ -1787,13 +1794,13 @@ button.conv-live:focus-visible {
 
   .conv-pane--left {
     left: 0;
-    box-shadow: 8px 0 24px rgb(0 0 0 / 0.55);
+    box-shadow: 8px 0 24px var(--v-drawer-shadow);
     transform: translateX(-105%);
   }
 
   .conv-pane--right {
     right: 0;
-    box-shadow: -8px 0 24px rgb(0 0 0 / 0.55);
+    box-shadow: -8px 0 24px var(--v-drawer-shadow);
     transform: translateX(105%);
   }
 
@@ -1863,7 +1870,7 @@ button.conv-live:focus-visible {
   display: grid;
   place-items: center;
   padding: 16px;
-  background: rgb(14 20 26 / 0.72);
+  background: var(--v-drop-veil);
   pointer-events: none;
   animation: conv-drop-in 0.12s ease-out;
 }
@@ -1875,17 +1882,17 @@ button.conv-live:focus-visible {
   gap: 8px;
   width: min(420px, 100%);
   padding: 28px 24px;
-  border: 2px dashed var(--v-dark-sel-border);
+  border: 2px dashed var(--v-row-sel-border);
   border-radius: 6px;
-  background: var(--v-dark-sel-bg);
-  box-shadow: var(--v-dark-sel-shadow), 0 8px 28px rgb(0 0 0 / 0.45);
-  color: var(--v-dark-text-strong);
+  background: var(--v-row-sel-bg);
+  box-shadow: var(--v-row-sel-shadow), 0 8px 28px rgb(0 0 0 / 0.45);
+  color: var(--v-fg-strong);
   text-align: center;
   overflow-wrap: anywhere;
 }
 
 .conv-drop__icon {
-  color: var(--v-dark-icon-accent);
+  color: var(--v-icon-accent);
 }
 
 .conv-drop__title {
@@ -1893,16 +1900,16 @@ button.conv-live:focus-visible {
 }
 
 .conv-drop__sub {
-  color: var(--v-dark-text-muted);
+  color: var(--v-fg-muted);
 }
 
 .conv-drop.is-refused .conv-drop__box {
-  border-color: var(--v-danger-on-dark);
-  background: var(--v-dark-card);
+  border-color: var(--v-danger-fg);
+  background: var(--v-card);
 }
 
 .conv-drop.is-refused .conv-drop__icon {
-  color: var(--v-danger-on-dark);
+  color: var(--v-danger-fg);
 }
 
 @keyframes conv-drop-in {

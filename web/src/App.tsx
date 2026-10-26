@@ -438,7 +438,6 @@ function Workspace({
       aria-hidden={inert || undefined}
       onMaximize={() => setMaximized(true)}
       onTitleDoubleClick={() => setMaximized(true)}
-      client="dark"
       className="conv-window"
       clientClassName={`conv${alwaysShowMembers ? ' conv--pinned' : ''}`}
       title={`Mumble Neo — ${title}`}

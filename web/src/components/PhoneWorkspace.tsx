@@ -1,5 +1,5 @@
 // The conversation on a phone (viewports under 640px; design canvas:
-// Mobile): no glass window, the whole screen in the dark theme. From the
+// Mobile, MobileLight): no glass window, the whole screen in the app's theme. From the
 // top: the aurora app bar (channels drawer | the channel, its parent and
 // head count | people drawer), the notices, the "in voice" strip of tiles,
 // the screen viewer and the chat with its composer, and the voice dock
@@ -33,6 +33,7 @@ import { compareUsers } from '../state/tree'
 import { selectUser, setUi, useUi } from '../state/ui'
 import { AUTO_ENHANCE_KEY } from '../settings/autoEnhance'
 import { setSetting } from '../settings/store'
+import { useTheme } from '../settings/theme'
 import { useSetting } from '../settings/useSettings'
 import { Caret, CheckMark, DockItem, Menu, SegmentedDock } from '../vista'
 import { Avatar } from './Avatar'
@@ -57,6 +58,7 @@ type Sheet = 'channels' | 'members' | 'enhance'
 export function PhoneWorkspace({ notices, diagnostics }: { notices: ReactNode; diagnostics: ReactNode }) {
   const [sheet, setSheet] = useState<Sheet | null>(null)
   const rootRef = useRef<HTMLDivElement>(null)
+  const theme = useTheme()
   const panels = {
     channels: useRef<HTMLDivElement>(null),
     members: useRef<HTMLDivElement>(null),
@@ -71,7 +73,7 @@ export function PhoneWorkspace({ notices, diagnostics }: { notices: ReactNode; d
   const inert = sheet !== null ? { inert: true } : {}
 
   return (
-    <div ref={rootRef} className="phone v-dark v-touch workspace">
+    <div ref={rootRef} className={`phone v-${theme} v-touch workspace`}>
       <div className="phone-app" {...inert}>
         <AppBar sheet={sheet} onChannels={() => open('channels')} onMembers={() => open('members')} />
         <div className="phone-notices conv-notices">{notices}</div>

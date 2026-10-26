@@ -11,6 +11,7 @@
 // Amber, never red (red is your own silenced state) or green (speaking).
 
 import type { User } from '../contracts/domain'
+import { useTheme } from '../settings/theme'
 import { useApp } from '../state/app'
 import { CLASSIC_TOOLTIP, classicAudience } from '../state/classic'
 import { openDialog } from '../state/dialogs'
@@ -31,10 +32,11 @@ export function ClassicBadge({ user }: { user: User }) {
 /** The not-end-to-end-encrypted information bar; nothing while your audience has no classic user. */
 export function ClassicWarning() {
   const audience = useApp(classicAudience, shallowArray)
+  const theme = useTheme()
   if (audience.length === 0) return null
   const names = audience.map((u) => u.name).join(', ')
   return (
-    <div className="v-light conv-info conv-info--classic classic-warning" role="status" data-classic-warning="">
+    <div className={`v-${theme} conv-info conv-info--classic classic-warning`} role="status" data-classic-warning="">
       <span className="conv-info__icon" aria-hidden="true">
         <Icon name="unlock" size={16} />
       </span>
