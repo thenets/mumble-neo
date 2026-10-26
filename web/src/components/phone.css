@@ -561,7 +561,7 @@
   flex: 1;
   min-width: 0;
   margin: 0;
-  color: var(--v-fg-strong);
+  color: var(--v-sheet-title);
   font-size: 17px;
   font-weight: 600;
 }

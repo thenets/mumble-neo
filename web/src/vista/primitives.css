@@ -1347,6 +1347,10 @@ textarea.v-field {
   border-color: var(--v-row-sel-border);
   background: var(--v-row-sel-bg);
   box-shadow: var(--v-row-sel-shadow);
+  /* Quiet text on the selection keeps its contrast. */
+  --v-fg-muted: var(--v-fg-on-sel-muted);
+  --v-fg-label: var(--v-fg-on-sel-muted);
+  --v-fg-faint: var(--v-fg-on-sel-muted);
 }
 
 .v-row:focus-visible {
