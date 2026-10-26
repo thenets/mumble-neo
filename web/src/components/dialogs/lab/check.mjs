@@ -150,9 +150,14 @@ async function checkDialog(page, label, width) {
 async function checkContextMenu(page, width) {
   const where = `context menu @${width}`
   const btn = page.locator('[data-lab="Context menu"]')
+  // Bring the opener into view first, and let that scroll's event fire: on a
+  // short phone page it sits below the fold, and the scroll Playwright makes
+  // before clicking would otherwise land after the menu opened and close it.
+  await page.evaluate(() => window.scrollTo(0, 0))
+  await btn.scrollIntoViewIfNeeded()
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
   const box = await btn.boundingBox()
   // Open near the bottom-right corner to exercise clamping.
-  await page.evaluate(() => window.scrollTo(0, 0))
   await btn.click({ position: { x: box.width - 10, y: box.height / 2 } })
   const menu = page.locator('[role=menu]')
   await menu.waitFor()
