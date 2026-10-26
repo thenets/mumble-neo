@@ -9,6 +9,8 @@ import { createRoot } from 'react-dom/client'
 import '../../../styles.css'
 import '../../../vista/index.css'
 import '../dialogs.css'
+// The context menu and toasts are styled with the conversation window.
+import '../../conversation.css'
 import { Wallpaper } from '../../../vista'
 import type { InfoResponse } from '../../../contracts/api'
 import { PERM_ALL, PERM_DEFAULT } from '../../../contracts/domain'
