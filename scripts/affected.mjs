@@ -78,6 +78,7 @@ const FAKE = {
   'avatar-ui': 'web/avatar-ui-test.mjs',
   'theme-ui': 'web/theme-test.mjs',
   'classic-ui': 'web/classic-ui-test.mjs',
+  'transfers-ui': 'web/transfers-test.mjs',
 }
 // Against server/bin/mumble-neo through web/integration/run.sh (E2E_ALL).
 const REAL = {
@@ -97,6 +98,7 @@ const REAL = {
   'e2e-relay': 'web/integration/relay-e2e.mjs',
   'e2e-update': 'web/integration/update-e2e.mjs',
   'e2e-e2ee': 'web/integration/e2ee-e2e.mjs',
+  'e2e-transfers': 'web/integration/transfers-e2e.mjs',
 }
 // In the order they run: the cheap ones first, to fail fast.
 const GATE = ['proto-check', 'go-test', 'web-test', ...Object.keys(LABS), ...Object.keys(FAKE), 'integration', ...Object.keys(REAL)]
@@ -137,9 +139,11 @@ const UI_AREAS = [
   { re: /^web\/src\/components\/photo\//, suites: ['photo-viewer', 'theme-ui'], why: 'photo viewer' },
   { re: /^web\/src\/state\/photo\.ts$/, suites: ['photo-viewer', 'theme-ui'], why: 'photo viewer state' },
   { re: /^web\/src\/components\/admin\//, suites: [...ADMIN, 'e2e-avatar', 'test-settings', 'theme-ui'], why: 'Settings > Administration' },
-  { re: /^web\/src\/components\/(dialogs\/(AvatarUploaderDialog\.tsx|avatarImage\.ts|avatarUpload\.ts)|Avatar\.tsx|avatar\.ts)$/, suites: ['avatar-ui', 'e2e-avatar', 'screenshare-ui', 'classic-ui'], why: 'avatars' },
-  { re: /^web\/src\/components\/dialogs\/(AttachDialog\.tsx|attachModel\.ts)$/, suites: ['screenshare-ui', 'photo-viewer', 'e2e'], why: 'chat attachments' },
-  { re: /^web\/src\/components\/(ChatPanel|FileDrop)\.tsx$/, suites: ['screenshare-ui', 'photo-viewer', 'e2e', 'e2e-relay', 'theme-ui'], why: 'chat panel' },
+  { re: /^web\/src\/components\/(dialogs\/(AvatarUploaderDialog\.tsx|avatarImage\.ts|avatarUpload\.ts)|Avatar\.tsx|avatar\.ts)$/, suites: ['avatar-ui', 'e2e-avatar', 'screenshare-ui', 'classic-ui', 'transfers-ui', 'e2e-transfers'], why: 'avatars' },
+  { re: /^web\/src\/components\/dialogs\/(AttachDialog\.tsx|attachModel\.ts|chatImage\.ts|chatImageFit\.ts)$/, suites: ['screenshare-ui', 'photo-viewer', 'transfers-ui', 'e2e-transfers', 'e2e'], why: 'chat attachments' },
+  { re: /^web\/src\/components\/(ChatPanel|FileDrop)\.tsx$/, suites: ['screenshare-ui', 'photo-viewer', 'transfers-ui', 'e2e-transfers', 'e2e', 'e2e-relay', 'theme-ui'], why: 'chat panel' },
+  { re: /^web\/src\/components\/(ChatTransfers\.tsx|transferModel\.ts)$|^web\/src\/state\/transfers\.ts$/, suites: ['transfers-ui', 'e2e-transfers', 'theme-ui'], why: 'chat picture transfers' },
+  { re: /^web\/src\/components\/MicBar\.tsx$|^web\/src\/audio\/micModel\.ts$/, suites: ['transfers-ui', 'e2e-transfers', 'theme-ui'], why: 'microphone bar' },
   { re: /^web\/src\/components\/dialogs\/(AclEditorDialog|BanListDialog|ChannelEditDialog|RegisteredUsersDialog)\.tsx$/, suites: [...ADMIN, 'e2e-screenshare', 'e2e-e2ee'], why: 'admin dialogs (channels, ACL, bans, users)' },
   { re: /^web\/src\/components\/dialogs\/(aclOps|channelOps|registryOps|banModel)\.ts$/, suites: [...ADMIN, 'e2e-screenshare', 'e2e-e2ee'], why: 'admin requests' },
   { re: /^web\/src\/components\/(ScreenViewer|ShareBadge)\.tsx$|^web\/src\/state\/share\.ts$/, suites: ['screenshare-ui', 'e2e-screenshare'], why: 'screen sharing UI' },
@@ -566,16 +570,20 @@ const skipped = GATE.filter((t) => !picked.has(t))
 if (skipped.length) console.log(`    skipped: ${skipped.join(' ')}`)
 if (opts.mode === 'dry' || !targets.length) process.exit(0)
 
-let status = 0
-const failed = []
-for (const t of [...prereqs, ...targets]) {
-  console.log(`\n=== make ${t}`)
-  const r = spawnSync('make', ['--no-print-directory', t], { cwd: ROOT, stdio: 'inherit' })
-  if (r.status !== 0) {
-    failed.push(t)
-    status ||= r.status ?? 1
-    if (!opts.keepGoing || prereqs.includes(t)) break
-  }
+// The selected targets run through scripts/gate.sh, in parallel (JOBS), under
+// its suite names; proto-check is not a gate suite and runs first, alone.
+const GATE_NAME = {
+  'go-test': 'go', 'web-test': 'vitest', integration: 'integration',
+  e2e: 'e2e', 'e2e-real': 'voice', 'e2e-default': 'default-voice',
+  'test-join': 'join', 'test-settings': 'settings', 'test-status': 'status', 'test-unsupported': 'unsupported',
 }
-console.log(failed.length ? `\ntest-changed: FAILED: ${failed.join(' ')}` : `\ntest-changed: ${targets.length} target(s) passed`)
-process.exit(status)
+const gateName = (t) => GATE_NAME[t] ?? (t in LABS || t in FAKE ? t : t.replace(/^e2e-/, ''))
+if (targets.includes('proto-check')) {
+  console.log('\n=== make proto-check')
+  const r = spawnSync('make', ['--no-print-directory', 'proto-check'], { cwd: ROOT, stdio: 'inherit' })
+  if (r.status !== 0 && !opts.keepGoing) process.exit(r.status ?? 1)
+}
+const suites = targets.filter((t) => t !== 'proto-check').map(gateName)
+console.log(`\n=== scripts/gate.sh ${suites.join(' ')}`)
+const r = spawnSync(path.join(ROOT, 'scripts/gate.sh'), suites, { cwd: ROOT, stdio: 'inherit', env: { ...process.env, ...(prereqs.length ? {} : { GATE_BUILD: '0' }) } })
+process.exit(r.status ?? 1)
