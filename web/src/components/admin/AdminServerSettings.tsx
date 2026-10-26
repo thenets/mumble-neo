@@ -1,17 +1,19 @@
 // Administration > Server settings: General, Voice and media, Text and
 // files, Limits, after the Admin mock. The form shows the live ServerConfig
 // until you edit it; Revert drops the edits, Apply (in the page's footer)
-// sends what changed through the saveServerConfig seam. The draft lives in
+// sends what changed with ServerConfigSet (saveServerConfig.ts); a value the
+// server refuses shows under its field. The draft lives in
 // SettingsPage (useServerConfigDraft) so it survives switching sections.
 
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ServerConfig } from '../../contracts/domain'
 import { useApp } from '../../state/app'
 import { Select } from '../../vista'
 import { Group } from '../settingsLayout'
-import { SAVE_UNAVAILABLE, saveServerConfig } from './saveServerConfig'
+import { toast } from '../Toast'
 import {
   bandwidthOptions,
+  formFieldOf,
   formFromConfig,
   isServerConfigDirty,
   serverConfigChanges,
@@ -38,25 +40,64 @@ export interface ServerConfigDraft {
 export function useServerConfigDraft(): ServerConfigDraft {
   const config = useApp((s) => s.config)
   const [draft, setDraft] = useState<ServerConfigForm | null>(null)
+  const [serverErrors, setServerErrors] = useState<ServerConfigErrors>({})
+  // After a successful Apply: the config the change was sent against, until the broadcast replaces it.
+  const [awaiting, setAwaiting] = useState<ServerConfig | null>(null)
+  const latest = useRef(config)
+  latest.current = config
   const [busy, save] = useSaveServerConfig()
   const form = draft ?? (config ? formFromConfig(config) : null)
   const dirty = !!(config && draft && isServerConfigDirty(config, draft))
-  const errors = draft ? validateServerConfig(draft) : {}
-  const valid = Object.keys(errors).length === 0
+  const own = draft ? validateServerConfig(draft) : {}
+  const valid = Object.keys(own).length === 0
+
+  // The form's baseline follows the live config: once the broadcast lands
+  // (or a moment passes without one), the edits are the config and go.
+  useEffect(() => {
+    if (!awaiting) return
+    const done = () => {
+      setDraft(null)
+      setAwaiting(null)
+    }
+    if (config !== awaiting) return done()
+    const t = setTimeout(done, 3000)
+    return () => clearTimeout(t)
+  }, [config, awaiting])
+
   return {
     config,
     form,
     set: (patch) => {
-      if (form) setDraft({ ...form, ...patch })
+      if (!form) return
+      setDraft({ ...form, ...patch })
+      setServerErrors((e) => {
+        const next = { ...e }
+        for (const k of Object.keys(patch) as (keyof ServerConfigForm)[]) delete next[k]
+        return next
+      })
     },
     dirty,
-    errors,
+    errors: { ...own, ...serverErrors },
     valid,
     busy,
-    revert: () => setDraft(null),
+    revert: () => {
+      setDraft(null)
+      setServerErrors({})
+    },
     apply: () => {
       if (!config || !draft || !valid) return
-      void save(serverConfigChanges(config, draft)).then((ok) => ok && setDraft(null))
+      const sentAgainst = config
+      void save(serverConfigChanges(config, draft)).then((r) => {
+        if (r.ok) {
+          setServerErrors({})
+          if (latest.current !== sentAgainst) setDraft(null)
+          else setAwaiting(sentAgainst)
+          return
+        }
+        const key = r.field ? formFieldOf(r.field) : null
+        if (key && r.message) setServerErrors({ [key]: r.message })
+        else if (r.message) toast(r.message, { kind: 'error' })
+      })
     },
   }
 }
@@ -64,14 +105,12 @@ export function useServerConfigDraft(): ServerConfigDraft {
 /** The footer's Revert / Apply for this section. */
 export function ServerSettingsActions({ d, touch }: { d: ServerConfigDraft; touch: boolean }) {
   const btn = `v-btn${touch ? ' v-btn--touch' : ''}`
-  const canSave = saveServerConfig !== null
   return (
     <>
-      {d.dirty && !canSave ? <span className="adm-saving">{SAVE_UNAVAILABLE}</span> : null}
       <button type="button" className={btn} disabled={!d.dirty || d.busy} onClick={d.revert}>
         Revert
       </button>
-      <button type="button" className={`${btn}${d.dirty && d.valid && canSave ? ' v-btn--default' : ''}`} disabled={!d.dirty || !d.valid || d.busy || !canSave} onClick={d.apply}>
+      <button type="button" className={`${btn}${d.dirty && d.valid ? ' v-btn--default' : ''}`} disabled={!d.dirty || !d.valid || d.busy} onClick={d.apply}>
         Apply
       </button>
     </>
@@ -217,11 +256,6 @@ export function AdminServerSettings({ d, touch }: { d: ServerConfigDraft; touch:
           </div>
         </div>
       </Group>
-      {saveServerConfig === null ? (
-        <p className="adm-note" role="note">
-          {SAVE_UNAVAILABLE} You can still edit and check the values; Apply turns on once the server can take them.
-        </p>
-      ) : null}
     </>
   )
 }

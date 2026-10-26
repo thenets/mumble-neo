@@ -1,42 +1,45 @@
-// THE SEAM for saving server-wide settings: the Server settings section's
-// Apply and the Overview's welcome message Save both go through
-// saveServerConfig, and nothing else knows how a change reaches the server.
+// The one place that saves server-wide settings: the Server settings
+// section's Apply and the Overview's welcome message Save both go through
+// saveServerConfig (ServerConfigSet). The new values come back through the
+// server's broadcast (s.config and the welcome text in app state), which is
+// what the forms show once applied.
 //
-// The server cannot take these yet. Until it can, saveServerConfig is null:
-// the forms still edit, validate, track changes and revert, but Apply and Save
-// stay disabled with SAVE_UNAVAILABLE beside them. To wire it, import
-// ServerConfigChanges from contracts/commands.ts instead of the copy below
-// and make saveServerConfig
-//
-//   (engine, changes) => engine.send({ type: 'serverConfigSet', changes })
-//
-// The new values come back through the server's broadcast (s.config and the
-// welcome text in app state), which is what the forms show once applied.
+// A refused value comes back as 'invalid-argument' with a message that
+// starts with the field's protocol name ("max_users must be between 1 and
+// 100000"); serverErrorField maps it to the form field to show it under.
 
-import type { CommandResult } from '../../contracts/commands'
+import type { CommandResult, ServerConfigChanges, ServerConfigField } from '../../contracts/commands'
 import type { AppEngine } from '../../engineFactory'
 
-/** What a save may change; every field optional (mirrors the serverConfigSet command). */
-export interface ServerConfigChanges {
-  serverName?: string
-  maxUsers?: number
-  registeredOnly?: boolean
-  maxBandwidth?: number
-  allowRecording?: boolean
-  screenShareEnabled?: boolean
-  textMessageLength?: number
-  maxAttachmentBytes?: number
-  maxAvatarBytes?: number
-  messageLimit?: number
-  messageBurst?: number
-  channelNestingLimit?: number
-  welcomeText?: string
+export type { ServerConfigChanges }
+
+export function saveServerConfig(engine: AppEngine, changes: ServerConfigChanges): Promise<CommandResult> {
+  return engine.send({ type: 'serverConfigSet', changes })
 }
 
-export type SaveServerConfig = (engine: AppEngine, changes: ServerConfigChanges) => Promise<CommandResult>
+/** The protocol name of each setting (neo.proto ServerConfigSet), as error messages name them. */
+const PROTOCOL_NAMES: Record<ServerConfigField, string> = {
+  serverName: 'server_name',
+  maxUsers: 'max_users',
+  registeredOnly: 'registered_only',
+  maxBandwidth: 'max_bandwidth',
+  allowRecording: 'allow_recording',
+  screenShareEnabled: 'screen_share_enabled',
+  textMessageLength: 'text_message_length',
+  maxAttachmentBytes: 'max_attachment_bytes',
+  maxAvatarBytes: 'max_avatar_bytes',
+  messageLimit: 'message_limit',
+  messageBurst: 'message_burst',
+  channelNestingLimit: 'channel_nesting_limit',
+  welcomeText: 'welcome_text',
+}
 
-/** Saves server-wide settings; null while the server cannot. */
-export const saveServerConfig: SaveServerConfig | null = null
-
-/** Shown beside the disabled Apply / Save while saveServerConfig is null. */
-export const SAVE_UNAVAILABLE = 'Saving server settings needs a newer server.'
+/** The setting a server error message is about (it starts with its protocol name), or null. */
+export function serverErrorField(message: string): ServerConfigField | null {
+  const m = message.trim().toLowerCase()
+  let best: ServerConfigField | null = null
+  for (const [field, name] of Object.entries(PROTOCOL_NAMES) as [ServerConfigField, string][]) {
+    if (m.startsWith(name) && (best === null || name.length > PROTOCOL_NAMES[best].length)) best = field
+  }
+  return best
+}

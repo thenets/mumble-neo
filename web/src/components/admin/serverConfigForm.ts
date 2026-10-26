@@ -6,7 +6,7 @@
 // bytes and bits per second.
 
 import type { ServerConfig } from '../../contracts/domain'
-import type { ServerConfigChanges } from './saveServerConfig'
+import type { ServerConfigChanges, ServerConfigField } from '../../contracts/commands'
 
 export interface ServerConfigForm {
   serverName: string
@@ -28,7 +28,18 @@ export type ServerConfigErrors = Partial<Record<keyof ServerConfigForm, string>>
 
 const MB = 1024 * 1024
 const KB = 1024
-export const MAX_SERVER_NAME = 64
+/** The server's limits (contracts/commands.ts ServerConfigChanges). */
+export const MAX_SERVER_NAME = 128
+const LIMITS = {
+  maxUsers: [1, 100_000],
+  textMessageLength: [1, 200_000],
+  messageLimit: [0, 1000],
+  messageBurst: [1, 10_000],
+  channelNestingLimit: [1, 1000],
+} as const
+const MAX_ATTACHMENT = 256 * 1024 * 1024
+const MAX_AVATAR = 16 * 1024 * 1024
+const utf8 = (t: string) => new TextEncoder().encode(t).length
 
 /** "2.5" for 2.5 MiB, "10" for 10 MiB: at most two decimals, no trailing zeros. */
 function units(bytes: number, per: number): string {
@@ -65,27 +76,22 @@ function size(s: string, per: number): number | null {
   const t = s.trim()
   if (!/^\d+(\.\d{1,2})?$/.test(t)) return null
   const n = Math.round(Number(t) * per)
-  return n <= 0xffffffff ? n : null
+  return Number.isSafeInteger(n) ? n : null
 }
-
-const U32 = 0xffffffff
 
 export function validateServerConfig(f: ServerConfigForm): ServerConfigErrors {
   const e: ServerConfigErrors = {}
   const name = f.serverName.trim()
   if (!name) e.serverName = 'The server needs a name.'
-  else if (name.length > MAX_SERVER_NAME) e.serverName = `At most ${MAX_SERVER_NAME} characters.`
-  const whole = (k: keyof ServerConfigForm, min: number, what: string) => {
-    const n = int(f[k] as string, min)
-    if (n === null || n > U32) e[k] = `Enter ${what}.`
+  else if (utf8(name) > MAX_SERVER_NAME) e.serverName = `At most ${MAX_SERVER_NAME} bytes.`
+  for (const [k, [min, max]] of Object.entries(LIMITS) as [keyof typeof LIMITS, readonly [number, number]][]) {
+    const n = int(f[k], min)
+    if (n === null || n > max) e[k] = `Enter a whole number from ${min} to ${max.toLocaleString('en')}.`
   }
-  whole('maxUsers', 1, 'a whole number of 1 or more')
-  whole('textMessageLength', 1, 'a whole number of 1 or more')
-  whole('messageLimit', 1, 'a whole number of 1 or more')
-  whole('messageBurst', 1, 'a whole number of 1 or more')
-  whole('channelNestingLimit', 1, 'a whole number of 1 or more')
-  if (size(f.maxAttachmentMb, MB) === null) e.maxAttachmentMb = 'Enter a size in MB, 0 or more (two decimals at most).'
-  if (size(f.maxAvatarKb, KB) === null) e.maxAvatarKb = 'Enter a size in KB, 0 or more (two decimals at most).'
+  const att = size(f.maxAttachmentMb, MB)
+  if (att === null || att > MAX_ATTACHMENT) e.maxAttachmentMb = 'Enter a size from 0 to 256 MB (two decimals at most).'
+  const av = size(f.maxAvatarKb, KB)
+  if (av === null || av > MAX_AVATAR) e.maxAvatarKb = 'Enter a size from 0 to 16384 KB (two decimals at most).'
   return e
 }
 
@@ -97,10 +103,10 @@ export function serverConfigChanges(c: ServerConfig, f: ServerConfigForm): Serve
   const was = formFromConfig(c)
   const out: ServerConfigChanges = {}
   const name = f.serverName.trim()
-  if (name && name.length <= MAX_SERVER_NAME && name !== c.serverName) out.serverName = name
+  if (name && utf8(name) <= MAX_SERVER_NAME && name !== c.serverName) out.serverName = name
   const num = (k: 'maxUsers' | 'textMessageLength' | 'messageLimit' | 'messageBurst' | 'channelNestingLimit', cur: number) => {
-    const n = int(f[k], 1)
-    if (n !== null && n <= U32 && n !== cur) out[k] = n
+    const n = int(f[k], LIMITS[k][0])
+    if (n !== null && n <= LIMITS[k][1] && n !== cur) out[k] = n
   }
   num('maxUsers', c.maxUsers)
   num('textMessageLength', c.textMessageLength)
@@ -143,4 +149,12 @@ export function bandwidthOptions(current: number): { value: string; label: strin
 /** The welcome message editor: the change it makes, or null when there is none. */
 export function welcomeChange(current: string, draft: string): ServerConfigChanges | null {
   return draft === current ? null : { welcomeText: draft }
+}
+
+/** The form field a server error about `field` belongs under (null: not on this form, e.g. the welcome text). */
+export function formFieldOf(field: ServerConfigField): keyof ServerConfigForm | null {
+  if (field === 'maxAttachmentBytes') return 'maxAttachmentMb'
+  if (field === 'maxAvatarBytes') return 'maxAvatarKb'
+  if (field === 'welcomeText') return null
+  return field
 }

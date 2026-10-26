@@ -2,13 +2,14 @@ import { describe, expect, it } from 'vitest'
 import { FAKE_CONFIG } from '../../contracts/fakeEngine'
 import {
   bandwidthOptions,
+  formFieldOf,
   formFromConfig,
   isServerConfigDirty,
   serverConfigChanges,
   validateServerConfig,
   welcomeChange,
 } from './serverConfigForm'
-import { SAVE_UNAVAILABLE, saveServerConfig } from './saveServerConfig'
+import { serverErrorField } from './saveServerConfig'
 
 const c = FAKE_CONFIG
 
@@ -64,7 +65,7 @@ describe('server settings form', () => {
     expect(e.serverName).toMatch(/name/)
     expect(isServerConfigDirty(c, f)).toBe(true)
     expect(serverConfigChanges(c, f)).toEqual({})
-    expect(validateServerConfig({ ...formFromConfig(c), serverName: 'x'.repeat(65) }).serverName).toMatch(/64/)
+    expect(validateServerConfig({ ...formFromConfig(c), serverName: 'é'.repeat(65) }).serverName).toMatch(/128 bytes/)
     expect(validateServerConfig({ ...formFromConfig(c), maxAttachmentMb: '0' })).toEqual({})
   })
 
@@ -80,8 +81,25 @@ describe('server settings form', () => {
     expect(welcomeChange('Hi', '')).toEqual({ welcomeText: '' })
   })
 
-  it('saving waits for the server: the seam is empty and says why', () => {
-    expect(saveServerConfig).toBeNull()
-    expect(SAVE_UNAVAILABLE).toMatch(/newer server/)
+  it('holds to the server’s ranges', () => {
+    const f = formFromConfig(c)
+    expect(validateServerConfig({ ...f, maxUsers: '100001' }).maxUsers).toMatch(/1 to 100,000/)
+    expect(validateServerConfig({ ...f, messageLimit: '0' })).toEqual({})
+    expect(validateServerConfig({ ...f, messageLimit: '1001' }).messageLimit).toBeDefined()
+    expect(validateServerConfig({ ...f, maxAttachmentMb: '257' }).maxAttachmentMb).toBeDefined()
+    expect(validateServerConfig({ ...f, maxAvatarKb: '16385' }).maxAvatarKb).toBeDefined()
+    expect(serverConfigChanges(c, { ...f, maxUsers: '100001' })).toEqual({})
+  })
+
+  it('puts a server refusal under the field it names', () => {
+    expect(serverErrorField('max_users must be between 1 and 100000')).toBe('maxUsers')
+    expect(serverErrorField('message_burst: must be at least 1')).toBe('messageBurst')
+    expect(serverErrorField('message_limit must be at most 1000')).toBe('messageLimit')
+    expect(serverErrorField('welcome_text must be at most 5000 bytes (max_comment_length)')).toBe('welcomeText')
+    expect(serverErrorField('reset: "bogus" is not a setting')).toBeNull()
+    expect(formFieldOf('maxAttachmentBytes')).toBe('maxAttachmentMb')
+    expect(formFieldOf('maxAvatarBytes')).toBe('maxAvatarKb')
+    expect(formFieldOf('serverName')).toBe('serverName')
+    expect(formFieldOf('welcomeText')).toBeNull()
   })
 })

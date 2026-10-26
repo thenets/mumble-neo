@@ -20,7 +20,6 @@ import { useServerState } from '../dialogs/serverState'
 import { useInterval } from '../dialogs/ui'
 import { Group } from '../settingsLayout'
 import { certificateText, formatUptime, load, pingMs, transportText, whoCanJoin } from './overviewModel'
-import { SAVE_UNAVAILABLE, saveServerConfig } from './saveServerConfig'
 import { welcomeChange } from './serverConfigForm'
 import { useSaveServerConfig } from './useSaveServerConfig'
 import './admin.css'
@@ -176,9 +175,10 @@ function Tile({ n, what, children }: { n: number | string; what: string; childre
   )
 }
 
-/** The welcome message as people see it, and its editor (saved through the server config seam). */
+/** The welcome message as people see it, and its editor (saved with ServerConfigSet; a refusal shows under it). */
 function WelcomeEditor({ current }: { current: string }) {
   const [draft, setDraft] = useState<string | null>(null)
+  const [error, setError] = useState<string>()
   const [busy, save] = useSaveServerConfig()
   const change = draft === null ? null : welcomeChange(current, draft)
   if (draft === null) {
@@ -186,7 +186,14 @@ function WelcomeEditor({ current }: { current: string }) {
       <div className="adm-card">
         {current.trim() ? <Markdown text={current} className="adm-welcome" /> : <p className="adm-note">No welcome message.</p>}
         <div className="adm-card__actions">
-          <button type="button" className="v-btn" onClick={() => setDraft(current)}>
+          <button
+            type="button"
+            className="v-btn"
+            onClick={() => {
+              setDraft(current)
+              setError(undefined)
+            }}
+          >
             Edit…
           </button>
         </div>
@@ -198,19 +205,39 @@ function WelcomeEditor({ current }: { current: string }) {
       <label htmlFor="adm-welcome-text" className="adm-panel__head">
         Shown to everyone when they connect:
       </label>
-      <textarea id="adm-welcome-text" className="v-field adm-field" rows={6} value={draft} onChange={(e) => setDraft(e.currentTarget.value)} />
-      <p className="adm-note">Markdown works, as in chat.</p>
+      <textarea
+        id="adm-welcome-text"
+        className="v-field adm-field"
+        rows={6}
+        value={draft}
+        aria-invalid={error ? true : undefined}
+        aria-describedby={error ? 'adm-welcome-err' : undefined}
+        onChange={(e) => {
+          setDraft(e.currentTarget.value)
+          setError(undefined)
+        }}
+      />
+      {error ? (
+        <p className="adm-error" id="adm-welcome-err" role="alert">
+          {error}
+        </p>
+      ) : (
+        <p className="adm-note">Markdown works, as in chat.</p>
+      )}
       <div className="adm-card__actions">
-        {saveServerConfig === null ? <span className="adm-note">{SAVE_UNAVAILABLE}</span> : null}
         <button type="button" className="v-btn" onClick={() => setDraft(null)}>
           Cancel
         </button>
         <button
           type="button"
           className={`v-btn${change ? ' v-btn--default' : ''}`}
-          disabled={!change || busy || saveServerConfig === null}
+          disabled={!change || busy}
           onClick={() => {
-            if (change) void save(change).then((ok) => ok && setDraft(null))
+            if (!change) return
+            void save(change).then((r) => {
+              if (r.ok) setDraft(null)
+              else if (r.message) setError(r.message)
+            })
           }}
         >
           Save
