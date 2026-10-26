@@ -1,0 +1,581 @@
+#!/usr/bin/env node
+// Which checks cover a change: maps the files that differ from BASE (and the
+// working tree) to the make targets of the full gate that exercise them, says
+// why, and runs them (or, with --dry-run / --list, only prints them).
+//
+//   node scripts/affected.mjs [--base REF] [--dry-run | --list | --prereqs]
+//   make test-changed [BASE=origin/main] [DRY_RUN=1]
+//
+// The full gate is GATE below. The selection is built from:
+//
+//   - the import graph of each browser page (web/index.html with and without
+//     the real engine, web/vista-lab.html, web/dialogs-lab.html) and of each
+//     suite's own driver script (a static walk: import / export from,
+//     import(), new URL(..., import.meta.url), import.meta.glob, CSS @import
+//     and url(), <script src>), so a file no page or driver reaches selects
+//     no browser suite;
+//   - `go list -deps -test` for the Go side: the integration suite runs when
+//     a changed package is in its test binary, the browser suites when one is
+//     in cmd/mumble-neo;
+//   - a hand map (UI_AREAS, SERVER_AREAS) that narrows a file inside the app
+//     to the suites that exercise its feature; and
+//   - fail-safe rules: build and harness files select the full gate, and so
+//     does any file no rule claims, and so does a Makefile that runs a suite
+//     (E2E_ALL, or `LAB_URL=… node <script>`) the tables below do not name.
+//
+// Options:
+//   --base REF     compare with the merge base of REF and HEAD (default
+//                  $BASE, else origin/main); the working tree (staged,
+//                  unstaged, untracked) is always included
+//   --commit SHA   only the files SHA changed (SHA^1..SHA), ignoring the
+//                  working tree; for checking the selection against history
+//   --files a b …  exactly these paths (repo-relative), nothing from git
+//   --dry-run      print the selection and why, run nothing
+//   --list         print only the selected targets, one per line (stdout),
+//                  for a parallel runner; the reasons go to stderr
+//   --prereqs      print only the build steps the selection needs first
+//                  (`server` when a suite runs against server/bin/mumble-neo)
+//   --json         the whole selection as JSON (targets, reasons, files)
+//   --full         select the full gate whatever changed
+//   --graph NAME   print the files a page reaches (app = web/index.html on
+//                  the fake engine, app-real, vista-lab, dialogs-lab) or a
+//                  suite's driver reaches (its make target), and exit
+//   -k, --keep-going  run every target even after one fails (default: stop)
+//
+// Exit status: the first failing target's, else 0. With nothing selected it
+// says so and exits 0.
+
+import { execFileSync, spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const rel = (p) => path.relative(ROOT, p).split(path.sep).join('/')
+const exists = (p) => {
+  try {
+    return fs.statSync(path.join(ROOT, p)).isFile()
+  } catch {
+    return false
+  }
+}
+
+// --- the gate -------------------------------------------------------------------
+//
+// Every target here is a `make` target. `go-test` + `web-test` are `make test`
+// split in two. The real-server suites are the members of the Makefile's
+// E2E_ALL under their own make targets (test-settings is also in E2E_ALL, so
+// the gate runs it twice; the selection runs it once).
+
+const LABS = {
+  'vista-lab': { page: 'web/vista-lab.html', driver: 'web/src/vista/lab/check.mjs' },
+  'dialogs-lab': { page: 'web/dialogs-lab.html', driver: 'web/src/components/dialogs/lab/check.mjs' },
+}
+// Against the fake engine on Vite (web/index.html without engine/client.ts).
+const FAKE = {
+  'screenshare-ui': 'web/screenshare-ui-test.mjs',
+  'photo-viewer': 'web/photo-viewer-test.mjs',
+  'avatar-ui': 'web/avatar-ui-test.mjs',
+  'theme-ui': 'web/theme-test.mjs',
+  'classic-ui': 'web/classic-ui-test.mjs',
+}
+// Against server/bin/mumble-neo through web/integration/run.sh (E2E_ALL).
+const REAL = {
+  'e2e': 'web/e2e.mjs',
+  'e2e-real': 'web/integration/voice-e2e.mjs',
+  'e2e-default': 'web/integration/default-voice-e2e.mjs',
+  'e2e-reconnect': 'web/integration/reconnect-e2e.mjs',
+  'e2e-admin': 'web/integration/admin-e2e.mjs',
+  'e2e-admin-settings': 'web/integration/admin-settings-e2e.mjs',
+  'e2e-cert': 'web/integration/cert-e2e.mjs',
+  'test-join': 'web/join-test.mjs',
+  'test-settings': 'web/settings-test.mjs',
+  'test-status': 'web/status-test.mjs',
+  'test-unsupported': 'web/unsupported-test.mjs',
+  'e2e-avatar': 'web/integration/avatar-e2e.mjs',
+  'e2e-screenshare': 'web/integration/screenshare-e2e.mjs',
+  'e2e-relay': 'web/integration/relay-e2e.mjs',
+  'e2e-update': 'web/integration/update-e2e.mjs',
+  'e2e-e2ee': 'web/integration/e2ee-e2e.mjs',
+}
+// In the order they run: the cheap ones first, to fail fast.
+const GATE = ['proto-check', 'go-test', 'web-test', ...Object.keys(LABS), ...Object.keys(FAKE), 'integration', ...Object.keys(REAL)]
+const ALL_FAKE = Object.keys(FAKE)
+const ALL_REAL = Object.keys(REAL)
+const ALL_APP = [...ALL_FAKE, ...ALL_REAL]
+
+// --- hand maps --------------------------------------------------------------------
+//
+// UI_AREAS narrows a web/src file that the app (web/index.html) reaches. The
+// first matching rule wins; a file in the app that no rule matches selects
+// every suite that loads the app (ALL_APP). The two labs are never listed
+// here: they are selected by their own import graphs.
+//
+// A rule names the suites that drive that area of the UI. Its suites must
+// include at least one that renders the file, so a crash on render is caught.
+
+const VOICE = ['e2e', 'e2e-real', 'e2e-default', 'e2e-e2ee', 'e2e-reconnect', 'e2e-relay']
+const ADMIN = ['e2e-admin', 'e2e-admin-settings']
+
+const UI_AREAS = [
+  // A stylesheet cannot change what the engine or the server does, so only the
+  // suites that look at the page (layout, contrast, sizes, overflow) take it.
+  // test-settings measures the responsive tiers and touch targets of the
+  // whole window; test-join is the join form's own.
+  { re: /^web\/src\/components\/join\.css$/, suites: [...ALL_FAKE, 'test-join', 'test-settings'], why: 'join form stylesheet' },
+  { re: /^web\/src\/components\/settings\.css$/, suites: [...ALL_FAKE, 'test-settings', 'e2e-admin-settings'], why: 'settings stylesheet' },
+  { re: /^web\/src\/components\/admin\/admin\.css$/, suites: ['e2e-admin-settings', 'test-settings', 'theme-ui'], why: 'administration stylesheet' },
+  { re: /^web\/src\/components\/photo\/photo\.css$/, suites: ['photo-viewer', 'theme-ui'], why: 'photo viewer stylesheet' },
+  { re: /^web\/src\/.*\.css$/, suites: [...ALL_FAKE, 'test-settings'], why: 'app stylesheet: the suites that look at the page' },
+
+  // Icon modules are SVG markup and nothing else: like a stylesheet.
+  { re: /^web\/src\/(vista\/icons|components\/(icons|convIcons|settingsIcons))\.tsx$/, suites: [...ALL_FAKE, 'test-settings'], why: 'icons (SVG only): the suites that look at the page' },
+  // Instantiated only with ?fake: the real-server suites load it and never run it.
+  { re: /^web\/src\/contracts\/fakeEngine\.ts$/, suites: ALL_FAKE, why: 'the fake engine' },
+
+  // Feature areas.
+  { re: /^web\/src\/components\/photo\//, suites: ['photo-viewer', 'theme-ui'], why: 'photo viewer' },
+  { re: /^web\/src\/state\/photo\.ts$/, suites: ['photo-viewer', 'theme-ui'], why: 'photo viewer state' },
+  { re: /^web\/src\/components\/admin\//, suites: [...ADMIN, 'e2e-avatar', 'test-settings', 'theme-ui'], why: 'Settings > Administration' },
+  { re: /^web\/src\/components\/(dialogs\/(AvatarUploaderDialog\.tsx|avatarImage\.ts|avatarUpload\.ts)|Avatar\.tsx|avatar\.ts)$/, suites: ['avatar-ui', 'e2e-avatar', 'screenshare-ui', 'classic-ui'], why: 'avatars' },
+  { re: /^web\/src\/components\/dialogs\/(AttachDialog\.tsx|attachModel\.ts)$/, suites: ['screenshare-ui', 'photo-viewer', 'e2e'], why: 'chat attachments' },
+  { re: /^web\/src\/components\/(ChatPanel|FileDrop)\.tsx$/, suites: ['screenshare-ui', 'photo-viewer', 'e2e', 'e2e-relay', 'theme-ui'], why: 'chat panel' },
+  { re: /^web\/src\/components\/dialogs\/(AclEditorDialog|BanListDialog|ChannelEditDialog|RegisteredUsersDialog)\.tsx$/, suites: [...ADMIN, 'e2e-screenshare', 'e2e-e2ee'], why: 'admin dialogs (channels, ACL, bans, users)' },
+  { re: /^web\/src\/components\/dialogs\/(aclOps|channelOps|registryOps|banModel)\.ts$/, suites: [...ADMIN, 'e2e-screenshare', 'e2e-e2ee'], why: 'admin requests' },
+  { re: /^web\/src\/components\/(ScreenViewer|ShareBadge)\.tsx$|^web\/src\/state\/share\.ts$/, suites: ['screenshare-ui', 'e2e-screenshare'], why: 'screen sharing UI' },
+  { re: /^web\/src\/components\/(Classic|EncryptionDetails)\.tsx$/, suites: ['classic-ui', 'e2e-e2ee', 'theme-ui'], why: 'classic badge, encryption details' },
+  { re: /^web\/src\/components\/(UpdateNotice\.tsx)$|^web\/src\/update\//, suites: ['e2e-update', 'test-join'], why: 'self-update' },
+  { re: /^web\/src\/components\/UnsupportedScreen\.tsx$|^web\/src\/compat\//, suites: ['test-unsupported', 'test-join'], why: 'unsupported-browser screen' },
+  { re: /^web\/src\/components\/ConnectionBanner\.tsx$/, suites: ['e2e-reconnect', 'test-status', 'e2e-relay'], why: 'connection banner' },
+  { re: /^web\/src\/components\/(SettingsPage|settingsLayout|settingsIcons)\.tsx$/, suites: ['test-settings', ...ADMIN, 'e2e-avatar', 'theme-ui', 'avatar-ui', 'screenshare-ui'], why: 'Settings page' },
+  { re: /^web\/src\/settings\/theme\.ts$/, suites: ['theme-ui', 'test-settings', 'vista-lab', 'dialogs-lab'], why: 'theme' },
+]
+
+// SERVER_AREAS narrows a Go package (or file) inside cmd/mumble-neo's build to
+// the real-server suites that exercise it. Unlisted packages in the binary
+// select all of them.
+const SERVER_AREAS = [
+  // The offline `mumble-neo admin` subcommand: no suite runs it.
+  { re: /^server\/cmd\/mumble-neo\/admin\.go$/, suites: [], why: 'offline admin subcommand (go-test covers it)' },
+  // The classic Mumble gateway only runs with -mumble-classic, which no
+  // browser suite passes (make e2e-mumble drives it; outside the gate).
+  { re: /^server\/internal\/(mumble|opusnorm)\//, suites: [], why: 'classic Mumble gateway (off unless -mumble-classic)' },
+  // Its wiring: newClassicGateway, and the in-process pipe sessions only the
+  // gateway opens (transport.NewPipe).
+  { re: /^server\/internal\/(app\/classic|transport\/pipe)\.go$/, suites: [], why: 'classic Mumble gateway wiring (off unless -mumble-classic)' },
+  { re: /^server\/internal\/(video|vp9)\//, suites: ['e2e-screenshare'], why: 'screen share relay' },
+]
+
+// --- file classes -----------------------------------------------------------------
+
+// Change any of these and nothing narrower can be trusted: the full gate.
+const GLOBAL = [
+  /^Makefile$/,
+  /^web\/integration\/run\.sh$/,
+  /^web\/integration\/harness\.mjs$/,
+  /^web\/package(-lock)?\.json$/,
+  /^web\/(vite|vitest)\.config\.ts$/,
+  /^web\/tsconfig[^/]*\.json$/,
+  /^web\/build\/uiBuild\.ts$/,
+  /^server\/go\.(mod|sum)$/,
+]
+
+// Nothing in the gate reads these.
+const INERT = [
+  { re: /\.md$/, why: 'documentation' },
+  { re: /^docs\//, why: 'documentation' },
+  { re: /^design\//, why: 'design mocks and prototypes' },
+  { re: /^LICENSE$/, why: 'licence' },
+  { re: /^\.gitignore$|\/\.gitignore$|\.gitkeep$/, why: 'git bookkeeping' },
+  { re: /^\.claude\//, why: 'agent settings' },
+  { re: /^scripts\/affected\.mjs$/, why: 'this selector' },
+  { re: /^scripts\/dev-restart\.sh$/, why: 'make dev' },
+  { re: /^scripts\/(build-[a-z]+-wasm\.sh|deepfilter-wasm\.rs)$/, why: 'WebAssembly rebuild scripts (their output is committed and mapped)' },
+  { re: /^scripts\/mumble-client-e2e\//, why: 'make e2e-mumble (outside the gate)' },
+  { re: /^web\/integration\/(speaker[^/]*|speaker-audio\.mjs)$/, why: 'make e2e-speaker (outside the gate)' },
+  { re: /^web\/(audio|video)-lab\.html$|^web\/src\/(audio|video)\/lab\//, why: 'audio / video lab (outside the gate; web-test typechecks it)', web: true },
+  { re: /^Dockerfile$|^\.dockerignore$|^\.forgejo\//, why: 'CI and the image (make image-test, not the local gate)' },
+]
+
+// --- web import graph ---------------------------------------------------------------
+
+const EXT = ['', '.ts', '.tsx', '.mts', '.js', '.mjs', '.jsx', '.css', '/index.ts', '/index.tsx', '/index.js']
+
+function resolveSpec(from, spec) {
+  spec = spec.split('?')[0]
+  if (!spec || /^(data:|https?:|#|\/\/)/.test(spec)) return null
+  let base
+  if (spec.startsWith('/')) base = path.join(ROOT, 'web', spec) // Vite root
+  else if (spec.startsWith('.')) base = path.join(ROOT, path.dirname(from), spec)
+  else return null // a package: package-lock.json covers it
+  for (const e of EXT) {
+    const p = rel(base + e)
+    if (exists(p)) return p
+  }
+  // A directory (a test reading fixtures out of it): everything under it.
+  try {
+    if (fs.statSync(base).isDirectory()) return rel(base) + '/'
+  } catch {}
+  return null
+}
+
+// Whether a closure holds the file, directly or under a directory it holds.
+function reaches(set, f) {
+  if (set.has(f)) return true
+  for (const d of set) if (d.endsWith('/') && f.startsWith(d)) return true
+  return false
+}
+
+const parseCache = new Map()
+// Edges out of one file: [{ to, glob }].
+function edges(file) {
+  if (parseCache.has(file)) return parseCache.get(file)
+  const out = []
+  let src = ''
+  try {
+    src = fs.readFileSync(path.join(ROOT, file), 'utf8')
+  } catch {}
+  const add = (spec, glob = false) => {
+    const to = resolveSpec(file, spec)
+    if (to) out.push({ to, glob })
+  }
+  const all = (re, glob) => {
+    for (const m of src.matchAll(re)) add(m[1], glob)
+  }
+  if (/\.(html)$/.test(file)) {
+    all(/<script[^>]*\ssrc=["']([^"']+)["']/g)
+    all(/<link[^>]*\shref=["']([^"']+)["']/g)
+  } else if (/\.css$/.test(file)) {
+    all(/@import\s+(?:url\()?\s*["']([^"']+)["']/g)
+    all(/url\(\s*["']?([^"')]+)["']?\s*\)/g)
+  } else if (/\.(m?[jt]sx?|mts)$/.test(file)) {
+    // `import type` / `export type` are erased: they reach nothing at run time
+    // (web-test's typecheck covers them).
+    for (const m of src.matchAll(/\b(import|export)\b(\s+type\b)?[^'"`;]*?\bfrom\s*["']([^"']+)["']/g)) if (!m[2]) add(m[3])
+    all(/\bimport\s*["']([^"']+)["']/g)
+    all(/\bimport\(\s*["']([^"']+)["']\s*\)/g)
+    all(/new\s+URL\(\s*["']([^"']+)["']\s*,\s*import\.meta\.url/g)
+    all(/import\.meta\.glob(?:<[^>]*>)?\(\s*["']([^"']+)["']/g, true)
+  }
+  parseCache.set(file, out)
+  return out
+}
+
+// Every file reachable from the entries. noGlob: leave out import.meta.glob
+// edges (engineFactory's lazy engine/client.ts, which the fake engine never
+// loads).
+function closure(entries, { noGlob = false } = {}) {
+  const seen = new Set()
+  const stack = [...entries]
+  while (stack.length) {
+    const f = stack.pop()
+    if (seen.has(f)) continue
+    seen.add(f)
+    if (f.endsWith('/')) continue
+    for (const e of edges(f)) if (!(noGlob && e.glob)) stack.push(e.to)
+  }
+  return seen
+}
+
+// --- go -------------------------------------------------------------------------------
+
+const MODULE = 'github.com/mumble-neo/server'
+let goInfo
+function go() {
+  if (goInfo) return goInfo
+  const run = (args) => execFileSync('go', args, { cwd: path.join(ROOT, 'server'), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+  const pkgs = run(['list', '-f', '{{.ImportPath}}', './...']).trim().split('\n')
+  const deps = (args) => new Set(run(['list', '-deps', '-test', '-f', '{{.ImportPath}}', ...args]).trim().split('\n').map((s) => s.replace(/ \[.*\]$/, '')))
+  goInfo = {
+    dirs: new Set(pkgs.map((p) => (p === MODULE ? 'server' : 'server/' + p.slice(MODULE.length + 1)))),
+    binary: new Set(run(['list', '-deps', '-f', '{{.ImportPath}}', './cmd/mumble-neo']).trim().split('\n')),
+    integration: deps(['./test/integration/...']),
+  }
+  return goInfo
+}
+// The Go package a server/ file belongs to: its directory, or the nearest
+// enclosing package directory (testdata, embedded assets).
+function goPackage(file) {
+  let d = path.posix.dirname(file)
+  const { dirs } = go()
+  while (d.startsWith('server')) {
+    if (dirs.has(d)) return d === 'server' ? MODULE : MODULE + '/' + d.slice('server/'.length)
+    d = path.posix.dirname(d)
+  }
+  return null
+}
+
+// --- changed files --------------------------------------------------------------------
+
+function git(args) {
+  return execFileSync('git', args, { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+}
+
+// The tables above must name every suite the Makefile's E2E_ALL runs; a suite
+// added there and not here would never be selected. Returns what is missing.
+function untabled() {
+  let mk = ''
+  try {
+    mk = fs.readFileSync(path.join(ROOT, 'Makefile'), 'utf8')
+  } catch {
+    return ['(no Makefile)']
+  }
+  const m = mk.match(/^E2E_ALL\s*:?=((?:.*\\\n)*.*)$/m)
+  if (!m) return ['(no E2E_ALL in the Makefile)']
+  const known = new Set([...Object.values(REAL), ...Object.values(FAKE), ...Object.values(LABS).map((l) => l.driver)])
+  const real = m[1]
+    .replace(/\\\n/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((s) => path.posix.normalize(`web/integration/${s}`))
+  // The lab and fake-engine suites: `LAB_URL=… node <script>` from web/.
+  const labs = [...mk.matchAll(/LAB_URL=.*?\bnode\s+([\w./-]+\.mjs)/g)].map((x) => path.posix.normalize(`web/${x[1]}`))
+  return [...real, ...labs].filter((s) => !known.has(s))
+}
+function changedFiles(opts) {
+  if (opts.files) return opts.files
+  const lines = (s) => s.split('\n').filter(Boolean)
+  if (opts.commit) return lines(git(['diff', '--name-only', '--no-renames', `${opts.commit}^1`, opts.commit]))
+  const set = new Set()
+  let base
+  try {
+    base = git(['merge-base', opts.base, 'HEAD']).trim()
+  } catch {
+    console.error(`affected: cannot find a merge base with ${opts.base}; selecting the full gate`)
+    return null
+  }
+  for (const f of lines(git(['diff', '--name-only', '--no-renames', base, 'HEAD']))) set.add(f)
+  for (const f of lines(git(['diff', '--name-only', '--no-renames', 'HEAD']))) set.add(f)
+  for (const f of lines(git(['ls-files', '--others', '--exclude-standard']))) set.add(f)
+  return [...set].sort()
+}
+
+// --- selection -----------------------------------------------------------------------
+
+function select(files) {
+  const picked = new Map() // target -> [reasons]
+  const why = (targets, reason) => {
+    for (const t of targets) {
+      if (!picked.has(t)) picked.set(t, [])
+      if (!picked.get(t).includes(reason)) picked.get(t).push(reason)
+    }
+  }
+  const perFile = []
+  if (files === null) {
+    why(GATE, 'no merge base: full gate')
+    return { picked, perFile }
+  }
+
+  // The graphs, built once.
+  const appFake = closure(['web/index.html'], { noGlob: true })
+  const appReal = closure(['web/index.html'])
+  // What the web unit tests load or read (fixtures under server/ included).
+  const unitTests = ['web/src', 'web/build']
+    .flatMap((d) => fs.readdirSync(path.join(ROOT, d), { recursive: true }).map((f) => `${d}/${f.split(path.sep).join('/')}`))
+    .filter((f) => /\.test\.tsx?$/.test(f))
+  const unit = closure(unitTests)
+  const labGraph = Object.fromEntries(Object.entries(LABS).map(([t, l]) => [t, closure([l.page])]))
+  const drivers = {}
+  for (const [t, l] of Object.entries(LABS)) drivers[t] = closure([l.driver])
+  for (const [t, d] of Object.entries({ ...FAKE, ...REAL })) drivers[t] = closure([d])
+
+  for (const f of files) {
+    const out = []
+    const note = (targets, reason) => {
+      why(targets, `${f}: ${reason}`)
+      out.push([targets, reason])
+    }
+
+    if (GLOBAL.some((re) => re.test(f))) {
+      note(GATE, 'build / harness file: full gate')
+    } else if (/^proto\//.test(f)) {
+      note(GATE, 'protocol: proto-check and the full gate')
+    } else if (f.startsWith('server/')) {
+      if (reaches(unit, f)) note(['web-test'], 'read by a web unit test')
+      serverFile(f, note)
+    } else if (f.startsWith('web/')) {
+      webFile(f, note, { appFake, appReal, labGraph, drivers, unit })
+    } else {
+      const inert = INERT.find((r) => r.re.test(f))
+      if (inert) note([], inert.why)
+      else note(GATE, 'no rule claims this file: full gate')
+    }
+    perFile.push([f, out])
+  }
+  return { picked, perFile }
+}
+
+function serverFile(f, note) {
+  const inert = INERT.find((r) => r.re.test(f))
+  if (inert) return note([], inert.why)
+  try {
+    go()
+  } catch (e) {
+    return note(GATE, `go list failed (${String(e.stderr || e.message).trim().split('\n')[0]}): full gate`)
+  }
+  const pkg = goPackage(f)
+  if (!pkg) return note(GATE, 'server file outside any Go package: full gate')
+  const { binary, integration } = go()
+  const short = pkg.slice(MODULE.length + 1) || '.'
+  // go test's cache re-runs exactly the packages whose inputs changed.
+  note(['go-test'], `Go package ${short}`)
+  if (pkg === `${MODULE}/test/integration`) return note(['integration'], 'the integration suite itself')
+  // A _test.go file or a testdata fixture only reaches its own package's tests.
+  const testOnly = /_test\.go$/.test(f) || /\/testdata\//.test(f)
+  if (testOnly) return
+  if (integration.has(pkg)) note(['integration'], `${short} is in the integration suite's build`)
+  if (!binary.has(pkg)) return
+  // In the server binary: the browser suites that run it.
+  const area = SERVER_AREAS.find((r) => r.re.test(f))
+  if (area) {
+    if (area.suites.length) note(area.suites, area.why)
+    else note([], area.why)
+    return
+  }
+  note(ALL_REAL, `${short} is in server/bin/mumble-neo`)
+}
+
+function webFile(f, note, g) {
+  if (f === 'web/src/net/proto/gen/neo/v1/neo_pb.ts') {
+    // Generated from the proto; proto-check guards it.
+    note(['proto-check'], 'generated protocol code')
+  }
+  const inert = INERT.find((r) => r.re.test(f))
+  if (inert) {
+    note(inert.web ? ['web-test'] : [], inert.why)
+    return
+  }
+  // Suite drivers and their helpers.
+  const ownDriver = Object.entries(g.drivers).filter(([, set]) => set.has(f)).map(([t]) => t)
+  if (ownDriver.length) note(ownDriver, 'suite script or its helper')
+
+  // A declaration file types its .mjs for the typecheck: the .mjs's suites.
+  if (/\.d\.mts$/.test(f)) {
+    const js = f.replace(/\.d\.mts$/, '.mjs')
+    const suites = Object.entries(g.drivers).filter(([, set]) => set.has(js)).map(([t]) => t)
+    note(['web-test', ...suites], `types ${js}`)
+    return
+  }
+  const isUnit = /\.test\.[mc]?[jt]sx?$/.test(f) || /^web\/src\/.*\/testdata\//.test(f)
+  const inSrc = /^web\/(src|vendor|build)\//.test(f) || /^web\/[^/]+\.html$/.test(f)
+  // tsc and vitest never look at a stylesheet.
+  if (inSrc && !/\.css$/.test(f)) note(['web-test'], isUnit ? 'unit test' : 'typecheck and unit tests')
+  else if (reaches(g.unit, f)) note(['web-test'], 'read by a web unit test')
+  if (isUnit) return
+
+  for (const [t, set] of Object.entries(g.labGraph)) if (set.has(f)) note([t], `in ${LABS[t].page}'s import graph`)
+
+  if (g.appFake.has(f) || g.appReal.has(f)) {
+    const engineOnly = !g.appFake.has(f)
+    const area = UI_AREAS.find((r) => r.re.test(f))
+    if (engineOnly) {
+      // Only the real engine (engine/client.ts, its worker, worklets) loads it.
+      if (/^web\/src\/video\//.test(f)) note(['e2e-screenshare'], 'real engine: video')
+      else note(ALL_REAL, 'real engine (not loaded by the fake-engine suites)')
+    } else if (area) {
+      note(area.suites, area.why)
+    } else {
+      note(ALL_APP, 'in the app (web/index.html), no narrower rule')
+    }
+    return
+  }
+  if (ownDriver.length || Object.values(g.labGraph).some((s) => s.has(f))) return
+  if (inSrc) {
+    if (!exists(f)) note([], 'deleted (its importers are in the diff; typecheck proves none is left)')
+    else note([], 'reached by no page and no suite')
+    return
+  }
+  note(GATE, 'no rule claims this file: full gate')
+}
+
+// --- main -----------------------------------------------------------------------------
+
+function parseOpts(argv) {
+  const o = { base: process.env.BASE || 'origin/main', mode: 'run', keepGoing: false }
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]
+    if (a === '--base') o.base = argv[++i]
+    else if (a === '--commit') o.commit = argv[++i]
+    else if (a === '--files') o.files = argv.splice(i + 1)
+    else if (a === '--dry-run' || a === '-n') o.mode = 'dry'
+    else if (a === '--list') o.mode = 'list'
+    else if (a === '--prereqs') o.mode = 'prereqs'
+    else if (a === '--json') o.mode = 'json'
+    else if (a === '--full') o.full = true
+    else if (a === '--graph') o.graph = argv[++i]
+    else if (a === '-k' || a === '--keep-going') o.keepGoing = true
+    else if (a === '-h' || a === '--help') {
+      const head = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n')
+      console.log(head.slice(1, head.findIndex((l) => l.startsWith('import'))).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'))
+      process.exit(0)
+    } else {
+      console.error(`affected: unknown argument ${a} (try --help)`)
+      process.exit(2)
+    }
+  }
+  return o
+}
+
+const opts = parseOpts(process.argv.slice(2))
+if (opts.graph) {
+  // Debugging: the files one page or suite reaches.
+  const g = opts.graph
+  const set =
+    g === 'app' ? closure(['web/index.html'], { noGlob: true })
+    : g === 'app-real' ? closure(['web/index.html'])
+    : LABS[g] ? closure([LABS[g].page])
+    : FAKE[g] || REAL[g] ? closure([FAKE[g] || REAL[g]])
+    : null
+  if (!set) {
+    console.error(`affected: --graph takes app, app-real, ${Object.keys(LABS).join(', ')} or a suite target`)
+    process.exit(2)
+  }
+  console.log([...set].sort().join('\n'))
+  process.exit(0)
+}
+const missing = untabled()
+if (missing.length) {
+  console.error(`affected: the Makefile runs suites scripts/affected.mjs does not know (${missing.join(' ')}): selecting the full gate; add them to LABS, FAKE or REAL`)
+  opts.full = true
+}
+const files = opts.full ? null : changedFiles(opts)
+const { picked, perFile } = opts.full ? { picked: new Map(GATE.map((t) => [t, ['--full']])), perFile: [] } : select(files)
+const targets = GATE.filter((t) => picked.has(t))
+const prereqs = targets.some((t) => t in REAL) ? ['server'] : []
+
+if (opts.mode === 'list') {
+  if (targets.length) console.log(targets.join('\n'))
+  process.exit(0)
+}
+if (opts.mode === 'prereqs') {
+  if (prereqs.length) console.log(prereqs.join('\n'))
+  process.exit(0)
+}
+if (opts.mode === 'json') {
+  console.log(JSON.stringify({ files, targets, prereqs, skipped: GATE.filter((t) => !picked.has(t)), reasons: Object.fromEntries(picked) }, null, 2))
+  process.exit(0)
+}
+
+const from = opts.files ? '--files' : opts.commit ? `commit ${opts.commit}` : `${opts.base} + working tree`
+console.log(`==> ${files ? files.length : '?'} changed file(s) (${from})`)
+for (const [f, out] of perFile) {
+  for (const [t, reason] of out) console.log(`    ${f}  ->  ${t.length === GATE.length ? 'FULL GATE' : t.length ? t.join(' ') : '(nothing)'}  [${reason}]`)
+}
+console.log(`==> selected ${targets.length} of ${GATE.length}: ${targets.join(' ') || '(none)'}`)
+const skipped = GATE.filter((t) => !picked.has(t))
+if (skipped.length) console.log(`    skipped: ${skipped.join(' ')}`)
+if (opts.mode === 'dry' || !targets.length) process.exit(0)
+
+let status = 0
+const failed = []
+for (const t of [...prereqs, ...targets]) {
+  console.log(`\n=== make ${t}`)
+  const r = spawnSync('make', ['--no-print-directory', t], { cwd: ROOT, stdio: 'inherit' })
+  if (r.status !== 0) {
+    failed.push(t)
+    status ||= r.status ?? 1
+    if (!opts.keepGoing || prereqs.includes(t)) break
+  }
+}
+console.log(failed.length ? `\ntest-changed: FAILED: ${failed.join(' ')}` : `\ntest-changed: ${targets.length} target(s) passed`)
+process.exit(status)

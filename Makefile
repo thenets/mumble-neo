@@ -135,6 +135,16 @@ test: ## go vet + Go unit tests (without the integration suite) + web-test
 	cd server && $(GO) vet ./... && $(GO) test $$($(GO) list ./... | grep -v /test/integration)
 	$(MAKE) web-test
 
+.PHONY: go-test test-changed
+go-test: ## go vet + Go unit tests (the Go half of `make test`; cached packages are not re-run)
+	cd server && $(GO) vet ./... && $(GO) test $$($(GO) list ./... | grep -v /test/integration)
+
+# What test-changed compares with: the merge base of BASE and HEAD, plus the
+# working tree (staged, unstaged, untracked).
+BASE ?= origin/main
+test-changed: ## Only the checks that cover what changed since BASE (origin/main) and in the working tree (DRY_RUN=1: list them; KEEP_GOING=1)
+	@node scripts/affected.mjs --base $(BASE) $(if $(DRY_RUN),--dry-run) $(if $(KEEP_GOING),--keep-going)
+
 test-race: ## Every Go test, integration suite included, under the race detector
 	cd server && CGO_ENABLED=1 $(GO) test -race ./...
 
