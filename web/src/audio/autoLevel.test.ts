@@ -3,6 +3,7 @@ import {
   applyGain,
   AutoLevel,
   framePeakDb,
+  GAIN_MAX_DB,
   GAIN_UP_DB_PER_S,
   LIMIT_CEILING,
   TARGET_DB,
@@ -62,25 +63,24 @@ describe('AutoLevel: quiet speech', () => {
     const a = new AutoLevel(0)
     // Room tone after RNNoise: the floor. (Louder, and the -50 dBFS noise ceiling would stop the gain first.)
     feed(a, 2 * FPS, -70, 0.02)
-    const states = feed(a, 15 * FPS, speech(-42), 0.9)
+    const states = feed(a, 15 * FPS, speech(-31), 0.9)
     // Nothing moves for the first second of speech (the attempt itself takes ~160 ms to register).
     const firstRaise = states.findIndex((s) => s.gainDb > 0)
     expect(firstRaise).toBeGreaterThanOrEqual(FPS)
     for (let i = 1; i < states.length; i++) {
       expect(states[i]!.gainDb - states[i - 1]!.gainDb).toBeLessThanOrEqual(GAIN_UP_DB_PER_S / FPS + 1e-9)
     }
-    // 15 s is plenty to cover ~20 dB at 3 dB/s: speech ends up within the band around the target.
+    // 15 s is plenty to cover ~10 dB at 3 dB/s: speech ends up within the band around the target.
     const last = states.at(-1)!
     expect(last.speechDb!).toBeGreaterThan(TARGET_DB - TARGET_BAND_DB)
     expect(last.speechDb!).toBeLessThanOrEqual(TARGET_DB)
   })
 
-  it('below the meter floor: a near-silent room lets a quiet talker reach the target (up to +24 dB)', () => {
+  it('below the meter floor: a near-silent room does not hold a quiet talker back (up to the +12 dB cap)', () => {
     const a = new AutoLevel(0)
     feed(a, 2 * FPS, -110, 0.01) // digital near-silence after RNNoise
     feed(a, 20 * FPS, speech(-46), 0.9)
-    expect(a.gainDb).toBeCloseTo(24, 6)
-    expect(a.state().speechDb!).toBeGreaterThan(TARGET_DB - TARGET_BAND_DB)
+    expect(a.gainDb).toBeCloseTo(GAIN_MAX_DB, 6)
   })
 
   it('never boosts the room past -50 dBFS', () => {
@@ -117,7 +117,7 @@ describe('AutoLevel: clipping', () => {
   it('cuts the gain by 3 dB at once, in any state', () => {
     const a = new AutoLevel(10)
     a.analyse(-70, 0.01, -70)
-    const s = a.analyse(-20, 0.0, -0.5) // a peak at -0.5 dBFS, before gain: no speech involved
+    const s = a.analyse(-30, 0.0, -0.5) // a peak at -0.5 dBFS, before gain: no speech involved
     expect(s.gainDb).toBe(7)
     expect(new AutoLevel(0).analyse(-30, null, -40, true).gainDb).toBe(-3)
   })
@@ -200,5 +200,40 @@ describe('applyGain', () => {
     const pcm = new Float32Array([0.5, -0.95])
     applyGain(pcm, 0)
     expect([...pcm]).toEqual([0.5, Math.fround(-0.95)])
+  })
+})
+
+// Reported: after someone stayed quiet for a while the gain had crept up, and
+// the next thing they said came out extremely loud. Faint murmurs and breaths
+// in the pause must not count as speech, the boost has a low cap, and loud
+// speech after a boost loses the boost at once.
+describe('AutoLevel: a long quiet stretch does not build up boost', () => {
+  for (const ms of [60, 240, 400]) {
+    it(`60 s of quiet with a ${ms} ms murmur every second keeps the gain`, () => {
+      const a = new AutoLevel(0)
+      feed(a, 3 * FPS, speech(-20), 0.9)
+      const before = a.gainDb
+      const n = ms / 20
+      for (let s = 0; s < 60; s++) {
+        feed(a, FPS - n, -62, 0.1)
+        feed(a, n, speech(-48), 0.75)
+      }
+      expect(a.gainDb).toBeLessThanOrEqual(before + 0.5)
+    })
+  }
+
+  it('the boost is capped at 12 dB, however quiet the speech', () => {
+    const a = new AutoLevel(0)
+    for (let s = 0; s < 30; s++) {
+      feed(a, 40, speech(-60), 0.9)
+      feed(a, 10, -100, 0.05)
+    }
+    expect(a.gainDb).toBeLessThanOrEqual(12)
+  })
+
+  it('loud speech after a boost has the boost taken away on its first frame', () => {
+    const a = new AutoLevel(12)
+    const st = a.analyse(-8, 0.9, -8 + CREST)
+    expect(-8 + st.gainDb).toBeLessThanOrEqual(-8)
   })
 })

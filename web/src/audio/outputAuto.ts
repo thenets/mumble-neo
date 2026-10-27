@@ -9,19 +9,21 @@
 // PlaybackLevel then brings each person's speech to the same loudness, so a
 // quiet mic and a hot one play at about the same volume. It follows the same
 // rule as the capture side (autoLevel.ts): the gain moves only on speech,
-// never because someone is quiet or silent, and is never raised so far that
-// their residual noise would come up over NOISE_CEILING_DB.
+// never because someone is quiet or silent; it is raised only on continuous
+// speech (murmurs and breaths in a pause do not count), never past
+// OUT_GAIN_MAX_DB nor so far that their residual noise would come up over
+// NOISE_CEILING_DB, and speech that comes in hot loses any boost at once.
 //
 // Uses only globals common to the DOM and WebWorker libs.
 
-import { ANALYSIS_FLOOR_DB, analysisDb, applyGain, NOISE_CEILING_DB, NOISE_P, VOICED_P } from './autoLevel'
+import { ANALYSIS_FLOOR_DB, analysisDb, applyGain, HOT_DB, NOISE_CEILING_DB, NOISE_P, SUSTAIN_MIN, SUSTAIN_WINDOW, VOICED_P } from './autoLevel'
 import { Denoiser } from './denoise'
 import { GATE_FRAME_MS } from './gate'
 
 /** Speech RMS every voice is brought to, dBFS (the capture side's TARGET_DB). */
 export const OUT_TARGET_DB = -20
 export const OUT_GAIN_MIN_DB = -12
-export const OUT_GAIN_MAX_DB = 18
+export const OUT_GAIN_MAX_DB = 12
 export const OUT_GAIN_UP_DB_PER_S = 8
 export const OUT_GAIN_DOWN_DB_PER_S = 12
 /** The gain starts correcting once it is this far from where it should be, and then goes all the way. */
@@ -56,6 +58,8 @@ export class PlaybackLevel {
   private speech: number | null = null
   private voicedFrames = 0
   private correcting = false
+  /** Recent frames' voiced flags, newest last (continuous speech: SUSTAIN_MIN of SUSTAIN_WINDOW). */
+  private recent: boolean[] = []
 
   get gainDb(): number {
     return this.gain
@@ -72,7 +76,18 @@ export class PlaybackLevel {
     if (noisy && db > ANALYSIS_FLOOR_DB) {
       this.noise = db < this.noise || this.noise === OUT_NOISE_START_DB ? db : this.noise + OUT_NOISE_RISE_DB_PER_S * PER_FRAME_S
     }
+    this.recent.push(voiced)
+    if (this.recent.length > SUSTAIN_WINDOW) this.recent.shift()
+    // Speech that comes in hot after a boost loses the boost at once.
+    if (this.gain > 0 && db + this.gain > OUT_TARGET_DB + HOT_DB) {
+      this.gain = Math.max(0, OUT_TARGET_DB + HOT_DB - db)
+      this.correcting = false
+    }
     if (!voiced) return this.gain
+    // Only continuous speech is measured: a pause's murmurs and breaths would
+    // make the voice look quiet. A louder burst still counts (it lowers).
+    const sustained = this.recent.filter(Boolean).length >= SUSTAIN_MIN
+    if (!sustained && (this.speech === null || db <= this.speech)) return this.gain
 
     this.voicedFrames++
     if (this.speech === null) this.speech = db
@@ -83,6 +98,7 @@ export class PlaybackLevel {
     const ceiling = Math.max(OUT_GAIN_MIN_DB, NOISE_CEILING_DB - this.noise)
     const want = clamp(OUT_TARGET_DB - this.speech, OUT_GAIN_MIN_DB, Math.min(OUT_GAIN_MAX_DB, ceiling))
     const d = want - this.gain
+    if (d > 0 && !sustained) return this.gain
     if (Math.abs(d) > OUT_SETTLE_DB) this.correcting = true
     if (this.correcting) {
       this.gain = d > 0 ? Math.min(want, this.gain + OUT_GAIN_UP_DB_PER_S * PER_FRAME_S) : Math.max(want, this.gain - OUT_GAIN_DOWN_DB_PER_S * PER_FRAME_S)

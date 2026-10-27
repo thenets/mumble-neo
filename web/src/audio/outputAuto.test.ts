@@ -27,9 +27,9 @@ describe('PlaybackLevel', () => {
   it('brings a quiet voice and a loud voice to the same level', () => {
     const quiet = new PlaybackLevel()
     const loud = new PlaybackLevel()
-    const gq = feed(quiet, 250, -34, 0.9) // 5 s of speech
+    const gq = feed(quiet, 250, -30, 0.9) // 5 s of speech
     const gl = feed(loud, 250, -10, 0.9)
-    expect(Math.abs(-34 + gq - OUT_TARGET_DB)).toBeLessThanOrEqual(OUT_SETTLE_DB)
+    expect(Math.abs(-30 + gq - OUT_TARGET_DB)).toBeLessThanOrEqual(OUT_SETTLE_DB)
     expect(Math.abs(-10 + gl - OUT_TARGET_DB)).toBeLessThanOrEqual(OUT_SETTLE_DB)
   })
 
@@ -49,9 +49,9 @@ describe('PlaybackLevel', () => {
 
   it('does not raise a noisy voice so far that its noise comes up', () => {
     const l = new PlaybackLevel()
-    for (let i = 0; i < 300; i++) {
-      l.analyse(-40, 0.9)
-      l.analyse(-45, 0.1) // a noise floor 5 dB under the speech
+    for (let s = 0; s < 20; s++) {
+      feed(l, 40, -40, 0.9)
+      feed(l, 10, -45, 0.1) // a noise floor 5 dB under the speech
     }
     // NOISE_CEILING_DB (-50) - (-45) = -5 dB at most, though the speech wants +20.
     expect(l.gainDb).toBeLessThanOrEqual(-5)
@@ -59,11 +59,11 @@ describe('PlaybackLevel', () => {
 
   it('without a speech probability, levels by energy over the noise floor', () => {
     const l = new PlaybackLevel()
-    for (let i = 0; i < 300; i++) {
-      l.analyse(-75, null)
-      l.analyse(-35, null)
+    for (let s = 0; s < 20; s++) {
+      feed(l, 10, -75, null)
+      feed(l, 40, -30, null)
     }
-    expect(Math.abs(-35 + l.gainDb - OUT_TARGET_DB)).toBeLessThanOrEqual(OUT_SETTLE_DB)
+    expect(Math.abs(-30 + l.gainDb - OUT_TARGET_DB)).toBeLessThanOrEqual(OUT_SETTLE_DB)
   })
 })
 
@@ -119,11 +119,51 @@ describe('SpeakerCleaner', () => {
     const c = new SpeakerCleaner({ denoise: false, load: async () => (loads++, { process: () => 1, destroy: () => {} }) })
     await Promise.resolve()
     // Without a speech probability the energy rule needs some quiet between words to find the floor.
-    for (let i = 0; i < 300; i++) {
-      c.process(new Float32Array(960))
-      c.process(tone(0.03))
+    for (let s = 0; s < 20; s++) {
+      for (let i = 0; i < 10; i++) c.process(new Float32Array(960))
+      for (let i = 0; i < 40; i++) c.process(tone(0.03))
     }
     expect(loads).toBe(0)
     expect(c.gainDb).toBeGreaterThan(10)
+  })
+})
+
+// Reported: after someone stayed quiet for a while their voice had been
+// boosted more and more, and the next thing they said came out extremely
+// loud. Only continuous speech moves the gain up, the boost has a low cap,
+// and loud speech after a boost loses the boost at once.
+describe('PlaybackLevel: a long quiet stretch does not build up boost', () => {
+  for (const ms of [60, 240, 400]) {
+    it(`60 s of quiet with a ${ms} ms murmur every second keeps the gain`, () => {
+      const l = new PlaybackLevel()
+      feed(l, 150, -20, 0.9)
+      const before = l.gainDb
+      const n = ms / 20
+      for (let s = 0; s < 60; s++) {
+        feed(l, 50 - n, -62, 0.1)
+        feed(l, n, -48, 0.75)
+      }
+      expect(l.gainDb).toBeLessThanOrEqual(before + 0.5)
+    })
+  }
+
+  it('the boost is capped at 12 dB, however quiet the voice', () => {
+    expect(OUT_GAIN_MAX_DB).toBeLessThanOrEqual(12)
+    const l = new PlaybackLevel()
+    for (let s = 0; s < 30; s++) {
+      feed(l, 40, -60, 0.9)
+      feed(l, 10, -100, 0.05)
+    }
+    expect(l.gainDb).toBeLessThanOrEqual(12)
+  })
+
+  it('loud speech after a boost has the boost taken away on its first frame', () => {
+    const l = new PlaybackLevel()
+    for (let s = 0; s < 10; s++) {
+      feed(l, 40, -32, 0.9)
+      feed(l, 10, -100, 0.05)
+    }
+    expect(l.gainDb).toBeGreaterThan(6)
+    expect(-8 + l.analyse(-8, 0.9)).toBeLessThanOrEqual(-8)
   })
 })

@@ -4,10 +4,12 @@
 // keeps a noise floor, a speech level, the input gain and the gate threshold.
 //
 // The rule it is built around: gain is never raised because the input is
-// quiet. It goes up only while the user is speaking (an "attempt": most of
-// the last quarter second voiced) and that speech has been measured, for at
-// least a second, to be clearly below the target. Silence and steady noise
-// hold the gain where it is; clipping cuts it in any state.
+// quiet. It goes up only while the user is speaking continuously (SUSTAIN:
+// nearly all of the last half second voiced, so murmurs and breaths in a
+// pause do not count) and that speech has been measured, for at least a
+// second, to be clearly below the target; and never past GAIN_MAX_DB.
+// Silence and steady noise hold the gain where it is; clipping cuts it in any
+// state, and speech that comes in hot takes any boost away at once (HOT_DB).
 //
 // Pure: no DOM, no worker or worklet globals, like gate.ts.
 
@@ -32,6 +34,12 @@ export const ATTEMPT_MIN = 8
 /** Without RNNoise: ENERGY_MIN of the last ENERGY_WINDOW frames above the margin (~300 ms). */
 export const ENERGY_WINDOW = 15
 export const ENERGY_MIN = 12
+/**
+ * Continuous speech: SUSTAIN_MIN of the last SUSTAIN_WINDOW frames voiced
+ * (~460 of 500 ms). Only that raises the gain or lowers the speech level.
+ */
+export const SUSTAIN_WINDOW = 25
+export const SUSTAIN_MIN = 23
 
 /** The noise floor follows a quieter room at once and a louder one at this rate. */
 export const NOISE_RISE_DB_PER_S = 1
@@ -44,7 +52,9 @@ export const TARGET_DB = -20
 export const TARGET_BAND_DB = 4
 export const TARGET_SETTLE_DB = 1
 export const GAIN_MIN_DB = -12
-export const GAIN_MAX_DB = 24
+export const GAIN_MAX_DB = 12
+/** A frame this far over the target after a boost loses the boost (down to 0 dB, not below) at once. */
+export const HOT_DB = 6
 export const GAIN_UP_DB_PER_S = 3
 export const GAIN_DOWN_DB_PER_S = 6
 /** Gain is raised only after this much voiced speech has been measured. */
@@ -117,6 +127,8 @@ export class AutoLevel {
   private history: boolean[] = []
   /** Recent frame levels (energy mode's variance check). */
   private levels: number[] = []
+  /** Recent frames' voiced flags, newest last (continuous speech). */
+  private sustain: boolean[] = []
   private last: AutoLevelState
 
   constructor(startGainDb = 0) {
@@ -135,6 +147,7 @@ export class AutoLevel {
     this.correcting = 0
     this.history = []
     this.levels = []
+    this.sustain = []
     this.last = this.snapshot(false, false)
   }
 
@@ -168,29 +181,38 @@ export class AutoLevel {
       this.noise = db < this.noise ? db : Math.min(db, this.noise + NOISE_RISE_DB_PER_S * PER_FRAME_S)
     }
 
-    // Speech level and peak.
+    // Speech level and peak. A short burst may pull the level up (it is
+    // loud: the gain should come down), but only continuous speech pulls it
+    // down, so a pause's murmurs never make the voice look quiet.
+    this.push(this.sustain, voiced, SUSTAIN_WINDOW)
+    const sustained = count(this.sustain) >= SUSTAIN_MIN
     this.peak = Math.max(peakDb, this.peak - PEAK_DECAY_DB_PER_S * PER_FRAME_S)
     if (attempt && voiced) {
-      this.speech = this.speech === null ? db : this.speech + SPEECH_ALPHA * (db - this.speech)
       this.voicedMs += GATE_FRAME_MS
+      if (sustained || this.speech === null || db > this.speech) this.speech = this.speech === null ? db : this.speech + SPEECH_ALPHA * (db - this.speech)
     }
 
     // Gain.
     this.clipCooldownMs = Math.max(0, this.clipCooldownMs - GATE_FRAME_MS)
+    if (this.gain > 0 && db + this.gain > TARGET_DB + HOT_DB) {
+      this.gain = Math.max(0, TARGET_DB + HOT_DB - db)
+      this.correcting = 0
+    }
     if ((clip || peakDb + this.gain >= CLIP_PEAK_DB) && this.clipCooldownMs === 0) {
       this.gain = Math.max(GAIN_MIN_DB, this.gain - CLIP_CUT_DB)
       this.clipCooldownMs = CLIP_COOLDOWN_MS
       this.correcting = 0
     } else if (attempt && voiced && this.speech !== null) {
-      this.steer(this.speech + this.gain)
+      this.steer(this.speech + this.gain, sustained)
     }
     return (this.last = this.snapshot(voiced, attempt))
   }
 
   /** Move the gain toward the target while speech is measured; holds otherwise. */
-  private steer(level: number): void {
+  private steer(level: number, sustained: boolean): void {
+    if (this.correcting === 1 && !sustained) return
     if (this.correcting === 0) {
-      if (level < TARGET_DB - TARGET_BAND_DB && this.voicedMs >= MEASURE_MS) this.correcting = 1
+      if (level < TARGET_DB - TARGET_BAND_DB && this.voicedMs >= MEASURE_MS && sustained) this.correcting = 1
       else if (level > TARGET_DB + TARGET_BAND_DB) this.correcting = -1
     }
     if (this.correcting === 1) {
