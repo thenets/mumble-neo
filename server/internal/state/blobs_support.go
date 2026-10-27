@@ -88,7 +88,7 @@ func (a *Actor) referencedBlobs() map[model.Hash]struct{} {
 }
 
 // PruneBlobs deletes blobs that nothing references (online users, channels,
-// registered users) and that were not stored or fetched for -blob-gc-age. The
+// registered users, guests' remembered avatars) and that were not stored or fetched for -blob-gc-age. The
 // live references are read on the actor; the store work runs on the caller's
 // goroutine. A blob uploaded concurrently is fresh and therefore kept.
 func PruneBlobs(ctx context.Context, a *Actor, st store.Store, now time.Time) (int, error) {
@@ -116,6 +116,13 @@ func PruneBlobs(ctx context.Context, a *Actor, st store.Store, now time.Time) (i
 				refs[h] = struct{}{}
 			}
 		}
+	}
+	guests, err := st.GuestAvatars(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("list guest avatars: %w", err)
+	}
+	for _, h := range guests {
+		refs[h] = struct{}{}
 	}
 	chans, err := st.Channels(ctx)
 	if err != nil {

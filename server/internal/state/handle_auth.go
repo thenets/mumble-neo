@@ -176,6 +176,15 @@ func (a *Actor) admit(j *Join) JoinResult {
 		extra:         map[string]any{},
 		channel:       a.defaultChannel(),
 	}
+	if !registered {
+		ctx, cancel := a.storeCtx()
+		if h, err := a.opts.Store.GuestAvatar(ctx, fp); err == nil {
+			c.avatarHash = h
+		} else {
+			a.log.Warn("state: load guest avatar", "err", err)
+		}
+		cancel()
+	}
 	if registered {
 		c.userID = adm.User.ID
 		c.comment, c.commentHash, c.avatarHash = adm.User.Comment, adm.User.CommentHash, adm.User.AvatarHash

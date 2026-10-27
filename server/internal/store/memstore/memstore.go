@@ -32,6 +32,7 @@ type Store struct {
 	bans     []model.Ban
 	blobs    map[model.Hash]memBlob
 	classic  map[string][]byte
+	guests   map[model.Fingerprint]model.Hash
 }
 
 type memBlob struct {
@@ -95,6 +96,51 @@ func (s *Store) ClassicIdentity(_ context.Context, certHash string, fresh []byte
 	}
 	s.classic[certHash] = slices.Clone(fresh)
 	return slices.Clone(fresh), nil
+}
+
+// GuestAvatar implements store.Store.
+func (s *Store) GuestAvatar(_ context.Context, fp model.Fingerprint) (model.Hash, error) {
+	if err := s.lock(); err != nil {
+		return model.Hash{}, err
+	}
+	defer s.mu.Unlock()
+	return s.guests[store.NormFingerprint(fp)], nil
+}
+
+// SetGuestAvatar implements store.Store.
+func (s *Store) SetGuestAvatar(_ context.Context, fp model.Fingerprint, h model.Hash) error {
+	if err := s.lock(); err != nil {
+		return err
+	}
+	defer s.mu.Unlock()
+	fp = store.NormFingerprint(fp)
+	if h.IsZero() {
+		delete(s.guests, fp)
+		return nil
+	}
+	if s.guests == nil {
+		s.guests = map[model.Fingerprint]model.Hash{}
+	}
+	s.guests[fp] = h
+	return nil
+}
+
+// GuestAvatars implements store.Store.
+func (s *Store) GuestAvatars(_ context.Context) ([]model.Hash, error) {
+	if err := s.lock(); err != nil {
+		return nil, err
+	}
+	defer s.mu.Unlock()
+	seen := map[model.Hash]bool{}
+	var out []model.Hash
+	for _, h := range s.guests {
+		if !seen[h] {
+			seen[h] = true
+			out = append(out, h)
+		}
+	}
+	slices.SortFunc(out, func(a, b model.Hash) int { return bytes.Compare(a[:], b[:]) })
+	return out, nil
 }
 
 // GetMeta implements store.Store.

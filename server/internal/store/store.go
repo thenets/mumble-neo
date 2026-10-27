@@ -71,6 +71,13 @@ type Store interface {
 	// two connections with one certificate end up with the same key.
 	ClassicIdentity(ctx context.Context, certHash string, fresh []byte) ([]byte, error)
 
+	// GuestAvatar returns the avatar remembered for a guest's key (zero
+	// when none); SetGuestAvatar remembers one, a zero hash forgets it.
+	// GuestAvatars lists every remembered avatar (for garbage collection).
+	GuestAvatar(ctx context.Context, fp model.Fingerprint) (model.Hash, error)
+	SetGuestAvatar(ctx context.Context, fp model.Fingerprint, h model.Hash) error
+	GuestAvatars(ctx context.Context) ([]model.Hash, error)
+
 	// Channels returns every persisted channel, root included, ordered by id.
 	Channels(ctx context.Context) ([]model.Channel, error)
 	// PutChannel inserts or replaces a channel (Temporary must be false).

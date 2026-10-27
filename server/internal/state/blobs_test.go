@@ -251,3 +251,47 @@ func TestPruneBlobs(t *testing.T) {
 		t.Fatal("orphan kept")
 	}
 }
+
+// A guest (unregistered key) keeps their avatar across sessions: it is
+// stored by key fingerprint, given back on the next join with that key (and
+// to no other key), cleared by a reset, and kept by blob garbage collection.
+func TestGuestAvatarPersistsAcrossSessions(t *testing.T) {
+	h := newHarness(t, nil)
+	_, g := h.join("guest", withFP(fpOf("guest")))
+	if res := h.upload(g, pb.BlobPurpose_BLOB_PURPOSE_AVATAR, 0, "image/png", pngBytes); res.Code != pb.Code_CODE_OK {
+		t.Fatalf("avatar upload: %v", res)
+	}
+	want := model.Hash(sha256.Sum256(pngBytes))
+	h.leave(g)
+
+	_, g = h.join("guest", withFP(fpOf("guest")))
+	if g.avatarHash != want {
+		t.Fatalf("guest avatar lost on rejoin: %x", g.avatarHash)
+	}
+	_, other := h.join("other", withFP(fpOf("other")))
+	if !other.avatarHash.IsZero() {
+		t.Fatal("another key got the guest's avatar")
+	}
+
+	// Kept by garbage collection while the guest is away.
+	h.leave(g)
+	ctx, cancel := contextWithCancel()
+	stopped := make(chan struct{})
+	go func() { _ = h.a.Run(ctx); close(stopped) }()
+	if _, err := PruneBlobs(ctxT(t), h.a, h.st, time.Now().Add(h.cfg.BlobGCAge+24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	<-stopped
+	if _, err := h.st.GetBlob(ctxT(t), want); err != nil {
+		t.Fatalf("an away guest's avatar was pruned: %v", err)
+	}
+
+	// A reset is remembered too.
+	_, g = h.join("guest", withFP(fpOf("guest")))
+	h.mustOK(g, &pb.UserStateChange{ResetAvatar: proto.Bool(true)})
+	h.leave(g)
+	if _, g = h.join("guest", withFP(fpOf("guest"))); !g.avatarHash.IsZero() {
+		t.Fatal("reset avatar came back")
+	}
+}

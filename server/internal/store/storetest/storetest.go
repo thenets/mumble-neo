@@ -59,6 +59,7 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 	t.Run("Meta", func(t *testing.T) { testMeta(t, fresh(t)) })
 	t.Run("Config", func(t *testing.T) { testConfig(t, fresh(t)) })
 	t.Run("ClassicIdentity", func(t *testing.T) { testClassicIdentity(t, fresh(t)) })
+	t.Run("GuestAvatars", func(t *testing.T) { testGuestAvatars(t, fresh(t)) })
 	t.Run("Channels", func(t *testing.T) { testChannels(t, fresh(t)) })
 	t.Run("Links", func(t *testing.T) { testLinks(t, fresh(t)) })
 	t.Run("ChannelsCascade", func(t *testing.T) { testChannelsCascade(t, fresh(t)) })
@@ -74,6 +75,33 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 	t.Run("Blobs", func(t *testing.T) { testBlobs(t, fresh(t)) })
 	t.Run("Concurrent", func(t *testing.T) { testConcurrent(t, fresh(t)) })
 	t.Run("Closed", func(t *testing.T) { testClosed(t, open(t)) })
+}
+
+func testGuestAvatars(t *testing.T, s store.Store) {
+	if h, err := s.GuestAvatar(bg, "aa"); err != nil || !h.IsZero() {
+		t.Fatalf("unknown guest = %x, %v", h, err)
+	}
+	must(t, s.SetGuestAvatar(bg, "AA", hash(1)))
+	must(t, s.SetGuestAvatar(bg, "bb", hash(1)))
+	must(t, s.SetGuestAvatar(bg, "cc", hash(2)))
+	if h, err := s.GuestAvatar(bg, "aa"); err != nil || h != hash(1) {
+		t.Fatalf("guest aa (fingerprint case-insensitive) = %x, %v", h, err)
+	}
+	must(t, s.SetGuestAvatar(bg, "aa", hash(3)))
+	if h, _ := s.GuestAvatar(bg, "aa"); h != hash(3) {
+		t.Fatalf("replaced avatar = %x", h)
+	}
+	if hs, err := s.GuestAvatars(bg); err != nil || !reflect.DeepEqual(hs, []model.Hash{hash(1), hash(2), hash(3)}) {
+		t.Fatalf("all = %x, %v", hs, err)
+	}
+	must(t, s.SetGuestAvatar(bg, "aa", model.Hash{}))
+	must(t, s.SetGuestAvatar(bg, "zz", model.Hash{}))
+	if h, _ := s.GuestAvatar(bg, "aa"); !h.IsZero() {
+		t.Fatalf("cleared avatar = %x", h)
+	}
+	if hs, _ := s.GuestAvatars(bg); len(hs) != 2 {
+		t.Fatalf("after clear = %x", hs)
+	}
 }
 
 func testFreshSeed(t *testing.T, s store.Store) {
@@ -1020,6 +1048,7 @@ func RunReopen(t *testing.T, open func(t *testing.T, dir string) store.Store) {
 	must(t, s.PutBlob(bg, model.Blob{Hash: hash(5), Mime: "image/png", Data: []byte("png"), Created: t0}))
 	must(t, s.SetConfigValue(bg, "server-name", "neo"))
 	must(t, s.SetMeta(bg, store.MetaAdminTokenHash, "abc"))
+	must(t, s.SetGuestAvatar(bg, "fg", hash(6)))
 	must(t, s.Close())
 
 	s = open(t, dir)
@@ -1032,6 +1061,9 @@ func RunReopen(t *testing.T, open func(t *testing.T, dir string) store.Store) {
 	}
 	if v, _ := s.GetMeta(bg, store.MetaAdminTokenHash); v != "abc" {
 		t.Fatalf("admin token hash = %q", v)
+	}
+	if h, _ := s.GuestAvatar(bg, "fg"); h != hash(6) {
+		t.Fatalf("guest avatar after reopen = %x", h)
 	}
 	chs, _ := s.Channels(bg)
 	if want := append([]model.Channel{store.DefaultRoot()}, chans...); !reflect.DeepEqual(chs, want) {

@@ -604,14 +604,17 @@ func (a *Actor) textAsBlob(text string) (model.Hash, error) {
 	return a.putBlob([]byte(text), "text/markdown")
 }
 
-// storeUser persists a registered client's comment / avatar (no-op for
-// unregistered users).
+// storeUser persists a registered client's comment / avatar; a guest's
+// avatar is remembered by key fingerprint (handle_auth gives it back).
 func (a *Actor) storeUser(c *client) {
-	if c.userID == model.NoUser {
-		return
-	}
 	ctx, cancel := a.storeCtx()
 	defer cancel()
+	if c.userID == model.NoUser {
+		if err := a.opts.Store.SetGuestAvatar(ctx, c.fingerprint, c.avatarHash); err != nil {
+			a.log.Warn("state: store guest avatar", "err", err)
+		}
+		return
+	}
 	u, err := a.opts.Store.User(ctx, c.userID)
 	if err != nil {
 		a.log.Warn("state: load user", "user", c.userID, "err", err)

@@ -394,6 +394,56 @@ func (s *Store) ClassicIdentity(ctx context.Context, certHash string, fresh []by
 	return key, s.mapErr(err)
 }
 
+// GuestAvatar implements store.Store.
+func (s *Store) GuestAvatar(ctx context.Context, fp model.Fingerprint) (model.Hash, error) {
+	r, err := s.reader()
+	if err != nil {
+		return model.Hash{}, err
+	}
+	var h []byte
+	err = r.QueryRowContext(ctx, `SELECT avatar_hash FROM guest_avatars WHERE fingerprint=?`, string(store.NormFingerprint(fp))).Scan(&h)
+	if errors.Is(err, sql.ErrNoRows) {
+		return model.Hash{}, nil
+	}
+	return toHash(h), s.mapErr(err)
+}
+
+// SetGuestAvatar implements store.Store.
+func (s *Store) SetGuestAvatar(ctx context.Context, fp model.Fingerprint, h model.Hash) error {
+	fps := string(store.NormFingerprint(fp))
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		if h.IsZero() {
+			_, err := tx.ExecContext(ctx, `DELETE FROM guest_avatars WHERE fingerprint=?`, fps)
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO guest_avatars(fingerprint, avatar_hash, updated) VALUES(?, ?, ?)
+			ON CONFLICT(fingerprint) DO UPDATE SET avatar_hash=excluded.avatar_hash, updated=excluded.updated`, fps, h[:], time.Now().UnixNano())
+		return err
+	})
+}
+
+// GuestAvatars implements store.Store.
+func (s *Store) GuestAvatars(ctx context.Context) ([]model.Hash, error) {
+	r, err := s.reader()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.QueryContext(ctx, `SELECT DISTINCT avatar_hash FROM guest_avatars ORDER BY avatar_hash`)
+	if err != nil {
+		return nil, s.mapErr(err)
+	}
+	defer rows.Close()
+	var out []model.Hash
+	for rows.Next() {
+		var h []byte
+		if err := rows.Scan(&h); err != nil {
+			return nil, err
+		}
+		out = append(out, toHash(h))
+	}
+	return out, s.mapErr(rows.Err())
+}
+
 // ConfigValues implements store.Store.
 func (s *Store) ConfigValues(ctx context.Context) (map[string]string, error) {
 	r, err := s.reader()
