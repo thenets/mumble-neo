@@ -1,6 +1,7 @@
 package state
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -13,7 +14,7 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// capable advertises screen-share-v1 in Hello.
+// capable advertises screen-share-v2 in Hello.
 func capable() joinOpt {
 	return func(j *Join) { j.Hello.Capabilities = []string{"other", wire.CapScreenShare} }
 }
@@ -89,7 +90,9 @@ func TestScreenShareStart(t *testing.T) {
 
 	id := startShare(h, alice)
 	info := lastShare(bobConn.since(mark), alice.session)
-	want := &pb.ScreenShareInfo{ShareId: id, Codec: "vp09.00.10.08", Width: 1280, Height: 720, Framerate: 30, HasAudio: true, AudioChannels: 2}
+	// No layers in the Start: one layer of the coded size at max_bitrate.
+	want := &pb.ScreenShareInfo{ShareId: id, Codec: "vp09.00.10.08", Width: 1280, Height: 720, Framerate: 30, HasAudio: true, AudioChannels: 2,
+		Layers: []*pb.ScreenShareLayer{{Width: 1280, Height: 720, Bitrate: h.a.cfg.MaxVideoBandwidth}}, TemporalLayers: 1}
 	if !proto.Equal(info, want) {
 		t.Fatalf("broadcast screen_share %v, want %v", info, want)
 	}
@@ -153,6 +156,19 @@ func TestScreenShareStartValidation(t *testing.T) {
 		{"fps over max", mod(func(m *pb.ScreenShareStart) { m.Framerate = 31 })},
 		{"three channels", mod(func(m *pb.ScreenShareStart) { m.AudioChannels = 3 })},
 		{"audio without channels", mod(func(m *pb.ScreenShareStart) { m.AudioChannels = 0 })},
+		{"four temporal layers", mod(func(m *pb.ScreenShareStart) { m.TemporalLayers = 4 })},
+		{"three layers", mod(func(m *pb.ScreenShareStart) { m.Layers = layers(1280, 720, 640, 360, 320, 180) })},
+		{"layer 0 not the coded size", mod(func(m *pb.ScreenShareStart) { m.Layers = layers(1270, 720) })},
+		{"layer 1 as wide", mod(func(m *pb.ScreenShareStart) { m.Layers = layers(1280, 720, 1280, 360) })},
+		{"layer 1 as tall", mod(func(m *pb.ScreenShareStart) { m.Layers = layers(1280, 720, 640, 720) })},
+		{"layer 1 odd", mod(func(m *pb.ScreenShareStart) { m.Layers = layers(1280, 720, 641, 360) })},
+		{"layer 1 tiny", mod(func(m *pb.ScreenShareStart) { m.Layers = layers(1280, 720, 14, 14) })},
+		{"zero bitrate", mod(func(m *pb.ScreenShareStart) { m.Layers = layers(1280, 720, 640, 360); m.Layers[1].Bitrate = 0 })},
+		{"over max_bitrate", mod(func(m *pb.ScreenShareStart) {
+			m.Layers = layers(1280, 720, 640, 360)
+			m.Layers[0].Bitrate = h.a.cfg.MaxVideoBandwidth
+		})},
+		{"transcoded from the client", mod(func(m *pb.ScreenShareStart) { m.Layers = layers(1280, 720); m.Layers[0].Transcoded = true })},
 	} {
 		if code := aclCode(h, alice, tc.m); code != pb.Code_CODE_INVALID_ARGUMENT {
 			t.Errorf("%s: %v", tc.name, code)
@@ -166,11 +182,14 @@ func TestScreenShareStartValidation(t *testing.T) {
 		m.CodedWidth, m.CodedHeight, m.Framerate, m.HasAudio, m.AudioChannels = 1920, 1080, 30, false, 0
 	}))
 
-	// Capability gating: every request.
-	for _, body := range []proto.Message{startMsg(), &pb.ScreenShareStop{}, &pb.ScreenShareUpdate{},
-		&pb.ScreenShareWatch{Session: uint32(alice.session), Watch: true}} {
-		if code := aclCode(h, plain, body); code != pb.Code_CODE_INVALID_ARGUMENT {
-			t.Errorf("%T without capability: %v", body, code)
+	// Capability gating: every request; screen-share-v1 is retired.
+	_, v1 := h.join("v1", func(j *Join) { j.Hello.Capabilities = []string{"screen-share-v1"} })
+	for _, c := range []*client{plain, v1} {
+		for _, body := range []proto.Message{startMsg(), &pb.ScreenShareStop{}, &pb.ScreenShareUpdate{},
+			&pb.ScreenShareWatch{Session: uint32(alice.session), Watch: true}} {
+			if code := aclCode(h, c, body); code != pb.Code_CODE_INVALID_ARGUMENT {
+				t.Errorf("%s: %T without capability: %v", c.name, body, code)
+			}
 		}
 	}
 
@@ -178,6 +197,66 @@ func TestScreenShareStartValidation(t *testing.T) {
 	_, a2 := off.join("alice", capable())
 	if code := aclCode(off, a2, startMsg()); code != pb.Code_CODE_UNIMPLEMENTED {
 		t.Fatalf("-screen-share=false: %v", code)
+	}
+}
+
+// layers builds ScreenShareStart.layers from sizes, each at 100 kbit/s.
+func layers(sizes ...uint32) []*pb.ScreenShareLayer {
+	var out []*pb.ScreenShareLayer
+	for i := 0; i+1 < len(sizes); i += 2 {
+		out = append(out, &pb.ScreenShareLayer{Width: sizes[i], Height: sizes[i+1], Bitrate: 100_000})
+	}
+	return out
+}
+
+// TestScreenShareLayers: client layers and temporal layers pass through to
+// ScreenShareInfo and the relay; with transcoding on, the transcoded layer
+// is appended (the smallest client layer fitted into 640x360).
+func TestScreenShareLayers(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		transcode bool
+		layers    []*pb.ScreenShareLayer
+		coded     [2]uint32
+		want      []*pb.ScreenShareLayer
+	}{
+		{"two layers", false, layers(1920, 1080, 1280, 720), [2]uint32{1920, 1080}, layers(1920, 1080, 1280, 720)},
+		{"two layers transcoded", true, layers(1920, 1080, 1280, 720), [2]uint32{1920, 1080},
+			append(layers(1920, 1080, 1280, 720), &pb.ScreenShareLayer{Width: 640, Height: 360, Bitrate: 250_000, Transcoded: true})},
+		{"small layer kept", true, layers(320, 180), [2]uint32{320, 180},
+			append(layers(320, 180), &pb.ScreenShareLayer{Width: 320, Height: 180, Bitrate: 250_000, Transcoded: true})},
+		{"odd aspect", true, layers(1000, 600), [2]uint32{1000, 600},
+			append(layers(1000, 600), &pb.ScreenShareLayer{Width: 600, Height: 360, Bitrate: 250_000, Transcoded: true})},
+		{"tall", true, layers(1080, 1920), [2]uint32{1080, 1920},
+			append(layers(1080, 1920), &pb.ScreenShareLayer{Width: 202, Height: 360, Bitrate: 250_000, Transcoded: true})},
+		{"thin", true, layers(1920, 16), [2]uint32{1920, 16},
+			append(layers(1920, 16), &pb.ScreenShareLayer{Width: 640, Height: 16, Bitrate: 250_000, Transcoded: true})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, relay := shareHarness(t, func(c *config.Config) { c.MaxVideoWidth, c.MaxVideoHeight = 1920, 1920 })
+			h.a.opts.Transcode = tc.transcode
+			_, alice := h.join("alice", capable())
+			bobConn, _ := h.join("bob", capable())
+			m := startMsg()
+			m.CodedWidth, m.CodedHeight, m.Layers, m.TemporalLayers = tc.coded[0], tc.coded[1], tc.layers, 3
+			mark := bobConn.mark()
+			id := aclOK(h, alice, m).GetScreenShareStarted().GetShareId()
+			info := lastShare(bobConn.since(mark), alice.session)
+			if info.GetTemporalLayers() != 3 || len(info.GetLayers()) != len(tc.want) {
+				t.Fatalf("info %v", info)
+			}
+			for i := range tc.want {
+				if !proto.Equal(info.Layers[i], tc.want[i]) {
+					t.Fatalf("layer %d: %v, want %v", i, info.Layers[i], tc.want[i])
+				}
+			}
+			if got := h.a.serverConfig().GetScreenShare().GetTranscode(); got != tc.transcode {
+				t.Fatalf("ServerConfig transcode %v", got)
+			}
+			if _, _, ok := relay.Snapshot().Viewers(id); !ok {
+				t.Fatal("share not in the relay")
+			}
+		})
 	}
 }
 
@@ -234,6 +313,43 @@ func TestScreenShareChannelCap(t *testing.T) {
 	// Another channel has its own cap.
 	h.mustOK(c, &pb.UserStateChange{ChannelId: proto.Uint32(uint32(other))})
 	startShare(h, c)
+}
+
+// TestScreenShareKeyframePerLayer: KeyframeRequests carry the layer and are
+// coalesced per share and layer; a watch asks for the smallest client layer.
+func TestScreenShareKeyframePerLayer(t *testing.T) {
+	h, _ := shareHarness(t, nil)
+	aliceConn, alice := h.join("alice", capable())
+	_, bob := h.join("bob", capable())
+	m := startMsg()
+	m.Layers = layers(1280, 720, 640, 360)
+	id := aclOK(h, alice, m).GetScreenShareStarted().GetShareId()
+	reqs := func(mark int) []string {
+		var out []string
+		for _, m := range aliceConn.since(mark) {
+			if kr := m.GetKeyframeRequest(); kr != nil {
+				if kr.ShareId != id {
+					t.Fatalf("request for share %d", kr.ShareId)
+				}
+				out = append(out, fmt.Sprint(kr.Layer))
+			}
+		}
+		return out
+	}
+	mark := aliceConn.mark()
+	aclOK(h, bob, &pb.ScreenShareWatch{Session: uint32(alice.session), Watch: true})
+	h.a.handle(&ShareKeyframe{Share: id, Layer: 0}) // another layer: not coalesced with layer 1
+	h.a.handle(&ShareKeyframe{Share: id, Layer: 1}) // within 1 s of the last of layer 1
+	h.a.handle(&ShareKeyframe{Share: id, Layer: 2}) // not a client layer: ignored
+	h.a.afterDrain()
+	if got := reqs(mark); !slices.Equal(got, []string{"1", "0"}) {
+		t.Fatalf("requests %v", got)
+	}
+	h.now = h.now.Add(time.Second)
+	h.a.afterDrain()
+	if got := reqs(mark); !slices.Equal(got, []string{"1", "0", "1"}) {
+		t.Fatalf("after 1 s: %v", got)
+	}
 }
 
 func TestScreenShareWatch(t *testing.T) {

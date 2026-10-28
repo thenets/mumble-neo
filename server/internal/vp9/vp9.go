@@ -2,11 +2,11 @@
 // (docs/protocol.md section 9). It never decodes: it parses the superframe
 // index and each frame's uncompressed header with a bounded bit reader and
 // rejects anything that is not a well-formed profile 0, 8-bit 4:2:0 frame of
-// the share's declared size. web/src/video/validate.ts is its TypeScript
-// port; both must agree on every vector in testdata/.
+// the declared size of the stream's layer. web/src/video/validate.ts is its
+// TypeScript port; both must agree on every vector in testdata/.
 //
 // The parser is stateless: it does not track the decoder's reference slots.
-// It relies on every frame of a share having the declared size, which holds
+// It relies on every frame of a layer having the declared size, which holds
 // for the decoder because every keyframe, intra-only frame and explicitly
 // sized inter frame is checked against it; an inter frame that takes its
 // size from a reference therefore gets the declared size too.
@@ -17,10 +17,15 @@ import (
 	"regexp"
 )
 
-// Config is what a share declared in ScreenShareStart.
+// Config is what a share declared for one layer (ScreenShareStart.layers).
 type Config struct {
-	// Coded frame size; every keyframe must have exactly this size.
+	// Coded frame size of the layer; every keyframe must have exactly this
+	// size.
 	Width, Height int
+	// TemporalLayers is the share's temporal layer count: a frame's T flag
+	// must be below it (0 and 1 both mean none: T must be 0). ParseFrame
+	// ignores it; GOP.Check enforces it.
+	TemporalLayers int
 }
 
 // Info describes a frame that passed validation.
@@ -160,31 +165,38 @@ var (
 	// ErrUnexpectedKeyframe: a later frame on the stream is marked K or is a
 	// keyframe; a new keyframe needs a new stream.
 	ErrUnexpectedKeyframe = errors.New("vp9: keyframe inside a GOP")
+	// ErrTemporalLayer: the frame's T flag is not below the share's
+	// temporal layer count, or is not 0 on a keyframe.
+	ErrTemporalLayer = errors.New("vp9: temporal layer id out of range")
 )
 
-// GOP enforces the rules of one video stream (one GOP). The zero value is
-// ready; use one per stream. Once a frame fails, the stream is dead: every
-// later Check returns that first error again.
+// GOP enforces the rules of one video stream (one GOP of one layer). The
+// zero value is ready; use one per stream. Once a frame fails, the stream is
+// dead: every later Check returns that first error again.
 type GOP struct {
 	frames int
 	err    error
 }
 
 // Check validates the next frame on the stream. markedKey is the frame's K
-// flag; it must agree with the frame itself.
-func (g *GOP) Check(markedKey bool, b []byte, cfg Config) (Info, error) {
+// flag, which must agree with the frame itself; temporal is its T flag,
+// which must be below cfg.TemporalLayers (0 when that is 0 or 1) and 0 on
+// the keyframe. The checks run in this order, the first failure being the
+// one reported: the frame itself (ErrInvalid), the K rules (ErrNotKeyframe,
+// ErrUnexpectedKeyframe), then T (ErrTemporalLayer).
+func (g *GOP) Check(markedKey bool, temporal uint8, b []byte, cfg Config) (Info, error) {
 	if g.err != nil {
 		return Info{}, g.err
 	}
 	info, err := ParseFrame(b, cfg)
 	switch {
 	case err != nil:
-	case g.frames == 0:
-		if !markedKey || !info.Keyframe {
-			err = ErrNotKeyframe
-		}
-	case markedKey || info.Keyframe:
+	case g.frames == 0 && (!markedKey || !info.Keyframe):
+		err = ErrNotKeyframe
+	case g.frames > 0 && (markedKey || info.Keyframe):
 		err = ErrUnexpectedKeyframe
+	case int(temporal) >= max(cfg.TemporalLayers, 1) || (g.frames == 0 && temporal != 0):
+		err = ErrTemporalLayer
 	}
 	if err != nil {
 		g.err = err

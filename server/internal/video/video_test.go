@@ -6,7 +6,11 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
+	"os"
+	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,29 +23,49 @@ import (
 
 var errCancelled = errors.New("fake: stream reset")
 
-// fakeStream is a 0x14 stream. While gate is closed (blocked), writes wait,
-// as a write to a viewer whose flow control window is exhausted does.
+// fakeStream is a 0x14 stream. While blocked, writes wait, as a write to a
+// viewer whose flow control window is exhausted does; with a rate (bits/s)
+// each write takes len*8/rate (virtual time inside synctest).
 type fakeStream struct {
 	mu      sync.Mutex
 	cond    *sync.Cond
 	buf     bytes.Buffer
 	blocked bool
-	reset   uint32 // 0 = not reset
+	rate    *atomic.Uint64 // math.Float64bits; 0 = unlimited
+	reset   uint32         // 0 = not reset
 	fin     bool
+	cancel  chan struct{}
 }
 
-func newFakeStream(blocked bool) *fakeStream {
-	s := &fakeStream{blocked: blocked}
+func newFakeStream(blocked bool, rate *atomic.Uint64) *fakeStream {
+	s := &fakeStream{blocked: blocked, rate: rate, cancel: make(chan struct{})}
 	s.cond = sync.NewCond(&s.mu)
 	return s
 }
 
 func (s *fakeStream) Write(p []byte) (int, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	for s.blocked && s.reset == 0 {
 		s.cond.Wait()
 	}
+	if s.reset != 0 {
+		s.mu.Unlock()
+		return 0, errCancelled
+	}
+	s.mu.Unlock()
+	if s.rate != nil {
+		if r := math.Float64frombits(s.rate.Load()); r > 0 {
+			t := time.NewTimer(time.Duration(float64(len(p)) * 8 / r * float64(time.Second)))
+			select {
+			case <-t.C:
+			case <-s.cancel:
+				t.Stop()
+				return 0, errCancelled
+			}
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.reset != 0 {
 		return 0, errCancelled
 	}
@@ -59,19 +83,13 @@ func (s *fakeStream) CancelWrite(c transport.StreamErrorCode) {
 	s.mu.Lock()
 	if s.reset == 0 {
 		s.reset = uint32(c)
+		close(s.cancel)
 	}
 	s.cond.Broadcast()
 	s.mu.Unlock()
 }
 
 func (s *fakeStream) SetWriteDeadline(time.Time) error { return nil }
-
-func (s *fakeStream) unblock() {
-	s.mu.Lock()
-	s.blocked = false
-	s.cond.Broadcast()
-	s.mu.Unlock()
-}
 
 func (s *fakeStream) state() (reset uint32, fin bool) {
 	s.mu.Lock()
@@ -80,7 +98,7 @@ func (s *fakeStream) state() (reset uint32, fin bool) {
 }
 
 // parse decodes what was written: header and frames.
-func (s *fakeStream) parse(t *testing.T) (wire.VideoHeader, []wire.VideoFrame) {
+func (s *fakeStream) parse(t testing.TB) (wire.VideoHeader, []wire.VideoFrame) {
 	t.Helper()
 	s.mu.Lock()
 	b := append([]byte(nil), s.buf.Bytes()...)
@@ -111,6 +129,7 @@ type fakeSink struct {
 	mu      sync.Mutex
 	streams []*fakeStream
 	block   bool // new streams start blocked
+	rate    atomic.Uint64
 	dgrams  [][]byte
 	fb      [][]byte
 	maxDg   int
@@ -118,8 +137,11 @@ type fakeSink struct {
 }
 
 func newFakeSink() *fakeSink {
-	return &fakeSink{maxDg: wire.MaxVoiceDatagram, opened: make(chan struct{}, 64)}
+	return &fakeSink{maxDg: wire.MaxVoiceDatagram, opened: make(chan struct{}, 1024)}
 }
+
+// setRate sets the bits/s every stream of the sink takes (0: unlimited).
+func (k *fakeSink) setRate(bps float64) { k.rate.Store(math.Float64bits(bps)) }
 
 func (k *fakeSink) SendDatagram(b []byte) error {
 	k.mu.Lock()
@@ -139,10 +161,13 @@ func (k *fakeSink) MaxDatagramSize() int { return k.maxDg }
 
 func (k *fakeSink) OpenVideoStream() (transport.SendStream, error) {
 	k.mu.Lock()
-	s := newFakeStream(k.block)
+	s := newFakeStream(k.block, &k.rate)
 	k.streams = append(k.streams, s)
 	k.mu.Unlock()
-	k.opened <- struct{}{}
+	select {
+	case k.opened <- struct{}{}:
+	default:
+	}
 	return s, nil
 }
 
@@ -163,17 +188,28 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	}
 }
 
-func testRelay(t *testing.T, queue int) (*Relay, *[]uint32) {
-	r := NewRelay(Options{QueueBytes: queue, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+type ask struct {
+	share uint32
+	layer int
+}
+
+func quietLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+
+func testRelay(t *testing.T, queue int) (*Relay, func() []ask) {
+	r := NewRelay(Options{QueueBytes: queue, Logger: quietLogger()})
 	var mu sync.Mutex
-	asks := &[]uint32{}
-	r.SetHooks(Hooks{Keyframe: func(id uint32) { mu.Lock(); *asks = append(*asks, id); mu.Unlock() }})
+	var asks []ask
+	r.SetHooks(Hooks{Keyframe: func(id uint32, l int) { mu.Lock(); asks = append(asks, ask{id, l}); mu.Unlock() }})
 	t.Cleanup(func() { r.Publish(&Input{}) })
-	return r, asks
+	return r, func() []ask { mu.Lock(); defer mu.Unlock(); return append([]ask(nil), asks...) }
+}
+
+func oneLayer(w, h int) []Layer {
+	return []Layer{{Config: vp9.Config{Width: w, Height: h}, Bitrate: 1_000_000}}
 }
 
 func publishOne(r *Relay, viewers map[model.SessionID]Sink) {
-	s := Share{ID: 7, Sender: 1, Config: vp9.Config{Width: 64, Height: 64}, HasAudio: true}
+	s := Share{ID: 7, Sender: 1, Layers: oneLayer(64, 64), HasAudio: true}
 	for id := model.SessionID(2); id < 10; id++ {
 		if k, ok := viewers[id]; ok {
 			s.Viewers = append(s.Viewers, Viewer{Session: id, Sink: k})
@@ -186,20 +222,33 @@ func frame(key bool, n int, tag byte) wire.VideoFrame {
 	return wire.VideoFrame{Keyframe: key, TS: uint32(tag) * 1000, Data: bytes.Repeat([]byte{tag}, n)}
 }
 
-// relayFrames pushes frames of gop through the share's fan-out.
+// relayFrames pushes frames of layer 0's gop through the share's fan-out.
 func relayFrames(r *Relay, gop uint32, frames ...wire.VideoFrame) {
-	e := r.snap.Load().byID[7]
+	relayLayer(r, 7, 0, gop, frames...)
+}
+
+func relayLayer(r *Relay, share uint32, layer int, gop uint32, frames ...wire.VideoFrame) {
+	e := r.snap.Load().byID[share]
 	for _, f := range frames {
-		e.live.relay(e.fwd, gop, f)
+		e.live.relay(e.fwd, layer, gop, f)
 	}
 }
 
+// fakeUp is a registered 0x04 stream for endGOP.
+type fakeUp struct{ code atomic.Uint32 }
+
+func (*fakeUp) Read([]byte) (int, error)                 { return 0, io.EOF }
+func (u *fakeUp) CancelRead(c transport.StreamErrorCode) { u.code.Store(uint32(c)) }
+func (*fakeUp) SetReadDeadline(time.Time) error          { return nil }
+
 func endGOP(r *Relay, gop uint32, code uint32) {
 	e := r.snap.Load().byID[7]
+	up := &fakeUp{}
 	e.live.mu.Lock()
-	e.live.ups[nil] = struct{}{}
+	e.live.ups[up] = 0
+	e.live.lay[0].open++
 	e.live.mu.Unlock()
-	e.live.endGOP(nil, gop, code)
+	e.live.endGOP(up, 0, gop, code)
 }
 
 func TestForwarderOneStreamPerGOP(t *testing.T) {
@@ -218,7 +267,8 @@ func TestForwarderOneStreamPerGOP(t *testing.T) {
 
 	s := v.all()
 	h, fs := s[0].parse(t)
-	if h != (wire.VideoHeader{Sender: 1, ShareID: 7, GOP: 2}) {
+	// The 0x14 gop is the viewer's own counter, not the sharer's.
+	if h != (wire.VideoHeader{Sender: 1, ShareID: 7, Layer: 0, GOP: 1}) {
 		t.Fatalf("header %+v", h)
 	}
 	if len(fs) != 3 || !fs[0].Keyframe || fs[1].Keyframe || fs[2].TS != 4000 || fs[1].Data[0] != 3 {
@@ -227,7 +277,7 @@ func TestForwarderOneStreamPerGOP(t *testing.T) {
 	if reset, fin := s[0].state(); reset != 0 || !fin {
 		t.Fatalf("GOP 2 stream: reset %#x fin %v", reset, fin)
 	}
-	if h, _ := s[1].parse(t); h.GOP != 3 {
+	if h, _ := s[1].parse(t); h.GOP != 2 {
 		t.Fatalf("second header %+v", h)
 	}
 
@@ -250,9 +300,9 @@ func TestForwarderSlowViewer(t *testing.T) {
 		time.Sleep(5 * time.Millisecond) // frames arrive spaced; the fast viewer keeps up
 	}
 	waitFor(t, "congestion reset", func() bool { reset, _ := slow.all()[0].state(); return reset == wire.VideoResetCongestion })
-	waitFor(t, "keyframe ask", func() bool { return len(*asks) > 0 })
-	if (*asks)[0] != 7 {
-		t.Fatalf("asked for share %d", (*asks)[0])
+	waitFor(t, "keyframe ask", func() bool { return len(asks()) > 0 })
+	if a := asks()[0]; a != (ask{7, 0}) {
+		t.Fatalf("asked for %+v", a)
 	}
 	// Deltas while dropping are discarded, the next keyframe recovers.
 	slow.mu.Lock()
@@ -335,13 +385,49 @@ func TestForwarderStopsWhenUnwatched(t *testing.T) {
 	if reset, _ := b.all()[0].state(); reset != 0 {
 		t.Fatalf("the other viewer's stream was reset %#x", reset)
 	}
+	// Watching again continues the viewer's gop counter.
+	publishOne(r, map[model.SessionID]Sink{2: a, 3: b})
+	relayFrames(r, 2, frame(true, 10, 2))
+	waitFor(t, "a's second stream", func() bool {
+		s := a.all()
+		return len(s) == 2 && len(func() []wire.VideoFrame { _, fs := s[1].parse(t); return fs }()) == 1
+	})
+	if h, _ := a.all()[1].parse(t); h.GOP != 2 {
+		t.Fatalf("rewatch header %+v", h)
+	}
+}
+
+// TestForwarderTemporalFlags: K and T are rebuilt on the viewer's stream.
+func TestForwarderTemporalFlags(t *testing.T) {
+	r, _ := testRelay(t, 1<<20)
+	v := newFakeSink()
+	s := Share{ID: 7, Sender: 1, Layers: []Layer{{Config: vp9.Config{Width: 64, Height: 64, TemporalLayers: 3}, Bitrate: 1_000_000}},
+		Viewers: []Viewer{{Session: 2, Sink: v}}}
+	r.Publish(&Input{MaxBitrate: 1_000_000, MaxFrameBytes: 1 << 20, Shares: []Share{s}})
+	fs := []wire.VideoFrame{frame(true, 10, 1)}
+	for i, tid := range []uint8{2, 1, 2, 0} {
+		f := frame(false, 10, byte(2+i))
+		f.Temporal = tid
+		fs = append(fs, f)
+	}
+	relayFrames(r, 1, fs...)
+	waitFor(t, "frames", func() bool {
+		st := v.all()
+		return len(st) == 1 && len(func() []wire.VideoFrame { _, got := st[0].parse(t); return got }()) == 5
+	})
+	_, got := v.all()[0].parse(t)
+	for i, f := range got {
+		if f.Keyframe != fs[i].Keyframe || f.Temporal != fs[i].Temporal {
+			t.Fatalf("frame %d: K %v T %d, want K %v T %d", i, f.Keyframe, f.Temporal, fs[i].Keyframe, fs[i].Temporal)
+		}
+	}
 }
 
 func TestStrikes(t *testing.T) {
 	r := NewRelay(Options{})
 	var out []uint32
 	r.SetHooks(Hooks{StruckOut: func(id uint32) { out = append(out, id) }})
-	s := newShare(r, 5, 1, 1_000_000, 128_000, 1<<20)
+	s := newShare(r, 5, 1, oneLayer(64, 64), 1_000_000, 128_000, 1<<20)
 	now := time.Now()
 	s.strike(now)
 	s.strike(now.Add(5 * time.Second))
@@ -353,6 +439,116 @@ func TestStrikes(t *testing.T) {
 	s.strike(now.Add(13 * time.Second))
 	if len(out) != 1 || out[0] != 5 {
 		t.Fatalf("strike-outs %v", out)
+	}
+}
+
+// TestOpenGOPPerLayer: each client layer has its own GOP sequence and its
+// own bound of open 0x04 streams; a layer that is not a client layer is
+// invalid.
+func TestOpenGOPPerLayer(t *testing.T) {
+	r := NewRelay(Options{Logger: quietLogger(), Transcode: func(vp9.Config, vp9.Config, int, int, func(wire.VideoFrame)) (Transcoder, error) {
+		return nil, errors.New("unused")
+	}})
+	layers := []Layer{
+		{Config: vp9.Config{Width: 640, Height: 360}, Bitrate: 1},
+		{Config: vp9.Config{Width: 320, Height: 180}, Bitrate: 1},
+		{Config: vp9.Config{Width: 320, Height: 180}, Bitrate: 1, Transcoded: true},
+	}
+	s := newShare(r, 5, 1, layers, 1_000_000, 0, 1<<20)
+	if s.clientLayers != 2 || s.tcIndex != 2 {
+		t.Fatalf("client layers %d, transcoded index %d", s.clientLayers, s.tcIndex)
+	}
+	type res struct{ invalid, refused, closed bool }
+	open := func(layer int, gop uint32) res {
+		i, rf, c := s.openGOP(layer, gop, &fakeUp{})
+		return res{i, rf, c}
+	}
+	for _, tc := range []struct {
+		layer int
+		gop   uint32
+		want  res
+	}{
+		{0, 5, res{}},
+		{1, 1, res{}},              // its own sequence
+		{1, 1, res{invalid: true}}, // not increasing
+		{0, 6, res{}},
+		{0, 7, res{refused: true}}, // two open on layer 0 already
+		{1, 2, res{}},
+		{2, 1, res{invalid: true}}, // the transcoded layer is the server's
+		{3, 1, res{invalid: true}},
+	} {
+		if got := open(tc.layer, tc.gop); got != tc.want {
+			t.Errorf("layer %d gop %d: %+v, want %+v", tc.layer, tc.gop, got, tc.want)
+		}
+	}
+	// Without a factory a listed transcoded layer is dropped.
+	s = newShare(NewRelay(Options{}), 6, 1, layers, 1_000_000, 0, 1<<20)
+	if s.tcIndex != -1 || len(s.layers) != 2 {
+		t.Fatalf("no factory: tc %d, %d layers", s.tcIndex, len(s.layers))
+	}
+}
+
+func vector(t testing.TB, name string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("../vp9/testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// upStream is a 0x04 stream with its bytes behind it.
+type upStream struct {
+	*bytes.Reader
+	code atomic.Uint32
+}
+
+func (u *upStream) CancelRead(c transport.StreamErrorCode) { u.code.Store(uint32(c)) }
+func (*upStream) SetReadDeadline(time.Time) error          { return nil }
+
+// TestServeUpTemporal: ServeUp checks T against the share's temporal layer
+// count and validates against the layer's own size.
+func TestServeUpTemporal(t *testing.T) {
+	r, _ := testRelay(t, 1<<20)
+	v := newFakeSink()
+	cfg := vp9.Config{Width: 320, Height: 180, TemporalLayers: 2}
+	s := Share{ID: 7, Sender: 1, Layers: []Layer{
+		{Config: vp9.Config{Width: 640, Height: 360, TemporalLayers: 2}, Bitrate: 1_000_000},
+		{Config: cfg, Bitrate: 300_000},
+	}, Viewers: []Viewer{{Session: 2, Sink: v}}}
+	r.Publish(&Input{MaxBitrate: 4_000_000, MaxFrameBytes: 1 << 20, Shares: []Share{s}})
+	up := func(layer uint8, gop uint32, frames ...wire.VideoFrame) *upStream {
+		b := wire.AppendVideoUpHeader(nil, wire.VideoHeader{ShareID: 7, Layer: layer, GOP: gop})
+		for _, f := range frames {
+			b = wire.AppendVideoFrame(b, f)
+		}
+		u := &upStream{Reader: bytes.NewReader(b)}
+		r.ServeUp(1, u)
+		return u
+	}
+	key := wire.VideoFrame{Keyframe: true, Data: vector(t, "real/s320-00.bin")}
+	d1 := wire.VideoFrame{Temporal: 1, TS: 33333, Data: vector(t, "real/s320-01.bin")}
+	if u := up(1, 1, key, d1); u.code.Load() != 0 {
+		t.Fatalf("valid GOP reset %#x", u.code.Load())
+	}
+	waitFor(t, "relayed", func() bool {
+		st := v.all()
+		return len(st) == 1 && len(func() []wire.VideoFrame { _, fs := st[0].parse(t); return fs }()) == 2
+	})
+	if h, fs := v.all()[0].parse(t); h.Layer != 1 || fs[1].Temporal != 1 {
+		t.Fatalf("header %+v, T %d", h, fs[1].Temporal)
+	}
+	d2 := d1
+	d2.Temporal = 2
+	if u := up(1, 2, key, d2); u.code.Load() != wire.VideoResetInvalid {
+		t.Fatalf("T 2 of 2: reset %#x", u.code.Load())
+	}
+	// A 320x180 keyframe on the 640x360 layer.
+	if u := up(0, 1, key); u.code.Load() != wire.VideoResetInvalid {
+		t.Fatalf("wrong size for layer 0: reset %#x", u.code.Load())
+	}
+	if st := r.Stats(); st.Invalid != 2 {
+		t.Fatalf("stats %+v", st)
 	}
 }
 
@@ -396,14 +592,14 @@ func TestShareAudio(t *testing.T) {
 
 	// Audio off: dropped.
 	r.Publish(&Input{MaxBitrate: 1_000_000, MaxAudioBitrate: 128_000, MaxFrameBytes: 1 << 20,
-		Shares: []Share{{ID: 7, Sender: 1, Config: vp9.Config{Width: 64, Height: 64}, Viewers: []Viewer{{Session: 2, Sink: v}}}}})
+		Shares: []Share{{ID: 7, Sender: 1, Layers: oneLayer(64, 64), Viewers: []Viewer{{Session: 2, Sink: v}}}}})
 	if err := r.RouteShareAudio(1, body); !errors.Is(err, ErrAudioOff) {
 		t.Fatalf("audio off: %v", err)
 	}
 
 	// The bucket: 16 kbit/s holds 1000 bytes over 500 ms.
 	r.Publish(&Input{MaxBitrate: 1_000_000, MaxAudioBitrate: 16_000, MaxFrameBytes: 1 << 20,
-		Shares: []Share{{ID: 8, Sender: 1, HasAudio: true, Config: vp9.Config{Width: 64, Height: 64}}}})
+		Shares: []Share{{ID: 8, Sender: 1, HasAudio: true, Layers: oneLayer(64, 64)}}})
 	big := (&wire.ShareAudio{Body: append([]byte{0xf8}, make([]byte, 400)...)}).AppendClient(nil)
 	var refused int
 	for i := 0; i < 5; i++ {
@@ -419,7 +615,7 @@ func TestShareAudio(t *testing.T) {
 func TestVideoBucketFitsLargestFrame(t *testing.T) {
 	r := NewRelay(Options{})
 	// 1 Mbit/s holds 125 kB in a second; a 1 MiB frame must still pass once.
-	s := newShare(r, 5, 1, 1_000_000, 128_000, 1<<20)
+	s := newShare(r, 5, 1, oneLayer(64, 64), 1_000_000, 128_000, 1<<20)
 	now := time.Now()
 	if !s.video.Allow(1<<20+wire.VideoFrameHeaderMax, now) {
 		t.Fatal("the largest allowed frame does not fit the bucket")
@@ -427,8 +623,54 @@ func TestVideoBucketFitsLargestFrame(t *testing.T) {
 	if s.video.Allow(1000, now) {
 		t.Fatal("bucket not drained")
 	}
-	s = newShare(r, 6, 1, 4_000_000, 128_000, 16<<10)
+	s = newShare(r, 6, 1, oneLayer(64, 64), 4_000_000, 128_000, 16<<10)
 	if s.video.Allow(600_000, now) {
 		t.Fatal("small frames: burst above one second")
+	}
+}
+
+func TestEstimator(t *testing.T) {
+	var e estimator
+	// Small idle writes measure nothing.
+	for range 100 {
+		e.add(500, time.Millisecond, false, 16<<10)
+	}
+	if e.est != 0 {
+		t.Fatalf("idle writes gave %v", e.est)
+	}
+	// Backlogged writes at 2 Mbit/s: 2500 bytes per 10 ms.
+	for range 20 {
+		e.add(2500, 10*time.Millisecond, true, 16<<10)
+	}
+	if e.est < 1.9e6 || e.est > 2.1e6 {
+		t.Fatalf("estimate %v, want ~2e6", e.est)
+	}
+	// A large write measures on its own (after an idle one ended the busy
+	// period).
+	e.add(100, time.Millisecond, false, 16<<10)
+	e.add(64<<10, 0, false, 16<<10)
+	if e.est < 1e9 {
+		t.Fatalf("instant large write: %v", e.est)
+	}
+}
+
+func TestNeed(t *testing.T) {
+	l := &Layer{Config: vp9.Config{TemporalLayers: 3}, Bitrate: 1000}
+	if need(l, 0) != 500 || need(l, 1) != 700 || need(l, 2) != 1000 || topTemporal(l) != 2 {
+		t.Fatalf("L1T3 needs %v %v %v", need(l, 0), need(l, 1), need(l, 2))
+	}
+	l.Config.TemporalLayers = 0
+	if need(l, 0) != 1000 || topTemporal(l) != 0 {
+		t.Fatal("no temporal layers")
+	}
+	l.Config.TemporalLayers = 3
+	if got := fitTemporal(l, 1000, 1.3, false); got != 1 {
+		t.Fatalf("fit 1000 with headroom: %d", got)
+	}
+	if got := fitTemporal(l, 600, 1.3, false); got != -1 {
+		t.Fatalf("fit 600 with headroom: %d", got)
+	}
+	if got := fitTemporal(l, 0, 1.3, false); got != 2 {
+		t.Fatalf("unknown estimate: %d", got)
 	}
 }

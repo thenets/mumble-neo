@@ -8,11 +8,134 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mumble-neo/server/internal/model"
 	"github.com/mumble-neo/server/internal/neoclient"
+	"github.com/mumble-neo/server/internal/netimpair"
 	"github.com/mumble-neo/server/internal/pb"
 	"github.com/mumble-neo/server/internal/voiceprobe"
 	"github.com/mumble-neo/server/internal/wire"
 )
+
+// TestScreenShareLayers: a share with two client layers and three temporal
+// layers. Both viewers start on the small layer; the viewer on a good link
+// is moved up to the large one with every temporal layer, the viewer
+// behind a thin link (its estimate far below the large layer's need) stays
+// on the small one. The relay rebuilds K and T, and each viewer's 0x14 gop
+// increases across layers.
+func TestScreenShareLayers(t *testing.T) {
+	w := newWorld(t)
+	alice := sharer(w, t, "alice", 1)
+	fast := sharer(w, t, "fast", 2)
+	p := w.Impair(t, netimpair.Config{Bandwidth: 40 << 10, Latency: 10 * time.Millisecond})
+	slow := w.ClientVia(t, p.Addr, "slow", neoclient.Options{ProbeID: 3, ScreenShare: true, StreamReceiveWindow: 32 << 10})
+
+	id, err := alice.ShareStart(ctx(t), &pb.ScreenShareStart{
+		Codec: "vp09.00.10.08", CodedWidth: 1280, CodedHeight: 720, Framerate: 30, TemporalLayers: 3,
+		Layers: []*pb.ScreenShareLayer{{Width: 1280, Height: 720, Bitrate: 3_000_000}, {Width: 320, Height: 180, Bitrate: 500_000}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fast.AwaitState(t, wait, "the layered share", func(s *neoclient.State) bool {
+		ss := s.UserNamed("alice").ScreenShare
+		return ss.GetShareId() == id && len(ss.GetLayers()) == 2 && ss.GetTemporalLayers() == 3
+	})
+	mark := alice.Mark()
+	for _, v := range []*neoclient.Client{fast, slow} {
+		if err := v.Watch(ctx(t), alice.Session(), true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A watch asks for a keyframe of the small layer.
+	neoclient.AwaitSince(t, alice, mark, wait, func(kr *pb.KeyframeRequest) bool { return kr.ShareId == id && kr.Layer == 1 })
+
+	// 30 fps on both layers, T pattern 0,2,1,2, a keyframe every second on
+	// each (a new 0x04 stream per layer and keyframe).
+	big := []string{"s720-00", "s720-01", "s720-02", "s720-03", "s720-04"}
+	small := []string{"s320-00", "s320-01", "s320-02", "s320-03", "s320-04", "s320-05", "s320-06", "s320-07"}
+	tPattern := [4]uint8{0, 2, 1, 2}
+	var ups [2]*neoclient.VideoUp
+	var gops [2]uint32
+	const seconds = 14
+	for i := 0; i < seconds*30; i++ {
+		n := i % 30
+		for layer, names := range [2][]string{big, small} {
+			if n == 0 {
+				if ups[layer] != nil {
+					if err := ups[layer].Close(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				gops[layer]++
+				if ups[layer], err = alice.OpenVideoUpLayer(id, uint8(layer), gops[layer]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f := wire.VideoFrame{Keyframe: n == 0, TS: uint32(n) * 33333}
+			if n == 0 {
+				f.Data = vp9Vector(t, "real/"+names[0]+".bin")
+			} else {
+				f.Temporal = tPattern[n%4]
+				f.Data = vp9Vector(t, "real/"+names[1+(n-1)%(len(names)-1)]+".bin")
+			}
+			if err := ups[layer].WriteFrame(f); err != nil {
+				t.Fatal(err)
+			}
+		}
+		time.Sleep(33 * time.Millisecond)
+	}
+	for _, u := range ups {
+		_ = u.Close()
+	}
+
+	relay := w.Manager().Video()
+	fs, _ := relay.ViewerState(id, model.SessionID(fast.Session()))
+	ss, _ := relay.ViewerState(id, model.SessionID(slow.Session()))
+	t.Logf("fast viewer %+v, slow viewer %+v", fs, ss)
+	if fs.Layer != 0 || fs.MaxTemporal != 2 {
+		t.Fatalf("fast viewer on layer %d, T <= %d", fs.Layer, fs.MaxTemporal)
+	}
+	if ss.Layer != 1 || ss.Target != 1 {
+		t.Fatalf("slow viewer on layer %d (target %d)", ss.Layer, ss.Target)
+	}
+
+	// What the viewers received agrees.
+	check := func(c *neoclient.Client) (layers []uint8, maxT uint8) {
+		var last uint32
+		for _, g := range c.VideoGOPs(alice.Session()) {
+			if len(g.Frames) == 0 {
+				continue
+			}
+			if g.Header.ShareID != id || g.Header.GOP <= last || g.Header.Layer > 1 || !g.Frames[0].Keyframe {
+				t.Fatalf("%s: stream %+v after gop %d", c.Self().GetName(), g.Header, last)
+			}
+			last = g.Header.GOP
+			layers = append(layers, g.Header.Layer)
+			for _, f := range g.Frames[1:] {
+				if f.Keyframe {
+					t.Fatalf("%s: keyframe inside a stream", c.Self().GetName())
+				}
+				maxT = max(maxT, f.Temporal)
+			}
+		}
+		return layers, maxT
+	}
+	fl, fmaxT := check(fast)
+	if fl[0] != 1 || fl[len(fl)-1] != 0 || fmaxT != 2 {
+		t.Fatalf("fast viewer: layers %v, highest T %d", fl, fmaxT)
+	}
+	sl, _ := check(slow)
+	for _, l := range sl {
+		if l != 1 {
+			t.Fatalf("slow viewer: layers %v", sl)
+		}
+	}
+	for _, c := range []*neoclient.Client{alice, fast, slow} {
+		if v := c.Violations(); len(v) != 0 {
+			t.Fatalf("%s: violations %v", c.Self().GetName(), v)
+		}
+	}
+}
 
 // Screen sharing end to end (docs/protocol.md section 9) on the production
 // backend: real Chromium VP9 frames from the validator's golden vectors
@@ -36,7 +159,7 @@ func realGOP(t *testing.T, n int) []wire.VideoFrame {
 	return frames
 }
 
-// sharer joins with the screen-share-v1 capability.
+// sharer joins with the screen-share-v2 capability.
 func sharer(w *world, t *testing.T, name string, probe byte) *neoclient.Client {
 	return w.probe(t, name, probe, neoclient.Options{ScreenShare: true})
 }

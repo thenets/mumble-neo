@@ -39,6 +39,10 @@ type Options struct {
 	// Video is the screen sharing relay (nil: shares are tracked but not
 	// published, as in state tests).
 	Video *video.Relay
+	// Transcode: shares get a transcoded layer (ScreenShareInfo.layers,
+	// ServerConfig.screen_share.transcode). The session layer sets it when
+	// the relay has a transcoder factory (video.Relay.Transcoding).
+	Transcode bool
 	// ServerID is the 16-byte installation id (store.MetaServerID).
 	ServerID []byte
 	Logger   *slog.Logger
@@ -170,10 +174,14 @@ type Summary struct {
 	StateVersion uint64
 }
 
-// ShareKeyframe is the video relay asking for a KeyframeRequest to the
-// sharer of Share (a viewer fell behind or lost a stream); the actor
-// coalesces them to one per second per share.
-type ShareKeyframe struct{ Share uint32 }
+// ShareKeyframe is the video relay asking for a KeyframeRequest for client
+// layer Layer to the sharer of Share (a viewer fell behind, lost a stream,
+// was switched to the layer, or the transcoder started on it); the actor
+// coalesces them to one per second per share and layer.
+type ShareKeyframe struct {
+	Share uint32
+	Layer int
+}
 
 // ShareStruckOut is the video relay reporting that Share sent
 // video.StrikeLimit invalid GOPs within video.StrikeWindow; the actor ends

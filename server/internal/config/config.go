@@ -84,6 +84,12 @@ type Config struct {
 	MaxVideoFPS               uint32 // -max-video-fps
 	MaxScreenSharesPerChannel uint32 // -max-screen-shares-per-channel
 	MaxShareAudioBandwidth    uint32 // -max-share-audio-bandwidth: bits/s of share audio per share
+	// The transcoded layer (docs/protocol.md section 9): -video-transcode
+	// is auto, on or off (auto: on when -ffmpeg resolves); -ffmpeg the
+	// binary; -video-transcode-max the transcoders running at once.
+	VideoTranscode    string
+	FFmpeg            string
+	VideoTranscodeMax uint32
 
 	// Classic Mumble clients (the bridge; docs/mumble-classic.md).
 	Classic       bool   // -mumble-classic: accept classic Mumble clients
@@ -146,6 +152,9 @@ func Default() Config {
 		MaxVideoFPS:               30,
 		MaxScreenSharesPerChannel: 2,
 		MaxShareAudioBandwidth:    138_000,
+		VideoTranscode:            "auto",
+		FFmpeg:                    "ffmpeg",
+		VideoTranscodeMax:         4,
 		LogLevel:                  "info",
 		LogFormat:                 "text",
 	}
@@ -209,6 +218,9 @@ func (c *Config) RegisterFlags(fs *flag.FlagSet) {
 	uintVar(fs, &c.MaxVideoFPS, "max-video-fps", "highest screen share frame rate")
 	uintVar(fs, &c.MaxScreenSharesPerChannel, "max-screen-shares-per-channel", "maximum concurrent screen shares in one channel")
 	uintVar(fs, &c.MaxShareAudioBandwidth, "max-share-audio-bandwidth", "maximum screen share audio bandwidth per share, bits per second")
+	fs.StringVar(&c.VideoTranscode, "video-transcode", c.VideoTranscode, "add a server-transcoded low layer to screen shares: auto (when the ffmpeg binary resolves), on or off")
+	fs.StringVar(&c.FFmpeg, "ffmpeg", c.FFmpeg, "ffmpeg binary for -video-transcode (a name looked up in PATH, or a path)")
+	uintVar(fs, &c.VideoTranscodeMax, "video-transcode-max", "most screen share transcoders running at once")
 
 	fs.BoolVar(&c.Classic, "mumble-classic", c.Classic, "accept classic Mumble clients (their audio is decrypted by the server: not end-to-end encrypted)")
 	fs.StringVar(&c.ClassicListen, "mumble-classic-listen", c.ClassicListen, "host:port for classic Mumble clients, TCP (TLS control) and UDP (voice)")
@@ -335,6 +347,14 @@ func (c *Config) Validate() error {
 	case "debug", "info", "warn", "error":
 	default:
 		bad("-log-level %q: want debug, info, warn or error", c.LogLevel)
+	}
+	switch c.VideoTranscode {
+	case "auto", "on", "off":
+	default:
+		bad("-video-transcode %q: want auto, on or off", c.VideoTranscode)
+	}
+	if c.VideoTranscode != "off" && (c.FFmpeg == "" || c.VideoTranscodeMax == 0) {
+		bad("-video-transcode %s needs -ffmpeg and a -video-transcode-max of at least 1", c.VideoTranscode)
 	}
 	switch c.LogFormat {
 	case "text", "json":

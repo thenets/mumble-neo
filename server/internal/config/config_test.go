@@ -69,6 +69,8 @@ func TestValidateRejects(t *testing.T) {
 		"bandwidth":   func(c *Config) { c.MaxBandwidth = 100 },
 		"http listen": func(c *Config) { c.HTTPListen = "0.0.0.0:8080" },
 		"classic tls": func(c *Config) { c.ClassicTLSCert = "a.pem" },
+		"transcode":   func(c *Config) { c.VideoTranscode = "maybe" },
+		"transcodes":  func(c *Config) { c.VideoTranscodeMax = 0 },
 	}
 	for name, mutate := range cases {
 		c := Default()

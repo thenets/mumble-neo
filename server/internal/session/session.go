@@ -161,6 +161,7 @@ func Start(ctx context.Context, opts Options) (*Manager, error) {
 		Store:     m.st,
 		Router:    m.router,
 		Video:     m.video,
+		Transcode: m.video.Transcoding(),
 		ServerID:  m.serverID,
 		Logger:    opts.Logger,
 		Now:       opts.Now,
@@ -172,7 +173,7 @@ func Start(ctx context.Context, opts Options) (*Manager, error) {
 	}
 	actor := m.actor
 	m.video.SetHooks(video.Hooks{
-		Keyframe:  func(id uint32) { actor.TrySubmit(&state.ShareKeyframe{Share: id}) },
+		Keyframe:  func(id uint32, layer int) { actor.TrySubmit(&state.ShareKeyframe{Share: id, Layer: layer}) },
 		StruckOut: func(id uint32) { actor.TrySubmit(&state.ShareStruckOut{Share: id}) },
 	})
 	actx, cancel := context.WithCancel(ctx)

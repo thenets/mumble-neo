@@ -113,11 +113,11 @@ type conn struct {
 
 	session  atomic.Uint32
 	maxDgram atomic.Int64
-	// screenShare: Hello.capabilities had screen-share-v1, so the
+	// screenShare: Hello.capabilities had screen-share-v2, so the
 	// session's 0x04 streams and type-2 datagrams are accepted while the
 	// server relays shares (shareOn).
 	screenShare atomic.Bool
-	videoUp     chan struct{} // open 0x04 streams (wire.MaxVideoUpStreams)
+	videoUp     chan struct{} // open 0x04 streams (wire.MaxVideoUpStreams per layer)
 
 	fbOnce sync.Once
 	fbQ    chan []byte
@@ -141,7 +141,7 @@ func newConn(m *Manager, s transport.Session) *conn {
 		closeReq: make(chan struct{}),
 		wdone:    make(chan struct{}),
 		blobs:    make(chan struct{}, wire.MaxBlobStreams),
-		videoUp:  make(chan struct{}, wire.MaxVideoUpStreams),
+		videoUp:  make(chan struct{}, wire.MaxVideoUpStreams*wire.MaxVideoLayers),
 		upQ:      newUploadQuota(m.Config()),
 		fbQ:      make(chan []byte, fallbackQueue),
 	}
@@ -617,7 +617,8 @@ func (c *conn) shareOn() bool { return c.screenShare.Load() && c.m.Config().Scre
 
 // serveVideoUp hands a 0x04 stream to the relay: refused (0x13) without
 // the capability or with screen sharing off, refused (StreamCodeRefused)
-// beyond wire.MaxVideoUpStreams open at once.
+// beyond wire.MaxVideoUpStreams * wire.MaxVideoLayers open at once (the
+// relay checks the per-layer bound once it has read the header).
 func (c *conn) serveVideoUp(sess model.SessionID, rs transport.ReceiveStream) {
 	if !c.shareOn() {
 		rs.CancelRead(transport.StreamErrorCode(wire.VideoResetEnded))

@@ -11,6 +11,7 @@ import (
 	"github.com/mumble-neo/server/internal/config"
 	"github.com/mumble-neo/server/internal/session"
 	"github.com/mumble-neo/server/internal/transport"
+	"github.com/mumble-neo/server/internal/video"
 )
 
 // Backend is the session layer the server runs behind the transport: the
@@ -48,6 +49,10 @@ type BackendFactory func(ctx context.Context, env BackendEnv) (Backend, error)
 // manager over the sqlite store in cfg.DataDir, the state actor and the voice
 // router.
 func NewSessionBackend(ctx context.Context, env BackendEnv) (Backend, error) {
+	transcode, maxTranscoders, err := videoTranscoder(env.Config, env.Logger)
+	if err != nil {
+		return nil, err
+	}
 	tap, closeTap, err := voiceTapFromEnv(env.Logger)
 	if err != nil {
 		return nil, err
@@ -59,6 +64,7 @@ func NewSessionBackend(ctx context.Context, env BackendEnv) (Backend, error) {
 		Logger:        env.Logger,
 		Blobs:         session.Blobs{},
 		VoiceTap:      tap,
+		Video:         video.Options{Transcode: transcode, MaxTranscoders: maxTranscoders},
 	})
 	if err != nil {
 		closeTap()

@@ -79,3 +79,28 @@ func FuzzFrame(f *testing.F) {
 		}
 	})
 }
+
+// FuzzVideoFrame: a frame that parses has no reserved flag bits and
+// survives a re-encode (K, T, ts and data), and so does a 0x14 header.
+func FuzzVideoFrame(f *testing.F) {
+	f.Add([]byte{3, 0x05, 0, 0, 0, 9, 1, 2, 3})
+	f.Add([]byte{1, 0xf8, 0, 0, 0, 0, 0x82})
+	f.Add([]byte{0xac, 0x02, 0, 0, 0, 9, 1, 0, 0, 0, 7})
+	f.Fuzz(func(t *testing.T, b []byte) {
+		if fr, err := ReadVideoFrame(bytes.NewReader(b), nil, 1<<16); err == nil {
+			if fr.Flags()&VideoFlagsReserved != 0 || fr.Temporal > 3 {
+				t.Fatalf("parsed flags %#x T %d", fr.Flags(), fr.Temporal)
+			}
+			again, err := ReadVideoFrame(bytes.NewReader(AppendVideoFrame(nil, fr)), nil, 1<<16)
+			if err != nil || again.Keyframe != fr.Keyframe || again.Temporal != fr.Temporal || again.TS != fr.TS || !bytes.Equal(again.Data, fr.Data) {
+				t.Fatalf("re-encode: %+v %v, want %+v", again, err, fr)
+			}
+		}
+		if h, err := ReadVideoDownHeader(bytes.NewReader(b)); err == nil {
+			again, err := ReadVideoDownHeader(bytes.NewReader(AppendVideoDownHeader(nil, h)))
+			if err != nil || again != h {
+				t.Fatalf("header re-encode: %+v %v, want %+v", again, err, h)
+			}
+		}
+	})
+}

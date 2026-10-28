@@ -9,30 +9,45 @@ import (
 
 // Screen sharing streams and datagrams (docs/protocol.md section 9):
 //
-//	0x04 header: [0x04][share_id u32][gop u32]
-//	0x14 header: [0x14][uvarint sender session][share_id u32][gop u32]
+//	0x04 header: [0x04][share_id u32][layer u8][gop u32]
+//	0x14 header: [0x14][uvarint sender session][share_id u32][layer u8][gop u32]
 //	frame:       [uvarint n][flags u8][ts_us u32][vp9 n bytes]
 //
 // The kind byte is read and written by the stream layer; the helpers here
 // start after it.
 
 // CapScreenShare is the Hello.capabilities string of a client that speaks
-// screen sharing (stream kinds 0x04/0x14, datagram type 2, ScreenShare*).
-const CapScreenShare = "screen-share-v1"
+// layered screen sharing (stream kinds 0x04/0x14, datagram type 2,
+// ScreenShare*). "screen-share-v1" is retired and means nothing.
+const CapScreenShare = "screen-share-v2"
+
+// MaxVideoLayers is the most client layers a share may have (simulcast);
+// MaxVideoTemporalLayers the most temporal layers in each (VP9 L1T3).
+const (
+	MaxVideoLayers         = 2
+	MaxVideoTemporalLayers = 3
+)
 
 // MaxVideoUpStreams is how many 0x04 streams a session may have open at
-// once (the finishing GOP and the next); more are reset.
+// once per layer (the finishing GOP and the next); more are reset with
+// transport.StreamCodeRefused. A session holds at most MaxVideoUpStreams *
+// MaxVideoLayers in all.
 const MaxVideoUpStreams = 2
 
-// VideoFlagKeyframe (K) marks the keyframe that starts a GOP. Other flag
-// bits are reserved and must be zero.
-const VideoFlagKeyframe uint8 = 0x01
+// Frame flags. K (VideoFlagKeyframe) marks the keyframe that starts a GOP;
+// T (VideoFlagTemporalMask, flags >> 1 & 3) is the frame's temporal layer
+// id; VideoFlagsReserved must be zero.
+const (
+	VideoFlagKeyframe     uint8 = 0x01
+	VideoFlagTemporalMask uint8 = 0x06
+	VideoFlagsReserved    uint8 = 0xF8
+)
 
 // VideoUpHeaderSize and VideoFrameHeaderMax are encoded sizes: the 0x04
 // header after the kind byte, and the longest frame header (5-byte uvarint,
 // flags, ts).
 const (
-	VideoUpHeaderSize   = 8
+	VideoUpHeaderSize   = 9
 	VideoFrameHeaderMax = 5 + 1 + 4
 )
 
@@ -62,16 +77,18 @@ var (
 )
 
 // VideoHeader is the part of a video stream header after the kind byte.
-// Sender is only on 0x14 streams.
+// Sender is only on 0x14 streams. Layer indexes ScreenShareInfo.layers.
 type VideoHeader struct {
 	Sender  uint32
 	ShareID uint32
+	Layer   uint8
 	GOP     uint32
 }
 
 // AppendVideoUpHeader encodes a 0x04 header (without the kind byte).
 func AppendVideoUpHeader(dst []byte, h VideoHeader) []byte {
 	dst = binary.BigEndian.AppendUint32(dst, h.ShareID)
+	dst = append(dst, h.Layer)
 	return binary.BigEndian.AppendUint32(dst, h.GOP)
 }
 
@@ -81,7 +98,7 @@ func ReadVideoUpHeader(r io.Reader) (VideoHeader, error) {
 	if _, err := io.ReadFull(r, b[:]); err != nil {
 		return VideoHeader{}, err
 	}
-	return VideoHeader{ShareID: binary.BigEndian.Uint32(b[0:]), GOP: binary.BigEndian.Uint32(b[4:])}, nil
+	return VideoHeader{ShareID: binary.BigEndian.Uint32(b[0:]), Layer: b[4], GOP: binary.BigEndian.Uint32(b[5:])}, nil
 }
 
 // AppendVideoDownHeader encodes a 0x14 header (without the kind byte).
@@ -110,33 +127,43 @@ func ReadVideoDownHeader(r VoiceStreamReader) (VideoHeader, error) {
 // VideoFrame is one frame on a video stream.
 type VideoFrame struct {
 	Keyframe bool
+	// Temporal is the frame's temporal layer id (T: 0..3 on the wire; the
+	// share's temporal layer count bounds it, which vp9.GOP checks).
+	Temporal uint8
 	// TS is the frame's time in microseconds since the GOP's keyframe.
 	TS uint32
 	// Data is the VP9 frame (aliases the reader's buffer when read).
 	Data []byte
 }
 
-// AppendVideoFrameHeader encodes the header of a frame of n VP9 bytes; the
-// bytes follow it.
-func AppendVideoFrameHeader(dst []byte, n int, keyframe bool, ts uint32) []byte {
-	dst = binary.AppendUvarint(dst, uint64(n))
-	var flags uint8
-	if keyframe {
-		flags = VideoFlagKeyframe
+// Flags is the frame's flags byte: K and T (Temporal masked to 2 bits).
+func (f *VideoFrame) Flags() uint8 {
+	flags := f.Temporal << 1 & VideoFlagTemporalMask
+	if f.Keyframe {
+		flags |= VideoFlagKeyframe
 	}
+	return flags
+}
+
+// AppendVideoFrameHeader encodes the header of a frame of n VP9 bytes with
+// the given flags byte; the bytes follow it.
+func AppendVideoFrameHeader(dst []byte, n int, flags uint8, ts uint32) []byte {
+	dst = binary.AppendUvarint(dst, uint64(n))
 	dst = append(dst, flags)
 	return binary.BigEndian.AppendUint32(dst, ts)
 }
 
 // AppendVideoFrame encodes a whole frame.
 func AppendVideoFrame(dst []byte, f VideoFrame) []byte {
-	dst = AppendVideoFrameHeader(dst, len(f.Data), f.Keyframe, f.TS)
+	dst = AppendVideoFrameHeader(dst, len(f.Data), f.Flags(), f.TS)
 	return append(dst, f.Data...)
 }
 
 // ReadVideoFrame reads one frame into buf (grown if needed). A frame of 0 or
 // more than max bytes is ErrVideoFrameSize, checked before the body is read;
-// reserved flags are ErrVideoFlags. io.EOF means the stream ended cleanly
+// reserved flags (VideoFlagsReserved) are ErrVideoFlags. T is returned as
+// read: whether it is below the share's temporal layer count is vp9.GOP's
+// check. io.EOF means the stream ended cleanly
 // between frames; a stream ending inside a frame is io.ErrUnexpectedEOF.
 func ReadVideoFrame(r VoiceStreamReader, buf []byte, max int) (VideoFrame, error) {
 	n, err := binary.ReadUvarint(r)
@@ -150,7 +177,7 @@ func ReadVideoFrame(r VoiceStreamReader, buf []byte, max int) (VideoFrame, error
 	if _, err := io.ReadFull(r, hb[:]); err != nil {
 		return VideoFrame{}, unexpected(err)
 	}
-	if hb[0]&^VideoFlagKeyframe != 0 {
+	if hb[0]&VideoFlagsReserved != 0 {
 		return VideoFrame{}, ErrVideoFlags
 	}
 	if uint64(cap(buf)) < n {
@@ -160,7 +187,12 @@ func ReadVideoFrame(r VoiceStreamReader, buf []byte, max int) (VideoFrame, error
 	if _, err := io.ReadFull(r, buf); err != nil {
 		return VideoFrame{}, unexpected(err)
 	}
-	return VideoFrame{Keyframe: hb[0]&VideoFlagKeyframe != 0, TS: binary.BigEndian.Uint32(hb[1:]), Data: buf}, nil
+	return VideoFrame{
+		Keyframe: hb[0]&VideoFlagKeyframe != 0,
+		Temporal: hb[0] & VideoFlagTemporalMask >> 1,
+		TS:       binary.BigEndian.Uint32(hb[1:]),
+		Data:     buf,
+	}, nil
 }
 
 func unexpected(err error) error {

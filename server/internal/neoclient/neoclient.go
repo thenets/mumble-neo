@@ -79,7 +79,7 @@ type Options struct {
 	ClientVersion string
 	OS            string
 	Capabilities  []string
-	// ScreenShare advertises the screen-share-v1 capability (added to
+	// ScreenShare advertises the screen-share-v2 capability (added to
 	// Capabilities): the server then accepts this client's screen shares
 	// and may send it video (0x14) and share audio (datagram type 2).
 	ScreenShare bool

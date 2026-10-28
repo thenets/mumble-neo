@@ -111,7 +111,7 @@ func TestScreenShareRelay(t *testing.T) {
 	for i, want := range []struct {
 		gop    uint32
 		frames []wire.VideoFrame
-	}{{1, g1}, {5, g2}} {
+	}{{1, g1}, {2, g2}} { // the 0x14 gop is bob's own counter (the sharer sent 1 and 5)
 		g := gops[i]
 		if g.Header != (wire.VideoHeader{Sender: alice.Session(), ShareID: id, GOP: want.gop}) {
 			t.Fatalf("GOP %d header %+v", i, g.Header)
@@ -367,6 +367,58 @@ func TestScreenShareStrikeRule(t *testing.T) {
 	if n := len(bob.VideoGOPs(0)); n != 0 {
 		t.Fatalf("invalid GOPs reached the viewer: %d", n)
 	}
+}
+
+// TestScreenShareLayerStreams: each client layer has its own GOP sequence
+// and its own bound of two open 0x04 streams, a layer outside the client
+// layers is invalid, and T is checked against temporal_layers.
+func TestScreenShareLayerStreams(t *testing.T) {
+	t.Parallel()
+	s := startServer(t, nil)
+	alice := s.sharer(t, "alice", 1)
+	id, err := alice.ShareStart(ctxT(t), &pb.ScreenShareStart{
+		Codec: "vp09.00.10.08", CodedWidth: 642, CodedHeight: 362, Framerate: 30, TemporalLayers: 2,
+		Layers: []*pb.ScreenShareLayer{{Width: 642, Height: 362, Bitrate: 1_000_000}, {Width: 320, Height: 180, Bitrate: 300_000}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key0 := wire.VideoFrame{Keyframe: true, Data: vector(t, "real/s642-00.bin")}
+	key1 := wire.VideoFrame{Keyframe: true, Data: vector(t, "real/s320-00.bin")}
+	// Two open streams on layer 0 and two on layer 1 at once.
+	var open []*neoclient.VideoUp
+	for i, h := range []struct {
+		layer uint8
+		gop   uint32
+		key   wire.VideoFrame
+	}{{0, 1, key0}, {1, 1, key1}, {0, 2, key0}, {1, 2, key1}} {
+		u, err := alice.WriteVideoGOPLayer(id, h.layer, h.gop, h.key)
+		if err != nil {
+			t.Fatalf("stream %d: %v", i, err)
+		}
+		open = append(open, u)
+		time.Sleep(50 * time.Millisecond) // headers in gop order
+	}
+	for deadline := time.Now().Add(5 * time.Second); s.m.Video().Stats().Frames < 4; {
+		if time.Now().After(deadline) {
+			t.Fatalf("relay stats %+v", s.m.Video().Stats())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	u, err := alice.OpenVideoUpLayer(id, 1, 3)
+	expectReset(t, u, err, uint32(transport.StreamCodeRefused), "third stream on layer 1")
+	for _, u := range open {
+		u.Abort()
+	}
+	time.Sleep(100 * time.Millisecond)
+	u, err = alice.WriteVideoGOPLayer(id, 2, 1, key1)
+	expectReset(t, u, err, wire.VideoResetInvalid, "layer 2")
+	d := wire.VideoFrame{Temporal: 2, TS: 33333, Data: vector(t, "real/s320-01.bin")}
+	u, err = alice.WriteVideoGOPLayer(id, 1, 5, key1, d)
+	expectReset(t, u, err, wire.VideoResetInvalid, "T 2 of 2 temporal layers")
+	k320 := key1
+	u, err = alice.WriteVideoGOPLayer(id, 0, 5, k320)
+	expectReset(t, u, err, wire.VideoResetInvalid, "a 320x180 keyframe on the 642x362 layer")
 }
 
 // TestScreenShareSlowViewer: a viewer behind a thin link loses GOPs (its

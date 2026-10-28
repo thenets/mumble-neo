@@ -28,25 +28,34 @@ type manifest struct {
 		Note string `json:"note"`
 	} `json:"vectors"`
 	GOPs []struct {
-		Name   string `json:"name"`
-		Decl   decl   `json:"decl"`
-		Frames []struct {
-			File string `json:"file"`
-			K    bool   `json:"k"`
-			// ok | invalid | not-keyframe | unexpected-keyframe |
-			// invalid-stream (an earlier frame already failed)
-			Verdict string `json:"verdict"`
-		} `json:"frames"`
+		Name   string     `json:"name"`
+		Decl   decl       `json:"decl"`
+		Frames []gopFrame `json:"frames"`
 	} `json:"gops"`
+}
+
+type gopFrame struct {
+	File string `json:"file"`
+	K    bool   `json:"k"`
+	// T is the frame's temporal layer id flag (optional, default 0).
+	T uint8 `json:"t"`
+	// ok | invalid | not-keyframe | unexpected-keyframe | bad-temporal |
+	// invalid-stream (an earlier frame already failed)
+	Verdict string `json:"verdict"`
 }
 
 type decl struct {
 	Codec  string `json:"codec"`
 	Width  int    `json:"width"`
 	Height int    `json:"height"`
+	// TemporalLayers is the share's temporal_layers (optional, default 0:
+	// none).
+	TemporalLayers int `json:"temporalLayers"`
 }
 
-func (d decl) config() Config { return Config{Width: d.Width, Height: d.Height} }
+func (d decl) config() Config {
+	return Config{Width: d.Width, Height: d.Height, TemporalLayers: d.TemporalLayers}
+}
 
 func loadManifest(t testing.TB) manifest {
 	t.Helper()
@@ -103,32 +112,68 @@ func TestVectors(t *testing.T) {
 func TestGOPs(t *testing.T) {
 	m := loadManifest(t)
 	for _, g := range m.GOPs {
-		var gop GOP
-		var first error
-		for i, f := range g.Frames {
-			_, err := gop.Check(f.K, readVector(t, f.File), g.Decl.config())
-			var ok bool
-			switch f.Verdict {
-			case "ok":
-				ok = err == nil
-			case "invalid":
-				ok = errors.Is(err, ErrInvalid)
-			case "not-keyframe":
-				ok = errors.Is(err, ErrNotKeyframe)
-			case "unexpected-keyframe":
-				ok = errors.Is(err, ErrUnexpectedKeyframe)
-			case "invalid-stream":
-				ok = err != nil && err == first
-			default:
-				t.Fatalf("%s: verdict %q", g.Name, f.Verdict)
-			}
-			if !ok {
-				t.Errorf("%s frame %d (%s, K=%v): got %v, want %s", g.Name, i, f.File, f.K, err, f.Verdict)
-			}
-			if err != nil && first == nil {
-				first = err
-			}
+		checkGOP(t, g.Name, g.Decl, g.Frames)
+	}
+}
+
+func checkGOP(t *testing.T, name string, d decl, frames []gopFrame) {
+	t.Helper()
+	var gop GOP
+	var first error
+	for i, f := range frames {
+		_, err := gop.Check(f.K, f.T, readVector(t, f.File), d.config())
+		var ok bool
+		switch f.Verdict {
+		case "ok":
+			ok = err == nil
+		case "invalid":
+			ok = errors.Is(err, ErrInvalid)
+		case "not-keyframe":
+			ok = errors.Is(err, ErrNotKeyframe)
+		case "unexpected-keyframe":
+			ok = errors.Is(err, ErrUnexpectedKeyframe)
+		case "bad-temporal":
+			ok = errors.Is(err, ErrTemporalLayer)
+		case "invalid-stream":
+			ok = err != nil && err == first
+		default:
+			t.Fatalf("%s: verdict %q", name, f.Verdict)
 		}
+		if !ok {
+			t.Errorf("%s frame %d (%s, K=%v T=%d): got %v, want %s", name, i, f.File, f.K, f.T, err, f.Verdict)
+		}
+		if err != nil && first == nil {
+			first = err
+		}
+	}
+}
+
+// TestGOPTemporal: the T rule (docs/protocol.md section 9, Frame
+// validation). These cases are in the shape of manifest "gops" entries
+// (decl.temporalLayers, frame "t", verdict "bad-temporal") so they can move
+// into testdata/manifest.json when web/src/video/lab/gen-vectors.mjs
+// writes them.
+func TestGOPTemporal(t *testing.T) {
+	d := func(tl int) decl { return decl{Codec: "vp09.00.10.08", Width: 320, Height: 180, TemporalLayers: tl} }
+	f := func(file string, k bool, tid uint8, verdict string) gopFrame {
+		return gopFrame{File: "real/s320-" + file + ".bin", K: k, T: tid, Verdict: verdict}
+	}
+	for _, tc := range []struct {
+		name   string
+		decl   decl
+		frames []gopFrame
+	}{
+		{"l1t3", d(3), []gopFrame{f("00", true, 0, "ok"), f("01", false, 2, "ok"), f("02", false, 1, "ok"), f("03", false, 2, "ok"), f("04", false, 0, "ok")}},
+		{"l1t2", d(2), []gopFrame{f("00", true, 0, "ok"), f("01", false, 1, "ok"), f("02", false, 2, "bad-temporal"), f("03", false, 0, "invalid-stream")}},
+		{"t-none-0", d(0), []gopFrame{f("00", true, 0, "ok"), f("01", false, 1, "bad-temporal")}},
+		{"t-none-1", d(1), []gopFrame{f("00", true, 0, "ok"), f("01", false, 1, "bad-temporal")}},
+		{"t3-never", d(3), []gopFrame{f("00", true, 0, "ok"), f("01", false, 3, "bad-temporal")}},
+		{"key-t1", d(3), []gopFrame{f("00", true, 1, "bad-temporal"), f("01", false, 0, "invalid-stream")}},
+		// The K rules are checked before T.
+		{"delta-first-t1", d(3), []gopFrame{f("01", false, 1, "not-keyframe")}},
+		{"second-key-t1", d(3), []gopFrame{f("00", true, 0, "ok"), f("08", true, 1, "unexpected-keyframe")}},
+	} {
+		checkGOP(t, tc.name, tc.decl, tc.frames)
 	}
 }
 

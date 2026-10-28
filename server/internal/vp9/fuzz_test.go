@@ -31,40 +31,41 @@ func FuzzParseFrame(f *testing.F) {
 }
 
 // FuzzGOP feeds a stream of frames to one GOP: the input is split into
-// frames of [flags u8][len u8][len bytes], flags bit 0 being K, after a real
-// keyframe so the fuzzer reaches the later-frame rules.
+// frames of [flags u8][len u8][len bytes], flags bit 0 being K and bits 1-2
+// T (as on the wire), after a real keyframe so the fuzzer reaches the
+// later-frame rules. The share has 3 temporal layers.
 func FuzzGOP(f *testing.F) {
 	m := loadManifest(f)
 	for _, g := range m.GOPs {
 		var in []byte
-		for _, fr := range g.Frames[1:] {
+		for i, fr := range g.Frames[1:] {
 			b := readVector(f, fr.File)
 			if len(b) > 255 {
 				continue
 			}
-			k := byte(0)
+			k := byte(i%3) << 1
 			if fr.K {
-				k = 1
+				k |= 1
 			}
 			in = append(append(in, k, byte(len(b))), b...)
 		}
 		f.Add(in)
 	}
 	key := readVector(f, "real/s320-00.bin")
-	cfg := Config{Width: 320, Height: 180}
+	cfg := Config{Width: 320, Height: 180, TemporalLayers: 3}
 	f.Fuzz(func(t *testing.T, in []byte) {
 		var g GOP
-		if _, err := g.Check(true, key, cfg); err != nil {
+		if _, err := g.Check(true, 0, key, cfg); err != nil {
 			t.Fatal(err)
 		}
 		var failed error
 		for len(in) >= 2 {
-			k, n := in[0]&1 == 1, int(in[1])
+			k, tid, n := in[0]&1 == 1, in[0]>>1&3, int(in[1])
 			in = in[2:]
 			n = min(n, len(in))
 			b := in[:n]
 			in = in[n:]
-			info, err := g.Check(k, b, cfg)
+			info, err := g.Check(k, tid, b, cfg)
 			switch {
 			case failed != nil:
 				if err != failed {
@@ -74,6 +75,8 @@ func FuzzGOP(f *testing.F) {
 				failed = err
 			case k || info.Keyframe:
 				t.Fatalf("accepted a keyframe inside a GOP")
+			case tid >= 3:
+				t.Fatalf("accepted temporal layer %d of 3", tid)
 			}
 		}
 	})

@@ -15,7 +15,7 @@ import (
 )
 
 // Screen sharing (docs/protocol.md section 9). A client opts in with
-// Options.ScreenShare, which advertises the screen-share-v1 capability;
+// Options.ScreenShare, which advertises the screen-share-v2 capability;
 // without it the server never sends it video or share audio.
 
 // maxVideoFrame bounds a received 0x14 frame (the largest
@@ -86,22 +86,28 @@ type VideoUp struct {
 	s sendStream
 }
 
-// OpenVideoUp opens a 0x04 stream and writes its header.
+// OpenVideoUp opens a 0x04 stream of layer 0 and writes its header.
 func (c *Client) OpenVideoUp(shareID, gop uint32) (*VideoUp, error) {
+	return c.OpenVideoUpLayer(shareID, 0, gop)
+}
+
+// OpenVideoUpLayer opens a 0x04 stream of a client layer and writes its
+// header.
+func (c *Client) OpenVideoUpLayer(shareID uint32, layer uint8, gop uint32) (*VideoUp, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	s, err := c.sess.OpenUniStreamSync(ctx)
 	if err != nil {
 		return nil, err
 	}
-	hdr := wire.AppendVideoUpHeader([]byte{byte(wire.StreamVideoUp)}, wire.VideoHeader{ShareID: shareID, GOP: gop})
+	hdr := wire.AppendVideoUpHeader([]byte{byte(wire.StreamVideoUp)}, wire.VideoHeader{ShareID: shareID, Layer: layer, GOP: gop})
 	if _, err := s.Write(hdr); err != nil {
 		return nil, err
 	}
 	return &VideoUp{s: s}, nil
 }
 
-// WriteFrame writes one frame (K flag from f.Keyframe).
+// WriteFrame writes one frame (K from f.Keyframe, T from f.Temporal).
 func (u *VideoUp) WriteFrame(f wire.VideoFrame) error {
 	_, err := u.s.Write(wire.AppendVideoFrame(nil, f))
 	return err
@@ -137,10 +143,15 @@ func (u *VideoUp) WaitReset(within time.Duration) (uint32, error) {
 	}
 }
 
-// SendVideoGOP opens a 0x04 stream, writes frames and ends it (FIN). The
-// first frame should be the keyframe (Keyframe set).
+// SendVideoGOP opens a 0x04 stream of layer 0, writes frames and ends it
+// (FIN). The first frame should be the keyframe (Keyframe set).
 func (c *Client) SendVideoGOP(shareID, gop uint32, frames ...wire.VideoFrame) (*VideoUp, error) {
-	u, err := c.WriteVideoGOP(shareID, gop, frames...)
+	return c.SendVideoGOPLayer(shareID, 0, gop, frames...)
+}
+
+// SendVideoGOPLayer is SendVideoGOP on a client layer.
+func (c *Client) SendVideoGOPLayer(shareID uint32, layer uint8, gop uint32, frames ...wire.VideoFrame) (*VideoUp, error) {
+	u, err := c.WriteVideoGOPLayer(shareID, layer, gop, frames...)
 	if err != nil {
 		return u, err
 	}
@@ -149,7 +160,12 @@ func (c *Client) SendVideoGOP(shareID, gop uint32, frames ...wire.VideoFrame) (*
 
 // WriteVideoGOP is SendVideoGOP leaving the stream open (to WaitReset).
 func (c *Client) WriteVideoGOP(shareID, gop uint32, frames ...wire.VideoFrame) (*VideoUp, error) {
-	u, err := c.OpenVideoUp(shareID, gop)
+	return c.WriteVideoGOPLayer(shareID, 0, gop, frames...)
+}
+
+// WriteVideoGOPLayer is WriteVideoGOP on a client layer.
+func (c *Client) WriteVideoGOPLayer(shareID uint32, layer uint8, gop uint32, frames ...wire.VideoFrame) (*VideoUp, error) {
+	u, err := c.OpenVideoUpLayer(shareID, layer, gop)
 	if err != nil {
 		return nil, err
 	}
@@ -177,7 +193,7 @@ func (c *Client) readVideoDown(s recvStream, r interface {
 	g.Header = h
 	c.mu.Lock()
 	if !c.screenShare() {
-		c.violations = append(c.violations, "server sent video to a client without screen-share-v1")
+		c.violations = append(c.violations, "server sent video to a client without screen-share-v2")
 	}
 	if len(c.video) == maxGOPsKept {
 		c.video = append(c.video[:0], c.video[1:]...)
@@ -293,7 +309,7 @@ func (c *Client) handleShareAudioLocked(b []byte, stream bool) {
 		return
 	}
 	if !c.screenShare() {
-		c.violations = append(c.violations, "server sent share audio to a client without screen-share-v1")
+		c.violations = append(c.violations, "server sent share audio to a client without screen-share-v2")
 	}
 	a.Body = append([]byte(nil), a.Body...)
 	if len(c.shareAudio) == maxFramesKept {

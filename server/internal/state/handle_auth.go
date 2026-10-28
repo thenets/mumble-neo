@@ -169,7 +169,7 @@ func (a *Actor) admit(j *Join) JoinResult {
 		lastActive:    now,
 		addr:          j.Addr,
 		hello:         j.Hello,
-		screenShareV1: slices.Contains(j.Hello.GetCapabilities(), wire.CapScreenShare),
+		screenShareV2: slices.Contains(j.Hello.GetCapabilities(), wire.CapScreenShare),
 		listening:     map[model.ChannelID]float32{},
 		targets:       map[uint8]voice.VoiceTarget{},
 		canEnter:      map[model.ChannelID]bool{},

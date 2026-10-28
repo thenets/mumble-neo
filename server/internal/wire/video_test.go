@@ -10,9 +10,9 @@ import (
 )
 
 func TestVideoHeadersRoundTrip(t *testing.T) {
-	up := VideoHeader{ShareID: 0xdeadbeef, GOP: 7}
+	up := VideoHeader{ShareID: 0xdeadbeef, Layer: 1, GOP: 7}
 	b := AppendVideoUpHeader(nil, up)
-	if len(b) != VideoUpHeaderSize || !bytes.Equal(b, []byte{0xde, 0xad, 0xbe, 0xef, 0, 0, 0, 7}) {
+	if len(b) != VideoUpHeaderSize || !bytes.Equal(b, []byte{0xde, 0xad, 0xbe, 0xef, 1, 0, 0, 0, 7}) {
 		t.Fatalf("up header % x", b)
 	}
 	got, err := ReadVideoUpHeader(bytes.NewReader(b))
@@ -23,9 +23,9 @@ func TestVideoHeadersRoundTrip(t *testing.T) {
 		t.Fatalf("short up header: %v", err)
 	}
 
-	down := VideoHeader{Sender: 300, ShareID: 9, GOP: 1 << 31}
+	down := VideoHeader{Sender: 300, ShareID: 9, Layer: 2, GOP: 1 << 31}
 	b = AppendVideoDownHeader(nil, down)
-	if !bytes.Equal(b, []byte{0xac, 0x02, 0, 0, 0, 9, 0x80, 0, 0, 0}) {
+	if !bytes.Equal(b, []byte{0xac, 0x02, 0, 0, 0, 9, 2, 0x80, 0, 0, 0}) {
 		t.Fatalf("down header % x", b)
 	}
 	got, err = ReadVideoDownHeader(bufio.NewReader(bytes.NewReader(b)))
@@ -40,8 +40,9 @@ func TestVideoHeadersRoundTrip(t *testing.T) {
 func TestVideoFrames(t *testing.T) {
 	frames := []VideoFrame{
 		{Keyframe: true, TS: 0, Data: bytes.Repeat([]byte{0x82}, 300)},
-		{TS: 33333, Data: []byte{0x86, 1, 2}},
-		{TS: 0xffffffff, Data: []byte{9}},
+		{TS: 33333, Temporal: 2, Data: []byte{0x86, 1, 2}},
+		{TS: 0xffffffff, Temporal: 1, Data: []byte{9}},
+		{TS: 5, Temporal: 3, Data: []byte{9}}, // T 3 is framing-valid; vp9.GOP refuses it
 	}
 	var b []byte
 	for _, f := range frames {
@@ -49,6 +50,9 @@ func TestVideoFrames(t *testing.T) {
 	}
 	if !bytes.Equal(b[:8], []byte{0xac, 0x02, 0x01, 0, 0, 0, 0, 0x82}) {
 		t.Fatalf("first frame % x", b[:8])
+	}
+	if second := b[2+1+4+300:]; second[1] != 0x04 {
+		t.Fatalf("T 2 flags %#x", second[1])
 	}
 	r := bufio.NewReader(bytes.NewReader(b))
 	for i, want := range frames {
@@ -71,7 +75,8 @@ func TestVideoFrames(t *testing.T) {
 	}{
 		{"zero length", []byte{0, 1, 0, 0, 0, 0}, ErrVideoFrameSize},
 		{"over max", AppendVideoFrame(nil, VideoFrame{Data: make([]byte, 1001)}), ErrVideoFrameSize},
-		{"reserved flags", []byte{1, 0x03, 0, 0, 0, 0, 0x82}, ErrVideoFlags},
+		{"reserved flag 0x08", []byte{1, 0x09, 0, 0, 0, 0, 0x82}, ErrVideoFlags},
+		{"reserved flag 0x80", []byte{1, 0x80, 0, 0, 0, 0, 0x82}, ErrVideoFlags},
 		{"truncated header", []byte{1, 0x01, 0}, io.ErrUnexpectedEOF},
 		{"truncated body", []byte{4, 0x01, 0, 0, 0, 0, 0x82}, io.ErrUnexpectedEOF},
 	}

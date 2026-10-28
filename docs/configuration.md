@@ -110,13 +110,16 @@ Sent to clients in `ServerConfig.screen_share`. See
 | Flag | Environment | Default | Meaning |
 |---|---|---|---|
 | `-screen-share` | `MUMBLE_NEO_SCREEN_SHARE` | `true` | **Runtime.** Relay screen shares. Off: `ScreenShareStart` fails with `CODE_UNIMPLEMENTED` and video streams are reset. |
-| `-max-video-bandwidth` | `MUMBLE_NEO_MAX_VIDEO_BANDWIDTH` | `4000000` | Video bits/s per share (minimum 100000), with a 1 s burst. Frames over it reset the GOP stream. Clients size their encoder bitrate from it. |
+| `-max-video-bandwidth` | `MUMBLE_NEO_MAX_VIDEO_BANDWIDTH` | `4000000` | Video bits/s per share, all its client layers together (minimum 100000), with a 1 s burst. Frames over it reset the GOP stream. Clients size their encoder bitrate from it. |
 | `-max-video-frame-bytes` | `MUMBLE_NEO_MAX_VIDEO_FRAME_BYTES` | `1048576` (1 MiB) | Largest encoded video frame (16 KiB–16 MiB). |
 | `-max-video-width` | `MUMBLE_NEO_MAX_VIDEO_WIDTH` | `1920` | Largest coded width a share may declare (even, 16–7680). |
 | `-max-video-height` | `MUMBLE_NEO_MAX_VIDEO_HEIGHT` | `1080` | Largest coded height a share may declare (even, 16–4320). |
 | `-max-video-fps` | `MUMBLE_NEO_MAX_VIDEO_FPS` | `30` | Highest frame rate a share may declare (1–60). |
 | `-max-screen-shares-per-channel` | `MUMBLE_NEO_MAX_SCREEN_SHARES_PER_CHANNEL` | `2` | Concurrent shares in one channel (at least 1). |
 | `-max-share-audio-bandwidth` | `MUMBLE_NEO_MAX_SHARE_AUDIO_BANDWIDTH` | `138000` | Share audio bits/s per share (minimum 16000); the default fits 96 kbit/s Opus with its packet and encryption overhead; excess packets are dropped. |
+| `-video-transcode` | `MUMBLE_NEO_VIDEO_TRANSCODE` | `auto` | Add a server-transcoded low layer to every share (`ServerConfig.screen_share.transcode`): the smallest client layer re-encoded by an `ffmpeg` child process at 100–400 kbit/s, started only while a viewer that no client layer fits needs it. `auto`: on when `-ffmpeg` resolves at startup; `on`: startup fails when it does not; `off`: never. |
+| `-ffmpeg` | `MUMBLE_NEO_FFMPEG` | `ffmpeg` | The ffmpeg binary for `-video-transcode`: a name looked up in `PATH`, or a path. |
+| `-video-transcode-max` | `MUMBLE_NEO_VIDEO_TRANSCODE_MAX` | `4` | Most transcoders running at once in the whole server (at least 1); past it a viewer that needs one stays on the smallest client layer at its lowest temporal layer. |
 
 ## Client suggestions
 

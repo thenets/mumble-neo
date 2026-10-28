@@ -45,6 +45,7 @@ func (a *Actor) serverConfig() *pb.ServerConfig {
 			MaxFrameBytes:       c.MaxVideoFrameBytes,
 			MaxAudioBitrate:     c.MaxShareAudioBandwidth,
 			MaxSharesPerChannel: c.MaxScreenSharesPerChannel,
+			Transcode:           c.ScreenShare && a.opts.Transcode,
 		},
 	}
 }

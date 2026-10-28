@@ -136,7 +136,7 @@ is mutated. Last-seen goes through `a.seen.Record(model.UserSeen{...})`.
 ## Screen sharing (handle_screenshare.go)
 
 `c.share` is the live share (`a.shares` maps ids to sharers),
-`c.screenShareV1` the capability. `a.endShare(c, us, actor)` ends a share
+`c.screenShareV2` the capability. `a.endShare(c, us, actor)` ends a share
 (in `us` when given, else its own broadcast); `setChannel` calls
 `a.leaveShares` (a move ends the share and drops the mover's
 subscriptions elsewhere); `aclChanged` / `sessionPermsChanged` call

@@ -1,0 +1,584 @@
+package video
+
+import (
+	"fmt"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/mumble-neo/server/internal/model"
+	"github.com/mumble-neo/server/internal/vp9"
+	"github.com/mumble-neo/server/internal/wire"
+)
+
+// The adaptation tests run inside a synctest bubble: the relay's clock,
+// the fake streams' write times and the simulated sharer all use virtual
+// time, so a minute of a share runs in a moment and the outcome does not
+// depend on the machine's load.
+
+const frameDT = time.Second / 30
+
+// simSource plays a sharer: every layer at 30 fps, L1T3 temporal pattern
+// (T 0,2,1,2), periodic keyframes, and a keyframe of a layer on the next
+// frame after the relay asked for one.
+type simSource struct {
+	r      *Relay
+	id     uint32
+	layers []Layer
+	key    []time.Duration // keyframe period per client layer
+
+	mu     sync.Mutex
+	want   uint8
+	asks   []int
+	gop    []uint32
+	n      []int
+	since  []time.Duration
+	paused []bool
+}
+
+func newSim(t *testing.T, r *Relay, id uint32, layers []Layer, key ...time.Duration) *simSource {
+	s := &simSource{r: r, id: id, layers: layers, key: key}
+	nc := 0
+	for _, l := range layers {
+		if !l.Transcoded {
+			nc++
+		}
+	}
+	s.asks, s.gop, s.n, s.since, s.paused = make([]int, nc), make([]uint32, nc), make([]int, nc), make([]time.Duration, nc), make([]bool, nc)
+	return s
+}
+
+func (s *simSource) hook(share uint32, layer int) {
+	if share != s.id {
+		return
+	}
+	s.mu.Lock()
+	s.want |= bit(layer)
+	s.asks[layer]++
+	s.mu.Unlock()
+}
+
+func (s *simSource) setPaused(layer int, p bool) {
+	s.mu.Lock()
+	s.paused[layer] = p
+	s.mu.Unlock()
+}
+
+func (s *simSource) askCount(layer int) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.asks[layer]
+}
+
+// frameSize is the size of a frame of layer l with temporal id tid.
+func frameSize(l *Layer, tid uint8, key bool) int {
+	per4 := float64(l.Bitrate) / 8 * 4 / 30 // bytes per 4 frames
+	if key {
+		return int(per4 / 4 * 8)
+	}
+	if topTemporal(l) == 0 {
+		return int(per4 / 4)
+	}
+	switch tid {
+	case 0:
+		return int(per4 * 0.5)
+	case 1:
+		return int(per4 * 0.2)
+	}
+	return int(per4 * 0.15)
+}
+
+var tPattern = [4]uint8{0, 2, 1, 2}
+
+// tick sends one frame of every client layer that is not paused.
+func (s *simSource) tick() {
+	type out struct {
+		layer int
+		gop   uint32
+		f     wire.VideoFrame
+	}
+	var outs []out
+	s.mu.Lock()
+	for l := range s.gop {
+		if s.paused[l] {
+			continue
+		}
+		key := s.gop[l] == 0 || s.want&bit(l) != 0 || s.since[l] >= s.key[l]
+		if key {
+			s.gop[l]++
+			s.n[l], s.since[l] = 0, 0
+			s.want &^= bit(l)
+		}
+		var tid uint8
+		if !key && topTemporal(&s.layers[l]) > 0 {
+			tid = tPattern[s.n[l]%4]
+			if topTemporal(&s.layers[l]) == 1 && tid == 2 {
+				tid = 1
+			}
+		}
+		outs = append(outs, out{l, s.gop[l], wire.VideoFrame{Keyframe: key, Temporal: tid,
+			TS: uint32(s.since[l] / time.Microsecond), Data: make([]byte, frameSize(&s.layers[l], tid, key))}})
+		s.n[l]++
+		s.since[l] += frameDT
+	}
+	s.mu.Unlock()
+	e := s.r.snap.Load().byID[s.id]
+	if e == nil {
+		return
+	}
+	for _, o := range outs {
+		e.live.relay(e.fwd, o.layer, o.gop, o.f)
+	}
+}
+
+func (s *simSource) run(d time.Duration) {
+	for t := time.Duration(0); t < d; t += frameDT {
+		s.tick()
+		time.Sleep(frameDT)
+	}
+}
+
+// twoLayers: 1920x1080 at 3 Mbit/s and 1280x720 at 1 Mbit/s, L1T3.
+func twoLayers() []Layer {
+	return []Layer{
+		{Config: vp9.Config{Width: 1920, Height: 1080, TemporalLayers: 3}, Bitrate: 3_000_000},
+		{Config: vp9.Config{Width: 1280, Height: 720, TemporalLayers: 3}, Bitrate: 1_000_000},
+	}
+}
+
+type simWorld struct {
+	r   *Relay
+	src *simSource
+	in  *Input
+}
+
+func newSimWorld(t *testing.T, opts Options, layers []Layer, viewers map[model.SessionID]*fakeSink) *simWorld {
+	opts.Logger = quietLogger()
+	r := NewRelay(opts)
+	src := newSim(t, r, 7, layers, 5*time.Second, 2*time.Second)
+	r.SetHooks(Hooks{Keyframe: src.hook})
+	s := Share{ID: 7, Sender: 1, Layers: layers}
+	for id := model.SessionID(2); id < 10; id++ {
+		if k, ok := viewers[id]; ok {
+			s.Viewers = append(s.Viewers, Viewer{Session: id, Sink: k})
+		}
+	}
+	in := &Input{MaxBitrate: 4_000_000, MaxFrameBytes: 1 << 20, Shares: []Share{s}}
+	r.Publish(in)
+	return &simWorld{r: r, src: src, in: in}
+}
+
+func (w *simWorld) close() { w.r.Publish(&Input{}) }
+
+func (w *simWorld) state(t *testing.T, v model.SessionID) ViewerState {
+	t.Helper()
+	st, ok := w.r.ViewerState(7, v)
+	if !ok {
+		t.Fatalf("viewer %d not watching", v)
+	}
+	return st
+}
+
+// checkStreams verifies a viewer's streams: gop increases on every stream
+// whatever the layer, each starts with a keyframe of its layer, and T stays
+// within the share's temporal layers. It returns the layers in order.
+func checkStreams(t *testing.T, k *fakeSink, layers []Layer) []int {
+	t.Helper()
+	var last uint32
+	var out []int
+	for i, s := range k.all() {
+		h, fs := s.parse(t)
+		if len(fs) == 0 {
+			continue
+		}
+		if h.GOP <= last {
+			t.Fatalf("stream %d: gop %d after %d", i, h.GOP, last)
+		}
+		last = h.GOP
+		if int(h.Layer) >= len(layers) || !fs[0].Keyframe {
+			t.Fatalf("stream %d: layer %d, first frame K=%v", i, h.Layer, fs[0].Keyframe)
+		}
+		for _, f := range fs[1:] {
+			if f.Keyframe || int(f.Temporal) > topTemporal(&layers[h.Layer]) {
+				t.Fatalf("stream %d: frame K=%v T=%d", i, f.Keyframe, f.Temporal)
+			}
+		}
+		out = append(out, int(h.Layer))
+	}
+	return out
+}
+
+// bytesSince counts the VP9 bytes a viewer received on streams opened at
+// index from on.
+func received(t *testing.T, k *fakeSink) int {
+	n := 0
+	for _, s := range k.all() {
+		_, fs := s.parse(t)
+		for _, f := range fs {
+			n += len(f.Data)
+		}
+	}
+	return n
+}
+
+func TestAdaptFastViewerReachesTop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fast := newFakeSink()
+		w := newSimWorld(t, Options{}, twoLayers(), map[model.SessionID]*fakeSink{2: fast})
+		defer w.close()
+		w.src.run(2 * time.Second)
+		// A new viewer starts on the smallest layer.
+		if st := w.state(t, 2); st.Layer != 1 {
+			t.Fatalf("start: %+v", st)
+		}
+		w.src.run(30 * time.Second)
+		st := w.state(t, 2)
+		if st.Layer != 0 || st.Target != 0 || st.MaxTemporal != 2 {
+			t.Fatalf("fast viewer: %+v", st)
+		}
+		down := w.r.Stats().StepsDown
+		w.src.run(30 * time.Second)
+		if st := w.state(t, 2); st.Layer != 0 || st.MaxTemporal != 2 {
+			t.Fatalf("fast viewer later: %+v", st)
+		}
+		if s := w.r.Stats(); s.StepsDown != down || s.Congested != 0 {
+			t.Fatalf("fast viewer stepped down: %+v", s)
+		}
+		layers := checkStreams(t, fast, twoLayers())
+		if layers[0] != 1 || layers[len(layers)-1] != 0 {
+			t.Fatalf("layers %v", layers)
+		}
+	})
+}
+
+func TestAdaptSlowViewerSettles(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fast, slow := newFakeSink(), newFakeSink()
+		slow.setRate(2_000_000)
+		w := newSimWorld(t, Options{}, twoLayers(), map[model.SessionID]*fakeSink{2: fast, 3: slow})
+		defer w.close()
+		w.src.run(60 * time.Second)
+		st := w.state(t, 3)
+		if st.Layer == 0 && st.MaxTemporal == 2 {
+			t.Fatalf("2 Mbit/s viewer on the full top layer: %+v", st)
+		}
+		if st.Estimate < 1.5e6 || st.Estimate > 2.5e6 {
+			t.Fatalf("estimate %v for a 2 Mbit/s viewer", st.Estimate)
+		}
+		// Settled: no more resets or layer switches, and video keeps
+		// flowing near the link's rate.
+		before := w.r.Stats()
+		nStreams := len(slow.all())
+		got := received(t, slow)
+		w.src.run(30 * time.Second)
+		after := w.r.Stats()
+		if after.Congested != before.Congested {
+			t.Fatalf("congestion resets while settled: %d -> %d", before.Congested, after.Congested)
+		}
+		rate := float64(received(t, slow)-got) * 8 / 30
+		if rate < 800_000 || rate > 2_000_000 {
+			t.Fatalf("slow viewer received %.0f bit/s", rate)
+		}
+		for _, l := range checkStreams(t, slow, twoLayers())[nStreams:] {
+			if l != st.Layer {
+				t.Fatalf("layer changed while settled (%+v, streams %v)", st, checkStreams(t, slow, twoLayers()))
+			}
+		}
+		// The fast viewer was not dragged down.
+		if st := w.state(t, 2); st.Layer != 0 || st.MaxTemporal != 2 {
+			t.Fatalf("fast viewer: %+v", st)
+		}
+		t.Logf("slow viewer settled at %+v, %.0f bit/s", st, rate)
+	})
+}
+
+func TestAdaptRecovers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		v := newFakeSink()
+		v.setRate(700_000)
+		w := newSimWorld(t, Options{}, twoLayers(), map[model.SessionID]*fakeSink{2: v})
+		defer w.close()
+		w.src.run(40 * time.Second)
+		if st := w.state(t, 2); st.Layer != 1 || st.MaxTemporal == 2 {
+			t.Fatalf("700 kbit/s viewer: %+v", st)
+		}
+		v.setRate(0)
+		w.src.run(120 * time.Second)
+		if st := w.state(t, 2); st.Layer != 0 || st.MaxTemporal != 2 {
+			t.Fatalf("recovered viewer: %+v", st)
+		}
+		checkStreams(t, v, twoLayers())
+	})
+}
+
+// TestAdaptNoResetLoop: a viewer far below even the smallest layer's full
+// rate, without a transcoded layer, ends on the lowest rung and stays
+// there: few congestion resets, few keyframe requests, frames flowing.
+func TestAdaptNoResetLoop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		v := newFakeSink()
+		v.setRate(600_000)
+		w := newSimWorld(t, Options{}, twoLayers(), map[model.SessionID]*fakeSink{2: v})
+		defer w.close()
+		w.src.run(30 * time.Second)
+		st := w.state(t, 2)
+		if st.Layer != 1 || st.MaxTemporal > 1 {
+			t.Fatalf("600 kbit/s viewer: %+v", st)
+		}
+		before, asks, got := w.r.Stats(), w.src.askCount(1)+w.src.askCount(0), received(t, v)
+		w.src.run(60 * time.Second)
+		after := w.r.Stats()
+		if d := after.Congested - before.Congested; d > 2 {
+			t.Fatalf("%d congestion resets in a minute", d)
+		}
+		if d := w.src.askCount(1) + w.src.askCount(0) - asks; d > 15 {
+			t.Fatalf("%d keyframe requests in a minute", d)
+		}
+		if rate := float64(received(t, v)-got) * 8 / 60; rate < 250_000 {
+			t.Fatalf("only %.0f bit/s reached the viewer", rate)
+		}
+	})
+}
+
+func TestAdaptPausedLayer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		v := newFakeSink()
+		w := newSimWorld(t, Options{}, twoLayers(), map[model.SessionID]*fakeSink{2: v})
+		defer w.close()
+		w.src.run(20 * time.Second)
+		if st := w.state(t, 2); st.Layer != 0 {
+			t.Fatalf("before the pause: %+v", st)
+		}
+		// The sharer pauses its top layer: within the pause rule's 3 s
+		// (and a keyframe) the viewer is on layer 1.
+		w.src.setPaused(0, true)
+		w.src.run(4 * time.Second)
+		if st := w.state(t, 2); st.Layer != 1 {
+			t.Fatalf("after the pause: %+v", st)
+		}
+		// It does not step up to the paused layer.
+		w.src.run(20 * time.Second)
+		if st := w.state(t, 2); st.Layer != 1 || st.Target != 1 {
+			t.Fatalf("paused layer targeted: %+v", st)
+		}
+		w.src.setPaused(0, false)
+		w.src.run(30 * time.Second)
+		if st := w.state(t, 2); st.Layer != 0 {
+			t.Fatalf("after the pause ended: %+v", st)
+		}
+	})
+}
+
+// fakeTranscoder emits real 320x180 frames: s320-00 for each source
+// keyframe, deltas s320-01.. for every third source frame.
+type fakeTranscoder struct {
+	t       testing.TB
+	emit    func(wire.VideoFrame)
+	bitrate int
+	mu      sync.Mutex
+	pushed  int
+	closed  bool
+	n       int
+	bad     bool // emit garbage
+}
+
+func (f *fakeTranscoder) Push(src wire.VideoFrame) {
+	f.mu.Lock()
+	if f.closed {
+		f.mu.Unlock()
+		return
+	}
+	f.pushed++
+	var out *wire.VideoFrame
+	switch {
+	case src.Keyframe:
+		f.n = 0
+		out = &wire.VideoFrame{Keyframe: true, Data: vector(f.t, "real/s320-00.bin")}
+	case f.pushed%3 == 0:
+		f.n++
+		out = &wire.VideoFrame{TS: uint32(f.n) * 100_000, Data: vector(f.t, fmt.Sprintf("real/s320-%02d.bin", 1+(f.n-1)%7))}
+	}
+	bad := f.bad
+	f.mu.Unlock()
+	if out != nil {
+		if bad {
+			out.Data = []byte{0, 1, 2, 3}
+		}
+		f.emit(*out)
+	}
+}
+
+func (f *fakeTranscoder) Close() error {
+	f.mu.Lock()
+	f.closed = true
+	f.mu.Unlock()
+	return nil
+}
+
+type fakeFactory struct {
+	t    testing.TB
+	mu   sync.Mutex
+	made []*fakeTranscoder
+	src  []vp9.Config
+	out  []vp9.Config
+	fps  []int
+	bad  bool
+}
+
+func (ff *fakeFactory) start(src, out vp9.Config, fps, bitrate int, emit func(wire.VideoFrame)) (Transcoder, error) {
+	ff.mu.Lock()
+	defer ff.mu.Unlock()
+	tc := &fakeTranscoder{t: ff.t, emit: emit, bitrate: bitrate, bad: ff.bad}
+	ff.made = append(ff.made, tc)
+	ff.src, ff.out, ff.fps = append(ff.src, src), append(ff.out, out), append(ff.fps, fps)
+	return tc, nil
+}
+
+func (ff *fakeFactory) all() []*fakeTranscoder {
+	ff.mu.Lock()
+	defer ff.mu.Unlock()
+	return append([]*fakeTranscoder(nil), ff.made...)
+}
+
+func (ff *fakeFactory) running() int {
+	n := 0
+	for _, t := range ff.all() {
+		t.mu.Lock()
+		if !t.closed {
+			n++
+		}
+		t.mu.Unlock()
+	}
+	return n
+}
+
+// tcLayers: 640x360 at 1 Mbit/s, 320x180 at 600 kbit/s (L1T3), and the
+// transcoded 320x180 at 250 kbit/s (what the actor lists for them).
+func tcLayers() []Layer {
+	return []Layer{
+		{Config: vp9.Config{Width: 640, Height: 360, TemporalLayers: 3}, Bitrate: 1_000_000},
+		{Config: vp9.Config{Width: 320, Height: 180, TemporalLayers: 3}, Bitrate: 600_000},
+		{Config: vp9.Config{Width: 320, Height: 180, TemporalLayers: 1}, Bitrate: 250_000, Transcoded: true},
+	}
+}
+
+func TestTranscodedLayer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ff := &fakeFactory{t: t}
+		fast, slow := newFakeSink(), newFakeSink()
+		slow.setRate(200_000)
+		w := newSimWorld(t, Options{Transcode: ff.start}, tcLayers(), map[model.SessionID]*fakeSink{2: fast, 3: slow})
+		defer w.close()
+		w.src.run(40 * time.Second)
+		if st := w.state(t, 3); st.Layer != 2 {
+			t.Fatalf("200 kbit/s viewer: %+v", st)
+		}
+		if st := w.state(t, 2); st.Layer == 2 {
+			t.Fatalf("fast viewer on the transcoded layer: %+v", st)
+		}
+		made := ff.all()
+		if len(made) == 0 || ff.running() != 1 {
+			t.Fatalf("%d transcoders made, %d running", len(made), ff.running())
+		}
+		if ff.src[0] != (vp9.Config{Width: 320, Height: 180, TemporalLayers: 3}) ||
+			ff.out[0] != (vp9.Config{Width: 320, Height: 180, TemporalLayers: 1}) || ff.fps[0] != TranscodeFPS {
+			t.Fatalf("factory got src %+v out %+v fps %d", ff.src[0], ff.out[0], ff.fps[0])
+		}
+		for _, tc := range made {
+			if tc.bitrate < TranscodeMinBitrate || tc.bitrate > TranscodeMaxBitrate {
+				t.Fatalf("bitrate %d", tc.bitrate)
+			}
+		}
+		// The last transcoder runs at 0.8 x the viewer's ~200 kbit/s.
+		if b := made[len(made)-1].bitrate; b < 120_000 || b > 200_000 {
+			t.Fatalf("transcoder bitrate %d for a 200 kbit/s viewer", b)
+		}
+		// The viewer gets the transcoder's real VP9 on layer 2 streams.
+		var tcFrames int
+		for _, s := range slow.all() {
+			h, fs := s.parse(t)
+			if h.Layer == 2 {
+				tcFrames += len(fs)
+				for i, f := range fs {
+					if _, err := vp9.ParseFrame(f.Data, vp9.Config{Width: 320, Height: 180}); err != nil || f.Keyframe != (i == 0) {
+						t.Fatalf("transcoded frame %d: %v", i, err)
+					}
+				}
+			}
+		}
+		if tcFrames < 50 {
+			t.Fatalf("%d transcoded frames reached the viewer", tcFrames)
+		}
+		checkStreams(t, slow, tcLayers())
+
+		// The slow viewer leaves: the transcoder stops 30 s later.
+		w.in.Shares[0].Viewers = w.in.Shares[0].Viewers[:1]
+		w.r.Publish(w.in)
+		w.src.run(25 * time.Second)
+		if ff.running() != 1 {
+			t.Fatal("transcoder stopped before the linger time")
+		}
+		w.src.run(10 * time.Second)
+		if ff.running() != 0 || w.r.Stats().Transcoders != 0 {
+			t.Fatalf("transcoder still running (%d, stats %d)", ff.running(), w.r.Stats().Transcoders)
+		}
+	})
+}
+
+// TestTranscodeCap: past MaxTranscoders a viewer that needs one stays on
+// the smallest client layer at the lowest temporal layer.
+func TestTranscodeCap(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ff := &fakeFactory{t: t}
+		a, b := newFakeSink(), newFakeSink()
+		a.setRate(200_000)
+		b.setRate(200_000)
+		r := NewRelay(Options{Transcode: ff.start, MaxTranscoders: 1, Logger: quietLogger()})
+		src7 := newSim(t, r, 7, tcLayers(), 5*time.Second, 2*time.Second)
+		src8 := newSim(t, r, 8, tcLayers(), 5*time.Second, 2*time.Second)
+		r.SetHooks(Hooks{Keyframe: func(s uint32, l int) { src7.hook(s, l); src8.hook(s, l) }})
+		r.Publish(&Input{MaxBitrate: 4_000_000, MaxFrameBytes: 1 << 20, Shares: []Share{
+			{ID: 7, Sender: 1, Layers: tcLayers(), Viewers: []Viewer{{Session: 3, Sink: a}}},
+			{ID: 8, Sender: 2, Layers: tcLayers(), Viewers: []Viewer{{Session: 3, Sink: b}}},
+		}})
+		defer r.Publish(&Input{})
+		for t0 := time.Duration(0); t0 < 40*time.Second; t0 += frameDT {
+			src7.tick()
+			src8.tick()
+			time.Sleep(frameDT)
+		}
+		if r.Stats().Transcoders != 1 || ff.running() != 1 {
+			t.Fatalf("%d transcoders running", ff.running())
+		}
+		s7, _ := r.ViewerState(7, 3)
+		s8, _ := r.ViewerState(8, 3)
+		on, off := s7, s8
+		if s8.Layer == 2 {
+			on, off = s8, s7
+		}
+		if on.Layer != 2 || off.Layer != 1 || off.MaxTemporal != 0 {
+			t.Fatalf("viewer states %+v / %+v", s7, s8)
+		}
+	})
+}
+
+// TestTranscodeInvalidOutput: output that fails validation is not relayed.
+func TestTranscodeInvalidOutput(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ff := &fakeFactory{t: t, bad: true}
+		slow := newFakeSink()
+		slow.setRate(200_000)
+		w := newSimWorld(t, Options{Transcode: ff.start}, tcLayers(), map[model.SessionID]*fakeSink{3: slow})
+		defer w.close()
+		w.src.run(40 * time.Second)
+		if s := w.r.Stats(); s.TranscodeInvalid == 0 || s.TranscodeFrames != 0 {
+			t.Fatalf("stats %+v", s)
+		}
+		for _, s := range slow.all() {
+			if h, fs := s.parse(t); h.Layer == 2 && len(fs) > 0 {
+				t.Fatal("invalid transcoder output relayed")
+			}
+		}
+	})
+}
