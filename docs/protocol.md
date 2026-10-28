@@ -695,11 +695,23 @@ it enforces). The web client offers two:
 
 In both modes the web client sends a second layer when the top one is
 larger than 1280×720: the screen fitted into 1280×720, at a quarter of the
-budget (the top layer gets the rest). Fast uses three temporal layers (30,
-15 and 7.5 fps), High quality none. Under uplink congestion the controller
-lowers the top layer first, and at its floor pauses it altogether (no more
-frames on its stream until the link recovers) rather than starve the small
-layer; the server moves that layer's viewers down at the next keyframe.
+budget (the top layer gets the rest). Neither mode uses temporal layers
+(`temporal_layers` 1): Chromium's VP9 L1T2/L1T3 encoders overshoot their
+target two- to sevenfold on screen content, which no share budget absorbs,
+so slow viewers get the small or the transcoded layer instead; the server
+side of temporal layers stays for clients that can keep to a bitrate with
+them. The sharer never goes over `max_bitrate`: it keeps a copy of the
+server's bucket (95% of the rate, 75% of the burst) and skips a frame the
+bucket cannot afford before encoding it, the small layer first served; a
+keyframe waits (the GOP carrying on with inter frames) until the bucket can
+afford it, and each layer's configured bitrate is scaled by how far its
+output overshoots. Under uplink congestion, or when the bucket lets through
+under a third of the top layer's frames, the controller lowers the top layer
+first, and at its floor pauses it altogether (it ends that layer's stream
+with FIN and sends no frames until the link recovers) rather than starve the
+small layer; the server moves that layer's viewers down at the next
+keyframe. A layer whose last stream ended with FIN and no next one opened
+counts as paused after 300 ms.
 Periodic keyframes come every 5 s on the top layer and every 2 s on the
 small one, so a viewer the server moves down waits little.
 
@@ -775,7 +787,9 @@ bitrate fits the estimate (the smallest client layer before one exists).
   down again within 10 s waits twice as long before it is tried again (at
   most 60 s).
 - A layer that sent no frame for 3 s while another sends is treated as
-  paused: its viewers switch to the largest layer that sends.
+  paused (after 300 ms when its last `0x04` ended with FIN and no next one
+  opened; a reset does not count): its viewers switch to the largest layer
+  that sends.
 
 A switch keeps the current stream going until the target layer's keyframe
 is relayed to the viewer; that stream then ends (FIN, or `0x11` when frames
