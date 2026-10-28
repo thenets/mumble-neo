@@ -181,6 +181,12 @@ export interface DebugShare {
       earlyDraws: number
       lateArrivals: number
       pacedFrames: number
+      /** Video bytes read since watching began. */
+      bytesReceived: number
+      /** Date.now() of the last frame drawn; 0 before the first. */
+      lastRenderAt: number
+      /** Gaps of 250 ms or more between drawn frames, newest last (at most 128): [Date.now() the gap ended, gap ms]. */
+      renderGaps: [number, number][]
     }
   >
   /** Share audio playback per sharer: local volume/mute, the gain applied, and the level before it. */

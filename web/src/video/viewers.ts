@@ -108,7 +108,17 @@ export interface ViewerDebug {
   lateArrivals: number
   /** Paced frames the two counts above are out of. */
   pacedFrames: number
+  /** Video bytes read off the share's streams since watching began (test hook: bitrate over a window). */
+  bytesReceived: number
+  /** Wall clock (Date.now()) of the last frame drawn; 0 before the first (test hook: an ongoing freeze). */
+  lastRenderAt: number
+  /** Gaps of RENDER_GAP_MS or more between drawn frames, newest last, at most RENDER_GAPS: [wall clock the gap ended, gap ms] (test hook: freezes). */
+  renderGaps: [number, number][]
 }
+
+/** The shortest gap between drawn frames that ViewerDebug.renderGaps records, and how many it keeps. */
+const RENDER_GAP_MS = 250
+const RENDER_GAPS = 128
 
 interface StreamState {
   s: VideoRecvStream
@@ -180,6 +190,9 @@ class Viewer {
     earlyDraws: 0,
     lateArrivals: 0,
     pacedFrames: 0,
+    bytesReceived: 0,
+    lastRenderAt: 0,
+    renderGaps: [],
   }
   dropped = 0
   keyframes = 0
@@ -409,6 +422,7 @@ export class ShareManager {
   private onChunk(v: Viewer, st: StreamState, chunk: VideoChunk): boolean {
     v.lastActive = this.now()
     v.secBytes += chunk.data.length
+    v.dbg.bytesReceived += chunk.data.length
     const info = st.checker.check(chunk.key, chunk.data, v.decl)
     if (!info) {
       v.dbg.rejected++
@@ -635,6 +649,12 @@ export class ShareManager {
           }
           ctx.drawImage(f, 0, 0, c.width, c.height)
           v.dbg.framesRendered++
+          const wall = Date.now()
+          if (v.dbg.lastRenderAt > 0 && wall - v.dbg.lastRenderAt >= RENDER_GAP_MS) {
+            v.dbg.renderGaps.push([wall, wall - v.dbg.lastRenderAt])
+            if (v.dbg.renderGaps.length > RENDER_GAPS) v.dbg.renderGaps.shift()
+          }
+          v.dbg.lastRenderAt = wall
           keep(v.renders, now)
           if (v.playout) keep(v.drawnVsDue, now - v.playout.dueAt(f.timestamp / 1000))
         }
@@ -684,6 +704,7 @@ export class ShareManager {
       const early = -(v.playout?.slackMs ?? 0) - 1
       out[id] = {
         ...v.dbg,
+        renderGaps: v.dbg.renderGaps.slice(),
         waitingKey: v.needKey,
         paced: v.playout !== null,
         playoutDelayMs: p?.delayMs ?? 0,

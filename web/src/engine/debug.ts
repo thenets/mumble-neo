@@ -70,9 +70,11 @@ export function installDebugHook(
   let fingerprint = ''
   let stats: EngineStats | null = null
   let phase = engine.status().phase
+  // The viewer side's last shareStats: fps, bitrate, size, keyframes per watched share.
+  let incoming: DebugShare['incoming'] = {}
   const publish = () => {
     const hook = debugSnapshot(phase, version, fingerprint, stats)
-    if (share) hook.share = share()
+    if (share) hook.share = { ...share(), incoming }
     hook.ui = uiDebug()
     target.__mumbleNeo = hook
   }
@@ -89,7 +91,8 @@ export function installDebugHook(
       phase = engine.status().phase
       publish()
     }),
-    engine.on('shareStats', () => {
+    engine.on('shareStats', (ev) => {
+      incoming = ev.incoming
       if (share) publish()
     }),
     engine.on('localShare', () => {

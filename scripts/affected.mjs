@@ -99,6 +99,8 @@ const REAL = {
   'e2e-update': 'web/integration/update-e2e.mjs',
   'e2e-e2ee': 'web/integration/e2ee-e2e.mjs',
   'e2e-transfers': 'web/integration/transfers-e2e.mjs',
+  // Not in E2E_ALL either: its make target builds server/bin/netimpair first.
+  'e2e-screenshare-net': 'web/integration/screenshare-net-e2e.mjs',
 }
 // In the order they run: the cheap ones first, to fail fast.
 const GATE = ['proto-check', 'go-test', 'web-test', ...Object.keys(LABS), ...Object.keys(FAKE), 'integration', ...Object.keys(REAL)]
@@ -146,7 +148,7 @@ const UI_AREAS = [
   { re: /^web\/src\/components\/MicBar\.tsx$|^web\/src\/audio\/micModel\.ts$/, suites: ['transfers-ui', 'e2e-transfers', 'theme-ui'], why: 'microphone bar' },
   { re: /^web\/src\/components\/dialogs\/(AclEditorDialog|BanListDialog|ChannelEditDialog|RegisteredUsersDialog)\.tsx$/, suites: [...ADMIN, 'e2e-screenshare', 'e2e-e2ee'], why: 'admin dialogs (channels, ACL, bans, users)' },
   { re: /^web\/src\/components\/dialogs\/(aclOps|channelOps|registryOps|banModel)\.ts$/, suites: [...ADMIN, 'e2e-screenshare', 'e2e-e2ee'], why: 'admin requests' },
-  { re: /^web\/src\/components\/(ScreenViewer|ShareBadge)\.tsx$|^web\/src\/state\/share\.ts$/, suites: ['screenshare-ui', 'e2e-screenshare'], why: 'screen sharing UI' },
+  { re: /^web\/src\/components\/(ScreenViewer|ShareBadge)\.tsx$|^web\/src\/state\/share\.ts$/, suites: ['screenshare-ui', 'e2e-screenshare', 'e2e-screenshare-net'], why: 'screen sharing UI' },
   { re: /^web\/src\/components\/(Classic|EncryptionDetails)\.tsx$/, suites: ['classic-ui', 'e2e-e2ee', 'theme-ui'], why: 'classic badge, encryption details' },
   { re: /^web\/src\/components\/(UpdateNotice\.tsx)$|^web\/src\/update\//, suites: ['e2e-update', 'test-join'], why: 'self-update' },
   { re: /^web\/src\/components\/UnsupportedScreen\.tsx$|^web\/src\/compat\//, suites: ['test-unsupported', 'test-join'], why: 'unsupported-browser screen' },
@@ -167,8 +169,13 @@ const SERVER_AREAS = [
   // Its wiring: newClassicGateway, and the in-process pipe sessions only the
   // gateway opens (transport.NewPipe).
   { re: /^server\/internal\/(app\/classic|transport\/pipe)\.go$/, suites: [], why: 'classic Mumble gateway wiring (off unless -mumble-classic)' },
-  { re: /^server\/internal\/(video|vp9)\//, suites: ['e2e-screenshare'], why: 'screen share relay' },
+  { re: /^server\/internal\/(video|vp9)\//, suites: ['e2e-screenshare', 'e2e-screenshare-net'], why: 'screen share relay' },
 ]
+
+// Server code outside the binary that a browser suite runs anyway: the
+// netimpair proxy (make netimpair) e2e-screenshare-net puts in front of
+// every viewer.
+const SERVER_TOOLS = [{ re: /^server\/(internal\/netimpair|cmd\/netimpair)\//, suites: ['e2e-screenshare-net'], why: 'the netimpair proxy e2e-screenshare-net runs' }]
 
 // --- file classes -----------------------------------------------------------------
 
@@ -428,6 +435,8 @@ function serverFile(f, note) {
   const testOnly = /_test\.go$/.test(f) || /\/testdata\//.test(f)
   if (testOnly) return
   if (integration.has(pkg)) note(['integration'], `${short} is in the integration suite's build`)
+  const tool = SERVER_TOOLS.find((r) => r.re.test(f))
+  if (tool) note(tool.suites, tool.why)
   if (!binary.has(pkg)) return
   // In the server binary: the browser suites that run it.
   const area = SERVER_AREAS.find((r) => r.re.test(f))
@@ -474,7 +483,7 @@ function webFile(f, note, g) {
     const area = UI_AREAS.find((r) => r.re.test(f))
     if (engineOnly) {
       // Only the real engine (engine/client.ts, its worker, worklets) loads it.
-      if (/^web\/src\/video\//.test(f)) note(['e2e-screenshare'], 'real engine: video')
+      if (/^web\/src\/video\//.test(f)) note(['e2e-screenshare', 'e2e-screenshare-net'], 'real engine: video')
       else note(ALL_REAL, 'real engine (not loaded by the fake-engine suites)')
     } else if (area) {
       note(area.suites, area.why)
