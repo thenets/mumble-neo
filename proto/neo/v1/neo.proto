@@ -204,8 +204,10 @@ message Hello {
   // then uses the fallback streams).
   uint32 max_datagram_size = 6;
   // Optional feature strings the client supports, for forward compatibility.
-  // Known: "screen-share-v1" (the client can send and receive screen shares:
-  // stream kinds 0x04/0x14, datagram type 2, the ScreenShare* messages).
+  // Known: "screen-share-v2" (the client can send and receive layered screen
+  // shares: stream kinds 0x04/0x14, datagram type 2, the ScreenShare*
+  // messages; docs/protocol.md section 9). "screen-share-v1" is retired: the
+  // server treats it like no capability.
   repeated string capabilities = 7;
 }
 
@@ -384,6 +386,9 @@ message ScreenShareConfig {
   uint32 max_audio_bitrate = 7;
   // Most concurrent shares in one channel.
   uint32 max_shares_per_channel = 8;
+  // Whether the server adds a transcoded layer to shares (a low rung it
+  // encodes itself for viewers no client layer fits).
+  bool transcode = 9;
 }
 
 // ServerSync ends the initial snapshot. Everything after it is a delta.
@@ -569,6 +574,24 @@ message ScreenShareInfo {
   bool has_audio = 6;
   // Share audio channel count (1 or 2) when the share was started with audio.
   uint32 audio_channels = 7;
+  // Every layer a viewer may be sent, indexed by the layer byte of the video
+  // stream headers: the client's layers (layer 0 is width x height) followed
+  // by the server's transcoded one, if any.
+  repeated ScreenShareLayer layers = 8;
+  // Temporal layers in the client's layers (1..3); transcoded layers have 1.
+  uint32 temporal_layers = 9;
+}
+
+// ScreenShareLayer is one encoding of a share (docs/protocol.md section 9).
+message ScreenShareLayer {
+  // Coded width, pixels (even); every keyframe of the layer has this size.
+  uint32 width = 1;
+  // Coded height, pixels (even).
+  uint32 height = 2;
+  // Target bitrate, bits per second (all temporal layers).
+  uint32 bitrate = 3;
+  // Set by the server on a layer it encodes itself (only in ScreenShareInfo).
+  bool transcoded = 4;
 }
 
 // UserStateChange asks to change a user's state. Unset fields are unchanged.
@@ -1130,6 +1153,12 @@ message ScreenShareStart {
   bool has_audio = 5;
   // Share audio channel count: 0 (no audio track), 1 or 2.
   uint32 audio_channels = 6;
+  // The client's layers, largest first: layers[0] is coded_width x
+  // coded_height; at most 2. Empty means one layer of the coded size at
+  // max_bitrate.
+  repeated ScreenShareLayer layers = 7;
+  // Temporal layers per client layer (VP9 L1T1..L1T3): 0 or 1 = none, 2, 3.
+  uint32 temporal_layers = 8;
 }
 
 // ScreenShareStarted answers ScreenShareStart.
@@ -1158,10 +1187,12 @@ message ScreenShareWatch {
 }
 
 // KeyframeRequest asks the sharer to encode a keyframe soon (a viewer joined
-// or fell behind). Sent at most once per second per share.
+// or fell behind). Sent at most once per second per share and layer.
 message KeyframeRequest {
   // The share concerned.
   uint32 share_id = 1;
+  // The client layer that needs the keyframe.
+  uint32 layer = 2;
 }
 
 // ---------------------------------------------------------------------------

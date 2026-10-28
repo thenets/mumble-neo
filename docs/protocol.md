@@ -562,32 +562,46 @@ until you send `PermissionQuery`.
 ## 9. Screen sharing
 
 A user shares their screen as **VP9** video (profile 0, 8-bit 4:2:0) on QUIC
-uni streams, plus optional **Opus** share audio on datagram type 2. The
-server is a relay: it never decodes or transcodes, it only parses frame
-headers. Only clients that sent `Hello.capabilities` `"screen-share-v1"` may
-use any of it; others see `UserState.screen_share` but are never sent video.
+uni streams, plus optional **Opus** share audio on datagram type 2. Only
+clients that sent `Hello.capabilities` `"screen-share-v2"` may use any of it;
+others (including `"screen-share-v1"`, retired) see `UserState.screen_share`
+but are never sent video.
+
+**Layers.** The sharer prepares the video so the server has little to do: it
+encodes up to **2 layers** (simulcast: the full size and, for a large
+screen, a smaller one), each with up to **3 temporal layers** (VP9 L1T3), and
+paces itself to its own uplink. The server picks, **per viewer**, a layer and
+how many temporal layers to forward, from its own estimate of that viewer's
+bandwidth (see *Per-viewer adaptation*), and switches only at keyframes. When
+the server runs with `-video-transcode`, it adds one more layer it encodes
+itself from the smallest client layer: a low rung for viewers no client layer
+fits, whose bitrate follows those viewers. That is the only decoding and
+encoding the server does, at most one transcoder per share, started only
+while a viewer needs it, in an `ffmpeg` child process (never in the server
+process).
 
 `ServerConfig.screen_share` carries the limits (`enabled`, `max_width`,
 `max_height`, `max_fps`, `max_bitrate`, `max_frame_bytes`,
-`max_audio_bitrate`, `max_shares_per_channel`).
+`max_audio_bitrate`, `max_shares_per_channel`, `transcode`). `max_bitrate`
+is the whole share: all its client layers together.
 
 ### Control
 
 | Request | Reply | Rules |
 | --- | --- | --- |
-| `ScreenShareStart{codec, coded_width, coded_height, framerate, has_audio, audio_channels}` | `ScreenShareStarted{share_id}` | needs ScreenShare in your channel; `codec` matches `vp09.00.<level>.08` (two-digit level); width/height even, 16..max; framerate 1..max_fps; `audio_channels` 0, 1 or 2 (`has_audio` needs > 0) (all `CODE_INVALID_ARGUMENT`); at most `max_shares_per_channel` shares in the channel (`CODE_CONFLICT`; your own share does not count). Starting again replaces your share: a new `share_id` in one delta, and its viewers keep watching. |
+| `ScreenShareStart{codec, coded_width, coded_height, framerate, has_audio, audio_channels, layers, temporal_layers}` | `ScreenShareStarted{share_id}` | needs ScreenShare in your channel; `codec` matches `vp09.00.<level>.08` (two-digit level); width/height even, 16..max; framerate 1..max_fps; `audio_channels` 0, 1 or 2 (`has_audio` needs > 0); `layers` empty (one layer: the coded size at `max_bitrate`) or 1..2 entries, `layers[0]` equal to the coded size, every later one even, ≥ 16 and strictly smaller in both width and height than the one before, bitrates > 0 and summing to at most `max_bitrate`, `transcoded` false; `temporal_layers` 0..3 (all `CODE_INVALID_ARGUMENT`); at most `max_shares_per_channel` shares in the channel (`CODE_CONFLICT`; your own share does not count). Starting again replaces your share: a new `share_id` in one delta, and its viewers keep watching. |
 | `ScreenShareUpdate{has_audio}` | `Result` | turn share audio on/off; on needs `audio_channels > 0` (`CODE_INVALID_ARGUMENT`); not sharing is `CODE_NOT_FOUND`. While off, type-2 datagrams from you are dropped. |
 | `ScreenShareStop{}` | `Result` | ends your share (`CODE_OK` also when not sharing). |
 | `ScreenShareWatch{session, watch}` | `Result` | subscribe/unsubscribe to a share; you must be in the sharer's channel (`CODE_INVALID_ARGUMENT`); an unknown session or one not sharing is `CODE_NOT_FOUND`. Watching yourself is `CODE_INVALID_ARGUMENT`. Unwatching always succeeds. Watching again while subscribed is fine (and asks for a keyframe). |
-| — | `KeyframeRequest{share_id}` | server → sharer: encode a keyframe soon (start a new GOP stream). At most 1/s per share (later wishes are coalesced and sent when the second is up); sent when a viewer subscribes, when a viewer's queue overflows (`0x12`) and when the server could not open or write a viewer's stream. Not sent for `0x11` (the keyframe is already there). |
+| — | `KeyframeRequest{share_id, layer}` | server → sharer: encode a keyframe of that client layer soon (start a new GOP stream of it). At most 1/s per share and layer (later wishes are coalesced and sent when the second is up); sent when a viewer subscribes or is switched to the layer, when a viewer's queue overflows (`0x12`) and when the server could not open or write a viewer's stream, and (layer 0 or 1 being the transcoder's source) when the transcoder starts. Not sent for `0x11` (the keyframe is already there). |
 
 Start, Stop, Update and Watch share a rate limit of 2/s, burst 10
-(`CODE_RATE_LIMITED`). A client without the `"screen-share-v1"` capability
+(`CODE_RATE_LIMITED`). A client without the `"screen-share-v2"` capability
 gets `CODE_INVALID_ARGUMENT` for all four; with `-screen-share` off they
 are `CODE_UNIMPLEMENTED`.
 
 `UserState.screen_share` (`ScreenShareInfo{share_id, codec, width, height,
-framerate, has_audio, audio_channels}`) is set in the snapshot while a user
+framerate, has_audio, audio_channels, layers, temporal_layers}`) is set in the snapshot while a user
 shares, and in deltas when a share starts or changes; a delta with
 `share_id = 0` means the share ended. A share ends on `ScreenShareStop`, a
 channel move, disconnect, losing ScreenShare in the channel, being muted
@@ -596,7 +610,10 @@ not end it. A move or admin mute carries the end in the same delta as the
 channel / mute change; on disconnect `UserRemoved` implies it. When the
 strike rule ends a share the sharer also gets an unsolicited
 `Result{CODE_INVALID_ARGUMENT}` (`req` 0). Subscriptions end when the share
-ends or the viewer leaves the channel.
+ends or the viewer leaves the channel. `ScreenShareInfo.layers` always lists
+every layer (an empty `ScreenShareStart.layers` is filled in as one), the
+transcoded one last with `transcoded` set; its index is fixed for the life of
+the share whether or not the transcoder is running.
 
 ### Share modes (client behaviour)
 
@@ -622,6 +639,16 @@ it enforces). The web client offers two:
   congestion it lowers the bitrate, then the resolution, never the frame
   rate.
 
+In both modes the web client sends a second layer when the top one is
+larger than 1280×720: the screen fitted into 1280×720, at a quarter of the
+budget (the top layer gets the rest). Fast uses three temporal layers (30,
+15 and 7.5 fps), High quality none. Under uplink congestion the controller
+lowers the top layer first, and at its floor pauses it altogether (no more
+frames on its stream until the link recovers) rather than starve the small
+layer; the server moves that layer's viewers down at the next keyframe.
+Periodic keyframes come every 5 s on the top layer and every 2 s on the
+small one, so a viewer the server moves down waits little.
+
 Switching mode mid-share is a new `ScreenShareStart` (the replace rule above:
 viewers keep watching). Viewers present the frames of a share declared at
 15 fps or more on their timestamps, behind a small adaptive playout delay
@@ -635,28 +662,87 @@ decoded.
 ### Video streams
 
 ```
-0x04 header: [0x04][share_id u32][gop u32]
-0x14 header: [0x14][uvarint sender session][share_id u32][gop u32]
+0x04 header: [0x04][share_id u32][layer u8][gop u32]
+0x14 header: [0x14][uvarint sender session][share_id u32][layer u8][gop u32]
 frame:       [uvarint n][flags u8][ts_us u32][vp9 n bytes]
 ```
 
-Integers big endian. `n` counts only the VP9 bytes (1..`max_frame_bytes`).
-Flag `K` (`0x01`) marks a keyframe; other flag bits are reserved and must be
-0. `ts_us` is the frame's time in microseconds since the GOP's keyframe.
-`gop` increases by at least 1 per stream of a share.
+Integers big endian. `layer` indexes `ScreenShareInfo.layers` (on `0x04`
+only a client layer: below `len(ScreenShareStart.layers)`, else `0x10`).
+`n` counts only the VP9 bytes (1..`max_frame_bytes`). Flags: `K` (`0x01`)
+marks a keyframe; `T` (bits `0x06`, `flags >> 1 & 3`) is the frame's
+temporal layer id, below the share's `temporal_layers` (0 when it has none)
+and 0 on a keyframe; `0xF8` are reserved and must be 0. A frame of temporal
+layer *t* may reference only frames of layers ≤ *t* (what VP9 L1T*n*
+produces), so dropping every frame above some *t* leaves a decodable
+stream. `ts_us` is the frame's time in microseconds since the GOP's
+keyframe.
 
-**One GOP per stream.** A sharer opens a new `0x04` for every keyframe; the
-first frame must have `K` and be a VP9 keyframe, every later frame on the
-stream must be an inter frame without `K`. A sender has at most **2** open
-`0x04` streams (the finishing GOP and the next); more are reset with code
-`0x03`. A client without the capability has its `0x04` streams reset with
-`0x13`. `gop` is compared with the highest one a `0x04` header of the share
-announced, so open the next GOP's stream after the previous header was
-sent. Once a newer GOP's keyframe is relayed, frames still arriving for an
-older GOP are dropped. The server rebuilds every `0x14` header and frame
-header from its own state (sender, share id, gop; flags only `K`; `ts_us`
-copied); only the validated VP9 bytes are relayed. A `0x04` may stay open
+**One GOP per stream.** A sharer opens a new `0x04` for every keyframe of a
+layer; the first frame must have `K` and be a VP9 keyframe, every later
+frame on the stream must be an inter frame without `K`. Each layer has its
+own GOP sequence: on `0x04` `gop` increases by at least 1 per stream of the
+same share and layer. A sender has at most **2** open `0x04` streams per
+layer (the finishing GOP and the next); more are reset with code `0x03`. A
+client without the capability has its `0x04` streams reset with `0x13`.
+`gop` is compared with the highest one a `0x04` header of the share and
+layer announced, so open the next GOP's stream after the previous header
+was sent. Once a newer GOP's keyframe of a layer is relayed, frames still
+arriving for an older GOP of that layer are dropped. A `0x04` may stay open
 without frames for as long as the screen does not change.
+
+Each viewer stream carries one GOP of one layer. On `0x14` `gop` is the
+server's own counter **per viewer and share**, increasing by at least 1 per
+stream it opens to that viewer, whatever the layer: a viewer compares it to
+know which stream is newer and needs nothing else. The server rebuilds every
+`0x14` header and frame header from its own state (sender, share id, layer,
+gop; flags `K` and `T`; `ts_us` copied); only the validated VP9 bytes are
+relayed. A viewer must accept a new stream of another layer at any time: it
+starts with a keyframe of that layer's size.
+
+### Per-viewer adaptation
+
+The server keeps, for each viewer of a share, the layer it sends and the
+highest temporal layer it forwards, and an estimate of the viewer's
+bandwidth: the rate at which the viewer's stream takes bytes while frames
+are waiting for it, and how long the oldest queued frame has waited
+(*queue delay*). A viewer's first stream starts at the largest layer whose
+bitrate fits the estimate (the smallest client layer before one exists).
+
+- **Down**, as soon as the queue delay passes ~400 ms or a keyframe does not
+  fit the queue: first stop forwarding the highest temporal layer still
+  sent (immediately, on the current stream), then, at the lowest, switch to
+  the next smaller layer, at that layer's next keyframe (asked for). Below
+  the smallest client layer comes the transcoded one, when the server has
+  one.
+- **Up**, after ~5 s with a short queue and an estimate at least 1.3 times
+  what the next step needs: forward one more temporal layer, or switch to
+  the next larger layer at its next keyframe (asked for). A step that went
+  down again within 10 s waits twice as long before it is tried again (at
+  most 60 s).
+- A layer that sent no frame for 3 s while another sends is treated as
+  paused: its viewers switch to the largest layer that sends.
+
+A switch keeps the current stream going until the target layer's keyframe
+is relayed to the viewer; that stream then ends (FIN, or `0x11` when frames
+of it were still queued) and the new one opens.
+
+### Transcoded layer
+
+With `-video-transcode` (`ServerConfig.screen_share.transcode`), every share
+gets one transcoded layer, listed last: the smallest client layer fitted into
+640×360 (its own size when that is smaller), VP9 profile 0 at 10 fps, one
+temporal layer, a keyframe every 2 s. The server starts its transcoder, an
+`ffmpeg` child process fed the source layer's frames as they are relayed,
+when a viewer is switched onto the layer, and stops it 30 s after the last
+viewer left it. Its bitrate is the slowest of its viewers' estimates times
+0.8, between 100 and 400 kbit/s; when that changes by more than half, at most
+every 10 s, the transcoder is restarted at the new rate (the restart's
+keyframe opens a new stream). Its output is validated like client video
+(against the layer's size) before it is relayed. At most
+`-video-transcode-max` transcoders run at once in the whole server; past
+that, a viewer that needs one stays on the smallest client layer at the
+lowest temporal layer.
 
 The server resets a `0x04` stream (and stops relaying that GOP) when a frame
 fails any check below (`0x10`), when the share id is not your live share or
@@ -683,7 +769,8 @@ Each viewer has its own byte-bounded queue (about 2 s at `max_bitrate`, at
 least `max_frame_bytes`) drained by its own sender. A viewer behind on a GOP
 when the next keyframe arrives gets the old stream reset (`0x11`) and the
 new one opened; a queue overflow resets the stream (`0x12`), drops frames
-until the next keyframe and triggers a `KeyframeRequest`. A viewer that
+until the next keyframe, steps the viewer down (above) and triggers a
+`KeyframeRequest` for the layer it now needs. A viewer that
 stops reading a `0x14` (STOP_SENDING) is treated the same way. A viewer
 that subscribes mid-GOP gets its first stream at the next keyframe. A slow
 viewer never slows the sharer or other viewers.
@@ -707,7 +794,7 @@ Server and client run the same rules (`server/internal/vp9`,
   header byte; keyframes and intra-only frames carry sync code `49 83 42`;
   color space neither RGB nor reserved (6) (profile 0 is always 8-bit
   4:2:0); the frame size of keyframes, intra-only frames and inter frames
-  that code it explicitly equals the share's declared coded size; render
+  that code it explicitly equals the coded size of the stream's layer; render
   size ≤ coded size; loop filter, quantizer, segmentation and tile fields
   present in full (`ref_frame_idx` and the tile log2 values are in range by
   construction: 3-bit slots, column bounds derived from the declared width);
@@ -720,12 +807,15 @@ Server and client run the same rules (`server/internal/vp9`,
   declaration.
 - A declared size outside 1..65536 matches nothing.
 - **GOP**: the first frame on a stream must be marked `K` and its first (or
-  only) frame must be a keyframe; later frames must be neither. After the
+  only) frame must be a keyframe; later frames must be neither. `T` must be
+  below the share's temporal layer count, and 0 on a keyframe. After the
   first failure the stream stays failed.
 
 **Non-goal: proving the compressed data harmless.** VP9 tile data is
 entropy-coded; no header parser can show it cannot trigger a decoder bug.
-Only transcoding on the server would, and that is ruled out for performance.
+Only transcoding every layer on the server would, and that is ruled out for
+performance; the transcoded layer is decoded in a child process for the same
+reason.
 The remaining risk is contained by the checks above, by browsers decoding in
 a sandboxed process, and by the client using only `VideoDecoder` and an
 `OffscreenCanvas` (never `<video>`, MSE or blob URLs). One consequence: a frame
