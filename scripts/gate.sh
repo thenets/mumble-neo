@@ -19,13 +19,16 @@
 #   screenshare  asserts on video pacing (frames drawn every ~33 ms, a send
 #                clock within 4 ms): it missed in 4 of 5 runs with only one
 #                lab page beside it, 1 of 5 alone.
+#   screenshare-net  six browsers encoding and decoding a big share through
+#                shaped links, asserting on frame rates and freezes: it needs
+#                the machine's CPU to itself as much as screenshare does.
 #
 # Knobs (environment):
 #   JOBS          suites at once (default 6; JOBS=1 is the old sequential gate)
 #   GATE_BUILD    0 skips `make server` (the binary and web/dist must exist)
 #   GATE_TIMEOUT  seconds before a suite is killed and failed (default 900)
 #   GATE_SERIAL   suites with no other browser suite beside them, run first
-#                 in this order (default "relay screenshare")
+#                 in this order (default "relay screenshare screenshare-net")
 #   GATE_RETRY    suites that, when they fail, run once more alone at the end;
 #                 a pass there shows as "retry" in the summary, a second
 #                 failure fails the gate (default screenshare: its pacing
@@ -43,7 +46,7 @@ cd "$root"
 JOBS="${JOBS:-6}"
 GATE_BUILD="${GATE_BUILD:-1}"
 GATE_TIMEOUT="${GATE_TIMEOUT:-900}"
-GATE_SERIAL="${GATE_SERIAL-relay screenshare}"
+GATE_SERIAL="${GATE_SERIAL-relay screenshare screenshare-net}"
 GATE_RETRY="${GATE_RETRY-screenshare}"
 GATE_QUIET="${GATE_QUIET:-0}"
 [[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "JOBS must be a positive number" >&2; exit 2; }
@@ -78,6 +81,9 @@ lab transfers-ui TRANSFERS_UI_PORT
 # Not in E2E_ALL: it needs a server with a 1 MB attachment limit, which its
 # make target passes to run.sh (E2E_SERVER_ARGS).
 add transfers e2e 'make -s --no-print-directory e2e-transfers'
+# Not in E2E_ALL: its make target builds server/bin/netimpair, the proxy it
+# puts in front of every viewer.
+add screenshare-net e2e 'make -s --no-print-directory e2e-screenshare-net'
 # Not in the default gate; ask for them by name.
 add integration extra 'cd server && go test -count=1 ./test/integration/...'
 
@@ -87,7 +93,7 @@ add integration extra 'cd server && go test -count=1 ./test/integration/...'
 # left running alone at the end. Seconds each took alone on the dev
 # box (JOBS=1); a suite not listed counts as 30.
 declare -A EST=(
-	[dialogs-lab]=120 [transfers-ui]=110 [screenshare]=70 [go]=60 [update]=42 [screenshare-ui]=42
+	[screenshare-net]=150 [dialogs-lab]=120 [transfers-ui]=110 [screenshare]=70 [go]=60 [update]=42 [screenshare-ui]=42
 	[settings]=28 [photo-viewer]=28 [avatar-ui]=27 [admin-settings]=26
 	[default-voice]=26 [e2ee]=24 [status]=19 [vista-lab]=18 [classic-ui]=16
 	[admin]=15 [join]=15 [voice]=14 [theme-ui]=14 [reconnect]=11 [avatar]=10

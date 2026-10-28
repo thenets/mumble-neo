@@ -28,6 +28,8 @@ import (
 	"math"
 	"math/rand"
 	"net"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -61,9 +63,12 @@ type delayer struct {
 	held    uint64
 }
 
-// maxHeld bounds the queue. Deep enough that a 300ms link at 50 packets a second
-// never fills, shallow enough that a stalled link does not accumulate forever.
-const maxHeld = 512
+// maxHeld bounds the queue. Deep enough that a fast link (tens of Mbit/s of
+// screen share in 1200-byte packets, held for the configured latency) never
+// fills it, shallow enough that a stalled link does not accumulate forever.
+// Congestion proper is the shaper's job (DownRate, UpRate); this bound only
+// keeps a runaway sender from growing the heap without limit.
+const maxHeld = 8192
 
 func newDelayer() *delayer {
 	d := &delayer{wake: make(chan struct{}, 1)}
@@ -177,9 +182,28 @@ type Config struct {
 	Loss float64
 
 	// Bandwidth caps UDP throughput in bytes per second. Zero means unlimited.
-	// Implemented by delaying rather than shaping, which is fine for a test that
-	// wants to see the path degrade but is not a real shaper.
+	// Implemented by delaying each packet by size/Bandwidth on its own rather
+	// than shaping, which is fine for a test that wants to see the path degrade
+	// but is not a real bottleneck: a burst all arrives one packet's time late.
+	// Use DownRate and UpRate for a link that actually limits throughput.
 	Bandwidth int
+
+	// DownRate and UpRate are a real bottleneck, in bits per second: down is
+	// server to client, up is client to server. Zero means unlimited. Packets
+	// are serialised one after another at the rate through a FIFO whose depth
+	// is bounded by QueueDelay; once it is full, UDP packets are tail-dropped
+	// (Stats.Down/Up.TailDropped). Latency and jitter apply after the
+	// bottleneck, the random Loss before it.
+	DownRate, UpRate int64
+	// QueueDelay bounds the bottleneck queue as the longest a packet may wait
+	// in it (DefaultQueueDelay, 250 ms, when zero).
+	QueueDelay time.Duration
+	// ShapeTCP puts the TCP side (the page, /api/v1/info, the WebSocket relay)
+	// through the same bottleneck, sharing it with UDP. TCP is never dropped:
+	// a full queue makes the relay stop reading, which backs the sender off
+	// through TCP's own flow control. Off by default: a page load at a few
+	// hundred kbit/s takes long and is not what most tests measure.
+	ShapeTCP bool
 }
 
 // Stats counts what the proxy did, so a test can assert the impairment actually
@@ -199,6 +223,8 @@ type Stats struct {
 	QueueDropped uint64
 	// Severed records that the link was cut, after which nothing is forwarded.
 	Severed bool
+	// Down and Up are the bottleneck's counters (zero without DownRate/UpRate).
+	Down, Up LinkStats
 }
 
 // Proxy is a relay with configurable impairments.
@@ -221,6 +247,8 @@ type Proxy struct {
 	// time. TCP does not need one: a reliable ordered stream cannot reorder, and
 	// sleeping in its read loop models that correctly.
 	udp *delayer
+	// downLink and upLink are the bottleneck per direction (nil: unlimited).
+	downLink, upLink *shaper
 
 	udpPassed    atomic.Uint64
 	udpDropped   atomic.Uint64
@@ -266,20 +294,47 @@ func (o *orderTracker) deliver(n uint64) bool {
 // The port is chosen by the kernel. The proxy stops when the test finishes.
 func Start(t testing.TB, target string, cfg Config) *Proxy {
 	t.Helper()
+	p, err := Listen("127.0.0.1:0", target, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p.Close)
+	return p
+}
+
+// Listen starts a proxy on listen (host:port, TCP and UDP on the same port;
+// port 0 lets the kernel choose) in front of target. It is Start for a
+// program rather than a test: the caller closes it.
+func Listen(listen, target string, cfg Config) (*Proxy, error) {
+	host, portStr, err := net.SplitHostPort(listen)
+	if err != nil {
+		return nil, fmt.Errorf("netimpair: listen address %q: %w", listen, err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 0 || port > 65535 {
+		return nil, fmt.Errorf("netimpair: listen port %q is not a port number", portStr)
+	}
+	ip := net.ParseIP(host)
+	if host != "" && ip == nil {
+		return nil, fmt.Errorf("netimpair: listen host %q is not an IP address", host)
+	}
 
 	// TCP and UDP share the port number; the kernel picks the TCP one, and a
 	// busy UDP twin is rare enough that a few retries cover it.
 	var (
 		tcpLn net.Listener
 		udpLn *net.UDPConn
-		err   error
 	)
-	for attempt := 0; attempt < 10; attempt++ {
-		tcpLn, err = net.Listen("tcp", "127.0.0.1:0")
+	attempts := 10
+	if port != 0 {
+		attempts = 1
+	}
+	for attempt := 0; attempt < attempts; attempt++ {
+		tcpLn, err = net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 		if err != nil {
-			t.Fatalf("netimpair: listen tcp: %v", err)
+			return nil, fmt.Errorf("netimpair: listen tcp: %w", err)
 		}
-		udpAddr := &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: tcpLn.Addr().(*net.TCPAddr).Port}
+		udpAddr := &net.UDPAddr{IP: ip, Port: tcpLn.Addr().(*net.TCPAddr).Port}
 		udpLn, err = net.ListenUDP("udp", udpAddr)
 		if err == nil {
 			break
@@ -287,7 +342,7 @@ func Start(t testing.TB, target string, cfg Config) *Proxy {
 		tcpLn.Close()
 	}
 	if err != nil {
-		t.Fatalf("netimpair: listen udp: %v", err)
+		return nil, fmt.Errorf("netimpair: listen udp: %w", err)
 	}
 
 	p := &Proxy{
@@ -296,18 +351,18 @@ func Start(t testing.TB, target string, cfg Config) *Proxy {
 		cfg:    cfg,
 		// A fixed seed so a failing run can be reproduced: "5% loss" that
 		// sometimes drops nothing is not a test, it is a coin flip.
-		rnd:   rand.New(rand.NewSource(1)),
-		tcpLn: tcpLn,
-		udpLn: udpLn,
-		udp:   newDelayer(),
+		rnd:      rand.New(rand.NewSource(1)),
+		tcpLn:    tcpLn,
+		udpLn:    udpLn,
+		udp:      newDelayer(),
+		downLink: newShaper(cfg.DownRate, cfg.QueueDelay),
+		upLink:   newShaper(cfg.UpRate, cfg.QueueDelay),
 	}
-
-	t.Cleanup(p.Close)
 
 	p.wg.Add(2)
 	go p.acceptTCP()
 	go p.relayUDP()
-	return p
+	return p, nil
 }
 
 // Stats reports what the proxy has done.
@@ -324,6 +379,8 @@ func (p *Proxy) Stats() Stats {
 		TCPToClient:  p.tcpToClient.Load(),
 		QueueDropped: queueDropped,
 		Severed:      severed,
+		Down:         p.downLink.stats(),
+		Up:           p.upLink.stats(),
 	}
 }
 
@@ -405,6 +462,20 @@ func (p *Proxy) shouldDrop() bool {
 	return p.float64() < p.cfg.Loss
 }
 
+// due is when a UDP packet of size bytes arriving now reaches the far end:
+// through the bottleneck link (nil: unlimited), then the latency and jitter.
+// ok is false when the bottleneck's queue is full and the packet is dropped.
+func (p *Proxy) due(link *shaper, size int) (time.Time, bool) {
+	leave := time.Now()
+	if link != nil {
+		var ok bool
+		if leave, ok = link.admit(leave, size); !ok {
+			return time.Time{}, false
+		}
+	}
+	return leave.Add(p.delay() + p.bandwidthDelay(size)), true
+}
+
 // bandwidthDelay is the extra delay needed to hold a packet to a byte rate.
 func (p *Proxy) bandwidthDelay(size int) time.Duration {
 	if p.cfg.Bandwidth <= 0 {
@@ -440,25 +511,42 @@ func (p *Proxy) handleTCP(client net.Conn) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		p.relay(upstream, client, &p.tcpToServer)
+		p.relay(upstream, client, &p.tcpToServer, p.tcpLink(p.upLink))
 		// Closing this half is what eventually unblocks the other direction, so
 		// a client that hangs up does not leave a goroutine reading forever.
 		upstream.Close()
 	}()
 	go func() {
 		defer wg.Done()
-		p.relay(client, upstream, &p.tcpToClient)
+		p.relay(client, upstream, &p.tcpToClient, p.tcpLink(p.downLink))
 	}()
 	wg.Wait()
 }
 
-// relay copies one direction, delaying each chunk.
-func (p *Proxy) relay(dst io.Writer, src io.Reader, counter *atomic.Uint64) {
+// tcpLink is the bottleneck TCP goes through in one direction: the shared
+// one with ShapeTCP, else none.
+func (p *Proxy) tcpLink(s *shaper) *shaper {
+	if p.cfg.ShapeTCP {
+		return s
+	}
+	return nil
+}
+
+// tcpSegment is how much of a TCP read goes through the bottleneck at once,
+// about one Ethernet frame's payload, so a 32 KiB read does not occupy a slow
+// link as one indivisible blob no UDP packet can get between.
+const tcpSegment = 1448
+
+// relay copies one direction, delaying each chunk, and through link when it
+// is not nil.
+func (p *Proxy) relay(dst io.Writer, src io.Reader, counter *atomic.Uint64, link *shaper) {
 	buf := make([]byte, 32*1024)
 	for {
 		n, err := src.Read(buf)
 		if n > 0 {
-			if !p.isCut() {
+			if !p.isCut() && link != nil {
+				p.throughLink(link, buf[:n], dst, counter)
+			} else if !p.isCut() {
 				if d := p.delay(); d > 0 {
 					time.Sleep(d)
 				}
@@ -476,6 +564,29 @@ func (p *Proxy) relay(dst io.Writer, src io.Reader, counter *atomic.Uint64) {
 			return
 		}
 	}
+}
+
+// throughLink sends b through the bottleneck in segments: each waits for room
+// in the queue (TCP is never dropped), leaves the link at its departure time,
+// and then rides the latency. Latency is applied once per read, as without a
+// shaper: sleeping it per segment would serialise the stream far below the
+// link rate.
+func (p *Proxy) throughLink(link *shaper, b []byte, dst io.Writer, counter *atomic.Uint64) {
+	var last time.Time
+	for off := 0; off < len(b); {
+		end := min(off+tcpSegment, len(b))
+		depart, wait := link.reserve(time.Now(), end-off)
+		if wait > 0 {
+			time.Sleep(wait)
+			continue
+		}
+		last = depart
+		off = end
+	}
+	time.Sleep(time.Until(last) + p.delay())
+	counter.Add(uint64(len(b)))
+	//nolint:errcheck // a failed write means the far end is gone.
+	_, _ = dst.Write(b)
 }
 
 // udpFlow is one client's QUIC path through the proxy.
@@ -566,9 +677,12 @@ func (p *Proxy) relayUDP() {
 			p.udpDropped.Add(1)
 			continue
 		}
+		due, ok := p.due(p.upLink, n)
+		if !ok {
+			continue
+		}
 		payload := make([]byte, n)
 		copy(payload, buf[:n])
-		due := time.Now().Add(p.delay() + p.bandwidthDelay(n))
 		p.udpPassed.Add(1)
 		seq := p.up.take()
 		p.udp.enqueue(due, func() {
@@ -591,9 +705,15 @@ func (p *Proxy) readUpstream(f *udpFlow) {
 		if n > 0 && !p.isCut() && p.shouldDrop() {
 			p.udpDropped.Add(1)
 		} else if n > 0 && !p.isCut() {
+			due, ok := p.due(p.downLink, n)
+			if !ok {
+				if err != nil {
+					return
+				}
+				continue
+			}
 			payload := make([]byte, n)
 			copy(payload, buf[:n])
-			due := time.Now().Add(p.delay() + p.bandwidthDelay(n))
 			p.udpPassed.Add(1)
 			seq := p.down.take()
 			p.udp.enqueue(due, func() {
@@ -619,8 +739,62 @@ func (p *Proxy) RTT() time.Duration { return 2 * p.cfg.Latency }
 
 // Describe renders the configuration for a failure message.
 func (p *Proxy) Describe() string {
-	return fmt.Sprintf("latency=%s jitter=%s loss=%.1f%% bandwidth=%dB/s",
+	s := fmt.Sprintf("latency=%s jitter=%s loss=%.1f%% bandwidth=%dB/s",
 		p.cfg.Latency, p.cfg.Jitter, p.cfg.Loss*100, p.cfg.Bandwidth)
+	if p.downLink != nil || p.upLink != nil {
+		q := p.cfg.QueueDelay
+		if q <= 0 {
+			q = DefaultQueueDelay
+		}
+		s += fmt.Sprintf(" down=%s up=%s queue=%s", RateString(p.cfg.DownRate), RateString(p.cfg.UpRate), q)
+		if p.cfg.ShapeTCP {
+			s += " shape-tcp"
+		}
+	}
+	return s
+}
+
+// RateString renders a bit rate the way the flags take it: 6M, 800k, 0
+// (unlimited).
+func RateString(bps int64) string {
+	switch {
+	case bps <= 0:
+		return "unlimited"
+	case bps >= 1_000_000 && bps%100_000 == 0:
+		return strconv.FormatFloat(float64(bps)/1e6, 'f', -1, 64) + "M"
+	case bps >= 1000 && bps%1000 == 0:
+		return strconv.FormatInt(bps/1000, 10) + "k"
+	default:
+		return strconv.FormatInt(bps, 10)
+	}
+}
+
+// ParseRate reads a bit rate: a number of bits per second with an optional
+// k, M or G suffix (decimal, as link speeds are quoted), "0" or "" for
+// unlimited. "6M" is 6,000,000 bit/s; "800k" is 800,000.
+func ParseRate(s string) (int64, error) {
+	s = strings.TrimSpace(s)
+	s = strings.TrimSuffix(strings.TrimSuffix(s, "bit/s"), "bps")
+	if s == "" || s == "unlimited" {
+		return 0, nil
+	}
+	mult := 1.0
+	switch s[len(s)-1] {
+	case 'k', 'K':
+		mult = 1e3
+	case 'm', 'M':
+		mult = 1e6
+	case 'g', 'G':
+		mult = 1e9
+	}
+	if mult != 1 {
+		s = s[:len(s)-1]
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || v < 0 || math.IsInf(v, 0) || math.IsNaN(v) {
+		return 0, fmt.Errorf("netimpair: bad rate %q (want e.g. 6M, 800k, 0)", s)
+	}
+	return int64(v * mult), nil
 }
 
 // Lossy is a shorthand for a proxy that drops a fraction of UDP packets.
