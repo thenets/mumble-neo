@@ -3,6 +3,7 @@ import { FakeTransport } from '../net/fakeTransport'
 import { FrameReader } from '../net/framing'
 import {
   PAUSE_PROBE_MS,
+  ShareBucket,
   RESHAPE_SETTLE_MS,
   RateController,
   SCALE_STEPS,
@@ -19,6 +20,7 @@ import {
   type LayerPlan,
 } from './encoder'
 import { readVideoChunk, readVideoUpHeader, type VideoChunk } from './framing'
+import type { VideoSendStream } from '../net/transport'
 
 // ─── fake WebCodecs ─────────────────────────────────────────────────────────
 
@@ -68,6 +70,8 @@ class FakeCanvas {
 
 const encoders: FakeEncoder[] = []
 let chunkBytes = 100
+/** Keyframes' size when set (else chunkBytes). */
+let keyChunkBytes: number | null = null
 /** Overrides the temporal layer id the fake encoder reports (null: the L1T3 pattern). */
 let forceTid: number | null = null
 /** Unsupported scalability modes (isConfigSupported says no). */
@@ -100,7 +104,7 @@ class FakeEncoder {
     const tid = mode === 'L1T3' ? [0, 2, 1, 2][this.sinceKey % 4]! : mode === 'L1T2' ? this.sinceKey % 2 : undefined
     this.sinceKey++
     this.encoded.push({ key, ts, frame: f, ...(tid !== undefined ? { tid } : {}) })
-    const n = chunkBytes
+    const n = key && keyChunkBytes !== null ? keyChunkBytes : chunkBytes
     const meta = tid !== undefined ? { svc: { temporalLayerId: forceTid ?? tid } } : undefined
     this.init.output({ type: key ? 'key' : 'delta', timestamp: ts, byteLength: n, copyTo: (d: Uint8Array) => d.fill(key ? 1 : 2) }, meta)
   }
@@ -118,6 +122,7 @@ beforeAll(() => {
 afterEach(() => {
   encoders.length = 0
   chunkBytes = 100
+  keyChunkBytes = null
   forceTid = null
   noScalability = false
   live.clear()
@@ -633,8 +638,8 @@ describe('simulcastPlan', () => {
 })
 
 describe('temporal layers', () => {
-  it('fast asks for L1T3, high quality for none; the config carries the scalability mode', async () => {
-    expect(modeTemporalLayers('fast')).toBe(3)
+  it('neither mode asks for temporal layers (they cost 2-3x on screen content); the config carries a scalability mode when asked', async () => {
+    expect(modeTemporalLayers('fast')).toBe(1)
     expect(modeTemporalLayers('quality')).toBe(1)
     expect(videoEncoderConfig({ width: 640, height: 360, bitrate: 1e6, framerate: 30, temporalLayers: 3 }).scalabilityMode).toBe('L1T3')
     expect(videoEncoderConfig({ width: 640, height: 360, bitrate: 1e6, framerate: 30, temporalLayers: 1 }).scalabilityMode).toBeUndefined()
@@ -714,7 +719,14 @@ describe('RateController: simulcast', () => {
 })
 
 /** A ShareEncoder of the given layers on a frame clock, with manual time; stalls streams of the layers in `stall`. */
-function layered(opts: { layers: LayerPlan[]; temporalLayers?: number; mode?: 'fast' | 'quality'; maxBitrate?: number }) {
+function layered(opts: {
+  layers: LayerPlan[]
+  temporalLayers?: number
+  mode?: 'fast' | 'quality'
+  maxBitrate?: number
+  bucket?: { bitsPerSecond: number; maxFrameBytes: number }
+  open?: (h: Uint8Array<ArrayBuffer>, budget: number) => VideoSendStream | null
+}) {
   let now = 0
   let seq = 0
   const timers = new Map<number, { at: number; f: () => void }>()
@@ -732,7 +744,9 @@ function layered(opts: { layers: LayerPlan[]; temporalLayers?: number; mode?: 'f
     temporalLayers: opts.temporalLayers ?? 1,
     mode: opts.mode ?? 'fast',
     pacing: 'clock',
+    ...(opts.bucket ? { bucket: opts.bucket } : {}),
     openStream: (h, budget) => {
+      if (opts.open) return opts.open(h, budget)
       t.videoStall = stall.has(h[5]!)
       const s = t.openVideoStream(h, budget)
       layerOf.set(t.videoUp.at(-1), h[5]!)
@@ -993,5 +1007,189 @@ describe('ShareEncoder: big frames', () => {
     for (now = 0; now < 1000; now += 200) e.offer(new FakeFrame(null, { timestamp: 0, size: [1920, 1080] }) as unknown as VideoFrame)
     expect(encoders[0]!.encoded.length).toBeGreaterThanOrEqual(3)
     e.close()
+  })
+})
+
+// ─── the server's cap (mirrored) ──────────────────────────────────────────────
+
+/** The server's bucket exactly (server/internal/voice Bucket, video/up.go newShare), to check the sender never trips it. */
+function serverBucket(bitsPerSecond: number, maxFrame: number) {
+  const rate = bitsPerSecond / 8 / 1000 // bytes per ms
+  const windowMs = Math.max(1000, (maxFrame + 10) / rate + 1)
+  const cap = rate * windowMs
+  let tokens = cap
+  let last: number | null = null
+  return (n: number, now: number): boolean => {
+    if (last !== null && now > last) tokens = Math.min(cap, tokens + Math.min(now - last, windowMs) * rate)
+    last = now
+    if (n > tokens) return false
+    tokens -= n
+    return true
+  }
+}
+
+/** A VideoSendStream that takes everything at once; fail() makes it fail as a peer STOP_SENDING would. */
+class StubStream implements VideoSendStream {
+  failed = false
+  peerCode: number | undefined
+  readonly frames: Uint8Array[] = []
+  constructor(readonly header: Uint8Array) {}
+  write(b: Uint8Array<ArrayBuffer>): boolean {
+    if (this.failed) return false
+    this.frames.push(b)
+    return true
+  }
+  get desiredSize(): number | null {
+    return this.failed ? null : 1 << 20
+  }
+  get buffered(): number {
+    return 0
+  }
+  finish(): void {}
+  reset(): void {
+    this.failed = true
+  }
+  fail(code: number): void {
+    this.failed = true
+    this.peerCode = code
+  }
+}
+
+describe('ShareBucket', () => {
+  it('mirrors the server: a second (or one largest frame) of burst, a little stricter', () => {
+    const b = new ShareBucket(4_000_000, 1 << 20)
+    // 500 KB/s; a 1 MiB frame needs 2.1 s of burst; 75% of it.
+    expect(b.capacity).toBeCloseTo(500 * ((1048586 / 500) + 1) * 0.75, 0)
+    expect(b.rate).toBeCloseTo(500 * 0.95, 6)
+    const small = new ShareBucket(8_000_000, 100_000)
+    expect(small.capacity).toBeCloseTo(1_000_000 * 0.75, 0)
+    expect(small.level(0)).toBeCloseTo(small.capacity, 0)
+    small.take(800_000, 0)
+    expect(small.level(0)).toBeLessThan(0)
+    expect(small.level(100)).toBeCloseTo(-50_000 + 95_000, 0)
+    expect(small.level(1e6)).toBeCloseTo(small.capacity, 0)
+  })
+})
+
+describe('ShareEncoder: under the server\'s cap', () => {
+  const CAP = { bitsPerSecond: 1_000_000, maxFrameBytes: 100_000 }
+
+  it('skips frames before encoding so the server never resets a GOP, starving layer 0 first', () => {
+    const streams: StubStream[] = []
+    const h = layered({
+      layers: SIMULCAST,
+      bucket: CAP,
+      open: (hd) => {
+        const s = new StubStream(hd)
+        streams.push(s)
+        return s
+      },
+    })
+    // Each frame costs 3 KB on either layer: 2 x 720 kbit/s at 30 fps, against a 1 Mbit/s cap.
+    chunkBytes = 3000
+    keyChunkBytes = 20_000
+    h.offer(0)
+    const allow = serverBucket(CAP.bitsPerSecond, CAP.maxFrameBytes)
+    let refused = 0
+    const seen = new Set<Uint8Array>()
+    for (let ms = 0; ms <= 20_000; ms += 10) {
+      h.to(ms)
+      for (const s of streams) {
+        for (const f of s.frames) {
+          if (seen.has(f)) continue
+          seen.add(f)
+          if (!allow(f.length - 6 + 10, ms)) refused++
+        }
+      }
+    }
+    expect(refused).toBe(0)
+    const st = h.e.stats()
+    const [l0, l1] = st.layers as [(typeof st.layers)[0], (typeof st.layers)[0]]
+    // Every frame encoded went out (nothing lost after encoding)...
+    expect(l0.dropped + l1.dropped).toBe(l0.bucketSkips + l1.bucketSkips)
+    // ...the small layer kept (nearly) its full rate, layer 0 gave way.
+    expect(l1.framesEncoded).toBeGreaterThan(l0.framesEncoded * 2)
+    expect(l1.framesEncoded).toBeGreaterThan(20 * 30 * 0.8)
+    expect(l0.bucketSkips).toBeGreaterThan(l1.bucketSkips)
+    h.e.close()
+  })
+
+  it('a keyframe waits until the bucket can afford it; the GOP goes on with deltas meanwhile', async () => {
+    const streams: StubStream[] = []
+    const h = layered({
+      layers: [{ width: 1280, height: 720, bitrate: 2_000_000 }],
+      bucket: { bitsPerSecond: 2_000_000, maxFrameBytes: 400_000 },
+      open: (hd) => {
+        const s = new StubStream(hd)
+        streams.push(s)
+        return s
+      },
+    })
+    chunkBytes = 2000
+    keyChunkBytes = 250_000 // the bucket holds 300 KB
+    h.offer(0)
+    h.to(1500)
+    h.e.requestKeyframe() // affordable: the bucket refilled
+    h.to(1600)
+    h.e.requestKeyframe() // not before ~2.6 s: 50 KB left, refilling at 237 KB/s
+    h.to(2550)
+    const keys = encoders[0]!.encoded.filter((x) => x.key).map((x) => x.ts / 1000)
+    // The first keyframe, one requested 1 s+ later; the second request
+    // waits (the bucket cannot afford a third keyframe yet) while deltas flow.
+    expect(keys, JSON.stringify(keys)).toHaveLength(2)
+    const deltasAfter = encoders[0]!.encoded.filter((x) => !x.key && x.ts / 1000 > 1600).length
+    expect(deltasAfter).toBeGreaterThan(25)
+    // The bucket fills: the requested keyframe comes once it can be afforded, never two in a row.
+    h.to(6000)
+    const keys2 = encoders[0]!.encoded.filter((x) => x.key).map((x) => x.ts / 1000)
+    expect(keys2.length).toBeGreaterThanOrEqual(3)
+    for (let i = 1; i < keys2.length; i++) expect(keys2[i]! - keys2[i - 1]!).toBeGreaterThanOrEqual(1000)
+    h.e.close()
+  })
+
+  it('corrects an encoder that overshoots its target: the configured bitrate comes down by target/actual', () => {
+    const h = layered({ layers: [{ width: 1280, height: 720, bitrate: 2_000_000 }], open: (hd) => new StubStream(hd) })
+    // 1.7 Mbit/s target (85% of 2): every frame 14 KB = 3.4 Mbit/s, twice it.
+    chunkBytes = 14_000
+    h.offer(0)
+    h.to(12_000)
+    const enc = encoders[0]!
+    const last = enc.configs.at(-1)!.bitrate!
+    expect(last).toBeLessThan(1_700_000 * 0.75)
+    expect(last).toBeGreaterThanOrEqual(1_700_000 * 0.3)
+    expect(h.e.stats().layers[0]!.correction).toBeLessThan(0.75)
+    // Back on target: it relaxes towards 1 again.
+    chunkBytes = 2_000
+    h.to(60_000)
+    expect(h.e.stats().layers[0]!.correction).toBeGreaterThan(0.9)
+    h.e.close()
+  })
+
+  it('a 0x14 reset of its own stream cuts the bitrate at once', () => {
+    const streams: StubStream[] = []
+    const h = layered({
+      layers: SIMULCAST,
+      open: (hd) => {
+        const s = new StubStream(hd)
+        streams.push(s)
+        return s
+      },
+    })
+    h.offer(0)
+    h.to(500)
+    const before = h.e.rate
+    streams[0]!.fail(0x14)
+    h.to(600)
+    const after = h.e.rate
+    expect(after.bitrate).toBeLessThanOrEqual(Math.round(before.bitrate * 0.6))
+    expect(after.small).toBeLessThan(before.small!)
+    expect(h.e.stats().layers[0]!.bandwidthResets).toBe(1)
+    // Another code (an invalid frame, say) is not that signal.
+    const r2 = h.e.rate
+    const cur = streams.filter((s) => !s.failed)
+    cur.at(-1)!.fail(0x10)
+    h.to(700)
+    expect(h.e.rate.small).toBe(r2.small)
+    h.e.close()
   })
 })

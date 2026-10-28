@@ -126,6 +126,8 @@ export interface ViewerDebug {
   bytesReceived: number
   /** Wall clock (Date.now()) of the last frame drawn; 0 before the first (test hook: an ongoing freeze). */
   lastRenderAt: number
+  /** Wall clock (Date.now()) when this snapshot was taken: lastRenderAt is as of then (the hook may be a second old). */
+  sampledAt: number
   /** Gaps of RENDER_GAP_MS or more between drawn frames, newest last, at most RENDER_GAPS: [wall clock the gap ended, gap ms] (test hook: freezes). */
   renderGaps: [number, number][]
   /** The layer being decoded (index into ScreenShareInfo.layers), -1 before the first keyframe. */
@@ -233,6 +235,7 @@ class Viewer {
     pacedFrames: 0,
     bytesReceived: 0,
     lastRenderAt: 0,
+    sampledAt: 0,
     renderGaps: [],
     layer: -1,
     layerWidth: 0,
@@ -826,6 +829,7 @@ export class ShareManager {
       const early = -(v.playout?.slackMs ?? 0) - 1
       out[id] = {
         ...v.dbg,
+        sampledAt: Date.now(),
         renderGaps: v.dbg.renderGaps.slice(),
         waitingKey: v.needKey,
         paced: v.playout !== null,

@@ -56,6 +56,10 @@ type layerState struct {
 	lastFrame time.Time
 	// open counts the layer's open 0x04 streams.
 	open int
+	// finAt is when the sharer last ended (FIN) the layer's last open
+	// stream, zero while one is open: a layer left without a stream is
+	// paused once FinPaused has passed, without waiting for PausedAfter.
+	finAt time.Time
 }
 
 func newShare(r *Relay, id uint32, sender model.SessionID, layers []Layer, videoBits, audioBits, maxFrame uint32) *share {
@@ -134,6 +138,7 @@ func (s *share) openGOP(layer int, gop uint32, rs transport.ReceiveStream) (inva
 	}
 	ls.lastGOP, ls.anyGOP = gop, true
 	ls.open++
+	ls.finAt = time.Time{}
 	s.ups[rs] = layer
 	return false, false, false
 }
@@ -158,12 +163,24 @@ func (s *share) strike(now time.Time) {
 	}
 }
 
+// FinPaused: a client layer whose last stream ended with FIN and no new one
+// opened for this long is paused (before PausedAfter).
+const FinPaused = 300 * time.Millisecond
+
 // active has a bit per client layer that relayed a frame within
-// Tuning.PausedAfter. Callers hold s.mu.
+// Tuning.PausedAfter and still has a stream (see FinPaused). Callers hold
+// s.mu.
 func (s *share) active(now time.Time) uint8 {
 	var a uint8
 	for i := 0; i < s.clientLayers; i++ {
-		if t := s.lay[i].lastFrame; !t.IsZero() && now.Sub(t) < s.r.tun.PausedAfter {
+		ls := &s.lay[i]
+		// A layer whose sharer finished its stream and opened no next one
+		// (the web client pausing layer 0 under congestion or the cap) is
+		// paused at once; a GOP boundary leaves no stream for a moment only.
+		if ls.open == 0 && !ls.finAt.IsZero() && now.Sub(ls.finAt) >= FinPaused {
+			continue
+		}
+		if t := ls.lastFrame; !t.IsZero() && now.Sub(t) < s.r.tun.PausedAfter {
 			a |= bit(i)
 		}
 	}
@@ -220,6 +237,9 @@ func (s *share) endGOP(rs transport.ReceiveStream, layer int, gop uint32, code u
 	if _, ok := s.ups[rs]; ok {
 		delete(s.ups, rs)
 		s.lay[layer].open--
+		if s.lay[layer].open == 0 && code == 0 {
+			s.lay[layer].finAt = time.Now()
+		}
 	}
 	ls := &s.lay[layer]
 	if !ls.hasCur || gop != ls.cur || s.closed {
