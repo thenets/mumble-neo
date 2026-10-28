@@ -378,7 +378,9 @@ async function measure(viewers, a, aS, share) {
       if (inside >= FREEZE_MS) freezes.push(inside)
     }
     const lastAt = s1.dbg?.lastRenderAt ?? 0
-    const ongoing = t1 - Math.max(lastAt, t0)
+    // As of when the viewer's debug snapshot was taken (it is published
+    // about once a second, so it may be that old when read).
+    const ongoing = (s1.dbg?.sampledAt || s1.at) - Math.max(lastAt, t0)
     if (ongoing >= FREEZE_MS) freezes.push(ongoing)
     const frames = (s1.dbg?.framesRendered ?? 0) - (s0.dbg?.framesRendered ?? 0)
     const bytes = (s1.dbg?.bytesReceived ?? 0) - (s0.dbg?.bytesReceived ?? 0)

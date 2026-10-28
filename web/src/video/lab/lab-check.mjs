@@ -266,17 +266,18 @@ try {
   await page.evaluate(() => window.__videoLab.stop())
 
   // Phase 6b: layers. A 1920x1080 fast share is sent as 1920x1080 + 1280x720
-  // (simulcast) with three temporal layers; the simulated server moves the
+  // (simulcast), here with three temporal layers asked for (the client's
+  // default is none: they cost 2-3x on screen content); the simulated server moves the
   // viewer to layer 1 and back (a new stream of another size: the decoder is
   // reconfigured, the picture keeps its place), then forwards only temporal
   // layer 0 (7.5 fps), then a slow uplink makes the sharer pause layer 0.
   console.log('phase 6b (layers: 1920x1080 + 1280x720, L1T3):')
-  await page.evaluate(() => window.__videoLab.start({ width: 1920, height: 1080, fps: 30, bitrate: 4_000_000, bandwidth: 0, latencyMs: 20, jitterMs: 0, stallMs: 0, noise: false, reshape: false, mode: 'fast' }))
+  await page.evaluate(() => window.__videoLab.start({ width: 1920, height: 1080, fps: 30, bitrate: 4_000_000, bandwidth: 0, latencyMs: 20, jitterMs: 0, stallMs: 0, noise: false, reshape: false, mode: 'fast', temporal: 3 }))
   await sleep(4000)
   const l0 = await state()
   console.log(`  declared ${l0.layers.join(' + ')}, ${l0.temporalLayers} temporal layers; layer kbit/s ${l0.encoder.layers.map((l) => (l.bitrate / 1000).toFixed(0)).join(' / ')}`)
   check('a 1080p share is sent as two layers', l0.layers.join(',') === '1920x1080,1280x720' && l0.encoder.layers.length === 2 && l0.encoder.layers.every((l) => l.fps >= 12), JSON.stringify(l0.encoder.layers))
-  check('fast declares three temporal layers', l0.temporalLayers === 3 && l0.viewer.maxTemporal === 2, `${l0.temporalLayers}, viewer saw T up to ${l0.viewer.maxTemporal}`)
+  check('three temporal layers declared and sent', l0.temporalLayers === 3 && l0.viewer.maxTemporal === 2, `${l0.temporalLayers}, viewer saw T up to ${l0.viewer.maxTemporal}`)
   await page.evaluate(() => window.__videoLab.setLayer(1))
   let l1
   for (let i = 0; i < 40; i++) {

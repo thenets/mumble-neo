@@ -405,6 +405,8 @@ export class ShareEngine {
       temporalLayers,
       mode,
       pacing: mode === 'fast' ? 'clock' : 'gate',
+      // The server's per-share cap, mirrored so it never has to reset a GOP.
+      ...(cfg.maxBitrate > 0 ? { bucket: { bitsPerSecond: cfg.maxBitrate, maxFrameBytes: cfg.maxFrameBytes } } : {}),
       maxFrameBytes: cfg.maxFrameBytes || undefined,
       ...(this.rate ? { rate: this.rate } : {}),
       openStream: (h, budget) => this.d.net.openVideoStream(h, budget),

@@ -203,6 +203,8 @@ export interface DebugShare {
       bytesReceived: number
       /** Date.now() of the last frame drawn; 0 before the first. */
       lastRenderAt: number
+      /** Date.now() when the snapshot was taken (lastRenderAt is as of then). */
+      sampledAt: number
       /** Gaps of 250 ms or more between drawn frames, newest last (at most 128): [Date.now() the gap ended, gap ms]. */
       renderGaps: [number, number][]
       /** The layer being decoded (index into ScreenShareInfo.layers; -1 before the first keyframe) and its declared size. */

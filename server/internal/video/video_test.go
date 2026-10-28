@@ -674,3 +674,46 @@ func TestNeed(t *testing.T) {
 		t.Fatalf("unknown estimate: %d", got)
 	}
 }
+
+// TestFinPaused: a layer whose sharer ends its last stream with FIN and
+// opens no next one is inactive after FinPaused, not PausedAfter; a reset
+// does not count, and a new stream makes it active again.
+func TestFinPaused(t *testing.T) {
+	r := NewRelay(Options{Logger: quietLogger()})
+	layers := []Layer{
+		{Config: vp9.Config{Width: 640, Height: 360}, Bitrate: 1},
+		{Config: vp9.Config{Width: 320, Height: 180}, Bitrate: 1},
+	}
+	s := newShare(r, 5, 1, layers, 1_000_000, 0, 1<<20)
+	up0, up1 := &fakeUp{}, &fakeUp{}
+	s.openGOP(0, 1, up0)
+	s.openGOP(1, 1, up1)
+	now := time.Now()
+	s.mu.Lock()
+	s.lay[0].lastFrame, s.lay[1].lastFrame = now, now
+	s.mu.Unlock()
+	active := func(at time.Time) uint8 {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.active(at)
+	}
+	if a := active(now); a != 0b11 {
+		t.Fatalf("both sending: %b", a)
+	}
+	s.endGOP(up0, 0, 1, 0) // FIN, no next stream
+	if a := active(time.Now()); a != 0b11 {
+		t.Fatalf("right after the FIN (a GOP boundary, maybe): %b", a)
+	}
+	if a := active(time.Now().Add(FinPaused)); a != 0b10 {
+		t.Fatalf("FinPaused after the FIN: %b, want only layer 1", a)
+	}
+	s.openGOP(0, 2, &fakeUp{})
+	if a := active(time.Now().Add(FinPaused)); a != 0b11 {
+		t.Fatalf("a new stream: %b", a)
+	}
+	// A reset (here the bandwidth cap) is not a pause.
+	s.endGOP(up1, 1, 1, wire.VideoResetBandwidth)
+	if a := active(time.Now().Add(FinPaused)); a&0b10 == 0 {
+		t.Fatalf("reset layer 1 counted as paused: %b", a)
+	}
+}

@@ -50,6 +50,8 @@ export interface VideoSendStream {
   finish(): void
   /** Reset the stream with a VIDEO_RESET_* code (idempotent). */
   reset(code: number): void
+  /** The code the peer stopped the stream with (STOP_SENDING), once it has failed so. */
+  readonly peerCode?: number | undefined
 }
 
 /** A s->c video stream (0x14) after its kind byte. */
@@ -483,6 +485,8 @@ export class QueuedSendStream implements VideoSendStream {
   private inFlight = 0
   private failed = false
   private finishing = false
+  /** The peer's STOP_SENDING code, when it stopped the stream. */
+  peerCode: number | undefined
 
   constructor(private readonly budget: number) {}
 
@@ -506,7 +510,7 @@ export class QueuedSendStream implements VideoSendStream {
       return
     }
     this.w = w
-    w.closed.catch(() => this.fail())
+    w.closed.catch((e: unknown) => this.fail(e))
     const waiting = this.waiting
     this.waiting = []
     for (const b of waiting) this.send(w, b)
@@ -526,7 +530,7 @@ export class QueuedSendStream implements VideoSendStream {
       () => {
         this.inFlight -= b.length
       },
-      () => this.fail(),
+      (e: unknown) => this.fail(e),
     )
   }
 
@@ -543,7 +547,8 @@ export class QueuedSendStream implements VideoSendStream {
     this.w?.abort(streamError(code)).catch(() => undefined)
   }
 
-  private fail(): void {
+  private fail(e?: unknown): void {
+    this.peerCode ??= streamErrorCode(e)
     if (this.failed) return
     this.failed = true
     this.waiting = []

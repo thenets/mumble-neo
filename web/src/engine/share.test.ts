@@ -277,12 +277,12 @@ describe('screen sharing: sending', () => {
     const start = await expectMsg(t, 'screenShareStart')
     if (start.msg.case !== 'screenShareStart') throw new Error()
     expect(start.msg.value).toMatchObject({ codec: 'vp09.00.10.08', codedWidth: 1920, codedHeight: 1080, framerate: 30, hasAudio: true, audioChannels: 2 })
-    // Larger than 1280x720: a second layer fitted into it, with a quarter of the budget; fast: L1T3.
+    // Larger than 1280x720: a second layer fitted into it, with a quarter of the budget; no temporal layers (FAST_TEMPORAL_LAYERS).
     expect(start.msg.value.layers.map((l) => [l.width, l.height, l.bitrate, l.transcoded])).toEqual([
       [1920, 1080, 1_500_000, false],
       [1280, 720, 500_000, false],
     ])
-    expect(start.msg.value.temporalLayers).toBe(3)
+    expect(start.msg.value.temporalLayers).toBe(1)
     expect(h.local().at(-1)).toEqual({ phase: 'starting' })
     t.push({ req: start.req, msg: { case: 'screenShareStarted', value: { shareId: 77 } } })
     expect(await p).toEqual({ ok: true })
@@ -296,8 +296,8 @@ describe('screen sharing: sending', () => {
       [0x04, 0, 0, 0, 77, 1, 0, 0, 0, 1],
     ])
     expect(videoEncoders.map((e) => [e.configs[0]!.width, e.configs[0]!.height, e.configs[0]!.scalabilityMode])).toEqual([
-      [1920, 1080, 'L1T3'],
-      [1280, 720, 'L1T3'],
+      [1920, 1080, undefined],
+      [1280, 720, undefined],
     ])
 
     expect(ap.sent).toEqual([{ t: 'start' }])

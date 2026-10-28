@@ -71,6 +71,8 @@ export interface LabOptions {
   reshape?: boolean
   /** Default 'fast'. */
   mode?: ShareMode
+  /** Temporal layers to ask for (default: the mode's, modeTemporalLayers). */
+  temporal?: number
 }
 
 export interface LabState {
@@ -254,7 +256,7 @@ class Lab {
     // o.fps is the capture's rate; the server allows 30.
     const framerate = modeFramerate(mode, 30, o.fps)
     const plan = simulcastPlan(dims.width, dims.height, o.bitrate)
-    const temporalLayers = await supportedTemporalLayers({ ...dims, bitrate: plan[0]!.bitrate, framerate, contentHint: modeContentHint(mode), temporalLayers: modeTemporalLayers(mode) })
+    const temporalLayers = await supportedTemporalLayers({ ...dims, bitrate: plan[0]!.bitrate, framerate, contentHint: modeContentHint(mode), temporalLayers: o.temporal ?? modeTemporalLayers(mode) })
     const info: ScreenShareInfo = {
       shareId: this.nextShareId++,
       codec: VP9_CODEC,
@@ -288,6 +290,7 @@ class Lab {
       maxBitrate: o.bitrate,
       layers: plan,
       temporalLayers,
+      bucket: { bitsPerSecond: o.bitrate, maxFrameBytes: 1 << 20 },
       mode,
       pacing: mode === 'fast' ? 'clock' : 'gate',
       ...(this.rate ? { rate: this.rate } : {}),
@@ -702,6 +705,7 @@ window.__videoLab = {
       ...readOptions(),
       ...(o.noise !== undefined ? { noise: o.noise } : {}),
       ...(o.reshape !== undefined ? { reshape: o.reshape } : {}),
+      ...(o.temporal !== undefined ? { temporal: o.temporal } : {}),
     })
   },
   stop: () => lab.stop(),
