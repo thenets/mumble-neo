@@ -32,7 +32,14 @@ make server                         # builds server/bin/mumble-neo, web client e
 ```
 
 It is a static binary (no cgo), so it runs on any Linux of the same
-architecture. A minimal systemd unit:
+architecture. The one optional outside program is `ffmpeg` with the
+libvpx-vp9 encoder (Debian's and most distributions' `ffmpeg` package has
+it): with it in `PATH`, `-video-transcode auto` turns on the transcoded
+screen-share layer for viewers on slow links (docs/protocol.md section 9),
+each transcoder an ffmpeg child process in its own process group, using up
+to 2 threads (about 8% of one core for a 1280×720 30 fps source made into
+640×360 at 10 fps). Without it the layer stays off and nothing else changes.
+A minimal systemd unit:
 
 ```ini
 [Unit]
@@ -73,6 +80,14 @@ keeps its state in the `/data` volume, and sets
 through `MUMBLE_NEO_*` variables ([configuration.md](configuration.md)). Its
 `HEALTHCHECK` runs `mumble-neo -healthcheck`, which reads the same
 environment, so it follows a changed `MUMBLE_NEO_LISTEN`.
+
+The image also carries `/usr/local/bin/ffmpeg`, a static build cut down to
+what the screen-share transcoder runs (IVF over pipes, the VP9 decoder,
+libvpx-vp9 and the select/scale filters, about 7 MB), so
+`-video-transcode auto` turns the transcoded layer on in a container. It
+is built from a pinned FFmpeg release tarball (checked by SHA-256) and
+Debian's static libvpx in the Dockerfile's `ffmpeg` stage; bump
+`FFMPEG_VERSION` and `FFMPEG_SHA256` together.
 
 Pin a release or a commit tag in production; `latest` follows `main`.
 

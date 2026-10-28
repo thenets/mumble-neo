@@ -69,6 +69,52 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
 		-o /out/mumble-neo ./cmd/mumble-neo \
 	&& mkdir -p /out/data
 
+# ---------------------------------------------------------------- ffmpeg
+# The transcoded screen-share layer (-video-transcode, docs/protocol.md
+# section 9) runs an ffmpeg child process. The runtime image has no libc, so
+# this is a static ffmpeg cut down to what the transcoder uses: IVF in and
+# out over pipes, the VP9 decoder, libvpx-vp9 (Debian's static libvpx), and
+# the select/scale/format filters. About 7 MB, against hundreds for a
+# distribution ffmpeg and its libraries. Like the Go stage it runs on the
+# BUILD platform and cross-compiles, so it never runs a compiler under QEMU.
+FROM --platform=$BUILDPLATFORM debian:trixie-slim AS ffmpeg
+ARG TARGETARCH
+ARG FFMPEG_VERSION=7.1.5
+ARG FFMPEG_SHA256=de668509caf9e35e3cd162473441fdb29538c6d96ed080292b3cf9e6fc5d558f
+RUN set -eux; \
+	case "$TARGETARCH" in \
+		amd64) triplet=x86_64-linux-gnu; arch=x86_64 ;; \
+		arm64) triplet=aarch64-linux-gnu; arch=aarch64 ;; \
+		*) echo "no ffmpeg recipe for $TARGETARCH" >&2; exit 1 ;; \
+	esac; \
+	# configure also needs a host compiler for its build tools.
+	if [ "$TARGETARCH" = "$(dpkg --print-architecture)" ]; then \
+		cc="gcc libc6-dev libvpx-dev"; \
+	else \
+		dpkg --add-architecture "$TARGETARCH"; \
+		cc="gcc libc6-dev gcc-$triplet libc6-dev:$TARGETARCH libvpx-dev:$TARGETARCH"; \
+	fi; \
+	apt-get update; \
+	DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl xz-utils make pkgconf nasm $cc; \
+	curl -fsSL -o /tmp/ffmpeg.tar.xz "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz"; \
+	echo "${FFMPEG_SHA256}  /tmp/ffmpeg.tar.xz" | sha256sum -c -; \
+	mkdir /src && tar -xJf /tmp/ffmpeg.tar.xz -C /src --strip-components=1; \
+	cd /src; \
+	PKG_CONFIG_LIBDIR="/usr/lib/$triplet/pkgconfig:/usr/share/pkgconfig" ./configure \
+		--enable-cross-compile --cross-prefix="$triplet-" --arch="$arch" --target-os=linux \
+		--pkg-config=pkg-config --pkg-config-flags=--static \
+		--extra-ldexeflags=-static \
+		--disable-everything --disable-autodetect --disable-network \
+		--disable-doc --disable-debug --disable-ffplay --disable-ffprobe \
+		--disable-avdevice --disable-swresample \
+		--enable-libvpx --enable-encoder=libvpx_vp9 --enable-decoder=vp9 --enable-parser=vp9 \
+		--enable-bsf=vp9_superframe,vp9_superframe_split \
+		--enable-demuxer=ivf --enable-muxer=ivf --enable-protocol=pipe \
+		--enable-filter=select,scale,format,null,fps,trim,setpts; \
+	make -j"$(nproc)" ffmpeg; \
+	"$triplet-strip" ffmpeg; \
+	mkdir -p /out && cp ffmpeg /out/ffmpeg
+
 # ---------------------------------------------------------------- runtime
 FROM gcr.io/distroless/static-debian13:nonroot
 ARG VERSION=dev
@@ -82,6 +128,8 @@ LABEL org.opencontainers.image.title="mumble-neo" \
 	org.opencontainers.image.licenses="BSD-3-Clause"
 
 COPY --from=build /out/mumble-neo /usr/local/bin/mumble-neo
+# Found in PATH, so -video-transcode auto turns the transcoded layer on.
+COPY --from=ffmpeg /out/ffmpeg /usr/local/bin/ffmpeg
 COPY --from=build --chown=65532:65532 /out/data /data
 
 # Every flag can be set as MUMBLE_NEO_<FLAG> (docs/configuration.md); the
