@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { GopChecker, codecAllowed, parseFrame, type FrameInfo, type ShareDecl } from './validate'
+import { GopChecker, codecAllowed, layerDecl, parseFrame, type FrameInfo, type ShareDecl } from './validate'
 
 // The shared corpus in server/internal/vp9/testdata: the golden vectors
 // (manifest.json, from src/video/lab/gen-vectors.mjs) and the mutation
@@ -17,7 +17,7 @@ const readBin = (file: string): Uint8Array => new Uint8Array(fs.readFileSync(new
 interface Manifest {
   codecs: { codec: string; allowed: boolean }[]
   vectors: { name: string; file: string; decl: ShareDecl; verdict: 'ok' | 'invalid'; info?: FrameInfo; note?: string }[]
-  gops: { name: string; decl: ShareDecl; frames: { file: string; k: boolean; verdict: string }[] }[]
+  gops: { name: string; decl: ShareDecl & { temporalLayers?: number }; frames: { file: string; k: boolean; t?: number; verdict: string }[] }[]
 }
 
 interface Mutation {
@@ -95,7 +95,7 @@ describe('validate: GOP sequences', () => {
   for (const g of manifest.gops) {
     it(g.name, () => {
       const gop = new GopChecker()
-      const got = g.frames.map((f) => (gop.check(f.k, readBin(f.file), g.decl) ? 'ok' : 'rejected'))
+      const got = g.frames.map((f) => (gop.check(f.k, readBin(f.file), g.decl, f.t ?? 0, g.decl.temporalLayers ?? 0) ? 'ok' : 'rejected'))
       expect(got).toEqual(g.frames.map((f) => (f.verdict === 'ok' ? 'ok' : 'rejected')))
     })
   }
@@ -119,5 +119,49 @@ describe('validate: parity with Go on the mutation corpus', () => {
       }
     })
     expect(mismatches.slice(0, 20)).toEqual([])
+  })
+})
+
+describe('validate: layers (screen-share-v2)', () => {
+  const S320 = { codec: 'vp09.00.10.08', width: 320, height: 180 }
+  const key = readBin('real/s320-00.bin')
+  const inter = readBin('real/s320-01.bin')
+
+  it('checks each stream against its layer\'s size', () => {
+    const info = {
+      codec: 'vp09.00.10.08',
+      width: 640,
+      height: 360,
+      layers: [
+        { width: 640, height: 360 },
+        { width: 320, height: 180 },
+      ],
+    }
+    expect(layerDecl(info, 0)).toEqual({ codec: 'vp09.00.10.08', width: 640, height: 360 })
+    expect(layerDecl(info, 1)).toEqual(S320)
+    for (const bad of [2, -1, 0.5, NaN]) expect(layerDecl(info, bad)).toBeNull()
+    // A 320x180 keyframe is valid on layer 1 and not on layer 0.
+    expect(parseFrame(key, layerDecl(info, 1)!)).not.toBeNull()
+    expect(parseFrame(key, layerDecl(info, 0)!)).toBeNull()
+    // No layer list: one layer of the declared size.
+    expect(layerDecl({ codec: 'vp09.00.10.08', width: 320, height: 180 }, 0)).toEqual(S320)
+    expect(layerDecl({ codec: 'vp09.00.10.08', width: 320, height: 180, layers: [] }, 1)).toBeNull()
+  })
+
+  it('flag T: below the temporal layer count, 0 on the keyframe', () => {
+    const run = (frames: [boolean, Uint8Array, number][], layers: number) => {
+      const g = new GopChecker()
+      return frames.map(([k, b, t]) => (g.check(k, b, S320, t, layers) ? 'ok' : 'rejected'))
+    }
+    expect(run([[true, key, 0], [false, inter, 2], [false, inter, 1]], 3)).toEqual(['ok', 'ok', 'ok'])
+    expect(run([[true, key, 0], [false, inter, 3]], 3)).toEqual(['ok', 'rejected'])
+    expect(run([[true, key, 1]], 3)).toEqual(['rejected'])
+    // None declared (0 or 1): T must be 0.
+    for (const n of [0, 1]) expect(run([[true, key, 0], [false, inter, 1]], n)).toEqual(['ok', 'rejected'])
+    // After the first failure the stream stays failed.
+    expect(run([[true, key, 0], [false, inter, 2], [false, inter, 0]], 2)).toEqual(['ok', 'rejected', 'rejected'])
+    // The default (as the shared GOP vectors call it) is no temporal layers.
+    const g = new GopChecker()
+    expect(g.check(true, key, S320)).not.toBeNull()
   })
 })

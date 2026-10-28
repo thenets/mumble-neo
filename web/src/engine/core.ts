@@ -887,7 +887,7 @@ export class EngineCore {
       this.spurtEnd.delete(s)
       this.share.onUserRemoved(s)
     } else if (c.case === 'keyframeRequest') {
-      this.share.onKeyframeRequest(c.value.shareId)
+      this.share.onKeyframeRequest(c.value.shareId, c.value.layer)
     } else if (c.case === 'serverConfig') {
       this.share.onConfig(screenShareConfig(c.value.screenShare))
     }

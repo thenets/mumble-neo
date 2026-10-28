@@ -2,6 +2,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { FakeTransport } from '../net/fakeTransport'
 import { FrameReader } from '../net/framing'
 import {
+  PAUSE_PROBE_MS,
   RESHAPE_SETTLE_MS,
   RateController,
   SCALE_STEPS,
@@ -11,7 +12,11 @@ import {
   letterboxRect,
   modeContentHint,
   modeFramerate,
+  modeTemporalLayers,
+  simulcastPlan,
+  supportedTemporalLayers,
   videoEncoderConfig,
+  type LayerPlan,
 } from './encoder'
 import { readVideoChunk, readVideoUpHeader, type VideoChunk } from './framing'
 
@@ -63,14 +68,23 @@ class FakeCanvas {
 
 const encoders: FakeEncoder[] = []
 let chunkBytes = 100
+/** Overrides the temporal layer id the fake encoder reports (null: the L1T3 pattern). */
+let forceTid: number | null = null
+/** Unsupported scalability modes (isConfigSupported says no). */
+let noScalability = false
 
 class FakeEncoder {
   state = 'unconfigured'
   encodeQueueSize = 0
   readonly configs: VideoEncoderConfig[] = []
-  readonly encoded: { key: boolean; ts: number }[] = []
-  constructor(readonly init: { output: (c: unknown) => void; error: (e: unknown) => void }) {
+  readonly encoded: { key: boolean; ts: number; frame: FakeFrame; tid?: number }[] = []
+  /** Frames since the last keyframe (the temporal pattern's position). */
+  private sinceKey = 0
+  constructor(readonly init: { output: (c: unknown, meta?: unknown) => void; error: (e: unknown) => void }) {
     encoders.push(this)
+  }
+  static async isConfigSupported(c: VideoEncoderConfig) {
+    return { supported: !(noScalability && c.scalabilityMode), config: c }
   }
   configure(c: VideoEncoderConfig) {
     this.configs.push(c)
@@ -80,9 +94,15 @@ class FakeEncoder {
     if (f.closed) throw new Error('encode of a closed frame')
     const key = o?.keyFrame ?? false
     const ts = f.timestamp
-    this.encoded.push({ key, ts })
+    if (key) this.sinceKey = 0
+    const mode = this.configs.at(-1)?.scalabilityMode
+    // VP9 L1T3: 0 2 1 2 0 2 1 2 ...; L1T2: 0 1 0 1.
+    const tid = mode === 'L1T3' ? [0, 2, 1, 2][this.sinceKey % 4]! : mode === 'L1T2' ? this.sinceKey % 2 : undefined
+    this.sinceKey++
+    this.encoded.push({ key, ts, frame: f, ...(tid !== undefined ? { tid } : {}) })
     const n = chunkBytes
-    this.init.output({ type: key ? 'key' : 'delta', timestamp: ts, byteLength: n, copyTo: (d: Uint8Array) => d.fill(key ? 1 : 2) })
+    const meta = tid !== undefined ? { svc: { temporalLayerId: forceTid ?? tid } } : undefined
+    this.init.output({ type: key ? 'key' : 'delta', timestamp: ts, byteLength: n, copyTo: (d: Uint8Array) => d.fill(key ? 1 : 2) }, meta)
   }
   close() {
     this.state = 'closed'
@@ -98,10 +118,12 @@ beforeAll(() => {
 afterEach(() => {
   encoders.length = 0
   chunkBytes = 100
+  forceTid = null
+  noScalability = false
   live.clear()
 })
 
-async function parse(writes: Uint8Array[]): Promise<{ shareId: number; gop: number; frames: VideoChunk[] }> {
+async function parse(writes: Uint8Array[]): Promise<{ shareId: number; layer: number; gop: number; frames: VideoChunk[] }> {
   const all = new Uint8Array(writes.reduce((n, w) => n + w.length, 0))
   let off = 0
   for (const w of writes) {
@@ -563,7 +585,8 @@ describe('ShareEncoder: high quality', () => {
     expect(enc.encoded.length).toBeLessThanOrEqual(16)
     const ts = enc.encoded.map((x) => x.ts)
     for (const g of ts.slice(1).map((x, i) => x - ts[i]!)) expect(g).toBeGreaterThanOrEqual(0.85 * 200_000)
-    expect(enc.configs[0]).toMatchObject({ framerate: 5, contentHint: 'detail', bitrate: 2_000_000 })
+    // Below the declared budget: headroom for VBR overshoot and keyframes in the server's bucket.
+    expect(enc.configs[0]).toMatchObject({ framerate: 5, contentHint: 'detail', bitrate: 1_700_000 })
     expect(e.stats().mode).toBe('quality')
     e.close()
   })
@@ -576,5 +599,399 @@ describe('intervalStats', () => {
     const r = intervalStats([0, 10, 30])
     expect(r.mean).toBe(15)
     expect(r.stddev).toBeCloseTo(5, 6)
+  })
+})
+
+// ─── layers ─────────────────────────────────────────────────────────────────
+
+describe('simulcastPlan', () => {
+  it('adds a layer fitted into 1280x720 above it, with a quarter of the budget', () => {
+    expect(simulcastPlan(1920, 1080, 4_000_000)).toEqual([
+      { width: 1920, height: 1080, bitrate: 3_000_000 },
+      { width: 1280, height: 720, bitrate: 1_000_000 },
+    ])
+    expect(simulcastPlan(2560, 1080, 2_500_001)).toEqual([
+      { width: 2560, height: 1080, bitrate: 1_875_001 },
+      { width: 1280, height: 540, bitrate: 625_000 },
+    ])
+    expect(simulcastPlan(1440, 900, 1_000_000)[1]).toEqual({ width: 1152, height: 720, bitrate: 250_000 })
+    // The sum never exceeds the budget.
+    for (const b of [1, 999, 2_500_000, 3_333_333]) {
+      const p = simulcastPlan(1920, 1080, b)
+      expect(p[0]!.bitrate + p[1]!.bitrate).toBe(b)
+    }
+  })
+
+  it('keeps one layer at 1280x720 or below, and when the small one would barely be smaller', () => {
+    expect(simulcastPlan(1280, 720, 1e6)).toEqual([{ width: 1280, height: 720, bitrate: 1e6 }])
+    // Portrait of the same pixel count does not fit the box: fitted into it by height.
+    expect(simulcastPlan(720, 1280, 1e6)[1]).toMatchObject({ width: 404, height: 720 })
+    expect(simulcastPlan(1366, 768, 1e6)).toHaveLength(1) // 1280x718: 88% of the pixels
+    expect(simulcastPlan(1300, 16, 1e6)).toHaveLength(1) // could not be smaller in both
+    expect(simulcastPlan(1080, 1920, 1e6)[1]).toMatchObject({ width: 404, height: 720 })
+  })
+})
+
+describe('temporal layers', () => {
+  it('fast asks for L1T3, high quality for none; the config carries the scalability mode', async () => {
+    expect(modeTemporalLayers('fast')).toBe(3)
+    expect(modeTemporalLayers('quality')).toBe(1)
+    expect(videoEncoderConfig({ width: 640, height: 360, bitrate: 1e6, framerate: 30, temporalLayers: 3 }).scalabilityMode).toBe('L1T3')
+    expect(videoEncoderConfig({ width: 640, height: 360, bitrate: 1e6, framerate: 30, temporalLayers: 1 }).scalabilityMode).toBeUndefined()
+    const c = { width: 640, height: 360, bitrate: 1e6, framerate: 30, temporalLayers: 3 }
+    expect(await supportedTemporalLayers(c)).toBe(3)
+    noScalability = true
+    expect(await supportedTemporalLayers(c)).toBe(1)
+    expect(await supportedTemporalLayers({ ...c, temporalLayers: 1 })).toBe(1)
+  })
+})
+
+describe('RateController: simulcast', () => {
+  const bad = { budgetDrops: 3, fill: 0.9 }
+  const good = { budgetDrops: 0, fill: 0 }
+
+  it('lowers layer 0 to its floor, then pauses it, then lowers the small layer; never rescales', () => {
+    const rc = new RateController(3_000_000, 30, undefined, 'fast', 1_000_000)
+    expect(rc.state).toEqual({ bitrate: 3_000_000, fps: 30, scale: 0, small: 1_000_000, paused: false })
+    let t = 0
+    const log: { change: string | null; bitrate: number; small: number; paused: boolean }[] = []
+    for (let i = 0; i < 30; i++) {
+      const change = rc.sample(bad, (t += 1000))
+      log.push({ change, bitrate: rc.state.bitrate, small: rc.state.small!, paused: rc.state.paused! })
+    }
+    const pausedAt = log.findIndex((l) => l.paused)
+    expect(pausedAt).toBeGreaterThan(0)
+    // Layer 0 reached its floor (10%) before the pause, the small layer untouched until then.
+    expect(log[pausedAt - 1]!.bitrate).toBe(300_000)
+    expect(log.slice(0, pausedAt + 1).every((l) => l.small === 1_000_000)).toBe(true)
+    // One more second at the floor before pausing.
+    expect(log[pausedAt - 1]!.change).toBeNull()
+    expect(rc.state.small).toBe(100_000)
+    expect(log.every((l) => l.change !== 'scale')).toBe(true)
+    expect(rc.state.scale).toBe(0)
+  })
+
+  it('recovers the small layer, then probes layer 0 after a quiet period, from its floor; backs off when it fails again', () => {
+    const rc = new RateController(3_000_000, 30, undefined, 'fast', 1_000_000)
+    let t = 0
+    while (!rc.state.paused) rc.sample(bad, (t += 1000))
+    const pausedAt = t
+    for (let i = 0; i < 5; i++) rc.sample(bad, (t += 1000))
+    let resumedAt = -1
+    for (let i = 0; i < 60 && resumedAt < 0; i++) {
+      rc.sample(good, (t += 1000))
+      if (!rc.state.paused) resumedAt = t
+    }
+    expect(resumedAt).toBeGreaterThanOrEqual(pausedAt + PAUSE_PROBE_MS)
+    expect(rc.state.small).toBe(1_000_000) // the small layer came back first
+    expect(rc.state.bitrate).toBe(300_000)
+    // It fails again at once: paused, and the next probe waits twice as long.
+    while (!rc.state.paused) rc.sample(bad, (t += 1000))
+    const paused2 = t
+    let resumed2 = -1
+    for (let i = 0; i < 120 && resumed2 < 0; i++) {
+      rc.sample(good, (t += 1000))
+      if (!rc.state.paused) resumed2 = t
+    }
+    expect(resumed2 - paused2).toBeGreaterThanOrEqual(2 * PAUSE_PROBE_MS)
+    // A clean link from there: layer 0 climbs back to its ceiling.
+    for (let i = 0; i < 200; i++) rc.sample(good, (t += 1000))
+    expect(rc.state).toMatchObject({ bitrate: 3_000_000, small: 1_000_000, paused: false })
+  })
+
+  it('high quality simulcast lowers the fps only after both layers gave way', () => {
+    const rc = new RateController(3_000_000, 30, undefined, 'quality', 1_000_000)
+    let t = 0
+    for (let i = 0; i < 40; i++) {
+      rc.sample(bad, (t += 1000))
+      if (rc.state.fps < 5) {
+        expect(rc.state.paused).toBe(true)
+        expect(rc.state.small).toBe(100_000)
+      }
+    }
+    expect(rc.state.fps).toBe(1)
+  })
+})
+
+/** A ShareEncoder of the given layers on a frame clock, with manual time; stalls streams of the layers in `stall`. */
+function layered(opts: { layers: LayerPlan[]; temporalLayers?: number; mode?: 'fast' | 'quality'; maxBitrate?: number }) {
+  let now = 0
+  let seq = 0
+  const timers = new Map<number, { at: number; f: () => void }>()
+  const t = new FakeTransport()
+  const stall = new Set<number>()
+  const layerOf = new Map<unknown, number>()
+  const top = opts.layers[0]!
+  const e = new ShareEncoder({
+    shareId: 3,
+    width: top.width,
+    height: top.height,
+    maxFps: 30,
+    maxBitrate: opts.maxBitrate ?? opts.layers.reduce((a, l) => a + l.bitrate, 0),
+    layers: opts.layers,
+    temporalLayers: opts.temporalLayers ?? 1,
+    mode: opts.mode ?? 'fast',
+    pacing: 'clock',
+    openStream: (h, budget) => {
+      t.videoStall = stall.has(h[5]!)
+      const s = t.openVideoStream(h, budget)
+      layerOf.set(t.videoUp.at(-1), h[5]!)
+      return s
+    },
+    now: () => now,
+    setTimer: (f, ms) => {
+      timers.set(++seq, { at: now + ms, f })
+      return seq
+    },
+    clearTimer: (h) => void timers.delete(h as number),
+  })
+  const to = (ms: number) => {
+    for (;;) {
+      let next: [number, { at: number; f: () => void }] | null = null
+      for (const x of timers) if (x[1].at <= ms && (!next || x[1].at < next[1].at)) next = x
+      if (!next) break
+      timers.delete(next[0])
+      now = Math.max(now, next[1].at)
+      next[1].f()
+    }
+    now = ms
+  }
+  const streams = async (layer: number) => {
+    const out = []
+    for (const v of t.videoUp) {
+      if (layerOf.get(v) !== layer) continue
+      out.push({ ...(await parse(v.writes)), up: v })
+    }
+    return out
+  }
+  /** Like to(), letting the transport take the bytes every 50 ms. */
+  const run = async (ms: number) => {
+    while (now < ms) {
+      to(Math.min(ms, now + 50))
+      await flush()
+    }
+  }
+  return {
+    e,
+    t,
+    to,
+    run,
+    stall,
+    streams,
+    upOf: (layer: number) => t.videoUp.filter((v) => layerOf.get(v) === layer),
+    offer(ms: number) {
+      to(ms)
+      e.offer(new FakeFrame(null, { timestamp: 0, size: [top.width, top.height] }) as unknown as VideoFrame)
+    },
+  }
+}
+
+const SIMULCAST: LayerPlan[] = [
+  { width: 1920, height: 1080, bitrate: 3_000_000 },
+  { width: 1280, height: 720, bitrate: 1_000_000 },
+]
+
+describe('ShareEncoder: simulcast', () => {
+  it('encodes each frame on both layers, at their sizes and budgets, from the same frame', () => {
+    const h = layered({ layers: SIMULCAST })
+    h.offer(0)
+    h.to(1000)
+    expect(encoders).toHaveLength(2)
+    const [e0, e1] = encoders as [FakeEncoder, FakeEncoder]
+    expect(e0.configs[0]).toMatchObject({ width: 1920, height: 1080, bitrate: 2_550_000, framerate: 30 })
+    expect(e1.configs[0]).toMatchObject({ width: 1280, height: 720, bitrate: 850_000, framerate: 30 })
+    expect(e0.encoded.map((x) => x.ts)).toEqual(e1.encoded.map((x) => x.ts))
+    // One VideoFrame per slot, handed to both encoders: the small one scales it.
+    expect(e0.encoded.every((x, i) => x.frame === e1.encoded[i]!.frame)).toBe(true)
+    expect(e0.encoded[0]!.frame.displayWidth).toBe(1920)
+    const st = h.e.stats()
+    expect(st.layers.map((l) => [l.width, l.height, l.targetBitrate, l.paused])).toEqual([
+      [1920, 1080, 2_550_000, false],
+      [1280, 720, 850_000, false],
+    ])
+    expect(st.width).toBe(1920)
+    expect(st.targetBitrate).toBe(3_400_000)
+    h.e.close()
+    expect(live.size).toBe(0)
+  })
+
+  it('gives each layer its own streams and GOP sequence: keyframes every 5 s on layer 0, every 2 s on layer 1', async () => {
+    const h = layered({ layers: SIMULCAST })
+    h.offer(0)
+    await h.run(6100)
+    const s0 = await h.streams(0)
+    const s1 = await h.streams(1)
+    expect(s0.map((s) => [s.shareId, s.layer, s.gop])).toEqual([
+      [3, 0, 1],
+      [3, 0, 2],
+    ])
+    expect(s1.map((s) => s.gop)).toEqual([1, 2, 3, 4])
+    for (const s of [...s0, ...s1]) {
+      expect(s.frames[0]!.key).toBe(true)
+      expect(s.frames.slice(1).every((f) => !f.key)).toBe(true)
+    }
+    const keys1 = encoders[1]!.encoded.filter((x) => x.key).map((x) => Math.round(x.ts / 1e6))
+    expect(keys1).toEqual([0, 2, 4, 6])
+    h.e.close()
+  })
+
+  it('a KeyframeRequest for one layer gives a keyframe on that layer only', () => {
+    const h = layered({ layers: SIMULCAST })
+    h.offer(0)
+    h.to(1500)
+    h.e.requestKeyframe(1)
+    h.to(1600)
+    expect(encoders[0]!.encoded.filter((x) => x.key)).toHaveLength(1)
+    expect(encoders[1]!.encoded.filter((x) => x.key)).toHaveLength(2)
+    h.e.requestKeyframe()
+    h.to(2700)
+    expect(encoders[0]!.encoded.filter((x) => x.key)).toHaveLength(2)
+    expect(encoders[1]!.encoded.filter((x) => x.key)).toHaveLength(3)
+    h.e.close()
+  })
+
+  it('letterboxes once at layer 0 size; both layers encode the boxed frame', () => {
+    FakeCanvas.made = 0
+    const h = layered({ layers: SIMULCAST })
+    h.to(0)
+    h.e.offer(new FakeFrame(null, { timestamp: 0, size: [1080, 1920] }) as unknown as VideoFrame)
+    h.to(500)
+    expect(FakeCanvas.made).toBe(1)
+    const f = encoders[1]!.encoded.at(-1)!.frame
+    expect(f.drawn).not.toBeNull()
+    expect([f.displayWidth, f.displayHeight]).toEqual([1920, 1080])
+    expect(encoders[0]!.encoded.at(-1)!.frame).toBe(f)
+    h.e.close()
+    expect(live.size).toBe(0)
+  })
+
+  it('under congestion pauses layer 0 (its stream finished, nothing more encoded) and resumes it with a keyframe on a new stream', async () => {
+    const h = layered({ layers: SIMULCAST })
+    // Layer 0's streams do not drain (its share of the link is gone); layer 1's do.
+    h.stall.add(0)
+    chunkBytes = 30_000
+    h.offer(0)
+    let pausedAt = -1
+    for (let ms = 0; ms < 40_000 && pausedAt < 0; ms += 250) {
+      await h.run(ms)
+      if (h.e.stats().layers[0]!.paused) pausedAt = ms
+    }
+    expect(pausedAt).toBeGreaterThan(0)
+    const st = h.e.stats()
+    expect(st.layers[0]!.targetBitrate).toBe(255_000)
+    expect(st.targetBitrate).toBe(st.layers[1]!.targetBitrate)
+    const n0 = encoders[0]!.encoded.length
+    const n1 = encoders[1]!.encoded.length
+    const gops0 = st.layers[0]!.gops
+    await h.run(pausedAt + 3000)
+    expect(encoders[0]!.encoded.length).toBe(n0)
+    expect(encoders[1]!.encoded.length).toBeGreaterThan(n1 + 60)
+    expect(encoders[0]!.state).toBe('configured') // kept for the resume
+    // The link recovers: after the probe period layer 0 comes back with a keyframe on a new stream.
+    h.stall.clear()
+    chunkBytes = 100
+    const up0 = h.upOf(0)
+    for (const v of up0) v.release()
+    await h.run(pausedAt + 3200)
+    // Its streams were ended (FIN once their bytes left, or reset), not left open.
+    expect(up0.every((v) => v.finished || v.resetCode !== undefined)).toBe(true)
+    expect(h.e.stats().layers[0]!.paused).toBe(true)
+    await h.run(pausedAt + 3000 + 30_000)
+    const st2 = h.e.stats()
+    expect(st2.layers[0]!.paused).toBe(false)
+    expect(st2.layers[0]!.gops).toBeGreaterThan(gops0)
+    const resumed = encoders[0]!.encoded.slice(n0)
+    expect(resumed[0]!.key).toBe(true)
+    // Not before the probe period of a clean link.
+    expect(resumed[0]!.ts / 1000).toBeGreaterThanOrEqual(pausedAt + 3000 + PAUSE_PROBE_MS)
+    const s0 = await h.streams(0)
+    expect(s0[gops0]!.gop).toBe(gops0 + 1)
+    expect(s0[gops0]!.frames[0]!.key).toBe(true)
+    expect(encoders).toHaveLength(2) // no new encoder, no restart
+    h.e.close()
+    expect(live.size).toBe(0)
+  })
+})
+
+describe('ShareEncoder: temporal layers', () => {
+  it('fast with L1T3: each frame carries its temporal id in flag T, keyframes T 0', async () => {
+    const h = layered({ layers: [{ width: 1280, height: 720, bitrate: 2_000_000 }], temporalLayers: 3 })
+    h.offer(0)
+    h.to(1000)
+    await flush()
+    expect(encoders[0]!.configs[0]!.scalabilityMode).toBe('L1T3')
+    const [s] = await h.streams(0)
+    const ts = s!.frames.map((f) => f.temporal)
+    expect(ts.slice(0, 8)).toEqual([0, 2, 1, 2, 0, 2, 1, 2])
+    expect(s!.frames[0]).toMatchObject({ key: true, temporal: 0 })
+    expect(h.e.stats().temporalLayers).toBe(3)
+    h.e.close()
+  })
+
+  it('no temporal layers: no scalability mode, T always 0', async () => {
+    const h = layered({ layers: [{ width: 1280, height: 720, bitrate: 2_000_000 }], temporalLayers: 1 })
+    h.offer(0)
+    h.to(500)
+    await flush()
+    expect(encoders[0]!.configs[0]!.scalabilityMode).toBeUndefined()
+    const [s] = await h.streams(0)
+    expect(s!.frames.every((f) => f.temporal === 0)).toBe(true)
+    h.e.close()
+  })
+
+  it('a temporal id beyond the declared count ends the GOP; the next frame is a keyframe', async () => {
+    const h = layered({ layers: [{ width: 1280, height: 720, bitrate: 2_000_000 }], temporalLayers: 3 })
+    h.offer(0)
+    h.to(1100)
+    forceTid = 3
+    h.to(1150)
+    forceTid = null
+    h.to(1300)
+    await flush()
+    const s = await h.streams(0)
+    expect(s).toHaveLength(2)
+    expect(s[0]!.up.finished).toBe(true)
+    expect(s[0]!.frames.every((f) => f.temporal < 3)).toBe(true)
+    expect(s[1]!.frames[0]).toMatchObject({ key: true, temporal: 0 })
+    h.e.close()
+  })
+})
+
+describe('ShareEncoder: big frames', () => {
+  it('a keyframe larger than the stream budget does not hold back the deltas after it', async () => {
+    const h = layered({ layers: [{ width: 1920, height: 1080, bitrate: 2_000_000 }] })
+    h.stall.add(0) // nothing drains: only the budget decides
+    let n = 0
+    chunkBytes = 300_000 // the keyframe: three times the budget
+    h.offer(0)
+    chunkBytes = 3_000
+    for (let ms = 0; ms < 600; ms += 50) {
+      h.to(ms)
+      n = encoders[0]!.encoded.length
+    }
+    // 0.6 s at 30 fps: every slot encoded, none dropped for the budget.
+    expect(n).toBeGreaterThanOrEqual(17)
+    expect(h.e.stats().dropped).toBe(0)
+    h.e.close()
+  })
+
+  it('high quality: the budget holds a few of its large frames', () => {
+    let now = 0
+    const t = new FakeTransport()
+    t.videoStall = true
+    const e = new ShareEncoder({
+      shareId: 1,
+      width: 1920,
+      height: 1080,
+      maxFps: 5,
+      maxBitrate: 4_000_000,
+      mode: 'quality',
+      openStream: (hd, b) => t.openVideoStream(hd, b),
+      now: () => now,
+    })
+    chunkBytes = 120_000 // ~ the average frame at 3.4 Mbit/s and 5 fps (85 KB), and then some
+    for (now = 0; now < 1000; now += 200) e.offer(new FakeFrame(null, { timestamp: 0, size: [1920, 1080] }) as unknown as VideoFrame)
+    expect(encoders[0]!.encoded.length).toBeGreaterThanOrEqual(3)
+    e.close()
   })
 })

@@ -118,7 +118,7 @@ describe('NetSession handshake', () => {
 
     if (hello.msg.case !== 'hello') throw new Error()
     expect(hello.msg.value).toMatchObject({ protoMajor: 2, clientVersion: '1.2.3', os: 'test-os', maxDatagramSize: 1000 })
-    expect(hello.msg.value.capabilities).toEqual(['screen-share-v1', 'e2ee-audio-v1'])
+    expect(hello.msg.value.capabilities).toEqual(['screen-share-v2', 'e2ee-audio-v1'])
 
     if (auth.msg.case !== 'authenticate') throw new Error()
     const a = auth.msg.value
@@ -517,16 +517,16 @@ describe('NetSession screen sharing', () => {
     const streams: VideoRecvStream[] = []
     h.s.on('videoStream', (v) => streams.push(v))
     const down = t.pushVideo()
-    down.push(Uint8Array.of(5, 0, 0, 0, 1, 0, 0, 0, 2))
+    down.push(Uint8Array.of(5, 0, 0, 0, 1, 1, 0, 0, 0, 2))
     down.push(encodeVideoChunk({ key: true, tsUs: 0, data: Uint8Array.of(0x82) }))
     expect(streams).toHaveLength(1)
-    expect(await readVideoDownHeader(streams[0]!.reader)).toEqual({ sender: 5, shareId: 1, gop: 2 })
-    expect(await readVideoChunk(streams[0]!.reader)).toEqual({ key: true, tsUs: 0, data: Uint8Array.of(0x82) })
+    expect(await readVideoDownHeader(streams[0]!.reader)).toEqual({ sender: 5, shareId: 1, layer: 1, gop: 2 })
+    expect(await readVideoChunk(streams[0]!.reader)).toEqual({ key: true, temporal: 0, tsUs: 0, data: Uint8Array.of(0x82) })
     streams[0]!.cancel(0x11)
     await until(() => down.cancelled !== undefined)
     expect(down.cancelled).toBe(0x11)
 
-    const up = h.s.openVideoStream(Uint8Array.of(4, 0, 0, 0, 1, 0, 0, 0, 0), 1000)!
+    const up = h.s.openVideoStream(Uint8Array.of(4, 0, 0, 0, 1, 0, 0, 0, 0, 0), 1000)!
     expect(up.write(Uint8Array.of(1, 2, 3))).toBe(true)
     await until(() => t.videoUp[0]!.writes.length === 2)
     up.reset(0x12)

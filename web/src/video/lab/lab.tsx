@@ -6,6 +6,14 @@
 //     -> "server": reads frames, rebuilds 0x14 headers, can reset a GOP
 //     -> ShareManager (framing, validator, VideoDecoder) -> OffscreenCanvas
 //
+// A share larger than 1280x720 is sent as two layers (simulcast), fast ones
+// with three temporal layers. The simulated server relays one layer to the
+// viewer, as the real one does per viewer: the one setLayer() asks for
+// (default 0), switching at that layer's next keyframe (asked for), and the
+// largest one still sending while the wanted one is paused (no frame for
+// 3 s); setTemporal() caps the temporal layers it forwards. Its 0x14 streams
+// are numbered by its own per-viewer counter, whatever the layer.
+//
 // reshape() changes the source canvas's size mid-run, as when the shared
 // window is resized: the encoder letterboxes it into the declared size, then
 // (unless the run was started with reshape: false) the lab shares again at
@@ -27,7 +35,19 @@ import type { ScreenShareInfo } from '../../contracts/domain'
 import { FrameReader } from '../../net/framing'
 import { QueuedSendStream, type VideoRecvStream, type VideoSendStream } from '../../net/transport'
 import type { ShareMode } from '../../contracts/engine'
-import { SCALE_STEPS, ShareEncoder, VP9_CODEC, fitDims, modeFramerate, type RateState, type ShareEncoderStats } from '../encoder'
+import {
+  SCALE_STEPS,
+  ShareEncoder,
+  VP9_CODEC,
+  fitDims,
+  modeContentHint,
+  modeFramerate,
+  modeTemporalLayers,
+  simulcastPlan,
+  supportedTemporalLayers,
+  type RateState,
+  type ShareEncoderStats,
+} from '../encoder'
 import { encodeVideoChunk, encodeVideoDownHeader, readVideoChunk, readVideoUpHeader } from '../framing'
 import { ShareManager, type ViewerDebug } from '../viewers'
 
@@ -74,6 +94,18 @@ export interface LabState {
   mode: ShareMode
   /** Declared frame rate of the live share. */
   framerate: number
+  /** Declared layers ("WxH" each) and temporal layers of the live share. */
+  layers: string[]
+  temporalLayers: number
+  /** The layer the simulated server relays to the viewer, and the one asked for. */
+  relayLayer: number
+  wantLayer: number
+  /** Highest temporal layer the server forwards. */
+  maxTemporal: number
+  /** Layer switches the server made. */
+  switches: number
+  /** Frames the server did not forward for the temporal cap. */
+  temporalDrops: number
 }
 
 type Injection = 'random' | 'empty' | 'profile1' | 'wrong-size' | 'truncated' | 'delta-as-key' | 'key-without-k' | 'valid-key'
@@ -127,6 +159,9 @@ function writeOptions(o: Partial<LabOptions>): void {
 interface SimStream {
   down: ReadableStreamDefaultController<Uint8Array> | null
   dead: boolean
+  /** Its layer; whether it is being relayed to the viewer. */
+  layer: number
+  relayed: boolean
 }
 
 class Lab {
@@ -136,7 +171,6 @@ class Lab {
   private src: HTMLCanvasElement = $<HTMLCanvasElement>('source')
   private encoder: ShareEncoder | null = null
   private manager: ShareManager | null = null
-  private info: ScreenShareInfo | null = null
   private rate: RateState | undefined
   private nextShareId = 100
   private stops: (() => void)[] = []
@@ -146,6 +180,10 @@ class Lab {
   private lastDelta: Uint8Array | null = null
   /** When the uplink is free again (serialization at the simulated bandwidth). */
   private linkFreeAt = 0
+  /** The server's per-viewer 0x14 counter. */
+  private downGop = 0
+  /** When the server last saw a frame of each layer. */
+  private lastFrameAt: number[] = []
 
   static blank(): LabState {
     return {
@@ -165,6 +203,13 @@ class Lab {
       errors: [],
       mode: 'fast',
       framerate: 0,
+      layers: [],
+      temporalLayers: 1,
+      relayLayer: 0,
+      wantLayer: 0,
+      maxTemporal: 2,
+      switches: 0,
+      temporalDrops: 0,
     }
   }
 
@@ -193,6 +238,7 @@ class Lab {
     await this.restart()
     this.manager.attachCanvas(SENDER, out.transferControlToOffscreen())
     this.watchRendering()
+    this.watchLayers()
     this.animate()
     this.capture()
   }
@@ -203,24 +249,45 @@ class Lab {
     const scale = SCALE_STEPS[this.rate?.scale ?? 0] ?? 1
     const dims = fitDims(o.width, o.height, 1920, 1080, scale)
     this.encoder?.close()
+    this.encoder = null
     const mode = o.mode ?? 'fast'
     // o.fps is the capture's rate; the server allows 30.
     const framerate = modeFramerate(mode, 30, o.fps)
-    this.info = { shareId: this.nextShareId++, codec: VP9_CODEC, width: dims.width, height: dims.height, framerate, hasAudio: false, audioChannels: 0 }
+    const plan = simulcastPlan(dims.width, dims.height, o.bitrate)
+    const temporalLayers = await supportedTemporalLayers({ ...dims, bitrate: plan[0]!.bitrate, framerate, contentHint: modeContentHint(mode), temporalLayers: modeTemporalLayers(mode) })
+    const info: ScreenShareInfo = {
+      shareId: this.nextShareId++,
+      codec: VP9_CODEC,
+      width: dims.width,
+      height: dims.height,
+      framerate,
+      hasAudio: false,
+      audioChannels: 0,
+      layers: plan.map((l) => ({ ...l, transcoded: false })),
+      temporalLayers,
+    }
     this.state.mode = mode
     this.state.framerate = framerate
+    this.state.layers = plan.map((l) => `${l.width}x${l.height}`)
+    this.state.temporalLayers = temporalLayers
+    // A new share: the server starts the viewer on the wanted layer, if there is one.
+    this.state.wantLayer = Math.min(this.state.wantLayer, plan.length - 1)
+    this.state.relayLayer = this.state.wantLayer
+    this.lastFrameAt = plan.map(() => performance.now())
     const m = this.manager!
-    if (m.has(SENDER)) m.update(SENDER, this.info)
-    else m.watch(SENDER, this.info)
-    this.state.shareId = this.info.shareId
+    if (m.has(SENDER)) m.update(SENDER, info)
+    else m.watch(SENDER, info)
+    this.state.shareId = info.shareId
     this.state.width = dims.width
     this.state.height = dims.height
     this.encoder = new ShareEncoder({
-      shareId: this.info.shareId,
+      shareId: info.shareId,
       width: dims.width,
       height: dims.height,
       maxFps: framerate,
       maxBitrate: o.bitrate,
+      layers: plan,
+      temporalLayers,
       mode,
       pacing: mode === 'fast' ? 'clock' : 'gate',
       ...(this.rate ? { rate: this.rate } : {}),
@@ -343,9 +410,9 @@ class Lab {
   /** A 0x04 stream: bytes leave at the simulated bandwidth (that is the backpressure). */
   private uplink(header: Uint8Array<ArrayBuffer>, budget: number): VideoSendStream {
     const s = new QueuedSendStream(budget)
-    const sim: SimStream = { down: null, dead: false }
+    const sim: SimStream = { down: null, dead: false, layer: header[5] ?? 0, relayed: false }
     this.streams.push(sim)
-    if (this.streams.length > 8) this.streams.shift()
+    if (this.streams.length > 16) this.streams.shift()
     const pipe = new TransformStream<Uint8Array, Uint8Array>()
     const w = new WritableStream<Uint8Array>({
       write: async (chunk) => {
@@ -402,21 +469,49 @@ class Lab {
       if ((await fr.readByte()) !== 0x04) return
       const h = await readVideoUpHeader(fr)
       this.state.gops++
+      // Each up stream opens with its layer's keyframe: the wanted layer's
+      // is where the viewer switches; the others are not relayed.
+      const want = this.state.wantLayer
+      if (h.layer !== want) {
+        for (;;) {
+          const c = await readVideoChunk(fr)
+          if (!c) return
+          this.lastFrameAt[h.layer] = performance.now()
+        }
+      }
+      if (this.state.relayLayer !== h.layer) {
+        this.state.relayLayer = h.layer
+        this.state.switches++
+      }
+      sim.relayed = true
       const down = new ReadableStream<Uint8Array>({
         start: (c) => {
           sim.down = c
         },
         cancel: () => {
+          // The viewer stopped reading (STOP_SENDING): as the server does,
+          // it gets nothing more of this GOP and the sharer is asked for a keyframe.
+          if (!sim.dead) this.encoder?.requestKeyframe(h.layer)
           sim.dead = true
         },
       })
-      const header = encodeVideoDownHeader({ sender: SENDER, shareId: h.shareId, gop: h.gop }).subarray(1)
+      this.downGop++
+      const header = encodeVideoDownHeader({ sender: SENDER, shareId: h.shareId, layer: h.layer, gop: this.downGop }).subarray(1)
       later(() => this.push(sim, header))
-      const rs: VideoRecvStream = { reader: new FrameReader(down), cancel: () => void down.cancel().catch(() => undefined) }
+      // Cancelled through its reader (the stream itself is locked to it), as STOP_SENDING.
+      const downReader = new FrameReader(down)
+      const rs: VideoRecvStream = { reader: downReader, cancel: () => void downReader.cancel() }
       later(() => this.manager?.acceptStream(rs))
       for (;;) {
         const c = await readVideoChunk(fr)
         if (!c) break
+        this.lastFrameAt[h.layer] = performance.now()
+        // Switched away: this stream ends here for the viewer.
+        if (this.state.relayLayer !== h.layer) break
+        if (c.temporal > this.state.maxTemporal) {
+          this.state.temporalDrops++
+          continue
+        }
         if (c.key) this.lastKey = c.data
         else this.lastDelta = c.data
         const bytes = encodeVideoChunk(c)
@@ -451,11 +546,56 @@ class Lab {
 
   /** The server's queue for this viewer overflowed: reset the GOP and ask for a keyframe. */
   resetGop(): void {
-    const live = this.streams.filter((s) => !s.dead && s.down)
+    const live = this.streams.filter((s) => !s.dead && s.down && s.relayed)
     const cur = live.at(-1)
     if (cur) this.kill(cur)
     this.state.gopResets++
-    this.encoder?.requestKeyframe()
+    this.encoder?.requestKeyframe(this.state.relayLayer)
+  }
+
+  /** Ask the server to relay another layer: it switches at that layer's next keyframe (asked for). */
+  setLayer(layer: number): void {
+    this.state.wantLayer = Math.max(0, Math.min(layer, this.state.layers.length - 1))
+    this.prefer = this.state.wantLayer
+    if (this.state.wantLayer !== this.state.relayLayer) this.encoder?.requestKeyframe(this.state.wantLayer)
+  }
+
+  /** Forward temporal layers up to t only (0..2). */
+  setTemporal(t: number): void {
+    this.state.maxTemporal = t
+  }
+
+  /** The layer setLayer() asked for, before a pause moved the viewer off it. */
+  private prefer = 0
+
+  /**
+   * As the server does: a wanted layer that sent nothing for 3 s while
+   * another sends is paused: switch to the largest one that sends; back to
+   * the preferred one once it sends again.
+   */
+  private watchLayers(): void {
+    const timer = setInterval(() => {
+      const n = this.state.layers.length
+      if (n < 2) return
+      const now = performance.now()
+      const sending = (l: number) => now - (this.lastFrameAt[l] ?? 0) < 3000
+      let want = this.state.wantLayer
+      if (!sending(want)) {
+        for (let l = 0; l < n; l++) {
+          if (sending(l)) {
+            want = l
+            break
+          }
+        }
+      } else if (want !== this.prefer && sending(this.prefer)) {
+        want = this.prefer
+      }
+      if (want !== this.state.wantLayer) {
+        this.state.wantLayer = want
+        this.encoder?.requestKeyframe(want)
+      }
+    }, 250)
+    this.stops.push(() => clearInterval(timer))
   }
 
   // ─── viewer side ────────────────────────────────────────────────────────
@@ -545,6 +685,8 @@ declare global {
       set(o: Partial<LabOptions>): void
       state(): LabState
       resetGop(): void
+      setLayer(layer: number): void
+      setTemporal(t: number): void
       reshape(width: number, height: number): void
       inject(kind: Injection): { rejected: boolean; reachedDecode: boolean } | null
       sample(points: [number, number][]): number[][] | null
@@ -569,6 +711,8 @@ window.__videoLab = {
   },
   state: () => lab.snapshot(),
   resetGop: () => lab.resetGop(),
+  setLayer: (l) => lab.setLayer(l),
+  setTemporal: (t) => lab.setTemporal(t),
   reshape: (w, h) => lab.reshape(w, h),
   inject: (k) => lab.inject(k),
   sample: (p) => lab.sample(p),
@@ -607,6 +751,8 @@ setInterval(() => {
   const rows: [string, string | number][] = [
     ['capture', s.capture],
     ['share', `${s.shareId} ${s.width}x${s.height}`],
+    ['layers', `${s.layers.join(' + ')}, ${s.temporalLayers} temporal; relaying ${s.relayLayer} (T <= ${s.maxTemporal}), ${s.switches} switches`],
+    ['layer kbps', e ? e.layers.map((l) => `${(l.bitrate / 1000).toFixed(0)}${l.paused ? ' paused' : ''}`).join(' / ') : '-'],
     ['source', e ? `${e.sourceWidth}x${e.sourceHeight}${e.letterboxed ? `, ${e.letterboxed} letterboxed` : ''}` : '-'],
     ['encode fps', e ? e.fps.toFixed(1) : '-'],
     ['bitrate kbps', e ? (e.bitrate / 1000).toFixed(0) : '-'],

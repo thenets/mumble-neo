@@ -490,6 +490,19 @@ function build(real) {
     g('gop-superframe-key', d320, [fr('bad/sf-hiddenkey-showexisting.bin', true, 'ok'), fr(f1, false, 'ok'), fr('bad/sf-key-hidden.bin', false, 'unexpected-keyframe')])
     g('gop-intra-only', d320, [fr(f0, true, 'ok'), fr('bad/intra320.bin', false, 'ok'), fr(f1, false, 'ok')])
     g('gop-show-existing-first', d320, [fr('bad/show-existing-0.bin', true, 'not-keyframe')])
+
+    // --- Flag T (screen-share-v2): below max(temporalLayers, 1), 0 on a
+    // keyframe; checked after the frame and the K rules (server TestGOPTemporal).
+    const dT = (n) => ({ ...d320, temporalLayers: n })
+    const ft = (i, k, t, verdict) => ({ file: frame[`s320-${i}`].file, k, t, verdict })
+    g('gop-t-l1t3', dT(3), [ft(0, true, 0, 'ok'), ft(1, false, 2, 'ok'), ft(2, false, 1, 'ok'), ft(3, false, 2, 'ok'), ft(4, false, 0, 'ok')])
+    g('gop-t-l1t2', dT(2), [ft(0, true, 0, 'ok'), ft(1, false, 1, 'ok'), ft(2, false, 2, 'bad-temporal'), ft(3, false, 0, 'invalid-stream')])
+    g('gop-t-none-0', dT(0), [ft(0, true, 0, 'ok'), ft(1, false, 1, 'bad-temporal')])
+    g('gop-t-none-1', dT(1), [ft(0, true, 0, 'ok'), ft(1, false, 1, 'bad-temporal')])
+    g('gop-t3-never', dT(3), [ft(0, true, 0, 'ok'), ft(1, false, 3, 'bad-temporal')])
+    g('gop-t-key-t1', dT(3), [ft(0, true, 1, 'bad-temporal'), ft(1, false, 0, 'invalid-stream')])
+    g('gop-t-delta-first-t1', dT(3), [ft(1, false, 1, 'not-keyframe')])
+    g('gop-t-second-key-t1', dT(3), [ft(0, true, 0, 'ok'), ft(8, true, 1, 'unexpected-keyframe')])
   }
 }
 

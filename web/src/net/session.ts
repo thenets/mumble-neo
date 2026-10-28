@@ -14,7 +14,7 @@
 // - Ping every 5 s (control Ping with datagram stats + a ping datagram);
 //   3 unanswered pings count as a lost session.
 // - request() correlates req ids with the typed reply or Result.
-// - Screen sharing (section 9): Hello carries the "screen-share-v1"
+// - Screen sharing (section 9): Hello carries the "screen-share-v2"
 //   capability, share audio rides datagram type 2 (or the fallback stream
 //   when too big), and 0x14 video streams surface as 'videoStream'.
 //
@@ -66,7 +66,7 @@ export const PROTO_MAJOR = 2
 export const PROTO_MINOR = 0
 
 /** Hello.capabilities: this client speaks screen sharing (docs/protocol.md section 9). */
-export const CAP_SCREEN_SHARE = 'screen-share-v1'
+export const CAP_SCREEN_SHARE = 'screen-share-v2'
 
 /** Hello.capabilities: audio is end-to-end encrypted (diagnostics only; always so at PROTO_MAJOR 2). */
 export const CAP_E2EE_AUDIO = 'e2ee-audio-v1'

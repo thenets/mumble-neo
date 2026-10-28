@@ -2,16 +2,30 @@
 // its VideoDecoder, its video streams and the OffscreenCanvas it draws on.
 // Mirrors audio/speakers.ts.
 //
-//   0x14 stream -> header (sender, share id, gop) -> frames (video/framing.ts)
+//   0x14 stream -> header (sender, share id, layer, gop) -> frames (video/framing.ts)
 //     -> GopChecker (video/validate.ts) -> VideoDecoder -> newest frame -> canvas
 //
 // Nothing reaches decode() without passing the validator against the share's
-// declared ScreenShareInfo, and the decoder is configured only after
+// declared ScreenShareInfo: the size of the stream's layer, and flag T below
+// the layer's temporal layer count. The decoder is configured only after
 // isConfigSupported() with exactly the allowlisted codec and the declared
-// size, which must itself be within ServerConfig's limits. A stream that fails
-// a check is cancelled and the viewer drops everything until the next
-// validated keyframe; so does a decoder error (the decoder is rebuilt) or a
-// reset stream. A newer GOP's keyframe supersedes the stream before it.
+// (largest) size, which must itself be within ServerConfig's limits, as must
+// every layer's. A stream that fails a check is cancelled and the viewer
+// drops everything until the next validated keyframe; so does a decoder
+// error (the decoder is rebuilt) or a reset stream. A newer GOP's keyframe
+// supersedes the stream before it: the server numbers a viewer's streams
+// (gop) in one sequence whatever their layer, so the higher gop is newer.
+//
+// Layers (screen-share-v2): the server may switch a viewer to another layer
+// at any keyframe: a new stream of that layer, whose keyframe has the
+// layer's size. A keyframe of another size than the decoder's reconfigures
+// it first (VideoDecoder.configure, which keeps the frames before it; VP9
+// would also take the size change in band, but the explicit configure does
+// not depend on the decoder). The canvas keeps the share's declared (layer
+// 0) size and every frame is scaled into it, so a switch never changes the
+// picture's size or shape on the page. When the server drops temporal
+// layers, a 30 fps share arrives at 15 or 7.5 fps on the same timestamps;
+// the playout paces it like any other (see video/playout.ts).
 //
 // Rendering: each decoded VideoFrame is drawn with drawImage() and closed at
 // once; when several are waiting only the newest is drawn (on the worker's
@@ -32,7 +46,7 @@ import { VIDEO_RESET_CONGESTION, VIDEO_RESET_ENDED, VIDEO_RESET_INVALID, VIDEO_R
 import { intervalStats } from './encoder'
 import { frameLimit, readVideoChunk, readVideoDownHeader, type VideoChunk } from './framing'
 import { Playout } from './playout'
-import { GopChecker, codecAllowed, type ShareDecl } from './validate'
+import { GopChecker, codecAllowed, layerDecl, type ShareDecl } from './validate'
 
 /** Shares decoded at the same time. */
 export const MAX_DECODED_SHARES = 4
@@ -114,6 +128,20 @@ export interface ViewerDebug {
   lastRenderAt: number
   /** Gaps of RENDER_GAP_MS or more between drawn frames, newest last, at most RENDER_GAPS: [wall clock the gap ended, gap ms] (test hook: freezes). */
   renderGaps: [number, number][]
+  /** The layer being decoded (index into ScreenShareInfo.layers), -1 before the first keyframe. */
+  layer: number
+  /** That layer's declared coded size. */
+  layerWidth: number
+  layerHeight: number
+  /** Frames decoded and bits received per second, over the last second. */
+  fps: number
+  bitrate: number
+  /** Times the decoded layer changed. */
+  layerSwitches: number
+  /** Decoder reconfigurations for a keyframe of another size. */
+  reconfigures: number
+  /** Highest temporal layer id received over the last second (-1: none). */
+  maxTemporal: number
 }
 
 /** The shortest gap between drawn frames that ViewerDebug.renderGaps records, and how many it keeps. */
@@ -123,6 +151,10 @@ const RENDER_GAPS = 128
 interface StreamState {
   s: VideoRecvStream
   gop: number
+  /** The layer it carries, and that layer's declaration and temporal layer count. */
+  layer: number
+  decl: ShareDecl
+  temporalLayers: number
   checker: GopChecker
   /** Decoder timestamp of this GOP's keyframe. */
   baseUs: number
@@ -138,8 +170,17 @@ interface Held {
 
 class Viewer {
   info: ScreenShareInfo
+  /** The share's largest (layer 0) declaration: support check and canvas size. */
   decl: ShareDecl
   decoder: VideoDecoder | null = null
+  /** The coded size the decoder is configured for ("WxH"). */
+  decSize = ''
+  /** The layer of the GOP being decoded (-1: none yet). */
+  layer = -1
+  layerSwitches = 0
+  reconfigures = 0
+  secTemporal = -1
+  lastTemporal = -1
   /** null until isConfigSupported answered; false when it refused. */
   supported: boolean | null = null
   configuring: Promise<void> | null = null
@@ -193,6 +234,14 @@ class Viewer {
     bytesReceived: 0,
     lastRenderAt: 0,
     renderGaps: [],
+    layer: -1,
+    layerWidth: 0,
+    layerHeight: 0,
+    fps: 0,
+    bitrate: 0,
+    layerSwitches: 0,
+    reconfigures: 0,
+    maxTemporal: -1,
   }
   dropped = 0
   keyframes = 0
@@ -207,7 +256,7 @@ class Viewer {
     now: number,
   ) {
     this.info = info
-    this.decl = { codec: info.codec, width: info.width, height: info.height }
+    this.decl = topDecl(info)
     this.lastActive = now
     this.secAt = now
     this.pace()
@@ -225,6 +274,19 @@ class Viewer {
     }
   }
 }
+
+/** The share's declared (layer 0) size. */
+function topDecl(info: ScreenShareInfo): ShareDecl {
+  return { codec: info.codec, width: info.width, height: info.height }
+}
+
+/** Temporal layers on a layer of the share: the sharer's count, 1 on a transcoded layer. */
+function temporalOf(info: ScreenShareInfo, layer: number): number {
+  return info.layers?.[layer]?.transcoded ? 1 : Math.max(1, info.temporalLayers ?? 1)
+}
+
+const sameLayers = (a: ScreenShareInfo, b: ScreenShareInfo): boolean =>
+  JSON.stringify(a.layers ?? []) === JSON.stringify(b.layers ?? []) && (a.temporalLayers ?? 1) === (b.temporalLayers ?? 1)
 
 function keep(times: number[], t: number): void {
   times.push(t)
@@ -294,7 +356,11 @@ export class ShareManager {
       return
     }
     const same =
-      info.shareId === v.info.shareId && info.codec === v.info.codec && info.width === v.info.width && info.height === v.info.height
+      info.shareId === v.info.shareId &&
+      info.codec === v.info.codec &&
+      info.width === v.info.width &&
+      info.height === v.info.height &&
+      sameLayers(info, v.info)
     const newShare = info.shareId !== v.info.shareId
     v.info = info
     // Another share (a restart, say into the other mode) is another timeline.
@@ -307,7 +373,8 @@ export class ShareManager {
     // A new share (or size): everything from the old one is void.
     for (const st of [...v.streams]) this.endStream(v, st, VIDEO_RESET_ENDED)
     v.maxGop = -1
-    v.decl = { codec: info.codec, width: info.width, height: info.height }
+    v.layer = -1
+    v.decl = topDecl(info)
     this.closeDecoder(v)
     this.configure(v)
   }
@@ -360,12 +427,19 @@ export class ShareManager {
       s.cancel(VIDEO_RESET_ENDED)
       return
     }
+    const decl = layerDecl(v.info, header.layer)
+    if (!decl || this.badSize(decl)) {
+      // No such layer, or one this viewer would not decode: not a stream we can take.
+      v.dbg.rejected++
+      s.cancel(VIDEO_RESET_INVALID)
+      return
+    }
     if (header.gop <= v.maxGop) {
       s.cancel(VIDEO_RESET_SUPERSEDED)
       return
     }
     v.maxGop = header.gop
-    const st = this.newStream(v, s, header.gop, false)
+    const st = this.newStream(v, s, header.gop, false, header.layer)
     const limit = frameLimit(this.options.limits().maxFrameBytes)
     try {
       for (;;) {
@@ -386,7 +460,7 @@ export class ShareManager {
     }
   }
 
-  private newStream(v: Viewer, s: VideoRecvStream, gop: number, synthetic: boolean): StreamState {
+  private newStream(v: Viewer, s: VideoRecvStream, gop: number, synthetic: boolean, layer: number): StreamState {
     const now = this.now()
     let baseUs = Math.max(v.lastTsUs + 1, Math.round(now * 1000))
     const media = synthetic ? null : v.playout?.mediaAt(now)
@@ -398,7 +472,8 @@ export class ShareManager {
       baseUs = Math.round(v.lastTsUs + n * slotUs)
     }
     v.lastTsUs = baseUs
-    const st: StreamState = { s, gop, checker: new GopChecker(), baseUs, dead: false, synthetic }
+    const decl = layerDecl(v.info, layer) ?? v.decl
+    const st: StreamState = { s, gop, layer, decl, temporalLayers: temporalOf(v.info, layer), checker: new GopChecker(), baseUs, dead: false, synthetic }
     v.streams.add(st)
     if (!synthetic) v.dbg.streams++
     return st
@@ -423,7 +498,8 @@ export class ShareManager {
     v.lastActive = this.now()
     v.secBytes += chunk.data.length
     v.dbg.bytesReceived += chunk.data.length
-    const info = st.checker.check(chunk.key, chunk.data, v.decl)
+
+    const info = st.checker.check(chunk.key, chunk.data, st.decl, chunk.temporal, st.temporalLayers)
     if (!info) {
       v.dbg.rejected++
       v.dropped++
@@ -436,9 +512,14 @@ export class ShareManager {
       if (v.current && v.current !== st) this.endStream(v, v.current, VIDEO_RESET_SUPERSEDED)
       v.current = st
       v.keyframes++
+      if (v.layer !== st.layer) {
+        if (v.layer >= 0) v.layerSwitches++
+        v.layer = st.layer
+      }
     } else if (v.current !== st) {
       return true // a superseded GOP's tail
     }
+    if (chunk.temporal > v.secTemporal) v.secTemporal = chunk.temporal
     if (v.needKey && !info.keyframe) {
       v.dropped++
       return true
@@ -470,7 +551,21 @@ export class ShareManager {
       this.endStream(v, st, VIDEO_RESET_CONGESTION)
       return
     }
-    if (key) v.needKey = false
+    if (key) {
+      // Another layer's keyframe (another size): reconfigure first.
+      const size = `${st.decl.width}x${st.decl.height}`
+      if (size !== v.decSize) {
+        try {
+          dec.configure(this.decoderConfig(st.decl))
+          v.decSize = size
+          v.reconfigures++
+        } catch (e) {
+          this.decoderFailed(v, e)
+          return
+        }
+      }
+      v.needKey = false
+    }
     v.dbg.decodeCalls++
     if (this.injected.has(chunk.data)) v.dbg.injectedDecoded++
     const timestamp = st.baseUs + chunk.tsUs
@@ -484,11 +579,11 @@ export class ShareManager {
 
   // ─── decoder ────────────────────────────────────────────────────────────
 
-  private decoderConfig(v: Viewer): VideoDecoderConfig {
+  private decoderConfig(d: ShareDecl): VideoDecoderConfig {
     return {
-      codec: v.decl.codec,
-      codedWidth: v.decl.width,
-      codedHeight: v.decl.height,
+      codec: d.codec,
+      codedWidth: d.width,
+      codedHeight: d.height,
       hardwareAcceleration: 'no-preference',
       optimizeForLatency: true,
     }
@@ -497,12 +592,23 @@ export class ShareManager {
   /** Why the declared share cannot be decoded here, or null. */
   private refuse(v: Viewer): string | null {
     const { codec, width, height } = v.decl
-    const lim = this.options.limits()
     if (!codecAllowed(codec)) return `codec ${JSON.stringify(codec)} is not allowed`
-    const bad = (d: number, max: number) => !Number.isInteger(d) || d < 16 || d % 2 !== 0 || d > 8192 || (max > 0 && d > max)
-    if (bad(width, lim.maxWidth) || bad(height, lim.maxHeight)) return `size ${width}x${height} is outside the server's limits`
+    if (this.badSize(v.decl)) return `size ${width}x${height} is outside the server's limits`
+    const layers = v.info.layers ?? []
+    const l0 = layers[0]
+    if (l0 && (l0.width !== width || l0.height !== height)) return `layer 0 (${l0.width}x${l0.height}) is not the declared size`
+    for (const l of layers) {
+      if (this.badSize({ codec, width: l.width, height: l.height })) return `layer size ${l.width}x${l.height} is outside the server's limits`
+    }
     if (typeof VideoDecoder === 'undefined') return 'no VideoDecoder'
     return null
+  }
+
+  /** A declared size this viewer will not decode: odd, under 16, over 8192 or the server's limits. */
+  private badSize(d: ShareDecl): boolean {
+    const lim = this.options.limits()
+    const bad = (n: number, max: number) => !Number.isInteger(n) || n < 16 || n % 2 !== 0 || n > 8192 || (max > 0 && n > max)
+    return bad(d.width, lim.maxWidth) || bad(d.height, lim.maxHeight)
   }
 
   private configure(v: Viewer): void {
@@ -515,7 +621,7 @@ export class ShareManager {
       this.options.onError?.(v.session, new Error(`cannot watch share: ${why}`))
       return
     }
-    const cfg = this.decoderConfig(v)
+    const cfg = this.decoderConfig(v.decl)
     v.configuring = VideoDecoder.isConfigSupported(cfg).then(
       (r) => {
         if (gen !== v.gen || this.viewers.get(v.session) !== v) return
@@ -546,7 +652,8 @@ export class ShareManager {
           if (gen === v.gen && v.decoder === dec) this.decoderFailed(v, e)
         },
       })
-      dec.configure(this.decoderConfig(v))
+      dec.configure(this.decoderConfig(v.decl))
+      v.decSize = `${v.decl.width}x${v.decl.height}`
       v.decoder = dec
     } catch (e) {
       this.decoderFailed(v, e)
@@ -574,6 +681,7 @@ export class ShareManager {
   private closeDecoder(v: Viewer): void {
     const d = v.decoder
     v.decoder = null
+    v.decSize = ''
     v.gen++
     if (d && d.state !== 'closed') {
       try {
@@ -643,11 +751,15 @@ export class ShareManager {
         const c = v.canvas
         const ctx = v.ctx
         if (c && ctx) {
-          if (c.width !== f.displayWidth || c.height !== f.displayHeight) {
-            c.width = f.displayWidth
-            c.height = f.displayHeight
+          // The share's declared size whatever the layer: a switch neither
+          // moves nor reshapes the picture; smaller layers are scaled up.
+          const w = v.decl.width || f.displayWidth
+          const h = v.decl.height || f.displayHeight
+          if (c.width !== w || c.height !== h) {
+            c.width = w
+            c.height = h
           }
-          ctx.drawImage(f, 0, 0, c.width, c.height)
+          ctx.drawImage(f, 0, 0, w, h)
           v.dbg.framesRendered++
           const wall = Date.now()
           if (v.dbg.lastRenderAt > 0 && wall - v.dbg.lastRenderAt >= RENDER_GAP_MS) {
@@ -670,17 +782,23 @@ export class ShareManager {
 
   // ─── stats / debug ──────────────────────────────────────────────────────
 
+  /** Close the per-second counters when a second is up. */
+  private roll(v: Viewer, now: number): void {
+    const dt = now - v.secAt
+    if (dt < 1000) return
+    v.last = { fps: (v.secFrames * 1000) / dt, bitrate: (v.secBytes * 8000) / dt }
+    v.lastTemporal = v.secTemporal
+    v.secFrames = 0
+    v.secBytes = 0
+    v.secTemporal = -1
+    v.secAt = now
+  }
+
   stats(): Record<number, ShareStats> {
     const now = this.now()
     const out: Record<number, ShareStats> = {}
     for (const [id, v] of this.viewers) {
-      const dt = now - v.secAt
-      if (dt >= 1000) {
-        v.last = { fps: (v.secFrames * 1000) / dt, bitrate: (v.secBytes * 8000) / dt }
-        v.secFrames = 0
-        v.secBytes = 0
-        v.secAt = now
-      }
+      this.roll(v, now)
       out[id] = {
         session: id,
         fps: v.last.fps,
@@ -689,6 +807,7 @@ export class ShareManager {
         width: v.width || v.decl.width,
         height: v.height || v.decl.height,
         keyframes: v.keyframes,
+        layer: Math.max(0, v.layer),
       }
     }
     return out
@@ -696,8 +815,11 @@ export class ShareManager {
 
   debug(): Record<number, ViewerDebug> {
     const out: Record<number, ViewerDebug> = {}
+    const now = this.now()
     for (const [id, v] of this.viewers) {
+      this.roll(v, now)
       const a = intervalStats(v.arrivals)
+      const ld = v.layer >= 0 ? layerDecl(v.info, v.layer) : null
       const r = intervalStats(v.renders)
       const p = v.playout?.stats()
       const cb = intervalStats(v.callbacks)
@@ -720,6 +842,14 @@ export class ShareManager {
         earlyDraws: v.drawnVsDue.filter((e) => e < early).length,
         lateArrivals: v.arrivedLate.reduce((a, b) => a + b, 0),
         pacedFrames: v.arrivedLate.length,
+        layer: v.layer,
+        layerWidth: ld?.width ?? 0,
+        layerHeight: ld?.height ?? 0,
+        fps: v.last.fps,
+        bitrate: v.last.bitrate,
+        layerSwitches: v.layerSwitches,
+        reconfigures: v.reconfigures,
+        maxTemporal: v.lastTemporal,
       }
     }
     return out
@@ -739,10 +869,10 @@ export class ShareManager {
     let st = opts.live ? v.current : null
     if (!st) {
       const fake: VideoRecvStream = { reader: null as never, cancel: () => undefined }
-      st = this.newStream(v, fake, v.maxGop, true)
+      st = this.newStream(v, fake, v.maxGop, true, Math.max(0, v.layer))
     }
     const before = v.dbg.rejected
-    this.onChunk(v, st, { key: opts.key ?? false, tsUs: 0, data: bytes })
+    this.onChunk(v, st, { key: opts.key ?? false, temporal: 0, tsUs: 0, data: bytes })
     if (st.synthetic && v.current !== st) v.streams.delete(st)
     return { rejected: v.dbg.rejected > before }
   }

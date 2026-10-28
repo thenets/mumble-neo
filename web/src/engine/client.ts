@@ -926,6 +926,8 @@ export class RpcEngine implements ClientEngine {
         shareAudioSent: o.shareAudioSent,
         shareAudioDropped: o.shareAudioDropped,
         shareAudioDb: o.shareAudioDb,
+        temporalLayers: o.temporalLayers,
+        layers: o.layers.map((l) => ({ ...l })),
       }
     }
     return out

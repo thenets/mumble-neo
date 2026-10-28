@@ -7,7 +7,11 @@
 //   gate) -> datagram type 2.
 //   ScreenShareStart declares the size (fitted into the server's limits) and
 //   the frame rate of the share's mode (high quality: 5; fast: 30, capped by
-//   max_fps), ScreenShareStarted gives the share id. A resolution step from
+//   max_fps), the layers (video/encoder.ts simulcastPlan: a second one
+//   fitted into 1280x720 when the size is larger, the budget split between
+//   them) and the temporal layers (fast: 3 when the browser can encode L1T3,
+//   else 1); ScreenShareStarted gives the share id, and a KeyframeRequest
+//   names the layer that needs one. A resolution step from
 //   the rate controller, a captured surface that settled on another shape
 //   (letterboxed by the encoder meanwhile), a switch to the other mode, and
 //   every reconnect while the capture is still live, start the share again
@@ -46,6 +50,9 @@ import {
   fitDims,
   modeContentHint,
   modeFramerate,
+  modeTemporalLayers,
+  simulcastPlan,
+  supportedTemporalLayers,
   videoEncoderSupported,
   type RateState,
   type ShareEncoderStats,
@@ -112,6 +119,7 @@ const NO_CONFIG: ScreenShareConfig = {
   maxFrameBytes: 0,
   maxAudioBitrate: 0,
   maxSharesPerChannel: 0,
+  transcode: false,
 }
 
 interface Capture extends ShareCapture {
@@ -233,8 +241,8 @@ export class ShareEngine {
     for (const s of this.viewers.sessions()) this.dropViewer(s)
   }
 
-  onKeyframeRequest(shareId: number): void {
-    if (this.encoder && this.encoder.shareId === shareId) this.encoder.requestKeyframe()
+  onKeyframeRequest(shareId: number, layer: number): void {
+    if (this.encoder && this.encoder.shareId === shareId) this.encoder.requestKeyframe(layer)
   }
 
   onLink(l: LinkStats): void {
@@ -356,11 +364,15 @@ export class ShareEngine {
     // Both modes may use the server's whole budget: at a sixth of the frames,
     // high quality spends about six times the bits on each.
     const maxBitrate = cfg.maxBitrate || DEFAULT_SHARE_BITRATE
-    if (!(await videoEncoderSupported({ ...dims, bitrate: maxBitrate, framerate: maxFps, contentHint: modeContentHint(mode) }))) {
+    const layers = simulcastPlan(dims.width, dims.height, maxBitrate)
+    const vc = { ...dims, bitrate: layers[0]!.bitrate, framerate: maxFps, contentHint: modeContentHint(mode) }
+    if (!(await videoEncoderSupported(vc))) {
       if (gen !== this.gen) return 'superseded'
       this.stop(false, 'This browser cannot encode VP9 at that size.')
       return 'unsupported'
     }
+    // Temporal layers where the browser can encode them; otherwise none (declared 1).
+    const temporalLayers = await supportedTemporalLayers({ ...vc, temporalLayers: modeTemporalLayers(mode) })
     if (gen !== this.gen) return 'superseded'
     const audioChannels = cap.audioPort ? cap.audioChannels : 0
     const cmd = {
@@ -371,6 +383,8 @@ export class ShareEngine {
       framerate: maxFps,
       hasAudio: cap.audioOn && audioChannels > 0,
       audioChannels,
+      layers,
+      temporalLayers,
     } as const
     const r = commandResult(cmd, await this.d.net.request(toClientMessage(cmd)))
     if (gen !== this.gen) return 'superseded'
@@ -387,6 +401,8 @@ export class ShareEngine {
       height: dims.height,
       maxFps,
       maxBitrate,
+      layers,
+      temporalLayers,
       mode,
       pacing: mode === 'fast' ? 'clock' : 'gate',
       maxFrameBytes: cfg.maxFrameBytes || undefined,
@@ -606,6 +622,7 @@ export class ShareEngine {
         width: es.width,
         height: es.height,
         keyframes: es.keyframes,
+        layers: es.layers.map((l) => ({ width: l.width, height: l.height, fps: l.fps, bitrate: l.bitrate, paused: l.paused })),
       }
       ev.outgoing = out
     }

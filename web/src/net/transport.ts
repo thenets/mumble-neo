@@ -1,7 +1,7 @@
 // The WebTransport session (docs/protocol.md section 2): one control bidi
 // stream (kind 0x00), voice datagrams, blob streams (0x01/0x02), the voice
 // fallback streams (0x03 c->s, 0x13 s->c) and the screen share video streams
-// (0x04 c->s, 0x14 s->c; section 9), one uni stream per GOP.
+// (0x04 c->s, 0x14 s->c; section 9), one uni stream per GOP of a layer.
 //
 // Transport is an interface so the session state machine can be tested with
 // a fake; openSession() is the real WebTransport implementation, and
