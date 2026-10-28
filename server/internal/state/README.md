@@ -127,11 +127,19 @@ is mutated. Last-seen goes through `a.seen.Record(model.UserSeen{...})`.
 - The session layer rate-limits text (`message_limit/burst`), plugin data
   (`plugin_message_limit/burst`), Ping (5/s, burst 20), VoiceTargetSet (2/s,
   burst 32), QueryUsers (2/s, burst 10), the four ScreenShare* requests
-  (2/s, burst 10, shared) and everything else (20/s, burst 100) before
+  (2/s, burst 10, shared), ServerStatusGet (2/s, burst 5) and everything else (20/s, burst 100) before
   requests reach the actor, answering `RATE_LIMITED`.
 - `ShareKeyframe` / `ShareStruckOut` (handle_screenshare.go): the video
   relay asking for a coalesced KeyframeRequest, or reporting a share that
   hit the strike rule.
+
+## Server status (handle_status.go)
+
+`ServerStatusGet` (Write in root) is answered from `a.opts.Monitor`
+(internal/monitor: traffic, load, probes, log) plus what the actor knows:
+users, channels, session names, and each share's layers, viewers (with the
+relay's `ViewerState`) and `a.shareStats` (start time, keyframe asks;
+kept by `trackShares` in afterDrain and `countKeyframe`).
 
 ## Screen sharing (handle_screenshare.go)
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ServerEvent } from './domain'
+import { Perm, type ServerEvent } from './domain'
 import type { ConnectionStatus } from './engine'
 import { FAKE_SELF_SESSION, FakeEngine } from './fakeEngine'
 
@@ -127,6 +127,34 @@ describe('FakeEngine', () => {
     engine.connect({ name: 'Zed' })
     clock.advance(1000)
     expect(events.filter((e) => e.kind === 'sync').at(-1)).toMatchObject({ config: { textMessageLength: 4 } })
+  })
+
+  it('answers serverStatusGet with moving numbers built from its users, for admins only', async () => {
+    const { engine, clock } = setup()
+    engine.connect({ name: 'Zed' })
+    clock.advance(1000)
+    const a = await engine.send({ type: 'serverStatusGet' })
+    const b = await engine.send({ type: 'serverStatusGet' })
+    if (!a.ok || !b.ok) throw new Error('denied')
+    const users = engine.snapshotUsers()
+    expect(a.value.overview.users).toBe(users.length)
+    expect(a.value.network.sessions.map((s) => s.session).sort()).toEqual(users.map((u) => u.session).sort())
+    expect(a.value.shares.length).toBeGreaterThan(0)
+    for (const sh of a.value.shares) {
+      expect(users.find((u) => u.session === sh.sharer)?.screenShare).toBeTruthy()
+      expect(sh.layers.length).toBeGreaterThan(0)
+    }
+    expect(a.value.load.cpuHistory.length).toBe(60)
+    // One sample later: the history moved by one.
+    expect(b.value.load.cpuHistory.slice(0, -1)).toEqual(a.value.load.cpuHistory.slice(1))
+    expect(b.value.uptimeSecs).toBe(a.value.uptimeSecs + 1)
+    expect(new Set(a.value.problems.map((p) => p.severity))).toEqual(new Set(['info', 'warning', 'error']))
+    expect(a.value.problems.some((p) => !p.active)).toBe(true)
+    expect(a.value.network.kinds.map((k) => k.name)).toEqual(['voice', 'share-video', 'share-audio', 'control', 'blobs'])
+
+    // Without Write in root: denied, as the server does.
+    await engine.send({ type: 'aclSet', channel: 0, inheritAcls: true, groups: [], acls: [{ applyHere: true, applySubs: true, inherited: false, group: 'all', grant: 0, deny: Perm.Write }] })
+    expect(await engine.send({ type: 'serverStatusGet' })).toMatchObject({ ok: false, error: { code: 'permission-denied', permission: Perm.Write } })
   })
 
   it('reflects self mute and deafen from setTransmit, independently', () => {

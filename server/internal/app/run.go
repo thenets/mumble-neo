@@ -6,8 +6,10 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -24,6 +26,7 @@ import (
 
 	"github.com/mumble-neo/server/internal/certs"
 	"github.com/mumble-neo/server/internal/config"
+	"github.com/mumble-neo/server/internal/monitor"
 	"github.com/mumble-neo/server/internal/mumble/bridge"
 	"github.com/mumble-neo/server/internal/transport"
 	"github.com/mumble-neo/server/internal/web"
@@ -79,6 +82,9 @@ func Run(ctx context.Context, cfg config.Config, newBackend BackendFactory, ro R
 	if log == nil {
 		log = newLogger(cfg)
 	}
+	// The status window's collector; it keeps the WARN and ERROR lines.
+	mon := monitor.New(monitor.Options{Version: ro.Version, Commit: ro.Commit, DataDir: cfg.DataDir})
+	log = slog.New(mon.LogHandler(log.Handler()))
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -90,6 +96,7 @@ func Run(ctx context.Context, cfg config.Config, newBackend BackendFactory, ro R
 	if err != nil {
 		return err
 	}
+	mon.SetCerts(certInfo(cfg.TLSMode(), tcpCerts, quicCerts))
 
 	// Listen before building the backend so a busy port fails fast.
 	tcpLn, udpConn, err := listenBoth("-listen", cfg.Listen)
@@ -126,6 +133,7 @@ func Run(ctx context.Context, cfg config.Config, newBackend BackendFactory, ro R
 		Version: ro.Version,
 		Commit:  ro.Commit,
 		Logger:  log,
+		Monitor: mon,
 		Authenticated: func(s transport.Session) {
 			if tsrv != nil {
 				tsrv.Authenticated(s)
@@ -434,4 +442,39 @@ func addrOf(l net.Listener) net.Addr {
 		return nil
 	}
 	return l.Addr()
+}
+
+// certInfo reads the served certificates for the status window's probes:
+// the HTTPS one (also the WebSocket relay's) and the QUIC one, which in
+// development mode rotates by itself.
+func certInfo(mode config.TLSMode, tcp, quic certs.Source) func() []monitor.CertInfo {
+	var (
+		mu       sync.Mutex
+		lastExp  time.Time
+		lastSelf bool
+	)
+	selfSigned := func() bool {
+		exp := tcp.NotAfter()
+		mu.Lock()
+		defer mu.Unlock()
+		if exp.Equal(lastExp) {
+			return lastSelf
+		}
+		lastExp, lastSelf = exp, mode == config.TLSDev
+		if mode == config.TLSFiles {
+			if c, err := tcp.GetCertificate(&tls.ClientHelloInfo{}); err == nil && c != nil && len(c.Certificate) > 0 {
+				if leaf, err := x509.ParseCertificate(c.Certificate[0]); err == nil {
+					lastSelf = bytes.Equal(leaf.RawIssuer, leaf.RawSubject)
+				}
+			}
+		}
+		return lastSelf
+	}
+	return func() []monitor.CertInfo {
+		out := []monitor.CertInfo{{Name: "HTTPS", NotAfter: tcp.NotAfter(), SelfSigned: selfSigned()}}
+		if quic != tcp {
+			out = append(out, monitor.CertInfo{Name: "QUIC", NotAfter: quic.NotAfter(), SelfSigned: mode == config.TLSDev, Rotating: mode == config.TLSDev})
+		}
+		return out
+	}
 }

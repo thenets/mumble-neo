@@ -29,6 +29,7 @@ import (
 
 	"github.com/mumble-neo/server/internal/config"
 	"github.com/mumble-neo/server/internal/model"
+	"github.com/mumble-neo/server/internal/monitor"
 	"github.com/mumble-neo/server/internal/pb"
 	"github.com/mumble-neo/server/internal/state"
 	"github.com/mumble-neo/server/internal/store"
@@ -71,6 +72,9 @@ type Options struct {
 	UploadMinRate                 int
 	// Video tunes the screen sharing relay (tests: queue size).
 	Video video.Options
+	// Monitor collects the server status (ServerStatusGet). nil: Start
+	// makes one. Start runs its sampler (Monitor.Run is idempotent).
+	Monitor *monitor.Monitor
 	// VoiceTap, when set, sees every c->s voice and share audio body the
 	// router or the relay accepted, i.e. what the server relays (the
 	// browser suites check it is not readable audio, docs/e2ee.md). body is
@@ -97,6 +101,7 @@ type Manager struct {
 	router   *voice.Router
 	video    *video.Relay
 	actor    *state.Actor
+	mon      *monitor.Monitor
 	serverID []byte
 
 	cancel   context.CancelFunc
@@ -134,8 +139,11 @@ func Start(ctx context.Context, opts Options) (*Manager, error) {
 	if opts.Video.Logger == nil {
 		opts.Video.Logger = opts.Logger
 	}
+	if opts.Monitor == nil {
+		opts.Monitor = monitor.New(monitor.Options{Version: opts.Version, DataDir: opts.Config.DataDir})
+	}
 	m := &Manager{opts: opts, log: opts.Logger, st: opts.Store, router: voice.NewRouter(),
-		video: video.NewRelay(opts.Video)}
+		video: video.NewRelay(opts.Video), mon: opts.Monitor}
 	if m.st == nil {
 		s, err := sqlite.OpenDir(ctx, opts.Config.DataDir)
 		if err != nil {
@@ -165,6 +173,7 @@ func Start(ctx context.Context, opts Options) (*Manager, error) {
 		ServerID:  m.serverID,
 		Logger:    opts.Logger,
 		Now:       opts.Now,
+		Monitor:   m.mon,
 		InboxSize: state.DefaultInboxSize,
 		Observer:  opts.Observer,
 	})
@@ -176,8 +185,24 @@ func Start(ctx context.Context, opts Options) (*Manager, error) {
 		Keyframe:  func(id uint32, layer int) { actor.TrySubmit(&state.ShareKeyframe{Share: id, Layer: layer}) },
 		StruckOut: func(id uint32) { actor.TrySubmit(&state.ShareStruckOut{Share: id}) },
 	})
+	maxTC := opts.Video.MaxTranscoders
+	if maxTC <= 0 {
+		maxTC = video.DefaultMaxTranscoders
+	}
+	m.mon.SetBackend(monitor.Backend{
+		Config:         actor.Config,
+		Video:          m.video.Stats,
+		Transcoding:    m.video.Transcoding(),
+		MaxTranscoders: maxTC,
+		Queue:          actor.InboxLen,
+		StoreCheck: func(ctx context.Context) error {
+			_, err := m.st.GetMeta(ctx, store.MetaServerID)
+			return err
+		},
+	})
 	actx, cancel := context.WithCancel(ctx)
 	m.cancel = cancel
+	m.mon.Run(actx)
 	m.runErr = make(chan error, 1)
 	go func() { m.runErr <- m.actor.Run(actx) }()
 	return m, nil
@@ -185,6 +210,9 @@ func Start(ctx context.Context, opts Options) (*Manager, error) {
 
 // Actor is the state actor (for blob handlers and tests).
 func (m *Manager) Actor() *state.Actor { return m.actor }
+
+// Monitor is the server status collector.
+func (m *Manager) Monitor() *monitor.Monitor { return m.mon }
 
 // Router is the voice router.
 func (m *Manager) Router() *voice.Router { return m.router }

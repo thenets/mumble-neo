@@ -24,6 +24,8 @@ export type DialogRequest =
   | { kind: 'identity' }
   /** In-call encryption details: is your channel end-to-end encrypted, who uses a classic client. */
   | { kind: 'encryption' }
+  /** The admin's live server status ("task manager"): load, network, shares, problems. */
+  | { kind: 'serverStatus' }
 
 export type DialogKind = DialogRequest['kind']
 

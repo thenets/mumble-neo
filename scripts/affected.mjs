@@ -79,6 +79,7 @@ const FAKE = {
   'theme-ui': 'web/theme-test.mjs',
   'classic-ui': 'web/classic-ui-test.mjs',
   'transfers-ui': 'web/transfers-test.mjs',
+  'status-ui': 'web/status-ui-test.mjs',
 }
 // Against server/bin/mumble-neo through web/integration/run.sh (E2E_ALL).
 const REAL = {
@@ -88,6 +89,7 @@ const REAL = {
   'e2e-reconnect': 'web/integration/reconnect-e2e.mjs',
   'e2e-admin': 'web/integration/admin-e2e.mjs',
   'e2e-admin-settings': 'web/integration/admin-settings-e2e.mjs',
+  'e2e-server-status': 'web/integration/server-status-e2e.mjs',
   'e2e-cert': 'web/integration/cert-e2e.mjs',
   'test-join': 'web/join-test.mjs',
   'test-settings': 'web/settings-test.mjs',
@@ -130,15 +132,17 @@ const UI_AREAS = [
   { re: /^web\/src\/components\/settings\.css$/, suites: [...ALL_FAKE, 'test-settings', 'e2e-admin-settings'], why: 'settings stylesheet' },
   { re: /^web\/src\/components\/admin\/admin\.css$/, suites: ['e2e-admin-settings', 'test-settings', 'theme-ui'], why: 'administration stylesheet' },
   { re: /^web\/src\/components\/photo\/photo\.css$/, suites: ['photo-viewer', 'theme-ui'], why: 'photo viewer stylesheet' },
+  { re: /^web\/src\/components\/dialogs\/serverStatus\.css$/, suites: ['status-ui'], why: 'server status window stylesheet' },
   { re: /^web\/src\/.*\.css$/, suites: [...ALL_FAKE, 'test-settings'], why: 'app stylesheet: the suites that look at the page' },
 
   // Icon modules are SVG markup and nothing else: like a stylesheet.
   { re: /^web\/src\/(vista\/icons|components\/(icons|convIcons|settingsIcons))\.tsx$/, suites: [...ALL_FAKE, 'test-settings'], why: 'icons (SVG only): the suites that look at the page' },
   // Instantiated only with ?fake: the real-server suites load it and never run it.
-  { re: /^web\/src\/contracts\/fakeEngine\.ts$/, suites: ALL_FAKE, why: 'the fake engine' },
+  { re: /^web\/src\/contracts\/fake(Engine|ServerStatus)\.ts$/, suites: ALL_FAKE, why: 'the fake engine' },
 
   // Feature areas.
   { re: /^web\/src\/components\/photo\//, suites: ['photo-viewer', 'theme-ui'], why: 'photo viewer' },
+  { re: /^web\/src\/components\/dialogs\/(ServerStatusDialog|Sparkline)\.tsx$|^web\/src\/components\/dialogs\/serverStatusModel\.ts$/, suites: ['status-ui', 'e2e-server-status'], why: 'server status window' },
   { re: /^web\/src\/state\/photo\.ts$/, suites: ['photo-viewer', 'theme-ui'], why: 'photo viewer state' },
   { re: /^web\/src\/components\/admin\//, suites: [...ADMIN, 'e2e-avatar', 'test-settings', 'theme-ui'], why: 'Settings > Administration' },
   { re: /^web\/src\/components\/(dialogs\/(AvatarUploaderDialog\.tsx|avatarImage\.ts|avatarUpload\.ts)|Avatar\.tsx|avatar\.ts)$/, suites: ['avatar-ui', 'e2e-avatar', 'screenshare-ui', 'classic-ui', 'transfers-ui', 'e2e-transfers'], why: 'avatars' },
@@ -169,6 +173,8 @@ const SERVER_AREAS = [
   // Its wiring: newClassicGateway, and the in-process pipe sessions only the
   // gateway opens (transport.NewPipe).
   { re: /^server\/internal\/(app\/classic|transport\/pipe)\.go$/, suites: [], why: 'classic Mumble gateway wiring (off unless -mumble-classic)' },
+  // The status window's collector and its request: read-only for the rest.
+  { re: /^server\/internal\/monitor\/|^server\/internal\/state\/handle_status\.go$|^server\/internal\/session\/count\.go$/, suites: ['e2e-server-status'], why: 'server status (admin)' },
   { re: /^server\/internal\/(video|vp9)\//, suites: ['e2e-screenshare', 'e2e-screenshare-net'], why: 'screen share relay' },
 ]
 

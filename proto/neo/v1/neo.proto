@@ -90,6 +90,8 @@ message ClientMessage {
 
     // Change or reset server-wide settings (admin: Write in root). Reply: Result.
     ServerConfigSet server_config_set = 60;
+    // The server's live status (admin: Write in root); replied to with ServerStatus.
+    ServerStatusGet server_status_get = 61;
 
     // Ask for another user's connection statistics; replied to with UserStats.
     UserStatsGet user_stats_get = 70;
@@ -164,6 +166,8 @@ message ServerMessage {
     KeyLinkCode key_link_code = 53;
     // Reply to KeyList.
     KeyListResult keys = 54;
+    // Reply to ServerStatusGet.
+    ServerStatus server_status = 61;
 
     // Reply to UserStatsGet.
     UserStats user_stats = 70;
@@ -1093,6 +1097,264 @@ message UserStats {
   // How the user is connected (with the link stats: yourself, same channel
   // or extended).
   SessionTransport transport = 13;
+}
+
+// ---------------------------------------------------------------------------
+// Server status (admin)
+// ---------------------------------------------------------------------------
+
+// ServerStatusGet asks for the server's live status, the admin "task
+// manager": load, network activity, screen shares and current problems.
+// Needs Write in the root channel (else PERMISSION_DENIED); a bridged
+// session is refused. Rate limited to 2/s with a burst of 5. The server
+// samples once a second, so asking more often returns the same numbers.
+// Reply: ServerStatus.
+message ServerStatusGet {}
+
+// ServerStatus is a snapshot of the server's health. Rates are bytes per
+// second averaged over the last sample interval; histories are one value
+// per sample, oldest first, at most 60.
+message ServerStatus {
+  // Server wall clock when the snapshot was taken, Unix milliseconds.
+  int64 now_ms = 1;
+  // Milliseconds between samples (histories and rates); 1000.
+  uint32 sample_interval_ms = 2;
+  // Seconds since the server started.
+  uint64 uptime_secs = 3;
+  // Server version and commit.
+  string version = 4;
+  string commit = 5;
+  ServerStatusOverview overview = 6;
+  ServerStatusLoad load = 7;
+  ServerStatusNetwork network = 8;
+  // Live screen shares.
+  repeated ServerStatusShare shares = 9;
+  // Cumulative screen sharing relay counters.
+  ServerStatusRelay relay = 10;
+  // Current and recently resolved problems, the active ones first, then
+  // by severity and last_seen_ms.
+  repeated ServerProblem problems = 11;
+  // The most recent WARN and ERROR log lines, newest last (at most 100).
+  repeated ServerLogLine log = 12;
+  // WARN and ERROR lines logged since start.
+  uint64 log_warnings = 13;
+  uint64 log_errors = 14;
+}
+
+// ServerStatusOverview counts what is connected.
+message ServerStatusOverview {
+  // Admitted sessions and the configured maximum (0 = unlimited).
+  uint32 users = 1;
+  uint32 max_users = 2;
+  uint32 channels = 3;
+  // Live screen shares and their viewers (summed over shares).
+  uint32 shares = 4;
+  uint32 share_viewers = 5;
+  // Screen share transcoders running, and the cap (0: transcoding off).
+  uint32 transcoders = 6;
+  uint32 max_transcoders = 7;
+  // Sessions by transport.
+  uint32 sessions_quic = 8;
+  uint32 sessions_relay = 9;
+  uint32 sessions_classic = 10;
+}
+
+// ServerStatusLoad is the process's resource use.
+message ServerStatusLoad {
+  // Process CPU use over the last interval, percent of all cores (0..100);
+  // -1 when the platform does not report it.
+  double cpu_percent = 1;
+  uint32 cores = 2;
+  // System load averages (1, 5, 15 minutes); -1 when unknown (not Linux).
+  double load1 = 3;
+  double load5 = 4;
+  double load15 = 5;
+  // Go heap in use (live and not yet swept objects), bytes.
+  uint64 heap_bytes = 6;
+  // Memory the Go runtime holds from the OS, bytes.
+  uint64 runtime_bytes = 7;
+  // Resident set size, bytes; 0 when unknown.
+  uint64 rss_bytes = 8;
+  // Total system memory, bytes; 0 when unknown.
+  uint64 system_memory_bytes = 9;
+  uint32 goroutines = 10;
+  // Garbage collections since start.
+  uint64 gc_cycles = 11;
+  // Stop-the-world GC pauses: the longest in the last interval and the
+  // 99th percentile since start, microseconds.
+  uint64 gc_pause_max_us = 12;
+  uint64 gc_pause_p99_us = 13;
+  // Commands waiting in the state actor's inbox, and its capacity.
+  uint32 actor_queue = 14;
+  uint32 actor_queue_cap = 15;
+  // Data directory disk space, bytes; 0 when unknown.
+  uint64 disk_free_bytes = 16;
+  uint64 disk_total_bytes = 17;
+  // Histories: cpu_percent, heap_bytes, goroutines.
+  repeated double cpu_history = 18;
+  repeated uint64 heap_history = 19;
+  repeated uint32 goroutine_history = 20;
+}
+
+// ServerStatusNetwork is the traffic the server's sessions carry
+// (payload bytes as the server reads and writes them; QUIC, TLS and IP
+// overhead not included).
+message ServerStatusNetwork {
+  // Everything.
+  ServerTraffic total = 1;
+  // By kind: "voice", "share-video", "share-audio", "control", "blobs".
+  repeated ServerTraffic kinds = 2;
+  // By carrier: "datagrams" (voice and share audio datagrams) and
+  // "streams" (everything else).
+  repeated ServerTraffic carriers = 3;
+  // Per session, busiest first (at most 200).
+  repeated ServerStatusSession sessions = 4;
+  // -uplink-bandwidth in bits/s (0: not configured).
+  uint64 uplink_bits = 5;
+}
+
+// ServerTraffic is one kind of traffic.
+message ServerTraffic {
+  string name = 1;
+  // Current rates, bytes/s.
+  uint64 in_rate = 2;
+  uint64 out_rate = 3;
+  // Totals since start, bytes.
+  uint64 in_total = 4;
+  uint64 out_total = 5;
+  // Rate histories, bytes/s.
+  repeated uint64 in_history = 6;
+  repeated uint64 out_history = 7;
+}
+
+// ServerStatusSession is one session's traffic.
+message ServerStatusSession {
+  uint32 session = 1;
+  string name = 2;
+  SessionTransport transport = 3;
+  // Rates, bytes/s: all traffic, then voice and screen share (video and
+  // audio) only.
+  uint64 in_rate = 4;
+  uint64 out_rate = 5;
+  uint64 voice_in_rate = 6;
+  uint64 voice_out_rate = 7;
+  uint64 share_in_rate = 8;
+  uint64 share_out_rate = 9;
+  // Totals since the session joined, bytes.
+  uint64 in_total = 10;
+  uint64 out_total = 11;
+  // Voice and share audio frames to this session that could not be sent
+  // in the last interval (datagram refused, fallback queue full).
+  uint32 dropped = 12;
+  // QUIC round trip, microseconds (0 when unknown).
+  uint32 rtt_us = 13;
+  uint32 online_secs = 14;
+  uint32 channel_id = 15;
+}
+
+// ServerStatusShare is one live screen share.
+message ServerStatusShare {
+  uint32 share_id = 1;
+  uint32 sharer = 2;
+  string sharer_name = 3;
+  uint32 channel_id = 4;
+  uint32 width = 5;
+  uint32 height = 6;
+  uint32 framerate = 7;
+  bool has_audio = 8;
+  uint32 temporal_layers = 9;
+  repeated ServerStatusShareLayer layers = 10;
+  repeated ServerStatusViewer viewers = 11;
+  // KeyframeRequests the relay asked for on this share (before coalescing).
+  uint64 keyframe_requests = 12;
+  // Seconds since the share started.
+  uint32 age_secs = 13;
+}
+
+// ServerStatusShareLayer is one layer of a share (ScreenShareInfo.layers).
+message ServerStatusShareLayer {
+  uint32 index = 1;
+  uint32 width = 2;
+  uint32 height = 3;
+  uint32 bitrate = 4;
+  bool transcoded = 5;
+  // Viewers fed this layer now.
+  uint32 viewers = 6;
+}
+
+// ServerStatusViewer is one viewer of a share.
+message ServerStatusViewer {
+  uint32 session = 1;
+  string name = 2;
+  // The layer it is fed (-1 before its first keyframe), the layer it is
+  // switching to (= layer when not switching), its highest temporal
+  // layer, and the relay's bandwidth estimate for it in bits/s.
+  int32 layer = 3;
+  int32 target = 4;
+  int32 max_temporal = 5;
+  uint64 estimate_bits = 6;
+}
+
+// ServerStatusRelay is the screen sharing relay's cumulative counters
+// (docs/protocol.md section 9).
+message ServerStatusRelay {
+  uint64 frames = 1;
+  uint64 forwarded = 2;
+  uint64 invalid = 3;
+  uint64 over_bandwidth = 4;
+  uint64 wrong_share = 5;
+  uint64 superseded = 6;
+  uint64 congested = 7;
+  uint64 steps_down = 8;
+  uint64 steps_up = 9;
+  uint64 switches = 10;
+  uint64 transcode_starts = 11;
+  uint64 transcode_frames = 12;
+  uint64 transcode_invalid = 13;
+  uint64 audio = 14;
+  uint64 audio_forwarded = 15;
+  uint64 audio_dropped = 16;
+  uint64 audio_send_errors = 17;
+}
+
+// ServerProblemSeverity ranks a problem.
+enum ServerProblemSeverity {
+  SERVER_PROBLEM_SEVERITY_UNSPECIFIED = 0;
+  // Worth knowing; nothing is broken.
+  SERVER_PROBLEM_SEVERITY_INFO = 1;
+  // Degraded or about to be.
+  SERVER_PROBLEM_SEVERITY_WARNING = 2;
+  // Broken for someone now.
+  SERVER_PROBLEM_SEVERITY_ERROR = 3;
+}
+
+// ServerProblem is one probe's finding.
+message ServerProblem {
+  // Stable probe id ("cpu", "disk", "cert-expiry", ...).
+  string id = 1;
+  ServerProblemSeverity severity = 2;
+  // Short title, and what is happening now (numbers included).
+  string title = 3;
+  string detail = 4;
+  // What to do about it.
+  string advice = 5;
+  // Unix milliseconds.
+  int64 first_seen_ms = 6;
+  int64 last_seen_ms = 7;
+  // How many times it happened (activations, or events for event probes).
+  uint64 count = 8;
+  // Still happening (false: resolved, kept for a while).
+  bool active = 9;
+}
+
+// ServerLogLine is one WARN or ERROR line the server logged.
+message ServerLogLine {
+  int64 time_ms = 1;
+  // "WARN" or "ERROR".
+  string level = 2;
+  string message = 3;
+  // The attributes, key=value separated by spaces.
+  string attrs = 4;
 }
 
 // SessionTransport is how a session reaches the server.

@@ -92,6 +92,9 @@ type Actor struct {
 	// bootstrapToken is the admin bootstrap token armed at this start
 	// ("" when none is pending or it was armed on an earlier start).
 	bootstrapToken string
+	// shareStats are what the status window shows per live share (when
+	// it started, keyframes the relay asked for); handle_status.go.
+	shareStats map[uint32]*shareStat
 }
 
 // New validates opts, loads the persisted state (channels, links, ACLs,
@@ -126,6 +129,7 @@ func New(opts Options) (*Actor, error) {
 		superFPs:        map[model.Fingerprint]bool{},
 		shares:          map[uint32]*client{},
 		nextShare:       1,
+		shareStats:      map[uint32]*shareStat{},
 	}
 	for _, fp := range opts.Config.AdminFingerprints {
 		a.superFPs[store.NormFingerprint(model.Fingerprint(fp))] = true
@@ -428,6 +432,7 @@ func (a *Actor) handle(cmd Command) {
 	case *Func:
 		c.Fn(a)
 	case *ShareKeyframe:
+		a.countKeyframe(c.Share)
 		a.handleShareKeyframe(c)
 	case *ShareStruckOut:
 		a.handleShareStruckOut(c)
@@ -483,6 +488,7 @@ func (a *Actor) afterDrain() {
 	}
 	if a.videoDirty {
 		a.videoDirty = false
+		a.trackShares()
 		a.publishVideo()
 	}
 	a.flushKeyframes()

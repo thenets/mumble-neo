@@ -93,6 +93,7 @@ const COMMANDS: { cmd: ClientCommand; expect: [string, Record<string, unknown>] 
     cmd: { type: 'serverConfigSet', changes: { serverName: 'Den', maxUsers: 7, registeredOnly: false, welcomeText: '' }, reset: ['maxBandwidth'] },
     expect: ['serverConfigSet', { serverName: 'Den', maxUsers: 7, registeredOnly: false, welcomeText: '', resetFields: ['max_bandwidth'] }],
   },
+  { cmd: { type: 'serverStatusGet' }, expect: ['serverStatusGet', {}] },
 ]
 
 describe('ClientCommand -> ClientMessage', () => {
@@ -207,7 +208,8 @@ describe('ServerMessage -> ServerEvent', () => {
   it('covers every ServerMessage case (engine-owned ones map to null)', () => {
     const oneof = ServerMessageSchema.oneofs.find((o) => o.name === 'msg')!
     const mapped = new Set(cases.map((c) => c[0].msg!.case))
-    const own = ['serverHello', 'reject', 'serverSync', 'pong', 'result', 'senderKey', 'keyRequest']
+    // serverStatus is a reply only (ServerStatusGet resolves with it).
+    const own = ['serverHello', 'reject', 'serverSync', 'pong', 'result', 'senderKey', 'keyRequest', 'serverStatus']
     for (const f of oneof.fields) {
       if (own.includes(f.localName)) {
         expect(serverEvent(server({ msg: { case: f.localName, value: {} } as never }))).toBeNull()
@@ -260,6 +262,60 @@ describe('replies -> CommandResult', () => {
     expect(commandResult({ type: 'banListGet' }, ok({ msg: { case: 'banList', value: { bans: [] } } }))).toEqual({ ok: true, value: [] })
     expect(commandResult({ type: 'text', message: 'x' }, ok({ msg: { case: 'result', value: { code: Code.OK } } }))).toEqual({ ok: true })
   })
+  it('maps ServerStatus, uint64s to numbers and enums to names', () => {
+    const r = commandResult(
+      { type: 'serverStatusGet' },
+      ok({
+        msg: {
+          case: 'serverStatus',
+          value: {
+            nowMs: 1_700_000_000_000n,
+            sampleIntervalMs: 1000,
+            uptimeSecs: 90n,
+            version: '1.2.3',
+            commit: 'abc',
+            overview: { users: 3, maxUsers: 10, sessionsRelay: 1 },
+            load: { cpuPercent: 12.5, cores: 4, load1: -1, heapBytes: 5n, cpuHistory: [1, 2], heapHistory: [3n, 4n], goroutineHistory: [7] },
+            network: {
+              total: { name: 'total', inRate: 10n, outRate: 20n, inHistory: [1n], outHistory: [2n] },
+              kinds: [{ name: 'voice', inRate: 1n }],
+              sessions: [{ session: 2, name: 'a', transport: 2, inRate: 9n, rttUs: 1500, channelId: 4 }, { session: 3, name: 'b' }],
+              uplinkBits: 100n,
+            },
+            shares: [{ shareId: 1, sharer: 2, channelId: 4, layers: [{ index: 0, width: 640, transcoded: true, viewers: 1 }], viewers: [{ session: 3, layer: -1, target: 0, estimateBits: 9n }], keyframeRequests: 5n }],
+            relay: { frames: 8n, audioSendErrors: 1n },
+            problems: [{ id: 'cpu', severity: 3, title: 't', firstSeenMs: 1n, lastSeenMs: 2n, count: 4n, active: true }, { id: 'x', severity: 0 }],
+            log: [{ timeMs: 5n, level: 'WARN', message: 'm', attrs: 'k=v' }],
+            logWarnings: 6n,
+            logErrors: 7n,
+          },
+        },
+      }),
+    )
+    if (!r.ok) throw new Error(r.error.message)
+    const v = r.value
+    expect(v).toMatchObject({ now: 1_700_000_000_000, uptimeSecs: 90, version: '1.2.3', commit: 'abc', logWarnings: 6, logErrors: 7 })
+    expect(v.overview).toMatchObject({ users: 3, maxUsers: 10, sessionsRelay: 1, sessionsQuic: 0 })
+    expect(v.load).toMatchObject({ cpuPercent: 12.5, cores: 4, load1: -1, heapBytes: 5, cpuHistory: [1, 2], heapHistory: [3, 4], goroutineHistory: [7] })
+    expect(v.network.total).toEqual({ name: 'total', inRate: 10, outRate: 20, inTotal: 0, outTotal: 0, inHistory: [1], outHistory: [2] })
+    expect(v.network.kinds[0]).toMatchObject({ name: 'voice', inRate: 1 })
+    expect(v.network.carriers).toEqual([])
+    expect(v.network.sessions[0]).toMatchObject({ session: 2, transport: 'relay', inRate: 9, rttUs: 1500, channel: 4 })
+    expect(v.network.sessions[1]).not.toHaveProperty('transport')
+    expect(v.network.uplinkBits).toBe(100)
+    expect(v.shares[0]).toMatchObject({ shareId: 1, channel: 4, keyframeRequests: 5, layers: [{ index: 0, width: 640, transcoded: true, viewers: 1 }], viewers: [{ session: 3, layer: -1, estimateBits: 9 }] })
+    expect(v.relay).toMatchObject({ frames: 8, audioSendErrors: 1, forwarded: 0 })
+    expect(v.problems).toMatchObject([{ id: 'cpu', severity: 'error', firstSeen: 1, lastSeen: 2, count: 4, active: true }, { id: 'x', severity: 'info', active: false }])
+    expect(v.log).toEqual([{ time: 5, level: 'WARN', message: 'm', attrs: 'k=v' }])
+  })
+
+  it('reads a status without its sub-messages as unknowns', () => {
+    const r = commandResult({ type: 'serverStatusGet' }, ok({ msg: { case: 'serverStatus', value: {} } }))
+    if (!r.ok) throw new Error(r.error.message)
+    expect(r.value.load).toMatchObject({ cpuPercent: -1, load1: -1, load5: -1, load15: -1, rssBytes: 0 })
+    expect(r.value.network.total.name).toBe('total')
+  })
+
   it('passes errors through and flags malformed replies', () => {
     const err = { ok: false as const, error: { code: 'permission-denied' as const, message: 'no', permission: 4, channel: 1 } }
     expect(commandResult({ type: 'aclGet', channel: 1 }, err)).toEqual(err)

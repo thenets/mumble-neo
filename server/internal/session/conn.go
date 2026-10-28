@@ -19,6 +19,7 @@ import (
 	"github.com/mumble-neo/server/internal/e2ee"
 	"github.com/mumble-neo/server/internal/identity"
 	"github.com/mumble-neo/server/internal/model"
+	"github.com/mumble-neo/server/internal/monitor"
 	"github.com/mumble-neo/server/internal/pb"
 	"github.com/mumble-neo/server/internal/ratelimit"
 	"github.com/mumble-neo/server/internal/state"
@@ -77,6 +78,13 @@ const (
 	screenShareBurst = 10
 )
 
+// ServerStatusGet: the status window asks every 1-2 s; the server samples
+// once a second.
+const (
+	serverStatusRate  = 2
+	serverStatusBurst = 5
+)
+
 // maxBatch bounds how many queued bytes the writer joins into one Write.
 const maxBatch = 256 << 10
 
@@ -128,6 +136,10 @@ type conn struct {
 	blobs  chan struct{}
 	upQ    *uploadQuota
 	sink   *sink
+
+	// ctr counts the session's traffic for the status window (atomics).
+	ctr      *monitor.Counters
+	slowOnce sync.Once
 }
 
 var _ state.Conn = (*conn)(nil)
@@ -144,6 +156,7 @@ func newConn(m *Manager, s transport.Session) *conn {
 		videoUp:  make(chan struct{}, wire.MaxVideoUpStreams*wire.MaxVideoLayers),
 		upQ:      newUploadQuota(m.Config()),
 		fbQ:      make(chan []byte, fallbackQueue),
+		ctr:      &monitor.Counters{},
 	}
 	c.logp.Store(m.log.With("remote", s.RemoteAddr().String()))
 	c.sink = &sink{c: c}
@@ -165,6 +178,7 @@ func (c *conn) Send(frame []byte) bool {
 	case c.out <- frame:
 		return true
 	default:
+		c.slowOnce.Do(func() { c.m.mon.Events.SlowConsumer.Add(1) })
 		return false
 	}
 }
@@ -200,6 +214,7 @@ func (c *conn) writer() {
 			return true
 		}
 		_ = c.ctrl.SetWriteDeadline(time.Now().Add(deadline))
+		c.ctr.Out(monitor.KindControl, len(batch))
 		_, err := c.ctrl.Write(batch)
 		batch = batch[:0]
 		if err != nil {
@@ -283,12 +298,13 @@ func (c *conn) serve() {
 		_ = c.s.CloseWithError(c.closeCode, c.closeMsg)
 	}()
 
-	r := wire.NewReader(str)
+	r := wire.NewReader(countReader{str, c.ctr, monitor.KindControl})
 	sess, hello, ok := c.handshake(r, start)
 	if !ok {
 		return
 	}
 	c.session.Store(uint32(sess))
+	defer c.m.mon.Register(uint32(sess), c.ctr, sessionTransport(c.s))()
 	c.m.admitted.Add(1)
 	defer c.m.admitted.Add(-1)
 	if c.m.opts.Authenticated != nil {
@@ -397,6 +413,7 @@ func (c *conn) handshake(r *wire.Reader, start time.Time) (model.SessionID, *pb.
 	_ = c.ctrl.SetReadDeadline(time.Time{})
 	badSig := func(why string) (model.SessionID, *pb.Hello, bool) {
 		c.logger().Debug("session: bad signature", "why", why)
+		c.m.mon.Events.AuthFailed.Add(1)
 		c.rejectWith(&pb.Reject{Reason: pb.RejectReason_REJECT_REASON_BAD_SIGNATURE, Message: "identity verification failed"})
 		return 0, nil, false
 	}
@@ -457,6 +474,7 @@ func (c *conn) handshake(r *wire.Reader, start time.Time) (model.SessionID, *pb.
 	}
 	switch {
 	case res.Reject != nil:
+		c.countReject(res.Reject.Reason)
 		c.rejectWith(res.Reject)
 		return 0, nil, false
 	case res.Err != nil:
@@ -480,6 +498,7 @@ func (c *conn) readControl(r *wire.Reader, sess model.SessionID) (pb.RemoveReaso
 	senderKeys := ratelimit.New(senderKeysRate, senderKeysBurst)
 	senderKeyEntries := ratelimit.New(senderKeyEntriesRate, senderKeyEntriesBurst)
 	keyRequests := ratelimit.New(keyRequestRate, keyRequestBurst)
+	status := ratelimit.New(serverStatusRate, serverStatusBurst)
 	for {
 		m := &pb.ClientMessage{}
 		if err := r.Read(m); err != nil {
@@ -535,11 +554,14 @@ func (c *conn) readControl(r *wire.Reader, sess model.SessionID) (pb.RemoveReaso
 			}
 		case *pb.ClientMessage_KeyRequest:
 			b = keyRequests
+		case *pb.ClientMessage_ServerStatusGet:
+			b = status
 		default:
 			b = flood
 		}
 		// The entries are charged only for a message its own bucket let through.
 		if (b != nil && !b.Allow(now)) || (entries > 0 && !senderKeyEntries.AllowN(now, entries)) {
+			c.m.mon.Events.RateLimited.Add(1)
 			if m.Req != 0 {
 				res := &pb.ServerMessage{Req: m.Req, Msg: &pb.ServerMessage_Result{Result: &pb.Result{
 					Code: pb.Code_CODE_RATE_LIMITED, Message: "rate limited",
@@ -575,14 +597,17 @@ func (c *conn) readDatagrams(sess model.SessionID) {
 		}
 		switch b[0] >> 4 {
 		case wire.TypePing:
+			c.ctr.DatagramIn(monitor.KindControl, len(b))
 			if len(b) == wire.PingSize {
 				_ = c.s.SendDatagram(b)
 			}
 		case wire.TypeVoice:
 			c.dgRecv.Add(1)
+			c.ctr.DatagramIn(monitor.KindVoice, len(b))
 			c.vstats.datagram(b, time.Now())
-			c.tap(sess, b, c.m.router.Route(sess, b))
+			c.tap(sess, b, c.voiceErr(c.m.router.Route(sess, b)))
 		case wire.TypeShareAudio:
+			c.ctr.DatagramIn(monitor.KindShareAudio, len(b))
 			if c.shareOn() {
 				c.tap(sess, b, c.m.video.RouteShareAudio(sess, b))
 			}
@@ -594,13 +619,35 @@ func (c *conn) readDatagrams(sess model.SessionID) {
 // voice to the router, share audio to the video relay.
 func (c *conn) routeBody(sess model.SessionID, body []byte) {
 	if body[0]>>4 == wire.TypeShareAudio {
+		c.ctr.In(monitor.KindShareAudio, len(body))
 		if c.shareOn() {
 			c.tap(sess, body, c.m.video.RouteShareAudio(sess, body))
 		}
 		return
 	}
+	c.ctr.In(monitor.KindVoice, len(body))
 	c.vstats.bytes(len(body), time.Now())
-	c.tap(sess, body, c.m.router.Route(sess, body))
+	c.tap(sess, body, c.voiceErr(c.m.router.Route(sess, body)))
+}
+
+// voiceErr counts voice the router refused for -max-bandwidth (the status
+// window's probe) and returns err.
+func (c *conn) voiceErr(err error) error {
+	if err != nil && errors.Is(err, voice.ErrBandwidth) {
+		c.m.mon.Events.VoiceOverBandwidth.Add(1)
+	}
+	return err
+}
+
+// countReject counts a refused join for the status window's probes.
+func (c *conn) countReject(r pb.RejectReason) {
+	switch r {
+	case pb.RejectReason_REJECT_REASON_BANNED:
+		c.m.mon.Events.Banned.Add(1)
+	case pb.RejectReason_REJECT_REASON_WRONG_SERVER_PASSWORD, pb.RejectReason_REJECT_REASON_BAD_SIGNATURE,
+		pb.RejectReason_REJECT_REASON_INVALID_LINK_CODE, pb.RejectReason_REJECT_REASON_REGISTERED_ONLY:
+		c.m.mon.Events.AuthFailed.Add(1)
+	}
 }
 
 // tap hands a body the router or the share audio relay accepted to
@@ -632,7 +679,7 @@ func (c *conn) serveVideoUp(sess model.SessionID, rs transport.ReceiveStream) {
 	}
 	go func() {
 		defer func() { <-c.videoUp }()
-		c.m.video.ServeUp(sess, rs)
+		c.m.video.ServeUp(sess, &countRecv{rs, c.ctr})
 	}()
 }
 
@@ -712,6 +759,7 @@ func (c *conn) acceptBidi(sess model.SessionID) {
 				str.CancelWrite(transport.StreamCodeRefused)
 				continue
 			}
+			str := &countStream{str, c.ctr}
 			go func() {
 				defer func() { <-c.blobs }()
 				c.m.opts.Blobs.ServeBlob(c.ctx, &BlobStream{
@@ -733,6 +781,11 @@ var _ voice.Sink = (*sink)(nil)
 // SendDatagram implements voice.Sink.
 func (k *sink) SendDatagram(b []byte) error {
 	err := k.c.s.SendDatagram(b)
+	if err != nil {
+		k.c.ctr.Dropped()
+	} else {
+		k.c.ctr.DatagramOut(frameKind(b), len(b))
+	}
 	if errors.Is(err, transport.ErrDatagramTooLarge) {
 		return fmt.Errorf("%w (%w)", voice.ErrDatagramTooLarge, err)
 	}
@@ -746,7 +799,11 @@ var _ video.Sink = (*sink)(nil)
 
 // OpenVideoStream implements video.Sink: a new 0x14 stream.
 func (k *sink) OpenVideoStream() (transport.SendStream, error) {
-	return k.c.s.OpenUniStream(wire.StreamVideoDown)
+	s, err := k.c.s.OpenUniStream(wire.StreamVideoDown)
+	if err != nil {
+		return nil, err
+	}
+	return &countSend{s, k.c.ctr}, nil
 }
 
 // SendFallback implements voice.Sink: it queues b for the lazily opened 0x13
@@ -755,13 +812,16 @@ func (k *sink) OpenVideoStream() (transport.SendStream, error) {
 func (k *sink) SendFallback(b []byte) error {
 	c := k.c
 	if c.fbDown.Load() {
+		c.ctr.Dropped()
 		return errFallbackFull
 	}
 	c.fbOnce.Do(func() { go c.fallbackWriter() })
 	select {
 	case c.fbQ <- wire.AppendVoiceStreamBody(nil, b):
+		c.ctr.FrameOut(frameKind(b), len(b))
 		return nil
 	default:
+		c.ctr.Dropped()
 		return errFallbackFull
 	}
 }

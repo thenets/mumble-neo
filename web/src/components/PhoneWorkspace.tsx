@@ -23,6 +23,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type R
 import { ROOT_CHANNEL, type User } from '../contracts/domain'
 import { selfUser, useApp } from '../state/app'
 import { showContextMenu } from '../state/contextMenu'
+import { openDialog } from '../state/dialogs'
 import { useEngine } from '../state/engine'
 import { leave } from '../state/joinMemory'
 import { setRecording } from '../state/recording'
@@ -40,7 +41,7 @@ import { Avatar } from './Avatar'
 import { ChannelTree } from './ChannelTree'
 import { ChatPanel } from './ChatPanel'
 import { FileDropOverlay } from './FileDrop'
-import { useServerMenu, useWhisperMenu, whisperLabel } from './CommandBar'
+import { useServerMenu, useServerStatusButton, useWhisperMenu, whisperLabel } from './CommandBar'
 import { Glyph } from './convIcons'
 import { Icon } from './icons'
 import { useEscape } from './Drawer'
@@ -416,13 +417,14 @@ function Switch({ label, hint, checked, onChange }: { label: string; hint: strin
   )
 }
 
-/** The desktop command bar's Server and Whisper menus and Settings, at the foot of the channels drawer. */
+/** The desktop command bar's Server and Whisper menus, Settings and (admins) Server status, at the foot of the channels drawer. */
 function PhoneCommands() {
   const engine = useEngine()
   const serverMenu = useServerMenu()
   const whisper = useWhisperMenu()
+  const showStatus = useServerStatusButton()
   return (
-    <div className="phone-commands" role="group" aria-label="Commands">
+    <div className={`phone-commands${showStatus ? ' phone-commands--status' : ''}`} role="group" aria-label="Commands">
       <Menu
         label="Server"
         items={serverMenu}
@@ -463,6 +465,18 @@ function PhoneCommands() {
       <button className="v-btn v-btn--touch v-btn--icon phone-commands__gear" type="button" aria-label="Settings" title="Settings" onClick={() => setUi({ view: 'settings' })}>
         <Glyph name="gear" size={20} />
       </button>
+      {showStatus ? (
+        <button
+          className="v-btn v-btn--touch v-btn--icon phone-commands__gear"
+          type="button"
+          aria-label="Server status"
+          title="Server status"
+          data-server-status-button=""
+          onClick={() => openDialog({ kind: 'serverStatus' })}
+        >
+          <Glyph name="pulse" size={20} />
+        </button>
+      ) : null}
     </div>
   )
 }

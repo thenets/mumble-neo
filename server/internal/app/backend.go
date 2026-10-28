@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/mumble-neo/server/internal/config"
+	"github.com/mumble-neo/server/internal/monitor"
 	"github.com/mumble-neo/server/internal/session"
 	"github.com/mumble-neo/server/internal/transport"
 	"github.com/mumble-neo/server/internal/video"
@@ -36,6 +37,8 @@ type BackendEnv struct {
 	Config          *config.Config
 	Version, Commit string
 	Logger          *slog.Logger
+	// Monitor collects the server status (session.Options.Monitor).
+	Monitor *monitor.Monitor
 	// Authenticated must be called once a session has passed the handshake,
 	// so it stops counting against the transport's unauthenticated-session
 	// cap (session.Options.Authenticated).
@@ -62,6 +65,7 @@ func NewSessionBackend(ctx context.Context, env BackendEnv) (Backend, error) {
 		Version:       env.Version,
 		Authenticated: env.Authenticated,
 		Logger:        env.Logger,
+		Monitor:       env.Monitor,
 		Blobs:         session.Blobs{},
 		VoiceTap:      tap,
 		Video:         video.Options{Transcode: transcode, MaxTranscoders: maxTranscoders},

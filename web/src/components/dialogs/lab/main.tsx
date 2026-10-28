@@ -72,6 +72,7 @@ export const LAB_DIALOGS: { label: string; req: DialogRequest }[] = [
   { label: 'Server info', req: { kind: 'serverInfo' } },
   { label: 'Identity', req: { kind: 'identity' } },
   { label: 'Encryption details', req: { kind: 'encryption' } },
+  { label: 'Server status', req: { kind: 'serverStatus' } },
 ]
 
 function limit(on: boolean) {

@@ -108,6 +108,8 @@ export function Switch({
 export interface TabDef<T extends string> {
   id: T
   label: ReactNode
+  /** Extra attributes for the tab button (data-* test hooks, an aria-label when the label is more than its text). */
+  attrs?: Partial<Record<`data-${string}` | 'aria-label', string>>
 }
 
 /** A tab list; render the panel yourself with tabPanelProps(). */
@@ -141,6 +143,7 @@ export function Tabs<T extends string>({ tabs, value, onChange, label, idBase }:
           className="v-tab dlg-tab"
           onClick={() => onChange(t.id)}
           onKeyDown={(e) => onKey(e, i)}
+          {...t.attrs}
         >
           {t.label}
         </button>

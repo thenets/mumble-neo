@@ -33,6 +33,9 @@ import type {
   ScreenShareInfo,
   ServerConfig,
   ServerEvent,
+  ServerProblemSeverity,
+  ServerStatus,
+  ServerTraffic,
   SessionTransport,
   TextMessage,
   User,
@@ -411,6 +414,150 @@ export function userStats(s: pb.UserStats): UserStats {
 /** pb.SessionTransport (1 QUIC, 2 relay, 3 classic; 0 unknown) by number. */
 const SESSION_TRANSPORTS: Partial<Record<number, SessionTransport>> = { 1: 'quic', 2: 'relay', 3: 'classic' }
 
+// ─── server status (admin) ─────────────────────────────────────────────────
+
+const u64 = (v: bigint | number): number => Number(v)
+const u64s = (v: readonly (bigint | number)[]): number[] => v.map(Number)
+
+/** pb.ServerProblemSeverity by number (0 unspecified reads as info). */
+const SEVERITIES: Partial<Record<number, ServerProblemSeverity>> = { 1: 'info', 2: 'warning', 3: 'error' }
+
+function traffic(t: pb.ServerTraffic | undefined, name = ''): ServerTraffic {
+  if (!t) return { name, inRate: 0, outRate: 0, inTotal: 0, outTotal: 0, inHistory: [], outHistory: [] }
+  return {
+    name: t.name || name,
+    inRate: u64(t.inRate),
+    outRate: u64(t.outRate),
+    inTotal: u64(t.inTotal),
+    outTotal: u64(t.outTotal),
+    inHistory: u64s(t.inHistory),
+    outHistory: u64s(t.outHistory),
+  }
+}
+
+/** ServerStatus (the reply to ServerStatusGet) with numbers for every uint64. */
+export function serverStatus(s: pb.ServerStatus): ServerStatus {
+  const o = s.overview
+  const l = s.load
+  const net = s.network
+  const r = s.relay
+  return {
+    now: u64(s.nowMs),
+    sampleIntervalMs: s.sampleIntervalMs,
+    uptimeSecs: u64(s.uptimeSecs),
+    version: s.version,
+    commit: s.commit,
+    overview: {
+      users: o?.users ?? 0,
+      maxUsers: o?.maxUsers ?? 0,
+      channels: o?.channels ?? 0,
+      shares: o?.shares ?? 0,
+      shareViewers: o?.shareViewers ?? 0,
+      transcoders: o?.transcoders ?? 0,
+      maxTranscoders: o?.maxTranscoders ?? 0,
+      sessionsQuic: o?.sessionsQuic ?? 0,
+      sessionsRelay: o?.sessionsRelay ?? 0,
+      sessionsClassic: o?.sessionsClassic ?? 0,
+    },
+    load: {
+      cpuPercent: l ? l.cpuPercent : -1,
+      cores: l?.cores ?? 0,
+      load1: l ? l.load1 : -1,
+      load5: l ? l.load5 : -1,
+      load15: l ? l.load15 : -1,
+      heapBytes: u64(l?.heapBytes ?? 0n),
+      runtimeBytes: u64(l?.runtimeBytes ?? 0n),
+      rssBytes: u64(l?.rssBytes ?? 0n),
+      systemMemoryBytes: u64(l?.systemMemoryBytes ?? 0n),
+      goroutines: l?.goroutines ?? 0,
+      gcCycles: u64(l?.gcCycles ?? 0n),
+      gcPauseMaxUs: u64(l?.gcPauseMaxUs ?? 0n),
+      gcPauseP99Us: u64(l?.gcPauseP99Us ?? 0n),
+      actorQueue: l?.actorQueue ?? 0,
+      actorQueueCap: l?.actorQueueCap ?? 0,
+      diskFreeBytes: u64(l?.diskFreeBytes ?? 0n),
+      diskTotalBytes: u64(l?.diskTotalBytes ?? 0n),
+      cpuHistory: [...(l?.cpuHistory ?? [])],
+      heapHistory: u64s(l?.heapHistory ?? []),
+      goroutineHistory: [...(l?.goroutineHistory ?? [])],
+    },
+    network: {
+      total: traffic(net?.total, 'total'),
+      kinds: (net?.kinds ?? []).map((t) => traffic(t)),
+      carriers: (net?.carriers ?? []).map((t) => traffic(t)),
+      sessions: (net?.sessions ?? []).map((x) => {
+        const t = SESSION_TRANSPORTS[x.transport]
+        return {
+          session: x.session,
+          name: x.name,
+          ...(t ? { transport: t } : {}),
+          inRate: u64(x.inRate),
+          outRate: u64(x.outRate),
+          voiceInRate: u64(x.voiceInRate),
+          voiceOutRate: u64(x.voiceOutRate),
+          shareInRate: u64(x.shareInRate),
+          shareOutRate: u64(x.shareOutRate),
+          inTotal: u64(x.inTotal),
+          outTotal: u64(x.outTotal),
+          dropped: x.dropped,
+          rttUs: x.rttUs,
+          onlineSecs: x.onlineSecs,
+          channel: x.channelId,
+        }
+      }),
+      uplinkBits: u64(net?.uplinkBits ?? 0n),
+    },
+    shares: s.shares.map((sh) => ({
+      shareId: sh.shareId,
+      sharer: sh.sharer,
+      sharerName: sh.sharerName,
+      channel: sh.channelId,
+      width: sh.width,
+      height: sh.height,
+      framerate: sh.framerate,
+      hasAudio: sh.hasAudio,
+      temporalLayers: sh.temporalLayers,
+      layers: sh.layers.map((y) => ({ index: y.index, width: y.width, height: y.height, bitrate: y.bitrate, transcoded: y.transcoded, viewers: y.viewers })),
+      viewers: sh.viewers.map((v) => ({ session: v.session, name: v.name, layer: v.layer, target: v.target, maxTemporal: v.maxTemporal, estimateBits: u64(v.estimateBits) })),
+      keyframeRequests: u64(sh.keyframeRequests),
+      ageSecs: sh.ageSecs,
+    })),
+    relay: {
+      frames: u64(r?.frames ?? 0n),
+      forwarded: u64(r?.forwarded ?? 0n),
+      invalid: u64(r?.invalid ?? 0n),
+      overBandwidth: u64(r?.overBandwidth ?? 0n),
+      wrongShare: u64(r?.wrongShare ?? 0n),
+      superseded: u64(r?.superseded ?? 0n),
+      congested: u64(r?.congested ?? 0n),
+      stepsDown: u64(r?.stepsDown ?? 0n),
+      stepsUp: u64(r?.stepsUp ?? 0n),
+      switches: u64(r?.switches ?? 0n),
+      transcodeStarts: u64(r?.transcodeStarts ?? 0n),
+      transcodeFrames: u64(r?.transcodeFrames ?? 0n),
+      transcodeInvalid: u64(r?.transcodeInvalid ?? 0n),
+      audio: u64(r?.audio ?? 0n),
+      audioForwarded: u64(r?.audioForwarded ?? 0n),
+      audioDropped: u64(r?.audioDropped ?? 0n),
+      audioSendErrors: u64(r?.audioSendErrors ?? 0n),
+    },
+    problems: s.problems.map((p) => ({
+      id: p.id,
+      severity: SEVERITIES[p.severity] ?? 'info',
+      title: p.title,
+      detail: p.detail,
+      advice: p.advice,
+      firstSeen: u64(p.firstSeenMs),
+      lastSeen: u64(p.lastSeenMs),
+      count: u64(p.count),
+      active: p.active,
+    })),
+    log: s.log.map((x) => ({ time: u64(x.timeMs), level: x.level, message: x.message, attrs: x.attrs })),
+    logWarnings: u64(s.logWarnings),
+    logErrors: u64(s.logErrors),
+  }
+}
+
 /** The 'sync' event for a (re)connect snapshot. */
 export function syncEvent(snap: SyncSnapshot): Extract<ServerEvent, { kind: 'sync' }> {
   return {
@@ -482,6 +629,10 @@ export function serverEvent(m: pb.ServerMessage): ServerEvent | null {
       return { kind: 'screenShareStarted', shareId: c.value.shareId }
     case 'keyframeRequest':
       return { kind: 'keyframeRequest', shareId: c.value.shareId, layer: c.value.layer }
+    // A reply only (ServerStatusGet resolves with it); polled while the
+    // status window is open, so not an event.
+    case 'serverStatus':
+      return null
     default:
       return null
   }
@@ -684,6 +835,8 @@ export function toClientMessage(cmd: ClientCommand): ClientMsgInit {
           resetFields: [...new Set(cmd.reset ?? [])].map((f) => SERVER_CONFIG_FIELDS[f]),
         },
       }
+    case 'serverStatusGet':
+      return { case: 'serverStatusGet', value: {} }
   }
 }
 
@@ -741,6 +894,9 @@ function replyValue<C extends ClientCommand>(
       break
     case 'userStatsGet':
       if (c.case === 'userStats') return ok(userStats(c.value))
+      break
+    case 'serverStatusGet':
+      if (c.case === 'serverStatus') return ok(serverStatus(c.value))
       break
     case 'screenShareStart':
       if (c.case === 'screenShareStarted') return ok({ shareId: c.value.shareId })

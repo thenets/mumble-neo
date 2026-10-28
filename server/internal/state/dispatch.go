@@ -13,7 +13,8 @@ import (
 //   - Requests with a typed reply (Ping->Pong, PermissionQuery->PermissionInfo,
 //     AclGet->AclState, QueryUsers->QueryUsersResult, BanListGet->BanList,
 //     UserListGet->UserList, KeyLinkCreate->KeyLinkCode, KeyList->KeyListResult,
-//     UserStatsGet->UserStats, ScreenShareStart->ScreenShareStarted) send it with call.reply on success; finish
+//     UserStatsGet->UserStats, ScreenShareStart->ScreenShareStarted,
+//     ServerStatusGet->ServerStatus) send it with call.reply on success; finish
 //     then sends nothing more.
 //   - Otherwise finish sends Result{code} when req != 0 (OK on success).
 //   - A failure always produces Result (when req != 0).
@@ -103,6 +104,10 @@ func (a *Actor) dispatch(c *client, m *pb.ClientMessage) {
 	// handle_settings.go
 	case *pb.ClientMessage_ServerConfigSet:
 		st = a.handleServerConfigSet(k, msg.ServerConfigSet)
+
+	// handle_status.go
+	case *pb.ClientMessage_ServerStatusGet:
+		st = a.handleServerStatusGet(k, msg.ServerStatusGet)
 
 	// handle_plugin.go
 	case *pb.ClientMessage_PluginData:

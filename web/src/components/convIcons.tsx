@@ -28,6 +28,7 @@ export type ConvGlyph =
   | 'close'
   | 'restore'
   | 'camera'
+  | 'pulse'
 
 const PATHS: Record<ConvGlyph, ReactNode> = {
   menu: <path d="M2.5 4h11M2.5 8h11M2.5 12h11" />,
@@ -111,6 +112,13 @@ const PATHS: Record<ConvGlyph, ReactNode> = {
   expand: <path d="M2.5 6V2.5H6M13.5 6V2.5H10M2.5 10v3.5H6M13.5 10v3.5H10" />,
   shrink: <path d="M6 2.5V6H2.5M10 2.5V6h3.5M6 13.5V10H2.5M10 13.5V10h3.5" />,
   close: <path d="M4 4l8 8M12 4l-8 8" />,
+  /** Server status: a heartbeat trace over a baseline. */
+  pulse: (
+    <>
+      <path d="M1.5 8.5h2.8l1.6-4.5 2.6 8 1.9-5.5 1 2h3.1" />
+      <path d="M2.5 14h11" opacity="0.5" />
+    </>
+  ),
   camera: (
     <>
       <path d="M2 5h2.5L6 3h4l1.5 2H14v8H2z" />

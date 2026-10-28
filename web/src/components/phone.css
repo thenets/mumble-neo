@@ -717,6 +717,28 @@
   color: var(--v-icon);
 }
 
+/* An admin also gets Server status beside the gear: tighter, so Server and
+   Whisper keep their names on a 390px phone (each menu takes the room its
+   label needs). */
+.phone-commands--status {
+  gap: 6px;
+}
+
+.phone-commands--status .phone-commands__anchor {
+  flex: 1 1 auto;
+}
+
+.phone-commands--status .phone-commands__btn {
+  gap: 4px;
+  padding: 0 8px;
+}
+
+.phone-commands--status .phone-commands__gear {
+  min-width: 38px;
+  width: 38px;
+  padding: 0;
+}
+
 .phone-menu {
   min-width: 220px;
   font-size: 15px;

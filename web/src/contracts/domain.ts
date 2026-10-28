@@ -340,6 +340,207 @@ export interface UserStats {
 /** QUIC (WebTransport), the WebSocket relay, or a classic Mumble client (TCP/UDP) through the bridge. */
 export type SessionTransport = 'quic' | 'relay' | 'classic'
 
+// ─── Server status (admin "task manager", ServerStatusGet) ──────────────────
+//
+// Rates are bytes per second over the server's last sample interval;
+// histories are one value per sample (sampleIntervalMs, 1 s), oldest first,
+// at most 60. uint64 counters become numbers (exact up to 2^53).
+
+export interface ServerStatus {
+  /** Server wall clock when the snapshot was taken, ms since epoch. */
+  now: number
+  sampleIntervalMs: number
+  uptimeSecs: number
+  version: string
+  commit: string
+  overview: ServerStatusOverview
+  load: ServerStatusLoad
+  network: ServerStatusNetwork
+  shares: ServerStatusShare[]
+  relay: ServerStatusRelay
+  /** Active first, then by severity and lastSeen. */
+  problems: ServerProblem[]
+  /** The most recent WARN and ERROR lines, newest last (at most 100). */
+  log: ServerLogLine[]
+  /** WARN and ERROR lines logged since start. */
+  logWarnings: number
+  logErrors: number
+}
+
+export interface ServerStatusOverview {
+  users: number
+  /** 0 = unlimited. */
+  maxUsers: number
+  channels: number
+  shares: number
+  /** Summed over shares. */
+  shareViewers: number
+  transcoders: number
+  /** 0 = transcoding off. */
+  maxTranscoders: number
+  sessionsQuic: number
+  sessionsRelay: number
+  sessionsClassic: number
+}
+
+export interface ServerStatusLoad {
+  /** Process CPU, percent of all cores (0..100); -1 unknown. */
+  cpuPercent: number
+  cores: number
+  /** System load averages; -1 unknown. */
+  load1: number
+  load5: number
+  load15: number
+  heapBytes: number
+  runtimeBytes: number
+  /** 0 = unknown. */
+  rssBytes: number
+  /** 0 = unknown. */
+  systemMemoryBytes: number
+  goroutines: number
+  gcCycles: number
+  /** Longest stop-the-world pause in the last interval, and the p99 since start, µs. */
+  gcPauseMaxUs: number
+  gcPauseP99Us: number
+  actorQueue: number
+  actorQueueCap: number
+  /** Data directory disk space; 0 = unknown. */
+  diskFreeBytes: number
+  diskTotalBytes: number
+  cpuHistory: number[]
+  heapHistory: number[]
+  goroutineHistory: number[]
+}
+
+/** One kind of traffic: rates in bytes/s, totals in bytes since start. */
+export interface ServerTraffic {
+  name: string
+  inRate: number
+  outRate: number
+  inTotal: number
+  outTotal: number
+  inHistory: number[]
+  outHistory: number[]
+}
+
+export interface ServerStatusNetwork {
+  total: ServerTraffic
+  /** "voice", "share-video", "share-audio", "control", "blobs". */
+  kinds: ServerTraffic[]
+  /** "datagrams", "streams". */
+  carriers: ServerTraffic[]
+  /** Busiest first (at most 200). */
+  sessions: ServerStatusSession[]
+  /** Configured uplink in bits/s; 0 = not configured. */
+  uplinkBits: number
+}
+
+export interface ServerStatusSession {
+  session: SessionId
+  name: string
+  transport?: SessionTransport
+  inRate: number
+  outRate: number
+  voiceInRate: number
+  voiceOutRate: number
+  shareInRate: number
+  shareOutRate: number
+  inTotal: number
+  outTotal: number
+  /** Voice / share audio frames to this session not sent in the last interval. */
+  dropped: number
+  /** QUIC round trip, µs; 0 = unknown. */
+  rttUs: number
+  onlineSecs: number
+  channel: ChannelId
+}
+
+export interface ServerStatusShare {
+  shareId: number
+  sharer: SessionId
+  sharerName: string
+  channel: ChannelId
+  width: number
+  height: number
+  framerate: number
+  hasAudio: boolean
+  temporalLayers: number
+  layers: ServerStatusShareLayer[]
+  viewers: ServerStatusViewer[]
+  keyframeRequests: number
+  ageSecs: number
+}
+
+export interface ServerStatusShareLayer {
+  index: number
+  width: number
+  height: number
+  /** Bits/s. */
+  bitrate: number
+  transcoded: boolean
+  /** Viewers fed this layer now. */
+  viewers: number
+}
+
+export interface ServerStatusViewer {
+  session: SessionId
+  name: string
+  /** The layer it is fed (-1 before its first keyframe). */
+  layer: number
+  /** The layer it is switching to (= layer when not switching). */
+  target: number
+  maxTemporal: number
+  /** The relay's bandwidth estimate, bits/s. */
+  estimateBits: number
+}
+
+export interface ServerStatusRelay {
+  frames: number
+  forwarded: number
+  invalid: number
+  overBandwidth: number
+  wrongShare: number
+  superseded: number
+  congested: number
+  stepsDown: number
+  stepsUp: number
+  switches: number
+  transcodeStarts: number
+  transcodeFrames: number
+  transcodeInvalid: number
+  audio: number
+  audioForwarded: number
+  audioDropped: number
+  audioSendErrors: number
+}
+
+export type ServerProblemSeverity = 'info' | 'warning' | 'error'
+
+export interface ServerProblem {
+  /** Stable probe id ("cpu", "disk", "cert-expiry", ...). */
+  id: string
+  severity: ServerProblemSeverity
+  title: string
+  detail: string
+  advice: string
+  /** Ms since epoch. */
+  firstSeen: number
+  lastSeen: number
+  count: number
+  /** false: resolved, kept for a while. */
+  active: boolean
+}
+
+export interface ServerLogLine {
+  /** Ms since epoch. */
+  time: number
+  /** "WARN" or "ERROR". */
+  level: string
+  message: string
+  /** key=value pairs separated by spaces. */
+  attrs: string
+}
+
 export interface PluginData {
   sender: SessionId
   dataId: string

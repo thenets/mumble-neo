@@ -432,7 +432,7 @@ try {
         const inert = await page.evaluate(() => document.querySelector('.phone-app')?.inert === true)
         check(`${btn} opens its ${kind === 'enhance' ? 'sheet' : 'drawer'} (modal: focus inside, the rest inert)`, inside && inert && (await sheet.getAttribute('aria-modal')) === 'true', `focus ${await focused()}, inert ${inert}`)
         if (kind === 'channels') {
-          check('…which carries Server, Whisper and Settings', (await sheet.getByRole('button', { name: 'Server' }).isVisible()) && (await sheet.getByRole('button', { name: /^Whisper/ }).isVisible()) && (await sheet.getByRole('button', { name: 'Settings' }).isVisible()))
+          check('…which carries Server, Whisper and Settings', (await sheet.getByRole('button', { name: 'Server', exact: true }).isVisible()) && (await sheet.getByRole('button', { name: /^Whisper/ }).isVisible()) && (await sheet.getByRole('button', { name: 'Settings' }).isVisible()))
         }
         if (kind === 'enhance') {
           const sw = sheet.getByRole('switch', { name: /Output/ })

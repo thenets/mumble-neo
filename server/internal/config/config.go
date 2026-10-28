@@ -55,6 +55,10 @@ type Config struct {
 	TextMessageLength  uint32 // -text-message-length: bytes
 	MaxAvatarBytes     uint32 // -max-avatar-bytes
 	MaxAttachmentBytes uint32 // -max-attachment-bytes
+	// UplinkBandwidth is the server's outgoing link capacity in bits/s
+	// (-uplink-bandwidth, 0 = unknown); the admin status window warns
+	// when traffic nears it.
+	UplinkBandwidth uint64
 	// Blob uploads and storage.
 	BlobUploadBytesPerMinute uint32        // -blob-upload-bytes-per-minute: per session, 0 = unlimited
 	BlobUploadsInFlightBytes uint64        // -blob-uploads-in-flight-bytes: declared bytes of all running uploads, 0 = unlimited
@@ -188,6 +192,7 @@ func (c *Config) RegisterFlags(fs *flag.FlagSet) {
 	uintVar(fs, &c.MaxUsers, "max-users", "maximum concurrent users")
 
 	uintVar(fs, &c.MaxBandwidth, "max-bandwidth", "maximum voice bandwidth per user, bits per second")
+	fs.Uint64Var(&c.UplinkBandwidth, "uplink-bandwidth", c.UplinkBandwidth, "the server's outgoing link capacity, bits per second; the admin status window warns near it (0 = unknown)")
 	uintVar(fs, &c.TextMessageLength, "text-message-length", "maximum text message length, bytes")
 	uintVar(fs, &c.MaxAvatarBytes, "max-avatar-bytes", "maximum avatar size, bytes")
 	uintVar(fs, &c.MaxAttachmentBytes, "max-attachment-bytes", "maximum attachment size, bytes")

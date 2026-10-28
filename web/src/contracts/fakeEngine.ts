@@ -23,6 +23,9 @@
 // Frank, in Gaming, is a classic Mumble client (User.bridged), so the
 // Classic badge and the not-end-to-end-encrypted warning can be seen there.
 //
+// serverStatusGet (admin) answers with synthetic, slowly varying numbers
+// (fakeServerStatus.ts): each call is the next once-a-second sample.
+//
 // Use: new FakeEngine() in the app (?fake=1), or new FakeEngine({ script:
 // false, setTimeout: fake, ... }) in tests.
 
@@ -57,6 +60,7 @@ import {
   type Vec3,
   type VoiceContext,
 } from './domain'
+import { fakeServerStatus } from './fakeServerStatus'
 import type {
   BlobKind,
   BlobProgress,
@@ -337,6 +341,8 @@ export class FakeEngine implements Engine {
   private micPermission: MicStatus['permission'] | undefined
   // Attachment transfers: bytes per second (0: at once), and a refusal for the next upload.
   private blobRate = 0
+  /** serverStatusGet calls so far: each one is the next once-a-second sample. */
+  private statusSample = 60
   private failPutWith: string | null = null
 
   constructor(options: FakeEngineOptions = {}) {
@@ -670,6 +676,13 @@ export class FakeEngine implements Engine {
       }
       case 'serverConfigSet':
         return this.setServerConfig(cmd)
+      case 'serverStatusGet': {
+        if (!(this.permsFor(ROOT_CHANNEL) & Perm.Write)) {
+          return { ok: false, error: { code: 'permission-denied', message: 'permission denied: Write', permission: Perm.Write, channel: ROOT_CHANNEL } }
+        }
+        const status = fakeServerStatus({ k: this.statusSample++, now: this.opts.now(), users: this.users.values(), channels: this.channels, maxUsers: this.config.maxUsers })
+        return ok<typeof cmd>(status)
+      }
       default: {
         const never: never = cmd
         return fail('unimplemented', `unknown command ${(never as { type: string }).type}`)

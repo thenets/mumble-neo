@@ -76,6 +76,7 @@ trusts it through `serverCertificateHashes`. See
 | `-text-message-length` | `MUMBLE_NEO_TEXT_MESSAGE_LENGTH` | `5000` | **Runtime.** Text message length (1–200000). |
 | `-max-avatar-bytes` | `MUMBLE_NEO_MAX_AVATAR_BYTES` | `131072` (128 KiB) | **Runtime.** Avatar size (≤ 16 MiB). |
 | `-max-attachment-bytes` | `MUMBLE_NEO_MAX_ATTACHMENT_BYTES` | `4194304` (4 MiB) | **Runtime.** Text-message attachment size (≤ 256 MiB, and not above `-blob-uploads-in-flight-bytes` unless that is 0). |
+| `-uplink-bandwidth` | `MUMBLE_NEO_UPLINK_BANDWIDTH` | `0` | The server's outgoing link capacity, bits/s (e.g. `100000000` for 100 Mbit/s). Nothing is limited by it: the admin **Server status** window shows outgoing traffic against it and warns from 80% (error from 95%). `0` = unknown, no warning. |
 | `-blob-upload-bytes-per-minute` | `MUMBLE_NEO_BLOB_UPLOAD_BYTES_PER_MINUTE` | `8388608` (8 MiB) | Blob upload bytes per session per minute (token bucket; its burst is this or the largest blob limit, whichever is bigger). Over it an upload is refused with `CODE_RATE_LIMITED`. `0` = unlimited. |
 | `-blob-uploads-in-flight-bytes` | `MUMBLE_NEO_BLOB_UPLOADS_IN_FLIGHT_BYTES` | `67108864` (64 MiB) | Declared size of all blob uploads in progress, server-wide; a new upload past it is refused with `CODE_RATE_LIMITED`. `0` = unlimited, otherwise at least the largest blob limit. |
 | `-blob-store-max-bytes` | `MUMBLE_NEO_BLOB_STORE_MAX_BYTES` | `1073741824` (1 GiB) | Total size of stored blobs; an upload of new content past it is refused with `CODE_BLOB_TOO_LARGE`. `0` = unlimited. |

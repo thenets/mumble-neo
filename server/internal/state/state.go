@@ -24,6 +24,7 @@ import (
 
 	"github.com/mumble-neo/server/internal/config"
 	"github.com/mumble-neo/server/internal/model"
+	"github.com/mumble-neo/server/internal/monitor"
 	"github.com/mumble-neo/server/internal/pb"
 	"github.com/mumble-neo/server/internal/store"
 	"github.com/mumble-neo/server/internal/video"
@@ -43,6 +44,9 @@ type Options struct {
 	// ServerConfig.screen_share.transcode). The session layer sets it when
 	// the relay has a transcoder factory (video.Relay.Transcoding).
 	Transcode bool
+	// Monitor, if set, feeds ServerStatusGet (load, traffic, problems);
+	// without it the status has only what the actor knows.
+	Monitor *monitor.Monitor
 	// ServerID is the 16-byte installation id (store.MetaServerID).
 	ServerID []byte
 	Logger   *slog.Logger

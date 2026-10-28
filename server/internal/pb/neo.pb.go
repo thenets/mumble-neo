@@ -253,6 +253,62 @@ func (RemoveReason) EnumDescriptor() ([]byte, []int) {
 	return file_neo_v1_neo_proto_rawDescGZIP(), []int{2}
 }
 
+// ServerProblemSeverity ranks a problem.
+type ServerProblemSeverity int32
+
+const (
+	ServerProblemSeverity_SERVER_PROBLEM_SEVERITY_UNSPECIFIED ServerProblemSeverity = 0
+	// Worth knowing; nothing is broken.
+	ServerProblemSeverity_SERVER_PROBLEM_SEVERITY_INFO ServerProblemSeverity = 1
+	// Degraded or about to be.
+	ServerProblemSeverity_SERVER_PROBLEM_SEVERITY_WARNING ServerProblemSeverity = 2
+	// Broken for someone now.
+	ServerProblemSeverity_SERVER_PROBLEM_SEVERITY_ERROR ServerProblemSeverity = 3
+)
+
+// Enum value maps for ServerProblemSeverity.
+var (
+	ServerProblemSeverity_name = map[int32]string{
+		0: "SERVER_PROBLEM_SEVERITY_UNSPECIFIED",
+		1: "SERVER_PROBLEM_SEVERITY_INFO",
+		2: "SERVER_PROBLEM_SEVERITY_WARNING",
+		3: "SERVER_PROBLEM_SEVERITY_ERROR",
+	}
+	ServerProblemSeverity_value = map[string]int32{
+		"SERVER_PROBLEM_SEVERITY_UNSPECIFIED": 0,
+		"SERVER_PROBLEM_SEVERITY_INFO":        1,
+		"SERVER_PROBLEM_SEVERITY_WARNING":     2,
+		"SERVER_PROBLEM_SEVERITY_ERROR":       3,
+	}
+)
+
+func (x ServerProblemSeverity) Enum() *ServerProblemSeverity {
+	p := new(ServerProblemSeverity)
+	*p = x
+	return p
+}
+
+func (x ServerProblemSeverity) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (ServerProblemSeverity) Descriptor() protoreflect.EnumDescriptor {
+	return file_neo_v1_neo_proto_enumTypes[3].Descriptor()
+}
+
+func (ServerProblemSeverity) Type() protoreflect.EnumType {
+	return &file_neo_v1_neo_proto_enumTypes[3]
+}
+
+func (x ServerProblemSeverity) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use ServerProblemSeverity.Descriptor instead.
+func (ServerProblemSeverity) EnumDescriptor() ([]byte, []int) {
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{3}
+}
+
 // SessionTransport is how a session reaches the server.
 type SessionTransport int32
 
@@ -294,11 +350,11 @@ func (x SessionTransport) String() string {
 }
 
 func (SessionTransport) Descriptor() protoreflect.EnumDescriptor {
-	return file_neo_v1_neo_proto_enumTypes[3].Descriptor()
+	return file_neo_v1_neo_proto_enumTypes[4].Descriptor()
 }
 
 func (SessionTransport) Type() protoreflect.EnumType {
-	return &file_neo_v1_neo_proto_enumTypes[3]
+	return &file_neo_v1_neo_proto_enumTypes[4]
 }
 
 func (x SessionTransport) Number() protoreflect.EnumNumber {
@@ -307,7 +363,7 @@ func (x SessionTransport) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use SessionTransport.Descriptor instead.
 func (SessionTransport) EnumDescriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{3}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{4}
 }
 
 // Code is the outcome of a request.
@@ -415,11 +471,11 @@ func (x Code) String() string {
 }
 
 func (Code) Descriptor() protoreflect.EnumDescriptor {
-	return file_neo_v1_neo_proto_enumTypes[4].Descriptor()
+	return file_neo_v1_neo_proto_enumTypes[5].Descriptor()
 }
 
 func (Code) Type() protoreflect.EnumType {
-	return &file_neo_v1_neo_proto_enumTypes[4]
+	return &file_neo_v1_neo_proto_enumTypes[5]
 }
 
 func (x Code) Number() protoreflect.EnumNumber {
@@ -428,7 +484,7 @@ func (x Code) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use Code.Descriptor instead.
 func (Code) EnumDescriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{4}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{5}
 }
 
 // BlobPurpose says what an uploaded blob is for, which decides its size limit
@@ -477,11 +533,11 @@ func (x BlobPurpose) String() string {
 }
 
 func (BlobPurpose) Descriptor() protoreflect.EnumDescriptor {
-	return file_neo_v1_neo_proto_enumTypes[5].Descriptor()
+	return file_neo_v1_neo_proto_enumTypes[6].Descriptor()
 }
 
 func (BlobPurpose) Type() protoreflect.EnumType {
-	return &file_neo_v1_neo_proto_enumTypes[5]
+	return &file_neo_v1_neo_proto_enumTypes[6]
 }
 
 func (x BlobPurpose) Number() protoreflect.EnumNumber {
@@ -490,7 +546,7 @@ func (x BlobPurpose) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use BlobPurpose.Descriptor instead.
 func (BlobPurpose) EnumDescriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{5}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{6}
 }
 
 // ClientMessage is every message a client sends on the control stream.
@@ -528,6 +584,7 @@ type ClientMessage struct {
 	//	*ClientMessage_KeyList
 	//	*ClientMessage_KeyRemove
 	//	*ClientMessage_ServerConfigSet
+	//	*ClientMessage_ServerStatusGet
 	//	*ClientMessage_UserStatsGet
 	//	*ClientMessage_PluginData
 	//	*ClientMessage_ScreenShareStart
@@ -801,6 +858,15 @@ func (x *ClientMessage) GetServerConfigSet() *ServerConfigSet {
 	return nil
 }
 
+func (x *ClientMessage) GetServerStatusGet() *ServerStatusGet {
+	if x != nil {
+		if x, ok := x.Msg.(*ClientMessage_ServerStatusGet); ok {
+			return x.ServerStatusGet
+		}
+	}
+	return nil
+}
+
 func (x *ClientMessage) GetUserStatsGet() *UserStatsGet {
 	if x != nil {
 		if x, ok := x.Msg.(*ClientMessage_UserStatsGet); ok {
@@ -998,6 +1064,11 @@ type ClientMessage_ServerConfigSet struct {
 	ServerConfigSet *ServerConfigSet `protobuf:"bytes,60,opt,name=server_config_set,json=serverConfigSet,proto3,oneof"`
 }
 
+type ClientMessage_ServerStatusGet struct {
+	// The server's live status (admin: Write in root); replied to with ServerStatus.
+	ServerStatusGet *ServerStatusGet `protobuf:"bytes,61,opt,name=server_status_get,json=serverStatusGet,proto3,oneof"`
+}
+
 type ClientMessage_UserStatsGet struct {
 	// Ask for another user's connection statistics; replied to with UserStats.
 	UserStatsGet *UserStatsGet `protobuf:"bytes,70,opt,name=user_stats_get,json=userStatsGet,proto3,oneof"`
@@ -1087,6 +1158,8 @@ func (*ClientMessage_KeyRemove) isClientMessage_Msg() {}
 
 func (*ClientMessage_ServerConfigSet) isClientMessage_Msg() {}
 
+func (*ClientMessage_ServerStatusGet) isClientMessage_Msg() {}
+
 func (*ClientMessage_UserStatsGet) isClientMessage_Msg() {}
 
 func (*ClientMessage_PluginData) isClientMessage_Msg() {}
@@ -1134,6 +1207,7 @@ type ServerMessage struct {
 	//	*ServerMessage_UserList
 	//	*ServerMessage_KeyLinkCode
 	//	*ServerMessage_Keys
+	//	*ServerMessage_ServerStatus
 	//	*ServerMessage_UserStats
 	//	*ServerMessage_PluginData
 	//	*ServerMessage_ScreenShareStarted
@@ -1358,6 +1432,15 @@ func (x *ServerMessage) GetKeys() *KeyListResult {
 	return nil
 }
 
+func (x *ServerMessage) GetServerStatus() *ServerStatus {
+	if x != nil {
+		if x, ok := x.Msg.(*ServerMessage_ServerStatus); ok {
+			return x.ServerStatus
+		}
+	}
+	return nil
+}
+
 func (x *ServerMessage) GetUserStats() *UserStats {
 	if x != nil {
 		if x, ok := x.Msg.(*ServerMessage_UserStats); ok {
@@ -1508,6 +1591,11 @@ type ServerMessage_Keys struct {
 	Keys *KeyListResult `protobuf:"bytes,54,opt,name=keys,proto3,oneof"`
 }
 
+type ServerMessage_ServerStatus struct {
+	// Reply to ServerStatusGet.
+	ServerStatus *ServerStatus `protobuf:"bytes,61,opt,name=server_status,json=serverStatus,proto3,oneof"`
+}
+
 type ServerMessage_UserStats struct {
 	// Reply to UserStatsGet.
 	UserStats *UserStats `protobuf:"bytes,70,opt,name=user_stats,json=userStats,proto3,oneof"`
@@ -1574,6 +1662,8 @@ func (*ServerMessage_UserList) isServerMessage_Msg() {}
 func (*ServerMessage_KeyLinkCode) isServerMessage_Msg() {}
 
 func (*ServerMessage_Keys) isServerMessage_Msg() {}
+
+func (*ServerMessage_ServerStatus) isServerMessage_Msg() {}
 
 func (*ServerMessage_UserStats) isServerMessage_Msg() {}
 
@@ -5846,6 +5936,1561 @@ func (x *UserStats) GetTransport() SessionTransport {
 	return SessionTransport_SESSION_TRANSPORT_UNSPECIFIED
 }
 
+// ServerStatusGet asks for the server's live status, the admin "task
+// manager": load, network activity, screen shares and current problems.
+// Needs Write in the root channel (else PERMISSION_DENIED); a bridged
+// session is refused. Rate limited to 2/s with a burst of 5. The server
+// samples once a second, so asking more often returns the same numbers.
+// Reply: ServerStatus.
+type ServerStatusGet struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ServerStatusGet) Reset() {
+	*x = ServerStatusGet{}
+	mi := &file_neo_v1_neo_proto_msgTypes[52]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ServerStatusGet) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ServerStatusGet) ProtoMessage() {}
+
+func (x *ServerStatusGet) ProtoReflect() protoreflect.Message {
+	mi := &file_neo_v1_neo_proto_msgTypes[52]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ServerStatusGet.ProtoReflect.Descriptor instead.
+func (*ServerStatusGet) Descriptor() ([]byte, []int) {
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{52}
+}
+
+// ServerStatus is a snapshot of the server's health. Rates are bytes per
+// second averaged over the last sample interval; histories are one value
+// per sample, oldest first, at most 60.
+type ServerStatus struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Server wall clock when the snapshot was taken, Unix milliseconds.
+	NowMs int64 `protobuf:"varint,1,opt,name=now_ms,json=nowMs,proto3" json:"now_ms,omitempty"`
+	// Milliseconds between samples (histories and rates); 1000.
+	SampleIntervalMs uint32 `protobuf:"varint,2,opt,name=sample_interval_ms,json=sampleIntervalMs,proto3" json:"sample_interval_ms,omitempty"`
+	// Seconds since the server started.
+	UptimeSecs uint64 `protobuf:"varint,3,opt,name=uptime_secs,json=uptimeSecs,proto3" json:"uptime_secs,omitempty"`
+	// Server version and commit.
+	Version  string                `protobuf:"bytes,4,opt,name=version,proto3" json:"version,omitempty"`
+	Commit   string                `protobuf:"bytes,5,opt,name=commit,proto3" json:"commit,omitempty"`
+	Overview *ServerStatusOverview `protobuf:"bytes,6,opt,name=overview,proto3" json:"overview,omitempty"`
+	Load     *ServerStatusLoad     `protobuf:"bytes,7,opt,name=load,proto3" json:"load,omitempty"`
+	Network  *ServerStatusNetwork  `protobuf:"bytes,8,opt,name=network,proto3" json:"network,omitempty"`
+	// Live screen shares.
+	Shares []*ServerStatusShare `protobuf:"bytes,9,rep,name=shares,proto3" json:"shares,omitempty"`
+	// Cumulative screen sharing relay counters.
+	Relay *ServerStatusRelay `protobuf:"bytes,10,opt,name=relay,proto3" json:"relay,omitempty"`
+	// Current and recently resolved problems, the active ones first, then
+	// by severity and last_seen_ms.
+	Problems []*ServerProblem `protobuf:"bytes,11,rep,name=problems,proto3" json:"problems,omitempty"`
+	// The most recent WARN and ERROR log lines, newest last (at most 100).
+	Log []*ServerLogLine `protobuf:"bytes,12,rep,name=log,proto3" json:"log,omitempty"`
+	// WARN and ERROR lines logged since start.
+	LogWarnings   uint64 `protobuf:"varint,13,opt,name=log_warnings,json=logWarnings,proto3" json:"log_warnings,omitempty"`
+	LogErrors     uint64 `protobuf:"varint,14,opt,name=log_errors,json=logErrors,proto3" json:"log_errors,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ServerStatus) Reset() {
+	*x = ServerStatus{}
+	mi := &file_neo_v1_neo_proto_msgTypes[53]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ServerStatus) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ServerStatus) ProtoMessage() {}
+
+func (x *ServerStatus) ProtoReflect() protoreflect.Message {
+	mi := &file_neo_v1_neo_proto_msgTypes[53]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ServerStatus.ProtoReflect.Descriptor instead.
+func (*ServerStatus) Descriptor() ([]byte, []int) {
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{53}
+}
+
+func (x *ServerStatus) GetNowMs() int64 {
+	if x != nil {
+		return x.NowMs
+	}
+	return 0
+}
+
+func (x *ServerStatus) GetSampleIntervalMs() uint32 {
+	if x != nil {
+		return x.SampleIntervalMs
+	}
+	return 0
+}
+
+func (x *ServerStatus) GetUptimeSecs() uint64 {
+	if x != nil {
+		return x.UptimeSecs
+	}
+	return 0
+}
+
+func (x *ServerStatus) GetVersion() string {
+	if x != nil {
+		return x.Version
+	}
+	return ""
+}
+
+func (x *ServerStatus) GetCommit() string {
+	if x != nil {
+		return x.Commit
+	}
+	return ""
+}
+
+func (x *ServerStatus) GetOverview() *ServerStatusOverview {
+	if x != nil {
+		return x.Overview
+	}
+	return nil
+}
+
+func (x *ServerStatus) GetLoad() *ServerStatusLoad {
+	if x != nil {
+		return x.Load
+	}
+	return nil
+}
+
+func (x *ServerStatus) GetNetwork() *ServerStatusNetwork {
+	if x != nil {
+		return x.Network
+	}
+	return nil
+}
+
+func (x *ServerStatus) GetShares() []*ServerStatusShare {
+	if x != nil {
+		return x.Shares
+	}
+	return nil
+}
+
+func (x *ServerStatus) GetRelay() *ServerStatusRelay {
+	if x != nil {
+		return x.Relay
+	}
+	return nil
+}
+
+func (x *ServerStatus) GetProblems() []*ServerProblem {
+	if x != nil {
+		return x.Problems
+	}
+	return nil
+}
+
+func (x *ServerStatus) GetLog() []*ServerLogLine {
+	if x != nil {
+		return x.Log
+	}
+	return nil
+}
+
+func (x *ServerStatus) GetLogWarnings() uint64 {
+	if x != nil {
+		return x.LogWarnings
+	}
+	return 0
+}
+
+func (x *ServerStatus) GetLogErrors() uint64 {
+	if x != nil {
+		return x.LogErrors
+	}
+	return 0
+}
+
+// ServerStatusOverview counts what is connected.
+type ServerStatusOverview struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Admitted sessions and the configured maximum (0 = unlimited).
+	Users    uint32 `protobuf:"varint,1,opt,name=users,proto3" json:"users,omitempty"`
+	MaxUsers uint32 `protobuf:"varint,2,opt,name=max_users,json=maxUsers,proto3" json:"max_users,omitempty"`
+	Channels uint32 `protobuf:"varint,3,opt,name=channels,proto3" json:"channels,omitempty"`
+	// Live screen shares and their viewers (summed over shares).
+	Shares       uint32 `protobuf:"varint,4,opt,name=shares,proto3" json:"shares,omitempty"`
+	ShareViewers uint32 `protobuf:"varint,5,opt,name=share_viewers,json=shareViewers,proto3" json:"share_viewers,omitempty"`
+	// Screen share transcoders running, and the cap (0: transcoding off).
+	Transcoders    uint32 `protobuf:"varint,6,opt,name=transcoders,proto3" json:"transcoders,omitempty"`
+	MaxTranscoders uint32 `protobuf:"varint,7,opt,name=max_transcoders,json=maxTranscoders,proto3" json:"max_transcoders,omitempty"`
+	// Sessions by transport.
+	SessionsQuic    uint32 `protobuf:"varint,8,opt,name=sessions_quic,json=sessionsQuic,proto3" json:"sessions_quic,omitempty"`
+	SessionsRelay   uint32 `protobuf:"varint,9,opt,name=sessions_relay,json=sessionsRelay,proto3" json:"sessions_relay,omitempty"`
+	SessionsClassic uint32 `protobuf:"varint,10,opt,name=sessions_classic,json=sessionsClassic,proto3" json:"sessions_classic,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *ServerStatusOverview) Reset() {
+	*x = ServerStatusOverview{}
+	mi := &file_neo_v1_neo_proto_msgTypes[54]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ServerStatusOverview) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ServerStatusOverview) ProtoMessage() {}
+
+func (x *ServerStatusOverview) ProtoReflect() protoreflect.Message {
+	mi := &file_neo_v1_neo_proto_msgTypes[54]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ServerStatusOverview.ProtoReflect.Descriptor instead.
+func (*ServerStatusOverview) Descriptor() ([]byte, []int) {
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{54}
+}
+
+func (x *ServerStatusOverview) GetUsers() uint32 {
+	if x != nil {
+		return x.Users
+	}
+	return 0
+}
+
+func (x *ServerStatusOverview) GetMaxUsers() uint32 {
+	if x != nil {
+		return x.MaxUsers
+	}
+	return 0
+}
+
+func (x *ServerStatusOverview) GetChannels() uint32 {
+	if x != nil {
+		return x.Channels
+	}
+	return 0
+}
+
+func (x *ServerStatusOverview) GetShares() uint32 {
+	if x != nil {
+		return x.Shares
+	}
+	return 0
+}
+
+func (x *ServerStatusOverview) GetShareViewers() uint32 {
+	if x != nil {
+		return x.ShareViewers
+	}
+	return 0
+}
+
+func (x *ServerStatusOverview) GetTranscoders() uint32 {
+	if x != nil {
+		return x.Transcoders
+	}
+	return 0
+}
+
+func (x *ServerStatusOverview) GetMaxTranscoders() uint32 {
+	if x != nil {
+		return x.MaxTranscoders
+	}
+	return 0
+}
+
+func (x *ServerStatusOverview) GetSessionsQuic() uint32 {
+	if x != nil {
+		return x.SessionsQuic
+	}
+	return 0
+}
+
+func (x *ServerStatusOverview) GetSessionsRelay() uint32 {
+	if x != nil {
+		return x.SessionsRelay
+	}
+	return 0
+}
+
+func (x *ServerStatusOverview) GetSessionsClassic() uint32 {
+	if x != nil {
+		return x.SessionsClassic
+	}
+	return 0
+}
+
+// ServerStatusLoad is the process's resource use.
+type ServerStatusLoad struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Process CPU use over the last interval, percent of all cores (0..100);
+	// -1 when the platform does not report it.
+	CpuPercent float64 `protobuf:"fixed64,1,opt,name=cpu_percent,json=cpuPercent,proto3" json:"cpu_percent,omitempty"`
+	Cores      uint32  `protobuf:"varint,2,opt,name=cores,proto3" json:"cores,omitempty"`
+	// System load averages (1, 5, 15 minutes); -1 when unknown (not Linux).
+	Load1  float64 `protobuf:"fixed64,3,opt,name=load1,proto3" json:"load1,omitempty"`
+	Load5  float64 `protobuf:"fixed64,4,opt,name=load5,proto3" json:"load5,omitempty"`
+	Load15 float64 `protobuf:"fixed64,5,opt,name=load15,proto3" json:"load15,omitempty"`
+	// Go heap in use (live and not yet swept objects), bytes.
+	HeapBytes uint64 `protobuf:"varint,6,opt,name=heap_bytes,json=heapBytes,proto3" json:"heap_bytes,omitempty"`
+	// Memory the Go runtime holds from the OS, bytes.
+	RuntimeBytes uint64 `protobuf:"varint,7,opt,name=runtime_bytes,json=runtimeBytes,proto3" json:"runtime_bytes,omitempty"`
+	// Resident set size, bytes; 0 when unknown.
+	RssBytes uint64 `protobuf:"varint,8,opt,name=rss_bytes,json=rssBytes,proto3" json:"rss_bytes,omitempty"`
+	// Total system memory, bytes; 0 when unknown.
+	SystemMemoryBytes uint64 `protobuf:"varint,9,opt,name=system_memory_bytes,json=systemMemoryBytes,proto3" json:"system_memory_bytes,omitempty"`
+	Goroutines        uint32 `protobuf:"varint,10,opt,name=goroutines,proto3" json:"goroutines,omitempty"`
+	// Garbage collections since start.
+	GcCycles uint64 `protobuf:"varint,11,opt,name=gc_cycles,json=gcCycles,proto3" json:"gc_cycles,omitempty"`
+	// Stop-the-world GC pauses: the longest in the last interval and the
+	// 99th percentile since start, microseconds.
+	GcPauseMaxUs uint64 `protobuf:"varint,12,opt,name=gc_pause_max_us,json=gcPauseMaxUs,proto3" json:"gc_pause_max_us,omitempty"`
+	GcPauseP99Us uint64 `protobuf:"varint,13,opt,name=gc_pause_p99_us,json=gcPauseP99Us,proto3" json:"gc_pause_p99_us,omitempty"`
+	// Commands waiting in the state actor's inbox, and its capacity.
+	ActorQueue    uint32 `protobuf:"varint,14,opt,name=actor_queue,json=actorQueue,proto3" json:"actor_queue,omitempty"`
+	ActorQueueCap uint32 `protobuf:"varint,15,opt,name=actor_queue_cap,json=actorQueueCap,proto3" json:"actor_queue_cap,omitempty"`
+	// Data directory disk space, bytes; 0 when unknown.
+	DiskFreeBytes  uint64 `protobuf:"varint,16,opt,name=disk_free_bytes,json=diskFreeBytes,proto3" json:"disk_free_bytes,omitempty"`
+	DiskTotalBytes uint64 `protobuf:"varint,17,opt,name=disk_total_bytes,json=diskTotalBytes,proto3" json:"disk_total_bytes,omitempty"`
+	// Histories: cpu_percent, heap_bytes, goroutines.
+	CpuHistory       []float64 `protobuf:"fixed64,18,rep,packed,name=cpu_history,json=cpuHistory,proto3" json:"cpu_history,omitempty"`
+	HeapHistory      []uint64  `protobuf:"varint,19,rep,packed,name=heap_history,json=heapHistory,proto3" json:"heap_history,omitempty"`
+	GoroutineHistory []uint32  `protobuf:"varint,20,rep,packed,name=goroutine_history,json=goroutineHistory,proto3" json:"goroutine_history,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *ServerStatusLoad) Reset() {
+	*x = ServerStatusLoad{}
+	mi := &file_neo_v1_neo_proto_msgTypes[55]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ServerStatusLoad) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ServerStatusLoad) ProtoMessage() {}
+
+func (x *ServerStatusLoad) ProtoReflect() protoreflect.Message {
+	mi := &file_neo_v1_neo_proto_msgTypes[55]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ServerStatusLoad.ProtoReflect.Descriptor instead.
+func (*ServerStatusLoad) Descriptor() ([]byte, []int) {
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{55}
+}
+
+func (x *ServerStatusLoad) GetCpuPercent() float64 {
+	if x != nil {
+		return x.CpuPercent
+	}
+	return 0
+}
+
+func (x *ServerStatusLoad) GetCores() uint32 {
+	if x != nil {
+		return x.Cores
+	}
+	return 0
+}
+
+func (x *ServerStatusLoad) GetLoad1() float64 {
+	if x != nil {
+		return x.Load1
+	}
+	return 0
+}
+
+func (x *ServerStatusLoad) GetLoad5() float64 {
+	if x != nil {
+		return x.Load5
+	}
+	return 0
+}
+
+func (x *ServerStatusLoad) GetLoad15() float64 {
+	if x != nil {
+		return x.Load15
+	}
+	return 0
+}
+
+func (x *ServerStatusLoad) GetHeapBytes() uint64 {
+	if x != nil {
+		return x.HeapBytes
+	}
+	return 0
+}
+
+func (x *ServerStatusLoad) GetRuntimeBytes() uint64 {
+	if x != nil {
+		return x.RuntimeBytes
+	}
+	return 0
+}
+
+func (x *ServerStatusLoad) GetRssBytes() uint64 {
+	if x != nil {
+		return x.RssBytes
+	}
+	return 0
+}
+
+func (x *ServerStatusLoad) GetSystemMemoryBytes() uint64 {
+	if x != nil {
+		return x.SystemMemoryBytes
+	}
+	return 0
+}
+
+func (x *ServerStatusLoad) GetGoroutines() uint32 {
+	if x != nil {
+		return x.Goroutines
+	}
+	return 0
+}
+
+func (x *ServerStatusLoad) GetGcCycles() uint64 {
+	if x != nil {
+		return x.GcCycles
+	}
+	return 0
+}
+
+func (x *ServerStatusLoad) GetGcPauseMaxUs() uint64 {
+	if x != nil {
+		return x.GcPauseMaxUs
+	}
+	return 0
+}
+
+func (x *ServerStatusLoad) GetGcPauseP99Us() uint64 {
+	if x != nil {
+		return x.GcPauseP99Us
+	}
+	return 0
+}
+
+func (x *ServerStatusLoad) GetActorQueue() uint32 {
+	if x != nil {
+		return x.ActorQueue
+	}
+	return 0
+}
+
+func (x *ServerStatusLoad) GetActorQueueCap() uint32 {
+	if x != nil {
+		return x.ActorQueueCap
+	}
+	return 0
+}
+
+func (x *ServerStatusLoad) GetDiskFreeBytes() uint64 {
+	if x != nil {
+		return x.DiskFreeBytes
+	}
+	return 0
+}
+
+func (x *ServerStatusLoad) GetDiskTotalBytes() uint64 {
+	if x != nil {
+		return x.DiskTotalBytes
+	}
+	return 0
+}
+
+func (x *ServerStatusLoad) GetCpuHistory() []float64 {
+	if x != nil {
+		return x.CpuHistory
+	}
+	return nil
+}
+
+func (x *ServerStatusLoad) GetHeapHistory() []uint64 {
+	if x != nil {
+		return x.HeapHistory
+	}
+	return nil
+}
+
+func (x *ServerStatusLoad) GetGoroutineHistory() []uint32 {
+	if x != nil {
+		return x.GoroutineHistory
+	}
+	return nil
+}
+
+// ServerStatusNetwork is the traffic the server's sessions carry
+// (payload bytes as the server reads and writes them; QUIC, TLS and IP
+// overhead not included).
+type ServerStatusNetwork struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Everything.
+	Total *ServerTraffic `protobuf:"bytes,1,opt,name=total,proto3" json:"total,omitempty"`
+	// By kind: "voice", "share-video", "share-audio", "control", "blobs".
+	Kinds []*ServerTraffic `protobuf:"bytes,2,rep,name=kinds,proto3" json:"kinds,omitempty"`
+	// By carrier: "datagrams" (voice and share audio datagrams) and
+	// "streams" (everything else).
+	Carriers []*ServerTraffic `protobuf:"bytes,3,rep,name=carriers,proto3" json:"carriers,omitempty"`
+	// Per session, busiest first (at most 200).
+	Sessions []*ServerStatusSession `protobuf:"bytes,4,rep,name=sessions,proto3" json:"sessions,omitempty"`
+	// -uplink-bandwidth in bits/s (0: not configured).
+	UplinkBits    uint64 `protobuf:"varint,5,opt,name=uplink_bits,json=uplinkBits,proto3" json:"uplink_bits,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ServerStatusNetwork) Reset() {
+	*x = ServerStatusNetwork{}
+	mi := &file_neo_v1_neo_proto_msgTypes[56]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ServerStatusNetwork) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ServerStatusNetwork) ProtoMessage() {}
+
+func (x *ServerStatusNetwork) ProtoReflect() protoreflect.Message {
+	mi := &file_neo_v1_neo_proto_msgTypes[56]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ServerStatusNetwork.ProtoReflect.Descriptor instead.
+func (*ServerStatusNetwork) Descriptor() ([]byte, []int) {
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{56}
+}
+
+func (x *ServerStatusNetwork) GetTotal() *ServerTraffic {
+	if x != nil {
+		return x.Total
+	}
+	return nil
+}
+
+func (x *ServerStatusNetwork) GetKinds() []*ServerTraffic {
+	if x != nil {
+		return x.Kinds
+	}
+	return nil
+}
+
+func (x *ServerStatusNetwork) GetCarriers() []*ServerTraffic {
+	if x != nil {
+		return x.Carriers
+	}
+	return nil
+}
+
+func (x *ServerStatusNetwork) GetSessions() []*ServerStatusSession {
+	if x != nil {
+		return x.Sessions
+	}
+	return nil
+}
+
+func (x *ServerStatusNetwork) GetUplinkBits() uint64 {
+	if x != nil {
+		return x.UplinkBits
+	}
+	return 0
+}
+
+// ServerTraffic is one kind of traffic.
+type ServerTraffic struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Name  string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	// Current rates, bytes/s.
+	InRate  uint64 `protobuf:"varint,2,opt,name=in_rate,json=inRate,proto3" json:"in_rate,omitempty"`
+	OutRate uint64 `protobuf:"varint,3,opt,name=out_rate,json=outRate,proto3" json:"out_rate,omitempty"`
+	// Totals since start, bytes.
+	InTotal  uint64 `protobuf:"varint,4,opt,name=in_total,json=inTotal,proto3" json:"in_total,omitempty"`
+	OutTotal uint64 `protobuf:"varint,5,opt,name=out_total,json=outTotal,proto3" json:"out_total,omitempty"`
+	// Rate histories, bytes/s.
+	InHistory     []uint64 `protobuf:"varint,6,rep,packed,name=in_history,json=inHistory,proto3" json:"in_history,omitempty"`
+	OutHistory    []uint64 `protobuf:"varint,7,rep,packed,name=out_history,json=outHistory,proto3" json:"out_history,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ServerTraffic) Reset() {
+	*x = ServerTraffic{}
+	mi := &file_neo_v1_neo_proto_msgTypes[57]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ServerTraffic) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ServerTraffic) ProtoMessage() {}
+
+func (x *ServerTraffic) ProtoReflect() protoreflect.Message {
+	mi := &file_neo_v1_neo_proto_msgTypes[57]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ServerTraffic.ProtoReflect.Descriptor instead.
+func (*ServerTraffic) Descriptor() ([]byte, []int) {
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{57}
+}
+
+func (x *ServerTraffic) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *ServerTraffic) GetInRate() uint64 {
+	if x != nil {
+		return x.InRate
+	}
+	return 0
+}
+
+func (x *ServerTraffic) GetOutRate() uint64 {
+	if x != nil {
+		return x.OutRate
+	}
+	return 0
+}
+
+func (x *ServerTraffic) GetInTotal() uint64 {
+	if x != nil {
+		return x.InTotal
+	}
+	return 0
+}
+
+func (x *ServerTraffic) GetOutTotal() uint64 {
+	if x != nil {
+		return x.OutTotal
+	}
+	return 0
+}
+
+func (x *ServerTraffic) GetInHistory() []uint64 {
+	if x != nil {
+		return x.InHistory
+	}
+	return nil
+}
+
+func (x *ServerTraffic) GetOutHistory() []uint64 {
+	if x != nil {
+		return x.OutHistory
+	}
+	return nil
+}
+
+// ServerStatusSession is one session's traffic.
+type ServerStatusSession struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Session   uint32                 `protobuf:"varint,1,opt,name=session,proto3" json:"session,omitempty"`
+	Name      string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	Transport SessionTransport       `protobuf:"varint,3,opt,name=transport,proto3,enum=neo.v1.SessionTransport" json:"transport,omitempty"`
+	// Rates, bytes/s: all traffic, then voice and screen share (video and
+	// audio) only.
+	InRate       uint64 `protobuf:"varint,4,opt,name=in_rate,json=inRate,proto3" json:"in_rate,omitempty"`
+	OutRate      uint64 `protobuf:"varint,5,opt,name=out_rate,json=outRate,proto3" json:"out_rate,omitempty"`
+	VoiceInRate  uint64 `protobuf:"varint,6,opt,name=voice_in_rate,json=voiceInRate,proto3" json:"voice_in_rate,omitempty"`
+	VoiceOutRate uint64 `protobuf:"varint,7,opt,name=voice_out_rate,json=voiceOutRate,proto3" json:"voice_out_rate,omitempty"`
+	ShareInRate  uint64 `protobuf:"varint,8,opt,name=share_in_rate,json=shareInRate,proto3" json:"share_in_rate,omitempty"`
+	ShareOutRate uint64 `protobuf:"varint,9,opt,name=share_out_rate,json=shareOutRate,proto3" json:"share_out_rate,omitempty"`
+	// Totals since the session joined, bytes.
+	InTotal  uint64 `protobuf:"varint,10,opt,name=in_total,json=inTotal,proto3" json:"in_total,omitempty"`
+	OutTotal uint64 `protobuf:"varint,11,opt,name=out_total,json=outTotal,proto3" json:"out_total,omitempty"`
+	// Voice and share audio frames to this session that could not be sent
+	// in the last interval (datagram refused, fallback queue full).
+	Dropped uint32 `protobuf:"varint,12,opt,name=dropped,proto3" json:"dropped,omitempty"`
+	// QUIC round trip, microseconds (0 when unknown).
+	RttUs         uint32 `protobuf:"varint,13,opt,name=rtt_us,json=rttUs,proto3" json:"rtt_us,omitempty"`
+	OnlineSecs    uint32 `protobuf:"varint,14,opt,name=online_secs,json=onlineSecs,proto3" json:"online_secs,omitempty"`
+	ChannelId     uint32 `protobuf:"varint,15,opt,name=channel_id,json=channelId,proto3" json:"channel_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ServerStatusSession) Reset() {
+	*x = ServerStatusSession{}
+	mi := &file_neo_v1_neo_proto_msgTypes[58]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ServerStatusSession) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ServerStatusSession) ProtoMessage() {}
+
+func (x *ServerStatusSession) ProtoReflect() protoreflect.Message {
+	mi := &file_neo_v1_neo_proto_msgTypes[58]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ServerStatusSession.ProtoReflect.Descriptor instead.
+func (*ServerStatusSession) Descriptor() ([]byte, []int) {
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{58}
+}
+
+func (x *ServerStatusSession) GetSession() uint32 {
+	if x != nil {
+		return x.Session
+	}
+	return 0
+}
+
+func (x *ServerStatusSession) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *ServerStatusSession) GetTransport() SessionTransport {
+	if x != nil {
+		return x.Transport
+	}
+	return SessionTransport_SESSION_TRANSPORT_UNSPECIFIED
+}
+
+func (x *ServerStatusSession) GetInRate() uint64 {
+	if x != nil {
+		return x.InRate
+	}
+	return 0
+}
+
+func (x *ServerStatusSession) GetOutRate() uint64 {
+	if x != nil {
+		return x.OutRate
+	}
+	return 0
+}
+
+func (x *ServerStatusSession) GetVoiceInRate() uint64 {
+	if x != nil {
+		return x.VoiceInRate
+	}
+	return 0
+}
+
+func (x *ServerStatusSession) GetVoiceOutRate() uint64 {
+	if x != nil {
+		return x.VoiceOutRate
+	}
+	return 0
+}
+
+func (x *ServerStatusSession) GetShareInRate() uint64 {
+	if x != nil {
+		return x.ShareInRate
+	}
+	return 0
+}
+
+func (x *ServerStatusSession) GetShareOutRate() uint64 {
+	if x != nil {
+		return x.ShareOutRate
+	}
+	return 0
+}
+
+func (x *ServerStatusSession) GetInTotal() uint64 {
+	if x != nil {
+		return x.InTotal
+	}
+	return 0
+}
+
+func (x *ServerStatusSession) GetOutTotal() uint64 {
+	if x != nil {
+		return x.OutTotal
+	}
+	return 0
+}
+
+func (x *ServerStatusSession) GetDropped() uint32 {
+	if x != nil {
+		return x.Dropped
+	}
+	return 0
+}
+
+func (x *ServerStatusSession) GetRttUs() uint32 {
+	if x != nil {
+		return x.RttUs
+	}
+	return 0
+}
+
+func (x *ServerStatusSession) GetOnlineSecs() uint32 {
+	if x != nil {
+		return x.OnlineSecs
+	}
+	return 0
+}
+
+func (x *ServerStatusSession) GetChannelId() uint32 {
+	if x != nil {
+		return x.ChannelId
+	}
+	return 0
+}
+
+// ServerStatusShare is one live screen share.
+type ServerStatusShare struct {
+	state          protoimpl.MessageState    `protogen:"open.v1"`
+	ShareId        uint32                    `protobuf:"varint,1,opt,name=share_id,json=shareId,proto3" json:"share_id,omitempty"`
+	Sharer         uint32                    `protobuf:"varint,2,opt,name=sharer,proto3" json:"sharer,omitempty"`
+	SharerName     string                    `protobuf:"bytes,3,opt,name=sharer_name,json=sharerName,proto3" json:"sharer_name,omitempty"`
+	ChannelId      uint32                    `protobuf:"varint,4,opt,name=channel_id,json=channelId,proto3" json:"channel_id,omitempty"`
+	Width          uint32                    `protobuf:"varint,5,opt,name=width,proto3" json:"width,omitempty"`
+	Height         uint32                    `protobuf:"varint,6,opt,name=height,proto3" json:"height,omitempty"`
+	Framerate      uint32                    `protobuf:"varint,7,opt,name=framerate,proto3" json:"framerate,omitempty"`
+	HasAudio       bool                      `protobuf:"varint,8,opt,name=has_audio,json=hasAudio,proto3" json:"has_audio,omitempty"`
+	TemporalLayers uint32                    `protobuf:"varint,9,opt,name=temporal_layers,json=temporalLayers,proto3" json:"temporal_layers,omitempty"`
+	Layers         []*ServerStatusShareLayer `protobuf:"bytes,10,rep,name=layers,proto3" json:"layers,omitempty"`
+	Viewers        []*ServerStatusViewer     `protobuf:"bytes,11,rep,name=viewers,proto3" json:"viewers,omitempty"`
+	// KeyframeRequests the relay asked for on this share (before coalescing).
+	KeyframeRequests uint64 `protobuf:"varint,12,opt,name=keyframe_requests,json=keyframeRequests,proto3" json:"keyframe_requests,omitempty"`
+	// Seconds since the share started.
+	AgeSecs       uint32 `protobuf:"varint,13,opt,name=age_secs,json=ageSecs,proto3" json:"age_secs,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ServerStatusShare) Reset() {
+	*x = ServerStatusShare{}
+	mi := &file_neo_v1_neo_proto_msgTypes[59]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ServerStatusShare) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ServerStatusShare) ProtoMessage() {}
+
+func (x *ServerStatusShare) ProtoReflect() protoreflect.Message {
+	mi := &file_neo_v1_neo_proto_msgTypes[59]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ServerStatusShare.ProtoReflect.Descriptor instead.
+func (*ServerStatusShare) Descriptor() ([]byte, []int) {
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{59}
+}
+
+func (x *ServerStatusShare) GetShareId() uint32 {
+	if x != nil {
+		return x.ShareId
+	}
+	return 0
+}
+
+func (x *ServerStatusShare) GetSharer() uint32 {
+	if x != nil {
+		return x.Sharer
+	}
+	return 0
+}
+
+func (x *ServerStatusShare) GetSharerName() string {
+	if x != nil {
+		return x.SharerName
+	}
+	return ""
+}
+
+func (x *ServerStatusShare) GetChannelId() uint32 {
+	if x != nil {
+		return x.ChannelId
+	}
+	return 0
+}
+
+func (x *ServerStatusShare) GetWidth() uint32 {
+	if x != nil {
+		return x.Width
+	}
+	return 0
+}
+
+func (x *ServerStatusShare) GetHeight() uint32 {
+	if x != nil {
+		return x.Height
+	}
+	return 0
+}
+
+func (x *ServerStatusShare) GetFramerate() uint32 {
+	if x != nil {
+		return x.Framerate
+	}
+	return 0
+}
+
+func (x *ServerStatusShare) GetHasAudio() bool {
+	if x != nil {
+		return x.HasAudio
+	}
+	return false
+}
+
+func (x *ServerStatusShare) GetTemporalLayers() uint32 {
+	if x != nil {
+		return x.TemporalLayers
+	}
+	return 0
+}
+
+func (x *ServerStatusShare) GetLayers() []*ServerStatusShareLayer {
+	if x != nil {
+		return x.Layers
+	}
+	return nil
+}
+
+func (x *ServerStatusShare) GetViewers() []*ServerStatusViewer {
+	if x != nil {
+		return x.Viewers
+	}
+	return nil
+}
+
+func (x *ServerStatusShare) GetKeyframeRequests() uint64 {
+	if x != nil {
+		return x.KeyframeRequests
+	}
+	return 0
+}
+
+func (x *ServerStatusShare) GetAgeSecs() uint32 {
+	if x != nil {
+		return x.AgeSecs
+	}
+	return 0
+}
+
+// ServerStatusShareLayer is one layer of a share (ScreenShareInfo.layers).
+type ServerStatusShareLayer struct {
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	Index      uint32                 `protobuf:"varint,1,opt,name=index,proto3" json:"index,omitempty"`
+	Width      uint32                 `protobuf:"varint,2,opt,name=width,proto3" json:"width,omitempty"`
+	Height     uint32                 `protobuf:"varint,3,opt,name=height,proto3" json:"height,omitempty"`
+	Bitrate    uint32                 `protobuf:"varint,4,opt,name=bitrate,proto3" json:"bitrate,omitempty"`
+	Transcoded bool                   `protobuf:"varint,5,opt,name=transcoded,proto3" json:"transcoded,omitempty"`
+	// Viewers fed this layer now.
+	Viewers       uint32 `protobuf:"varint,6,opt,name=viewers,proto3" json:"viewers,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ServerStatusShareLayer) Reset() {
+	*x = ServerStatusShareLayer{}
+	mi := &file_neo_v1_neo_proto_msgTypes[60]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ServerStatusShareLayer) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ServerStatusShareLayer) ProtoMessage() {}
+
+func (x *ServerStatusShareLayer) ProtoReflect() protoreflect.Message {
+	mi := &file_neo_v1_neo_proto_msgTypes[60]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ServerStatusShareLayer.ProtoReflect.Descriptor instead.
+func (*ServerStatusShareLayer) Descriptor() ([]byte, []int) {
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{60}
+}
+
+func (x *ServerStatusShareLayer) GetIndex() uint32 {
+	if x != nil {
+		return x.Index
+	}
+	return 0
+}
+
+func (x *ServerStatusShareLayer) GetWidth() uint32 {
+	if x != nil {
+		return x.Width
+	}
+	return 0
+}
+
+func (x *ServerStatusShareLayer) GetHeight() uint32 {
+	if x != nil {
+		return x.Height
+	}
+	return 0
+}
+
+func (x *ServerStatusShareLayer) GetBitrate() uint32 {
+	if x != nil {
+		return x.Bitrate
+	}
+	return 0
+}
+
+func (x *ServerStatusShareLayer) GetTranscoded() bool {
+	if x != nil {
+		return x.Transcoded
+	}
+	return false
+}
+
+func (x *ServerStatusShareLayer) GetViewers() uint32 {
+	if x != nil {
+		return x.Viewers
+	}
+	return 0
+}
+
+// ServerStatusViewer is one viewer of a share.
+type ServerStatusViewer struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Session uint32                 `protobuf:"varint,1,opt,name=session,proto3" json:"session,omitempty"`
+	Name    string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	// The layer it is fed (-1 before its first keyframe), the layer it is
+	// switching to (= layer when not switching), its highest temporal
+	// layer, and the relay's bandwidth estimate for it in bits/s.
+	Layer         int32  `protobuf:"varint,3,opt,name=layer,proto3" json:"layer,omitempty"`
+	Target        int32  `protobuf:"varint,4,opt,name=target,proto3" json:"target,omitempty"`
+	MaxTemporal   int32  `protobuf:"varint,5,opt,name=max_temporal,json=maxTemporal,proto3" json:"max_temporal,omitempty"`
+	EstimateBits  uint64 `protobuf:"varint,6,opt,name=estimate_bits,json=estimateBits,proto3" json:"estimate_bits,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ServerStatusViewer) Reset() {
+	*x = ServerStatusViewer{}
+	mi := &file_neo_v1_neo_proto_msgTypes[61]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ServerStatusViewer) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ServerStatusViewer) ProtoMessage() {}
+
+func (x *ServerStatusViewer) ProtoReflect() protoreflect.Message {
+	mi := &file_neo_v1_neo_proto_msgTypes[61]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ServerStatusViewer.ProtoReflect.Descriptor instead.
+func (*ServerStatusViewer) Descriptor() ([]byte, []int) {
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{61}
+}
+
+func (x *ServerStatusViewer) GetSession() uint32 {
+	if x != nil {
+		return x.Session
+	}
+	return 0
+}
+
+func (x *ServerStatusViewer) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *ServerStatusViewer) GetLayer() int32 {
+	if x != nil {
+		return x.Layer
+	}
+	return 0
+}
+
+func (x *ServerStatusViewer) GetTarget() int32 {
+	if x != nil {
+		return x.Target
+	}
+	return 0
+}
+
+func (x *ServerStatusViewer) GetMaxTemporal() int32 {
+	if x != nil {
+		return x.MaxTemporal
+	}
+	return 0
+}
+
+func (x *ServerStatusViewer) GetEstimateBits() uint64 {
+	if x != nil {
+		return x.EstimateBits
+	}
+	return 0
+}
+
+// ServerStatusRelay is the screen sharing relay's cumulative counters
+// (docs/protocol.md section 9).
+type ServerStatusRelay struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	Frames           uint64                 `protobuf:"varint,1,opt,name=frames,proto3" json:"frames,omitempty"`
+	Forwarded        uint64                 `protobuf:"varint,2,opt,name=forwarded,proto3" json:"forwarded,omitempty"`
+	Invalid          uint64                 `protobuf:"varint,3,opt,name=invalid,proto3" json:"invalid,omitempty"`
+	OverBandwidth    uint64                 `protobuf:"varint,4,opt,name=over_bandwidth,json=overBandwidth,proto3" json:"over_bandwidth,omitempty"`
+	WrongShare       uint64                 `protobuf:"varint,5,opt,name=wrong_share,json=wrongShare,proto3" json:"wrong_share,omitempty"`
+	Superseded       uint64                 `protobuf:"varint,6,opt,name=superseded,proto3" json:"superseded,omitempty"`
+	Congested        uint64                 `protobuf:"varint,7,opt,name=congested,proto3" json:"congested,omitempty"`
+	StepsDown        uint64                 `protobuf:"varint,8,opt,name=steps_down,json=stepsDown,proto3" json:"steps_down,omitempty"`
+	StepsUp          uint64                 `protobuf:"varint,9,opt,name=steps_up,json=stepsUp,proto3" json:"steps_up,omitempty"`
+	Switches         uint64                 `protobuf:"varint,10,opt,name=switches,proto3" json:"switches,omitempty"`
+	TranscodeStarts  uint64                 `protobuf:"varint,11,opt,name=transcode_starts,json=transcodeStarts,proto3" json:"transcode_starts,omitempty"`
+	TranscodeFrames  uint64                 `protobuf:"varint,12,opt,name=transcode_frames,json=transcodeFrames,proto3" json:"transcode_frames,omitempty"`
+	TranscodeInvalid uint64                 `protobuf:"varint,13,opt,name=transcode_invalid,json=transcodeInvalid,proto3" json:"transcode_invalid,omitempty"`
+	Audio            uint64                 `protobuf:"varint,14,opt,name=audio,proto3" json:"audio,omitempty"`
+	AudioForwarded   uint64                 `protobuf:"varint,15,opt,name=audio_forwarded,json=audioForwarded,proto3" json:"audio_forwarded,omitempty"`
+	AudioDropped     uint64                 `protobuf:"varint,16,opt,name=audio_dropped,json=audioDropped,proto3" json:"audio_dropped,omitempty"`
+	AudioSendErrors  uint64                 `protobuf:"varint,17,opt,name=audio_send_errors,json=audioSendErrors,proto3" json:"audio_send_errors,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *ServerStatusRelay) Reset() {
+	*x = ServerStatusRelay{}
+	mi := &file_neo_v1_neo_proto_msgTypes[62]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ServerStatusRelay) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ServerStatusRelay) ProtoMessage() {}
+
+func (x *ServerStatusRelay) ProtoReflect() protoreflect.Message {
+	mi := &file_neo_v1_neo_proto_msgTypes[62]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ServerStatusRelay.ProtoReflect.Descriptor instead.
+func (*ServerStatusRelay) Descriptor() ([]byte, []int) {
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{62}
+}
+
+func (x *ServerStatusRelay) GetFrames() uint64 {
+	if x != nil {
+		return x.Frames
+	}
+	return 0
+}
+
+func (x *ServerStatusRelay) GetForwarded() uint64 {
+	if x != nil {
+		return x.Forwarded
+	}
+	return 0
+}
+
+func (x *ServerStatusRelay) GetInvalid() uint64 {
+	if x != nil {
+		return x.Invalid
+	}
+	return 0
+}
+
+func (x *ServerStatusRelay) GetOverBandwidth() uint64 {
+	if x != nil {
+		return x.OverBandwidth
+	}
+	return 0
+}
+
+func (x *ServerStatusRelay) GetWrongShare() uint64 {
+	if x != nil {
+		return x.WrongShare
+	}
+	return 0
+}
+
+func (x *ServerStatusRelay) GetSuperseded() uint64 {
+	if x != nil {
+		return x.Superseded
+	}
+	return 0
+}
+
+func (x *ServerStatusRelay) GetCongested() uint64 {
+	if x != nil {
+		return x.Congested
+	}
+	return 0
+}
+
+func (x *ServerStatusRelay) GetStepsDown() uint64 {
+	if x != nil {
+		return x.StepsDown
+	}
+	return 0
+}
+
+func (x *ServerStatusRelay) GetStepsUp() uint64 {
+	if x != nil {
+		return x.StepsUp
+	}
+	return 0
+}
+
+func (x *ServerStatusRelay) GetSwitches() uint64 {
+	if x != nil {
+		return x.Switches
+	}
+	return 0
+}
+
+func (x *ServerStatusRelay) GetTranscodeStarts() uint64 {
+	if x != nil {
+		return x.TranscodeStarts
+	}
+	return 0
+}
+
+func (x *ServerStatusRelay) GetTranscodeFrames() uint64 {
+	if x != nil {
+		return x.TranscodeFrames
+	}
+	return 0
+}
+
+func (x *ServerStatusRelay) GetTranscodeInvalid() uint64 {
+	if x != nil {
+		return x.TranscodeInvalid
+	}
+	return 0
+}
+
+func (x *ServerStatusRelay) GetAudio() uint64 {
+	if x != nil {
+		return x.Audio
+	}
+	return 0
+}
+
+func (x *ServerStatusRelay) GetAudioForwarded() uint64 {
+	if x != nil {
+		return x.AudioForwarded
+	}
+	return 0
+}
+
+func (x *ServerStatusRelay) GetAudioDropped() uint64 {
+	if x != nil {
+		return x.AudioDropped
+	}
+	return 0
+}
+
+func (x *ServerStatusRelay) GetAudioSendErrors() uint64 {
+	if x != nil {
+		return x.AudioSendErrors
+	}
+	return 0
+}
+
+// ServerProblem is one probe's finding.
+type ServerProblem struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Stable probe id ("cpu", "disk", "cert-expiry", ...).
+	Id       string                `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Severity ServerProblemSeverity `protobuf:"varint,2,opt,name=severity,proto3,enum=neo.v1.ServerProblemSeverity" json:"severity,omitempty"`
+	// Short title, and what is happening now (numbers included).
+	Title  string `protobuf:"bytes,3,opt,name=title,proto3" json:"title,omitempty"`
+	Detail string `protobuf:"bytes,4,opt,name=detail,proto3" json:"detail,omitempty"`
+	// What to do about it.
+	Advice string `protobuf:"bytes,5,opt,name=advice,proto3" json:"advice,omitempty"`
+	// Unix milliseconds.
+	FirstSeenMs int64 `protobuf:"varint,6,opt,name=first_seen_ms,json=firstSeenMs,proto3" json:"first_seen_ms,omitempty"`
+	LastSeenMs  int64 `protobuf:"varint,7,opt,name=last_seen_ms,json=lastSeenMs,proto3" json:"last_seen_ms,omitempty"`
+	// How many times it happened (activations, or events for event probes).
+	Count uint64 `protobuf:"varint,8,opt,name=count,proto3" json:"count,omitempty"`
+	// Still happening (false: resolved, kept for a while).
+	Active        bool `protobuf:"varint,9,opt,name=active,proto3" json:"active,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ServerProblem) Reset() {
+	*x = ServerProblem{}
+	mi := &file_neo_v1_neo_proto_msgTypes[63]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ServerProblem) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ServerProblem) ProtoMessage() {}
+
+func (x *ServerProblem) ProtoReflect() protoreflect.Message {
+	mi := &file_neo_v1_neo_proto_msgTypes[63]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ServerProblem.ProtoReflect.Descriptor instead.
+func (*ServerProblem) Descriptor() ([]byte, []int) {
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{63}
+}
+
+func (x *ServerProblem) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *ServerProblem) GetSeverity() ServerProblemSeverity {
+	if x != nil {
+		return x.Severity
+	}
+	return ServerProblemSeverity_SERVER_PROBLEM_SEVERITY_UNSPECIFIED
+}
+
+func (x *ServerProblem) GetTitle() string {
+	if x != nil {
+		return x.Title
+	}
+	return ""
+}
+
+func (x *ServerProblem) GetDetail() string {
+	if x != nil {
+		return x.Detail
+	}
+	return ""
+}
+
+func (x *ServerProblem) GetAdvice() string {
+	if x != nil {
+		return x.Advice
+	}
+	return ""
+}
+
+func (x *ServerProblem) GetFirstSeenMs() int64 {
+	if x != nil {
+		return x.FirstSeenMs
+	}
+	return 0
+}
+
+func (x *ServerProblem) GetLastSeenMs() int64 {
+	if x != nil {
+		return x.LastSeenMs
+	}
+	return 0
+}
+
+func (x *ServerProblem) GetCount() uint64 {
+	if x != nil {
+		return x.Count
+	}
+	return 0
+}
+
+func (x *ServerProblem) GetActive() bool {
+	if x != nil {
+		return x.Active
+	}
+	return false
+}
+
+// ServerLogLine is one WARN or ERROR line the server logged.
+type ServerLogLine struct {
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	TimeMs int64                  `protobuf:"varint,1,opt,name=time_ms,json=timeMs,proto3" json:"time_ms,omitempty"`
+	// "WARN" or "ERROR".
+	Level   string `protobuf:"bytes,2,opt,name=level,proto3" json:"level,omitempty"`
+	Message string `protobuf:"bytes,3,opt,name=message,proto3" json:"message,omitempty"`
+	// The attributes, key=value separated by spaces.
+	Attrs         string `protobuf:"bytes,4,opt,name=attrs,proto3" json:"attrs,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ServerLogLine) Reset() {
+	*x = ServerLogLine{}
+	mi := &file_neo_v1_neo_proto_msgTypes[64]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ServerLogLine) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ServerLogLine) ProtoMessage() {}
+
+func (x *ServerLogLine) ProtoReflect() protoreflect.Message {
+	mi := &file_neo_v1_neo_proto_msgTypes[64]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ServerLogLine.ProtoReflect.Descriptor instead.
+func (*ServerLogLine) Descriptor() ([]byte, []int) {
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{64}
+}
+
+func (x *ServerLogLine) GetTimeMs() int64 {
+	if x != nil {
+		return x.TimeMs
+	}
+	return 0
+}
+
+func (x *ServerLogLine) GetLevel() string {
+	if x != nil {
+		return x.Level
+	}
+	return ""
+}
+
+func (x *ServerLogLine) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
+func (x *ServerLogLine) GetAttrs() string {
+	if x != nil {
+		return x.Attrs
+	}
+	return ""
+}
+
 // PluginDataSend sends opaque data to other users (rate limited by
 // plugin_message_limit/burst). Reply: Result.
 type PluginDataSend struct {
@@ -5862,7 +7507,7 @@ type PluginDataSend struct {
 
 func (x *PluginDataSend) Reset() {
 	*x = PluginDataSend{}
-	mi := &file_neo_v1_neo_proto_msgTypes[52]
+	mi := &file_neo_v1_neo_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5874,7 +7519,7 @@ func (x *PluginDataSend) String() string {
 func (*PluginDataSend) ProtoMessage() {}
 
 func (x *PluginDataSend) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[52]
+	mi := &file_neo_v1_neo_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5887,7 +7532,7 @@ func (x *PluginDataSend) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PluginDataSend.ProtoReflect.Descriptor instead.
 func (*PluginDataSend) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{52}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{65}
 }
 
 func (x *PluginDataSend) GetReceivers() []uint32 {
@@ -5926,7 +7571,7 @@ type PluginData struct {
 
 func (x *PluginData) Reset() {
 	*x = PluginData{}
-	mi := &file_neo_v1_neo_proto_msgTypes[53]
+	mi := &file_neo_v1_neo_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5938,7 +7583,7 @@ func (x *PluginData) String() string {
 func (*PluginData) ProtoMessage() {}
 
 func (x *PluginData) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[53]
+	mi := &file_neo_v1_neo_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5951,7 +7596,7 @@ func (x *PluginData) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PluginData.ProtoReflect.Descriptor instead.
 func (*PluginData) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{53}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *PluginData) GetSender() uint32 {
@@ -6005,7 +7650,7 @@ type ScreenShareStart struct {
 
 func (x *ScreenShareStart) Reset() {
 	*x = ScreenShareStart{}
-	mi := &file_neo_v1_neo_proto_msgTypes[54]
+	mi := &file_neo_v1_neo_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6017,7 +7662,7 @@ func (x *ScreenShareStart) String() string {
 func (*ScreenShareStart) ProtoMessage() {}
 
 func (x *ScreenShareStart) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[54]
+	mi := &file_neo_v1_neo_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6030,7 +7675,7 @@ func (x *ScreenShareStart) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ScreenShareStart.ProtoReflect.Descriptor instead.
 func (*ScreenShareStart) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{54}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{67}
 }
 
 func (x *ScreenShareStart) GetCodec() string {
@@ -6100,7 +7745,7 @@ type ScreenShareStarted struct {
 
 func (x *ScreenShareStarted) Reset() {
 	*x = ScreenShareStarted{}
-	mi := &file_neo_v1_neo_proto_msgTypes[55]
+	mi := &file_neo_v1_neo_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6112,7 +7757,7 @@ func (x *ScreenShareStarted) String() string {
 func (*ScreenShareStarted) ProtoMessage() {}
 
 func (x *ScreenShareStarted) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[55]
+	mi := &file_neo_v1_neo_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6125,7 +7770,7 @@ func (x *ScreenShareStarted) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ScreenShareStarted.ProtoReflect.Descriptor instead.
 func (*ScreenShareStarted) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{55}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{68}
 }
 
 func (x *ScreenShareStarted) GetShareId() uint32 {
@@ -6147,7 +7792,7 @@ type ScreenShareUpdate struct {
 
 func (x *ScreenShareUpdate) Reset() {
 	*x = ScreenShareUpdate{}
-	mi := &file_neo_v1_neo_proto_msgTypes[56]
+	mi := &file_neo_v1_neo_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6159,7 +7804,7 @@ func (x *ScreenShareUpdate) String() string {
 func (*ScreenShareUpdate) ProtoMessage() {}
 
 func (x *ScreenShareUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[56]
+	mi := &file_neo_v1_neo_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6172,7 +7817,7 @@ func (x *ScreenShareUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ScreenShareUpdate.ProtoReflect.Descriptor instead.
 func (*ScreenShareUpdate) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{56}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *ScreenShareUpdate) GetHasAudio() bool {
@@ -6191,7 +7836,7 @@ type ScreenShareStop struct {
 
 func (x *ScreenShareStop) Reset() {
 	*x = ScreenShareStop{}
-	mi := &file_neo_v1_neo_proto_msgTypes[57]
+	mi := &file_neo_v1_neo_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6203,7 +7848,7 @@ func (x *ScreenShareStop) String() string {
 func (*ScreenShareStop) ProtoMessage() {}
 
 func (x *ScreenShareStop) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[57]
+	mi := &file_neo_v1_neo_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6216,7 +7861,7 @@ func (x *ScreenShareStop) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ScreenShareStop.ProtoReflect.Descriptor instead.
 func (*ScreenShareStop) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{57}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{70}
 }
 
 // ScreenShareWatch subscribes to (or unsubscribes from) another user's share.
@@ -6233,7 +7878,7 @@ type ScreenShareWatch struct {
 
 func (x *ScreenShareWatch) Reset() {
 	*x = ScreenShareWatch{}
-	mi := &file_neo_v1_neo_proto_msgTypes[58]
+	mi := &file_neo_v1_neo_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6245,7 +7890,7 @@ func (x *ScreenShareWatch) String() string {
 func (*ScreenShareWatch) ProtoMessage() {}
 
 func (x *ScreenShareWatch) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[58]
+	mi := &file_neo_v1_neo_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6258,7 +7903,7 @@ func (x *ScreenShareWatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ScreenShareWatch.ProtoReflect.Descriptor instead.
 func (*ScreenShareWatch) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{58}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{71}
 }
 
 func (x *ScreenShareWatch) GetSession() uint32 {
@@ -6289,7 +7934,7 @@ type KeyframeRequest struct {
 
 func (x *KeyframeRequest) Reset() {
 	*x = KeyframeRequest{}
-	mi := &file_neo_v1_neo_proto_msgTypes[59]
+	mi := &file_neo_v1_neo_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6301,7 +7946,7 @@ func (x *KeyframeRequest) String() string {
 func (*KeyframeRequest) ProtoMessage() {}
 
 func (x *KeyframeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[59]
+	mi := &file_neo_v1_neo_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6314,7 +7959,7 @@ func (x *KeyframeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use KeyframeRequest.ProtoReflect.Descriptor instead.
 func (*KeyframeRequest) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{59}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{72}
 }
 
 func (x *KeyframeRequest) GetShareId() uint32 {
@@ -6352,7 +7997,7 @@ type E2EeSenderKeys struct {
 
 func (x *E2EeSenderKeys) Reset() {
 	*x = E2EeSenderKeys{}
-	mi := &file_neo_v1_neo_proto_msgTypes[60]
+	mi := &file_neo_v1_neo_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6364,7 +8009,7 @@ func (x *E2EeSenderKeys) String() string {
 func (*E2EeSenderKeys) ProtoMessage() {}
 
 func (x *E2EeSenderKeys) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[60]
+	mi := &file_neo_v1_neo_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6377,7 +8022,7 @@ func (x *E2EeSenderKeys) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use E2EeSenderKeys.ProtoReflect.Descriptor instead.
 func (*E2EeSenderKeys) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{60}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{73}
 }
 
 func (x *E2EeSenderKeys) GetStream() uint32 {
@@ -6418,7 +8063,7 @@ type E2EeSenderKey struct {
 
 func (x *E2EeSenderKey) Reset() {
 	*x = E2EeSenderKey{}
-	mi := &file_neo_v1_neo_proto_msgTypes[61]
+	mi := &file_neo_v1_neo_proto_msgTypes[74]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6430,7 +8075,7 @@ func (x *E2EeSenderKey) String() string {
 func (*E2EeSenderKey) ProtoMessage() {}
 
 func (x *E2EeSenderKey) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[61]
+	mi := &file_neo_v1_neo_proto_msgTypes[74]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6443,7 +8088,7 @@ func (x *E2EeSenderKey) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use E2EeSenderKey.ProtoReflect.Descriptor instead.
 func (*E2EeSenderKey) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{61}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{74}
 }
 
 func (x *E2EeSenderKey) GetSender() uint32 {
@@ -6489,7 +8134,7 @@ type E2EeKeyRequest struct {
 
 func (x *E2EeKeyRequest) Reset() {
 	*x = E2EeKeyRequest{}
-	mi := &file_neo_v1_neo_proto_msgTypes[62]
+	mi := &file_neo_v1_neo_proto_msgTypes[75]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6501,7 +8146,7 @@ func (x *E2EeKeyRequest) String() string {
 func (*E2EeKeyRequest) ProtoMessage() {}
 
 func (x *E2EeKeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[62]
+	mi := &file_neo_v1_neo_proto_msgTypes[75]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6514,7 +8159,7 @@ func (x *E2EeKeyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use E2EeKeyRequest.ProtoReflect.Descriptor instead.
 func (*E2EeKeyRequest) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{62}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{75}
 }
 
 func (x *E2EeKeyRequest) GetSession() uint32 {
@@ -6545,7 +8190,7 @@ type Result struct {
 
 func (x *Result) Reset() {
 	*x = Result{}
-	mi := &file_neo_v1_neo_proto_msgTypes[63]
+	mi := &file_neo_v1_neo_proto_msgTypes[76]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6557,7 +8202,7 @@ func (x *Result) String() string {
 func (*Result) ProtoMessage() {}
 
 func (x *Result) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[63]
+	mi := &file_neo_v1_neo_proto_msgTypes[76]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6570,7 +8215,7 @@ func (x *Result) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Result.ProtoReflect.Descriptor instead.
 func (*Result) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{63}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{76}
 }
 
 func (x *Result) GetCode() Code {
@@ -6626,7 +8271,7 @@ type BlobGet struct {
 
 func (x *BlobGet) Reset() {
 	*x = BlobGet{}
-	mi := &file_neo_v1_neo_proto_msgTypes[64]
+	mi := &file_neo_v1_neo_proto_msgTypes[77]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6638,7 +8283,7 @@ func (x *BlobGet) String() string {
 func (*BlobGet) ProtoMessage() {}
 
 func (x *BlobGet) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[64]
+	mi := &file_neo_v1_neo_proto_msgTypes[77]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6651,7 +8296,7 @@ func (x *BlobGet) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BlobGet.ProtoReflect.Descriptor instead.
 func (*BlobGet) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{64}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{77}
 }
 
 func (x *BlobGet) GetHash() []byte {
@@ -6679,7 +8324,7 @@ type BlobHeader struct {
 
 func (x *BlobHeader) Reset() {
 	*x = BlobHeader{}
-	mi := &file_neo_v1_neo_proto_msgTypes[65]
+	mi := &file_neo_v1_neo_proto_msgTypes[78]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6691,7 +8336,7 @@ func (x *BlobHeader) String() string {
 func (*BlobHeader) ProtoMessage() {}
 
 func (x *BlobHeader) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[65]
+	mi := &file_neo_v1_neo_proto_msgTypes[78]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6704,7 +8349,7 @@ func (x *BlobHeader) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BlobHeader.ProtoReflect.Descriptor instead.
 func (*BlobHeader) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{65}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{78}
 }
 
 func (x *BlobHeader) GetHash() []byte {
@@ -6757,7 +8402,7 @@ type BlobPut struct {
 
 func (x *BlobPut) Reset() {
 	*x = BlobPut{}
-	mi := &file_neo_v1_neo_proto_msgTypes[66]
+	mi := &file_neo_v1_neo_proto_msgTypes[79]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6769,7 +8414,7 @@ func (x *BlobPut) String() string {
 func (*BlobPut) ProtoMessage() {}
 
 func (x *BlobPut) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[66]
+	mi := &file_neo_v1_neo_proto_msgTypes[79]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6782,7 +8427,7 @@ func (x *BlobPut) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BlobPut.ProtoReflect.Descriptor instead.
 func (*BlobPut) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{66}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{79}
 }
 
 func (x *BlobPut) GetPurpose() BlobPurpose {
@@ -6839,7 +8484,7 @@ type VoiceTargetSet_Target struct {
 
 func (x *VoiceTargetSet_Target) Reset() {
 	*x = VoiceTargetSet_Target{}
-	mi := &file_neo_v1_neo_proto_msgTypes[69]
+	mi := &file_neo_v1_neo_proto_msgTypes[82]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6851,7 +8496,7 @@ func (x *VoiceTargetSet_Target) String() string {
 func (*VoiceTargetSet_Target) ProtoMessage() {}
 
 func (x *VoiceTargetSet_Target) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[69]
+	mi := &file_neo_v1_neo_proto_msgTypes[82]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6921,7 +8566,7 @@ type UserList_Entry struct {
 
 func (x *UserList_Entry) Reset() {
 	*x = UserList_Entry{}
-	mi := &file_neo_v1_neo_proto_msgTypes[70]
+	mi := &file_neo_v1_neo_proto_msgTypes[83]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6933,7 +8578,7 @@ func (x *UserList_Entry) String() string {
 func (*UserList_Entry) ProtoMessage() {}
 
 func (x *UserList_Entry) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[70]
+	mi := &file_neo_v1_neo_proto_msgTypes[83]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6997,7 +8642,7 @@ type E2EeSenderKeys_Entry struct {
 
 func (x *E2EeSenderKeys_Entry) Reset() {
 	*x = E2EeSenderKeys_Entry{}
-	mi := &file_neo_v1_neo_proto_msgTypes[71]
+	mi := &file_neo_v1_neo_proto_msgTypes[84]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7009,7 +8654,7 @@ func (x *E2EeSenderKeys_Entry) String() string {
 func (*E2EeSenderKeys_Entry) ProtoMessage() {}
 
 func (x *E2EeSenderKeys_Entry) ProtoReflect() protoreflect.Message {
-	mi := &file_neo_v1_neo_proto_msgTypes[71]
+	mi := &file_neo_v1_neo_proto_msgTypes[84]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7022,7 +8667,7 @@ func (x *E2EeSenderKeys_Entry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use E2EeSenderKeys_Entry.ProtoReflect.Descriptor instead.
 func (*E2EeSenderKeys_Entry) Descriptor() ([]byte, []int) {
-	return file_neo_v1_neo_proto_rawDescGZIP(), []int{60, 0}
+	return file_neo_v1_neo_proto_rawDescGZIP(), []int{73, 0}
 }
 
 func (x *E2EeSenderKeys_Entry) GetSession() uint32 {
@@ -7043,7 +8688,7 @@ var File_neo_v1_neo_proto protoreflect.FileDescriptor
 
 const file_neo_v1_neo_proto_rawDesc = "" +
 	"\n" +
-	"\x10neo/v1/neo.proto\x12\x06neo.v1\"\xdd\x0e\n" +
+	"\x10neo/v1/neo.proto\x12\x06neo.v1\"\xa4\x0f\n" +
 	"\rClientMessage\x12\x10\n" +
 	"\x03req\x18\x01 \x01(\rR\x03req\x12%\n" +
 	"\x05hello\x18\n" +
@@ -7075,7 +8720,8 @@ const file_neo_v1_neo_proto_rawDesc = "" +
 	"\bkey_list\x186 \x01(\v2\x0f.neo.v1.KeyListH\x00R\akeyList\x122\n" +
 	"\n" +
 	"key_remove\x187 \x01(\v2\x11.neo.v1.KeyRemoveH\x00R\tkeyRemove\x12E\n" +
-	"\x11server_config_set\x18< \x01(\v2\x17.neo.v1.ServerConfigSetH\x00R\x0fserverConfigSet\x12<\n" +
+	"\x11server_config_set\x18< \x01(\v2\x17.neo.v1.ServerConfigSetH\x00R\x0fserverConfigSet\x12E\n" +
+	"\x11server_status_get\x18= \x01(\v2\x17.neo.v1.ServerStatusGetH\x00R\x0fserverStatusGet\x12<\n" +
 	"\x0euser_stats_get\x18F \x01(\v2\x14.neo.v1.UserStatsGetH\x00R\fuserStatsGet\x129\n" +
 	"\vplugin_data\x18G \x01(\v2\x16.neo.v1.PluginDataSendH\x00R\n" +
 	"pluginData\x12H\n" +
@@ -7087,8 +8733,7 @@ const file_neo_v1_neo_proto_rawDesc = "" +
 	"senderKeys\x129\n" +
 	"\vkey_request\x18[ \x01(\v2\x16.neo.v1.E2eeKeyRequestH\x00R\n" +
 	"keyRequestB\x05\n" +
-	"\x03msg\"\xe4\n" +
-	"\n" +
+	"\x03msg\"\xa1\v\n" +
 	"\rServerMessage\x12\x10\n" +
 	"\x03req\x18\x01 \x01(\rR\x03req\x12#\n" +
 	"\rstate_version\x18\x02 \x01(\x04R\fstateVersion\x128\n" +
@@ -7115,7 +8760,8 @@ const file_neo_v1_neo_proto_rawDesc = "" +
 	"\bban_list\x18) \x01(\v2\x0f.neo.v1.BanListH\x00R\abanList\x12/\n" +
 	"\tuser_list\x183 \x01(\v2\x10.neo.v1.UserListH\x00R\buserList\x129\n" +
 	"\rkey_link_code\x185 \x01(\v2\x13.neo.v1.KeyLinkCodeH\x00R\vkeyLinkCode\x12+\n" +
-	"\x04keys\x186 \x01(\v2\x15.neo.v1.KeyListResultH\x00R\x04keys\x122\n" +
+	"\x04keys\x186 \x01(\v2\x15.neo.v1.KeyListResultH\x00R\x04keys\x12;\n" +
+	"\rserver_status\x18= \x01(\v2\x14.neo.v1.ServerStatusH\x00R\fserverStatus\x122\n" +
 	"\n" +
 	"user_stats\x18F \x01(\v2\x11.neo.v1.UserStatsH\x00R\tuserStats\x125\n" +
 	"\vplugin_data\x18G \x01(\v2\x12.neo.v1.PluginDataH\x00R\n" +
@@ -7590,7 +9236,174 @@ const file_neo_v1_neo_proto_rawDesc = "" +
 	"\n" +
 	"registered\x18\f \x01(\bR\n" +
 	"registered\x126\n" +
-	"\ttransport\x18\r \x01(\x0e2\x18.neo.v1.SessionTransportR\ttransport\"[\n" +
+	"\ttransport\x18\r \x01(\x0e2\x18.neo.v1.SessionTransportR\ttransport\"\x11\n" +
+	"\x0fServerStatusGet\"\xc7\x04\n" +
+	"\fServerStatus\x12\x15\n" +
+	"\x06now_ms\x18\x01 \x01(\x03R\x05nowMs\x12,\n" +
+	"\x12sample_interval_ms\x18\x02 \x01(\rR\x10sampleIntervalMs\x12\x1f\n" +
+	"\vuptime_secs\x18\x03 \x01(\x04R\n" +
+	"uptimeSecs\x12\x18\n" +
+	"\aversion\x18\x04 \x01(\tR\aversion\x12\x16\n" +
+	"\x06commit\x18\x05 \x01(\tR\x06commit\x128\n" +
+	"\boverview\x18\x06 \x01(\v2\x1c.neo.v1.ServerStatusOverviewR\boverview\x12,\n" +
+	"\x04load\x18\a \x01(\v2\x18.neo.v1.ServerStatusLoadR\x04load\x125\n" +
+	"\anetwork\x18\b \x01(\v2\x1b.neo.v1.ServerStatusNetworkR\anetwork\x121\n" +
+	"\x06shares\x18\t \x03(\v2\x19.neo.v1.ServerStatusShareR\x06shares\x12/\n" +
+	"\x05relay\x18\n" +
+	" \x01(\v2\x19.neo.v1.ServerStatusRelayR\x05relay\x121\n" +
+	"\bproblems\x18\v \x03(\v2\x15.neo.v1.ServerProblemR\bproblems\x12'\n" +
+	"\x03log\x18\f \x03(\v2\x15.neo.v1.ServerLogLineR\x03log\x12!\n" +
+	"\flog_warnings\x18\r \x01(\x04R\vlogWarnings\x12\x1d\n" +
+	"\n" +
+	"log_errors\x18\x0e \x01(\x04R\tlogErrors\"\xe4\x02\n" +
+	"\x14ServerStatusOverview\x12\x14\n" +
+	"\x05users\x18\x01 \x01(\rR\x05users\x12\x1b\n" +
+	"\tmax_users\x18\x02 \x01(\rR\bmaxUsers\x12\x1a\n" +
+	"\bchannels\x18\x03 \x01(\rR\bchannels\x12\x16\n" +
+	"\x06shares\x18\x04 \x01(\rR\x06shares\x12#\n" +
+	"\rshare_viewers\x18\x05 \x01(\rR\fshareViewers\x12 \n" +
+	"\vtranscoders\x18\x06 \x01(\rR\vtranscoders\x12'\n" +
+	"\x0fmax_transcoders\x18\a \x01(\rR\x0emaxTranscoders\x12#\n" +
+	"\rsessions_quic\x18\b \x01(\rR\fsessionsQuic\x12%\n" +
+	"\x0esessions_relay\x18\t \x01(\rR\rsessionsRelay\x12)\n" +
+	"\x10sessions_classic\x18\n" +
+	" \x01(\rR\x0fsessionsClassic\"\xb5\x05\n" +
+	"\x10ServerStatusLoad\x12\x1f\n" +
+	"\vcpu_percent\x18\x01 \x01(\x01R\n" +
+	"cpuPercent\x12\x14\n" +
+	"\x05cores\x18\x02 \x01(\rR\x05cores\x12\x14\n" +
+	"\x05load1\x18\x03 \x01(\x01R\x05load1\x12\x14\n" +
+	"\x05load5\x18\x04 \x01(\x01R\x05load5\x12\x16\n" +
+	"\x06load15\x18\x05 \x01(\x01R\x06load15\x12\x1d\n" +
+	"\n" +
+	"heap_bytes\x18\x06 \x01(\x04R\theapBytes\x12#\n" +
+	"\rruntime_bytes\x18\a \x01(\x04R\fruntimeBytes\x12\x1b\n" +
+	"\trss_bytes\x18\b \x01(\x04R\brssBytes\x12.\n" +
+	"\x13system_memory_bytes\x18\t \x01(\x04R\x11systemMemoryBytes\x12\x1e\n" +
+	"\n" +
+	"goroutines\x18\n" +
+	" \x01(\rR\n" +
+	"goroutines\x12\x1b\n" +
+	"\tgc_cycles\x18\v \x01(\x04R\bgcCycles\x12%\n" +
+	"\x0fgc_pause_max_us\x18\f \x01(\x04R\fgcPauseMaxUs\x12%\n" +
+	"\x0fgc_pause_p99_us\x18\r \x01(\x04R\fgcPauseP99Us\x12\x1f\n" +
+	"\vactor_queue\x18\x0e \x01(\rR\n" +
+	"actorQueue\x12&\n" +
+	"\x0factor_queue_cap\x18\x0f \x01(\rR\ractorQueueCap\x12&\n" +
+	"\x0fdisk_free_bytes\x18\x10 \x01(\x04R\rdiskFreeBytes\x12(\n" +
+	"\x10disk_total_bytes\x18\x11 \x01(\x04R\x0ediskTotalBytes\x12\x1f\n" +
+	"\vcpu_history\x18\x12 \x03(\x01R\n" +
+	"cpuHistory\x12!\n" +
+	"\fheap_history\x18\x13 \x03(\x04R\vheapHistory\x12+\n" +
+	"\x11goroutine_history\x18\x14 \x03(\rR\x10goroutineHistory\"\xfc\x01\n" +
+	"\x13ServerStatusNetwork\x12+\n" +
+	"\x05total\x18\x01 \x01(\v2\x15.neo.v1.ServerTrafficR\x05total\x12+\n" +
+	"\x05kinds\x18\x02 \x03(\v2\x15.neo.v1.ServerTrafficR\x05kinds\x121\n" +
+	"\bcarriers\x18\x03 \x03(\v2\x15.neo.v1.ServerTrafficR\bcarriers\x127\n" +
+	"\bsessions\x18\x04 \x03(\v2\x1b.neo.v1.ServerStatusSessionR\bsessions\x12\x1f\n" +
+	"\vuplink_bits\x18\x05 \x01(\x04R\n" +
+	"uplinkBits\"\xcf\x01\n" +
+	"\rServerTraffic\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x17\n" +
+	"\ain_rate\x18\x02 \x01(\x04R\x06inRate\x12\x19\n" +
+	"\bout_rate\x18\x03 \x01(\x04R\aoutRate\x12\x19\n" +
+	"\bin_total\x18\x04 \x01(\x04R\ainTotal\x12\x1b\n" +
+	"\tout_total\x18\x05 \x01(\x04R\boutTotal\x12\x1d\n" +
+	"\n" +
+	"in_history\x18\x06 \x03(\x04R\tinHistory\x12\x1f\n" +
+	"\vout_history\x18\a \x03(\x04R\n" +
+	"outHistory\"\xec\x03\n" +
+	"\x13ServerStatusSession\x12\x18\n" +
+	"\asession\x18\x01 \x01(\rR\asession\x12\x12\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\x126\n" +
+	"\ttransport\x18\x03 \x01(\x0e2\x18.neo.v1.SessionTransportR\ttransport\x12\x17\n" +
+	"\ain_rate\x18\x04 \x01(\x04R\x06inRate\x12\x19\n" +
+	"\bout_rate\x18\x05 \x01(\x04R\aoutRate\x12\"\n" +
+	"\rvoice_in_rate\x18\x06 \x01(\x04R\vvoiceInRate\x12$\n" +
+	"\x0evoice_out_rate\x18\a \x01(\x04R\fvoiceOutRate\x12\"\n" +
+	"\rshare_in_rate\x18\b \x01(\x04R\vshareInRate\x12$\n" +
+	"\x0eshare_out_rate\x18\t \x01(\x04R\fshareOutRate\x12\x19\n" +
+	"\bin_total\x18\n" +
+	" \x01(\x04R\ainTotal\x12\x1b\n" +
+	"\tout_total\x18\v \x01(\x04R\boutTotal\x12\x18\n" +
+	"\adropped\x18\f \x01(\rR\adropped\x12\x15\n" +
+	"\x06rtt_us\x18\r \x01(\rR\x05rttUs\x12\x1f\n" +
+	"\vonline_secs\x18\x0e \x01(\rR\n" +
+	"onlineSecs\x12\x1d\n" +
+	"\n" +
+	"channel_id\x18\x0f \x01(\rR\tchannelId\"\xce\x03\n" +
+	"\x11ServerStatusShare\x12\x19\n" +
+	"\bshare_id\x18\x01 \x01(\rR\ashareId\x12\x16\n" +
+	"\x06sharer\x18\x02 \x01(\rR\x06sharer\x12\x1f\n" +
+	"\vsharer_name\x18\x03 \x01(\tR\n" +
+	"sharerName\x12\x1d\n" +
+	"\n" +
+	"channel_id\x18\x04 \x01(\rR\tchannelId\x12\x14\n" +
+	"\x05width\x18\x05 \x01(\rR\x05width\x12\x16\n" +
+	"\x06height\x18\x06 \x01(\rR\x06height\x12\x1c\n" +
+	"\tframerate\x18\a \x01(\rR\tframerate\x12\x1b\n" +
+	"\thas_audio\x18\b \x01(\bR\bhasAudio\x12'\n" +
+	"\x0ftemporal_layers\x18\t \x01(\rR\x0etemporalLayers\x126\n" +
+	"\x06layers\x18\n" +
+	" \x03(\v2\x1e.neo.v1.ServerStatusShareLayerR\x06layers\x124\n" +
+	"\aviewers\x18\v \x03(\v2\x1a.neo.v1.ServerStatusViewerR\aviewers\x12+\n" +
+	"\x11keyframe_requests\x18\f \x01(\x04R\x10keyframeRequests\x12\x19\n" +
+	"\bage_secs\x18\r \x01(\rR\aageSecs\"\xb0\x01\n" +
+	"\x16ServerStatusShareLayer\x12\x14\n" +
+	"\x05index\x18\x01 \x01(\rR\x05index\x12\x14\n" +
+	"\x05width\x18\x02 \x01(\rR\x05width\x12\x16\n" +
+	"\x06height\x18\x03 \x01(\rR\x06height\x12\x18\n" +
+	"\abitrate\x18\x04 \x01(\rR\abitrate\x12\x1e\n" +
+	"\n" +
+	"transcoded\x18\x05 \x01(\bR\n" +
+	"transcoded\x12\x18\n" +
+	"\aviewers\x18\x06 \x01(\rR\aviewers\"\xb8\x01\n" +
+	"\x12ServerStatusViewer\x12\x18\n" +
+	"\asession\x18\x01 \x01(\rR\asession\x12\x12\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\x12\x14\n" +
+	"\x05layer\x18\x03 \x01(\x05R\x05layer\x12\x16\n" +
+	"\x06target\x18\x04 \x01(\x05R\x06target\x12!\n" +
+	"\fmax_temporal\x18\x05 \x01(\x05R\vmaxTemporal\x12#\n" +
+	"\restimate_bits\x18\x06 \x01(\x04R\festimateBits\"\xd2\x04\n" +
+	"\x11ServerStatusRelay\x12\x16\n" +
+	"\x06frames\x18\x01 \x01(\x04R\x06frames\x12\x1c\n" +
+	"\tforwarded\x18\x02 \x01(\x04R\tforwarded\x12\x18\n" +
+	"\ainvalid\x18\x03 \x01(\x04R\ainvalid\x12%\n" +
+	"\x0eover_bandwidth\x18\x04 \x01(\x04R\roverBandwidth\x12\x1f\n" +
+	"\vwrong_share\x18\x05 \x01(\x04R\n" +
+	"wrongShare\x12\x1e\n" +
+	"\n" +
+	"superseded\x18\x06 \x01(\x04R\n" +
+	"superseded\x12\x1c\n" +
+	"\tcongested\x18\a \x01(\x04R\tcongested\x12\x1d\n" +
+	"\n" +
+	"steps_down\x18\b \x01(\x04R\tstepsDown\x12\x19\n" +
+	"\bsteps_up\x18\t \x01(\x04R\astepsUp\x12\x1a\n" +
+	"\bswitches\x18\n" +
+	" \x01(\x04R\bswitches\x12)\n" +
+	"\x10transcode_starts\x18\v \x01(\x04R\x0ftranscodeStarts\x12)\n" +
+	"\x10transcode_frames\x18\f \x01(\x04R\x0ftranscodeFrames\x12+\n" +
+	"\x11transcode_invalid\x18\r \x01(\x04R\x10transcodeInvalid\x12\x14\n" +
+	"\x05audio\x18\x0e \x01(\x04R\x05audio\x12'\n" +
+	"\x0faudio_forwarded\x18\x0f \x01(\x04R\x0eaudioForwarded\x12#\n" +
+	"\raudio_dropped\x18\x10 \x01(\x04R\faudioDropped\x12*\n" +
+	"\x11audio_send_errors\x18\x11 \x01(\x04R\x0faudioSendErrors\"\x94\x02\n" +
+	"\rServerProblem\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x129\n" +
+	"\bseverity\x18\x02 \x01(\x0e2\x1d.neo.v1.ServerProblemSeverityR\bseverity\x12\x14\n" +
+	"\x05title\x18\x03 \x01(\tR\x05title\x12\x16\n" +
+	"\x06detail\x18\x04 \x01(\tR\x06detail\x12\x16\n" +
+	"\x06advice\x18\x05 \x01(\tR\x06advice\x12\"\n" +
+	"\rfirst_seen_ms\x18\x06 \x01(\x03R\vfirstSeenMs\x12 \n" +
+	"\flast_seen_ms\x18\a \x01(\x03R\n" +
+	"lastSeenMs\x12\x14\n" +
+	"\x05count\x18\b \x01(\x04R\x05count\x12\x16\n" +
+	"\x06active\x18\t \x01(\bR\x06active\"n\n" +
+	"\rServerLogLine\x12\x17\n" +
+	"\atime_ms\x18\x01 \x01(\x03R\x06timeMs\x12\x14\n" +
+	"\x05level\x18\x02 \x01(\tR\x05level\x12\x18\n" +
+	"\amessage\x18\x03 \x01(\tR\amessage\x12\x14\n" +
+	"\x05attrs\x18\x04 \x01(\tR\x05attrs\"[\n" +
 	"\x0ePluginDataSend\x12\x1c\n" +
 	"\treceivers\x18\x01 \x03(\rR\treceivers\x12\x17\n" +
 	"\adata_id\x18\x02 \x01(\tR\x06dataId\x12\x12\n" +
@@ -7684,7 +9497,12 @@ const file_neo_v1_neo_proto_rawDesc = "" +
 	"\x16REMOVE_REASON_REPLACED\x10\x04\x12\x1a\n" +
 	"\x16REMOVE_REASON_SHUTDOWN\x10\x05\x12\x1f\n" +
 	"\x1bREMOVE_REASON_SLOW_CONSUMER\x10\x06\x12 \n" +
-	"\x1cREMOVE_REASON_PROTOCOL_ERROR\x10\a*\x8d\x01\n" +
+	"\x1cREMOVE_REASON_PROTOCOL_ERROR\x10\a*\xaa\x01\n" +
+	"\x15ServerProblemSeverity\x12'\n" +
+	"#SERVER_PROBLEM_SEVERITY_UNSPECIFIED\x10\x00\x12 \n" +
+	"\x1cSERVER_PROBLEM_SEVERITY_INFO\x10\x01\x12#\n" +
+	"\x1fSERVER_PROBLEM_SEVERITY_WARNING\x10\x02\x12!\n" +
+	"\x1dSERVER_PROBLEM_SEVERITY_ERROR\x10\x03*\x8d\x01\n" +
 	"\x10SessionTransport\x12!\n" +
 	"\x1dSESSION_TRANSPORT_UNSPECIFIED\x10\x00\x12\x1a\n" +
 	"\x16SESSION_TRANSPORT_QUIC\x10\x01\x12\x1b\n" +
@@ -7731,176 +9549,207 @@ func file_neo_v1_neo_proto_rawDescGZIP() []byte {
 	return file_neo_v1_neo_proto_rawDescData
 }
 
-var file_neo_v1_neo_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
-var file_neo_v1_neo_proto_msgTypes = make([]protoimpl.MessageInfo, 72)
+var file_neo_v1_neo_proto_enumTypes = make([]protoimpl.EnumInfo, 7)
+var file_neo_v1_neo_proto_msgTypes = make([]protoimpl.MessageInfo, 85)
 var file_neo_v1_neo_proto_goTypes = []any{
-	(KeyType)(0),                  // 0: neo.v1.KeyType
-	(RejectReason)(0),             // 1: neo.v1.RejectReason
-	(RemoveReason)(0),             // 2: neo.v1.RemoveReason
-	(SessionTransport)(0),         // 3: neo.v1.SessionTransport
-	(Code)(0),                     // 4: neo.v1.Code
-	(BlobPurpose)(0),              // 5: neo.v1.BlobPurpose
-	(*ClientMessage)(nil),         // 6: neo.v1.ClientMessage
-	(*ServerMessage)(nil),         // 7: neo.v1.ServerMessage
-	(*Hello)(nil),                 // 8: neo.v1.Hello
-	(*ServerHello)(nil),           // 9: neo.v1.ServerHello
-	(*Authenticate)(nil),          // 10: neo.v1.Authenticate
-	(*E2EeKey)(nil),               // 11: neo.v1.E2eeKey
-	(*Reject)(nil),                // 12: neo.v1.Reject
-	(*ServerConfig)(nil),          // 13: neo.v1.ServerConfig
-	(*ScreenShareConfig)(nil),     // 14: neo.v1.ScreenShareConfig
-	(*ServerSync)(nil),            // 15: neo.v1.ServerSync
-	(*ChannelState)(nil),          // 16: neo.v1.ChannelState
-	(*ChannelCreate)(nil),         // 17: neo.v1.ChannelCreate
-	(*ChannelUpdate)(nil),         // 18: neo.v1.ChannelUpdate
-	(*ChannelRemove)(nil),         // 19: neo.v1.ChannelRemove
-	(*ChannelRemoved)(nil),        // 20: neo.v1.ChannelRemoved
-	(*UserState)(nil),             // 21: neo.v1.UserState
-	(*ScreenShareInfo)(nil),       // 22: neo.v1.ScreenShareInfo
-	(*ScreenShareLayer)(nil),      // 23: neo.v1.ScreenShareLayer
-	(*UserStateChange)(nil),       // 24: neo.v1.UserStateChange
-	(*UserRemoved)(nil),           // 25: neo.v1.UserRemoved
-	(*TextMessageSend)(nil),       // 26: neo.v1.TextMessageSend
-	(*TextMessage)(nil),           // 27: neo.v1.TextMessage
-	(*VoiceTargetSet)(nil),        // 28: neo.v1.VoiceTargetSet
-	(*PermissionQuery)(nil),       // 29: neo.v1.PermissionQuery
-	(*PermissionInfo)(nil),        // 30: neo.v1.PermissionInfo
-	(*Group)(nil),                 // 31: neo.v1.Group
-	(*AclEntry)(nil),              // 32: neo.v1.AclEntry
-	(*AclGet)(nil),                // 33: neo.v1.AclGet
-	(*AclState)(nil),              // 34: neo.v1.AclState
-	(*AclSet)(nil),                // 35: neo.v1.AclSet
-	(*QueryUsers)(nil),            // 36: neo.v1.QueryUsers
-	(*QueryUsersResult)(nil),      // 37: neo.v1.QueryUsersResult
-	(*ServerConfigSet)(nil),       // 38: neo.v1.ServerConfigSet
-	(*Kick)(nil),                  // 39: neo.v1.Kick
-	(*Ban)(nil),                   // 40: neo.v1.Ban
-	(*BanListGet)(nil),            // 41: neo.v1.BanListGet
-	(*BanListSet)(nil),            // 42: neo.v1.BanListSet
-	(*BanList)(nil),               // 43: neo.v1.BanList
-	(*RegisterUser)(nil),          // 44: neo.v1.RegisterUser
-	(*UserListGet)(nil),           // 45: neo.v1.UserListGet
-	(*UserList)(nil),              // 46: neo.v1.UserList
-	(*UserListUpdate)(nil),        // 47: neo.v1.UserListUpdate
-	(*KeyLinkCreate)(nil),         // 48: neo.v1.KeyLinkCreate
-	(*KeyLinkCode)(nil),           // 49: neo.v1.KeyLinkCode
-	(*KeyList)(nil),               // 50: neo.v1.KeyList
-	(*KeyListResult)(nil),         // 51: neo.v1.KeyListResult
-	(*KeyRemove)(nil),             // 52: neo.v1.KeyRemove
-	(*TokensSet)(nil),             // 53: neo.v1.TokensSet
-	(*Ping)(nil),                  // 54: neo.v1.Ping
-	(*Pong)(nil),                  // 55: neo.v1.Pong
-	(*UserStatsGet)(nil),          // 56: neo.v1.UserStatsGet
-	(*UserStats)(nil),             // 57: neo.v1.UserStats
-	(*PluginDataSend)(nil),        // 58: neo.v1.PluginDataSend
-	(*PluginData)(nil),            // 59: neo.v1.PluginData
-	(*ScreenShareStart)(nil),      // 60: neo.v1.ScreenShareStart
-	(*ScreenShareStarted)(nil),    // 61: neo.v1.ScreenShareStarted
-	(*ScreenShareUpdate)(nil),     // 62: neo.v1.ScreenShareUpdate
-	(*ScreenShareStop)(nil),       // 63: neo.v1.ScreenShareStop
-	(*ScreenShareWatch)(nil),      // 64: neo.v1.ScreenShareWatch
-	(*KeyframeRequest)(nil),       // 65: neo.v1.KeyframeRequest
-	(*E2EeSenderKeys)(nil),        // 66: neo.v1.E2eeSenderKeys
-	(*E2EeSenderKey)(nil),         // 67: neo.v1.E2eeSenderKey
-	(*E2EeKeyRequest)(nil),        // 68: neo.v1.E2eeKeyRequest
-	(*Result)(nil),                // 69: neo.v1.Result
-	(*BlobGet)(nil),               // 70: neo.v1.BlobGet
-	(*BlobHeader)(nil),            // 71: neo.v1.BlobHeader
-	(*BlobPut)(nil),               // 72: neo.v1.BlobPut
-	nil,                           // 73: neo.v1.UserState.ListeningVolumeEntry
-	nil,                           // 74: neo.v1.UserStateChange.ListeningVolumeEntry
-	(*VoiceTargetSet_Target)(nil), // 75: neo.v1.VoiceTargetSet.Target
-	(*UserList_Entry)(nil),        // 76: neo.v1.UserList.Entry
-	(*E2EeSenderKeys_Entry)(nil),  // 77: neo.v1.E2eeSenderKeys.Entry
+	(KeyType)(0),                   // 0: neo.v1.KeyType
+	(RejectReason)(0),              // 1: neo.v1.RejectReason
+	(RemoveReason)(0),              // 2: neo.v1.RemoveReason
+	(ServerProblemSeverity)(0),     // 3: neo.v1.ServerProblemSeverity
+	(SessionTransport)(0),          // 4: neo.v1.SessionTransport
+	(Code)(0),                      // 5: neo.v1.Code
+	(BlobPurpose)(0),               // 6: neo.v1.BlobPurpose
+	(*ClientMessage)(nil),          // 7: neo.v1.ClientMessage
+	(*ServerMessage)(nil),          // 8: neo.v1.ServerMessage
+	(*Hello)(nil),                  // 9: neo.v1.Hello
+	(*ServerHello)(nil),            // 10: neo.v1.ServerHello
+	(*Authenticate)(nil),           // 11: neo.v1.Authenticate
+	(*E2EeKey)(nil),                // 12: neo.v1.E2eeKey
+	(*Reject)(nil),                 // 13: neo.v1.Reject
+	(*ServerConfig)(nil),           // 14: neo.v1.ServerConfig
+	(*ScreenShareConfig)(nil),      // 15: neo.v1.ScreenShareConfig
+	(*ServerSync)(nil),             // 16: neo.v1.ServerSync
+	(*ChannelState)(nil),           // 17: neo.v1.ChannelState
+	(*ChannelCreate)(nil),          // 18: neo.v1.ChannelCreate
+	(*ChannelUpdate)(nil),          // 19: neo.v1.ChannelUpdate
+	(*ChannelRemove)(nil),          // 20: neo.v1.ChannelRemove
+	(*ChannelRemoved)(nil),         // 21: neo.v1.ChannelRemoved
+	(*UserState)(nil),              // 22: neo.v1.UserState
+	(*ScreenShareInfo)(nil),        // 23: neo.v1.ScreenShareInfo
+	(*ScreenShareLayer)(nil),       // 24: neo.v1.ScreenShareLayer
+	(*UserStateChange)(nil),        // 25: neo.v1.UserStateChange
+	(*UserRemoved)(nil),            // 26: neo.v1.UserRemoved
+	(*TextMessageSend)(nil),        // 27: neo.v1.TextMessageSend
+	(*TextMessage)(nil),            // 28: neo.v1.TextMessage
+	(*VoiceTargetSet)(nil),         // 29: neo.v1.VoiceTargetSet
+	(*PermissionQuery)(nil),        // 30: neo.v1.PermissionQuery
+	(*PermissionInfo)(nil),         // 31: neo.v1.PermissionInfo
+	(*Group)(nil),                  // 32: neo.v1.Group
+	(*AclEntry)(nil),               // 33: neo.v1.AclEntry
+	(*AclGet)(nil),                 // 34: neo.v1.AclGet
+	(*AclState)(nil),               // 35: neo.v1.AclState
+	(*AclSet)(nil),                 // 36: neo.v1.AclSet
+	(*QueryUsers)(nil),             // 37: neo.v1.QueryUsers
+	(*QueryUsersResult)(nil),       // 38: neo.v1.QueryUsersResult
+	(*ServerConfigSet)(nil),        // 39: neo.v1.ServerConfigSet
+	(*Kick)(nil),                   // 40: neo.v1.Kick
+	(*Ban)(nil),                    // 41: neo.v1.Ban
+	(*BanListGet)(nil),             // 42: neo.v1.BanListGet
+	(*BanListSet)(nil),             // 43: neo.v1.BanListSet
+	(*BanList)(nil),                // 44: neo.v1.BanList
+	(*RegisterUser)(nil),           // 45: neo.v1.RegisterUser
+	(*UserListGet)(nil),            // 46: neo.v1.UserListGet
+	(*UserList)(nil),               // 47: neo.v1.UserList
+	(*UserListUpdate)(nil),         // 48: neo.v1.UserListUpdate
+	(*KeyLinkCreate)(nil),          // 49: neo.v1.KeyLinkCreate
+	(*KeyLinkCode)(nil),            // 50: neo.v1.KeyLinkCode
+	(*KeyList)(nil),                // 51: neo.v1.KeyList
+	(*KeyListResult)(nil),          // 52: neo.v1.KeyListResult
+	(*KeyRemove)(nil),              // 53: neo.v1.KeyRemove
+	(*TokensSet)(nil),              // 54: neo.v1.TokensSet
+	(*Ping)(nil),                   // 55: neo.v1.Ping
+	(*Pong)(nil),                   // 56: neo.v1.Pong
+	(*UserStatsGet)(nil),           // 57: neo.v1.UserStatsGet
+	(*UserStats)(nil),              // 58: neo.v1.UserStats
+	(*ServerStatusGet)(nil),        // 59: neo.v1.ServerStatusGet
+	(*ServerStatus)(nil),           // 60: neo.v1.ServerStatus
+	(*ServerStatusOverview)(nil),   // 61: neo.v1.ServerStatusOverview
+	(*ServerStatusLoad)(nil),       // 62: neo.v1.ServerStatusLoad
+	(*ServerStatusNetwork)(nil),    // 63: neo.v1.ServerStatusNetwork
+	(*ServerTraffic)(nil),          // 64: neo.v1.ServerTraffic
+	(*ServerStatusSession)(nil),    // 65: neo.v1.ServerStatusSession
+	(*ServerStatusShare)(nil),      // 66: neo.v1.ServerStatusShare
+	(*ServerStatusShareLayer)(nil), // 67: neo.v1.ServerStatusShareLayer
+	(*ServerStatusViewer)(nil),     // 68: neo.v1.ServerStatusViewer
+	(*ServerStatusRelay)(nil),      // 69: neo.v1.ServerStatusRelay
+	(*ServerProblem)(nil),          // 70: neo.v1.ServerProblem
+	(*ServerLogLine)(nil),          // 71: neo.v1.ServerLogLine
+	(*PluginDataSend)(nil),         // 72: neo.v1.PluginDataSend
+	(*PluginData)(nil),             // 73: neo.v1.PluginData
+	(*ScreenShareStart)(nil),       // 74: neo.v1.ScreenShareStart
+	(*ScreenShareStarted)(nil),     // 75: neo.v1.ScreenShareStarted
+	(*ScreenShareUpdate)(nil),      // 76: neo.v1.ScreenShareUpdate
+	(*ScreenShareStop)(nil),        // 77: neo.v1.ScreenShareStop
+	(*ScreenShareWatch)(nil),       // 78: neo.v1.ScreenShareWatch
+	(*KeyframeRequest)(nil),        // 79: neo.v1.KeyframeRequest
+	(*E2EeSenderKeys)(nil),         // 80: neo.v1.E2eeSenderKeys
+	(*E2EeSenderKey)(nil),          // 81: neo.v1.E2eeSenderKey
+	(*E2EeKeyRequest)(nil),         // 82: neo.v1.E2eeKeyRequest
+	(*Result)(nil),                 // 83: neo.v1.Result
+	(*BlobGet)(nil),                // 84: neo.v1.BlobGet
+	(*BlobHeader)(nil),             // 85: neo.v1.BlobHeader
+	(*BlobPut)(nil),                // 86: neo.v1.BlobPut
+	nil,                            // 87: neo.v1.UserState.ListeningVolumeEntry
+	nil,                            // 88: neo.v1.UserStateChange.ListeningVolumeEntry
+	(*VoiceTargetSet_Target)(nil),  // 89: neo.v1.VoiceTargetSet.Target
+	(*UserList_Entry)(nil),         // 90: neo.v1.UserList.Entry
+	(*E2EeSenderKeys_Entry)(nil),   // 91: neo.v1.E2eeSenderKeys.Entry
 }
 var file_neo_v1_neo_proto_depIdxs = []int32{
-	8,  // 0: neo.v1.ClientMessage.hello:type_name -> neo.v1.Hello
-	10, // 1: neo.v1.ClientMessage.authenticate:type_name -> neo.v1.Authenticate
-	54, // 2: neo.v1.ClientMessage.ping:type_name -> neo.v1.Ping
-	53, // 3: neo.v1.ClientMessage.tokens:type_name -> neo.v1.TokensSet
-	24, // 4: neo.v1.ClientMessage.user_state:type_name -> neo.v1.UserStateChange
-	17, // 5: neo.v1.ClientMessage.channel_create:type_name -> neo.v1.ChannelCreate
-	18, // 6: neo.v1.ClientMessage.channel_update:type_name -> neo.v1.ChannelUpdate
-	19, // 7: neo.v1.ClientMessage.channel_remove:type_name -> neo.v1.ChannelRemove
-	26, // 8: neo.v1.ClientMessage.text:type_name -> neo.v1.TextMessageSend
-	28, // 9: neo.v1.ClientMessage.voice_target:type_name -> neo.v1.VoiceTargetSet
-	29, // 10: neo.v1.ClientMessage.permission_query:type_name -> neo.v1.PermissionQuery
-	33, // 11: neo.v1.ClientMessage.acl_get:type_name -> neo.v1.AclGet
-	35, // 12: neo.v1.ClientMessage.acl_set:type_name -> neo.v1.AclSet
-	36, // 13: neo.v1.ClientMessage.query_users:type_name -> neo.v1.QueryUsers
-	39, // 14: neo.v1.ClientMessage.kick:type_name -> neo.v1.Kick
-	41, // 15: neo.v1.ClientMessage.ban_list_get:type_name -> neo.v1.BanListGet
-	42, // 16: neo.v1.ClientMessage.ban_list_set:type_name -> neo.v1.BanListSet
-	44, // 17: neo.v1.ClientMessage.register:type_name -> neo.v1.RegisterUser
-	45, // 18: neo.v1.ClientMessage.user_list_get:type_name -> neo.v1.UserListGet
-	47, // 19: neo.v1.ClientMessage.user_list_update:type_name -> neo.v1.UserListUpdate
-	48, // 20: neo.v1.ClientMessage.key_link_create:type_name -> neo.v1.KeyLinkCreate
-	50, // 21: neo.v1.ClientMessage.key_list:type_name -> neo.v1.KeyList
-	52, // 22: neo.v1.ClientMessage.key_remove:type_name -> neo.v1.KeyRemove
-	38, // 23: neo.v1.ClientMessage.server_config_set:type_name -> neo.v1.ServerConfigSet
-	56, // 24: neo.v1.ClientMessage.user_stats_get:type_name -> neo.v1.UserStatsGet
-	58, // 25: neo.v1.ClientMessage.plugin_data:type_name -> neo.v1.PluginDataSend
-	60, // 26: neo.v1.ClientMessage.screen_share_start:type_name -> neo.v1.ScreenShareStart
-	62, // 27: neo.v1.ClientMessage.screen_share_update:type_name -> neo.v1.ScreenShareUpdate
-	63, // 28: neo.v1.ClientMessage.screen_share_stop:type_name -> neo.v1.ScreenShareStop
-	64, // 29: neo.v1.ClientMessage.screen_share_watch:type_name -> neo.v1.ScreenShareWatch
-	66, // 30: neo.v1.ClientMessage.sender_keys:type_name -> neo.v1.E2eeSenderKeys
-	68, // 31: neo.v1.ClientMessage.key_request:type_name -> neo.v1.E2eeKeyRequest
-	9,  // 32: neo.v1.ServerMessage.server_hello:type_name -> neo.v1.ServerHello
-	12, // 33: neo.v1.ServerMessage.reject:type_name -> neo.v1.Reject
-	13, // 34: neo.v1.ServerMessage.server_config:type_name -> neo.v1.ServerConfig
-	15, // 35: neo.v1.ServerMessage.server_sync:type_name -> neo.v1.ServerSync
-	55, // 36: neo.v1.ServerMessage.pong:type_name -> neo.v1.Pong
-	69, // 37: neo.v1.ServerMessage.result:type_name -> neo.v1.Result
-	16, // 38: neo.v1.ServerMessage.channel_state:type_name -> neo.v1.ChannelState
-	20, // 39: neo.v1.ServerMessage.channel_removed:type_name -> neo.v1.ChannelRemoved
-	21, // 40: neo.v1.ServerMessage.user_state:type_name -> neo.v1.UserState
-	25, // 41: neo.v1.ServerMessage.user_removed:type_name -> neo.v1.UserRemoved
-	27, // 42: neo.v1.ServerMessage.text:type_name -> neo.v1.TextMessage
-	30, // 43: neo.v1.ServerMessage.permission:type_name -> neo.v1.PermissionInfo
-	34, // 44: neo.v1.ServerMessage.acl:type_name -> neo.v1.AclState
-	37, // 45: neo.v1.ServerMessage.query_users:type_name -> neo.v1.QueryUsersResult
-	43, // 46: neo.v1.ServerMessage.ban_list:type_name -> neo.v1.BanList
-	46, // 47: neo.v1.ServerMessage.user_list:type_name -> neo.v1.UserList
-	49, // 48: neo.v1.ServerMessage.key_link_code:type_name -> neo.v1.KeyLinkCode
-	51, // 49: neo.v1.ServerMessage.keys:type_name -> neo.v1.KeyListResult
-	57, // 50: neo.v1.ServerMessage.user_stats:type_name -> neo.v1.UserStats
-	59, // 51: neo.v1.ServerMessage.plugin_data:type_name -> neo.v1.PluginData
-	61, // 52: neo.v1.ServerMessage.screen_share_started:type_name -> neo.v1.ScreenShareStarted
-	65, // 53: neo.v1.ServerMessage.keyframe_request:type_name -> neo.v1.KeyframeRequest
-	67, // 54: neo.v1.ServerMessage.sender_key:type_name -> neo.v1.E2eeSenderKey
-	68, // 55: neo.v1.ServerMessage.key_request:type_name -> neo.v1.E2eeKeyRequest
-	0,  // 56: neo.v1.Authenticate.key_type:type_name -> neo.v1.KeyType
-	11, // 57: neo.v1.Authenticate.e2ee_key:type_name -> neo.v1.E2eeKey
-	1,  // 58: neo.v1.Reject.reason:type_name -> neo.v1.RejectReason
-	14, // 59: neo.v1.ServerConfig.screen_share:type_name -> neo.v1.ScreenShareConfig
-	73, // 60: neo.v1.UserState.listening_volume:type_name -> neo.v1.UserState.ListeningVolumeEntry
-	22, // 61: neo.v1.UserState.screen_share:type_name -> neo.v1.ScreenShareInfo
-	11, // 62: neo.v1.UserState.e2ee_key:type_name -> neo.v1.E2eeKey
-	23, // 63: neo.v1.ScreenShareInfo.layers:type_name -> neo.v1.ScreenShareLayer
-	74, // 64: neo.v1.UserStateChange.listening_volume:type_name -> neo.v1.UserStateChange.ListeningVolumeEntry
-	2,  // 65: neo.v1.UserRemoved.reason:type_name -> neo.v1.RemoveReason
-	75, // 66: neo.v1.VoiceTargetSet.targets:type_name -> neo.v1.VoiceTargetSet.Target
-	31, // 67: neo.v1.AclState.groups:type_name -> neo.v1.Group
-	32, // 68: neo.v1.AclState.acls:type_name -> neo.v1.AclEntry
-	31, // 69: neo.v1.AclSet.groups:type_name -> neo.v1.Group
-	32, // 70: neo.v1.AclSet.acls:type_name -> neo.v1.AclEntry
-	40, // 71: neo.v1.BanListSet.bans:type_name -> neo.v1.Ban
-	40, // 72: neo.v1.BanList.bans:type_name -> neo.v1.Ban
-	76, // 73: neo.v1.UserList.users:type_name -> neo.v1.UserList.Entry
-	54, // 74: neo.v1.UserStats.from_client:type_name -> neo.v1.Ping
-	55, // 75: neo.v1.UserStats.from_server:type_name -> neo.v1.Pong
-	3,  // 76: neo.v1.UserStats.transport:type_name -> neo.v1.SessionTransport
-	23, // 77: neo.v1.ScreenShareStart.layers:type_name -> neo.v1.ScreenShareLayer
-	77, // 78: neo.v1.E2eeSenderKeys.entries:type_name -> neo.v1.E2eeSenderKeys.Entry
-	4,  // 79: neo.v1.Result.code:type_name -> neo.v1.Code
-	4,  // 80: neo.v1.BlobHeader.code:type_name -> neo.v1.Code
-	5,  // 81: neo.v1.BlobPut.purpose:type_name -> neo.v1.BlobPurpose
-	82, // [82:82] is the sub-list for method output_type
-	82, // [82:82] is the sub-list for method input_type
-	82, // [82:82] is the sub-list for extension type_name
-	82, // [82:82] is the sub-list for extension extendee
-	0,  // [0:82] is the sub-list for field type_name
+	9,  // 0: neo.v1.ClientMessage.hello:type_name -> neo.v1.Hello
+	11, // 1: neo.v1.ClientMessage.authenticate:type_name -> neo.v1.Authenticate
+	55, // 2: neo.v1.ClientMessage.ping:type_name -> neo.v1.Ping
+	54, // 3: neo.v1.ClientMessage.tokens:type_name -> neo.v1.TokensSet
+	25, // 4: neo.v1.ClientMessage.user_state:type_name -> neo.v1.UserStateChange
+	18, // 5: neo.v1.ClientMessage.channel_create:type_name -> neo.v1.ChannelCreate
+	19, // 6: neo.v1.ClientMessage.channel_update:type_name -> neo.v1.ChannelUpdate
+	20, // 7: neo.v1.ClientMessage.channel_remove:type_name -> neo.v1.ChannelRemove
+	27, // 8: neo.v1.ClientMessage.text:type_name -> neo.v1.TextMessageSend
+	29, // 9: neo.v1.ClientMessage.voice_target:type_name -> neo.v1.VoiceTargetSet
+	30, // 10: neo.v1.ClientMessage.permission_query:type_name -> neo.v1.PermissionQuery
+	34, // 11: neo.v1.ClientMessage.acl_get:type_name -> neo.v1.AclGet
+	36, // 12: neo.v1.ClientMessage.acl_set:type_name -> neo.v1.AclSet
+	37, // 13: neo.v1.ClientMessage.query_users:type_name -> neo.v1.QueryUsers
+	40, // 14: neo.v1.ClientMessage.kick:type_name -> neo.v1.Kick
+	42, // 15: neo.v1.ClientMessage.ban_list_get:type_name -> neo.v1.BanListGet
+	43, // 16: neo.v1.ClientMessage.ban_list_set:type_name -> neo.v1.BanListSet
+	45, // 17: neo.v1.ClientMessage.register:type_name -> neo.v1.RegisterUser
+	46, // 18: neo.v1.ClientMessage.user_list_get:type_name -> neo.v1.UserListGet
+	48, // 19: neo.v1.ClientMessage.user_list_update:type_name -> neo.v1.UserListUpdate
+	49, // 20: neo.v1.ClientMessage.key_link_create:type_name -> neo.v1.KeyLinkCreate
+	51, // 21: neo.v1.ClientMessage.key_list:type_name -> neo.v1.KeyList
+	53, // 22: neo.v1.ClientMessage.key_remove:type_name -> neo.v1.KeyRemove
+	39, // 23: neo.v1.ClientMessage.server_config_set:type_name -> neo.v1.ServerConfigSet
+	59, // 24: neo.v1.ClientMessage.server_status_get:type_name -> neo.v1.ServerStatusGet
+	57, // 25: neo.v1.ClientMessage.user_stats_get:type_name -> neo.v1.UserStatsGet
+	72, // 26: neo.v1.ClientMessage.plugin_data:type_name -> neo.v1.PluginDataSend
+	74, // 27: neo.v1.ClientMessage.screen_share_start:type_name -> neo.v1.ScreenShareStart
+	76, // 28: neo.v1.ClientMessage.screen_share_update:type_name -> neo.v1.ScreenShareUpdate
+	77, // 29: neo.v1.ClientMessage.screen_share_stop:type_name -> neo.v1.ScreenShareStop
+	78, // 30: neo.v1.ClientMessage.screen_share_watch:type_name -> neo.v1.ScreenShareWatch
+	80, // 31: neo.v1.ClientMessage.sender_keys:type_name -> neo.v1.E2eeSenderKeys
+	82, // 32: neo.v1.ClientMessage.key_request:type_name -> neo.v1.E2eeKeyRequest
+	10, // 33: neo.v1.ServerMessage.server_hello:type_name -> neo.v1.ServerHello
+	13, // 34: neo.v1.ServerMessage.reject:type_name -> neo.v1.Reject
+	14, // 35: neo.v1.ServerMessage.server_config:type_name -> neo.v1.ServerConfig
+	16, // 36: neo.v1.ServerMessage.server_sync:type_name -> neo.v1.ServerSync
+	56, // 37: neo.v1.ServerMessage.pong:type_name -> neo.v1.Pong
+	83, // 38: neo.v1.ServerMessage.result:type_name -> neo.v1.Result
+	17, // 39: neo.v1.ServerMessage.channel_state:type_name -> neo.v1.ChannelState
+	21, // 40: neo.v1.ServerMessage.channel_removed:type_name -> neo.v1.ChannelRemoved
+	22, // 41: neo.v1.ServerMessage.user_state:type_name -> neo.v1.UserState
+	26, // 42: neo.v1.ServerMessage.user_removed:type_name -> neo.v1.UserRemoved
+	28, // 43: neo.v1.ServerMessage.text:type_name -> neo.v1.TextMessage
+	31, // 44: neo.v1.ServerMessage.permission:type_name -> neo.v1.PermissionInfo
+	35, // 45: neo.v1.ServerMessage.acl:type_name -> neo.v1.AclState
+	38, // 46: neo.v1.ServerMessage.query_users:type_name -> neo.v1.QueryUsersResult
+	44, // 47: neo.v1.ServerMessage.ban_list:type_name -> neo.v1.BanList
+	47, // 48: neo.v1.ServerMessage.user_list:type_name -> neo.v1.UserList
+	50, // 49: neo.v1.ServerMessage.key_link_code:type_name -> neo.v1.KeyLinkCode
+	52, // 50: neo.v1.ServerMessage.keys:type_name -> neo.v1.KeyListResult
+	60, // 51: neo.v1.ServerMessage.server_status:type_name -> neo.v1.ServerStatus
+	58, // 52: neo.v1.ServerMessage.user_stats:type_name -> neo.v1.UserStats
+	73, // 53: neo.v1.ServerMessage.plugin_data:type_name -> neo.v1.PluginData
+	75, // 54: neo.v1.ServerMessage.screen_share_started:type_name -> neo.v1.ScreenShareStarted
+	79, // 55: neo.v1.ServerMessage.keyframe_request:type_name -> neo.v1.KeyframeRequest
+	81, // 56: neo.v1.ServerMessage.sender_key:type_name -> neo.v1.E2eeSenderKey
+	82, // 57: neo.v1.ServerMessage.key_request:type_name -> neo.v1.E2eeKeyRequest
+	0,  // 58: neo.v1.Authenticate.key_type:type_name -> neo.v1.KeyType
+	12, // 59: neo.v1.Authenticate.e2ee_key:type_name -> neo.v1.E2eeKey
+	1,  // 60: neo.v1.Reject.reason:type_name -> neo.v1.RejectReason
+	15, // 61: neo.v1.ServerConfig.screen_share:type_name -> neo.v1.ScreenShareConfig
+	87, // 62: neo.v1.UserState.listening_volume:type_name -> neo.v1.UserState.ListeningVolumeEntry
+	23, // 63: neo.v1.UserState.screen_share:type_name -> neo.v1.ScreenShareInfo
+	12, // 64: neo.v1.UserState.e2ee_key:type_name -> neo.v1.E2eeKey
+	24, // 65: neo.v1.ScreenShareInfo.layers:type_name -> neo.v1.ScreenShareLayer
+	88, // 66: neo.v1.UserStateChange.listening_volume:type_name -> neo.v1.UserStateChange.ListeningVolumeEntry
+	2,  // 67: neo.v1.UserRemoved.reason:type_name -> neo.v1.RemoveReason
+	89, // 68: neo.v1.VoiceTargetSet.targets:type_name -> neo.v1.VoiceTargetSet.Target
+	32, // 69: neo.v1.AclState.groups:type_name -> neo.v1.Group
+	33, // 70: neo.v1.AclState.acls:type_name -> neo.v1.AclEntry
+	32, // 71: neo.v1.AclSet.groups:type_name -> neo.v1.Group
+	33, // 72: neo.v1.AclSet.acls:type_name -> neo.v1.AclEntry
+	41, // 73: neo.v1.BanListSet.bans:type_name -> neo.v1.Ban
+	41, // 74: neo.v1.BanList.bans:type_name -> neo.v1.Ban
+	90, // 75: neo.v1.UserList.users:type_name -> neo.v1.UserList.Entry
+	55, // 76: neo.v1.UserStats.from_client:type_name -> neo.v1.Ping
+	56, // 77: neo.v1.UserStats.from_server:type_name -> neo.v1.Pong
+	4,  // 78: neo.v1.UserStats.transport:type_name -> neo.v1.SessionTransport
+	61, // 79: neo.v1.ServerStatus.overview:type_name -> neo.v1.ServerStatusOverview
+	62, // 80: neo.v1.ServerStatus.load:type_name -> neo.v1.ServerStatusLoad
+	63, // 81: neo.v1.ServerStatus.network:type_name -> neo.v1.ServerStatusNetwork
+	66, // 82: neo.v1.ServerStatus.shares:type_name -> neo.v1.ServerStatusShare
+	69, // 83: neo.v1.ServerStatus.relay:type_name -> neo.v1.ServerStatusRelay
+	70, // 84: neo.v1.ServerStatus.problems:type_name -> neo.v1.ServerProblem
+	71, // 85: neo.v1.ServerStatus.log:type_name -> neo.v1.ServerLogLine
+	64, // 86: neo.v1.ServerStatusNetwork.total:type_name -> neo.v1.ServerTraffic
+	64, // 87: neo.v1.ServerStatusNetwork.kinds:type_name -> neo.v1.ServerTraffic
+	64, // 88: neo.v1.ServerStatusNetwork.carriers:type_name -> neo.v1.ServerTraffic
+	65, // 89: neo.v1.ServerStatusNetwork.sessions:type_name -> neo.v1.ServerStatusSession
+	4,  // 90: neo.v1.ServerStatusSession.transport:type_name -> neo.v1.SessionTransport
+	67, // 91: neo.v1.ServerStatusShare.layers:type_name -> neo.v1.ServerStatusShareLayer
+	68, // 92: neo.v1.ServerStatusShare.viewers:type_name -> neo.v1.ServerStatusViewer
+	3,  // 93: neo.v1.ServerProblem.severity:type_name -> neo.v1.ServerProblemSeverity
+	24, // 94: neo.v1.ScreenShareStart.layers:type_name -> neo.v1.ScreenShareLayer
+	91, // 95: neo.v1.E2eeSenderKeys.entries:type_name -> neo.v1.E2eeSenderKeys.Entry
+	5,  // 96: neo.v1.Result.code:type_name -> neo.v1.Code
+	5,  // 97: neo.v1.BlobHeader.code:type_name -> neo.v1.Code
+	6,  // 98: neo.v1.BlobPut.purpose:type_name -> neo.v1.BlobPurpose
+	99, // [99:99] is the sub-list for method output_type
+	99, // [99:99] is the sub-list for method input_type
+	99, // [99:99] is the sub-list for extension type_name
+	99, // [99:99] is the sub-list for extension extendee
+	0,  // [0:99] is the sub-list for field type_name
 }
 
 func init() { file_neo_v1_neo_proto_init() }
@@ -7933,6 +9782,7 @@ func file_neo_v1_neo_proto_init() {
 		(*ClientMessage_KeyList)(nil),
 		(*ClientMessage_KeyRemove)(nil),
 		(*ClientMessage_ServerConfigSet)(nil),
+		(*ClientMessage_ServerStatusGet)(nil),
 		(*ClientMessage_UserStatsGet)(nil),
 		(*ClientMessage_PluginData)(nil),
 		(*ClientMessage_ScreenShareStart)(nil),
@@ -7961,6 +9811,7 @@ func file_neo_v1_neo_proto_init() {
 		(*ServerMessage_UserList)(nil),
 		(*ServerMessage_KeyLinkCode)(nil),
 		(*ServerMessage_Keys)(nil),
+		(*ServerMessage_ServerStatus)(nil),
 		(*ServerMessage_UserStats)(nil),
 		(*ServerMessage_PluginData)(nil),
 		(*ServerMessage_ScreenShareStarted)(nil),
@@ -7977,14 +9828,14 @@ func file_neo_v1_neo_proto_init() {
 	file_neo_v1_neo_proto_msgTypes[32].OneofWrappers = []any{}
 	file_neo_v1_neo_proto_msgTypes[41].OneofWrappers = []any{}
 	file_neo_v1_neo_proto_msgTypes[44].OneofWrappers = []any{}
-	file_neo_v1_neo_proto_msgTypes[69].OneofWrappers = []any{}
+	file_neo_v1_neo_proto_msgTypes[82].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_neo_v1_neo_proto_rawDesc), len(file_neo_v1_neo_proto_rawDesc)),
-			NumEnums:      6,
-			NumMessages:   72,
+			NumEnums:      7,
+			NumMessages:   85,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

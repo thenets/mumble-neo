@@ -2,7 +2,8 @@
 // while the channel pane is folded), the Server menu (the server's dialogs as
 // far as your permissions go, your identity, comment and avatar, Disconnect),
 // the Whisper menu and Settings (an admin finds Administration there; sharing
-// lives in the voice dock). Below 860px the items go icon-only; their names stay for screen readers (.conv-lbl). The phone
+// lives in the voice dock), then, for an admin, Server status (the live
+// "task manager" window, ServerStatusDialog). Below 860px the items go icon-only; their names stay for screen readers (.conv-lbl). The phone
 // layout puts the same menus (useServerMenu, useWhisperMenu) and Settings at
 // the foot of its channels drawer.
 //
@@ -13,7 +14,7 @@
 // "Your channel" again. "Whisper to <user>" latches a target for the user
 // picked in the roster, creating it (named after them, no key) the first time.
 
-import type { Ref } from 'react'
+import { useEffect, type Ref } from 'react'
 import { ROOT_CHANNEL, type SessionId } from '../contracts/domain'
 import { keyLabel } from '../input/hotkeys'
 import { appStore, useApp } from '../state/app'
@@ -21,6 +22,7 @@ import type { MenuItem } from '../state/contextMenu'
 import { openDialog } from '../state/dialogs'
 import { useEngine } from '../state/engine'
 import { leave } from '../state/joinMemory'
+import { isAdmin } from '../state/role'
 import { setUi, useUi } from '../state/ui'
 import { setSetting, settingsStore, type VoiceTargetBinding } from '../settings/store'
 import { useSetting } from '../settings/useSettings'
@@ -90,6 +92,7 @@ export function CommandBar({
   const engine = useEngine()
   const serverMenu = useServerMenu()
   const { items: whisperMenu, latched } = useWhisperMenu()
+  const showStatus = useServerStatusButton()
 
   return (
     <nav className="v-cmdbar conv-cmdbar" aria-label="Commands">
@@ -156,6 +159,21 @@ export function CommandBar({
           Settings
         </span>
       </button>
+      {showStatus ? (
+        <button
+          className="v-cmd conv-cmd"
+          type="button"
+          aria-label="Server status"
+          title="Server status"
+          data-server-status-button=""
+          onClick={() => openDialog({ kind: 'serverStatus' })}
+        >
+          <Glyph name="pulse" />
+          <span className="conv-lbl" aria-hidden="true">
+            Status
+          </span>
+        </button>
+      ) : null}
       <span className="v-cmdbar__spacer" />
       {onRestore ? (
         <button className="v-cmd conv-cmd" type="button" data-window-restore aria-label="Restore window" title="Restore window" onClick={onRestore}>
@@ -164,6 +182,21 @@ export function CommandBar({
       ) : null}
     </nav>
   )
+}
+
+/**
+ * Whether to show the Server status button (admins only: Write in root).
+ * Root permissions may not be known yet when the bar mounts, so ask for them
+ * once connected rather than waiting for the Server menu to be opened.
+ */
+export function useServerStatusButton(): boolean {
+  const engine = useEngine()
+  const connected = useApp((s) => s.status.phase === 'connected' && s.session !== null)
+  const rootKnown = useApp((s) => s.permissions.has(ROOT_CHANNEL))
+  useEffect(() => {
+    if (connected && !rootKnown) ensurePermissions(engine, ROOT_CHANNEL)
+  }, [engine, connected, rootKnown])
+  return useApp(isAdmin) && connected
 }
 
 /** The Server menu: the server's dialogs as far as your permissions go, your identity, comment and avatar, Disconnect. */

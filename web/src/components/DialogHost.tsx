@@ -20,6 +20,7 @@ import { IdentityDialog } from './dialogs/IdentityDialog'
 import { KickBanDialog } from './dialogs/KickBanDialog'
 import { RegisteredUsersDialog } from './dialogs/RegisteredUsersDialog'
 import { ServerInfoDialog } from './dialogs/ServerInfoDialog'
+import { ServerStatusDialog } from './dialogs/ServerStatusDialog'
 import { UserInfoDialog } from './dialogs/UserInfoDialog'
 import { VoiceTargetsEditorDialog } from './dialogs/VoiceTargetsEditorDialog'
 
@@ -60,6 +61,8 @@ export function DialogHost(props: DialogHostProps = {}) {
       return <IdentityDialog key={key} onClose={onClose} />
     case 'encryption':
       return <EncryptionDialog key={key} onClose={onClose} />
+    case 'serverStatus':
+      return <ServerStatusDialog key={key} onClose={onClose} />
     default: {
       const never: never = d
       void never

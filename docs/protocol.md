@@ -156,6 +156,7 @@ a `ServerMessage{req, state_version, oneof msg}`.
   | `KeyLinkCreate` | `KeyLinkCode` |
   | `KeyList` | `KeyListResult` |
   | `UserStatsGet` | `UserStats` |
+  | `ServerStatusGet` | `ServerStatus` |
 
 - Every other request answers `Result{code}` (`CODE_OK` on success).
   `ChannelCreate`'s OK carries `channel_id`, `RegisterUser`'s carries `session`.
@@ -172,6 +173,9 @@ a `ServerMessage{req, state_version, oneof msg}`.
   value, an unknown name in `reset_fields`, or a field both set and reset
   is `CODE_INVALID_ARGUMENT`, with a `message` that starts with the
   field's name; nothing is applied then.
+- `ServerStatusGet` (server status, §4) needs Write in the root channel
+  (`CODE_PERMISSION_DENIED` otherwise; a bridged session is refused) and
+  is rate limited to 2/s with a burst of 5 (`CODE_RATE_LIMITED`).
 - State changes caused by a request arrive as ordinary deltas (with
   `req = 0`), to every affected client including the requester, typically
   **before** the `Result`.
@@ -337,6 +341,56 @@ The new values hold at once, for every session:
   text message; the tokens it holds stay, capped at the new burst.
 - `server_name`, `max_users`: also `/api/v1/info`.
 - `welcome_text`: in the `ServerSync` of every later join.
+
+### Server status
+
+An admin (Write in root) reads the server's health with `ServerStatusGet`,
+replied to with `ServerStatus`: what the web client's **Server status**
+window (a "task manager") shows. The server samples once a second into
+ring buffers, so asking more often than that returns the same numbers; the
+client asks every 1–2 s while its window is open and not at all otherwise.
+
+- `overview`: users / `max_users`, channels, live shares and their viewers,
+  transcoders running and the cap (`-video-transcode-max`, 0 when
+  transcoding is off), sessions by transport (QUIC, WebSocket relay,
+  classic bridge).
+- `load`: process CPU over the last second as a percent of all cores (-1
+  where the platform does not report it), the load averages (-1 off
+  Linux), Go heap, memory the runtime holds, resident set and system
+  memory (0 when unknown), goroutines, GC cycles and pauses, the state
+  actor's inbox, the data directory's disk space, and one-minute histories
+  of CPU, heap and goroutines.
+- `network`: payload bytes per second in and out (what the server reads
+  and writes on the session's streams and datagrams; QUIC, TLS and IP
+  overhead not included), in total, by kind (`voice`, `share-video`,
+  `share-audio`, `control`, `blobs`) and by carrier (`datagrams`,
+  `streams`), each with totals and a one-minute history; the busiest
+  sessions (at most 200) with their rates, voice and share rates, frames
+  that could not be sent, RTT, channel and transport; and
+  `-uplink-bandwidth` when set.
+- `shares`: each live share with its layers (and how many viewers each
+  feeds), its viewers' current layer, target, temporal layer and
+  bandwidth estimate, and the keyframe requests the relay asked for;
+  `relay`: the relay's cumulative counters (§9).
+- `problems`: what the server's probes found, active ones first: a stable
+  `id`, a severity (info, warning, error), a title, what is happening now,
+  what to do about it, first and last seen, a count and whether it still
+  holds (resolved ones are kept for 30 minutes). The probes cover CPU,
+  system load, memory use and steady memory or goroutine growth, outgoing
+  traffic against `-uplink-bandwidth`, rate-limited requests, voice over
+  `max_bandwidth` or dropped on the way out, clients on the WebSocket
+  relay, TLS certificates expiring or self-signed, disk space, the
+  database (a periodic read, logged store errors, SQLite busy/locked),
+  screen shares (streams reset over bandwidth or congested, invalid video,
+  viewers stepping down, transcoder failures, the transcoder cap,
+  transcoding off for want of ffmpeg), failed logins, banned clients
+  retrying, slow consumers removed, the system clock jumping, the state
+  actor falling behind, and errors or warnings in the log.
+- `log`: the last 100 WARN and ERROR lines the server logged (time, level,
+  message, attributes), with the counts since start.
+
+A client that does not know a field ignores it; new probes and kinds may
+appear without a protocol change.
 
 ## 5. Voice datagrams
 

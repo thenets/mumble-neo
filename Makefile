@@ -31,6 +31,8 @@ AVATAR_UI_PORT ?= 5327
 THEME_UI_PORT ?= 5333
 # Vite's port for `make transfers-ui`.
 TRANSFERS_UI_PORT ?= 5335
+# Vite's port for `make status-ui`.
+STATUS_UI_PORT ?= 5337
 
 # Container image. CI overrides TAGS, VERSION and PLATFORMS; see
 # .forgejo/workflows/ci.yaml.
@@ -57,7 +59,7 @@ MUMBLE_PB_PKG := github.com/mumble-neo/server/internal/mumble/mumblepb
 .PHONY: help tools proto proto-check web web-dev web-test server run dev \
 	test test-race integration integration-race \
 	e2e e2e-real e2e-default e2e-e2ee e2e-speaker e2e-speaker-one test-join test-settings \
-	test-status test-unsupported e2e-reconnect e2e-admin e2e-admin-settings e2e-cert e2e-relay e2e-update e2e-all e2e-mumble \
+	test-status test-unsupported e2e-reconnect e2e-admin e2e-admin-settings e2e-server-status e2e-cert e2e-relay e2e-update e2e-all e2e-mumble \
 	audio-lab dialogs-lab vista-lab image image-test publish clean
 
 help: ## List the targets
@@ -193,6 +195,9 @@ e2e-reconnect: ## The server freezes and restarts mid-call; voice comes back wit
 e2e-admin: ## Bootstrap admin: create a channel, ACL, kick, ban, unban through the dialogs
 	E2E_TARGET=admin-e2e.mjs ./web/integration/run.sh
 
+e2e-server-status: ## Server status window: an admin sees live numbers from the real server, a guest has no button
+	E2E_TARGET=server-status-e2e.mjs ./web/integration/run.sh
+
 e2e-admin-settings: ## Settings > Administration: admins only; channels, groups, admin rights, bans, server settings (E2E_SHOTS=dir for screenshots)
 	E2E_TARGET=admin-settings-e2e.mjs ./web/integration/run.sh
 
@@ -246,7 +251,7 @@ test-status: ## The connection line under your name tells the truth
 test-unsupported: ## Browsers without WebTransport and WebSocket / an Opus encoder are told so
 	E2E_TARGET=../unsupported-test.mjs ./web/integration/run.sh
 
-E2E_ALL := ../e2e.mjs voice-e2e.mjs default-voice-e2e.mjs reconnect-e2e.mjs admin-e2e.mjs admin-settings-e2e.mjs cert-e2e.mjs \
+E2E_ALL := ../e2e.mjs voice-e2e.mjs default-voice-e2e.mjs reconnect-e2e.mjs admin-e2e.mjs admin-settings-e2e.mjs server-status-e2e.mjs cert-e2e.mjs \
 	../join-test.mjs ../settings-test.mjs ../status-test.mjs ../unsupported-test.mjs \
 	avatar-e2e.mjs screenshare-e2e.mjs relay-e2e.mjs update-e2e.mjs e2ee-e2e.mjs
 
@@ -356,3 +361,10 @@ transfers-ui: web/node_modules ## Chat picture transfers and the mic bar against
 		trap 'kill $$vite 2>/dev/null' EXIT; \
 		for i in $$(seq 100); do curl -sf -o /dev/null http://127.0.0.1:$(TRANSFERS_UI_PORT)/ && break; sleep 0.2; done; \
 		LAB_URL=http://127.0.0.1:$(TRANSFERS_UI_PORT)/ SHOTS="$${SHOTS:-$$(mktemp -d)}" node transfers-test.mjs; }
+
+.PHONY: status-ui
+status-ui: web/node_modules ## Server status window (admin task manager) against the fake engine: button right of Settings, live tabs, sorting, problems, polling stops, denied, phone, both themes
+	@cd web && { ./node_modules/.bin/vite --host 0.0.0.0 --port $(STATUS_UI_PORT) --strictPort >/dev/null 2>&1 & vite=$$!; \
+		trap 'kill $$vite 2>/dev/null' EXIT; \
+		for i in $$(seq 100); do curl -sf -o /dev/null http://127.0.0.1:$(STATUS_UI_PORT)/ && break; sleep 0.2; done; \
+		LAB_URL=http://127.0.0.1:$(STATUS_UI_PORT)/ SHOTS="$${SHOTS:-$$(mktemp -d)}" node status-ui-test.mjs; }

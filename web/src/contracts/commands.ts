@@ -16,6 +16,7 @@ import type {
   Group,
   KeyLinkCode,
   RegisteredUser,
+  ServerStatus,
   SessionId,
   UserId,
   UserStats,
@@ -273,6 +274,15 @@ export interface ServerConfigSetCommand {
   reset?: ServerConfigField[]
 }
 
+/**
+ * The server's live status, the admin "task manager" (Write in root, else
+ * 'permission-denied'). Rate limited on the server (2/s, burst 5); it samples
+ * once a second, so asking more often returns the same numbers.
+ */
+export interface ServerStatusGetCommand {
+  type: 'serverStatusGet'
+}
+
 export type ClientCommand =
   | UserStateCommand
   | ChannelCreateCommand
@@ -301,6 +311,7 @@ export type ClientCommand =
   | ScreenShareStopCommand
   | ScreenShareWatchCommand
   | ServerConfigSetCommand
+  | ServerStatusGetCommand
 
 export type CommandType = ClientCommand['type']
 
@@ -333,6 +344,7 @@ export const COMMAND_TYPES = [
   'screenShareStop',
   'screenShareWatch',
   'serverConfigSet',
+  'serverStatusGet',
 ] as const satisfies readonly CommandType[]
 
 /** What a successful command resolves with. */
@@ -364,6 +376,7 @@ export interface CommandReplies {
   screenShareStop: void
   screenShareWatch: void
   serverConfigSet: void
+  serverStatusGet: ServerStatus
 }
 
 /** neo.proto Code values, kebab-cased, plus two client-side outcomes. */
