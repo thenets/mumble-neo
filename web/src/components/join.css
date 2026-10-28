@@ -4,7 +4,7 @@
  * Join / JoinDark and MobileJoinLight / MobileJoin design mocks.
  *
  *   .join-desk   ≥ 640px: Vista task dialog(s) in glass windows on the
- *                wallpaper, wrapping side by side / below each other
+ *                wallpaper, centred, wrapping side by side / below each other
  *   .join-phone  < 640px: the phone sign-in on the aurora, logo and form centred
  */
 
@@ -17,8 +17,10 @@
   padding: clamp(16px, 6vh, 60px) 24px;
   display: flex;
   flex-wrap: wrap;
+  /* The window(s) sit in the middle of the screen; a row keeps its tops
+     aligned, and a block taller than the screen starts at the top and scrolls. */
   align-items: flex-start;
-  align-content: flex-start;
+  align-content: safe center;
   justify-content: center;
   gap: 24px;
 }
