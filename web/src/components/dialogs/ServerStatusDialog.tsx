@@ -1,6 +1,6 @@
 // The admin's "task manager" (ServerStatusGet): what the server is doing now,
-// in five tabs: Overview, Performance (CPU, memory, goroutines, GC, the actor
-// queue, disk), Network (rates by kind and carrier, the uplink, the busiest
+// in four tabs: Overview (the summary, then CPU, memory, goroutines, the actor
+// queue, disk, sessions by transport and GC), Network (rates by kind and carrier, the uplink, the busiest
 // sessions), Screen sharing (each share's layers and viewers, the relay's
 // counters) and Problems (what the server's probes found, and its recent
 // WARN / ERROR log lines).
@@ -67,7 +67,7 @@ import './serverStatus.css'
 /** How often the window asks (the server samples once a second, rate limit 2/s). */
 export const STATUS_POLL_MS = 1500
 
-export type StatusTab = 'overview' | 'load' | 'network' | 'shares' | 'problems'
+export type StatusTab = 'overview' | 'network' | 'shares' | 'problems'
 
 type Failure = { kind: 'denied'; text: string } | { kind: 'transient'; text: string }
 
@@ -131,7 +131,6 @@ export function ServerStatusDialog({ onClose, initialTab = 'overview' }: { onClo
 
   const tabs: TabDef<StatusTab>[] = [
     { id: 'overview', label: 'Overview', attrs: { 'data-status-tab': 'overview' } },
-    { id: 'load', label: 'Performance', attrs: { 'data-status-tab': 'load' } },
     { id: 'network', label: 'Network', attrs: { 'data-status-tab': 'network' } },
     { id: 'shares', label: 'Screen sharing', attrs: { 'data-status-tab': 'shares' } },
     {
@@ -187,7 +186,6 @@ export function ServerStatusDialog({ onClose, initialTab = 'overview' }: { onClo
             <Tabs tabs={tabs} value={tab} onChange={setTab} label="Server status" idBase={idBase} />
             <div {...tabPanelProps(idBase, tab)} data-status-panel={tab}>
               {tab === 'overview' && <OverviewTab s={status} onProblems={() => setTab('problems')} />}
-              {tab === 'load' && <LoadTab s={status} />}
               {tab === 'network' && <NetworkTab s={status} />}
               {tab === 'shares' && <SharesTab s={status} />}
               {tab === 'problems' && <ProblemsTab s={status} />}
@@ -347,7 +345,6 @@ function OverviewTab({ s, onProblems }: { s: ServerStatus; onProblems: () => voi
           raw={o.transcoders}
           hint={o.maxTranscoders ? 'running / cap' : 'transcoding is off'}
         />
-        <Stat name="cpu-now" label="CPU" value={formatPercent(s.load.cpuPercent)} raw={s.load.cpuPercent} hint={s.load.cores ? `of ${s.load.cores} cores` : undefined} />
         <Stat
           name="traffic-now"
           label="Traffic"
@@ -367,6 +364,7 @@ function OverviewTab({ s, onProblems }: { s: ServerStatus; onProblems: () => voi
         <TransportBar label="WebSocket relay" n={o.sessionsRelay} total={sessions} tone="relay" name="sessions-relay" />
         <TransportBar label="Classic Mumble" n={o.sessionsClassic} total={sessions} tone="classic" name="sessions-classic" />
       </div>
+      <Performance s={s} />
     </>
   )
 }
@@ -385,9 +383,9 @@ function TransportBar({ label, n, total, tone, name }: { label: string; n: numbe
   )
 }
 
-// ─── Performance ────────────────────────────────────────────────────────────
+// ─── Performance (the lower half of the Overview) ───────────────────────────
 
-function LoadTab({ s }: { s: ServerStatus }) {
+function Performance({ s }: { s: ServerStatus }) {
   const l = s.load
   const iv = s.sampleIntervalMs || 1000
   const cpuKnown = l.cpuPercent >= 0
@@ -395,6 +393,7 @@ function LoadTab({ s }: { s: ServerStatus }) {
   const diskUsed = l.diskTotalBytes ? l.diskTotalBytes - l.diskFreeBytes : 0
   return (
     <>
+      <h3 className="dlg-subhead">Performance</h3>
       <div className="ss-chart-grid">
         <div className="ss-chart">
           <Stat name="cpu" label="CPU (process, all cores)" value={formatPercent(l.cpuPercent)} raw={l.cpuPercent} hint={l.cores ? `${l.cores} cores` : undefined} />

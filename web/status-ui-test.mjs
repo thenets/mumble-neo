@@ -8,7 +8,7 @@
  *   - the Server status button sits right of Settings in the command bar,
  *     for the admin, with its name and tooltip
  *   - it opens the window, which polls (about every 1.5 s) and shows live
- *     numbers in every tab: Overview, Performance, Network, Screen sharing,
+ *     numbers in every tab: Overview (with performance), Network, Screen sharing,
  *     Problems; the charts are labelled images whose lines move
  *   - the sessions table sorts by its column headers (aria-sort)
  *   - Problems lists errors, warnings and info with a text label (not colour
@@ -148,7 +148,7 @@ try {
       })
       check('…titled "Server status" (its accessible name)', title === 'Server status', title)
       check('…on the Overview tab', (await page.locator('[data-status-tab="overview"]').getAttribute('aria-selected')) === 'true')
-      check('…in a tab list', (await page.locator('[role=tablist] [role=tab]').count()) === 5)
+      check('…in a tab list', (await page.locator('[role=tablist] [role=tab]').count()) === 4)
       const up1 = Number(await raw(page, 'uptime'))
       await nextPoll(page)
       const up2 = Number(await raw(page, 'uptime'))
@@ -165,8 +165,7 @@ try {
       const c1 = await calls(page)
       check('it polls about every 1.5 s while open', c1 - c0 >= 2 && c1 - c0 <= 4, `${c1 - c0} requests in 4.6 s`)
 
-      // 4. Performance: the charts move.
-      check('Performance tab selects', await tab(page, 'load'))
+      // 4. Performance, on the Overview: the charts move.
       const cpu = page.locator('[data-sparkline="cpu"]')
       const label = (await cpu.getAttribute('aria-label')) ?? ''
       check('the CPU chart is a labelled image with min, max and now', (await cpu.getAttribute('role')) === 'img' && /CPU over the last \d+ s: min .*, max .*, now /.test(label), label)
@@ -288,7 +287,7 @@ try {
       })
       check('…with themed colours (the badge is coloured)', colours.badge !== '' && colours.badge !== 'rgb(0, 0, 0)' && colours.border !== 'rgba(0, 0, 0, 0)', JSON.stringify(colours))
       await page.screenshot({ path: join(SHOTS, 'desktop-light-overview.png') })
-      for (const t of ['load', 'network', 'shares', 'problems']) {
+      for (const t of ['network', 'shares', 'problems']) {
         await tab(page, t)
         await sleep(150)
         await page.screenshot({ path: join(SHOTS, `desktop-light-${t}.png`) })
@@ -329,7 +328,7 @@ try {
           return { bottom: Math.round(innerHeight - r.bottom), width: Math.round(r.width) }
         })
         check('the window is a bottom sheet across the screen', m.bottom <= 8 && m.width >= 380, JSON.stringify(m))
-        for (const t of ['overview', 'load', 'network', 'shares', 'problems']) {
+        for (const t of ['overview', 'network', 'shares', 'problems']) {
           await tab(page, t)
           await sleep(200)
           const o = await noOverflow(page)

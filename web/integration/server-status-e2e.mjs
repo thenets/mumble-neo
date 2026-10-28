@@ -72,8 +72,6 @@ async function main() {
   const up1 = await num('uptime')
   h.check('Overview: an uptime', Number.isFinite(up1) && up1 >= 0, String(up1))
 
-  await a.page.click('[data-status-tab=load]')
-  await a.page.waitForSelector('[data-status-panel=load]', { timeout: 5000 })
   const heap = await num('heap')
   const gor = await num('goroutines')
   h.check('Performance: Go heap', heap > 1 << 20, String(heap))
