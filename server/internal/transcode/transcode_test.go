@@ -277,7 +277,7 @@ func TestTranscode(t *testing.T) {
 			t.Errorf("frame %d: TS %d after %d", i, e.f.TS, lastTS)
 		}
 		lastTS = e.f.TS
-		if _, err := gop.Check(e.f.Keyframe, e.f.Data, out360); err != nil {
+		if _, err := gop.Check(e.f.Keyframe, 0, e.f.Data, out360); err != nil {
 			t.Errorf("frame %d: %v", i, err)
 		}
 		if i > 0 && !e.f.Keyframe && e.f.TS-lastTSBefore < 95_000 {
@@ -379,7 +379,7 @@ func TestStalledFFmpegNeverBlocksPush(t *testing.T) {
 		if e.f.Keyframe {
 			gop = vp9.GOP{}
 		}
-		if _, err := gop.Check(e.f.Keyframe, e.f.Data, out360); err != nil {
+		if _, err := gop.Check(e.f.Keyframe, 0, e.f.Data, out360); err != nil {
 			t.Errorf("frame %d: %v", i, err)
 		}
 	}
