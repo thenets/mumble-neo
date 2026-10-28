@@ -95,6 +95,25 @@ export interface ScreenShareInfo {
   hasAudio: boolean
   /** 0 when the share was started without an audio track, else 1 or 2. */
   audioChannels: number
+  /**
+   * Every layer a viewer may be sent, indexed by the layer byte of the video
+   * streams: the sharer's layers (layers[0] is width x height), then the
+   * server's transcoded one, if any. Never empty (an old share is one layer).
+   */
+  layers: ScreenShareLayer[]
+  /** Temporal layers in the sharer's layers (1..3); a transcoded layer has 1. */
+  temporalLayers: number
+}
+
+/** One encoding of a share (neo.proto ScreenShareLayer). */
+export interface ScreenShareLayer {
+  /** Coded size: every keyframe of the layer has exactly this size. */
+  width: number
+  height: number
+  /** Target bitrate, bits/s (all temporal layers). */
+  bitrate: number
+  /** Encoded by the server (the low rung for slow viewers). */
+  transcoded: boolean
 }
 
 /** Server screen sharing limits (neo.proto ScreenShareConfig). */
@@ -109,6 +128,8 @@ export interface ScreenShareConfig {
   /** Share audio bits per second per share. */
   maxAudioBitrate: number
   maxSharesPerChannel: number
+  /** The server adds a transcoded low layer to shares. */
+  transcode: boolean
 }
 
 /** A state delta for a channel: id plus only the fields that changed. */
@@ -376,6 +397,6 @@ export type ServerEvent =
   /** Reply to screenShareStart. */
   | { kind: 'screenShareStarted'; shareId: number }
   /** The server wants a keyframe on your share soon. */
-  | { kind: 'keyframeRequest'; shareId: number }
+  | { kind: 'keyframeRequest'; shareId: number; layer: number }
 
 export type ServerEventKind = ServerEvent['kind']

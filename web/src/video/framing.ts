@@ -1,12 +1,15 @@
 // Screen share video stream framing (docs/protocol.md section 9):
 //
-//   0x04 header: [0x04][share_id u32][gop u32]                       (c->s)
-//   0x14 header: [0x14][uvarint sender session][share_id u32][gop u32] (s->c)
+//   0x04 header: [0x04][share_id u32][layer u8][gop u32]                       (c->s)
+//   0x14 header: [0x14][uvarint sender session][share_id u32][layer u8][gop u32] (s->c)
 //   frame:       [uvarint n][flags u8][ts_us u32][vp9 n bytes]
 //
 // Integers big endian; n counts only the VP9 bytes (1..max_frame_bytes).
-// Flag K (0x01) marks a keyframe, every other flag bit is reserved and must
-// be 0. ts_us is the frame's time since its GOP's keyframe.
+// layer indexes ScreenShareInfo.layers. Flag K (0x01) marks a keyframe; T
+// (bits 0x06, flags >> 1 & 3) is the frame's temporal layer id; 0xF8 are
+// reserved and must be 0. ts_us is the frame's time since its GOP's keyframe.
+// On 0x04 gop counts per share and layer; on 0x14 it is the server's counter
+// per viewer and share, whatever the layer.
 //
 // The readers work on a FrameReader positioned after the kind byte (the
 // transport consumes it to dispatch the stream) and are strict: anything
@@ -20,7 +23,11 @@ import { STREAM_VIDEO_C2S, STREAM_VIDEO_S2C } from '../net/transport'
 import { uvarintSize, writeUvarint } from '../net/varint'
 
 export const VIDEO_FLAG_KEY = 0x01
-const VIDEO_FLAGS_RESERVED = 0xfe
+/** The temporal layer id: (flags & VIDEO_FLAGS_TEMPORAL) >> 1. */
+export const VIDEO_FLAGS_TEMPORAL = 0x06
+const VIDEO_FLAGS_RESERVED = 0xf8
+/** Most temporal layers a share may declare (VP9 L1T3). */
+export const MAX_TEMPORAL_LAYERS = 3
 
 /** The server's default -max-video-frame-bytes, used when ServerConfig says 0. */
 export const DEFAULT_MAX_FRAME_BYTES = 1024 * 1024
@@ -37,6 +44,8 @@ export function frameLimit(maxFrameBytes: number | undefined): number {
 export interface VideoChunk {
   /** Flag K: the GOP's keyframe (only ever the first frame of a stream). */
   key: boolean
+  /** Flag T: the frame's temporal layer id (0..3; 0 on a keyframe). */
+  temporal: number
   /** Microseconds since the GOP's keyframe (u32). */
   tsUs: number
   /** The VP9 frame (or superframe). */
@@ -45,6 +54,8 @@ export interface VideoChunk {
 
 export interface VideoUpHeader {
   shareId: number
+  /** Index into ScreenShareInfo.layers (u8). */
+  layer: number
   gop: number
 }
 
@@ -58,37 +69,50 @@ function u32(name: string, v: number): number {
   return v
 }
 
-/** The 0x04 stream header, kind byte included (9 bytes). */
+function u8(name: string, v: number): number {
+  if (!Number.isInteger(v) || v < 0 || v > 0xff) throw new RangeError(`${name} out of range: ${v}`)
+  return v
+}
+
+/** The 0x04 stream header, kind byte included (10 bytes). */
 export function encodeVideoUpHeader(h: VideoUpHeader): Uint8Array<ArrayBuffer> {
-  const out = new Uint8Array(9)
+  const out = new Uint8Array(10)
   const dv = new DataView(out.buffer)
   out[0] = STREAM_VIDEO_C2S
   dv.setUint32(1, u32('share id', h.shareId), false)
-  dv.setUint32(5, u32('gop', h.gop), false)
+  out[5] = u8('layer', h.layer)
+  dv.setUint32(6, u32('gop', h.gop), false)
   return out
 }
 
 /** The 0x14 stream header, kind byte included (server side; fakes and the lab). */
 export function encodeVideoDownHeader(h: VideoDownHeader): Uint8Array<ArrayBuffer> {
   const sLen = uvarintSize(h.sender)
-  const out = new Uint8Array(1 + sLen + 8)
+  const out = new Uint8Array(1 + sLen + 9)
   const dv = new DataView(out.buffer)
   out[0] = STREAM_VIDEO_S2C
   const off = writeUvarint(out, 1, u32('sender', h.sender))
   dv.setUint32(off, u32('share id', h.shareId), false)
-  dv.setUint32(off + 4, u32('gop', h.gop), false)
+  out[off + 4] = u8('layer', h.layer)
+  dv.setUint32(off + 5, u32('gop', h.gop), false)
   return out
 }
 
-/** One frame in one buffer (one write). Throws FrameError on an empty or oversize frame. */
-export function encodeVideoChunk(c: VideoChunk, maxFrameBytes = DEFAULT_MAX_FRAME_BYTES): Uint8Array<ArrayBuffer> {
+/**
+ * One frame in one buffer (one write). Throws FrameError on an empty or
+ * oversize frame, RangeError on a temporal id outside 0..3 or not 0 on a
+ * keyframe.
+ */
+export function encodeVideoChunk(c: Omit<VideoChunk, 'temporal'> & { temporal?: number }, maxFrameBytes = DEFAULT_MAX_FRAME_BYTES): Uint8Array<ArrayBuffer> {
+  const t = c.temporal ?? 0
+  if (!Number.isInteger(t) || t < 0 || t > 3 || (c.key && t !== 0)) throw new RangeError(`temporal layer id out of range: ${t}`)
   const n = c.data.length
   if (n === 0) throw new FrameError('malformed', 'empty video frame')
   if (n > maxFrameBytes) throw new FrameError('oversize', `video frame of ${n} bytes exceeds ${maxFrameBytes}`, n)
   const lenSize = uvarintSize(n)
   const out = new Uint8Array(lenSize + 5 + n)
   const off = writeUvarint(out, 0, n)
-  out[off] = c.key ? VIDEO_FLAG_KEY : 0
+  out[off] = (c.key ? VIDEO_FLAG_KEY : 0) | (t << 1)
   new DataView(out.buffer).setUint32(off + 1, u32('ts_us', c.tsUs), false)
   out.set(c.data, off + 5)
   return out
@@ -123,16 +147,16 @@ function readU32(b: Uint8Array, off: number): number {
 
 /** The rest of a 0x04 header after its kind byte (server side; fakes and the lab). */
 export async function readVideoUpHeader(fr: FrameReader): Promise<VideoUpHeader> {
-  const b = await fr.readBytes(8)
-  return { shareId: readU32(b, 0), gop: readU32(b, 4) }
+  const b = await fr.readBytes(9)
+  return { shareId: readU32(b, 0), layer: b[4]!, gop: readU32(b, 5) }
 }
 
 /** The rest of a 0x14 header after its kind byte. Throws FrameError. */
 export async function readVideoDownHeader(fr: FrameReader): Promise<VideoDownHeader> {
   const sender = await readUvarint32(fr)
   if (sender === null) throw new FrameError('truncated', 'stream ended inside the header')
-  const b = await fr.readBytes(8)
-  return { sender, shareId: readU32(b, 0), gop: readU32(b, 4) }
+  const b = await fr.readBytes(9)
+  return { sender, shareId: readU32(b, 0), layer: b[4]!, gop: readU32(b, 5) }
 }
 
 /**
@@ -149,5 +173,5 @@ export async function readVideoChunk(fr: FrameReader, maxFrameBytes = DEFAULT_MA
   const flags = head[0]!
   if (flags & VIDEO_FLAGS_RESERVED) throw new FrameError('malformed', `reserved video flags 0x${flags.toString(16)}`)
   const data = await fr.readBytes(n)
-  return { key: (flags & VIDEO_FLAG_KEY) !== 0, tsUs: readU32(head, 1), data }
+  return { key: (flags & VIDEO_FLAG_KEY) !== 0, temporal: (flags & VIDEO_FLAGS_TEMPORAL) >> 1, tsUs: readU32(head, 1), data }
 }

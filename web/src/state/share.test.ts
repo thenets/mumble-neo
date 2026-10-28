@@ -13,7 +13,7 @@ const ok = { encode: true, decode: true }
 
 describe('own share', () => {
   const live = { phase: 'live', shareId: 1, width: 1, height: 1, framerate: 30, mode: 'fast', hasAudio: true, audioCaptured: true } as const
-  const info = { shareId: 1, codec: 'vp09.00.10.08', width: 1, height: 1, framerate: 30, hasAudio: false, audioChannels: 2 }
+  const info = { shareId: 1, codec: 'vp09.00.10.08', width: 1, height: 1, framerate: 30, hasAudio: false, audioChannels: 2, layers: [{ width: 1, height: 1, bitrate: 0, transcoded: false }], temporalLayers: 1 }
 
   it('is live only when the engine and the server agree, with the server’s audio flag', () => {
     expect(ownShare({ phase: 'idle' }, null)).toEqual({ phase: 'idle' })

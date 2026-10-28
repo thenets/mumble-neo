@@ -201,6 +201,10 @@ export interface ScreenShareStartCommand {
   hasAudio: boolean
   /** 0 = no audio track, 1 or 2. */
   audioChannels: number
+  /** The sharer's layers, largest first (layers[0] is width x height), at most 2; absent: one layer. */
+  layers?: { width: number; height: number; bitrate: number }[]
+  /** Temporal layers per layer (1..3); absent: none. */
+  temporalLayers?: number
 }
 
 /** Turn your share's audio on or off. */

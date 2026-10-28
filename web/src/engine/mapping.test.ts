@@ -197,7 +197,7 @@ describe('ServerMessage -> ServerEvent', () => {
     [{ msg: { case: 'keyLinkCode', value: { code: 'ABC', expiresUnix: 100n } } }, { kind: 'keyLinkCode', code: { code: 'ABC', expiresAt: 100000 } }],
     [{ msg: { case: 'keys', value: { fingerprints: ['a', 'b'] } } }, { kind: 'keys', fingerprints: ['a', 'b'] }],
     [{ msg: { case: 'screenShareStarted', value: { shareId: 7 } } }, { kind: 'screenShareStarted', shareId: 7 }],
-    [{ msg: { case: 'keyframeRequest', value: { shareId: 7 } } }, { kind: 'keyframeRequest', shareId: 7 }],
+    [{ msg: { case: 'keyframeRequest', value: { shareId: 7, layer: 1 } } }, { kind: 'keyframeRequest', shareId: 7, layer: 1 }],
   ]
 
   it.each(cases.map((c) => [c[0].msg!.case!, c] as const))('%s', (_n, [init, want]) => {

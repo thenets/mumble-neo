@@ -142,6 +142,24 @@ export interface DebugShare {
     shareAudioDropped: number
     /** Level of the captured share audio, dBFS. */
     shareAudioDb: number
+    /** Temporal layers per layer (1: none; fast shares 3 where the browser can). */
+    temporalLayers: number
+    /** Each layer sent, largest first (two when the share is larger than 1280x720). */
+    layers: {
+      width: number
+      height: number
+      /** Frames and bits written per second, over the last second. */
+      fps: number
+      bitrate: number
+      targetBitrate: number
+      /** Paused by the rate controller under uplink congestion. */
+      paused: boolean
+      keyframes: number
+      framesEncoded: number
+      dropped: number
+      /** Streams (GOPs) opened on the layer. */
+      gops: number
+    }[]
   }
   /** Watched shares as the viewer sees them. */
   incoming: Record<SessionId, ShareStats>
@@ -181,6 +199,18 @@ export interface DebugShare {
       earlyDraws: number
       lateArrivals: number
       pacedFrames: number
+      /** The layer being decoded (index into ScreenShareInfo.layers; -1 before the first keyframe) and its declared size. */
+      layer: number
+      layerWidth: number
+      layerHeight: number
+      /** Frames decoded and bits received per second, over the last second. */
+      fps: number
+      bitrate: number
+      /** Times the decoded layer changed, and decoder reconfigurations for it. */
+      layerSwitches: number
+      reconfigures: number
+      /** Highest temporal layer id received over the last second (-1: none). */
+      maxTemporal: number
     }
   >
   /** Share audio playback per sharer: local volume/mute, the gain applied, and the level before it. */

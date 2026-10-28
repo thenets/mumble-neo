@@ -180,6 +180,7 @@ export function screenShareConfig(c: pb.ScreenShareConfig | undefined): ScreenSh
     maxFrameBytes: c?.maxFrameBytes ?? 0,
     maxAudioBitrate: c?.maxAudioBitrate ?? 0,
     maxSharesPerChannel: c?.maxSharesPerChannel ?? 0,
+    transcode: c?.transcode ?? false,
   }
 }
 
@@ -194,6 +195,12 @@ export function screenShareInfo(s: pb.ScreenShareInfo): ScreenShareInfo | null {
     framerate: s.framerate,
     hasAudio: s.hasAudio,
     audioChannels: s.audioChannels,
+    // An empty list (an older server) is the declared size as one layer.
+    layers:
+      s.layers.length > 0
+        ? s.layers.map((l) => ({ width: l.width, height: l.height, bitrate: l.bitrate, transcoded: l.transcoded }))
+        : [{ width: s.width, height: s.height, bitrate: 0, transcoded: false }],
+    temporalLayers: Math.max(1, Math.min(3, s.temporalLayers)),
   }
 }
 
@@ -474,7 +481,7 @@ export function serverEvent(m: pb.ServerMessage): ServerEvent | null {
     case 'screenShareStarted':
       return { kind: 'screenShareStarted', shareId: c.value.shareId }
     case 'keyframeRequest':
-      return { kind: 'keyframeRequest', shareId: c.value.shareId }
+      return { kind: 'keyframeRequest', shareId: c.value.shareId, layer: c.value.layer }
     default:
       return null
   }
@@ -659,6 +666,8 @@ export function toClientMessage(cmd: ClientCommand): ClientMsgInit {
           framerate: cmd.framerate,
           hasAudio: cmd.hasAudio,
           audioChannels: cmd.audioChannels,
+          layers: (cmd.layers ?? []).map((l) => ({ width: l.width, height: l.height, bitrate: l.bitrate, transcoded: false })),
+          temporalLayers: cmd.temporalLayers ?? 0,
         },
       }
     case 'screenShareUpdate':

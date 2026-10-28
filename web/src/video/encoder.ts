@@ -1,51 +1,83 @@
 // Screen share encoding through WebCodecs VideoEncoder, on the engine worker
 // (docs/protocol.md section 9). One ShareEncoder per live share id:
 //
-//   VideoFrame (from the capture) -> offer() -> VideoEncoder (VP9, realtime)
-//     -> one 0x04 stream per keyframe: [0x04][share_id][gop] then frames
+//   VideoFrame (from the capture) -> offer() -> one VideoEncoder per layer
+//     (VP9, realtime) -> per layer, one 0x04 stream per keyframe:
+//     [0x04][share_id][layer][gop] then frames [n][flags K|T][ts_us][vp9]
+//
+// Layers (simulcastPlan): a share whose coded size is larger than 1280x720
+// is sent twice, simulcast: layer 0 at the coded size and layer 1, the same
+// picture fitted into 1280x720 (even dims), when that is clearly smaller.
+// Layer 1 gets a quarter of the budget (max_bitrate), layer 0 the rest. Both
+// encoders take the same VideoFrame: it is letterboxed once (see below) at
+// layer 0's size, and VideoEncoder scales it down for layer 1 itself
+// (measured in headless Chromium at 1080p -> 720p: no synchronous cost,
+// against 6-7 ms per frame for an OffscreenCanvas downscale, and the encode
+// itself was faster too). Each layer has its own GOP sequence, streams,
+// keyframes and stream budget. The server picks a layer per viewer.
+//
+// Temporal layers: fast shares encode with scalabilityMode 'L1T3' (when
+// isConfigSupported accepts it; else none, and the share declares 1): 30, 15
+// and 7.5 fps in one stream, each frame's temporal id (the encoder's
+// metadata.svc.temporalLayerId) in flag T, so the server can forward only
+// the lower ones to a slow viewer. Keyframes are T 0. High quality uses none.
 //
 // Two modes (ShareMode, docs/protocol.md section 9):
 //
 //   quality: at most 5 fps (QUALITY_MAX_FPS); the bitrate goes into sharpness
 //     (contentHint 'detail'). Frames are taken as the capture offers them, the
-//     first one at least 1/fps after the last (the gate). Under congestion the
-//     bitrate goes down first, then the frame rate (5, 3, 2, 1), and only then
-//     the resolution.
+//     first one at least 1/fps after the last (the gate).
 //   fast: a fixed frame clock (video/clock.ts) at the declared rate, 30 fps
 //     (contentHint 'motion'): every slot encodes the newest captured frame,
 //     or the last one again when the screen did not change, stamped with the
-//     slot's grid time, so frames leave evenly spaced. The frame rate is held:
-//     congestion lowers the bitrate, then the resolution, never the fps.
+//     slot's grid time, so frames leave evenly spaced. The frame rate is held.
 //
-// Drop, never queue: a frame is closed without encoding when it comes too
-// soon for the target frame rate (quality), when the encoder already has more
-// than one frame queued, or when the current GOP stream's byte budget is used
-// up (QUIC is not taking the bytes); in fast mode that slot is lost, never
-// caught up later. Dropping before encode() keeps the
-// bitstream intact; a frame lost after encoding (too big, failed write) ends
-// the GOP and the next frame is a keyframe on a new stream.
+// Drop, never queue: a frame is closed without encoding on a layer when it
+// comes too soon for the target frame rate (quality), when that layer's
+// encoder already has more than one frame queued, or when its current GOP
+// stream's byte budget is used up (QUIC is not taking the bytes); in fast
+// mode that slot is lost on that layer, never caught up later. Dropping
+// before encode() keeps the bitstream intact (VP9's temporal pattern follows
+// the frames it is given); a frame lost after encoding (too big, failed
+// write, a temporal id out of range) ends the layer's GOP and its next frame
+// is a keyframe on a new stream.
 //
-// A keyframe is encoded every 5 s, on KeyframeRequest (requestKeyframe) and
-// after a failed stream, at most once per second. When a new GOP starts while
-// the previous stream still has unsent bytes, that stream is reset
-// (superseded): its frames would only arrive late.
+// Keyframes: every 5 s on layer 0 (and on a single-layer share), every 2 s on
+// layer 1, so a viewer the server moves down waits little; on KeyframeRequest
+// (requestKeyframe, for one layer or all) and after a failed stream, at most
+// once per second per layer. When a new GOP starts while the previous stream
+// of that layer still has unsent bytes, that stream is reset (superseded):
+// its frames would only arrive late.
 //
-// RateController adapts to the link once a second: backpressure (frames
-// dropped for the budget, bytes stuck in the stream) and the Pong's QUIC RTT
-// and datagram loss lower the bitrate first, then (quality only) the frame
-// rate; only when those are at their floor and the link is still congested
-// is the resolution stepped down, which needs a new ScreenShareStart (the declared size is
-// fixed per share), so it is reported through onRescale.
+// RateController adapts to the uplink once a second: backpressure (frames
+// dropped for the budget, bytes stuck in the streams) and the Pong's QUIC
+// RTT and datagram loss count as congestion.
+//
+//   single layer: the bitrate goes down first, then (quality only) the frame
+//     rate (5, 3, 2, 1); only when those are at their floor and the link is
+//     still congested is the resolution stepped down, which needs a new
+//     ScreenShareStart (the declared size is fixed per share), so it is
+//     reported through onRescale. Recovery goes back the same way.
+//   simulcast: layer 0's bitrate goes down first; at its floor, still
+//     congested, layer 0 is paused: nothing more is encoded on it (its
+//     encoder and GOP counter are kept; its open stream is finished) and the
+//     server moves its viewers to layer 1. Then layer 1's bitrate goes down,
+//     then (quality) the frame rate. No resolution restart. Recovery: frame
+//     rate, layer 1's bitrate, then, after PAUSE_PROBE_MS of a clean link,
+//     layer 0 resumes at its floor with a keyframe on a new stream, and its
+//     bitrate climbs back. A layer 0 that has to pause again within 10 s of
+//     resuming waits twice as long before the next probe (at most 60 s).
 //
 // Shape changes: the coded size is fixed per share (every keyframe must
 // match it), but the captured surface is not: the user resizes the shared
 // window or the tab switches. Handing VideoEncoder a frame of another aspect
 // would stretch it to the coded size, so such a frame is first scaled to fit
-// inside the coded size, centred on black (letterbox or pillarbox), on an
-// OffscreenCanvas; frames that already match go straight through and cost
-// nothing extra. Viewers keep watching without a gap. Once the new shape has
-// held for RESHAPE_SETTLE_MS, onReshape asks for a new ScreenShareStart at
-// the shape's own size, so the bars do not stay for the rest of the share.
+// inside layer 0's size, centred on black (letterbox or pillarbox), on an
+// OffscreenCanvas; both layers encode that frame. Frames that already match
+// go straight through and cost nothing extra. Viewers keep watching without a
+// gap. Once the new shape has held for RESHAPE_SETTLE_MS, onReshape asks for
+// a new ScreenShareStart at the shape's own size, so the bars do not stay
+// for the rest of the share.
 //
 // Compiles under the app and worker tsconfigs (WebCodecs is in both libs).
 
@@ -53,12 +85,15 @@ import type { ShareMode } from '../contracts/engine'
 import type { VideoSendStream } from '../net/transport'
 import { VIDEO_RESET_SUPERSEDED } from '../net/transport'
 import { FrameClock } from './clock'
-import { DEFAULT_MAX_FRAME_BYTES, encodeVideoChunk, encodeVideoUpHeader } from './framing'
+import { DEFAULT_MAX_FRAME_BYTES, MAX_TEMPORAL_LAYERS, encodeVideoChunk, encodeVideoUpHeader } from './framing'
 
 /** VP9 profile 0, level 1.0, 8-bit: what we send (validate.ts accepts any two-digit level). */
 export const VP9_CODEC = 'vp09.00.10.08'
+/** Periodic keyframes on layer 0 (and on a single-layer share). */
 export const KEYFRAME_INTERVAL_MS = 5000
-/** Keyframes (requested or after a failure) at most this often. */
+/** Periodic keyframes on the small simulcast layer. */
+export const SMALL_KEYFRAME_INTERVAL_MS = 2000
+/** Keyframes (requested or after a failure) at most this often, per layer. */
 export const MIN_KEYFRAME_GAP_MS = 1000
 /** Used when the server announces no max_bitrate. */
 export const DEFAULT_SHARE_BITRATE = 2_500_000
@@ -70,12 +105,25 @@ export const QUALITY_MAX_FPS = 5
 export const QUALITY_FPS_STEPS = [5, 3, 2, 1] as const
 /** Smallest coded size the server accepts. */
 export const MIN_DIM = 16
-/** Resolution steps (scale factors) the controller may take. */
+/** Resolution steps (scale factors) the controller may take (single-layer shares). */
 export const SCALE_STEPS = [1, 0.75, 0.5, 0.375] as const
 /** Send times kept for the interval statistics (about 3 s at 30 fps). */
 const SEND_TIMES = 90
 /** A letterboxed source shape held this long asks for a restart at its own size. */
 export const RESHAPE_SETTLE_MS = 2000
+/** A coded size larger than this gets a second, smaller layer fitted into it. */
+export const SIMULCAST_BOX = { width: 1280, height: 720 } as const
+/** The small layer's part of the budget. */
+export const SMALL_LAYER_SHARE = 0.25
+/** The small layer must have at most this fraction of layer 0's pixels to be worth sending. */
+const SMALL_LAYER_MAX_AREA = 0.75
+/** Temporal layers fast shares ask for (VP9 L1T3: 30, 15, 7.5 fps). */
+export const FAST_TEMPORAL_LAYERS = 3
+/** A paused layer 0 is tried again after this long on a clean link (doubling, see RateController). */
+export const PAUSE_PROBE_MS = 8000
+export const PAUSE_PROBE_MAX_MS = 60_000
+/** The encoders' ceilings, as a fraction of the declared (layer) bitrates. */
+export const ENCODE_HEADROOM = 0.85
 
 /**
  * Where a srcW x srcH source lands when scaled to fit inside w x h (centred,
@@ -112,6 +160,33 @@ export function fitDims(
   return { width: even(w0, maxW), height: even(h0, maxH) }
 }
 
+/** One layer the sharer encodes: its coded size and its bitrate ceiling. */
+export interface LayerPlan {
+  width: number
+  height: number
+  bitrate: number
+}
+
+/**
+ * The layers for a share of this coded size, largest first: one, or, when
+ * the size does not fit SIMULCAST_BOX, a second one fitted into it (even,
+ * strictly smaller in both dimensions, and at most 3/4 of the pixels, or it
+ * is not worth its bits). The budget is split: the small layer gets
+ * SMALL_LAYER_SHARE of it, layer 0 the rest (the sum is maxBitrate).
+ */
+export function simulcastPlan(width: number, height: number, maxBitrate: number): LayerPlan[] {
+  const top = { width, height, bitrate: maxBitrate }
+  if (width <= SIMULCAST_BOX.width && height <= SIMULCAST_BOX.height) return [top]
+  const small = fitDims(width, height, SIMULCAST_BOX.width, SIMULCAST_BOX.height)
+  const smaller = small.width < width && small.height < height && small.width >= MIN_DIM && small.height >= MIN_DIM
+  if (!smaller || small.width * small.height > SMALL_LAYER_MAX_AREA * width * height) return [top]
+  const b1 = Math.floor(maxBitrate * SMALL_LAYER_SHARE)
+  return [
+    { width, height, bitrate: maxBitrate - b1 },
+    { ...small, bitrate: b1 },
+  ]
+}
+
 /**
  * The frame rate a share in this mode declares: quality at most 5; fast the
  * server's max_fps (30 without one), capped by what the capture reports, but
@@ -130,6 +205,11 @@ export function modeContentHint(mode: ShareMode): 'detail' | 'motion' {
   return mode === 'quality' ? 'detail' : 'motion'
 }
 
+/** Temporal layers a mode asks for (before the browser is asked whether it can). */
+export function modeTemporalLayers(mode: ShareMode): number {
+  return mode === 'fast' ? FAST_TEMPORAL_LAYERS : 1
+}
+
 export interface ShareVideoConfig {
   width: number
   height: number
@@ -137,6 +217,8 @@ export interface ShareVideoConfig {
   framerate: number
   /** Default 'detail'. */
   contentHint?: 'detail' | 'motion'
+  /** 2 or 3: scalabilityMode L1T2 / L1T3; otherwise none. */
+  temporalLayers?: number
 }
 
 export function videoEncoderConfig(c: ShareVideoConfig): VideoEncoderConfig {
@@ -152,6 +234,8 @@ export function videoEncoderConfig(c: ShareVideoConfig): VideoEncoderConfig {
     // Text and UI keep detail (quality); fast keeps motion (ignored where unknown).
     contentHint: c.contentHint ?? 'detail',
   }
+  const t = c.temporalLayers ?? 1
+  if (t >= 2) cfg.scalabilityMode = `L1T${Math.min(MAX_TEMPORAL_LAYERS, t)}`
   return cfg
 }
 
@@ -164,6 +248,16 @@ export async function videoEncoderSupported(c: ShareVideoConfig): Promise<boolea
   } catch {
     return false
   }
+}
+
+/**
+ * The temporal layers this browser can encode c with: c.temporalLayers when
+ * isConfigSupported accepts that scalabilityMode, else 1 (none).
+ */
+export async function supportedTemporalLayers(c: ShareVideoConfig): Promise<number> {
+  const want = Math.min(MAX_TEMPORAL_LAYERS, Math.max(1, c.temporalLayers ?? 1))
+  if (want < 2) return 1
+  return (await videoEncoderSupported({ ...c, temporalLayers: want })) ? want : 1
 }
 
 // ─── rate control ─────────────────────────────────────────────────────────
@@ -183,15 +277,27 @@ export interface LinkSample {
 }
 
 export interface RateState {
+  /** Layer 0's target bitrate (a single-layer share's whole). */
   bitrate: number
   fps: number
-  /** Index into SCALE_STEPS. */
+  /** Index into SCALE_STEPS (single-layer shares only). */
   scale: number
+  /** Simulcast: the small layer's target bitrate. */
+  small?: number
+  /** Simulcast: layer 0 is paused. */
+  paused?: boolean
+}
+
+/** The floor a layer's bitrate may come down to. */
+function floorOf(max: number, least: number): number {
+  return Math.min(max, Math.max(least, max * 0.1))
 }
 
 /**
- * quality: bitrate, then fps (5, 3, 2, 1), then resolution; never above 5 fps.
- * fast: bitrate, then resolution; the fps stays at maxFps.
+ * Single layer: quality: bitrate, then fps (5, 3, 2, 1), then resolution;
+ * fast: bitrate, then resolution, the fps staying at maxFps.
+ * Simulcast (smallMax > 0): layer 0's bitrate, then pause layer 0, then the
+ * small layer's bitrate, then (quality) the fps; never the resolution.
  */
 export class RateController {
   state: RateState
@@ -199,20 +305,46 @@ export class RateController {
   private readonly maxBitrate: number
   private readonly maxFps: number
   private readonly minBitrate: number
+  private readonly smallMax: number
+  private readonly smallMin: number
   private congested = 0
+  /** Congested samples in a row with layer 0 already at its floor. */
+  private atFloor = 0
   private clean = 0
   private baseRtt = Infinity
   private lastRescale = -Infinity
+  private pausedAt = -Infinity
+  private resumedAt = -Infinity
+  private probeMs = PAUSE_PROBE_MS
 
-  constructor(maxBitrate: number, maxFps: number, initial?: RateState, mode: ShareMode = DEFAULT_SHARE_MODE) {
+  /**
+   * maxBitrate: layer 0's ceiling (a single layer's whole); smallMax: the
+   * small layer's ceiling, 0 without one.
+   */
+  constructor(maxBitrate: number, maxFps: number, initial?: RateState, mode: ShareMode = DEFAULT_SHARE_MODE, smallMax = 0) {
     this.mode = mode
     this.maxBitrate = maxBitrate
     this.maxFps = mode === 'quality' ? Math.max(1, Math.min(maxFps, QUALITY_MAX_FPS)) : maxFps
-    this.minBitrate = Math.min(maxBitrate, Math.max(150_000, maxBitrate * 0.1))
-    this.state = initial ? { ...initial } : { bitrate: maxBitrate, fps: this.maxFps, scale: 0 }
-    this.state.bitrate = Math.min(this.state.bitrate, maxBitrate)
+    this.minBitrate = floorOf(maxBitrate, 150_000)
+    this.smallMax = Math.max(0, smallMax)
+    this.smallMin = floorOf(this.smallMax, 100_000)
+    const st: RateState = initial ? { ...initial } : { bitrate: maxBitrate, fps: this.maxFps, scale: 0 }
+    st.bitrate = Math.min(st.bitrate, maxBitrate)
     // Fast holds its frame rate; quality starts no higher than its ceiling.
-    this.state.fps = mode === 'fast' ? this.maxFps : Math.min(this.state.fps, this.maxFps)
+    st.fps = mode === 'fast' ? this.maxFps : Math.min(st.fps, this.maxFps)
+    if (this.smallMax > 0) {
+      st.small = Math.min(this.smallMax, st.small ?? this.smallMax)
+      st.paused = false
+      st.scale = 0
+    } else {
+      delete st.small
+      delete st.paused
+    }
+    this.state = st
+  }
+
+  get simulcast(): boolean {
+    return this.smallMax > 0
   }
 
   /** The next lower quality frame rate, or undefined at the floor. */
@@ -222,35 +354,57 @@ export class RateController {
   }
 
   /**
-   * One sample; returns what changed: 'rate' (bitrate or fps: reconfigure),
-   * 'scale' (resolution: restart the share) or null.
+   * One sample; returns what changed: 'rate' (bitrates, fps or layer 0's
+   * pause: reconfigure), 'scale' (resolution: restart the share) or null.
    */
   sample(s: LinkSample, now: number): 'rate' | 'scale' | null {
     if (s.rttMs !== undefined && s.rttMs > 0) this.baseRtt = Math.min(this.baseRtt, s.rttMs)
     const rttHigh = s.rttMs !== undefined && Number.isFinite(this.baseRtt) && s.rttMs > 150 && s.rttMs > this.baseRtt * 2 + 50
     const congested = s.budgetDrops > 0 || s.fill > 0.2 || (s.growth ?? 0) > 0.05 || (s.loss ?? 0) > 0.05 || rttHigh
+    return congested ? this.down(now) : this.up(s, now)
+  }
+
+  private down(now: number): 'rate' | 'scale' | null {
     const st = this.state
-    if (congested) {
-      this.clean = 0
-      this.congested++
-      if (st.bitrate > this.minBitrate) {
-        st.bitrate = Math.max(this.minBitrate, Math.round(st.bitrate * 0.7))
-        return 'rate'
-      }
-      const lower = this.lowerFps()
-      if (lower !== undefined) {
-        st.fps = lower
-        return 'rate'
-      }
-      if (this.congested >= 3 && st.scale < SCALE_STEPS.length - 1 && now - this.lastRescale > 10_000) {
-        st.scale++
-        this.congested = 0
-        this.lastRescale = now
-        return 'scale'
-      }
-      return null
+    this.clean = 0
+    this.congested++
+    if (!st.paused && st.bitrate > this.minBitrate) {
+      st.bitrate = Math.max(this.minBitrate, Math.round(st.bitrate * 0.7))
+      return 'rate'
     }
+    if (this.simulcast) {
+      if (!st.paused) {
+        // Give the floor one more second, then stop sending layer 0.
+        if (++this.atFloor < 2) return null
+        st.paused = true
+        this.atFloor = 0
+        this.probeMs = now - this.resumedAt < 10_000 ? Math.min(PAUSE_PROBE_MAX_MS, this.probeMs * 2) : PAUSE_PROBE_MS
+        this.pausedAt = now
+        return 'rate'
+      }
+      if ((st.small ?? 0) > this.smallMin) {
+        st.small = Math.max(this.smallMin, Math.round((st.small ?? 0) * 0.7))
+        return 'rate'
+      }
+    }
+    const lower = this.lowerFps()
+    if (lower !== undefined) {
+      st.fps = lower
+      return 'rate'
+    }
+    if (!this.simulcast && this.congested >= 3 && st.scale < SCALE_STEPS.length - 1 && now - this.lastRescale > 10_000) {
+      st.scale++
+      this.congested = 0
+      this.lastRescale = now
+      return 'scale'
+    }
+    return null
+  }
+
+  private up(s: LinkSample, now: number): 'rate' | 'scale' | null {
+    const st = this.state
     this.congested = 0
+    this.atFloor = 0
     // Only an empty queue counts as room to grow.
     if (s.fill > 0.05) {
       this.clean = 0
@@ -258,15 +412,28 @@ export class RateController {
     }
     this.clean++
     if (this.clean < 3) return null
+    if (this.simulcast) {
+      if (this.mode === 'quality' && st.fps < this.maxFps) return this.raiseFps()
+      if ((st.small ?? 0) < this.smallMax) {
+        st.small = Math.min(this.smallMax, Math.round((st.small ?? 0) * 1.15))
+        return 'rate'
+      }
+      if (st.paused) {
+        if (now - this.pausedAt < this.probeMs) return null
+        // Probe: layer 0 again, from its floor.
+        st.paused = false
+        st.bitrate = this.minBitrate
+        this.resumedAt = now
+        this.clean = 0
+        return 'rate'
+      }
+    }
     if (st.bitrate < this.maxBitrate) {
       st.bitrate = Math.min(this.maxBitrate, Math.round(st.bitrate * 1.15))
       return 'rate'
     }
-    if (this.mode === 'quality' && st.fps < this.maxFps) {
-      st.fps = Math.min(this.maxFps, [...QUALITY_FPS_STEPS].reverse().find((f) => f > st.fps) ?? this.maxFps)
-      return 'rate'
-    }
-    if (st.scale > 0 && this.clean >= 20 && now - this.lastRescale > 10_000) {
+    if (this.mode === 'quality' && st.fps < this.maxFps) return this.raiseFps()
+    if (!this.simulcast && st.scale > 0 && this.clean >= 20 && now - this.lastRescale > 10_000) {
       st.scale--
       this.clean = 0
       this.lastRescale = now
@@ -274,18 +441,45 @@ export class RateController {
     }
     return null
   }
+
+  private raiseFps(): 'rate' {
+    const st = this.state
+    st.fps = Math.min(this.maxFps, [...QUALITY_FPS_STEPS].reverse().find((f) => f > st.fps) ?? this.maxFps)
+    return 'rate'
+  }
 }
 
 // ─── encoder ──────────────────────────────────────────────────────────────
 
-export interface ShareEncoderStats {
-  /** Frames encoded in the last second. */
+/** One layer of the outgoing share, for stats and the debug hook. */
+export interface EncoderLayerStats {
+  width: number
+  height: number
+  /** Frames written in the last second. */
   fps: number
   /** Bits written to streams in the last second. */
   bitrate: number
-  /** Frames dropped (budget, encoder queue, oversize) since start. */
-  dropped: number
+  targetBitrate: number
+  /** Not being encoded (the rate controller paused it under congestion). */
+  paused: boolean
   keyframes: number
+  framesEncoded: number
+  /** Frames dropped on this layer (budget, encoder queue, oversize) since start. */
+  dropped: number
+  /** Streams (GOPs) opened on this layer. */
+  gops: number
+}
+
+export interface ShareEncoderStats {
+  /** Frames handed to the encoders in the last second (one per captured slot, whatever the layers). */
+  fps: number
+  /** Bits written to streams in the last second, all layers. */
+  bitrate: number
+  /** Frames dropped (budget, encoder queue, oversize) since start, all layers. */
+  dropped: number
+  /** Keyframes, all layers. */
+  keyframes: number
+  /** Frames handed to the encoders (one per slot, whatever the layers). */
   framesEncoded: number
   /** GOP streams reset because a newer GOP superseded them. */
   superseded: number
@@ -296,12 +490,14 @@ export interface ShareEncoderStats {
   /** The captured surface's size, as of the last frame. */
   sourceWidth: number
   sourceHeight: number
+  /** Layer 0's (the coded) size. */
   width: number
   height: number
+  /** Sum of the active layers' targets. */
   targetBitrate: number
   targetFps: number
   mode: ShareMode
-  /** Bytes per encoded frame over the last second. */
+  /** Bytes per slot over the last second, all layers. */
   bytesPerFrame: number
   /** Frame clock (fast): slots that sent the last frame again (the screen did not change). */
   repeated: number
@@ -318,6 +514,10 @@ export interface ShareEncoderStats {
   slotLateJitterMs: number
   /** Frame clock: the most any of those frames' timestamps strayed from the slot grid (whole intervals apart), ms. */
   offGridMs: number
+  /** Temporal layers per layer (1: none). */
+  temporalLayers: number
+  /** Each layer, largest first. */
+  layers: EncoderLayerStats[]
 }
 
 /** Mean and standard deviation of the intervals between times (ms). */
@@ -337,12 +537,21 @@ export function intervalStats(times: readonly number[]): { mean: number; stddev:
 
 export interface ShareEncoderOptions {
   shareId: number
-  /** Coded size, as declared in ScreenShareStart. */
+  /** Coded size, as declared in ScreenShareStart (layer 0). */
   width: number
   height: number
   /** Declared frame rate: the ceiling (and, in fast mode, the clock's rate). */
   maxFps: number
+  /** The whole share's budget (all layers). */
   maxBitrate: number
+  /**
+   * The layers, largest first (layers[0] must be width x height), with their
+   * bitrate ceilings, as declared in ScreenShareStart. Default: one layer of
+   * the coded size at maxBitrate.
+   */
+  layers?: LayerPlan[]
+  /** Temporal layers per layer, 1..3 (declared; the encoder is configured with L1T<n>). Default 1. */
+  temporalLayers?: number
   /** Default 'fast'. Sets the rate policy and the encoder's contentHint. */
   mode?: ShareMode
   /**
@@ -374,33 +583,58 @@ interface Gop {
   stream: VideoSendStream
   /** Encoder timestamp (us) of its keyframe. */
   startUs: number
+  /** Bytes of its keyframe: room the deltas after it get on top of the budget. */
+  keyBytes: number
+}
+
+/** One layer's encoder and stream state. */
+class Layer {
+  enc: VideoEncoder | null = null
+  /** What enc was last configured with. */
+  configured = ''
+  cur: Gop | null = null
+  prev: Gop | null = null
+  gop = 0
+  needKey = true
+  lastKeyAt = -Infinity
+  paused = false
+  bitrate: number
+  secFrames = 0
+  secBytes = 0
+  last = { fps: 0, bitrate: 0 }
+  readonly counters = { keyframes: 0, framesEncoded: 0, dropped: 0, gops: 0 }
+
+  constructor(
+    readonly index: number,
+    readonly width: number,
+    readonly height: number,
+    readonly keyIntervalMs: number,
+    bitrate: number,
+  ) {
+    this.bitrate = bitrate
+  }
 }
 
 export class ShareEncoder {
   readonly shareId: number
   readonly width: number
   readonly height: number
-  private enc: VideoEncoder | null = null
+  readonly temporalLayers: number
+  private readonly layers: Layer[]
   private readonly now: () => number
   private readonly maxFrameBytes: number
   private readonly rc: RateController
-  private cur: Gop | null = null
-  private prev: Gop | null = null
-  private gop = 0
-  private needKey = true
-  private lastKeyAt = -Infinity
   /** Gate pacing: when the next frame is due (ms). */
   private nextDue = -Infinity
   private lastTsUs = -1
   private closed = false
   private budgetDrops = 0
-  private secFrames = 0
-  private secBytes = 0
+  private secSlots = 0
   private statsAt: number
-  private last = { fps: 0, bitrate: 0, bytesPerFrame: 0 }
+  private last = { fps: 0 }
   private link: { rttMs?: number; loss?: number } = {}
   private lastBacklog = 0
-  private readonly counters = { dropped: 0, keyframes: 0, framesEncoded: 0, superseded: 0, letterboxed: 0, letterboxMs: 0, repeated: 0 }
+  private readonly counters = { superseded: 0, letterboxed: 0, letterboxMs: 0, repeated: 0, slots: 0 }
   readonly mode: ShareMode
   private readonly clock: FrameClock<VideoFrame> | null
   /** When frames were handed to the encoder (ms), the last SEND_TIMES. */
@@ -422,7 +656,18 @@ export class ShareEncoder {
     this.now = options.now ?? (() => performance.now())
     this.maxFrameBytes = options.maxFrameBytes ?? DEFAULT_MAX_FRAME_BYTES
     this.mode = options.mode ?? DEFAULT_SHARE_MODE
-    this.rc = new RateController(options.maxBitrate, options.maxFps, options.rate, this.mode)
+    this.temporalLayers = Math.min(MAX_TEMPORAL_LAYERS, Math.max(1, Math.floor(options.temporalLayers ?? 1)))
+    const plan = options.layers && options.layers.length > 0 ? options.layers.slice(0, 2) : [{ width: this.width, height: this.height, bitrate: options.maxBitrate }]
+    const simulcast = plan.length > 1
+    // The encoders aim below the declared bitrates: VBR overshoot and
+    // keyframes must stay inside the server's max_bitrate bucket, which
+    // resets streams that exceed it (a lost GOP and a new keyframe).
+    const ceil = plan.map((l) => Math.round(l.bitrate * ENCODE_HEADROOM))
+    this.rc = new RateController(ceil[0]!, options.maxFps, options.rate, this.mode, simulcast ? ceil[1]! : 0)
+    this.layers = plan.map(
+      (l, i) => new Layer(i, l.width, l.height, simulcast && i > 0 ? SMALL_KEYFRAME_INTERVAL_MS : KEYFRAME_INTERVAL_MS, ceil[i]!),
+    )
+    this.applyRate()
     this.statsAt = this.now()
     this.clock =
       options.pacing === 'clock'
@@ -440,18 +685,58 @@ export class ShareEncoder {
     return { ...this.rc.state }
   }
 
-  /**
-   * The stream byte budget: about 0.4 s at the current target, at least
-   * 96 KiB. Keyframes always go out (only deltas check it), so a large
-   * keyframe may overshoot it; the deltas after it wait for room.
-   */
-  private budget(): number {
-    return Math.min(4 << 20, Math.max(96 << 10, Math.round((this.rc.state.bitrate * 0.4) / 8)))
+  /** Layers in this share (1 or 2). */
+  get layerCount(): number {
+    return this.layers.length
   }
 
-  /** KeyframeRequest from the server (or a new viewer): the next frame is a keyframe, rate limited. */
-  requestKeyframe(): void {
-    this.needKey = true
+  /** The rate state's bitrates and pause onto the layers. */
+  private applyRate(): void {
+    const st = this.rc.state
+    const l0 = this.layers[0]!
+    l0.bitrate = st.bitrate
+    const l1 = this.layers[1]
+    if (l1) l1.bitrate = st.small ?? l1.bitrate
+    const pause = st.paused === true
+    if (pause && !l0.paused) {
+      // Paused: nothing more on its stream; a keyframe on a new one when it resumes.
+      l0.paused = true
+      this.endGop(l0)
+      if (l0.prev && l0.prev.stream.buffered > 0 && l0.prev.stream.desiredSize !== null) {
+        l0.prev.stream.reset(VIDEO_RESET_SUPERSEDED)
+        this.counters.superseded++
+      }
+      l0.prev = null
+    } else if (!pause && l0.paused) {
+      l0.paused = false
+      l0.needKey = true
+      l0.lastKeyAt = -Infinity
+    }
+  }
+
+  /**
+   * The stream byte budget of a layer: about 0.4 s at its target, and at
+   * least 2.5 average frames (high quality's frames are large) and 96 KiB.
+   * Keyframes always go out (only deltas check it); the deltas after one get
+   * its size on top (room()), so a large keyframe does not hold them back
+   * (a freeze, and false congestion for the rate controller).
+   */
+  private budget(l: Layer): number {
+    const frame = l.bitrate / Math.max(1, this.rc.state.fps) / 8
+    return Math.min(4 << 20, Math.max(96 << 10, Math.round((l.bitrate * 0.4) / 8), Math.round(frame * 2.5)))
+  }
+
+  /** Bytes a delta may still queue on g's stream. */
+  private room(g: Gop): number {
+    return (g.stream.desiredSize ?? 0) + g.keyBytes
+  }
+
+  /**
+   * KeyframeRequest from the server (or a new viewer): the next frame of
+   * that layer (every layer when undefined) is a keyframe, rate limited.
+   */
+  requestKeyframe(layer?: number): void {
+    for (const l of this.layers) if (layer === undefined || l.index === layer) l.needKey = true
   }
 
   /** The last Pong: QUIC RTT and the server's view of our datagram loss. */
@@ -503,33 +788,48 @@ export class ShareEncoder {
     this.encodeFrame(frame, now, Math.max(this.lastTsUs + 1, Math.round(slotMs * 1000)))
   }
 
-  /** Encode src (or count a drop) at timestamp ts. Never closes src. */
-  private encodeFrame(src: VideoFrame, now: number, ts: number): void {
-    let enc: VideoEncoder
-    try {
-      enc = this.ensure()
-    } catch (e) {
-      this.fail(e)
-      return
-    }
-    if (enc.encodeQueueSize > 1) return this.drop()
-    const s = this.cur?.stream
+  /**
+   * Whether layer l takes this frame, and as a keyframe; null when it drops
+   * it (counted). Throws when its encoder cannot be made.
+   */
+  private decide(l: Layer, now: number): { enc: VideoEncoder; key: boolean } | null {
+    const enc = this.ensure(l)
+    if (enc.encodeQueueSize > 1) return this.drop(l)
+    const s = l.cur?.stream
     const streamOk = s !== undefined && s.desiredSize !== null
-    if (!streamOk) this.needKey = true
-    const wantKey = this.needKey || now - this.lastKeyAt >= KEYFRAME_INTERVAL_MS
-    const key = wantKey && (now - this.lastKeyAt >= MIN_KEYFRAME_GAP_MS || this.lastKeyAt === -Infinity)
+    if (!streamOk) l.needKey = true
+    const wantKey = l.needKey || now - l.lastKeyAt >= l.keyIntervalMs
+    const key = wantKey && (now - l.lastKeyAt >= MIN_KEYFRAME_GAP_MS || l.lastKeyAt === -Infinity)
     if (!key) {
       // Deltas need a working stream with room.
-      if (!streamOk) return this.drop()
-      if ((s.desiredSize ?? 0) <= 0) {
+      if (!streamOk) return this.drop(l)
+      if (this.room(l.cur!) <= 0) {
         this.budgetDrops++
-        return this.drop()
+        return this.drop(l)
       }
     }
+    return { enc, key }
+  }
+
+  /** Encode src on every active layer that takes it (or count drops) at timestamp ts. Never closes src. */
+  private encodeFrame(src: VideoFrame, now: number, ts: number): void {
+    const takes: { l: Layer; enc: VideoEncoder; key: boolean }[] = []
+    for (const l of this.layers) {
+      if (l.paused) continue
+      try {
+        const d = this.decide(l, now)
+        if (d) takes.push({ l, ...d })
+      } catch (e) {
+        this.fail(l, e)
+      }
+    }
+    if (takes.length === 0) return
     const interval = 1000 / this.rc.state.fps
     // No credit piles up while the screen is still: at most half an interval.
     this.nextDue = this.nextDue === -Infinity ? now + interval : Math.max(this.nextDue + interval, now + interval / 2)
     this.lastTsUs = ts
+    // One frame for every layer: letterboxed once at layer 0's size; the
+    // small layer's encoder scales it down itself.
     let f: VideoFrame
     try {
       f = this.letterbox(src, ts) ?? new VideoFrame(src, { timestamp: ts })
@@ -540,14 +840,20 @@ export class ShareEncoder {
     this.sendStamps.push(ts / 1000)
     if (this.sendTimes.length > SEND_TIMES) this.sendTimes.shift()
     if (this.sendStamps.length > SEND_TIMES) this.sendStamps.shift()
+    this.counters.slots++
+    this.secSlots++
     try {
-      enc.encode(f, { keyFrame: key })
-      if (key) {
-        this.needKey = false
-        this.lastKeyAt = now
+      for (const { l, enc, key } of takes) {
+        try {
+          enc.encode(f, { keyFrame: key })
+          if (key) {
+            l.needKey = false
+            l.lastKeyAt = now
+          }
+        } catch (e) {
+          this.fail(l, e)
+        }
       }
-    } catch (e) {
-      this.fail(e)
     } finally {
       f.close()
     }
@@ -600,102 +906,130 @@ export class ShareEncoder {
     return out
   }
 
-  private drop(): void {
-    this.counters.dropped++
+  private drop(l: Layer): null {
+    l.counters.dropped++
+    return null
   }
 
-  private config(): VideoEncoderConfig {
+  private config(l: Layer): VideoEncoderConfig {
     return videoEncoderConfig({
-      width: this.width,
-      height: this.height,
-      bitrate: this.rc.state.bitrate,
+      width: l.width,
+      height: l.height,
+      bitrate: l.bitrate,
       framerate: this.rc.state.fps,
       contentHint: modeContentHint(this.mode),
+      temporalLayers: this.temporalLayers,
     })
   }
 
-  private ensure(): VideoEncoder {
-    if (this.enc && this.enc.state === 'configured') return this.enc
+  private ensure(l: Layer): VideoEncoder {
+    if (l.enc && l.enc.state === 'configured') return l.enc
     const enc = new VideoEncoder({
-      output: (chunk) => this.onChunk(chunk),
-      error: (e) => this.fail(e),
+      output: (chunk, meta) => this.onChunk(l, chunk, meta),
+      error: (e) => this.fail(l, e),
     })
-    enc.configure(this.config())
-    this.enc = enc
-    this.needKey = true
+    const cfg = this.config(l)
+    enc.configure(cfg)
+    l.enc = enc
+    l.configured = `${cfg.bitrate}/${cfg.framerate}`
+    l.needKey = true
     return enc
   }
 
-  private fail(e: unknown): void {
-    // A failed encoder is closed for good: a new one (and a keyframe) on the next frame.
-    if (this.enc && this.enc.state !== 'closed') {
+  /** Reconfigure the layers whose bitrate or frame rate changed. */
+  private reconfigure(): void {
+    for (const l of this.layers) {
+      if (!l.enc || l.enc.state !== 'configured') continue
+      const cfg = this.config(l)
+      const sig = `${cfg.bitrate}/${cfg.framerate}`
+      if (sig === l.configured) continue
       try {
-        this.enc.close()
+        l.enc.configure(cfg)
+        l.configured = sig
+      } catch (e) {
+        this.fail(l, e)
+      }
+    }
+  }
+
+  private fail(l: Layer, e: unknown): void {
+    // A failed encoder is closed for good: a new one (and a keyframe) on the next frame.
+    if (l.enc && l.enc.state !== 'closed') {
+      try {
+        l.enc.close()
       } catch {
         /* closed */
       }
     }
-    this.enc = null
-    this.needKey = true
-    this.lastKeyAt = -Infinity
+    l.enc = null
+    l.needKey = true
+    l.lastKeyAt = -Infinity
     this.options.onError?.(e instanceof Error ? e : new Error(String(e)))
   }
 
-  private onChunk(chunk: EncodedVideoChunk): void {
+  /** The GOP of layer l is broken from here on: FIN it, the next frame is a keyframe. */
+  private lost(l: Layer): void {
+    l.counters.dropped++
+    this.endGop(l)
+    l.needKey = true
+  }
+
+  private onChunk(l: Layer, chunk: EncodedVideoChunk, meta?: EncodedVideoChunkMetadata): void {
     if (this.closed) return
     const data = new Uint8Array(chunk.byteLength)
     chunk.copyTo(data)
     const key = chunk.type === 'key'
-    if (data.length === 0 || data.length > this.maxFrameBytes) {
+    // A keyframe is always the base temporal layer.
+    const temporal = key ? 0 : ((meta as { svc?: { temporalLayerId?: number } } | undefined)?.svc?.temporalLayerId ?? 0)
+    if (data.length === 0 || data.length > this.maxFrameBytes || temporal >= this.temporalLayers) {
       // Lost after encoding: the GOP is broken from here on.
-      this.counters.dropped++
-      this.endGop()
-      this.needKey = true
-      this.lastKeyAt = -Infinity
+      this.lost(l)
+      l.lastKeyAt = -Infinity
       return
     }
-    if (key) this.startGop(chunk.timestamp)
-    const g = this.cur
+    // A chunk still coming out of a paused layer's encoder is not sent.
+    if (l.paused) return
+    if (key) this.startGop(l, chunk.timestamp)
+    const g = l.cur
     if (!g) {
-      this.counters.dropped++
-      this.needKey = true
+      l.counters.dropped++
+      l.needKey = true
       return
     }
     const tsUs = Math.max(0, chunk.timestamp - g.startUs)
     let bytes: Uint8Array<ArrayBuffer>
     try {
-      bytes = encodeVideoChunk({ key, tsUs: Math.min(tsUs, 0xffffffff), data }, this.maxFrameBytes)
+      bytes = encodeVideoChunk({ key, temporal, tsUs: Math.min(tsUs, 0xffffffff), data }, this.maxFrameBytes)
     } catch {
-      this.counters.dropped++
-      this.endGop()
-      this.needKey = true
+      this.lost(l)
       return
     }
     if (!g.stream.write(bytes)) {
-      this.counters.dropped++
-      this.endGop()
-      this.needKey = true
+      this.lost(l)
       return
     }
-    if (key) this.counters.keyframes++
-    this.counters.framesEncoded++
-    this.secFrames++
-    this.secBytes += bytes.length
-    if (tsUs > 0xf0000000) this.needKey = true // ts_us is a u32: start a new GOP well before it wraps
+    if (key) {
+      g.keyBytes = bytes.length
+      l.counters.keyframes++
+    }
+    l.counters.framesEncoded++
+    l.secFrames++
+    l.secBytes += bytes.length
+    if (tsUs > 0xf0000000) l.needKey = true // ts_us is a u32: start a new GOP well before it wraps
   }
 
-  private startGop(startUs: number): void {
+  private startGop(l: Layer, startUs: number): void {
     // The finishing GOP is superseded when a good part of it is still unsent
     // (a frame or two in flight is normal).
-    const behind = this.budget() / 4
-    const old = this.cur
-    if (this.prev) {
-      // Never more than two open 0x04 streams.
-      if (this.prev.stream.buffered > 0) {
-        this.prev.stream.reset(VIDEO_RESET_SUPERSEDED)
+    const behind = this.budget(l) / 4
+    const old = l.cur
+    if (l.prev) {
+      // Never more than two open 0x04 streams per layer.
+      if (l.prev.stream.buffered > 0) {
+        l.prev.stream.reset(VIDEO_RESET_SUPERSEDED)
         this.counters.superseded++
       }
-      this.prev = null
+      l.prev = null
     }
     if (old) {
       if (old.stream.buffered > behind && old.stream.desiredSize !== null) {
@@ -703,37 +1037,47 @@ export class ShareEncoder {
         this.counters.superseded++
       } else {
         old.stream.finish()
-        this.prev = old
+        l.prev = old
       }
     }
-    this.cur = null
-    this.gop = (this.gop + 1) >>> 0
-    const stream = this.options.openStream(encodeVideoUpHeader({ shareId: this.shareId, gop: this.gop }), this.budget())
-    if (stream) this.cur = { stream, startUs }
+    l.cur = null
+    l.gop = (l.gop + 1) >>> 0
+    const stream = this.options.openStream(encodeVideoUpHeader({ shareId: this.shareId, layer: l.index, gop: l.gop }), this.budget(l))
+    if (stream) {
+      l.cur = { stream, startUs, keyBytes: 0 }
+      l.counters.gops++
+    }
   }
 
-  /** The current GOP cannot continue: FIN it. */
-  private endGop(): void {
-    const g = this.cur
-    this.cur = null
+  /** The current GOP of layer l cannot continue: FIN it. */
+  private endGop(l: Layer): void {
+    const g = l.cur
+    l.cur = null
     if (g) g.stream.finish()
+  }
+
+  /** Sum of the active layers' targets. */
+  private activeBitrate(): number {
+    let b = 0
+    for (const l of this.layers) if (!l.paused) b += l.bitrate
+    return Math.max(1, b)
   }
 
   /** Once a second: stats and rate control. */
   private tick(now: number): void {
     const dt = now - this.statsAt
     if (dt < 1000) return
-    this.last = {
-      fps: (this.secFrames * 1000) / dt,
-      bitrate: (this.secBytes * 8000) / dt,
-      bytesPerFrame: this.secFrames > 0 ? this.secBytes / this.secFrames : 0,
+    for (const l of this.layers) {
+      l.last = { fps: (l.secFrames * 1000) / dt, bitrate: (l.secBytes * 8000) / dt }
+      l.secFrames = 0
+      l.secBytes = 0
     }
-    this.secFrames = 0
-    this.secBytes = 0
+    this.last = { fps: (this.secSlots * 1000) / dt }
+    this.secSlots = 0
     this.statsAt = now
     let queued = 0
-    for (const g of [this.prev, this.cur]) if (g && g.stream.desiredSize !== null) queued += g.stream.buffered
-    const fill = (queued * 8) / this.rc.state.bitrate
+    for (const l of this.layers) for (const g of [l.prev, l.cur]) if (g && g.stream.desiredSize !== null) queued += g.stream.buffered
+    const fill = (queued * 8) / this.activeBitrate()
     const sample: LinkSample = { budgetDrops: this.budgetDrops, fill, growth: fill - this.lastBacklog }
     this.lastBacklog = fill
     if (this.link.rttMs !== undefined) sample.rttMs = this.link.rttMs
@@ -741,13 +1085,10 @@ export class ShareEncoder {
     this.budgetDrops = 0
     this.link = {}
     const change = this.rc.sample(sample, now)
-    if (change === 'rate') this.clock?.setInterval(1000 / this.rc.state.fps)
-    if (change === 'rate' && this.enc && this.enc.state === 'configured') {
-      try {
-        this.enc.configure(this.config())
-      } catch (e) {
-        this.fail(e)
-      }
+    if (change === 'rate') {
+      this.applyRate()
+      this.clock?.setInterval(1000 / this.rc.state.fps)
+      this.reconfigure()
     } else if (change === 'scale') {
       this.options.onRescale?.(this.rate)
     }
@@ -772,11 +1113,28 @@ export class ShareEncoder {
   stats(): ShareEncoderStats {
     this.tick(this.now())
     const iv = intervalStats(this.sendTimes)
+    const layers: EncoderLayerStats[] = this.layers.map((l) => ({
+      width: l.width,
+      height: l.height,
+      fps: l.last.fps,
+      bitrate: l.last.bitrate,
+      targetBitrate: l.bitrate,
+      paused: l.paused,
+      ...l.counters,
+    }))
+    const sum = (k: 'bitrate' | 'dropped' | 'keyframes') => layers.reduce((a, l) => a + l[k], 0)
+    const bitrate = sum('bitrate')
     return {
       fps: this.last.fps,
-      bitrate: this.last.bitrate,
-      bytesPerFrame: this.last.bytesPerFrame,
-      ...this.counters,
+      bitrate,
+      bytesPerFrame: this.last.fps > 0 ? bitrate / 8 / this.last.fps : 0,
+      dropped: sum('dropped'),
+      keyframes: sum('keyframes'),
+      framesEncoded: this.counters.slots,
+      superseded: this.counters.superseded,
+      letterboxed: this.counters.letterboxed,
+      letterboxMs: this.counters.letterboxMs,
+      repeated: this.counters.repeated,
       mode: this.mode,
       clockMissed: this.clock?.stats.missed ?? 0,
       sendIntervalMs: iv.mean,
@@ -786,26 +1144,30 @@ export class ShareEncoder {
       sourceHeight: this.srcH,
       width: this.width,
       height: this.height,
-      targetBitrate: this.rc.state.bitrate,
+      targetBitrate: this.layers.reduce((a, l) => a + (l.paused ? 0 : l.bitrate), 0),
       targetFps: this.rc.state.fps,
+      temporalLayers: this.temporalLayers,
+      layers,
     }
   }
 
-  /** Stop: FIN the current GOP (resetting nothing), close the encoder. */
+  /** Stop: FIN the current GOPs (resetting nothing), close the encoders. */
   close(): void {
     if (this.closed) return
     this.closed = true
     this.clock?.close()
-    this.prev = null
     this.box = null
-    this.endGop()
-    if (this.enc && this.enc.state !== 'closed') {
-      try {
-        this.enc.close()
-      } catch {
-        /* closed */
+    for (const l of this.layers) {
+      l.prev = null
+      this.endGop(l)
+      if (l.enc && l.enc.state !== 'closed') {
+        try {
+          l.enc.close()
+        } catch {
+          /* closed */
+        }
       }
+      l.enc = null
     }
-    this.enc = null
   }
 }

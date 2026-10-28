@@ -44,7 +44,7 @@ import { ToastHost } from './components/Toast'
 import { UnsupportedScreen } from './components/UnsupportedScreen'
 import { UpdateNotice } from './components/UpdateNotice'
 import { toggleDeaf, toggleMute, UserTile } from './components/UserTile'
-import type { ConnectOptions } from './contracts/engine'
+import type { ConnectOptions, ShareLayerStats } from './contracts/engine'
 import type { ClientError } from './contracts/errors'
 import type { AppEngine, EngineKind } from './engineFactory'
 import { attachHotkeys, Hotkeys, type HotkeyConfig } from './input/hotkeys'
@@ -530,6 +530,13 @@ function Workspace({
   )
 }
 
+/** Your share's layers, when there are several: each one's size and rate, or that it is paused. */
+function layersText(layers: ShareLayerStats[] | undefined): string {
+  if (!layers || layers.length < 2) return ''
+  const one = (l: ShareLayerStats) => `${l.width}×${l.height} ${l.paused ? 'paused' : formatBitrate(l.bitrate)}`
+  return ` (layers ${layers.map(one).join(', ')})`
+}
+
 function DiagnosticsPanel() {
   const stats = useStats()
   const sharing = useStore(shareStatsStore, (s) => s.outgoing ?? null)
@@ -541,7 +548,7 @@ function DiagnosticsPanel() {
           <>
             {diagnosticsLine(stats)}
             {sharing
-              ? ` · sharing ${sharing.width}×${sharing.height} ${Math.round(sharing.fps)} fps ${formatBitrate(sharing.bitrate)}, ${sharing.dropped} dropped`
+              ? ` · sharing ${sharing.width}×${sharing.height} ${Math.round(sharing.fps)} fps ${formatBitrate(sharing.bitrate)}, ${sharing.dropped} dropped${layersText(sharing.layers)}`
               : null}
           </>
         ) : (

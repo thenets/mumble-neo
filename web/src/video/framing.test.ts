@@ -51,30 +51,34 @@ async function rejects(p: Promise<unknown>, kind: string): Promise<void> {
 
 describe('video framing: headers', () => {
   it('has the documented 0x04 layout', () => {
-    expect(toHex(encodeVideoUpHeader({ shareId: 0x01020304, gop: 7 }))).toBe('04' + '01020304' + '00000007')
+    expect(toHex(encodeVideoUpHeader({ shareId: 0x01020304, layer: 1, gop: 7 }))).toBe('04' + '01020304' + '01' + '00000007')
   })
 
   it('has the documented 0x14 layout', () => {
-    expect(toHex(encodeVideoDownHeader({ sender: 300, shareId: 9, gop: 0xffffffff }))).toBe('14' + 'ac02' + '00000009' + 'ffffffff')
+    expect(toHex(encodeVideoDownHeader({ sender: 300, shareId: 9, layer: 2, gop: 0xffffffff }))).toBe('14' + 'ac02' + '00000009' + '02' + 'ffffffff')
   })
 
   it('reads headers back after the kind byte', async () => {
-    const up = encodeVideoUpHeader({ shareId: 5, gop: 6 })
-    expect(await readVideoUpHeader(reader(up.subarray(1)))).toEqual({ shareId: 5, gop: 6 })
-    const down = encodeVideoDownHeader({ sender: 42, shareId: 5, gop: 6 })
-    expect(await readVideoDownHeader(reader(down.subarray(1), 1))).toEqual({ sender: 42, shareId: 5, gop: 6 })
+    const up = encodeVideoUpHeader({ shareId: 5, layer: 1, gop: 6 })
+    expect(await readVideoUpHeader(reader(up.subarray(1)))).toEqual({ shareId: 5, layer: 1, gop: 6 })
+    const down = encodeVideoDownHeader({ sender: 42, shareId: 5, layer: 255, gop: 6 })
+    expect(await readVideoDownHeader(reader(down.subarray(1), 1))).toEqual({ sender: 42, shareId: 5, layer: 255, gop: 6 })
   })
 
   it('rejects truncated and malformed headers', async () => {
     await rejects(readVideoDownHeader(reader(new Uint8Array(0))), 'truncated')
     await rejects(readVideoDownHeader(reader(Uint8Array.of(1, 0, 0, 0))), 'truncated')
-    await rejects(readVideoDownHeader(reader(Uint8Array.of(0x80, 0x80, 0x80, 0x80, 0x80, 0x01, 0, 0, 0, 0, 0, 0, 0, 0))), 'malformed')
-    await rejects(readVideoDownHeader(reader(Uint8Array.of(0xff, 0xff, 0xff, 0xff, 0x7f, 0, 0, 0, 0, 0, 0, 0, 0))), 'malformed') // > u32
+    // The old (v1) header, without the layer byte, is one byte short.
+    await rejects(readVideoDownHeader(reader(Uint8Array.of(1, 0, 0, 0, 1, 0, 0, 0, 2))), 'truncated')
+    await rejects(readVideoDownHeader(reader(Uint8Array.of(0x80, 0x80, 0x80, 0x80, 0x80, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0))), 'malformed')
+    await rejects(readVideoDownHeader(reader(Uint8Array.of(0xff, 0xff, 0xff, 0xff, 0x7f, 0, 0, 0, 0, 0, 0, 0, 0, 0))), 'malformed') // > u32
   })
 
   it('range-checks header fields', () => {
-    expect(() => encodeVideoUpHeader({ shareId: -1, gop: 0 })).toThrow(RangeError)
-    expect(() => encodeVideoUpHeader({ shareId: 1, gop: 2 ** 32 })).toThrow(RangeError)
+    expect(() => encodeVideoUpHeader({ shareId: -1, layer: 0, gop: 0 })).toThrow(RangeError)
+    expect(() => encodeVideoUpHeader({ shareId: 1, layer: 0, gop: 2 ** 32 })).toThrow(RangeError)
+    expect(() => encodeVideoUpHeader({ shareId: 1, layer: 256, gop: 0 })).toThrow(RangeError)
+    expect(() => encodeVideoDownHeader({ sender: 1, shareId: 1, layer: -1, gop: 0 })).toThrow(RangeError)
   })
 })
 
@@ -85,11 +89,23 @@ describe('video framing: frames', () => {
     expect(encodeVideoChunk({ key: false, tsUs: 0, data: new Uint8Array(200) }).subarray(0, 3)).toEqual(Uint8Array.of(0xc8, 0x01, 0))
   })
 
+  it('carries the temporal layer id in flag bits 0x06', async () => {
+    for (const t of [0, 1, 2, 3]) {
+      const f = encodeVideoChunk({ key: false, temporal: t, tsUs: 5, data: Uint8Array.of(9) })
+      expect(f[1]).toBe(t << 1)
+      expect(await readVideoChunk(reader(f))).toEqual({ key: false, temporal: t, tsUs: 5, data: Uint8Array.of(9) })
+    }
+    // K together with T is read as sent (the GOP checker rejects it), but never written.
+    expect(await readVideoChunk(reader(Uint8Array.of(1, 0x05, 0, 0, 0, 0, 0xaa)))).toMatchObject({ key: true, temporal: 2 })
+    expect(() => encodeVideoChunk({ key: true, temporal: 1, tsUs: 0, data: Uint8Array.of(1) })).toThrow(RangeError)
+    expect(() => encodeVideoChunk({ key: false, temporal: 4, tsUs: 0, data: Uint8Array.of(1) })).toThrow(RangeError)
+  })
+
   it('round trips a GOP split at any chunk boundary', async () => {
     const frames = [
-      { key: true, tsUs: 0, data: new Uint8Array(300).fill(1) },
-      { key: false, tsUs: 33_333, data: Uint8Array.of(2) },
-      { key: false, tsUs: 66_666, data: new Uint8Array(129).fill(3) },
+      { key: true, temporal: 0, tsUs: 0, data: new Uint8Array(300).fill(1) },
+      { key: false, temporal: 2, tsUs: 33_333, data: Uint8Array.of(2) },
+      { key: false, temporal: 1, tsUs: 66_666, data: new Uint8Array(129).fill(3) },
     ]
     const bytes = concat(...frames.map((f) => encodeVideoChunk(f)))
     for (const split of [1, 2, 7, 1000]) {
@@ -110,7 +126,7 @@ describe('video framing: frames', () => {
   it('rejects empty frames, reserved flags, bad lengths and truncation', async () => {
     expect(() => encodeVideoChunk({ key: true, tsUs: 0, data: new Uint8Array(0) })).toThrow(FrameError)
     await rejects(readVideoChunk(reader(Uint8Array.of(0, 1, 0, 0, 0, 0))), 'malformed')
-    for (const flags of [0x02, 0x80, 0xff]) {
+    for (const flags of [0x08, 0x10, 0x80, 0xff]) {
       await rejects(readVideoChunk(reader(Uint8Array.of(1, flags, 0, 0, 0, 0, 0xaa))), 'malformed')
     }
     await rejects(readVideoChunk(reader(Uint8Array.of(0x80, 0x80, 0x80, 0x80, 0x80, 0x01))), 'malformed')

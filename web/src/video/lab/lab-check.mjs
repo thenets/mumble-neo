@@ -7,7 +7,11 @@
 // VideoDecoder.decode(), and the two share modes: Fast keeps an even 30 fps
 // from the sender's frame clock through a jittery network and a bursty
 // (TCP-like) one to evenly drawn frames on the viewer; High quality stays at
-// or under 5 fps with several times the bytes per frame.
+// or under 5 fps with several times the bytes per frame. Layers: a 1080p share
+// goes out as two layers with three temporal layers; the viewer follows a
+// layer switch both ways (decoder reconfigured), takes temporal layer 0
+// alone at a quarter of the rate, and a slow uplink pauses layer 0 without a
+// restart while the viewer goes on with layer 1.
 //
 //   node src/video/lab/lab-check.mjs            (from web/)
 //   LAB_PORT=5312 node src/video/lab/lab-check.mjs
@@ -259,6 +263,66 @@ try {
   check('1080p letterboxed frames encoded', g3.encoder.letterboxed - g2.encoder.letterboxed > 30, g3.encoder.letterboxed - g2.encoder.letterboxed)
   check('1080p letterbox keeps the frame rate within 20% of pass-through', fpsOf(g2, g3) >= fpsOf(g0, g1) * 0.8, `${fpsOf(g2, g3).toFixed(1)} vs ${fpsOf(g0, g1).toFixed(1)}`)
   check('no pipeline errors at 1080p', g3.errors.length === 0 && g3.viewer.decoderErrors === 0, g3.errors.join('; '))
+  await page.evaluate(() => window.__videoLab.stop())
+
+  // Phase 6b: layers. A 1920x1080 fast share is sent as 1920x1080 + 1280x720
+  // (simulcast) with three temporal layers; the simulated server moves the
+  // viewer to layer 1 and back (a new stream of another size: the decoder is
+  // reconfigured, the picture keeps its place), then forwards only temporal
+  // layer 0 (7.5 fps), then a slow uplink makes the sharer pause layer 0.
+  console.log('phase 6b (layers: 1920x1080 + 1280x720, L1T3):')
+  await page.evaluate(() => window.__videoLab.start({ width: 1920, height: 1080, fps: 30, bitrate: 4_000_000, bandwidth: 0, latencyMs: 20, jitterMs: 0, stallMs: 0, noise: false, reshape: false, mode: 'fast' }))
+  await sleep(4000)
+  const l0 = await state()
+  console.log(`  declared ${l0.layers.join(' + ')}, ${l0.temporalLayers} temporal layers; layer kbit/s ${l0.encoder.layers.map((l) => (l.bitrate / 1000).toFixed(0)).join(' / ')}`)
+  check('a 1080p share is sent as two layers', l0.layers.join(',') === '1920x1080,1280x720' && l0.encoder.layers.length === 2 && l0.encoder.layers.every((l) => l.fps >= 12), JSON.stringify(l0.encoder.layers))
+  check('fast declares three temporal layers', l0.temporalLayers === 3 && l0.viewer.maxTemporal === 2, `${l0.temporalLayers}, viewer saw T up to ${l0.viewer.maxTemporal}`)
+  await page.evaluate(() => window.__videoLab.setLayer(1))
+  let l1
+  for (let i = 0; i < 40; i++) {
+    await sleep(100)
+    l1 = await state()
+    if (l1.viewer.layer === 1) break
+  }
+  await sleep(1500)
+  l1 = await state()
+  const pxL1 = await page.evaluate((p) => window.__videoLab.sample(p), POINTS)
+  console.log(`  on layer 1: viewer ${l1.viewer.layerWidth}x${l1.viewer.layerHeight}, ${l1.viewer.fps.toFixed(1)} fps, switches ${l1.viewer.layerSwitches}, reconfigures ${l1.viewer.reconfigures}`)
+  check('the viewer switches to layer 1 at its keyframe (decoder reconfigured)', l1.viewer.layer === 1 && l1.viewer.layerWidth === 1280 && l1.viewer.reconfigures >= 1, JSON.stringify({ layer: l1.viewer.layer, r: l1.viewer.reconfigures }))
+  check('layer 1 renders at full rate with the right colours', renderFps(l1, 1000) >= 12 && colourError(pxL1, quads) <= 40, `${renderFps(l1, 1000).toFixed(1)} fps, max error ${colourError(pxL1, quads)}`)
+  await page.evaluate(() => window.__videoLab.setLayer(0))
+  await sleep(2500)
+  const l2 = await state()
+  check('and back to layer 0', l2.viewer.layer === 0 && l2.viewer.layerSwitches >= 2 && renderFps(l2, 1000) >= 12, JSON.stringify({ layer: l2.viewer.layer, switches: l2.viewer.layerSwitches, fps: renderFps(l2, 1000) }))
+  // Temporal layer 0 only, on the 720p layer: a quarter of the frames the layer encodes.
+  await page.evaluate(() => window.__videoLab.setLayer(1))
+  await sleep(2500)
+  await page.evaluate(() => window.__videoLab.setTemporal(0))
+  await sleep(3500)
+  const l3 = await state()
+  const t0fps = l3.encoder.layers[1].fps / 4
+  console.log(`  temporal layer 0 only (layer ${l3.viewer.layer}, which encodes ${l3.encoder.layers[1].fps.toFixed(1)} fps): viewer ${l3.viewer.fps.toFixed(1)} fps, render ${l3.viewer.renderIntervalMs.toFixed(1)} ± ${l3.viewer.renderJitterMs.toFixed(1)} ms, playout ${l3.viewer.playoutDelayMs.toFixed(0)} ms, late drops ${l3.viewer.lateDrops - l2.viewer.lateDrops}`)
+  check(
+    'only temporal layer 0 forwarded: a quarter of the frames, all drawn, nothing skipped as late',
+    l3.viewer.layer === 1 && l3.viewer.maxTemporal === 0 && Math.abs(l3.viewer.fps - t0fps) <= Math.max(1.5, t0fps * 0.3) && l3.viewer.lateDrops === l2.viewer.lateDrops,
+    JSON.stringify({ fps: l3.viewer.fps, want: t0fps, t: l3.viewer.maxTemporal, lateDrops: l3.viewer.lateDrops - l2.viewer.lateDrops }),
+  )
+  await page.evaluate(() => window.__videoLab.setTemporal(2))
+  await page.evaluate(() => window.__videoLab.setLayer(0))
+  await sleep(2000)
+  // Heavy content on a slow uplink: layer 0 gives way first, then pauses.
+  await page.evaluate(() => window.__videoLab.set({ noise: true, bandwidth: 900_000 }))
+  let l4
+  for (let i = 0; i < 40; i++) {
+    await sleep(1000)
+    l4 = await state()
+    if (l4.encoder.layers[0].paused && l4.viewer.layer === 1) break
+  }
+  await sleep(2000)
+  l4 = await state()
+  console.log(`  900 kbit/s uplink: layers ${l4.encoder.layers.map((l) => `${l.width}x${l.height} ${l.paused ? 'paused' : `${(l.targetBitrate / 1000).toFixed(0)} kbit/s`}`).join(', ')}; viewer on layer ${l4.viewer.layer}, render ${renderFps(l4, 1000).toFixed(1)} fps, restarts ${l4.restarts}`)
+  check('a slow uplink pauses layer 0 (no restart) and the viewer goes on with layer 1', l4.encoder.layers[0].paused && l4.viewer.layer === 1 && l4.restarts === 0 && renderFps(l4, 1000) >= 5, JSON.stringify({ paused: l4.encoder.layers[0].paused, layer: l4.viewer.layer, restarts: l4.restarts }))
+  check('no pipeline errors in the layer runs', l4.errors.length === 0 && l4.viewer.decoderErrors === 0 && l4.viewer.rejected === 0, l4.errors.join('; '))
   await page.evaluate(() => window.__videoLab.stop())
 
   // Phase 7: the two modes on the same impaired network (60 ms latency, 40 ms

@@ -302,6 +302,21 @@ export interface ShareStats {
   height: number
   /** Keyframes sent or received since start. */
   keyframes: number
+  /** Watching: the layer being received (index into ScreenShareInfo.layers); width/height are its size. */
+  layer?: number
+  /** Sharing: each layer you send, largest first. */
+  layers?: ShareLayerStats[]
+}
+
+/** One layer of your outgoing share. */
+export interface ShareLayerStats {
+  width: number
+  height: number
+  fps: number
+  /** Bits per second over the last second. */
+  bitrate: number
+  /** Not being sent: paused by the rate controller under uplink congestion. */
+  paused: boolean
 }
 
 /** An HTMLCanvasElement, typed structurally so worker code can import this file. */

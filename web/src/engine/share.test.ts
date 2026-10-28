@@ -37,16 +37,18 @@ const liveFrames = new Set<FakeFrame>()
 
 const videoEncoders: FakeVideoEncoder[] = []
 class FakeVideoEncoder {
+  /** Scalability modes isConfigSupported refuses. */
+  static noScalability = false
   state = 'unconfigured'
   encodeQueueSize = 0
   readonly keys: boolean[] = []
-  readonly configs: { framerate?: number; contentHint?: string }[] = []
+  readonly configs: { framerate?: number; contentHint?: string; width?: number; height?: number; scalabilityMode?: string }[] = []
   readonly ts: number[] = []
   constructor(readonly init: { output: (c: unknown) => void }) {
     videoEncoders.push(this)
   }
-  static async isConfigSupported(c: unknown) {
-    return { supported: true, config: c }
+  static async isConfigSupported(c: { scalabilityMode?: string }) {
+    return { supported: !(FakeVideoEncoder.noScalability && c.scalabilityMode), config: c }
   }
   configure(c: { framerate?: number; contentHint?: string }) {
     this.configs.push(c)
@@ -156,7 +158,17 @@ beforeAll(async () => {
 
 const INFO: ServerInfo = { name: 't', version: 'v', protocol: 1, url: 'https://e.test:1/neo/v1', certHashes: [], passwordRequired: false, maxUsers: 9 }
 const SHARE_CFG = { enabled: true, maxWidth: 1920, maxHeight: 1080, maxFps: 30, maxBitrate: 2_000_000, maxFrameBytes: 1 << 20, maxAudioBitrate: 138_000, maxSharesPerChannel: 2 }
-const ALICE_SHARE = { shareId: 9, codec: 'vp09.00.10.08', width: 1280, height: 720, framerate: 30, hasAudio: true, audioChannels: 2 }
+const ALICE_SHARE = {
+  shareId: 9,
+  codec: 'vp09.00.10.08',
+  width: 1280,
+  height: 720,
+  framerate: 30,
+  hasAudio: true,
+  audioChannels: 2,
+  layers: [{ width: 1280, height: 720, bitrate: 2_000_000, transcoded: false }],
+  temporalLayers: 3,
+}
 
 type Ev = { [K in keyof EngineEvents]: { k: K; e: EngineEvents[K] } }[keyof EngineEvents]
 
@@ -265,14 +277,28 @@ describe('screen sharing: sending', () => {
     const start = await expectMsg(t, 'screenShareStart')
     if (start.msg.case !== 'screenShareStart') throw new Error()
     expect(start.msg.value).toMatchObject({ codec: 'vp09.00.10.08', codedWidth: 1920, codedHeight: 1080, framerate: 30, hasAudio: true, audioChannels: 2 })
+    // Larger than 1280x720: a second layer fitted into it, with a quarter of the budget; fast: L1T3.
+    expect(start.msg.value.layers.map((l) => [l.width, l.height, l.bitrate, l.transcoded])).toEqual([
+      [1920, 1080, 1_500_000, false],
+      [1280, 720, 500_000, false],
+    ])
+    expect(start.msg.value.temporalLayers).toBe(3)
     expect(h.local().at(-1)).toEqual({ phase: 'starting' })
     t.push({ req: start.req, msg: { case: 'screenShareStarted', value: { shareId: 77 } } })
     expect(await p).toEqual({ ok: true })
     expect(h.local().at(-1)).toMatchObject({ phase: 'live', shareId: 77, width: 1920, height: 1080, hasAudio: true, audioCaptured: true })
 
     cap.frame()
-    await until(() => t.videoUp.length === 1 && t.videoUp[0]!.writes.length >= 2)
-    expect([...t.videoUp[0]!.writes[0]!]).toEqual([0x04, 0, 0, 0, 77, 0, 0, 0, 1])
+    await until(() => t.videoUp.length === 2 && t.videoUp.every((v) => v.writes.length >= 2))
+    // One stream per layer, each its own GOP sequence: [0x04][share 77][layer][gop 1].
+    expect(t.videoUp.map((v) => [...v.writes[0]!]).sort()).toEqual([
+      [0x04, 0, 0, 0, 77, 0, 0, 0, 0, 1],
+      [0x04, 0, 0, 0, 77, 1, 0, 0, 0, 1],
+    ])
+    expect(videoEncoders.map((e) => [e.configs[0]!.width, e.configs[0]!.height, e.configs[0]!.scalabilityMode])).toEqual([
+      [1920, 1080, 'L1T3'],
+      [1280, 720, 'L1T3'],
+    ])
 
     expect(ap.sent).toEqual([{ t: 'start' }])
     ap.frame()
@@ -311,6 +337,53 @@ describe('screen sharing: sending', () => {
     h.core.dispose()
   })
 
+  it('declares temporal layers only where the browser can encode them, and none in high quality', async () => {
+    const h = harness()
+    h.core.connect({ address: 'a', name: 'me' })
+    const t = await serve(h, 0, 7)
+    FakeVideoEncoder.noScalability = true
+    try {
+      const p = h.core.startShare({ video: capture().video, width: 1280, height: 720, fps: 30, audioChannels: 0, audio: false, gen: 1, mode: 'fast' })
+      const start = await expectMsg(t, 'screenShareStart')
+      if (start.msg.case !== 'screenShareStart') throw new Error()
+      expect(start.msg.value.temporalLayers).toBe(1)
+      // 1280x720: one layer, the whole budget.
+      expect(start.msg.value.layers.map((l) => [l.width, l.height, l.bitrate])).toEqual([[1280, 720, 2_000_000]])
+      t.push({ req: start.req, msg: { case: 'screenShareStarted', value: { shareId: 5 } } })
+      await p
+    } finally {
+      FakeVideoEncoder.noScalability = false
+    }
+    const sw = h.core.setShareMode('quality', 5)
+    const again = await expectMsg(t, 'screenShareStart')
+    if (again.msg.case !== 'screenShareStart') throw new Error()
+    expect(again.msg.value.temporalLayers).toBe(1)
+    t.push({ req: again.req, msg: { case: 'screenShareStarted', value: { shareId: 6 } } })
+    await sw
+    h.core.dispose()
+  })
+
+  it('a keyframe request names the layer: only that layer\'s encoder makes one', async () => {
+    const h = harness()
+    h.core.connect({ address: 'a', name: 'me' })
+    const t = await serve(h, 0, 7)
+    const cap = capture()
+    const p = h.core.startShare({ video: cap.video, width: 1920, height: 1080, fps: 30, audioChannels: 0, audio: false, gen: 1, mode: 'quality' })
+    const start = await expectMsg(t, 'screenShareStart')
+    t.push({ req: start.req, msg: { case: 'screenShareStarted', value: { shareId: 5 } } })
+    await p
+    cap.frame([1920, 1080])
+    await until(() => videoEncoders.length === 2 && videoEncoders.every((e) => e.keys.length === 1))
+    t.push({ msg: { case: 'keyframeRequest', value: { shareId: 5, layer: 1 } } })
+    await sleep(1100) // keyframes at most 1/s
+    cap.frame([1920, 1080])
+    await until(() => videoEncoders.every((e) => e.keys.length === 2))
+    expect(videoEncoders[0]!.keys).toEqual([true, false])
+    expect(videoEncoders[1]!.keys).toEqual([true, true])
+    h.core.dispose()
+    expect(liveFrames.size).toBe(0)
+  })
+
   it('keyframe requests reach the encoder; the server ending your share goes idle', async () => {
     const h = harness()
     h.core.connect({ address: 'a', name: 'me' })
@@ -323,7 +396,7 @@ describe('screen sharing: sending', () => {
     await p
     cap.frame()
     await until(() => videoEncoders[0]?.keys.length === 1)
-    t.push({ msg: { case: 'keyframeRequest', value: { shareId: 5 } } })
+    t.push({ msg: { case: 'keyframeRequest', value: { shareId: 5, layer: 0 } } })
     await sleep(1100) // keyframes at most 1/s
     cap.frame()
     await until(() => videoEncoders[0]!.keys.length === 2)
@@ -503,7 +576,7 @@ describe('screen sharing: watching', () => {
 
     // A stream for the watched share is read (not cancelled); after unwatch it is.
     const s1 = t.pushVideo()
-    s1.push(Uint8Array.of(50, 0, 0, 0, 9, 0, 0, 0, 1))
+    s1.push(Uint8Array.of(50, 0, 0, 0, 9, 0, 0, 0, 0, 1))
     await sleep(10)
     expect(s1.cancelled).toBeUndefined()
     h.core.unwatch(50)
@@ -522,7 +595,7 @@ describe('screen sharing: watching', () => {
     t.push({ req: m.req, msg: { case: 'result', value: { code: 1, message: 'no' } } })
     expect((await w).ok).toBe(false)
     const s = t.pushVideo()
-    s.push(Uint8Array.of(50, 0, 0, 0, 9, 0, 0, 0, 1))
+    s.push(Uint8Array.of(50, 0, 0, 0, 9, 0, 0, 0, 0, 1))
     await until(() => s.cancelled === 0x13)
     h.core.dispose()
   })

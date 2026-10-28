@@ -9,7 +9,10 @@
 // accepts only well-formed profile 0, 8-bit 4:2:0 frames of the declared
 // size. Stateless: an inter frame that takes its size from a reference gets
 // the declared size, because every size the decoder could have stored was
-// checked against the declaration.
+// checked against the declaration. A layered share (screen-share-v2) declares
+// one size per layer; each stream carries one layer and is checked against
+// that layer's size (layerDecl), and its frames' temporal ids (flag T)
+// against the share's temporal layer count (GopChecker).
 //
 // Pure module: compiles under the app and worker projects.
 
@@ -19,6 +22,20 @@ export interface ShareDecl {
   /** Coded size; every keyframe must have exactly this size. */
   width: number
   height: number
+}
+
+/**
+ * The declaration a stream of this layer is checked against: the layer's
+ * coded size, or null when the share has no such layer. A share without a
+ * layer list is one layer of its declared size.
+ */
+export function layerDecl(
+  info: { codec: string; width: number; height: number; layers?: readonly { width: number; height: number }[] },
+  layer: number,
+): ShareDecl | null {
+  const layers = info.layers && info.layers.length > 0 ? info.layers : [{ width: info.width, height: info.height }]
+  const l = Number.isInteger(layer) && layer >= 0 ? layers[layer] : undefined
+  return l ? { codec: info.codec, width: l.width, height: l.height } : null
 }
 
 /** A frame that passed validation. */
@@ -231,18 +248,25 @@ function parseHeader(b: Uint8Array, decl: ShareDecl): Header | null {
 
 /**
  * The rules of one video stream (one GOP): the first frame is a keyframe
- * marked K, every later one an inter frame without K. One per stream; once a
- * frame fails, every later one fails too.
+ * marked K, every later one an inter frame without K; flag T (the temporal
+ * layer id) is below the share's temporal layer count and 0 on the keyframe.
+ * One per stream; once a frame fails, every later one fails too.
  */
 export class GopChecker {
   private frames = 0
   private failed = false
 
-  /** Validate the next frame on the stream; null = reset the stream. */
-  check(markedKey: boolean, b: Uint8Array, decl: ShareDecl): FrameInfo | null {
+  /**
+   * Validate the next frame on the stream; null = reset the stream.
+   * temporal: its flag T; temporalLayers: the share's count (0 or 1: none).
+   */
+  check(markedKey: boolean, b: Uint8Array, decl: ShareDecl, temporal = 0, temporalLayers = 1): FrameInfo | null {
     if (this.failed) return null
+    // The frame, then the K rules, then T (the order the server reports them in).
     const info = parseFrame(b, decl)
-    const ok = info !== null && (this.frames === 0 ? markedKey && info.keyframe : !markedKey && !info.keyframe)
+    const kOk = info !== null && (this.frames === 0 ? markedKey && info.keyframe : !markedKey && !info.keyframe)
+    const tOk = Number.isInteger(temporal) && temporal >= 0 && temporal < Math.max(1, temporalLayers) && !(markedKey && temporal !== 0)
+    const ok = kOk && tOk
     if (!ok) {
       this.failed = true
       return null

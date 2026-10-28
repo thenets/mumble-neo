@@ -193,6 +193,7 @@ function StatsOverlay({ stats }: { stats: ShareStats | null }) {
           <span>{stats.dropped} dropped</span>
           <span>
             {stats.width}×{stats.height}
+            {stats.layer !== undefined && stats.layer > 0 ? ` (layer ${stats.layer})` : ''}
           </span>
           <span>{stats.keyframes} keyframes</span>
         </>

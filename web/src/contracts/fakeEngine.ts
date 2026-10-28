@@ -137,6 +137,7 @@ export const FAKE_CONFIG: ServerConfig = {
     maxFrameBytes: 1 << 20,
     maxAudioBitrate: 128_000,
     maxSharesPerChannel: 2,
+    transcode: false,
   },
 }
 
@@ -188,7 +189,16 @@ export function fakeChannels(): Channel[] {
 
 /** A share as the server announces it (ScreenShareInfo). */
 export function fakeShare(shareId: number, audio: boolean, width = 1280, height = 720): ScreenShareInfo {
-  return { shareId, codec: 'vp09.00.10.08', width, height, framerate: 30, hasAudio: audio, audioChannels: audio ? 2 : 0 }
+  // Larger than 1280x720: a second layer fitted into it, as the web client sends.
+  const k = Math.min(1, 1280 / width, 720 / height)
+  const layers =
+    k < 1
+      ? [
+          { width, height, bitrate: 3_000_000, transcoded: false },
+          { width: Math.floor((width * k) / 2) * 2, height: Math.floor((height * k) / 2) * 2, bitrate: 1_000_000, transcoded: false },
+        ]
+      : [{ width, height, bitrate: 4_000_000, transcoded: false }]
+  return { shareId, codec: 'vp09.00.10.08', width, height, framerate: 30, hasAudio: audio, audioChannels: audio ? 2 : 0, layers, temporalLayers: 3 }
 }
 
 export function fakeUsers(selfName: string): User[] {
@@ -629,8 +639,9 @@ export class FakeEngine implements Engine {
         const live = [...this.users.values()].filter((u) => u.channel === me.channel && u.screenShare && u.session !== self).length
         if (live >= cfg.maxSharesPerChannel) return fail('conflict', 'too many shares in this channel')
         const shareId = this.nextShareId++
-        const { type: _type, ...info } = cmd
-        this.userDelta({ session: self, screenShare: { shareId, ...info } }, self)
+        const { type: _type, layers, temporalLayers, ...info } = cmd
+        const announced = (layers?.length ? layers : [{ width: cmd.width, height: cmd.height, bitrate: cfg.maxBitrate }]).map((l) => ({ ...l, transcoded: false }))
+        this.userDelta({ session: self, screenShare: { shareId, ...info, layers: announced, temporalLayers: Math.max(1, temporalLayers ?? 1) } }, self)
         this.emitEvent({ kind: 'screenShareStarted', shareId })
         return ok<typeof cmd>({ shareId })
       }
@@ -1331,10 +1342,13 @@ export class FakeEngine implements Engine {
     const incoming: Record<SessionId, ShareStats> = {}
     for (const session of this.watching) {
       const share = this.users.get(session)?.screenShare
-      if (share) incoming[session] = stats(session, share)
+      if (share) incoming[session] = { ...stats(session, share), layer: 0 }
     }
     const ls = this.localShare
-    return ls.phase === 'live' ? { outgoing: stats(FAKE_SELF_SESSION, ls), incoming } : { incoming }
+    if (ls.phase !== 'live') return { incoming }
+    const out = stats(FAKE_SELF_SESSION, ls)
+    out.layers = [{ width: ls.width, height: ls.height, fps: out.fps, bitrate: out.bitrate, paused: false }]
+    return { outgoing: out, incoming }
   }
 
   private setStatus(s: ConnectionStatus) {
