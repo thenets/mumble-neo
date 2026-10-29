@@ -11,6 +11,7 @@
   },
   "license": "BSD-3-Clause",
   "main": "out/main.js",
+  "desktopName": "mumble-neo.desktop",
   "engines": {
     "node": ">=20.19"
   },

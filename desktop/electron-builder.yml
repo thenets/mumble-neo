@@ -33,6 +33,8 @@ asarUnpack:
   - node_modules/uiohook-napi/**
 npmRebuild: false
 nodeGypRebuild: false
+# Ad-hoc signs a macOS build made off a Mac (rcodesign; README.md).
+afterPack: scripts/after-pack.cjs
 
 protocols:
   - name: Mumble Neo server
@@ -45,6 +47,11 @@ linux:
   icon: build/icon.png
   category: Network
   executableName: mumble-neo
+  # Window association: the app id / WM_CLASS is package.json's desktopName.
+  syncDesktopName: true
+  # Only this OS's keyboard-hook prebuilds (likewise for win and mac below).
+  files:
+    - "!node_modules/uiohook-napi/prebuilds/{win32,darwin}-*"
   synopsis: Voice chat (Mumble Neo desktop app)
   maintainer: the mumble-neo authors <mumble-neo@users.noreply.thenets.org>
   desktop:
@@ -61,6 +68,8 @@ win:
     - zip
   icon: build/icon.ico
   executableName: mumble-neo
+  files:
+    - "!node_modules/uiohook-napi/prebuilds/{linux,darwin}-*"
 
 nsis:
   # Per-user, no admin rights; registers mumble-neo:// (protocols above).
@@ -74,6 +83,8 @@ mac:
     - dmg
     - zip
   icon: build/icon.icns
+  files:
+    - "!node_modules/uiohook-napi/prebuilds/{linux,win32}-*"
   category: public.app-category.social-networking
   # Unsigned for distribution; "-" asks for an ad-hoc signature, which Apple
   # silicon needs to run the app at all. Only codesign on a Mac can do it

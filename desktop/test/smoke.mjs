@@ -58,7 +58,7 @@ function check(label, ok, detail = '') {
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
-if (!fs.existsSync(path.join(desktop, 'out', 'main.js'))) {
+if (!process.env.DESKTOP_APP && !fs.existsSync(path.join(desktop, 'out', 'main.js'))) {
   console.error('SKIP: desktop/out/main.js does not exist; run: make desktop')
   process.exit(2)
 }
@@ -82,10 +82,13 @@ const CHROMIUM = ['--use-fake-device-for-media-stream', '--autoplay-policy=no-us
 // The renderer sandbox cannot start as root (CI containers) without the SUID helper.
 if (process.getuid?.() === 0 || process.env.DESKTOP_NO_SANDBOX === '1') CHROMIUM.push('--no-sandbox')
 
+const packaged = process.env.DESKTOP_APP ? path.resolve(process.env.DESKTOP_APP) : null
+
 async function launch(extraEnv = {}) {
   const app = await electron.launch({
-    executablePath: require('electron'),
-    args: [desktop, ...CHROMIUM],
+    // DESKTOP_APP: a packaged build's executable (dist/linux-unpacked/mumble-neo) instead of desktop/out.
+    executablePath: packaged ?? require('electron'),
+    args: packaged ? CHROMIUM : [desktop, ...CHROMIUM],
     cwd: desktop,
     env: {
       ...process.env,
@@ -159,7 +162,7 @@ async function joinAndConnect(page, name, want = null) {
 
 let current = null
 async function main() {
-  console.log(`desktop smoke test: Electron ${require('electron/package.json').version} against ${origin} (userData ${userData})`)
+  console.log(`desktop smoke test: ${packaged ?? `Electron ${require('electron/package.json').version}, desktop/out`} against ${origin} (userData ${userData})`)
 
   // --- 1. first launch: the picker -------------------------------------------------
   current = await launch()
