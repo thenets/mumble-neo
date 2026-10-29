@@ -20,7 +20,8 @@ export interface NeoDesktopPushToTalkResult {
 export interface NeoDesktop {
   /** The app's version (package.json). */
   readonly version: string
-  readonly platform: 'linux' | 'darwin' | 'win32'
+  // 'android': the Android app (android/), which injects the same contract.
+  readonly platform: 'linux' | 'darwin' | 'win32' | 'android'
   /** Global push-to-talk: down true on press, false on release (or each toggle). Returns the unsubscribe. */
   onPushToTalk(cb: (down: boolean) => void): () => void
   /** Electron accelerator syntax ("F8", "CommandOrControl+Shift+T"); null turns it off. */
