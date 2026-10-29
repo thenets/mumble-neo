@@ -619,28 +619,29 @@ func TestAdaptBackoffResetsOnSuccess(t *testing.T) {
 		}
 		switchTo(at)
 		// It fails, and the link drops further: two down steps within the
-		// retry window, the wait doubled twice.
+		// retry window, the wait doubled once (the second is the link
+		// getting worse, not the probe failing again).
 		at = at.Add(500 * time.Millisecond)
 		f.down(at, false)
 		switchTo(at)
 		at = at.Add(3 * time.Second)
 		f.down(at, false)
 		switchTo(at)
-		if f.target != 2 || f.upWait != 4*tun.UpStable {
-			t.Fatalf("after the failed probe and the drop: target %d, wait %s; want 2, %s", f.target, f.upWait, 4*tun.UpStable)
+		if f.target != 2 || f.upWait != 2*tun.UpStable {
+			t.Fatalf("after the failed probe and the drop: target %d, wait %s; want 2, %s", f.target, f.upWait, 2*tun.UpStable)
 		}
 		// The link recovers: the first up step after the wait...
-		if f.up(at.Add(4*tun.UpStable-time.Millisecond), both); f.target != 2 {
+		if f.up(at.Add(2*tun.UpStable-time.Millisecond), both); f.target != 2 {
 			t.Fatalf("up step before the wait: target %d", f.target)
 		}
-		at = at.Add(4 * tun.UpStable)
+		at = at.Add(2 * tun.UpStable)
 		if f.up(at, both); f.target != 1 {
 			t.Fatalf("no up step after the wait: target %d", f.target)
 		}
 		switchTo(at)
 		// ...holds for the retry window, and the next rung follows right
 		// then (not 20 s after the first), the wait back at UpStable.
-		if f.up(at.Add(tun.UpRetryWindow-time.Millisecond), both); f.target != 1 || f.upWait != 4*tun.UpStable {
+		if f.up(at.Add(tun.UpRetryWindow-time.Millisecond), both); f.target != 1 || f.upWait != 2*tun.UpStable {
 			t.Fatalf("before the up step held %s: target %d, wait %s", tun.UpRetryWindow, f.target, f.upWait)
 		}
 		at = at.Add(tun.UpRetryWindow)

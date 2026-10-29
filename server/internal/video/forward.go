@@ -330,7 +330,12 @@ func (f *forwarder) down(now time.Time, forced bool) act {
 		return a
 	}
 	f.sh.r.stats.stepsDown.Add(1)
-	if !f.lastUp.IsZero() && now.Sub(f.lastUp) < f.tun.UpRetryWindow {
+	// The first down step soon after an up step is that probe failing: the
+	// next one waits twice as long. Further steps down are the link getting
+	// worse, not the probe failing again (counting them took the wait from
+	// 20 s to 40 s for a viewer whose link went 2M -> 600k right after a
+	// probe, and it stayed on 640x360 for 24 s after the link came back).
+	if !f.lastUp.IsZero() && now.Sub(f.lastUp) < f.tun.UpRetryWindow && f.lastDown.Before(f.lastUp) {
 		f.upWait = min(2*f.upWait, f.tun.UpMaxWait)
 	}
 	f.lastDown = now

@@ -25,8 +25,8 @@ import (
 // waits for its keyframe) and on every queue overflow or failed write.
 // Up steps happen after Tuning.UpStable without a down step, a switch or a
 // queue delay above Tuning.UpQueueDelay, when the estimate (if there is one)
-// is at least Tuning.UpHeadroom times the next rung's need; a down step
-// within Tuning.UpRetryWindow of an up step doubles that wait (at most
+// is at least Tuning.UpHeadroom times the next rung's need; the first down
+// step within Tuning.UpRetryWindow of an up step doubles that wait (at most
 // Tuning.UpMaxWait), and an up step that held for Tuning.UpRetryWindow, or
 // Tuning.UpMaxWait without a down step, resets it.
 
@@ -46,7 +46,7 @@ type Tuning struct {
 	// UpHeadroom: the estimate must be this many times the next rung's
 	// need (1.3).
 	UpHeadroom float64
-	// UpRetryWindow: a down step this soon after an up step doubles the
+	// UpRetryWindow: the first down step this soon after an up step doubles the
 	// wait before the next up step (10 s), up to UpMaxWait (60 s).
 	UpRetryWindow, UpMaxWait time.Duration
 	// PausedAfter: a client layer without frames for this long while

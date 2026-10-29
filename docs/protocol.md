@@ -790,9 +790,10 @@ bitrate fits the estimate (the smallest client layer before one exists).
   what the next step needs: forward one more temporal layer, or switch to
   the next larger layer at its next keyframe (asked for). A step that went
   down again within 10 s waits twice as long before it is tried again (at
-  most 60 s); a step that held for 10 s brings the wait back to ~5 s, so
-  the rungs of a recovery after failed probes follow ~10 s apart, not one
-  backoff each.
+  most 60 s); further steps down meanwhile are the link getting worse and
+  do not double it again. A step that held for 10 s brings the wait back
+  to ~5 s, so the rungs of a recovery after failed probes follow ~10 s
+  apart, not one backoff each.
 - A layer that sent no frame for 3 s while another sends is treated as
   paused (after 300 ms when its last `0x04` ended with FIN and no next one
   opened; a reset does not count): its viewers switch to the largest layer
