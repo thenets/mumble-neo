@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { detectDesktop } from './bridge'
+import { detectDesktop, hasGlobalPushToTalk } from './bridge'
 
 /** A neoDesktop with the contract's shape; `over` replaces parts of it. */
 function fake(over: Record<string, unknown> = {}) {
@@ -51,6 +51,23 @@ describe('detectDesktop', () => {
     expect(raw.switchServer).toHaveBeenCalledTimes(1)
     expect(await d.setPushToTalkKey('F13')).toEqual({ ok: true, mode: 'hold' })
     expect(raw.setPushToTalkKey).toHaveBeenCalledWith('F13')
+  })
+
+  it('accepts the Android app’s bridge, which has no global push-to-talk key', async () => {
+    const raw = fake({
+      platform: 'android',
+      setPushToTalkKey: vi.fn(async (acc: string | null) =>
+        acc === null ? { ok: true } : { ok: false, error: 'Global push-to-talk keys are not available on Android' },
+      ),
+    })
+    const d = detectDesktop({ neoDesktop: raw })!
+    expect(d.platform).toBe('android')
+    expect(hasGlobalPushToTalk(d)).toBe(false)
+    expect(await d.setPushToTalkKey(null)).toEqual({ ok: true })
+    expect(await d.setPushToTalkKey('F13')).toEqual({ ok: false, error: 'Global push-to-talk keys are not available on Android' })
+    for (const platform of ['linux', 'darwin', 'win32'] as const) expect(hasGlobalPushToTalk(detectDesktop({ neoDesktop: fake({ platform }) })!)).toBe(true)
+    // Still strict: near misses are no bridge.
+    for (const platform of ['Android', 'ios', '', undefined]) expect(detectDesktop({ neoDesktop: fake({ platform }) })).toBeNull()
   })
 
   it('onPushToTalk passes booleans and returns a safe unsubscribe', () => {

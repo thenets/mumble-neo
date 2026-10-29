@@ -2,15 +2,19 @@
 // is there (desktop/bridge.ts):
 //
 //   - setStatus: connected, muted, deafened, talking (the tray icon and its
-//     menu), sent only when one of the four changes; talking flips with the
-//     voice gate, so a busy channel costs nothing extra;
+//     menu; on Android the foreground-service notification), sent only when
+//     one of the four changes; talking flips with the voice gate, so a busy
+//     channel costs nothing extra. The first is sent at start, and a final
+//     not-connected one on pagehide (reload, navigation, the app closing the
+//     page) and on stop, so the app never keeps a stale "connected";
 //   - setBadge: messages that arrived while you were away (the window
 //     unfocused or hidden), your own and the page's notices not counted;
 //     back to 0 when the window has focus again, and when you leave;
 //   - setPushToTalkKey: the global push-to-talk key (Settings > Voice), only
 //     in a push-to-talk mode and while a session is up, so the key is not
 //     taken from every other app while you are not in a server. The answer
-//     (hold or toggle, or why not) is in globalPttStore for Settings.
+//     (hold or toggle, or why not) is in globalPttStore for Settings. Never
+//     a key on Android (hasGlobalPushToTalk), only the release with null.
 //
 // The key's presses come back through onPushToTalk, which App feeds into the
 // same hotkey controller as the in-page key (input/hotkeys.ts pushToTalk).
@@ -22,7 +26,7 @@ import { createStore } from '../state/store'
 import { talking, type TalkingStore } from '../state/talking'
 import { settingsStore, type Settings } from '../settings/store'
 import { acceleratorLabel, typesText } from './accelerator'
-import type { DesktopPlatform, DesktopStatus, NeoDesktop, PushToTalkMode } from './bridge'
+import { hasGlobalPushToTalk, type DesktopPlatform, type DesktopStatus, type NeoDesktop, type PushToTalkMode } from './bridge'
 
 /* ─── status ───────────────────────────────────────────────────────────── */
 
@@ -38,11 +42,14 @@ export function desktopStatus(s: Pick<AppState, 'status' | 'session' | 'users'>,
   }
 }
 
-/** A setStatus that passes a status on only when it differs from the last one sent. */
-export function statusSender(send: (s: DesktopStatus) => void): (s: DesktopStatus) => void {
+/** Not connected: what is sent when the page goes away. */
+export const OFFLINE: DesktopStatus = Object.freeze({ connected: false, muted: false, deafened: false, talking: false })
+
+/** A setStatus that passes a status on only when it differs from the last one sent (or when forced). */
+export function statusSender(send: (s: DesktopStatus) => void): (s: DesktopStatus, force?: boolean) => void {
   let last: DesktopStatus | null = null
-  return (s) => {
-    if (last && last.connected === s.connected && last.muted === s.muted && last.deafened === s.deafened && last.talking === s.talking) return
+  return (s, force = false) => {
+    if (!force && last && last.connected === s.connected && last.muted === s.muted && last.deafened === s.deafened && last.talking === s.talking) return
     last = { ...s }
     send(last)
   }
@@ -139,6 +146,11 @@ export interface DesktopEnv {
   /** Calls `f` when you are back (focus, the page shown again); returns the detach. */
   onBack(f: () => void): () => void
   talking?: TalkingStore
+  /**
+   * Calls `hidden` on pagehide (the page is being unloaded or put in the
+   * back-forward cache) and `shown` when a cached page comes back; returns the detach.
+   */
+  onPageHide?(hidden: () => void, shown: () => void): () => void
 }
 
 function browserEnv(): DesktopEnv {
@@ -153,6 +165,17 @@ function browserEnv(): DesktopEnv {
       return () => {
         window.removeEventListener('focus', back)
         document.removeEventListener('visibilitychange', back)
+      }
+    },
+    onPageHide(hidden, shown) {
+      const show = (e: PageTransitionEvent) => {
+        if (e.persisted) shown()
+      }
+      window.addEventListener('pagehide', hidden)
+      window.addEventListener('pageshow', show)
+      return () => {
+        window.removeEventListener('pagehide', hidden)
+        window.removeEventListener('pageshow', show)
       }
     },
   }
@@ -176,11 +199,12 @@ export function startDesktop(bridge: NeoDesktop, env: DesktopEnv = browserEnv())
     unread.update(chat, s.session, env.away())
   }
 
+  const globalKey = hasGlobalPushToTalk(bridge)
   // Each change of the wanted key asks once; an answer to an older ask is dropped.
   let asked: string | null = null
   let seq = 0
   const register = () => {
-    const key = wantedPttKey(settingsStore.get(), appStore.get().status.phase)
+    const key = globalKey ? wantedPttKey(settingsStore.get(), appStore.get().status.phase) : ''
     if (key === asked) return
     asked = key
     const mine = ++seq
@@ -200,6 +224,10 @@ export function startDesktop(bridge: NeoDesktop, env: DesktopEnv = browserEnv())
     talkingStore.subscribeAll(status),
     settingsStore.subscribe(register),
     env.onBack(() => unread.clear()),
+    env.onPageHide?.(
+      () => sendStatus(OFFLINE, true),
+      () => status(),
+    ) ?? (() => undefined),
   )
   status()
   register()
@@ -207,6 +235,7 @@ export function startDesktop(bridge: NeoDesktop, env: DesktopEnv = browserEnv())
 
   return () => {
     for (const off of offs) off()
+    sendStatus(OFFLINE)
     // Hand the key back to the other apps.
     if (asked) {
       seq++

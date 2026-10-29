@@ -20,7 +20,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { deviceChoices } from '../audio/devices'
 import { dbToFraction, LEVEL_MAX_DB, LEVEL_MIN_DB } from '../audio/gate'
 import { acceleratorFromKey, acceleratorLabel } from '../desktop/accelerator'
-import { desktopBridge, type NeoDesktop } from '../desktop/bridge'
+import { desktopBridge, hasGlobalPushToTalk, type NeoDesktop } from '../desktop/bridge'
 import { globalPttHint, globalPttStore } from '../desktop/controller'
 import { keyLabel } from '../input/hotkeys'
 import { formatFingerprint } from '../net/identity'
@@ -444,7 +444,7 @@ function fmtDb(v: number, unit = 'dB'): string {
 }
 
 /**
- * Settings > Voice, desktop app only: the global push-to-talk key, recorded
+ * Settings > Voice, desktop app only (not Android): the global push-to-talk key, recorded
  * from the next key pressed with its modifiers (a modifier alone waits for
  * the key), as an Electron accelerator. Escape cancels, Backspace clears.
  * The keydown is stopped here, so the in-page push-to-talk key does not
@@ -531,7 +531,7 @@ function VoiceSection({ settings, set, touch }: CommonProps & { touch: boolean }
             />
           </Row>
         ) : null}
-        {!vad && desktop ? <GlobalPttRow desktop={desktop} value={settings.globalPttKey} onChange={(v) => set('globalPttKey', v)} /> : null}
+        {!vad && desktop && hasGlobalPushToTalk(desktop) ? <GlobalPttRow desktop={desktop} value={settings.globalPttKey} onChange={(v) => set('globalPttKey', v)} /> : null}
       </Group>
 
       <Group title="Input">

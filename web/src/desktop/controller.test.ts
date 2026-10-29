@@ -172,7 +172,51 @@ describe('startDesktop', () => {
       [true, false, true],
       [true, false, false],
       [true, true, false],
+      [false, false, false], // stopped: the page is going away
     ])
+  })
+
+  it('sends the first status at start, not connected on leave, loss and pagehide, and again when a cached page comes back', () => {
+    const { b, calls } = bridge()
+    const page = { hidden: () => undefined as void, shown: () => undefined as void, detached: 0 }
+    const e = env()
+    const stop = startDesktop(b, {
+      ...e.env,
+      onPageHide: (hidden, shown) => {
+        page.hidden = hidden
+        page.shown = shown
+        return () => void page.detached++
+      },
+    })
+    expect(calls.status).toEqual([{ connected: false, muted: false, deafened: false, talking: false }])
+    const on = () => calls.status.map((s) => s.connected)
+    appStore.set(connected())
+    appStore.set((s) => ({ ...s, status: { phase: 'idle' } })) // Disconnect, kicked, banned
+    appStore.set(connected())
+    appStore.set((s) => ({ ...s, status: { phase: 'reconnecting', attempt: 1, retryAt: 0, lastError: { code: 'network', message: 'lost', retriable: true } } as unknown as AppState['status'] }))
+    appStore.set(connected())
+    expect(on()).toEqual([false, true, false, true, false, true])
+    page.hidden()
+    expect(on()).toEqual([false, true, false, true, false, true, false])
+    page.hidden() // forced: sent even when it was already said
+    expect(on()).toEqual([false, true, false, true, false, true, false, false])
+    page.shown() // back from the back-forward cache, still connected
+    expect(on()).toEqual([false, true, false, true, false, true, false, false, true])
+    stop()
+    expect(on().at(-1)).toBe(false)
+    expect(page.detached).toBe(1)
+  })
+
+  it('on Android: never registers a global key, only releases it, and never says pending', async () => {
+    const { b, calls, answerAll } = bridge()
+    const android: NeoDesktop = { ...b, platform: 'android' }
+    const stop = startDesktop(android, env().env)
+    settingsStore.set({ ...DEFAULT_SETTINGS, micMode: 'ptt', globalPttKey: 'F13' })
+    appStore.set(connected())
+    await answerAll()
+    expect(globalPttStore.get()).toEqual({ key: '', phase: 'off' })
+    stop()
+    expect(calls.key).toEqual([null])
   })
 
   it('the badge counts while away and clears when you come back or leave', () => {
