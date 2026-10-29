@@ -37,8 +37,8 @@ const V2 = {
 }
 
 describe('settings schema v10', () => {
-  it('is version 11 and coerces garbage to defaults', () => {
-    expect(SCHEMA_VERSION).toBe(11)
+  it('is version 12 and coerces garbage to defaults', () => {
+    expect(SCHEMA_VERSION).toBe(12)
     expect(coerce(null)).toEqual(DEFAULT_SETTINGS)
     expect(coerce('nope')).toEqual(DEFAULT_SETTINGS)
     expect(coerce([1, 2])).toEqual(DEFAULT_SETTINGS)
@@ -240,7 +240,7 @@ describe('settings migration v2 -> v4', () => {
   })
 
   it('discards unknown versions wholesale', () => {
-    expect(migrate(12, V2)).toEqual(DEFAULT_SETTINGS)
+    expect(migrate(13, V2)).toEqual(DEFAULT_SETTINGS)
     expect(migrate(undefined, V2)).toEqual(DEFAULT_SETTINGS)
   })
 })
@@ -380,5 +380,23 @@ describe('v10 -> v11: output volume, new defaults', () => {
     expect(coerce({ outputVolume: 250 }).outputVolume).toBe(200)
     expect(coerce({ outputVolume: 72.6 }).outputVolume).toBe(73)
     expect(coerce({ outputVolume: 'loud' }).outputVolume).toBe(100)
+  })
+})
+
+describe('v11 -> v12: the global push-to-talk key', () => {
+  it('defaults to none and keeps what a v11 payload stored', () => {
+    expect(DEFAULT_SETTINGS.globalPttKey).toBe('')
+    const v11 = { ...DEFAULT_SETTINGS, displayName: 'kept' } as Record<string, unknown>
+    delete v11.globalPttKey
+    expect(migrate(11, v11)).toEqual({ ...DEFAULT_SETTINGS, displayName: 'kept' })
+  })
+
+  it('takes only a valid Electron accelerator', () => {
+    expect(coerce({ globalPttKey: 'Control+Shift+Space' }).globalPttKey).toBe('Control+Shift+Space')
+    expect(coerce({ globalPttKey: 'F13' }).globalPttKey).toBe('F13')
+    expect(coerce({ globalPttKey: 'Shift' }).globalPttKey).toBe('')
+    expect(coerce({ globalPttKey: 'Control+Control+A' }).globalPttKey).toBe('')
+    expect(coerce({ globalPttKey: '<script>' }).globalPttKey).toBe('')
+    expect(coerce({ globalPttKey: 7 }).globalPttKey).toBe('')
   })
 })

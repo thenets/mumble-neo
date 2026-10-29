@@ -1,4 +1,4 @@
-// Persisted user preferences, schema version 11: the shape, the defaults, and
+// Persisted user preferences, schema version 12: the shape, the defaults, and
 // the coercion that turns any parsed payload (hand-edited, half-written, or
 // from an older version) into a complete Settings. Pure: no storage access,
 // so it is unit-tested directly.
@@ -8,8 +8,9 @@
 // much later and much less clearly.
 
 import type { ChannelId } from '../contracts/domain'
+import { isAccelerator } from '../desktop/accelerator'
 
-export const SCHEMA_VERSION = 11
+export const SCHEMA_VERSION = 12
 
 export type MicMode = 'vad' | 'ptt' | 'ptt-mute'
 export type SendKey = 'enter' | 'ctrl-enter'
@@ -76,6 +77,12 @@ export interface Settings {
   /** How long the gate stays open after the level drops, ms. */
   releaseAfterMs: number
   pttKey: string
+  /**
+   * The desktop app's global push-to-talk key, an Electron accelerator
+   * ("Control+Shift+Space"; desktop/accelerator.ts); '' = none. Used only in
+   * the desktop app, in the push-to-talk modes.
+   */
+  globalPttKey: string
   inputDeviceId: string
   autoGain: boolean
 
@@ -157,6 +164,7 @@ export const DEFAULT_SETTINGS: Settings = {
   openThresholdDb: -45,
   releaseAfterMs: 500,
   pttKey: 'Space',
+  globalPttKey: '',
   inputDeviceId: '',
   autoGain: true,
 
@@ -347,7 +355,7 @@ export function withTokens(all: Record<string, string[]>, address: string, token
 
 export const LEGACY_PLUGIN_ORIGINS_KEY = 'mumble-neo:plugin-origins'
 
-/** Coerce an arbitrary parsed payload into a complete v11 Settings. */
+/** Coerce an arbitrary parsed payload into a complete v12 Settings. */
 export function coerce(raw: unknown): Settings {
   if (!isObj(raw)) return { ...DEFAULT_SETTINGS }
   const o = raw
@@ -366,6 +374,7 @@ export function coerce(raw: unknown): Settings {
     openThresholdDb: numIn(o.openThresholdDb, -60, -6, d.openThresholdDb),
     releaseAfterMs: numIn(o.releaseAfterMs, 0, 1500, d.releaseAfterMs),
     pttKey: isStr(o.pttKey) && KEY_CODE.test(o.pttKey) ? o.pttKey : d.pttKey,
+    globalPttKey: isAccelerator(o.globalPttKey) ? o.globalPttKey : d.globalPttKey,
     inputDeviceId: str(o.inputDeviceId, 256),
     autoGain: bool(o.autoGain, d.autoGain),
 
@@ -406,7 +415,7 @@ const V2_DEFAULT_HOLD_MS = 200
 const V2_DEFAULT_RELEASE_MS = 500
 
 /**
- * Bring a stored payload of any known version to v11. Unknown versions are
+ * Bring a stored payload of any known version to v12. Unknown versions are
  * discarded wholesale (defaults), as the design asks.
  *
  * v1 -> v2: a threshold still at v1's -32 default is taken as never chosen.
@@ -430,9 +439,11 @@ const V2_DEFAULT_RELEASE_MS = 500
  *   (`outputAuto`) off and `rememberPassword` on. A stored payload holds
  *   every field, so its values may be choices and are kept as they are;
  *   payloads from before v8 (no `outputAuto`) get the new default, off.
+ * v11 -> v12: adds `globalPttKey` ('': none), the desktop app's global
+ *   push-to-talk key.
  */
 export function migrate(version: unknown, settings: unknown): Settings {
-  if (version === SCHEMA_VERSION || version === 10 || version === 9 || version === 8 || version === 7 || version === 6 || version === 5 || version === 4 || version === 3) return coerce(settings)
+  if (version === SCHEMA_VERSION || version === 11 || version === 10 || version === 9 || version === 8 || version === 7 || version === 6 || version === 5 || version === 4 || version === 3) return coerce(settings)
   if (version !== 1 && version !== 2) return { ...DEFAULT_SETTINGS }
   const o: Record<string, unknown> = isObj(settings) ? { ...settings } : {}
   if (version === 1 && o.openThresholdDb === V1_DEFAULT_OPEN_THRESHOLD_DB) o.openThresholdDb = DEFAULT_SETTINGS.openThresholdDb

@@ -7,7 +7,7 @@
 //
 // Voice and Playback follow auto-enhance (settings/autoEnhance.ts): device
 // pickers, mic mode, push-to-talk key and positional audio always apply and
-// always show; the controls a side's auto-enhance overrides
+// always show (in the desktop app, so does the global push-to-talk key); the controls a side's auto-enhance overrides
 // (INPUT_MANUAL_KEYS, OUTPUT_MANUAL_KEYS) show only while that side is off.
 //
 // An admin (Write on the root channel, state/role.ts) also gets the
@@ -19,6 +19,9 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { deviceChoices } from '../audio/devices'
 import { dbToFraction, LEVEL_MAX_DB, LEVEL_MIN_DB } from '../audio/gate'
+import { acceleratorFromKey, acceleratorLabel } from '../desktop/accelerator'
+import { desktopBridge, type NeoDesktop } from '../desktop/bridge'
+import { globalPttHint, globalPttStore } from '../desktop/controller'
 import { keyLabel } from '../input/hotkeys'
 import { formatFingerprint } from '../net/identity'
 import { AUTO_ENHANCE_KEY, autoEnhanceOf } from '../settings/autoEnhance'
@@ -44,6 +47,7 @@ import { selfUser, useApp } from '../state/app'
 import { openDialog } from '../state/dialogs'
 import { isAdmin } from '../state/role'
 import { useIdentity, useLevel, useStats } from '../state/stats'
+import { useStore } from '../state/store'
 import { setUi, useUi } from '../state/ui'
 import { GlassWindow, Select, type SelectOption } from '../vista'
 import { AdminBans } from './admin/AdminBans'
@@ -439,12 +443,66 @@ function fmtDb(v: number, unit = 'dB'): string {
   return `${r > 0 ? '+' : r < 0 ? '−' : ''}${Math.abs(r)} ${unit}`
 }
 
+/**
+ * Settings > Voice, desktop app only: the global push-to-talk key, recorded
+ * from the next key pressed with its modifiers (a modifier alone waits for
+ * the key), as an Electron accelerator. Escape cancels, Backspace clears.
+ * The keydown is stopped here, so the in-page push-to-talk key does not
+ * fire while it is being recorded.
+ */
+function GlobalPttRow({ desktop, value, onChange }: { desktop: NeoDesktop; value: string; onChange: (v: string) => void }) {
+  const [capturing, setCapturing] = useState(false)
+  const state = useStore(globalPttStore, (s) => s)
+  const hint = capturing
+    ? { text: 'Press the key, with Ctrl, Alt, Shift or the OS key if you like. Escape cancels, Backspace clears.', warn: false }
+    : globalPttHint(state, value, desktop.platform)
+  return (
+    <Row label="Global push-to-talk key" id="set-gptt" hint={hint.text} hintClass={hint.warn ? 'is-warn' : undefined}>
+      <button
+        id="set-gptt"
+        type="button"
+        className={`v-btn key-capture${capturing ? ' is-capturing' : ''}`}
+        aria-describedby="set-gptt-h"
+        data-global-ptt={value}
+        onClick={() => setCapturing(!capturing)}
+        onBlur={() => setCapturing(false)}
+        onKeyDown={(e) => {
+          if (!capturing) return
+          if (e.key === 'Tab') return setCapturing(false)
+          e.preventDefault()
+          e.stopPropagation()
+          if (e.key === 'Escape') return setCapturing(false)
+          if ((e.key === 'Backspace' || e.key === 'Delete') && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
+            onChange('')
+            return setCapturing(false)
+          }
+          const acc = acceleratorFromKey(e, desktop.platform)
+          if (!acc) return
+          onChange(acc)
+          setCapturing(false)
+        }}
+        onKeyUp={(e) => {
+          if (capturing) e.stopPropagation()
+        }}
+      >
+        {capturing ? 'Press a key…' : value ? acceleratorLabel(value, desktop.platform) : 'None'}
+      </button>
+      {value && !capturing ? (
+        <button type="button" className="v-btn" onClick={() => onChange('')}>
+          Clear
+        </button>
+      ) : null}
+    </Row>
+  )
+}
+
 function VoiceSection({ settings, set, touch }: CommonProps & { touch: boolean }) {
   const micMode = settings.micMode
   const vad = micMode === 'vad'
   const auto = autoEnhanceOf(settings).input
   const noise = NOISE_MODES.find((m) => m.value === settings.noiseSuppression) ?? NOISE_MODES[0]!
   const keys = PTT_KEYS.includes(settings.pttKey) ? PTT_KEYS : [settings.pttKey, ...PTT_KEYS]
+  const desktop = desktopBridge()
   return (
     <>
       <Group title="Mic activation">
@@ -473,6 +531,7 @@ function VoiceSection({ settings, set, touch }: CommonProps & { touch: boolean }
             />
           </Row>
         ) : null}
+        {!vad && desktop ? <GlobalPttRow desktop={desktop} value={settings.globalPttKey} onChange={(v) => set('globalPttKey', v)} /> : null}
       </Group>
 
       <Group title="Input">

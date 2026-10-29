@@ -149,6 +149,64 @@ describe('hotkeys', () => {
     expect(actions.toggleMute).not.toHaveBeenCalled()
   })
 
+  it('the global key (desktop app) and the in-page key together open the mic once, and close it when both let go', () => {
+    const { hk, sent } = setup()
+    // Focused window: the same key arrives both ways, in either order.
+    hk.pushToTalk(true)
+    hk.keydown(key('Space'))
+    hk.pushToTalk(true)
+    hk.keyup(key('Space'))
+    expect(sent).toEqual([{ pttDown: true, target: 0 }])
+    hk.pushToTalk(false)
+    hk.pushToTalk(false)
+    expect(sent).toEqual([
+      { pttDown: true, target: 0 },
+      { pttDown: false, target: 0 },
+    ])
+  })
+
+  it('blur and a hidden tab release the keys of this window, not the global key; a disconnect releases it too', () => {
+    const { hk, sent } = setup()
+    hk.pushToTalk(true)
+    hk.keydown(key('Space'))
+    hk.releaseKeys()
+    expect(hk.state()).toEqual({ pttDown: true, target: 0 })
+    hk.releaseAll()
+    expect(hk.state()).toEqual({ pttDown: false, target: 0 })
+    expect(sent).toHaveLength(2)
+  })
+
+  it('the global key: ignored in voice activity, not stuck across a mode change, gated by globalEnabled', () => {
+    const vad = setup({ micMode: 'vad' })
+    vad.hk.pushToTalk(true)
+    expect(vad.sent).toEqual([])
+
+    const { hk, sent } = setup()
+    hk.pushToTalk(true)
+    hk.configure({ micMode: 'vad', pttKey: 'Space', bindings: [] })
+    hk.configure({ micMode: 'ptt', pttKey: 'Space', bindings: [] })
+    expect(sent).toEqual([
+      { pttDown: true, target: 0 },
+      { pttDown: false, target: 0 },
+    ])
+
+    // A dialog in the page (enabled() false) does not stop it; a disconnect does.
+    let connected = true
+    const sent2: TransmitState[] = []
+    const hk2 = new Hotkeys(
+      { setTransmit: (t) => sent2.push(t), toggleMute: vi.fn(), toggleDeaf: vi.fn(), enabled: () => false, globalEnabled: () => connected },
+      { micMode: 'ptt-mute', pttKey: 'Space', bindings: [] },
+    )
+    hk2.pushToTalk(true)
+    hk2.pushToTalk(false)
+    connected = false
+    hk2.pushToTalk(true)
+    expect(sent2).toEqual([
+      { pttDown: true, target: 0 },
+      { pttDown: false, target: 0 },
+    ])
+  })
+
   it('classifies typing targets and labels keys', () => {
     expect(isTyping({ tagName: 'TEXTAREA' })).toBe(true)
     expect(isTyping({ tagName: 'DIV', isContentEditable: true })).toBe(true)
