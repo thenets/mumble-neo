@@ -96,7 +96,11 @@ RUN set -eux; \
 	fi; \
 	apt-get update; \
 	DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl xz-utils make pkgconf nasm $cc; \
-	curl -fsSL -o /tmp/ffmpeg.tar.xz "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz"; \
+	# ffmpeg.org resets connections now and then (a CI publish failed on one):
+	# retry, then the same tarball from its www host; the checksum decides.
+	for url in "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz" "https://www.ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz"; do \
+		curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 -o /tmp/ffmpeg.tar.xz "$url" && break; \
+	done; \
 	echo "${FFMPEG_SHA256}  /tmp/ffmpeg.tar.xz" | sha256sum -c -; \
 	mkdir /src && tar -xJf /tmp/ffmpeg.tar.xz -C /src --strip-components=1; \
 	cd /src; \
