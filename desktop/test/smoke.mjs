@@ -291,7 +291,11 @@ async function main() {
     check('the share picker lists at least one screen', n > 0, `${n} source(s)`)
     if (n > 0) {
       await shareWin.locator('.source').first().click()
-      await shareWin.click('#share')
+      // Share closes the picker: under load the window can be gone before
+      // the click returns. The track check below says whether it worked.
+      await shareWin.click('#share').catch((e) => {
+        if (!/closed/.test(String(e))) throw e
+      })
     } else await shareWin.click('#cancel')
   }
   const share = await Promise.race([gdm, sleep(15000).then(() => ({ ok: false, error: 'timeout' }))])
