@@ -710,9 +710,10 @@ under a third of the top layer's frames, the controller lowers the top layer
 first, and at its floor pauses it altogether (it ends that layer's stream
 with FIN and sends no frames until the link recovers) rather than starve the
 small layer; the server moves that layer's viewers down at the next
-keyframe. When a second or more of video stays backed up in its streams
-for two seconds running (an uplink that fell far below the share's rate)
-it pauses the top layer at once, without the steps. A layer whose last
+keyframe. In a fast share, when a second or more of video stays backed up
+in its streams for two seconds running (an uplink that fell far below the
+share's rate), it pauses the top layer at once, without the steps (not in
+high quality, whose keyframes alone are worth more than a second). A layer whose last
 stream ended with FIN and no next one opened counts as paused after 300 ms.
 Periodic keyframes come every 5 s on the top layer and every 2 s on the
 small one, so a viewer the server moves down waits little.
