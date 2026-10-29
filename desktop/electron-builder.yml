@@ -1,0 +1,89 @@
+# electron-builder: the installers and archives in desktop/dist/.
+#
+#   make desktop-dist                          the host OS's defaults below
+#   make desktop-dist DESKTOP_TARGETS="--linux --x64 --arm64"
+#   make desktop-dist DESKTOP_TARGETS="--win --x64"        (needs wine: README.md)
+#   make desktop-dist DESKTOP_TARGETS="--mac zip --x64 --arm64"
+#
+# Artifact names carry the OS and the architecture, so every file of every
+# platform can sit in one release: mumble-neo-0.1.0-linux-x86_64.AppImage,
+# mumble-neo-0.1.0-win-x64.zip, mumble-neo-0.1.0-mac-arm64.zip, …
+# The version is package.json's (CI sets it with `npm pkg set version=…`).
+
+appId: org.thenets.mumble-neo
+productName: mumble-neo
+copyright: Copyright (c) 2026, the mumble-neo authors
+artifactName: ${productName}-${version}-${os}-${arch}.${ext}
+
+directories:
+  output: dist
+  buildResources: build
+
+files:
+  - package.json
+  - out/**
+  - "!out/**/*.map"
+  # uiohook-napi: its JS and the N-API prebuilds; not the C sources.
+  - "!node_modules/uiohook-napi/{libuiohook,src,binding.gyp}"
+
+# The keyboard hook is a native module: it has to sit outside the asar
+# archive. Its prebuilds are N-API (one binary per OS/arch for every
+# Node and Electron), so nothing is rebuilt and cross-packaging works.
+asarUnpack:
+  - node_modules/uiohook-napi/**
+npmRebuild: false
+nodeGypRebuild: false
+
+protocols:
+  - name: Mumble Neo server
+    schemes: [mumble-neo]
+
+linux:
+  target:
+    - AppImage
+    - deb
+  icon: build/icon.png
+  category: Network
+  executableName: mumble-neo
+  synopsis: Voice chat (Mumble Neo desktop app)
+  maintainer: the mumble-neo authors <mumble-neo@users.noreply.thenets.org>
+  desktop:
+    entry:
+      Name: Mumble Neo
+      GenericName: Voice chat
+      Comment: Low-latency group voice chat
+      Keywords: voice;chat;mumble;
+      StartupWMClass: mumble-neo
+
+win:
+  target:
+    - nsis
+    - zip
+  icon: build/icon.ico
+  executableName: mumble-neo
+
+nsis:
+  # Per-user, no admin rights; registers mumble-neo:// (protocols above).
+  oneClick: true
+  perMachine: false
+  shortcutName: Mumble Neo
+  uninstallDisplayName: Mumble Neo
+
+mac:
+  target:
+    - dmg
+    - zip
+  icon: build/icon.icns
+  category: public.app-category.social-networking
+  # Unsigned for distribution; "-" asks for an ad-hoc signature, which Apple
+  # silicon needs to run the app at all. Only codesign on a Mac can do it
+  # (README.md: building on Linux).
+  identity: "-"
+  hardenedRuntime: false
+  extendInfo:
+    CFBundleDisplayName: Mumble Neo
+    NSMicrophoneUsageDescription: Mumble Neo sends your voice to the server you join.
+    NSCameraUsageDescription: Mumble Neo does not use the camera, but the web client may ask.
+
+dmg:
+  title: Mumble Neo ${version}

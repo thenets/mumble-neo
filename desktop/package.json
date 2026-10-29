@@ -1,0 +1,41 @@
+{
+  "name": "mumble-neo-desktop",
+  "productName": "mumble-neo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Mumble Neo desktop app: a thin shell around the web client its server serves",
+  "homepage": "https://github.com/thenets/mumble-neo",
+  "author": {
+    "name": "the mumble-neo authors",
+    "email": "mumble-neo@users.noreply.thenets.org"
+  },
+  "license": "BSD-3-Clause",
+  "main": "out/main.js",
+  "engines": {
+    "node": ">=20.19"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc -p .",
+    "icons": "node scripts/icons.mjs",
+    "start": "electron .",
+    "dist": "electron-builder --publish never",
+    "test": "node test/smoke.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "electron": "45.1.0",
+    "electron-builder": "26.18.0",
+    "esbuild": "0.28.2",
+    "playwright": "1.64.1",
+    "typescript": "7.0.2"
+  },
+  "dependencies": {
+    "uiohook-napi": "1.5.5"
+  },
+  "allowScripts": {
+    "electron-winstaller@5.4.0": true,
+    "esbuild@0.28.2": true,
+    "uiohook-napi@1.5.5": true
+  }
+}

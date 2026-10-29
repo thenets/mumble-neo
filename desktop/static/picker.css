@@ -1,0 +1,284 @@
+/* The server picker and the share picker: the join screen's aurora, a glass card. */
+
+:root {
+  color-scheme: dark;
+  --text: #eef6fb;
+  --muted: #a9c3d3;
+  --line: rgb(255 255 255 / 0.18);
+  --glass: rgb(10 40 60 / 0.55);
+  --blue: #2f8fd8;
+  --blue-hi: #46b1ee;
+  --red: #ff8a80;
+  font: 14px/1.45 system-ui, -apple-system, 'Segoe UI', Ubuntu, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  min-height: 100%;
+}
+
+body {
+  color: var(--text);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: clamp(16px, 8vh, 72px) 16px;
+  background:
+    radial-gradient(ellipse 90% 40% at 20% 30%, rgb(118 226 160 / 0.35), rgb(118 226 160 / 0) 70%),
+    radial-gradient(ellipse 80% 40% at 90% 0%, rgb(76 168 232 / 0.5), rgb(76 168 232 / 0) 70%),
+    linear-gradient(170deg, #062538 0%, #0a4560 30%, #0b3d3a 55%, #121a20 75%) fixed;
+}
+
+.card {
+  width: min(520px, 100%);
+  padding: 28px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--glass);
+  backdrop-filter: blur(14px) saturate(1.5);
+  box-shadow: 0 10px 40px rgb(0 10 20 / 0.45), inset 0 1px 0 rgb(255 255 255 / 0.2);
+}
+
+header {
+  text-align: center;
+  margin-bottom: 20px;
+}
+
+.logo {
+  display: block;
+  margin: 0 auto 8px;
+}
+
+h1 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 600;
+}
+
+h2 {
+  margin: 24px 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.lead,
+footer {
+  color: var(--muted);
+  margin: 6px 0 0;
+}
+
+footer {
+  margin-top: 24px;
+  font-size: 12px;
+  text-align: center;
+}
+
+label {
+  display: block;
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+
+.row {
+  display: flex;
+  gap: 8px;
+}
+
+input {
+  flex: 1;
+  min-width: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: rgb(0 0 0 / 0.3);
+  color: var(--text);
+  font: inherit;
+}
+
+input:focus-visible,
+button:focus-visible {
+  outline: 2px solid var(--blue-hi);
+  outline-offset: 1px;
+}
+
+button {
+  padding: 9px 16px;
+  border: 1px solid rgb(255 255 255 / 0.25);
+  border-radius: 6px;
+  background: linear-gradient(var(--blue-hi), var(--blue));
+  color: #fff;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+button.quiet {
+  background: transparent;
+  color: var(--muted);
+  font-weight: 400;
+  padding: 6px 10px;
+}
+
+button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.notice,
+.error {
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+
+.notice {
+  border: 1px solid rgb(255 138 128 / 0.6);
+  background: rgb(120 20 20 / 0.45);
+}
+
+.notice.info {
+  border-color: var(--line);
+  background: rgb(0 0 0 / 0.25);
+}
+
+.error {
+  margin: 8px 0 0;
+  padding: 0;
+  color: var(--red);
+}
+
+ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-top: 1px solid var(--line);
+  padding: 6px 0;
+}
+
+li .open {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  background: transparent;
+  border-color: transparent;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+li .open:hover {
+  background: rgb(255 255 255 / 0.08);
+}
+
+li small {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+/* --- the share picker ------------------------------------------------------- */
+
+body.share {
+  padding: 16px;
+  align-items: stretch;
+}
+
+body.share .card {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: 18px;
+}
+
+.tabs {
+  display: flex;
+  gap: 6px;
+  margin: 10px 0;
+}
+
+.tabs button[aria-selected='false'] {
+  background: transparent;
+  color: var(--muted);
+}
+
+.grid {
+  flex: 1;
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 10px;
+  align-content: start;
+  min-height: 160px;
+}
+
+.source {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  text-align: left;
+  background: rgb(0 0 0 / 0.25);
+  border: 2px solid transparent;
+  font-weight: 400;
+}
+
+.source[aria-pressed='true'] {
+  border-color: var(--blue-hi);
+  background: rgb(70 177 238 / 0.18);
+}
+
+.source img.thumb {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
+  background: #000;
+  border-radius: 4px;
+}
+
+.source span {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.source img.icon {
+  width: 16px;
+  height: 16px;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.actions .spacer {
+  flex: 1;
+}
+
+.actions label {
+  margin: 0;
+  font-weight: 400;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}

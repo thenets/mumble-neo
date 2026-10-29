@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Mumble Neo</title>
+    <link rel="stylesheet" href="picker.css" />
+  </head>
+  <body>
+    <main class="card">
+      <header>
+        <img class="logo" src="../icons/icon.png" alt="" width="72" height="72" />
+        <h1>Mumble Neo</h1>
+        <p class="lead">Choose a server. The app opens its web client and remembers it.</p>
+      </header>
+      <p id="notice" class="notice" role="alert" hidden></p>
+      <form id="connect" autocomplete="off">
+        <label for="address">Server address</label>
+        <div class="row">
+          <input id="address" name="address" placeholder="voice.example.com:8443" spellcheck="false" autofocus required />
+          <button id="open" type="submit">Connect</button>
+        </div>
+        <p id="error" class="error" role="alert" hidden></p>
+      </form>
+      <section id="recent" hidden>
+        <h2>Recent servers</h2>
+        <ul id="servers"></ul>
+      </section>
+      <footer id="version"></footer>
+    </main>
+    <script src="picker.js"></script>
+  </body>
+</html>

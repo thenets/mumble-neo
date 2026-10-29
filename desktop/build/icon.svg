@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="frame" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#aadcff"/><stop offset=".55" stop-color="#3c8cdc"/><stop offset="1" stop-color="#6ebeff"/>
+    </linearGradient>
+    <linearGradient id="sky" x1="0" y1="0" x2=".35" y2="1">
+      <stop offset="0" stop-color="#0a4560"/><stop offset=".5" stop-color="#0b3d3a"/><stop offset="1" stop-color="#062538"/>
+    </linearGradient>
+    <radialGradient id="aurora1" cx=".2" cy=".75" r=".6"><stop offset="0" stop-color="#76e2a0" stop-opacity=".55"/><stop offset="1" stop-color="#76e2a0" stop-opacity="0"/></radialGradient>
+    <radialGradient id="aurora2" cx=".9" cy=".05" r=".7"><stop offset="0" stop-color="#4ca8e8" stop-opacity=".8"/><stop offset="1" stop-color="#4ca8e8" stop-opacity="0"/></radialGradient>
+    <linearGradient id="shine" x1="0" y1="0" x2=".6" y2=".8"><stop offset="0" stop-color="#fff" stop-opacity=".32"/><stop offset=".42" stop-color="#fff" stop-opacity="0"/></linearGradient>
+    <filter id="grey"><feColorMatrix type="saturate" values="0.1"/><feComponentTransfer><feFuncA type="linear" slope=".85"/></feComponentTransfer></filter>
+  </defs>
+  <g >
+    <rect x="40" y="40" width="944" height="944" rx="200" fill="url(#frame)"/>
+    <rect x="84" y="84" width="856" height="856" rx="160" fill="url(#sky)"/>
+    <rect x="84" y="84" width="856" height="856" rx="160" fill="url(#aurora1)"/>
+    <rect x="84" y="84" width="856" height="856" rx="160" fill="url(#aurora2)"/>
+    <rect x="84" y="84" width="856" height="856" rx="160" fill="url(#shine)"/>
+    <rect x="84" y="84" width="856" height="856" rx="160" fill="none" stroke="#fff" stroke-opacity=".3" stroke-width="6"/>
+    <g transform="translate(512 512) scale(26) translate(-20 -20)">
+      <path d="M20 10.5a3.4 3.4 0 0 0-3.4 3.4v6.2a3.4 3.4 0 0 0 6.8 0v-6.2a3.4 3.4 0 0 0-3.4-3.4zM13.8 19.2a6.2 6.2 0 0 0 12.4 0M20 25.4v3.8M16.6 29.2h6.8" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+  </g>
+  
+</svg>

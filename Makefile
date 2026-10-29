@@ -156,6 +156,41 @@ integration: ## Go integration suite: the real server in-process against neoclie
 integration-race: ## The integration suite under the race detector
 	cd server && CGO_ENABLED=1 $(GO) test -race -count=1 ./test/integration/...
 
+# --- desktop app (desktop/, desktop/README.md) ---------------------------------------
+#
+# An Electron shell that opens a server's own web client. Its own npm package;
+# the packages land in desktop/dist/. DESKTOP_TARGETS is passed to
+# electron-builder as it is (empty: the host OS's targets in
+# desktop/electron-builder.yml), e.g. "--linux --x64 --arm64", "--win --x64",
+# "--mac zip --x64 --arm64".
+DESKTOP_TARGETS ?=
+# The server `make desktop-run` opens (host:port); empty: the picker, or the last one.
+DESKTOP_SERVER ?=
+# The port of the server `make desktop-test` starts (empty: a free one).
+DESKTOP_TEST_PORT ?=
+# xvfb-run when there is no display to draw on (CI already wraps it: no double wrap).
+DESKTOP_XVFB = $(if $(DISPLAY),,$(shell command -v xvfb-run >/dev/null && echo xvfb-run -a))
+
+.PHONY: desktop desktop-dist desktop-run desktop-test desktop-icons
+desktop/node_modules: desktop/package.json desktop/package-lock.json
+	cd desktop && $(NPM) ci --no-audit --no-fund
+	@touch $@
+
+desktop: desktop/node_modules ## Desktop app: npm ci, typecheck and compile into desktop/out
+	cd desktop && $(NPM) run typecheck && $(NPM) run build
+
+desktop-dist: desktop ## Package the desktop app into desktop/dist (host OS; DESKTOP_TARGETS="--linux --x64 --arm64" etc.)
+	cd desktop && $(NPM) exec -- electron-builder --publish never $(DESKTOP_TARGETS)
+
+desktop-run: desktop ## Run the desktop app from source (DESKTOP_SERVER=host:port opens that server)
+	cd desktop && MUMBLE_NEO_DESKTOP_SERVER=$(DESKTOP_SERVER) $(NPM) exec -- electron . $(if $(filter 0,$(shell id -u)),--no-sandbox)
+
+desktop-icons: desktop/node_modules ## Regenerate desktop/build icons from the join screen's logo (committed)
+	cd desktop && $(NPM) run icons
+
+desktop-test: desktop ## Desktop app smoke suite: the real app (xvfb) against a real server (run `make server` first; DESKTOP_TEST_PORT)
+	$(DESKTOP_XVFB) env $(if $(DESKTOP_TEST_PORT),E2E_PORT=$(DESKTOP_TEST_PORT)) E2E_TARGET=../../desktop/test/smoke.mjs ./web/integration/run.sh
+
 # --- container image ------------------------------------------------------------
 
 image: ## Build the container image for this machine, tagged IMAGE:dev
@@ -170,7 +205,7 @@ publish: ## Build PLATFORMS (amd64+arm64) with buildx and push IMAGE:<each of TA
 		$(foreach t,$(TAGS),-t $(IMAGE):$(t)) .
 
 clean: ## Remove build output (keeps server/data)
-	rm -rf server/bin web/dist
+	rm -rf server/bin web/dist desktop/out desktop/dist
 	find server/web/dist -mindepth 1 ! -name .gitkeep -delete
 
 # Browser suites. Each one runs through web/integration/run.sh, which starts
