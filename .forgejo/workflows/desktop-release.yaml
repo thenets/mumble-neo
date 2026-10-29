@@ -156,6 +156,17 @@ jobs:
         if: env.RELEASE_TAG != ''
         working-directory: desktop
         run: npm pkg set version="${RELEASE_TAG#v}"
+      # Apple silicon refuses an unsigned app: desktop/scripts/after-pack.cjs
+      # signs the bundle ad hoc with rcodesign when it is on PATH.
+      - name: Install rcodesign
+        shell: bash
+        run: |
+          set -euo pipefail
+          v=0.29.0
+          d=apple-codesign-$v-x86_64-unknown-linux-musl
+          curl -fsSL --retry 3 "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F$v/$d.tar.gz" | tar -xz -C /tmp
+          install -m 0755 "/tmp/$d/rcodesign" /usr/local/bin/rcodesign
+          rcodesign --version
       - run: make desktop-dist DESKTOP_TARGETS="--mac zip --x64 --arm64"
       - name: Collect the zips
         shell: bash
