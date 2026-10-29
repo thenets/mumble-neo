@@ -16,7 +16,10 @@
  *     push-to-talk modes, records a key as an Electron accelerator and shows
  *     the app's answer; the key's presses open the mic; the tray status
  *     follows; Server > Switch server goes back to the app's picker. In a
- *     plain browser neither the row nor the entry is there.
+ *     plain browser neither the row nor the entry is there. The Android app
+ *     (the same bridge, platform 'android'): the first status at once, no
+ *     global-key row and no key asked for, Switch server kept, not connected
+ *     on pagehide.
  *   - screenshots into $SHOTS
  *
  * Usage:
@@ -276,14 +279,18 @@ for (const [stored, device] of [
 
 /* ── The desktop app ─────────────────────────────────────────────────── */
 
-/** A fake of the Electron preload's window.neoDesktop; calls land in window.__desktop. */
-function fakeDesktop() {
+/**
+ * A fake of the Electron preload's window.neoDesktop (or, with platform
+ * 'android', the Android shell's, which has no global key); calls land in
+ * window.__desktop.
+ */
+function fakeDesktop(platform = 'linux') {
   const calls = (window.__desktop = { status: [], badge: [], key: [], switchServer: 0 })
   let ptt = null
   window.__desktopPtt = (down) => ptt?.(down)
   window.neoDesktop = Object.freeze({
     version: '0.0.0-test',
-    platform: 'linux',
+    platform,
     onPushToTalk(cb) {
       ptt = cb
       return () => {
@@ -292,6 +299,7 @@ function fakeDesktop() {
     },
     async setPushToTalkKey(acc) {
       calls.key.push(acc)
+      if (acc && platform === 'android') return { ok: false, error: 'Global push-to-talk keys are not available on Android' }
       return acc ? { ok: true, mode: 'toggle' } : { ok: true }
     },
     setBadge(n) {
@@ -402,6 +410,67 @@ console.log('desktop app (window.neoDesktop)')
   c = await callsUntil((c) => c.switchServer === 1 && c.status.at(-1)?.connected === false)
   check('Switch server: back to the app’s picker, the session ends', c.switchServer === 1 && c.status.at(-1)?.connected === false, JSON.stringify(c))
   check('desktop: no page errors', errors.length === 0, errors.join(' | '))
+  await ctx.close()
+}
+console.log('android app (window.neoDesktop, platform android)')
+{
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light', reducedMotion: 'reduce' })
+  await ctx.addInitScript(fakeDesktop, 'android')
+  const page = await ctx.newPage()
+  const errors = []
+  page.on('pageerror', (e) => errors.push(String(e)))
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(m.text())
+  })
+  await page.goto(URL, { waitUntil: 'domcontentloaded' })
+  await page.waitForSelector('#display-name', { timeout: 20000 })
+  const calls = () => page.evaluate(() => window.__desktop)
+  const callsUntil = async (ok, ms = 3000) => {
+    const deadline = Date.now() + ms
+    for (;;) {
+      const c = await calls()
+      if (ok(c) || Date.now() > deadline) return c
+      await sleep(50)
+    }
+  }
+  let c = await callsUntil((c) => c.status.length > 0)
+  // (Vite serves React's StrictMode, which starts the controller twice: hence "every".)
+  check('android, on load: the first status is sent at once, not connected', c.status.length > 0 && c.status.every((s) => s.connected === false), JSON.stringify(c.status))
+  await joinIn(page)
+  c = await callsUntil((c) => c.status.at(-1)?.connected === true)
+  check('android, joined: connected (the notification starts)', c.status.at(-1)?.connected === true, JSON.stringify(c.status.at(-1)))
+  check('android: Server menu keeps Switch server', await serverMenuHas(page, 'Switch server'))
+  await voicePtt(page)
+  check('android, push to talk: no Global push-to-talk key row, the in-page key row stays', (await page.locator('#set-gptt').count()) === 0 && (await page.locator('#set-ptt').count()) === 1)
+  await sleep(300)
+  c = await calls()
+  check('android: the key is only ever released, never asked for', c.key.length > 0 && c.key.every((k) => k === null), JSON.stringify(c.key))
+  await page.getByRole('button', { name: 'Back to conversation' }).first().click()
+  await page.waitForSelector('.conv-window')
+  // pagehide (the app reloading or closing the page) ends the notification.
+  const n = c.status.length
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false })))
+  c = await calls()
+  check('android, pagehide: not connected is sent', c.status.length === n + 1 && c.status.at(-1)?.connected === false, JSON.stringify(c.status.slice(n)))
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  // (It may join the server again by itself: the join memory.)
+  c = await callsUntil((c) => c?.status.length > 0, 20000)
+  check('android, after a reload: the first status is sent again', c.status[0]?.connected === false, JSON.stringify(c.status))
+  // A global key in the settings (they can come from another device) is still never asked for.
+  await page.evaluate(() => {
+    const raw = JSON.parse(localStorage.getItem('mumble-neo:settings:v1') ?? '{}')
+    raw.settings.globalPttKey = 'Control+Shift+K'
+    localStorage.setItem('mumble-neo:settings:v1', JSON.stringify(raw))
+  })
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await page.waitForSelector('#display-name, .workspace', { timeout: 20000 })
+  if (await page.locator('#display-name').count()) await joinIn(page)
+  await callsUntil((c) => c.status.at(-1)?.connected === true)
+  await sleep(300)
+  c = await calls()
+  const storedKey = await page.evaluate(() => JSON.parse(localStorage.getItem('mumble-neo:settings:v1') ?? '{}').settings?.globalPttKey)
+  check('android, a stored global key, push to talk, connected: still only released', storedKey === 'Control+Shift+K' && c.key.every((k) => k === null), `${storedKey} ${JSON.stringify(c.key)}`)
+  check('android: no page errors', errors.length === 0, errors.join(' | '))
   await ctx.close()
 }
 {

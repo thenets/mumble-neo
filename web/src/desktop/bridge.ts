@@ -1,6 +1,9 @@
 // The desktop app's bridge. The Electron app (desktop/) loads this server's
 // own page in a window and, on that origin only, its preload exposes
-// window.neoDesktop. In a browser there is none. This module is the only
+// window.neoDesktop. The Android app (android/, a WebView shell) injects the
+// same object with platform 'android'; there is no global push-to-talk key
+// there (see hasGlobalPushToTalk), and setStatus drives its foreground-service
+// notification. In a browser there is none. This module is the only
 // place that touches it: it checks the shape once, and wraps every call so a
 // preload that throws (or a newer one that changed a method) costs the
 // feature, never the page.
@@ -13,7 +16,7 @@
 //   setStatus(s)              connected / muted / deafened / talking (the tray)
 //   switchServer()            back to the app's server picker
 
-export type DesktopPlatform = 'linux' | 'darwin' | 'win32'
+export type DesktopPlatform = 'linux' | 'darwin' | 'win32' | 'android'
 /** How the OS delivers the global key: down and up, or (Wayland) one press per change. */
 export type PushToTalkMode = 'hold' | 'toggle'
 
@@ -40,8 +43,17 @@ export interface NeoDesktop {
   switchServer(): void
 }
 
-const PLATFORMS: readonly DesktopPlatform[] = ['linux', 'darwin', 'win32']
+const PLATFORMS: readonly DesktopPlatform[] = ['linux', 'darwin', 'win32', 'android']
 const METHODS = ['onPushToTalk', 'setPushToTalkKey', 'setBadge', 'setStatus', 'switchServer'] as const
+
+/**
+ * Whether the app can give you an OS-wide push-to-talk key: the desktop app
+ * can, the Android app cannot (onPushToTalk never fires there, and
+ * setPushToTalkKey only accepts null).
+ */
+export function hasGlobalPushToTalk(d: Pick<NeoDesktop, 'platform'>): boolean {
+  return d.platform !== 'android'
+}
 
 /** The result as the page uses it: a bad or missing answer reads as a failure. */
 function result(raw: unknown): PushToTalkKeyResult {
