@@ -739,6 +739,15 @@ describe('RateController: simulcast', () => {
     expect(rc.state.bitrate).toBe(700_000)
   })
 
+  it('high quality keyframes filling the streams for seconds do not pause layer 0 at once', () => {
+    const rc = new RateController(3_000_000, 30, undefined, 'quality', 1_000_000)
+    let t = 0
+    // A keyframe every sample, each over a second at the bitrate: the usual 30% steps, no pause.
+    expect(rc.sample({ budgetDrops: 0, fill: 1.5 }, (t += 1000))).toBe('rate')
+    expect(rc.sample({ budgetDrops: 0, fill: 1.5 }, (t += 1000))).toBe('rate')
+    expect(rc.state).toMatchObject({ bitrate: 1_470_000, paused: false })
+  })
+
   it('a resumed layer 0 whose keyframe briefly fills the streams is not paused again by it', () => {
     const rc = new RateController(3_000_000, 30, undefined, 'fast', 1_000_000)
     let t = 0

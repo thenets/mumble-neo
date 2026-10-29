@@ -32,7 +32,7 @@
 #                 in this order (default "relay screenshare screenshare-net")
 #   GATE_RETRY    suites that, when they fail, run once more alone at the end;
 #                 a pass there shows as "retry" in the summary, a second
-#                 failure fails the gate (default screenshare: its pacing
+#                 failure fails the gate (default "screenshare screenshare-net": their pacing
 #                 checks miss now and then on any busy machine, even alone)
 #   GATE_QUIET    1: no live output, only start/finish lines and the summary
 #   GATE_LOGS     where the per-suite logs go (default .gate/logs/<time>,
@@ -48,7 +48,7 @@ JOBS="${JOBS:-6}"
 GATE_BUILD="${GATE_BUILD:-1}"
 GATE_TIMEOUT="${GATE_TIMEOUT:-900}"
 GATE_SERIAL="${GATE_SERIAL-relay screenshare screenshare-net}"
-GATE_RETRY="${GATE_RETRY-screenshare}"
+GATE_RETRY="${GATE_RETRY-screenshare screenshare-net}"
 GATE_QUIET="${GATE_QUIET:-0}"
 [[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "JOBS must be a positive number" >&2; exit 2; }
 

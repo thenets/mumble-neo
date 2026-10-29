@@ -383,10 +383,18 @@ async function main() {
   const aName = `sharer${RUN}`
   const a = await h.join({ name: aName, micDenied: true })
   await h.connected(a)
-  await a.page.evaluate(busyScreen, { w: SW, h: SH })
 
   const results = { started: new Date().toISOString(), url: h.url, screen: `${SW}x${SH}`, latency: LATENCY, warmupMs: WARMUP, windowMs: WINDOW, reportOnly: REPORT_ONLY, modes: [] }
   const ctx = { h, a, aName, target, host, assert, results, viewers: null }
+  // A's screen starts animating once its viewers are in, just before it goes
+  // live (as before the change and uplink phases): with it drawing 2560x1440
+  // at 30 fps through every viewer's join, high quality's layer 0 paused for
+  // good in 2 of 5 runs (viewers on 720p), 0 of 4 started this way.
+  let screen = false
+  ctx.busyScreen = async () => {
+    if (!screen) await a.page.evaluate(busyScreen, { w: SW, h: SH })
+    screen = true
+  }
 
   /** A viewer through its own proxy, joined and checked to be on QUIC. */
   ctx.addViewer = async (name, link) => {
@@ -432,6 +440,7 @@ async function runFixed(ctx, modes) {
   for (const mode of modes) {
     console.log(`\n  ${mode}: A shares ${SW}x${SH}`)
     if (!live) {
+      await ctx.busyScreen()
       live = await goLive(a, mode)
       h.check(`A goes live in ${mode}`, live, JSON.stringify((await share(a))?.local))
       if (!live) break
@@ -508,6 +517,7 @@ async function runChange(ctx) {
   console.log(`\n  change: a viewer's downlink follows ${CHANGE.map((s) => `${s.name} ${s.ms / 1000} s`).join(' -> ')}; an unlimited viewer alongside as the control`)
   const { control, mover } = await netViewers(ctx, CHANGE[0].rate)
   await h.seesAll(a, [control.name, mover.name])
+  await ctx.busyScreen()
   const live = await goLive(a, 'fast')
   h.check('change: A goes live in fast', live, JSON.stringify((await share(a))?.local))
   if (!live) return

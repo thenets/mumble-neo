@@ -84,8 +84,8 @@
 //   simulcast: layer 0's bitrate goes down first; at its floor, still
 //     congested, layer 0 is paused: nothing more is encoded on it (its
 //     encoder and GOP counter are kept; its open stream is finished) and the
-//     server moves its viewers to layer 1. Severe congestion (SEVERE_FILL_S
-//     of video stuck in the streams, two seconds running) pauses layer 0 at
+//     server moves its viewers to layer 1. Severe congestion in fast mode
+//     (SEVERE_FILL_S of video stuck in the streams, two seconds running) pauses layer 0 at
 //     once, without the steps, and halves the bitrates that remain. Then
 //     layer 1's bitrate goes down, then (quality) the frame rate. No
 //     resolution restart. Recovery: frame rate, layer 1's bitrate, then,
@@ -149,8 +149,8 @@ export const FAST_TEMPORAL_LAYERS = 1
 export const PAUSE_PROBE_MS = 8000
 export const PAUSE_PROBE_MAX_MS = 60_000
 /**
- * Severe uplink congestion: this many seconds of video (at the target
- * bitrate) waiting in the streams, two samples (seconds) running. Simulcast
+ * Severe uplink congestion (fast shares): this many seconds of video (at the
+ * target bitrate) waiting in the streams, two samples (seconds) running. Simulcast
  * pauses layer 0 at once instead of stepping it down; otherwise bitrates
  * halve instead of losing 30%.
  */
@@ -443,8 +443,12 @@ export class RateController {
     const rttHigh = s.rttMs !== undefined && Number.isFinite(this.baseRtt) && s.rttMs > 150 && s.rttMs > this.baseRtt * 2 + 50
     const congested = s.budgetDrops > 0 || s.fill > 0.2 || (s.growth ?? 0) > 0.05 || (s.loss ?? 0) > 0.05 || rttHigh
     // Two samples running: one keyframe sitting in the streams (a resumed
-    // layer 0 at its floor) counts as seconds of fill for a moment.
-    this.severeRun = s.fill >= SEVERE_FILL_S ? this.severeRun + 1 : 0
+    // layer 0 at its floor) counts as seconds of fill for a moment. Fast
+    // only: high quality sends a big keyframe every second or two at a few
+    // fps, each worth more than a second at its bitrate, so its fill sits
+    // above the mark on a clean link (measured: layer 0 paused for good on
+    // an unlimited uplink, viewers left on 720p).
+    this.severeRun = this.mode === 'fast' && s.fill >= SEVERE_FILL_S ? this.severeRun + 1 : 0
     return congested ? this.down(now, this.severeRun >= 2) : this.up(s, now)
   }
 
