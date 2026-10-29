@@ -104,8 +104,12 @@ const REAL = {
   // Not in E2E_ALL either: its make target builds server/bin/netimpair first.
   'e2e-screenshare-net': 'web/integration/screenshare-net-e2e.mjs',
 }
+// The desktop app (desktop/, its own npm package): the real Electron app
+// against server/bin/mumble-neo, through run.sh too. Only desktop/ and the
+// web client's side of its bridge select it.
+const DESKTOP = { 'desktop-test': 'desktop/test/smoke.mjs' }
 // In the order they run: the cheap ones first, to fail fast.
-const GATE = ['proto-check', 'go-test', 'web-test', ...Object.keys(LABS), ...Object.keys(FAKE), 'integration', ...Object.keys(REAL)]
+const GATE = ['proto-check', 'go-test', 'web-test', ...Object.keys(LABS), ...Object.keys(FAKE), 'integration', ...Object.keys(REAL), ...Object.keys(DESKTOP)]
 const ALL_FAKE = Object.keys(FAKE)
 const ALL_REAL = Object.keys(REAL)
 const ALL_APP = [...ALL_FAKE, ...ALL_REAL]
@@ -158,6 +162,9 @@ const UI_AREAS = [
   { re: /^web\/src\/components\/UnsupportedScreen\.tsx$|^web\/src\/compat\//, suites: ['test-unsupported', 'test-join'], why: 'unsupported-browser screen' },
   { re: /^web\/src\/components\/ConnectionBanner\.tsx$/, suites: ['e2e-reconnect', 'test-status', 'e2e-relay'], why: 'connection banner' },
   { re: /^web\/src\/components\/(SettingsPage|settingsLayout|settingsIcons)\.tsx$/, suites: ['test-settings', ...ADMIN, 'e2e-avatar', 'theme-ui', 'avatar-ui', 'screenshare-ui'], why: 'Settings page' },
+  // The web side of the desktop bridge (window.neoDesktop): theme-ui drives
+  // it against a stub bridge, desktop-test against the real app.
+  { re: /^web\/src\/desktop\//, suites: ['theme-ui', 'desktop-test'], why: 'desktop bridge (web side)' },
   { re: /^web\/src\/settings\/theme\.ts$/, suites: ['theme-ui', 'test-settings', 'vista-lab', 'dialogs-lab'], why: 'theme' },
 ]
 
@@ -412,6 +419,10 @@ function select(files) {
       serverFile(f, note)
     } else if (f.startsWith('web/')) {
       webFile(f, note, { appFake, appReal, labGraph, drivers, unit })
+    } else if (f.startsWith('desktop/')) {
+      const inert = INERT.find((r) => r.re.test(f))
+      if (inert) note([], inert.why)
+      else note(['desktop-test'], 'desktop app (its own package; only its smoke suite runs it)')
     } else {
       const inert = INERT.find((r) => r.re.test(f))
       if (inert) note([], inert.why)
@@ -543,7 +554,7 @@ if (opts.graph) {
     g === 'app' ? closure(['web/index.html'], { noGlob: true })
     : g === 'app-real' ? closure(['web/index.html'])
     : LABS[g] ? closure([LABS[g].page])
-    : FAKE[g] || REAL[g] ? closure([FAKE[g] || REAL[g]])
+    : FAKE[g] || REAL[g] || DESKTOP[g] ? closure([FAKE[g] || REAL[g] || DESKTOP[g]])
     : null
   if (!set) {
     console.error(`affected: --graph takes app, app-real, ${Object.keys(LABS).join(', ')} or a suite target`)
@@ -560,7 +571,7 @@ if (missing.length) {
 const files = opts.full ? null : changedFiles(opts)
 const { picked, perFile } = opts.full ? { picked: new Map(GATE.map((t) => [t, ['--full']])), perFile: [] } : select(files)
 const targets = GATE.filter((t) => picked.has(t))
-const prereqs = targets.some((t) => t in REAL) ? ['server'] : []
+const prereqs = targets.some((t) => t in REAL || t in DESKTOP) ? ['server'] : []
 
 if (opts.mode === 'list') {
   if (targets.length) console.log(targets.join('\n'))
@@ -591,6 +602,7 @@ const GATE_NAME = {
   'go-test': 'go', 'web-test': 'vitest', integration: 'integration',
   e2e: 'e2e', 'e2e-real': 'voice', 'e2e-default': 'default-voice',
   'test-join': 'join', 'test-settings': 'settings', 'test-status': 'status', 'test-unsupported': 'unsupported',
+  'desktop-test': 'desktop',
 }
 const gateName = (t) => GATE_NAME[t] ?? (t in LABS || t in FAKE ? t : t.replace(/^e2e-/, ''))
 if (targets.includes('proto-check')) {

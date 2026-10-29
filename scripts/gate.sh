@@ -86,6 +86,9 @@ add transfers e2e 'make -s --no-print-directory e2e-transfers'
 # Not in E2E_ALL: its make target builds server/bin/netimpair, the proxy it
 # puts in front of every viewer.
 add screenshare-net e2e 'make -s --no-print-directory e2e-screenshare-net'
+# The desktop app's smoke suite: the real Electron app (under xvfb when there
+# is no display) against its own server; its make target compiles desktop/.
+add desktop e2e 'make -s --no-print-directory desktop-test'
 # Not in the default gate; ask for them by name.
 add integration extra 'cd server && go test -count=1 ./test/integration/...'
 
@@ -98,7 +101,7 @@ declare -A EST=(
 	[screenshare-net]=290 [dialogs-lab]=120 [transfers-ui]=110 [screenshare]=70 [go]=60 [update]=42 [screenshare-ui]=42
 	[settings]=28 [photo-viewer]=28 [avatar-ui]=27 [admin-settings]=26
 	[default-voice]=26 [e2ee]=24 [status]=19 [vista-lab]=18 [classic-ui]=16
-	[admin]=15 [join]=15 [voice]=14 [theme-ui]=14 [status-ui]=25 [reconnect]=11 [avatar]=10
+	[desktop]=45 [admin]=15 [join]=15 [voice]=14 [theme-ui]=14 [status-ui]=25 [reconnect]=11 [avatar]=10
 	[vitest]=8 [cert]=8 [e2e]=5 [unsupported]=3
 )
 mapfile -t ORDER < <(for n in "${ORDER[@]}"; do
