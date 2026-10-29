@@ -17,6 +17,10 @@
 // Dialogs, the photo viewer, the context menu, the local-volume popover and
 // the toasts are rendered once here and opened through their stores (a failed
 // command is a toast: state/engine.ts run()).
+//
+// In the desktop app (desktop/bridge.ts) App also keeps its status, badge and
+// global push-to-talk key up to date (desktop/controller.ts), and the hotkey
+// controller takes that key's presses like the in-page one.
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { probeCompat, type CompatReport } from './compat/probe'
@@ -46,6 +50,8 @@ import { UpdateNotice } from './components/UpdateNotice'
 import { toggleDeaf, toggleMute, UserTile } from './components/UserTile'
 import type { ConnectOptions, ShareLayerStats } from './contracts/engine'
 import type { ClientError } from './contracts/errors'
+import { desktopBridge } from './desktop/bridge'
+import { startDesktop } from './desktop/controller'
 import type { AppEngine, EngineKind } from './engineFactory'
 import { attachHotkeys, Hotkeys, type HotkeyConfig } from './input/hotkeys'
 import { appStore, dispatch, selfUser, useApp } from './state/app'
@@ -69,6 +75,10 @@ export default function App({ engine, kind }: { engine: AppEngine; kind: EngineK
   useEffect(() => bindEngine(engine, kind), [engine, kind])
   useEffect(() => startUpdates(), [])
   useEffect(() => startJoinMemory(), [])
+  useEffect(() => {
+    const desktop = desktopBridge()
+    return desktop ? startDesktop(desktop) : undefined
+  }, [])
   useSettingsEffects()
   const compat = useCompat(kind)
   const status = useApp((s) => s.status)
@@ -254,10 +264,12 @@ function useHotkeys(engine: AppEngine) {
           if (me) engine.setTransmit(toggleDeaf(me))
         },
         enabled: () => appStore.get().status.phase === 'connected' && dialogStore.get() === null,
+        globalEnabled: () => appStore.get().status.phase === 'connected',
       },
       hotkeyConfig(settingsStore.get()),
     )
     const detach = attachHotkeys(window, hk)
+    const offGlobal = desktopBridge()?.onPushToTalk((down) => hk.pushToTalk(down))
     // The Whisper menu's latched target; dropped when its binding is deleted.
     let latched = -1
     const syncLatch = () => {
@@ -287,6 +299,7 @@ function useHotkeys(engine: AppEngine) {
       off()
       offUi()
       offApp()
+      offGlobal?.()
       detach()
     }
   }, [engine])

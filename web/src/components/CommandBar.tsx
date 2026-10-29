@@ -1,6 +1,7 @@
 // The conversation window's teal command bar: the channels toggle (only
 // while the channel pane is folded), the Server menu (the server's dialogs as
-// far as your permissions go, your identity, comment and avatar, Disconnect),
+// far as your permissions go, your identity, comment and avatar, Disconnect,
+// and in the desktop app Switch server, back to its server picker),
 // the Whisper menu and Settings (an admin finds Administration there; sharing
 // lives in the voice dock), then, for an admin, Server status (the live
 // "task manager" window, ServerStatusDialog). Below 860px the items go icon-only; their names stay for screen readers (.conv-lbl). The phone
@@ -16,6 +17,7 @@
 
 import { useEffect, type Ref } from 'react'
 import { ROOT_CHANNEL, type SessionId } from '../contracts/domain'
+import { desktopBridge } from '../desktop/bridge'
 import { keyLabel } from '../input/hotkeys'
 import { appStore, useApp } from '../state/app'
 import type { MenuItem } from '../state/contextMenu'
@@ -199,10 +201,11 @@ export function useServerStatusButton(): boolean {
   return useApp(isAdmin) && connected
 }
 
-/** The Server menu: the server's dialogs as far as your permissions go, your identity, comment and avatar, Disconnect. */
+/** The Server menu: the server's dialogs as far as your permissions go, your identity, comment and avatar, Disconnect (and Switch server in the desktop app). */
 export function useServerMenu(): MenuEntry[] {
   const engine = useEngine()
   const address = useUi((s) => s.address)
+  const desktop = desktopBridge()
   // Re-render the Server menu when your root permissions arrive.
   useApp((s) => s.permissions.get(ROOT_CHANNEL))
   return [
@@ -214,6 +217,18 @@ export function useServerMenu(): MenuEntry[] {
     { label: 'Change avatar…', onSelect: () => openDialog({ kind: 'avatar' }) },
     { kind: 'separator' },
     { label: 'Disconnect', hint: address || location.host, onSelect: () => leave(engine) },
+    // Leaves without Disconnect's "stay on the join form": picking this server again joins it again.
+    ...(desktop
+      ? [
+          {
+            label: 'Switch server',
+            onSelect: () => {
+              engine.disconnect()
+              desktop.switchServer()
+            },
+          } satisfies MenuEntry,
+        ]
+      : []),
   ]
 }
 

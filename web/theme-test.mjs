@@ -11,6 +11,12 @@
  *   - a reload with a stored choice paints that theme from the first frame
  *     (no flash of the other one), the join form included
  *   - the phone layout and the phone sign-in follow it too
+ *   - the desktop app (a fake window.neoDesktop, injected as its preload
+ *     would): Settings > Voice shows the Global push-to-talk key row in the
+ *     push-to-talk modes, records a key as an Electron accelerator and shows
+ *     the app's answer; the key's presses open the mic; the tray status
+ *     follows; Server > Switch server goes back to the app's picker. In a
+ *     plain browser neither the row nor the entry is there.
  *   - screenshots into $SHOTS
  *
  * Usage:
@@ -265,6 +271,145 @@ for (const [stored, device] of [
   check(`phone conversation: ${stored}`, l.phone === stored, JSON.stringify(l))
   await page.screenshot({ path: join(SHOTS, `phone-conversation-${stored}.png`) })
   check('phone: no page errors', errors.length === 0, errors.join(' | '))
+  await ctx.close()
+}
+
+/* ── The desktop app ─────────────────────────────────────────────────── */
+
+/** A fake of the Electron preload's window.neoDesktop; calls land in window.__desktop. */
+function fakeDesktop() {
+  const calls = (window.__desktop = { status: [], badge: [], key: [], switchServer: 0 })
+  let ptt = null
+  window.__desktopPtt = (down) => ptt?.(down)
+  window.neoDesktop = Object.freeze({
+    version: '0.0.0-test',
+    platform: 'linux',
+    onPushToTalk(cb) {
+      ptt = cb
+      return () => {
+        if (ptt === cb) ptt = null
+      }
+    },
+    async setPushToTalkKey(acc) {
+      calls.key.push(acc)
+      return acc ? { ok: true, mode: 'toggle' } : { ok: true }
+    },
+    setBadge(n) {
+      calls.badge.push(n)
+    },
+    setStatus(s) {
+      calls.status.push(s)
+    },
+    switchServer() {
+      calls.switchServer++
+    },
+  })
+}
+
+/** Settings > Voice in push to talk. */
+async function voicePtt(page) {
+  await page.click('[aria-label="Settings"]')
+  await page.waitForSelector('.set-layout')
+  await page.getByRole('button', { name: 'Voice', exact: true }).click()
+  await page.locator('input[name="mic-mode"][value="ptt"]').check()
+}
+
+const serverMenuHas = async (page, name) => {
+  await page.getByRole('button', { name: 'Server', exact: true }).click()
+  const n = await page.getByRole('menuitem', { name, exact: true }).count()
+  await page.keyboard.press('Escape')
+  return n > 0
+}
+
+console.log('desktop app (window.neoDesktop)')
+{
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light', reducedMotion: 'reduce' })
+  await ctx.addInitScript(fakeDesktop)
+  const page = await ctx.newPage()
+  const errors = []
+  page.on('pageerror', (e) => errors.push(String(e)))
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(m.text())
+  })
+  await page.goto(URL, { waitUntil: 'domcontentloaded' })
+  await page.waitForSelector('#display-name', { timeout: 20000 })
+  const calls = () => page.evaluate(() => window.__desktop)
+  const callsUntil = async (ok, ms = 3000) => {
+    const deadline = Date.now() + ms
+    for (;;) {
+      const c = await calls()
+      if (ok(c) || Date.now() > deadline) return c
+      await sleep(50)
+    }
+  }
+  let c = await calls()
+  check('on the join form: the tray says not connected, the badge is cleared', c.status.at(-1)?.connected === false && c.badge[0] === 0, JSON.stringify(c))
+  await joinIn(page)
+  c = await callsUntil((c) => c.status.at(-1)?.connected === true)
+  check('joined: the tray says connected', c.status.at(-1)?.connected === true, JSON.stringify(c.status.at(-1)))
+  check('Server menu: Switch server', await serverMenuHas(page, 'Switch server'))
+
+  await voicePtt(page)
+  const row = page.locator('#set-gptt')
+  check('Settings > Voice, push to talk: the Global push-to-talk key row, none set', (await row.count()) === 1 && (await row.textContent())?.trim() === 'None', await row.textContent())
+  await row.click()
+  check('click: it records', (await row.textContent())?.trim() === 'Press a key…')
+  // A modifier alone waits for the key.
+  await page.keyboard.down('Control')
+  await page.keyboard.down('Shift')
+  check('a modifier alone keeps recording', (await row.textContent())?.trim() === 'Press a key…')
+  await page.keyboard.press('KeyK')
+  await page.keyboard.up('Shift')
+  await page.keyboard.up('Control')
+  check('Ctrl+Shift+K is recorded', (await row.textContent())?.trim() === 'Ctrl+Shift+K', await row.textContent())
+  const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('mumble-neo:settings:v1') ?? '{}').settings?.globalPttKey)
+  check('…stored as an Electron accelerator', stored === 'Control+Shift+K', stored)
+  c = await callsUntil((c) => c.key.includes('Control+Shift+K'))
+  check('…and registered with the desktop app', c.key.at(-1) === 'Control+Shift+K', JSON.stringify(c.key))
+  const hint = page.locator('#set-gptt-h')
+  await page.waitForFunction(() => document.querySelector('#set-gptt-h')?.textContent?.startsWith('Wayland'), null, { timeout: 3000 }).catch(() => undefined)
+  check('the hint shows the answer: toggles instead of hold', (await hint.textContent())?.startsWith('Wayland: toggles instead of hold. Press Ctrl+Shift+K'), await hint.textContent())
+  await page.screenshot({ path: join(SHOTS, 'desktop-settings-light.png') })
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await sleep(150)
+  await page.screenshot({ path: join(SHOTS, 'desktop-settings-dark.png') })
+  await page.emulateMedia({ colorScheme: 'light' })
+  await page.locator('input[name="mic-mode"][value="vad"]').check()
+  check('voice activity: the row goes', (await row.count()) === 0)
+  c = await callsUntil((c) => c.key.at(-1) === null)
+  check('…and the key is handed back', c.key.at(-1) === null, JSON.stringify(c.key))
+  await page.locator('input[name="mic-mode"][value="ptt"]').check()
+  c = await callsUntil((c) => c.key.at(-1) === 'Control+Shift+K')
+  check('push to talk again: registered again', c.key.at(-1) === 'Control+Shift+K', JSON.stringify(c.key))
+
+  await page.getByRole('button', { name: 'Back to conversation' }).first().click()
+  await page.waitForSelector('.conv-window')
+  await page.evaluate(() => window.__desktopPtt(true))
+  c = await callsUntil((c) => c.status.at(-1)?.talking === true)
+  check('the global key down: the mic opens (the tray says talking)', c.status.at(-1)?.talking === true, JSON.stringify(c.status.at(-1)))
+  await page.evaluate(() => window.__desktopPtt(false))
+  c = await callsUntil((c) => c.status.at(-1)?.talking === false)
+  check('…and up: it closes', c.status.at(-1)?.talking === false, JSON.stringify(c.status.at(-1)))
+  const n = c.status.length
+  await sleep(600)
+  check('the status is sent only on a change', (await calls()).status.length === n, `${n} -> ${(await calls()).status.length}`)
+  await page.keyboard.press('KeyM')
+  c = await callsUntil((c) => c.status.at(-1)?.muted === true)
+  check('muting shows in the tray', c.status.at(-1)?.muted === true, JSON.stringify(c.status.at(-1)))
+
+  await page.getByRole('button', { name: 'Server', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Switch server', exact: true }).click()
+  c = await callsUntil((c) => c.switchServer === 1 && c.status.at(-1)?.connected === false)
+  check('Switch server: back to the app’s picker, the session ends', c.switchServer === 1 && c.status.at(-1)?.connected === false, JSON.stringify(c))
+  check('desktop: no page errors', errors.length === 0, errors.join(' | '))
+  await ctx.close()
+}
+{
+  const { page, ctx } = await open()
+  await joinIn(page)
+  check('in a browser: no Switch server', !(await serverMenuHas(page, 'Switch server')))
+  await voicePtt(page)
+  check('…and no Global push-to-talk key row', (await page.locator('#set-gptt').count()) === 0 && (await page.locator('#set-ptt').count()) === 1)
   await ctx.close()
 }
 

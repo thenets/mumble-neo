@@ -297,6 +297,10 @@
   overflow-wrap: anywhere;
 }
 
+.set-row__hint.is-warn {
+  color: var(--v-warn-fg);
+}
+
 .set-wide {
   width: 100%;
   max-width: 340px;

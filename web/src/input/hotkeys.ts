@@ -9,6 +9,13 @@
 // still released). Everything held is released when the window loses focus
 // or the tab is hidden, because the matching keyup will never arrive and a
 // stuck PTT is an open microphone.
+//
+// The desktop app's global push-to-talk key (desktop/bridge.ts) is one more
+// source, held or not (pushToTalk). It reaches the OS even while the window
+// is unfocused, so blur and a hidden tab leave it alone; a disconnect
+// releases it with everything else. With the window focused, the same key
+// may arrive both ways at once: the mic is open while either holds it, and a
+// change is sent only when the result changes, so the two never fight.
 
 import type { TransmitState } from '../contracts/engine'
 import type { MicMode } from '../settings/schema'
@@ -25,6 +32,12 @@ export interface HotkeyActions {
   toggleDeaf(): void
   /** Whether hotkeys apply right now (connected, workspace showing). */
   enabled(): boolean
+  /**
+   * Whether the desktop app's global key may open the mic (connected); a
+   * dialog in this page does not stop it, the window may not even be in
+   * front. Defaults to enabled().
+   */
+  globalEnabled?(): boolean
 }
 
 /** The parts of a KeyboardEvent the controller reads. */
@@ -57,6 +70,8 @@ export class Hotkeys {
   private sent: { pttDown: boolean; target: number } = { pttDown: false, target: 0 }
   /** The Whisper menu's choice: where voice goes while no binding is held (0: your channel). */
   private latched = 0
+  /** The desktop app's global push-to-talk key is down. */
+  private globalDown = false
 
   constructor(
     private readonly actions: HotkeyActions,
@@ -69,6 +84,7 @@ export class Hotkeys {
     this.config = config
     // A key that stopped being a transmit key must not stay held.
     this.held = this.held.filter((code) => this.isTransmitKey(code))
+    if (config.micMode === 'vad') this.globalDown = false
     this.flush()
   }
 
@@ -119,9 +135,28 @@ export class Hotkeys {
     this.flush()
   }
 
-  /** Release every held key (blur, hidden tab, disconnect). */
+  /**
+   * The desktop app's global push-to-talk key went down or up (in a toggle
+   * mode, each press flips it). Ignored outside the push-to-talk modes and,
+   * when pressed, while globalEnabled() says no.
+   */
+  pushToTalk(down: boolean): void {
+    if (down && (this.config.micMode === 'vad' || !(this.actions.globalEnabled ?? this.actions.enabled)())) return
+    if (down === this.globalDown) return
+    this.globalDown = down
+    this.flush()
+  }
+
+  /** Release the keys held in this window (blur, hidden tab); the global key stays. */
+  releaseKeys(): void {
+    this.held = []
+    this.flush()
+  }
+
+  /** Release everything held, the global key too (disconnect). */
   releaseAll(): void {
     this.held = []
+    this.globalDown = false
     this.flush()
   }
 
@@ -152,7 +187,7 @@ export class Hotkeys {
       }
     }
     // A held binding transmits like push-to-talk, whatever the mic mode.
-    const pttDown = target !== 0 || this.held.some((c) => this.isPtt(c))
+    const pttDown = target !== 0 || this.held.some((c) => this.isPtt(c)) || (this.globalDown && this.config.micMode !== 'vad')
     if (target === 0) target = this.latched
     if (pttDown === this.sent.pttDown && target === this.sent.target) return
     this.sent = { pttDown, target }
@@ -164,9 +199,9 @@ export class Hotkeys {
 export function attachHotkeys(win: Window, hotkeys: Hotkeys): () => void {
   const down = (e: KeyboardEvent) => void hotkeys.keydown(e)
   const up = (e: KeyboardEvent) => void hotkeys.keyup(e)
-  const release = () => hotkeys.releaseAll()
+  const release = () => hotkeys.releaseKeys()
   const visibility = () => {
-    if (win.document.visibilityState === 'hidden') hotkeys.releaseAll()
+    if (win.document.visibilityState === 'hidden') hotkeys.releaseKeys()
   }
   win.addEventListener('keydown', down)
   win.addEventListener('keyup', up)
