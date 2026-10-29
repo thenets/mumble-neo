@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The join screen's microphone (web/src/components/JoinScreen.tsx MIC_PATH,
+     a 40x40 viewBox) for the status bar: white strokes, nothing else. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <group
+        android:translateX="-8"
+        android:translateY="-8">
+        <path
+            android:fillColor="#00000000"
+            android:pathData="M20 10.5a3.4 3.4 0 0 0-3.4 3.4v6.2a3.4 3.4 0 0 0 6.8 0v-6.2a3.4 3.4 0 0 0-3.4-3.4zM13.8 19.2a6.2 6.2 0 0 0 12.4 0M20 25.4v3.8M16.6 29.2h6.8"
+            android:strokeWidth="1.9"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+    </group>
+</vector>

@@ -191,6 +191,44 @@ desktop-icons: desktop/node_modules ## Regenerate desktop/build icons from the j
 desktop-test: desktop ## Desktop app smoke suite: the real app (xvfb) against a real server (run `make server` first; DESKTOP_TEST_PORT)
 	$(DESKTOP_XVFB) env $(if $(DESKTOP_TEST_PORT),E2E_PORT=$(DESKTOP_TEST_PORT)) E2E_TARGET=../../desktop/test/smoke.mjs ./web/integration/run.sh
 
+# --- Android app (android/, docs/android.md) ----------------------------------------
+#
+# A native WebView shell that opens a server's own web client, like the
+# desktop app. Gradle (wrapper committed) with a JDK and the Android SDK in
+# user space: `make android-sdk` installs them under ANDROID_TOOLS_DIR, or
+# JAVA_HOME / ANDROID_HOME are used when already set.
+ANDROID_TOOLS_DIR ?= $(HOME)/.local/share/mumble-neo-android
+# The version a release build gets (empty: android/gradle.properties neoVersion).
+ANDROID_VERSION ?=
+# Extra Gradle flags (CI: --no-daemon).
+ANDROID_GRADLE_FLAGS ?=
+ANDROID_GRADLE = ANDROID_TOOLS_DIR=$(ANDROID_TOOLS_DIR) GRADLE_FLAGS="$(ANDROID_GRADLE_FLAGS)" android/scripts/gradle.sh \
+	$(if $(ANDROID_VERSION),-PneoVersion=$(ANDROID_VERSION))
+ANDROID_APK_VERSION = $(or $(ANDROID_VERSION),$(shell sed -n 's/^neoVersion=//p' android/gradle.properties))
+
+.PHONY: android-sdk android android-test android-apk android-lint android-icons
+android-sdk: ## Android toolchain in user space: Temurin JDK 21 + SDK (one platform, one build-tools) under ANDROID_TOOLS_DIR; idempotent
+	ANDROID_TOOLS_DIR=$(ANDROID_TOOLS_DIR) android/scripts/sdk.sh
+
+android: android-sdk ## Android app: debug APK + JVM unit tests (android/app/build/outputs/apk/debug/)
+	$(ANDROID_GRADLE) assembleDebug testDebugUnitTest
+
+android-test: ## Android JVM unit tests (pins, addresses, origins, bridge, notification text); needs `make android-sdk`
+	$(ANDROID_GRADLE) testDebugUnitTest
+
+android-lint: ## Android lint, debug and release
+	$(ANDROID_GRADLE) lintDebug lintRelease
+
+android-apk: android-sdk ## Release APK -> android/app/build/outputs/apk/release/mumble-neo-<version>.apk and android/dist/ (ANDROID_KEYSTORE…; else the debug key)
+	$(ANDROID_GRADLE) assembleRelease
+	cp android/app/build/outputs/apk/release/app-release.apk android/app/build/outputs/apk/release/mumble-neo-$(ANDROID_APK_VERSION).apk
+	mkdir -p android/dist
+	cp android/app/build/outputs/apk/release/mumble-neo-$(ANDROID_APK_VERSION).apk android/dist/
+	@echo "==> android/dist/mumble-neo-$(ANDROID_APK_VERSION).apk$(if $(ANDROID_KEYSTORE),, (signed with the DEBUG key: ANDROID_KEYSTORE is not set))"
+
+android-icons: ## Regenerate the Android launcher icon from the desktop art (committed; needs web/node_modules for Playwright)
+	node android/scripts/icons.mjs
+
 # --- container image ------------------------------------------------------------
 
 image: ## Build the container image for this machine, tagged IMAGE:dev
@@ -205,7 +243,7 @@ publish: ## Build PLATFORMS (amd64+arm64) with buildx and push IMAGE:<each of TA
 		$(foreach t,$(TAGS),-t $(IMAGE):$(t)) .
 
 clean: ## Remove build output (keeps server/data)
-	rm -rf server/bin web/dist desktop/out desktop/dist
+	rm -rf server/bin web/dist desktop/out desktop/dist android/app/build android/build android/dist
 	find server/web/dist -mindepth 1 ! -name .gitkeep -delete
 
 # Browser suites. Each one runs through web/integration/run.sh, which starts

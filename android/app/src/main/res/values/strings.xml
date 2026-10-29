@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">mumble-neo</string>
+
+    <string name="picker_title">Connect to a server</string>
+    <string name="picker_hint">host:port</string>
+    <string name="picker_help">The address you would open in a browser, without https://. For example voice.example.com:8443.</string>
+    <string name="picker_open">Connect</string>
+    <string name="picker_recent">Recent servers</string>
+    <string name="picker_forget">Forget</string>
+    <string name="picker_open_server">Open %1$s</string>
+    <string name="picker_forget_server">Forget %1$s and its trusted certificate (the identity the server knows you by stays)</string>
+    <string name="picker_pinned">certificate pinned · %1$s</string>
+    <string name="picker_version">mumble-neo for Android %1$s</string>
+    <string name="picker_bad_address">That is not a server address. Type host:port, for example voice.example.com:8443.</string>
+
+    <string name="load_failed">Could not open %1$s: %2$s (%3$d).</string>
+    <string name="renderer_gone">The page of %1$s stopped unexpectedly. Connect again.</string>
+
+    <string name="tofu_title">Unverified certificate</string>
+    <string name="tofu_message">%1$s uses a certificate that no certificate authority vouches for.\n\nThat is normal for a mumble-neo server with its own self-signed certificate. Its SHA-256 fingerprint is:\n\n%2$s\n\nIf it matches the one the server\'s administrator gave you, trust it. The app remembers it for this server and refuses to connect if it ever changes. (%3$s)</string>
+    <string name="tofu_trust">Trust and connect</string>
+    <string name="tofu_cancel">Cancel</string>
+    <string name="tofu_declined">Not connected to %1$s: its certificate was not trusted.</string>
+    <string name="changed_title">Certificate changed</string>
+    <string name="changed_message">The certificate of %1$s has changed. The app refused to connect.\n\nTrusted fingerprint:\n%2$s\n\nPresented now:\n%3$s\n\nSomeone may be intercepting the connection, or the server\'s certificate was replaced. If the server\'s administrator confirms the new fingerprint, choose \"Forget\" for this server in the server list and connect again.</string>
+    <string name="ssl_untrusted">no trusted authority issued it</string>
+    <string name="ssl_idmismatch">it was issued for another name</string>
+    <string name="ssl_expired">it has expired</string>
+    <string name="ssl_notyetvalid">it is not valid yet</string>
+    <string name="ssl_date_invalid">its dates are invalid</string>
+    <string name="ssl_invalid">it is invalid</string>
+
+    <string name="channel_voice">Voice calls</string>
+    <string name="channel_voice_description">Shown while connected to a server, so voice keeps working in the background</string>
+    <plurals name="notice_unread">
+        <item quantity="one">%1$s · %2$d unread</item>
+        <item quantity="other">%1$s · %2$d unread</item>
+    </plurals>
+
+    <string name="saved">Saved to Downloads/%1$s/%2$s</string>
+    <string name="save_failed">Could not save %1$s.</string>
+    <string name="link_unsupported">This link cannot be opened outside the app.</string>
+    <string name="link_no_app">No app can open this link.</string>
+</resources>

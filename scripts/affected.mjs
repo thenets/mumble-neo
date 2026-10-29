@@ -108,8 +108,13 @@ const REAL = {
 // against server/bin/mumble-neo, through run.sh too. Only desktop/ and the
 // web client's side of its bridge select it.
 const DESKTOP = { 'desktop-test': 'desktop/test/smoke.mjs' }
+// The Android app (android/, Gradle): its JVM unit tests. Nothing else in the
+// gate reads android/, and nothing outside it changes what they test (the
+// app loads the server's page; it bundles no web code). The gate suite skips
+// itself when the JDK / Android SDK is not installed (make android-sdk).
+const ANDROID = { 'android-test': 'android/' }
 // In the order they run: the cheap ones first, to fail fast.
-const GATE = ['proto-check', 'go-test', 'web-test', ...Object.keys(LABS), ...Object.keys(FAKE), 'integration', ...Object.keys(REAL), ...Object.keys(DESKTOP)]
+const GATE = ['proto-check', 'go-test', 'web-test', ...Object.keys(ANDROID), ...Object.keys(LABS), ...Object.keys(FAKE), 'integration', ...Object.keys(REAL), ...Object.keys(DESKTOP)]
 const ALL_FAKE = Object.keys(FAKE)
 const ALL_REAL = Object.keys(REAL)
 const ALL_APP = [...ALL_FAKE, ...ALL_REAL]
@@ -423,6 +428,10 @@ function select(files) {
       const inert = INERT.find((r) => r.re.test(f))
       if (inert) note([], inert.why)
       else note(['desktop-test'], 'desktop app (its own package; only its smoke suite runs it)')
+    } else if (f.startsWith('android/')) {
+      const inert = INERT.find((r) => r.re.test(f))
+      if (inert) note([], inert.why)
+      else note(['android-test'], 'Android app (its own Gradle build; only its unit tests run it)')
     } else {
       const inert = INERT.find((r) => r.re.test(f))
       if (inert) note([], inert.why)
@@ -603,6 +612,7 @@ const GATE_NAME = {
   e2e: 'e2e', 'e2e-real': 'voice', 'e2e-default': 'default-voice',
   'test-join': 'join', 'test-settings': 'settings', 'test-status': 'status', 'test-unsupported': 'unsupported',
   'desktop-test': 'desktop',
+  'android-test': 'android',
 }
 const gateName = (t) => GATE_NAME[t] ?? (t in LABS || t in FAKE ? t : t.replace(/^e2e-/, ''))
 if (targets.includes('proto-check')) {

@@ -77,6 +77,8 @@ The wire contract is [docs/protocol.md](docs/protocol.md), with the schema in
 - A desktop app (Linux, macOS, Windows) with global push-to-talk, a tray
   icon with connection and mute status, an unread badge and a screen-share
   picker ([below](#desktop-app)).
+- An Android app that keeps voice going with the screen off, with the same
+  server picker and certificate pinning ([below](#android-app)).
 
 ## Quick start
 
@@ -185,6 +187,28 @@ make desktop-dist                                   # installers for this system
 SmartScreen warnings), certificates and resetting a pin, push-to-talk
 permissions, where data lives, building and releasing.
 
+## Android app
+
+`android/` is a native Kotlin app (Android 10 and later): the same design as
+the desktop app, a server picker and then the server's own page in a
+WebView, with trust on first use for a self-signed certificate. While you
+are connected it runs a foreground service with an ongoing notification
+(server, muted / deafened / talking, unread count), so voice keeps working
+with the screen off or another app in front. Global push-to-talk and screen
+sharing are not available on Android.
+
+The APK is attached to each `v*` release. To build it (`make android-sdk`
+installs a JDK and the Android SDK under `~/.local/share`):
+
+```sh
+make android        # debug APK + unit tests
+make android-apk    # release APK in android/dist/
+```
+
+[docs/android.md](docs/android.md) covers installing (sideloading),
+certificates, background voice, what the WebView can and cannot do, building,
+signing and releasing.
+
 ## Testing
 
 | Target | What it runs |
@@ -210,6 +234,7 @@ permissions, where data lives, building and releasing.
 | `make e2e-all` | every browser suite above except `e2e-speaker`, each against a fresh server, `E2E_JOBS` (6) at a time (`E2E_JOBS=1`: one by one) |
 | `make gate` | the whole gate at once: build once, then `go vet` + Go unit tests, vitest, every lab page and every browser suite, `JOBS` (6) at a time; prefixed live output, a log per suite in `.gate/logs/latest/`, a pass/fail + duration table, non-zero on any failure (`SUITES="e2e go theme-ui"` narrows it; `scripts/gate.sh --list`) |
 | `make desktop-test` | the desktop app (Electron, under xvfb) against a real server: smoke test |
+| `make android-test` | the Android app's JVM unit tests: certificate pins, addresses and deep links, origin checks, the bridge's arguments, the notification and its reconnect grace (needs `make android-sdk`; the gate skips it without the SDK) |
 | `make audio-lab` / `dialogs-lab` | headless checks of the audio lab page (the voice pipeline looped back over a simulated network) and the dialogs lab page |
 
 The browser suites (Playwright, Chromium) need `make server` first and

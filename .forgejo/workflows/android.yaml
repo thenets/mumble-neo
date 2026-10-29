@@ -1,0 +1,66 @@
+# Checks for the Android app (android/, docs/android.md) on pull requests and
+# pushes that touch it: the debug APK, the JVM unit tests and lint. The
+# release APK is built by android-release.yaml.
+#
+# Runner assumptions: the `docker` label, as in ci.yaml. The job runs in the
+# Playwright image desktop.yaml uses (Ubuntu noble with node, which the
+# actions themselves need). `make android-sdk` downloads a Temurin JDK 21
+# (GitHub) and the Android cmdline-tools, one platform and one build-tools
+# (Google); Gradle downloads itself and the build's dependencies (google(),
+# Maven Central). So the runner needs outbound HTTPS. actions/cache keeps the
+# toolchain and Gradle's caches between runs when the runner has a cache
+# server; without one the job only takes longer.
+
+name: android
+
+on:
+  pull_request:
+    paths:
+      - "android/**"
+      - ".forgejo/workflows/android.yaml"
+  push:
+    branches: [main]
+    paths:
+      - "android/**"
+      - ".forgejo/workflows/android.yaml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: android debug APK + unit tests + lint
+    runs-on: docker
+    container:
+      image: mcr.microsoft.com/playwright:v1.63.0-noble
+    env:
+      ANDROID_TOOLS_DIR: /root/.local/share/mumble-neo-android
+      ANDROID_GRADLE_FLAGS: --no-daemon
+    steps:
+      - name: Install make, git, curl and unzip
+        shell: bash
+        run: |
+          set -euo pipefail
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ca-certificates curl git make unzip
+      - uses: actions/checkout@v4
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            /root/.local/share/mumble-neo-android
+            /root/.gradle/caches
+            /root/.gradle/wrapper
+          key: android-${{ hashFiles('android/scripts/sdk.sh', 'android/gradle/wrapper/gradle-wrapper.properties', 'android/**/*.gradle.kts') }}
+          restore-keys: android-
+      # The JDK and the SDK, under ANDROID_TOOLS_DIR (kept by the cache).
+      - run: make android-sdk
+      # assembleDebug + testDebugUnitTest.
+      - run: make android
+      - run: make android-lint
+      - uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: android-reports
+          path: |
+            android/app/build/reports/
+            android/app/build/test-results/
+          if-no-files-found: ignore

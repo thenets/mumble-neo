@@ -1,0 +1,169 @@
+# The Android app's APK (android/, docs/android.md), built for every v* tag
+# and attached to that tag's Forgejo release, next to the desktop installers
+# (desktop-release.yaml) and with its own .sha256.
+#
+# Runner assumptions: the `docker` label and the Playwright image, as in
+# android.yaml (outbound HTTPS for the JDK, the Android SDK and Gradle).
+#
+# Signing: the repository secrets ANDROID_KEYSTORE_BASE64 (the keystore file,
+# base64), ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and
+# ANDROID_KEY_PASSWORD sign the release with the project's key. Without
+# them the APK is signed with a throwaway debug key generated in the job: it
+# installs, but cannot be updated in place by the next release (each run's
+# key differs), and the job says so. Keep the keystore safe: Android only
+# accepts an update signed with the same key.
+#
+# Secrets for the release itself: none required, as in desktop-release.yaml
+# (the job token; RELEASE_TOKEN when set).
+#
+# workflow_dispatch builds the chosen ref and keeps the APK as a workflow
+# artifact; give it `tag` to build that tag and attach it to its release
+# (existing assets of the same name are replaced).
+
+name: android-release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "An existing v* tag to build and attach to its release (empty: build the selected ref, artifact only)"
+        required: false
+        default: ""
+
+env:
+  RELEASE_TAG: ${{ github.event.inputs.tag || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '' }}
+  BUILD_REF: ${{ github.event.inputs.tag || github.ref }}
+
+jobs:
+  apk:
+    name: android release APK
+    runs-on: docker
+    container:
+      image: mcr.microsoft.com/playwright:v1.63.0-noble
+    env:
+      ANDROID_TOOLS_DIR: /root/.local/share/mumble-neo-android
+      ANDROID_GRADLE_FLAGS: --no-daemon
+    steps:
+      - name: Install make, git, curl and unzip
+        shell: bash
+        run: |
+          set -euo pipefail
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ca-certificates curl git make unzip
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BUILD_REF }}
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            /root/.local/share/mumble-neo-android
+            /root/.gradle/caches
+            /root/.gradle/wrapper
+          key: android-${{ hashFiles('android/scripts/sdk.sh', 'android/gradle/wrapper/gradle-wrapper.properties', 'android/**/*.gradle.kts') }}
+          restore-keys: android-
+      - run: make android-sdk
+      - name: The release key
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "ANDROID_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 is not set: the APK is signed with this job's debug key (docs/android.md \"Signing\")"
+          fi
+      - name: Version from the tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          v=${RELEASE_TAG#v}
+          [ -n "$v" ] || v=$(sed -n 's/^neoVersion=//p' android/gradle.properties)
+          echo "ANDROID_VERSION=$v" >> "$GITHUB_ENV"
+      - name: Build the APK (unit tests first)
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          make android-test ANDROID_VERSION="$ANDROID_VERSION"
+          make android-apk ANDROID_VERSION="$ANDROID_VERSION"
+          mkdir -p out
+          cp "android/dist/mumble-neo-$ANDROID_VERSION.apk" out/
+          (cd out && sha256sum -- *.apk > "mumble-neo-$ANDROID_VERSION.apk.sha256" && cat ./*.sha256)
+          ls -l out
+      - uses: actions/upload-artifact@v3
+        with:
+          name: android-apk
+          path: out/
+          if-no-files-found: error
+
+  release:
+    name: attach the APK to the release
+    needs: [apk]
+    if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.tag != ''
+    runs-on: docker
+    container:
+      image: mcr.microsoft.com/playwright:v1.63.0-noble
+    env:
+      TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
+      API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v3
+        with:
+          name: android-apk
+          path: upload
+
+      - name: Create or find the release
+        id: release
+        shell: bash
+        run: |
+          set -euo pipefail
+          auth=(-H "Authorization: token $TOKEN")
+          get() { curl -sS -o release.json -w '%{http_code}' "${auth[@]}" "$API/releases/tags/$RELEASE_TAG"; }
+          code=$(get)
+          if [ "$code" = 404 ]; then
+            prerelease=false
+            case "$RELEASE_TAG" in *-*) prerelease=true ;; esac
+            body=$(node -e '
+              const [tag, pre] = process.argv.slice(1);
+              console.log(JSON.stringify({ tag_name: tag, name: tag, prerelease: pre === "true",
+                body: "Installers and the Android APK for " + tag + "." }));' "$RELEASE_TAG" "$prerelease")
+            code=$(curl -sS -o release.json -w '%{http_code}' "${auth[@]}" \
+              -H 'Content-Type: application/json' -X POST --data "$body" "$API/releases")
+            # desktop-release.yaml may have created it meanwhile: find it again.
+            case "$code" in 200|201) ;; *) sleep 5; code=$(get) ;; esac
+          fi
+          case "$code" in 200|201) ;; *) echo "releases API answered $code:" >&2; cat release.json >&2; exit 1 ;; esac
+          id=$(node -e 'console.log(require("./release.json").id)')
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          echo "release $RELEASE_TAG is id $id"
+
+      - name: Upload the assets
+        shell: bash
+        env:
+          RELEASE_ID: ${{ steps.release.outputs.id }}
+        run: |
+          set -euo pipefail
+          auth=(-H "Authorization: token $TOKEN")
+          curl -fsS "${auth[@]}" "$API/releases/$RELEASE_ID/assets" > assets.json
+          for f in upload/*; do
+            name=$(basename "$f")
+            old=$(node -e '
+              const a = require("./assets.json").find((x) => x.name === process.argv[1]);
+              if (a) console.log(a.id);' "$name")
+            if [ -n "$old" ]; then
+              curl -fsS "${auth[@]}" -X DELETE "$API/releases/$RELEASE_ID/assets/$old"
+            fi
+            enc=$(node -e 'console.log(encodeURIComponent(process.argv[1]))' "$name")
+            echo "uploading $name ($(du -h "$f" | cut -f1))"
+            curl -fsS "${auth[@]}" -o /dev/null -F "attachment=@$f" \
+              "$API/releases/$RELEASE_ID/assets?name=$enc"
+          done
+          echo "attached to $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$RELEASE_TAG"

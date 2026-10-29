@@ -11,6 +11,9 @@ quay.io/dednets/mumble-neo
 Two more workflows cover the desktop app ([desktop.md](desktop.md)):
 `desktop.yaml` checks changes to `desktop/`, and `desktop-release.yaml`
 attaches the installers to each `v*` release ([below](#the-desktop-app)).
+Two cover the Android app ([android.md](android.md)): `android.yaml` checks
+changes to `android/`, and `android-release.yaml` attaches the APK to each
+`v*` release ([below](#the-android-app)).
 
 ## What runs when
 
@@ -21,6 +24,8 @@ attaches the installers to each `v*` release ([below](#the-desktop-app)).
 | Tag `v1.2.3` | web, go, proto, e2e; publish after web, go and proto | `1.2.3`, short commit SHA |
 | Pull request or push to `main` touching `desktop/` | desktop: build, smoke | none |
 | Tag `v1.2.3` | desktop-release: linux, windows, macos-zip (or macos); release after linux and windows | installers on the `v1.2.3` release |
+| Pull request or push to `main` touching `android/` | android: build (debug APK, unit tests, lint) | none |
+| Tag `v1.2.3` | android-release: apk, then release | `mumble-neo-1.2.3.apk` and its `.sha256` on the `v1.2.3` release |
 
 - **web**: `npm ci`, type check, the vitest unit tests, production build.
 - **go**: `make image-test`, which runs `go vet ./...` and `go test -race
@@ -214,3 +219,32 @@ make publish      # buildx amd64+arm64, push every tag in TAGS (needs docker log
 | desktop-release: macos stays queued | `DESKTOP_MACOS_RUNNER` is `true` but no online runner carries the `macos` label. |
 | desktop smoke: Electron exits at start | The job container runs as root, where Chromium needs `--no-sandbox`; the smoke test has to pass it. |
 | A test in `test/integration/impair_test.go` fails on a loaded runner | Those tests assert on timing through a lossy relay (≥ 85% of voice at 10% loss, idle timeout). Re-run before investigating; a repeat failure is real. |
+
+## The Android app
+
+Two workflows, separate from `ci.yaml` and from the desktop ones.
+
+**`android.yaml`** runs on pull requests and pushes to `main` that touch
+`android/` (or the workflow itself), and by hand. One job, in the Playwright
+image (for its node, which the actions need): `make android-sdk` (a Temurin
+JDK 21 and the Android SDK, in user space), `make android` (debug APK and
+the JVM unit tests) and `make android-lint`. The test and lint reports are
+kept as the run's artifact. `actions/cache` keeps the toolchain and Gradle's
+caches when the runner has a cache server.
+
+**`android-release.yaml`** runs on `v*` tags and by hand:
+
+| Job | Builds |
+|---|---|
+| apk | `make android-test`, then `make android-apk ANDROID_VERSION=<tag without v>`: the release APK (versionName from the tag, versionCode derived from it) and its `.sha256` |
+| release | creates the tag's release if neither this nor `desktop-release.yaml` has yet (looking again if the create races the other), then uploads both files, replacing assets of the same name |
+
+The APK is signed with the project's key when the repository secrets
+`ANDROID_KEYSTORE_BASE64` (the keystore, base64-encoded),
+`ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`
+are set; without them, with the job's own debug key and a warning on the run
+([android.md](android.md#signing)). Started by hand, it behaves as
+`desktop-release.yaml` does: artifacts only, or the given `tag`'s release.
+
+CI does not run the app: there is no emulator on the runners (nor KVM for
+one). What runs is the build, the unit tests and lint.

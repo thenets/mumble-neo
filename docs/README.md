@@ -17,8 +17,12 @@
   (unsigned builds), the server picker, certificate pinning, global
   push-to-talk and its permissions, screen sharing, where data lives,
   building and releasing.
+- **[The Android app](android.md)**: sideloading the APK, the server picker,
+  certificate pinning, background voice and its notification, what the
+  WebView supports (WebTransport, Opus, no screen sharing), building,
+  signing and releasing.
 - [CI and the container image](ci.md): what runs on Forgejo, publishing,
-  releases, the desktop installers.
+  releases, the desktop installers and the Android APK.
 - [Examples](examples/): a compose file.
 - Server internals: [`server/internal/state/README.md`](../server/internal/state/README.md)
   (the state actor's helper API for handler authors).

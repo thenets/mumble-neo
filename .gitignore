@@ -20,6 +20,13 @@ web/dist/
 desktop/node_modules/
 desktop/out/
 desktop/dist/
+# The Android app: Gradle's caches and output, the APKs (make android, android-apk).
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/dist/
+android/local.properties
 
 # Editor / OS
 .DS_Store
