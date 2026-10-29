@@ -1,0 +1,292 @@
+# The desktop app
+
+The desktop app (`desktop/`, Electron) runs mumble-neo as a program of its
+own on Linux, macOS and Windows. It is a thin shell: it does not carry a copy
+of the web client. It asks which server to use, then loads
+`https://<server>/` in a locked-down window, so:
+
+- the UI is the one that server serves, and it updates with the server
+  exactly as in a browser ([deployment](deployment.md#updating));
+- each server's identity key (the ECDSA key the web client signs the
+  handshake with) lives in the app's own persistent storage, one per server,
+  as it would in a browser profile;
+- a server needs nothing extra for the app. Anything a browser can join, the
+  app can.
+
+What it adds to the web page:
+
+- **Global push-to-talk**: the push-to-talk key works while another program
+  has the focus. Hold to talk where the system allows it, toggle elsewhere
+  ([below](#global-push-to-talk)).
+- **A tray icon** showing the connection and whether you are muted or
+  deafened, with a menu to mute, deafen, show the window, switch server and
+  quit. Closing the window leaves the app in the tray.
+- **An unread badge** on the dock or taskbar icon (and the tray) for chat
+  messages that arrive while the window is not in front.
+- **A screen-share picker**: sharing lists your screens and windows with
+  thumbnails, where a browser would show its own dialog.
+- **Switch server** in the app and tray menus, back to the server picker.
+
+## Installing
+
+The installers are attached to each release on
+[GitHub](https://github.com/thenets/mumble-neo/releases), with a
+`SHA256SUMS.txt` beside them. None is signed: there is no Apple or Microsoft
+code-signing certificate behind them, so each system warns the first time.
+That is expected; the steps below get past it.
+
+| System | File | Notes |
+|---|---|---|
+| Linux x64 | `.AppImage` | one file, any distribution |
+| Linux x64 | `.deb` | Debian, Ubuntu and derivatives; registers the `mumble-neo://` links |
+| Windows x64 | `.exe` | the installer (per user, no administrator needed) |
+| Windows x64 | `-win.zip` | the same app unpacked, nothing installed |
+| macOS Intel | `.dmg`, `-mac.zip` with `x64` in the name | |
+| macOS Apple silicon | `.dmg`, `-mac.zip` with `arm64` in the name | |
+
+A release built without a macOS runner has the macOS zips but no dmg
+([releasing](#releasing)).
+
+### Linux
+
+The AppImage:
+
+```sh
+chmod +x mumble-neo-*.AppImage
+./mumble-neo-*.AppImage
+```
+
+AppImages need FUSE 2. If it does not start with a `fuse` error, install it
+(`sudo apt install libfuse2t64` on Ubuntu 24.04 and later, `libfuse2` before)
+or run it with `--appimage-extract-and-run`. An AppImage registers no menu
+entry or `mumble-neo://` handler by itself; AppImageLauncher or Gear Lever do
+that, or use the deb.
+
+The deb:
+
+```sh
+sudo apt install ./mumble-neo_*_amd64.deb
+```
+
+### Windows
+
+Run the installer. SmartScreen stops an unsigned program with "Windows
+protected your PC": choose **More info**, then **Run anyway**. The app
+installs for your user only, adds a Start menu entry, registers
+`mumble-neo://` links, and is removed from **Settings → Apps**.
+
+The zip needs no installation: extract it and run the `.exe` inside. It
+registers no links, and SmartScreen asks the same question.
+
+### macOS
+
+Open the dmg and drag the app to **Applications**. Gatekeeper refuses an
+unsigned app the first time ("cannot be opened because Apple cannot check it
+for malicious software", or "the developer cannot be verified"):
+
+- macOS 14 and earlier: in Finder, **right-click the app → Open**, then
+  **Open** in the dialog. It asks once.
+- macOS 15 and later: try to open it once, then **System Settings →
+  Privacy & Security**, scroll to "mumble-neo was blocked", **Open Anyway**,
+  and confirm with your password.
+- Or, from a terminal, drop the quarantine flag the download put on it:
+
+  ```sh
+  xattr -dr com.apple.quarantine "/Applications/mumble-neo.app"
+  ```
+
+If it says the app "is damaged and can't be opened" (seen with a zip built
+off macOS on Apple silicon, where every binary must carry at least an ad-hoc
+signature), sign it ad hoc on your Mac after the `xattr` command:
+
+```sh
+codesign --force --deep --sign - "/Applications/mumble-neo.app"
+```
+
+From the zip: double-click it to extract, move the app to Applications, and
+do the same.
+
+## First run: the server picker
+
+The app opens on the server picker:
+
+- Type the server as `host:port`, for example `voice.example.com:8443` or
+  `192.168.1.10:8443`: the same address you would open in a browser,
+  without `https://`.
+- Servers you have used are listed, most recent first; pick one to connect,
+  or remove it from the list.
+- Next time, the app opens the last server straight away. **Switch server**
+  (app menu, tray menu) goes back to the picker.
+
+Once the page loads it is the usual web client: the join screen, then the
+server. Joining again by itself works as in a browser (the last server, when
+it took no password or the password is remembered).
+
+`mumble-neo://host:port` links open the app on that server, starting it if
+needed: put them in a chat, a wiki or an invitation. The app only ever loads
+`https://` from them.
+
+Your identity is per server and per app. The app does not share keys with
+your browser, so on a server where you registered from a browser you are a
+new identity until you add this one to your account: create a link code in
+the browser and enter it on the app's join screen ("Admin token or account
+link code"), as for any other device.
+
+## Certificates
+
+A server whose certificate your system trusts (a public CA, Let's Encrypt
+through `-acme-domains`) loads with no question, as in a browser.
+
+A server with a self-signed certificate (the development default, `make dev`)
+gets **trust on first use**:
+
+1. The first connection shows the certificate's SHA-256 fingerprint and asks
+   whether to trust it. Compare it with the server's own, when you can:
+
+   ```sh
+   openssl x509 -in <data-dir>/tls/cert.pem -noout -fingerprint -sha256
+   ```
+
+   or, from any machine:
+
+   ```sh
+   openssl s_client -connect host:8443 </dev/null 2>/dev/null \
+     | openssl x509 -noout -fingerprint -sha256
+   ```
+
+2. Trusting it pins that fingerprint to that `host:port`. From then on the
+   app connects without asking as long as the server presents the same
+   certificate.
+3. If the certificate ever changes, the app **refuses to connect** and shows
+   the old and new fingerprints. That is what an attacker in the middle looks
+   like, and also what a server whose data directory was reset (a new
+   `<data-dir>/tls`) or that moved to a new certificate looks like.
+
+The QUIC listener's short-lived certificate is not part of this: the page
+trusts it through the hashes in `/api/v1/info`, as in a browser, and only the
+HTTPS certificate is pinned.
+
+### Resetting a pin
+
+When you know why the certificate changed: in the server picker, remove the
+server from the list, which forgets its pin, then connect again and trust the
+new fingerprint. Forgetting the pin does not touch the server's identity key:
+you come back as the same user.
+
+To forget every pin and every remembered server, quit the app and delete the
+settings file in its data directory ([below](#where-data-lives)); the
+identity keys stay.
+
+## Global push-to-talk
+
+Set push-to-talk and its key in **Settings** as usual. In the app the key
+also works while another program has the focus.
+
+| System | Hold to talk | Notes |
+|---|---|---|
+| Windows | yes | no permission needed |
+| macOS | yes, after granting permission | Accessibility and Input Monitoring, below |
+| Linux, X11 session | yes | |
+| Linux, Wayland session | toggle only | press once to start talking, again to stop |
+
+Holding needs to see the key go down and come back up anywhere on the
+system. The app does that with a system-wide keyboard hook (uiohook), which
+Windows, macOS (with permission) and X11 allow. Wayland does not let a
+program see keys typed into other programs, so there the app registers the
+key as a global shortcut instead, which only reports presses: the key
+toggles talking, and the tray icon shows when you are on air. Inside the
+app's own window holding works everywhere, as on the web page. An X11
+session (often "GNOME on Xorg" or "Plasma (X11)" at the login screen) gives
+you hold-to-talk on Linux.
+
+### macOS: Accessibility and Input Monitoring
+
+The first time global push-to-talk is turned on, macOS asks for permission:
+
+1. **System Settings → Privacy & Security → Accessibility**: turn on
+   mumble-neo.
+2. **System Settings → Privacy & Security → Input Monitoring**: turn on
+   mumble-neo.
+3. Quit and reopen the app: macOS applies both only at start.
+
+Until then the key works only while the app's window is in front. An app
+replaced by a new version, or one signed ad hoc again, can look like a new
+program to macOS: if push-to-talk stops working after an update, remove the
+entry from both lists with **−**, then add it back.
+
+## Screen sharing
+
+Sharing opens the app's picker: choose a screen or a window.
+
+- **macOS**: the first share asks for **Screen & System Audio Recording**
+  (**Screen Recording** before macOS 15) in **System Settings → Privacy &
+  Security**. Turn on mumble-neo and reopen the app; until then the picker's
+  thumbnails show only the desktop background and your own windows.
+- **Linux, Wayland**: the system's own dialog (xdg-desktop-portal and
+  PipeWire) chooses what to share; the app's picker is skipped.
+- **Windows**, Linux on X11: no permission is needed.
+
+The microphone asks for permission the same way the first time (macOS:
+**Microphone** in Privacy & Security; Windows: **Settings → Privacy &
+security → Microphone**, "Let desktop apps access your microphone").
+
+## Where data lives
+
+Everything the app keeps is in one directory:
+
+| System | Directory |
+|---|---|
+| Linux | `~/.config/mumble-neo` (or `$XDG_CONFIG_HOME/mumble-neo`) |
+| macOS | `~/Library/Application Support/mumble-neo` |
+| Windows | `%APPDATA%\mumble-neo` |
+
+In it: the app's settings (remembered servers, the last one, the pinned
+certificate fingerprints) and the window's web storage (IndexedDB and local
+storage, which hold each server's identity key and the web client's own
+settings), plus caches.
+
+Deleting the directory resets the app completely, **identity keys
+included**: on a server where you registered, the account then belongs to a
+key nobody has. Link another device first (a link code from it), or keep a
+copy of the directory. Uninstalling (the deb, the Windows installer) leaves
+the directory in place.
+
+## Building from source
+
+Requirements: Node 24 (npm) and `make`; building the deb also needs the
+usual packaging tools electron-builder fetches for itself. The app does not
+need the Go toolchain; its smoke test does, for the server it connects to.
+
+```sh
+make desktop                                # npm ci + compile desktop/
+make desktop-run DESKTOP_SERVER=host:port   # start it from the tree, on that server
+make desktop-dist                           # installers for this machine's system, in desktop/dist/
+make desktop-dist DESKTOP_TARGETS="--linux --win"   # other targets (electron-builder's flags)
+make desktop-test                           # Playwright smoke test against a real server (make server first)
+```
+
+`desktop-run` opens a window, so run it on a machine with a display (or
+forward one); `desktop-test` runs under xvfb on a headless machine.
+
+From Linux, `--win` needs wine (or the `electronuserland/builder:wine`
+image, which CI uses), and `--mac` builds only the zip: a dmg needs macOS.
+
+## Releasing
+
+Pushing a `v*` tag releases the app alongside the image
+([CI](ci.md#the-desktop-app)):
+
+```sh
+git tag v1.2.3
+git push origin v1.2.3
+```
+
+`.forgejo/workflows/desktop-release.yaml` builds the installers with the
+tag's version (`1.2.3`) and attaches them, with `SHA256SUMS.txt`, to the
+`v1.2.3` release, creating it if it does not exist. A tag with a `-` in it
+(`v1.3.0-rc.1`) makes a pre-release. Running the workflow by hand with a tag
+builds that tag again and replaces the assets of the same name.
+
+macOS dmgs need a macOS runner. Until one is registered (label `macos`) and
+the repository variable `DESKTOP_MACOS_RUNNER` is `true`, a release carries
+the macOS zips built on Linux, unsigned and best effort, and no dmg.

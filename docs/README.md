@@ -13,8 +13,12 @@
 - **[Classic Mumble clients](mumble-classic.md)**: stock Mumble clients on
   port 64738, what works, identity, Opus normalisation, and why their audio
   is not end-to-end encrypted.
+- **[The desktop app](desktop.md)**: installing on Linux, macOS and Windows
+  (unsigned builds), the server picker, certificate pinning, global
+  push-to-talk and its permissions, screen sharing, where data lives,
+  building and releasing.
 - [CI and the container image](ci.md): what runs on Forgejo, publishing,
-  releases.
+  releases, the desktop installers.
 - [Examples](examples/): a compose file.
 - Server internals: [`server/internal/state/README.md`](../server/internal/state/README.md)
   (the state actor's helper API for handler authors).
