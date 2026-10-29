@@ -582,3 +582,124 @@ func TestTranscodeInvalidOutput(t *testing.T) {
 		}
 	})
 }
+
+// TestAdaptBackoffResetsOnSuccess: failed up steps double the wait before
+// the next one, and an up step that held for UpRetryWindow brings it back
+// to UpStable, so the rungs of a recovery follow at the normal pace instead
+// of each waiting out the backoff of the probes that failed before it.
+// (Seen in e2e-screenshare-net's change phase: after failed probes at
+// 2 Mbit/s and 600 kbit/s the wait was 20 s, and every rung back up to
+// 20 Mbit/s waited it again: 25 s and more to the full layer.)
+func TestAdaptBackoffResetsOnSuccess(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		layers := []Layer{
+			{Config: vp9.Config{Width: 1920, Height: 1080, TemporalLayers: 1}, Bitrate: 3_000_000},
+			{Config: vp9.Config{Width: 1280, Height: 720, TemporalLayers: 1}, Bitrate: 1_000_000},
+			{Config: vp9.Config{Width: 640, Height: 360, TemporalLayers: 1}, Bitrate: 300_000, Transcoded: true},
+		}
+		w := newSimWorld(t, Options{Transcode: (&fakeFactory{t: t}).start}, layers, map[model.SessionID]*fakeSink{2: newFakeSink()})
+		defer w.close()
+		tun := DefaultTuning()
+		f := w.r.snap.Load().byID[7].fwd[0]
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		const both = 0b11 // both client layers send
+		t0 := time.Now()
+		// switchTo is the target layer's keyframe reaching the viewer.
+		switchTo := func(at time.Time) {
+			f.layer, f.lastSwitch = f.target, at
+		}
+		f.layer, f.target, f.dropping, f.started = 1, 1, false, t0
+		f.est = estimator{} // no estimate: the steps are the policy's alone
+
+		// Calm on the small layer: an up step (a probe) to the top.
+		at := t0.Add(tun.UpStable)
+		if f.up(at, both); f.target != 0 {
+			t.Fatalf("no up step after %s calm: target %d", tun.UpStable, f.target)
+		}
+		switchTo(at)
+		// It fails, and the link drops further: two down steps within the
+		// retry window, the wait doubled twice.
+		at = at.Add(500 * time.Millisecond)
+		f.down(at, false)
+		switchTo(at)
+		at = at.Add(3 * time.Second)
+		f.down(at, false)
+		switchTo(at)
+		if f.target != 2 || f.upWait != 4*tun.UpStable {
+			t.Fatalf("after the failed probe and the drop: target %d, wait %s; want 2, %s", f.target, f.upWait, 4*tun.UpStable)
+		}
+		// The link recovers: the first up step after the wait...
+		if f.up(at.Add(4*tun.UpStable-time.Millisecond), both); f.target != 2 {
+			t.Fatalf("up step before the wait: target %d", f.target)
+		}
+		at = at.Add(4 * tun.UpStable)
+		if f.up(at, both); f.target != 1 {
+			t.Fatalf("no up step after the wait: target %d", f.target)
+		}
+		switchTo(at)
+		// ...holds for the retry window, and the next rung follows right
+		// then (not 20 s after the first), the wait back at UpStable.
+		if f.up(at.Add(tun.UpRetryWindow-time.Millisecond), both); f.target != 1 || f.upWait != 4*tun.UpStable {
+			t.Fatalf("before the up step held %s: target %d, wait %s", tun.UpRetryWindow, f.target, f.upWait)
+		}
+		at = at.Add(tun.UpRetryWindow)
+		if f.up(at, both); f.target != 0 || f.upWait != tun.UpStable {
+			t.Fatalf("after a held up step: target %d, wait %s; want 0, %s", f.target, f.upWait, tun.UpStable)
+		}
+		switchTo(at)
+		// A probe that fails late in the window (the queue builds slowly)
+		// is a failure all the same: up() running meanwhile does not count
+		// it as held, and the wait doubles.
+		f.up(at.Add(tun.UpRetryWindow-2*time.Second), both)
+		at = at.Add(tun.UpRetryWindow - time.Second)
+		f.down(at, false)
+		switchTo(at)
+		if f.upWait != 2*tun.UpStable {
+			t.Fatalf("probe failed after %s: wait %s, want %s", tun.UpRetryWindow-time.Second, f.upWait, 2*tun.UpStable)
+		}
+	})
+}
+
+// TestAdaptOneRungPerCongestion: while a switch to a smaller layer waits
+// for that layer's keyframe, a queue delay that is still high (the larger
+// layer's frames are still queued) is no reason to step down again; an
+// overflow still is. (Seen in e2e-screenshare-net: a 2 Mbit/s viewer of a
+// high-quality share whose probe of the top layer failed went on to the
+// transcoded layer, two rungs below the one that fits.)
+func TestAdaptOneRungPerCongestion(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		layers := []Layer{
+			{Config: vp9.Config{Width: 1920, Height: 1080, TemporalLayers: 1}, Bitrate: 3_000_000},
+			{Config: vp9.Config{Width: 1280, Height: 720, TemporalLayers: 1}, Bitrate: 1_000_000},
+			{Config: vp9.Config{Width: 640, Height: 360, TemporalLayers: 1}, Bitrate: 300_000, Transcoded: true},
+		}
+		w := newSimWorld(t, Options{Transcode: (&fakeFactory{t: t}).start}, layers, map[model.SessionID]*fakeSink{2: newFakeSink()})
+		defer w.close()
+		tun := DefaultTuning()
+		f := w.r.snap.Load().byID[7].fwd[0]
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		t0 := time.Now()
+		f.layer, f.target, f.dropping, f.started = 0, 0, false, t0
+		if f.down(t0, false); f.target != 1 {
+			t.Fatalf("first down step: target %d, want 1", f.target)
+		}
+		// The small layer's keyframe has not come yet: no second step,
+		// however long the delay stays high.
+		for _, d := range []time.Duration{tun.DownHold, 2 * tun.DownHold, 3 * tun.DownHold} {
+			if f.down(t0.Add(d), false); f.target != 1 {
+				t.Fatalf("down step %s later with the switch pending: target %d, want 1", d, f.target)
+			}
+		}
+		// An overflow is forced: it goes on down.
+		if f.down(t0.Add(4*tun.DownHold), true); f.target != 2 {
+			t.Fatalf("forced down step: target %d, want 2", f.target)
+		}
+		// Once switched, the next congestion steps from there as before.
+		f.layer, f.target = 1, 1
+		if f.down(t0.Add(6*tun.DownHold), false); f.target != 2 {
+			t.Fatalf("down step after the switch: target %d, want 2", f.target)
+		}
+	})
+}

@@ -138,8 +138,9 @@ export interface ViewerDebug {
   /** Frames decoded and bits received per second, over the last second. */
   fps: number
   bitrate: number
-  /** Times the decoded layer changed. */
+  /** Times the decoded layer changed, and the wall clock (Date.now()) of the last change (0: none; test hook: how long a switch took). */
   layerSwitches: number
+  layerSince: number
   /** Decoder reconfigurations for a keyframe of another size. */
   reconfigures: number
   /** Highest temporal layer id received over the last second (-1: none). */
@@ -180,6 +181,7 @@ class Viewer {
   /** The layer of the GOP being decoded (-1: none yet). */
   layer = -1
   layerSwitches = 0
+  layerSince = 0
   reconfigures = 0
   secTemporal = -1
   lastTemporal = -1
@@ -243,6 +245,7 @@ class Viewer {
     fps: 0,
     bitrate: 0,
     layerSwitches: 0,
+    layerSince: 0,
     reconfigures: 0,
     maxTemporal: -1,
   }
@@ -516,7 +519,10 @@ export class ShareManager {
       v.current = st
       v.keyframes++
       if (v.layer !== st.layer) {
-        if (v.layer >= 0) v.layerSwitches++
+        if (v.layer >= 0) {
+          v.layerSwitches++
+          v.layerSince = Date.now()
+        }
         v.layer = st.layer
       }
     } else if (v.current !== st) {
@@ -852,6 +858,7 @@ export class ShareManager {
         fps: v.last.fps,
         bitrate: v.last.bitrate,
         layerSwitches: v.layerSwitches,
+        layerSince: v.layerSince,
         reconfigures: v.reconfigures,
         maxTemporal: v.lastTemporal,
       }

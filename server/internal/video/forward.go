@@ -295,9 +295,17 @@ func (f *forwarder) checkPaused(active uint8) act {
 // highest temporal layer still forwarded (at once, also from the queue);
 // or, at the lowest, target the next smaller layer (asking for its
 // keyframe). Unless forced (an overflow or a lost stream) it waits
-// Tuning.DownHold after the previous step. Callers hold f.mu.
+// Tuning.DownHold after the previous step, and does nothing while a switch
+// to a smaller layer is pending: the queue of the current layer keeps the
+// delay high until the target's keyframe arrives (up to its keyframe
+// interval, 2 s), and stepping again meanwhile took viewers two rungs down
+// for one congestion (a 2 Mbit/s viewer of a high-quality share landed on
+// the transcoded layer). Callers hold f.mu.
 func (f *forwarder) down(now time.Time, forced bool) act {
 	if !forced && !f.lastDown.IsZero() && now.Sub(f.lastDown) < f.tun.DownHold {
+		return act{}
+	}
+	if !forced && f.layer >= 0 && f.target > f.layer {
 		return act{}
 	}
 	var a act
@@ -352,6 +360,13 @@ func (f *forwarder) up(now time.Time, active uint8) act {
 		return act{}
 	}
 	if !f.lastDown.IsZero() && now.Sub(f.lastDown) >= f.tun.UpMaxWait {
+		f.upWait = f.tun.UpStable
+	}
+	// An up step that held for the retry window succeeded (the mirror of
+	// the failure rule in down): the next one, the following rung of a
+	// recovery, waits the normal calm period, not the backoff of probes
+	// that failed before.
+	if !f.lastUp.IsZero() && f.lastDown.Before(f.lastUp) && now.Sub(f.lastUp) >= f.tun.UpRetryWindow {
 		f.upWait = f.tun.UpStable
 	}
 	calm := f.started

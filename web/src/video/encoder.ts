@@ -84,10 +84,13 @@
 //   simulcast: layer 0's bitrate goes down first; at its floor, still
 //     congested, layer 0 is paused: nothing more is encoded on it (its
 //     encoder and GOP counter are kept; its open stream is finished) and the
-//     server moves its viewers to layer 1. Then layer 1's bitrate goes down,
-//     then (quality) the frame rate. No resolution restart. Recovery: frame
-//     rate, layer 1's bitrate, then, after PAUSE_PROBE_MS of a clean link,
-//     layer 0 resumes at its floor with a keyframe on a new stream, and its
+//     server moves its viewers to layer 1. Severe congestion (SEVERE_FILL_S
+//     of video stuck in the streams, two seconds running) pauses layer 0 at
+//     once, without the steps, and halves the bitrates that remain. Then
+//     layer 1's bitrate goes down, then (quality) the frame rate. No
+//     resolution restart. Recovery: frame rate, layer 1's bitrate, then,
+//     PAUSE_PROBE_MS after the pause and on a clean link, layer 0 resumes
+//     at its floor with a keyframe on a new stream, and its
 //     bitrate climbs back. A layer 0 that has to pause again within 10 s of
 //     resuming waits twice as long before the next probe (at most 60 s).
 //
@@ -142,9 +145,16 @@ export const SMALL_LAYER_SHARE = 0.25
 const SMALL_LAYER_MAX_AREA = 0.75
 /** Temporal layers fast shares ask for: none (see the header; 3 would be VP9 L1T3: 30, 15, 7.5 fps). */
 export const FAST_TEMPORAL_LAYERS = 1
-/** A paused layer 0 is tried again after this long on a clean link (doubling, see RateController). */
+/** A paused layer 0 is tried again this long after the pause, once the link is clean (doubling, see RateController). */
 export const PAUSE_PROBE_MS = 8000
 export const PAUSE_PROBE_MAX_MS = 60_000
+/**
+ * Severe uplink congestion: this many seconds of video (at the target
+ * bitrate) waiting in the streams, two samples (seconds) running. Simulcast
+ * pauses layer 0 at once instead of stepping it down; otherwise bitrates
+ * halve instead of losing 30%.
+ */
+export const SEVERE_FILL_S = 1
 /** The encoders' ceilings, as a fraction of the declared (layer) bitrates. */
 export const ENCODE_HEADROOM = 0.85
 /** What the server counts per frame on top of its VP9 bytes (wire.VideoFrameHeaderMax). */
@@ -379,6 +389,8 @@ export class RateController {
   private congested = 0
   /** Congested samples in a row with layer 0 already at its floor. */
   private atFloor = 0
+  /** Samples in a row with SEVERE_FILL_S or more of fill. */
+  private severeRun = 0
   private clean = 0
   private baseRtt = Infinity
   private lastRescale = -Infinity
@@ -430,15 +442,31 @@ export class RateController {
     if (s.rttMs !== undefined && s.rttMs > 0) this.baseRtt = Math.min(this.baseRtt, s.rttMs)
     const rttHigh = s.rttMs !== undefined && Number.isFinite(this.baseRtt) && s.rttMs > 150 && s.rttMs > this.baseRtt * 2 + 50
     const congested = s.budgetDrops > 0 || s.fill > 0.2 || (s.growth ?? 0) > 0.05 || (s.loss ?? 0) > 0.05 || rttHigh
-    return congested ? this.down(now) : this.up(s, now)
+    // Two samples running: one keyframe sitting in the streams (a resumed
+    // layer 0 at its floor) counts as seconds of fill for a moment.
+    this.severeRun = s.fill >= SEVERE_FILL_S ? this.severeRun + 1 : 0
+    return congested ? this.down(now, this.severeRun >= 2) : this.up(s, now)
   }
 
-  private down(now: number): 'rate' | 'scale' | null {
+  private down(now: number, severe: boolean): 'rate' | 'scale' | null {
     const st = this.state
     this.clean = 0
     this.congested++
+    if (severe && this.simulcast && !st.paused) {
+      // A second or more of video stuck in the streams, and still a second
+      // later (not one keyframe passing through): the uplink carries
+      // a fraction of what we send. Stepping layer 0 down 30% a second to
+      // its floor would take ~8 s, all the while starving the small layer
+      // too (measured: viewers at 0-10 fps for 10 s after a 10 -> 1 Mbit/s
+      // drop). Pause it now; the small layer keeps the viewers watching.
+      this.atFloor = 0
+      st.bitrate = this.minBitrate
+      this.pauseTop(now)
+      return 'rate'
+    }
+    const factor = severe ? 0.5 : 0.7
     if (!st.paused && st.bitrate > this.minBitrate) {
-      st.bitrate = Math.max(this.minBitrate, Math.round(st.bitrate * 0.7))
+      st.bitrate = Math.max(this.minBitrate, Math.round(st.bitrate * factor))
       return 'rate'
     }
     if (this.simulcast) {
@@ -450,7 +478,7 @@ export class RateController {
         return 'rate'
       }
       if ((st.small ?? 0) > this.smallMin) {
-        st.small = Math.max(this.smallMin, Math.round((st.small ?? 0) * 0.7))
+        st.small = Math.max(this.smallMin, Math.round((st.small ?? 0) * factor))
         return 'rate'
       }
     }

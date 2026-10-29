@@ -7,6 +7,7 @@ import {
   RESHAPE_SETTLE_MS,
   RateController,
   SCALE_STEPS,
+  SEVERE_FILL_S,
   ShareEncoder,
   fitDims,
   intervalStats,
@@ -704,6 +705,52 @@ describe('RateController: simulcast', () => {
     expect(rc.state).toMatchObject({ bitrate: 3_000_000, small: 1_000_000, paused: false })
   })
 
+  it('severe congestion (a second of video stuck, two samples running) pauses layer 0 at once, then halves the small layer', () => {
+    const rc = new RateController(3_000_000, 30, undefined, 'fast', 1_000_000)
+    let t = 0
+    const severe = { budgetDrops: 5, fill: SEVERE_FILL_S + 0.1 }
+    // A mild backlog: the usual 30% step.
+    expect(rc.sample(bad, (t += 1000))).toBe('rate')
+    expect(rc.state).toMatchObject({ bitrate: 2_100_000, paused: false })
+    // One sample with a second backed up (a keyframe passing through looks
+    // the same): still the usual step.
+    expect(rc.sample(severe, (t += 1000))).toBe('rate')
+    expect(rc.state).toMatchObject({ bitrate: 1_470_000, paused: false })
+    // Still backed up a second later: the uplink fell far below the target.
+    expect(rc.sample(severe, (t += 1000))).toBe('rate')
+    expect(rc.state).toMatchObject({ paused: true, bitrate: 300_000, small: 1_000_000 })
+    expect(rc.sample({ budgetDrops: 5, fill: 1.5 }, (t += 1000))).toBe('rate')
+    expect(rc.state.small).toBe(500_000)
+    // Recovery is the usual one: the small layer first, then a probe of layer 0 from its floor.
+    let resumedAt = -1
+    for (let i = 0; i < 60 && resumedAt < 0; i++) {
+      rc.sample(good, (t += 1000))
+      if (!rc.state.paused) resumedAt = t
+    }
+    expect(resumedAt).toBeGreaterThan(0)
+    expect(rc.state).toMatchObject({ small: 1_000_000, bitrate: 300_000 })
+  })
+
+  it('severe congestion on a single layer halves the bitrate instead of the 30% step', () => {
+    const rc = new RateController(2_000_000, 30, undefined, 'fast')
+    expect(rc.sample({ budgetDrops: 5, fill: 2 }, 1000)).toBe('rate')
+    expect(rc.state.bitrate).toBe(1_400_000)
+    expect(rc.sample({ budgetDrops: 5, fill: 2 }, 2000)).toBe('rate')
+    expect(rc.state.bitrate).toBe(700_000)
+  })
+
+  it('a resumed layer 0 whose keyframe briefly fills the streams is not paused again by it', () => {
+    const rc = new RateController(3_000_000, 30, undefined, 'fast', 1_000_000)
+    let t = 0
+    while (!rc.state.paused) rc.sample(bad, (t += 1000))
+    for (let i = 0; i < 60 && rc.state.paused; i++) rc.sample(good, (t += 1000))
+    expect(rc.state.paused).toBe(false)
+    // The resume keyframe: two seconds' worth of fill at the floor's rate, gone by the next sample.
+    rc.sample({ budgetDrops: 0, fill: 2 }, (t += 1000))
+    rc.sample(good, (t += 1000))
+    expect(rc.state.paused).toBe(false)
+  })
+
   it('high quality simulcast lowers the fps only after both layers gave way', () => {
     const rc = new RateController(3_000_000, 30, undefined, 'quality', 1_000_000)
     let t = 0
@@ -916,8 +963,8 @@ describe('ShareEncoder: simulcast', () => {
     expect(st2.layers[0]!.gops).toBeGreaterThan(gops0)
     const resumed = encoders[0]!.encoded.slice(n0)
     expect(resumed[0]!.key).toBe(true)
-    // Not before the probe period of a clean link.
-    expect(resumed[0]!.ts / 1000).toBeGreaterThanOrEqual(pausedAt + 3000 + PAUSE_PROBE_MS)
+    // Not before the probe period (counted from the pause), nor before the link is clean again.
+    expect(resumed[0]!.ts / 1000).toBeGreaterThanOrEqual(Math.max(pausedAt + PAUSE_PROBE_MS, pausedAt + 3000))
     const s0 = await h.streams(0)
     expect(s0[gops0]!.gop).toBe(gops0 + 1)
     expect(s0[gops0]!.frames[0]!.key).toBe(true)

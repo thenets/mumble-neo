@@ -234,7 +234,10 @@ type Proxy struct {
 	Addr string
 
 	target string
-	cfg    Config
+	// cfg is the impairment in force, replaced whole by Update (cfgMu
+	// serialises the updates; readers only Load).
+	cfg   atomic.Pointer[Config]
+	cfgMu sync.Mutex
 
 	// rndMu guards rnd. math/rand's Rand is not safe for concurrent use, and the
 	// relay draws from it on every connection goroutine at once.
@@ -348,7 +351,6 @@ func Listen(listen, target string, cfg Config) (*Proxy, error) {
 	p := &Proxy{
 		Addr:   tcpLn.Addr().String(),
 		target: target,
-		cfg:    cfg,
 		// A fixed seed so a failing run can be reproduced: "5% loss" that
 		// sometimes drops nothing is not a test, it is a coin flip.
 		rnd:      rand.New(rand.NewSource(1)),
@@ -358,11 +360,42 @@ func Listen(listen, target string, cfg Config) (*Proxy, error) {
 		downLink: newShaper(cfg.DownRate, cfg.QueueDelay),
 		upLink:   newShaper(cfg.UpRate, cfg.QueueDelay),
 	}
+	p.cfg.Store(&cfg)
 
 	p.wg.Add(2)
 	go p.acceptTCP()
 	go p.relayUDP()
 	return p, nil
+}
+
+// Config returns the impairment in force.
+func (p *Proxy) Config() Config { return *p.cfg.Load() }
+
+// SetConfig changes the impairment while the proxy runs, as a link whose
+// conditions change (a train entering a tunnel, a neighbour starting a
+// download). Every packet that arrives afterwards gets the new latency,
+// jitter, loss and Bandwidth; the bottleneck switches to the new rates and
+// queue bound without dropping what it holds (shaper.set): queued packets
+// leave at the times they were given, new ones serialise behind them at the
+// new rate. A shorter latency can therefore reorder packets across the
+// change, as a real route change can. ShapeTCP applies to TCP connections
+// accepted after the change.
+func (p *Proxy) SetConfig(cfg Config) {
+	p.Update(func(c *Config) { *c = cfg })
+}
+
+// Update changes the impairment by editing a copy of the one in force, and
+// returns the result: p.Update(func(c *Config) { c.DownRate = 800_000 }).
+// Concurrent updates apply one after the other, none lost.
+func (p *Proxy) Update(edit func(*Config)) Config {
+	p.cfgMu.Lock()
+	defer p.cfgMu.Unlock()
+	cfg := *p.cfg.Load()
+	edit(&cfg)
+	p.downLink.set(cfg.DownRate, cfg.QueueDelay)
+	p.upLink.set(cfg.UpRate, cfg.QueueDelay)
+	p.cfg.Store(&cfg)
+	return cfg
 }
 
 // Stats reports what the proxy has done.
@@ -432,11 +465,12 @@ func (p *Proxy) Close() {
 // distribution. Jitter is symmetric around zero and clamped at zero, so a link
 // never delivers a packet before it was sent.
 func (p *Proxy) delay() time.Duration {
-	d := p.cfg.Latency
-	if p.cfg.Jitter <= 0 {
+	c := p.cfg.Load()
+	d := c.Latency
+	if c.Jitter <= 0 {
 		return d
 	}
-	span := float64(p.cfg.Jitter)
+	span := float64(c.Jitter)
 	d += time.Duration((p.float64()*2 - 1) * span)
 	if d < 0 {
 		return 0
@@ -453,35 +487,35 @@ func (p *Proxy) float64() float64 {
 
 // shouldDrop decides whether a UDP packet is withheld.
 func (p *Proxy) shouldDrop() bool {
-	if p.cfg.Loss <= 0 {
+	loss := p.cfg.Load().Loss
+	if loss <= 0 {
 		return false
 	}
-	if p.cfg.Loss >= 1 {
+	if loss >= 1 {
 		return true
 	}
-	return p.float64() < p.cfg.Loss
+	return p.float64() < loss
 }
 
 // due is when a UDP packet of size bytes arriving now reaches the far end:
-// through the bottleneck link (nil: unlimited), then the latency and jitter.
-// ok is false when the bottleneck's queue is full and the packet is dropped.
+// through the bottleneck link (passing straight through while its rate is
+// unlimited), then the latency and jitter. ok is false when the
+// bottleneck's queue is full and the packet is dropped.
 func (p *Proxy) due(link *shaper, size int) (time.Time, bool) {
-	leave := time.Now()
-	if link != nil {
-		var ok bool
-		if leave, ok = link.admit(leave, size); !ok {
-			return time.Time{}, false
-		}
+	leave, ok := link.admit(time.Now(), size)
+	if !ok {
+		return time.Time{}, false
 	}
 	return leave.Add(p.delay() + p.bandwidthDelay(size)), true
 }
 
 // bandwidthDelay is the extra delay needed to hold a packet to a byte rate.
 func (p *Proxy) bandwidthDelay(size int) time.Duration {
-	if p.cfg.Bandwidth <= 0 {
+	bw := p.cfg.Load().Bandwidth
+	if bw <= 0 {
 		return 0
 	}
-	return time.Duration(float64(size) / float64(p.cfg.Bandwidth) * float64(time.Second))
+	return time.Duration(float64(size) / float64(bw) * float64(time.Second))
 }
 
 func (p *Proxy) acceptTCP() {
@@ -526,7 +560,7 @@ func (p *Proxy) handleTCP(client net.Conn) {
 // tcpLink is the bottleneck TCP goes through in one direction: the shared
 // one with ShapeTCP, else none.
 func (p *Proxy) tcpLink(s *shaper) *shaper {
-	if p.cfg.ShapeTCP {
+	if p.cfg.Load().ShapeTCP {
 		return s
 	}
 	return nil
@@ -735,19 +769,20 @@ func (p *Proxy) readUpstream(f *udpFlow) {
 }
 
 // RTT is the configured one-way latency, doubled.
-func (p *Proxy) RTT() time.Duration { return 2 * p.cfg.Latency }
+func (p *Proxy) RTT() time.Duration { return 2 * p.cfg.Load().Latency }
 
 // Describe renders the configuration for a failure message.
 func (p *Proxy) Describe() string {
+	c := p.cfg.Load()
 	s := fmt.Sprintf("latency=%s jitter=%s loss=%.1f%% bandwidth=%dB/s",
-		p.cfg.Latency, p.cfg.Jitter, p.cfg.Loss*100, p.cfg.Bandwidth)
-	if p.downLink != nil || p.upLink != nil {
-		q := p.cfg.QueueDelay
+		c.Latency, c.Jitter, c.Loss*100, c.Bandwidth)
+	if c.DownRate > 0 || c.UpRate > 0 {
+		q := c.QueueDelay
 		if q <= 0 {
 			q = DefaultQueueDelay
 		}
-		s += fmt.Sprintf(" down=%s up=%s queue=%s", RateString(p.cfg.DownRate), RateString(p.cfg.UpRate), q)
-		if p.cfg.ShapeTCP {
+		s += fmt.Sprintf(" down=%s up=%s queue=%s", RateString(c.DownRate), RateString(c.UpRate), q)
+		if c.ShapeTCP {
 			s += " shape-tcp"
 		}
 	}
@@ -822,14 +857,14 @@ func Jagged(t testing.TB, target string, base, jitter time.Duration) *Proxy {
 
 // OneWayJitter reports the probability mass a packet is delayed by more than
 // base, which is what makes a test's expectation checkable rather than a guess.
-func (p *Proxy) OneWayJitter() time.Duration { return p.cfg.Jitter }
+func (p *Proxy) OneWayJitter() time.Duration { return p.cfg.Load().Jitter }
 
 // RMSJitter is the root-mean-square jitter a link of this configuration produces,
 // using the standard definition for a uniform distribution around the mean. A test
 // that wants to describe the link to a reader uses this rather than the bound.
 func (p *Proxy) RMSJitter() float64 {
-	if p.cfg.Jitter <= 0 {
+	if p.cfg.Load().Jitter <= 0 {
 		return 0
 	}
-	return p.cfg.Jitter.Seconds() / math.Sqrt(3)
+	return p.cfg.Load().Jitter.Seconds() / math.Sqrt(3)
 }

@@ -23,17 +23,24 @@ const DefaultQueueDelay = 250 * time.Millisecond
 // is the signal congestion control reacts to, and the one a video stream that
 // is too big for a viewer's link runs into in the field.
 //
-// The queue is not held as a list: since it is FIFO at a constant rate, the
-// time the link becomes idle (busyUntil) says everything about it. A packet's
-// queueing delay is busyUntil - now, and its departure is busyUntil (or now,
-// on an idle link) plus its own serialisation time.
+// The queue is not held as a list: since it is FIFO, the time the link
+// becomes idle (busyUntil) says everything about it. A packet's queueing
+// delay is busyUntil - now, and its departure is busyUntil (or now, on an
+// idle link) plus its own serialisation time.
+//
+// The rate and the bound can change while packets flow (set): what is
+// already queued keeps the departure time it was given, the way bits already
+// in a modem's buffer still leave, and every packet admitted after the
+// change is serialised at the new rate behind them. A change drops nothing
+// that is queued; a lower bound only refuses new packets until the queue has
+// drained below it.
 type shaper struct {
-	// bytesPerSec is the link rate; zero means unlimited (no shaper).
+	mu sync.Mutex
+	// bytesPerSec is the link rate; zero means unlimited: packets pass
+	// untouched and uncounted.
 	bytesPerSec float64
 	// limit bounds the queueing delay a packet may meet; beyond it, tail drop.
-	limit time.Duration
-
-	mu        sync.Mutex
+	limit     time.Duration
 	busyUntil time.Time
 
 	passed   uint64
@@ -42,18 +49,27 @@ type shaper struct {
 	maxQueue time.Duration
 }
 
-// newShaper returns a shaper for bitsPerSec, or nil for an unlimited link.
+// newShaper returns a shaper for bitsPerSec (0: unlimited, until set says
+// otherwise).
 func newShaper(bitsPerSec int64, limit time.Duration) *shaper {
-	if bitsPerSec <= 0 {
-		return nil
-	}
+	s := &shaper{}
+	s.set(bitsPerSec, limit)
+	return s
+}
+
+// set changes the link's rate (0: unlimited) and queue bound (0: the
+// default) from now on; see shaper for what happens to the queue.
+func (s *shaper) set(bitsPerSec int64, limit time.Duration) {
 	if limit <= 0 {
 		limit = DefaultQueueDelay
 	}
-	return &shaper{bytesPerSec: float64(bitsPerSec) / 8, limit: limit}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.bytesPerSec = float64(max(bitsPerSec, 0)) / 8
+	s.limit = limit
 }
 
-// serialisation is how long size bytes occupy the link.
+// serialisation is how long size bytes occupy the link (s.mu held, a rate set).
 func (s *shaper) serialisation(size int) time.Duration {
 	return time.Duration(float64(size) / s.bytesPerSec * float64(time.Second))
 }
@@ -64,6 +80,9 @@ func (s *shaper) serialisation(size int) time.Duration {
 func (s *shaper) admit(now time.Time, size int) (depart time.Time, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.bytesPerSec <= 0 {
+		return now, true
+	}
 	start := s.busyUntil
 	if start.Before(now) {
 		start = now
@@ -88,6 +107,9 @@ func (s *shaper) admit(now time.Time, size int) (depart time.Time, ok bool) {
 func (s *shaper) reserve(now time.Time, size int) (depart time.Time, wait time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.bytesPerSec <= 0 {
+		return now, 0
+	}
 	start := s.busyUntil
 	if start.Before(now) {
 		start = now
@@ -123,7 +145,7 @@ func (s *shaper) stats() LinkStats {
 
 // LinkStats counts what one direction's bottleneck did.
 type LinkStats struct {
-	// RateBitsPerSec is the configured rate (0: unlimited, no shaper).
+	// RateBitsPerSec is the current rate (0: unlimited, no shaper).
 	RateBitsPerSec int64 `json:"rateBitsPerSec"`
 	// Passed and Bytes count packets (TCP: segments) that went through.
 	Passed uint64 `json:"passed"`

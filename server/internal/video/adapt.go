@@ -21,12 +21,14 @@ import (
 // the temporal layers of the current layer, top to 0, then the next smaller
 // layer (at its next keyframe), down to the transcoded layer when there is
 // one. Down steps happen when the queue delay passes Tuning.DownDelay (at
-// most every Tuning.DownHold) and on every queue overflow or failed write.
+// most every Tuning.DownHold, and not while a switch to a smaller layer
+// waits for its keyframe) and on every queue overflow or failed write.
 // Up steps happen after Tuning.UpStable without a down step, a switch or a
 // queue delay above Tuning.UpQueueDelay, when the estimate (if there is one)
 // is at least Tuning.UpHeadroom times the next rung's need; a down step
 // within Tuning.UpRetryWindow of an up step doubles that wait (at most
-// Tuning.UpMaxWait), and Tuning.UpMaxWait without a down step resets it.
+// Tuning.UpMaxWait), and an up step that held for Tuning.UpRetryWindow, or
+// Tuning.UpMaxWait without a down step, resets it.
 
 // Tuning are the adaptation thresholds. DefaultTuning holds the values the
 // spec describes; tests shorten them through Options.Tuning.

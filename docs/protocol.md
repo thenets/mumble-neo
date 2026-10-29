@@ -710,8 +710,10 @@ under a third of the top layer's frames, the controller lowers the top layer
 first, and at its floor pauses it altogether (it ends that layer's stream
 with FIN and sends no frames until the link recovers) rather than starve the
 small layer; the server moves that layer's viewers down at the next
-keyframe. A layer whose last stream ended with FIN and no next one opened
-counts as paused after 300 ms.
+keyframe. When a second or more of video stays backed up in its streams
+for two seconds running (an uplink that fell far below the share's rate)
+it pauses the top layer at once, without the steps. A layer whose last
+stream ended with FIN and no next one opened counts as paused after 300 ms.
 Periodic keyframes come every 5 s on the top layer and every 2 s on the
 small one, so a viewer the server moves down waits little.
 
@@ -780,12 +782,16 @@ bitrate fits the estimate (the smallest client layer before one exists).
   sent (immediately, on the current stream), then, at the lowest, switch to
   the next smaller layer, at that layer's next keyframe (asked for). Below
   the smallest client layer comes the transcoded one, when the server has
-  one.
+  one. While such a switch waits for its keyframe there is no further step
+  (the queue of the larger layer keeps the delay high meanwhile), unless
+  the queue overflows.
 - **Up**, after ~5 s with a short queue and an estimate at least 1.3 times
   what the next step needs: forward one more temporal layer, or switch to
   the next larger layer at its next keyframe (asked for). A step that went
   down again within 10 s waits twice as long before it is tried again (at
-  most 60 s).
+  most 60 s); a step that held for 10 s brings the wait back to ~5 s, so
+  the rungs of a recovery after failed probes follow ~10 s apart, not one
+  backoff each.
 - A layer that sent no frame for 3 s while another sends is treated as
   paused (after 300 ms when its last `0x04` ended with FIN and no next one
   opened; a reset does not count): its viewers switch to the largest layer

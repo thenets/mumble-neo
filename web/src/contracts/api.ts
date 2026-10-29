@@ -214,8 +214,9 @@ export interface DebugShare {
       /** Frames decoded and bits received per second, over the last second. */
       fps: number
       bitrate: number
-      /** Times the decoded layer changed, and decoder reconfigurations for it. */
+      /** Times the decoded layer changed (layerSince: the wall clock of the last change, 0: none), and decoder reconfigurations for it. */
       layerSwitches: number
+      layerSince: number
       reconfigures: number
       /** Highest temporal layer id received over the last second (-1: none). */
       maxTemporal: number

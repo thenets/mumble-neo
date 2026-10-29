@@ -171,6 +171,7 @@ one that cannot encode Opus can still join and listen.
 | `make e2e-admin` | bootstrap admin: create a channel, edit an ACL, kick, ban, unban through the dialogs |
 | `make e2e-cert` | WebTransport trusts only the certificate hashes from `/api/v1/info` |
 | `make e2e-speaker` | records a real audio output (PulseAudio in Docker) and proves what the speakers played |
+| `make e2e-screenshare-net` | a 2560x1440 share watched through `netimpair` bottlenecks: fixed links per viewer (fps, freezes, resolution), then a viewer whose downlink changes mid-share (20M, 2M, 600k, 20M) and a sharer whose uplink drops and recovers, with a per-second timeline of layer, fps and bitrate (phases and thresholds: the suite's header) |
 | `make test-join` | the join form: usable, refusals under the right field, usable again; joining again by itself on reload (Cancel, Disconnect, a password server, a phone) |
 | `make test-settings` | settings sections, persistence and the responsive tiers |
 | `make test-status` | the connection line under your name tells the truth |

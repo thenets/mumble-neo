@@ -214,11 +214,11 @@ e2e-screenshare: ## Real browsers: share, watch, share audio, volumes, refusals,
 	E2E_TARGET=screenshare-e2e.mjs ./web/integration/run.sh
 
 .PHONY: netimpair
-netimpair: ## Build server/bin/netimpair: the test proxy (latency, jitter, loss, a real bottleneck per direction) in front of a server
+netimpair: ## Build server/bin/netimpair: the test proxy (latency, jitter, loss, a real bottleneck per direction; changeable at runtime on stdin) in front of a server
 	cd server && CGO_ENABLED=0 $(GO) build -trimpath -o bin/netimpair ./cmd/netimpair
 
 .PHONY: e2e-screenshare-net
-e2e-screenshare-net: netimpair ## A 2560x1440 share watched through shaped links (NET_TIERS, default unlimited,6M,2M,800k,400k): fps, freezes, bitrate per viewer (NET_REPORT_ONLY=1: numbers only)
+e2e-screenshare-net: netimpair ## A 2560x1440 share through netimpair links: fixed tiers (NET_TIERS), then a viewer downlink and a sharer uplink that change mid-share (NET_MODES, default fast,quality,change,uplink; NET_REPORT_ONLY=1: numbers only)
 	E2E_TARGET=screenshare-net-e2e.mjs E2E_TIMEOUT=$${E2E_TIMEOUT:-60000} ./web/integration/run.sh
 
 e2e-relay: ## UDP blocked / black-holed / behind Caddy (docker): the WebSocket relay carries everything, QUIC wins when it can
