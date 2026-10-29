@@ -8,6 +8,10 @@ checks every pull request and push, and publishes a multi-arch image
 quay.io/dednets/mumble-neo
 ```
 
+Two more workflows cover the desktop app ([desktop.md](desktop.md)):
+`desktop.yaml` checks changes to `desktop/`, and `desktop-release.yaml`
+attaches the installers to each `v*` release ([below](#the-desktop-app)).
+
 ## What runs when
 
 | Event | Jobs | Published tags |
@@ -15,6 +19,8 @@ quay.io/dednets/mumble-neo
 | Any pull request | web, go, proto, e2e | none |
 | Push to `main` | web, go, proto, e2e; publish after web, go and proto | `latest`, short commit SHA |
 | Tag `v1.2.3` | web, go, proto, e2e; publish after web, go and proto | `1.2.3`, short commit SHA |
+| Pull request or push to `main` touching `desktop/` | desktop: build, smoke | none |
+| Tag `v1.2.3` | desktop-release: linux, windows, macos-zip (or macos); release after linux and windows | installers on the `v1.2.3` release |
 
 - **web**: `npm ci`, type check, the vitest unit tests, production build.
 - **go**: `make image-test`, which runs `go vet ./...` and `go test -race
@@ -88,6 +94,50 @@ To use that in CI:
   when its compose file is updated for the new server (8443/tcp + 8443/udp,
   no murmur; see [deployment.md](deployment.md)).
 
+## The desktop app
+
+Two workflows, separate from `ci.yaml`, so the image never waits on them.
+
+**`desktop.yaml`** runs on pull requests and pushes to `main` that touch
+`desktop/` (or the workflow itself), and by hand:
+
+- **build**: `make desktop` (npm ci, typecheck, compile) in the Playwright
+  image.
+- **smoke**: `make server`, `make desktop`, then `xvfb-run -a make
+  desktop-test`: the Playwright Electron smoke test, the app against a real
+  server on loopback. It has `continue-on-error: true` for the same reason as
+  e2e: a real server and a real Electron window on a shared runner, with no
+  record there yet. Drop it once the job has a clean record.
+
+**`desktop-release.yaml`** runs on `v*` tags and by hand:
+
+| Job | Where | Builds |
+|---|---|---|
+| linux | `electronuserland/builder` | AppImage, deb (x64) |
+| windows | `electronuserland/builder:wine` | NSIS installer, zip (x64); electron-builder runs rcedit and NSIS through wine |
+| macos-zip | `electronuserland/builder` | macOS zips (x64, arm64), unsigned, best effort (`continue-on-error`); skipped once there is a macOS runner |
+| macos | a runner labelled `macos` | dmg and zip (x64, arm64); only when the repository variable `DESKTOP_MACOS_RUNNER` is `true` |
+| release | `docker` | after linux and windows pass: writes `SHA256SUMS.txt`, creates the tag's release if it does not exist (a pre-release when the tag has a `-`), and uploads every file, replacing an asset of the same name |
+
+Each build job stamps the tag's version into `desktop/package.json` (in the
+checkout only), runs `make desktop-dist DESKTOP_TARGETS="…"` and hands the
+installers from `desktop/dist/` to the release job as a workflow artifact
+(`actions/upload-artifact@v3`: GitHub's v4 does not run on Forgejo). The
+release job talks to the Forgejo API with the job's automatic token, or with
+the `RELEASE_TOKEN` secret when that is set.
+
+Started by hand without a tag, the workflow builds the selected branch and
+keeps the installers as the run's artifacts, with no release. With the `tag`
+input it builds that tag and attaches to its release as a tag push does,
+which is how to redo a release whose upload failed.
+
+macOS dmgs need hdiutil, which exists only on macOS, and nothing is signed
+on any system ([desktop.md](desktop.md#installing) tells users how to open
+unsigned apps). To build dmgs, register a Forgejo runner on a Mac with the
+label `macos` and the host executor, with node, npm, git and make installed; then
+set `DESKTOP_MACOS_RUNNER` to `true` under **Settings → Actions →
+Variables**.
+
 ## One-time setup
 
 ### 1. A Harbor robot account
@@ -130,7 +180,9 @@ git tag v1.2.3
 git push origin v1.2.3
 ```
 
-CI publishes `quay.io/dednets/mumble-neo:1.2.3`. The version and
+CI publishes `quay.io/dednets/mumble-neo:1.2.3`, and
+desktop-release attaches the desktop installers to the `v1.2.3` release
+([above](#the-desktop-app)). The version and
 commit are baked into the binary:
 
 ```sh
@@ -157,4 +209,8 @@ make publish      # buildx amd64+arm64, push every tag in TAGS (needs docker log
 | `Cannot connect to the Docker daemon` | The job container has no docker socket; see [the runner](#3-a-runner). |
 | Jobs stay queued | No online runner carries the `docker` label. |
 | `multiple platforms feature is currently not supported for docker driver` | `make publish` needs a buildx builder (`docker buildx create --use`); the workflow creates one. |
+| desktop-release: `releases API answered 401` or `403` | The automatic token cannot write releases on this instance; create an access token with `write:repository` and store it as the `RELEASE_TOKEN` secret. |
+| desktop-release: an upload fails with `413` | An installer is over the instance's attachment limit (`[attachment] MAX_SIZE` in Forgejo's `app.ini`). |
+| desktop-release: macos stays queued | `DESKTOP_MACOS_RUNNER` is `true` but no online runner carries the `macos` label. |
+| desktop smoke: Electron exits at start | The job container runs as root, where Chromium needs `--no-sandbox`; the smoke test has to pass it. |
 | A test in `test/integration/impair_test.go` fails on a loaded runner | Those tests assert on timing through a lossy relay (≥ 85% of voice at 10% loss, idle timeout). Re-run before investigating; a repeat failure is real. |

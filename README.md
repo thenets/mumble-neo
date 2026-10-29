@@ -2,7 +2,8 @@
 
 An independent, Mumble-inspired voice chat for the browser: low-latency group
 voice in a tree of channels, with Mumble's permission model and admin tools,
-served by one Go binary and used from a web page.
+served by one Go binary and used from a web page, or from a desktop app for
+Linux, macOS and Windows that runs the same page.
 
 mumble-neo is **not compatible with Mumble**. It keeps Mumble's feature set,
 semantics and permission numbers, and nothing of its wire protocol: Mumble
@@ -37,9 +38,10 @@ browser (web client)                            mumble-neo (one Go binary, :8443
   registrations, bans, blobs. A single actor goroutine applies every change
   and publishes an immutable routing snapshot; the voice path forwards Opus
   payloads from it without locks or decoding.
-- **Web client only.** Opus is encoded and decoded with WebCodecs in a worker;
-  playback runs in an AudioWorklet with an adaptive jitter buffer and packet
-  loss concealment.
+- **One client, the web page.** Opus is encoded and decoded with WebCodecs
+  in a worker; playback runs in an AudioWorklet with an adaptive jitter
+  buffer and packet loss concealment. The desktop app is a shell around that
+  same page, loaded from the server, not a second client.
 - **Identity is a key pair.** Each browser keeps a non-extractable ECDSA P-256
   key (WebCrypto, IndexedDB) and signs the handshake with it. There are no
   accounts or passwords to create; registering binds a name to the key, and a
@@ -72,6 +74,9 @@ The wire contract is [docs/protocol.md](docs/protocol.md), with the schema in
 - The web client updates itself: a page left open across a server upgrade
   reloads into the new build and joins the same channel again
   ([deployment](docs/deployment.md#updating)).
+- A desktop app (Linux, macOS, Windows) with global push-to-talk, a tray
+  icon with connection and mute status, an unread badge and a screen-share
+  picker ([below](#desktop-app)).
 
 ## Quick start
 
@@ -154,6 +159,32 @@ Edge and other Chromium browsers, and Firefox. Safari is best effort. A
 browser without WebTransport gets an explanation instead of the join screen;
 one that cannot encode Opus can still join and listen.
 
+## Desktop app
+
+`desktop/` is an Electron app for Linux (AppImage, deb), Windows (installer,
+zip) and macOS (dmg, zip; Intel and Apple silicon). It does not bundle the
+web client: it asks for a server (`host:port`, remembered, the last one
+reopened; `mumble-neo://host:port` links), then loads `https://<server>/`, so
+the server keeps serving and updating the UI and each server's identity key
+stays in the app's storage. A self-signed certificate is trusted on first
+use: the app shows its SHA-256 fingerprint, pins it, and refuses the server
+if it changes. On top of the page it adds global push-to-talk (hold to talk;
+toggle only on Wayland, which lets no program see another's keys), a tray icon with
+connection and mute status, an unread badge, a screen-share picker and
+Switch server in its menus.
+
+Installers are attached to each `v*` release on Forgejo, unsigned. To build
+from the tree:
+
+```sh
+make desktop-run DESKTOP_SERVER=192.168.1.10:8443   # run it against a server
+make desktop-dist                                   # installers for this system, in desktop/dist/
+```
+
+[docs/desktop.md](docs/desktop.md) covers installing (Gatekeeper and
+SmartScreen warnings), certificates and resetting a pin, push-to-talk
+permissions, where data lives, building and releasing.
+
 ## Testing
 
 | Target | What it runs |
@@ -178,6 +209,7 @@ one that cannot encode Opus can still join and listen.
 | `make test-unsupported` | browsers without WebTransport or an Opus encoder are told so |
 | `make e2e-all` | every browser suite above except `e2e-speaker`, each against a fresh server, `E2E_JOBS` (6) at a time (`E2E_JOBS=1`: one by one) |
 | `make gate` | the whole gate at once: build once, then `go vet` + Go unit tests, vitest, every lab page and every browser suite, `JOBS` (6) at a time; prefixed live output, a log per suite in `.gate/logs/latest/`, a pass/fail + duration table, non-zero on any failure (`SUITES="e2e go theme-ui"` narrows it; `scripts/gate.sh --list`) |
+| `make desktop-test` | the desktop app (Electron, under xvfb) against a real server: smoke test |
 | `make audio-lab` / `dialogs-lab` | headless checks of the audio lab page (the voice pipeline looped back over a simulated network) and the dialogs lab page |
 
 The browser suites (Playwright, Chromium) need `make server` first and
@@ -225,8 +257,9 @@ web/                          the web client (Vite, React, TypeScript)
   src/engine/                 the worker that wires net + audio
   src/state/ src/components/  UI state and React components
   integration/                browser end-to-end suites
+desktop/                      the desktop app (Electron shell around the server's page; electron-builder)
 design/                       design system and prototypes
-docs/                         deployment, configuration, protocol, CI
+docs/                         deployment, configuration, protocol, CI, the desktop app
 scripts/dev-restart.sh        what make dev runs
 ```
 

@@ -1,0 +1,284 @@
+# The desktop app's installers (desktop/, docs/desktop.md), built for every
+# v* tag and attached to that tag's Forgejo release. The container image for
+# the same tag is published by ci.yaml.
+#
+# Runner assumptions (the runner config is not in this repo):
+#   - Every job but `macos` runs on the `docker` label, the one ci.yaml uses,
+#     inside an electronuserland/builder image: Linux targets in the plain
+#     image, Windows targets in the `wine` one (electron-builder runs rcedit
+#     and the NSIS tooling through wine). The jobs download Electron and the
+#     electron-builder tool binaries from GitHub, so they need outbound HTTPS.
+#   - macOS: a dmg needs hdiutil, which only exists on macOS. Without a macOS
+#     runner, `macos-zip` builds the two zips (x64, arm64) on Linux, unsigned
+#     and best effort, and there is no dmg. Once a runner with the label
+#     `macos` (node, npm, git and make on the host) is registered, set the
+#     repository variable DESKTOP_MACOS_RUNNER to `true`: the `macos` job then
+#     builds the dmgs and zips there and `macos-zip` is skipped.
+#   - The build jobs hand their files to `release` as workflow artifacts with
+#     actions/upload-artifact@v3 / download-artifact@v3: GitHub's v4 refuses
+#     to run on any server but github.com, and v3 is the artifact protocol
+#     Forgejo serves. (actionlint flags v3 as too old for GitHub; ignore it.)
+#   - Nothing is signed (no Apple or Authenticode certificate); docs/desktop.md
+#     tells users how to get past Gatekeeper and SmartScreen.
+#
+# Secrets: none required. The release is created and filled with the job's
+# automatic token. A repository secret RELEASE_TOKEN (a Forgejo access token
+# with write:repository), when set, is used instead.
+#
+# workflow_dispatch builds every target from the chosen ref and keeps the
+# installers as workflow artifacts; give it `tag` to build that tag instead and
+# attach them to its release, as a tag push does (for example to re-run a
+# release whose upload failed: existing assets of the same name are replaced).
+
+name: desktop-release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "An existing v* tag to build and attach to its release (empty: build the selected ref, artifacts only)"
+        required: false
+        default: ""
+
+env:
+  # The tag whose release gets the installers; empty on a dispatch without one.
+  RELEASE_TAG: ${{ github.event.inputs.tag || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '' }}
+  # The code to build: the tag when there is one, else the dispatched ref.
+  BUILD_REF: ${{ github.event.inputs.tag || github.ref }}
+  # electron-builder: never look for a signing identity (there is none, and on
+  # the macOS runner it would pick whatever the keychain holds).
+  CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+jobs:
+  linux:
+    name: desktop Linux (AppImage, deb; x64)
+    runs-on: docker
+    container:
+      image: electronuserland/builder:latest
+    steps:
+      - name: Install make and git
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v make >/dev/null || ! command -v git >/dev/null; then
+            apt-get update -qq
+            apt-get install -y -qq --no-install-recommends make git
+          fi
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BUILD_REF }}
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - run: node --version && npm --version
+      - name: Stamp the version
+        if: env.RELEASE_TAG != ''
+        working-directory: desktop
+        run: npm pkg set version="${RELEASE_TAG#v}"
+      - run: make desktop-dist DESKTOP_TARGETS="--linux --x64"
+      - name: Collect the installers
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          find desktop/dist -maxdepth 1 -type f \( -name '*.AppImage' -o -name '*.deb' \) -exec cp {} out/ \;
+          ls -l out
+          test -n "$(ls out)"
+      - uses: actions/upload-artifact@v3
+        with:
+          name: desktop-linux
+          path: out/
+          if-no-files-found: error
+
+  windows:
+    name: desktop Windows (NSIS installer, zip; x64; built under wine)
+    runs-on: docker
+    container:
+      image: electronuserland/builder:wine
+    steps:
+      - name: Install make and git
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v make >/dev/null || ! command -v git >/dev/null; then
+            apt-get update -qq
+            apt-get install -y -qq --no-install-recommends make git
+          fi
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BUILD_REF }}
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - run: node --version && npm --version && wine --version
+      - name: Stamp the version
+        if: env.RELEASE_TAG != ''
+        working-directory: desktop
+        run: npm pkg set version="${RELEASE_TAG#v}"
+      - run: make desktop-dist DESKTOP_TARGETS="--win --x64"
+      - name: Collect the installers
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          find desktop/dist -maxdepth 1 -type f \( -name '*.exe' -o -name '*.zip' \) -exec cp {} out/ \;
+          ls -l out
+          test -n "$(ls out)"
+      - uses: actions/upload-artifact@v3
+        with:
+          name: desktop-windows
+          path: out/
+          if-no-files-found: error
+
+  macos-zip:
+    name: desktop macOS zips (x64, arm64; built on Linux, no dmg)
+    # Only while there is no macOS runner (see the header).
+    if: vars.DESKTOP_MACOS_RUNNER != 'true'
+    runs-on: docker
+    # Best effort: electron-builder does not support macOS targets off macOS,
+    # although an unsigned zip usually builds. A failure here does not hold
+    # back the Linux and Windows installers.
+    continue-on-error: true
+    container:
+      image: electronuserland/builder:latest
+    steps:
+      - name: Install make and git
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v make >/dev/null || ! command -v git >/dev/null; then
+            apt-get update -qq
+            apt-get install -y -qq --no-install-recommends make git
+          fi
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BUILD_REF }}
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Stamp the version
+        if: env.RELEASE_TAG != ''
+        working-directory: desktop
+        run: npm pkg set version="${RELEASE_TAG#v}"
+      - run: make desktop-dist DESKTOP_TARGETS="--mac zip --x64 --arm64"
+      - name: Collect the zips
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          find desktop/dist -maxdepth 1 -type f -name '*.zip' -exec cp {} out/ \;
+          ls -l out
+          test -n "$(ls out)"
+      - uses: actions/upload-artifact@v3
+        with:
+          name: desktop-macos
+          path: out/
+          if-no-files-found: error
+
+  macos:
+    name: desktop macOS (dmg, zip; x64, arm64)
+    # Needs a runner with the `macos` label; enable it with the repository
+    # variable DESKTOP_MACOS_RUNNER=true (see the header). Without the
+    # variable the job is skipped instead of waiting forever for a runner.
+    if: vars.DESKTOP_MACOS_RUNNER == 'true'
+    runs-on: macos
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BUILD_REF }}
+      - run: node --version && npm --version
+      - name: Stamp the version
+        if: env.RELEASE_TAG != ''
+        working-directory: desktop
+        run: npm pkg set version="${RELEASE_TAG#v}"
+      - run: make desktop-dist DESKTOP_TARGETS="--mac --x64 --arm64"
+      - name: Collect the installers
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          find desktop/dist -maxdepth 1 -type f \( -name '*.dmg' -o -name '*.zip' \) -exec cp {} out/ \;
+          ls -l out
+          test -n "$(ls out)"
+      - uses: actions/upload-artifact@v3
+        with:
+          name: desktop-macos
+          path: out/
+          if-no-files-found: error
+
+  release:
+    name: attach the installers to the release
+    needs: [linux, windows, macos-zip, macos]
+    # Linux and Windows must have built; macOS is attached when either of its
+    # jobs produced something.
+    if: >-
+      always() &&
+      (startsWith(github.ref, 'refs/tags/v') || github.event.inputs.tag != '') &&
+      needs.linux.result == 'success' &&
+      needs.windows.result == 'success'
+    runs-on: docker
+    env:
+      TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
+      API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
+    steps:
+      # No name: every artifact of the run, each in its own directory.
+      - uses: actions/download-artifact@v3
+        with:
+          path: artifacts
+
+      - name: Checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p upload
+          find artifacts -type f -exec mv {} upload/ \;
+          cd upload
+          sha256sum -- * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or find the release
+        id: release
+        shell: bash
+        run: |
+          set -euo pipefail
+          auth=(-H "Authorization: token $TOKEN")
+          code=$(curl -sS -o release.json -w '%{http_code}' "${auth[@]}" \
+            "$API/releases/tags/$RELEASE_TAG")
+          if [ "$code" = 404 ]; then
+            prerelease=false
+            case "$RELEASE_TAG" in *-*) prerelease=true ;; esac
+            body=$(node -e '
+              const [tag, pre, server, repo] = process.argv.slice(1);
+              console.log(JSON.stringify({
+                tag_name: tag, name: tag, prerelease: pre === "true",
+                body: "Desktop app installers for " + tag + " (unsigned; see " +
+                  server + "/" + repo + "/src/tag/" + tag + "/docs/desktop.md).\n\n" +
+                  "Server image: quay.io/dednets/mumble-neo:" + tag.slice(1),
+              }));' "$RELEASE_TAG" "$prerelease" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY")
+            code=$(curl -sS -o release.json -w '%{http_code}' "${auth[@]}" \
+              -H 'Content-Type: application/json' -X POST --data "$body" "$API/releases")
+          fi
+          case "$code" in 200|201) ;; *) echo "releases API answered $code:" >&2; cat release.json >&2; exit 1 ;; esac
+          id=$(node -e 'console.log(require("./release.json").id)')
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          echo "release $RELEASE_TAG is id $id"
+
+      - name: Upload the assets
+        shell: bash
+        env:
+          RELEASE_ID: ${{ steps.release.outputs.id }}
+        run: |
+          set -euo pipefail
+          auth=(-H "Authorization: token $TOKEN")
+          curl -fsS "${auth[@]}" "$API/releases/$RELEASE_ID/assets" > assets.json
+          for f in upload/*; do
+            name=$(basename "$f")
+            # A re-run replaces an asset of the same name.
+            old=$(node -e '
+              const a = require("./assets.json").find((x) => x.name === process.argv[1]);
+              if (a) console.log(a.id);' "$name")
+            if [ -n "$old" ]; then
+              curl -fsS "${auth[@]}" -X DELETE "$API/releases/$RELEASE_ID/assets/$old"
+            fi
+            enc=$(node -e 'console.log(encodeURIComponent(process.argv[1]))' "$name")
+            echo "uploading $name ($(du -h "$f" | cut -f1))"
+            curl -fsS "${auth[@]}" -o /dev/null -F "attachment=@$f" \
+              "$API/releases/$RELEASE_ID/assets?name=$enc"
+          done
+          echo "attached to $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$RELEASE_TAG"
