@@ -95,7 +95,7 @@ add integration extra 'cd server && go test -count=1 ./test/integration/...'
 # left running alone at the end. Seconds each took alone on the dev
 # box (JOBS=1); a suite not listed counts as 30.
 declare -A EST=(
-	[screenshare-net]=280 [dialogs-lab]=120 [transfers-ui]=110 [screenshare]=70 [go]=60 [update]=42 [screenshare-ui]=42
+	[screenshare-net]=290 [dialogs-lab]=120 [transfers-ui]=110 [screenshare]=70 [go]=60 [update]=42 [screenshare-ui]=42
 	[settings]=28 [photo-viewer]=28 [avatar-ui]=27 [admin-settings]=26
 	[default-voice]=26 [e2ee]=24 [status]=19 [vista-lab]=18 [classic-ui]=16
 	[admin]=15 [join]=15 [voice]=14 [theme-ui]=14 [status-ui]=25 [reconnect]=11 [avatar]=10

@@ -32,7 +32,8 @@
  *
  *   change  Is the adaptation real time? A shares in fast mode; one viewer's
  *       downlink follows NET_CHANGE_SCHEDULE (default 20M for 15 s, 2M for
- *       20 s, 600k for 20 s, 20M for 30 s), changed on the running proxy
+ *       20 s, 600k for 20 s, 20M for 40 s: the 30 s recovery budget plus
+ *       time to measure fps once back), changed on the running proxy
  *       through its stdin control channel; a second viewer on an unlimited
  *       link is the control. The schedule starts once both decode the full
  *       size. Sampled every NET_SAMPLE_MS (250; the viewer's debug snapshot
@@ -91,7 +92,7 @@
  *   NET_WINDOW       ms measured in a fixed phase (30000)
  *   NET_SCREEN       the shared screen's size (default 2560x1440)
  *   NET_MAX_FREEZE_MS  the fixed phases' freeze bound (2000)
- *   NET_CHANGE_SCHEDULE  rate:seconds steps (default "20M:15,2M:20,600k:20,20M:30")
+ *   NET_CHANGE_SCHEDULE  rate:seconds steps (default "20M:15,2M:20,600k:20,20M:40")
  *   NET_CHANGE_EXPECT    the layer height each step must end on, comma separated
  *   NET_UPLINK_SCHEDULE  rate:seconds steps of S's uplink (default "10M:15,1.5M:25,10M:35")
  *   NET_SAMPLE_MS, NET_SETTLE_MS, NET_RECOVER_MS, NET_CHANGE_MAX_FREEZE_MS,
@@ -159,7 +160,7 @@ function parseSchedule(s) {
     return { rate, name: rateName(rate), ms: Number(sec) * 1000 }
   })
 }
-const CHANGE = parseSchedule(env.NET_CHANGE_SCHEDULE ?? '20M:15,2M:20,600k:20,20M:30')
+const CHANGE = parseSchedule(env.NET_CHANGE_SCHEDULE ?? '20M:15,2M:20,600k:20,20M:40')
 const CHANGE_EXPECT = env.NET_CHANGE_EXPECT ? env.NET_CHANGE_EXPECT.split(',').map(Number) : null
 const UPLINK = parseSchedule(env.NET_UPLINK_SCHEDULE ?? '10M:15,1.5M:25,10M:35')
 /** A rate as a number to compare, unlimited the fastest. */
