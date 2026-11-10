@@ -107,7 +107,11 @@ const REAL = {
 // The desktop app (desktop/, its own npm package): the real Electron app
 // against server/bin/mumble-neo, through run.sh too. Only desktop/ and the
 // web client's side of its bridge select it.
-const DESKTOP = { 'desktop-test': 'desktop/test/smoke.mjs' }
+// The Tauri app (desktop-tauri/, cargo) is the same shell: its make target runs
+// cargo test and then its smoke suite, and skips itself without Rust. Its own
+// files select it, and so do the parts of desktop/ it bundles (the picker page).
+const DESKTOP = { 'desktop-test': 'desktop/test/smoke.mjs', 'desktop-tauri-test': 'desktop-tauri/test/smoke.mjs' }
+const TAURI_FROM_DESKTOP = /^desktop\/(static\/|src\/(picker|ipc)\.ts$|scripts\/build\.mjs$|build\/app-icons\/|package(-lock)?\.json$)/
 // The Android app (android/, Gradle): its JVM unit tests. Nothing else in the
 // gate reads android/, and nothing outside it changes what they test (the
 // app loads the server's page; it bundles no web code). The gate suite skips
@@ -427,7 +431,12 @@ function select(files) {
     } else if (f.startsWith('desktop/')) {
       const inert = INERT.find((r) => r.re.test(f))
       if (inert) note([], inert.why)
+      else if (TAURI_FROM_DESKTOP.test(f)) note(['desktop-test', 'desktop-tauri-test'], 'desktop app, a part the Tauri app bundles too (the picker page)')
       else note(['desktop-test'], 'desktop app (its own package; only its smoke suite runs it)')
+    } else if (f.startsWith('desktop-tauri/')) {
+      const inert = INERT.find((r) => r.re.test(f))
+      if (inert) note([], inert.why)
+      else note(['desktop-tauri-test'], 'Tauri desktop app (its own cargo build; only cargo test and its smoke suite run it)')
     } else if (f.startsWith('android/')) {
       const inert = INERT.find((r) => r.re.test(f))
       if (inert) note([], inert.why)
@@ -612,6 +621,7 @@ const GATE_NAME = {
   e2e: 'e2e', 'e2e-real': 'voice', 'e2e-default': 'default-voice',
   'test-join': 'join', 'test-settings': 'settings', 'test-status': 'status', 'test-unsupported': 'unsupported',
   'desktop-test': 'desktop',
+  'desktop-tauri-test': 'desktop-tauri',
   'android-test': 'android',
 }
 const gateName = (t) => GATE_NAME[t] ?? (t in LABS || t in FAKE ? t : t.replace(/^e2e-/, ''))
