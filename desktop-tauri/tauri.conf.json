@@ -7,7 +7,7 @@
   "build": {
     "frontendDist": "../desktop/out/static",
     "beforeBuildCommand": {
-      "script": "make desktop",
+      "script": "make desktop-tauri-assets",
       "cwd": ".."
     }
   },
