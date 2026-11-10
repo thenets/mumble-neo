@@ -17,6 +17,8 @@
   (unsigned builds), the server picker, certificate pinning, global
   push-to-talk and its permissions, screen sharing, where data lives,
   building and releasing.
+- [The Tauri desktop app](desktop-tauri.md): the same shell in Tauri 2
+  (macOS first, in progress): its status, building, test mode.
 - **[The Android app](android.md)**: sideloading the APK, the server picker,
   certificate pinning, background voice and its notification, what the
   WebView supports (WebTransport, Opus, no screen sharing), building,

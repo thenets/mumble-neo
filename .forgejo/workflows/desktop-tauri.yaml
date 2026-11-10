@@ -1,0 +1,69 @@
+# Checks for the Tauri desktop app (desktop-tauri/, docs/desktop-tauri.md) on
+# pull requests and pushes that touch it, or the picker page it bundles from
+# desktop/. Nothing is packaged here: the app is macOS first, and a .app / .dmg
+# needs a macOS runner (none is registered; see desktop-release.yaml).
+#
+# Runner assumptions: the `docker` label, as in ci.yaml and desktop.yaml, in the
+# Playwright image (Ubuntu noble, node). The job installs the WebKitGTK 4.1 dev
+# packages Tauri builds against on Linux, and Rust with rustup, so the runner
+# needs outbound HTTPS (apt, static.rust-lang.org, crates.io).
+#
+# It runs cargo test (the pure Rust modules: addresses, the settings file) and a
+# debug build of the whole app, which is what proves the Linux side still
+# compiles. The smoke suite (make desktop-tauri-test) is not run here yet: on
+# Linux it is untried, and it cannot load the server's page before trust on
+# first use lands (desktop-tauri/test/smoke.mjs, TODO(walls.rs)).
+#
+# Memory: compiling the gtk crate needs more than 2 GB (rustc was killed in a
+# 2 GB container even with one job and no debug info). Give the runner's
+# containers 4 GB or more. Not yet run on the Forgejo runner: the steps up to
+# that crate were checked in this image locally.
+
+name: desktop-tauri
+
+on:
+  pull_request:
+    paths:
+      - "desktop-tauri/**"
+      - "desktop/static/**"
+      - "desktop/src/picker.ts"
+      - "desktop/src/ipc.ts"
+      - "desktop/scripts/build.mjs"
+      - ".forgejo/workflows/desktop-tauri.yaml"
+  push:
+    branches: [main]
+    paths:
+      - "desktop-tauri/**"
+      - "desktop/static/**"
+      - "desktop/src/picker.ts"
+      - "desktop/src/ipc.ts"
+      - "desktop/scripts/build.mjs"
+      - ".forgejo/workflows/desktop-tauri.yaml"
+  workflow_dispatch:
+
+jobs:
+  check:
+    name: desktop-tauri cargo test + build (Linux)
+    runs-on: docker
+    container:
+      image: mcr.microsoft.com/playwright:v1.63.0-noble
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - name: Install make, git, the WebKitGTK dev packages and Rust
+        shell: bash
+        run: |
+          set -euo pipefail
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ca-certificates curl git make \
+            build-essential pkg-config libwebkit2gtk-4.1-dev libsoup-3.0-dev librsvg2-dev \
+            libayatana-appindicator3-dev libssl-dev
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: actions/checkout@v4
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - run: node --version && cargo --version
+      # The picker page (desktop/out/static) is the app's frontendDist: the
+      # build embeds it, so it has to exist first. make desktop-tauri builds both.
+      - run: make desktop-tauri
+      - run: cd desktop-tauri && cargo test --locked

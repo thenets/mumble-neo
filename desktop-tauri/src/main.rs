@@ -23,6 +23,7 @@ mod tray; // bridge
 mod trust; // walls
 #[cfg(target_os = "macos")]
 mod trust_macos; // walls
+mod testmode; // test mode: the smoke suite's record (MUMBLE_NEO_DESKTOP_TEST_RECORD)
 mod walls;
 
 use std::sync::Mutex;
@@ -158,6 +159,8 @@ pub fn open_server<R: Runtime>(app: &AppHandle<R>, input: &str) -> Result<String
     window
         .navigate(address::page_of(&address))
         .map_err(|err| err.to_string())?;
+    // Test mode: record it (testmode.rs; nothing outside the smoke suite).
+    testmode::server_opened(&address);
     Ok(address)
 }
 
@@ -165,6 +168,8 @@ pub fn open_server<R: Runtime>(app: &AppHandle<R>, input: &str) -> Result<String
 pub fn show_picker<R: Runtime>(app: &AppHandle<R>, notice: Option<Notice>) {
     let state = app.state::<AppState>();
     *state.chosen.lock().unwrap() = None;
+    // Test mode: record it, with the notice (testmode.rs).
+    testmode::picker(notice.as_ref());
     *state.notice.lock().unwrap() = notice;
     state.store.update(|c| c.last = None);
     bridge::on_picker(app);
@@ -204,7 +209,12 @@ fn main() {
         .plugin(bridge::plugin())
         .invoke_handler(tauri::generate_handler![picker_state, picker_open, picker_forget])
         .setup(|app| {
-            let dir = app.path().app_config_dir()?;
+            // Test mode: MUMBLE_NEO_DESKTOP_USER_DATA may replace the settings directory (testmode.rs).
+            let dir = match testmode::config_dir() {
+                Some(dir) => dir,
+                None => app.path().app_config_dir()?,
+            };
+            testmode::setup(app.handle(), &dir);
             app.manage(AppState {
                 store: Store::load(&dir),
                 chosen: Mutex::new(None),
@@ -224,6 +234,11 @@ fn main() {
                 // client's saves (<a download>: recordings, files, photos) did nothing
                 // (COMPAT.md). Allow them; wry saves to ~/Downloads, never overwriting.
                 .on_download(|_, _| true)
+                // Test mode only (empty and no-ops otherwise): the page reports back
+                // through its title, and page loads are recorded (testmode.rs).
+                .initialization_script(testmode::init_script())
+                .on_page_load(testmode::on_page_load)
+                .on_document_title_changed(testmode::on_title)
                 .on_navigation(move |url| {
                     if is_app_url(url) {
                         return true;

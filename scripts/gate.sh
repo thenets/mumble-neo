@@ -89,6 +89,10 @@ add screenshare-net e2e 'make -s --no-print-directory e2e-screenshare-net'
 # The desktop app's smoke suite: the real Electron app (under xvfb when there
 # is no display) against its own server; its make target compiles desktop/.
 add desktop e2e 'make -s --no-print-directory desktop-test'
+# The Tauri desktop app (desktop-tauri/): cargo test, then its smoke suite, the
+# real app against its own server. Without Rust (or, on Linux, WebKitGTK and a
+# display) it passes with a SKIPPED line rather than failing the gate.
+add desktop-tauri e2e 'if why=$(desktop-tauri/scripts/toolchain.sh); then make -s --no-print-directory desktop-tauri-test; else echo "desktop-tauri: SKIPPED: $why"; fi'
 # The Android app's JVM unit tests (Gradle, one JVM, ~40 s warm). It needs a
 # JDK and the Android SDK; without them it passes with a SKIPPED line rather
 # than failing the gate (`make android-sdk` installs them in user space).
@@ -106,7 +110,7 @@ declare -A EST=(
 	[screenshare-net]=290 [dialogs-lab]=120 [transfers-ui]=110 [screenshare]=70 [go]=60 [update]=42 [screenshare-ui]=42
 	[settings]=28 [photo-viewer]=28 [avatar-ui]=27 [admin-settings]=26
 	[default-voice]=26 [e2ee]=24 [status]=19 [vista-lab]=18 [classic-ui]=16
-	[desktop]=45 [android]=40 [admin]=15 [join]=15 [voice]=14 [theme-ui]=14 [status-ui]=25 [reconnect]=11 [avatar]=10
+	[desktop]=45 [desktop-tauri]=60 [android]=40 [admin]=15 [join]=15 [voice]=14 [theme-ui]=14 [status-ui]=25 [reconnect]=11 [avatar]=10
 	[vitest]=8 [cert]=8 [e2e]=5 [unsupported]=3
 )
 mapfile -t ORDER < <(for n in "${ORDER[@]}"; do
