@@ -343,37 +343,38 @@ func TestRegistry(t *testing.T) {
 	}
 }
 
-func TestStubsValidateThenSayNotImplemented(t *testing.T) {
+// Without a connection every call validates its arguments, then says why
+// it cannot act: ErrState (nothing connected), ErrNotSynced (voice), or
+// ErrInvalid for a transfer that does not exist.
+func TestCallsWhileDisconnected(t *testing.T) {
 	c := newTestClient(t, newSink())
 	opts, _ := proto.Marshal(&lnpb.ConnectOptions{Address: "localhost:8443"})
 	msg, _ := proto.Marshal(&pb.ClientMessage{Req: 1, Msg: &pb.ClientMessage_Ping{Ping: &pb.Ping{}}})
+	hello, _ := proto.Marshal(&pb.ClientMessage{Msg: &pb.ClientMessage_Hello{Hello: &pb.Hello{}}})
 	put, _ := proto.Marshal(&lnpb.BlobPut{Mime: "image/png"})
 	pos := &[3]float32{1, 2, 3}
-	for name, got := range map[string]int64{
-		"connect":        int64(c.Connect(opts)),
-		"connect empty":  int64(c.Connect(nil)),
-		"disconnect":     int64(c.Disconnect()),
-		"retry":          int64(c.RetryNow()),
-		"send":           c.Send(msg),
-		"send empty":     c.Send(nil),
-		"voice":          int64(c.SendVoice(0, 2, 0, nil, []byte{1})),
-		"voice pos":      int64(c.SendVoice(31, 2, VoicePositional, pos, []byte{1})),
-		"voice target":   int64(c.SendVoice(32, 2, 0, nil, nil)),
-		"voice flags":    int64(c.SendVoice(0, 2, 0x4, nil, nil)),
-		"voice no pos":   int64(c.SendVoice(0, 2, VoicePositional, nil, nil)),
-		"blob get":       c.BlobGet(make([]byte, 32)),
-		"blob get short": c.BlobGet(make([]byte, 31)),
-		"blob put":       c.BlobPut(put, []byte("x")),
-		"blob put empty": c.BlobPut(put, nil),
-		"cancel":         int64(c.BlobCancel(1)),
-		"cancel zero":    int64(c.BlobCancel(0)),
+	for name, tc := range map[string]struct{ got, want int64 }{
+		"connect without identity": {int64(c.Connect(opts)), ErrInvalid},
+		"connect empty":            {int64(c.Connect(nil)), ErrInvalid},
+		"disconnect":               {int64(c.Disconnect()), OK},
+		"retry":                    {int64(c.RetryNow()), ErrState},
+		"send":                     {c.Send(msg), ErrState},
+		"send empty":               {c.Send(nil), ErrInvalid},
+		"send hello":               {c.Send(hello), ErrInvalid},
+		"voice":                    {int64(c.SendVoice(0, 2, 0, nil, []byte{1})), ErrNotSynced},
+		"voice pos":                {int64(c.SendVoice(31, 2, VoicePositional, pos, []byte{1})), ErrNotSynced},
+		"voice target":             {int64(c.SendVoice(32, 2, 0, nil, nil)), ErrInvalid},
+		"voice flags":              {int64(c.SendVoice(0, 2, 0x4, nil, nil)), ErrInvalid},
+		"voice no pos":             {int64(c.SendVoice(0, 2, VoicePositional, nil, nil)), ErrInvalid},
+		"blob get":                 {c.BlobGet(make([]byte, 32)), ErrState},
+		"blob get short":           {c.BlobGet(make([]byte, 31)), ErrInvalid},
+		"blob put":                 {c.BlobPut(put, []byte("x")), ErrState},
+		"blob put empty":           {c.BlobPut(put, nil), ErrInvalid},
+		"cancel unknown":           {int64(c.BlobCancel(1)), ErrInvalid},
+		"cancel zero":              {int64(c.BlobCancel(0)), ErrInvalid},
 	} {
-		want := int64(ErrNotImplemented)
-		if strings.Contains(name, " ") && name != "voice pos" && name != "blob get" && name != "blob put" {
-			want = ErrInvalid
-		}
-		if got != want {
-			t.Errorf("%s: %d, want %d", name, got, want)
+		if tc.got != tc.want {
+			t.Errorf("%s: %d, want %d", name, tc.got, tc.want)
 		}
 	}
 }
