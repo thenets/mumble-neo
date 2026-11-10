@@ -289,6 +289,7 @@ macos-libneo: ## Native macOS app: build macos/Frameworks/LibNeo.xcframework fro
 	macos/scripts/libneo.sh
 
 macos: macos-libneo ## Native macOS app: debug build, assembled and signed as macos/build/Mumble Neo.app
+	macos/scripts/cache-guard.sh
 	cd macos && swift build
 	macos/scripts/bundle.sh
 
@@ -297,6 +298,7 @@ macos-run: macos ## Native macOS app: build, then run it in the foreground (its 
 
 macos-dist: ## Native macOS app: universal (arm64 + x86_64) release build and a .dmg in macos/dist/
 	UNIVERSAL=1 macos/scripts/libneo.sh
+	macos/scripts/cache-guard.sh
 	cd macos && swift build -c release --arch arm64 --arch x86_64
 	CONFIG=release UNIVERSAL=1 macos/scripts/bundle.sh
 	@rm -rf macos/build/dmg && mkdir -p macos/build/dmg macos/dist
@@ -307,6 +309,7 @@ macos-dist: ## Native macOS app: universal (arm64 + x86_64) release build and a 
 	@du -sh "macos/dist/MumbleNeo-$(VERSION).dmg"
 
 macos-test: macos-libneo ## Native macOS app: swift test on the host (NEO_DEVICE_TESTS=1 adds the audio-device and Keychain tests)
+	macos/scripts/cache-guard.sh
 	cd macos && swift test
 
 macos-e2e: ## Native macOS app: the end-to-end suite in the test VM (SKIPPED unless MACOS_GATE=1; a placeholder until phase 2)
