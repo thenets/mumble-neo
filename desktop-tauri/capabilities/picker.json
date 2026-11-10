@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "picker",
+  "description": "The bundled server picker (local pages only). The server's origin gets its own capability at runtime, once chosen (main.rs).",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

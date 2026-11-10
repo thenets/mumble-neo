@@ -1,0 +1,26 @@
+[package]
+name = "mumble-neo-desktop"
+description = "Mumble Neo desktop app (Tauri): a thin shell around the web client a mumble-neo server serves."
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "mumble-neo-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2.7.4", features = [] }
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tauri = { version = "2.12.5", features = [] }
+url = "2.5"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

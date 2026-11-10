@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- Without these, macOS refuses the web view the microphone and camera outright. -->
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Mumble Neo sends your voice to the people in your channel.</string>
+  <key>NSCameraUsageDescription</key>
+  <string>Mumble Neo shares your camera when you turn it on.</string>
+</dict>
+</plist>
