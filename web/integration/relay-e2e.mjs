@@ -473,7 +473,11 @@ https://${HOST}:${CPORT} {
 		output stdout
 		format json
 	}
-	reverse_proxy https://${HOST}:${SPORT} {
+	reverse_proxy https://host.docker.internal:${SPORT} {
+		# The Host Caddy would send had it dialled ${HOST} directly: the server
+		# builds /api/v1/info's QUIC URL from it, and host.docker.internal is
+		# only how the container reaches the host.
+		header_up Host ${HOST}:${SPORT}
 		transport http {
 			tls_insecure_skip_verify
 		}
@@ -482,7 +486,16 @@ https://${HOST}:${CPORT} {
 `,
     )
     caddy = { name: `mumble-neo-relay-e2e-${RUN}-${process.pid}` }
-    docker('run', '-d', '--rm', '--name', caddy.name, '-p', `${CPORT}:${CPORT}/tcp`, '-v', `${caddyfile}:/etc/caddy/Caddyfile:ro`, 'caddy:2')
+    // Copied in rather than bind-mounted: Colima and Docker Desktop share only
+    // $HOME with their VM, so a file under macOS's $TMPDIR (/var/folders/…)
+    // arrives as an empty directory and the mount fails. docker cp works with
+    // any daemon, local or remote.
+    // host.docker.internal is the host as the container sees it (Linux Docker
+    // 20.10+, Colima and Docker Desktop all map host-gateway); 127.0.0.1 inside
+    // the container would be the container itself.
+    docker('create', '--rm', '--name', caddy.name, '--add-host', 'host.docker.internal:host-gateway', '-p', `${CPORT}:${CPORT}/tcp`, 'caddy:2')
+    docker('cp', caddyfile, `${caddy.name}:/etc/caddy/Caddyfile`)
+    docker('start', caddy.name)
     const caddyIp = () => docker('inspect', '-f', '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}', caddy.name)
     caddy.ip = caddyIp()
     let up = false
@@ -495,7 +508,12 @@ https://${HOST}:${CPORT} {
     h.check('Caddy is up and proxies to the server (TCP only, no UDP published)', up, `${caddyUrl} → ${HOST}:${SPORT}, container ${caddy.ip}`)
     // Trust Caddy's X-Forwarded-For/-Host; accept the Caddy origin on the
     // QUIC side too (scenario 5 dials QUIC from a page loaded through it).
-    serverArgs = ['-trusted-proxies', caddy.ip, '-allowed-origins', caddyUrl.replace(/\/$/, '')]
+    // Caddy's connections reach the server from its container address on
+    // Linux, but through the VM's port forwarding, so from loopback, under
+    // Colima or Docker Desktop on macOS. Trust both. A browser dialling the
+    // server directly sends no X-Forwarded-* headers, so loopback being
+    // trusted changes nothing for it.
+    serverArgs = ['-trusted-proxies', `${caddy.ip},127.0.0.1,::1`, '-allowed-origins', caddyUrl.replace(/\/$/, '')]
     ctl('restart', ...serverArgs)
     console.log(`   server restarted with ${serverArgs.join(' ')}`)
 

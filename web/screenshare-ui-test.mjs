@@ -754,13 +754,14 @@ try {
         const shown = async () => (await overlay.count()) > 0 && (await overlay.isVisible())
         const PNG = { name: 'image.png', type: 'image/png', w: 640, h: 400 }
 
-        // Text paste: untouched, and a real Ctrl+V still types into the field.
+        // Text paste: untouched, and a real paste keystroke still types into the
+        // field (ControlOrMeta: Cmd+V on macOS, where Ctrl+V does not paste).
         check('a text-only paste is left to the field (not prevented)', !(await paste([], 'just text')) && (await dialog.count()) === 0)
         await p.evaluate(() => navigator.clipboard.writeText('pasted words'))
         await field.click()
-        await p.keyboard.press('Control+V')
+        await p.keyboard.press('ControlOrMeta+V')
         await sleep(150)
-        check('…and Ctrl+V pastes text as before', (await field.inputValue()) === 'pasted words', await field.inputValue())
+        check('…and the paste key (Ctrl+V, Cmd+V on macOS) pastes text as before', (await field.inputValue()) === 'pasted words', await field.inputValue())
         await field.fill('look at this')
 
         // Paste an image: the dialog, with a preview; Cancel sends nothing.

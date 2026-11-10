@@ -41,7 +41,11 @@ describe('chat day headings', () => {
     const now = new Date(2026, 9, 24, 21, 0).getTime()
     const at = (d: number, h: number) => ({ at: new Date(2026, 9, d, h, 0).getTime() })
     const labels = dayLabels([at(20, 9), at(20, 10), at(23, 22), at(24, 8), at(24, 9)], now)
-    expect(labels[0]).toMatch(/October 20/)
+    // An older day is written in the user's own locale (October 20, 20 de
+    // outubro, …), so compare with the same call rather than English text.
+    const long = { weekday: 'long', month: 'long', day: 'numeric' } as const
+    expect(labels[0]).toBe(new Date(2026, 9, 20, 9, 0).toLocaleDateString([], long))
+    expect(labels[0]).toMatch(/20/)
     expect(labels.slice(1)).toEqual([null, 'Yesterday', 'Today', null])
   })
 })
