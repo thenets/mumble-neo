@@ -16,7 +16,10 @@
 
 mod address;
 mod bridge;
+mod menu; // bridge
+mod ptt; // bridge
 mod store;
+mod tray; // bridge
 mod trust; // walls
 #[cfg(target_os = "macos")]
 mod trust_macos; // walls
@@ -195,6 +198,10 @@ const PICKER_SHIM: &str = r#"
 
 fn main() {
     tauri::Builder::default()
+        // bridge: one instance (first, so a second launch exits early), mumble-neo:// links, window.neoDesktop
+        .plugin(tauri_plugin_single_instance::init(bridge::second_instance))
+        .plugin(tauri_plugin_deep_link::init())
+        .plugin(bridge::plugin())
         .invoke_handler(tauri::generate_handler![picker_state, picker_open, picker_forget])
         .setup(|app| {
             let dir = app.path().app_config_dir()?;
