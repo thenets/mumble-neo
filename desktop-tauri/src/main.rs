@@ -8,6 +8,8 @@
 //!   - store.rs    the app's settings file, as desktop/src/store.ts
 //!   - bridge.rs   window.neoDesktop: push-to-talk, badge, tray, Switch server
 //!   - walls.rs    certificate trust on first use, navigation and permissions
+//!   - toolbar.rs  window.neoNativeChrome: the command bar as a native macOS toolbar
+//!   - dev.rs      debug builds: MUMBLE_NEO_DESKTOP_DEV_URL, a local server as the chosen one
 //!
 //! The picker is desktop/ own page (desktop/out/static/picker.html), served from the
 //! app; an init script gives it window.neoPicker, which maps onto the commands here.
@@ -16,7 +18,11 @@
 
 mod address;
 mod bridge;
+mod dev;
 mod store;
+mod toolbar;
+#[cfg(target_os = "macos")]
+mod toolbar_macos;
 mod walls;
 
 use std::sync::Mutex;
@@ -192,6 +198,8 @@ const PICKER_SHIM: &str = r#"
 
 fn main() {
     tauri::Builder::default()
+        // window.neoNativeChrome (toolbar.rs): self-contained, its own commands and init script.
+        .plugin(toolbar::init())
         .invoke_handler(tauri::generate_handler![picker_state, picker_open, picker_forget])
         .setup(|app| {
             let dir = app.path().app_config_dir()?;
@@ -227,6 +235,10 @@ fn main() {
             walls::setup(&handle);
             bridge::setup(&handle);
 
+            // Debug builds: a local dev server as the chosen one (dev.rs).
+            if dev::open(&handle) {
+                return Ok(());
+            }
             // MUMBLE_NEO_DESKTOP_SERVER, then a mumble-neo:// link, then the last server.
             let args: Vec<String> = std::env::args().collect();
             let start = std::env::var("MUMBLE_NEO_DESKTOP_SERVER")
