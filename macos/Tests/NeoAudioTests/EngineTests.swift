@@ -1,0 +1,241 @@
+// The engine and the controller. Without devices: AVAudioEngine in offline
+// manual-rendering mode, the TX and decode steps pumped by the test. With
+// NEO_DEVICE_TESTS=1 (only in the Tart VM, never on the dev host: it opens
+// the microphone): the real engine with VPIO.
+import AVFAudio
+import CoreAudio
+import Foundation
+@testable import NeoAudio
+import Testing
+
+private let deviceTests = ProcessInfo.processInfo.environment["NEO_DEVICE_TESTS"] == "1"
+
+@MainActor
+@Suite("Audio engine (no devices)", .serialized)
+struct EngineManualTests {
+    /// Tone in -> capture sink -> TX (gate, Opus) -> local loopback -> decode
+    /// -> playout -> mixer -> source node -> offline render.
+    @Test func assemblesAndPumpsALoopbackTone() throws {
+        var o = AudioController.Options()
+        o.manualRendering = true
+        o.threads = false
+        o.testToneHz = nil
+        let port = LoopbackVoicePort(session: 5)
+        let c = try AudioController(port: port, options: o)
+        c.setAutoAudio(false)
+        c.setMode(.ptt)
+        c.pttDown()
+        c.setLocalLoopback(true)
+        try c.start()
+        defer { c.stop() }
+        // The capture side: feed the sink like the input node would, at 48 kHz.
+        var sine = SineSource(freq: 660, amplitude: 0.3)
+        var out: [Float] = []
+        var now = 0.0
+        for _ in 0..<150 {
+            // 10 ms: capture, pump, render.
+            var cap = sine.next(480)
+            cap.withUnsafeMutableBufferPointer { p in
+                var abl = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(mNumberChannels: 1, mDataByteSize: 480 * 4,
+                                                                                     mData: UnsafeMutableRawPointer(p.baseAddress!)))
+                c.captureSinkForTests.write(&abl, frames: 480)
+            }
+            c.pump(now: now)
+            out += try c.renderManual(480)
+            now += 10
+        }
+        #expect(out.count == 150 * 480)
+        let tail = Array(out[(50 * 480)...])
+        #expect(Goertzel.purity(tail, freq: 660, rate: 48_000) > 0.85, "purity \(Goertzel.purity(tail, freq: 660, rate: 48_000))")
+        #expect(rms(tail, 0, tail.count) > 0.1)
+        c.sample()
+        #expect(c.level.open)
+        #expect(c.level.sending)
+        #expect(c.engineReport?.outputRate == 48_000)
+    }
+
+    @Test func recordsTheMixToAWavFile() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("neo-record-\(UUID()).wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var o = AudioController.Options()
+        o.manualRendering = true
+        o.threads = false
+        o.captureEnabled = false
+        o.recordPath = url.path
+        o.testToneHz = 440
+        let c = try AudioController(port: LoopbackVoicePort(), options: o)
+        c.setAutoAudio(false)
+        c.setMode(.ptt)
+        c.pttDown()
+        c.setLocalLoopback(true)
+        try c.start()
+        var now = 0.0
+        c.pump(now: now) // starts the tone clock
+        for _ in 0..<100 {
+            now += 10
+            c.pump(now: now)
+            _ = try c.renderManual(480)
+        }
+        c.pump(now: now)
+        c.stop()
+        let (rate, samples) = try WAVWriter.read(url)
+        #expect(rate == 48_000)
+        #expect(samples.count == 100 * 480)
+        let tail = Array(samples[(40 * 480)...])
+        #expect(Goertzel.purity(tail, freq: 440, rate: 48_000) > 0.85)
+    }
+
+    /// The real TX and decode threads against an offline-rendered mixer
+    /// pulled at about real-time pace (exercises the cross-thread paths
+    /// under the Thread Sanitizer).
+    @Test func workerThreadsLoopATone() async throws {
+        var o = AudioController.Options()
+        o.manualRendering = true
+        o.captureEnabled = false
+        o.testToneHz = 440
+        let c = try AudioController(port: LoopbackVoicePort(), options: o)
+        c.setAutoAudio(false)
+        c.setMode(.ptt)
+        c.pttDown()
+        c.setLocalLoopback(true)
+        var edges: [TalkingTracker.Edge] = []
+        c.onTalkingEdge = { edges.append($0) }
+        try c.start()
+        var out: [Float] = []
+        let start = ContinuousClock.now
+        // 1.5 s of audio, pulled no faster than real time (a loaded machine,
+        // e.g. under TSan, takes longer).
+        while out.count < 150 * 480 && ContinuousClock.now - start < .seconds(20) {
+            try await Task.sleep(for: .milliseconds(10))
+            // Pull what 10 ms of real time is worth.
+            out += try c.renderManual(480)
+            c.sample()
+        }
+        c.setDeafened(true)
+        try await Task.sleep(for: .milliseconds(50))
+        let deaf = try c.renderManual(480)
+        c.stop()
+        let tail = Array(out.suffix(out.count / 2))
+        let purity = Goertzel.windowedPurity(tail, freq: 440, rate: 48_000)
+        #expect(purity > 0.8, "purity \(purity) rms \(rms(tail, 0, tail.count))")
+        #expect(deaf.allSatisfy { $0 == 0 })
+        #expect(edges.first?.on == true) // the loopback session lit up
+        #expect(c.stats().framesSent > 40)
+    }
+
+    @Test func optionsFromTheEnvironment() {
+        let o = AudioController.Options.fromEnvironment(["NEO_TEST_TONE_HZ": "440", "NEO_TEST_RECORD": "/tmp/x.wav"])
+        #expect(o.testToneHz == 440)
+        #expect(o.recordPath == "/tmp/x.wav")
+        #expect(AudioController.Options.fromEnvironment([:]).testToneHz == nil)
+    }
+
+    @Test func listsDevicesWithoutOpeningThem() {
+        // HAL enumeration needs no permission; a headless CI Mac may have none.
+        for d in AudioDevices.all() {
+            #expect(!d.uid.isEmpty)
+            #expect(d.hasInput || d.hasOutput)
+        }
+    }
+}
+
+@MainActor
+@Suite("Audio engine (devices)", .enabled(if: deviceTests, "NEO_DEVICE_TESTS=1, in the Tart VM only"), .serialized)
+struct EngineDeviceTests {
+    /// The tone through TX, local loopback and the real VPIO engine, recorded
+    /// from the mixer and checked with Goertzel.
+    func loopTone(echoCancellation: Bool, outputUID: String? = nil, seconds: Double = 3) async throws
+        -> (report: EngineReport?, purity: Double, rms: Double) {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("neo-device-\(UUID()).wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var o = AudioController.Options()
+        o.testToneHz = 440
+        o.recordPath = url.path
+        let c = try AudioController(port: LoopbackVoicePort(), options: o)
+        c.setAutoAudio(false)
+        c.setMode(.ptt)
+        c.pttDown()
+        c.setLocalLoopback(true)
+        c.setEchoCancellation(echoCancellation)
+        c.setOutputDevice(uid: outputUID)
+        try c.start()
+        try await Task.sleep(for: .seconds(seconds))
+        let report = c.engineReport
+        let stats = c.stats()
+        c.stop()
+        let (rate, samples) = try WAVWriter.read(url)
+        let tail = Array(samples.suffix(rate))
+        let purity = Goertzel.windowedPurity(tail, freq: 440, rate: Double(rate))
+        print("SPIKE ec=\(echoCancellation) out=\(outputUID ?? "default") report: \(report.map { "\($0)" } ?? "nil") "
+            + "recorded \(samples.count) @\(rate) purity \(purity) rms \(rms(tail, 0, tail.count)) sent \(stats.framesSent) "
+            + "overruns \(stats.captureOverruns)")
+        return (report, purity, rms(tail, 0, tail.count))
+    }
+
+    @Test func voiceProcessingEngineRunsAndLoopsATone() async throws {
+        let r = try await loopTone(echoCancellation: true)
+        #expect(r.report?.voiceProcessing == true)
+        #expect(r.report?.duckingMinimum == true)
+        #expect(r.purity > 0.8)
+        #expect(r.rms > 0.1)
+    }
+
+    @Test func plainHalEngineLoopsATone() async throws {
+        let r = try await loopTone(echoCancellation: false)
+        #expect(r.report?.voiceProcessing == false)
+        #expect(r.purity > 0.8)
+    }
+
+    /// Choosing an output device by UID with VPIO on (the VM has one real
+    /// device, so it is chosen explicitly).
+    @Test func voiceProcessingWithAChosenOutputDevice() async throws {
+        let def = try #require(AudioDevices.defaultOutput().flatMap(AudioDevices.device))
+        let r = try await loopTone(echoCancellation: true, outputUID: def.uid)
+        #expect(r.report?.outputDevice == def.id)
+        #expect(r.report?.notes.isEmpty == true, "\(r.report?.notes ?? [])")
+        #expect(r.purity > 0.8)
+    }
+
+    /// VPIO quirk: it refuses an aggregate device as its output
+    /// (kAudioOutputUnitProperty_CurrentDevice -> -10851, raw AUHAL too); the
+    /// engine notes it and runs on the default device. The plain HAL path
+    /// takes the aggregate.
+    @Test func anAggregateOutputWorksWithoutVoiceProcessingOnly() async throws {
+        let def = try #require(AudioDevices.defaultOutput().flatMap(AudioDevices.device))
+        let agg = try AggregateDevice(name: "Neo spike output", over: def.uid)
+        defer { agg.destroy() }
+        try await Task.sleep(for: .milliseconds(500))
+        print("SPIKE devices: \(AudioDevices.all().map { "\($0.id) \($0.name) in\($0.inputChannels) out\($0.outputChannels)" })")
+        let vp = try await loopTone(echoCancellation: true, outputUID: agg.uid)
+        #expect(vp.report?.voiceProcessing == true)
+        #expect(vp.report?.outputDevice != agg.id)
+        #expect(vp.report?.notes.isEmpty == false)
+        #expect(vp.purity > 0.8)
+        let hal = try await loopTone(echoCancellation: false, outputUID: agg.uid)
+        #expect(hal.report?.outputDevice == agg.id)
+        #expect(hal.purity > 0.8)
+    }
+}
+
+/// A private aggregate device (a second output for the device-choice spike).
+final class AggregateDevice {
+    let uid: String
+    let id: AudioDeviceID
+
+    init(name: String, over sub: String) throws {
+        uid = "org.thenets.neo.spike.\(UUID().uuidString)"
+        let desc: [String: Any] = [
+            kAudioAggregateDeviceUIDKey: uid,
+            kAudioAggregateDeviceNameKey: name,
+            kAudioAggregateDeviceIsPrivateKey: 1,
+            kAudioAggregateDeviceMainSubDeviceKey: sub,
+            kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: sub]],
+        ]
+        var id = AudioDeviceID(0)
+        let st = AudioHardwareCreateAggregateDevice(desc as CFDictionary, &id)
+        guard st == noErr else { throw AudioEngineError.device("aggregate", st) }
+        self.id = id
+    }
+
+    func destroy() { AudioHardwareDestroyAggregateDevice(id) }
+}
