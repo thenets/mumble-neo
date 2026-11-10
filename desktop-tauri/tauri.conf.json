@@ -18,6 +18,13 @@
       "csp": null
     }
   },
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": ["mumble-neo"]
+      }
+    }
+  },
   "bundle": {
     "active": true,
     "targets": [
