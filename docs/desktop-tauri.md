@@ -1,0 +1,132 @@
+# The desktop app, Tauri
+
+`desktop-tauri/` is a second desktop app: the same thin shell as the Electron
+app in `desktop/` ([the desktop app](desktop.md)), built with
+[Tauri 2](https://tauri.app). It carries no copy of the web client either. It
+asks which server to use, then loads `https://<server>/` in its window, so the
+UI is the one that server serves and updates.
+
+It is macOS first. The code is written to port to Linux (WebKitGTK) and
+Windows (WebView2) later, and CI already builds it on Linux.
+
+## Why a second one
+
+The model stays the same; what changes is the engine underneath. Electron
+ships a whole Chromium with every copy of the app. Tauri uses the web view
+the system already has (WKWebView on macOS) and a small Rust program around
+it. The macOS bundle is about 4 MB (`Mumble Neo.app` 3.9 MB, the dmg 3 MB),
+where the Electron app, with Chromium inside, is well over 200 MB, and it
+starts faster and uses less memory.
+
+What that costs: the page runs in Safari's engine, not Chromium's, so what
+the web client can do in the app is what it can do in Safari (WebTransport,
+Opus encoding, screen sharing all depend on the macOS version). Until that is
+settled for every feature, the Electron app stays the one to install.
+
+## Status
+
+| Feature | Status |
+|---|---|
+| Server picker (desktop/'s page), recent servers, Forget | done |
+| Opening a server: `MUMBLE_NEO_DESKTOP_SERVER`, the last server on launch | done |
+| Settings file (same shape as the Electron app's) | done |
+| `make desktop-tauri`, `-run`, `-dist` (ad-hoc signed `.app` and `.dmg`), `-test` | done |
+| Smoke suite (test mode, picker, opening a server, clean quit) | done |
+| Linux build in CI (cargo test + build) | done |
+| Trust on first use for a self-signed certificate (walls.rs) | in progress |
+| Navigation walls, permissions only for the chosen origin (walls.rs) | in progress |
+| `window.neoDesktop`: push-to-talk, badge, tray, Switch server (bridge.rs) | in progress |
+| App menu, one instance, `mumble-neo://` links (bridge.rs) | in progress |
+| Smoke suite: the server's page loads and joins (needs trust on first use) | not yet |
+| Screen-share picker | not yet |
+| Window size and position remembered | not yet |
+| Linux and Windows packages, release workflow | not yet |
+| Notarised (Developer ID) macOS build | not yet |
+
+## Building and running
+
+Requirements: Rust (install it with [rustup](https://rustup.rs); `make` finds
+cargo on PATH or in `~/.cargo/bin`), Node 24 and npm (for the picker page and
+the Tauri CLI), Xcode's command-line tools on macOS. On Linux, the WebKitGTK
+4.1 dev packages:
+
+```sh
+sudo apt-get install libwebkit2gtk-4.1-dev libsoup-3.0-dev librsvg2-dev \
+  libayatana-appindicator3-dev libssl-dev build-essential pkg-config
+```
+
+```sh
+make desktop-tauri                                # the picker page, then a debug build (target/debug)
+make desktop-tauri-run DESKTOP_SERVER=host:port   # run it on that server (empty: the picker or the last one)
+make desktop-tauri-dist                           # macOS: Mumble Neo.app and the .dmg, in desktop-tauri/target/release/bundle/
+make desktop-tauri-test                           # cargo test, then the smoke suite (make server first)
+```
+
+The picker page is `desktop/`'s own (`desktop/static/picker.html` and
+`src/picker.ts`). `make desktop` builds it into `desktop/out/static`, which is
+the Tauri app's `frontendDist`; every target above runs it first.
+
+`desktop-tauri-dist` runs the Tauri CLI (`@tauri-apps/cli`, pinned in the
+Makefile as `TAURI_CLI`) with a release build. `DESKTOP_TAURI_TARGETS` is
+passed to it, e.g. `--bundles app` or `--target universal-apple-darwin`. The
+bundle is signed ad hoc (`signingIdentity: "-"` in `tauri.conf.json`, no
+hardened runtime, as the Electron build), which Apple silicon needs to run it
+at all; it is not notarised, so Gatekeeper warns on first open as it does for
+the Electron app ([installing on macOS](desktop.md#macos)).
+
+## Where data lives
+
+The app's settings are one file, `mumble-neo-desktop.json`, with the same
+shape as the Electron app's (remembered servers, the last one, pinned
+certificate fingerprints), in the app's config directory:
+
+| System | Directory |
+|---|---|
+| macOS | `~/Library/Application Support/org.thenets.mumbleneo.tauri` |
+| Linux | `~/.config/org.thenets.mumbleneo.tauri` |
+| Windows | `%APPDATA%\org.thenets.mumbleneo.tauri` |
+
+The web view's own storage (each server's identity key and the web client's
+settings, per origin) is kept by the system web view, not in that file: on
+macOS under `~/Library/WebKit/` and `~/Library/Caches/` in a directory named
+after the app. It is separate from the Electron app's, so each app has its own
+identity keys.
+
+## The smoke suite and test mode
+
+`make desktop-tauri-test` runs `cargo test` (addresses, the settings file),
+then `desktop-tauri/test/smoke.mjs` against a server that
+`web/integration/run.sh` starts on a free port (`DESKTOP_TAURI_TEST_PORT` pins
+one). Playwright cannot drive WKWebView, so the app has a test mode
+(`src/testmode.rs`), on only when `MUMBLE_NEO_DESKTOP_TEST_RECORD` names a
+file:
+
+- the app appends what happens to that file as JSON lines: page loads, the
+  picker shown, servers opened, title changes;
+- a test-only init script reports the page's state (location, title, the join
+  form, `window.neoDesktop`) through `document.title`, the one channel a
+  server's page has back to the app (its CSP and Tauri's IPC refuse the rest);
+- `MUMBLE_NEO_DESKTOP_USER_DATA` replaces the settings directory, so each run
+  starts as a first launch;
+- `quit` on stdin (or stdin closing) quits the app cleanly.
+
+It checks that the picker shows with no server, that
+`MUMBLE_NEO_DESKTOP_SERVER` opens the server and remembers it, that a relaunch
+goes straight to it, and that every quit exits 0. Until trust on first use
+lands, WKWebView refuses the test server's self-signed certificate, so the two
+checks on the loaded page print `TODO` instead of failing
+(`DESKTOP_TAURI_STRICT=1` makes them fail). `DESKTOP_TAURI_APP` runs it
+against a bundled build instead of the debug one.
+
+The gate runs it as `desktop-tauri`, and `scripts/affected.mjs` selects it for
+changes under `desktop-tauri/` and to the picker page in `desktop/`. On a host
+without cargo (or, on Linux, without WebKitGTK or a display) the gate prints
+`desktop-tauri: SKIPPED: <why>` and passes (`desktop-tauri/scripts/toolchain.sh`).
+
+## CI
+
+`.forgejo/workflows/desktop-tauri.yaml` runs on changes to `desktop-tauri/`
+and the picker page: in the Playwright image on the `docker` runner it
+installs the WebKitGTK dev packages and Rust, then runs `make desktop-tauri`
+and `cargo test`. It packages nothing (a `.app` needs a macOS runner) and
+does not run the smoke suite yet.

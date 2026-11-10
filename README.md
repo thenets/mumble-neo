@@ -186,6 +186,8 @@ make desktop-dist                                   # installers for this system
 [docs/desktop.md](docs/desktop.md) covers installing (Gatekeeper and
 SmartScreen warnings), certificates and resetting a pin, push-to-talk
 permissions, where data lives, building and releasing.
+`desktop-tauri/` is the same shell in Tauri (macOS first, a 4 MB app; in
+progress): [docs/desktop-tauri.md](docs/desktop-tauri.md).
 
 ## Android app
 
@@ -234,6 +236,7 @@ signing and releasing.
 | `make e2e-all` | every browser suite above except `e2e-speaker`, each against a fresh server, `E2E_JOBS` (6) at a time (`E2E_JOBS=1`: one by one) |
 | `make gate` | the whole gate at once: build once, then `go vet` + Go unit tests, vitest, every lab page and every browser suite, `JOBS` (6) at a time; prefixed live output, a log per suite in `.gate/logs/latest/`, a pass/fail + duration table, non-zero on any failure (`SUITES="e2e go theme-ui"` narrows it; `scripts/gate.sh --list`) |
 | `make desktop-test` | the desktop app (Electron, under xvfb) against a real server: smoke test |
+| `make desktop-tauri-test` | the Tauri desktop app: `cargo test`, then its smoke test against a real server (the gate skips it without Rust) |
 | `make android-test` | the Android app's JVM unit tests: certificate pins, addresses and deep links, origin checks, the bridge's arguments, the notification and its reconnect grace (needs `make android-sdk`; the gate skips it without the SDK) |
 | `make audio-lab` / `dialogs-lab` | headless checks of the audio lab page (the voice pipeline looped back over a simulated network) and the dialogs lab page |
 
@@ -283,6 +286,7 @@ web/                          the web client (Vite, React, TypeScript)
   src/state/ src/components/  UI state and React components
   integration/                browser end-to-end suites
 desktop/                      the desktop app (Electron shell around the server's page; electron-builder)
+desktop-tauri/                the same shell in Tauri 2 (Rust, the system web view; macOS first)
 design/                       design system and prototypes
 docs/                         deployment, configuration, protocol, CI, the desktop app
 scripts/dev-restart.sh        what make dev runs

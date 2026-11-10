@@ -143,6 +143,13 @@ label `macos` and the host executor, with node, npm, git and make installed; the
 set `DESKTOP_MACOS_RUNNER` to `true` under **Settings → Actions →
 Variables**.
 
+**`desktop-tauri.yaml`** checks the Tauri app ([desktop-tauri.md](desktop-tauri.md))
+on pull requests and pushes to `main` that touch `desktop-tauri/` or the picker
+page it takes from `desktop/`: in the Playwright image it installs the
+WebKitGTK 4.1 dev packages and Rust (rustup), then runs `make desktop-tauri`
+(the picker page and a debug build) and `cargo test`. It packages nothing and
+runs no smoke test yet.
+
 ## One-time setup
 
 ### 1. A Harbor robot account

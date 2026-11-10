@@ -27,6 +27,9 @@ What it adds to the web page:
   thumbnails, where a browser would show its own dialog.
 - **Switch server** in the app and tray menus, back to the server picker.
 
+A second build of the same shell in Tauri, much smaller and macOS first, is in
+progress in `desktop-tauri/` ([desktop-tauri.md](desktop-tauri.md)).
+
 ## Installing
 
 The installers are attached to each release on
