@@ -1,0 +1,385 @@
+// The app's observable state and the actions the UI takes: the binding
+// between an Engine and the views (the web's state/app.ts, state/engine.ts,
+// state/ui.ts and the parts of App.tsx that wire the engine). Server state
+// goes through the pure Reducer; talking, the level, stats and the mic sit in
+// their own properties so a talking edge or a level tick does not re-render
+// the roster.
+
+import Foundation
+import Observation
+
+/// Where the composer sends. `channel` follows the channel you are in.
+public enum ChatTarget: Equatable, Hashable, Sendable {
+    case channel
+    case tree
+    case user(SessionID)
+}
+
+public struct Toast: Equatable, Sendable, Identifiable {
+    public enum Kind: Sendable { case info, error }
+    public var id: Int
+    public var message: String
+    public var kind: Kind
+}
+
+@MainActor
+@Observable
+public final class AppModel {
+    public private(set) var state = AppState()
+    public private(set) var talking = TalkingState()
+    public private(set) var level: LevelEvent?
+    public private(set) var stats: EngineStats?
+    public private(set) var mic: MicStatus = .off
+    public private(set) var toasts: [Toast] = []
+    public private(set) var identity: IdentityInfo?
+    /// The address of the session (or the attempt in progress).
+    public private(set) var address = ""
+    /// TOFU: an untrusted certificate the user has to decide on.
+    public private(set) var untrusted: UntrustedCert?
+    public private(set) var dialogs = DialogState()
+
+    public var chatTarget: ChatTarget = .channel
+    /// The user picked in the member list or the sidebar.
+    public var selectedUser: SessionID?
+    /// VoiceTarget id chosen in the Whisper menu (0: your channel).
+    public var whisperTarget: UInt32 = 0 {
+        didSet { engine.setTransmit(TransmitState(target: whisperTarget)) }
+    }
+    public var showMembers = true
+
+    public let settings: SettingsStore
+    public let recents: RecentServers
+    @ObservationIgnored public let engine: Engine
+    @ObservationIgnored public let passwords: PasswordStoring
+    @ObservationIgnored public let trust: TrustStoring
+    @ObservationIgnored private var subscription: EngineSubscription?
+    @ObservationIgnored private var pendingQueries: [ChannelID: Int] = [:]
+    @ObservationIgnored private var lastOptions: ConnectOptions?
+    @ObservationIgnored private var toastSeq = 0
+    @ObservationIgnored private let localVolumeStorage: BlobStorage
+    /// Local volume and mute by identity fingerprint (web settings/localVolumes.ts).
+    public private(set) var localVolumes: [String: LocalUserSettings] = [:]
+
+    public init(
+        engine: Engine, settings: SettingsStore, recents: RecentServers, storage: BlobStorage,
+        passwords: PasswordStoring = MemoryPasswords(), trust: TrustStoring = MemoryTrust()
+    ) {
+        self.engine = engine
+        self.settings = settings
+        self.recents = recents
+        self.passwords = passwords
+        self.trust = trust
+        self.localVolumeStorage = storage
+        localVolumes = Self.decodeVolumes(storage.data(forKey: Self.volumesKey))
+        state.status = engine.status
+        subscription = engine.subscribe { [weak self] e in self?.handle(e) }
+        applyAudioSettings()
+        Task { [weak self] in
+            let id = await engine.identity()
+            self?.identity = id
+        }
+    }
+
+    // MARK: - derived
+
+    public var selfUser: User? { state.selfUser }
+    public var tree: Tree { Tree.build(state.channels, state.users) }
+    public var dialog: DialogRoute? {
+        get { dialogs.current }
+        set {
+            if let newValue { dialogs.open(newValue) } else { dialogs.close() }
+        }
+    }
+
+    /// Whether you are heard right now (gate open, not muted).
+    public var selfTalking: Bool {
+        guard let me = selfUser, !me.selfMute, !me.mute, !me.suppress else { return false }
+        return level?.open == true
+    }
+
+    public func can(_ channel: ChannelID, _ perm: UInt32) -> Bool { Reducer.can(state, channel, perm) }
+
+    /// The users in a channel, members order (yourself last).
+    public func members(of channel: ChannelID) -> [User] {
+        state.users.values.filter { $0.channel == channel }.sorted(by: Tree.memberOrder(selfSession: state.session))
+    }
+
+    /// The chat lines the transcript shows for the current target.
+    public var visibleChat: [ChatLine] {
+        switch chatTarget {
+        case .channel, .tree:
+            return state.chat.filter { $0.scope != .direct }
+        case .user(let s):
+            return state.chat.filter { $0.scope == .direct && $0.targetId == s }
+        }
+    }
+
+    // MARK: - connection
+
+    /// Join a server (the join form's submit).
+    public func join(_ options: ConnectOptions) {
+        var o = options
+        if o.pinnedCert == nil { o.pinnedCert = trust.pinned(o.address) }
+        if o.tokens.isEmpty { o.tokens = settings.settings.tokens(for: o.address) }
+        lastOptions = o
+        address = o.address
+        untrusted = nil
+        dispatch(.connecting)
+        if settings.settings.rememberPassword { passwords.setPassword(o.password, for: o.address) }
+        settings.update { s in
+            s.displayName = o.name
+            s.defaultAddress = o.address
+        }
+        engine.connect(o)
+    }
+
+    /// Disconnect (or cancel a join in progress) and stay on the join window.
+    public func disconnect() {
+        lastOptions = nil
+        engine.disconnect()
+    }
+
+    public func retryNow() { engine.retryNow() }
+
+    /// TOFU: trust the certificate the attempt stopped on, and join again.
+    public func trustCertificate() {
+        guard let u = untrusted, var o = lastOptions else { return }
+        trust.pin(u.fingerprint, for: u.address)
+        untrusted = nil
+        o.pinnedCert = u.fingerprint
+        join(o)
+    }
+
+    public func declineCertificate() { untrusted = nil }
+
+    // MARK: - events
+
+    private func dispatch(_ a: AppAction) {
+        let wasSynced = state.synced
+        Reducer.apply(&state, a)
+        if !state.synced && wasSynced {
+            talking.clear()
+            chatTarget = .channel
+            selectedUser = nil
+        }
+        dialogs.prune(state)
+    }
+
+    func handle(_ e: EngineEvent) {
+        switch e {
+        case .status(let s):
+            if case .reconnecting = s { talking.clear() }
+            if case .idle = s {
+                level = nil
+                stats = nil
+            }
+            dispatch(.status(s))
+        case .server(let ev):
+            let firstSync: Bool
+            if case .sync = ev { firstSync = !state.synced } else { firstSync = false }
+            dispatch(.event(ev))
+            switch ev {
+            case .sync:
+                pendingQueries = [:]
+                if firstSync, let me = selfUser { recents.note(address: address, name: me.name, at: Reducer.now()) }
+                applyLocalVolumes()
+            case .permission(_, _, let flush) where flush:
+                refreshPermissions()
+            case .userState(let d, _, _) where d.fingerprint != nil || d.name != nil:
+                applyLocalVolumes()
+            case .userRemoved(let s, _, _, _, _):
+                talking.set(s, talking: false)
+                if case .user(s) = chatTarget { chatTarget = .channel }
+                if selectedUser == s { selectedUser = nil }
+            default: break
+            }
+        case let .talking(session, on, ctx):
+            talking.set(session, talking: on, context: ctx)
+        case .level(let l):
+            level = l
+        case .stats(let s):
+            stats = s
+        case let .restoreFailed(what, error):
+            toast("\(what) failed: \(error.message)", .error)
+        case .mic(let m):
+            mic = m
+        case .untrustedCert(let u):
+            untrusted = u
+        }
+    }
+
+    // MARK: - requests
+
+    /// engine.send, with a failure shown as an error toast.
+    @discardableResult
+    public func run(_ cmd: ClientCommand, what: String? = nil) async -> CommandResult {
+        let r = await engine.send(cmd)
+        if case .failure(let e) = r { toast(Self.describe(e, what: what), .error) }
+        return r
+    }
+
+    /// The toast text for a failed request.
+    nonisolated public static func describe(_ e: CommandError, what: String?) -> String {
+        let prefix = what.map { "\($0): " } ?? ""
+        switch e.code {
+        case .permissionDenied: return prefix + "You don't have permission to do that."
+        case .disconnected: return prefix + "Not connected."
+        default: return prefix + (e.message.isEmpty ? e.code.rawValue : e.message)
+        }
+    }
+
+    public func toast(_ message: String, _ kind: Toast.Kind = .info) {
+        toastSeq += 1
+        let t = Toast(id: toastSeq, message: message, kind: kind)
+        toasts.append(t)
+        if toasts.count > 4 { toasts.removeFirst(toasts.count - 4) }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(kind == .error ? 6 : 4))
+            self?.dismissToast(t.id)
+        }
+    }
+
+    public func dismissToast(_ id: Int) { toasts.removeAll { $0.id == id } }
+
+    public func openDialog(_ d: DialogRoute) { dialogs.open(d) }
+    public func closeDialog() { dialogs.close() }
+
+    /// Ask for a channel's permissions once (web menus.ts ensurePermissions).
+    /// A reply that crosses a flush was evaluated under the old ACL: it is
+    /// dropped and the channel asked again.
+    public func ensurePermissions(_ channel: ChannelID) {
+        guard case .connected = state.status, !Reducer.permissionKnown(state, channel) else { return }
+        if pendingQueries[channel] == state.permEpoch { return }
+        let epoch = state.permEpoch
+        pendingQueries[channel] = epoch
+        Task { [weak self] in
+            guard let self else { return }
+            let r = await self.engine.send(.permissionQuery(channel: channel))
+            if self.pendingQueries[channel] == epoch { self.pendingQueries[channel] = nil }
+            if self.state.permEpoch != epoch {
+                self.ensurePermissions(channel)
+                return
+            }
+            if case .success(.permission(let ch, let p)) = r { self.dispatch(.permission(channel: ch, permissions: p)) }
+        }
+    }
+
+    /// After a flush: re-ask what the UI always needs (root and your channel).
+    public func refreshPermissions() {
+        ensurePermissions(rootChannel)
+        if let me = selfUser { ensurePermissions(me.channel) }
+    }
+
+    // MARK: - actions
+
+    public func joinChannel(_ channel: ChannelID) {
+        guard let me = selfUser, me.channel != channel else { return }
+        Task { await run(.userState(UserStateChange(channel: channel)), what: "Joining the channel") }
+    }
+
+    public func toggleListening(_ channel: ChannelID) {
+        guard let me = selfUser else { return }
+        let listening = me.listening.contains(channel)
+        Task {
+            await run(.userState(listening ? UserStateChange(listeningRemove: [channel]) : UserStateChange(listeningAdd: [channel])))
+        }
+    }
+
+    public func setSelfMute(_ on: Bool) {
+        // Unmuting while deafened undeafens too (Mumble's rule).
+        let deaf = selfUser?.selfDeaf == true
+        engine.setTransmit(on ? TransmitState(selfMute: true) : TransmitState(selfMute: false, selfDeaf: deaf ? false : nil))
+    }
+
+    public func setSelfDeaf(_ on: Bool) {
+        engine.setTransmit(on ? TransmitState(selfMute: true, selfDeaf: true) : TransmitState(selfMute: false, selfDeaf: false))
+    }
+
+    public func toggleSelfMute() { setSelfMute(!(selfUser?.selfMute ?? false)) }
+    public func toggleSelfDeaf() { setSelfDeaf(!(selfUser?.selfDeaf ?? false)) }
+
+    /// Send a chat line to the current target and show it (the server does not echo it).
+    public func sendChat(_ raw: String) {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, let me = selfUser else { return }
+        let target = chatTarget
+        Task {
+            let cmd: ClientCommand
+            let scope: ChatLine.Scope
+            let targetId: UInt32?
+            switch target {
+            case .channel:
+                cmd = .text(channels: [me.channel], message: text)
+                scope = .channel
+                targetId = me.channel
+            case .tree:
+                cmd = .text(trees: [me.channel], message: text)
+                scope = .tree
+                targetId = me.channel
+            case .user(let s):
+                cmd = .text(sessions: [s], message: text)
+                scope = .direct
+                targetId = s
+            }
+            if case .success = await run(cmd, what: "Sending") {
+                dispatch(.chat(ChatLine(from: me.name, fromSession: me.session, text: text, scope: scope, targetId: targetId, at: Reducer.now())))
+            }
+        }
+    }
+
+    // MARK: - local volume
+
+    nonisolated static let volumesKey = "mumble-neo:local-volumes"
+
+    nonisolated static func decodeVolumes(_ data: Data?) -> [String: LocalUserSettings] {
+        guard let data, case .object(let o)? = JSONValue.parse(data) else { return [:] }
+        var out: [String: LocalUserSettings] = [:]
+        for (fp, v) in o {
+            let volume = min(2, max(0, v["volume"]?.number ?? 1))
+            let muted = v["muted"]?.bool ?? false
+            if volume != 1 || muted { out[fp] = LocalUserSettings(volume: volume, muted: muted) }
+        }
+        return out
+    }
+
+    public func localSettings(for session: SessionID) -> LocalUserSettings {
+        guard let fp = state.users[session]?.fingerprint else { return LocalUserSettings(volume: 1, muted: false) }
+        return localVolumes[fp] ?? LocalUserSettings(volume: 1, muted: false)
+    }
+
+    public func setLocal(_ session: SessionID, volume: Double? = nil, muted: Bool? = nil) {
+        var cur = localSettings(for: session)
+        if let volume { cur.volume = min(2, max(0, volume)) }
+        if let muted { cur.muted = muted }
+        engine.setLocal(session, cur)
+        guard let fp = state.users[session]?.fingerprint else { return }
+        localVolumes[fp] = (cur.volume ?? 1) == 1 && cur.muted != true ? nil : cur
+        let json = JSONValue.object(localVolumes.mapValues { .object(["volume": .number($0.volume ?? 1), "muted": .bool($0.muted ?? false)]) })
+        localVolumeStorage.set(json.serialized(), forKey: Self.volumesKey)
+    }
+
+    private func applyLocalVolumes() {
+        for u in state.users.values {
+            if let fp = u.fingerprint, let v = localVolumes[fp] { engine.setLocal(u.session, v) }
+        }
+    }
+
+    // MARK: - settings -> engine
+
+    /// Push the audio settings into the engine (on start and whenever they change).
+    public func applyAudioSettings() {
+        let s = settings.settings
+        let mode: GateMode =
+            switch s.micMode {
+            case .vad: .vad
+            case .ptt: .ptt
+            case .pttMute: .pttMute
+            }
+        engine.setGate(GateConfig(mode: mode, thresholdDb: s.openThresholdDb, releaseMs: s.releaseAfterMs))
+        engine.setCapture(CaptureConfig(auto: s.audioAuto, gainDb: s.inputGainDb, device: s.inputDeviceId))
+        engine.setDevices(DeviceSettings(
+            inputDeviceId: s.inputDeviceId, outputDeviceId: s.outputDeviceId, autoGain: s.autoGain,
+            echoCancellation: s.echoCancellation, outputVolume: s.outputVolume / 100))
+        engine.setPlayout(PlayoutSettings(minMs: s.jitterMinMs, maxMs: s.jitterMaxMs))
+    }
+}
