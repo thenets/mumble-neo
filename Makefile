@@ -191,6 +191,39 @@ desktop-icons: desktop/node_modules ## Regenerate desktop/build icons from the j
 desktop-test: desktop ## Desktop app smoke suite: the real app (xvfb) against a real server (run `make server` first; DESKTOP_TEST_PORT)
 	$(DESKTOP_XVFB) env $(if $(DESKTOP_TEST_PORT),E2E_PORT=$(DESKTOP_TEST_PORT)) E2E_TARGET=../../desktop/test/smoke.mjs ./web/integration/run.sh
 
+# --- desktop app, Tauri (desktop-tauri/, docs/desktop-tauri.md) ---------------------
+#
+# The same thin shell in Tauri 2 (the system web view instead of a bundled
+# Chromium), macOS first. It reuses desktop/'s picker page (make desktop builds
+# it into desktop/out/static, its frontendDist). Needs Rust (rustup); cargo is
+# looked for on PATH, then in ~/.cargo/bin. On Linux, the WebKitGTK 4.1 dev
+# packages (docs/desktop-tauri.md).
+CARGO ?= cargo
+# The Tauri CLI, pinned (it builds the .app and .dmg; it also runs cargo).
+TAURI_CLI ?= $(NPM) exec --yes -- @tauri-apps/cli@2.12.4
+# rustup's ~/.cargo/bin, for shells that do not have it on PATH.
+CARGO_ENV = env PATH="$$PATH:$(HOME)/.cargo/bin"
+# Passed to `tauri build` as it is, e.g. "--bundles app" or "--target universal-apple-darwin".
+DESKTOP_TAURI_TARGETS ?=
+# The port of the server `make desktop-tauri-test` starts (empty: a free one).
+DESKTOP_TAURI_TEST_PORT ?=
+
+.PHONY: desktop-tauri desktop-tauri-run desktop-tauri-dist desktop-tauri-test
+desktop-tauri: desktop ## Tauri desktop app: the picker page (make desktop), then a debug build in desktop-tauri/target/debug
+	cd desktop-tauri && $(CARGO_ENV) $(CARGO) build --locked
+
+desktop-tauri-run: desktop-tauri ## Run the Tauri desktop app (debug build; DESKTOP_SERVER=host:port opens that server)
+	cd desktop-tauri && MUMBLE_NEO_DESKTOP_SERVER=$(DESKTOP_SERVER) ./target/debug/mumble-neo-desktop
+
+desktop-tauri-dist: desktop/node_modules ## Package the Tauri desktop app: macOS .app and .dmg, ad-hoc signed, in desktop-tauri/target/release/bundle
+	cd desktop-tauri && $(CARGO_ENV) $(TAURI_CLI) build --ci $(DESKTOP_TAURI_TARGETS)
+	@find desktop-tauri/target -path '*/release/bundle/*' -maxdepth 6 \( -name '*.app' -o -name '*.dmg' -o -name '*.deb' -o -name '*.AppImage' \) -prune \
+		-exec du -sh {} + 2>/dev/null || true
+
+desktop-tauri-test: desktop-tauri ## Tauri desktop app: cargo test, then its smoke suite against a real server (run `make server` first; DESKTOP_TAURI_TEST_PORT)
+	cd desktop-tauri && $(CARGO_ENV) $(CARGO) test --locked
+	$(DESKTOP_XVFB) env $(if $(DESKTOP_TAURI_TEST_PORT),E2E_PORT=$(DESKTOP_TAURI_TEST_PORT)) E2E_TARGET=../../desktop-tauri/test/smoke.mjs ./web/integration/run.sh
+
 # --- Android app (android/, docs/android.md) ----------------------------------------
 #
 # A native WebView shell that opens a server's own web client, like the
