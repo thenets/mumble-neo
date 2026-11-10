@@ -213,13 +213,17 @@ fn main() {
 
             let handle = app.handle().clone();
             let navigation = handle.clone();
-            WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App(PICKER_PAGE.into()))
+            let builder = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App(PICKER_PAGE.into()))
                 .title("Mumble Neo")
                 .inner_size(1200.0, 800.0)
                 .min_inner_size(400.0, 500.0)
                 .initialization_script(PICKER_SHIM)
                 .initialization_script(bridge::init_script())
                 .on_new_window(walls::on_new_window) // walls: window.open opens no window
+                // Without a download handler wry cancels every download, so the web
+                // client's saves (<a download>: recordings, files, photos) did nothing
+                // (COMPAT.md). Allow them; wry saves to ~/Downloads, never overwriting.
+                .on_download(|_, _| true)
                 .on_navigation(move |url| {
                     if is_app_url(url) {
                         return true;
@@ -232,11 +236,27 @@ fn main() {
                         .as_deref()
                         .map(address::origin_of);
                     walls::allow_navigation(&navigation, chosen.as_deref(), url)
-                })
-                .build()?;
+                });
+            // DEBUG BUILDS ONLY, for compatibility testing (COMPAT.md): an extra
+            // init script from a file, e.g. one that forwards console output.
+            #[cfg(debug_assertions)]
+            let builder = match std::env::var("MUMBLE_NEO_DESKTOP_DEV_INIT") {
+                Ok(path) => builder.initialization_script(std::fs::read_to_string(path)?),
+                Err(_) => builder,
+            };
+            #[cfg_attr(not(debug_assertions), allow(unused_variables))]
+            let window = builder.build()?;
 
             walls::setup(&handle);
             bridge::setup(&handle);
+
+            // DEBUG BUILDS ONLY: open this URL as is (e.g. http://localhost:port/),
+            // bypassing the picker and the https-only address rules (COMPAT.md).
+            #[cfg(debug_assertions)]
+            if let Ok(url) = std::env::var("MUMBLE_NEO_DESKTOP_DEV_URL") {
+                window.navigate(Url::parse(&url)?)?;
+                return Ok(());
+            }
 
             // MUMBLE_NEO_DESKTOP_SERVER, then a mumble-neo:// link, then the last server.
             let args: Vec<String> = std::env::args().collect();

@@ -14,7 +14,10 @@
 //
 // Output device: AudioContext.setSinkId where it exists (Chromium); otherwise
 // master is routed into a MediaStreamAudioDestinationNode played by a hidden
-// <audio> element, whose setSinkId picks the device (Firefox).
+// <audio> element, whose setSinkId picks the device (Firefox, Safari and
+// WKWebView). WebKit allows that setSinkId only inside a user gesture, so a
+// device restored without one (joining by itself on load) is applied on the
+// next click or key, and the element plays on the default device meanwhile.
 //
 // Create the graph from a user gesture (click/keypress): browsers start an
 // AudioContext created outside one suspended.
@@ -82,6 +85,10 @@ export function shareKey(session: number): `share:${number}` {
   return `share:${session}`
 }
 
+function isNotAllowed(e: unknown): boolean {
+  return typeof e === 'object' && e !== null && (e as { name?: unknown }).name === 'NotAllowedError'
+}
+
 type SinkContext = AudioContext & { setSinkId?: (id: string | { type: 'none' }) => Promise<void> }
 
 export class AudioGraph {
@@ -95,6 +102,8 @@ export class AudioGraph {
   private positional: boolean
   private priority = new Set<number>()
   private fallback: { dest: MediaStreamAudioDestinationNode; audio: HTMLAudioElement } | null = null
+  /** Removes the listeners of a setSinkId waiting for a gesture (WebKit). */
+  private sinkRetry: (() => void) | null = null
   /** The mixed output as a MediaStream, while something records it. */
   private tap: MediaStreamAudioDestinationNode | null = null
   /** Per-session generation: bumped by removeSpeaker so an addSpeaker still loading gives up. */
@@ -391,13 +400,41 @@ export class AudioGraph {
       this.fallback = { dest, audio }
     }
     const audio = this.fallback.audio
-    if (typeof audio.setSinkId === 'function') await audio.setSinkId(sinkId)
-    await audio.play().catch(() => {})
+    this.cancelSinkRetry()
+    try {
+      if (typeof audio.setSinkId === 'function') await audio.setSinkId(sinkId)
+    } catch (e) {
+      if (!isNotAllowed(e) || typeof window === 'undefined') throw e
+      this.retrySinkOnGesture(audio, sinkId)
+    } finally {
+      await audio.play().catch(() => {})
+    }
+  }
+
+  /** WebKit refused setSinkId outside a gesture: try again on the next click or key. */
+  private retrySinkOnGesture(audio: HTMLAudioElement, sinkId: string): void {
+    const retry = () => {
+      this.cancelSinkRetry()
+      if (this.closed || this.fallback?.audio !== audio) return
+      audio.setSinkId(sinkId).catch((e: unknown) => console.warn('mumble-neo: output device', e))
+    }
+    window.addEventListener('pointerdown', retry, true)
+    window.addEventListener('keydown', retry, true)
+    this.sinkRetry = () => {
+      window.removeEventListener('pointerdown', retry, true)
+      window.removeEventListener('keydown', retry, true)
+    }
+  }
+
+  private cancelSinkRetry(): void {
+    this.sinkRetry?.()
+    this.sinkRetry = null
   }
 
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
+    this.cancelSinkRetry()
     this.stopCapture()
     this.stopShareCapture()
     this.closeOutputStream()
