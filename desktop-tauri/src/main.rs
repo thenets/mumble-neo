@@ -8,6 +8,8 @@
 //!   - store.rs    the app's settings file, as desktop/src/store.ts
 //!   - bridge.rs   window.neoDesktop: push-to-talk, badge, tray, Switch server
 //!   - walls.rs    certificate trust on first use, navigation and permissions
+//!   - toolbar.rs  window.neoNativeChrome: the command bar as a native macOS toolbar
+//!   - dev.rs      debug builds: MUMBLE_NEO_DESKTOP_DEV_URL, a local server as the chosen one
 //!
 //! The picker is desktop/ own page (desktop/out/static/picker.html), served from the
 //! app; an init script gives it window.neoPicker, which maps onto the commands here.
@@ -16,14 +18,18 @@
 
 mod address;
 mod bridge;
+mod dev; // toolbar: debug-only helpers
 mod menu; // bridge
 mod ptt; // bridge
 mod store;
+mod testmode; // test mode: the smoke suite's record (MUMBLE_NEO_DESKTOP_TEST_RECORD)
+mod toolbar; // toolbar: window.neoNativeChrome
+#[cfg(target_os = "macos")]
+mod toolbar_macos; // toolbar
 mod tray; // bridge
 mod trust; // walls
 #[cfg(target_os = "macos")]
 mod trust_macos; // walls
-mod testmode; // test mode: the smoke suite's record (MUMBLE_NEO_DESKTOP_TEST_RECORD)
 mod walls;
 
 use std::sync::Mutex;
@@ -207,6 +213,8 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(bridge::second_instance))
         .plugin(tauri_plugin_deep_link::init())
         .plugin(bridge::plugin())
+        // window.neoNativeChrome (toolbar.rs): self-contained, its own commands and init script.
+        .plugin(toolbar::init())
         .invoke_handler(tauri::generate_handler![picker_state, picker_open, picker_forget])
         .setup(|app| {
             // Test mode: MUMBLE_NEO_DESKTOP_USER_DATA may replace the settings directory (testmode.rs).
@@ -259,20 +267,15 @@ fn main() {
                 Ok(path) => builder.initialization_script(std::fs::read_to_string(path)?),
                 Err(_) => builder,
             };
-            #[cfg_attr(not(debug_assertions), allow(unused_variables))]
-            let window = builder.build()?;
+            builder.build()?;
 
             walls::setup(&handle);
             bridge::setup(&handle);
 
-            // DEBUG BUILDS ONLY: open this URL as is (e.g. http://localhost:port/),
-            // bypassing the picker and the https-only address rules (COMPAT.md).
-            #[cfg(debug_assertions)]
-            if let Ok(url) = std::env::var("MUMBLE_NEO_DESKTOP_DEV_URL") {
-                window.navigate(Url::parse(&url)?)?;
+            // Debug builds: a local dev server as the chosen one (dev.rs).
+            if dev::open(&handle) {
                 return Ok(());
             }
-
             // MUMBLE_NEO_DESKTOP_SERVER, then a mumble-neo:// link, then the last server.
             let args: Vec<String> = std::env::args().collect();
             let start = std::env::var("MUMBLE_NEO_DESKTOP_SERVER")

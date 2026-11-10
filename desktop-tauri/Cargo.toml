@@ -31,9 +31,12 @@ base64 = "0.22"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # trust_macos.rs: the WKWebView delegate methods wry does not implement.
-objc2 = "0.6"
-block2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSURLAuthenticationChallenge", "NSURLProtectionSpace", "NSURLCredential", "NSString"] }
+# toolbar_macos.rs: the native toolbar and sidebar material.
+# The versions Tauri already uses.
+block2 = "0.6.2"
+objc2 = "0.6.5"
+objc2-app-kit = "0.3.2"
+objc2-foundation = { version = "0.3.2", features = ["NSURLAuthenticationChallenge", "NSURLProtectionSpace", "NSURLCredential", "NSString"] }
 objc2-web-kit = { version = "0.3", features = ["WKSecurityOrigin", "WKFrameInfo", "WKUIDelegate", "WKWebView"] }
 
 [profile.release]

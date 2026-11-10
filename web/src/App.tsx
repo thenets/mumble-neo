@@ -20,7 +20,10 @@
 //
 // In the desktop app (desktop/bridge.ts) App also keeps its status, badge and
 // global push-to-talk key up to date (desktop/controller.ts), and the hotkey
-// controller takes that key's presses like the in-page one.
+// controller takes that key's presses like the in-page one. Where the app
+// draws native window chrome (desktop/nativeChrome.ts: the Tauri app on
+// macOS), the command bar moves into its toolbar (NativeToolbar) and the
+// conversation window stays maximized, with nothing to restore to.
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { probeCompat, type CompatReport } from './compat/probe'
@@ -33,6 +36,8 @@ import { ContextMenu } from './components/ContextMenu'
 import { DialogHost } from './components/DialogHost'
 import { diagnosticsLine } from './components/diagnostics'
 import { CommandBar } from './components/CommandBar'
+import { NativeToolbar, useNativeChrome } from './components/NativeToolbar'
+import type { RailControl } from './components/nativeToolbarModel'
 import { Glyph } from './components/convIcons'
 import { Pane, useDrawerFocus, useEscape, useFold, useNarrow } from './components/Drawer'
 import { FileDropOverlay } from './components/FileDrop'
@@ -310,8 +315,13 @@ function Shell({ listenOnly }: { listenOnly: boolean }) {
   const view = useUi((s) => s.view)
   const [listenOnlyDismissed, setListenOnlyDismissed] = useState(false)
   const phone = useNarrow(PHONE_MAX)
-  const [maximized, setMaximized] = useMaximized()
+  const [storedMaximized, setMaximized] = useMaximized()
+  // Native chrome: the app window is the window; always maximized.
+  const chrome = useNativeChrome()
+  const maximized = chrome !== null || storedMaximized
+  const [rail, setRail] = useState<RailControl | null>(null)
   useHotkeys(engine)
+  const toolbar = chrome ? <NativeToolbar chrome={chrome} rail={view === 'settings' || phone ? null : rail} /> : null
 
   const notices = (
     <>
@@ -329,14 +339,26 @@ function Shell({ listenOnly }: { listenOnly: boolean }) {
   if (view === 'settings') {
     return (
       <>
-        {maximized && !phone ? <Workspace listenOnly={listenOnly} notices={null} maximized setMaximized={setMaximized} inert /> : null}
+        {toolbar}
+        {maximized && !phone ? <Workspace listenOnly={listenOnly} notices={null} maximized setMaximized={setMaximized} native={chrome !== null} inert /> : null}
         <div className="conv-notices is-floating">{notices}</div>
         <SettingsPage />
       </>
     )
   }
-  if (phone) return <PhoneWorkspace notices={notices} diagnostics={<Diagnostics />} />
-  return <Workspace listenOnly={listenOnly} notices={notices} maximized={maximized} setMaximized={setMaximized} />
+  if (phone)
+    return (
+      <>
+        {toolbar}
+        <PhoneWorkspace notices={notices} diagnostics={<Diagnostics />} />
+      </>
+    )
+  return (
+    <>
+      {toolbar}
+      <Workspace listenOnly={listenOnly} notices={notices} maximized={maximized} setMaximized={setMaximized} native={chrome !== null} onRail={setRail} />
+    </>
+  )
 }
 
 function Diagnostics() {
@@ -378,12 +400,18 @@ function Workspace({
   notices,
   maximized,
   setMaximized,
+  native = false,
+  onRail,
   inert = false,
 }: {
   listenOnly: boolean
   notices: ReactNode
   maximized: boolean
   setMaximized: (on: boolean) => void
+  /** The app's native toolbar has the commands (NativeToolbar): no command bar, no maximize or restore. */
+  native?: boolean
+  /** With `native`: the channels toggle, for the toolbar. */
+  onRail?: (rail: RailControl | null) => void
   /** Behind a floating window (Settings): shown but not interactive. */
   inert?: boolean
 }) {
@@ -438,6 +466,15 @@ function Workspace({
   useEscape(railActive || membersActive, closeAll)
   useDrawerFocus(railActive, railRef, railToggle)
   useDrawerFocus(membersActive, membersRef, membersToggle)
+  const toggleRail = useCallback(() => {
+    setRailOpen((v) => !v)
+    setMembersOpen(false)
+  }, [])
+  useEffect(() => {
+    if (!onRail) return
+    onRail({ folded: fold.rail, open: railActive, toggle: toggleRail })
+    return () => onRail(null)
+  }, [onRail, fold.rail, railActive, toggleRail])
   // A drawer left open across a widening would cover the layout that no longer needs it.
   useEffect(() => {
     if (!fold.rail && railOpen) setRailOpen(false)
@@ -451,8 +488,8 @@ function Workspace({
       maximized={maximized}
       inert={inert || undefined}
       aria-hidden={inert || undefined}
-      onMaximize={() => setMaximized(true)}
-      onTitleDoubleClick={() => setMaximized(true)}
+      onMaximize={native ? undefined : () => setMaximized(true)}
+      onTitleDoubleClick={native ? undefined : () => setMaximized(true)}
       className="conv-window"
       clientClassName={`conv${alwaysShowMembers ? ' conv--pinned' : ''}`}
       title={`Mumble Neo — ${title}`}
@@ -471,16 +508,15 @@ function Workspace({
         </nav>
       }
     >
-      <CommandBar
-        railFolded={fold.rail}
-        railOpen={railActive}
-        railToggleRef={railToggle}
-        onRestore={maximized ? () => setMaximized(false) : undefined}
-        onToggleRail={() => {
-          setRailOpen((v) => !v)
-          setMembersOpen(false)
-        }}
-      />
+      {native ? null : (
+        <CommandBar
+          railFolded={fold.rail}
+          railOpen={railActive}
+          railToggleRef={railToggle}
+          onRestore={maximized ? () => setMaximized(false) : undefined}
+          onToggleRail={toggleRail}
+        />
+      )}
       <div className="conv-notices">{notices}</div>
 
       <div className="conv-body workspace">
