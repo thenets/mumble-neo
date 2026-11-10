@@ -209,6 +209,10 @@ fn main() {
                 .min_inner_size(400.0, 500.0)
                 .initialization_script(PICKER_SHIM)
                 .initialization_script(bridge::init_script())
+                // Without a download handler wry cancels every download, so the web
+                // client's saves (<a download>: recordings, files, photos) did nothing
+                // (COMPAT.md). Allow them; wry saves to ~/Downloads, never overwriting.
+                .on_download(|_, _| true)
                 .on_navigation(move |url| {
                     if is_app_url(url) {
                         return true;
