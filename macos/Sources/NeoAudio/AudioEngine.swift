@@ -1,0 +1,270 @@
+// One AVAudioEngine: the input node feeds an AVAudioSinkNode (capture ring),
+// one AVAudioSourceNode runs the mixer. Both blocks call straight into the
+// real-time structs of Mixer.swift and nothing else (RealTime.swift rules).
+// No node is attached or detached while the engine runs; any change of
+// device or configuration rebuilds the whole engine (AudioController does).
+//
+// Echo cancellation on: voice processing (VPIO) through
+// inputNode.setVoiceProcessingEnabled(true); AGC follows the setting, VPIO's
+// noise suppression stays on (it is not bypassed), and the ducking VPIO
+// applies to other apps' audio is set to its minimum.
+// Echo cancellation off: plain HAL input and output units.
+// Devices: kAudioOutputUnitProperty_CurrentDevice on the I/O units.
+//
+// Quirks found in the VM spike (macOS 26, Apple Virtual Sound Device):
+//   - With voice processing on, the implicit mainMixer -> output connection
+//     makes kAUInitialize fail (-10875); start() connects it explicitly.
+//   - The VPIO input node reports 4 channels; the voice is channel 0.
+//   - VPIO refuses an aggregate device as CurrentDevice (-10851), through
+//     AVAudioEngine and the raw VoiceProcessingIO AUHAL alike; the engine
+//     notes it and runs on the default device.
+//   - Without voice processing, AVAudioEngine drives input and output
+//     through one device (a CADefaultDeviceAggregate, or the device chosen
+//     for the output): choosing the output device moves the input with it.
+//     Distinct input and output devices on the plain path would need a
+//     private aggregate of the two (not done yet).
+//
+// Manual (offline) rendering: no device at all, the source node pulled by
+// renderOffline; the input side gets samples from a block. For host tests
+// and the loopback self-test.
+
+import AVFAudio
+import AudioToolbox
+import CoreAudio
+import Foundation
+
+public struct EngineConfig: Sendable, Equatable {
+    /// Device UIDs; nil for the system default.
+    public var inputUID: String?
+    public var outputUID: String?
+    public var echoCancellation = true
+    /// Voice-processing AGC (only with echo cancellation).
+    public var agc = false
+    /// False: output only, the input node is never touched (no microphone).
+    public var captureEnabled = true
+
+    public init(inputUID: String? = nil, outputUID: String? = nil, echoCancellation: Bool = true,
+                agc: Bool = false, captureEnabled: Bool = true) {
+        self.inputUID = inputUID
+        self.outputUID = outputUID
+        self.echoCancellation = echoCancellation
+        self.agc = agc
+        self.captureEnabled = captureEnabled
+    }
+}
+
+public enum AudioEngineError: Error, CustomStringConvertible {
+    case voiceProcessing(Error)
+    case device(String, OSStatus)
+    case start(Error)
+    case format(String)
+
+    public var description: String {
+        switch self {
+        case .voiceProcessing(let e): "voice processing could not be enabled: \(e)"
+        case .device(let what, let st): "could not select the \(what) device (OSStatus \(st))"
+        case .start(let e): "the audio engine did not start: \(e)"
+        case .format(let s): "unusable audio format: \(s)"
+        }
+    }
+}
+
+/// What a start actually got, for diagnostics and the VM spike report.
+public struct EngineReport: Sendable, CustomStringConvertible {
+    public var voiceProcessing = false
+    public var agc = false
+    public var duckingMinimum = false
+    public var inputDevice: AudioDeviceID = 0
+    public var outputDevice: AudioDeviceID = 0
+    public var inputRate: Double = 0
+    public var inputChannels: Int = 0
+    public var outputRate: Double = 0
+    public var notes: [String] = []
+
+    public var description: String {
+        "vp=\(voiceProcessing) agc=\(agc) duckMin=\(duckingMinimum) in=\(inputDevice)@\(inputRate)x\(inputChannels) "
+            + "out=\(outputDevice)@\(outputRate)" + (notes.isEmpty ? "" : " notes=\(notes.joined(separator: "; "))")
+    }
+}
+
+/// Use from one thread (the main actor); only the node blocks run elsewhere.
+public final class AudioEngine: @unchecked Sendable {
+    public let config: EngineConfig
+    public let engine = AVAudioEngine()
+    private let capture: CaptureStorage
+    private let mixer: MixerStorage
+    private var sink: AVAudioSinkNode?
+    private var source: AVAudioSourceNode?
+    private var observer: NSObjectProtocol?
+    public private(set) var report = EngineReport()
+    public private(set) var running = false
+    /// Called on the main queue when the engine's configuration changed
+    /// (device lost, format changed): the owner rebuilds.
+    public var onConfigurationChange: (@Sendable () -> Void)?
+
+    public var inputRate: Double { report.inputRate }
+    public var outputRate: Double { report.outputRate }
+
+    public init(config: EngineConfig, capture: CaptureStorage, mixer: MixerStorage) {
+        self.config = config
+        self.capture = capture
+        self.mixer = mixer
+    }
+
+    deinit { stop() }
+
+    // MARK: - realtime
+
+    public func start() throws {
+        if running { return }
+        var r = EngineReport()
+        let input = config.captureEnabled ? engine.inputNode : nil
+
+        // Devices first (the HAL units), then voice processing, then the
+        // devices again: VPIO may rebuild its unit on enable.
+        if let input { try selectDevice(input, uid: config.inputUID, what: "input", report: &r) }
+        try selectDevice(engine.outputNode, uid: config.outputUID, what: "output", report: &r)
+        if let input, config.echoCancellation {
+            do {
+                try input.setVoiceProcessingEnabled(true)
+                r.voiceProcessing = input.isVoiceProcessingEnabled
+            } catch {
+                throw AudioEngineError.voiceProcessing(error)
+            }
+            input.isVoiceProcessingBypassed = false
+            input.isVoiceProcessingAGCEnabled = config.agc
+            r.agc = input.isVoiceProcessingAGCEnabled
+            input.voiceProcessingOtherAudioDuckingConfiguration =
+                AVAudioVoiceProcessingOtherAudioDuckingConfiguration(enableAdvancedDucking: false, duckingLevel: .min)
+            r.duckingMinimum = input.voiceProcessingOtherAudioDuckingConfiguration.duckingLevel == .min
+            do {
+                try selectDevice(input, uid: config.inputUID, what: "input", report: &r)
+                try selectDevice(engine.outputNode, uid: config.outputUID, what: "output", report: &r)
+            } catch {
+                r.notes.append("device after VP: \(error)")
+            }
+        }
+        r.inputDevice = input.map { currentDevice($0) } ?? 0
+        r.outputDevice = currentDevice(engine.outputNode)
+
+        if let input {
+            let fmt = input.outputFormat(forBus: 0)
+            guard fmt.sampleRate > 0, fmt.channelCount > 0 else {
+                throw AudioEngineError.format("input \(fmt)")
+            }
+            r.inputRate = fmt.sampleRate
+            r.inputChannels = Int(fmt.channelCount)
+            let s = capture.sink
+            // VPIO quirk: with voice processing on, the input node reports
+            // several channels (4 in the test VM); the processed voice is
+            // channel 0, so take only that rather than a downmix.
+            let firstOnly = r.voiceProcessing
+            let node = AVAudioSinkNode { _, frames, abl in
+                s.write(abl, frames: Int(frames), firstChannelOnly: firstOnly)
+                return noErr
+            }
+            engine.attach(node)
+            engine.connect(input, to: node, format: fmt)
+            sink = node
+        }
+
+        let outFmt = engine.outputNode.outputFormat(forBus: 0)
+        r.outputRate = outFmt.sampleRate > 0 ? outFmt.sampleRate : 48_000
+        // VPIO quirk: once voice processing is on, the mixer -> output
+        // connection AVAudioEngine makes implicitly gets a format the VPIO
+        // unit refuses (kAUInitialize fails with -10875). Connecting it
+        // explicitly at the output node's own input format, read before
+        // anything is connected to it, works.
+        let toOutput = engine.outputNode.inputFormat(forBus: 0)
+        attachSource(rate: r.outputRate)
+        let mixFmt = toOutput.sampleRate > 0 && toOutput.channelCount > 0
+            ? AVAudioFormat(standardFormatWithSampleRate: toOutput.sampleRate, channels: toOutput.channelCount)!
+            : AVAudioFormat(standardFormatWithSampleRate: r.outputRate, channels: 1)!
+        engine.connect(engine.mainMixerNode, to: engine.outputNode, format: mixFmt)
+        mixer.setOutputRate(r.outputRate)
+
+        observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine,
+                                                          queue: .main) { [weak self] _ in
+            self?.onConfigurationChange?()
+        }
+        engine.prepare()
+        do {
+            try engine.start()
+        } catch {
+            throw AudioEngineError.start(error)
+        }
+        report = r
+        running = true
+    }
+
+    public func stop() {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = nil
+        if engine.isRunning { engine.stop() }
+        if let sink { engine.detach(sink) }
+        if let source { engine.detach(source) }
+        sink = nil
+        source = nil
+        running = false
+    }
+
+    private func attachSource(rate: Double) {
+        let m = mixer.core
+        let fmt = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1)!
+        let node = AVAudioSourceNode(format: fmt) { _, _, frames, abl in
+            m.render(into: abl, frames: Int(frames))
+            return noErr
+        }
+        engine.attach(node)
+        engine.connect(node, to: engine.mainMixerNode, format: fmt)
+        source = node
+    }
+
+    private func selectDevice(_ node: AVAudioIONode, uid: String?, what: String, report: inout EngineReport) throws {
+        guard let uid else { return }
+        guard let id = AudioDevices.id(forUID: uid) else {
+            report.notes.append("\(what) \(uid) not connected; using the default")
+            return
+        }
+        guard let unit = node.audioUnit else { throw AudioEngineError.device(what, -1) }
+        var dev = id
+        let st = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &dev,
+                                      UInt32(MemoryLayout<AudioDeviceID>.size))
+        if st != noErr { throw AudioEngineError.device(what, st) }
+    }
+
+    private func currentDevice(_ node: AVAudioIONode) -> AudioDeviceID {
+        guard let unit = node.audioUnit else { return 0 }
+        var dev = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        AudioUnitGetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &dev, &size)
+        return dev
+    }
+
+    // MARK: - manual rendering (no devices)
+
+    /// Build the graph in offline manual-rendering mode at `rate`: only the
+    /// source node (mixer), pulled by renderOffline. (Offline rendering does
+    /// not pull an AVAudioSinkNode, so the capture side is not part of it;
+    /// tests write the capture ring directly.)
+    public func startManual(rate: Double = 48_000, maxFrames: AVAudioFrameCount = 1024) throws {
+        let fmt = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1)!
+        try engine.enableManualRenderingMode(.offline, format: fmt, maximumFrameCount: maxFrames)
+        var r = EngineReport()
+        r.outputRate = rate
+        attachSource(rate: rate)
+        mixer.setOutputRate(rate)
+        engine.prepare()
+        do { try engine.start() } catch { throw AudioEngineError.start(error) }
+        report = r
+        running = true
+    }
+
+    /// Pull `frames` of mixed output (manual mode).
+    public func renderOffline(_ frames: AVAudioFrameCount) throws -> [Float] {
+        let buf = AVAudioPCMBuffer(pcmFormat: engine.manualRenderingFormat, frameCapacity: frames)!
+        let status = try engine.renderOffline(frames, to: buf)
+        guard status == .success else { throw AudioEngineError.format("renderOffline status \(status.rawValue)") }
+        return Array(UnsafeBufferPointer(start: buf.floatChannelData![0], count: Int(buf.frameLength)))
+    }
+}
