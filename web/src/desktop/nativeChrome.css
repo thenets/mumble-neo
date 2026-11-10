@@ -1,0 +1,37 @@
+/* The desktop app's native chrome (nativeChrome.ts, NativeToolbar.tsx): the
+   window has the translucent sidebar material (macOS) behind the page, and
+   the page is transparent only where it should show: the two sidebars while
+   they sit beside the chat. The chat, the voice dock, the notices, menus and
+   dialogs keep their opaque backgrounds. A sidebar folded into a drawer
+   (narrow windows: inert while closed, .is-open while open) stays opaque, so
+   the chat never shows through its text. Only while NativeToolbar is mounted
+   (the conversation), so the join form and everywhere else are unchanged. */
+
+:root[data-native-chrome],
+:root[data-native-chrome] body {
+  background: transparent;
+}
+
+:root[data-native-chrome] .v-wallpaper {
+  display: none;
+}
+
+:root[data-native-chrome] .conv-window.v-glass--max,
+:root[data-native-chrome] .conv-window.v-glass--max > .v-glass__client {
+  background: transparent;
+}
+
+:root[data-native-chrome] .conv-window .conv-main {
+  background: var(--v-client-bg);
+}
+
+/* Beside the chat: a light veil of the theme over the material, for contrast. */
+:root[data-native-chrome] .conv-window .conv-pane:not([inert]):not(.is-open) {
+  background: rgb(255 255 255 / 0.22);
+  border-color: rgb(0 0 0 / 0.1);
+}
+
+:root[data-native-chrome] .conv-window.v-glass--dark .conv-pane:not([inert]):not(.is-open) {
+  background: rgb(0 0 0 / 0.18);
+  border-color: rgb(255 255 255 / 0.08);
+}

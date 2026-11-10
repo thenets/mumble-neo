@@ -6,6 +6,7 @@ import { actionKey, buildToolbar, nativeEntries, nodeText, type ToolbarInput } f
 function input(over: Partial<ToolbarInput> = {}): ToolbarInput {
   return {
     title: 'Lobby',
+    appearance: 'dark',
     server: [],
     whisper: [],
     whisperLabel: 'Whisper',
@@ -91,6 +92,7 @@ describe('buildToolbar', () => {
     const { model, handlers } = buildToolbar(
       input({
         whisperLabel: 'Whisper: Alice',
+        whisperLatched: true,
         whisper: [
           { kind: 'radio', label: 'Your channel', checked: false, onSelect: vi.fn() },
           { kind: 'radio', label: 'Alice', checked: true, onSelect: latch },
@@ -99,6 +101,8 @@ describe('buildToolbar', () => {
     )
     const whisper = model.items.find((i) => i.id === 'whisper')!
     expect(whisper.label).toBe('Whisper: Alice')
+    expect(whisper.active).toBe(true)
+    expect(buildToolbar(input()).model.items.find((i) => i.id === 'whisper')!.active).toBe(false)
     expect(whisper.entries!.map((e) => e.checked)).toEqual([false, true])
     handlers.get(actionKey('whisper', 'e1'))!()
     expect(latch).toHaveBeenCalled()

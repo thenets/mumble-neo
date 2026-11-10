@@ -20,7 +20,10 @@
 // The contract (window.neoNativeChrome):
 //   version                   1
 //   platform                  'darwin'
-//   setToolbar(model)         draw this toolbar (NativeToolbarModel); items: [] removes it
+//   setToolbar(model)         draw this toolbar (NativeToolbarModel); items: [] removes it.
+//                             While there is one, the window has the translucent sidebar
+//                             material behind the page, which shows where the page is
+//                             transparent (html[data-native-chrome], nativeChrome.css).
 //   onAction(cb)              the user's picks (NativeChromeAction); returns unsubscribe
 
 /** Fired on window once window.neoNativeChrome is defined. */
@@ -61,6 +64,8 @@ export interface NativeToolbarModel {
   rev: number
   /** The window title (the server or the channel); empty for the app's own. */
   title: string
+  /** The page's theme: native draws the title bar and the sidebar material to match. */
+  appearance: 'light' | 'dark'
   items: NativeToolbarItem[]
 }
 

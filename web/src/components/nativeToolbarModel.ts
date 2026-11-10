@@ -18,10 +18,13 @@ export interface RailControl {
 
 export interface ToolbarInput {
   title: string
+  appearance: 'light' | 'dark'
   server: readonly MenuEntry[]
   whisper: readonly MenuEntry[]
   /** The Whisper item's label: "Whisper", or the latched target (CommandBar.tsx whisperLabel). */
   whisperLabel: string
+  /** A target is latched: native shows the label beside the symbol. */
+  whisperLatched?: boolean
   showStatus: boolean
   /** Null where there is no channel pane to fold (the phone layout, Settings). */
   rail: RailControl | null
@@ -85,13 +88,14 @@ export function buildToolbar(input: ToolbarInput): ToolbarBuild {
     kind: 'menu',
     visible: true,
     enabled: true,
+    active: input.whisperLatched === true,
     entries: nativeEntries('whisper', input.whisper, handlers),
   })
   items.push({ id: 'settings', label: 'Settings', symbol: 'gearshape', kind: 'button', visible: true, enabled: true })
   handlers.set('settings', input.openSettings)
   items.push({ id: 'status', label: 'Server status', symbol: 'waveform.path.ecg', kind: 'button', visible: input.showStatus, enabled: input.showStatus })
   if (input.showStatus) handlers.set('status', input.openStatus)
-  return { model: { title: input.title, items }, handlers }
+  return { model: { title: input.title, appearance: input.appearance, items }, handlers }
 }
 
 /** The handler key for a pick. */

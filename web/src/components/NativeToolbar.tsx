@@ -2,7 +2,9 @@
 // renders nothing in the page. It builds the model from the same hooks the web
 // bar uses (CommandBar.tsx), publishes it whenever it changes, and runs the
 // original onSelect when native sends a pick back. Unmounted (back to the
-// join form), it removes the toolbar.
+// join form), it removes the toolbar. While mounted, html[data-native-chrome]
+// makes the page transparent where the window's sidebar material should show
+// (nativeChrome.css: the two sidebars; the chat, the dock and dialogs stay opaque).
 
 import { useEffect, useRef, useSyncExternalStore } from 'react'
 import { ROOT_CHANNEL } from '../contracts/domain'
@@ -11,6 +13,8 @@ import { selfUser, useApp } from '../state/app'
 import { openDialog } from '../state/dialogs'
 import { useEngine } from '../state/engine'
 import { setUi } from '../state/ui'
+import { useTheme } from '../settings/theme'
+import '../desktop/nativeChrome.css'
 import { useServerMenu, useServerStatusButton, useWhisperMenu, whisperLabel } from './CommandBar'
 import { ensurePermissions } from './menus'
 import { actionKey, buildToolbar, type RailControl } from './nativeToolbarModel'
@@ -40,12 +44,15 @@ export function NativeToolbar({ chrome, rail }: { chrome: NeoNativeChrome; rail:
   const { items: whisper, latched } = useWhisperMenu()
   const showStatus = useServerStatusButton()
   const title = useConversationTitle()
+  const appearance = useTheme()
 
   const { model, handlers } = buildToolbar({
     title,
+    appearance,
     server,
     whisper,
     whisperLabel: whisperLabel(latched),
+    whisperLatched: latched !== undefined,
     showStatus,
     rail,
     openSettings: () => setUi({ view: 'settings' }),
@@ -84,10 +91,20 @@ export function NativeToolbar({ chrome, rail }: { chrome: NeoNativeChrome; rail:
   useEffect(
     () => () => {
       published.current = { json: '', rev: published.current.rev }
-      chrome.setToolbar({ rev: published.current.rev, title: '', items: [] })
+      chrome.setToolbar({ rev: published.current.rev, title: '', appearance, items: [] })
     },
+    // Only on unmount (or a new chrome): the theme at that moment does not matter.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [chrome],
   )
+
+  useEffect(() => {
+    const root = document.documentElement
+    root.dataset.nativeChrome = 'macos'
+    return () => {
+      delete root.dataset.nativeChrome
+    }
+  }, [])
 
   return null
 }

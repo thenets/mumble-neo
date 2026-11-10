@@ -43,7 +43,7 @@ describe('detectNativeChrome', () => {
     const c = detectNativeChrome({ neoNativeChrome: raw })!
     expect(c.version).toBe(1)
     expect(c.platform).toBe('darwin')
-    const model = { rev: 3, title: 'Lobby', items: [] }
+    const model = { rev: 3, title: 'Lobby', appearance: 'dark' as const, items: [] }
     c.setToolbar(model)
     expect(raw.setToolbar).toHaveBeenCalledWith(model)
     expect(raw.setToolbar.mock.calls[0]![0]).not.toBe(model)
@@ -88,7 +88,7 @@ describe('detectNativeChrome', () => {
         },
       }),
     })!
-    expect(() => c.setToolbar({ rev: 1, title: '', items: [] })).not.toThrow()
+    expect(() => c.setToolbar({ rev: 1, title: '', appearance: 'dark', items: [] })).not.toThrow()
     const off = c.onAction(() => undefined)
     expect(() => off()).not.toThrow()
 
