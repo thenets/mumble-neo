@@ -453,3 +453,67 @@ func FuzzRoundTrip(f *testing.F) {
 		_, _ = dec.Decrypt(nil, append(pkt[:0:0], pkt...))
 	})
 }
+
+// a decrypt IV whose byte 1 is zero (1 session in 256, since New
+// draws IVs at random) must not make fresh packets look like replays. The
+// history starts zeroed, so "never seen" used to read as "seen with byte 1 =
+// 0": in-order packets were safe (no history check there, as upstream), but
+// any gap while byte 1 was still 0 made the next packet a "replay", and every
+// one after it too until byte 0 wrapped: up to 255 packets, five seconds of
+// voice, dropped after a single lost packet.
+func TestSecondIVByteZero(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, KeySize)
+	iv := mustHex("1000 0102 0304 0506 0708 090a 0b0c 0d0e")
+	other := make([]byte, BlockSize)
+
+	t.Run("in order", func(t *testing.T) {
+		enc, dec := newState(t, key, iv, other), newState(t, key, other, iv)
+		for i := range 600 {
+			pkt := enc.Encrypt(nil, []byte{byte(i), 1, 2, 3})
+			if _, err := dec.Decrypt(nil, pkt); err != nil {
+				t.Fatalf("packet %d: %v", i, err)
+			}
+		}
+	})
+
+	t.Run("after a lost packet", func(t *testing.T) {
+		enc, dec := newState(t, key, iv, other), newState(t, key, other, iv)
+		for i := range 600 {
+			pkt := enc.Encrypt(nil, []byte{byte(i), 1, 2, 3})
+			if i == 5 || i == 300 {
+				continue // lost on the way
+			}
+			if _, err := dec.Decrypt(nil, pkt); err != nil {
+				t.Fatalf("packet %d: %v", i, err)
+			}
+		}
+		if dec.Lost != 2 {
+			t.Errorf("Lost = %d, want 2", dec.Lost)
+		}
+	})
+
+	t.Run("a real replay is still refused", func(t *testing.T) {
+		enc, dec := newState(t, key, iv, other), newState(t, key, other, iv)
+		var pkts [][]byte
+		for i := range 10 {
+			pkts = append(pkts, enc.Encrypt(nil, []byte{byte(i)}))
+		}
+		for i, p := range pkts {
+			if i == 4 {
+				continue // arrives late, below
+			}
+			if _, err := dec.Decrypt(nil, p); err != nil {
+				t.Fatalf("packet %d: %v", i, err)
+			}
+		}
+		if _, err := dec.Decrypt(nil, pkts[4]); err != nil {
+			t.Fatalf("late packet: %v", err)
+		}
+		if _, err := dec.Decrypt(nil, pkts[4]); !errors.Is(err, ErrReplay) {
+			t.Fatalf("replayed late packet: got %v, want ErrReplay", err)
+		}
+		if _, err := dec.Decrypt(nil, pkts[7]); !errors.Is(err, ErrReplay) {
+			t.Fatalf("replayed packet: got %v, want ErrReplay", err)
+		}
+	})
+}

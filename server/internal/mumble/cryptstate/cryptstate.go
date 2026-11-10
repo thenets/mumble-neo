@@ -85,8 +85,13 @@ type CryptState struct {
 	key       [KeySize]byte
 	encryptIV [BlockSize]byte
 	decryptIV [BlockSize]byte
-	// decryptHistory[b] is byte 1 of the last accepted IV whose byte 0 is b.
+	// decryptHistory[b] is byte 1 of the last accepted IV whose byte 0 is b,
+	// valid only where decryptSeen[b] is set. Upstream keeps the history alone,
+	// zeroed, so "never seen" reads as "seen with byte 1 = 0": with a decrypt IV
+	// whose byte 1 is 0 (1 in 256), the first packet after a gap looked like a
+	// replay, and so did every later one until byte 0 wrapped.
 	decryptHistory [256]byte
+	decryptSeen    [256]bool
 	block          cipher.Block
 
 	// Good counts packets decrypted, Late those that arrived after a later
@@ -264,7 +269,7 @@ func (c *CryptState) Decrypt(dst, packet []byte) ([]byte, error) {
 		default:
 			return dst, ErrReplay
 		}
-		if c.decryptHistory[div[0]] == div[1] {
+		if c.decryptSeen[div[0]] && c.decryptHistory[div[0]] == div[1] {
 			c.decryptIV = saveIV
 			return dst, ErrReplay
 		}
@@ -280,6 +285,7 @@ func (c *CryptState) Decrypt(dst, packet []byte) ([]byte, error) {
 		return dst[:start], ErrAuth
 	}
 	c.decryptHistory[div[0]] = div[1]
+	c.decryptSeen[div[0]] = true
 	if restore {
 		c.decryptIV = saveIV
 	}
