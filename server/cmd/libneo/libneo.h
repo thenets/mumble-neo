@@ -12,11 +12,16 @@
  *   - Go copies every input buffer before the call returns.
  *   - A buffer passed to a callback is valid only during that call.
  *   - on_event is called from one dispatcher thread per client, in order,
- *     through a bounded queue of 4096 events (overflow drops the event; a
- *     LOG event reports the count once the queue drains).
+ *     through a bounded queue of 4096 events. STATUS, SERVER_MESSAGE and the
+ *     last BLOB event of a transfer are never dropped (the network waits
+ *     for room); STATS, LOG and BLOB progress are dropped when it is full,
+ *     and a LOG event reports the count once the queue drains.
  *   - on_voice may be called concurrently from several threads.
- *   - sign is called from a Go thread while connecting (handshake transcript,
- *     E2EE key); it must answer without waiting on the UI.
+ *   - sign is called from a Go thread twice per connection attempt (the
+ *     handshake transcript, then the E2EE agreement key); it must answer
+ *     without waiting on the UI.
+ *
+ * docs/libneo.md documents every function, event and payload in full.
  *   - No callback may block, and none may call back into libneo (in
  *     particular never neo_client_free from inside a callback).
  *   - Go holds no lock while calling back.
@@ -49,15 +54,16 @@ enum {
 	NEO_EINVAL = -1,
 	/* No live client has this handle. */
 	NEO_EBADHANDLE = -2,
-	/* In the ABI, not in the core yet. */
+	/* Reserved (Phase 0 stubs): no function returns it any more. */
 	NEO_ENOTIMPL = -3,
-	/* neo_send_voice: the transport cannot take the frame now; it was
-	 * dropped. Carry on with the next frame. */
+	/* Dropped, not sent: neo_send_voice when the transport (or E2EE, just
+	 * after a rekey) cannot take the frame now -- carry on with the next
+	 * frame; neo_send when the control queue is full. */
 	NEO_EWAIT = -4,
 	/* No session yet (before ServerSync), or E2EE has no sender key. */
 	NEO_ENOTSYNCED = -5,
-	/* The call does not fit the client's state (e.g. send while
-	 * disconnected). */
+	/* The call does not fit the client's state: neo_send / neo_blob_* while
+	 * not connected, neo_retry_now while not waiting to reconnect. */
 	NEO_ESTATE = -6,
 	/* The core panicked; a LOG event has the details. */
 	NEO_EPANIC = -7,
@@ -171,14 +177,20 @@ const char *neo_version(void);
 neo_handle neo_client_new(const uint8_t *cfg_pb, size_t cfg_len, const neo_callbacks *cb);
 
 /* Connect with a libneo.v1.ConnectOptions. Asynchronous: progress arrives as
- * STATUS events, and the core reconnects until neo_disconnect or a fatal
- * close. Calling it again replaces the options and starts over. */
+ * STATUS events (CONNECTING, HANDSHAKING, SYNCING, CONNECTED). A failure
+ * before the first CONNECTED ends in FAILED; after it the core reconnects
+ * (RECONNECTING) until neo_disconnect or a fatal close. Calling it again
+ * stops the current connection and starts over with the new options.
+ * NEO_EINVAL: no address, a pin that is not 32 bytes, or
+ * ClientConfig.identity_spki that is not a P-256 SPKI. */
 int32_t neo_connect(neo_handle h, const uint8_t *opts_pb, size_t opts_len);
 
-/* Close the session and stop reconnecting (Status PHASE_IDLE follows). */
+/* Close the session and stop reconnecting. A Status PHASE_IDLE follows
+ * unless the client was idle already. Always NEO_OK. */
 int32_t neo_disconnect(neo_handle h);
 
-/* Skip the wait before the next reconnect attempt. */
+/* Skip the wait before the next reconnect attempt (call it when the network
+ * comes back). NEO_ESTATE when not in PHASE_RECONNECTING. */
 int32_t neo_retry_now(neo_handle h);
 
 /* Disconnect, wait for in-flight callbacks, and free the client. The handle
@@ -187,26 +199,33 @@ int32_t neo_client_free(neo_handle h);
 
 /* Send a neo.v1.ClientMessage on the control stream. The core assigns the
  * request id (its `req` field is overwritten) and returns it (> 0); the reply
- * comes as a SERVER_MESSAGE event with the same req. Negative: NEO_E*. */
+ * comes as a SERVER_MESSAGE event with the same req. Negative: NEO_EINVAL
+ * (not a ClientMessage with a body, or Hello / Authenticate), NEO_ESTATE (not
+ * connected), NEO_EWAIT (control queue full; not sent). A VoiceTargetSet
+ * also moves that target's E2EE audience at once. */
 int64_t neo_send(neo_handle h, const uint8_t *client_msg_pb, size_t len);
 
-/* Seal and send one 20 ms Opus frame. target: NEO_TARGET_* or 1..30. seq in
- * 10 ms units. pos: 3 floats when flags has NEO_VOICE_POSITIONAL, else NULL.
- * Returns NEO_OK, NEO_EWAIT (dropped) or NEO_ENOTSYNCED (no session or
- * sender key yet). */
+/* Seal and send one 20 ms Opus frame (one packet; peers drop anything else
+ * after decrypting). target: NEO_TARGET_* or 1..30. seq in 10 ms units.
+ * pos: 3 floats when flags has NEO_VOICE_POSITIONAL, else NULL. Never
+ * blocks on the network. Returns NEO_OK, NEO_EWAIT (dropped),
+ * NEO_ENOTSYNCED (no session yet) or NEO_EINVAL. */
 int32_t neo_send_voice(neo_handle h, uint8_t target, uint16_t seq, uint8_t flags,
 		       const float *pos, const uint8_t *opus, size_t opus_len);
 
 /* Fetch the blob with this SHA-256. Returns the transfer id (> 0) that its
- * BLOB events carry, or NEO_E*. */
+ * BLOB events carry (header, progress, then done with the bytes or error),
+ * NEO_ESTATE when not connected. At most 4 transfers run at once. */
 int64_t neo_blob_get(neo_handle h, const uint8_t hash[32]);
 
 /* Upload bytes with the metadata in a libneo.v1.BlobPut. Returns the
- * transfer id (> 0), or NEO_E*. */
+ * transfer id (> 0; BLOB events: progress, then done with the hash or
+ * error), NEO_EINVAL (no bytes) or NEO_ESTATE (not connected). */
 int64_t neo_blob_put(neo_handle h, const uint8_t *put_pb, size_t put_len,
 		     const uint8_t *bytes, size_t bytes_len);
 
-/* Cancel a transfer; its last BLOB event says cancelled. */
+/* Cancel a transfer; its last BLOB event is an error with cancelled set.
+ * NEO_EINVAL for an unknown or finished transfer. */
 int32_t neo_blob_cancel(neo_handle h, int64_t transfer_id);
 
 /* The lowest NEO_LOG_* level of LOG events this client delivers (default
