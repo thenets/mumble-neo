@@ -1,0 +1,241 @@
+//! Test mode, for the smoke suite (desktop-tauri/test/smoke.mjs); the counterpart of
+//! desktop/src/testmode.ts. Playwright cannot drive WKWebView, so the app writes down
+//! what happened instead: with MUMBLE_NEO_DESKTOP_TEST_RECORD naming a file, every event
+//! is appended to it as one JSON line ({"kind": …, "at": <ms since the epoch>, …}).
+//! Without that variable nothing here does anything, and the hooks cost one check.
+//!
+//! What is recorded:
+//!
+//!   started        the app is up (pid, version, the settings directory)
+//!   page-load      the main window started or finished loading a URL
+//!   picker-shown   the bundled server picker finished loading
+//!   picker         show_picker() ran, with the notice it carries (a refusal, say)
+//!   server-opened  open_server() navigated the window to a server's page
+//!   title          the page's document.title changed
+//!   page           a report from the page itself (see REPORT_SCRIPT)
+//!   quit           the suite asked the app to quit (stdin: "quit", or closed)
+//!
+//! The page reports through its title. A server's page is a remote origin: Tauri's
+//! IPC refuses it any command without a capability for it (an app ACL manifest,
+//! which bridge.rs owns), and the server's Content-Security-Policy (connect-src
+//! 'self' https: wss:) keeps it from fetching a custom scheme. So a test-only init
+//! script sets document.title to a marker carrying a JSON report for a moment,
+//! then puts the real title back; the title-changed handler picks the marker out.
+//!
+//! In test mode MUMBLE_NEO_DESKTOP_USER_DATA, when set, replaces the settings
+//! directory, so the suite starts from a first launch without touching the real
+//! settings (the web view's own storage still lives where WKWebView keeps it).
+//!
+//! The app quits cleanly (AppHandle::exit) when its stdin reads "quit" or closes,
+//! so a suite that dies leaves no app behind. Run test mode by hand with a terminal
+//! (or a pipe) on stdin, not </dev/null.
+
+use std::fs::{File, OpenOptions};
+use std::io::{BufRead, Write};
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::{Map, Value, json};
+use tauri::webview::{PageLoadEvent, PageLoadPayload};
+use tauri::{AppHandle, Runtime, WebviewWindow};
+
+pub const RECORD_ENV: &str = "MUMBLE_NEO_DESKTOP_TEST_RECORD";
+pub const USER_DATA_ENV: &str = "MUMBLE_NEO_DESKTOP_USER_DATA";
+
+/// The start of a title that is a report, not the page's own title.
+const MARKER: &str = "\u{2063}neotest:";
+
+fn sink() -> Option<&'static Mutex<File>> {
+    static SINK: OnceLock<Option<Mutex<File>>> = OnceLock::new();
+    SINK.get_or_init(|| {
+        let path = std::env::var_os(RECORD_ENV).filter(|p| !p.is_empty())?;
+        match OpenOptions::new().create(true).append(true).open(&path) {
+            Ok(file) => Some(Mutex::new(file)),
+            Err(err) => {
+                eprintln!("mumble-neo: test mode: cannot open {path:?}: {err}");
+                None
+            }
+        }
+    })
+    .as_ref()
+}
+
+/// Whether the app runs under the smoke suite.
+pub fn active() -> bool {
+    sink().is_some()
+}
+
+/// Appends one event to the record file; `fields` (a JSON object) is merged in.
+pub fn record(kind: &str, fields: Value) {
+    let Some(sink) = sink() else { return };
+    let at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    let mut line = Map::new();
+    line.insert("kind".into(), kind.into());
+    line.insert("at".into(), at.into());
+    if let Value::Object(fields) = fields {
+        line.extend(fields);
+    }
+    let mut file = sink.lock().unwrap();
+    let _ = writeln!(file, "{}", Value::Object(line));
+    let _ = file.flush();
+}
+
+/// open_server() navigated the window to `address`.
+pub fn server_opened(address: &str) {
+    record(
+        "server-opened",
+        json!({ "address": address, "origin": crate::address::origin_of(address) }),
+    );
+}
+
+/// show_picker() ran, with this notice for the picker.
+pub fn picker(notice: Option<&crate::Notice>) {
+    record("picker", json!({ "notice": notice }));
+}
+
+/// The settings directory the suite asked for, in test mode only.
+pub fn config_dir() -> Option<PathBuf> {
+    if !active() {
+        return None;
+    }
+    std::env::var_os(USER_DATA_ENV)
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Once, at startup: records the start and listens for "quit" on stdin.
+pub fn setup<R: Runtime>(app: &AppHandle<R>, config_dir: &std::path::Path) {
+    if !active() {
+        return;
+    }
+    record(
+        "started",
+        json!({
+            "pid": std::process::id(),
+            "version": app.package_info().version.to_string(),
+            "configDir": config_dir.to_string_lossy(),
+        }),
+    );
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let stdin = std::io::stdin();
+        let mut lines = stdin.lock().lines();
+        let why = loop {
+            match lines.next() {
+                Some(Ok(line)) if line.trim() == "quit" => break "asked",
+                Some(Ok(_)) => continue,
+                _ => break "stdin closed",
+            }
+        };
+        record("quit", json!({ "why": why }));
+        app.exit(0);
+    });
+}
+
+/// The main window's page-load handler (WebviewWindowBuilder::on_page_load).
+pub fn on_page_load<R: Runtime>(_window: WebviewWindow<R>, payload: PageLoadPayload<'_>) {
+    if !active() {
+        return;
+    }
+    let url = payload.url();
+    let picker = crate::is_app_url(url) && url.path().ends_with(crate::PICKER_PAGE);
+    let event = match payload.event() {
+        PageLoadEvent::Started => "started",
+        PageLoadEvent::Finished => "finished",
+    };
+    record(
+        "page-load",
+        json!({ "event": event, "url": url.as_str(), "picker": picker }),
+    );
+    if picker && event == "finished" {
+        record("picker-shown", json!({ "url": url.as_str() }));
+    }
+}
+
+/// The main window's title handler (WebviewWindowBuilder::on_document_title_changed).
+/// Should another module need that handler, it calls this from its own.
+pub fn on_title<R: Runtime>(window: WebviewWindow<R>, title: String) {
+    if !active() {
+        return;
+    }
+    let url = window.url().map(|u| u.to_string()).unwrap_or_default();
+    match title.strip_prefix(MARKER) {
+        Some(report) => {
+            let report = serde_json::from_str::<Value>(report)
+                .unwrap_or_else(|_| json!({ "unparsed": report }));
+            record("page", json!({ "url": url, "report": report }));
+        }
+        // Putting the real title back after a report is no change.
+        None => {
+            static LAST: Mutex<Option<String>> = Mutex::new(None);
+            let mut last = LAST.lock().unwrap();
+            if last.as_deref() != Some(title.as_str()) {
+                record("title", json!({ "url": url, "title": &title }));
+                *last = Some(title);
+            }
+        }
+    }
+}
+
+/// The test-only init script (empty outside test mode): on every page, reports the
+/// page's state through its title (see the module comment) whenever it changes,
+/// for up to a minute.
+pub fn init_script() -> String {
+    if !active() {
+        return String::new();
+    }
+    REPORT_SCRIPT.replace("__MARKER__", MARKER)
+}
+
+const REPORT_SCRIPT: &str = r#"
+(() => {
+  if (window.top !== window) return
+  const MARKER = '__MARKER__'
+  let last = '', real = null, busy = false, queued = null
+  const state = (why) => ({
+    why,
+    href: location.href,
+    origin: location.origin,
+    title: real ?? document.title,
+    readyState: document.readyState,
+    joinForm: !!document.querySelector('#display-name'),
+    workspace: !!document.querySelector('.workspace'),
+    pickerForm: !!document.querySelector('#address'),
+    phase: (window.__mumbleNeo && window.__mumbleNeo.phase) || null,
+    neoDesktop: typeof window.neoDesktop,
+    neoPicker: typeof window.neoPicker,
+  })
+  // One marker at a time: set it, give the title-changed handler a moment, restore.
+  const send = (r) => {
+    if (busy) { queued = r; return }
+    busy = true
+    real = document.title
+    document.title = MARKER + JSON.stringify(r)
+    setTimeout(() => {
+      document.title = real
+      real = null
+      setTimeout(() => {
+        busy = false
+        if (queued) { const q = queued; queued = null; send(q) }
+      }, 100)
+    }, 150)
+  }
+  const report = (why) => {
+    const r = state(why)
+    const key = JSON.stringify({ ...r, why: '' })
+    if (key === last) return
+    last = key
+    send(r)
+  }
+  addEventListener('DOMContentLoaded', () => report('domcontentloaded'))
+  addEventListener('load', () => report('load'))
+  let n = 0
+  const tick = setInterval(() => {
+    if (document.readyState !== 'loading') report('tick')
+    if (++n >= 60) clearInterval(tick)
+  }, 1000)
+})();
+"#;
