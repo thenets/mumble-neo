@@ -17,6 +17,9 @@
 mod address;
 mod bridge;
 mod store;
+mod trust; // walls
+#[cfg(target_os = "macos")]
+mod trust_macos; // walls
 mod walls;
 
 use std::sync::Mutex;
@@ -209,6 +212,7 @@ fn main() {
                 .min_inner_size(400.0, 500.0)
                 .initialization_script(PICKER_SHIM)
                 .initialization_script(bridge::init_script())
+                .on_new_window(walls::on_new_window) // walls: window.open opens no window
                 .on_navigation(move |url| {
                     if is_app_url(url) {
                         return true;

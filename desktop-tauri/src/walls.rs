@@ -1,23 +1,305 @@
 //! The walls and trust: trust on first use for a self-signed page certificate
-//! (desktop/src/certs.ts), top-level navigation only within the chosen origin
-//! (other links open in the system browser), and permissions only for that origin.
+//! (trust.rs, as desktop/src/certs.ts), top-level navigation only within the
+//! chosen origin (other web links open in the system browser, window.open
+//! opens no window), and permissions only for that origin.
 //!
-//! SKELETON: to be filled in. main.rs calls these hooks at the right moments.
+//! How the trust reaches WKWebView (macOS, trust_macos.rs):
+//!
+//!   - before_open probes the server's certificate from Rust (rustls, with the
+//!     platform verifier) and asks before the window navigates; a yes pins it.
+//!   - the web view's own TLS goes through the navigation delegate's
+//!     didReceiveAuthenticationChallenge, which wry does not implement; we add
+//!     it to wry's delegate class at runtime. WebKit sends it the server trust
+//!     challenges of the page, its fetches, its workers and its WebSockets
+//!     (the wss:// relay), all for the page that owns them.
+//!   - microphone and camera: requestMediaCapturePermissionForOrigin, which wry
+//!     grants for every origin; ours grants the chosen origin only.
+//!
+//! What a run on macOS 26 showed (WebKit 605.1.15, a dev server on 127.0.0.1):
+//!   - the WebSocket relay (wss://, ?transport=relay) asks the same delegate
+//!     on its own TCP connection and connects once it is answered;
+//!   - WKWebView follows the server's Alt-Svc and loads the page over HTTP/3,
+//!     presenting the rotating QUIC certificate to the delegate: it is
+//!     accepted because /api/v1/info, fetched over the pinned certificate,
+//!     lists it (trust::vouched), as in certs.ts;
+//!   - WebTransport exists and the client connects over it ("quic"); its
+//!     serverCertificateHashes are checked by WebKit itself, not the delegate.
+//!
+//! Gaps: Notification.requestPermission() resolves "denied" (WebKit's answer
+//! when the private _webView:requestNotificationPermissionForSecurityOrigin:
+//! delegate method is missing), so notifications are off for every origin,
+//! not only the others. getDisplayMedia is WebKit's own prompt and has no
+//! public delegate hook; it is not walled here, and not tried (it needs a
+//! user gesture).
 
-use tauri::{AppHandle, Runtime};
+use tauri::webview::{NewWindowFeatures, NewWindowResponse};
+use tauri::{AppHandle, Manager, Runtime};
 use url::Url;
 
-/// Once, at startup, after the main window exists.
-pub fn setup<R: Runtime>(_app: &AppHandle<R>) {}
+use crate::trust::{self, Decision};
+use crate::{AppState, Notice};
 
-/// Before the window loads a server: may check (and pin) its certificate. An
-/// Err is shown on the picker instead of opening the server.
-pub fn before_open<R: Runtime>(_app: &AppHandle<R>, _address: &str) -> Result<(), String> {
-    Ok(())
+/// Once, at startup, after the main window exists.
+pub fn setup<R: Runtime>(app: &AppHandle<R>) {
+    trust::install_host(Box::new(AppHost(app.clone())));
+    #[cfg(target_os = "macos")]
+    if let Some(window) = app.get_webview_window(crate::MAIN) {
+        let _ =
+            window.with_webview(|webview| unsafe { crate::trust_macos::install(webview.inner()) });
+    }
+}
+
+/// Before the window loads a server: checks (and pins) its certificate. An Err
+/// is shown on the picker instead of opening the server.
+pub fn before_open<R: Runtime>(app: &AppHandle<R>, address: &str) -> Result<(), String> {
+    let probe = match trust::probe(address) {
+        Ok(p) => p,
+        Err(err) => {
+            // Unreachable now: let the window try. The web view's own check
+            // (trust_macos.rs) still applies the policy if it gets through.
+            trust::record(&format!("probe-failed address={address} error={err:?}"));
+            return Ok(());
+        }
+    };
+    let pinned = app
+        .state::<AppState>()
+        .store
+        .get()
+        .pins
+        .get(address)
+        .cloned();
+    let fp = &probe.fingerprint;
+    match trust::decide(probe.ca_verified, pinned.as_deref(), fp) {
+        Decision::Platform | Decision::Accept => Ok(()),
+        // The page certificate is not the QUIC one: no vouching for it here.
+        Decision::Vouch { pinned } => {
+            trust::warn_refused(address, &pinned, fp);
+            Err(trust::refusal_message(address, &pinned, fp))
+        }
+        Decision::Ask => {
+            if trust::ask_and_pin(address, fp, &probe.why) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "You did not trust the certificate of {address} ({fp})."
+                ))
+            }
+        }
+    }
+}
+
+/// What to do with a top-level navigation.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Nav {
+    Allow,
+    /// Not in the window; in the system browser.
+    External,
+    Deny,
+}
+
+pub fn navigation(chosen: Option<&str>, url: &Url) -> Nav {
+    if chosen.is_some_and(|origin| url.origin().ascii_serialization() == origin) {
+        return Nav::Allow;
+    }
+    // wry asks for subframes too: an empty frame is harmless.
+    if url.scheme() == "about" && matches!(url.path(), "blank" | "srcdoc") {
+        return Nav::Allow;
+    }
+    if matches!(url.scheme(), "http" | "https" | "mailto") {
+        return Nav::External;
+    }
+    Nav::Deny
 }
 
 /// Whether the main window may navigate to `url`. `chosen` is the chosen
-/// server's origin, if any. Called for every top-level navigation.
-pub fn allow_navigation<R: Runtime>(_app: &AppHandle<R>, _chosen: Option<&str>, _url: &Url) -> bool {
-    true
+/// server's origin, if any. Called for every navigation (wry: subframes too).
+pub fn allow_navigation<R: Runtime>(_app: &AppHandle<R>, chosen: Option<&str>, url: &Url) -> bool {
+    match navigation(chosen, url) {
+        Nav::Allow => true,
+        Nav::External => {
+            trust::record(&format!("navigation-blocked url={url}"));
+            open_external(url);
+            false
+        }
+        Nav::Deny => {
+            trust::record(&format!("navigation-blocked url={url}"));
+            false
+        }
+    }
+}
+
+/// window.open and target=_blank links: no window; web links in the system browser.
+pub fn on_new_window<R: Runtime>(url: Url, _features: NewWindowFeatures) -> NewWindowResponse<R> {
+    trust::record(&format!("window-open-blocked url={url}"));
+    if matches!(url.scheme(), "http" | "https" | "mailto") {
+        open_external(&url);
+    }
+    NewWindowResponse::Deny
+}
+
+fn open_external(url: &Url) {
+    // The test mode records it and opens nothing.
+    if trust::test_answer().is_some() {
+        trust::record(&format!("open-external url={url}"));
+        return;
+    }
+    if let Err(err) = tauri_plugin_opener::open_url(url.as_str(), None::<&str>) {
+        eprintln!("mumble-neo: cannot open {url}: {err}");
+    }
+}
+
+/// Whether an origin (scheme, host, port; port 0 is the scheme's default, as
+/// WebKit's WKSecurityOrigin gives it) is the chosen server's.
+pub fn is_chosen_origin(address: &str, scheme: &str, host: &str, port: u16) -> bool {
+    let Ok(chosen) = Url::parse(&format!("https://{address}")) else {
+        return false;
+    };
+    let want_port = chosen.port_or_known_default().unwrap_or(443);
+    let port = if port == 0 { 443 } else { port };
+    scheme == "https"
+        && trust::hostname_of(address).as_deref()
+            == Some(
+                host.trim_start_matches('[')
+                    .trim_end_matches(']')
+                    .to_ascii_lowercase()
+                    .as_str(),
+            )
+        && port == want_port
+}
+
+/// The app as trust.rs sees it.
+struct AppHost<R: Runtime>(AppHandle<R>);
+
+impl<R: Runtime> trust::Host for AppHost<R> {
+    fn chosen(&self) -> Option<String> {
+        self.0.state::<AppState>().chosen.lock().unwrap().clone()
+    }
+
+    fn pinned(&self, address: &str) -> Option<String> {
+        self.0
+            .state::<AppState>()
+            .store
+            .get()
+            .pins
+            .get(address)
+            .cloned()
+    }
+
+    fn pin(&self, address: &str, fp: &str) {
+        self.0.state::<AppState>().store.update(|c| {
+            c.pins.insert(address.to_owned(), fp.to_owned());
+        });
+    }
+
+    fn refused(&self, address: &str, message: String) {
+        // Only while that server is still the chosen one.
+        if self.chosen().as_deref() == Some(address) {
+            trust::record(&format!("picker address={address}"));
+            crate::show_picker(
+                &self.0,
+                Some(Notice {
+                    kind: "error",
+                    text: message,
+                }),
+            );
+        }
+    }
+
+    fn run_on_main(&self, f: Box<dyn FnOnce() + Send>) {
+        let _ = self.0.run_on_main_thread(f);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn u(s: &str) -> Url {
+        Url::parse(s).unwrap()
+    }
+
+    #[test]
+    fn navigation_stays_on_the_chosen_origin() {
+        let chosen = Some("https://127.0.0.1:19443");
+        assert_eq!(
+            navigation(chosen, &u("https://127.0.0.1:19443/x?y")),
+            Nav::Allow
+        );
+        assert_eq!(
+            navigation(chosen, &u("https://127.0.0.1:19444/")),
+            Nav::External
+        );
+        assert_eq!(
+            navigation(chosen, &u("http://127.0.0.1:19443/")),
+            Nav::External
+        );
+        assert_eq!(
+            navigation(chosen, &u("https://example.com/")),
+            Nav::External
+        );
+        assert_eq!(
+            navigation(chosen, &u("mailto:a@example.com")),
+            Nav::External
+        );
+        assert_eq!(navigation(chosen, &u("about:blank")), Nav::Allow);
+        assert_eq!(navigation(chosen, &u("file:///etc/passwd")), Nav::Deny);
+        assert_eq!(navigation(chosen, &u("javascript:alert(1)")), Nav::Deny);
+        assert_eq!(navigation(chosen, &u("data:text/html,x")), Nav::Deny);
+        assert_eq!(
+            navigation(None, &u("https://127.0.0.1:19443/")),
+            Nav::External
+        );
+        // The default port is dropped by both sides.
+        assert_eq!(
+            navigation(Some("https://a.example"), &u("https://A.example:443/")),
+            Nav::Allow
+        );
+    }
+
+    #[test]
+    fn permissions_only_for_the_chosen_origin() {
+        assert!(is_chosen_origin(
+            "127.0.0.1:19443",
+            "https",
+            "127.0.0.1",
+            19443
+        ));
+        assert!(!is_chosen_origin(
+            "127.0.0.1:19443",
+            "https",
+            "127.0.0.1",
+            19444
+        ));
+        assert!(!is_chosen_origin(
+            "127.0.0.1:19443",
+            "http",
+            "127.0.0.1",
+            19443
+        ));
+        assert!(!is_chosen_origin(
+            "127.0.0.1:19443",
+            "https",
+            "evil.example",
+            19443
+        ));
+        assert!(is_chosen_origin(
+            "voice.example.com",
+            "https",
+            "Voice.Example.com",
+            0
+        ));
+        assert!(is_chosen_origin(
+            "voice.example.com",
+            "https",
+            "voice.example.com",
+            443
+        ));
+        assert!(is_chosen_origin("[::1]:8443", "https", "::1", 8443));
+        assert!(!is_chosen_origin(
+            "voice.example.com",
+            "tauri",
+            "localhost",
+            0
+        ));
+    }
 }
