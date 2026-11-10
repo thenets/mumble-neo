@@ -57,6 +57,7 @@ public final class AppModel {
     @ObservationIgnored private var lastOptions: ConnectOptions?
     @ObservationIgnored private var toastSeq = 0
     @ObservationIgnored private let localVolumeStorage: BlobStorage
+    @ObservationIgnored private let targetSync = VoiceTargetSync()
     /// Local volume and mute by identity fingerprint (web settings/localVolumes.ts).
     public private(set) var localVolumes: [String: LocalUserSettings] = [:]
 
@@ -74,9 +75,38 @@ public final class AppModel {
         state.status = engine.status
         subscription = engine.subscribe { [weak self] e in self?.handle(e) }
         applyAudioSettings()
+        watchVoiceTargets()
         Task { [weak self] in
             let id = await engine.identity()
             self?.identity = id
+        }
+    }
+
+    /// Re-resolve the voice targets whenever the stored bindings change.
+    private func watchVoiceTargets() {
+        withObservationTracking {
+            _ = settings.settings.voiceTargets
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                self?.syncVoiceTargets()
+                self?.watchVoiceTargets()
+            }
+        }
+    }
+
+    /// Send the VoiceTargetSets whose resolution changed (after a sync, a
+    /// roster change or an edit of the bindings).
+    public func syncVoiceTargets() {
+        for cmd in targetSync.changes(settings.settings.voiceTargets, state) {
+            Task { [weak self] in
+                guard let self, case .voiceTarget(let id, _) = cmd else { return }
+                let r = await self.engine.send(cmd)
+                if case .failure(let e) = r, e.code != .disconnected {
+                    self.targetSync.failed(id)
+                    let label = self.settings.settings.voiceTargets.first { UInt32($0.id) == id }?.label ?? "\(id)"
+                    self.toast(Self.describe(e, what: "Setting voice target “\(label)”"), .error)
+                }
+            }
         }
     }
 
@@ -143,7 +173,7 @@ public final class AppModel {
 
     /// TOFU: trust the certificate the attempt stopped on, and join again.
     public func trustCertificate() {
-        guard let u = untrusted, var o = lastOptions else { return }
+        guard let u = untrusted, u.changedFrom == nil, var o = lastOptions else { return }
         trust.pin(u.fingerprint, for: u.address)
         untrusted = nil
         o.pinnedCert = u.fingerprint
@@ -151,6 +181,15 @@ public final class AppModel {
     }
 
     public func declineCertificate() { untrusted = nil }
+
+    /// A pinned certificate changed: there is no one-click trust (trust.rs).
+    /// Forgetting the pin is the deliberate step; the next join asks again.
+    public func forgetCertificate() {
+        guard let u = untrusted else { return }
+        trust.forget(u.address)
+        untrusted = nil
+        toast("Forgot the trusted certificate for \(u.address). Join again to check the new one.")
+    }
 
     // MARK: - events
 
@@ -173,7 +212,9 @@ public final class AppModel {
                 level = nil
                 stats = nil
             }
+            if case .connected = s {} else { targetSync.reset() }
             dispatch(.status(s))
+            if case .connected = s { syncVoiceTargets() }
         case .server(let ev):
             let firstSync: Bool
             if case .sync = ev { firstSync = !state.synced } else { firstSync = false }
@@ -191,6 +232,11 @@ public final class AppModel {
                 talking.set(s, talking: false)
                 if case .user(s) = chatTarget { chatTarget = .channel }
                 if selectedUser == s { selectedUser = nil }
+            default: break
+            }
+            switch ev {
+            case .sync: targetSync.reset(); syncVoiceTargets()
+            case .userState, .userRemoved, .channelState, .channelRemoved: syncVoiceTargets()
             default: break
             }
         case let .talking(session, on, ctx):

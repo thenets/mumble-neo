@@ -249,7 +249,7 @@ public struct TofuSheet: View {
                     .font(.title3.weight(.semibold))
             }
             if let old = cert.changedFrom {
-                Text("\(cert.address) presented a different certificate from the one you trusted. Someone may be intercepting the connection, or the server's certificate was replaced. If the administrator confirms the new one, trust it.")
+                Text("\(cert.address) presented a different certificate from the one you trusted. Someone may be intercepting the connection, or the server's certificate was replaced. If the administrator confirms the new one, forget the old one, then join again to check the new one.")
                     .fixedSize(horizontal: false, vertical: true)
                 fingerprint("Trusted", old)
             } else {
@@ -257,15 +257,22 @@ public struct TofuSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             fingerprint(cert.changedFrom == nil ? "SHA-256 fingerprint" : "Presented now", cert.fingerprint)
-            Text("If it matches the one the server's administrator gave you, trust it. The app remembers it for this server and refuses to connect if it ever changes.")
-                .font(.callout).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            if cert.changedFrom == nil {
+                Text("If it matches the one the server's administrator gave you, trust it. The app remembers it for this server and refuses to connect if it ever changes.")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
                 Spacer()
                 Button("Cancel") { model.declineCertificate() }
                     .keyboardShortcut(.cancelAction)
-                Button("Trust and Connect") { model.trustCertificate() }
-                    .keyboardShortcut(.defaultAction)
+                if cert.changedFrom == nil {
+                    Button("Trust and Connect") { model.trustCertificate() }
+                        .keyboardShortcut(.defaultAction)
+                } else {
+                    // No one-click trust for a changed certificate (trust.rs).
+                    Button("Forget the Old Certificate", role: .destructive) { model.forgetCertificate() }
+                }
             }
         }
         .padding(22)
