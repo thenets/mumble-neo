@@ -214,12 +214,13 @@ unsafe extern "C-unwind" fn did_receive_challenge(
     let Some(app) = trust::host() else {
         return default();
     };
-    // Only the chosen server's host; every other host gets WebKit's verdict.
+    // Only the chosen server (host and port); everything else gets WebKit's verdict.
     let host = space.host().to_string();
     let port = space.port();
-    let Some(address) = app.chosen().filter(|a| {
-        trust::hostname_of(a).as_deref() == Some(host.trim_start_matches('[').trim_end_matches(']'))
-    }) else {
+    let Some(address) = app
+        .chosen()
+        .filter(|a| crate::walls::is_chosen_server(a, &host, port as u16))
+    else {
         return default();
     };
     let trust: SecTrustRef = unsafe { msg_send![&*space, serverTrust] };

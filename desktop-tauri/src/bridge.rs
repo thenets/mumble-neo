@@ -233,8 +233,10 @@ pub fn setup<R: Runtime>(app: &AppHandle<R>) {
         let Some(url) = event.urls().into_iter().find(|u| u.scheme() == crate::address::SCHEME) else {
             return;
         };
+        crate::launch::link_seen();
+        // Outside the event loop's handler: the trust question may ask (launch.rs).
         let handle2 = handle.clone();
-        let _ = handle.run_on_main_thread(move || {
+        crate::launch::later(&handle, std::time::Duration::ZERO, move || {
             if let Err(text) = crate::open_server(&handle2, url.as_str()) {
                 crate::show_picker(&handle2, Some(Notice { kind: "error", text }));
             }
