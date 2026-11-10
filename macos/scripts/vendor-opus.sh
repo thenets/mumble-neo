@@ -28,7 +28,9 @@ src="$tmp/opus-$VERSION"
 # The names in one variable of an automake source list (VAR = \ a.c \ b.c).
 list() { awk -v v="$2" '$1 == v && $2 == "=" { on = 1; next } on { if ($1 == "") exit; gsub(/\\/, ""); if ($1 != "") print $1 }' "$src/$1"; }
 
-rm -rf "$dst/include" "$dst/celt" "$dst/silk" "$dst/src"
+# include/neo_opus_ctl.h is ours (typed ctl wrappers for Swift): keep it.
+find "$dst/include" -name 'opus*.h' -delete 2>/dev/null || true
+rm -rf "$dst/celt" "$dst/silk" "$dst/src"
 mkdir -p "$dst/include" "$dst/celt" "$dst/silk/float" "$dst/src"
 for f in $(list celt_sources.mk CELT_SOURCES) $(list silk_sources.mk SILK_SOURCES) \
 	$(list silk_sources.mk SILK_SOURCES_FLOAT) $(list opus_sources.mk OPUS_SOURCES) \
