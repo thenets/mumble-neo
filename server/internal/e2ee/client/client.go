@@ -368,12 +368,25 @@ func (c *Client) warn(format string, args ...any) {
 // transcript with ServerHello's server_id (section 2.1). spki is the
 // identity's SubjectPublicKeyInfo, as sent in Authenticate.
 func (c *Client) Announce(id *ecdsa.PrivateKey, spki, serverID []byte) (*pb.E2EeKey, error) {
+	if id == nil {
+		return nil, identity.ErrBadKey
+	}
+	return c.AnnounceSigned(identity.KeySigner(id), spki, serverID)
+}
+
+// AnnounceSigned is Announce for an identity key held elsewhere (the native
+// macOS client keeps it in Swift): sign signs the key transcript and must
+// return the 64-byte P1363 r||s signature. It is called without the
+// Client's lock held, so it may take its time; an error from it, or a
+// signature of the wrong shape, fails the call and leaves the Client as it
+// was.
+func (c *Client) AnnounceSigned(sign identity.SignFunc, spki, serverID []byte) (*pb.E2EeKey, error) {
 	dh, err := newDH()
 	if err != nil {
 		return nil, err
 	}
 	pub := dh.PublicKey().Bytes()
-	sig, err := identity.SignP1363(id, e2ee.KeyTranscript(serverID, spki, pub))
+	sig, err := sign.Sign(e2ee.KeyTranscript(serverID, spki, pub))
 	if err != nil {
 		return nil, err
 	}

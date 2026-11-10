@@ -166,6 +166,33 @@ func VerifyKey(pub *ecdsa.PublicKey, transcript, signature []byte) error {
 	return nil
 }
 
+// SignFunc signs msg with an identity key held elsewhere (the native macOS
+// client keeps its key in Swift, in CryptoKit) and returns the 64-byte P1363
+// r||s signature of ECDSA P-256 over SHA-256(msg), as SignP1363 does.
+type SignFunc func(msg []byte) ([]byte, error)
+
+// KeySigner is the SignFunc of a key in memory.
+func KeySigner(key *ecdsa.PrivateKey) SignFunc {
+	return func(msg []byte) ([]byte, error) { return SignP1363(key, msg) }
+}
+
+// Sign calls f and checks the shape of what it returned: a nil SignFunc or
+// a signature that is not 64 bytes is an error (wrapping ErrSignatureFormat
+// for the latter), so a broken signer fails here rather than at the server.
+func (f SignFunc) Sign(msg []byte) ([]byte, error) {
+	if f == nil {
+		return nil, errors.New("identity: no signer")
+	}
+	sig, err := f(msg)
+	if err != nil {
+		return nil, err
+	}
+	if len(sig) != SignatureSize {
+		return nil, errors.Join(ErrBadSignature, ErrSignatureFormat)
+	}
+	return sig, nil
+}
+
 // SignP1363 signs transcript with key and returns r||s (64 bytes), exactly
 // like WebCrypto's ECDSA sign. Used by neoclient and tests.
 func SignP1363(key *ecdsa.PrivateKey, transcript []byte) ([]byte, error) {
