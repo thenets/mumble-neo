@@ -7,7 +7,7 @@ asks which server to use, then loads `https://<server>/` in its window, so the
 UI is the one that server serves and updates.
 
 It is macOS first. The code is written to port to Linux (WebKitGTK) and
-Windows (WebView2) later, and CI already builds it on Linux.
+Windows (WebView2) later; a CI workflow builds it on Linux.
 
 ## Why a second one
 
@@ -32,7 +32,7 @@ settled for every feature, the Electron app stays the one to install.
 | Settings file (same shape as the Electron app's) | done |
 | `make desktop-tauri`, `-run`, `-dist` (ad-hoc signed `.app` and `.dmg`), `-test` | done |
 | Smoke suite (test mode, picker, opening a server, clean quit) | done |
-| Linux build in CI (cargo test + build) | done |
+| Linux build in CI (cargo test + build): workflow written, not yet run on the runner (needs over 2 GB of memory) | in progress |
 | Trust on first use for a self-signed certificate (walls.rs) | in progress |
 | Navigation walls, permissions only for the chosen origin (walls.rs) | in progress |
 | `window.neoDesktop`: push-to-talk, badge, tray, Switch server (bridge.rs) | in progress |
