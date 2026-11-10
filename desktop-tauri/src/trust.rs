@@ -128,6 +128,8 @@ pub fn host() -> Option<&'static dyn Host> {
 /// A line on stderr per trust event, for the logs and the tests that read them.
 pub fn record(event: &str) {
     eprintln!("mumble-neo: trust {event}");
+    // Test mode: the smoke suite's record too (testmode.rs).
+    crate::testmode::record("trust", serde_json::json!({ "event": event }));
 }
 
 // --- The questions -----------------------------------------------------------

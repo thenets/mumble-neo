@@ -17,16 +17,17 @@
  *   1. first launch, no server: the picker shows, with window.neoPicker and no
  *      window.neoDesktop; nothing is opened; quitting exits 0;
  *   2. MUMBLE_NEO_DESKTOP_SERVER: the server is opened (and saved as the last
- *      one, without the picker); the record shows the server's origin loaded and
- *      the web client reached its join screen; quitting exits 0;
- *   3. relaunch with no variable: straight to the last server.
+ *      one, without the picker); its self-signed certificate is asked about once
+ *      (trust on first use; MUMBLE_NEO_DESKTOP_TOFU=yes answers, debug builds
+ *      only) and pinned; the record shows the server's origin loaded, the web
+ *      client reached its join screen, with window.neoDesktop and no
+ *      window.neoPicker; quitting exits 0;
+ *   3. relaunch with no variable: straight to the last server, no second
+ *      question, the page loads again.
  *
- * TODO(walls.rs): the server's page certificate is self-signed. Until walls.rs
- * has trust on first use, WKWebView refuses it and the page never loads: the
- * suite then prints a TODO line for each page check instead of failing (they
- * become failures with DESKTOP_TAURI_STRICT=1, and should be by default once
- * trust on first use lands). Not covered yet either: window.neoDesktop on the
- * server's origin (bridge.rs), the walls, a changed certificate.
+ * A release build (DESKTOP_TAURI_APP) always asks with a real dialog, which
+ * nothing here can click: step 2 then needs the question answered by hand.
+ * Not covered yet: the bridge's calls, the walls, a changed certificate.
  *
  * Exit status: 0 passed, 1 failed, 2 nothing to test (no app build, no server,
  * no display).
@@ -52,21 +53,12 @@ const url = new URL(flag('url', process.env.E2E_URL ?? 'https://127.0.0.1:8443/'
 const timeout = Math.min(Number(flag('timeout', 20000)), 20000)
 const address = url.host
 const origin = url.origin
-const strict = process.env.DESKTOP_TAURI_STRICT === '1'
 
 const failures = []
-const todos = []
 function check(label, ok, detail = '') {
   console.log(`   ${ok ? 'ok  ' : 'FAIL'} ${label}${detail ? `  ${detail}` : ''}`)
   if (!ok) failures.push(label)
   return ok
-}
-/** A check that cannot pass yet for a known reason: a TODO line, or a failure when strict. */
-function pending(label, ok, why, detail = '') {
-  if (ok || strict) return check(label, ok, detail)
-  console.log(`   TODO ${label}  (${why})${detail ? `  ${detail}` : ''}`)
-  todos.push(label)
-  return false
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -111,6 +103,8 @@ function launch(env = {}) {
       MUMBLE_NEO_DESKTOP_TEST_RECORD: record,
       MUMBLE_NEO_DESKTOP_USER_DATA: userData,
       MUMBLE_NEO_DESKTOP_SERVER: '',
+      // The trust-on-first-use question, answered yes (debug builds only: trust.rs).
+      MUMBLE_NEO_DESKTOP_TOFU: 'yes',
       ...env,
     },
   })
@@ -147,6 +141,17 @@ async function quit(app, label) {
   check(`${label}: the quit went through the app`, app.events('quit').length === 1)
 }
 
+// The page loaded but its scripts stopped before the load event: on macOS that is
+// almost always WebKit asking the login keychain for its WebCrypto master key.
+// The item's ACL names the binary that created it, so every re-signed build
+// (each cargo build) is asked again, and the page waits on the answer.
+const stalled =
+  '   (stalled before the load event: on macOS, look for a keychain prompt "mumble-neo-desktop wants to access key … WebCrypto Master Key". ' +
+  'Answer it with Always Allow for this binary, then re-run the suite without rebuilding: web/integration/run.sh with E2E_TARGET=../../desktop-tauri/test/smoke.mjs)'
+
+/** The trust events (trust.rs: "ask address=… fingerprint=…", …), optionally of one kind. */
+const trustEvents = (app, kind) => app.events('trust').map((e) => e.event).filter((s) => !kind || s.startsWith(`${kind} `))
+
 const fromOrigin = (e) => {
   try {
     return new URL(e.report?.href ?? e.url).origin === origin
@@ -173,6 +178,9 @@ async function main() {
     report?.report.neoPicker === 'object' && report?.report.neoDesktop === 'undefined',
     report ? `neoPicker ${report.report.neoPicker}, neoDesktop ${report.report.neoDesktop}` : '',
   )
+  const settled = await waitFor(() => app.events('page').filter((e) => e.report?.pickerForm && e.report.readyState === 'complete').at(-1))
+  const broken = settled?.report.brokenImages
+  check('the picker has no broken images (its logo loads)', Array.isArray(broken) && broken.length === 0, JSON.stringify(broken ?? null))
   check('no server was opened', app.events('server-opened').length === 0)
   await quit(app, 'picker')
   current = null
@@ -187,14 +195,24 @@ async function main() {
   check('…and saves it as the last server', config?.last === address && config?.servers?.[0]?.address === address, JSON.stringify(config ? { last: config.last, servers: config.servers?.map((s) => s.address) } : null))
 
   const loaded = await waitFor(() => app.events('page-load').find((e) => e.event === 'finished' && fromOrigin(e)))
-  const page = await waitFor(() => app.events('page').find((e) => fromOrigin(e) && (e.report.joinForm || e.report.workspace)), loaded ? timeout : 3000)
-  const why = 'TODO(walls.rs): no trust on first use yet, so WKWebView refuses the self-signed page certificate'
   const loads = app.events('page-load').filter(fromOrigin)
-  pending('the record shows the server origin loaded', Boolean(loaded), why, loaded ? loaded.url : `page loads from ${origin}: ${loads.length ? loads.map((e) => e.event).join(', ') : 'none'}`)
-  pending('the web client reaches its join screen', Boolean(page), why, page ? `"${page.report.title}" ${page.report.joinForm ? 'join form' : 'workspace'}` : '')
-  if (!loaded) {
+  check('the record shows the server origin loaded', Boolean(loaded), loaded ? loaded.url : `page loads from ${origin}: ${loads.length ? loads.map((e) => e.event).join(', ') : 'none'}`)
+  const asks = trustEvents(app, 'ask')
+  check('the self-signed page certificate was asked about once', asks.length === 1 && asks[0].includes(`address=${address}`), JSON.stringify(asks))
+  const fingerprint = /fingerprint=(\S+)/.exec(asks[0] ?? '')?.[1]
+  const pinned = readConfig()?.pins?.[address]
+  check('…and its fingerprint is pinned in the settings file', Boolean(pinned) && pinned === fingerprint, String(pinned))
+  const page = await waitFor(() => app.events('page').find((e) => fromOrigin(e) && (e.report.joinForm || e.report.workspace)))
+  check('the web client reaches its join screen', Boolean(page), page ? `"${page.report.title}" ${page.report.joinForm ? 'join form' : 'workspace'}` : '')
+  check(
+    'the server page has window.neoDesktop and no window.neoPicker',
+    page?.report.neoDesktop === 'object' && page?.report.neoPicker === 'undefined',
+    page ? `neoDesktop ${page.report.neoDesktop}, neoPicker ${page.report.neoPicker}` : '',
+  )
+  if (!loaded || !page) {
     const last = app.events('page').at(-1)?.report
-    console.log(`   (the window never left ${last?.href ?? 'the start'}; picker notices: ${JSON.stringify(app.events('picker').map((e) => e.notice?.text))})`)
+    console.log(`   (last page report: ${JSON.stringify(last ?? null)}; picker notices: ${JSON.stringify(app.events('picker').map((e) => e.notice?.text))}; trust: ${JSON.stringify(trustEvents(app))})`)
+    if (loaded && last && last.readyState !== 'complete') console.log(stalled)
   }
   await quit(app, 'server')
   current = null
@@ -204,7 +222,11 @@ async function main() {
   app = current
   const again = await waitFor(() => app.events('server-opened')[0])
   check('relaunch with no variable opens the last server', again?.address === address, JSON.stringify(again ?? null))
+  const back = await waitFor(() => app.events('page').find((e) => fromOrigin(e) && (e.report.joinForm || e.report.workspace)))
+  check('…and its page loads again', Boolean(back), back ? `"${back.report.title}"` : '')
+  if (!back && app.events('page').at(-1)?.report.readyState !== 'complete') console.log(stalled)
   check('…without showing the picker', app.events('picker-shown').length === 0)
+  check('…without asking about the certificate again', trustEvents(app, 'ask').length === 0, JSON.stringify(trustEvents(app)))
   await quit(app, 'relaunch')
   current = null
 }
@@ -222,11 +244,10 @@ try {
   fs.rmSync(work, { recursive: true, force: true })
 }
 console.log('')
-const todo = todos.length ? ` (${todos.length} TODO: ${todos.join('; ')})` : ''
 if (failures.length === 0) {
-  console.log(`  PASS: the Tauri app shows the picker, opens the server it is given, remembers it and quits cleanly${todo}`)
+  console.log('  PASS: the Tauri app shows the picker, opens the server it is given, trusts and pins its certificate once, loads the web client, remembers it and quits cleanly')
   process.exit(0)
 }
-console.log(`  FAIL: ${failures.length} check(s) failed:${todo}`)
+console.log(`  FAIL: ${failures.length} check(s) failed:`)
 for (const f of failures) console.log(`    - ${f}`)
 process.exit(1)

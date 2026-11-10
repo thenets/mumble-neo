@@ -208,15 +208,24 @@ DESKTOP_TAURI_TARGETS ?=
 # The port of the server `make desktop-tauri-test` starts (empty: a free one).
 DESKTOP_TAURI_TEST_PORT ?=
 
-.PHONY: desktop-tauri desktop-tauri-run desktop-tauri-dist desktop-tauri-test
-desktop-tauri: desktop ## Tauri desktop app: the picker page (make desktop), then a debug build in desktop-tauri/target/debug
+.PHONY: desktop-tauri desktop-tauri-assets desktop-tauri-run desktop-tauri-dist desktop-tauri-test
+# The picker page, as the Tauri app serves it (frontendDist desktop/out/static,
+# tauri.conf.json's beforeBuildCommand). Its logo is ../icons/icon.png, which
+# Electron finds in out/icons; under tauri://localhost/ it resolves to /icons/.
+desktop-tauri-assets: desktop
+	mkdir -p desktop/out/static/icons && cp desktop/out/icons/icon.png desktop/out/static/icons/icon.png
+
+desktop-tauri: desktop-tauri-assets ## Tauri desktop app: the picker page (make desktop), then a debug build in desktop-tauri/target/debug
 	cd desktop-tauri && $(CARGO_ENV) $(CARGO) build --locked
 
 desktop-tauri-run: desktop-tauri ## Run the Tauri desktop app (debug build; DESKTOP_SERVER=host:port opens that server)
 	cd desktop-tauri && MUMBLE_NEO_DESKTOP_SERVER=$(DESKTOP_SERVER) ./target/debug/mumble-neo-desktop
 
 desktop-tauri-dist: desktop/node_modules ## Package the Tauri desktop app: macOS .app and .dmg, ad-hoc signed, in desktop-tauri/target/release/bundle
-	cd desktop-tauri && $(CARGO_ENV) $(TAURI_CLI) build --ci $(DESKTOP_TAURI_TARGETS)
+	@# CI=true: the dmg is made without scripting Finder to arrange its window
+	@# (bundle_dmg.sh --skip-jenkins), which needs an Automation permission (a
+	@# prompt) and times out in a headless session.
+	cd desktop-tauri && $(CARGO_ENV) CI=true $(TAURI_CLI) build --ci $(DESKTOP_TAURI_TARGETS)
 	@find desktop-tauri/target -path '*/release/bundle/*' -maxdepth 6 \( -name '*.app' -o -name '*.dmg' -o -name '*.deb' -o -name '*.AppImage' \) -prune \
 		-exec du -sh {} + 2>/dev/null || true
 
