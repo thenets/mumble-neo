@@ -117,8 +117,16 @@ const TAURI_FROM_DESKTOP = /^desktop\/(static\/|src\/(picker|ipc)\.ts$|scripts\/
 // app loads the server's page; it bundles no web code). The gate suite skips
 // itself when the JDK / Android SDK is not installed (make android-sdk).
 const ANDROID = { 'android-test': 'android/' }
+// The native macOS app (macos/, SwiftPM): gate suites, not make targets of the
+// same name. macos-unit is `make macos-test` (which builds libneo, the Go core
+// in server/cmd/libneo and server/internal/libneo) plus `make
+// proto-swift-check`; macos-e2e is the VM suite. Both skip themselves off a
+// Mac with Xcode (macos/scripts/toolchain.sh), and macos-e2e outside the VM.
+// macos/ and every Go package libneo is built from select them.
+const MACOS = ['macos-unit', 'macos-e2e']
+const LIBNEO_CMD = /^server\/cmd\/libneo\//
 // In the order they run: the cheap ones first, to fail fast.
-const GATE = ['proto-check', 'go-test', 'web-test', ...Object.keys(ANDROID), ...Object.keys(LABS), ...Object.keys(FAKE), 'integration', ...Object.keys(REAL), ...Object.keys(DESKTOP)]
+const GATE = ['proto-check', 'go-test', 'web-test', ...Object.keys(ANDROID), ...MACOS.slice(0, 1), ...Object.keys(LABS), ...Object.keys(FAKE), 'integration', ...Object.keys(REAL), ...Object.keys(DESKTOP), ...MACOS.slice(1)]
 const ALL_FAKE = Object.keys(FAKE)
 const ALL_REAL = Object.keys(REAL)
 const ALL_APP = [...ALL_FAKE, ...ALL_REAL]
@@ -323,6 +331,9 @@ function go() {
     dirs: new Set(pkgs.map((p) => (p === MODULE ? 'server' : 'server/' + p.slice(MODULE.length + 1)))),
     binary: new Set(run(['list', '-deps', '-f', '{{.ImportPath}}', './cmd/mumble-neo']).trim().split('\n')),
     integration: deps(['./test/integration/...']),
+    // What LibNeo.xcframework is built from (cmd/libneo, which needs cgo to
+    // be listed, adds only itself; LIBNEO_CMD claims it).
+    libneo: new Set(run(['list', '-deps', '-f', '{{.ImportPath}}', './internal/libneo/...']).trim().split('\n')),
   }
   return goInfo
 }
@@ -421,6 +432,17 @@ function select(files) {
 
     if (GLOBAL.some((re) => re.test(f))) {
       note(GATE, 'build / harness file: full gate')
+    } else if (/^proto\/libneo\//.test(f)) {
+      // Only libneo (Go, lnpb) and the macOS app (Swift, NeoProto) use it.
+      note(['proto-check', 'go-test', ...MACOS], 'libneo C ABI payloads: proto-check (lnpb), Go tests, the macOS app (proto-swift-check)')
+    } else if (/^scripts\/tools\//.test(f)) {
+      note(['proto-check', 'macos-unit'], 'pinned code generators: proto-check, and proto-swift-check in macos-unit')
+    } else if (LIBNEO_CMD.test(f)) {
+      note(['go-test', ...MACOS], 'libneo cgo exports / C header (macos-unit builds and ABI-checks the archive)')
+    } else if (f.startsWith('macos/')) {
+      const inert = INERT.find((r) => r.re.test(f))
+      if (inert) note([], inert.why)
+      else note(MACOS, 'native macOS app (its own SwiftPM build; only its suites run it)')
     } else if (/^proto\//.test(f)) {
       note(GATE, 'protocol: proto-check and the full gate')
     } else if (f.startsWith('server/')) {
@@ -470,6 +492,7 @@ function serverFile(f, note) {
   const testOnly = /_test\.go$/.test(f) || /\/testdata\//.test(f)
   if (testOnly) return
   if (integration.has(pkg)) note(['integration'], `${short} is in the integration suite's build`)
+  if (go().libneo.has(pkg)) note(MACOS, `${short} is in libneo, the macOS app's Go core`)
   const tool = SERVER_TOOLS.find((r) => r.re.test(f))
   if (tool) note(tool.suites, tool.why)
   if (!binary.has(pkg)) return
@@ -623,6 +646,8 @@ const GATE_NAME = {
   'desktop-test': 'desktop',
   'desktop-tauri-test': 'desktop-tauri',
   'android-test': 'android',
+  'macos-unit': 'macos-unit',
+  'macos-e2e': 'macos-e2e',
 }
 const gateName = (t) => GATE_NAME[t] ?? (t in LABS || t in FAKE ? t : t.replace(/^e2e-/, ''))
 if (targets.includes('proto-check')) {

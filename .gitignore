@@ -27,6 +27,15 @@ android/build/
 android/app/build/
 android/dist/
 android/local.properties
+# The native macOS app (macos/): SwiftPM's build, the assembled app and its
+# packages, and the LibNeo.xcframework macos/scripts/libneo.sh builds.
+macos/.build/
+macos/build/
+macos/dist/
+macos/Frameworks/
+# Pinned code generators scripts/tools/ fetches or builds (protoc,
+# protoc-gen-go, protoc-gen-swift).
+.tools/
 
 # Editor / OS
 .DS_Store
