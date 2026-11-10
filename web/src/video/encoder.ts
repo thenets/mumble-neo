@@ -64,8 +64,8 @@
 // layer's recent deltas, or its recent keyframes) the bucket cannot afford
 // is skipped, the small layer first served, so layer 0 starves first. A
 // keyframe that cannot be afforded waits (a periodic or requested one while
-// the GOP goes on with deltas, which after 2 s must leave half the keyframe's
-// size in the bucket, so it fills). Encoders overshoot their configured bitrate (VP9 realtime
+// the GOP goes on with deltas, which after 2 s must leave the whole keyframe's
+// size in the bucket, so it fills, until it is full). Encoders overshoot their configured bitrate (VP9 realtime
 // VBR, keyframes): each layer's output over 2 s, scaled to every slot it
 // was offered, is compared with its target, and the bitrate it is configured
 // with is scaled down by target/actual (smoothed, at least 0.3x), relaxing
@@ -600,6 +600,14 @@ export interface EncoderLayerStats {
   bandwidthResets: number
   /** Configured bitrate / target: the measured overshoot correction. */
   correction: number
+  /**
+   * Frames dropped because this layer's encoder still had more than one frame
+   * queued: it is not keeping up (CPU), WebRTC's qualityLimitationReason
+   * 'cpu' (the link has nothing to do with it). Part of dropped.
+   */
+  queueDrops: number
+  /** Encode latency, encode() to its chunk, ms (smoothed). */
+  encodeMs: number
 }
 
 export interface ShareEncoderStats {
@@ -742,7 +750,9 @@ class Layer {
   secFrames = 0
   secBytes = 0
   last = { fps: 0, bitrate: 0 }
-  readonly counters = { keyframes: 0, framesEncoded: 0, dropped: 0, gops: 0, bucketSkips: 0, bandwidthResets: 0 }
+  readonly counters = { keyframes: 0, framesEncoded: 0, dropped: 0, gops: 0, bucketSkips: 0, bandwidthResets: 0, queueDrops: 0 }
+  /** Encode latency (encode() to its chunk), ms, smoothed. */
+  encodeMs = 0
   /** Expected sizes (overhead included), from recent frames: deltas and keyframes. */
   avgDelta = 0
   avgKey = 0
@@ -972,7 +982,11 @@ export class ShareEncoder {
   private decide(l: Layer, now: number, avail: number): { enc: VideoEncoder; key: boolean; cost: number } | null {
     const enc = this.ensure(l)
     l.winOffered++
-    if (enc.encodeQueueSize > 1) return this.drop(l)
+    if (enc.encodeQueueSize > 1) {
+      // The encoder is not keeping up (CPU): WebRTC's qualityLimitationReason 'cpu'.
+      l.counters.queueDrops++
+      return this.drop(l)
+    }
     const s = l.cur?.stream
     const streamOk = s !== undefined && s.desiredSize !== null
     if (!streamOk) {
@@ -988,8 +1002,14 @@ export class ShareEncoder {
       l.keyWaitSince ??= now
       key = false
       if (!streamOk) return this.skip(l)
-      // Waiting long: deltas leave the bucket half its refill, so it fills.
-      if (now - l.keyWaitSince >= KEY_WAIT_MS && this.bucket && exp.delta > avail - exp.key / 2) return this.skip(l)
+      // Waiting long: deltas only from what the bucket holds beyond the
+      // keyframe, so it fills. (Leaving half a keyframe was not enough: when
+      // the layers together spend the whole refill, the level settled just
+      // above that mark and the keyframe never came,.) Not once the
+      // bucket is full: holding them back cannot raise it further (a high
+      // quality keyframe may be larger than what a full bucket leaves after
+      // the small layer's reserve), and would only starve the layer.
+      if (now - l.keyWaitSince >= KEY_WAIT_MS && this.bucket && exp.delta > avail - exp.key && this.bucket.level(now) < this.bucket.capacity - exp.delta) return this.skip(l)
     }
     if (key) l.keyWaitSince = null
     if (!key) {
@@ -1230,7 +1250,11 @@ export class ShareEncoder {
     const data = new Uint8Array(chunk.byteLength)
     chunk.copyTo(data)
     const key = chunk.type === 'key'
-    l.pending.shift()
+    const p = l.pending.shift()
+    if (p) {
+      const ms = this.now() - p.at
+      l.encodeMs = l.encodeMs ? l.encodeMs * 0.9 + ms * 0.1 : ms
+    }
     // Whatever happens to it below, the size teaches the estimates.
     const cost = chunk.byteLength + FRAME_OVERHEAD
     if (key) l.avgKey = l.avgKey ? l.avgKey * 0.5 + cost * 0.5 : cost
@@ -1422,6 +1446,7 @@ export class ShareEncoder {
       targetBitrate: l.bitrate,
       paused: l.paused,
       correction: l.correction,
+      encodeMs: l.encodeMs,
       ...l.counters,
     }))
     const sum = (k: 'bitrate' | 'dropped' | 'keyframes') => layers.reduce((a, l) => a + l[k], 0)

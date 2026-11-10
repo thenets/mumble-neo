@@ -120,6 +120,9 @@ export interface DebugShare {
   /** Your outgoing share (encoder side), about once a second. */
   outgoing?: ShareStats & {
     framesEncoded: number
+    /** The captured surface's size, as of the last frame (width/height: the coded size). */
+    sourceWidth: number
+    sourceHeight: number
     superseded: number
     targetBitrate: number
     targetFps: number
@@ -159,6 +162,12 @@ export interface DebugShare {
       dropped: number
       /** Streams (GOPs) opened on the layer. */
       gops: number
+      /** Slots skipped because the server's cap (mirrored) could not afford them. */
+      bucketSkips: number
+      /** Frames dropped because the layer's encoder was still busy (CPU, not the link). */
+      queueDrops: number
+      /** Encode latency, encode() to its chunk, ms (smoothed). */
+      encodeMs: number
     }[]
   }
   /** Watched shares as the viewer sees them. */

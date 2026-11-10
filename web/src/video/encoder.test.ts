@@ -73,6 +73,8 @@ const encoders: FakeEncoder[] = []
 let chunkBytes = 100
 /** Keyframes' size when set (else chunkBytes). */
 let keyChunkBytes: number | null = null
+/** Chunk sizes by the encoder's configured width (overrides the two above when set). */
+let sizeFor: ((width: number, key: boolean) => number) | null = null
 /** Overrides the temporal layer id the fake encoder reports (null: the L1T3 pattern). */
 let forceTid: number | null = null
 /** Unsupported scalability modes (isConfigSupported says no). */
@@ -105,7 +107,8 @@ class FakeEncoder {
     const tid = mode === 'L1T3' ? [0, 2, 1, 2][this.sinceKey % 4]! : mode === 'L1T2' ? this.sinceKey % 2 : undefined
     this.sinceKey++
     this.encoded.push({ key, ts, frame: f, ...(tid !== undefined ? { tid } : {}) })
-    const n = key && keyChunkBytes !== null ? keyChunkBytes : chunkBytes
+    const w = this.configs.at(-1)?.width ?? 0
+    const n = sizeFor ? sizeFor(w, key) : key && keyChunkBytes !== null ? keyChunkBytes : chunkBytes
     const meta = tid !== undefined ? { svc: { temporalLayerId: forceTid ?? tid } } : undefined
     this.init.output({ type: key ? 'key' : 'delta', timestamp: ts, byteLength: n, copyTo: (d: Uint8Array) => d.fill(key ? 1 : 2) }, meta)
   }
@@ -124,6 +127,7 @@ afterEach(() => {
   encoders.length = 0
   chunkBytes = 100
   keyChunkBytes = null
+  sizeFor = null
   forceTid = null
   noScalability = false
   live.clear()
@@ -1200,6 +1204,53 @@ describe('ShareEncoder: under the server\'s cap', () => {
     const keys2 = encoders[0]!.encoded.filter((x) => x.key).map((x) => x.ts / 1000)
     expect(keys2.length).toBeGreaterThanOrEqual(3)
     for (let i = 1; i < keys2.length; i++) expect(keys2[i]! - keys2[i - 1]!).toBeGreaterThanOrEqual(1000)
+    h.e.close()
+  })
+
+  it("layer 0's keyframe gets through when the layers together spend the whole refill", () => {
+    // Measured in headless Chromium on macOS, busy 2560x1440 screen
+    // shared at 1920x1080 under the default 4 Mbit/s cap: layer 1 overshoots
+    // its target (~1.5 Mbit/s for 0.85) whatever it is configured with, layer
+    // 0's deltas take the rest of the bucket's refill, and its 240 KB keyframe
+    // waited for good: the deltas went on while the bucket still held half a
+    // keyframe, so it hovered there and never reached a whole one. No layer 0
+    // keyframe, no switch to layer 0: every viewer stayed on 1280x720.
+    const h = layered({ layers: SIMULCAST, bucket: { bitsPerSecond: 4_000_000, maxFrameBytes: 1 << 20 }, open: (hd) => new StubStream(hd) })
+    sizeFor = (w, key) => (w === 1920 ? (key ? 240_000 : 13_000) : key ? 90_000 : 5_000)
+    h.offer(0)
+    h.to(30_000)
+    const keysAt = (i: number) => encoders[i]!.encoded.filter((x) => x.key).map((x) => Math.round(x.ts / 1000))
+    // Layer 0 keeps its 5 s keyframes, each at most 3 s late (2 s of waiting
+    // with deltas, then the bucket fills): measured 0, 8, 16, 24 s...
+    const k0 = keysAt(0)
+    expect(k0.length, JSON.stringify(k0)).toBeGreaterThanOrEqual(4)
+    for (let i = 1; i < k0.length; i++) expect(k0[i]! - k0[i - 1]!, JSON.stringify(k0)).toBeLessThanOrEqual(5000 + 3000)
+    // ...and a requested one (the server switching a viewer up) comes within a few seconds.
+    const before = k0.length
+    h.e.requestKeyframe(0)
+    h.to(33_000)
+    expect(keysAt(0).length).toBeGreaterThan(before)
+    // Layer 1 is not starved for it (a few deltas give way right after a big keyframe).
+    const l1 = h.e.stats().layers[1]!
+    expect(l1.framesEncoded).toBeGreaterThan(33 * 30 * 0.95)
+    h.e.close()
+  })
+
+  it('a keyframe a full bucket cannot afford does not hold back the deltas (high quality)', () => {
+    // Measured: a high-quality 1080p keyframe of ~776 KB against a full
+    // bucket of 787 KB minus the small layer's reserve. Holding the deltas
+    // back cannot fill the bucket any further: they go on, layer 0 is not
+    // starved into a pause.
+    const h = layered({ layers: SIMULCAST, bucket: { bitsPerSecond: 4_000_000, maxFrameBytes: 1 << 20 }, open: (hd) => new StubStream(hd) })
+    sizeFor = (w, key) => (w === 1920 ? (key ? 780_000 : 3_000) : key ? 20_000 : 2_000)
+    h.offer(0)
+    h.to(6_000) // the first keyframe and a while of deltas
+    const enc0 = h.e.stats().layers[0]!.framesEncoded
+    h.e.requestKeyframe(0)
+    h.to(20_000)
+    const l0 = h.e.stats().layers[0]!
+    expect(l0.paused).toBe(false)
+    expect(l0.framesEncoded - enc0).toBeGreaterThan(14 * 30 * 0.8)
     h.e.close()
   })
 
