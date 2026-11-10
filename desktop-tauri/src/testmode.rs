@@ -207,6 +207,7 @@ const REPORT_SCRIPT: &str = r#"
     phase: (window.__mumbleNeo && window.__mumbleNeo.phase) || null,
     neoDesktop: typeof window.neoDesktop,
     neoPicker: typeof window.neoPicker,
+    brokenImages: Array.from(document.images).filter((i) => i.complete && i.naturalWidth === 0).map((i) => i.getAttribute('src')),
   })
   // One marker at a time: set it, give the title-changed handler a moment, restore.
   const send = (r) => {
