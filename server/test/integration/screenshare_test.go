@@ -2,16 +2,22 @@ package integration
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/mumble-neo/server/internal/config"
 	"github.com/mumble-neo/server/internal/model"
 	"github.com/mumble-neo/server/internal/neoclient"
+	"github.com/mumble-neo/server/internal/neotest"
 	"github.com/mumble-neo/server/internal/netimpair"
 	"github.com/mumble-neo/server/internal/pb"
+	"github.com/mumble-neo/server/internal/transcode"
 	"github.com/mumble-neo/server/internal/voiceprobe"
 	"github.com/mumble-neo/server/internal/wire"
 )
@@ -21,9 +27,12 @@ import (
 // is moved up to the large one with every temporal layer, the viewer
 // behind a thin link (its estimate far below the large layer's need) stays
 // on the small one. The relay rebuilds K and T, and each viewer's 0x14 gop
-// increases across layers.
+// increases across layers. Transcoding is pinned off: with it the share
+// would list a third, transcoded layer (docs/protocol.md section 9) and the
+// slow viewer would be moved onto it, so the result would depend on whether
+// ffmpeg is on the PATH (TestScreenShareTranscodedLayer covers that case).
 func TestScreenShareLayers(t *testing.T) {
-	w := newWorld(t)
+	w := newWorld(t, neotest.Options{Configure: func(c *config.Config) { c.VideoTranscode = "off" }})
 	alice := sharer(w, t, "alice", 1)
 	fast := sharer(w, t, "fast", 2)
 	p := w.Impair(t, netimpair.Config{Bandwidth: 40 << 10, Latency: 10 * time.Millisecond})
@@ -99,10 +108,16 @@ func TestScreenShareLayers(t *testing.T) {
 		t.Fatalf("slow viewer on layer %d (target %d)", ss.Layer, ss.Target)
 	}
 
-	// What the viewers received agrees.
+	// What the viewers received agrees. Streams are taken in gop order: the
+	// client records each 0x14 when its header is read, on the stream's own
+	// goroutine, so under load a newer stream can be recorded first; the gop
+	// is what tells a viewer which stream is newer (docs/protocol.md
+	// section 9), and it must still be strictly increasing.
 	check := func(c *neoclient.Client) (layers []uint8, maxT uint8) {
 		var last uint32
-		for _, g := range c.VideoGOPs(alice.Session()) {
+		gs := c.VideoGOPs(alice.Session())
+		slices.SortStableFunc(gs, func(a, b neoclient.VideoGOP) int { return cmp.Compare(a.Header.GOP, b.Header.GOP) })
+		for _, g := range gs {
 			if len(g.Frames) == 0 {
 				continue
 			}
@@ -134,6 +149,42 @@ func TestScreenShareLayers(t *testing.T) {
 		if v := c.Violations(); len(v) != 0 {
 			t.Fatalf("%s: violations %v", c.Self().GetName(), v)
 		}
+	}
+}
+
+// TestScreenShareTranscodedLayer: with -video-transcode on, ScreenShareInfo
+// lists the sender's client layers and then the server's transcoded one
+// (docs/protocol.md section 9, "Transcoded layer"), and the temporal layers
+// stay the sender's. Skipped without an ffmpeg that can encode VP9.
+func TestScreenShareTranscodedLayer(t *testing.T) {
+	path, err := exec.LookPath("ffmpeg")
+	if err == nil {
+		err = transcode.Available(path)
+	}
+	if err != nil {
+		t.Skipf("no usable ffmpeg: %v", err)
+	}
+	w := newWorld(t, neotest.Options{Configure: func(c *config.Config) { c.VideoTranscode = "on"; c.FFmpeg = path }})
+	alice := sharer(w, t, "alice", 1)
+	bob := sharer(w, t, "bob", 2)
+	id, err := alice.ShareStart(ctx(t), &pb.ScreenShareStart{
+		Codec: "vp09.00.10.08", CodedWidth: 1280, CodedHeight: 720, Framerate: 30, TemporalLayers: 3,
+		Layers: []*pb.ScreenShareLayer{{Width: 1280, Height: 720, Bitrate: 3_000_000}, {Width: 320, Height: 180, Bitrate: 500_000}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob.AwaitState(t, wait, "the share with its transcoded layer", func(s *neoclient.State) bool {
+		ss := s.UserNamed("alice").ScreenShare
+		return ss.GetShareId() == id && len(ss.GetLayers()) == 3
+	})
+	ss := bob.UserNamed("alice").ScreenShare
+	ls := ss.GetLayers()
+	if ss.GetTemporalLayers() != 3 ||
+		ls[0].GetWidth() != 1280 || ls[0].GetHeight() != 720 || ls[0].GetTranscoded() ||
+		ls[1].GetWidth() != 320 || ls[1].GetHeight() != 180 || ls[1].GetTranscoded() ||
+		ls[2].GetWidth() != 320 || ls[2].GetHeight() != 180 || !ls[2].GetTranscoded() {
+		t.Fatalf("advertised share %v", ss)
 	}
 }
 
