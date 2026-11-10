@@ -178,13 +178,22 @@ if [ "$GATE_BUILD" != 0 ]; then
 fi
 
 # --- run --------------------------------------------------------------------------------
-# One runner per suite, in the background. The suite gets its own session
-# (setsid) so a timeout or Ctrl-C takes its whole tree down: the server,
-# Vite, every Chromium.
+# One runner per suite, in the background. The suite gets its own process
+# group so a timeout or Ctrl-C takes its whole tree down: the server, Vite,
+# every Chromium. setsid where there is one (util-linux); macOS has none, so
+# there perl makes the process a group leader before exec. Either way the
+# pid stays the same, and it is also the group id that kill -- -pid needs.
+# The exec matters: "own_group ... &" runs the function in a forked subshell
+# whose pid is $!, so the subshell itself has to become the suite.
+if command -v setsid >/dev/null 2>&1; then
+	own_group() { exec setsid "$@"; }
+else
+	own_group() { exec perl -e 'setpgrp(0, 0) or die "setpgrp: $!"; exec @ARGV or die "exec: $!"' "$@"; }
+fi
 run_one() {
 	local name="$1" s0=$EPOCHREALTIME rc
 	: >"$logs/$name.log"
-	setsid bash -c "${CMD[$name]}" </dev/null > >(prefixed "$name" "$logs/$name.log") 2>&1 &
+	own_group bash -c "${CMD[$name]}" </dev/null > >(prefixed "$name" "$logs/$name.log") 2>&1 &
 	local pid=$!
 	echo "$pid" >"$logs/.$name.pid"
 	(
