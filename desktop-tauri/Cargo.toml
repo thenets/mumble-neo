@@ -17,6 +17,21 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tauri = { version = "2.12.5", features = [] }
 url = "2.5"
+# walls.rs / trust.rs: links to the system browser, the trust question, the
+# certificate probe (rustls, the platform's own verifier) and fingerprints.
+tauri-plugin-opener = "2"
+rfd = { version = "0.15", default-features = false, features = ["gtk3", "common-controls-v6"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-platform-verifier = "0.6"
+sha2 = "0.10"
+base64 = "0.22"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# trust_macos.rs: the WKWebView delegate methods wry does not implement.
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSURLAuthenticationChallenge", "NSURLProtectionSpace", "NSURLCredential", "NSString"] }
+objc2-web-kit = { version = "0.3", features = ["WKSecurityOrigin", "WKFrameInfo", "WKUIDelegate", "WKWebView"] }
 
 [profile.release]
 codegen-units = 1
