@@ -19,6 +19,8 @@
 mod address;
 mod bridge;
 mod dev; // toolbar: debug-only helpers
+#[cfg(target_os = "macos")]
+mod cookie_macos; // bridge
 mod menu; // bridge
 mod ptt; // bridge
 mod store;
