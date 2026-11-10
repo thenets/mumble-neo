@@ -38,7 +38,8 @@ settled for every feature, the Electron app stays the one to install.
 | `window.neoDesktop`: push-to-talk, badge, tray, Switch server (bridge.rs) | in progress |
 | App menu, one instance, `mumble-neo://` links (bridge.rs) | in progress |
 | macOS: the command bar as a native toolbar (Liquid Glass on macOS 26), the sidebars on the translucent sidebar material (`window.neoNativeChrome`, toolbar.rs; see below) | done |
-| Smoke suite: the server's page loads and joins (needs trust on first use) | not yet |
+| Smoke suite: the certificate trusted and pinned once, the server's page loads to its join screen, `window.neoDesktop` there | done |
+| Smoke suite: joining and connecting, the bridge's calls, a changed certificate | not yet |
 | Screen-share picker | not yet |
 | Window size and position remembered | not yet |
 | Linux and Windows packages, release workflow | not yet |
@@ -65,7 +66,9 @@ make desktop-tauri-test                           # cargo test, then the smoke s
 
 The picker page is `desktop/`'s own (`desktop/static/picker.html` and
 `src/picker.ts`). `make desktop` builds it into `desktop/out/static`, which is
-the Tauri app's `frontendDist`; every target above runs it first.
+the Tauri app's `frontendDist`, and `make desktop-tauri-assets` adds the logo
+there (`static/icons/`, where `../icons/icon.png` lands under
+`tauri://localhost/`); every target above runs both first.
 
 `desktop-tauri-dist` runs the Tauri CLI (`@tauri-apps/cli`, pinned in the
 Makefile as `TAURI_CLI`) with a release build. `DESKTOP_TAURI_TARGETS` is
@@ -131,19 +134,38 @@ file:
   server's page has back to the app (its CSP and Tauri's IPC refuse the rest);
 - `MUMBLE_NEO_DESKTOP_USER_DATA` replaces the settings directory, so each run
   starts as a first launch;
+- trust events (`trust.rs`: the question, the answer, each challenge) go into
+  the record too; the suite answers the question with
+  `MUMBLE_NEO_DESKTOP_TOFU=yes`, which only debug builds honour;
 - `quit` on stdin (or stdin closing) quits the app cleanly.
 
-It checks that the picker shows with no server, that
-`MUMBLE_NEO_DESKTOP_SERVER` opens the server and remembers it, that a relaunch
-goes straight to it, and that every quit exits 0. Until trust on first use
-lands, WKWebView refuses the test server's self-signed certificate, so the two
-checks on the loaded page print `TODO` instead of failing
-(`DESKTOP_TAURI_STRICT=1` makes them fail). `DESKTOP_TAURI_APP` runs it
-against a bundled build instead of the debug one.
+It checks that the picker shows with no server; that
+`MUMBLE_NEO_DESKTOP_SERVER` opens the server and remembers it, its self-signed
+certificate is asked about once and pinned, and the web client reaches its
+join screen with `window.neoDesktop` (and no `window.neoPicker`); that a
+relaunch goes straight to it with no second question; and that every quit
+exits 0. `DESKTOP_TAURI_APP` runs it against another build, but a release
+build asks the trust question in a real dialog, which nothing here clicks.
+
+**The login keychain on macOS.** WebKit keeps the key that encrypts WebCrypto
+keys in IndexedDB in the login keychain (item "mumble-neo-desktop WebCrypto
+Master Key", or "Mumble Neo …" for the bundle), and the item's ACL names the
+binary that created it. An ad-hoc signed binary changes identity with every
+build, so each new build is asked for the keychain password, and the page's
+scripts wait on the answer: the page stops before its load event and the
+suite's join-screen checks fail (the suite says so). Answer with **Always
+Allow** once for that binary, then re-run without rebuilding
+(`E2E_TARGET=../../desktop-tauri/test/smoke.mjs web/integration/run.sh`;
+`make desktop-tauri-test` relinks first). Users of a release hit the same
+prompt after every update until the app has a stable signing identity.
+
+This is why the suite never runs on a developer's Mac by itself: on macOS the
+gate skips it unless `DESKTOP_TAURI_GATE=1` (set in the test VM).
 
 The gate runs it as `desktop-tauri`, and `scripts/affected.mjs` selects it for
 changes under `desktop-tauri/` and to the picker page in `desktop/`. On a host
-without cargo (or, on Linux, without WebKitGTK or a display) the gate prints
+without cargo, on macOS without `DESKTOP_TAURI_GATE=1`, or on Linux without
+WebKitGTK or a display, the gate prints
 `desktop-tauri: SKIPPED: <why>` and passes (`desktop-tauri/scripts/toolchain.sh`).
 
 ## CI
