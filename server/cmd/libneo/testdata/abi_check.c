@@ -3,7 +3,8 @@
  * runs it after every build): it compiles against the hand-written
  * libneo.h, so every prototype there must resolve to a Go export of the
  * archive when linked, and it drives the implemented part of the ABI:
- * version, new, the echo through the dispatcher, a stub, and free.
+ * version, new, the echo through the dispatcher, the disconnected answers
+ * of the rest, and free. (smoke.c, run by smoke_test.go, connects for real.)
  *
  * In testdata/ so the go tool never compiles it into the package.
  */
@@ -62,16 +63,16 @@ int main(void) {
 	pthread_mutex_unlock(&mu);
 	CHECK(ok);
 
-	/* The rest of the ABI links and answers. */
+	/* The rest of the ABI links and answers as a disconnected client does. */
 	uint8_t hash[32] = {0};
 	CHECK(neo_connect(h, NULL, 0) == NEO_EINVAL);
-	CHECK(neo_disconnect(h) == NEO_ENOTIMPL);
-	CHECK(neo_retry_now(h) == NEO_ENOTIMPL);
+	CHECK(neo_disconnect(h) == NEO_OK);
+	CHECK(neo_retry_now(h) == NEO_ESTATE);
 	CHECK(neo_send(h, NULL, 0) == NEO_EINVAL);
-	CHECK(neo_send_voice(h, NEO_TARGET_LOOPBACK, 0, 0, NULL, NULL, 0) == NEO_ENOTIMPL);
-	CHECK(neo_blob_get(h, hash) == NEO_ENOTIMPL);
+	CHECK(neo_send_voice(h, NEO_TARGET_LOOPBACK, 0, 0, NULL, NULL, 0) == NEO_ENOTSYNCED);
+	CHECK(neo_blob_get(h, hash) == NEO_ESTATE);
 	CHECK(neo_blob_put(h, NULL, 0, NULL, 0) == NEO_EINVAL);
-	CHECK(neo_blob_cancel(h, 1) == NEO_ENOTIMPL);
+	CHECK(neo_blob_cancel(h, 1) == NEO_EINVAL);
 	CHECK(neo_set_log_level(h, NEO_LOG_DEBUG) == NEO_OK);
 	CHECK(neo_set_log_level(h, 0) == NEO_EINVAL);
 

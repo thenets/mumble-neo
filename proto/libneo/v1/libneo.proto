@@ -178,6 +178,11 @@ message UntrustedCert {
   int64 not_after_unix = 6;
   // Why the system rejected it (e.g. "self-signed", "expired").
   string reason = 7;
+  // True when ConnectOptions carried pins and this certificate matches none
+  // of them: the server presents a different certificate from the one the
+  // user trusted. Warn loudly (desktop-tauri/src/trust.rs refuses it until
+  // the server is forgotten) rather than asking as on first use.
+  bool pin_mismatch = 8;
 }
 
 // Status is sent on every phase change and on every failed attempt.
@@ -206,6 +211,15 @@ message Status {
   ServerInfo server = 10;
   // Set when the attempt failed on an untrusted certificate.
   UntrustedCert untrusted_cert = 11;
+  // When it failed: the web client's ClientError code for the same failure
+  // (web/src/contracts/errors.ts: "wrong-password", "name-taken", "banned",
+  // "kicked", "session-replaced", "unreachable", "protocol-mismatch",
+  // "untrusted-cert", "closed", ...), so the UI can pick the field to
+  // highlight and the message as the web client does. Empty otherwise.
+  string error_code = 12;
+  // For error_code "banned" from a Reject: when the ban ends (Unix seconds,
+  // 0 = never).
+  int64 ban_expires_unix = 13;
 }
 
 // ---------------------------------------------------------------------------
@@ -233,6 +247,12 @@ message Stats {
   uint64 events_dropped = 11;
   // Microseconds since the session reached CONNECTED.
   uint64 connected_us = 12;
+  // Round trip of the last control Ping/Pong (0 before the first Pong).
+  uint32 control_rtt_ms = 13;
+  // The server's last Pong: voice datagrams it received from us and saw as
+  // lost.
+  uint32 server_dgram_recv = 14;
+  uint32 server_dgram_lost = 15;
 }
 
 // ---------------------------------------------------------------------------

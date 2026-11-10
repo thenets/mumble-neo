@@ -1,6 +1,7 @@
 package libneo
 
 import (
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"sync"
@@ -22,7 +23,7 @@ type VoiceFrame struct {
 	// Pos is x, y, z in metres when Flags has VoicePositional, else nil.
 	Pos        *[3]float32
 	Opus       []byte // the decrypted Opus packet (empty for a terminator)
-	RecvMonoNs uint64 // monotonic receive time
+	RecvMonoNs uint64 // monotonic receive time (MonoNow)
 	ViaStream  bool   // arrived on the reliable fallback stream, not as a datagram
 }
 
@@ -44,10 +45,8 @@ type Sink interface {
 // ErrClientClosed is returned by calls on a client that is being freed.
 var ErrClientClosed = errors.New("libneo: client closed")
 
-type event struct {
-	kind    int32
-	payload []byte
-}
+// DefaultClientName is Hello.client_name when ClientConfig has none.
+const DefaultClientName = "Mumble Neo for Mac"
 
 // Client is one neo_client_new handle's state.
 type Client struct {
@@ -59,12 +58,44 @@ type Client struct {
 
 	// closeMu orders sends on queue and in-flight Sink calls against Close:
 	// both happen under the read lock, Close takes the write lock to mark
-	// the client closed. It is never held across a Sink call.
-	closeMu  sync.RWMutex
-	closed   bool
-	queue    chan event
-	inflight sync.WaitGroup
-	done     chan struct{} // closed when the dispatcher goroutine returns
+	// the client closed. It is never held across a Sink call. closing is
+	// closed first, so that postWait's waiters let go of the read lock.
+	closeMu     sync.RWMutex
+	closed      bool
+	closing     chan struct{}
+	closingOnce sync.Once
+	queue       chan event
+	inflight    sync.WaitGroup
+	done        chan struct{} // closed when the dispatcher goroutine returns
+
+	// The connection (reconnect.go). runMu serialises Connect, Disconnect
+	// and RetryNow; mu guards run and sess.
+	runMu sync.Mutex
+	mu    sync.Mutex
+	run   *runner
+	sess  atomic.Pointer[session] // the synced session, nil otherwise
+
+	reqSeq atomic.Uint32 // request ids, shared by the app's and the core's requests
+	blobs  blobs
+
+	knobs knobs
+}
+
+// knobs are timings and trust roots tests shorten or replace; the zero value
+// is production's.
+type knobs struct {
+	// rootCAs replaces the system roots for the HTTPS and relay certificate
+	// check (tests use an empty pool, so the dev certificate is untrusted
+	// without reaching the platform verifier).
+	rootCAs *x509.CertPool
+	// relayDelay: how long QUIC dials alone before the relay joins (2.5 s).
+	relayDelay time.Duration
+	// pingEvery: the ping interval (5 s); statsEvery: the Stats interval (1 s).
+	pingEvery, statsEvery time.Duration
+	// backoff: the wait before reconnect n (backoffDelay).
+	backoff func(n int) time.Duration
+	// stepTimeout bounds each handshake step and the info fetch (15 s).
+	stepTimeout time.Duration
 }
 
 // NewClient parses cfg (an lnpb.ClientConfig) and starts the client's
@@ -79,11 +110,13 @@ func NewClient(cfg []byte, sink Sink) (*Client, error) {
 		return nil, fmt.Errorf("libneo: ClientConfig: %w", err)
 	}
 	cl := &Client{
-		sink:  sink,
-		cfg:   &c,
-		queue: make(chan event, EventQueueSize),
-		done:  make(chan struct{}),
+		sink:    sink,
+		cfg:     &c,
+		closing: make(chan struct{}),
+		queue:   make(chan event, EventQueueSize),
+		done:    make(chan struct{}),
 	}
+	cl.blobs.init()
 	lvl := c.GetLogLevel()
 	if lvl == lnpb.LogLevel_LOG_LEVEL_UNSPECIFIED {
 		lvl = lnpb.LogLevel_LOG_LEVEL_INFO
@@ -98,61 +131,13 @@ func NewClient(cfg []byte, sink Sink) (*Client, error) {
 // modify it.
 func (c *Client) Config() *lnpb.ClientConfig { return c.cfg }
 
-// Post queues one event for the dispatcher. It never blocks: when the queue
-// is full the event is dropped and counted. It reports whether the event was
-// queued.
-func (c *Client) Post(kind int32, payload []byte) bool {
-	c.closeMu.RLock()
-	defer c.closeMu.RUnlock()
-	if c.closed {
-		return false
+// nextReq allocates a request id (never 0).
+func (c *Client) nextReq() uint32 {
+	for {
+		if r := c.reqSeq.Add(1); r != 0 {
+			return r
+		}
 	}
-	select {
-	case c.queue <- event{kind, payload}:
-		return true
-	default:
-		c.dropped.Add(1)
-		return false
-	}
-}
-
-// PostMessage marshals m and queues it as an event of the given kind.
-func (c *Client) PostMessage(kind int32, m proto.Message) bool {
-	b, err := proto.Marshal(m)
-	if err != nil {
-		return false
-	}
-	return c.Post(kind, b)
-}
-
-// EventsDropped is how many events the full queue has refused so far.
-func (c *Client) EventsDropped() uint64 { return c.dropped.Load() }
-
-// SetLogLevel changes the lowest level of Log events delivered.
-func (c *Client) SetLogLevel(level int32) error {
-	if _, ok := lnpb.LogLevel_name[level]; !ok || level == int32(lnpb.LogLevel_LOG_LEVEL_UNSPECIFIED) {
-		return fmt.Errorf("libneo: log level %d", level)
-	}
-	c.logLevel.Store(level)
-	return nil
-}
-
-// Logf queues a Log event when level is at or above the client's log level.
-func (c *Client) Logf(level lnpb.LogLevel, subsystem, format string, args ...any) {
-	if int32(level) < c.logLevel.Load() {
-		return
-	}
-	c.PostMessage(EventLog, logEvent(level, subsystem, fmt.Sprintf(format, args...)))
-}
-
-// DebugEcho queues a Log event "echo: text" whatever the log level: the
-// hello app and the tests use it to see a round trip through the dispatcher.
-func (c *Client) DebugEcho(text string) bool {
-	return c.PostMessage(EventLog, logEvent(lnpb.LogLevel_LOG_LEVEL_INFO, "abi", "echo: "+text))
-}
-
-func logEvent(level lnpb.LogLevel, subsystem, msg string) *lnpb.Log {
-	return &lnpb.Log{Level: level, Subsystem: subsystem, Message: msg, TimeUnixUs: time.Now().UnixMicro()}
 }
 
 // enter marks one Sink call in flight, unless the client is closed.
@@ -193,42 +178,25 @@ func (c *Client) Sign(msg []byte) ([]byte, error) {
 	return sig, nil
 }
 
-// dispatch delivers queued events in order until Close.
-func (c *Client) dispatch() {
-	defer close(c.done)
-	var reported uint64
-	for ev := range c.queue {
-		c.deliver(ev)
-		if d := c.dropped.Load(); d != reported && len(c.queue) == 0 {
-			// The queue has drained: say how many events were lost, straight
-			// from here (a queued Log could be dropped too).
-			reported = d
-			if b, err := proto.Marshal(logEvent(lnpb.LogLevel_LOG_LEVEL_WARN, "abi",
-				fmt.Sprintf("event queue was full: %d event(s) dropped so far", d))); err == nil {
-				c.deliver(event{EventLog, b})
-			}
-		}
-	}
-}
-
-func (c *Client) deliver(ev event) {
-	if !c.enter() {
-		return
-	}
-	defer c.inflight.Done()
-	defer func() {
-		// A panic on the Go side of a callback must not kill the dispatcher
-		// (a panic in C code is not recoverable anyway).
-		_ = recover()
-	}()
-	c.sink.Event(ev.kind, ev.payload)
-}
-
 // Close stops the client: no event, voice or sign call reaches the Sink
 // after it returns, and it waits for the ones in flight. Undelivered events
 // are discarded. It must not be called from inside a Sink call. Closing
-// twice is harmless.
+// twice is harmless. A connection still running is stopped first (without
+// the IDLE Status Disconnect posts; neo_client_free calls Disconnect anyway).
 func (c *Client) Close() {
+	c.runMu.Lock()
+	c.stopRun()
+	c.runMu.Unlock()
+	c.closeMu.Lock()
+	if c.closed {
+		c.closeMu.Unlock()
+		<-c.done
+		return
+	}
+	c.closeMu.Unlock()
+	// Release postWait's waiters (they hold the read lock) before taking
+	// the write lock for good.
+	c.closingOnce.Do(func() { close(c.closing) })
 	c.closeMu.Lock()
 	if c.closed {
 		c.closeMu.Unlock()

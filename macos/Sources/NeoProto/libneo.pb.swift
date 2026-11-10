@@ -431,6 +431,12 @@ public nonisolated struct Libneo_V1_UntrustedCert: Sendable {
   /// Why the system rejected it (e.g. "self-signed", "expired").
   public var reason: String = String()
 
+  /// True when ConnectOptions carried pins and this certificate matches none
+  /// of them: the server presents a different certificate from the one the
+  /// user trusted. Warn loudly (desktop-tauri/src/trust.rs refuses it until
+  /// the server is forgotten) rather than asking as on first use.
+  public var pinMismatch: Bool = false
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -518,6 +524,23 @@ public nonisolated struct Libneo_V1_Status: @unchecked Sendable {
   /// Clears the value of `untrustedCert`. Subsequent reads from it will return its default value.
   public mutating func clearUntrustedCert() {_uniqueStorage()._untrustedCert = nil}
 
+  /// When it failed: the web client's ClientError code for the same failure
+  /// (web/src/contracts/errors.ts: "wrong-password", "name-taken", "banned",
+  /// "kicked", "session-replaced", "unreachable", "protocol-mismatch",
+  /// "untrusted-cert", "closed", ...), so the UI can pick the field to
+  /// highlight and the message as the web client does. Empty otherwise.
+  public var errorCode: String {
+    get {_storage._errorCode}
+    set {_uniqueStorage()._errorCode = newValue}
+  }
+
+  /// For error_code "banned" from a Reject: when the ban ends (Unix seconds,
+  /// 0 = never).
+  public var banExpiresUnix: Int64 {
+    get {_storage._banExpiresUnix}
+    set {_uniqueStorage()._banExpiresUnix = newValue}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -561,6 +584,15 @@ public nonisolated struct Libneo_V1_Stats: Sendable {
 
   /// Microseconds since the session reached CONNECTED.
   public var connectedUs: UInt64 = 0
+
+  /// Round trip of the last control Ping/Pong (0 before the first Pong).
+  public var controlRttMs: UInt32 = 0
+
+  /// The server's last Pong: voice datagrams it received from us and saw as
+  /// lost.
+  public var serverDgramRecv: UInt32 = 0
+
+  public var serverDgramLost: UInt32 = 0
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -956,7 +988,7 @@ nonisolated extension Libneo_V1_ServerInfo: SwiftProtobuf.Message, SwiftProtobuf
 
 nonisolated extension Libneo_V1_UntrustedCert: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".UntrustedCert"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}sha256\0\u{1}der\0\u{1}subject\0\u{3}dns_names\0\u{3}ip_addresses\0\u{3}not_after_unix\0\u{1}reason\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}sha256\0\u{1}der\0\u{1}subject\0\u{3}dns_names\0\u{3}ip_addresses\0\u{3}not_after_unix\0\u{1}reason\0\u{3}pin_mismatch\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -971,6 +1003,7 @@ nonisolated extension Libneo_V1_UntrustedCert: SwiftProtobuf.Message, SwiftProto
       case 5: try { try decoder.decodeRepeatedStringField(value: &self.ipAddresses) }()
       case 6: try { try decoder.decodeSingularInt64Field(value: &self.notAfterUnix) }()
       case 7: try { try decoder.decodeSingularStringField(value: &self.reason) }()
+      case 8: try { try decoder.decodeSingularBoolField(value: &self.pinMismatch) }()
       default: break
       }
     }
@@ -998,6 +1031,9 @@ nonisolated extension Libneo_V1_UntrustedCert: SwiftProtobuf.Message, SwiftProto
     if !self.reason.isEmpty {
       try visitor.visitSingularStringField(value: self.reason, fieldNumber: 7)
     }
+    if self.pinMismatch != false {
+      try visitor.visitSingularBoolField(value: self.pinMismatch, fieldNumber: 8)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -1009,6 +1045,7 @@ nonisolated extension Libneo_V1_UntrustedCert: SwiftProtobuf.Message, SwiftProto
     if lhs.ipAddresses != rhs.ipAddresses {return false}
     if lhs.notAfterUnix != rhs.notAfterUnix {return false}
     if lhs.reason != rhs.reason {return false}
+    if lhs.pinMismatch != rhs.pinMismatch {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -1016,7 +1053,7 @@ nonisolated extension Libneo_V1_UntrustedCert: SwiftProtobuf.Message, SwiftProto
 
 nonisolated extension Libneo_V1_Status: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Status"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}phase\0\u{1}attempt\0\u{1}error\0\u{3}close_code\0\u{1}fatal\0\u{1}transport\0\u{3}fallback_reason\0\u{3}retry_in_ms\0\u{1}session\0\u{1}server\0\u{3}untrusted_cert\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}phase\0\u{1}attempt\0\u{1}error\0\u{3}close_code\0\u{1}fatal\0\u{1}transport\0\u{3}fallback_reason\0\u{3}retry_in_ms\0\u{1}session\0\u{1}server\0\u{3}untrusted_cert\0\u{3}error_code\0\u{3}ban_expires_unix\0")
 
   fileprivate class _StorageClass {
     var _phase: Libneo_V1_Phase = .idle
@@ -1030,6 +1067,8 @@ nonisolated extension Libneo_V1_Status: SwiftProtobuf.Message, SwiftProtobuf._Me
     var _session: UInt32 = 0
     var _server: Libneo_V1_ServerInfo? = nil
     var _untrustedCert: Libneo_V1_UntrustedCert? = nil
+    var _errorCode: String = String()
+    var _banExpiresUnix: Int64 = 0
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -1051,6 +1090,8 @@ nonisolated extension Libneo_V1_Status: SwiftProtobuf.Message, SwiftProtobuf._Me
       _session = source._session
       _server = source._server
       _untrustedCert = source._untrustedCert
+      _errorCode = source._errorCode
+      _banExpiresUnix = source._banExpiresUnix
     }
   }
 
@@ -1080,6 +1121,8 @@ nonisolated extension Libneo_V1_Status: SwiftProtobuf.Message, SwiftProtobuf._Me
         case 9: try { try decoder.decodeSingularUInt32Field(value: &_storage._session) }()
         case 10: try { try decoder.decodeSingularMessageField(value: &_storage._server) }()
         case 11: try { try decoder.decodeSingularMessageField(value: &_storage._untrustedCert) }()
+        case 12: try { try decoder.decodeSingularStringField(value: &_storage._errorCode) }()
+        case 13: try { try decoder.decodeSingularInt64Field(value: &_storage._banExpiresUnix) }()
         default: break
         }
       }
@@ -1125,6 +1168,12 @@ nonisolated extension Libneo_V1_Status: SwiftProtobuf.Message, SwiftProtobuf._Me
       try { if let v = _storage._untrustedCert {
         try visitor.visitSingularMessageField(value: v, fieldNumber: 11)
       } }()
+      if !_storage._errorCode.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._errorCode, fieldNumber: 12)
+      }
+      if _storage._banExpiresUnix != 0 {
+        try visitor.visitSingularInt64Field(value: _storage._banExpiresUnix, fieldNumber: 13)
+      }
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -1145,6 +1194,8 @@ nonisolated extension Libneo_V1_Status: SwiftProtobuf.Message, SwiftProtobuf._Me
         if _storage._session != rhs_storage._session {return false}
         if _storage._server != rhs_storage._server {return false}
         if _storage._untrustedCert != rhs_storage._untrustedCert {return false}
+        if _storage._errorCode != rhs_storage._errorCode {return false}
+        if _storage._banExpiresUnix != rhs_storage._banExpiresUnix {return false}
         return true
       }
       if !storagesAreEqual {return false}
@@ -1156,7 +1207,7 @@ nonisolated extension Libneo_V1_Status: SwiftProtobuf.Message, SwiftProtobuf._Me
 
 nonisolated extension Libneo_V1_Stats: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Stats"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}transport\0\u{3}rtt_ms\0\u{3}rtt_var_ms\0\u{3}voice_sent\0\u{3}voice_received\0\u{3}voice_dropped_send\0\u{3}voice_undecryptable\0\u{3}voice_via_stream\0\u{3}bytes_sent\0\u{3}bytes_received\0\u{3}events_dropped\0\u{3}connected_us\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}transport\0\u{3}rtt_ms\0\u{3}rtt_var_ms\0\u{3}voice_sent\0\u{3}voice_received\0\u{3}voice_dropped_send\0\u{3}voice_undecryptable\0\u{3}voice_via_stream\0\u{3}bytes_sent\0\u{3}bytes_received\0\u{3}events_dropped\0\u{3}connected_us\0\u{3}control_rtt_ms\0\u{3}server_dgram_recv\0\u{3}server_dgram_lost\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1176,6 +1227,9 @@ nonisolated extension Libneo_V1_Stats: SwiftProtobuf.Message, SwiftProtobuf._Mes
       case 10: try { try decoder.decodeSingularUInt64Field(value: &self.bytesReceived) }()
       case 11: try { try decoder.decodeSingularUInt64Field(value: &self.eventsDropped) }()
       case 12: try { try decoder.decodeSingularUInt64Field(value: &self.connectedUs) }()
+      case 13: try { try decoder.decodeSingularUInt32Field(value: &self.controlRttMs) }()
+      case 14: try { try decoder.decodeSingularUInt32Field(value: &self.serverDgramRecv) }()
+      case 15: try { try decoder.decodeSingularUInt32Field(value: &self.serverDgramLost) }()
       default: break
       }
     }
@@ -1218,6 +1272,15 @@ nonisolated extension Libneo_V1_Stats: SwiftProtobuf.Message, SwiftProtobuf._Mes
     if self.connectedUs != 0 {
       try visitor.visitSingularUInt64Field(value: self.connectedUs, fieldNumber: 12)
     }
+    if self.controlRttMs != 0 {
+      try visitor.visitSingularUInt32Field(value: self.controlRttMs, fieldNumber: 13)
+    }
+    if self.serverDgramRecv != 0 {
+      try visitor.visitSingularUInt32Field(value: self.serverDgramRecv, fieldNumber: 14)
+    }
+    if self.serverDgramLost != 0 {
+      try visitor.visitSingularUInt32Field(value: self.serverDgramLost, fieldNumber: 15)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -1234,6 +1297,9 @@ nonisolated extension Libneo_V1_Stats: SwiftProtobuf.Message, SwiftProtobuf._Mes
     if lhs.bytesReceived != rhs.bytesReceived {return false}
     if lhs.eventsDropped != rhs.eventsDropped {return false}
     if lhs.connectedUs != rhs.connectedUs {return false}
+    if lhs.controlRttMs != rhs.controlRttMs {return false}
+    if lhs.serverDgramRecv != rhs.serverDgramRecv {return false}
+    if lhs.serverDgramLost != rhs.serverDgramLost {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
