@@ -51,6 +51,9 @@ class FakeContext {
   createGain() {
     return new FakeGain()
   }
+  createMediaStreamDestination() {
+    return Object.assign(new FakeNode(), { stream: {} })
+  }
   resume() {
     return Promise.resolve()
   }
@@ -129,5 +132,78 @@ describe('AudioGraph', () => {
     g.stopShareCapture()
     expect(share.port.sent).toEqual([{ t: 'dispose' }])
     expect(mic.port.sent).toEqual([])
+  })
+
+  it('applies an output device WebKit refuses outside a gesture on the next click, playing meanwhile', async () => {
+    // Safari and WKWebView: no AudioContext.setSinkId, and HTMLMediaElement
+    // .setSinkId rejects with NotAllowedError without a user gesture.
+    const listeners = new Map<string, Set<() => void>>()
+    const win = {
+      addEventListener: (t: string, f: () => void) => {
+        if (!listeners.has(t)) listeners.set(t, new Set())
+        listeners.get(t)!.add(f)
+      },
+      removeEventListener: (t: string, f: () => void) => listeners.get(t)?.delete(f),
+    }
+    const fire = (t: string) => {
+      for (const f of [...(listeners.get(t) ?? [])]) f()
+    }
+    let gesture = false
+    const audio = {
+      hidden: false,
+      autoplay: false,
+      srcObject: null as unknown,
+      sinkId: '',
+      plays: 0,
+      setSinkId: vi.fn(async function (this: { sinkId: string }, id: string) {
+        if (!gesture) throw Object.assign(new Error('A user gesture is required'), { name: 'NotAllowedError' })
+        this.sinkId = id
+      }),
+      play: vi.fn(async function (this: { plays: number }) {
+        this.plays++
+      }),
+      pause() {},
+      remove() {},
+    }
+    vi.stubGlobal('window', win)
+    vi.stubGlobal('document', { createElement: () => audio, body: { appendChild() {} } })
+    try {
+      const { AudioGraph } = await import('./graph')
+      const g = new AudioGraph()
+      // Restoring the saved device with no gesture: no error, and the element plays (default device).
+      await expect(g.setOutputDevice('speakers-2')).resolves.toBeUndefined()
+      expect(audio.plays).toBe(1)
+      expect(audio.sinkId).toBe('')
+      expect(listeners.get('pointerdown')?.size).toBe(1)
+      // The next click applies it, once.
+      gesture = true
+      fire('pointerdown')
+      await Promise.resolve()
+      expect(audio.sinkId).toBe('speakers-2')
+      expect(listeners.get('pointerdown')?.size).toBe(0)
+      expect(listeners.get('keydown')?.size).toBe(0)
+
+      // A choice made later replaces a pending retry; close drops it.
+      gesture = false
+      await g.setOutputDevice('speakers-3')
+      await g.setOutputDevice('speakers-4')
+      expect(listeners.get('keydown')?.size).toBe(1)
+      gesture = true
+      fire('keydown')
+      await Promise.resolve()
+      expect(audio.sinkId).toBe('speakers-4')
+      gesture = false
+      await g.setOutputDevice('speakers-5')
+      await g.close()
+      expect(listeners.get('pointerdown')?.size).toBe(0)
+
+      // Any other error still reaches the caller (after playing).
+      const g2 = new AudioGraph()
+      audio.setSinkId.mockRejectedValueOnce(Object.assign(new Error('gone'), { name: 'NotFoundError' }))
+      await expect(g2.setOutputDevice('speakers-6')).rejects.toThrow('gone')
+    } finally {
+      vi.stubGlobal('window', undefined)
+      vi.stubGlobal('document', undefined)
+    }
   })
 })
