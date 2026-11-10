@@ -37,6 +37,7 @@ settled for every feature, the Electron app stays the one to install.
 | Navigation walls, permissions only for the chosen origin (walls.rs) | in progress |
 | `window.neoDesktop`: push-to-talk, badge, tray, Switch server (bridge.rs) | in progress |
 | App menu, one instance, `mumble-neo://` links (bridge.rs) | in progress |
+| macOS: the command bar as a native toolbar (Liquid Glass on macOS 26), the sidebars on the translucent sidebar material (`window.neoNativeChrome`, toolbar.rs; see below) | done |
 | Smoke suite: the server's page loads and joins (needs trust on first use) | not yet |
 | Screen-share picker | not yet |
 | Window size and position remembered | not yet |
@@ -73,6 +74,28 @@ bundle is signed ad hoc (`signingIdentity: "-"` in `tauri.conf.json`, no
 hardened runtime, as the Electron build), which Apple silicon needs to run it
 at all; it is not notarised, so Gatekeeper warns on first open as it does for
 the Electron app ([installing on macOS](desktop.md#macos)).
+
+## Native window chrome on macOS
+
+On macOS the app gives the chosen server's page a second, optional capability
+beside `window.neoDesktop`: `window.neoNativeChrome` (contract in
+`web/src/desktop/nativeChrome.ts`, native side in `src/toolbar.rs` and
+`src/toolbar_macos.rs`). The page publishes its command bar as a JSON model
+(items with an SF Symbol, menus with their entries and check states, the
+window title, its theme), the app draws an NSToolbar in a unified title bar
+from it, and sends picks back for the page to run. The page then hides its own
+command bar, keeps the conversation window maximized (no Restore button), and
+leaves its two sidebars transparent over an NSVisualEffectView with the
+sidebar material, which goes flat when the window is inactive. Drawers in
+narrow windows stay opaque. Linux, Windows, the Electron and Android apps and
+browsers are unchanged.
+
+Debug builds only (`src/dev.rs`), for trying it by hand:
+`MUMBLE_NEO_DESKTOP_DEV_URL` opens a URL as the chosen server (a loopback
+`http://` server), `_DEV_EVAL` runs JavaScript after each load of the page,
+`_DEV_ACTION="open:server@4,settings@10"` fires toolbar actions through
+AppKit, `_DEV_FRAME="x,y,w,h"` places the window, and `_DEV_NO_CHROME=1`
+turns the capability off.
 
 ## Where data lives
 

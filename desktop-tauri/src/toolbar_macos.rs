@@ -153,20 +153,41 @@ fn identifiers_for(model: &Model) -> Vec<String> {
     ids
 }
 
-fn fill_menu(delegate: &Delegate, menu: &NSMenu, item: &str, entries: &[Entry], mtm: MainThreadMarker) {
+/// Separators only between groups: none leading, trailing or doubled.
+fn tidy(entries: &[Entry]) -> Vec<&Entry> {
+    let mut out: Vec<&Entry> = Vec::new();
+    for e in entries {
+        let sep = e.kind == EntryKind::Separator;
+        if sep && out.last().is_none_or(|l| l.kind == EntryKind::Separator) {
+            continue;
+        }
+        out.push(e);
+    }
+    while out.last().is_some_and(|l| l.kind == EntryKind::Separator) {
+        out.pop();
+    }
+    out
+}
+
+/// `pull_down`: the menu of an NSMenuToolbarItem, which (like a pull-down
+/// NSPopUpButton) never shows its first item, so it gets an empty one first.
+fn fill_menu(delegate: &Delegate, menu: &NSMenu, item: &str, entries: &[Entry], pull_down: bool, mtm: MainThreadMarker) {
     menu.removeAllItems();
     menu.setAutoenablesItems(false);
-    for e in entries {
+    if pull_down {
+        let title = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), ns_string!(""), None, ns_string!("")) };
+        menu.addItem(&title);
+    }
+    for e in tidy(entries) {
         let mi = match e.kind {
             EntryKind::Separator => NSMenuItem::separatorItem(mtm),
+            // A line of muted text, as the web menu draws it. (A section header,
+            // NSMenuItem.sectionHeaderWithTitle, did not show at the top of the menu
+            // on macOS 26.)
             EntryKind::Note => {
-                if available!(macos = 14.0) {
-                    NSMenuItem::sectionHeaderWithTitle(&NSString::from_str(&e.label), mtm)
-                } else {
-                    let mi = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &NSString::from_str(&e.label), None, ns_string!("")) };
-                    mi.setEnabled(false);
-                    mi
-                }
+                let mi = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &NSString::from_str(&e.label), None, ns_string!("")) };
+                mi.setEnabled(false);
+                mi
             }
             EntryKind::Item | EntryKind::Radio | EntryKind::Checkbox => {
                 let mi = unsafe {
@@ -186,7 +207,7 @@ fn fill_menu(delegate: &Delegate, menu: &NSMenu, item: &str, entries: &[Entry], 
                 }
                 if !e.entries.is_empty() {
                     let sub = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(&e.label));
-                    fill_menu(delegate, &sub, item, &e.entries, mtm);
+                    fill_menu(delegate, &sub, item, &e.entries, false, mtm);
                     mi.setSubmenu(Some(&sub));
                 }
                 mi
@@ -247,7 +268,7 @@ fn update_item(delegate: &Delegate, state: &mut State, item: &Item, mtm: MainThr
     if item.kind == ItemKind::Menu
         && let Some((menu, _)) = state.menus.iter().find(|(_, i)| i == &item.id)
     {
-        fill_menu(delegate, menu, &item.id, &item.entries, mtm);
+        fill_menu(delegate, menu, &item.id, &item.entries, true, mtm);
     }
 }
 

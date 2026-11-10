@@ -3,13 +3,13 @@
 //! (http://127.0.0.1:21080/, a secure context in WebKit). address::normalize
 //! only accepts https, on purpose; this bypasses it, and only in debug.
 //!
-//! MUMBLE_NEO_DESKTOP_DEV_ACTION (debug, with the dev URL): a native toolbar
+//! MUMBLE_NEO_DESKTOP_DEV_ACTION (debug builds): a native toolbar
 //! action to fire a few seconds after the page published its toolbar, as if
 //! the user had picked it ("settings", or "server/e3"), since a test can't
 //! click a native menu. toolbar_macos.rs runs it through the same path a
 //! real pick takes.
 //!
-//! MUMBLE_NEO_DESKTOP_DEV_EVAL (debug, with the dev URL): JavaScript run in
+//! MUMBLE_NEO_DESKTOP_DEV_EVAL (debug builds): JavaScript run in
 //! the chosen page each time it finishes loading (to join without typing).
 //! MUMBLE_NEO_DESKTOP_DEV_NO_CHROME=1: no native chrome (the page as before).
 
@@ -32,9 +32,11 @@ pub fn origin() -> Option<String> {
     dev_url().map(|u| u.origin().ascii_serialization())
 }
 
-/// The action to fire (debug builds, with a dev URL).
+/// The action to fire (debug builds).
 pub fn action() -> Option<String> {
-    dev_url()?;
+    if !cfg!(debug_assertions) {
+        return None;
+    }
     std::env::var("MUMBLE_NEO_DESKTOP_DEV_ACTION").ok().filter(|s| !s.is_empty())
 }
 
@@ -54,13 +56,37 @@ pub fn open<R: Runtime>(app: &AppHandle<R>) -> bool {
     true
 }
 
-/// JavaScript to run in the chosen page after each load (debug, with a dev URL).
+/// JavaScript to run in the chosen page after each load (debug builds).
 pub fn eval() -> Option<String> {
-    dev_url()?;
+    if !cfg!(debug_assertions) {
+        return None;
+    }
     std::env::var("MUMBLE_NEO_DESKTOP_DEV_EVAL").ok().filter(|s| !s.is_empty())
 }
 
-/// Whether native chrome is turned off (debug, with a dev URL).
+/// Whether native chrome is turned off (debug builds).
 pub fn chrome_off() -> bool {
-    dev_url().is_some() && std::env::var("MUMBLE_NEO_DESKTOP_DEV_NO_CHROME").is_ok_and(|v| v == "1")
+    cfg!(debug_assertions) && std::env::var("MUMBLE_NEO_DESKTOP_DEV_NO_CHROME").is_ok_and(|v| v == "1")
+}
+
+/// MUMBLE_NEO_DESKTOP_DEV_FRAME="x,y,w,h" (debug builds, logical points): moves
+/// and sizes the window once, when the page first publishes its toolbar, so a
+/// screenshot shows the desktop around and behind it.
+pub fn apply_frame<R: Runtime>(app: &AppHandle<R>) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static DONE: AtomicBool = AtomicBool::new(false);
+    if !cfg!(debug_assertions) || DONE.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let Ok(raw) = std::env::var("MUMBLE_NEO_DESKTOP_DEV_FRAME") else {
+        return;
+    };
+    let v: Vec<f64> = raw.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+    let [x, y, w, h] = v[..] else {
+        return;
+    };
+    if let Some(window) = app.get_webview_window(MAIN) {
+        let _ = window.set_size(tauri::LogicalSize::new(w, h));
+        let _ = window.set_position(tauri::LogicalPosition::new(x, y));
+    }
 }
