@@ -1,0 +1,64 @@
+import NeoKit
+import SwiftUI
+
+@MainActor
+public enum MenuActions {
+    /// Run a menu pick against the model.
+    public static func perform(_ action: MenuAction, model: AppModel, openSettings: () -> Void = {}) {
+        switch action {
+        case .joinChannel(let c): model.joinChannel(c)
+        case .toggleListening(let c): model.toggleListening(c)
+        case .openDialog(let d): model.openDialog(d)
+        case .command(let cmd): Task { await model.run(cmd) }
+        case .messageUser(let s):
+            model.chatTarget = .user(s)
+            model.selectedUser = s
+        case .disconnect: model.disconnect()
+        case .whisperTarget(let t): model.whisperTarget = t
+        case .whisperTo(let s):
+            // Phase 3 (whisper and shout) defines a voice target for the user.
+            let name = model.state.users[s]?.name ?? "them"
+            model.toast("Whispering to \(name) arrives with voice targets.")
+        case .openSettings: openSettings()
+        }
+    }
+}
+
+/// Menu entries as SwiftUI menu content (context menus, the dock's menus).
+struct MenuEntriesView: View {
+    let entries: [MenuEntry]
+    @Environment(AppModel.self) private var model
+    @Environment(\.openSettings) private var openSettings
+
+    var body: some View {
+        ForEach(entries) { e in
+            switch e.kind {
+            case .separator:
+                Divider()
+            case .note:
+                Text(e.label)
+            case .radio(let checked), .checkbox(let checked):
+                Toggle(isOn: Binding(get: { checked }, set: { _ in run(e) })) { label(e) }
+                    .disabled(e.disabled)
+            case .item:
+                Button(role: e.danger ? .destructive : nil) { run(e) } label: { label(e) }
+                    .disabled(e.disabled)
+            }
+        }
+    }
+
+    @ViewBuilder
+    func label(_ e: MenuEntry) -> some View {
+        if let hint = e.hint {
+            Text(e.label)
+            Text(hint)
+        } else {
+            Text(e.label)
+        }
+    }
+
+    func run(_ e: MenuEntry) {
+        guard let a = e.action else { return }
+        MenuActions.perform(a, model: model) { openSettings() }
+    }
+}

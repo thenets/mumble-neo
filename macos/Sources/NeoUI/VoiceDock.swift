@@ -1,0 +1,179 @@
+// The voice dock along the bottom of the window: mute and deafen as split
+// buttons (the arrow opens the device menu), auto-enhance, the level meter,
+// the transport and round trip, and disconnect.
+
+import NeoKit
+import SwiftUI
+
+/// An audio device as the device menus list it.
+public struct AudioDevice: Identifiable, Hashable, Sendable {
+    /// The settings' device id ("" = the system default).
+    public var id: String
+    public var name: String
+    public init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
+}
+
+/// Where the device menus get their lists. Phase 2 supplies the real one
+/// (Core Audio, through NeoAudio); until then a fixed list.
+@MainActor
+public protocol AudioDeviceProviding: AnyObject {
+    var inputs: [AudioDevice] { get }
+    var outputs: [AudioDevice] { get }
+}
+
+@MainActor
+@Observable
+public final class StaticAudioDevices: AudioDeviceProviding {
+    public var inputs: [AudioDevice]
+    public var outputs: [AudioDevice]
+    public init(
+        inputs: [AudioDevice] = [AudioDevice(id: "builtin-mic", name: "MacBook Pro Microphone"), AudioDevice(id: "usb-mic", name: "USB Microphone")],
+        outputs: [AudioDevice] = [AudioDevice(id: "builtin-out", name: "MacBook Pro Speakers"), AudioDevice(id: "headphones", name: "Headphones")]
+    ) {
+        self.inputs = inputs
+        self.outputs = outputs
+    }
+}
+
+public struct VoiceDock: View {
+    @Environment(AppModel.self) private var model
+    let devices: AudioDeviceProviding
+
+    public init(devices: AudioDeviceProviding) { self.devices = devices }
+
+    public var body: some View {
+        let me = model.selfUser
+        let muted = me?.selfMute == true
+        let deaf = me?.selfDeaf == true
+        HStack(spacing: 10) {
+            Menu {
+                deviceMenu(title: "Microphone", list: devices.inputs, selected: model.settings.settings.inputDeviceId) { id in
+                    model.settings.settings.inputDeviceId = id
+                    model.applyAudioSettings()
+                }
+            } label: {
+                Label(muted ? "Unmute" : "Mute", systemImage: muted ? "mic.slash.fill" : "mic.fill")
+            } primaryAction: {
+                model.toggleSelfMute()
+            }
+            .menuStyle(.button)
+            .tint(muted ? Neo.danger : nil)
+            .fixedSize()
+            .help(muted ? "Unmute (M)" : "Mute (M)")
+
+            Menu {
+                deviceMenu(title: "Output", list: devices.outputs, selected: model.settings.settings.outputDeviceId) { id in
+                    model.settings.settings.outputDeviceId = id
+                    model.applyAudioSettings()
+                }
+            } label: {
+                Label(deaf ? "Undeafen" : "Deafen", systemImage: deaf ? "speaker.slash.fill" : "headphones")
+            } primaryAction: {
+                model.toggleSelfDeaf()
+            }
+            .menuStyle(.button)
+            .tint(deaf ? Neo.danger : nil)
+            .fixedSize()
+            .help(deaf ? "Undeafen (D)" : "Deafen (D)")
+
+            Toggle(isOn: Binding(
+                get: { model.settings.settings.audioAuto },
+                set: {
+                    model.settings.settings.audioAuto = $0
+                    model.applyAudioSettings()
+                })
+            ) {
+                Label("Auto-enhance", systemImage: "wand.and.stars")
+            }
+            .toggleStyle(.button)
+            .help("Auto-enhance input: gain and noise handled for you")
+
+            LevelMeter(level: model.level, muted: muted || deaf, mic: model.mic)
+                .frame(minWidth: 80, maxWidth: 180)
+
+            Spacer(minLength: 8)
+
+            TransportBadge(stats: model.stats, status: model.state.status)
+
+            Button(role: .destructive) {
+                model.disconnect()
+            } label: {
+                Label("Disconnect", systemImage: "phone.down.fill")
+            }
+            .help("Disconnect from \(model.address)")
+        }
+        .labelStyle(.iconOnly)
+        .controlSize(.large)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .neoGlass(in: Capsule())
+        .padding(.horizontal, 12)
+        .padding(.bottom, 10)
+    }
+
+    @ViewBuilder
+    func deviceMenu(title: String, list: [AudioDevice], selected: String, pick: @escaping (String) -> Void) -> some View {
+        Section(title) {
+            Toggle("System default", isOn: Binding(get: { selected.isEmpty }, set: { _ in pick("") }))
+            ForEach(list) { d in
+                Toggle(d.name, isOn: Binding(get: { selected == d.id }, set: { _ in pick(d.id) }))
+            }
+        }
+    }
+}
+
+/// The microphone level: a bar with the gate's threshold, green while it is open.
+struct LevelMeter: View {
+    let level: LevelEvent?
+    let muted: Bool
+    let mic: MicStatus
+
+    var body: some View {
+        GeometryReader { geo in
+            let frac = level.map { CGFloat(min(1, max(0, ($0.db + 60) / 60))) } ?? 0
+            let threshold = level?.thresholdDb.map { CGFloat(min(1, max(0, ($0 + 60) / 60))) }
+            ZStack(alignment: .leading) {
+                Capsule().fill(.quaternary)
+                Capsule()
+                    .fill(muted ? AnyShapeStyle(.secondary) : level?.open == true ? AnyShapeStyle(Neo.speaking) : AnyShapeStyle(.tertiary))
+                    .frame(width: max(4, geo.size.width * frac))
+                    .animation(.linear(duration: 0.05), value: frac)
+                if let t = threshold {
+                    Rectangle().fill(.primary.opacity(0.5)).frame(width: 1.5).offset(x: geo.size.width * t)
+                }
+            }
+        }
+        .frame(height: 6)
+        .overlay(alignment: .top) {
+            if mic.state == .failed {
+                Text("Microphone unavailable").font(.caption2).foregroundStyle(Neo.danger).offset(y: -14)
+            }
+        }
+        .help(level.map { String(format: "Input %.0f dBFS", $0.db) } ?? "No input")
+        .accessibilityElement()
+        .accessibilityLabel("Input level")
+        .accessibilityValue(level.map { String(format: "%.0f decibels", $0.db) } ?? "none")
+    }
+}
+
+/// QUIC or relay, and the round trip, coloured by quality.
+struct TransportBadge: View {
+    let stats: EngineStats?
+    let status: ConnectionStatus
+
+    var body: some View {
+        if let s = stats {
+            let rtt = s.rttMs ?? 0
+            HStack(spacing: 5) {
+                Circle().fill(rtt > 150 ? Neo.warn : Neo.speaking).frame(width: 7, height: 7)
+                Text(s.transport == .quic ? "QUIC" : "Relay").font(.caption.weight(.semibold))
+                if let r = s.rttMs { Text("\(Int(r.rounded())) ms").font(.caption).monospacedDigit().foregroundStyle(.secondary) }
+            }
+            .help(s.transport == .relay ? "On the WebSocket relay" + (s.fallbackReason.map { ": \($0)" } ?? "") : "QUIC (UDP)")
+            .accessibilityElement(children: .combine)
+        }
+    }
+}

@@ -1,0 +1,179 @@
+import AppKit
+import NeoKit
+import NeoUI
+import Observation
+import SwiftUI
+
+/// Everything the app's windows share.
+@MainActor
+final class AppContext {
+    let launch: LaunchOptions
+    let model: AppModel
+    let devices: AudioDeviceProviding
+    let scenario: FakeScenario?
+
+    /// The versions the Settings Connection pane and About show.
+    static var versions: [(String, String)] {
+        let info = Bundle.main.infoDictionary
+        let app = (info?["CFBundleShortVersionString"] as? String ?? "dev") + " (\(info?["CFBundleVersion"] as? String ?? "0"))"
+        return [("Mumble Neo", app), ("Protocol core", LibNeoClient.version)]
+    }
+
+    init() {
+        launch = LaunchOptions.current()
+        let storage: BlobStorage = launch.ephemeral ? MemoryStorage() : UserDefaultsStorage()
+        let (engine, scenario) = EngineFactory.make(launch)
+        self.scenario = scenario
+        devices = StaticAudioDevices()
+        model = AppModel(
+            engine: engine, settings: SettingsStore(storage: storage), recents: RecentServers(storage: storage),
+            storage: storage)
+        if scenario != nil && scenario != .join {
+            // A fake run starts from a known form: the scenario's server and name.
+            model.settings.settings.defaultAddress = FakeScenario.address
+            model.settings.settings.displayName = FakeScenario.name
+        }
+    }
+
+    var appearance: NSAppearance? {
+        if let a = launch.appearance { return NSAppearance(named: a) }
+        switch model.settings.settings.theme {
+        case .system: return nil
+        case .light: return NSAppearance(named: .aqua)
+        case .dark: return NSAppearance(named: .darkAqua)
+        }
+    }
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    let context = AppContext()
+    private var window: NSWindow?
+    private var toolbar: ToolbarController?
+    private var statusItem: StatusItemController?
+    private var keys: KeyMonitor?
+    /// Global push-to-talk and voice-target keys (Carbon): Phase 3's Hotkeys.
+    var hotkeys: GlobalHotkeys = NoHotkeys()
+
+    func applicationDidFinishLaunching(_ note: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        let model = context.model
+        let w = makeWindow()
+        window = w
+        toolbar = ToolbarController(window: w, model: model) { [weak self] in self?.openSettings() }
+        statusItem = StatusItemController(model: model) { [weak self] in self?.showMainWindow() }
+        keys = KeyMonitor(model: model)
+        hotkeys.install(model: model)
+        track { [weak self] in
+            guard let self else { return }
+            NSApp.appearance = self.context.appearance
+        }
+        w.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+        startScenario()
+        if context.launch.openSettings {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.openSettings() }
+        }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { showMainWindow() }
+        return true
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationWillTerminate(_ note: Notification) {
+        context.model.engine.dispose()
+    }
+
+    private func makeWindow() -> NSWindow {
+        let root = RootView(devices: context.devices).environment(context.model)
+        let host = NSHostingController(rootView: root)
+        host.sizingOptions = [.minSize]
+        let w = NSWindow(contentViewController: host)
+        w.title = "Mumble Neo"
+        w.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        w.toolbarStyle = .unified
+        w.titlebarSeparatorStyle = .automatic
+        w.setFrameAutosaveName(context.launch.ephemeral ? "" : "MumbleNeoMain")
+        if let f = context.launch.frame {
+            w.setFrame(f, display: true)
+        } else if !w.setFrameUsingName("MumbleNeoMain") {
+            w.setContentSize(NSSize(width: 1100, height: 720))
+            w.center()
+        }
+        w.isReleasedWhenClosed = false
+        w.delegate = self
+        w.tabbingMode = .disallowed
+        return w
+    }
+
+    func showMainWindow() {
+        window?.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+    }
+
+    func openSettings() {
+        NSApp.activate()
+        // The SwiftUI Settings scene's own action (what ⌘, sends).
+        if let open = SettingsLauncher.open {
+            open()
+        } else if !NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil) {
+            NSApp.sendAction(Selector(("showPreferencesWindow:")), to: nil, from: nil)
+        }
+    }
+
+    func showAbout() {
+        let credits = NSAttributedString(
+            string: AppContext.versions.map { "\($0.0): \($0.1)" }.joined(separator: "\n"),
+            attributes: [.font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize), .foregroundColor: NSColor.secondaryLabelColor])
+        NSApp.orderFrontStandardAboutPanel(options: [.credits: credits, .applicationName: "Mumble Neo"])
+        NSApp.activate()
+    }
+
+    /// The fake scenario's start: join by itself, then whatever it scripts.
+    private func startScenario() {
+        guard let scenario = context.scenario, let fake = context.model.engine as? FakeEngine else { return }
+        let model = context.model
+        if scenario.autoJoins {
+            model.join(ConnectOptions(address: FakeScenario.address, name: FakeScenario.name))
+        }
+        var started = false
+        track { [weak self] in
+            guard !started, model.state.synced else { return }
+            started = true
+            scenario.afterConnect(fake)
+            if let d = self?.context.launch.dialogRoute() {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { model.openDialog(d) }
+            }
+        }
+    }
+
+    // MARK: - NSWindowDelegate
+
+    func windowWillClose(_ note: Notification) {
+        // Closing the window keeps the session; the status item and the dock reopen it.
+    }
+}
+
+/// Re-run `apply` whenever an observable it read changes.
+@MainActor
+func track(_ apply: @escaping @MainActor () -> Void) {
+    withObservationTracking {
+        apply()
+    } onChange: {
+        Task { @MainActor in track(apply) }
+    }
+}
+
+/// The global hotkeys seam (Carbon RegisterEventHotKey for push-to-talk and
+/// the voice-target keys): Phase 3 supplies the real one.
+@MainActor
+protocol GlobalHotkeys {
+    func install(model: AppModel)
+}
+
+struct NoHotkeys: GlobalHotkeys {
+    func install(model: AppModel) {}
+}
