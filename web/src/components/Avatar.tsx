@@ -8,7 +8,7 @@ import type { AppEngine } from '../engineFactory'
 import { useEngine } from '../state/engine'
 import { useTalking } from '../state/talking'
 import { markCancelled, reportIncoming } from '../state/transfers'
-import { colorFor, initials } from './avatar'
+import { colorFor, initials } from './avatarStyle'
 import { LiveBadge } from '../vista'
 
 export function hex(hash: Uint8Array): string {
