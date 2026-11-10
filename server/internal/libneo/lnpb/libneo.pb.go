@@ -650,7 +650,12 @@ type UntrustedCert struct {
 	IpAddresses  []string `protobuf:"bytes,5,rep,name=ip_addresses,json=ipAddresses,proto3" json:"ip_addresses,omitempty"`
 	NotAfterUnix int64    `protobuf:"varint,6,opt,name=not_after_unix,json=notAfterUnix,proto3" json:"not_after_unix,omitempty"`
 	// Why the system rejected it (e.g. "self-signed", "expired").
-	Reason        string `protobuf:"bytes,7,opt,name=reason,proto3" json:"reason,omitempty"`
+	Reason string `protobuf:"bytes,7,opt,name=reason,proto3" json:"reason,omitempty"`
+	// True when ConnectOptions carried pins and this certificate matches none
+	// of them: the server presents a different certificate from the one the
+	// user trusted. Warn loudly (desktop-tauri/src/trust.rs refuses it until
+	// the server is forgotten) rather than asking as on first use.
+	PinMismatch   bool `protobuf:"varint,8,opt,name=pin_mismatch,json=pinMismatch,proto3" json:"pin_mismatch,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -734,6 +739,13 @@ func (x *UntrustedCert) GetReason() string {
 	return ""
 }
 
+func (x *UntrustedCert) GetPinMismatch() bool {
+	if x != nil {
+		return x.PinMismatch
+	}
+	return false
+}
+
 // Status is sent on every phase change and on every failed attempt.
 type Status struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -761,8 +773,17 @@ type Status struct {
 	Server *ServerInfo `protobuf:"bytes,10,opt,name=server,proto3" json:"server,omitempty"`
 	// Set when the attempt failed on an untrusted certificate.
 	UntrustedCert *UntrustedCert `protobuf:"bytes,11,opt,name=untrusted_cert,json=untrustedCert,proto3" json:"untrusted_cert,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// When it failed: the web client's ClientError code for the same failure
+	// (web/src/contracts/errors.ts: "wrong-password", "name-taken", "banned",
+	// "kicked", "session-replaced", "unreachable", "protocol-mismatch",
+	// "untrusted-cert", "closed", ...), so the UI can pick the field to
+	// highlight and the message as the web client does. Empty otherwise.
+	ErrorCode string `protobuf:"bytes,12,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
+	// For error_code "banned" from a Reject: when the ban ends (Unix seconds,
+	// 0 = never).
+	BanExpiresUnix int64 `protobuf:"varint,13,opt,name=ban_expires_unix,json=banExpiresUnix,proto3" json:"ban_expires_unix,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *Status) Reset() {
@@ -872,6 +893,20 @@ func (x *Status) GetUntrustedCert() *UntrustedCert {
 	return nil
 }
 
+func (x *Status) GetErrorCode() string {
+	if x != nil {
+		return x.ErrorCode
+	}
+	return ""
+}
+
+func (x *Status) GetBanExpiresUnix() int64 {
+	if x != nil {
+		return x.BanExpiresUnix
+	}
+	return 0
+}
+
 type Stats struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
 	Transport pb.SessionTransport    `protobuf:"varint,1,opt,name=transport,proto3,enum=neo.v1.SessionTransport" json:"transport,omitempty"`
@@ -893,9 +928,15 @@ type Stats struct {
 	// on_event deliveries dropped because the event queue was full.
 	EventsDropped uint64 `protobuf:"varint,11,opt,name=events_dropped,json=eventsDropped,proto3" json:"events_dropped,omitempty"`
 	// Microseconds since the session reached CONNECTED.
-	ConnectedUs   uint64 `protobuf:"varint,12,opt,name=connected_us,json=connectedUs,proto3" json:"connected_us,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	ConnectedUs uint64 `protobuf:"varint,12,opt,name=connected_us,json=connectedUs,proto3" json:"connected_us,omitempty"`
+	// Round trip of the last control Ping/Pong (0 before the first Pong).
+	ControlRttMs uint32 `protobuf:"varint,13,opt,name=control_rtt_ms,json=controlRttMs,proto3" json:"control_rtt_ms,omitempty"`
+	// The server's last Pong: voice datagrams it received from us and saw as
+	// lost.
+	ServerDgramRecv uint32 `protobuf:"varint,14,opt,name=server_dgram_recv,json=serverDgramRecv,proto3" json:"server_dgram_recv,omitempty"`
+	ServerDgramLost uint32 `protobuf:"varint,15,opt,name=server_dgram_lost,json=serverDgramLost,proto3" json:"server_dgram_lost,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *Stats) Reset() {
@@ -1008,6 +1049,27 @@ func (x *Stats) GetEventsDropped() uint64 {
 func (x *Stats) GetConnectedUs() uint64 {
 	if x != nil {
 		return x.ConnectedUs
+	}
+	return 0
+}
+
+func (x *Stats) GetControlRttMs() uint32 {
+	if x != nil {
+		return x.ControlRttMs
+	}
+	return 0
+}
+
+func (x *Stats) GetServerDgramRecv() uint32 {
+	if x != nil {
+		return x.ServerDgramRecv
+	}
+	return 0
+}
+
+func (x *Stats) GetServerDgramLost() uint32 {
+	if x != nil {
+		return x.ServerDgramLost
 	}
 	return 0
 }
@@ -1523,7 +1585,7 @@ const file_libneo_v1_libneo_proto_rawDesc = "" +
 	"\tmax_users\x18\x06 \x01(\rR\bmaxUsers\x12)\n" +
 	"\x10webtransport_url\x18\a \x01(\tR\x0fwebtransportUrl\x12\x1b\n" +
 	"\thas_relay\x18\b \x01(\bR\bhasRelay\x12,\n" +
-	"\x06config\x18\t \x01(\v2\x14.neo.v1.ServerConfigR\x06config\"\xd1\x01\n" +
+	"\x06config\x18\t \x01(\v2\x14.neo.v1.ServerConfigR\x06config\"\xf4\x01\n" +
 	"\rUntrustedCert\x12\x16\n" +
 	"\x06sha256\x18\x01 \x01(\fR\x06sha256\x12\x10\n" +
 	"\x03der\x18\x02 \x01(\fR\x03der\x12\x18\n" +
@@ -1531,7 +1593,8 @@ const file_libneo_v1_libneo_proto_rawDesc = "" +
 	"\tdns_names\x18\x04 \x03(\tR\bdnsNames\x12!\n" +
 	"\fip_addresses\x18\x05 \x03(\tR\vipAddresses\x12$\n" +
 	"\x0enot_after_unix\x18\x06 \x01(\x03R\fnotAfterUnix\x12\x16\n" +
-	"\x06reason\x18\a \x01(\tR\x06reason\"\xa0\x03\n" +
+	"\x06reason\x18\a \x01(\tR\x06reason\x12!\n" +
+	"\fpin_mismatch\x18\b \x01(\bR\vpinMismatch\"\xe9\x03\n" +
 	"\x06Status\x12&\n" +
 	"\x05phase\x18\x01 \x01(\x0e2\x10.libneo.v1.PhaseR\x05phase\x12\x18\n" +
 	"\aattempt\x18\x02 \x01(\rR\aattempt\x12\x14\n" +
@@ -1545,7 +1608,10 @@ const file_libneo_v1_libneo_proto_rawDesc = "" +
 	"\asession\x18\t \x01(\rR\asession\x12-\n" +
 	"\x06server\x18\n" +
 	" \x01(\v2\x15.libneo.v1.ServerInfoR\x06server\x12?\n" +
-	"\x0euntrusted_cert\x18\v \x01(\v2\x18.libneo.v1.UntrustedCertR\runtrustedCert\"\xd3\x03\n" +
+	"\x0euntrusted_cert\x18\v \x01(\v2\x18.libneo.v1.UntrustedCertR\runtrustedCert\x12\x1d\n" +
+	"\n" +
+	"error_code\x18\f \x01(\tR\terrorCode\x12(\n" +
+	"\x10ban_expires_unix\x18\r \x01(\x03R\x0ebanExpiresUnix\"\xd1\x04\n" +
 	"\x05Stats\x126\n" +
 	"\ttransport\x18\x01 \x01(\x0e2\x18.neo.v1.SessionTransportR\ttransport\x12\x15\n" +
 	"\x06rtt_ms\x18\x02 \x01(\rR\x05rttMs\x12\x1c\n" +
@@ -1562,7 +1628,10 @@ const file_libneo_v1_libneo_proto_rawDesc = "" +
 	"\x0ebytes_received\x18\n" +
 	" \x01(\x04R\rbytesReceived\x12%\n" +
 	"\x0eevents_dropped\x18\v \x01(\x04R\reventsDropped\x12!\n" +
-	"\fconnected_us\x18\f \x01(\x04R\vconnectedUs\"i\n" +
+	"\fconnected_us\x18\f \x01(\x04R\vconnectedUs\x12$\n" +
+	"\x0econtrol_rtt_ms\x18\r \x01(\rR\fcontrolRttMs\x12*\n" +
+	"\x11server_dgram_recv\x18\x0e \x01(\rR\x0fserverDgramRecv\x12*\n" +
+	"\x11server_dgram_lost\x18\x0f \x01(\rR\x0fserverDgramLost\"i\n" +
 	"\aBlobPut\x12-\n" +
 	"\apurpose\x18\x01 \x01(\x0e2\x13.neo.v1.BlobPurposeR\apurpose\x12\x1b\n" +
 	"\ttarget_id\x18\x02 \x01(\rR\btargetId\x12\x12\n" +
