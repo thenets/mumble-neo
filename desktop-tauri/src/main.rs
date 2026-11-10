@@ -4,6 +4,7 @@
 //! loads https://<server>/, so the UI is always the one that server serves.
 //!
 //!   - main.rs     the window, the server picker, opening a server
+//!   - launch.rs   which server opens at launch (a link before the last one)
 //!   - address.rs  server addresses, as desktop/src/address.ts
 //!   - store.rs    the app's settings file, as desktop/src/store.ts
 //!   - bridge.rs   window.neoDesktop: push-to-talk, badge, tray, Switch server
@@ -19,6 +20,7 @@
 mod address;
 mod bridge;
 mod dev; // toolbar: debug-only helpers
+mod launch; // which server opens at launch; work outside the event loop's handler
 #[cfg(target_os = "macos")]
 mod cookie_macos; // bridge
 mod menu; // bridge
@@ -34,7 +36,9 @@ mod trust; // walls
 mod trust_macos; // walls
 mod walls;
 
+use std::collections::HashSet;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager, Runtime, Webview, WebviewUrl, WebviewWindowBuilder};
@@ -52,6 +56,12 @@ pub struct AppState {
     pub chosen: Mutex<Option<String>>,
     /// A message for the picker to show (a refused certificate, a bad link).
     pub notice: Mutex<Option<Notice>>,
+    /// The origins of every server opened in this run, for the navigation wall
+    /// (walls.rs: a late load of one no longer chosen is dropped).
+    pub opened: Mutex<HashSet<String>>,
+    /// Counts open_server calls, so that one finishing after a later one
+    /// (its trust question answered late) does not take the window back.
+    pub opening: AtomicU64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -157,9 +167,22 @@ fn picker_forget(app: AppHandle, webview: Webview, address: String) -> bool {
 pub fn open_server<R: Runtime>(app: &AppHandle<R>, input: &str) -> Result<String, String> {
     let address = address::normalize(input)
         .ok_or_else(|| format!("{input:?} is not a server address (host or host:port)."))?;
-    walls::before_open(app, &address)?;
     let state = app.state::<AppState>();
+    // before_open may wait on the trust question; should another open (a link)
+    // start meanwhile, from a run loop nested in a dialog, the later one wins.
+    let this = state.opening.fetch_add(1, Ordering::SeqCst) + 1;
+    let trusted = walls::before_open(app, &address);
+    if state.opening.load(Ordering::SeqCst) != this {
+        trust::record(&format!("open-superseded address={address}"));
+        return Ok(address);
+    }
+    trusted?;
     state.store.touch_server(&address);
+    state
+        .opened
+        .lock()
+        .unwrap()
+        .insert(address::page_of(&address).origin().ascii_serialization());
     *state.chosen.lock().unwrap() = Some(address.clone());
     *state.notice.lock().unwrap() = None;
     bridge::on_server_chosen(app, &address::origin_of(&address));
@@ -229,6 +252,8 @@ fn main() {
                 store: Store::load(&dir),
                 chosen: Mutex::new(None),
                 notice: Mutex::new(None),
+                opened: Mutex::new(HashSet::new()),
+                opening: AtomicU64::new(0),
             });
 
             let handle = app.handle().clone();
@@ -278,18 +303,33 @@ fn main() {
             if dev::open(&handle) {
                 return Ok(());
             }
-            // MUMBLE_NEO_DESKTOP_SERVER, then a mumble-neo:// link, then the last server.
+            // MUMBLE_NEO_DESKTOP_SERVER, then a mumble-neo:// link, then the last
+            // server; on macOS a link comes as an event after this, and the last
+            // server waits for it (launch.rs). Opened outside the event loop's
+            // handler, so that a dialog's nested run loop cannot deadlock it.
             let args: Vec<String> = std::env::args().collect();
-            let start = std::env::var("MUMBLE_NEO_DESKTOP_SERVER")
-                .ok()
-                .filter(|s| !s.is_empty())
-                .or_else(|| address::deep_link_in(&args))
-                .or_else(|| handle.state::<AppState>().store.get().last);
-            if let Some(server) = start
-                && let Err(text) = open_server(&handle, &server)
-            {
-                show_picker(&handle, Some(Notice { kind: "error", text }));
-            }
+            let start = launch::plan(
+                std::env::var("MUMBLE_NEO_DESKTOP_SERVER").ok(),
+                address::deep_link_in(&args),
+                handle.state::<AppState>().store.get().last,
+                cfg!(target_os = "macos"),
+            );
+            let (server, delay, deferred) = match start {
+                launch::Start::Nothing => return Ok(()),
+                launch::Start::Now(server) => (server, std::time::Duration::ZERO, false),
+                launch::Start::Last(server) => (server, launch::LINK_WAIT, true),
+            };
+            let app = handle.clone();
+            launch::later(&handle, delay, move || {
+                let chosen = app.state::<AppState>().chosen.lock().unwrap().clone();
+                if deferred && !launch::open_last(launch::was_link_seen(), chosen.as_deref()) {
+                    trust::record(&format!("last-skipped address={server}"));
+                    return;
+                }
+                if let Err(text) = open_server(&app, &server) {
+                    show_picker(&app, Some(Notice { kind: "error", text }));
+                }
+            });
             Ok(())
         })
         .run(tauri::generate_context!())

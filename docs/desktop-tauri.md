@@ -34,9 +34,9 @@ settled for every feature, the Electron app stays the one to install.
 | Smoke suite (test mode, picker, opening a server, clean quit) | done |
 | Linux build in CI (cargo test + build): workflow written, not yet run on the runner (needs over 2 GB of memory) | in progress |
 | Trust on first use for a self-signed certificate, covering the page, its fetches, the WebSocket relay and HTTP/3; the rotating QUIC certificate accepted through `/api/v1/info` (walls.rs, trust_macos.rs). macOS only; Linux and Windows get the pre-navigation check alone | done (macOS) |
-| Navigation walls (other links to the system browser, no `window.open` windows), microphone and camera only for the chosen origin (walls.rs). Notifications are denied everywhere, and screen capture uses WebKit's own prompt with no hook | done, with those gaps |
+| Navigation walls (other links to the system browser, except a server opened earlier in the run, whose loads are dropped; no `window.open` windows), microphone and camera only for the chosen origin (walls.rs). Notifications are denied everywhere, and screen capture uses WebKit's own prompt with no hook | done, with those gaps |
 | `window.neoDesktop`: global push-to-talk (hold), dock badge, tray status and menu, Switch server (bridge.rs); checked on screen in the macOS test VM | done |
-| App menu, one instance, `mumble-neo://` links (bridge.rs); a cold launch from a link also opens the previous server in Safari | done, one known bug |
+| App menu, one instance, `mumble-neo://` links (bridge.rs). On macOS a launch's link comes as an event just after setup (about 20 ms in the test VM), so the last server opens only after 400 ms and not at all once a link came; a late load from a server opened before is dropped, never sent to the system browser (launch.rs, walls.rs) | done |
 | macOS: the command bar as a native toolbar (Liquid Glass on macOS 26), the sidebars on the translucent sidebar material (`window.neoNativeChrome`, toolbar.rs; see below) | done |
 | Smoke suite: the certificate trusted and pinned once, the server's page loads to its join screen, `window.neoDesktop` there | done |
 | Smoke suite: joining and connecting, the bridge's calls, a changed certificate | not yet |

@@ -14,6 +14,7 @@ make desktop-tauri-test                           # cargo test + the smoke suite
 ```
 
 - `src/main.rs`: the window, the server picker, opening a server
+- `src/launch.rs`: which server opens at launch (a link before the last one)
 - `src/address.rs`, `src/store.rs`: addresses and the settings file, as
   `desktop/src/address.ts` and `store.ts` (`cargo test`)
 - `src/bridge.rs`: `window.neoDesktop`, the menu and tray

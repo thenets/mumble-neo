@@ -1,7 +1,8 @@
 //! The walls and trust: trust on first use for a self-signed page certificate
 //! (trust.rs, as desktop/src/certs.ts), top-level navigation only within the
 //! chosen origin (other web links open in the system browser, window.open
-//! opens no window), and permissions only for that origin.
+//! opens no window; a load from a server opened earlier in the run is dropped),
+//! and permissions only for that origin.
 //!
 //! How the trust reaches WKWebView (macOS, trust_macos.rs):
 //!
@@ -31,6 +32,8 @@
 //! not only the others. getDisplayMedia is WebKit's own prompt and has no
 //! public delegate hook; it is not walled here, and not tried (it needs a
 //! user gesture).
+
+use std::collections::HashSet;
 
 use tauri::webview::{NewWindowFeatures, NewWindowResponse};
 use tauri::{AppHandle, Manager, Runtime};
@@ -95,11 +98,22 @@ pub enum Nav {
     /// Not in the window; in the system browser.
     External,
     Deny,
+    /// A server this run opened before, no longer chosen: a load still in
+    /// flight from it. Dropped, not sent to the system browser.
+    Stale,
 }
 
-pub fn navigation(chosen: Option<&str>, url: &Url) -> Nav {
-    if chosen.is_some_and(|origin| url.origin().ascii_serialization() == origin) {
+/// `opened`: the origins of the servers this run opened (chosen) before.
+pub fn navigation(chosen: Option<&str>, opened: &HashSet<String>, url: &Url) -> Nav {
+    let origin = url.origin().ascii_serialization();
+    if chosen.is_some_and(|chosen| origin == chosen) {
         return Nav::Allow;
+    }
+    // A server opened before is a load the app started, not a link the user
+    // followed: never the system browser (a link from one server's page to
+    // another server opened in this run is dropped too).
+    if opened.contains(&origin) {
+        return Nav::Stale;
     }
     // wry asks for subframes too: an empty frame is harmless.
     if url.scheme() == "about" && matches!(url.path(), "blank" | "srcdoc") {
@@ -113,8 +127,9 @@ pub fn navigation(chosen: Option<&str>, url: &Url) -> Nav {
 
 /// Whether the main window may navigate to `url`. `chosen` is the chosen
 /// server's origin, if any. Called for every navigation (wry: subframes too).
-pub fn allow_navigation<R: Runtime>(_app: &AppHandle<R>, chosen: Option<&str>, url: &Url) -> bool {
-    match navigation(chosen, url) {
+pub fn allow_navigation<R: Runtime>(app: &AppHandle<R>, chosen: Option<&str>, url: &Url) -> bool {
+    let opened = app.state::<AppState>().opened.lock().unwrap().clone();
+    match navigation(chosen, &opened, url) {
         Nav::Allow => true,
         Nav::External => {
             trust::record(&format!("navigation-blocked url={url}"));
@@ -123,6 +138,10 @@ pub fn allow_navigation<R: Runtime>(_app: &AppHandle<R>, chosen: Option<&str>, u
         }
         Nav::Deny => {
             trust::record(&format!("navigation-blocked url={url}"));
+            false
+        }
+        Nav::Stale => {
+            trust::record(&format!("navigation-stale url={url}"));
             false
         }
     }
@@ -146,6 +165,12 @@ fn open_external(url: &Url) {
     if let Err(err) = tauri_plugin_opener::open_url(url.as_str(), None::<&str>) {
         eprintln!("mumble-neo: cannot open {url}: {err}");
     }
+}
+
+/// Whether a certificate challenge for `host`:`port` (any scheme: https, wss,
+/// HTTP/3 on the same port; 0 is the default port) is the chosen server's.
+pub fn is_chosen_server(address: &str, host: &str, port: u16) -> bool {
+    is_chosen_origin(address, "https", host, port)
 }
 
 /// Whether an origin (scheme, host, port; port 0 is the scheme's default, as
@@ -206,7 +231,9 @@ impl<R: Runtime> trust::Host for AppHost<R> {
     }
 
     fn run_on_main(&self, f: Box<dyn FnOnce() + Send>) {
-        let _ = self.0.run_on_main_thread(f);
+        // Outside the event loop's handler: the answer may ask the trust
+        // question, whose modal loop must not run inside it (launch.rs).
+        crate::launch::later(&self.0, std::time::Duration::ZERO, f);
     }
 }
 
@@ -218,42 +245,75 @@ mod tests {
         Url::parse(s).unwrap()
     }
 
+    fn none() -> HashSet<String> {
+        HashSet::new()
+    }
+
+    #[test]
+    fn a_stale_load_of_a_server_opened_before_is_dropped_not_sent_to_the_browser() {
+        // the last server's load, still in flight when a link chose another.
+        let opened: HashSet<String> = ["https://127.0.0.1:18601".to_owned(), "https://127.0.0.1:18602".to_owned()].into();
+        let chosen = Some("https://127.0.0.1:18602");
+        assert_eq!(navigation(chosen, &opened, &u("https://127.0.0.1:18601/")), Nav::Stale);
+        assert_eq!(navigation(chosen, &opened, &u("https://127.0.0.1:18601/x?y")), Nav::Stale);
+        // While the picker shows, too.
+        assert_eq!(navigation(None, &opened, &u("https://127.0.0.1:18602/")), Nav::Stale);
+        // The chosen one still loads, and other links still go to the browser.
+        assert_eq!(navigation(chosen, &opened, &u("https://127.0.0.1:18602/")), Nav::Allow);
+        assert_eq!(navigation(chosen, &opened, &u("https://example.com/")), Nav::External);
+        assert_eq!(navigation(chosen, &opened, &u("http://127.0.0.1:18601/")), Nav::External);
+    }
+
     #[test]
     fn navigation_stays_on_the_chosen_origin() {
         let chosen = Some("https://127.0.0.1:19443");
         assert_eq!(
-            navigation(chosen, &u("https://127.0.0.1:19443/x?y")),
+            navigation(chosen, &none(), &u("https://127.0.0.1:19443/x?y")),
             Nav::Allow
         );
         assert_eq!(
-            navigation(chosen, &u("https://127.0.0.1:19444/")),
+            navigation(chosen, &none(), &u("https://127.0.0.1:19444/")),
             Nav::External
         );
         assert_eq!(
-            navigation(chosen, &u("http://127.0.0.1:19443/")),
+            navigation(chosen, &none(), &u("http://127.0.0.1:19443/")),
             Nav::External
         );
         assert_eq!(
-            navigation(chosen, &u("https://example.com/")),
+            navigation(chosen, &none(), &u("https://example.com/")),
             Nav::External
         );
         assert_eq!(
-            navigation(chosen, &u("mailto:a@example.com")),
+            navigation(chosen, &none(), &u("mailto:a@example.com")),
             Nav::External
         );
-        assert_eq!(navigation(chosen, &u("about:blank")), Nav::Allow);
-        assert_eq!(navigation(chosen, &u("file:///etc/passwd")), Nav::Deny);
-        assert_eq!(navigation(chosen, &u("javascript:alert(1)")), Nav::Deny);
-        assert_eq!(navigation(chosen, &u("data:text/html,x")), Nav::Deny);
+        assert_eq!(navigation(chosen, &none(), &u("about:blank")), Nav::Allow);
+        assert_eq!(navigation(chosen, &none(), &u("file:///etc/passwd")), Nav::Deny);
+        assert_eq!(navigation(chosen, &none(), &u("javascript:alert(1)")), Nav::Deny);
+        assert_eq!(navigation(chosen, &none(), &u("data:text/html,x")), Nav::Deny);
         assert_eq!(
-            navigation(None, &u("https://127.0.0.1:19443/")),
+            navigation(None, &none(), &u("https://127.0.0.1:19443/")),
             Nav::External
         );
         // The default port is dropped by both sides.
         assert_eq!(
-            navigation(Some("https://a.example"), &u("https://A.example:443/")),
+            navigation(Some("https://a.example"), &none(), &u("https://A.example:443/")),
             Nav::Allow
         );
+    }
+
+    #[test]
+    fn certificate_challenges_only_for_the_chosen_servers_host_and_port() {
+        // another server on the same host (the last one, still loading)
+        // was judged against the chosen one's pin and refused it.
+        assert!(is_chosen_server("127.0.0.1:18602", "127.0.0.1", 18602));
+        assert!(!is_chosen_server("127.0.0.1:18602", "127.0.0.1", 18601));
+        assert!(!is_chosen_server("127.0.0.1:18602", "localhost", 18602));
+        assert!(is_chosen_server("voice.example.com", "voice.example.com", 443));
+        assert!(is_chosen_server("voice.example.com", "voice.example.com", 0));
+        assert!(!is_chosen_server("voice.example.com", "voice.example.com", 8443));
+        assert!(is_chosen_server("[::1]:8443", "::1", 8443));
+        assert!(is_chosen_server("[::1]:8443", "[::1]", 8443));
     }
 
     #[test]
