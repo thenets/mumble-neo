@@ -213,6 +213,10 @@ fn set_toolbar<R: Runtime>(app: AppHandle<R>, webview: Webview<R>, model: Model)
         return false;
     }
     let model = model.clipped();
+    if cfg!(debug_assertions) {
+        let shown: Vec<&str> = model.items.iter().filter(|i| i.visible).map(|i| i.id.as_str()).collect();
+        eprintln!("native chrome: rev {} {:?} {:?} {shown:?}", model.rev, model.title, model.appearance);
+    }
     let title = if model.title.is_empty() {
         "Mumble Neo".to_owned()
     } else {
@@ -222,6 +226,7 @@ fn set_toolbar<R: Runtime>(app: AppHandle<R>, webview: Webview<R>, model: Model)
         let _ = window.set_title(&title);
     }
     apply(&app, Some(model));
+    crate::dev::apply_frame(&app);
     #[cfg(target_os = "macos")]
     schedule_dev_actions(&app);
     true
