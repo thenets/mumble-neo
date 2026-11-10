@@ -36,8 +36,9 @@ base64 = "0.22"
 block2 = "0.6.2"
 objc2 = "0.6.5"
 objc2-app-kit = "0.3.2"
-objc2-foundation = { version = "0.3.2", features = ["NSURLAuthenticationChallenge", "NSURLProtectionSpace", "NSURLCredential", "NSString"] }
-objc2-web-kit = { version = "0.3", features = ["WKSecurityOrigin", "WKFrameInfo", "WKUIDelegate", "WKWebView"] }
+objc2-foundation = { version = "0.3.2", features = ["NSURLAuthenticationChallenge", "NSURLProtectionSpace", "NSURLCredential", "NSString", "NSHTTPCookie", "NSDictionary"] }
+# cookie_macos.rs (bridge): WKHTTPCookieStore with no completion wait.
+objc2-web-kit = { version = "0.3", features = ["WKSecurityOrigin", "WKFrameInfo", "WKUIDelegate", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKHTTPCookieStore", "block2"] }
 
 [profile.release]
 codegen-units = 1

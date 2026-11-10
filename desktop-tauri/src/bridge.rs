@@ -316,7 +316,7 @@ fn bridge_cookie(origin: &str) -> Option<Cookie<'static>> {
 
 fn set_cookie<R: Runtime>(app: &AppHandle<R>, origin: &str) {
     let (Some(w), Some(cookie)) = (app.get_webview_window(MAIN), bridge_cookie(origin)) else { return };
-    match w.set_cookie(cookie) {
+    match write_cookie(&w, cookie, false) {
         Ok(()) => *app.state::<BridgeState>().cookie_origin.lock().unwrap() = Some(origin.to_owned()),
         Err(err) => eprintln!("mumble-neo: cannot set the bridge cookie: {err}"),
     }
@@ -326,8 +326,24 @@ fn delete_cookie<R: Runtime>(app: &AppHandle<R>) {
     let Some(b) = app.try_state::<BridgeState>() else { return };
     let Some(origin) = b.cookie_origin.lock().unwrap().take() else { return };
     if let (Some(w), Some(cookie)) = (app.get_webview_window(MAIN), bridge_cookie(&origin)) {
-        let _ = w.delete_cookie(cookie);
+        let _ = write_cookie(&w, cookie, true);
     }
+}
+
+/// On macOS, straight to WKHTTPCookieStore without waiting (cookie_macos.rs: Tauri's
+/// set_cookie runs a nested run loop, which deadlocks on an Apple event). The
+/// with_webview message is queued ahead of the navigation that follows, like
+/// set_cookie's.
+#[cfg(target_os = "macos")]
+fn write_cookie<R: Runtime>(w: &tauri::WebviewWindow<R>, cookie: Cookie<'static>, delete: bool) -> tauri::Result<()> {
+    let (name, value) = (cookie.name().to_owned(), cookie.value().to_owned());
+    let host = cookie.domain().unwrap_or_default().to_owned();
+    w.with_webview(move |pv| unsafe { crate::cookie_macos::apply(pv.inner(), &name, &value, &host, delete) })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn write_cookie<R: Runtime>(w: &tauri::WebviewWindow<R>, cookie: Cookie<'static>, delete: bool) -> tauri::Result<()> {
+    if delete { w.delete_cookie(cookie) } else { w.set_cookie(cookie) }
 }
 
 /// Percent-encodes everything but letters and digits (decodeURIComponent reads it).
