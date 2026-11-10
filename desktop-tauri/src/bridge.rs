@@ -413,21 +413,21 @@ fn save_bounds<R: Runtime>(app: &AppHandle<R>) {
         return;
     }
     let maximized = w.is_maximized().unwrap_or(false);
-    let state = app.state::<AppState>();
-    if maximized {
-        state.store.update(|c| {
-            if let Some(b) = c.bounds.as_mut() {
-                b.maximized = true;
-            }
-        });
-        return;
-    }
     let (Ok(scale), Ok(pos), Ok(size)) = (w.scale_factor(), w.outer_position(), w.inner_size()) else { return };
     let pos = pos.to_logical::<f64>(scale);
     let size = size.to_logical::<f64>(scale);
-    state.store.update(|c| {
-        c.bounds = Some(Bounds { x: pos.x, y: pos.y, width: size.width, height: size.height, maximized: false });
-    });
+    let now = Bounds { x: pos.x, y: pos.y, width: size.width, height: size.height, maximized };
+    app.state::<AppState>().store.update(|c| c.bounds = Some(next_bounds(c.bounds.take(), now)));
+}
+
+/// The bounds to keep: the window's frame, except that a maximized (zoomed) window
+/// keeps the frame it had before, when there is one, to go back to on unzoom.
+/// (A window the screen is too small for comes up zoomed, with no frame before.)
+pub fn next_bounds(previous: Option<Bounds>, now: Bounds) -> Bounds {
+    match previous {
+        Some(prev) if now.maximized => Bounds { maximized: true, ..prev },
+        _ => now,
+    }
 }
 
 // --- the page side ---------------------------------------------------------------------
@@ -564,5 +564,19 @@ mod tests {
         assert!(!on_screen(&b(1400.0, 100.0, 800.0, 600.0), &screens)); // 40 px showing
         assert!(!on_screen(&b(100.0, 100.0, 50.0, 600.0), &screens));
         assert!(on_screen(&b(-300.0, -20.0, 800.0, 600.0), &screens));
+    }
+
+    #[test]
+    fn a_zoomed_window_keeps_its_frame_from_before_or_saves_its_own() {
+        let b = |x, maximized| Bounds { x, y: 30.0, width: 800.0, height: 600.0, maximized };
+        // First quit while zoomed (the default size did not fit the screen): saved anyway.
+        let first = next_bounds(None, b(0.0, true));
+        assert!(first.maximized && first.x == 0.0);
+        // Zoomed after a normal frame: the normal frame stays, marked maximized.
+        let kept = next_bounds(Some(b(120.0, false)), b(0.0, true));
+        assert!(kept.maximized && kept.x == 120.0);
+        // Normal again: the new frame.
+        let normal = next_bounds(Some(kept), b(200.0, false));
+        assert!(!normal.maximized && normal.x == 200.0);
     }
 }
