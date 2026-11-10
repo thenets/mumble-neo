@@ -7,7 +7,12 @@
 SHELL  := /usr/bin/env bash
 GO     ?= go
 NPM    ?= npm
-PROTOC ?= protoc
+# protoc 3.21.12 and protoc-gen-go v1.36.11, the versions the committed code
+# was generated with: the ones on PATH when they are those versions (CI),
+# else pinned copies scripts/tools/ fetches into .tools/. Recursive variables:
+# only the targets that use them run the scripts.
+PROTOC        ?= $(shell scripts/tools/protoc.sh)
+PROTOC_GEN_GO ?= $(shell scripts/tools/protoc-gen-go.sh)
 BIN    := server/bin/mumble-neo
 
 # Where `make run` / `make dev` listen, and the data directory they use.
@@ -54,9 +59,15 @@ PB_TS     := web/src/net/proto/gen
 MUMBLE_PROTO  := proto/mumble
 MUMBLE_PB_GO  := server/internal/mumble/mumblepb
 MUMBLE_PB_PKG := github.com/mumble-neo/server/internal/mumble/mumblepb
+# The C ABI payloads of the native macOS client's Go core (server/cmd/libneo):
+# Go always; Swift (with neo.proto) on a Mac with Xcode, where
+# `make proto-swift-check` guards it.
+LIBNEO_PROTO := proto/libneo/v1/libneo.proto
+LIBNEO_PB_GO := server/internal/libneo/lnpb
+PB_SWIFT     := macos/Sources/NeoProto
 
 .DEFAULT_GOAL := help
-.PHONY: help tools proto proto-check web web-dev web-test server run dev \
+.PHONY: help tools proto proto-check proto-swift proto-swift-check web web-dev web-test server run dev \
 	test test-race integration integration-race \
 	e2e e2e-real e2e-default e2e-e2ee e2e-speaker e2e-speaker-one test-join test-settings \
 	test-status test-unsupported e2e-reconnect e2e-admin e2e-admin-settings e2e-server-status e2e-cert e2e-relay e2e-update e2e-all e2e-mumble \
@@ -66,13 +77,13 @@ help: ## List the targets
 	@grep -hE '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) \
 		| awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-17s\033[0m %s\n", $$1, $$2}'
 
-tools: ## Check the toolchain (go, node, npm, protoc, protoc-gen-go)
+tools: ## Check the toolchain (go, node, npm, protoc 3.21.12, protoc-gen-go; the pinned ones are fetched into .tools/)
 	@echo "==> go     $$($(GO) version)"
 	@echo "==> node   $$(node --version)"
 	@echo "==> npm    $$($(NPM) --version)"
-	@command -v $(PROTOC) >/dev/null && echo "==> protoc $$($(PROTOC) --version)" \
-		|| { echo "==> protoc MISSING (sudo apt-get install -y protobuf-compiler)"; exit 1; }
-	@command -v protoc-gen-go >/dev/null && echo "==> protoc-gen-go $$(protoc-gen-go --version)" \
+	@[ -n "$(PROTOC)" ] && echo "==> protoc $$($(PROTOC) --version) ($(PROTOC))" \
+		|| { echo "==> protoc MISSING (scripts/tools/protoc.sh could not fetch 3.21.12; or: sudo apt-get install -y protobuf-compiler)"; exit 1; }
+	@[ -n "$(PROTOC_GEN_GO)" ] && echo "==> protoc-gen-go $$($(PROTOC_GEN_GO) --version) ($(PROTOC_GEN_GO))" \
 		|| { echo "==> protoc-gen-go MISSING (go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.11)"; exit 1; }
 
 web/node_modules: web/package.json web/package-lock.json
@@ -81,28 +92,55 @@ web/node_modules: web/package.json web/package-lock.json
 
 # --- code generation ---------------------------------------------------------
 
-proto: web/node_modules ## Regenerate Go and TypeScript code from proto/neo/v1/neo.proto (and Go from proto/mumble)
+proto: web/node_modules ## Regenerate Go and TypeScript from proto/neo, Go from proto/mumble and proto/libneo, and Swift on a Mac with Xcode
+	@[ -n "$(PROTOC)" ] && [ -n "$(PROTOC_GEN_GO)" ] || { echo "no protoc 3.21.12 or protoc-gen-go v1.36.11 (make tools)"; exit 1; }
 	rm -rf $(PB_GO)/*.pb.go $(PB_TS)
 	mkdir -p $(PB_GO) $(PB_TS)
-	$(PROTOC) -I proto \
+	$(PROTOC) -I proto --plugin=protoc-gen-go=$(PROTOC_GEN_GO) \
 		--go_out=$(PB_GO) --go_opt=module=github.com/mumble-neo/server/internal/pb \
 		--plugin=protoc-gen-es=web/node_modules/.bin/protoc-gen-es \
 		--es_out=$(PB_TS) --es_opt=target=ts,import_extension=none \
 		$(PROTO_SRC)
 	rm -f $(MUMBLE_PB_GO)/*.pb.go $(MUMBLE_PB_GO)/udppb/*.pb.go
 	mkdir -p $(MUMBLE_PB_GO)/udppb
-	$(PROTOC) -I $(MUMBLE_PROTO) \
+	$(PROTOC) -I $(MUMBLE_PROTO) --plugin=protoc-gen-go=$(PROTOC_GEN_GO) \
 		--go_out=$(MUMBLE_PB_GO) --go_opt=module=$(MUMBLE_PB_PKG) \
 		--go_opt=MMumble.proto=$(MUMBLE_PB_PKG) \
 		--go_opt=MMumbleUDP.proto=$(MUMBLE_PB_PKG)/udppb \
 		$(MUMBLE_PROTO)/Mumble.proto $(MUMBLE_PROTO)/MumbleUDP.proto
+	rm -f $(LIBNEO_PB_GO)/*.pb.go
+	mkdir -p $(LIBNEO_PB_GO)
+	$(PROTOC) -I proto --plugin=protoc-gen-go=$(PROTOC_GEN_GO) \
+		--go_out=$(LIBNEO_PB_GO) --go_opt=module=github.com/mumble-neo/server/internal/libneo/lnpb \
+		$(LIBNEO_PROTO)
+	@if [ "$$(uname -s)" = Darwin ] && command -v xcrun >/dev/null 2>&1 && xcrun --find swift >/dev/null 2>&1; then \
+		$(MAKE) --no-print-directory proto-swift PROTOC="$(PROTOC)"; \
+	else echo "==> Swift code left as it is (needs a Mac with Xcode; make proto-swift-check guards it there)"; fi
 
-proto-check: proto ## Fail if the committed generated code differs from neo.proto or proto/mumble
-	@if [ -n "$$(git status --porcelain -- $(PB_GO) $(PB_TS) $(MUMBLE_PB_GO))" ]; then \
-		git status --short -- $(PB_GO) $(PB_TS) $(MUMBLE_PB_GO); \
+proto-check: proto ## Fail if the committed generated code differs from neo.proto, proto/mumble or proto/libneo
+	@if [ -n "$$(git status --porcelain -- $(PB_GO) $(PB_TS) $(MUMBLE_PB_GO) $(LIBNEO_PB_GO))" ]; then \
+		git status --short -- $(PB_GO) $(PB_TS) $(MUMBLE_PB_GO) $(LIBNEO_PB_GO); \
 		echo "generated code is out of date: run make proto and commit"; exit 1; \
 	fi
 	@echo "generated code is up to date"
+
+# protoc-gen-swift is built from the swift-protobuf release macos/Package.resolved
+# pins, so the generated code always matches the runtime it compiles against.
+proto-swift: ## Regenerate the Swift protobuf code in macos/Sources/NeoProto from neo.proto and libneo.proto (needs Xcode)
+	@[ -n "$(PROTOC)" ] || { echo "no protoc 3.21.12 (make tools)"; exit 1; }
+	@gen="$$(scripts/tools/protoc-gen-swift.sh)" || exit 1; \
+	rm -f $(PB_SWIFT)/*.pb.swift; mkdir -p $(PB_SWIFT); \
+	echo "$(PROTOC) -I proto --plugin=protoc-gen-swift=$$gen --swift_out=$(PB_SWIFT) $(PROTO_SRC) $(LIBNEO_PROTO)"; \
+	$(PROTOC) -I proto --plugin=protoc-gen-swift="$$gen" \
+		--swift_out=$(PB_SWIFT) --swift_opt=Visibility=Public --swift_opt=FileNaming=DropPath \
+		$(PROTO_SRC) $(LIBNEO_PROTO)
+
+proto-swift-check: proto-swift ## Fail if the committed Swift protobuf code differs from neo.proto or libneo.proto (needs Xcode)
+	@if [ -n "$$(git status --porcelain -- $(PB_SWIFT))" ]; then \
+		git status --short -- $(PB_SWIFT); \
+		echo "generated Swift code is out of date: run make proto-swift and commit"; exit 1; \
+	fi
+	@echo "generated Swift code is up to date"
 
 # --- build and run -------------------------------------------------------------
 
@@ -232,6 +270,51 @@ desktop-tauri-dist: desktop/node_modules ## Package the Tauri desktop app: macOS
 desktop-tauri-test: desktop-tauri ## Tauri desktop app: cargo test, then its smoke suite against a real server (run `make server` first; DESKTOP_TAURI_TEST_PORT)
 	cd desktop-tauri && $(CARGO_ENV) $(CARGO) test --locked
 	$(DESKTOP_XVFB) env $(if $(DESKTOP_TAURI_TEST_PORT),E2E_PORT=$(DESKTOP_TAURI_TEST_PORT)) E2E_TARGET=../../desktop-tauri/test/smoke.mjs ./web/integration/run.sh
+
+# --- native macOS app (macos/) ---------------------------------------------------------
+#
+# SwiftUI on top of the Go protocol core: server/cmd/libneo built as a static
+# library into macos/Frameworks/LibNeo.xcframework (macos/scripts/libneo.sh),
+# then the SwiftPM package in macos/, then "macos/build/Mumble Neo.app"
+# (macos/scripts/bundle.sh, ad-hoc signed with the hardened runtime unless
+# MACOS_SIGN_IDENTITY names a certificate). Needs a Mac with Xcode and Go
+# (macos/scripts/toolchain.sh says what is missing). Host tests raise no
+# prompts; tests that open audio devices or the Keychain run only with
+# NEO_DEVICE_TESTS=1 (in the test VM), and the end-to-end suite only with
+# MACOS_GATE=1.
+MACOS_APP := macos/build/Mumble Neo.app
+
+.PHONY: macos-libneo macos macos-run macos-dist macos-test macos-e2e
+macos-libneo: ## Native macOS app: build macos/Frameworks/LibNeo.xcframework from server/cmd/libneo (arm64; UNIVERSAL=1 adds x86_64)
+	macos/scripts/libneo.sh
+
+macos: macos-libneo ## Native macOS app: debug build, assembled and signed as macos/build/Mumble Neo.app
+	cd macos && swift build
+	macos/scripts/bundle.sh
+
+macos-run: macos ## Native macOS app: build, then run it in the foreground (its log on this terminal)
+	"$(MACOS_APP)/Contents/MacOS/MumbleNeo"
+
+macos-dist: ## Native macOS app: universal (arm64 + x86_64) release build and a .dmg in macos/dist/
+	UNIVERSAL=1 macos/scripts/libneo.sh
+	cd macos && swift build -c release --arch arm64 --arch x86_64
+	CONFIG=release UNIVERSAL=1 macos/scripts/bundle.sh
+	@rm -rf macos/build/dmg && mkdir -p macos/build/dmg macos/dist
+	cp -R "$(MACOS_APP)" macos/build/dmg/ && ln -s /Applications macos/build/dmg/Applications
+	hdiutil create -quiet -ov -fs HFS+ -format UDZO -volname "Mumble Neo" -srcfolder macos/build/dmg \
+		"macos/dist/MumbleNeo-$(VERSION).dmg"
+	@rm -rf macos/build/dmg
+	@du -sh "macos/dist/MumbleNeo-$(VERSION).dmg"
+
+macos-test: macos-libneo ## Native macOS app: swift test on the host (NEO_DEVICE_TESTS=1 adds the audio-device and Keychain tests)
+	cd macos && swift test
+
+macos-e2e: ## Native macOS app: the end-to-end suite in the test VM (SKIPPED unless MACOS_GATE=1; a placeholder until phase 2)
+	@if [ "$${MACOS_GATE:-}" != 1 ]; then \
+		echo "macos-e2e: SKIPPED: runs only with MACOS_GATE=1 (set in the mumble-neo-mac test VM)"; \
+	else \
+		echo "macos-e2e: no end-to-end suite yet (it arrives with the live engine); nothing to run"; \
+	fi
 
 # --- Android app (android/, docs/android.md) ----------------------------------------
 #

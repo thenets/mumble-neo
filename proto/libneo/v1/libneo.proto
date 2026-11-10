@@ -1,0 +1,316 @@
+// libneo: the payloads of the C ABI between the native macOS client (Swift)
+// and the Go protocol core it links (server/cmd/libneo, a c-archive).
+//
+// This is not a wire protocol: nothing here crosses the network. It is the
+// contract between two halves of one process. server/cmd/libneo/libneo.h is
+// the C side of the same contract (functions, callbacks, the voice frame
+// struct, error codes); the messages below are what the byte buffers in it
+// carry:
+//
+//   neo_client_new(cfg)         ClientConfig
+//   neo_connect(opts)           ConnectOptions
+//   neo_blob_put(put, bytes)    BlobPut
+//   on_event(kind, pb, len)     one message per EventKind (see below)
+//
+// Conventions:
+//   - Every buffer is copied by the side that receives it; a buffer handed to
+//     a callback is valid only for the duration of that call.
+//   - Hashes and fingerprints are raw bytes (SHA-256: 32 bytes).
+//   - Durations carry their unit in the field name (_ms, _us, _ns).
+//   - neo.v1 messages are reused where the meaning is the server's own
+//     (ServerConfig, Code, SessionTransport, BlobPurpose).
+//
+// server/internal/libneo implements the semantics; fields are added as the
+// facade grows. Never renumber or reuse a field number: the Swift and
+// Go halves are built from the same commit, but a stale xcframework next to a
+// fresh app must fail loudly, not misread a field.
+syntax = "proto3";
+
+package libneo.v1;
+
+option go_package = "github.com/mumble-neo/server/internal/libneo/lnpb;lnpb";
+
+import "neo/v1/neo.proto";
+
+// ---------------------------------------------------------------------------
+// Events (on_event)
+// ---------------------------------------------------------------------------
+
+// EventKind is the `kind` argument of on_event; it says which message the
+// payload holds. The numeric values are the NEO_EVENT_* constants of
+// libneo.h (a compile-time check in server/cmd/libneo keeps them equal).
+enum EventKind {
+  EVENT_KIND_UNSPECIFIED = 0;
+  // Status: connection phase changes, errors, the TOFU prompt.
+  EVENT_KIND_STATUS = 1;
+  // Raw neo.v1.ServerMessage bytes, after the core has applied them (E2EE
+  // roster). E2EE-internal messages and the replies to the core's own
+  // requests are not forwarded.
+  EVENT_KIND_SERVER_MESSAGE = 2;
+  // Stats, once a second while connected.
+  EVENT_KIND_STATS = 3;
+  // BlobEvent: header, progress, done or error of one blob transfer.
+  EVENT_KIND_BLOB = 4;
+  // Log: a diagnostic line at or above the client's log level.
+  EVENT_KIND_LOG = 5;
+}
+
+// ---------------------------------------------------------------------------
+// Client configuration (neo_client_new)
+// ---------------------------------------------------------------------------
+
+// ClientConfig is fixed for the lifetime of a client handle. Everything that
+// may change between connections is in ConnectOptions instead.
+message ClientConfig {
+  // Sent in Hello.client_name, e.g. "Mumble Neo for Mac".
+  string client_name = 1;
+  // The app's own version, sent in Hello.client_version.
+  string client_version = 2;
+  // OS name and version for Hello (e.g. "macOS 15.4").
+  string os = 3;
+  // Session capabilities announced in Hello (e.g. "e2ee-audio-v1").
+  repeated string capabilities = 4;
+  // The identity's public key as the 91-byte DER SubjectPublicKeyInfo of a
+  // P-256 key (CryptoKit's derRepresentation). The private key never leaves
+  // Swift: the core asks the `sign` callback to sign with it.
+  bytes identity_spki = 5;
+  // The lowest level of Log events to deliver. Changeable later with
+  // neo_set_log_level.
+  LogLevel log_level = 6;
+}
+
+// ---------------------------------------------------------------------------
+// Connecting (neo_connect)
+// ---------------------------------------------------------------------------
+
+// Transport selects how the session is carried.
+enum Transport {
+  // Race QUIC (WebTransport) against the WebSocket relay; QUIC wins when it
+  // answers in time.
+  TRANSPORT_AUTO = 0;
+  // WebTransport over QUIC only.
+  TRANSPORT_QUIC = 1;
+  // The WebSocket relay only (docs/protocol.md section 10).
+  TRANSPORT_RELAY = 2;
+}
+
+// ConnectOptions describes one connection. The core reconnects with the same
+// options until neo_disconnect or a fatal close; neo_connect again replaces
+// them.
+message ConnectOptions {
+  // host:port of the server (the port defaults to 8443 when absent).
+  string address = 1;
+  // Display name for Authenticate.username.
+  string username = 2;
+  // Server password, empty when none.
+  string password = 3;
+  // Access tokens for Authenticate.tokens.
+  repeated string tokens = 4;
+  // A one-time key-link code to redeem in Authenticate (link a new device to
+  // a registered identity), empty normally.
+  string link_code = 5;
+  // Which transport(s) to use.
+  Transport transport = 6;
+  // SHA-256 of the HTTPS leaf certificate's DER that the user trusted
+  // (TOFU). When the system does not trust the certificate, the core accepts
+  // it only if it matches one of these; otherwise the attempt fails with a
+  // Status carrying untrusted_cert. Used for the info fetch and the relay;
+  // QUIC uses the info's certHashes.
+  repeated bytes pinned_cert_sha256 = 7;
+  // Turn on end-to-end encrypted audio (announces the E2EE key after
+  // ServerSync). Off only for tests.
+  bool e2ee = 8;
+  // Reconnect automatically after a non-fatal close.
+  bool auto_reconnect = 9;
+}
+
+// Phase is where a connection is in its life.
+enum Phase {
+  // No connection and none being attempted (new client, or after
+  // neo_disconnect).
+  PHASE_IDLE = 0;
+  // Fetching /api/v1/info and dialling.
+  PHASE_CONNECTING = 1;
+  // Transport up; Hello / Authenticate in progress.
+  PHASE_HANDSHAKING = 2;
+  // Authenticated; waiting for ServerSync.
+  PHASE_SYNCING = 3;
+  // ServerSync received: the session is usable.
+  PHASE_CONNECTED = 4;
+  // Lost the session; waiting `retry_in_ms` before the next attempt
+  // (neo_retry_now skips the wait).
+  PHASE_RECONNECTING = 5;
+  // Closed for good (fatal close code, or a failure that retrying cannot
+  // fix). Nothing happens until the next neo_connect.
+  PHASE_FAILED = 6;
+}
+
+// ServerInfo is what /api/v1/info said, and what ServerHello added.
+message ServerInfo {
+  // Server name and version from /api/v1/info.
+  string name = 1;
+  string version = 2;
+  // The info layer's major version (protocol in /api/v1/info).
+  uint32 info_protocol = 3;
+  // The session protocol version from ServerHello.
+  uint32 session_protocol = 4;
+  bool password_required = 5;
+  uint32 max_users = 6;
+  // The WebTransport URL and whether the server has a relay.
+  string webtransport_url = 7;
+  bool has_relay = 8;
+  // The server's limits, from ServerSync (set once connected).
+  neo.v1.ServerConfig config = 9;
+}
+
+// UntrustedCert is the TOFU question: the HTTPS certificate is not trusted
+// by the system and matches no pin. The UI shows it, and on "trust" connects
+// again with sha256 added to ConnectOptions.pinned_cert_sha256.
+message UntrustedCert {
+  // SHA-256 of the leaf certificate's DER.
+  bytes sha256 = 1;
+  // The leaf certificate's DER, for a details view.
+  bytes der = 2;
+  // Subject common name and SANs, for display.
+  string subject = 3;
+  repeated string dns_names = 4;
+  repeated string ip_addresses = 5;
+  int64 not_after_unix = 6;
+  // Why the system rejected it (e.g. "self-signed", "expired").
+  string reason = 7;
+}
+
+// Status is sent on every phase change and on every failed attempt.
+message Status {
+  Phase phase = 1;
+  // The attempt number since neo_connect (1 for the first try).
+  uint32 attempt = 2;
+  // When it failed: a human-readable reason, empty otherwise.
+  string error = 3;
+  // The session's close code (docs/protocol.md section 7) when the server
+  // closed it; 0 when it did not.
+  uint32 close_code = 4;
+  // True when the core will not retry (PHASE_FAILED): banned, kicked, wrong
+  // password, replaced, a certificate the user must decide on.
+  bool fatal = 5;
+  // The transport in use (CONNECTED) or last tried.
+  neo.v1.SessionTransport transport = 6;
+  // Why the relay was used when QUIC was allowed ("quic timeout", "quic
+  // error: …"), empty otherwise.
+  string fallback_reason = 7;
+  // In RECONNECTING: how long until the next attempt.
+  uint32 retry_in_ms = 8;
+  // Our own session id once authenticated (ServerHello.session).
+  uint32 session = 9;
+  // Set from the info fetch on.
+  ServerInfo server = 10;
+  // Set when the attempt failed on an untrusted certificate.
+  UntrustedCert untrusted_cert = 11;
+}
+
+// ---------------------------------------------------------------------------
+// Stats (once a second)
+// ---------------------------------------------------------------------------
+
+message Stats {
+  neo.v1.SessionTransport transport = 1;
+  // Smoothed round-trip time of the voice pings, and its variance.
+  uint32 rtt_ms = 2;
+  uint32 rtt_var_ms = 3;
+  // Voice frames since the connection was established.
+  uint64 voice_sent = 4;
+  uint64 voice_received = 5;
+  // Frames neo_send_voice refused with NEO_EWAIT (transport full).
+  uint64 voice_dropped_send = 6;
+  // Frames that failed to decrypt or arrived for an unknown sender key.
+  uint64 voice_undecryptable = 7;
+  // Voice that went over the reliable fallback stream instead of a datagram.
+  uint64 voice_via_stream = 8;
+  // Bytes on the transport (all streams and datagrams) since connecting.
+  uint64 bytes_sent = 9;
+  uint64 bytes_received = 10;
+  // on_event deliveries dropped because the event queue was full.
+  uint64 events_dropped = 11;
+  // Microseconds since the session reached CONNECTED.
+  uint64 connected_us = 12;
+}
+
+// ---------------------------------------------------------------------------
+// Blobs (neo_blob_get, neo_blob_put, neo_blob_cancel)
+// ---------------------------------------------------------------------------
+
+// BlobPut is the metadata for an upload; the bytes come as a separate buffer.
+// The core computes size and SHA-256 itself.
+message BlobPut {
+  neo.v1.BlobPurpose purpose = 1;
+  // As neo.v1.BlobPut.target_id.
+  uint32 target_id = 2;
+  // Content type (image/png, text/markdown, ...).
+  string mime = 3;
+}
+
+// BlobEvent reports one transfer; `id` is what neo_blob_get / neo_blob_put
+// returned.
+message BlobEvent {
+  int64 id = 1;
+  // The blob's SHA-256 (known from the start for a get; from the Result for
+  // a put).
+  bytes hash = 2;
+  // The upload's metadata or the download's header, when known.
+  string mime = 3;
+  uint64 size = 4;
+
+  // What this event says.
+  oneof event {
+    // Download: the header arrived (size and mime above).
+    BlobHeaderEvent header = 10;
+    // Bytes moved so far.
+    BlobProgress progress = 11;
+    // Finished: for a get, the content.
+    BlobDone done = 12;
+    // Failed or cancelled.
+    BlobError error = 13;
+  }
+}
+
+message BlobHeaderEvent {}
+
+message BlobProgress {
+  uint64 transferred = 1;
+}
+
+message BlobDone {
+  // The content of a download (empty for an upload).
+  bytes data = 1;
+}
+
+message BlobError {
+  // The server's code when it answered, CODE_UNSPECIFIED for a local or
+  // transport failure.
+  neo.v1.Code code = 1;
+  string message = 2;
+  bool cancelled = 3;
+}
+
+// ---------------------------------------------------------------------------
+// Logs
+// ---------------------------------------------------------------------------
+
+// LogLevel orders Log events; the NEO_LOG_* constants of libneo.h have the
+// same values.
+enum LogLevel {
+  LOG_LEVEL_UNSPECIFIED = 0;
+  LOG_LEVEL_DEBUG = 1;
+  LOG_LEVEL_INFO = 2;
+  LOG_LEVEL_WARN = 3;
+  LOG_LEVEL_ERROR = 4;
+}
+
+message Log {
+  LogLevel level = 1;
+  string message = 2;
+  // Where it came from inside the core ("dial", "e2ee", "abi", ...).
+  string subsystem = 3;
+  // Wall-clock time it was logged.
+  int64 time_unix_us = 4;
+}
