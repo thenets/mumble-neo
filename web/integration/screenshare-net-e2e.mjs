@@ -486,7 +486,10 @@ async function runFixed(ctx, modes) {
       assert(`${mode}, ${r.tier}: longest freeze under ${MAX_FREEZE} ms`, r.longestFreezeMs < MAX_FREEZE, `${r.longestFreezeMs} ms (${r.freezes} freezes)`)
       assert(`${mode}, ${r.tier}: at least ${want} fps`, r.fps >= want, `${r.fps.toFixed(1)} fps`)
       if (tier.rate === 0) {
-        assert(`${mode}, ${r.tier}: the share's full resolution, ${shareW}x${shareH}`, r.width === shareW && r.height === shareH, `${r.width}x${r.height}`)
+        // Why the top layer may be missing: its encoder not keeping up (cpu) or the cap.
+        const top = res.sharer?.layers?.[0]
+        const why = top ? `; sharer's ${top.size} layer ${top.fps.toFixed(1)} fps, ${top.queueDrops} encoder-busy drops (cpu), ${top.bucketSkips} over the cap` : ''
+        assert(`${mode}, ${r.tier}: the share's full resolution, ${shareW}x${shareH}`, r.width === shareW && r.height === shareH, `${r.width}x${r.height}${why}`)
       }
     }
   }
@@ -703,7 +706,7 @@ async function runSchedule({ steps, apply, viewers, sharer, sS }) {
       t,
       step,
       v: snaps.map(pick),
-      sharer: o ? { fps: o.fps, kbps: Math.round(o.bitrate / 1000), topPaused: o.layers?.length > 1 ? Boolean(o.layers[0].paused) : false, layers: (o.layers ?? []).map((l) => ({ w: l.width, h: l.height, kbps: Math.round(l.bitrate / 1000), targetKbps: Math.round(l.targetBitrate / 1000), paused: l.paused })) } : null,
+      sharer: o ? { fps: o.fps, kbps: Math.round(o.bitrate / 1000), topPaused: o.layers?.length > 1 ? Boolean(o.layers[0].paused) : false, layers: (o.layers ?? []).map((l) => ({ w: l.width, h: l.height, fps: l.fps, kbps: Math.round(l.bitrate / 1000), targetKbps: Math.round(l.targetBitrate / 1000), paused: l.paused, queueDrops: l.queueDrops ?? 0, bucketSkips: l.bucketSkips ?? 0, encodeMs: l.encodeMs ?? 0 })) } : null,
     })
   }
   for (const tm of timers) if (tm) clearTimeout(tm)
@@ -924,6 +927,23 @@ async function measure(viewers, a, aS) {
         dropped: aEnd.dropped - (aStart?.dropped ?? 0),
         superseded: aEnd.superseded - (aStart?.superseded ?? 0),
         bytesPerFrame: avg(aOut.map((o) => o.bytesPerFrame)),
+        source: `${aEnd.sourceWidth}x${aEnd.sourceHeight}`,
+        layers: (aEnd.layers ?? []).map((l, k) => {
+          const l0 = aStart?.layers?.[k]
+          const d = (key) => (l[key] ?? 0) - (l0?.[key] ?? 0)
+          return {
+            size: `${l.width}x${l.height}`,
+            fps: avg(aOut.map((o) => o.layers?.[k]?.fps ?? 0)),
+            kbps: avg(aOut.map((o) => o.layers?.[k]?.bitrate ?? 0)) / 1000,
+            targetKbps: l.targetBitrate / 1000,
+            pausedSamples: aOut.filter((o) => o.layers?.[k]?.paused).length,
+            framesEncoded: d('framesEncoded'),
+            dropped: d('dropped'),
+            queueDrops: d('queueDrops'),
+            bucketSkips: d('bucketSkips'),
+            encodeMs: avg(aOut.map((o) => o.layers?.[k]?.encodeMs ?? 0)),
+          }
+        }),
       }
     : null
   return { windowSec: secs, sharer, viewers: rows }
@@ -932,7 +952,10 @@ async function measure(viewers, a, aS) {
 function printTable(res) {
   const s = res.sharer
   if (s) {
-    console.log(`\n   sharer: ${s.width}x${s.height}, ${s.fps.toFixed(1)} fps, ${s.kbps.toFixed(0)} kbit/s (target ${s.targetKbps.toFixed(0)}), ${s.bytesPerFrame.toFixed(0)} B/frame, ${s.keyframes} keyframes, ${s.dropped} dropped, ${s.superseded} GOPs superseded in ${res.windowSec.toFixed(1)} s`)
+    console.log(`\n   sharer: captures ${s.source}, ${s.width}x${s.height}, ${s.fps.toFixed(1)} fps, ${s.kbps.toFixed(0)} kbit/s (target ${s.targetKbps.toFixed(0)}), ${s.bytesPerFrame.toFixed(0)} B/frame, ${s.keyframes} keyframes, ${s.dropped} dropped, ${s.superseded} GOPs superseded in ${res.windowSec.toFixed(1)} s`)
+    for (const l of s.layers) {
+      console.log(`     layer ${l.size}: ${l.fps.toFixed(1)} fps, ${l.kbps.toFixed(0)} kbit/s (target ${l.targetKbps.toFixed(0)}), encode ${l.encodeMs.toFixed(1)} ms, ${l.framesEncoded} encoded, ${l.dropped} dropped: ${l.queueDrops} encoder busy (cpu), ${l.bucketSkips} over the cap, ${l.pausedSamples ? `paused in ${l.pausedSamples} samples` : 'never paused'}`)
+    }
   }
   const head = ['tier', 'fps', 'freezes', 'longest ms', 'frozen ms', 'resets', 'keyframes', 'wait key s', 'video kbit/s', 'link kbit/s', 'tail drops', 'max queue ms', 'resolution']
   const rows = res.viewers.map((r) => [

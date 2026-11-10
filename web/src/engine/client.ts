@@ -912,6 +912,8 @@ export class RpcEngine implements ClientEngine {
         height: o.height,
         keyframes: o.keyframes,
         framesEncoded: o.framesEncoded,
+        sourceWidth: o.sourceWidth,
+        sourceHeight: o.sourceHeight,
         superseded: o.superseded,
         targetBitrate: o.targetBitrate,
         targetFps: o.targetFps,
