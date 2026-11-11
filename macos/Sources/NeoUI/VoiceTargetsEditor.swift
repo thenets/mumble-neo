@@ -386,7 +386,8 @@ private struct KeyCatcher: NSViewRepresentable {
             case 51 where plain, 117 where plain: onKey?(.clear)  // Delete, Forward Delete
             case 48: onKey?(.cancel)  // Tab
             default:
-                if let code = KeyCodes.code(event.keyCode) { onKey?(.code(code)) }
+                // The shared table (NeoKit KeyCodes); modifier keys alone are not a binding.
+                if let code = KeyCodes.code(forKey: event.keyCode), KeyCodes.modifier(ofCode: code) == nil { onKey?(.code(code)) }
             }
         }
         // Escape cancels the capture, not the dialog.
@@ -399,41 +400,4 @@ private struct KeyCatcher: NSViewRepresentable {
         // Modifier keys alone are not a binding: keep waiting.
         override func flagsChanged(with event: NSEvent) {}
     }
-}
-
-/// macOS virtual key codes as KeyboardEvent.code names (layout independent,
-/// as the web client stores them). Modifiers are left out on purpose.
-public enum KeyCodes {
-    public static func code(_ keyCode: UInt16) -> String? { table[keyCode] }
-
-    static let table: [UInt16: String] = {
-        var t: [UInt16: String] = [:]
-        let letters: [(UInt16, String)] = [
-            (0, "A"), (11, "B"), (8, "C"), (2, "D"), (14, "E"), (3, "F"), (5, "G"), (4, "H"), (34, "I"), (38, "J"),
-            (40, "K"), (37, "L"), (46, "M"), (45, "N"), (31, "O"), (35, "P"), (12, "Q"), (15, "R"), (1, "S"), (17, "T"),
-            (32, "U"), (9, "V"), (13, "W"), (7, "X"), (16, "Y"), (6, "Z"),
-        ]
-        for (k, l) in letters { t[k] = "Key\(l)" }
-        let digits: [(UInt16, Int)] = [(29, 0), (18, 1), (19, 2), (20, 3), (21, 4), (23, 5), (22, 6), (26, 7), (28, 8), (25, 9)]
-        for (k, d) in digits { t[k] = "Digit\(d)" }
-        let fkeys: [(UInt16, Int)] = [
-            (122, 1), (120, 2), (99, 3), (118, 4), (96, 5), (97, 6), (98, 7), (100, 8), (101, 9), (109, 10), (103, 11), (111, 12),
-            (105, 13), (107, 14), (113, 15), (106, 16), (64, 17), (79, 18), (80, 19), (90, 20),
-        ]
-        for (k, f) in fkeys { t[k] = "F\(f)" }
-        let pad: [(UInt16, String)] = [
-            (82, "Numpad0"), (83, "Numpad1"), (84, "Numpad2"), (85, "Numpad3"), (86, "Numpad4"), (87, "Numpad5"),
-            (88, "Numpad6"), (89, "Numpad7"), (91, "Numpad8"), (92, "Numpad9"), (65, "NumpadDecimal"), (67, "NumpadMultiply"),
-            (69, "NumpadAdd"), (75, "NumpadDivide"), (78, "NumpadSubtract"), (76, "NumpadEnter"), (81, "NumpadEqual"),
-        ]
-        for (k, n) in pad { t[k] = n }
-        let other: [(UInt16, String)] = [
-            (49, "Space"), (36, "Enter"), (50, "Backquote"), (27, "Minus"), (24, "Equal"), (33, "BracketLeft"),
-            (30, "BracketRight"), (42, "Backslash"), (41, "Semicolon"), (39, "Quote"), (43, "Comma"), (47, "Period"),
-            (44, "Slash"), (123, "ArrowLeft"), (124, "ArrowRight"), (125, "ArrowDown"), (126, "ArrowUp"), (115, "Home"),
-            (119, "End"), (116, "PageUp"), (121, "PageDown"), (114, "Insert"), (10, "IntlBackslash"),
-        ]
-        for (k, n) in other { t[k] = n }
-        return t
-    }()
 }
