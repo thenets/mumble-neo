@@ -56,7 +56,7 @@ public enum DialogRoute: Equatable, Hashable, Sendable, Identifiable {
     /// until Phase 3 (and later milestones) fill them.
     public var isImplemented: Bool {
         switch self {
-        case .serverInfo, .encryption, .classicWarning, .localVolume: true
+        case .serverInfo, .encryption, .classicWarning, .localVolume, .identity, .userInfo: true
         default: false
         }
     }
