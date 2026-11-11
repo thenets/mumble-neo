@@ -133,14 +133,16 @@ struct BlobStoreTests {
         #expect(ProfileActions.commentText(u, blobs: store) == "")
         u.comment = "short"
         #expect(ProfileActions.commentText(u, blobs: store) == "short")
+        // A long comment arrives as a hash only: the old inline text is stale.
         let h = src.add(Data("a long comment".utf8))
-        u.comment = ""
         u.commentHash = h
         #expect(ProfileActions.commentText(u, blobs: store) == nil)
         store.request(h)
         #expect(await until { ProfileActions.commentText(u, blobs: store) == "a long comment" })
+        // Back to a short one: the text and an empty hash.
         u.commentHash = Data()
-        #expect(ProfileActions.commentText(u, blobs: store) == "")
+        u.comment = "short again"
+        #expect(ProfileActions.commentText(u, blobs: store) == "short again")
     }
 
     @Test func theFakeWorldShowsPicturesAndTakesUploads() async {

@@ -366,11 +366,12 @@ async function lane35AvatarsAndComments(h, launch) {
     await sleep(1500)
     lane35Shot(mac, 'avatar-dialog-live')
     mac.send('close-dialog')
-    await sleep(400)
+    await sleep(1000)
     mac.send('comment-dialog')
     await sleep(1000)
     lane35Shot(mac, 'comment-dialog-live')
     mac.send('close-dialog')
+    await sleep(1000) // the sheet's close animation: AppKit does not terminate under a sheet
     const q = await mac.quit()
     h.check('the blobs app quits cleanly on "quit"', q.code === 0, `exit ${q.code ?? q.signal}`)
   } finally {

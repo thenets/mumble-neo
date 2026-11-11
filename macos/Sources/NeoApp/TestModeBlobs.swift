@@ -61,7 +61,7 @@ final class BlobTestMode {
                     ])
                 }
             }
-            if let h = u.commentHash, h.count == 32, (u.comment ?? "").isEmpty {
+            if let h = ProfileActions.commentHash(u) {
                 blobs.request(h)
                 let key = "c\(u.session):\(BlobHash.hex(h))"
                 if blobs.phase(h) == .ready, !reported.contains(key), let d = blobs.data(h) {

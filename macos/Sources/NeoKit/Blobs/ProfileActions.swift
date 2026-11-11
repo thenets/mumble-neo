@@ -58,10 +58,19 @@ public enum ProfileActions {
         }
     }
 
-    /// The text of a user's comment: inline, from a loaded blob, or nil while loading.
+    /// The text of a user's comment: from a loaded blob, inline, or nil while loading.
+    ///
+    /// The hash wins: a server announcing a long comment sends only
+    /// comment_hash, so the inline text the roster still holds is the old
+    /// one; going back to a short comment sends the text and an empty hash.
     public static func commentText(_ u: User, blobs: BlobStore?) -> String? {
-        if let c = u.comment, !c.isEmpty { return c }
-        guard let h = u.commentHash, h.count == 32 else { return "" }
-        return blobs?.text(h)
+        if let h = commentHash(u) { return blobs?.text(h) }
+        return u.comment ?? ""
+    }
+
+    /// The comment's blob hash, when the comment is one.
+    public static func commentHash(_ u: User) -> Data? {
+        guard let h = u.commentHash, h.count == 32 else { return nil }
+        return h
     }
 }

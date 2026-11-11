@@ -21,14 +21,14 @@ struct AvatarEditor: View {
     @State private var busy = false
     @State private var encodeSeq = 0
 
-    static let view: CGFloat = 240
+    static let view: CGFloat = 220
 
     var body: some View {
         let me = model.selfUser
         let max = ProfileActions.maxAvatarBytes(model)
         VStack(alignment: .leading, spacing: 0) {
             DialogHeader(symbol: "person.crop.circle", title: "Change Avatar", subtitle: "A picture everyone on the server sees next to your name.")
-            HStack(alignment: .top, spacing: 20) {
+            HStack(alignment: .top, spacing: 16) {
                 cropArea
                 VStack(alignment: .leading, spacing: 12) {
                     if let me {
@@ -47,7 +47,7 @@ struct AvatarEditor: View {
                             Text("Zoom").font(.caption).foregroundStyle(.secondary)
                             Slider(value: Binding(get: { crop.zoom }, set: { setCrop(AvatarImage.zoomCrop(crop, $0 / crop.zoom, w, h)) }),
                                    in: 1...AvatarImage.maxZoom)
-                                .frame(width: 170)
+                                .frame(width: 160)
                                 .accessibilityLabel("Zoom")
                         }
                     }
@@ -68,7 +68,7 @@ struct AvatarEditor: View {
                     .font(.caption)
                     .fixedSize(horizontal: false, vertical: true)
                 }
-                .frame(width: 190, alignment: .leading)
+                .frame(width: 180, alignment: .leading)
             }
             .padding(.horizontal, 20)
             .padding(.bottom, 16)
@@ -86,7 +86,6 @@ struct AvatarEditor: View {
             }
             .padding(14)
         }
-        .frame(minWidth: 500)
         .onAppear {
             if let url = blobs?.pendingAvatarFile {
                 blobs?.pendingAvatarFile = nil
@@ -114,10 +113,7 @@ struct AvatarEditor: View {
                     .frame(width: side, height: side)
                     .clipped()
                 // Outside the circle dimmed: what is not sent shows as not sent.
-                Rectangle().fill(.black.opacity(0.45))
-                    .mask {
-                        Rectangle().overlay(Circle().blendMode(.destinationOut)).compositingGroup()
-                    }
+                OutsideCircle().fill(.black.opacity(0.45), style: FillStyle(eoFill: true))
                     .allowsHitTesting(false)
                 Circle().strokeBorder(.white.opacity(0.9), lineWidth: 1.5).allowsHitTesting(false)
             } else {
@@ -234,5 +230,15 @@ struct AvatarEditor: View {
             busy = false
             if case .success = r { model.closeDialog() }
         }
+    }
+}
+
+/// The square minus its inscribed circle (even-odd): the part of the picture not sent.
+struct OutsideCircle: Shape {
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        p.addRect(rect)
+        p.addEllipse(in: rect)
+        return p
     }
 }

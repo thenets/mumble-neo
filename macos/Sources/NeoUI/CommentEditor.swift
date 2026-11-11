@@ -15,7 +15,7 @@ struct CommentText: View {
     @Environment(BlobStore.self) private var blobs: BlobStore?
 
     var body: some View {
-        let hash = user.commentHash.flatMap { $0.count == 32 && (user.comment ?? "").isEmpty ? $0 : nil }
+        let hash = ProfileActions.commentHash(user)
         Group {
             if let text = ProfileActions.commentText(user, blobs: blobs) {
                 if !text.isEmpty {
@@ -37,7 +37,7 @@ struct CommentText: View {
         }
     }
 
-    static func has(_ u: User) -> Bool { !(u.comment ?? "").isEmpty || u.commentHash?.count == 32 }
+    static func has(_ u: User) -> Bool { ProfileActions.commentHash(u) != nil || !(u.comment ?? "").isEmpty }
 }
 
 /// The comment dialog: yours (session nil or your own) or someone else's.
@@ -117,7 +117,7 @@ struct OwnCommentEditor: View {
                 .background(.background.secondary, in: RoundedRectangle(cornerRadius: 6))
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(over ? Neo.danger : Color.secondary.opacity(0.25)))
                 HStack {
-                    Text("**bold**, *italic*, `code`, [links](https://…), lists")
+                    Text(verbatim: "**bold**  *italic*  `code`  [link](https://…)  - list")
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     if max > 0 {
@@ -142,7 +142,6 @@ struct OwnCommentEditor: View {
             }
             .padding(14)
         }
-        .frame(minWidth: 460, idealWidth: 520)
     }
 
     private func save(_ v: String) {
@@ -198,7 +197,6 @@ struct OtherComment: View {
             }
             .padding(14)
         }
-        .frame(minWidth: 440, idealWidth: 500)
         .onAppear { if name == nil { name = u?.name } }
     }
 
