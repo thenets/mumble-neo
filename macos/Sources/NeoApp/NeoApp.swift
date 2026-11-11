@@ -13,6 +13,7 @@ struct NeoApp: App {
         Settings {
             SettingsView(devices: delegate.context.devices, versions: AppContext.versions, pane: delegate.context.launch.settingsPane ?? .profile)
                 .environment(delegate.context.model)
+                .environment(delegate.context.keys)  // lane 3.2
         }
         .commands {
             CommandGroup(replacing: .appInfo) {

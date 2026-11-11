@@ -36,6 +36,14 @@
 //                           transmit to it; "whisper off" goes back to the channel
 //   mute on|off, deaf on|off
 //
+// lane 3.2: voice controls
+//
+//   ptt down|up             the global push-to-talk key, as Carbon would
+//                           report it (real key events cannot be injected
+//                           reliably into the VM): answers neotest ptt down= target=
+//   mode vad|ptt|ptt-mute   the mic mode (settings micMode): neotest mode mode=
+//   loopback on|off         the audio diagnostics' loopback test (target 31)
+//
 // Test mode keeps everything in memory (NEO_EPHEMERAL): a fresh identity,
 // no Keychain, no saved settings.
 
@@ -82,6 +90,8 @@ final class TestMode {
     private var knownUsers = Set<SessionID>()
     private var lastPhase: String?
     private var statsSeen = 0
+    /// lane 3.2: the keyboard's control of the transmit path (AppDelegate sets it).
+    var keys: TransmitKeys?
 
     init(options: TestModeOptions, model: AppModel, window: NSWindow) {
         self.options = options
@@ -236,8 +246,39 @@ final class TestMode {
             model.setSelfMute(arg != "off")
         case "deaf":
             model.setSelfDeaf(arg != "off")
+        // lane 3.2: push to talk, the mic mode, the loopback test
+        case "ptt", "mode", "loopback":
+            voiceControl(parts[0], arg)
         default:
             Self.say("error", ["what": "unknown command \(parts[0])"])
+        }
+    }
+}
+
+// lane 3.2: voice controls (ptt, mode, loopback on stdin)
+extension TestMode {
+    fileprivate func voiceControl(_ word: String, _ arg: String) {
+        guard let keys else {
+            Self.say("error", ["what": "no transmit keys"])
+            return
+        }
+        switch word {
+        case "ptt":
+            keys.pushToTalk(arg == "down")
+            Self.say("ptt", ["down": keys.pttDown ? "1" : "0", "target": "\(keys.target)"])
+        case "mode":
+            guard let mode = MicMode(rawValue: arg) else {
+                Self.say("error", ["what": "no mic mode \(arg)"])
+                return
+            }
+            model.settings.update { $0.micMode = mode }
+            model.applyAudioSettings()
+            keys.configure(.from(model.settings.settings))
+            Self.say("mode", ["mode": mode.rawValue])
+        case "loopback":
+            keys.setLoopback(arg != "off")
+            Self.say("loopback", ["on": keys.loopback ? "1" : "0"])
+        default: break
         }
     }
 }

@@ -55,19 +55,19 @@ public final class TransmitKeys {
 
     public struct Actions {
         /// The gate's push-to-talk input.
-        public var setPushToTalk: (Bool) -> Void
+        public var setPushToTalk: @MainActor (Bool) -> Void
         /// Voice to this target while held (1...30 a binding, 31 the loopback
         /// test); 0 gives it back to the Whisper menu's choice.
-        public var transmitTo: (UInt32) -> Void
-        public var toggleMute: () -> Void
-        public var toggleDeaf: () -> Void
+        public var transmitTo: @MainActor (UInt32) -> Void
+        public var toggleMute: @MainActor () -> Void
+        public var toggleDeaf: @MainActor () -> Void
         /// Whether the window's keys apply now (connected, no sheet open).
-        public var enabled: () -> Bool
+        public var enabled: @MainActor () -> Bool
         /// Whether the global keys may open the mic (connected).
-        public var globalEnabled: () -> Bool
+        public var globalEnabled: @MainActor () -> Bool
         public init(
-            setPushToTalk: @escaping (Bool) -> Void, transmitTo: @escaping (UInt32) -> Void, toggleMute: @escaping () -> Void,
-            toggleDeaf: @escaping () -> Void, enabled: @escaping () -> Bool, globalEnabled: @escaping () -> Bool
+            setPushToTalk: @escaping @MainActor (Bool) -> Void, transmitTo: @escaping @MainActor (UInt32) -> Void, toggleMute: @escaping @MainActor () -> Void,
+            toggleDeaf: @escaping @MainActor () -> Void, enabled: @escaping @MainActor () -> Bool, globalEnabled: @escaping @MainActor () -> Bool
         ) {
             self.setPushToTalk = setPushToTalk
             self.transmitTo = transmitTo

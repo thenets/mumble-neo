@@ -14,6 +14,9 @@ final class AppContext {
     let scenario: FakeScenario?
     /// The live engine's audio (nil on FakeEngine).
     let audio: AudioBridge?
+    /// lane 3.2: the keyboard's control of the transmit path (push to talk,
+    /// voice-target keys, M / D, the loopback test).
+    let keys: TransmitKeys
 
     /// The versions the Settings Connection pane and About show.
     static var versions: [(String, String)] {
@@ -35,6 +38,7 @@ final class AppContext {
             storage: storage,
             passwords: live ? PasswordStore(secrets: launch.ephemeral ? MemorySecrets() : KeychainSecrets()) : MemoryPasswords(),
             trust: live ? TrustStore(storage: storage) : MemoryTrust())
+        keys = Self.makeTransmitKeys(model)  // lane 3.2
         if scenario != nil && scenario != .join {
             // A fake run starts from a known form: the scenario's server and name.
             model.settings.settings.defaultAddress = FakeScenario.address
@@ -60,7 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var statusItem: StatusItemController?
     private var keys: KeyMonitor?
     private var testMode: TestMode?
-    /// Global push-to-talk and voice-target keys (Carbon): Phase 3's Hotkeys.
+    /// Global push-to-talk and voice-target keys (Carbon, Hotkeys.swift).
     var hotkeys: GlobalHotkeys = NoHotkeys()
 
     func applicationDidFinishLaunching(_ note: Notification) {
@@ -70,7 +74,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window = w
         toolbar = ToolbarController(window: w, model: model) { [weak self] in self?.openSettings() }
         statusItem = StatusItemController(model: model) { [weak self] in self?.showMainWindow() }
-        keys = KeyMonitor(model: model)
+        keys = KeyMonitor(keys: context.keys, window: w)  // lane 3.2
+        hotkeys = CarbonHotkeys(keys: context.keys)
         hotkeys.install(model: model)
         track { [weak self] in
             guard let self else { return }
@@ -79,7 +84,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         w.makeKeyAndOrderFront(nil)
         NSApp.activate()
         startScenario()
-        if let t = context.launch.test { testMode = TestMode(options: t, model: model, window: w) }
+        if let t = context.launch.test {
+            testMode = TestMode(options: t, model: model, window: w)
+            testMode?.keys = context.keys  // lane 3.2
+        }
         if context.launch.openSettings {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.openSettings() }
         }
@@ -97,7 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func makeWindow() -> NSWindow {
-        let root = RootView(devices: context.devices).environment(context.model)
+        let root = RootView(devices: context.devices).environment(context.model).environment(context.keys)
         let host = NSHostingController(rootView: root)
         host.sizingOptions = [.minSize]
         let w = NSWindow(contentViewController: host)

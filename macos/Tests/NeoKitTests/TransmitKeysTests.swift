@@ -230,6 +230,36 @@ struct TransmitKeysTests {
     }
 }
 
+@Suite("Global key plan (Carbon registrations)")
+struct GlobalKeyPlanTests {
+    @Test func registersTheGlobalPttAndTheVoiceTargetKeysThatDoNotTypeText() {
+        var s = Settings()
+        s.globalPttKey = "Control+Shift+Space"
+        s.voiceTargets = [
+            VoiceTargetBinding(id: 1, label: "a", key: "F13"),
+            VoiceTargetBinding(id: 2, label: "b", key: "KeyW"),  // types text: window only
+            VoiceTargetBinding(id: 3, label: "c", key: "ShiftRight"),  // a modifier: window only
+            VoiceTargetBinding(id: 4, label: "d", key: ""),
+            VoiceTargetBinding(id: 5, label: "e", key: "ArrowUp"),
+        ]
+        let (regs, errors) = GlobalKeyPlan.wanted(s, recording: false)
+        #expect(errors.isEmpty)
+        #expect(regs.map(\.id) == [1, 101, 105])
+        #expect(regs[0] == .init(id: 1, keyCode: 0x31, modifiers: 0x1200, action: .pushToTalk, label: "Control+Shift+Space", slot: "ptt"))
+        #expect(regs[1] == .init(id: 101, keyCode: 0x69, modifiers: 0, action: .binding(code: "F13"), label: "F13", slot: "target-1"))
+        #expect(regs[2].action == .binding(code: "ArrowUp"))
+        #expect(GlobalKeyPlan.wanted(s, recording: true).regs.isEmpty)
+    }
+
+    @Test func aGlobalKeyAMacDoesNotHaveIsAnError() {
+        var s = Settings()
+        s.globalPttKey = "F24"
+        let (regs, errors) = GlobalKeyPlan.wanted(s, recording: false)
+        #expect(regs.isEmpty)
+        #expect(errors["ptt"]?.contains("Mac keyboard") == true)
+    }
+}
+
 @Suite("Key codes")
 struct KeyCodesTests {
     @Test func mapsMacKeysToKeyboardEventCodesBothWays() {

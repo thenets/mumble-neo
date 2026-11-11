@@ -1,9 +1,10 @@
 // The menu-bar status item: the session's state at a glance (not connected,
-// connected, talking, muted, deafened) and a menu with mute, deafen, show,
-// disconnect and quit. Ported from desktop-tauri/src/tray.rs.
+// connected, talking, muted, deafened) and a menu with the mic mode, mute,
+// deafen, show, disconnect and quit. Ported from desktop-tauri/src/tray.rs.
 
 import AppKit
 import NeoKit
+import NeoUI
 
 @MainActor
 final class StatusItemController: NSObject, NSMenuDelegate {
@@ -86,6 +87,11 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         let header = NSMenuItem(title: Self.tooltip(st, server: model.state.synced ? model.address : nil), action: nil, keyEquivalent: "")
         header.isEnabled = false
         menu.addItem(header)
+        let st0 = model.settings.settings
+        let mode = NSMenuItem(title: "\(MicModes.label(st0.micMode)): \(MicModes.shortHint(st0.micMode, pttKey: st0.pttKey, globalKey: st0.globalPttKey))",
+                              action: nil, keyEquivalent: "")
+        mode.isEnabled = false
+        menu.addItem(mode)
         menu.addItem(.separator())
         let connected = model.state.synced
         let me = model.selfUser
