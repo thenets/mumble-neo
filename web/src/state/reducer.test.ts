@@ -101,6 +101,39 @@ describe('reducer: deltas', () => {
     expect(s.users.get(1)?.avatarHash).toBeUndefined()
   })
 
+  it('a comment hash replaces a stale inline comment, and inline text replaces a hash', () => {
+    const hash = new Uint8Array(32).fill(7)
+    let s = sync()
+    s = reduce(s, ev({ kind: 'userState', user: { session: 2, comment: 'short', commentHash: new Uint8Array() }, actor: 2, version: 11 }))
+    expect(s.users.get(2)?.comment).toBe('short')
+    // A long comment arrives as a blob: the server sends only its hash.
+    s = reduce(s, ev({ kind: 'userState', user: { session: 2, commentHash: hash }, actor: 2, version: 12 }))
+    expect(s.users.get(2)?.commentHash).toEqual(hash)
+    expect(s.users.get(2)?.comment).toBeUndefined()
+    // Back to a short one: the text plus an empty hash.
+    s = reduce(s, ev({ kind: 'userState', user: { session: 2, comment: 'short again', commentHash: new Uint8Array() }, actor: 2, version: 13 }))
+    expect(s.users.get(2)?.comment).toBe('short again')
+    expect(s.users.get(2)?.commentHash).toBeUndefined()
+    // An unrelated delta keeps whichever is current.
+    s = reduce(s, ev({ kind: 'userState', user: { session: 2, commentHash: hash }, actor: 2, version: 14 }))
+    s = reduce(s, ev({ kind: 'userState', user: { session: 2, selfMute: true }, actor: 2, version: 15 }))
+    expect(s.users.get(2)).toMatchObject({ commentHash: hash })
+    expect(s.users.get(2)?.comment).toBeUndefined()
+  })
+
+  it('a description hash replaces a stale inline description, and back', () => {
+    const hash = new Uint8Array(32).fill(9)
+    let s = sync()
+    s = reduce(s, ev({ kind: 'channelState', channel: { id: 1, description: 'short', descriptionHash: new Uint8Array() }, actor: 1, version: 11 }))
+    expect(s.channels.get(1)?.description).toBe('short')
+    s = reduce(s, ev({ kind: 'channelState', channel: { id: 1, descriptionHash: hash }, actor: 1, version: 12 }))
+    expect(s.channels.get(1)?.descriptionHash).toEqual(hash)
+    expect(s.channels.get(1)?.description).toBeUndefined()
+    s = reduce(s, ev({ kind: 'channelState', channel: { id: 1, description: 'short again', descriptionHash: new Uint8Array() }, actor: 1, version: 13 }))
+    expect(s.channels.get(1)?.description).toBe('short again')
+    expect(s.channels.get(1)?.descriptionHash).toBeUndefined()
+  })
+
   it('treats user id 0 as unregistered (the server sends it for guests, and to unregister)', () => {
     let s = sync()
     s = reduce(s, ev({ kind: 'userState', user: { session: 7, name: 'Guest', channel: 1, userId: 0 }, actor: 0, version: 11 }))
