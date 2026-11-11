@@ -56,6 +56,8 @@ public final class LiveEngine: Engine {
     /// The path in use (or last tried), and why it is the relay.
     public private(set) var transport: TransportPath = .quic
     public private(set) var fallbackReason: String?
+    /// /api/v1/info as libneo last reported it (the server info dialog).
+    public private(set) var serverInfo: ServerInfoSummary?
     private var audioRunning = false
     private var disposed = false
     private var pump: Task<Void, Never>?
@@ -143,6 +145,7 @@ public final class LiveEngine: Engine {
         c.password = o.password ?? ""
         c.tokens = o.tokens
         c.linkCode = o.linkCode ?? ""
+        c.adminToken = o.adminToken ?? ""
         switch o.transport {
         case .quic?: c.transport = .quic
         case .relay?: c.transport = .relay
@@ -305,6 +308,7 @@ public final class LiveEngine: Engine {
         default: break
         }
         fallbackReason = s.fallbackReason.isEmpty ? nil : s.fallbackReason
+        if s.hasServer { serverInfo = ServerInfoSummary(s.server) }
         switch s.phase {
         case .handshaking:
             // A new attempt: the messages that follow rebuild the roster.

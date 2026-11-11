@@ -132,6 +132,7 @@ returns at once.
 | `address` | `host`, `host:port` or `https://host[:port]`. Without a port, `host` gets `8443` and an `https://` URL gets `443`. IPv6 is written `[::1]:8443`. |
 | `username`, `password`, `tokens` | `Authenticate`. |
 | `link_code` | `Authenticate.key_link_code`. The first successful join spends it, and reconnects don't send it again. |
+| `admin_token` | `Authenticate.admin_bootstrap_token`, the server's one-time admin bootstrap token: it registers this identity into root's admin group. Spent like `link_code`: reconnects don't send it again. |
 | `transport` | `TRANSPORT_AUTO` races QUIC against the relay. `TRANSPORT_QUIC` and `TRANSPORT_RELAY` dial only that path (the forced relay reports `fallback_reason` "forced"). |
 | `pinned_cert_sha256` | TOFU pins: the SHA-256 of the HTTPS leaf certificate's DER, 32 bytes each. See [Trust](#trust-tofu). |
 | `e2ee` | **Always true in the app.** Off only for tests: voice then goes unencrypted, which the server and peers refuse. |
@@ -284,7 +285,7 @@ A STATUS is posted on every phase change and every failed attempt.
 | `transport`, `fallback_reason` | The path in use, or the last one tried, and why it is the relay. |
 | `retry_in_ms` | In `RECONNECTING`: the backoff, `min(500·2^n, 15000)` ms ±20 %, where `n` counts failures since the last sync. |
 | `session` | Our session id, once `CONNECTED`. |
-| `server` | `ServerInfo`: from the info fetch on. `session_protocol` and `config` are added at `CONNECTED`. |
+| `server` | `ServerInfo`: from the info fetch on (with the QUIC `cert_hashes` and `cert_not_after_unix`, for display). `session_protocol` and `config` are added at `CONNECTED`. |
 | `untrusted_cert` | Set when the attempt failed on the HTTPS certificate. See [Trust](#trust-tofu). |
 
 The phases:

@@ -183,6 +183,24 @@ public enum Menus {
             ])
     }
 
+    /// The dialogs of a later milestone (moderation, ACLs, admin): their
+    /// menu entries are seams that open nothing in M1. The toast for one, or
+    /// nil for a dialog this build draws or stubs.
+    public static func laterMilestone(_ d: DialogRoute) -> String? {
+        let what: String
+        switch d {
+        case .channelEdit(let channel, _): what = channel == nil ? "Creating channels" : "Editing channels"
+        case .channelLink: what = "Linking channels"
+        case .acl: what = "Access control"
+        case .kickBan(_, let ban): what = ban ? "Banning" : "Kicking"
+        case .banList: what = "The ban list"
+        case .registeredUsers: what = "The registered users list"
+        case .serverStatus: what = "Server status"
+        default: return nil
+        }
+        return "\(what) comes in a later version of the Mac app; the web client has it today."
+    }
+
     /// The Whisper button's text: "Whisper", or the latched target.
     public static func whisperLabel(_ latched: VoiceTargetBinding?) -> String {
         guard let latched else { return "Whisper" }

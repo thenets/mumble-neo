@@ -8,7 +8,14 @@ public enum MenuActions {
         switch action {
         case .joinChannel(let c): model.joinChannel(c)
         case .toggleListening(let c): model.toggleListening(c)
-        case .openDialog(let d): model.openDialog(d)
+        case .openDialog(let d):
+            // Moderation and admin dialogs are a later milestone: their
+            // entries are shown where the web shows them, and open nothing.
+            if let later = Menus.laterMilestone(d) {
+                model.toast(later)
+            } else {
+                model.openDialog(d)
+            }
         case .command(let cmd): Task { await model.run(cmd) }
         case .messageUser(let s):
             model.chatTarget = .user(s)
@@ -18,6 +25,18 @@ public enum MenuActions {
         case .whisperTo(let s): Task { await model.whisperTo(s) }
         case .openSettings: openSettings()
         }
+    }
+}
+
+/// A user's context menu, asking for the permissions it depends on as it
+/// opens (web userMenu's ensurePermissions).
+struct UserContextMenu: View {
+    let session: SessionID
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        if let u = model.state.users[session] { let _ = model.ensurePermissions(u.channel) }
+        let _ = model.ensurePermissions(rootChannel)
+        MenuEntriesView(entries: Menus.user(model.state, session))
     }
 }
 

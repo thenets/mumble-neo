@@ -167,6 +167,48 @@ listening, local volumes), `NEO_DEMO_WHISPER=<id>`,
   "macos/build/Mumble Neo.app/Contents/MacOS/MumbleNeo"
 ```
 
+<!-- lane 3.4: identity, encryption, info, menus -->
+## Identity, encryption details, server and user info
+
+- **Identity** (Server menu or your own context menu, "Identity and linked
+  devices…"; `NeoKit/Identity/IdentityModel.swift`, a port of the web's
+  `IdentityDialog.tsx`): this Mac's fingerprint, registering yourself, a
+  one-time link code for another device, and your account's keys (removing
+  one asks twice; the last one cannot go).
+- **Bringing a web account over:** WebCrypto keys cannot be exported, so
+  create a link code in the web client (Identity and linked browsers), then
+  enter it on the Mac's join form under Advanced ("Admin token or account
+  link code"). It goes to libneo as `ConnectOptions.link_code`; the first
+  join spends it, and the browser's session is replaced while both are
+  online. The other way round works the same.
+- **The admin bootstrap token** goes in the same field. It reaches the
+  server as `ConnectOptions.admin_token` (libneo), which the first
+  successful join spends: reconnects never send it again.
+- **Encryption details** (`NeoKit/Info/EncryptionInfo.swift`, a port of
+  `EncryptionDialog.tsx`): whether voice in your channel is end-to-end
+  encrypted, every classic Mumble client on the server (your audience
+  first, with how it reaches you), and this Mac's fingerprint. The Classic
+  warning sheet (behind the chat's warning bar) lists who can hear you.
+- **Server info** (`NeoKit/Info/ServerInfo.swift`): /api/v1/info as libneo
+  fetched it for the connection (name, version, password, address, relay,
+  the QUIC certificate's hashes and expiry, from `libneo.v1.ServerInfo`),
+  the session's transport, and the server's limits.
+- **User info** (`NeoKit/Info/UserInfo.swift`): UserStatsGet every 2 s, as
+  the web dialog, plus Swift Charts of the last two minutes of ping, loss
+  per interval and bandwidth.
+- **Context menus** (`NeoUI/Menus.swift`, a port of `menus.ts`): filtered
+  by the permissions the app knows, asking for a channel's permissions as
+  the menu opens. Moderation and admin entries (kick, ban, ACL, channel
+  editing, the ban and user lists) are shown where the web shows them but
+  open nothing in M1: a toast says they come later.
+- **Test mode** (`NeoApp/TestModeIdentity.swift`): `NEO_TEST_ADMIN_TOKEN`
+  and `NEO_TEST_LINK_CODE` go into the join; stdin `register`, `linkcode`,
+  `keys`, `admin` and `dialog <kind> [name]`; stdout `self`, `linkcode`,
+  `keys`, `admin` and `dialog kind= window=`. The suite's identity step
+  registers the app (the web side sees it registered), links a browser with
+  the app's code, and joins a second app with the admin token.
+<!-- end lane 3.4 -->
+
 ## The end-to-end suite
 
 `make macos-e2e` (in the VM, with `MACOS_GATE=1`; the gate suite of the

@@ -124,14 +124,15 @@ func (s *session) handshake(ctx context.Context) error {
 		ek = &pb.E2EeKey{DhPublic: dh.PublicKey().Bytes(), Signature: ekSig}
 	}
 	auth := &pb.ClientMessage{Msg: &pb.ClientMessage_Authenticate{Authenticate: &pb.Authenticate{
-		KeyType:        pb.KeyType_KEY_TYPE_ECDSA_P256_SHA256,
-		PublicKeySpki:  spki,
-		Signature:      sig,
-		Username:       opts.GetUsername(),
-		ServerPassword: opts.GetPassword(),
-		Tokens:         opts.GetTokens(),
-		KeyLinkCode:    opts.GetLinkCode(),
-		E2EeKey:        ek,
+		KeyType:             pb.KeyType_KEY_TYPE_ECDSA_P256_SHA256,
+		PublicKeySpki:       spki,
+		Signature:           sig,
+		Username:            opts.GetUsername(),
+		ServerPassword:      opts.GetPassword(),
+		Tokens:              opts.GetTokens(),
+		KeyLinkCode:         opts.GetLinkCode(),
+		AdminBootstrapToken: opts.GetAdminToken(),
+		E2EeKey:             ek,
 	}}}
 	frame, err := wire.EncodeFrame(auth)
 	if err != nil {

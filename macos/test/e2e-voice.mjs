@@ -591,6 +591,115 @@ async function main() {
     relay.screenshot('live-join-relay')
     await checkServerSawCiphertext(h, carol, { name: relay.name, signature: [TONE_HZ] }, Number(rconn?.session ?? 0), { label: "the app's voice over the relay" })
     await checkServerSawCiphertext(h, carol, carol, await sessionOf(carol, carol.name), { label: `${carol.name}'s voice over the relay` })
+
+    // lane 3.4: identity, link codes and the admin token ──────────────────
+    // The app registers (a web client sees it registered), creates a link
+    // code that a web browser redeems on its join form (the browser becomes
+    // the app's account, replacing the app's session), and a second app
+    // joining with the admin bootstrap token is an admin. Screenshots of the
+    // identity, server info, encryption and user info sheets.
+    {
+      console.log('\n  lane 3.4: identity: register, link a browser with a code, the admin token')
+      /** screencapture of one window (a dialog sheet) into SHOTS. */
+      const shotWindow = (id, name) => {
+        if (!id || id === '-') return null
+        mkdirSync(SHOTS, { recursive: true })
+        const out = join(SHOTS, `${name}.png`)
+        try {
+          execFileSync('screencapture', ['-x', '-o', `-l${id}`, out], { stdio: 'ignore', timeout: 15000 })
+          return existsSync(out) ? out : null
+        } catch {
+          return null
+        }
+      }
+      /** The web peer's own user (by its identity fingerprint), or null. */
+      const webSelf = (peer) =>
+        peer.page.evaluate(() => {
+          const fp = window.__mumbleNeo?.identity?.fingerprint
+          const u = (window.mumbleNeo?.getUsers() ?? []).find((x) => x.fingerprint === fp)
+          return u ? { name: u.name, userId: u.userId ?? null } : null
+        })
+      const registeredSeen = (peer, name) =>
+        peer.page
+          .waitForFunction((n) => (window.mumbleNeo?.getUsers() ?? []).some((u) => u.name === n && u.userId !== undefined), name, { timeout: 15000 })
+          .then(() => true)
+          .catch(() => false)
+
+      const watcher = await h.join({ name: `dave${RUN}`, beforeGoto: NO_DENOISE })
+      const idApp = launch({ name: `macid${RUN}`, label: 'identity' })
+      const idConn = await idApp.waitFor('connected', () => true, 45000)
+      h.check('the identity app connects', !!idConn, idConn ? `session ${idConn.session}` : idApp.stderr.slice(-3).join(' | '))
+      const self0 = await idApp.waitFor('self', () => true, 15000)
+      h.check('it starts unregistered', self0?.registered === '0', self0?.line ?? 'no self line')
+      await h.seesAll(watcher, [idApp.name])
+
+      idApp.send('register')
+      const reg = await idApp.waitFor('self', (e) => e.registered === '1', 15000)
+      h.check('the app registers itself', !!reg, reg ? `user_id ${reg.user_id}` : '')
+      h.check(`${watcher.name} sees the app registered`, await registeredSeen(watcher, idApp.name))
+      idApp.send('keys')
+      const keys = await idApp.next('keys', () => true, 10000)
+      h.check("the account's key list holds the app's key", keys?.count === '1' && keys?.this === '1', keys?.line ?? 'no answer')
+
+      idApp.send('linkcode')
+      const lc = await idApp.next('linkcode', () => true, 10000)
+      h.check('the app creates a link code', !!lc?.code, lc ? `${lc.code}, expires in ${lc.expires_in} s` : '')
+      if (lc?.code) {
+        // The join form's "Admin token or account link code" takes it.
+        const mark34 = idApp.lines.length
+        const linked = await h.join({ name: `erin${RUN}`, adminToken: lc.code })
+        let me = null
+        for (let i = 0; i < 40 && !me?.userId; i++) {
+          me = await webSelf(linked).catch(() => null)
+          if (!me?.userId) await sleep(250)
+        }
+        h.check('the browser that redeemed the code joins as the app\'s account', me?.userId === Number(reg?.user_id) && me?.name === idApp.name,
+          `web self ${JSON.stringify(me)}, app user_id ${reg?.user_id}`)
+        const replaced = await idApp.waitFor('status', (e) => e.error === 'session-replaced', 15000, mark34)
+        h.check('the app\'s session is replaced by the linked browser', !!replaced, replaced?.line ?? '')
+        await linked.close()
+      }
+      const q34 = await idApp.quit()
+      h.check('the identity app quits cleanly on "quit"', q34.code === 0, `exit ${q34.code ?? q34.signal}`)
+
+      const token = process.env.E2E_ADMIN_TOKEN
+      if (!token) {
+        h.check('the admin bootstrap token is known (E2E_ADMIN_TOKEN)', false, 'run.sh did not export it')
+      } else {
+        process.env.NEO_TEST_ADMIN_TOKEN = token
+        const adminApp = launch({ name: `macadmin${RUN}`, label: 'admin' })
+        delete process.env.NEO_TEST_ADMIN_TOKEN
+        const aconn = await adminApp.waitFor('connected', () => true, 45000)
+        h.check('the app joins with the admin token', !!aconn, aconn ? `session ${aconn.session}` : adminApp.stderr.slice(-3).join(' | '))
+        const aself = await adminApp.waitFor('self', (e) => e.registered === '1', 15000)
+        h.check('the admin token registers the app', !!aself, aself?.line ?? '')
+        adminApp.send('admin')
+        const adm = await adminApp.next('admin', () => true, 10000)
+        h.check('the admin token makes the app admin (Register, Ban, the user list)',
+          adm?.register === '1' && adm?.ban === '1' && adm?.userlist === 'ok', adm?.line ?? 'no answer')
+        h.check(`${watcher.name} sees the admin app registered`, await registeredSeen(watcher, adminApp.name))
+
+        // The sheets, for the record (user info after a few polls, for its charts).
+        for (const [cmd, shot, wait] of [
+          ['identity', 'lane34-identity', 1500],
+          ['serverInfo', 'lane34-server-info', 1000],
+          ['encryption', 'lane34-encryption', 1000],
+          [`userInfo ${watcher.name}`, 'lane34-user-info', 7000],
+        ]) {
+          adminApp.send(`dialog ${cmd}`)
+          const d = await adminApp.next('dialog', (e) => e.kind !== 'off', 10000)
+          await sleep(wait)
+          const file = shotWindow(d?.window, shot)
+          h.check(`screenshot of the ${cmd.split(' ')[0]} sheet`, !!file, file ?? `window ${d?.window}`)
+          adminApp.send('dialog off')
+          await adminApp.next('dialog', (e) => e.kind === 'off', 5000)
+          await sleep(500)
+        }
+        const qa = await adminApp.quit()
+        h.check('the admin app quits cleanly on "quit"', qa.code === 0, `exit ${qa.code ?? qa.signal}`)
+      }
+      await watcher.close()
+    }
   } finally {
     await quitAll()
     for (const a of apps) {

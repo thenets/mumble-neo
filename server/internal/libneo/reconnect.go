@@ -39,7 +39,7 @@ func backoffDelay(n int) time.Duration {
 // runner is one neo_connect's loop.
 type runner struct {
 	c      *Client
-	opts   *lnpb.ConnectOptions // the loop's own copy (link_code is cleared after use)
+	opts   *lnpb.ConnectOptions // the loop's own copy (link_code and admin_token are cleared after use)
 	ctx    context.Context
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -166,7 +166,7 @@ func (r *runner) once() error {
 		return err
 	}
 	r.everSynced, r.failures = true, 0
-	r.opts.LinkCode = ""
+	r.opts.LinkCode, r.opts.AdminToken = "", ""
 	r.session = s.self.Load()
 	r.info.SessionProtocol = s.hello.GetProtoMajor()
 	if cfg := s.cfg.Load(); cfg != nil {

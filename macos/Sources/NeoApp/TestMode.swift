@@ -93,6 +93,8 @@ final class TestMode {
     private var chat: TestModeChat?
     // lane 3.3: the channels you listen to, as last reported
     private var lastListening: [ChannelID]?
+    // lane 3.4: identity, link codes, the admin token, dialogs (TestModeIdentity.swift)
+    private var identity: TestModeIdentity?
 
     init(options: TestModeOptions, model: AppModel, window: NSWindow) {
         self.options = options
@@ -112,7 +114,9 @@ final class TestMode {
         chat = TestModeChat(model: model)
         track { [weak self] in self?.watch() }
         readStdin()
-        model.join(ConnectOptions(address: options.address, name: options.name, transport: options.transport))
+        // lane 3.4: NEO_TEST_ADMIN_TOKEN and NEO_TEST_LINK_CODE go into the join's options.
+        identity = TestModeIdentity(model: model)
+        model.join(TestModeIdentity.joinOptions(ConnectOptions(address: options.address, name: options.name, transport: options.transport)))
     }
 
     /// One line on stdout, flushed at once.
@@ -305,6 +309,9 @@ final class TestMode {
             model.stopWhisper(target: UInt32(arg))
             Self.say("transmit", ["target": "\(model.transmitTarget)"])
         // end lane 3.3
+        // lane 3.4: register, linkcode, keys, admin, dialog <kind> [name] (TestModeIdentity.swift)
+        case "register", "linkcode", "keys", "admin", "dialog":
+            identity?.command(parts[0], arg)
         default:
             Self.say("error", ["what": "unknown command \(parts[0])"])
         }
