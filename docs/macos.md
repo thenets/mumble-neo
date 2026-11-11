@@ -64,6 +64,14 @@ Each is an environment variable, or a launch argument of the same name
   (WebCrypto keys are not extractable): link the account with a link code.
 - **Remembered passwords:** the Keychain, service
   `org.thenets.mumbleneo.mac.password`, one item per server.
+<!-- lane 3.5: the blob cache -->
+- **Avatars and long comments** (blobs, by SHA-256):
+  `~/Library/Application Support/org.thenets.mumbleneo.mac/blobs/`, one file
+  per blob named by its 64-hex hash, at most 64 MiB, least recently used
+  evicted first (memory only with `NEO_EPHEMERAL` and in test mode). A file
+  is checked against its name when read. Eviction deletes only regular files
+  whose name is exactly a hash, directly in that folder (`CachePath.checked`):
+  never a directory, a symlink or anything else found there.
 
 ## Certificates (TOFU)
 
@@ -118,6 +126,29 @@ COpus     libopus 1.5.2          NeoProto   swift-protobuf, generated
 - **The identity key** is an `IdentityKey` (Sendable): libneo's sign
   callback runs on a Go thread and signs with it directly (P1363 r‖s).
 
+<!-- lane 3.5: avatars and comments -->
+### Avatars and comments
+
+- **Blobs** (`NeoKit/Blobs/`): `BlobStore` (in the SwiftUI environment)
+  loads a hash from memory, then the cache (`DiskBlobCache`), then the server
+  through `LiveEngine.fetchBlob`, with at most 4 fetches in flight and one
+  per hash; a failure is retried when asked for after 15 s or on the next
+  connect, never in a loop. `Avatar` draws the picture by hash, with the
+  initials on the user's colour as the placeholder.
+- **Your avatar** (Server menu or your inspector card, *Change Avatar…*):
+  choose or drop a picture, drag and zoom the round crop; `AvatarPipeline`
+  (ImageIO; a port of the web's `avatarImage.ts`) fits it under the live
+  `max_avatar_bytes` (WebP when ImageIO writes it, else JPEG, or PNG for
+  transparency; quality, then size, stepped down) and uploads it with
+  `putBlob` (purpose avatar). *Remove* sends `reset_avatar`.
+- **Comments:** your editor has a Markdown preview and the byte count
+  against `max_comment_length`; a comment longer than
+  `inline_text_threshold` goes up as a comment blob. The inspector and the
+  comment dialog fetch a comment that arrives as a hash; the hash wins over
+  the inline text the roster still holds (a server announcing a long comment
+  sends only its hash). Others' comments are read only, with *Reset comment*
+  and *Reset avatar* for holders of Reset user content.
+
 ## Test mode
 
 For the VM suite (`macos/test/e2e-voice.mjs`), modelled on
@@ -139,7 +170,13 @@ It reports on stdout, one `neotest <word> key=value …` line per event:
 `left`, `talking session= name= on= context=`, `target`, `stats` (every 5 s),
 `restore-failed`, `error`, `quit`. On stdin it takes `quit` (also when stdin
 closes), `channel <name>`, `whisper <name>` / `whisper off`, `mute on|off`
-and `deaf on|off`. Run it by hand with a pipe on stdin:
+and `deaf on|off`.
+<!-- lane 3.5 --> Avatars and comments (`TestModeBlobs.swift`): `avatar <path>`
+(centre crop, fit, upload), `avatar-dialog <path>`, `comment <text>` (`\n`
+for a newline), `comment-dialog`, `inspect <name>`, `close-dialog`; it says
+`avatar session= name= hash= bytes= decoded= cache=` once per user and
+avatar loaded, `comment session= hash= bytes=` for a comment blob,
+`avatar-uploaded hash= mime= px= bytes=` and `comment-saved via=inline|blob`. Run it by hand with a pipe on stdin:
 
 ```sh
 ( sleep 30; echo quit ) | NEO_TEST_JOIN=127.0.0.1:8443 NEO_TEST_TOFU=accept NEO_TEST_TONE_HZ=1100 \
@@ -164,6 +201,10 @@ browser harness (`harness.mjs`, `tap.mjs`, `e2ee-checks.mjs`):
    reconnects by itself, and Restore puts it back in the channel and muted;
    then voice flows both ways again.
 4. **Relay** forced on both sides: the same hearing and ciphertext checks.
+5. **Avatars and comments** (lane 3.5): a web user sets an avatar in the
+   web UI; a new app instance fetches it by hash and decodes it; the app
+   uploads an avatar, a short comment (inline) and a long one (a blob), and
+   the web user sees all three. Screenshots in `.gate/logs/macos-lane3-5/`.
 
 Screenshots (`screencapture -l` of the app's window) land in
 `.gate/logs/macos-e2e/`. To add a step: use `NativeApp` (launch with
