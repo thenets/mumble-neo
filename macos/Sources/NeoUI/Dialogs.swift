@@ -12,17 +12,22 @@ public struct DialogHost: View {
     public init(route: DialogRoute) { self.route = route }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            content
-            Divider()
-            HStack {
-                Spacer()
-                Button("Done") { model.closeDialog() }
-                    .keyboardShortcut(.defaultAction)
+        // lane 3.3: the voice targets editor has its own Cancel / Save.
+        if route == .voiceTargets {
+            VoiceTargetsEditor()
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
+                content
+                Divider()
+                HStack {
+                    Spacer()
+                    Button("Done") { model.closeDialog() }
+                        .keyboardShortcut(.defaultAction)
+                }
+                .padding(14)
             }
-            .padding(14)
+            .frame(minWidth: 420, idealWidth: 480)
         }
-        .frame(minWidth: 420, idealWidth: 480)
     }
 
     @ViewBuilder
@@ -189,26 +194,11 @@ struct LocalVolumeView: View {
 
     var body: some View {
         let u = model.state.users[session]
-        let local = model.localSettings(for: session)
         VStack(alignment: .leading, spacing: 14) {
             DialogHeader(symbol: "speaker.wave.2.fill", title: u?.name ?? "Local volume", subtitle: "Only on this Mac: nobody else hears the change.")
-            HStack {
-                Image(systemName: "speaker.fill").foregroundStyle(.secondary)
-                Slider(value: Binding(get: { local.volume ?? 1 }, set: { model.setLocal(session, volume: $0) }), in: 0...2) {
-                    Text("Volume")
-                }
-                .labelsHidden()
-                Image(systemName: "speaker.wave.3.fill").foregroundStyle(.secondary)
-                Text("\(Int(((local.volume ?? 1) * 100).rounded()))%").monospacedDigit().frame(width: 44, alignment: .trailing)
-            }
-            .padding(.horizontal, 20)
-            HStack {
-                Toggle("Mute locally", isOn: Binding(get: { local.muted == true }, set: { model.setLocal(session, muted: $0) }))
-                Spacer()
-                Button("Reset") { model.setLocal(session, volume: 1, muted: false) }
-            }
-            .padding(.horizontal, 20)
-            .padding(.bottom, 16)
+            LocalVolumeControls(session: session)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 16)
         }
     }
 }

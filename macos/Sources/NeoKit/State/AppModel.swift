@@ -54,7 +54,10 @@ public final class AppModel {
     public var selectedUser: SessionID?
     /// VoiceTarget id chosen in the Whisper menu (0: your channel).
     public var whisperTarget: UInt32 = 0 {
-        didSet { engine.setTransmit(TransmitState(target: whisperTarget)) }
+        didSet {
+            transmitArbiter.latched = whisperTarget
+            flushTransmit()
+        }
     }
     public var showMembers = true
 
@@ -71,6 +74,14 @@ public final class AppModel {
     @ObservationIgnored private let targetSync = VoiceTargetSync()
     /// Local volume and mute by identity fingerprint (web settings/localVolumes.ts).
     public private(set) var localVolumes: [String: LocalUserSettings] = [:]
+    // lane 3.3: whisper, shout, local volume
+    /// Held voice-target keys, push to talk and the latched target (VoiceTargets.swift).
+    @ObservationIgnored var transmitArbiter = TransmitArbiter()
+    /// Local volume of the users without an identity, for this session only.
+    public private(set) var sessionVolumes: [SessionID: LocalUserSettings] = [:]
+    /// The local volume popover: whose, and which list row it hangs from.
+    public var localVolumePopover: LocalVolumeAnchor?
+    // end lane 3.3
 
     public init(
         engine: Engine, settings: SettingsStore, recents: RecentServers, storage: BlobStorage,
@@ -99,6 +110,7 @@ public final class AppModel {
             _ = settings.settings.voiceTargets
         } onChange: { [weak self] in
             Task { @MainActor in
+                self?.pruneWhisper()
                 self?.syncVoiceTargets()
                 self?.watchVoiceTargets()
             }
@@ -112,9 +124,9 @@ public final class AppModel {
     }
 
     /// syncVoiceTargets, returning once the server answered every
-    /// VoiceTargetSet sent: libneo wants a target defined before voice goes
-    /// to it (its E2EE audience follows the definition), so latch a newly
-    /// defined target only after this.
+    /// VoiceTargetSet sent. libneo refuses voice to a target it has not seen
+    /// a definition for (NEO_EWAIT, the frame is dropped), so latching a
+    /// newly defined target after this loses nothing.
     public func syncVoiceTargetsNow() async {
         // In order, one at a time: a handful at most, and the order is the server's anyway.
         for cmd in targetSync.changes(settings.settings.voiceTargets, state) {
@@ -234,7 +246,10 @@ public final class AppModel {
                 level = nil
                 stats = nil
             }
-            if case .connected = s {} else { targetSync.reset() }
+            if case .connected = s {} else {
+                targetSync.reset()
+                resetWhisper()
+            }
             dispatch(.status(s))
             if case .connected = s { syncVoiceTargets() }
         case .server(let ev):
@@ -244,6 +259,7 @@ public final class AppModel {
             switch ev {
             case .sync:
                 pendingQueries = [:]
+                sessionVolumes = [:]
                 if firstSync, let me = selfUser { recents.note(address: address, name: me.name, at: Reducer.now()) }
                 applyLocalVolumes()
             case .permission(_, _, let flush) where flush:
@@ -402,29 +418,47 @@ public final class AppModel {
 
     nonisolated static let volumesKey = "mumble-neo:local-volumes"
 
+    /// One entry per person ever adjusted, at most (web MAX_ENTRIES).
+    nonisolated static let maxVolumeEntries = 500
+
+    /// The stored map, coerced as the web's coerceLocalVolumes does: only
+    /// fingerprint keys, volume clamped to 0...2, defaults left out.
     nonisolated static func decodeVolumes(_ data: Data?) -> [String: LocalUserSettings] {
         guard let data, case .object(let o)? = JSONValue.parse(data) else { return [:] }
         var out: [String: LocalUserSettings] = [:]
-        for (fp, v) in o {
-            let volume = min(2, max(0, v["volume"]?.number ?? 1))
+        for fp in o.keys.sorted() where out.count < maxVolumeEntries && isFingerprint(fp) {
+            guard let v = o[fp], case .object = v else { continue }
+            let raw = v["volume"]?.number ?? 1
+            let volume = raw.isFinite ? min(2, max(0, raw)) : 1
             let muted = v["muted"]?.bool ?? false
             if volume != 1 || muted { out[fp] = LocalUserSettings(volume: volume, muted: muted) }
         }
         return out
     }
 
-    public func localSettings(for session: SessionID) -> LocalUserSettings {
-        guard let fp = state.users[session]?.fingerprint else { return LocalUserSettings(volume: 1, muted: false) }
-        return localVolumes[fp] ?? LocalUserSettings(volume: 1, muted: false)
+    nonisolated static func isFingerprint(_ s: String) -> Bool {
+        (16...128).contains(s.count) && s.allSatisfy { ("0"..."9").contains($0) || ("a"..."f").contains($0) }
     }
 
+    public func localSettings(for session: SessionID) -> LocalUserSettings {
+        let unchanged = LocalUserSettings(volume: 1, muted: false)
+        guard let fp = state.users[session]?.fingerprint else { return sessionVolumes[session] ?? unchanged }
+        return localVolumes[fp] ?? unchanged
+    }
+
+    /// Change what you hear of someone, here only: remembered by their
+    /// fingerprint (a user without one keeps it for this session).
     public func setLocal(_ session: SessionID, volume: Double? = nil, muted: Bool? = nil) {
         var cur = localSettings(for: session)
-        if let volume { cur.volume = min(2, max(0, volume)) }
+        if let volume { cur.volume = volume.isFinite ? min(2, max(0, volume)) : 1 }
         if let muted { cur.muted = muted }
         engine.setLocal(session, cur)
-        guard let fp = state.users[session]?.fingerprint else { return }
-        localVolumes[fp] = (cur.volume ?? 1) == 1 && cur.muted != true ? nil : cur
+        let isDefault = (cur.volume ?? 1) == 1 && cur.muted != true
+        guard let fp = state.users[session]?.fingerprint else {
+            sessionVolumes[session] = isDefault ? nil : cur
+            return
+        }
+        localVolumes[fp] = isDefault ? nil : cur
         let json = JSONValue.object(localVolumes.mapValues { .object(["volume": .number($0.volume ?? 1), "muted": .bool($0.muted ?? false)]) })
         localVolumeStorage.set(json.serialized(), forKey: Self.volumesKey)
     }

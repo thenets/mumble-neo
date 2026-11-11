@@ -29,6 +29,7 @@ public struct MemberInspector: View {
                 }
             }
             .listStyle(.sidebar)
+            .environment(\.localVolumeAnchor, .inspector)  // lane 3.3
             if let sel = model.selectedUser, let u = s.users[sel] {
                 Divider()
                 MemberCard(user: u)
@@ -55,9 +56,11 @@ struct MemberRow: View {
                 }
             }
             Spacer(minLength: 0)
+            LocalVolumeGlyph(session: user.session)  // lane 3.3
             UserGlyphs(user: user)
         }
         .padding(.vertical, 2)
+        .localVolumePopover(session: user.session, place: .inspector, model: model)  // lane 3.3
     }
 }
 
@@ -86,8 +89,13 @@ struct MemberCard: View {
             if !isSelf {
                 let local = model.localSettings(for: user.session)
                 HStack {
-                    Image(systemName: local.muted == true ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                        .foregroundStyle(.secondary).frame(width: 18)
+                    Button { model.setLocal(user.session, muted: local.muted != true) } label: {
+                        Image(systemName: local.muted == true ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            .foregroundStyle(local.muted == true ? Neo.danger : .secondary).frame(width: 18)
+                    }
+                    .buttonStyle(.plain)
+                    .help(local.muted == true ? "Unmute for me" : "Mute for me")
+                    .accessibilityLabel(local.muted == true ? "Unmute \(user.name) for me" : "Mute \(user.name) for me")
                     Slider(value: Binding(get: { local.volume ?? 1 }, set: { model.setLocal(user.session, volume: $0) }), in: 0...2)
                         .controlSize(.small)
                         .accessibilityLabel("Local volume for \(user.name)")

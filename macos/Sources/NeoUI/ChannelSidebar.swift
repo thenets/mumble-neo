@@ -37,6 +37,7 @@ public struct ChannelSidebar: View {
             default: break
             }
         }
+        .environment(\.localVolumeAnchor, .sidebar)  // lane 3.3
         .onChange(of: selection) { _, row in
             if case .user(let s)? = row { model.selectedUser = s }
             if case .channel(let c)? = row { model.ensurePermissions(c) }
@@ -72,7 +73,7 @@ struct ChannelNodeRows: View {
         if hasContent {
             DisclosureGroup(isExpanded: expanded) {
                 ForEach(node.users) { UserRow(user: $0).tag(SidebarRow.user($0.session)) }
-                ForEach(node.listeners) { ListenerRow(user: $0) }
+                ForEach(node.listeners) { ListenerRow(user: $0, channel: node.id) }
                 ForEach(node.children) { ChannelNodeRows(node: $0, collapsed: $collapsed) }
             } label: {
                 ChannelRow(node: node).tag(SidebarRow.channel(node.id))
@@ -140,21 +141,29 @@ struct UserRow: View {
             }
             Spacer(minLength: 0)
             if !isSelf, case let n = model.unreadDirect(user.session), n > 0 { UnreadBadge(count: n) }
+            LocalVolumeGlyph(session: user.session)  // lane 3.3
             UserGlyphs(user: user)
         }
         .contentShape(Rectangle())
+        .localVolumePopover(session: user.session, place: .sidebar, model: model)  // lane 3.3
     }
 }
 
-/// Someone listening to a channel they are not in.
+/// Someone listening to a channel they are not in (yourself: right-click to stop).
 struct ListenerRow: View {
     let user: User
+    let channel: ChannelID
+    @Environment(AppModel.self) private var model
     var body: some View {
+        let own = user.session == model.state.session
         HStack(spacing: 6) {
-            Image(systemName: "ear").foregroundStyle(.secondary).frame(width: 23)
+            Image(systemName: "ear").foregroundStyle(own ? Neo.accent : .secondary).frame(width: 23)
             Text(user.name).foregroundStyle(.secondary).italic().lineLimit(1)
         }
-        .help("\(user.name) is listening")
+        .help(own ? "You are listening to this channel" : "\(user.name) is listening")
+        .contextMenu {
+            if own { Button("Stop listening") { model.toggleListening(channel) } }
+        }
     }
 }
 

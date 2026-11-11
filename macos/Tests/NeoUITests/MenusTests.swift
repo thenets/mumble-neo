@@ -124,7 +124,7 @@ struct MenusTests {
         #expect(w.first?.kind == .note)
         #expect(entry(w, "Your channel")?.kind == .radio(checked: false))
         #expect(entry(w, "Team")?.kind == .radio(checked: true))
-        #expect(entry(w, "Team")?.hint == "whisper · V")
+        #expect(entry(w, "Team")?.hint == "people · V")
         #expect(entry(w, "Target 5")?.hint == "shout")
         #expect(entry(w, "Whisper to Bob")?.action == .whisperTo(3))
         #expect(entry(Menus.whisperMenu(world(), bindings: [], target: 0, selected: 1), "Whisper to Zed") == nil)

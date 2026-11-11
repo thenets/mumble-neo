@@ -72,6 +72,7 @@ type session struct {
 	removed error // our own UserRemoved: why the close that follows happens
 
 	missed      atomic.Int32
+	defined     targetSet // voice targets a VoiceTargetSet went out for (voice.go)
 	voiceQ      chan voiceItem
 	voiceUp     sendStream // writeVoice's only
 	connectedAt time.Time
@@ -343,6 +344,9 @@ func (s *session) onMessage(sm *pb.ServerMessage) {
 func (s *session) send(m *pb.ClientMessage) int64 {
 	m.Req = s.c.nextReq()
 	var settle func(bool)
+	if vt := m.GetVoiceTarget(); vt != nil {
+		s.defined.define(vt.Id)
+	}
 	if vt := m.GetVoiceTarget(); vt != nil && s.e2ee != nil {
 		// The audience of the target follows the new definition at once
 		// (docs/e2ee.md section 4.2); the Result settles it.

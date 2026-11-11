@@ -15,10 +15,7 @@ public enum MenuActions {
             model.selectedUser = s
         case .disconnect: model.disconnect()
         case .whisperTarget(let t): model.whisperTarget = t
-        case .whisperTo(let s):
-            // Phase 3 (whisper and shout) defines a voice target for the user.
-            let name = model.state.users[s]?.name ?? "them"
-            model.toast("Whispering to \(name) arrives with voice targets.")
+        case .whisperTo(let s): Task { await model.whisperTo(s) }
         case .openSettings: openSettings()
         }
     }
@@ -59,6 +56,13 @@ struct MenuEntriesView: View {
 
     func run(_ e: MenuEntry) {
         guard let a = e.action else { return }
+        // lane 3.3: local volume opens as a popover on the row the menu came from.
+        if case .openDialog(.localVolume(let s)) = a, let place = volumeAnchor {
+            model.localVolumePopover = LocalVolumeAnchor(session: s, place: place)
+            return
+        }
         MenuActions.perform(a, model: model) { openSettings() }
     }
+
+    @Environment(\.localVolumeAnchor) private var volumeAnchor
 }
