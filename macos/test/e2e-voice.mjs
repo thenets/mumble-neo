@@ -80,6 +80,101 @@ const NO_DENOISE = async (page) => {
   })
 }
 
+// lane 3.1: chat ─────────────────────────────────────────────────────────────
+/**
+ * 1b. Chat, between the app and alice in Root (TestModeChat.swift): with the
+ * window unfocused ("focus off"), alice's channel line arrives (and plays
+ * the message cue), a line mentioning the app notifies, and a direct
+ * message (from alice's member menu) arrives and notifies; the unread
+ * counts and the dock badge follow; "focus on" reads the channel chat but
+ * not the direct one. Then the app sends to the channel and directly, and
+ * alice sees both; opening the direct conversation clears the badge.
+ * Notifications are not posted in test mode, only reported.
+ * Screenshots in .gate/logs/macos-lane3-1/.
+ */
+const LANE31_SHOTS = join(root, '.gate/logs/macos-lane3-1')
+const underscored = (s) => s.replace(/[ \n]/g, '_')
+
+async function chatStep(h, alice, mac) {
+  console.log('\n  1b. Chat: the channel, a mention, a direct message, unread counts and the badge')
+  const shot = (name) => {
+    const id = mac.window
+    if (!id) return null
+    mkdirSync(LANE31_SHOTS, { recursive: true })
+    const out = join(LANE31_SHOTS, `${name}.png`)
+    try {
+      execFileSync('screencapture', ['-x', '-o', `-l${id}`, out], { stdio: 'ignore', timeout: 15000 })
+      return existsSync(out) ? out : null
+    } catch {
+      return null
+    }
+  }
+  let mark = mac.lines.length
+  mac.send('focus off')
+  const away = await mac.waitFor('focus', (e) => e.focused === '0', 5000, mark)
+  h.check('the app takes "focus off" (away from the window)', !!away)
+
+  const hello = `hello from the web ${RUN}`
+  await h.say(alice, hello)
+  const got = await mac.waitFor('chat', (e) => e.scope === 'channel' && e.from === alice.name && e.text === underscored(hello), 15000, mark)
+  h.check(`the app reports ${alice.name}'s channel message`, !!got, got?.line ?? '')
+  const cue = await mac.waitFor('sound', (e) => e.kind === 'message', 5000, mark)
+  h.check('the app plays the message cue while away', !!cue)
+
+  const mention = `are you there @${mac.name}?`
+  await h.say(alice, mention)
+  const mentioned = await mac.waitFor('notify', (e) => e.kind === 'mention' && e.from === alice.name, 15000, mark)
+  h.check(`a line mentioning the app notifies (kind=mention)`, !!mentioned)
+
+  await alice.page.locator('.members .member', { hasText: mac.name }).first().click({ button: 'right' })
+  await alice.page.locator('[data-context-menu] [role=menuitem]', { hasText: 'Send direct message' }).first().click()
+  const secret = `just between us ${RUN}`
+  await h.say(alice, secret)
+  const dm = await mac.waitFor('chat', (e) => e.scope === 'direct' && e.from === alice.name && e.text === underscored(secret), 15000, mark)
+  h.check(`the app reports ${alice.name}'s direct message`, !!dm, dm?.line ?? '')
+  const dmNote = await mac.waitFor('notify', (e) => e.kind === 'direct' && e.from === alice.name, 5000, mark)
+  h.check('the direct message notifies (kind=direct)', !!dmNote)
+  const unread = await mac.waitFor('unread', (e) => Number(e.room) >= 2 && Number(e.direct) >= 1, 5000, mark)
+  h.check('the unread counts follow (channel and direct)', !!unread, unread?.line ?? '')
+  const badge = await mac.waitFor('badge', (e) => Number(e.count) >= 3, 5000, mark)
+  h.check('the dock badge shows the unread count', !!badge, badge?.line ?? '')
+  await sleep(300)
+  shot('chat-unread')
+
+  mark = mac.lines.length
+  mac.send('focus on')
+  const read = await mac.waitFor('unread', (e) => e.room === '0' && e.direct === '1', 5000, mark)
+  h.check('back in the window, the channel chat is read and the direct message still waits', !!read)
+
+  const fromMac = `hello from the mac ${RUN}`
+  mac.send(`say ${fromMac}`)
+  const sent = await mac.waitFor('sent', (e) => e.scope === 'channel' && e.text === underscored(fromMac), 10000, mark)
+  h.check('the app sends to its channel', !!sent)
+  const webGot = await alice.page
+    .waitForFunction((m) => document.body.innerText.includes(m), fromMac, { timeout: 15000 })
+    .then(() => true)
+    .catch(() => false)
+  h.check(`${alice.name} receives the app's channel message`, webGot)
+
+  const reply = `a direct reply ${RUN}`
+  mac.send(`dm ${alice.name} ${reply}`)
+  const sentDm = await mac.waitFor('sent', (e) => e.scope === 'direct' && e.text === underscored(reply), 10000, mark)
+  h.check('the app sends a direct message', !!sentDm)
+  const webDm = await alice.page
+    .waitForFunction((m) => [...document.querySelectorAll('.conv-msg.is-direct')].some((el) => el.innerText.includes(m)), reply, { timeout: 15000 })
+    .then(() => true)
+    .catch(() => false)
+  h.check(`${alice.name} receives it as a direct message`, webDm)
+  const cleared = await mac.waitFor('badge', (e) => e.count === '0', 5000, mark)
+  h.check('opening the direct conversation clears the badge', !!cleared)
+  await sleep(300)
+  const s2 = shot('chat-direct')
+  h.check('screenshots of the chat', !!s2, s2 ?? 'screencapture failed')
+  mac.send('focus auto')
+  await alice.page.locator('.conv-target__clear').first().click().catch(() => undefined)
+}
+// ─────────────────────────────────────────────────────────────── lane 3.1: chat
+
 /** One app instance in test mode, with its stdout parsed into events. */
 class NativeApp {
   constructor(h, { name, address, transport, label }) {
@@ -338,6 +433,8 @@ async function main() {
     h.check('screenshot of the live join', !!shot, shot ?? 'screencapture failed')
     await checkServerSawCiphertext(h, alice, { name: mac.name, signature: [TONE_HZ] }, macSession, { label: "the app's voice" })
     await checkServerSawCiphertext(h, alice, alice, await sessionOf(alice, alice.name), { label: `${alice.name}'s voice` })
+    // lane 3.1: chat
+    await chatStep(h, alice, mac)
     await alice.close()
 
     // ── 2. Whisper ─────────────────────────────────────────────────────────
