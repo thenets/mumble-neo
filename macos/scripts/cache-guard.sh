@@ -6,9 +6,9 @@
 # from an include/ directory, an incremental build keeps using the cached
 # module, and Swift code that calls the new header fails with "cannot find
 # ... in scope" until macos/.build is wiped. So this script stores a stamp of
-# the header list (paths and contents) and, when the stamp changes, removes the
-# build products. Package checkouts are kept, so the next build doesn't fetch
-# again.
+# the header list (paths and contents) and, when the stamp changes, runs
+# `swift package clean`. Package checkouts are kept, so the next build doesn't
+# fetch again.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -29,9 +29,10 @@ if [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$now" ]; then
 	exit 0
 fi
 if [ -d "$build" ]; then
-	echo "==> C headers changed since the last build: clearing macos/.build build products"
-	find "$build" -mindepth 1 -maxdepth 1 ! -name checkouts ! -name repositories ! -name workspace-state.json \
-		! -name artifacts ! -name .headers-stamp -exec rm -rf {} +
+	echo "==> C headers changed since the last build: swift package clean"
+	# SwiftPM's own clean: removes the build products (out/, debug/, the module
+	# caches) and keeps checkouts/, repositories/ and artifacts/.
+	swift package --package-path "$root" clean
 fi
 mkdir -p "$build"
 printf '%s\n' "$now" >"$stamp"

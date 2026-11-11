@@ -16,6 +16,7 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 root="$(cd "$here/.." && pwd)"
+. "$root/scripts/lib/safe-rm.sh"
 GO="${GO:-go}"
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
 version="${LIBNEO_VERSION:-$(cd "$root" && git describe --tags --always --dirty 2>/dev/null || echo dev)}"
@@ -25,7 +26,8 @@ archs=(arm64)
 
 work="$here/build/libneo"
 out="$here/Frameworks/LibNeo.xcframework"
-rm -rf "$work"
+mkdir -p "$here/build"
+safe_rm_dir "$work" "$here/build"
 mkdir -p "$work/include"
 
 libs=()
@@ -63,7 +65,7 @@ xcrun clang -arch "$host" -mmacosx-version-min="$MACOSX_DEPLOYMENT_TARGET" -Wall
 	-framework CoreFoundation -framework Security -lresolv -o "$work/abi_check"
 "$work/abi_check"
 
-rm -rf "$out"
-mkdir -p "$(dirname "$out")"
+mkdir -p "$here/Frameworks"
+safe_rm_dir "$out" "$here/Frameworks"
 xcodebuild -create-xcframework -library "$lib" -headers "$work/include" -output "$out" >/dev/null
 echo "==> libneo: ${out#"$root"/} ($(lipo -archs "$lib"))"

@@ -301,12 +301,7 @@ macos-dist: ## Native macOS app: universal (arm64 + x86_64) release build and a 
 	macos/scripts/cache-guard.sh
 	cd macos && swift build -c release --arch arm64 --arch x86_64
 	CONFIG=release UNIVERSAL=1 macos/scripts/bundle.sh
-	@rm -rf macos/build/dmg && mkdir -p macos/build/dmg macos/dist
-	cp -R "$(MACOS_APP)" macos/build/dmg/ && ln -s /Applications macos/build/dmg/Applications
-	hdiutil create -quiet -ov -fs HFS+ -format UDZO -volname "Mumble Neo" -srcfolder macos/build/dmg \
-		"macos/dist/MumbleNeo-$(VERSION).dmg"
-	@rm -rf macos/build/dmg
-	@du -sh "macos/dist/MumbleNeo-$(VERSION).dmg"
+	macos/scripts/dmg.sh "$(VERSION)"
 
 macos-test: macos-libneo ## Native macOS app: swift test on the host (NEO_DEVICE_TESTS=1 adds the audio-device and Keychain tests)
 	macos/scripts/cache-guard.sh

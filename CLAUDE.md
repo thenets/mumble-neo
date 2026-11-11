@@ -75,3 +75,14 @@ Policy, besides the strategy above:
   inputs changed re-run; `make integration` passes `-count=1` and always
   re-runs (about 2.5 minutes), so test-changed selects it only when a package
   in its build changed.
+
+## Deleting files: no bare `rm -rf`
+
+Don't run `rm -rf`, by hand or in a script or Makefile recipe.
+
+- **Build products of the macOS app:** `swift package clean` (or `macos/scripts/cache-guard.sh`).
+- **A directory in a script:** source `scripts/lib/safe-rm.sh`, then:
+  - `safe_rm_dir <dir> <root>`. It refuses anything empty, relative, a symlink, or not strictly inside `<root>`.
+  - For scratch space, `safe_mktemp_dir` plus `trap 'safe_rm_tmp "$tmp"' EXIT`.
+- **Tracked files:** `git rm` / `git clean -n` first, so the change is reviewable.
+- **Anything else** (a VM folder, a data directory): ask first, and name the exact path.

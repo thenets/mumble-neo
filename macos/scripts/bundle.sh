@@ -13,6 +13,7 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 root="$(cd "$here/.." && pwd)"
+. "$root/scripts/lib/safe-rm.sh"
 CONFIG="${CONFIG:-debug}"
 
 flags=(-c "$CONFIG")
@@ -21,7 +22,8 @@ bin="$(cd "$here" && swift build "${flags[@]}" --show-bin-path)"
 [ -x "$bin/NeoApp" ] || { echo "bundle.sh: no $bin/NeoApp; run swift build ${flags[*]} first" >&2; exit 1; }
 
 app="$here/build/Mumble Neo.app"
-rm -rf "$app"
+mkdir -p "$here/build"
+safe_rm_dir "$app" "$here/build"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin/NeoApp" "$app/Contents/MacOS/MumbleNeo"
 cp "$here/Resources/Info.plist" "$app/Contents/Info.plist"

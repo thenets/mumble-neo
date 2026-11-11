@@ -12,6 +12,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+. "$root/scripts/lib/safe-rm.sh"
 resolved="$root/macos/Package.resolved"
 [ -f "$resolved" ] || { echo "protoc-gen-swift.sh: no $resolved" >&2; exit 1; }
 command -v swift >/dev/null 2>&1 || { echo "protoc-gen-swift.sh: no swift toolchain (install Xcode)" >&2; exit 1; }
@@ -37,7 +38,8 @@ if [ -x "$bin" ] && [ "$("$bin" --version 2>/dev/null)" = "protoc-gen-swift $ver
 fi
 
 src="$root/.tools/swift-protobuf-$version"
-rm -rf "$src"
+mkdir -p "$root/.tools"
+safe_rm_dir "$src" "$root/.tools"
 echo "protoc-gen-swift.sh: building protoc-gen-swift $version (swift-protobuf $revision) into ${dir#"$root"/}" >&2
 git -c advice.detachedHead=false clone -q --depth 1 --branch "$version" "$url" "$src" >&2
 got="$(git -C "$src" rev-parse HEAD)"
@@ -45,6 +47,6 @@ got="$(git -C "$src" rev-parse HEAD)"
 (cd "$src" && swift build -c release --product protoc-gen-swift >&2)
 mkdir -p "$dir"
 cp "$(cd "$src" && swift build -c release --show-bin-path)/protoc-gen-swift" "$bin"
-rm -rf "$src"
+safe_rm_dir "$src" "$root/.tools"
 "$bin" --version >&2
 echo "$bin"

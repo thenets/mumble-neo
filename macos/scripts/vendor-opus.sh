@@ -15,8 +15,9 @@ SHA256=65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 dst="$here/Sources/COpus"
-tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+. "$here/../scripts/lib/safe-rm.sh"
+tmp="$(safe_mktemp_dir)"
+trap 'safe_rm_tmp "$tmp"' EXIT
 
 tarball="opus-$VERSION.tar.gz"
 curl -fsSL --retry 3 -o "$tmp/$tarball" "https://downloads.xiph.org/releases/opus/$tarball"
@@ -30,7 +31,7 @@ list() { awk -v v="$2" '$1 == v && $2 == "=" { on = 1; next } on { if ($1 == "")
 
 # include/neo_opus_ctl.h is ours (typed ctl wrappers for Swift): keep it.
 find "$dst/include" -name 'opus*.h' -delete 2>/dev/null || true
-rm -rf "$dst/celt" "$dst/silk" "$dst/src"
+for d in celt silk src; do safe_rm_dir "$dst/$d" "$dst"; done
 mkdir -p "$dst/include" "$dst/celt" "$dst/silk/float" "$dst/src"
 for f in $(list celt_sources.mk CELT_SOURCES) $(list silk_sources.mk SILK_SOURCES) \
 	$(list silk_sources.mk SILK_SOURCES_FLOAT) $(list opus_sources.mk OPUS_SOURCES) \

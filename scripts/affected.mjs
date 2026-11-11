@@ -437,6 +437,9 @@ function select(files) {
       note(['proto-check', 'go-test', ...MACOS], 'libneo C ABI payloads: proto-check (lnpb), Go tests, the macOS app (proto-swift-check)')
     } else if (/^scripts\/tools\//.test(f)) {
       note(['proto-check', 'macos-unit'], 'pinned code generators: proto-check, and proto-swift-check in macos-unit')
+    } else if (f === 'scripts/lib/safe-rm.sh') {
+      // Sourced only by scripts/tools/*.sh and macos/scripts/*.sh.
+      note(['proto-check', ...MACOS], 'checked directory removal for the generator and macOS build scripts')
     } else if (LIBNEO_CMD.test(f)) {
       note(['go-test', ...MACOS], 'libneo cgo exports / C header (macos-unit builds and ABI-checks the archive)')
     } else if (f.startsWith('macos/')) {

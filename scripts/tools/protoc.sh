@@ -19,6 +19,7 @@ VERSION=3.21.12
 TAG=21.12
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+. "$root/scripts/lib/safe-rm.sh"
 dir="$root/.tools/protoc-$VERSION"
 bin="$dir/bin/protoc"
 
@@ -43,8 +44,8 @@ sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else sh
 
 zip="protoc-$TAG-$plat.zip"
 url="https://github.com/protocolbuffers/protobuf/releases/download/v$TAG/$zip"
-tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+tmp="$(safe_mktemp_dir)"
+trap 'safe_rm_tmp "$tmp"' EXIT
 echo "protoc.sh: downloading $url" >&2
 curl -fsSL --retry 3 -o "$tmp/$zip" "$url"
 got="$(sha256 "$tmp/$zip")"
@@ -59,8 +60,8 @@ else
 	python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$tmp/$zip" "$tmp/x"
 fi
 chmod +x "$tmp/x/bin/protoc"
-rm -rf "$dir"
-mkdir -p "$(dirname "$dir")"
+mkdir -p "$root/.tools"
+safe_rm_dir "$dir" "$root/.tools"
 mv "$tmp/x" "$dir"
 echo "protoc.sh: installed $("$bin" --version) in ${dir#"$root"/}" >&2
 echo "$bin"
