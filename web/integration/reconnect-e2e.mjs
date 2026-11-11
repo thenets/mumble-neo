@@ -6,7 +6,10 @@
  *      the .connection-banner, and the debug hook must stop saying connected;
  *      then it is thawed (SIGCONT) and voice must be heard again;
  *   2. the server is killed and started again (same port, same data
- *      directory, so the same certificate hashes): same again.
+ *      directory, so the same certificate hashes): same again;
+ *   3. a third browser joins and is closed, three times: each time it must
+ *      leave the server within 5 s, and a new browser then joins with its
+ *      name.
  *
  * "Without a reload" is checked with a marker set on window before the
  * outage: a reload would drop it.
@@ -84,6 +87,31 @@ async function main() {
     () => ctl('kill'),
     () => ctl('start'),
   )
+
+  // A peer the harness closes leaves the server at once, so its name is free
+  // for the next join. Closing only the browser (CDP Browser.close,
+  // which skips unload) raced the network stack's shutdown: about one close
+  // in three never reached the server, and the session stayed until the QUIC
+  // idle timeout (30 s), holding the name; a join with it got "name in use".
+  // A few rounds, since a lost close is a race.
+  console.log('\n  a closed peer leaves at once, and its name can be taken again')
+  const name = `carol${RUN}`
+  for (let round = 1; round <= 3; round++) {
+    const carol = await h.join({ name })
+    await h.seesAll(alice, [name])
+    const t0 = Date.now()
+    await carol.close()
+    h.peers = h.peers.filter((p) => p !== carol)
+    const left = await alice.page
+      .waitForFunction((n) => !(window.mumbleNeo?.getUsers() ?? []).some((u) => u.name === n), name, { timeout: 5000, polling: 100 })
+      .then(() => true)
+      .catch(() => false)
+    h.check(`round ${round}: ${name} leaves within 5 s of closing`, left, left ? `${((Date.now() - t0) / 1000).toFixed(1)} s` : 'still listed after 5 s')
+    if (!left) break
+  }
+  const again = await h.join({ name, wait: false })
+  const joined = await again.page.waitForSelector('.workspace', { timeout: 15000 }).then(() => true).catch(() => false)
+  h.check(`a new browser joins as ${name}`, joined)
 
   const errs = h.pageErrors(/WebTransport|connection|closed|session|stream|reset|timed out|abort/i)
   for (const e of errs.slice(0, 8)) console.log(`   ! ${e}`)
