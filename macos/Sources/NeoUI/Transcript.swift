@@ -49,8 +49,10 @@ public enum TranscriptLayout {
                 prev = nil
                 continue
             }
+            // The web's isGrouped: same author, scope and target, close in time.
             let grouped =
                 groupMessages && prev != nil && prev!.fromSession == l.fromSession && prev!.from == l.from
+                && prev!.scope == l.scope && prev!.targetId == l.targetId
                 && l.at - prev!.at < groupWindowMs && !l.welcome
             let mention = highlightMentions && selfName != nil && l.from != selfName && Mentions.mentions(l.text, name: selfName!)
             out.append(.message(l, header: !grouped, mention: mention))
@@ -153,13 +155,12 @@ struct MessageRow: View {
                 if header {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(line.from).fontWeight(.semibold).foregroundStyle(isSelf ? Neo.accent : .primary)
-                        if line.scope == .direct { Text("direct").font(.caption2).foregroundStyle(.secondary) }
-                        if line.scope == .tree { Text("to the channel tree").font(.caption2).foregroundStyle(.secondary) }
                         Text(Date(timeIntervalSince1970: line.at / 1000), format: .dateTime.hour().minute())
                             .font(.caption).foregroundStyle(.secondary)
+                        if let scope = scopeLabel { Text(scope).font(.caption).foregroundStyle(.secondary) }
                     }
                 }
-                Text(Markdown.attributed(line.text))
+                Text(MentionStyle.apply(Markdown.attributed(line.text), names: names, selfName: model.selfUser?.name))
                     .fixedSize(horizontal: false, vertical: true)
                 if !line.attachments.isEmpty {
                     Label("\(line.attachments.count) attachment\(line.attachments.count == 1 ? "" : "s")", systemImage: "paperclip")
@@ -176,6 +177,52 @@ struct MessageRow: View {
                     .overlay(alignment: .leading) { Rectangle().fill(Neo.warn).frame(width: 2) }
             }
         }
+    }
+
+    /// Everyone's names, for the @mentions in the text.
+    var names: [String] { model.state.users.values.map(\.name) }
+
+    /// Where the line went, when not to the channel (the web's "→ you", "→ #name tree").
+    var scopeLabel: String? {
+        let s = model.state
+        switch line.scope {
+        case .direct:
+            if isSelf || line.fromSession == s.session {
+                return "→ @" + (line.targetId.flatMap { s.users[$0]?.name } ?? "someone")
+            }
+            return "→ you"
+        case .tree:
+            return "→ #" + (line.targetId.flatMap { s.channels[$0]?.name } ?? "?") + " tree"
+        default:
+            return nil
+        }
+    }
+}
+
+/// The @mentions in a message, styled: yours bold on the mention colour,
+/// someone else's bold in the accent colour. Code spans are left alone.
+enum MentionStyle {
+    static func apply(_ text: AttributedString, names: [String], selfName: String?) -> AttributedString {
+        let plain = String(text.characters)
+        let found = Mentions.highlights(in: plain, names: names, selfName: selfName)
+        guard !found.isEmpty else { return text }
+        var out = text
+        for (r, kind) in found {
+            let lo = plain.distance(from: plain.startIndex, to: r.lowerBound)
+            let len = plain.distance(from: r.lowerBound, to: r.upperBound)
+            let a = out.characters.index(out.startIndex, offsetBy: lo)
+            let b = out.characters.index(a, offsetBy: len)
+            if out[a..<b].runs.contains(where: { $0.inlinePresentationIntent?.contains(.code) == true }) { continue }
+            out[a..<b].font = .body.weight(.semibold)
+            switch kind {
+            case .you:
+                out[a..<b].foregroundColor = Neo.warn
+                out[a..<b].backgroundColor = Neo.warn.opacity(0.15)
+            case .someone:
+                out[a..<b].foregroundColor = Neo.accent
+            }
+        }
+        return out
     }
 }
 

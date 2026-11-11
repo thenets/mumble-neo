@@ -1,6 +1,7 @@
-// The centre column: who the chat goes to (your channel, the tree, or one
-// person, picked in the header), the classic-client warning, the transcript
-// and the composer.
+// The centre column: the conversation (your channel or one person, picked
+// in the header, ChatHeader.swift), the classic-client warning, the
+// transcript and the composer (whose picker sends to the channel or the
+// whole tree).
 
 import NeoKit
 import SwiftUI
@@ -17,12 +18,14 @@ public struct ChatView: View {
         let me = s.selfUser
         let channel = me.flatMap { s.channels[$0.channel] }
         VStack(spacing: 0) {
+            ConversationBar()
             if !Classic.audience(s).isEmpty {
                 ClassicBanner()
             }
             TranscriptView(
                 lines: model.visibleChat, selfName: me?.name, groupMessages: model.settings.settings.groupMessages,
                 highlightMentions: model.settings.settings.highlightMentions, textScale: model.settings.settings.textScale)
+                .id(model.activeConversation)
             composer(channel: channel)
         }
         .navigationTitle(title(channel))
@@ -81,18 +84,12 @@ struct TargetPicker: View {
 
     var body: some View {
         @Bindable var m = model
-        let others = model.state.users.values.filter { $0.session != model.state.session }.sorted(by: Tree.userOrder)
         Menu {
             Picker("Send to", selection: $m.chatTarget) {
                 Label("This channel", systemImage: "speaker.wave.2").tag(ChatTarget.channel)
                 Label("This channel and its subchannels", systemImage: "list.bullet.indent").tag(ChatTarget.tree)
             }
             .pickerStyle(.inline)
-            Section("Direct message") {
-                ForEach(others) { u in
-                    Button(u.name) { model.chatTarget = .user(u.session) }
-                }
-            }
         } label: {
             Image(systemName: icon)
         }
