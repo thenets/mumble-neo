@@ -57,6 +57,7 @@ public enum DialogRoute: Equatable, Hashable, Sendable, Identifiable {
     public var isImplemented: Bool {
         switch self {
         case .serverInfo, .encryption, .classicWarning, .localVolume: true
+        case .voiceTargets: true  // lane 3.3
         default: false
         }
     }
