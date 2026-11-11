@@ -460,9 +460,13 @@ async function main() {
           )
           .then(() => true)
           .catch(() => false)
-      /** Silence at dave from the app, after what was in flight drained. */
+      /**
+       * Silence at dave from the app, after what was in flight drained: 3 s,
+       * since under load (a 440 ms round trip was seen in the VM) the tail of
+       * the voice and dave's playout buffer can outlast 1.5 s.
+       */
       const silentAtDave = async () => {
-        await sleep(1500)
+        await sleep(3000)
         return h.waitForSilence(dave, src, 4000)
       }
 
