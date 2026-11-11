@@ -148,6 +148,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if scenario.autoJoins {
             model.join(ConnectOptions(address: FakeScenario.address, name: FakeScenario.name))
         }
+        VoiceDemo.start(model: model, fake: fake)  // lane 3.3: screenshot setups
         var started = false
         track { [weak self] in
             guard !started, model.state.synced else { return }

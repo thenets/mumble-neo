@@ -189,13 +189,6 @@ public enum Menus {
         return "Whisper: " + (latched.label.isEmpty ? "target \(latched.id)" : latched.label)
     }
 
-    /// What a binding talks to, for the Whisper menu's hint.
-    static func targetKind(_ b: VoiceTargetBinding) -> String {
-        let shout = b.targets.contains { $0.channel != nil || $0.currentChannel }
-        let whisper = b.targets.contains { $0.fingerprints?.isEmpty == false }
-        return shout && whisper ? "shout + whisper" : shout ? "shout" : whisper ? "whisper" : "empty"
-    }
-
     /// The toolbar's Whisper menu (CommandBar.tsx useWhisperMenu).
     public static func whisperMenu(_ s: AppState, bindings: [VoiceTargetBinding], target: UInt32, selected: SessionID?) -> [MenuEntry] {
         var out: [MenuEntry] = [
@@ -203,7 +196,7 @@ public enum Menus {
             MenuEntry("Your channel", hint: "normal talk", kind: .radio(checked: target == 0), action: .whisperTarget(0)),
         ]
         for b in bindings {
-            let hint = targetKind(b) + (b.key.isEmpty ? "" : " · \(KeyNames.label(b.key))")
+            let hint = VoiceTargetEditing.kind(b) + (b.key.isEmpty ? "" : " · \(KeyNames.label(b.key))")
             out.append(MenuEntry(
                 b.label.isEmpty ? "Target \(b.id)" : b.label, hint: hint, kind: .radio(checked: target == UInt32(b.id)),
                 action: .whisperTarget(UInt32(b.id))))
