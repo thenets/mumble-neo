@@ -805,7 +805,15 @@ bitrate fits the estimate (the smallest client layer before one exists).
 
 A switch keeps the current stream going until the target layer's keyframe
 is relayed to the viewer; that stream then ends (FIN, or `0x11` when frames
-of it were still queued) and the new one opens.
+of it were still queued, or, switching down, while one of its frames is
+still being written) and the new one opens. Switching **up**, the larger
+layer's keyframe goes out on its new stream *alongside* the current one,
+whose frames keep coming, and the switch happens once that keyframe is
+written (make before break; a viewer can receive both streams at once and
+changes over at the new keyframe, as always). Its wait counts in the queue
+delay, so a link that does not carry it within ~400 ms steps down, which
+abandons the switch: that stream is reset with `0x11` and the viewer never
+stopped seeing the smaller layer.
 
 ### Transcoded layer
 
