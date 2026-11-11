@@ -40,11 +40,14 @@ public enum Neo {
     }
 }
 
-/// A round avatar with initials, and the speaking ring when talking.
+/// A round avatar: the user's picture (fetched by hash through the
+/// BlobStore), initials on their colour until it arrives or when there is
+/// none, and the speaking ring when talking.
 public struct Avatar: View {
     let user: User
     let talking: VoiceContext?
     var size: CGFloat = 22
+    @Environment(BlobStore.self) private var blobs: BlobStore?
 
     public init(user: User, talking: VoiceContext?, size: CGFloat = 22) {
         self.user = user
@@ -53,13 +56,34 @@ public struct Avatar: View {
     }
 
     public var body: some View {
+        let hash = user.avatarHash.flatMap { $0.count == 32 ? $0 : nil }
+        let picture = hash.flatMap { blobs?.image($0) }
+        let loading = hash.map { blobs?.phase($0) == .loading } ?? false
         ZStack {
             Circle().fill(Neo.identicon(user).gradient)
-            Text(Neo.initials(user.name))
-                .font(.system(size: size * 0.42, weight: .semibold, design: .rounded))
-                .foregroundStyle(.white)
+            if let picture {
+                Image(decorative: picture, scale: 1)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFill()
+                    .frame(width: size, height: size)
+                    .clipShape(Circle())
+                    .transition(.opacity)
+            } else {
+                Text(Neo.initials(user.name))
+                    .font(.system(size: size * 0.42, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white)
+                    .opacity(loading ? 0.55 : 1)
+                if loading && size >= 32 {
+                    ProgressView().controlSize(.small).tint(.white)
+                }
+            }
         }
         .frame(width: size, height: size)
+        .animation(.easeOut(duration: 0.15), value: picture != nil)
+        .task(id: hash) {
+            if let hash { blobs?.request(hash) }
+        }
         .padding(2.5)
         .overlay {
             Circle()

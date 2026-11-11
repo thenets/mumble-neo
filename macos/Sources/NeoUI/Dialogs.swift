@@ -18,13 +18,16 @@ public struct DialogHost: View {
         } else {
             VStack(alignment: .leading, spacing: 0) {
                 content
-                Divider()
-                HStack {
-                    Spacer()
-                    Button("Done") { model.closeDialog() }
-                        .keyboardShortcut(.defaultAction)
+                // lane 3.5: the avatar and comment dialogs draw their own buttons
+                if !route.drawsOwnFooter {
+                    Divider()
+                    HStack {
+                        Spacer()
+                        Button("Done") { model.closeDialog() }
+                            .keyboardShortcut(.defaultAction)
+                    }
+                    .padding(14)
                 }
-                .padding(14)
             }
             .frame(minWidth: 420, idealWidth: 480)
         }
@@ -39,6 +42,9 @@ public struct DialogHost: View {
         case .localVolume(let s): LocalVolumeView(session: s)
         case .identity: IdentityDialogView()
         case .userInfo(let s): UserInfoView(session: s)
+        // lane 3.5: avatars and comments
+        case .comment(let s): CommentDialog(session: s)
+        case .avatar: AvatarEditor()
         default: StubDialogView(route: route)
         }
     }

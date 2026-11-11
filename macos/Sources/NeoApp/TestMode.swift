@@ -35,6 +35,9 @@
 //   whisper <name>          voice target 1 = that user (by fingerprint), and
 //                           transmit to it; "whisper off" goes back to the channel
 //   mute on|off, deaf on|off
+//   lane 3.5: avatar <path>, avatar-dialog <path>, comment <text>,
+//   comment-dialog, inspect <name>, close-dialog (TestModeBlobs.swift, which
+//   also says avatar, comment, avatar-uploaded, comment-saved)
 //
 // lane 3.1: chat: say, dm and focus on stdin; chat, sent, unread, badge,
 // notify and sound on stdout (TestModeChat.swift).
@@ -312,6 +315,9 @@ final class TestMode {
         // lane 3.4: register, linkcode, keys, admin, dialog <kind> [name] (TestModeIdentity.swift)
         case "register", "linkcode", "keys", "admin", "dialog":
             identity?.command(parts[0], arg)
+        // lane 3.5: avatars and comments (TestModeBlobs.swift)
+        case "avatar", "avatar-dialog", "comment", "comment-dialog", "inspect", "close-dialog":
+            BlobTestMode.shared?.command(parts[0], arg)
         default:
             Self.say("error", ["what": "unknown command \(parts[0])"])
         }

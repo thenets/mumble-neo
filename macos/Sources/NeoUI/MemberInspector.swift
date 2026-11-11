@@ -51,8 +51,8 @@ struct MemberRow: View {
                     Text(user.name).lineLimit(1).foregroundStyle(isSelf ? Neo.accent : .primary)
                     if isSelf { Text("(you)").foregroundStyle(.secondary) }
                 }
-                if let c = user.comment, !c.isEmpty {
-                    Text(Markdown.plainText(c)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                if CommentText.has(user) {
+                    CommentText(user: user, lineLimit: 1, plain: true).font(.caption).foregroundStyle(.secondary)
                 }
             }
             Spacer(minLength: 0)
@@ -83,8 +83,19 @@ struct MemberCard: View {
             if user.bridged {
                 Label(Classic.tooltip, systemImage: "lock.open.fill").font(.caption).foregroundStyle(Neo.warn)
             }
-            if let c = user.comment, !c.isEmpty {
-                Text(Markdown.attributed(c)).font(.callout).lineLimit(4).textSelection(.enabled)
+            if CommentText.has(user) {
+                // lane 3.5: the comment, fetched by hash when long; the whole of it in the comment dialog
+                CommentText(user: user, lineLimit: 4).font(.callout)
+                    .onTapGesture(count: 2) { model.openDialog(.comment(session: isSelf ? nil : user.session)) }
+                    .help("Double-click to read it all")
+            }
+            if isSelf {
+                HStack {
+                    Button("Edit Comment…") { model.openDialog(.comment(session: nil)) }
+                    Button("Change Avatar…") { model.openDialog(.avatar) }
+                }
+                .controlSize(.small)
+                .neoGlassButton()
             }
             if !isSelf {
                 let local = model.localSettings(for: user.session)
