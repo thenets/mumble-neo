@@ -94,7 +94,8 @@ web/node_modules: web/package.json web/package-lock.json
 
 proto: web/node_modules ## Regenerate Go and TypeScript from proto/neo, Go from proto/mumble and proto/libneo, and Swift on a Mac with Xcode
 	@[ -n "$(PROTOC)" ] && [ -n "$(PROTOC_GEN_GO)" ] || { echo "no protoc 3.21.12 or protoc-gen-go v1.36.11 (make tools)"; exit 1; }
-	rm -rf $(PB_GO)/*.pb.go $(PB_TS)
+	rm -f $(PB_GO)/*.pb.go
+	@. scripts/lib/safe-rm.sh && safe_rm_dir "$(CURDIR)/$(PB_TS)" "$(CURDIR)/web/src/net/proto"
 	mkdir -p $(PB_GO) $(PB_TS)
 	$(PROTOC) -I proto --plugin=protoc-gen-go=$(PROTOC_GEN_GO) \
 		--go_out=$(PB_GO) --go_opt=module=github.com/mumble-neo/server/internal/pb \
@@ -373,7 +374,10 @@ publish: ## Build PLATFORMS (amd64+arm64) with buildx and push IMAGE:<each of TA
 		$(foreach t,$(TAGS),-t $(IMAGE):$(t)) .
 
 clean: ## Remove build output (keeps server/data)
-	rm -rf server/bin web/dist desktop/out desktop/dist android/app/build android/build android/dist
+	@. scripts/lib/safe-rm.sh && for d in server/bin web/dist desktop/out desktop/dist \
+		android/app/build android/build android/dist; do \
+		echo "safe_rm_dir $$d"; safe_rm_dir "$(CURDIR)/$$d" "$(CURDIR)" || exit 1; \
+	done
 	find server/web/dist -mindepth 1 ! -name .gitkeep -delete
 
 # Browser suites. Each one runs through web/integration/run.sh, which starts
