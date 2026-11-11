@@ -393,7 +393,18 @@ function makePeer({ name, voice, browser, context, page, errors, storageAtStart 
         }
       }),
     seenNames: async () => (await page.innerText('.members').catch(() => '')) ?? '',
-    close: () => browser.close(),
+    /**
+     * Close the page, then the browser. The page first, as a tab closing
+     * does: its WebTransport session gets a clean close and the server
+     * removes it at once. browser.close() alone (CDP Browser.close, which
+     * skips unload) races that close against the network stack shutting
+     * down; when the close is lost the server keeps the session, and its
+     * name, until the QUIC idle timeout (30 s)..
+     */
+    close: async () => {
+      await page.close().catch(() => undefined)
+      await browser.close()
+    },
   }
 }
 
