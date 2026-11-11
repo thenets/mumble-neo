@@ -62,6 +62,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var testMode: TestMode?
     /// Global push-to-talk and voice-target keys (Carbon): Phase 3's Hotkeys.
     var hotkeys: GlobalHotkeys = NoHotkeys()
+    // lane 3.1: chat: focus, notifications, cues and the dock badge (Notifications.swift).
+    private(set) var chatDesktop: ChatDesktop?
 
     func applicationDidFinishLaunching(_ note: Notification) {
         NSApp.setActivationPolicy(.regular)
@@ -78,6 +80,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         w.makeKeyAndOrderFront(nil)
         NSApp.activate()
+        // lane 3.1: chat
+        chatDesktop = ChatDesktop(model: model, window: w, testMode: context.launch.test != nil)
         startScenario()
         if let t = context.launch.test { testMode = TestMode(options: t, model: model, window: w) }
         if context.launch.openSettings {
