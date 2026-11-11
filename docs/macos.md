@@ -148,6 +148,43 @@ COpus     libopus 1.5.2          NeoProto   swift-protobuf, generated
   the inline text the roster still holds (a server announcing a long comment
   sends only its hash). Others' comments are read only, with *Reset comment*
   and *Reset avatar* for holders of Reset user content.
+## Voice controls
+
+<!-- lane 3.2 -->
+
+- **Mic modes** (`micMode`): voice activity, push to talk, and push to talk
+  and mute (no pre-roll). Settings > Voice, or the Mute button's menu; the
+  voice dock shows a push-to-talk badge ("hold Space"), lit while held.
+- **Keys** live in `NeoKit/Input/` as the web client stores them
+  (KeyboardEvent.code, and an Electron accelerator for the global key), so a
+  settings blob means the same keys on both. `TransmitKeys` is the port of
+  `web/src/input/hotkeys.ts`: the push-to-talk key, held voice-target keys
+  (the latest held wins, in any mic mode), M and D. `KeyCodes` maps macOS
+  virtual key codes to KeyboardEvent codes (a shared table), `Accelerator`
+  ports `accelerator.ts` and `ptt.rs`'s parse.
+- **In the window** (`NeoApp/KeyMonitor.swift`, a local event monitor): the
+  push-to-talk key (a modifier key such as Left Shift works), voice-target
+  keys, M / D; ignored while a text view has focus; released when the window
+  stops being key.
+- **Everywhere** (`NeoApp/Hotkeys.swift`, Carbon `RegisterEventHotKey`, no
+  Accessibility permission): the global push-to-talk key (`globalPttKey`),
+  and the voice-target keys that do not type text on their own (F13, arrows,
+  numpad; a letter stays window-only, since a hot key takes it from every
+  app). A key another app holds is reported in Settings > Shortcuts.
+- **Settings > Shortcuts** records keys (Esc cancels); while it listens,
+  every hot key is off so it can record one of them.
+- **Processing:** echo cancellation, noise suppression and AGC go to
+  `AudioController`. macOS voice processing (VPIO) does echo cancellation
+  and noise suppression together, with no switch for one alone: either
+  setting turns it on, both off is the raw microphone; AGC is VPIO's.
+- **Devices** are stored by UID and restored at launch; a saved device that
+  is not connected shows as such, and the engine uses the default until it
+  comes back.
+- **Loopback test** (Settings > Diagnostics): voice to target 31, which the
+  server sends back; the mic stays open while it is on, and leaving the pane
+  ends it.
+- **Status item:** idle, talking, muted or deafened, with the mic mode, mute,
+  deafen, show, disconnect and quit.
 
 ## Test mode
 
@@ -168,7 +205,10 @@ It reports on stdout, one `neotest <word> key=value …` line per event:
 `started`, `window id=` (for `screencapture -l`), `status`, `untrusted`,
 `trusted`, `connected session= transport= fallback=`, `channel`, `user`,
 `left`, `talking session= name= on= context=`, `target`, `stats` (every 5 s),
-`restore-failed`, `error`, `quit`. On stdin it takes `quit` (also when stdin
+`restore-failed`, `error`, `quit`. Lane 3.2 adds `ptt down= target=`, `mode
+mode=` and `loopback on=`, answering the stdin commands `ptt down|up` (the
+global key's path: real key events cannot be injected reliably into the VM),
+`mode vad|ptt|ptt-mute` and `loopback on|off`. On stdin it takes `quit` (also when stdin
 closes), `channel <name>`, `whisper <name>` / `whisper off`, `mute on|off`
 and `deaf on|off`.
 <!-- lane 3.5 --> Avatars and comments (`TestModeBlobs.swift`): `avatar <path>`
@@ -268,6 +308,9 @@ browser harness (`harness.mjs`, `tap.mjs`, `e2ee-checks.mjs`):
    web UI; a new app instance fetches it by hash and decodes it; the app
    uploads an avatar, a short comment (inline) and a long one (a blob), and
    the web user sees all three. Screenshots in `.gate/logs/macos-lane3-5/`.
+5. **Voice controls** (lane 3.2): push to talk lets the web client hear the
+   app only while `ptt down`; self-mute silences it and shows as muted;
+   self-deafen silences both ways and shows as deafened.
 
 Screenshots (`screencapture -l` of the app's window) land in
 `.gate/logs/macos-e2e/`. To add a step: use `NativeApp` (launch with

@@ -42,6 +42,11 @@
  *      long one (a COMMENT blob), and the web user sees all three.
  *      Screenshots in .gate/logs/macos-lane3-5/.
  *
+ *   5. Voice controls (lane 3.2): a fresh app and web client; push to talk
+ *      (test mode's "ptt down|up", the global key's path) lets the web
+ *      client hear the app only while held; self-mute silences it and shows
+ *      as muted; self-deafen silences both ways and shows as deafened.
+ *
  * Every app instance must quit cleanly (stdin "quit", exit 0).
  *
  * Screenshots (screencapture -l, the app's own window) go to
@@ -856,6 +861,96 @@ async function main() {
     }
     // lane 3.5: avatars and comments
     await lane35AvatarsAndComments(h, launch)
+    // lane 3.2: voice controls ─────────────────────────────────────────────
+    // 5. Push to talk, mute and deafen, against a fresh web client. Push to
+    // talk goes through test mode's "ptt down|up", the path the global key's
+    // Carbon events take (TransmitKeys.pushToTalk): real key events cannot be
+    // injected reliably into the VM.
+    console.log('\n  5. Voice controls: push to talk, mute, deafen')
+    {
+      const dave = await h.join({ name: `dave${RUN}`, voice: 'bob', beforeGoto: NO_DENOISE })
+      const vc = launch({ name: `macvc${RUN}`, label: 'voice' })
+      const vconn = await vc.waitFor('connected', () => true, 45000)
+      h.check('the voice-controls app connects', !!vconn, vconn ? `session ${vconn.session}` : vc.stderr.slice(-3).join(' | '))
+      await h.seesAll(dave, [vc.name])
+      await vc.waitFor('user', (e) => e.name === dave.name, 15000)
+      const src = { name: vc.name, signature: [TONE_HZ], voice: 'mac' }
+      /** dave sees the app's user with these flags ({ selfMute, selfDeaf }). */
+      const userState = (want, ms = 10000) =>
+        dave.page
+          .waitForFunction(
+            ([n, w]) => (window.mumbleNeo?.getUsers() ?? []).some((u) => u.name === n && Object.entries(w).every(([k, v]) => !!u[k] === v)),
+            [vc.name, want],
+            { timeout: ms },
+          )
+          .then(() => true)
+          .catch(() => false)
+      /**
+       * Silence at dave from the app, after what was in flight drained: 3 s,
+       * since under load (a 440 ms round trip was seen in the VM) the tail of
+       * the voice and dave's playout buffer can outlast 1.5 s.
+       */
+      const silentAtDave = async () => {
+        await sleep(3000)
+        return h.waitForSilence(dave, src, 4000)
+      }
+
+      const vad = await h.hearPeer(dave, src, args.settle)
+      h.check(`${dave.name} hears the app in voice activity`, vad.heard, `ratio ${vad.ratio.toFixed(1)}`)
+
+      vc.send('mode ptt')
+      h.check('the app switches to push to talk', !!(await vc.next('mode', (e) => e.mode === 'ptt', 5000)))
+      const up1 = await silentAtDave()
+      h.check(`push to talk, key up: ${dave.name} hears nothing`, up1.silent, `peak rms ${up1.peakRms.toFixed(3)}`)
+      vc.send('ptt down')
+      const down = await vc.next('ptt', (e) => e.down === '1', 5000)
+      h.check('"ptt down" holds the push-to-talk input', !!down)
+      const pttHeard = await h.hearPeer(dave, src, args.settle)
+      if (!h.check(`push to talk, key down: ${dave.name} hears the app`, pttHeard.heard, `ratio ${pttHeard.ratio.toFixed(1)}`)) await explain(dave, vc)
+      vc.screenshot('voice-ptt-down')
+      vc.send('ptt up')
+      h.check('"ptt up" lets go', !!(await vc.next('ptt', (e) => e.down === '0', 5000)))
+      const up2 = await silentAtDave()
+      h.check(`push to talk, key released: ${dave.name} hears nothing again`, up2.silent, `peak rms ${up2.peakRms.toFixed(3)}`)
+
+      vc.send('mode vad')
+      await vc.next('mode', (e) => e.mode === 'vad', 5000)
+      const back = await h.hearPeer(dave, src, args.settle)
+      h.check(`back in voice activity, ${dave.name} hears the app`, back.heard, `ratio ${back.ratio.toFixed(1)}`)
+      vc.send('mute on')
+      h.check(`${dave.name} shows the app self-muted`, await userState({ selfMute: true, selfDeaf: false }))
+      const muted = await silentAtDave()
+      h.check(`muted: ${dave.name} hears nothing from the app`, muted.silent, `peak rms ${muted.peakRms.toFixed(3)}`)
+      vc.screenshot('voice-muted')
+      vc.send('mute off')
+      h.check(`${dave.name} shows the app unmuted`, await userState({ selfMute: false }))
+      const unmuted = await h.hearPeer(dave, src, args.settle)
+      h.check(`unmuted: ${dave.name} hears the app again`, unmuted.heard, `ratio ${unmuted.ratio.toFixed(1)}`)
+
+      const before = await vc.hears(BOB, args.settle)
+      h.check(`the app hears ${dave.name}`, before.heard, fmt(before, BOB))
+      vc.send('deaf on')
+      h.check(`${dave.name} shows the app deafened (and so muted)`, await userState({ selfDeaf: true, selfMute: true }))
+      // The recording can trail real time by seconds in the VM (its virtual
+      // output device does not render steadily), so poll for the silence as
+      // hears() polls for a tone.
+      let deaf = { error: 'not measured' }
+      for (const until = Date.now() + args.settle; Date.now() < until; await sleep(300)) {
+        deaf = vc.heard(BOB, 1.5)
+        if (!deaf.error && deaf.rms < 0.002) break
+      }
+      h.check(`deafened: the app hears nothing of ${dave.name}`, !deaf.error && deaf.rms < 0.002, fmt(deaf, BOB))
+      const deafQuiet = await h.waitForSilence(dave, src, 3000)
+      h.check(`deafened: ${dave.name} hears nothing from the app`, deafQuiet.silent, `peak rms ${deafQuiet.peakRms.toFixed(3)}`)
+      vc.screenshot('voice-deafened')
+      vc.send('deaf off')
+      h.check(`${dave.name} shows the app undeafened and unmuted`, await userState({ selfDeaf: false, selfMute: false }))
+      const after = await vc.hears(BOB, args.settle)
+      h.check(`undeafened: the app hears ${dave.name} again`, after.heard, fmt(after, BOB))
+      await dave.close()
+      const qv = await vc.quit()
+      h.check('the voice-controls app quits cleanly on "quit"', qv.code === 0, `exit ${qv.code ?? qv.signal}`)
+    }
   } finally {
     await quitAll()
     for (const a of apps) {

@@ -166,12 +166,16 @@ public struct DeviceSettings: Equatable, Sendable {
     public var echoCancellation: Bool
     /// Everything you hear, scaled (1 = as is).
     public var outputVolume: Double
-    public init(inputDeviceId: String = "", outputDeviceId: String = "", autoGain: Bool = true, echoCancellation: Bool = true, outputVolume: Double = 1) {
+    /// The system's noise suppression (voice processing; settings noiseSuppression != off).
+    public var noiseSuppression: Bool
+    public init(inputDeviceId: String = "", outputDeviceId: String = "", autoGain: Bool = true, echoCancellation: Bool = true, outputVolume: Double = 1,
+                noiseSuppression: Bool = true) {
         self.inputDeviceId = inputDeviceId
         self.outputDeviceId = outputDeviceId
         self.autoGain = autoGain
         self.echoCancellation = echoCancellation
         self.outputVolume = outputVolume
+        self.noiseSuppression = noiseSuppression
     }
 }
 

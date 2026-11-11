@@ -14,6 +14,7 @@ struct NeoApp: App {
             SettingsView(devices: delegate.context.devices, versions: AppContext.versions, pane: delegate.context.launch.settingsPane ?? .profile)
                 .environment(delegate.context.model)
                 .environment(delegate.context.blobs) // lane 3.5
+                .environment(delegate.context.keys)  // lane 3.2
         }
         .commands {
             CommandGroup(replacing: .appInfo) {

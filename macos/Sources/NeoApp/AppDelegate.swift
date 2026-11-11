@@ -18,6 +18,9 @@ final class AppContext {
     let blobs: BlobStore
     private var fakeBlobs: EngineSubscription?
     private var blobsWatch: EngineSubscription?
+    /// lane 3.2: the keyboard's control of the transmit path (push to talk,
+    /// voice-target keys, M / D, the loopback test).
+    let keys: TransmitKeys
 
     /// The versions the Settings Connection pane and About show.
     static var versions: [(String, String)] {
@@ -48,6 +51,7 @@ final class AppContext {
             fakeSource = source
             fakeBlobs = FakeBlobs.install(on: fake, source: source)
         }
+        keys = Self.makeTransmitKeys(model)  // lane 3.2
         if scenario != nil && scenario != .join {
             // A fake run starts from a known form: the scenario's server and name.
             model.settings.settings.defaultAddress = FakeScenario.address
@@ -87,7 +91,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var keys: KeyMonitor?
     private var testMode: TestMode?
     private var blobTestMode: BlobTestMode? // lane 3.5
-    /// Global push-to-talk and voice-target keys (Carbon): Phase 3's Hotkeys.
+    /// Global push-to-talk and voice-target keys (Carbon, Hotkeys.swift).
     var hotkeys: GlobalHotkeys = NoHotkeys()
     // lane 3.1: chat: focus, notifications, cues and the dock badge (Notifications.swift).
     private(set) var chatDesktop: ChatDesktop?
@@ -99,7 +103,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window = w
         toolbar = ToolbarController(window: w, model: model) { [weak self] in self?.openSettings() }
         statusItem = StatusItemController(model: model) { [weak self] in self?.showMainWindow() }
-        keys = KeyMonitor(model: model)
+        keys = KeyMonitor(keys: context.keys, window: w)  // lane 3.2
+        hotkeys = CarbonHotkeys(keys: context.keys)
         hotkeys.install(model: model)
         track { [weak self] in
             guard let self else { return }
@@ -110,7 +115,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // lane 3.1: chat
         chatDesktop = ChatDesktop(model: model, window: w, testMode: context.launch.test != nil)
         startScenario()
-        if let t = context.launch.test { testMode = TestMode(options: t, model: model, window: w) }
+        if let t = context.launch.test {
+            testMode = TestMode(options: t, model: model, window: w)
+            testMode?.keys = context.keys  // lane 3.2
+        }
         // lane 3.5: avatars and comments in test mode
         if context.launch.test != nil { blobTestMode = BlobTestMode(model: model, blobs: context.blobs) }
         if context.launch.openSettings {
@@ -130,7 +138,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func makeWindow() -> NSWindow {
-        let root = RootView(devices: context.devices).environment(context.model).environment(context.blobs) // lane 3.5: .environment(blobs)
+        let root = RootView(devices: context.devices).environment(context.model)
+            .environment(context.blobs) // lane 3.5
+            .environment(context.keys)  // lane 3.2
         let host = NSHostingController(rootView: root)
         host.sizingOptions = [.minSize]
         let w = NSWindow(contentViewController: host)

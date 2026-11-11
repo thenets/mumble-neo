@@ -356,6 +356,9 @@ public final class AudioController {
 
     public func setOutputDevice(uid: String?) { updateEngine { $0.outputUID = uid } }
     public func setEchoCancellation(_ on: Bool) { updateEngine { $0.echoCancellation = on } }
+    /// Voice processing's noise suppression: VPIO has no switch for it alone,
+    /// so it keeps voice processing (and its echo canceller) on.
+    public func setNoiseSuppression(_ on: Bool) { updateEngine { $0.noiseSuppression = on } }
     public func setAGC(_ on: Bool) { updateEngine { $0.agc = on } }
 
     // MARK: - stats

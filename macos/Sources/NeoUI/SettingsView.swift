@@ -74,9 +74,9 @@ public struct SettingsView: View {
     var detail: some View {
         switch pane {
         case .profile: profile
-        case .voice: voice
-        case .playback: playback
-        case .shortcuts: shortcuts
+        case .voice: VoicePane(devices: devices)  // lane 3.2: VoiceSettings.swift
+        case .playback: PlaybackPane(devices: devices)
+        case .shortcuts: ShortcutsPane()
         case .chat: chat
         case .appearance: appearance
         case .identity: identity
@@ -94,92 +94,6 @@ public struct SettingsView: View {
             Toggle("Remember server passwords", isOn: s.rememberPassword)
         } footer: {
             Text("Passwords are kept in your login keychain.").foregroundStyle(.secondary)
-        }
-    }
-
-    @ViewBuilder
-    var voice: some View {
-        Section("Transmit") {
-            Picker("Mode", selection: s.micMode) {
-                Text("Voice activity").tag(MicMode.vad)
-                Text("Push to talk").tag(MicMode.ptt)
-                Text("Push to talk, muted otherwise").tag(MicMode.pttMute)
-            }
-            Picker("Microphone", selection: s.inputDeviceId) {
-                Text("System default").tag("")
-                ForEach(devices.inputs) { Text($0.name).tag($0.id) }
-            }
-        }
-        Section {
-            Toggle("Auto-enhance input", isOn: s.audioAuto)
-        } footer: {
-            Text("Sets the gain, removes noise and opens the gate when you speak, from your microphone's own levels.")
-                .foregroundStyle(.secondary)
-        }
-        Section("Manual") {
-            LabeledContent("Input gain") {
-                Slider(value: s.inputGainDb, in: NeoKit.Settings.inputGainRange, step: 1) { EmptyView() }
-                Text("\(Int(model.settings.settings.inputGainDb)) dB").monospacedDigit().frame(width: 52, alignment: .trailing)
-            }
-            LabeledContent("Open threshold") {
-                Slider(value: s.openThresholdDb, in: -60 ... -6, step: 1) { EmptyView() }
-                Text("\(Int(model.settings.settings.openThresholdDb)) dB").monospacedDigit().frame(width: 52, alignment: .trailing)
-            }
-            LabeledContent("Release after") {
-                Slider(value: s.releaseAfterMs, in: 0...1500, step: 50) { EmptyView() }
-                Text("\(Int(model.settings.settings.releaseAfterMs)) ms").monospacedDigit().frame(width: 52, alignment: .trailing)
-            }
-            Toggle("Automatic gain control", isOn: s.autoGain)
-        }
-        .disabled(model.settings.settings.audioAuto)
-        Section {
-            Toggle("Echo cancellation", isOn: s.echoCancellation)
-        } footer: {
-            Text("Uses the system's voice processing, which also removes background noise.").foregroundStyle(.secondary)
-        }
-    }
-
-    @ViewBuilder
-    var playback: some View {
-        Section("Output") {
-            Picker("Output device", selection: s.outputDeviceId) {
-                Text("System default").tag("")
-                ForEach(devices.outputs) { Text($0.name).tag($0.id) }
-            }
-            LabeledContent("Volume") {
-                Slider(value: s.outputVolume, in: NeoKit.Settings.outputVolumeRange, step: 5) { EmptyView() }
-                Text("\(Int(model.settings.settings.outputVolume))%").monospacedDigit().frame(width: 52, alignment: .trailing)
-            }
-            Toggle("Auto-enhance output", isOn: s.outputAuto)
-        }
-        Section("Jitter buffer") {
-            LabeledContent("Minimum") {
-                Slider(value: s.jitterMinMs, in: NeoKit.Settings.jitterMinRange, step: 10) { EmptyView() }
-                Text("\(Int(model.settings.settings.jitterMinMs)) ms").monospacedDigit().frame(width: 60, alignment: .trailing)
-            }
-            LabeledContent("Maximum") {
-                Slider(value: s.jitterMaxMs, in: NeoKit.Settings.jitterMaxRange, step: 10) { EmptyView() }
-                Text("\(Int(model.settings.settings.jitterMaxMs)) ms").monospacedDigit().frame(width: 60, alignment: .trailing)
-            }
-        }
-    }
-
-    @ViewBuilder
-    var shortcuts: some View {
-        Section {
-            LabeledContent("Push to talk (in the window)", value: KeyNames.label(model.settings.settings.pttKey))
-            LabeledContent("Global push to talk", value: model.settings.settings.globalPttKey.isEmpty ? "None" : model.settings.settings.globalPttKey)
-            LabeledContent("Mute / deafen", value: "M / D (while no text field has focus)")
-        } footer: {
-            Text("Recording new keys and global shortcuts arrive with the voice controls update.").foregroundStyle(.secondary)
-        }
-        Section("Voice targets") {
-            if model.settings.settings.voiceTargets.isEmpty {
-                Text("No whisper or shout targets yet.").foregroundStyle(.secondary)
-            }
-            ForEach(model.settings.settings.voiceTargets) { b in
-                LabeledContent(b.label.isEmpty ? "Target \(b.id)" : b.label, value: b.key.isEmpty ? "no key" : KeyNames.label(b.key))
-            }
         }
     }
 
@@ -302,43 +216,6 @@ struct TokensPane: View {
         model.settings.update { $0.accessTokens = NeoKit.Settings.withTokens($0.accessTokens, address, list) }
         if model.state.synced {
             Task { await model.run(.tokens(model.settings.settings.tokens(for: address)), what: "Updating tokens") }
-        }
-    }
-}
-
-/// Live engine numbers, and the loopback test (your voice back to you, target 31).
-struct DiagnosticsPane: View {
-    @Environment(AppModel.self) private var model
-    @State private var loopback = false
-
-    var body: some View {
-        Section("Input") {
-            LabeledContent("Level") {
-                LevelMeter(level: model.level, muted: false, mic: model.mic).frame(width: 200)
-            }
-            LabeledContent("Microphone", value: model.mic.state.rawValue + (model.mic.problem.map { " (\($0.rawValue))" } ?? ""))
-            Toggle("Loopback test (hear yourself through the server)", isOn: $loopback)
-                .disabled(!model.state.synced)
-                .onChange(of: loopback) { _, on in model.engine.setTransmit(TransmitState(target: on ? 31 : model.whisperTarget)) }
-        }
-        Section("Network") {
-            if let st = model.stats {
-                LabeledContent("Transport", value: st.transport.rawValue + (st.fallbackStream ? " (voice on the stream)" : ""))
-                LabeledContent("Round trip", value: st.rttMs.map { "\(Int($0)) ms" } ?? "—")
-                LabeledContent("Voice round trip", value: st.voiceRttMs.map { "\(Int($0)) ms" } ?? "—")
-                LabeledContent("Datagrams sent / received", value: "\(st.datagramsSent) / \(st.datagramsRecv)")
-                LabeledContent("Frames encoded", value: "\(st.framesEncoded)")
-            } else {
-                Text("Not connected.").foregroundStyle(.secondary)
-            }
-        }
-        if let speakers = model.stats?.speakers, !speakers.isEmpty {
-            Section("Speakers") {
-                ForEach(speakers.keys.sorted(), id: \.self) { s in
-                    let st = speakers[s]!
-                    LabeledContent(model.state.users[s]?.name ?? "#\(s)", value: "buffer \(Int(st.bufferedMs)) ms · lost \(st.lost) · late \(st.late)")
-                }
-            }
         }
     }
 }
