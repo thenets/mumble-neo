@@ -357,6 +357,12 @@ public nonisolated struct Libneo_V1_ConnectOptions: Sendable {
   /// Reconnect automatically after a non-fatal close.
   public var autoReconnect: Bool = false
 
+  /// The server's one-time admin bootstrap token for
+  /// Authenticate.admin_bootstrap_token (registers this identity into root's
+  /// admin group), empty normally. Like link_code, the first successful join
+  /// spends it and reconnects don't send it again.
+  public var adminToken: String = String()
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -844,7 +850,7 @@ nonisolated extension Libneo_V1_ClientConfig: SwiftProtobuf.Message, SwiftProtob
 
 nonisolated extension Libneo_V1_ConnectOptions: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ConnectOptions"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}address\0\u{1}username\0\u{1}password\0\u{1}tokens\0\u{3}link_code\0\u{1}transport\0\u{3}pinned_cert_sha256\0\u{1}e2ee\0\u{3}auto_reconnect\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}address\0\u{1}username\0\u{1}password\0\u{1}tokens\0\u{3}link_code\0\u{1}transport\0\u{3}pinned_cert_sha256\0\u{1}e2ee\0\u{3}auto_reconnect\0\u{3}admin_token\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -861,6 +867,7 @@ nonisolated extension Libneo_V1_ConnectOptions: SwiftProtobuf.Message, SwiftProt
       case 7: try { try decoder.decodeRepeatedBytesField(value: &self.pinnedCertSha256) }()
       case 8: try { try decoder.decodeSingularBoolField(value: &self.e2Ee) }()
       case 9: try { try decoder.decodeSingularBoolField(value: &self.autoReconnect) }()
+      case 10: try { try decoder.decodeSingularStringField(value: &self.adminToken) }()
       default: break
       }
     }
@@ -894,6 +901,9 @@ nonisolated extension Libneo_V1_ConnectOptions: SwiftProtobuf.Message, SwiftProt
     if self.autoReconnect != false {
       try visitor.visitSingularBoolField(value: self.autoReconnect, fieldNumber: 9)
     }
+    if !self.adminToken.isEmpty {
+      try visitor.visitSingularStringField(value: self.adminToken, fieldNumber: 10)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -907,6 +917,7 @@ nonisolated extension Libneo_V1_ConnectOptions: SwiftProtobuf.Message, SwiftProt
     if lhs.pinnedCertSha256 != rhs.pinnedCertSha256 {return false}
     if lhs.e2Ee != rhs.e2Ee {return false}
     if lhs.autoReconnect != rhs.autoReconnect {return false}
+    if lhs.adminToken != rhs.adminToken {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

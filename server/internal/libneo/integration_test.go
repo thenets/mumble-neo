@@ -424,6 +424,32 @@ func TestReconnectAfterServerRestart(t *testing.T) {
 	}
 }
 
+// The admin bootstrap token registers the identity as an admin on the first
+// join, and is not sent again on a reconnect (the server would refuse a
+// spent token).
+func TestAdminTokenSpentOnce(t *testing.T) {
+	srv := neotest.Start(t)
+	tok := srv.BootstrapToken()
+	if tok == "" {
+		t.Fatal("no bootstrap token armed")
+	}
+	h := newHarness(t, srv, "boss")
+	h.opts.AdminToken = tok
+	h.connected()
+	if srv.BootstrapToken() != "" {
+		t.Fatal("token still pending after the join")
+	}
+	if h.reply(h.send(&pb.UserListGet{})).GetUserList() == nil {
+		t.Fatal("not admin: UserListGet refused")
+	}
+	srv.Restart(t)
+	await(t, h.sink, &h.ev, 20*time.Second, phase(lnpb.Phase_PHASE_RECONNECTING))
+	h.awaitConnected()
+	if h.reply(h.send(&pb.UserListGet{})).GetUserList() == nil {
+		t.Fatal("not admin after the reconnect")
+	}
+}
+
 func TestRetryNowSkipsTheWait(t *testing.T) {
 	srv := neotest.Start(t)
 	h := newHarness(t, srv, "alice")

@@ -424,6 +424,11 @@ type ConnectOptions struct {
 	E2Ee bool `protobuf:"varint,8,opt,name=e2ee,proto3" json:"e2ee,omitempty"`
 	// Reconnect automatically after a non-fatal close.
 	AutoReconnect bool `protobuf:"varint,9,opt,name=auto_reconnect,json=autoReconnect,proto3" json:"auto_reconnect,omitempty"`
+	// The server's one-time admin bootstrap token for
+	// Authenticate.admin_bootstrap_token (registers this identity into root's
+	// admin group), empty normally. Like link_code, the first successful join
+	// spends it and reconnects don't send it again.
+	AdminToken    string `protobuf:"bytes,10,opt,name=admin_token,json=adminToken,proto3" json:"admin_token,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -519,6 +524,13 @@ func (x *ConnectOptions) GetAutoReconnect() bool {
 		return x.AutoReconnect
 	}
 	return false
+}
+
+func (x *ConnectOptions) GetAdminToken() string {
+	if x != nil {
+		return x.AdminToken
+	}
+	return ""
 }
 
 // ServerInfo is what /api/v1/info said, and what ServerHello added.
@@ -1564,7 +1576,7 @@ const file_libneo_v1_libneo_proto_rawDesc = "" +
 	"\x02os\x18\x03 \x01(\tR\x02os\x12\"\n" +
 	"\fcapabilities\x18\x04 \x03(\tR\fcapabilities\x12#\n" +
 	"\ridentity_spki\x18\x05 \x01(\fR\fidentitySpki\x120\n" +
-	"\tlog_level\x18\x06 \x01(\x0e2\x13.libneo.v1.LogLevelR\blogLevel\"\xb4\x02\n" +
+	"\tlog_level\x18\x06 \x01(\x0e2\x13.libneo.v1.LogLevelR\blogLevel\"\xd5\x02\n" +
 	"\x0eConnectOptions\x12\x18\n" +
 	"\aaddress\x18\x01 \x01(\tR\aaddress\x12\x1a\n" +
 	"\busername\x18\x02 \x01(\tR\busername\x12\x1a\n" +
@@ -1574,7 +1586,10 @@ const file_libneo_v1_libneo_proto_rawDesc = "" +
 	"\ttransport\x18\x06 \x01(\x0e2\x14.libneo.v1.TransportR\ttransport\x12,\n" +
 	"\x12pinned_cert_sha256\x18\a \x03(\fR\x10pinnedCertSha256\x12\x12\n" +
 	"\x04e2ee\x18\b \x01(\bR\x04e2ee\x12%\n" +
-	"\x0eauto_reconnect\x18\t \x01(\bR\rautoReconnect\"\xca\x02\n" +
+	"\x0eauto_reconnect\x18\t \x01(\bR\rautoReconnect\x12\x1f\n" +
+	"\vadmin_token\x18\n" +
+	" \x01(\tR\n" +
+	"adminToken\"\xca\x02\n" +
 	"\n" +
 	"ServerInfo\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
