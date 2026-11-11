@@ -549,9 +549,14 @@ type ServerInfo struct {
 	WebtransportUrl string `protobuf:"bytes,7,opt,name=webtransport_url,json=webtransportUrl,proto3" json:"webtransport_url,omitempty"`
 	HasRelay        bool   `protobuf:"varint,8,opt,name=has_relay,json=hasRelay,proto3" json:"has_relay,omitempty"`
 	// The server's limits, from ServerSync (set once connected).
-	Config        *pb.ServerConfig `protobuf:"bytes,9,opt,name=config,proto3" json:"config,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Config *pb.ServerConfig `protobuf:"bytes,9,opt,name=config,proto3" json:"config,omitempty"`
+	// The QUIC certificate's SHA-256 hashes from /api/v1/info (empty for a
+	// CA-signed certificate), current first, and when the current one expires
+	// (Unix seconds, 0 when the info does not say). For the server info view.
+	CertHashes       [][]byte `protobuf:"bytes,10,rep,name=cert_hashes,json=certHashes,proto3" json:"cert_hashes,omitempty"`
+	CertNotAfterUnix int64    `protobuf:"varint,11,opt,name=cert_not_after_unix,json=certNotAfterUnix,proto3" json:"cert_not_after_unix,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *ServerInfo) Reset() {
@@ -645,6 +650,20 @@ func (x *ServerInfo) GetConfig() *pb.ServerConfig {
 		return x.Config
 	}
 	return nil
+}
+
+func (x *ServerInfo) GetCertHashes() [][]byte {
+	if x != nil {
+		return x.CertHashes
+	}
+	return nil
+}
+
+func (x *ServerInfo) GetCertNotAfterUnix() int64 {
+	if x != nil {
+		return x.CertNotAfterUnix
+	}
+	return 0
 }
 
 // UntrustedCert is the TOFU question: the HTTPS certificate is not trusted
@@ -1589,7 +1608,7 @@ const file_libneo_v1_libneo_proto_rawDesc = "" +
 	"\x0eauto_reconnect\x18\t \x01(\bR\rautoReconnect\x12\x1f\n" +
 	"\vadmin_token\x18\n" +
 	" \x01(\tR\n" +
-	"adminToken\"\xca\x02\n" +
+	"adminToken\"\x9a\x03\n" +
 	"\n" +
 	"ServerInfo\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
@@ -1600,7 +1619,11 @@ const file_libneo_v1_libneo_proto_rawDesc = "" +
 	"\tmax_users\x18\x06 \x01(\rR\bmaxUsers\x12)\n" +
 	"\x10webtransport_url\x18\a \x01(\tR\x0fwebtransportUrl\x12\x1b\n" +
 	"\thas_relay\x18\b \x01(\bR\bhasRelay\x12,\n" +
-	"\x06config\x18\t \x01(\v2\x14.neo.v1.ServerConfigR\x06config\"\xf4\x01\n" +
+	"\x06config\x18\t \x01(\v2\x14.neo.v1.ServerConfigR\x06config\x12\x1f\n" +
+	"\vcert_hashes\x18\n" +
+	" \x03(\fR\n" +
+	"certHashes\x12-\n" +
+	"\x13cert_not_after_unix\x18\v \x01(\x03R\x10certNotAfterUnix\"\xf4\x01\n" +
 	"\rUntrustedCert\x12\x16\n" +
 	"\x06sha256\x18\x01 \x01(\fR\x06sha256\x12\x10\n" +
 	"\x03der\x18\x02 \x01(\fR\x03der\x12\x18\n" +

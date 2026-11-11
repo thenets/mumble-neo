@@ -166,6 +166,11 @@ message ServerInfo {
   bool has_relay = 8;
   // The server's limits, from ServerSync (set once connected).
   neo.v1.ServerConfig config = 9;
+  // The QUIC certificate's SHA-256 hashes from /api/v1/info (empty for a
+  // CA-signed certificate), current first, and when the current one expires
+  // (Unix seconds, 0 when the info does not say). For the server info view.
+  repeated bytes cert_hashes = 10;
+  int64 cert_not_after_unix = 11;
 }
 
 // UntrustedCert is the TOFU question: the HTTPS certificate is not trusted

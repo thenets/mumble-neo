@@ -1,6 +1,7 @@
 package libneo
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -168,7 +169,7 @@ func TestBaseURL(t *testing.T) {
 func TestParseInfo(t *testing.T) {
 	h := sha256.Sum256([]byte("cert"))
 	good := `{"name":"n","version":"v","protocol":1,"webtransport":{"url":"https://h:1/neo/v1","certHashes":["` +
-		b64(h[:]) + `"]},"relay":{"url":"/neo/v1/ws"},"passwordRequired":true,"maxUsers":5}`
+		b64(h[:]) + `"],"certNotAfter":"2026-01-02T03:04:05Z"},"relay":{"url":"/neo/v1/ws"},"passwordRequired":true,"maxUsers":5}`
 	i, err := parseInfo([]byte(good), "https://h:1/api/v1/info")
 	if err != nil {
 		t.Fatal(err)
@@ -178,7 +179,8 @@ func TestParseInfo(t *testing.T) {
 		t.Fatalf("parsed %+v", i)
 	}
 	p := i.proto()
-	if !p.HasRelay || p.WebtransportUrl != i.url || p.InfoProtocol != 1 {
+	if !p.HasRelay || p.WebtransportUrl != i.url || p.InfoProtocol != 1 || len(p.CertHashes) != 1 ||
+		!bytes.Equal(p.CertHashes[0], h[:]) || p.CertNotAfterUnix != time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC).Unix() {
 		t.Fatalf("proto %+v", p)
 	}
 	for name, body := range map[string]string{

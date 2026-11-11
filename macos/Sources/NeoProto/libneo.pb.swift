@@ -404,6 +404,13 @@ public nonisolated struct Libneo_V1_ServerInfo: Sendable {
   /// Clears the value of `config`. Subsequent reads from it will return its default value.
   public mutating func clearConfig() {self._config = nil}
 
+  /// The QUIC certificate's SHA-256 hashes from /api/v1/info (empty for a
+  /// CA-signed certificate), current first, and when the current one expires
+  /// (Unix seconds, 0 when the info does not say). For the server info view.
+  public var certHashes: [Data] = []
+
+  public var certNotAfterUnix: Int64 = 0
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -925,7 +932,7 @@ nonisolated extension Libneo_V1_ConnectOptions: SwiftProtobuf.Message, SwiftProt
 
 nonisolated extension Libneo_V1_ServerInfo: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ServerInfo"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}name\0\u{1}version\0\u{3}info_protocol\0\u{3}session_protocol\0\u{3}password_required\0\u{3}max_users\0\u{3}webtransport_url\0\u{3}has_relay\0\u{1}config\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}name\0\u{1}version\0\u{3}info_protocol\0\u{3}session_protocol\0\u{3}password_required\0\u{3}max_users\0\u{3}webtransport_url\0\u{3}has_relay\0\u{1}config\0\u{3}cert_hashes\0\u{3}cert_not_after_unix\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -942,6 +949,8 @@ nonisolated extension Libneo_V1_ServerInfo: SwiftProtobuf.Message, SwiftProtobuf
       case 7: try { try decoder.decodeSingularStringField(value: &self.webtransportURL) }()
       case 8: try { try decoder.decodeSingularBoolField(value: &self.hasRelay_p) }()
       case 9: try { try decoder.decodeSingularMessageField(value: &self._config) }()
+      case 10: try { try decoder.decodeRepeatedBytesField(value: &self.certHashes) }()
+      case 11: try { try decoder.decodeSingularInt64Field(value: &self.certNotAfterUnix) }()
       default: break
       }
     }
@@ -979,6 +988,12 @@ nonisolated extension Libneo_V1_ServerInfo: SwiftProtobuf.Message, SwiftProtobuf
     try { if let v = self._config {
       try visitor.visitSingularMessageField(value: v, fieldNumber: 9)
     } }()
+    if !self.certHashes.isEmpty {
+      try visitor.visitRepeatedBytesField(value: self.certHashes, fieldNumber: 10)
+    }
+    if self.certNotAfterUnix != 0 {
+      try visitor.visitSingularInt64Field(value: self.certNotAfterUnix, fieldNumber: 11)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -992,6 +1007,8 @@ nonisolated extension Libneo_V1_ServerInfo: SwiftProtobuf.Message, SwiftProtobuf
     if lhs.webtransportURL != rhs.webtransportURL {return false}
     if lhs.hasRelay_p != rhs.hasRelay_p {return false}
     if lhs._config != rhs._config {return false}
+    if lhs.certHashes != rhs.certHashes {return false}
+    if lhs.certNotAfterUnix != rhs.certNotAfterUnix {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

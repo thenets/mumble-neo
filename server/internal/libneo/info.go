@@ -36,10 +36,11 @@ type serverInfo struct {
 	relayURL         string // wss://…/neo/v1/ws, empty without a relay
 	passwordRequired bool
 	maxUsers         uint32
+	certNotAfter     time.Time // zero when the info does not say
 }
 
 func (i *serverInfo) proto() *lnpb.ServerInfo {
-	return &lnpb.ServerInfo{
+	p := &lnpb.ServerInfo{
 		Name:             i.name,
 		Version:          i.version,
 		InfoProtocol:     uint32(i.protocol),
@@ -48,6 +49,13 @@ func (i *serverInfo) proto() *lnpb.ServerInfo {
 		WebtransportUrl:  i.url,
 		HasRelay:         i.relayURL != "",
 	}
+	for _, h := range i.certHashes {
+		p.CertHashes = append(p.CertHashes, h[:])
+	}
+	if !i.certNotAfter.IsZero() {
+		p.CertNotAfterUnix = i.certNotAfter.Unix()
+	}
+	return p
 }
 
 // baseURL turns an address into the server's https:// origin: "host",
@@ -199,6 +207,10 @@ func parseInfo(body []byte, infoURL string) (*serverInfo, error) {
 			return nil, malformedInfo("webtransport.certHashes")
 		}
 		info.certHashes = append(info.certHashes, [32]byte(b))
+	}
+	// Informational only (the hashes pin QUIC): an unparsable date is ignored.
+	if t, err := time.Parse(time.RFC3339, raw.WebTransport.CertNotAfter); err == nil {
+		info.certNotAfter = t
 	}
 	if raw.Relay != nil {
 		info.relayURL = resolveRelayURL(raw.Relay.URL, infoURL)

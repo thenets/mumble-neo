@@ -282,7 +282,7 @@ A STATUS is posted on every phase change and every failed attempt.
 | `transport`, `fallback_reason` | The path in use, or the last one tried, and why it is the relay. |
 | `retry_in_ms` | In `RECONNECTING`: the backoff, `min(500·2^n, 15000)` ms ±20 %, where `n` counts failures since the last sync. |
 | `session` | Our session id, once `CONNECTED`. |
-| `server` | `ServerInfo`: from the info fetch on. `session_protocol` and `config` are added at `CONNECTED`. |
+| `server` | `ServerInfo`: from the info fetch on (with the QUIC `cert_hashes` and `cert_not_after_unix`, for display). `session_protocol` and `config` are added at `CONNECTED`. |
 | `untrusted_cert` | Set when the attempt failed on the HTTPS certificate. See [Trust](#trust-tofu). |
 
 The phases:
