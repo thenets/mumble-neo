@@ -201,8 +201,10 @@ struct TalkingTests {
     @Test func mentions() {
         #expect(Mentions.mentions("hey @alex, look", name: "Alex"))
         #expect(!Mentions.mentions("hey @alexander", name: "alex"))
-        #expect(!Mentions.mentions("mail bob@alex.com", name: "alex"))
-        #expect(!Mentions.mentions("hey alex", name: "alex"))
+        // The web's rule: the "@" is optional, word boundaries are letters and numbers.
+        #expect(Mentions.mentions("hey alex", name: "alex"))
+        #expect(!Mentions.mentions("alexa, play", name: "alex"))
+        #expect(!Mentions.mentions("hi 2alex", name: "alex"))
         #expect(Mentions.partial(in: "hi @al", cursor: 6)?.prefix == "al")
         #expect(Mentions.partial(in: "hi @al", cursor: 6)?.range == NSRange(location: 3, length: 3))
         #expect(Mentions.partial(in: "a@b", cursor: 3) == nil)

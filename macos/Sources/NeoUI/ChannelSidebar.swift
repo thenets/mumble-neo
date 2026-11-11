@@ -109,6 +109,7 @@ struct ChannelRow: View {
                 Image(systemName: "link").font(.caption2).foregroundStyle(.tertiary).help("Linked to other channels")
             }
             Spacer(minLength: 0)
+            if let n = model.inbox.unread.channels[ch.id], n > 0 { UnreadBadge(count: n) }
             if ch.maxUsers > 0 {
                 Text("\(node.users.count)/\(ch.maxUsers)").font(.caption).monospacedDigit().foregroundStyle(.secondary)
             }
@@ -138,6 +139,7 @@ struct UserRow: View {
                     .help(Classic.tooltip)
             }
             Spacer(minLength: 0)
+            if !isSelf, case let n = model.unreadDirect(user.session), n > 0 { UnreadBadge(count: n) }
             UserGlyphs(user: user)
         }
         .contentShape(Rectangle())

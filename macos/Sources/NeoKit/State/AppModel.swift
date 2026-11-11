@@ -38,7 +38,18 @@ public final class AppModel {
     public private(set) var untrusted: UntrustedCert?
     public private(set) var dialogs = DialogState()
 
-    public var chatTarget: ChatTarget = .channel
+    public var chatTarget: ChatTarget = .channel {
+        didSet { if chatTarget != oldValue { refreshChat() } }
+    }
+    /// Unread lines per conversation (NeoKit/Chat/ChatInbox.swift).
+    public internal(set) var inbox = ChatInbox()
+    /// The main window has focus, so the conversation on screen is being
+    /// read (NeoApp keeps it current).
+    public var windowFocused = true {
+        didSet { if windowFocused != oldValue { refreshChat() } }
+    }
+    /// Notifications and sounds the chat asks for (NeoApp's ChatDesktop).
+    @ObservationIgnored public var onChatEffect: (@MainActor (ChatEffect) -> Void)?
     /// The user picked in the member list or the sidebar.
     public var selectedUser: SessionID?
     /// VoiceTarget id chosen in the Whisper menu (0: your channel).
@@ -147,7 +158,9 @@ public final class AppModel {
         case .channel, .tree:
             return state.chat.filter { $0.scope != .direct }
         case .user(let s):
-            return state.chat.filter { $0.scope == .direct && $0.targetId == s }
+            guard let u = state.users[s] else { return state.chat.filter { $0.scope == .direct && $0.peer == nil && $0.targetId == s } }
+            let conv = Conversation.direct(ChatPeer.key(u))
+            return state.chat.filter { ChatPeer.conversation(of: $0) == conv || ($0.scope == .direct && $0.peer == nil && $0.targetId == s) }
         }
     }
 
@@ -202,6 +215,7 @@ public final class AppModel {
 
     private func dispatch(_ a: AppAction) {
         let wasSynced = state.synced
+        let before = state
         Reducer.apply(&state, a)
         if !state.synced && wasSynced {
             talking.clear()
@@ -209,6 +223,7 @@ public final class AppModel {
             selectedUser = nil
         }
         dialogs.prune(state)
+        chatDidChange(a, before: before)
     }
 
     func handle(_ e: EngineEvent) {
@@ -351,12 +366,14 @@ public final class AppModel {
     public func toggleSelfMute() { setSelfMute(!(selfUser?.selfMute ?? false)) }
     public func toggleSelfDeaf() { setSelfDeaf(!(selfUser?.selfDeaf ?? false)) }
 
-    /// Send a chat line to the current target and show it (the server does not echo it).
-    public func sendChat(_ raw: String) {
+    /// Send a chat line to the current target (or `to`) and show it (the
+    /// server does not echo it). The task's value: whether the server took it.
+    @discardableResult
+    public func sendChat(_ raw: String, to: ChatTarget? = nil) -> Task<Bool, Never> {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, let me = selfUser else { return }
-        let target = chatTarget
-        Task {
+        guard !text.isEmpty, let me = selfUser else { return Task { false } }
+        let target = to ?? chatTarget
+        return Task {
             let cmd: ClientCommand
             let scope: ChatLine.Scope
             let targetId: UInt32?
@@ -374,9 +391,10 @@ public final class AppModel {
                 scope = .direct
                 targetId = s
             }
-            if case .success = await run(cmd, what: "Sending") {
-                dispatch(.chat(ChatLine(from: me.name, fromSession: me.session, text: text, scope: scope, targetId: targetId, at: Reducer.now())))
-            }
+            let peer: String? = if case .user(let s) = target { state.users[s].map(ChatPeer.key) } else { nil }
+            guard case .success = await run(cmd, what: "Sending") else { return false }
+            dispatch(.chat(ChatLine(from: me.name, fromSession: me.session, text: text, scope: scope, targetId: targetId, at: Reducer.now(), peer: peer, outgoing: true)))
+            return true
         }
     }
 

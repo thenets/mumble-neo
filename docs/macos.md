@@ -184,6 +184,46 @@ tar), after `cd web && npm ci` and `make server` there; the VM has Go, Node
 tart exec mumble-neo-mac zsh -lc 'cd ~/neo-mac && MACOS_GATE=1 make macos-e2e'
 ```
 
+<!-- lane 3.1: chat -->
+## Chat
+
+- **Conversations:** the chat header (`NeoUI/ChatHeader.swift`) has a tab
+  for your channel's chat (channel and tree lines) and one per direct
+  conversation: the people online you have exchanged direct lines with,
+  and the one open. The pencil menu starts a direct message with anyone
+  online; so do a double-click in the sidebar, the member inspector's
+  Message button and the user menu. A direct conversation is keyed by the
+  other person's identity fingerprint (`ChatPeer`), so its history and the
+  open tab survive a reconnect, which renumbers every session. The chat
+  itself lives as long as the web's: it survives reconnects and is cleared
+  on going back to the join window.
+- **Mentions:** a line mentions you when it has your name, with or without
+  "@", not inside a longer word (the web's rule). The row is highlighted
+  (Text & chat > Highlight mentions), and every `@name` of someone present
+  is styled in the text; the composer completes `@names` (Tab, or as you
+  type).
+- **Unread** (`NeoKit/Chat/ChatInbox.swift`): a line from someone else is
+  unread until its conversation is on screen in the focused main window.
+  The counts show on the header's tabs, on channels and people in the
+  sidebar, and as the dock badge (the total).
+- **Away from the window** (the app inactive, or the main window neither
+  key nor main, or minimised): a direct message or a mention posts a
+  notification (`UNUserNotificationCenter`; permission is asked the first
+  time; a click opens the conversation), and any message plays the message
+  cue if Text & chat > Sound for new messages is on.
+- **Cues** (`NeoKit/Chat/ChatSounds.swift`, a port of `web/src/components/beep.ts`):
+  synthesised sine tones played with NSSound, never through the voice
+  engine: the message beep (880 Hz), and the join and leave chimes when
+  someone enters or leaves your channel (Sound when someone joins or leaves).
+- **Test mode** (`NeoApp/TestModeChat.swift`) adds `chat scope= from= text=`,
+  `sent`, `unread total= room= direct=`, `badge count=`, `notify kind= from=`
+  and `sound kind=` on stdout, and `say <text>`, `dm <name> <text>` and
+  `focus on|off|auto` (pretend the window has or lost focus) on stdin. It
+  posts no notifications (an ad hoc signed app in the VM would be asked
+  for permission): it only reports them. The suite's step 1b drives it
+  against the web client; its screenshots go to `.gate/logs/macos-lane3-1/`.
+<!-- /lane 3.1: chat -->
+
 ## Known issues
 
 - **VPIO refuses aggregate devices** (-10851): the engine falls back to the

@@ -54,6 +54,17 @@ struct TranscriptLayoutTests {
     }
 }
 
+@Suite("Mention style")
+struct MentionStyleTests {
+    @Test func stylesMentionsButNotCode() {
+        let a = MentionStyle.apply(Markdown.attributed("hi @Zed, ask @Ann (not `@Zed`)"), names: ["Ann"], selfName: "Zed")
+        let styled = a.runs.filter { $0.foregroundColor != nil }.map { String(a[$0.range].characters) }
+        #expect(styled == ["@Zed", "@Ann"])
+        let plain = Markdown.attributed("nobody here")
+        #expect(MentionStyle.apply(plain, names: ["Ann"], selfName: "Zed") == plain)
+    }
+}
+
 @Suite("Composer")
 struct ComposerTests {
     @Test func returnSendsOrBreaksAsTheSettingsSay() {

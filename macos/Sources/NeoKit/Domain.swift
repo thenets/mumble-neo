@@ -380,11 +380,17 @@ public struct ChatLine: Equatable, Sendable, Identifiable {
     public var attachments: [Data]
     /// A system line holding the server's welcome text.
     public var welcome: Bool
+    /// A direct line's conversation: the other party's ChatPeer.key (their
+    /// fingerprint), so the history survives the sessions a reconnect renumbers.
+    public var peer: String?
+    /// A line you sent: never unread, whatever session you have after a reconnect.
+    public var outgoing: Bool
 
     public init(
         id: Int = 0, from: String, fromSession: SessionID, text: String, scope: Scope, targetId: UInt32? = nil,
-        at: Double, attachments: [Data] = [], welcome: Bool = false
+        at: Double, attachments: [Data] = [], welcome: Bool = false, peer: String? = nil, outgoing: Bool = false
     ) {
+        self.outgoing = outgoing
         self.id = id
         self.from = from
         self.fromSession = fromSession
@@ -394,6 +400,7 @@ public struct ChatLine: Equatable, Sendable, Identifiable {
         self.at = at
         self.attachments = attachments
         self.welcome = welcome
+        self.peer = peer
     }
 }
 

@@ -36,6 +36,9 @@
 //                           transmit to it; "whisper off" goes back to the channel
 //   mute on|off, deaf on|off
 //
+// lane 3.1: chat: say, dm and focus on stdin; chat, sent, unread, badge,
+// notify and sound on stdout (TestModeChat.swift).
+//
 // Test mode keeps everything in memory (NEO_EPHEMERAL): a fresh identity,
 // no Keychain, no saved settings.
 
@@ -82,6 +85,8 @@ final class TestMode {
     private var knownUsers = Set<SessionID>()
     private var lastPhase: String?
     private var statsSeen = 0
+    // lane 3.1: chat: lines, unread counts and the say/dm/focus commands (TestModeChat.swift).
+    private var chat: TestModeChat?
 
     init(options: TestModeOptions, model: AppModel, window: NSWindow) {
         self.options = options
@@ -97,6 +102,8 @@ final class TestMode {
             model.applyAudioSettings()
         }
         subscription = model.engine.subscribe { [weak self] e in self?.event(e) }
+        // lane 3.1: chat
+        chat = TestModeChat(model: model)
         track { [weak self] in self?.watch() }
         readStdin()
         model.join(ConnectOptions(address: options.address, name: options.name, transport: options.transport))
@@ -200,6 +207,8 @@ final class TestMode {
     private func command(_ text: String) {
         let parts = text.split(separator: " ", maxSplits: 1).map(String.init)
         let arg = parts.count > 1 ? parts[1] : ""
+        // lane 3.1: chat: say <text>, dm <name> <text>, focus on|off|auto
+        if chat?.command(parts[0], arg) == true { return }
         switch parts[0] {
         case "quit":
             Self.say("quit")
