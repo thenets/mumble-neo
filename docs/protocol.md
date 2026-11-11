@@ -705,7 +705,10 @@ server's bucket (95% of the rate, 75% of the burst) and skips a frame the
 bucket cannot afford before encoding it, the small layer first served; a
 keyframe waits (the GOP carrying on with inter frames) until the bucket can
 afford it, after 2 s with inter frames only from what the bucket holds beyond
-the keyframe, so it fills (until it is full), and each layer's configured bitrate is scaled by how far its
+the keyframe, so it fills (until it is full); for a keyframe the server asked
+for that fits the bucket, the inter frames leave it a growing part of the
+bucket at once (the whole keyframe after 1.5 s), thinning out rather than
+stopping. Each layer's configured bitrate is scaled by how far its
 output overshoots. Under uplink congestion, or when the bucket lets through
 under a third of the top layer's frames, the controller lowers the top layer
 first, and at its floor pauses it altogether (it ends that layer's stream
