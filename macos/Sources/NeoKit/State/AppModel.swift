@@ -432,7 +432,8 @@ public final class AppModel {
         engine.setCapture(CaptureConfig(auto: s.audioAuto, gainDb: s.inputGainDb, device: s.inputDeviceId))
         engine.setDevices(DeviceSettings(
             inputDeviceId: s.inputDeviceId, outputDeviceId: s.outputDeviceId, autoGain: s.autoGain,
-            echoCancellation: s.echoCancellation, outputVolume: s.outputVolume / 100))
+            echoCancellation: s.echoCancellation, outputVolume: s.outputVolume / 100,
+            noiseSuppression: s.noiseSuppression != .off))
         engine.setPlayout(PlayoutSettings(minMs: s.jitterMinMs, maxMs: s.jitterMaxMs))
     }
 }

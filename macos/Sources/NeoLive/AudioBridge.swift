@@ -147,6 +147,7 @@ public final class AudioBridge: LiveAudio {
         if old?.outputDeviceId != d.outputDeviceId { controller.setOutputDevice(uid: d.outputDeviceId.isEmpty ? nil : d.outputDeviceId) }
         // Without a microphone (the test tone) there is nothing to cancel.
         if old?.echoCancellation != d.echoCancellation { controller.setEchoCancellation(captureEnabled && d.echoCancellation) }
+        if old?.noiseSuppression != d.noiseSuppression { controller.setNoiseSuppression(captureEnabled && d.noiseSuppression) }
         if old?.autoGain != d.autoGain { controller.setAGC(d.autoGain) }
         controller.setOutputVolume(Float(d.outputVolume))
     }

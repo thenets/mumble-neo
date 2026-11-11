@@ -4,11 +4,12 @@
 // No node is attached or detached while the engine runs; any change of
 // device or configuration rebuilds the whole engine (AudioController does).
 //
-// Echo cancellation on: voice processing (VPIO) through
-// inputNode.setVoiceProcessingEnabled(true); AGC follows the setting, VPIO's
-// noise suppression stays on (it is not bypassed), and the ducking VPIO
-// applies to other apps' audio is set to its minimum.
-// Echo cancellation off: plain HAL input and output units.
+// Echo cancellation or noise suppression on: voice processing (VPIO)
+// through inputNode.setVoiceProcessingEnabled(true); AGC follows the
+// setting, and the ducking VPIO applies to other apps' audio is set to its
+// minimum. VPIO cancels echo and suppresses noise together, with no public
+// switch for either alone, so either setting turns both on.
+// Both off: plain HAL input and output units.
 // Devices: kAudioOutputUnitProperty_CurrentDevice on the I/O units.
 //
 // Quirks found in the VM spike (macOS 26, Apple Virtual Sound Device):
@@ -38,19 +39,28 @@ public struct EngineConfig: Sendable, Equatable {
     public var inputUID: String?
     public var outputUID: String?
     public var echoCancellation = true
-    /// Voice-processing AGC (only with echo cancellation).
+    /// Noise suppression (voice processing too: either one turns it on).
+    public var noiseSuppression = true
+    /// Voice-processing AGC (only with voice processing).
     public var agc = false
     /// False: output only, the input node is never touched (no microphone).
     public var captureEnabled = true
 
     public init(inputUID: String? = nil, outputUID: String? = nil, echoCancellation: Bool = true,
-                agc: Bool = false, captureEnabled: Bool = true) {
+                agc: Bool = false, captureEnabled: Bool = true, noiseSuppression: Bool = true) {
         self.inputUID = inputUID
         self.outputUID = outputUID
         self.echoCancellation = echoCancellation
+        self.noiseSuppression = noiseSuppression
         self.agc = agc
         self.captureEnabled = captureEnabled
     }
+}
+
+extension EngineConfig {
+    /// Whether the input runs through voice processing (VPIO): echo
+    /// cancellation or noise suppression asks for it, and a microphone is open.
+    public var voiceProcessing: Bool { captureEnabled && (echoCancellation || noiseSuppression) }
 }
 
 public enum AudioEngineError: Error, CustomStringConvertible {
@@ -124,7 +134,7 @@ public final class AudioEngine: @unchecked Sendable {
         // devices again: VPIO may rebuild its unit on enable.
         if let input { try selectDevice(input, uid: config.inputUID, what: "input", report: &r) }
         try selectDevice(engine.outputNode, uid: config.outputUID, what: "output", report: &r)
-        if let input, config.echoCancellation {
+        if let input, config.voiceProcessing {
             do {
                 try input.setVoiceProcessingEnabled(true)
                 r.voiceProcessing = input.isVoiceProcessingEnabled

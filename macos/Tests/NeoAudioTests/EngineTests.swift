@@ -157,6 +157,7 @@ struct EngineDeviceTests {
         c.pttDown()
         c.setLocalLoopback(true)
         c.setEchoCancellation(echoCancellation)
+        c.setNoiseSuppression(echoCancellation)
         c.setOutputDevice(uid: outputUID)
         try c.start()
         try await Task.sleep(for: .seconds(seconds))
