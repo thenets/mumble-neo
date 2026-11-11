@@ -195,6 +195,8 @@ export class EngineCore {
   private gateOpen = false
   private inputDb = -100
   private framesEncoded = 0
+  /** Settles once the last encoded packet was sent or dropped; the next one waits for it. */
+  private sendTail: Promise<void> = Promise.resolve()
   // ---- capture processing ----
   private readonly autoLevel = new AutoLevel()
   private denoiser: DenoiserLike | null = null
@@ -635,10 +637,23 @@ export class EngineCore {
     const route = (p.tag as VoiceRoute | undefined) ?? { target: this.target, pos: this.pos }
     // The target is also the stream (0 your channel, 1..30 a voice target, 31 loopback).
     const frame = { type: DGRAM_TYPE_VOICE, seq: p.seq, terminator: p.terminator, opus: p.payload as Uint8Array<ArrayBuffer> }
-    void this.e2ee.seal(route.target, route.pos ? { ...frame, pos: route.pos } : frame).then((s) => {
+    // Seals run side by side, but each WebCrypto call finishes when it
+    // finishes (a terminator's empty payload is quicker): packets still go
+    // out in encode order, or a terminator could precede the spurt's last
+    // frame.
+    const sealed = this.e2ee.seal(route.target, route.pos ? { ...frame, pos: route.pos } : frame).catch((e: unknown) => {
+      console.warn('engine: seal failed', e)
+      return null
+    })
+    this.sendTail = this.sendTail.then(async () => {
+      const s = await sealed
       if (!s) return // no session: never sent in clear
       const v = { target: route.target, seq: p.seq, terminator: p.terminator, body: s.body }
-      this.net.sendVoice(s.pos ? { ...v, pos: s.pos } : v)
+      try {
+        this.net.sendVoice(s.pos ? { ...v, pos: s.pos } : v)
+      } catch (e) {
+        console.warn('engine: voice send failed', e) // and the chain goes on
+      }
     })
   }
 
