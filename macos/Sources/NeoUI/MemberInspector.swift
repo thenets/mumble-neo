@@ -18,7 +18,7 @@ public struct MemberInspector: View {
                 Section("In this channel — \(members.count)") {
                     ForEach(members) { u in
                         MemberRow(user: u).tag(u.session)
-                            .contextMenu { MenuEntriesView(entries: Menus.user(s, u.session)) }
+                            .contextMenu { UserContextMenu(session: u.session) }
                     }
                 }
                 let listeners = s.selfUser.map { me in s.users.values.filter { $0.listening.contains(me.channel) && $0.channel != me.channel } } ?? []
