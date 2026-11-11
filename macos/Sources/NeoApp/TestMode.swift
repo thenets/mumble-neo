@@ -36,6 +36,11 @@
 //                           transmit to it; "whisper off" goes back to the channel
 //   mute on|off, deaf on|off
 //
+// lane 3.3: also on stdin shout <channel>|off, listen/unlisten <channel>,
+// volume <name> <0..2>, localmute <name> on|off, hold <id>, release [id];
+// on stdout neotest listening channels=<names|->, neotest volume session=
+// volume= muted=, neotest transmit target=<n>, neotest target id= channel=.
+//
 // Test mode keeps everything in memory (NEO_EPHEMERAL): a fresh identity,
 // no Keychain, no saved settings.
 
@@ -82,6 +87,8 @@ final class TestMode {
     private var knownUsers = Set<SessionID>()
     private var lastPhase: String?
     private var statsSeen = 0
+    // lane 3.3: the channels you listen to, as last reported
+    private var lastListening: [ChannelID]?
 
     init(options: TestModeOptions, model: AppModel, window: NSWindow) {
         self.options = options
@@ -175,6 +182,13 @@ final class TestMode {
             lastChannel = me.channel
             Self.say("channel", ["id": "\(me.channel)", "name": model.state.channels[me.channel]?.name ?? "?"])
         }
+        // lane 3.3: neotest listening channels=<names> when the set changes
+        if let me, me.listening.sorted() != lastListening {
+            lastListening = me.listening.sorted()
+            let names = me.listening.sorted().map { model.state.channels[$0].map { $0.parent == nil ? "Root" : $0.name } ?? "\($0)" }
+            Self.say("listening", ["channels": names.isEmpty ? "-" : names.joined(separator: ",")])
+        }
+        // end lane 3.3
         if model.state.synced, !joinedChannel, let name = options.channel {
             joinedChannel = true
             DispatchQueue.main.async { [weak self] in self?.command("channel \(name)") }
@@ -236,8 +250,65 @@ final class TestMode {
             model.setSelfMute(arg != "off")
         case "deaf":
             model.setSelfDeaf(arg != "off")
+        // lane 3.3: shout, listening, local volume, voice-target keys
+        //   shout <channel> | shout off   latch the target that talks to that channel
+        //   listen <channel>, unlisten <channel>
+        //   volume <name> <0..2>, localmute <name> on|off
+        //   hold <id>, release [id]       a voice-target key down / up (AppModel.startWhisper)
+        case "shout":
+            if arg == "off" {
+                model.whisperTarget = 0
+                Self.say("target", ["id": "0"])
+                return
+            }
+            guard let ch = channelNamed(arg) else { return }
+            Task { [weak self] in
+                guard let self, let id = await self.model.shoutTo(ch.id) else {
+                    Self.say("error", ["what": "no voice target for \(arg)"])
+                    return
+                }
+                Self.say("target", ["id": "\(id)", "channel": "\(ch.id)"])
+            }
+        case "listen", "unlisten":
+            guard let ch = channelNamed(arg) else { return }
+            let on = model.selfUser?.listening.contains(ch.id) == true
+            if on != (parts[0] == "listen") { model.toggleListening(ch.id) }
+        case "volume", "localmute":
+            let a = arg.split(separator: " ").map(String.init)
+            guard a.count == 2, let u = model.state.users.values.first(where: { $0.name == a[0] && $0.session != model.state.session }) else {
+                Self.say("error", ["what": "usage: \(parts[0]) <name> <value>"])
+                return
+            }
+            if parts[0] == "volume" {
+                guard let v = Double(a[1]) else {
+                    Self.say("error", ["what": "bad volume \(a[1])"])
+                    return
+                }
+                model.setLocal(u.session, volume: v)
+            } else {
+                model.setLocal(u.session, muted: a[1] != "off")
+            }
+            let l = model.localSettings(for: u.session)
+            Self.say("volume", ["session": "\(u.session)", "volume": String(format: "%.2f", l.volume ?? 1), "muted": l.muted == true ? "1" : "0"])
+        case "hold":
+            model.startWhisper(target: UInt32(arg) ?? 0)
+            Self.say("transmit", ["target": "\(model.transmitTarget)"])
+        case "release":
+            model.stopWhisper(target: UInt32(arg))
+            Self.say("transmit", ["target": "\(model.transmitTarget)"])
+        // end lane 3.3
         default:
             Self.say("error", ["what": "unknown command \(parts[0])"])
         }
+    }
+
+    // lane 3.3: a channel by name ("Root" for the root), or an error line.
+    private func channelNamed(_ name: String) -> Channel? {
+        let want = name.lowercased()
+        if let ch = model.state.channels.values.first(where: { $0.name.lowercased() == want || (want == "root" && $0.id == rootChannel) }) {
+            return ch
+        }
+        Self.say("error", ["what": "no channel named \(name)"])
+        return nil
     }
 }

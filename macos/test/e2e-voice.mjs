@@ -24,6 +24,10 @@
  *   2. Whisper: with a second web client (bob) in Root, the app moves to
  *      Side: bob no longer hears it; it whispers to bob (voice target 1 by
  *      fingerprint): bob hears it again, from another channel.
+ *      (lane 3.3) 2b. Still in Side, the app shouts into Root (a channel
+ *      voice target): bob hears it; a held target key switches the target;
+ *      the app listens to Root and hears bob, local volume 0 silences him
+ *      in its recording, 100% brings him back.
  *   3. Server restart, while the app sits in Side, self-muted: the app
  *      reconnects by itself, its restore puts it back in Side and muted
  *      (as bob sees it), and after unmuting and coming back to Root voice
@@ -369,6 +373,66 @@ async function main() {
     if (!h.check(`${bob.name} hears the app's whisper from Side`, whisper.heard, `ratio ${whisper.ratio.toFixed(1)}`)) await explain(bob, mac)
     mac.screenshot('whisper')
     mac.send('whisper off')
+
+    // lane 3.3: shout, listening, local volume. The app is in Side, bob in Root.
+    {
+      console.log('\n  2b. Shout into Root from Side; listening to Root; local volume 0 silences bob')
+      const quietFor = async (app, freqs, ms) => {
+        const deadline = Date.now() + ms
+        let r = null
+        while (Date.now() < deadline) {
+          r = app.heard(freqs, 2.5)
+          if (!r.error && (r.rms < 0.001 || Math.max(...freqs.map((f) => r.ratios[f].p90)) < 3)) return { ...r, silent: true }
+          await sleep(500)
+        }
+        return { ...(r ?? {}), silent: false }
+      }
+      mark = mac.lines.length
+      mac.send('shout Root')
+      const shout = await mac.waitFor('target', (e) => e.channel === '0', 10000, mark)
+      h.check('the app latches a voice target for the Root channel (shout)', !!shout, shout ? `target ${shout.id}` : '')
+      const heardShout = await h.hearPeer(bob, { name: mac.name, signature: [TONE_HZ], voice: 'mac' }, args.settle)
+      if (!h.check(`${bob.name} hears the app's shout into Root from Side`, heardShout.heard, `ratio ${heardShout.ratio.toFixed(1)}`)) await explain(bob, mac)
+      mac.screenshot('lane3-3-shout')
+      mac.send('shout off')
+      // A voice-target key (AppModel.startWhisper, the API the hotkeys call).
+      mark = mac.lines.length
+      mac.send(`hold ${shout?.id ?? 2}`)
+      const held = await mac.waitFor('transmit', () => true, 5000, mark)
+      h.check('holding the target key transmits to it', held?.target === String(shout?.id ?? 2), `target ${held?.target}`)
+      mark = mac.lines.length
+      mac.send('release')
+      const released = await mac.waitFor('transmit', () => true, 5000, mark)
+      h.check('releasing it goes back to the channel', released?.target === '0', `target ${released?.target}`)
+
+      const before = await quietFor(mac, BOB, 8000)
+      h.check(`from Side the app does not hear ${bob.name}`, before.silent, fmt(before, BOB))
+      mark = mac.lines.length
+      mac.send('listen Root')
+      const listening = await mac.waitFor('listening', (e) => e.channels.split(',').includes('Root'), 10000, mark)
+      h.check('the app listens to Root', !!listening)
+      const heardListen = await mac.hears(BOB, args.settle)
+      h.check(`listening to Root, the app hears ${bob.name} (Goertzel on its recording)`, heardListen.heard, fmt(heardListen, BOB))
+      const ctx = await mac.waitFor('talking', (e) => e.name === bob.name && e.on === '1', 5000, mark)
+      if (ctx) console.log(`      ${bob.name} talking, context ${ctx.context}`)
+      await sleep(300)
+      mac.screenshot('lane3-3-listening')
+
+      mark = mac.lines.length
+      mac.send(`volume ${bob.name} 0`)
+      const vol = await mac.waitFor('volume', () => true, 5000, mark)
+      h.check(`the app sets ${bob.name}'s local volume to 0`, vol?.volume === '0.00', vol?.line ?? 'no answer')
+      const silenced = await quietFor(mac, BOB, 10000)
+      h.check(`local volume 0 silences ${bob.name} in the app's recording`, silenced.silent, fmt(silenced, BOB))
+      mac.send(`volume ${bob.name} 1`)
+      const back = await mac.hears(BOB, args.settle)
+      h.check(`back at 100% the app hears ${bob.name} again`, back.heard, fmt(back, BOB))
+      mark = mac.lines.length
+      mac.send('unlisten Root')
+      const stopped = await mac.waitFor('listening', (e) => e.channels === '-', 10000, mark)
+      h.check('the app stops listening to Root', !!stopped)
+    }
+    // end lane 3.3
 
     // ── 3. Server restart ──────────────────────────────────────────────────
     console.log('\n  3. Server restart while the app is in Side and self-muted')
