@@ -141,6 +141,27 @@ It reports on stdout, one `neotest <word> key=value …` line per event:
 closes), `channel <name>`, `whisper <name>` / `whisper off`, `mute on|off`
 and `deaf on|off`. Run it by hand with a pipe on stdin:
 
+<!-- lane 3.3: whisper, shout, listening, volumes -->
+Also on stdin: `shout <channel>` / `shout off` (latch the voice target that
+talks to that channel), `listen <channel>` / `unlisten <channel>`,
+`volume <name> <0..2>`, `localmute <name> on|off`, `hold <id>` / `release
+[id]` (a voice-target key down and up, through `AppModel.startWhisper`);
+and on stdout `listening channels=<names|->`, `volume session= volume=
+muted=`, `transmit target=`, `target id= channel=`.
+
+**Whisper and shout.** `AppModel.startWhisper(target:)` / `stopWhisper()`
+are what the voice-target hotkeys call; `setPushToTalk(_:)` is push to talk
+through the same `TransmitArbiter` (a port of web `hotkeys.ts`), so
+releasing one never cuts the other. The Whisper menu latches a target
+(`whisperTarget`); "Whisper to <user>" (`whisperTo`) and `shoutTo` latch the
+target that talks to exactly that user or channel, adding one if needed.
+Local volumes are kept by fingerprint in `mumble-neo:local-volumes`
+(coerced as the web does); users without an identity keep theirs for the
+session. For screenshots on FakeEngine: `NEO_DEMO_VOICE=1` (sample targets,
+listening, local volumes), `NEO_DEMO_WHISPER=<id>`,
+`NEO_VOLUME_POPOVER=sidebar|inspector`.
+<!-- end lane 3.3 -->
+
 ```sh
 ( sleep 30; echo quit ) | NEO_TEST_JOIN=127.0.0.1:8443 NEO_TEST_TOFU=accept NEO_TEST_TONE_HZ=1100 \
   "macos/build/Mumble Neo.app/Contents/MacOS/MumbleNeo"
@@ -199,6 +220,9 @@ tart exec mumble-neo-mac zsh -lc 'cd ~/neo-mac && MACOS_GATE=1 make macos-e2e'
   frames for a target whose definition it has not seen yet for an empty
   audience. `AppModel.syncVoiceTargetsNow` waits for the server's answer;
   latch a newly defined target only after it.
+  <!-- lane 3.3 --> *Fixed:* libneo now refuses voice to a target with no
+  `VoiceTargetSet` in the session (`NEO_EWAIT`, dropped), so nothing is
+  sealed for an empty audience; the bullet above can go.
 - **The suite's web listeners turn off per-voice noise removal**
   (`outputDenoise`): the app's test voice is a steady sine, which RNNoise
   removes within seconds, as it should.
