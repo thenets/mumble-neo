@@ -1,6 +1,7 @@
 // The voice dock along the bottom of the window: mute and deafen as split
-// buttons (the arrow opens the device menu), auto-enhance, the level meter,
-// the transport and round trip, and disconnect.
+// buttons (the arrow opens the device menu, and the mute one the mic mode),
+// the push-to-talk badge, auto-enhance, the level meter, the transport and
+// round trip, and disconnect.
 
 import NeoKit
 import SwiftUI
@@ -40,6 +41,7 @@ public final class StaticAudioDevices: AudioDeviceProviding {
 
 public struct VoiceDock: View {
     @Environment(AppModel.self) private var model
+    @Environment(TransmitKeys.self) private var keys: TransmitKeys?
     let devices: AudioDeviceProviding
 
     public init(devices: AudioDeviceProviding) { self.devices = devices }
@@ -54,6 +56,7 @@ public struct VoiceDock: View {
                     model.settings.settings.inputDeviceId = id
                     model.applyAudioSettings()
                 }
+                micModeMenu
             } label: {
                 Label(muted ? "Unmute" : "Mute", systemImage: muted ? "mic.slash.fill" : "mic.fill")
             } primaryAction: {
@@ -78,6 +81,8 @@ public struct VoiceDock: View {
             .tint(deaf ? Neo.danger : nil)
             .fixedSize()
             .help(deaf ? "Undeafen (D)" : "Deafen (D)")
+
+            pttBadge
 
             Toggle(isOn: Binding(
                 get: { model.settings.settings.audioAuto },
@@ -114,11 +119,51 @@ public struct VoiceDock: View {
         .padding(.bottom, 10)
     }
 
+    /// The Mute caret's "Voice activation" group (web VoiceBar).
+    @ViewBuilder
+    var micModeMenu: some View {
+        let st = model.settings.settings
+        Section("Voice activation") {
+            ForEach(MicMode.allCases, id: \.self) { m in
+                Toggle(isOn: Binding(get: { st.micMode == m }, set: { _ in
+                    model.settings.update { $0.micMode = m }
+                    model.applyAudioSettings()
+                })) {
+                    Text(MicModes.label(m))
+                    Text(MicModes.shortHint(m, pttKey: st.pttKey, globalKey: st.globalPttKey))
+                }
+            }
+        }
+    }
+
+    /// While a push-to-talk mode is on: its name and key, lit while held.
+    @ViewBuilder
+    var pttBadge: some View {
+        let st = model.settings.settings
+        if st.micMode != .vad {
+            let down = keys?.pttDown == true
+            HStack(spacing: 4) {
+                Image(systemName: down ? "mic.fill" : "hand.raised.fill").imageScale(.small)
+                // Compact (the dock is full): the key's name; the help names the mode.
+                Text(KeyCodes.label(st.pttKey))
+                    .lineLimit(1)
+            }
+            .font(.caption.weight(.semibold))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(down ? AnyShapeStyle(Neo.speaking.opacity(0.25)) : AnyShapeStyle(.quaternary)))
+            .fixedSize()
+            .help("\(MicModes.label(st.micMode)): \(MicModes.hint(st.micMode))")
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(MicModes.label(st.micMode)), \(down ? "talking" : MicModes.shortHint(st.micMode, pttKey: st.pttKey, globalKey: st.globalPttKey))")
+        }
+    }
+
     @ViewBuilder
     func deviceMenu(title: String, list: [AudioDevice], selected: String, pick: @escaping (String) -> Void) -> some View {
         Section(title) {
             Toggle("System default", isOn: Binding(get: { selected.isEmpty }, set: { _ in pick("") }))
-            ForEach(list) { d in
+            ForEach(deviceChoices(list, saved: selected)) { d in
                 Toggle(d.name, isOn: Binding(get: { selected == d.id }, set: { _ in pick(d.id) }))
             }
         }
