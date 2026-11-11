@@ -50,6 +50,17 @@ public struct DialogHost: View {
     }
 }
 
+// lane 3.5: avatars and comments
+extension DialogRoute {
+    /// Dialogs with their own Cancel / Save row instead of Done.
+    var drawsOwnFooter: Bool {
+        switch self {
+        case .comment, .avatar: true
+        default: false
+        }
+    }
+}
+
 /// A dialog header: symbol, title, one line.
 struct DialogHeader: View {
     let symbol: String
