@@ -192,11 +192,13 @@ public enum Reducer {
                 case .tree: m.trees.first
                 default: m.actor == s.session ? m.sessions.first : m.actor
                 }
+            // A direct line's conversation follows the person, not the session.
+            let peer = scope == .direct ? targetId.flatMap { s.users[$0] }.map(ChatPeer.key) : nil
             pushChat(
                 &s,
                 ChatLine(
                     from: m.actor == 0 ? "server" : nameOf(s, m.actor), fromSession: m.actor, text: m.message,
-                    scope: scope, targetId: targetId, at: now(), attachments: m.attachments))
+                    scope: scope, targetId: targetId, at: now(), attachments: m.attachments, peer: peer))
         case let .permission(channel, permissions, flush):
             if !flush {
                 s.permissions[channel] = permissions & ~Perm.cached
