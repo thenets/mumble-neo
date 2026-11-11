@@ -60,12 +60,16 @@ let package = Package(
             linkerSettings: goRuntimeLinker
         ),
         .target(name: "NeoAudio", dependencies: ["COpus"]),
+        // The live wiring: NeoKit's LiveEngine meets NeoAudio (the voice port
+        // over libneo, the audio bridge, the whole stack's factory).
+        .target(name: "NeoLive", dependencies: ["NeoKit", "NeoAudio", "NeoProto"]),
         .target(name: "NeoUI", dependencies: ["NeoKit"]),
         .executableTarget(
             name: "NeoApp",
-            dependencies: ["NeoUI", "NeoKit", "NeoAudio"]
+            dependencies: ["NeoUI", "NeoKit", "NeoAudio", "NeoLive"]
         ),
         .testTarget(name: "NeoKitTests", dependencies: ["NeoKit"]),
+        .testTarget(name: "NeoLiveTests", dependencies: ["NeoLive", "NeoKit", "NeoAudio"]),
         .testTarget(name: "NeoAudioTests", dependencies: ["NeoAudio", "COpus"]),
         .testTarget(name: "NeoUITests", dependencies: ["NeoUI"]),
     ]

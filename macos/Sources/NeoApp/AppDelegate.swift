@@ -1,5 +1,6 @@
 import AppKit
 import NeoKit
+import NeoLive
 import NeoUI
 import Observation
 import SwiftUI
@@ -11,6 +12,8 @@ final class AppContext {
     let model: AppModel
     let devices: AudioDeviceProviding
     let scenario: FakeScenario?
+    /// The live engine's audio (nil on FakeEngine).
+    let audio: AudioBridge?
 
     /// The versions the Settings Connection pane and About show.
     static var versions: [(String, String)] {
@@ -22,12 +25,16 @@ final class AppContext {
     init() {
         launch = LaunchOptions.current()
         let storage: BlobStorage = launch.ephemeral ? MemoryStorage() : UserDefaultsStorage()
-        let (engine, scenario) = EngineFactory.make(launch)
-        self.scenario = scenario
-        devices = StaticAudioDevices()
+        let made = EngineFactory.make(launch)
+        scenario = made.scenario
+        audio = made.audio
+        devices = made.audio.map { LiveAudioDevices($0) } ?? StaticAudioDevices()
+        let live = made.audio != nil
         model = AppModel(
-            engine: engine, settings: SettingsStore(storage: storage), recents: RecentServers(storage: storage),
-            storage: storage)
+            engine: made.engine, settings: SettingsStore(storage: storage), recents: RecentServers(storage: storage),
+            storage: storage,
+            passwords: live ? PasswordStore(secrets: launch.ephemeral ? MemorySecrets() : KeychainSecrets()) : MemoryPasswords(),
+            trust: live ? TrustStore(storage: storage) : MemoryTrust())
         if scenario != nil && scenario != .join {
             // A fake run starts from a known form: the scenario's server and name.
             model.settings.settings.defaultAddress = FakeScenario.address
@@ -52,6 +59,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var toolbar: ToolbarController?
     private var statusItem: StatusItemController?
     private var keys: KeyMonitor?
+    private var testMode: TestMode?
     /// Global push-to-talk and voice-target keys (Carbon): Phase 3's Hotkeys.
     var hotkeys: GlobalHotkeys = NoHotkeys()
 
@@ -71,6 +79,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         w.makeKeyAndOrderFront(nil)
         NSApp.activate()
         startScenario()
+        if let t = context.launch.test { testMode = TestMode(options: t, model: model, window: w) }
         if context.launch.openSettings {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.openSettings() }
         }
@@ -176,4 +185,14 @@ protocol GlobalHotkeys {
 
 struct NoHotkeys: GlobalHotkeys {
     func install(model: AppModel) {}
+}
+
+/// The device menus' lists, from Core Audio through the live engine's audio
+/// controller (it refreshes them when devices come and go).
+@MainActor
+final class LiveAudioDevices: AudioDeviceProviding {
+    private let audio: AudioBridge
+    init(_ audio: AudioBridge) { self.audio = audio }
+    var inputs: [AudioDevice] { audio.inputs.map { AudioDevice(id: $0.uid, name: $0.name) } }
+    var outputs: [AudioDevice] { audio.outputs.map { AudioDevice(id: $0.uid, name: $0.name) } }
 }

@@ -1,0 +1,243 @@
+// Test mode, for the VM end-to-end suite (macos/test/e2e-voice.mjs); the
+// counterpart of desktop-tauri/src/testmode.rs. Nothing drives a SwiftUI
+// window from outside, so the app joins by itself, says what happens on
+// stdout, and takes a few commands on stdin.
+//
+//   NEO_TEST_JOIN=host:port[/channel]   join at launch (then that channel)
+//   NEO_TEST_NAME=<name>                the name to join with (mac-<pid>)
+//   NEO_TEST_TRANSPORT=quic|relay       dial only that path
+//   NEO_TEST_TOFU=accept                trust a new self-signed certificate
+//                                       (never a changed one)
+//   NEO_TEST_TONE_HZ, NEO_TEST_RECORD   NeoAudio's hooks: a sine instead of
+//                                       the microphone, the mixed output to a WAV
+//
+// Every stdout line the suite reads starts with "neotest " and is
+// key=value pairs after a word:
+//
+//   neotest started pid=… version=…
+//   neotest window id=<CGWindowID>          for screencapture -l
+//   neotest status phase=<phase> [error=<code>]
+//   neotest untrusted fingerprint=<hex> changed=0|1, neotest trusted …
+//   neotest connected session=<n> transport=quic|relay fallback=<why>
+//   neotest channel id=<n> name=<name>      your channel changed
+//   neotest user session=<n> name=<name> fingerprint=<hex> | neotest left session=<n>
+//   neotest talking session=<n> name=<name> on=0|1 context=<ctx>
+//   neotest target id=<n> sessions=<a,b>    a VoiceTargetSet was sent
+//   neotest stats transport=… sent=… recv=… encoded=… gate=0|1 input_db=… (every 5 s)
+//   neotest restore-failed what=<…> error=<code>
+//   neotest error what=<…>                  a command on stdin failed
+//   neotest quit
+//
+// Commands on stdin, one per line:
+//
+//   quit                    quit cleanly (also when stdin closes)
+//   channel <name>          join a channel by name ("Root" for the root)
+//   whisper <name>          voice target 1 = that user (by fingerprint), and
+//                           transmit to it; "whisper off" goes back to the channel
+//   mute on|off, deaf on|off
+//
+// Test mode keeps everything in memory (NEO_EPHEMERAL): a fresh identity,
+// no Keychain, no saved settings.
+
+import AppKit
+import Foundation
+import NeoKit
+import NeoLive
+
+struct TestModeOptions {
+    var address: String
+    var channel: String?
+    var name: String
+    var transport: TransportPath?
+    var acceptCertificate: Bool
+
+    static func current() -> TestModeOptions? {
+        guard let join = LaunchOptions.value("NEO_TEST_JOIN") else { return nil }
+        var address = join
+        var channel: String?
+        if let slash = join.firstIndex(of: "/"), !join.hasPrefix("https://") {
+            address = String(join[..<slash])
+            channel = String(join[join.index(after: slash)...]).removingPercentEncoding
+            if channel?.isEmpty == true { channel = nil }
+        }
+        let transport: TransportPath? =
+            switch LaunchOptions.value("NEO_TEST_TRANSPORT") {
+            case "quic"?: .quic
+            case "relay"?: .relay
+            default: nil
+            }
+        return TestModeOptions(
+            address: address, channel: channel, name: LaunchOptions.value("NEO_TEST_NAME") ?? "mac-\(getpid())",
+            transport: transport, acceptCertificate: LaunchOptions.value("NEO_TEST_TOFU") == "accept")
+    }
+}
+
+@MainActor
+final class TestMode {
+    private let options: TestModeOptions
+    private let model: AppModel
+    private var subscription: EngineSubscription?
+    private var joinedChannel = false
+    private var lastChannel: ChannelID?
+    private var knownUsers = Set<SessionID>()
+    private var lastPhase: String?
+    private var statsSeen = 0
+
+    init(options: TestModeOptions, model: AppModel, window: NSWindow) {
+        self.options = options
+        self.model = model
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
+        Self.say("started", ["pid": "\(getpid())", "version": version, "core": LibNeoClient.version])
+        Self.say("window", ["id": "\(window.windowNumber)"])
+        if LaunchOptions.value("NEO_TEST_TONE_HZ") != nil {
+            // A steady sine is not speech: automatic audio (which opens the
+            // gate only on voiced frames) would learn it as the noise floor.
+            // The tone goes through the manual gate instead.
+            model.settings.update { $0.audioAuto = false }
+            model.applyAudioSettings()
+        }
+        subscription = model.engine.subscribe { [weak self] e in self?.event(e) }
+        track { [weak self] in self?.watch() }
+        readStdin()
+        model.join(ConnectOptions(address: options.address, name: options.name, transport: options.transport))
+    }
+
+    /// One line on stdout, flushed at once.
+    static func say(_ word: String, _ fields: KeyValuePairs<String, String> = [:]) {
+        var line = "neotest \(word)"
+        for (k, v) in fields { line += " \(k)=\(v.replacingOccurrences(of: " ", with: "_"))" }
+        FileHandle.standardOutput.write(Data((line + "\n").utf8))
+    }
+
+    private func event(_ e: EngineEvent) {
+        switch e {
+        case .status(let s):
+            let phase = s.phase.rawValue
+            if case .idle(let err?) = s {
+                Self.say("status", ["phase": phase, "error": err.code.rawValue])
+            } else if phase != lastPhase {
+                Self.say("status", ["phase": phase])
+            }
+            lastPhase = phase
+            if case .connected(let session) = s {
+                let live = model.engine as? LiveEngine
+                Self.say("connected", [
+                    "session": "\(session)", "transport": (live?.transport ?? .quic).rawValue,
+                    "fallback": live?.fallbackReason ?? "-",
+                ])
+            }
+        case .talking(let session, let on, let ctx):
+            Self.say("talking", [
+                "session": "\(session)", "name": model.state.users[session]?.name ?? "?", "on": on ? "1" : "0",
+                "context": ctx.rawValue,
+            ])
+        case .stats(let s):
+            statsSeen += 1
+            if statsSeen % 5 == 1 {
+                Self.say("stats", [
+                    "transport": s.transport.rawValue, "sent": "\(s.datagramsSent)", "recv": "\(s.datagramsRecv)",
+                    "encoded": "\(s.framesEncoded)", "gate": s.gateOpen ? "1" : "0", "input_db": String(format: "%.1f", s.inputDb),
+                    "rtt_ms": String(format: "%.0f", s.rttMs ?? -1),
+                ])
+            }
+        case .restoreFailed(let what, let error):
+            Self.say("restore-failed", ["what": what, "error": error.code.rawValue])
+        case .untrustedCert(let u):
+            Self.say("untrusted", ["fingerprint": TrustPolicy.normalize(u.fingerprint) ?? u.fingerprint, "changed": u.changedFrom == nil ? "0" : "1"])
+        case .server(.userState(let d, _, _)) where d.session != model.state.session && !knownUsers.contains(d.session):
+            knownUsers.insert(d.session)
+            if let u = model.state.users[d.session] { Self.say("user", ["session": "\(u.session)", "name": u.name, "fingerprint": u.fingerprint ?? "-"]) }
+        case .server(.userRemoved(let s, _, _, _, _)):
+            knownUsers.remove(s)
+            Self.say("left", ["session": "\(s)"])
+        case .server(.sync(let snap)):
+            knownUsers = []
+            for u in snap.users where u.session != snap.session {
+                knownUsers.insert(u.session)
+                Self.say("user", ["session": "\(u.session)", "name": u.name, "fingerprint": u.fingerprint ?? "-"])
+            }
+        default: break
+        }
+    }
+
+    /// Model state the suite cares about: the TOFU question, your channel,
+    /// the join's channel.
+    private func watch() {
+        if let u = model.untrusted, options.acceptCertificate, u.changedFrom == nil {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.model.untrusted == u else { return }
+                Self.say("trusted", ["fingerprint": TrustPolicy.normalize(u.fingerprint) ?? u.fingerprint])
+                self.model.trustCertificate()
+            }
+        }
+        let me = model.selfUser
+        if let me, me.channel != lastChannel {
+            lastChannel = me.channel
+            Self.say("channel", ["id": "\(me.channel)", "name": model.state.channels[me.channel]?.name ?? "?"])
+        }
+        if model.state.synced, !joinedChannel, let name = options.channel {
+            joinedChannel = true
+            DispatchQueue.main.async { [weak self] in self?.command("channel \(name)") }
+        }
+    }
+
+    private func readStdin() {
+        Thread.detachNewThread {
+            while let line = readLine(strippingNewline: true) {
+                let text = line.trimmingCharacters(in: .whitespaces)
+                if text.isEmpty { continue }
+                DispatchQueue.main.async { MainActor.assumeIsolated { TestMode.shared?.command(text) } }
+                if text == "quit" { return }
+            }
+            // stdin closed: the suite went away.
+            DispatchQueue.main.async { MainActor.assumeIsolated { TestMode.shared?.command("quit") } }
+        }
+        TestMode.shared = self
+    }
+
+    static var shared: TestMode?
+
+    private func command(_ text: String) {
+        let parts = text.split(separator: " ", maxSplits: 1).map(String.init)
+        let arg = parts.count > 1 ? parts[1] : ""
+        switch parts[0] {
+        case "quit":
+            Self.say("quit")
+            NSApp.terminate(nil)
+        case "channel":
+            let want = arg.lowercased()
+            guard let ch = model.state.channels.values.first(where: { $0.name.lowercased() == want || (want == "root" && $0.id == rootChannel) }) else {
+                Self.say("error", ["what": "no channel named \(arg)"])
+                return
+            }
+            if model.selfUser?.channel == ch.id { Self.say("channel", ["id": "\(ch.id)", "name": ch.name]) }
+            model.joinChannel(ch.id)
+        case "whisper":
+            if arg == "off" {
+                model.whisperTarget = 0
+                Self.say("target", ["id": "0"])
+                return
+            }
+            guard let u = model.state.users.values.first(where: { $0.name == arg && $0.session != model.state.session }), let fp = u.fingerprint else {
+                Self.say("error", ["what": "no user named \(arg)"])
+                return
+            }
+            model.settings.update { s in
+                s.voiceTargets = [VoiceTargetBinding(id: 1, label: "Whisper \(arg)", targets: [StoredVoiceTarget(fingerprints: [fp])])]
+            }
+            Task { [weak self] in
+                guard let self else { return }
+                // Defined on the server (and in libneo's audience) before any voice goes to it.
+                await self.model.syncVoiceTargetsNow()
+                self.model.whisperTarget = 1
+                Self.say("target", ["id": "1", "sessions": "\(u.session)"])
+            }
+        case "mute":
+            model.setSelfMute(arg != "off")
+        case "deaf":
+            model.setSelfDeaf(arg != "off")
+        default:
+            Self.say("error", ["what": "unknown command \(parts[0])"])
+        }
+    }
+}

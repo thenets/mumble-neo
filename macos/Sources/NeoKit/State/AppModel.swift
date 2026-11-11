@@ -97,15 +97,22 @@ public final class AppModel {
     /// Send the VoiceTargetSets whose resolution changed (after a sync, a
     /// roster change or an edit of the bindings).
     public func syncVoiceTargets() {
+        Task { await syncVoiceTargetsNow() }
+    }
+
+    /// syncVoiceTargets, returning once the server answered every
+    /// VoiceTargetSet sent: libneo wants a target defined before voice goes
+    /// to it (its E2EE audience follows the definition), so latch a newly
+    /// defined target only after this.
+    public func syncVoiceTargetsNow() async {
+        // In order, one at a time: a handful at most, and the order is the server's anyway.
         for cmd in targetSync.changes(settings.settings.voiceTargets, state) {
-            Task { [weak self] in
-                guard let self, case .voiceTarget(let id, _) = cmd else { return }
-                let r = await self.engine.send(cmd)
-                if case .failure(let e) = r, e.code != .disconnected {
-                    self.targetSync.failed(id)
-                    let label = self.settings.settings.voiceTargets.first { UInt32($0.id) == id }?.label ?? "\(id)"
-                    self.toast(Self.describe(e, what: "Setting voice target “\(label)”"), .error)
-                }
+            guard case .voiceTarget(let id, _) = cmd else { continue }
+            let r = await engine.send(cmd)
+            if case .failure(let e) = r, e.code != .disconnected {
+                targetSync.failed(id)
+                let label = settings.settings.voiceTargets.first { UInt32($0.id) == id }?.label ?? "\(id)"
+                toast(Self.describe(e, what: "Setting voice target “\(label)”"), .error)
             }
         }
     }
