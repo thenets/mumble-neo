@@ -165,6 +165,10 @@ public struct TransmitArbiter: Equatable, Sendable {
     public var ptt = false
     /// The Whisper menu's target (0: your channel).
     public var latched: UInt32 = 0
+    /// The audio diagnostics' loopback test: voice to target 31 (the server
+    /// sends it back), mic open, while no voice-target key is held.
+    public var loopback = false
+    public static let loopbackTarget: UInt32 = 31
     /// What was last sent to the engine.
     public var sent = Output(pttDown: false, target: 0)
 
@@ -189,10 +193,11 @@ public struct TransmitArbiter: Equatable, Sendable {
     public mutating func releaseAll() {
         held = []
         ptt = false
+        loopback = false
     }
 
     public func output(micMode: MicMode) -> Output {
-        let target = held.last ?? 0
+        let target = held.last ?? (loopback ? Self.loopbackTarget : 0)
         let pttDown = target != 0 || (ptt && micMode != .vad)
         return Output(pttDown: pttDown, target: target != 0 ? target : latched)
     }
@@ -227,7 +232,15 @@ extension AppModel {
         flushTransmit()
     }
 
-    /// Where voice goes now: 0 your channel, 1-30 a voice target.
+    /// The audio diagnostics' loopback test on or off (target 31, mic open).
+    /// It goes through the arbiter like the keys, so push to talk can't send
+    /// the test voice to your channel instead.
+    public func setLoopback(_ on: Bool) {
+        transmitArbiter.loopback = on
+        flushTransmit()
+    }
+
+    /// Where voice goes now: 0 your channel, 1-30 a voice target, 31 the loopback test.
     public var transmitTarget: UInt32 { transmitArbiter.sent.target }
 
     /// Send the transmit state when it changed.

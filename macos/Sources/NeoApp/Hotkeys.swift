@@ -125,12 +125,15 @@ extension AppContext {
                 setPushToTalk: { down in model.setPushToTalk(down) },
                 transmitTo: { target in
                     // One held target at a time: release the previous one first.
+                    // The loopback test (31) is the arbiter's own input, so a
+                    // push-to-talk change can't override it.
                     let old = held.target
                     held.target = target
-                    if old != 0 && old != TransmitKeys.loopbackTarget { model.stopWhisper(target: old) }
+                    if old == TransmitKeys.loopbackTarget { model.setLoopback(false) }
+                    else if old != 0 { model.stopWhisper(target: old) }
                     switch target {
-                    case 0: if old == TransmitKeys.loopbackTarget { model.stopWhisper() }
-                    case TransmitKeys.loopbackTarget: model.engine.setTransmit(TransmitState(target: target))
+                    case 0: break
+                    case TransmitKeys.loopbackTarget: model.setLoopback(true)
                     default: model.startWhisper(target: target)
                     }
                 },

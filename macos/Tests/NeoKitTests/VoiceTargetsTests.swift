@@ -100,6 +100,29 @@ struct TransmitArbiterTests {
         #expect(!a.output(micMode: .ptt).pttDown)
     }
 
+    /// The audio diagnostics' loopback test (target 31, mic open) goes
+    /// through the arbiter too: push to talk must not send voice back to the
+    /// channel while it runs, a held voice-target key still wins, and
+    /// releasing that key goes back to the loopback.
+    @Test func theLoopbackTestHoldsTarget31() {
+        var a = TransmitArbiter()
+        a.loopback = true
+        #expect(a.output(micMode: .vad) == .init(pttDown: true, target: 31))
+        a.ptt = true
+        #expect(a.output(micMode: .ptt) == .init(pttDown: true, target: 31))
+        a.press(4)
+        #expect(a.output(micMode: .ptt).target == 4)
+        a.release(4)
+        #expect(a.output(micMode: .ptt).target == 31)
+        a.keep([])
+        #expect(a.output(micMode: .ptt).target == 31, "a bindings change leaves the loopback on")
+        a.loopback = false
+        #expect(a.output(micMode: .ptt) == .init(pttDown: true, target: 0))
+        a.loopback = true
+        a.releaseAll()
+        #expect(a.output(micMode: .vad) == .init(pttDown: false, target: 0), "the session ended")
+    }
+
     @Test func keepDropsUnboundTargets() {
         var a = TransmitArbiter()
         a.press(1)
