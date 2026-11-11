@@ -300,7 +300,9 @@ export function upsertChannel(channels: ReadonlyMap<ChannelId, Channel>, delta: 
   for (const l of linksAdd ?? []) links.add(l)
   for (const l of linksRemove ?? []) links.delete(l)
   links.delete(next.id)
-  next =normalizeChannel({ ...next, links: [...links] })
+  // A long description arrives as its blob hash alone; the old inline text is stale.
+  if (!EMPTY_HASH(delta.descriptionHash) && delta.description === undefined) delete next.description
+  next = normalizeChannel({ ...next, links: [...links] })
   out.set(next.id, next)
   // Mirror the change on the other side of each link.
   for (const l of links) {
@@ -333,6 +335,9 @@ const USER_DEFAULTS: Omit<User, 'session'> = {
 export function applyUserDelta(prev: User | undefined, delta: UserDelta): User {
   const { listeningAdd, listeningRemove, listeningVolume, ...rest } = delta
   const next: User = { ...USER_DEFAULTS, ...prev, ...dropUndefined(rest), session: delta.session }
+  // A long comment arrives as its blob hash alone (the server sends the text
+  // only for a short one, with an empty hash): the old inline text is stale.
+  if (!EMPTY_HASH(delta.commentHash) && delta.comment === undefined) delete next.comment
   if (listeningAdd || listeningRemove) {
     const set = new Set(next.listening)
     for (const c of listeningAdd ?? []) set.add(c)
