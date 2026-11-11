@@ -380,15 +380,11 @@ tart exec mumble-neo-mac zsh -lc 'cd ~/neo-mac && MACOS_GATE=1 make macos-e2e'
 - **The VPIO input has 4 channels**; the voice is channel 0.
 - **Ducking of other apps** is set to the minimum but unmeasured (needs
   real hardware).
-- **The admin bootstrap token** of the join form is not sent yet: libneo's
-  `ConnectOptions` has no field for `Authenticate.admin_bootstrap_token`.
-- **Voice to a target before its VoiceTargetSet is lost.** libneo seals
-  frames for a target whose definition it has not seen yet for an empty
-  audience. `AppModel.syncVoiceTargetsNow` waits for the server's answer;
-  latch a newly defined target only after it.
-  <!-- lane 3.3 --> *Fixed:* libneo now refuses voice to a target with no
-  `VoiceTargetSet` in the session (`NEO_EWAIT`, dropped), so nothing is
-  sealed for an empty audience; the bullet above can go.
+- **Notifications** are only reported in test mode; a real notification and
+  its permission prompt are unchecked (needs a signed build).
+- **Global keys and the in-window key monitor** are covered by unit tests
+  only: the end-to-end suite drives push to talk through stdin, since key
+  events can't be injected reliably into the VM.
 - **The suite's web listeners turn off per-voice noise removal**
   (`outputDenoise`): the app's test voice is a steady sine, which RNNoise
   removes within seconds, as it should.
