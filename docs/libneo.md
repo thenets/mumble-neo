@@ -196,7 +196,8 @@ Sends one `neo.v1.ClientMessage` on the control stream.
   narrowing takes effect before the server answers. Its `Result` settles
   it: a refusal goes back to the previous definition. Resolve targets
   (sessions, channels) in Swift and send the `VoiceTargetSet` before sending
-  voice to that target.
+  voice to that target: until one has gone out in this session, voice to
+  the target is refused with `NEO_EWAIT`.
 - **After a reconnect.** Session ids change, and the server forgets voice
   targets, listening channels and self state. Re-send whatever Swift
   restores.
@@ -225,7 +226,9 @@ Seals one Opus frame under the target's E2EE stream key and queues it.
 - **Returns:**
   - `NEO_OK`: queued.
   - `NEO_EWAIT`: dropped. The 16-frame queue is full, or E2EE has no key it
-    may use for this stream yet (just after someone left the audience).
+    may use for this stream yet (just after someone left the audience), or
+    the target (1–30) has had no `VoiceTargetSet` in this session (one with
+    no targets counts: it is an explicit "nobody").
     Drop the frame and send the next one normally.
   - `NEO_ENOTSYNCED`: not connected.
   - `NEO_EINVAL`: bad arguments.

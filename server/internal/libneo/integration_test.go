@@ -766,6 +766,68 @@ func TestWhisperThroughVoiceTarget(t *testing.T) {
 	})
 }
 
+// Voice to a target with no VoiceTargetSet yet is refused with NEO_EWAIT,
+// not sealed for an empty audience (a key nobody holds: those frames would
+// be sent and lost). Once the definition goes out, the frames reach Bob.
+func TestVoiceToUndefinedTargetWaits(t *testing.T) {
+	srv := neotest.Start(t)
+	h := newHarness(t, srv, "alice")
+	alice := h.connected().Session
+	bob := e2eePeer(t, srv, "bob", false)
+	opus := opusPacket("early")
+	for i := range 5 {
+		if rc := h.c.SendVoice(2, uint16(i*2), 0, nil, opus); rc != ErrWait {
+			t.Fatalf("SendVoice to undefined target 2: %d, want ErrWait", rc)
+		}
+	}
+	// Your channel and loopback need no definition.
+	for _, target := range []uint8{0, 31} {
+		if rc := h.c.SendVoice(target, 0, 0, nil, opus); rc != OK && rc != ErrWait {
+			t.Fatalf("SendVoice to target %d: %d", target, rc)
+		}
+	}
+	// Sent, not yet answered: the definition counts at once.
+	h.send(&pb.VoiceTargetSet{Id: 2, Targets: []*pb.VoiceTargetSet_Target{{Sessions: []uint32{bob.Session()}}}})
+	if rc := h.c.SendVoice(2, 10, 0, nil, opus); rc == ErrWait {
+		// Only E2EE's own wait (the first key) may refuse it now; the
+		// target is defined.
+		if s := h.c.sess.Load(); !s.defined.has(2) {
+			t.Fatal("target 2 not defined after its VoiceTargetSet")
+		}
+	}
+	sendUntil(t, h.c, 2, nil, opus, func() bool {
+		for _, o := range bob.Decrypted(alice) {
+			if bytes.Equal(o.Opus, opus) && o.Context == wire.ContextWhisper {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+func TestTargetSet(t *testing.T) {
+	var ts targetSet
+	for _, id := range []uint8{0, 31} {
+		if !ts.has(id) {
+			t.Fatalf("target %d needs no definition", id)
+		}
+	}
+	for id := uint8(1); id <= 30; id++ {
+		if ts.has(id) {
+			t.Fatalf("target %d defined before any VoiceTargetSet", id)
+		}
+	}
+	ts.define(7)
+	ts.define(0)  // ignored
+	ts.define(31) // ignored
+	ts.define(99) // ignored
+	for id := uint8(1); id <= 30; id++ {
+		if ts.has(id) != (id == 7) {
+			t.Fatalf("target %d: has=%v", id, ts.has(id))
+		}
+	}
+}
+
 // neo_client_free (Disconnect then Close) waits for a callback in flight on
 // a live connection, and nothing is delivered after it returns.
 func TestFreeWaitsForCallbacksWhileConnected(t *testing.T) {

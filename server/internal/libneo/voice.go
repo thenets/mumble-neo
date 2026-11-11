@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"sync/atomic"
 	"time"
 
 	"github.com/quic-go/quic-go"
@@ -22,6 +23,13 @@ import (
 //     (wire.MaxVoiceDatagram, or the server's smaller max_voice_datagram),
 //     else the 0x03 fallback stream, opened on first use and replaced
 //     after a failed write.
+//   - a voice target (1-30) this session has not sent a VoiceTargetSet for
+//     yet has no audience to seal for: its frames are refused with
+//     NEO_EWAIT until the definition goes out (session.defined). Sealed for
+//     an empty audience, they would go out under a key nobody holds, and
+//     the rekey limit (MinRekey) could delay the real key further. The
+//     server forgets targets with the session, so a new session starts with
+//     none.
 //   - in: datagrams and the server's 0x13 streams are parsed, opened by the
 //     E2EE client and handed to on_voice from the reading goroutine (so
 //     on_voice may run on several threads at once). Frames that overtook
@@ -42,6 +50,10 @@ func (c *Client) SendVoice(target uint8, seq uint16, flags uint8, pos *[3]float3
 }
 
 func (s *session) sendVoice(target uint8, seq uint16, flags uint8, pos *[3]float32, opus []byte) int32 {
+	if !s.defined.has(target) {
+		s.st.voiceDropped.Add(1)
+		return ErrWait
+	}
 	term := flags&VoiceTerminator != 0
 	v := wire.ClientVoice{Target: target, Seq: seq, Terminator: term}
 	if s.e2ee != nil {
@@ -73,6 +85,27 @@ func (s *session) sendVoice(target uint8, seq uint16, flags uint8, pos *[3]float
 		s.st.voiceDropped.Add(1)
 		return ErrWait
 	}
+}
+
+// targetSet is the set of voice targets (1-30) a session has sent a
+// VoiceTargetSet for: a bitmap, read on the TX thread without a lock.
+// Targets 0 (your channel) and 31 (loopback) need no definition.
+type targetSet struct{ bits atomic.Uint32 }
+
+// define marks a target as defined (a VoiceTargetSet for it went out; an
+// empty one too, which is an explicit "nobody").
+func (t *targetSet) define(id uint32) {
+	if id >= 1 && id <= 30 {
+		t.bits.Or(1 << id)
+	}
+}
+
+// has reports whether voice to target may be sealed.
+func (t *targetSet) has(target uint8) bool {
+	if target == 0 || target >= 31 {
+		return true
+	}
+	return t.bits.Load()&(1<<target) != 0
 }
 
 func (s *session) maxDatagram() int {
