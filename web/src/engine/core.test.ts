@@ -691,9 +691,8 @@ describe('EngineCore voice out', () => {
     cap.frame(-60)
     cap.frame(-60)
     await until(() => t.datagrams.length >= 2)
-    // Sealing is asynchronous (WebCrypto), so the two may go out in either
-    // order; receivers reorder by seq.
-    const sent = t.datagrams.slice(0, 2).map((d) => decodeClientVoice(d)!).sort((x, y) => x.seq - y.seq)
+    // Sealing is asynchronous (WebCrypto), but packets go out in encode order.
+    const sent = t.datagrams.slice(0, 2).map((d) => decodeClientVoice(d)!)
     expect(sent[0]).toMatchObject({ target: 3, seq: 100 })
     expect(sent[1]).toMatchObject({ target: 3, seq: 102 })
     expect(h.core.stats()).toMatchObject({ gateOpen: true, framesEncoded: 2, datagramsSent: 2 })
@@ -744,6 +743,46 @@ describe('EngineCore voice out', () => {
       [104, true, 3],
     ])
     for (const v of sent) expect(v.pos?.length).toBe(28) // sealed, and kept to the end of the spurt
+  })
+
+  it('sends in encode order even when sealing finishes out of order', async () => {
+    // A voice frame's encryption is slow, a terminator's (empty payload)
+    // fast, as can happen under load: the terminator must still not go out
+    // before the spurt's last frame.
+    const real = crypto.subtle
+    const subtle = new Proxy(real, {
+      get: (target, prop) => {
+        if (prop === 'encrypt') {
+          return async (alg: AlgorithmIdentifier, key: CryptoKey, data: BufferSource) => {
+            if (data.byteLength > 0) await sleep(30)
+            return target.encrypt(alg, key, data)
+          }
+        }
+        const v = Reflect.get(target, prop) as unknown
+        return typeof v === 'function' ? v.bind(target) : v
+      },
+    })
+    const h2 = harness({ e2ee: { minRekeyMs: 0, subtle } })
+    const cap = capturePort()
+    h2.core.attachCapturePort(cap.port)
+    h2.core.setGate({ mode: 'vad', thresholdDb: -30, releaseMs: 0, preRollFrames: 0 })
+    h2.core.connect({ address: 'e.test:1', name: 'me' })
+    const t = await serve(h2, 0, 7)
+    await written(t)
+
+    h2.core.setTransmit({ pttDown: true, target: 3 })
+    cap.frame(-60)
+    cap.frame(-60)
+    h2.core.setTransmit({ pttDown: false, target: 0 })
+    cap.frame(-60)
+    await until(() => t.datagrams.length >= 4)
+    expect(t.datagrams.map((d) => decodeClientVoice(d)!).map((v) => [v.seq, v.terminator])).toEqual([
+      [100, false],
+      [102, false],
+      [104, true],
+      [104, true],
+    ])
+    h2.core.dispose()
   })
 
   it('reverts a self-mute the server refused, so the next toggle asks again', async () => {
