@@ -868,7 +868,9 @@ async function main() {
     // injected reliably into the VM.
     console.log('\n  5. Voice controls: push to talk, mute, deafen')
     {
-      const dave = await h.join({ name: `dave${RUN}`, voice: 'bob', beforeGoto: NO_DENOISE })
+      // Not dave${RUN}: the identity step's watcher had that name, and a closed
+      // page's session can stay on the server for a while.
+      const dave = await h.join({ name: `vic${RUN}`, voice: 'bob', beforeGoto: NO_DENOISE })
       const vc = launch({ name: `macvc${RUN}`, label: 'voice' })
       const vconn = await vc.waitFor('connected', () => true, 45000)
       h.check('the voice-controls app connects', !!vconn, vconn ? `session ${vconn.session}` : vc.stderr.slice(-3).join(' | '))
