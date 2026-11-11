@@ -31,6 +31,12 @@
  *   4. Relay: a new app instance with NEO_TEST_TRANSPORT=relay and a web
  *      client with ?transport=relay: both report the relay, hear each
  *      other, and the server again relayed only ciphertext.
+ *   5. (lane 3.5) Avatars and comments: a web user sets an avatar through
+ *      the web UI and a new app instance fetches it (by hash, through
+ *      libneo's blob streams) and shows it; the app uploads an avatar
+ *      (fitted under max_avatar_bytes), a short comment (inline) and a
+ *      long one (a COMMENT blob), and the web user sees all three.
+ *      Screenshots in .gate/logs/macos-lane3-5/.
  *
  * Every app instance must quit cleanly (stdin "quit", exit 0).
  *
@@ -42,7 +48,8 @@
  * MACOS_APP overrides the app binary.
  */
 import { spawn, execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync, mkdtempSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, mkdtempSync, copyFileSync } from 'node:fs'
+import { createHash } from 'node:crypto' // lane 3.5
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -225,6 +232,152 @@ class NativeApp {
     return { ...(best ?? { top: 0, rms: 0 }), heard: false }
   }
 }
+
+// lane 3.5: avatars and comments ─────────────────────────────────────────────
+const LANE35_SHOTS = join(root, '.gate/logs/macos-lane3-5')
+
+/** Poll `fn` until it returns truthy (or `within` ms pass); the last value. */
+async function until(fn, within = 15000, every = 250) {
+  const end = Date.now() + within
+  let v
+  while (Date.now() < end) {
+    v = await fn().catch(() => undefined)
+    if (v) return v
+    await sleep(every)
+  }
+  return v
+}
+
+/** A picture drawn in the page (confetti on a gradient), encoded as `type`: the bytes. */
+async function drawnPicture(page, { w, h, type, seed = 7 }) {
+  const b64 = await page.evaluate(
+    async ({ w, h, type, seed }) => {
+      const c = document.createElement('canvas')
+      c.width = w
+      c.height = h
+      const g = c.getContext('2d')
+      const grad = g.createLinearGradient(0, 0, w, h)
+      grad.addColorStop(0, '#f28c38')
+      grad.addColorStop(1, '#5865f2')
+      g.fillStyle = grad
+      g.fillRect(0, 0, w, h)
+      let s = seed
+      const rnd = () => (s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff
+      for (let i = 0; i < 300; i++) {
+        g.fillStyle = `hsl(${rnd() * 360} 70% ${40 + rnd() * 30}%)`
+        g.beginPath()
+        g.arc(rnd() * w, rnd() * h, 4 + rnd() * 30, 0, Math.PI * 2)
+        g.fill()
+      }
+      const blob = await new Promise((r) => c.toBlob(r, type, 0.92))
+      const bytes = new Uint8Array(await blob.arrayBuffer())
+      let out = ''
+      for (let i = 0; i < bytes.length; i += 0x8000) out += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+      return btoa(out)
+    },
+    { w, h, type, seed },
+  )
+  return Buffer.from(b64, 'base64')
+}
+
+/** A user as the web client knows it: avatar and comment hashes as hex. */
+function webUser(peer, name) {
+  return peer.page.evaluate((n) => {
+    const u = (window.mumbleNeo?.getUsers() ?? []).find((x) => x.name === n)
+    if (!u) return null
+    const hex = (b) => (b && b.length ? [...b].map((x) => x.toString(16).padStart(2, '0')).join('') : '')
+    return { session: u.session, avatar: hex(u.avatarHash), comment: u.comment ?? '', commentHash: hex(u.commentHash) }
+  }, name)
+}
+
+/** A screenshot of the app copied into the lane's folder. */
+function lane35Shot(app, name) {
+  const p = app.screenshot(`lane3-5-${name}`)
+  if (!p) return null
+  mkdirSync(LANE35_SHOTS, { recursive: true })
+  const out = join(LANE35_SHOTS, `${name}.png`)
+  copyFileSync(p, out)
+  return out
+}
+
+async function lane35AvatarsAndComments(h, launch) {
+  console.log('\n  5. Avatars and comments (lane 3.5)')
+  const dana = await h.join({ name: `dana${RUN}` })
+  try {
+    // dana sets her avatar the way a person does: the voice bar's photo menu.
+    const p = dana.page
+    const jpeg = await drawnPicture(p, { w: 900, h: 600, type: 'image/jpeg' })
+    await p.locator('footer[aria-label="Your voice"] button[aria-label="Your profile photo"]').click()
+    const [fc] = await Promise.all([p.waitForEvent('filechooser', { timeout: 5000 }), p.getByRole('menuitem', { name: 'Change profile photo…' }).click()])
+    await fc.setFiles({ name: 'dana.jpg', mimeType: 'image/jpeg', buffer: jpeg })
+    const dialog = p.getByRole('dialog', { name: /avatar/i })
+    await dialog.locator('.avatar-crop').waitFor({ timeout: 30000 })
+    await until(async () => /^\d+ × \d+ · /.test((await dialog.locator('[data-avatar-readout]').textContent()) ?? ''), 20000)
+    await dialog.getByRole('button', { name: 'Upload' }).click()
+    const danaHash = (await until(async () => (await webUser(dana, dana.name))?.avatar, 15000)) || ''
+    h.check(`${dana.name} sets an avatar in the web client`, danaHash.length === 64, danaHash || 'no avatar hash')
+
+    const mac = launch({ name: `macblob${RUN}`, label: 'blobs' })
+    const conn = await mac.waitFor('connected', () => true, 45000)
+    h.check('the blobs app connects', !!conn, conn ? `session ${conn.session}` : mac.stderr.slice(-3).join(' | '))
+    const got = await mac.waitFor('avatar', (e) => e.name === dana.name, 30000)
+    h.check(`the app fetches ${dana.name}'s avatar by its hash and decodes it`, !!got && got.hash === danaHash && got.decoded === '1',
+      got ? `hash ${got.hash} bytes ${got.bytes} decoded ${got.decoded}` : 'no avatar event')
+
+    // The app's own avatar: a PNG file through the same pipeline as the dialog.
+    const dir = mkdtempSync(join(tmpdir(), 'neo-mac-lane35-'))
+    const file = join(dir, 'mac.png')
+    writeFileSync(file, await drawnPicture(p, { w: 1200, h: 800, type: 'image/png', seed: 11 }))
+    mac.send(`avatar ${file}`)
+    const up = await mac.next('avatar-uploaded', () => true, 30000)
+    h.check('the app fits and uploads an avatar', !!up && up.hash?.length === 64, up ? `${up.px} px ${up.mime} ${up.bytes} bytes` : mac.lines.filter((e) => e.word === 'error').map((e) => e.line).slice(-2).join(' | '))
+    const seenAvatar = await until(async () => (await webUser(dana, mac.name))?.avatar === up?.hash, 15000)
+    h.check(`${dana.name} sees the app's avatar (same hash)`, !!seenAvatar)
+    const macSession = Number(conn?.session ?? 0)
+    const img = await until(() => p.locator(`.members [data-member-session="${macSession}"] img`).count(), 15000)
+    h.check(`${dana.name}'s member list shows the app's picture, fetched from the server`, !!img)
+
+    // Comments: a short one inline, a long one as a blob.
+    const short = 'Hello from the **Mac** app'
+    mac.send(`comment ${short}`)
+    const s1 = await mac.next('comment-saved', () => true, 15000)
+    h.check('the app saves a short comment inline', s1?.via === 'inline', s1?.line ?? 'no answer')
+    const seenShort = await until(async () => (await webUser(dana, mac.name))?.comment === short, 15000)
+    h.check(`${dana.name} sees the app's comment`, !!seenShort)
+    const long = `A longer comment from the native app, long enough to go up as a comment blob: ${'blob '.repeat(50)}done.`
+    mac.send(`comment ${long}`)
+    const s2 = await mac.next('comment-saved', () => true, 15000)
+    const longHash = createHash('sha256').update(long).digest('hex')
+    h.check('the app saves a long comment as a blob', s2?.via === 'blob' && s2?.hash === longHash, s2?.line ?? 'no answer')
+    const seenLong = await until(async () => (await webUser(dana, mac.name))?.commentHash === longHash, 15000)
+    h.check(`${dana.name} sees the long comment by its hash`, !!seenLong)
+
+    // Screenshots: dana's picture in the sidebar and her card; the dialogs.
+    mac.send(`inspect ${dana.name}`)
+    await mac.next('inspect', () => true, 5000)
+    await sleep(800)
+    const s = lane35Shot(mac, 'avatars-live')
+    h.check('screenshot: avatars in the app', !!s, s ?? 'screencapture failed')
+    mac.send(`inspect ${mac.name}`)
+    await sleep(800)
+    lane35Shot(mac, 'own-card-live')
+    mac.send(`avatar-dialog ${file}`)
+    await mac.next('dialog', (e) => e.kind === 'avatar', 5000)
+    await sleep(1500)
+    lane35Shot(mac, 'avatar-dialog-live')
+    mac.send('close-dialog')
+    await sleep(400)
+    mac.send('comment-dialog')
+    await sleep(1000)
+    lane35Shot(mac, 'comment-dialog-live')
+    mac.send('close-dialog')
+    const q = await mac.quit()
+    h.check('the blobs app quits cleanly on "quit"', q.code === 0, `exit ${q.code ?? q.signal}`)
+  } finally {
+    await dana.close()
+  }
+}
+// ── end lane 3.5 ──────────────────────────────────────────────────────────
 
 function rms(x) {
   let s = 0
@@ -430,6 +583,9 @@ async function main() {
     relay.screenshot('live-join-relay')
     await checkServerSawCiphertext(h, carol, { name: relay.name, signature: [TONE_HZ] }, Number(rconn?.session ?? 0), { label: "the app's voice over the relay" })
     await checkServerSawCiphertext(h, carol, carol, await sessionOf(carol, carol.name), { label: `${carol.name}'s voice over the relay` })
+
+    // lane 3.5: avatars and comments
+    await lane35AvatarsAndComments(h, launch)
   } finally {
     await quitAll()
     for (const a of apps) {

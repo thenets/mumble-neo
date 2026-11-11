@@ -35,6 +35,9 @@
 //   whisper <name>          voice target 1 = that user (by fingerprint), and
 //                           transmit to it; "whisper off" goes back to the channel
 //   mute on|off, deaf on|off
+//   lane 3.5: avatar <path>, avatar-dialog <path>, comment <text>,
+//   comment-dialog, inspect <name>, close-dialog (TestModeBlobs.swift, which
+//   also says avatar, comment, avatar-uploaded, comment-saved)
 //
 // Test mode keeps everything in memory (NEO_EPHEMERAL): a fresh identity,
 // no Keychain, no saved settings.
@@ -236,6 +239,9 @@ final class TestMode {
             model.setSelfMute(arg != "off")
         case "deaf":
             model.setSelfDeaf(arg != "off")
+        // lane 3.5: avatars and comments (TestModeBlobs.swift)
+        case "avatar", "avatar-dialog", "comment", "comment-dialog", "inspect", "close-dialog":
+            BlobTestMode.shared?.command(parts[0], arg)
         default:
             Self.say("error", ["what": "unknown command \(parts[0])"])
         }

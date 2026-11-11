@@ -14,6 +14,10 @@ final class AppContext {
     let scenario: FakeScenario?
     /// The live engine's audio (nil on FakeEngine).
     let audio: AudioBridge?
+    // lane 3.5: avatars and long comments by hash (BlobStore), and the fake world's pictures
+    let blobs: BlobStore
+    private var fakeBlobs: EngineSubscription?
+    private var blobsWatch: EngineSubscription?
 
     /// The versions the Settings Connection pane and About show.
     static var versions: [(String, String)] {
@@ -35,10 +39,32 @@ final class AppContext {
             storage: storage,
             passwords: live ? PasswordStore(secrets: launch.ephemeral ? MemorySecrets() : KeychainSecrets()) : MemoryPasswords(),
             trust: live ? TrustStore(storage: storage) : MemoryTrust())
+        // lane 3.5: the blob cache (memory only when ephemeral) and its source
+        blobs = BlobStore(cache: Self.blobCache(ephemeral: launch.ephemeral), source: made.engine as? BlobSource)
+        blobsWatch = blobs.watch(made.engine)
+        if let fake = made.engine as? FakeEngine {
+            let source = FakeBlobSource()
+            blobs.source = source
+            fakeSource = source
+            fakeBlobs = FakeBlobs.install(on: fake, source: source)
+        }
         if scenario != nil && scenario != .join {
             // A fake run starts from a known form: the scenario's server and name.
             model.settings.settings.defaultAddress = FakeScenario.address
             model.settings.settings.displayName = FakeScenario.name
+        }
+    }
+
+    // lane 3.5: the blob cache
+    private var fakeSource: FakeBlobSource?
+
+    static func blobCache(ephemeral: Bool) -> BlobCaching {
+        if ephemeral { return MemoryBlobCache() }
+        do {
+            return try DiskBlobCache(directory: DiskBlobCache.defaultDirectory())
+        } catch {
+            EngineFactory.warn("cannot keep the blob cache on disk (\(error)); keeping it in memory")
+            return MemoryBlobCache()
         }
     }
 
@@ -60,6 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var statusItem: StatusItemController?
     private var keys: KeyMonitor?
     private var testMode: TestMode?
+    private var blobTestMode: BlobTestMode? // lane 3.5
     /// Global push-to-talk and voice-target keys (Carbon): Phase 3's Hotkeys.
     var hotkeys: GlobalHotkeys = NoHotkeys()
 
@@ -80,6 +107,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.activate()
         startScenario()
         if let t = context.launch.test { testMode = TestMode(options: t, model: model, window: w) }
+        // lane 3.5: avatars and comments in test mode
+        if context.launch.test != nil { blobTestMode = BlobTestMode(model: model, blobs: context.blobs) }
         if context.launch.openSettings {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.openSettings() }
         }
@@ -97,7 +126,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func makeWindow() -> NSWindow {
-        let root = RootView(devices: context.devices).environment(context.model)
+        let root = RootView(devices: context.devices).environment(context.model).environment(context.blobs) // lane 3.5: .environment(blobs)
         let host = NSHostingController(rootView: root)
         host.sizingOptions = [.minSize]
         let w = NSWindow(contentViewController: host)
