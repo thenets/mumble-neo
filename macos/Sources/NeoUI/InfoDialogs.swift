@@ -133,9 +133,9 @@ struct EncryptionView: View {
                     Text(EncryptionInfo.classicHint).foregroundStyle(.secondary)
                 }
                 Section("This Mac") {
-                    LabeledContent("Fingerprint") {
+                    LabeledContent("Fingerprint (SHA-256)") {
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text(model.identity.map { "SHA-256 " + InfoFormat.fingerprint($0.fingerprint) } ?? "…")
+                            Text(model.identity.map { InfoFormat.fingerprint($0.fingerprint) } ?? "…")
                                 .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
                                 .multilineTextAlignment(.trailing)
                             if let fp = model.identity?.fingerprint { CopyButton(text: fp, what: "Fingerprint") }

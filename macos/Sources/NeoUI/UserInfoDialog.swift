@@ -62,13 +62,13 @@ private struct UserInfoForm: View {
                     Section { Label(err, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Neo.warn) }
                 }
                 if let s = m.stats {
-                    Section("Identity") { InfoRowsView(rows: UserInfoModel.identityRows(s, user: user)) }
-                    Section("Connection") { InfoRowsView(rows: UserInfoModel.connectionRows(s)) }
                     Section {
                         StatsCharts(samples: m.history.samples, name: m.name)
                     } header: {
                         Text("Last two minutes")
                     }
+                    Section("Identity") { InfoRowsView(rows: UserInfoModel.identityRows(s, user: user)) }
+                    Section("Connection") { InfoRowsView(rows: UserInfoModel.connectionRows(s)) }
                     Section {
                         PacketTable(rows: UserInfoModel.packetRows(s), name: m.name)
                     } header: {
@@ -82,7 +82,7 @@ private struct UserInfoForm: View {
                 }
             }
             .formStyle(.grouped)
-            .frame(minWidth: 520, minHeight: 560)
+            .frame(minHeight: 380, idealHeight: 520)
         }
     }
 }
@@ -171,6 +171,11 @@ private struct StatsCharts: View {
                 .chartYScale(domain: .automatic(includesZero: true))
                 .chartLegend(title == "Bandwidth" ? .hidden : .automatic)
                 .frame(height: 90)
+                .overlay {
+                    if title == "Loss", !samples.contains(where: { $0.lossToClient != nil || $0.lossToServer != nil }) {
+                        Text("No voice packets counted yet").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 .accessibilityLabel("\(title) over the last two minutes")
         }
     }
