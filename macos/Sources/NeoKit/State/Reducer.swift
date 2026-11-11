@@ -198,7 +198,8 @@ public enum Reducer {
                 &s,
                 ChatLine(
                     from: m.actor == 0 ? "server" : nameOf(s, m.actor), fromSession: m.actor, text: m.message,
-                    scope: scope, targetId: targetId, at: now(), attachments: m.attachments, peer: peer))
+                    scope: scope, targetId: targetId, at: now(), attachments: m.attachments, peer: peer,
+                    outgoing: s.session != nil && m.actor == s.session))
         case let .permission(channel, permissions, flush):
             if !flush {
                 s.permissions[channel] = permissions & ~Perm.cached

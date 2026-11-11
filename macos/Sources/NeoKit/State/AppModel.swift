@@ -393,7 +393,7 @@ public final class AppModel {
             }
             let peer: String? = if case .user(let s) = target { state.users[s].map(ChatPeer.key) } else { nil }
             guard case .success = await run(cmd, what: "Sending") else { return false }
-            dispatch(.chat(ChatLine(from: me.name, fromSession: me.session, text: text, scope: scope, targetId: targetId, at: Reducer.now(), peer: peer)))
+            dispatch(.chat(ChatLine(from: me.name, fromSession: me.session, text: text, scope: scope, targetId: targetId, at: Reducer.now(), peer: peer, outgoing: true)))
             return true
         }
     }

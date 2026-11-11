@@ -205,6 +205,22 @@ struct ChatModelTests {
         #expect(effects == [.sound(.join)])
     }
 
+    @Test func yourOwnLinesStayReadAfterARenumberingReconnect() async {
+        let (model, engine, _) = make()
+        #expect(await model.sendChat("mine", to: .channel).value)
+        #expect(await model.sendChat("mine too", to: .user(2)).value)
+        model.windowFocused = false
+        let users = model.state.users.values.map { u -> User in
+            var u = u
+            u.session += 40
+            return u
+        }
+        engine.inject(.sync(SyncSnapshot(
+            session: FakeEngine.selfSession + 40, welcomeText: "", rootPermissions: 0, config: model.state.config ?? ServerConfig(),
+            channels: Array(model.state.channels.values), users: users, version: 1)))
+        #expect(model.inbox.unread.total == 0)
+    }
+
     @Test func sendingADirectMessageFilesItUnderThePerson() async {
         let (model, _, _) = make()
         let ok = await model.sendChat("hello Bob", to: .user(3)).value

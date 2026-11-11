@@ -124,7 +124,7 @@ public struct ChatInbox: Equatable, Sendable {
 
     /// Whether a line can be unread at all: someone else's message.
     public static func counts(_ l: ChatLine, selfSession: SessionID?) -> Bool {
-        l.scope != .system && !l.welcome && (selfSession == nil || l.fromSession != selfSession)
+        l.scope != .system && !l.welcome && !l.outgoing && (selfSession == nil || l.fromSession != selfSession)
     }
 
     /// Back on the join screen: nothing is unread, and the next lines start fresh.

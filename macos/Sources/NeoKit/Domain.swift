@@ -383,11 +383,14 @@ public struct ChatLine: Equatable, Sendable, Identifiable {
     /// A direct line's conversation: the other party's ChatPeer.key (their
     /// fingerprint), so the history survives the sessions a reconnect renumbers.
     public var peer: String?
+    /// A line you sent: never unread, whatever session you have after a reconnect.
+    public var outgoing: Bool
 
     public init(
         id: Int = 0, from: String, fromSession: SessionID, text: String, scope: Scope, targetId: UInt32? = nil,
-        at: Double, attachments: [Data] = [], welcome: Bool = false, peer: String? = nil
+        at: Double, attachments: [Data] = [], welcome: Bool = false, peer: String? = nil, outgoing: Bool = false
     ) {
+        self.outgoing = outgoing
         self.id = id
         self.from = from
         self.fromSession = fromSession
