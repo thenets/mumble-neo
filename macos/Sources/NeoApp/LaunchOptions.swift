@@ -10,11 +10,18 @@
 //   NEO_APPEARANCE=light|dark   force the window appearance
 //   NEO_SETTINGS=<pane>   open Settings at launch (a SettingsPane name, or 1)
 //   NEO_FRAME=x,y,w,h     place the main window
-//   NEO_EPHEMERAL=1       keep settings and recent servers in memory only
+//   NEO_EPHEMERAL=1       keep settings, recent servers, pins, passwords and
+//                         the identity key in memory only (no Keychain)
+//   NEO_IDENTITY_FILE=path  keep the identity key in this file, not the Keychain
+//
+// Without NEO_FAKE the app runs on LiveEngine (libneo + NeoAudio). The test
+// mode (TestMode.swift: NEO_TEST_JOIN and friends) implies NEO_EPHEMERAL.
 
 import AppKit
 import Foundation
+import NeoAudio
 import NeoKit
+import NeoLive
 import NeoUI
 
 struct LaunchOptions {
@@ -25,6 +32,8 @@ struct LaunchOptions {
     var openSettings = false
     var frame: NSRect?
     var ephemeral = false
+    var identityFile: String?
+    var test: TestModeOptions?
 
     static func value(_ key: String) -> String? {
         if let v = ProcessInfo.processInfo.environment[key], !v.isEmpty { return v }
@@ -53,7 +62,9 @@ struct LaunchOptions {
             let n = f.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
             if n.count == 4 { o.frame = NSRect(x: n[0], y: n[1], width: n[2], height: n[3]) }
         }
-        o.ephemeral = value("NEO_EPHEMERAL") == "1" || o.fake != nil
+        o.identityFile = value("NEO_IDENTITY_FILE")
+        o.test = TestModeOptions.current()
+        o.ephemeral = value("NEO_EPHEMERAL") == "1" || o.fake != nil || o.test != nil
         return o
     }
 
@@ -74,13 +85,49 @@ struct LaunchOptions {
     }
 }
 
-/// Which engine this launch runs on. Phase 2 adds LiveEngine here (the
-/// default without NEO_FAKE); until then every launch runs on FakeEngine,
-/// on the join screen unless a scenario says otherwise.
+/// Which engine this launch runs on: FakeEngine with NEO_FAKE, otherwise
+/// the live stack (libneo, NeoAudio) with the identity from the Keychain
+/// (a file with NEO_IDENTITY_FILE, memory with NEO_EPHEMERAL).
 @MainActor
 enum EngineFactory {
-    static func make(_ o: LaunchOptions) -> (Engine, FakeScenario?) {
-        let scenario = o.fake ?? .join
-        return (scenario.makeEngine(), scenario)
+    struct Made {
+        var engine: Engine
+        var scenario: FakeScenario?
+        var audio: AudioBridge?
+    }
+
+    static func make(_ o: LaunchOptions) -> Made {
+        if let scenario = o.fake { return Made(engine: scenario.makeEngine(), scenario: scenario) }
+        let key = identity(o)
+        var audio = AudioController.Options.fromEnvironment()
+        // The test tone replaces the microphone: no capture, no permission.
+        if audio.testToneHz != nil { audio.captureEnabled = false }
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
+        do {
+            let parts = try LiveStack.make(identity: key, clientVersion: version, audio: audio)
+            return Made(engine: parts.engine, scenario: nil, audio: parts.audio)
+        } catch {
+            warn("cannot start the live engine (\(error)); running on the fake join screen")
+            return Made(engine: FakeScenario.join.makeEngine(), scenario: .join)
+        }
+    }
+
+    static func identity(_ o: LaunchOptions) -> IdentityKey {
+        let storage: KeyStorage =
+            if let f = o.identityFile { FileKeyStorage(url: URL(fileURLWithPath: f)) }
+            else if o.ephemeral { MemoryKeyStorage() }
+            else { KeychainKeyStorage() }
+        do {
+            return try IdentityStore.loadOrCreate(storage)
+        } catch {
+            // The Keychain refused (locked, or the user said no): a key for
+            // this launch only, so the app still works; the next launch asks again.
+            warn("cannot keep the identity key (\(error)); using a temporary one")
+            return (try? IdentityStore.loadOrCreate(MemoryKeyStorage()))!
+        }
+    }
+
+    static func warn(_ text: String) {
+        FileHandle.standardError.write(Data("mumble-neo: \(text)\n".utf8))
     }
 }

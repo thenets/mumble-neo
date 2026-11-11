@@ -307,11 +307,18 @@ macos-test: macos-libneo ## Native macOS app: swift test on the host (NEO_DEVICE
 	macos/scripts/cache-guard.sh
 	cd macos && swift test
 
-macos-e2e: ## Native macOS app: the end-to-end suite in the test VM (SKIPPED unless MACOS_GATE=1; a placeholder until phase 2)
+# The VM suite (macos/test/e2e-voice.mjs): the app in its test mode against a
+# server run.sh starts and a headless Chromium web client; voice both ways,
+# E2EE, QUIC and relay, a whisper, a server restart; screenshots in
+# .gate/logs/macos-e2e/. Never on a developer's Mac (audio devices, windows).
+macos-e2e: ## Native macOS app: the end-to-end suite in the test VM (SKIPPED unless MACOS_GATE=1; builds the app, and the server if missing)
 	@if [ "$${MACOS_GATE:-}" != 1 ]; then \
 		echo "macos-e2e: SKIPPED: runs only with MACOS_GATE=1 (set in the mumble-neo-mac test VM)"; \
 	else \
-		echo "macos-e2e: no end-to-end suite yet (it arrives with the live engine); nothing to run"; \
+		$(MAKE) --no-print-directory macos && \
+		{ [ -x server/bin/mumble-neo ] || $(MAKE) --no-print-directory server; } && \
+		E2E_TARGET=../../macos/test/e2e-voice.mjs E2E_TIMEOUT=$${E2E_TIMEOUT:-45000} E2E_SETTLE=$${E2E_SETTLE:-20000} \
+			$(if $(MACOS_E2E_PORT),E2E_PORT=$(MACOS_E2E_PORT)) ./web/integration/run.sh; \
 	fi
 
 # --- Android app (android/, docs/android.md) ----------------------------------------

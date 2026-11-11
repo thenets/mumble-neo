@@ -19,6 +19,9 @@
   building and releasing.
 - [The Tauri desktop app](desktop-tauri.md): the same shell in Tauri 2
   (macOS first, in progress): its status, building, test mode.
+- [The native macOS app](macos.md): SwiftUI over libneo (the Go
+  protocol core as a C library, [libneo.md](libneo.md)), in progress:
+  building, data, certificates, architecture, test mode, the VM suite.
 - **[The Android app](android.md)**: sideloading the APK, the server picker,
   certificate pinning, background voice and its notification, what the
   WebView supports (WebTransport, Opus, no screen sharing), building,

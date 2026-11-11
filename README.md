@@ -189,6 +189,23 @@ permissions, where data lives, building and releasing.
 `desktop-tauri/` is the same shell in Tauri (macOS first, a 4 MB app; in
 progress): [docs/desktop-tauri.md](docs/desktop-tauri.md).
 
+## Native macOS app
+
+`macos/` is **Mumble Neo for Mac**, a native SwiftUI client (macOS 15 and
+later) rather than a web view: it speaks the protocol itself through the
+server's Go stack built as a C library (libneo), with its own audio
+pipeline (Opus, echo cancellation, the gate), and talks to web users over
+end-to-end encrypted voice on QUIC or the relay. It is in progress
+(milestone 1: channels, chat, voice, TOFU certificates, reconnects).
+
+```sh
+make macos       # build "macos/build/Mumble Neo.app"
+make macos-test  # unit tests on the host
+```
+
+[docs/macos.md](docs/macos.md) covers building, where data lives,
+certificates, the architecture, its test mode and the VM suite.
+
 ## Android app
 
 `android/` is a native Kotlin app (Android 10 and later): the same design as
@@ -237,6 +254,7 @@ signing and releasing.
 | `make gate` | the whole gate at once: build once, then `go vet` + Go unit tests, vitest, every lab page and every browser suite, `JOBS` (6) at a time; prefixed live output, a log per suite in `.gate/logs/latest/`, a pass/fail + duration table, non-zero on any failure (`SUITES="e2e go theme-ui"` narrows it; `scripts/gate.sh --list`) |
 | `make desktop-test` | the desktop app (Electron, under xvfb) against a real server: smoke test |
 | `make desktop-tauri-test` | the Tauri desktop app: `cargo test`, then its smoke test against a real server (the gate skips it without Rust) |
+| `make macos-test` | the native macOS app's unit tests (Swift, on the host: no Keychain, no devices); `make macos-e2e` is its end-to-end suite, run only in the `mumble-neo-mac` test VM (`MACOS_GATE=1`) |
 | `make android-test` | the Android app's JVM unit tests: certificate pins, addresses and deep links, origin checks, the bridge's arguments, the notification and its reconnect grace (needs `make android-sdk`; the gate skips it without the SDK) |
 | `make audio-lab` / `dialogs-lab` | headless checks of the audio lab page (the voice pipeline looped back over a simulated network) and the dialogs lab page |
 
@@ -287,6 +305,7 @@ web/                          the web client (Vite, React, TypeScript)
   integration/                browser end-to-end suites
 desktop/                      the desktop app (Electron shell around the server's page; electron-builder)
 desktop-tauri/                the same shell in Tauri 2 (Rust, the system web view; macOS first)
+macos/                        the native macOS app (SwiftUI, Swift audio, libneo: server/cmd/libneo)
 design/                       design system and prototypes
 docs/                         deployment, configuration, protocol, CI, the desktop app
 scripts/dev-restart.sh        what make dev runs
