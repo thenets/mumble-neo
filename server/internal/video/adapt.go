@@ -8,12 +8,14 @@ import (
 // adaptation"). Each forwarder keeps:
 //
 //   - a bandwidth estimate: bytes written to the viewer's stream divided by
-//     the time those writes took, counted only for writes made while more
-//     frames were waiting (backlogged) or large enough to measure the path
-//     on their own (a keyframe), in samples of at least Tuning.SampleBytes,
-//     smoothed (half old, half new). A write to a QUIC stream returns once
-//     the data is handed to the connection, which is paced by flow and
-//     congestion control, so this is the rate the viewer takes bytes.
+//     the time those writes took, counted only for writes inside a run of
+//     back-to-back writes once it has gone Tuning.SampleSkip (two least
+//     round trips when longer), in samples of at least Tuning.SampleBytes,
+//     smoothed (half old, half new). Only then is QUIC's congestion window
+//     full and a write paced by the viewer's acknowledgements, so this is
+//     the rate the viewer takes bytes (see estimator). It is measured only
+//     when the link is full; one not measured for Tuning.EstimateMaxAge no
+//     longer holds an up step back.
 //   - the queue delay: how long the oldest frame not yet written (or being
 //     written) has waited.
 //
@@ -24,8 +26,8 @@ import (
 // most every Tuning.DownHold, and not while a switch to a smaller layer
 // waits for its keyframe) and on every queue overflow or failed write.
 // Up steps happen after Tuning.UpStable without a down step, a switch or a
-// queue delay above Tuning.UpQueueDelay, when the estimate (if there is one)
-// is at least Tuning.UpHeadroom times the next rung's need; the first down
+// queue delay above Tuning.UpQueueDelay, when the estimate (if there is a
+// fresh one) is at least Tuning.UpHeadroom times the next rung's need; the first down
 // step within Tuning.UpRetryWindow of an up step doubles that wait (at most
 // Tuning.UpMaxWait), and an up step that held for Tuning.UpRetryWindow, or
 // Tuning.UpMaxWait without a down step, resets it.
@@ -52,9 +54,15 @@ type Tuning struct {
 	// PausedAfter: a client layer without frames for this long while
 	// another sends is paused (3 s).
 	PausedAfter time.Duration
-	// SampleBytes: the least bytes in one bandwidth sample; a single write
-	// this large is a sample even when nothing else waits.
+	// SampleBytes: the least bytes in one bandwidth sample.
 	SampleBytes int
+	// SampleSkip: how long a run of back-to-back writes goes before its
+	// writes count in the estimate (at least two round trips); see
+	// estimator.
+	SampleSkip time.Duration
+	// EstimateMaxAge: an estimate older than this no longer holds an up
+	// step back (10 s): a link that got faster is found by probing.
+	EstimateMaxAge time.Duration
 	// TranscodeLinger: a transcoder without viewers stops after this (30 s).
 	TranscodeLinger time.Duration
 	// TranscodeRestartEvery: the least time between two transcoder starts
@@ -75,6 +83,8 @@ func DefaultTuning() Tuning {
 		UpMaxWait:             60 * time.Second,
 		PausedAfter:           3 * time.Second,
 		SampleBytes:           16 << 10,
+		SampleSkip:            100 * time.Millisecond,
+		EstimateMaxAge:        10 * time.Second,
 		TranscodeLinger:       30 * time.Second,
 		TranscodeRestartEvery: 10 * time.Second,
 	}
@@ -89,13 +99,35 @@ const (
 	TranscodeMinBitrate = 100_000
 	TranscodeMaxBitrate = 400_000
 	// transcodeShare is the part of the slowest viewer's estimate the
-	// transcoder may use.
-	transcodeShare = 0.8
+	// transcoder may use: the rest is room for its keyframes (every 2 s,
+	// on a half-second rate buffer), QUIC's own bytes, which the estimate
+	// does not count, and the estimate's error (a 400 kbit/s link read
+	// 360-490 kbit/s in e2e-screenshare-net). At 0.8 a 400 kbit/s viewer's
+	// transcoder ran at 390 kbit/s: tail drops and freezes of 1.1-1.4 s
+	//.
+	transcodeShare = 0.7
+	// transcodeOver: a running transcoder whose bitrate is more than this
+	// many times what its slowest viewer's estimate allows (so above 7/8 of
+	// that estimate) is restarted lower; a change of more than half either
+	// way restarts it too. Not less: a restart costs a keyframe, and the
+	// estimate moves by 20% between samples.
+	transcodeOver = 1.25
 )
 
 // minSampleTime bounds a sample's duration from below: a write that took
 // no measurable time measures a very fast path, not an infinite one.
 const minSampleTime = 100 * time.Microsecond
+
+// instantBytes: a write of at least this much (two packets) that takes
+// under minSampleTime found the congestion window with room. (QUIC returns
+// at once from a write of up to about a packet even when the window is
+// full: it keeps that much aside for the next packet.)
+const instantBytes = 2400
+
+// risingSample: a sample more than this many times the estimate is rising,
+// and does not make the estimate fresh (estimator). The samples of a link
+// measured at its limit vary by about 20%.
+const risingSample = 1.3
 
 // maxEstimate caps the estimate (bits/s).
 const maxEstimate = 1e10
@@ -139,33 +171,88 @@ func fitTemporal(l *Layer, est, headroom float64, cautious bool) int {
 }
 
 // estimator turns timed writes into a bandwidth estimate (bits/s).
+//
+// A write to a QUIC stream returns once its data is in packets, and the
+// connection sends packets at once while its congestion window has room:
+// a write that fits the window takes no time whatever the link's rate, and
+// so does the start of a backlog (the bottleneck's queue absorbs it). Only
+// once the window is full do writes go at the pace the viewer's
+// acknowledgements come back, which is the link's rate. So the estimator
+// counts a write only inside a run of back-to-back writes (each frame
+// waiting when the write before it ended), and only once that run has been
+// going for skip (Tuning.SampleSkip, or two of the path's least round
+// trips when longer): the time to fill the window and for the first
+// acknowledgements to return.
+// (Counting every write of a backlog, or any write of SampleBytes, the
+// estimate of a 2 Mbit/s viewer read 7-31 Mbit/s,.) A viewer whose
+// link has room never fills its window, so its estimate is not refreshed;
+// at gets old, and up() then probes instead of trusting it. Nor does a
+// sample well above the estimate refresh it: the link carries more than was
+// known, and is not measured at its limit yet (QUIC's window still growing
+// after a slow spell: a viewer back on a 20 Mbit/s link read 2, then 4.4
+// Mbit/s, which held its next up step back 10 s).
 type estimator struct {
 	est      float64
+	at       time.Time // of the last sample that was not rising (zero: none)
 	accBytes int
 	accTime  time.Duration
 	samples  int
+	// The run of back-to-back writes under way: since when (zero: none),
+	// and whether its writes count yet.
+	runStart time.Time
+	counting bool
 }
 
-// add records one write of n bytes that took d; backlogged means more
-// frames were waiting when it started.
-func (e *estimator) add(n int, d time.Duration, backlogged bool, sampleBytes int) {
-	if !backlogged && n < sampleBytes {
-		// Idle and small: the write measured scheduling, not the path.
-		e.accBytes, e.accTime = 0, 0
+// breakRun ends the run of back-to-back writes: the link may have drained
+// meanwhile (the queue went empty), or other writes shared it (an up
+// switch's keyframe), or a write failed.
+func (e *estimator) breakRun() {
+	e.runStart, e.counting = time.Time{}, false
+}
+
+// write records a write of n bytes from start to end, the next of the run
+// under way (a new one when there is none); skip is how long a run goes
+// before its writes count.
+func (e *estimator) write(n int, start, end time.Time, skip time.Duration, sampleBytes int) {
+	if e.runStart.IsZero() {
+		e.runStart, e.counting = start, false
+	}
+	if !e.counting {
+		// From the end of the first write that ends skip into the run on,
+		// the window is full: what is written is what the link carried.
+		e.counting = end.Sub(e.runStart) >= skip
+		return
+	}
+	if n >= instantBytes && end.Sub(start) < minSampleTime {
+		// Several packets taken at once: the window has room after all
+		// (a fast link drained it; the run's start was slow for another
+		// reason). Counted, such writes read a 20 Mbit/s link at 356
+		// Mbit/s. The run starts over.
+		e.runStart, e.counting = end, false
 		return
 	}
 	e.accBytes += n
-	e.accTime += d
+	e.accTime += end.Sub(start)
 	if e.accBytes < sampleBytes {
 		return
 	}
 	rate := float64(e.accBytes) * 8 / max(e.accTime, minSampleTime).Seconds()
 	rate = min(rate, maxEstimate)
+	rising := e.samples > 0 && rate > risingSample*e.est
 	if e.samples == 0 {
 		e.est = rate
 	} else {
 		e.est = (e.est + rate) / 2
 	}
 	e.samples++
+	if !rising {
+		e.at = end
+	}
 	e.accBytes, e.accTime = 0, 0
+}
+
+// fresh reports whether the estimate was measured (by a sample that was not
+// rising) within maxAge of now.
+func (e *estimator) fresh(now time.Time, maxAge time.Duration) bool {
+	return e.samples > 0 && now.Sub(e.at) < maxAge
 }

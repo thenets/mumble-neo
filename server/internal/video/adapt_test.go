@@ -491,7 +491,7 @@ func TestTranscodedLayer(t *testing.T) {
 				t.Fatalf("bitrate %d", tc.bitrate)
 			}
 		}
-		// The last transcoder runs at 0.8 x the viewer's ~200 kbit/s.
+		// The last transcoder runs at 0.7 x the viewer's ~200 kbit/s.
 		if b := made[len(made)-1].bitrate; b < 120_000 || b > 200_000 {
 			t.Fatalf("transcoder bitrate %d for a 200 kbit/s viewer", b)
 		}
@@ -961,4 +961,146 @@ func TestUpSwitchKeepsTheViewerWatching(t *testing.T) {
 			}
 		})
 	})
+}
+
+// TestTranscoderLeavesHeadroom: the transcoded layer runs well below the
+// link of the slowest viewer it serves, with room for keyframes (the
+// transcoder's are every 2 s, on a half-second rate buffer) and QUIC's own
+// bytes, which the estimate does not count; and a transcoder running above
+// that comes down, also when its viewer's estimate fell by less than half
+// (the transcoder started on an older, higher one). in
+// e2e-screenshare-net the transcoder of a 400 kbit/s viewer ran at 400
+// kbit/s, about 100% of the link: ~51 tail drops per 30 s and freezes of
+// 1.1-1.4 s. It ran at 0.8 x the estimate, and was restarted only for a
+// change of more than half.
+func TestTranscoderLeavesHeadroom(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		layers := []Layer{
+			{Config: vp9.Config{Width: 640, Height: 360, TemporalLayers: 1}, Bitrate: 2_000_000},
+			{Config: vp9.Config{Width: 320, Height: 180, TemporalLayers: 1}, Bitrate: 800_000},
+			{Config: vp9.Config{Width: 320, Height: 180, TemporalLayers: 1}, Bitrate: 250_000, Transcoded: true},
+		}
+		ff := &fakeFactory{t: t}
+		v := newFakeSink()
+		win := v.setWindow(20_000_000, 64<<10)
+		w := newSimWorld(t, Options{Transcode: ff.start}, layers, map[model.SessionID]*fakeSink{2: v})
+		defer w.close()
+		w.src.run(20 * time.Second)
+		if st := w.state(t, 2); st.Layer != 0 {
+			t.Fatalf("20 Mbit/s viewer: %+v", st)
+		}
+		const rate = 400_000
+		win.setRate(rate)
+		w.src.run(60 * time.Second)
+		// (Not in the middle of a probe of the layer above.)
+		for range 10 {
+			if w.state(t, 2).Layer == 2 {
+				break
+			}
+			w.src.run(time.Second)
+		}
+		st := w.state(t, 2)
+		if st.Layer != 2 {
+			t.Fatalf("400 kbit/s viewer: %+v, want the transcoded layer", st)
+		}
+		bitrates := func() []int {
+			var out []int
+			for _, tc := range ff.all() {
+				out = append(out, tc.bitrate)
+			}
+			return out
+		}
+		b := bitrates()
+		t.Logf("transcoder bitrates %v, estimate %.0f", b, st.Estimate)
+		if last := b[len(b)-1]; last > rate*3/4 || last < rate/2 {
+			t.Errorf("transcoder at %d bit/s for a %d bit/s viewer (estimate %.0f), want 50-75%% of its link", last, rate, st.Estimate)
+		}
+
+		// The transcoder runs at the 400 kbit/s cap, started on an estimate
+		// from before the viewer's link dropped; then the viewer's link is
+		// measured again at 400 kbit/s.
+		f := w.r.snap.Load().byID[7].fwd[0]
+		setEstimate := func(e float64) {
+			f.mu.Lock()
+			f.est = estimator{est: e, at: time.Now(), samples: 1}
+			f.mu.Unlock()
+		}
+		setEstimate(2_000_000)
+		w.r.snap.Load().byID[7].live.tcRestart()
+		w.src.run(time.Second)
+		if b = bitrates(); b[len(b)-1] != TranscodeMaxBitrate {
+			t.Fatalf("transcoder bitrates %v after a 2 Mbit/s estimate, want a restart at %d", b, TranscodeMaxBitrate)
+		}
+		setEstimate(rate)
+		w.src.run(11 * time.Second)
+		b = bitrates()
+		t.Logf("transcoder bitrates %v", b)
+		if last := b[len(b)-1]; last > rate*3/4 {
+			t.Errorf("transcoder at %d bit/s 11 s after its viewer's estimate came down to %d bit/s, want at most 75%% of it (bitrates %v)", last, rate, b)
+		}
+	})
+}
+
+// TestAdaptEstimateBehindACongestionWindow: a viewer's bandwidth estimate
+// follows its link's rate when, as with QUIC, a write that fits the
+// congestion window returns at once (fakeWindow). writes that fit
+// the window were counted as samples (a keyframe written "in no time", the
+// first frames of a backlog), and the estimate of a 2 Mbit/s viewer read
+// 7-31 Mbit/s, of an 800 kbit/s one 8-13 Mbit/s, so the relay kept probing
+// layers the link could not carry. With recover, the link then goes to
+// 20 Mbit/s, and the viewer must find that out within e2e-screenshare-net's
+// 30 s budget although its estimate is right, and so low: a link with room
+// is not measured, the estimate gets old, and the relay probes. (The 800k
+// viewer, one temporal layer short of the top, recovers in 31 s: its failed
+// probes of that layer doubled the wait to 20 s, the policy's backoff; it
+// took 32 s before this fix.)
+func TestAdaptEstimateBehindACongestionWindow(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		rate    float64
+		win     int
+		layers  []Layer
+		recover bool
+	}{
+		{"2M", 2_000_000, 64 << 10, twoLayers(), true},
+		{"800k", 800_000, 32 << 10, tcLayers(), false},
+		{"600k", 600_000, 24 << 10, tcLayers(), true},
+		{"400k", 400_000, 16 << 10, tcLayers(), true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				v := newFakeSink()
+				win := v.setWindow(c.rate, c.win)
+				w := newSimWorld(t, Options{Transcode: (&fakeFactory{t: t}).start}, c.layers, map[model.SessionID]*fakeSink{2: v})
+				defer w.close()
+				w.src.run(20 * time.Second)
+				lo, hi := 0.0, 0.0
+				for range 40 {
+					w.src.run(time.Second)
+					e := w.state(t, 2).Estimate
+					if lo == 0 || e < lo {
+						lo = e
+					}
+					hi = max(hi, e)
+				}
+				t.Logf("%s viewer: estimate %.0f..%.0f bit/s, %+v", c.name, lo, hi, w.r.Stats())
+				if lo < 0.5*c.rate || hi > 1.5*c.rate {
+					t.Errorf("%s viewer: estimate %.0f..%.0f bit/s over 40 s, want within %.0f..%.0f", c.name, lo, hi, 0.5*c.rate, 1.5*c.rate)
+				}
+				if !c.recover {
+					return
+				}
+				win.setRate(20_000_000)
+				back := time.Now()
+				top := func() bool { st := w.state(t, 2); return st.Layer == 0 && st.MaxTemporal == 2 }
+				for !top() && time.Since(back) < time.Minute {
+					w.src.run(time.Second)
+				}
+				if !top() || time.Since(back) > 30*time.Second {
+					t.Errorf("%s -> 20M: %+v after %s, want the full top layer within 30 s", c.name, w.state(t, 2), time.Since(back))
+				}
+				t.Logf("%s -> 20M: the full top layer after %s", c.name, time.Since(back))
+			})
+		})
+	}
 }

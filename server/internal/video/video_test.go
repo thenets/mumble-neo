@@ -40,6 +40,9 @@ type fakeStream struct {
 	// writes go through it in packet-sized pieces, one stream's piece after
 	// another's, as QUIC interleaves the streams of a connection.
 	link chan struct{}
+	// win, when set, is the viewer's link with a congestion window (see
+	// fakeWindow); it replaces rate and link.
+	win *fakeWindow
 	// frames: when each complete frame was written (virtual time), in order.
 	writes []time.Time
 }
@@ -48,6 +51,53 @@ func newFakeStream(blocked bool, rate *atomic.Uint64) *fakeStream {
 	s := &fakeStream{blocked: blocked, rate: rate, cancel: make(chan struct{})}
 	s.cond = sync.NewCond(&s.mu)
 	return s
+}
+
+// fakeWindow is a viewer's link as QUIC presents it to a writer: a
+// bottleneck of rate bits/s behind a congestion window of win bytes. A
+// write is handed to the connection at once while what is still on its way
+// (written, not yet through the bottleneck) fits the window, and blocks
+// only for the part beyond it: a write that fits returns at once whatever
+// the link's rate, and says nothing about it. All the sink's
+// streams share it.
+type fakeWindow struct {
+	mu   sync.Mutex
+	rate float64
+	win  int
+	free time.Time // when the bottleneck has carried everything written
+}
+
+// setRate changes the bottleneck's rate (bits/s) from now on.
+func (w *fakeWindow) setRate(bps float64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	now := time.Now()
+	if w.free.After(now) {
+		// What is still on its way goes at the new rate.
+		w.free = now.Add(time.Duration(float64(w.free.Sub(now)) * w.rate / bps))
+	}
+	w.rate = bps
+}
+
+// write takes n bytes of s; false when s was reset while it blocked.
+func (w *fakeWindow) write(s *fakeStream, n int) bool {
+	w.mu.Lock()
+	now := time.Now()
+	per := func(b int) time.Duration { return time.Duration(float64(b) * 8 / w.rate * float64(time.Second)) }
+	w.free = later(w.free, now).Add(per(n))
+	done := w.free.Add(-per(w.win))
+	w.mu.Unlock()
+	if !done.After(now) {
+		return true
+	}
+	return s.sleepOrCancel(done.Sub(now))
+}
+
+func later(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
 }
 
 // fakePacket is the piece a shared link carries at a time.
@@ -75,7 +125,11 @@ func (s *fakeStream) Write(p []byte) (int, error) {
 		return 0, errCancelled
 	}
 	s.mu.Unlock()
-	if s.rate != nil {
+	if s.win != nil {
+		if !s.win.write(s, len(p)) {
+			return 0, errCancelled
+		}
+	} else if s.rate != nil {
 		if r := math.Float64frombits(s.rate.Load()); r > 0 {
 			per := func(n int) time.Duration { return time.Duration(float64(n) * 8 / r * float64(time.Second)) }
 			if s.link == nil {
@@ -182,6 +236,16 @@ type fakeSink struct {
 	opened  chan struct{}
 	shared  bool // the streams share one link (fakeStream.link)
 	link    chan struct{}
+	win     *fakeWindow // the streams share one windowed link (setWindow)
+}
+
+// setWindow puts the sink's streams behind one link of rate bits/s with a
+// congestion window of win bytes (fakeWindow).
+func (k *fakeSink) setWindow(rate float64, win int) *fakeWindow {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.win = &fakeWindow{rate: rate, win: win}
+	return k.win
 }
 
 func newFakeSink() *fakeSink {
@@ -210,6 +274,7 @@ func (k *fakeSink) MaxDatagramSize() int { return k.maxDg }
 func (k *fakeSink) OpenVideoStream() (transport.SendStream, error) {
 	k.mu.Lock()
 	s := newFakeStream(k.block, &k.rate)
+	s.win = k.win
 	if k.shared {
 		if k.link == nil {
 			k.link = make(chan struct{}, 1)
@@ -685,26 +750,71 @@ func TestVideoBucketFitsLargestFrame(t *testing.T) {
 
 func TestEstimator(t *testing.T) {
 	var e estimator
-	// Small idle writes measure nothing.
-	for range 100 {
-		e.add(500, time.Millisecond, false, 16<<10)
+	const skip, sample = 100 * time.Millisecond, 16 << 10
+	t0 := time.Now()
+	at := t0
+	// writes: n writes of b bytes back to back, d each.
+	writes := func(n, b int, d time.Duration) {
+		for range n {
+			e.write(b, at, at.Add(d), skip, sample)
+			at = at.Add(d)
+		}
+	}
+	// Writes separated by waits (the queue went empty) measure nothing,
+	// however large: they fit the congestion window.
+	for range 50 {
+		writes(1, 64<<10, 0)
+		e.breakRun()
+		at = at.Add(time.Second)
 	}
 	if e.est != 0 {
-		t.Fatalf("idle writes gave %v", e.est)
+		t.Fatalf("separate writes gave %v", e.est)
 	}
-	// Backlogged writes at 2 Mbit/s: 2500 bytes per 10 ms.
-	for range 20 {
-		e.add(2500, 10*time.Millisecond, true, 16<<10)
+	// The start of a run (the window filling) does not count either...
+	writes(9, 20<<10, time.Millisecond)
+	if e.est != 0 {
+		t.Fatalf("a run of 9 ms gave %v", e.est)
 	}
+	// ...the writes once it went skip do: 2 Mbit/s, 2500 bytes per 10 ms.
+	writes(10, 2500, 10*time.Millisecond)
+	if e.est != 0 {
+		t.Fatalf("estimate %v before skip", e.est)
+	}
+	writes(20, 2500, 10*time.Millisecond)
 	if e.est < 1.9e6 || e.est > 2.1e6 {
 		t.Fatalf("estimate %v, want ~2e6", e.est)
 	}
-	// A large write measures on its own (after an idle one ended the busy
-	// period).
-	e.add(100, time.Millisecond, false, 16<<10)
-	e.add(64<<10, 0, false, 16<<10)
-	if e.est < 1e9 {
-		t.Fatalf("instant large write: %v", e.est)
+	if !e.fresh(at, 10*time.Second) || e.fresh(at.Add(10*time.Second), 10*time.Second) {
+		t.Fatal("freshness")
+	}
+	// A sample well above the estimate moves it, but does not make it fresh:
+	// the link was not measured at its limit.
+	e.at, e.accBytes, e.accTime = t0, 0, 0
+	writes(4, 5000, 10*time.Millisecond) // one sample, 4 Mbit/s
+	if e.est < 2.9e6 || e.est > 3.1e6 || e.fresh(at, 10*time.Second) {
+		t.Fatalf("rising sample: estimate %v, fresh %v", e.est, e.fresh(at, 10*time.Second))
+	}
+	// One like the estimate does.
+	writes(20, 3750, 10*time.Millisecond) // 3 Mbit/s
+	if !e.fresh(at, 10*time.Second) {
+		t.Fatal("a sample at the estimate did not make it fresh")
+	}
+	// Several packets taken at once in a counting run: the window had room
+	// after all, and the run starts over.
+	if !e.counting {
+		t.Fatal("not counting in a long run")
+	}
+	writes(1, 3000, 0)
+	writes(5, 2500, 10*time.Millisecond)
+	if e.counting {
+		t.Fatal("an instant 3000-byte write did not restart the run")
+	}
+	// A broken run starts over.
+	e.breakRun()
+	before := e.est
+	writes(5, 50<<10, 0)
+	if e.est != before {
+		t.Fatalf("estimate %v after a new run's first writes", e.est)
 	}
 }
 

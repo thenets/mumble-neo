@@ -777,9 +777,12 @@ starts with a keyframe of that layer's size.
 
 The server keeps, for each viewer of a share, the layer it sends and the
 highest temporal layer it forwards, and an estimate of the viewer's
-bandwidth: the rate at which the viewer's stream takes bytes while frames
-are waiting for it, and how long the oldest queued frame has waited
-(*queue delay*). A viewer's first stream starts at the largest layer whose
+bandwidth: the rate at which the viewer's streams take bytes while frames
+are waiting for it, measured only once such a backlog has lasted a couple
+of round trips (before that, the writes fill QUIC's congestion window at
+once and say nothing about the link), and how long the oldest queued frame
+has waited (*queue delay*). A link with room is not measured, so an
+estimate older than ~10 s no longer holds an up step back. A viewer's first stream starts at the largest layer whose
 bitrate fits the estimate (the smallest client layer before one exists).
 
 - **Down**, as soon as the queue delay passes ~400 ms or a keyframe does not
@@ -790,8 +793,8 @@ bitrate fits the estimate (the smallest client layer before one exists).
   one. While such a switch waits for its keyframe there is no further step
   (the queue of the larger layer keeps the delay high meanwhile), unless
   the queue overflows.
-- **Up**, after ~5 s with a short queue and an estimate at least 1.3 times
-  what the next step needs: forward one more temporal layer, or switch to
+- **Up**, after ~5 s with a short queue and an estimate (when fresh) at
+  least 1.3 times what the next step needs: forward one more temporal layer, or switch to
   the next larger layer at its next keyframe (asked for). A step that went
   down again within 10 s waits twice as long before it is tried again (at
   most 60 s); further steps down meanwhile are the link getting worse and
@@ -824,8 +827,10 @@ temporal layer, a keyframe every 2 s. The server starts its transcoder, an
 `ffmpeg` child process fed the source layer's frames as they are relayed,
 when a viewer is switched onto the layer, and stops it 30 s after the last
 viewer left it. Its bitrate is the slowest of its viewers' estimates times
-0.8, between 100 and 400 kbit/s; when that changes by more than half, at most
-every 10 s, the transcoder is restarted at the new rate (the restart's
+0.7 (room for its keyframes and QUIC's own bytes), between 100 and 400
+kbit/s; when that changes by more than half, or the running rate is more than
+1.25 times it, at most every 10 s, the transcoder is restarted at the new
+rate (the restart's
 keyframe opens a new stream). Its output is validated like client video
 (against the layer's size) before it is relayed. At most
 `-video-transcode-max` transcoders run at once in the whole server; past

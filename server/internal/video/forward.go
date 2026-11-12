@@ -272,6 +272,9 @@ func (f *forwarder) startPend(it item) {
 	f.abortPend(wire.VideoResetSuperseded)
 	p := &pending{layer: it.layer, gop: it.gop, key: it, bytes: len(it.frame.Data)}
 	f.pend = p
+	// Its keyframe shares the link with run's writes: they measure only a
+	// part of it until the switch is made or abandoned.
+	f.est.breakRun()
 	go f.writePend(p)
 }
 
@@ -328,7 +331,6 @@ func (f *forwarder) writePend(p *pending) {
 	k := &p.key.frame
 	fh := wire.AppendVideoFrameHeader(nil, len(k.Data), k.Flags(), k.TS)
 	_ = s.SetWriteDeadline(time.Now().Add(writeTimeout))
-	start := time.Now()
 	_, err = s.Write(wire.AppendVideoDownHeader(nil, h))
 	if err == nil {
 		_, err = s.Write(fh)
@@ -336,7 +338,6 @@ func (f *forwarder) writePend(p *pending) {
 	if err == nil {
 		_, err = s.Write(k.Data)
 	}
-	d := time.Since(start)
 	f.mu.Lock()
 	if f.pend != p {
 		// Abandoned meanwhile (abortPend reset the stream).
@@ -349,7 +350,8 @@ func (f *forwarder) writePend(p *pending) {
 		f.mu.Unlock()
 		return
 	}
-	f.est.add(len(fh)+len(k.Data), d, false, f.tun.SampleBytes)
+	// Not a bandwidth sample: written alongside run's writes, from a
+	// window that was not full (see estimator).
 	f.commitPend(p, time.Now())
 	f.mu.Unlock()
 	f.signal()
@@ -588,8 +590,9 @@ func (f *forwarder) purgeAbove() {
 
 // up steps one rung up after a calm period: forward one more temporal
 // layer, or target the next larger layer (asking for its keyframe) unless
-// it is paused; with an estimate, only when it is Tuning.UpHeadroom times
-// the next rung's need. Callers hold f.mu.
+// it is paused; with an estimate measured within Tuning.EstimateMaxAge,
+// only when it is Tuning.UpHeadroom times the next rung's need. Callers
+// hold f.mu.
 func (f *forwarder) up(now time.Time, active uint8) act {
 	if f.dropping || f.layer < 0 || f.target != f.layer {
 		return act{}
@@ -616,6 +619,12 @@ func (f *forwarder) up(now time.Time, active uint8) act {
 	var a act
 	l := &f.sh.layers[f.layer]
 	est := f.est.est
+	if !f.est.fresh(now, f.tun.EstimateMaxAge) {
+		// Not measured lately: the link has had room (a full one refreshes
+		// the estimate, see estimator), maybe more than when it was
+		// measured. Only a probe tells.
+		est = 0
+	}
 	if f.maxT < topTemporal(l) {
 		if est > 0 && need(l, f.maxT+1)*f.tun.UpHeadroom > est {
 			return a
@@ -722,11 +731,14 @@ func (f *forwarder) stop() {
 }
 
 // next waits for the next item; false once stopped. For a frame it marks
-// the forwarder writing (queue delay counts from its enqueue time) and
-// reports whether more frames wait behind it.
-func (f *forwarder) next() (it item, backlogged, ok bool) {
+// the forwarder writing (queue delay counts from its enqueue time). Waiting
+// for one ends the estimator's run of back-to-back writes.
+func (f *forwarder) next() (it item, ok bool) {
 	f.mu.Lock()
 	for (len(f.q) == 0 || len(f.retire) > 0) && !f.stopped {
+		if len(f.q) == 0 {
+			f.est.breakRun()
+		}
 		if len(f.retire) > 0 {
 			// Streams an up switch ended: FIN them here, where no write
 			// to them can be under way.
@@ -748,7 +760,7 @@ func (f *forwarder) next() (it item, backlogged, ok bool) {
 	}
 	if f.stopped {
 		f.mu.Unlock()
-		return item{}, false, false
+		return item{}, false
 	}
 	it = f.q[0]
 	f.q[0] = item{}
@@ -756,21 +768,15 @@ func (f *forwarder) next() (it item, backlogged, ok bool) {
 	f.bytes -= len(it.frame.Data)
 	if !it.end {
 		f.writing, f.writingEnq = true, it.enq
-		for _, q := range f.q {
-			if !q.end {
-				backlogged = true
-				break
-			}
-		}
 	}
 	f.mu.Unlock()
-	return it, backlogged, true
+	return it, true
 }
 
 func (f *forwarder) run() {
 	hdr := make([]byte, 0, wire.VideoFrameHeaderMax)
 	for {
-		it, backlogged, ok := f.next()
+		it, ok := f.next()
 		if !ok {
 			return
 		}
@@ -790,7 +796,7 @@ func (f *forwarder) run() {
 		}
 		if it.frame.Keyframe && (!f.hasCur || it.layer != f.curLayer || it.gop != f.curGOP) {
 			if !f.open(it.layer, it.gop) {
-				f.doneWriting(0, 0, false)
+				f.doneWriting(0, time.Time{})
 				continue
 			}
 		}
@@ -798,7 +804,7 @@ func (f *forwarder) run() {
 		s := f.cur
 		if s == nil || f.dead || it.layer != f.curLayer || it.gop != f.curGOP {
 			f.mu.Unlock()
-			f.doneWriting(0, 0, false)
+			f.doneWriting(0, time.Time{})
 			continue
 		}
 		f.mu.Unlock()
@@ -809,18 +815,35 @@ func (f *forwarder) run() {
 		if ok {
 			n = len(hdr) + len(it.frame.Data)
 		}
-		f.doneWriting(n, time.Since(start), backlogged)
+		f.doneWriting(n, start)
 	}
 }
 
-// doneWriting ends a frame's write: n bytes in d (0: nothing measured).
-func (f *forwarder) doneWriting(n int, d time.Duration, backlogged bool) {
+// doneWriting ends a frame's write: n bytes since start (0: none written,
+// which ends the estimator's run).
+func (f *forwarder) doneWriting(n int, start time.Time) {
+	end := time.Now()
+	skip := f.sampleSkip()
 	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.writing = false
-	if n > 0 {
-		f.est.add(n, d, backlogged, f.tun.SampleBytes)
+	if n == 0 || f.pend != nil {
+		f.est.breakRun()
+		return
 	}
-	f.mu.Unlock()
+	f.est.write(n, start, end, skip, f.tun.SampleBytes)
+}
+
+// sampleSkip is how long a run of back-to-back writes goes before its
+// writes count in the estimate: Tuning.SampleSkip, or two of the viewer's
+// round trips when that is longer (the sink's RTT, its least one when the
+// transport can tell).
+func (f *forwarder) sampleSkip() time.Duration {
+	skip := f.tun.SampleSkip
+	if r, ok := f.sink.(interface{ RTT() time.Duration }); ok {
+		skip = max(skip, 2*r.RTT())
+	}
+	return skip
 }
 
 // lost handles a viewer stream that could not be opened or written (a
