@@ -705,7 +705,10 @@ server's bucket (95% of the rate, 75% of the burst) and skips a frame the
 bucket cannot afford before encoding it, the small layer first served; a
 keyframe waits (the GOP carrying on with inter frames) until the bucket can
 afford it, after 2 s with inter frames only from what the bucket holds beyond
-the keyframe, so it fills (until it is full), and each layer's configured bitrate is scaled by how far its
+the keyframe, so it fills (until it is full); for a keyframe the server asked
+for that fits the bucket, the inter frames leave it a growing part of the
+bucket at once (the whole keyframe after 1.5 s), thinning out rather than
+stopping. Each layer's configured bitrate is scaled by how far its
 output overshoots. Under uplink congestion, or when the bucket lets through
 under a third of the top layer's frames, the controller lowers the top layer
 first, and at its floor pauses it altogether (it ends that layer's stream
@@ -802,7 +805,15 @@ bitrate fits the estimate (the smallest client layer before one exists).
 
 A switch keeps the current stream going until the target layer's keyframe
 is relayed to the viewer; that stream then ends (FIN, or `0x11` when frames
-of it were still queued) and the new one opens.
+of it were still queued, or, switching down, while one of its frames is
+still being written) and the new one opens. Switching **up**, the larger
+layer's keyframe goes out on its new stream *alongside* the current one,
+whose frames keep coming, and the switch happens once that keyframe is
+written (make before break; a viewer can receive both streams at once and
+changes over at the new keyframe, as always). Its wait counts in the queue
+delay, so a link that does not carry it within ~400 ms steps down, which
+abandons the switch: that stream is reset with `0x11` and the viewer never
+stopped seeing the smaller layer.
 
 ### Transcoded layer
 

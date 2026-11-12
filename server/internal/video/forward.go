@@ -80,6 +80,12 @@ type forwarder struct {
 	hasCur   bool
 	dead     bool
 
+	// pend is an up switch under way (make before break, see pending);
+	// retire holds streams a switch ended, for run to FIN (it may still be
+	// writing on them).
+	pend   *pending
+	retire []transport.SendStream
+
 	// Adaptation.
 	est        estimator
 	writing    bool
@@ -94,6 +100,25 @@ type forwarder struct {
 	// layer is it); tcRetry: refused a transcoder, do not ask before.
 	tcHeld  bool
 	tcRetry time.Time
+}
+
+// pending is an up switch under way, make before break: the larger layer's
+// keyframe goes out on a stream of its own (writePend) while the viewer
+// goes on watching the current layer on its stream, and the switch happens
+// once that keyframe is written (commitPend). Until then the frames of its
+// GOP that follow wait in q. The keyframe's wait counts in the queue delay,
+// so a link that does not carry it within Tuning.DownDelay steps down,
+// which abandons the switch (abortPend): the viewer never stopped seeing
+// the smaller layer. (Switching at once, the viewer saw nothing until the
+// whole keyframe had arrived: 3 s for a high-quality 1080p keyframe on a
+// 2 Mbit/s link,.)
+type pending struct {
+	layer int
+	gop   uint32
+	key   item
+	q     []item
+	bytes int                  // of key and q (counted in forwarder.bytes)
+	s     transport.SendStream // its stream, once open
 }
 
 func newForwarder(sh *share, viewer model.SessionID, sink Sink, limit int) *forwarder {
@@ -136,6 +161,11 @@ func (f *forwarder) push(it item, active uint8) act {
 		return act{}
 	}
 	if it.end {
+		if p := f.pend; p != nil && it.layer == p.layer && it.gop == p.gop {
+			p.q = append(p.q, it)
+			f.mu.Unlock()
+			return act{}
+		}
 		if f.inOK && it.layer == f.layer && it.gop == f.inGOP {
 			f.inOK = false
 			f.q = append(f.q, it)
@@ -148,19 +178,41 @@ func (f *forwarder) push(it item, active uint8) act {
 	}
 	now := it.enq
 	fr := &it.frame
-	queued := false
+	queued, pended, again := false, false, false
 	var a act
 	switch {
+	case fr.Keyframe && f.upKey(it.layer):
+		// Not while run is opening the current layer's next stream (or has
+		// its keyframe queued): its gop would be newer than the switch's,
+		// and the viewer refuses a stream older than one it has. The next
+		// keyframe will do.
+		pended = !f.opening()
+		again = !pended
 	case fr.Keyframe && f.acceptKey(it.layer):
+		if f.pend != nil && it.layer == f.layer {
+			// The current layer starts a new GOP, on a newer stream than the
+			// switch's: the viewer would refuse the switch's. It starts over
+			// at the target's next keyframe.
+			f.abortPend(wire.VideoResetSuperseded)
+			again = true
+		}
 		f.startGOP(it, now)
 		queued = true
 	case fr.Keyframe:
+	case f.pend != nil && it.layer == f.pend.layer && it.gop == f.pend.gop && int(fr.Temporal) <= f.targetT:
+		pended = true
 	case f.inOK && !f.dropping && it.layer == f.layer && it.gop == f.inGOP && int(fr.Temporal) <= f.maxT:
 		queued = true
 	}
-	if queued {
+	if pended && fr.Keyframe && f.bytes+len(fr.Data) > f.limit {
+		// No room for the switch's keyframe beside what the current layer
+		// has queued: that queue is the congestion to see to first.
+		pended = false
+	}
+	if queued || pended {
 		n := len(fr.Data)
-		if f.bytes+n > f.limit && len(f.q) > 0 {
+		waiting := len(f.q) > 0 || (pended && !fr.Keyframe)
+		if f.bytes+n > f.limit && waiting {
 			f.overflow()
 			a = f.down(now, true)
 			a.keyframes |= f.keyBit(f.target)
@@ -168,16 +220,172 @@ func (f *forwarder) push(it item, active uint8) act {
 			f.mu.Unlock()
 			return a
 		}
-		f.q = append(f.q, it)
+		switch {
+		case queued:
+			f.q = append(f.q, it)
+		case fr.Keyframe:
+			f.startPend(it)
+		default:
+			f.pend.q = append(f.pend.q, it)
+			f.pend.bytes += n
+		}
 		f.bytes += n
 	}
 	a = f.adapt(now, active)
+	f.syncPend()
+	if again && f.target < f.layer {
+		a.keyframes |= f.keyBit(f.target)
+	}
 	f.holdTC(&a)
 	f.mu.Unlock()
 	if queued {
 		f.signal()
 	}
 	return a
+}
+
+// opening reports whether run is opening the next stream of the current
+// layer, or will once it reaches a keyframe queued for it. Callers hold
+// f.mu.
+func (f *forwarder) opening() bool {
+	if f.hasCur && f.cur == nil && !f.dead {
+		return true
+	}
+	for _, q := range f.q {
+		if !q.end && q.frame.Keyframe {
+			return true
+		}
+	}
+	return false
+}
+
+// upKey reports whether a keyframe of layer starts a make-before-break up
+// switch (pending): it is the target, larger than the layer the viewer is
+// watching, and that layer's GOP is flowing.
+func (f *forwarder) upKey(layer int) bool {
+	return layer == f.target && f.layer >= 0 && layer < f.layer && f.inOK && !f.dropping
+}
+
+// startPend starts an up switch with it, the target's keyframe (its bytes
+// are counted by the caller), replacing one under way. Callers hold f.mu.
+func (f *forwarder) startPend(it item) {
+	f.abortPend(wire.VideoResetSuperseded)
+	p := &pending{layer: it.layer, gop: it.gop, key: it, bytes: len(it.frame.Data)}
+	f.pend = p
+	go f.writePend(p)
+}
+
+// abortPend abandons the up switch under way, if any: its stream is reset
+// with code (interrupting the keyframe's write) and the viewer stays on
+// its layer. Callers hold f.mu.
+func (f *forwarder) abortPend(code uint32) {
+	p := f.pend
+	if p == nil {
+		return
+	}
+	f.pend = nil
+	f.bytes -= p.bytes
+	if p.s != nil {
+		p.s.CancelWrite(transport.StreamErrorCode(code))
+		if code == wire.VideoResetSuperseded {
+			f.sh.r.stats.superseded.Add(1)
+		}
+	}
+}
+
+// syncPend abandons the up switch under way when the viewer no longer
+// targets its layer (a down step, a paused layer) or drops frames until a
+// keyframe. Callers hold f.mu.
+func (f *forwarder) syncPend() {
+	if f.pend != nil && (f.pend.layer != f.target || f.dropping || f.stopped) {
+		f.abortPend(wire.VideoResetSuperseded)
+	}
+}
+
+// writePend writes the keyframe of the up switch p on a stream of its own,
+// alongside the viewer's current stream, then makes the switch.
+func (f *forwarder) writePend(p *pending) {
+	s, err := f.sink.OpenVideoStream()
+	f.mu.Lock()
+	if f.pend != p || f.stopped || err != nil {
+		if err == nil {
+			code := wire.VideoResetSuperseded
+			if f.stopped {
+				code = wire.VideoResetEnded
+			}
+			s.CancelWrite(transport.StreamErrorCode(code))
+		} else if f.pend == p {
+			// The viewer cannot take a new stream: stay where it is.
+			f.abortPend(0)
+			f.target, f.targetT = f.layer, f.maxT
+		}
+		f.mu.Unlock()
+		return
+	}
+	p.s = s
+	f.mu.Unlock()
+	h := wire.VideoHeader{Sender: uint32(f.sh.sender), ShareID: f.sh.id, Layer: uint8(p.layer), GOP: f.sh.nextDownGOP(f.viewer)}
+	k := &p.key.frame
+	fh := wire.AppendVideoFrameHeader(nil, len(k.Data), k.Flags(), k.TS)
+	_ = s.SetWriteDeadline(time.Now().Add(writeTimeout))
+	start := time.Now()
+	_, err = s.Write(wire.AppendVideoDownHeader(nil, h))
+	if err == nil {
+		_, err = s.Write(fh)
+	}
+	if err == nil {
+		_, err = s.Write(k.Data)
+	}
+	d := time.Since(start)
+	f.mu.Lock()
+	if f.pend != p {
+		// Abandoned meanwhile (abortPend reset the stream).
+		f.mu.Unlock()
+		return
+	}
+	if err != nil {
+		f.abortPend(wire.VideoResetCongestion)
+		f.target, f.targetT = f.layer, f.maxT
+		f.mu.Unlock()
+		return
+	}
+	f.est.add(len(fh)+len(k.Data), d, false, f.tun.SampleBytes)
+	f.commitPend(p, time.Now())
+	f.mu.Unlock()
+	f.signal()
+}
+
+// commitPend makes the switch of p, whose keyframe is written: its stream
+// becomes the viewer's current one, the frames that followed the keyframe
+// are queued on it, and the stream of the layer left behind is done (what
+// is queued of it dropped; run FINs it). Callers hold f.mu.
+func (f *forwarder) commitPend(p *pending, now time.Time) {
+	f.pend = nil
+	for _, q := range f.q {
+		f.bytes -= len(q.frame.Data)
+	}
+	clear(f.q)
+	f.q = f.q[:0]
+	if f.cur != nil && !f.dead {
+		f.retire = append(f.retire, f.cur)
+	}
+	f.cur, f.curLayer, f.curGOP, f.hasCur, f.dead = p.s, p.layer, p.gop, true, false
+	f.bytes -= len(p.key.frame.Data)
+	if p.layer != f.layer {
+		f.sh.r.stats.switches.Add(1)
+		f.lastSwitch = now
+	}
+	f.layer, f.inGOP, f.inOK, f.dropping = p.layer, p.gop, true, false
+	f.maxT = min(f.targetT, topTemporal(&f.sh.layers[f.layer]))
+	if f.target == f.layer {
+		f.targetT = f.maxT
+	}
+	for _, q := range p.q {
+		if q.end {
+			f.inOK = false
+		}
+	}
+	f.q = append(f.q, p.q...)
 }
 
 // acceptKey reports whether a keyframe of layer starts the viewer's next
@@ -206,6 +414,12 @@ func (f *forwarder) startGOP(it item, now time.Time) {
 	}
 	clear(f.q[len(kept):])
 	f.q = kept
+	// Switching down, a frame of the larger layer still being written (a
+	// keyframe takes seconds on a link that cannot carry that layer) would
+	// hold the smaller layer's keyframe back: it goes too.
+	if f.writing && it.layer > f.layer && f.layer >= 0 {
+		behind = true
+	}
 	if behind && f.hasCur && !f.dead {
 		f.resetCur(wire.VideoResetSuperseded)
 		f.sh.r.stats.superseded.Add(1)
@@ -227,6 +441,7 @@ func (f *forwarder) startGOP(it item, now time.Time) {
 // overflow drops everything queued and the current stream (0x12); frames
 // are discarded until a keyframe of the target. Callers hold f.mu.
 func (f *forwarder) overflow() {
+	f.abortPend(wire.VideoResetCongestion)
 	clear(f.q)
 	f.q, f.bytes = f.q[:0], 0
 	if f.hasCur && !f.dead {
@@ -250,6 +465,10 @@ func (f *forwarder) queueDelay(now time.Time) time.Duration {
 			}
 			break
 		}
+	}
+	if f.pend != nil && (oldest.IsZero() || f.pend.key.enq.Before(oldest)) {
+		// An up switch's keyframe still on its way waits too.
+		oldest = f.pend.key.enq
 	}
 	if oldest.IsZero() {
 		return 0
@@ -309,10 +528,11 @@ func (f *forwarder) down(now time.Time, forced bool) act {
 		return act{}
 	}
 	var a act
-	stepped := true
+	stepped, unmade := true, false
 	switch {
 	case f.layer >= 0 && f.target < f.layer:
 		f.target, f.targetT = f.layer, f.maxT
+		unmade = true
 	case f.target == f.layer && f.maxT > 0:
 		f.maxT--
 		f.targetT = f.maxT
@@ -335,8 +555,18 @@ func (f *forwarder) down(now time.Time, forced bool) act {
 	// worse, not the probe failing again (counting them took the wait from
 	// 20 s to 40 s for a viewer whose link went 2M -> 600k right after a
 	// probe, and it stayed on 640x360 for 24 s after the link came back).
+	// A probe abandoned before the switch was made (its keyframe did not
+	// get through in time, make before break) cost the viewer nothing: it
+	// doubles the wait only up to twice the calm period. (Doubling on to
+	// 20 s, a probe that failed just before the link came back held the
+	// 600k -> 20M recovery of e2e-screenshare-net 20 s + the 10 s of the
+	// next rung, past its 30 s budget,.)
 	if !f.lastUp.IsZero() && now.Sub(f.lastUp) < f.tun.UpRetryWindow && f.lastDown.Before(f.lastUp) {
-		f.upWait = min(2*f.upWait, f.tun.UpMaxWait)
+		if unmade {
+			f.upWait = max(f.upWait, min(2*f.upWait, 2*f.tun.UpStable))
+		} else {
+			f.upWait = min(2*f.upWait, f.tun.UpMaxWait)
+		}
 	}
 	f.lastDown = now
 	return a
@@ -442,6 +672,7 @@ func (f *forwarder) tcDenied(now time.Time) bool {
 			f.purgeAbove()
 		}
 	}
+	f.syncPend()
 	f.tcHeld = f.layer == tc && !f.stopped
 	return f.tcHeld
 }
@@ -475,6 +706,11 @@ func (f *forwarder) stop() {
 		return
 	}
 	f.stopped = true
+	f.abortPend(wire.VideoResetEnded)
+	for _, s := range f.retire {
+		s.CancelWrite(transport.StreamErrorCode(wire.VideoResetEnded))
+	}
+	f.retire = nil
 	clear(f.q)
 	f.q, f.bytes = nil, 0
 	f.resetCur(wire.VideoResetEnded)
@@ -490,7 +726,19 @@ func (f *forwarder) stop() {
 // reports whether more frames wait behind it.
 func (f *forwarder) next() (it item, backlogged, ok bool) {
 	f.mu.Lock()
-	for len(f.q) == 0 && !f.stopped {
+	for (len(f.q) == 0 || len(f.retire) > 0) && !f.stopped {
+		if len(f.retire) > 0 {
+			// Streams an up switch ended: FIN them here, where no write
+			// to them can be under way.
+			old := f.retire
+			f.retire = nil
+			f.mu.Unlock()
+			for _, s := range old {
+				_ = s.Close()
+			}
+			f.mu.Lock()
+			continue
+		}
 		f.mu.Unlock()
 		select {
 		case <-f.wake:
@@ -581,6 +829,7 @@ func (f *forwarder) doneWriting(n int, d time.Duration, backlogged bool) {
 // for. Callers hold f.mu; the returned act is applied after unlocking.
 func (f *forwarder) lost() act {
 	f.dropping, f.inOK = true, false
+	f.abortPend(wire.VideoResetCongestion)
 	clear(f.q)
 	f.q, f.bytes = f.q[:0], 0
 	f.sh.r.stats.congested.Add(1)

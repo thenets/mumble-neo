@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -35,12 +36,33 @@ type fakeStream struct {
 	reset   uint32         // 0 = not reset
 	fin     bool
 	cancel  chan struct{}
+	// link, when set, is the viewer's one link that all its streams share:
+	// writes go through it in packet-sized pieces, one stream's piece after
+	// another's, as QUIC interleaves the streams of a connection.
+	link chan struct{}
+	// frames: when each complete frame was written (virtual time), in order.
+	writes []time.Time
 }
 
 func newFakeStream(blocked bool, rate *atomic.Uint64) *fakeStream {
 	s := &fakeStream{blocked: blocked, rate: rate, cancel: make(chan struct{})}
 	s.cond = sync.NewCond(&s.mu)
 	return s
+}
+
+// fakePacket is the piece a shared link carries at a time.
+const fakePacket = 1200
+
+// sleepOrCancel waits d; false when the stream was reset meanwhile.
+func (s *fakeStream) sleepOrCancel(d time.Duration) bool {
+	t := time.NewTimer(d)
+	select {
+	case <-t.C:
+		return true
+	case <-s.cancel:
+		t.Stop()
+		return false
+	}
 }
 
 func (s *fakeStream) Write(p []byte) (int, error) {
@@ -55,12 +77,21 @@ func (s *fakeStream) Write(p []byte) (int, error) {
 	s.mu.Unlock()
 	if s.rate != nil {
 		if r := math.Float64frombits(s.rate.Load()); r > 0 {
-			t := time.NewTimer(time.Duration(float64(len(p)) * 8 / r * float64(time.Second)))
-			select {
-			case <-t.C:
-			case <-s.cancel:
-				t.Stop()
-				return 0, errCancelled
+			per := func(n int) time.Duration { return time.Duration(float64(n) * 8 / r * float64(time.Second)) }
+			if s.link == nil {
+				if !s.sleepOrCancel(per(len(p))) {
+					return 0, errCancelled
+				}
+			} else {
+				for off := 0; off < len(p); off += fakePacket {
+					s.link <- struct{}{} // a channel, not a mutex: durably blocking in a synctest bubble
+					ok := s.sleepOrCancel(per(min(fakePacket, len(p)-off)))
+					<-s.link
+					if !ok {
+						return 0, errCancelled
+					}
+					runtime.Gosched() // the other streams' pieces go next
+				}
 			}
 		}
 	}
@@ -69,7 +100,22 @@ func (s *fakeStream) Write(p []byte) (int, error) {
 	if s.reset != 0 {
 		return 0, errCancelled
 	}
-	return s.buf.Write(p)
+	n, err := s.buf.Write(p)
+	s.writes = append(s.writes, time.Now())
+	return n, err
+}
+
+// frameTimes is when each complete frame (header write and data write) of
+// the stream was written: the second write of each pair after the stream
+// header's.
+func (s *fakeStream) frameTimes() []time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []time.Time
+	for i := 2; i < len(s.writes); i += 2 {
+		out = append(out, s.writes[i])
+	}
+	return out
 }
 
 func (s *fakeStream) Close() error {
@@ -134,6 +180,8 @@ type fakeSink struct {
 	fb      [][]byte
 	maxDg   int
 	opened  chan struct{}
+	shared  bool // the streams share one link (fakeStream.link)
+	link    chan struct{}
 }
 
 func newFakeSink() *fakeSink {
@@ -162,6 +210,12 @@ func (k *fakeSink) MaxDatagramSize() int { return k.maxDg }
 func (k *fakeSink) OpenVideoStream() (transport.SendStream, error) {
 	k.mu.Lock()
 	s := newFakeStream(k.block, &k.rate)
+	if k.shared {
+		if k.link == nil {
+			k.link = make(chan struct{}, 1)
+		}
+		s.link = k.link
+	}
 	k.streams = append(k.streams, s)
 	k.mu.Unlock()
 	select {

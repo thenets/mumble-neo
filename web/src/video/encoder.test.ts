@@ -1236,6 +1236,55 @@ describe('ShareEncoder: under the server\'s cap', () => {
     h.e.close()
   })
 
+  it('a requested keyframe on layer 0 comes within 2 s when the layers fill the cap', () => {
+    // The server asks for one when it switches a viewer up to layer 0. It
+    // waited 2 s with deltas going on, then the time to fill the bucket:
+    // 2.5-3 s in e2e-screenshare-net, past the 30 s recovery budget. A
+    // requested keyframe (someone waits for it) is banked at once.
+    const h = layered({ layers: SIMULCAST, bucket: { bitsPerSecond: 4_000_000, maxFrameBytes: 1 << 20 }, open: (hd) => new StubStream(hd) })
+    sizeFor = (w, key) => (w === 1920 ? (key ? 240_000 : 13_000) : key ? 90_000 : 5_000)
+    h.offer(0)
+    h.to(10_000)
+    const keys = () => encoders[0]!.encoded.filter((x) => x.key).map((x) => x.ts / 1000)
+    const late: number[] = []
+    // Requests at every phase of layer 0's keyframe cycle, each at least the
+    // 1 s keyframe gap after the last keyframe.
+    for (let t = 10_000; t < 40_000; t += 3_700) {
+      h.to(t)
+      if (t - keys().at(-1)! < 1000) continue
+      h.e.requestKeyframe(0)
+      h.to(t + 3_500)
+      const next = keys().find((k) => k >= t)
+      late.push(next === undefined ? Infinity : Math.round(next - t))
+    }
+    expect(late.length).toBeGreaterThanOrEqual(5)
+    // Measured 2767-3000 ms before; now ~1.5 s (REQUEST_BANK_MS: the deltas
+    // bank it, thinning out, rather than stopping).
+    expect(Math.max(...late), JSON.stringify(late)).toBeLessThanOrEqual(1700)
+    h.e.close()
+  })
+
+  it('a requested keyframe that only a full bucket affords does not stop the deltas at once (high quality)', () => {
+    // A high-quality 1080p keyframe (~740 KB) is nearly the whole bucket:
+    // holding the deltas at once until it fit stopped layer 0 for 1.2-1.5 s
+    // on each request (every up probe of a viewer asks for one), and its
+    // unlimited viewer fell to 4.1 fps in e2e-screenshare-net. Such a
+    // keyframe waits KEY_WAIT_MS with the deltas going on, as a periodic one.
+    const h = layered({ layers: SIMULCAST, mode: 'quality', bucket: { bitsPerSecond: 4_000_000, maxFrameBytes: 1 << 20 }, open: (hd) => new StubStream(hd) })
+    sizeFor = (w, key) => (w === 1920 ? (key ? 740_000 : 50_000) : key ? 90_000 : 19_000)
+    h.offer(0)
+    h.to(8_000)
+    const keys0 = encoders[0]!.encoded.filter((x) => x.key).length
+    h.e.requestKeyframe(0)
+    h.to(16_000)
+    const at = encoders[0]!.encoded.map((x) => x.ts / 1000).filter((t) => t >= 7_000 && t <= 10_000)
+    let gap = 0
+    for (let i = 1; i < at.length; i++) gap = Math.max(gap, at[i]! - at[i - 1]!)
+    expect(gap, 'longest time without a layer 0 frame, ms').toBeLessThanOrEqual(600)
+    expect(encoders[0]!.encoded.filter((x) => x.key).length).toBeGreaterThan(keys0)
+    h.e.close()
+  })
+
   it('a keyframe a full bucket cannot afford does not hold back the deltas (high quality)', () => {
     // Measured: a high-quality 1080p keyframe of ~776 KB against a full
     // bucket of 787 KB minus the small layer's reserve. Holding the deltas

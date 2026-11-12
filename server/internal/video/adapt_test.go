@@ -2,6 +2,7 @@ package video
 
 import (
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -662,6 +663,109 @@ func TestAdaptBackoffResetsOnSuccess(t *testing.T) {
 	})
 }
 
+// TestUpSwitchStartsOverOnANewGOP: a new GOP of the layer being watched
+// while an up switch is under way opens a stream newer than the switch's,
+// and a viewer refuses a stream older than one it has: the switch is
+// abandoned (its stream reset with 0x11) and asked for again, rather than
+// made on a stream the viewer has refused (seen in e2e-screenshare-net:
+// the viewer's next write failed and it was sent down again).
+func TestUpSwitchStartsOverOnANewGOP(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		v := newFakeSink()
+		v.shared = true
+		v.setRate(1_000_000)
+		r := NewRelay(Options{Logger: quietLogger()})
+		var mu sync.Mutex
+		var asks []int
+		r.SetHooks(Hooks{Keyframe: func(_ uint32, l int) { mu.Lock(); asks = append(asks, l); mu.Unlock() }})
+		r.Publish(&Input{MaxBitrate: 4_000_000, MaxFrameBytes: 1 << 20, Shares: []Share{{ID: 7, Sender: 1, Layers: upSwitchLayers(), Viewers: []Viewer{{Session: 2, Sink: v}}}}})
+		defer r.Publish(&Input{})
+		e := r.snap.Load().byID[7]
+		f := e.fwd[0]
+		send := func(l int, gop uint32, key bool, n int) {
+			e.live.relay(e.fwd, l, gop, wire.VideoFrame{Keyframe: key, Data: make([]byte, n)})
+		}
+		send(1, 1, true, 2_000)
+		send(1, 1, false, 500)
+		time.Sleep(100 * time.Millisecond)
+		synctest.Wait()
+		f.mu.Lock()
+		f.target, f.lastUp = 0, time.Now()
+		f.mu.Unlock()
+		send(0, 1, true, 100_000) // 0.8 s on this link
+		time.Sleep(50 * time.Millisecond)
+		send(1, 1, false, 500)
+		mu.Lock()
+		asks = nil
+		mu.Unlock()
+		send(1, 2, true, 2_000) // the watched layer's next GOP
+		time.Sleep(50 * time.Millisecond)
+		send(1, 2, false, 500)
+		time.Sleep(200 * time.Millisecond)
+		synctest.Wait()
+		ss := v.all()
+		if len(ss) != 3 {
+			t.Fatalf("%d streams, want 3 (layer 1, the switch's, layer 1's next)", len(ss))
+		}
+		if reset, _ := ss[1].state(); reset != wire.VideoResetSuperseded {
+			t.Fatalf("the switch's stream: reset %#x, want 0x11", reset)
+		}
+		f.mu.Lock()
+		pend, target := f.pend, f.target
+		f.mu.Unlock()
+		if pend != nil || target != 0 {
+			t.Fatalf("after the new GOP: pending %v, target %d (want none, 0: still switching up)", pend != nil, target)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if !slices.Contains(asks, 0) {
+			t.Fatalf("keyframe asks %v: the switch's layer not asked again", asks)
+		}
+		h1, _ := ss[1].parse(t)
+		h2, fs := ss[2].parse(t)
+		if h2.GOP <= h1.GOP || len(fs) != 2 {
+			t.Fatalf("layer 1's next stream: gop %d after the switch's %d, %d frames", h2.GOP, h1.GOP, len(fs))
+		}
+	})
+}
+
+// TestAdaptAbandonedProbeBackoff: a probe abandoned before its switch was
+// made (make before break: the viewer never stopped watching its layer)
+// doubles the wait only up to twice the calm period, however often it
+// fails; one that switched and then failed doubles on as before
+// (TestAdaptBackoffResetsOnSuccess). a probe that failed just
+// before the link came back held a 600k -> 20M recovery 20 s more.
+func TestAdaptAbandonedProbeBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newSimWorld(t, Options{Transcode: (&fakeFactory{t: t}).start}, tcLayers(), map[model.SessionID]*fakeSink{2: newFakeSink()})
+		defer w.close()
+		tun := DefaultTuning()
+		f := w.r.snap.Load().byID[7].fwd[0]
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		const both = 0b11
+		t0 := time.Now()
+		f.layer, f.target, f.dropping, f.started = 2, 2, false, t0
+		f.est = estimator{}
+		at := t0
+		for i := range 4 {
+			at = at.Add(f.upWait)
+			if f.up(at, both); f.target != 1 {
+				t.Fatalf("probe %d: no up step after %s: target %d", i, f.upWait, f.target)
+			}
+			// Its keyframe does not get through in time: down, unswitched.
+			at = at.Add(450 * time.Millisecond)
+			f.down(at, false)
+			if f.target != 2 || f.layer != 2 {
+				t.Fatalf("probe %d abandoned: layer %d target %d", i, f.layer, f.target)
+			}
+			if f.upWait != 2*tun.UpStable {
+				t.Fatalf("after abandoned probe %d: wait %s, want %s", i, f.upWait, 2*tun.UpStable)
+			}
+		}
+	})
+}
+
 // TestAdaptOneRungPerCongestion: while a switch to a smaller layer waits
 // for that layer's keyframe, a queue delay that is still high (the larger
 // layer's frames are still queued) is no reason to step down again; an
@@ -702,5 +806,159 @@ func TestAdaptOneRungPerCongestion(t *testing.T) {
 		if f.down(t0.Add(6*tun.DownHold), false); f.target != 2 {
 			t.Fatalf("down step after the switch: target %d, want 2", f.target)
 		}
+	})
+}
+
+// upSwitchLayers: 1080p and 720p, no temporal layers.
+func upSwitchLayers() []Layer {
+	return []Layer{
+		{Config: vp9.Config{Width: 1920, Height: 1080, TemporalLayers: 1}, Bitrate: 3_000_000},
+		{Config: vp9.Config{Width: 1280, Height: 720, TemporalLayers: 1}, Bitrate: 800_000},
+	}
+}
+
+// upSwitch: a viewer behind one link of rate bits/s (its streams share it)
+// watches the 720p layer for a second, then is switched up (as up() does)
+// and the top layer starts with a keyframe of big bytes; both layers then
+// go on at 30 fps for d (the top layer's deltas only with topDeltas: a
+// sharer whose cap that keyframe used up skips them for a while), and the
+// source answers keyframe requests on the next frame. It returns the
+// viewer, its forwarder and when the switch was asked for.
+func upSwitch(t *testing.T, rate float64, big int, topDeltas bool, d time.Duration) (*fakeSink, *forwarder, time.Time) {
+	t.Helper()
+	v := newFakeSink()
+	v.shared = true
+	v.setRate(rate)
+	r := NewRelay(Options{Logger: quietLogger()})
+	var mu sync.Mutex
+	var want uint8
+	r.SetHooks(Hooks{Keyframe: func(_ uint32, l int) { mu.Lock(); want |= bit(l); mu.Unlock() }})
+	in := &Input{MaxBitrate: 4_000_000, MaxFrameBytes: 1 << 20, Shares: []Share{{ID: 7, Sender: 1, Layers: upSwitchLayers(), Viewers: []Viewer{{Session: 2, Sink: v}}}}}
+	r.Publish(in)
+	t.Cleanup(func() { r.Publish(&Input{}) })
+	e := r.snap.Load().byID[7]
+	f := e.fwd[0]
+	gop := [2]uint32{}
+	sizes := [2][2]int{{12_500, big}, {3_300, 20_000}} // [layer][key]
+	send := func(l int, key bool) {
+		mu.Lock()
+		if want&bit(l) != 0 {
+			key, want = true, want&^bit(l)
+		}
+		mu.Unlock()
+		if key {
+			gop[l]++
+		}
+		k := 0
+		if key {
+			k = 1
+		}
+		e.live.relay(e.fwd, l, gop[l], wire.VideoFrame{Keyframe: key, Data: make([]byte, sizes[l][k])})
+	}
+	send(1, true)
+	for range 30 {
+		time.Sleep(frameDT)
+		send(1, false)
+	}
+	synctest.Wait()
+	f.mu.Lock()
+	layer := f.layer
+	f.target, f.targetT, f.lastUp = 0, 0, time.Now()
+	f.mu.Unlock()
+	if layer != 1 {
+		t.Fatalf("start: layer %d, want 1", layer)
+	}
+	asked := time.Now()
+	send(0, true)
+	sizes[0][1] = 150_000 // later keyframes of the top layer
+	for el := time.Duration(0); el < d; el += frameDT {
+		send(1, false)
+		time.Sleep(frameDT)
+		if topDeltas {
+			send(0, false)
+		}
+	}
+	synctest.Wait()
+	return v, f, asked
+}
+
+// longestGap is the longest time without a frame written to the viewer,
+// over all its streams, from from to to.
+func longestGap(v *fakeSink, from, to time.Time) time.Duration {
+	var ts []time.Time
+	for _, s := range v.all() {
+		ts = append(ts, s.frameTimes()...)
+	}
+	slices.SortFunc(ts, func(a, b time.Time) int { return a.Compare(b) })
+	last, gap := from, time.Duration(0)
+	for _, x := range ts {
+		if x.Before(from) || x.After(to) {
+			continue
+		}
+		gap = max(gap, x.Sub(last))
+		last = x
+	}
+	return max(gap, to.Sub(last))
+}
+
+// TestUpSwitchKeepsTheViewerWatching: a switch up does not stop the layer
+// the viewer is watching while the larger layer's keyframe is on its way
+// (make before break). Seen in e2e-screenshare-net: a 2 Mbit/s
+// viewer of a high-quality share probed the top layer, whose 740 KB
+// keyframe took 3 s on its link, and saw nothing for those 3 s; an 800k
+// or 400k viewer probing 720p froze 1.2-2.2 s the same way.
+func TestUpSwitchKeepsTheViewerWatching(t *testing.T) {
+	t.Run("probe fails, top deltas skipped", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			// A link that cannot carry the keyframe in time: the probe fails,
+			// and the small layer never stops.
+			v, f, at := upSwitch(t, 2_000_000, 740_000, false, 4*time.Second)
+			if g := longestGap(v, at, time.Now()); g > 250*time.Millisecond {
+				t.Errorf("2 Mbit/s viewer: %s without a frame during the switch", g)
+			}
+			f.mu.Lock()
+			layer, target := f.layer, f.target
+			f.mu.Unlock()
+			if layer != 1 || target != 1 {
+				t.Errorf("2 Mbit/s viewer after the failed probe: layer %d target %d, want 1 1", layer, target)
+			}
+			checkStreams(t, v, upSwitchLayers())
+		})
+	})
+	t.Run("probe fails", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			// The same with the top layer's deltas coming on: they no longer
+			// fit behind the keyframe either.
+			v, f, at := upSwitch(t, 1_500_000, 150_000, true, 4*time.Second)
+			t.Logf("1.5 Mbit/s: longest gap %s, layers %v", longestGap(v, at, time.Now()), checkStreams(t, v, upSwitchLayers()))
+			if g := longestGap(v, at, time.Now()); g > 250*time.Millisecond {
+				t.Errorf("1.5 Mbit/s viewer: %s without a frame during the switch", g)
+			}
+			f.mu.Lock()
+			layer, target := f.layer, f.target
+			f.mu.Unlock()
+			if layer != 1 || target != 1 {
+				t.Errorf("1.5 Mbit/s viewer after the failed probe: layer %d target %d, want 1 1", layer, target)
+			}
+			checkStreams(t, v, upSwitchLayers())
+		})
+	})
+	t.Run("probe holds", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			// A link that carries it: the viewer switches, without a gap either.
+			v, f, at := upSwitch(t, 50_000_000, 740_000, true, 3*time.Second)
+			if g := longestGap(v, at, time.Now()); g > 200*time.Millisecond {
+				t.Errorf("50 Mbit/s viewer: %s without a frame during the switch", g)
+			}
+			f.mu.Lock()
+			layer := f.layer
+			f.mu.Unlock()
+			if layer != 0 {
+				t.Errorf("50 Mbit/s viewer: layer %d after the switch, want 0", layer)
+			}
+			if ls := checkStreams(t, v, upSwitchLayers()); ls[len(ls)-1] != 0 {
+				t.Errorf("50 Mbit/s viewer's streams: layers %v", ls)
+			}
+		})
 	})
 }

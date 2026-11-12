@@ -64,13 +64,15 @@
 // layer's recent deltas, or its recent keyframes) the bucket cannot afford
 // is skipped, the small layer first served, so layer 0 starves first. A
 // keyframe that cannot be afforded waits (a periodic or requested one while
-// the GOP goes on with deltas, which after 2 s must leave the whole keyframe's
-// size in the bucket, so it fills, until it is full). Encoders overshoot their configured bitrate (VP9 realtime
-// VBR, keyframes): each layer's output over 2 s, scaled to every slot it
-// was offered, is compared with its target, and the bitrate it is configured
-// with is scaled down by target/actual (smoothed, at least 0.3x), relaxing
-// back by 5% a second while it stays under. A 0x14 reset of our own stream
-// all the same is a hard signal: RateController.cut().
+// the GOP goes on with deltas, which after 2 s must leave the whole
+// keyframe's size in the bucket, so it fills, until it is full; for a
+// requested one that fits the bucket, they leave it a growing part of the
+// bucket at once, the whole keyframe after 1.5 s). Encoders overshoot their configured bitrate (VP9
+// realtime VBR, keyframes): each layer's output over 2 s, scaled to every
+// slot it was offered, is compared with its target, and the bitrate it is
+// configured with is scaled down by target/actual (smoothed, at least
+// 0.3x), relaxing back by 5% a second while it stays under. A 0x14 reset of
+// our own stream all the same is a hard signal: RateController.cut().
 //
 // RateController adapts to the uplink once a second: backpressure (frames
 // dropped for the budget, bytes stuck in the streams) and the Pong's QUIC
@@ -161,8 +163,10 @@ export const ENCODE_HEADROOM = 0.85
 export const FRAME_OVERHEAD = 10
 /** The server's bucket burst: a second, or one largest frame when that is more. */
 export const BUCKET_WINDOW_MS = 1000
-/** A keyframe waiting this long for the bucket stops its layer's deltas so the bucket can fill. */
+/** A periodic keyframe waiting this long for the bucket stops its layer's deltas so the bucket can fill. */
 const KEY_WAIT_MS = 2000
+/** A requested keyframe that fits the bucket is banked by its layer's deltas over this long (then they stop until it is affordable). */
+const REQUEST_BANK_MS = 1500
 
 /**
  * The server's per-share video bucket (server/internal/video/up.go newShare),
@@ -996,20 +1000,42 @@ export class ShareEncoder {
     const wantKey = l.needKey || now - l.lastKeyAt >= l.keyIntervalMs
     let key = wantKey && (now - l.lastKeyAt >= MIN_KEYFRAME_GAP_MS || l.lastKeyAt === -Infinity)
     const exp = this.expected(l)
+    // What this layer's deltas leave in the bucket for a keyframe that waits.
+    let bank = 0
     if (key && exp.key > avail) {
       // The keyframe waits for the bucket; the GOP goes on meanwhile (viewers
       // keep their stream). Only a broken stream has nothing to send instead.
       l.keyWaitSince ??= now
       key = false
       if (!streamOk) return this.skip(l)
-      // Waiting long: deltas only from what the bucket holds beyond the
-      // keyframe, so it fills. (Leaving half a keyframe was not enough: when
-      // the layers together spend the whole refill, the level settled just
-      // above that mark and the keyframe never came,.) Not once the
-      // bucket is full: holding them back cannot raise it further (a high
-      // quality keyframe may be larger than what a full bucket leaves after
-      // the small layer's reserve), and would only starve the layer.
-      if (now - l.keyWaitSince >= KEY_WAIT_MS && this.bucket && exp.delta > avail - exp.key && this.bucket.level(now) < this.bucket.capacity - exp.delta) return this.skip(l)
+      const b = this.bucket
+      const waited = now - l.keyWaitSince
+      // A requested keyframe (a viewer waits for it to switch up, or after
+      // a lost stream) that fits the bucket beside a delta is banked at
+      // once: the deltas leave it a growing part of the bucket, the whole
+      // keyframe after REQUEST_BANK_MS, thinning out rather than stopping.
+      // It came 2.5-3 s after the request, waiting 2 s with deltas and then
+      // the time to fill, which put the 600k -> 20M recovery of
+      // e2e-screenshare-net past its budget. Not on the small layer
+      // of a simulcast share, served first (its viewers are the ones on slow
+      // links, its keyframes small), nor for a keyframe only a full bucket
+      // affords (a high quality one: holding the deltas at once for it
+      // stopped layer 0 for 1.2-1.5 s on every request). Periodic keyframes
+      // are not banked: thinning layer 0 for seconds before each one left
+      // it under a third of its frames and paused it (seen in
+      // e2e-screenshare-net, viewers sent to 720p on an unlimited link).
+      const small = this.layers.length > 1 && l.index === this.layers.length - 1
+      const fits = l.needKey && !small && b !== null && exp.key + (b.level(now) - avail) + exp.delta <= b.capacity
+      if (fits && waited < REQUEST_BANK_MS) bank = (exp.key * waited) / REQUEST_BANK_MS
+      // Then (otherwise after KEY_WAIT_MS), deltas only from what the
+      // bucket holds beyond the keyframe, so it fills. Leaving half a
+      // keyframe was not enough: when the layers together spend the whole
+      // refill, the level settled just above that mark and the keyframe
+      // never came. Not once the bucket is full: holding them back
+      // cannot raise it further (a high quality keyframe may be larger than
+      // what a full bucket leaves after the small layer's reserve), and
+      // would only starve the layer.
+      else if ((fits || waited >= KEY_WAIT_MS) && b && exp.delta > avail - exp.key && b.level(now) < b.capacity - exp.delta) return this.skip(l)
     }
     if (key) l.keyWaitSince = null
     if (!key) {
@@ -1019,7 +1045,7 @@ export class ShareEncoder {
         this.budgetDrops++
         return this.drop(l)
       }
-      if (exp.delta > avail) return this.skip(l)
+      if (exp.delta > avail - bank) return this.skip(l)
     }
     return { enc, key, cost: key ? exp.key : exp.delta }
   }
