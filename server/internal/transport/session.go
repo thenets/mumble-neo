@@ -304,6 +304,15 @@ func (s *session) RTT() time.Duration {
 	return s.qconn.ConnectionStats().SmoothedRTT
 }
 
+// MinRTT is QUIC's least round trip seen on the path, or 0 if unknown: the
+// path's own delay, without what queues add.
+func (s *session) MinRTT() time.Duration {
+	if s.qconn == nil {
+		return 0
+	}
+	return s.qconn.ConnectionStats().MinRTT
+}
+
 // Context implements Session.
 func (s *session) Context() context.Context { return s.wt.Context() }
 

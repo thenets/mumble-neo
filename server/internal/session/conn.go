@@ -806,6 +806,20 @@ func (k *sink) OpenVideoStream() (transport.SendStream, error) {
 	return &countSend{s, k.c.ctr}, nil
 }
 
+// RTT is the session's least round trip (its smoothed one when the
+// transport cannot tell; 0: unknown): the video relay's bandwidth estimator
+// waits two of them into a backlog before it measures. Not the smoothed
+// one on QUIC: a full bottleneck queue inflates it, and the wait then
+// outlasted the backlog.
+func (k *sink) RTT() time.Duration {
+	if m, ok := k.c.s.(interface{ MinRTT() time.Duration }); ok {
+		if r := m.MinRTT(); r > 0 {
+			return r
+		}
+	}
+	return k.c.s.RTT()
+}
+
 // SendFallback implements voice.Sink: it queues b for the lazily opened 0x13
 // stream and never blocks. While the writer backs off after a failed
 // stream, frames are dropped.
