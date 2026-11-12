@@ -98,7 +98,7 @@ enum Transport {
 // options until neo_disconnect or a fatal close; neo_connect again replaces
 // them.
 message ConnectOptions {
-  // host:port of the server (the port defaults to 8443 when absent).
+  // host:port of the server (the port defaults to 443 when absent).
   string address = 1;
   // Display name for Authenticate.username.
   string username = 2;

@@ -26,26 +26,26 @@ struct TrustStoreTests {
     }
 
     @Test func addressesKeyByHostAndPort() {
-        #expect(TrustPolicy.addressKey("Voice.Example") == "voice.example:8443")
+        #expect(TrustPolicy.addressKey("Voice.Example") == "voice.example:443")
         #expect(TrustPolicy.addressKey(" voice.example:9000 ") == "voice.example:9000")
         #expect(TrustPolicy.addressKey("https://voice.example/") == "voice.example:443")
         #expect(TrustPolicy.addressKey("https://voice.example:8443") == "voice.example:8443")
-        #expect(TrustPolicy.addressKey("[::1]") == "[::1]:8443")
+        #expect(TrustPolicy.addressKey("[::1]") == "[::1]:443")
         #expect(TrustPolicy.addressKey("[::1]:9000") == "[::1]:9000")
-        #expect(TrustPolicy.addressKey("::1") == "[::1]:8443")
+        #expect(TrustPolicy.addressKey("::1") == "[::1]:443")
     }
 
     @Test func pinsPersistPerAddressAndCanBeForgotten() {
         let storage = MemoryStorage()
         let t = TrustStore(storage: storage)
         t.pin(TrustPolicy.display(Self.a), for: "voice.example")
-        #expect(t.pinned("voice.example:8443") == Self.a)
+        #expect(t.pinned("voice.example:443") == Self.a)
         #expect(t.pinned("other.example") == nil)
         // Another instance over the same storage sees it.
-        #expect(TrustStore(storage: storage).pinned("VOICE.example:8443") == Self.a)
+        #expect(TrustStore(storage: storage).pinned("VOICE.example:443") == Self.a)
         t.pin("not a fingerprint", for: "voice.example")
         #expect(t.pinned("voice.example") == Self.a)
-        t.forget("voice.example:8443")
+        t.forget("voice.example:443")
         #expect(TrustStore(storage: storage).pinned("voice.example") == nil)
     }
 
@@ -53,8 +53,8 @@ struct TrustStoreTests {
         let secrets = MemorySecrets()
         let p = PasswordStore(secrets: secrets)
         p.setPassword("hunter2", for: "voice.example")
-        #expect(p.password(for: "voice.example:8443") == "hunter2")
-        #expect(secrets.secret("voice.example:8443") == "hunter2")
+        #expect(p.password(for: "voice.example:443") == "hunter2")
+        #expect(secrets.secret("voice.example:443") == "hunter2")
         p.setPassword(nil, for: "voice.example")
         #expect(p.password(for: "voice.example") == nil)
     }

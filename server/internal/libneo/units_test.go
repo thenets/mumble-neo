@@ -144,12 +144,12 @@ func TestRaceSinglePath(t *testing.T) {
 
 func TestBaseURL(t *testing.T) {
 	for in, want := range map[string]string{
-		"example.org":              "https://example.org:8443",
+		"example.org":              "https://example.org:443",
 		"example.org:9000":         "https://example.org:9000",
 		" 10.0.0.1:443/ ":          "https://10.0.0.1:443",
 		"[::1]:8443":               "https://[::1]:8443",
-		"::1":                      "https://[::1]:8443",
-		"[::1]":                    "https://[::1]:8443",
+		"::1":                      "https://[::1]:443",
+		"[::1]":                    "https://[::1]:443",
 		"https://example.org":      "https://example.org",
 		"https://example.org:1/x/": "https://example.org:1",
 		"http://example.org":       "",

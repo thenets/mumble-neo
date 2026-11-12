@@ -63,15 +63,12 @@ public enum TrustPolicy {
         return display(b)
     }
 
-    /// The key pins are stored under: host:port, lowercase, default port
-    /// 8443 (libneo's), an https:// URL defaulting to 443.
+    /// The key pins are stored under: host:port, lowercase, the port
+    /// defaulting to 443 as libneo's does (DefaultPort), with or without https://.
     public static func addressKey(_ address: String) -> String {
         var a = address.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        var defaultPort = "8443"
-        if a.hasPrefix("https://") {
-            a.removeFirst("https://".count)
-            defaultPort = "443"
-        }
+        let defaultPort = "443"
+        if a.hasPrefix("https://") { a.removeFirst("https://".count) }
         if let slash = a.firstIndex(of: "/") { a = String(a[..<slash]) }
         if a.hasPrefix("[") {
             // [v6] or [v6]:port

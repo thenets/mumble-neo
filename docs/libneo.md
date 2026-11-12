@@ -129,7 +129,7 @@ returns at once.
 
 | Field | Meaning |
 |---|---|
-| `address` | `host`, `host:port` or `https://host[:port]`. Without a port, `host` gets `8443` and an `https://` URL gets `443`. IPv6 is written `[::1]:8443`. |
+| `address` | `host`, `host:port` or `https://host[:port]`. Without a port, both get `443`, as in a browser and desktop-tauri; a server on its own default port is given as `host:8443`. IPv6 is written `[::1]:8443`. |
 | `username`, `password`, `tokens` | `Authenticate`. |
 | `link_code` | `Authenticate.key_link_code`. The first successful join spends it, and reconnects don't send it again. |
 | `admin_token` | `Authenticate.admin_bootstrap_token`, the server's one-time admin bootstrap token: it registers this identity into root's admin group. Spent like `link_code`: reconnects don't send it again. |

@@ -324,7 +324,7 @@ public nonisolated struct Libneo_V1_ConnectOptions: Sendable {
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
-  /// host:port of the server (the port defaults to 8443 when absent).
+  /// host:port of the server (the port defaults to 443 when absent).
   public var address: String = String()
 
   /// Display name for Authenticate.username.

@@ -400,7 +400,7 @@ func (x *ClientConfig) GetLogLevel() LogLevel {
 // them.
 type ConnectOptions struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// host:port of the server (the port defaults to 8443 when absent).
+	// host:port of the server (the port defaults to 443 when absent).
 	Address string `protobuf:"bytes,1,opt,name=address,proto3" json:"address,omitempty"`
 	// Display name for Authenticate.username.
 	Username string `protobuf:"bytes,2,opt,name=username,proto3" json:"username,omitempty"`

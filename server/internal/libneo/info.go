@@ -24,8 +24,12 @@ import (
 // InfoProtocol is the info layer's major version this client speaks.
 const InfoProtocol = 1
 
-// DefaultPort is the port of an address given without one.
-const DefaultPort = "8443"
+// DefaultPort is the port of an address given without one: 443, as a
+// browser and the desktop shells (desktop-tauri/src/address.rs) read
+// "voice.example.org". A public server sits behind a reverse proxy on
+// 443; a server on its own default port 8443 is given as "host:8443".
+// (8443 here timed out joining voice.example.com, which serves only 443.)
+const DefaultPort = "443"
 
 // serverInfo is a validated /api/v1/info.
 type serverInfo struct {
@@ -59,8 +63,8 @@ func (i *serverInfo) proto() *lnpb.ServerInfo {
 }
 
 // baseURL turns an address into the server's https:// origin: "host",
-// "host:port" (the port defaults to DefaultPort) or a full https:// URL
-// (whose port defaults to 443).
+// "host:port" (the port defaults to DefaultPort, 443) or a full https://
+// URL (whose port defaults to 443 too).
 func baseURL(address string) (*url.URL, error) {
 	a := strings.TrimRight(strings.TrimSpace(address), "/")
 	if a == "" {
