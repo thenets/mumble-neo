@@ -827,8 +827,10 @@ temporal layer, a keyframe every 2 s. The server starts its transcoder, an
 `ffmpeg` child process fed the source layer's frames as they are relayed,
 when a viewer is switched onto the layer, and stops it 30 s after the last
 viewer left it. Its bitrate is the slowest of its viewers' estimates times
-0.8, between 100 and 400 kbit/s; when that changes by more than half, at most
-every 10 s, the transcoder is restarted at the new rate (the restart's
+0.7 (room for its keyframes and QUIC's own bytes), between 100 and 400
+kbit/s; when that changes by more than half, or the running rate is more than
+1.25 times it, at most every 10 s, the transcoder is restarted at the new
+rate (the restart's
 keyframe opens a new stream). Its output is validated like client video
 (against the layer's size) before it is relayed. At most
 `-video-transcode-max` transcoders run at once in the whole server; past

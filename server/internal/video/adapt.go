@@ -99,8 +99,19 @@ const (
 	TranscodeMinBitrate = 100_000
 	TranscodeMaxBitrate = 400_000
 	// transcodeShare is the part of the slowest viewer's estimate the
-	// transcoder may use.
-	transcodeShare = 0.8
+	// transcoder may use: the rest is room for its keyframes (every 2 s,
+	// on a half-second rate buffer), QUIC's own bytes, which the estimate
+	// does not count, and the estimate's error (a 400 kbit/s link read
+	// 360-490 kbit/s in e2e-screenshare-net). At 0.8 a 400 kbit/s viewer's
+	// transcoder ran at 390 kbit/s: tail drops and freezes of 1.1-1.4 s
+	//.
+	transcodeShare = 0.7
+	// transcodeOver: a running transcoder whose bitrate is more than this
+	// many times what its slowest viewer's estimate allows (so above 7/8 of
+	// that estimate) is restarted lower; a change of more than half either
+	// way restarts it too. Not less: a restart costs a keyframe, and the
+	// estimate moves by 20% between samples.
+	transcodeOver = 1.25
 )
 
 // minSampleTime bounds a sample's duration from below: a write that took

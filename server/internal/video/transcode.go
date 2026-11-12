@@ -29,9 +29,10 @@ type TranscoderFactory func(src, out vp9.Config, fps int, bitrate int, emit func
 // reuses frame buffers, but must not modify it; likewise the relay keeps
 // the Data of emitted frames, so the transcoder must not reuse it); it
 // stops TranscodeLinger after its last viewer
-// left; it is restarted at a new bitrate (0.8 x the slowest viewer's
+// left; it is restarted at a new bitrate (0.7 x the slowest viewer's
 // estimate, clamped to TranscodeMinBitrate..TranscodeMaxBitrate) when that
-// changed by more than half, at most every TranscodeRestartEvery. Its
+// changed by more than half, or the running one is 25% above it, at most
+// every TranscodeRestartEvery. Its
 // output is validated (vp9.GOP against the layer's size, one temporal
 // layer) before it is relayed as the layer's GOPs, a new GOP per keyframe;
 // an invalid frame drops the output until the next keyframe. At most
@@ -259,9 +260,13 @@ func (s *share) tcFeed(layer int, f wire.VideoFrame, now time.Time) (Transcoder,
 	}
 	restart := false
 	if now.Sub(tc.started) >= s.r.tun.TranscodeRestartEvery {
+		// Down as soon as it runs above what its slowest viewer can take
+		// (it started on an older, higher estimate: at its viewer's link it
+		// stalls them); otherwise only for a change of more than half, as
+		// a restart costs a keyframe.
 		want := s.tcBitrate()
 		diff := want - tc.bitrate
-		restart = 2*max(diff, -diff) > tc.bitrate
+		restart = 2*max(diff, -diff) > tc.bitrate || float64(tc.bitrate) > transcodeOver*float64(want)
 	}
 	return feed, restart
 }

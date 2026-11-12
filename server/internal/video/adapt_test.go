@@ -491,7 +491,7 @@ func TestTranscodedLayer(t *testing.T) {
 				t.Fatalf("bitrate %d", tc.bitrate)
 			}
 		}
-		// The last transcoder runs at 0.8 x the viewer's ~200 kbit/s.
+		// The last transcoder runs at 0.7 x the viewer's ~200 kbit/s.
 		if b := made[len(made)-1].bitrate; b < 120_000 || b > 200_000 {
 			t.Fatalf("transcoder bitrate %d for a 200 kbit/s viewer", b)
 		}
@@ -960,6 +960,84 @@ func TestUpSwitchKeepsTheViewerWatching(t *testing.T) {
 				t.Errorf("50 Mbit/s viewer's streams: layers %v", ls)
 			}
 		})
+	})
+}
+
+// TestTranscoderLeavesHeadroom: the transcoded layer runs well below the
+// link of the slowest viewer it serves, with room for keyframes (the
+// transcoder's are every 2 s, on a half-second rate buffer) and QUIC's own
+// bytes, which the estimate does not count; and a transcoder running above
+// that comes down, also when its viewer's estimate fell by less than half
+// (the transcoder started on an older, higher one). in
+// e2e-screenshare-net the transcoder of a 400 kbit/s viewer ran at 400
+// kbit/s, about 100% of the link: ~51 tail drops per 30 s and freezes of
+// 1.1-1.4 s. It ran at 0.8 x the estimate, and was restarted only for a
+// change of more than half.
+func TestTranscoderLeavesHeadroom(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		layers := []Layer{
+			{Config: vp9.Config{Width: 640, Height: 360, TemporalLayers: 1}, Bitrate: 2_000_000},
+			{Config: vp9.Config{Width: 320, Height: 180, TemporalLayers: 1}, Bitrate: 800_000},
+			{Config: vp9.Config{Width: 320, Height: 180, TemporalLayers: 1}, Bitrate: 250_000, Transcoded: true},
+		}
+		ff := &fakeFactory{t: t}
+		v := newFakeSink()
+		win := v.setWindow(20_000_000, 64<<10)
+		w := newSimWorld(t, Options{Transcode: ff.start}, layers, map[model.SessionID]*fakeSink{2: v})
+		defer w.close()
+		w.src.run(20 * time.Second)
+		if st := w.state(t, 2); st.Layer != 0 {
+			t.Fatalf("20 Mbit/s viewer: %+v", st)
+		}
+		const rate = 400_000
+		win.setRate(rate)
+		w.src.run(60 * time.Second)
+		// (Not in the middle of a probe of the layer above.)
+		for range 10 {
+			if w.state(t, 2).Layer == 2 {
+				break
+			}
+			w.src.run(time.Second)
+		}
+		st := w.state(t, 2)
+		if st.Layer != 2 {
+			t.Fatalf("400 kbit/s viewer: %+v, want the transcoded layer", st)
+		}
+		bitrates := func() []int {
+			var out []int
+			for _, tc := range ff.all() {
+				out = append(out, tc.bitrate)
+			}
+			return out
+		}
+		b := bitrates()
+		t.Logf("transcoder bitrates %v, estimate %.0f", b, st.Estimate)
+		if last := b[len(b)-1]; last > rate*3/4 || last < rate/2 {
+			t.Errorf("transcoder at %d bit/s for a %d bit/s viewer (estimate %.0f), want 50-75%% of its link", last, rate, st.Estimate)
+		}
+
+		// The transcoder runs at the 400 kbit/s cap, started on an estimate
+		// from before the viewer's link dropped; then the viewer's link is
+		// measured again at 400 kbit/s.
+		f := w.r.snap.Load().byID[7].fwd[0]
+		setEstimate := func(e float64) {
+			f.mu.Lock()
+			f.est = estimator{est: e, at: time.Now(), samples: 1}
+			f.mu.Unlock()
+		}
+		setEstimate(2_000_000)
+		w.r.snap.Load().byID[7].live.tcRestart()
+		w.src.run(time.Second)
+		if b = bitrates(); b[len(b)-1] != TranscodeMaxBitrate {
+			t.Fatalf("transcoder bitrates %v after a 2 Mbit/s estimate, want a restart at %d", b, TranscodeMaxBitrate)
+		}
+		setEstimate(rate)
+		w.src.run(11 * time.Second)
+		b = bitrates()
+		t.Logf("transcoder bitrates %v", b)
+		if last := b[len(b)-1]; last > rate*3/4 {
+			t.Errorf("transcoder at %d bit/s 11 s after its viewer's estimate came down to %d bit/s, want at most 75%% of it (bitrates %v)", last, rate, b)
+		}
 	})
 }
 
