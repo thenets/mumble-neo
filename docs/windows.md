@@ -1,5 +1,65 @@
 # The native Windows client
 
+## Neo.Platform: the Windows services
+
+`windows/src/Neo.Platform` implements the OS seams of the portable projects.
+It is Windows only (net9.0-windows10.0.22621.0), but builds on the Mac host
+(`EnableWindowsTargeting`).
+
+| Seam (project) | Implementation | Notes |
+|---|---|---|
+| `IAudioBackend` (Neo.Audio) | `Audio.WasapiBackend` | MMDevice enumeration by endpoint ID, `IMMNotificationClient` → `Observe`, WASAPI shared mode, event-driven, own source-generated COM (`[GeneratedComInterface]`) |
+| `IIdentityKeySource` (Neo.Core) | `Identity.CngIdentityKeySource` | persisted P-256 in the Microsoft Software KSP, non-exportable, `EcdsaIdentityKey` over `ECDsaCng` |
+| `ISecretStore` (Neo.Core) | `Secrets.CredentialStore` | generic credentials `Mumble Neo:<account>` in the Credential Manager |
+| `IImageCodec` (Neo.Core) | `Imaging.WicImageCodec` | WIC through Windows.Graphics.Imaging: EXIF orientation, Fant scaling, RGBA straight alpha; PNG/JPEG out, no WebP encoder |
+| global keys (`GlobalKeyPlan`) | `Input.GlobalKeyHook` | `WH_KEYBOARD_LL` on its own thread, down/up, exact modifiers, pass-through; `Inject` and `InputInjection.SendKey` for tests |
+| unread badge | `Shell.TaskbarBadge` | `ITaskbarList3.SetOverlayIcon` with a drawn count icon (`BadgeIcon`) |
+
+**Audio processing.** Voice processing on (EC or NS) opens the input in
+`AudioCategory_Communications`, points the APO's echo reference at our output
+(`IAcousticEchoCancellationControl`), and switches the effects
+`IAudioEffectsManager` lists to match EC/NS/AGC. If the APO reports no
+echo cancellation, the input is the Voice Capture DSP (`CLSID_CWMAudioAEC`,
+DMO source mode, 16 kHz mono) instead. Processing off is RAW mode where the
+endpoint supports it. `AudioEngineReport.Processing` names the path (`apo:
+...`, `dsp: ...`, `raw`, `default`), `Notes` what fell back.
+`NEO_AUDIO_PROCESSING=apo|dsp` forces one. Streams are float32 at the mix
+rate (the engine resamples). The audio threads join MMCSS "Pro Audio", call
+the audio client through raw vtable slots and allocate nothing (a test
+checks it); starting a device sets `GCSettings.LatencyMode =
+SustainedLowLatency`.
+
+**Tests.** `windows/tests/Neo.Platform.Tests`, in the VM:
+
+```sh
+windows/vm/ssh.sh 'cd C:\neo\<lane>\windows; dotnet test tests/Neo.Platform.Tests'   # over SSH
+```
+
+Over SSH the Credential Manager tests skip and so do the desktop tests.
+All of them, plus the audible device tests (the port of the Mac's "Audio
+engine (devices)" suite), run with `NEO_DEVICE_TESTS=1 NEO_DESKTOP_TESTS=1`
+in neo's own session. Two traps there:
+
+- **Credential Manager needs the user's own logon session.** An SSH key
+  logon and `run-interactive.ps1`'s scheduled task (a separate logon, even
+  with an interactive token) can read but not write `CRED_PERSIST_LOCAL_MACHINE`
+  credentials: `CredWrite` fails with 1312 (`ERROR_NO_SUCH_LOGON_SESSION`).
+  Have the task run `explorer.exe C:\path\x.cmd` instead: the running
+  Explorer starts the `.cmd` with the user's real token (medium integrity),
+  the way a user-started app runs.
+- **UIPI and the taskbar.** `run-interactive.ps1` runs elevated; Explorer's
+  "TaskbarButtonCreated" does not reach an elevated window unless it calls
+  `TaskbarBadge.AllowTaskbarMessages(hwnd)` (Neo.App should, in case it is
+  ever run as administrator). Also, the first `ShowWindow` of a process takes
+  the hidden show state of its STARTUPINFO: call it twice.
+- **`dotnet` under `run-interactive.ps1`** keeps the task waiting after the
+  run while MSBuild and compiler servers linger: set
+  `MSBUILDDISABLENODEREUSE=1`, `DOTNET_CLI_USE_MSBUILD_SERVER=0`,
+  `UseSharedCompilation=false` in the command. The spike
+`windows/tools/Neo.Platform.Spike` (`dotnet run --project ... -- all`) exercises
+each piece and leaves a log, WAV recordings and PNGs in
+`windows/.evidence/spike/` (ignored).
+
 ## Test VM
 
 The Windows client is built and tested in a Windows 11 ARM64 virtual machine
@@ -11,7 +71,7 @@ it unattended, provision the toolchain, and let agents drive the VM over SSH.
 | | |
 |---|---|
 | Guest | Windows 11 Pro ARM64, English (US), from Microsoft's own ISO |
-| Hardware | `virt` aarch64, 6 cores, 8 GB, UEFI, TPM 2.0, 100 GB NVMe (sparse), virtio-net, virtio-ramfb display (1280x800) |
+| Hardware | `virt` aarch64, 6 cores, 8 GB, UEFI, TPM 2.0, 100 GB NVMe (sparse), virtio-net, virtio-ramfb display (1280x800), Intel HDA sound (`intel-hda` + `hda-duplex`, inbox driver: endpoints "Speakers" and "Line In", for the WASAPI tests) |
 | Network | UTM "shared" (macOS vmnet NAT, 192.168.64.0/24), fixed MAC `52:54:00:4e:45:4f` |
 | Account | `neo`, local administrator, password `neo`, logged on automatically at boot |
 | Access | OpenSSH server, key only, PowerShell as the shell; host key `~/.ssh/neo_winvm_ed25519` |

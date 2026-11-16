@@ -41,6 +41,8 @@ windows/**/bin/
 windows/**/obj/
 windows/**/.vs/
 windows/**/*.user
+# Logs, recordings and screenshots of VM runs (Neo.Platform spike and tests).
+windows/.evidence/
 # Pinned code generators scripts/tools/ fetches or builds (protoc,
 # protoc-gen-go, protoc-gen-swift).
 .tools/

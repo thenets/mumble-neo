@@ -6,11 +6,14 @@
 #
 # The VM: QEMU backend, aarch64 "virt" with HVF, 8 GB RAM, 6 cores, UEFI,
 # TPM 2.0, a 100 GB NVMe disk (sparse qcow2), a virtio-net NIC with a fixed MAC
-# on UTM's "shared" (vmnet NAT) network, a virtio-ramfb display, and three USB
-# CD drives: the Windows ISO, neo-unattend.iso, virtio-win.iso.
+# on UTM's "shared" (vmnet NAT) network, a virtio-ramfb display, an Intel HDA
+# sound card (QEMU intel-hda; UTM adds the hda-duplex codec, so Windows' inbox
+# HD Audio driver shows a "Speakers" and a "Line In" endpoint, which the WASAPI
+# tests of Neo.Platform.Tests open), and three USB CD drives: the Windows ISO,
+# neo-unattend.iso, virtio-win.iso.
 #
 # It is made through UTM's AppleScript interface; what AppleScript cannot set
-# (TPM, RTC in local time) is then written into the bundle's config.plist and
+# (TPM, RTC in local time, the sound card) is then written into the bundle's config.plist and
 # reloaded. If AppleScript cannot create VMs at all, --bundle writes a whole
 # .utm bundle instead and opens it with UTM (ISOs as fixed CD images).
 #
@@ -112,7 +115,7 @@ create_bundle() {
 	               "UpscalingFilter": "Linear", "DownscalingFilter": "Linear"}],
 	  "Input": {"UsbBusSupport": "3.0", "UsbSharing": False, "MaximumUsbShare": 3},
 	  "Sharing": {"DirectoryShareMode": "None", "DirectoryShareReadOnly": False, "ClipboardSharing": True},
-	  "Serial": [], "Sound": [],
+	  "Serial": [], "Sound": [{"Hardware": "intel-hda"}],
 	}
 	plistlib.dump(cfg, open(out, "wb"))
 	EOF
@@ -142,6 +145,7 @@ else
 	plutil -replace QEMU.TPMDevice -bool YES "$plist"
 	plutil -replace QEMU.RTCLocalTime -bool NO "$plist"
 	plutil -replace Sharing.DirectoryShareMode -string None "$plist"
+	plutil -replace Sound -json '[{"Hardware":"intel-hda"}]' "$plist"
 	winvm_utm "reload configuration of virtual machine id \"$id\""
 fi
 echo "created $NEO_WINVM_NAME ($id)"
