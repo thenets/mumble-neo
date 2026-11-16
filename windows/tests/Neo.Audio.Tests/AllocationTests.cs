@@ -11,24 +11,27 @@ public class AllocationCollection;
 internal static class AllocMeter
 {
     /// <summary>
-    /// Bytes the body allocated on this thread. A GC during the body retires
-    /// the thread's allocation context and the counter can then report part
-    /// of an 8 KB allocation quantum that was never used, so a measurement
-    /// with a GC in it is retried (a real per-frame allocation shows up in
-    /// every attempt).
+    /// Bytes the body allocated on this thread, the least over a few
+    /// attempts. The runtime itself allocates now and then on whatever thread
+    /// happens to be running: tiered compilation creates its background
+    /// worker from the thread that crossed a call-count threshold (about
+    /// 4.8 KB), and a GC retires the thread's allocation context so the
+    /// counter can report part of an unused 8 KB quantum. Neither repeats
+    /// right away, while a real per-frame allocation shows up in every
+    /// attempt, so the minimum is the honest figure.
     /// </summary>
     public static long Measure(Action body, int attempts = 5)
     {
-        var bytes = 0L;
+        var least = long.MaxValue;
         for (var i = 0; i < attempts; i++)
         {
-            var gcs = GC.CollectionCount(0);
             var before = GC.GetAllocatedBytesForCurrentThread();
             body();
-            bytes = GC.GetAllocatedBytesForCurrentThread() - before;
-            if (GC.CollectionCount(0) == gcs || bytes == 0) return bytes;
+            least = Math.Min(least, GC.GetAllocatedBytesForCurrentThread() - before);
+            if (least == 0) break;
+            Thread.Sleep(200); // let tier-up and a pending GC settle
         }
-        return bytes;
+        return least;
     }
 }
 
