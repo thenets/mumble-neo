@@ -11,7 +11,7 @@ it unattended, provision the toolchain, and let agents drive the VM over SSH.
 | | |
 |---|---|
 | Guest | Windows 11 Pro ARM64, English (US), from Microsoft's own ISO |
-| Hardware | `virt` aarch64, 6 cores, 8 GB, UEFI, TPM 2.0, 100 GB NVMe (sparse), virtio-net, virtio-ramfb display (1280x800) |
+| Hardware | `virt` aarch64, 6 cores, 8 GB, UEFI, TPM 2.0, 100 GB NVMe (sparse), virtio-net, virtio-ramfb display (1280x800), Intel HDA sound (`intel-hda` + `hda-duplex`, inbox driver: endpoints "Speakers" and "Line In", for the WASAPI tests) |
 | Network | UTM "shared" (macOS vmnet NAT, 192.168.64.0/24), fixed MAC `52:54:00:4e:45:4f` |
 | Account | `neo`, local administrator, password `neo`, logged on automatically at boot |
 | Access | OpenSSH server, key only, PowerShell as the shell; host key `~/.ssh/neo_winvm_ed25519` |
