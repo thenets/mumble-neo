@@ -6,7 +6,7 @@
 # top: modified and untracked files that are not ignored are copied, and files
 # deleted since HEAD are removed.
 #
-# It overlays: files deleted by earlier commits stay in the VM, and build output
+# It overlays, then prunes windows/ of files git no longer has; build output
 # (bin/, obj/) is kept, so incremental builds stay incremental. To start over:
 #   windows/vm/ssh.sh 'Remove-Item -Recurse -Force C:\neo\<lane>'
 set -euo pipefail
@@ -48,16 +48,30 @@ if [ "$dirty" = --dirty ]; then
 			ssh "${NEO_WINVM_SSH_OPTS[@]}" "$NEO_WINVM_USER@$ip" "$untar"
 		echo "  plus $n uncommitted file(s)"
 	fi
-	# Files deleted since HEAD (staged or not) would otherwise come back from
-	# the archive: remove them in the VM.
-	gone="$(cd "$wt" && git diff --name-only --diff-filter=D HEAD)"
-	if [ -n "$gone" ]; then
-		ps="" n=0
-		while IFS= read -r f; do
-			ps="$ps Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath '$dest\\${f//\//\\}';"
-			n=$((n + 1))
-		done <<< "$gone"
-		"$NEO_WINVM_DIR/ssh.sh" "$ps exit 0"
-		echo "  minus $n deleted file(s)"
-	fi
+fi
+
+# Prune windows/: a file that git no longer has (deleted or moved by any
+# commit, or deleted in the working tree with --dirty) would otherwise linger
+# in the VM and break the build (a moved .cs is a duplicate type, an old .xaml
+# fights its code-built replacement). Build output and the ignored native DLLs,
+# publish folders and evidence are left alone.
+want="$(mktemp "${TMPDIR:-/tmp}/neo-sync-want.XXXXXX")"
+have="$(mktemp "${TMPDIR:-/tmp}/neo-sync-have.XXXXXX")"
+trap 'rm -f "$want" "$have" "${list:-}"' EXIT
+if [ "$dirty" = --dirty ]; then
+	(cd "$wt" && git ls-files -c -o --exclude-standard -- windows | while IFS= read -r f; do [ -f "$f" ] && echo "$f"; done) | LC_ALL=C sort -u > "$want"
+else
+	git -C "$wt" ls-tree -r --name-only HEAD -- windows | LC_ALL=C sort -u > "$want"
+fi
+"$NEO_WINVM_DIR/ssh.sh" "\$root = '$dest'; if (Test-Path \"\$root\\windows\") { Get-ChildItem -LiteralPath \"\$root\\windows\" -Recurse -File -Force | ForEach-Object { \$_.FullName.Substring(\$root.Length + 1).Replace('\\', '/') } | Where-Object { \$_ -notmatch '(^|/)(bin|obj|\\.vs|publish|dist|native|\\.evidence|evidence|cache)/' } }; exit 0" |
+	tr -d '\r' | LC_ALL=C sort -u > "$have"
+extra="$(LC_ALL=C comm -13 "$want" "$have")"
+if [ -n "$extra" ]; then
+	ps="" n=0
+	while IFS= read -r f; do
+		ps="$ps Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath '$dest\\${f//\//\\}';"
+		n=$((n + 1))
+	done <<< "$extra"
+	"$NEO_WINVM_DIR/ssh.sh" "$ps exit 0"
+	echo "  minus $n file(s) git no longer has: $(echo "$extra" | head -5 | tr '\n' ' ')"
 fi
