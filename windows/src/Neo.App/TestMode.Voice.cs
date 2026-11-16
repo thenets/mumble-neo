@@ -337,8 +337,6 @@ public sealed partial class TestMode
         AppServices.After(300, () => Say("window", ("visible", Host.WindowVisible ? "1" : "0")));
     }
 
-    [DllImport("user32.dll")]
-    private static extern int GetSystemMetrics(int index);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
