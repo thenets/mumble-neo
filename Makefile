@@ -400,6 +400,40 @@ windows-e2e-locked: # (windows-e2e, under the VM lock)
 		E2E_HOST=$(WINDOWS_E2E_HOST) E2E_TARGET=../../windows/test/e2e-voice.mjs E2E_TIMEOUT=$${E2E_TIMEOUT:-45000} E2E_SETTLE=$${E2E_SETTLE:-20000} \
 		$(if $(WINDOWS_E2E_PORT),E2E_PORT=$(WINDOWS_E2E_PORT)) ./web/integration/run.sh
 
+# --- native Linux app (linux/, docs/linux.md) ------------------------------------------
+#
+# GTK 4 + libadwaita over dotnet/ (above), built and tested in the Fedora VM
+# mumble-neo-linux (linux/vm/), which gets the worktree (sync.sh) plus
+# dotnet/native/linux-* with each sync. LINUX_LANE names the VM folder
+# ~/neo/<lane>. Both targets hold linux/vm/lock.sh for the VM part (waiting
+# up to LINUX_LOCK_WAIT seconds); LINUX_LOCKED=1 when the caller already
+# holds it. LINUX_SYNC_FLAGS=--dirty sends uncommitted changes too. In the
+# VM, linux/native/build.sh first builds libneo_apm.so (echo cancellation,
+# over webrtc-audio-processing-1) into linux/native/out/<rid>/.
+LINUX_LANE ?= main
+LINUX_RID ?= linux-arm64
+LINUX_LOCK_WAIT ?= 7200
+LINUX_SYNC_FLAGS ?=
+LINUX_LOCK = $(if $(filter 1,$(LINUX_LOCKED)),,linux/vm/lock.sh -w $(LINUX_LOCK_WAIT) --)
+LINUX_DOTNET = DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 MSBUILDDISABLENODEREUSE=1 DOTNET_CLI_USE_MSBUILD_SERVER=0
+
+.PHONY: linux linux-test linux-locked linux-test-locked
+linux: ## Native Linux app: libneo and opus (LINUX_RID), then in the VM: sync to ~/neo/LINUX_LANE, libneo_apm.so, dotnet build linux/MumbleNeo.Linux.sln
+	dotnet/scripts/native.sh $(LINUX_RID)
+	$(LINUX_LOCK) $(MAKE) --no-print-directory linux-locked
+
+linux-locked: # (linux, under the VM lock)
+	linux/vm/sync.sh "$(CURDIR)" "$(LINUX_LANE)" $(LINUX_SYNC_FLAGS)
+	linux/vm/ssh.sh 'cd ~/neo/$(LINUX_LANE) && linux/native/build.sh && cd linux && $(LINUX_DOTNET) dotnet build MumbleNeo.Linux.sln -c Debug -nodeReuse:false -clp:ErrorsOnly -v:q'
+
+linux-test: ## Native Linux app: in the VM, dotnet test linux/MumbleNeo.Linux.sln (PulseAudio null sinks, echo cancellation loopback, D-Bus); sync and libneo_apm.so as `make linux`
+	dotnet/scripts/native.sh $(LINUX_RID)
+	$(LINUX_LOCK) $(MAKE) --no-print-directory linux-test-locked
+
+linux-test-locked: # (linux-test, under the VM lock)
+	linux/vm/sync.sh "$(CURDIR)" "$(LINUX_LANE)" $(LINUX_SYNC_FLAGS)
+	linux/vm/ssh.sh 'cd ~/neo/$(LINUX_LANE) && linux/native/build.sh && cd linux && NEO_REQUIRE_PULSE=1 $(LINUX_DOTNET) dotnet test MumbleNeo.Linux.sln -v:q --blame-hang-timeout 10m --logger "console;verbosity=detailed"'
+
 # --- Android app (android/, docs/android.md) ----------------------------------------
 #
 # A native WebView shell that opens a server's own web client, like the
@@ -453,7 +487,7 @@ publish: ## Build PLATFORMS (amd64+arm64) with buildx and push IMAGE:<each of TA
 
 clean: ## Remove build output (keeps server/data)
 	@. scripts/lib/safe-rm.sh && for d in server/bin web/dist desktop/out desktop/dist \
-		android/app/build android/build android/dist dotnet/native windows/native windows/dist; do \
+		android/app/build android/build android/dist dotnet/native windows/native windows/dist linux/native/out; do \
 		echo "safe_rm_dir $$d"; safe_rm_dir "$(CURDIR)/$$d" "$(CURDIR)" || exit 1; \
 	done
 	find server/web/dist -mindepth 1 ! -name .gitkeep -delete

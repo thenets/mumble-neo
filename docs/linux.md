@@ -173,3 +173,64 @@ clone, cheap).
   API; `Adw.ShortcutsDialog`, `Adw.WrapBox` (1.8) or `Adw.Sidebar` (1.9)
   would fail at run time on GNOME 48. NeoSmoke uses 0.8.1, the newest
   stable release, both on the VM's GNOME 48 and in the Flatpak runtime.
+
+## Audio
+
+`linux/src/Neo.Platform.Linux/Audio/` implements Neo.Audio's `IAudioBackend`
+and Neo.Shell's `ICuePlayer` over **libpulse** (P/Invoke of `libpulse.so.0`,
+the async API on a `pa_threaded_mainloop`). That one API covers PipeWire
+(through pipewire-pulse), PulseAudio itself, and a Flatpak with
+`--socket=pulseaudio`.
+
+| | |
+|---|---|
+| `PulseBackend` | `Devices()`: sinks are outputs, sources are inputs, identified by name, which survives reboots and replugs; monitor sources are not listed. `DefaultDeviceId`, `ServerDescription` |
+| `PulseObservation` | `Observe`: a sink or source that comes or goes, or a new default sink or source (volume changes don't count), coalesced over 150 ms; a sound server that goes away is reported, then reconnected every 2 s |
+| `PulseDevice` | `Open`: a playback stream and a record stream on a connection of their own, float32 at 48 kHz (the server resamples), with the sink's channel count for playback and mono capture. 10 ms fragments, `ADJUST_LATENCY`, a playback target of 20 ms (`NEO_PULSE_LATENCY_MS`). A chosen device is held with `DONT_MOVE`, so `ConfigurationChanged` fires when it goes away; one that is gone falls back to the default, with a note. The default device follows the default |
+| `PulseCuePlayer` | The chat cues on the default sink, each in a short stream (`media.role=event`); a new cue cuts off the one still playing |
+| `WebRtcApm` | Echo cancellation (AEC3), noise suppression and AGC from `libneo_apm.so`, fed the playback mix as the far end |
+
+**Voice processing.** When echo cancellation or noise suppression is on,
+the capture runs through WebRTC's audio processing module. The report then
+reads `webrtc: AEC on, NS on, AGC off`. Without the library, or with
+`NEO_AUDIO_PROCESSING=off`, it reads `unavailable: ...` with
+`VoiceProcessing` false, as Windows does when there's no APO or DSP. With
+processing off it reads `raw`. The voice streams use `media.role=game`, not
+`phone`, because `phone` makes PulseAudio's module-filter-apply stack its
+own echo canceller on top of ours.
+
+**libneo_apm.so** is `linux/native/neo_apm.cc`, a small C ABI over
+**webrtc-audio-processing-1** (the library PipeWire's echo-cancel uses). It
+is built on Linux, in the VM, by `linux/native/build.sh`, which needs a
+C++17 compiler, pkg-config and `webrtc-audio-processing-devel`, and writes
+`linux/native/out/<rid>/libneo_apm.so` (gitignored). `make linux` and
+`make linux-test` run the build first. `Neo.Platform.Linux.csproj` copies
+the library into every build and publish output that references it,
+whenever it exists. At run time it is looked for in this order:
+
+1. `NEO_APM_LIB`;
+2. next to the executable, and in `runtimes/<rid>/native/`;
+3. the nearest `linux/native/out/<rid>/` above the executable;
+4. the loader's own search: `LD_LIBRARY_PATH`, the system path, and `/app/lib` in a Flatpak.
+
+For packaging, `OUT=/app/lib linux/native/build.sh` puts the library in the
+Flatpak prefix, after a webrtc-audio-processing module. An AppImage takes it
+from the publish output, with `libwebrtc-audio-processing-1.so` bundled
+beside it.
+
+**Tests** (`linux/tests/Neo.Platform.Linux.Tests/Audio/`, `make
+linux-test`) run in the VM against throwaway `module-null-sink`s. They cover:
+
+- enumeration;
+- change events, including that volume changes are ignored;
+- the report and its fallbacks;
+- a 1 kHz round trip through a sink's monitor;
+- `ConfigurationChanged` on device loss;
+- the cues;
+- the module offline;
+- a loopback with the monitor as the microphone, which measures how far
+  echo cancellation attenuates the far end.
+
+Away from a sound server they skip, unless `NEO_REQUIRE_PULSE=1` is set,
+which `make linux-test` does. Real hardware (an actual speaker and
+microphone, Bluetooth) is not covered: the VM has no audio device.
