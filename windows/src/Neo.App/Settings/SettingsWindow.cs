@@ -1,0 +1,137 @@
+// The Settings window (macos/Sources/NeoUI/SettingsView.swift and
+// VoiceSettings.swift): the sections of web/src/settings/schema.ts v12 that
+// apply natively, in a NavigationView over ten panes. Every control writes
+// the stored Settings (SettingsStore); AppServices pushes audio settings into
+// the engine on every change. Fields that do not apply yet stay in storage
+// untouched.
+
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Neo.Core;
+
+namespace Neo.App;
+
+public enum SettingsPane { Profile, Voice, Playback, Shortcuts, Chat, Appearance, Identity, Tokens, Connection, Diagnostics }
+
+public static class SettingsPanes
+{
+    public static readonly SettingsPane[] All = Enum.GetValues<SettingsPane>();
+
+    public static string Title(this SettingsPane p) => p switch
+    {
+        SettingsPane.Chat => "Text & Chat",
+        _ => p.ToString(),
+    };
+
+    public static string Glyph(this SettingsPane p) => p switch
+    {
+        SettingsPane.Profile => global::Neo.App.Glyph.Person,
+        SettingsPane.Voice => global::Neo.App.Glyph.Mic,
+        SettingsPane.Playback => global::Neo.App.Glyph.Speaker,
+        SettingsPane.Shortcuts => global::Neo.App.Glyph.Keyboard,
+        SettingsPane.Chat => global::Neo.App.Glyph.Chat,
+        SettingsPane.Appearance => global::Neo.App.Glyph.Palette,
+        SettingsPane.Identity => global::Neo.App.Glyph.Key,
+        SettingsPane.Tokens => global::Neo.App.Glyph.Ticket,
+        SettingsPane.Connection => global::Neo.App.Glyph.Network,
+        _ => global::Neo.App.Glyph.Pulse,
+    };
+
+    /// <summary>The panes that show live model state (redrawn when it changes).</summary>
+    public static bool IsLive(this SettingsPane p) =>
+        p is SettingsPane.Identity or SettingsPane.Tokens or SettingsPane.Connection or SettingsPane.Diagnostics;
+}
+
+public sealed class SettingsWindow : Window
+{
+    private readonly AppServices _app;
+    private readonly AppModel _model;
+    private readonly Grid _root = new();
+    private readonly NavigationView _nav = new()
+    {
+        PaneDisplayMode = NavigationViewPaneDisplayMode.Left,
+        IsBackButtonVisible = NavigationViewBackButtonVisible.Collapsed,
+        IsSettingsVisible = false,
+        IsPaneToggleButtonVisible = false,
+        OpenPaneLength = 220,
+        IsTitleBarAutoPaddingEnabled = false,
+    };
+    private readonly ScrollViewer _scroll = new() { Padding = new Thickness(28, 8, 28, 28) };
+    private SettingsPane _pane;
+    private SettingsPaneView? _view;
+    private bool _queued;
+
+    public SettingsWindow(AppServices app, SettingsPane pane)
+    {
+        _app = app;
+        _model = app.Model;
+        _pane = pane;
+        Title = "Mumble Neo Settings";
+        SystemBackdrop = new MicaBackdrop();
+        AppWindow.Resize(new Windows.Graphics.SizeInt32(900, 640));
+        _root.RequestedTheme = app.Launch.Appearance ?? Themes.Element(_model.Settings.Settings.Theme);
+        foreach (var p in SettingsPanes.All)
+        {
+            _nav.MenuItems.Add(new NavigationViewItem
+            {
+                Content = p.Title(),
+                Icon = new FontIcon { Glyph = p.Glyph() },
+                Tag = p,
+            });
+        }
+        _nav.SelectionChanged += (_, e) =>
+        {
+            if (e.SelectedItem is NavigationViewItem { Tag: SettingsPane p } && p != _pane) Show(p);
+        };
+        _nav.Content = _scroll;
+        _root.Children.Add(_nav);
+        Content = _root;
+        _root.Loaded += (_, _) => Show(_pane);
+        _root.ActualThemeChanged += (_, _) => Show(_pane);
+        _model.Settings.Changed += OnSettings;
+        _model.PropertyChanged += OnModel;
+        Closed += (_, _) =>
+        {
+            _view?.Dispose();
+            _model.Settings.Changed -= OnSettings;
+            _model.PropertyChanged -= OnModel;
+        };
+    }
+
+    private void OnSettings(object? sender, SettingsChangedEventArgs e)
+    {
+        if (e.OldValue.Theme != e.NewValue.Theme && _app.Launch.Appearance is null) _root.RequestedTheme = Themes.Element(e.NewValue.Theme);
+        _view?.Sync();
+    }
+
+    private void OnModel(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (!_pane.IsLive() || _queued) return;
+        if (e.PropertyName is not (nameof(AppModel.State) or nameof(AppModel.Stats) or nameof(AppModel.Identity) or nameof(AppModel.Mic)
+            or nameof(AppModel.TransmitTarget) or nameof(AppModel.Address))) return;
+        _queued = true;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            _queued = false;
+            Show(_pane);
+        });
+    }
+
+    /// <summary>Show a pane (and select it in the list).</summary>
+    public void Show(SettingsPane pane)
+    {
+        Brand.CurrentTheme = _root.ActualTheme == ElementTheme.Dark ? ElementTheme.Dark : ElementTheme.Light;
+        var offset = pane == _pane ? _scroll.VerticalOffset : 0;
+        if (pane != _pane && _pane == SettingsPane.Diagnostics) _model.SetLoopback(false); // leaving the pane ends the test
+        _pane = pane;
+        _nav.SelectedItem = _nav.MenuItems.OfType<NavigationViewItem>().First(i => (SettingsPane)i.Tag == pane);
+        _view?.Dispose();
+        _view = new SettingsPaneView(_app, pane);
+        var page = Ui.VStack(0, Ui.Text(pane.Title(), 28, Microsoft.UI.Text.FontWeights.SemiBold), _view.Root);
+        page.MaxWidth = 760;
+        page.HorizontalAlignment = HorizontalAlignment.Left;
+        _scroll.Content = page;
+        if (offset > 0) DispatcherQueue.TryEnqueue(() => _scroll.ChangeView(null, offset, null, true));
+    }
+}

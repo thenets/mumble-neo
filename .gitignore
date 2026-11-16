@@ -41,6 +41,8 @@ windows/**/bin/
 windows/**/obj/
 windows/**/.vs/
 windows/**/*.user
+# Screenshots of the app in the VM (windows/vm/shot.sh), per lane.
+windows/test/evidence/
 # Pinned code generators scripts/tools/ fetches or builds (protoc,
 # protoc-gen-go, protoc-gen-swift).
 .tools/
