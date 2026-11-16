@@ -20,7 +20,7 @@ public sealed class TrayIcon : IDisposable
     private readonly Action _showWindow;
     private readonly Action _quit;
     private readonly TaskbarIcon _icon;
-    private readonly Dictionary<TrayState, System.Drawing.Icon?> _icons = [];
+    private readonly Dictionary<TrayState, byte[]?> _icons = [];
     private List<TrayItem>? _menu;
     private string? _tooltip;
     private bool _disposed;
@@ -72,27 +72,40 @@ public sealed class TrayIcon : IDisposable
 
     private void OnModel(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(AppModel.State) or nameof(AppModel.Level) or nameof(AppModel.Address)) Refresh();
+        if (e.PropertyName is nameof(AppModel.State) or nameof(AppModel.Level) or nameof(AppModel.Address)) SafeRefresh();
     }
 
-    private void OnSettings(object? sender, SettingsChangedEventArgs e) => Refresh();
+    private void OnSettings(object? sender, SettingsChangedEventArgs e) => SafeRefresh();
+
+    /// <summary>The tray never takes the model's notifications (and the app) down with it.</summary>
+    private void SafeRefresh()
+    {
+        try
+        {
+            Refresh();
+        }
+        catch (Exception e)
+        {
+            Log.Error("tray refresh", e);
+        }
+    }
 
     /// <summary>Bring the icon, tooltip and menu in line with the model (cheap when nothing changed).</summary>
     public void Refresh()
     {
         if (_disposed) return;
         var st = TrayModel.Of(_model);
-        if (st != State)
-        {
-            State = st;
-            _icon.Icon = IconFor(st);
-            StateChanged?.Invoke(st);
-        }
         var tip = TrayModel.Tooltip(_model);
         if (tip != _tooltip)
         {
             _tooltip = tip;
             _icon.ToolTipText = tip;
+        }
+        if (st != State)
+        {
+            State = st;
+            _icon.Icon = IconFor(st);
+            StateChanged?.Invoke(st);
         }
         var menu = TrayModel.Menu(_model, _app.Prefs.CloseToTray);
         if (_menu is null || !_menu.SequenceEqual(menu))
@@ -141,16 +154,31 @@ public sealed class TrayIcon : IDisposable
     /// <summary>Open the menu at a screen point, as a right click would (test mode's screenshots).</summary>
     public void ShowMenu(int x, int y) => _icon.ShowContextMenu(new System.Drawing.Point(x, y));
 
+    /// <summary>
+    /// A new Icon each time: TaskbarIcon disposes the one it replaces, so a
+    /// cached Icon would be dead the second time round (the ICO bytes are cached).
+    /// </summary>
     private System.Drawing.Icon? IconFor(TrayState s)
     {
-        if (_icons.TryGetValue(s, out var icon)) return icon;
-        icon = LoadIcon(TrayModel.IconName(s));
-        _icons[s] = icon;
-        return icon;
+        if (!_icons.TryGetValue(s, out var ico))
+        {
+            ico = LoadIco(TrayModel.IconName(s));
+            _icons[s] = ico;
+        }
+        if (ico is null) return null;
+        try
+        {
+            return new System.Drawing.Icon(new MemoryStream(ico));
+        }
+        catch (Exception e)
+        {
+            Log.Error($"tray icon {s}", e);
+            return null;
+        }
     }
 
     /// <summary>tray-&lt;name&gt;.png (32 px) and @2x (64 px) from the app's Assets, as one ICO of PNG entries.</summary>
-    private static System.Drawing.Icon? LoadIcon(string name)
+    private static byte[]? LoadIco(string name)
     {
         try
         {
@@ -158,7 +186,7 @@ public sealed class TrayIcon : IDisposable
             var pngs = new List<(int Px, byte[] Data)> { (32, File.ReadAllBytes(Path.Combine(dir, $"tray-{name}.png"))) };
             var hi = Path.Combine(dir, $"tray-{name}@2x.png");
             if (File.Exists(hi)) pngs.Add((64, File.ReadAllBytes(hi)));
-            return new System.Drawing.Icon(new MemoryStream(Ico(pngs)));
+            return Ico(pngs);
         }
         catch (Exception e)
         {
@@ -200,7 +228,6 @@ public sealed class TrayIcon : IDisposable
         _model.PropertyChanged -= OnModel;
         _model.Settings.Changed -= OnSettings;
         _icon.Dispose();
-        foreach (var i in _icons.Values) i?.Dispose();
     }
 
     private sealed class Command(Action run) : ICommand

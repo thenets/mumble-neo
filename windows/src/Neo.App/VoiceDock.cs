@@ -47,13 +47,7 @@ public sealed class VoiceDock : View
         _deafen = new SplitButton { Content = _deafIcon, Padding = new Thickness(10, 6, 10, 6) };
         _deafen.Click += (_, _) => Model.ToggleSelfDeaf();
         var deafMenu = new MenuFlyout();
-        deafMenu.Opening += (_, _) =>
-        {
-            deafMenu.Items.Clear();
-            _app.Devices.Refresh();
-            DeviceItems(deafMenu.Items, "Output", _app.Devices.Outputs, Model.Settings.Settings.OutputDeviceId,
-                id => Model.Settings.Update(s => s with { OutputDeviceId = id }));
-        };
+        deafMenu.Opening += (_, _) => FillOutputMenu(deafMenu);
         _deafen.Flyout = deafMenu;
         // The push-to-talk badge lights while the key is held.
         _app.Keys.Keys.PropertyChanged += OnKeys;
@@ -83,7 +77,7 @@ public sealed class VoiceDock : View
         g.Children.Add(_deafen.At(1));
         g.Children.Add(_ptt.At(2));
         g.Children.Add(_auto.At(3));
-        _meter.Root.MinWidth = 80;
+        _meter.Root.MinWidth = 40;
         _meter.Root.MaxWidth = 200;
         _meter.Root.HorizontalAlignment = HorizontalAlignment.Left;
         g.Children.Add(_meter.Root.At(4));
@@ -100,6 +94,9 @@ public sealed class VoiceDock : View
             BorderBrush = Brand.CardStroke,
             BorderThickness = new Thickness(1),
         };
+        // A narrow chat column (the push-to-talk badge shown) has no room for the
+        // transport: it gives way so disconnect stays whole (Diagnostics has it).
+        _root.SizeChanged += (_, _) => Fit();
         Refresh(new HashSet<string>());
     }
 
@@ -112,13 +109,33 @@ public sealed class VoiceDock : View
     public void OpenMenu(bool input)
     {
         var b = input ? _mute : _deafen;
-        b.Flyout.ShowAt(b, new FlyoutShowOptions { Placement = FlyoutPlacementMode.TopEdgeAlignedLeft });
+        // A copy of the button's menu (the split button keeps its own flyout's
+        // state), drawn inside the window so the app's own shot has it.
+        var f = new MenuFlyout { ShouldConstrainToRootBounds = true };
+        if (input) FillMuteMenu(f);
+        else FillOutputMenu(f);
+        _shown = f;
+        f.ShowAt(b, new FlyoutShowOptions { Placement = FlyoutPlacementMode.TopEdgeAlignedLeft });
     }
+
+    private MenuFlyout? _shown;
+
+    /// <summary>Whether a menu opened by OpenMenu is open.</summary>
+    public bool MenuOpen => _shown?.IsOpen == true;
 
     public void CloseMenus()
     {
         _mute.Flyout.Hide();
         _deafen.Flyout.Hide();
+        _shown?.Hide();
+        _shown = null;
+    }
+
+    private void Fit()
+    {
+        var w = _root.ActualWidth;
+        var need = _ptt.Visibility == Visibility.Visible ? 540 : 420;
+        _transport.Visibility = w > 0 && w < need ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private void OnKeys(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
@@ -131,6 +148,14 @@ public sealed class VoiceDock : View
         _app.Keys.Keys.PropertyChanged -= OnKeys;
         if (Current == this) Current = null;
         base.Dispose();
+    }
+
+    private void FillOutputMenu(MenuFlyout f)
+    {
+        f.Items.Clear();
+        _app.Devices.Refresh();
+        DeviceItems(f.Items, "Output", _app.Devices.Outputs, Model.Settings.Settings.OutputDeviceId,
+            id => Model.Settings.Update(s => s with { OutputDeviceId = id }));
     }
 
     private void FillMuteMenu(MenuFlyout f)
@@ -201,6 +226,7 @@ public sealed class VoiceDock : View
             _transport.Tip(s.Transport == TransportPath.Relay ? "On the WebSocket relay" + (s.FallbackReason is { } why ? $": {why}" : "") : "QUIC (UDP)");
         }
         _disconnect.Tip($"Disconnect from {Model.Address}");
+        Fit();
     }
 }
 

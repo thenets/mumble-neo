@@ -139,6 +139,9 @@ public sealed class SettingsWindow : Window
         });
     }
 
+    /// <summary>Scroll the pane to its end (test mode's screenshots).</summary>
+    public void ScrollToEnd() => _scroll.ChangeView(null, _scroll.ScrollableHeight, null, true);
+
     /// <summary>Show a pane (and select it in the list).</summary>
     public void Show(SettingsPane pane)
     {

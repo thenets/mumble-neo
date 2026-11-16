@@ -150,6 +150,9 @@ public partial class App : Application
 
     public void CloseSettings() => _settings?.Close();
 
+    /// <summary>The Settings window, while open.</summary>
+    public SettingsWindow? Settings => _settings;
+
     /// <summary>Open (or bring forward) the Settings window.</summary>
     public void OpenSettings() => OpenSettings(null);
 

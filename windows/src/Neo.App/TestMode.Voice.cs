@@ -89,14 +89,18 @@ public sealed partial class TestMode
         Command("window", WindowCommand);
         Command("open-settings", arg =>
         {
+            // "open-settings Diagnostics end": scrolled to the end.
+            var a = arg.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            var name = a.Length > 0 ? a[0] : "";
             var pane = SettingsPanes.All.Cast<SettingsPane?>().FirstOrDefault(p =>
-                p!.Value.ToString().Equals(arg, StringComparison.OrdinalIgnoreCase) || p.Value.Title().Equals(arg, StringComparison.OrdinalIgnoreCase));
+                p!.Value.ToString().Equals(name, StringComparison.OrdinalIgnoreCase) || p.Value.Title().Equals(name, StringComparison.OrdinalIgnoreCase));
             if (pane is null)
             {
                 Error($"no settings pane {arg}");
                 return;
             }
             Host.OpenSettings(pane);
+            if (a.Length > 1 && a[1] == "end") AppServices.After(800, () => Host.Settings?.ScrollToEnd());
             Say("settings", ("pane", pane.Value.ToString()));
         });
         Command("close-settings", _ => Host.CloseSettings());
@@ -108,7 +112,17 @@ public sealed partial class TestMode
                 return;
             }
             if (arg == "off") dock.CloseMenus();
-            else dock.OpenMenu(arg != "output");
+            else
+            {
+                // A flyout light-dismisses in an inactive window: bring it to the front first.
+                Host.ShowWindow();
+                AppServices.After(400, () =>
+                {
+                    dock.OpenMenu(arg != "output");
+                    AppServices.After(500, () => Say("dock-menu", ("open", arg), ("shown", dock.MenuOpen ? "1" : "0")));
+                });
+                return;
+            }
             Say("dock-menu", ("open", arg));
         });
 
