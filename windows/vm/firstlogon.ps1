@@ -61,6 +61,12 @@ Step 'OpenSSH server' {
     }
 }
 
+Step 'RTC is UTC' {
+    # The VM's clock (QEMU's RTC) runs in UTC; without this Windows reads it
+    # as local time and jumps at every boot until the time service corrects it.
+    Set-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\TimeZoneInformation RealTimeIsUniversal 1 -Type DWord
+}
+
 Step 'Defender exclusion C:\neo' {
     Add-MpPreference -ExclusionPath 'C:\neo'
 }

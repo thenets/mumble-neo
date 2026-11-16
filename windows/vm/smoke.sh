@@ -14,6 +14,8 @@ if [ "${NEO_WINVM_LOCKED:-}" != 1 ]; then
 	NEO_WINVM_LOCKED=1 exec "$NEO_WINVM_DIR/lock.sh" -- "$0" "$out"
 fi
 
+# sync.sh overlays; drop the sample's old sources so a deleted file cannot linger.
+"$NEO_WINVM_DIR/ssh.sh" 'Remove-Item -Force -ErrorAction SilentlyContinue C:\neo\vm-smoke\windows\vm\sample\*.cs, C:\neo\vm-smoke\windows\vm\sample\*.xaml; exit 0'
 "$NEO_WINVM_DIR/sync.sh" "$repo" vm-smoke --dirty
 "$NEO_WINVM_DIR/ssh.sh" 'cd C:\neo\vm-smoke\windows\vm\sample; dotnet build -c Release -nologo -v:minimal'
 exe='C:\neo\vm-smoke\windows\vm\sample\bin\ARM64\Release\net9.0-windows10.0.26100.0\win-arm64\NeoSmoke.exe'
@@ -21,4 +23,5 @@ exe='C:\neo\vm-smoke\windows\vm\sample\bin\ARM64\Release\net9.0-windows10.0.2610
 "$NEO_WINVM_DIR/ssh.sh" -f "$NEO_WINVM_DIR/run-interactive.ps1" -Command "& '$exe' --exit-after 60" -NoWait
 sleep 8
 "$NEO_WINVM_DIR/shot.sh" "$out"
-"$NEO_WINVM_DIR/ssh.sh" 'Get-Process NeoSmoke -ErrorAction SilentlyContinue | ForEach-Object { "NeoSmoke running: pid $($_.Id), window ""$($_.MainWindowTitle)""" }; Stop-Process -Name NeoSmoke -ErrorAction SilentlyContinue'
+# The app must still be up (it closes itself after 60 s); then close it.
+"$NEO_WINVM_DIR/ssh.sh" '$p = Get-Process NeoSmoke -ErrorAction SilentlyContinue; if (-not $p) { Write-Error "NeoSmoke is not running (crashed?)"; exit 1 }; "NeoSmoke running: pid $($p.Id), session $($p.SessionId)"; Stop-Process -InputObject $p'

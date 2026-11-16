@@ -100,7 +100,7 @@ create_bundle() {
 	  "System": {"Architecture": "aarch64", "Target": "virt", "CPU": "default", "CPUCount": int(cores),
 	             "MemorySize": int(mem), "ForceMulticore": False, "JITCacheSize": 0,
 	             "CPUFlagsAdd": [], "CPUFlagsRemove": []},
-	  "QEMU": {"UEFIBoot": True, "TPMDevice": True, "Hypervisor": True, "RTCLocalTime": True,
+	  "QEMU": {"UEFIBoot": True, "TPMDevice": True, "Hypervisor": True, "RTCLocalTime": False,
 	           "RNGDevice": True, "BalloonDevice": False, "PS2Controller": False, "TSO": False,
 	           "DebugLog": False, "AdditionalArguments": []},
 	  "Drive": [cd("win11-arm64.iso"), cd("neo-unattend.iso"), cd("virtio-win.iso"),
@@ -135,11 +135,12 @@ if [ "$mode" = bundle ]; then
 	id="$(winvm_utm "id of virtual machine \"$NEO_WINVM_NAME\"")"
 else
 	# What AppleScript cannot set: TPM 2.0 (Windows 11 wants it; LabConfig is
-	# only the safety net) and an RTC in local time (Windows assumes it).
+	# only the safety net). The RTC stays in UTC; firstlogon.ps1 tells Windows
+	# so (RealTimeIsUniversal), and the guest's time zone is UTC too.
 	plist="$UTM_DOCS/$NEO_WINVM_NAME.utm/config.plist"
 	[ -f "$plist" ] || winvm_die "no $plist"
 	plutil -replace QEMU.TPMDevice -bool YES "$plist"
-	plutil -replace QEMU.RTCLocalTime -bool YES "$plist"
+	plutil -replace QEMU.RTCLocalTime -bool NO "$plist"
 	plutil -replace Sharing.DirectoryShareMode -string None "$plist"
 	winvm_utm "reload configuration of virtual machine id \"$id\""
 fi

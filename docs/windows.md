@@ -11,7 +11,7 @@ it unattended, provision the toolchain, and let agents drive the VM over SSH.
 | | |
 |---|---|
 | Guest | Windows 11 Pro ARM64, English (US), from Microsoft's own ISO |
-| Hardware | `virt` aarch64, 6 cores, 8 GB, UEFI, TPM 2.0, 100 GB NVMe (sparse), virtio-net, virtio-ramfb display |
+| Hardware | `virt` aarch64, 6 cores, 8 GB, UEFI, TPM 2.0, 100 GB NVMe (sparse), virtio-net, virtio-ramfb display (1280x800) |
 | Network | UTM "shared" (macOS vmnet NAT, 192.168.64.0/24), fixed MAC `52:54:00:4e:45:4f` |
 | Account | `neo`, local administrator, password `neo`, logged on automatically at boot |
 | Access | OpenSSH server, key only, PowerShell as the shell; host key `~/.ssh/neo_winvm_ed25519` |
@@ -102,9 +102,10 @@ windows/vm/smoke.sh [out.png]                                   # sync + build +
   survives as written, and exits with the command's status (a native
   program's `$LASTEXITCODE`, or 1 if the last statement failed). The session
   is neo's, elevated. It has no desktop: windows it opens are invisible.
-- **`sync.sh`** overlays: files deleted in the worktree stay in the VM and
+- **`sync.sh`** overlays: files deleted by earlier commits stay in the VM and
   `bin/`/`obj/` are kept, so builds stay incremental. `--dirty` adds modified
-  and untracked, non-ignored files. Start over with
+  and untracked, non-ignored files and removes files deleted since HEAD.
+  Start over with
   `ssh.sh 'Remove-Item -Recurse -Force C:\neo\<lane>'`.
 - **`run-interactive.ps1`** runs a command inside neo's desktop session,
   through a one-off scheduled task with an interactive token (LogonType
@@ -122,10 +123,12 @@ windows/vm/smoke.sh [out.png]                                   # sync + build +
 - **`shot.sh`** captures the whole virtual screen from inside the desktop
   session (a DPI-aware PowerShell `CopyFromScreen`) and copies the PNG back.
 - **`smoke.sh`** is the end-to-end check: it builds `windows/vm/sample`, a
-  WinUI 3 app with no XAML files (`NeoSmoke.csproj`: `UseWinUI`, unpackaged,
+  WinUI 3 app whose window is built in code (`App.xaml` plus
+  `App.xaml.cs`; `NeoSmoke.csproj`: `UseWinUI`, unpackaged,
   win-arm64, Windows App SDK self-contained, `Microsoft.WindowsAppSDK` +
   `Microsoft.Windows.SDK.BuildTools` from NuGet), with `dotnet build` only,
-  runs it in the desktop and takes a screenshot (`windows/vm/evidence/`).
+  runs it in the desktop, takes a screenshot (`windows/vm/evidence/`, ignored)
+  and fails if the app is no longer running.
 
 **Finding the VM.** UTM's shared network is macOS vmnet, whose DHCP server
 (bootpd) writes every lease to `/var/db/dhcpd_leases`. The VM's NIC has a
@@ -167,6 +170,32 @@ start, `wait-ssh.sh`.
   `config.plist` in `~/Library/Containers/com.utmapp.UTM/Data/Documents/` and
   runs `reload configuration`. Removable drives (the ISOs) are UTM bookmarks
   in its preferences, not in `config.plist`.
+- **The install is slow, ~40 minutes**, mostly Setup reading the ISO
+  through QEMU's emulated USB CD drive at 2-9 MB/s with the guest nearly
+  idle. Windows ARM64 has no inbox driver for faster media.
+- **PowerShell over SSH**: `powershell -EncodedCommand` with redirected
+  output writes `Write-Host`, warnings and errors to stderr as CLIXML
+  (`#< CLIXML <Objs ...>`), even with `-OutputFormat Text`; `ssh.sh` decodes
+  the base64 inside a plain `-Command` instead. And both PowerShells in the
+  chain (sshd's `DefaultShell`, then the command's) turn any nonzero native
+  exit code into 1 unless the command ends in `exit $LASTEXITCODE`, which
+  `ssh.sh` adds.
+- **cmd's `if` swallows `&&`**: `if not exist D mkdir D && tar ...` puts the
+  tar inside the `if`, so it ran only the first time; `sync.sh` uses
+  `(if not exist D mkdir D) & tar ...`.
+- **Two displays.** The VirtIO GPU driver shows a second, 800x600 output
+  next to the 1280x800 one; `provision.sh` runs `DisplaySwitch /internal` in
+  the desktop session, and Windows keeps that across reboots.
+- **The RTC is UTC.** QEMU's clock runs in UTC and the guest's time zone is
+  UTC; `firstlogon.ps1` sets `RealTimeIsUniversal`. With the RTC in host
+  local time the guest clock jumped hours at the first time sync.
+- **A WinUI 3 app needs App.xaml**, even if every window is built in code:
+  without it the XAML compiler generates no type metadata provider, and
+  `XamlControlsResources` crashes the app at start (0xc000027b in
+  Microsoft.UI.Xaml.dll). `windows/vm/sample` has the minimal pair.
+- **Screenshots of the host's screen** are never needed: `console-shot.sh`
+  captures only the VM's UTM window (`screencapture -l`), and `shot.sh` works
+  inside Windows.
 - **The user's ssh config offers a hardware key to every host**: the helpers
   pass `-i ~/.ssh/neo_winvm_ed25519 -o IdentitiesOnly=yes`, and do not pin
   the VM's host key (it changes with every reinstall).

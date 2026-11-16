@@ -31,9 +31,14 @@ run_ps() {
 		ssh "${NEO_WINVM_SSH_OPTS[@]}" "$target" 'New-Item -Force -ItemType Directory C:\neo\tmp | Out-Null' </dev/null
 		printf '%s\n' "\$ProgressPreference='SilentlyContinue'" "$body" |
 			ssh "${NEO_WINVM_SSH_OPTS[@]}" "$target" "\$input | Set-Content -Encoding UTF8 '$tmp'"
-		exec ssh "${NEO_WINVM_SSH_OPTS[@]}" "$target" "powershell -NoProfile -ExecutionPolicy Bypass -File '$tmp'; \$c=\$LASTEXITCODE; Remove-Item '$tmp'; exit \$c"
+		exec ssh "${NEO_WINVM_SSH_OPTS[@]}" "$target" "powershell -NoProfile -ExecutionPolicy Bypass -OutputFormat Text -File '$tmp'; \$c=\$LASTEXITCODE; Remove-Item '$tmp'; exit \$c"
 	fi
-	exec ssh "${NEO_WINVM_SSH_OPTS[@]}" "$target" "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $enc"
+	# Not -EncodedCommand: with redirected output it serialises Write-Host,
+	# warnings and errors to stderr as CLIXML (even with -OutputFormat Text).
+	# The same base64 decoded by a plain -Command prints them as text.
+	# Both PowerShells (sshd's DefaultShell and this one) would turn a nonzero
+	# code into 1: each ends with an explicit exit $LASTEXITCODE.
+	exec ssh "${NEO_WINVM_SSH_OPTS[@]}" "$target" "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"& ([scriptblock]::Create([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('$enc')))); exit \$LASTEXITCODE\"; exit \$LASTEXITCODE"
 }
 
 case "${1:-}" in

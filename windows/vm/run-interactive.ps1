@@ -52,7 +52,7 @@ New-Item -ItemType Directory -Force $OutDir | Out-Null
 New-Item -ItemType Directory -Force $WorkingDirectory | Out-Null
 
 $user = (Get-CimInstance Win32_ComputerSystem).UserName   # DOMAIN\user on the console
-if (-not $user) { Write-Error 'nobody is logged on to the desktop (auto-logon not done yet?)'; exit 125 }
+if (-not $user) { [Console]::Error.WriteLine('run-interactive: nobody is logged on to the desktop (auto-logon not done yet?)'); exit 125 }
 
 # The command, wrapped so its exit code is meaningful, as an encoded script.
 $body = @"
@@ -93,7 +93,7 @@ try {
     while (-not (Test-Path -LiteralPath "$OutDir\exitcode.txt")) {
         if ((Get-Date) -gt $deadline) {
             Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
-            Write-Error "timed out after ${TimeoutSec}s"
+            [Console]::Error.WriteLine("run-interactive: timed out after ${TimeoutSec}s")
             $code = 124
             break
         }

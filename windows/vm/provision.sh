@@ -21,5 +21,8 @@ if [ "${1:-}" != --no-reboot ]; then
 		"$NEO_WINVM_DIR/ssh.sh" 'if (Get-Process explorer -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }' && break
 		sleep 5
 	done
+	# The VirtIO GPU driver shows two outputs (1280x800 and a stray 800x600 to
+	# its right), which widens every screenshot: keep only the primary.
+	"$NEO_WINVM_DIR/ssh.sh" -f "$NEO_WINVM_DIR/run-interactive.ps1" -Command 'DisplaySwitch.exe /internal; Start-Sleep 5'
 fi
 "$NEO_WINVM_DIR/ssh.sh" 'dotnet --version; go version; git --version'

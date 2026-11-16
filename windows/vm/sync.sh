@@ -3,9 +3,10 @@
 #
 # Copies a worktree's committed tree (git archive HEAD) into C:\neo\<lane> in
 # the VM, through tar over SSH. With --dirty, the uncommitted changes go on
-# top: modified and untracked files that are not ignored.
+# top: modified and untracked files that are not ignored are copied, and files
+# deleted since HEAD are removed.
 #
-# It overlays: files deleted in the worktree stay in the VM, and build output
+# It overlays: files deleted by earlier commits stay in the VM, and build output
 # (bin/, obj/) is kept, so incremental builds stay incremental. To start over:
 #   windows/vm/ssh.sh 'Remove-Item -Recurse -Force C:\neo\<lane>'
 set -euo pipefail
@@ -19,7 +20,8 @@ git -C "$wt" rev-parse --git-dir >/dev/null 2>&1 || winvm_die "$wt is not a git 
 ip="$(winvm_ip)" || winvm_die "no DHCP lease: is the VM running?"
 dest="C:\\neo\\$lane"
 # cmd, not PowerShell, sits between sshd and tar: tar reads the raw stream.
-untar="cmd /c \"if not exist $dest mkdir $dest && tar -x -f - -C $dest\""
+# (Not "if not exist D mkdir D && tar": cmd puts the && chain inside the if.)
+untar="cmd /c \"(if not exist $dest mkdir $dest) & tar -x -f - -C $dest\""
 
 git -C "$wt" archive --format=tar HEAD | ssh "${NEO_WINVM_SSH_OPTS[@]}" "$NEO_WINVM_USER@$ip" "$untar"
 echo "synced $(git -C "$wt" rev-parse --short HEAD) of $wt to $dest"
@@ -35,5 +37,17 @@ if [ "$dirty" = --dirty ]; then
 		(cd "$wt" && COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata --null -T "$list" -cf -) |
 			ssh "${NEO_WINVM_SSH_OPTS[@]}" "$NEO_WINVM_USER@$ip" "$untar"
 		echo "  plus $n uncommitted file(s)"
+	fi
+	# Files deleted since HEAD (staged or not) would otherwise come back from
+	# the archive: remove them in the VM.
+	gone="$(cd "$wt" && git diff --name-only --diff-filter=D HEAD)"
+	if [ -n "$gone" ]; then
+		ps="" n=0
+		while IFS= read -r f; do
+			ps="$ps Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath '$dest\\${f//\//\\}';"
+			n=$((n + 1))
+		done <<< "$gone"
+		"$NEO_WINVM_DIR/ssh.sh" "$ps exit 0"
+		echo "  minus $n deleted file(s)"
 	fi
 fi

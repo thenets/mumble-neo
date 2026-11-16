@@ -1,40 +1,18 @@
 using System;
-using System.Threading;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 
 namespace NeoSmoke;
 
-public static class Program
+public partial class App : Application
 {
-    [STAThread]
-    public static int Main(string[] args)
-    {
-        WinRT.ComWrappersSupport.InitializeComWrappers();
-        Application.Start(_ =>
-        {
-            var context = new Microsoft.UI.Dispatching.DispatcherQueueSynchronizationContext(
-                Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread());
-            SynchronizationContext.SetSynchronizationContext(context);
-            _ = new App(args);
-        });
-        return 0;
-    }
-}
-
-public sealed class App : Application
-{
-    private readonly string[] _args;
     private Window? _window;
 
-    public App(string[] args) => _args = args;
+    public App() => InitializeComponent();
 
     protected override void OnLaunched(LaunchActivatedEventArgs e)
     {
-        // No App.xaml, so the default control styles are added by hand.
-        Resources.MergedDictionaries.Add(new XamlControlsResources());
-
         var status = new TextBlock { Text = "Click the button", FontSize = 18 };
         var button = new Button { Content = "Hello" };
         button.Click += (_, _) => status.Text = "Clicked";
@@ -47,7 +25,11 @@ public sealed class App : Application
             VerticalAlignment = VerticalAlignment.Center,
         };
         panel.Children.Add(new TextBlock { Text = "mumble-neo WinUI 3 smoke test", FontSize = 32 });
-        panel.Children.Add(new TextBlock { Text = $".NET {Environment.Version}, {System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture}", FontSize = 18 });
+        panel.Children.Add(new TextBlock
+        {
+            Text = $".NET {Environment.Version}, {System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture}",
+            FontSize = 18,
+        });
         panel.Children.Add(button);
         panel.Children.Add(status);
 
@@ -61,8 +43,9 @@ public sealed class App : Application
         _window.Activate();
 
         // --exit-after N: close by itself, for unattended runs.
-        var i = Array.IndexOf(_args, "--exit-after");
-        if (i >= 0 && i + 1 < _args.Length && int.TryParse(_args[i + 1], out var secs))
+        var args = Environment.GetCommandLineArgs();
+        var i = Array.IndexOf(args, "--exit-after");
+        if (i >= 0 && i + 1 < args.Length && int.TryParse(args[i + 1], out var secs))
         {
             var timer = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread().CreateTimer();
             timer.Interval = TimeSpan.FromSeconds(secs);

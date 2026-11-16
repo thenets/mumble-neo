@@ -13,7 +13,7 @@ set -euo pipefail
 wid="$(swift - "$NEO_WINVM_NAME" <<'EOF'
 import CoreGraphics
 let name = CommandLine.arguments[1]
-let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+let list = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
 for w in list where (w[kCGWindowOwnerName as String] as? String) == "UTM"
     && (w[kCGWindowName as String] as? String) == name {
     print(w[kCGWindowNumber as String]!); break

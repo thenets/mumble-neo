@@ -3,7 +3,8 @@
     Smoke test for the Windows VM's toolchain: a WinUI 3 app built with the
     dotnet SDK alone (no Visual Studio), unpackaged, win-arm64, with the
     Windows App SDK runtime bundled (self-contained), so the output folder
-    runs as is. No XAML files: the window is built in code.
+    runs as is. One XAML file (App.xaml, for the generated Main and type
+    metadata); the window itself is built in code.
 
       windows/vm/smoke.sh     sync, build, run in the desktop, screenshot
   -->
@@ -20,7 +21,6 @@
     <SelfContained>true</SelfContained>
     <WindowsPackageType>None</WindowsPackageType>
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
-    <DisableXamlGeneratedMain>true</DisableXamlGeneratedMain>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.6.5" />
