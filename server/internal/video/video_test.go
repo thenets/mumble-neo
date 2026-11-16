@@ -36,6 +36,8 @@ type fakeStream struct {
 	reset   uint32         // 0 = not reset
 	fin     bool
 	cancel  chan struct{}
+	// waiting gets a token each time a write starts waiting on blocked.
+	waiting chan struct{}
 	// link, when set, is the viewer's one link that all its streams share:
 	// writes go through it in packet-sized pieces, one stream's piece after
 	// another's, as QUIC interleaves the streams of a connection.
@@ -48,7 +50,7 @@ type fakeStream struct {
 }
 
 func newFakeStream(blocked bool, rate *atomic.Uint64) *fakeStream {
-	s := &fakeStream{blocked: blocked, rate: rate, cancel: make(chan struct{})}
+	s := &fakeStream{blocked: blocked, rate: rate, cancel: make(chan struct{}), waiting: make(chan struct{}, 1)}
 	s.cond = sync.NewCond(&s.mu)
 	return s
 }
@@ -117,6 +119,12 @@ func (s *fakeStream) sleepOrCancel(d time.Duration) bool {
 
 func (s *fakeStream) Write(p []byte) (int, error) {
 	s.mu.Lock()
+	if s.blocked && s.reset == 0 {
+		select {
+		case s.waiting <- struct{}{}:
+		default:
+		}
+	}
 	for s.blocked && s.reset == 0 {
 		s.cond.Wait()
 	}
@@ -234,9 +242,12 @@ type fakeSink struct {
 	fb      [][]byte
 	maxDg   int
 	opened  chan struct{}
-	shared  bool // the streams share one link (fakeStream.link)
-	link    chan struct{}
-	win     *fakeWindow // the streams share one windowed link (setWindow)
+	// gate, when set, holds OpenVideoStream (after the stream is created
+	// and opened signalled) until it is closed.
+	gate   chan struct{}
+	shared bool // the streams share one link (fakeStream.link)
+	link   chan struct{}
+	win    *fakeWindow // the streams share one windowed link (setWindow)
 }
 
 // setWindow puts the sink's streams behind one link of rate bits/s with a
@@ -282,10 +293,14 @@ func (k *fakeSink) OpenVideoStream() (transport.SendStream, error) {
 		s.link = k.link
 	}
 	k.streams = append(k.streams, s)
+	gate := k.gate
 	k.mu.Unlock()
 	select {
 	case k.opened <- struct{}{}:
 	default:
+	}
+	if gate != nil {
+		<-gate
 	}
 	return s, nil
 }
@@ -464,6 +479,11 @@ func TestForwarderSuperseded(t *testing.T) {
 
 	relayFrames(r, 1, frame(true, 100, 1), frame(false, 10, 2), frame(false, 10, 3))
 	<-v.opened
+	// Wait until the forwarder is blocked writing stream 0's header, so it
+	// has taken the viewer's GOP 1: a new GOP arriving before that drops
+	// stream 0 unnumbered (TestForwarderSupersededBeforeHeader) and the
+	// next stream carries GOP 1.
+	<-v.all()[0].waiting
 	// A new GOP while GOP 1 frames are still queued: 0x11 and jump ahead.
 	v.mu.Lock()
 	v.block = false
@@ -488,6 +508,49 @@ func TestForwarderSuperseded(t *testing.T) {
 	// An invalid GOP end resets the viewer's stream with the same code.
 	endGOP(r, 2, wire.VideoResetInvalid)
 	waitFor(t, "0x10", func() bool { reset, _ := v.all()[1].state(); return reset == wire.VideoResetInvalid })
+	if st := r.Stats(); st.Superseded != 1 {
+		t.Fatalf("stats %+v", st)
+	}
+}
+
+// TestForwarderSupersededBeforeHeader: a new GOP that arrives while the
+// forwarder is opening the previous GOP's stream, before it wrote that
+// stream's header, drops the stream (0x11) without spending a viewer GOP
+// number, so the next stream carries GOP 1.
+func TestForwarderSupersededBeforeHeader(t *testing.T) {
+	r, _ := testRelay(t, 1<<20)
+	v := newFakeSink()
+	v.gate = make(chan struct{})
+	publishOne(r, map[model.SessionID]Sink{2: v})
+
+	relayFrames(r, 1, frame(true, 100, 1), frame(false, 10, 2), frame(false, 10, 3))
+	<-v.opened // the forwarder is inside OpenVideoStream for GOP 1
+	relayFrames(r, 2, frame(true, 100, 4))
+	close(v.gate)
+
+	waitFor(t, "0x11", func() bool { reset, _ := v.all()[0].state(); return reset == wire.VideoResetSuperseded })
+	waitFor(t, "second stream's keyframe", func() bool {
+		s := v.all()
+		if len(s) != 2 {
+			return false
+		}
+		_, fs := s[1].parse(t)
+		return len(fs) == 1
+	})
+	s := v.all()
+	s[0].mu.Lock()
+	n := s[0].buf.Len()
+	s[0].mu.Unlock()
+	if n != 0 {
+		t.Fatalf("dropped stream got %d bytes", n)
+	}
+	h, fs := s[1].parse(t)
+	if h != (wire.VideoHeader{Sender: 1, ShareID: 7, Layer: 0, GOP: 1}) {
+		t.Fatalf("header %+v", h)
+	}
+	if !fs[0].Keyframe || fs[0].Data[0] != 4 {
+		t.Fatalf("frame %+v", fs[0])
+	}
 	if st := r.Stats(); st.Superseded != 1 {
 		t.Fatalf("stats %+v", st)
 	}
