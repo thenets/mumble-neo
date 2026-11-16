@@ -313,12 +313,16 @@ browser harness (`harness.mjs`, `tap.mjs`, `e2ee-checks.mjs`):
    self-deafen silences both ways and shows as deafened.
 
 Screenshots (`screencapture -l` of the app's window) land in
-`.gate/logs/macos-e2e/`. To add a step: use `NativeApp` (launch with
-`launch({ name, label, transport })`, `waitFor`/`next` on `neotest` events,
-`send` a stdin command, `hears(freqs)` on the recording, `screenshot`), and
-the harness's `join`, `hearPeer` and `checkServerSawCiphertext` for the web
-side. A new app behaviour the suite needs is a new stdin command or stdout
-word in `TestMode.swift`.
+`.gate/logs/macos-e2e/`. The steps live in `web/integration/native-e2e.mjs`,
+shared with the Windows suite (`docs/windows.md`); `macos/test/e2e-voice.mjs`
+picks them and runs the app as a child process (`LocalProcess`). To add a
+step: an `async (ctx) => …` there, using `ctx.launch({ name, label,
+transport })` for a `NativeApp` (`waitFor`/`next` on `neotest` events, `send`
+a command, `await hears(freqs)` / `heard` on the recording, `await
+screenshot(name)`), and the harness's `join`, `hearPeer` and
+`checkServerSawCiphertext` for the web side. A new app behaviour the suite
+needs is a new command or `neotest` word in `TestMode.swift` (and
+`TestMode.cs`).
 
 ### In the VM
 

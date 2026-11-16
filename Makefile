@@ -358,8 +358,33 @@ windows-dist: ## Native Windows app: self-contained release zips (win-arm64, win
 	windows/vm/ssh.sh 'tar.exe -C C:\neo\$(WINDOWS_LANE)\windows\dist -cf - .' | tar -C windows/dist -xf -
 	@ls -l windows/dist/*.zip
 
-windows-e2e: ## Native Windows app: the end-to-end suite in the Windows VM (not implemented yet)
-	@echo "windows-e2e: not implemented yet (Phase 2, lane G: windows/test/e2e-voice.mjs)" >&2; exit 1
+# The VM suite (windows/test/e2e-voice.mjs, steps in web/integration/native-e2e.mjs):
+# the server and headless Chromium on this host, bound where the VM reaches
+# them (WINDOWS_E2E_HOST, the UTM shared network's gateway), the app in the
+# VM's desktop in its test mode, driven over TCP. It builds the app in
+# C:\neo\$(WINDOWS_E2E_LANE) and holds windows/vm/lock.sh for the whole run
+# (waiting up to WINDOWS_LOCK_WAIT seconds). WINDOWS_SYNC_FLAGS=--dirty sends
+# uncommitted changes too. Screenshots in .gate/logs/windows-e2e/.
+WINDOWS_E2E_LANE ?= e2e
+WINDOWS_E2E_HOST ?= 192.168.64.1
+WINDOWS_LOCK_WAIT ?= 3600
+WINDOWS_SYNC_FLAGS ?=
+.PHONY: windows-e2e-locked
+windows-e2e: ## Native Windows app: the end-to-end suite, app in the Windows VM (SKIPPED unless WINDOWS_GATE=1; builds the app there, and the server if missing)
+	@if [ "$${WINDOWS_GATE:-}" != 1 ]; then \
+		echo "windows-e2e: SKIPPED: runs only with WINDOWS_GATE=1 (and the mumble-neo-win VM up)"; \
+	else \
+		windows/vm/lock.sh -w $(WINDOWS_LOCK_WAIT) -- $(MAKE) --no-print-directory windows-e2e-locked; \
+	fi
+
+windows-e2e-locked: # (windows-e2e, under the VM lock)
+	windows/scripts/native.sh $(WINDOWS_RID)
+	@[ -x server/bin/mumble-neo ] || $(MAKE) --no-print-directory server
+	windows/vm/sync.sh "$(CURDIR)" "$(WINDOWS_E2E_LANE)" $(WINDOWS_SYNC_FLAGS)
+	windows/vm/ssh.sh 'cd C:\neo\$(WINDOWS_E2E_LANE)\windows; $$env:MSBUILDDISABLENODEREUSE=1; $$env:DOTNET_CLI_USE_MSBUILD_SERVER=0; dotnet publish src\Neo.App\Neo.App.csproj -c Debug -r $(WINDOWS_RID) -o publish\$(WINDOWS_RID) -nodeReuse:false -p:UseSharedCompilation=false -clp:ErrorsOnly -v:q; exit $$LASTEXITCODE'
+	WINDOWS_LANE=$(WINDOWS_E2E_LANE) WINDOWS_APP='C:\neo\$(WINDOWS_E2E_LANE)\windows\publish\$(WINDOWS_RID)\MumbleNeo.exe' \
+		E2E_HOST=$(WINDOWS_E2E_HOST) E2E_TARGET=../../windows/test/e2e-voice.mjs E2E_TIMEOUT=$${E2E_TIMEOUT:-45000} E2E_SETTLE=$${E2E_SETTLE:-20000} \
+		$(if $(WINDOWS_E2E_PORT),E2E_PORT=$(WINDOWS_E2E_PORT)) ./web/integration/run.sh
 
 # --- Android app (android/, docs/android.md) ----------------------------------------
 #
