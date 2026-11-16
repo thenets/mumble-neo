@@ -37,6 +37,7 @@
 //   menu user <name> | menu channel <name> | menu off
 //                         open (close) the roster's context menu of that user
 //                         or channel, as a right click would
+//   menushot <path>       "shot" with the open menu's popup window laid over
 //   press <label>         press the button reading <label> (in the open dialog first)
 //   serverinfo            the server info dialog's rows, as data
 //   userinfo <name>       the user info dialog's model, polled three times
@@ -90,6 +91,7 @@ public sealed partial class TestMode
         Command("menu", OpenMenu);
         Command("press", Press);
         Command("serverinfo", _ => ServerInfoLine());
+        Command("menushot", MenuShot);
         Command("userinfo", arg => _ = UserInfoAsync(arg));
     }
 
@@ -314,8 +316,9 @@ public sealed partial class TestMode
                 return;
             }
             var flyout = row.ContextFlyout;
-            // Drawn inside the main window, so PrintWindow ("shot") captures
-            // it, without the open animation, and in front: a light-dismiss
+            // Inside the main window where WinUI allows it (a MenuFlyout is
+            // still a popup window of its own: "menushot" lays it over),
+            // without the open animation, and in front: a light-dismiss
             // popup closes when its window is not the active one.
             flyout.ShouldConstrainToRootBounds = true;
             flyout.AreOpenCloseAnimationsEnabled = false;
@@ -364,4 +367,80 @@ public sealed partial class TestMode
         }
         return false;
     }
+
+    /// <summary>
+    /// "menushot &lt;path&gt;": "shot" plus the app's other visible top-level
+    /// windows over it. A MenuFlyout is its own popup window (WinUI's windowed
+    /// popups), which PrintWindow of the main window leaves out; each one is
+    /// printed and laid over at its place. Answers like "shot".
+    /// </summary>
+    private void MenuShot(string path)
+    {
+        if (path.Length == 0 || WindowShot.Capture(_hwnd) is not { } image || !GetWindowRect(_hwnd, out var main))
+        {
+            Error("menushot: PrintWindow failed");
+            return;
+        }
+        var pid = (uint)Environment.ProcessId;
+        var others = new List<nint>();
+        EnumWindows((h, _) =>
+        {
+            if (h != _hwnd && IsWindowVisible(h) && GetWindowThreadProcessId(h, out var p) != 0 && p == pid) others.Add(h);
+            return true;
+        }, 0);
+        others.Reverse(); // EnumWindows is top first: lay the bottom one first
+        foreach (var h in others)
+        {
+            if (!GetWindowRect(h, out var r) || WindowShot.Capture(h) is not { } top) continue;
+            for (var y = 0; y < top.Height; y++)
+            {
+                var dy = r.Top - main.Top + y;
+                if (dy < 0 || dy >= image.Height) continue;
+                for (var x = 0; x < top.Width; x++)
+                {
+                    var dx = r.Left - main.Left + x;
+                    if (dx < 0 || dx >= image.Width) continue;
+                    top.Pixel(x, y).CopyTo(image.Pixel(dx, dy));
+                }
+            }
+        }
+        var layers = others.Count;
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                var (ok, detail) = WindowShot.Save(image, path);
+                return ok ? NeoTest.Line("shot", ("path", path), ("width", image.Width.ToString()), ("height", image.Height.ToString()),
+                        ("bytes", detail), ("layers", layers.ToString()))
+                    : NeoTest.Line("error", ("what", $"menushot: {detail}"));
+            }
+            catch (Exception e)
+            {
+                return NeoTest.Line("error", ("what", $"menushot: {e.Message}"));
+            }
+        }).ContinueWith(t => _io.Say(t.Result), TaskScheduler.FromCurrentSynchronizationContext());
+    }
+
+    private delegate bool EnumWindowsProc(nint hwnd, nint lParam);
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct WinRect
+    {
+        public int Left, Top, Right, Bottom;
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool EnumWindows(EnumWindowsProc proc, nint lParam);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool IsWindowVisible(nint hwnd);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(nint hwnd, out uint pid);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool GetWindowRect(nint hwnd, out WinRect rect);
 }

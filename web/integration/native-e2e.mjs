@@ -1028,8 +1028,17 @@ async function menuOf(h, app, kind, target, shot) {
   const m = await app.next('menu', (e) => e.kind === kind, 10000)
   if (!m) return null
   await sleep(400)
-  const file = await app.screenshot(shot)
-  h.check(`screenshot of ${app.label}'s ${kind} menu on ${target}, open`, !!file && m.open === '1', `${file ?? 'no shot'}, open=${m.open}`)
+  // "menushot": the main window with the menu's popup window laid over (a
+  // plain "shot" leaves it out). Windows only, like this helper.
+  const vm = app.via.vm
+  const remote = `${vm.runDir}\\shots\\${app.via.label}-${shot}.png`
+  const mark = app.lines.length
+  app.send(`menushot ${remote}`)
+  const s = await app.waitFor('shot', (e) => e.path === remote, 20000, mark)
+  mkdirSync(app.shots, { recursive: true })
+  const file = s ? await vm.fetch(remote, join(app.shots, `${shot}.png`)) : null
+  h.check(`screenshot of ${app.label}'s ${kind} menu on ${target}, open and laid over`, !!file && m.open === '1' && Number(s?.layers) >= 1,
+    `${file ?? 'no shot'}, open=${m.open}, layers=${s?.layers}`)
   app.send('menu off')
   await app.next('menu', (e) => e.kind === 'off', 5000)
   return Object.fromEntries(m.items.split(',').filter(Boolean).map((p) => [p.slice(0, p.lastIndexOf(':')), p.endsWith(':1')]))
@@ -1191,6 +1200,9 @@ export async function stepIdentity(ctx) {
           `${lself?.line ?? 'no registered self line'}; account ${aself.user_id} ${adminApp.name}`)
         const replaced = await adminApp.waitFor('status', (e) => e.error === 'session-replaced', 15000, markA)
         h.check("the admin app's session is replaced by the linked app", !!replaced, replaced?.line ?? '')
+        // Its first frames: the self line comes before the window has drawn the roster.
+        await linkApp.waitFor('channel', () => true, 10000)
+        await sleep(2500)
         const lshot = lself && (await linkApp.screenshot('lane34-linkcode-import'))
         h.check('screenshot of the linked app', !!lshot, lshot || '')
         const ql = await linkApp.quit()
