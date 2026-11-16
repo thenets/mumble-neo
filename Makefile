@@ -341,6 +341,8 @@ windows-native: ## Native Windows app: libneo.dll and opus.dll (win-arm64, win-x
 
 windows-test: ## Native Windows app: windows-native for the host, then dotnet test of the portable projects (Portable.slnf)
 	windows/scripts/native.sh host
+	@# The server Neo.Native.Tests' real-server tests start (no web client embedded).
+	cd server && CGO_ENABLED=0 $(GO) build -trimpath -o ../windows/native/mumble-neo-server ./cmd/mumble-neo
 	DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 "$(DOTNET)" test windows/Portable.slnf
 
 windows: ## Native Windows app: the DLLs, then sync to the VM and dotnet publish (WINDOWS_RID, default win-arm64) in C:\neo\WINDOWS_LANE

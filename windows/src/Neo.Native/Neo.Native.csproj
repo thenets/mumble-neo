@@ -9,6 +9,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- The libneo payloads (Libneo.V1, Neo.V1). -->
+    <ProjectReference Include="../Neo.Proto/Neo.Proto.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
     <InternalsVisibleTo Include="Neo.Native.Tests" />
   </ItemGroup>
 </Project>
