@@ -432,7 +432,7 @@ linux-test: ## Native Linux app: in the VM, dotnet test linux/MumbleNeo.Linux.sl
 
 linux-test-locked: # (linux-test, under the VM lock)
 	linux/vm/sync.sh "$(CURDIR)" "$(LINUX_LANE)" $(LINUX_SYNC_FLAGS)
-	linux/vm/ssh.sh 'cd ~/neo/$(LINUX_LANE) && linux/native/build.sh && cd linux && NEO_REQUIRE_PULSE=1 $(LINUX_DOTNET) dotnet test MumbleNeo.Linux.sln -v:q --logger "console;verbosity=normal"'
+	linux/vm/ssh.sh 'cd ~/neo/$(LINUX_LANE) && linux/native/build.sh && cd linux && NEO_REQUIRE_PULSE=1 $(LINUX_DOTNET) dotnet test MumbleNeo.Linux.sln -v:q --blame-hang-timeout 10m --logger "console;verbosity=detailed"'
 
 # --- Android app (android/, docs/android.md) ----------------------------------------
 #

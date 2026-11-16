@@ -125,13 +125,29 @@ internal sealed unsafe class PulseConnection : IDisposable
 
     public string LastError => Pa.Error(Pa.pa_context_errno(Context));
 
-    /// <summary>(Lock held) Wait until an operation is done (or the context died), then unref it.</summary>
+    /// <summary>
+    /// (Lock held) Wait until an operation is done (or the context died), then
+    /// unref it. Its callback must signal the mainloop (SignalOnSuccess, or
+    /// one that calls Signal), or this never wakes.
+    /// </summary>
     public void Wait(nint op)
     {
         if (op == 0) throw new AudioDeviceException($"sound server request refused: {LastError}");
         while (Pa.pa_operation_get_state(op) == Pa.OperationRunning && Ready)
             Pa.pa_threaded_mainloop_wait(Mainloop);
         Pa.pa_operation_unref(op);
+    }
+
+    /// <summary>A pa_context_success_cb_t that wakes Wait: pass it with Handle as the userdata.</summary>
+    public static delegate* unmanaged<nint, int, nint, void> SignalOnSuccess => &OnSuccess;
+
+    /// <summary>This connection as callback userdata (for SignalOnSuccess).</summary>
+    public nint Handle => GCHandle.ToIntPtr(_self);
+
+    [UnmanagedCallersOnly]
+    private static void OnSuccess(nint obj, int success, nint userdata)
+    {
+        if (GCHandle.FromIntPtr(userdata).Target is PulseConnection c) c.Signal();
     }
 
     /// <summary>(Lock held) Wait for a stream to leave CREATING; true when it is READY.</summary>

@@ -1,8 +1,9 @@
 // IAudioBackend.Observe over libpulse: a connection of its own subscribed to
 // sink, source and server events. What counts as a change:
 //   - a sink or source that appears or goes away (a monitor too: harmless);
-//   - the default sink or source changing (a server event, then the server
-//     info compared with the last one; other server changes are ignored);
+//   - the default sink or source changing (on a server event, or a sink or
+//     source change, the server info is compared with the last one; other
+//     changes are ignored);
 //   - the connection failing (the sound server restarted or went away), and
 //     again when a reconnect (every two seconds) succeeds.
 // Volume and port changes of a device are not changes. Bursts (a USB headset
@@ -70,7 +71,7 @@ internal sealed unsafe class PulseObservation : IDisposable
             _defaultSink = s.Sink;
             _defaultSource = s.Source;
             Pa.pa_context_set_subscribe_callback(c.Context, &OnEvent, GCHandle.ToIntPtr(_self));
-            c.Wait(Pa.pa_context_subscribe(c.Context, Pa.MaskSink | Pa.MaskSource | Pa.MaskServer, null, 0));
+            c.Wait(Pa.pa_context_subscribe(c.Context, Pa.MaskSink | Pa.MaskSource | Pa.MaskServer, PulseConnection.SignalOnSuccess, c.Handle));
             c.Lost += OnLost;
         }
     }
@@ -99,13 +100,15 @@ internal sealed unsafe class PulseObservation : IDisposable
         if (GCHandle.FromIntPtr(userdata).Target is not PulseObservation o) return;
         var facility = type & Pa.FacilityMask;
         var kind = type & Pa.EventTypeMask;
-        if (facility is Pa.FacilitySink or Pa.FacilitySource)
+        if (facility is Pa.FacilitySink or Pa.FacilitySource && kind is Pa.EventNew or Pa.EventRemove)
         {
-            if (kind is Pa.EventNew or Pa.EventRemove) o.Schedule();
+            o.Schedule();
         }
-        else if (facility == Pa.FacilityServer)
+        else if (facility is Pa.FacilityServer or Pa.FacilitySink or Pa.FacilitySource)
         {
-            // Which defaults? Ask, and compare in the answer.
+            // Did a default change? PulseAudio says so with a server event,
+            // pipewire-pulse (also) with a change of the sink or source: ask,
+            // and compare in the answer.
             Pa.Forget(Pa.pa_context_get_server_info(ctx, &OnServerInfo, userdata));
         }
     }

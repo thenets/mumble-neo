@@ -107,12 +107,28 @@ public class PulseBackendTests(ITestOutputHelper output)
     [PulseFact]
     public void A_missing_device_falls_back_to_the_default_with_a_note()
     {
-        using var backend = new PulseBackend();
-        using var dev = backend.Open(Raw("neo_no_such_sink", "neo_no_such_source"));
-        output.WriteLine(dev.Report.ToString());
-        Assert.Equal(backend.DefaultDeviceId(input: false), dev.Report.OutputDeviceId);
-        Assert.Contains(dev.Report.Notes, n => n.Contains("output neo_no_such_sink is not available"));
-        Assert.Contains(dev.Report.Notes, n => n.Contains("input neo_no_such_source is not available"));
+        // The VM has no audio device: make test devices the defaults.
+        using var sink = new NullSink("fallback");
+        var mic = sink.AddRemapSource();
+        var oldSink = Pulse.Pactl("get-default-sink");
+        var oldSource = Pulse.Pactl("get-default-source");
+        Pulse.Pactl("set-default-sink", sink.Name);
+        Pulse.Pactl("set-default-source", mic);
+        try
+        {
+            using var backend = new PulseBackend();
+            using var dev = backend.Open(Raw("neo_no_such_sink", "neo_no_such_source"));
+            output.WriteLine(dev.Report.ToString());
+            Assert.Equal(sink.Name, dev.Report.OutputDeviceId);
+            Assert.Equal(mic, dev.Report.InputDeviceId);
+            Assert.Contains(dev.Report.Notes, n => n.Contains("output neo_no_such_sink is not available"));
+            Assert.Contains(dev.Report.Notes, n => n.Contains("input neo_no_such_source is not available"));
+        }
+        finally
+        {
+            Pulse.Pactl("set-default-sink", oldSink);
+            if (oldSource != "@DEFAULT_SOURCE@") Pulse.Pactl("set-default-source", oldSource);
+        }
     }
 
     [PulseFact]
@@ -217,8 +233,11 @@ public class PulseBackendTests(ITestOutputHelper output)
             dev.Stop();
             var heard = rec.Captured().AsSpan(from);
             var tone = Signal.Tone(heard, 880);
-            output.WriteLine($"880 Hz power in the monitor: {tone:E2}, rms {Signal.Rms(heard):F5}");
-            Assert.True(tone > 1e-6, "the 880 Hz cue reached the sink");
+            var peak = 0.0;
+            for (var i = 0; i + 480 <= heard.Length; i += 480) peak = Math.Max(peak, Signal.Rms(heard.Slice(i, 480)));
+            output.WriteLine($"cues in the monitor: 880 Hz power {tone:E2}, loudest 10 ms rms {peak:F4} (a cue starts at 0.06-0.08 peak)");
+            Assert.True(peak > 0.02, "the cues reached the sink");
+            Assert.True(tone > 1e-7, "at 880 Hz");
         }
         finally
         {

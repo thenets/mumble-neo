@@ -6,8 +6,9 @@
 // Opening (the constructor: streams connected, corked):
 //   - the output: the chosen sink, or the server's default (a chosen one that
 //     is gone falls back to the default, with a note). A chosen sink is held
-//     with DONT_MOVE: if it goes away the stream fails and
-//     ConfigurationChanged fires; a default one follows the default;
+//     with DONT_MOVE; if it goes away (the stream fails, is moved anyway, or
+//     the device's removal event names it: PipeWire does not always fail the
+//     stream) ConfigurationChanged fires. A default one follows the default;
 //   - the input likewise, from the sources;
 //   - both float32 at 48 kHz (the server resamples), playback with the
 //     sink's channels, capture mono; low latency: 10 ms fragments and
@@ -46,6 +47,7 @@ internal sealed unsafe class PulseDevice : IAudioDevice
     private bool _running;
     private int _closing;
     private int _lost;
+    private bool _explicitOut, _explicitIn;
 
     // Mainloop-thread state.
     private readonly float[] _reverse = new float[BlockFrames];
@@ -83,15 +85,24 @@ internal sealed unsafe class PulseDevice : IAudioDevice
                 var sink = Resolve(sink: true, config.OutputId, server.Sink, notes)
                     ?? throw new AudioDeviceException("no audio output device");
                 _outChannels = Math.Clamp(sink.Channels, 1, 8);
-                _play = Connect(playback: true, sink.Name, explicitDevice: sink.Name == config.OutputId, _outChannels);
+                _explicitOut = sink.Name == config.OutputId;
+                _play = Connect(playback: true, sink.Name, _explicitOut, _outChannels);
                 outName = Pa.Str(Pa.pa_stream_get_device_name(_play)) ?? sink.Name;
 
                 if (config.CaptureEnabled)
                 {
                     var source = Resolve(sink: false, config.InputId, server.Source, notes)
                         ?? throw new AudioDeviceException("no audio input device");
-                    _rec = Connect(playback: false, source.Name, explicitDevice: source.Name == config.InputId, 1);
+                    _explicitIn = source.Name == config.InputId;
+                    _rec = Connect(playback: false, source.Name, _explicitIn, 1);
                     inName = Pa.Str(Pa.pa_stream_get_device_name(_rec)) ?? source.Name;
+                }
+
+                // A chosen device's removal, seen directly (see the top).
+                if (_explicitOut || _explicitIn)
+                {
+                    Pa.pa_context_set_subscribe_callback(_conn.Context, &OnDeviceEvent, GCHandle.ToIntPtr(_self));
+                    _conn.Wait(Pa.pa_context_subscribe(_conn.Context, Pa.MaskSink | Pa.MaskSource, PulseConnection.SignalOnSuccess, _conn.Handle));
                 }
             }
 
@@ -180,7 +191,11 @@ internal sealed unsafe class PulseDevice : IAudioDevice
         var frameBytes = (uint)(4 * channels);
         var attr = new PaBufferAttr { MaxLength = uint.MaxValue, TLength = uint.MaxValue, PreBuf = uint.MaxValue, MinReq = uint.MaxValue, FragSize = uint.MaxValue };
         var flags = Pa.StreamStartCorked | Pa.StreamAdjustLatency | Pa.StreamInterpolateTiming | Pa.StreamAutoTimingUpdate;
-        if (explicitDevice) flags |= Pa.StreamDontMove;
+        if (explicitDevice)
+        {
+            flags |= Pa.StreamDontMove;
+            Pa.pa_stream_set_moved_callback(s, &OnMoved, ud);
+        }
         int r;
         if (playback)
         {
@@ -249,10 +264,12 @@ internal sealed unsafe class PulseDevice : IAudioDevice
                 Pa.pa_stream_set_state_callback(s, null, 0);
                 Pa.pa_stream_set_write_callback(s, null, 0);
                 Pa.pa_stream_set_read_callback(s, null, 0);
+                Pa.pa_stream_set_moved_callback(s, null, 0);
                 Pa.pa_stream_disconnect(s);
                 Pa.pa_stream_unref(s);
             }
             _rec = _play = 0;
+            Pa.pa_context_set_subscribe_callback(_conn.Context, null, 0);
         }
         _conn.Dispose();
         _apm?.Dispose();
@@ -275,6 +292,19 @@ internal sealed unsafe class PulseDevice : IAudioDevice
         var d = Of(userdata);
         if (Pa.pa_stream_get_state(s) is Pa.StreamFailed or Pa.StreamTerminated) d.Lose();
         d._conn.Signal();
+    }
+
+    [UnmanagedCallersOnly]
+    private static void OnMoved(nint s, nint userdata) => Of(userdata).Lose();
+
+    [UnmanagedCallersOnly]
+    private static void OnDeviceEvent(nint ctx, int type, uint index, nint userdata)
+    {
+        if ((type & Pa.EventTypeMask) != Pa.EventRemove) return;
+        var d = Of(userdata);
+        var facility = type & Pa.FacilityMask;
+        if (facility == Pa.FacilitySink && d._explicitOut && d._play != 0 && Pa.pa_stream_get_device_index(d._play) == index) d.Lose();
+        else if (facility == Pa.FacilitySource && d._explicitIn && d._rec != 0 && Pa.pa_stream_get_device_index(d._rec) == index) d.Lose();
     }
 
     [UnmanagedCallersOnly]

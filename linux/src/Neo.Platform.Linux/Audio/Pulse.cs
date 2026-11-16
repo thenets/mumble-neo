@@ -157,6 +157,8 @@ internal static unsafe partial class Pa
     [LibraryImport(Lib)] public static partial int pa_stream_disconnect(nint s);
     [LibraryImport(Lib)] public static partial int pa_stream_get_state(nint s);
     [LibraryImport(Lib)] public static partial nint pa_stream_get_device_name(nint s);
+    [LibraryImport(Lib)] public static partial uint pa_stream_get_device_index(nint s);
+    [LibraryImport(Lib)] public static partial void pa_stream_set_moved_callback(nint s, delegate* unmanaged<nint, nint, void> cb, nint userdata);
     [LibraryImport(Lib)] public static partial PaBufferAttr* pa_stream_get_buffer_attr(nint s);
     [LibraryImport(Lib)] public static partial void pa_stream_set_state_callback(nint s, delegate* unmanaged<nint, nint, void> cb, nint userdata);
     [LibraryImport(Lib)] public static partial void pa_stream_set_write_callback(nint s, delegate* unmanaged<nint, nuint, nint, void> cb, nint userdata);
