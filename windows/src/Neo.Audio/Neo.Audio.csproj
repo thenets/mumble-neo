@@ -4,7 +4,12 @@
   <PropertyGroup>
     <TargetFramework>net9.0</TargetFramework>
     <RootNamespace>Neo.Audio</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Neo.Audio.Tests" />
+  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="../Neo.Native/Neo.Native.csproj" />
