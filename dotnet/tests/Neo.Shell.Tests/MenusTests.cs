@@ -243,6 +243,8 @@ public class MenusTests
         Assert.NotNull(Menus.LaterMilestone(new DialogRoute.ChannelEdit(null, 1)));
         Assert.Null(Menus.LaterMilestone(new DialogRoute.ServerInfo()));
         Assert.Null(Menus.LaterMilestone(new DialogRoute.VoiceTargets()));
+        Assert.Contains("Linux app", Menus.LaterMilestone(new DialogRoute.BanList(), "Linux app"));
+        Assert.Contains("Windows app", Menus.LaterMilestone(new DialogRoute.BanList()));
     }
 
     [Fact]
