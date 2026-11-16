@@ -35,11 +35,27 @@ SustainedLowLatency`.
 windows/vm/ssh.sh 'cd C:\neo\<lane>\windows; dotnet test tests/Neo.Platform.Tests'   # over SSH
 ```
 
-Over SSH the Credential Manager tests skip (a key logon has no credential
-vault: error 1312) and so do the desktop tests. All of them, plus the
-audible device tests (the port of the Mac's "Audio engine (devices)"
-suite), run in the desktop session with `NEO_DEVICE_TESTS=1
-NEO_DESKTOP_TESTS=1` through `run-interactive.ps1`. The spike
+Over SSH the Credential Manager tests skip and so do the desktop tests.
+All of them, plus the audible device tests (the port of the Mac's "Audio
+engine (devices)" suite), run with `NEO_DEVICE_TESTS=1 NEO_DESKTOP_TESTS=1`
+in neo's own session. Two traps there:
+
+- **Credential Manager needs the user's own logon session.** An SSH key
+  logon and `run-interactive.ps1`'s scheduled task (a separate logon, even
+  with an interactive token) can read but not write `CRED_PERSIST_LOCAL_MACHINE`
+  credentials: `CredWrite` fails with 1312 (`ERROR_NO_SUCH_LOGON_SESSION`).
+  Have the task run `explorer.exe C:\path\x.cmd` instead: the running
+  Explorer starts the `.cmd` with the user's real token (medium integrity),
+  the way a user-started app runs.
+- **UIPI and the taskbar.** `run-interactive.ps1` runs elevated; Explorer's
+  "TaskbarButtonCreated" does not reach an elevated window unless it calls
+  `TaskbarBadge.AllowTaskbarMessages(hwnd)` (Neo.App should, in case it is
+  ever run as administrator). Also, the first `ShowWindow` of a process takes
+  the hidden show state of its STARTUPINFO: call it twice.
+- **`dotnet` under `run-interactive.ps1`** keeps the task waiting after the
+  run while MSBuild and compiler servers linger: set
+  `MSBUILDDISABLENODEREUSE=1`, `DOTNET_CLI_USE_MSBUILD_SERVER=0`,
+  `UseSharedCompilation=false` in the command. The spike
 `windows/tools/Neo.Platform.Spike` (`dotnet run --project ... -- all`) exercises
 each piece and leaves a log, WAV recordings and PNGs in
 `windows/.evidence/spike/` (ignored).
