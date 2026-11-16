@@ -1,0 +1,53 @@
+# The hello Flatpak of linux/vm/smoke.sh: NeoSmoke (this directory) built
+# with the .NET 9 SDK extension against GNOME 48, the runtime the real app
+# targets. A smoke test only: it restores NuGet packages with network access
+# during the build (build-args --share=network), which Flathub would refuse;
+# the real manifest vendors them as sources.
+#
+#   flatpak-builder --user --install --force-clean <build-dir> org.thenets.NeoSmoke.yml
+#   flatpak run org.thenets.NeoSmoke
+app-id: org.thenets.NeoSmoke
+runtime: org.gnome.Platform
+runtime-version: '48'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.dotnet9
+command: neosmoke
+finish-args:
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  - --device=dri
+build-options:
+  append-path: /usr/lib/sdk/dotnet9/bin
+  append-ld-library-path: /usr/lib/sdk/dotnet9/lib
+  env:
+    DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
+    DOTNET_NOLOGO: 'true'
+    DOTNET_SKIP_FIRST_TIME_EXPERIENCE: 'true'
+modules:
+  - name: neosmoke
+    buildsystem: simple
+    build-options:
+      build-args:
+        - --share=network
+    sources:
+      - type: dir
+        path: .
+        skip:
+          - bin
+          - obj
+          - .flatpak-builder
+          - build-dir
+    build-commands:
+      - |
+        case "$FLATPAK_ARCH" in
+          aarch64) rid=linux-arm64 ;;
+          x86_64) rid=linux-x64 ;;
+          *) echo "unsupported arch $FLATPAK_ARCH"; exit 1 ;;
+        esac
+        dotnet publish NeoSmoke.csproj -c Release -r "$rid" --self-contained -o /app/lib/neosmoke
+      - |
+        mkdir -p /app/bin
+        printf '#!/bin/sh\nexec /app/lib/neosmoke/NeoSmoke "$@"\n' > /app/bin/neosmoke
+        chmod 0755 /app/bin/neosmoke
