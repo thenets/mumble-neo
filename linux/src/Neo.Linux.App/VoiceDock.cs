@@ -60,7 +60,7 @@ public sealed class VoiceDock : View
             if (!_syncing) Model.Settings.Update(s => s with { AudioAuto = _auto.Active });
         };
 
-        _disconnect = Ui.IconButton(Icon.HangUp, "Disconnect", () => Model.Disconnect(), "destructive-action circular");
+        _disconnect = Ui.IconButton(Icon.HangUp, "Disconnect", () => Model.Disconnect(), "neo-hangup circular");
 
         _meter.Root.Hexpand = true;
         _meter.Root.Halign = Gtk.Align.Fill;

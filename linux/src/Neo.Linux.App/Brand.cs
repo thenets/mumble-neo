@@ -54,6 +54,8 @@ public static class Brand
         .neo-system-line { opacity: 0.65; }
         .neo-transcript row, .neo-transcript > row { background: none; padding: 0; }
         .neo-transcript { background: none; }
+        .neo-hangup { background: #ed4245; color: white; }
+        .neo-hangup:hover { background: shade(#ed4245, 1.1); }
         .neo-avatar-picture { border-radius: 9999px; }
         """;
 

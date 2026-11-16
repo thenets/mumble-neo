@@ -43,7 +43,6 @@ public sealed class Composer
         _scroll.VscrollbarPolicy = Gtk.PolicyType.Automatic;
         _scroll.PropagateNaturalHeight = true;
         _scroll.MaxContentHeight = 140;
-        _scroll.MinContentHeight = 36;
         _overlay.Child = _scroll;
         _placeholder.CanTarget = false;
         _placeholder.Halign = Gtk.Align.Start;
