@@ -1,5 +1,44 @@
 # The native Windows client
 
+`windows/` is **Mumble Neo for Windows**: a WinUI 3 app in C# on .NET 9
+(unpackaged, self-contained, Windows 11, win-arm64 and win-x64) with the
+feature set of the native Mac app ([macos.md](macos.md)). It speaks the
+protocol through libneo, the server's Go stack built as a C library
+([libneo.md](libneo.md)), here `libneo.dll`.
+
+| Project | Target | What |
+|---|---|---|
+| `Neo.Proto` | net9.0 | C# for `proto/neo/v1` and `proto/libneo/v1`, generated at build time (Grpc.Tools); nothing checked in |
+| `Neo.Native` | net9.0 | `LibraryImport` bindings of libneo and opus; `LibNeoClient` |
+| `Neo.Core` | net9.0 | the port of NeoKit: domain, reducer, tree, commands, settings v12, Markdown, chat inbox, voice targets, keys (Windows virtual keys), identity and trust, blobs, `AppModel`, `FakeEngine`, `LiveEngine`, Restore |
+| `Neo.Audio` | net9.0 | the port of NeoAudio: gate, auto level, jitter buffer, PLC, resampler, pipelines, mixer, opus; the `IAudioBackend` seam and a virtual device for tests |
+| `Neo.Live` | net9.0 | `LiveStack`: libneo voice to the audio pipeline (the Mac's NeoLive) |
+| `Neo.Platform` | net9.0-windows | WASAPI, the CNG identity key, Credential Manager, WIC, the keyboard hook, the taskbar badge (below) |
+| `Neo.App` | net9.0-windows, WinUI 3 | the app (`MumbleNeo.exe`), its test mode |
+
+The portable projects and their tests build and run on the Mac host
+(`make windows-test`; `windows/scripts/native.sh` builds libneo and opus as
+host dylibs and, with zig, as Windows DLLs). Neo.Platform and Neo.App build
+only in the VM (`make windows`, `make windows-dist`).
+
+**Where data lives:** `%LOCALAPPDATA%\Mumble Neo\` (settings, TOFU pins,
+recent servers, local volumes as JSON in the web and Mac shapes; the blob
+cache in `blobs\`); passwords in the Credential Manager; the identity key as
+a non-exportable CNG key. `NEO_DATA_DIR`, `NEO_EPHEMERAL` and
+`NEO_IDENTITY_FILE` override them for tests.
+
+**Stubbed, as on the Mac:** moderation and admin windows, screen share,
+attachments, recording, positional audio.
+
+**Not yet checked** (no hardware for it in the VM, or no human at it): the
+system echo-cancellation APO on a real audio driver (the VM's sound card has
+none, so the Voice Capture DSP fallback is what is tested); device hot-plug
+and following the default device; global keys while another app is in
+front; clicks by hand on toasts, the tray and the file picker; Classic
+warnings with a real Classic client; any x64 build (everything ran on
+win-arm64). There is no code-signing certificate yet: the zips are
+unsigned, so SmartScreen warns.
+
 ## Neo.Platform: the Windows services
 
 `windows/src/Neo.Platform` implements the OS seams of the portable projects.
