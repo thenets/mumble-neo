@@ -1020,6 +1020,21 @@ export async function stepRelay(ctx) {
 // ── identity (lane 3.4) ─────────────────────────────────────────────────────
 
 /**
+ * Windows: open a row's context menu ("menu user|channel <name>"), screenshot
+ * it, close it: { label: enabled } as drawn (labels with _ for spaces), or null.
+ */
+async function menuOf(app, kind, target, shot) {
+  app.send(`menu ${kind} ${target}`)
+  const m = await app.next('menu', (e) => e.kind === kind, 10000)
+  if (!m) return null
+  await sleep(400)
+  await app.screenshot(shot)
+  app.send('menu off')
+  await app.next('menu', (e) => e.kind === 'off', 5000)
+  return Object.fromEntries(m.items.split(',').filter(Boolean).map((p) => [p.slice(0, p.lastIndexOf(':')), p.endsWith(':1')]))
+}
+
+/**
  * Identity: the app registers (a web client sees it registered), creates a
  * link code that a web browser redeems on its join form (the browser becomes
  * the app's account, replacing the app's session), and a second app joining
@@ -1058,6 +1073,30 @@ export async function stepIdentity(ctx) {
   const keys = await idApp.next('keys', () => true, 10000)
   h.check("the account's key list holds the app's key", keys?.count === '1' && keys?.this === '1', keys?.line ?? 'no answer')
 
+  // Windows: what the Mac's suite does not drive (its menus are AppKit's, and
+  // it has no "press"): the permission filter as drawn, for a registered
+  // user who is not an admin, and the identity dialog's own link code.
+  const win = ctx.prefix === 'windows'
+  if (win) {
+    const um = await menuOf(idApp, 'user', watcher.name, 'lane34-menu-user-normal')
+    h.check(`a normal user's menu on ${watcher.name}: Kick, Ban, Mute and Register disabled; direct message and Information enabled`,
+      um?.['Kick…'] === false && um?.['Ban…'] === false && um?.['Mute'] === false && um?.['Register'] === false &&
+      um?.['Send_direct_message'] === true && um?.['Information…'] === true, JSON.stringify(um))
+    const rm = await menuOf(idApp, 'channel', 'Root', 'lane34-menu-root-normal')
+    h.check('a normal user\'s Root menu: Server info only, no Registered users or Ban list',
+      rm?.['Server_info…'] === true && !('Registered_users…' in (rm ?? {})) && !('Ban_list…' in (rm ?? {})) && rm?.['Edit_channel…'] === false,
+      JSON.stringify(rm))
+    idApp.send('dialog identity')
+    await idApp.next('dialog', (e) => e.kind === 'identity', 10000)
+    idApp.send('press Create Link Code')
+    const pressed = await idApp.next('pressed', () => true, 5000)
+    await sleep(1500)
+    const shot = pressed && (await idApp.screenshot('lane34-linkcode-export'))
+    h.check('the identity dialog creates and shows a link code (screenshot)', !!shot, shot || idApp.lines.filter((e) => e.word === 'error').slice(-1)[0]?.line || 'no press')
+    idApp.send('dialog off')
+    await idApp.next('dialog', (e) => e.kind === 'off', 5000)
+  }
+
   idApp.send('linkcode')
   const lc = await idApp.next('linkcode', () => true, 10000)
   h.check('the app creates a link code', !!lc?.code, lc ? `${lc.code}, expires in ${lc.expires_in} s` : '')
@@ -1094,12 +1133,37 @@ export async function stepIdentity(ctx) {
       adm?.register === '1' && adm?.ban === '1' && adm?.userlist === 'ok', adm?.line ?? 'no answer')
     h.check(`${watcher.name} sees the admin app registered`, await registeredSeen(watcher, adminApp.name))
 
+    if (win) {
+      // The admin's menus, against the normal user's above.
+      const um = await menuOf(adminApp, 'user', watcher.name, 'lane34-menu-user-admin')
+      h.check(`the admin's menu on ${watcher.name}: Kick, Ban, Mute enabled`,
+        um?.['Kick…'] === true && um?.['Ban…'] === true && um?.['Mute'] === true, JSON.stringify(um))
+      const rm = await menuOf(adminApp, 'channel', 'Root', 'lane34-menu-root-admin')
+      h.check("the admin's Root menu: Registered users and Ban list, Edit channel enabled",
+        rm?.['Registered_users…'] === true && rm?.['Ban_list…'] === true && rm?.['Edit_channel…'] === true, JSON.stringify(rm))
+
+      // What the info dialogs show, from the live engine.
+      adminApp.send('serverinfo')
+      const si = await adminApp.next('serverinfo', () => true, 5000)
+      h.check('server info: the live /api/v1/info (version, the pinned self-signed hash, the relay, who is online)',
+        !!si && si.version !== '-' && Number(si.hashes) >= 1 && si.relay === '1' && /^\d+\//.test(si.online) && Number(si.online.split('/')[0]) >= 2,
+        si?.line ?? 'no answer')
+      const wfp = await watcher.page.evaluate(() => window.__mumbleNeo?.identity?.fingerprint ?? null).catch(() => null)
+      adminApp.send(`userinfo ${watcher.name}`)
+      const ui = await adminApp.next('userinfo', () => true, 20000)
+      const norm = (f) => (f ?? '').toLowerCase().replace(/[^0-9a-f]/g, '')
+      h.check(`user info of ${watcher.name}: live stats polled (3 samples), QUIC, its fingerprint, a ping`,
+        !!ui && ui.samples === '3' && ui.transport === 'quic' && !!wfp && norm(ui.fingerprint) === norm(wfp) &&
+        (Number(ui.ping_ms) > 0 || Number(ui.server_ping_ms) > 0), `${ui?.line ?? 'no answer'} (web fingerprint ${wfp})`)
+    }
+
     // The dialogs, for the record (user info after a few polls, for its charts).
     for (const [cmd, shot, wait] of [
       ['identity', 'lane34-identity', 1500],
       ['serverInfo', 'lane34-server-info', 1000],
       ['encryption', 'lane34-encryption', 1000],
       [`userInfo ${watcher.name}`, 'lane34-user-info', 7000],
+      ...(win ? [['classicWarning', 'lane34-classic-warning', 1000]] : []),
     ]) {
       adminApp.send(`dialog ${cmd}`)
       const d = await adminApp.next('dialog', (e) => e.kind !== 'off', 10000)
@@ -1109,6 +1173,28 @@ export async function stepIdentity(ctx) {
       adminApp.send('dialog off')
       await adminApp.next('dialog', (e) => e.kind === 'off', 5000)
       await sleep(500)
+    }
+
+    if (win) {
+      // Import: a second app redeems the admin's link code on joining
+      // (NEO_TEST_LINK_CODE, the join form's "Admin token or account link
+      // code") and signs in as that account, replacing the admin's session.
+      adminApp.send('linkcode')
+      const alc = await adminApp.next('linkcode', () => true, 10000)
+      h.check('the admin app creates a link code', !!alc?.code, alc?.line ?? 'no answer')
+      if (alc?.code && aself) {
+        const markA = adminApp.lines.length
+        const linkApp = ctx.launch({ name: `${ctx.name}link${RUN}`, label: 'linked', env: { NEO_TEST_LINK_CODE: alc.code } })
+        const lself = await linkApp.waitFor('self', (e) => e.registered === '1', 45000)
+        h.check('an app that joins with the code signs in as that account', lself?.user_id === aself.user_id && lself?.name === adminApp.name,
+          `${lself?.line ?? 'no registered self line'}; account ${aself.user_id} ${adminApp.name}`)
+        const replaced = await adminApp.waitFor('status', (e) => e.error === 'session-replaced', 15000, markA)
+        h.check("the admin app's session is replaced by the linked app", !!replaced, replaced?.line ?? '')
+        const lshot = lself && (await linkApp.screenshot('lane34-linkcode-import'))
+        h.check('screenshot of the linked app', !!lshot, lshot || '')
+        const ql = await linkApp.quit()
+        h.check('the linked app quits cleanly on "quit"', ql.code === 0, `exit ${ql.code ?? ql.signal}`)
+      }
     }
     const qa = await adminApp.quit()
     h.check('the admin app quits cleanly on "quit"', qa.code === 0, `exit ${qa.code ?? qa.signal}`)
