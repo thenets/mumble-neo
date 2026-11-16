@@ -6,9 +6,11 @@
       "src\\Neo.Native\\Neo.Native.csproj",
       "src\\Neo.Core\\Neo.Core.csproj",
       "src\\Neo.Audio\\Neo.Audio.csproj",
+      "src\\Neo.Live\\Neo.Live.csproj",
       "tests\\Neo.Core.Tests\\Neo.Core.Tests.csproj",
       "tests\\Neo.Audio.Tests\\Neo.Audio.Tests.csproj",
-      "tests\\Neo.Native.Tests\\Neo.Native.Tests.csproj"
+      "tests\\Neo.Native.Tests\\Neo.Native.Tests.csproj",
+      "tests\\Neo.Live.Tests\\Neo.Live.Tests.csproj"
     ]
   }
 }

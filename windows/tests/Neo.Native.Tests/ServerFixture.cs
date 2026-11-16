@@ -18,6 +18,8 @@ public sealed class ServerFixture : IAsyncLifetime
 
     public string Address { get; private set; } = "";
 
+    public int Port { get; private set; }
+
     public string DataDir { get; private set; } = "";
 
     /// <summary>The server's log so far (for failure messages).</summary>
@@ -69,6 +71,7 @@ public sealed class ServerFixture : IAsyncLifetime
             var port = FreePort();
             if (await TryStart(port))
             {
+                Port = port;
                 Address = $"127.0.0.1:{port}";
                 return;
             }
@@ -78,6 +81,62 @@ public sealed class ServerFixture : IAsyncLifetime
             }
         }
     }
+
+    /// <summary>
+    /// Stops the server and starts it again on the same port and data dir
+    /// (same certificate, same channels): a server restart as clients see it.
+    /// <paramref name="whileStopped"/> runs in between.
+    /// </summary>
+    public async Task RestartAsync(Func<Task>? whileStopped = null)
+    {
+        Stop();
+        if (whileStopped is not null)
+        {
+            await whileStopped();
+        }
+        // The port was just released: a few tries in case the OS lingers on it.
+        for (var attempt = 1; ; attempt++)
+        {
+            if (await TryStart(Port))
+            {
+                return;
+            }
+            if (attempt == 5)
+            {
+                throw new InvalidOperationException($"the server did not restart:\n{Log}");
+            }
+            await Task.Delay(500);
+        }
+    }
+
+    /// <summary>
+    /// The server's admin command on its data dir, with the server stopped
+    /// meanwhile (as macos/test/e2e-voice.mjs does): e.g. <c>"channel", "Side"</c>.
+    /// </summary>
+    public Task AdminAsync(params string[] args) => RestartAsync(async () =>
+    {
+        var psi = new ProcessStartInfo(Binary!)
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        };
+        psi.ArgumentList.Add("admin");
+        foreach (var a in args)
+        {
+            psi.ArgumentList.Add(a);
+        }
+        psi.ArgumentList.Add("-data-dir");
+        psi.ArgumentList.Add(DataDir);
+        using var p = Process.Start(psi)!;
+        var output = p.StandardOutput.ReadToEndAsync();
+        var errors = p.StandardError.ReadToEndAsync();
+        await p.WaitForExitAsync();
+        if (p.ExitCode != 0)
+        {
+            throw new InvalidOperationException($"admin {string.Join(' ', args)} failed: {await output}{await errors}");
+        }
+    });
 
     private async Task<bool> TryStart(int port)
     {
