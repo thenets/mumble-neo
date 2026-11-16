@@ -75,6 +75,7 @@ identity per launch, no Credential Manager, no saved settings).
 | `NEO_TEST_TONE_HZ` | A sine instead of the microphone (no capture), through the manual gate: automatic audio opens only on voiced frames, and a steady sine is not voiced (the Mac's rule too). |
 | `NEO_TEST_RECORD=path` | Write the mixed output to a float WAV. |
 | `NEO_TEST_CONTROL=stdin\|tcp:<host>:<port>` | Where commands come from (default stdin). |
+| `NEO_TEST_NOTIFY=post` | Post real chat toasts (test mode only reports them by default). |
 | `NEO_TEST_AUDIO=virtual\|device` | Test mode uses Neo.Audio's virtual device on the real clock (no OS audio at all); `device` keeps WASAPI. `NEO_TEST_WAV` loops a WAV as the virtual microphone. |
 
 It says the Mac's `neotest <word> k=v` lines (`started`, `window id=<HWND>`,
@@ -98,6 +99,39 @@ the app quits (stdin closing does the same in stdin mode). The chat, voice
 control, identity and avatar words of the Mac's Phase 3 lanes come with the
 Windows lanes, each in its own `TestMode.<Lane>.cs` implementing a
 `Register*` partial method (and `JoinOptions` for the identity lane).
+
+Chat (`TestMode.Chat.cs`, the Mac's `TestModeChat.swift`): `say <text>`,
+`dm <name> <text>`, `focus on|off|auto`, and the lines `chat`, `sent`,
+`unread total= room= direct=`, `badge count= shown=0|1` (the taskbar took
+it), `notify kind=direct|mention from= line= posted=0|1`, `sound
+kind=message|join|leave played=0|1` (PlaySound took it), `focus`. Windows
+adds `notify post|report` (real toasts or not), `notify-open [conversation]`
+(what a click does, without one), `toast-click` (finds the toast's window,
+`Windows.UI.Core.CoreWindow` "New notification", and clicks it: Windows'
+own activation path, answered by `neotest opened conversation= ok=`) and
+`desktop-shot <path>` (the whole screen, for the toast and the taskbar).
+
+## Chat on the desktop
+
+`ChatDesktop.cs` is the Mac's `Notifications.swift`: the main window counts
+as focused (what is on screen is read) while it is active, shown and not
+minimised; `ChatInbox` (Neo.Core) decides what notifies (a direct line or a
+mention while away) and when the message cue plays (the "Sound for new
+messages" setting; join and leave by "Sound when someone joins or leaves").
+
+- **Toasts**: `ChatNotifier.cs`, Windows App SDK `AppNotificationManager`,
+  registered at startup (unpackaged: it writes the app's COM activator under
+  HKCU for the exe) and unregistered on quit. A toast carries the
+  conversation (`room` or `direct:<key>`, the Mac's thread id); a click while
+  the app runs (in front, behind, minimised) opens it and brings the window
+  forward, or toasts "They are no longer here.". A click after the app quit
+  starts it with no session to open: that launch only logs it. The toast is
+  muted; the app's own cue plays by the settings.
+- **Cues**: `ChatSoundPlayer.cs`, Neo.Core's `ChatSounds` WAVs (the web's
+  `beep.ts`) through winmm `PlaySound(SND_MEMORY | SND_ASYNC)` on the default
+  output, outside the voice engine (never sent, never recorded).
+- **Badge**: Neo.Platform's `TaskbarBadge`, the inbox's total unread as the
+  taskbar button's overlay icon, none at 0 ("9+" above nine).
 
 ```powershell
 # by hand in the VM's desktop session (run-interactive.ps1), then talk to port 47600 from the host
@@ -137,10 +171,12 @@ its run folder. Screenshots are the app's `shot`, fetched with scp into
 Steps (the plan's numbers): **1** QUIC voice both ways with a web client,
 ciphertext only on the server, a screenshot; **4** a server restart while
 the app is in Side and self-muted (it reconnects, Restore puts it back,
-voice flows again); **5** the relay forced on both sides. The hooks for 2
-(chat), 3 (whisper, shout, targets, listening, volume), 6 (avatars,
+voice flows again); **5** the relay forced on both sides; **2** chat
+(`stepChat`, as the Mac) and **2b** `chat-desktop` (Windows only: real
+toasts, the taskbar badge, a desktop screenshot, a click on the toast). The
+hooks for 3 (whisper, shout, targets, listening, volume), 6 (avatars,
 comments), 7 (push to talk, mute, deafen) and identity are the shared
-`stepChat`, `stepWhisper`, `stepAvatars`, `stepVoiceControls`,
+`stepWhisper`, `stepAvatars`, `stepVoiceControls`,
 `stepIdentity`: a Phase 3 lane adds its step's name to `STEPS` in
 `windows/test/e2e-voice.mjs` once the app answers its words
 (`WINDOWS_E2E_STEPS=quic,chat,close-alice,restart,relay` tries a list
