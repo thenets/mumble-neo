@@ -395,7 +395,7 @@ only during the call.
 | `seq` | The sender's sequence number, in 10 ms units. |
 | `pos` | x, y, z (metres; x right, y up, z forward), or NULL. |
 | `opus`, `opus_len` | One decrypted 20 ms Opus packet. Empty for a terminator. |
-| `recv_mono_ns` | The receive time on `CLOCK_UPTIME_RAW`: the clock behind `mach_absolute_time()` and `clock_gettime_nsec_np(CLOCK_UPTIME_RAW)`. Compare it with the audio timestamps for playout. Frames that were held for their key carry the time they were released. |
+| `recv_mono_ns` | The receive time on `CLOCK_UPTIME_RAW`: the clock behind `mach_absolute_time()` and `clock_gettime_nsec_np(CLOCK_UPTIME_RAW)`; on Windows, `QueryPerformanceCounter` in nanoseconds (WASAPI's QPC positions, .NET's `Stopwatch.GetTimestamp`). Compare it with the audio timestamps for playout. Frames that were held for their key carry the time they were released. |
 | `via_stream` | 1 when it came on the 0x13 fallback stream. |
 
 Frames that overtook their sender key are held by the E2EE client for up to
