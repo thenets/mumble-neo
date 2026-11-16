@@ -1,5 +1,49 @@
 # The native Windows client
 
+## Neo.Platform: the Windows services
+
+`windows/src/Neo.Platform` implements the OS seams of the portable projects.
+It is Windows only (net9.0-windows10.0.22621.0), but builds on the Mac host
+(`EnableWindowsTargeting`).
+
+| Seam (project) | Implementation | Notes |
+|---|---|---|
+| `IAudioBackend` (Neo.Audio) | `Audio.WasapiBackend` | MMDevice enumeration by endpoint ID, `IMMNotificationClient` → `Observe`, WASAPI shared mode, event-driven, own source-generated COM (`[GeneratedComInterface]`) |
+| `IIdentityKeySource` (Neo.Core) | `Identity.CngIdentityKeySource` | persisted P-256 in the Microsoft Software KSP, non-exportable, `EcdsaIdentityKey` over `ECDsaCng` |
+| `ISecretStore` (Neo.Core) | `Secrets.CredentialStore` | generic credentials `Mumble Neo:<account>` in the Credential Manager |
+| `IImageCodec` (Neo.Core) | `Imaging.WicImageCodec` | WIC through Windows.Graphics.Imaging: EXIF orientation, Fant scaling, RGBA straight alpha; PNG/JPEG out, no WebP encoder |
+| global keys (`GlobalKeyPlan`) | `Input.GlobalKeyHook` | `WH_KEYBOARD_LL` on its own thread, down/up, exact modifiers, pass-through; `Inject` and `InputInjection.SendKey` for tests |
+| unread badge | `Shell.TaskbarBadge` | `ITaskbarList3.SetOverlayIcon` with a drawn count icon (`BadgeIcon`) |
+
+**Audio processing.** Voice processing on (EC or NS) opens the input in
+`AudioCategory_Communications`, points the APO's echo reference at our output
+(`IAcousticEchoCancellationControl`), and switches the effects
+`IAudioEffectsManager` lists to match EC/NS/AGC. If the APO reports no
+echo cancellation, the input is the Voice Capture DSP (`CLSID_CWMAudioAEC`,
+DMO source mode, 16 kHz mono) instead. Processing off is RAW mode where the
+endpoint supports it. `AudioEngineReport.Processing` names the path (`apo:
+...`, `dsp: ...`, `raw`, `default`), `Notes` what fell back.
+`NEO_AUDIO_PROCESSING=apo|dsp` forces one. Streams are float32 at the mix
+rate (the engine resamples). The audio threads join MMCSS "Pro Audio", call
+the audio client through raw vtable slots and allocate nothing (a test
+checks it); starting a device sets `GCSettings.LatencyMode =
+SustainedLowLatency`.
+
+**Tests.** `windows/tests/Neo.Platform.Tests`, in the VM:
+
+```sh
+windows/vm/ssh.sh 'cd C:\neo\<lane>\windows; dotnet test tests/Neo.Platform.Tests'   # over SSH
+```
+
+Over SSH the Credential Manager tests skip (a key logon has no credential
+vault: error 1312) and so do the desktop tests. All of them, plus the
+audible device tests (the port of the Mac's "Audio engine (devices)"
+suite), run in the desktop session with `NEO_DEVICE_TESTS=1
+NEO_DESKTOP_TESTS=1` through `run-interactive.ps1`. The spike
+`windows/tools/Neo.Platform.Spike` (`dotnet run --project ... -- all`) exercises
+each piece and leaves a log, WAV recordings and PNGs in
+`windows/.evidence/spike/` (ignored).
+
 ## Test VM
 
 The Windows client is built and tested in a Windows 11 ARM64 virtual machine

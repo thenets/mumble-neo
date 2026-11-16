@@ -41,7 +41,8 @@ src/Neo.Audio      net9.0        the port of NeoAudio's DSP
 src/Neo.Live       net9.0        the live stack (NeoLive): AudioBridge, LiveVoicePort, LiveStack
 src/Neo.Platform   net9.0-windows10.0.22621.0   WASAPI, hotkeys, credentials, identity key
 src/Neo.App        WinUI 3, unpackaged, self-contained Windows App SDK (MumbleNeo.exe)
-tests/*            xUnit; Neo.Platform.Tests runs only on Windows
+tests/*            xUnit; Neo.Platform.Tests runs only on Windows (see docs/windows.md)
+tools/Neo.Platform.Spike   console harness proving each Neo.Platform piece in the VM (evidence in .evidence/, ignored)
 scripts/           native.sh, toolchain.sh, publish.ps1, neo_opus_ctl.c
 native/<rid>/      build output of native.sh (gitignored)
 ```
