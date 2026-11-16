@@ -14,6 +14,9 @@ public partial class App : Application
     private AppServices? _services;
     private TestMode? _testMode;
     private ChatDesktop? _chatDesktop;
+    private TrayIcon? _tray;
+    private GlobalKeys? _globalKeys;
+    private bool _quitting;
     private readonly LaunchOptions _launch = LaunchOptions.Current();
 
     public App()
@@ -36,6 +39,16 @@ public partial class App : Application
 
     /// <summary>The main window (test mode finds its rows there).</summary>
     public MainWindow? Main => _window;
+    public bool HasServices => _services is not null;
+
+    /// <summary>The main window (test mode and the tray show and hide it).</summary>
+    public MainWindow? Window => _window;
+
+    /// <summary>The notification-area icon (null when the shell refused it).</summary>
+    public TrayIcon? Tray => _tray;
+
+    /// <summary>The global keyboard hook (null when Windows refused it).</summary>
+    public GlobalKeys? GlobalKeys => _globalKeys;
 
     private ElementTheme StoredTheme()
     {
@@ -60,7 +73,17 @@ public partial class App : Application
             _settings?.Close();
             _testMode?.Dispose();
             _chatDesktop?.Dispose();
+            _tray?.Dispose();
+            _globalKeys?.Dispose();
             _services.Dispose();
+        };
+        // Close to the tray (the desktop app's "Keep running in the tray when
+        // closed", on by default): the session goes on, the tray brings it back.
+        _window.AppWindow.Closing += (_, e) =>
+        {
+            if (_quitting || _tray is null || !_services.Prefs.CloseToTray) return;
+            e.Cancel = true;
+            HideWindow();
         };
         _window.Activate();
         // A process started hidden (a scheduled task, run-interactive.ps1)
@@ -78,6 +101,9 @@ public partial class App : Application
         {
             Log.Error("chat desktop", e);
         }
+        // Global push-to-talk and voice-target keys, and the tray.
+        _globalKeys = GlobalKeys.Install(_services.Keys);
+        _tray = TrayIcon.Make(_services, ToggleWindow, ShowWindow, Quit);
         _services.StartScenario(d => _services.Model.OpenDialog(d));
         if (_launch.Test is { } test)
         {
@@ -97,14 +123,50 @@ public partial class App : Application
     /// <summary>Quit cleanly: disconnect, stop the audio (closing NEO_TEST_RECORD), then end the app (exit 0).</summary>
     public void Quit()
     {
+        _quitting = true;
         _settings?.Close();
         _testMode?.Dispose();
         _testMode = null;
         _chatDesktop?.Dispose();
         _chatDesktop = null;
+        _tray?.Dispose();
+        _tray = null;
+        _globalKeys?.Dispose();
+        _globalKeys = null;
         _services?.Dispose();
         Exit();
     }
+
+    /// <summary>Bring the main window back and to the front (the tray).</summary>
+    public void ShowWindow()
+    {
+        if (_window is null) return;
+        _window.AppWindow.Show();
+        if (_window.AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter { State: Microsoft.UI.Windowing.OverlappedPresenterState.Minimized } p)
+            p.Restore();
+        _window.Activate();
+    }
+
+    /// <summary>Hide the main window to the tray; the session goes on.</summary>
+    public void HideWindow()
+    {
+        _settings?.Close();
+        _window?.AppWindow.Hide();
+    }
+
+    public bool WindowVisible => _window?.AppWindow.IsVisible == true;
+
+    /// <summary>The tray's left click: show the window, or hide it when it is in front already.</summary>
+    public void ToggleWindow()
+    {
+        if (WindowVisible && _services?.Model.WindowFocused == true) HideWindow();
+        else ShowWindow();
+    }
+
+    public void CloseSettings() => _settings?.Close();
+
+    /// <summary>The Settings window, while open.</summary>
+    public SettingsWindow? Settings => _settings;
 
     /// <summary>Open (or bring forward) the Settings window.</summary>
     public void OpenSettings() => OpenSettings(null);

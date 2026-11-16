@@ -117,6 +117,9 @@ public sealed class AudioController : IDisposable
     /// </summary>
     public Action<double>? OnAutoGain { get; set; }
 
+    /// <summary>InputDevices / OutputDevices were enumerated again after a device change (on the Dispatch thread).</summary>
+    public event Action? DevicesListChanged;
+
     /// <summary>The device a ConfigurationChanged or device-list change wants rebuilt (any thread); the UI marshals it.</summary>
     public Action<Action>? Dispatch { get; set; }
 
@@ -415,6 +418,7 @@ public sealed class AudioController : IDisposable
     private void DevicesChanged()
     {
         RefreshDevices();
+        DevicesListChanged?.Invoke();
         // A chosen device that vanished, or a default that moved under us.
         RebuildEngine();
     }

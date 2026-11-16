@@ -1,6 +1,7 @@
 // Everything the app's windows share (the Mac's AppContext): the launch
 // options, the engine (fake or live: EngineFactory.cs) and the model, the
-// blob store, the device lists, and the fake scenario's start.
+// blob store, the device lists, the keyboard's control of the transmit path
+// (KeyRouter), the desktop preferences, and the fake scenario's start.
 
 using Neo.Core;
 
@@ -14,6 +15,12 @@ public interface IAudioDevices
 {
     IReadOnlyList<AudioDevice> Inputs { get; }
     IReadOnlyList<AudioDevice> Outputs { get; }
+
+    /// <summary>Devices came or went, or a default changed (on the UI thread).</summary>
+    event Action? Changed;
+
+    /// <summary>Enumerate again now (a menu is opening).</summary>
+    void Refresh();
 }
 
 /// <summary>A fixed list, for the fake world (the live one is LiveAudioDevices).</summary>
@@ -24,6 +31,10 @@ public sealed class StaticAudioDevices : IAudioDevices
 
     public IReadOnlyList<AudioDevice> Outputs { get; } =
         [new("{0.0.0.00000000}.{speakers}", "Speakers (Realtek Audio)"), new("{0.0.0.00000000}.{headset}", "Headset Earphone")];
+
+    public event Action? Changed { add { } remove { } }
+
+    public void Refresh() { }
 
     /// <summary>A device list with the saved device first when it is not connected now (VoiceSettings.swift deviceChoices).</summary>
     public static List<AudioDevice> Choices(IReadOnlyList<AudioDevice> list, string saved)
@@ -40,6 +51,10 @@ public sealed class AppServices : IDisposable
     public IAudioDevices Devices { get; }
     public FakeScenario? Scenario { get; }
     public BlobStore Blobs { get; }
+    /// <summary>The keyboard's control of the transmit path (in-window and global keys, the loopback test).</summary>
+    public KeyRouter Keys { get; }
+    /// <summary>The desktop app's own preferences (close to tray).</summary>
+    public DesktopPrefs Prefs { get; }
     /// <summary>The live stack (null on FakeEngine).</summary>
     public Neo.Live.LiveStack? Live { get; }
     private readonly IdentityKey? _identity;
@@ -90,6 +105,8 @@ public sealed class AppServices : IDisposable
         Model = new AppModel(engine, new SettingsStore(storage), new RecentServers(storage), storage, passwords, trust);
         // Every change of the stored settings reaches the engine (the dock, Settings, the demo).
         Model.Settings.Changed += (_, _) => Model.ApplyAudioSettings();
+        Keys = new KeyRouter(Model);
+        Prefs = new DesktopPrefs(storage);
         IBlobCache cache = launch.Ephemeral ? new MemoryBlobCache() : MakeDiskCache(launch.DataDirectory);
         var codec = MakeCodec();
         Blobs = new BlobStore(cache, Live?.Engine, codec);
@@ -167,6 +184,7 @@ public sealed class AppServices : IDisposable
         _disposed = true;
         _fakeBlobs?.Dispose();
         _blobsWatch?.Dispose();
+        Keys.Dispose();
         Model.Dispose();
         if (Live is { } stack) stack.Dispose();
         else Model.Engine.Dispose();

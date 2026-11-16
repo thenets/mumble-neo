@@ -167,6 +167,7 @@ public sealed class SettingsPaneView : IDisposable
 
     private void Voice()
     {
+        _app.Devices.Refresh();
         var pttRow = Ui.Row("Push-to-talk key", Recorder(KeyRecorder.Kind.Code, s => s.PttKey, (s, v) => s with { PttKey = v }, false));
         _b.When(s => pttRow.Visibility = s.MicMode == MicMode.Vad ? Visibility.Collapsed : Visibility.Visible);
         var hint = Ui.Footer("");
@@ -235,6 +236,7 @@ public sealed class SettingsPaneView : IDisposable
 
     private void Playback()
     {
+        _app.Devices.Refresh();
         Section("Output",
         [
             Ui.Row("Output device", DeviceCombo(_app.Devices.Outputs, s => s.OutputDeviceId, (s, v) => s with { OutputDeviceId = v })),
@@ -266,15 +268,21 @@ public sealed class SettingsPaneView : IDisposable
 
     private void Shortcuts()
     {
-        // TODO(Phase 3, voice controls): TransmitKeys.RegistrationErrors for the global key.
-        var warn = new StackPanel();
+        // What the global keys could not do (KeyRouter: TransmitKeys.RegistrationErrors), else a key that types text.
+        // The keyboard hook takes no key away from other apps: a global key that types text still types there.
+        var keys = _app.Keys.Keys;
+        var warn = new StackPanel { Margin = new Thickness(2, 6, 0, 0) };
         _b.When(s =>
         {
             warn.Children.Clear();
-            if (s.GlobalPttKey.Length > 0 && Accelerator.TypesText(s.GlobalPttKey))
+            if (keys.RegistrationErrors.TryGetValue("ptt", out var e))
+            {
+                warn.Children.Add(Ui.Notice(Glyph.Warning, e, Brand.DangerBrush));
+            }
+            else if (s.GlobalPttKey.Length > 0 && Accelerator.TypesText(s.GlobalPttKey))
             {
                 warn.Children.Add(Ui.Notice(Glyph.Warning,
-                    $"“{Accelerator.Label(s.GlobalPttKey)}” types text: while Mumble Neo runs, it stops working in every other app.", Brand.WarnBrush));
+                    $"“{Accelerator.Label(s.GlobalPttKey)}” types text: holding it to talk also types it into the app in front.", Brand.WarnBrush));
             }
         });
         var pttFooter = Ui.Footer("");
@@ -290,7 +298,8 @@ public sealed class SettingsPaneView : IDisposable
         Root.Children.Add(warn);
         Root.Children.Add(pttFooter);
 
-        Section(null, [Ui.ValueRow("Mute / deafen", "M / D")], "In the main window, while no text field has focus.");
+        Section(null, [Ui.ValueRow("Mute / deafen", "M / D")],
+            "In the main window, while no text field has focus. Ctrl+Shift+M and Ctrl+Shift+D work while typing too, and the tray icon's menu has both.");
 
         Root.Children.Add(Ui.Header("Voice targets"));
         var targets = _b.S.VoiceTargets;
@@ -308,8 +317,17 @@ public sealed class SettingsPaneView : IDisposable
                 list[i] = list[i] with { Key = key };
                 return s with { VoiceTargets = list };
             }
-            var sub = t.Key.Length == 0 ? null : Accelerator.CodeTypesText(t.Key) ? "In the window only (the key types text)" : "Everywhere";
-            rows.Add(Ui.Row(t.Label.Length == 0 ? $"Target {t.Id}" : t.Label, Recorder(KeyRecorder.Kind.Binding, Get, Set, true), sub));
+            var row = Ui.Row(t.Label.Length == 0 ? $"Target {t.Id}" : t.Label, Recorder(KeyRecorder.Kind.Binding, Get, Set, true), "");
+            var sub = (TextBlock)((StackPanel)row.Children[0]).Children[1];
+            _b.When(s =>
+            {
+                var key = Get(s);
+                var error = keys.RegistrationErrors.GetValueOrDefault($"target-{id}");
+                sub.Text = error ?? (key.Length == 0 ? "" : Accelerator.CodeTypesText(key) ? "In the window only (the key types text)" : "Everywhere");
+                sub.Foreground = error is null ? Brand.Secondary : Brand.DangerBrush;
+                sub.Visibility = sub.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            });
+            rows.Add(row);
         }
         Root.Children.Add(Ui.Group(rows));
         Root.Children.Add(Ui.Footer("Hold a target's key to whisper or shout to it, in any mic mode."));
@@ -407,6 +425,36 @@ public sealed class SettingsPaneView : IDisposable
             "A token puts you in the server's matching #token group, which may let you into channels.");
     }
 
+    /// <summary>What the audio devices actually opened (Neo.Audio's AudioEngineReport, from Neo.Platform's WASAPI side).</summary>
+    private void AudioEngine()
+    {
+        var c = _app.Live?.Audio.Controller;
+        var rows = new List<UIElement>();
+        if (c?.EngineReport is not { } r || !c.Running)
+        {
+            rows.Add(Ui.Text(c is null ? "No audio engine (demo mode)." : c.LastError is { } err ? $"Not running: {err}" : "Starts when you join a server.",
+                14, color: Brand.Secondary));
+        }
+        else
+        {
+            string Name(string? id, IReadOnlyList<AudioDevice> list) =>
+                id is null ? "—" : list.FirstOrDefault(d => d.Id == id)?.Name ?? id;
+            rows.Add(Ui.ValueRow("Microphone", r.InputDeviceId is null ? "None (no capture)" : Name(r.InputDeviceId, _app.Devices.Inputs)));
+            if (r.InputDeviceId is not null) rows.Add(Ui.ValueRow("Input format", FormatOf(r.InputRate, r.InputChannels) + (r.CaptureFirstChannelOnly ? ", first channel" : "")));
+            rows.Add(Ui.ValueRow("Output", Name(r.OutputDeviceId, _app.Devices.Outputs)));
+            rows.Add(Ui.ValueRow("Output format", FormatOf(r.OutputRate, r.OutputChannels)));
+            rows.Add(Ui.ValueRow("Processing", r.Processing ?? "—"));
+            rows.Add(Ui.ValueRow("Voice processing", r.VoiceProcessing ? (r.Agc ? "on, with automatic gain" : "on") : "off"));
+            foreach (var n in r.Notes) rows.Add(Ui.Notice(Glyph.Info, n, Brand.Secondary));
+            if (c.LastError is { } e) rows.Add(Ui.Notice(Glyph.Warning, e, Brand.WarnBrush));
+        }
+        Section("Audio engine", rows,
+            "What Windows actually opened: echo cancellation and noise suppression run in the driver's communications processing, or in the Voice Capture DSP when the driver has none.");
+    }
+
+    private static string FormatOf(double rate, int channels) =>
+        $"{rate / 1000:0.#} kHz, {(channels == 1 ? "mono" : channels == 2 ? "stereo" : $"{channels} channels")}";
+
     private void SetTokens(string address, IEnumerable<string> list)
     {
         _model.Settings.Update(s => s with { AccessTokens = Settings.WithTokens(s.AccessTokens, address, list) });
@@ -442,10 +490,11 @@ public sealed class SettingsPaneView : IDisposable
             OnContent = "",
             OffContent = "",
             MinWidth = 0,
-            IsOn = _model.TransmitTarget == TransmitKeys.LoopbackTarget,
+            IsOn = _app.Keys.Keys.Loopback,
             IsEnabled = _model.State.Synced,
         };
-        loop.Toggled += (_, _) => _model.SetLoopback(loop.IsOn);
+        // Through TransmitKeys, as the Mac's toggle: a held voice-target key wins meanwhile.
+        loop.Toggled += (_, _) => _app.Keys.Keys.SetLoopback(loop.IsOn);
         Section("Input",
         [
             Ui.Row("Level", meter.Root),
@@ -467,6 +516,7 @@ public sealed class SettingsPaneView : IDisposable
             net.Add(Ui.Text("Not connected.", 14, color: Brand.Secondary));
         }
         Section("Network", net);
+        AudioEngine();
         if (_model.Stats?.Speakers is { Count: > 0 } speakers)
         {
             Section("Speakers", speakers.Keys.Order().Select(s =>

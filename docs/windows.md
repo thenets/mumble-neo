@@ -60,6 +60,47 @@ in neo's own session. Two traps there:
 each piece and leaves a log, WAV recordings and PNGs in
 `windows/.evidence/spike/` (ignored).
 
+## Voice controls (Neo.App)
+
+- **Keys.** Every key the app acts on goes through `KeyRouter`
+  (`Logic/KeyRouter.cs`, tested on the host), which binds Neo.Core's
+  `TransmitKeys` to the model as the Mac's `makeTransmitKeys` does.
+  In-window keys come from `WindowKeys.cs` (PreviewKeyDown/Up on the main
+  window's content, handled events too): M and D, the push-to-talk key, the
+  voice-target keys, ignored while a `TextBox`, `RichEditBox` or
+  `PasswordBox` has focus; Ctrl+Shift+M and Ctrl+Shift+D (the Mac's ⇧⌘M,
+  ⇧⌘D) work while typing too. Deactivating or hiding the window lets go of
+  its keys. Global keys come from Neo.Platform's `GlobalKeyHook`
+  (`GlobalKeys.cs`), watching `GlobalKeyPlan.Wanted`, planned again when the
+  settings change and while the key recorder listens (nothing is watched
+  then). The hook takes no key from other apps and cannot collide with
+  another app, so the only failure is the hook being refused: the router
+  then puts a reason for each global key into
+  `TransmitKeys.RegistrationErrors`, which the Shortcuts pane shows. The
+  whisper lane's API: `Keys.IsTransmitKey`, `WindowKeyDown/Up`, `GlobalKey`,
+  `Keys.Target`.
+- **Devices.** The dock's split-button menus and the Voice and Playback
+  panes list the WASAPI endpoints (`LiveAudioDevices`): enumerated again when
+  a menu or pane opens before a join, kept current by the controller's
+  `IAudioBackend.Observe` while the audio runs (`AudioController.DevicesListChanged`
+  redraws the panes). A pick switches live; "System default" follows the
+  default endpoint; a chosen device that goes away falls back to the default
+  with a note (Neo.Platform).
+- **Diagnostics** shows the level, the microphone state, the loopback test
+  (through `TransmitKeys.SetLoopback`, ended by leaving the pane or closing
+  the window), the network numbers and the **audio engine report**: the
+  devices and formats opened, the processing path (`apo: …`, `dsp: …`,
+  `raw`), voice processing and AGC, and the notes of what fell back.
+- **Tray.** `TrayIcon.cs` over H.NotifyIcon.WinUI, state and menu as data in
+  `Logic/TrayModel.cs`: the desktop app's icons (`desktop/build/app-icons/tray-*.png`,
+  copied to `Assets\` and wrapped as ICOs at run time) for not connected,
+  connected, talking, muted, deafened; the Mac status item's menu (state, mic
+  mode, Mute, Deafen, Show, Disconnect, Quit) plus the desktop app's "Keep
+  running in the tray when closed" (on by default, kept in `desktop.json`
+  beside the settings, not in the web schema). With it on, closing the main
+  window hides it and the session goes on; a left click on the icon brings it
+  back. No efficiency mode for the hidden process (it plays audio).
+
 ## Test mode
 
 For the VM suite, a port of the Mac's (`docs/macos.md`, "Test mode"):
@@ -97,6 +138,20 @@ It says the Mac's `neotest <word> k=v` lines (`started`, `window id=<HWND>`,
   an open menu is not in `shot`; the window must be in front
   (`whisper-menu open` brings it forward). A screenshot taken by another
   process (`windows/vm/shot.sh`) takes the focus and closes the menu first.
+- Voice controls (`TestMode.Voice.cs`): the Mac's `ptt down|up`, `mode
+  vad|ptt|ptt-mute`, `loopback on|off`; `key down|up <code> [typing]` (a key
+  through the router, as the main window feeds it; `Ctrl+Shift+KeyM` style
+  chords too); `sendkey down|up|tap <code>…` (real key events through
+  `SendInput`, which the global hook sees); `globalkey <accelerator>|off`;
+  `keys`; `devices`, `device input|output <id>|default`, `processing
+  ec= ns= agc=`, `audio-report`; `tray`, `tray-menu [x y]` (opens the
+  tray's menu, for a desktop screenshot), `tray-pick <action>`; `window
+  close|show|hide` (close is WM_CLOSE, as the X button); `open-settings
+  <pane>`, `close-settings`; `dock-menu input|output|off`. It says `neotest
+  keys ptt= target= loopback= recording=` and `neotest tray state=` whenever
+  they change, and `neotest hotkeys plan= hook= errors=` at start and when
+  the global plan changes (the shared step 7 takes its Windows-only key
+  checks when an app says `hotkeys`).
 
 Over TCP (`TestModeIO.cs`) each client first gets every line said so far,
 then the live ones; stdin is not read; when the last client disconnects,
@@ -227,8 +282,9 @@ app instance started unelevated, `NEO_TEST_LIMITED=1` passing `-Limited` to
 screenshot, a click on the toast); **3** whisper, shout, a held target,
 listening and local volume; **6** avatars and comments; **identity**
 (registering, link codes both ways, the admin token, the permission-filtered
-context menus, the info dialogs on live data). The hook for 7 (push to talk,
-mute, deafen) is the shared `stepVoiceControls`: a Phase 3 lane adds its step's name to `STEPS` in
+context menus, the info dialogs on live data); **7** push to talk, mute and
+deafen (`stepVoiceControls`, with Windows-only key checks: typing, the window
+key, a real F13 through the hook). A new step goes into `STEPS` in
 `windows/test/e2e-voice.mjs` once the app answers its words
 (`WINDOWS_E2E_STEPS=quic,chat,close-alice,restart,relay` tries a list
 without editing).
