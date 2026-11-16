@@ -59,17 +59,36 @@ func TestScreenShareLayers(t *testing.T) {
 	neoclient.AwaitSince(t, alice, mark, wait, func(kr *pb.KeyframeRequest) bool { return kr.ShareId == id && kr.Layer == 1 })
 
 	// 30 fps on both layers, T pattern 0,2,1,2, a keyframe every second on
-	// each (a new 0x04 stream per layer and keyframe).
+	// each (a new 0x04 stream per layer and keyframe), and, like a real
+	// sharer, a keyframe of a layer soon after a KeyframeRequest for it
+	// (docs/protocol.md, KeyframeRequest). That answer is what an up switch
+	// relies on: the scheduled keyframes of both layers arrive together, a
+	// new GOP of the layer being watched abandons an up switch still being
+	// written (TestUpSwitchStartsOverOnANewGOP), and the relay asks for the
+	// target's keyframe again. A sharer that never answered left the fast
+	// viewer on the small layer whenever the server lost that race every
+	// second, as it did on a loaded CI runner under -race.
 	big := []string{"s720-00", "s720-01", "s720-02", "s720-03", "s720-04"}
 	small := []string{"s320-00", "s320-01", "s320-02", "s320-03", "s320-04", "s320-05", "s320-06", "s320-07"}
 	tPattern := [4]uint8{0, 2, 1, 2}
 	var ups [2]*neoclient.VideoUp
 	var gops [2]uint32
+	var pos [2]int // frames since the layer's last keyframe
+	var asked [2]int
+	askedFor := func(layer int) int {
+		return neoclient.Count(alice, func(kr *pb.KeyframeRequest) bool { return kr.ShareId == id && kr.Layer == uint32(layer) })
+	}
+	for layer := range asked {
+		asked[layer] = askedFor(layer)
+	}
 	const seconds = 14
 	for i := 0; i < seconds*30; i++ {
-		n := i % 30
 		for layer, names := range [2][]string{big, small} {
-			if n == 0 {
+			key := i%30 == 0
+			if n := askedFor(layer); n != asked[layer] {
+				asked[layer], key = n, true
+			}
+			if key {
 				if ups[layer] != nil {
 					if err := ups[layer].Close(); err != nil {
 						t.Fatal(err)
@@ -79,7 +98,10 @@ func TestScreenShareLayers(t *testing.T) {
 				if ups[layer], err = alice.OpenVideoUpLayer(id, uint8(layer), gops[layer]); err != nil {
 					t.Fatal(err)
 				}
+				pos[layer] = 0
 			}
+			n := pos[layer]
+			pos[layer]++
 			f := wire.VideoFrame{Keyframe: n == 0, TS: uint32(n) * 33333}
 			if n == 0 {
 				f.Data = vp9Vector(t, "real/"+names[0]+".bin")

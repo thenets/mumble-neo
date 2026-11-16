@@ -68,6 +68,11 @@ type Server struct {
 	sessions map[closer]struct{} // WebTransport and relay sessions
 	conns    map[*quic.Conn]int  // live sessions per QUIC connection
 	handlers sync.WaitGroup
+	// listeners are the QUIC listeners of running Serve calls; serving
+	// counts those calls and the connections they hand to wt. Both are
+	// only added to under mu while closed is false (see Serve).
+	listeners map[*quic.EarlyListener]struct{}
+	serving   sync.WaitGroup
 }
 
 // NewServer validates opts and returns a server that is not yet listening.
@@ -100,10 +105,11 @@ func NewServer(opts Options) (*Server, error) {
 		opts.CheckOrigin = OriginPolicy(nil, false, nil)
 	}
 	s := &Server{
-		opts:     opts,
-		log:      opts.Logger.With("component", "transport"),
-		sessions: map[closer]struct{}{},
-		conns:    map[*quic.Conn]int{},
+		opts:      opts,
+		log:       opts.Logger.With("component", "transport"),
+		sessions:  map[closer]struct{}{},
+		conns:     map[*quic.Conn]int{},
+		listeners: map[*quic.EarlyListener]struct{}{},
 	}
 	if opts.ConnectRate > 0 {
 		s.limiter = newIPLimiter(opts.ConnectRate, opts.ConnectBurst)
@@ -139,18 +145,58 @@ func NewServer(opts Options) (*Server, error) {
 }
 
 // Serve accepts on conn until Close.
+//
+// It runs the accept loop itself and hands each connection to
+// wt.ServeQUICConn, instead of calling wt.Serve: webtransport.Server.Serve
+// does refCount.Add(1) on a WaitGroup that Close Waits on, so a Shutdown
+// that runs while Serve is still starting is a data race (and a misuse of
+// sync.WaitGroup: an Add from zero concurrent with Wait). Here the start is
+// ordered against Shutdown by mu: either Serve registers its listener
+// before Shutdown takes mu, and Shutdown closes it, or Serve sees closed
+// and returns.
 func (s *Server) Serve(conn net.PacketConn) error {
+	s.mu.Lock()
 	if s.closed.Load() {
+		s.mu.Unlock()
 		return ErrServerClosed
 	}
+	// What webtransport.Server.Serve does: the HTTP/3 server's QUIC config
+	// (datagrams and partial-delivery resets are already on) and TLS config.
+	ln, err := quic.ListenEarly(conn, s.wt.H3.TLSConfig, s.quic.Clone())
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	s.listeners[ln] = struct{}{}
+	s.serving.Add(1)
+	s.mu.Unlock()
+	defer s.serving.Done()
+	defer func() {
+		s.mu.Lock()
+		delete(s.listeners, ln)
+		s.mu.Unlock()
+		_ = ln.Close()
+	}()
+
 	if ua, ok := conn.LocalAddr().(*net.UDPAddr); ok {
 		s.addr.Store(ua)
 	}
-	err := s.wt.Serve(conn)
-	if s.closed.Load() {
-		return ErrServerClosed
+	for {
+		qc, err := ln.Accept(context.Background())
+		if err != nil {
+			if s.closed.Load() {
+				return ErrServerClosed
+			}
+			return err
+		}
+		// serving is above zero while this loop runs, so this Add may
+		// overlap Shutdown's Wait.
+		s.serving.Go(func() {
+			if err := s.wt.ServeQUICConn(qc); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				s.log.Debug("serving QUIC connection", "remote", qc.RemoteAddr().String(), "err", err)
+			}
+		})
 	}
-	return err
 }
 
 // ListenAndServe listens on Options.Addr (UDP) and serves.
@@ -255,7 +301,23 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	if len(live) > 0 {
 		time.Sleep(shutdownFlush)
 	}
-	return s.wt.Close()
+	// wt.Close closes every connection while the listeners' sockets are
+	// still open, so each CONNECTION_CLOSE leaves; a connection accepted
+	// after it is refused by ServeQUICConn. Then the listeners close, which
+	// ends every Serve loop. closed is already set, so no Serve can register
+	// a listener after this snapshot.
+	err := s.wt.Close()
+	s.mu.Lock()
+	lns := make([]*quic.EarlyListener, 0, len(s.listeners))
+	for ln := range s.listeners {
+		lns = append(lns, ln)
+	}
+	s.mu.Unlock()
+	for _, ln := range lns {
+		_ = ln.Close()
+	}
+	s.serving.Wait()
+	return err
 }
 
 // serveHTTP is the HTTP/3 handler: CONNECT on SessionPath becomes a

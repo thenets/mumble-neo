@@ -2,6 +2,7 @@ package session_test
 
 import (
 	"crypto/sha256"
+	"strings"
 	"testing"
 	"time"
 
@@ -157,18 +158,22 @@ func TestBlobUploadsInFlightCap(t *testing.T) {
 	if _, err := up.Write(held[:1024]); err != nil {
 		t.Fatal(err)
 	}
-	// Give the server time to accept the first upload's header.
-	deadline := time.Now().Add(5 * time.Second)
-	var code pb.Code
-	for time.Now().Before(deadline) {
-		_, err := b.BlobPut(ctxT(t), pb.BlobPurpose_BLOB_PURPOSE_ATTACHMENT, 0, "image/png", fakePNG(t, 200<<10))
-		if code = neoclient.CodeOf(err); code == pb.Code_CODE_RATE_LIMITED {
-			break
+	// Wait until the server has reserved the held upload. Racing b against
+	// it instead (retrying b until RATE_LIMITED) let b's upload win when
+	// the server was slow to read a's header: a was then the one refused
+	// (its stream reset with code 3), b's retries ran into b's own upload
+	// quota, also RATE_LIMITED, and the test went on to write to a's dead
+	// stream.
+	deadline := time.Now().Add(10 * time.Second)
+	for s.m.BlobsInFlight() != int64(len(held)) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the held upload was never reserved (%d bytes in flight)", s.m.BlobsInFlight())
 		}
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
-	if code != pb.Code_CODE_RATE_LIMITED {
-		t.Fatalf("second upload while 200 KiB are in flight: %v", code)
+	_, err = b.BlobPut(ctxT(t), pb.BlobPurpose_BLOB_PURPOSE_ATTACHMENT, 0, "image/png", fakePNG(t, 200<<10))
+	if code := neoclient.CodeOf(err); code != pb.Code_CODE_RATE_LIMITED || !strings.Contains(err.Error(), "uploads in progress") {
+		t.Fatalf("second upload while 200 KiB are in flight: %v", err)
 	}
 	if _, err := up.Write(held[1024:]); err != nil {
 		t.Fatal(err)

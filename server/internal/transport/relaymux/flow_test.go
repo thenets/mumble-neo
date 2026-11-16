@@ -123,13 +123,13 @@ func TestStreamFlowControl(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(200 * time.Millisecond) // the reader is paused (a blob precheck)
-	server.mu.Lock()
-	buffered := len(ss.s.rbuf)
-	server.mu.Unlock()
-	if buffered != StreamWindow {
-		t.Fatalf("%d bytes buffered while paused, want the credit (%d)", buffered, StreamWindow)
-	}
+	// The reader is paused (a blob precheck): the sender fills the
+	// stream's credit and stops there.
+	awaitBuffered(t, func() (int, int) {
+		server.mu.Lock()
+		defer server.mu.Unlock()
+		return len(ss.s.rbuf), len(ss.s.rbuf)
+	}, StreamWindow, StreamWindow)
 	client.mu.Lock()
 	sent := cs.s.ssent
 	client.mu.Unlock()
@@ -151,6 +151,36 @@ func TestStreamFlowControl(t *testing.T) {
 	}
 }
 
+// awaitBuffered waits until a paused receiver has buffered at least min
+// bytes, failing as soon as it holds more than max (buffered or received),
+// then watches a little longer for an overshoot. It polls instead of
+// sleeping a fixed time: on a slow runner (CI, -race, a loaded machine) the
+// senders take far longer than on a laptop to fill the credit, and a fixed
+// sleep failed there with "credit not used" while the credit was only
+// still being used.
+func awaitBuffered(t *testing.T, sample func() (buffered, received int), min, max int) {
+	t.Helper()
+	check := func() int {
+		b, r := sample()
+		if b > max || r > max {
+			t.Fatalf("%d bytes buffered (%d received), over the credit %d", b, r, max)
+		}
+		return b
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for check() < min {
+		if time.Now().After(deadline) {
+			t.Fatalf("only %d bytes buffered after 10s: credit not used (want %d)", check(), min)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	settle := time.Now().Add(100 * time.Millisecond)
+	for time.Now().Before(settle) {
+		check()
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 // Many paused streams cannot make the receiver buffer more than the
 // session's credit in all; the session survives, and every stream
 // completes once read.
@@ -167,20 +197,15 @@ func TestSessionFlowControl(t *testing.T) {
 			_ = s.Close()
 		}(i)
 	}
-	time.Sleep(300 * time.Millisecond)
-	server.mu.Lock()
-	buffered := 0
-	for _, s := range server.streams {
-		buffered += len(s.rbuf)
-	}
-	recvd := server.recvd
-	server.mu.Unlock()
-	if buffered > SessionWindow || recvd > SessionWindow {
-		t.Fatalf("%d bytes buffered (%d received), over the session credit %d", buffered, recvd, SessionWindow)
-	}
-	if buffered < SessionWindow-StreamWindow {
-		t.Fatalf("only %d bytes buffered: credit not used", buffered)
-	}
+	awaitBuffered(t, func() (int, int) {
+		server.mu.Lock()
+		defer server.mu.Unlock()
+		buffered := 0
+		for _, s := range server.streams {
+			buffered += len(s.rbuf)
+		}
+		return buffered, int(server.recvd)
+	}, SessionWindow-StreamWindow, SessionWindow)
 	var wg sync.WaitGroup
 	errs := make(chan error, streams)
 	for i := 0; i < streams; i++ {

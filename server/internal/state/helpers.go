@@ -664,7 +664,7 @@ func (a *Actor) bootstrapTokenOK(tok string) bool {
 func (a *Actor) spendBootstrapToken() error {
 	ctx, cancel := a.storeCtx()
 	defer cancel()
-	a.bootstrapToken = ""
+	a.bootstrapToken.Store(nil)
 	return a.opts.Store.DeleteMeta(ctx, store.MetaAdminTokenHash)
 }
 
@@ -677,7 +677,7 @@ func (a *Actor) rearmBootstrapToken(tok string) {
 		a.log.Error("state: re-arm bootstrap token", "err", err)
 		return
 	}
-	a.bootstrapToken = tok
+	a.bootstrapToken.Store(&tok)
 }
 
 func constantTimeEqual(a, b string) bool {
