@@ -26,6 +26,9 @@ public sealed class TitleBar : View
     /// <summary>The element the window drags by (everything left of the buttons).</summary>
     public FrameworkElement DragRegion { get; }
 
+    /// <summary>The main window's title bar (test mode opens its Whisper menu for a screenshot).</summary>
+    public static TitleBar? Current { get; private set; }
+
     public TitleBar(AppModel model, Action openSettings) : base(model)
     {
         _grid.Height = 48;
@@ -76,6 +79,27 @@ public sealed class TitleBar : View
         _grid.Children.Add(buttons.At(1));
         _grid.Loaded += (_, _) => FitCaptionInset();
         Refresh(new HashSet<string>());
+        Current = this;
+    }
+
+    /// <summary>Open the Whisper menu as a click would (test mode's whisper-menu). False when it is hidden (not connected).</summary>
+    public bool OpenWhisperMenu()
+    {
+        if (_whisper.Visibility != Visibility.Visible || _whisper.XamlRoot is null) return false;
+        // Drawn inside the window's own content (not a separate popup window), so PrintWindow sees it.
+        _whisper.Flyout.ShouldConstrainToRootBounds = true;
+        _whisper.Flyout.ShowAt(_whisper, new FlyoutShowOptions { Placement = FlyoutPlacementMode.BottomEdgeAlignedRight });
+        return true;
+    }
+
+    public bool WhisperMenuOpen => _whisper.Flyout.IsOpen;
+
+    public void CloseWhisperMenu() => _whisper.Flyout.Hide();
+
+    public override void Dispose()
+    {
+        if (ReferenceEquals(Current, this)) Current = null;
+        base.Dispose();
     }
 
     protected override IReadOnlySet<string>? Watches { get; } = new HashSet<string>

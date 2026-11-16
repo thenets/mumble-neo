@@ -126,6 +126,7 @@ public sealed partial class TestMode : IDisposable
         RegisterVoiceControls();
         RegisterIdentity();
         RegisterBlobs();
+        RegisterWhisper();
         _subscription = _model.Engine.Subscribe(OnEvent);
         _model.PropertyChanged += OnModelChanged;
         var join = new ConnectOptions(options.Address, options.Name, Transport: options.Transport);
@@ -140,6 +141,7 @@ public sealed partial class TestMode : IDisposable
     partial void RegisterVoiceControls();
     partial void RegisterIdentity();
     partial void RegisterBlobs();
+    partial void RegisterWhisper();
 
     /// <summary>Add a command word (a Phase 3 lane's, in its Register method).</summary>
     public void Command(string word, Action<string> run) => _commands[word] = (arg, _) => run(arg);
