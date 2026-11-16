@@ -91,13 +91,15 @@ public sealed class AppServices : IDisposable
         // Every change of the stored settings reaches the engine (the dock, Settings, the demo).
         Model.Settings.Changed += (_, _) => Model.ApplyAudioSettings();
         IBlobCache cache = launch.Ephemeral ? new MemoryBlobCache() : MakeDiskCache(launch.DataDirectory);
-        Blobs = new BlobStore(cache, Live?.Engine, Live is null ? null : MakeCodec());
+        var codec = MakeCodec();
+        Blobs = new BlobStore(cache, Live?.Engine, codec);
+        AvatarPictures.Store = Blobs;
         _blobsWatch = Blobs.Watch(engine);
         if (engine is FakeEngine fakeEngine)
         {
             var source = new FakeBlobSource();
             Blobs.Source = source;
-            _fakeBlobs = FakeBlobs.Install(fakeEngine, source, null);
+            _fakeBlobs = FakeBlobs.Install(fakeEngine, source, codec);
         }
         if (Scenario is { } sc && sc != FakeScenario.Join)
         {

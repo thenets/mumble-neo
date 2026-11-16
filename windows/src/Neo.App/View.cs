@@ -80,14 +80,21 @@ public abstract class View : IDisposable
 }
 
 /// <summary>
-/// A round avatar: initials on the user's colour (their picture once the
-/// image codec is in), and the speaking ring when talking (Theme.swift Avatar).
+/// A round avatar: the user's picture (fetched by hash through the blob store,
+/// AvatarPictures.Store) or initials on their colour while there is none or it
+/// is loading (dimmed), and the speaking ring when talking (Theme.swift Avatar).
 /// </summary>
 public sealed class AvatarView : Grid
 {
     private readonly Ellipse _ring;
     private readonly Ellipse _fill;
+    private readonly Ellipse _picture;
     private readonly TextBlock _initials;
+    private Google.Protobuf.ByteString? _hash;
+    private bool _listening;
+
+    /// <summary>Whose avatar this is (test mode's report of what is shown).</summary>
+    public uint Session { get; private set; }
 
     public AvatarView(double size = 22)
     {
@@ -95,6 +102,14 @@ public sealed class AvatarView : Grid
         Width = outer;
         Height = outer;
         _fill = new Ellipse { Width = size, Height = size, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        _picture = new Ellipse
+        {
+            Width = size,
+            Height = size,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Visibility = Visibility.Collapsed,
+        };
         _initials = new TextBlock
         {
             FontSize = Math.Max(7, size * 0.42),
@@ -106,7 +121,11 @@ public sealed class AvatarView : Grid
         _ring = new Ellipse { Width = outer, Height = outer, StrokeThickness = 2, Opacity = 0 };
         Children.Add(_fill);
         Children.Add(_initials);
+        Children.Add(_picture);
         Children.Add(_ring);
+        // The picture can arrive after the view is drawn: listen while on screen.
+        Loaded += (_, _) => Listen(true);
+        Unloaded += (_, _) => Listen(false);
     }
 
     public AvatarView Set(User user, VoiceContext? talking)
@@ -131,7 +150,47 @@ public sealed class AvatarView : Grid
         };
         _ring.Opacity = talking is null ? 0 : 1;
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(this, talking is null ? user.Name : $"{user.Name}, talking");
+        Session = user.Session;
+        _hash = user.AvatarHash is { Length: 32 } h ? h : null;
+        if (_hash is not null) AvatarPictures.Store?.Request(_hash);
+        Paint();
         return this;
+    }
+
+    /// <summary>The picture when loaded, else the initials (dimmed while it loads).</summary>
+    private void Paint()
+    {
+        var picture = _hash is { } h ? AvatarPictures.Brush(h) : null;
+        _picture.Fill = picture;
+        _picture.Visibility = picture is null ? Visibility.Collapsed : Visibility.Visible;
+        _initials.Visibility = picture is null ? Visibility.Visible : Visibility.Collapsed;
+        var loading = _hash is { } k && AvatarPictures.Store?.Phase(k) is BlobPhase.Loading;
+        _initials.Opacity = loading ? 0.55 : 1;
+    }
+
+    /// <summary>Whether a picture is shown (test mode's report).</summary>
+    public bool ShowsPicture => _picture.Visibility == Visibility.Visible;
+
+    private void Listen(bool on)
+    {
+        if (on == _listening || AvatarPictures.Store is not { } store) return;
+        _listening = on;
+        if (on) AvatarPictures.OnScreen.Add(this);
+        else AvatarPictures.OnScreen.Remove(this);
+        if (on)
+        {
+            store.PhaseChanged += OnPhase;
+            Paint();
+        }
+        else
+        {
+            store.PhaseChanged -= OnPhase;
+        }
+    }
+
+    private void OnPhase(object? sender, BlobPhaseChangedEventArgs e)
+    {
+        if (_hash is { } h && e.Hash == h) Paint();
     }
 
     private static Windows.UI.Color Lighten(Windows.UI.Color c, double k) => Windows.UI.Color.FromArgb(
