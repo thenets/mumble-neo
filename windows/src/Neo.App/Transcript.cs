@@ -21,7 +21,7 @@ public static partial class MentionStyle
     {
         var rtb = new RichTextBlock { IsTextSelectionEnabled = true, TextWrapping = TextWrapping.Wrap, FontSize = size };
         var p = new Paragraph();
-        foreach (var (run, kind) in Apply(global::Neo.Core.Markdown.Rendered(text), names, selfName))
+        foreach (var (run, kind) in global::Neo.Shell.MentionStyle.Apply(global::Neo.Core.Markdown.Rendered(text), names, selfName))
         {
             Brush? color = kind switch
             {

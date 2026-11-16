@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Neo.Shell: the shells' pure logic (menus, transcript layout, composer,
+       key recorder and router, join code, chat desktop, test mode protocol). -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Neo.Shell/Neo.Shell.csproj" />
+  </ItemGroup>
+</Project>

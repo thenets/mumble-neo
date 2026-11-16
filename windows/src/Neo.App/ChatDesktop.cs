@@ -30,7 +30,7 @@ public sealed class ChatDesktop : IDisposable
     private readonly nint _hwnd;
     private readonly ChatSoundPlayer _sounds = new();
     private readonly ChatNotifier _notifier;
-    private Neo.Platform.Shell.TaskbarBadge? _badge;
+    private IBadge? _badge;
     private bool _active = true;
     private bool? _focusOverride;
     private int _badgeShown = -1;

@@ -12,18 +12,9 @@ using Neo.Core;
 
 namespace Neo.App;
 
-public enum SettingsPane { Profile, Voice, Playback, Shortcuts, Chat, Appearance, Identity, Tokens, Connection, Diagnostics }
-
-public static class SettingsPanes
+/// <summary>The panes' icons (SettingsPane, its order and titles: Neo.Shell's SettingsPanes).</summary>
+public static class SettingsPaneGlyphs
 {
-    public static readonly SettingsPane[] All = Enum.GetValues<SettingsPane>();
-
-    public static string Title(this SettingsPane p) => p switch
-    {
-        SettingsPane.Chat => "Text & Chat",
-        _ => p.ToString(),
-    };
-
     public static string Glyph(this SettingsPane p) => p switch
     {
         SettingsPane.Profile => global::Neo.App.Glyph.Person,
@@ -37,10 +28,6 @@ public static class SettingsPanes
         SettingsPane.Connection => global::Neo.App.Glyph.Network,
         _ => global::Neo.App.Glyph.Pulse,
     };
-
-    /// <summary>The panes that show live model state (redrawn when it changes).</summary>
-    public static bool IsLive(this SettingsPane p) =>
-        p is SettingsPane.Identity or SettingsPane.Tokens or SettingsPane.Connection or SettingsPane.Diagnostics;
 }
 
 public sealed class SettingsWindow : Window
@@ -86,7 +73,7 @@ public sealed class SettingsWindow : Window
         _nav.Content = _scroll;
         _root.Children.Add(_nav);
         Content = _root;
-        _root.RequestedTheme = app.Launch.Appearance ?? Themes.Element(_model.Settings.Settings.Theme);
+        _root.RequestedTheme = Themes.Element(app.Launch.Appearance) ?? Themes.Element(_model.Settings.Settings.Theme);
         // NavigationView's content layer is a shared brush whose colour is a
         // {ThemeResource} resolved for the application's theme: under the other
         // theme it is a grey slab over the pane. Its own per-theme copies follow

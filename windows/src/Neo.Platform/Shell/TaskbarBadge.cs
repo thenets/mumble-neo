@@ -81,7 +81,7 @@ public static class BadgeIcon
 }
 
 [SupportedOSPlatform("windows")]
-public sealed partial class TaskbarBadge : IDisposable
+public sealed partial class TaskbarBadge : global::Neo.Shell.IBadge
 {
     private readonly nint _hwnd;
     private ITaskbarList3? _taskbar;

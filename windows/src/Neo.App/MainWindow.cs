@@ -40,7 +40,7 @@ public sealed class MainWindow : Window
 
         _root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         _root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        _root.RequestedTheme = _app.Launch.Appearance ?? Themes.Element(_model.Settings.Settings.Theme);
+        _root.RequestedTheme = Themes.Element(_app.Launch.Appearance) ?? Themes.Element(_model.Settings.Settings.Theme);
         Grid.SetRow(_body, 1);
         _root.Children.Add(_body);
         Content = _root;

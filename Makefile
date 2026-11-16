@@ -322,38 +322,50 @@ macos-e2e: ## Native macOS app: the end-to-end suite in the test VM (SKIPPED unl
 			$(if $(MACOS_E2E_PORT),E2E_PORT=$(MACOS_E2E_PORT)) ./web/integration/run.sh; \
 	fi
 
+# --- shared .NET code of the native clients (dotnet/) ----------------------------------
+#
+# C# (.NET 9) over the same Go protocol core, shared by the Windows app
+# (windows/) and the Linux one: the portable projects (Neo.Proto, Neo.Native,
+# Neo.Core, Neo.Audio, Neo.Live, Neo.Shell; dotnet/Neo.sln) build and test on
+# this host. server/cmd/libneo and the vendored libopus are cross-built with
+# zig into dotnet/native/<rid>/ (dotnet/scripts/native.sh): libneo.dll and
+# opus.dll (win-*), libneo.so and libopus.so (linux-*), plus the host's for
+# the tests. dotnet/scripts/toolchain.sh says what is missing on the host.
+DOTNET ?= $(shell dotnet/scripts/toolchain.sh --dotnet 2>/dev/null || echo dotnet)
+
+.PHONY: dotnet-native dotnet-test windows-native windows-test
+dotnet-native: ## Native clients: libneo and opus for win-arm64, win-x64, linux-arm64, linux-x64 and the host, in dotnet/native/<rid>/
+	dotnet/scripts/native.sh
+
+dotnet-test: ## Native clients: the host's libraries, then dotnet test of the portable projects (dotnet/Neo.sln) and node --test windows/test/*.test.mjs
+	dotnet/scripts/native.sh host
+	@# The server Neo.Native.Tests' real-server tests start (no web client embedded).
+	cd server && CGO_ENABLED=0 $(GO) build -trimpath -o ../dotnet/native/mumble-neo-server ./cmd/mumble-neo
+	DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 "$(DOTNET)" test dotnet/Neo.sln
+	@# The Windows VM suite's driver, host-side (no VM): its wait windows.
+	node --test windows/test/*.test.mjs
+
+windows-native: dotnet-native ## Alias of dotnet-native
+
+windows-test: dotnet-test ## Alias of dotnet-test
+
 # --- native Windows app (windows/) -----------------------------------------------------
 #
-# WinUI 3 + C# (.NET 9) over the same Go protocol core: server/cmd/libneo as
-# libneo.dll and the vendored libopus as opus.dll, cross-built on this host
-# with zig into windows/native/<rid>/ (windows/scripts/native.sh), plus host
-# dylibs for the portable tests. The portable projects (Portable.slnf) build
-# and test on the host; the app itself (WinUI) builds only on Windows, in the
-# mumble-neo-win VM (windows/vm/). windows/scripts/toolchain.sh says what is
-# missing on the host. WINDOWS_LANE names the VM folder C:\neo\<lane>.
-DOTNET ?= $(shell windows/scripts/toolchain.sh --dotnet 2>/dev/null || echo dotnet)
+# WinUI 3 over dotnet/ (above): the app itself (windows/src/Neo.App,
+# Neo.Platform) builds only on Windows, in the mumble-neo-win VM
+# (windows/vm/), which gets dotnet/ and dotnet/native/win-* with each sync.
+# WINDOWS_LANE names the VM folder C:\neo\<lane>.
 WINDOWS_LANE ?= main
 WINDOWS_RID ?= win-arm64
 
-.PHONY: windows-native windows-test windows windows-dist windows-e2e
-windows-native: ## Native Windows app: libneo.dll and opus.dll (win-arm64, win-x64) and the host dylibs in windows/native/<rid>/
-	windows/scripts/native.sh
-
-windows-test: ## Native Windows app: windows-native for the host, then dotnet test of the portable projects (Portable.slnf) and node --test windows/test/*.test.mjs
-	windows/scripts/native.sh host
-	@# The server Neo.Native.Tests' real-server tests start (no web client embedded).
-	cd server && CGO_ENABLED=0 $(GO) build -trimpath -o ../windows/native/mumble-neo-server ./cmd/mumble-neo
-	DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 "$(DOTNET)" test windows/Portable.slnf
-	@# The VM suite's driver, host-side (no VM): its wait windows.
-	node --test windows/test/*.test.mjs
-
+.PHONY: windows windows-dist windows-e2e
 windows: ## Native Windows app: the DLLs, then sync to the VM and dotnet publish (WINDOWS_RID, default win-arm64) in C:\neo\WINDOWS_LANE
-	windows/scripts/native.sh $(WINDOWS_RID)
+	dotnet/scripts/native.sh $(WINDOWS_RID)
 	windows/vm/sync.sh "$(CURDIR)" "$(WINDOWS_LANE)"
 	windows/vm/ssh.sh 'cd C:\neo\$(WINDOWS_LANE)\windows; dotnet publish src\Neo.App\Neo.App.csproj -c Debug -r $(WINDOWS_RID) -o publish\$(WINDOWS_RID); exit $$LASTEXITCODE'
 
 windows-dist: ## Native Windows app: self-contained release zips (win-arm64, win-x64) built in the VM, copied to windows/dist/
-	windows/scripts/native.sh win-arm64 win-x64
+	dotnet/scripts/native.sh win-arm64 win-x64
 	windows/vm/sync.sh "$(CURDIR)" "$(WINDOWS_LANE)"
 	windows/vm/ssh.sh 'cd C:\neo\$(WINDOWS_LANE)\windows; powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1 -Version "$(VERSION)"; exit $$LASTEXITCODE'
 	mkdir -p windows/dist
@@ -380,7 +392,7 @@ windows-e2e: ## Native Windows app: the end-to-end suite, app in the Windows VM 
 	fi
 
 windows-e2e-locked: # (windows-e2e, under the VM lock)
-	windows/scripts/native.sh $(WINDOWS_RID)
+	dotnet/scripts/native.sh $(WINDOWS_RID)
 	@[ -x server/bin/mumble-neo ] || $(MAKE) --no-print-directory server
 	windows/vm/sync.sh "$(CURDIR)" "$(WINDOWS_E2E_LANE)" $(WINDOWS_SYNC_FLAGS)
 	windows/vm/ssh.sh 'cd C:\neo\$(WINDOWS_E2E_LANE)\windows; $$env:MSBUILDDISABLENODEREUSE=1; $$env:DOTNET_CLI_USE_MSBUILD_SERVER=0; dotnet publish src\Neo.App\Neo.App.csproj -c Debug -r $(WINDOWS_RID) -o publish\$(WINDOWS_RID) -nodeReuse:false -p:UseSharedCompilation=false -clp:ErrorsOnly -v:q; exit $$LASTEXITCODE'
@@ -441,7 +453,7 @@ publish: ## Build PLATFORMS (amd64+arm64) with buildx and push IMAGE:<each of TA
 
 clean: ## Remove build output (keeps server/data)
 	@. scripts/lib/safe-rm.sh && for d in server/bin web/dist desktop/out desktop/dist \
-		android/app/build android/build android/dist windows/native windows/dist; do \
+		android/app/build android/build android/dist dotnet/native windows/native windows/dist; do \
 		echo "safe_rm_dir $$d"; safe_rm_dir "$(CURDIR)/$$d" "$(CURDIR)" || exit 1; \
 	done
 	find server/web/dist -mindepth 1 ! -name .gitkeep -delete

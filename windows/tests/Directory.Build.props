@@ -1,5 +1,5 @@
 <Project>
-  <!-- Every test project: windows/Directory.Build.props, plus xUnit. -->
+  <!-- Every test project here: windows/Directory.Build.props (which imports dotnet's), plus xUnit. -->
   <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))" />
 
   <PropertyGroup>
