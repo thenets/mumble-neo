@@ -222,7 +222,7 @@ public sealed class TofuBody : DialogBody
     {
         var box = new Border
         {
-            Child = Ui.Mono(InfoFormat.Grouped(fp), 13),
+            Child = Ui.Mono(fp.Contains(':') ? fp : InfoFormat.Grouped(fp), 13),
             Padding = new Thickness(10),
             CornerRadius = new CornerRadius(8),
             Background = Brand.Subtle,

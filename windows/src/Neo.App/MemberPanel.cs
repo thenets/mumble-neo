@@ -173,7 +173,7 @@ public sealed class MemberPanel : View
         {
             var session = user.Session;
             // Keeps itself in step with the stored volume, so a drag is not cut by a refresh.
-            p.Children.Add(new LocalVolumeControls(Model, session, compact: false, sliderWidth: 150).Root);
+            p.Children.Add(new LocalVolumeControls(Model, session, compact: false, sliderWidth: 120).Root);
             p.Children.Add(Ui.HStack(8,
                 Small(Ui.Button("Message", () => Model.ChatTarget = ChatTarget.User(session))),
                 Small(Ui.Button("Info", () => Model.OpenDialog(new DialogRoute.UserInfo(session))))));

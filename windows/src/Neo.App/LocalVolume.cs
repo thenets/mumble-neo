@@ -96,7 +96,8 @@ public sealed class LocalVolumePopovers(AppModel model, LocalVolumeAnchor.PlaceK
     public void Sync(Func<uint, FrameworkElement?> row)
     {
         var want = model.LocalVolumePopover is { } a && a.Place == place ? a.Session : (uint?)null;
-        if (want == _session && (_open?.IsOpen ?? want is null)) return;
+        // Already showing (or about to) for the same person: nothing to do.
+        if (want == _session && (_open is not null || want is null)) return;
         _open?.Hide();
         _open = null;
         _session = want;

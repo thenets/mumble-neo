@@ -20,6 +20,7 @@ public sealed class UserInfoBody : LiveDialogBody
     private readonly LineChart _loss = new("Loss", "%");
     private readonly LineChart _bandwidth = new("Bandwidth", "kbit/s");
     private readonly StackPanel _charts;
+    private Border? _chartsCard;
 
     protected override IReadOnlySet<string>? Watches { get; } = new HashSet<string> { nameof(AppModel.State), nameof(AppModel.Talking) };
 
@@ -76,8 +77,7 @@ public sealed class UserInfoBody : LiveDialogBody
         {
             _body.Children.Add(Ui.Header("Last two minutes"));
             UpdateCharts();
-            if (_charts.Parent is Border old) old.Child = null;
-            _body.Children.Add(Ui.Card(_charts, 12));
+            _body.Children.Add(_chartsCard ??= Ui.Card(_charts, 12));
             _body.Children.Add(Ui.Header("Identity"));
             _body.Children.Add(Ui.Group(InfoRows.For(UserInfoModel.IdentityRows(s, user), Model)));
             _body.Children.Add(Ui.Header("Connection"));
