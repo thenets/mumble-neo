@@ -361,6 +361,7 @@ public static class Ui
     public static void ShowAt(FlyoutBase f, FrameworkElement at)
     {
         if (at.XamlRoot is null) return;
-        f.ShowAt(at, new FlyoutShowOptions { Placement = FlyoutPlacementMode.Right });
+        // Transient: the flyout does not take focus (a Standard one closes at once when the window is not in front).
+        f.ShowAt(at, new FlyoutShowOptions { Placement = FlyoutPlacementMode.Right, ShowMode = FlyoutShowMode.Transient });
     }
 }
