@@ -1023,12 +1023,13 @@ export async function stepRelay(ctx) {
  * Windows: open a row's context menu ("menu user|channel <name>"), screenshot
  * it, close it: { label: enabled } as drawn (labels with _ for spaces), or null.
  */
-async function menuOf(app, kind, target, shot) {
+async function menuOf(h, app, kind, target, shot) {
   app.send(`menu ${kind} ${target}`)
   const m = await app.next('menu', (e) => e.kind === kind, 10000)
   if (!m) return null
   await sleep(400)
-  await app.screenshot(shot)
+  const file = await app.screenshot(shot)
+  h.check(`screenshot of ${app.label}'s ${kind} menu on ${target}, open`, !!file && m.open === '1', `${file ?? 'no shot'}, open=${m.open}`)
   app.send('menu off')
   await app.next('menu', (e) => e.kind === 'off', 5000)
   return Object.fromEntries(m.items.split(',').filter(Boolean).map((p) => [p.slice(0, p.lastIndexOf(':')), p.endsWith(':1')]))
@@ -1078,11 +1079,11 @@ export async function stepIdentity(ctx) {
   // user who is not an admin, and the identity dialog's own link code.
   const win = ctx.prefix === 'windows'
   if (win) {
-    const um = await menuOf(idApp, 'user', watcher.name, 'lane34-menu-user-normal')
+    const um = await menuOf(h, idApp, 'user', watcher.name, 'lane34-menu-user-normal')
     h.check(`a normal user's menu on ${watcher.name}: Kick, Ban, Mute and Register disabled; direct message and Information enabled`,
       um?.['Kick…'] === false && um?.['Ban…'] === false && um?.['Mute'] === false && um?.['Register'] === false &&
       um?.['Send_direct_message'] === true && um?.['Information…'] === true, JSON.stringify(um))
-    const rm = await menuOf(idApp, 'channel', 'Root', 'lane34-menu-root-normal')
+    const rm = await menuOf(h, idApp, 'channel', 'Root', 'lane34-menu-root-normal')
     h.check('a normal user\'s Root menu: Server info only, no Registered users or Ban list',
       rm?.['Server_info…'] === true && !('Registered_users…' in (rm ?? {})) && !('Ban_list…' in (rm ?? {})) && rm?.['Edit_channel…'] === false,
       JSON.stringify(rm))
@@ -1135,10 +1136,10 @@ export async function stepIdentity(ctx) {
 
     if (win) {
       // The admin's menus, against the normal user's above.
-      const um = await menuOf(adminApp, 'user', watcher.name, 'lane34-menu-user-admin')
+      const um = await menuOf(h, adminApp, 'user', watcher.name, 'lane34-menu-user-admin')
       h.check(`the admin's menu on ${watcher.name}: Kick, Ban, Mute enabled`,
         um?.['Kick…'] === true && um?.['Ban…'] === true && um?.['Mute'] === true, JSON.stringify(um))
-      const rm = await menuOf(adminApp, 'channel', 'Root', 'lane34-menu-root-admin')
+      const rm = await menuOf(h, adminApp, 'channel', 'Root', 'lane34-menu-root-admin')
       h.check("the admin's Root menu: Registered users and Ban list, Edit channel enabled",
         rm?.['Registered_users…'] === true && rm?.['Ban_list…'] === true && rm?.['Edit_channel…'] === true, JSON.stringify(rm))
 

@@ -18,7 +18,7 @@
 //                                  root's Register and Ban bits (PermissionQuery),
 //                                  and whether UserListGet (needs Register) works
 //   neotest dialog kind=<kind> window=<HWND|->   a dialog opened (in the main window)
-//   neotest menu kind=user|channel|off target=<name> items=<label>:<0|1>,…
+//   neotest menu kind=user|channel|off target=<name> open=0|1 items=<label>:<0|1>,…
 //                                  a context menu opened on that row, as drawn
 //                                  (labels with _ for spaces; 1 = enabled)
 //   neotest pressed text=<label>     a button was pressed ("press")
@@ -314,13 +314,23 @@ public sealed partial class TestMode
                 return;
             }
             var flyout = row.ContextFlyout;
-            // Drawn inside the main window, so PrintWindow ("shot") captures it.
+            // Drawn inside the main window, so PrintWindow ("shot") captures
+            // it, without the open animation, and in front: a light-dismiss
+            // popup closes when its window is not the active one.
             flyout.ShouldConstrainToRootBounds = true;
-            flyout.ShowAt(row, new FlyoutShowOptions { Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft, Position = new Windows.Foundation.Point(24, 12) });
+            flyout.AreOpenCloseAnimationsEnabled = false;
+            global::Neo.App.App.Current.Main?.Activate();
+            flyout.ShowAt(row, new FlyoutShowOptions
+            {
+                Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft,
+                Position = new Windows.Foundation.Point(24, 12),
+                ShowMode = FlyoutShowMode.Standard,
+            });
             _openMenu = flyout;
             // The items are filled as it opens (MenuBuilder.Dynamic); read them once it is up.
             AppServices.After(300, () =>
-                Say("menu", ("kind", kind), ("target", name), ("items", flyout is MenuFlyout mf ? MenuSummary(mf.Items) : "-")));
+                Say("menu", ("kind", kind), ("target", name), ("open", flyout.IsOpen ? "1" : "0"),
+                    ("items", flyout is MenuFlyout mf ? MenuSummary(mf.Items) : "-")));
         });
     }
 
