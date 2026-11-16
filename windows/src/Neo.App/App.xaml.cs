@@ -23,7 +23,9 @@ public partial class App : Application
         var theme = _launch.Appearance ?? StoredTheme();
         if (theme == ElementTheme.Dark) RequestedTheme = ApplicationTheme.Dark;
         else if (theme == ElementTheme.Light) RequestedTheme = ApplicationTheme.Light;
-        UnhandledException += (_, e) => Console.Error.WriteLine($"mumble-neo: unhandled {e.Exception}");
+        UnhandledException += (_, e) => Log.Error("unhandled", e.Exception);
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Error("unhandled (domain)", e.ExceptionObject as Exception);
+        TaskScheduler.UnobservedTaskException += (_, e) => Log.Error("unobserved task", e.Exception);
     }
 
     public static new App Current => (App)Application.Current;

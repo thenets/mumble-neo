@@ -56,7 +56,15 @@ public abstract class View : IDisposable
             if (_disposed) return;
             var changed = _dirty.ToHashSet();
             _dirty.Clear();
-            Refresh(changed);
+            try
+            {
+                Refresh(changed);
+            }
+            catch (Exception e)
+            {
+                // A view that cannot draw this state stays as it was; the app goes on.
+                Log.Error($"{GetType().Name}.Refresh", e);
+            }
         });
     }
 

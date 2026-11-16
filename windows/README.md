@@ -53,6 +53,34 @@ never unloaded (a Go runtime cannot be). `opus.dll` is libopus 1.5.2 from
 non-variadic `opus_*_ctl` wrappers, since C# cannot call variadic functions
 portably.
 
+## The app (src/Neo.App)
+
+WinUI 3, with every window built in C# over `AppModel` (no x:Bind): views
+derive from `View`, which refreshes once per dispatcher turn after the model
+properties it watches change. `App.xaml` holds only resources (the brand
+accent in place of `SystemAccentColor`, the channel tree's node template).
+The pure parts (menus, transcript layout, composer keys and history, the key
+recorder's outcomes, the join code) live in `src/Neo.App/Logic` and are
+tested on the host by `tests/Neo.App.Tests`, which compiles them from source.
+
+| | |
+|---|---|
+| `MainWindow`, `TitleBar` | Mica, custom title bar: Server and Whisper menus, Members, Settings |
+| `JoinView` | join form, recent servers, admin token or link code |
+| `ChannelSidebar`, `ChatView` (+ `Transcript`, `Composer`), `MemberPanel`, `VoiceDock` | the workspace |
+| `Dialogs/` | ContentDialogs for each `DialogRoute`, and the TOFU question |
+| `Settings/` | the Settings window: ten panes, `KeyRecorder` |
+| `LineChart` | the user info charts |
+
+Launch options (environment, as on the Mac's `LaunchOptions.swift`):
+`NEO_FAKE=<scenario>` (join, default, quiet, reconnecting, classic,
+name-taken, tofu), `NEO_DIALOG=<kind>`, `NEO_APPEARANCE=light|dark`,
+`NEO_SETTINGS=<pane>`, `NEO_FRAME=x,y,w,h` / `NEO_SIZE=w,h`,
+`NEO_EPHEMERAL=1` (implied by `NEO_FAKE`), `NEO_DATA_DIR` (default
+`%LOCALAPPDATA%\Mumble Neo`), `NEO_AUTO_JOIN=1`, and the voice demo switches
+`NEO_DEMO_VOICE`, `NEO_DEMO_WHISPER`, `NEO_VOLUME_POPOVER`. Until lane G
+wires LiveEngine, the app always runs on FakeEngine.
+
 ## The live session
 
 `Neo.Core.LiveEngine` is the real `IEngine` (a port of NeoKit's
