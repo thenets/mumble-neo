@@ -9,9 +9,15 @@ public static class Log
 {
     public static string PathName { get; } = Path.Combine(Path.GetTempPath(), "mumble-neo.log");
 
+    public static void Info(string text) => Write($"{DateTime.Now:O} mumble-neo: {text}");
+
     public static void Error(string where, Exception? e)
     {
-        var line = $"{DateTime.Now:O} mumble-neo: {where}: {e}";
+        Write($"{DateTime.Now:O} mumble-neo: {where}: {e}");
+    }
+
+    private static void Write(string line)
+    {
         Console.Error.WriteLine(line);
         try
         {

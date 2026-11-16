@@ -101,7 +101,12 @@ public sealed class LocalVolumePopovers(AppModel model, LocalVolumeAnchor.PlaceK
         _open?.Hide();
         _open = null;
         _session = want;
-        if (want is not { } s || row(s) is not { } at) return;
+        if (want is not { } s) return;
+        if (row(s) is not { } at)
+        {
+            Log.Info($"volume popover ({place}): no row for session {s}");
+            return;
+        }
         var f = new Flyout
         {
             Content = new LocalVolumeControls(model, s, compact: true).Root,
@@ -109,6 +114,7 @@ public sealed class LocalVolumePopovers(AppModel model, LocalVolumeAnchor.PlaceK
         };
         f.Closed += (_, _) =>
         {
+            Log.Info($"volume popover ({place}) closed");
             if (!ReferenceEquals(_open, f)) return;
             _open = null;
             _session = null;
@@ -118,7 +124,9 @@ public sealed class LocalVolumePopovers(AppModel model, LocalVolumeAnchor.PlaceK
         // After layout, so the row is in the tree.
         AppServices.After(50, () =>
         {
-            if (ReferenceEquals(_open, f)) Ui.ShowAt(f, at);
+            if (!ReferenceEquals(_open, f)) return;
+            if (at.XamlRoot is null) Log.Info($"volume popover ({place}): the row is not in the tree");
+            Ui.ShowAt(f, at);
         });
     }
 }
