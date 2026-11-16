@@ -423,12 +423,6 @@ public sealed partial class TestMode
 
     private delegate bool EnumWindowsProc(nint hwnd, nint lParam);
 
-    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
-    private struct WinRect
-    {
-        public int Left, Top, Right, Bottom;
-    }
-
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
     private static extern bool EnumWindows(EnumWindowsProc proc, nint lParam);
@@ -436,8 +430,4 @@ public sealed partial class TestMode
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(nint hwnd, out uint pid);
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
-    private static extern bool GetWindowRect(nint hwnd, out WinRect rect);
 }
