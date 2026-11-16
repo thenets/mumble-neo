@@ -1,6 +1,6 @@
 // A port of macos/Tests/NeoKitTests/IdentityInfoTests.swift: identity,
 // encryption details, server and user info. Its "Admin token" suite tests
-// LiveEngine.coreOptions and moves with the LiveEngine port (integration lane).
+// LiveEngine.coreOptions and is AdminTokenTests in LiveEngineTests.cs.
 
 using Google.Protobuf;
 using Neo.Core;
