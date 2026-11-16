@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Linux services: PulseAudio backend and the WebRTC APM shim (Audio/),
+       Secret Service, identity key, GdkPixbuf codec, GlobalShortcuts portal,
+       StatusNotifierItem tray, LauncherEntry badge (Desktop/). Runs on Linux
+       only; it compiles anywhere (P/Invoke and D-Bus). -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <RootNamespace>Neo.Platform.Linux</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../../dotnet/src/Neo.Core/Neo.Core.csproj" />
+    <ProjectReference Include="../../../dotnet/src/Neo.Audio/Neo.Audio.csproj" />
+    <ProjectReference Include="../../../dotnet/src/Neo.Shell/Neo.Shell.csproj" />
+    <PackageReference Include="Tmds.DBus.Protocol" />
+  </ItemGroup>
+</Project>

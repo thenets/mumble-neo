@@ -1,0 +1,15 @@
+<Project>
+  <!-- Central package management under linux/: the shared versions of
+       dotnet/Directory.Packages.props, plus the Linux app's own. -->
+  <Import Project="../dotnet/Directory.Packages.props" />
+  <ItemGroup>
+    <!-- Neo.Linux.App: GTK 4 + libadwaita. No Gir.Core release targets
+         libadwaita 1.7 (GNOME 48); 0.8.1 binds 1.9 but resolves natives
+         lazily, so it works as long as nothing calls an Adw 1.8+ API
+         (Adw.ShortcutsDialog, Adw.WrapBox, Adw.Sidebar, ...). -->
+    <PackageVersion Include="GirCore.Gtk-4.0" Version="0.8.1" />
+    <PackageVersion Include="GirCore.Adw-1" Version="0.8.1" />
+    <!-- Neo.Platform.Linux: D-Bus (portals, StatusNotifierItem, LauncherEntry). -->
+    <PackageVersion Include="Tmds.DBus.Protocol" Version="0.95.2" />
+  </ItemGroup>
+</Project>

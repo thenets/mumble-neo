@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The GTK 4 + libadwaita shell (MumbleNeo). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <RootNamespace>Neo.Linux.App</RootNamespace>
+    <AssemblyName>MumbleNeo</AssemblyName>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../../dotnet/src/Neo.Core/Neo.Core.csproj" />
+    <ProjectReference Include="../../../dotnet/src/Neo.Audio/Neo.Audio.csproj" />
+    <ProjectReference Include="../../../dotnet/src/Neo.Live/Neo.Live.csproj" />
+    <ProjectReference Include="../../../dotnet/src/Neo.Shell/Neo.Shell.csproj" />
+    <ProjectReference Include="../Neo.Platform.Linux/Neo.Platform.Linux.csproj" />
+    <PackageReference Include="GirCore.Gtk-4.0" />
+    <PackageReference Include="GirCore.Adw-1" />
+    <Using Include="Neo.Shell" />
+  </ItemGroup>
+</Project>

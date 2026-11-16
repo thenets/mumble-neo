@@ -1,0 +1,5 @@
+<Project>
+  <!-- Every project under linux/: the shared settings of dotnet/ (where the
+       portable projects live; NeoNativeDir is dotnet/native/). -->
+  <Import Project="../dotnet/Directory.Build.props" />
+</Project>

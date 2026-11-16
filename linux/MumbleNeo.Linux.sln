@@ -1,0 +1,86 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Neo.Audio", "..\dotnet\src\Neo.Audio\Neo.Audio.csproj", "{DBE2C102-A90C-4CEE-B1BC-53D4A3E8F01B}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Neo.Core", "..\dotnet\src\Neo.Core\Neo.Core.csproj", "{2C5AF479-19D5-4DB0-99FE-1E030AFE3C40}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Neo.Live", "..\dotnet\src\Neo.Live\Neo.Live.csproj", "{3C8F8F61-A2A7-4C1A-BFD1-5908F061E3B0}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Neo.Native", "..\dotnet\src\Neo.Native\Neo.Native.csproj", "{3A313819-0988-4834-AB0B-789EBAA179D8}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Neo.Proto", "..\dotnet\src\Neo.Proto\Neo.Proto.csproj", "{15952486-DC3B-4B96-9081-F6E9930CDAD9}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Neo.Shell", "..\dotnet\src\Neo.Shell\Neo.Shell.csproj", "{1DFAA2AD-2D14-44DA-AE0B-6479B26E1764}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{CC5C9CDE-65C7-4570-95A6-E0DE4A2D8F8A}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Neo.Linux.App", "src\Neo.Linux.App\Neo.Linux.App.csproj", "{92F9C5D7-F240-47DE-804C-6ABD18FA38D3}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Neo.Platform.Linux", "src\Neo.Platform.Linux\Neo.Platform.Linux.csproj", "{3B25F7C6-E92C-4F1B-9DEB-90C14CB285C3}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{0DED9671-62A6-4893-9452-219437F3A6A5}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Neo.Linux.App.Tests", "tests\Neo.Linux.App.Tests\Neo.Linux.App.Tests.csproj", "{B17FCA84-F394-4A1D-9E34-47AF6491566A}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Neo.Platform.Linux.Tests", "tests\Neo.Platform.Linux.Tests\Neo.Platform.Linux.Tests.csproj", "{F65BF92A-8538-443C-BDDA-818562658325}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{DBE2C102-A90C-4CEE-B1BC-53D4A3E8F01B}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{DBE2C102-A90C-4CEE-B1BC-53D4A3E8F01B}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{DBE2C102-A90C-4CEE-B1BC-53D4A3E8F01B}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{DBE2C102-A90C-4CEE-B1BC-53D4A3E8F01B}.Release|Any CPU.Build.0 = Release|Any CPU
+		{2C5AF479-19D5-4DB0-99FE-1E030AFE3C40}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{2C5AF479-19D5-4DB0-99FE-1E030AFE3C40}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{2C5AF479-19D5-4DB0-99FE-1E030AFE3C40}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{2C5AF479-19D5-4DB0-99FE-1E030AFE3C40}.Release|Any CPU.Build.0 = Release|Any CPU
+		{3C8F8F61-A2A7-4C1A-BFD1-5908F061E3B0}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{3C8F8F61-A2A7-4C1A-BFD1-5908F061E3B0}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{3C8F8F61-A2A7-4C1A-BFD1-5908F061E3B0}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{3C8F8F61-A2A7-4C1A-BFD1-5908F061E3B0}.Release|Any CPU.Build.0 = Release|Any CPU
+		{3A313819-0988-4834-AB0B-789EBAA179D8}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{3A313819-0988-4834-AB0B-789EBAA179D8}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{3A313819-0988-4834-AB0B-789EBAA179D8}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{3A313819-0988-4834-AB0B-789EBAA179D8}.Release|Any CPU.Build.0 = Release|Any CPU
+		{15952486-DC3B-4B96-9081-F6E9930CDAD9}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{15952486-DC3B-4B96-9081-F6E9930CDAD9}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{15952486-DC3B-4B96-9081-F6E9930CDAD9}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{15952486-DC3B-4B96-9081-F6E9930CDAD9}.Release|Any CPU.Build.0 = Release|Any CPU
+		{1DFAA2AD-2D14-44DA-AE0B-6479B26E1764}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{1DFAA2AD-2D14-44DA-AE0B-6479B26E1764}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{1DFAA2AD-2D14-44DA-AE0B-6479B26E1764}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{1DFAA2AD-2D14-44DA-AE0B-6479B26E1764}.Release|Any CPU.Build.0 = Release|Any CPU
+		{92F9C5D7-F240-47DE-804C-6ABD18FA38D3}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{92F9C5D7-F240-47DE-804C-6ABD18FA38D3}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{92F9C5D7-F240-47DE-804C-6ABD18FA38D3}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{92F9C5D7-F240-47DE-804C-6ABD18FA38D3}.Release|Any CPU.Build.0 = Release|Any CPU
+		{3B25F7C6-E92C-4F1B-9DEB-90C14CB285C3}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{3B25F7C6-E92C-4F1B-9DEB-90C14CB285C3}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{3B25F7C6-E92C-4F1B-9DEB-90C14CB285C3}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{3B25F7C6-E92C-4F1B-9DEB-90C14CB285C3}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B17FCA84-F394-4A1D-9E34-47AF6491566A}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B17FCA84-F394-4A1D-9E34-47AF6491566A}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B17FCA84-F394-4A1D-9E34-47AF6491566A}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B17FCA84-F394-4A1D-9E34-47AF6491566A}.Release|Any CPU.Build.0 = Release|Any CPU
+		{F65BF92A-8538-443C-BDDA-818562658325}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{F65BF92A-8538-443C-BDDA-818562658325}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{F65BF92A-8538-443C-BDDA-818562658325}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{F65BF92A-8538-443C-BDDA-818562658325}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{92F9C5D7-F240-47DE-804C-6ABD18FA38D3} = {CC5C9CDE-65C7-4570-95A6-E0DE4A2D8F8A}
+		{3B25F7C6-E92C-4F1B-9DEB-90C14CB285C3} = {CC5C9CDE-65C7-4570-95A6-E0DE4A2D8F8A}
+		{B17FCA84-F394-4A1D-9E34-47AF6491566A} = {0DED9671-62A6-4893-9452-219437F3A6A5}
+		{F65BF92A-8538-443C-BDDA-818562658325} = {0DED9671-62A6-4893-9452-219437F3A6A5}
+	EndGlobalSection
+EndGlobal
