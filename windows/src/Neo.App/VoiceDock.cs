@@ -50,10 +50,14 @@ public sealed class VoiceDock : View
         deafMenu.Opening += (_, _) =>
         {
             deafMenu.Items.Clear();
+            _app.Devices.Refresh();
             DeviceItems(deafMenu.Items, "Output", _app.Devices.Outputs, Model.Settings.Settings.OutputDeviceId,
                 id => Model.Settings.Update(s => s with { OutputDeviceId = id }));
         };
         _deafen.Flyout = deafMenu;
+        // The push-to-talk badge lights while the key is held.
+        _app.Keys.Keys.PropertyChanged += OnKeys;
+        Current = this;
 
         _ptt = new Border
         {
@@ -101,9 +105,38 @@ public sealed class VoiceDock : View
 
     public override FrameworkElement Root => _root;
 
+    /// <summary>The dock on screen now (test mode opens its menus for screenshots).</summary>
+    public static VoiceDock? Current { get; private set; }
+
+    /// <summary>Open the microphone (mute) or output (deafen) menu, as the split button's arrow does.</summary>
+    public void OpenMenu(bool input)
+    {
+        var b = input ? _mute : _deafen;
+        b.Flyout.ShowAt(b, new FlyoutShowOptions { Placement = FlyoutPlacementMode.TopEdgeAlignedLeft });
+    }
+
+    public void CloseMenus()
+    {
+        _mute.Flyout.Hide();
+        _deafen.Flyout.Hide();
+    }
+
+    private void OnKeys(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(TransmitKeys.PttDown)) Refresh(new HashSet<string>());
+    }
+
+    public override void Dispose()
+    {
+        _app.Keys.Keys.PropertyChanged -= OnKeys;
+        if (Current == this) Current = null;
+        base.Dispose();
+    }
+
     private void FillMuteMenu(MenuFlyout f)
     {
         f.Items.Clear();
+        _app.Devices.Refresh();
         var st = Model.Settings.Settings;
         DeviceItems(f.Items, "Microphone", _app.Devices.Inputs, st.InputDeviceId, id => Model.Settings.Update(s => s with { InputDeviceId = id }));
         f.Items.Add(new MenuFlyoutSeparator());
@@ -142,12 +175,15 @@ public sealed class VoiceDock : View
         _deafIcon.Foreground = deaf ? Brand.DangerBrush : Brand.Primary;
         _deafen.Tip(deaf ? "Undeafen (D)" : "Deafen (D)");
 
-        // The push-to-talk badge, while a push-to-talk mode is on.
-        // TODO(Phase 3, voice controls): light it while the key is held (TransmitKeys.PttDown).
+        // The push-to-talk badge, while a push-to-talk mode is on: lit while the key is held.
+        var down = _app.Keys.Keys.PttDown;
         _ptt.Visibility = st.MicMode == MicMode.Vad ? Visibility.Collapsed : Visibility.Visible;
         _pttText.Text = KeyCodes.Label(st.PttKey);
-        _ptt.Background = Brand.Subtle;
+        _pttIcon.Glyph = down ? Glyph.Mic : Glyph.Hand;
+        _ptt.Background = down ? Brand.Brush(Brand.Speaking, 0.25) : Brand.Subtle;
         _ptt.Tip($"{MicModes.Label(st.MicMode)}: {MicModes.Hint(st.MicMode)}");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_ptt,
+            $"{MicModes.Label(st.MicMode)}, {(down ? "talking" : MicModes.ShortHint(st.MicMode, st.PttKey, st.GlobalPttKey))}");
 
         _syncing = true;
         _auto.IsChecked = st.AudioAuto;

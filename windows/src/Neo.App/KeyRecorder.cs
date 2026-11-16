@@ -2,17 +2,15 @@
 // KeyCaptureField): a KeyboardEvent.code (Code: the in-window keys, modifier
 // keys included), an Electron accelerator (Accelerator: the global key,
 // modifiers plus a key), or a voice target's key (Binding: Delete clears,
-// modifier keys alone are not a binding). Esc cancels.
-// TODO(Phase 3, voice controls): set TransmitKeys.Recording while listening,
-// so the hot keys are off and one of them can be recorded.
+// modifier keys alone are not a binding). Esc cancels. While it listens,
+// TransmitKeys.Recording is on: no key acts and the global keys are not
+// watched, so one of them can be recorded.
 
-using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Neo.Core;
 using Windows.System;
-using Windows.UI.Core;
 
 namespace Neo.App;
 
@@ -46,6 +44,8 @@ public sealed partial class KeyRecorder
         _button.PreviewKeyDown += OnKeyDown;
         _button.PreviewKeyUp += OnKeyUp;
         _button.LostFocus += (_, _) => Stop();
+        // A pane rebuilt or a window closed while listening must not leave the keys off.
+        _button.Unloaded += (_, _) => Stop();
         var row = Ui.HStack(6, _button, _clear);
         Root = Ui.VStack(4, row);
         if (showHint) Root.Children.Add(_hint);
@@ -82,6 +82,7 @@ public sealed partial class KeyRecorder
     {
         _listening = true;
         _pendingModifier = null;
+        SetRecording(true);
         Update();
     }
 
@@ -89,7 +90,14 @@ public sealed partial class KeyRecorder
     {
         if (!_listening) return;
         _listening = false;
+        SetRecording(false);
         Update();
+    }
+
+    /// <summary>The app's TransmitKeys.Recording (absent before the app's services exist).</summary>
+    private static void SetRecording(bool on)
+    {
+        if (Application.Current is App { HasServices: true } app) app.Services.Keys.Keys.Recording = on;
     }
 
     private void Set(string v)
@@ -100,17 +108,7 @@ public sealed partial class KeyRecorder
         Changed?.Invoke(v);
     }
 
-    private static bool Down(VirtualKey k) => InputKeyboardSource.GetKeyStateForCurrentThread(k).HasFlag(CoreVirtualKeyStates.Down);
-
-    private static KeyModifiers Modifiers()
-    {
-        var m = KeyModifiers.None;
-        if (Down(VirtualKey.Shift)) m |= KeyModifiers.Shift;
-        if (Down(VirtualKey.Control)) m |= KeyModifiers.Control;
-        if (Down(VirtualKey.Menu)) m |= KeyModifiers.Alt;
-        if (Down(VirtualKey.LeftWindows) || Down(VirtualKey.RightWindows)) m |= KeyModifiers.Win;
-        return m;
-    }
+    private static KeyModifiers Modifiers() => WindowKeys.Modifiers();
 
     /// <summary>The code of a WinUI key event, telling left from right where the VK does not.</summary>
     public static string? CodeOf(KeyRoutedEventArgs e)

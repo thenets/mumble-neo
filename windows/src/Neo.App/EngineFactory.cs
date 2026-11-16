@@ -71,11 +71,42 @@ public static class EngineFactory
     }
 }
 
-/// <summary>The live audio stack's devices (WASAPI endpoints, or the virtual device in test mode).</summary>
-public sealed class LiveAudioDevices(Neo.Live.AudioBridge audio) : IAudioDevices
+/// <summary>
+/// The live audio stack's devices (WASAPI endpoints, or the virtual device in
+/// test mode). While the audio runs, the controller watches the endpoints
+/// (IAudioBackend.Observe) and keeps its lists current; before a join the
+/// lists are taken again when a menu or a pane asks (Refresh).
+/// </summary>
+public sealed class LiveAudioDevices : IAudioDevices
 {
-    public IReadOnlyList<AudioDevice> Inputs => audio.Inputs.Select(d => new AudioDevice(d.Id, d.Name)).ToList();
-    public IReadOnlyList<AudioDevice> Outputs => audio.Outputs.Select(d => new AudioDevice(d.Id, d.Name)).ToList();
+    private readonly Neo.Live.AudioBridge _audio;
+
+    public LiveAudioDevices(Neo.Live.AudioBridge audio)
+    {
+        _audio = audio;
+        audio.Controller.DevicesListChanged += () => Changed?.Invoke();
+    }
+
+    public IReadOnlyList<AudioDevice> Inputs => _audio.Inputs.Select(d => new AudioDevice(d.Id, d.Name)).ToList();
+    public IReadOnlyList<AudioDevice> Outputs => _audio.Outputs.Select(d => new AudioDevice(d.Id, d.Name)).ToList();
+
+    public event Action? Changed;
+
+    public void Refresh()
+    {
+        if (_audio.Controller.Running) return; // watched: current already
+        var before = (Inputs, Outputs);
+        try
+        {
+            _audio.Controller.RefreshDevices();
+        }
+        catch (Exception e)
+        {
+            Log.Error("audio devices", e);
+            return;
+        }
+        if (!before.Inputs.SequenceEqual(Inputs) || !before.Outputs.SequenceEqual(Outputs)) Changed?.Invoke();
+    }
 }
 
 /// <summary>

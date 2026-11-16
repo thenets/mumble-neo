@@ -30,6 +30,16 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.WindowsAppSDK" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" />
+    <PackageReference Include="H.NotifyIcon.WinUI" />
+  </ItemGroup>
+
+  <!-- The tray icons: the desktop app's (desktop/scripts/icons.mjs), in Assets\ next to the exe. -->
+  <ItemGroup>
+    <None Include="../../../desktop/build/app-icons/tray-*.png"
+          Link="Assets/%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="PreserveNewest"
+          Visible="false" />
   </ItemGroup>
 
   <ItemGroup>

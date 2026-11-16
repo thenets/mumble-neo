@@ -57,6 +57,9 @@ public sealed class MainWindow : Window
                 _root.RequestedTheme = Themes.Element(e.NewValue.Theme);
         };
         Activated += (_, e) => _model.WindowFocused = e.WindowActivationState != WindowActivationState.Deactivated;
+        // M, D, the push-to-talk and voice-target keys (KeyRouter).
+        var keys = new WindowKeys(app.Keys, this, _root);
+        Closed += (_, _) => keys.Dispose();
     }
 
     /// <summary>Size and place the window (NEO_FRAME, NEO_SIZE, else 1100 x 720 centred).</summary>

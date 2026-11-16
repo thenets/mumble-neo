@@ -91,13 +91,28 @@ public sealed class SettingsWindow : Window
         _root.ActualThemeChanged += (_, _) => Show(_pane);
         _model.Settings.Changed += OnSettings;
         _model.PropertyChanged += OnModel;
+        _app.Devices.Changed += OnDevices;
+        _app.Keys.PlanChanged += OnPlan;
         Closed += (_, _) =>
         {
+            // Closing the window ends the loopback test, as leaving its pane does.
+            if (_pane == SettingsPane.Diagnostics) _app.Keys.Keys.SetLoopback(false);
             _view?.Dispose();
             _model.Settings.Changed -= OnSettings;
             _model.PropertyChanged -= OnModel;
+            _app.Devices.Changed -= OnDevices;
+            _app.Keys.PlanChanged -= OnPlan;
         };
     }
+
+    /// <summary>Devices came or went: the panes with device pickers or the engine report are drawn again.</summary>
+    private void OnDevices()
+    {
+        if (_pane is SettingsPane.Voice or SettingsPane.Playback or SettingsPane.Diagnostics) DispatcherQueue.TryEnqueue(() => Show(_pane));
+    }
+
+    /// <summary>The global keys' plan or errors changed: the Shortcuts pane's notes follow (no rebuild: a recorder may be listening).</summary>
+    private void OnPlan() => _view?.Sync();
 
     private void OnSettings(object? sender, SettingsChangedEventArgs e)
     {
@@ -129,7 +144,7 @@ public sealed class SettingsWindow : Window
     {
         Brand.CurrentTheme = _root.ActualTheme == ElementTheme.Dark ? ElementTheme.Dark : ElementTheme.Light;
         var offset = pane == _pane ? _scroll.VerticalOffset : 0;
-        if (pane != _pane && _pane == SettingsPane.Diagnostics) _model.SetLoopback(false); // leaving the pane ends the test
+        if (pane != _pane && _pane == SettingsPane.Diagnostics) _app.Keys.Keys.SetLoopback(false); // leaving the pane ends the test
         _pane = pane;
         _nav.SelectedItem = _nav.MenuItems.OfType<NavigationViewItem>().First(i => (SettingsPane)i.Tag == pane);
         _view?.Dispose();
