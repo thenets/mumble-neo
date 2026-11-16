@@ -56,7 +56,7 @@ public sealed class MainWindow : Window
             if (e.OldValue.Theme != e.NewValue.Theme && _app.Launch.Appearance is null)
                 _root.RequestedTheme = Themes.Element(e.NewValue.Theme);
         };
-        Activated += (_, e) => _model.WindowFocused = e.WindowActivationState != WindowActivationState.Deactivated;
+        // AppModel.WindowFocused: ChatDesktop (activation, visibility, minimised).
     }
 
     /// <summary>Size and place the window (NEO_FRAME, NEO_SIZE, else 1100 x 720 centred).</summary>
