@@ -322,7 +322,8 @@ a command, `await hears(freqs)` / `heard` on the recording, `await
 screenshot(name)`), and the harness's `join`, `hearPeer` and
 `checkServerSawCiphertext` for the web side. A new app behaviour the suite
 needs is a new command or `neotest` word in `TestMode.swift` (and
-`TestMode.cs`).
+Neo.Shell's `TestModeCore*.cs`, or Windows' `TestMode*.cs` for what only the
+Windows app can do).
 
 ### In the VM
 

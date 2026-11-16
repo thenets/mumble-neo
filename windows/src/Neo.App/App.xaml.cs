@@ -25,7 +25,7 @@ public partial class App : Application
         // The application theme is fixed once a window exists: take the forced
         // one, or the stored choice. A later change in Settings re-themes the
         // windows' content (MainWindow.ApplyTheme).
-        var theme = _launch.Appearance ?? StoredTheme();
+        var theme = Themes.Element(_launch.Appearance) ?? StoredTheme();
         if (theme == ElementTheme.Dark) RequestedTheme = ApplicationTheme.Dark;
         else if (theme == ElementTheme.Light) RequestedTheme = ApplicationTheme.Light;
         UnhandledException += (_, e) => Log.Error("unhandled", e.Exception);
@@ -64,9 +64,19 @@ public partial class App : Application
         }
     }
 
+    /// <summary>Windows' pieces of the shared services: WASAPI, the CNG key, the Credential Manager, WIC.</summary>
+    private static PlatformServices Platform() => new()
+    {
+        AudioBackend = () => new Neo.Platform.Audio.WasapiBackend(Neo.Platform.Audio.WasapiOptions.FromEnvironment()),
+        IdentityKeys = () => new Neo.Platform.Identity.CngIdentityKeySource(),
+        Secrets = () => new Neo.Platform.Secrets.CredentialStore(),
+        ImageCodec = () => new Neo.Platform.Imaging.WicImageCodec(),
+    };
+
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
-        _services = new AppServices(_launch);
+        _services = new AppServices(_launch, Platform());
+        AvatarPictures.Store = _services.Blobs;
         _window = new MainWindow(_services, OpenSettings);
         _window.Closed += (_, _) =>
         {

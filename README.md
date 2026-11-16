@@ -218,7 +218,7 @@ end-to-end suite runs in a Windows 11 ARM64 VM (`mumble-neo-win`, UTM) that
 `windows/vm/` creates unattended.
 
 ```sh
-make windows-test   # portable unit tests on the host (dotnet 9, zig)
+make dotnet-test    # portable unit tests on the host (dotnet 9, zig)
 make windows        # build the app in the VM (windows/vm/)
 ```
 
@@ -274,7 +274,7 @@ signing and releasing.
 | `make desktop-test` | the desktop app (Electron, under xvfb) against a real server: smoke test |
 | `make desktop-tauri-test` | the Tauri desktop app: `cargo test`, then its smoke test against a real server (the gate skips it without Rust) |
 | `make macos-test` | the native macOS app's unit tests (Swift, on the host: no Keychain, no devices); `make macos-e2e` is its end-to-end suite, run only in the `mumble-neo-mac` test VM (`MACOS_GATE=1`) |
-| `make windows-test` | the native Windows app's portable unit tests on the host (.NET 9: Neo.Core, Neo.Audio, Neo.Native and Neo.Live against a real server, Neo.App's logic); `make windows-e2e` is its end-to-end suite, the app in the `mumble-neo-win` VM against a host server and web client (`WINDOWS_GATE=1`) |
+| `make dotnet-test` | the native .NET clients' portable unit tests on the host (.NET 9, `dotnet/`: Neo.Core, Neo.Audio, Neo.Native and Neo.Live against a real server, Neo.Shell; alias `windows-test`); `make windows-e2e` is its end-to-end suite, the app in the `mumble-neo-win` VM against a host server and web client (`WINDOWS_GATE=1`) |
 | `make android-test` | the Android app's JVM unit tests: certificate pins, addresses and deep links, origin checks, the bridge's arguments, the notification and its reconnect grace (needs `make android-sdk`; the gate skips it without the SDK) |
 | `make audio-lab` / `dialogs-lab` | headless checks of the audio lab page (the voice pipeline looped back over a simulated network) and the dialogs lab page |
 

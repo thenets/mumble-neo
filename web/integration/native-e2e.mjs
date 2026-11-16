@@ -5,7 +5,7 @@
  * Chromium web clients (harness.mjs, tap.mjs, e2ee-checks.mjs).
  *
  * The app is driven through its test mode (macos/Sources/NeoApp/TestMode.swift,
- * windows/src/Neo.App/TestMode.cs): it joins by itself (NEO_TEST_JOIN),
+ * dotnet/src/Neo.Shell/TestModeCore.cs and windows/src/Neo.App/TestMode.cs): it joins by itself (NEO_TEST_JOIN),
  * trusts the dev server's self-signed certificate (NEO_TEST_TOFU=accept),
  * plays a 1100 Hz tone as its voice (NEO_TEST_TONE_HZ), records what it
  * hears (NEO_TEST_RECORD, a float WAV), reports "neotest <word> k=v …" lines

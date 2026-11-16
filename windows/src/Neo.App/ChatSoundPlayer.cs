@@ -14,7 +14,7 @@ using Neo.Core;
 
 namespace Neo.App;
 
-public sealed class ChatSoundPlayer
+public sealed class ChatSoundPlayer : ICuePlayer
 {
     private readonly Dictionary<ChatSound, byte[]> _wavs = [];
 

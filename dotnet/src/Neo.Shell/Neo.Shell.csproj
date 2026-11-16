@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- What both native clients' shells share, with no UI: the app logic
+       (Logic/: menus, transcript layout, composer, key router and recorder,
+       tray model, test mode protocol), the launch options, the services
+       (AppServices, EngineFactory) with the OS pieces injected
+       (PlatformServices), test mode's channel and its AppModel-only commands
+       (TestModeIO, TestModeCore), and the seams a platform implements
+       (ICuePlayer, IBadge). Portable: builds and tests on any host;
+       windows/src/Neo.App (WinUI) and linux/ consume it. -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <RootNamespace>Neo.Shell</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Neo.Shell.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Neo.Core/Neo.Core.csproj" />
+    <ProjectReference Include="../Neo.Audio/Neo.Audio.csproj" />
+    <ProjectReference Include="../Neo.Native/Neo.Native.csproj" />
+    <ProjectReference Include="../Neo.Live/Neo.Live.csproj" />
+  </ItemGroup>
+</Project>

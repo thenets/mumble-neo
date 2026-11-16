@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The live stack against a real server (Category=Server tests skip
+       without dotnet/native/mumble-neo-server) and the AudioBridge. Loads
+       the real libraries from dotnet/native/<rid>/ (make dotnet-native). -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Neo.Live/Neo.Live.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Shared with Neo.Native.Tests: the server process fixture. -->
+    <Compile Include="../Neo.Native.Tests/ServerFixture.cs" Link="Shared/ServerFixture.cs" />
+  </ItemGroup>
+</Project>

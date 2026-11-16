@@ -1,23 +1,5 @@
 <Project>
-  <!-- Shared by every project under windows/. Versions of NuGet packages are
-       in Directory.Packages.props (central package management). -->
-  <PropertyGroup>
-    <!-- The repository root and the native libraries windows/scripts/native.sh
-         builds (windows/native/<rid>/). -->
-    <NeoRepoRoot>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..'))</NeoRepoRoot>
-    <NeoNativeDir>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', 'native'))</NeoNativeDir>
-
-    <LangVersion>latest</LangVersion>
-    <Nullable>enable</Nullable>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <!-- Strict in the portable projects; Neo.Platform and Neo.App (Windows
-         only, generated XAML code) turn it off in their own project file. -->
-    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <AnalysisLevel>latest</AnalysisLevel>
-    <Deterministic>true</Deterministic>
-    <IsPackable>false</IsPackable>
-
-    <Company>mumble-neo</Company>
-    <Product>Mumble Neo</Product>
-  </PropertyGroup>
+  <!-- Every project under windows/: the shared settings of dotnet/ (where the
+       portable projects live; NeoNativeDir is dotnet/native/). -->
+  <Import Project="../dotnet/Directory.Build.props" />
 </Project>

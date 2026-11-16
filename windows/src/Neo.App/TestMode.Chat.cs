@@ -1,13 +1,9 @@
-// Test mode's chat half (Phase 3 lane 1), a port of
-// macos/Sources/NeoApp/TestModeChat.swift, for web/integration/native-e2e.mjs.
+// Test mode's chat half (Phase 3 lane 1), the desktop's part: what only
+// Windows can say. The Mac's words (say, dm; the chat, sent and unread
+// lines) are Neo.Shell's TestModeCore.Chat.cs.
 //
-// Lines (the Mac's, plus what only Windows can say):
+// Lines:
 //
-//   neotest chat scope=channel|tree|direct from=<name> text=<text> id=<n>
-//                                         a line from someone else arrived
-//   neotest sent scope=channel|tree|direct to=<name> text=<text>
-//                                         the server took a line you sent
-//   neotest unread total=<n> room=<n> direct=<n>    the counts changed
 //   neotest badge count=<n> shown=0|1     the taskbar badge (shown: the taskbar took it)
 //   neotest notify kind=direct|mention from=<name> line=<id> posted=0|1
 //                                         a notification (posted: a real toast went
@@ -21,8 +17,6 @@
 //
 // Commands:
 //
-//   say <text>                 to your channel
-//   dm <name> <text>           a direct message, and that conversation on screen
 //   focus on|off|auto          pretend the window has (or lost) focus; auto: the real one
 //   notify post|report         post real toasts from now on, or only report them
 //   notify-open [conversation] what a click on the last toast (or on one for
@@ -37,17 +31,10 @@ namespace Neo.App;
 
 public sealed partial class TestMode
 {
-    private int _chatLastLine;
-    private UnreadCounts? _chatLastUnread;
     private string? _lastNoticeThread;
 
     partial void RegisterChat()
     {
-        _chatLastLine = _model.State.ChatSeq;
-        ModelChanges += name =>
-        {
-            if (name is nameof(AppModel.State) or nameof(AppModel.Inbox) or null) ChatWatch();
-        };
         if (ChatDesktop.Current is { } desktop)
         {
             desktop.BadgeChanged += (n, ok) => Say("badge", ("count", n.ToString()), ("shown", ok ? "1" : "0"));
@@ -70,25 +57,6 @@ public sealed partial class TestMode
         {
             Error("no chat desktop");
         }
-        ChatWatch();
-
-        Command("say", arg =>
-        {
-            var label = _model.SelfUser is { } me ? _model.State.Channels.Get(me.Channel)?.Name ?? "?" : "?";
-            _ = ChatSend(arg, ChatTarget.Channel, label);
-        });
-        Command("dm", arg =>
-        {
-            var parts = arg.Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length != 2 || OtherUser(parts[0]) is not { } u)
-            {
-                Error($"dm needs a present user and a text: {arg}");
-                return;
-            }
-            var to = ChatTarget.User(u.Session);
-            _model.ChatTarget = to;
-            _ = ChatSend(parts[1], to, u.Name);
-        });
         Command("focus", arg =>
         {
             if (ChatDesktop.Current is not { } d)
@@ -121,33 +89,6 @@ public sealed partial class TestMode
         });
         Command("toast-click", _ => Say("toast-click", ("found", ToastClick() ? "1" : "0")));
         Command("desktop-shot", DesktopShot);
-    }
-
-    /// <summary>New lines from others and changed unread counts (the Mac's watch()).</summary>
-    private void ChatWatch()
-    {
-        var s = _model.State;
-        foreach (var l in s.Chat)
-        {
-            if (l.Id <= _chatLastLine || !ChatInbox.Counts(l, s.Session)) continue;
-            Say("chat", ("scope", ChatDesktopLogic.Raw(l.Scope)), ("from", l.From), ("text", l.Text), ("id", l.Id.ToString()));
-        }
-        _chatLastLine = Math.Max(_chatLastLine, s.ChatSeq);
-        var u = _model.Inbox.Unread;
-        if (_chatLastUnread is { } last && SameCounts(last, u)) return;
-        _chatLastUnread = u;
-        var direct = u.Conversations.Where(kv => !kv.Key.IsRoom).Sum(kv => kv.Value);
-        Say("unread", ("total", u.Total.ToString()), ("room", u.Count(Conversation.Room).ToString()), ("direct", direct.ToString()));
-    }
-
-    private static bool SameCounts(UnreadCounts a, UnreadCounts b) =>
-        a.Conversations.Count == b.Conversations.Count && a.Conversations.All(kv => b.Count(kv.Key) == kv.Value);
-
-    private async Task ChatSend(string text, ChatTarget to, string label)
-    {
-        var scope = to is ChatTarget.UserTarget ? "direct" : "channel";
-        if (await _model.SendChat(text, to)) Say("sent", ("scope", scope), ("to", label), ("text", text));
-        else Error($"sending to {label} failed");
     }
 
     // toast-click: the toast's own window (ShellExperienceHost's), clicked in

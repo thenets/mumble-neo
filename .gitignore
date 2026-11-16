@@ -42,8 +42,16 @@ macos/.build/
 macos/build/
 macos/dist/
 macos/Frameworks/
-# The native Windows app (windows/): the libraries windows/scripts/native.sh
-# builds, the packaged zips, and dotnet's and Visual Studio's output.
+# The .NET code both native clients share (dotnet/): the libraries
+# dotnet/scripts/native.sh builds, and dotnet's and Visual Studio's output.
+dotnet/native/
+dotnet/**/bin/
+dotnet/**/obj/
+dotnet/**/.vs/
+dotnet/**/*.user
+# The native Windows app (windows/): the packaged zips, and dotnet's and
+# Visual Studio's output. (windows/native/: what the native libraries'
+# folder was before dotnet/, still ignored in old checkouts.)
 windows/native/
 windows/dist/
 windows/**/bin/

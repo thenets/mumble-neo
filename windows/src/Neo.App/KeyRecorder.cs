@@ -11,10 +11,11 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Neo.Core;
 using Windows.System;
+using static Neo.Shell.KeyRecording;
 
 namespace Neo.App;
 
-public sealed partial class KeyRecorder
+public sealed class KeyRecorder
 {
     private readonly Kind _kind;
     private readonly bool _allowsNone;

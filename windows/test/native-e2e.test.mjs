@@ -1,5 +1,5 @@
 // Host-side tests of the native e2e driver (web/integration/native-e2e.mjs),
-// no VM and no app: `node --test windows/test/*.test.mjs` (part of `make windows-test`).
+// no VM and no app: `node --test windows/test/*.test.mjs` (part of `make dotnet-test`).
 //
 // The flake they pin: in a full gate, windows-e2e's step 1 failed "the app
 // asks about the self-signed certificate (TOFU) — no question" and then

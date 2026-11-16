@@ -2,7 +2,7 @@
   <!-- Mumble Neo for Windows: a WinUI 3 app, unpackaged (no MSIX), with the
        Windows App SDK and .NET both self-contained, so a zip of the publish
        folder runs on a clean Windows 11. Builds only on Windows (make windows
-       runs it in the VM); not in Portable.slnf. -->
+       runs it in the VM); not in dotnet/Portable.slnf. -->
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net9.0-windows10.0.22621.0</TargetFramework>
@@ -43,14 +43,21 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="../Neo.Core/Neo.Core.csproj" />
-    <ProjectReference Include="../Neo.Audio/Neo.Audio.csproj" />
-    <ProjectReference Include="../Neo.Native/Neo.Native.csproj" />
-    <ProjectReference Include="../Neo.Live/Neo.Live.csproj" />
+    <ProjectReference Include="../../../dotnet/src/Neo.Core/Neo.Core.csproj" />
+    <ProjectReference Include="../../../dotnet/src/Neo.Audio/Neo.Audio.csproj" />
+    <ProjectReference Include="../../../dotnet/src/Neo.Native/Neo.Native.csproj" />
+    <ProjectReference Include="../../../dotnet/src/Neo.Live/Neo.Live.csproj" />
+    <ProjectReference Include="../../../dotnet/src/Neo.Shell/Neo.Shell.csproj" />
     <ProjectReference Include="../Neo.Platform/Neo.Platform.csproj" />
   </ItemGroup>
 
-  <!-- libneo.dll and opus.dll from windows/scripts/native.sh, next to the exe. -->
+  <!-- The shared shell (dotnet/src/Neo.Shell: Logic, AppServices, LaunchOptions,
+       TestModeCore, ...) is used everywhere unqualified. -->
+  <ItemGroup>
+    <Using Include="Neo.Shell" />
+  </ItemGroup>
+
+  <!-- libneo.dll and opus.dll from dotnet/scripts/native.sh (dotnet/native/<rid>/), next to the exe. -->
   <PropertyGroup>
     <NeoAppNativeDir>$(NeoNativeDir)$(RuntimeIdentifier)/</NeoAppNativeDir>
   </PropertyGroup>
@@ -63,6 +70,6 @@
   </ItemGroup>
   <Target Name="NeoCheckNative" BeforeTargets="Build">
     <Error Condition="!Exists('$(NeoAppNativeDir)libneo.dll') or !Exists('$(NeoAppNativeDir)opus.dll')"
-           Text="$(NeoAppNativeDir) has no libneo.dll / opus.dll: run `make windows-native` on the host (windows/scripts/native.sh $(RuntimeIdentifier))." />
+           Text="$(NeoAppNativeDir) has no libneo.dll / opus.dll: run `make dotnet-native` on the host (dotnet/scripts/native.sh $(RuntimeIdentifier))." />
   </Target>
 </Project>

@@ -169,7 +169,7 @@ public sealed class VoiceTargetsBody : DialogBody
         p.Children.Add(Ui.Row("Name", name));
 
         var warning = Ui.Caption("", Brand.WarnBrush, wrap: true);
-        var recorder = new KeyRecorder(KeyRecorder.Kind.Binding, target.Key, allowsNone: true, showHint: true);
+        var recorder = new KeyRecorder(KeyRecording.Kind.Binding, target.Key, allowsNone: true, showHint: true);
         recorder.Changed += key =>
         {
             warning.Text = key.Length > 0 && Conflict(id, key) is { } other

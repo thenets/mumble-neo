@@ -168,7 +168,7 @@ public sealed class SettingsPaneView : IDisposable
     private void Voice()
     {
         _app.Devices.Refresh();
-        var pttRow = Ui.Row("Push-to-talk key", Recorder(KeyRecorder.Kind.Code, s => s.PttKey, (s, v) => s with { PttKey = v }, false));
+        var pttRow = Ui.Row("Push-to-talk key", Recorder(KeyRecording.Kind.Code, s => s.PttKey, (s, v) => s with { PttKey = v }, false));
         _b.When(s => pttRow.Visibility = s.MicMode == MicMode.Vad ? Visibility.Collapsed : Visibility.Visible);
         var hint = Ui.Footer("");
         _b.When(s => hint.Text = MicModes.Hint(s.MicMode));
@@ -255,7 +255,7 @@ public sealed class SettingsPaneView : IDisposable
 
     // Shortcuts
 
-    private FrameworkElement Recorder(KeyRecorder.Kind kind, Func<Settings, string> get, Func<Settings, string, Settings> set, bool allowsNone)
+    private FrameworkElement Recorder(KeyRecording.Kind kind, Func<Settings, string> get, Func<Settings, string, Settings> set, bool allowsNone)
     {
         var r = new KeyRecorder(kind, get(_b.S), allowsNone);
         r.Changed += v => _model.Settings.Update(s => set(s, v));
@@ -292,8 +292,8 @@ public sealed class SettingsPaneView : IDisposable
         Root.Children.Add(Ui.Header("Push to talk"));
         Root.Children.Add(Ui.Group(
         [
-            Ui.Row("In the window", Recorder(KeyRecorder.Kind.Code, s => s.PttKey, (s, v) => s with { PttKey = v }, false)),
-            Ui.Row("Everywhere", Recorder(KeyRecorder.Kind.Accelerator, s => s.GlobalPttKey, (s, v) => s with { GlobalPttKey = v }, true)),
+            Ui.Row("In the window", Recorder(KeyRecording.Kind.Code, s => s.PttKey, (s, v) => s with { PttKey = v }, false)),
+            Ui.Row("Everywhere", Recorder(KeyRecording.Kind.Accelerator, s => s.GlobalPttKey, (s, v) => s with { GlobalPttKey = v }, true)),
         ]));
         Root.Children.Add(warn);
         Root.Children.Add(pttFooter);
@@ -317,7 +317,7 @@ public sealed class SettingsPaneView : IDisposable
                 list[i] = list[i] with { Key = key };
                 return s with { VoiceTargets = list };
             }
-            var row = Ui.Row(t.Label.Length == 0 ? $"Target {t.Id}" : t.Label, Recorder(KeyRecorder.Kind.Binding, Get, Set, true), "");
+            var row = Ui.Row(t.Label.Length == 0 ? $"Target {t.Id}" : t.Label, Recorder(KeyRecording.Kind.Binding, Get, Set, true), "");
             var sub = (TextBlock)((StackPanel)row.Children[0]).Children[1];
             _b.When(s =>
             {

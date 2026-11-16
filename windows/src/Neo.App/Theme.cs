@@ -178,6 +178,14 @@ public static class Themes
         ThemeChoice.Dark => ElementTheme.Dark,
         _ => ElementTheme.Default,
     };
+
+    /// <summary>A forced appearance (NEO_APPEARANCE, LaunchOptions.Appearance) as an element theme; null when none is forced.</summary>
+    public static ElementTheme? Element(Appearance? a) => a switch
+    {
+        Appearance.Light => ElementTheme.Light,
+        Appearance.Dark => ElementTheme.Dark,
+        _ => null,
+    };
 }
 
 /// <summary>Segoe Fluent Icons glyphs, named for what they stand for here (the Mac's SF Symbols).</summary>
