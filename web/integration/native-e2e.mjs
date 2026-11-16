@@ -376,6 +376,9 @@ export class RemoteTcp {
 
 /** One app instance in test mode, with its lines parsed into events. */
 export class NativeApp {
+  /** The longest an app may take to say its first line: run-interactive's 90 s plus RemoteTcp's 60 s of connects. */
+  static LAUNCH_MS = 150000
+
   /**
    * @param {object} o
    * @param {string} o.name     the user name it joins with
@@ -384,13 +387,15 @@ export class NativeApp {
    * @param {string} [o.transport]  quic | relay: dial only that path
    * @param {object} [o.env]    more environment for the app
    * @param {string} o.shots    the screenshots folder
+   * @param {number} [o.launchMs]  how long the app may take to say its first line (NativeApp.LAUNCH_MS)
    * @param {LocalProcess|RemoteTcp} via
    */
-  constructor({ name, address, transport, label, env = {}, shots }, via) {
+  constructor({ name, address, transport, label, env = {}, shots, launchMs = NativeApp.LAUNCH_MS }, via) {
     this.name = name
     this.label = label
     this.via = via
     this.shots = shots
+    this.launchMs = launchMs
     this.record = via.recordPath(label)
     this.lines = []
     this.waiters = []
@@ -398,6 +403,14 @@ export class NativeApp {
     this.stderr = []
     this.exited = new Promise((resolve) => {
       this.resolveExit = resolve
+    })
+    // Up: the app said its first line (or exited). waitFor's windows count from then.
+    this.up = false
+    this.isUp = new Promise((resolve) => {
+      this.resolveUp = () => {
+        this.up = true
+        resolve()
+      }
     })
     const vars = {
       NEO_TEST_JOIN: address,
@@ -414,6 +427,7 @@ export class NativeApp {
       onLine: (l) => this.onLine(l),
       onExit: (e) => {
         this.exit = e
+        this.resolveUp()
         this.resolveExit(e)
       },
       onStderr: (lines) => this.stderr.push(...lines),
@@ -431,6 +445,7 @@ export class NativeApp {
     if (word === 'started') this.via.pid = ev.pid
     if (process.env.E2E_VERBOSE) console.log(`      [${this.label}] ${line}`)
     this.lines.push(ev)
+    if (!this.up) this.resolveUp()
     this.waiters = this.waiters.filter((w) => {
       if (ev.word !== w.word || !w.pred(ev)) return true
       w.resolve(ev)
@@ -438,17 +453,35 @@ export class NativeApp {
     })
   }
 
-  /** The first event `word` matching `pred` from index `from` on (or arriving within `ms`), or null. */
+  /**
+   * The first event `word` matching `pred` from index `from` on (or arriving
+   * within `ms`), or null. The `ms` count from when the app is up (its first
+   * line): launching it can take long (in the Windows VM, ssh, a scheduled
+   * task, a cold start and the control port's retries, slower still under a
+   * full gate's load), and must not eat the window of what it says first —
+   * it once failed the TOFU check of a run whose app then connected
+   * (windows/test/native-e2e.test.mjs). The launch has its own cap, launchMs.
+   */
   waitFor(word, pred = () => true, ms = 30000, from = 0) {
     const seen = this.lines.slice(from).find((e) => e.word === word && pred(e))
     if (seen) return Promise.resolve(seen)
     return new Promise((resolve) => {
       const w = { word, pred, resolve }
       this.waiters.push(w)
-      setTimeout(() => {
+      const expire = () => {
+        if (!this.waiters.includes(w)) return
         this.waiters = this.waiters.filter((x) => x !== w)
         resolve(null)
-      }, ms)
+      }
+      if (this.up) {
+        setTimeout(expire, ms)
+        return
+      }
+      const cap = setTimeout(expire, this.launchMs)
+      this.isUp.then(() => {
+        clearTimeout(cap)
+        setTimeout(expire, ms)
+      })
     })
   }
 

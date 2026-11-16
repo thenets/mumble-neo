@@ -134,6 +134,13 @@ app's exit code), with `NEO_TEST_CONTROL=tcp:0.0.0.0:<port>`, a port in
 its run folder. Screenshots are the app's `shot`, fetched with scp into
 `.gate/logs/windows-e2e/`.
 
+Launching an instance this way takes seconds, and much longer under a full
+gate's load, so `NativeApp.waitFor`'s windows count from the app's first
+line, not from the launch (the launch has its own cap, `NativeApp.LAUNCH_MS`,
+150 s); otherwise a slow start ate the TOFU wait of step 1 while the app then
+connected. `node --test windows/test/*.test.mjs` (in `make windows-test`)
+checks this on the host.
+
 Steps (the plan's numbers): **1** QUIC voice both ways with a web client,
 ciphertext only on the server, a screenshot; **4** a server restart while
 the app is in Side and self-muted (it reconnects, Restore puts it back,
