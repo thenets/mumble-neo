@@ -40,7 +40,7 @@ public sealed class LocalVolumePopovers(AppModel model, LocalVolumeAnchor.PlaceK
         {
             Child = new LocalVolumeControls(model, s, compact: true).Root,
             Padding = new Thickness(14),
-            Width = 300,
+            Width = 330,
             CornerRadius = new CornerRadius(8),
             Background = Brand.Res("AcrylicInAppFillColorDefaultBrush"),
             BorderBrush = Brand.CardStroke,
@@ -61,7 +61,7 @@ public sealed class LocalVolumePopovers(AppModel model, LocalVolumeAnchor.PlaceK
             }
             popup.XamlRoot = xr;
             var p = at.TransformToVisual(root).TransformPoint(new Windows.Foundation.Point(0, 0));
-            var w = 300.0;
+            var w = 330.0;
             var x = p.X + at.ActualWidth + 6;
             if (x + w > xr.Size.Width - 8) x = Math.Max(8, p.X - w - 6);
             var y = Math.Min(p.Y, Math.Max(8, xr.Size.Height - 140));
