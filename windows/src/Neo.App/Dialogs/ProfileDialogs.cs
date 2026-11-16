@@ -1,8 +1,8 @@
 // Comments and the avatar (macos/Sources/NeoUI/CommentEditor.swift and
 // AvatarEditor.swift): your own comment in an editor with a Markdown preview
 // (long text goes up as a comment blob), someone else's read only with Reset
-// comment / Reset avatar for holders of Reset user content, and the avatar
-// dialog's shell.
+// comment / Reset avatar for holders of Reset user content. The avatar
+// editor is in AvatarEditor.cs.
 
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
@@ -257,92 +257,6 @@ public sealed class OtherCommentBody : LiveDialogBody
         _root.Children.Add(Ui.Card(body, 12));
         if (!Can)
             _root.Children.Add(Ui.Caption("Only users with Reset user content can clear someone else’s comment or avatar.", wrap: true));
-        UpdateButtons();
-    }
-}
-
-/// <summary>
-/// Your avatar: the picture everyone sees next to your name, or initials.
-/// The shell of the Mac's AvatarEditor: Remove works; choosing, cropping and
-/// fitting a picture need the image codec.
-/// TODO(Phase 3, avatars): a WIC IImageCodec, the file picker and drop, the
-/// round crop with drag and zoom (AvatarImage.Crop), and Upload through
-/// ProfileActions.UploadAvatarAsync.
-/// </summary>
-public sealed class AvatarBody : LiveDialogBody
-{
-    private readonly BlobStore _blobs;
-    private readonly StackPanel _root = new() { Spacing = 12 };
-    private bool _busy;
-
-    protected override IReadOnlySet<string>? Watches { get; } = new HashSet<string> { nameof(AppModel.State) };
-
-    public AvatarBody(AppModel model, BlobStore blobs) : base(model)
-    {
-        _blobs = blobs;
-        Refresh();
-    }
-
-    public override FrameworkElement Root => _root;
-
-    public override double Width => 500;
-
-    public override void Configure(ContentDialog d)
-    {
-        d.PrimaryButtonText = "Upload";
-        d.SecondaryButtonText = "Remove";
-        d.CloseButtonText = "Cancel";
-        d.IsPrimaryButtonEnabled = false;
-        d.SecondaryButtonClick += async (_, e) =>
-        {
-            e.Cancel = true;
-            _busy = true;
-            UpdateButtons();
-            if (await ProfileActions.RemoveAvatarAsync(Model) is CommandResult.Success) Model.CloseDialog();
-            _busy = false;
-            UpdateButtons();
-        };
-        UpdateButtons();
-    }
-
-    private void UpdateButtons()
-    {
-        if (Dialog is not { } d) return;
-        d.IsSecondaryButtonEnabled = !_busy && Model.SelfUser?.AvatarHash is { Length: 32 };
-    }
-
-    protected override void Refresh()
-    {
-        _ = _blobs;
-        _root.Children.Clear();
-        _root.Children.Add(Ui.DialogHeader(Glyph.Avatar, "Change Avatar", "A picture everyone on the server sees next to your name."));
-        var crop = new Border
-        {
-            Width = 220,
-            Height = 220,
-            CornerRadius = new CornerRadius(8),
-            Background = Brand.Subtle,
-            Child = Ui.VStack(8,
-                Ui.Icon(Glyph.Avatar, 40, Brand.Secondary),
-                Ui.Text("No picture chosen", 13, color: Brand.Secondary)),
-        };
-        ((StackPanel)crop.Child).HorizontalAlignment = HorizontalAlignment.Center;
-        ((StackPanel)crop.Child).VerticalAlignment = VerticalAlignment.Center;
-        var side = Ui.VStack(12);
-        if (Model.SelfUser is { } me)
-        {
-            side.Children.Add(Ui.HStack(10, AvatarView.For(me, null, 52),
-                Ui.VStack(0, Ui.Caption("Now"), Ui.Text(me.Name, 15, FontWeights.SemiBold))));
-        }
-        var choose = Ui.Button("Choose Image…", () => { }, enabled: false);
-        side.Children.Add(choose);
-        side.Children.Add(Ui.Caption("PNG, JPEG, BMP, GIF or TIFF. Choosing a picture comes with the Windows image codec in the next update.", wrap: true));
-        side.Width = 200;
-        var g = Ui.Columns("auto", "*");
-        g.ColumnSpacing = 16;
-        g.Children.Add(crop.At(0));
-        g.Children.Add(side.At(1));
-        _root.Children.Add(g);
         UpdateButtons();
     }
 }

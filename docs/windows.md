@@ -99,6 +99,19 @@ control, identity and avatar words of the Mac's Phase 3 lanes come with the
 Windows lanes, each in its own `TestMode.<Lane>.cs` implementing a
 `Register*` partial method (and `JoinOptions` for the identity lane).
 
+Avatars and comments (`TestMode.Blobs.cs`, the Mac's `TestModeBlobs.swift`):
+`avatar <path>` (centre crop, fit under `max_avatar_bytes`, upload: `neotest
+avatar-uploaded hash= mime= px= bytes=`), `avatar-dialog <path>`, `comment
+<text>` (`\n` for a newline; `neotest comment-saved via=inline|blob bytes=
+[hash=]`), `comment-dialog`, `inspect <name>`, `close-dialog`; every user's
+avatar and long comment is reported once loaded (`neotest avatar session=
+name= hash= bytes= decoded=0|1 cache=0|1`, `neotest comment …`). Windows
+adds `blobs`: `neotest blobs cache=disk|memory files= size= loaded= views=
+pictures=`, then one `neotest shown session= name= views= pictures=` per
+user (how many avatar views on screen show that user's picture). The blob
+cache is `%LOCALAPPDATA%\Mumble Neo\blobs` (64 MB, least recently used out
+first), in memory under `NEO_EPHEMERAL` and test mode, as on the Mac.
+
 ```powershell
 # by hand in the VM's desktop session (run-interactive.ps1), then talk to port 47600 from the host
 $env:NEO_TEST_JOIN='192.168.64.1:8443'; $env:NEO_TEST_TOFU='accept'; $env:NEO_TEST_TONE_HZ='1100'

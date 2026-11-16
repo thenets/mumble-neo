@@ -18,6 +18,7 @@ public sealed class MemberPanel : View
     private readonly Dictionary<uint, Border> _rows = [];
     private readonly LocalVolumePopovers _popovers;
     private readonly Action _openSettings;
+    private readonly BlobStore _blobs;
     private bool? _selfTalking;
     private User? _cardFor;
     private readonly TextBlock _inChannel = Section("");
@@ -32,6 +33,9 @@ public sealed class MemberPanel : View
     public MemberPanel(AppServices app) : base(app.Model)
     {
         _openSettings = App.Current.OpenSettings;
+        _blobs = app.Blobs;
+        // A long comment arrives by its hash after the row and card are drawn.
+        _blobs.PhaseChanged += OnBlobPhase;
         _popovers = new LocalVolumePopovers(app.Model, LocalVolumeAnchor.PlaceKind.Inspector);
         _grid.Children.Add(Ui.Scroll(_list).At(0, 0));
         var sep = Ui.Separator().At(0, 1);
@@ -41,6 +45,17 @@ public sealed class MemberPanel : View
     }
 
     public override FrameworkElement Root => _grid;
+
+    private void OnBlobPhase(object? sender, BlobPhaseChangedEventArgs e)
+    {
+        if (Model.State.Users.Values.Any(u => ProfileActions.CommentHash(u) == e.Hash)) Mark("Blobs");
+    }
+
+    public override void Dispose()
+    {
+        _blobs.PhaseChanged -= OnBlobPhase;
+        base.Dispose();
+    }
 
     protected override void Refresh(IReadOnlySet<string> changed)
     {
@@ -78,7 +93,7 @@ public sealed class MemberPanel : View
         if (Model.SelectedUser is { } sel && s.Users.Get(sel) is { } picked)
         {
             // Rebuilt only when the person or their record changed (not on a volume change).
-            if (picked != _cardFor || _cardHost.Child is null) _cardHost.Child = Card(picked);
+            if (picked != _cardFor || _cardHost.Child is null || changed.Contains("Blobs")) _cardHost.Child = Card(picked);
             _cardFor = picked;
             _cardHost.Visibility = Visibility.Visible;
             _grid.Children[1].Visibility = Visibility.Visible;
@@ -109,7 +124,7 @@ public sealed class MemberPanel : View
         var name = Ui.HStack(4, Ui.Text(user.Name, 14, color: isSelf ? Brand.AccentBrush : null));
         if (isSelf) name.Children.Add(Ui.Text("(you)", 14, color: Brand.Secondary));
         var mid = Ui.VStack(0, name);
-        if (Comments.Has(user) && ProfileActions.CommentText(user, null) is { Length: > 0 } c)
+        if (Comments.Has(user) && CommentSource.Text(user, _blobs) is { Length: > 0 } c)
             mid.Children.Add(Ui.Caption(Markdown.PlainText(c)));
         g.Children.Add(mid.At(1));
         var right = Ui.HStack(5);
@@ -158,8 +173,9 @@ public sealed class MemberPanel : View
         if (user.Bridged) p.Children.Add(Ui.Notice(Glyph.Unlock, Classic.Tooltip, Brand.WarnBrush));
         if (Comments.Has(user))
         {
-            var text = ProfileActions.CommentText(user, null);
-            var comment = text is null ? Ui.Text("Loading the comment…", 13, color: Brand.Secondary) : (FrameworkElement)Ui.Markdown(text, 13, maxLines: 4);
+            var text = CommentSource.Text(user, _blobs);
+            var comment = text is null
+                ? Ui.Text(CommentSource.Failed(user, _blobs) ? "The comment could not be loaded." : "Loading the comment…", 13, color: Brand.Secondary) : (FrameworkElement)Ui.Markdown(text, 13, maxLines: 4);
             comment.DoubleTapped += (_, _) => Model.OpenDialog(new DialogRoute.Comment(isSelf ? null : user.Session));
             p.Children.Add(comment.Tip("Double-click to read it all"));
         }
