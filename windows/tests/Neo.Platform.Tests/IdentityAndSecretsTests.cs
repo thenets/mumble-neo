@@ -66,6 +66,31 @@ public class CngIdentityKeyTests
             source.Delete();
         }
     }
+
+    [WindowsFact]
+    public void AKeyUnderTheNameThatIsNotP256IsReplaced()
+    {
+        // The Mac's IdentityStore.loadOrCreate: stored bytes that are not a
+        // P-256 key give way to a new, saved key (not a temporary identity
+        // per launch, which is what an exception here led to).
+        var name = $"Mumble Neo test {Guid.NewGuid():N}";
+        var source = new CngIdentityKeySource(name);
+        try
+        {
+            CngKey.Create(CngAlgorithm.ECDsaP384, name, new CngKeyCreationParameters { Provider = CngIdentityKeySource.Provider }).Dispose();
+            Assert.True(source.Exists());
+            var key = (EcdsaIdentityKey)source.LoadOrCreate();
+            Assert.Equal(91, key.Spki.Length); // P-256 SPKI
+            var again = (EcdsaIdentityKey)source.LoadOrCreate();
+            Assert.Equal(key.Fingerprint, again.Fingerprint); // saved, not per launch
+            key.Dispose();
+            again.Dispose();
+        }
+        finally
+        {
+            source.Delete();
+        }
+    }
 }
 
 public class CredentialStoreTests
