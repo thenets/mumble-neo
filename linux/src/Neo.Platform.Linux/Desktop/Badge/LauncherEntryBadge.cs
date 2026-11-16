@@ -46,6 +46,9 @@ public sealed class LauncherEntryBadge : IBadge
 
     public int Count { get; private set; }
 
+    /// <summary>The badge connection's unique bus name (where Query is answered).</summary>
+    public string? UniqueName => _connection.UniqueName;
+
     /// <summary>The badge on the session bus (its own connection unless one is given).</summary>
     public static async Task<LauncherEntryBadge> CreateAsync(string desktopId = DefaultDesktopId, DBusConnection? connection = null)
     {

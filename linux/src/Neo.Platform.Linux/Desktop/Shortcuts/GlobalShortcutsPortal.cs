@@ -60,8 +60,7 @@ public sealed class GlobalShortcutsPortal : IGlobalKeySource, IDisposable
     private readonly object _lock = new();
     private readonly SemaphoreSlim _bindGate = new(1, 1);
     private readonly List<IDisposable> _watches = [];
-    private GlobalKeyPlan.Registration[] _plan = [];
-    private readonly Dictionary<string, GlobalKeyPlan.Registration> _active = [];
+    private readonly HeldShortcuts _held = new();
     private IReadOnlyList<BoundShortcut> _bound = [];
     private string _boundKey = "";
     private int _planVersion;
@@ -103,10 +102,11 @@ public sealed class GlobalShortcutsPortal : IGlobalKeySource, IDisposable
     public event Action<string, bool>? RawEvent;
 
     /// <summary>Connect, register the app id (host apps), check the portal and create the session.</summary>
+    /// <param name="busAddress">Another bus than the session's (tests).</param>
     public static async Task<GlobalShortcutsPortal> StartAsync(string? appId = DefaultAppId, SynchronizationContext? context = null,
-        TimeSpan? timeout = null)
+        TimeSpan? timeout = null, string? busAddress = null)
     {
-        var c = await Bus.ConnectSessionAsync().ConfigureAwait(false);
+        var c = await Bus.ConnectSessionAsync(busAddress).ConfigureAwait(false);
         var p = new GlobalShortcutsPortal(c, context) { RequestTimeout = timeout ?? TimeSpan.FromSeconds(30) };
         try
         {
@@ -231,18 +231,12 @@ public sealed class GlobalShortcutsPortal : IGlobalKeySource, IDisposable
 
     public void SetPlan(IReadOnlyList<GlobalKeyPlan.Registration> plan)
     {
-        var released = new List<GlobalKeyPlan.Registration>();
+        List<GlobalKeyPlan.Registration> released;
         int version;
         lock (_lock)
         {
-            _plan = [.. plan];
+            released = _held.SetPlan(plan);
             version = ++_planVersion;
-            foreach (var (id, reg) in _active.ToList())
-            {
-                if (_plan.Contains(reg)) continue;
-                _active.Remove(id);
-                released.Add(reg);
-            }
         }
         foreach (var r in released) Raise(KeyUp, r);
         _ = BindLatestAsync(version);
@@ -252,7 +246,7 @@ public sealed class GlobalShortcutsPortal : IGlobalKeySource, IDisposable
     {
         get
         {
-            lock (_lock) return _plan;
+            lock (_lock) return _held.Plan;
         }
     }
 
@@ -266,7 +260,7 @@ public sealed class GlobalShortcutsPortal : IGlobalKeySource, IDisposable
             lock (_lock)
             {
                 if (version != _planVersion || _disposed) return;
-                plan = _plan;
+                plan = [.. _held.Plan];
             }
             await BindCoreAsync(plan).ConfigureAwait(false);
         }
@@ -284,11 +278,13 @@ public sealed class GlobalShortcutsPortal : IGlobalKeySource, IDisposable
     /// <summary>Bind these registrations now and return what was bound (tests await this; SetPlan does it in the background).</summary>
     public async Task<IReadOnlyList<BoundShortcut>> BindAsync(IReadOnlyList<GlobalKeyPlan.Registration> plan)
     {
+        List<GlobalKeyPlan.Registration> released;
         lock (_lock)
         {
-            _plan = [.. plan];
+            released = _held.SetPlan(plan);
             _planVersion++;
         }
+        foreach (var r in released) Raise(KeyUp, r);
         await _bindGate.WaitAsync().ConfigureAwait(false);
         try
         {
@@ -518,22 +514,8 @@ public sealed class GlobalShortcutsPortal : IGlobalKeySource, IDisposable
     private void OnShortcut(string id, bool down)
     {
         RawEvent?.Invoke(id, down);
-        GlobalKeyPlan.Registration? raise = null;
-        lock (_lock)
-        {
-            if (down)
-            {
-                if (!_active.ContainsKey(id) && _plan.FirstOrDefault(r => r.Slot == id) is { } reg)
-                {
-                    _active[id] = reg;
-                    raise = reg;
-                }
-            }
-            else if (_active.Remove(id, out var reg))
-            {
-                raise = reg;
-            }
-        }
+        GlobalKeyPlan.Registration? raise;
+        lock (_lock) raise = down ? _held.Press(id) : _held.Release(id);
         if (raise is not null) Raise(down ? KeyDown : KeyUp, raise);
     }
 

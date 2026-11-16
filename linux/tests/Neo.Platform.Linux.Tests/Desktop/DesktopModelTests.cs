@@ -132,6 +132,39 @@ public class XdgShortcutsTests
     }
 }
 
+public class HeldShortcutsTests
+{
+    private static readonly GlobalKeyPlan.Registration Ptt = new(1, KeyCodes.VkF1 + 12, KeyModifiers.None,
+        new GlobalKeyPlan.HotKeyAction.PushToTalk(), "F13", "ptt");
+
+    private static readonly GlobalKeyPlan.Registration Target = new(102, 0x62, KeyModifiers.None,
+        new GlobalKeyPlan.HotKeyAction.Binding("Numpad2"), "Num 2", "target-2");
+
+    [Fact]
+    public void ActivatedAndDeactivatedArePressAndReleaseOfThePlannedSlot()
+    {
+        var held = new HeldShortcuts();
+        Assert.Empty(held.SetPlan([Ptt, Target]));
+        Assert.Same(Ptt, held.Press("ptt"));
+        Assert.Null(held.Press("ptt")); // held already: once per press
+        Assert.Null(held.Press("target-9")); // not planned
+        Assert.Same(Ptt, held.Release("ptt"));
+        Assert.Null(held.Release("ptt"));
+    }
+
+    [Fact]
+    public void ANewPlanLetsGoOfTheKeysItDropped()
+    {
+        var held = new HeldShortcuts();
+        held.SetPlan([Ptt, Target]);
+        held.Press("ptt");
+        held.Press("target-2");
+        Assert.Equal([Target], held.SetPlan([Ptt]));
+        Assert.Null(held.Release("target-2"));
+        Assert.Same(Ptt, held.Release("ptt"));
+    }
+}
+
 public class LauncherEntryTests
 {
     [Fact]
