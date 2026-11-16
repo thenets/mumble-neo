@@ -68,10 +68,17 @@ public sealed record AudioEngineReport
     public int OutputChannels { get; init; }
     /// <summary>The voice is in channel 0 of a multi-channel capture (take it, do not downmix).</summary>
     public bool CaptureFirstChannelOnly { get; init; }
+    /// <summary>
+    /// Which input processing runs, e.g. on Windows "apo: AEC on, NS on, ..."
+    /// (the driver's communications APO), "dsp: ..." (the Voice Capture DSP),
+    /// "raw", "default"; null when the device does not say.
+    /// </summary>
+    public string? Processing { get; init; }
     public IReadOnlyList<string> Notes { get; init; } = [];
 
     public override string ToString() =>
-        $"vp={VoiceProcessing} agc={Agc} in={InputDeviceId ?? "-"}@{InputRate}x{InputChannels} " +
+        $"vp={VoiceProcessing} agc={Agc} " + (Processing is null ? "" : $"processing=[{Processing}] ") +
+        $"in={InputDeviceId ?? "-"}@{InputRate}x{InputChannels} " +
         $"out={OutputDeviceId ?? "-"}@{OutputRate}x{OutputChannels}" + (Notes.Count == 0 ? "" : " notes=" + string.Join("; ", Notes));
 }
 
