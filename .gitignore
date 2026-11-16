@@ -27,6 +27,15 @@ android/build/
 android/app/build/
 android/dist/
 android/local.properties
+# The native Linux app (linux/): dotnet's output, flatpak-builder's state and
+# repos, the packages, and screenshots of VM runs (linux/vm/shot.sh, smoke.sh).
+linux/**/bin/
+linux/**/obj/
+linux/**/.flatpak-builder/
+linux/**/build-dir/
+linux/dist/
+linux/vm/evidence/
+linux/test/evidence/
 # The native macOS app (macos/): SwiftPM's build, the assembled app and its
 # packages, and the LibNeo.xcframework macos/scripts/libneo.sh builds.
 macos/.build/

@@ -1,0 +1,7 @@
+{
+  "uuid": "neo-shot@mumble-neo",
+  "name": "Neo test-VM screenshots",
+  "description": "Prompt-free screenshots over D-Bus (org.mumbleneo.Shot), for the mumble-neo test VM only.",
+  "shell-version": ["47", "48", "49"],
+  "url": "https://github.com/thenets/mumble-neo"
+}
