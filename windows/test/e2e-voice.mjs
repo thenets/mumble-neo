@@ -16,7 +16,9 @@
  *   1. QUIC: the app and a web client hear each other (tap.mjs on the web
  *      side, Goertzel on the app's recording), the server relayed only
  *      ciphertext, a screenshot.
- *   2. (Phase 3, chat) hook: stepChat.
+ *   2. Chat: the channel, a mention, a direct message, unread counts and
+ *      the badge (stepChat); 2b. real toasts, the taskbar badge, a desktop
+ *      screenshot and a click on a toast (stepChatDesktop, Windows only).
  *   3. (Phase 3, whisper and targets) hook: stepWhisper.
  *   4. Server restart while the app is in Side and self-muted: it
  *      reconnects, Restore puts it back in Side and muted, voice flows again.
@@ -37,7 +39,7 @@
  */
 import { Harness, parseArgs, serverCtl } from '../../web/integration/harness.mjs'
 import {
-  RemoteTcp, WindowsVm, runNativeSuite, stepQuic, stepChat, closeAlice, stepWhisper, stepRestart, stepRelay,
+  RemoteTcp, WindowsVm, runNativeSuite, stepQuic, stepChat, stepChatDesktop, closeAlice, stepWhisper, stepRestart, stepRelay,
   stepIdentity, stepAvatars, stepVoiceControls,
 } from '../../web/integration/native-e2e.mjs'
 
@@ -47,6 +49,7 @@ const args = { ...parseArgs(), voices: ['alice', 'bob'] }
 const ALL = {
   quic: stepQuic,
   chat: stepChat,
+  'chat-desktop': stepChatDesktop,
   'close-alice': closeAlice,
   whisper: stepWhisper,
   restart: stepRestart,
@@ -57,7 +60,7 @@ const ALL = {
 }
 
 /** The steps that run (Phase 3 adds chat after quic, whisper before restart, avatars and voice at the end). */
-const STEPS = ['quic', 'close-alice', 'restart', 'relay', 'avatars']
+const STEPS = ['quic', 'chat', 'chat-desktop', 'close-alice', 'restart', 'relay', 'avatars']
 
 async function main() {
   if (process.env.WINDOWS_GATE !== '1') {

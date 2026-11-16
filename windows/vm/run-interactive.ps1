@@ -33,6 +33,11 @@ code is 124.
 Start the command and return at once (exit 0), leaving it running: for a GUI
 app that a test or shot.sh looks at next. Output files stay in -OutDir.
 
+.PARAMETER Limited
+Run without elevation (the task's RunLevel Limited instead of Highest), as a
+user-started app runs: what Windows App SDK notifications need, since they
+are not supported in an elevated unpackaged process.
+
 .PARAMETER OutDir
 Where stdout.txt, stderr.txt and exitcode.txt go (default a fresh
 C:\neo\tmp\ri-<id>, removed afterwards unless -NoWait or -Keep).
@@ -43,7 +48,8 @@ param(
     [int]$TimeoutSec = 600,
     [switch]$NoWait,
     [string]$OutDir,
-    [switch]$Keep
+    [switch]$Keep,
+    [switch]$Limited
 )
 $ErrorActionPreference = 'Stop'
 $id = [guid]::NewGuid().ToString('N').Substring(0, 12)
@@ -85,7 +91,7 @@ Move-Item -Force -LiteralPath '$OutDir\exitcode.tmp' -Destination '$OutDir\exitc
 $task = "neo-ri-$id"
 $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
     -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$wrapper`"" -WorkingDirectory $WorkingDirectory
-$principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
+$principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel $(if ($Limited) { 'Limited' } else { 'Highest' })
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -MultipleInstances Parallel
 Register-ScheduledTask -TaskName $task -Action $action -Principal $principal -Settings $settings -Force | Out-Null
 try {

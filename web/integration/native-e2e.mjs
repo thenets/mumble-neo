@@ -178,10 +178,10 @@ export class WindowsVm {
     })
   }
 
-  /** run-interactive.ps1 -NoWait: the command runs in neo's desktop session. */
-  runInteractive(command, outDir) {
+  /** run-interactive.ps1 -NoWait: the command runs in neo's desktop session (elevated unless `limited`). */
+  runInteractive(command, outDir, { limited = false } = {}) {
     return new Promise((resolve, reject) => {
-      execFile(join(this.dir, 'ssh.sh'), ['-f', join(this.dir, 'run-interactive.ps1'), '-Command', command, '-NoWait', '-OutDir', outDir],
+      execFile(join(this.dir, 'ssh.sh'), ['-f', join(this.dir, 'run-interactive.ps1'), '-Command', command, '-NoWait', '-OutDir', outDir, ...(limited ? ['-Limited'] : [])],
         { timeout: 90000 }, (err, stdout, stderr) => (err ? reject(new Error(`run-interactive: ${stderr.toString().trim() || err.message}`)) : resolve(stdout.toString())))
     })
   }
@@ -248,7 +248,8 @@ export class RemoteTcp {
     const sets = Object.entries(vars).map(([k, v]) => `$env:${k}='${String(v).replace(/'/g, "''")}'`).join('; ')
     // cmd /c waits for the GUI app, so run-interactive's exitcode.txt is the app's.
     const command = `${sets}; & cmd.exe /c '"${this.vm.app}"'`
-    this.started = this.vm.runInteractive(command, this.outDir)
+    // NEO_TEST_LIMITED=1: not elevated (toasts need it; run-interactive is elevated by default).
+    this.started = this.vm.runInteractive(command, this.outDir, { limited: env.NEO_TEST_LIMITED === '1' })
       .then(() => this.connect(onLine))
       .catch((e) => {
         onStderr([`launch failed: ${e.message}`])
@@ -790,6 +791,84 @@ export async function stepChat(ctx) {
   h.check('screenshots of the chat', !!s2, s2 ?? 'screenshot failed')
   app.send('focus auto')
   await alice.page.locator('.conv-target__clear').first().click().catch(() => undefined)
+}
+
+/**
+ * 2b. Chat on the Windows desktop (lane 3.1; Windows only, after step 1):
+ * real toasts this time, from a second app instance started without
+ * elevation (NEO_TEST_LIMITED: Windows App SDK notifications are not
+ * supported in an elevated unpackaged process, and run-interactive is
+ * elevated by default) with NEO_TEST_NOTIFY=post. Away from its window, a
+ * mention and a direct message from alice post toasts, the taskbar takes
+ * the badge, the cue plays; a desktop screenshot shows them; then a click on
+ * the toast on screen ("toast-click", Windows' own activation path) opens
+ * the direct conversation. Screenshots in .gate/logs/<prefix>-lane3-1/.
+ */
+export async function stepChatDesktop(ctx) {
+  const { h } = ctx
+  const alice = ctx.state.alice
+  const vm = ctx.state.app?.via?.vm
+  const dir = ctx.laneShots(1)
+  console.log('\n  2b. Chat on the desktop: toasts, the taskbar badge, a click on a toast')
+  if (!vm || !alice) {
+    h.check('the desktop chat step runs after step 1 on Windows', false, !vm ? 'not the Windows transport' : 'no web client from step 1')
+    return
+  }
+  const app = ctx.launch({ name: `${ctx.name}t${RUN}`, label: 'toast', env: { NEO_TEST_LIMITED: '1', NEO_TEST_NOTIFY: 'post', NEO_FRAME: '60,60,900,600' } })
+  const conn = await app.waitFor('connected', () => true, 45000)
+  h.check('a second, unelevated app instance connects', !!conn, conn ? `session ${conn.session}` : app.stderr.slice(-3).join(' | '))
+  if (!conn) return
+  await app.waitFor('user', (e) => e.name === alice.name, 15000)
+  await h.seesAll(alice, [app.name])
+  let mark = app.lines.length
+  app.send('focus off')
+  app.send('notify post')
+  const mode = await app.waitFor('notify-mode', () => true, 5000, mark)
+  h.check('it can post toasts (not elevated, notifications supported)', mode?.post === '1' && mode?.supported === '1',
+    mode ? `post=${mode.post} supported=${mode.supported} elevated=${mode.elevated}` : 'no notify-mode line')
+
+  // The direct message first: Windows shows queued toasts one at a time, and
+  // the one on screen when "toast-click" runs is the one clicked.
+  await alice.page.locator('.members .member', { hasText: app.name }).first().click({ button: 'right' })
+  await alice.page.locator('[data-context-menu] [role=menuitem]', { hasText: 'Send direct message' }).first().click()
+  const secret = `a toast for you ${RUN}`
+  await h.say(alice, secret)
+  const d = await app.waitFor('notify', (e) => e.kind === 'direct' && e.from === alice.name, 15000, mark)
+  h.check('a direct message posts a toast', d?.posted === '1', d ? `posted=${d.posted}` : 'no notify line')
+  const badge = await app.waitFor('badge', (e) => Number(e.count) >= 1, 5000, mark)
+  h.check('the taskbar takes the unread badge', badge?.shown === '1', badge?.line ?? 'no badge line')
+  const played = await app.waitFor('sound', (e) => e.kind === 'message', 5000, mark)
+  h.check('the message cue plays (PlaySound)', played?.played === '1', played?.line ?? 'no sound line')
+
+  // The toast slides in: let it settle, then the whole screen.
+  await sleep(1500)
+  const remote = `${vm.runDir}\\shots\\desktop-toast-${RUN}.png`
+  app.send(`desktop-shot ${remote}`)
+  const shot = await app.waitFor('desktop-shot', (e) => e.path === remote, 20000, mark)
+  mkdirSync(dir, { recursive: true })
+  const local = shot ? await vm.fetch(remote, join(dir, 'desktop-toast.png')) : null
+  h.check('a desktop screenshot with the toast and the taskbar badge', !!local, local ?? 'desktop-shot failed')
+
+  mark = app.lines.length
+  app.send('toast-click')
+  const click = await app.waitFor('toast-click', () => true, 5000, mark)
+  const opened = await app.waitFor('opened', () => true, 10000, mark)
+  h.check('clicking the toast on screen opens its conversation', click?.found === '1' && opened?.ok === '1' && /^direct:/.test(opened?.conversation ?? ''),
+    `${click?.line ?? 'no toast-click'}; ${opened?.line ?? 'no opened line'}`)
+
+  await alice.page.locator('.conv-target__clear').first().click().catch(() => undefined)
+  const mention = `@${app.name} look at the desktop ${RUN}`
+  await h.say(alice, mention)
+  const m = await app.waitFor('notify', (e) => e.kind === 'mention' && e.from === alice.name, 15000, mark)
+  h.check('a mention posts a toast', m?.posted === '1', m ? `posted=${m.posted}` : 'no notify line')
+  app.send('focus on')
+  const cleared = await app.waitFor('unread', (e) => e.direct === '0', 5000, mark)
+  h.check('with the direct conversation open and the window focused, nothing direct is unread', !!cleared, cleared?.line ?? '')
+  await sleep(300)
+  await app.screenshot('chat-toast-opened', dir)
+  await alice.page.locator('.conv-target__clear').first().click().catch(() => undefined)
+  const r = await app.quit()
+  h.check('toast: the app quits cleanly on "quit"', r.code === 0, `exit ${r.code ?? r.signal}`)
 }
 
 // ── step 3: whisper, shout, listening, local volume (lanes 2, 3.3) ──────────

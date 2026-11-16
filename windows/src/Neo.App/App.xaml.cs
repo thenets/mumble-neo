@@ -13,6 +13,7 @@ public partial class App : Application
     private SettingsWindow? _settings;
     private AppServices? _services;
     private TestMode? _testMode;
+    private ChatDesktop? _chatDesktop;
     private readonly LaunchOptions _launch = LaunchOptions.Current();
 
     public App()
@@ -55,6 +56,7 @@ public partial class App : Application
         {
             _settings?.Close();
             _testMode?.Dispose();
+            _chatDesktop?.Dispose();
             _services.Dispose();
         };
         _window.Activate();
@@ -64,6 +66,15 @@ public partial class App : Application
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(_window);
         // Explorer's TaskbarButtonCreated must reach the window if it runs elevated.
         Neo.Platform.Shell.TaskbarBadge.AllowTaskbarMessages(hwnd);
+        // Focus, toasts, cues and the taskbar badge for the chat.
+        try
+        {
+            _chatDesktop = new ChatDesktop(_services.Model, _window, hwnd, testMode: _launch.Test is not null);
+        }
+        catch (Exception e)
+        {
+            Log.Error("chat desktop", e);
+        }
         _services.StartScenario(d => _services.Model.OpenDialog(d));
         if (_launch.Test is { } test)
         {
@@ -86,6 +97,8 @@ public partial class App : Application
         _settings?.Close();
         _testMode?.Dispose();
         _testMode = null;
+        _chatDesktop?.Dispose();
+        _chatDesktop = null;
         _services?.Dispose();
         Exit();
     }
