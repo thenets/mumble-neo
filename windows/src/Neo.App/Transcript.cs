@@ -12,98 +12,9 @@ using Neo.Core;
 
 namespace Neo.App;
 
-public abstract record TranscriptItem
-{
-    private TranscriptItem() { }
-
-    public sealed record Day(string Label, string Key) : TranscriptItem;
-
-    /// <summary>A message; Header shows the sender and time (off for a grouped follow-up).</summary>
-    public sealed record Message(ChatLine Line, bool Header, bool Mention) : TranscriptItem;
-
-    public sealed record System(ChatLine Line) : TranscriptItem;
-}
-
-public static class TranscriptLayout
-{
-    /// <summary>Lines from the same sender within this long of each other group under one header.</summary>
-    public const double GroupWindowMs = 5 * 60_000;
-
-    public static List<TranscriptItem> Items(IEnumerable<ChatLine> lines, string? selfName, bool groupMessages, bool highlightMentions,
-        Func<double, DateTime>? toLocal = null, DateTime? today = null)
-    {
-        toLocal ??= ms => DateTimeOffset.FromUnixTimeMilliseconds((long)ms).ToLocalTime().DateTime;
-        var now = (today ?? DateTime.Now).Date;
-        var output = new List<TranscriptItem>();
-        DateTime? lastDay = null;
-        ChatLine? prev = null;
-        foreach (var l in lines)
-        {
-            var day = toLocal(l.At).Date;
-            if (day != lastDay)
-            {
-                output.Add(new TranscriptItem.Day(DayLabel(day, now), day.ToString("yyyy-M-d", System.Globalization.CultureInfo.InvariantCulture)));
-                lastDay = day;
-                prev = null;
-            }
-            if (l.Scope == ChatScope.System && !l.Welcome)
-            {
-                output.Add(new TranscriptItem.System(l));
-                prev = null;
-                continue;
-            }
-            // The web's isGrouped: same author, scope and target, close in time.
-            var grouped = groupMessages && prev is not null && prev.FromSession == l.FromSession && prev.From == l.From
-                && prev.Scope == l.Scope && prev.TargetId == l.TargetId && l.At - prev.At < GroupWindowMs && !l.Welcome;
-            var mention = highlightMentions && selfName is not null && l.From != selfName && Mentions.Contains(l.Text, selfName);
-            output.Add(new TranscriptItem.Message(l, !grouped, mention));
-            prev = l;
-        }
-        return output;
-    }
-
-    /// <summary>"Today", "Yesterday", else the full date (DateFormatter's relative full style).</summary>
-    public static string DayLabel(DateTime day, DateTime today)
-    {
-        if (day == today) return "Today";
-        if (day == today.AddDays(-1)) return "Yesterday";
-        return day.ToString("D", System.Globalization.CultureInfo.CurrentCulture);
-    }
-}
-
 /// <summary>The @mentions in a message, styled (Transcript.swift MentionStyle): yours on the mention colour, others' in the accent.</summary>
-public static class MentionStyle
+public static partial class MentionStyle
 {
-    public static List<(MdRun Run, MentionKind? Kind)> Apply(List<MdRun> runs, IEnumerable<string> names, string? selfName)
-    {
-        var plain = global::Neo.Core.Markdown.Text(runs);
-        var found = Mentions.Highlights(plain, names, selfName);
-        var output = new List<(MdRun, MentionKind?)>();
-        var pos = 0;
-        foreach (var r in runs)
-        {
-            var start = pos;
-            var end = pos + r.Text.Length;
-            pos = end;
-            var cuts = found.Where(f => f.Range.Start < end && f.Range.End > start && !r.Style.HasFlag(MdStyle.Code)).ToList();
-            if (cuts.Count == 0)
-            {
-                output.Add((r, null));
-                continue;
-            }
-            var at = start;
-            foreach (var (range, kind) in cuts.OrderBy(c => c.Range.Start))
-            {
-                var a = Math.Max(range.Start, start);
-                var b = Math.Min(range.End, end);
-                if (a > at) output.Add((r with { Text = plain[at..a] }, null));
-                output.Add((r with { Text = plain[a..b] }, kind));
-                at = b;
-            }
-            if (at < end) output.Add((r with { Text = plain[at..end] }, null));
-        }
-        return output;
-    }
 
     /// <summary>A RichTextBlock for a message: Markdown runs with the mentions styled.</summary>
     public static RichTextBlock Block(string text, IEnumerable<string> names, string? selfName, double size)

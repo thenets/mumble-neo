@@ -14,6 +14,8 @@
 //   NEO_EPHEMERAL=1       keep settings, recent servers and the rest in memory
 //                         only (implied by NEO_FAKE, as on the Mac)
 //   NEO_DATA_DIR=path     the data directory instead of %LOCALAPPDATA%\Mumble Neo
+//   NEO_AUTO_JOIN=1       join at launch in every scenario (name-taken, tofu:
+//                         the refusal and the TOFU dialog, for screenshots)
 //   NEO_DEMO_VOICE=1, NEO_DEMO_WHISPER=<id>, NEO_VOLUME_POPOVER=sidebar|inspector
 //                         the Mac's VoiceDemo screenshot setups
 //
@@ -38,6 +40,7 @@ public sealed record LaunchOptions
     public bool Ephemeral { get; init; }
     public string DataDirectory { get; init; } = "";
     public bool DemoVoice { get; init; }
+    public bool AutoJoin { get; init; }
     public uint? DemoWhisper { get; init; }
     public LocalVolumeAnchor.PlaceKind? VolumePopover { get; init; }
 
@@ -90,6 +93,7 @@ public sealed record LaunchOptions
             Ephemeral = Value("NEO_EPHEMERAL") == "1" || fake is not null,
             DataDirectory = dir,
             DemoVoice = Value("NEO_DEMO_VOICE") is not null,
+            AutoJoin = Value("NEO_AUTO_JOIN") == "1",
             DemoWhisper = uint.TryParse(Value("NEO_DEMO_WHISPER"), out var w) ? w : null,
             VolumePopover = popover,
         };

@@ -10,7 +10,8 @@
       "tests\\Neo.Core.Tests\\Neo.Core.Tests.csproj",
       "tests\\Neo.Audio.Tests\\Neo.Audio.Tests.csproj",
       "tests\\Neo.Native.Tests\\Neo.Native.Tests.csproj",
-      "tests\\Neo.Live.Tests\\Neo.Live.Tests.csproj"
+      "tests\\Neo.Live.Tests\\Neo.Live.Tests.csproj",
+      "tests\\Neo.App.Tests\\Neo.App.Tests.csproj"
     ]
   }
 }

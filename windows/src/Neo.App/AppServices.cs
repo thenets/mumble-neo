@@ -109,7 +109,7 @@ public sealed class AppServices : IDisposable
     {
         if (Scenario is not { } scenario || Model.Engine is not FakeEngine fake) return;
         var model = Model;
-        if (scenario.AutoJoins()) model.Join(new ConnectOptions(FakeScenarios.Address, FakeScenarios.Name));
+        if (scenario.AutoJoins() || Launch.AutoJoin) model.Join(new ConnectOptions(FakeScenarios.Address, FakeScenarios.Name));
         var started = false;
         void Check(object? _, System.ComponentModel.PropertyChangedEventArgs e)
         {
