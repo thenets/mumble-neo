@@ -27,12 +27,13 @@ android/build/
 android/app/build/
 android/dist/
 android/local.properties
-# The native Linux app (linux/): dotnet's output, flatpak-builder's state and
+# The native Linux app (linux/): dotnet's output, libneo_apm.so (linux/native/build.sh), flatpak-builder's state and
 # repos, the packages, and screenshots of VM runs (linux/vm/shot.sh, smoke.sh).
 linux/**/bin/
 linux/**/obj/
 linux/**/.flatpak-builder/
 linux/**/build-dir/
+linux/native/out/
 linux/dist/
 linux/vm/evidence/
 linux/test/evidence/
