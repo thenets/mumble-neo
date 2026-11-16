@@ -13,12 +13,17 @@ protocol through libneo, the server's Go stack built as a C library
 | `Neo.Core` | net9.0 | the port of NeoKit: domain, reducer, tree, commands, settings v12, Markdown, chat inbox, voice targets, keys (Windows virtual keys), identity and trust, blobs, `AppModel`, `FakeEngine`, `LiveEngine`, Restore |
 | `Neo.Audio` | net9.0 | the port of NeoAudio: gate, auto level, jitter buffer, PLC, resampler, pipelines, mixer, opus; the `IAudioBackend` seam and a virtual device for tests |
 | `Neo.Live` | net9.0 | `LiveStack`: libneo voice to the audio pipeline (the Mac's NeoLive) |
+| `Neo.Shell` | net9.0 | the shell's UI-free code: `Logic/` (menus, transcript layout, composer, key router and recorder, tray model, test mode protocol), `LaunchOptions`, `AppServices` and `EngineFactory` (the OS pieces injected through `PlatformServices`), `TestModeIO`, `TestModeCore`, and the `ICuePlayer` and `IBadge` seams |
 | `Neo.Platform` | net9.0-windows | WASAPI, the CNG identity key, Credential Manager, WIC, the keyboard hook, the taskbar badge (below) |
-| `Neo.App` | net9.0-windows, WinUI 3 | the app (`MumbleNeo.exe`), its test mode |
+| `Neo.App` | net9.0-windows, WinUI 3 | the app (`MumbleNeo.exe`), its test mode's Windows words |
+
+The portable projects (the first six) live in `dotnet/src`, shared with the
+Linux client; Neo.Platform and Neo.App in `windows/src`.
 
 The portable projects and their tests build and run on the Mac host
-(`make windows-test`; `windows/scripts/native.sh` builds libneo and opus as
-host dylibs and, with zig, as Windows DLLs). Neo.Platform and Neo.App build
+(`make dotnet-test`; they live in `dotnet/`, shared with the Linux client;
+`dotnet/scripts/native.sh` builds libneo and opus as host dylibs and, with
+zig, as Windows DLLs and Linux shared objects). Neo.Platform and Neo.App build
 only in the VM (`make windows`, `make windows-dist`).
 
 **Where data lives:** `%LOCALAPPDATA%\Mumble Neo\` (settings, TOFU pins,
@@ -156,7 +161,9 @@ each piece and leaves a log, WAV recordings and PNGs in
 ## Test mode
 
 For the VM suite, a port of the Mac's (`docs/macos.md`, "Test mode"):
-`windows/src/Neo.App/TestMode.cs`. It implies `NEO_EPHEMERAL` (a fresh
+`dotnet/src/Neo.Shell/TestModeCore*.cs` (the words that need only the model,
+shared with the Linux client) and `windows/src/Neo.App/TestMode*.cs` (the
+Windows ones). It implies `NEO_EPHEMERAL` (a fresh
 identity per launch, no Credential Manager, no saved settings).
 
 | Variable | What it does |
@@ -207,7 +214,7 @@ It says the Mac's `neotest <word> k=v` lines (`started`, `window id=<HWND>`,
   the global plan changes (the shared step 7 takes its Windows-only key
   checks when an app says `hotkeys`).
 
-Over TCP (`TestModeIO.cs`) each client first gets every line said so far,
+Over TCP (Neo.Shell's `TestModeIO.cs`) each client first gets every line said so far,
 then the live ones; stdin is not read; when the last client disconnects,
 the app quits (stdin closing does the same in stdin mode). The chat, voice
 control, identity and avatar words of the Mac's Phase 3 lanes come with the
@@ -317,7 +324,7 @@ Launching an instance this way takes seconds, and much longer under a full
 gate's load, so `NativeApp.waitFor`'s windows count from the app's first
 line, not from the launch (the launch has its own cap, `NativeApp.LAUNCH_MS`,
 150 s); otherwise a slow start ate the TOFU wait of step 1 while the app then
-connected. `node --test windows/test/*.test.mjs` (in `make windows-test`)
+connected. `node --test windows/test/*.test.mjs` (in `make dotnet-test`)
 checks this on the host.
 
 Steps (the plan's numbers): **1** QUIC voice both ways with a web client,
