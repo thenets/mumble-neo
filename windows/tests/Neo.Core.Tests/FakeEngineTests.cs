@@ -229,6 +229,6 @@ public class TalkingTests
         Assert.True(d && !e);
     }
 
-    // The Swift suite's `mentions` case tests Mentions (State/Mentions.swift),
-    // which belongs to a later lane: it moves there with the port.
+    // The Swift suite's `mentions` case tests Mentions (State/Mentions.swift):
+    // it is MentionTests.MentionsFollowTheWebRule in ChatInboxTests.cs.
 }

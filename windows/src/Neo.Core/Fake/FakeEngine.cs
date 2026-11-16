@@ -38,7 +38,7 @@ public sealed record FakeEngineOptions
     public string? RequirePin { get; init; }
 }
 
-public sealed class FakeEngine : IEngine
+public sealed partial class FakeEngine : IEngine
 {
     public const uint SelfSession = 1;
     public const string Welcome = "**Welcome** to the fake server. Nothing here is real.";
