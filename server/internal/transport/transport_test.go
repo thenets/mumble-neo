@@ -415,6 +415,43 @@ func TestShutdownCloseCode(t *testing.T) {
 	}
 }
 
+// Shutdown may run while Serve is still starting (a server stopped right
+// after it started, as every short test does): Serve returns
+// ErrServerClosed, and the two do not race (go test -race).
+func TestShutdownWhileServeStarts(t *testing.T) {
+	rot, err := certs.NewRotating(certs.RotatingOptions{Hosts: []string{"127.0.0.1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 50 {
+		srv, err := transport.NewServer(transport.Options{
+			TLSConfig: &tls.Config{GetCertificate: rot.GetCertificate},
+			Handler:   newEchoHandler(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- srv.Serve(conn) }()
+		if err := srv.Close(); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-done:
+			if !errors.Is(err, transport.ErrServerClosed) {
+				t.Fatalf("Serve: %v, want ErrServerClosed", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("Serve did not return after Close")
+		}
+		conn.Close()
+	}
+}
+
 func TestUnauthenticatedCap(t *testing.T) {
 	h := newEchoHandler()
 	hs := startServer(t, h, func(o *transport.Options) { o.MaxUnauthenticated = 1 })
