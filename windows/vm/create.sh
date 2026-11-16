@@ -42,6 +42,19 @@ unattend_iso="$NEO_WINVM_CACHE/neo-unattend.iso"
 UTM_DOCS="$HOME/Library/Containers/com.utmapp.UTM/Data/Documents"
 MEM_MB=8192 CORES=6 DISK_MB=102400
 
+# A freshly installed or updated UTM opens a "What's New" sheet on launch.
+# While it is up, AppleScript "start" hangs, and UTM 5.0.7 crashed (SwiftUI)
+# opening the VM window behind it, killing the install. Mark the notes as read
+# before UTM starts.
+utm_prefs="$HOME/Library/Containers/com.utmapp.UTM/Data/Library/Preferences/com.utmapp.UTM.plist"
+utm_ver="$(defaults read /Applications/UTM.app/Contents/Info.plist CFBundleShortVersionString)"
+if [ "$(defaults read "$utm_prefs" ReleaseNotesLastVersion 2>/dev/null)" != "$utm_ver" ]; then
+	if pgrep -qf /Applications/UTM.app/Contents/MacOS/UTM; then
+		osascript -e 'tell application "UTM" to quit' || true
+		sleep 3
+	fi
+	defaults write "$utm_prefs" ReleaseNotesLastVersion -string "$utm_ver"
+fi
 open -ga UTM
 for _ in $(seq 30); do winvm_utm 'get UTM version' >/dev/null 2>&1 && break; sleep 1; done
 
@@ -134,13 +147,16 @@ echo "created $NEO_WINVM_NAME ($id)"
 
 # Start, and get past "Press any key to boot from CD or DVD": the disk is
 # blank, so the firmware boots the first CD, which waits a few seconds for a
-# key and otherwise gives up. A short burst of Enter covers that window;
-# Setup itself ignores stray keys before its first page.
+# key and otherwise gives up and falls through to the UEFI shell. Enter is
+# sent once a second for a minute (the prompt's time depends on the firmware's
+# device scan). If the prompt was missed anyway, the shell is told to run the
+# CD's boot loader, followed by more Enter. Setup, being unattended, shows no
+# page these keys could act on.
 winvm_utm "start virtual machine id \"$id\""
-for _ in $(seq 40); do
-	winvm_utm "input keystroke virtual machine id \"$id\" text return" >/dev/null 2>&1 || true
-	sleep 0.5
-done
+key() { osascript -e "tell application \"UTM\" to input keystroke virtual machine id \"$id\" text $1" >/dev/null 2>&1 || true; }
+for _ in $(seq 60); do key return; sleep 1; done
+key '"FS0:\\efi\\boot\\bootaa64.efi" & return'
+for _ in $(seq 15); do sleep 1; key return; done
 echo "booting the installer; waiting for SSH (20-40 minutes)"
 
 "$NEO_WINVM_DIR/wait-ssh.sh" 5400
