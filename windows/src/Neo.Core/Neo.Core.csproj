@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The port of NeoKit (macos/Sources/NeoKit): domain, reducer, settings,
+       engines. Portable: builds and tests on any host. -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <RootNamespace>Neo.Core</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Neo.Core.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Neo.Proto/Neo.Proto.csproj" />
+    <ProjectReference Include="../Neo.Native/Neo.Native.csproj" />
+  </ItemGroup>
+</Project>

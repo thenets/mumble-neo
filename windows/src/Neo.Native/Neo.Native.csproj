@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- LibraryImport bindings of libneo (server/cmd/libneo/libneo.h) and opus,
+       with a resolver that finds windows/native/<rid>/ in development and the
+       libraries next to the executable when published. -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <RootNamespace>Neo.Native</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The libneo payloads (Libneo.V1, Neo.V1). -->
+    <ProjectReference Include="../Neo.Proto/Neo.Proto.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Neo.Native.Tests" />
+  </ItemGroup>
+</Project>
