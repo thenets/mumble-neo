@@ -92,6 +92,11 @@ It says the Mac's `neotest <word> k=v` lines (`started`, `window id=<HWND>`,
   `neotest record-tail rate= data=<base64 float32>`, to the asker only: how
   a suite on another machine runs its Goertzel on what the app heard.
 - `neotest control port=<n>` when listening on TCP.
+- `shot-screen <path>` (lane 3): the screen over the window, BitBlt instead
+  of PrintWindow. A `MenuFlyout` is drawn in a popup window of its own, so
+  an open menu is not in `shot`; the window must be in front
+  (`whisper-menu open` brings it forward). A screenshot taken by another
+  process (`windows/vm/shot.sh`) takes the focus and closes the menu first.
 
 Over TCP (`TestModeIO.cs`) each client first gets every line said so far,
 then the live ones; stdin is not read; when the last client disconnects,
@@ -207,17 +212,23 @@ connected. `node --test windows/test/*.test.mjs` (in `make windows-test`)
 checks this on the host.
 
 Steps (the plan's numbers): **1** QUIC voice both ways with a web client,
-ciphertext only on the server, a screenshot; **4** a server restart while
+ciphertext only on the server, a screenshot; **3** (`whisper`) from Side,
+a whisper to a web client in Root (target 1 by fingerprint), a shout into
+Root, a held target key (`hold`/`release`, the API the key router calls),
+listening to Root, local volume 0 silencing a peer in the recording, and the
+Windows screenshots of the Whisper menu, the voice targets editor and the
+local volume popover (`TestMode.Whisper.cs`: `whisper-menu`, `targets-editor`,
+`volume-popover`, `shot-screen`, plus `targets` and `priority`); **4** a server restart while
 the app is in Side and self-muted (it reconnects, Restore puts it back,
 voice flows again); **5** the relay forced on both sides; **2** chat
 (`stepChat`, as the Mac) and **2b** `chat-desktop` (Windows only: a second
 app instance started unelevated, `NEO_TEST_LIMITED=1` passing `-Limited` to
 `run-interactive.ps1`, posts real toasts; the taskbar badge, a desktop
-screenshot, a click on the toast); **6** avatars and comments; **identity**
+screenshot, a click on the toast); **3** whisper, shout, a held target,
+listening and local volume; **6** avatars and comments; **identity**
 (registering, link codes both ways, the admin token, the permission-filtered
-context menus, the info dialogs on live data). The hooks for 3 (whisper,
-shout, targets, listening, volume) and 7 (push to talk, mute, deafen) are the
-shared `stepWhisper`, `stepVoiceControls`: a Phase 3 lane adds its step's name to `STEPS` in
+context menus, the info dialogs on live data). The hook for 7 (push to talk,
+mute, deafen) is the shared `stepVoiceControls`: a Phase 3 lane adds its step's name to `STEPS` in
 `windows/test/e2e-voice.mjs` once the app answers its words
 (`WINDOWS_E2E_STEPS=quic,chat,close-alice,restart,relay` tries a list
 without editing).

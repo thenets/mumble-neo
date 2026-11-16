@@ -953,6 +953,7 @@ export async function stepWhisper(ctx) {
   const whisper = await h.hearPeer(bob, appVoice(app), args.settle)
   if (!h.check(`${bob.name} hears the app's whisper from Side`, whisper.heard, `ratio ${whisper.ratio.toFixed(1)}`)) await explain(bob, app)
   await app.screenshot('whisper')
+  if (ctx.prefix === 'windows') await windowsWhisperShots(ctx, app)
   app.send('whisper off')
 
   // lane 3.3: shout, listening, local volume. The app is in Side, bob in Root.
@@ -994,6 +995,7 @@ export async function stepWhisper(ctx) {
   h.check(`the app sets ${bob.name}'s local volume to 0`, vol?.volume === '0.00', vol?.line ?? 'no answer')
   const silenced = await quietFor(app, BOB, 10000)
   h.check(`local volume 0 silences ${bob.name} in the app's recording`, silenced.silent, fmt(silenced, BOB))
+  if (ctx.prefix === 'windows') await windowsVolumeShot(ctx, app, bob)
   app.send(`volume ${bob.name} 1`)
   const back = await app.hears(BOB, args.settle)
   h.check(`back at 100% the app hears ${bob.name} again`, back.heard, fmt(back, BOB))
@@ -1001,6 +1003,55 @@ export async function stepWhisper(ctx) {
   app.send('unlisten Root')
   const stopped = await app.waitFor('listening', (e) => e.channels === '-', 10000, mark)
   h.check('the app stops listening to Root', !!stopped)
+}
+
+/**
+ * Windows only (TestMode.Whisper.cs): with target 1 latched, the title
+ * bar's Whisper menu open and the voice targets editor, as screenshots
+ * (nothing drives a WinUI window from outside; the Mac's are VoiceDemo's).
+ */
+async function windowsWhisperShots(ctx, app) {
+  const { h } = ctx
+  let mark = app.lines.length
+  app.send('targets')
+  const list = await app.waitFor('targets', () => true, 5000, mark)
+  h.check('the app keeps the whisper as voice target 1', /(^|,)1:/.test(list?.list ?? ''), list?.list ?? 'no answer')
+  mark = app.lines.length
+  app.send('whisper-menu open')
+  const menu = await app.waitFor('whisper-menu', () => true, 5000, mark)
+  h.check('the title bar\'s Whisper menu opens', menu?.open === '1', menu?.line ?? 'no answer')
+  await sleep(600)
+  // The menu is a popup window of its own, so not in the window's PrintWindow
+  // ("shot"): "shot-screen" copies the screen over the window instead.
+  const remote = `${app.via.vm.runDir}\\shots\\${app.via.label}-lane3-3-whisper-menu.png`
+  mark = app.lines.length
+  app.send(`shot-screen ${remote}`)
+  const shot = await app.waitFor('shot', (e) => e.path === remote, 20000, mark)
+  const file = shot ? await app.via.vm.fetch(remote, join(ctx.shots, 'lane3-3-whisper-menu.png')) : null
+  h.check('screenshot of the open Whisper menu', !!file, file ?? 'shot-screen failed')
+  app.send('whisper-menu close')
+  await app.waitFor('whisper-menu', (e) => e.open === '0', 5000, mark)
+  mark = app.lines.length
+  app.send('targets-editor open')
+  const editor = await app.waitFor('targets-editor', () => true, 5000, mark)
+  h.check('the voice targets editor opens', editor?.open === '1', editor?.line ?? 'no answer')
+  await sleep(800)
+  await app.screenshot('lane3-3-targets-editor')
+  app.send('targets-editor close')
+  await app.waitFor('targets-editor', (e) => e.open === '0', 5000, mark)
+  await sleep(400)
+}
+
+/** Windows only: the local volume popover on bob's row (at 0%), as a screenshot. */
+async function windowsVolumeShot(ctx, app, bob) {
+  const mark = app.lines.length
+  app.send(`volume-popover ${bob.name}`)
+  const pop = await app.waitFor('volume-popover', () => true, 5000, mark)
+  ctx.h.check(`the local volume popover opens on ${bob.name}'s row`, !!pop && pop.session !== '-', pop?.line ?? 'no answer')
+  await sleep(700)
+  await app.screenshot('lane3-3-volume-popover')
+  app.send('volume-popover off')
+  await app.waitFor('volume-popover', (e) => e.session === '-', 5000, mark)
 }
 
 // ── step 4: server restart ──────────────────────────────────────────────────
