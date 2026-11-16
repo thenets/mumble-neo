@@ -125,8 +125,17 @@ const ANDROID = { 'android-test': 'android/' }
 // macos/ and every Go package libneo is built from select them.
 const MACOS = ['macos-unit', 'macos-e2e']
 const LIBNEO_CMD = /^server\/cmd\/libneo\//
+// The native Windows app (windows/, .NET): gate suites too. windows-unit is
+// `make windows-test` (libneo.dll / opus.dll cross-built with zig, the host
+// dylibs, dotnet test of the portable projects); windows-e2e is the VM suite.
+// windows-unit skips itself without dotnet 9, zig and Go
+// (windows/scripts/toolchain.sh), windows-e2e without WINDOWS_GATE=1 and the
+// VM. windows/, libneo's Go packages and C header, proto/libneo (Neo.Proto)
+// and the vendored libopus (opus.dll) select them.
+const WINDOWS = ['windows-unit', 'windows-e2e']
+const COPUS = /^macos\/Sources\/COpus\//
 // In the order they run: the cheap ones first, to fail fast.
-const GATE = ['proto-check', 'go-test', 'web-test', ...Object.keys(ANDROID), ...MACOS.slice(0, 1), ...Object.keys(LABS), ...Object.keys(FAKE), 'integration', ...Object.keys(REAL), ...Object.keys(DESKTOP), ...MACOS.slice(1)]
+const GATE = ['proto-check', 'go-test', 'web-test', ...Object.keys(ANDROID), ...MACOS.slice(0, 1), ...WINDOWS.slice(0, 1), ...Object.keys(LABS), ...Object.keys(FAKE), 'integration', ...Object.keys(REAL), ...Object.keys(DESKTOP), ...MACOS.slice(1), ...WINDOWS.slice(1)]
 const ALL_FAKE = Object.keys(FAKE)
 const ALL_REAL = Object.keys(REAL)
 const ALL_APP = [...ALL_FAKE, ...ALL_REAL]
@@ -433,16 +442,26 @@ function select(files) {
     if (GLOBAL.some((re) => re.test(f))) {
       note(GATE, 'build / harness file: full gate')
     } else if (/^proto\/libneo\//.test(f)) {
-      // Only libneo (Go, lnpb) and the macOS app (Swift, NeoProto) use it.
-      note(['proto-check', 'go-test', ...MACOS], 'libneo C ABI payloads: proto-check (lnpb), Go tests, the macOS app (proto-swift-check)')
+      // Only libneo (Go, lnpb), the macOS app (Swift, NeoProto) and the
+      // Windows app (C#, Neo.Proto, generated at build time) use it.
+      note(['proto-check', 'go-test', ...MACOS, ...WINDOWS], 'libneo C ABI payloads: proto-check (lnpb), Go tests, the macOS app (proto-swift-check), the Windows app (Neo.Proto)')
     } else if (/^scripts\/tools\//.test(f)) {
       note(['proto-check', 'macos-unit'], 'pinned code generators: proto-check, and proto-swift-check in macos-unit')
     } else if (f === 'scripts/lib/safe-rm.sh') {
-      // Sourced only by scripts/tools/*.sh and macos/scripts/*.sh.
-      note(['proto-check', ...MACOS], 'checked directory removal for the generator and macOS build scripts')
+      // Sourced only by scripts/tools/*.sh, macos/scripts/*.sh and windows/scripts/*.sh.
+      note(['proto-check', ...MACOS, 'windows-unit'], 'checked directory removal for the generator, macOS and Windows build scripts')
     } else if (LIBNEO_CMD.test(f)) {
-      note(['go-test', ...MACOS], 'libneo cgo exports / C header (macos-unit builds and ABI-checks the archive)')
+      note(['go-test', ...MACOS, ...WINDOWS], 'libneo cgo exports / C header (macos-unit builds and ABI-checks the archive, windows-unit the DLLs and dylib)')
+    } else if (f.startsWith('windows/vm/')) {
+      const inert = INERT.find((r) => r.re.test(f))
+      if (inert) note([], inert.why)
+      else note(['windows-e2e'], 'Windows VM scripts (only the VM suite uses them)')
+    } else if (f.startsWith('windows/')) {
+      const inert = INERT.find((r) => r.re.test(f))
+      if (inert) note([], inert.why)
+      else note(WINDOWS, 'native Windows app (its own dotnet build; only its suites run it)')
     } else if (f.startsWith('macos/')) {
+      if (COPUS.test(f)) note(WINDOWS, 'vendored libopus: the Windows app builds opus.dll from it')
       const inert = INERT.find((r) => r.re.test(f))
       if (inert) note([], inert.why)
       else note(MACOS, 'native macOS app (its own SwiftPM build; only its suites run it)')
@@ -495,7 +514,7 @@ function serverFile(f, note) {
   const testOnly = /_test\.go$/.test(f) || /\/testdata\//.test(f)
   if (testOnly) return
   if (integration.has(pkg)) note(['integration'], `${short} is in the integration suite's build`)
-  if (go().libneo.has(pkg)) note(MACOS, `${short} is in libneo, the macOS app's Go core`)
+  if (go().libneo.has(pkg)) note([...MACOS, ...WINDOWS], `${short} is in libneo, the macOS and Windows apps' Go core`)
   const tool = SERVER_TOOLS.find((r) => r.re.test(f))
   if (tool) note(tool.suites, tool.why)
   if (!binary.has(pkg)) return
@@ -651,6 +670,8 @@ const GATE_NAME = {
   'android-test': 'android',
   'macos-unit': 'macos-unit',
   'macos-e2e': 'macos-e2e',
+  'windows-unit': 'windows-unit',
+  'windows-e2e': 'windows-e2e',
 }
 const gateName = (t) => GATE_NAME[t] ?? (t in LABS || t in FAKE ? t : t.replace(/^e2e-/, ''))
 if (targets.includes('proto-check')) {

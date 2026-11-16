@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The port of NeoAudio's DSP (macos/Sources/NeoAudio): gate, levelling,
+       playout, mixer, the Opus wrapper. Portable: builds and tests on any host. -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <RootNamespace>Neo.Audio</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Neo.Native/Neo.Native.csproj" />
+  </ItemGroup>
+</Project>

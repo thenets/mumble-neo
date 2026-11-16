@@ -33,6 +33,14 @@ macos/.build/
 macos/build/
 macos/dist/
 macos/Frameworks/
+# The native Windows app (windows/): the libraries windows/scripts/native.sh
+# builds, the packaged zips, and dotnet's and Visual Studio's output.
+windows/native/
+windows/dist/
+windows/**/bin/
+windows/**/obj/
+windows/**/.vs/
+windows/**/*.user
 # Pinned code generators scripts/tools/ fetches or builds (protoc,
 # protoc-gen-go, protoc-gen-swift).
 .tools/

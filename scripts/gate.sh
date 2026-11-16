@@ -99,6 +99,13 @@ add desktop-tauri e2e 'if why=$(desktop-tauri/scripts/toolchain.sh); then make -
 add macos-unit unit 'if why=$(macos/scripts/toolchain.sh); then make -s --no-print-directory macos-test && make -s --no-print-directory proto-swift-check; else echo "macos-unit: SKIPPED: $why"; fi'
 # Its end-to-end suite runs only in the mumble-neo-mac test VM (MACOS_GATE=1).
 add macos-e2e e2e 'if [ "${MACOS_GATE:-}" != 1 ]; then echo "macos-e2e: SKIPPED: runs only with MACOS_GATE=1 (the mumble-neo-mac test VM)"; elif why=$(macos/scripts/toolchain.sh); then make -s --no-print-directory macos-e2e; else echo "macos-e2e: SKIPPED: $why"; fi'
+# The native Windows app (windows/): libneo.dll and opus.dll cross-built with
+# zig, the host dylibs, and dotnet test of the portable projects on the host.
+# Without a .NET 9 SDK, zig and Go it passes with a SKIPPED line.
+add windows-unit unit 'if why=$(windows/scripts/toolchain.sh); then make -s --no-print-directory windows-test; else echo "windows-unit: SKIPPED: $why"; fi'
+# Its end-to-end suite drives the app in the mumble-neo-win VM (WINDOWS_GATE=1
+# and the VM answering SSH).
+add windows-e2e e2e 'if [ "${WINDOWS_GATE:-}" != 1 ]; then echo "windows-e2e: SKIPPED: runs only with WINDOWS_GATE=1 (and the mumble-neo-win VM up)"; elif ! windows/vm/ssh.sh true >/dev/null 2>&1; then echo "windows-e2e: SKIPPED: the Windows VM does not answer (windows/vm/ssh.sh true)"; else make -s --no-print-directory windows-e2e; fi'
 # The Android app's JVM unit tests (Gradle, one JVM, ~40 s warm). It needs a
 # JDK and the Android SDK; without them it passes with a SKIPPED line rather
 # than failing the gate (`make android-sdk` installs them in user space).
@@ -116,7 +123,7 @@ declare -A EST=(
 	[screenshare-net]=290 [dialogs-lab]=120 [transfers-ui]=110 [screenshare]=70 [go]=60 [update]=42 [screenshare-ui]=42
 	[settings]=28 [photo-viewer]=28 [avatar-ui]=27 [admin-settings]=26
 	[default-voice]=26 [e2ee]=24 [status]=19 [vista-lab]=18 [classic-ui]=16
-	[desktop]=45 [desktop-tauri]=60 [android]=40 [macos-unit]=60 [macos-e2e]=150 [admin]=15 [join]=15 [voice]=14 [theme-ui]=14 [status-ui]=25 [reconnect]=11 [avatar]=10
+	[desktop]=45 [desktop-tauri]=60 [android]=40 [macos-unit]=60 [macos-e2e]=150 [windows-unit]=45 [windows-e2e]=180 [admin]=15 [join]=15 [voice]=14 [theme-ui]=14 [status-ui]=25 [reconnect]=11 [avatar]=10
 	[vitest]=8 [cert]=8 [e2e]=5 [unsupported]=3
 )
 mapfile -t ORDER < <(for n in "${ORDER[@]}"; do
