@@ -262,12 +262,19 @@ public static class Ui
     }
 
     /// <summary>A label with an icon, for an error or warning line.</summary>
-    public static StackPanel Notice(string glyph, string text, Brush color)
+    public static Grid Notice(string glyph, string text, Brush color)
     {
-        var t = Text(text, 13, color: color, wrap: true);
-        var p = HStack(8, Icon(glyph, 14, color), t);
-        t.MaxWidth = 520;
-        return p;
+        // A grid, not a horizontal StackPanel: that measures the text at
+        // infinite width, so it wrapped only at a fixed MaxWidth and was cut
+        // off in a narrower card (the encryption dialog's Classic warning).
+        var g = Columns("auto", "*");
+        g.ColumnSpacing = 8;
+        var icon = Icon(glyph, 14, color);
+        icon.VerticalAlignment = VerticalAlignment.Top;
+        icon.Margin = new Thickness(0, 2, 0, 0);
+        g.Children.Add(icon.At(0));
+        g.Children.Add(Text(text, 13, color: color, wrap: true).At(1));
+        return g;
     }
 
     /// <summary>Put text on the clipboard and say so.</summary>

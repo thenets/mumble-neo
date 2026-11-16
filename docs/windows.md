@@ -99,6 +99,20 @@ control, identity and avatar words of the Mac's Phase 3 lanes come with the
 Windows lanes, each in its own `TestMode.<Lane>.cs` implementing a
 `Register*` partial method (and `JoinOptions` for the identity lane).
 
+Identity (`TestMode.Identity.cs`, the Mac's `TestModeIdentity.swift`):
+`NEO_TEST_ADMIN_TOKEN` and `NEO_TEST_LINK_CODE` go into the join; lines
+`self`, `linkcode`, `keys`, `admin`, `dialog`; commands `register`,
+`linkcode`, `keys`, `admin`, `dialog <kind> [name]`. Windows adds, for its
+run of the identity step: `menu user|channel <name>` (opens that row's
+context menu, as a right click would, inside the window so `shot` sees it,
+and says its items as drawn: `items=Kick…:1,Ban…:0,…`) and `menu off`;
+`press <label>` (a dialog's button, through its automation peer);
+`serverinfo` and `userinfo <name>` (what the server and user info dialogs
+show, from the live engine: the pinned hashes, three polls of UserStats).
+The step checks the menus of an admin against a registered non-admin's, the
+identity dialog's own link code, and a second app redeeming the admin's code
+(`NEO_TEST_LINK_CODE`) and replacing its session.
+
 ```powershell
 # by hand in the VM's desktop session (run-interactive.ps1), then talk to port 47600 from the host
 $env:NEO_TEST_JOIN='192.168.64.1:8443'; $env:NEO_TEST_TOFU='accept'; $env:NEO_TEST_TONE_HZ='1100'
@@ -144,11 +158,12 @@ checks this on the host.
 Steps (the plan's numbers): **1** QUIC voice both ways with a web client,
 ciphertext only on the server, a screenshot; **4** a server restart while
 the app is in Side and self-muted (it reconnects, Restore puts it back,
-voice flows again); **5** the relay forced on both sides. The hooks for 2
+voice flows again); **5** the relay forced on both sides; **identity**
+(registering, link codes both ways, the admin token, the permission-filtered
+context menus, the info dialogs on live data). The hooks for 2
 (chat), 3 (whisper, shout, targets, listening, volume), 6 (avatars,
-comments), 7 (push to talk, mute, deafen) and identity are the shared
-`stepChat`, `stepWhisper`, `stepAvatars`, `stepVoiceControls`,
-`stepIdentity`: a Phase 3 lane adds its step's name to `STEPS` in
+comments) and 7 (push to talk, mute, deafen) are the shared
+`stepChat`, `stepWhisper`, `stepAvatars`, `stepVoiceControls`: a Phase 3 lane adds its step's name to `STEPS` in
 `windows/test/e2e-voice.mjs` once the app answers its words
 (`WINDOWS_E2E_STEPS=quic,chat,close-alice,restart,relay` tries a list
 without editing).
