@@ -50,7 +50,7 @@ public sealed class ChannelSidebar : View
         _tree.ItemInvoked += (_, e) =>
         {
             if (e.InvokedItem is not TreeViewNode n || !_keys.TryGetValue(n, out var key)) return;
-            if (key.StartsWith('u') && uint.TryParse(key[1..], out var s)) Model.SelectedUser = s;
+            if (key.StartsWith('u') && uint.TryParse(key[1..key.IndexOf('@')], out var s)) Model.SelectedUser = s;
             if (key.StartsWith('c') && uint.TryParse(key[1..], out var c)) Model.EnsurePermissions(c);
         };
         Refresh(new HashSet<string>());
@@ -98,14 +98,26 @@ public sealed class ChannelSidebar : View
     /// </remarks>
     private static void Reconcile(IList<TreeViewNode> children, List<TreeViewNode> want)
     {
+        // A node is never removed and inserted again (the TreeView fails fast on
+        // some such moves): a user moving channel gets a new node (its key holds
+        // the channel). Drop what went, then insert what is new in place.
+        var wanted = want.ToHashSet();
+        for (var i = children.Count - 1; i >= 0; i--)
+        {
+            if (!wanted.Contains(children[i])) children.RemoveAt(i);
+        }
         for (var i = 0; i < want.Count; i++)
         {
             if (i < children.Count && ReferenceEquals(children[i], want[i])) continue;
-            var at = children.IndexOf(want[i]);
-            if (at >= 0) children.RemoveAt(at);
+            if (children.Contains(want[i]))
+            {
+                // Reordered (a rename, rare): rebuild this list.
+                children.Clear();
+                foreach (var n in want) children.Add(n);
+                return;
+            }
             children.Insert(i, want[i]);
         }
-        while (children.Count > want.Count) children.RemoveAt(children.Count - 1);
     }
 
     private TreeViewNode Node(string key, FrameworkElement content, HashSet<string> seen)
@@ -120,7 +132,7 @@ public sealed class ChannelSidebar : View
         }
         var holder = (Border)n.Content;
         holder.Child = content;
-        if (key.StartsWith('u') && uint.TryParse(key[1..], out var s)) _userRows[s] = holder;
+        if (key.StartsWith('u') && uint.TryParse(key[1..key.IndexOf('@')], out var s)) _userRows[s] = holder;
         return n;
     }
 
@@ -128,7 +140,7 @@ public sealed class ChannelSidebar : View
     {
         var n = Node($"c{node.Id}", ChannelRow(node), seen);
         var kids = new List<TreeViewNode>();
-        foreach (var u in node.Users) kids.Add(Node($"u{u.Session}", UserRow(u), seen));
+        foreach (var u in node.Users) kids.Add(Node($"u{u.Session}@{node.Id}", UserRow(u), seen));
         foreach (var u in node.Listeners) kids.Add(Node($"l{node.Id}:{u.Session}", ListenerRow(u, node.Id), seen));
         foreach (var c in node.Children) kids.Add(Channel(c, seen));
         Reconcile(n.Children, kids);
