@@ -37,7 +37,10 @@ public sealed class WindowKeys : IDisposable
     {
         var code = GdkKeys.Code(keycode);
         var repeat = code is not null && !_held.Add(code);
-        // A dialog over the window (Settings, a key recorder) takes the keys.
+        // A dialog takes the keys: Settings (a key recorder in it) and the
+        // DialogRoute dialogs are AdwDialogs drawn inside this window, and any
+        // other window has its own focus.
+        if (_window is Adw.ApplicationWindow { VisibleDialog: not null }) return false;
         if (_window.GetFocus() is { } f && f.GetRoot() is { } root && !ReferenceEquals(root, _window)) return false;
         var used = _router.WindowKeyDown(code, GdkKeys.After(code, state, true), repeat, Typing(_window));
         // A modifier always passes on, so the rest of the window sees it held.
