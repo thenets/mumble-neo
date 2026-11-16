@@ -13,6 +13,9 @@
 //   volume-popover <name> [sidebar|inspector] | off
 //                               the local volume popover on that user's row
 //                               -> neotest volume-popover session=<n>|- place=…
+//   shot-screen <path>          a PNG of the screen over the window (an open menu
+//                               is a popup window of its own, not in PrintWindow)
+//                               -> neotest shot path= width= height= bytes=
 //   targets                     -> neotest targets list=<id:label:key:kind,…|->
 //   priority <name>|me on|off   ask the server to set or clear priority speaker
 //                               -> neotest priority session= on=0|1 result=ok|<error code>
@@ -89,11 +92,35 @@ public sealed partial class TestMode
             Say("targets", ("list", list.Length == 0 ? "-" : list));
         });
         Command("priority", arg => _ = PriorityAsync(arg));
+        Command("shot-screen", ShotScreen);
         ModelChanges += ReportPriority;
     }
 
     /// <summary>A label inside the targets list: no separators of its own.</summary>
     private static string Part(string v) => v.Length == 0 ? "-" : v.Replace(',', '_').Replace(':', '_');
+
+    /// <summary>shot-screen &lt;path&gt;: the screen over the window (WindowShot.CaptureScreen), for an open menu; answered like shot.</summary>
+    private void ShotScreen(string path)
+    {
+        if (path.Length == 0 || WindowShot.CaptureScreen(_hwnd) is not { } image)
+        {
+            Error(path.Length == 0 ? "usage: shot-screen <path>" : "shot-screen: BitBlt failed");
+            return;
+        }
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                var (ok, detail) = WindowShot.Save(image, path);
+                return ok ? NeoTest.Line("shot", ("path", path), ("width", image.Width.ToString()), ("height", image.Height.ToString()), ("bytes", detail))
+                    : NeoTest.Line("error", ("what", $"shot-screen: {detail}"));
+            }
+            catch (Exception e)
+            {
+                return NeoTest.Line("error", ("what", $"shot-screen: {e.Message}"));
+            }
+        }).ContinueWith(t => _io.Say(t.Result), TaskScheduler.FromCurrentSynchronizationContext());
+    }
 
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(nint hwnd);

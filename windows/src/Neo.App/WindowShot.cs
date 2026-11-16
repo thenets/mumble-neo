@@ -11,7 +11,20 @@ namespace Neo.App;
 public static partial class WindowShot
 {
     /// <summary>The window's pixels as straight RGBA, or null when PrintWindow fails. Call on the UI thread.</summary>
-    public static RgbaImage? Capture(nint hwnd)
+    public static RgbaImage? Capture(nint hwnd) => Grab(hwnd, (dc, screen, r, w, h) => PrintWindow(hwnd, dc, PwRenderFullContent));
+
+    /// <summary>
+    /// The screen where the window is (its rectangle, BitBlt from the screen):
+    /// unlike PrintWindow it shows what is composed on top of the window, such
+    /// as a menu flyout drawn in a popup window of its own, but the window must
+    /// be in front.
+    /// </summary>
+    public static RgbaImage? CaptureScreen(nint hwnd) =>
+        Grab(hwnd, (dc, screen, r, w, h) => BitBlt(dc, 0, 0, w, h, screen, r.Left, r.Top, SrcCopy | CaptureBlt));
+
+    private delegate bool Painter(nint dc, nint screen, Rect r, int w, int h);
+
+    private static RgbaImage? Grab(nint hwnd, Painter paint)
     {
         if (!GetWindowRect(hwnd, out var r)) return null;
         int w = r.Right - r.Left, h = r.Bottom - r.Top;
@@ -22,7 +35,7 @@ public static partial class WindowShot
         var old = SelectObject(dc, bmp);
         try
         {
-            if (!PrintWindow(hwnd, dc, PwRenderFullContent)) return null;
+            if (!paint(dc, screen, r, w, h)) return null;
             var info = new BitmapInfoHeader
             {
                 Size = (uint)Marshal.SizeOf<BitmapInfoHeader>(),
@@ -61,6 +74,12 @@ public static partial class WindowShot
     }
 
     private const uint PwRenderFullContent = 2;
+    private const uint SrcCopy = 0x00CC0020;
+    private const uint CaptureBlt = 0x40000000;
+
+    [DllImport("gdi32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool BitBlt(nint dest, int x, int y, int w, int h, nint src, int sx, int sy, uint rop);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct Rect

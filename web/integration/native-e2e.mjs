@@ -909,13 +909,14 @@ async function windowsWhisperShots(ctx, app) {
   const menu = await app.waitFor('whisper-menu', () => true, 5000, mark)
   h.check('the title bar\'s Whisper menu opens', menu?.open === '1', menu?.line ?? 'no answer')
   await sleep(600)
-  await app.screenshot('lane3-3-whisper-menu')
+  // The menu is a popup window of its own, so not in the window's PrintWindow
+  // ("shot"): "shot-screen" copies the screen over the window instead.
+  const remote = `${app.via.vm.runDir}\\shots\\${app.via.label}-lane3-3-whisper-menu.png`
   mark = app.lines.length
-  app.send('whisper-menu probe')
-  const still = await app.waitFor('whisper-menu', (e) => e.probe === '1', 5000, mark)
-  console.log(`      the Whisper menu after the window shot: open=${still?.open}`)
-  // The whole VM screen too: a menu drawn as its own popup window is not in the window's PrintWindow.
-  await new Promise((resolve) => execFile(join(ROOT, 'windows/vm/shot.sh'), [join(ctx.shots, 'lane3-3-whisper-menu-screen.png')], { timeout: 90000 }, () => resolve()))
+  app.send(`shot-screen ${remote}`)
+  const shot = await app.waitFor('shot', (e) => e.path === remote, 20000, mark)
+  const file = shot ? await app.via.vm.fetch(remote, join(ctx.shots, 'lane3-3-whisper-menu.png')) : null
+  h.check('screenshot of the open Whisper menu', !!file, file ?? 'shot-screen failed')
   app.send('whisper-menu close')
   await app.waitFor('whisper-menu', (e) => e.open === '0', 5000, mark)
   mark = app.lines.length

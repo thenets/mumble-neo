@@ -86,8 +86,6 @@ public sealed class TitleBar : View
     public bool OpenWhisperMenu()
     {
         if (_whisper.Visibility != Visibility.Visible || _whisper.XamlRoot is null) return false;
-        // Drawn inside the window's own content (not a separate popup window), so PrintWindow sees it.
-        _whisper.Flyout.ShouldConstrainToRootBounds = true;
         _whisper.Flyout.ShowAt(_whisper, new FlyoutShowOptions { Placement = FlyoutPlacementMode.BottomEdgeAlignedRight });
         return true;
     }
