@@ -90,8 +90,10 @@ type Actor struct {
 	videoDirty bool
 	kfWake     *time.Timer
 	// bootstrapToken is the admin bootstrap token armed at this start
-	// ("" when none is pending or it was armed on an earlier start).
-	bootstrapToken string
+	// ("" when none is pending or it was armed on an earlier start). The
+	// actor sets it; BootstrapToken reads it from other goroutines, so it
+	// is atomic rather than actor-owned like the fields around it.
+	bootstrapToken atomic.Pointer[string]
 	// shareStats are what the status window shows per live share (when
 	// it started, keyframes the relay asked for); handle_status.go.
 	shareStats map[uint32]*shareStat
@@ -287,7 +289,7 @@ func (a *Actor) armBootstrapToken(ctx context.Context) error {
 	if err := st.SetMeta(ctx, store.MetaAdminTokenHash, tokenHash(tok)); err != nil {
 		return fmt.Errorf("state: store bootstrap token: %w", err)
 	}
-	a.bootstrapToken = tok
+	a.bootstrapToken.Store(&tok)
 	if a.cfg.AdminToken == "" {
 		a.log.Warn("admin bootstrap token generated: present it once from the web client to become admin",
 			"admin_bootstrap_token", tok)
@@ -305,7 +307,13 @@ func tokenHash(tok string) string {
 
 // BootstrapToken returns the admin bootstrap token armed when this actor was
 // created ("" if none was armed at this start). For tests and neotest.
-func (a *Actor) BootstrapToken() string { return a.bootstrapToken }
+// Safe from any goroutine.
+func (a *Actor) BootstrapToken() string {
+	if p := a.bootstrapToken.Load(); p != nil {
+		return *p
+	}
+	return ""
+}
 
 // Submit enqueues cmd, blocking while the inbox is full.
 func (a *Actor) Submit(ctx context.Context, cmd Command) error {

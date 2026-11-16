@@ -426,6 +426,34 @@ func TestBootstrapToken(t *testing.T) {
 	}
 }
 
+// BootstrapToken is read from outside the actor (neotest, /healthz-style
+// callers) while the actor spends the token: the read must not race the
+// spend (go test -race).
+func TestBootstrapTokenReadWhileSpent(t *testing.T) {
+	h := newHarness(t, nil)
+	tok := h.a.BootstrapToken()
+	stop := make(chan struct{})
+	read := make(chan string, 1)
+	go func() {
+		last := ""
+		for {
+			select {
+			case <-stop:
+				read <- last
+				return
+			default:
+				last = h.a.BootstrapToken()
+			}
+		}
+	}()
+	h.join("boss", withAuth(func(a *pb.Authenticate) { a.AdminBootstrapToken = tok }))
+	close(stop)
+	<-read
+	if got := h.a.BootstrapToken(); got != "" {
+		t.Fatalf("token %q still pending after the bootstrap join", got)
+	}
+}
+
 func TestBootstrapRegisteredKey(t *testing.T) {
 	h := newHarness(t, nil)
 	_, alice := h.join("alice")
