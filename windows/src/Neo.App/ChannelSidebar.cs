@@ -39,6 +39,14 @@ public sealed class ChannelSidebar : View
         _openSettings = App.Current.OpenSettings;
         _popovers = new LocalVolumePopovers(app.Model, LocalVolumeAnchor.PlaceKind.Sidebar);
         _tree.ItemTemplate = (DataTemplate)Application.Current.Resources["NeoTreeNodeTemplate"];
+        _tree.Collapsed += (_, e) =>
+        {
+            if (!_reconciling && _keys.TryGetValue(e.Node, out var k) && k.StartsWith('c') && uint.TryParse(k[1..], out var c)) _collapsed.Add(c);
+        };
+        _tree.Expanding += (_, e) =>
+        {
+            if (_keys.TryGetValue(e.Node, out var k) && k.StartsWith('c') && uint.TryParse(k[1..], out var c)) _collapsed.Remove(c);
+        };
         _tree.ItemInvoked += (_, e) =>
         {
             if (e.InvokedItem is not TreeViewNode n || !_keys.TryGetValue(n, out var key)) return;
@@ -51,6 +59,8 @@ public sealed class ChannelSidebar : View
     public override FrameworkElement Root => _tree;
 
     private bool? _selfTalking;
+    private bool _reconciling;
+    private readonly HashSet<uint> _collapsed = [];
 
     protected override void Refresh(IReadOnlySet<string> changed)
     {
@@ -63,7 +73,15 @@ public sealed class ChannelSidebar : View
         top.AddRange(tree.Orphans);
         var seen = new HashSet<string>();
         _userRows.Clear();
-        Reconcile(_tree.RootNodes, top.Select(n => Channel(n, seen)).ToList());
+        _reconciling = true;
+        try
+        {
+            Reconcile(_tree.RootNodes, top.Select(n => Channel(n, seen)).ToList());
+        }
+        finally
+        {
+            _reconciling = false;
+        }
         foreach (var gone in _nodes.Keys.Where(k => !seen.Contains(k)).ToList())
         {
             _keys.Remove(_nodes[gone]);
@@ -74,11 +92,20 @@ public sealed class ChannelSidebar : View
     }
 
     /// <summary>Make children hold exactly want, in order, touching it only when it differs.</summary>
+    /// <remarks>
+    /// Edits in place, never emptying the list on the way: a TreeView collapses
+    /// a node whose children drop to none.
+    /// </remarks>
     private static void Reconcile(IList<TreeViewNode> children, List<TreeViewNode> want)
     {
-        if (children.Count == want.Count && children.Zip(want).All(p => ReferenceEquals(p.First, p.Second))) return;
-        children.Clear();
-        foreach (var n in want) children.Add(n);
+        for (var i = 0; i < want.Count; i++)
+        {
+            if (i < children.Count && ReferenceEquals(children[i], want[i])) continue;
+            var at = children.IndexOf(want[i]);
+            if (at >= 0) children.RemoveAt(at);
+            children.Insert(i, want[i]);
+        }
+        while (children.Count > want.Count) children.RemoveAt(children.Count - 1);
     }
 
     private TreeViewNode Node(string key, FrameworkElement content, HashSet<string> seen)
@@ -106,6 +133,9 @@ public sealed class ChannelSidebar : View
         foreach (var c in node.Children) kids.Add(Channel(c, seen));
         Reconcile(n.Children, kids);
         n.HasUnrealizedChildren = false;
+        // Expanded unless you collapsed it (the TreeView may collapse an emptied node itself).
+        var expand = !_collapsed.Contains(node.Id);
+        if (n.IsExpanded != expand && kids.Count > 0) n.IsExpanded = expand;
         return n;
     }
 

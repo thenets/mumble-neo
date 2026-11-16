@@ -76,7 +76,7 @@ public sealed class UserInfoBody : LiveDialogBody
         {
             _body.Children.Add(Ui.Header("Last two minutes"));
             UpdateCharts();
-            if (_charts.Parent is Panel p) p.Children.Remove(_charts);
+            if (_charts.Parent is Border old) old.Child = null;
             _body.Children.Add(Ui.Card(_charts, 12));
             _body.Children.Add(Ui.Header("Identity"));
             _body.Children.Add(Ui.Group(InfoRows.For(UserInfoModel.IdentityRows(s, user), Model)));

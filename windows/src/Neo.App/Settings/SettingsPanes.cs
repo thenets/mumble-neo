@@ -286,8 +286,8 @@ public sealed class SettingsPaneView : IDisposable
         [
             Ui.Row("In the window", Recorder(KeyRecorder.Kind.Code, s => s.PttKey, (s, v) => s with { PttKey = v }, false)),
             Ui.Row("Everywhere", Recorder(KeyRecorder.Kind.Accelerator, s => s.GlobalPttKey, (s, v) => s with { GlobalPttKey = v }, true)),
-            warn,
         ]));
+        Root.Children.Add(warn);
         Root.Children.Add(pttFooter);
 
         Section(null, [Ui.ValueRow("Mute / deafen", "M / D")], "In the main window, while no text field has focus.");

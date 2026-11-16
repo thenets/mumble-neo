@@ -20,6 +20,8 @@ public sealed class MemberPanel : View
     private readonly Action _openSettings;
     private bool? _selfTalking;
     private User? _cardFor;
+    private readonly TextBlock _inChannel = Section("");
+    private readonly TextBlock _listening = Section("Listening");
 
     protected override IReadOnlySet<string>? Watches { get; } = new HashSet<string>
     {
@@ -47,20 +49,30 @@ public sealed class MemberPanel : View
         var s = Model.State;
         var me = s.SelfUser;
         var members = me is not null ? Model.Members(me.Channel) : [];
-        _list.Children.Clear();
         var keep = new HashSet<uint>();
-        _list.Children.Add(Section($"In this channel — {members.Count}"));
-        foreach (var u in members) _list.Children.Add(Row(u, keep));
+        var want = new List<UIElement>();
+        _inChannel.Text = $"In this channel — {members.Count}";
+        want.Add(_inChannel);
+        foreach (var u in members) want.Add(Row(u, keep));
         if (me is not null)
         {
             var listeners = s.Users.Values.Where(u => u.Listening.Contains(me.Channel) && u.Channel != me.Channel).ToList();
             listeners.Sort(Tree.UserOrder);
             if (listeners.Count > 0)
             {
-                _list.Children.Add(Section("Listening"));
-                foreach (var u in listeners) _list.Children.Add(Row(u, keep));
+                want.Add(_listening);
+                foreach (var u in listeners) want.Add(Row(u, keep));
             }
         }
+        // In place, so a row (a flyout's anchor) never leaves the tree while it stays.
+        for (var i = 0; i < want.Count; i++)
+        {
+            if (i < _list.Children.Count && ReferenceEquals(_list.Children[i], want[i])) continue;
+            var at = _list.Children.IndexOf(want[i]);
+            if (at >= 0) _list.Children.RemoveAt(at);
+            _list.Children.Insert(i, want[i]);
+        }
+        while (_list.Children.Count > want.Count) _list.Children.RemoveAt(_list.Children.Count - 1);
         foreach (var k in _rows.Keys.Where(k => !keep.Contains(k)).ToList()) _rows.Remove(k);
 
         if (Model.SelectedUser is { } sel && s.Users.Get(sel) is { } picked)
@@ -128,7 +140,6 @@ public sealed class MemberPanel : View
             });
             _rows[user.Session] = row;
         }
-        if (row.Parent is Panel p) p.Children.Remove(row);
         row.Child = g;
         row.Background = selected ? Brand.Res("SubtleFillColorSecondaryBrush") : Brand.Transparent;
         keep.Add(user.Session);

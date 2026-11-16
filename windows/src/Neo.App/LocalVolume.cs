@@ -32,7 +32,9 @@ public sealed class LocalVolumeControls
         _model = model;
         _session = session;
         _slider.Width = sliderWidth;
-        _pct.Width = 44;
+        _pct.Width = 52;
+        _pct.TextWrapping = TextWrapping.NoWrap;
+        _pct.TextTrimming = TextTrimming.None;
         _pct.TextAlignment = TextAlignment.Right;
         if (compact)
         {

@@ -149,7 +149,8 @@ public sealed class OwnCommentBody : LiveDialogBody
         }
         _box.IsEnabled = loaded && !_busy;
         _box.PlaceholderText = loaded ? "A few words about you…" : "Loading…";
-        _box.BorderBrush = Over ? Brand.DangerBrush : null;
+        if (Over) _box.BorderBrush = Brand.DangerBrush;
+        else _box.ClearValue(Control.BorderBrushProperty);
         if (preview)
         {
             _preview.Child = Value.Trim().Length == 0

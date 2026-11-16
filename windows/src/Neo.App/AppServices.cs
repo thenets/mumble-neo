@@ -116,8 +116,12 @@ public sealed class AppServices : IDisposable
             if (started || e.PropertyName != nameof(AppModel.State) || !model.State.Synced) return;
             started = true;
             model.PropertyChanged -= Check;
-            scenario.AfterConnect(fake);
-            VoiceDemo.Start(this);
+            // On the next turn, after the sync is applied (the Mac's track runs it later too).
+            After(50, () =>
+            {
+                scenario.AfterConnect(fake);
+                VoiceDemo.Start(this);
+            });
             if (Launch.DialogRoute() is { } d) After(400, () => openDialog(d));
         }
         model.PropertyChanged += Check;

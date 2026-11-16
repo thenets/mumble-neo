@@ -126,7 +126,7 @@ public sealed class DialogPresenter : IDisposable
             Style = (Style)Application.Current.Resources["DefaultContentDialogStyle"],
             RequestedTheme = Brand.CurrentTheme,
         };
-        d.Resources["ContentDialogMaxWidth"] = Math.Max(548, body.Width + 60);
+        d.Resources["ContentDialogMaxWidth"] = Math.Max(548, body.Width + 100);
         d.Resources["ContentDialogMaxHeight"] = 900.0;
         body.Root.Width = body.Width;
         body.Dialog = d;
