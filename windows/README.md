@@ -26,7 +26,7 @@ The VM it is built and tested in is described in `docs/windows.md`.
 
 In `make gate`: `windows-unit` (`make windows-test`; skipped without the
 toolchain) and `windows-e2e` (skipped unless `WINDOWS_GATE=1` and the VM
-answers `windows/vm/ssh.sh true`).
+answers `windows/vm/ssh.sh 'exit 0'`).
 
 ## Layout
 
