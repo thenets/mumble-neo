@@ -70,7 +70,6 @@ public sealed class SettingsWindow : Window
         Title = "Mumble Neo Settings";
         SystemBackdrop = new MicaBackdrop();
         AppWindow.Resize(new Windows.Graphics.SizeInt32(900, 640));
-        _root.RequestedTheme = app.Launch.Appearance ?? Themes.Element(_model.Settings.Settings.Theme);
         foreach (var p in SettingsPanes.All)
         {
             _nav.MenuItems.Add(new NavigationViewItem
@@ -87,6 +86,13 @@ public sealed class SettingsWindow : Window
         _nav.Content = _scroll;
         _root.Children.Add(_nav);
         Content = _root;
+        _root.RequestedTheme = app.Launch.Appearance ?? Themes.Element(_model.Settings.Settings.Theme);
+        // NavigationView's content layer is a shared brush whose colour is a
+        // {ThemeResource} resolved for the application's theme: under the other
+        // theme it is a grey slab over the pane. Its own per-theme copies follow
+        // this window's theme.
+        Brand.ThemeBrushes(_nav, ("NavigationViewContentBackground", "LayerFillColorDefault"),
+            ("NavigationViewContentGridBorderBrush", "CardStrokeColorDefault"));
         _root.Loaded += (_, _) => Show(_pane);
         _root.ActualThemeChanged += (_, _) => Show(_pane);
         _model.Settings.Changed += OnSettings;
@@ -146,6 +152,7 @@ public sealed class SettingsWindow : Window
     public void Show(SettingsPane pane)
     {
         Brand.CurrentTheme = _root.ActualTheme == ElementTheme.Dark ? ElementTheme.Dark : ElementTheme.Light;
+        Brand.ApplyCaption(this, Brand.IsDark);
         var offset = pane == _pane ? _scroll.VerticalOffset : 0;
         if (pane != _pane && _pane == SettingsPane.Diagnostics) _app.Keys.Keys.SetLoopback(false); // leaving the pane ends the test
         _pane = pane;

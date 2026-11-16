@@ -73,20 +73,91 @@ public static class Brand
 
     public static bool IsDark => CurrentTheme == ElementTheme.Dark;
 
-    /// <summary>A theme resource brush for CurrentTheme.</summary>
+    /// <summary>
+    /// A theme resource brush for CurrentTheme. XamlControlsResources keeps
+    /// its theme dictionaries in nested merged dictionaries
+    /// (Common_themeresources and the rest), so the search goes down the whole
+    /// tree; Application.Resources[key] would answer for the application's
+    /// theme, which Windows fixed at launch and which a later Settings choice
+    /// does not change.
+    /// </summary>
     public static Brush Res(string key)
     {
-        var names = IsDark ? new[] { "Dark", "Default" } : new[] { "Light" };
-        foreach (var md in Application.Current.Resources.MergedDictionaries)
+        var dark = IsDark;
+        lock (Cache)
         {
-            foreach (var n in names)
-            {
-                if (md.ThemeDictionaries.TryGetValue(n, out var d) && d is ResourceDictionary rd && rd.TryGetValue(key, out var v) && v is Brush b)
-                    return b;
-            }
+            if (Cache.TryGetValue((dark, key), out var cached)) return cached;
         }
-        return (Brush)Application.Current.Resources[key];
+        string[] themes = dark ? ["Dark", "Default"] : ["Light"];
+        var b = Find(Application.Current.Resources, key, themes, 0) ?? (Brush)Application.Current.Resources[key];
+        // A theme dictionary's SolidColorBrush often takes its colour by
+        // {ThemeResource <key without Brush>}, and out of the tree that still
+        // resolves for the application's theme: build the brush from the
+        // colour of this theme instead (CardBackgroundFillColorDefaultBrush ->
+        // CardBackgroundFillColorDefault).
+        if (b is SolidColorBrush scb && key.EndsWith("Brush", StringComparison.Ordinal)
+            && FindValue(Application.Current.Resources, key[..^5], themes, 0) is Color c)
+            b = new SolidColorBrush(c) { Opacity = scb.Opacity };
+        lock (Cache) Cache[(dark, key)] = b;
+        return b;
     }
+
+    private static readonly Dictionary<(bool Dark, string Key), Brush> Cache = new();
+
+    /// <summary>
+    /// Gives an element its own Light and Dark theme dictionaries holding
+    /// these brush keys, each a brush of that theme's colour: theme resources
+    /// on the element resolve for its own theme, where the shared brushes'
+    /// {ThemeResource} colours stay on the application's.
+    /// </summary>
+    public static void ThemeBrushes(FrameworkElement element, params (string BrushKey, string ColorKey)[] keys)
+    {
+        foreach (var (theme, names) in new[] { ("Light", new[] { "Light" }), ("Dark", new[] { "Dark", "Default" }) })
+        {
+            var rd = new ResourceDictionary();
+            foreach (var (brushKey, colorKey) in keys)
+            {
+                if (FindValue(Application.Current.Resources, colorKey, names, 0) is Color c) rd[brushKey] = new SolidColorBrush(c);
+            }
+            element.Resources.ThemeDictionaries[theme] = rd;
+        }
+    }
+
+    private static Brush? Find(ResourceDictionary rd, string key, string[] themes, int depth) =>
+        FindValue(rd, key, themes, depth) as Brush;
+
+    /// <summary>The value under key in the first of these theme dictionaries that has it, anywhere in rd's merged tree.</summary>
+    private static object? FindValue(ResourceDictionary rd, string key, string[] themes, int depth)
+    {
+        if (depth > 8) return null;
+        foreach (var n in themes)
+        {
+            if (rd.ThemeDictionaries.TryGetValue(n, out var d) && d is ResourceDictionary td && td.TryGetValue(key, out var v))
+                return v;
+        }
+        foreach (var md in rd.MergedDictionaries)
+        {
+            if (FindValue(md, key, themes, depth + 1) is { } v) return v;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// A window drawn with the system title bar (Settings) gets it dark or
+    /// light to match its content: the title bar otherwise follows Windows,
+    /// not the app's own appearance choice.
+    /// </summary>
+    public static void ApplyCaption(Window window, bool dark)
+    {
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
+        int on = dark ? 1 : 0;
+        _ = DwmSetWindowAttribute(hwnd, DwmUseImmersiveDarkMode, ref on, sizeof(int));
+    }
+
+    private const int DwmUseImmersiveDarkMode = 20;
+
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(nint hwnd, int attribute, ref int value, int size);
 
     public static Brush Secondary => Res("TextFillColorSecondaryBrush");
     public static Brush Tertiary => Res("TextFillColorTertiaryBrush");

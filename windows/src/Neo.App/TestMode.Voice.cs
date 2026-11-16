@@ -34,6 +34,8 @@
 //                           when "Keep running in the tray" is on), show it, hide it:
 //                           neotest window visible=0|1
 //   open-settings <pane>, close-settings   the Settings window (screenshots)
+//   theme system|light|dark the Appearance setting, as its picker sets it (the
+//                           windows re-theme while running): neotest theme value=<t>
 //   dock-menu input|output|off   open the voice dock's microphone or output menu
 
 using System.Runtime.InteropServices;
@@ -104,6 +106,16 @@ public sealed partial class TestMode
             Say("settings", ("pane", pane.Value.ToString()));
         });
         Command("close-settings", _ => Host.CloseSettings());
+        Command("theme", arg =>
+        {
+            if (!Enum.TryParse<ThemeChoice>(arg, ignoreCase: true, out var t))
+            {
+                Error($"no theme {arg}");
+                return;
+            }
+            _model.Settings.Update(s => s with { Theme = t });
+            Say("theme", ("value", t.ToString().ToLowerInvariant()));
+        });
         Command("dock-menu", arg =>
         {
             if (VoiceDock.Current is not { } dock)

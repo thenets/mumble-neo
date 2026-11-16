@@ -97,6 +97,7 @@ public sealed class MainWindow : Window
     /// <summary>The caption buttons drawn by the system, coloured for the theme.</summary>
     private void ApplyCaptionColors()
     {
+        Brand.ApplyCaption(this, Brand.IsDark); // the window frame and its border
         var tb = AppWindow.TitleBar;
         var fg = Brand.IsDark ? Colors.White : Colors.Black;
         tb.ButtonForegroundColor = fg;

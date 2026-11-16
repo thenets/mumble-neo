@@ -27,6 +27,19 @@ cache in `blobs\`); passwords in the Credential Manager; the identity key as
 a non-exportable CNG key. `NEO_DATA_DIR`, `NEO_EPHEMERAL` and
 `NEO_IDENTITY_FILE` override them for tests.
 
+**Light and dark.** Windows fixes the application theme at launch (the
+stored Appearance, else Windows' own); a later choice in Settings re-themes
+each window's root element, which leaves three traps, handled in `Theme.cs`:
+
+- A brush looked up in code (`Brand.Res`) must come from that theme's
+  dictionary, found anywhere in XamlControlsResources' merged tree.
+- A theme brush whose colour is a `{ThemeResource …}` (most of them) still
+  resolves that colour for the application's theme. `Res` therefore builds
+  the brush from the colour key, and `Brand.ThemeBrushes` gives a control its
+  own per-theme copies (NavigationView's content layer in Settings).
+- The system-drawn title bar (Settings) follows Windows, so `ApplyCaption`
+  sets DWM's immersive dark mode on both windows.
+
 **Stubbed, as on the Mac:** moderation and admin windows, screen share,
 attachments, recording, positional audio.
 
@@ -186,7 +199,9 @@ It says the Mac's `neotest <word> k=v` lines (`started`, `window id=<HWND>`,
   ec= ns= agc=`, `audio-report`; `tray`, `tray-menu [x y]` (opens the
   tray's menu, for a desktop screenshot), `tray-pick <action>`; `window
   close|show|hide` (close is WM_CLOSE, as the X button); `open-settings
-  <pane>`, `close-settings`; `dock-menu input|output|off`. It says `neotest
+  <pane>`, `close-settings`; `theme system|light|dark` (the Appearance
+  setting while running, `neotest theme value=`); `dock-menu
+  input|output|off`. It says `neotest
   keys ptt= target= loopback= recording=` and `neotest tray state=` whenever
   they change, and `neotest hotkeys plan= hook= errors=` at start and when
   the global plan changes (the shared step 7 takes its Windows-only key
