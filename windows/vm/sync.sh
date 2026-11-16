@@ -26,6 +26,16 @@ untar="cmd /c \"(if not exist $dest mkdir $dest) & tar -x -f - -C $dest\""
 git -C "$wt" archive --format=tar HEAD | ssh "${NEO_WINVM_SSH_OPTS[@]}" "$NEO_WINVM_USER@$ip" "$untar"
 echo "synced $(git -C "$wt" rev-parse --short HEAD) of $wt to $dest"
 
+# windows/native/win-* (libneo.dll, opus.dll from windows/scripts/native.sh) is
+# gitignored build output the app build copies next to the exe: send it too.
+natives=()
+for d in "$wt"/windows/native/win-*; do [ -d "$d" ] && natives+=("windows/native/${d##*/}"); done
+if [ ${#natives[@]} -gt 0 ]; then
+	(cd "$wt" && COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -cf - "${natives[@]}") |
+		ssh "${NEO_WINVM_SSH_OPTS[@]}" "$NEO_WINVM_USER@$ip" "$untar"
+	echo "  plus ${natives[*]}"
+fi
+
 if [ "$dirty" = --dirty ]; then
 	list="$(mktemp "${TMPDIR:-/tmp}/neo-sync.XXXXXX")"
 	trap 'rm -f "$list"' EXIT
