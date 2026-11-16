@@ -111,6 +111,12 @@ public sealed class AvatarBody : LiveDialogBody
             _blobs.PendingAvatarFile = null;
             Open(pending);
         }
+        else if (LaunchOptions.Value("NEO_AVATAR_FILE") is { } shotFile)
+        {
+            // A screenshot setup (with NEO_DIALOG=avatar): a picture, and a
+            // crop as NEO_AVATAR_CROP=zoom,dx,dy (dx, dy: a drag in view points).
+            Open(shotFile, LaunchOptions.Value("NEO_AVATAR_CROP"));
+        }
         Refresh();
     }
 
@@ -245,7 +251,7 @@ public sealed class AvatarBody : LiveDialogBody
     }
 
     /// <summary>Open a file (off the UI thread: WIC decodes it to the working size), centre the crop, fit it.</summary>
-    public async void Open(string path)
+    public async void Open(string path, string? crop = null)
     {
         if (_blobs.Codec is not { } codec) return;
         _problem = null;
@@ -274,6 +280,8 @@ public sealed class AvatarBody : LiveDialogBody
         {
             _image.Source = AvatarPictures.Bitmap(s.Image);
             _crop = AvatarImage.CentreCrop(s.Width, s.Height);
+            if (crop?.Split(',').Select(x => double.TryParse(x, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : 0).ToArray() is [var z, var dx, var dy])
+                _crop = AvatarImage.PanCrop(AvatarImage.ZoomCrop(_crop, z, W, H), dx, dy, Side, W, H);
             Layout();
             Reencode();
         }
