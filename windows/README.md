@@ -19,7 +19,7 @@ The VM it is built and tested in is described in `docs/windows.md`.
 | Target | What it does |
 |---|---|
 | `make windows-native` | `libneo.dll` + `opus.dll` (and `.lib` import libraries) for win-arm64 and win-x64, and `libneo.dylib` + `libopus.dylib` for the host, into `windows/native/<rid>/`; checks the exports |
-| `make windows-test` | host libraries, then `dotnet test windows/Portable.slnf` |
+| `make windows-test` | host libraries and `windows/native/mumble-neo-server` (the server Neo.Native.Tests' `Category=Server` tests start; they skip without it, or use `NEO_SERVER_BIN`), then `dotnet test windows/Portable.slnf` |
 | `make windows` | syncs the tree into the VM (`C:\neo\$WINDOWS_LANE`) and runs `dotnet publish -r win-arm64` of the app there |
 | `make windows-dist` | `scripts/publish.ps1` in the VM: self-contained zips per RID, copied back to `windows/dist/` |
 | `make windows-e2e` | the end-to-end suite (not implemented yet) |
