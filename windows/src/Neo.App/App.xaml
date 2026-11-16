@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- The app's resources. The windows are built in code (MainWindow.cs and
+     the views); this file holds what XAML does best: the control resources,
+     the brand accent in place of the system's, and the template the channel
+     tree draws its nodes with. -->
 <Application
     x:Class="Neo.App.App"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -8,6 +12,21 @@
             <ResourceDictionary.MergedDictionaries>
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
             </ResourceDictionary.MergedDictionaries>
+
+            <!-- The brand accent (#5865F2, design/design-system/DESIGN.md) and its shades. -->
+            <Color x:Key="SystemAccentColor">#5865F2</Color>
+            <Color x:Key="SystemAccentColorLight1">#7480F5</Color>
+            <Color x:Key="SystemAccentColorLight2">#8F99F7</Color>
+            <Color x:Key="SystemAccentColorLight3">#ABB2F9</Color>
+            <Color x:Key="SystemAccentColorDark1">#4752C4</Color>
+            <Color x:Key="SystemAccentColorDark2">#3C45A5</Color>
+            <Color x:Key="SystemAccentColorDark3">#2F3785</Color>
+
+            <!-- The channel tree (ChannelSidebar.cs) runs TreeView in node mode;
+                 each node's Content is the row element the sidebar built. -->
+            <DataTemplate x:Key="NeoTreeNodeTemplate">
+                <ContentPresenter Content="{Binding Content}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" />
+            </DataTemplate>
         </ResourceDictionary>
     </Application.Resources>
 </Application>

@@ -43,6 +43,8 @@ windows/**/.vs/
 windows/**/*.user
 # Logs, recordings and screenshots of VM runs (Neo.Platform spike and tests).
 windows/.evidence/
+# Screenshots of the app in the VM (windows/vm/shot.sh), per lane.
+windows/test/evidence/
 # Pinned code generators scripts/tools/ fetches or builds (protoc,
 # protoc-gen-go, protoc-gen-swift).
 .tools/

@@ -1,0 +1,480 @@
+// The ten panes of the Settings window. Each control is bound to one field of
+// the stored Settings through Binder: it writes with SettingsStore.Update and
+// is brought back in line (Sync) after any change, from here or elsewhere
+// (the voice dock's auto-enhance, the menus), without being rebuilt, so a
+// slider being dragged keeps its drag.
+
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Neo.Core;
+
+namespace Neo.App;
+
+/// <summary>Controls bound to the stored settings.</summary>
+public sealed class Binder(SettingsStore store)
+{
+    private readonly List<Action<Settings>> _syncs = [];
+    private bool _syncing;
+
+    public Settings S => store.Settings;
+
+    public void Sync()
+    {
+        _syncing = true;
+        try
+        {
+            foreach (var s in _syncs) s(store.Settings);
+        }
+        finally
+        {
+            _syncing = false;
+        }
+    }
+
+    private void Write(Func<Settings, Settings> f)
+    {
+        if (!_syncing) store.Update(f);
+    }
+
+    /// <summary>Run apply now and after every change (visibility, enabled, labels).</summary>
+    public void When(Action<Settings> apply)
+    {
+        _syncs.Add(apply);
+        apply(store.Settings);
+    }
+
+    public ToggleSwitch Toggle(Func<Settings, bool> get, Func<Settings, bool, Settings> set)
+    {
+        var t = new ToggleSwitch { OnContent = "", OffContent = "", MinWidth = 0 };
+        t.Toggled += (_, _) => Write(s => set(s, t.IsOn));
+        When(s => t.IsOn = get(s));
+        return t;
+    }
+
+    public CheckBox Check(string label, Func<Settings, bool> get, Func<Settings, bool, Settings> set)
+    {
+        var c = new CheckBox { Content = label };
+        c.Click += (_, _) => Write(s => set(s, c.IsChecked == true));
+        When(s => c.IsChecked = get(s));
+        return c;
+    }
+
+    public TextBox Text(Func<Settings, string> get, Func<Settings, string, Settings> set, string placeholder = "", double width = 260)
+    {
+        var t = new TextBox { PlaceholderText = placeholder, Width = width };
+        t.TextChanged += (_, _) => Write(s => set(s, t.Text));
+        When(s =>
+        {
+            if (t.Text != get(s)) t.Text = get(s);
+        });
+        return t;
+    }
+
+    public ComboBox Combo<T>(IEnumerable<(T Value, string Label)> items, Func<Settings, T> get, Func<Settings, T, Settings> set, double width = 260)
+    {
+        var c = new ComboBox { MinWidth = width };
+        var list = items.ToList();
+        foreach (var (_, label) in list) c.Items.Add(label);
+        c.SelectionChanged += (_, _) =>
+        {
+            if (c.SelectedIndex >= 0) Write(s => set(s, list[c.SelectedIndex].Value));
+        };
+        When(s =>
+        {
+            var i = list.FindIndex(x => EqualityComparer<T>.Default.Equals(x.Value, get(s)));
+            if (c.SelectedIndex != i) c.SelectedIndex = i;
+        });
+        return c;
+    }
+
+    /// <summary>A slider with its value printed beside it.</summary>
+    public StackPanel Slider(double min, double max, double step, Func<Settings, double> get, Func<Settings, double, Settings> set,
+        Func<double, string> format, double width = 220)
+    {
+        var sl = new Slider { Minimum = min, Maximum = max, StepFrequency = step, Width = width, VerticalAlignment = VerticalAlignment.Center };
+        var label = Ui.Text("", 13);
+        label.Width = 64;
+        label.TextAlignment = TextAlignment.Right;
+        sl.ValueChanged += (_, e) =>
+        {
+            label.Text = format(e.NewValue);
+            Write(s => set(s, e.NewValue));
+        };
+        When(s =>
+        {
+            if (Math.Abs(sl.Value - get(s)) > 1e-9) sl.Value = get(s);
+            label.Text = format(get(s));
+        });
+        return Ui.HStack(8, sl, label);
+    }
+}
+
+/// <summary>One pane's content.</summary>
+public sealed class SettingsPaneView : IDisposable
+{
+    private readonly AppServices _app;
+    private readonly AppModel _model;
+    private readonly Binder _b;
+
+    public StackPanel Root { get; } = new() { Spacing = 0 };
+
+    public SettingsPaneView(AppServices app, SettingsPane pane)
+    {
+        _app = app;
+        _model = app.Model;
+        _b = new Binder(_model.Settings);
+        switch (pane)
+        {
+            case SettingsPane.Profile: Profile(); break;
+            case SettingsPane.Voice: Voice(); break;
+            case SettingsPane.Playback: Playback(); break;
+            case SettingsPane.Shortcuts: Shortcuts(); break;
+            case SettingsPane.Chat: Chat(); break;
+            case SettingsPane.Appearance: Appearance(); break;
+            case SettingsPane.Identity: Identity(); break;
+            case SettingsPane.Tokens: Tokens(); break;
+            case SettingsPane.Connection: Connection(); break;
+            case SettingsPane.Diagnostics: Diagnostics(); break;
+        }
+    }
+
+    /// <summary>Bring every control in line with the stored settings.</summary>
+    public void Sync() => _b.Sync();
+
+    public void Dispose() { }
+
+    private void Section(string? header, IEnumerable<UIElement> rows, string? footer = null)
+    {
+        if (header is not null) Root.Children.Add(Ui.Header(header));
+        else Root.Children.Add(new Border { Height = 14 });
+        Root.Children.Add(Ui.Group(rows));
+        if (footer is not null) Root.Children.Add(Ui.Footer(footer));
+    }
+
+    // Profile
+
+    private void Profile()
+    {
+        Section(null,
+        [
+            Ui.Row("Display name", _b.Text(s => s.DisplayName, (s, v) => s with { DisplayName = v }, "Your name")),
+            Ui.Row("Default server", _b.Text(s => s.DefaultAddress, (s, v) => s with { DefaultAddress = v }, "host:port")),
+            Ui.Row("Remember server passwords", _b.Toggle(s => s.RememberPassword, (s, v) => s with { RememberPassword = v })),
+        ], "Passwords are kept in Windows Credential Manager.");
+    }
+
+    // Voice
+
+    private void Voice()
+    {
+        var pttRow = Ui.Row("Push-to-talk key", Recorder(KeyRecorder.Kind.Code, s => s.PttKey, (s, v) => s with { PttKey = v }, false));
+        _b.When(s => pttRow.Visibility = s.MicMode == MicMode.Vad ? Visibility.Collapsed : Visibility.Visible);
+        var hint = Ui.Footer("");
+        _b.When(s => hint.Text = MicModes.Hint(s.MicMode));
+        Root.Children.Add(Ui.Header("Transmit"));
+        Root.Children.Add(Ui.Group(
+        [
+            Ui.Row("Mode", _b.Combo(MicModes.All.Select(m => (m, MicModes.Label(m))), s => s.MicMode, (s, v) => s with { MicMode = v })),
+            pttRow,
+            Ui.Row("Microphone", DeviceCombo(_app.Devices.Inputs, s => s.InputDeviceId, (s, v) => s with { InputDeviceId = v })),
+        ]));
+        Root.Children.Add(hint);
+
+        Section(null, [Ui.Row("Auto-enhance input", _b.Toggle(s => s.AudioAuto, (s, v) => s with { AudioAuto = v }))],
+            "Sets the gain and opens the gate when you speak, from your microphone's own levels.");
+
+        var manual = Ui.Group(
+        [
+            Ui.Row("Input gain", _b.Slider(Settings.InputGainRange.Min, Settings.InputGainRange.Max, 1, s => s.InputGainDb,
+                (s, v) => s with { InputGainDb = v }, v => $"{v:0} dB")),
+            Ui.Row("Open threshold", _b.Slider(-60, -6, 1, s => s.OpenThresholdDb, (s, v) => s with { OpenThresholdDb = v }, v => $"{v:0} dB")),
+            Ui.Row("Release after", _b.Slider(0, 1500, 50, s => s.ReleaseAfterMs, (s, v) => s with { ReleaseAfterMs = v }, v => $"{v:0} ms")),
+        ]);
+        _b.When(s =>
+        {
+            manual.Opacity = s.AudioAuto ? 0.5 : 1;
+            manual.IsHitTestVisible = !s.AudioAuto;
+        });
+        Root.Children.Add(Ui.Header("Manual"));
+        Root.Children.Add(manual);
+
+        var agc = _b.Toggle(s => s.AutoGain, (s, v) => s with { AutoGain = v });
+        _b.When(s => agc.IsEnabled = VoiceProcessing(s));
+        var note = Ui.Footer("");
+        _b.When(s => note.Text = ProcessingNote(s));
+        Root.Children.Add(Ui.Header("Processing"));
+        Root.Children.Add(Ui.Group(
+        [
+            Ui.Row("Echo cancellation", _b.Toggle(s => s.EchoCancellation, (s, v) => s with { EchoCancellation = v })),
+            Ui.Row("Noise suppression", _b.Toggle(s => s.NoiseSuppression != NoiseSuppression.Off,
+                (s, v) => s with { NoiseSuppression = v ? NoiseSuppression.Rnnoise : NoiseSuppression.Off })),
+            Ui.Row("Automatic gain control", agc),
+        ]));
+        Root.Children.Add(note);
+    }
+
+    /// <summary>Whether the system's voice processing runs (it does all three).</summary>
+    public static bool VoiceProcessing(Settings s) => s.EchoCancellation || s.NoiseSuppression != NoiseSuppression.Off;
+
+    public static string ProcessingNote(Settings s) => (s.EchoCancellation, s.NoiseSuppression != NoiseSuppression.Off) switch
+    {
+        (true, true) => "Windows voice processing cancels echo, removes background noise and, if you like, levels your voice.",
+        (false, false) => "The raw microphone, with no processing. Use headphones, or others hear themselves.",
+        _ => "Windows voice processing cancels echo and removes noise together: while either is on, both apply.",
+    };
+
+    private ComboBox DeviceCombo(IReadOnlyList<AudioDevice> devices, Func<Settings, string> get, Func<Settings, string, Settings> set)
+    {
+        var saved = get(_b.S);
+        var items = new List<(string, string)> { ("", "System default") };
+        items.AddRange(StaticAudioDevices.Choices(devices, saved).Select(d => (d.Id, d.Name)));
+        return _b.Combo(items, get, set, 300);
+    }
+
+    // Playback
+
+    private void Playback()
+    {
+        Section("Output",
+        [
+            Ui.Row("Output device", DeviceCombo(_app.Devices.Outputs, s => s.OutputDeviceId, (s, v) => s with { OutputDeviceId = v })),
+            Ui.Row("Volume", _b.Slider(Settings.OutputVolumeRange.Min, Settings.OutputVolumeRange.Max, 5, s => s.OutputVolume,
+                (s, v) => s with { OutputVolume = v }, v => $"{v:0}%")),
+            Ui.Row("Auto-enhance output", _b.Toggle(s => s.OutputAuto, (s, v) => s with { OutputAuto = v })),
+        ]);
+        Section("Jitter buffer",
+        [
+            Ui.Row("Minimum", _b.Slider(Settings.JitterMinRange.Min, Settings.JitterMinRange.Max, 10, s => s.JitterMinMs,
+                (s, v) => s with { JitterMinMs = v }, v => $"{v:0} ms")),
+            Ui.Row("Maximum", _b.Slider(Settings.JitterMaxRange.Min, Settings.JitterMaxRange.Max, 10, s => s.JitterMaxMs,
+                (s, v) => s with { JitterMaxMs = v }, v => $"{v:0} ms")),
+        ]);
+    }
+
+    // Shortcuts
+
+    private FrameworkElement Recorder(KeyRecorder.Kind kind, Func<Settings, string> get, Func<Settings, string, Settings> set, bool allowsNone)
+    {
+        var r = new KeyRecorder(kind, get(_b.S), allowsNone);
+        r.Changed += v => _model.Settings.Update(s => set(s, v));
+        _b.When(s =>
+        {
+            if (r.Value != get(s)) r.Value = get(s);
+        });
+        return r.Root;
+    }
+
+    private void Shortcuts()
+    {
+        // TODO(Phase 3, voice controls): TransmitKeys.RegistrationErrors for the global key.
+        var warn = new StackPanel();
+        _b.When(s =>
+        {
+            warn.Children.Clear();
+            if (s.GlobalPttKey.Length > 0 && Accelerator.TypesText(s.GlobalPttKey))
+            {
+                warn.Children.Add(Ui.Notice(Glyph.Warning,
+                    $"“{Accelerator.Label(s.GlobalPttKey)}” types text: while Mumble Neo runs, it stops working in every other app.", Brand.WarnBrush));
+            }
+        });
+        var pttFooter = Ui.Footer("");
+        _b.When(s => pttFooter.Text = s.MicMode == MicMode.Vad
+            ? "Push to talk is off: the mic mode is Voice activity (Voice settings)."
+            : "Hold either key to talk. The global key works while another app is in front, and needs no permission.");
+        Root.Children.Add(Ui.Header("Push to talk"));
+        Root.Children.Add(Ui.Group(
+        [
+            Ui.Row("In the window", Recorder(KeyRecorder.Kind.Code, s => s.PttKey, (s, v) => s with { PttKey = v }, false)),
+            Ui.Row("Everywhere", Recorder(KeyRecorder.Kind.Accelerator, s => s.GlobalPttKey, (s, v) => s with { GlobalPttKey = v }, true)),
+        ]));
+        Root.Children.Add(warn);
+        Root.Children.Add(pttFooter);
+
+        Section(null, [Ui.ValueRow("Mute / deafen", "M / D")], "In the main window, while no text field has focus.");
+
+        Root.Children.Add(Ui.Header("Voice targets"));
+        var targets = _b.S.VoiceTargets;
+        var rows = new List<UIElement>();
+        if (targets.IsEmpty) rows.Add(Ui.Text("No whisper or shout targets yet.", 14, color: Brand.Secondary));
+        foreach (var t in targets)
+        {
+            var id = t.Id;
+            string Get(Settings s) => s.VoiceTargets.FirstOrDefault(b => b.Id == id)?.Key ?? "";
+            Settings Set(Settings s, string key)
+            {
+                var list = s.VoiceTargets.ToList();
+                var i = list.FindIndex(b => b.Id == id);
+                if (i < 0) return s;
+                list[i] = list[i] with { Key = key };
+                return s with { VoiceTargets = list };
+            }
+            var sub = t.Key.Length == 0 ? null : Accelerator.CodeTypesText(t.Key) ? "In the window only (the key types text)" : "Everywhere";
+            rows.Add(Ui.Row(t.Label.Length == 0 ? $"Target {t.Id}" : t.Label, Recorder(KeyRecorder.Kind.Binding, Get, Set, true), sub));
+        }
+        Root.Children.Add(Ui.Group(rows));
+        Root.Children.Add(Ui.Footer("Hold a target's key to whisper or shout to it, in any mic mode."));
+    }
+
+    // Text & Chat
+
+    private void Chat()
+    {
+        Section("Sending",
+        [
+            Ui.Row("Send with", _b.Combo(
+                [(SendKey.Enter, "Enter (Shift+Enter for a new line)"), (SendKey.CtrlEnter, "Ctrl+Enter (Enter for a new line)")],
+                s => s.SendKey, (s, v) => s with { SendKey = v }, 300)),
+        ]);
+        Section("Messages",
+        [
+            Ui.Row("Highlight messages that mention me", _b.Toggle(s => s.HighlightMentions, (s, v) => s with { HighlightMentions = v })),
+            Ui.Row("Group messages from the same person", _b.Toggle(s => s.GroupMessages, (s, v) => s with { GroupMessages = v })),
+        ]);
+        Section("Sounds",
+        [
+            Ui.Row("Sound for new messages", _b.Toggle(s => s.NotifySound, (s, v) => s with { NotifySound = v })),
+            Ui.Row("Sound when someone joins or leaves your channel", _b.Toggle(s => s.PresenceSound, (s, v) => s with { PresenceSound = v })),
+        ]);
+    }
+
+    // Appearance
+
+    private void Appearance()
+    {
+        Section(null,
+        [
+            Ui.Row("Appearance", _b.Combo([(ThemeChoice.System, "System"), (ThemeChoice.Light, "Light"), (ThemeChoice.Dark, "Dark")],
+                s => s.Theme, (s, v) => s with { Theme = v }, 160)),
+            Ui.Row("Chat text size", _b.Combo(Enumerable.Range(0, 5).Select(i => (i, $"{100 + i * 10}%")), s => s.TextScale,
+                (s, v) => s with { TextScale = v }, 160)),
+            Ui.Row("Reduce motion", _b.Toggle(s => s.ReduceMotion, (s, v) => s with { ReduceMotion = v })),
+            Ui.Row("Always show the member list", _b.Toggle(s => s.AlwaysShowMembers, (s, v) => s with { AlwaysShowMembers = v })),
+        ]);
+    }
+
+    // Identity
+
+    private void Identity()
+    {
+        var id = _model.Identity;
+        var fp = Ui.Mono(id is null ? "—" : InfoFormat.Grouped(id.Fingerprint));
+        fp.TextAlignment = TextAlignment.Right;
+        var rows = new List<UIElement> { Ui.Row("Fingerprint", fp) };
+        if (id is not null) rows.Add(Ui.ValueRow("Created", Ui.DateTime(id.Created)));
+        Section(null, rows,
+            "Your identity is a key kept on this PC. Servers know you by it. To use your account from another device, create a link code there and enter it here when you join.");
+        var linked = Ui.Button("Linked devices and keys…", () => _model.OpenDialog(new DialogRoute.Identity()), enabled: _model.State.Synced);
+        linked.Margin = new Thickness(0, 14, 0, 0);
+        Root.Children.Add(linked);
+    }
+
+    // Tokens
+
+    private void Tokens()
+    {
+        var address = _model.State.Synced ? _model.Address : _b.S.DefaultAddress;
+        var tokens = _b.S.Tokens(address);
+        var rows = new List<UIElement>();
+        if (address.Length == 0)
+        {
+            rows.Add(Ui.Text("Join a server to manage its tokens.", 14, color: Brand.Secondary));
+        }
+        else
+        {
+            foreach (var t in tokens)
+            {
+                var token = t;
+                var remove = Ui.IconButton(Glyph.Remove, $"Remove {t}", () => SetTokens(address, tokens.Where(x => x != token)));
+                rows.Add(Ui.Row(t, remove));
+            }
+            var box = new TextBox { PlaceholderText = "New token", Width = 260 };
+            var add = Ui.Button("Add", () => { });
+            void Add()
+            {
+                if (box.Text.Trim().Length == 0) return;
+                SetTokens(address, tokens.Append(box.Text));
+            }
+            add.Click += (_, _) => Add();
+            box.KeyDown += (_, e) =>
+            {
+                if (e.Key == Windows.System.VirtualKey.Enter) Add();
+            };
+            add.IsEnabled = false;
+            box.TextChanged += (_, _) => add.IsEnabled = box.Text.Trim().Length > 0;
+            rows.Add(Ui.HStack(8, box, add));
+        }
+        Section(address.Length == 0 ? "Tokens" : $"Tokens for {address}", rows,
+            "A token puts you in the server's matching #token group, which may let you into channels.");
+    }
+
+    private void SetTokens(string address, IEnumerable<string> list)
+    {
+        _model.Settings.Update(s => s with { AccessTokens = Settings.WithTokens(s.AccessTokens, address, list) });
+        if (_model.State.Synced)
+            _ = _model.RunAsync(new ClientCommand.Tokens(_model.Settings.Settings.Tokens(address)), "Updating tokens");
+        App.Current.OpenSettings(SettingsPane.Tokens);
+    }
+
+    // Connection
+
+    private void Connection()
+    {
+        var session = new List<UIElement> { Ui.ValueRow("Server", _model.State.Synced ? _model.Address : "Not connected") };
+        if (_model.Stats is { } st)
+        {
+            session.Add(Ui.ValueRow("Transport", st.Transport == TransportPath.Quic ? "QUIC (UDP)" : "WebSocket relay"));
+            if (st.RttMs is { } r) session.Add(Ui.ValueRow("Round trip", $"{Math.Round(r)} ms"));
+        }
+        Section("Session", session);
+        Section("About", AppServices.Versions.Select(v => (UIElement)Ui.ValueRow(v.Item1, v.Item2)));
+    }
+
+    // Diagnostics
+
+    private void Diagnostics()
+    {
+        var meter = new LevelMeter();
+        meter.Root.Width = 200;
+        meter.Set(_model.Level, false, _model.Mic);
+        var mic = _model.Mic;
+        var loop = new ToggleSwitch
+        {
+            OnContent = "",
+            OffContent = "",
+            MinWidth = 0,
+            IsOn = _model.TransmitTarget == TransmitKeys.LoopbackTarget,
+            IsEnabled = _model.State.Synced,
+        };
+        loop.Toggled += (_, _) => _model.SetLoopback(loop.IsOn);
+        Section("Input",
+        [
+            Ui.Row("Level", meter.Root),
+            Ui.ValueRow("Microphone", mic.State.ToString().ToLowerInvariant() + (mic.Problem is { } p ? $" ({p.ToString().ToLowerInvariant()})" : "")),
+            Ui.Row("Loopback test", loop),
+        ], "The loopback test sends your voice to the server, which sends it straight back: you hear yourself as others would, one round trip later. The mic stays open while it is on, whatever the mic mode.");
+
+        var net = new List<UIElement>();
+        if (_model.Stats is { } st)
+        {
+            net.Add(Ui.ValueRow("Transport", st.Transport.RawValue() + (st.FallbackStream ? " (voice on the stream)" : "")));
+            net.Add(Ui.ValueRow("Round trip", st.RttMs is { } r ? $"{(int)r} ms" : "—"));
+            net.Add(Ui.ValueRow("Voice round trip", st.VoiceRttMs is { } v ? $"{(int)v} ms" : "—"));
+            net.Add(Ui.ValueRow("Datagrams sent / received", $"{st.DatagramsSent} / {st.DatagramsRecv}"));
+            net.Add(Ui.ValueRow("Frames encoded", $"{st.FramesEncoded}"));
+        }
+        else
+        {
+            net.Add(Ui.Text("Not connected.", 14, color: Brand.Secondary));
+        }
+        Section("Network", net);
+        if (_model.Stats?.Speakers is { Count: > 0 } speakers)
+        {
+            Section("Speakers", speakers.Keys.Order().Select(s =>
+            {
+                var sp = speakers[s];
+                return (UIElement)Ui.ValueRow(_model.State.Users.Get(s)?.Name ?? $"#{s}",
+                    $"buffer {(int)sp.BufferedMs} ms · lost {sp.Lost} · late {sp.Late}");
+            }));
+        }
+    }
+}
