@@ -150,6 +150,20 @@ messages" setting; join and leave by "Sound when someone joins or leaves").
 - **Badge**: Neo.Platform's `TaskbarBadge`, the inbox's total unread as the
   taskbar button's overlay icon, none at 0 ("9+" above nine).
 
+Identity (`TestMode.Identity.cs`, the Mac's `TestModeIdentity.swift`):
+`NEO_TEST_ADMIN_TOKEN` and `NEO_TEST_LINK_CODE` go into the join; lines
+`self`, `linkcode`, `keys`, `admin`, `dialog`; commands `register`,
+`linkcode`, `keys`, `admin`, `dialog <kind> [name]`. Windows adds, for its
+run of the identity step: `menu user|channel <name>` (opens that row's
+context menu, as a right click would, inside the window so `shot` sees it,
+and says its items as drawn: `items=Kick…:1,Ban…:0,…`) and `menu off`;
+`press <label>` (a dialog's button, through its automation peer);
+`serverinfo` and `userinfo <name>` (what the server and user info dialogs
+show, from the live engine: the pinned hashes, three polls of UserStats).
+The step checks the menus of an admin against a registered non-admin's, the
+identity dialog's own link code, and a second app redeeming the admin's code
+(`NEO_TEST_LINK_CODE`) and replacing its session.
+
 ```powershell
 # by hand in the VM's desktop session (run-interactive.ps1), then talk to port 47600 from the host
 $env:NEO_TEST_JOIN='192.168.64.1:8443'; $env:NEO_TEST_TOFU='accept'; $env:NEO_TEST_TONE_HZ='1100'
@@ -185,6 +199,13 @@ app's exit code), with `NEO_TEST_CONTROL=tcp:0.0.0.0:<port>`, a port in
 its run folder. Screenshots are the app's `shot`, fetched with scp into
 `.gate/logs/windows-e2e/`.
 
+Launching an instance this way takes seconds, and much longer under a full
+gate's load, so `NativeApp.waitFor`'s windows count from the app's first
+line, not from the launch (the launch has its own cap, `NativeApp.LAUNCH_MS`,
+150 s); otherwise a slow start ate the TOFU wait of step 1 while the app then
+connected. `node --test windows/test/*.test.mjs` (in `make windows-test`)
+checks this on the host.
+
 Steps (the plan's numbers): **1** QUIC voice both ways with a web client,
 ciphertext only on the server, a screenshot; **4** a server restart while
 the app is in Side and self-muted (it reconnects, Restore puts it back,
@@ -192,11 +213,11 @@ voice flows again); **5** the relay forced on both sides; **2** chat
 (`stepChat`, as the Mac) and **2b** `chat-desktop` (Windows only: a second
 app instance started unelevated, `NEO_TEST_LIMITED=1` passing `-Limited` to
 `run-interactive.ps1`, posts real toasts; the taskbar badge, a desktop
-screenshot, a click on the toast). The
-hooks for 3 (whisper, shout, targets, listening, volume), 6 (avatars,
-comments), 7 (push to talk, mute, deafen) and identity are the shared
-`stepWhisper`, `stepAvatars`, `stepVoiceControls`,
-`stepIdentity`: a Phase 3 lane adds its step's name to `STEPS` in
+screenshot, a click on the toast); **6** avatars and comments; **identity**
+(registering, link codes both ways, the admin token, the permission-filtered
+context menus, the info dialogs on live data). The hooks for 3 (whisper,
+shout, targets, listening, volume) and 7 (push to talk, mute, deafen) are the
+shared `stepWhisper`, `stepVoiceControls`: a Phase 3 lane adds its step's name to `STEPS` in
 `windows/test/e2e-voice.mjs` once the app answers its words
 (`WINDOWS_E2E_STEPS=quic,chat,close-alice,restart,relay` tries a list
 without editing).

@@ -34,6 +34,9 @@ public partial class App : Application
 
     public AppServices Services => _services!;
 
+    /// <summary>The main window (test mode finds its rows there).</summary>
+    public MainWindow? Main => _window;
+
     private ElementTheme StoredTheme()
     {
         if (_launch.Ephemeral) return ElementTheme.Default;

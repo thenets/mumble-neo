@@ -152,6 +152,90 @@ public class MenusTests
         Assert.Equal("Whisper: target 5", Menus.WhisperLabel(bindings[1]));
     }
 
+    // The whole menus, in order, as macos/Sources/NeoUI/Menus.swift builds
+    // them ("-" a separator, "!" disabled, "*" danger): parity of order and
+    // of every entry's state, for an admin and for default permissions.
+    private static List<string> Shape(List<MenuEntry> m) => m.Select(e =>
+        e.Kind == MenuKind.Separator ? "-" : (e.Disabled ? "!" : "") + (e.Danger ? "*" : "") + e.Label).ToList();
+
+    [Fact]
+    public void AnotherUsersMenuInFullAsAdminAndAsGuest()
+    {
+        Assert.Equal(
+        [
+            "Send direct message", "Local volume…", "-", "Mute", "Deafen", "Suppress", "Priority speaker", "-",
+            "!Register", "Information…", "View comment…", "Reset comment", "!Reset avatar", "-", "*Kick…", "*Ban…",
+        ], Shape(Menus.User(W.World(), 2)));
+        // Default permissions: no MuteDeafen, Register, Kick, Ban or ResetUserContent (the reset entries are left out).
+        Assert.Equal(
+        [
+            "Send direct message", "Local volume…", "-", "!Mute", "!Deafen", "!Suppress", "!Priority speaker", "-",
+            "!Register", "Information…", "View comment…", "-", "!*Kick…", "!*Ban…",
+        ], Shape(Menus.User(W.World(Perm.Defaults), 2)));
+        // Bob is self-muted, unregistered and without a comment: an admin may register him.
+        Assert.Equal(
+        [
+            "Send direct message", "Local volume…", "-", "Mute", "Deafen", "Suppress", "Priority speaker", "-",
+            "Register", "Information…", "!Reset comment", "!Reset avatar", "-", "*Kick…", "*Ban…",
+        ], Shape(Menus.User(W.World(), 3)));
+        Assert.Equal(new MenuAction.Command(new ClientCommand.Register(3)), E(Menus.User(W.World(), 3), "Register")!.Action);
+    }
+
+    [Fact]
+    public void YourOwnMenuInFull()
+    {
+        Assert.Equal(
+        [
+            "Edit comment…", "Change avatar…", "Register", "Identity and linked devices…", "-", "Priority speaker", "Information…",
+        ], Shape(Menus.User(W.World(), 1)));
+        Assert.Equal(
+        [
+            "Edit comment…", "Change avatar…", "!Register", "Identity and linked devices…", "-", "!Priority speaker", "Information…",
+        ], Shape(Menus.User(W.World(Perm.Defaults), 1)));
+        // Registered: the entry says so and is disabled.
+        var registered = W.World(edit: x => x.WithUser(1, u => u with { UserId = 9 }));
+        Assert.True(E(Menus.User(registered, 1), "Registered")!.Disabled);
+        Assert.Equal(new MenuAction.OpenDialog(new DialogRoute.Identity()), E(Menus.User(registered, 1), "Identity and linked devices…")!.Action);
+        // SelfRegister alone lets you register yourself (not others).
+        var self = W.World(Perm.Defaults | Perm.SelfRegister);
+        Assert.False(E(Menus.User(self, 1), "Register")!.Disabled);
+        Assert.True(E(Menus.User(self, 3), "Register")!.Disabled);
+    }
+
+    [Fact]
+    public void ChannelMenusInFull()
+    {
+        Assert.Equal(
+        [
+            "Join channel", "Listen to channel", "-", "Create subchannel…", "Edit channel…", "Link channels…", "Access control…", "-",
+            "*Remove channel",
+        ], Shape(Menus.Channel(W.World(), 2)));
+        Assert.Equal(
+        [
+            "Join channel", "Listen to channel", "-", "Create subchannel…", "Edit channel…", "Link channels…", "Access control…", "-",
+            "Server info…", "Registered users…", "Ban list…",
+        ], Shape(Menus.Channel(W.World(), 0)));
+        Assert.Equal(
+        [
+            "Join channel", "Listen to channel", "-", "Create subchannel…", "!Edit channel…", "!Link channels…", "!Access control…", "-",
+            "Server info…",
+        ], Shape(Menus.Channel(W.World(Perm.Defaults), 0)));
+    }
+
+    [Fact]
+    public void ServerMenuInFull()
+    {
+        Assert.Equal(
+        [
+            "Server info…", "Registered users…", "Ban list…", "-", "Identity and linked devices…", "Encryption details…",
+            "Edit comment…", "Change avatar…", "-", "Disconnect",
+        ], Shape(Menus.ServerMenu(W.World(), "a:1")));
+        Assert.Equal(
+        [
+            "Server info…", "-", "Identity and linked devices…", "Encryption details…", "Edit comment…", "Change avatar…", "-", "Disconnect",
+        ], Shape(Menus.ServerMenu(W.World(Perm.Defaults), "")));
+    }
+
     [Fact]
     public void LaterMilestoneDialogsAreSeams()
     {

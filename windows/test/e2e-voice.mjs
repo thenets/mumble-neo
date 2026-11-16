@@ -60,7 +60,7 @@ const ALL = {
 }
 
 /** The steps that run (Phase 3 adds chat after quic, whisper before restart, avatars and voice at the end). */
-const STEPS = ['quic', 'chat', 'chat-desktop', 'close-alice', 'restart', 'relay', 'avatars']
+const STEPS = ['quic', 'chat', 'chat-desktop', 'close-alice', 'restart', 'relay', 'avatars', 'identity']
 
 async function main() {
   if (process.env.WINDOWS_GATE !== '1') {

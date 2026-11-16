@@ -26,21 +26,40 @@ public sealed class CngIdentityKeySource(string keyName = CngIdentityKeySource.D
 
     public bool Exists() => CngKey.Exists(KeyName, Provider, CngKeyOpenOptions.None);
 
+    /// <summary>
+    /// The stored key, or a new one (persisted) when there is none or the key
+    /// under the name is not a P-256 signing key, which is deleted (the Mac's
+    /// IdentityStore.loadOrCreate replaces stored bytes that are not P-256).
+    /// </summary>
     public IdentityKey LoadOrCreate()
     {
-        var key = Exists() ? CngKey.Open(KeyName, Provider, CngKeyOpenOptions.None) : Create();
+        if (Exists())
+        {
+            var stored = CngKey.Open(KeyName, Provider, CngKeyOpenOptions.None);
+            if (Identity(stored) is { } id) return id;
+            stored.Delete(); // also disposes it
+        }
+        var key = Create();
+        return Identity(key) ?? throw new CryptographicException($"the new key \"{KeyName}\" is not P-256");
+    }
+
+    /// <summary>The key as an identity, or null (key left open) when it is not P-256.</summary>
+    private static EcdsaIdentityKey? Identity(CngKey key)
+    {
         try
         {
-            if (key.Algorithm != CngAlgorithm.ECDsaP256 && key.Algorithm.Algorithm != "ECDSA")
-                throw new CryptographicException($"the key \"{KeyName}\" is {key.Algorithm.Algorithm}, not P-256");
+            if (key.Algorithm != CngAlgorithm.ECDsaP256 && key.Algorithm.Algorithm != "ECDSA") return null;
             var ecdsa = new ECDsaCng(key);
-            if (ecdsa.KeySize != 256) throw new CryptographicException($"the key \"{KeyName}\" is not P-256");
+            if (ecdsa.KeySize != 256)
+            {
+                ecdsa.Dispose();
+                return null;
+            }
             return new EcdsaIdentityKey(ecdsa, Created(key));
         }
-        catch
+        catch (CryptographicException)
         {
-            key.Dispose();
-            throw;
+            return null;
         }
     }
 

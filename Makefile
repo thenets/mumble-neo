@@ -339,11 +339,13 @@ WINDOWS_RID ?= win-arm64
 windows-native: ## Native Windows app: libneo.dll and opus.dll (win-arm64, win-x64) and the host dylibs in windows/native/<rid>/
 	windows/scripts/native.sh
 
-windows-test: ## Native Windows app: windows-native for the host, then dotnet test of the portable projects (Portable.slnf)
+windows-test: ## Native Windows app: windows-native for the host, then dotnet test of the portable projects (Portable.slnf) and node --test windows/test/*.test.mjs
 	windows/scripts/native.sh host
 	@# The server Neo.Native.Tests' real-server tests start (no web client embedded).
 	cd server && CGO_ENABLED=0 $(GO) build -trimpath -o ../windows/native/mumble-neo-server ./cmd/mumble-neo
 	DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 "$(DOTNET)" test windows/Portable.slnf
+	@# The VM suite's driver, host-side (no VM): its wait windows.
+	node --test windows/test/*.test.mjs
 
 windows: ## Native Windows app: the DLLs, then sync to the VM and dotnet publish (WINDOWS_RID, default win-arm64) in C:\neo\WINDOWS_LANE
 	windows/scripts/native.sh $(WINDOWS_RID)
