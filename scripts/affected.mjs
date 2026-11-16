@@ -134,6 +134,9 @@ const LIBNEO_CMD = /^server\/cmd\/libneo\//
 // and the vendored libopus (opus.dll) select them.
 const WINDOWS = ['windows-unit', 'windows-e2e']
 const COPUS = /^macos\/Sources\/COpus\//
+// The VM suites' scripts: their import graphs (web/integration/native-e2e.mjs,
+// harness.mjs, tap.mjs, e2ee-checks.mjs) select them like a browser suite's.
+const NATIVE_E2E = { 'macos-e2e': 'macos/test/e2e-voice.mjs', 'windows-e2e': 'windows/test/e2e-voice.mjs' }
 // In the order they run: the cheap ones first, to fail fast.
 const GATE = ['proto-check', 'go-test', 'web-test', ...Object.keys(ANDROID), ...MACOS.slice(0, 1), ...WINDOWS.slice(0, 1), ...Object.keys(LABS), ...Object.keys(FAKE), 'integration', ...Object.keys(REAL), ...Object.keys(DESKTOP), ...MACOS.slice(1), ...WINDOWS.slice(1)]
 const ALL_FAKE = Object.keys(FAKE)
@@ -431,6 +434,9 @@ function select(files) {
   const drivers = {}
   for (const [t, l] of Object.entries(LABS)) drivers[t] = closure([l.driver])
   for (const [t, d] of Object.entries({ ...FAKE, ...REAL })) drivers[t] = closure([d])
+  // The native apps' VM suites drive the app with web/integration/native-e2e.mjs
+  // and the browser harness: a change there selects them too.
+  for (const [t, d] of Object.entries(NATIVE_E2E)) drivers[t] = closure([d])
 
   for (const f of files) {
     const out = []
@@ -452,6 +458,8 @@ function select(files) {
       note(['proto-check', ...MACOS, 'windows-unit'], 'checked directory removal for the generator, macOS and Windows build scripts')
     } else if (LIBNEO_CMD.test(f)) {
       note(['go-test', ...MACOS, ...WINDOWS], 'libneo cgo exports / C header (macos-unit builds and ABI-checks the archive, windows-unit the DLLs and dylib)')
+    } else if (Object.values(NATIVE_E2E).includes(f)) {
+      note([Object.keys(NATIVE_E2E).find((t) => NATIVE_E2E[t] === f)], 'the native app VM suite itself')
     } else if (f.startsWith('windows/vm/')) {
       const inert = INERT.find((r) => r.re.test(f))
       if (inert) note([], inert.why)

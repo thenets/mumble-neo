@@ -22,11 +22,11 @@ The VM it is built and tested in is described in `docs/windows.md`.
 | `make windows-test` | host libraries and `windows/native/mumble-neo-server` (the server the `Category=Server` tests of Neo.Native.Tests and Neo.Live.Tests start; they skip without it, or use `NEO_SERVER_BIN`), then `dotnet test windows/Portable.slnf` |
 | `make windows` | syncs the tree into the VM (`C:\neo\$WINDOWS_LANE`) and runs `dotnet publish -r win-arm64` of the app there |
 | `make windows-dist` | `scripts/publish.ps1` in the VM: self-contained zips per RID, copied back to `windows/dist/` |
-| `make windows-e2e` | the end-to-end suite (not implemented yet) |
+| `make windows-e2e` | the end-to-end suite (`windows/test/e2e-voice.mjs`): server and web clients on the host, the app in the VM (`WINDOWS_GATE=1`; see `docs/windows.md`) |
 
 In `make gate`: `windows-unit` (`make windows-test`; skipped without the
 toolchain) and `windows-e2e` (skipped unless `WINDOWS_GATE=1` and the VM
-answers `windows/vm/ssh.sh true`).
+answers `windows/vm/ssh.sh 'exit 0'`).
 
 ## Layout
 
@@ -79,8 +79,27 @@ name-taken, tofu), `NEO_DIALOG=<kind>`, `NEO_APPEARANCE=light|dark`,
 `NEO_SETTINGS=<pane>`, `NEO_FRAME=x,y,w,h` / `NEO_SIZE=w,h`,
 `NEO_EPHEMERAL=1` (implied by `NEO_FAKE`), `NEO_DATA_DIR` (default
 `%LOCALAPPDATA%\Mumble Neo`), `NEO_AUTO_JOIN=1`, and the voice demo switches
-`NEO_DEMO_VOICE`, `NEO_DEMO_WHISPER`, `NEO_VOLUME_POPOVER`. Until lane G
-wires LiveEngine, the app always runs on FakeEngine.
+`NEO_DEMO_VOICE`, `NEO_DEMO_WHISPER`, `NEO_VOLUME_POPOVER`;
+`NEO_IDENTITY_FILE=path` (the identity key in a file, not CNG) and the test
+mode's `NEO_TEST_*` (below, and `docs/windows.md`).
+
+Without `NEO_FAKE` the app runs live (`EngineFactory.cs`, the Mac's
+`EngineFactory`): `LiveStack` over `WasapiBackend`, the identity key from
+CNG (memory when ephemeral), TOFU pins in the data directory (the TOFU
+dialog asks), passwords in the Credential Manager (`FallbackSecrets`: memory
+for the launch once a write is refused, as outside the user's own logon
+session), `DiskBlobCache` with the WIC codec, recent servers and local
+volumes in the data directory, and `Restore` inside `LiveEngine`. The voice
+dock's and Settings' device lists are the stack's (`LiveAudioDevices`). If
+the live stack cannot start, the app logs why and opens on the fake join
+screen.
+
+**Test mode** (`TestMode.cs`, `TestModeIO.cs`, `Logic/TestModeProtocol.cs`):
+a port of the Mac's `TestMode.swift` for the VM suite, with the same
+variables, `neotest` lines and command words, plus `shot <path>` and
+`record-tail <seconds>`; commands on stdin or over TCP
+(`NEO_TEST_CONTROL=tcp:<host>:<port>`). Phase 3 lanes add their words in
+`TestMode.<Lane>.cs` by implementing a `Register*` partial method.
 
 ## The live session
 

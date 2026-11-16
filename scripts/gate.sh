@@ -105,7 +105,7 @@ add macos-e2e e2e 'if [ "${MACOS_GATE:-}" != 1 ]; then echo "macos-e2e: SKIPPED:
 add windows-unit unit 'if why=$(windows/scripts/toolchain.sh); then make -s --no-print-directory windows-test; else echo "windows-unit: SKIPPED: $why"; fi'
 # Its end-to-end suite drives the app in the mumble-neo-win VM (WINDOWS_GATE=1
 # and the VM answering SSH).
-add windows-e2e e2e 'if [ "${WINDOWS_GATE:-}" != 1 ]; then echo "windows-e2e: SKIPPED: runs only with WINDOWS_GATE=1 (and the mumble-neo-win VM up)"; elif ! windows/vm/ssh.sh true >/dev/null 2>&1; then echo "windows-e2e: SKIPPED: the Windows VM does not answer (windows/vm/ssh.sh true)"; else make -s --no-print-directory windows-e2e; fi'
+add windows-e2e e2e 'if [ "${WINDOWS_GATE:-}" != 1 ]; then echo "windows-e2e: SKIPPED: runs only with WINDOWS_GATE=1 (and the mumble-neo-win VM up)"; elif ! windows/vm/ssh.sh "exit 0" >/dev/null 2>&1; then echo "windows-e2e: SKIPPED: the Windows VM does not answer over SSH (windows/vm/ssh.sh)"; else make -s --no-print-directory windows-e2e; fi'
 # The Android app's JVM unit tests (Gradle, one JVM, ~40 s warm). It needs a
 # JDK and the Android SDK; without them it passes with a SKIPPED line rather
 # than failing the gate (`make android-sdk` installs them in user space).

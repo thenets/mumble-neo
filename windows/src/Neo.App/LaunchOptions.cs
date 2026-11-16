@@ -18,11 +18,12 @@
 //                         the refusal and the TOFU dialog, for screenshots)
 //   NEO_DEMO_VOICE=1, NEO_DEMO_WHISPER=<id>, NEO_VOLUME_POPOVER=sidebar|inspector
 //                         the Mac's VoiceDemo screenshot setups
+//   NEO_IDENTITY_FILE=path  keep the identity key in this file, not in CNG
+//   NEO_TEST_*            test mode (TestMode.cs, Logic/TestModeProtocol.cs);
+//                         it implies NEO_EPHEMERAL
 //
-// Without NEO_FAKE the app will run on LiveEngine (lane G); until that is
-// wired, it starts on the fake join screen.
-// TODO(lane G): LiveEngine, the identity key, NEO_IDENTITY_FILE and the
-// neotest protocol (NEO_TEST_*).
+// Without NEO_FAKE the app runs on LiveEngine (libneo + Neo.Audio over
+// WASAPI, or the virtual audio device in test mode): AppServices.
 
 using Neo.Core;
 
@@ -43,6 +44,8 @@ public sealed record LaunchOptions
     public bool AutoJoin { get; init; }
     public uint? DemoWhisper { get; init; }
     public LocalVolumeAnchor.PlaceKind? VolumePopover { get; init; }
+    public string? IdentityFile { get; init; }
+    public TestModeOptions? Test { get; init; }
 
     public static string? Value(string key) => Environment.GetEnvironmentVariable(key) is { Length: > 0 } v ? v : null;
 
@@ -81,6 +84,15 @@ public sealed record LaunchOptions
             "inspector" => LocalVolumeAnchor.PlaceKind.Inspector,
             _ => null,
         };
+        TestModeOptions? test = null;
+        try
+        {
+            test = TestModeOptions.Parse(Value, Environment.ProcessId);
+        }
+        catch (FormatException e)
+        {
+            Log.Info(e.Message);
+        }
         return new LaunchOptions
         {
             Fake = fake,
@@ -90,12 +102,14 @@ public sealed record LaunchOptions
             OpenSettings = open,
             Frame = frame,
             Size = size,
-            Ephemeral = Value("NEO_EPHEMERAL") == "1" || fake is not null,
+            Ephemeral = Value("NEO_EPHEMERAL") == "1" || fake is not null || test is not null,
             DataDirectory = dir,
             DemoVoice = Value("NEO_DEMO_VOICE") is not null,
             AutoJoin = Value("NEO_AUTO_JOIN") == "1",
             DemoWhisper = uint.TryParse(Value("NEO_DEMO_WHISPER"), out var w) ? w : null,
             VolumePopover = popover,
+            IdentityFile = Value("NEO_IDENTITY_FILE"),
+            Test = fake is null ? test : null,
         };
     }
 

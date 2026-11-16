@@ -12,6 +12,7 @@ public partial class App : Application
     private MainWindow? _window;
     private SettingsWindow? _settings;
     private AppServices? _services;
+    private TestMode? _testMode;
     private readonly LaunchOptions _launch = LaunchOptions.Current();
 
     public App()
@@ -53,11 +54,40 @@ public partial class App : Application
         _window.Closed += (_, _) =>
         {
             _settings?.Close();
+            _testMode?.Dispose();
             _services.Dispose();
         };
         _window.Activate();
+        // A process started hidden (a scheduled task, run-interactive.ps1)
+        // takes SW_HIDE from its STARTUPINFO on the first show: show again.
+        _window.AppWindow.Show();
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(_window);
+        // Explorer's TaskbarButtonCreated must reach the window if it runs elevated.
+        Neo.Platform.Shell.TaskbarBadge.AllowTaskbarMessages(hwnd);
         _services.StartScenario(d => _services.Model.OpenDialog(d));
+        if (_launch.Test is { } test)
+        {
+            try
+            {
+                _testMode = new TestMode(test, _services, hwnd, Quit);
+            }
+            catch (Exception e)
+            {
+                Log.Error("test mode", e);
+                Quit();
+            }
+        }
         if (_launch.OpenSettings) AppServices.After(500, () => OpenSettings(_launch.SettingsPane));
+    }
+
+    /// <summary>Quit cleanly: disconnect, stop the audio (closing NEO_TEST_RECORD), then end the app (exit 0).</summary>
+    public void Quit()
+    {
+        _settings?.Close();
+        _testMode?.Dispose();
+        _testMode = null;
+        _services?.Dispose();
+        Exit();
     }
 
     /// <summary>Open (or bring forward) the Settings window.</summary>

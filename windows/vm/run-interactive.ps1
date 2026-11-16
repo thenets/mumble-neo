@@ -55,8 +55,13 @@ $user = (Get-CimInstance Win32_ComputerSystem).UserName   # DOMAIN\user on the c
 if (-not $user) { [Console]::Error.WriteLine('run-interactive: nobody is logged on to the desktop (auto-logon not done yet?)'); exit 125 }
 
 # The command, wrapped so its exit code is meaningful, as an encoded script.
+# MSBuild's reused nodes and build servers would outlive a dotnet command and
+# keep the task (and this script) waiting: off for whatever runs here.
 $body = @"
 `$ProgressPreference = 'SilentlyContinue'
+`$env:MSBUILDDISABLENODEREUSE = '1'
+`$env:DOTNET_CLI_USE_MSBUILD_SERVER = '0'
+`$env:UseSharedCompilation = 'false'
 Set-Location -LiteralPath '$($WorkingDirectory -replace "'", "''")'
 $Command
 `$__ok = `$?

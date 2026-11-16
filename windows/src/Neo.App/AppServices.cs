@@ -1,6 +1,6 @@
 // Everything the app's windows share (the Mac's AppContext): the launch
-// options, the engine and the model, the blob store, the device lists, and
-// the fake scenario's start.
+// options, the engine (fake or live: EngineFactory.cs) and the model, the
+// blob store, the device lists, and the fake scenario's start.
 
 using Neo.Core;
 
@@ -16,10 +16,7 @@ public interface IAudioDevices
     IReadOnlyList<AudioDevice> Outputs { get; }
 }
 
-/// <summary>
-/// A fixed list, until the WASAPI enumeration is wired in.
-/// TODO(Phase 3, voice controls): Neo.Platform's MMDevice enumeration.
-/// </summary>
+/// <summary>A fixed list, for the fake world (the live one is LiveAudioDevices).</summary>
 public sealed class StaticAudioDevices : IAudioDevices
 {
     public IReadOnlyList<AudioDevice> Inputs { get; } =
@@ -43,15 +40,19 @@ public sealed class AppServices : IDisposable
     public IAudioDevices Devices { get; }
     public FakeScenario? Scenario { get; }
     public BlobStore Blobs { get; }
+    /// <summary>The live stack (null on FakeEngine).</summary>
+    public Neo.Live.LiveStack? Live { get; }
+    private readonly IdentityKey? _identity;
     private readonly EngineSubscription? _blobsWatch;
     private readonly EngineSubscription? _fakeBlobs;
+    private bool _disposed;
 
     /// <summary>The versions the Settings Connection pane shows.</summary>
     public static IReadOnlyList<(string, string)> Versions
     {
         get
         {
-            var v = typeof(AppServices).Assembly.GetName().Version?.ToString(3) ?? "dev";
+            var v = EngineFactory.Version;
             string core;
             try
             {
@@ -69,25 +70,52 @@ public sealed class AppServices : IDisposable
     {
         Launch = launch;
         IBlobStorage storage = launch.Ephemeral ? new MemoryBlobStorage() : new FileBlobStorage(launch.DataDirectory);
-        // TODO(lane G): LiveEngine when NEO_FAKE is not set.
-        Scenario = launch.Fake ?? FakeScenario.Join;
-        var engine = Scenario.Value.MakeEngine();
-        Devices = new StaticAudioDevices();
-        // TODO(Phase 3): Credential Manager passwords and the file-backed TrustStore for the live engine.
-        Model = new AppModel(engine, new SettingsStore(storage), new RecentServers(storage), storage, new MemoryPasswords(), new MemoryTrust());
+        var made = EngineFactory.Make(launch);
+        Scenario = made.Scenario;
+        Live = made.Stack;
+        _identity = made.Identity;
+        var engine = made.Engine;
+        Devices = Live is { } stack ? new LiveAudioDevices(stack.Audio) : new StaticAudioDevices();
+        IPasswordStore passwords = new MemoryPasswords();
+        ITrustStore trust = new MemoryTrust();
+        if (Live is not null)
+        {
+            // TOFU pins and remembered passwords: in the data directory and the
+            // Credential Manager, or in memory with the rest when ephemeral.
+            trust = new TrustStore(storage);
+            passwords = new PasswordStore(launch.Ephemeral
+                ? new MemorySecrets()
+                : new FallbackSecrets(new Neo.Platform.Secrets.CredentialStore()));
+        }
+        Model = new AppModel(engine, new SettingsStore(storage), new RecentServers(storage), storage, passwords, trust);
         // Every change of the stored settings reaches the engine (the dock, Settings, the demo).
         Model.Settings.Changed += (_, _) => Model.ApplyAudioSettings();
         IBlobCache cache = launch.Ephemeral ? new MemoryBlobCache() : MakeDiskCache(launch.DataDirectory);
-        // TODO(Phase 3, avatars): a WIC IImageCodec, so pictures decode (initials until then).
-        Blobs = new BlobStore(cache, null);
+        Blobs = new BlobStore(cache, Live?.Engine, Live is null ? null : MakeCodec());
         _blobsWatch = Blobs.Watch(engine);
-        var source = new FakeBlobSource();
-        Blobs.Source = source;
-        _fakeBlobs = FakeBlobs.Install(engine, source, null);
-        if (Scenario != FakeScenario.Join)
+        if (engine is FakeEngine fakeEngine)
+        {
+            var source = new FakeBlobSource();
+            Blobs.Source = source;
+            _fakeBlobs = FakeBlobs.Install(fakeEngine, source, null);
+        }
+        if (Scenario is { } sc && sc != FakeScenario.Join)
         {
             // A fake run starts from a known form: the scenario's server and name.
             Model.Settings.Update(s => s with { DefaultAddress = FakeScenarios.Address, DisplayName = FakeScenarios.Name });
+        }
+    }
+
+    private static IImageCodec? MakeCodec()
+    {
+        try
+        {
+            return new Neo.Platform.Imaging.WicImageCodec();
+        }
+        catch (Exception e)
+        {
+            Log.Error("no WIC image codec; avatars show initials", e);
+            return null;
         }
     }
 
@@ -130,12 +158,17 @@ public sealed class AppServices : IDisposable
     /// <summary>Run f on the UI thread after ms.</summary>
     public static void After(double ms, Action f) => new RealScheduler().After(ms, f);
 
+    /// <summary>Disconnects, closes libneo and stops the audio (which finishes NEO_TEST_RECORD). Idempotent.</summary>
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
         _fakeBlobs?.Dispose();
         _blobsWatch?.Dispose();
         Model.Dispose();
-        Model.Engine.Dispose();
+        if (Live is { } stack) stack.Dispose();
+        else Model.Engine.Dispose();
+        (_identity as IDisposable)?.Dispose();
     }
 }
 

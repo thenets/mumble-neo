@@ -60,6 +60,92 @@ in neo's own session. Two traps there:
 each piece and leaves a log, WAV recordings and PNGs in
 `windows/.evidence/spike/` (ignored).
 
+## Test mode
+
+For the VM suite, a port of the Mac's (`docs/macos.md`, "Test mode"):
+`windows/src/Neo.App/TestMode.cs`. It implies `NEO_EPHEMERAL` (a fresh
+identity per launch, no Credential Manager, no saved settings).
+
+| Variable | What it does |
+|---|---|
+| `NEO_TEST_JOIN=host:port[/channel]` | Join at launch, then that channel. |
+| `NEO_TEST_NAME` | The name to join with (default `win-<pid>`). |
+| `NEO_TEST_TRANSPORT=quic\|relay` | Dial only that path. |
+| `NEO_TEST_TOFU=accept` | Trust a new self-signed certificate (never a changed one). |
+| `NEO_TEST_TONE_HZ` | A sine instead of the microphone (no capture), through the manual gate: automatic audio opens only on voiced frames, and a steady sine is not voiced (the Mac's rule too). |
+| `NEO_TEST_RECORD=path` | Write the mixed output to a float WAV. |
+| `NEO_TEST_CONTROL=stdin\|tcp:<host>:<port>` | Where commands come from (default stdin). |
+| `NEO_TEST_AUDIO=virtual\|device` | Test mode uses Neo.Audio's virtual device on the real clock (no OS audio at all); `device` keeps WASAPI. `NEO_TEST_WAV` loops a WAV as the virtual microphone. |
+
+It says the Mac's `neotest <word> k=v` lines (`started`, `window id=<HWND>`,
+`status`, `untrusted`, `trusted`, `connected`, `channel`, `user`, `left`,
+`talking`, `target`, `listening`, `volume`, `transmit`, `stats`,
+`restore-failed`, `error`, `quit`) and takes the Mac's core commands
+(`quit`, `channel`, `whisper`, `shout`, `listen`, `unlisten`, `volume`,
+`localmute`, `hold`, `release`, `mute`, `deaf`), plus:
+
+- `shot <path>`: a PNG of the app's own window (`PrintWindow` with
+  `PW_RENDERFULLCONTENT`, encoded by WIC), answered by `neotest shot path=
+  width= height= bytes=`.
+- `record-tail <seconds>`: the end of the `NEO_TEST_RECORD` WAV as
+  `neotest record-tail rate= data=<base64 float32>`, to the asker only: how
+  a suite on another machine runs its Goertzel on what the app heard.
+- `neotest control port=<n>` when listening on TCP.
+
+Over TCP (`TestModeIO.cs`) each client first gets every line said so far,
+then the live ones; stdin is not read; when the last client disconnects,
+the app quits (stdin closing does the same in stdin mode). The chat, voice
+control, identity and avatar words of the Mac's Phase 3 lanes come with the
+Windows lanes, each in its own `TestMode.<Lane>.cs` implementing a
+`Register*` partial method (and `JoinOptions` for the identity lane).
+
+```powershell
+# by hand in the VM's desktop session (run-interactive.ps1), then talk to port 47600 from the host
+$env:NEO_TEST_JOIN='192.168.64.1:8443'; $env:NEO_TEST_TOFU='accept'; $env:NEO_TEST_TONE_HZ='1100'
+$env:NEO_TEST_CONTROL='tcp:0.0.0.0:47600'; & cmd.exe /c 'C:\neo\<lane>\windows\publish\win-arm64\MumbleNeo.exe'
+```
+
+## The end-to-end suite
+
+`WINDOWS_GATE=1 make windows-e2e` (the gate suite of the same name) runs
+`windows/test/e2e-voice.mjs`. The steps are shared with the Mac's suite in
+`web/integration/native-e2e.mjs`: a `NativeApp` with two transports,
+`LocalProcess` (the Mac: a child process) and `RemoteTcp` (Windows). The
+target:
+
+1. holds `windows/vm/lock.sh` for the whole run (`WINDOWS_LOCK_WAIT`, default
+   3600 s);
+2. builds the DLLs, syncs the tree into `C:\neo\$WINDOWS_E2E_LANE` (default
+   `e2e`; `WINDOWS_SYNC_FLAGS=--dirty` adds uncommitted files) and publishes
+   the app there;
+3. runs the suite through `web/integration/run.sh` with
+   `E2E_HOST=192.168.64.1` (`WINDOWS_E2E_HOST`): the server listens on
+   0.0.0.0 on the host, the headless Chromium clients use that address, and
+   the VM reaches it through the UTM shared network's gateway. The macOS
+   firewall is off on this host; with it on, the server's first start would
+   ask to accept incoming connections.
+
+Each app instance starts in neo's desktop session through
+`run-interactive.ps1 -NoWait -OutDir C:\neo\<lane>\run\<label>-<run>`
+(`cmd /c` waits for the GUI app, so that folder's `exitcode.txt` is the
+app's exit code), with `NEO_TEST_CONTROL=tcp:0.0.0.0:<port>`, a port in
+47600-47699. The suite opens those ports in the VM's firewall once (rule
+`neo-test-control`), stops leftover instances of the lane's exe and empties
+its run folder. Screenshots are the app's `shot`, fetched with scp into
+`.gate/logs/windows-e2e/`.
+
+Steps (the plan's numbers): **1** QUIC voice both ways with a web client,
+ciphertext only on the server, a screenshot; **4** a server restart while
+the app is in Side and self-muted (it reconnects, Restore puts it back,
+voice flows again); **5** the relay forced on both sides. The hooks for 2
+(chat), 3 (whisper, shout, targets, listening, volume), 6 (avatars,
+comments), 7 (push to talk, mute, deafen) and identity are the shared
+`stepChat`, `stepWhisper`, `stepAvatars`, `stepVoiceControls`,
+`stepIdentity`: a Phase 3 lane adds its step's name to `STEPS` in
+`windows/test/e2e-voice.mjs` once the app answers its words
+(`WINDOWS_E2E_STEPS=quic,chat,close-alice,restart,relay` tries a list
+without editing).
+
 ## Test VM
 
 The Windows client is built and tested in a Windows 11 ARM64 virtual machine

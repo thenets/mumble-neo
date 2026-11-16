@@ -1,0 +1,118 @@
+// Which engine this launch runs on (the Mac's EngineFactory in
+// LaunchOptions.swift): FakeEngine with NEO_FAKE, otherwise the live stack
+// (libneo + Neo.Audio, Neo.Live.LiveStack) with the identity key from CNG
+// (a file with NEO_IDENTITY_FILE, memory when ephemeral or in test mode),
+// on WASAPI or, in test mode, on Neo.Audio's virtual device.
+
+using Neo.Audio;
+using Neo.Core;
+
+namespace Neo.App;
+
+public static class EngineFactory
+{
+    public sealed record Made(IEngine Engine, FakeScenario? Scenario, Neo.Live.LiveStack? Stack, IdentityKey? Identity);
+
+    public static string Version => typeof(EngineFactory).Assembly.GetName().Version?.ToString(3) ?? "dev";
+
+    /// <summary>Build it on the UI thread: the live engine handles libneo's events on the context current here.</summary>
+    public static Made Make(LaunchOptions o)
+    {
+        if (o.Fake is { } scenario) return new Made(scenario.MakeEngine(), scenario, null, null);
+        IdentityKey? key = null;
+        try
+        {
+            key = Identity(o);
+            var audio = AudioController.Options.FromEnvironment();
+            // The test tone replaces the microphone: no capture at all.
+            if (audio.TestToneHz is not null) audio = audio with { CaptureEnabled = false };
+            var stack = Neo.Live.LiveStack.Make(key, Version, Backend(o), audio);
+            return new Made(stack.Engine, null, stack, key);
+        }
+        catch (Exception e)
+        {
+            Log.Error("cannot start the live engine; running on the fake join screen", e);
+            (key as IDisposable)?.Dispose();
+            return new Made(FakeScenario.Join.MakeEngine(), FakeScenario.Join, null, null);
+        }
+    }
+
+    /// <summary>
+    /// The audio devices: WASAPI, or in test mode the virtual device on the
+    /// real clock (no OS audio: the tone, or NEO_TEST_WAV looped, in; the mix
+    /// to NEO_TEST_RECORD). NEO_TEST_AUDIO=device keeps WASAPI in test mode,
+    /// =virtual takes the virtual device outside it.
+    /// </summary>
+    public static IAudioBackend Backend(LaunchOptions o)
+    {
+        var want = LaunchOptions.Value("NEO_TEST_AUDIO");
+        if (want == "virtual" || (o.Test is not null && want != "device"))
+        {
+            var capture = LaunchOptions.Value("NEO_TEST_WAV") is { } wav ? CaptureSource.Wav(wav, loop: true) : CaptureSource.Silence();
+            return new VirtualAudioBackend(new VirtualDeviceOptions { Clock = VirtualClock.RealTime, Capture = capture });
+        }
+        return new Neo.Platform.Audio.WasapiBackend(Neo.Platform.Audio.WasapiOptions.FromEnvironment());
+    }
+
+    public static IdentityKey Identity(LaunchOptions o)
+    {
+        try
+        {
+            if (o.IdentityFile is { } f) return IdentityStore.LoadOrCreate(new FileKeyStorage(f));
+            if (o.Ephemeral) return IdentityStore.LoadOrCreate(new MemoryKeyStorage());
+            return new Neo.Platform.Identity.CngIdentityKeySource().LoadOrCreate();
+        }
+        catch (Exception e)
+        {
+            // CNG refused: a key for this launch only, so the app still works.
+            Log.Error("cannot keep the identity key; using a temporary one", e);
+            return IdentityStore.LoadOrCreate(new MemoryKeyStorage());
+        }
+    }
+}
+
+/// <summary>The live audio stack's devices (WASAPI endpoints, or the virtual device in test mode).</summary>
+public sealed class LiveAudioDevices(Neo.Live.AudioBridge audio) : IAudioDevices
+{
+    public IReadOnlyList<AudioDevice> Inputs => audio.Inputs.Select(d => new AudioDevice(d.Id, d.Name)).ToList();
+    public IReadOnlyList<AudioDevice> Outputs => audio.Outputs.Select(d => new AudioDevice(d.Id, d.Name)).ToList();
+}
+
+/// <summary>
+/// The Credential Manager, or memory for this launch once it refuses a write
+/// (error 1312 outside the user's own logon session: SSH, a scheduled task).
+/// </summary>
+public sealed class FallbackSecrets(ISecretStore primary) : ISecretStore
+{
+    private readonly MemorySecrets _memory = new();
+    private bool _failed;
+
+    public string? Secret(string account)
+    {
+        if (_failed) return _memory.Secret(account);
+        try
+        {
+            return primary.Secret(account);
+        }
+        catch (Exception e)
+        {
+            Log.Error("credential read", e);
+            return _memory.Secret(account);
+        }
+    }
+
+    public void SetSecret(string? value, string account)
+    {
+        _memory.SetSecret(value, account);
+        if (_failed) return;
+        try
+        {
+            primary.SetSecret(value, account);
+        }
+        catch (Exception e)
+        {
+            _failed = true;
+            Log.Error("cannot keep passwords in the Credential Manager; keeping them for this launch only", e);
+        }
+    }
+}

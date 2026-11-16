@@ -1,0 +1,1323 @@
+/**
+ * The shared driver of the native apps' end-to-end suites
+ * (macos/test/e2e-voice.mjs, windows/test/e2e-voice.mjs): a native app in its
+ * test mode against the server web/integration/run.sh starts and headless
+ * Chromium web clients (harness.mjs, tap.mjs, e2ee-checks.mjs).
+ *
+ * The app is driven through its test mode (macos/Sources/NeoApp/TestMode.swift,
+ * windows/src/Neo.App/TestMode.cs): it joins by itself (NEO_TEST_JOIN),
+ * trusts the dev server's self-signed certificate (NEO_TEST_TOFU=accept),
+ * plays a 1100 Hz tone as its voice (NEO_TEST_TONE_HZ), records what it
+ * hears (NEO_TEST_RECORD, a float WAV), reports "neotest <word> k=v …" lines
+ * and takes one command per line.
+ *
+ * `NativeApp` is one app instance; how it runs is its transport:
+ *
+ *   - `LocalProcess` (the Mac, inside the Tart VM): a child process, lines on
+ *     its stdout, commands on its stdin, the recording read from disk,
+ *     screenshots with `screencapture -l`.
+ *   - `RemoteTcp` (Windows, the app in the UTM VM, the suite on the host):
+ *     started in the VM's desktop through windows/vm/run-interactive.ps1
+ *     with NEO_TEST_CONTROL=tcp:0.0.0.0:<port>; lines and commands over
+ *     that TCP connection; the recording's tail over it too ("record-tail");
+ *     screenshots with the app's "shot <path>" (PrintWindow), fetched by scp;
+ *     the exit code and stderr from run-interactive's output folder.
+ *
+ * The steps (numbered as in the Windows plan; the Mac runs them all, in its
+ * historical order):
+ *
+ *   1  QUIC: voice both ways with a web client, end-to-end encrypted
+ *   2  chat (lane 3.1)
+ *   3  whisper, shout, a held target key, listening, local volume (lanes 2, 3.3)
+ *   4  server restart: the app reconnects and Restore re-applies channel and mute
+ *   5  relay forced on both sides
+ *   6  avatars and comments (lane 3.5)
+ *   7  push to talk, mute, deafen (lane 3.2)
+ *   identity: register, link codes, the admin token (lane 3.4)
+ *
+ * Each step is `async (ctx) => …` with `ctx = { h, args, ctl, launch, shot,
+ * prefix, name, root, state }`: `state` carries what a later step needs (the
+ * QUIC app, bob), so a platform can run a subset and a step brings up what
+ * is missing.
+ */
+import { spawn, execFile, execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, mkdtempSync, copyFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import net from 'node:net'
+import { homedir, tmpdir } from 'node:os'
+import { dirname, join, basename } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { RUN, sleep } from './harness.mjs'
+import { checkServerSawCiphertext, e2eeStats, sessionOf } from './e2ee-checks.mjs'
+
+export const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..')
+
+/**
+ * The app's voice. Far from every fixture tone (300, 440, 660, 900, 1760,
+ * 2100, 2640 Hz), so tap.mjs attributes it cleanly, and where clear Opus of
+ * it stands out well in e2ee-checks' eavesdrop measure (its positive
+ * control: 11.4x at 1100 Hz, but under the 8x bar at 1250 and 1350 Hz).
+ */
+export const TONE_HZ = 1100
+/** The alice and bob fixtures' tones (web/integration/wav.mjs). */
+export const ALICE = [440, 1760]
+export const BOB = [660, 2640]
+
+/**
+ * The web listeners play what they hear without per-voice noise removal:
+ * the app's voice here is a steady sine, which RNNoise (outputDenoise, on by
+ * default) rightly learns as noise and removes within seconds. The suite
+ * tests the transport, the encryption and the routing, not the denoiser.
+ */
+export const NO_DENOISE = async (page) => {
+  await page.addInitScript(() => {
+    if (!localStorage.getItem('mumble-neo:settings:v1')) {
+      localStorage.setItem('mumble-neo:settings:v1', JSON.stringify({ version: 12, settings: { outputDenoise: false } }))
+    }
+  })
+}
+
+const underscored = (s) => s.replace(/[ \n]/g, '_')
+
+// ── transports ──────────────────────────────────────────────────────────────
+
+/** The app as a child process of the suite (the Mac). */
+export class LocalProcess {
+  /** @param {string} app the executable */
+  constructor(app) {
+    this.app = app
+  }
+
+  /** Where the app writes its recording. */
+  recordPath(label) {
+    return join(mkdtempSync(join(tmpdir(), 'neo-native-e2e-')), `${label}.wav`)
+  }
+
+  start(env, { onLine, onExit, onStderr }) {
+    this.proc = spawn(this.app, [], { env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] })
+    this.proc.on('exit', (code, signal) => onExit({ code, signal }))
+    let buf = ''
+    this.proc.stdout.on('data', (d) => {
+      buf += d.toString()
+      let i
+      while ((i = buf.indexOf('\n')) >= 0) {
+        onLine(buf.slice(0, i))
+        buf = buf.slice(i + 1)
+      }
+    })
+    this.proc.stderr.on('data', (d) => onStderr(d.toString().split('\n').filter(Boolean)))
+  }
+
+  write(line) {
+    this.proc.stdin.write(`${line}\n`)
+  }
+
+  kill() {
+    this.proc.kill('SIGKILL')
+  }
+
+  /** The last `seconds` of the recording: { rate, samples: Float32Array } or { error }. */
+  async tail(record, seconds) {
+    if (!existsSync(record)) return { error: 'no recording' }
+    const d = readFileSync(record)
+    if (d.length <= 44) return { error: 'empty recording' }
+    const rate = d.readUInt32LE(24)
+    const n = Math.floor((d.length - 44) / 4)
+    const take = Math.min(n, Math.floor(rate * seconds))
+    const x = new Float32Array(take)
+    for (let i = 0; i < take; i++) x[i] = d.readFloatLE(44 + (n - take + i) * 4)
+    return { rate, samples: x }
+  }
+
+  /** screencapture of one window (the app's main window, or a sheet) into `out`. */
+  async windowShot(app, id, out) {
+    if (!id || id === '-') return null
+    try {
+      execFileSync('screencapture', ['-x', '-o', `-l${id}`, out], { stdio: 'ignore', timeout: 15000 })
+      return existsSync(out) ? out : null
+    } catch {
+      return null
+    }
+  }
+
+  async screenshot(app, out) {
+    return this.windowShot(app, app.window, out)
+  }
+
+  /** A local file as the app sees it. */
+  async putFile(local) {
+    return local
+  }
+
+  async finish() {}
+}
+
+/** The Windows VM's ssh helpers (windows/vm/lib.sh), for the remote transport. */
+export class WindowsVm {
+  constructor({ lane = process.env.WINDOWS_LANE || 'e2e', app } = {}) {
+    this.lane = lane
+    this.dir = join(ROOT, 'windows/vm')
+    this.ip = execFileSync('bash', ['-c', `. "${join(this.dir, 'lib.sh')}"; winvm_ip`]).toString().trim()
+    this.user = process.env.NEO_WINVM_USER || 'neo'
+    this.key = process.env.NEO_WINVM_KEY || join(homedir(), '.ssh/neo_winvm_ed25519')
+    this.ssh = ['-i', this.key, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=no',
+      '-o', 'UserKnownHostsFile=/dev/null', '-o', 'LogLevel=ERROR', '-o', 'ConnectTimeout=10']
+    this.base = `C:\\neo\\${lane}`
+    this.app = app || process.env.WINDOWS_APP || `${this.base}\\windows\\publish\\win-arm64\\MumbleNeo.exe`
+    this.runDir = `${this.base}\\run`
+  }
+
+  /** PowerShell in the VM (windows/vm/ssh.sh): stdout, or throws with stderr. */
+  ps(script, { timeout = 60000 } = {}) {
+    return new Promise((resolve, reject) => {
+      execFile(join(this.dir, 'ssh.sh'), [script], { timeout, maxBuffer: 16 << 20 }, (err, stdout, stderr) => {
+        if (err) reject(new Error(`${err.message.split('\n')[0]}: ${stderr.toString().trim().slice(-400)}`))
+        else resolve(stdout.toString())
+      })
+    })
+  }
+
+  /** run-interactive.ps1 -NoWait: the command runs in neo's desktop session. */
+  runInteractive(command, outDir) {
+    return new Promise((resolve, reject) => {
+      execFile(join(this.dir, 'ssh.sh'), ['-f', join(this.dir, 'run-interactive.ps1'), '-Command', command, '-NoWait', '-OutDir', outDir],
+        { timeout: 90000 }, (err, stdout, stderr) => (err ? reject(new Error(`run-interactive: ${stderr.toString().trim() || err.message}`)) : resolve(stdout.toString())))
+    })
+  }
+
+  /** scp a file out of the VM (a Windows path) into `local`. */
+  fetch(remote, local) {
+    return new Promise((resolve) => {
+      execFile('scp', ['-q', ...this.ssh, `${this.user}@${this.ip}:${remote.replace(/\\/g, '/')}`, local], { timeout: 60000 },
+        (err) => resolve(err ? null : local))
+    })
+  }
+
+  /** scp a file into the VM (a Windows path). */
+  put(local, remote) {
+    return new Promise((resolve, reject) => {
+      execFile('scp', ['-q', ...this.ssh, local, `${this.user}@${this.ip}:${remote.replace(/\\/g, '/')}`], { timeout: 60000 },
+        (err, _o, stderr) => (err ? reject(new Error(`scp: ${stderr}`)) : resolve(remote)))
+    })
+  }
+
+  /** Stop the lane's app instances (left over from a run that died) and empty its run folder. */
+  async reset() {
+    const app = this.app.replace(/'/g, "''")
+    await this.ps(`Get-Process MumbleNeo -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq '${app}' } | Stop-Process -Force -ErrorAction SilentlyContinue; ` +
+      `Start-Sleep -Milliseconds 500; Remove-Item -Recurse -Force -ErrorAction SilentlyContinue '${this.runDir}'; ` +
+      `New-Item -Force -ItemType Directory '${this.runDir}\\shots' | Out-Null; ` +
+      // The control ports' firewall opening (idempotent): the VM's firewall drops unknown inbound TCP.
+      `if (-not (Get-NetFirewallRule -Name neo-test-control -ErrorAction SilentlyContinue)) { ` +
+      `New-NetFirewallRule -Name neo-test-control -DisplayName 'Mumble Neo test control (e2e)' -Direction Inbound -Protocol TCP ` +
+      `-LocalPort ${RemoteTcp.PORTS[0]}-${RemoteTcp.PORTS[1]} -Action Allow -Profile Any | Out-Null }; exit 0`)
+  }
+}
+
+/**
+ * The app in the Windows VM, driven over TCP from the host. Each instance
+ * gets its own control port (47600..47699, opened in the VM's firewall by
+ * WindowsVm.reset) and its own folder under C:\neo\<lane>\run.
+ */
+export class RemoteTcp {
+  static PORTS = [47600, 47699]
+  // A random start: a port a previous run's instance just closed may still be in TIME_WAIT.
+  static next = Math.floor(Math.random() * 100)
+
+  /** @param {WindowsVm} vm */
+  constructor(vm) {
+    this.vm = vm
+    this.port = RemoteTcp.PORTS[0] + (RemoteTcp.next++ % (RemoteTcp.PORTS[1] - RemoteTcp.PORTS[0] + 1))
+    this.queue = []
+    this.tails = []
+    this.shots = new Map()
+    this.socket = null
+  }
+
+  recordPath(label) {
+    this.label = `${label}-${RUN}`
+    this.outDir = `${this.vm.runDir}\\${this.label}`
+    return `${this.vm.runDir}\\${this.label}.wav`
+  }
+
+  start(env, { onLine, onExit, onStderr }) {
+    this.onExit = onExit
+    this.onStderr = onStderr
+    const vars = { ...env, NEO_TEST_CONTROL: `tcp:0.0.0.0:${this.port}` }
+    const sets = Object.entries(vars).map(([k, v]) => `$env:${k}='${String(v).replace(/'/g, "''")}'`).join('; ')
+    // cmd /c waits for the GUI app, so run-interactive's exitcode.txt is the app's.
+    const command = `${sets}; & cmd.exe /c '"${this.vm.app}"'`
+    this.started = this.vm.runInteractive(command, this.outDir)
+      .then(() => this.connect(onLine))
+      .catch((e) => {
+        onStderr([`launch failed: ${e.message}`])
+        this.done({ code: null, signal: `not started (${e.message})` })
+      })
+  }
+
+  /** Connect to the app's control port, retrying while it starts (up to 60 s). */
+  async connect(onLine) {
+    const deadline = Date.now() + 60000
+    while (Date.now() < deadline && !this.finished) {
+      const s = await new Promise((resolve) => {
+        const c = net.connect(this.port, this.vm.ip)
+        c.once('connect', () => resolve(c))
+        c.once('error', () => resolve(null))
+      })
+      if (s) {
+        this.socket = s
+        s.setNoDelay(true)
+        let buf = ''
+        s.on('data', (d) => {
+          buf += d.toString()
+          let i
+          while ((i = buf.indexOf('\n')) >= 0) {
+            const line = buf.slice(0, i).replace(/\r$/, '')
+            buf = buf.slice(i + 1)
+            if (line.startsWith('neotest record-tail ')) this.tails.shift()?.(line)
+            else onLine(line)
+          }
+        })
+        s.on('error', () => undefined)
+        s.on('close', () => this.closed())
+        for (const l of this.queue) s.write(`${l}\n`)
+        this.queue = []
+        return
+      }
+      await sleep(500)
+    }
+    if (!this.finished) {
+      this.onStderr([`no answer on ${this.vm.ip}:${this.port}`])
+      await this.closed()
+    }
+  }
+
+  /** The connection closed: the app quit (or died). Its exit code and stderr from run-interactive's folder. */
+  async closed() {
+    if (this.closing) return
+    this.closing = true
+    let exit = { code: null, signal: 'connection closed (no exit code)' }
+    for (let i = 0; i < 30; i++) {
+      const out = await this.vm.ps(`$d='${this.outDir}'; if (Test-Path \"$d\\exitcode.txt\") { 'exit=' + (Get-Content \"$d\\exitcode.txt\" | Select-Object -First 1) } else { 'running' }; ` +
+        `if (Test-Path \"$d\\stderr.txt\") { Get-Content \"$d\\stderr.txt\" -Tail 40 }; exit 0`).catch(() => '')
+      const m = out.match(/^exit=(-?\d+)/m)
+      if (m) {
+        this.onStderr(out.split(/\r?\n/).slice(1).filter(Boolean))
+        exit = { code: Number(m[1]), signal: null }
+        break
+      }
+      await sleep(500)
+    }
+    this.done(exit)
+  }
+
+  done(exit) {
+    if (this.finished) return
+    this.finished = true
+    for (const t of this.tails.splice(0)) t(null)
+    this.onExit(exit)
+  }
+
+  write(line) {
+    if (this.socket) this.socket.write(`${line}\n`)
+    else this.queue.push(line)
+  }
+
+  kill() {
+    const app = this.vm.app.replace(/'/g, "''")
+    const pid = this.pid
+    this.vm.ps(pid ? `Stop-Process -Id ${pid} -Force -ErrorAction SilentlyContinue; exit 0`
+      : `Get-Process MumbleNeo -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq '${app}' } | Stop-Process -Force; exit 0`).catch(() => undefined)
+    this.socket?.destroy()
+  }
+
+  /** The last `seconds` of the recording, asked of the app ("record-tail"). */
+  async tail(_record, seconds) {
+    if (!this.socket) return { error: 'not connected' }
+    const line = await Promise.race([
+      new Promise((resolve) => {
+        this.tails.push(resolve)
+        this.write(`record-tail ${seconds}`)
+      }),
+      sleep(10000).then(() => null),
+    ])
+    if (!line) return { error: 'no record-tail answer' }
+    const kv = Object.fromEntries(line.split(' ').slice(2).map((p) => [p.slice(0, p.indexOf('=')), p.slice(p.indexOf('=') + 1)]))
+    if (kv.error) return { error: kv.error.replace(/_/g, ' ') }
+    const b = Buffer.from(kv.data, 'base64')
+    const x = new Float32Array(b.length / 4)
+    for (let i = 0; i < x.length; i++) x[i] = b.readFloatLE(i * 4)
+    return { rate: Number(kv.rate), samples: x }
+  }
+
+  /** "shot <path>" in the VM (PrintWindow of the app's window), then scp to `out`. */
+  async screenshot(app, out) {
+    const remote = `${this.vm.runDir}\\shots\\${this.label}-${basename(out)}`
+    const mark = app.lines.length
+    app.send(`shot ${remote}`)
+    const ok = await app.waitFor('shot', (e) => e.path === remote, 20000, mark)
+    if (!ok) return null
+    return this.vm.fetch(remote, out)
+  }
+
+  /** Dialogs are inside the main window on Windows: the window itself. */
+  async windowShot(app, _id, out) {
+    return this.screenshot(app, out)
+  }
+
+  /** Copy a local file into the VM for the app (its path there). */
+  async putFile(local) {
+    return this.vm.put(local, `${this.vm.runDir}\\${basename(local)}`)
+  }
+}
+
+// ── the app ─────────────────────────────────────────────────────────────────
+
+/** One app instance in test mode, with its lines parsed into events. */
+export class NativeApp {
+  /**
+   * @param {object} o
+   * @param {string} o.name     the user name it joins with
+   * @param {string} o.address  host:port of the server
+   * @param {string} o.label    for logs, file names and checks
+   * @param {string} [o.transport]  quic | relay: dial only that path
+   * @param {object} [o.env]    more environment for the app
+   * @param {string} o.shots    the screenshots folder
+   * @param {LocalProcess|RemoteTcp} via
+   */
+  constructor({ name, address, transport, label, env = {}, shots }, via) {
+    this.name = name
+    this.label = label
+    this.via = via
+    this.shots = shots
+    this.record = via.recordPath(label)
+    this.lines = []
+    this.waiters = []
+    this.exit = null
+    this.stderr = []
+    this.exited = new Promise((resolve) => {
+      this.resolveExit = resolve
+    })
+    const vars = {
+      NEO_TEST_JOIN: address,
+      NEO_TEST_NAME: name,
+      NEO_TEST_TOFU: 'accept',
+      NEO_TEST_TONE_HZ: String(TONE_HZ),
+      NEO_TEST_RECORD: this.record,
+      NEO_APPEARANCE: 'light',
+      NEO_FRAME: '40,40,960,640',
+      ...env,
+    }
+    if (transport) vars.NEO_TEST_TRANSPORT = transport
+    via.start(vars, {
+      onLine: (l) => this.onLine(l),
+      onExit: (e) => {
+        this.exit = e
+        this.resolveExit(e)
+      },
+      onStderr: (lines) => this.stderr.push(...lines),
+    })
+  }
+
+  onLine(line) {
+    if (!line.startsWith('neotest ')) return
+    const [, word, ...rest] = line.split(' ')
+    const ev = { word, line, at: Date.now() }
+    for (const kv of rest) {
+      const j = kv.indexOf('=')
+      if (j > 0) ev[kv.slice(0, j)] = kv.slice(j + 1)
+    }
+    if (word === 'started') this.via.pid = ev.pid
+    if (process.env.E2E_VERBOSE) console.log(`      [${this.label}] ${line}`)
+    this.lines.push(ev)
+    this.waiters = this.waiters.filter((w) => {
+      if (ev.word !== w.word || !w.pred(ev)) return true
+      w.resolve(ev)
+      return false
+    })
+  }
+
+  /** The first event `word` matching `pred` from index `from` on (or arriving within `ms`), or null. */
+  waitFor(word, pred = () => true, ms = 30000, from = 0) {
+    const seen = this.lines.slice(from).find((e) => e.word === word && pred(e))
+    if (seen) return Promise.resolve(seen)
+    return new Promise((resolve) => {
+      const w = { word, pred, resolve }
+      this.waiters.push(w)
+      setTimeout(() => {
+        this.waiters = this.waiters.filter((x) => x !== w)
+        resolve(null)
+      }, ms)
+    })
+  }
+
+  /** Wait for an event that arrives after now. */
+  next(word, pred, ms) {
+    return this.waitFor(word, pred, ms, this.lines.length)
+  }
+
+  send(cmd) {
+    this.via.write(cmd)
+  }
+
+  get window() {
+    return this.lines.find((e) => e.word === 'window')?.id
+  }
+
+  /** Ask it to quit; kill it if it does not within `ms`. */
+  async quit(ms = 15000) {
+    if (this.exit) return this.exit
+    this.send('quit')
+    const r = await Promise.race([this.exited, sleep(ms).then(() => null)])
+    if (r) return r
+    this.via.kill()
+    await Promise.race([this.exited, sleep(20000)])
+    return { code: null, signal: 'SIGKILL (did not quit)' }
+  }
+
+  /** A screenshot of the app's main window into <dir>/<name>.png (default: the suite's folder). */
+  async screenshot(name, dir = this.shots) {
+    mkdirSync(dir, { recursive: true })
+    return this.via.screenshot(this, join(dir, `${name}.png`)).catch(() => null)
+  }
+
+  /** A screenshot of one window by id (a Mac sheet; the main window on Windows). */
+  async windowShot(id, name, dir = this.shots) {
+    mkdirSync(dir, { recursive: true })
+    return this.via.windowShot(this, id, join(dir, `${name}.png`)).catch(() => null)
+  }
+
+  /**
+   * Goertzel over the last `seconds` of what the app recorded: per
+   * frequency, the 90th percentile over 20 ms frames of the tone against
+   * the spectrum around it (the fixtures are gated, so most frames of a
+   * window may be gaps), and the window's RMS.
+   */
+  async heard(freqs, seconds = 4) {
+    const t = await this.via.tail(this.record, seconds)
+    if (t.error) return { error: t.error }
+    return { rate: t.rate, rms: rms(t.samples), ...measure(t.samples, t.rate, freqs) }
+  }
+
+  /** Poll heard() until a frequency stands out (p90 >= 8 and audible), up to `ms`. */
+  async hears(freqs, ms) {
+    const deadline = Date.now() + ms
+    let best = null
+    while (Date.now() < deadline) {
+      const r = await this.heard(freqs)
+      if (!r.error) {
+        const top = Math.max(...freqs.map((f) => r.ratios[f].p90))
+        if (!best || top > best.top) best = { ...r, top }
+        if (top >= 8 && r.rms > 0.002) return { ...r, top, heard: true }
+      }
+      await sleep(500)
+    }
+    return { ...(best ?? { top: 0, rms: 0 }), heard: false }
+  }
+}
+
+// ── signal measures ────────────────────────────────────────────────────────
+
+export function rms(x) {
+  let s = 0
+  for (const v of x) s += v * v
+  return Math.sqrt(s / Math.max(1, x.length))
+}
+
+function goertzel(x, from, len, f, rate) {
+  const w = (2 * Math.PI * f) / rate
+  const c = 2 * Math.cos(w)
+  let s1 = 0
+  let s2 = 0
+  for (let i = from; i < from + len; i++) {
+    const s = x[i] + c * s1 - s2
+    s2 = s1
+    s1 = s
+  }
+  return Math.sqrt(Math.max(0, s1 * s1 + s2 * s2 - c * s1 * s2))
+}
+
+/** Per frequency: median and p90 over 20 ms frames of tone / median of ±100..200 Hz. */
+export function measure(x, rate, freqs) {
+  const len = Math.floor(rate * 0.02)
+  const per = Object.fromEntries(freqs.map((f) => [f, []]))
+  for (let from = 0; from + len <= x.length; from += len) {
+    for (const f of freqs) {
+      const ref = [-200, -150, -100, 100, 150, 200].map((d) => goertzel(x, from, len, f + d, rate)).sort((a, b) => a - b)
+      per[f].push(goertzel(x, from, len, f, rate) / Math.max(1e-9, (ref[2] + ref[3]) / 2))
+    }
+  }
+  const q = (v, p) => (v.length ? [...v].sort((a, b) => a - b)[Math.min(v.length - 1, Math.floor(v.length * p))] : 0)
+  return { ratios: Object.fromEntries(freqs.map((f) => [f, { median: q(per[f], 0.5), p90: q(per[f], 0.9) }])) }
+}
+
+export const fmt = (r, freqs) => (r.error ? r.error : `${freqs.map((f) => `${f} Hz p90 ${r.ratios?.[f]?.p90?.toFixed(1)}x`).join(', ')}, rms ${r.rms?.toFixed(4)}`)
+
+/** After a failed hearing check: what both sides say, for the log. */
+export async function explain(peer, app) {
+  const e2ee = await e2eeStats(peer).catch(() => null)
+  const speakers = await peer.speakers().catch(() => null)
+  console.log(`      ${peer.name} e2ee: ${JSON.stringify(e2ee)}`)
+  console.log(`      ${peer.name} speakers: ${JSON.stringify(speakers)}`)
+  console.log(`      ${app.label} last stats: ${app.lines.filter((e) => e.word === 'stats').slice(-2).map((e) => e.line).join(' | ')}`)
+  console.log(`      ${app.label} stderr: ${app.stderr.slice(-5).join(' | ')}`)
+}
+
+/** Poll `fn` until it returns truthy (or `within` ms pass); the last value. */
+export async function until(fn, within = 15000, every = 250) {
+  const end = Date.now() + within
+  let v
+  while (Date.now() < end) {
+    v = await fn().catch(() => undefined)
+    if (v) return v
+    await sleep(every)
+  }
+  return v
+}
+
+/** The app's voice as the web side measures it. */
+const appVoice = (app) => ({ name: app.name, signature: [TONE_HZ], voice: 'mac' })
+
+/** Silence of `freqs` in the app's recording (the last 2.5 s), polled up to `ms`. */
+async function quietFor(app, freqs, ms) {
+  const deadline = Date.now() + ms
+  let r = null
+  while (Date.now() < deadline) {
+    r = await app.heard(freqs, 2.5)
+    if (!r.error && (r.rms < 0.001 || Math.max(...freqs.map((f) => r.ratios[f].p90)) < 3)) return { ...r, silent: true }
+    await sleep(500)
+  }
+  return { ...(r ?? {}), silent: false }
+}
+
+// ── the run ─────────────────────────────────────────────────────────────────
+
+/**
+ * Set up and run a platform's suite: the server's second channel (Side),
+ * then `steps` in order with a shared ctx, then every app's clean quit and a
+ * crash check, then the harness's verdict.
+ *
+ * @param {object} o
+ * @param {import('./harness.mjs').Harness} o.h
+ * @param {object} o.args          parseArgs() plus voices
+ * @param {Function} o.transport   () => a new LocalProcess / RemoteTcp per app
+ * @param {string} o.prefix        'macos' | 'windows' (screenshot folders .gate/logs/<prefix>-e2e, -lane3-N)
+ * @param {string} o.name          user-name prefix of the apps ('mac' | 'win')
+ * @param {string} o.title         the opening line
+ * @param {Array<Function>} o.steps
+ * @param {string} o.pass          the harness's pass line
+ * @param {Function} [o.after]     cleanup once every app has quit (before the verdict exits)
+ */
+export async function runNativeSuite({ h, args, ctl, transport, prefix, name, title, steps, pass, after }) {
+  const shots = join(ROOT, `.gate/logs/${prefix}-e2e`)
+  const address = new URL(h.url).host
+  const apps = []
+  const ctx = {
+    h,
+    args,
+    ctl,
+    prefix,
+    name,
+    root: ROOT,
+    shots,
+    state: {},
+    /** A new app instance: { name, label, transport?, env? }. */
+    launch: (o) => {
+      const a = new NativeApp({ address, shots, ...o }, transport())
+      apps.push(a)
+      return a
+    },
+    /** A folder for a Phase 3 lane's screenshots: .gate/logs/<prefix>-lane3-<n>. */
+    laneShots: (n) => join(ROOT, `.gate/logs/${prefix}-lane3-${n}`),
+  }
+  console.log(title)
+
+  // A second channel for the whisper and restart steps: the server's admin
+  // command, on its data directory, while it is stopped.
+  const dataDir = join(dirname(process.env.E2E_SERVER_CTL), 'data')
+  ctl('kill')
+  execFileSync(join(ROOT, 'server/bin/mumble-neo'), ['admin', 'channel', 'Side', '-data-dir', dataDir], { stdio: 'ignore' })
+  ctl('start')
+  await h.requireServer()
+
+  try {
+    for (const step of steps) await step(ctx)
+  } finally {
+    for (const a of apps) {
+      if (a.exit) continue
+      const r = await a.quit()
+      h.check(`${a.label}: the app quits cleanly on "quit"`, r.code === 0, `exit ${r.code ?? r.signal}`)
+    }
+    for (const a of apps) {
+      const errs = a.stderr.filter((l) => /panic|fatal|crash|unhandled/i.test(l))
+      if (errs.length) h.check(`${a.label}: no crash on stderr`, false, errs.slice(0, 3).join(' | '))
+    }
+    await after?.()
+  }
+  const list = existsSync(shots) ? execFileSync('ls', [shots]).toString().trim().split('\n').join(', ') : 'none'
+  console.log(`\n  screenshots in ${shots}: ${list}`)
+  await h.finish(pass)
+}
+
+// ── step 1: QUIC ────────────────────────────────────────────────────────────
+
+/**
+ * 1. QUIC: a Chromium web client (the alice fixture: 440 + 1760 Hz) and the
+ * app in the root channel. The web client hears the app's tone in the app's
+ * session (tap.mjs); the app hears alice's tones in its recording (Goertzel)
+ * and reports alice talking; the server relayed only ciphertext both ways
+ * (e2ee-checks.mjs); a screenshot of the app with alice's talking ring.
+ * Leaves ctx.state.app (the app) and ctx.state.alice (closed by the caller,
+ * or by step 2 when it runs).
+ */
+export async function stepQuic(ctx) {
+  const { h, args } = ctx
+  console.log('\n  1. QUIC: the app and a web client in Root')
+  const alice = await h.join({ name: `alice${RUN}`, voice: 'alice', beforeGoto: NO_DENOISE })
+  const app = ctx.launch({ name: `${ctx.name}${RUN}`, label: 'quic' })
+  ctx.state.app = app
+  ctx.state.alice = alice
+  const untrusted = await app.waitFor('untrusted', () => true, 30000)
+  h.check('the app asks about the self-signed certificate (TOFU)', !!untrusted && untrusted.changed === '0', untrusted?.fingerprint ?? 'no question')
+  const conn = await app.waitFor('connected', () => true, 45000)
+  h.check('the app connects after trusting it', !!conn, conn ? `session ${conn.session}` : app.stderr.slice(-3).join(' | '))
+  h.check('the app is on QUIC', conn?.transport === 'quic', `transport=${conn?.transport}`)
+  const sees = await h.seesAll(alice, [app.name])
+  h.check(`${alice.name} lists the app's user`, sees.ok)
+  const appSession = Number(conn?.session ?? 0)
+  const aliceUser = await app.waitFor('user', (e) => e.name === alice.name, 15000)
+  h.check(`the app lists ${alice.name}`, !!aliceUser)
+
+  const webHears = await h.hearPeer(alice, appVoice(app), args.settle)
+  h.check(`${alice.name} hears the app's ${TONE_HZ} Hz tone in its session`, webHears.heard, `ratio ${webHears.ratio.toFixed(1)}, session ${webHears.session} (app ${appSession})`)
+  const appHears = await app.hears(ALICE, args.settle)
+  h.check(`the app hears ${alice.name} (Goertzel on its recording)`, appHears.heard, fmt(appHears, ALICE))
+  const ring = await app.waitFor('talking', (e) => e.name === alice.name && e.on === '1', 10000)
+  h.check(`the app shows ${alice.name} talking`, !!ring, ring ? `context ${ring.context}` : '')
+  await sleep(300)
+  const shot = await app.screenshot('live-join-quic')
+  h.check('screenshot of the live join', !!shot, shot ?? 'screenshot failed')
+  await checkServerSawCiphertext(h, alice, { name: app.name, signature: [TONE_HZ] }, appSession, { label: "the app's voice" })
+  await checkServerSawCiphertext(h, alice, alice, await sessionOf(alice, alice.name), { label: `${alice.name}'s voice` })
+}
+
+/** Close step 1's web client (alice), if a step left it open. */
+export async function closeAlice(ctx) {
+  await ctx.state.alice?.close()
+  ctx.state.alice = null
+}
+
+// ── step 2: chat (lane 3.1) ─────────────────────────────────────────────────
+
+/**
+ * 2. Chat, between the app and alice in Root (TestModeChat.swift): with the
+ * window unfocused ("focus off"), alice's channel line arrives (and plays
+ * the message cue), a line mentioning the app notifies, and a direct
+ * message (from alice's member menu) arrives and notifies; the unread
+ * counts and the badge follow; "focus on" reads the channel chat but not
+ * the direct one. Then the app sends to the channel and directly, and alice
+ * sees both; opening the direct conversation clears the badge.
+ * Notifications are not posted in test mode, only reported.
+ * Screenshots in .gate/logs/<prefix>-lane3-1/.
+ */
+export async function stepChat(ctx) {
+  const { h } = ctx
+  const alice = ctx.state.alice
+  const app = ctx.state.app
+  const dir = ctx.laneShots(1)
+  console.log('\n  2. Chat: the channel, a mention, a direct message, unread counts and the badge')
+  let mark = app.lines.length
+  app.send('focus off')
+  const away = await app.waitFor('focus', (e) => e.focused === '0', 5000, mark)
+  h.check('the app takes "focus off" (away from the window)', !!away)
+
+  const hello = `hello from the web ${RUN}`
+  await h.say(alice, hello)
+  const got = await app.waitFor('chat', (e) => e.scope === 'channel' && e.from === alice.name && e.text === underscored(hello), 15000, mark)
+  h.check(`the app reports ${alice.name}'s channel message`, !!got, got?.line ?? '')
+  const cue = await app.waitFor('sound', (e) => e.kind === 'message', 5000, mark)
+  h.check('the app plays the message cue while away', !!cue)
+
+  const mention = `are you there @${app.name}?`
+  await h.say(alice, mention)
+  const mentioned = await app.waitFor('notify', (e) => e.kind === 'mention' && e.from === alice.name, 15000, mark)
+  h.check(`a line mentioning the app notifies (kind=mention)`, !!mentioned)
+
+  await alice.page.locator('.members .member', { hasText: app.name }).first().click({ button: 'right' })
+  await alice.page.locator('[data-context-menu] [role=menuitem]', { hasText: 'Send direct message' }).first().click()
+  const secret = `just between us ${RUN}`
+  await h.say(alice, secret)
+  const dm = await app.waitFor('chat', (e) => e.scope === 'direct' && e.from === alice.name && e.text === underscored(secret), 15000, mark)
+  h.check(`the app reports ${alice.name}'s direct message`, !!dm, dm?.line ?? '')
+  const dmNote = await app.waitFor('notify', (e) => e.kind === 'direct' && e.from === alice.name, 5000, mark)
+  h.check('the direct message notifies (kind=direct)', !!dmNote)
+  const unread = await app.waitFor('unread', (e) => Number(e.room) >= 2 && Number(e.direct) >= 1, 5000, mark)
+  h.check('the unread counts follow (channel and direct)', !!unread, unread?.line ?? '')
+  const badge = await app.waitFor('badge', (e) => Number(e.count) >= 3, 5000, mark)
+  h.check('the badge shows the unread count', !!badge, badge?.line ?? '')
+  await sleep(300)
+  await app.screenshot('chat-unread', dir)
+
+  mark = app.lines.length
+  app.send('focus on')
+  const read = await app.waitFor('unread', (e) => e.room === '0' && e.direct === '1', 5000, mark)
+  h.check('back in the window, the channel chat is read and the direct message still waits', !!read)
+
+  const fromApp = `hello from the app ${RUN}`
+  app.send(`say ${fromApp}`)
+  const sent = await app.waitFor('sent', (e) => e.scope === 'channel' && e.text === underscored(fromApp), 10000, mark)
+  h.check('the app sends to its channel', !!sent)
+  const webGot = await alice.page
+    .waitForFunction((m) => document.body.innerText.includes(m), fromApp, { timeout: 15000 })
+    .then(() => true)
+    .catch(() => false)
+  h.check(`${alice.name} receives the app's channel message`, webGot)
+
+  const reply = `a direct reply ${RUN}`
+  app.send(`dm ${alice.name} ${reply}`)
+  const sentDm = await app.waitFor('sent', (e) => e.scope === 'direct' && e.text === underscored(reply), 10000, mark)
+  h.check('the app sends a direct message', !!sentDm)
+  const webDm = await alice.page
+    .waitForFunction((m) => [...document.querySelectorAll('.conv-msg.is-direct')].some((el) => el.innerText.includes(m)), reply, { timeout: 15000 })
+    .then(() => true)
+    .catch(() => false)
+  h.check(`${alice.name} receives it as a direct message`, webDm)
+  const cleared = await app.waitFor('badge', (e) => e.count === '0', 5000, mark)
+  h.check('opening the direct conversation clears the badge', !!cleared)
+  await sleep(300)
+  const s2 = await app.screenshot('chat-direct', dir)
+  h.check('screenshots of the chat', !!s2, s2 ?? 'screenshot failed')
+  app.send('focus auto')
+  await alice.page.locator('.conv-target__clear').first().click().catch(() => undefined)
+}
+
+// ── step 3: whisper, shout, listening, local volume (lanes 2, 3.3) ──────────
+
+/** Bob, the second web client (the bob fixture: 660 + 2640 Hz), in Root; joined once. */
+export async function ensureBob(ctx) {
+  if (ctx.state.bob) return ctx.state.bob
+  const bob = await ctx.h.join({ name: `bob${RUN}`, voice: 'bob', beforeGoto: NO_DENOISE })
+  ctx.state.bob = bob
+  await ctx.state.app?.waitFor('user', (e) => e.name === bob.name, 15000)
+  return bob
+}
+
+/**
+ * 3. Whisper: with a second web client (bob) in Root, the app moves to Side:
+ * bob no longer hears it; it whispers to bob (voice target 1 by
+ * fingerprint): bob hears it again, from another channel.
+ * (lane 3.3) Still in Side, the app shouts into Root (a channel voice
+ * target): bob hears it; a held target key switches the target; the app
+ * listens to Root and hears bob, local volume 0 silences him in its
+ * recording, 100% brings him back. Leaves the app in Side.
+ */
+export async function stepWhisper(ctx) {
+  const { h, args } = ctx
+  const app = ctx.state.app
+  console.log('\n  3. Whisper: the app in Side whispers to a web client in Root')
+  const bob = await ensureBob(ctx)
+  const bobHearsRoot = await h.hearPeer(bob, appVoice(app), args.settle)
+  h.check(`${bob.name} hears the app in Root`, bobHearsRoot.heard, `ratio ${bobHearsRoot.ratio.toFixed(1)}`)
+  let mark = app.lines.length
+  app.send('channel Side')
+  const moved = await app.waitFor('channel', (e) => e.name === 'Side', 10000, mark)
+  h.check('the app moves to Side', !!moved)
+  // The move as bob sees it, then a moment for what was in flight and in
+  // bob's playout buffer to drain: silence is a claim over the window after.
+  await bob.page
+    .waitForFunction((n) => {
+      const users = window.mumbleNeo?.getUsers() ?? []
+      const m = users.find((u) => u.name === n)
+      return m && m.channel !== 0
+    }, app.name, { timeout: 10000 })
+    .catch(() => undefined)
+  await sleep(1500)
+  const quiet = await h.waitForSilence(bob, { name: app.name, signature: [TONE_HZ] }, 4000)
+  h.check(`${bob.name} no longer hears the app from another channel`, quiet.silent, `peak rms ${quiet.peakRms.toFixed(3)}`)
+  app.send(`whisper ${bob.name}`)
+  const target = await app.next('target', (e) => e.id === '1', 10000)
+  h.check('the app sets voice target 1 to bob', !!target, target ? `sessions ${target.sessions}` : '')
+  const whisper = await h.hearPeer(bob, appVoice(app), args.settle)
+  if (!h.check(`${bob.name} hears the app's whisper from Side`, whisper.heard, `ratio ${whisper.ratio.toFixed(1)}`)) await explain(bob, app)
+  await app.screenshot('whisper')
+  app.send('whisper off')
+
+  // lane 3.3: shout, listening, local volume. The app is in Side, bob in Root.
+  console.log('\n  3b. Shout into Root from Side; listening to Root; local volume 0 silences bob')
+  mark = app.lines.length
+  app.send('shout Root')
+  const shout = await app.waitFor('target', (e) => e.channel === '0', 10000, mark)
+  h.check('the app latches a voice target for the Root channel (shout)', !!shout, shout ? `target ${shout.id}` : '')
+  const heardShout = await h.hearPeer(bob, appVoice(app), args.settle)
+  if (!h.check(`${bob.name} hears the app's shout into Root from Side`, heardShout.heard, `ratio ${heardShout.ratio.toFixed(1)}`)) await explain(bob, app)
+  await app.screenshot('lane3-3-shout')
+  app.send('shout off')
+  // A voice-target key (AppModel.startWhisper, the API the hotkeys call).
+  mark = app.lines.length
+  app.send(`hold ${shout?.id ?? 2}`)
+  const held = await app.waitFor('transmit', () => true, 5000, mark)
+  h.check('holding the target key transmits to it', held?.target === String(shout?.id ?? 2), `target ${held?.target}`)
+  mark = app.lines.length
+  app.send('release')
+  const released = await app.waitFor('transmit', () => true, 5000, mark)
+  h.check('releasing it goes back to the channel', released?.target === '0', `target ${released?.target}`)
+
+  const before = await quietFor(app, BOB, 8000)
+  h.check(`from Side the app does not hear ${bob.name}`, before.silent, fmt(before, BOB))
+  mark = app.lines.length
+  app.send('listen Root')
+  const listening = await app.waitFor('listening', (e) => e.channels.split(',').includes('Root'), 10000, mark)
+  h.check('the app listens to Root', !!listening)
+  const heardListen = await app.hears(BOB, args.settle)
+  h.check(`listening to Root, the app hears ${bob.name} (Goertzel on its recording)`, heardListen.heard, fmt(heardListen, BOB))
+  const ctxTalk = await app.waitFor('talking', (e) => e.name === bob.name && e.on === '1', 5000, mark)
+  if (ctxTalk) console.log(`      ${bob.name} talking, context ${ctxTalk.context}`)
+  await sleep(300)
+  await app.screenshot('lane3-3-listening')
+
+  mark = app.lines.length
+  app.send(`volume ${bob.name} 0`)
+  const vol = await app.waitFor('volume', () => true, 5000, mark)
+  h.check(`the app sets ${bob.name}'s local volume to 0`, vol?.volume === '0.00', vol?.line ?? 'no answer')
+  const silenced = await quietFor(app, BOB, 10000)
+  h.check(`local volume 0 silences ${bob.name} in the app's recording`, silenced.silent, fmt(silenced, BOB))
+  app.send(`volume ${bob.name} 1`)
+  const back = await app.hears(BOB, args.settle)
+  h.check(`back at 100% the app hears ${bob.name} again`, back.heard, fmt(back, BOB))
+  mark = app.lines.length
+  app.send('unlisten Root')
+  const stopped = await app.waitFor('listening', (e) => e.channels === '-', 10000, mark)
+  h.check('the app stops listening to Root', !!stopped)
+}
+
+// ── step 4: server restart ──────────────────────────────────────────────────
+
+/**
+ * 4. Server restart, while the app sits in Side, self-muted: the app
+ * reconnects by itself, its restore puts it back in Side and muted (as bob
+ * sees it), and after unmuting and coming back to Root voice flows both
+ * ways again. Then bob leaves and the app quits.
+ */
+export async function stepRestart(ctx) {
+  const { h, args, ctl } = ctx
+  const app = ctx.state.app
+  const bob = await ensureBob(ctx)
+  console.log('\n  4. Server restart while the app is in Side and self-muted')
+  let mark = app.lines.length
+  if (app.lines.filter((e) => e.word === 'channel').at(-1)?.name !== 'Side') {
+    app.send('channel Side')
+    const moved = await app.waitFor('channel', (e) => e.name === 'Side', 10000, mark)
+    h.check('the app moves to Side', !!moved)
+  }
+  app.send('mute on')
+  await sleep(1000)
+  const before = app.lines.length
+  ctl('restart')
+  const lost = await app.waitFor('status', (e) => e.phase === 'reconnecting', 30000, before)
+  h.check('the app notices the server went away', !!lost)
+  const back = await app.waitFor('connected', () => true, 60000, before)
+  h.check('the app reconnects by itself', !!back, back ? `session ${back.session}` : '')
+  const restored = await app.waitFor('channel', (e) => e.name === 'Side', 20000, before)
+  h.check('its restore puts it back in Side', !!restored)
+  const bobBack = await h.connected(bob, 60000)
+  h.check(`${bob.name} reconnects too`, bobBack)
+  const mutedSeen = await bob.page
+    .waitForFunction((n) => (window.mumbleNeo?.getUsers() ?? []).some((u) => u.name === n && u.selfMute), app.name, { timeout: 20000 })
+    .then(() => true)
+    .catch(() => false)
+  h.check(`its restore re-applies its self-mute (as ${bob.name} sees it)`, mutedSeen)
+  await app.screenshot('restored')
+  app.send('mute off')
+  mark = app.lines.length
+  app.send('channel Root')
+  await app.waitFor('channel', (e) => e.name === 'Root', 10000, mark)
+  const again = await h.hearPeer(bob, appVoice(app), args.settle)
+  if (!h.check(`after the restart ${bob.name} hears the app again`, again.heard, `ratio ${again.ratio.toFixed(1)}`)) await explain(bob, app)
+  const appAgain = await app.hears(BOB, args.settle)
+  h.check(`after the restart the app hears ${bob.name} again`, appAgain.heard, fmt(appAgain, BOB))
+  await bob.close()
+  ctx.state.bob = null
+  const q1 = await app.quit()
+  h.check('the QUIC app quits cleanly on "quit"', q1.code === 0, `exit ${q1.code ?? q1.signal}`)
+}
+
+// ── step 5: relay ───────────────────────────────────────────────────────────
+
+/**
+ * 5. Relay: a new app instance with NEO_TEST_TRANSPORT=relay and a web
+ * client with ?transport=relay: both report the relay, hear each other, and
+ * the server again relayed only ciphertext. Both stay up (the run's end
+ * quits the app).
+ */
+export async function stepRelay(ctx) {
+  const { h, args } = ctx
+  console.log('\n  5. Relay forced on both sides')
+  // A fresh capture: sessions restarted with the server.
+  try {
+    if (process.env.E2E_VOICE_TAP) writeFileSync(process.env.E2E_VOICE_TAP, '')
+  } catch {
+    /* the server recreates it */
+  }
+  const carol = await h.join({ name: `alicerelay${RUN}`, voice: 'alice', query: '?transport=relay', beforeGoto: NO_DENOISE })
+  const relay = ctx.launch({ name: `${ctx.name}relay${RUN}`, label: 'relay', transport: 'relay' })
+  const rconn = await relay.waitFor('connected', () => true, 45000)
+  h.check('the relay app connects', !!rconn, rconn ? `session ${rconn.session}` : relay.stderr.slice(-3).join(' | '))
+  h.check('the app reports the relay (forced)', rconn?.transport === 'relay', `transport=${rconn?.transport} fallback=${rconn?.fallback}`)
+  const webRelay = await carol.page
+    .waitForFunction(() => window.__mumbleNeo?.stats?.transport === 'relay', null, { timeout: 20000 })
+    .then(() => true)
+    .catch(() => false)
+  h.check(`${carol.name} is on the relay`, webRelay)
+  await h.seesAll(carol, [relay.name])
+  const r1 = await h.hearPeer(carol, appVoice(relay), args.settle)
+  h.check(`${carol.name} hears the app over the relay`, r1.heard, `ratio ${r1.ratio.toFixed(1)}`)
+  const r2 = await relay.hears(ALICE, args.settle)
+  h.check(`the app hears ${carol.name} over the relay`, r2.heard, fmt(r2, ALICE))
+  const rring = await relay.waitFor('talking', (e) => e.name === carol.name && e.on === '1', 10000)
+  h.check(`the app shows ${carol.name} talking`, !!rring)
+  const shot = await relay.screenshot('live-join-relay')
+  h.check('screenshot of the relay join', !!shot, shot ?? 'screenshot failed')
+  await checkServerSawCiphertext(h, carol, { name: relay.name, signature: [TONE_HZ] }, Number(rconn?.session ?? 0), { label: "the app's voice over the relay" })
+  await checkServerSawCiphertext(h, carol, carol, await sessionOf(carol, carol.name), { label: `${carol.name}'s voice over the relay` })
+  ctx.state.relay = relay
+  ctx.state.carol = carol
+}
+
+// ── identity (lane 3.4) ─────────────────────────────────────────────────────
+
+/**
+ * Identity: the app registers (a web client sees it registered), creates a
+ * link code that a web browser redeems on its join form (the browser becomes
+ * the app's account, replacing the app's session), and a second app joining
+ * with the admin bootstrap token is an admin. Screenshots of the identity,
+ * server info, encryption and user info dialogs.
+ */
+export async function stepIdentity(ctx) {
+  const { h } = ctx
+  console.log('\n  lane 3.4: identity: register, link a browser with a code, the admin token')
+  /** The web peer's own user (by its identity fingerprint), or null. */
+  const webSelf = (peer) =>
+    peer.page.evaluate(() => {
+      const fp = window.__mumbleNeo?.identity?.fingerprint
+      const u = (window.mumbleNeo?.getUsers() ?? []).find((x) => x.fingerprint === fp)
+      return u ? { name: u.name, userId: u.userId ?? null } : null
+    })
+  const registeredSeen = (peer, name) =>
+    peer.page
+      .waitForFunction((n) => (window.mumbleNeo?.getUsers() ?? []).some((u) => u.name === n && u.userId !== undefined), name, { timeout: 15000 })
+      .then(() => true)
+      .catch(() => false)
+
+  const watcher = await h.join({ name: `dave${RUN}`, beforeGoto: NO_DENOISE })
+  const idApp = ctx.launch({ name: `${ctx.name}id${RUN}`, label: 'identity' })
+  const idConn = await idApp.waitFor('connected', () => true, 45000)
+  h.check('the identity app connects', !!idConn, idConn ? `session ${idConn.session}` : idApp.stderr.slice(-3).join(' | '))
+  const self0 = await idApp.waitFor('self', () => true, 15000)
+  h.check('it starts unregistered', self0?.registered === '0', self0?.line ?? 'no self line')
+  await h.seesAll(watcher, [idApp.name])
+
+  idApp.send('register')
+  const reg = await idApp.waitFor('self', (e) => e.registered === '1', 15000)
+  h.check('the app registers itself', !!reg, reg ? `user_id ${reg.user_id}` : '')
+  h.check(`${watcher.name} sees the app registered`, await registeredSeen(watcher, idApp.name))
+  idApp.send('keys')
+  const keys = await idApp.next('keys', () => true, 10000)
+  h.check("the account's key list holds the app's key", keys?.count === '1' && keys?.this === '1', keys?.line ?? 'no answer')
+
+  idApp.send('linkcode')
+  const lc = await idApp.next('linkcode', () => true, 10000)
+  h.check('the app creates a link code', !!lc?.code, lc ? `${lc.code}, expires in ${lc.expires_in} s` : '')
+  if (lc?.code) {
+    // The join form's "Admin token or account link code" takes it.
+    const mark34 = idApp.lines.length
+    const linked = await h.join({ name: `erin${RUN}`, adminToken: lc.code })
+    let me = null
+    for (let i = 0; i < 40 && !me?.userId; i++) {
+      me = await webSelf(linked).catch(() => null)
+      if (!me?.userId) await sleep(250)
+    }
+    h.check('the browser that redeemed the code joins as the app\'s account', me?.userId === Number(reg?.user_id) && me?.name === idApp.name,
+      `web self ${JSON.stringify(me)}, app user_id ${reg?.user_id}`)
+    const replaced = await idApp.waitFor('status', (e) => e.error === 'session-replaced', 15000, mark34)
+    h.check('the app\'s session is replaced by the linked browser', !!replaced, replaced?.line ?? '')
+    await linked.close()
+  }
+  const q34 = await idApp.quit()
+  h.check('the identity app quits cleanly on "quit"', q34.code === 0, `exit ${q34.code ?? q34.signal}`)
+
+  const token = process.env.E2E_ADMIN_TOKEN
+  if (!token) {
+    h.check('the admin bootstrap token is known (E2E_ADMIN_TOKEN)', false, 'run.sh did not export it')
+  } else {
+    const adminApp = ctx.launch({ name: `${ctx.name}admin${RUN}`, label: 'admin', env: { NEO_TEST_ADMIN_TOKEN: token } })
+    const aconn = await adminApp.waitFor('connected', () => true, 45000)
+    h.check('the app joins with the admin token', !!aconn, aconn ? `session ${aconn.session}` : adminApp.stderr.slice(-3).join(' | '))
+    const aself = await adminApp.waitFor('self', (e) => e.registered === '1', 15000)
+    h.check('the admin token registers the app', !!aself, aself?.line ?? '')
+    adminApp.send('admin')
+    const adm = await adminApp.next('admin', () => true, 10000)
+    h.check('the admin token makes the app admin (Register, Ban, the user list)',
+      adm?.register === '1' && adm?.ban === '1' && adm?.userlist === 'ok', adm?.line ?? 'no answer')
+    h.check(`${watcher.name} sees the admin app registered`, await registeredSeen(watcher, adminApp.name))
+
+    // The dialogs, for the record (user info after a few polls, for its charts).
+    for (const [cmd, shot, wait] of [
+      ['identity', 'lane34-identity', 1500],
+      ['serverInfo', 'lane34-server-info', 1000],
+      ['encryption', 'lane34-encryption', 1000],
+      [`userInfo ${watcher.name}`, 'lane34-user-info', 7000],
+    ]) {
+      adminApp.send(`dialog ${cmd}`)
+      const d = await adminApp.next('dialog', (e) => e.kind !== 'off', 10000)
+      await sleep(wait)
+      const file = await adminApp.windowShot(d?.window, shot)
+      h.check(`screenshot of the ${cmd.split(' ')[0]} dialog`, !!file, file ?? `window ${d?.window}`)
+      adminApp.send('dialog off')
+      await adminApp.next('dialog', (e) => e.kind === 'off', 5000)
+      await sleep(500)
+    }
+    const qa = await adminApp.quit()
+    h.check('the admin app quits cleanly on "quit"', qa.code === 0, `exit ${qa.code ?? qa.signal}`)
+  }
+  await watcher.close()
+}
+
+// ── step 6: avatars and comments (lane 3.5) ─────────────────────────────────
+
+/** A picture drawn in the page (confetti on a gradient), encoded as `type`: the bytes. */
+export async function drawnPicture(page, { w, h, type, seed = 7 }) {
+  const b64 = await page.evaluate(
+    async ({ w, h, type, seed }) => {
+      const c = document.createElement('canvas')
+      c.width = w
+      c.height = h
+      const g = c.getContext('2d')
+      const grad = g.createLinearGradient(0, 0, w, h)
+      grad.addColorStop(0, '#f28c38')
+      grad.addColorStop(1, '#5865f2')
+      g.fillStyle = grad
+      g.fillRect(0, 0, w, h)
+      let s = seed
+      const rnd = () => (s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff
+      for (let i = 0; i < 300; i++) {
+        g.fillStyle = `hsl(${rnd() * 360} 70% ${40 + rnd() * 30}%)`
+        g.beginPath()
+        g.arc(rnd() * w, rnd() * h, 4 + rnd() * 30, 0, Math.PI * 2)
+        g.fill()
+      }
+      const blob = await new Promise((r) => c.toBlob(r, type, 0.92))
+      const bytes = new Uint8Array(await blob.arrayBuffer())
+      let out = ''
+      for (let i = 0; i < bytes.length; i += 0x8000) out += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+      return btoa(out)
+    },
+    { w, h, type, seed },
+  )
+  return Buffer.from(b64, 'base64')
+}
+
+/** A user as the web client knows it: avatar and comment hashes as hex. */
+export function webUser(peer, name) {
+  return peer.page.evaluate((n) => {
+    const u = (window.mumbleNeo?.getUsers() ?? []).find((x) => x.name === n)
+    if (!u) return null
+    const hex = (b) => (b && b.length ? [...b].map((x) => x.toString(16).padStart(2, '0')).join('') : '')
+    return { session: u.session, avatar: hex(u.avatarHash), comment: u.comment ?? '', commentHash: hex(u.commentHash) }
+  }, name)
+}
+
+/**
+ * 6. Avatars and comments: a web user sets an avatar through the web UI and
+ * a new app instance fetches it (by hash, through libneo's blob streams) and
+ * shows it; the app uploads an avatar (fitted under max_avatar_bytes), a
+ * short comment (inline) and a long one (a COMMENT blob), and the web user
+ * sees all three. Screenshots in .gate/logs/<prefix>-lane3-5/.
+ */
+export async function stepAvatars(ctx) {
+  const { h } = ctx
+  const dir = ctx.laneShots(5)
+  /** A screenshot in the suite's folder (lane3-5-<name>) and the lane's (<name>). */
+  const shot = async (app, name) => {
+    const p = await app.screenshot(`lane3-5-${name}`)
+    if (!p) return null
+    mkdirSync(dir, { recursive: true })
+    const out = join(dir, `${name}.png`)
+    copyFileSync(p, out)
+    return out
+  }
+  console.log('\n  6. Avatars and comments (lane 3.5)')
+  const dana = await h.join({ name: `dana${RUN}` })
+  try {
+    // dana sets her avatar the way a person does: the voice bar's photo menu.
+    const p = dana.page
+    const jpeg = await drawnPicture(p, { w: 900, h: 600, type: 'image/jpeg' })
+    await p.locator('footer[aria-label="Your voice"] button[aria-label="Your profile photo"]').click()
+    const [fc] = await Promise.all([p.waitForEvent('filechooser', { timeout: 5000 }), p.getByRole('menuitem', { name: 'Change profile photo…' }).click()])
+    await fc.setFiles({ name: 'dana.jpg', mimeType: 'image/jpeg', buffer: jpeg })
+    const dialog = p.getByRole('dialog', { name: /avatar/i })
+    await dialog.locator('.avatar-crop').waitFor({ timeout: 30000 })
+    await until(async () => /^\d+ × \d+ · /.test((await dialog.locator('[data-avatar-readout]').textContent()) ?? ''), 20000)
+    await dialog.getByRole('button', { name: 'Upload' }).click()
+    const danaHash = (await until(async () => (await webUser(dana, dana.name))?.avatar, 15000)) || ''
+    h.check(`${dana.name} sets an avatar in the web client`, danaHash.length === 64, danaHash || 'no avatar hash')
+
+    const app = ctx.launch({ name: `${ctx.name}blob${RUN}`, label: 'blobs' })
+    const conn = await app.waitFor('connected', () => true, 45000)
+    h.check('the blobs app connects', !!conn, conn ? `session ${conn.session}` : app.stderr.slice(-3).join(' | '))
+    const got = await app.waitFor('avatar', (e) => e.name === dana.name, 30000)
+    h.check(`the app fetches ${dana.name}'s avatar by its hash and decodes it`, !!got && got.hash === danaHash && got.decoded === '1',
+      got ? `hash ${got.hash} bytes ${got.bytes} decoded ${got.decoded}` : 'no avatar event')
+
+    // The app's own avatar: a PNG file through the same pipeline as the dialog.
+    const local = join(mkdtempSync(join(tmpdir(), 'neo-native-lane35-')), `${ctx.name}.png`)
+    writeFileSync(local, await drawnPicture(p, { w: 1200, h: 800, type: 'image/png', seed: 11 }))
+    const file = await app.via.putFile(local)
+    app.send(`avatar ${file}`)
+    const up = await app.next('avatar-uploaded', () => true, 30000)
+    h.check('the app fits and uploads an avatar', !!up && up.hash?.length === 64, up ? `${up.px} px ${up.mime} ${up.bytes} bytes` : app.lines.filter((e) => e.word === 'error').map((e) => e.line).slice(-2).join(' | '))
+    const seenAvatar = await until(async () => (await webUser(dana, app.name))?.avatar === up?.hash, 15000)
+    h.check(`${dana.name} sees the app's avatar (same hash)`, !!seenAvatar)
+    const appSession = Number(conn?.session ?? 0)
+    const img = await until(() => p.locator(`.members [data-member-session="${appSession}"] img`).count(), 15000)
+    h.check(`${dana.name}'s member list shows the app's picture, fetched from the server`, !!img)
+
+    // Comments: a short one inline, a long one as a blob.
+    const short = 'Hello from the **native** app'
+    app.send(`comment ${short}`)
+    const s1 = await app.next('comment-saved', () => true, 15000)
+    h.check('the app saves a short comment inline', s1?.via === 'inline', s1?.line ?? 'no answer')
+    const seenShort = await until(async () => (await webUser(dana, app.name))?.comment === short, 15000)
+    h.check(`${dana.name} sees the app's comment`, !!seenShort)
+    const long = `A longer comment from the native app, long enough to go up as a comment blob: ${'blob '.repeat(50)}done.`
+    app.send(`comment ${long}`)
+    const s2 = await app.next('comment-saved', () => true, 15000)
+    const longHash = createHash('sha256').update(long).digest('hex')
+    h.check('the app saves a long comment as a blob', s2?.via === 'blob' && s2?.hash === longHash, s2?.line ?? 'no answer')
+    const seenLong = await until(async () => (await webUser(dana, app.name))?.commentHash === longHash, 15000)
+    h.check(`${dana.name} sees the long comment by its hash`, !!seenLong)
+
+    // Screenshots: dana's picture in the sidebar and her card; the dialogs.
+    app.send(`inspect ${dana.name}`)
+    await app.next('inspect', () => true, 5000)
+    await sleep(800)
+    const s = await shot(app, 'avatars-live')
+    h.check('screenshot: avatars in the app', !!s, s ?? 'screenshot failed')
+    app.send(`inspect ${app.name}`)
+    await sleep(800)
+    await shot(app, 'own-card-live')
+    app.send(`avatar-dialog ${file}`)
+    await app.next('dialog', (e) => e.kind === 'avatar', 5000)
+    await sleep(1500)
+    await shot(app, 'avatar-dialog-live')
+    app.send('close-dialog')
+    await sleep(1000)
+    app.send('comment-dialog')
+    await sleep(1000)
+    await shot(app, 'comment-dialog-live')
+    app.send('close-dialog')
+    await sleep(1000) // the dialog's close animation: AppKit does not terminate under a sheet
+    const q = await app.quit()
+    h.check('the blobs app quits cleanly on "quit"', q.code === 0, `exit ${q.code ?? q.signal}`)
+  } finally {
+    await dana.close()
+  }
+}
+
+// ── step 7: push to talk, mute, deafen (lane 3.2) ───────────────────────────
+
+/**
+ * 7. Voice controls: a fresh app and web client; push to talk (test mode's
+ * "ptt down|up", the global key's path: real key events cannot be injected
+ * reliably into a VM) lets the web client hear the app only while held;
+ * self-mute silences it and shows as muted; self-deafen silences both ways
+ * and shows as deafened.
+ */
+export async function stepVoiceControls(ctx) {
+  const { h, args } = ctx
+  console.log('\n  7. Voice controls: push to talk, mute, deafen')
+  // Not dave${RUN}: the identity step's watcher had that name, and a closed
+  // page's session can stay on the server for a while.
+  const dave = await h.join({ name: `vic${RUN}`, voice: 'bob', beforeGoto: NO_DENOISE })
+  const vc = ctx.launch({ name: `${ctx.name}vc${RUN}`, label: 'voice' })
+  const vconn = await vc.waitFor('connected', () => true, 45000)
+  h.check('the voice-controls app connects', !!vconn, vconn ? `session ${vconn.session}` : vc.stderr.slice(-3).join(' | '))
+  await h.seesAll(dave, [vc.name])
+  await vc.waitFor('user', (e) => e.name === dave.name, 15000)
+  const src = appVoice(vc)
+  /** dave sees the app's user with these flags ({ selfMute, selfDeaf }). */
+  const userState = (want, ms = 10000) =>
+    dave.page
+      .waitForFunction(
+        ([n, w]) => (window.mumbleNeo?.getUsers() ?? []).some((u) => u.name === n && Object.entries(w).every(([k, v]) => !!u[k] === v)),
+        [vc.name, want],
+        { timeout: ms },
+      )
+      .then(() => true)
+      .catch(() => false)
+  /**
+   * Silence at dave from the app, after what was in flight drained: 3 s,
+   * since under load (a 440 ms round trip was seen in the VM) the tail of
+   * the voice and dave's playout buffer can outlast 1.5 s.
+   */
+  const silentAtDave = async () => {
+    await sleep(3000)
+    return h.waitForSilence(dave, src, 4000)
+  }
+
+  const vad = await h.hearPeer(dave, src, args.settle)
+  h.check(`${dave.name} hears the app in voice activity`, vad.heard, `ratio ${vad.ratio.toFixed(1)}`)
+
+  vc.send('mode ptt')
+  h.check('the app switches to push to talk', !!(await vc.next('mode', (e) => e.mode === 'ptt', 5000)))
+  const up1 = await silentAtDave()
+  h.check(`push to talk, key up: ${dave.name} hears nothing`, up1.silent, `peak rms ${up1.peakRms.toFixed(3)}`)
+  vc.send('ptt down')
+  const down = await vc.next('ptt', (e) => e.down === '1', 5000)
+  h.check('"ptt down" holds the push-to-talk input', !!down)
+  const pttHeard = await h.hearPeer(dave, src, args.settle)
+  if (!h.check(`push to talk, key down: ${dave.name} hears the app`, pttHeard.heard, `ratio ${pttHeard.ratio.toFixed(1)}`)) await explain(dave, vc)
+  await vc.screenshot('voice-ptt-down')
+  vc.send('ptt up')
+  h.check('"ptt up" lets go', !!(await vc.next('ptt', (e) => e.down === '0', 5000)))
+  const up2 = await silentAtDave()
+  h.check(`push to talk, key released: ${dave.name} hears nothing again`, up2.silent, `peak rms ${up2.peakRms.toFixed(3)}`)
+
+  vc.send('mode vad')
+  await vc.next('mode', (e) => e.mode === 'vad', 5000)
+  const back = await h.hearPeer(dave, src, args.settle)
+  h.check(`back in voice activity, ${dave.name} hears the app`, back.heard, `ratio ${back.ratio.toFixed(1)}`)
+  vc.send('mute on')
+  h.check(`${dave.name} shows the app self-muted`, await userState({ selfMute: true, selfDeaf: false }))
+  const muted = await silentAtDave()
+  h.check(`muted: ${dave.name} hears nothing from the app`, muted.silent, `peak rms ${muted.peakRms.toFixed(3)}`)
+  await vc.screenshot('voice-muted')
+  vc.send('mute off')
+  h.check(`${dave.name} shows the app unmuted`, await userState({ selfMute: false }))
+  const unmuted = await h.hearPeer(dave, src, args.settle)
+  h.check(`unmuted: ${dave.name} hears the app again`, unmuted.heard, `ratio ${unmuted.ratio.toFixed(1)}`)
+
+  const before = await vc.hears(BOB, args.settle)
+  h.check(`the app hears ${dave.name}`, before.heard, fmt(before, BOB))
+  vc.send('deaf on')
+  h.check(`${dave.name} shows the app deafened (and so muted)`, await userState({ selfDeaf: true, selfMute: true }))
+  // The recording can trail real time by seconds in the VM (its virtual
+  // output device does not render steadily), so poll for the silence as
+  // hears() polls for a tone.
+  let deaf = { error: 'not measured' }
+  for (const end = Date.now() + args.settle; Date.now() < end; await sleep(300)) {
+    deaf = await vc.heard(BOB, 1.5)
+    if (!deaf.error && deaf.rms < 0.002) break
+  }
+  h.check(`deafened: the app hears nothing of ${dave.name}`, !deaf.error && deaf.rms < 0.002, fmt(deaf, BOB))
+  const deafQuiet = await h.waitForSilence(dave, src, 3000)
+  h.check(`deafened: ${dave.name} hears nothing from the app`, deafQuiet.silent, `peak rms ${deafQuiet.peakRms.toFixed(3)}`)
+  await vc.screenshot('voice-deafened')
+  vc.send('deaf off')
+  h.check(`${dave.name} shows the app undeafened and unmuted`, await userState({ selfDeaf: false, selfMute: false }))
+  const after = await vc.hears(BOB, args.settle)
+  h.check(`undeafened: the app hears ${dave.name} again`, after.heard, fmt(after, BOB))
+  await dave.close()
+  const qv = await vc.quit()
+  h.check('the voice-controls app quits cleanly on "quit"', qv.code === 0, `exit ${qv.code ?? qv.signal}`)
+}
