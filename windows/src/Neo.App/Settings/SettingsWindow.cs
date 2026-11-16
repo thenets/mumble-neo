@@ -102,6 +102,12 @@ public sealed class SettingsWindow : Window
     private void OnSettings(object? sender, SettingsChangedEventArgs e)
     {
         if (e.OldValue.Theme != e.NewValue.Theme && _app.Launch.Appearance is null) _root.RequestedTheme = Themes.Element(e.NewValue.Theme);
+        // The voice target rows are built per binding: a new list redraws the pane.
+        if (_pane == SettingsPane.Shortcuts && e.OldValue.VoiceTargets.Count != e.NewValue.VoiceTargets.Count)
+        {
+            DispatcherQueue.TryEnqueue(() => Show(_pane));
+            return;
+        }
         _view?.Sync();
     }
 
