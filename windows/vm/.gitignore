@@ -1,0 +1,6 @@
+# Downloads (when NEO_WINVM_CACHE points here), acceptance evidence, and the
+# sample app's build output.
+cache/
+evidence/
+sample/bin/
+sample/obj/
