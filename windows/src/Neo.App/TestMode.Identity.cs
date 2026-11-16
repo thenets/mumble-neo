@@ -319,11 +319,15 @@ public sealed partial class TestMode
             // popup closes when its window is not the active one.
             flyout.ShouldConstrainToRootBounds = true;
             flyout.AreOpenCloseAnimationsEnabled = false;
+            // Anchored on the window's root at the row's place, not on the
+            // row: the sidebar redraws its rows (talking rings, permission
+            // answers), and a flyout whose target leaves the tree closes.
             global::Neo.App.App.Current.Main?.Activate();
-            flyout.ShowAt(row, new FlyoutShowOptions
+            var at = row.TransformToVisual(root).TransformPoint(new Windows.Foundation.Point(24, 12));
+            flyout.ShowAt(root, new FlyoutShowOptions
             {
                 Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft,
-                Position = new Windows.Foundation.Point(24, 12),
+                Position = at,
                 ShowMode = FlyoutShowMode.Standard,
             });
             _openMenu = flyout;
