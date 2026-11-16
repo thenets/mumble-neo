@@ -322,6 +322,43 @@ macos-e2e: ## Native macOS app: the end-to-end suite in the test VM (SKIPPED unl
 			$(if $(MACOS_E2E_PORT),E2E_PORT=$(MACOS_E2E_PORT)) ./web/integration/run.sh; \
 	fi
 
+# --- native Windows app (windows/) -----------------------------------------------------
+#
+# WinUI 3 + C# (.NET 9) over the same Go protocol core: server/cmd/libneo as
+# libneo.dll and the vendored libopus as opus.dll, cross-built on this host
+# with zig into windows/native/<rid>/ (windows/scripts/native.sh), plus host
+# dylibs for the portable tests. The portable projects (Portable.slnf) build
+# and test on the host; the app itself (WinUI) builds only on Windows, in the
+# mumble-neo-win VM (windows/vm/). windows/scripts/toolchain.sh says what is
+# missing on the host. WINDOWS_LANE names the VM folder C:\neo\<lane>.
+DOTNET ?= $(shell windows/scripts/toolchain.sh --dotnet 2>/dev/null || echo dotnet)
+WINDOWS_LANE ?= main
+WINDOWS_RID ?= win-arm64
+
+.PHONY: windows-native windows-test windows windows-dist windows-e2e
+windows-native: ## Native Windows app: libneo.dll and opus.dll (win-arm64, win-x64) and the host dylibs in windows/native/<rid>/
+	windows/scripts/native.sh
+
+windows-test: ## Native Windows app: windows-native for the host, then dotnet test of the portable projects (Portable.slnf)
+	windows/scripts/native.sh host
+	DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 "$(DOTNET)" test windows/Portable.slnf
+
+windows: ## Native Windows app: the DLLs, then sync to the VM and dotnet publish (WINDOWS_RID, default win-arm64) in C:\neo\WINDOWS_LANE
+	windows/scripts/native.sh $(WINDOWS_RID)
+	windows/vm/sync.sh "$(CURDIR)" "$(WINDOWS_LANE)"
+	windows/vm/ssh.sh 'cd C:\neo\$(WINDOWS_LANE)\windows; dotnet publish src\Neo.App\Neo.App.csproj -c Debug -r $(WINDOWS_RID) -o publish\$(WINDOWS_RID); exit $$LASTEXITCODE'
+
+windows-dist: ## Native Windows app: self-contained release zips (win-arm64, win-x64) built in the VM, copied to windows/dist/
+	windows/scripts/native.sh win-arm64 win-x64
+	windows/vm/sync.sh "$(CURDIR)" "$(WINDOWS_LANE)"
+	windows/vm/ssh.sh 'cd C:\neo\$(WINDOWS_LANE)\windows; powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1 -Version "$(VERSION)"; exit $$LASTEXITCODE'
+	mkdir -p windows/dist
+	windows/vm/ssh.sh 'tar.exe -C C:\neo\$(WINDOWS_LANE)\windows\dist -cf - .' | tar -C windows/dist -xf -
+	@ls -l windows/dist/*.zip
+
+windows-e2e: ## Native Windows app: the end-to-end suite in the Windows VM (not implemented yet)
+	@echo "windows-e2e: not implemented yet (Phase 2, lane G: windows/test/e2e-voice.mjs)" >&2; exit 1
+
 # --- Android app (android/, docs/android.md) ----------------------------------------
 #
 # A native WebView shell that opens a server's own web client, like the
@@ -375,7 +412,7 @@ publish: ## Build PLATFORMS (amd64+arm64) with buildx and push IMAGE:<each of TA
 
 clean: ## Remove build output (keeps server/data)
 	@. scripts/lib/safe-rm.sh && for d in server/bin web/dist desktop/out desktop/dist \
-		android/app/build android/build android/dist; do \
+		android/app/build android/build android/dist windows/native windows/dist; do \
 		echo "safe_rm_dir $$d"; safe_rm_dir "$(CURDIR)/$$d" "$(CURDIR)" || exit 1; \
 	done
 	find server/web/dist -mindepth 1 ! -name .gitkeep -delete

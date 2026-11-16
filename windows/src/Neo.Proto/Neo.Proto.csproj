@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The protobuf messages of proto/neo/v1 (namespace Neo.V1) and
+       proto/libneo/v1 (namespace Libneo.V1), generated at build time by
+       Grpc.Tools into obj/. Nothing generated is checked in. Messages only:
+       the protos define no gRPC services. -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <RootNamespace>Neo.Proto</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Protobuf Include="$(NeoRepoRoot)proto/neo/v1/*.proto" ProtoRoot="$(NeoRepoRoot)proto" GrpcServices="None" Access="Public" />
+    <Protobuf Include="$(NeoRepoRoot)proto/libneo/v1/*.proto" ProtoRoot="$(NeoRepoRoot)proto" GrpcServices="None" Access="Public" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Google.Protobuf" />
+    <PackageReference Include="Grpc.Tools" PrivateAssets="All" IncludeAssets="runtime; build; native; contentfiles; analyzers; buildtransitive" />
+  </ItemGroup>
+</Project>

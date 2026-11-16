@@ -1,0 +1,54 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Mumble Neo for Windows: a WinUI 3 app, unpackaged (no MSIX), with the
+       Windows App SDK and .NET both self-contained, so a zip of the publish
+       folder runs on a clean Windows 11. Builds only on Windows (make windows
+       runs it in the VM); not in Portable.slnf. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0-windows10.0.22621.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.22000.0</TargetPlatformMinVersion>
+    <RootNamespace>Neo.App</RootNamespace>
+    <AssemblyName>MumbleNeo</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <UseWinUI>true</UseWinUI>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <SelfContained>true</SelfContained>
+    <Platforms>ARM64;x64</Platforms>
+    <RuntimeIdentifiers>win-arm64;win-x64</RuntimeIdentifiers>
+    <!-- A plain `dotnet build` builds for the machine it runs on. -->
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == '' and '$(NETCoreSdkRuntimeIdentifier)' == 'win-x64'">win-x64</RuntimeIdentifier>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-arm64</RuntimeIdentifier>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <!-- XAML-generated code is not held to the portable projects' standard. -->
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Neo.Core/Neo.Core.csproj" />
+    <ProjectReference Include="../Neo.Audio/Neo.Audio.csproj" />
+    <ProjectReference Include="../Neo.Native/Neo.Native.csproj" />
+    <ProjectReference Include="../Neo.Platform/Neo.Platform.csproj" />
+  </ItemGroup>
+
+  <!-- libneo.dll and opus.dll from windows/scripts/native.sh, next to the exe. -->
+  <PropertyGroup>
+    <NeoAppNativeDir>$(NeoNativeDir)$(RuntimeIdentifier)/</NeoAppNativeDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="$(NeoAppNativeDir)libneo.dll;$(NeoAppNativeDir)opus.dll"
+          Link="%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="PreserveNewest"
+          Visible="false" />
+  </ItemGroup>
+  <Target Name="NeoCheckNative" BeforeTargets="Build">
+    <Error Condition="!Exists('$(NeoAppNativeDir)libneo.dll') or !Exists('$(NeoAppNativeDir)opus.dll')"
+           Text="$(NeoAppNativeDir) has no libneo.dll / opus.dll: run `make windows-native` on the host (windows/scripts/native.sh $(RuntimeIdentifier))." />
+  </Target>
+</Project>
