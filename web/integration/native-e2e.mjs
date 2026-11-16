@@ -372,6 +372,41 @@ export class RemoteTcp {
   }
 }
 
+/**
+ * Step 7's key paths, for an app with a key router and a global hook
+ * (Windows): in push to talk, the in-window push-to-talk key (Space, typed
+ * into the router as the main window would) is ignored while a text box has
+ * focus and holds the input otherwise; a global key (F13) pressed for real
+ * (SendInput in the VM's desktop) reaches push to talk through the
+ * WH_KEYBOARD_LL hook, and the web client hears the app only while it is held.
+ */
+async function keyPaths(ctx, vc, dave, src, silentAtDave) {
+  const { h, args } = ctx
+  vc.send('key down Space typing')
+  const typed = await vc.next('key', (e) => e.code === 'Space', 5000)
+  h.check('the push-to-talk key is left to a focused text box', typed?.used === '0', typed?.line ?? 'no answer')
+  vc.send('key down Space')
+  h.check('the in-window push-to-talk key (Space) holds the input', !!(await vc.next('keys', (e) => e.ptt === '1', 5000)))
+  vc.send('key up Space')
+  h.check('releasing Space lets go', !!(await vc.next('keys', (e) => e.ptt === '0', 5000)))
+
+  vc.send('globalkey F13')
+  const plan = await vc.next('hotkeys', (e) => e.plan?.split(',').includes('ptt'), 5000)
+  h.check('the global push-to-talk key (F13) is watched by the keyboard hook', plan?.hook === '1' && plan?.errors === '-', plan?.line ?? 'no plan')
+  vc.send('sendkey down F13')
+  const held = await vc.next('keys', (e) => e.ptt === '1', 5000)
+  h.check('a real F13 press (SendInput) holds push to talk through the hook', !!held)
+  const hookHeard = await h.hearPeer(dave, src, args.settle)
+  if (!h.check(`global key held: ${dave.name} hears the app`, hookHeard.heard, `ratio ${hookHeard.ratio.toFixed(1)}`)) await explain(dave, vc)
+  await vc.screenshot('voice-global-key-down')
+  vc.send('sendkey up F13')
+  h.check('releasing F13 lets go', !!(await vc.next('keys', (e) => e.ptt === '0', 5000)))
+  const quiet = await silentAtDave()
+  h.check(`global key released: ${dave.name} hears nothing`, quiet.silent, `peak rms ${quiet.peakRms.toFixed(3)}`)
+  vc.send('globalkey off')
+  await vc.next('hotkeys', (e) => e.plan === '-', 5000)
+}
+
 // ── the app ─────────────────────────────────────────────────────────────────
 
 /** One app instance in test mode, with its lines parsed into events. */
@@ -1282,6 +1317,10 @@ export async function stepVoiceControls(ctx) {
   h.check('"ptt up" lets go', !!(await vc.next('ptt', (e) => e.down === '0', 5000)))
   const up2 = await silentAtDave()
   h.check(`push to talk, key released: ${dave.name} hears nothing again`, up2.silent, `peak rms ${up2.peakRms.toFixed(3)}`)
+  // An app that reports its global keys ("neotest hotkeys", Windows) also
+  // takes the real key paths: the in-window key through its key router, and
+  // a real key event (SendInput) through its global keyboard hook.
+  if (vc.lines.some((e) => e.word === 'hotkeys')) await keyPaths(ctx, vc, dave, src, silentAtDave)
 
   vc.send('mode vad')
   await vc.next('mode', (e) => e.mode === 'vad', 5000)
