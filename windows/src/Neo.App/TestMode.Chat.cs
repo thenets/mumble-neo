@@ -107,7 +107,8 @@ public sealed partial class TestMode
                 return;
             }
             d.PostNotifications = arg == "post";
-            Say("notify-mode", ("post", d.PostNotifications ? "1" : "0"));
+            Say("notify-mode", ("post", d.PostNotifications ? "1" : "0"), ("supported", ChatNotifier.Supported ? "1" : "0"),
+                ("elevated", ChatNotifier.Elevated ? "1" : "0"));
         });
         Command("notify-open", arg =>
         {
@@ -155,7 +156,8 @@ public sealed partial class TestMode
     private static bool ToastClick()
     {
         var w = FindWindowW("Windows.UI.Core.CoreWindow", "New notification");
-        if (w == 0 || !GetWindowRect(w, out var r) || r.Right <= r.Left) return false;
+        // The window stays around (hidden) between toasts: only a visible one is a toast on screen.
+        if (w == 0 || !IsWindowVisible(w) || !GetWindowRect(w, out var r) || r.Right <= r.Left) return false;
         var x = (r.Left + r.Right) / 2;
         // Above the middle: clear of the buttons a toast may have at the bottom.
         var y = r.Top + (r.Bottom - r.Top) / 3;
@@ -256,6 +258,10 @@ public sealed partial class TestMode
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetCursorPos(int x, int y);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindowVisible(nint hwnd);
 
     [DllImport("user32.dll")]
     private static extern void mouse_event(uint flags, int dx, int dy, uint data, nint extra);

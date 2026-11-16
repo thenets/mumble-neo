@@ -28,6 +28,36 @@ public sealed class ChatNotifier : IDisposable
 
     public bool Registered => _registered;
 
+    /// <summary>
+    /// Whether this process can post toasts at all: not in an elevated
+    /// unpackaged process (Windows App SDK refuses those), for one.
+    /// </summary>
+    public static bool Supported
+    {
+        get
+        {
+            try
+            {
+                return AppNotificationManager.IsSupported();
+            }
+            catch (Exception e)
+            {
+                Log.Error("notifications: IsSupported", e);
+                return false;
+            }
+        }
+    }
+
+    /// <summary>The process runs elevated (as administrator).</summary>
+    public static bool Elevated
+    {
+        get
+        {
+            using var id = System.Security.Principal.WindowsIdentity.GetCurrent();
+            return new System.Security.Principal.WindowsPrincipal(id).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
+        }
+    }
+
     /// <summary>Register with the notification platform (once; false when it is not available).</summary>
     public bool Register()
     {
@@ -36,7 +66,7 @@ public sealed class ChatNotifier : IDisposable
         {
             if (!AppNotificationManager.IsSupported())
             {
-                Log.Info("notifications: not supported on this system");
+                Log.Info($"notifications: not supported in this process (elevated: {Elevated})");
                 return false;
             }
             var m = AppNotificationManager.Default;

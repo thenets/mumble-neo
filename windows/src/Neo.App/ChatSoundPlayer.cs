@@ -14,7 +14,7 @@ using Neo.Core;
 
 namespace Neo.App;
 
-public sealed partial class ChatSoundPlayer
+public sealed class ChatSoundPlayer
 {
     private readonly Dictionary<ChatSound, byte[]> _wavs = [];
 
@@ -41,7 +41,7 @@ public sealed partial class ChatSoundPlayer
 
     private const uint SND_ASYNC = 0x0001, SND_NODEFAULT = 0x0002, SND_MEMORY = 0x0004;
 
-    [LibraryImport("winmm.dll")]
+    [DllImport("winmm.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool PlaySoundW(nint sound, nint module, uint flags);
+    private static extern bool PlaySoundW(nint sound, nint module, uint flags);
 }

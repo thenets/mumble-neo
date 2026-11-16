@@ -126,7 +126,11 @@ messages" setting; join and leave by "Sound when someone joins or leaves").
   the app runs (in front, behind, minimised) opens it and brings the window
   forward, or toasts "They are no longer here.". A click after the app quit
   starts it with no session to open: that launch only logs it. The toast is
-  muted; the app's own cue plays by the settings.
+  muted; the app's own cue plays by the settings. **Not when elevated**:
+  `AppNotificationManager.IsSupported()` is false in an elevated unpackaged
+  process (run as administrator, or through `run-interactive.ps1`, whose
+  task runs at the highest level unless `-Limited`); the app then posts
+  none and logs why.
 - **Cues**: `ChatSoundPlayer.cs`, Neo.Core's `ChatSounds` WAVs (the web's
   `beep.ts`) through winmm `PlaySound(SND_MEMORY | SND_ASYNC)` on the default
   output, outside the voice engine (never sent, never recorded).
@@ -172,8 +176,10 @@ Steps (the plan's numbers): **1** QUIC voice both ways with a web client,
 ciphertext only on the server, a screenshot; **4** a server restart while
 the app is in Side and self-muted (it reconnects, Restore puts it back,
 voice flows again); **5** the relay forced on both sides; **2** chat
-(`stepChat`, as the Mac) and **2b** `chat-desktop` (Windows only: real
-toasts, the taskbar badge, a desktop screenshot, a click on the toast). The
+(`stepChat`, as the Mac) and **2b** `chat-desktop` (Windows only: a second
+app instance started unelevated, `NEO_TEST_LIMITED=1` passing `-Limited` to
+`run-interactive.ps1`, posts real toasts; the taskbar badge, a desktop
+screenshot, a click on the toast). The
 hooks for 3 (whisper, shout, targets, listening, volume), 6 (avatars,
 comments), 7 (push to talk, mute, deafen) and identity are the shared
 `stepWhisper`, `stepAvatars`, `stepVoiceControls`,

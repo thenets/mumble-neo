@@ -23,7 +23,7 @@ using Neo.Core;
 
 namespace Neo.App;
 
-public sealed partial class ChatDesktop : IDisposable
+public sealed class ChatDesktop : IDisposable
 {
     private readonly AppModel _model;
     private readonly Window _window;
@@ -170,9 +170,9 @@ public sealed partial class ChatDesktop : IDisposable
         SetForegroundWindow(_hwnd);
     }
 
-    [System.Runtime.InteropServices.LibraryImport("user32.dll")]
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
     [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
-    private static partial bool SetForegroundWindow(nint hwnd);
+    private static extern bool SetForegroundWindow(nint hwnd);
 
     public void Dispose()
     {
