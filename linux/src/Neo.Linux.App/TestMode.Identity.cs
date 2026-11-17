@@ -27,7 +27,7 @@ public sealed partial class TestMode
     {
         Command("menu", OpenMenu);
         Command("press", Press);
-        Command("menushot", path => Shot(path, "menushot", withPopovers: true));
+        Command("menushot", path => Shot(path, "menushot", withPopovers: true, sayLayers: true));
     }
 
     /// <summary>Press a button by its text, as a click would: the open dialog's first (Settings, a route dialog), then the window's.</summary>
@@ -102,8 +102,25 @@ public sealed partial class TestMode
                 return;
             }
             _openMenu = menu;
+            void Report(Gtk.Popover m) => Say("menu", ("kind", kind), ("target", name), ("open", m.GetMapped() ? "1" : "0"), ("items", MenuSummary(m)));
             AppServices.After(300, () =>
-                Say("menu", ("kind", kind), ("target", name), ("open", menu.GetMapped() ? "1" : "0"), ("items", MenuSummary(menu))));
+            {
+                if (menu.GetMapped() || !ReferenceEquals(_openMenu, menu))
+                {
+                    Report(menu);
+                    return;
+                }
+                // Dismissed as it opened (the window's focus moving while the
+                // tree rebuilt its rows under it): open it again, once, as a
+                // second right click would (a closed menu is unparented).
+                if (Main?.Workspace?.Sidebar.OpenMenu(kind == "user", id) is not { } again)
+                {
+                    Report(menu);
+                    return;
+                }
+                _openMenu = again;
+                AppServices.After(300, () => Report(again));
+            });
         });
     }
 

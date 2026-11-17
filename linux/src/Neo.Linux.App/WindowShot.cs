@@ -38,12 +38,25 @@ public static class WindowShot
                 p.GetSurfaceTransform(out var px, out var py);
                 var x = popup.GetPositionX() + px - wx;
                 var y = popup.GetPositionY() + py - wy;
-                snap.Save();
-                snap.Translate(new Graphene.Point { X = (float)x, Y = (float)y });
-                using var paint = Gtk.WidgetPaintable.New(p);
-                paint.Snapshot(snap, p.GetWidth(), p.GetHeight());
-                snap.Restore();
-                layers++;
+                // A popover's own paintable comes out empty (it is a native:
+                // its render node is its surface's, not kept on the widget), so
+                // its children are drawn instead: the "contents" box (the
+                // background and the menu) and the arrow, each at its place in it.
+                var drawn = false;
+                for (var c = p.GetFirstChild(); c is not null; c = c.GetNextSibling())
+                {
+                    if (!c.GetMapped() || !c.ComputeBounds(p, out var b)) continue;
+                    using var part = Gtk.Snapshot.New();
+                    using var paint = Gtk.WidgetPaintable.New(c);
+                    paint.Snapshot(part, c.GetWidth(), c.GetHeight());
+                    if (part.ToNode() is not { } partNode) continue;
+                    snap.Save();
+                    snap.Translate(new Graphene.Point { X = (float)(x + b.GetX()), Y = (float)(y + b.GetY()) });
+                    snap.AppendNode(partNode);
+                    snap.Restore();
+                    drawn = true;
+                }
+                if (drawn) layers++;
             }
         }
         if (snap.ToNode() is not { } node) return (0, 0, 0, 0, NothingDrawn);

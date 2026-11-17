@@ -9,9 +9,11 @@
 //   neotest window id=main             (dialogs are drawn inside it)
 //   neotest shot path=<path> width= height= bytes= [layers=<n>]
 //   shot <path>             a PNG of the main window, drawn by GTK itself
-//                           (WindowShot: GtkWidgetPaintable, GskRenderer.RenderTexture)
-//   shot-screen <path>      the same with the open popovers (menus) laid over at
-//                           their places: the Windows word for "a menu on screen"
+//                           (WindowShot: GtkWidgetPaintable, GskRenderer.RenderTexture),
+//                           with the open popovers laid over at their places (on
+//                           Windows the flyouts are inside the window's PrintWindow)
+//   shot-screen <path>      the same, answered with layers=<n> (the popovers drawn):
+//                           the Windows word for "a menu on screen"
 //
 // Chat (badge, notify, sound, focus, notify-open, toast-click, desktop-shot),
 // voice controls (sendkey, tray, tray-menu, tray-pick, window, open-settings,
@@ -46,8 +48,10 @@ public sealed partial class TestMode : TestModeCore
 
     protected override void RegisterPlatform()
     {
-        Command("shot", path => Shot(path, "shot", withPopovers: false));
-        Command("shot-screen", path => Shot(path, "shot-screen", withPopovers: true));
+        // Popovers are laid over in every shot: on Windows the open flyouts are
+        // inside the window's PrintWindow, so a plain shot shows them too.
+        Command("shot", path => Shot(path, "shot", withPopovers: true, sayLayers: false));
+        Command("shot-screen", path => Shot(path, "shot-screen", withPopovers: true, sayLayers: true));
         RegisterChat();
         RegisterVoiceControls();
         RegisterIdentity();
@@ -63,9 +67,9 @@ public sealed partial class TestMode : TestModeCore
     partial void RegisterWhisper();
 
     /// <summary>"shot": the window to a PNG, answered with a shot line (or an error naming the word).</summary>
-    private void Shot(string path, string word, bool withPopovers) => Shot(path, word, withPopovers, 0);
+    private void Shot(string path, string word, bool withPopovers, bool sayLayers) => Shot(path, word, withPopovers, sayLayers, 0);
 
-    private void Shot(string path, string word, bool withPopovers, int attempt)
+    private void Shot(string path, string word, bool withPopovers, bool sayLayers, int attempt)
     {
         if (path.Length == 0)
         {
@@ -84,7 +88,7 @@ public sealed partial class TestMode : TestModeCore
         if (error == WindowShot.NothingDrawn && attempt < 20)
         {
             main.Window.QueueDraw();
-            AppServices.After(100, () => Shot(path, word, withPopovers, attempt + 1));
+            AppServices.After(100, () => Shot(path, word, withPopovers, sayLayers, attempt + 1));
             return;
         }
         if (error is not null)
@@ -92,7 +96,7 @@ public sealed partial class TestMode : TestModeCore
             Error($"{word}: {error}");
             return;
         }
-        if (withPopovers)
+        if (sayLayers)
             Say("shot", ("path", path), ("width", w.ToString()), ("height", h.ToString()), ("bytes", bytes.ToString()), ("layers", layers.ToString()));
         else
             Say("shot", ("path", path), ("width", w.ToString()), ("height", h.ToString()), ("bytes", bytes.ToString()));
