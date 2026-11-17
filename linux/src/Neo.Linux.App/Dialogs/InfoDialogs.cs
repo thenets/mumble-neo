@@ -71,7 +71,7 @@ public static class DialogParts
                 continue;
             }
             var v = Ui.Text(r.Value, "monospace", wrap: true, select: true, maxLines: 3, xalign: 1);
-            v.MaxWidthChars = 34;
+            Ui.Natural(v, 34);
             yield return Row(r.Label, Ui.HBox(6, v, Ui.CopyButton(r.Value, r.Label, model)));
         }
     }
@@ -80,7 +80,7 @@ public static class DialogParts
     public static Gtk.Box Fingerprint(string? fp, string shown, AppModel model, int maxChars = 32)
     {
         var t = Ui.Text(shown, "monospace", wrap: true, select: true, xalign: 1);
-        t.MaxWidthChars = maxChars;
+        Ui.Natural(t, maxChars);
         var row = Ui.HBox(6, t);
         if (fp is not null) row.Append(Ui.CopyButton(fp, "Fingerprint", model));
         return row;

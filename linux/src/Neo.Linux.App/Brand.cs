@@ -108,7 +108,7 @@ public static class Icon
     public const string Settings = "emblem-system-symbolic";
     public const string People = "system-users-symbolic";
     public const string Person = "avatar-default-symbolic";
-    public const string Compose = "document-edit-symbolic";
+    public const string Compose = "chat-message-new-symbolic";
     public const string Hash = "user-available-symbolic";
     public const string Tree = "view-list-bullet-symbolic";
     public const string Close = "window-close-symbolic";
@@ -129,7 +129,7 @@ public static class Icon
     public const string Palette = "preferences-desktop-appearance-symbolic";
     public const string Ticket = "bookmark-new-symbolic";
     public const string Network = "network-wired-symbolic";
-    public const string Pulse = "utilities-system-monitor-symbolic";
+    public const string Pulse = "applications-engineering-symbolic";
     public const string Shield = "security-high-symbolic";
     public const string Add = "list-add-symbolic";
     public const string Remove = "list-remove-symbolic";

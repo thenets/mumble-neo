@@ -54,7 +54,16 @@ public sealed class DialogFrame
             Dialog.Close();
         };
         _buttons.Append(b);
-        if (css == "suggested-action") Dialog.DefaultWidget = b;
+        // Focus starts on a button: a selectable label would take it and show all its text selected.
+        if (css == "suggested-action")
+        {
+            Dialog.DefaultWidget = b;
+            Dialog.FocusWidget = b;
+        }
+        else if (Dialog.FocusWidget is null)
+        {
+            Dialog.FocusWidget = b;
+        }
         return b;
     }
 

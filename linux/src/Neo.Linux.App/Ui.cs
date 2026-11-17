@@ -217,7 +217,7 @@ public static class Ui
         var r = Adw.ActionRow.New();
         r.Title = Escape(label);
         var v = Text(value, mono ? "monospace" : "dim-label", wrap: true, select: true, xalign: 1);
-        v.MaxWidthChars = 40;
+        Natural(v, 32);
         if (tone is not null)
         {
             v.AddCssClass(tone);
@@ -225,6 +225,19 @@ public static class Ui
         }
         r.AddSuffix(v);
         return r;
+    }
+
+    /// <summary>
+    /// Give a wrapping label its natural width up to max characters: a wrapping
+    /// label otherwise asks for almost nothing, and a row's suffix wraps after
+    /// every word ("6 /" over "100").
+    /// </summary>
+    public static Gtk.Label Natural(Gtk.Label l, int max)
+    {
+        var len = l.GetText().Split('\n').Max(x => x.Length);
+        l.WidthChars = Math.Min(len, max);
+        l.MaxWidthChars = max;
+        return l;
     }
 
     /// <summary>Row titles and subtitles are markup in libadwaita: escape plain text.</summary>
