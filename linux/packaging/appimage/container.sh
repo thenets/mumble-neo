@@ -86,5 +86,8 @@ DEPLOY_GTK_VERSION=4 linuxdeploy --appdir "$appdir" "${libs[@]}" \
 # GTK_THEME from the hook's. Ours goes back in place; it sources the hooks itself.
 rm -f "$appdir/AppRun" "$appdir/AppRun.wrapped"
 install -m0755 "$pkg/appimage/AppRun" "$appdir/AppRun"
+# The top-level icon appimagetool makes .DirIcon from (plain files, not linuxdeploy's links).
+rm -f "$appdir/org.thenets.MumbleNeo.png" "$appdir/.DirIcon"
+install -m0644 "$appdir/usr/share/icons/hicolor/512x512/apps/org.thenets.MumbleNeo.png" "$appdir/org.thenets.MumbleNeo.png"
 ARCH="$arch" appimagetool --no-appstream "$appdir" "MumbleNeo-$version-$arch.AppImage"
 ls -l "$work"/MumbleNeo-*.AppImage
