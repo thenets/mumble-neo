@@ -23,7 +23,10 @@
  *   5. Relay forced on both sides.
  *   6. Avatars and comments. 7. Voice controls. Identity.
  *
- * LINUX_E2E_STEPS=quic,restart,relay runs a subset. Every app instance must
+ * LINUX_E2E_STEPS=quic,restart,relay runs a subset. LINUX_E2E_APP=flatpak|appimage
+ * runs the installed Flatpak or the AppImage instead of the dev build (steps
+ * quic, chat and restart unless LINUX_E2E_STEPS says otherwise; make
+ * linux-e2e-package installs the package first). Every app instance must
  * quit cleanly ("quit", exit 0). Screenshots (the app's own window, drawn by
  * GTK in the VM, fetched by scp) go to .gate/logs/linux-e2e/.
  *
@@ -33,7 +36,7 @@
  */
 import { Harness, parseArgs, serverCtl } from '../../web/integration/harness.mjs'
 import {
-  LinuxVm, LinuxVmHost, runNativeSuite, stepQuic, stepChat, stepChatDesktop, closeAlice, stepWhisper, stepRestart, stepRelay,
+  LinuxVm, LinuxVmHost, PLATFORM_CAPS, runNativeSuite, stepQuic, stepChat, stepChatDesktop, closeAlice, stepWhisper, stepRestart, stepRelay,
   stepIdentity, stepAvatars, stepVoiceControls,
 } from '../../web/integration/native-e2e.mjs'
 
@@ -53,6 +56,8 @@ const ALL = {
 }
 
 const STEPS = ['quic', 'chat', 'chat-desktop', 'close-alice', 'whisper', 'restart', 'relay', 'avatars', 'identity', 'voice']
+/** The steps a package run takes (LINUX_E2E_APP=flatpak|appimage): it proves the sandboxed and bundled builds work. */
+const PACKAGE_STEPS = ['quic', 'chat', 'restart']
 
 async function main() {
   if (process.env.LINUX_GATE !== '1') {
@@ -67,9 +72,10 @@ async function main() {
     console.log(`SKIP: the Linux VM does not answer (${e.message})`)
     process.exit(2)
   }
-  const exists = await vm.sh(`[ -x '${vm.app}' ] && echo yes || echo no`)
-  if (!exists.includes('yes')) {
-    console.error(`SKIP: ${vm.app} does not exist in the VM; run: make linux-e2e (or make linux LINUX_LANE=${vm.lane})`)
+  if (!(await vm.present())) {
+    console.error(vm.kind === 'dev'
+      ? `SKIP: ${vm.app} does not exist in the VM; run: make linux-e2e (or make linux LINUX_LANE=${vm.lane})`
+      : `SKIP: the ${vm.kind} (${vm.app}) is not installed in the VM; run: make linux-e2e-package LINUX_E2E_APP=${vm.kind}`)
     process.exit(2)
   }
   const h = new Harness(args)
@@ -79,7 +85,7 @@ async function main() {
     console.error('SKIP: e2e-voice needs E2E_SERVER_CTL; run it through web/integration/run.sh')
     process.exit(2)
   }
-  const names = (process.env.LINUX_E2E_STEPS?.split(',').map((s) => s.trim()).filter(Boolean)) ?? STEPS
+  const names = (process.env.LINUX_E2E_STEPS?.split(',').map((s) => s.trim()).filter(Boolean)) ?? (vm.kind === 'dev' ? STEPS : PACKAGE_STEPS)
   const unknown = names.filter((n) => !ALL[n])
   if (unknown.length) throw new Error(`unknown LINUX_E2E_STEPS: ${unknown.join(', ')} (have ${Object.keys(ALL).join(', ')})`)
   await vm.reset()
@@ -91,11 +97,15 @@ async function main() {
       args,
       ctl,
       transport: () => new LinuxVm(vm),
-      prefix: 'linux',
+      // Each package's screenshots in a folder of its own (.gate/logs/linux-flatpak-e2e, …).
+      prefix: vm.kind === 'dev' ? 'linux' : `linux-${vm.kind}`,
+      caps: PLATFORM_CAPS.linux,
       name: 'lin',
-      title: `Linux app e2e against ${h.url} (app in the VM at ${vm.ip}: ${vm.app}; steps ${names.join(', ')})`,
+      title: `Linux app e2e against ${h.url} (${vm.kind} app in the VM at ${vm.ip}: ${vm.app}; steps ${names.join(', ')})`,
       steps: names.map((n) => ALL[n]),
-      pass: 'the Linux app talks to the web client both ways, end-to-end encrypted, over QUIC and the relay, and recovers from a server restart',
+      pass: vm.kind === 'dev'
+        ? 'the Linux app talks to the web client both ways, end-to-end encrypted, over QUIC and the relay, and recovers from a server restart'
+        : `the Linux app as ${vm.kind === 'flatpak' ? 'a Flatpak' : 'an AppImage'} passes steps ${names.join(', ')}`,
       after: stopLeftovers,
     })
   } catch (e) {

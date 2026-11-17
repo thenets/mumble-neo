@@ -457,7 +457,39 @@ linux-e2e-locked: # (linux-e2e, under the VM lock)
 	@[ -x server/bin/mumble-neo ] || $(MAKE) --no-print-directory server
 	linux/vm/sync.sh "$(CURDIR)" "$(LINUX_E2E_LANE)" $(LINUX_SYNC_FLAGS)
 	linux/vm/ssh.sh 'cd ~/neo/$(LINUX_E2E_LANE) && linux/native/build.sh && cd linux && $(LINUX_DOTNET) dotnet build src/Neo.Linux.App/Neo.Linux.App.csproj -c Debug -nodeReuse:false -clp:ErrorsOnly -v:q'
-	LINUX_LANE=$(LINUX_E2E_LANE) E2E_HOST=$(LINUX_E2E_HOST) E2E_TARGET=../../linux/test/e2e-voice.mjs E2E_TIMEOUT=$${E2E_TIMEOUT:-45000} E2E_SETTLE=$${E2E_SETTLE:-20000} \
+	LINUX_E2E_APP=dev LINUX_LANE=$(LINUX_E2E_LANE) E2E_HOST=$(LINUX_E2E_HOST) E2E_TARGET=../../linux/test/e2e-voice.mjs E2E_TIMEOUT=$${E2E_TIMEOUT:-45000} E2E_SETTLE=$${E2E_SETTLE:-20000} \
+		$(if $(LINUX_E2E_PORT),E2E_PORT=$(LINUX_E2E_PORT)) ./web/integration/run.sh
+
+# The same suite against a package (steps quic, chat and restart unless
+# LINUX_E2E_STEPS says otherwise): LINUX_E2E_APP=flatpak installs
+# linux/dist/MumbleNeo-$(LINUX_VERSION)-aarch64.flatpak for neo in the VM
+# (flatpak install --user --reinstall --bundle) and runs `flatpak run`;
+# LINUX_E2E_APP=appimage copies the AppImage to ~/neo/$(LINUX_E2E_LANE)/packages/.
+# Build them first (make linux-flatpak, make linux-appimage). Screenshots in
+# .gate/logs/linux-<flatpak|appimage>-e2e/. SKIPPED unless LINUX_GATE=1.
+LINUX_E2E_PACKAGE ?= flatpak
+.PHONY: linux-e2e-package linux-e2e-package-locked
+linux-e2e-package: ## Native Linux app: the VM suite against the Flatpak or AppImage (LINUX_E2E_PACKAGE=flatpak|appimage, from linux/dist; SKIPPED unless LINUX_GATE=1)
+	@if [ "$${LINUX_GATE:-}" != 1 ]; then \
+		echo "linux-e2e-package: SKIPPED: runs only with LINUX_GATE=1 (and the mumble-neo-linux VM up)"; \
+	else \
+		$(LINUX_LOCK) $(MAKE) --no-print-directory linux-e2e-package-locked; \
+	fi
+
+linux-e2e-package-locked: # (linux-e2e-package, under the VM lock)
+	@[ -x server/bin/mumble-neo ] || $(MAKE) --no-print-directory server
+	@case "$(LINUX_E2E_PACKAGE)" in flatpak) f=linux/dist/MumbleNeo-$(LINUX_VERSION)-aarch64.flatpak ;; appimage) f=linux/dist/MumbleNeo-$(LINUX_VERSION)-aarch64.AppImage ;; \
+		*) echo "LINUX_E2E_PACKAGE must be flatpak or appimage" >&2; exit 2 ;; esac; \
+		[ -f "$$f" ] || { echo "linux-e2e-package: $$f is missing; run make linux-$(LINUX_E2E_PACKAGE) (or set LINUX_VERSION)" >&2; exit 2; }; \
+		b=$$(basename "$$f"); echo "== installing $$f in the VM"; \
+		linux/vm/ssh.sh 'mkdir -p ~/neo/$(LINUX_E2E_LANE)/packages' && \
+		linux/vm/ssh.sh --raw "cat > ~/neo/$(LINUX_E2E_LANE)/packages/$$b" < "$$f" && \
+		if [ "$(LINUX_E2E_PACKAGE)" = flatpak ]; then \
+			linux/vm/ssh.sh "flatpak install --user --noninteractive --reinstall --bundle ~/neo/$(LINUX_E2E_LANE)/packages/$$b"; \
+		else \
+			linux/vm/ssh.sh "cd ~/neo/$(LINUX_E2E_LANE)/packages && chmod +x $$b && ln -sf $$b MumbleNeo.AppImage"; \
+		fi
+	LINUX_E2E_APP=$(LINUX_E2E_PACKAGE) LINUX_LANE=$(LINUX_E2E_LANE) E2E_HOST=$(LINUX_E2E_HOST) E2E_TARGET=../../linux/test/e2e-voice.mjs E2E_TIMEOUT=$${E2E_TIMEOUT:-45000} E2E_SETTLE=$${E2E_SETTLE:-20000} \
 		$(if $(LINUX_E2E_PORT),E2E_PORT=$(LINUX_E2E_PORT)) ./web/integration/run.sh
 
 # --- native Linux app: packages (linux/packaging/, docs/linux.md "Packaging") ----------

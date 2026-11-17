@@ -166,7 +166,7 @@ public sealed class VoiceDock : View
 
         _meter.Set(Model.Level, muted || deaf, Model.Mic);
 
-        Ui.Clear(_transport);
+        GirLifetime.Clear(_transport);
         if (Model.Stats is { } s)
         {
             var rtt = s.RttMs ?? 0;

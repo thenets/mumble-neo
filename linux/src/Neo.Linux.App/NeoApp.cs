@@ -38,6 +38,9 @@ public sealed class NeoApp
 
     public LaunchOptions Launch => _launch;
 
+    /// <summary>The GApplication (notifications, test mode's toast-click).</summary>
+    public Adw.Application GApp => _app;
+
     public void Activate()
     {
         if (_window is not null)
@@ -50,14 +53,22 @@ public sealed class NeoApp
         Brand.Install();
         _services = new AppServices(_launch, _platform());
         AvatarView.Store = _services.Blobs;
-        _desktop = LinuxPlatform.Desktop(_services);
-        _services.Keys.AttachGlobal(_desktop.GlobalKeys, _desktop.GlobalKeys is null ? _desktop.GlobalKeysFailure : null);
+        _desktop = LinuxPlatform.Desktop(_services, _app, this);
         ApplyTheme(_services.Model.Settings.Settings.Theme);
         _services.Model.Settings.Changed += (_, e) =>
         {
             if (e.OldValue.Theme != e.NewValue.Theme) ApplyTheme(e.NewValue.Theme);
         };
         _window = new MainWindow(_app, _services, () => OpenSettings(null));
+        // Close to the tray ("Keep running in the tray when closed", on by
+        // default): the session goes on, the tray brings the window back.
+        // Without a tray (the desktop shows none) closing quits.
+        _window.Window.OnCloseRequest += (_, _) =>
+        {
+            if (_shutDown || _desktop?.Tray is not { Registered: true } || !_services.Prefs.CloseToTray) return false;
+            HideWindow();
+            return true;
+        };
         _window.Present();
         // Notifications, cues and the launcher badge for the chat.
         try
@@ -82,6 +93,13 @@ public sealed class NeoApp
             }
         }
         if (_launch.OpenSettings) AppServices.After(500, () => OpenSettings(_launch.SettingsPane));
+    }
+
+    /// <summary>The tray's left click: show the window, or hide it when it is in front already.</summary>
+    public void ToggleWindow()
+    {
+        if (WindowVisible && _services?.Model.WindowFocused == true) HideWindow();
+        else ShowWindow();
     }
 
     /// <summary>Bring the main window back and to the front.</summary>

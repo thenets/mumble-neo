@@ -221,7 +221,13 @@ public sealed class DialogPresenter : IDisposable
                 else if (wasFor is DialogRoute r && _model.Dialog == r) _model.CloseDialog();
             }
             // On the next turn: the closing dialog is still being taken down.
-            SynchronizationContext.Current?.Post(_ => Sync(), null);
+            // Released then (GirLifetime): nothing uses a closed dialog again.
+            var dropped = frame.Dialog;
+            SynchronizationContext.Current?.Post(_ =>
+            {
+                GirLifetime.Release(dropped);
+                Sync();
+            }, null);
         };
         frame.Dialog.Present(parent);
     }

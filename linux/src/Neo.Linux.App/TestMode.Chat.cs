@@ -11,14 +11,18 @@
 //   neotest notify-mode post=0|1 supported=0|1 elevated=0
 //   neotest opened conversation=<room|direct:key> ok=0|1
 //                                         a notification was clicked (or "notify-open")
-//   neotest toast-click found=0           (no way to click a GNOME notification from here)
+//   neotest toast-click found=0|1         after "toast-click"
 //   neotest desktop-shot path=<path> width= height= bytes=
 //
 //   focus on|off|auto          pretend the window has (or lost) focus; auto: the real one
 //   notify post|report         post real notifications from now on, or only report them
 //   notify-open [conversation] what a click on the last notification (or one for
 //                              that conversation) does, without the click
-//   toast-click                answers found=0
+//   toast-click                what gnome-shell does on a click of the last notification
+//                              that went out: org.freedesktop.Application.ActivateAction
+//                              ("open-conversation", its target) on the app's own D-Bus
+//                              object, so the activation comes back through GApplication
+//                              (found=0 when none went out or the call failed)
 //   desktop-shot <path>        a PNG of the whole screen (the VM's neo-shot
 //                              extension, org.mumbleneo.Shot, over the session bus)
 
@@ -84,8 +88,50 @@ public sealed partial class TestMode
             }
             d.Open(thread);
         });
-        Command("toast-click", _ => Say("toast-click", ("found", "0")));
+        Command("toast-click", _ => ToastClick());
         Command("desktop-shot", DesktopShot);
+    }
+
+    private void ToastClick()
+    {
+        var gapp = _host.GApp;
+        var target = ChatDesktop.Current?.LastPosted;
+        var bus = gapp.GetDbusConnection()?.GetUniqueName();
+        var path = gapp.GetDbusObjectPath();
+        if (target is null || bus is null || path is null)
+        {
+            Say("toast-click", ("found", "0"));
+            return;
+        }
+        // From another process, as gnome-shell calls it (a call to ourselves
+        // would wait on the main loop it has to be answered on).
+        var arg = $"[<'{target.Replace("\\", "\\\\").Replace("'", "\\'")}'>]";
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                var psi = new ProcessStartInfo("gdbus")
+                {
+                    ArgumentList =
+                    {
+                        "call", "--session", "--timeout", "10", "--dest", bus, "--object-path", path,
+                        "--method", "org.freedesktop.Application.ActivateAction", Neo.Platform.Linux.Desktop.ChatNotifications.ActionName, arg, "{}",
+                    },
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                };
+                using var p = Process.Start(psi)!;
+                var err = p.StandardError.ReadToEnd();
+                p.WaitForExit(15000);
+                if (p.ExitCode != 0) Log.Info($"toast-click: {err.Trim()}");
+                return p.ExitCode == 0;
+            }
+            catch (Exception e)
+            {
+                Log.Error("toast-click", e);
+                return false;
+            }
+        }).ContinueWith(t => Say("toast-click", ("found", t.Result ? "1" : "0")), TaskScheduler.FromCurrentSynchronizationContext());
     }
 
     private void DesktopShot(string path)

@@ -60,7 +60,10 @@ public static class MenuPopover
         while (items.Count > 0 && items[^1].Kind == MenuKind.Separator) items.RemoveAt(items.Count - 1);
         var hasChecks = items.Any(e => e.Kind is MenuKind.Radio or MenuKind.Checkbox);
         foreach (var e in items) box.Append(Item(p, e, pick, hasChecks));
+        // The previous entries' buttons are dropped: release them (GirLifetime).
+        var old = p.Child;
         p.Child = box;
+        if (old is not null) GirLifetime.Release(old);
     }
 
     private static Gtk.Widget Item(Gtk.Popover p, MenuEntry e, Action<MenuEntry> pick, bool checkColumn)
@@ -115,8 +118,12 @@ public static class MenuPopover
         Fill(p, entries, pick);
         p.SetParent(parent);
         p.PointingTo = Ui.Point(x, y);
-        // Unparented once closed (on the next turn: closed fires inside popdown).
-        p.OnClosed += (_, _) => SynchronizationContext.Current?.Post(_ => p.Unparent(), null);
+        // Unparented and released once closed (on the next turn: closed fires inside popdown).
+        p.OnClosed += (_, _) => SynchronizationContext.Current?.Post(_ =>
+        {
+            p.Unparent();
+            GirLifetime.Release(p);
+        }, null);
         p.Popup();
         return p;
     }

@@ -388,11 +388,21 @@ export class RemoteTcp {
 
 /**
  * The Linux VM's ssh helpers (linux/vm/lib.sh, ssh.sh, run-session.sh), for
- * the LinuxVm transport. The lane's folder is ~/neo/<lane>, the app the
- * Debug build `make linux-e2e` makes there, the run folder ~/neo/<lane>/run.
+ * the LinuxVm transport. The lane's folder is ~/neo/<lane>, the run folder
+ * ~/neo/<lane>/run. Which app runs is `kind` (LINUX_E2E_APP):
+ *
+ *   dev       the Debug build `make linux-e2e` makes in the lane (default)
+ *   flatpak   the installed Flatpak, `flatpak run --env=… org.thenets.MumbleNeo`,
+ *             with the run folder shared into its sandbox (recording, shots)
+ *   appimage  ~/neo/<lane>/packages/MumbleNeo.AppImage (make linux-e2e-package
+ *             copies it there)
  */
 export class LinuxVmHost {
-  constructor({ lane = process.env.LINUX_LANE || 'e2e', app } = {}) {
+  static APP_ID = 'org.thenets.MumbleNeo'
+
+  constructor({ lane = process.env.LINUX_LANE || 'e2e', app, kind = process.env.LINUX_E2E_APP || 'dev' } = {}) {
+    if (!['dev', 'flatpak', 'appimage'].includes(kind)) throw new Error(`LINUX_E2E_APP must be dev, flatpak or appimage (not ${kind})`)
+    this.kind = kind
     this.lane = lane
     this.dir = join(ROOT, 'linux/vm')
     const lib = `. "${join(this.dir, 'lib.sh')}"`
@@ -403,9 +413,32 @@ export class LinuxVmHost {
       '-o', 'UserKnownHostsFile=/dev/null', '-o', 'LogLevel=ERROR', '-o', 'ConnectTimeout=10']
     this.home = `/home/${this.user}`
     this.base = `${this.home}/neo/${lane}`
-    this.app = app || process.env.LINUX_APP || `${this.base}/linux/src/Neo.Linux.App/bin/Debug/net9.0/MumbleNeo`
+    this.app = app || process.env.LINUX_APP || {
+      dev: `${this.base}/linux/src/Neo.Linux.App/bin/Debug/net9.0/MumbleNeo`,
+      flatpak: LinuxVmHost.APP_ID,
+      appimage: `${this.base}/packages/MumbleNeo.AppImage`,
+    }[kind]
     this.runDir = `${this.base}/run`
     this.launcher = `${this.runDir}/launch.sh`
+  }
+
+  /** Whether the app is there: the executable, or the installed Flatpak. */
+  async present() {
+    const test = this.kind === 'flatpak' ? `flatpak info --user ${this.app} >/dev/null 2>&1` : `[ -x '${this.app}' ]`
+    return (await this.sh(`${test} && echo yes || echo no`)).includes('yes')
+  }
+
+  /**
+   * The command line and the environment that start the app with `vars`:
+   * the Flatpak takes them as --env (its sandbox does not inherit the unit's),
+   * with the run folder shared in at the same path.
+   */
+  launch(vars) {
+    if (this.kind !== 'flatpak') return { argv: [this.app], env: vars }
+    return {
+      argv: ['flatpak', 'run', `--filesystem=${this.runDir}`, ...Object.entries(vars).map(([k, v]) => `--env=${k}=${v}`), this.app],
+      env: {},
+    }
   }
 
   /** bash in the VM (linux/vm/ssh.sh): stdout, or throws with stderr. */
@@ -454,13 +487,17 @@ export class LinuxVmHost {
     const q = (s) => `'${s.replace(/'/g, "'\\''")}'`
     await this.sh(`for u in $(systemctl --user list-units --all --plain --no-legend 'neo-e2e-${this.lane}-*' | awk '{print $1}'); do ` +
       'systemctl --user stop "$u"; systemctl --user reset-failed "$u"; done 2>/dev/null; ' +
-      `pkill -f ${q(`^${this.app}`)} 2>/dev/null; sleep 0.5; true`)
+      (this.kind === 'flatpak' ? `flatpak kill ${q(this.app)} 2>/dev/null; ` : `pkill -f ${q(`^${this.app}`)} 2>/dev/null; `) +
+      'sleep 0.5; true')
   }
 
   /**
    * Stop the lane's app instances (left over from a run that died), empty
-   * its run folder, and open the control ports in the VM's firewall
-   * (firewalld's public zone drops unknown inbound TCP; runtime only).
+   * its run folder, open the control ports in the VM's firewall (firewalld's
+   * public zone drops unknown inbound TCP; runtime only), and for the dev
+   * build install a desktop entry for the app id: gnome-shell shows
+   * notifications only from an app with one, and the portal's host registry
+   * refuses an id without one (a package installs its own).
    */
   async reset() {
     await this.stopAll()
@@ -468,7 +505,12 @@ export class LinuxVmHost {
     await this.sh(`mkdir -p ${q(this.runDir)} && find ${q(this.runDir)} -mindepth 1 -delete; mkdir -p ${q(`${this.runDir}/shots`)}; ` +
       `printf '%s\\n' '#!/bin/bash' 'f="$1"; shift; rm -f "$f"; "$@"; s=$?; echo "$s" > "$f"; exit "$s"' > ${q(this.launcher)}; ` +
       `if command -v firewall-cmd >/dev/null && ! sudo -n firewall-cmd --query-port=${LinuxVm.PORTS[0]}-${LinuxVm.PORTS[1]}/tcp >/dev/null 2>&1; then ` +
-      `sudo -n firewall-cmd --add-port=${LinuxVm.PORTS[0]}-${LinuxVm.PORTS[1]}/tcp >/dev/null; fi; true`)
+      `sudo -n firewall-cmd --add-port=${LinuxVm.PORTS[0]}-${LinuxVm.PORTS[1]}/tcp >/dev/null; fi; ` +
+      (this.kind === 'dev'
+        ? `mkdir -p ~/.local/share/applications && sed 's|^Exec=.*|Exec=${this.app}|' ${q(`${this.base}/linux/packaging/${LinuxVmHost.APP_ID}.desktop`)} ` +
+          `> ~/.local/share/applications/${LinuxVmHost.APP_ID}.desktop 2>/dev/null; `
+        : '') +
+      'true')
   }
 }
 
@@ -501,12 +543,15 @@ export class LinuxVm extends RemoteTcp {
   start(env, { onLine, onExit, onStderr }) {
     this.onExit = onExit
     this.onStderr = onStderr
-    const vars = { ...env, NEO_TEST_CONTROL: `tcp:0.0.0.0:${this.port}` }
+    // LINUX_E2E_ENV="K=V,K=V": more environment for every app instance (diagnostics, GC stress).
+    const extra = Object.fromEntries((process.env.LINUX_E2E_ENV ?? '').split(',').filter((kv) => kv.includes('=')).map((kv) => [kv.slice(0, kv.indexOf('=')), kv.slice(kv.indexOf('=') + 1)]))
+    const vars = { ...env, ...extra, NEO_TEST_CONTROL: `tcp:0.0.0.0:${this.port}` }
+    const run = this.vm.launch(vars)
     // The exit code into <label>.exit once the app ends (the unit itself is
     // collected), through reset()'s launch.sh: systemd would expand a "$" in
     // the command line itself.
-    const argv = ['/bin/bash', this.vm.launcher, this.exitFile, this.vm.app]
-    this.started = this.vm.runSession(this.unit, argv, { env: vars, log: this.logFile, cwd: this.vm.runDir })
+    const argv = ['/bin/bash', this.vm.launcher, this.exitFile, ...run.argv]
+    this.started = this.vm.runSession(this.unit, argv, { env: run.env, log: this.logFile, cwd: this.vm.runDir })
       .then(() => this.connect(onLine))
       .catch((e) => {
         onStderr([`launch failed: ${e.message}`])

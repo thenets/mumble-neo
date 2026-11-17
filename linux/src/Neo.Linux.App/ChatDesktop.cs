@@ -6,7 +6,8 @@
 //
 //   - notifications: one per direct line or mention that arrives while away
 //     (ChatInbox decides, so the rules are the Mac's), through
-//     DesktopServices.Notify (GNotification, with the desktop integration).
+//     DesktopServices.Notifications (GNotification; a click runs the app
+//     action open-conversation, which comes back here as Open).
 //     Test mode reports each instead of posting it, unless NEO_TEST_NOTIFY=post
 //     or its "notify post" asks for real ones;
 //   - the cues (DesktopServices.Cues, PulseCuePlayer): the message cue by the
@@ -34,7 +35,7 @@ public sealed class ChatDesktop : IDisposable
     public bool PostNotifications { get; set; }
 
     /// <summary>Whether this desktop can post notifications at all.</summary>
-    public bool NotificationsSupported => _desktop.Notify is not null;
+    public bool NotificationsSupported => _desktop.Notifications is not null;
 
     /// <summary>Every effect as run: the effect, and whether it went out (a notification shown, a cue played).</summary>
     public event Action<ChatEffect, bool>? EffectRun;
@@ -52,6 +53,8 @@ public sealed class ChatDesktop : IDisposable
         _window = window;
         PostNotifications = !testMode || LaunchOptions.Value("NEO_TEST_NOTIFY") == "post";
         Current = this;
+        // The badge arrives after its D-Bus setup: show the count then.
+        _desktop.Changed += OnDesktopChanged;
         _model.ChatEffectRaised += Perform;
         _model.PropertyChanged += OnModelChanged;
         UpdateBadge();
@@ -66,15 +69,28 @@ public sealed class ChatDesktop : IDisposable
 
     public int BadgeCount => Math.Max(0, _badgeShown);
 
+    /// <summary>The conversation of the last notification that went out (test mode's toast-click).</summary>
+    public string? LastPosted { get; private set; }
+
     private void OnModelChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (e.PropertyName is nameof(AppModel.Inbox) or null) UpdateBadge();
+    }
+
+    private IBadge? _badgeUsed;
+
+    private void OnDesktopChanged()
+    {
+        if (ReferenceEquals(_badgeUsed, _desktop.Badge)) return;
+        _badgeShown = -1;
+        UpdateBadge();
     }
 
     private void UpdateBadge()
     {
         var n = _model.Inbox.Unread.Total;
         if (n == _badgeShown) return;
+        _badgeUsed = _desktop.Badge;
         _badgeShown = n;
         var ok = false;
         try
@@ -106,18 +122,11 @@ public sealed class ChatDesktop : IDisposable
                 break;
             case ChatEffect.Notify(var n):
                 var shown = false;
-                if (PostNotifications && _desktop.Notify is { } notify)
+                if (PostNotifications && _desktop.Notifications is { } notifications)
                 {
                     var channel = _model.SelfUser is { } me ? _model.State.Channels.Get(me.Channel)?.Name : null;
-                    var text = ChatDesktopLogic.Text(n, channel);
-                    try
-                    {
-                        shown = notify(text.Title, $"{text.Subtitle}\n{text.Body}", ChatDesktopLogic.Thread(n.Conversation));
-                    }
-                    catch (Exception x)
-                    {
-                        Log.Error("notification", x);
-                    }
+                    shown = notifications.Post(ChatDesktopLogic.Text(n, channel), n.Conversation, n.LineId);
+                    if (shown) LastPosted = ChatDesktopLogic.Thread(n.Conversation);
                 }
                 EffectRun?.Invoke(e, shown);
                 break;
@@ -140,6 +149,7 @@ public sealed class ChatDesktop : IDisposable
     public void Dispose()
     {
         if (Current == this) Current = null;
+        _desktop.Changed -= OnDesktopChanged;
         _model.ChatEffectRaised -= Perform;
         _model.PropertyChanged -= OnModelChanged;
     }

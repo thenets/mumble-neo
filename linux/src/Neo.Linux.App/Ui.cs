@@ -85,12 +85,10 @@ public static class Ui
     /// removes the first child until there is none, and a popover parented to
     /// the list (a context menu, the local volume popover) is a child but not
     /// a row, which gtk_list_box_remove refuses ("Tried to remove non-child"):
-    /// RemoveAll then spins forever on the main loop.
+    /// RemoveAll then spins forever on the main loop. The rows are dropped:
+    /// their wrappers are released (GirLifetime).
     /// </summary>
-    public static void RemoveRows(Gtk.ListBox list)
-    {
-        while (list.GetRowAtIndex(0) is { } row) list.Remove(row);
-    }
+    public static void RemoveRows(Gtk.ListBox list) => GirLifetime.RemoveRows(list);
 
     public static T Css<T>(this T w, string classes) where T : Gtk.Widget
     {
