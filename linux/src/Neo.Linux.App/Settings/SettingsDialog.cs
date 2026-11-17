@@ -112,6 +112,7 @@ public sealed class SettingsDialog
         {
             foreach (var g in old.Groups) page.Remove(g);
             old.Dispose();
+            foreach (var g in old.Groups) GirLifetime.Release(g);
         }
         SettingsPaneView view;
         try

@@ -298,7 +298,7 @@ public sealed class ToastStack : View
 
     protected override void Refresh(IReadOnlySet<string> changed)
     {
-        Ui.Clear(_panel);
+        GirLifetime.Clear(_panel);
         foreach (var t in Model.Toasts)
         {
             var error = t.Kind == ToastKind.Error;

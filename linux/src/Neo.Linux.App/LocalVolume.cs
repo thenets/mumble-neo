@@ -155,8 +155,14 @@ public sealed class LocalVolumePopovers(AppModel model, LocalVolumeAnchor.PlaceK
         {
             _closing = true;
             p.Popdown();
-            p.Unparent();
             _closing = false;
+            // Unparented and released on the next turn, as MenuPopover does:
+            // the popover is still being taken down inside popdown.
+            SynchronizationContext.Current?.Post(_ =>
+            {
+                p.Unparent();
+                GirLifetime.Release(p);
+            }, null);
         }
         _open = null;
         _controls?.Dispose();

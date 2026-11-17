@@ -141,7 +141,7 @@ public sealed class ChatView : View
         }
 
         // Tabs.
-        Ui.Clear(_tabs);
+        GirLifetime.Clear(_tabs);
         _tabs.Append(Tab(RoomName(channel), Icon.Hash, Model.ActiveConversation == Conversation.Room,
             Model.Inbox.Unread.Count(Conversation.Room), Model.Inbox.Unread.Mentioned.Contains(Conversation.Room),
             () => Model.OpenConversation(Conversation.Room), null, "conversation-channel"));

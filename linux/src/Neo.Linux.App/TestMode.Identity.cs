@@ -65,8 +65,13 @@ public sealed partial class TestMode
         var parts = arg.Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
         var kind = parts.Length > 0 ? parts[0] : "";
         var name = parts.Length > 1 ? parts[1] : "";
-        _openMenu?.Popdown();
-        _openMenu = null;
+        // A context menu is released once it closes (MenuPopover.ShowAt,
+        // GirLifetime): touch only one that is still open.
+        if (_openMenu is { } was)
+        {
+            _openMenu = null;
+            was.Popdown();
+        }
         if (kind == "off")
         {
             Say("menu", ("kind", "off"), ("target", "-"), ("items", "-"));
@@ -94,31 +99,43 @@ public sealed partial class TestMode
         // drawn with what the server answers, as a second right click would.
         _model.EnsurePermissions(Channel.RootId);
         _model.EnsurePermissions(permsFor);
+        Gtk.Popover? Open()
+        {
+            if (Main?.Workspace?.Sidebar.OpenMenu(kind == "user", id) is not { } m) return null;
+            _openMenu = m;
+            m.OnClosed += (_, _) =>
+            {
+                if (ReferenceEquals(_openMenu, m)) _openMenu = null;
+            };
+            return m;
+        }
+        void Report(Gtk.Popover m)
+        {
+            var open = ReferenceEquals(_openMenu, m) && m.GetMapped();
+            Say("menu", ("kind", kind), ("target", name), ("open", open ? "1" : "0"), ("items", open ? MenuSummary(m) : "-"));
+        }
         AppServices.After(700, () =>
         {
-            if (Main?.Workspace?.Sidebar.OpenMenu(kind == "user", id) is not { } menu)
+            if (Open() is not { } menu)
             {
                 Error($"menu: no row for {kind} {name}");
                 return;
             }
-            _openMenu = menu;
-            void Report(Gtk.Popover m) => Say("menu", ("kind", kind), ("target", name), ("open", m.GetMapped() ? "1" : "0"), ("items", MenuSummary(m)));
             AppServices.After(300, () =>
             {
-                if (menu.GetMapped() || !ReferenceEquals(_openMenu, menu))
+                if (ReferenceEquals(_openMenu, menu))
                 {
                     Report(menu);
                     return;
                 }
                 // Dismissed as it opened (the window's focus moving while the
                 // tree rebuilt its rows under it): open it again, once, as a
-                // second right click would (a closed menu is unparented).
-                if (Main?.Workspace?.Sidebar.OpenMenu(kind == "user", id) is not { } again)
+                // second right click would (a closed menu is released).
+                if (Open() is not { } again)
                 {
                     Report(menu);
                     return;
                 }
-                _openMenu = again;
                 AppServices.After(300, () => Report(again));
             });
         });

@@ -107,7 +107,7 @@ public sealed class MemberPanel : View
             {
                 _cardVolume?.Dispose();
                 _cardVolume = null;
-                Ui.Clear(_cardHost);
+                GirLifetime.Clear(_cardHost);
                 _cardHost.Append(Card(user));
             }
             _cardFor = user;
@@ -119,7 +119,7 @@ public sealed class MemberPanel : View
             _cardFor = null;
             _cardVolume?.Dispose();
             _cardVolume = null;
-            Ui.Clear(_cardHost);
+            GirLifetime.Clear(_cardHost);
             _cardHost.Visible = false;
             _separator.Visible = false;
         }
