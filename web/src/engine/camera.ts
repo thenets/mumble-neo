@@ -130,6 +130,8 @@ export class CameraEngine {
   private watchEpoch = 0
   private watchRequests = 0
   private watchRefused = 0
+  /** The last tick sent stats: one more goes out when the camera and every viewer are gone, so the UI and the debug hook do not keep the last live numbers. */
+  private ticking = false
   private readonly now: () => number
   private readonly setTimer: (f: () => void, ms: number) => unknown
 
@@ -538,7 +540,10 @@ export class CameraEngine {
   tick(): void {
     const enc = this.encoder
     const watching = this.viewers.sessions().length > 0
-    if (!enc && !watching) return
+    if (!enc && !watching) {
+      if (!this.ticking) return
+      this.ticking = false
+    } else this.ticking = true
     const ev: EngineEvents['cameraStats'] = { incoming: this.viewers.stats() }
     let es: ShareEncoderStats | undefined
     if (enc) {
