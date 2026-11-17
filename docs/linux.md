@@ -214,11 +214,15 @@ anywhere (`dotnet test` on the host) and the rest in the VM session
 
 ### The VM's desktop for these tests
 
-- **Login keyring.** Auto-login leaves no password to unlock a login keyring,
-  and none exists at first, so the first secret stored in the default
-  collection would prompt for a new keyring's password. `provision-guest.sh`
-  writes an unencrypted one (`~/.local/share/keyrings/login.keyring` in GNOME
-  Keyring's textual format, `default` = `login`); it is always unlocked.
+- **No login keyring.** Auto-login leaves no password to unlock a login
+  keyring, and the VM has none, so the default collection does not exist:
+  storing there makes GNOME Keyring prompt for a new keyring's password. The
+  tests use the `session` collection (in memory, never prompts) and check that
+  the default one either round-trips or fails within `LibSecretStore.Timeout`.
+  A hand-written unencrypted `login.keyring` (GNOME Keyring's textual format)
+  was tried: the daemon lists it but every call into it hangs, so it was
+  dropped. Answering the creation prompt through AT-SPI (as for the shortcuts
+  dialog below) is the likely way to get one, not done yet.
 - **Global shortcuts without the dialog.** On GNOME 48 the first
   `BindShortcuts` of an app opens Settings' "Add Keyboard Shortcuts" dialog
   (gnome-control-center's GlobalShortcutsProvider, D-Bus activated); "Add"

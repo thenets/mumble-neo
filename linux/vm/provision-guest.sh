@@ -123,19 +123,6 @@ EOF
 mkdir -p "$HOME/.config"
 [ -f "$HOME/.config/gnome-initial-setup-done" ] || echo yes > "$HOME/.config/gnome-initial-setup-done"
 
-log "an unencrypted login keyring (libsecret's default collection, never prompting)"
-# GDM's auto-login has no password to unlock a login keyring with, and none
-# exists yet: the first secret stored in the default collection would make
-# GNOME Keyring ask for a new keyring's password. A keyring in its textual
-# (unencrypted) format is always unlocked; test VM only.
-keyrings="$HOME/.local/share/keyrings"
-mkdir -p "$keyrings" && chmod 700 "$keyrings"
-if [ ! -e "$keyrings/login.keyring" ]; then
-	printf '[keyring]\ndisplay-name=Login\nctime=%s\nmtime=0\nlock-on-idle=false\nlock-after=false\n' "$(date +%s)" > "$keyrings/login.keyring"
-	chmod 600 "$keyrings/login.keyring"
-fi
-[ -s "$keyrings/default" ] || printf 'login' > "$keyrings/default"
-
 log "dconf defaults: extensions on, no lock / blank / idle / sleep, no update nags"
 put /etc/dconf/profile/user <<'EOF'
 user-db:user

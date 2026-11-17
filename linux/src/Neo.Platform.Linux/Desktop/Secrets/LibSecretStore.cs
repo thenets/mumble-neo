@@ -66,8 +66,8 @@ public sealed partial class LibSecretStore : ISecretStore
 
     public string? Secret(string account)
     {
-        using var attrs = Attributes(account);
-        return Call("lookup", account, (c, err) =>
+        var attrs = Attributes(account);
+        return Call("lookup", account, attrs, (c, err) =>
         {
             var p = secret_password_lookupv_sync(Schema.Pointer, attrs.Handle, c, err);
             if (p == 0) return null;
@@ -84,11 +84,11 @@ public sealed partial class LibSecretStore : ISecretStore
 
     public void SetSecret(string? value, string account)
     {
-        using var attrs = Attributes(account);
+        var attrs = Attributes(account);
         if (string.IsNullOrEmpty(value))
         {
             // Clearing nothing is fine (false without an error).
-            Call("clear", account, (c, err) =>
+            Call("clear", account, attrs, (c, err) =>
             {
                 secret_password_clearv_sync(Schema.Pointer, attrs.Handle, c, err);
                 return (string?)null;
@@ -96,7 +96,7 @@ public sealed partial class LibSecretStore : ISecretStore
             return;
         }
         var label = Label(account);
-        Call("store", account, (c, err) =>
+        Call("store", account, attrs, (c, err) =>
         {
             var collection = Collection is null ? 0 : Marshal.StringToCoTaskMemUTF8(Collection);
             var l = Marshal.StringToCoTaskMemUTF8(label);
@@ -122,41 +122,78 @@ public sealed partial class LibSecretStore : ISecretStore
 
     private static unsafe void Wipe(nint p, int length) => new Span<byte>((void*)p, length).Clear();
 
-    /// <summary>Run one sync call with a GError and an optional cancel-on-timeout; throws on an error.</summary>
-    private unsafe string? Call(string what, string account, Func<nint, nint, string?> call)
+    /// <summary>
+    /// Run one sync call with a GError; throws on an error. With a Timeout it
+    /// runs on a worker thread, cancelled (GCancellable) at the timeout, and
+    /// given up on shortly after if it still has not returned (a Secret
+    /// Service that never answers ignores the cancel): the call then keeps
+    /// its arguments (owned, the GError slot) until it returns, if ever.
+    /// </summary>
+    private string? Call(string what, string account, IDisposable owned, Func<nint, nint, string?> call)
     {
-        nint cancellable = 0;
-        CancellationTokenSource? cts = null;
-        CancellationTokenRegistration reg = default;
-        try
+        var errorSlot = Marshal.AllocHGlobal(IntPtr.Size);
+        Marshal.WriteIntPtr(errorSlot, 0);
+        var cancellable = Timeout is null ? 0 : GLib.g_cancellable_new();
+        string? Run()
         {
-            if (Timeout is { } t)
-            {
-                cancellable = GLib.g_cancellable_new();
-                var c = cancellable;
-                cts = new CancellationTokenSource(t);
-                reg = cts.Token.Register(() => GLib.g_cancellable_cancel(c));
-            }
-            nint error = 0;
-            string? result;
             try
             {
-                result = call(cancellable, (nint)(&error));
+                return call(cancellable, errorSlot);
             }
             catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
             {
                 throw new DesktopServiceUnavailableException($"libsecret is not available ({e.Message})", e);
             }
-            if (GLib.TakeError(error) is { } message)
+        }
+        void Release()
+        {
+            GLib.TakeError(Marshal.ReadIntPtr(errorSlot));
+            Marshal.FreeHGlobal(errorSlot);
+            if (cancellable != 0) GLib.g_object_unref(cancellable);
+            owned.Dispose();
+        }
+        string? result;
+        if (Timeout is not { } t)
+        {
+            try
+            {
+                result = Run();
+                if (GLib.TakeError(Marshal.ReadIntPtr(errorSlot)) is { } message)
+                {
+                    Marshal.WriteIntPtr(errorSlot, 0);
+                    throw new DesktopServiceUnavailableException($"Secret Service {what} for “{account}” failed: {message}");
+                }
+                return result;
+            }
+            finally
+            {
+                Release();
+            }
+        }
+        var task = Task.Run(Run);
+        if (!task.Wait(t))
+        {
+            GLib.g_cancellable_cancel(cancellable);
+            if (!task.Wait(TimeSpan.FromSeconds(2)))
+            {
+                task.ContinueWith(_ => Release(), TaskScheduler.Default);
+                throw new DesktopServiceUnavailableException(
+                    $"Secret Service {what} for “{account}” did not answer within {t.TotalSeconds:0} s (a prompt, or a stuck keyring)");
+            }
+        }
+        try
+        {
+            result = task.GetAwaiter().GetResult();
+            if (GLib.TakeError(Marshal.ReadIntPtr(errorSlot)) is { } message)
+            {
+                Marshal.WriteIntPtr(errorSlot, 0);
                 throw new DesktopServiceUnavailableException($"Secret Service {what} for “{account}” failed: {message}");
+            }
             return result;
         }
         finally
         {
-            // Waits for a cancel that is running, so the GCancellable outlives it.
-            reg.Dispose();
-            cts?.Dispose();
-            if (cancellable != 0) GLib.g_object_unref(cancellable);
+            Release();
         }
     }
 

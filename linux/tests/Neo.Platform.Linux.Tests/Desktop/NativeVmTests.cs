@@ -30,16 +30,28 @@ public class SecretStoreVmTests
     }
 
     [SessionBusFact]
-    public void PasswordsRoundTripInTheDefaultKeyring()
+    public void TheDefaultKeyringRoundTripsOrSaysWhyNotInTime()
     {
-        // The login keyring: unlocked in the VM (see docs/linux.md); a locked
-        // one would prompt, and the timeout turns that into an error.
-        var store = new LibSecretStore(kind: "neo-test") { Timeout = TimeSpan.FromSeconds(20) };
+        // The default collection: an unlocked login keyring on a real desktop.
+        // The VM's auto-login has none, so GNOME Keyring would prompt to create
+        // one: the call must then fail within the timeout with a sentence
+        // (FallbackSecrets keeps the password for the launch), never hang.
+        var store = new LibSecretStore(kind: "neo-test") { Timeout = TimeSpan.FromSeconds(8) };
         var account = NewAccount();
-        store.SetSecret("kept", account);
+        var started = DateTime.UtcNow;
         try
         {
-            Assert.Equal("kept", new LibSecretStore(kind: "neo-test") { Timeout = TimeSpan.FromSeconds(20) }.Secret(account));
+            store.SetSecret("kept", account);
+        }
+        catch (DesktopServiceUnavailableException e)
+        {
+            Assert.Contains("Secret Service store", e.Message);
+            Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(15), "the timeout bounds a prompting keyring");
+            return;
+        }
+        try
+        {
+            Assert.Equal("kept", store.Secret(account));
         }
         finally
         {
