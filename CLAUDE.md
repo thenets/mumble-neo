@@ -1,5 +1,18 @@
 # mumble-neo
 
+## New features: the web version first
+
+A new feature is developed and polished in the web client (`web/`, with
+whatever it needs in `server/`, `proto/` and `docs/protocol.md`) first, and
+only there.
+
+- Don't implement it in the native clients (`macos/`, `windows/`, `linux/`,
+  `dotnet/`, `desktop/`, `desktop-tauri/`, `android/`) in the same piece of
+  work. They follow once the web version has settled, as separate work, when
+  asked.
+- Keep the wire change compatible with clients that do not have the feature
+  yet (a capability string, fields older clients ignore).
+
 ## Landing work: always push to `origin main`
 
 Finished work goes to `origin main`; nothing is left only on a local or
