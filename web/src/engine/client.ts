@@ -11,6 +11,10 @@
 //   - local volume/mute on the speaker gain, priority-speaker ducking and
 //     positional panning;
 //   - online / visibilitychange -> wake() (reconnect at once);
+//   - the camera: getUserMedia (the chosen device, constrained to the
+//     quality preset), its frames handed to the worker like the screen's,
+//     the local stream kept for the self preview, released on every end
+//     (the engine's 'cameraEnded', the track ending, page hide, dispose);
 //   - screen capture: getDisplayMedia, the video track's frames handed to
 //     the worker (a transferred MediaStreamTrackProcessor readable, or
 //     VideoFrames from a hidden <video> without it), the share audio track
@@ -27,8 +31,9 @@ import { installPublicApi } from '../api/public'
 import { applyMicrophoneOptions, closeMicrophone, microphoneOptions, openMicrophone } from '../audio/devices'
 import { AudioGraph, shareKey } from '../audio/graph'
 import { probeShare, type ShareProbeEnv } from '../compat/probe'
-import type { DebugShare } from '../contracts/api'
-import type { ScreenShareConfig } from '../contracts/domain'
+import type { DebugCamera, DebugShare } from '../contracts/api'
+import type { CameraConfig, ScreenShareConfig } from '../contracts/domain'
+import { captureConstraints } from '../video/cameraPlan'
 import type { ClientCommand, CommandResult, ScreenShareUpdateCommand, ScreenShareWatchCommand } from '../contracts/commands'
 import type { SessionId, Vec3 } from '../contracts/domain'
 import type {
@@ -55,6 +60,12 @@ import type {
   ShareStartOptions,
   ShareSupport,
   ShareVolume,
+  CameraPreviewStream,
+  CameraQuality,
+  CameraStartOptions,
+  CameraSupport,
+  CameraWatchEntry,
+  LocalCameraState,
 } from '../contracts/engine'
 import { abortError } from '../net/blobs'
 import { Emitter } from '../net/emitter'
@@ -62,6 +73,7 @@ import { micProblem } from '../audio/micModel'
 import { installDebugHook } from './debug'
 import type { Endpoint, FromWorker, ReplyValues, RpcError, ToWorker } from './rpc'
 import type { ShareCapture, ShareDebugInfo, ShareSide } from './share'
+import type { CameraCapture, CameraDebugInfo, CameraSide } from './camera'
 
 /** A screen capture this thread holds while it is shared. */
 interface LocalCapture {
@@ -73,6 +85,14 @@ interface LocalCapture {
 }
 
 type DisplaySource = (o: ShareStartOptions) => Promise<MediaStream>
+
+/** The camera this thread holds while it is on. */
+interface LocalCamera {
+  gen: number
+  stream: MediaStream
+  track: MediaStreamTrack
+  stopFallback: (() => void) | null
+}
 
 export interface CreateEngineOptions {
   /** 'worker' (default) or 'main' (also selected by ?engine=main). */
@@ -141,6 +161,14 @@ export class RpcEngine implements ClientEngine {
   private shareDebug: ShareDebugInfo | null = null
   /** Debug hook: replaces getDisplayMedia. */
   private displaySource: DisplaySource | null = null
+  // ---- camera ----
+  private cam: LocalCamera | null = null
+  private camGen = 0
+  private camSupportP: Promise<CameraSupport> | null = null
+  private camCfg: CameraConfig | null = null
+  private localCam: LocalCameraState = { phase: 'idle' }
+  private camQuality: CameraQuality = 'auto'
+  private camDebug: CameraDebugInfo | null = null
 
   constructor(
     private readonly ep: Endpoint,
@@ -152,10 +180,16 @@ export class RpcEngine implements ClientEngine {
       const visible = () => {
         if (document.visibilityState === 'visible') wake()
       }
+      // Leaving the page (or it being frozen) turns the camera off: the light never stays on behind it.
+      const hide = () => {
+        if (this.cam) this.stopCamera()
+      }
       window.addEventListener('online', wake)
+      window.addEventListener('pagehide', hide)
       document.addEventListener('visibilitychange', visible)
       this.cleanups.push(() => {
         window.removeEventListener('online', wake)
+        window.removeEventListener('pagehide', hide)
         document.removeEventListener('visibilitychange', visible)
       })
     }
@@ -227,8 +261,14 @@ export class RpcEngine implements ClientEngine {
     this.events.emit(m.k, m.e as never)
   }
 
-  private onShareSide(m: ShareSide): void {
+  private onShareSide(m: ShareSide | CameraSide): void {
     switch (m.t) {
+      case 'cameraEnded':
+        if (this.cam?.gen === m.gen) this.endCamera()
+        break
+      case 'cameraDebug':
+        this.camDebug = m.d
+        break
       case 'shareSpeaker':
         if (m.on) void this.addShareSpeaker(m.session)
         else {
@@ -271,11 +311,13 @@ export class RpcEngine implements ClientEngine {
           // Session ids are new: the UI sets share volumes again after each watch.
           this.shareVol.clear()
           this.shareCfg = ev.config.screenShare
+          this.camCfg = ev.config.camera
           this.suggestPositional = ev.config.suggestPositional
           this.applyPositional()
           this.applyPriority()
         } else if (ev.kind === 'config') {
           this.shareCfg = ev.config.screenShare
+          this.camCfg = ev.config.camera
           this.suggestPositional = ev.config.suggestPositional
           this.applyPositional()
         } else if (ev.kind === 'userState') {
@@ -513,7 +555,8 @@ export class RpcEngine implements ClientEngine {
     if (!this.mic) void this.startMic()
     this.starting = true
     const forced = forcedTransport()
-    this.post({ t: 'connect', o: { ...o, address: o.address || location.host, ...(forced && !o.transport ? { transport: forced } : {}) } })
+    const camera = o.camera ?? new URLSearchParams(location.search).get('camera') !== '0'
+    this.post({ t: 'connect', o: { ...o, camera, address: o.address || location.host, ...(forced && !o.transport ? { transport: forced } : {}) } })
   }
 
   disconnect(): void {
@@ -746,7 +789,7 @@ export class RpcEngine implements ClientEngine {
   }
 
   /** Without MediaStreamTrackProcessor: frames from a hidden <video> of the capture, one message each. */
-  private fallbackFrames(track: MediaStreamTrack, gen: number): () => void {
+  private fallbackFrames(track: MediaStreamTrack, gen: number, t: 'shareFrame' | 'cameraFrame' = 'shareFrame'): () => void {
     const v = document.createElement('video')
     v.muted = true
     v.playsInline = true
@@ -759,7 +802,7 @@ export class RpcEngine implements ClientEngine {
       if (stopped) return
       try {
         const frame = new VideoFrame(v, { timestamp: Math.round(performance.now() * 1000) })
-        this.post({ t: 'shareFrame', frame, gen }, [frame as unknown as Transferable])
+        this.post({ t, frame, gen }, [frame as unknown as Transferable])
       } catch {
         // no frame yet
       }
@@ -867,6 +910,233 @@ export class RpcEngine implements ClientEngine {
     } catch (e) {
       console.warn(`mumble-neo: no share audio node for ${session}`, e)
     }
+  }
+
+  // ─── camera ─────────────────────────────────────────────────────────────
+
+  cameraSupport(): Promise<CameraSupport> {
+    this.camSupportP ??= probeCamera()
+    return this.camSupportP
+  }
+
+  /** getUserMedia for the camera under a preset; device '' = default (an exact device that is gone falls back to the default). */
+  private async openCamera(device: string, q: CameraQuality): Promise<MediaStream> {
+    const md = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined
+    if (!md?.getUserMedia) throw Object.assign(new Error('This browser cannot open a camera.'), { name: 'NotSupportedError' })
+    const c = captureConstraints(q, this.camCfg ?? { maxWidth: 0, maxHeight: 0, maxFps: 0 })
+    const video = (dev: string): MediaTrackConstraints => ({
+      ...(dev ? { deviceId: { exact: dev } } : {}),
+      width: { ideal: c.width },
+      height: { ideal: c.height },
+      frameRate: { ideal: c.frameRate, max: c.frameRate },
+    })
+    try {
+      return await md.getUserMedia({ video: video(device), audio: false })
+    } catch (e) {
+      const name = (e as { name?: string })?.name
+      if (device && (name === 'OverconstrainedError' || name === 'NotFoundError')) return md.getUserMedia({ video: video(''), audio: false })
+      throw e
+    }
+  }
+
+  async startCamera(o: CameraStartOptions): Promise<{ ok: true } | { ok: false; error: string }> {
+    if (this.disposed) return { ok: false, error: 'The engine was disposed.' }
+    if (this.current.phase !== 'connected') return { ok: false, error: 'Not connected.' }
+    const support = await this.cameraSupport()
+    if (!support.encode) return { ok: false, error: support.reason ?? 'This browser cannot send camera video.' }
+    this.endCamera()
+    const gen = ++this.camGen
+    const q = o.quality ?? 'auto'
+    this.camQuality = q
+    this.setLocalCamera({ phase: 'starting' })
+    const idle = (error?: string) => {
+      if (gen === this.camGen) this.setLocalCamera(error ? { phase: 'idle', error } : { phase: 'idle' })
+    }
+    let stream: MediaStream
+    try {
+      stream = await this.openCamera(o.device ?? '', q)
+    } catch (e) {
+      const error = cameraError(e)
+      idle(error)
+      return { ok: false, error }
+    }
+    const track = stream.getVideoTracks()[0]
+    if (gen !== this.camGen || this.disposed || !track) {
+      for (const t of stream.getTracks()) t.stop()
+      if (!track) idle('The camera gave no video.')
+      return { ok: false, error: track ? 'Superseded.' : 'The camera gave no video.' }
+    }
+    const cam: LocalCamera = { gen, stream, track, stopFallback: null }
+    this.cam = cam
+    this.watchTrack(cam)
+    const { c, transfer } = this.cameraCapture(cam, q)
+    // The self preview can show from here on.
+    this.events.emit('localCamera', this.localCam)
+    let r: { ok: true } | { ok: false; error: string }
+    try {
+      r = await this.call<'startCamera'>((id) => ({ t: 'startCamera', id, c }), transfer)
+    } catch (e) {
+      r = { ok: false, error: (e as RpcError).message ?? String(e) }
+    }
+    if (!r.ok && this.cam === cam) this.endCamera()
+    return r
+  }
+
+  /** The track ending (unplugged, revoked, taken by the system) ends the camera. */
+  private watchTrack(cam: LocalCamera): void {
+    cam.track.addEventListener('ended', () => {
+      if (this.cam === cam) this.stopCamera('The camera was disconnected.')
+    })
+  }
+
+  /** What the worker needs of a capture (the track's frames transferred, or the fallback path). */
+  private cameraCapture(cam: LocalCamera, q: CameraQuality): { c: CameraCapture; transfer: Transferable[] } {
+    const transfer: Transferable[] = []
+    try {
+      cam.track.contentHint = 'motion'
+    } catch {
+      /* not supported */
+    }
+    let readable: ReadableStream<VideoFrame> | null = null
+    const Processor = (globalThis as { MediaStreamTrackProcessor?: new (o: { track: MediaStreamTrack }) => { readable: ReadableStream<VideoFrame> } })
+      .MediaStreamTrackProcessor
+    if (Processor) {
+      readable = new Processor({ track: cam.track }).readable
+      transfer.push(readable as unknown as Transferable)
+    } else {
+      cam.stopFallback = this.fallbackFrames(cam.track, cam.gen, 'cameraFrame')
+    }
+    const st = cam.track.getSettings()
+    return {
+      c: { video: readable, width: st.width ?? 0, height: st.height ?? 0, fps: st.frameRate ?? 0, gen: cam.gen, quality: q, device: st.deviceId ?? '' },
+      transfer,
+    }
+  }
+
+  private setLocalCamera(s: LocalCameraState): void {
+    this.localCam = s
+    this.events.emit('localCamera', s)
+  }
+
+  /** Release this thread's side of the camera (tracks: the light goes off). */
+  private endCamera(): void {
+    const cam = this.cam
+    if (!cam) return
+    this.cam = null
+    cam.stopFallback?.()
+    for (const t of cam.stream.getTracks()) t.stop()
+  }
+
+  stopCamera(error?: string): void {
+    this.camGen++
+    this.post(error ? { t: 'stopCamera', error } : { t: 'stopCamera' })
+    const had = this.cam !== null
+    this.endCamera()
+    if (had && this.localCam.phase !== 'idle') this.setLocalCamera(error ? { phase: 'idle', error } : { phase: 'idle' })
+  }
+
+  async setCameraQuality(q: CameraQuality): Promise<{ ok: true } | { ok: false; error: string }> {
+    this.camQuality = q
+    const cam = this.cam
+    if (!cam) return { ok: true }
+    const c = captureConstraints(q, this.camCfg ?? { maxWidth: 0, maxHeight: 0, maxFps: 0 })
+    try {
+      await cam.track.applyConstraints({ width: { ideal: c.width }, height: { ideal: c.height }, frameRate: { ideal: c.frameRate, max: c.frameRate } })
+    } catch {
+      // keep the capture as it is: the encoder scales it
+    }
+    if (this.cam !== cam) return { ok: false, error: 'The camera was turned off.' }
+    const st = cam.track.getSettings()
+    try {
+      return await this.call<'cameraQuality'>((id) => ({ t: 'cameraQuality', id, q, capture: { width: st.width ?? 0, height: st.height ?? 0, fps: st.frameRate ?? 0 } }))
+    } catch (e) {
+      return { ok: false, error: (e as RpcError).message ?? String(e) }
+    }
+  }
+
+  async setCameraDevice(device: string): Promise<{ ok: true } | { ok: false; error: string }> {
+    const old = this.cam
+    if (!old) return { ok: true }
+    if ((old.track.getSettings().deviceId ?? '') === device && device) return { ok: true }
+    let stream: MediaStream
+    try {
+      // The old one first: many cameras open only once.
+      old.stopFallback?.()
+      for (const t of old.stream.getTracks()) t.stop()
+      stream = await this.openCamera(device, this.camQuality)
+    } catch (e) {
+      const error = cameraError(e)
+      if (this.cam === old) this.stopCamera(error)
+      return { ok: false, error }
+    }
+    const track = stream.getVideoTracks()[0]
+    if (this.cam !== old || !track) {
+      for (const t of stream.getTracks()) t.stop()
+      return { ok: false, error: 'The camera was turned off.' }
+    }
+    const cam: LocalCamera = { gen: ++this.camGen, stream, track, stopFallback: null }
+    this.cam = cam
+    this.watchTrack(cam)
+    const { c, transfer } = this.cameraCapture(cam, this.camQuality)
+    this.events.emit('localCamera', this.localCam)
+    try {
+      return await this.call<'cameraSource'>((id) => ({ t: 'cameraSource', id, c }), transfer)
+    } catch (e) {
+      return { ok: false, error: (e as RpcError).message ?? String(e) }
+    }
+  }
+
+  cameraPreview(): CameraPreviewStream | null {
+    return this.cam?.stream ?? null
+  }
+
+  setCameraWatch(entries: CameraWatchEntry[]): void {
+    this.post({ t: 'cameraWatch', entries: entries.map((e) => ({ session: e.session, cap: { ...e.cap } })) })
+  }
+
+  attachCameraCanvas(session: SessionId, canvas: ShareCanvas): void {
+    let off: OffscreenCanvas
+    try {
+      off = canvas.transferControlToOffscreen()
+    } catch (e) {
+      console.warn('mumble-neo: cannot take over the camera canvas', e)
+      return
+    }
+    this.post({ t: 'cameraCanvas', session, canvas: off }, [off])
+  }
+
+  /** @internal The camera half of window.__mumbleNeo (engine/debug.ts). */
+  cameraDebugSnapshot(): DebugCamera {
+    const d = this.camDebug
+    const out: DebugCamera = {
+      local: this.localCam,
+      preview: this.cam !== null,
+      viewers: d?.viewers ?? {},
+      subscriptions: d?.subscriptions ?? {},
+      watchRequests: d?.watchRequests ?? 0,
+      watchRefused: d?.watchRefused ?? 0,
+      samplePixels: (session, points) => this.call<'cameraSample'>((id) => ({ t: 'cameraSample', id, session, points })),
+    }
+    if (d?.outgoing) {
+      const o = d.outgoing
+      out.outgoing = {
+        fps: o.fps,
+        bitrate: o.bitrate,
+        width: o.width,
+        height: o.height,
+        keyframes: o.keyframes,
+        framesEncoded: o.framesEncoded,
+        dropped: o.dropped,
+        targetBitrate: o.targetBitrate,
+        targetFps: o.targetFps,
+        temporalLayers: o.temporalLayers,
+        step: o.step,
+        steps: o.steps,
+        quality: o.quality,
+        layers: o.layers.map((l) => ({ ...l })),
+      }
+    }
+    return out
   }
 
   /** @internal The screen sharing half of window.__mumbleNeo (engine/debug.ts). */
@@ -1001,6 +1271,7 @@ export class RpcEngine implements ClientEngine {
     this.pending.clear()
     this.stopMic()
     this.endCapture()
+    this.endCamera()
     void this.graph?.close()
     this.graph = null
     this.terminate()
@@ -1098,7 +1369,9 @@ export function createEngine(o: CreateEngineOptions = {}): ClientEngine {
   }
   if (typeof window !== 'undefined') {
     if (o.debugHook !== false) {
-      engine.addCleanup(installDebugHook(engine, o.version ?? import.meta.env.MODE, window, () => engine.shareDebugSnapshot()))
+      engine.addCleanup(
+        installDebugHook(engine, o.version ?? import.meta.env.MODE, window, () => engine.shareDebugSnapshot(), () => engine.cameraDebugSnapshot()),
+      )
     }
     if (o.publicApi !== false) {
       engine.addCleanup(
@@ -1125,4 +1398,48 @@ function shareProbeEnv(debugSource: boolean): ShareProbeEnv {
   if (g.VideoEncoder) env.VideoEncoder = g.VideoEncoder as NonNullable<ShareProbeEnv['VideoEncoder']>
   if (g.VideoDecoder) env.VideoDecoder = g.VideoDecoder as NonNullable<ShareProbeEnv['VideoDecoder']>
   return env
+}
+
+/** getUserMedia's refusal, as the camera button's error says it. */
+export function cameraError(e: unknown): string {
+  const name = (e as { name?: string })?.name
+  switch (name) {
+    case 'NotAllowedError':
+    case 'SecurityError':
+      return 'Camera access was denied. Allow it in the browser’s site settings and try again.'
+    case 'NotFoundError':
+    case 'OverconstrainedError':
+      return 'No camera was found.'
+    case 'NotReadableError':
+    case 'AbortError':
+      return 'The camera is in use by another app, or could not be started.'
+    case 'NotSupportedError':
+      return 'This browser cannot open a camera.'
+    default:
+      return `Could not open the camera: ${e instanceof Error ? e.message : String(e)}`
+  }
+}
+
+/** What this page can do with cameras: decode needs VideoDecoder and OffscreenCanvas; encode also getUserMedia and VideoEncoder. */
+async function probeCamera(): Promise<CameraSupport> {
+  const g = globalThis as unknown as Record<string, unknown>
+  const offscreen = typeof HTMLCanvasElement !== 'undefined' && 'transferControlToOffscreen' in HTMLCanvasElement.prototype
+  const supported = async (C: unknown, cfg: object) => {
+    try {
+      const r = await (C as { isConfigSupported(c: object): Promise<{ supported?: boolean }> }).isConfigSupported(cfg)
+      return r.supported === true
+    } catch {
+      return false
+    }
+  }
+  const decode = offscreen && typeof g.VideoDecoder === 'function' && (await supported(g.VideoDecoder, { codec: 'vp09.00.10.08', codedWidth: 640, codedHeight: 360 }))
+  const gum = typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getUserMedia === 'function'
+  const frames = typeof g.MediaStreamTrackProcessor === 'function' || (typeof HTMLVideoElement !== 'undefined' && 'requestVideoFrameCallback' in HTMLVideoElement.prototype)
+  const encode =
+    decode && gum && frames && typeof g.VideoEncoder === 'function' &&
+    (await supported(g.VideoEncoder, { codec: 'vp09.00.10.08', width: 640, height: 360, bitrate: 500_000, framerate: 30, latencyMode: 'realtime' }))
+  const out: CameraSupport = { encode, decode }
+  if (!decode) out.reason = offscreen ? 'This browser cannot decode VP9 video, so it cannot show cameras.' : 'This browser cannot draw video off the main thread (OffscreenCanvas).'
+  else if (!encode) out.reason = gum ? 'This browser cannot encode VP9 video, so it can show cameras but not send one.' : 'This browser cannot open a camera.'
+  return out
 }

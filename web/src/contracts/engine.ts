@@ -5,7 +5,7 @@
 // scripted stand-in so the UI can be built without a server. UI code depends
 // on this interface only.
 
-import type { ClientCommand, CommandError, CommandResult, ScreenShareUpdateCommand, ScreenShareWatchCommand } from './commands'
+import type { CameraViewCap, ClientCommand, CommandError, CommandResult, ScreenShareUpdateCommand, ScreenShareWatchCommand } from './commands'
 import type { ClientError } from './errors'
 import type { ChannelId, ServerEvent, SessionId, Vec3, VoiceContext } from './domain'
 
@@ -47,6 +47,12 @@ export interface ConnectOptions {
   uiBuild?: string
   /** A server ui id not to stop for (the loop guard: reloading did not help). */
   uiIgnore?: string
+  /**
+   * Debug: false leaves "camera-v1" out of Hello (the page's ?camera=0), as
+   * a client that knows nothing of cameras. Default: sent when the browser
+   * can decode camera video.
+   */
+  camera?: boolean
 }
 
 export type GateMode = 'vad' | 'ptt' | 'ptt-mute'
@@ -319,6 +325,61 @@ export interface ShareLayerStats {
   paused: boolean
 }
 
+// ─── camera video (docs/protocol.md section 12) ─────────────────────────────
+
+/**
+ * A camera quality preset: as the sender's cap ("Camera quality", the most
+ * you send) or the viewer's ("Incoming video quality", the most you get).
+ * The numbers are in video/cameraPlan.ts.
+ */
+export type CameraQuality = 'auto' | 'high' | 'mid' | 'low' | 'verylow'
+
+/** What this browser can do with cameras. */
+export interface CameraSupport {
+  /** Can capture (getUserMedia) and encode VP9: may turn the camera on. */
+  encode: boolean
+  /** Can decode VP9 off the main thread: sees other people's cameras. */
+  decode: boolean
+  /** Why encode or decode is false, for a tooltip. */
+  reason?: string
+}
+
+export interface CameraStartOptions {
+  /** The video input device ('' = the browser's default). */
+  device?: string
+  /** The sender's cap (default 'auto'). */
+  quality?: CameraQuality
+}
+
+/** Your own camera. */
+export type LocalCameraState =
+  | { phase: 'idle'; error?: string }
+  /** Opening the camera, or waiting for CameraStarted (also while restarting after a reconnect). */
+  | { phase: 'starting' }
+  | {
+      phase: 'live'
+      shareId: number
+      /** Declared size and frame rate of the step being sent. */
+      width: number
+      height: number
+      framerate: number
+      quality: CameraQuality
+      /** The device actually open ('' unknown). */
+      device: string
+    }
+
+/** A MediaStream, typed structurally so worker code can import this file (the UI uses it as one). */
+export interface CameraPreviewStream {
+  readonly id: string
+  readonly active: boolean
+}
+
+/** One camera the UI wants shown, with the most it wants of it. */
+export interface CameraWatchEntry {
+  session: SessionId
+  cap: CameraViewCap
+}
+
 /** An HTMLCanvasElement, typed structurally so worker code can import this file. */
 export interface ShareCanvas {
   transferControlToOffscreen(): OffscreenCanvas
@@ -371,6 +432,10 @@ export interface EngineEvents {
   shareStats: { outgoing?: ShareStats; incoming: Record<SessionId, ShareStats> }
   /** The microphone opened, failed (denied, no device, in use) or closed. */
   mic: MicStatus
+  /** Your own camera changed phase (the self preview: Engine.cameraPreview()). */
+  localCamera: LocalCameraState
+  /** About once per second while your camera is on or you watch one. */
+  cameraStats: { outgoing?: ShareStats; incoming: Record<SessionId, ShareStats> }
 }
 
 export interface Engine {
@@ -440,6 +505,31 @@ export interface Engine {
   attachShareCanvas(session: SessionId, canvas: ShareCanvas): void
   /** Local playback of a sharer's share audio (independent of their voice volume). */
   setShareVolume(session: SessionId, v: ShareVolume): void
+
+  /** What this browser can do with cameras (cached after the first call). */
+  cameraSupport(): Promise<CameraSupport>
+  /**
+   * Open the camera (getUserMedia) and start sending it. Progress arrives as
+   * 'localCamera'. Resolves once live, or with an error message (permission
+   * denied, no camera, refused by the server, unsupported).
+   */
+  startCamera(o: CameraStartOptions): Promise<{ ok: true } | { ok: false; error: string }>
+  /** Turn the camera off and release the device (no-op when off). */
+  stopCamera(): void
+  /** Change the sender's cap; while live the camera starts again under it (viewers keep watching). */
+  setCameraQuality(q: CameraQuality): Promise<{ ok: true } | { ok: false; error: string }>
+  /** Switch to another camera while live (no-op when off). */
+  setCameraDevice(device: string): Promise<{ ok: true } | { ok: false; error: string }>
+  /** Your camera's local stream for the self preview (never sent through the server), or null when off. */
+  cameraPreview(): CameraPreviewStream | null
+  /**
+   * The cameras to receive, each with its cap: the whole set (replaces the
+   * previous one). The engine subscribes, unsubscribes and changes caps with
+   * batched CameraWatch requests, and draws each into its canvas.
+   */
+  setCameraWatch(entries: CameraWatchEntry[]): void
+  /** Draw session's camera into this canvas (taken over like attachShareCanvas; replaces the previous one). */
+  attachCameraCanvas(session: SessionId, canvas: ShareCanvas): void
 
   /** The browser identity (created on first use). */
   getIdentity(): Promise<IdentityInfo>

@@ -10,6 +10,7 @@
 //   NetSession 'sync'/'message' --> mapping --> 'event'
 //                               \-> E2ee (roster, sender keys, key requests)
 //   screen sharing (send and watch) --> engine/share.ts
+//   camera video (send and watch)    --> engine/camera.ts
 //
 // All audio is end-to-end encrypted (docs/e2ee.md, e2ee/): a frame that
 // cannot be sealed is not sent, and only frames that opened reach playback,
@@ -56,11 +57,13 @@ import { SpeakerManager, type SpeakerManagerOptions, type VoiceProcessor } from 
 import { BlobClient, cacheStorageBlobCache, type BlobCache, type BlobData } from '../net/blobs'
 import { contextName, DGRAM_TYPE_VOICE, seqBefore, type IncomingVoice, type Position } from '../net/datagram'
 import { loadBrowserIdentity, type Identity } from '../net/identity'
-import { NetSession, type SessionConnectOptions, type SessionDeps, type SyncSnapshot } from '../net/session'
+import { CAP_CAMERA, CAP_E2EE_AUDIO, CAP_SCREEN_SHARE, NetSession, type SessionConnectOptions, type SessionDeps, type SyncSnapshot } from '../net/session'
 import { E2ee, type E2eeDeps } from '../e2ee/e2ee'
 import type { ServerMessage } from '../net/proto/gen/neo/v1/neo_pb'
-import { commandResult, screenShareConfig, screenShareInfo, serverEvent, syncEvent, toClientMessage, userDelta, userFull } from './mapping'
+import { cameraConfig, cameraInfo, commandResult, screenShareConfig, screenShareInfo, serverEvent, syncEvent, toClientMessage, userDelta, userFull } from './mapping'
 import { ShareEngine, type ShareCapture, type ShareSide } from './share'
+import { CameraEngine, type CameraCapture, type CameraSide } from './camera'
+import { STREAM_CAMERA_S2C } from '../net/transport'
 import type { CommandResult as Result, ScreenShareUpdateCommand, ScreenShareWatchCommand } from '../contracts/commands'
 
 /** A voice encoder (VoiceEncoder or a test double). */
@@ -111,7 +114,7 @@ export interface CoreDeps {
   denoiser?: (kind: DenoiserKind) => Promise<DenoiserLike>
   client?: SessionDeps['client']
   /** Worker -> main messages of screen sharing that are not Engine events. */
-  side?: (m: ShareSide) => void
+  side?: (m: ShareSide | CameraSide) => void
   /** Overrides for end-to-end encryption (tests: timings). */
   e2ee?: Partial<Omit<E2eeDeps, 'request'>>
 }
@@ -213,6 +216,9 @@ export class EngineCore {
   private reportedAt = -Infinity
   private readonly encoderFactory: ((o: VoiceEncoderOptions) => EncoderLike) | null
   readonly share: ShareEngine
+  readonly camera: CameraEngine
+  /** Hello carries "camera-v1" (the browser decodes VP9 off the main thread, and connect did not turn it off). */
+  private cameraCap = false
 
   constructor(
     private readonly emit: Emit,
@@ -230,6 +236,7 @@ export class EngineCore {
       e2eeKey: (id, serverId) => this.e2ee.newConnection(id, serverId),
       voiceQuality: () => this.voiceQuality(),
       client: deps.client ?? { name: 'mumble-neo-web' },
+      capabilities: () => [CAP_SCREEN_SHARE, CAP_E2EE_AUDIO, ...(this.cameraCap ? [CAP_CAMERA] : [])],
       ...deps.session,
     })
     this.blobs = new BlobClient({
@@ -262,14 +269,25 @@ export class EngineCore {
     this.net.on('message', (m) => this.onMessage(m))
     this.net.on('voice', (v) => this.onVoice(v))
     this.net.on('shareAudio', (a) => this.share.onShareAudio(a))
-    this.net.on('videoStream', (v) => this.share.onVideoStream(v))
-    this.net.on('link', (l) => this.share.onLink(l))
+    this.camera = new CameraEngine({
+      net: this.net,
+      emit: this.emit,
+      side: deps.side ?? (() => undefined),
+      self: () => this.self,
+      now: this.now,
+    })
+    this.net.on('videoStream', (v) => (v.kind === STREAM_CAMERA_S2C ? this.camera.onVideoStream(v) : this.share.onVideoStream(v)))
+    this.net.on('link', (l) => {
+      this.share.onLink(l)
+      this.camera.onLink(l)
+    })
 
     const period = deps.statsIntervalMs ?? 1000
     if (period > 0) {
       this.statsTimer = setInterval(() => {
         this.emit('stats', this.stats())
         this.share.tick()
+        this.camera.tick()
       }, period)
     }
   }
@@ -277,6 +295,7 @@ export class EngineCore {
   // ─── connection ─────────────────────────────────────────────────────────
 
   connect(o: SessionConnectOptions): void {
+    this.cameraCap = o.camera !== false && cameraDecodable()
     if (o.lastChannel !== undefined) this.lastChannel = o.lastChannel
     if (o.tokens) this.tokens = null // sent in Authenticate
     this.net.connect(o)
@@ -672,6 +691,12 @@ export class EngineCore {
     }
   }
 
+  // ─── camera video (engine/camera.ts) ────────────────────────────────────
+
+  startCamera(c: CameraCapture): Promise<{ ok: true } | { ok: false; error: string }> {
+    return this.camera.start(c)
+  }
+
   // ─── screen sharing (engine/share.ts) ───────────────────────────────────
 
   startShare(c: ShareCapture): Promise<{ ok: true } | { ok: false; error: string }> {
@@ -742,6 +767,7 @@ export class EngineCore {
     if (s.phase !== 'connected') {
       this.dropSession()
       this.share.onDisconnected(s.phase === 'idle' || s.phase === 'unsupported')
+      this.camera.onDisconnected(s.phase === 'idle' || s.phase === 'unsupported')
     }
     this.emit('status', s)
   }
@@ -804,6 +830,10 @@ export class EngineCore {
     this.share.onSync(
       screenShareConfig(snap.config.screenShare),
       snap.users.map((u) => ({ session: u.session, screenShare: u.screenShare ? screenShareInfo(u.screenShare) : null })),
+    )
+    this.camera.onSync(
+      cameraConfig(snap.config.camera),
+      snap.users.map((u) => ({ session: u.session, camera: u.camera ? cameraInfo(u.camera) : null })),
     )
     this.reapply(snap, wantListening)
     this.configureGate()
@@ -886,7 +916,11 @@ export class EngineCore {
       const moved = u.session === this.self && this.me !== null && u.channelId !== undefined && u.channelId !== this.me.channel
       if (u.session === this.self && this.me) this.trackSelf(u)
       if (u.screenShare !== undefined) this.share.onUserShare(u.session, screenShareInfo(u.screenShare))
-      if (moved) this.share.onOwnChannel()
+      if (u.camera !== undefined) this.camera.onUserCamera(u.session, cameraInfo(u.camera))
+      if (moved) {
+        this.share.onOwnChannel()
+        this.camera.onOwnChannel()
+      }
     } else if (c.case === 'channelState') {
       const ch = c.value
       const cur = this.chans.get(ch.channelId)
@@ -901,10 +935,13 @@ export class EngineCore {
       this.talkOff(s)
       this.spurtEnd.delete(s)
       this.share.onUserRemoved(s)
+      this.camera.onUserRemoved(s)
     } else if (c.case === 'keyframeRequest') {
-      this.share.onKeyframeRequest(c.value.shareId, c.value.layer)
+      // One id space: the share id says whether it is the screen share or the camera.
+      if (!this.camera.onKeyframeRequest(c.value.shareId, c.value.layer)) this.share.onKeyframeRequest(c.value.shareId, c.value.layer)
     } else if (c.case === 'serverConfig') {
       this.share.onConfig(screenShareConfig(c.value.screenShare))
+      this.camera.onConfig(cameraConfig(c.value.camera))
     }
     const ev: ServerEvent | null = serverEvent(m)
     if (ev) this.emit('event', ev)
@@ -1053,6 +1090,7 @@ export class EngineCore {
     for (const t of this.talking.values()) clearTimeout(t.timer)
     this.talking.clear()
     this.share.dispose()
+    this.camera.dispose()
     this.net.dispose()
     this.e2ee.dispose()
     this.encoder?.close()
@@ -1066,4 +1104,10 @@ export class EngineCore {
       this.capture.close()
     }
   }
+}
+
+/** Whether this scope can decode camera video: VideoDecoder and OffscreenCanvas (what watching needs). */
+function cameraDecodable(): boolean {
+  const g = globalThis as { VideoDecoder?: unknown; OffscreenCanvas?: unknown }
+  return typeof g.VideoDecoder === 'function' && typeof g.OffscreenCanvas === 'function'
 }
