@@ -443,3 +443,192 @@ anywhere (`dotnet test` on the host) and the rest in the VM session
   cgroup when its command exits, background children included: a script that
   starts the spike and returns ends it. Keep the script alive for as long as
   the spike must run (as lane B's evidence scripts did), or use `-d`.
+
+## Packaging
+
+Two packages, both built in the VM and copied to `linux/dist/` on the host:
+a **Flatpak** bundle (the main one: sandboxed, the GNOME runtime supplies
+GTK and libadwaita) and an **AppImage** (one file, GTK 4 and libadwaita
+bundled). Both carry the same desktop file, AppStream metainfo and icon
+(`linux/packaging/`, icon from `desktop/build/`), with the app id
+`org.thenets.MumbleNeo`, the `Adw.Application` id in `Program.AppId` (so
+the window matches its desktop entry on Wayland). The desktop entry's text
+and categories are those of the Electron app (`desktop/electron-builder.yml`,
+whose id is `org.thenets.mumble-neo`; a Flatpak id cannot contain `-`).
+
+```sh
+make linux-flatpak     # linux/dist/MumbleNeo-<version>-aarch64.flatpak
+make linux-appimage    # linux/dist/MumbleNeo-<version>-aarch64.AppImage
+make linux-dist        # both, plus the x86_64 ones (built under qemu-user, not run)
+```
+
+Each runs `dotnet/scripts/native.sh` for the Linux rids on the host first,
+then, under the VM lock, syncs to `~/neo/$(LINUX_LANE)` and runs the
+package scripts there. `<version>` is `LINUX_VERSION` (default: `git
+describe`, without a leading `v`). State stays in `linux/packaging/build/`
+in the VM (gitignored, kept by `sync.sh`), so rebuilds are incremental.
+
+| | |
+|---|---|
+| `linux/packaging/org.thenets.MumbleNeo.yml` | flatpak-builder manifest |
+| `linux/packaging/flatpak.sh [aarch64\|x86_64]` | builds it, exports a bundle (`FLATPAK_INSTALL=1` also installs it) |
+| `linux/packaging/appimage/build.sh [aarch64\|x86_64]` | publish, then `container.sh` in podman |
+| `linux/packaging/appimage/container.sh` | the AppDir and linuxdeploy, inside the container |
+| `linux/packaging/appimage/AppRun` | the AppImage's entry point |
+| `org.thenets.MumbleNeo.desktop`, `.metainfo.xml` | shared; the metainfo's `<release>` gets the version and date at build time |
+
+### Flatpak
+
+- **Runtime** `org.gnome.Platform//48` (GTK 4.18, libadwaita 1.7), SDK
+  `org.gnome.Sdk//48` with the `org.freedesktop.Sdk.Extension.dotnet9`
+  extension: the GNOME the VM runs. Flathub marks GNOME 48 (and
+  freedesktop 24.08) end-of-life since March 2026, and `flatpak install`
+  says so. Moving to a newer runtime is a one-line change plus a re-test:
+  Gir.Core 0.8.1 binds libadwaita 1.9, so newer libadwaita only widens
+  what the app may use (and the dotnet extension's branch follows the
+  freedesktop base).
+- **Modules:**
+  1. `libneo_apm`: `OUT=/app/lib linux/native/build.sh`, so the loader
+     finds it in `/app/lib`. **webrtc-audio-processing-1 needs no module:**
+     the GNOME 48 runtime has it (1.3, from the freedesktop 24.08 base,
+     abseil too): the SDK has the headers and `.pc`, the Platform
+     `libwebrtc-audio-processing-1.so.3`. (A first version built 1.3 from
+     its release tarball as a meson module; it found the SDK's abseil and
+     only duplicated the runtime's library.) Should a later runtime drop
+     it, that module comes back, from
+     `https://freedesktop.org/software/pulseaudio/webrtc-audio-processing/`;
+  2. the app: `dotnet publish -r linux-<rid> --self-contained` into
+     `/app/lib/mumble-neo`, with `libneo.so` and `libopus.so` beside it, a
+     `/app/bin/mumble-neo` launcher, the desktop file, metainfo and icons.
+- **finish-args:** `--share=network --share=ipc --socket=wayland
+  --socket=fallback-x11 --device=dri --socket=pulseaudio`, plus
+  `--talk-name=org.kde.StatusNotifierWatcher` (tray) and
+  `--talk-name=com.canonical.Unity` (launcher badge). Notifications,
+  secrets and global shortcuts go through portals.
+- **Install and run:**
+  `flatpak install --user --bundle MumbleNeo-<version>-aarch64.flatpak`, then
+  `flatpak run org.thenets.MumbleNeo` (`--env=NEO_FAKE=default` for the
+  demo). The bundle names Flathub as its runtime repo, so a machine without
+  GNOME 48 fetches it.
+- **A local build, not a Flathub one.** The app module restores NuGet
+  packages with network access (`build-args: --share=network`), and takes
+  `libneo.so`/`libopus.so` prebuilt from `dotnet/native/linux-<rid>/`
+  (zig on the Mac). For Flathub, a later step: offline NuGet sources
+  (`flatpak-dotnet-generator.py` writes a `nuget-sources.json` from the
+  project's restore), and libneo built from source in the manifest (the Go
+  SDK extension plus vendored Go modules, and the vendored libopus with its
+  `config.h`).
+- **protoc.** `dotnet/scripts/protoc-args.sh` (the linux-arm64 Grpc.Tools
+  protoc crash on response files) works inside flatpak-builder too: the
+  project wires it in by OS and architecture, and the SDK has bash.
+
+### AppImage
+
+**Base: Debian 13 (trixie), not Ubuntu 24.04.** The app uses
+`Adw.ToggleGroup`, which is libadwaita **1.7**; it also uses
+`AdwOverlaySplitView` (1.4), `AdwDialog`, `AdwPreferencesDialog` (1.5),
+`AdwSwitchRow` (1.4), `AdwBanner` (1.3). Ubuntu 24.04 has libadwaita 1.5 and
+GTK 4.14, so it cannot run the app with its own libraries, and bundling a
+newer libadwaita from source there would also mean a newer GTK (libadwaita
+1.7 needs GTK ≥ 4.17), and with it newer pango, glib and the rest. Debian
+13 ships libadwaita 1.7 and GTK 4.18, the versions of GNOME 48 that the
+app is built and tested against. The price is the glibc floor: **glibc
+2.41** (Debian 13+, Ubuntu 25.04+, Fedora 42+). Older systems use the
+Flatpak.
+
+How it is built (`appimage/build.sh`):
+
+1. `dotnet publish -r linux-<rid> --self-contained` with the VM's .NET SDK
+   (a cross-RID publish: the x86_64 one needs no emulated dotnet), plus
+   `libneo.so` and `libopus.so`;
+2. a podman container of the target arch (`docker.io/library/debian:trixie`;
+   x86_64 under qemu-user) runs `container.sh`: it installs GTK 4,
+   libadwaita, libpulse and `libwebrtc-audio-processing-dev`, builds
+   `libneo_apm.so` against them into `usr/lib`, puts the publish in
+   `opt/mumble-neo` (outside `usr/`, so linuxdeploy leaves the .NET and Go
+   libraries alone), adds the Adwaita icon theme, and runs **linuxdeploy**
+   with **linuxdeploy-plugin-gtk** (`DEPLOY_GTK_VERSION=4`, both from their
+   `continuous` releases, cached in `linux/packaging/build/appimage/tools/`,
+   their sha256 printed). The libraries the app opens by name (Gir.Core's
+   GTK, libadwaita, graphene, cairo-gobject, pangocairo, harfbuzz-gobject;
+   libpulse; libneo_apm) are passed as `--library`, so they and their
+   dependencies are bundled; linuxdeploy's excludelist leaves out glibc,
+   the GL/EGL drivers and a few core X11 and Wayland libraries, which come
+   from the host. Debian's libadwaita links libappstream, which brings
+   curl, gnutls, krb5 and ldap along: a good part of the size;
+3. linuxdeploy wraps a custom AppRun in its own (which sources the hooks
+   first), so the script puts ours back in place, copies the icon to the
+   top level for `.DirIcon`, makes everything world-readable, and runs
+   **appimagetool** (also `continuous`; it downloads the type2 runtime).
+
+**`AppRun`** sources linuxdeploy's hooks itself (schemas, pixbuf loaders,
+`GTK_PATH`, `XDG_DATA_DIRS`), then undoes two of the GTK plugin's choices:
+`GDK_BACKEND=x11` (GTK 4 runs natively on Wayland; a value the user set
+wins) and `GTK_THEME=Adwaita:<variant>` (it overrides libadwaita's own
+stylesheet and breaks dark mode). It puts the bundled `usr/lib` first on
+`LD_LIBRARY_PATH`, because Gir.Core and the P/Invokes `dlopen` by soname,
+and execs `opt/mumble-neo/MumbleNeo`.
+
+Run it with `chmod +x MumbleNeo-*.AppImage && ./MumbleNeo-*.AppImage`
+(the type2 runtime needs `fusermount`; without FUSE,
+`--appimage-extract-and-run`). ICU comes from the host (.NET probes the
+installed version).
+
+**X11.** Forced onto X11 (`GDK_BACKEND=x11`, as linuxdeploy's hook would
+have it), the app in the VM's Xwayland stays at "Looking up the server…"
+on `NEO_FAKE=default` (FakeEngine's next phase, 120 ms later, never
+comes). On
+Wayland the same AppImage joins at once. That is an app issue under X11,
+not a packaging one, and it is why AppRun keeps GTK's own backend choice.
+
+### x86_64
+
+`make linux-dist` builds both x86_64 packages in the arm64 VM, through
+`qemu-user-static`'s binfmt handler (registered with the `F` flag, so it
+works in containers and in flatpak-builder's sandbox): `flatpak.sh x86_64`
+installs the x86_64 GNOME 48 runtime, SDK and dotnet9 extension for neo the
+first time (about 1.5 GB), and the AppImage's container runs as `amd64`.
+They are built, not run, like the Windows x64 build.
+
+**No emulated dotnet.** The x86_64 .NET SDK under qemu-user fails
+(`MSB4184: The expression "[MSBuild]::GetTargetFrameworkVersion(net6.0)"
+cannot be evaluated`). So the app is always published by the VM's native
+arm64 dotnet with `-r linux-x64` (a cross-RID publish, which .NET does
+without help): `appimage/build.sh` always works that way, and `flatpak.sh`
+does it for a cross build into `build/prebuilt-<arch>/`, a source the
+manifest copies into `/app/lib/mumble-neo` instead of running `dotnet
+publish` (the directory is empty for a native build, which publishes inside
+flatpak-builder as usual). Only C/C++ (libneo_apm), apt and linuxdeploy run
+emulated.
+
+### Sizes and disk
+
+| | aarch64 | x86_64 |
+|---|---|---|
+| Flatpak bundle (the app only; the runtime comes from Flathub) | 28 MB | 31 MB |
+| AppImage | 65 MB | 68 MB |
+
+Installed, the Flatpak's `/app/lib/mumble-neo` is about 105 MB (the
+self-contained .NET runtime, Gir.Core, libneo). In the VM the packaging
+state (`linux/packaging/build/`, both arches) takes about 1.5 GB, and neo's
+user Flatpak installation (the x86_64 runtime, SDK and dotnet extension
+for cross builds, plus the installed app) about 3.6 GB.
+
+**Checked in the VM** (screenshots in light and dark on `NEO_FAKE=default`):
+the aarch64 bundle installed with `flatpak install --user --bundle` and run
+with `flatpak run`; the aarch64 AppImage run directly. Inside the sandbox,
+`libneo_apm.so` loads by name from `/app/lib` (`neo_apm_abi` returns 1)
+with the runtime's webrtc-audio-processing; from the AppImage it loads the
+bundled one. (On FakeEngine there is no audio engine, so Settings ›
+Diagnostics shows none; the live engine's report under the packages comes
+with the package e2e runs.) `desktop-file-validate` and `appstreamcli
+validate` pass; `flatpak-builder-lint` is not installed in the VM.
+
+### What is unchecked
+
+- the x86_64 packages running anywhere;
+- other distributions than the VM's Fedora 42 (the AppImage on Debian,
+  Ubuntu 25.04+, Arch; the Flatpak on KDE); host themes and input methods
+  against the bundled GTK;
+- a Flathub build (offline sources, libneo from source), and signing
+  (bundles come from a local repo, AppImages are unsigned).

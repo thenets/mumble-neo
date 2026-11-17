@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Mumble Neo
+GenericName=Voice chat
+Comment=Low-latency group voice chat
+Keywords=voice;chat;mumble;
+Categories=Network;Chat;
+Icon=org.thenets.MumbleNeo
+Exec=mumble-neo
+Terminal=false
+StartupNotify=true
+StartupWMClass=org.thenets.MumbleNeo
