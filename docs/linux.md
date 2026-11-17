@@ -234,3 +234,52 @@ linux-test`) run in the VM against throwaway `module-null-sink`s. They cover:
 Away from a sound server they skip, unless `NEO_REQUIRE_PULSE=1` is set,
 which `make linux-test` does. Real hardware (an actual speaker and
 microphone, Bluetooth) is not covered: the VM has no audio device.
+
+## The app (Neo.Linux.App)
+
+`linux/src/Neo.Linux.App` is the GTK 4 + libadwaita shell, `MumbleNeo`,
+built in code with Gir.Core 0.8.1. It is a port of the Windows client's
+`windows/src/Neo.App`, on the same shared code: Neo.Shell's
+`AppServices`, `LaunchOptions`, `Menus`, `KeyRouter`, `KeyRecording`,
+`TranscriptLayout` and the rest. So the `NEO_FAKE`, `NEO_DIALOG`,
+`NEO_SETTINGS`, `NEO_APPEARANCE`, `NEO_SIZE` and `NEO_DEMO_*` variables work
+as they do on Windows.
+
+**Threading.** `Program` runs the `AdwApplication` with
+`RunWithSynchronizationContext`, which installs Gir.Core's GLib
+`SynchronizationContext` (it posts through `g_idle`). So `RealScheduler`,
+`AppServices.After`, the live engine's events, `TestModeIO` and the views'
+coalesced refresh (`View.Mark`) all post to the main loop unchanged.
+
+**The platform seam.** `LinuxPlatform.Services()` hands `AppServices` its
+`PlatformServices`, and `LinuxPlatform.Desktop()` hands the windows their
+`DesktopServices` (global keys, cues, badge). Phase 1 passes
+`PlatformServices.None` and no desktop services. Avatars still show,
+because GTK decodes the blob bytes itself (`Gdk.Texture`), but the avatar
+editor needs an `IImageCodec` to open a picture.
+
+| Windows | Linux |
+|---|---|
+| `MainWindow`, `Workspace` | `AdwApplicationWindow` + `AdwToolbarView`. Two `AdwOverlaySplitView`s (channel tree, member panel) fold into overlays below 900 and 640 px |
+| `TitleBar` | `AdwHeaderBar`: Server and Whisper `GtkMenuButton`s, Members, Settings, and a sidebar button |
+| `MenuBuilder` flyouts | `MenuPopover`: a `GtkPopover` of flat buttons. `GtkPopoverMenu` cannot show a hint on the right or a danger colour. Context menus hang off the list, pointed at the click, so a refresh does not close them |
+| `ChannelSidebar` (TreeView) | A `GtkListBox` of indented rows, rebuilt on each refresh. A channel's arrow collapses it |
+| `Transcript` (ItemsRepeater) | A `GtkListView` over a `GtkStringList` of item indices, with Markdown and mentions as Pango markup (`PangoMarkup`) |
+| `Composer` | A `GtkTextView` with a placeholder overlay and an @-completion popover |
+| `VoiceDock` | `AdwSplitButton`s with device menus, plus a Cairo level meter |
+| `DialogPresenter` | `AdwDialog`s in a `DialogFrame` (header, scrolling body, button row), one at a time |
+| `SettingsWindow` | `AdwPreferencesDialog` with the ten pages, and `KeyRecorder` |
+| `LineChart` | A `GtkDrawingArea` drawn with Cairo (`ChartScale` holds the arithmetic) |
+| `Theme` | `AdwStyleManager.ColorScheme` (`Themes.Scheme`). A Settings change re-themes at once |
+| `WindowKeys` | A capture-phase `GtkEventControllerKey` on the window. `GdkKeys` maps the hardware keycode (evdev + 8) to `KeyboardEvent.code` names. It stands down while an `AdwDialog` is up |
+
+**libadwaita version.** The VM has libadwaita 1.7, and Gir.Core binds 1.9
+lazily. No Adw API newer than 1.7 is used.
+
+**Tests.** `linux/tests/Neo.Linux.App.Tests` holds the pure logic and runs
+on any host: key mapping, Pango markup, identicons, the theme, chart
+scaling, the Settings wording.
+
+**Screenshots** of each scenario, in light and dark, come from running the
+app in the VM session (`run-session.sh` with `NEO_FAKE=<scenario>
+NEO_APPEARANCE=light|dark`) and `shot.sh`.
