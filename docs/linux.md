@@ -315,8 +315,8 @@ mode is ephemeral and runs on Neo.Audio's virtual device, not PulseAudio.
 
 | Word | On Linux |
 |---|---|
-| `shot <path>` | The main window drawn by GTK itself (`WindowShot`): a `GtkWidgetPaintable` of the window rendered by its own GSK renderer (`RenderTexture`) and saved as PNG. No compositor API, so it works under Wayland without a portal. AdwDialogs are inside the window, so they are in the shot |
-| `shot-screen`, `menushot <path>` | The same with the open popovers laid over, each at its `GdkPopup` position (popovers are surfaces of their own); the line says `layers=<n>` |
+| `shot <path>` | The main window drawn by GTK itself (`WindowShot`): a `GtkWidgetPaintable` of the window rendered by its own GSK renderer (`RenderTexture`) and saved as PNG. No compositor API, so it works under Wayland without a portal. AdwDialogs are inside the window, so they are in the shot. Open popovers (menus) are surfaces of their own: each is laid over at its `GdkPopup` position, drawn from its children (a popover's own paintable comes out empty). Right after the window's content is rebuilt it retries for a few frames |
+| `shot-screen`, `menushot <path>` | The same, the line saying `layers=<n>` (popovers drawn) |
 | `menu user\|channel <name>`, `menu off` | The channel tree's context menu, opened as a right click would (`ChannelSidebar.OpenMenu`); items as drawn |
 | `press <label>` | The button reading `<label>`, in the open dialog first, then open popovers, then the window (`Gtk.Widget.Activate`) |
 | `dock-menu`, `whisper-menu`, `open-settings`, `close-settings`, `window close\|show\|hide` | As on Windows |
