@@ -1375,79 +1375,147 @@ screen shares' transcoders.
 
 ### Client behaviour
 
-The wire carries no quality mode; this is what the web client is expected
-to do (guidance: the exact numbers are the client's to tune).
+The wire carries no quality mode; this is what the web client does
+(`web/src/video/cameraPlan.ts`, `cameraRate.ts`, `cameraWatch.ts`,
+`web/src/engine/camera.ts`). Other clients may tune the numbers.
 
-**Sending.** Capture at most `max_width` × `max_height` (either
-orientation) and `max_fps`; by default 1280×720 at 30 fps. Encode VP9
-profile 0 with WebCodecs, `scalabilityMode` `"L1T3"`: temporal layers are
-what lets the server lower a slow viewer's frame rate without anything
-re-encoded. (Chromium's temporal-layer encoders overshoot on screen
-content, which is why screen shares send one; check the overshoot on camera
-content and fall back to `"L1T2"`, then one temporal layer, if a layer
-cannot keep to its bitrate.) Send two layers: the full size and a quarter
-of it (1280×720 + 640×360; 640×360 + 320×180 for a small capture or a weak
-uplink or CPU), about three quarters of the budget to the top layer (e.g.
-1.4 Mbit/s + 450 kbit/s within 2 Mbit/s). Keyframes every ~4 s on the top
-layer and ~2 s on the small one, and soon after a `KeyframeRequest` for the
-layer. Keep a copy of the camera's bucket and never exceed `max_bitrate`,
-as a screen share does.
+**Capability.** The web client sends `"camera-v1"` when the browser can
+decode VP9 off the main thread (`VideoDecoder` and `OffscreenCanvas`):
+such a client can always watch; sending also needs `getUserMedia` and a VP9
+`VideoEncoder`, or the camera button says why it is unavailable.
 
-**Dynamic frame rate and compression, driven by the uplink.** Under uplink
-congestion (backed-up streams, the bucket copy refusing frames) lower, in
-order: the top layer's bitrate; its frame rate down to 15 fps (skip frames,
-top temporal layer first); then pause the top layer (end its stream with
-FIN: the server moves its viewers to the small layer within 300 ms); then
-the small layer's bitrate and frame rate. When the capture conditions
-change for good (a much lower sustainable rate or size), send a new
-`CameraStart` with the new size, layers and declared frame rate: it is
-cheap (viewers keep watching) and keeps the server's frame rate arithmetic
-(caps, the 15 fps floor) true, since that uses the declared `framerate`.
-Recover in the reverse order, probing upward slowly.
+**Temporal layers: L1T3.** Measured in headless Chromium 153 (WebCodecs VP9,
+`latencyMode` realtime, `bitrateMode` variable, `contentHint` motion) on
+camera-like content (a synthetic talking head with sensor noise, and
+Chromium's fake camera), 20 s per run at 720p (1.2 and 0.6 Mbit/s targets)
+and 360p (450 and 200 kbit/s): L1T3 kept to 0.97–1.01× of its target in
+every run, where one temporal layer ran 7–14% over on noisy content and
+L1T2 1.18–1.20× over at 360p 200 kbit/s. On the noisy sources temporal
+layer 0 carried 50–52% of the bitrate and layers 0–1 69–74%, close to the
+50% / 70% the viewer caps assume (on content too easy for the target the
+base layer carries less, 33–35%, which errs on the safe side). So cameras
+declare `temporal_layers` 3 where `isConfigSupported` accepts `"L1T3"`, else
+1; screen shares stay at 1 (section 9: their content is what overshoots).
 
-**Send quality presets** (sender caps; the user forces a lower quality,
-the default is automatic): the preset is the ceiling of the encoder
-configuration, and the dynamic adaptation above still applies below it.
+**Sending: a ladder of operating points.** Each point is a size (by its
+short side, in the capture's shape and orientation, never upscaled, within
+`max_width` × `max_height` either way) and a frame rate, with a budget for
+the whole camera; above 180p it sends two layers, its size and half of it,
+the top layer getting 3/4 of the budget:
 
-| Preset | Capture and layers |
-| --- | --- |
-| automatic | 1280×720 at 30 fps (capped by the server's limits), two layers, the whole `max_bitrate` |
-| high | as automatic |
-| mid | 960×540 (or 640×360) at 30 fps, two layers, ~1 Mbit/s |
-| low | 640×360 at 15–30 fps, two layers (640×360 + 320×180), ~500 kbit/s |
-| very low | 320×180 at 15 fps, one layer, ~150 kbit/s |
+| Step | Size | fps | Budget | Layers (720p capture) |
+| --- | --- | --- | --- | --- |
+| 0 | 720p | 30 | 2.0 Mbit/s | 1280×720 1.5M + 640×360 500k |
+| 1 | 720p | 24 | 1.6 Mbit/s | 1280×720 1.2M + 640×360 400k |
+| 2 | 540p | 30 | 1.2 Mbit/s | 960×540 900k + 480×270 300k |
+| 3 | 540p | 24 | 1.0 Mbit/s | 960×540 750k + 480×270 250k |
+| 4 | 360p | 30 | 700 kbit/s | 640×360 525k + 320×180 175k |
+| 5 | 360p | 24 | 560 kbit/s | 640×360 420k + 320×180 140k |
+| 6 | 360p | 20 | 450 kbit/s | 640×360 338k + 320×180 112k |
+| 7 | 360p | 15 | 350 kbit/s | 640×360 263k + 320×180 87k |
+| 8 | 180p | 15 | 150 kbit/s | 320×180 150k (one layer) |
 
-**Viewer quality presets** map to `CameraViewCap` per subscription:
+The order is "balanced" for faces: the frame rate stays at 24 fps or more
+until the picture is down to 360p (below ~15 fps a talking head reads as a
+slide show and loses lip sync, while a smaller picture in a grid tile is
+hardly seen), and 15 fps is reached only at 360p. Budgets are capped by the
+preset and `max_bitrate`; steps a small capture cannot fill (a 640×480
+webcam has no 720p) are left out. Every encoder aims at 85% of its
+declared layer bitrates, and keeps the screen share's bucket copy,
+overshoot correction, keyframe waiting and banking, and top-layer pause
+(section 9). Keyframes come every 4 s on the top layer and every 2 s on the
+small one, and on `KeyframeRequest` (at most 1/s per layer). Frames are taken
+on a frame clock at the step's rate, stamped on its grid.
+
+**Dynamic adaptation.** Once a second the controller looks at the same
+signals as a screen share's (frames dropped for the stream budget, bytes
+backed up in the streams and their growth, the Pong's RTT and datagram
+loss). Congested: the top layer's bitrate goes down 30% (50% when severe)
+to a floor (55% of its ceiling, 30% at the last step); a second more at the
+floor and the controller takes the next step. A step of the same size (30 ->
+24 fps) is taken in place: the frame clock slows, nothing restarts, and
+once it has held 5 s a new `CameraStart` declares the new frame rate; a step
+to another size is a new `CameraStart` at once (viewers keep watching). At
+the last step it pauses the top layer, then lowers the small layer. A
+second or more of video backed up for two seconds running pauses the top
+layer at once (the server moves its viewers to the small layer). Recovery,
+on three clean seconds: the small layer's bitrate, a paused top layer after
+its probe wait (8 s, doubling to 60 s when it has to pause again within
+10 s), the top layer's bitrate back to its ceiling, then the step above once
+the link has been clean for the up wait (8 s). Hysteresis: a step up that
+comes down again within 10 s doubles the up wait (16, 32, 60 s at most); one
+that holds 10 s brings it back to 8 s. A `0x14` reset of its own stream cuts
+both layers at once (60% / 80%).
+
+**Send quality presets** ("Camera quality", the most you send; changeable
+while live, which starts the camera again at the top of the new ladder):
+
+| Preset | Top of the ladder | Budget cap | Capture asked for |
+| --- | --- | --- | --- |
+| Auto (default) | 720p 30 fps (step 0) | 2 Mbit/s | 1280×720 at 30 fps |
+| High | as Auto | 2 Mbit/s | as Auto |
+| Mid | 540p 30 fps (step 2) | 1 Mbit/s | 960×540 at 30 fps |
+| Low | 360p 30 fps (step 4) | 500 kbit/s | 640×360 at 30 fps |
+| Very low | 180p 15 fps (step 8), one layer | 150 kbit/s | 640×360 at 15 fps |
+
+Auto and High send the same; they differ as viewer presets. The adaptation
+runs below every cap.
+
+**Viewer quality presets** ("Incoming video quality") map to the
+`CameraViewCap` of every subscription; changing it re-sends the watch
+entries with the new caps:
 
 | Preset | `max_short_side` | `max_fps` | `max_bitrate` |
 | --- | --- | --- | --- |
-| automatic | the tile's displayed height × `devicePixelRatio` (0 when large) | 0 | 0 |
-| high | 0 | 0 | 0 |
-| mid | 540 | 30 | 1 200 000 |
-| low | 360 | 15 | 500 000 |
-| very low | 180 | 8 | 150 000 |
+| Auto (default) | from the tile (below) | 0 | 0 |
+| High | 0 | 0 | 0 |
+| Mid | 540 | 30 | 1 200 000 |
+| Low | 360 | 15 | 500 000 |
+| Very low | 180 | 8 | 150 000 |
 
-Since the server takes the largest layer within the cap, "mid" on a camera
-of 1280×720 + 640×360 gets 640×360, and "very low" on the same camera gets
-640×360 at 7.5 fps when there is no transcoded layer (or the transcoded
-320×180 at 10 fps when there is; `max_fps` 8 then still allows it, as the
-lowest temporal layer is always allowed). Automatic should never pull a
-720p layer into a small tile: setting `max_short_side` from the tile is
-what keeps a 16-camera grid within a viewer's link.
+Auto takes the short side the camera is drawn at in its tile (the tile's
+size in CSS pixels, the camera's shape fitted into it, times
+`devicePixelRatio`) and rounds it up to the next of 180, 360, 540, 720 (10%
+over a step still counts as that step), or 0 above 720 (no limit). The
+steps are the layer sizes cameras send, so a tile gets the smallest layer
+that is not upscaled much: a 200 px tile asks for 360 (the 640×360 layer),
+not for the transcoded 180p at 10 fps; an enlarged tile asks for more. A
+tile that has not reported its size yet asks for 360. Since the steps are
+coarse, a resize sends a new cap only when it crosses one.
 
-**Watching.** On joining a channel (and when cameras start), subscribe to
-every live camera there with one `CameraWatch` (at most 64 entries); on a
-`CODE_NOT_FOUND` for one entry (a camera that just ended), send the batch
-again without it. Unsubscribe from cameras whose tiles are not shown.
-Batch cap changes into one message and debounce tile resizes (≥ 0.5 s) to
-stay well under the rate limit. Read `0x15` streams exactly like `0x14`
-(the same parser, one decoder per `share_id`); the server may thin a
-camera's temporal layers at any time, so frames can arrive at a half or a
-quarter of the declared rate; present them on their timestamps with the
-playout delay of section 9.
+**Watching.** The cameras of your channel show by themselves in a grid
+above the chat (a setting turns that off; then a click on a user's camera
+badge shows that one). The UI hands the engine the whole wanted set (camera
+user -> cap): the cameras the grid shows whose tile is in view, none while
+the page has been hidden for 10 s; it is debounced 250 ms and sent only when
+it changed. The engine's planner diffs it against what the server has
+applied and sends one `CameraWatch` at a time, at most every 250 ms (well
+under 5/s), unsubscribes first, at most 64 entries per message; a viewer
+entry (decoder) exists before its subscription goes out, so no stream is
+missed. On a failure nothing is applied: the camera named in
+`Result.session` (`CODE_NOT_FOUND`, or `CODE_INVALID_ARGUMENT` for one not in
+your channel) is set aside and the batch goes again without it; it is tried
+again when its camera changes (a new share id), when it stops being wanted,
+or after you change channel. Rate limited: the same batch 1 s later.
+`0x15` streams are read exactly like `0x14` (the same parser and validator,
+a viewer manager of their own, one decoder per camera user, up to 25 at a
+time, sizes checked against the limits in either orientation), drawn with
+`VideoDecoder` into each tile's `OffscreenCanvas` (never a `<video>` for
+remote data); the declared 30 fps cameras are paced by the playout of
+section 9, which also presents a camera the server thinned to 15 or 7.5 fps
+smoothly on its timestamps. A decoder error waits for the next keyframe.
+Your own camera is shown from the local capture (mirrored), never
+round-tripped.
 
-**Admin UI.** The Camera permission bit (`0x2000`) belongs in the ACL
-editor's list of bits and the default mask is now `0x3F0E`; the settings
-dialog gets `camera_enabled`; the status window gets `cameras`,
-`camera_relay`, the overview's camera counts and the `camera-video`
-traffic kind.
+**Ending.** The camera stops, and the device is released (camera light off),
+on the button, the track ending (unplugged, revoked), the server ending it
+(`UserState.camera` share id 0 for yourself: a move, an admin mute, losing
+Camera, `camera_enabled` off), a refused restart, disconnecting for good,
+and page hide/unload. A short reconnect keeps the capture and starts the
+camera again on the new session, as a screen share does.
+
+**Admin UI.** The ACL editor lists the Camera bit (`0x2000`; the default
+mask is `0x3F0E`); the server settings dialog has `camera_enabled`; the
+status window's Video tab lists cameras and the camera relay counters, the
+overview their counts and transcoders, the sessions table camera rates, and
+the traffic kinds `camera-video`.

@@ -60,6 +60,13 @@ The wire contract is [docs/protocol.md](docs/protocol.md), with the schema in
   (through the page's JavaScript API).
 - Text chat to a channel, a channel tree or a person, with a Markdown subset
   and attachments.
+- Video: screen sharing (with its audio) and camera video, both at once if
+  you like, VP9 in WebCodecs over the same QUIC connection. Each sender
+  adapts its bitrate, frame rate and size to its uplink and sends two layers;
+  the server picks a layer and frame rate per viewer. Cameras of your channel
+  show in a grid above the chat, each received at the size its tile needs;
+  a quality preset caps what you send and what you receive
+  ([protocol](docs/protocol.md#12-camera-video)).
 - Mute, deafen and suppress (self and by an admin); kick and ban (by
   identity or address, with expiry); registration, registered-only servers,
   server password.
@@ -265,6 +272,8 @@ signing and releasing.
 | `make e2e-cert` | WebTransport trusts only the certificate hashes from `/api/v1/info` |
 | `make e2e-speaker` | records a real audio output (PulseAudio in Docker) and proves what the speakers played |
 | `make e2e-screenshare-net` | a 2560x1440 share watched through `netimpair` bottlenecks: fixed links per viewer (fps, freezes, resolution), then a viewer whose downlink changes mid-share (20M, 2M, 600k, 20M) and a sharer whose uplink drops and recovers, with a per-second timeline of layer, fps and bitrate (phases and thresholds: the suite's header) |
+| `make e2e-camera` | camera video between real browsers on Chromium's fake camera: the Camera button, decoded tiles, camera and screen share live at once, sender and viewer quality presets, a client without `camera-v1`, a grid of several cameras, the camera ending on a channel move |
+| `make camera-ui` | the camera UI against the fake engine: the button and its refusals, the grid, enlarging, badges, Settings > Video, the phone layout |
 | `make test-join` | the join form: usable, refusals under the right field, usable again; joining again by itself on reload (Cancel, Disconnect, a password server, a phone) |
 | `make test-settings` | settings sections, persistence and the responsive tiers |
 | `make test-status` | the connection line under your name tells the truth |
