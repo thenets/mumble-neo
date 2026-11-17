@@ -136,7 +136,8 @@ function CameraMenu() {
     <Menu
       label="Camera"
       placement="up"
-      className="conv-devmenu v-menu--scroll"
+      align="end"
+      className="conv-devmenu cam-menu v-menu--scroll"
       anchorClassName="conv-split__anchor"
       items={items}
       trigger={(p) => (

@@ -1077,8 +1077,10 @@ export class FakeEngine implements Engine {
     this.resumeCamera = false
     this.endPreview()
     if (this.localCam.phase === 'idle') return
+    // Idle first, as the real engine (which drops its capture before the
+    // server's echo): else the echo reads as the server ending your camera.
+    this.setLocalCamera({ phase: 'idle' })
     if (this.current.phase === 'connected') this.apply({ type: 'cameraStop' })
-    if ((this.localCam as LocalCameraState).phase !== 'idle') this.setLocalCamera({ phase: 'idle' })
   }
 
   async setCameraQuality(q: CameraQuality): Promise<{ ok: true } | { ok: false; error: string }> {
@@ -1198,8 +1200,8 @@ export class FakeEngine implements Engine {
   unplugCamera(): void {
     if (this.localCam.phase === 'idle') return
     this.endPreview()
-    if (this.current.phase === 'connected') this.apply({ type: 'cameraStop' })
     this.setLocalCamera({ phase: 'idle', error: 'The camera was disconnected.' })
+    if (this.current.phase === 'connected') this.apply({ type: 'cameraStop' })
   }
 
   /** The attachments uploaded and the text messages you sent (the Playwright checks). */

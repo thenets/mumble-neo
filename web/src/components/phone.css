@@ -864,7 +864,8 @@
 
 .phone .cam-grid.is-focus {
   --cam-h: 60px;
-  max-height: 55%;
+  /* Room for the enlarged tile and the strip under it, unclipped. */
+  max-height: 60%;
 }
 
 .phone .cam-tile.is-focused {
