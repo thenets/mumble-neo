@@ -118,6 +118,16 @@ modules:
         path: ../../desktop/build/icon.png
       - type: file
         path: build/meta/version
+      # A cross build's publish, made outside by flatpak.sh with the host's
+      # dotnet (the emulated x86_64 one fails under qemu-user); empty otherwise.
+      - type: dir
+        path: build/prebuilt-aarch64
+        dest: prebuilt
+        only-arches: [aarch64]
+      - type: dir
+        path: build/prebuilt-x86_64
+        dest: prebuilt
+        only-arches: [x86_64]
     build-commands:
       - |
         set -e
@@ -129,9 +139,13 @@ modules:
         for f in libneo.so libopus.so; do
           [ -f dotnet/native/$rid/$f ] || { echo "dotnet/native/$rid/$f missing: run dotnet/scripts/native.sh $rid on the host"; exit 1; }
         done
-        dotnet publish linux/src/Neo.Linux.App/Neo.Linux.App.csproj -c Release -r "$rid" --self-contained \
-          -p:DebugType=None -p:Version="$(sed 's/^v//; s/[^0-9.].*//; s/^$/0.0.0/' version)" \
-          -nodeReuse:false -o /app/lib/mumble-neo
+        if [ -x prebuilt/MumbleNeo ]; then
+          mkdir -p /app/lib && cp -a prebuilt /app/lib/mumble-neo
+        else
+          dotnet publish linux/src/Neo.Linux.App/Neo.Linux.App.csproj -c Release -r "$rid" --self-contained \
+            -p:DebugType=None -p:Version="$(sed 's/^v//; s/[^0-9.].*//; s/^$/0.0.0/' version)" \
+            -nodeReuse:false -o /app/lib/mumble-neo
+        fi
         install -m 0755 dotnet/native/$rid/libneo.so dotnet/native/$rid/libopus.so /app/lib/mumble-neo/
       - |
         mkdir -p /app/bin

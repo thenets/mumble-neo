@@ -8,7 +8,11 @@
 #
 # x86_64 on an aarch64 machine builds under qemu-user (binfmt), against the
 # x86_64 runtime, SDK and dotnet9 extension, which it installs (--user) when
-# they are missing. Built, not run.
+# they are missing. Built, not run. The emulated dotnet fails there (MSBuild
+# throws evaluating GetTargetFrameworkVersion under qemu), so for a cross
+# build the app is published here first, with this machine's dotnet
+# (-r linux-x64), into build/prebuilt-<arch>/, which the manifest copies in
+# instead of running dotnet publish.
 #
 # State (gitignored) lives in linux/packaging/build/: flatpak-builder's cache
 # and build dirs per arch, and the local OSTree repo the bundle comes from.
@@ -31,6 +35,7 @@ for f in libneo.so libopus.so; do
 	[ -f "$root/dotnet/native/$rid/$f" ] || { echo "flatpak.sh: dotnet/native/$rid/$f missing (dotnet/scripts/native.sh $rid on the host)" >&2; exit 1; }
 done
 
+. "$root/scripts/lib/safe-rm.sh"
 build="$here/build"
 mkdir -p "$build/meta" "$root/linux/dist"
 version="${VERSION:-}"
@@ -47,6 +52,18 @@ if [ "$arch" != "$(uname -m)" ]; then
 		flatpak info --arch="$arch" "$ref" >/dev/null 2>&1 ||
 			flatpak install --user --noninteractive --arch="$arch" flathub "$ref"
 	done
+fi
+
+# The cross build's publish (see above); an empty directory otherwise.
+prebuilt="$build/prebuilt-$arch"
+safe_rm_dir "$prebuilt" "$build"
+mkdir -p "$prebuilt"
+if [ "$arch" != "$(uname -m)" ]; then
+	DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 MSBUILDDISABLENODEREUSE=1 DOTNET_CLI_USE_MSBUILD_SERVER=0 \
+		dotnet publish "$root/linux/src/Neo.Linux.App/Neo.Linux.App.csproj" -c Release -r "$rid" --self-contained \
+		-p:DebugType=None -p:Version="$(printf '%s' "$version" | sed 's/[^0-9.].*//; s/^$/0.0.0/')" \
+		-nodeReuse:false -clp:ErrorsOnly -v:q -o "$prebuilt"
+	rm -f "$prebuilt/libneo_apm.so" # the manifest's own is in /app/lib
 fi
 
 cd "$here"
