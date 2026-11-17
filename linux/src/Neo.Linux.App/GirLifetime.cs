@@ -12,25 +12,44 @@
 // g_closure_invalidate, whose notifier looks its handler up and asserts it is
 // still there. When the main thread removed it in between, GLib aborts. The
 // threads overlap more under load: the full gate hit it, solo runs did not.
-// linux/tools/NeoClosureRace reproduces it in seconds.
+// linux/tools/NeoClosureRace reproduces it in under a minute.
 //
-// Release disposes the wrappers of a widget that is being dropped, of every
-// widget under it and of their event controllers, on the main thread. The
-// last unref then runs at once, here (g_main_context_invoke calls straight
-// through on the thread that owns the context): GTK destroys the handlers
-// and their invalidate notifiers now, and when the GC later releases the
-// closures, g_closure_invalidate has nothing left to race with.
+// Release disconnects, on the main thread, every handler Gir.Core connected
+// on a dropped widget, on every widget under it and on their event
+// controllers (g_signal_handlers_disconnect_matched on each closure the
+// wrapper holds). Disconnecting removes the closure's invalidate notifier,
+// so when the GC later releases the closures, g_closure_invalidate has no
+// handler to look up and nothing to race with; and nothing native can call
+// into a collected closure any more. The wrappers themselves are left to
+// the GC as usual (disposing them early let GTK, which may still hold the
+// widget for a moment, run a closure whose delegate was gone).
 //
-// Only for widgets nothing will use again: a disposed wrapper throws when
-// touched.
+// It reads Gir.Core's private ObjectHandle.closures; when a Gir.Core version
+// renames it, Release says so once and does nothing.
+
+using System.Reflection;
+using System.Runtime.InteropServices;
 
 namespace Neo.Linux.App;
 
 public static class GirLifetime
 {
-    /// <summary>Dispose the wrappers of a dropped widget, its subtree and their controllers (on the main thread).</summary>
+    private const int SignalMatchClosure = 1 << 2; // G_SIGNAL_MATCH_CLOSURE
+
+    private static readonly FieldInfo? ClosuresField =
+        typeof(GObject.Internal.ObjectHandle).GetField("closures", BindingFlags.NonPublic | BindingFlags.Instance);
+
+    private static bool _warned;
+
+    /// <summary>Disconnect the handlers Gir.Core connected on a dropped widget, its subtree and their controllers (on the main thread).</summary>
     public static void Release(Gtk.Widget root)
     {
+        if (ClosuresField is null)
+        {
+            if (!_warned) Console.Error.WriteLine("mumble-neo: GirLifetime: Gir.Core's ObjectHandle has no closures field; dropped widgets keep their handlers");
+            _warned = true;
+            return;
+        }
         var all = new List<GObject.Object>();
         try
         {
@@ -40,16 +59,7 @@ public static class GirLifetime
         {
             Console.Error.WriteLine($"mumble-neo: releasing widgets: {e.Message}");
         }
-        foreach (var o in all)
-        {
-            try
-            {
-                o.Dispose();
-            }
-            catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException)
-            {
-            }
-        }
+        foreach (var o in all) Disconnect(o);
     }
 
     /// <summary>Remove every child of a box and release them.</summary>
@@ -72,6 +82,23 @@ public static class GirLifetime
         }
     }
 
+    private static void Disconnect(GObject.Object o)
+    {
+        try
+        {
+            var handle = o.Handle;
+            if (handle.IsInvalid || handle.IsClosed || ClosuresField!.GetValue(handle) is not Dictionary<Delegate, GObject.Closure> closures) return;
+            var instance = handle.DangerousGetHandle();
+            foreach (var c in closures.Values)
+            {
+                g_signal_handlers_disconnect_matched(instance, SignalMatchClosure, 0, 0, c.Handle.DangerousGetHandle(), 0, 0);
+            }
+        }
+        catch (Exception e) when (e is ObjectDisposedException or InvalidOperationException)
+        {
+        }
+    }
+
     private static void Collect(Gtk.Widget w, List<GObject.Object> all)
     {
         all.Add(w);
@@ -81,7 +108,9 @@ public static class GirLifetime
         {
             if (controllers.GetObject(i) is { } c) all.Add(c);
         }
-        if (controllers is GObject.Object model) all.Add(model);
         for (var c = w.GetFirstChild(); c is not null; c = c.GetNextSibling()) Collect(c, all);
     }
+
+    [DllImport("libgobject-2.0.so.0")]
+    private static extern uint g_signal_handlers_disconnect_matched(nint instance, int mask, uint signalId, uint detail, nint closure, nint func, nint data);
 }
