@@ -17,6 +17,8 @@ export interface MicrophoneOptions {
 export interface AudioDevices {
   inputs: MediaDeviceInfo[]
   outputs: MediaDeviceInfo[]
+  /** Video inputs (the camera picker). */
+  cameras: MediaDeviceInfo[]
 }
 
 /** The capture constraints a voice app wants. */
@@ -99,11 +101,12 @@ export function closeMicrophone(stream: MediaStream | null): void {
  * (Firefox without setSinkId, Safari).
  */
 export async function listDevices(): Promise<AudioDevices> {
-  if (!navigator.mediaDevices?.enumerateDevices) return { inputs: [], outputs: [] }
+  if (!navigator.mediaDevices?.enumerateDevices) return { inputs: [], outputs: [], cameras: [] }
   const all = await navigator.mediaDevices.enumerateDevices()
   return {
     inputs: all.filter((d) => d.kind === 'audioinput'),
     outputs: all.filter((d) => d.kind === 'audiooutput'),
+    cameras: all.filter((d) => d.kind === 'videoinput'),
   }
 }
 
@@ -129,12 +132,13 @@ export interface DeviceChoice {
  */
 export function deviceChoices(
   devices: readonly Pick<MediaDeviceInfo, 'deviceId' | 'kind' | 'label'>[],
-  kind: 'audioinput' | 'audiooutput',
+  kind: 'audioinput' | 'audiooutput' | 'videoinput',
 ): DeviceChoice[] {
   const own = devices.filter((d) => d.kind === kind && d.deviceId !== 'default' && d.deviceId !== '')
+  const noun = kind === 'audioinput' ? 'Microphone' : kind === 'videoinput' ? 'Camera' : 'Output'
   return [
     { value: '', label: 'Default' },
-    ...own.map((d, i) => ({ value: d.deviceId, label: d.label || `${kind === 'audioinput' ? 'Microphone' : 'Output'} ${i + 1}` })),
+    ...own.map((d, i) => ({ value: d.deviceId, label: d.label || `${noun} ${i + 1}` })),
   ]
 }
 

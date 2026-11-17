@@ -839,3 +839,34 @@
 :root[data-reduce-motion] :is(.phone-composer__attach, .phone-composer__input) {
   transition: none !important;
 }
+
+/* Cameras on a phone: a shorter grid under the voice strip. */
+.phone .cam-grid {
+  --cam-h: 180px;
+  max-height: 42%;
+  padding: 6px;
+  gap: 6px;
+}
+
+.phone .cam-grid--n2 {
+  --cam-h: 96px;
+}
+
+.phone .cam-grid--n3,
+.phone .cam-grid--n4,
+.phone .cam-grid--n5,
+.phone .cam-grid--n6,
+.phone .cam-grid--n7,
+.phone .cam-grid--n8,
+.phone .cam-grid--n9 {
+  --cam-h: 72px;
+}
+
+.phone .cam-grid.is-focus {
+  --cam-h: 60px;
+  max-height: 55%;
+}
+
+.phone .cam-tile.is-focused {
+  height: min(32vh, 260px);
+}

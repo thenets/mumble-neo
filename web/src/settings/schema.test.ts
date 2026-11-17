@@ -38,7 +38,7 @@ const V2 = {
 
 describe('settings schema v10', () => {
   it('is version 12 and coerces garbage to defaults', () => {
-    expect(SCHEMA_VERSION).toBe(12)
+    expect(SCHEMA_VERSION).toBe(13)
     expect(coerce(null)).toEqual(DEFAULT_SETTINGS)
     expect(coerce('nope')).toEqual(DEFAULT_SETTINGS)
     expect(coerce([1, 2])).toEqual(DEFAULT_SETTINGS)
@@ -240,7 +240,7 @@ describe('settings migration v2 -> v4', () => {
   })
 
   it('discards unknown versions wholesale', () => {
-    expect(migrate(13, V2)).toEqual(DEFAULT_SETTINGS)
+    expect(migrate(14, V2)).toEqual(DEFAULT_SETTINGS)
     expect(migrate(undefined, V2)).toEqual(DEFAULT_SETTINGS)
   })
 })
@@ -398,5 +398,17 @@ describe('v11 -> v12: the global push-to-talk key', () => {
     expect(coerce({ globalPttKey: 'Control+Control+A' }).globalPttKey).toBe('')
     expect(coerce({ globalPttKey: '<script>' }).globalPttKey).toBe('')
     expect(coerce({ globalPttKey: 7 }).globalPttKey).toBe('')
+  })
+})
+
+describe('v12 -> v13: the camera settings', () => {
+  it('adds them with their defaults and keeps a valid choice', () => {
+    const v12 = { ...DEFAULT_SETTINGS } as Record<string, unknown>
+    for (const k of ['cameraDeviceId', 'cameraQuality', 'cameraViewQuality', 'cameraAutoShow']) delete v12[k]
+    const s = migrate(12, v12)
+    expect(s).toMatchObject({ cameraDeviceId: '', cameraQuality: 'auto', cameraViewQuality: 'auto', cameraAutoShow: true })
+    expect(coerce({ cameraQuality: 'low', cameraViewQuality: 'bogus', cameraAutoShow: false }).cameraQuality).toBe('low')
+    expect(coerce({ cameraViewQuality: 'bogus' }).cameraViewQuality).toBe('auto')
+    expect(coerce({ cameraAutoShow: false }).cameraAutoShow).toBe(false)
   })
 })

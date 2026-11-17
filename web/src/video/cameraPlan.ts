@@ -127,8 +127,8 @@ function smallLayer(width: number, height: number): { width: number; height: num
 /**
  * The send ladder for a capture of srcW x srcH under a preset and the
  * server's limits, best first: the points within the cap, each sized for the
- * capture (a point whose size and rate equal the one before it, a small
- * capture's, is left out), budgets capped by the preset and max_bitrate.
+ * capture (a point whose size and rate equal an earlier one's, as a small
+ * capture's do, is left out), budgets capped by the preset and max_bitrate.
  * Never empty: at worst the last point.
  */
 export function cameraLadder(srcW: number, srcH: number, preset: CameraQuality, cfg: Pick<CameraConfig, 'maxWidth' | 'maxHeight' | 'maxFps' | 'maxBitrate'>): CameraStep[] {
@@ -144,8 +144,7 @@ export function cameraLadder(srcW: number, srcH: number, preset: CameraQuality, 
     const dims = cameraDims(srcW, srcH, p.short, maxLong, maxShort)
     const fps = Math.max(1, Math.min(p.fps, serverFps))
     const budget = Math.max(50_000, Math.min(p.bitrate, cap.maxBitrate, serverRate))
-    const prev = out[out.length - 1]
-    if (prev && prev.width === dims.width && prev.height === dims.height && prev.fps === fps) continue
+    if (out.some((o) => o.width === dims.width && o.height === dims.height && o.fps === fps)) continue
     const small = smallLayer(dims.width, dims.height)
     const layers: LayerPlan[] = small
       ? [

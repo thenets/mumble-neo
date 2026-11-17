@@ -10,7 +10,7 @@
 import type { ChannelId } from '../contracts/domain'
 import { isAccelerator } from '../desktop/accelerator'
 
-export const SCHEMA_VERSION = 12
+export const SCHEMA_VERSION = 13
 
 export type MicMode = 'vad' | 'ptt' | 'ptt-mute'
 export type SendKey = 'enter' | 'ctrl-enter'
@@ -21,6 +21,9 @@ export type NoiseSuppression = 'rnnoise' | 'deepfilter' | 'browser' | 'off'
 export type PositionalMode = 'auto' | 'on' | 'off'
 /** Screen share mode (contracts/engine.ts ShareMode): high quality at 5 fps, or fast at 30. */
 export type ShareModeSetting = 'quality' | 'fast'
+/** A camera quality preset (contracts/engine.ts CameraQuality). */
+export type CameraQualitySetting = 'auto' | 'high' | 'mid' | 'low' | 'verylow'
+export const CAMERA_QUALITY_VALUES: readonly CameraQualitySetting[] = ['auto', 'high', 'mid', 'low', 'verylow']
 /** The colour theme: 'system' follows the device's light or dark mode (theme.ts). */
 export type ThemeChoice = 'system' | 'light' | 'dark'
 
@@ -129,6 +132,16 @@ export interface Settings {
   /** How the next share spends its bitrate; changed mid-share too. */
   shareMode: ShareModeSetting
 
+  /* Camera (docs/protocol.md section 12; numbers in video/cameraPlan.ts) */
+  /** The camera to open ('' = the browser's default). */
+  cameraDeviceId: string
+  /** "Camera quality": the most you send (the adaptation runs below it); changed while live too. */
+  cameraQuality: CameraQualitySetting
+  /** "Incoming video quality": the most you receive of each camera (auto: from the tile's size). */
+  cameraViewQuality: CameraQualitySetting
+  /** Show the cameras in your channel by themselves; off, a click on a camera badge shows one. */
+  cameraAutoShow: boolean
+
   /* Text & chat */
   sendKey: SendKey
   notifySound: boolean
@@ -189,6 +202,11 @@ export const DEFAULT_SETTINGS: Settings = {
   shareAudio: false,
   // Fast: 30 fps, what every share was before the modes.
   shareMode: 'fast',
+
+  cameraDeviceId: '',
+  cameraQuality: 'auto',
+  cameraViewQuality: 'auto',
+  cameraAutoShow: true,
 
   sendKey: 'enter',
   notifySound: true,
@@ -396,6 +414,11 @@ export function coerce(raw: unknown): Settings {
     shareAudio: bool(o.shareAudio, d.shareAudio),
     shareMode: oneOf(o.shareMode, ['quality', 'fast'], d.shareMode),
 
+    cameraDeviceId: str(o.cameraDeviceId, 256),
+    cameraQuality: oneOf(o.cameraQuality, CAMERA_QUALITY_VALUES, d.cameraQuality),
+    cameraViewQuality: oneOf(o.cameraViewQuality, CAMERA_QUALITY_VALUES, d.cameraViewQuality),
+    cameraAutoShow: bool(o.cameraAutoShow, d.cameraAutoShow),
+
     sendKey: oneOf(o.sendKey, ['enter', 'ctrl-enter'], d.sendKey),
     notifySound: bool(o.notifySound, d.notifySound),
     presenceSound: bool(o.presenceSound, d.presenceSound),
@@ -415,7 +438,7 @@ const V2_DEFAULT_HOLD_MS = 200
 const V2_DEFAULT_RELEASE_MS = 500
 
 /**
- * Bring a stored payload of any known version to v12. Unknown versions are
+ * Bring a stored payload of any known version to v13. Unknown versions are
  * discarded wholesale (defaults), as the design asks.
  *
  * v1 -> v2: a threshold still at v1's -32 default is taken as never chosen.
@@ -441,9 +464,11 @@ const V2_DEFAULT_RELEASE_MS = 500
  *   payloads from before v8 (no `outputAuto`) get the new default, off.
  * v11 -> v12: adds `globalPttKey` ('': none), the desktop app's global
  *   push-to-talk key.
+ * v12 -> v13: adds the camera settings: `cameraDeviceId` (''), `cameraQuality`
+ *   and `cameraViewQuality` ('auto'), `cameraAutoShow` (on).
  */
 export function migrate(version: unknown, settings: unknown): Settings {
-  if (version === SCHEMA_VERSION || version === 11 || version === 10 || version === 9 || version === 8 || version === 7 || version === 6 || version === 5 || version === 4 || version === 3) return coerce(settings)
+  if (version === SCHEMA_VERSION || version === 12 || version === 11 || version === 10 || version === 9 || version === 8 || version === 7 || version === 6 || version === 5 || version === 4 || version === 3) return coerce(settings)
   if (version !== 1 && version !== 2) return { ...DEFAULT_SETTINGS }
   const o: Record<string, unknown> = isObj(settings) ? { ...settings } : {}
   if (version === 1 && o.openThresholdDb === V1_DEFAULT_OPEN_THRESHOLD_DB) o.openThresholdDb = DEFAULT_SETTINGS.openThresholdDb

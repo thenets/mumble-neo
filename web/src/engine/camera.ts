@@ -196,6 +196,7 @@ export class CameraEngine {
     }
     if (info) this.cameras.set(session, info)
     else this.cameras.delete(session)
+    if (!info) this.canvases.delete(session)
     this.planner.setLive(session, info ? info.shareId : null)
     if (info) this.viewers.update(session, info)
     else this.viewers.unwatch(session)
@@ -243,7 +244,7 @@ export class CameraEngine {
   start(c: CameraCapture): Promise<Outcome> {
     if (this.capture) this.stop(false)
     const fail = (error: string) => {
-      this.stop(true, error)
+      this.stop(false, error)
       return Promise.resolve({ ok: false as const, error })
     }
     const cap: Capture = { ...c, reader: null, alive: true, last: null }
@@ -473,8 +474,14 @@ export class CameraEngine {
     this.flush()
   }
 
+  /**
+   * The tile's canvas for session's camera. Kept for the session's life: a
+   * tile scrolled away and back (unsubscribed, subscribed again) keeps its
+   * element, so the new viewer draws into the same canvas.
+   */
   attachCanvas(session: SessionId, canvas: OffscreenCanvas): void {
-    if (!this.viewers.attachCanvas(session, canvas)) this.canvases.set(session, canvas)
+    this.canvases.set(session, canvas)
+    this.viewers.attachCanvas(session, canvas)
   }
 
   /** Viewers follow the planner's target: one for each camera to subscribe, none for the others. */
@@ -486,10 +493,7 @@ export class CameraEngine {
       const info = this.cameras.get(s)
       if (!info || !this.viewers.watch(s, info)) continue
       const c = this.canvases.get(s)
-      if (c) {
-        this.canvases.delete(s)
-        this.viewers.attachCanvas(s, c)
-      }
+      if (c) this.viewers.attachCanvas(s, c)
     }
   }
 
