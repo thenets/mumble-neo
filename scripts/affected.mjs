@@ -131,22 +131,22 @@ const LIBNEO_CMD = /^server\/cmd\/libneo\//
 // the move); windows-e2e is the Windows VM suite. dotnet-unit skips itself
 // without dotnet 9, zig and Go (dotnet/scripts/toolchain.sh), windows-e2e
 // without WINDOWS_GATE=1 and the VM. linux-unit is `make linux-test` (the
-// Linux app's tests in the mumble-neo-linux VM), skipped without LINUX_GATE=1
-// and the VM. dotnet/, libneo's Go packages and C header, proto/libneo
-// (Neo.Proto) and the vendored libopus select them all (DOTNET_ALL); windows/
-// selects the Windows ones (WINDOWS_ALL), linux/ linux-unit, and linux/vm/
-// nothing yet (its e2e suite comes later).
+// Linux app's tests in the mumble-neo-linux VM) and linux-e2e the Linux VM
+// suite, both skipped without LINUX_GATE=1 and the VM. dotnet/, libneo's Go
+// packages and C header, proto/libneo (Neo.Proto) and the vendored libopus
+// select them all (DOTNET_ALL); windows/ selects the Windows ones
+// (WINDOWS_ALL), linux/ both Linux ones, linux/vm/ and linux/test/ linux-e2e.
 const DOTNET = ['dotnet-unit']
 const WINDOWS = ['windows-e2e']
-const LINUX = ['linux-unit']
+const LINUX = ['linux-unit', 'linux-e2e']
 const WINDOWS_ALL = [...DOTNET, ...WINDOWS]
 const DOTNET_ALL = [...DOTNET, ...WINDOWS, ...LINUX]
 const COPUS = /^macos\/Sources\/COpus\//
 // The VM suites' scripts: their import graphs (web/integration/native-e2e.mjs,
 // harness.mjs, tap.mjs, e2ee-checks.mjs) select them like a browser suite's.
-const NATIVE_E2E = { 'macos-e2e': 'macos/test/e2e-voice.mjs', 'windows-e2e': 'windows/test/e2e-voice.mjs' }
+const NATIVE_E2E = { 'macos-e2e': 'macos/test/e2e-voice.mjs', 'windows-e2e': 'windows/test/e2e-voice.mjs', 'linux-e2e': 'linux/test/e2e-voice.mjs' }
 // In the order they run: the cheap ones first, to fail fast.
-const GATE = ['proto-check', 'go-test', 'web-test', ...Object.keys(ANDROID), ...MACOS.slice(0, 1), ...DOTNET, ...LINUX, ...Object.keys(LABS), ...Object.keys(FAKE), 'integration', ...Object.keys(REAL), ...Object.keys(DESKTOP), ...MACOS.slice(1), ...WINDOWS]
+const GATE = ['proto-check', 'go-test', 'web-test', ...Object.keys(ANDROID), ...MACOS.slice(0, 1), ...DOTNET, ...LINUX.slice(0, 1), ...Object.keys(LABS), ...Object.keys(FAKE), 'integration', ...Object.keys(REAL), ...Object.keys(DESKTOP), ...MACOS.slice(1), ...WINDOWS, ...LINUX.slice(1)]
 const ALL_FAKE = Object.keys(FAKE)
 const ALL_REAL = Object.keys(REAL)
 const ALL_APP = [...ALL_FAKE, ...ALL_REAL]
@@ -476,10 +476,10 @@ function select(files) {
       const inert = INERT.find((r) => r.re.test(f))
       if (inert) note([], inert.why)
       else note(WINDOWS_ALL, 'native Windows app (its own dotnet build over dotnet/; only its suites run it)')
-    } else if (f.startsWith('linux/vm/')) {
+    } else if (f.startsWith('linux/vm/') || f.startsWith('linux/test/')) {
       const inert = INERT.find((r) => r.re.test(f))
       if (inert) note([], inert.why)
-      else note([], 'Linux VM scripts (no suite drives the VM app yet; linux-unit only syncs and builds through them)')
+      else note(['linux-e2e'], 'Linux VM scripts and suite (the VM suite drives the app through them)')
     } else if (f.startsWith('linux/')) {
       const inert = INERT.find((r) => r.re.test(f))
       if (inert) note([], inert.why)
@@ -701,6 +701,7 @@ const GATE_NAME = {
   'dotnet-unit': 'dotnet-unit',
   'windows-e2e': 'windows-e2e',
   'linux-unit': 'linux-unit',
+  'linux-e2e': 'linux-e2e',
 }
 const gateName = (t) => GATE_NAME[t] ?? (t in LABS || t in FAKE ? t : t.replace(/^e2e-/, ''))
 if (targets.includes('proto-check')) {

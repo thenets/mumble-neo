@@ -85,7 +85,7 @@ public sealed class ChannelSidebar : View
         if (!onlyPopover)
         {
             var scroll = _scroll.Vadjustment?.Value ?? 0;
-            _list.RemoveAll();
+            Ui.RemoveRows(_list);
             _keys.Clear();
             _userRows.Clear();
             var tree = Model.Tree;
@@ -210,17 +210,39 @@ public sealed class ChannelSidebar : View
         MenuActions.Perform(e.Action!, Model, () => NeoApp.Current?.OpenSettings(null));
     }
 
-    /// <summary>A context menu, hung off the list (which outlives the row) and pointed at the click.</summary>
-    private void ContextMenu(Gtk.Widget row, double x, double y, List<MenuEntry> entries, Action<MenuEntry> pick)
+    /// <summary>
+    /// Open a user's or a channel's context menu as a right click on its row
+    /// would (test mode's "menu"): the menu, or null when there is no such row.
+    /// </summary>
+    public Gtk.Popover? OpenMenu(bool user, uint id)
     {
-        if (entries.Count == 0) return;
+        for (var i = 0; i < _keys.Count; i++)
+        {
+            var match = _keys[i] switch
+            {
+                RowKey.UserRow u => user && u.Session == id,
+                RowKey.ChannelRow c => !user && c.Id == id,
+                _ => false,
+            };
+            if (!match || _list.GetRowAtIndex(i) is not { } row) continue;
+            return user
+                ? ContextMenu(row, 24, 12, Menus.User(Model.State, id), Pick)
+                : ContextMenu(row, 24, 12, Menus.Channel(Model.State, id), e => MenuActions.Perform(e.Action!, Model, () => NeoApp.Current?.OpenSettings(null)));
+        }
+        return null;
+    }
+
+    /// <summary>A context menu, hung off the list (which outlives the row) and pointed at the click.</summary>
+    private Gtk.Popover? ContextMenu(Gtk.Widget row, double x, double y, List<MenuEntry> entries, Action<MenuEntry> pick)
+    {
+        if (entries.Count == 0) return null;
         double px = x, py = y;
         if (row.ComputePoint(_list, new Graphene.Point { X = (float)x, Y = (float)y }, out var p))
         {
             px = p.X;
             py = p.Y;
         }
-        MenuPopover.ShowAt(_list, px, py, entries, pick);
+        return MenuPopover.ShowAt(_list, px, py, entries, pick);
     }
 
     /// <summary>Someone listening to a channel they are not in (yourself: right-click to stop).</summary>

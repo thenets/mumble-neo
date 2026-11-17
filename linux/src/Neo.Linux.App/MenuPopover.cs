@@ -105,7 +105,7 @@ public static class MenuPopover
     public static MenuEntry Header(string text) => MenuEntry.Note(text);
 
     /// <summary>Show a menu at (x, y) of a widget: a context menu, parented to a widget that outlives a refresh.</summary>
-    public static void ShowAt(Gtk.Widget parent, double x, double y, IEnumerable<MenuEntry> entries, Action<MenuEntry> pick)
+    public static Gtk.Popover ShowAt(Gtk.Widget parent, double x, double y, IEnumerable<MenuEntry> entries, Action<MenuEntry> pick)
     {
         var p = Gtk.Popover.New();
         p.AddCssClass("menu");
@@ -118,5 +118,6 @@ public static class MenuPopover
         // Unparented once closed (on the next turn: closed fires inside popdown).
         p.OnClosed += (_, _) => SynchronizationContext.Current?.Post(_ => p.Unparent(), null);
         p.Popup();
+        return p;
     }
 }

@@ -70,6 +70,9 @@ public sealed class TitleBar : View
 
     public void CloseWhisperMenu() => _whisper.Popdown();
 
+    /// <summary>Whether the Whisper menu is on screen (test mode).</summary>
+    public bool WhisperMenuOpen => _whisper.Popover?.GetMapped() == true;
+
     protected override void Refresh(IReadOnlySet<string> changed)
     {
         var s = Model.State;

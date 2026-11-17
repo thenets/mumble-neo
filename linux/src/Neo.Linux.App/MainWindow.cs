@@ -29,6 +29,25 @@ public sealed class MainWindow : IDisposable
 
     public TitleBar TitleBar => _titleBar;
 
+    /// <summary>The window's key handling (test mode's sendkey).</summary>
+    public WindowKeys Keys => _keys;
+
+    /// <summary>The DialogRoute dialogs (test mode reads the open one).</summary>
+    public DialogPresenter Dialogs => _dialogs;
+
+    private bool? _focusOverride;
+
+    /// <summary>Test mode's "focus on|off" (ChatDesktop): overrides the real focus while set.</summary>
+    public bool? FocusOverride
+    {
+        get => _focusOverride;
+        set
+        {
+            _focusOverride = value;
+            UpdateFocus();
+        }
+    }
+
     public MainWindow(Adw.Application application, AppServices app, Action openSettings)
     {
         _app = app;
@@ -77,7 +96,7 @@ public sealed class MainWindow : IDisposable
 
     private void UpdateFocus()
     {
-        var focused = ChatDesktopLogic.Focused(null, _window.IsActive, _window.Visible, minimized: false);
+        var focused = ChatDesktopLogic.Focused(_focusOverride, _window.IsActive, _window.Visible, minimized: false);
         if (_model.WindowFocused != focused) _model.WindowFocused = focused;
     }
 

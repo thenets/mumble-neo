@@ -111,6 +111,9 @@ add windows-e2e e2e 'if [ "${WINDOWS_GATE:-}" != 1 ]; then echo "windows-e2e: SK
 # (make linux-test: PulseAudio null sinks, the echo cancellation loopback,
 # D-Bus), under the VM lock (LINUX_GATE=1 and the VM answering SSH).
 add linux-unit unit 'if [ "${LINUX_GATE:-}" != 1 ]; then echo "linux-unit: SKIPPED: runs only with LINUX_GATE=1 (and the mumble-neo-linux VM up)"; elif ! linux/vm/ssh.sh "exit 0" >/dev/null 2>&1; then echo "linux-unit: SKIPPED: the Linux VM does not answer over SSH (linux/vm/ssh.sh)"; else make -s --no-print-directory linux-test; fi'
+# Its end-to-end suite drives the app in the VM's GNOME session from this
+# host (make linux-e2e: builds it there, holds the VM lock for the run).
+add linux-e2e e2e 'if [ "${LINUX_GATE:-}" != 1 ]; then echo "linux-e2e: SKIPPED: runs only with LINUX_GATE=1 (and the mumble-neo-linux VM up)"; elif ! linux/vm/ssh.sh "exit 0" >/dev/null 2>&1; then echo "linux-e2e: SKIPPED: the Linux VM does not answer over SSH (linux/vm/ssh.sh)"; else make -s --no-print-directory linux-e2e; fi'
 # The Android app's JVM unit tests (Gradle, one JVM, ~40 s warm). It needs a
 # JDK and the Android SDK; without them it passes with a SKIPPED line rather
 # than failing the gate (`make android-sdk` installs them in user space).
@@ -128,7 +131,7 @@ declare -A EST=(
 	[screenshare-net]=290 [dialogs-lab]=120 [transfers-ui]=110 [screenshare]=70 [go]=60 [update]=42 [screenshare-ui]=42
 	[settings]=28 [photo-viewer]=28 [avatar-ui]=27 [admin-settings]=26
 	[default-voice]=26 [e2ee]=24 [status]=19 [vista-lab]=18 [classic-ui]=16
-	[desktop]=45 [desktop-tauri]=60 [android]=40 [macos-unit]=60 [macos-e2e]=150 [dotnet-unit]=45 [windows-e2e]=180 [linux-unit]=120 [admin]=15 [join]=15 [voice]=14 [theme-ui]=14 [status-ui]=25 [reconnect]=11 [avatar]=10
+	[desktop]=45 [desktop-tauri]=60 [android]=40 [macos-unit]=60 [macos-e2e]=150 [dotnet-unit]=45 [windows-e2e]=180 [linux-unit]=120 [linux-e2e]=240 [admin]=15 [join]=15 [voice]=14 [theme-ui]=14 [status-ui]=25 [reconnect]=11 [avatar]=10
 	[vitest]=8 [cert]=8 [e2e]=5 [unsupported]=3
 )
 mapfile -t ORDER < <(for n in "${ORDER[@]}"; do

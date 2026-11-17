@@ -82,6 +82,9 @@ public sealed class VoiceDock : View
     /// <summary>Open the microphone (mute) or output (deafen) menu, as the split button's arrow does.</summary>
     public void OpenMenu(bool input) => (input ? _mute : _deafen).Popup();
 
+    /// <summary>Whether one of the dock's menus is on screen (test mode).</summary>
+    public bool MenuOpen => _mute.Popover?.GetMapped() == true || _deafen.Popover?.GetMapped() == true;
+
     public void CloseMenus()
     {
         _mute.Popdown();

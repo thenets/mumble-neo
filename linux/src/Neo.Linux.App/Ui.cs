@@ -80,6 +80,18 @@ public static class Ui
         while (box.GetFirstChild() is { } c) box.Remove(c);
     }
 
+    /// <summary>
+    /// Remove a list's rows, and only its rows. Not GtkListBox.RemoveAll: it
+    /// removes the first child until there is none, and a popover parented to
+    /// the list (a context menu, the local volume popover) is a child but not
+    /// a row, which gtk_list_box_remove refuses ("Tried to remove non-child"):
+    /// RemoveAll then spins forever on the main loop.
+    /// </summary>
+    public static void RemoveRows(Gtk.ListBox list)
+    {
+        while (list.GetRowAtIndex(0) is { } row) list.Remove(row);
+    }
+
     public static T Css<T>(this T w, string classes) where T : Gtk.Widget
     {
         foreach (var c in classes.Split(' ', StringSplitOptions.RemoveEmptyEntries)) w.AddCssClass(c);

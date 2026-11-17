@@ -33,6 +33,21 @@ public sealed class WindowKeys : IDisposable
     public static bool Typing(Gtk.Window window) =>
         window.GetFocus() is Gtk.Text or Gtk.TextView or Gtk.Editable;
 
+    /// <summary>
+    /// A key event as the window's controller would get it (test mode's
+    /// "sendkey": GTK 4 cannot synthesise input, and Wayland lets no client
+    /// inject it into another). The same path as a real key from here on.
+    /// False when the code has no keycode.
+    /// </summary>
+    public bool Inject(string code, bool down)
+    {
+        if (GdkKeys.CodeByEvdev.FirstOrDefault(kv => kv.Value == code) is not { Value: not null } hit) return false;
+        var keycode = hit.Key + GdkKeys.XkbOffset;
+        if (down) Down(keycode, 0);
+        else Up(keycode, 0);
+        return true;
+    }
+
     private bool Down(uint keycode, uint state)
     {
         var code = GdkKeys.Code(keycode);
