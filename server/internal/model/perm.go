@@ -24,7 +24,10 @@ const (
 	PermListen          Perm = 0x800
 	// PermScreenShare lets a user start a screen share in the channel. Not
 	// a Mumble bit: 0x1000 is the first one murmur leaves unused.
-	PermScreenShare      Perm = 0x1000
+	PermScreenShare Perm = 0x1000
+	// PermCamera lets a user send camera video in the channel. Not a
+	// Mumble bit either: the next one murmur leaves unused.
+	PermCamera           Perm = 0x2000
 	PermKick             Perm = 0x10000
 	PermBan              Perm = 0x20000
 	PermRegister         Perm = 0x40000
@@ -42,12 +45,12 @@ const PermRootOnly = PermKick | PermBan | PermRegister | PermSelfRegister | Perm
 // PermAll is every grantable permission.
 const PermAll = PermWrite | PermTraverse | PermEnter | PermSpeak | PermMuteDeafen | PermMove |
 	PermMakeChannel | PermLinkChannel | PermWhisper | PermTextMessage | PermMakeTempChannel |
-	PermListen | PermScreenShare | PermRootOnly
+	PermListen | PermScreenShare | PermCamera | PermRootOnly
 
 // PermDefault is what everyone starts with before any ACL applies (murmur's
 // default).
 const PermDefault = PermTraverse | PermEnter | PermSpeak | PermWhisper | PermTextMessage |
-	PermMakeTempChannel | PermListen | PermScreenShare
+	PermMakeTempChannel | PermListen | PermScreenShare | PermCamera
 
 // Has reports whether every bit of q is set in p.
 func (p Perm) Has(q Perm) bool { return p&q == q }
@@ -59,7 +62,7 @@ var permNames = []struct {
 	{PermWrite, "Write"}, {PermTraverse, "Traverse"}, {PermEnter, "Enter"}, {PermSpeak, "Speak"},
 	{PermMuteDeafen, "MuteDeafen"}, {PermMove, "Move"}, {PermMakeChannel, "MakeChannel"},
 	{PermLinkChannel, "LinkChannel"}, {PermWhisper, "Whisper"}, {PermTextMessage, "TextMessage"},
-	{PermMakeTempChannel, "MakeTempChannel"}, {PermListen, "Listen"}, {PermScreenShare, "ScreenShare"}, {PermKick, "Kick"},
+	{PermMakeTempChannel, "MakeTempChannel"}, {PermListen, "Listen"}, {PermScreenShare, "ScreenShare"}, {PermCamera, "Camera"}, {PermKick, "Kick"},
 	{PermBan, "Ban"}, {PermRegister, "Register"}, {PermSelfRegister, "SelfRegister"},
 	{PermResetUserContent, "ResetUserContent"}, {PermCached, "Cached"},
 }

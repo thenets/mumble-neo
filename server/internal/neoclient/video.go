@@ -25,9 +25,11 @@ const maxVideoFrame = 16 << 20
 // maxGOPsKept bounds the received GOP history.
 const maxGOPsKept = 1024
 
-// VideoGOP is one 0x14 stream as received.
+// VideoGOP is one 0x14 (screen) or 0x15 (camera) stream as received.
 type VideoGOP struct {
 	Header wire.VideoHeader
+	// Camera: the stream was a 0x15.
+	Camera bool
 	Frames []wire.VideoFrame
 	// Done: the stream ended with FIN. Reset is the server's reset code
 	// when it was reset (0 otherwise). Neither: still open.
@@ -81,7 +83,34 @@ func (c *Client) Watch(ctx context.Context, sharer uint32, on bool) error {
 	return err
 }
 
-// VideoUp is an open 0x04 stream (one GOP).
+// CameraStart sends CameraStart and returns the camera's share id.
+func (c *Client) CameraStart(ctx context.Context, m *pb.CameraStart) (uint32, error) {
+	st, err := Call[*pb.CameraStarted](ctx, c, m)
+	if err != nil {
+		return 0, err
+	}
+	return st.ShareId, nil
+}
+
+// CameraStop sends CameraStop.
+func (c *Client) CameraStop(ctx context.Context) error {
+	_, err := c.Request(ctx, &pb.CameraStop{})
+	return err
+}
+
+// CameraWatch sends one CameraWatch with subs.
+func (c *Client) CameraWatch(ctx context.Context, subs ...*pb.CameraSubscription) error {
+	_, err := c.Request(ctx, &pb.CameraWatch{Subscriptions: subs})
+	return err
+}
+
+// WatchCamera subscribes to (on) or unsubscribes from one user's camera,
+// with an optional cap (nil: none).
+func (c *Client) WatchCamera(ctx context.Context, user uint32, on bool, vcap *pb.CameraViewCap) error {
+	return c.CameraWatch(ctx, &pb.CameraSubscription{Session: user, Watch: on, Cap: vcap})
+}
+
+// VideoUp is an open 0x04 or 0x05 stream (one GOP).
 type VideoUp struct {
 	s sendStream
 }
@@ -94,13 +123,46 @@ func (c *Client) OpenVideoUp(shareID, gop uint32) (*VideoUp, error) {
 // OpenVideoUpLayer opens a 0x04 stream of a client layer and writes its
 // header.
 func (c *Client) OpenVideoUpLayer(shareID uint32, layer uint8, gop uint32) (*VideoUp, error) {
+	return c.openUp(wire.StreamVideoUp, shareID, layer, gop)
+}
+
+// OpenCameraUp opens a 0x05 stream of a camera's client layer and writes
+// its header.
+func (c *Client) OpenCameraUp(shareID uint32, layer uint8, gop uint32) (*VideoUp, error) {
+	return c.openUp(wire.StreamCameraUp, shareID, layer, gop)
+}
+
+// SendCameraGOP opens a 0x05 stream of layer, writes frames and ends it
+// (FIN).
+func (c *Client) SendCameraGOP(shareID uint32, layer uint8, gop uint32, frames ...wire.VideoFrame) (*VideoUp, error) {
+	u, err := c.WriteCameraGOP(shareID, layer, gop, frames...)
+	if err != nil {
+		return u, err
+	}
+	return u, u.Close()
+}
+
+// WriteCameraGOP is SendCameraGOP leaving the stream open.
+func (c *Client) WriteCameraGOP(shareID uint32, layer uint8, gop uint32, frames ...wire.VideoFrame) (*VideoUp, error) {
+	u, err := c.OpenCameraUp(shareID, layer, gop)
+	if err != nil {
+		return nil, err
+	}
+	var b []byte
+	for _, f := range frames {
+		b = wire.AppendVideoFrame(b, f)
+	}
+	return u, u.WriteRaw(b)
+}
+
+func (c *Client) openUp(kind wire.StreamKind, shareID uint32, layer uint8, gop uint32) (*VideoUp, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	s, err := c.sess.OpenUniStreamSync(ctx)
 	if err != nil {
 		return nil, err
 	}
-	hdr := wire.AppendVideoUpHeader([]byte{byte(wire.StreamVideoUp)}, wire.VideoHeader{ShareID: shareID, Layer: layer, GOP: gop})
+	hdr := wire.AppendVideoUpHeader([]byte{byte(kind)}, wire.VideoHeader{ShareID: shareID, Layer: layer, GOP: gop})
 	if _, err := s.Write(hdr); err != nil {
 		return nil, err
 	}
@@ -176,12 +238,13 @@ func (c *Client) WriteVideoGOPLayer(shareID uint32, layer uint8, gop uint32, fra
 	return u, u.WriteRaw(b)
 }
 
-// readVideoDown serves one 0x14 stream (kind byte consumed).
+// readVideoDown serves one 0x14 stream (or 0x15 when camera; kind byte
+// consumed).
 func (c *Client) readVideoDown(s recvStream, r interface {
 	Read([]byte) (int, error)
 	ReadByte() (byte, error)
-}) {
-	g := &VideoGOP{At: time.Now()}
+}, camera bool) {
+	g := &VideoGOP{At: time.Now(), Camera: camera}
 	h, err := wire.ReadVideoDownHeader(r)
 	if err != nil {
 		var se *webtransport.StreamError
@@ -192,7 +255,10 @@ func (c *Client) readVideoDown(s recvStream, r interface {
 	}
 	g.Header = h
 	c.mu.Lock()
-	if !c.screenShare() {
+	if camera && !c.opts.Camera {
+		c.violations = append(c.violations, "server sent camera video to a client without camera-v1")
+	}
+	if !camera && !c.screenShare() {
 		c.violations = append(c.violations, "server sent video to a client without screen-share-v2")
 	}
 	if len(c.video) == maxGOPsKept {

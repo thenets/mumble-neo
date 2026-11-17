@@ -29,9 +29,10 @@ const (
 	transcodeBitrate = 250_000
 )
 
-// screenShare is one live share.
-type screenShare struct {
+// liveVideo is one live screen share or camera (kind).
+type liveVideo struct {
 	id            uint32
+	kind          video.Kind
 	codec         string
 	width, height uint32
 	framerate     uint32
@@ -43,7 +44,9 @@ type screenShare struct {
 	layers       []*pb.ScreenShareLayer
 	clientLayers int
 	temporal     uint32
-	viewers      map[model.SessionID]struct{}
+	// viewers are the subscribers and their caps (always the zero Cap for
+	// a screen share).
+	viewers map[model.SessionID]video.Cap
 	// lastKeyframe is when the last KeyframeRequest of each client layer
 	// went out; pending means one is owed once keyframeInterval has passed.
 	lastKeyframe [wire.MaxVideoLayers]time.Time
@@ -51,7 +54,7 @@ type screenShare struct {
 }
 
 // info is the share's UserState.screen_share.
-func (s *screenShare) info() *pb.ScreenShareInfo {
+func (s *liveVideo) info() *pb.ScreenShareInfo {
 	return &pb.ScreenShareInfo{
 		ShareId: s.id, Codec: s.codec, Width: s.width, Height: s.height, Framerate: s.framerate,
 		HasAudio: s.hasAudio, AudioChannels: s.audioChannels,
@@ -74,33 +77,34 @@ func (a *Actor) shareGate(c *client) *Status {
 	return nil
 }
 
-// checkLayers validates ScreenShareStart.layers and temporal_layers (the
-// spec's table: empty or 1..2 layers, layers[0] the coded size, every later
-// one even, >= 16 and strictly smaller in both dimensions than the one
-// before, bitrates > 0 summing to at most max_bitrate, transcoded false;
+// checkLayers validates the layers and temporal_layers of a
+// ScreenShareStart or CameraStart whose coded size is w x h (the spec's
+// table: empty or 1..2 layers, layers[0] the coded size, every later one
+// even, >= 16 and strictly smaller in both dimensions than the one before,
+// bitrates > 0 summing to at most max_bitrate, transcoded false;
 // temporal_layers 0..3).
-func checkLayers(m *pb.ScreenShareStart, maxBitrate uint32) *Status {
+func checkLayers(layers []*pb.ScreenShareLayer, temporal, w, h, maxBitrate uint32) *Status {
 	bad := func(format string, args ...any) *Status {
 		return statusf(pb.Code_CODE_INVALID_ARGUMENT, format, args...)
 	}
-	if m.TemporalLayers > wire.MaxVideoTemporalLayers {
+	if temporal > wire.MaxVideoTemporalLayers {
 		return bad("temporal_layers must be 0 to %d", wire.MaxVideoTemporalLayers)
 	}
-	if len(m.Layers) > wire.MaxVideoLayers {
+	if len(layers) > wire.MaxVideoLayers {
 		return bad("at most %d layers", wire.MaxVideoLayers)
 	}
 	var sum uint64
-	for i, l := range m.Layers {
+	for i, l := range layers {
 		switch {
 		case l == nil || l.Transcoded:
 			return bad("layer %d: transcoded layers are the server's", i)
 		case l.Bitrate == 0:
 			return bad("layer %d: bitrate must be above 0", i)
-		case i == 0 && (l.Width != m.CodedWidth || l.Height != m.CodedHeight):
-			return bad("layers[0] must be the coded size %dx%d", m.CodedWidth, m.CodedHeight)
+		case i == 0 && (l.Width != w || l.Height != h):
+			return bad("layers[0] must be the coded size %dx%d", w, h)
 		case i > 0 && (l.Width < 16 || l.Height < 16 || l.Width%2 != 0 || l.Height%2 != 0):
 			return bad("layer %d: size must be even, at least 16x16", i)
-		case i > 0 && (l.Width >= m.Layers[i-1].Width || l.Height >= m.Layers[i-1].Height):
+		case i > 0 && (l.Width >= layers[i-1].Width || l.Height >= layers[i-1].Height):
 			return bad("layer %d must be smaller than layer %d in both width and height", i, i-1)
 		}
 		sum += uint64(l.Bitrate)
@@ -115,13 +119,18 @@ func checkLayers(m *pb.ScreenShareStart, maxBitrate uint32) *Status {
 // layer is src: src fitted into transcodeMaxW x transcodeMaxH keeping its
 // aspect ratio (its own size when smaller), even dimensions, at least 16.
 func transcodedLayer(src *pb.ScreenShareLayer) *pb.ScreenShareLayer {
+	return fitLayer(src, transcodeMaxW, transcodeMaxH, transcodeBitrate)
+}
+
+// fitLayer is a transcoded layer of src fitted into maxW x maxH.
+func fitLayer(src *pb.ScreenShareLayer, maxW, maxH, bitrate uint32) *pb.ScreenShareLayer {
 	w, h := src.Width, src.Height
-	if w > transcodeMaxW || h > transcodeMaxH {
-		scale := min(float64(transcodeMaxW)/float64(w), float64(transcodeMaxH)/float64(h))
+	if w > maxW || h > maxH {
+		scale := min(float64(maxW)/float64(w), float64(maxH)/float64(h))
 		w, h = uint32(float64(w)*scale), uint32(float64(h)*scale)
 	}
 	even := func(v uint32) uint32 { return max(v&^1, 16) }
-	return &pb.ScreenShareLayer{Width: even(w), Height: even(h), Bitrate: transcodeBitrate, Transcoded: true}
+	return &pb.ScreenShareLayer{Width: even(w), Height: even(h), Bitrate: bitrate, Transcoded: true}
 }
 
 // handleScreenShareStart handles ScreenShareStart: checks ScreenShare in the
@@ -152,18 +161,18 @@ func (a *Actor) handleScreenShareStart(k *call, m *pb.ScreenShareStart) *Status 
 	case m.HasAudio && m.AudioChannels == 0:
 		return statusf(pb.Code_CODE_INVALID_ARGUMENT, "has_audio needs audio_channels 1 or 2")
 	}
-	if st := checkLayers(m, cfg.MaxVideoBandwidth); st != nil {
+	if st := checkLayers(m.Layers, m.TemporalLayers, m.CodedWidth, m.CodedHeight, cfg.MaxVideoBandwidth); st != nil {
 		return st
 	}
 	if uint32(a.sharesIn(c.channel, c)) >= cfg.MaxScreenSharesPerChannel {
 		return &Status{Code: pb.Code_CODE_CONFLICT, Channel: c.channel, Message: "too many screen shares in this channel"}
 	}
 
-	s := &screenShare{
-		id: a.allocShare(), codec: m.Codec, width: m.CodedWidth, height: m.CodedHeight,
+	s := &liveVideo{
+		id: a.allocShare(), kind: video.KindScreen, codec: m.Codec, width: m.CodedWidth, height: m.CodedHeight,
 		framerate: m.Framerate, hasAudio: m.HasAudio, audioChannels: m.AudioChannels,
 		temporal: max(m.TemporalLayers, 1),
-		viewers:  map[model.SessionID]struct{}{},
+		viewers:  map[model.SessionID]video.Cap{},
 	}
 	for _, l := range m.Layers {
 		s.layers = append(s.layers, &pb.ScreenShareLayer{Width: l.Width, Height: l.Height, Bitrate: l.Bitrate})
@@ -254,12 +263,12 @@ func (a *Actor) handleScreenShareWatch(k *call, m *pb.ScreenShareWatch) *Status 
 		return &Status{Code: pb.Code_CODE_INVALID_ARGUMENT, Session: t.session, Message: "you must be in the sharer's channel"}
 	}
 	if _, already := t.share.viewers[c.session]; !already {
-		t.share.viewers[c.session] = struct{}{}
+		t.share.viewers[c.session] = video.Cap{}
 		a.videoDirty = true
 	}
 	// A viewer's first stream is of the smallest client layer (the relay
 	// has no bandwidth estimate for it yet).
-	a.requestKeyframe(t, t.share.clientLayers-1)
+	a.requestKeyframe(t, t.share, t.share.clientLayers-1)
 	return nil
 }
 
@@ -274,14 +283,16 @@ func (a *Actor) sharesIn(ch model.ChannelID, except *client) int {
 	return n
 }
 
-// allocShare returns an unused, non-zero share id. Ids are not reused
-// while the counter has not wrapped, so a stale stream never meets a new
-// share with its id.
+// allocShare returns an unused, non-zero share id, for a screen share or a
+// camera (one id space). Ids are not reused while the counter has not
+// wrapped, so a stale stream never meets a new share with its id.
 func (a *Actor) allocShare() uint32 {
 	for {
 		id := a.nextShare
 		a.nextShare++
-		if _, used := a.shares[id]; !used && id != 0 {
+		_, share := a.shares[id]
+		_, camera := a.cameras[id]
+		if !share && !camera && id != 0 {
 			return id
 		}
 	}
@@ -304,7 +315,7 @@ func (a *Actor) endShare(c *client, us *pb.UserState, actor model.SessionID) {
 	a.broadcastUser(c, &pb.UserState{Session: uint32(c.session), ScreenShare: ended(), Actor: uint32(actor)})
 }
 
-// unwatchAll removes c from every share's viewers.
+// unwatchAll removes c from every share's and camera's viewers.
 func (a *Actor) unwatchAll(c *client) {
 	for _, sharer := range a.shares {
 		if _, ok := sharer.share.viewers[c.session]; ok {
@@ -312,12 +323,20 @@ func (a *Actor) unwatchAll(c *client) {
 			a.videoDirty = true
 		}
 	}
+	for _, o := range a.cameras {
+		if _, ok := o.camera.viewers[c.session]; ok {
+			delete(o.camera.viewers, c.session)
+			a.videoDirty = true
+		}
+	}
 }
 
-// leaveShares is the channel move hook (setChannel): c's share ends (in
-// us) and c stops watching shares of the channel it left.
+// leaveShares is the channel move hook (setChannel): c's share and camera
+// end (in us) and c stops watching shares and cameras of the channel it
+// left.
 func (a *Actor) leaveShares(c *client, us *pb.UserState) {
 	a.endShare(c, us, 0)
+	a.endCamera(c, us, 0)
 	for _, sharer := range a.shares {
 		if sharer.channel != c.channel {
 			if _, ok := sharer.share.viewers[c.session]; ok {
@@ -326,23 +345,37 @@ func (a *Actor) leaveShares(c *client, us *pb.UserState) {
 			}
 		}
 	}
-}
-
-// checkSharePerms ends the shares whose sharer lost ScreenShare in its
-// channel (the aclChanged / sessionPermsChanged hook).
-func (a *Actor) checkSharePerms(only *client) {
-	for _, c := range a.clientList() {
-		if (only == nil || c == only) && c.share != nil && !a.has(c, c.channel, model.PermScreenShare) {
-			a.endShare(c, nil, 0)
+	for _, o := range a.cameras {
+		if o.channel != c.channel {
+			if _, ok := o.camera.viewers[c.session]; ok {
+				delete(o.camera.viewers, c.session)
+				a.videoDirty = true
+			}
 		}
 	}
 }
 
-// requestKeyframe sends sharer a KeyframeRequest for a client layer now, or
-// once keyframeInterval has passed since the last one of that layer
-// (flushKeyframes).
-func (a *Actor) requestKeyframe(sharer *client, layer int) {
-	s := sharer.share
+// checkSharePerms ends the shares whose sharer lost ScreenShare in its
+// channel, and the cameras whose user lost Camera (the aclChanged /
+// sessionPermsChanged hook).
+func (a *Actor) checkSharePerms(only *client) {
+	for _, c := range a.clientList() {
+		if only != nil && c != only {
+			continue
+		}
+		if c.share != nil && !a.has(c, c.channel, model.PermScreenShare) {
+			a.endShare(c, nil, 0)
+		}
+		if c.camera != nil && !a.has(c, c.channel, model.PermCamera) {
+			a.endCamera(c, nil, 0)
+		}
+	}
+}
+
+// requestKeyframe sends sharer a KeyframeRequest for a client layer of s
+// (its share or camera) now, or once keyframeInterval has passed since the
+// last one of that layer (flushKeyframes).
+func (a *Actor) requestKeyframe(sharer *client, s *liveVideo, layer int) {
 	if s == nil || layer < 0 || layer >= s.clientLayers || s.pending[layer] {
 		return
 	}
@@ -362,8 +395,7 @@ func (a *Actor) requestKeyframe(sharer *client, layer int) {
 func (a *Actor) flushKeyframes() {
 	now := a.opts.Now()
 	var wait time.Duration
-	for _, c := range a.shares {
-		s := c.share
+	flush := func(c *client, s *liveVideo) {
 		for l := 0; l < s.clientLayers; l++ {
 			if !s.pending[l] {
 				continue
@@ -375,12 +407,29 @@ func (a *Actor) flushKeyframes() {
 				continue
 			}
 			s.pending[l] = false
-			a.requestKeyframe(c, l)
+			a.requestKeyframe(c, s, l)
 		}
+	}
+	for _, c := range a.shares {
+		flush(c, c.share)
+	}
+	for _, c := range a.cameras {
+		flush(c, c.camera)
 	}
 	if wait > 0 {
 		a.armKeyframeWake(wait)
 	}
+}
+
+// videoByID finds a live screen share or camera by id.
+func (a *Actor) videoByID(id uint32) (*client, *liveVideo) {
+	if c := a.shares[id]; c != nil {
+		return c, c.share
+	}
+	if c := a.cameras[id]; c != nil {
+		return c, c.camera
+	}
+	return nil, nil
 }
 
 // armKeyframeWake makes the actor run a drain after d, so a pending
@@ -398,23 +447,29 @@ func (a *Actor) armKeyframeWake(d time.Duration) {
 // (a viewer fell behind, lost a stream or was switched to the layer, or
 // the transcoder started on it).
 func (a *Actor) handleShareKeyframe(cmd *ShareKeyframe) {
-	if c := a.shares[cmd.Share]; c != nil {
-		a.requestKeyframe(c, cmd.Layer)
+	if c, s := a.videoByID(cmd.Share); c != nil {
+		a.requestKeyframe(c, s, cmd.Layer)
 	}
 }
 
-// handleShareStruckOut ends a share the relay saw send too many invalid
-// GOPs, telling the sharer with an unsolicited Result.
+// handleShareStruckOut ends a share or camera the relay saw send too many
+// invalid GOPs, telling its user with an unsolicited Result.
 func (a *Actor) handleShareStruckOut(cmd *ShareStruckOut) {
-	c := a.shares[cmd.Share]
+	c, s := a.videoByID(cmd.Share)
 	if c == nil {
 		return
 	}
-	a.log.Info("screen share ended: invalid video", "session", c.session, "share", cmd.Share)
-	a.endShare(c, nil, 0)
+	what := "screen share"
+	if s.kind == video.KindCamera {
+		what = "camera"
+		a.endCamera(c, nil, 0)
+	} else {
+		a.endShare(c, nil, 0)
+	}
+	a.log.Info(what+" ended: invalid video", "session", c.session, "share", cmd.Share)
 	a.send(c, &pb.ServerMessage{Msg: &pb.ServerMessage_Result{Result: &pb.Result{
 		Code: pb.Code_CODE_INVALID_ARGUMENT, Session: uint32(c.session),
-		Message: "screen share ended: too many invalid video frames",
+		Message: what + " ended: too many invalid video frames",
 	}}})
 }
 
@@ -426,8 +481,9 @@ func (c *client) shareInfo() *pb.ScreenShareInfo {
 	return c.share.info()
 }
 
-// publishVideo hands the relay the live shares (sharer, layers, share
-// audio, viewers with their sinks). Called at most once per drain.
+// publishVideo hands the relay the live shares and cameras (sender, kind,
+// layers, share audio, viewers with their sinks and caps). Called at most
+// once per drain.
 func (a *Actor) publishVideo() {
 	if a.opts.Video == nil {
 		return
@@ -437,11 +493,11 @@ func (a *Actor) publishVideo() {
 		MaxBitrate:      a.cfg.MaxVideoBandwidth,
 		MaxAudioBitrate: a.cfg.MaxShareAudioBandwidth,
 		MaxFrameBytes:   a.cfg.MaxVideoFrameBytes,
-		Shares:          make([]video.Share, 0, len(a.shares)),
+		Camera:          video.Limits{MaxBitrate: a.cfg.MaxCameraBandwidth, MaxFrameBytes: a.cfg.MaxCameraFrameBytes},
+		Shares:          make([]video.Share, 0, len(a.shares)+len(a.cameras)),
 	}
-	for _, c := range a.shares {
-		s := c.share
-		vs := video.Share{ID: s.id, Sender: c.session, HasAudio: s.hasAudio}
+	add := func(c *client, s *liveVideo) {
+		vs := video.Share{ID: s.id, Sender: c.session, Kind: s.kind, Framerate: int(s.framerate), HasAudio: s.hasAudio}
 		for i, l := range s.layers {
 			tl := int(s.temporal)
 			if l.Transcoded {
@@ -452,13 +508,19 @@ func (a *Actor) publishVideo() {
 				Bitrate: int(l.Bitrate), Transcoded: l.Transcoded && i == s.clientLayers,
 			})
 		}
-		for v := range s.viewers {
+		for v, vcap := range s.viewers {
 			if vc := a.clients[v]; vc != nil {
-				vs.Viewers = append(vs.Viewers, video.Viewer{Session: v, Sink: vc.conn.Video()})
+				vs.Viewers = append(vs.Viewers, video.Viewer{Session: v, Sink: vc.conn.Video(), Cap: vcap})
 			}
 		}
 		slices.SortFunc(vs.Viewers, func(x, y video.Viewer) int { return int(x.Session) - int(y.Session) })
 		in.Shares = append(in.Shares, vs)
+	}
+	for _, c := range a.shares {
+		add(c, c.share)
+	}
+	for _, c := range a.cameras {
+		add(c, c.camera)
 	}
 	a.opts.Video.Publish(in)
 }

@@ -12,10 +12,11 @@ const (
 	KindShareAudio
 	KindControl
 	KindBlob
+	KindCameraVideo
 	NumKinds
 )
 
-var kindNames = [NumKinds]string{"voice", "share-video", "share-audio", "control", "blobs"}
+var kindNames = [NumKinds]string{"voice", "share-video", "share-audio", "control", "blobs", "camera-video"}
 
 // String is the kind's name in ServerStatus.
 func (k Kind) String() string {

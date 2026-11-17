@@ -47,6 +47,16 @@ func (a *Actor) serverConfig() *pb.ServerConfig {
 			MaxSharesPerChannel: c.MaxScreenSharesPerChannel,
 			Transcode:           c.ScreenShare && a.opts.Transcode,
 		},
+		Camera: &pb.CameraConfig{
+			Enabled:              c.Camera,
+			MaxWidth:             c.MaxCameraWidth,
+			MaxHeight:            c.MaxCameraHeight,
+			MaxFps:               c.MaxCameraFPS,
+			MaxBitrate:           c.MaxCameraBandwidth,
+			MaxFrameBytes:        c.MaxCameraFrameBytes,
+			MaxCamerasPerChannel: c.MaxCamerasPerChannel,
+			Transcode:            a.cameraTranscode(),
+		},
 	}
 }
 
@@ -99,6 +109,7 @@ func (a *Actor) userStateFull(c *client, viewer *client) *pb.UserState {
 		PluginIdentity:  proto.String(c.pluginIdentity),
 		UserId:          proto.Uint32(uint32(c.userID)),
 		ScreenShare:     c.shareInfo(),
+		Camera:          c.cameraInfo(),
 		E2EeKey:         c.e2eeKey,
 		Bridged:         proto.Bool(c.bridged),
 	}

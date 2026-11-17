@@ -47,6 +47,8 @@ type fakeStream struct {
 	win *fakeWindow
 	// frames: when each complete frame was written (virtual time), in order.
 	writes []time.Time
+	// kind is the share kind it was opened for (0x14 or 0x15).
+	kind Kind
 }
 
 func newFakeStream(blocked bool, rate *atomic.Uint64) *fakeStream {
@@ -282,10 +284,11 @@ func (k *fakeSink) SendFallback(b []byte) error {
 
 func (k *fakeSink) MaxDatagramSize() int { return k.maxDg }
 
-func (k *fakeSink) OpenVideoStream() (transport.SendStream, error) {
+func (k *fakeSink) OpenVideoStream(kind Kind) (transport.SendStream, error) {
 	k.mu.Lock()
 	s := newFakeStream(k.block, &k.rate)
 	s.win = k.win
+	s.kind = kind
 	if k.shared {
 		if k.link == nil {
 			k.link = make(chan struct{}, 1)
@@ -705,7 +708,7 @@ func TestServeUpTemporal(t *testing.T) {
 			b = wire.AppendVideoFrame(b, f)
 		}
 		u := &upStream{Reader: bytes.NewReader(b)}
-		r.ServeUp(1, u)
+		r.ServeUp(1, KindScreen, u)
 		return u
 	}
 	key := wire.VideoFrame{Keyframe: true, Data: vector(t, "real/s320-00.bin")}

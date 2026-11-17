@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/mumble-neo/server/internal/pb"
+	"github.com/mumble-neo/server/internal/video"
 )
 
 // Fill writes what the monitor knows into st: everything except the
@@ -30,6 +31,12 @@ func (m *Monitor) Fill(st *pb.ServerStatus) {
 	ov.Transcoders = uint32(max(s.video.Transcoders, 0)) //nolint:gosec
 	if b.Transcoding {
 		ov.MaxTranscoders = uint32(max(b.MaxTranscoders, 0)) //nolint:gosec
+	}
+	ov.CameraTranscoders = uint32(max(s.camera.Transcoders, 0)) //nolint:gosec
+	if b.Transcoding && b.Config != nil {
+		if c := b.Config(); c != nil && c.Camera && c.CameraTranscode {
+			ov.MaxCameraTranscoders = uint32(max(b.MaxCameraTranscoders, 0)) //nolint:gosec
+		}
 	}
 	ov.SessionsQuic = uint32(s.byTransport[pb.SessionTransport_SESSION_TRANSPORT_QUIC])       //nolint:gosec
 	ov.SessionsRelay = uint32(s.byTransport[pb.SessionTransport_SESSION_TRANSPORT_RELAY])     //nolint:gosec
@@ -105,30 +112,26 @@ func (m *Monitor) Fill(st *pb.ServerStatus) {
 			break
 		}
 		net.Sessions = append(net.Sessions, &pb.ServerStatusSession{
-			Session:      r.session,
-			Transport:    r.transport,
-			InRate:       r.rate.sumIn(),
-			OutRate:      r.rate.sumOut(),
-			VoiceInRate:  r.rate.in[KindVoice],
-			VoiceOutRate: r.rate.out[KindVoice],
-			ShareInRate:  r.rate.in[KindShareVideo] + r.rate.in[KindShareAudio],
-			ShareOutRate: r.rate.out[KindShareVideo] + r.rate.out[KindShareAudio],
-			InTotal:      r.total.sumIn(),
-			OutTotal:     r.total.sumOut(),
-			Dropped:      uint32(min(r.rate.dropped, 1<<32-1)), //nolint:gosec
-			OnlineSecs:   uint32(max(now.Sub(r.joined), 0) / time.Second),
+			Session:       r.session,
+			Transport:     r.transport,
+			InRate:        r.rate.sumIn(),
+			OutRate:       r.rate.sumOut(),
+			VoiceInRate:   r.rate.in[KindVoice],
+			VoiceOutRate:  r.rate.out[KindVoice],
+			ShareInRate:   r.rate.in[KindShareVideo] + r.rate.in[KindShareAudio],
+			ShareOutRate:  r.rate.out[KindShareVideo] + r.rate.out[KindShareAudio],
+			CameraInRate:  r.rate.in[KindCameraVideo],
+			CameraOutRate: r.rate.out[KindCameraVideo],
+			InTotal:       r.total.sumIn(),
+			OutTotal:      r.total.sumOut(),
+			Dropped:       uint32(min(r.rate.dropped, 1<<32-1)), //nolint:gosec
+			OnlineSecs:    uint32(max(now.Sub(r.joined), 0) / time.Second),
 		})
 	}
 	st.Network = net
 
-	v := s.video
-	st.Relay = &pb.ServerStatusRelay{
-		Frames: v.Frames, Forwarded: v.Forwarded, Invalid: v.Invalid, OverBandwidth: v.OverBandwidth,
-		WrongShare: v.WrongShare, Superseded: v.Superseded, Congested: v.Congested,
-		StepsDown: v.StepsDown, StepsUp: v.StepsUp, Switches: v.Switches,
-		TranscodeStarts: v.TranscodeStarts, TranscodeFrames: v.TranscodeFrames, TranscodeInvalid: v.TranscodeInvalid,
-		Audio: v.Audio, AudioForwarded: v.AudioForwarded, AudioDropped: v.AudioDropped, AudioSendErrors: v.AudioSendErrors,
-	}
+	st.Relay = relayStatus(s.video)
+	st.CameraRelay = relayStatus(s.camera)
 
 	for _, pr := range m.problemList() {
 		st.Problems = append(st.Problems, &pb.ServerProblem{
@@ -146,4 +149,15 @@ func (m *Monitor) Fill(st *pb.ServerStatus) {
 		st.Log = append(st.Log, &pb.ServerLogLine{TimeMs: l.Time.UnixMilli(), Level: lvl, Message: l.Message, Attrs: l.Attrs})
 	}
 	st.LogWarnings, st.LogErrors = warns, errs
+}
+
+// relayStatus is the relay's counters of one kind of share.
+func relayStatus(v video.Stats) *pb.ServerStatusRelay {
+	return &pb.ServerStatusRelay{
+		Frames: v.Frames, Forwarded: v.Forwarded, Invalid: v.Invalid, OverBandwidth: v.OverBandwidth,
+		WrongShare: v.WrongShare, Superseded: v.Superseded, Congested: v.Congested,
+		StepsDown: v.StepsDown, StepsUp: v.StepsUp, Switches: v.Switches,
+		TranscodeStarts: v.TranscodeStarts, TranscodeFrames: v.TranscodeFrames, TranscodeInvalid: v.TranscodeInvalid,
+		Audio: v.Audio, AudioForwarded: v.AudioForwarded, AudioDropped: v.AudioDropped, AudioSendErrors: v.AudioSendErrors,
+	}
 }

@@ -2,6 +2,7 @@ package video
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mumble-neo/server/internal/model"
@@ -55,6 +56,15 @@ type forwarder struct {
 	q       []item
 	bytes   int
 	stopped bool
+	// qbytes is bytes as of the last unlock, for the link's bound.
+	qbytes atomic.Int64
+	// link is shared by every forwarder of the viewer (link.go).
+	link *link
+	// cap is the viewer's Cap; capLayer the largest layer it allows and
+	// ceilT its highest temporal layer on each layer (cap.go).
+	cap      Cap
+	capLayer int
+	ceilT    []int
 
 	// Push side. layer is the layer of the last accepted keyframe (-1
 	// before the first), inGOP its GOP; inOK is false once that GOP ended
@@ -121,14 +131,25 @@ type pending struct {
 	s     transport.SendStream // its stream, once open
 }
 
-func newForwarder(sh *share, viewer model.SessionID, sink Sink, limit int) *forwarder {
-	small := sh.clientLayers - 1
-	return &forwarder{
-		sh: sh, viewer: viewer, sink: sink, limit: limit, tun: &sh.r.tun,
+func newForwarder(sh *share, viewer model.SessionID, sink Sink, limit int, lk *link, c Cap) *forwarder {
+	f := &forwarder{
+		sh: sh, viewer: viewer, sink: sink, limit: limit, tun: &sh.r.tun, link: lk,
 		wake: make(chan struct{}, 1), done: make(chan struct{}),
-		layer: -1, target: small, targetT: topTemporal(&sh.layers[small]),
-		dropping: true, started: time.Now(), upWait: sh.r.tun.UpStable,
+		layer: -1, dropping: true, started: time.Now(), upWait: sh.r.tun.UpStable,
 	}
+	f.applyCap(c)
+	// The first stream is of the smallest client layer (no estimate yet),
+	// or the largest the cap allows when that is smaller.
+	f.target = max(sh.clientLayers-1, f.capLayer)
+	f.targetT = f.topT(f.target)
+	return f
+}
+
+// unlock publishes the queued byte count (for the link's bound) and
+// unlocks f.mu.
+func (f *forwarder) unlock() {
+	f.qbytes.Store(int64(f.bytes))
+	f.mu.Unlock()
 }
 
 func bit(layer int) uint8 { return 1 << uint(layer) }
@@ -157,23 +178,23 @@ func (f *forwarder) resetCur(code uint32) {
 func (f *forwarder) push(it item, active uint8) act {
 	f.mu.Lock()
 	if f.stopped {
-		f.mu.Unlock()
+		f.unlock()
 		return act{}
 	}
 	if it.end {
 		if p := f.pend; p != nil && it.layer == p.layer && it.gop == p.gop {
 			p.q = append(p.q, it)
-			f.mu.Unlock()
+			f.unlock()
 			return act{}
 		}
 		if f.inOK && it.layer == f.layer && it.gop == f.inGOP {
 			f.inOK = false
 			f.q = append(f.q, it)
-			f.mu.Unlock()
+			f.unlock()
 			f.signal()
 			return act{}
 		}
-		f.mu.Unlock()
+		f.unlock()
 		return act{}
 	}
 	now := it.enq
@@ -212,12 +233,12 @@ func (f *forwarder) push(it item, active uint8) act {
 	if queued || pended {
 		n := len(fr.Data)
 		waiting := len(f.q) > 0 || (pended && !fr.Keyframe)
-		if f.bytes+n > f.limit && waiting {
+		if (f.bytes+n > f.limit || f.link.over(n)) && waiting {
 			f.overflow()
 			a = f.down(now, true)
 			a.keyframes |= f.keyBit(f.target)
 			f.holdTC(&a)
-			f.mu.Unlock()
+			f.unlock()
 			return a
 		}
 		switch {
@@ -237,7 +258,7 @@ func (f *forwarder) push(it item, active uint8) act {
 		a.keyframes |= f.keyBit(f.target)
 	}
 	f.holdTC(&a)
-	f.mu.Unlock()
+	f.unlock()
 	if queued {
 		f.signal()
 	}
@@ -291,7 +312,7 @@ func (f *forwarder) abortPend(code uint32) {
 	if p.s != nil {
 		p.s.CancelWrite(transport.StreamErrorCode(code))
 		if code == wire.VideoResetSuperseded {
-			f.sh.r.stats.superseded.Add(1)
+			f.sh.st.superseded.Add(1)
 		}
 	}
 }
@@ -308,7 +329,7 @@ func (f *forwarder) syncPend() {
 // writePend writes the keyframe of the up switch p on a stream of its own,
 // alongside the viewer's current stream, then makes the switch.
 func (f *forwarder) writePend(p *pending) {
-	s, err := f.sink.OpenVideoStream()
+	s, err := f.sink.OpenVideoStream(f.sh.kind)
 	f.mu.Lock()
 	if f.pend != p || f.stopped || err != nil {
 		if err == nil {
@@ -322,11 +343,11 @@ func (f *forwarder) writePend(p *pending) {
 			f.abortPend(0)
 			f.target, f.targetT = f.layer, f.maxT
 		}
-		f.mu.Unlock()
+		f.unlock()
 		return
 	}
 	p.s = s
-	f.mu.Unlock()
+	f.unlock()
 	h := wire.VideoHeader{Sender: uint32(f.sh.sender), ShareID: f.sh.id, Layer: uint8(p.layer), GOP: f.sh.nextDownGOP(f.viewer)}
 	k := &p.key.frame
 	fh := wire.AppendVideoFrameHeader(nil, len(k.Data), k.Flags(), k.TS)
@@ -341,19 +362,19 @@ func (f *forwarder) writePend(p *pending) {
 	f.mu.Lock()
 	if f.pend != p {
 		// Abandoned meanwhile (abortPend reset the stream).
-		f.mu.Unlock()
+		f.unlock()
 		return
 	}
 	if err != nil {
 		f.abortPend(wire.VideoResetCongestion)
 		f.target, f.targetT = f.layer, f.maxT
-		f.mu.Unlock()
+		f.unlock()
 		return
 	}
 	// Not a bandwidth sample: written alongside run's writes, from a
 	// window that was not full (see estimator).
 	f.commitPend(p, time.Now())
-	f.mu.Unlock()
+	f.unlock()
 	f.signal()
 }
 
@@ -374,11 +395,11 @@ func (f *forwarder) commitPend(p *pending, now time.Time) {
 	f.cur, f.curLayer, f.curGOP, f.hasCur, f.dead = p.s, p.layer, p.gop, true, false
 	f.bytes -= len(p.key.frame.Data)
 	if p.layer != f.layer {
-		f.sh.r.stats.switches.Add(1)
+		f.sh.st.switches.Add(1)
 		f.lastSwitch = now
 	}
 	f.layer, f.inGOP, f.inOK, f.dropping = p.layer, p.gop, true, false
-	f.maxT = min(f.targetT, topTemporal(&f.sh.layers[f.layer]))
+	f.maxT = f.clampT(f.layer, f.targetT)
 	if f.target == f.layer {
 		f.targetT = f.maxT
 	}
@@ -424,17 +445,17 @@ func (f *forwarder) startGOP(it item, now time.Time) {
 	}
 	if behind && f.hasCur && !f.dead {
 		f.resetCur(wire.VideoResetSuperseded)
-		f.sh.r.stats.superseded.Add(1)
+		f.sh.st.superseded.Add(1)
 	}
 	if it.layer != f.layer {
 		if f.layer >= 0 {
-			f.sh.r.stats.switches.Add(1)
+			f.sh.st.switches.Add(1)
 			f.lastSwitch = now
 		}
 		f.maxT = f.targetT
 	}
 	f.layer, f.inGOP, f.inOK, f.dropping = it.layer, it.gop, true, false
-	f.maxT = min(f.maxT, topTemporal(&f.sh.layers[f.layer]))
+	f.maxT = f.clampT(f.layer, f.maxT)
 	if f.target == f.layer {
 		f.targetT = f.maxT
 	}
@@ -450,7 +471,7 @@ func (f *forwarder) overflow() {
 		f.resetCur(wire.VideoResetCongestion)
 	}
 	f.dropping, f.inOK = true, false
-	f.sh.r.stats.congested.Add(1)
+	f.sh.st.congested.Add(1)
 }
 
 // queueDelay is how long the oldest frame not yet written (or being
@@ -502,11 +523,15 @@ func (f *forwarder) checkPaused(active uint8) act {
 	if active == 0 || f.target >= f.sh.clientLayers || active&bit(f.target) != 0 {
 		return act{}
 	}
-	for l := 0; l < f.sh.clientLayers; l++ {
-		if active&bit(l) != 0 {
-			f.target = l
-			f.targetT = max(fitTemporal(&f.sh.layers[l], f.est.est, 1, true), 0)
-			return act{keyframes: bit(l)}
+	// The largest that sends within the viewer's cap, else the largest
+	// that sends.
+	for _, from := range []int{f.capLayer, 0} {
+		for l := from; l < f.sh.clientLayers; l++ {
+			if active&bit(l) != 0 {
+				f.target = l
+				f.targetT = f.clampT(l, fitTemporal(&f.sh.layers[l], f.est.est, 1, true))
+				return act{keyframes: bit(l)}
+			}
 		}
 	}
 	return act{}
@@ -535,15 +560,15 @@ func (f *forwarder) down(now time.Time, forced bool) act {
 	case f.layer >= 0 && f.target < f.layer:
 		f.target, f.targetT = f.layer, f.maxT
 		unmade = true
-	case f.target == f.layer && f.maxT > 0:
+	case f.target == f.layer && f.maxT > f.floorT(f.layer, now):
 		f.maxT--
 		f.targetT = f.maxT
 		f.purgeAbove()
-	case f.target != f.layer && f.targetT > 0:
+	case f.target != f.layer && f.targetT > f.floorT(f.target, now):
 		f.targetT--
-	case f.target+1 < len(f.sh.layers) && (f.target+1 != f.sh.tcIndex || !now.Before(f.tcRetry)):
+	case f.below(f.target, now):
 		f.target++
-		f.targetT = max(fitTemporal(&f.sh.layers[f.target], f.est.est, 1, true), 0)
+		f.targetT = f.clampT(f.target, fitTemporal(&f.sh.layers[f.target], f.est.est, 1, true))
 		a.keyframes = f.keyBit(f.target)
 	default:
 		stepped = false
@@ -551,7 +576,8 @@ func (f *forwarder) down(now time.Time, forced bool) act {
 	if !stepped {
 		return a
 	}
-	f.sh.r.stats.stepsDown.Add(1)
+	f.sh.st.stepsDown.Add(1)
+	f.link.down(now)
 	// The first down step soon after an up step is that probe failing: the
 	// next one waits twice as long. Further steps down are the link getting
 	// worse, not the probe failing again (counting them took the wait from
@@ -625,26 +651,38 @@ func (f *forwarder) up(now time.Time, active uint8) act {
 		// measured. Only a probe tells.
 		est = 0
 	}
-	if f.maxT < topTemporal(l) {
+	if f.maxT < f.topT(f.layer) {
 		if est > 0 && need(l, f.maxT+1)*f.tun.UpHeadroom > est {
+			return a
+		}
+		if !f.link.tryUp(now, calm, f.upWait, f.tun.UpLinkGap) {
 			return a
 		}
 		f.maxT++
 		f.targetT = f.maxT
 	} else {
 		next := f.layer - 1
-		if next < 0 || (next < f.sh.clientLayers && active&bit(next) == 0) {
+		if next < f.capLayer || (next < f.sh.clientLayers && active&bit(next) == 0) {
 			return a
 		}
 		t := fitTemporal(&f.sh.layers[next], est, f.tun.UpHeadroom, false)
 		if t < 0 {
 			return a
 		}
+		t = f.clampT(next, t)
+		if t < f.floorT(next, now) {
+			// A camera goes up a layer only at a frame rate it would not
+			// leave that layer for at once.
+			return a
+		}
+		if !f.link.tryUp(now, calm, f.upWait, f.tun.UpLinkGap) {
+			return a
+		}
 		f.target, f.targetT = next, t
 		a.keyframes = f.keyBit(next)
 	}
 	f.lastUp = now
-	f.sh.r.stats.stepsUp.Add(1)
+	f.sh.st.stepsUp.Add(1)
 	return a
 }
 
@@ -670,7 +708,7 @@ func (f *forwarder) holdTC(a *act) {
 // It reports whether the forwarder still holds the layer (it is on it).
 func (f *forwarder) tcDenied(now time.Time) bool {
 	f.mu.Lock()
-	defer f.mu.Unlock()
+	defer f.unlock()
 	tc := f.sh.tcIndex
 	f.tcRetry = now.Add(f.tun.TranscodeRestartEvery)
 	if f.target == tc {
@@ -689,13 +727,25 @@ func (f *forwarder) tcDenied(now time.Time) bool {
 // estimate is the viewer's bandwidth estimate (0: none yet).
 func (f *forwarder) estimate() float64 {
 	f.mu.Lock()
-	defer f.mu.Unlock()
+	defer f.unlock()
 	return f.est.est
+}
+
+// tcWant is the transcoder bitrate this viewer can take: transcodeShare of
+// its estimate, at most its cap's MaxBitrate (0: no opinion).
+func (f *forwarder) tcWant() float64 {
+	f.mu.Lock()
+	defer f.unlock()
+	w := f.est.est * transcodeShare
+	if c := float64(f.cap.MaxBitrate); c > 0 && (w <= 0 || c < w) {
+		w = c
+	}
+	return w
 }
 
 func (f *forwarder) state() ViewerState {
 	f.mu.Lock()
-	defer f.mu.Unlock()
+	defer f.unlock()
 	return ViewerState{Layer: f.layer, Target: f.target, MaxTemporal: f.maxT, Estimate: f.est.est}
 }
 
@@ -711,7 +761,7 @@ func (f *forwarder) signal() {
 func (f *forwarder) stop() {
 	f.mu.Lock()
 	if f.stopped {
-		f.mu.Unlock()
+		f.unlock()
 		return
 	}
 	f.stopped = true
@@ -725,7 +775,7 @@ func (f *forwarder) stop() {
 	f.resetCur(wire.VideoResetEnded)
 	var a act
 	f.holdTC(&a)
-	f.mu.Unlock()
+	f.unlock()
 	close(f.done)
 	f.sh.apply(f, a)
 }
@@ -744,14 +794,14 @@ func (f *forwarder) next() (it item, ok bool) {
 			// to them can be under way.
 			old := f.retire
 			f.retire = nil
-			f.mu.Unlock()
+			f.unlock()
 			for _, s := range old {
 				_ = s.Close()
 			}
 			f.mu.Lock()
 			continue
 		}
-		f.mu.Unlock()
+		f.unlock()
 		select {
 		case <-f.wake:
 		case <-f.done:
@@ -759,7 +809,7 @@ func (f *forwarder) next() (it item, ok bool) {
 		f.mu.Lock()
 	}
 	if f.stopped {
-		f.mu.Unlock()
+		f.unlock()
 		return item{}, false
 	}
 	it = f.q[0]
@@ -769,7 +819,7 @@ func (f *forwarder) next() (it item, ok bool) {
 	if !it.end {
 		f.writing, f.writingEnq = true, it.enq
 	}
-	f.mu.Unlock()
+	f.unlock()
 	return it, true
 }
 
@@ -791,7 +841,7 @@ func (f *forwarder) run() {
 					s.CancelWrite(transport.StreamErrorCode(it.code))
 				}
 			}
-			f.mu.Unlock()
+			f.unlock()
 			continue
 		}
 		if it.frame.Keyframe && (!f.hasCur || it.layer != f.curLayer || it.gop != f.curGOP) {
@@ -803,11 +853,11 @@ func (f *forwarder) run() {
 		f.mu.Lock()
 		s := f.cur
 		if s == nil || f.dead || it.layer != f.curLayer || it.gop != f.curGOP {
-			f.mu.Unlock()
+			f.unlock()
 			f.doneWriting(0, time.Time{})
 			continue
 		}
-		f.mu.Unlock()
+		f.unlock()
 		hdr = wire.AppendVideoFrameHeader(hdr[:0], len(it.frame.Data), it.frame.Flags(), it.frame.TS)
 		start := time.Now()
 		ok = f.write(s, hdr, it.frame.Data)
@@ -825,7 +875,7 @@ func (f *forwarder) doneWriting(n int, start time.Time) {
 	end := time.Now()
 	skip := f.sampleSkip()
 	f.mu.Lock()
-	defer f.mu.Unlock()
+	defer f.unlock()
 	f.writing = false
 	if n == 0 || f.pend != nil {
 		f.est.breakRun()
@@ -855,7 +905,7 @@ func (f *forwarder) lost() act {
 	f.abortPend(wire.VideoResetCongestion)
 	clear(f.q)
 	f.q, f.bytes = f.q[:0], 0
-	f.sh.r.stats.congested.Add(1)
+	f.sh.st.congested.Add(1)
 	a := f.down(time.Now(), true)
 	a.keyframes |= f.keyBit(f.target)
 	f.holdTC(&a)
@@ -881,7 +931,7 @@ func (f *forwarder) write(s transport.SendStream, bufs ...[]byte) bool {
 		f.resetCur(wire.VideoResetCongestion)
 		a = f.lost()
 	}
-	f.mu.Unlock()
+	f.unlock()
 	f.sh.apply(f, a)
 	return false
 }
@@ -894,11 +944,11 @@ func (f *forwarder) open(layer int, gop uint32) bool {
 	f.mu.Lock()
 	old := f.cur
 	f.cur, f.curLayer, f.curGOP, f.hasCur, f.dead = nil, layer, gop, true, false
-	f.mu.Unlock()
+	f.unlock()
 	if old != nil {
 		_ = old.Close()
 	}
-	s, err := f.sink.OpenVideoStream()
+	s, err := f.sink.OpenVideoStream(f.sh.kind)
 	f.mu.Lock()
 	if err != nil {
 		var a act
@@ -906,12 +956,12 @@ func (f *forwarder) open(layer int, gop uint32) bool {
 			f.dead = true
 			a = f.lost()
 		}
-		f.mu.Unlock()
+		f.unlock()
 		f.sh.apply(f, a)
 		return false
 	}
 	if f.stopped || f.curLayer != layer || f.curGOP != gop || f.dead {
-		f.mu.Unlock()
+		f.unlock()
 		code := wire.VideoResetSuperseded
 		if f.stopped {
 			code = wire.VideoResetEnded
@@ -922,7 +972,7 @@ func (f *forwarder) open(layer int, gop uint32) bool {
 	// Published before the header is written, so push and stop can reset
 	// it even while that write blocks.
 	f.cur = s
-	f.mu.Unlock()
+	f.unlock()
 	h := wire.VideoHeader{Sender: uint32(f.sh.sender), ShareID: f.sh.id, Layer: uint8(layer), GOP: f.sh.nextDownGOP(f.viewer)}
 	return f.write(s, wire.AppendVideoDownHeader(nil, h))
 }

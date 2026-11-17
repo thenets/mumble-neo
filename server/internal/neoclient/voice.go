@@ -214,8 +214,8 @@ func (c *Client) readUni(s recvStream) {
 	switch kind {
 	case wire.StreamVoiceDown:
 		c.readVoiceDown(s, r)
-	case wire.StreamVideoDown:
-		c.readVideoDown(s, r)
+	case wire.StreamVideoDown, wire.StreamCameraDown:
+		c.readVideoDown(s, r, kind == wire.StreamCameraDown)
 	default:
 		c.addViolation(fmt.Sprintf("server opened a uni stream of kind %s", kind))
 		s.CancelRead(0)

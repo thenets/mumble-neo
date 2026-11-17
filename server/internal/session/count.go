@@ -5,6 +5,7 @@ import (
 
 	"github.com/mumble-neo/server/internal/monitor"
 	"github.com/mumble-neo/server/internal/transport"
+	"github.com/mumble-neo/server/internal/video"
 	"github.com/mumble-neo/server/internal/wire"
 )
 
@@ -24,28 +25,38 @@ func (c countReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// countRecv counts a 0x04 video stream (share video in).
+// countRecv counts a 0x04 or 0x05 video stream (share or camera video in).
 type countRecv struct {
 	transport.ReceiveStream
-	ctr *monitor.Counters
+	ctr  *monitor.Counters
+	kind monitor.Kind
 }
 
 func (c *countRecv) Read(p []byte) (int, error) {
 	n, err := c.ReceiveStream.Read(p)
-	c.ctr.In(monitor.KindShareVideo, n)
+	c.ctr.In(c.kind, n)
 	return n, err
 }
 
-// countSend counts a 0x14 video stream (share video out).
+// countSend counts a 0x14 or 0x15 video stream (share or camera video out).
 type countSend struct {
 	transport.SendStream
-	ctr *monitor.Counters
+	ctr  *monitor.Counters
+	kind monitor.Kind
 }
 
 func (c *countSend) Write(p []byte) (int, error) {
 	n, err := c.SendStream.Write(p)
-	c.ctr.Out(monitor.KindShareVideo, n)
+	c.ctr.Out(c.kind, n)
 	return n, err
+}
+
+// videoKind is the traffic kind of a share of kind k.
+func videoKind(k video.Kind) monitor.Kind {
+	if k == video.KindCamera {
+		return monitor.KindCameraVideo
+	}
+	return monitor.KindShareVideo
 }
 
 // countStream counts a blob stream both ways.

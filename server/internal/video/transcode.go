@@ -69,17 +69,19 @@ type tcHandle struct {
 // tcSource is the transcoder's source layer (the smallest client layer).
 func (s *share) tcSource() int { return s.clientLayers - 1 }
 
-// tcBitrate is the bitrate for the transcoder now. Callers hold s.mu.
+// tcBitrate is the bitrate for the transcoder now: what its slowest viewer
+// takes (transcodeShare of its estimate, and no more than its cap's
+// max_bitrate). Callers hold s.mu.
 func (s *share) tcBitrate() int {
 	slowest := 0.0
 	for f := range s.tc.viewers {
-		if e := f.estimate(); e > 0 && (slowest == 0 || e < slowest) {
-			slowest = e
+		if w := f.tcWant(); w > 0 && (slowest == 0 || w < slowest) {
+			slowest = w
 		}
 	}
 	b := float64(s.layers[s.tcIndex].Bitrate)
 	if slowest > 0 {
-		b = slowest * transcodeShare
+		b = slowest
 	}
 	return int(min(max(b, TranscodeMinBitrate), TranscodeMaxBitrate))
 }
@@ -117,8 +119,8 @@ func (s *share) tcUpdate(changed []*forwarder) uint8 {
 		}
 		if tc.t == nil && !tc.starting {
 			if !tc.slot {
-				if int(s.r.transcoders.Add(1)) > s.r.opts.MaxTranscoders {
-					s.r.transcoders.Add(-1)
+				if int(s.r.transcoders[s.kind].Add(1)) > s.r.maxTranscoders(s.kind) {
+					s.r.transcoders[s.kind].Add(-1)
 					s.tcDenyAll(now)
 				} else {
 					tc.slot = true
@@ -200,7 +202,7 @@ func (s *share) tcClose(h tcHandle) {
 		}
 	}
 	if h.slot {
-		s.r.transcoders.Add(-1)
+		s.r.transcoders[s.kind].Add(-1)
 	}
 }
 
@@ -236,7 +238,7 @@ func (s *share) tcStart(bitrate int) {
 	}
 	tc.t, tc.bitrate, tc.started = t, bitrate, now
 	tc.srcLive, tc.outOK = false, false
-	s.r.stats.transcodeStarts.Add(1)
+	s.st.transcodeStarts.Add(1)
 	s.tcArmLinger()
 	s.mu.Unlock()
 	s.r.log.Debug("video: transcoder started", "share", s.id, "bitrate", bitrate,
@@ -315,13 +317,13 @@ func (s *share) tcEmit(gen uint64, f wire.VideoFrame) {
 	if _, err := tc.gop.Check(f.Keyframe, 0, f.Data, out); err != nil {
 		tc.outOK = false
 		s.mu.Unlock()
-		s.r.stats.transcodeInvalid.Add(1)
+		s.st.transcodeInvalid.Add(1)
 		s.r.log.Warn("video: invalid transcoder output", "share", s.id, "err", err)
 		return
 	}
 	gop := tc.outGOP
 	s.mu.Unlock()
-	s.r.stats.transcodeFrames.Add(1)
+	s.st.transcodeFrames.Add(1)
 	f.Temporal = 0
 	e := s.r.snap.Load().byID[s.id]
 	if e == nil || e.live != s {

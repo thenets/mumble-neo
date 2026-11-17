@@ -103,7 +103,9 @@ type client struct {
 	canEnter             map[model.ChannelID]bool // what this client was last told
 	lastPing             *pb.Ping                 // stats: most recent Ping
 	screenShareV2        bool                     // Hello.capabilities has screen-share-v2
-	share                *screenShare             // live screen share, nil when not sharing
+	share                *liveVideo               // live screen share, nil when not sharing
+	cameraV1             bool                     // Hello.capabilities has camera-v1
+	camera               *liveVideo               // live camera, nil when not sending one
 	extra                map[string]any           // feature handlers' per-session scratch
 }
 

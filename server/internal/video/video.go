@@ -1,10 +1,17 @@
-// Package video is the screen sharing hot path (docs/protocol.md section 9).
-// The state actor describes every live share (sharer, layers, share audio
-// on/off, subscribers) in an Input after each inbox drain and publishes it
-// (Relay.Publish); the session layer hands every 0x04 stream to
-// Relay.ServeUp and every share audio body to Relay.RouteShareAudio, which
-// load the resulting Snapshot atomically and never take a lock shared with
-// the actor.
+// Package video is the screen sharing and camera hot path
+// (docs/protocol.md sections 9 and 12). The state actor describes every
+// live share (sharer, kind, layers, share audio on/off, subscribers and
+// their caps) in an Input after each inbox drain and publishes it
+// (Relay.Publish); the session layer hands every 0x04 (screen) and 0x05
+// (camera) stream to Relay.ServeUp and every share audio body to
+// Relay.RouteShareAudio, which load the resulting Snapshot atomically and
+// never take a lock shared with the actor.
+//
+// A camera is a share of KindCamera: the same pipeline with its own limits,
+// stream kinds, transcoder cap and counters, a frame-rate-aware adaptation
+// ladder (cap.go) and per-subscription viewer caps. All the forwarders of
+// one viewer share a link (link.go), so its subscriptions do not probe
+// upward as if each had the viewer's connection to itself.
 //
 // A share has up to two client layers (simulcast), each with up to three
 // VP9 temporal layers, and optionally a transcoded layer the relay encodes
@@ -37,38 +44,80 @@ import (
 	"github.com/mumble-neo/server/internal/vp9"
 )
 
-// Sink delivers screen sharing traffic to one viewer. The session layer
-// implements it. Share audio goes through the voice.Sink methods (datagram,
-// or the 0x13 fallback stream); OpenVideoStream opens a 0x14 stream with
-// its kind byte written and may block (the forwarder goroutine calls it).
+// Kind is what a share carries.
+type Kind uint8
+
+const (
+	// KindScreen is a screen share (stream kinds 0x04/0x14).
+	KindScreen Kind = iota
+	// KindCamera is a camera (stream kinds 0x05/0x15).
+	KindCamera
+	// NumKinds counts the kinds.
+	NumKinds
+)
+
+// String names the kind for logs.
+func (k Kind) String() string {
+	if k == KindCamera {
+		return "camera"
+	}
+	return "screen"
+}
+
+// Sink delivers screen sharing and camera traffic to one viewer. The
+// session layer implements it. Share audio goes through the voice.Sink
+// methods (datagram, or the 0x13 fallback stream); OpenVideoStream opens a
+// 0x14 (KindScreen) or 0x15 (KindCamera) stream with its kind byte written
+// and may block (the forwarder goroutine calls it).
 type Sink interface {
 	voice.Sink
-	OpenVideoStream() (transport.SendStream, error)
+	OpenVideoStream(kind Kind) (transport.SendStream, error)
 }
 
 // Input is the actor's description of every live share.
 type Input struct {
 	Version uint64
-	// MaxBitrate is -max-video-bandwidth (bits/s of video per share, all
-	// client layers together); MaxAudioBitrate -max-share-audio-bandwidth;
-	// MaxFrameBytes -max-video-frame-bytes.
+	// MaxBitrate is -max-video-bandwidth (bits/s of video per screen share,
+	// all client layers together); MaxAudioBitrate
+	// -max-share-audio-bandwidth; MaxFrameBytes -max-video-frame-bytes.
 	MaxBitrate, MaxAudioBitrate, MaxFrameBytes uint32
-	Shares                                     []Share
+	// Camera are the limits of cameras (-max-camera-bandwidth,
+	// -max-camera-frame-bytes).
+	Camera Limits
+	Shares []Share
 }
 
-// Share is one live share. The actor never reuses an ID, so Sender and
-// Layers are fixed for the life of an ID.
+// Limits are the video limits of one kind of share.
+type Limits struct {
+	MaxBitrate, MaxFrameBytes uint32
+}
+
+// limits are the video limits of kind k.
+func (in *Input) limits(k Kind) Limits {
+	if k == KindCamera {
+		return in.Camera
+	}
+	return Limits{MaxBitrate: in.MaxBitrate, MaxFrameBytes: in.MaxFrameBytes}
+}
+
+// Share is one live share. The actor never reuses an ID (across kinds), so
+// Sender, Kind and Layers are fixed for the life of an ID.
 type Share struct {
-	ID       uint32
-	Sender   model.SessionID
-	HasAudio bool
+	ID     uint32
+	Sender model.SessionID
+	Kind   Kind
+	// Framerate is the declared frame rate (of all temporal layers); 0 when
+	// unknown. It places the temporal layers on the frame rate scale (the
+	// camera ladder and Cap.MaxFPS).
+	Framerate int
+	HasAudio  bool
 	// Layers are ScreenShareInfo.layers, indexed by the layer byte: the
 	// client's layers, largest first (at least one), then the transcoded
 	// one when the server has one. Each client layer's Config carries the
 	// share's temporal layer count; the transcoded layer has 1.
 	Layers []Layer
-	// Viewers are the subscribers (all with the screen-share-v2
-	// capability, never the sharer).
+	// Viewers are the subscribers (all with the share's capability, never
+	// the sharer).
 	Viewers []Viewer
 }
 
@@ -85,6 +134,21 @@ type Layer struct {
 type Viewer struct {
 	Session model.SessionID
 	Sink    Sink
+	// Cap bounds what the adaptation may send this viewer of this share
+	// (cameras; the zero Cap is no limit). A new Cap for a viewer already
+	// subscribed applies at once, without a new forwarder.
+	Cap Cap
+}
+
+// Cap is a viewer's limit on one subscription (CameraViewCap); a zero
+// field is no limit. See cap.go.
+type Cap struct {
+	// MaxShortSide: the largest min(width, height) of a layer.
+	MaxShortSide int
+	// MaxFPS: the highest frame rate of a temporal layer.
+	MaxFPS int
+	// MaxBitrate: the highest bitrate (bits/s) of a rung.
+	MaxBitrate int
 }
 
 // Hooks are how the relay reaches the actor. Both must not block (the
@@ -149,21 +213,30 @@ type Options struct {
 	// the server has no transcoded layer (the actor then lists none, see
 	// Relay.Transcoding).
 	Transcode TranscoderFactory
-	// MaxTranscoders caps the transcoders running at once in the whole
-	// relay (-video-transcode-max); 0 means DefaultMaxTranscoders.
-	MaxTranscoders int
-	Logger         *slog.Logger
+	// MaxTranscoders caps the screen share transcoders running at once in
+	// the whole relay (-video-transcode-max); 0 means
+	// DefaultMaxTranscoders. MaxCameraTranscoders is the same for cameras
+	// (-camera-transcode-max); 0 means DefaultMaxTranscoders.
+	MaxTranscoders       int
+	MaxCameraTranscoders int
+	Logger               *slog.Logger
 }
 
-// DefaultMaxTranscoders is the -video-transcode-max default.
+// DefaultMaxTranscoders is the -video-transcode-max and
+// -camera-transcode-max default.
 const DefaultMaxTranscoders = 4
 
 // Snapshot is the immutable table the relay publishes.
 type Snapshot struct {
 	Version  uint64
 	byID     map[uint32]*entry
-	bySender map[model.SessionID]*entry
-	maxFrame int
+	bySender map[senderKey]*entry
+}
+
+// senderKey finds a sender's live share of one kind.
+type senderKey struct {
+	sender model.SessionID
+	kind   Kind
 }
 
 type entry struct {
@@ -172,11 +245,12 @@ type entry struct {
 	fwd  []*forwarder
 }
 
-// Shares is the number of live shares in the snapshot.
+// Shares is the number of live shares (of every kind) in the snapshot.
 func (s *Snapshot) Shares() int { return len(s.byID) }
 
-// Relay relays screen shares. ServeUp and RouteShareAudio are safe for
-// concurrent use; Publish is called by one goroutine (the actor) at a time.
+// Relay relays screen shares and cameras. ServeUp and RouteShareAudio are
+// safe for concurrent use; Publish is called by one goroutine (the actor)
+// at a time.
 type Relay struct {
 	opts  Options
 	tun   Tuning
@@ -184,14 +258,16 @@ type Relay struct {
 	hooks atomic.Pointer[Hooks]
 	log   *slog.Logger
 
-	// transcoders counts the running transcoders (Options.MaxTranscoders).
-	transcoders atomic.Int32
+	// transcoders counts the running transcoders of each kind
+	// (Options.MaxTranscoders, Options.MaxCameraTranscoders).
+	transcoders [NumKinds]atomic.Int32
 
 	// Owned by the Publish caller.
-	live map[uint32]*share
-	fwd  map[fwdKey]*forwarder
+	live  map[uint32]*share
+	fwd   map[fwdKey]*forwarder
+	links map[model.SessionID]*link
 
-	stats counters
+	stats [NumKinds]counters
 }
 
 type fwdKey struct {
@@ -242,11 +318,17 @@ func NewRelay(opts Options) *Relay {
 	if opts.MaxTranscoders <= 0 {
 		opts.MaxTranscoders = DefaultMaxTranscoders
 	}
-	r := &Relay{opts: opts, tun: DefaultTuning(), log: opts.Logger, live: map[uint32]*share{}, fwd: map[fwdKey]*forwarder{}}
+	if opts.MaxCameraTranscoders <= 0 {
+		opts.MaxCameraTranscoders = DefaultMaxTranscoders
+	}
+	r := &Relay{
+		opts: opts, tun: DefaultTuning(), log: opts.Logger,
+		live: map[uint32]*share{}, fwd: map[fwdKey]*forwarder{}, links: map[model.SessionID]*link{},
+	}
 	if opts.Tuning != nil {
 		r.tun = *opts.Tuning
 	}
-	r.snap.Store(&Snapshot{byID: map[uint32]*entry{}, bySender: map[model.SessionID]*entry{}})
+	r.snap.Store(&Snapshot{byID: map[uint32]*entry{}, bySender: map[senderKey]*entry{}})
 	r.hooks.Store(&Hooks{})
 	return r
 }
@@ -261,63 +343,95 @@ func (r *Relay) SetHooks(h Hooks) { r.hooks.Store(&h) }
 // Snapshot returns the current table.
 func (r *Relay) Snapshot() *Snapshot { return r.snap.Load() }
 
-// Stats returns the cumulative counters.
-func (r *Relay) Stats() Stats {
-	c := &r.stats
+// maxTranscoders is the transcoder cap of kind k.
+func (r *Relay) maxTranscoders(k Kind) int {
+	if k == KindCamera {
+		return r.opts.MaxCameraTranscoders
+	}
+	return r.opts.MaxTranscoders
+}
+
+// Stats returns the cumulative counters of screen shares.
+func (r *Relay) Stats() Stats { return r.KindStats(KindScreen) }
+
+// KindStats returns the cumulative counters of one kind of share (the
+// audio counters are only ever set for KindScreen).
+func (r *Relay) KindStats(k Kind) Stats {
+	c := &r.stats[k]
 	return Stats{
 		Frames: c.frames.Load(), Forwarded: c.forwarded.Load(),
 		Invalid: c.invalid.Load(), OverBandwidth: c.overBandwidth.Load(), WrongShare: c.wrongShare.Load(),
 		Superseded: c.superseded.Load(), Congested: c.congested.Load(),
 		StepsDown: c.stepsDown.Load(), StepsUp: c.stepsUp.Load(), Switches: c.switches.Load(),
 		TranscodeStarts: c.transcodeStarts.Load(), TranscodeFrames: c.transcodeFrames.Load(),
-		TranscodeInvalid: c.transcodeInvalid.Load(), Transcoders: int(r.transcoders.Load()),
+		TranscodeInvalid: c.transcodeInvalid.Load(), Transcoders: int(r.transcoders[k].Load()),
 		Audio: c.audio.Load(), AudioForwarded: c.audioForwarded.Load(),
 		AudioDropped: c.audioDropped.Load(), AudioSendErrors: c.audioSendErrors.Load(),
 	}
 }
 
 // Publish replaces the table: shares that are gone end (their sharer's
-// 0x04 streams and their viewers' 0x14 streams are reset with 0x13, their
-// transcoder stops), viewers that are gone have their forwarder stopped,
-// new viewers get one. It never blocks.
+// 0x04/0x05 streams and their viewers' 0x14/0x15 streams are reset with
+// 0x13, their transcoder stops), viewers that are gone have their forwarder
+// stopped, new viewers get one, and viewers whose Cap changed get the new
+// one. It never blocks.
 func (r *Relay) Publish(in *Input) {
 	snap := &Snapshot{
 		Version:  in.Version,
 		byID:     make(map[uint32]*entry, len(in.Shares)),
-		bySender: make(map[model.SessionID]*entry, len(in.Shares)),
-		maxFrame: int(in.MaxFrameBytes),
+		bySender: make(map[senderKey]*entry, len(in.Shares)),
 	}
-	limit := r.opts.QueueBytes
-	if limit <= 0 {
-		limit = int(int64(in.MaxBitrate) / 8 * int64(r.opts.QueueWindow) / int64(time.Second))
-		limit = max(limit, int(in.MaxFrameBytes))
+	var limits [NumKinds]int
+	for k := range NumKinds {
+		lim := in.limits(k)
+		limits[k] = r.opts.QueueBytes
+		if limits[k] <= 0 {
+			limits[k] = int(int64(lim.MaxBitrate) / 8 * int64(r.opts.QueueWindow) / int64(time.Second))
+			limits[k] = max(limits[k], int(lim.MaxFrameBytes))
+		}
 	}
 	keepFwd := map[fwdKey]bool{}
+	members := map[model.SessionID][]*forwarder{}
 	for _, s := range in.Shares {
-		if len(s.Layers) == 0 {
+		if len(s.Layers) == 0 || s.Kind >= NumKinds {
 			continue // the actor always lists one
 		}
 		l := r.live[s.ID]
 		if l == nil {
-			l = newShare(r, s.ID, s.Sender, s.Layers, in.MaxBitrate, in.MaxAudioBitrate, in.MaxFrameBytes)
+			lim := in.limits(s.Kind)
+			audio := in.MaxAudioBitrate
+			if s.Kind != KindScreen {
+				audio = 0
+			}
+			l = newShare(r, s.ID, s.Sender, s.Layers, lim.MaxBitrate, audio, lim.MaxFrameBytes)
+			l.setKind(s.Kind, s.Framerate)
 			r.live[s.ID] = l
 		}
 		e := &entry{Share: s, live: l}
+		e.Kind = l.kind
 		e.Layers = l.layers
 		e.Viewers = append([]Viewer(nil), s.Viewers...)
 		for _, v := range e.Viewers {
 			k := fwdKey{s.ID, v.Session}
 			f := r.fwd[k]
 			if f == nil {
-				f = newForwarder(l, v.Session, v.Sink, limit)
+				lk := r.links[v.Session]
+				if lk == nil {
+					lk = &link{}
+					r.links[v.Session] = lk
+				}
+				f = newForwarder(l, v.Session, v.Sink, limits[l.kind], lk, v.Cap)
 				r.fwd[k] = f
 				go f.run()
+			} else {
+				f.setCap(v.Cap)
 			}
 			keepFwd[k] = true
 			e.fwd = append(e.fwd, f)
+			members[v.Session] = append(members[v.Session], f)
 		}
 		snap.byID[s.ID] = e
-		snap.bySender[s.Sender] = e
+		snap.bySender[senderKey{s.Sender, l.kind}] = e
 	}
 	r.snap.Store(snap)
 	for k, f := range r.fwd {
@@ -325,6 +439,14 @@ func (r *Relay) Publish(in *Input) {
 			delete(r.fwd, k)
 			f.stop()
 		}
+	}
+	for v, lk := range r.links {
+		m := members[v]
+		if len(m) == 0 {
+			delete(r.links, v)
+			continue
+		}
+		lk.setMembers(m)
 	}
 	for id, l := range r.live {
 		if snap.byID[id] == nil {

@@ -72,10 +72,16 @@ const (
 	keyRequestBurst       = 20
 )
 
-// ScreenShareStart / Update / Stop / Watch share one bucket.
+// ScreenShareStart / Update / Stop / Watch share one bucket. CameraStart
+// and CameraStop share another; CameraWatch (up to 64 cameras each, and
+// sent again when a viewer's tiles change size) has its own.
 const (
 	screenShareRate  = 2
 	screenShareBurst = 10
+	cameraRate       = 2
+	cameraBurst      = 10
+	cameraWatchRate  = 5
+	cameraWatchBurst = 20
 )
 
 // ServerStatusGet: the status window asks every 1-2 s; the server samples
@@ -125,7 +131,10 @@ type conn struct {
 	// session's 0x04 streams and type-2 datagrams are accepted while the
 	// server relays shares (shareOn).
 	screenShare atomic.Bool
-	videoUp     chan struct{} // open 0x04 streams (wire.MaxVideoUpStreams per layer)
+	// camera: Hello.capabilities had camera-v1, so the session's 0x05
+	// streams are accepted while the server relays cameras (cameraOn).
+	camera  atomic.Bool
+	videoUp chan struct{} // open 0x04 and 0x05 streams (wire.MaxVideoUpStreams per layer)
 
 	fbOnce sync.Once
 	fbQ    chan []byte
@@ -153,7 +162,7 @@ func newConn(m *Manager, s transport.Session) *conn {
 		closeReq: make(chan struct{}),
 		wdone:    make(chan struct{}),
 		blobs:    make(chan struct{}, wire.MaxBlobStreams),
-		videoUp:  make(chan struct{}, wire.MaxVideoUpStreams*wire.MaxVideoLayers),
+		videoUp:  make(chan struct{}, 2*wire.MaxVideoUpStreams*wire.MaxVideoLayers),
 		upQ:      newUploadQuota(m.Config()),
 		fbQ:      make(chan []byte, fallbackQueue),
 		ctr:      &monitor.Counters{},
@@ -385,6 +394,7 @@ func (c *conn) handshake(r *wire.Reader, start time.Time) (model.SessionID, *pb.
 	}
 	c.maxDgram.Store(n)
 	c.screenShare.Store(slices.Contains(hello.Capabilities, wire.CapScreenShare))
+	c.camera.Store(slices.Contains(hello.Capabilities, wire.CapCamera))
 
 	challenge := make([]byte, identity.ChallengeSize)
 	_, _ = rand.Read(challenge)
@@ -495,6 +505,8 @@ func (c *conn) readControl(r *wire.Reader, sess model.SessionID) (pb.RemoveReaso
 	targets := ratelimit.New(voiceTargetRate, voiceTargetBurst)
 	queries := ratelimit.New(queryUsersRate, queryUsersBurst)
 	shares := ratelimit.New(screenShareRate, screenShareBurst)
+	cameras := ratelimit.New(cameraRate, cameraBurst)
+	cameraWatch := ratelimit.New(cameraWatchRate, cameraWatchBurst)
 	senderKeys := ratelimit.New(senderKeysRate, senderKeysBurst)
 	senderKeyEntries := ratelimit.New(senderKeyEntriesRate, senderKeyEntriesBurst)
 	keyRequests := ratelimit.New(keyRequestRate, keyRequestBurst)
@@ -535,6 +547,10 @@ func (c *conn) readControl(r *wire.Reader, sess model.SessionID) (pb.RemoveReaso
 		case *pb.ClientMessage_ScreenShareStart, *pb.ClientMessage_ScreenShareUpdate,
 			*pb.ClientMessage_ScreenShareStop, *pb.ClientMessage_ScreenShareWatch:
 			b = shares
+		case *pb.ClientMessage_CameraStart, *pb.ClientMessage_CameraStop:
+			b = cameras
+		case *pb.ClientMessage_CameraWatch:
+			b = cameraWatch
 		case *pb.ClientMessage_Text:
 			// An admin may change the text limits while we run
 			// (ServerConfigSet): the bucket keeps its tokens.
@@ -662,12 +678,21 @@ func (c *conn) tap(sess model.SessionID, body []byte, err error) {
 // capability and the server relays shares; an admin may turn that off).
 func (c *conn) shareOn() bool { return c.screenShare.Load() && c.m.Config().ScreenShare }
 
-// serveVideoUp hands a 0x04 stream to the relay: refused (0x13) without
-// the capability or with screen sharing off, refused (StreamCodeRefused)
-// beyond wire.MaxVideoUpStreams * wire.MaxVideoLayers open at once (the
-// relay checks the per-layer bound once it has read the header).
-func (c *conn) serveVideoUp(sess model.SessionID, rs transport.ReceiveStream) {
-	if !c.shareOn() {
+// cameraOn: the session may send camera video (it has the capability and
+// the server relays cameras; an admin may turn that off).
+func (c *conn) cameraOn() bool { return c.camera.Load() && c.m.Config().Camera }
+
+// serveVideoUp hands a 0x04 (screen) or 0x05 (camera) stream to the relay:
+// refused (0x13) without the kind's capability or with the kind off,
+// refused (StreamCodeRefused) beyond 2 * wire.MaxVideoUpStreams *
+// wire.MaxVideoLayers open at once, both kinds together (the relay checks
+// the per-layer bound once it has read the header).
+func (c *conn) serveVideoUp(sess model.SessionID, kind video.Kind, rs transport.ReceiveStream) {
+	on := c.shareOn()
+	if kind == video.KindCamera {
+		on = c.cameraOn()
+	}
+	if !on {
 		rs.CancelRead(transport.StreamErrorCode(wire.VideoResetEnded))
 		return
 	}
@@ -679,7 +704,7 @@ func (c *conn) serveVideoUp(sess model.SessionID, rs transport.ReceiveStream) {
 	}
 	go func() {
 		defer func() { <-c.videoUp }()
-		c.m.video.ServeUp(sess, &countRecv{rs, c.ctr})
+		c.m.video.ServeUp(sess, kind, &countRecv{rs, c.ctr, videoKind(kind)})
 	}()
 }
 
@@ -697,8 +722,12 @@ func (c *conn) acceptUni(sess model.SessionID) {
 		if err != nil {
 			return
 		}
-		if kind == wire.StreamVideoUp {
-			c.serveVideoUp(sess, rs)
+		if kind == wire.StreamVideoUp || kind == wire.StreamCameraUp {
+			vk := video.KindScreen
+			if kind == wire.StreamCameraUp {
+				vk = video.KindCamera
+			}
+			c.serveVideoUp(sess, vk, rs)
 			continue
 		}
 		if kind != wire.StreamVoiceUp {
@@ -797,13 +826,18 @@ func (k *sink) MaxDatagramSize() int { return int(k.c.maxDgram.Load()) }
 
 var _ video.Sink = (*sink)(nil)
 
-// OpenVideoStream implements video.Sink: a new 0x14 stream.
-func (k *sink) OpenVideoStream() (transport.SendStream, error) {
-	s, err := k.c.s.OpenUniStream(wire.StreamVideoDown)
+// OpenVideoStream implements video.Sink: a new 0x14 (screen) or 0x15
+// (camera) stream.
+func (k *sink) OpenVideoStream(kind video.Kind) (transport.SendStream, error) {
+	sk := wire.StreamVideoDown
+	if kind == video.KindCamera {
+		sk = wire.StreamCameraDown
+	}
+	s, err := k.c.s.OpenUniStream(sk)
 	if err != nil {
 		return nil, err
 	}
-	return &countSend{s, k.c.ctr}, nil
+	return &countSend{s, k.c.ctr, videoKind(kind)}, nil
 }
 
 // RTT is the session's least round trip (its smoothed one when the

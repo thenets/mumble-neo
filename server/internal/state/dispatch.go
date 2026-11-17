@@ -14,6 +14,7 @@ import (
 //     AclGet->AclState, QueryUsers->QueryUsersResult, BanListGet->BanList,
 //     UserListGet->UserList, KeyLinkCreate->KeyLinkCode, KeyList->KeyListResult,
 //     UserStatsGet->UserStats, ScreenShareStart->ScreenShareStarted,
+//     CameraStart->CameraStarted,
 //     ServerStatusGet->ServerStatus) send it with call.reply on success; finish
 //     then sends nothing more.
 //   - Otherwise finish sends Result{code} when req != 0 (OK on success).
@@ -122,6 +123,14 @@ func (a *Actor) dispatch(c *client, m *pb.ClientMessage) {
 		st = a.handleScreenShareStop(k, msg.ScreenShareStop)
 	case *pb.ClientMessage_ScreenShareWatch:
 		st = a.handleScreenShareWatch(k, msg.ScreenShareWatch)
+
+	// handle_camera.go
+	case *pb.ClientMessage_CameraStart:
+		st = a.handleCameraStart(k, msg.CameraStart)
+	case *pb.ClientMessage_CameraStop:
+		st = a.handleCameraStop(k, msg.CameraStop)
+	case *pb.ClientMessage_CameraWatch:
+		st = a.handleCameraWatch(k, msg.CameraWatch)
 
 	// handle_e2ee.go
 	case *pb.ClientMessage_SenderKeys:
