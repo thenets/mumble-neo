@@ -98,6 +98,7 @@ describe('formatting', () => {
 
   it('names kinds, transports and layers', () => {
     expect(kindLabel('share-video')).toBe('Screen video')
+    expect(kindLabel('camera-video')).toBe('Camera video')
     expect(kindLabel('blobs')).toBe('Pictures and files')
     expect(kindLabel('new-thing')).toBe('New thing')
     expect(transportLabel('relay')).toBe('WebSocket relay')
@@ -148,6 +149,8 @@ const sess = (o: Partial<ServerStatusSession> & { session: number; name: string 
   voiceOutRate: 0,
   shareInRate: 0,
   shareOutRate: 0,
+  cameraInRate: 0,
+  cameraOutRate: 0,
   inTotal: 0,
   outTotal: 0,
   dropped: 0,
@@ -161,7 +164,7 @@ describe('sortSessions', () => {
   const rows = [
     sess({ session: 1, name: 'bob', inRate: 10, voiceInRate: 5, voiceOutRate: 5, rttUs: 30_000, transport: 'quic' }),
     sess({ session: 2, name: 'Alice', inRate: 30, shareOutRate: 100, rttUs: 0, transport: 'classic' }),
-    sess({ session: 3, name: 'carol', inRate: 10, voiceInRate: 50, rttUs: 10_000, transport: 'relay', dropped: 4 }),
+    sess({ session: 3, name: 'carol', inRate: 10, voiceInRate: 50, rttUs: 10_000, transport: 'relay', dropped: 4, cameraInRate: 40, cameraOutRate: 30 }),
   ]
   const names = (r: ServerStatusSession[]) => r.map((s) => s.name)
 
@@ -176,6 +179,8 @@ describe('sortSessions', () => {
     expect(names(sortSessions(rows, 'voice', 'desc'))).toEqual(['carol', 'bob', 'Alice'])
     expect(names(sortSessions(rows, 'share', 'desc'))[0]).toBe('Alice')
     expect(names(sortSessions(rows, 'dropped', 'desc'))[0]).toBe('carol')
+    expect(names(sortSessions(rows, 'camera', 'desc'))).toEqual(['carol', 'Alice', 'bob'])
+    expect(defaultDir('camera')).toBe('desc')
     expect(names(rows)).toEqual(['bob', 'Alice', 'carol'])
   })
 

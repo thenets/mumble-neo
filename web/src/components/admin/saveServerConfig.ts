@@ -25,6 +25,7 @@ const PROTOCOL_NAMES: Record<ServerConfigField, string> = {
   maxBandwidth: 'max_bandwidth',
   allowRecording: 'allow_recording',
   screenShareEnabled: 'screen_share_enabled',
+  cameraEnabled: 'camera_enabled',
   textMessageLength: 'text_message_length',
   maxAttachmentBytes: 'max_attachment_bytes',
   maxAvatarBytes: 'max_avatar_bytes',

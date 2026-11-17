@@ -205,6 +205,11 @@ export function AdminServerSettings({ d, touch }: { d: ServerConfigDraft; touch:
             <input type="checkbox" checked={f.screenShareEnabled} onChange={(ev) => d.set({ screenShareEnabled: ev.currentTarget.checked })} />
             Allow screen sharing
           </label>
+          <span />
+          <label className="v-check set-check">
+            <input type="checkbox" checked={f.cameraEnabled} onChange={(ev) => d.set({ cameraEnabled: ev.currentTarget.checked })} />
+            Allow cameras
+          </label>
         </div>
       </Group>
 

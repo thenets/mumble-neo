@@ -1,8 +1,8 @@
 // The admin's "task manager" (ServerStatusGet): what the server is doing now,
 // in four tabs: Overview (the summary, then CPU, memory, goroutines, the actor
 // queue, disk, sessions by transport and GC), Network (rates by kind and carrier, the uplink, the busiest
-// sessions), Screen sharing (each share's layers and viewers, the relay's
-// counters) and Problems (what the server's probes found, and its recent
+// sessions), Video (each screen share's and camera's layers and viewers, and
+// the two relays' counters) and Problems (what the server's probes found, and its recent
 // WARN / ERROR log lines).
 //
 // It polls every 1.5 s while open and the page is visible (the server samples
@@ -15,7 +15,7 @@
 // [data-status-panel=<tab>], [data-status-value=<name>] (+ data-raw, the
 // number behind the text), [data-sparkline=<name>], [data-status-table=<name>]
 // with [data-session-row=<session>] and [data-sort=<column>] buttons,
-// [data-status-share=<id>], [data-problem=<id>] (+ data-severity,
+// [data-status-share=<id>], [data-status-camera=<id>], [data-problem=<id>] (+ data-severity,
 // data-active), [data-log-line], [data-status-denied], [data-status-stale],
 // [data-status-loading], [data-problem-badge].
 
@@ -132,7 +132,7 @@ export function ServerStatusDialog({ onClose, initialTab = 'overview' }: { onClo
   const tabs: TabDef<StatusTab>[] = [
     { id: 'overview', label: 'Overview', attrs: { 'data-status-tab': 'overview' } },
     { id: 'network', label: 'Network', attrs: { 'data-status-tab': 'network' } },
-    { id: 'shares', label: 'Screen sharing', attrs: { 'data-status-tab': 'shares' } },
+    { id: 'shares', label: 'Video', attrs: { 'data-status-tab': 'shares' } },
     {
       id: 'problems',
       attrs: {
@@ -345,6 +345,14 @@ function OverviewTab({ s, onProblems }: { s: ServerStatus; onProblems: () => voi
           raw={o.transcoders}
           hint={o.maxTranscoders ? 'running / cap' : 'transcoding is off'}
         />
+        <Stat name="cameras" label="Cameras" value={o.cameras} raw={o.cameras} hint={`${o.cameraViewers} viewer${o.cameraViewers === 1 ? '' : 's'}`} />
+        <Stat
+          name="camera-transcoders"
+          label="Camera transcoders"
+          value={o.maxCameraTranscoders ? `${o.cameraTranscoders} / ${o.maxCameraTranscoders}` : 'off'}
+          raw={o.cameraTranscoders}
+          hint={o.maxCameraTranscoders ? 'running / cap' : 'transcoding is off'}
+        />
         <Stat
           name="traffic-now"
           label="Traffic"
@@ -463,6 +471,7 @@ const SESSION_COLUMNS: { key: SessionSortKey; label: string; numeric: boolean }[
   { key: 'out', label: 'Out', numeric: true },
   { key: 'voice', label: 'Voice', numeric: true },
   { key: 'share', label: 'Screen', numeric: true },
+  { key: 'camera', label: 'Camera', numeric: true },
   { key: 'dropped', label: 'Dropped', numeric: true },
   { key: 'rtt', label: 'RTT', numeric: true },
 ]
@@ -510,7 +519,7 @@ function NetworkTab({ s }: { s: ServerStatus }) {
 
       <h3 className="dlg-subhead">Top talkers</h3>
       <SessionsTable sessions={n.sessions} />
-      <p className="dlg-hint">Payload bytes as the server reads and writes them (no QUIC, TLS or IP overhead). Dropped: voice frames that could not be sent in the last second.</p>
+      <p className="dlg-hint">Payload bytes as the server reads and writes them (no QUIC, TLS or IP overhead). Screen: screen share video and audio; Camera: camera video. Dropped: voice frames that could not be sent in the last second.</p>
     </>
   )
 }
@@ -599,6 +608,7 @@ function SessionsTable({ sessions }: { sessions: ServerStatusSession[] }) {
               <td data-raw={r.outRate}>{formatRate(r.outRate)}</td>
               <td title={`in ${formatRate(r.voiceInRate)}, out ${formatRate(r.voiceOutRate)}`}>{formatRate(r.voiceInRate + r.voiceOutRate)}</td>
               <td title={`in ${formatRate(r.shareInRate)}, out ${formatRate(r.shareOutRate)}`}>{formatRate(r.shareInRate + r.shareOutRate)}</td>
+              <td title={`in ${formatRate(r.cameraInRate)}, out ${formatRate(r.cameraOutRate)}`}>{formatRate(r.cameraInRate + r.cameraOutRate)}</td>
               <td className={r.dropped ? 'ss-bad' : ''}>{formatCount(r.dropped)}</td>
               <td>{formatMicros(r.rttUs, { unknownIfZero: true })}</td>
             </tr>
@@ -609,9 +619,11 @@ function SessionsTable({ sessions }: { sessions: ServerStatusSession[] }) {
   )
 }
 
-// ─── Screen sharing ─────────────────────────────────────────────────────────
+// ─── Video: screen shares and cameras ───────────────────────────────────────
 
-const RELAY_COUNTERS: [keyof ServerStatus['relay'], string][] = [
+type RelayKey = keyof ServerStatus['relay']
+
+const RELAY_COUNTERS: [RelayKey, string][] = [
   ['frames', 'Frames in'],
   ['forwarded', 'Forwarded'],
   ['invalid', 'Invalid'],
@@ -631,109 +643,142 @@ const RELAY_COUNTERS: [keyof ServerStatus['relay'], string][] = [
   ['audioSendErrors', 'Audio send errors'],
 ]
 
-const BAD_COUNTERS = new Set<keyof ServerStatus['relay']>(['invalid', 'transcodeInvalid', 'audioSendErrors'])
+/** Cameras carry no audio: their audio counters are always 0. */
+const CAMERA_RELAY_COUNTERS = RELAY_COUNTERS.filter(([k]) => !k.startsWith('audio'))
+
+const BAD_COUNTERS = new Set<RelayKey>(['invalid', 'transcodeInvalid', 'audioSendErrors'])
 
 function SharesTab({ s }: { s: ServerStatus }) {
-  const channelName = useChannelName()
   return (
     <>
-      {s.shares.length === 0 ? (
-        <p className="dlg-empty ss-empty" data-status-empty="shares">
-          Nobody is sharing a screen right now.
-        </p>
-      ) : (
-        s.shares.map((sh) => (
-          <section key={sh.shareId} className="ss-share" data-status-share={sh.shareId} aria-label={`${sh.sharerName}’s screen share`}>
-            <header className="ss-share__head">
-              <strong className="ss-share__who">{sh.sharerName || `session ${sh.sharer}`}</strong>
-              <span className="ss-dim">in {channelName(sh.channel)}</span>
-              <span className="dlg-tags ss-share__tags">
-                <span className="dlg-tag">
-                  {sh.width}×{sh.height} @ {sh.framerate} fps
-                </span>
-                <span className="dlg-tag">{formatUptime(sh.ageSecs)}</span>
-                <span className="dlg-tag">{sh.hasAudio ? 'audio on' : 'no audio'}</span>
-                {sh.temporalLayers > 1 && <span className="dlg-tag">{sh.temporalLayers} temporal layers</span>}
-                <span className="dlg-tag" data-status-value={`keyframes-${sh.shareId}`} data-raw={sh.keyframeRequests}>
-                  {formatCount(sh.keyframeRequests)} keyframe requests
-                </span>
+      <h3 className="dlg-subhead">Screen shares</h3>
+      <VideoList items={s.shares} camera={false} />
+      <h3 className="dlg-subhead">Screen share relay counters since start</h3>
+      <RelayCounters relay={s.relay} counters={RELAY_COUNTERS} name="relay" />
+      <h3 className="dlg-subhead">Cameras</h3>
+      <VideoList items={s.cameras} camera />
+      <h3 className="dlg-subhead">Camera relay counters since start</h3>
+      <RelayCounters relay={s.cameraRelay} counters={CAMERA_RELAY_COUNTERS} name="camera-relay" />
+    </>
+  )
+}
+
+function RelayCounters({ relay, counters, name }: { relay: ServerStatus['relay']; counters: [RelayKey, string][]; name: string }) {
+  return (
+    <dl className="ss-counters" data-status-table={name}>
+      {counters.map(([k, label]) => (
+        <div key={k} className={`ss-counter${BAD_COUNTERS.has(k) && relay[k] > 0 ? ' ss-bad' : ''}`}>
+          <dt>{label}</dt>
+          <dd data-status-value={`${name}-${k}`} data-raw={relay[k]}>
+            {formatCount(relay[k])}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  )
+}
+
+/**
+ * Live screen shares or cameras, each with its layers and viewers. Camera
+ * hooks carry a "camera-" prefix ([data-status-camera], camera-keyframes-<id>,
+ * camera-layers-<id>, camera-viewers-<id>); shares keep the plain ones.
+ */
+function VideoList({ items, camera }: { items: ServerStatus['shares']; camera: boolean }) {
+  const channelName = useChannelName()
+  const p = camera ? 'camera-' : ''
+  if (items.length === 0)
+    return (
+      <p className="dlg-empty ss-empty" data-status-empty={camera ? 'cameras' : 'shares'}>
+        {camera ? 'Nobody has a camera on right now.' : 'Nobody is sharing a screen right now.'}
+      </p>
+    )
+  return (
+    <>
+      {items.map((sh) => (
+        <section
+          key={sh.shareId}
+          className="ss-share"
+          {...(camera ? { 'data-status-camera': sh.shareId } : { 'data-status-share': sh.shareId })}
+          aria-label={`${sh.sharerName}’s ${camera ? 'camera' : 'screen share'}`}
+        >
+          <header className="ss-share__head">
+            <strong className="ss-share__who">{sh.sharerName || `session ${sh.sharer}`}</strong>
+            <span className="ss-dim">in {channelName(sh.channel)}</span>
+            <span className="dlg-tags ss-share__tags">
+              <span className="dlg-tag">
+                {sh.width}×{sh.height} @ {sh.framerate} fps
               </span>
-            </header>
-            <div className="ss-share__tables">
+              <span className="dlg-tag">{formatUptime(sh.ageSecs)}</span>
+              {!camera && <span className="dlg-tag">{sh.hasAudio ? 'audio on' : 'no audio'}</span>}
+              {sh.temporalLayers > 1 && <span className="dlg-tag">{sh.temporalLayers} temporal layers</span>}
+              <span className="dlg-tag" data-status-value={`${p}keyframes-${sh.shareId}`} data-raw={sh.keyframeRequests}>
+                {formatCount(sh.keyframeRequests)} keyframe requests
+              </span>
+            </span>
+          </header>
+          <div className="ss-share__tables">
+            <div className="dlg-table-wrap">
+              <table className="stats-table ss-table" data-status-table={`${p}layers-${sh.shareId}`}>
+                <caption className="sr-only">Layers</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Layer</th>
+                    <th scope="col">Size</th>
+                    <th scope="col">Bitrate</th>
+                    <th scope="col">Viewers</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {sh.layers.map((l) => (
+                    <tr key={l.index} {...(camera ? { 'data-camera-layer': l.index } : { 'data-share-layer': l.index })}>
+                      <th scope="row">
+                        L{l.index}
+                        {l.transcoded && <span className="dlg-tag is-accent ss-inline-tag">transcoded</span>}
+                      </th>
+                      <td>
+                        {l.width}×{l.height}
+                      </td>
+                      <td>{formatBits(l.bitrate)}</td>
+                      <td>{l.viewers}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {sh.viewers.length === 0 ? (
+              <p className="dlg-empty">No viewers.</p>
+            ) : (
               <div className="dlg-table-wrap">
-                <table className="stats-table ss-table" data-status-table={`layers-${sh.shareId}`}>
-                  <caption className="sr-only">Layers</caption>
+                <table className="stats-table ss-table" data-status-table={`${p}viewers-${sh.shareId}`}>
+                  <caption className="sr-only">Viewers</caption>
                   <thead>
                     <tr>
+                      <th scope="col">Viewer</th>
                       <th scope="col">Layer</th>
-                      <th scope="col">Size</th>
-                      <th scope="col">Bitrate</th>
-                      <th scope="col">Viewers</th>
+                      <th scope="col">Target</th>
+                      <th scope="col">Temporal</th>
+                      <th scope="col">Estimate</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {sh.layers.map((l) => (
-                      <tr key={l.index} data-share-layer={l.index}>
-                        <th scope="row">
-                          L{l.index}
-                          {l.transcoded && <span className="dlg-tag is-accent ss-inline-tag">transcoded</span>}
+                    {sh.viewers.map((v) => (
+                      <tr key={v.session} {...(camera ? { 'data-camera-viewer': v.session } : { 'data-share-viewer': v.session })}>
+                        <th scope="row" className="ss-name">
+                          {v.name || `session ${v.session}`}
                         </th>
-                        <td>
-                          {l.width}×{l.height}
-                        </td>
-                        <td>{formatBits(l.bitrate)}</td>
-                        <td>{l.viewers}</td>
+                        <td>{layerLabel(v.layer)}</td>
+                        <td className={v.target !== v.layer ? 'ss-switching' : ''}>{v.target !== v.layer ? `→ ${layerLabel(v.target)}` : layerLabel(v.target)}</td>
+                        <td>T{v.maxTemporal}</td>
+                        <td>{formatBits(v.estimateBits)}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
-              {sh.viewers.length === 0 ? (
-                <p className="dlg-empty">No viewers.</p>
-              ) : (
-                <div className="dlg-table-wrap">
-                  <table className="stats-table ss-table" data-status-table={`viewers-${sh.shareId}`}>
-                    <caption className="sr-only">Viewers</caption>
-                    <thead>
-                      <tr>
-                        <th scope="col">Viewer</th>
-                        <th scope="col">Layer</th>
-                        <th scope="col">Target</th>
-                        <th scope="col">Temporal</th>
-                        <th scope="col">Estimate</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {sh.viewers.map((v) => (
-                        <tr key={v.session} data-share-viewer={v.session}>
-                          <th scope="row" className="ss-name">
-                            {v.name || `session ${v.session}`}
-                          </th>
-                          <td>{layerLabel(v.layer)}</td>
-                          <td className={v.target !== v.layer ? 'ss-switching' : ''}>{v.target !== v.layer ? `→ ${layerLabel(v.target)}` : layerLabel(v.target)}</td>
-                          <td>T{v.maxTemporal}</td>
-                          <td>{formatBits(v.estimateBits)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          </section>
-        ))
-      )}
-      <h3 className="dlg-subhead">Relay counters since start</h3>
-      <dl className="ss-counters" data-status-table="relay">
-        {RELAY_COUNTERS.map(([k, label]) => (
-          <div key={k} className={`ss-counter${BAD_COUNTERS.has(k) && s.relay[k] > 0 ? ' ss-bad' : ''}`}>
-            <dt>{label}</dt>
-            <dd data-status-value={`relay-${k}`} data-raw={s.relay[k]}>
-              {formatCount(s.relay[k])}
-            </dd>
+            )}
           </div>
-        ))}
-      </dl>
+        </section>
+      ))}
     </>
   )
 }

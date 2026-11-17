@@ -225,6 +225,51 @@ export interface ScreenShareWatchCommand {
   watch: boolean
 }
 
+/** Start (or replace) your camera. Replies with the camera's id (docs/protocol.md section 12). */
+export interface CameraStartCommand {
+  type: 'cameraStart'
+  /** WebCodecs codec string, vp09.00.<level>.08. */
+  codec: string
+  width: number
+  height: number
+  framerate: number
+  /** The sender's layers, largest first (layers[0] is width x height), at most 2; absent: one layer. */
+  layers?: { width: number; height: number; bitrate: number }[]
+  /** Temporal layers per layer (1..3); absent: none. */
+  temporalLayers?: number
+}
+
+export interface CameraStopCommand {
+  type: 'cameraStop'
+}
+
+/** The most a viewer wants of one camera (neo.proto CameraViewCap); 0 = no limit, per field. */
+export interface CameraViewCap {
+  /** Largest short side of a layer, pixels (the "p" of 360p). */
+  maxShortSide: number
+  maxFps: number
+  /** Bits per second. */
+  maxBitrate: number
+}
+
+/** One entry of cameraWatch. */
+export interface CameraSubscription {
+  session: SessionId
+  watch: boolean
+  /** Only with watch; absent = no cap. Replaces the subscription's cap whole. */
+  cap?: CameraViewCap
+}
+
+/**
+ * Subscribe to, unsubscribe from, or change the cap of up to 64 cameras at
+ * once. Every entry is checked before any is applied: on a failure nothing
+ * changed and the error's session is the first failing entry's.
+ */
+export interface CameraWatchCommand {
+  type: 'cameraWatch'
+  subscriptions: CameraSubscription[]
+}
+
 /**
  * The server-wide settings an admin may change at runtime (ServerConfigSet).
  * Every field is optional: absent = unchanged. A value set is stored on the
@@ -241,6 +286,8 @@ export interface ServerConfigChanges {
   allowRecording?: boolean
   /** ServerConfig.screenShare.enabled only; off ends every live share. */
   screenShareEnabled?: boolean
+  /** ServerConfig.camera.enabled only; off ends every live camera. */
+  cameraEnabled?: boolean
   /** 1 to 200000 bytes. */
   textMessageLength?: number
   /** Up to 256 MiB. */
@@ -310,6 +357,9 @@ export type ClientCommand =
   | ScreenShareUpdateCommand
   | ScreenShareStopCommand
   | ScreenShareWatchCommand
+  | CameraStartCommand
+  | CameraStopCommand
+  | CameraWatchCommand
   | ServerConfigSetCommand
   | ServerStatusGetCommand
 
@@ -343,6 +393,9 @@ export const COMMAND_TYPES = [
   'screenShareUpdate',
   'screenShareStop',
   'screenShareWatch',
+  'cameraStart',
+  'cameraStop',
+  'cameraWatch',
   'serverConfigSet',
   'serverStatusGet',
 ] as const satisfies readonly CommandType[]
@@ -375,6 +428,9 @@ export interface CommandReplies {
   screenShareUpdate: void
   screenShareStop: void
   screenShareWatch: void
+  cameraStart: { shareId: number }
+  cameraStop: void
+  cameraWatch: void
   serverConfigSet: void
   serverStatusGet: ServerStatus
 }

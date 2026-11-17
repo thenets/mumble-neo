@@ -31,6 +31,8 @@ import type {
   RemoveReason,
   ScreenShareConfig,
   ScreenShareInfo,
+  CameraConfig,
+  CameraInfo,
   ServerConfig,
   ServerEvent,
   ServerProblemSeverity,
@@ -169,6 +171,38 @@ export function serverConfig(c: pb.ServerConfig): ServerConfig {
     maxListenersPerUser: c.maxListenersPerUser,
     registeredOnly: c.registeredOnly,
     screenShare: screenShareConfig(c.screenShare),
+    camera: cameraConfig(c.camera),
+  }
+}
+
+/** ServerConfig.camera; an absent message means cameras are off. */
+export function cameraConfig(c: pb.CameraConfig | undefined): CameraConfig {
+  return {
+    enabled: c?.enabled ?? false,
+    maxWidth: c?.maxWidth ?? 0,
+    maxHeight: c?.maxHeight ?? 0,
+    maxFps: c?.maxFps ?? 0,
+    maxBitrate: c?.maxBitrate ?? 0,
+    maxFrameBytes: c?.maxFrameBytes ?? 0,
+    maxCamerasPerChannel: c?.maxCamerasPerChannel ?? 0,
+    transcode: c?.transcode ?? false,
+  }
+}
+
+/** UserState.camera: share_id 0 means the camera ended. */
+export function cameraInfo(s: pb.CameraInfo): CameraInfo | null {
+  if (s.shareId === 0) return null
+  return {
+    shareId: s.shareId,
+    codec: s.codec,
+    width: s.width,
+    height: s.height,
+    framerate: s.framerate,
+    layers:
+      s.layers.length > 0
+        ? s.layers.map((l) => ({ width: l.width, height: l.height, bitrate: l.bitrate, transcoded: l.transcoded }))
+        : [{ width: s.width, height: s.height, bitrate: 0, transcoded: false }],
+    temporalLayers: Math.max(1, Math.min(3, s.temporalLayers)),
   }
 }
 
@@ -266,6 +300,7 @@ export function userDelta(u: pb.UserState): UserDelta {
   if (u.prioritySpeaker !== undefined) d.prioritySpeaker = u.prioritySpeaker
   if (u.recording !== undefined) d.recording = u.recording
   if (u.screenShare !== undefined) d.screenShare = screenShareInfo(u.screenShare)
+  if (u.camera !== undefined) d.camera = cameraInfo(u.camera)
   if (u.comment !== undefined) d.comment = u.comment
   if (u.commentHash !== undefined) d.commentHash = new Uint8Array(u.commentHash)
   if (u.avatarHash !== undefined) d.avatarHash = new Uint8Array(u.avatarHash)
@@ -295,6 +330,7 @@ export function userFull(u: pb.UserState): User {
     prioritySpeaker: u.prioritySpeaker ?? false,
     recording: u.recording ?? false,
     screenShare: u.screenShare ? screenShareInfo(u.screenShare) : null,
+    camera: u.camera ? cameraInfo(u.camera) : null,
     listening: [...u.listening],
   }
   if (u.userId !== undefined) user.userId = u.userId
@@ -435,6 +471,48 @@ function traffic(t: pb.ServerTraffic | undefined, name = ''): ServerTraffic {
   }
 }
 
+/** One live screen share or camera of ServerStatus. */
+function statusShare(sh: pb.ServerStatusShare): ServerStatus['shares'][number] {
+  return {
+    shareId: sh.shareId,
+    sharer: sh.sharer,
+    sharerName: sh.sharerName,
+    channel: sh.channelId,
+    width: sh.width,
+    height: sh.height,
+    framerate: sh.framerate,
+    hasAudio: sh.hasAudio,
+    temporalLayers: sh.temporalLayers,
+    layers: sh.layers.map((y) => ({ index: y.index, width: y.width, height: y.height, bitrate: y.bitrate, transcoded: y.transcoded, viewers: y.viewers })),
+    viewers: sh.viewers.map((v) => ({ session: v.session, name: v.name, layer: v.layer, target: v.target, maxTemporal: v.maxTemporal, estimateBits: u64(v.estimateBits) })),
+    keyframeRequests: u64(sh.keyframeRequests),
+    ageSecs: sh.ageSecs,
+  }
+}
+
+/** ServerStatusRelay with numbers. */
+function statusRelay(r: pb.ServerStatusRelay | undefined): ServerStatus['relay'] {
+  return {
+    frames: u64(r?.frames ?? 0n),
+    forwarded: u64(r?.forwarded ?? 0n),
+    invalid: u64(r?.invalid ?? 0n),
+    overBandwidth: u64(r?.overBandwidth ?? 0n),
+    wrongShare: u64(r?.wrongShare ?? 0n),
+    superseded: u64(r?.superseded ?? 0n),
+    congested: u64(r?.congested ?? 0n),
+    stepsDown: u64(r?.stepsDown ?? 0n),
+    stepsUp: u64(r?.stepsUp ?? 0n),
+    switches: u64(r?.switches ?? 0n),
+    transcodeStarts: u64(r?.transcodeStarts ?? 0n),
+    transcodeFrames: u64(r?.transcodeFrames ?? 0n),
+    transcodeInvalid: u64(r?.transcodeInvalid ?? 0n),
+    audio: u64(r?.audio ?? 0n),
+    audioForwarded: u64(r?.audioForwarded ?? 0n),
+    audioDropped: u64(r?.audioDropped ?? 0n),
+    audioSendErrors: u64(r?.audioSendErrors ?? 0n),
+  }
+}
+
 /** ServerStatus (the reply to ServerStatusGet) with numbers for every uint64. */
 export function serverStatus(s: pb.ServerStatus): ServerStatus {
   const o = s.overview
@@ -455,6 +533,10 @@ export function serverStatus(s: pb.ServerStatus): ServerStatus {
       shareViewers: o?.shareViewers ?? 0,
       transcoders: o?.transcoders ?? 0,
       maxTranscoders: o?.maxTranscoders ?? 0,
+      cameras: o?.cameras ?? 0,
+      cameraViewers: o?.cameraViewers ?? 0,
+      cameraTranscoders: o?.cameraTranscoders ?? 0,
+      maxCameraTranscoders: o?.maxCameraTranscoders ?? 0,
       sessionsQuic: o?.sessionsQuic ?? 0,
       sessionsRelay: o?.sessionsRelay ?? 0,
       sessionsClassic: o?.sessionsClassic ?? 0,
@@ -497,6 +579,8 @@ export function serverStatus(s: pb.ServerStatus): ServerStatus {
           voiceOutRate: u64(x.voiceOutRate),
           shareInRate: u64(x.shareInRate),
           shareOutRate: u64(x.shareOutRate),
+          cameraInRate: u64(x.cameraInRate),
+          cameraOutRate: u64(x.cameraOutRate),
           inTotal: u64(x.inTotal),
           outTotal: u64(x.outTotal),
           dropped: x.dropped,
@@ -507,40 +591,10 @@ export function serverStatus(s: pb.ServerStatus): ServerStatus {
       }),
       uplinkBits: u64(net?.uplinkBits ?? 0n),
     },
-    shares: s.shares.map((sh) => ({
-      shareId: sh.shareId,
-      sharer: sh.sharer,
-      sharerName: sh.sharerName,
-      channel: sh.channelId,
-      width: sh.width,
-      height: sh.height,
-      framerate: sh.framerate,
-      hasAudio: sh.hasAudio,
-      temporalLayers: sh.temporalLayers,
-      layers: sh.layers.map((y) => ({ index: y.index, width: y.width, height: y.height, bitrate: y.bitrate, transcoded: y.transcoded, viewers: y.viewers })),
-      viewers: sh.viewers.map((v) => ({ session: v.session, name: v.name, layer: v.layer, target: v.target, maxTemporal: v.maxTemporal, estimateBits: u64(v.estimateBits) })),
-      keyframeRequests: u64(sh.keyframeRequests),
-      ageSecs: sh.ageSecs,
-    })),
-    relay: {
-      frames: u64(r?.frames ?? 0n),
-      forwarded: u64(r?.forwarded ?? 0n),
-      invalid: u64(r?.invalid ?? 0n),
-      overBandwidth: u64(r?.overBandwidth ?? 0n),
-      wrongShare: u64(r?.wrongShare ?? 0n),
-      superseded: u64(r?.superseded ?? 0n),
-      congested: u64(r?.congested ?? 0n),
-      stepsDown: u64(r?.stepsDown ?? 0n),
-      stepsUp: u64(r?.stepsUp ?? 0n),
-      switches: u64(r?.switches ?? 0n),
-      transcodeStarts: u64(r?.transcodeStarts ?? 0n),
-      transcodeFrames: u64(r?.transcodeFrames ?? 0n),
-      transcodeInvalid: u64(r?.transcodeInvalid ?? 0n),
-      audio: u64(r?.audio ?? 0n),
-      audioForwarded: u64(r?.audioForwarded ?? 0n),
-      audioDropped: u64(r?.audioDropped ?? 0n),
-      audioSendErrors: u64(r?.audioSendErrors ?? 0n),
-    },
+    shares: s.shares.map(statusShare),
+    relay: statusRelay(r),
+    cameras: s.cameras.map(statusShare),
+    cameraRelay: statusRelay(s.cameraRelay),
     problems: s.problems.map((p) => ({
       id: p.id,
       severity: SEVERITIES[p.severity] ?? 'info',
@@ -627,6 +681,8 @@ export function serverEvent(m: pb.ServerMessage): ServerEvent | null {
       return { kind: 'keys', fingerprints: [...c.value.fingerprints] }
     case 'screenShareStarted':
       return { kind: 'screenShareStarted', shareId: c.value.shareId }
+    case 'cameraStarted':
+      return { kind: 'cameraStarted', shareId: c.value.shareId }
     case 'keyframeRequest':
       return { kind: 'keyframeRequest', shareId: c.value.shareId, layer: c.value.layer }
     // A reply only (ServerStatusGet resolves with it); polled while the
@@ -827,6 +883,31 @@ export function toClientMessage(cmd: ClientCommand): ClientMsgInit {
       return { case: 'screenShareStop', value: {} }
     case 'screenShareWatch':
       return { case: 'screenShareWatch', value: { session: cmd.session, watch: cmd.watch } }
+    case 'cameraStart':
+      return {
+        case: 'cameraStart',
+        value: {
+          codec: cmd.codec,
+          codedWidth: cmd.width,
+          codedHeight: cmd.height,
+          framerate: cmd.framerate,
+          layers: (cmd.layers ?? []).map((l) => ({ width: l.width, height: l.height, bitrate: l.bitrate, transcoded: false })),
+          temporalLayers: cmd.temporalLayers ?? 0,
+        },
+      }
+    case 'cameraStop':
+      return { case: 'cameraStop', value: {} }
+    case 'cameraWatch':
+      return {
+        case: 'cameraWatch',
+        value: {
+          subscriptions: cmd.subscriptions.map((x) => ({
+            session: x.session,
+            watch: x.watch,
+            ...(x.watch && x.cap ? { cap: { maxShortSide: x.cap.maxShortSide, maxFps: x.cap.maxFps, maxBitrate: x.cap.maxBitrate } } : {}),
+          })),
+        },
+      }
     case 'serverConfigSet':
       return {
         case: 'serverConfigSet',
@@ -848,6 +929,7 @@ export const SERVER_CONFIG_FIELDS: Readonly<Record<ServerConfigField, string>> =
   maxBandwidth: 'max_bandwidth',
   allowRecording: 'allow_recording',
   screenShareEnabled: 'screen_share_enabled',
+  cameraEnabled: 'camera_enabled',
   textMessageLength: 'text_message_length',
   maxAttachmentBytes: 'max_attachment_bytes',
   maxAvatarBytes: 'max_avatar_bytes',
@@ -900,6 +982,9 @@ function replyValue<C extends ClientCommand>(
       break
     case 'screenShareStart':
       if (c.case === 'screenShareStarted') return ok({ shareId: c.value.shareId })
+      break
+    case 'cameraStart':
+      if (c.case === 'cameraStarted') return ok({ shareId: c.value.shareId })
       break
     case 'channelCreate':
       if (c.case === 'result') return ok({ channel: c.value.channelId })

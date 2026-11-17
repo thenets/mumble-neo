@@ -20,6 +20,7 @@ const user = (over: Partial<User> = {}): User => ({
   prioritySpeaker: false,
   recording: false,
   screenShare: null,
+  camera: null,
   listening: [],
   ...over,
 })

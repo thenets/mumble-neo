@@ -34,6 +34,7 @@ const user = (session: number, name: string): User => ({
   prioritySpeaker: false,
   recording: false,
   screenShare: null,
+  camera: null,
   listening: [],
 })
 

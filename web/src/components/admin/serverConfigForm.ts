@@ -16,6 +16,7 @@ export interface ServerConfigForm {
   maxBandwidth: number
   allowRecording: boolean
   screenShareEnabled: boolean
+  cameraEnabled: boolean
   textMessageLength: string
   maxAttachmentMb: string
   maxAvatarKb: string
@@ -54,6 +55,7 @@ export function formFromConfig(c: ServerConfig): ServerConfigForm {
     maxBandwidth: c.maxBandwidth,
     allowRecording: c.allowRecording,
     screenShareEnabled: c.screenShare.enabled,
+    cameraEnabled: c.camera.enabled,
     textMessageLength: String(c.textMessageLength),
     maxAttachmentMb: units(c.maxAttachmentBytes, MB),
     maxAvatarKb: units(c.maxAvatarBytes, KB),
@@ -117,6 +119,7 @@ export function serverConfigChanges(c: ServerConfig, f: ServerConfigForm): Serve
   if (f.maxBandwidth !== c.maxBandwidth) out.maxBandwidth = f.maxBandwidth
   if (f.allowRecording !== c.allowRecording) out.allowRecording = f.allowRecording
   if (f.screenShareEnabled !== c.screenShare.enabled) out.screenShareEnabled = f.screenShareEnabled
+  if (f.cameraEnabled !== c.camera.enabled) out.cameraEnabled = f.cameraEnabled
   const att = size(f.maxAttachmentMb, MB)
   if (att !== null && f.maxAttachmentMb.trim() !== was.maxAttachmentMb) out.maxAttachmentBytes = att
   const av = size(f.maxAvatarKb, KB)

@@ -117,6 +117,7 @@ const KIND_LABELS: Record<string, string> = {
   voice: 'Voice',
   'share-video': 'Screen video',
   'share-audio': 'Screen audio',
+  'camera-video': 'Camera video',
   control: 'Control',
   blobs: 'Pictures and files',
   datagrams: 'Datagrams',
@@ -199,7 +200,7 @@ export function sparkSummary(label: string, values: readonly number[], fmt: (v: 
 
 // ─── the sessions table ─────────────────────────────────────────────────────
 
-export type SessionSortKey = 'name' | 'transport' | 'in' | 'out' | 'voice' | 'share' | 'dropped' | 'rtt'
+export type SessionSortKey = 'name' | 'transport' | 'in' | 'out' | 'voice' | 'share' | 'camera' | 'dropped' | 'rtt'
 export type SortDir = 'asc' | 'desc'
 
 /** The direction a column sorts in first: names ascending, numbers busiest first. */
@@ -221,6 +222,8 @@ function sessionValue(s: ServerStatusSession, key: SessionSortKey): number | str
       return s.voiceInRate + s.voiceOutRate
     case 'share':
       return s.shareInRate + s.shareOutRate
+    case 'camera':
+      return s.cameraInRate + s.cameraOutRate
     case 'dropped':
       return s.dropped
     case 'rtt':

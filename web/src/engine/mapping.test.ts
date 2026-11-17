@@ -12,11 +12,15 @@ import {
 import {
   addressFromText,
   addressToText,
+  cameraConfig,
+  cameraInfo,
   commandResult,
   permFromWire,
+  SERVER_CONFIG_FIELDS,
   serverEvent,
   syncEvent,
   toClientMessage,
+  userDelta,
   userFull,
 } from './mapping'
 
@@ -90,6 +94,25 @@ const COMMANDS: { cmd: ClientCommand; expect: [string, Record<string, unknown>] 
   { cmd: { type: 'screenShareStop' }, expect: ['screenShareStop', {}] },
   { cmd: { type: 'screenShareWatch', session: 4, watch: true }, expect: ['screenShareWatch', { session: 4, watch: true }] },
   {
+    cmd: { type: 'cameraStart', codec: 'vp09.00.21.08', width: 1280, height: 720, framerate: 30, layers: [{ width: 1280, height: 720, bitrate: 1_000_000 }, { width: 640, height: 360, bitrate: 300_000 }], temporalLayers: 2 },
+    expect: [
+      'cameraStart',
+      {
+        codec: 'vp09.00.21.08',
+        codedWidth: 1280,
+        codedHeight: 720,
+        framerate: 30,
+        layers: [expect.objectContaining({ width: 1280, height: 720, bitrate: 1_000_000, transcoded: false }), expect.objectContaining({ width: 640, height: 360, bitrate: 300_000, transcoded: false })],
+        temporalLayers: 2,
+      },
+    ],
+  },
+  { cmd: { type: 'cameraStop' }, expect: ['cameraStop', {}] },
+  {
+    cmd: { type: 'cameraWatch', subscriptions: [{ session: 4, watch: true, cap: { maxShortSide: 360, maxFps: 15, maxBitrate: 500_000 } }, { session: 5, watch: false }] },
+    expect: ['cameraWatch', { subscriptions: [expect.objectContaining({ session: 4, watch: true, cap: expect.objectContaining({ maxShortSide: 360, maxFps: 15, maxBitrate: 500_000 }) }), expect.objectContaining({ session: 5, watch: false })] }],
+  },
+  {
     cmd: { type: 'serverConfigSet', changes: { serverName: 'Den', maxUsers: 7, registeredOnly: false, welcomeText: '' }, reset: ['maxBandwidth'] },
     expect: ['serverConfigSet', { serverName: 'Den', maxUsers: 7, registeredOnly: false, welcomeText: '', resetFields: ['max_bandwidth'] }],
   },
@@ -115,6 +138,7 @@ describe('ClientCommand -> ClientMessage', () => {
       maxBandwidth: 8000,
       allowRecording: false,
       screenShareEnabled: false,
+      cameraEnabled: true,
       textMessageLength: 2,
       maxAttachmentBytes: 3,
       maxAvatarBytes: 4,
@@ -133,13 +157,47 @@ describe('ClientCommand -> ClientMessage', () => {
     if (r.msg.case !== 'serverConfigSet') throw new Error()
     expect(r.msg.value.resetFields).toEqual([
       'server_name', 'max_users', 'registered_only', 'max_bandwidth', 'allow_recording', 'screen_share_enabled',
-      'text_message_length', 'max_attachment_bytes', 'max_avatar_bytes', 'message_limit', 'message_burst',
+      'camera_enabled', 'text_message_length', 'max_attachment_bytes', 'max_avatar_bytes', 'message_limit', 'message_burst',
       'channel_nesting_limit', 'welcome_text',
     ])
     // Unset changes stay unset on the wire (unchanged, not zero).
     expect(r.msg.value.maxUsers).toBeUndefined()
     expect(r.msg.value.welcomeText).toBeUndefined()
     expect(r.msg.value.registeredOnly).toBeUndefined()
+  })
+
+  it('names camera_enabled as the protocol does', () => {
+    expect(SERVER_CONFIG_FIELDS.cameraEnabled).toBe('camera_enabled')
+    const m = wire({ type: 'serverConfigSet', changes: { cameraEnabled: false } })
+    if (m.msg.case !== 'serverConfigSet') throw new Error()
+    expect(m.msg.value.cameraEnabled).toBe(false)
+    expect(m.msg.value.screenShareEnabled).toBeUndefined()
+  })
+
+  it('cameraStart without layers or temporal layers sends none', () => {
+    const m = wire({ type: 'cameraStart', codec: 'vp09.00.10.08', width: 640, height: 360, framerate: 15 })
+    if (m.msg.case !== 'cameraStart') throw new Error()
+    expect(m.msg.value.layers).toEqual([])
+    expect(m.msg.value.temporalLayers).toBe(0)
+  })
+
+  it('cameraWatch sends a cap only with watch, and none when absent', () => {
+    const m = wire({
+      type: 'cameraWatch',
+      subscriptions: [
+        { session: 1, watch: false, cap: { maxShortSide: 180, maxFps: 8, maxBitrate: 150_000 } },
+        { session: 2, watch: true },
+        { session: 3, watch: true, cap: { maxShortSide: 0, maxFps: 0, maxBitrate: 0 } },
+      ],
+    })
+    if (m.msg.case !== 'cameraWatch') throw new Error()
+    const [a, b, c] = m.msg.value.subscriptions
+    expect(a).toMatchObject({ session: 1, watch: false })
+    expect(a!.cap).toBeUndefined()
+    expect(b).toMatchObject({ session: 2, watch: true })
+    expect(b!.cap).toBeUndefined()
+    // An all-zero cap (no limit) is still a cap: it replaces the previous one.
+    expect(c!.cap).toMatchObject({ maxShortSide: 0, maxFps: 0, maxBitrate: 0 })
   })
 
   it('leaves unset optional fields unset', () => {
@@ -198,6 +256,7 @@ describe('ServerMessage -> ServerEvent', () => {
     [{ msg: { case: 'keyLinkCode', value: { code: 'ABC', expiresUnix: 100n } } }, { kind: 'keyLinkCode', code: { code: 'ABC', expiresAt: 100000 } }],
     [{ msg: { case: 'keys', value: { fingerprints: ['a', 'b'] } } }, { kind: 'keys', fingerprints: ['a', 'b'] }],
     [{ msg: { case: 'screenShareStarted', value: { shareId: 7 } } }, { kind: 'screenShareStarted', shareId: 7 }],
+    [{ msg: { case: 'cameraStarted', value: { shareId: 9 } } }, { kind: 'cameraStarted', shareId: 9 }],
     [{ msg: { case: 'keyframeRequest', value: { shareId: 7, layer: 1 } } }, { kind: 'keyframeRequest', shareId: 7, layer: 1 }],
   ]
 
@@ -238,8 +297,47 @@ describe('ServerMessage -> ServerEvent', () => {
     expect(ev.channels[1]).toMatchObject({ id: 1, parent: 0, links: [2] })
     expect(ev.users[0]).toEqual({
       session: 7, name: 'me', channel: 1, mute: false, deaf: false, suppress: false, selfMute: false, selfDeaf: false,
-      prioritySpeaker: false, recording: false, screenShare: null, listening: [2],
+      prioritySpeaker: false, recording: false, screenShare: null, camera: null, listening: [2],
     })
+  })
+
+  it('reads a camera in the snapshot, the join and a delta; share_id 0 ends it', () => {
+    const cam = { shareId: 11, codec: 'vp09.00.21.08', width: 1280, height: 720, framerate: 30, layers: [{ width: 1280, height: 720, bitrate: 900_000 }, { width: 320, height: 180, bitrate: 100_000, transcoded: true }], temporalLayers: 2 }
+    const us = (camera?: typeof cam | { shareId: 0 }) => server({ msg: { case: 'userState', value: { session: 8, name: 'm', channelId: 1, ...(camera ? { camera } : {}) } } }).msg.value as never
+    const want = {
+      shareId: 11, codec: 'vp09.00.21.08', width: 1280, height: 720, framerate: 30, temporalLayers: 2,
+      layers: [{ width: 1280, height: 720, bitrate: 900_000, transcoded: false }, { width: 320, height: 180, bitrate: 100_000, transcoded: true }],
+    }
+    expect(userFull(us(cam)).camera).toEqual(want)
+    expect(userFull(us()).camera).toBeNull()
+    expect(userDelta(us(cam)).camera).toEqual(want)
+    // A delta without camera leaves it unchanged; share_id 0 says it ended.
+    expect('camera' in userDelta(us())).toBe(false)
+    expect(userDelta(us({ shareId: 0 })).camera).toBeNull()
+    expect(serverEvent(server({ msg: { case: 'userState', value: { session: 8, camera: { shareId: 0 } } } }))).toMatchObject({ kind: 'userState', user: { session: 8, camera: null } })
+  })
+
+  it('cameraInfo: one layer when none are listed, temporal layers clamped to 1..3', () => {
+    const info = (o: object) => {
+      const m = server({ msg: { case: 'userState', value: { session: 1, camera: { shareId: 3, codec: 'c', width: 640, height: 360, framerate: 15, ...o } } } })
+      if (m.msg.case !== 'userState' || !m.msg.value.camera) throw new Error()
+      return cameraInfo(m.msg.value.camera)
+    }
+    expect(info({})).toEqual({ shareId: 3, codec: 'c', width: 640, height: 360, framerate: 15, layers: [{ width: 640, height: 360, bitrate: 0, transcoded: false }], temporalLayers: 1 })
+    expect(info({ temporalLayers: 0 })!.temporalLayers).toBe(1)
+    expect(info({ temporalLayers: 2 })!.temporalLayers).toBe(2)
+    expect(info({ temporalLayers: 9 })!.temporalLayers).toBe(3)
+    expect(cameraInfo({ shareId: 0 } as never)).toBeNull()
+  })
+
+  it('cameraConfig: absent means cameras off; present is read whole', () => {
+    expect(cameraConfig(undefined)).toEqual({ enabled: false, maxWidth: 0, maxHeight: 0, maxFps: 0, maxBitrate: 0, maxFrameBytes: 0, maxCamerasPerChannel: 0, transcode: false })
+    const ev = serverEvent(
+      server({ msg: { case: 'serverConfig', value: { serverName: 's', camera: { enabled: true, maxWidth: 1280, maxHeight: 720, maxFps: 30, maxBitrate: 1_500_000, maxFrameBytes: 262_144, maxCamerasPerChannel: 16, transcode: true } } } }),
+    ) as { config: { camera: unknown } }
+    expect(ev.config.camera).toEqual({ enabled: true, maxWidth: 1280, maxHeight: 720, maxFps: 30, maxBitrate: 1_500_000, maxFrameBytes: 262_144, maxCamerasPerChannel: 16, transcode: true })
+    const off = serverEvent(server({ msg: { case: 'serverConfig', value: { serverName: 's' } } })) as { config: { camera: { enabled: boolean } } }
+    expect(off.config.camera.enabled).toBe(false)
   })
 
   it('keeps UserState.bridged only when true, in the snapshot and the join', () => {
@@ -261,6 +359,10 @@ describe('replies -> CommandResult', () => {
     expect(commandResult({ type: 'keyList' }, ok({ msg: { case: 'keys', value: { fingerprints: ['a'] } } }))).toEqual({ ok: true, value: ['a'] })
     expect(commandResult({ type: 'banListGet' }, ok({ msg: { case: 'banList', value: { bans: [] } } }))).toEqual({ ok: true, value: [] })
     expect(commandResult({ type: 'text', message: 'x' }, ok({ msg: { case: 'result', value: { code: Code.OK } } }))).toEqual({ ok: true })
+    const cam = { type: 'cameraStart', codec: 'c', width: 640, height: 360, framerate: 15 } as const
+    expect(commandResult(cam, ok({ msg: { case: 'cameraStarted', value: { shareId: 12 } } }))).toEqual({ ok: true, value: { shareId: 12 } })
+    expect(commandResult(cam, ok({ msg: { case: 'screenShareStarted', value: { shareId: 12 } } }))).toMatchObject({ ok: false, error: { code: 'internal' } })
+    expect(commandResult({ type: 'cameraStop' }, ok({ msg: { case: 'result', value: { code: Code.OK } } }))).toEqual({ ok: true })
   })
   it('maps ServerStatus, uint64s to numbers and enums to names', () => {
     const r = commandResult(
@@ -274,16 +376,18 @@ describe('replies -> CommandResult', () => {
             uptimeSecs: 90n,
             version: '1.2.3',
             commit: 'abc',
-            overview: { users: 3, maxUsers: 10, sessionsRelay: 1 },
+            overview: { users: 3, maxUsers: 10, sessionsRelay: 1, cameras: 2, cameraViewers: 5, cameraTranscoders: 1, maxCameraTranscoders: 4 },
             load: { cpuPercent: 12.5, cores: 4, load1: -1, heapBytes: 5n, cpuHistory: [1, 2], heapHistory: [3n, 4n], goroutineHistory: [7] },
             network: {
               total: { name: 'total', inRate: 10n, outRate: 20n, inHistory: [1n], outHistory: [2n] },
               kinds: [{ name: 'voice', inRate: 1n }],
-              sessions: [{ session: 2, name: 'a', transport: 2, inRate: 9n, rttUs: 1500, channelId: 4 }, { session: 3, name: 'b' }],
+              sessions: [{ session: 2, name: 'a', transport: 2, inRate: 9n, rttUs: 1500, channelId: 4, cameraInRate: 60_000n, cameraOutRate: 120_000n }, { session: 3, name: 'b' }],
               uplinkBits: 100n,
             },
             shares: [{ shareId: 1, sharer: 2, channelId: 4, layers: [{ index: 0, width: 640, transcoded: true, viewers: 1 }], viewers: [{ session: 3, layer: -1, target: 0, estimateBits: 9n }], keyframeRequests: 5n }],
             relay: { frames: 8n, audioSendErrors: 1n },
+            cameras: [{ shareId: 21, sharer: 3, sharerName: 'b', channelId: 4, width: 640, height: 360, framerate: 15, temporalLayers: 2, layers: [{ index: 0, width: 640, height: 360, bitrate: 500_000, viewers: 1 }], viewers: [{ session: 2, name: 'a', layer: 0, target: 0, maxTemporal: 1, estimateBits: 7n }], keyframeRequests: 3n, ageSecs: 12 }],
+            cameraRelay: { frames: 40n, forwarded: 30n, switches: 2n, transcodeFrames: 6n },
             problems: [{ id: 'cpu', severity: 3, title: 't', firstSeenMs: 1n, lastSeenMs: 2n, count: 4n, active: true }, { id: 'x', severity: 0 }],
             log: [{ timeMs: 5n, level: 'WARN', message: 'm', attrs: 'k=v' }],
             logWarnings: 6n,
@@ -295,16 +399,27 @@ describe('replies -> CommandResult', () => {
     if (!r.ok) throw new Error(r.error.message)
     const v = r.value
     expect(v).toMatchObject({ now: 1_700_000_000_000, uptimeSecs: 90, version: '1.2.3', commit: 'abc', logWarnings: 6, logErrors: 7 })
-    expect(v.overview).toMatchObject({ users: 3, maxUsers: 10, sessionsRelay: 1, sessionsQuic: 0 })
+    expect(v.overview).toMatchObject({ users: 3, maxUsers: 10, sessionsRelay: 1, sessionsQuic: 0, cameras: 2, cameraViewers: 5, cameraTranscoders: 1, maxCameraTranscoders: 4 })
     expect(v.load).toMatchObject({ cpuPercent: 12.5, cores: 4, load1: -1, heapBytes: 5, cpuHistory: [1, 2], heapHistory: [3, 4], goroutineHistory: [7] })
     expect(v.network.total).toEqual({ name: 'total', inRate: 10, outRate: 20, inTotal: 0, outTotal: 0, inHistory: [1], outHistory: [2] })
     expect(v.network.kinds[0]).toMatchObject({ name: 'voice', inRate: 1 })
     expect(v.network.carriers).toEqual([])
     expect(v.network.sessions[0]).toMatchObject({ session: 2, transport: 'relay', inRate: 9, rttUs: 1500, channel: 4 })
+    expect(v.network.sessions[0]).toMatchObject({ cameraInRate: 60_000, cameraOutRate: 120_000 })
     expect(v.network.sessions[1]).not.toHaveProperty('transport')
+    expect(v.network.sessions[1]).toMatchObject({ cameraInRate: 0, cameraOutRate: 0 })
     expect(v.network.uplinkBits).toBe(100)
     expect(v.shares[0]).toMatchObject({ shareId: 1, channel: 4, keyframeRequests: 5, layers: [{ index: 0, width: 640, transcoded: true, viewers: 1 }], viewers: [{ session: 3, layer: -1, estimateBits: 9 }] })
     expect(v.relay).toMatchObject({ frames: 8, audioSendErrors: 1, forwarded: 0 })
+    expect(v.cameras).toEqual([
+      {
+        shareId: 21, sharer: 3, sharerName: 'b', channel: 4, width: 640, height: 360, framerate: 15, hasAudio: false, temporalLayers: 2,
+        layers: [{ index: 0, width: 640, height: 360, bitrate: 500_000, transcoded: false, viewers: 1 }],
+        viewers: [{ session: 2, name: 'a', layer: 0, target: 0, maxTemporal: 1, estimateBits: 7 }],
+        keyframeRequests: 3, ageSecs: 12,
+      },
+    ])
+    expect(v.cameraRelay).toMatchObject({ frames: 40, forwarded: 30, switches: 2, transcodeFrames: 6, invalid: 0, audio: 0 })
     expect(v.problems).toMatchObject([{ id: 'cpu', severity: 'error', firstSeen: 1, lastSeen: 2, count: 4, active: true }, { id: 'x', severity: 'info', active: false }])
     expect(v.log).toEqual([{ time: 5, level: 'WARN', message: 'm', attrs: 'k=v' }])
   })
@@ -314,6 +429,9 @@ describe('replies -> CommandResult', () => {
     if (!r.ok) throw new Error(r.error.message)
     expect(r.value.load).toMatchObject({ cpuPercent: -1, load1: -1, load5: -1, load15: -1, rssBytes: 0 })
     expect(r.value.network.total.name).toBe('total')
+    expect(r.value.cameras).toEqual([])
+    expect(r.value.cameraRelay).toMatchObject({ frames: 0, forwarded: 0, audioSendErrors: 0 })
+    expect(r.value.overview).toMatchObject({ cameras: 0, cameraViewers: 0, cameraTranscoders: 0, maxCameraTranscoders: 0 })
   })
 
   it('passes errors through and flags malformed replies', () => {

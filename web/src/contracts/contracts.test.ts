@@ -59,7 +59,8 @@ describe('domain.ts permissions', () => {
   it('keeps Mumble values', () => {
     expect(Perm.Listen).toBe(0x800)
     expect(Perm.ResetUserContent).toBe(0x100000)
-    expect(PERM_DEFAULT).toBe(0x1f0e)
+    expect(Perm.Camera).toBe(0x2000)
+    expect(PERM_DEFAULT).toBe(0x3f0e)
     expect(PERM_ROOT_ONLY).toBe(0x1f0000)
   })
 })
