@@ -106,6 +106,13 @@ message ClientMessage {
     ScreenShareStop screen_share_stop = 82;
     // Start or stop watching another user's screen share.
     ScreenShareWatch screen_share_watch = 83;
+    // Start sending your camera; replied to with CameraStarted.
+    CameraStart camera_start = 84;
+    // Stop sending your camera.
+    CameraStop camera_stop = 85;
+    // Start or stop watching cameras, or change what you want of them
+    // (several at once).
+    CameraWatch camera_watch = 86;
 
     // End-to-end encrypted audio (docs/e2ee.md).
     // Hand a new sender key to its audience, wrapped per recipient. Reply: Result.
@@ -178,6 +185,8 @@ message ServerMessage {
     ScreenShareStarted screen_share_started = 80;
     // Send a keyframe on your share soon (to the sharer only).
     KeyframeRequest keyframe_request = 81;
+    // Reply to CameraStart.
+    CameraStarted camera_started = 82;
 
     // End-to-end encrypted audio (docs/e2ee.md).
     // Another session's sender key, wrapped for you.
@@ -211,7 +220,9 @@ message Hello {
   // Known: "screen-share-v2" (the client can send and receive layered screen
   // shares: stream kinds 0x04/0x14, datagram type 2, the ScreenShare*
   // messages; docs/protocol.md section 9). "screen-share-v1" is retired: the
-  // server treats it like no capability.
+  // server treats it like no capability. "camera-v1" (the client can send
+  // and receive camera video: stream kinds 0x05/0x15, the Camera* messages,
+  // UserState.camera; docs/protocol.md section 12).
   repeated string capabilities = 7;
 }
 
@@ -370,6 +381,33 @@ message ServerConfig {
   // On a re-sent ServerConfig: the session whose ServerConfigSet caused it
   // (0 in the snapshot).
   uint32 actor = 22;
+  // Camera video limits. Unset or enabled=false: the server relays no
+  // cameras.
+  CameraConfig camera = 23;
+}
+
+// CameraConfig carries the server's camera video limits (docs/protocol.md
+// section 12).
+message CameraConfig {
+  // Whether the server relays camera video at all.
+  bool enabled = 1;
+  // A camera's coded size must fit max_width x max_height in either
+  // orientation (the long side at most max_width, the short side at most
+  // max_height), pixels.
+  uint32 max_width = 2;
+  uint32 max_height = 3;
+  // Highest frame rate a camera may declare.
+  uint32 max_fps = 4;
+  // Video bandwidth per camera (all its client layers together), bits per
+  // second; excess frames are dropped.
+  uint32 max_bitrate = 5;
+  // Largest single encoded video frame, bytes.
+  uint32 max_frame_bytes = 6;
+  // Most concurrent cameras in one channel.
+  uint32 max_cameras_per_channel = 7;
+  // Whether the server adds a transcoded layer to cameras whose smallest
+  // client layer is larger than 320x180.
+  bool transcode = 8;
 }
 
 // ScreenShareConfig carries the server's screen sharing limits.
@@ -560,6 +598,33 @@ message UserState {
   // 1). Set by the server only, in the snapshot and when the user joins;
   // never changes for a session.
   optional bool bridged = 24;
+  // The user's camera (docs/protocol.md section 12). In the snapshot /
+  // join: set only while the camera is live. In a delta: set when it starts
+  // or changes; set with share_id 0 when it ends. Sent to every client,
+  // whatever its capabilities.
+  optional CameraInfo camera = 25;
+}
+
+// CameraInfo describes a live camera. Its share_id is in the same id space
+// as screen shares' (never equal to a live screen share's).
+message CameraInfo {
+  // Server-assigned id (never 0 for a live camera); also on the 0x05/0x15
+  // video streams and in KeyframeRequest.
+  uint32 share_id = 1;
+  // WebCodecs codec string, e.g. "vp09.00.10.08".
+  string codec = 2;
+  // Coded width and height of layer 0, pixels.
+  uint32 width = 3;
+  uint32 height = 4;
+  // Declared frame rate (of temporal layer top; lower temporal layers carry
+  // a half, a quarter of it).
+  uint32 framerate = 5;
+  // Every layer a viewer may be sent, indexed by the layer byte of the video
+  // stream headers: the client's layers, then the server's transcoded one,
+  // if any.
+  repeated ScreenShareLayer layers = 6;
+  // Temporal layers in the client's layers (1..3); transcoded layers have 1.
+  uint32 temporal_layers = 7;
 }
 
 // ScreenShareInfo describes a live screen share.
@@ -883,6 +948,9 @@ message ServerConfigSet {
   // (e.g. "max_users"). An unknown name, or a field both set and reset, is
   // CODE_INVALID_ARGUMENT.
   repeated string reset_fields = 14;
+  // Relay camera video (CameraConfig.enabled; the other camera limits stay
+  // as configured). Turning it off ends every live camera.
+  optional bool camera_enabled = 15;
 }
 
 // ---------------------------------------------------------------------------
@@ -1139,6 +1207,10 @@ message ServerStatus {
   // WARN and ERROR lines logged since start.
   uint64 log_warnings = 13;
   uint64 log_errors = 14;
+  // Live cameras (has_audio always false).
+  repeated ServerStatusShare cameras = 15;
+  // Cumulative camera relay counters (the audio ones are 0).
+  ServerStatusRelay camera_relay = 16;
 }
 
 // ServerStatusOverview counts what is connected.
@@ -1157,6 +1229,12 @@ message ServerStatusOverview {
   uint32 sessions_quic = 8;
   uint32 sessions_relay = 9;
   uint32 sessions_classic = 10;
+  // Live cameras and their viewers (summed over cameras).
+  uint32 cameras = 11;
+  uint32 camera_viewers = 12;
+  // Camera transcoders running, and the cap (0: camera transcoding off).
+  uint32 camera_transcoders = 13;
+  uint32 max_camera_transcoders = 14;
 }
 
 // ServerStatusLoad is the process's resource use.
@@ -1202,7 +1280,8 @@ message ServerStatusLoad {
 message ServerStatusNetwork {
   // Everything.
   ServerTraffic total = 1;
-  // By kind: "voice", "share-video", "share-audio", "control", "blobs".
+  // By kind: "voice", "share-video", "share-audio", "control", "blobs",
+  // "camera-video".
   repeated ServerTraffic kinds = 2;
   // By carrier: "datagrams" (voice and share audio datagrams) and
   // "streams" (everything else).
@@ -1250,6 +1329,9 @@ message ServerStatusSession {
   uint32 rtt_us = 13;
   uint32 online_secs = 14;
   uint32 channel_id = 15;
+  // Camera video rates, bytes/s.
+  uint64 camera_in_rate = 16;
+  uint64 camera_out_rate = 17;
 }
 
 // ServerStatusShare is one live screen share.
@@ -1455,6 +1537,81 @@ message KeyframeRequest {
   uint32 share_id = 1;
   // The client layer that needs the keyframe.
   uint32 layer = 2;
+}
+
+// ---------------------------------------------------------------------------
+// Camera video (stream kinds 0x05/0x15; docs/protocol.md section 12)
+// ---------------------------------------------------------------------------
+
+// CameraStart starts (or replaces) your camera. Needs the camera-v1
+// capability and Camera in your current channel; at most
+// ServerConfig.camera.max_cameras_per_channel cameras per channel. A new
+// Start while live replaces the old camera (a new share_id; its viewers keep
+// watching with their caps). Reply: CameraStarted.
+message CameraStart {
+  // WebCodecs codec string; must match vp09.00.<level>.08 (profile 0, 8-bit).
+  string codec = 1;
+  // Coded size of layer 0, even, fitting max_width x max_height in either
+  // orientation.
+  uint32 coded_width = 2;
+  uint32 coded_height = 3;
+  // Frame rate of the full stream (all temporal layers), 1..max_fps.
+  uint32 framerate = 4;
+  // The client's layers, largest first: layers[0] is coded_width x
+  // coded_height; at most 2. Empty means one layer of the coded size at
+  // max_bitrate.
+  repeated ScreenShareLayer layers = 5;
+  // Temporal layers per client layer (VP9 L1T1..L1T3): 0 or 1 = none, 2, 3.
+  uint32 temporal_layers = 6;
+}
+
+// CameraStarted answers CameraStart.
+message CameraStarted {
+  // The new camera's id; put it in every 0x05 stream header.
+  uint32 share_id = 1;
+}
+
+// CameraStop ends your camera (CODE_OK also when it is not live). Reply:
+// Result.
+message CameraStop {}
+
+// CameraWatch subscribes to, unsubscribes from, or changes the cap of
+// several cameras at once. Every entry is checked before any is applied:
+// the first one that fails is the Result's code (its session in
+// Result.session) and nothing changes. Reply: Result.
+message CameraWatch {
+  // 1..64 entries, at most one per session.
+  repeated CameraSubscription subscriptions = 1;
+}
+
+// CameraSubscription is one entry of CameraWatch.
+message CameraSubscription {
+  // The camera's user.
+  uint32 session = 1;
+  // true: watch (or keep watching) with cap; false: stop watching.
+  bool watch = 2;
+  // The most you want of this camera (only with watch). It replaces the
+  // subscription's previous cap whole; unset means no cap. Changing it
+  // never restarts the subscription.
+  CameraViewCap cap = 3;
+}
+
+// CameraViewCap bounds the rungs (layer, temporal layer) the server's
+// per-viewer adaptation may pick for one subscription. 0 means no limit for
+// each field. When no layer passes, the smallest layer is sent; when no
+// temporal layer of a layer passes max_fps, its lowest is.
+message CameraViewCap {
+  // Largest short side of a layer (min(width, height)), pixels: the "p" of
+  // 360p, whatever the orientation.
+  uint32 max_short_side = 1;
+  // Highest frame rate: a temporal layer is allowed when its rate
+  // (framerate / 2^(top - t); 10 for a transcoded layer) is at most this.
+  uint32 max_fps = 2;
+  // Highest bitrate, bits per second, compared with the layer's bitrate (at
+  // its lowest temporal layer for the layer, at each temporal layer's share
+  // of it for that temporal layer); also caps the transcoder's rate for
+  // this viewer.
+  uint32 max_bitrate = 3;
 }
 
 // ---------------------------------------------------------------------------
