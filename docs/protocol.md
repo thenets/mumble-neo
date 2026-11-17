@@ -117,6 +117,8 @@ Every stream starts with one **kind byte**:
 | `0x13` | server | uni | voice fallback s→c (one at a time; reopened after a failure) |
 | `0x04` | client | uni | screen share video c→s: one GOP per stream (§9) |
 | `0x14` | server | uni | screen share video s→c: one GOP of one share per stream (§9) |
+| `0x05` | client | uni | camera video c→s: one GOP per stream, the `0x04` format (§12) |
+| `0x15` | server | uni | camera video s→c: one GOP of one camera per stream, the `0x14` format (§12) |
 
 At most **4** blob streams (fetch + upload) may be open at once; more are reset.
 An unknown kind, or a kind on the wrong stream type, resets that stream. A
@@ -157,6 +159,8 @@ a `ServerMessage{req, state_version, oneof msg}`.
   | `KeyList` | `KeyListResult` |
   | `UserStatsGet` | `UserStats` |
   | `ServerStatusGet` | `ServerStatus` |
+  | `ScreenShareStart` | `ScreenShareStarted` |
+  | `CameraStart` | `CameraStarted` |
 
 - Every other request answers `Result{code}` (`CODE_OK` on success).
   `ChannelCreate`'s OK carries `channel_id`, `RegisterUser`'s carries `session`.
@@ -276,7 +280,8 @@ After admission the server sends one atomic **snapshot**:
 1. `ServerConfig`
 2. every `ChannelState`, **parents before children** (all fields set; `links` complete)
 3. every `UserState` (all fields set; `listening` complete; `e2ee_key`, the
-   session's verified agreement key, section 11; `bridged`, below), the new
+   session's verified agreement key, section 11; `bridged`, below;
+   `screen_share` and `camera` only while live, sections 9 and 12), the new
    user included
 4. `ServerSync{session, welcome_text, root_permissions}` with `state_version = V`
 
@@ -303,8 +308,9 @@ with `ServerConfigSet`: `server_name`, `max_users`, `registered_only`,
 `max_bandwidth`, `allow_recording`, `screen_share_enabled` (only
 `ScreenShareConfig.enabled`; the other share limits stay as configured),
 `text_message_length`, `max_attachment_bytes`, `max_avatar_bytes`,
-`message_limit`, `message_burst`, `channel_nesting_limit` and
-`welcome_text`. Each is `optional`: unset is unchanged. `reset_fields`
+`message_limit`, `message_burst`, `channel_nesting_limit`,
+`welcome_text` and `camera_enabled` (only `CameraConfig.enabled`; the
+other camera limits stay as configured). Each is `optional`: unset is unchanged. `reset_fields`
 names settings (by those field names) that go back to the server's flag
 value. The ranges are in `neo.proto`; the welcome text may be at most
 `max_comment_length` bytes.
@@ -334,6 +340,10 @@ The new values hold at once, for every session:
 - `screen_share_enabled` off: every live share ends (`UserState.screen_share`
   with `share_id` 0, `actor` the admin) and video and share audio are
   refused; on: capable clients may share at once.
+- `camera_enabled` off: every live camera ends (`UserState.camera` with
+  `share_id` 0, `actor` the admin), `0x05` streams are reset and the
+  camera requests are refused (`CODE_UNIMPLEMENTED`); screen shares are
+  not touched. On: capable clients may start cameras at once.
 - `text_message_length`, `channel_nesting_limit`: the next request (deeper
   existing channels stay).
 - `max_attachment_bytes`, `max_avatar_bytes`: the next upload.
@@ -352,8 +362,10 @@ client asks every 1–2 s while its window is open and not at all otherwise.
 
 - `overview`: users / `max_users`, channels, live shares and their viewers,
   transcoders running and the cap (`-video-transcode-max`, 0 when
-  transcoding is off), sessions by transport (QUIC, WebSocket relay,
-  classic bridge).
+  transcoding is off), the same for cameras (`cameras`, `camera_viewers`,
+  `camera_transcoders`, `max_camera_transcoders`: `-camera-transcode-max`,
+  0 when cameras get no transcoded layer), sessions by transport (QUIC,
+  WebSocket relay, classic bridge).
 - `load`: process CPU over the last second as a percent of all cores (-1
   where the platform does not report it), the load averages (-1 off
   Linux), Go heap, memory the runtime holds, resident set and system
@@ -363,15 +375,18 @@ client asks every 1–2 s while its window is open and not at all otherwise.
 - `network`: payload bytes per second in and out (what the server reads
   and writes on the session's streams and datagrams; QUIC, TLS and IP
   overhead not included), in total, by kind (`voice`, `share-video`,
-  `share-audio`, `control`, `blobs`) and by carrier (`datagrams`,
-  `streams`), each with totals and a one-minute history; the busiest
-  sessions (at most 200) with their rates, voice and share rates, frames
+  `share-audio`, `control`, `blobs`, `camera-video`) and by carrier
+  (`datagrams`, `streams`), each with totals and a one-minute history; the
+  busiest sessions (at most 200) with their rates, voice, share and camera
+  rates, frames
   that could not be sent, RTT, channel and transport; and
   `-uplink-bandwidth` when set.
 - `shares`: each live share with its layers (and how many viewers each
   feeds), its viewers' current layer, target, temporal layer and
   bandwidth estimate, and the keyframe requests the relay asked for;
-  `relay`: the relay's cumulative counters (§9).
+  `relay`: the relay's cumulative counters (§9). `cameras` and
+  `camera_relay`: the same for live cameras (§12; `has_audio` and the
+  audio counters are always 0).
 - `problems`: what the server's probes found, active ones first: a stable
   `id`, a severity (info, warning, error), a title, what is happening now,
   what to do about it, first and last seen, a count and whether it still
@@ -593,6 +608,7 @@ Bit values are Mumble's (`ChanACL::Perm`):
 | MakeTempChannel | `0x400` | create temporary subchannels |
 | Listen | `0x800` | listen to the channel |
 | ScreenShare | `0x1000` | start a screen share in the channel (not a Mumble bit; implied by Write) |
+| Camera | `0x2000` | send camera video in the channel (not a Mumble bit; implied by Write) |
 | Kick | `0x10000` | root only |
 | Ban | `0x20000` | root only |
 | Register | `0x40000` | root only |
@@ -601,7 +617,7 @@ Bit values are Mumble's (`ChanACL::Perm`):
 | Cached | `0x8000000` | marks a `PermissionInfo` value; never granted |
 
 Default for everyone before any ACL: Traverse | Enter | Speak | Whisper |
-TextMessage | MakeTempChannel | Listen | ScreenShare (`0x1F0E`). Root-only bits are always
+TextMessage | MakeTempChannel | Listen | ScreenShare | Camera (`0x3F0E`). Root-only bits are always
 evaluated in the root channel. ACL evaluation and group membership follow
 murmur's `ChanACL::hasPermission` and `Group::isMember`: group expressions
 take the prefixes `!` (invert), `~` (evaluate in the ACL's channel), `#token`
@@ -619,7 +635,9 @@ A user shares their screen as **VP9** video (profile 0, 8-bit 4:2:0) on QUIC
 uni streams, plus optional **Opus** share audio on datagram type 2. Only
 clients that sent `Hello.capabilities` `"screen-share-v2"` may use any of it;
 others (including `"screen-share-v1"`, retired) see `UserState.screen_share`
-but are never sent video.
+but are never sent video. Camera video (section 12) is the same pipeline
+with its own capability, messages and stream kinds; nothing in this
+section changes for it.
 
 **Layers.** The sharer prepares the video so the server has little to do: it
 encodes up to **2 layers** (simulcast: the full size and, for a large
@@ -647,7 +665,7 @@ is the whole share: all its client layers together.
 | `ScreenShareUpdate{has_audio}` | `Result` | turn share audio on/off; on needs `audio_channels > 0` (`CODE_INVALID_ARGUMENT`); not sharing is `CODE_NOT_FOUND`. While off, type-2 datagrams from you are dropped. |
 | `ScreenShareStop{}` | `Result` | ends your share (`CODE_OK` also when not sharing). |
 | `ScreenShareWatch{session, watch}` | `Result` | subscribe/unsubscribe to a share; you must be in the sharer's channel (`CODE_INVALID_ARGUMENT`); an unknown session or one not sharing is `CODE_NOT_FOUND`. Watching yourself is `CODE_INVALID_ARGUMENT`. Unwatching always succeeds. Watching again while subscribed is fine (and asks for a keyframe). |
-| — | `KeyframeRequest{share_id, layer}` | server → sharer: encode a keyframe of that client layer soon (start a new GOP stream of it). At most 1/s per share and layer (later wishes are coalesced and sent when the second is up); sent when a viewer subscribes or is switched to the layer, when a viewer's queue overflows (`0x12`) and when the server could not open or write a viewer's stream, and (layer 0 or 1 being the transcoder's source) when the transcoder starts. Not sent for `0x11` (the keyframe is already there). |
+| — | `KeyframeRequest{share_id, layer}` | server → sharer (also of a camera: `share_id` is then the camera's, section 12): encode a keyframe of that client layer soon (start a new GOP stream of it). At most 1/s per share and layer (later wishes are coalesced and sent when the second is up); sent when a viewer subscribes or is switched to the layer, when a viewer's queue overflows (`0x12`) and when the server could not open or write a viewer's stream, and (layer 0 or 1 being the transcoder's source) when the transcoder starts. Not sent for `0x11` (the keyframe is already there). |
 
 Start, Stop, Update and Watch share a rate limit of 2/s, burst 10
 (`CODE_RATE_LIMITED`). A client without the `"screen-share-v2"` capability
@@ -937,7 +955,8 @@ drop it. Bodies too big for a datagram use the voice fallback streams
 When QUIC cannot reach the server (UDP blocked, a TCP-only reverse proxy in
 front, a browser without WebTransport), the client carries the same session
 over one WebSocket on the page's TCP origin. Everything above the transport
-(handshake, control, voice, blobs, screen sharing, close codes) is unchanged:
+(handshake, control, voice, blobs, screen sharing, camera video, close
+codes) is unchanged:
 the relay re-creates WebTransport's streams, datagrams and session close.
 QUIC stays the preferred path; clients try it first on every connection.
 
@@ -1046,7 +1065,7 @@ Scheduling and datagrams:
 
 - Senders write control-plane frames (`OPEN`, `RESET`, `STOP`, `CLOSE`, `PING`,
   `PONG`, `WINDOW`, `SESSION_WINDOW`) and `DATAGRAM`s first, then stream `DATA` round-robin in chunks of at
-  most 16 KiB, so a blob or a screen share GOP never holds voice or control
+  most 16 KiB, so a blob or a screen share or camera GOP never holds voice or control
   back for long. A stream's `FIN` follows its last `DATA`.
 - `DATAGRAM` is lossy by contract: a sender drops it (never queues it behind
   other data) when its outbound queue is backed up. The server (and the Go
@@ -1160,3 +1179,275 @@ wrap aad   = "mumble-neo/1 e2ee sender-key\x00" || u32 sender || u32 recipient |
 for each key and never repeats under it. The server reads none of this; it
 only checks the body's length and forwards the body and the sealed position
 unchanged (or drops the position between different plugin contexts).
+
+## 12. Camera video
+
+A user sends their webcam as **VP9** video (profile 0, 8-bit 4:2:0): a
+second video, independent of a screen share, so a user may have both live
+at once. There is no camera audio: voice is the audio. Camera video is the
+pipeline of section 9 (client layers and temporal layers, the stream
+format, frame validation, the bandwidth bucket, per-viewer adaptation, the
+transcoded layer, keyframe requests, the strike rule, reset codes) with its
+own capability, messages, stream kinds, limits and counters; this section
+lists what differs, and section 9 holds for everything it does not
+mention (read "camera" for "share" there).
+
+Only clients that sent `Hello.capabilities` `"camera-v1"` may send or
+watch cameras. The capability is independent of `"screen-share-v2"` (a
+client may have either or both). Every client, whatever its capabilities,
+sees `UserState.camera` (a client that does not know the field ignores
+it), but camera video (`0x15`) goes only to `"camera-v1"` clients that
+subscribed, so older clients (the native ones, older web builds) never get
+anything new.
+
+`ServerConfig.camera` carries the limits (`CameraConfig{enabled,
+max_width, max_height, max_fps, max_bitrate, max_frame_bytes,
+max_cameras_per_channel, transcode}`). A camera's coded size must fit
+`max_width` × `max_height` in either orientation: its long side at most
+`max_width`, its short side at most `max_height` (an upright 720×1280 phone
+camera fits 1280×720). `max_bitrate` is the whole camera, all its client
+layers together. Defaults: 1280×720, 30 fps, 2 Mbit/s, 256 KiB frames,
+16 cameras per channel ([configuration.md](configuration.md#camera-video)).
+
+### Control
+
+| Request | Reply | Rules |
+| --- | --- | --- |
+| `CameraStart{codec, coded_width, coded_height, framerate, layers, temporal_layers}` | `CameraStarted{share_id}` | needs Camera in your channel; `codec` matches `vp09.00.<level>.08`; width/height even, short side ≥ 16, within `max_width` × `max_height` in either orientation; framerate 1..max_fps; `layers` and `temporal_layers` as for `ScreenShareStart` (empty: one layer of the coded size at `max_bitrate`; else 1..2 entries, `layers[0]` the coded size, every later one even, ≥ 16 and strictly smaller in both width and height than the one before, bitrates > 0 summing to at most `max_bitrate`, `transcoded` false; `temporal_layers` 0..3) (all `CODE_INVALID_ARGUMENT`); at most `max_cameras_per_channel` cameras in the channel (`CODE_CONFLICT`; your own camera does not count, screen shares never do). Starting again replaces your camera: a new `share_id` in one delta, and its viewers keep watching, with their caps. |
+| `CameraStop{}` | `Result` | ends your camera (`CODE_OK` also when none is live); your screen share stays. |
+| `CameraWatch{subscriptions}` | `Result` | subscribe to, unsubscribe from, or change the cap of several cameras at once; 1..64 `CameraSubscription{session, watch, cap}` entries, at most one per session, never your own (all `CODE_INVALID_ARGUMENT`). An entry with `watch` needs a session with a live camera (`CODE_NOT_FOUND`, also for an unknown session) in your channel (`CODE_INVALID_ARGUMENT`); one without `watch` always passes (also for a camera that is gone). **Every entry is checked before any is applied**: on a failure the `Result` has the first failing entry's code, its session in `Result.session`, and nothing changed. A `watch` entry for a camera you already watch replaces that subscription's cap (see *Viewer caps*); it asks for no keyframe and opens no stream unless the new cap moves you to another layer. A new subscription asks the camera's user for a keyframe of its smallest client layer. |
+| — | `KeyframeRequest{share_id, layer}` | as in section 9, with the camera's `share_id`. |
+
+`CameraStart` and `CameraStop` share a rate limit of 2/s, burst 10;
+`CameraWatch` has its own, 5/s, burst 20 (a client joining a channel
+subscribes to every camera there with one message; a grid resizing its
+tiles sends new caps). Neither touches the screen share bucket. A client
+without `"camera-v1"` gets `CODE_INVALID_ARGUMENT` for all three; with
+`-camera` off they are `CODE_UNIMPLEMENTED`.
+
+`UserState.camera` (`CameraInfo{share_id, codec, width, height, framerate,
+layers, temporal_layers}`) is set in the snapshot while a user's camera is
+live, and in deltas when it starts or changes; a delta with `share_id = 0`
+means it ended. `layers` always lists every layer (an empty
+`CameraStart.layers` is filled in as one), the transcoded one last with
+`transcoded` set, its index fixed for the life of the camera. Camera ids
+and screen share ids come from **one id space**: a camera's `share_id`
+never equals a live screen share's, so `share_id` alone names a video (in
+`KeyframeRequest`, in stream headers and on the client).
+
+A camera ends on `CameraStop`, a channel move, disconnect, losing Camera in
+the channel, being muted (or deafened) by an admin, an admin turning
+`camera_enabled` off (`actor` the admin), or three invalid GOPs within 10 s
+(the user also gets an unsolicited `Result{CODE_INVALID_ARGUMENT}`, `req`
+0). These are the screen share's rules (an admin mute is moderation, and
+silences a user's video as well as their voice); self-mute and self-deafen
+do not end it. A move or admin mute carries the end in the same delta as
+the channel / mute change, together with the screen share's end when
+there is one; on disconnect `UserRemoved` implies it. Ending a screen share
+never ends the camera, nor the other way round. Subscriptions end when the
+camera ends or the viewer leaves the channel (or disconnects).
+
+### Video streams
+
+```
+0x05 header: [0x05][share_id u32][layer u8][gop u32]
+0x15 header: [0x15][uvarint sender session][share_id u32][layer u8][gop u32]
+frame:       [uvarint n][flags u8][ts_us u32][vp9 n bytes]
+```
+
+Byte for byte the `0x04` / `0x14` format of section 9, with the same rules:
+flags `K` and `T`, one GOP per stream, `gop` increasing per layer on
+`0x05`, at most **2** open `0x05` streams per layer, the server's own `gop`
+counter per viewer and camera on `0x15`, a new `0x15` of another layer at
+any time, the reset codes `0x10`–`0x14` with the same meanings. A `0x05`
+whose `share_id` is not your live camera (a screen share's id included) is
+reset with `0x13`, as is a `0x04` naming a camera; a client without
+`"camera-v1"`, or with `-camera` off, has every `0x05` reset with `0x13`.
+A session may have at most 8 video streams open in all (`0x04` and `0x05`
+together). Frames are validated against the camera's layer sizes and its
+temporal layer count (section 9, *Frame validation*); the camera's
+`max_bitrate` bucket (1 s burst, or one `max_frame_bytes` frame when that
+is more) is its own, apart from the screen share's.
+
+Each viewer has a byte-bounded queue per subscription (about 2 s at the
+camera's `max_bitrate`, at least `max_frame_bytes`) and, over all its
+queues (every camera it watches, and a screen share), at most twice the
+largest single bound; a frame that does not fit either is a queue overflow
+(`0x12`, step down, keyframe request), so a viewer of a 16-camera grid
+holds about 1 MB at most, not 16 queues' worth.
+
+### Per-viewer adaptation
+
+The estimator, the queue delay, the thresholds and timers, the
+make-before-break up switch and paused layers are those of section 9.
+Three things differ.
+
+**The ladder is ordered by frame rate.** Temporal layer *t* of a client
+layer with *T* temporal layers runs at `framerate / 2^(T-1-t)` (L1T3 at 30
+fps: 7.5, 15, 30 fps); the transcoded layer runs at 10 fps. On a layer with
+a smaller one below it (a client layer, or the transcoded layer unless it
+was refused lately), the server drops temporal layers only while the frame
+rate left is at least **15 fps**, then switches to the smaller layer (with
+as many temporal layers as the estimate fits, or only the lowest before
+there is an estimate); it goes below 15 fps only on the smallest layer it
+can reach. Up steps mirror that: one more temporal layer up to the layer's
+top, then the next larger layer, only at a temporal layer of at least 15
+fps (or that layer's top, when even that is slower). For a 30 fps L1T3
+camera of 1280×720 and 640×360 the rungs are
+
+```
+720p 30 fps → 720p 15 fps → 360p 30 fps → 360p 15 fps → 360p 7.5 fps (→ transcoded)
+```
+
+where a screen share goes 720p 30 → 15 → 7.5 fps, then 360p. For camera
+content (faces, gestures, lips moving with the voice) the frame rate
+matters more than the size: below ~15 fps a talking head reads as a slide
+show and loses lip sync, while half the resolution in a grid tile is
+hardly seen. That is WebRTC's "maintain frame rate" choice for camera
+content, where screen content (text) keeps its resolution.
+
+**A viewer's subscriptions share its link.** All of one viewer's
+forwarders (every camera it watches, and its screen share) go through one
+connection, so the server coordinates them:
+
+- a down step of any of them is congestion on that link: it restarts the
+  calm period ("~5 s with a short queue") of every one of them;
+- up steps are serialised: at most one per second for the whole viewer,
+  so one probe's effect (a down step) shows before the next probe.
+
+A viewer of a single video behaves exactly as in section 9. Limitation:
+the bandwidth estimate stays per subscription. Each one measures the part
+of the link its own streams get while frames wait, so with N videos
+competing each reads about 1/N of the link: cautious (never above the
+link), but the server does not divide a viewer's link between its cameras
+by importance; caps are how a client says which tile matters.
+
+**Viewer caps** bound the ladder (next).
+
+### Viewer caps
+
+Each subscription has a cap, `CameraViewCap{max_short_side, max_fps,
+max_bitrate}` (0: no limit, per field; an unset cap is no cap), set by the
+`CameraWatch` entry that subscribes and replaced whole by every later
+`watch` entry for the same camera. It removes the top of that viewer's
+ladder, whatever layers the camera offers:
+
+- A **layer** is allowed when `min(width, height) ≤ max_short_side` and
+  its lowest temporal layer's bitrate (the layer's bitrate times 50% for
+  L1T3, 60% for L1T2, 100% for one temporal layer) is at most
+  `max_bitrate`. The largest allowed layer is the top of the ladder; when
+  none is allowed, only the smallest layer is (the transcoded one, when the
+  camera has one).
+- On each layer, **temporal layer** *t* is allowed when its frame rate (as
+  above) is at most `max_fps` and its bitrate (50% / 70% / 100% of the
+  layer's for L1T3, 60% / 100% for L1T2) is at most `max_bitrate`. The
+  lowest temporal layer is always allowed.
+- The cap is only a ceiling: the adaptation still steps down for the
+  link, and never above the cap. A cap lowered while watching takes effect
+  at once for temporal layers (on the current stream: the frames above
+  stop), and for a layer that is no longer allowed at the allowed layer's
+  next keyframe (a `KeyframeRequest` goes out; the current stream goes on
+  until then, as for any down switch). A raised cap is reached by ordinary
+  up steps (about 5 s per rung on a link with room).
+- `max_bitrate` also bounds what the camera's transcoder is run at for
+  this viewer (the slowest of its viewers' `0.7 × estimate` and caps).
+- When the cap leaves only the transcoded layer and the server cannot run
+  another transcoder, the viewer gets the smallest client layer at its
+  lowest temporal layer.
+
+The first stream of a new subscription is of the smallest client layer with
+every temporal layer the cap allows (as in section 9), or of the largest
+layer the cap allows when that is smaller.
+
+### Transcoded layer
+
+With `-camera-transcode` (`ServerConfig.camera.transcode`, which needs the
+server's transcoder, `-video-transcode`), a camera whose smallest client
+layer is larger than 320×180 gets one transcoded layer, listed last: that
+layer fitted into 320×180 (180×320 upright), VP9 profile 0 at 10 fps, one
+temporal layer, a keyframe every 2 s, its bitrate chosen from its viewers
+as in section 9 (100–400 kbit/s, and the viewers' caps). A camera whose
+smallest client layer is 320×180 or smaller gets none: its lowest temporal
+layer already costs less than a transcoder could make. At most
+`-camera-transcode-max` camera transcoders run at once in the whole server,
+counted apart from `-video-transcode-max`, so cameras cannot take the
+screen shares' transcoders.
+
+### Client behaviour
+
+The wire carries no quality mode; this is what the web client is expected
+to do (guidance: the exact numbers are the client's to tune).
+
+**Sending.** Capture at most `max_width` × `max_height` (either
+orientation) and `max_fps`; by default 1280×720 at 30 fps. Encode VP9
+profile 0 with WebCodecs, `scalabilityMode` `"L1T3"`: temporal layers are
+what lets the server lower a slow viewer's frame rate without anything
+re-encoded. (Chromium's temporal-layer encoders overshoot on screen
+content, which is why screen shares send one; check the overshoot on camera
+content and fall back to `"L1T2"`, then one temporal layer, if a layer
+cannot keep to its bitrate.) Send two layers: the full size and a quarter
+of it (1280×720 + 640×360; 640×360 + 320×180 for a small capture or a weak
+uplink or CPU), about three quarters of the budget to the top layer (e.g.
+1.4 Mbit/s + 450 kbit/s within 2 Mbit/s). Keyframes every ~4 s on the top
+layer and ~2 s on the small one, and soon after a `KeyframeRequest` for the
+layer. Keep a copy of the camera's bucket and never exceed `max_bitrate`,
+as a screen share does.
+
+**Dynamic frame rate and compression, driven by the uplink.** Under uplink
+congestion (backed-up streams, the bucket copy refusing frames) lower, in
+order: the top layer's bitrate; its frame rate down to 15 fps (skip frames,
+top temporal layer first); then pause the top layer (end its stream with
+FIN: the server moves its viewers to the small layer within 300 ms); then
+the small layer's bitrate and frame rate. When the capture conditions
+change for good (a much lower sustainable rate or size), send a new
+`CameraStart` with the new size, layers and declared frame rate: it is
+cheap (viewers keep watching) and keeps the server's frame rate arithmetic
+(caps, the 15 fps floor) true, since that uses the declared `framerate`.
+Recover in the reverse order, probing upward slowly.
+
+**Send quality presets** (sender caps; the user forces a lower quality,
+the default is automatic): the preset is the ceiling of the encoder
+configuration, and the dynamic adaptation above still applies below it.
+
+| Preset | Capture and layers |
+| --- | --- |
+| automatic | 1280×720 at 30 fps (capped by the server's limits), two layers, the whole `max_bitrate` |
+| high | as automatic |
+| mid | 960×540 (or 640×360) at 30 fps, two layers, ~1 Mbit/s |
+| low | 640×360 at 15–30 fps, two layers (640×360 + 320×180), ~500 kbit/s |
+| very low | 320×180 at 15 fps, one layer, ~150 kbit/s |
+
+**Viewer quality presets** map to `CameraViewCap` per subscription:
+
+| Preset | `max_short_side` | `max_fps` | `max_bitrate` |
+| --- | --- | --- | --- |
+| automatic | the tile's displayed height × `devicePixelRatio` (0 when large) | 0 | 0 |
+| high | 0 | 0 | 0 |
+| mid | 540 | 30 | 1 200 000 |
+| low | 360 | 15 | 500 000 |
+| very low | 180 | 8 | 150 000 |
+
+Since the server takes the largest layer within the cap, "mid" on a camera
+of 1280×720 + 640×360 gets 640×360, and "very low" on the same camera gets
+640×360 at 7.5 fps when there is no transcoded layer (or the transcoded
+320×180 at 10 fps when there is; `max_fps` 8 then still allows it, as the
+lowest temporal layer is always allowed). Automatic should never pull a
+720p layer into a small tile: setting `max_short_side` from the tile is
+what keeps a 16-camera grid within a viewer's link.
+
+**Watching.** On joining a channel (and when cameras start), subscribe to
+every live camera there with one `CameraWatch` (at most 64 entries); on a
+`CODE_NOT_FOUND` for one entry (a camera that just ended), send the batch
+again without it. Unsubscribe from cameras whose tiles are not shown.
+Batch cap changes into one message and debounce tile resizes (≥ 0.5 s) to
+stay well under the rate limit. Read `0x15` streams exactly like `0x14`
+(the same parser, one decoder per `share_id`); the server may thin a
+camera's temporal layers at any time, so frames can arrive at a half or a
+quarter of the declared rate; present them on their timestamps with the
+playout delay of section 9.
+
+**Admin UI.** The Camera permission bit (`0x2000`) belongs in the ACL
+editor's list of bits and the default mask is now `0x3F0E`; the settings
+dialog gets `camera_enabled`; the status window gets `cameras`,
+`camera_relay`, the overview's camera counts and the `camera-video`
+traffic kind.
