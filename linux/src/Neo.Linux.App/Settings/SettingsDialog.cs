@@ -70,6 +70,20 @@ public sealed class SettingsDialog
 
     public void Close() => _dialog.Close();
 
+    /// <summary>Scroll the pane on screen to its end (test mode's "open-settings &lt;pane&gt; end").</summary>
+    public void ScrollToEnd()
+    {
+        if (_dialog.GetVisiblePage() is not { } page) return;
+        foreach (var w in WindowShot.Tree(page))
+        {
+            if (w is Gtk.ScrolledWindow { Vadjustment: { } adj })
+            {
+                adj.Value = Math.Max(0, adj.Upper - adj.PageSize);
+                return;
+            }
+        }
+    }
+
     private void OnClosed()
     {
         if (_closed) return;

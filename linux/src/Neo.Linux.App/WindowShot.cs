@@ -1,0 +1,91 @@
+// Test mode's screenshots (the Windows WindowShot.cs): the main window drawn
+// by GTK itself, no compositor involved. The window's widget tree is
+// snapshotted (GtkWidgetPaintable: the render nodes it draws now), rendered
+// by the window's own GSK renderer into a texture (GskRenderer.RenderTexture),
+// and saved as a PNG (GdkTexture.SaveToPng). AdwDialogs are drawn inside the
+// window, so they are in it.
+//
+// Popovers (menus) are surfaces of their own (xdg_popup), outside the
+// window's render nodes: "with popovers" draws each open one over the window
+// at its place, from its GdkPopup position (relative to the parent surface)
+// and the two surfaces' transforms (the window's CSD shadow margin).
+
+namespace Neo.Linux.App;
+
+public static class WindowShot
+{
+    /// <summary>The PNG of the window (and its open popovers, if asked): (width, height, bytes, layers) or an error.</summary>
+    public static (int Width, int Height, long Bytes, int Layers, string? Error) Save(Gtk.Window window, string path, bool withPopovers)
+    {
+        var width = window.GetWidth();
+        var height = window.GetHeight();
+        if (width <= 0 || height <= 0 || !window.GetMapped()) return (0, 0, 0, 0, "the window is not on screen");
+        var snap = Gtk.Snapshot.New();
+        Gtk.WidgetPaintable.New(window).Snapshot(snap, width, height);
+        var layers = 0;
+        if (withPopovers)
+        {
+            window.GetSurfaceTransform(out var wx, out var wy);
+            foreach (var p in OpenPopovers(window))
+            {
+                if (p.GetSurface() is not Gdk.Popup popup) continue;
+                p.GetSurfaceTransform(out var px, out var py);
+                var x = popup.GetPositionX() + px - wx;
+                var y = popup.GetPositionY() + py - wy;
+                snap.Save();
+                snap.Translate(new Graphene.Point { X = (float)x, Y = (float)y });
+                Gtk.WidgetPaintable.New(p).Snapshot(snap, p.GetWidth(), p.GetHeight());
+                snap.Restore();
+                layers++;
+            }
+        }
+        if (snap.ToNode() is not { } node) return (0, 0, 0, 0, "nothing drawn");
+        var renderer = window.GetRenderer();
+        if (renderer is null) return (0, 0, 0, 0, "no renderer");
+        var texture = renderer.RenderTexture(node, Graphene.Rect.Alloc().Init(0, 0, width, height));
+        var dir = Path.GetDirectoryName(Path.GetFullPath(path));
+        if (dir is not null) Directory.CreateDirectory(dir);
+        if (!texture.SaveToPng(path)) return (0, 0, 0, 0, $"cannot write {path}");
+        return (texture.GetWidth(), texture.GetHeight(), new FileInfo(path).Length, layers, null);
+    }
+
+    /// <summary>The popovers shown now, anywhere in the window's widget tree (depth first, so a nested one comes after its parent).</summary>
+    public static List<Gtk.Popover> OpenPopovers(Gtk.Widget root)
+    {
+        var found = new List<Gtk.Popover>();
+        foreach (var w in Tree(root))
+        {
+            if (w is Gtk.Popover p && p.GetMapped()) found.Add(p);
+        }
+        return found;
+    }
+
+    /// <summary>Every widget under root (root first), popovers and dialogs included: they are children in the tree.</summary>
+    public static IEnumerable<Gtk.Widget> Tree(Gtk.Widget root)
+    {
+        var stack = new Stack<Gtk.Widget>();
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            var w = stack.Pop();
+            yield return w;
+            var kids = new List<Gtk.Widget>();
+            for (var c = w.GetFirstChild(); c is not null; c = c.GetNextSibling()) kids.Add(c);
+            for (var i = kids.Count - 1; i >= 0; i--) stack.Push(kids[i]);
+        }
+    }
+
+    /// <summary>The texts a widget shows (labels, button labels), in tree order.</summary>
+    public static IEnumerable<string> Texts(Gtk.Widget root)
+    {
+        foreach (var w in Tree(root))
+        {
+            switch (w)
+            {
+                case Gtk.Label l when l.GetText() is { Length: > 0 } t: yield return t; break;
+                case Gtk.Button b when b.GetLabel() is { Length: > 0 } t: yield return t; break;
+                case Adw.ButtonContent bc when bc.GetLabel() is { Length: > 0 } t: yield return t; break;
+            }
+        }
+    }
+}

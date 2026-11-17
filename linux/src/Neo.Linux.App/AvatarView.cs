@@ -53,8 +53,16 @@ public sealed class AvatarView
         _picture.Visible = false;
         _picture.AddCssClass("neo-avatar-picture");
         _root.AddOverlay(_picture);
-        _root.OnMap += (_, _) => Listen(true);
-        _root.OnUnmap += (_, _) => Listen(false);
+        _root.OnMap += (_, _) =>
+        {
+            Mapped.Add(this);
+            Listen(true);
+        };
+        _root.OnUnmap += (_, _) =>
+        {
+            Mapped.Remove(this);
+            Listen(false);
+        };
     }
 
     public AvatarView Set(User user, VoiceContext? talking)
@@ -71,6 +79,11 @@ public sealed class AvatarView
     }
 
     public static Gtk.Widget For(User user, VoiceContext? talking, int size = 22) => new AvatarView(size).Set(user, talking).Root;
+
+    private static readonly HashSet<AvatarView> Mapped = [];
+
+    /// <summary>The avatar views on screen now (test mode's "blobs").</summary>
+    public static IReadOnlyCollection<AvatarView> OnScreen => Mapped;
 
     /// <summary>Whether a picture is shown (test mode's report).</summary>
     public bool ShowsPicture => _picture.Visible;

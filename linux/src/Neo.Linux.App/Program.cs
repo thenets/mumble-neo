@@ -17,7 +17,8 @@ public static class Program
         TaskScheduler.UnobservedTaskException += (_, e) => Log.Error("unobserved task", e.Exception);
         // NonUnique: test runs start several at once (the web e2e's alice and bob).
         var app = Adw.Application.New(AppId, Gio.ApplicationFlags.NonUnique);
-        var neo = new NeoApp(app, LaunchOptions.Current(), LinuxPlatform.Services);
+        var launch = LaunchOptions.Current();
+        var neo = new NeoApp(app, launch, () => LinuxPlatform.Services(launch));
         app.OnActivate += (_, _) => neo.Activate();
         app.OnShutdown += (_, _) => neo.Shutdown();
         // No command-line options of its own: configuration is the environment (LaunchOptions).

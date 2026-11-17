@@ -16,6 +16,8 @@ public sealed class NeoApp
     private DesktopServices? _desktop;
     private MainWindow? _window;
     private SettingsDialog? _settings;
+    private ChatDesktop? _chatDesktop;
+    private TestMode? _testMode;
     private bool _shutDown;
 
     public NeoApp(Adw.Application app, LaunchOptions launch, Func<PlatformServices> platform)
@@ -57,9 +59,42 @@ public sealed class NeoApp
         };
         _window = new MainWindow(_app, _services, () => OpenSettings(null));
         _window.Present();
+        // Notifications, cues and the launcher badge for the chat.
+        try
+        {
+            _chatDesktop = new ChatDesktop(_services.Model, _desktop, _window, testMode: _launch.Test is not null);
+        }
+        catch (Exception e)
+        {
+            Log.Error("chat desktop", e);
+        }
         _services.StartScenario(d => _services.Model.OpenDialog(d));
+        if (_launch.Test is { } test)
+        {
+            try
+            {
+                _testMode = new TestMode(test, this, Quit);
+            }
+            catch (Exception e)
+            {
+                Log.Error("test mode", e);
+                Quit();
+            }
+        }
         if (_launch.OpenSettings) AppServices.After(500, () => OpenSettings(_launch.SettingsPane));
     }
+
+    /// <summary>Bring the main window back and to the front.</summary>
+    public void ShowWindow() => _window?.Present();
+
+    /// <summary>Hide the main window; the session goes on.</summary>
+    public void HideWindow()
+    {
+        _settings?.Close();
+        if (_window is not null) _window.Window.Visible = false;
+    }
+
+    public bool WindowVisible => _window?.Window.Visible == true;
 
     /// <summary>The colour scheme: forced (NEO_APPEARANCE), else the stored choice; applies to every window at once.</summary>
     private void ApplyTheme(ThemeChoice stored) =>
@@ -97,6 +132,11 @@ public sealed class NeoApp
         if (_shutDown) return;
         _shutDown = true;
         _settings?.Close();
+        // Test mode first: its "neotest quit" is out, its control port closes.
+        _testMode?.Dispose();
+        _testMode = null;
+        _chatDesktop?.Dispose();
+        _chatDesktop = null;
         _window?.Dispose();
         _desktop?.Dispose();
         _services?.Dispose();
