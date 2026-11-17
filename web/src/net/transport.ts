@@ -20,6 +20,9 @@ export const STREAM_VOICE_C2S = 0x03
 export const STREAM_VOICE_S2C = 0x13
 export const STREAM_VIDEO_C2S = 0x04
 export const STREAM_VIDEO_S2C = 0x14
+/** Camera video (docs/protocol.md section 12): the 0x04 / 0x14 format. */
+export const STREAM_CAMERA_C2S = 0x05
+export const STREAM_CAMERA_S2C = 0x15
 
 export type BlobStreamKind = typeof STREAM_BLOB_GET | typeof STREAM_BLOB_PUT
 
@@ -54,8 +57,10 @@ export interface VideoSendStream {
   readonly peerCode?: number | undefined
 }
 
-/** A s->c video stream (0x14) after its kind byte. */
+/** A s->c video stream (0x14, or 0x15 for a camera) after its kind byte. */
 export interface VideoRecvStream {
+  /** STREAM_VIDEO_S2C or STREAM_CAMERA_S2C; absent means a screen share (0x14). */
+  readonly kind?: number
   /** The rest of the header, then frames (video/framing.ts). Throws when the server resets it. */
   readonly reader: FrameReader
   /** Stop reading: STOP_SENDING with a VIDEO_RESET_* code. */
@@ -99,7 +104,7 @@ export interface Transport {
    * count against budget bytes.
    */
   openVideoStream(header: Uint8Array<ArrayBuffer>, budget: number): VideoSendStream
-  /** Receive every s->c 0x14 stream. One handler; replaces the previous. Without one they are cancelled. */
+  /** Receive every s->c 0x14 and 0x15 stream (kind says which). One handler; replaces the previous. Without one they are cancelled. */
   onVideoStream(f: ((s: VideoRecvStream) => void) | null): void
   /** Resolves (never rejects) with why the session ended. */
   readonly closed: Promise<ClientError>
@@ -336,9 +341,9 @@ export class WebTransportSession implements Transport {
     const fr = new FrameReader(stream, MAX_FALLBACK_FRAME)
     try {
       const kind = await fr.readByte()
-      if (kind === STREAM_VIDEO_S2C) {
+      if (kind === STREAM_VIDEO_S2C || kind === STREAM_CAMERA_S2C) {
         const h = this.videoHandler
-        const s: VideoRecvStream = { reader: fr, cancel: (code) => void fr.cancel(streamError(code)) }
+        const s: VideoRecvStream = { kind, reader: fr, cancel: (code) => void fr.cancel(streamError(code)) }
         if (!h) s.cancel(VIDEO_RESET_ENDED)
         else {
           try {

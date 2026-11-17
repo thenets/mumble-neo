@@ -107,11 +107,23 @@
 // a new ScreenShareStart at the shape's own size, so the bars do not stay
 // for the rest of the share.
 //
+// Camera video (docs/protocol.md section 12) runs on this same encoder with
+// a policy of its own (ShareEncoderOptions.camera): its own stream kind
+// (0x05), contentHint 'motion', its keyframe intervals, temporal layers, a
+// frame clock at the step's rate, and video/cameraRate.ts's controller in
+// place of RateController, which walks the camera ladder (bitrate, frame
+// rate, size) instead. A frame rate it lowers in place is declared with a new
+// CameraStart once it has held REDECLARE_MS (onRescale), as is every size
+// step at once. Everything else (layers, the bucket copy, the overshoot
+// loop, keyframe policy and requests, pausing the top layer) is shared.
+//
 // Compiles under the app and worker tsconfigs (WebCodecs is in both libs).
 
 import type { ShareMode } from '../contracts/engine'
 import type { VideoSendStream } from '../net/transport'
 import { VIDEO_RESET_BANDWIDTH, VIDEO_RESET_SUPERSEDED } from '../net/transport'
+import { CameraRateController } from './cameraRate'
+import type { CameraStep } from './cameraPlan'
 import { FrameClock } from './clock'
 import { DEFAULT_MAX_FRAME_BYTES, MAX_TEMPORAL_LAYERS, encodeVideoChunk, encodeVideoUpHeader } from './framing'
 
@@ -165,6 +177,8 @@ export const FRAME_OVERHEAD = 10
 export const BUCKET_WINDOW_MS = 1000
 /** A periodic keyframe waiting this long for the bucket stops its layer's deltas so the bucket can fill. */
 const KEY_WAIT_MS = 2000
+/** A camera's frame rate changed in place is declared (a new CameraStart) once it has held this long. */
+export const REDECLARE_MS = 5000
 /** A requested keyframe that fits the bucket is banked by its layer's deltas over this long (then they stop until it is affordable). */
 const REQUEST_BANK_MS = 1500
 
@@ -363,12 +377,26 @@ export interface RateState {
   /** Layer 0's target bitrate (a single-layer share's whole). */
   bitrate: number
   fps: number
-  /** Index into SCALE_STEPS (single-layer shares only). */
+  /** Index into SCALE_STEPS (single-layer shares only); a camera's: its ladder step. */
   scale: number
   /** Simulcast: the small layer's target bitrate. */
   small?: number
   /** Simulcast: layer 0 is paused. */
   paused?: boolean
+  /** Camera: how long the next step up waits (doubling after failed ones), when the last up step was taken, and the last step. */
+  upWaitMs?: number
+  upAt?: number | undefined
+  stepAt?: number
+}
+
+/** What ShareEncoder needs of a rate controller (RateController; a camera's CameraRateController). */
+export interface RateControl {
+  state: RateState
+  readonly simulcast: boolean
+  /** One sample: 'rate' (bitrates, fps or the pause: reconfigure), 'scale' (a new start) or null. */
+  sample(s: LinkSample, now: number): 'rate' | 'scale' | null
+  pauseTop(now: number): boolean
+  cut(): void
 }
 
 /** The floor a layer's bitrate may come down to. */
@@ -382,7 +410,7 @@ function floorOf(max: number, least: number): number {
  * Simulcast (smallMax > 0): layer 0's bitrate, then pause layer 0, then the
  * small layer's bitrate, then (quality) the fps; never the resolution.
  */
-export class RateController {
+export class RateController implements RateControl {
   state: RateState
   readonly mode: ShareMode
   private readonly maxBitrate: number
@@ -699,6 +727,16 @@ export interface ShareEncoderOptions {
   /** Default 'fast'. Sets the rate policy and the encoder's contentHint. */
   mode?: ShareMode
   /**
+   * Camera video: the ladder this encoder's step belongs to and its index
+   * (the CameraRateController takes over from RateController), the 0x05
+   * stream kind, contentHint 'motion' and the camera's keyframe intervals.
+   */
+  camera?: { ladder: readonly CameraStep[]; index: number }
+  /** The c->s stream kind byte (default 0x04; a camera's 0x05). */
+  streamKind?: number
+  /** Periodic keyframes, ms: the top layer (and a single one) and the small layer. Default KEYFRAME_INTERVAL_MS / SMALL_KEYFRAME_INTERVAL_MS. */
+  keyIntervals?: { top: number; small: number }
+  /**
    * 'gate' (default): encode a captured frame when it comes at least ~1/fps
    * after the last. 'clock': a FrameClock at the target fps (fast shares).
    */
@@ -717,7 +755,11 @@ export interface ShareEncoderOptions {
   bucket?: { bitsPerSecond: number; maxFrameBytes: number }
   /** Open a 0x04 stream (NetSession.openVideoStream); null when not connected. */
   openStream: (header: Uint8Array<ArrayBuffer>, budget: number) => VideoSendStream | null
-  /** The controller wants another resolution step (index into SCALE_STEPS). */
+  /**
+   * The controller wants another resolution step (index into SCALE_STEPS; a
+   * camera's ladder step), or, for a camera, a frame rate it lowered or
+   * raised in place has held REDECLARE_MS: start again with rate.
+   */
   onRescale?: (rate: RateState) => void
   /**
    * The source has had a shape other than the coded size's for
@@ -798,7 +840,11 @@ export class ShareEncoder {
   private readonly layers: Layer[]
   private readonly now: () => number
   private readonly maxFrameBytes: number
-  private readonly rc: RateController
+  private readonly rc: RateControl
+  /** The declared frame rate (the camera re-declares one that changed in place), and since when the rate has differed from it. */
+  private readonly declaredFps: number
+  private fpsOffSince: number | null = null
+  private redeclared = false
   private readonly bucket: ShareBucket | null
   /** Gate pacing: when the next frame is due (ms). */
   private nextDue = -Infinity
@@ -839,10 +885,13 @@ export class ShareEncoder {
     // keyframes must stay inside the server's max_bitrate bucket, which
     // resets streams that exceed it (a lost GOP and a new keyframe).
     const ceil = plan.map((l) => Math.round(l.bitrate * ENCODE_HEADROOM))
-    this.rc = new RateController(ceil[0]!, options.maxFps, options.rate, this.mode, simulcast ? ceil[1]! : 0)
-    this.layers = plan.map(
-      (l, i) => new Layer(i, l.width, l.height, simulcast && i > 0 ? SMALL_KEYFRAME_INTERVAL_MS : KEYFRAME_INTERVAL_MS, ceil[i]!),
-    )
+    const cam = options.camera
+    this.rc = cam
+      ? new CameraRateController(cam.ladder, cam.index, options.rate)
+      : new RateController(ceil[0]!, options.maxFps, options.rate, this.mode, simulcast ? ceil[1]! : 0)
+    this.declaredFps = options.maxFps
+    const keys = options.keyIntervals ?? { top: KEYFRAME_INTERVAL_MS, small: SMALL_KEYFRAME_INTERVAL_MS }
+    this.layers = plan.map((l, i) => new Layer(i, l.width, l.height, simulcast && i > 0 ? keys.small : keys.top, ceil[i]!))
     const b = options.bucket
     this.bucket = b && b.bitsPerSecond > 0 ? new ShareBucket(b.bitsPerSecond, b.maxFrameBytes || DEFAULT_MAX_FRAME_BYTES) : null
     this.applyRate()
@@ -1211,7 +1260,7 @@ export class ShareEncoder {
       height: l.height,
       bitrate: Math.max(50_000, l.bitrate * l.correction),
       framerate: this.rc.state.fps,
-      contentHint: modeContentHint(this.mode),
+      contentHint: this.options.camera ? 'motion' : modeContentHint(this.mode),
       temporalLayers: this.temporalLayers,
     })
   }
@@ -1352,7 +1401,7 @@ export class ShareEncoder {
     }
     l.cur = null
     l.gop = (l.gop + 1) >>> 0
-    const stream = this.options.openStream(encodeVideoUpHeader({ shareId: this.shareId, layer: l.index, gop: l.gop }), this.budget(l))
+    const stream = this.options.openStream(encodeVideoUpHeader({ shareId: this.shareId, layer: l.index, gop: l.gop }, this.options.streamKind), this.budget(l))
     if (stream) {
       l.cur = { stream, startUs, keyBytes: 0 }
       l.counters.gops++
@@ -1414,9 +1463,29 @@ export class ShareEncoder {
       this.reconfigure()
     } else if (change === 'scale') {
       this.options.onRescale?.(this.rate)
+      return
     } else if (corrected) {
       this.reconfigure()
     }
+    this.watchDeclared(now)
+  }
+
+  /**
+   * Camera: a frame rate the controller changed in place is declared (a
+   * new CameraStart, through onRescale) once it has held REDECLARE_MS, so
+   * the server's frame rate arithmetic (viewer caps, the 15 fps floor) uses
+   * the rate actually sent.
+   */
+  private watchDeclared(now: number): void {
+    if (!this.options.camera || this.redeclared) return
+    if (this.rc.state.fps === this.declaredFps) {
+      this.fpsOffSince = null
+      return
+    }
+    this.fpsOffSince ??= now
+    if (now - this.fpsOffSince < REDECLARE_MS) return
+    this.redeclared = true
+    this.options.onRescale?.(this.rate)
   }
 
   /**

@@ -37,11 +37,19 @@
 // put on the declared frame grid after the last one's. No VideoFrame leaves
 // this thread; there is no <video>, MSE or blob URL anywhere.
 //
+// Cameras (docs/protocol.md section 12) are watched through a ShareManager
+// of their own (engine/camera.ts): 0x15 streams have the 0x14 format, one
+// entry (one decoder) per camera user, and a camera's size fits the limits in
+// either orientation (anyOrientation).
+//
 // Uses only globals common to the DOM and WebWorker libs, so it also runs on
 // the main thread (the video lab).
 
 import type { ShareStats } from '../contracts/engine'
 import type { ScreenShareInfo } from '../contracts/domain'
+
+/** What a viewer needs of a screen share's (ScreenShareInfo) or a camera's (CameraInfo) declaration. */
+export type VideoInfo = Pick<ScreenShareInfo, 'shareId' | 'codec' | 'width' | 'height' | 'framerate' | 'layers' | 'temporalLayers'>
 import { VIDEO_RESET_CONGESTION, VIDEO_RESET_ENDED, VIDEO_RESET_INVALID, VIDEO_RESET_SUPERSEDED, type VideoRecvStream } from '../net/transport'
 import { intervalStats } from './encoder'
 import { frameLimit, readVideoChunk, readVideoDownHeader, type VideoChunk } from './framing'
@@ -70,6 +78,8 @@ export interface ShareManagerOptions {
   /** ServerConfig.screen_share (current). */
   limits: () => ShareLimits
   maxDecoded?: number
+  /** Sizes fit the limits in either orientation: the long side maxWidth, the short side maxHeight (cameras). */
+  anyOrientation?: boolean
   /** Close an idle decoder after this long without frames (default 30 s). */
   idleMs?: number
   now?: () => number
@@ -130,7 +140,7 @@ export interface ViewerDebug {
   sampledAt: number
   /** Gaps of RENDER_GAP_MS or more between drawn frames, newest last, at most RENDER_GAPS: [wall clock the gap ended, gap ms] (test hook: freezes). */
   renderGaps: [number, number][]
-  /** The layer being decoded (index into ScreenShareInfo.layers), -1 before the first keyframe. */
+  /** The layer being decoded (index into VideoInfo.layers), -1 before the first keyframe. */
   layer: number
   /** That layer's declared coded size. */
   layerWidth: number
@@ -172,7 +182,7 @@ interface Held {
 }
 
 class Viewer {
-  info: ScreenShareInfo
+  info: VideoInfo
   /** The share's largest (layer 0) declaration: support check and canvas size. */
   decl: ShareDecl
   decoder: VideoDecoder | null = null
@@ -258,7 +268,7 @@ class Viewer {
 
   constructor(
     readonly session: number,
-    info: ScreenShareInfo,
+    info: VideoInfo,
     now: number,
   ) {
     this.info = info
@@ -282,16 +292,16 @@ class Viewer {
 }
 
 /** The share's declared (layer 0) size. */
-function topDecl(info: ScreenShareInfo): ShareDecl {
+function topDecl(info: VideoInfo): ShareDecl {
   return { codec: info.codec, width: info.width, height: info.height }
 }
 
 /** Temporal layers on a layer of the share: the sharer's count, 1 on a transcoded layer. */
-function temporalOf(info: ScreenShareInfo, layer: number): number {
+function temporalOf(info: VideoInfo, layer: number): number {
   return info.layers?.[layer]?.transcoded ? 1 : Math.max(1, info.temporalLayers ?? 1)
 }
 
-const sameLayers = (a: ScreenShareInfo, b: ScreenShareInfo): boolean =>
+const sameLayers = (a: VideoInfo, b: VideoInfo): boolean =>
   JSON.stringify(a.layers ?? []) === JSON.stringify(b.layers ?? []) && (a.temporalLayers ?? 1) === (b.temporalLayers ?? 1)
 
 function keep(times: number[], t: number): void {
@@ -340,7 +350,7 @@ export class ShareManager {
   }
 
   /** Start watching session's share (before ScreenShareWatch goes out, so no stream is missed). False at the cap. */
-  watch(session: number, info: ScreenShareInfo): boolean {
+  watch(session: number, info: VideoInfo): boolean {
     const cur = this.viewers.get(session)
     if (cur) {
       this.update(session, info)
@@ -353,8 +363,8 @@ export class ShareManager {
     return true
   }
 
-  /** The share's ScreenShareInfo changed (null: it ended). */
-  update(session: number, info: ScreenShareInfo | null): void {
+  /** The share's VideoInfo changed (null: it ended). */
+  update(session: number, info: VideoInfo | null): void {
     const v = this.viewers.get(session)
     if (!v) return
     if (!info) {
@@ -617,6 +627,7 @@ export class ShareManager {
   private badSize(d: ShareDecl): boolean {
     const lim = this.options.limits()
     const bad = (n: number, max: number) => !Number.isInteger(n) || n < 16 || n % 2 !== 0 || n > 8192 || (max > 0 && n > max)
+    if (this.options.anyOrientation) return bad(Math.max(d.width, d.height), lim.maxWidth) || bad(Math.min(d.width, d.height), lim.maxHeight)
     return bad(d.width, lim.maxWidth) || bad(d.height, lim.maxHeight)
   }
 

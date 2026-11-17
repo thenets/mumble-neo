@@ -197,7 +197,8 @@ export class FakeTransport implements Transport {
   }
 
   /** Open a s->c video stream (kind byte already consumed) and push bytes into it. */
-  pushVideo(): FakeVideoDown {
+  /** A s->c video stream (kind 0x14, or 0x15 for a camera). */
+  pushVideo(kind = 0x14): FakeVideoDown {
     let ctl!: ReadableStreamDefaultController<Uint8Array>
     const down: FakeVideoDown = {
       push: (b) => ctl.enqueue(b),
@@ -213,7 +214,7 @@ export class FakeTransport implements Transport {
       },
     })
     const reader = new FrameReader(readable)
-    const s: VideoRecvStream = { reader, cancel: (code) => void reader.cancel({ streamErrorCode: code }) }
+    const s: VideoRecvStream = { kind, reader, cancel: (code) => void reader.cancel({ streamErrorCode: code }) }
     if (this.videoHandler) this.videoHandler(s)
     else s.cancel(0x13)
     return down

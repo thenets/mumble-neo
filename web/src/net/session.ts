@@ -17,6 +17,8 @@
 // - Screen sharing (section 9): Hello carries the "screen-share-v2"
 //   capability, share audio rides datagram type 2 (or the fallback stream
 //   when too big), and 0x14 video streams surface as 'videoStream'.
+// - Camera video (section 12): "camera-v1" when the engine says the browser
+//   can do it; 0x15 streams surface as 'videoStream' too (kind 0x15).
 //
 // No DOM: runs in the engine Worker.
 
@@ -67,6 +69,9 @@ export const PROTO_MINOR = 0
 
 /** Hello.capabilities: this client speaks screen sharing (docs/protocol.md section 9). */
 export const CAP_SCREEN_SHARE = 'screen-share-v2'
+
+/** Hello.capabilities: this client sends and watches camera video (docs/protocol.md section 12). */
+export const CAP_CAMERA = 'camera-v1'
 
 /** Hello.capabilities: audio is end-to-end encrypted (diagnostics only; always so at PROTO_MAJOR 2). */
 export const CAP_E2EE_AUDIO = 'e2ee-audio-v1'
@@ -152,8 +157,8 @@ export interface SessionDeps {
   /** Datagram quality from the engine's reorder stage, sent in Ping. */
   voiceQuality?: () => { lost: number; late: number; reordered: number }
   client?: { name?: string; version?: string; os?: string }
-  /** Hello.capabilities (default [CAP_SCREEN_SHARE]). */
-  capabilities?: string[]
+  /** Hello.capabilities, asked on every connect (default [CAP_SCREEN_SHARE, CAP_E2EE_AUDIO]). */
+  capabilities?: string[] | (() => string[])
   /** [0,1); jitter source. */
   random?: () => number
   /** Wall clock, ms since epoch (retryAt). */
@@ -325,6 +330,13 @@ export class NetSession {
   }
 
   /** Send a request and wait for its reply; never rejects. */
+  /** Hello.capabilities for this connect. */
+  private capabilities(): string[] {
+    const c = this.deps.capabilities
+    if (c === undefined) return [CAP_SCREEN_SHARE, CAP_E2EE_AUDIO]
+    return typeof c === 'function' ? c() : c
+  }
+
   request(msg: ClientMsgInit, timeoutMs = this.deps.requestTimeoutMs ?? 10000): Promise<RequestOutcome> {
     const t = this.transport()
     if (!t) return Promise.resolve({ ok: false, error: { code: 'disconnected', message: 'Not connected.' } })
@@ -523,7 +535,7 @@ export class NetSession {
           clientVersion: client.version ?? '',
           os: client.os ?? '',
           maxDatagramSize: Math.min(t.maxDatagramSize, MAX_VOICE_DATAGRAM),
-          capabilities: this.deps.capabilities ?? [CAP_SCREEN_SHARE, CAP_E2EE_AUDIO],
+          capabilities: this.capabilities(),
         },
       })
       const hello = await this.readMsg(t, epoch)
