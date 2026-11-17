@@ -258,24 +258,36 @@ its `PlatformServices`, and `LinuxPlatform.Desktop()` hands the windows their
 | | Now |
 |---|---|
 | Audio | `PulseBackend` (with WebRTC processing when the settings ask); test mode takes Neo.Audio's virtual device instead (`EngineFactory.Backend`) |
-| Identity key | a 0600 file, `identity.key` in the data directory (`~/.local/share/Mumble Neo`), until the libsecret key source lands; `NEO_IDENTITY_FILE` and ephemeral runs as on Windows |
-| Passwords | memory (this launch only), until the libsecret store lands |
-| Image codec | none yet (GdkPixbuf `IImageCodec` comes with the desktop services) |
+| Identity key | `LinuxIdentityKeySource`: the Secret Service, else `$XDG_DATA_HOME/mumble-neo/identity-key.p8`; `NEO_IDENTITY_FILE` and ephemeral runs as on Windows |
+| Passwords | `LibSecretStore` behind `AppServices`' `FallbackSecrets` |
+| Image codec | `PixbufImageCodec` |
 | Cues | `PulseCuePlayer` |
-| Global keys, tray, badge, notifications | none yet: null in `DesktopServices`, reported as unavailable |
+| Notifications | `GNotificationSink` (GNotification through the `Adw.Application`) and `ChatNotifications`; a click runs `app.open-conversation` |
+| Badge | `LauncherEntryBadge` |
+| Tray | `LinuxTray` over `StatusNotifierTray`, from `TrayModel` (icon `Assets/tray-<state>.png`, tooltip, menu); with it, closing the window hides it ("Keep running in the tray when closed") |
+| Global keys | `GlobalShortcutsPortal.InstallAsync(app.Keys)` |
+
+Every libsecret call has a 5 s timeout (`LinuxPlatform.SecretTimeout`),
+and a store that failed once is not asked again that launch
+(`OnceFailedSecrets`): a desktop with no login keyring (the VM) answers a
+write to the default collection with a prompt nobody sees, so the app
+falls back to memory and the key file instead of hanging. The badge, tray
+and portal start asynchronously on D-Bus and land when ready
+(`DesktopServices.Changed`); one the desktop refuses is logged and stays
+null, and the app works without it.
 
 With them the app runs the live engine as on Windows: Neo.Shell's
 `EngineFactory` (libneo through Neo.Live, the identity key) and
 `AppServices` (TOFU pins in `TrustStore`, remembered passwords, the blob
 cache), and Neo.Core's `LiveEngine` with its `Restore` (after a reconnect,
 your channel, mute and deafen, listening and voice targets are put back).
-Avatars show because GTK decodes the blob bytes itself (`Gdk.Texture`); the
-avatar editor needs an `IImageCodec` to open a picture.
+Avatars are drawn by GTK from the blob bytes (`Gdk.Texture`); the codec
+decodes and fits pictures for the blob store and the avatar editor.
 
 **The chat on the desktop.** `ChatDesktop` runs the model's chat effects:
 the cues through `DesktopServices.Cues`, notifications through
-`DesktopServices.Notify` (none yet), the unread count on
-`DesktopServices.Badge` (none yet). The main window's focus is what the
+`DesktopServices.Notifications`, the unread count on
+`DesktopServices.Badge`. The main window's focus is what the
 inbox counts as read (`MainWindow.UpdateFocus`; test mode can override it).
 
 | Windows | Linux |
@@ -292,6 +304,21 @@ inbox counts as read (`MainWindow.UpdateFocus`; test mode can override it).
 | `LineChart` | A `GtkDrawingArea` drawn with Cairo (`ChartScale` holds the arithmetic) |
 | `Theme` | `AdwStyleManager.ColorScheme` (`Themes.Scheme`). A Settings change re-themes at once |
 | `WindowKeys` | A capture-phase `GtkEventControllerKey` on the window. `GdkKeys` maps the hardware keycode (evdev + 8) to `KeyboardEvent.code` names. It stands down while an `AdwDialog` is up |
+
+**Dropped widgets are released (`GirLifetime`).** Gir.Core 0.8.1 (and
+0.9.0-preview.1) keeps a widget's signal closures in its `ObjectHandle`.
+When a widget GTK no longer holds is collected, the finalizer thread posts
+the last unref to the main loop (which then destroys the handlers) and
+invalidates the closures itself; the two race, and GLib aborts with
+`invalid_closure_notify: assertion failed: (handler != NULL)` (the full
+gate hit it under load; `linux/tools/NeoClosureRace` reproduces it in
+under a minute). `GirLifetime.Release` disposes the wrappers of a dropped
+widget, its subtree and their event controllers on the main thread, so the
+handlers go first. The app releases what it drops: list rows
+(`Ui.RemoveRows`), rebuilt boxes (`GirLifetime.Clear`), menu entries,
+closed context menus and popovers, closed dialogs, rebuilt Settings
+groups. A released wrapper must not be touched again: release only what
+nothing references.
 
 **libadwaita version.** The VM has libadwaita 1.7, and Gir.Core binds 1.9
 lazily. No Adw API newer than 1.7 is used.
@@ -321,10 +348,10 @@ mode is ephemeral and runs on Neo.Audio's virtual device, not PulseAudio.
 | `press <label>` | The button reading `<label>`, in the open dialog first, then open popovers, then the window (`Gtk.Widget.Activate`) |
 | `dock-menu`, `whisper-menu`, `open-settings`, `close-settings`, `window close\|show\|hide` | As on Windows |
 | `sendkey down\|up\|tap <code>…` | Into the window's own key handling (`WindowKeys.Inject`): GTK 4 cannot synthesise input and Wayland lets no client inject it. Global keys (the portal) are not reached this way; the line says `window=1` |
-| `focus`, `notify`, `notify-open`, `badge`/`sound`/`notify` lines | `ChatDesktop`; `posted`, `shown` stay 0 until notifications and the launcher badge land |
-| `toast-click` | `found=0` (a GNOME notification cannot be clicked from here) |
+| `focus`, `notify`, `notify-open`, `badge`/`sound`/`notify` lines | `ChatDesktop`: `posted=1` when GNotification took it, `shown=1` when the LauncherEntry signal went out |
+| `toast-click` | What gnome-shell does on a click of the last notification that went out: `org.freedesktop.Application.ActivateAction("open-conversation", <target>)` on the app's own D-Bus object (from a `gdbus` process), so the activation comes back through GApplication |
 | `desktop-shot <path>` | The whole screen through the VM's neo-shot extension (`org.mumbleneo.Shot`) |
-| `tray`, `tray-menu`, `tray-pick` | `created=0` / an error until the tray lands |
+| `tray`, `tray-menu`, `tray-pick` | The StatusNotifierItem's state (`created=1` once registered; said on every change), the menu it serves (`shown=0`: nothing opens the AppIndicator menu from here), a menu item run |
 | `blobs` | As on Windows (`AvatarView.OnScreen`) |
 
 **The VM suite**, `linux/test/e2e-voice.mjs`, is `windows/test/e2e-voice.mjs`
@@ -353,8 +380,32 @@ LINUX_GATE=1 LINUX_E2E_LANE=me LINUX_SYNC_FLAGS=--dirty LINUX_E2E_STEPS=quic,res
 
 It holds `linux/vm/lock.sh` for the whole run (`LINUX_LOCKED=1` when the
 caller already does), builds the app (Debug) in the VM first, and the
-server on the host when it is missing. `E2E_VERBOSE=1` prints every
-`neotest` line.
+server on the host when it is missing. For the dev build it installs a
+desktop entry for `org.thenets.MumbleNeo` in `~/.local/share/applications`
+(gnome-shell shows notifications only from an app with one; the portal's
+registry refuses an id without one). `E2E_VERBOSE=1` prints every
+`neotest` line; `LINUX_E2E_ENV="K=V,…"` passes more environment to every
+app instance.
+
+**The packages.** `LINUX_E2E_APP=flatpak|appimage` runs the suite against
+the installed Flatpak (`flatpak run --filesystem=<run dir> --env=…
+org.thenets.MumbleNeo`: its sandbox does not inherit the unit's
+environment, and the recording and shots go to the shared run folder) or
+the AppImage in `~/neo/<lane>/packages/`, steps quic, chat and restart
+unless `LINUX_E2E_STEPS` says otherwise, screenshots in
+`.gate/logs/linux-<kind>-e2e/`. `make linux-e2e-package` installs the
+package from `linux/dist` first:
+
+```sh
+make linux-flatpak linux-appimage
+LINUX_GATE=1 make linux-e2e-package LINUX_E2E_PACKAGE=flatpak
+LINUX_GATE=1 make linux-e2e-package LINUX_E2E_PACKAGE=appimage
+```
+
+**Popover stress.** `linux/test/stress-popovers.mjs` opens and closes the
+volume popover and a context menu many times with shots
+(`E2E_TARGET=../../linux/test/stress-popovers.mjs` through `run.sh`, as
+`make linux-e2e` sets it up; `STRESS_ROUNDS`).
 
 ## Desktop services (Neo.Platform.Linux/Desktop, Identity)
 
@@ -575,11 +626,16 @@ Run it with `chmod +x MumbleNeo-*.AppImage && ./MumbleNeo-*.AppImage`
 installed version).
 
 **X11.** Forced onto X11 (`GDK_BACKEND=x11`, as linuxdeploy's hook would
-have it), the app in the VM's Xwayland stays at "Looking up the server…"
-on `NEO_FAKE=default` (FakeEngine's next phase, 120 ms later, never
-comes). On
-Wayland the same AppImage joins at once. That is an app issue under X11,
-not a packaging one, and it is why AppRun keeps GTK's own backend choice.
+have it), the app in the VM's Xwayland seemed to stay at "Looking up the
+server…" on `NEO_FAKE=default`. The app is not stuck: that run started
+while GNOME's Activities overview was open (as it is at login), and
+mutter does not let an Xwayland window draw new frames while it is only
+shown in the overview, so the window kept its first frame. The model goes
+on meanwhile (in a test-mode run in the overview the app connects, trusts
+the certificate and sends and hears voice), and the window shows the
+current state as soon as the overview closes. Out of the overview the
+same AppImage joins at once on X11 too. A Wayland window is drawn in the
+overview, which is one more reason AppRun keeps GTK's own backend choice.
 
 ### x86_64
 

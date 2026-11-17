@@ -103,7 +103,9 @@ async function main() {
       name: 'lin',
       title: `Linux app e2e against ${h.url} (${vm.kind} app in the VM at ${vm.ip}: ${vm.app}; steps ${names.join(', ')})`,
       steps: names.map((n) => ALL[n]),
-      pass: 'the Linux app talks to the web client both ways, end-to-end encrypted, over QUIC and the relay, and recovers from a server restart',
+      pass: vm.kind === 'dev'
+        ? 'the Linux app talks to the web client both ways, end-to-end encrypted, over QUIC and the relay, and recovers from a server restart'
+        : `the Linux app as ${vm.kind === 'flatpak' ? 'a Flatpak' : 'an AppImage'} passes steps ${names.join(', ')}`,
       after: stopLeftovers,
     })
   } catch (e) {
