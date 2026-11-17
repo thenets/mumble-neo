@@ -5,6 +5,9 @@
 // AppServices.After, the live engine's event delivery, TestModeIO and
 // View's coalesced refresh all post to it unchanged.
 
+// The app runs on Linux only (Neo.Platform.Linux's services are marked so).
+[assembly: System.Runtime.Versioning.SupportedOSPlatform("linux")]
+
 namespace Neo.Linux.App;
 
 public static class Program

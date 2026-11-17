@@ -18,4 +18,10 @@
     <PackageReference Include="GirCore.Adw-1" />
     <Using Include="Neo.Shell" />
   </ItemGroup>
+
+  <!-- The tray icons: the desktop app's (desktop/scripts/icons.mjs), in Assets/ next to the executable (LinuxTray). -->
+  <ItemGroup>
+    <None Include="../../../desktop/build/app-icons/tray-*.png" Link="Assets/%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
 </Project>

@@ -12,8 +12,10 @@
 //                           codes= down= sent=0|1 window=1. Global keys (the
 //                           GlobalShortcuts portal) are not reached this way.
 //   tray                    neotest tray state=<offline|idle|talking|muted|deafened> tooltip= created=0|1
-//                           (created=0 until the StatusNotifierItem tray lands)
-//   tray-menu, tray-pick    the tray's menu (an error without a tray)
+//                           (the StatusNotifierItem; also said whenever the state changes)
+//   tray-menu               neotest tray-menu items=<labels> (the menu the tray serves
+//                           over dbusmenu; nothing opens it on screen from here: shown=0)
+//   tray-pick <action>      run a tray menu item (mute, deafen, show, disconnect, keep, quit)
 //   window close|show|hide  close the main window as its X button does, show it,
 //                           hide it: neotest window visible=0|1
 //   open-settings <pane> [end], close-settings   the Settings dialog (screenshots)
@@ -29,8 +31,8 @@ public sealed partial class TestMode
     {
         Command("sendkey", SendKeyCommand);
         Command("tray", _ => SayTray());
-        Command("tray-menu", _ => Error("no tray icon"));
-        Command("tray-pick", _ => Error("no tray icon"));
+        Command("tray-menu", _ => TrayMenu());
+        Command("tray-pick", TrayPick);
         Command("window", WindowCommand);
         Command("open-settings", arg =>
         {
@@ -65,6 +67,56 @@ public sealed partial class TestMode
             dock.OpenMenu(arg != "output");
             AppServices.After(500, () => Say("dock-menu", ("open", arg), ("shown", dock.MenuOpen ? "1" : "0")));
         });
+        // The tray lands after its D-Bus setup: say its state from then on.
+        LinuxTray? watched = null;
+        void Watch()
+        {
+            if (_host.Desktop.Tray is not { } t || ReferenceEquals(t, watched)) return;
+            watched = t;
+            t.StateChanged += _ => SayTray();
+            SayTray();
+        }
+        _host.Desktop.Changed += Watch;
+        Watch();
+    }
+
+    private void TrayMenu()
+    {
+        if (_host.Desktop.Tray is not { } t)
+        {
+            Error("no tray icon");
+            return;
+        }
+        t.Refresh();
+        var items = string.Join("|", t.MenuItems.Where(i => !i.Separator).Select(i => (i.Checked == true ? "[x]" : "") + i.Label + (i.Enabled ? "" : "(off)")));
+        Say("tray-menu", ("items", items), ("shown", "0"));
+    }
+
+    private void TrayPick(string arg)
+    {
+        if (_host.Desktop.Tray is not { } t)
+        {
+            Error("no tray icon");
+            return;
+        }
+        TrayAction? a = arg switch
+        {
+            "mute" => TrayAction.ToggleMute,
+            "deafen" or "deaf" => TrayAction.ToggleDeaf,
+            "show" => TrayAction.Show,
+            "disconnect" => TrayAction.Disconnect,
+            "keep" => TrayAction.ToggleCloseToTray,
+            "quit" => TrayAction.Quit,
+            _ => null,
+        };
+        if (a is not { } action)
+        {
+            Error($"no tray action {arg}");
+            return;
+        }
+        Say("tray-pick", ("action", arg));
+        if (action == TrayAction.Quit) Say("quit");
+        t.Perform(action);
     }
 
     private void SendKeyCommand(string arg)
@@ -89,8 +141,10 @@ public sealed partial class TestMode
 
     private void SayTray()
     {
-        var st = TrayModel.Of(_model);
-        Say("tray", ("state", TrayModel.IconName(st)), ("tooltip", TrayModel.Tooltip(_model)), ("created", "0"));
+        var t = _host.Desktop.Tray;
+        var st = t?.State ?? TrayModel.Of(_model);
+        Say("tray", ("state", TrayModel.IconName(st)), ("tooltip", t?.Tooltip ?? TrayModel.Tooltip(_model)),
+            ("created", t?.Registered == true ? "1" : "0"));
     }
 
     private void WindowCommand(string arg)
