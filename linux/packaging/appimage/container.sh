@@ -40,6 +40,13 @@ mkdir -p "$tools"
 	chmod +x "$tools/appimagetool.tmp" && mv "$tools/appimagetool.tmp" "$tools/appimagetool"
 }
 sha256sum "$tools/linuxdeploy" "$tools/linuxdeploy-plugin-gtk.sh" "$tools/appimagetool"
+# An AppImage's ELF header carries "AI\x02" in its padding bytes (8-10), which
+# the qemu-user binfmt entries' magic does not match: an x86_64 tool would
+# fail with "Exec format error" under emulation. Zeroed, it is a plain ELF
+# again (and still unpacks itself).
+for t in linuxdeploy appimagetool; do
+	printf '\0\0\0' | dd of="$tools/$t" bs=1 seek=8 count=3 conv=notrunc status=none
+done
 export PATH="$tools:$PATH"
 # No FUSE in the container: AppImages (linuxdeploy, appimagetool) unpack and run.
 export APPIMAGE_EXTRACT_AND_RUN=1
