@@ -19,7 +19,7 @@ appdir="$work/AppDir"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends \
-	ca-certificates curl file g++ pkg-config patchelf desktop-file-utils \
+	ca-certificates curl dpkg-dev file g++ pkg-config patchelf desktop-file-utils \
 	libgtk-4-dev libadwaita-1-dev libpulse0 libwebrtc-audio-processing-dev \
 	libglib2.0-bin librsvg2-common adwaita-icon-theme shared-mime-info >/dev/null
 echo "container: gtk4 $(pkg-config --modversion gtk4), libadwaita $(pkg-config --modversion libadwaita-1)," \
