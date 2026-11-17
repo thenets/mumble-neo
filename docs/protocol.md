@@ -1475,13 +1475,15 @@ entries with the new caps:
 
 Auto takes the short side the camera is drawn at in its tile (the tile's
 size in CSS pixels, the camera's shape fitted into it, times
-`devicePixelRatio`) and rounds it up to the next of 180, 360, 540, 720 (10%
-over a step still counts as that step), or 0 above 720 (no limit). The
-steps are the layer sizes cameras send, so a tile gets the smallest layer
-that is not upscaled much: a 200 px tile asks for 360 (the 640×360 layer),
-not for the transcoded 180p at 10 fps; an enlarged tile asks for more. A
-tile that has not reported its size yet asks for 360. Since the steps are
-coarse, a resize sends a new cap only when it crosses one.
+`devicePixelRatio`): 180 for a picture of 120 px or less, else that size
+rounded up to the next of 360, 540, 720 (10% over a step still counts as
+that step), or 0 above 720 (no limit). The steps are the layer sizes
+cameras send, so a tile gets the smallest layer that is not upscaled much:
+a grid tile 160–200 px high asks for 360 (the 640×360 layer at full frame
+rate), not for the 180p layer that is often the server's transcoded one at
+10 fps; an enlarged tile asks for more. A tile that has not reported its
+size yet asks for 360. Since the steps are coarse, a resize sends a new cap
+only when it crosses one.
 
 **Watching.** The cameras of your channel show by themselves in a grid
 above the chat (a setting turns that off; then a click on a user's camera

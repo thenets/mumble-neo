@@ -87,6 +87,6 @@ describe('which cameras to receive', () => {
   it('a resize within a step is the same wanted set (no request)', () => {
     const at = (w: number) => wantedCameras(withBob, { ...base, tiles: new Map([[2, { visible: true, width: w, height: (w * 9) / 16, dpr: 1 }]]) })
     expect(sameWanted(at(300), at(330))).toBe(true)
-    expect(sameWanted(at(300), at(700))).toBe(false)
+    expect(sameWanted(at(300), at(1000))).toBe(false)
   })
 })

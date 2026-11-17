@@ -84,12 +84,14 @@ describe('viewer caps', () => {
   })
 
   it('auto takes the drawn short side in device pixels, rounded up to a step', () => {
-    // A 320x180 tile at dpr 1: 180p.
-    expect(autoShortSide(320, 180, 1, 1280, 720)).toBe(180)
+    // A small tile (120 px or less): 180p; a grid tile of 160-200 px: 360p.
+    expect(autoShortSide(213, 120, 1, 1280, 720)).toBe(180)
+    expect(autoShortSide(284, 160, 1, 1280, 720)).toBe(360)
+    expect(autoShortSide(320, 180, 1, 1280, 720)).toBe(360)
     // The same tile at dpr 2: 360 device pixels.
     expect(autoShortSide(320, 180, 2, 1280, 720)).toBe(360)
     // 10% under a step still counts as it; just over goes up.
-    expect(autoShortSide(352, 198, 1, 1280, 720)).toBe(180)
+    expect(autoShortSide(704, 396, 1, 1280, 720)).toBe(360)
     expect(autoShortSide(400, 225, 1, 1280, 720)).toBe(360)
     expect(autoShortSide(800, 450, 1, 1280, 720)).toBe(540)
     // A 4:3 camera in a wide tile: limited by the tile's height.

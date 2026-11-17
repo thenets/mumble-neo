@@ -175,16 +175,19 @@ export function captureConstraints(preset: CameraQuality, cfg: Pick<CameraConfig
  * most the cap's): the layer sizes cameras send (180p is the 360p point's
  * small layer and the transcoded one, 360p the 720p point's small layer), so
  * a tile gets the smallest layer that is not upscaled much, never a smaller
- * one (a 200 px tile gets 360p, not the transcoded 180p at 10 fps).
+ * one (a 160 or 200 px tile gets 360p, not the transcoded 180p at 10 fps;
+ * 180p only for a picture of SMALL_TILE_SHORT or less).
  */
 export const SHORT_SIDE_STEPS = [180, 360, 540, 720] as const
+/** Auto asks for 180p only for a picture this small (device pixels) or smaller. */
+export const SMALL_TILE_SHORT = 120
 
 /**
  * Auto's max_short_side for a camera of camW x camH drawn to fit (contain) a
  * tile of tileW x tileH CSS pixels at devicePixelRatio dpr: the picture's
- * short side in device pixels, rounded up to the next SHORT_SIDE_STEPS entry
- * (10% under a step still counts as that step: a slightly soft picture beats
- * four times the bits), and 0 (no limit) above the last step. 0 for an
+ * short side in device pixels: 180 up to SMALL_TILE_SHORT, else rounded up to
+ * the next of 360, 540, 720 (10% over a step still counts as that step: a
+ * slightly soft picture beats four times the bits), and 0 (no limit) above. 0 for an
  * unknown or empty tile.
  */
 export function autoShortSide(tileW: number, tileH: number, dpr: number, camW: number, camH: number): number {
@@ -192,7 +195,10 @@ export function autoShortSide(tileW: number, tileH: number, dpr: number, camW: n
   const aspect = camW > 0 && camH > 0 ? camW / camH : 16 / 9
   const k = Math.min(tileW / aspect, tileH)
   const shown = Math.min(k * aspect, k) * (dpr > 0 ? dpr : 1)
-  for (const s of SHORT_SIDE_STEPS) if (shown <= s * 1.1) return s
+  // 180p is the smallest layer (often the server's transcoded one at 10 fps):
+  // only for a really small tile; a grid tile of 160-200 px still gets 360p.
+  if (shown <= SMALL_TILE_SHORT) return 180
+  for (const s of SHORT_SIDE_STEPS) if (s > 180 && shown <= s * 1.1) return s
   return 0
 }
 
