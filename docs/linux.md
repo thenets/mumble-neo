@@ -321,7 +321,12 @@ in the VM (gitignored, kept by `sync.sh`), so rebuilds are incremental.
 
 - **Runtime** `org.gnome.Platform//48` (GTK 4.18, libadwaita 1.7), SDK
   `org.gnome.Sdk//48` with the `org.freedesktop.Sdk.Extension.dotnet9`
-  extension.
+  extension: the GNOME the VM runs. Flathub marks GNOME 48 (and
+  freedesktop 24.08) end-of-life since March 2026, and `flatpak install`
+  says so. Moving to a newer runtime is a one-line change plus a re-test:
+  Gir.Core 0.8.1 binds libadwaita 1.9, so newer libadwaita only widens
+  what the app may use (and the dotnet extension's branch follows the
+  freedesktop base).
 - **Modules:**
   1. `libneo_apm`: `OUT=/app/lib linux/native/build.sh`, so the loader
      finds it in `/app/lib`. **webrtc-audio-processing-1 needs no module:**
@@ -424,6 +429,17 @@ works in containers and in flatpak-builder's sandbox): `flatpak.sh x86_64`
 installs the x86_64 GNOME 48 runtime, SDK and dotnet9 extension for neo the
 first time (about 1.5 GB), and the AppImage's container runs as `amd64`.
 They are built, not run, like the Windows x64 build.
+
+**No emulated dotnet.** The x86_64 .NET SDK under qemu-user fails
+(`MSB4184: The expression "[MSBuild]::GetTargetFrameworkVersion(net6.0)"
+cannot be evaluated`). So the app is always published by the VM's native
+arm64 dotnet with `-r linux-x64` (a cross-RID publish, which .NET does
+without help): `appimage/build.sh` always works that way, and `flatpak.sh`
+does it for a cross build into `build/prebuilt-<arch>/`, a source the
+manifest copies into `/app/lib/mumble-neo` instead of running `dotnet
+publish` (the directory is empty for a native build, which publishes inside
+flatpak-builder as usual). Only C/C++ (libneo_apm), apt and linuxdeploy run
+emulated.
 
 ### What is unchecked
 
