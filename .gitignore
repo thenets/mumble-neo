@@ -36,6 +36,7 @@ linux/**/build-dir/
 linux/native/out/
 linux/dist/
 linux/vm/evidence/
+linux/packaging/build/
 linux/test/evidence/
 # The native macOS app (macos/): SwiftPM's build, the assembled app and its
 # packages, and the LibNeo.xcframework macos/scripts/libneo.sh builds.

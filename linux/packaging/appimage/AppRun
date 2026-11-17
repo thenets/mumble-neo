@@ -1,0 +1,28 @@
+#!/bin/sh
+# AppRun of the Mumble Neo AppImage (linux/packaging/appimage/).
+#
+# Sources linuxdeploy's hooks (apprun-hooks/: linuxdeploy-plugin-gtk sets
+# GSETTINGS_SCHEMA_DIR, GDK_PIXBUF_MODULE_FILE, GTK_PATH, XDG_DATA_DIRS, ...),
+# then undoes two of its choices that are wrong for a libadwaita app:
+#   - GDK_BACKEND=x11: GTK 4 runs fine on Wayland; the user's value, if any, wins;
+#   - GTK_THEME=Adwaita:<variant>: it overrides libadwaita's own stylesheet
+#     and breaks its dark mode; only a GTK_THEME the user set is kept.
+# Gir.Core and the P/Invokes (libpulse, libneo_apm) dlopen by soname, so the
+# bundled usr/lib goes first on LD_LIBRARY_PATH.
+here="$(dirname "$(readlink -f "$0")")"
+export APPDIR="${APPDIR:-$here}"
+
+user_backend="${GDK_BACKEND-}"
+user_backend_set="${GDK_BACKEND+x}"
+user_theme="${GTK_THEME-}"
+user_theme_set="${GTK_THEME+x}"
+
+for hook in "$APPDIR"/apprun-hooks/*.sh; do
+	[ -f "$hook" ] && . "$hook"
+done
+
+if [ -n "$user_backend_set" ]; then export GDK_BACKEND="$user_backend"; else unset GDK_BACKEND; fi
+if [ -n "$user_theme_set" ]; then export GTK_THEME="$user_theme"; else unset GTK_THEME; fi
+
+export LD_LIBRARY_PATH="$APPDIR/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+exec "$APPDIR/opt/mumble-neo/MumbleNeo" "$@"

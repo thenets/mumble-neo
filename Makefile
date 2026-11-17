@@ -434,6 +434,47 @@ linux-test-locked: # (linux-test, under the VM lock)
 	linux/vm/sync.sh "$(CURDIR)" "$(LINUX_LANE)" $(LINUX_SYNC_FLAGS)
 	linux/vm/ssh.sh 'cd ~/neo/$(LINUX_LANE) && linux/native/build.sh && cd linux && NEO_REQUIRE_PULSE=1 $(LINUX_DOTNET) dotnet test MumbleNeo.Linux.sln -v:q --blame-hang-timeout 10m --logger "console;verbosity=detailed"'
 
+# --- native Linux app: packages (linux/packaging/, docs/linux.md "Packaging") ----------
+#
+# Built in the VM in ~/neo/LINUX_LANE under the VM lock, then copied to
+# linux/dist/ here: the Flatpak bundle (linux/packaging/flatpak.sh,
+# flatpak-builder against GNOME 48) and the AppImage
+# (linux/packaging/appimage/build.sh: a self-contained publish, then GTK 4 +
+# libadwaita bundled by linuxdeploy in a podman Debian 13 container).
+# linux-dist adds the x86_64 builds, under qemu-user in the VM (built, not run).
+# LINUX_VERSION names the files: MumbleNeo-<version>-<arch>.{flatpak,AppImage}.
+LINUX_VERSION ?= $(patsubst v%,%,$(VERSION))
+
+.PHONY: linux-flatpak linux-appimage linux-dist linux-packages-locked
+linux-flatpak: ## Native Linux app: the Flatpak bundle (aarch64), built in the VM, in linux/dist/
+	dotnet/scripts/native.sh linux-arm64
+	$(LINUX_LOCK) $(MAKE) --no-print-directory linux-packages-locked LINUX_PACKAGES="flatpak:aarch64"
+
+linux-appimage: ## Native Linux app: the AppImage (aarch64), built in a container in the VM, in linux/dist/
+	dotnet/scripts/native.sh linux-arm64
+	$(LINUX_LOCK) $(MAKE) --no-print-directory linux-packages-locked LINUX_PACKAGES="appimage:aarch64"
+
+linux-dist: ## Native Linux app: Flatpak bundles and AppImages for aarch64 and x86_64 (x86_64 under qemu-user), in linux/dist/
+	dotnet/scripts/native.sh linux-arm64 linux-x64
+	$(LINUX_LOCK) $(MAKE) --no-print-directory linux-packages-locked \
+		LINUX_PACKAGES="flatpak:aarch64 appimage:aarch64 flatpak:x86_64 appimage:x86_64"
+
+linux-packages-locked: # (the packages in LINUX_PACKAGES, kind:arch, under the VM lock)
+	linux/vm/sync.sh "$(CURDIR)" "$(LINUX_LANE)" $(LINUX_SYNC_FLAGS)
+	@set -e; for p in $(LINUX_PACKAGES); do \
+		kind=$${p%%:*}; arch=$${p#*:}; \
+		case $$kind in \
+		flatpak) script=linux/packaging/flatpak.sh ;; \
+		appimage) script=linux/packaging/appimage/build.sh ;; \
+		*) echo "unknown package $$p" >&2; exit 2 ;; \
+		esac; \
+		echo "== $$kind $$arch"; \
+		linux/vm/ssh.sh "cd ~/neo/$(LINUX_LANE) && VERSION='$(LINUX_VERSION)' $$script $$arch"; \
+	done
+	mkdir -p linux/dist
+	linux/vm/ssh.sh 'cd ~/neo/$(LINUX_LANE)/linux/dist && tar -cf - MumbleNeo-$(LINUX_VERSION)-*' | tar -C linux/dist -xf -
+	@ls -l linux/dist/MumbleNeo-$(LINUX_VERSION)-*
+
 # --- Android app (android/, docs/android.md) ----------------------------------------
 #
 # A native WebView shell that opens a server's own web client, like the
