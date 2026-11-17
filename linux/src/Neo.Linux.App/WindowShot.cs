@@ -23,8 +23,11 @@ public static class WindowShot
         var width = window.GetWidth();
         var height = window.GetHeight();
         if (width <= 0 || height <= 0 || !window.GetMapped()) return (0, 0, 0, 0, "the window is not on screen");
-        var snap = Gtk.Snapshot.New();
-        Gtk.WidgetPaintable.New(window).Snapshot(snap, width, height);
+        // Each GObject wrapper disposed here: one left to the GC while GTK still
+        // holds the object makes Gir.Core warn (and leaks a toggle reference).
+        using var snap = Gtk.Snapshot.New();
+        using var windowPaint = Gtk.WidgetPaintable.New(window);
+        windowPaint.Snapshot(snap, width, height);
         var layers = 0;
         if (withPopovers)
         {
@@ -37,7 +40,8 @@ public static class WindowShot
                 var y = popup.GetPositionY() + py - wy;
                 snap.Save();
                 snap.Translate(new Graphene.Point { X = (float)x, Y = (float)y });
-                Gtk.WidgetPaintable.New(p).Snapshot(snap, p.GetWidth(), p.GetHeight());
+                using var paint = Gtk.WidgetPaintable.New(p);
+                paint.Snapshot(snap, p.GetWidth(), p.GetHeight());
                 snap.Restore();
                 layers++;
             }
@@ -45,7 +49,7 @@ public static class WindowShot
         if (snap.ToNode() is not { } node) return (0, 0, 0, 0, NothingDrawn);
         var renderer = window.GetRenderer();
         if (renderer is null) return (0, 0, 0, 0, "no renderer");
-        var texture = renderer.RenderTexture(node, Graphene.Rect.Alloc().Init(0, 0, width, height));
+        using var texture = renderer.RenderTexture(node, Graphene.Rect.Alloc().Init(0, 0, width, height));
         var dir = Path.GetDirectoryName(Path.GetFullPath(path));
         if (dir is not null) Directory.CreateDirectory(dir);
         if (!texture.SaveToPng(path)) return (0, 0, 0, 0, $"cannot write {path}");

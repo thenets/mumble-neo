@@ -79,7 +79,7 @@ public sealed class MemberPanel : View
         var members = me is not null ? Model.Members(me.Channel) : [];
         if (!(changed.Count == 1 && changed.Contains(nameof(AppModel.LocalVolumePopover))))
         {
-            _list.RemoveAll();
+            Ui.RemoveRows(_list);
             _rows.Clear();
             _keys.Clear();
             Section($"In this channel — {members.Count}");

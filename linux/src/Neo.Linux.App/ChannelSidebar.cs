@@ -85,7 +85,7 @@ public sealed class ChannelSidebar : View
         if (!onlyPopover)
         {
             var scroll = _scroll.Vadjustment?.Value ?? 0;
-            _list.RemoveAll();
+            Ui.RemoveRows(_list);
             _keys.Clear();
             _userRows.Clear();
             var tree = Model.Tree;
