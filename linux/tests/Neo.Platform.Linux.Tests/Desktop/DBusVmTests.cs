@@ -220,6 +220,98 @@ public class TrayVmTests
 
 public class PortalVmTests
 {
+    private const string TestAppId = "org.thenets.NeoPlatformTest";
+
+    /// <summary>
+    /// GNOME 48 keeps approved shortcuts per app in dconf
+    /// (org.gnome.settings-daemon.global-shortcuts); with them there, BindShortcuts
+    /// asks nothing. The host Registry needs the app's .desktop file.
+    /// </summary>
+    private static void PreApprove(string appId, string id, string accel, string description)
+    {
+        var apps = Path.Combine(Neo.Platform.Linux.Identity.LinuxIdentityKeySource.DataHome, "applications");
+        Directory.CreateDirectory(apps);
+        File.WriteAllText(Path.Combine(apps, appId + ".desktop"), "[Desktop Entry]\nType=Application\nName=Neo platform test\nExec=true\nNoDisplay=true\n");
+        const string list = "/org/gnome/settings-daemon/global-shortcuts/applications";
+        var have = Run("dconf", "read", list).Trim();
+        if (!have.Contains($"'{appId}'", StringComparison.Ordinal))
+            Run("dconf", "write", list, have is "" or "@as []" ? $"['{appId}']" : have.TrimEnd(']') + $", '{appId}']");
+        Run("dconf", "write", $"/org/gnome/settings-daemon/global-shortcuts/{appId}/shortcuts",
+            $"[('{id}', {{'shortcuts': <['{accel}']>, 'description': <'{description}'>}})]");
+    }
+
+    private static string Run(string file, params string[] args)
+    {
+        var psi = new System.Diagnostics.ProcessStartInfo(file) { RedirectStandardOutput = true, UseShellExecute = false };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        using var p = System.Diagnostics.Process.Start(psi)!;
+        var output = p.StandardOutput.ReadToEnd();
+        p.WaitForExit();
+        Assert.True(p.ExitCode == 0, $"{file} {string.Join(' ', args)} exited {p.ExitCode}");
+        return output;
+    }
+
+    /// <summary>A key press and release through Mutter's RemoteDesktop API (a virtual keyboard in the compositor).</summary>
+    private static async Task PressKeysym(uint keysym, TimeSpan hold)
+    {
+        const string dest = "org.gnome.Mutter.RemoteDesktop";
+        using var c = await Bus.ConnectSessionAsync();
+        var session = await c.CallMethodAsync(Message(c, dest, "/org/gnome/Mutter/RemoteDesktop", dest, "CreateSession", null, null),
+            static (m, _) => m.GetBodyReader().ReadObjectPathAsString(), null);
+        const string iface = dest + ".Session";
+        await c.CallMethodAsync(Message(c, dest, session, iface, "Start", null, null));
+        await c.CallMethodAsync(Message(c, dest, session, iface, "NotifyKeyboardKeysym", "ub", (ref MessageWriter w) =>
+        {
+            w.WriteUInt32(keysym);
+            w.WriteBool(true);
+        }));
+        await Task.Delay(hold);
+        await c.CallMethodAsync(Message(c, dest, session, iface, "NotifyKeyboardKeysym", "ub", (ref MessageWriter w) =>
+        {
+            w.WriteUInt32(keysym);
+            w.WriteBool(false);
+        }));
+        await Task.Delay(200);
+        await c.CallMethodAsync(Message(c, dest, session, iface, "Stop", null, null));
+    }
+
+    private static MessageBuffer Message(DBusConnection c, string dest, string path, string iface, string member, string? sig, BodyWriter? body)
+    {
+        var w = c.GetMessageWriter();
+        try
+        {
+            w.WriteMethodCallHeader(dest, path, iface, member, sig, MessageFlags.None);
+            body?.Invoke(ref w);
+            return w.CreateMessage();
+        }
+        finally
+        {
+            w.Dispose();
+        }
+    }
+
+    [DesktopFact]
+    public async Task APreApprovedShortcutIsBoundAndItsKeyIsPressThenRelease()
+    {
+        PreApprove(TestAppId, "ptt", "F11", "Push to talk");
+        using var portal = await GlobalShortcutsPortal.StartAsync(TestAppId, timeout: TimeSpan.FromSeconds(20));
+        Assert.Equal(TestAppId, portal.RegisteredAppId);
+        var reg = new Neo.Core.GlobalKeyPlan.Registration(1, Neo.Core.KeyCodes.VkF1 + 10, Neo.Core.KeyModifiers.None,
+            new Neo.Core.GlobalKeyPlan.HotKeyAction.PushToTalk(), "F11", "ptt");
+        var bound = await portal.BindAsync([reg]);
+        var b = Assert.Single(bound);
+        Assert.Equal("ptt", b.Id);
+        Assert.Contains("F11", b.TriggerDescription);
+
+        var down = new TaskCompletionSource<Neo.Core.GlobalKeyPlan.Registration>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var up = new TaskCompletionSource<Neo.Core.GlobalKeyPlan.Registration>(TaskCreationOptions.RunContinuationsAsynchronously);
+        portal.KeyDown += r => down.TrySetResult(r);
+        portal.KeyUp += r => up.TrySetResult(r);
+        await PressKeysym(0xFFC8 /* XK_F11 */, TimeSpan.FromMilliseconds(400));
+        Assert.Same(reg, await down.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Same(reg, await up.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
     [DesktopFact]
     public async Task ThePortalHasGlobalShortcutsAndASession()
     {

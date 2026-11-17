@@ -161,7 +161,7 @@ public sealed class GlobalShortcutsPortal : IGlobalKeySource, IDisposable
             catch (DBusErrorReplyException e)
             {
                 // xdg-desktop-portal before 1.19 has no Registry: the app id comes from the systemd unit, or is empty.
-                Log.Info($"global keys: no host app registry ({e.ErrorName}); the portal identifies the app on its own");
+                Log.Info($"global keys: the host app registry refused {appId} ({e.ErrorName}: {e.ErrorMessage}); the portal identifies the app on its own");
             }
         }
         try
@@ -316,28 +316,22 @@ public sealed class GlobalShortcutsPortal : IGlobalKeySource, IDisposable
             }
             return;
         }
-        (uint Code, Dictionary<string, VariantValue> Results) reply;
-        try
-        {
-            reply = await BindRequestAsync(shortcuts).ConfigureAwait(false);
-        }
-        catch (DBusErrorReplyException e) when (_boundKey.Length > 0)
-        {
-            // Some portals bind once per session: start a new one and bind there.
-            Log.Info($"global keys: rebinding in a new session ({e.ErrorName}: {e.ErrorMessage})");
-            await RecreateSessionAsync().ConfigureAwait(false);
-            reply = await BindRequestAsync(shortcuts).ConfigureAwait(false);
-        }
-        switch (reply.Code)
-        {
-            case 0:
-                break;
-            case 1:
-                throw new DesktopServiceUnavailableException("the global shortcuts were not allowed (the desktop's dialog was dismissed)");
-            default:
-                throw new DesktopServiceUnavailableException($"the desktop refused the global shortcuts (response {reply.Code})");
-        }
+        bool rebind;
+        lock (_lock) rebind = _boundKey.Length > 0;
+        // A session binds once (GNOME: "Session already has bound shortcuts"):
+        // a new plan goes to a new session, and closing the old one ungrabs its keys.
+        if (rebind) await RecreateSessionAsync().ConfigureAwait(false);
+        (uint Code, Dictionary<string, VariantValue> Results) reply = await BindRequestAsync(shortcuts).ConfigureAwait(false);
         var bound = reply.Results.TryGetValue("shortcuts", out var v) ? ParseShortcuts(v) : [];
+        // GNOME 48 (xdg-desktop-portal-gnome 48.0) answers 2 ("other") when the
+        // shortcuts were already approved, although it grabbed them and sends
+        // them back: bound shortcuts count as bound, whatever the code.
+        if (reply.Code == 2 && bound.Count > 0)
+            Log.Info($"global keys: the portal answered {reply.Code} but bound {bound.Count} shortcut(s); taking them");
+        else if (reply.Code == 1)
+            throw new DesktopServiceUnavailableException("the global shortcuts were not allowed (the desktop's dialog was dismissed)");
+        else if (reply.Code != 0)
+            throw new DesktopServiceUnavailableException($"the desktop refused the global shortcuts (response {reply.Code})");
         lock (_lock)
         {
             _bound = bound;

@@ -123,7 +123,8 @@ async Task<int> Portal()
             };
         }
     }
-    using var portal = await GlobalShortcutsPortal.StartAsync(timeout: TimeSpan.FromSeconds(seconds));
+    if (args.Contains("--install-desktop")) InstallDesktop();
+    using var portal = await GlobalShortcutsPortal.StartAsync(appId: AppId, timeout: TimeSpan.FromSeconds(seconds));
     Say($"portal version {portal.Version}, app id {portal.RegisteredAppId ?? "(none registered)"}, session {portal.SessionHandle}");
     portal.RawEvent += (id, down) => Say($"{(down ? "activated" : "deactivated")} {id}");
     portal.KeyDown += r => Say($"key down {r.Slot} ({r.Label})");
@@ -170,18 +171,22 @@ int Image()
     return info is null ? 1 : 0;
 }
 
+// gnome-shell drops notifications of an app without a .desktop file, and the
+// portal's host Registry refuses an app id without one.
+void InstallDesktop()
+{
+    var dir = Path.Combine(LinuxIdentityKeySource.DataHome, "applications");
+    Directory.CreateDirectory(dir);
+    var exe = Environment.ProcessPath ?? "NeoDesktopSpike";
+    File.WriteAllText(Path.Combine(dir, AppId + ".desktop"),
+        $"[Desktop Entry]\nType=Application\nName=Mumble Neo spike\nExec={exe} notify\nIcon=audio-headphones\nNoDisplay=true\n");
+    Say($"installed {AppId}.desktop");
+}
+
 int Notify()
 {
     var seconds = Seconds(1, 20);
-    if (args.Contains("--install-desktop"))
-    {
-        var dir = Path.Combine(LinuxIdentityKeySource.DataHome, "applications");
-        Directory.CreateDirectory(dir);
-        var exe = Environment.ProcessPath ?? "NeoDesktopSpike";
-        File.WriteAllText(Path.Combine(dir, AppId + ".desktop"),
-            $"[Desktop Entry]\nType=Application\nName=Mumble Neo spike\nExec={exe} notify\nIcon=audio-headphones\nNoDisplay=true\n");
-        Say($"installed {AppId}.desktop");
-    }
+    if (args.Contains("--install-desktop")) InstallDesktop();
     var app = Gio.Application.New(AppId, Gio.ApplicationFlags.DefaultFlags);
     var chat = new ChatNotifications(new GNotificationSink(app), c => Say($"open conversation {ChatDesktopLogic.Thread(c)}"));
     GNotificationSink.Install(app, (action, target) =>

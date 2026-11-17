@@ -173,3 +173,79 @@ clone, cheap).
   API; `Adw.ShortcutsDialog`, `Adw.WrapBox` (1.8) or `Adw.Sidebar` (1.9)
   would fail at run time on GNOME 48. NeoSmoke uses 0.8.1, the newest
   stable release, both on the VM's GNOME 48 and in the Flatpak runtime.
+
+## Desktop services (Neo.Platform.Linux/Desktop, Identity)
+
+The OS pieces besides audio, each behind the seam Neo.Shell or Neo.Core
+defines, all by P/Invoke on system libraries or D-Bus (Tmds.DBus.Protocol):
+the platform library has no UI toolkit dependency.
+`LinuxDesktopServices.Secrets / IdentityKeys / ImageCodec` are the
+`PlatformServices` factories.
+
+| Service | Type | Seam | Unavailable when / how it says so |
+|---|---|---|---|
+| Passwords | `LibSecretStore` (libsecret `secret_password_*v_sync`; Secret portal inside a Flatpak) | `ISecretStore` (then `PasswordStore`) | no libsecret, no Secret Service, a dismissed unlock prompt: `DesktopServiceUnavailableException` with libsecret's message; `FallbackSecrets` keeps passwords for the launch |
+| Identity key | `LinuxIdentityKeySource`: P-256 (.NET `ECDsa`), PKCS#8 in the Secret Service (`kind=identity`, `account=identity-key`), else `$XDG_DATA_HOME/mumble-neo/identity-key.p8` (0600) | `IIdentityKeySource` | Secret Service fails: the file (`Location`, `SecretServiceError` say which); a later launch with a Secret Service moves the file key in. Both fail: throws, `EngineFactory` uses a key for the launch. `NEO_IDENTITY_FILE` / `NEO_EPHEMERAL` never reach it (handled in `EngineFactory`, as on Windows and the Mac) |
+| Avatars | `PixbufImageCodec` (libgdk_pixbuf: loader with `size-prepared` scaling, EXIF orientation, PNG / JPEG save) | `IImageCodec` | `Create()` throws without libgdk_pixbuf; the methods return null, as WIC's |
+| Global keys | `GlobalShortcutsPortal` (XDG GlobalShortcuts portal; `HeldShortcuts`, `XdgShortcuts`) | `IGlobalKeySource` | no session bus, no portal, no GlobalShortcuts in it: `StartAsync` throws; dismissed or refused binding: `Failed`. `InstallAsync(router)` hands either to `KeyRouter.AttachGlobal(null, why)` |
+| Tray | `StatusNotifierTray` (StatusNotifierItem + com.canonical.dbusmenu from `TrayModel.Menu`, `DbusMenuModel`, `TrayPixmap`) | events `Activated`, `MenuClicked(TrayAction)`, `MenuOpening` | no `org.kde.StatusNotifierWatcher` (stock GNOME without the AppIndicator extension): `StartAsync` throws; `RegistrationChanged` when the watcher goes and comes back (it re-registers) |
+| Unread badge | `LauncherEntryBadge` (`com.canonical.Unity.LauncherEntry.Update`, `Query`) | `IBadge` | no session bus: `CreateAsync` throws; `SetCount` returns -1 when the signal could not be sent. Stock GNOME has no listener (nothing fails) |
+| Notifications | `ChatNotifications` + `INotificationSink` / `DesktopNotification` | — | the sink (GNotification in the GTK shell) returns false |
+
+**Notifications.** The GTK shell implements `INotificationSink` with
+GNotification; `linux/tools/NeoDesktopSpike/GNotificationSink.cs` is a
+working one over Gir.Core's Gio. A click (default action or the "Open"
+button) runs the app action `app.open-conversation` with the string target
+`ChatDesktopLogic.Thread(...)`; the shell registers it (`GNotificationSink.Install`)
+and passes activations to `ChatNotifications.Activate`. gnome-shell drops
+notifications from an app with no installed `<app id>.desktop`, so a dev run
+needs one (the packages ship it).
+
+**App id.** The portal identifies a host (non-Flatpak) app through
+`org.freedesktop.host.portal.Registry.Register`, which `GlobalShortcutsPortal`
+calls first; it refuses an id without an installed `.desktop` file
+("App info not found"), and GNOME then discards the bind ("invalid app_id").
+
+**NeoDesktopSpike** (`linux/tools/NeoDesktopSpike`) shows each piece in the
+session: `tray`, `badge`, `portal`, `secret`, `identity`, `image`, `notify`
+(see its Program.cs). Tests: `Neo.Platform.Linux.Tests` runs the pure parts
+anywhere (`dotnet test` on the host) and the rest in the VM session
+(`[LinuxFact]`, `[SessionBusFact]`, `[DesktopFact]`).
+
+### The VM's desktop for these tests
+
+- **Login keyring.** Auto-login leaves no password to unlock a login keyring,
+  and none exists at first, so the first secret stored in the default
+  collection would prompt for a new keyring's password. `provision-guest.sh`
+  writes an unencrypted one (`~/.local/share/keyrings/login.keyring` in GNOME
+  Keyring's textual format, `default` = `login`); it is always unlocked.
+- **Global shortcuts without the dialog.** On GNOME 48 the first
+  `BindShortcuts` of an app opens Settings' "Add Keyboard Shortcuts" dialog
+  (gnome-control-center's GlobalShortcutsProvider, D-Bus activated); "Add"
+  stores the binding in dconf, and later binds of the same shortcut ids ask
+  nothing (xdg-desktop-portal-gnome grabs them through
+  `org.gnome.Shell.GrabAccelerators` at once). A test pre-approves by writing
+  what "Add" writes:
+
+  ```sh
+  dconf write /org/gnome/settings-daemon/global-shortcuts/applications "['org.thenets.MumbleNeo']"
+  dconf write /org/gnome/settings-daemon/global-shortcuts/org.thenets.MumbleNeo/shortcuts \
+    "[('ptt', {'shortcuts': <['F12']>, 'description': <'Push to talk'>})]"
+  ```
+
+  plus an installed `org.thenets.MumbleNeo.desktop` (the Registry needs it).
+  `PortalVmTests.PreApprove` does exactly this. The stored accelerator wins
+  over `preferred_trigger`. Two more ways, both used once by lane B:
+  pressing the dialog's "Add" through AT-SPI (`Atspi` from Python, the
+  button named "Add" in the app `gnome-control-center-global-shortcuts-provider`),
+  and, to press the bound key without hardware, Mutter's
+  `org.gnome.Mutter.RemoteDesktop` (CreateSession, Start,
+  NotifyKeyboardKeysym), which the portal reports as Activated then
+  Deactivated (the test does this with F11).
+- **GNOME 48 quirks the portal code absorbs.** A session binds once ("Session
+  already has bound shortcuts"), so a new plan closes the session and binds in
+  a new one. An already approved bind is answered with response 2 although
+  the keys are grabbed and the shortcuts come back with their
+  `trigger_description`; `GlobalShortcutsPortal` takes a response that carries
+  shortcuts as bound. A held key repeats `Activated`; `HeldShortcuts` reports
+  one press.
