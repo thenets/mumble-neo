@@ -312,13 +312,17 @@ the last unref to the main loop (which then destroys the handlers) and
 invalidates the closures itself; the two race, and GLib aborts with
 `invalid_closure_notify: assertion failed: (handler != NULL)` (the full
 gate hit it under load; `linux/tools/NeoClosureRace` reproduces it in
-under a minute). `GirLifetime.Release` disposes the wrappers of a dropped
-widget, its subtree and their event controllers on the main thread, so the
-handlers go first. The app releases what it drops: list rows
-(`Ui.RemoveRows`), rebuilt boxes (`GirLifetime.Clear`), menu entries,
-closed context menus and popovers, closed dialogs, rebuilt Settings
-groups. A released wrapper must not be touched again: release only what
-nothing references.
+under a minute). `GirLifetime.Release` disconnects, on the main thread,
+every handler Gir.Core connected on a dropped widget, its subtree and their
+event controllers (`g_signal_handlers_disconnect_matched` on the closures
+in Gir.Core's private `ObjectHandle.closures`), which removes the closures'
+invalidate notifiers: the finalizer's invalidation then has nothing to race
+with. The wrappers stay with the GC (disposing them early let GTK run a
+closure whose delegate was already collected). The app releases what it
+drops: list rows (`Ui.RemoveRows`), rebuilt boxes (`GirLifetime.Clear`),
+menu entries, closed context menus and popovers, closed dialogs, rebuilt
+Settings groups. Released widgets no longer react to signals: release only
+what is dropped.
 
 **libadwaita version.** The VM has libadwaita 1.7, and Gir.Core binds 1.9
 lazily. No Adw API newer than 1.7 is used.
