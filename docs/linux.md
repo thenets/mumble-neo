@@ -441,6 +441,29 @@ publish` (the directory is empty for a native build, which publishes inside
 flatpak-builder as usual). Only C/C++ (libneo_apm), apt and linuxdeploy run
 emulated.
 
+### Sizes and disk
+
+| | aarch64 | x86_64 |
+|---|---|---|
+| Flatpak bundle (the app only; the runtime comes from Flathub) | 28 MB | 31 MB |
+| AppImage | 65 MB | 68 MB |
+
+Installed, the Flatpak's `/app/lib/mumble-neo` is about 105 MB (the
+self-contained .NET runtime, Gir.Core, libneo). In the VM the packaging
+state (`linux/packaging/build/`, both arches) takes about 1.5 GB, and neo's
+user Flatpak installation (the x86_64 runtime, SDK and dotnet extension
+for cross builds, plus the installed app) about 3.6 GB.
+
+**Checked in the VM** (screenshots in light and dark on `NEO_FAKE=default`):
+the aarch64 bundle installed with `flatpak install --user --bundle` and run
+with `flatpak run`; the aarch64 AppImage run directly. Inside the sandbox,
+`libneo_apm.so` loads by name from `/app/lib` (`neo_apm_abi` returns 1)
+with the runtime's webrtc-audio-processing; from the AppImage it loads the
+bundled one. (On FakeEngine there is no audio engine, so Settings ›
+Diagnostics shows none; the live engine's report under the packages comes
+with the package e2e runs.) `desktop-file-validate` and `appstreamcli
+validate` pass; `flatpak-builder-lint` is not installed in the VM.
+
 ### What is unchecked
 
 - the x86_64 packages running anywhere;
