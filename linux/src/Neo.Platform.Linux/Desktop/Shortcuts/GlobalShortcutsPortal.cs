@@ -323,8 +323,8 @@ public sealed class GlobalShortcutsPortal : IGlobalKeySource, IDisposable
         if (rebind) await RecreateSessionAsync().ConfigureAwait(false);
         (uint Code, Dictionary<string, VariantValue> Results) reply = await BindRequestAsync(shortcuts).ConfigureAwait(false);
         var bound = reply.Results.TryGetValue("shortcuts", out var v) ? ParseShortcuts(v) : [];
-        // GNOME 48 (xdg-desktop-portal-gnome 48.0) answers 2 ("other") when the
-        // shortcuts were already approved, although it grabbed them and sends
+        // GNOME 48 (xdg-desktop-portal-gnome 48.0) answers 2 ("other") to a
+        // successful bind (dialog or stored approval), although it grabbed them and sends
         // them back: bound shortcuts count as bound, whatever the code.
         if (reply.Code == 2 && bound.Count > 0)
             Log.Info($"global keys: the portal answered {reply.Code} but bound {bound.Count} shortcut(s); taking them");

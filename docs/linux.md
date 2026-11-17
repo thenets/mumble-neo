@@ -244,7 +244,8 @@ anywhere (`dotnet test` on the host) and the rest in the VM session
   Deactivated (the test does this with F11).
 - **GNOME 48 quirks the portal code absorbs.** A session binds once ("Session
   already has bound shortcuts"), so a new plan closes the session and binds in
-  a new one. An already approved bind is answered with response 2 although
+  a new one. A successful bind (approved in the dialog, or already approved) is
+  answered with response 2 although
   the keys are grabbed and the shortcuts come back with their
   `trigger_description`; `GlobalShortcutsPortal` takes a response that carries
   shortcuts as bound. A held key repeats `Activated`; `HeldShortcuts` reports
