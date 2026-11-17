@@ -173,3 +173,26 @@ describe('Playout', () => {
     c.close()
   })
 })
+
+describe('Playout with thinned temporal layers', () => {
+  it('a 30 fps camera arriving at 1/2 or 1/4 of its frames is drawn on time, without late drops', () => {
+    for (const every of [2, 4]) {
+      const p = new Playout<{ close(): void; id: number }>({ intervalMs: 1000 / 30 })
+      const drawn: number[] = []
+      let next = 0
+      // Frames every `every` slots, arriving with 20 ms of network delay and a little jitter.
+      for (let t = 0; t < 3000; t += 4) {
+        while (next * (1000 / 30) * every + 20 + ((next * 7) % 5) <= t) {
+          const media = next * (1000 / 30) * every
+          p.push({ close: () => undefined, id: next }, media, t)
+          next++
+        }
+        const f = p.pick(t)
+        if (f) drawn.push(f.id)
+      }
+      expect(p.stats().lateDrops).toBe(0)
+      expect(drawn.length).toBeGreaterThan(next - 3)
+      expect(p.stats().delayMs).toBeLessThan(60)
+    }
+  })
+})
