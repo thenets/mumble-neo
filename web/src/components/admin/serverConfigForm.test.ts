@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import type { ServerConfig } from '../../contracts/domain'
 import { FAKE_CONFIG } from '../../contracts/fakeEngine'
 import {
   bandwidthOptions,
@@ -11,7 +12,11 @@ import {
 } from './serverConfigForm'
 import { serverErrorField } from './saveServerConfig'
 
-const c = FAKE_CONFIG
+// FAKE_CONFIG with a camera config even before the fake engine has one.
+const c: ServerConfig = {
+  ...FAKE_CONFIG,
+  camera: FAKE_CONFIG.camera ?? { enabled: false, maxWidth: 1280, maxHeight: 720, maxFps: 30, maxBitrate: 1_500_000, maxFrameBytes: 262_144, maxCamerasPerChannel: 16, transcode: false },
+}
 
 describe('server settings form', () => {
   it('shows the config in the mock’s units', () => {
@@ -43,6 +48,19 @@ describe('server settings form', () => {
       maxBandwidth: 96000,
       screenShareEnabled: false,
     })
+  })
+
+  it('turns cameras on and off (camera_enabled), beside screen sharing', () => {
+    const on = { ...c, camera: { ...c.camera, enabled: true } }
+    const f = formFromConfig(on)
+    expect(f.cameraEnabled).toBe(true)
+    expect(isServerConfigDirty(on, f)).toBe(false)
+    const off = { ...f, cameraEnabled: false }
+    expect(isServerConfigDirty(on, off)).toBe(true)
+    expect(serverConfigChanges(on, off)).toEqual({ cameraEnabled: false })
+    expect(formFromConfig({ ...on, camera: { ...on.camera, enabled: false } }).cameraEnabled).toBe(false)
+    expect(serverErrorField('camera_enabled: cameras need QUIC')).toBe('cameraEnabled')
+    expect(formFieldOf('cameraEnabled')).toBe('cameraEnabled')
   })
 
   it('a rounded size typed back as shown is no change', () => {

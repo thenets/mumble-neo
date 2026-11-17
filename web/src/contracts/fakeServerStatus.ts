@@ -5,6 +5,7 @@
 // one step, as the real server's once-a-second samples do.
 
 import type {
+  CameraInfo,
   Channel,
   ChannelId,
   ServerLogLine,
@@ -12,6 +13,7 @@ import type {
   ServerStatus,
   ServerStatusSession,
   ServerStatusShare,
+  ScreenShareInfo,
   ServerTraffic,
   SessionTransport,
   User,
@@ -63,6 +65,7 @@ export function fakeServerStatus({ k, now, users: userIter, channels, maxUsers }
   const users = [...userIter]
   const sharers = users.filter((u) => u.screenShare)
   const shareFactor = sharers.length
+  const cameraUsers = users.filter((u) => u.camera)
 
   // Per-kind rates, bytes/s (in = to the server, out = from it).
   const voiceIn = (i: number) => 3200 * users.length * (0.4 + 0.6 * wave(i, 1))
@@ -71,6 +74,8 @@ export function fakeServerStatus({ k, now, users: userIter, channels, maxUsers }
   const videoOut = (i: number) => videoIn(i) * 2.2
   const audioIn = (i: number) => 8000 * sharers.filter((u) => u.screenShare?.hasAudio).length * (0.8 + 0.2 * wave(i, 9))
   const audioOut = (i: number) => audioIn(i) * 2
+  const camIn = (i: number) => (cameraUsers.length ? 60_000 * cameraUsers.length * (0.7 + 0.3 * wave(i, 25, 29)) : 0)
+  const camOut = (i: number) => camIn(i) * 2.6
   const controlIn = (i: number) => 400 + 300 * wave(i, 13, 11)
   const controlOut = (i: number) => 900 + 700 * wave(i, 17, 13)
   // Blobs: a picture now and then.
@@ -82,15 +87,16 @@ export function fakeServerStatus({ k, now, users: userIter, channels, maxUsers }
     trafficOf('voice', k, voiceIn, voiceOut, 40 * MiB),
     trafficOf('share-video', k, videoIn, videoOut, 900 * MiB),
     trafficOf('share-audio', k, audioIn, audioOut, 30 * MiB),
+    trafficOf('camera-video', k, camIn, camOut, 260 * MiB),
     trafficOf('control', k, controlIn, controlOut, 3 * MiB),
     trafficOf('blobs', k, blobsIn, blobsOut, 120 * MiB),
   ]
-  const allIn = sum(voiceIn, videoIn, audioIn, controlIn, blobsIn)
-  const allOut = sum(voiceOut, videoOut, audioOut, controlOut, blobsOut)
+  const allIn = sum(voiceIn, videoIn, audioIn, camIn, controlIn, blobsIn)
+  const allOut = sum(voiceOut, videoOut, audioOut, camOut, controlOut, blobsOut)
   const totalTraffic = trafficOf('total', k, allIn, allOut, 1100 * MiB)
   const carriers = [
     trafficOf('datagrams', k, sum(voiceIn, audioIn), sum(voiceOut, audioOut), 70 * MiB),
-    trafficOf('streams', k, sum(videoIn, controlIn, blobsIn), sum(videoOut, controlOut, blobsOut), 1030 * MiB),
+    trafficOf('streams', k, sum(videoIn, camIn, controlIn, blobsIn), sum(videoOut, camOut, controlOut, blobsOut), 1030 * MiB),
   ]
 
   const sessions: ServerStatusSession[] = users.map((u, idx) => {
@@ -99,6 +105,8 @@ export function fakeServerStatus({ k, now, users: userIter, channels, maxUsers }
     const vOut = Math.round(vIn * Math.max(1, users.length - 1) * 0.5)
     const sIn = sharing ? Math.round(180_000 * (0.6 + 0.4 * wave(k, idx * 3, 31))) : 0
     const sOut = !sharing && sharers.some((s) => s.channel === u.channel) ? Math.round(150_000 * (0.5 + 0.5 * wave(k, idx * 5, 29))) : 0
+    const cIn = u.camera ? Math.round(60_000 * (0.7 + 0.3 * wave(k, idx * 3 + 1, 29))) : 0
+    const cOut = Math.round(50_000 * cameraUsers.filter((c) => c.session !== u.session && c.channel === u.channel).length * (0.6 + 0.4 * wave(k, idx * 5 + 2, 27)))
     const ctlIn = Math.round(80 + 60 * wave(k, idx))
     const ctlOut = Math.round(150 + 90 * wave(k, idx + 4))
     const transport: SessionTransport = u.bridged ? 'classic' : u.session === 4 ? 'relay' : 'quic'
@@ -106,14 +114,16 @@ export function fakeServerStatus({ k, now, users: userIter, channels, maxUsers }
       session: u.session,
       name: u.name,
       transport,
-      inRate: vIn + sIn + ctlIn,
-      outRate: vOut + sOut + ctlOut,
+      inRate: vIn + sIn + cIn + ctlIn,
+      outRate: vOut + sOut + cOut + ctlOut,
       voiceInRate: vIn,
       voiceOutRate: vOut,
       shareInRate: sIn,
       shareOutRate: sOut,
-      inTotal: Math.round((vIn + sIn + ctlIn) * (600 + k) * (1 + idx * 0.2)),
-      outTotal: Math.round((vOut + sOut + ctlOut) * (600 + k) * (1 + idx * 0.2)),
+      cameraInRate: cIn,
+      cameraOutRate: cOut,
+      inTotal: Math.round((vIn + sIn + cIn + ctlIn) * (600 + k) * (1 + idx * 0.2)),
+      outTotal: Math.round((vOut + sOut + cOut + ctlOut) * (600 + k) * (1 + idx * 0.2)),
       dropped: transport === 'relay' && k % 5 === 0 ? 2 + (k % 3) : 0,
       rttUs: transport === 'classic' ? 0 : Math.round((transport === 'relay' ? 62_000 : 14_000 + idx * 3_000) * (0.85 + 0.3 * wave(k, idx * 11))),
       onlineSecs: 600 + idx * 420 + k,
@@ -122,46 +132,9 @@ export function fakeServerStatus({ k, now, users: userIter, channels, maxUsers }
   })
   sessions.sort((a, b) => b.inRate + b.outRate - (a.inRate + a.outRate))
 
-  const shares: ServerStatusShare[] = sharers.map((u, idx) => {
-    const info = u.screenShare!
-    const watchers = users.filter((v) => v.session !== u.session && v.channel === u.channel)
-    const layerCount = info.layers.length || 1
-    const viewers = watchers.map((v, j) => {
-      const layer = Math.min(layerCount - 1, (j + idx) % layerCount)
-      const switching = (k + j) % 9 === 0 && layerCount > 1
-      return {
-        session: v.session,
-        name: v.name,
-        layer,
-        target: switching ? (layer + 1) % layerCount : layer,
-        maxTemporal: Math.max(0, Math.min(info.temporalLayers, 3) - 1 - (j % 2)),
-        estimateBits: Math.round((layer === 0 ? 2_500_000 : 900_000) * (0.7 + 0.5 * wave(k, j * 13 + idx))),
-      }
-    })
-    const layers = (info.layers.length ? info.layers : [{ width: info.width, height: info.height, bitrate: 2_000_000, transcoded: false }]).map((l, i) => ({
-      index: i,
-      width: l.width,
-      height: l.height,
-      bitrate: l.bitrate,
-      transcoded: l.transcoded,
-      viewers: viewers.filter((v) => v.layer === i).length,
-    }))
-    return {
-      shareId: info.shareId,
-      sharer: u.session,
-      sharerName: u.name,
-      channel: u.channel,
-      width: info.width,
-      height: info.height,
-      framerate: info.framerate,
-      hasAudio: info.hasAudio,
-      temporalLayers: info.temporalLayers,
-      layers,
-      viewers,
-      keyframeRequests: 3 + idx * 4 + Math.floor(k / 7),
-      ageSecs: 240 + idx * 95 + k,
-    }
-  })
+  const shares: ServerStatusShare[] = sharers.map((u, idx) => statusVideo(u, u.screenShare!, (info) => info.hasAudio, idx, users, k, 2_500_000))
+  const cameras: ServerStatusShare[] = cameraUsers.map((u, idx) => statusVideo(u, u.camera!, () => false, idx + 1, users, k, 700_000))
+  const cameraViewers = cameras.reduce((a, c) => a + c.viewers.length, 0)
 
   const cores = 8
   const cpu = (i: number) => Math.round(clamp01(0.06 + 0.1 * wave(i, 3, 19) + 0.03 * shareFactor * wave(i, 8)) * 1000) / 10
@@ -187,6 +160,11 @@ export function fakeServerStatus({ k, now, users: userIter, channels, maxUsers }
       // One transcoder per share, up to the cap (the fake's shares carry no transcoded layer).
       transcoders: Math.min(2, shares.length),
       maxTranscoders: 2,
+      cameras: cameras.length,
+      cameraViewers,
+      // Camera transcoders: one per camera with a transcoded layer, up to the cap.
+      cameraTranscoders: Math.min(4, cameras.filter((c) => c.layers.some((l) => l.transcoded)).length),
+      maxCameraTranscoders: 4,
       sessionsQuic: sessions.filter((s) => s.transport === 'quic').length,
       sessionsRelay: sessions.filter((s) => s.transport === 'relay').length,
       sessionsClassic: sessions.filter((s) => s.transport === 'classic').length,
@@ -234,10 +212,79 @@ export function fakeServerStatus({ k, now, users: userIter, channels, maxUsers }
       audioDropped: 41 + Math.floor(k / 23),
       audioSendErrors: 1,
     },
+    cameras,
+    cameraRelay: {
+      frames: 64_000 + k * 30 * Math.max(1, cameras.length),
+      forwarded: 120_000 + k * 60 * Math.max(1, cameraViewers),
+      invalid: 0,
+      overBandwidth: 5 + Math.floor(k / 29),
+      wrongShare: 0,
+      superseded: 3,
+      congested: 2 + Math.floor(k / 31),
+      stepsDown: 6 + Math.floor(k / 23),
+      stepsUp: 5 + Math.floor(k / 27),
+      switches: 9 + Math.floor(k / 15),
+      transcodeStarts: 1,
+      transcodeFrames: 18_000 + k * 10,
+      transcodeInvalid: 0,
+      audio: 0,
+      audioForwarded: 0,
+      audioDropped: 0,
+      audioSendErrors: 0,
+    },
     problems,
     log,
     logWarnings: 23 + Math.floor(k / 10),
     logErrors: 4,
+  }
+}
+
+/** One live screen share or camera: its layers, and its viewers (everyone else in the channel). */
+function statusVideo<I extends ScreenShareInfo | CameraInfo>(
+  u: User,
+  info: I,
+  hasAudio: (info: I) => boolean,
+  idx: number,
+  users: readonly User[],
+  k: number,
+  topBits: number,
+): ServerStatusShare {
+  const watchers = users.filter((v) => v.session !== u.session && v.channel === u.channel)
+  const layerCount = info.layers.length || 1
+  const viewers = watchers.map((v, j) => {
+    const layer = Math.min(layerCount - 1, (j + idx) % layerCount)
+    const switching = (k + j) % 9 === 0 && layerCount > 1
+    return {
+      session: v.session,
+      name: v.name,
+      layer,
+      target: switching ? (layer + 1) % layerCount : layer,
+      maxTemporal: Math.max(0, Math.min(info.temporalLayers, 3) - 1 - (j % 2)),
+      estimateBits: Math.round((layer === 0 ? topBits : topBits * 0.36) * (0.7 + 0.5 * wave(k, j * 13 + idx))),
+    }
+  })
+  const layers = (info.layers.length ? info.layers : [{ width: info.width, height: info.height, bitrate: topBits * 0.8, transcoded: false }]).map((l, i) => ({
+    index: i,
+    width: l.width,
+    height: l.height,
+    bitrate: l.bitrate,
+    transcoded: l.transcoded,
+    viewers: viewers.filter((v) => v.layer === i).length,
+  }))
+  return {
+    shareId: info.shareId,
+    sharer: u.session,
+    sharerName: u.name,
+    channel: u.channel,
+    width: info.width,
+    height: info.height,
+    framerate: info.framerate,
+    hasAudio: hasAudio(info),
+    temporalLayers: info.temporalLayers,
+    layers,
+    viewers,
+    keyframeRequests: 3 + idx * 4 + Math.floor(k / 7),
+    ageSecs: 240 + idx * 95 + k,
   }
 }
 

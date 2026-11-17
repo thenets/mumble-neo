@@ -189,12 +189,18 @@ func Start(ctx context.Context, opts Options) (*Manager, error) {
 	if maxTC <= 0 {
 		maxTC = video.DefaultMaxTranscoders
 	}
+	maxCamTC := opts.Video.MaxCameraTranscoders
+	if maxCamTC <= 0 {
+		maxCamTC = video.DefaultMaxTranscoders
+	}
 	m.mon.SetBackend(monitor.Backend{
-		Config:         actor.Config,
-		Video:          m.video.Stats,
-		Transcoding:    m.video.Transcoding(),
-		MaxTranscoders: maxTC,
-		Queue:          actor.InboxLen,
+		Config:               actor.Config,
+		Video:                m.video.Stats,
+		Camera:               func() video.Stats { return m.video.KindStats(video.KindCamera) },
+		Transcoding:          m.video.Transcoding(),
+		MaxTranscoders:       maxTC,
+		MaxCameraTranscoders: maxCamTC,
+		Queue:                actor.InboxLen,
 		StoreCheck: func(ctx context.Context) error {
 			_, err := m.st.GetMeta(ctx, store.MetaServerID)
 			return err

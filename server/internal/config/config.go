@@ -95,6 +95,17 @@ type Config struct {
 	FFmpeg            string
 	VideoTranscodeMax uint32
 
+	// Camera video (docs/protocol.md section 12).
+	Camera               bool   // -camera: relay camera video
+	MaxCameraBandwidth   uint32 // -max-camera-bandwidth: bits/s of video per camera
+	MaxCameraFrameBytes  uint32 // -max-camera-frame-bytes: largest encoded camera frame
+	MaxCameraWidth       uint32 // -max-camera-width: long side, pixels
+	MaxCameraHeight      uint32 // -max-camera-height: short side, pixels
+	MaxCameraFPS         uint32 // -max-camera-fps
+	MaxCamerasPerChannel uint32 // -max-cameras-per-channel
+	CameraTranscode      bool   // -camera-transcode: cameras get a transcoded layer (when -video-transcode is on)
+	CameraTranscodeMax   uint32 // -camera-transcode-max: camera transcoders running at once
+
 	// Classic Mumble clients (the bridge; docs/mumble-classic.md).
 	Classic       bool   // -mumble-classic: accept classic Mumble clients
 	ClassicListen string // -mumble-classic-listen: host:port for their TLS control (TCP) and voice (UDP)
@@ -159,6 +170,15 @@ func Default() Config {
 		VideoTranscode:            "auto",
 		FFmpeg:                    "ffmpeg",
 		VideoTranscodeMax:         4,
+		Camera:                    true,
+		MaxCameraBandwidth:        2_000_000,
+		MaxCameraFrameBytes:       256 << 10,
+		MaxCameraWidth:            1280,
+		MaxCameraHeight:           720,
+		MaxCameraFPS:              30,
+		MaxCamerasPerChannel:      16,
+		CameraTranscode:           true,
+		CameraTranscodeMax:        4,
 		LogLevel:                  "info",
 		LogFormat:                 "text",
 	}
@@ -226,6 +246,16 @@ func (c *Config) RegisterFlags(fs *flag.FlagSet) {
 	fs.StringVar(&c.VideoTranscode, "video-transcode", c.VideoTranscode, "add a server-transcoded low layer to screen shares: auto (when the ffmpeg binary resolves), on or off")
 	fs.StringVar(&c.FFmpeg, "ffmpeg", c.FFmpeg, "ffmpeg binary for -video-transcode (a name looked up in PATH, or a path)")
 	uintVar(fs, &c.VideoTranscodeMax, "video-transcode-max", "most screen share transcoders running at once")
+
+	fs.BoolVar(&c.Camera, "camera", c.Camera, "relay camera video (VP9)")
+	uintVar(fs, &c.MaxCameraBandwidth, "max-camera-bandwidth", "maximum video bandwidth per camera (all its layers), bits per second")
+	uintVar(fs, &c.MaxCameraFrameBytes, "max-camera-frame-bytes", "largest encoded camera video frame, bytes")
+	uintVar(fs, &c.MaxCameraWidth, "max-camera-width", "largest camera long side, pixels (even; either orientation)")
+	uintVar(fs, &c.MaxCameraHeight, "max-camera-height", "largest camera short side, pixels (even; either orientation)")
+	uintVar(fs, &c.MaxCameraFPS, "max-camera-fps", "highest camera frame rate")
+	uintVar(fs, &c.MaxCamerasPerChannel, "max-cameras-per-channel", "maximum concurrent cameras in one channel")
+	fs.BoolVar(&c.CameraTranscode, "camera-transcode", c.CameraTranscode, "add a server-transcoded low layer to cameras larger than 320x180 (needs -video-transcode on or auto with ffmpeg)")
+	uintVar(fs, &c.CameraTranscodeMax, "camera-transcode-max", "most camera transcoders running at once")
 
 	fs.BoolVar(&c.Classic, "mumble-classic", c.Classic, "accept classic Mumble clients (their audio is decrypted by the server: not end-to-end encrypted)")
 	fs.StringVar(&c.ClassicListen, "mumble-classic-listen", c.ClassicListen, "host:port for classic Mumble clients, TCP (TLS control) and UDP (voice)")
@@ -360,6 +390,9 @@ func (c *Config) Validate() error {
 	}
 	if c.VideoTranscode != "off" && (c.FFmpeg == "" || c.VideoTranscodeMax == 0) {
 		bad("-video-transcode %s needs -ffmpeg and a -video-transcode-max of at least 1", c.VideoTranscode)
+	}
+	if c.CameraTranscode && c.CameraTranscodeMax == 0 {
+		bad("-camera-transcode needs a -camera-transcode-max of at least 1")
 	}
 	switch c.LogFormat {
 	case "text", "json":

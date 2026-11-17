@@ -8,7 +8,7 @@
  *   - the Server status button sits right of Settings in the command bar,
  *     for the admin, with its name and tooltip
  *   - it opens the window, which polls (about every 1.5 s) and shows live
- *     numbers in every tab: Overview (with performance), Network, Screen sharing,
+ *     numbers in every tab: Overview (with performance), Network, Video (screen shares and cameras),
  *     Problems; the charts are labelled images whose lines move
  *   - the sessions table sorts by its column headers (aria-sort)
  *   - Problems lists errors, warnings and info with a text label (not colour
@@ -154,6 +154,7 @@ try {
       const up2 = Number(await raw(page, 'uptime'))
       check('the numbers update between polls (uptime advances)', up2 > up1, `${up1} → ${up2}`)
       check('Overview shows users, channels, shares, transcoders', Number(await raw(page, 'users')) >= 5 && Number(await raw(page, 'channels')) >= 5 && Number(await raw(page, 'shares')) >= 1 && (await raw(page, 'transcoders')) !== null)
+      check('…and cameras with their viewers, and camera transcoders', (await raw(page, 'cameras')) !== null && (await raw(page, 'camera-transcoders')) !== null)
       check('…and sessions by transport', Number(await raw(page, 'sessions-quic')) >= 1 && Number(await raw(page, 'sessions-relay')) >= 1 && Number(await raw(page, 'sessions-classic')) >= 1)
       const worst = page.locator('[data-status-worst]')
       check('…and the worst active problem as a summary line', (await worst.getAttribute('data-status-worst')) === 'relay-drops' && /Error/.test((await worst.textContent()) ?? ''))
@@ -184,7 +185,8 @@ try {
       const in2 = await page.locator('[data-sparkline="net-total"] .ss-spark__line').first().getAttribute('d')
       check('the traffic chart moves between polls', in1 !== in2)
       check('…with in and out series', (await page.locator('[data-sparkline="net-total"] .ss-spark__line').count()) === 2)
-      check('each kind has a row', (await page.locator('[data-status-table="kinds"] [data-traffic]').count()) === 5)
+      check('each kind has a row', (await page.locator('[data-status-table="kinds"] [data-traffic]').count()) === 6)
+      check('…camera video among them', (await page.locator('[data-status-table="kinds"] [data-traffic="camera-video"] th').textContent()) === 'Camera video')
       check('the uplink is measured against its capacity', (await page.locator('[data-meter="uplink"]').count()) === 1)
       const sessions = page.locator('[data-status-table="sessions"]')
       const names = () => sessions.locator('tbody [data-session-row] th').allTextContents()
@@ -199,11 +201,12 @@ try {
       await sessions.locator('[data-sort="in"]').click()
       const ins = (await sessions.locator('tbody tr td:nth-of-type(2)').evaluateAll((tds) => tds.map((t) => Number(t.getAttribute('data-raw')))))
       check('clicking In sorts busiest first', ins.every((v, i) => i === 0 || ins[i - 1] >= v), ins.join(', '))
-      check('…and the other columns are not sorted', (await sessions.locator('th[aria-sort="none"]').count()) === 7)
+      check('…and the other columns are not sorted', (await sessions.locator('th[aria-sort="none"]').count()) === 8)
+      check('…which include a Camera column', (await sessions.locator('[data-sort="camera"]').count()) === 1)
       await page.screenshot({ path: join(SHOTS, 'desktop-dark-network.png') })
 
-      // 6. Screen sharing.
-      check('Screen sharing tab selects', await tab(page, 'shares'))
+      // 6. Video: screen shares, then cameras.
+      check('Video tab selects', await tab(page, 'shares'))
       const shares = page.locator('[data-status-share]')
       // Alice and Carol share from the start; Bob starts and stops one in the ambient script.
       const sharing = await page.evaluate(() => window.__mumbleNeoFake.snapshotUsers().filter((u) => u.screenShare).length)
@@ -213,6 +216,10 @@ try {
       await nextPoll(page)
       const fr2 = Number(await raw(page, 'relay-frames'))
       check('the relay counters count up', fr2 > fr1, `${fr1} → ${fr2}`)
+      const camerasOn = await page.evaluate(() => window.__mumbleNeoFake.snapshotUsers().filter((u) => u.camera).length)
+      const cams = page.locator('[data-status-camera]')
+      check('every live camera is listed (or says there is none)', camerasOn === 0 ? (await page.locator('[data-status-empty="cameras"]').count()) === 1 : Math.abs((await cams.count()) - camerasOn) <= 1, `${await cams.count()} listed, ${camerasOn} on`)
+      check('the camera relay counters are shown, without the audio ones', (await raw(page, 'camera-relay-frames')) !== null && (await page.locator('[data-status-value="camera-relay-audio"]').count()) === 0)
       await page.screenshot({ path: join(SHOTS, 'desktop-dark-shares.png') })
 
       // 7. Problems.

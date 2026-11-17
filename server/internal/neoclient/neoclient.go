@@ -83,6 +83,10 @@ type Options struct {
 	// Capabilities): the server then accepts this client's screen shares
 	// and may send it video (0x14) and share audio (datagram type 2).
 	ScreenShare bool
+	// Camera advertises the camera-v1 capability (added to Capabilities):
+	// the server then accepts this client's camera and may send it camera
+	// video (0x15).
+	Camera bool
 
 	// HandshakeTimeout bounds Dial when ctx has no deadline (default 15 s).
 	HandshakeTimeout time.Duration
@@ -563,6 +567,9 @@ func (c *Client) capabilities() []string {
 	}
 	if c.opts.ScreenShare && !slices.Contains(caps, wire.CapScreenShare) {
 		caps = append(caps, wire.CapScreenShare)
+	}
+	if c.opts.Camera && !slices.Contains(caps, wire.CapCamera) {
+		caps = append(caps, wire.CapCamera)
 	}
 	return caps
 }

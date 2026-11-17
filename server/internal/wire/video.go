@@ -21,6 +21,11 @@ import (
 // ScreenShare*). "screen-share-v1" is retired and means nothing.
 const CapScreenShare = "screen-share-v2"
 
+// CapCamera is the Hello.capabilities string of a client that speaks camera
+// video (stream kinds 0x05/0x15 in the 0x04/0x14 format, Camera*;
+// docs/protocol.md section 12). It is independent of CapScreenShare.
+const CapCamera = "camera-v1"
+
 // MaxVideoLayers is the most client layers a share may have (simulcast);
 // MaxVideoTemporalLayers the most temporal layers in each (VP9 L1T3).
 const (

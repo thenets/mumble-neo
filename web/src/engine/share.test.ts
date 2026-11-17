@@ -199,7 +199,9 @@ function harness() {
     },
     encoder: null,
     statsIntervalMs: 0,
-    side: (m) => h.side.push(m),
+    side: (m) => {
+      if (m.t !== 'cameraEnded' && m.t !== 'cameraDebug') h.side.push(m)
+    },
   })
   return h
 }

@@ -22,6 +22,7 @@ import { Expander, Glyph } from './convIcons'
 import { Icon } from './icons'
 import { channelMenu, joinChannel, userMenu } from './menus'
 import { ShareBadge } from './ShareBadge'
+import { CameraBadge } from './Camera'
 import { useLongPress } from './useLongPress'
 import { pathLabel, tileStatus } from './UserTile'
 
@@ -328,6 +329,7 @@ const TreeUser = memo(function TreeUser({ user, depth }: { user: User; depth: nu
       <span className="conv-row__name">{user.name}</span>
       {user.userId === undefined ? null : <span className="v-sr-only">registered</span>}
       <ShareBadge user={user} own={own} />
+      <CameraBadge user={user} own={own} />
       <ClassicBadge user={user} />
       <UserStateIcons user={user} />
     </div>

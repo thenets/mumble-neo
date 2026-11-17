@@ -28,6 +28,8 @@ export type ConvGlyph =
   | 'close'
   | 'restore'
   | 'camera'
+  | 'video'
+  | 'video-off'
   | 'pulse'
 
 const PATHS: Record<ConvGlyph, ReactNode> = {
@@ -123,6 +125,19 @@ const PATHS: Record<ConvGlyph, ReactNode> = {
     <>
       <path d="M2 5h2.5L6 3h4l1.5 2H14v8H2z" />
       <circle cx="8" cy="8.5" r="2.5" />
+    </>
+  ),
+  /** Camera video (a video camera); 'camera' is the photo one. */
+  video: (
+    <>
+      <rect x="1.5" y="4" width="9" height="8" rx="1.2" />
+      <path d="M10.5 7l4-2.5v7l-4-2.5" />
+    </>
+  ),
+  'video-off': (
+    <>
+      <rect x="1.5" y="4" width="9" height="8" rx="1.2" />
+      <path d="M10.5 7l4-2.5v7l-4-2.5M1.5 2l13 12" />
     </>
   ),
 }

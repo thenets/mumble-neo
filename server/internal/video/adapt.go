@@ -65,6 +65,9 @@ type Tuning struct {
 	EstimateMaxAge time.Duration
 	// TranscodeLinger: a transcoder without viewers stops after this (30 s).
 	TranscodeLinger time.Duration
+	// UpLinkGap: the least time between two up steps of the forwarders of
+	// one viewer (its link, link.go): 1 s.
+	UpLinkGap time.Duration
 	// TranscodeRestartEvery: the least time between two transcoder starts
 	// for a new bitrate (10 s); also how long a viewer refused a
 	// transcoder (the global cap) waits before asking again.
@@ -86,6 +89,7 @@ func DefaultTuning() Tuning {
 		SampleSkip:            100 * time.Millisecond,
 		EstimateMaxAge:        10 * time.Second,
 		TranscodeLinger:       30 * time.Second,
+		UpLinkGap:             time.Second,
 		TranscodeRestartEvery: 10 * time.Second,
 	}
 }

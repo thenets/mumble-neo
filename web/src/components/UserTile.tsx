@@ -9,6 +9,9 @@
 // you get wrong, so mute and deafen are latched buttons. They are
 // independent: deafening only stops what you hear, you can still talk.
 //
+// Camera is a split button like Mute: the toggle and a caret with the
+// cameras and the quality (components/Camera.tsx).
+//
 // Screen sharing works like REC: a latched button, shown while the server
 // allows sharing (its state and action come from useShareCommand). Starting
 // opens a small panel with the Share audio checkbox and the mode (High
@@ -57,6 +60,7 @@ import { setSetting } from '../settings/store'
 import { useSetting } from '../settings/useSettings'
 import { Caret, DockItem, Menu, type MenuEntry } from '../vista'
 import { Avatar } from './Avatar'
+import { CameraControls } from './Camera'
 import { DeviceMenu } from './DeviceMenu'
 import { Glyph } from './convIcons'
 import { AVATAR_ACCEPT, removeAvatar } from './dialogs/avatarUpload'
@@ -344,6 +348,7 @@ export function UserTile({ listenOnly }: { listenOnly: boolean }) {
             <Glyph name="rec" />
           </button>
         ) : null}
+        <CameraControls />
         <ShareControls self={self} />
         <button className="v-btn conv-foot-btn" type="button" onClick={() => leave(engine)} title="Disconnect" aria-label="Disconnect">
           <Glyph name="power" className="conv-glyph--danger" />

@@ -25,6 +25,7 @@ export const PERMISSIONS: readonly PermInfo[] = [
   { bit: Perm.MakeTempChannel, name: 'Make temporary', hint: 'Create temporary subchannels' },
   { bit: Perm.Listen, name: 'Listen', hint: 'Listen to the channel without joining' },
   { bit: Perm.ScreenShare, name: 'Screen share', hint: 'Share your screen with the channel' },
+  { bit: Perm.Camera, name: 'Camera', hint: 'Share your camera with the channel' },
   { bit: Perm.Kick, name: 'Kick', hint: 'Kick users from the server', rootOnly: true },
   { bit: Perm.Ban, name: 'Ban', hint: 'Ban users and edit the ban list', rootOnly: true },
   { bit: Perm.Register, name: 'Register user', hint: 'Register others and manage registrations', rootOnly: true },

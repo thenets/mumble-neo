@@ -2,8 +2,8 @@
 // Mobile, MobileLight): no glass window, the whole screen in the app's theme. From the
 // top: the aurora app bar (channels drawer | the channel, its parent and
 // head count | people drawer), the notices, the "in voice" strip of tiles,
-// the screen viewer and the chat with its composer, and the voice dock
-// (Mute, Deafen, Enhance, REC where allowed, Share, Leave) above the home
+// the camera grid, the screen viewer and the chat with its composer, and the voice dock
+// (Mute, Deafen, Enhance, REC where allowed, Camera, Share, Leave) above the home
 // indicator.
 //
 // The channels drawer slides in from the left and also carries the Server
@@ -38,6 +38,7 @@ import { useTheme } from '../settings/theme'
 import { useSetting } from '../settings/useSettings'
 import { Caret, CheckMark, DockItem, Menu, SegmentedDock } from '../vista'
 import { Avatar } from './Avatar'
+import { CameraControls, CameraGrid } from './Camera'
 import { ChannelTree } from './ChannelTree'
 import { ChatPanel } from './ChatPanel'
 import { FileDropOverlay } from './FileDrop'
@@ -80,6 +81,7 @@ export function PhoneWorkspace({ notices, diagnostics }: { notices: ReactNode; d
         <div className="phone-notices conv-notices">{notices}</div>
         <VoiceStrip />
         <main className="phone-main">
+          <CameraGrid />
           <ScreenViewer />
           <ChatPanel touch />
         </main>
@@ -383,6 +385,7 @@ function Dock({ enhanceOpen, onEnhance }: { enhanceOpen: boolean; onEnhance: () 
             onClick={() => void setRecording(engine, !self.recording)}
           />
         ) : null}
+        <CameraControls dock />
         <ShareControls self={self} dock />
         <DockItem icon={<Glyph name="power" size={20} />} label="Leave" tone="amber" aria-label="Disconnect" title="Disconnect" onClick={() => leave(engine)} />
       </SegmentedDock>

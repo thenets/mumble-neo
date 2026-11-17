@@ -16,6 +16,9 @@
 //     viewer follows the roster and is re-watched after every sync
 //     (state/share.ts). Your own share is never re-sent from here: the
 //     engine restarts it after a reconnect while the capture is live.
+//   cameras       -> state/camera.ts bindCamera: localCamera / preview /
+//     cameraStats / cameraSupport stores, the live camera following the
+//     quality and device settings, and the wanted cameras -> setCameraWatch
 //   voice-target bindings -> VoiceTarget commands (re-sent when the users
 //     they name come and go, and after every sync). This is the only code
 //     that sends VoiceTargetSet; the editor dialog just writes settings.
@@ -34,6 +37,7 @@ import { playoutFromSettings } from '../settings/autoEnhance'
 import { appStore, dispatch, selfUser } from './app'
 import type { AppState } from './reducer'
 import { endRecording, restoreRecording } from './recording'
+import { bindCamera } from './camera'
 import { followViewer, localShareStore, resetShares, shareStatsStore, shareSupportStore } from './share'
 import { toast } from '../components/Toast'
 import { identityStore, levelStore, micStore, statsStore } from './stats'
@@ -345,6 +349,7 @@ export function bindEngine(engine: AppEngine, kind: EngineKind = 'real'): () => 
   applySettings()
   applyLocal(true)
   applyShareVolumes(true)
+  offs.push(bindCamera(engine))
 
   return () => {
     for (const off of offs) off()

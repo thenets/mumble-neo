@@ -21,6 +21,7 @@ import { ClassicBadge } from './Classic'
 import { UserStateIcons } from './ChannelTree'
 import { userMenu } from './menus'
 import { ShareBadge } from './ShareBadge'
+import { CameraBadge } from './Camera'
 import { useLongPress } from './useLongPress'
 
 export function MemberList() {
@@ -118,6 +119,7 @@ const MemberRow = memo(function MemberRow({ user, listener = false }: { user: Us
             {own ? <span className="conv-member__you"> (you)</span> : null}
           </span>
           <ShareBadge user={user} own={own} />
+          <CameraBadge user={user} own={own} />
           <ClassicBadge user={user} />
           {user.recording ? (
             <span className="conv-tag" title="Recording this conversation">

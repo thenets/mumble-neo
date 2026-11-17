@@ -80,6 +80,7 @@ var Settings = []Setting{
 	// -max-comment-length), not here: a -welcome-text-file is not read by
 	// Validate, and a long one from the flags must keep working.
 	{Flag: welcomeTextFlag, Field: "welcome_text"},
+	{Flag: "camera", Field: "camera_enabled", check: checkCamera},
 }
 
 // SettingByField finds a runtime setting by its ServerConfigSet field name.
@@ -105,6 +106,31 @@ func SettingByFlag(name string) (Setting, bool) {
 func inRange(v, lo, hi uint32) string {
 	if v < lo || v > hi {
 		return fmt.Sprintf("must be between %d and %d", lo, hi)
+	}
+	return ""
+}
+
+// MaxCamerasPerChannelLimit bounds -max-cameras-per-channel (and is the
+// most entries a CameraWatch may carry).
+const MaxCamerasPerChannelLimit = 64
+
+// checkCamera: with cameras on, the (flag-only) camera limits must hold.
+func checkCamera(c *Config) string {
+	if !c.Camera {
+		return ""
+	}
+	switch {
+	case c.MaxCameraWidth < 16 || c.MaxCameraWidth > 3840 || c.MaxCameraWidth%2 != 0 ||
+		c.MaxCameraHeight < 16 || c.MaxCameraHeight > c.MaxCameraWidth || c.MaxCameraHeight%2 != 0:
+		return fmt.Sprintf("needs an even -max-camera-width of 16..3840 and an even -max-camera-height of 16..-max-camera-width (%dx%d)", c.MaxCameraWidth, c.MaxCameraHeight)
+	case c.MaxCameraFPS == 0 || c.MaxCameraFPS > 60:
+		return fmt.Sprintf("needs -max-camera-fps of 1..60 (%d)", c.MaxCameraFPS)
+	case c.MaxCameraBandwidth < 100_000:
+		return fmt.Sprintf("needs -max-camera-bandwidth of at least 100000 bit/s (%d)", c.MaxCameraBandwidth)
+	case c.MaxCameraFrameBytes < 16<<10 || c.MaxCameraFrameBytes > 16<<20:
+		return fmt.Sprintf("needs -max-camera-frame-bytes of 16 KiB..16 MiB (%d)", c.MaxCameraFrameBytes)
+	case c.MaxCamerasPerChannel == 0 || c.MaxCamerasPerChannel > MaxCamerasPerChannelLimit:
+		return fmt.Sprintf("needs -max-cameras-per-channel of 1..%d (%d)", MaxCamerasPerChannelLimit, c.MaxCamerasPerChannel)
 	}
 	return ""
 }

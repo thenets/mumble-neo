@@ -86,6 +86,7 @@ type Actor struct {
 	// next id to try; videoDirty means the relay must get a new Input after
 	// this drain; kfWake is armed while a KeyframeRequest waits.
 	shares     map[uint32]*client
+	cameras    map[uint32]*client // live cameras (the same id space)
 	nextShare  uint32
 	videoDirty bool
 	kfWake     *time.Timer
@@ -130,6 +131,7 @@ func New(opts Options) (*Actor, error) {
 		builder:         voice.NewBuilder(),
 		superFPs:        map[model.Fingerprint]bool{},
 		shares:          map[uint32]*client{},
+		cameras:         map[uint32]*client{},
 		nextShare:       1,
 		shareStats:      map[uint32]*shareStat{},
 	}
@@ -539,6 +541,11 @@ func (a *Actor) removeBy(c *client, reason pb.RemoveReason, msg string, actor mo
 	if c.share != nil {
 		delete(a.shares, c.share.id) // UserRemoved says it ended
 		c.share = nil
+		a.videoDirty = true
+	}
+	if c.camera != nil {
+		delete(a.cameras, c.camera.id) // likewise
+		c.camera = nil
 		a.videoDirty = true
 	}
 	a.unwatchAll(c)

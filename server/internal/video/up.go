@@ -20,6 +20,12 @@ type share struct {
 	r      *Relay
 	id     uint32
 	sender model.SessionID
+	// kind is the share's Kind, st its counters, fpsDecl its declared
+	// frame rate (Share.Framerate), maxFrame its largest frame (bytes).
+	kind     Kind
+	st       *counters
+	fpsDecl  int
+	maxFrame int
 	// layers are fixed for the life of the share: clientLayers client
 	// layers, then the transcoded one at tcIndex (-1 when none).
 	layers       []Layer
@@ -71,6 +77,7 @@ func newShare(r *Relay, id uint32, sender model.SessionID, layers []Layer, video
 	}
 	s := &share{
 		r: r, id: id, sender: sender,
+		st: &r.stats[KindScreen], maxFrame: int(maxFrame),
 		tcIndex: -1,
 		video:   voice.NewBucketWindow(videoBits, window),
 		audio:   voice.NewBucket(audioBits),
@@ -100,6 +107,12 @@ func newShare(r *Relay, id uint32, sender model.SessionID, layers []Layer, video
 		s.lay[i].lastFrame = now
 	}
 	return s
+}
+
+// setKind makes a new share one of kind k declared at fps frames/s (before
+// it is published).
+func (s *share) setKind(k Kind, fps int) {
+	s.kind, s.st, s.fpsDecl = k, &s.r.stats[k], fps
 }
 
 // close ends the share: its open 0x04 streams are stopped with 0x13 and
@@ -217,7 +230,7 @@ func (s *share) relay(fwd []*forwarder, layer int, gop uint32, f wire.VideoFrame
 			changes = append(changes, w)
 		}
 	}
-	s.r.stats.forwarded.Add(uint64(len(fwd)))
+	s.st.forwarded.Add(uint64(len(fwd)))
 	feed, restart := s.tcFeed(layer, f, now)
 	s.mu.Unlock()
 	if feed != nil {
@@ -291,32 +304,38 @@ func (s *share) applyMany(changed []*forwarder, keys uint8) {
 	s.ask(keys)
 }
 
-// ServeUp reads one 0x04 stream (kind byte consumed) from session from until
-// it ends, validating and relaying its GOP. The session layer enforces the
-// capability and a bound of wire.MaxVideoUpStreams * wire.MaxVideoLayers
-// open streams; the per-layer bound (wire.MaxVideoUpStreams) is checked
+// ServeUp reads one video stream of kind (0x04 KindScreen, 0x05 KindCamera;
+// kind byte consumed) from session from until it ends, validating and
+// relaying its GOP. The session layer enforces the capability and a bound
+// on open streams; the per-layer bound (wire.MaxVideoUpStreams) is checked
 // here once the header names the layer (reset with
 // transport.StreamCodeRefused). A frame or header that fails any check
 // (including a layer that is not a client layer) resets the stream with
 // 0x10 and is a strike; a stream for a share that is not from's live share
-// is reset with 0x13; going over max_bitrate resets it with 0x14.
-func (r *Relay) ServeUp(from model.SessionID, rs transport.ReceiveStream) {
+// of that kind is reset with 0x13; going over max_bitrate resets it with
+// 0x14.
+func (r *Relay) ServeUp(from model.SessionID, kind Kind, rs transport.ReceiveStream) {
 	reset := func(code uint32) { rs.CancelRead(transport.StreamErrorCode(code)) }
+	if kind >= NumKinds {
+		reset(wire.VideoResetEnded)
+		return
+	}
+	st := &r.stats[kind]
 	_ = rs.SetReadDeadline(time.Now().Add(headerTimeout))
 	br := bufio.NewReaderSize(rs, 16<<10)
 	h, err := wire.ReadVideoUpHeader(br)
 	snap := r.snap.Load()
-	e := snap.bySender[from]
+	e := snap.bySender[senderKey{from, kind}]
 	if err != nil {
 		reset(wire.VideoResetInvalid)
 		if e != nil && errors.Is(err, io.ErrUnexpectedEOF) {
-			r.stats.invalid.Add(1)
+			st.invalid.Add(1)
 			e.live.strike(time.Now())
 		}
 		return
 	}
 	if e == nil || e.ID != h.ShareID {
-		r.stats.wrongShare.Add(1)
+		st.wrongShare.Add(1)
 		reset(wire.VideoResetEnded)
 		return
 	}
@@ -325,14 +344,14 @@ func (r *Relay) ServeUp(from model.SessionID, rs transport.ReceiveStream) {
 	invalidHdr, refused, closed := sh.openGOP(layer, h.GOP, rs)
 	switch {
 	case closed:
-		r.stats.wrongShare.Add(1)
+		st.wrongShare.Add(1)
 		reset(wire.VideoResetEnded)
 		return
 	case refused:
 		rs.CancelRead(transport.StreamCodeRefused)
 		return
 	case invalidHdr:
-		r.stats.invalid.Add(1)
+		st.invalid.Add(1)
 		reset(wire.VideoResetInvalid)
 		sh.strike(time.Now())
 		return
@@ -341,7 +360,7 @@ func (r *Relay) ServeUp(from model.SessionID, rs transport.ReceiveStream) {
 	// deadline from here on. close() stops it when the share ends.
 	_ = rs.SetReadDeadline(time.Time{})
 	invalid := func() {
-		r.stats.invalid.Add(1)
+		st.invalid.Add(1)
 		reset(wire.VideoResetInvalid)
 		sh.endGOP(rs, layer, h.GOP, wire.VideoResetInvalid)
 		sh.strike(time.Now())
@@ -349,7 +368,7 @@ func (r *Relay) ServeUp(from model.SessionID, rs transport.ReceiveStream) {
 	cfg := sh.layers[layer].Config
 	var g vp9.GOP
 	for {
-		f, err := wire.ReadVideoFrame(br, nil, snap.maxFrame)
+		f, err := wire.ReadVideoFrame(br, nil, sh.maxFrame)
 		switch {
 		case err == nil:
 		case errors.Is(err, io.EOF):
@@ -374,12 +393,12 @@ func (r *Relay) ServeUp(from model.SessionID, rs transport.ReceiveStream) {
 			return
 		}
 		if !sh.video.Allow(len(f.Data)+wire.VideoFrameHeaderMax, time.Now()) {
-			r.stats.overBandwidth.Add(1)
+			st.overBandwidth.Add(1)
 			reset(wire.VideoResetBandwidth)
 			sh.endGOP(rs, layer, h.GOP, wire.VideoResetBandwidth)
 			return
 		}
-		r.stats.frames.Add(1)
+		st.frames.Add(1)
 		sh.relay(cur.fwd, layer, h.GOP, f)
 	}
 }

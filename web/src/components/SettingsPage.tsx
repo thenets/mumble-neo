@@ -18,6 +18,8 @@
 
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { deviceChoices } from '../audio/devices'
+import type { CameraQualitySetting } from '../settings/schema'
+import { CAMERA_QUALITY_INFO, CAMERA_QUALITY_ORDER } from './cameraLabels'
 import { dbToFraction, LEVEL_MAX_DB, LEVEL_MIN_DB } from '../audio/gate'
 import { acceleratorFromKey, acceleratorLabel } from '../desktop/accelerator'
 import { desktopBridge, hasGlobalPushToTalk, type NeoDesktop } from '../desktop/bridge'
@@ -81,6 +83,7 @@ const SECTIONS: readonly SectionInfo[] = [
   { id: 'profile', label: 'Profile', instruction: 'Choose who you are when you join', sub: 'Your name, your picture, and the server the sign-in screen starts with.' },
   { id: 'voice', label: 'Voice', instruction: 'Choose how your voice is sent', sub: 'Changes apply right away and are saved to this browser.' },
   { id: 'playback', label: 'Playback', instruction: 'Choose how you hear everyone else', sub: 'Where voices come out, how they are cleaned up, and where they are placed around you.' },
+  { id: 'video', label: 'Video', instruction: 'Choose how cameras are sent and shown', sub: 'Your camera, its quality, and the cameras of the people in your channel.' },
   { id: 'shortcuts', label: 'Shortcuts', instruction: 'Keys that work anywhere in the app', sub: 'Except while you type in a field.' },
   { id: 'text', label: 'Text & chat', instruction: 'Choose how messages behave', sub: 'Sending, sounds and how the chat is laid out.' },
   {
@@ -184,6 +187,9 @@ export function SettingsPage() {
       break
     case 'playback':
       page = <PlaybackSection {...common} touch={touch} />
+      break
+    case 'video':
+      page = <VideoSection {...common} touch={touch} />
       break
     case 'shortcuts':
       page = <ShortcutsSection settings={settings} />
@@ -756,6 +762,61 @@ function PositionalCheck({ settings, set }: CommonProps) {
   )
 }
 
+/* ─────────────────────────────────────────────────────────────────── Video -- */
+
+const CAMERA_SEND_OPTIONS: SelectOption<CameraQualitySetting>[] = CAMERA_QUALITY_ORDER.map((q) => ({ value: q, label: CAMERA_QUALITY_INFO[q].label, hint: CAMERA_QUALITY_INFO[q].send }))
+const CAMERA_VIEW_OPTIONS: SelectOption<CameraQualitySetting>[] = CAMERA_QUALITY_ORDER.map((q) => ({ value: q, label: CAMERA_QUALITY_INFO[q].label, hint: CAMERA_QUALITY_INFO[q].view }))
+
+function VideoSection({ settings, set, touch }: CommonProps & { touch: boolean }) {
+  return (
+    <>
+      <Group title="Your camera">
+        <DeviceRow
+          label="Camera"
+          id="set-camdev"
+          hint="Requires camera permission. Changing it while your camera is on switches to the new one."
+          value={settings.cameraDeviceId}
+          onChange={(v) => set('cameraDeviceId', v)}
+          kind="videoinput"
+          touch={touch}
+        />
+        <Row label="Camera quality" id="set-camq" hint="The most you send. Below it, the picture adapts to your connection by itself: bitrate first, then frame rate, then size.">
+          <Select
+            id="set-camq"
+            labelledBy="set-camq-l"
+            aria-describedby="set-camq-h"
+            className="set-select"
+            touch={touch}
+            value={settings.cameraQuality}
+            options={CAMERA_SEND_OPTIONS}
+            onChange={(v) => set('cameraQuality', v)}
+          />
+        </Row>
+      </Group>
+      <Group title="Other people’s cameras">
+        <Row label="Incoming video quality" id="set-camview" hint="The most you receive of each camera. Auto sizes it to the tile it is shown in, which saves bandwidth in a grid.">
+          <Select
+            id="set-camview"
+            labelledBy="set-camview-l"
+            aria-describedby="set-camview-h"
+            className="set-select"
+            touch={touch}
+            value={settings.cameraViewQuality}
+            options={CAMERA_VIEW_OPTIONS}
+            onChange={(v) => set('cameraViewQuality', v)}
+          />
+        </Row>
+        <Check
+          label="Show cameras automatically"
+          hint="Cameras in your channel appear above the chat by themselves. Off: click the camera mark beside a name to show that one."
+          checked={settings.cameraAutoShow}
+          onChange={(v) => set('cameraAutoShow', v)}
+        />
+      </Group>
+    </>
+  )
+}
+
 /* ─────────────────────────────────────────────────────────────── Shortcuts -- */
 
 function ShortcutsSection({ settings }: { settings: Settings }) {
@@ -1217,7 +1278,7 @@ function DeviceRow(props: { label: string; id: string; hint: string; value: stri
   }, [kind])
 
   const missing = value !== '' && devices.length > 0 && !devices.some((d) => d.deviceId === value)
-  const options: SelectOption[] = deviceChoices(devices, kind === 'audioinput' ? 'audioinput' : 'audiooutput')
+  const options: SelectOption[] = deviceChoices(devices, kind)
   const shownHint = [hint, missing ? 'The remembered device is no longer connected.' : '', error ?? ''].filter(Boolean).join(' ')
   return (
     <Row label={label} id={id} hint={shownHint}>

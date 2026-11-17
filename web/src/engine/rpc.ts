@@ -14,12 +14,15 @@ import type {
   LocalUserSettings,
   PlayoutSettings,
   PositionUpdate,
+  CameraQuality,
+  CameraWatchEntry,
   ShareMode,
   TransmitState,
 } from '../contracts/engine'
 import type { ResultCode } from '../contracts/commands'
 import type { SessionConnectOptions } from '../net/session'
 import type { ShareCapture, ShareSide } from './share'
+import type { CameraCapture, CameraSide } from './camera'
 
 export type ToWorker =
   | { t: 'connect'; o: SessionConnectOptions }
@@ -57,6 +60,18 @@ export type ToWorker =
   /** Debug hook: inject a frame on the receive path / read back drawn pixels. */
   | { t: 'shareInject'; id: number; session: SessionId; bytes: Uint8Array; key?: boolean; live?: boolean }
   | { t: 'shareSample'; id: number; session: SessionId; points: [number, number][] }
+  // Camera video. Transferred: c.video, frame, canvas.
+  | { t: 'startCamera'; id: number; c: CameraCapture }
+  | { t: 'cameraFrame'; frame: VideoFrame; gen: number }
+  /** error: why the main thread ended it (the track ended, the page hid), shown as the camera's error. */
+  | { t: 'stopCamera'; error?: string }
+  /** Another device while live (c replaces the capture). */
+  | { t: 'cameraSource'; id: number; c: CameraCapture }
+  /** capture: the track's settings after the main thread re-constrained it. */
+  | { t: 'cameraQuality'; id: number; q: CameraQuality; capture?: { width: number; height: number; fps: number } }
+  | { t: 'cameraWatch'; entries: CameraWatchEntry[] }
+  | { t: 'cameraCanvas'; session: SessionId; canvas: OffscreenCanvas }
+  | { t: 'cameraSample'; id: number; session: SessionId; points: [number, number][] }
   | { t: 'dispose' }
 
 export interface ReplyValues {
@@ -70,6 +85,10 @@ export interface ReplyValues {
   watch: CommandResult<ScreenShareWatchCommand>
   shareInject: { rejected: boolean; reachedDecode: boolean } | null
   shareSample: number[][] | null
+  startCamera: { ok: true } | { ok: false; error: string }
+  cameraSource: { ok: true } | { ok: false; error: string }
+  cameraQuality: { ok: true } | { ok: false; error: string }
+  cameraSample: number[][] | null
 }
 
 export type RpcError = { code: ResultCode | 'error'; message: string }
@@ -81,6 +100,7 @@ export type FromWorker =
   /** How far the fetchBlob / putBlob with this id has got. */
   | { t: 'progress'; id: number; p: BlobProgress }
   | ShareSide
+  | CameraSide
 
 /** The subset of MessagePort / Worker / DedicatedWorkerGlobalScope both ends use. */
 export interface Endpoint {

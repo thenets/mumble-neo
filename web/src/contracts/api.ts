@@ -4,7 +4,7 @@
 // cannot read games), and the test/debug hook window.__mumbleNeo that the
 // browser e2e suites read.
 
-import type { ConnectionPhase, E2eeStats, LocalShareState, ShareMode, ShareStats, SpeakerStats, TransportPath } from './engine'
+import type { ConnectionPhase, E2eeStats, LocalCameraState, LocalShareState, ShareMode, ShareStats, SpeakerStats, TransportPath } from './engine'
 import type { SessionId, User, Vec3 } from './domain'
 
 /** GET /api/v1/info (CORS *). Fetched before every connection attempt. */
@@ -96,6 +96,8 @@ export interface DebugHook {
   speakers: Record<SessionId, SpeakerStats>
   /** Screen sharing (the real engine only). */
   share?: DebugShare
+  /** Camera video (the real engine only). */
+  camera?: DebugCamera
   /** The UI auto-update (web/src/update/); absent until it has started. */
   ui?: DebugUi
 }
@@ -254,6 +256,40 @@ export interface DebugShare {
    * UI's checks (to prove the server's own refusals); the viewer is not opened.
    */
   watch(session: SessionId): Promise<{ ok: boolean; code?: string; message?: string }>
+}
+
+/** window.__mumbleNeo.camera: camera state and test controls (docs/protocol.md section 12). */
+export interface DebugCamera {
+  local: LocalCameraState
+  /** The self preview stream is open (the device is held). */
+  preview: boolean
+  /** Your camera's encoder, about once a second. */
+  outgoing?: {
+    fps: number
+    bitrate: number
+    width: number
+    height: number
+    keyframes: number
+    framesEncoded: number
+    dropped: number
+    targetBitrate: number
+    targetFps: number
+    temporalLayers: number
+    /** The ladder step being sent (0 = the best the preset allows) and how many there are. */
+    step: number
+    steps: number
+    quality: string
+    layers: { width: number; height: number; fps: number; bitrate: number; targetBitrate: number; paused: boolean }[]
+  }
+  /** Receive pipeline counters per watched camera (the share viewers' shape). */
+  viewers: DebugShare['viewers']
+  /** The caps the server has applied, by camera user. */
+  subscriptions: Record<SessionId, { maxShortSide: number; maxFps: number; maxBitrate: number }>
+  /** CameraWatch requests sent, and cameras the server refused (left out until they change). */
+  watchRequests: number
+  watchRefused: number
+  /** RGBA at points (fractions of the canvas size) of a watched camera's canvas. */
+  samplePixels(session: SessionId, points: [number, number][]): Promise<number[][] | null>
 }
 
 declare global {

@@ -106,6 +106,11 @@ func (a *Actor) applyConfig(next *config.Config, welcome string, actor model.Ses
 			a.endShare(c, nil, actor)
 		}
 	}
+	if prev.Camera && !next.Camera {
+		for _, c := range a.clientList() {
+			a.endCamera(c, nil, actor)
+		}
+	}
 	sc := a.serverConfig()
 	sc.Actor = uint32(actor)
 	if welcome != a.welcome {
@@ -155,5 +160,6 @@ func settingValues(m *pb.ServerConfigSet) map[string]*string {
 	num("message-burst", m.MessageBurst)
 	num("channel-nesting-limit", m.ChannelNestingLimit)
 	str("welcome-text", m.WelcomeText)
+	boolean("camera", m.CameraEnabled)
 	return out
 }

@@ -5,7 +5,7 @@
 // the fake one. Its `ui` part comes from update/controller.ts, which also
 // patches it in place between publishes (the join form has no stats).
 
-import type { DebugHook, DebugShare } from '../contracts/api'
+import type { DebugCamera, DebugHook, DebugShare } from '../contracts/api'
 import type { Engine, EngineStats } from '../contracts/engine'
 import { uiDebug } from '../update/controller'
 
@@ -66,6 +66,7 @@ export function installDebugHook(
   version: string,
   target: { __mumbleNeo?: DebugHook } = window,
   share?: ShareDebugSource,
+  camera?: () => DebugCamera,
 ): () => void {
   let fingerprint = ''
   let stats: EngineStats | null = null
@@ -75,6 +76,7 @@ export function installDebugHook(
   const publish = () => {
     const hook = debugSnapshot(phase, version, fingerprint, stats)
     if (share) hook.share = { ...share(), incoming }
+    if (camera) hook.camera = camera()
     hook.ui = uiDebug()
     target.__mumbleNeo = hook
   }
@@ -97,6 +99,9 @@ export function installDebugHook(
     }),
     engine.on('localShare', () => {
       if (share) publish()
+    }),
+    engine.on('localCamera', () => {
+      if (camera) publish()
     }),
   ]
   engine

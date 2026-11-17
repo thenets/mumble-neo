@@ -80,6 +80,7 @@ export class UserMirror {
           prioritySpeaker: false,
           recording: false,
           screenShare: null,
+          camera: null,
           listening: [],
         }
         const { listeningAdd, listeningRemove, ...rest } = d

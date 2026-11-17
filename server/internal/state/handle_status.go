@@ -18,22 +18,24 @@ type shareStat struct {
 // trackShares notes when each live share was first published and forgets
 // the ones that ended (afterDrain, before publishVideo).
 func (a *Actor) trackShares() {
-	for id := range a.shares {
-		if a.shareStats[id] == nil {
-			a.shareStats[id] = &shareStat{started: a.opts.Now()}
+	for _, m := range []map[uint32]*client{a.shares, a.cameras} {
+		for id := range m {
+			if a.shareStats[id] == nil {
+				a.shareStats[id] = &shareStat{started: a.opts.Now()}
+			}
 		}
 	}
 	for id := range a.shareStats {
-		if a.shares[id] == nil {
+		if c, _ := a.videoByID(id); c == nil {
 			delete(a.shareStats, id)
 		}
 	}
 }
 
-// countKeyframe counts the relay's keyframe asks per share (before the
-// actor coalesces them).
+// countKeyframe counts the relay's keyframe asks per share or camera
+// (before the actor coalesces them).
 func (a *Actor) countKeyframe(share uint32) {
-	if a.shares[share] == nil {
+	if c, _ := a.videoByID(share); c == nil {
 		return
 	}
 	st := a.shareStats[share]
@@ -100,15 +102,28 @@ func (a *Actor) handleServerStatusGet(k *call, _ *pb.ServerStatusGet) *Status {
 		out.Network.Sessions = kept
 	}
 
-	// Shares.
-	ids := make([]uint32, 0, len(a.shares))
-	for id := range a.shares {
+	// Shares and cameras.
+	out.Shares = a.videoStatus(a.shares, now, &ov.Shares, &ov.ShareViewers)
+	out.Cameras = a.videoStatus(a.cameras, now, &ov.Cameras, &ov.CameraViewers)
+	k.reply(a, &pb.ServerMessage{Msg: &pb.ServerMessage_ServerStatus{ServerStatus: out}})
+	return nil
+}
+
+// videoStatus describes the live shares (or cameras) in m for the status
+// window, counting them and their viewers into count and viewerCount.
+func (a *Actor) videoStatus(m map[uint32]*client, now time.Time, count, viewerCount *uint32) []*pb.ServerStatusShare {
+	var list []*pb.ServerStatusShare
+	ids := make([]uint32, 0, len(m))
+	for id := range m {
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
 	for _, id := range ids {
-		c := a.shares[id]
+		c := m[id]
 		s := c.share
+		if s == nil || s.id != id {
+			s = c.camera
+		}
 		ps := &pb.ServerStatusShare{
 			ShareId: id, Sharer: uint32(c.session), SharerName: c.name, ChannelId: uint32(c.channel),
 			Width: s.width, Height: s.height, Framerate: s.framerate, HasAudio: s.hasAudio, TemporalLayers: s.temporal,
@@ -143,10 +158,9 @@ func (a *Actor) handleServerStatusGet(k *call, _ *pb.ServerStatusGet) *Status {
 			}
 			ps.Viewers = append(ps.Viewers, pv)
 		}
-		ov.Shares++
-		ov.ShareViewers += uint32(len(ps.Viewers)) //nolint:gosec
-		out.Shares = append(out.Shares, ps)
+		*count++
+		*viewerCount += uint32(len(ps.Viewers)) //nolint:gosec
+		list = append(list, ps)
 	}
-	k.reply(a, &pb.ServerMessage{Msg: &pb.ServerMessage_ServerStatus{ServerStatus: out}})
-	return nil
+	return list
 }

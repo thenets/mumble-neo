@@ -78,7 +78,9 @@ To use that in CI:
   4 GB or more of free memory, set `E2E_JOBS` to 3-4 (or run
   `JOBS=4 GATE_BUILD=0 scripts/gate.sh e2e labs`, which also covers the lab
   pages, which CI does not run today). relay and screenshare still run with no
-  other browser suite beside them, and screenshare gets one retry.
+  other browser suite beside them; screenshare and camera (`make e2e-camera`,
+  which counts decoded frame rates in a grid of three 720p cameras) get one
+  retry alone.
 - **Shards**: a matrix of jobs, each running `scripts/gate.sh <suite...>` on
   its own share of `scripts/gate.sh --list`, so the shards run on separate
   runners. Each shard pays the Go download and `make server` (about 1-2

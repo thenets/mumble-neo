@@ -73,7 +73,7 @@ const maxDepth = 4096
 // writeImplies is what holding Write adds (murmur's post-walk expansion).
 const writeImplies = model.PermTraverse | model.PermEnter | model.PermMuteDeafen | model.PermMove |
 	model.PermMakeChannel | model.PermLinkChannel | model.PermTextMessage | model.PermMakeTempChannel |
-	model.PermListen | model.PermScreenShare
+	model.PermListen | model.PermScreenShare | model.PermCamera
 
 // path returns the chain from the root down to ch inclusive.
 func path(t Tree, ch model.ChannelID) []model.ChannelID {

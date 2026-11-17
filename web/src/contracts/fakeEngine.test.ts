@@ -150,7 +150,7 @@ describe('FakeEngine', () => {
     expect(b.value.uptimeSecs).toBe(a.value.uptimeSecs + 1)
     expect(new Set(a.value.problems.map((p) => p.severity))).toEqual(new Set(['info', 'warning', 'error']))
     expect(a.value.problems.some((p) => !p.active)).toBe(true)
-    expect(a.value.network.kinds.map((k) => k.name)).toEqual(['voice', 'share-video', 'share-audio', 'control', 'blobs'])
+    expect(a.value.network.kinds.map((k) => k.name)).toEqual(['voice', 'share-video', 'share-audio', 'camera-video', 'control', 'blobs'])
 
     // Without Write in root: denied, as the server does.
     await engine.send({ type: 'aclSet', channel: 0, inheritAcls: true, groups: [], acls: [{ applyHere: true, applySubs: true, inherited: false, group: 'all', grant: 0, deny: Perm.Write }] })

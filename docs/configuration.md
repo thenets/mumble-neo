@@ -122,6 +122,26 @@ Sent to clients in `ServerConfig.screen_share`. See
 | `-ffmpeg` | `MUMBLE_NEO_FFMPEG` | `ffmpeg` | The ffmpeg binary for `-video-transcode`: a name looked up in `PATH`, or a path. |
 | `-video-transcode-max` | `MUMBLE_NEO_VIDEO_TRANSCODE_MAX` | `4` | Most transcoders running at once in the whole server (at least 1); past it a viewer that needs one stays on the smallest client layer at its lowest temporal layer. |
 
+## Camera video
+
+Sent to clients in `ServerConfig.camera`. See
+[protocol.md §12](protocol.md#12-camera-video). A camera is independent of
+a screen share (a user may have both live); its limits are its own. The
+defaults suit webcams: 1280×720 at 30 fps, 2 Mbit/s for all of a camera's
+layers, 16 cameras per channel.
+
+| Flag | Environment | Default | Meaning |
+|---|---|---|---|
+| `-camera` | `MUMBLE_NEO_CAMERA` | `true` | **Runtime.** Relay camera video. Off: `CameraStart` and `CameraWatch` fail with `CODE_UNIMPLEMENTED`, camera streams (`0x05`) are reset, and turning it off at runtime ends every live camera. |
+| `-max-camera-bandwidth` | `MUMBLE_NEO_MAX_CAMERA_BANDWIDTH` | `2000000` | Video bits/s per camera, all its client layers together (minimum 100000), with a 1 s burst. Frames over it reset the GOP stream. Each viewer's queue holds about 2 s of it. |
+| `-max-camera-frame-bytes` | `MUMBLE_NEO_MAX_CAMERA_FRAME_BYTES` | `262144` (256 KiB) | Largest encoded camera frame (16 KiB–16 MiB). |
+| `-max-camera-width` | `MUMBLE_NEO_MAX_CAMERA_WIDTH` | `1280` | Largest long side of a camera's coded size (even, 16–3840). Either orientation: an upright 720×1280 phone camera fits 1280×720. |
+| `-max-camera-height` | `MUMBLE_NEO_MAX_CAMERA_HEIGHT` | `720` | Largest short side (even, 16 to `-max-camera-width`). |
+| `-max-camera-fps` | `MUMBLE_NEO_MAX_CAMERA_FPS` | `30` | Highest frame rate a camera may declare (1–60). |
+| `-max-cameras-per-channel` | `MUMBLE_NEO_MAX_CAMERAS_PER_CHANNEL` | `16` | Concurrent cameras in one channel (1–64; 64 is also the most cameras one `CameraWatch` names). |
+| `-camera-transcode` | `MUMBLE_NEO_CAMERA_TRANSCODE` | `true` | Add a server-transcoded low layer to cameras whose smallest client layer is larger than 320×180 (`ServerConfig.camera.transcode`). Needs the screen share transcoder: `-video-transcode` on, or auto with a usable `-ffmpeg`. |
+| `-camera-transcode-max` | `MUMBLE_NEO_CAMERA_TRANSCODE_MAX` | `4` | Most camera transcoders running at once in the whole server (at least 1 with `-camera-transcode`), apart from `-video-transcode-max`, so a camera grid cannot take the screen shares' transcoders. |
+
 ## Client suggestions
 
 Sent to clients in `ServerConfig`.
@@ -202,6 +222,7 @@ runs, with `ServerConfigSet` ([protocol.md](protocol.md#server-settings)):
 | `-message-burst` | `message_burst` |
 | `-channel-nesting-limit` | `channel_nesting_limit` |
 | `-welcome-text` (and `-welcome-text-file`) | `welcome_text` (at most `-max-comment-length` bytes) |
+| `-camera` | `camera_enabled` (the other camera flags stay flag-only) |
 
 Precedence, highest first:
 

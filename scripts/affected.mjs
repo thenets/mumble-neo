@@ -74,6 +74,7 @@ const LABS = {
 // Against the fake engine on Vite (web/index.html without engine/client.ts).
 const FAKE = {
   'screenshare-ui': 'web/screenshare-ui-test.mjs',
+  'camera-ui': 'web/camera-ui-test.mjs',
   'photo-viewer': 'web/photo-viewer-test.mjs',
   'avatar-ui': 'web/avatar-ui-test.mjs',
   'theme-ui': 'web/theme-test.mjs',
@@ -97,6 +98,7 @@ const REAL = {
   'test-unsupported': 'web/unsupported-test.mjs',
   'e2e-avatar': 'web/integration/avatar-e2e.mjs',
   'e2e-screenshare': 'web/integration/screenshare-e2e.mjs',
+  'e2e-camera': 'web/integration/camera-e2e.mjs',
   'e2e-relay': 'web/integration/relay-e2e.mjs',
   'e2e-update': 'web/integration/update-e2e.mjs',
   'e2e-e2ee': 'web/integration/e2ee-e2e.mjs',
@@ -189,11 +191,15 @@ const UI_AREAS = [
   { re: /^web\/src\/components\/dialogs\/(AclEditorDialog|BanListDialog|ChannelEditDialog|RegisteredUsersDialog)\.tsx$/, suites: [...ADMIN, 'e2e-screenshare', 'e2e-e2ee'], why: 'admin dialogs (channels, ACL, bans, users)' },
   { re: /^web\/src\/components\/dialogs\/(aclOps|channelOps|registryOps|banModel)\.ts$/, suites: [...ADMIN, 'e2e-screenshare', 'e2e-e2ee'], why: 'admin requests' },
   { re: /^web\/src\/components\/(ScreenViewer|ShareBadge)\.tsx$|^web\/src\/state\/share\.ts$/, suites: ['screenshare-ui', 'e2e-screenshare', 'e2e-screenshare-net'], why: 'screen sharing UI' },
+  // Camera video: the button and menu, the grid, the badges, their state, and
+  // the send/watch policy the state reaches (video/cameraPlan.ts; the rest of
+  // video/camera* is engine-only, below in webFile).
+  { re: /^web\/src\/components\/(Camera\.tsx|cameraLabels\.ts)$|^web\/src\/state\/camera\.ts$|^web\/src\/video\/camera[^/]*\.ts$/, suites: ['camera-ui', 'e2e-camera'], why: 'camera UI' },
   { re: /^web\/src\/components\/(Classic|EncryptionDetails)\.tsx$/, suites: ['classic-ui', 'e2e-e2ee', 'theme-ui'], why: 'classic badge, encryption details' },
   { re: /^web\/src\/components\/(UpdateNotice\.tsx)$|^web\/src\/update\//, suites: ['e2e-update', 'test-join'], why: 'self-update' },
   { re: /^web\/src\/components\/UnsupportedScreen\.tsx$|^web\/src\/compat\//, suites: ['test-unsupported', 'test-join'], why: 'unsupported-browser screen' },
   { re: /^web\/src\/components\/ConnectionBanner\.tsx$/, suites: ['e2e-reconnect', 'test-status', 'e2e-relay'], why: 'connection banner' },
-  { re: /^web\/src\/components\/(SettingsPage|settingsLayout|settingsIcons)\.tsx$/, suites: ['test-settings', ...ADMIN, 'e2e-avatar', 'theme-ui', 'avatar-ui', 'screenshare-ui'], why: 'Settings page' },
+  { re: /^web\/src\/components\/(SettingsPage|settingsLayout|settingsIcons)\.tsx$/, suites: ['test-settings', ...ADMIN, 'e2e-avatar', 'theme-ui', 'avatar-ui', 'screenshare-ui', 'camera-ui'], why: 'Settings page' },
   // The web side of the desktop bridge (window.neoDesktop): theme-ui drives
   // it against a stub bridge, desktop-test against the real app.
   { re: /^web\/src\/desktop\//, suites: ['theme-ui', 'desktop-test'], why: 'desktop bridge (web side)' },
@@ -214,7 +220,9 @@ const SERVER_AREAS = [
   { re: /^server\/internal\/(app\/classic|transport\/pipe)\.go$/, suites: [], why: 'classic Mumble gateway wiring (off unless -mumble-classic)' },
   // The status window's collector and its request: read-only for the rest.
   { re: /^server\/internal\/monitor\/|^server\/internal\/state\/handle_status\.go$|^server\/internal\/session\/count\.go$/, suites: ['e2e-server-status'], why: 'server status (admin)' },
-  { re: /^server\/internal\/(video|vp9)\//, suites: ['e2e-screenshare', 'e2e-screenshare-net'], why: 'screen share relay' },
+  // Cameras only: their requests and subscriptions.
+  { re: /^server\/internal\/state\/handle_camera\.go$/, suites: ['e2e-camera'], why: 'camera requests (CameraStart, CameraWatch)' },
+  { re: /^server\/internal\/(video|vp9)\//, suites: ['e2e-screenshare', 'e2e-screenshare-net', 'e2e-camera'], why: 'video relay (screen shares and cameras)' },
 ]
 
 // Server code outside the binary that a browser suite runs anyway: the
@@ -578,7 +586,8 @@ function webFile(f, note, g) {
     const area = UI_AREAS.find((r) => r.re.test(f))
     if (engineOnly) {
       // Only the real engine (engine/client.ts, its worker, worklets) loads it.
-      if (/^web\/src\/video\//.test(f)) note(['e2e-screenshare', 'e2e-screenshare-net'], 'real engine: video')
+      if (/^web\/src\/(video\/camera[^/]*|engine\/camera)\.ts$/.test(f)) note(['e2e-camera'], 'real engine: camera')
+      else if (/^web\/src\/video\//.test(f)) note(['e2e-screenshare', 'e2e-screenshare-net', 'e2e-camera'], 'real engine: video (screen shares and cameras)')
       else note(ALL_REAL, 'real engine (not loaded by the fake-engine suites)')
     } else if (area) {
       note(area.suites, area.why)

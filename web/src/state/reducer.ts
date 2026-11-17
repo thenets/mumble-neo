@@ -329,6 +329,7 @@ const USER_DEFAULTS: Omit<User, 'session'> = {
   prioritySpeaker: false,
   recording: false,
   screenShare: null,
+  camera: null,
   listening: [],
 }
 

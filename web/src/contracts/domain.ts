@@ -63,6 +63,8 @@ export interface User {
   recording: boolean
   /** The user's live screen share; null when not sharing. */
   screenShare: ScreenShareInfo | null
+  /** The user's live camera (docs/protocol.md section 12); null when off. */
+  camera: CameraInfo | null
   comment?: string
   commentHash?: Uint8Array
   avatarHash?: Uint8Array
@@ -116,6 +118,41 @@ export interface ScreenShareLayer {
   transcoded: boolean
 }
 
+/**
+ * A live camera (neo.proto CameraInfo): a second video next to a screen
+ * share, the same pipeline without audio. Its shareId is in the screen
+ * shares' id space (never equal to a live share's).
+ */
+export interface CameraInfo {
+  shareId: number
+  /** WebCodecs codec string, vp09.00.<level>.08. */
+  codec: string
+  /** Coded size of layer 0. */
+  width: number
+  height: number
+  /** Declared frame rate of the full stream (all temporal layers). */
+  framerate: number
+  /** As ScreenShareInfo.layers: the sender's layers, then the server's transcoded one, if any. Never empty. */
+  layers: ScreenShareLayer[]
+  /** Temporal layers in the sender's layers (1..3); a transcoded layer has 1. */
+  temporalLayers: number
+}
+
+/** Server camera limits (neo.proto CameraConfig). */
+export interface CameraConfig {
+  enabled: boolean
+  /** A camera's long side fits maxWidth and its short side maxHeight (either orientation). */
+  maxWidth: number
+  maxHeight: number
+  maxFps: number
+  /** Video bits per second per camera (all its layers). */
+  maxBitrate: number
+  maxFrameBytes: number
+  maxCamerasPerChannel: number
+  /** The server adds a transcoded low layer to cameras. */
+  transcode: boolean
+}
+
 /** Server screen sharing limits (neo.proto ScreenShareConfig). */
 export interface ScreenShareConfig {
   enabled: boolean
@@ -166,6 +203,7 @@ export interface ServerConfig {
   maxListenersPerUser: number
   registeredOnly: boolean
   screenShare: ScreenShareConfig
+  camera: CameraConfig
 }
 
 export type RemoveReason =
@@ -222,6 +260,7 @@ export const Perm = {
   MakeTempChannel: 0x400,
   Listen: 0x800,
   ScreenShare: 0x1000,
+  Camera: 0x2000,
   Kick: 0x10000,
   Ban: 0x20000,
   Register: 0x40000,
@@ -238,13 +277,13 @@ export const PERM_ROOT_ONLY = Perm.Kick | Perm.Ban | Perm.Register | Perm.SelfRe
 /** Everyone's permissions before any ACL applies. */
 export const PERM_DEFAULT =
   Perm.Traverse | Perm.Enter | Perm.Speak | Perm.Whisper | Perm.TextMessage | Perm.MakeTempChannel | Perm.Listen |
-  Perm.ScreenShare
+  Perm.ScreenShare | Perm.Camera
 
 /** Every grantable bit (Cached excluded). */
 export const PERM_ALL =
   Perm.Write | Perm.Traverse | Perm.Enter | Perm.Speak | Perm.MuteDeafen | Perm.Move | Perm.MakeChannel |
   Perm.LinkChannel | Perm.Whisper | Perm.TextMessage | Perm.MakeTempChannel | Perm.Listen | Perm.ScreenShare |
-  PERM_ROOT_ONLY
+  Perm.Camera | PERM_ROOT_ONLY
 
 export function hasPerm(mask: number, perm: number): boolean {
   return (mask & perm) === perm
@@ -358,6 +397,10 @@ export interface ServerStatus {
   network: ServerStatusNetwork
   shares: ServerStatusShare[]
   relay: ServerStatusRelay
+  /** Live cameras (hasAudio always false). */
+  cameras: ServerStatusShare[]
+  /** Cumulative camera relay counters (the audio ones are 0). */
+  cameraRelay: ServerStatusRelay
   /** Active first, then by severity and lastSeen. */
   problems: ServerProblem[]
   /** The most recent WARN and ERROR lines, newest last (at most 100). */
@@ -378,6 +421,12 @@ export interface ServerStatusOverview {
   transcoders: number
   /** 0 = transcoding off. */
   maxTranscoders: number
+  cameras: number
+  /** Summed over cameras. */
+  cameraViewers: number
+  cameraTranscoders: number
+  /** 0 = camera transcoding off. */
+  maxCameraTranscoders: number
   sessionsQuic: number
   sessionsRelay: number
   sessionsClassic: number
@@ -425,7 +474,7 @@ export interface ServerTraffic {
 
 export interface ServerStatusNetwork {
   total: ServerTraffic
-  /** "voice", "share-video", "share-audio", "control", "blobs". */
+  /** "voice", "share-video", "share-audio", "camera-video", "control", "blobs". */
   kinds: ServerTraffic[]
   /** "datagrams", "streams". */
   carriers: ServerTraffic[]
@@ -445,6 +494,9 @@ export interface ServerStatusSession {
   voiceOutRate: number
   shareInRate: number
   shareOutRate: number
+  /** Camera video, bytes/s. */
+  cameraInRate: number
+  cameraOutRate: number
   inTotal: number
   outTotal: number
   /** Voice / share audio frames to this session not sent in the last interval. */
@@ -597,7 +649,9 @@ export type ServerEvent =
   | { kind: 'keys'; fingerprints: string[] }
   /** Reply to screenShareStart. */
   | { kind: 'screenShareStarted'; shareId: number }
-  /** The server wants a keyframe on your share soon. */
+  /** Reply to cameraStart. */
+  | { kind: 'cameraStarted'; shareId: number }
+  /** The server wants a keyframe on your share (or camera: shareId says which) soon. */
   | { kind: 'keyframeRequest'; shareId: number; layer: number }
 
 export type ServerEventKind = ServerEvent['kind']

@@ -16,6 +16,13 @@
 // moving test pattern drawn from the main thread, plus shareStats once a
 // second. setShareVolume is only recorded (shareState() reads it back).
 //
+// Cameras too: Alice (Lobby, also sharing her screen) and Carol (Gaming)
+// have their camera on in the snapshot; startCamera walks the localCamera
+// phases and announces your camera (cameraPreview is a canvas stream of a
+// test picture, where there is a document), setCameraWatch applies the
+// wanted set like the server (cameraState() reads the caps back), and every
+// watched camera's canvas gets a moving picture.
+//
 // Attachments are kept (fetchBlob gives them back, so a sent image shows in
 // the log) and the text messages you send are recorded: chatState() reads
 // both back.
@@ -34,6 +41,7 @@ import type {
   CommandReplies,
   CommandResult,
   ResultCode,
+  CameraViewCap,
   ScreenShareUpdateCommand,
   ScreenShareWatchCommand,
   ServerConfigChanges,
@@ -46,6 +54,7 @@ import {
   ROOT_CHANNEL,
   type AclEntry,
   type AclState,
+  type CameraInfo,
   type Ban,
   type Channel,
   type ChannelDelta,
@@ -88,6 +97,12 @@ import type {
   ShareStats,
   ShareSupport,
   ShareVolume,
+  CameraPreviewStream,
+  CameraQuality,
+  CameraStartOptions,
+  CameraSupport,
+  CameraWatchEntry,
+  LocalCameraState,
 } from './engine'
 import type { ClientError } from './errors'
 
@@ -143,6 +158,16 @@ export const FAKE_CONFIG: ServerConfig = {
     maxSharesPerChannel: 2,
     transcode: false,
   },
+  camera: {
+    enabled: true,
+    maxWidth: 1280,
+    maxHeight: 720,
+    maxFps: 30,
+    maxBitrate: 2_000_000,
+    maxFrameBytes: 256 << 10,
+    maxCamerasPerChannel: 16,
+    transcode: false,
+  },
 }
 
 function channel(id: ChannelId, parent: ChannelId | null, name: string, extra: Partial<Channel> = {}): Channel {
@@ -173,6 +198,7 @@ function user(session: SessionId, name: string, ch: ChannelId, extra: Partial<Us
     prioritySpeaker: false,
     recording: false,
     screenShare: null,
+    camera: null,
     listening: [],
     fingerprint: session.toString(16).padStart(64, 'a'),
     ...extra,
@@ -205,12 +231,29 @@ export function fakeShare(shareId: number, audio: boolean, width = 1280, height 
   return { shareId, codec: 'vp09.00.10.08', width, height, framerate: 30, hasAudio: audio, audioChannels: audio ? 2 : 0, layers, temporalLayers: 3 }
 }
 
+/** A camera as the server announces it (CameraInfo): 720p30 and 360p, L1T3, as the web client sends. */
+export function fakeCamera(shareId: number, width = 1280, height = 720): CameraInfo {
+  const small = { width: Math.floor(width / 4) * 2, height: Math.floor(height / 4) * 2 }
+  return {
+    shareId,
+    codec: 'vp09.00.10.08',
+    width,
+    height,
+    framerate: 30,
+    layers: [
+      { width, height, bitrate: 1_500_000, transcoded: false },
+      { ...small, bitrate: 500_000, transcoded: false },
+    ],
+    temporalLayers: 3,
+  }
+}
+
 export function fakeUsers(selfName: string): User[] {
   return [
     user(FAKE_SELF_SESSION, selfName, 1, { fingerprint: FAKE_FINGERPRINT }),
-    user(2, 'Alice', 1, { userId: 1, comment: 'Usually around in the evening.', screenShare: fakeShare(101, true) }),
+    user(2, 'Alice', 1, { userId: 1, comment: 'Usually around in the evening.', screenShare: fakeShare(101, true), camera: fakeCamera(111) }),
     user(3, 'Bob', 1, { selfMute: true }),
-    user(4, 'Carol', 2, { userId: 2, prioritySpeaker: true, screenShare: fakeShare(102, false, 1920, 1080) }),
+    user(4, 'Carol', 2, { userId: 2, prioritySpeaker: true, screenShare: fakeShare(102, false, 1920, 1080), camera: fakeCamera(112, 640, 480) }),
     user(5, 'Dave', 3, { selfDeaf: true, selfMute: true }),
     // A classic Mumble client behind the server's bridge: Gaming (and Music,
     // linked to it) are not end-to-end encrypted while he is there.
@@ -284,6 +327,8 @@ export class FakeEngine implements Engine {
     restoreFailed: new Set(),
     localShare: new Set(),
     shareStats: new Set(),
+    localCamera: new Set(),
+    cameraStats: new Set(),
     autoGain: new Set(),
     denoiser: new Set(),
     mic: new Set(),
@@ -308,7 +353,7 @@ export class FakeEngine implements Engine {
   private keys = [FAKE_FINGERPRINT]
   private tokens: string[] = []
   /** The fake server's settings: FAKE_CONFIG / FAKE_WELCOME until serverConfigSet changes them. */
-  private config: ServerConfig = { ...FAKE_CONFIG, screenShare: { ...FAKE_CONFIG.screenShare } }
+  private config: ServerConfig = { ...FAKE_CONFIG, screenShare: { ...FAKE_CONFIG.screenShare }, camera: { ...FAKE_CONFIG.camera } }
   private welcome = FAKE_WELCOME
   /** The path stats report: the connect option's transport (the fake has no network). */
   private path: TransportPath = 'quic'
@@ -335,6 +380,19 @@ export class FakeEngine implements Engine {
   private shareVolume = new Map<SessionId, ShareVolume>()
   private shareFrames = 0
   private shareLoop = false
+  // Cameras.
+  private camSupport: CameraSupport = { encode: true, decode: true }
+  private localCam: LocalCameraState = { phase: 'idle' }
+  private camQuality: CameraQuality = 'auto'
+  private camDevice = ''
+  private failCameraWith: string | null = null
+  private resumeCamera = false
+  private camPreview: { stream: CameraPreviewStream; stop: () => void } | null = null
+  /** Cameras subscribed (the fake server's view), with their caps. */
+  private camWatching = new Map<SessionId, CameraViewCap>()
+  private camWanted: CameraWatchEntry[] = []
+  private camCanvases = new Map<SessionId, OffscreenCanvas>()
+  private camWatchRequests = 0
   // The microphone (simulated): opens on connect unless failMic set a failure.
   private mic: MicStatus = { state: 'off' }
   private micFailure: MicProblem | null = null
@@ -674,6 +732,48 @@ export class FakeEngine implements Engine {
         this.ensureShareLoop()
         return ok<typeof cmd>(undefined)
       }
+      case 'cameraStart': {
+        const me = this.users.get(self)!
+        const cfg = this.config.camera
+        if (!cfg.enabled) return fail('unimplemented', 'cameras are disabled on this server')
+        if (!(this.permsFor(me.channel) & Perm.Camera)) {
+          return { ok: false, error: { code: 'permission-denied', message: 'permission denied: Camera', permission: Perm.Camera, channel: me.channel } }
+        }
+        const long = Math.max(cmd.width, cmd.height)
+        const short = Math.min(cmd.width, cmd.height)
+        if (long > cfg.maxWidth || short > cfg.maxHeight || cmd.framerate > cfg.maxFps) return fail('invalid-argument', 'camera exceeds the server limits')
+        const live = [...this.users.values()].filter((u) => u.channel === me.channel && u.camera && u.session !== self).length
+        if (live >= cfg.maxCamerasPerChannel) return fail('conflict', 'too many cameras in this channel')
+        const shareId = this.nextShareId++
+        const layers = (cmd.layers?.length ? cmd.layers : [{ width: cmd.width, height: cmd.height, bitrate: cfg.maxBitrate }]).map((l) => ({ ...l, transcoded: false }))
+        const info: CameraInfo = { shareId, codec: cmd.codec, width: cmd.width, height: cmd.height, framerate: cmd.framerate, layers, temporalLayers: Math.max(1, cmd.temporalLayers ?? 1) }
+        this.userDelta({ session: self, camera: info }, self)
+        this.emitEvent({ kind: 'cameraStarted', shareId })
+        return ok<typeof cmd>({ shareId })
+      }
+      case 'cameraStop':
+        if (this.users.get(self)?.camera) this.userDelta({ session: self, camera: null }, self)
+        return ok<typeof cmd>(undefined)
+      case 'cameraWatch': {
+        this.camWatchRequests++
+        if (cmd.subscriptions.length < 1 || cmd.subscriptions.length > 64) return fail('invalid-argument', 'subscriptions must have 1 to 64 entries')
+        const seen = new Set<SessionId>()
+        // Every entry is checked before any is applied, as on the server.
+        for (const e of cmd.subscriptions) {
+          if (seen.has(e.session) || e.session === self) return { ok: false, error: { code: 'invalid-argument', message: 'bad entry', session: e.session } }
+          seen.add(e.session)
+          if (!e.watch) continue
+          const u = this.users.get(e.session)
+          if (!u?.camera) return { ok: false, error: { code: 'not-found', message: 'that user has no camera on', session: e.session } }
+          if (u.channel !== this.users.get(self)?.channel) return { ok: false, error: { code: 'invalid-argument', message: 'not in your channel', session: e.session } }
+        }
+        for (const e of cmd.subscriptions) {
+          if (e.watch) this.camWatching.set(e.session, { ...(e.cap ?? { maxShortSide: 0, maxFps: 0, maxBitrate: 0 }) })
+          else this.camWatching.delete(e.session)
+        }
+        this.ensureShareLoop()
+        return ok<typeof cmd>(undefined)
+      }
       case 'serverConfigSet':
         return this.setServerConfig(cmd)
       case 'serverStatusGet': {
@@ -709,13 +809,14 @@ export class FakeEngine implements Engine {
     if (c.welcomeText !== undefined && c.welcomeText.length > this.config.maxCommentLength) {
       return fail('invalid-argument', `welcome_text must be at most ${this.config.maxCommentLength} bytes (max_comment_length)`)
     }
-    const next: ServerConfig = { ...this.config, screenShare: { ...this.config.screenShare } }
+    const next: ServerConfig = { ...this.config, screenShare: { ...this.config.screenShare }, camera: { ...this.config.camera } }
     const flags: ServerConfig = FAKE_CONFIG
     const set = <K extends keyof ServerConfig>(k: K, v: ServerConfig[K] | undefined) => {
       if (v !== undefined) next[k] = v
     }
     for (const f of cmd.reset ?? []) {
       if (f === 'screenShareEnabled') next.screenShare.enabled = flags.screenShare.enabled
+      else if (f === 'cameraEnabled') next.camera.enabled = flags.camera.enabled
       else if (f !== 'welcomeText') set(f, flags[f])
     }
     set('serverName', c.serverName)
@@ -730,12 +831,20 @@ export class FakeEngine implements Engine {
     set('messageBurst', c.messageBurst)
     set('channelNestingLimit', c.channelNestingLimit)
     if (c.screenShareEnabled !== undefined) next.screenShare.enabled = c.screenShareEnabled
+    if (c.cameraEnabled !== undefined) next.camera.enabled = c.cameraEnabled
     const welcome = c.welcomeText ?? (cmd.reset?.includes('welcomeText') ? FAKE_WELCOME : this.welcome)
     this.config = next
     if (!next.screenShare.enabled) {
       for (const u of [...this.users.values()]) if (u.screenShare) this.userDelta({ session: u.session, screenShare: null }, FAKE_SELF_SESSION)
     }
-    const ev: Extract<ServerEvent, { kind: 'config' }> = { kind: 'config', config: { ...next, screenShare: { ...next.screenShare } }, actor: FAKE_SELF_SESSION }
+    if (!next.camera.enabled) {
+      for (const u of [...this.users.values()]) if (u.camera) this.userDelta({ session: u.session, camera: null }, FAKE_SELF_SESSION)
+    }
+    const ev: Extract<ServerEvent, { kind: 'config' }> = {
+      kind: 'config',
+      config: { ...next, screenShare: { ...next.screenShare }, camera: { ...next.camera } },
+      actor: FAKE_SELF_SESSION,
+    }
     if (welcome !== this.welcome) ev.welcomeText = this.welcome = welcome
     this.emitEvent(ev)
     return ok<ServerConfigSetCommand>(undefined)
@@ -938,6 +1047,72 @@ export class FakeEngine implements Engine {
     return r
   }
 
+  // ─── Engine: camera (simulated) ─────────────────────────────────────────
+
+  async cameraSupport(): Promise<CameraSupport> {
+    return { ...this.camSupport }
+  }
+
+  async startCamera(o: CameraStartOptions): Promise<{ ok: true } | { ok: false; error: string }> {
+    if (this.current.phase !== 'connected') return { ok: false, error: 'Not connected.' }
+    if (!this.camSupport.encode) return { ok: false, error: this.camSupport.reason ?? 'This browser cannot send camera video.' }
+    if (this.localCam.phase !== 'idle') return { ok: false, error: 'Your camera is already on.' }
+    this.camQuality = o.quality ?? 'auto'
+    this.camDevice = o.device ?? ''
+    this.setLocalCamera({ phase: 'starting' })
+    // The permission prompt / the device opening.
+    await new Promise<void>((r) => this.later(this.opts.phaseDelayMs, r))
+    if ((this.localCam as LocalCameraState).phase !== 'starting') return { ok: false, error: 'The camera was turned off.' }
+    const refused = this.failCameraWith
+    this.failCameraWith = null
+    if (refused) {
+      this.setLocalCamera({ phase: 'idle', error: refused })
+      return { ok: false, error: refused }
+    }
+    this.openPreview()
+    return this.announceCamera()
+  }
+
+  stopCamera(): void {
+    this.resumeCamera = false
+    this.endPreview()
+    if (this.localCam.phase === 'idle') return
+    // Idle first, as the real engine (which drops its capture before the
+    // server's echo): else the echo reads as the server ending your camera.
+    this.setLocalCamera({ phase: 'idle' })
+    if (this.current.phase === 'connected') this.apply({ type: 'cameraStop' })
+  }
+
+  async setCameraQuality(q: CameraQuality): Promise<{ ok: true } | { ok: false; error: string }> {
+    this.camQuality = q
+    if (this.localCam.phase !== 'live') return { ok: true }
+    this.setLocalCamera({ phase: 'starting' })
+    await new Promise<void>((r) => this.later(this.opts.phaseDelayMs, r))
+    if ((this.localCam as LocalCameraState).phase !== 'starting') return { ok: false, error: 'The camera was turned off.' }
+    return this.announceCamera()
+  }
+
+  async setCameraDevice(device: string): Promise<{ ok: true } | { ok: false; error: string }> {
+    this.camDevice = device
+    const lc = this.localCam
+    if (lc.phase === 'live') this.setLocalCamera({ ...lc, device })
+    return { ok: true }
+  }
+
+  cameraPreview(): CameraPreviewStream | null {
+    return this.camPreview?.stream ?? null
+  }
+
+  setCameraWatch(entries: CameraWatchEntry[]): void {
+    this.camWanted = entries.map((e) => ({ session: e.session, cap: { ...e.cap } }))
+    this.applyCameraWatch()
+  }
+
+  attachCameraCanvas(session: SessionId, canvas: ShareCanvas): void {
+    this.camCanvases.set(session, canvas.transferControlToOffscreen())
+    this.ensureShareLoop()
+  }
+
   async watch(session: SessionId): Promise<CommandResult<ScreenShareWatchCommand>> {
     if (this.current.phase !== 'connected') return fail<ScreenShareWatchCommand>('disconnected', 'not connected')
     if (!this.support.decode) return fail<ScreenShareWatchCommand>('unimplemented', this.support.reason ?? 'this browser cannot decode VP9')
@@ -988,6 +1163,45 @@ export class FakeEngine implements Engine {
       volumes: Object.fromEntries(this.shareVolume),
       frames: this.shareFrames,
     }
+  }
+
+  /** What the fake knows about cameras (tests, the Playwright check). */
+  cameraState(): { local: LocalCameraState; quality: CameraQuality; device: string; wanted: CameraWatchEntry[]; watching: Record<SessionId, CameraViewCap>; canvases: SessionId[]; preview: boolean; requests: number } {
+    return {
+      local: this.localCam,
+      quality: this.camQuality,
+      device: this.camDevice,
+      wanted: this.camWanted.map((e) => ({ session: e.session, cap: { ...e.cap } })),
+      watching: Object.fromEntries([...this.camWatching].map(([s, c]) => [s, { ...c }])),
+      canvases: [...this.camCanvases.keys()],
+      preview: this.camPreview !== null,
+      requests: this.camWatchRequests,
+    }
+  }
+
+  /** What cameraSupport() answers from now on. */
+  setCameraSupport(s: CameraSupport): void {
+    this.camSupport = { ...s }
+  }
+
+  /** The next startCamera fails with this message (permission denied, no camera). */
+  failNextCamera(message: string): void {
+    this.failCameraWith = message
+  }
+
+  /** Simulate a remote user turning their camera on or off. */
+  setRemoteCamera(session: SessionId, on: boolean): void {
+    if (!this.users.has(session) || session === FAKE_SELF_SESSION) return
+    this.userDelta({ session, camera: on ? fakeCamera(this.nextShareId++ + 300) : null }, session)
+    this.applyCameraWatch()
+  }
+
+  /** Simulate your camera being unplugged (the track ends). */
+  unplugCamera(): void {
+    if (this.localCam.phase === 'idle') return
+    this.endPreview()
+    this.setLocalCamera({ phase: 'idle', error: 'The camera was disconnected.' })
+    if (this.current.phase === 'connected') this.apply({ type: 'cameraStop' })
   }
 
   /** The attachments uploaded and the text messages you sent (the Playwright checks). */
@@ -1080,7 +1294,7 @@ export class FakeEngine implements Engine {
       session: FAKE_SELF_SESSION,
       welcomeText: this.welcome,
       rootPermissions: this.permsFor(ROOT_CHANNEL),
-      config: { ...this.config, screenShare: { ...this.config.screenShare } },
+      config: { ...this.config, screenShare: { ...this.config.screenShare }, camera: { ...this.config.camera } },
       channels: [...this.channels.values()].map((c) => ({ ...c, links: [...c.links] })),
       users: [...this.users.values()].map((u) => ({ ...u })),
       version: this.version,
@@ -1101,6 +1315,11 @@ export class FakeEngine implements Engine {
       this.resumeShare = false
       this.announceShare(this.shareAudioCaptured)
     }
+    if (this.resumeCamera) {
+      this.resumeCamera = false
+      this.announceCamera()
+    }
+    this.applyCameraWatch()
     if (this.opts.script) this.tick()
   }
 
@@ -1246,6 +1465,14 @@ export class FakeEngine implements Engine {
     const moved = delta.channel !== undefined && delta.channel !== u.channel
     // A share ends with a channel move, as on the server.
     if (moved && u.screenShare && delta.screenShare === undefined) delta = { ...delta, screenShare: null }
+    if (moved && u.camera && delta.camera === undefined) delta = { ...delta, camera: null }
+    if (delta.camera === null || moved) this.camWatching.delete(delta.session)
+    if (moved && delta.session === FAKE_SELF_SESSION) this.camWatching.clear()
+    if (delta.session === FAKE_SELF_SESSION && delta.camera === null && this.localCam.phase !== 'idle') {
+      this.resumeCamera = false
+      this.endPreview()
+      this.setLocalCamera({ phase: 'idle', error: 'Your camera was turned off by the server.' })
+    }
     if (delta.screenShare === null || moved) this.unwatchLocal(delta.session)
     if (moved && delta.session === FAKE_SELF_SESSION) for (const s of [...this.watching]) this.unwatchLocal(s)
     if (delta.session === FAKE_SELF_SESSION && delta.screenShare === null && this.localShare.phase !== 'idle') {
@@ -1261,6 +1488,7 @@ export class FakeEngine implements Engine {
 
   private removeUser(session: SessionId, reason: 'left' | 'kicked' | 'banned', actor: SessionId, message: string) {
     this.users.delete(session)
+    this.camWatching.delete(session)
     this.unwatchLocal(session)
     this.setTalking(session, false)
     this.emitEvent({ kind: 'userRemoved', session, reason, actor, message, version: ++this.version })
@@ -1307,6 +1535,13 @@ export class FakeEngine implements Engine {
   private dropShares(reconnecting: boolean) {
     this.watching.clear()
     this.canvases.clear()
+    this.camWatching.clear()
+    this.camCanvases.clear()
+    this.resumeCamera = reconnecting && this.localCam.phase === 'live'
+    if (this.localCam.phase !== 'idle') {
+      if (!this.resumeCamera) this.endPreview()
+      this.setLocalCamera(this.resumeCamera ? { phase: 'starting' } : { phase: 'idle' })
+    }
     this.resumeShare = reconnecting && this.localShare.phase === 'live'
     if (this.localShare.phase !== 'idle') this.setLocalShare(this.resumeShare ? { phase: 'starting' } : { phase: 'idle' })
   }
@@ -1326,7 +1561,7 @@ export class FakeEngine implements Engine {
     if (this.shareLoop) return
     this.shareLoop = true
     const frame = () => {
-      if (this.current.phase !== 'connected' || (this.watching.size === 0 && this.localShare.phase !== 'live')) {
+      if (this.current.phase !== 'connected' || (this.watching.size === 0 && this.camWatching.size === 0 && this.localShare.phase !== 'live' && this.localCam.phase !== 'live')) {
         this.shareLoop = false
         return
       }
@@ -1335,7 +1570,14 @@ export class FakeEngine implements Engine {
         const share = this.users.get(session)?.screenShare
         if (share && this.watching.has(session)) drawTestPattern(canvas, share, this.users.get(session)!.name, this.shareFrames)
       }
-      if (this.shareFrames % 15 === 0) this.emit('shareStats', this.shareStatsNow())
+      for (const [session, canvas] of this.camCanvases) {
+        const cam = this.users.get(session)?.camera
+        if (cam && this.camWatching.has(session)) drawCameraPattern(canvas, cam, this.users.get(session)!.name, this.shareFrames)
+      }
+      if (this.shareFrames % 15 === 0) {
+        this.emit('shareStats', this.shareStatsNow())
+        this.emit('cameraStats', this.cameraStatsNow())
+      }
       this.later(66, frame)
     }
     this.later(0, frame)
@@ -1362,6 +1604,96 @@ export class FakeEngine implements Engine {
     const out = stats(FAKE_SELF_SESSION, ls)
     out.layers = [{ width: ls.width, height: ls.height, fps: out.fps, bitrate: out.bitrate, paused: false }]
     return { outgoing: out, incoming }
+  }
+
+  private cameraStatsNow(): { outgoing?: ShareStats; incoming: Record<SessionId, ShareStats> } {
+    const n = this.shareFrames
+    const incoming: Record<SessionId, ShareStats> = {}
+    for (const [session, cap] of this.camWatching) {
+      const cam = this.users.get(session)?.camera
+      if (!cam) continue
+      const layer = cap.maxShortSide > 0 && cap.maxShortSide < Math.min(cam.width, cam.height) && cam.layers.length > 1 ? 1 : 0
+      const l = cam.layers[layer]!
+      incoming[session] = { session, fps: 28 + (n % 3), bitrate: l.bitrate * 0.9, dropped: 0, width: l.width, height: l.height, keyframes: 1 + Math.floor(n / 60), layer }
+    }
+    const lc = this.localCam
+    if (lc.phase !== 'live') return { incoming }
+    const out: ShareStats = { session: FAKE_SELF_SESSION, fps: 29 + (n % 2), bitrate: 1_400_000, dropped: 0, width: lc.width, height: lc.height, keyframes: 1 + Math.floor(n / 60) }
+    out.layers = [{ width: lc.width, height: lc.height, fps: out.fps, bitrate: out.bitrate, paused: false }]
+    return { outgoing: out, incoming }
+  }
+
+  /** Announce your camera to the (fake) server and go live. */
+  private announceCamera(): { ok: true } | { ok: false; error: string } {
+    const box = { auto: [1280, 720, 30], high: [1280, 720, 30], mid: [960, 540, 30], low: [640, 360, 30], verylow: [320, 180, 15] }[this.camQuality]
+    const [width, height, framerate] = box as [number, number, number]
+    const layers = width >= 640 ? [{ width, height, bitrate: 1_500_000 }, { width: width / 2, height: height / 2, bitrate: 500_000 }] : [{ width, height, bitrate: 150_000 }]
+    const r = this.apply({ type: 'cameraStart', codec: 'vp09.00.10.08', width, height, framerate, layers, temporalLayers: 3 })
+    if (!r.ok) {
+      this.endPreview()
+      this.setLocalCamera({ phase: 'idle', error: r.error.message })
+      return { ok: false, error: r.error.message }
+    }
+    const shareId = (r.value as { shareId: number }).shareId
+    this.setLocalCamera({ phase: 'live', shareId, width, height, framerate, quality: this.camQuality, device: this.camDevice || 'fake-camera' })
+    this.ensureShareLoop()
+    return { ok: true }
+  }
+
+  /** The fake server applies the wanted cameras (live ones in your channel), like the real engine's batches. */
+  private applyCameraWatch() {
+    if (this.current.phase !== 'connected') return
+    const me = this.users.get(FAKE_SELF_SESSION)
+    const subs: { session: SessionId; watch: boolean; cap?: CameraViewCap }[] = []
+    const want = new Map(this.camWanted.map((e) => [e.session, e.cap]))
+    for (const s of this.camWatching.keys()) if (!want.has(s)) subs.push({ session: s, watch: false })
+    for (const [s, cap] of want) {
+      const u = this.users.get(s)
+      if (!u?.camera || u.channel !== me?.channel || s === FAKE_SELF_SESSION) continue
+      const cur = this.camWatching.get(s)
+      if (cur && cur.maxShortSide === cap.maxShortSide && cur.maxFps === cap.maxFps && cur.maxBitrate === cap.maxBitrate) continue
+      subs.push({ session: s, watch: true, cap })
+    }
+    if (subs.length > 0) this.apply({ type: 'cameraWatch', subscriptions: subs })
+  }
+
+  private setLocalCamera(s: LocalCameraState) {
+    this.localCam = s
+    this.emit('localCamera', s)
+  }
+
+  /** A canvas stream of a moving test picture for the self preview (where there is a document). */
+  private openPreview() {
+    this.endPreview()
+    // Compiled for the worker too: the DOM is reached through globalThis.
+    type Canvas = { width: number; height: number; getContext(k: '2d'): OffscreenCanvasRenderingContext2D | null; captureStream?: (fps: number) => CameraPreviewStream & { getTracks(): { stop(): void }[] } }
+    const doc = (globalThis as { document?: { createElement(t: 'canvas'): Canvas } }).document
+    if (!doc) return
+    const c = doc.createElement('canvas')
+    c.width = 640
+    c.height = 360
+    if (typeof c.captureStream !== 'function') return
+    const stream = c.captureStream(15)
+    let frame = 0
+    let on = true
+    const draw = () => {
+      if (!on) return
+      drawFace(c.getContext('2d'), 640, 360, 'You', frame++)
+      setTimeout(draw, 66)
+    }
+    draw()
+    this.camPreview = {
+      stream,
+      stop: () => {
+        on = false
+        for (const t of stream.getTracks()) t.stop()
+      },
+    }
+  }
+
+  private endPreview() {
+    this.camPreview?.stop()
+    this.camPreview = null
   }
 
   private setStatus(s: ConnectionStatus) {
@@ -1428,4 +1760,41 @@ function drawTestPattern(canvas: OffscreenCanvas, share: ScreenShareInfo, name: 
   g.fillText(`${name}'s screen`, w * 0.05, h * 0.16)
   g.font = `${Math.round(h / 22)}px ui-monospace, monospace`
   g.fillText(`frame ${frame} · ${share.width}×${share.height}`, w * 0.05, h * 0.9)
+}
+
+/** A stand-in for a webcam picture: a head and shoulders that bob, on a warm backdrop, with the name and frame number. */
+function drawFace(g: OffscreenCanvasRenderingContext2D | null, w: number, h: number, name: string, frame: number) {
+  if (!g) return
+  let hue = 0
+  for (const ch of name) hue = (hue * 31 + ch.charCodeAt(0)) % 360
+  const bg = g.createLinearGradient(0, 0, w, h)
+  bg.addColorStop(0, `hsl(${hue}, 35%, 32%)`)
+  bg.addColorStop(1, `hsl(${(hue + 40) % 360}, 30%, 18%)`)
+  g.fillStyle = bg
+  g.fillRect(0, 0, w, h)
+  const bob = Math.sin(frame / 6) * h * 0.02
+  const cx = w / 2 + Math.sin(frame / 11) * w * 0.03
+  g.fillStyle = `hsl(${(hue + 200) % 360}, 30%, 40%)`
+  g.beginPath()
+  g.ellipse(cx, h * 1.05 + bob, w * 0.28, h * 0.38, 0, 0, Math.PI * 2)
+  g.fill()
+  g.fillStyle = '#e0b48f'
+  g.beginPath()
+  g.ellipse(cx, h * 0.45 + bob, h * 0.17, h * 0.22, 0, 0, Math.PI * 2)
+  g.fill()
+  g.fillStyle = '#3a2a20'
+  const mouth = 0.02 + 0.02 * Math.abs(Math.sin(frame / 3))
+  g.fillRect(cx - h * 0.05, h * 0.53 + bob, h * 0.1, h * mouth)
+  g.fillStyle = 'rgba(255,255,255,0.85)'
+  g.font = `${Math.round(h * 0.06)}px sans-serif`
+  g.fillText(`${name} · ${frame}`, w * 0.04, h * 0.94)
+}
+
+/** A watched fake camera: drawFace at the camera's declared size. */
+function drawCameraPattern(canvas: OffscreenCanvas, cam: CameraInfo, name: string, frame: number) {
+  if (canvas.width !== cam.width || canvas.height !== cam.height) {
+    canvas.width = cam.width
+    canvas.height = cam.height
+  }
+  drawFace(canvas.getContext('2d'), cam.width, cam.height, name, frame)
 }

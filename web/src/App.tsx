@@ -11,7 +11,8 @@
 //   workspace         the conversation window (channels + chat + members,
 //                     the voice bar; under 640px wide the phone layout,
 //                     PhoneWorkspace), or the settings page; a
-//                     ConnectionBanner while reconnecting; the screen share
+//                     ConnectionBanner while reconnecting; the cameras of
+//                     your channel (CameraGrid) and the screen share
 //                     viewer above the chat while you watch one
 //
 // Dialogs, the photo viewer, the context menu, the local-volume popover and
@@ -28,6 +29,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { probeCompat, type CompatReport } from './compat/probe'
 import { ChannelTree } from './components/ChannelTree'
+import { CameraGrid } from './components/Camera'
 import { ChatPanel } from './components/ChatPanel'
 import { ClassicWarning } from './components/Classic'
 import { MicBar } from './components/MicBar'
@@ -558,6 +560,7 @@ function Workspace({
             )}
           </header>
           <div className="conv-main__split">
+            <CameraGrid />
             <ScreenViewer />
             <ChatPanel />
           </div>

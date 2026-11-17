@@ -95,6 +95,22 @@ export function serveEngine(ep: Endpoint, deps: CoreDeps = {}): EngineCore {
         return answer(m.id, Promise.resolve(core.share.inject(m.session, m.bytes, { key: m.key ?? false, live: m.live ?? false })))
       case 'shareSample':
         return answer(m.id, Promise.resolve(core.share.samplePixels(m.session, m.points)))
+      case 'startCamera':
+        return answer(m.id, core.startCamera(m.c))
+      case 'cameraFrame':
+        return core.camera.pushFrame(m.frame, m.gen)
+      case 'stopCamera':
+        return core.camera.stop(true, m.error)
+      case 'cameraSource':
+        return answer(m.id, core.camera.replaceSource(m.c))
+      case 'cameraQuality':
+        return answer(m.id, core.camera.setQuality(m.q, m.capture))
+      case 'cameraWatch':
+        return core.camera.setWatch(m.entries)
+      case 'cameraCanvas':
+        return core.camera.attachCanvas(m.session, m.canvas)
+      case 'cameraSample':
+        return answer(m.id, Promise.resolve(core.camera.samplePixels(m.session, m.points)))
       case 'dispose':
         return core.dispose()
     }

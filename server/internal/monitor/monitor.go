@@ -71,12 +71,16 @@ type CertInfo struct {
 type Backend struct {
 	// Config is the configuration in effect.
 	Config func() *config.Config
-	// Video is the screen sharing relay's counters.
-	Video func() video.Stats
+	// Video is the screen sharing relay's counters; Camera the camera
+	// ones.
+	Video  func() video.Stats
+	Camera func() video.Stats
 	// Transcoding: shares get a transcoded layer; MaxTranscoders caps
-	// them.
-	Transcoding    bool
-	MaxTranscoders int
+	// them. MaxCameraTranscoders caps the cameras' (when the configuration
+	// has -camera-transcode).
+	Transcoding          bool
+	MaxTranscoders       int
+	MaxCameraTranscoders int
 	// Queue is the state actor's inbox length and capacity.
 	Queue func() (n, capacity int)
 	// StoreCheck pings the store (run every 10 s off the sampler).
@@ -147,6 +151,7 @@ type sample struct {
 	byTransport map[pb.SessionTransport]int
 	sessions    []sessionRate
 	video       video.Stats
+	camera      video.Stats
 }
 
 type sessionRate struct {
@@ -294,9 +299,12 @@ func (m *Monitor) Sample() {
 	if b.Queue != nil {
 		qn, qc = b.Queue()
 	}
-	var vs video.Stats
+	var vs, cs video.Stats
 	if b.Video != nil {
 		vs = b.Video()
+	}
+	if b.Camera != nil {
+		cs = b.Camera()
 	}
 	var cfg *config.Config
 	if b.Config != nil {
@@ -336,7 +344,7 @@ func (m *Monitor) Sample() {
 	}
 
 	// Sessions.
-	s := sample{at: now, sys: sys, cpuPercent: -1, queue: qn, qcap: qc, video: vs, byTransport: map[pb.SessionTransport]int{}}
+	s := sample{at: now, sys: sys, cpuPercent: -1, queue: qn, qcap: qc, video: vs, camera: cs, byTransport: map[pb.SessionTransport]int{}}
 	m.smu.Lock()
 	total := m.gone
 	for id, e := range m.sessions {

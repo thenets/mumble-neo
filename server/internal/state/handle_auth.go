@@ -170,6 +170,7 @@ func (a *Actor) admit(j *Join) JoinResult {
 		addr:          j.Addr,
 		hello:         j.Hello,
 		screenShareV2: slices.Contains(j.Hello.GetCapabilities(), wire.CapScreenShare),
+		cameraV1:      slices.Contains(j.Hello.GetCapabilities(), wire.CapCamera),
 		listening:     map[model.ChannelID]float32{},
 		targets:       map[uint8]voice.VoiceTarget{},
 		canEnter:      map[model.ChannelID]bool{},

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { AclState } from '../../contracts/domain'
-import { Perm } from '../../contracts/domain'
+import { PERM_ALL, Perm } from '../../contracts/domain'
+import { PERMISSIONS, permName } from './permissions'
 import {
   addEntry,
   addGroup,
@@ -176,5 +177,24 @@ describe('group expressions', () => {
     expect(describeGroupExpr('!auth')).toBe('everyone except registered users')
     expect(describeGroupExpr('~in')).toContain('evaluated in the ACL’s channel')
     expect(describeGroupExpr('#vip')).toContain('vip')
+  })
+})
+
+describe('permission list', () => {
+  it('lists every grantable bit once, Camera right after Screen share', () => {
+    const bits = PERMISSIONS.map((p) => p.bit)
+    expect(new Set(bits).size).toBe(bits.length)
+    expect(bits.reduce((a, b) => a | b, 0)).toBe(PERM_ALL)
+    const i = bits.indexOf(Perm.ScreenShare)
+    expect(bits[i + 1]).toBe(Perm.Camera)
+    expect(Perm.Camera).toBe(0x2000)
+    expect(permName(Perm.Camera)).toBe('Camera')
+    expect(PERMISSIONS.find((p) => p.bit === Perm.Camera)?.rootOnly).toBeFalsy()
+  })
+
+  it('an entry can allow or deny the Camera bit', () => {
+    const e = { applyHere: true, applySubs: true, inherited: false, grant: 0, deny: 0 }
+    expect(setBit(e, Perm.Camera, 'deny')).toMatchObject({ grant: 0, deny: 0x2000 })
+    expect(bitState(setBit(e, Perm.Camera, 'allow'), Perm.Camera)).toBe('allow')
   })
 })

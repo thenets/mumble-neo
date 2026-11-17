@@ -9,6 +9,7 @@ export type SettingsSectionId =
   | 'profile'
   | 'voice'
   | 'playback'
+  | 'video'
   | 'shortcuts'
   | 'text'
   | 'appearance'
@@ -42,6 +43,10 @@ export const SECTION_ICONS: Record<SettingsSectionId, ReactElement> = {
     <path key="b" d="M2.5 11V8.5a5.5 5.5 0 0 1 11 0V11" fill="none" stroke="#3b3b3b" strokeWidth="1.3" />,
     <rect key="l" x="1.8" y="9.5" width="3.4" height="5" rx="1.2" fill="#5a9ad6" stroke="#2a5f8f" strokeWidth="1" />,
     <rect key="r" x="10.8" y="9.5" width="3.4" height="5" rx="1.2" fill="#5a9ad6" stroke="#2a5f8f" strokeWidth="1" />,
+  ]),
+  video: svg([
+    <rect key="b" x="1.5" y="4" width="9" height="8" rx="1.4" fill="#d6e8f8" stroke="#2a5f8f" strokeWidth="1.1" />,
+    <path key="l" d="M10.5 7.2l4-2.4v6.4l-4-2.4z" fill="#5a9ad6" stroke="#2a5f8f" strokeWidth="1" strokeLinejoin="round" />,
   ]),
   shortcuts: svg([
     <rect key="k" x="1" y="4" width="14" height="8.5" rx="1.2" fill="#f4f4f4" stroke="#5f5f5f" strokeWidth="1" />,

@@ -265,6 +265,15 @@ func (s *State) applyUser(d *pb.UserState) string {
 			cur.ScreenShare = ss
 		}
 	}
+	// camera likewise.
+	if cam := delta.Camera; cam != nil {
+		delta.Camera = nil
+		if cam.ShareId == 0 {
+			cur.Camera = nil
+		} else {
+			cur.Camera = cam
+		}
+	}
 	proto.Merge(cur, delta)
 	cur.Listening = listening
 	for _, ch := range d.ListeningRemove {

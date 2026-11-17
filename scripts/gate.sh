@@ -24,6 +24,12 @@
 #                frame rates, freezes and how fast layers follow: it needs
 #                the machine's CPU to itself as much as screenshare does.
 #
+# camera (camera-e2e.mjs) is not serial: it checks that frames are decoded and
+# drawn (10+ fps, a capped viewer at 3-12 fps), not how evenly, so a busy
+# machine beside it does not fail it the way it fails screenshare's pacing.
+# It does run three 720p encoders and six decoders in its grid step, so it
+# gets the one retry alone (GATE_RETRY) for a frame rate a starved CPU missed.
+#
 # Knobs (environment):
 #   JOBS          suites at once (default 6; JOBS=1 is the old sequential gate)
 #   GATE_BUILD    0 skips `make server` (the binary and web/dist must exist)
@@ -32,8 +38,8 @@
 #                 in this order (default "relay screenshare screenshare-net")
 #   GATE_RETRY    suites that, when they fail, run once more alone at the end;
 #                 a pass there shows as "retry" in the summary, a second
-#                 failure fails the gate (default "screenshare screenshare-net": their pacing
-#                 checks miss now and then on any busy machine, even alone)
+#                 failure fails the gate (default "screenshare screenshare-net camera": their pacing
+#                 and frame rate checks miss now and then on any busy machine, even alone)
 #   GATE_QUIET    1: no live output, only start/finish lines and the summary
 #   GATE_LOGS     where the per-suite logs go (default .gate/logs/<time>,
 #                 with .gate/logs/latest pointing at the last run)
@@ -48,7 +54,7 @@ JOBS="${JOBS:-6}"
 GATE_BUILD="${GATE_BUILD:-1}"
 GATE_TIMEOUT="${GATE_TIMEOUT:-900}"
 GATE_SERIAL="${GATE_SERIAL-relay screenshare screenshare-net}"
-GATE_RETRY="${GATE_RETRY-screenshare screenshare-net}"
+GATE_RETRY="${GATE_RETRY-screenshare screenshare-net camera}"
 GATE_QUIET="${GATE_QUIET:-0}"
 [[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "JOBS must be a positive number" >&2; exit 2; }
 
@@ -75,6 +81,7 @@ lab dialogs-lab DIALOGS_LAB_PORT
 lab vista-lab VISTA_LAB_PORT
 lab theme-ui THEME_UI_PORT
 lab screenshare-ui SCREENSHARE_UI_PORT
+lab camera-ui CAMERA_UI_PORT
 lab photo-viewer PHOTO_VIEWER_PORT
 lab classic-ui CLASSIC_UI_PORT
 lab avatar-ui AVATAR_UI_PORT
@@ -121,7 +128,7 @@ add integration extra 'cd server && go test -count=1 ./test/integration/...'
 # left running alone at the end. Seconds each took alone on the dev
 # box (JOBS=1); a suite not listed counts as 30.
 declare -A EST=(
-	[screenshare-net]=290 [dialogs-lab]=120 [transfers-ui]=110 [screenshare]=70 [go]=60 [update]=42 [screenshare-ui]=42
+	[screenshare-net]=290 [dialogs-lab]=120 [transfers-ui]=110 [camera]=80 [screenshare]=70 [go]=60 [update]=42 [screenshare-ui]=42
 	[settings]=28 [photo-viewer]=28 [avatar-ui]=27 [admin-settings]=26
 	[default-voice]=26 [e2ee]=24 [status]=19 [vista-lab]=18 [classic-ui]=16
 	[desktop]=45 [desktop-tauri]=60 [android]=40 [macos-unit]=60 [macos-e2e]=150 [dotnet-unit]=45 [windows-e2e]=180 [admin]=15 [join]=15 [voice]=14 [theme-ui]=14 [status-ui]=25 [reconnect]=11 [avatar]=10

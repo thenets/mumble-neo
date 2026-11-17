@@ -100,6 +100,10 @@ func TestCheckSettings(t *testing.T) {
 		{"message_burst", func(c *Config) { c.MessageBurst = 0 }},
 		{"channel_nesting_limit", func(c *Config) { c.ChannelNestingLimit = 0 }},
 		{"screen_share_enabled", func(c *Config) { c.MaxVideoFPS = 0 }},
+		{"camera_enabled", func(c *Config) { c.MaxCameraFPS = 0 }},
+		{"camera_enabled", func(c *Config) { c.MaxCameraHeight = c.MaxCameraWidth + 2 }},
+		{"camera_enabled", func(c *Config) { c.MaxCamerasPerChannel = MaxCamerasPerChannelLimit + 1 }},
+		{"camera_enabled", func(c *Config) { c.MaxCameraBandwidth = 1000 }},
 		{"max_attachment_bytes and max_avatar_bytes", func(c *Config) {
 			c.MaxAttachmentBytes = uint32(c.BlobUploadsInFlightBytes) + 1
 		}},
@@ -117,6 +121,7 @@ func TestCheckSettings(t *testing.T) {
 	}
 	c := Default()
 	c.ScreenShare, c.MaxVideoFPS = false, 0 // the video limits do not matter while sharing is off
+	c.Camera, c.MaxCameraFPS = false, 0     // nor the camera limits while cameras are off
 	if err := c.CheckSettings(); err != nil {
 		t.Fatal(err)
 	}

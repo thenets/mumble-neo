@@ -68,7 +68,10 @@ func NewSessionBackend(ctx context.Context, env BackendEnv) (Backend, error) {
 		Monitor:       env.Monitor,
 		Blobs:         session.Blobs{},
 		VoiceTap:      tap,
-		Video:         video.Options{Transcode: transcode, MaxTranscoders: maxTranscoders},
+		Video: video.Options{
+			Transcode: transcode, MaxTranscoders: maxTranscoders,
+			MaxCameraTranscoders: int(env.Config.CameraTranscodeMax),
+		},
 	})
 	if err != nil {
 		closeTap()

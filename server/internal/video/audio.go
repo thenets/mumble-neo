@@ -24,10 +24,10 @@ const maxShareAudioRelay = 1 + 5 + 2 + voice.MaxBody
 // -max-share-audio-bandwidth bucket (ErrBandwidth). Sinks drop under
 // backpressure; their errors are counted, not returned.
 func (r *Relay) RouteShareAudio(from model.SessionID, body []byte) error {
-	r.stats.audio.Add(1)
+	r.stats[KindScreen].audio.Add(1)
 	err := r.routeShareAudio(from, body)
 	if err != nil {
-		r.stats.audioDropped.Add(1)
+		r.stats[KindScreen].audioDropped.Add(1)
 	}
 	return err
 }
@@ -37,7 +37,7 @@ func (r *Relay) routeShareAudio(from model.SessionID, body []byte) error {
 	if err != nil {
 		return err
 	}
-	e := r.snap.Load().bySender[from]
+	e := r.snap.Load().bySender[senderKey{from, KindScreen}]
 	if e == nil {
 		return ErrNoShare
 	}
@@ -58,9 +58,9 @@ func (r *Relay) routeShareAudio(from model.SessionID, body []byte) error {
 			continue
 		}
 		if err := deliver(v.Sink, out); err != nil {
-			r.stats.audioSendErrors.Add(1)
+			r.stats[KindScreen].audioSendErrors.Add(1)
 		} else {
-			r.stats.audioForwarded.Add(1)
+			r.stats[KindScreen].audioForwarded.Add(1)
 		}
 	}
 	return nil

@@ -26,6 +26,8 @@ DIALOGS_LAB_PORT ?= 5291
 VISTA_LAB_PORT ?= 5293
 # Vite's port for `make screenshare-ui`.
 SCREENSHARE_UI_PORT ?= 5321
+# Vite's port for `make camera-ui`.
+CAMERA_UI_PORT ?= 5339
 # Vite's port for `make classic-ui`.
 CLASSIC_UI_PORT ?= 5325
 # Vite's port for `make photo-viewer`.
@@ -498,6 +500,10 @@ e2e-transfers: ## Real browsers: a big picture fitted under a 1 MB limit crosses
 e2e-screenshare: ## Real browsers: share, watch, share audio, volumes, refusals, late joiner, server restart
 	E2E_TARGET=screenshare-e2e.mjs ./web/integration/run.sh
 
+.PHONY: e2e-camera
+e2e-camera: ## Real browsers: camera on/off, the grid, sender quality, viewer caps, a share beside it, other channels and ?camera=0 clients, channel moves (E2E_SHOTS=dir)
+	E2E_TARGET=camera-e2e.mjs ./web/integration/run.sh
+
 .PHONY: netimpair
 netimpair: ## Build server/bin/netimpair: the test proxy (latency, jitter, loss, a real bottleneck per direction; changeable at runtime on stdin) in front of a server
 	cd server && CGO_ENABLED=0 $(GO) build -trimpath -o bin/netimpair ./cmd/netimpair
@@ -538,7 +544,7 @@ test-unsupported: ## Browsers without WebTransport and WebSocket / an Opus encod
 
 E2E_ALL := ../e2e.mjs voice-e2e.mjs default-voice-e2e.mjs reconnect-e2e.mjs admin-e2e.mjs admin-settings-e2e.mjs server-status-e2e.mjs cert-e2e.mjs \
 	../join-test.mjs ../settings-test.mjs ../status-test.mjs ../unsupported-test.mjs \
-	avatar-e2e.mjs screenshare-e2e.mjs relay-e2e.mjs update-e2e.mjs e2ee-e2e.mjs
+	avatar-e2e.mjs screenshare-e2e.mjs camera-e2e.mjs relay-e2e.mjs update-e2e.mjs e2ee-e2e.mjs
 
 # Browser suites e2e-all runs at once (each has its own server, port and data
 # dir; relay still runs with no other beside it). E2E_JOBS=1: one by one.
@@ -611,6 +617,13 @@ screenshare-ui: web/node_modules ## Screen sharing UI check against the fake eng
 		trap 'kill $$vite 2>/dev/null' EXIT; \
 		for i in $$(seq 100); do curl -sf -o /dev/null http://127.0.0.1:$(SCREENSHARE_UI_PORT)/ && break; sleep 0.2; done; \
 		LAB_URL=http://127.0.0.1:$(SCREENSHARE_UI_PORT)/ SHOTS="$${SHOTS:-$$(mktemp -d)}" node screenshare-ui-test.mjs; }
+
+.PHONY: camera-ui
+camera-ui: web/node_modules ## Camera UI check against the fake engine: the button and menu, the grid, badges, Settings > Video, tiers
+	@cd web && { ./node_modules/.bin/vite --host 0.0.0.0 --port $(CAMERA_UI_PORT) --strictPort >/dev/null 2>&1 & vite=$$!; \
+		trap 'kill $$vite 2>/dev/null' EXIT; \
+		for i in $$(seq 100); do curl -sf -o /dev/null http://127.0.0.1:$(CAMERA_UI_PORT)/ && break; sleep 0.2; done; \
+		LAB_URL=http://127.0.0.1:$(CAMERA_UI_PORT)/ SHOTS="$${SHOTS:-$$(mktemp -d)}" node camera-ui-test.mjs; }
 
 .PHONY: avatar-ui
 avatar-ui: web/node_modules ## Avatar upload check against the fake engine: any image in, crop, fit under the live limit, refusals

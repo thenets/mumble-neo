@@ -2,6 +2,9 @@
 //
 //   0x04 header: [0x04][share_id u32][layer u8][gop u32]                       (c->s)
 //   0x14 header: [0x14][uvarint sender session][share_id u32][layer u8][gop u32] (s->c)
+//
+// Camera video (section 12) is byte for byte the same on 0x05 / 0x15: the
+// header functions take the kind byte (default the screen share's).
 //   frame:       [uvarint n][flags u8][ts_us u32][vp9 n bytes]
 //
 // Integers big endian; n counts only the VP9 bytes (1..max_frame_bytes).
@@ -74,23 +77,23 @@ function u8(name: string, v: number): number {
   return v
 }
 
-/** The 0x04 stream header, kind byte included (10 bytes). */
-export function encodeVideoUpHeader(h: VideoUpHeader): Uint8Array<ArrayBuffer> {
+/** The 0x04 (or, kind 0x05, camera) stream header, kind byte included (10 bytes). */
+export function encodeVideoUpHeader(h: VideoUpHeader, kind: number = STREAM_VIDEO_C2S): Uint8Array<ArrayBuffer> {
   const out = new Uint8Array(10)
   const dv = new DataView(out.buffer)
-  out[0] = STREAM_VIDEO_C2S
+  out[0] = kind
   dv.setUint32(1, u32('share id', h.shareId), false)
   out[5] = u8('layer', h.layer)
   dv.setUint32(6, u32('gop', h.gop), false)
   return out
 }
 
-/** The 0x14 stream header, kind byte included (server side; fakes and the lab). */
-export function encodeVideoDownHeader(h: VideoDownHeader): Uint8Array<ArrayBuffer> {
+/** The 0x14 (or, kind 0x15, camera) stream header, kind byte included (server side; fakes and the lab). */
+export function encodeVideoDownHeader(h: VideoDownHeader, kind: number = STREAM_VIDEO_S2C): Uint8Array<ArrayBuffer> {
   const sLen = uvarintSize(h.sender)
   const out = new Uint8Array(1 + sLen + 9)
   const dv = new DataView(out.buffer)
-  out[0] = STREAM_VIDEO_S2C
+  out[0] = kind
   const off = writeUvarint(out, 1, u32('sender', h.sender))
   dv.setUint32(off, u32('share id', h.shareId), false)
   out[off + 4] = u8('layer', h.layer)
