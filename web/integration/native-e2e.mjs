@@ -1,11 +1,12 @@
 /**
  * The shared driver of the native apps' end-to-end suites
- * (macos/test/e2e-voice.mjs, windows/test/e2e-voice.mjs): a native app in its
+ * (macos/test/e2e-voice.mjs, windows/test/e2e-voice.mjs, linux/test/e2e-voice.mjs): a native app in its
  * test mode against the server web/integration/run.sh starts and headless
  * Chromium web clients (harness.mjs, tap.mjs, e2ee-checks.mjs).
  *
  * The app is driven through its test mode (macos/Sources/NeoApp/TestMode.swift,
- * dotnet/src/Neo.Shell/TestModeCore.cs and windows/src/Neo.App/TestMode.cs): it joins by itself (NEO_TEST_JOIN),
+ * dotnet/src/Neo.Shell/TestModeCore.cs, windows/src/Neo.App/TestMode.cs and
+ * linux/src/Neo.Linux.App/TestMode.cs): it joins by itself (NEO_TEST_JOIN),
  * trusts the dev server's self-signed certificate (NEO_TEST_TOFU=accept),
  * plays a 1100 Hz tone as its voice (NEO_TEST_TONE_HZ), records what it
  * hears (NEO_TEST_RECORD, a float WAV), reports "neotest <word> k=v …" lines
@@ -22,6 +23,13 @@
  *     that TCP connection; the recording's tail over it too ("record-tail");
  *     screenshots with the app's "shot <path>" (PrintWindow), fetched by scp;
  *     the exit code and stderr from run-interactive's output folder.
+ *   - `LinuxVm` (Linux, the app in the Tart VM mumble-neo-linux, the suite on
+ *     the host): RemoteTcp's connection, started in the VM's GNOME session
+ *     through linux/vm/run-session.sh; screenshots with the app's "shot"
+ *     (GTK draws its own window), fetched by scp; the exit code and output
+ *     from files in ~/neo/<lane>/run.
+ *
+ * What a platform's app can do beyond the Mac's words is PLATFORM_CAPS.
  *
  * The steps (numbered as in the Windows plan; the Mac runs them all, in its
  * historical order):
@@ -36,7 +44,7 @@
  *   identity: register, link codes, the admin token (lane 3.4)
  *
  * Each step is `async (ctx) => …` with `ctx = { h, args, ctl, launch, shot,
- * prefix, name, root, state }`: `state` carries what a later step needs (the
+ * prefix, name, caps, root, state }` (caps: PLATFORM_CAPS): `state` carries what a later step needs (the
  * QUIC app, bob), so a platform can run a subset and a step brings up what
  * is missing.
  */
@@ -371,6 +379,182 @@ export class RemoteTcp {
   async putFile(local) {
     return this.vm.put(local, `${this.vm.runDir}\\${basename(local)}`)
   }
+
+  /** Where a screenshot the app writes itself goes in the VM (fetch it with this.vm.fetch). */
+  remotePath(file) {
+    return `${this.vm.runDir}\\shots\\${file}`
+  }
+}
+
+/**
+ * The Linux VM's ssh helpers (linux/vm/lib.sh, ssh.sh, run-session.sh), for
+ * the LinuxVm transport. The lane's folder is ~/neo/<lane>, the app the
+ * Debug build `make linux-e2e` makes there, the run folder ~/neo/<lane>/run.
+ */
+export class LinuxVmHost {
+  constructor({ lane = process.env.LINUX_LANE || 'e2e', app } = {}) {
+    this.lane = lane
+    this.dir = join(ROOT, 'linux/vm')
+    const lib = `. "${join(this.dir, 'lib.sh')}"`
+    this.ip = execFileSync('bash', ['-c', `${lib}; linuxvm_ip`]).toString().trim()
+    this.user = execFileSync('bash', ['-c', `${lib}; echo "$NEO_LINUXVM_USER"`]).toString().trim()
+    this.key = execFileSync('bash', ['-c', `${lib}; echo "$NEO_LINUXVM_KEY"`]).toString().trim()
+    this.ssh = ['-i', this.key, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=no',
+      '-o', 'UserKnownHostsFile=/dev/null', '-o', 'LogLevel=ERROR', '-o', 'ConnectTimeout=10']
+    this.home = `/home/${this.user}`
+    this.base = `${this.home}/neo/${lane}`
+    this.app = app || process.env.LINUX_APP || `${this.base}/linux/src/Neo.Linux.App/bin/Debug/net9.0/MumbleNeo`
+    this.runDir = `${this.base}/run`
+    this.launcher = `${this.runDir}/launch.sh`
+  }
+
+  /** bash in the VM (linux/vm/ssh.sh): stdout, or throws with stderr. */
+  sh(script, { timeout = 60000 } = {}) {
+    return new Promise((resolve, reject) => {
+      execFile(join(this.dir, 'ssh.sh'), [script], { timeout, maxBuffer: 16 << 20 }, (err, stdout, stderr) => {
+        if (err) reject(new Error(`${err.message.split('\n')[0]}: ${stderr.toString().trim().slice(-400)}`))
+        else resolve(stdout.toString())
+      })
+    })
+  }
+
+  /** run-session.sh -d: the command runs in neo's GNOME session, as a transient user unit; output to `log`. */
+  runSession(unit, argv, { env = {}, log, cwd } = {}) {
+    const opts = ['-d', '-u', unit, '-l', log, ...(cwd ? ['-C', cwd] : [])]
+    for (const [k, v] of Object.entries(env)) opts.push('-e', `${k}=${v}`)
+    return new Promise((resolve, reject) => {
+      execFile(join(this.dir, 'run-session.sh'), [...opts, '--', ...argv], { timeout: 90000 },
+        (err, stdout, stderr) => (err ? reject(new Error(`run-session: ${stderr.toString().trim() || err.message}`)) : resolve(stdout.toString().trim())))
+    })
+  }
+
+  /** Stop a unit run-session started (and forget it). */
+  stopUnit(unit) {
+    return new Promise((resolve) => execFile(join(this.dir, 'run-session.sh'), ['--stop', unit], { timeout: 30000 }, () => resolve()))
+  }
+
+  /** scp a file out of the VM into `local` (null when it failed). */
+  fetch(remote, local) {
+    return new Promise((resolve) => {
+      execFile('scp', ['-q', ...this.ssh, `${this.user}@${this.ip}:${remote}`, local], { timeout: 60000 },
+        (err) => resolve(err ? null : local))
+    })
+  }
+
+  /** scp a file into the VM. */
+  put(local, remote) {
+    return new Promise((resolve, reject) => {
+      execFile('scp', ['-q', ...this.ssh, local, `${this.user}@${this.ip}:${remote}`], { timeout: 60000 },
+        (err, _o, stderr) => (err ? reject(new Error(`scp: ${stderr}`)) : resolve(remote)))
+    })
+  }
+
+  /** Stop the lane's app instances (their units, and any stray process of the lane's executable). */
+  async stopAll() {
+    const q = (s) => `'${s.replace(/'/g, "'\\''")}'`
+    await this.sh(`for u in $(systemctl --user list-units --all --plain --no-legend 'neo-e2e-${this.lane}-*' | awk '{print $1}'); do ` +
+      'systemctl --user stop "$u"; systemctl --user reset-failed "$u"; done 2>/dev/null; ' +
+      `pkill -f ${q(`^${this.app}`)} 2>/dev/null; sleep 0.5; true`)
+  }
+
+  /**
+   * Stop the lane's app instances (left over from a run that died), empty
+   * its run folder, and open the control ports in the VM's firewall
+   * (firewalld's public zone drops unknown inbound TCP; runtime only).
+   */
+  async reset() {
+    await this.stopAll()
+    const q = (s) => `'${s.replace(/'/g, "'\\''")}'`
+    await this.sh(`mkdir -p ${q(this.runDir)} && find ${q(this.runDir)} -mindepth 1 -delete; mkdir -p ${q(`${this.runDir}/shots`)}; ` +
+      `printf '%s\\n' '#!/bin/bash' 'f="$1"; shift; rm -f "$f"; "$@"; s=$?; echo "$s" > "$f"; exit "$s"' > ${q(this.launcher)}; ` +
+      `if command -v firewall-cmd >/dev/null && ! sudo -n firewall-cmd --query-port=${LinuxVm.PORTS[0]}-${LinuxVm.PORTS[1]}/tcp >/dev/null 2>&1; then ` +
+      `sudo -n firewall-cmd --add-port=${LinuxVm.PORTS[0]}-${LinuxVm.PORTS[1]}/tcp >/dev/null; fi; true`)
+  }
+}
+
+/**
+ * The app in the Linux VM, driven over TCP from the host: RemoteTcp's
+ * connection, record-tail and shots, launched in the VM's GNOME session
+ * through linux/vm/run-session.sh (a transient systemd user unit, so it has
+ * the session's Wayland display and D-Bus) with NEO_TEST_CONTROL=tcp:0.0.0.0:<port>.
+ * Each instance gets its own control port (47700..47799) and its own files
+ * under ~/neo/<lane>/run: <label>.wav, <label>.log (its stdout and stderr),
+ * <label>.exit (its exit code).
+ */
+export class LinuxVm extends RemoteTcp {
+  static PORTS = [47700, 47799]
+
+  /** @param {LinuxVmHost} vm */
+  constructor(vm) {
+    super(vm)
+    this.port = LinuxVm.PORTS[0] + (RemoteTcp.next++ % (LinuxVm.PORTS[1] - LinuxVm.PORTS[0] + 1))
+  }
+
+  recordPath(label) {
+    this.label = `${label}-${RUN}`
+    this.unit = `neo-e2e-${this.vm.lane}-${this.label}`.replace(/[^A-Za-z0-9._@-]/g, '-')
+    this.logFile = `${this.vm.runDir}/${this.label}.log`
+    this.exitFile = `${this.vm.runDir}/${this.label}.exit`
+    return `${this.vm.runDir}/${this.label}.wav`
+  }
+
+  start(env, { onLine, onExit, onStderr }) {
+    this.onExit = onExit
+    this.onStderr = onStderr
+    const vars = { ...env, NEO_TEST_CONTROL: `tcp:0.0.0.0:${this.port}` }
+    // The exit code into <label>.exit once the app ends (the unit itself is
+    // collected), through reset()'s launch.sh: systemd would expand a "$" in
+    // the command line itself.
+    const argv = ['/bin/bash', this.vm.launcher, this.exitFile, this.vm.app]
+    this.started = this.vm.runSession(this.unit, argv, { env: vars, log: this.logFile, cwd: this.vm.runDir })
+      .then(() => this.connect(onLine))
+      .catch((e) => {
+        onStderr([`launch failed: ${e.message}`])
+        this.done({ code: null, signal: `not started (${e.message})` })
+      })
+  }
+
+  /** The connection closed: the app quit (or died). Its exit code and the log's last lines (not the neotest ones). */
+  async closed() {
+    if (this.closing) return
+    this.closing = true
+    let exit = { code: null, signal: 'connection closed (no exit code)' }
+    for (let i = 0; i < 30; i++) {
+      const out = await this.vm.sh(`f='${this.exitFile}'; if [ -s "$f" ]; then echo "exit=$(head -1 "$f")"; else echo running; fi; ` +
+        `[ -f '${this.logFile}' ] && grep -v '^neotest ' '${this.logFile}' | tail -40; true`).catch(() => '')
+      const m = out.match(/^exit=(-?\d+)/m)
+      if (m) {
+        this.onStderr(out.split('\n').slice(1).filter(Boolean))
+        exit = { code: Number(m[1]), signal: null }
+        break
+      }
+      await sleep(500)
+    }
+    this.done(exit)
+  }
+
+  kill() {
+    this.vm.stopUnit(this.unit)
+    this.socket?.destroy()
+  }
+
+  /** "shot <path>" in the VM (the window drawn by GTK itself), then scp to `out`. */
+  async screenshot(app, out) {
+    const remote = this.remotePath(`${this.label}-${basename(out)}`)
+    const mark = app.lines.length
+    app.send(`shot ${remote}`)
+    const ok = await app.waitFor('shot', (e) => e.path === remote, 20000, mark)
+    if (!ok) return null
+    return this.vm.fetch(remote, out)
+  }
+
+  async putFile(local) {
+    return this.vm.put(local, `${this.vm.runDir}/${basename(local)}`)
+  }
+
+  remotePath(file) {
+    return `${this.vm.runDir}/shots/${file}`
+  }
 }
 
 /**
@@ -663,6 +847,31 @@ async function quietFor(app, freqs, ms) {
 // ── the run ─────────────────────────────────────────────────────────────────
 
 /**
+ * What each platform's app can do beyond the Mac's words (its test mode's
+ * platform part), so a step takes the extra checks where they exist:
+ *
+ *   drawnMenus     "menu", "menushot" and "press": the context menus and a
+ *                  dialog's buttons as drawn (identity step)
+ *   liveInfo       "serverinfo", "userinfo", the classic warning dialog and an
+ *                  app that joins with a link code (identity step)
+ *   whisperShots   "whisper-menu" and "shot-screen", "targets-editor" (step 3)
+ *   volumeShot     "volume-popover" (step 3b)
+ *   desktopChat    step 2b: real notifications from a second instance, the
+ *                  badge, a desktop screenshot, a click on the notification
+ *   keyPaths       step 7's real key paths: the in-window key through the key
+ *                  router, a real key event through the global hook (also
+ *                  needs the app to report "hotkeys")
+ *
+ * runNativeSuite's `caps` overrides these per run.
+ */
+export const PLATFORM_CAPS = {
+  macos: {},
+  windows: { drawnMenus: true, liveInfo: true, whisperShots: true, volumeShot: true, desktopChat: true, keyPaths: true },
+  // Global keys (the GlobalShortcuts portal) are Phase 3's voice lane: no keyPaths yet.
+  linux: { drawnMenus: true, liveInfo: true, whisperShots: true, volumeShot: true, desktopChat: true, keyPaths: false },
+}
+
+/**
  * Set up and run a platform's suite: the server's second channel (Side),
  * then `steps` in order with a shared ctx, then every app's clean quit and a
  * crash check, then the harness's verdict.
@@ -671,14 +880,15 @@ async function quietFor(app, freqs, ms) {
  * @param {import('./harness.mjs').Harness} o.h
  * @param {object} o.args          parseArgs() plus voices
  * @param {Function} o.transport   () => a new LocalProcess / RemoteTcp per app
- * @param {string} o.prefix        'macos' | 'windows' (screenshot folders .gate/logs/<prefix>-e2e, -lane3-N)
+ * @param {string} o.prefix        'macos' | 'windows' | 'linux' (screenshot folders .gate/logs/<prefix>-e2e, -lane3-N)
  * @param {string} o.name          user-name prefix of the apps ('mac' | 'win')
  * @param {string} o.title         the opening line
  * @param {Array<Function>} o.steps
  * @param {string} o.pass          the harness's pass line
  * @param {Function} [o.after]     cleanup once every app has quit (before the verdict exits)
+ * @param {object} [o.caps]        PLATFORM_CAPS overrides for this run
  */
-export async function runNativeSuite({ h, args, ctl, transport, prefix, name, title, steps, pass, after }) {
+export async function runNativeSuite({ h, args, ctl, transport, prefix, name, title, steps, pass, after, caps = {} }) {
   const shots = join(ROOT, `.gate/logs/${prefix}-e2e`)
   const address = new URL(h.url).host
   const apps = []
@@ -688,6 +898,7 @@ export async function runNativeSuite({ h, args, ctl, transport, prefix, name, ti
     ctl,
     prefix,
     name,
+    caps: { ...(PLATFORM_CAPS[prefix] ?? {}), ...caps },
     root: ROOT,
     shots,
     state: {},
@@ -875,11 +1086,13 @@ export async function stepChat(ctx) {
 export async function stepChatDesktop(ctx) {
   const { h } = ctx
   const alice = ctx.state.alice
-  const vm = ctx.state.app?.via?.vm
+  const via = ctx.state.app?.via
+  const vm = via?.vm
   const dir = ctx.laneShots(1)
   console.log('\n  2b. Chat on the desktop: toasts, the taskbar badge, a click on a toast')
-  if (!vm || !alice) {
-    h.check('the desktop chat step runs after step 1 on Windows', false, !vm ? 'not the Windows transport' : 'no web client from step 1')
+  if (!ctx.caps.desktopChat || !vm || !alice) {
+    h.check('the desktop chat step runs after step 1 on a VM platform', false,
+      !ctx.caps.desktopChat || !vm ? `not a platform with desktop chat (${ctx.prefix})` : 'no web client from step 1')
     return
   }
   const app = ctx.launch({ name: `${ctx.name}t${RUN}`, label: 'toast', env: { NEO_TEST_LIMITED: '1', NEO_TEST_NOTIFY: 'post', NEO_FRAME: '60,60,900,600' } })
@@ -910,7 +1123,7 @@ export async function stepChatDesktop(ctx) {
 
   // The toast slides in: let it settle, then the whole screen.
   await sleep(1500)
-  const remote = `${vm.runDir}\\shots\\desktop-toast-${RUN}.png`
+  const remote = via.remotePath(`desktop-toast-${RUN}.png`)
   app.send(`desktop-shot ${remote}`)
   const shot = await app.waitFor('desktop-shot', (e) => e.path === remote, 20000, mark)
   mkdirSync(dir, { recursive: true })
@@ -988,7 +1201,7 @@ export async function stepWhisper(ctx) {
   const whisper = await h.hearPeer(bob, appVoice(app), args.settle)
   if (!h.check(`${bob.name} hears the app's whisper from Side`, whisper.heard, `ratio ${whisper.ratio.toFixed(1)}`)) await explain(bob, app)
   await app.screenshot('whisper')
-  if (ctx.prefix === 'windows') await windowsWhisperShots(ctx, app)
+  if (ctx.caps.whisperShots) await windowsWhisperShots(ctx, app)
   app.send('whisper off')
 
   // lane 3.3: shout, listening, local volume. The app is in Side, bob in Root.
@@ -1030,7 +1243,7 @@ export async function stepWhisper(ctx) {
   h.check(`the app sets ${bob.name}'s local volume to 0`, vol?.volume === '0.00', vol?.line ?? 'no answer')
   const silenced = await quietFor(app, BOB, 10000)
   h.check(`local volume 0 silences ${bob.name} in the app's recording`, silenced.silent, fmt(silenced, BOB))
-  if (ctx.prefix === 'windows') await windowsVolumeShot(ctx, app, bob)
+  if (ctx.caps.volumeShot) await windowsVolumeShot(ctx, app, bob)
   app.send(`volume ${bob.name} 1`)
   const back = await app.hears(BOB, args.settle)
   h.check(`back at 100% the app hears ${bob.name} again`, back.heard, fmt(back, BOB))
@@ -1041,7 +1254,7 @@ export async function stepWhisper(ctx) {
 }
 
 /**
- * Windows only (TestMode.Whisper.cs): with target 1 latched, the title
+ * caps.whisperShots (Windows, Linux: TestMode.Whisper.cs): with target 1 latched, the title
  * bar's Whisper menu open and the voice targets editor, as screenshots
  * (nothing drives a WinUI window from outside; the Mac's are VoiceDemo's).
  */
@@ -1058,7 +1271,7 @@ async function windowsWhisperShots(ctx, app) {
   await sleep(600)
   // The menu is a popup window of its own, so not in the window's PrintWindow
   // ("shot"): "shot-screen" copies the screen over the window instead.
-  const remote = `${app.via.vm.runDir}\\shots\\${app.via.label}-lane3-3-whisper-menu.png`
+  const remote = app.via.remotePath(`${app.via.label}-lane3-3-whisper-menu.png`)
   mark = app.lines.length
   app.send(`shot-screen ${remote}`)
   const shot = await app.waitFor('shot', (e) => e.path === remote, 20000, mark)
@@ -1077,7 +1290,7 @@ async function windowsWhisperShots(ctx, app) {
   await sleep(400)
 }
 
-/** Windows only: the local volume popover on bob's row (at 0%), as a screenshot. */
+/** caps.volumeShot (Windows, Linux): the local volume popover on bob's row (at 0%), as a screenshot. */
 async function windowsVolumeShot(ctx, app, bob) {
   const mark = app.lines.length
   app.send(`volume-popover ${bob.name}`)
@@ -1185,7 +1398,7 @@ export async function stepRelay(ctx) {
 // ── identity (lane 3.4) ─────────────────────────────────────────────────────
 
 /**
- * Windows: open a row's context menu ("menu user|channel <name>"), screenshot
+ * caps.drawnMenus (Windows, Linux): open a row's context menu ("menu user|channel <name>"), screenshot
  * it, close it: { label: enabled } as drawn (labels with _ for spaces), or null.
  */
 async function menuOf(h, app, kind, target, shot) {
@@ -1194,9 +1407,9 @@ async function menuOf(h, app, kind, target, shot) {
   if (!m) return null
   await sleep(400)
   // "menushot": the main window with the menu's popup window laid over (a
-  // plain "shot" leaves it out). Windows only, like this helper.
+  // plain "shot" leaves it out). caps.drawnMenus, like this helper.
   const vm = app.via.vm
-  const remote = `${vm.runDir}\\shots\\${app.via.label}-${shot}.png`
+  const remote = app.via.remotePath(`${app.via.label}-${shot}.png`)
   const mark = app.lines.length
   app.send(`menushot ${remote}`)
   const s = await app.waitFor('shot', (e) => e.path === remote, 20000, mark)
@@ -1248,11 +1461,11 @@ export async function stepIdentity(ctx) {
   const keys = await idApp.next('keys', () => true, 10000)
   h.check("the account's key list holds the app's key", keys?.count === '1' && keys?.this === '1', keys?.line ?? 'no answer')
 
-  // Windows: what the Mac's suite does not drive (its menus are AppKit's, and
+  // Windows and Linux (caps): what the Mac's suite does not drive (its menus are AppKit's, and
   // it has no "press"): the permission filter as drawn, for a registered
   // user who is not an admin, and the identity dialog's own link code.
-  const win = ctx.prefix === 'windows'
-  if (win) {
+  const { drawnMenus, liveInfo } = ctx.caps
+  if (drawnMenus) {
     const um = await menuOf(h, idApp, 'user', watcher.name, 'lane34-menu-user-normal')
     h.check(`a normal user's menu on ${watcher.name}: Kick, Ban, Mute and Register disabled; direct message and Information enabled`,
       um?.['Kick…'] === false && um?.['Ban…'] === false && um?.['Mute'] === false && um?.['Register'] === false &&
@@ -1308,7 +1521,7 @@ export async function stepIdentity(ctx) {
       adm?.register === '1' && adm?.ban === '1' && adm?.userlist === 'ok', adm?.line ?? 'no answer')
     h.check(`${watcher.name} sees the admin app registered`, await registeredSeen(watcher, adminApp.name))
 
-    if (win) {
+    if (drawnMenus) {
       // The admin's menus, against the normal user's above.
       const um = await menuOf(h, adminApp, 'user', watcher.name, 'lane34-menu-user-admin')
       h.check(`the admin's menu on ${watcher.name}: Kick, Ban, Mute enabled`,
@@ -1316,7 +1529,8 @@ export async function stepIdentity(ctx) {
       const rm = await menuOf(h, adminApp, 'channel', 'Root', 'lane34-menu-root-admin')
       h.check("the admin's Root menu: Registered users and Ban list, Edit channel enabled",
         rm?.['Registered_users…'] === true && rm?.['Ban_list…'] === true && rm?.['Edit_channel…'] === true, JSON.stringify(rm))
-
+    }
+    if (liveInfo) {
       // What the info dialogs show, from the live engine.
       adminApp.send('serverinfo')
       const si = await adminApp.next('serverinfo', () => true, 5000)
@@ -1338,7 +1552,7 @@ export async function stepIdentity(ctx) {
       ['serverInfo', 'lane34-server-info', 1000],
       ['encryption', 'lane34-encryption', 1000],
       [`userInfo ${watcher.name}`, 'lane34-user-info', 7000],
-      ...(win ? [['classicWarning', 'lane34-classic-warning', 1000]] : []),
+      ...(liveInfo ? [['classicWarning', 'lane34-classic-warning', 1000]] : []),
     ]) {
       adminApp.send(`dialog ${cmd}`)
       const d = await adminApp.next('dialog', (e) => e.kind !== 'off', 10000)
@@ -1350,7 +1564,7 @@ export async function stepIdentity(ctx) {
       await sleep(500)
     }
 
-    if (win) {
+    if (liveInfo) {
       // Import: a second app redeems the admin's link code on joining
       // (NEO_TEST_LINK_CODE, the join form's "Admin token or account link
       // code") and signs in as that account, replacing the admin's session.
@@ -1582,7 +1796,7 @@ export async function stepVoiceControls(ctx) {
   // An app that reports its global keys ("neotest hotkeys", Windows) also
   // takes the real key paths: the in-window key through its key router, and
   // a real key event (SendInput) through its global keyboard hook.
-  if (vc.lines.some((e) => e.word === 'hotkeys')) await keyPaths(ctx, vc, dave, src, silentAtDave)
+  if (ctx.caps.keyPaths && vc.lines.some((e) => e.word === 'hotkeys')) await keyPaths(ctx, vc, dave, src, silentAtDave)
 
   vc.send('mode vad')
   await vc.next('mode', (e) => e.mode === 'vad', 5000)
