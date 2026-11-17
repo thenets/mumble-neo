@@ -337,13 +337,13 @@ DOTNET ?= $(shell dotnet/scripts/toolchain.sh --dotnet 2>/dev/null || echo dotne
 dotnet-native: ## Native clients: libneo and opus for win-arm64, win-x64, linux-arm64, linux-x64 and the host, in dotnet/native/<rid>/
 	dotnet/scripts/native.sh
 
-dotnet-test: ## Native clients: the host's libraries, then dotnet test of the portable projects (dotnet/Neo.sln) and node --test windows/test/*.test.mjs
+dotnet-test: ## Native clients: the host's libraries, then dotnet test of the portable projects (dotnet/Neo.sln) and node --test windows/test/*.test.mjs linux/test/*.test.mjs
 	dotnet/scripts/native.sh host
 	@# The server Neo.Native.Tests' real-server tests start (no web client embedded).
 	cd server && CGO_ENABLED=0 $(GO) build -trimpath -o ../dotnet/native/mumble-neo-server ./cmd/mumble-neo
 	DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 "$(DOTNET)" test dotnet/Neo.sln
-	@# The Windows VM suite's driver, host-side (no VM): its wait windows.
-	node --test windows/test/*.test.mjs
+	@# The VM suites' driver, host-side (no VM): its wait windows, the platform flags.
+	node --test windows/test/*.test.mjs linux/test/*.test.mjs
 
 windows-native: dotnet-native ## Alias of dotnet-native
 
@@ -433,6 +433,32 @@ linux-test: ## Native Linux app: in the VM, dotnet test linux/MumbleNeo.Linux.sl
 linux-test-locked: # (linux-test, under the VM lock)
 	linux/vm/sync.sh "$(CURDIR)" "$(LINUX_LANE)" $(LINUX_SYNC_FLAGS)
 	linux/vm/ssh.sh 'cd ~/neo/$(LINUX_LANE) && linux/native/build.sh && cd linux && NEO_REQUIRE_PULSE=1 $(LINUX_DOTNET) dotnet test MumbleNeo.Linux.sln -v:q --blame-hang-timeout 10m --logger "console;verbosity=detailed"'
+
+# The VM suite (linux/test/e2e-voice.mjs, steps in web/integration/native-e2e.mjs):
+# the server and headless Chromium on this host, bound where the VM reaches
+# them (LINUX_E2E_HOST, the Tart NAT's gateway), the app in the VM's GNOME
+# session in its test mode (linux/vm/run-session.sh), driven over TCP. It
+# builds the app (Debug) in ~/neo/$(LINUX_E2E_LANE) and holds linux/vm/lock.sh
+# for the whole run (LINUX_LOCKED=1 when the caller holds it already).
+# LINUX_SYNC_FLAGS=--dirty sends uncommitted changes too; LINUX_E2E_STEPS
+# picks steps. Screenshots in .gate/logs/linux-e2e/.
+LINUX_E2E_LANE ?= e2e
+LINUX_E2E_HOST ?= 192.168.64.1
+.PHONY: linux-e2e linux-e2e-locked
+linux-e2e: ## Native Linux app: the end-to-end suite, app in the Linux VM (SKIPPED unless LINUX_GATE=1; builds the app there, and the server if missing)
+	@if [ "$${LINUX_GATE:-}" != 1 ]; then \
+		echo "linux-e2e: SKIPPED: runs only with LINUX_GATE=1 (and the mumble-neo-linux VM up)"; \
+	else \
+		dotnet/scripts/native.sh $(LINUX_RID) && \
+		$(LINUX_LOCK) $(MAKE) --no-print-directory linux-e2e-locked; \
+	fi
+
+linux-e2e-locked: # (linux-e2e, under the VM lock)
+	@[ -x server/bin/mumble-neo ] || $(MAKE) --no-print-directory server
+	linux/vm/sync.sh "$(CURDIR)" "$(LINUX_E2E_LANE)" $(LINUX_SYNC_FLAGS)
+	linux/vm/ssh.sh 'cd ~/neo/$(LINUX_E2E_LANE) && linux/native/build.sh && cd linux && $(LINUX_DOTNET) dotnet build src/Neo.Linux.App/Neo.Linux.App.csproj -c Debug -nodeReuse:false -clp:ErrorsOnly -v:q'
+	LINUX_LANE=$(LINUX_E2E_LANE) E2E_HOST=$(LINUX_E2E_HOST) E2E_TARGET=../../linux/test/e2e-voice.mjs E2E_TIMEOUT=$${E2E_TIMEOUT:-45000} E2E_SETTLE=$${E2E_SETTLE:-20000} \
+		$(if $(LINUX_E2E_PORT),E2E_PORT=$(LINUX_E2E_PORT)) ./web/integration/run.sh
 
 # --- Android app (android/, docs/android.md) ----------------------------------------
 #
