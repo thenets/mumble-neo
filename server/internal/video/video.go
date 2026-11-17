@@ -92,9 +92,10 @@ type Limits struct {
 	MaxBitrate, MaxFrameBytes uint32
 }
 
-// limits are the video limits of kind k.
+// limits are the video limits of kind k (a camera without limits of its
+// own takes the screen share's).
 func (in *Input) limits(k Kind) Limits {
-	if k == KindCamera {
+	if k == KindCamera && in.Camera.MaxBitrate > 0 && in.Camera.MaxFrameBytes > 0 {
 		return in.Camera
 	}
 	return Limits{MaxBitrate: in.MaxBitrate, MaxFrameBytes: in.MaxFrameBytes}
