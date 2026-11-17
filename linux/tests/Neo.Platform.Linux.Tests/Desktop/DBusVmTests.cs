@@ -11,6 +11,7 @@ using Tmds.DBus.Protocol;
 
 namespace Neo.Platform.Linux.Tests.Desktop;
 
+[Collection("desktop session")]
 public class BadgeVmTests
 {
     [SessionBusFact]
@@ -66,6 +67,7 @@ public class BadgeVmTests
     }
 }
 
+[Collection("desktop session")]
 public class TrayVmTests
 {
     private static Task<VariantValue> Get(DBusConnection c, string dest, string path, string iface, string name) =>
@@ -218,6 +220,7 @@ public class TrayVmTests
     }
 }
 
+[Collection("desktop session")]
 public class PortalVmTests
 {
     private const string TestAppId = "org.thenets.NeoPlatformTest";
@@ -293,21 +296,38 @@ public class PortalVmTests
     [DesktopFact]
     public async Task APreApprovedShortcutIsBoundAndItsKeyIsPressThenRelease()
     {
-        PreApprove(TestAppId, "ptt", "F11", "Push to talk");
+        PreApprove(TestAppId, "ptt", "F9", "Push to talk");
         using var portal = await GlobalShortcutsPortal.StartAsync(TestAppId, timeout: TimeSpan.FromSeconds(20));
         Assert.Equal(TestAppId, portal.RegisteredAppId);
-        var reg = new Neo.Core.GlobalKeyPlan.Registration(1, Neo.Core.KeyCodes.VkF1 + 10, Neo.Core.KeyModifiers.None,
-            new Neo.Core.GlobalKeyPlan.HotKeyAction.PushToTalk(), "F11", "ptt");
+        var reg = new Neo.Core.GlobalKeyPlan.Registration(1, Neo.Core.KeyCodes.VkF1 + 8, Neo.Core.KeyModifiers.None,
+            new Neo.Core.GlobalKeyPlan.HotKeyAction.PushToTalk(), "F9", "ptt");
         var bound = await portal.BindAsync([reg]);
         var b = Assert.Single(bound);
         Assert.Equal("ptt", b.Id);
-        Assert.Contains("F11", b.TriggerDescription);
+        Assert.Contains("F9", b.TriggerDescription);
 
         var down = new TaskCompletionSource<Neo.Core.GlobalKeyPlan.Registration>(TaskCreationOptions.RunContinuationsAsynchronously);
         var up = new TaskCompletionSource<Neo.Core.GlobalKeyPlan.Registration>(TaskCreationOptions.RunContinuationsAsynchronously);
         portal.KeyDown += r => down.TrySetResult(r);
         portal.KeyUp += r => up.TrySetResult(r);
-        await PressKeysym(0xFFC8 /* XK_F11 */, TimeSpan.FromMilliseconds(400));
+        // The shell fires these grabs in its normal mode only (ActionMode.NORMAL): not
+        // while the Activities overview is open, which org.gnome.Shell's OverviewActive
+        // closes. The grab lands just after the portal's answer: give it a moment,
+        // and one more press.
+        using (var shell = await Bus.ConnectSessionAsync())
+        {
+            await shell.CallMethodAsync(Message(shell, "org.gnome.Shell", "/org/gnome/Shell", Bus.PropertiesInterface, "Set", "ssv",
+                (ref MessageWriter w) =>
+                {
+                    w.WriteString("org.gnome.Shell");
+                    w.WriteString("OverviewActive");
+                    w.WriteVariantBool(false);
+                }));
+        }
+        await Task.Delay(500);
+        await PressKeysym(0xFFC6 /* XK_F9 */, TimeSpan.FromMilliseconds(400));
+        if (await Task.WhenAny(down.Task, Task.Delay(3000)) != down.Task)
+            await PressKeysym(0xFFC6, TimeSpan.FromMilliseconds(400));
         Assert.Same(reg, await down.Task.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Same(reg, await up.Task.WaitAsync(TimeSpan.FromSeconds(5)));
     }

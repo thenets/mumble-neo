@@ -253,4 +253,11 @@ anywhere (`dotnet test` on the host) and the rest in the VM session
   the keys are grabbed and the shortcuts come back with their
   `trigger_description`; `GlobalShortcutsPortal` takes a response that carries
   shortcuts as bound. A held key repeats `Activated`; `HeldShortcuts` reports
-  one press.
+  one press. The shell fires these grabs in its normal mode only: with the
+  Activities overview open (a stray click on Activities, or the login
+  overview), a bound key does nothing. Tests close it first by setting
+  `org.gnome.Shell`'s `OverviewActive` to false (allowed over D-Bus).
+- **Spikes in run-session units.** `run-session.sh` kills the unit's whole
+  cgroup when its command exits, background children included: a script that
+  starts the spike and returns ends it. Keep the script alive for as long as
+  the spike must run (as lane B's evidence scripts did), or use `-d`.

@@ -8,6 +8,7 @@ using Neo.Platform.Linux.Identity;
 
 namespace Neo.Platform.Linux.Tests.Desktop;
 
+[Collection("desktop session")]
 public class SecretStoreVmTests
 {
     private static string NewAccount() => "test-" + Guid.NewGuid().ToString("N")[..12];
