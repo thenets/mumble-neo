@@ -14,6 +14,9 @@ namespace Neo.Linux.App;
 
 public static class WindowShot
 {
+    /// <summary>The error when the window has no render nodes yet (rebuilt, not drawn since): worth a retry.</summary>
+    public const string NothingDrawn = "nothing drawn";
+
     /// <summary>The PNG of the window (and its open popovers, if asked): (width, height, bytes, layers) or an error.</summary>
     public static (int Width, int Height, long Bytes, int Layers, string? Error) Save(Gtk.Window window, string path, bool withPopovers)
     {
@@ -39,7 +42,7 @@ public static class WindowShot
                 layers++;
             }
         }
-        if (snap.ToNode() is not { } node) return (0, 0, 0, 0, "nothing drawn");
+        if (snap.ToNode() is not { } node) return (0, 0, 0, 0, NothingDrawn);
         var renderer = window.GetRenderer();
         if (renderer is null) return (0, 0, 0, 0, "no renderer");
         var texture = renderer.RenderTexture(node, Graphene.Rect.Alloc().Init(0, 0, width, height));

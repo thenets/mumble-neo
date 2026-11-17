@@ -63,7 +63,9 @@ public sealed partial class TestMode : TestModeCore
     partial void RegisterWhisper();
 
     /// <summary>"shot": the window to a PNG, answered with a shot line (or an error naming the word).</summary>
-    private void Shot(string path, string word, bool withPopovers)
+    private void Shot(string path, string word, bool withPopovers) => Shot(path, word, withPopovers, 0);
+
+    private void Shot(string path, string word, bool withPopovers, int attempt)
     {
         if (path.Length == 0)
         {
@@ -76,6 +78,15 @@ public sealed partial class TestMode : TestModeCore
             return;
         }
         var (w, h, bytes, layers, error) = WindowShot.Save(main.Window, path, withPopovers);
+        // Right after the window's content was rebuilt (the workspace coming
+        // back after a reconnect) it has nothing drawn until its next frame:
+        // try again a few frames later.
+        if (error == WindowShot.NothingDrawn && attempt < 20)
+        {
+            main.Window.QueueDraw();
+            AppServices.After(100, () => Shot(path, word, withPopovers, attempt + 1));
+            return;
+        }
         if (error is not null)
         {
             Error($"{word}: {error}");
