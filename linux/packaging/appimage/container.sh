@@ -35,9 +35,13 @@ mkdir -p "$tools"
 	curl -fsSL -o "$tools/linuxdeploy-plugin-gtk.sh.tmp" https://raw.githubusercontent.com/linuxdeploy/linuxdeploy-plugin-gtk/master/linuxdeploy-plugin-gtk.sh
 	chmod +x "$tools/linuxdeploy-plugin-gtk.sh.tmp" && mv "$tools/linuxdeploy-plugin-gtk.sh.tmp" "$tools/linuxdeploy-plugin-gtk.sh"
 }
-sha256sum "$tools/linuxdeploy" "$tools/linuxdeploy-plugin-gtk.sh"
+[ -x "$tools/appimagetool" ] || {
+	curl -fsSL -o "$tools/appimagetool.tmp" "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$arch.AppImage"
+	chmod +x "$tools/appimagetool.tmp" && mv "$tools/appimagetool.tmp" "$tools/appimagetool"
+}
+sha256sum "$tools/linuxdeploy" "$tools/linuxdeploy-plugin-gtk.sh" "$tools/appimagetool"
 export PATH="$tools:$PATH"
-# No FUSE in the container: AppImages (linuxdeploy, its appimage plugin) unpack and run.
+# No FUSE in the container: AppImages (linuxdeploy, appimagetool) unpack and run.
 export APPIMAGE_EXTRACT_AND_RUN=1
 
 # The AppDir: the publish in opt/mumble-neo, libneo_apm in usr/lib.
@@ -56,7 +60,6 @@ install -m0644 "$src/desktop/build/icon.svg" "$appdir/usr/share/icons/hicolor/sc
 # The Adwaita icons (the app's symbolic icons) for hosts without them.
 mkdir -p "$appdir/usr/share/icons"
 cp -a /usr/share/icons/Adwaita "$appdir/usr/share/icons/"
-install -m0755 "$pkg/appimage/AppRun" "$appdir/AppRun"
 
 # The libraries the app dlopens by name (Gir.Core, the P/Invokes), so
 # linuxdeploy bundles them and their dependencies (its excludelist leaves out
@@ -71,10 +74,17 @@ libs+=(--library "$appdir/usr/lib/libneo_apm.so")
 
 cd "$work"
 rm -f ./*.AppImage
-DEPLOY_GTK_VERSION=4 ARCH="$arch" LDAI_OUTPUT="MumbleNeo-$version-$arch.AppImage" \
-	linuxdeploy --appdir "$appdir" "${libs[@]}" \
+# Readable (and, where executable, runnable) by everyone: the publish comes out 0744.
+chmod -R a+rX "$appdir"
+DEPLOY_GTK_VERSION=4 linuxdeploy --appdir "$appdir" "${libs[@]}" \
 	--desktop-file "$appdir/usr/share/applications/org.thenets.MumbleNeo.desktop" \
 	--icon-file "$appdir/usr/share/icons/hicolor/512x512/apps/org.thenets.MumbleNeo.png" \
 	--custom-apprun "$pkg/appimage/AppRun" \
-	--plugin gtk --output appimage
+	--plugin gtk
+# linuxdeploy wraps a custom AppRun (AppRun.wrapped) in its own, which
+# sources the hooks first, so ours could not tell the user's GDK_BACKEND and
+# GTK_THEME from the hook's. Ours goes back in place; it sources the hooks itself.
+rm -f "$appdir/AppRun" "$appdir/AppRun.wrapped"
+install -m0755 "$pkg/appimage/AppRun" "$appdir/AppRun"
+ARCH="$arch" appimagetool --no-appstream "$appdir" "MumbleNeo-$version-$arch.AppImage"
 ls -l "$work"/MumbleNeo-*.AppImage
