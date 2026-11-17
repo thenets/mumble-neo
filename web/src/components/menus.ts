@@ -11,6 +11,8 @@ import type { MenuItem } from '../state/contextMenu'
 import { openDialog } from '../state/dialogs'
 import { run } from '../state/engine'
 import { setRecording } from '../state/recording'
+import { cameraShownStore, cameraSupportStore, cameraViewStore, focusCamera, localCameraStore, setCameraShown, stopCamera } from '../state/camera'
+import { settingsStore } from '../settings/store'
 import { localShareStore, shareSupportStore, startWatching, stopSharing, stopWatching, watchBlocker } from '../state/share'
 import { messageUser, setUi, uiStore } from '../state/ui'
 
@@ -140,6 +142,20 @@ function shareItems(engine: AppEngine, session: SessionId, anchor: { x: number; 
   ]
 }
 
+/** Enlarge, or show / hide (when cameras do not show by themselves), another user's camera in your channel. */
+function cameraItems(session: SessionId): MenuItem[] {
+  const s = appStore.get()
+  const u = s.users.get(session)
+  const me = selfUser(s)
+  if (!u?.camera || !me || u.channel !== me.channel || cameraSupportStore.get()?.decode === false) return []
+  if (!settingsStore.get().cameraAutoShow) {
+    const shown = cameraShownStore.get().has(session)
+    return [{ label: shown ? 'Hide camera' : 'Show camera', onSelect: () => setCameraShown(session, !shown) }]
+  }
+  const focused = cameraViewStore.get().focus === session
+  return [{ label: focused ? 'Back to the camera grid' : 'Enlarge camera', onSelect: () => focusCamera(focused ? null : session) }]
+}
+
 export function userMenu(engine: AppEngine, session: SessionId, anchor: { x: number; y: number }): MenuItem[] {
   const s = appStore.get()
   const u = s.users.get(session)
@@ -171,6 +187,7 @@ export function userMenu(engine: AppEngine, session: SessionId, anchor: { x: num
         ? [{ label: u.recording ? 'Stop recording' : 'Start recording', onSelect: () => void setRecording(engine, !u.recording) }]
         : []),
       ...(localShareStore.get().phase !== 'idle' ? [{ label: 'Stop sharing screen', onSelect: () => stopSharing(engine) }] : []),
+      ...(localCameraStore.get().phase !== 'idle' ? [{ label: 'Turn camera off', onSelect: () => stopCamera(engine) }] : []),
       SEP,
       {
         label: u.prioritySpeaker ? 'Clear priority speaker' : 'Priority speaker',
@@ -187,6 +204,7 @@ export function userMenu(engine: AppEngine, session: SessionId, anchor: { x: num
     { label: 'Send direct message', disabled: !can(s, u.channel, Perm.TextMessage), onSelect: () => messageUser(session) },
     { label: 'Local volume…', onSelect: () => setUi({ volume: { session, x: anchor.x, y: anchor.y } }) },
     ...shareItems(engine, session, anchor),
+    ...cameraItems(session),
     SEP,
     {
       label: u.mute ? 'Unmute' : 'Mute',
