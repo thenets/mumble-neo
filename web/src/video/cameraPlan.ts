@@ -170,8 +170,14 @@ export function captureConstraints(preset: CameraQuality, cfg: Pick<CameraConfig
 
 // ─── watching ───────────────────────────────────────────────────────────────
 
-/** The short sides Auto asks for (a layer is allowed when its short side is at most the cap's). */
-export const SHORT_SIDE_STEPS = [180, 270, 360, 540, 720] as const
+/**
+ * The short sides Auto asks for (a layer is allowed when its short side is at
+ * most the cap's): the layer sizes cameras send (180p is the 360p point's
+ * small layer and the transcoded one, 360p the 720p point's small layer), so
+ * a tile gets the smallest layer that is not upscaled much, never a smaller
+ * one (a 200 px tile gets 360p, not the transcoded 180p at 10 fps).
+ */
+export const SHORT_SIDE_STEPS = [180, 360, 540, 720] as const
 
 /**
  * Auto's max_short_side for a camera of camW x camH drawn to fit (contain) a

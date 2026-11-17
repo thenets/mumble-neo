@@ -90,7 +90,8 @@ describe('viewer caps', () => {
     expect(autoShortSide(320, 180, 2, 1280, 720)).toBe(360)
     // 10% under a step still counts as it; just over goes up.
     expect(autoShortSide(352, 198, 1, 1280, 720)).toBe(180)
-    expect(autoShortSide(400, 225, 1, 1280, 720)).toBe(270)
+    expect(autoShortSide(400, 225, 1, 1280, 720)).toBe(360)
+    expect(autoShortSide(800, 450, 1, 1280, 720)).toBe(540)
     // A 4:3 camera in a wide tile: limited by the tile's height.
     expect(autoShortSide(800, 300, 1, 640, 480)).toBe(360)
     // Large: no limit. Unknown: no limit.

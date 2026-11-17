@@ -301,6 +301,9 @@ export class RpcEngine implements ClientEngine {
         if (m.e.phase !== 'idle') this.starting = false
         else if (!this.starting) this.stopMic()
         break
+      case 'localCamera':
+        this.localCam = m.e
+        break
       case 'event': {
         const ev = m.e
         if (ev.kind === 'sync') {
