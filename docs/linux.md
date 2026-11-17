@@ -323,12 +323,16 @@ in the VM (gitignored, kept by `sync.sh`), so rebuilds are incremental.
   `org.gnome.Sdk//48` with the `org.freedesktop.Sdk.Extension.dotnet9`
   extension.
 - **Modules:**
-  1. `webrtc-audio-processing` 1.3 from its release tarball (meson; the
-     abseil wrap's source and patch are listed too, so no network is
-     needed, though the 24.08 SDK's own abseil is found first);
-  2. `libneo_apm`: `OUT=/app/lib linux/native/build.sh`, so the loader
-     finds it in `/app/lib`;
-  3. the app: `dotnet publish -r linux-<rid> --self-contained` into
+  1. `libneo_apm`: `OUT=/app/lib linux/native/build.sh`, so the loader
+     finds it in `/app/lib`. **webrtc-audio-processing-1 needs no module:**
+     the GNOME 48 runtime has it (1.3, from the freedesktop 24.08 base,
+     abseil too): the SDK has the headers and `.pc`, the Platform
+     `libwebrtc-audio-processing-1.so.3`. (A first version built 1.3 from
+     its release tarball as a meson module; it found the SDK's abseil and
+     only duplicated the runtime's library.) Should a later runtime drop
+     it, that module comes back, from
+     `https://freedesktop.org/software/pulseaudio/webrtc-audio-processing/`;
+  2. the app: `dotnet publish -r linux-<rid> --self-contained` into
      `/app/lib/mumble-neo`, with `libneo.so` and `libopus.so` beside it, a
      `/app/bin/mumble-neo` launcher, the desktop file, metainfo and icons.
 - **finish-args:** `--share=network --share=ipc --socket=wayland
@@ -384,9 +388,15 @@ How it is built (`appimage/build.sh`):
    GTK, libadwaita, graphene, cairo-gobject, pangocairo, harfbuzz-gobject;
    libpulse; libneo_apm) are passed as `--library`, so they and their
    dependencies are bundled; linuxdeploy's excludelist leaves out glibc,
-   libGL/EGL and the X11/Wayland client libraries, which come from the host.
+   the GL/EGL drivers and a few core X11 and Wayland libraries, which come
+   from the host. Debian's libadwaita links libappstream, which brings
+   curl, gnutls, krb5 and ldap along: a good part of the size;
+3. linuxdeploy wraps a custom AppRun in its own (which sources the hooks
+   first), so the script puts ours back in place, copies the icon to the
+   top level for `.DirIcon`, makes everything world-readable, and runs
+   **appimagetool** (also `continuous`; it downloads the type2 runtime).
 
-**`AppRun`** sources linuxdeploy's hooks (schemas, pixbuf loaders,
+**`AppRun`** sources linuxdeploy's hooks itself (schemas, pixbuf loaders,
 `GTK_PATH`, `XDG_DATA_DIRS`), then undoes two of the GTK plugin's choices:
 `GDK_BACKEND=x11` (GTK 4 runs natively on Wayland; a value the user set
 wins) and `GTK_THEME=Adwaita:<variant>` (it overrides libadwaita's own
@@ -395,8 +405,16 @@ stylesheet and breaks dark mode). It puts the bundled `usr/lib` first on
 and execs `opt/mumble-neo/MumbleNeo`.
 
 Run it with `chmod +x MumbleNeo-*.AppImage && ./MumbleNeo-*.AppImage`
-(FUSE 2 needed, or `--appimage-extract-and-run`). ICU comes from the host
-(.NET probes the installed version).
+(the type2 runtime needs `fusermount`; without FUSE,
+`--appimage-extract-and-run`). ICU comes from the host (.NET probes the
+installed version).
+
+**X11.** Forced onto X11 (`GDK_BACKEND=x11`, as linuxdeploy's hook would
+have it), the app in the VM's Xwayland stays at "Looking up the server…"
+on `NEO_FAKE=default` (FakeEngine's next phase, 120 ms later, never
+comes). On
+Wayland the same AppImage joins at once. That is an app issue under X11,
+not a packaging one, and it is why AppRun keeps GTK's own backend choice.
 
 ### x86_64
 

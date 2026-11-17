@@ -74,8 +74,6 @@ libs+=(--library "$appdir/usr/lib/libneo_apm.so")
 
 cd "$work"
 rm -f ./*.AppImage
-# Readable (and, where executable, runnable) by everyone: the publish comes out 0744.
-chmod -R a+rX "$appdir"
 DEPLOY_GTK_VERSION=4 linuxdeploy --appdir "$appdir" "${libs[@]}" \
 	--desktop-file "$appdir/usr/share/applications/org.thenets.MumbleNeo.desktop" \
 	--icon-file "$appdir/usr/share/icons/hicolor/512x512/apps/org.thenets.MumbleNeo.png" \
@@ -89,5 +87,8 @@ install -m0755 "$pkg/appimage/AppRun" "$appdir/AppRun"
 # The top-level icon appimagetool makes .DirIcon from (plain files, not linuxdeploy's links).
 rm -f "$appdir/org.thenets.MumbleNeo.png" "$appdir/.DirIcon"
 install -m0644 "$appdir/usr/share/icons/hicolor/512x512/apps/org.thenets.MumbleNeo.png" "$appdir/org.thenets.MumbleNeo.png"
+# Readable (and, where executable, runnable) by everyone: the publish comes out
+# 0744 and linuxdeploy makes its directories 0700.
+chmod -R a+rX "$appdir"
 ARCH="$arch" appimagetool --no-appstream "$appdir" "MumbleNeo-$version-$arch.AppImage"
 ls -l "$work"/MumbleNeo-*.AppImage
