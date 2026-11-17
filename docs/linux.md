@@ -251,12 +251,32 @@ as they do on Windows.
 `AppServices.After`, the live engine's events, `TestModeIO` and the views'
 coalesced refresh (`View.Mark`) all post to the main loop unchanged.
 
-**The platform seam.** `LinuxPlatform.Services()` hands `AppServices` its
-`PlatformServices`, and `LinuxPlatform.Desktop()` hands the windows their
-`DesktopServices` (global keys, cues, badge). Phase 1 passes
-`PlatformServices.None` and no desktop services. Avatars still show,
-because GTK decodes the blob bytes itself (`Gdk.Texture`), but the avatar
-editor needs an `IImageCodec` to open a picture.
+**The platform seam.** `LinuxPlatform.Services(launch)` hands `AppServices`
+its `PlatformServices`, and `LinuxPlatform.Desktop()` hands the windows their
+`DesktopServices` (global keys, cues, badge, notifications):
+
+| | Now |
+|---|---|
+| Audio | `PulseBackend` (with WebRTC processing when the settings ask); test mode takes Neo.Audio's virtual device instead (`EngineFactory.Backend`) |
+| Identity key | a 0600 file, `identity.key` in the data directory (`~/.local/share/Mumble Neo`), until the libsecret key source lands; `NEO_IDENTITY_FILE` and ephemeral runs as on Windows |
+| Passwords | memory (this launch only), until the libsecret store lands |
+| Image codec | none yet (GdkPixbuf `IImageCodec` comes with the desktop services) |
+| Cues | `PulseCuePlayer` |
+| Global keys, tray, badge, notifications | none yet: null in `DesktopServices`, reported as unavailable |
+
+With them the app runs the live engine as on Windows: Neo.Shell's
+`EngineFactory` (libneo through Neo.Live, the identity key) and
+`AppServices` (TOFU pins in `TrustStore`, remembered passwords, the blob
+cache), and Neo.Core's `LiveEngine` with its `Restore` (after a reconnect,
+your channel, mute and deafen, listening and voice targets are put back).
+Avatars show because GTK decodes the blob bytes itself (`Gdk.Texture`); the
+avatar editor needs an `IImageCodec` to open a picture.
+
+**The chat on the desktop.** `ChatDesktop` runs the model's chat effects:
+the cues through `DesktopServices.Cues`, notifications through
+`DesktopServices.Notify` (none yet), the unread count on
+`DesktopServices.Badge` (none yet). The main window's focus is what the
+inbox counts as read (`MainWindow.UpdateFocus`; test mode can override it).
 
 | Windows | Linux |
 |---|---|
@@ -283,3 +303,55 @@ scaling, the Settings wording.
 **Screenshots** of each scenario, in light and dark, come from running the
 app in the VM session (`run-session.sh` with `NEO_FAKE=<scenario>
 NEO_APPEARANCE=light|dark`) and `shot.sh`.
+
+## Test mode and the VM suite
+
+**Test mode** is the Windows one on GTK: the same `NEO_TEST_*` variables,
+`neotest` lines and command words. Neo.Shell's `TestModeCore` carries the
+words that need only the model; `linux/src/Neo.Linux.App/TestMode*.cs` adds
+the window's and the desktop's (each lane in its own file, as on Windows).
+Control is stdin, or TCP with `NEO_TEST_CONTROL=tcp:<host>:<port>`. Test
+mode is ephemeral and runs on Neo.Audio's virtual device, not PulseAudio.
+
+| Word | On Linux |
+|---|---|
+| `shot <path>` | The main window drawn by GTK itself (`WindowShot`): a `GtkWidgetPaintable` of the window rendered by its own GSK renderer (`RenderTexture`) and saved as PNG. No compositor API, so it works under Wayland without a portal. AdwDialogs are inside the window, so they are in the shot |
+| `shot-screen`, `menushot <path>` | The same with the open popovers laid over, each at its `GdkPopup` position (popovers are surfaces of their own); the line says `layers=<n>` |
+| `menu user\|channel <name>`, `menu off` | The channel tree's context menu, opened as a right click would (`ChannelSidebar.OpenMenu`); items as drawn |
+| `press <label>` | The button reading `<label>`, in the open dialog first, then open popovers, then the window (`Gtk.Widget.Activate`) |
+| `dock-menu`, `whisper-menu`, `open-settings`, `close-settings`, `window close\|show\|hide` | As on Windows |
+| `sendkey down\|up\|tap <code>…` | Into the window's own key handling (`WindowKeys.Inject`): GTK 4 cannot synthesise input and Wayland lets no client inject it. Global keys (the portal) are not reached this way; the line says `window=1` |
+| `focus`, `notify`, `notify-open`, `badge`/`sound`/`notify` lines | `ChatDesktop`; `posted`, `shown` stay 0 until notifications and the launcher badge land |
+| `toast-click` | `found=0` (a GNOME notification cannot be clicked from here) |
+| `desktop-shot <path>` | The whole screen through the VM's neo-shot extension (`org.mumbleneo.Shot`) |
+| `tray`, `tray-menu`, `tray-pick` | `created=0` / an error until the tray lands |
+| `blobs` | As on Windows (`AvatarView.OnScreen`) |
+
+**The VM suite**, `linux/test/e2e-voice.mjs`, is `windows/test/e2e-voice.mjs`
+for Linux: the server and headless Chromium on the Mac host
+(`web/integration/run.sh` with `E2E_HOST=192.168.64.1`, the Tart NAT's
+gateway), the app in the VM's GNOME session, driven over TCP by
+`web/integration/native-e2e.mjs`'s **`LinuxVm`** transport:
+
+- each app instance is a transient user unit started by `run-session.sh`
+  (`neo-e2e-<lane>-<label>`), with its own control port in 47700-47799
+  (opened in firewalld's runtime config by the suite) and its files in
+  `~/neo/<lane>/run`: `<label>.wav` (`NEO_TEST_RECORD`, read back through
+  `record-tail`), `<label>.log` (its output), `<label>.exit` (its exit code);
+- screenshots come from the app's `shot`, fetched by scp, into
+  `.gate/logs/linux-e2e/` (and `linux-lane3-<n>/` for the lanes' steps);
+- what a platform's test mode can do beyond the Mac's words is
+  `PLATFORM_CAPS` in the driver (`drawnMenus`, `liveInfo`, `whisperShots`,
+  `volumeShot`, `desktopChat`, `keyPaths`), which replaced the steps'
+  `prefix === 'windows'` branches; `linux/test/native-e2e.test.mjs` pins
+  them on the host.
+
+```sh
+LINUX_GATE=1 make linux-e2e                                   # all steps, lane ~/neo/e2e
+LINUX_GATE=1 LINUX_E2E_LANE=me LINUX_SYNC_FLAGS=--dirty LINUX_E2E_STEPS=quic,restart,relay make linux-e2e
+```
+
+It holds `linux/vm/lock.sh` for the whole run (`LINUX_LOCKED=1` when the
+caller already does), builds the app (Debug) in the VM first, and the
+server on the host when it is missing. `E2E_VERBOSE=1` prints every
+`neotest` line.
