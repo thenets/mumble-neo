@@ -299,12 +299,21 @@ func TestBackoffDelay(t *testing.T) {
 }
 
 func TestCapabilities(t *testing.T) {
-	got := capabilities(&lnpb.ClientConfig{Capabilities: []string{"x", capScreenShare, "x"}})
+	got := capabilities(&lnpb.ClientConfig{Capabilities: []string{"x", capScreenShare, "x"}}, false)
 	if !slices.Equal(got, []string{"x", wire.CapE2eeAudio}) {
 		t.Fatalf("capabilities %v", got)
 	}
-	if got := capabilities(&lnpb.ClientConfig{}); !slices.Equal(got, []string{wire.CapE2eeAudio}) {
+	if got := capabilities(&lnpb.ClientConfig{}, false); !slices.Equal(got, []string{wire.CapE2eeAudio}) {
 		t.Fatalf("default capabilities %v", got)
+	}
+	// camera-v1 only when the core carries camera video for this client;
+	// the app's own camera-v1 is dropped otherwise. screen-share-v2 never.
+	cfg := &lnpb.ClientConfig{Capabilities: []string{wire.CapCamera, capScreenShare}}
+	if got := capabilities(cfg, false); !slices.Equal(got, []string{wire.CapE2eeAudio}) {
+		t.Fatalf("camera-v1 announced without the opt-in: %v", got)
+	}
+	if got := capabilities(cfg, true); !slices.Equal(got, []string{wire.CapE2eeAudio, wire.CapCamera}) {
+		t.Fatalf("camera capabilities %v", got)
 	}
 }
 

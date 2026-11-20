@@ -35,7 +35,7 @@ type liveSink struct {
 	sign atomic.Int32 // 0 ok, 1 garbage signature, 2 error
 
 	mu     sync.Mutex
-	events []any // *lnpb.Status, *pb.ServerMessage, *lnpb.Stats, *lnpb.BlobEvent, *lnpb.Log
+	events []any // *lnpb.Status, *pb.ServerMessage, *lnpb.Stats, *lnpb.BlobEvent, *lnpb.Log, *lnpb.CameraEvent
 	voice  []VoiceFrame
 	notify chan struct{}
 
@@ -81,6 +81,8 @@ func (s *liveSink) Event(kind int32, payload []byte) {
 		m = &lnpb.BlobEvent{}
 	case EventLog:
 		m = &lnpb.Log{}
+	case EventCamera:
+		m = &lnpb.CameraEvent{}
 	default:
 		panic(fmt.Sprintf("event kind %d", kind))
 	}

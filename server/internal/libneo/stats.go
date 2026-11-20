@@ -36,7 +36,36 @@ func (s *session) stats() *lnpb.Stats {
 	if pong != nil {
 		st.ServerDgramRecv, st.ServerDgramLost = pong.DgramRecv, pong.DgramLost
 	}
+	if s.camOn {
+		st.CameraSend = s.c.camSendStats(s)
+		st.CameraView = s.view.stats()
+	}
 	return st
+}
+
+// camLink hands the camera's Sender the link of the last second: the
+// datagram RTT (the control round trip until a datagram ping answered) and
+// the datagram loss from the server's Pong counters since the last call.
+func (s *session) camLink() {
+	if !s.camOn {
+		return
+	}
+	s.rttMu.Lock()
+	rtt := s.srtt
+	if !s.haveRTT {
+		rtt = s.ctrlRTT
+	}
+	pong := s.pong
+	s.rttMu.Unlock()
+	loss := -1.0
+	if pong != nil {
+		dr, dl := pong.DgramRecv-s.lossRecv, pong.DgramLost-s.lossLost
+		if dr+dl > 0 && pong.DgramRecv >= s.lossRecv && pong.DgramLost >= s.lossLost {
+			loss = float64(dl) / float64(dr+dl)
+		}
+		s.lossRecv, s.lossLost = pong.DgramRecv, pong.DgramLost
+	}
+	s.c.camLink(s, rtt, loss)
 }
 
 func (s *session) hasRTT() bool {

@@ -27,6 +27,9 @@ import (
 // yet, and the server would send this client video it cannot read.
 const capScreenShare = "screen-share-v2"
 
+// wire.CapCamera is announced only when the core carries camera video for
+// this client: ClientConfig.camera and the camera callbacks registered.
+
 // stepTimeout bounds each handshake step (as the web client's 15 s).
 func (c *Client) stepTimeout() time.Duration {
 	if d := c.knobs.stepTimeout; d > 0 {
@@ -35,17 +38,21 @@ func (c *Client) stepTimeout() time.Duration {
 	return 15 * time.Second
 }
 
-// capabilities are Hello.capabilities: the app's, with e2ee-audio-v1 and
-// without screen-share-v2.
-func capabilities(cfg *lnpb.ClientConfig) []string {
+// capabilities are Hello.capabilities: the app's, with e2ee-audio-v1,
+// without screen-share-v2, and with camera-v1 only when camera is set (the
+// app's own camera-v1 is ignored otherwise).
+func capabilities(cfg *lnpb.ClientConfig, camera bool) []string {
 	var caps []string
 	for _, c := range cfg.GetCapabilities() {
-		if c != capScreenShare && !slices.Contains(caps, c) {
+		if c != capScreenShare && c != wire.CapCamera && !slices.Contains(caps, c) {
 			caps = append(caps, c)
 		}
 	}
 	if !slices.Contains(caps, wire.CapE2eeAudio) {
 		caps = append(caps, wire.CapE2eeAudio)
+	}
+	if camera {
+		caps = append(caps, wire.CapCamera)
 	}
 	return caps
 }
@@ -72,7 +79,7 @@ func (s *session) handshake(ctx context.Context) error {
 		ClientVersion:   cfg.GetClientVersion(),
 		Os:              cfg.GetOs(),
 		MaxDatagramSize: wire.MaxVoiceDatagram,
-		Capabilities:    capabilities(cfg),
+		Capabilities:    capabilities(cfg, s.camOn),
 	}}}
 	first, err := wire.AppendFrame([]byte{byte(wire.StreamControl)}, hello)
 	if err != nil {

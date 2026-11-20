@@ -77,6 +77,7 @@ type Client struct {
 
 	reqSeq atomic.Uint32 // request ids, shared by the app's and the core's requests
 	blobs  blobs
+	cam    camState // camera video (camera.go)
 
 	knobs knobs
 }

@@ -85,6 +85,51 @@ func TestCSmoke(t *testing.T) {
 	}
 }
 
+// TestCABICheck builds this package as a c-archive and compiles, links and
+// runs testdata/abi_check.c against it and libneo.h: every prototype in the
+// header must resolve to an export, the disconnected return codes and the
+// struct layouts must hold. Runs wherever cgo and cc are (macos/scripts/
+// libneo.sh runs the same program on macOS); skipped with -short.
+//
+//	cd server && go test -run TestCABICheck -count=1 -v ./cmd/libneo
+func TestCABICheck(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a c-archive (-short)")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("abi_check.c uses pthreads")
+	}
+	cc, err := exec.LookPath("cc")
+	if err != nil {
+		t.Skip("no C compiler")
+	}
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "libneo.a")
+	gobin := filepath.Join(runtime.GOROOT(), "bin", "go")
+	build := exec.Command(gobin, "build", "-buildmode=c-archive", "-o", archive, ".")
+	build.Env = append(os.Environ(), "CGO_ENABLED=1")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build -buildmode=c-archive: %v\n%s", err, out)
+	}
+	bin := filepath.Join(dir, "abi_check")
+	args := []string{"-std=c11", "-Wall", "-Werror", "-I", ".", "testdata/abi_check.c", archive, "-o", bin}
+	if runtime.GOOS == "darwin" {
+		args = append(args, "-framework", "CoreFoundation", "-framework", "Security", "-lresolv")
+	} else {
+		args = append(args, "-lpthread", "-lresolv", "-ldl", "-lm")
+	}
+	if out, err := exec.Command(cc, args...).CombinedOutput(); err != nil {
+		t.Fatalf("cc: %v\n%s", err, out)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, bin).CombinedOutput()
+	t.Logf("%s", out)
+	if err != nil || !strings.Contains(string(out), "abi_check: ok") {
+		t.Fatalf("abi_check: %v", err)
+	}
+}
+
 func marshal(t *testing.T, m proto.Message) []byte {
 	b, err := proto.Marshal(m)
 	if err != nil {

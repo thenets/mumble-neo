@@ -14,7 +14,8 @@
 //     SERVER_MESSAGE and the last BLOB event of a transfer are never
 //     dropped (their producers wait for room); STATS, LOG and BLOB progress
 //     are dropped and counted when the queue is full.
-//   - Voice (Sink.Voice) may come from several goroutines at once.
+//   - Voice (Sink.Voice) may come from several goroutines at once; camera
+//     frames (CameraSink) from one goroutine per watched sender.
 //   - No lock is held while the Sink is called.
 //   - Close waits until no Sink call is in flight; after it returns the Sink
 //     is never called again, so the C side may free its context.
@@ -33,6 +34,10 @@
 //	failure.go    errors → Status (web/src/contracts/errors.ts)
 //	voice.go      E2EE voice out and in
 //	blob.go       blob get / put / cancel
+//	camera.go     camera video: the API, the send side's life, the roster hook
+//	camsend.go    the camera's 0x05 uplink streams
+//	camview.go    watching cameras: the planner, viewers, 0x15 streams
+//	camera/       the camera policy, ported from the web client (pure)
 //	stats.go      the Stats event
 //	events.go     the dispatcher
 package libneo

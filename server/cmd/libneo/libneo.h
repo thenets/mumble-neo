@@ -17,6 +17,8 @@
  *     for room); STATS, LOG and BLOB progress are dropped when it is full,
  *     and a LOG event reports the count once the queue drains.
  *   - on_voice may be called concurrently from several threads.
+ *   - on_camera_frame (neo_camera_callbacks) runs on one thread per watched
+ *     sender: frames of one sender in order, of several concurrently.
  *   - sign is called from a Go thread twice per connection attempt (the
  *     handshake transcript, then the E2EE agreement key); it must answer
  *     without waiting on the UI.
@@ -84,6 +86,8 @@ enum {
 	NEO_EVENT_BLOB = 4,
 	/* libneo.v1.Log */
 	NEO_EVENT_LOG = 5,
+	/* libneo.v1.CameraEvent (never dropped) */
+	NEO_EVENT_CAMERA = 6,
 };
 
 /* ---- log levels (libneo.v1.LogLevel) -------------------------------------- */
@@ -160,6 +164,145 @@ typedef struct neo_callbacks {
 	int32_t (*sign)(void *ctx, const uint8_t *msg, size_t len, uint8_t out_sig[64]);
 } neo_callbacks;
 
+/* ---- camera video ----------------------------------------------------------
+ *
+ * docs/libneo.md, "Camera video", is the full contract. In short: the host
+ * owns the camera device, the VP9 encoder(s) and decoder(s) and drawing;
+ * the core owns camera-v1, CameraStart / CameraStop / CameraWatch (neo_send
+ * refuses them), the web client's send policy (presets, the adaptation
+ * ladder, the server's bucket, keyframes, one GOP per 0x05 stream), the
+ * viewer side (the wanted set, caps, validation, ordering, presentation
+ * times), stats and the relay path.
+ *
+ * Send loop, per captured frame (any thread, one at a time):
+ *   tok = neo_camera_frame(h, capture_mono_ns, &order)
+ *   tok > 0: for each layer i < order.n_layers with layers[i].encode,
+ *            encode the frame at layers[i].width x height (a keyframe when
+ *            layers[i].keyframe) and call neo_camera_submit(h, tok, i, ...)
+ *   tok == 0: skip this frame (the order still carries the configuration)
+ *   order.config_gen changed: reconfigure the encoders (bitrate, fps);
+ *   a layer's size changed: recreate that encoder (only after a CAMERA
+ *   started event).
+ *
+ * What the host must implement (numbered as in docs/libneo.md):
+ *   1. The camera device and its permission; release both on every CAMERA
+ *      stopped event.
+ *   2. A VP9 profile 0 encoder, L1T3 (temporal_layers 3) or one temporal
+ *      layer (temporal_layers 1); two instances for the two layers.
+ *   3. Honour each order: encode / keyframe per layer, bitrate and fps on
+ *      a new config_gen, paused layers encode nothing.
+ *   4. Recreate an encoder when its layer's size changes.
+ *   5. One VP9 decoder per watched sender (a CAMERA viewer event starts and
+ *      ends it); flush it on a frame with reset set.
+ *   6. Present at present_mono_ns (the recv_mono_ns clock; 0: as soon as
+ *      decoded); call neo_camera_decoder_reset on a decode error.
+ *   7. The local preview is drawn from the capture, mirrored, never round
+ *      tripped through the server.
+ *   8. After every CONNECTED, send the wanted set again (session ids
+ *      change); give each want the tile's size for the Auto cap.
+ */
+
+/* neo_camera_submit flags. */
+enum {
+	/* The encoder output is a keyframe. */
+	NEO_CAMERA_KEYFRAME = 0x1,
+	/* The encoder produced nothing for this frame (its rate control dropped
+	 * it) and its bitstream is intact. */
+	NEO_CAMERA_SKIPPED = 0x2,
+	/* The encoder failed; the next frame of the layer is ordered as a
+	 * keyframe (recreate the encoder). */
+	NEO_CAMERA_FAILED = 0x4,
+};
+
+enum {
+	/* The most layers an order carries (simulcast: the top and half of it). */
+	NEO_CAMERA_MAX_LAYERS = 2,
+	/* The most cameras watched at once; a longer wanted set is cut. */
+	NEO_CAMERA_MAX_WATCHED = 25,
+};
+
+/* libneo.v1.CameraQuality, for neo_camera_set_quality. */
+enum {
+	NEO_CAMERA_QUALITY_AUTO = 0,
+	NEO_CAMERA_QUALITY_HIGH = 1,
+	NEO_CAMERA_QUALITY_MID = 2,
+	NEO_CAMERA_QUALITY_LOW = 3,
+	NEO_CAMERA_QUALITY_VERY_LOW = 4,
+};
+
+/* One received camera frame (or a reset). Every pointer is valid only during
+ * the on_camera_frame call. */
+typedef struct neo_video_frame {
+	/* The sender's session id and its camera's share id. */
+	uint32_t sender;
+	uint32_t share_id;
+	/* The layer it belongs to (an index into CameraInfo.layers). */
+	uint8_t layer;
+	/* 1 for a keyframe. */
+	uint8_t keyframe;
+	/* Its temporal layer id. */
+	uint8_t temporal;
+	/* 1: drop what is queued in this sender's decoder; the next frame is a
+	 * keyframe. No data. */
+	uint8_t reset;
+	/* The coded size of its layer (a layer switch changes it at a keyframe). */
+	uint16_t width;
+	uint16_t height;
+	/* Its place on this sender's media timeline, microseconds (monotonic
+	 * across GOPs and layers). */
+	int64_t timestamp_us;
+	/* When to show it, on the recv_mono_ns clock; 0: as soon as decoded
+	 * (cameras below 15 fps). */
+	uint64_t present_mono_ns;
+	/* One VP9 frame (a superframe for L1T3 is one frame). */
+	const uint8_t *data;
+	size_t len;
+} neo_video_frame;
+
+/* The camera callbacks, apart from neo_callbacks so that struct keeps its
+ * layout. size first, so it can grow: set it to sizeof(neo_camera_callbacks). */
+typedef struct neo_camera_callbacks {
+	size_t size;
+	/* Passed back unchanged; may differ from neo_callbacks.ctx. Must stay
+	 * valid until neo_client_free returns. */
+	void *ctx;
+	/* One received frame or reset. Runs on one thread per sender (in order
+	 * per sender, concurrently across senders). Must not block: frames that
+	 * pile up are dropped a GOP at a time (a reset follows). */
+	void (*on_camera_frame)(void *ctx, const neo_video_frame *frame);
+} neo_camera_callbacks;
+
+/* One layer of an order. */
+typedef struct neo_camera_layer_order {
+	uint16_t width;
+	uint16_t height;
+	/* What to configure this layer's encoder with now (bits/s). */
+	uint32_t bitrate;
+	/* Encode this frame on this layer; as a keyframe. */
+	uint8_t encode;
+	uint8_t keyframe;
+	/* Nothing is encoded on it until it resumes (with a keyframe). */
+	uint8_t paused;
+} neo_camera_layer_order;
+
+/* What neo_camera_frame decides for one captured frame. */
+typedef struct neo_camera_order {
+	/* The frame token for neo_camera_submit (0: nothing to encode). */
+	uint32_t token;
+	uint32_t share_id;
+	/* Moves on whenever a bitrate or the frame rate changed: reconfigure. */
+	uint32_t config_gen;
+	/* The frame rate to configure the encoders with. */
+	uint16_t fps;
+	/* 1 or 3: what was declared (the host's temporal_layers). */
+	uint8_t temporal_layers;
+	/* Valid entries in layers (0 while a restart waits for the server). */
+	uint8_t n_layers;
+	/* How many layers encode this frame. */
+	uint8_t encode;
+	neo_camera_layer_order layers[NEO_CAMERA_MAX_LAYERS];
+} neo_camera_order;
+
 /* ---- functions ---------------------------------------------------------- */
 
 /* cgo writes its own prototypes for the Go exports (without const), so the
@@ -235,6 +378,59 @@ int32_t neo_set_log_level(neo_handle h, int32_t level);
 /* Test-only: queue a LOG event "echo: <text>" (whatever the log level), to
  * see a round trip through the dispatcher. text is NUL-terminated UTF-8. */
 int32_t neo_debug_echo(neo_handle h, const char *text);
+
+/* ---- camera video (see "camera video" above) ----------------------------- */
+
+/* Register the camera callbacks (copied; NULL unregisters). Only while no
+ * connection runs (before neo_connect, or after neo_disconnect): camera-v1
+ * is announced only with these registered and ClientConfig.camera set.
+ * NEO_ESTATE while connected, NEO_EINVAL for a size too small. */
+int32_t neo_camera_set_callbacks(neo_handle h, const neo_camera_callbacks *cb);
+
+/* Turn the camera on with a libneo.v1.CameraStartOptions (the capture's
+ * size and fps, the preset, the encoder's temporal layers). A CAMERA
+ * started event follows the server's CameraStarted (or a stopped event with
+ * the refusal). Calling it while on is neo_camera_replace. NEO_ESTATE when
+ * not connected with camera-v1 or cameras are off on the server,
+ * NEO_EINVAL for bad options. */
+int32_t neo_camera_start(neo_handle h, const uint8_t *opts_pb, size_t opts_len);
+
+/* Start again with another capture (a new device or size): the top of the
+ * new ladder, a new share id; viewers keep watching. NEO_ESTATE when off. */
+int32_t neo_camera_replace(neo_handle h, const uint8_t *opts_pb, size_t opts_len);
+
+/* Change the send preset (NEO_CAMERA_QUALITY_*) while on: starts again at
+ * the top of the new ladder. */
+int32_t neo_camera_set_quality(neo_handle h, int32_t quality);
+
+/* Turn the camera off (a stopped event, reason LOCAL, follows; it may be
+ * dropped when the event queue is full). NEO_OK also when off. */
+int32_t neo_camera_stop(neo_handle h);
+
+/* Decide about one captured frame (capture_mono_ns on the recv_mono_ns
+ * clock, 0: now). Returns the token (> 0) when some layer encodes it, 0 to
+ * skip it, NEO_ESTATE when the camera is off. *out is filled either way
+ * (n_layers 0 while a restart waits). Never blocks. */
+int64_t neo_camera_frame(neo_handle h, uint64_t capture_mono_ns, neo_camera_order *out);
+
+/* Hand over one encoded frame of order token on layer. flags:
+ * NEO_CAMERA_*; temporal: the frame's temporal layer id (0 on a keyframe).
+ * NEO_OK (framed, or the skip / failure noted), NEO_EWAIT (dropped: a token
+ * from before a restart or older than a second, a paused layer, a failed
+ * stream), NEO_EINVAL (fails VP9 validation; the next frame of that layer
+ * is a keyframe), NEO_ESTATE (off). Never blocks. */
+int32_t neo_camera_submit(neo_handle h, uint32_t token, uint8_t layer, uint8_t flags, uint8_t temporal,
+			  const uint8_t *data, size_t len);
+
+/* Replace the wanted set with a libneo.v1.CameraWatchSet (whole set, each
+ * camera with its preset and tile size, or an explicit cap). Send it again
+ * after every CONNECTED. NEO_ESTATE when not connected with camera-v1. */
+int32_t neo_camera_watch(neo_handle h, const uint8_t *set_pb, size_t set_len);
+
+/* The decoder of session's camera failed: the current GOP is given up and
+ * frames resume at the next keyframe, after a reset. NEO_EINVAL when that
+ * camera is not being watched. */
+int32_t neo_camera_decoder_reset(neo_handle h, uint32_t session);
 
 #endif /* LIBNEO_TYPES_ONLY */
 
