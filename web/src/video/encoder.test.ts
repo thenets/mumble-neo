@@ -709,6 +709,40 @@ describe('RateController: simulcast', () => {
     expect(rc.state).toMatchObject({ bitrate: 3_000_000, small: 1_000_000, paused: false })
   })
 
+  it('keeps layer 0 paused while the small layer alone still keeps a frame queued (the 1.5M uplink step), and probes it once the queue empties', () => {
+    // screenshare-net's uplink phase: 10M for 15 s, 1.5M for 25 s, then 10M.
+    // On 1.5M only the small layer (~1.1 Mbit/s) fits: with layer 0 paused,
+    // every sample still finds about one frame of it waiting (0.03-0.045 s
+    // at its rate, just under the 0.05 "clean" mark), and its keyframe
+    // every 2 s a bit more. That is a link with no room for layer 0's floor
+    // on top; resuming it there only fills the queue and pauses it again.
+    const rc = new RateController(4_000_000, 30, undefined, 'fast', 1_100_000)
+    let t = 0
+    for (; t < 15_000; ) rc.sample(good, (t += 1000))
+    expect(rc.state.paused).toBe(false)
+    // The drop: seconds of video stuck in the streams, two samples running.
+    while (!rc.state.paused && t < 25_000) rc.sample({ budgetDrops: 0, fill: 1.5 }, (t += 1000))
+    expect(rc.state.paused).toBe(true)
+    expect(rc.state.small).toBe(1_100_000)
+    const saturated = [0.12, 0.04, 0.035, 0.045]
+    const resumedAt: number[] = []
+    for (let i = 0; t < 40_000; i++) {
+      rc.sample({ budgetDrops: 0, fill: saturated[i % saturated.length]!, growth: 0 }, (t += 1000))
+      if (!rc.state.paused) resumedAt.push(t)
+    }
+    expect(resumedAt).toEqual([])
+    expect(rc.state.paused).toBe(true)
+    // Back on 10M: the queue empties between frames, and layer 0 is probed again.
+    let probed = -1
+    for (let i = 0; i < 20 && probed < 0; i++) {
+      rc.sample(good, (t += 1000))
+      if (!rc.state.paused) probed = t
+    }
+    expect(probed).toBeGreaterThan(40_000)
+    expect(probed - 40_000).toBeLessThanOrEqual(PAUSE_PROBE_MS)
+    expect(rc.state.bitrate).toBe(400_000)
+  })
+
   it('severe congestion (a second of video stuck, two samples running) pauses layer 0 at once, then halves the small layer', () => {
     const rc = new RateController(3_000_000, 30, undefined, 'fast', 1_000_000)
     let t = 0
