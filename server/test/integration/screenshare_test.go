@@ -35,7 +35,18 @@ func TestScreenShareLayers(t *testing.T) {
 	w := newWorld(t, neotest.Options{Configure: func(c *config.Config) { c.VideoTranscode = "off" }})
 	alice := sharer(w, t, "alice", 1)
 	fast := sharer(w, t, "fast", 2)
-	p := w.Impair(t, netimpair.Config{Bandwidth: 40 << 10, Latency: 10 * time.Millisecond})
+	// The slow link is a real bottleneck (DownRate, about 300 kbit/s), below
+	// the small layer's full rate: on it the slow viewer's estimate reads the
+	// link, and the only up step a stale estimate allows is a probe of the
+	// small layer's top temporal layer, which fills the link again (a probe
+	// of the large layer needs the top temporal layer held for a calm period
+	// first). It used to be Config.Bandwidth, which only delays each packet
+	// and limits nothing: the small layer at every temporal layer fit, the
+	// estimate read 0.4-1.3 Mbit/s from whatever samples happened to count,
+	// and when none counted for Tuning.EstimateMaxAge (10 s) up() probed the
+	// large layer, as it should, and the switch was made over that link. The
+	// slow viewer then ended on layer 0, or targeting it.
+	p := w.Impair(t, netimpair.Config{DownRate: 300_000, Latency: 10 * time.Millisecond})
 	slow := w.ClientVia(t, p.Addr, "slow", neoclient.Options{ProbeID: 3, ScreenShare: true, StreamReceiveWindow: 32 << 10})
 
 	id, err := alice.ShareStart(ctx(t), &pb.ScreenShareStart{
