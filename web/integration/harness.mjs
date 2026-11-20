@@ -34,6 +34,9 @@ export const BASE_ARGS = [
   '--disable-dev-shm-usage',
 ]
 
+/** How long a peer's browser outlives its page on close(), so the session's close gets out. */
+const CLOSE_GRACE_MS = 500
+
 /** Wide enough that the member list is in the layout, not a drawer. */
 export const VIEWPORT = { width: 1280, height: 900 }
 
@@ -62,7 +65,8 @@ export class Harness {
   }
 
   async cleanup() {
-    for (const peer of this.peers) await peer.close().catch(() => undefined)
+    // Side by side: each close() waits CLOSE_GRACE_MS.
+    await Promise.all(this.peers.map((peer) => peer.close().catch(() => undefined)))
     this.peers.length = 0
     rmSync(this.dir, { recursive: true, force: true })
   }
@@ -400,9 +404,17 @@ function makePeer({ name, voice, browser, context, page, errors, storageAtStart 
      * skips unload) races that close against the network stack shutting
      * down; when the close is lost the server keeps the session, and its
      * name, until the QUIC idle timeout (30 s)..
+     *
+     * Then wait a moment before closing the browser. page.close() resolves
+     * once the renderer is gone, but the session's close is sent later, by
+     * the network service. On Linux (the CI image), a browser.close() right
+     * after it killed the network service first every time: carol stayed
+     * listed for 29.4 s in every round. Any pause let the close out (50 ms
+     * was enough on one CPU, 12 of 12 rounds); 500 ms leaves a margin..
      */
     close: async () => {
       await page.close().catch(() => undefined)
+      await sleep(CLOSE_GRACE_MS)
       await browser.close()
     },
   }
