@@ -1,0 +1,163 @@
+# The Flatpak of the native Linux client (docs/linux.md, "Packaging").
+#
+# Built by linux/packaging/flatpak.sh (make linux-flatpak), which writes
+# build/meta/version first and turns the repo into a .flatpak bundle:
+#
+#   linux/packaging/flatpak.sh [aarch64|x86_64]   -> linux/dist/MumbleNeo-<ver>-<arch>.flatpak
+#
+# A local build, not a Flathub one:
+#   - the app module restores NuGet packages with network access
+#     (build-args --share=network), which Flathub refuses; it would need
+#     offline sources (flatpak-dotnet-generator's nuget-sources.json);
+#   - libneo.so and libopus.so come prebuilt from dotnet/native/linux-<rid>/
+#     (dotnet/scripts/native.sh, zig on the Mac); Flathub would need them
+#     built from source here (Go + the vendored libopus), with the Go modules
+#     vendored too.
+app-id: org.thenets.MumbleNeo
+runtime: org.gnome.Platform
+runtime-version: '48'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.dotnet9
+command: mumble-neo
+finish-args:
+  - --share=network
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --socket=pulseaudio
+  # The tray (StatusNotifierItem) and the launcher badge (LauncherEntry).
+  # Notifications, secrets and global shortcuts go through portals.
+  - --talk-name=org.kde.StatusNotifierWatcher
+  - --talk-name=com.canonical.Unity
+build-options:
+  append-path: /usr/lib/sdk/dotnet9/bin
+  append-ld-library-path: /usr/lib/sdk/dotnet9/lib
+  env:
+    DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
+    DOTNET_NOLOGO: 'true'
+    DOTNET_SKIP_FIRST_TIME_EXPERIENCE: 'true'
+modules:
+  # libneo_apm.so, the C ABI over WebRTC's audio processing (echo
+  # cancellation, noise suppression, AGC) that Neo.Platform.Linux binds, in
+  # /app/lib where the loader finds it. webrtc-audio-processing-1 itself (1.3,
+  # with abseil) is part of the GNOME 48 runtime (the freedesktop 24.08 base:
+  # the SDK has the headers and .pc, the Platform libwebrtc-audio-processing-1.so.3),
+  # so it needs no module of its own; with a runtime that lacks it, it would
+  # be a meson module from the release tarball
+  # (https://freedesktop.org/software/pulseaudio/webrtc-audio-processing/).
+  - name: libneo_apm
+    buildsystem: simple
+    sources:
+      - type: dir
+        path: ../native
+        dest: linux/native
+        skip:
+          - out
+    build-commands:
+      - OUT=/app/lib linux/native/build.sh
+
+  # The app: a self-contained publish into /app/lib/mumble-neo, with libneo
+  # and opus beside the executable, a launcher in /app/bin, and the desktop
+  # file, metainfo and icons.
+  - name: mumble-neo
+    buildsystem: simple
+    build-options:
+      build-args:
+        - --share=network
+    sources:
+      - type: file
+        path: ../../global.json
+      - type: dir
+        path: ../../dotnet/src
+        dest: dotnet/src
+        skip: [bin, obj]
+      - type: dir
+        path: ../../dotnet/scripts
+        dest: dotnet/scripts
+      - type: file
+        path: ../../dotnet/Directory.Build.props
+        dest: dotnet
+      - type: file
+        path: ../../dotnet/Directory.Packages.props
+        dest: dotnet
+      - type: dir
+        path: ../../proto/neo
+        dest: proto/neo
+      - type: dir
+        path: ../../proto/libneo
+        dest: proto/libneo
+      - type: dir
+        path: ../src
+        dest: linux/src
+        skip: [bin, obj]
+      - type: file
+        path: ../Directory.Build.props
+        dest: linux
+      - type: file
+        path: ../Directory.Packages.props
+        dest: linux
+      - type: dir
+        path: ../../dotnet/native/linux-arm64
+        dest: dotnet/native/linux-arm64
+        skip: [obj, include]
+        only-arches: [aarch64]
+      - type: dir
+        path: ../../dotnet/native/linux-x64
+        dest: dotnet/native/linux-x64
+        skip: [obj, include]
+        only-arches: [x86_64]
+      - type: file
+        path: org.thenets.MumbleNeo.desktop
+      - type: file
+        path: org.thenets.MumbleNeo.metainfo.xml
+      # The tray icons (tray-<state>.png), which the app's build copies to Assets/.
+      - type: dir
+        path: ../../desktop/build/app-icons
+        dest: desktop/build/app-icons
+      - type: file
+        path: ../../desktop/build/icon.svg
+      - type: file
+        path: ../../desktop/build/icon.png
+      - type: file
+        path: build/meta/version
+      # A cross build's publish, made outside by flatpak.sh with the host's
+      # dotnet (the emulated x86_64 one fails under qemu-user); empty otherwise.
+      - type: dir
+        path: build/prebuilt-aarch64
+        dest: prebuilt
+        only-arches: [aarch64]
+      - type: dir
+        path: build/prebuilt-x86_64
+        dest: prebuilt
+        only-arches: [x86_64]
+    build-commands:
+      - |
+        set -e
+        case "$FLATPAK_ARCH" in
+          aarch64) rid=linux-arm64 ;;
+          x86_64) rid=linux-x64 ;;
+          *) echo "unsupported arch $FLATPAK_ARCH"; exit 1 ;;
+        esac
+        for f in libneo.so libopus.so; do
+          [ -f dotnet/native/$rid/$f ] || { echo "dotnet/native/$rid/$f missing: run dotnet/scripts/native.sh $rid on the host"; exit 1; }
+        done
+        if [ -x prebuilt/MumbleNeo ]; then
+          mkdir -p /app/lib && cp -a prebuilt /app/lib/mumble-neo
+        else
+          dotnet publish linux/src/Neo.Linux.App/Neo.Linux.App.csproj -c Release -r "$rid" --self-contained \
+            -p:DebugType=None -p:Version="$(sed 's/^v//; s/[^0-9.].*//; s/^$/0.0.0/' version)" \
+            -nodeReuse:false -o /app/lib/mumble-neo
+        fi
+        install -m 0755 dotnet/native/$rid/libneo.so dotnet/native/$rid/libopus.so /app/lib/mumble-neo/
+      - |
+        mkdir -p /app/bin
+        printf '#!/bin/sh\nexec /app/lib/mumble-neo/MumbleNeo "$@"\n' > /app/bin/mumble-neo
+        chmod 0755 /app/bin/mumble-neo
+      - install -Dm0644 org.thenets.MumbleNeo.desktop /app/share/applications/org.thenets.MumbleNeo.desktop
+      - |
+        sed -e "s/@VERSION@/$(cat version)/" -e "s/@DATE@/$(date -u +%Y-%m-%d)/" org.thenets.MumbleNeo.metainfo.xml > metainfo.xml
+        install -Dm0644 metainfo.xml /app/share/metainfo/org.thenets.MumbleNeo.metainfo.xml
+      - install -Dm0644 icon.svg /app/share/icons/hicolor/scalable/apps/org.thenets.MumbleNeo.svg
+      - install -Dm0644 icon.png /app/share/icons/hicolor/512x512/apps/org.thenets.MumbleNeo.png

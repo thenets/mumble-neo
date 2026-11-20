@@ -339,13 +339,13 @@ DOTNET ?= $(shell dotnet/scripts/toolchain.sh --dotnet 2>/dev/null || echo dotne
 dotnet-native: ## Native clients: libneo and opus for win-arm64, win-x64, linux-arm64, linux-x64 and the host, in dotnet/native/<rid>/
 	dotnet/scripts/native.sh
 
-dotnet-test: ## Native clients: the host's libraries, then dotnet test of the portable projects (dotnet/Neo.sln) and node --test windows/test/*.test.mjs
+dotnet-test: ## Native clients: the host's libraries, then dotnet test of the portable projects (dotnet/Neo.sln) and node --test windows/test/*.test.mjs linux/test/*.test.mjs
 	dotnet/scripts/native.sh host
 	@# The server Neo.Native.Tests' real-server tests start (no web client embedded).
 	cd server && CGO_ENABLED=0 $(GO) build -trimpath -o ../dotnet/native/mumble-neo-server ./cmd/mumble-neo
 	DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 "$(DOTNET)" test dotnet/Neo.sln
-	@# The Windows VM suite's driver, host-side (no VM): its wait windows.
-	node --test windows/test/*.test.mjs
+	@# The VM suites' driver, host-side (no VM): its wait windows, the platform flags.
+	node --test windows/test/*.test.mjs linux/test/*.test.mjs
 
 windows-native: dotnet-native ## Alias of dotnet-native
 
@@ -402,6 +402,139 @@ windows-e2e-locked: # (windows-e2e, under the VM lock)
 		E2E_HOST=$(WINDOWS_E2E_HOST) E2E_TARGET=../../windows/test/e2e-voice.mjs E2E_TIMEOUT=$${E2E_TIMEOUT:-45000} E2E_SETTLE=$${E2E_SETTLE:-20000} \
 		$(if $(WINDOWS_E2E_PORT),E2E_PORT=$(WINDOWS_E2E_PORT)) ./web/integration/run.sh
 
+# --- native Linux app (linux/, docs/linux.md) ------------------------------------------
+#
+# GTK 4 + libadwaita over dotnet/ (above), built and tested in the Fedora VM
+# mumble-neo-linux (linux/vm/), which gets the worktree (sync.sh) plus
+# dotnet/native/linux-* with each sync. LINUX_LANE names the VM folder
+# ~/neo/<lane>. Both targets hold linux/vm/lock.sh for the VM part (waiting
+# up to LINUX_LOCK_WAIT seconds); LINUX_LOCKED=1 when the caller already
+# holds it. LINUX_SYNC_FLAGS=--dirty sends uncommitted changes too. In the
+# VM, linux/native/build.sh first builds libneo_apm.so (echo cancellation,
+# over webrtc-audio-processing-1) into linux/native/out/<rid>/.
+LINUX_LANE ?= main
+LINUX_RID ?= linux-arm64
+LINUX_LOCK_WAIT ?= 7200
+LINUX_SYNC_FLAGS ?=
+LINUX_LOCK = $(if $(filter 1,$(LINUX_LOCKED)),,linux/vm/lock.sh -w $(LINUX_LOCK_WAIT) --)
+LINUX_DOTNET = DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 MSBUILDDISABLENODEREUSE=1 DOTNET_CLI_USE_MSBUILD_SERVER=0
+
+.PHONY: linux linux-test linux-locked linux-test-locked
+linux: ## Native Linux app: libneo and opus (LINUX_RID), then in the VM: sync to ~/neo/LINUX_LANE, libneo_apm.so, dotnet build linux/MumbleNeo.Linux.sln
+	dotnet/scripts/native.sh $(LINUX_RID)
+	$(LINUX_LOCK) $(MAKE) --no-print-directory linux-locked
+
+linux-locked: # (linux, under the VM lock)
+	linux/vm/sync.sh "$(CURDIR)" "$(LINUX_LANE)" $(LINUX_SYNC_FLAGS)
+	linux/vm/ssh.sh 'cd ~/neo/$(LINUX_LANE) && linux/native/build.sh && cd linux && $(LINUX_DOTNET) dotnet build MumbleNeo.Linux.sln -c Debug -nodeReuse:false -clp:ErrorsOnly -v:q'
+
+linux-test: ## Native Linux app: in the VM, dotnet test linux/MumbleNeo.Linux.sln (PulseAudio null sinks, echo cancellation loopback, D-Bus); sync and libneo_apm.so as `make linux`
+	dotnet/scripts/native.sh $(LINUX_RID)
+	$(LINUX_LOCK) $(MAKE) --no-print-directory linux-test-locked
+
+linux-test-locked: # (linux-test, under the VM lock)
+	linux/vm/sync.sh "$(CURDIR)" "$(LINUX_LANE)" $(LINUX_SYNC_FLAGS)
+	linux/vm/ssh.sh 'cd ~/neo/$(LINUX_LANE) && linux/native/build.sh && cd linux && NEO_REQUIRE_PULSE=1 $(LINUX_DOTNET) dotnet test MumbleNeo.Linux.sln -v:q --blame-hang-timeout 10m --logger "console;verbosity=detailed"'
+
+# The VM suite (linux/test/e2e-voice.mjs, steps in web/integration/native-e2e.mjs):
+# the server and headless Chromium on this host, bound where the VM reaches
+# them (LINUX_E2E_HOST, the Tart NAT's gateway), the app in the VM's GNOME
+# session in its test mode (linux/vm/run-session.sh), driven over TCP. It
+# builds the app (Debug) in ~/neo/$(LINUX_E2E_LANE) and holds linux/vm/lock.sh
+# for the whole run (LINUX_LOCKED=1 when the caller holds it already).
+# LINUX_SYNC_FLAGS=--dirty sends uncommitted changes too; LINUX_E2E_STEPS
+# picks steps. Screenshots in .gate/logs/linux-e2e/.
+LINUX_E2E_LANE ?= e2e
+LINUX_E2E_HOST ?= 192.168.64.1
+.PHONY: linux-e2e linux-e2e-locked
+linux-e2e: ## Native Linux app: the end-to-end suite, app in the Linux VM (SKIPPED unless LINUX_GATE=1; builds the app there, and the server if missing)
+	@if [ "$${LINUX_GATE:-}" != 1 ]; then \
+		echo "linux-e2e: SKIPPED: runs only with LINUX_GATE=1 (and the mumble-neo-linux VM up)"; \
+	else \
+		dotnet/scripts/native.sh $(LINUX_RID) && \
+		$(LINUX_LOCK) $(MAKE) --no-print-directory linux-e2e-locked; \
+	fi
+
+linux-e2e-locked: # (linux-e2e, under the VM lock)
+	@[ -x server/bin/mumble-neo ] || $(MAKE) --no-print-directory server
+	linux/vm/sync.sh "$(CURDIR)" "$(LINUX_E2E_LANE)" $(LINUX_SYNC_FLAGS)
+	linux/vm/ssh.sh 'cd ~/neo/$(LINUX_E2E_LANE) && linux/native/build.sh && cd linux && $(LINUX_DOTNET) dotnet build src/Neo.Linux.App/Neo.Linux.App.csproj -c Debug -nodeReuse:false -clp:ErrorsOnly -v:q'
+	LINUX_E2E_APP=dev LINUX_LANE=$(LINUX_E2E_LANE) E2E_HOST=$(LINUX_E2E_HOST) E2E_TARGET=../../linux/test/e2e-voice.mjs E2E_TIMEOUT=$${E2E_TIMEOUT:-45000} E2E_SETTLE=$${E2E_SETTLE:-20000} \
+		$(if $(LINUX_E2E_PORT),E2E_PORT=$(LINUX_E2E_PORT)) ./web/integration/run.sh
+
+# The same suite against a package (steps quic, chat and restart unless
+# LINUX_E2E_STEPS says otherwise): LINUX_E2E_APP=flatpak installs
+# linux/dist/MumbleNeo-$(LINUX_VERSION)-aarch64.flatpak for neo in the VM
+# (flatpak install --user --reinstall --bundle) and runs `flatpak run`;
+# LINUX_E2E_APP=appimage copies the AppImage to ~/neo/$(LINUX_E2E_LANE)/packages/.
+# Build them first (make linux-flatpak, make linux-appimage). Screenshots in
+# .gate/logs/linux-<flatpak|appimage>-e2e/. SKIPPED unless LINUX_GATE=1.
+LINUX_E2E_PACKAGE ?= flatpak
+.PHONY: linux-e2e-package linux-e2e-package-locked
+linux-e2e-package: ## Native Linux app: the VM suite against the Flatpak or AppImage (LINUX_E2E_PACKAGE=flatpak|appimage, from linux/dist; SKIPPED unless LINUX_GATE=1)
+	@if [ "$${LINUX_GATE:-}" != 1 ]; then \
+		echo "linux-e2e-package: SKIPPED: runs only with LINUX_GATE=1 (and the mumble-neo-linux VM up)"; \
+	else \
+		$(LINUX_LOCK) $(MAKE) --no-print-directory linux-e2e-package-locked; \
+	fi
+
+linux-e2e-package-locked: # (linux-e2e-package, under the VM lock)
+	@[ -x server/bin/mumble-neo ] || $(MAKE) --no-print-directory server
+	@case "$(LINUX_E2E_PACKAGE)" in flatpak) f=linux/dist/MumbleNeo-$(LINUX_VERSION)-aarch64.flatpak ;; appimage) f=linux/dist/MumbleNeo-$(LINUX_VERSION)-aarch64.AppImage ;; \
+		*) echo "LINUX_E2E_PACKAGE must be flatpak or appimage" >&2; exit 2 ;; esac; \
+		[ -f "$$f" ] || { echo "linux-e2e-package: $$f is missing; run make linux-$(LINUX_E2E_PACKAGE) (or set LINUX_VERSION)" >&2; exit 2; }; \
+		b=$$(basename "$$f"); echo "== installing $$f in the VM"; \
+		linux/vm/ssh.sh 'mkdir -p ~/neo/$(LINUX_E2E_LANE)/packages' && \
+		linux/vm/ssh.sh --raw "cat > ~/neo/$(LINUX_E2E_LANE)/packages/$$b" < "$$f" && \
+		if [ "$(LINUX_E2E_PACKAGE)" = flatpak ]; then \
+			linux/vm/ssh.sh "flatpak install --user --noninteractive --reinstall --bundle ~/neo/$(LINUX_E2E_LANE)/packages/$$b"; \
+		else \
+			linux/vm/ssh.sh "cd ~/neo/$(LINUX_E2E_LANE)/packages && chmod +x $$b && ln -sf $$b MumbleNeo.AppImage"; \
+		fi
+	LINUX_E2E_APP=$(LINUX_E2E_PACKAGE) LINUX_LANE=$(LINUX_E2E_LANE) E2E_HOST=$(LINUX_E2E_HOST) E2E_TARGET=../../linux/test/e2e-voice.mjs E2E_TIMEOUT=$${E2E_TIMEOUT:-45000} E2E_SETTLE=$${E2E_SETTLE:-20000} \
+		$(if $(LINUX_E2E_PORT),E2E_PORT=$(LINUX_E2E_PORT)) ./web/integration/run.sh
+
+# --- native Linux app: packages (linux/packaging/, docs/linux.md "Packaging") ----------
+#
+# Built in the VM in ~/neo/LINUX_LANE under the VM lock, then copied to
+# linux/dist/ here: the Flatpak bundle (linux/packaging/flatpak.sh,
+# flatpak-builder against GNOME 48) and the AppImage
+# (linux/packaging/appimage/build.sh: a self-contained publish, then GTK 4 +
+# libadwaita bundled by linuxdeploy in a podman Debian 13 container).
+# linux-dist adds the x86_64 builds, under qemu-user in the VM (built, not run).
+# LINUX_VERSION names the files: MumbleNeo-<version>-<arch>.{flatpak,AppImage}.
+LINUX_VERSION ?= $(patsubst v%,%,$(VERSION))
+
+.PHONY: linux-flatpak linux-appimage linux-dist linux-packages-locked
+linux-flatpak: ## Native Linux app: the Flatpak bundle (aarch64), built in the VM, in linux/dist/
+	dotnet/scripts/native.sh linux-arm64
+	$(LINUX_LOCK) $(MAKE) --no-print-directory linux-packages-locked LINUX_PACKAGES="flatpak:aarch64"
+
+linux-appimage: ## Native Linux app: the AppImage (aarch64), built in a container in the VM, in linux/dist/
+	dotnet/scripts/native.sh linux-arm64
+	$(LINUX_LOCK) $(MAKE) --no-print-directory linux-packages-locked LINUX_PACKAGES="appimage:aarch64"
+
+linux-dist: ## Native Linux app: Flatpak bundles and AppImages for aarch64 and x86_64 (x86_64 under qemu-user), in linux/dist/
+	dotnet/scripts/native.sh linux-arm64 linux-x64
+	$(LINUX_LOCK) $(MAKE) --no-print-directory linux-packages-locked \
+		LINUX_PACKAGES="flatpak:aarch64 appimage:aarch64 flatpak:x86_64 appimage:x86_64"
+
+linux-packages-locked: # (the packages in LINUX_PACKAGES, kind:arch, under the VM lock)
+	linux/vm/sync.sh "$(CURDIR)" "$(LINUX_LANE)" $(LINUX_SYNC_FLAGS)
+	@set -e; for p in $(LINUX_PACKAGES); do \
+		kind=$${p%%:*}; arch=$${p#*:}; \
+		case $$kind in \
+		flatpak) script=linux/packaging/flatpak.sh ;; \
+		appimage) script=linux/packaging/appimage/build.sh ;; \
+		*) echo "unknown package $$p" >&2; exit 2 ;; \
+		esac; \
+		echo "== $$kind $$arch"; \
+		linux/vm/ssh.sh "cd ~/neo/$(LINUX_LANE) && VERSION='$(LINUX_VERSION)' $$script $$arch"; \
+	done
+	mkdir -p linux/dist
+	linux/vm/ssh.sh 'cd ~/neo/$(LINUX_LANE)/linux/dist && tar -cf - MumbleNeo-$(LINUX_VERSION)-*' | tar -C linux/dist -xf -
+	@ls -l linux/dist/MumbleNeo-$(LINUX_VERSION)-*
+
 # --- Android app (android/, docs/android.md) ----------------------------------------
 #
 # A native WebView shell that opens a server's own web client, like the
@@ -455,7 +588,7 @@ publish: ## Build PLATFORMS (amd64+arm64) with buildx and push IMAGE:<each of TA
 
 clean: ## Remove build output (keeps server/data)
 	@. scripts/lib/safe-rm.sh && for d in server/bin web/dist desktop/out desktop/dist \
-		android/app/build android/build android/dist dotnet/native windows/native windows/dist; do \
+		android/app/build android/build android/dist dotnet/native windows/native windows/dist linux/native/out; do \
 		echo "safe_rm_dir $$d"; safe_rm_dir "$(CURDIR)/$$d" "$(CURDIR)" || exit 1; \
 	done
 	find server/web/dist -mindepth 1 ! -name .gitkeep -delete

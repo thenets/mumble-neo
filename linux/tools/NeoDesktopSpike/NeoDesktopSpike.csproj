@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Lane B's spike: shows each desktop service of Neo.Platform.Linux in the
+       VM's GNOME session (tray icon and menu, launcher badge, GlobalShortcuts
+       portal, Secret Service, GdkPixbuf), and GNotification with an action
+       through Gir.Core's Gio (GnotificationSink.cs: the sink the GTK shell
+       can take as is). Not shipped; run it with linux/vm/run-session.sh. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <AssemblyName>NeoDesktopSpike</AssemblyName>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Neo.Platform.Linux/Neo.Platform.Linux.csproj" />
+    <PackageReference Include="GirCore.Gtk-4.0" />
+    <!-- Linux only, like the services it shows. -->
+    <AssemblyAttribute Include="System.Runtime.Versioning.SupportedOSPlatformAttribute">
+      <_Parameter1>linux</_Parameter1>
+    </AssemblyAttribute>
+  </ItemGroup>
+</Project>

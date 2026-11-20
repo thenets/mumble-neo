@@ -17,4 +17,15 @@
     <PackageReference Include="Google.Protobuf" />
     <PackageReference Include="Grpc.Tools" PrivateAssets="All" IncludeAssets="runtime; build; native; contentfiles; analyzers; buildtransitive" />
   </ItemGroup>
+
+  <!-- Linux arm64: Grpc.Tools' packaged protoc segfaults on the response file
+       it is given, so it runs through dotnet/scripts/protoc-args.sh, which
+       passes the arguments on the command line (see there). -->
+  <Target Name="NeoProtocWithoutResponseFile" BeforeTargets="_Protobuf_CoreCompile"
+          Condition="$([MSBuild]::IsOSPlatform('Linux')) And '$([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)' == 'Arm64' And !$(Protobuf_ProtocFullPath.EndsWith('protoc-args.sh'))">
+    <WriteLinesToFile File="$(MSBuildProjectDirectory)/obj/protoc-path" Lines="$(Protobuf_ProtocFullPath)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <PropertyGroup>
+      <Protobuf_ProtocFullPath>$(NeoRepoRoot)dotnet/scripts/protoc-args.sh</Protobuf_ProtocFullPath>
+    </PropertyGroup>
+  </Target>
 </Project>

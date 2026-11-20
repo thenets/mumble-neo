@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream metadata of the native Linux client (Flatpak and AppImage).
+     The <release> line is filled in at build time by linux/packaging/flatpak.sh
+     and appimage/container.sh (@VERSION@, @DATE@). -->
+<component type="desktop-application">
+  <id>org.thenets.MumbleNeo</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>BSD-3-Clause</project_license>
+  <name>Mumble Neo</name>
+  <summary>Low-latency group voice chat</summary>
+  <developer id="org.thenets">
+    <name>The mumble-neo authors</name>
+  </developer>
+  <description>
+    <p>
+      Mumble Neo is a voice chat client for mumble-neo servers: channels,
+      push-to-talk or voice activation, text chat with Markdown and mentions,
+      whispers and shouts, and end-to-end encrypted identities.
+    </p>
+    <p>
+      This is the native GTK client. Voice runs over QUIC with Opus, and
+      echo cancellation and noise suppression come from WebRTC's audio
+      processing.
+    </p>
+  </description>
+  <launchable type="desktop-id">org.thenets.MumbleNeo.desktop</launchable>
+  <icon type="stock">org.thenets.MumbleNeo</icon>
+  <url type="homepage">https://github.com/thenets/mumble-neo</url>
+  <url type="vcs-browser">https://github.com/thenets/mumble-neo</url>
+  <categories>
+    <category>Network</category>
+    <category>Chat</category>
+  </categories>
+  <keywords>
+    <keyword>voice</keyword>
+    <keyword>chat</keyword>
+    <keyword>mumble</keyword>
+  </keywords>
+  <content_rating type="oars-1.1">
+    <content_attribute id="social-chat">intense</content_attribute>
+    <content_attribute id="social-audio">intense</content_attribute>
+  </content_rating>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>

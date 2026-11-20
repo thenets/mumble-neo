@@ -15,4 +15,22 @@
     <ProjectReference Include="../../../dotnet/src/Neo.Shell/Neo.Shell.csproj" />
     <PackageReference Include="Tmds.DBus.Protocol" />
   </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Neo.Platform.Linux.Tests" />
+  </ItemGroup>
+
+  <!-- libneo_apm.so (echo cancellation; linux/native/build.sh builds it in
+       the VM into linux/native/out/<rid>/) goes next to every build output
+       that references this project, when it has been built. Without it the
+       app runs and reports processing unavailable. -->
+  <PropertyGroup>
+    <NeoApmRid Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</NeoApmRid>
+    <NeoApmRid Condition="'$(RuntimeIdentifier)' == '' And '$([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)' == 'Arm64'">linux-arm64</NeoApmRid>
+    <NeoApmRid Condition="'$(NeoApmRid)' == ''">linux-x64</NeoApmRid>
+    <NeoApmLib>$(NeoRepoRoot)linux/native/out/$(NeoApmRid)/libneo_apm.so</NeoApmLib>
+  </PropertyGroup>
+  <ItemGroup Condition="Exists('$(NeoApmLib)')">
+    <None Include="$(NeoApmLib)" Link="libneo_apm.so" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
 </Project>

@@ -173,3 +173,522 @@ clone, cheap).
   API; `Adw.ShortcutsDialog`, `Adw.WrapBox` (1.8) or `Adw.Sidebar` (1.9)
   would fail at run time on GNOME 48. NeoSmoke uses 0.8.1, the newest
   stable release, both on the VM's GNOME 48 and in the Flatpak runtime.
+
+## Audio
+
+`linux/src/Neo.Platform.Linux/Audio/` implements Neo.Audio's `IAudioBackend`
+and Neo.Shell's `ICuePlayer` over **libpulse** (P/Invoke of `libpulse.so.0`,
+the async API on a `pa_threaded_mainloop`). That one API covers PipeWire
+(through pipewire-pulse), PulseAudio itself, and a Flatpak with
+`--socket=pulseaudio`.
+
+| | |
+|---|---|
+| `PulseBackend` | `Devices()`: sinks are outputs, sources are inputs, identified by name, which survives reboots and replugs; monitor sources are not listed. `DefaultDeviceId`, `ServerDescription` |
+| `PulseObservation` | `Observe`: a sink or source that comes or goes, or a new default sink or source (volume changes don't count), coalesced over 150 ms; a sound server that goes away is reported, then reconnected every 2 s |
+| `PulseDevice` | `Open`: a playback stream and a record stream on a connection of their own, float32 at 48 kHz (the server resamples), with the sink's channel count for playback and mono capture. 10 ms fragments, `ADJUST_LATENCY`, a playback target of 20 ms (`NEO_PULSE_LATENCY_MS`). A chosen device is held with `DONT_MOVE`, so `ConfigurationChanged` fires when it goes away; one that is gone falls back to the default, with a note. The default device follows the default |
+| `PulseCuePlayer` | The chat cues on the default sink, each in a short stream (`media.role=event`); a new cue cuts off the one still playing |
+| `WebRtcApm` | Echo cancellation (AEC3), noise suppression and AGC from `libneo_apm.so`, fed the playback mix as the far end |
+
+**Voice processing.** When echo cancellation or noise suppression is on,
+the capture runs through WebRTC's audio processing module. The report then
+reads `webrtc: AEC on, NS on, AGC off`. Without the library, or with
+`NEO_AUDIO_PROCESSING=off`, it reads `unavailable: ...` with
+`VoiceProcessing` false, as Windows does when there's no APO or DSP. With
+processing off it reads `raw`. The voice streams use `media.role=game`, not
+`phone`, because `phone` makes PulseAudio's module-filter-apply stack its
+own echo canceller on top of ours.
+
+**libneo_apm.so** is `linux/native/neo_apm.cc`, a small C ABI over
+**webrtc-audio-processing-1** (the library PipeWire's echo-cancel uses). It
+is built on Linux, in the VM, by `linux/native/build.sh`, which needs a
+C++17 compiler, pkg-config and `webrtc-audio-processing-devel`, and writes
+`linux/native/out/<rid>/libneo_apm.so` (gitignored). `make linux` and
+`make linux-test` run the build first. `Neo.Platform.Linux.csproj` copies
+the library into every build and publish output that references it,
+whenever it exists. At run time it is looked for in this order:
+
+1. `NEO_APM_LIB`;
+2. next to the executable, and in `runtimes/<rid>/native/`;
+3. the nearest `linux/native/out/<rid>/` above the executable;
+4. the loader's own search: `LD_LIBRARY_PATH`, the system path, and `/app/lib` in a Flatpak.
+
+For packaging, `OUT=/app/lib linux/native/build.sh` puts the library in the
+Flatpak prefix, after a webrtc-audio-processing module. An AppImage takes it
+from the publish output, with `libwebrtc-audio-processing-1.so` bundled
+beside it.
+
+**Tests** (`linux/tests/Neo.Platform.Linux.Tests/Audio/`, `make
+linux-test`) run in the VM against throwaway `module-null-sink`s. They cover:
+
+- enumeration;
+- change events, including that volume changes are ignored;
+- the report and its fallbacks;
+- a 1 kHz round trip through a sink's monitor;
+- `ConfigurationChanged` on device loss;
+- the cues;
+- the module offline;
+- a loopback with the monitor as the microphone, which measures how far
+  echo cancellation attenuates the far end.
+
+Away from a sound server they skip, unless `NEO_REQUIRE_PULSE=1` is set,
+which `make linux-test` does. Real hardware (an actual speaker and
+microphone, Bluetooth) is not covered: the VM has no audio device.
+
+## The app (Neo.Linux.App)
+
+`linux/src/Neo.Linux.App` is the GTK 4 + libadwaita shell, `MumbleNeo`,
+built in code with Gir.Core 0.8.1. It is a port of the Windows client's
+`windows/src/Neo.App`, on the same shared code: Neo.Shell's
+`AppServices`, `LaunchOptions`, `Menus`, `KeyRouter`, `KeyRecording`,
+`TranscriptLayout` and the rest. So the `NEO_FAKE`, `NEO_DIALOG`,
+`NEO_SETTINGS`, `NEO_APPEARANCE`, `NEO_SIZE` and `NEO_DEMO_*` variables work
+as they do on Windows.
+
+**Threading.** `Program` runs the `AdwApplication` with
+`RunWithSynchronizationContext`, which installs Gir.Core's GLib
+`SynchronizationContext` (it posts through `g_idle`). So `RealScheduler`,
+`AppServices.After`, the live engine's events, `TestModeIO` and the views'
+coalesced refresh (`View.Mark`) all post to the main loop unchanged.
+
+**The platform seam.** `LinuxPlatform.Services(launch)` hands `AppServices`
+its `PlatformServices`, and `LinuxPlatform.Desktop()` hands the windows their
+`DesktopServices` (global keys, cues, badge, notifications):
+
+| | Now |
+|---|---|
+| Audio | `PulseBackend` (with WebRTC processing when the settings ask); test mode takes Neo.Audio's virtual device instead (`EngineFactory.Backend`) |
+| Identity key | `LinuxIdentityKeySource`: the Secret Service, else `$XDG_DATA_HOME/mumble-neo/identity-key.p8`; `NEO_IDENTITY_FILE` and ephemeral runs as on Windows |
+| Passwords | `LibSecretStore` behind `AppServices`' `FallbackSecrets` |
+| Image codec | `PixbufImageCodec` |
+| Cues | `PulseCuePlayer` |
+| Notifications | `GNotificationSink` (GNotification through the `Adw.Application`) and `ChatNotifications`; a click runs `app.open-conversation` |
+| Badge | `LauncherEntryBadge` |
+| Tray | `LinuxTray` over `StatusNotifierTray`, from `TrayModel` (icon `Assets/tray-<state>.png`, tooltip, menu); with it, closing the window hides it ("Keep running in the tray when closed") |
+| Global keys | `GlobalShortcutsPortal.InstallAsync(app.Keys)` |
+
+Every libsecret call has a 5 s timeout (`LinuxPlatform.SecretTimeout`),
+and a store that failed once is not asked again that launch
+(`OnceFailedSecrets`): a desktop with no login keyring (the VM) answers a
+write to the default collection with a prompt nobody sees, so the app
+falls back to memory and the key file instead of hanging. The badge, tray
+and portal start asynchronously on D-Bus and land when ready
+(`DesktopServices.Changed`); one the desktop refuses is logged and stays
+null, and the app works without it.
+
+With them the app runs the live engine as on Windows: Neo.Shell's
+`EngineFactory` (libneo through Neo.Live, the identity key) and
+`AppServices` (TOFU pins in `TrustStore`, remembered passwords, the blob
+cache), and Neo.Core's `LiveEngine` with its `Restore` (after a reconnect,
+your channel, mute and deafen, listening and voice targets are put back).
+Avatars are drawn by GTK from the blob bytes (`Gdk.Texture`); the codec
+decodes and fits pictures for the blob store and the avatar editor.
+
+**The chat on the desktop.** `ChatDesktop` runs the model's chat effects:
+the cues through `DesktopServices.Cues`, notifications through
+`DesktopServices.Notifications`, the unread count on
+`DesktopServices.Badge`. The main window's focus is what the
+inbox counts as read (`MainWindow.UpdateFocus`; test mode can override it).
+
+| Windows | Linux |
+|---|---|
+| `MainWindow`, `Workspace` | `AdwApplicationWindow` + `AdwToolbarView`. Two `AdwOverlaySplitView`s (channel tree, member panel) fold into overlays below 900 and 640 px |
+| `TitleBar` | `AdwHeaderBar`: Server and Whisper `GtkMenuButton`s, Members, Settings, and a sidebar button |
+| `MenuBuilder` flyouts | `MenuPopover`: a `GtkPopover` of flat buttons. `GtkPopoverMenu` cannot show a hint on the right or a danger colour. Context menus hang off the list, pointed at the click, so a refresh does not close them |
+| `ChannelSidebar` (TreeView) | A `GtkListBox` of indented rows, rebuilt on each refresh. A channel's arrow collapses it |
+| `Transcript` (ItemsRepeater) | A `GtkListView` over a `GtkStringList` of item indices, with Markdown and mentions as Pango markup (`PangoMarkup`) |
+| `Composer` | A `GtkTextView` with a placeholder overlay and an @-completion popover |
+| `VoiceDock` | `AdwSplitButton`s with device menus, plus a Cairo level meter |
+| `DialogPresenter` | `AdwDialog`s in a `DialogFrame` (header, scrolling body, button row), one at a time |
+| `SettingsWindow` | `AdwPreferencesDialog` with the ten pages, and `KeyRecorder` |
+| `LineChart` | A `GtkDrawingArea` drawn with Cairo (`ChartScale` holds the arithmetic) |
+| `Theme` | `AdwStyleManager.ColorScheme` (`Themes.Scheme`). A Settings change re-themes at once |
+| `WindowKeys` | A capture-phase `GtkEventControllerKey` on the window. `GdkKeys` maps the hardware keycode (evdev + 8) to `KeyboardEvent.code` names. It stands down while an `AdwDialog` is up |
+
+**Dropped widgets are released (`GirLifetime`).** Gir.Core 0.8.1 (and
+0.9.0-preview.1) keeps a widget's signal closures in its `ObjectHandle`.
+When a widget GTK no longer holds is collected, the finalizer thread posts
+the last unref to the main loop (which then destroys the handlers) and
+invalidates the closures itself; the two race, and GLib aborts with
+`invalid_closure_notify: assertion failed: (handler != NULL)` (the full
+gate hit it under load; `linux/tools/NeoClosureRace` reproduces it in
+under a minute). `GirLifetime.Release` disconnects, on the main thread,
+every handler Gir.Core connected on a dropped widget, its subtree and their
+event controllers (`g_signal_handlers_disconnect_matched` on the closures
+in Gir.Core's private `ObjectHandle.closures`), which removes the closures'
+invalidate notifiers: the finalizer's invalidation then has nothing to race
+with. The wrappers stay with the GC (disposing them early let GTK run a
+closure whose delegate was already collected). The app releases what it
+drops: list rows (`Ui.RemoveRows`), rebuilt boxes (`GirLifetime.Clear`),
+menu entries, closed context menus and popovers, closed dialogs, rebuilt
+Settings groups. Released widgets no longer react to signals: release only
+what is dropped.
+
+**libadwaita version.** The VM has libadwaita 1.7, and Gir.Core binds 1.9
+lazily. No Adw API newer than 1.7 is used.
+
+**Tests.** `linux/tests/Neo.Linux.App.Tests` holds the pure logic and runs
+on any host: key mapping, Pango markup, identicons, the theme, chart
+scaling, the Settings wording.
+
+**Screenshots** of each scenario, in light and dark, come from running the
+app in the VM session (`run-session.sh` with `NEO_FAKE=<scenario>
+NEO_APPEARANCE=light|dark`) and `shot.sh`.
+
+## Test mode and the VM suite
+
+**Test mode** is the Windows one on GTK: the same `NEO_TEST_*` variables,
+`neotest` lines and command words. Neo.Shell's `TestModeCore` carries the
+words that need only the model; `linux/src/Neo.Linux.App/TestMode*.cs` adds
+the window's and the desktop's (each lane in its own file, as on Windows).
+Control is stdin, or TCP with `NEO_TEST_CONTROL=tcp:<host>:<port>`. Test
+mode is ephemeral and runs on Neo.Audio's virtual device, not PulseAudio.
+
+| Word | On Linux |
+|---|---|
+| `shot <path>` | The main window drawn by GTK itself (`WindowShot`): a `GtkWidgetPaintable` of the window rendered by its own GSK renderer (`RenderTexture`) and saved as PNG. No compositor API, so it works under Wayland without a portal. AdwDialogs are inside the window, so they are in the shot. Open popovers (menus) are surfaces of their own: each is laid over at its `GdkPopup` position, drawn from its children (a popover's own paintable comes out empty). Right after the window's content is rebuilt it retries for a few frames |
+| `shot-screen`, `menushot <path>` | The same, the line saying `layers=<n>` (popovers drawn) |
+| `menu user\|channel <name>`, `menu off` | The channel tree's context menu, opened as a right click would (`ChannelSidebar.OpenMenu`); items as drawn |
+| `press <label>` | The button reading `<label>`, in the open dialog first, then open popovers, then the window (`Gtk.Widget.Activate`) |
+| `dock-menu`, `whisper-menu`, `open-settings`, `close-settings`, `window close\|show\|hide` | As on Windows |
+| `sendkey down\|up\|tap <code>…` | Into the window's own key handling (`WindowKeys.Inject`): GTK 4 cannot synthesise input and Wayland lets no client inject it. Global keys (the portal) are not reached this way; the line says `window=1` |
+| `focus`, `notify`, `notify-open`, `badge`/`sound`/`notify` lines | `ChatDesktop`: `posted=1` when GNotification took it, `shown=1` when the LauncherEntry signal went out |
+| `toast-click` | What gnome-shell does on a click of the last notification that went out: `org.freedesktop.Application.ActivateAction("open-conversation", <target>)` on the app's own D-Bus object (from a `gdbus` process), so the activation comes back through GApplication |
+| `desktop-shot <path>` | The whole screen through the VM's neo-shot extension (`org.mumbleneo.Shot`) |
+| `tray`, `tray-menu`, `tray-pick` | The StatusNotifierItem's state (`created=1` once registered; said on every change), the menu it serves (`shown=0`: nothing opens the AppIndicator menu from here), a menu item run |
+| `blobs` | As on Windows (`AvatarView.OnScreen`) |
+
+**The VM suite**, `linux/test/e2e-voice.mjs`, is `windows/test/e2e-voice.mjs`
+for Linux: the server and headless Chromium on the Mac host
+(`web/integration/run.sh` with `E2E_HOST=192.168.64.1`, the Tart NAT's
+gateway), the app in the VM's GNOME session, driven over TCP by
+`web/integration/native-e2e.mjs`'s **`LinuxVm`** transport:
+
+- each app instance is a transient user unit started by `run-session.sh`
+  (`neo-e2e-<lane>-<label>`), with its own control port in 47700-47799
+  (opened in firewalld's runtime config by the suite) and its files in
+  `~/neo/<lane>/run`: `<label>.wav` (`NEO_TEST_RECORD`, read back through
+  `record-tail`), `<label>.log` (its output), `<label>.exit` (its exit code);
+- screenshots come from the app's `shot`, fetched by scp, into
+  `.gate/logs/linux-e2e/` (and `linux-lane3-<n>/` for the lanes' steps);
+- what a platform's test mode can do beyond the Mac's words is
+  `PLATFORM_CAPS` in the driver (`drawnMenus`, `liveInfo`, `whisperShots`,
+  `volumeShot`, `desktopChat`, `keyPaths`), which replaced the steps'
+  `prefix === 'windows'` branches; `linux/test/native-e2e.test.mjs` pins
+  them on the host.
+
+```sh
+LINUX_GATE=1 make linux-e2e                                   # all steps, lane ~/neo/e2e
+LINUX_GATE=1 LINUX_E2E_LANE=me LINUX_SYNC_FLAGS=--dirty LINUX_E2E_STEPS=quic,restart,relay make linux-e2e
+```
+
+It holds `linux/vm/lock.sh` for the whole run (`LINUX_LOCKED=1` when the
+caller already does), builds the app (Debug) in the VM first, and the
+server on the host when it is missing. For the dev build it installs a
+desktop entry for `org.thenets.MumbleNeo` in `~/.local/share/applications`
+(gnome-shell shows notifications only from an app with one; the portal's
+registry refuses an id without one). `E2E_VERBOSE=1` prints every
+`neotest` line; `LINUX_E2E_ENV="K=V,…"` passes more environment to every
+app instance.
+
+**The packages.** `LINUX_E2E_APP=flatpak|appimage` runs the suite against
+the installed Flatpak (`flatpak run --filesystem=<run dir> --env=…
+org.thenets.MumbleNeo`: its sandbox does not inherit the unit's
+environment, and the recording and shots go to the shared run folder) or
+the AppImage in `~/neo/<lane>/packages/`, steps quic, chat and restart
+unless `LINUX_E2E_STEPS` says otherwise, screenshots in
+`.gate/logs/linux-<kind>-e2e/`. `make linux-e2e-package` installs the
+package from `linux/dist` first:
+
+```sh
+make linux-flatpak linux-appimage
+LINUX_GATE=1 make linux-e2e-package LINUX_E2E_PACKAGE=flatpak
+LINUX_GATE=1 make linux-e2e-package LINUX_E2E_PACKAGE=appimage
+```
+
+**Popover stress.** `linux/test/stress-popovers.mjs` opens and closes the
+volume popover and a context menu many times with shots
+(`E2E_TARGET=../../linux/test/stress-popovers.mjs` through `run.sh`, as
+`make linux-e2e` sets it up; `STRESS_ROUNDS`).
+
+## Desktop services (Neo.Platform.Linux/Desktop, Identity)
+
+The OS pieces besides audio, each behind the seam Neo.Shell or Neo.Core
+defines, all by P/Invoke on system libraries or D-Bus (Tmds.DBus.Protocol):
+the platform library has no UI toolkit dependency.
+`LinuxDesktopServices.Secrets / IdentityKeys / ImageCodec` are the
+`PlatformServices` factories.
+
+| Service | Type | Seam | Unavailable when / how it says so |
+|---|---|---|---|
+| Passwords | `LibSecretStore` (libsecret `secret_password_*v_sync`; Secret portal inside a Flatpak) | `ISecretStore` (then `PasswordStore`) | no libsecret, no Secret Service, a dismissed unlock prompt: `DesktopServiceUnavailableException` with libsecret's message; `FallbackSecrets` keeps passwords for the launch |
+| Identity key | `LinuxIdentityKeySource`: P-256 (.NET `ECDsa`), PKCS#8 in the Secret Service (`kind=identity`, `account=identity-key`), else `$XDG_DATA_HOME/mumble-neo/identity-key.p8` (0600) | `IIdentityKeySource` | Secret Service fails: the file (`Location`, `SecretServiceError` say which); a later launch with a Secret Service moves the file key in. Both fail: throws, `EngineFactory` uses a key for the launch. `NEO_IDENTITY_FILE` / `NEO_EPHEMERAL` never reach it (handled in `EngineFactory`, as on Windows and the Mac) |
+| Avatars | `PixbufImageCodec` (libgdk_pixbuf: loader with `size-prepared` scaling, EXIF orientation, PNG / JPEG save) | `IImageCodec` | `Create()` throws without libgdk_pixbuf; the methods return null, as WIC's |
+| Global keys | `GlobalShortcutsPortal` (XDG GlobalShortcuts portal; `HeldShortcuts`, `XdgShortcuts`) | `IGlobalKeySource` | no session bus, no portal, no GlobalShortcuts in it: `StartAsync` throws; dismissed or refused binding: `Failed`. `InstallAsync(router)` hands either to `KeyRouter.AttachGlobal(null, why)` |
+| Tray | `StatusNotifierTray` (StatusNotifierItem + com.canonical.dbusmenu from `TrayModel.Menu`, `DbusMenuModel`, `TrayPixmap`) | events `Activated`, `MenuClicked(TrayAction)`, `MenuOpening` | no `org.kde.StatusNotifierWatcher` (stock GNOME without the AppIndicator extension): `StartAsync` throws; `RegistrationChanged` when the watcher goes and comes back (it re-registers) |
+| Unread badge | `LauncherEntryBadge` (`com.canonical.Unity.LauncherEntry.Update`, `Query`) | `IBadge` | no session bus: `CreateAsync` throws; `SetCount` returns -1 when the signal could not be sent. Stock GNOME has no listener (nothing fails) |
+| Notifications | `ChatNotifications` + `INotificationSink` / `DesktopNotification` | — | the sink (GNotification in the GTK shell) returns false |
+
+**Notifications.** The GTK shell implements `INotificationSink` with
+GNotification; `linux/tools/NeoDesktopSpike/GNotificationSink.cs` is a
+working one over Gir.Core's Gio. A click (default action or the "Open"
+button) runs the app action `app.open-conversation` with the string target
+`ChatDesktopLogic.Thread(...)`; the shell registers it (`GNotificationSink.Install`)
+and passes activations to `ChatNotifications.Activate`. gnome-shell drops
+notifications from an app with no installed `<app id>.desktop`, so a dev run
+needs one (the packages ship it).
+
+**App id.** The portal identifies a host (non-Flatpak) app through
+`org.freedesktop.host.portal.Registry.Register`, which `GlobalShortcutsPortal`
+calls first; it refuses an id without an installed `.desktop` file
+("App info not found"), and GNOME then discards the bind ("invalid app_id").
+
+**NeoDesktopSpike** (`linux/tools/NeoDesktopSpike`) shows each piece in the
+session: `tray`, `badge`, `portal`, `secret`, `identity`, `image`, `notify`
+(see its Program.cs). Tests: `Neo.Platform.Linux.Tests` runs the pure parts
+anywhere (`dotnet test` on the host) and the rest in the VM session
+(`[LinuxFact]`, `[SessionBusFact]`, `[DesktopFact]`).
+
+### The VM's desktop for these tests
+
+- **No login keyring.** Auto-login leaves no password to unlock a login
+  keyring, and the VM has none, so the default collection does not exist:
+  storing there makes GNOME Keyring prompt for a new keyring's password. The
+  tests use the `session` collection (in memory, never prompts) and check that
+  the default one either round-trips or fails within `LibSecretStore.Timeout`.
+  A hand-written unencrypted `login.keyring` (GNOME Keyring's textual format)
+  was tried: the daemon lists it but every call into it hangs, so it was
+  dropped. Answering the creation prompt through AT-SPI (as for the shortcuts
+  dialog below) is the likely way to get one, not done yet.
+- **Global shortcuts without the dialog.** On GNOME 48 the first
+  `BindShortcuts` of an app opens Settings' "Add Keyboard Shortcuts" dialog
+  (gnome-control-center's GlobalShortcutsProvider, D-Bus activated); "Add"
+  stores the binding in dconf, and later binds of the same shortcut ids ask
+  nothing (xdg-desktop-portal-gnome grabs them through
+  `org.gnome.Shell.GrabAccelerators` at once). A test pre-approves by writing
+  what "Add" writes:
+
+  ```sh
+  dconf write /org/gnome/settings-daemon/global-shortcuts/applications "['org.thenets.MumbleNeo']"
+  dconf write /org/gnome/settings-daemon/global-shortcuts/org.thenets.MumbleNeo/shortcuts \
+    "[('ptt', {'shortcuts': <['F12']>, 'description': <'Push to talk'>})]"
+  ```
+
+  plus an installed `org.thenets.MumbleNeo.desktop` (the Registry needs it).
+  `PortalVmTests.PreApprove` does exactly this. The stored accelerator wins
+  over `preferred_trigger`. Two more ways, both used once by lane B:
+  pressing the dialog's "Add" through AT-SPI (`Atspi` from Python, the
+  button named "Add" in the app `gnome-control-center-global-shortcuts-provider`),
+  and, to press the bound key without hardware, Mutter's
+  `org.gnome.Mutter.RemoteDesktop` (CreateSession, Start,
+  NotifyKeyboardKeysym), which the portal reports as Activated then
+  Deactivated (the test does this with F11).
+- **GNOME 48 quirks the portal code absorbs.** A session binds once ("Session
+  already has bound shortcuts"), so a new plan closes the session and binds in
+  a new one. A successful bind (approved in the dialog, or already approved) is
+  answered with response 2 although
+  the keys are grabbed and the shortcuts come back with their
+  `trigger_description`; `GlobalShortcutsPortal` takes a response that carries
+  shortcuts as bound. A held key repeats `Activated`; `HeldShortcuts` reports
+  one press. The shell fires these grabs in its normal mode only: with the
+  Activities overview open (a stray click on Activities, or the login
+  overview), a bound key does nothing. Tests close it first by setting
+  `org.gnome.Shell`'s `OverviewActive` to false (allowed over D-Bus).
+- **Spikes in run-session units.** `run-session.sh` kills the unit's whole
+  cgroup when its command exits, background children included: a script that
+  starts the spike and returns ends it. Keep the script alive for as long as
+  the spike must run (as lane B's evidence scripts did), or use `-d`.
+
+## Packaging
+
+Two packages, both built in the VM and copied to `linux/dist/` on the host:
+a **Flatpak** bundle (the main one: sandboxed, the GNOME runtime supplies
+GTK and libadwaita) and an **AppImage** (one file, GTK 4 and libadwaita
+bundled). Both carry the same desktop file, AppStream metainfo and icon
+(`linux/packaging/`, icon from `desktop/build/`), with the app id
+`org.thenets.MumbleNeo`, the `Adw.Application` id in `Program.AppId` (so
+the window matches its desktop entry on Wayland). The desktop entry's text
+and categories are those of the Electron app (`desktop/electron-builder.yml`,
+whose id is `org.thenets.mumble-neo`; a Flatpak id cannot contain `-`).
+
+```sh
+make linux-flatpak     # linux/dist/MumbleNeo-<version>-aarch64.flatpak
+make linux-appimage    # linux/dist/MumbleNeo-<version>-aarch64.AppImage
+make linux-dist        # both, plus the x86_64 ones (built under qemu-user, not run)
+```
+
+Each runs `dotnet/scripts/native.sh` for the Linux rids on the host first,
+then, under the VM lock, syncs to `~/neo/$(LINUX_LANE)` and runs the
+package scripts there. `<version>` is `LINUX_VERSION` (default: `git
+describe`, without a leading `v`). State stays in `linux/packaging/build/`
+in the VM (gitignored, kept by `sync.sh`), so rebuilds are incremental.
+
+| | |
+|---|---|
+| `linux/packaging/org.thenets.MumbleNeo.yml` | flatpak-builder manifest |
+| `linux/packaging/flatpak.sh [aarch64\|x86_64]` | builds it, exports a bundle (`FLATPAK_INSTALL=1` also installs it) |
+| `linux/packaging/appimage/build.sh [aarch64\|x86_64]` | publish, then `container.sh` in podman |
+| `linux/packaging/appimage/container.sh` | the AppDir and linuxdeploy, inside the container |
+| `linux/packaging/appimage/AppRun` | the AppImage's entry point |
+| `org.thenets.MumbleNeo.desktop`, `.metainfo.xml` | shared; the metainfo's `<release>` gets the version and date at build time |
+
+### Flatpak
+
+- **Runtime** `org.gnome.Platform//48` (GTK 4.18, libadwaita 1.7), SDK
+  `org.gnome.Sdk//48` with the `org.freedesktop.Sdk.Extension.dotnet9`
+  extension: the GNOME the VM runs. Flathub marks GNOME 48 (and
+  freedesktop 24.08) end-of-life since March 2026, and `flatpak install`
+  says so. Moving to a newer runtime is a one-line change plus a re-test:
+  Gir.Core 0.8.1 binds libadwaita 1.9, so newer libadwaita only widens
+  what the app may use (and the dotnet extension's branch follows the
+  freedesktop base).
+- **Modules:**
+  1. `libneo_apm`: `OUT=/app/lib linux/native/build.sh`, so the loader
+     finds it in `/app/lib`. **webrtc-audio-processing-1 needs no module:**
+     the GNOME 48 runtime has it (1.3, from the freedesktop 24.08 base,
+     abseil too): the SDK has the headers and `.pc`, the Platform
+     `libwebrtc-audio-processing-1.so.3`. (A first version built 1.3 from
+     its release tarball as a meson module; it found the SDK's abseil and
+     only duplicated the runtime's library.) Should a later runtime drop
+     it, that module comes back, from
+     `https://freedesktop.org/software/pulseaudio/webrtc-audio-processing/`;
+  2. the app: `dotnet publish -r linux-<rid> --self-contained` into
+     `/app/lib/mumble-neo`, with `libneo.so` and `libopus.so` beside it, a
+     `/app/bin/mumble-neo` launcher, the desktop file, metainfo and icons.
+- **finish-args:** `--share=network --share=ipc --socket=wayland
+  --socket=fallback-x11 --device=dri --socket=pulseaudio`, plus
+  `--talk-name=org.kde.StatusNotifierWatcher` (tray) and
+  `--talk-name=com.canonical.Unity` (launcher badge). Notifications,
+  secrets and global shortcuts go through portals.
+- **Install and run:**
+  `flatpak install --user --bundle MumbleNeo-<version>-aarch64.flatpak`, then
+  `flatpak run org.thenets.MumbleNeo` (`--env=NEO_FAKE=default` for the
+  demo). The bundle names Flathub as its runtime repo, so a machine without
+  GNOME 48 fetches it.
+- **A local build, not a Flathub one.** The app module restores NuGet
+  packages with network access (`build-args: --share=network`), and takes
+  `libneo.so`/`libopus.so` prebuilt from `dotnet/native/linux-<rid>/`
+  (zig on the Mac). For Flathub, a later step: offline NuGet sources
+  (`flatpak-dotnet-generator.py` writes a `nuget-sources.json` from the
+  project's restore), and libneo built from source in the manifest (the Go
+  SDK extension plus vendored Go modules, and the vendored libopus with its
+  `config.h`).
+- **protoc.** `dotnet/scripts/protoc-args.sh` (the linux-arm64 Grpc.Tools
+  protoc crash on response files) works inside flatpak-builder too: the
+  project wires it in by OS and architecture, and the SDK has bash.
+
+### AppImage
+
+**Base: Debian 13 (trixie), not Ubuntu 24.04.** The app uses
+`Adw.ToggleGroup`, which is libadwaita **1.7**; it also uses
+`AdwOverlaySplitView` (1.4), `AdwDialog`, `AdwPreferencesDialog` (1.5),
+`AdwSwitchRow` (1.4), `AdwBanner` (1.3). Ubuntu 24.04 has libadwaita 1.5 and
+GTK 4.14, so it cannot run the app with its own libraries, and bundling a
+newer libadwaita from source there would also mean a newer GTK (libadwaita
+1.7 needs GTK ≥ 4.17), and with it newer pango, glib and the rest. Debian
+13 ships libadwaita 1.7 and GTK 4.18, the versions of GNOME 48 that the
+app is built and tested against. The price is the glibc floor: **glibc
+2.41** (Debian 13+, Ubuntu 25.04+, Fedora 42+). Older systems use the
+Flatpak.
+
+How it is built (`appimage/build.sh`):
+
+1. `dotnet publish -r linux-<rid> --self-contained` with the VM's .NET SDK
+   (a cross-RID publish: the x86_64 one needs no emulated dotnet), plus
+   `libneo.so` and `libopus.so`;
+2. a podman container of the target arch (`docker.io/library/debian:trixie`;
+   x86_64 under qemu-user) runs `container.sh`: it installs GTK 4,
+   libadwaita, libpulse and `libwebrtc-audio-processing-dev`, builds
+   `libneo_apm.so` against them into `usr/lib`, puts the publish in
+   `opt/mumble-neo` (outside `usr/`, so linuxdeploy leaves the .NET and Go
+   libraries alone), adds the Adwaita icon theme, and runs **linuxdeploy**
+   with **linuxdeploy-plugin-gtk** (`DEPLOY_GTK_VERSION=4`, both from their
+   `continuous` releases, cached in `linux/packaging/build/appimage/tools/`,
+   their sha256 printed). The libraries the app opens by name (Gir.Core's
+   GTK, libadwaita, graphene, cairo-gobject, pangocairo, harfbuzz-gobject;
+   libpulse; libneo_apm) are passed as `--library`, so they and their
+   dependencies are bundled; linuxdeploy's excludelist leaves out glibc,
+   the GL/EGL drivers and a few core X11 and Wayland libraries, which come
+   from the host. Debian's libadwaita links libappstream, which brings
+   curl, gnutls, krb5 and ldap along: a good part of the size;
+3. linuxdeploy wraps a custom AppRun in its own (which sources the hooks
+   first), so the script puts ours back in place, copies the icon to the
+   top level for `.DirIcon`, makes everything world-readable, and runs
+   **appimagetool** (also `continuous`; it downloads the type2 runtime).
+
+**`AppRun`** sources linuxdeploy's hooks itself (schemas, pixbuf loaders,
+`GTK_PATH`, `XDG_DATA_DIRS`), then undoes two of the GTK plugin's choices:
+`GDK_BACKEND=x11` (GTK 4 runs natively on Wayland; a value the user set
+wins) and `GTK_THEME=Adwaita:<variant>` (it overrides libadwaita's own
+stylesheet and breaks dark mode). It puts the bundled `usr/lib` first on
+`LD_LIBRARY_PATH`, because Gir.Core and the P/Invokes `dlopen` by soname,
+and execs `opt/mumble-neo/MumbleNeo`.
+
+Run it with `chmod +x MumbleNeo-*.AppImage && ./MumbleNeo-*.AppImage`
+(the type2 runtime needs `fusermount`; without FUSE,
+`--appimage-extract-and-run`). ICU comes from the host (.NET probes the
+installed version).
+
+**X11.** Forced onto X11 (`GDK_BACKEND=x11`, as linuxdeploy's hook would
+have it), the app in the VM's Xwayland seemed to stay at "Looking up the
+server…" on `NEO_FAKE=default`. The app is not stuck: that run started
+while GNOME's Activities overview was open (as it is at login), and
+mutter does not let an Xwayland window draw new frames while it is only
+shown in the overview, so the window kept its first frame. The model goes
+on meanwhile (in a test-mode run in the overview the app connects, trusts
+the certificate and sends and hears voice), and the window shows the
+current state as soon as the overview closes. Out of the overview the
+same AppImage joins at once on X11 too. A Wayland window is drawn in the
+overview, which is one more reason AppRun keeps GTK's own backend choice.
+
+### x86_64
+
+`make linux-dist` builds both x86_64 packages in the arm64 VM, through
+`qemu-user-static`'s binfmt handler (registered with the `F` flag, so it
+works in containers and in flatpak-builder's sandbox): `flatpak.sh x86_64`
+installs the x86_64 GNOME 48 runtime, SDK and dotnet9 extension for neo the
+first time (about 1.5 GB), and the AppImage's container runs as `amd64`.
+They are built, not run, like the Windows x64 build.
+
+**No emulated dotnet.** The x86_64 .NET SDK under qemu-user fails
+(`MSB4184: The expression "[MSBuild]::GetTargetFrameworkVersion(net6.0)"
+cannot be evaluated`). So the app is always published by the VM's native
+arm64 dotnet with `-r linux-x64` (a cross-RID publish, which .NET does
+without help): `appimage/build.sh` always works that way, and `flatpak.sh`
+does it for a cross build into `build/prebuilt-<arch>/`, a source the
+manifest copies into `/app/lib/mumble-neo` instead of running `dotnet
+publish` (the directory is empty for a native build, which publishes inside
+flatpak-builder as usual). Only C/C++ (libneo_apm), apt and linuxdeploy run
+emulated.
+
+### Sizes and disk
+
+| | aarch64 | x86_64 |
+|---|---|---|
+| Flatpak bundle (the app only; the runtime comes from Flathub) | 28 MB | 31 MB |
+| AppImage | 65 MB | 68 MB |
+
+Installed, the Flatpak's `/app/lib/mumble-neo` is about 105 MB (the
+self-contained .NET runtime, Gir.Core, libneo). In the VM the packaging
+state (`linux/packaging/build/`, both arches) takes about 1.5 GB, and neo's
+user Flatpak installation (the x86_64 runtime, SDK and dotnet extension
+for cross builds, plus the installed app) about 3.6 GB.
+
+**Checked in the VM** (screenshots in light and dark on `NEO_FAKE=default`):
+the aarch64 bundle installed with `flatpak install --user --bundle` and run
+with `flatpak run`; the aarch64 AppImage run directly. Inside the sandbox,
+`libneo_apm.so` loads by name from `/app/lib` (`neo_apm_abi` returns 1)
+with the runtime's webrtc-audio-processing; from the AppImage it loads the
+bundled one. (On FakeEngine there is no audio engine, so Settings ›
+Diagnostics shows none; the live engine's report under the packages comes
+with the package e2e runs.) `desktop-file-validate` and `appstreamcli
+validate` pass; `flatpak-builder-lint` is not installed in the VM.
+
+### What is unchecked
+
+- the x86_64 packages running anywhere;
+- other distributions than the VM's Fedora 42 (the AppImage on Debian,
+  Ubuntu 25.04+, Arch; the Flatpak on KDE); host themes and input methods
+  against the bundled GTK;
+- a Flathub build (offline sources, libneo from source), and signing
+  (bundles come from a local repo, AppImages are unsigned).

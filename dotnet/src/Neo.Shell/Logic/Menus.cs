@@ -166,6 +166,14 @@ public static class Menus
     /// </summary>
     public static string? LaterMilestone(DialogRoute d)
     {
+        return LaterMilestone(d, Product);
+    }
+
+    /// <summary>What the toasts call this app ("the Windows app", "the Linux app"); each shell sets its own at launch.</summary>
+    public static string Product { get; set; } = "Windows app";
+
+    public static string? LaterMilestone(DialogRoute d, string product)
+    {
         string what;
         switch (d)
         {
@@ -178,7 +186,7 @@ public static class Menus
             case DialogRoute.ServerStatus: what = "Server status"; break;
             default: return null;
         }
-        return $"{what} comes in a later version of the Windows app; the web client has it today.";
+        return $"{what} comes in a later version of the {product}; the web client has it today.";
     }
 
     /// <summary>The Whisper button's text: "Whisper", or the latched target.</summary>
