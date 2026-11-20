@@ -75,7 +75,7 @@ try {
   const { page, errors } = await joined(browser, `set${Date.now().toString(36).slice(-4)}`)
 
   // 1. The settings page opens and shows every section.
-  const SECTIONS = ['Profile', 'Voice', 'Playback', 'Shortcuts', 'Text & chat', 'Appearance', 'Identity', 'Access tokens', 'Connection', 'Audio diagnostics']
+  const SECTIONS = ['Profile', 'Voice', 'Playback', 'Video', 'Shortcuts', 'Text & chat', 'Appearance', 'Identity', 'Access tokens', 'Connection', 'Audio diagnostics']
   await page.click('[aria-label="Settings"]')
   await page.waitForSelector('.set-layout', { timeout: 10000 })
   const sections = (await page.locator('.set-nav').allInnerTexts()).map((t) => t.trim())
@@ -117,7 +117,7 @@ try {
   await box('Always show member list').click()
   await until(() => storedSettings(page), (st) => st.alwaysShowMembers === true)
   const stored = await page.evaluate(() => localStorage.getItem('mumble-neo:settings:v1'))
-  check('settings persist to localStorage', !!stored && stored.includes(`"version":12`))
+  check('settings persist to localStorage', !!stored && stored.includes(`"version":13`))
 
   await page.reload({ waitUntil: 'domcontentloaded' })
   // Joined before, no password: the page joins again by itself, under the remembered name.
