@@ -163,6 +163,15 @@ export const FAST_TEMPORAL_LAYERS = 1
 export const PAUSE_PROBE_MS = 8000
 export const PAUSE_PROBE_MAX_MS = 60_000
 /**
+ * The probe also wants the queue empty, not just clean: at most this many
+ * seconds (at the small layer's rate) waiting, three samples running. Less
+ * than one small frame (~0.03 s at 30 fps): an uplink that only just carries
+ * the small layer always holds about one frame of it, so its samples land
+ * under the 0.05 clean mark by chance; resuming layer 0 there only fills the
+ * queue and pauses it again.
+ */
+export const PAUSE_PROBE_FILL_S = 0.02
+/**
  * Severe uplink congestion (fast shares): this many seconds of video (at the
  * target bitrate) waiting in the streams, two samples (seconds) running. Simulcast
  * pauses layer 0 at once instead of stepping it down; otherwise bitrates
@@ -424,6 +433,8 @@ export class RateController implements RateControl {
   /** Samples in a row with SEVERE_FILL_S or more of fill. */
   private severeRun = 0
   private clean = 0
+  /** Samples in a row with at most PAUSE_PROBE_FILL_S of fill (the pause probe's streak). */
+  private empty = 0
   private baseRtt = Infinity
   private lastRescale = -Infinity
   private pausedAt = -Infinity
@@ -487,6 +498,7 @@ export class RateController implements RateControl {
   private down(now: number, severe: boolean): 'rate' | 'scale' | null {
     const st = this.state
     this.clean = 0
+    this.empty = 0
     this.congested++
     if (severe && this.simulcast && !st.paused) {
       // A second or more of video stuck in the streams, and still a second
@@ -539,9 +551,11 @@ export class RateController implements RateControl {
     // Only an empty queue counts as room to grow.
     if (s.fill > 0.05) {
       this.clean = 0
+      this.empty = 0
       return null
     }
     this.clean++
+    this.empty = s.fill <= PAUSE_PROBE_FILL_S ? this.empty + 1 : 0
     if (this.clean < 3) return null
     if (this.simulcast) {
       if (this.mode === 'quality' && st.fps < this.maxFps) return this.raiseFps()
@@ -550,7 +564,7 @@ export class RateController implements RateControl {
         return 'rate'
       }
       if (st.paused) {
-        if (now - this.pausedAt < this.probeMs) return null
+        if (now - this.pausedAt < this.probeMs || this.empty < 3) return null
         // Probe: layer 0 again, from its floor.
         st.paused = false
         st.bitrate = this.minBitrate
