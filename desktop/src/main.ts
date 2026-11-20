@@ -319,11 +319,13 @@ function fromPicker(e: IpcMainEvent | IpcMainInvokeEvent): boolean {
   }
 }
 
-// The web client needs the microphone, notifications, the clipboard (copy,
-// paste pictures), fullscreen (the screen viewer, the photo viewer), screen
-// capture (getDisplayMedia, then share.ts picks the source), the speaker
-// choice (setSinkId) and persistent storage (its identity key). Nothing
-// else, and only for the chosen server.
+// The web client needs the microphone and the camera ('media': Electron
+// asks once per getUserMedia, with details.mediaTypes 'audio' and/or
+// 'video', and the check handler answers enumerateDevices' labels for both),
+// notifications, the clipboard (copy, paste pictures), fullscreen (the
+// screen viewer, the photo viewer), screen capture (getDisplayMedia, then
+// share.ts picks the source), the speaker choice (setSinkId) and persistent
+// storage (its identity key). Nothing else, and only for the chosen server.
 const GRANT = new Set<string>([
   'media',
   'notifications',
@@ -338,7 +340,8 @@ const GRANT = new Set<string>([
 function guardPermissions(s: Session): void {
   s.setPermissionRequestHandler((_wc, permission, callback, details) => {
     const ok = GRANT.has(permission) && isChosenOrigin(details.requestingUrl)
-    record({ kind: 'permission', permission, origin: details.requestingUrl, granted: ok })
+    const mediaTypes = (details as { mediaTypes?: string[] }).mediaTypes
+    record({ kind: 'permission', permission, origin: details.requestingUrl, granted: ok, ...(mediaTypes ? { mediaTypes } : {}) })
     callback(ok)
   })
   s.setPermissionCheckHandler((_wc, permission, requestingOrigin) => GRANT.has(permission) && isChosenOrigin(requestingOrigin))
