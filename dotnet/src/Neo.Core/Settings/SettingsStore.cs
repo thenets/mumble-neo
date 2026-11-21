@@ -1,4 +1,4 @@
-// Where Settings live: one blob, {"version": 12, "settings": {...}}, the
+// Where Settings live: one blob, {"version": 13, "settings": {...}}, the
 // shape the web keeps in localStorage and the Mac in UserDefaults. A port of
 // macos/Sources/NeoKit/Settings/SettingsStore.swift. The storage is an
 // interface: FileBlobStorage in the app (one JSON file per key under

@@ -107,6 +107,7 @@ public sealed partial class AppModel : ObservableObject, IDisposable
         _localVolumeStorage = storage;
         _localVolumes = DecodeVolumes(storage.Data(VolumesKey));
         _state = _state with { Status = engine.Status };
+        _localCamera = engine.LocalCamera;
         _subscription = engine.Subscribe(Handle);
         ApplyAudioSettings();
         Settings.Changed += OnSettingsChanged;
@@ -122,6 +123,7 @@ public sealed partial class AppModel : ObservableObject, IDisposable
     /// <summary>Re-resolve the voice targets whenever the stored bindings change.</summary>
     private void OnSettingsChanged(object? sender, SettingsChangedEventArgs e)
     {
+        CameraSettingsChanged(e.OldValue, e.NewValue);
         if (e.OldValue.VoiceTargets == e.NewValue.VoiceTargets) return;
         PruneWhisper();
         SyncVoiceTargets();
@@ -132,6 +134,7 @@ public sealed partial class AppModel : ObservableObject, IDisposable
         Settings.Changed -= OnSettingsChanged;
         _subscription?.Dispose();
         _subscription = null;
+        DisposeCameras();
     }
 
     // observable state
@@ -409,6 +412,7 @@ public sealed partial class AppModel : ObservableObject, IDisposable
                 Untrusted = u;
                 break;
         }
+        HandleCameraEvent(e);
     }
 
     // requests

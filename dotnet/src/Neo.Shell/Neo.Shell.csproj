@@ -21,5 +21,6 @@
     <ProjectReference Include="../Neo.Audio/Neo.Audio.csproj" />
     <ProjectReference Include="../Neo.Native/Neo.Native.csproj" />
     <ProjectReference Include="../Neo.Live/Neo.Live.csproj" />
+    <ProjectReference Include="../Neo.Video/Neo.Video.csproj" />
   </ItemGroup>
 </Project>

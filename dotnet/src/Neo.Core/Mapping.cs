@@ -140,7 +140,34 @@ public static class Mapping
                 },
             };
         }
+        if (c.Camera is { } cam)
+        {
+            o = o with
+            {
+                Camera = new CameraConfig
+                {
+                    Enabled = cam.Enabled,
+                    MaxWidth = cam.MaxWidth,
+                    MaxHeight = cam.MaxHeight,
+                    MaxFps = cam.MaxFps,
+                    MaxBitrate = cam.MaxBitrate,
+                    MaxFrameBytes = cam.MaxFrameBytes,
+                    MaxCamerasPerChannel = cam.MaxCamerasPerChannel,
+                    Transcode = cam.Transcode,
+                },
+            };
+        }
         return o;
+    }
+
+    /// <summary>UserState.camera: share_id 0 means the camera ended.</summary>
+    public static CameraInfo? CameraInfo(Pb.CameraInfo c)
+    {
+        if (c.ShareId == 0) return null;
+        ValueList<ScreenShareLayer> layers = c.Layers.Count == 0
+            ? [new ScreenShareLayer(c.Width, c.Height, 0)]
+            : c.Layers.Select(l => new ScreenShareLayer(l.Width, l.Height, l.Bitrate, l.Transcoded)).ToValueList();
+        return new CameraInfo(c.ShareId, c.Codec, c.Width, c.Height, c.Framerate, layers, Math.Max(1, Math.Min(3, c.TemporalLayers)));
     }
 
     /// <summary>UserState.screen_share: share_id 0 means the share ended.</summary>
@@ -209,7 +236,8 @@ public static class Mapping
         ListeningAdd: NonEmptyList(u.ListeningAdd),
         ListeningRemove: NonEmptyList(u.ListeningRemove),
         ListeningVolume: NonEmptyMap(u.ListeningVolume),
-        PluginIdentity: u.HasPluginIdentity ? u.PluginIdentity : null);
+        PluginIdentity: u.HasPluginIdentity ? u.PluginIdentity : null,
+        Camera: u.Camera is { } cam ? Optional.Some(CameraInfo(cam)) : default);
 
     /// <summary>A complete User from a snapshot UserState (missing fields defaulted).</summary>
     public static User UserFull(Pb.UserState u) => new(
@@ -232,7 +260,8 @@ public static class Mapping
         Bridged: u.Bridged,
         Listening: u.Listening.ToValueList(),
         ListeningVolume: NonEmptyMap(u.ListeningVolume),
-        PluginIdentity: u.HasPluginIdentity && u.PluginIdentity.Length > 0 ? u.PluginIdentity : null);
+        PluginIdentity: u.HasPluginIdentity && u.PluginIdentity.Length > 0 ? u.PluginIdentity : null,
+        Camera: u.Camera is { } cam ? CameraInfo(cam) : null);
 
     public static TextMessage TextMessage(Pb.TextMessage t) => new(
         t.Actor, t.Message, Sessions: t.Sessions.ToValueList(), Channels: t.ChannelIds.ToValueList(),

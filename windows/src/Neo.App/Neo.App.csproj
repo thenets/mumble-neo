@@ -67,6 +67,13 @@
           CopyToOutputDirectory="PreserveNewest"
           CopyToPublishDirectory="PreserveNewest"
           Visible="false" />
+    <!-- neovpx.dll (libvpx's VP9, camera video): optional; without it cameras are off (no camera-v1). -->
+    <None Include="$(NeoAppNativeDir)neovpx.dll"
+          Condition="Exists('$(NeoAppNativeDir)neovpx.dll')"
+          Link="%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="PreserveNewest"
+          Visible="false" />
   </ItemGroup>
   <Target Name="NeoCheckNative" BeforeTargets="Build">
     <Error Condition="!Exists('$(NeoAppNativeDir)libneo.dll') or !Exists('$(NeoAppNativeDir)opus.dll')"

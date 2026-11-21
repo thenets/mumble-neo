@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Camera video's media side, shared by the native clients: the codec seam
+       (IVideoEncoder / IVideoDecoder) with its libvpx implementation over
+       neovpx, the camera seam a platform implements (ICameraDevices /
+       ICameraSource delivering raw I420 or NV12 frames), the send loop on
+       neo_camera_frame / neo_camera_submit, one decoder per watched sender,
+       and CameraBridge (Neo.Core's ILiveCamera). Portable: builds and tests on
+       any host; drawing and capture devices are the platforms'. -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <RootNamespace>Neo.Video</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Neo.Video.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Neo.Proto/Neo.Proto.csproj" />
+    <ProjectReference Include="../Neo.Native/Neo.Native.csproj" />
+    <ProjectReference Include="../Neo.Core/Neo.Core.csproj" />
+  </ItemGroup>
+</Project>

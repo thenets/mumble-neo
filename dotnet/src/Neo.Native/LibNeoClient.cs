@@ -22,7 +22,7 @@ namespace Neo.Native;
 /// returned (no callback in flight, none to come). A callback never lets an
 /// exception reach native code. The library itself is never unloaded.
 /// </remarks>
-public sealed unsafe class LibNeoClient : INeoCore
+public sealed unsafe partial class LibNeoClient : INeoCore
 {
     /// <summary><c>neo_version()</c>.</summary>
     public static string Version => LibNeo.Version;
@@ -64,6 +64,23 @@ public sealed unsafe class LibNeoClient : INeoCore
             throw new LibNeoException(h == 0 ? LibNeo.EInval : h);
         }
         _handle = h;
+        if (config.Camera)
+        {
+            // Before any neo_connect: camera-v1 goes in Hello only with these registered.
+            var ccb = new NeoCameraCallbacks
+            {
+                Size = (nuint)sizeof(NeoCameraCallbacks),
+                Ctx = GCHandle.ToIntPtr(_ctx),
+                OnCameraFrame = &OnCameraFrame,
+            };
+            var rc = LibNeo.neo_camera_set_callbacks(h, &ccb);
+            if (rc < 0)
+            {
+                Close();
+                throw new LibNeoException(rc);
+            }
+            CameraEnabled = true;
+        }
     }
 
     ~LibNeoClient() => Close();
@@ -94,6 +111,7 @@ public sealed unsafe class LibNeoClient : INeoCore
         }
         LibNeo.neo_client_free(h);
         _box.Voice = null;
+        _box.Camera = null;
         _box.Events.Writer.TryComplete();
         _ctx.Free();
         GC.SuppressFinalize(this);
@@ -232,6 +250,9 @@ public sealed unsafe class LibNeoClient : INeoCore
 
         /// <summary>Read lock-free on every frame; written rarely.</summary>
         public volatile ICoreVoiceReceiver? Voice;
+
+        /// <summary>Read lock-free on every camera frame; written rarely.</summary>
+        public volatile ICoreCameraReceiver? Camera;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

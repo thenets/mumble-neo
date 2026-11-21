@@ -57,6 +57,8 @@ public sealed class AppServices : IDisposable
     public DesktopPrefs Prefs { get; }
     /// <summary>The live stack (null on FakeEngine).</summary>
     public Neo.Live.LiveStack? Live { get; }
+    /// <summary>The engine's camera pictures: the newest per camera, for the camera grid to draw.</summary>
+    public CameraFrameStore CameraFrames { get; } = new();
     private readonly IdentityKey? _identity;
     private readonly EngineSubscription? _blobsWatch;
     private readonly EngineSubscription? _fakeBlobs;
@@ -104,6 +106,7 @@ public sealed class AppServices : IDisposable
                 : new FallbackSecrets(platform.Secrets()));
         }
         Model = new AppModel(engine, new SettingsStore(storage), new RecentServers(storage), storage, passwords, trust);
+        engine.SetCameraSink(CameraFrames);
         // Every change of the stored settings reaches the engine (the dock, Settings, the demo).
         Model.Settings.Changed += (_, _) => Model.ApplyAudioSettings();
         Keys = new KeyRouter(Model);
@@ -186,8 +189,10 @@ public sealed class AppServices : IDisposable
         _blobsWatch?.Dispose();
         Keys.Dispose();
         Model.Dispose();
+        Model.Engine.SetCameraSink(null);
         if (Live is { } stack) stack.Dispose();
         else Model.Engine.Dispose();
+        CameraFrames.Dispose();
         (_identity as IDisposable)?.Dispose();
     }
 }

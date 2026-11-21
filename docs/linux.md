@@ -499,6 +499,66 @@ anywhere (`dotnet test` on the host) and the rest in the VM session
   starts the spike and returns ends it. Keep the script alive for as long as
   the spike must run (as lane B's evidence scripts did), or use `-d`.
 
+## Camera video
+
+The shared layer in `dotnet/` carries camera video end to end, the same as
+for the Windows client ([windows.md](windows.md), "Camera video", has the
+full list and test mode's `camera` words); what is left for this app is
+the camera device and drawing.
+
+**Shared, in short:** `libneovpx.so` (libvpx v1.17.0 cross-built with zig
+by `dotnet/scripts/native.sh` against glibc 2.34: Neon on linux-arm64,
+portable C on linux-x64, pthreads) behind `dotnet/scripts/neo_vpx.c`;
+Neo.Native's `neo_camera_*` bindings and `MonoClock` (CLOCK_MONOTONIC here,
+libneo's `recv_mono_ns` clock); Neo.Video's codec seam (`IVideoEncoder` /
+`IVideoDecoder`, libvpx by default), camera seam (`ICameraDevices` /
+`ICameraSource`), send loop (`CameraSender`), viewers (`CameraReceiver`) and
+`CameraBridge`; Neo.Core's camera state, settings v13, `IEngine` camera calls,
+`AppModel`'s wanted set and FakeEngine's cameras (`NEO_FAKE=cameras`);
+Neo.Shell's `CameraGrid` (tiles, layout, badge) and `CameraFrameStore`
+(`AppServices.CameraFrames`). In test mode the camera is the synthetic test
+pattern (`NEO_TEST_CAMERA`).
+
+**The seams this app implements:**
+
+1. **`ICameraDevices`**, given to `PlatformServices.CameraDevices`: the
+   camera portal (`org.freedesktop.portal.Camera`, `AccessCamera` then
+   `OpenPipeWireRemote`) and PipeWire's video nodes, so it works inside the
+   Flatpak; plain V4L2 (`/dev/video*`, `VIDIOC_*`) as the fallback outside
+   it. `Open(id, w, h, fps)` negotiates NV12 or I420 (YUYV needs a
+   conversion to I420 first) near the preset's capture
+   (`CameraQualities.Capture`); throw `CameraException` with a message for
+   the user (no camera, the portal refused, busy). It is called off the UI
+   thread.
+2. **`ICameraSource`**: hand each buffer to
+   `ICameraFrameHandler.OnCameraFrame` as a `RawCameraFrame` (planes,
+   strides, the buffer's CLOCK_MONOTONIC time in ns, or 0 for now) on the
+   PipeWire / capture thread; `OnCameraLost` when the stream errors or the
+   node goes away. `Stop()` must not return while a frame is being delivered.
+3. **Drawing**: the camera grid above the chat from `CameraGrid.Tiles` and
+   `CameraGrid.Layout`. On `app.CameraFrames.Updated` (posted with
+   `GLib.Idle` through the GLib `SynchronizationContext`), take the newest
+   picture (`Take(tile.FrameSession)`), make a texture (`VideoFrame.ToBgra`
+   into a `Gdk.MemoryTexture` as B8G8R8A8_PREMULTIPLIED, or a GL shader over
+   the I420 planes), mirror it when `frame.Mirrored`, letterbox it
+   (`CameraGrid.Contain`), dispose the frame; `Ended` clears the tile.
+4. **Reporting tiles**: `model.ReportCameraTile(session, new
+   CameraTile(visible, width, height, scaleFactor))` on every allocation,
+   scroll out of view or removal, and `model.WindowHidden` when the window
+   is hidden or minimised.
+5. **Controls**: the voice bar's camera toggle (`ToggleCamera`,
+   `CameraBlocker`), the camera and quality menus, Settings > Video, the
+   camera badge (`CameraGrid.Badge` / `Act`); the model shows the toasts.
+6. **Packaging**: `libneovpx.so` next to `libneo.so` and `libopus.so`
+   (`linux/packaging/flatpak.sh`, the Flatpak manifest and
+   `appimage/build.sh` still list only those two; the manifest builds them
+   from source, so libvpx needs a module there), plus the camera portal in
+   the Flatpak's permissions. Without the library the app runs with cameras
+   off (no `camera-v1`).
+
+**Not yet checked:** `libneovpx.so` on Linux itself (built, exports and
+glibc symbols checked on the host only); camera devices in the VM.
+
 ## Packaging
 
 Two packages, both built in the VM and copied to `linux/dist/` on the host:

@@ -27,7 +27,7 @@ public static class EngineFactory
             var audio = AudioController.Options.FromEnvironment();
             // The test tone replaces the microphone: no capture at all.
             if (audio.TestToneHz is not null) audio = audio with { CaptureEnabled = false };
-            var stack = Neo.Live.LiveStack.Make(key, Version, Backend(o, platform), audio);
+            var stack = Neo.Live.LiveStack.Make(key, Version, Backend(o, platform), audio, cameras: Cameras(o, platform));
             return new Made(stack.Engine, null, stack, key);
         }
         catch (Exception e)
@@ -53,6 +53,27 @@ public static class EngineFactory
             return new VirtualAudioBackend(new VirtualDeviceOptions { Clock = VirtualClock.RealTime, Capture = capture });
         }
         return platform.AudioBackend();
+    }
+
+    /// <summary>
+    /// The cameras: the OS's, or in test mode the synthetic test pattern
+    /// (NEO_TEST_CAMERA=synthetic, the default there; =device keeps the OS
+    /// cameras, =off sends none; =synthetic also works outside test mode).
+    /// </summary>
+    public static Neo.Video.ICameraDevices? Cameras(LaunchOptions o, PlatformServices platform)
+    {
+        var want = LaunchOptions.Value("NEO_TEST_CAMERA");
+        if (want == "off") return null;
+        if (want == "synthetic" || (o.Test is not null && want != "device")) return new Neo.Video.SyntheticCameraDevices();
+        try
+        {
+            return platform.CameraDevices?.Invoke();
+        }
+        catch (Exception e)
+        {
+            Log.Error("cameras unavailable; camera video is receive-only", e);
+            return null;
+        }
     }
 
     public static IdentityKey Identity(LaunchOptions o, PlatformServices platform)

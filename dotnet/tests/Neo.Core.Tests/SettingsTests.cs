@@ -40,9 +40,9 @@ internal static class SettingsHelpers
 public class SettingsSchemaTests
 {
     [Fact]
-    public void IsVersion12AndCoercesGarbageToDefaults()
+    public void IsVersion13AndCoercesGarbageToDefaults()
     {
-        Assert.Equal(12, Settings.SchemaVersion);
+        Assert.Equal(13, Settings.SchemaVersion);
         Assert.Equal(Settings.Defaults, SettingsHelpers.Coerce(null));
         Assert.Equal(Settings.Defaults, SettingsHelpers.Coerce("nope"));
         Assert.Equal(Settings.Defaults, SettingsHelpers.Coerce(J.Arr(1, 2)));
@@ -117,12 +117,45 @@ public class SettingsSchemaTests
         Assert.Contains("\"micMode\":\"vad\"", json);
         Assert.Contains("\"outputVolume\":100,", json);
         Assert.Contains("\"openThresholdDb\":-45,", json);
-        Assert.EndsWith("},\"version\":12}", json);
+        Assert.EndsWith("},\"version\":13}", json);
+        Assert.Contains("\"cameraQuality\":\"auto\",", json);
+        Assert.Contains("\"cameraAutoShow\":true,", json);
     }
 }
 
 public class SettingsMigrationTests
 {
+    [Fact]
+    public void V12PayloadGetsTheCameraDefaults()
+    {
+        var s = SettingsHelpers.Migrate(12, SettingsHelpers.Defaults(o =>
+        {
+            o.Remove("cameraDeviceId");
+            o.Remove("cameraQuality");
+            o.Remove("cameraViewQuality");
+            o.Remove("cameraAutoShow");
+            o["displayName"] = "Bo";
+        }));
+        Assert.Equal("Bo", s.DisplayName);
+        Assert.Equal("", s.CameraDeviceId);
+        Assert.Equal(CameraQuality.Auto, s.CameraQuality);
+        Assert.Equal(CameraQuality.Auto, s.CameraViewQuality);
+        Assert.True(s.CameraAutoShow);
+    }
+
+    [Fact]
+    public void CameraSettingsCoerceAndRoundTrip()
+    {
+        var s = SettingsHelpers.Coerce(J.Obj(("cameraDeviceId", new string('d', 300)), ("cameraQuality", "verylow"),
+            ("cameraViewQuality", "ultra"), ("cameraAutoShow", false)));
+        Assert.Equal(256, s.CameraDeviceId.Length);
+        Assert.Equal(CameraQuality.VeryLow, s.CameraQuality);
+        Assert.Equal(CameraQuality.Auto, s.CameraViewQuality);
+        Assert.False(s.CameraAutoShow);
+        Assert.Equal(s, SettingsHelpers.Coerce(s.Json));
+        Assert.Empty(s.Extra);
+    }
+
     [Fact]
     public void V4PayloadTakesTheNewDefaults()
     {
@@ -227,9 +260,9 @@ public class SettingsMigrationTests
     [Fact]
     public void DiscardsUnknownVersions()
     {
-        Assert.Equal(Settings.Defaults, SettingsHelpers.Migrate(13, SettingsHelpers.V2));
+        Assert.Equal(Settings.Defaults, SettingsHelpers.Migrate(14, SettingsHelpers.V2));
         Assert.Equal(Settings.Defaults, SettingsHelpers.Migrate(null, SettingsHelpers.V2));
-        Assert.Equal(Settings.Defaults, SettingsHelpers.Migrate("12", SettingsHelpers.V2));
+        Assert.Equal(Settings.Defaults, SettingsHelpers.Migrate("13", SettingsHelpers.V2));
     }
 
     [Fact]
@@ -294,7 +327,7 @@ public class SettingsStoreTests
         Assert.Equal("Zoe", again.Settings.DisplayName);
         Assert.Equal(200, again.Settings.OutputVolume);
         var blob = J.Parse(storage.Data(SettingsStore.Key));
-        Assert.Equal((J)12, blob?["version"]);
+        Assert.Equal((J)13, blob?["version"]);
 
         storage.Set(SettingsStore.Key, Encoding.UTF8.GetBytes("{not json"));
         Assert.Equal(Settings.Defaults, new SettingsStore(storage).Settings);

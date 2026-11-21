@@ -1,4 +1,4 @@
-// Persisted user preferences, schema version 12: the shape, the defaults and
+// Persisted user preferences, schema version 13: the shape, the defaults and
 // the coercion that turns any parsed payload (hand-edited, half-written, or
 // from an older version) into a complete Settings. A port of
 // macos/Sources/NeoKit/Settings/Settings.swift (web/src/settings/schema.ts).
@@ -37,6 +37,11 @@ public static class SettingsEnums
         [typeof(PositionalMode)] = [(PositionalMode.Auto, "auto"), (PositionalMode.On, "on"), (PositionalMode.Off, "off")],
         [typeof(ShareModeSetting)] = [(ShareModeSetting.Quality, "quality"), (ShareModeSetting.Fast, "fast")],
         [typeof(ThemeChoice)] = [(ThemeChoice.System, "system"), (ThemeChoice.Light, "light"), (ThemeChoice.Dark, "dark")],
+        [typeof(CameraQuality)] =
+        [
+            (CameraQuality.Auto, "auto"), (CameraQuality.High, "high"), (CameraQuality.Mid, "mid"),
+            (CameraQuality.Low, "low"), (CameraQuality.VeryLow, "verylow"),
+        ],
     };
 
     public static string RawValue<T>(this T v) where T : struct, Enum =>
@@ -77,7 +82,7 @@ public sealed record VoiceTargetBinding(
 
 public sealed record Settings
 {
-    public const int SchemaVersion = 12;
+    public const int SchemaVersion = 13;
 
     // Profile
     public string DisplayName { get; init; } = "";
@@ -125,6 +130,16 @@ public sealed record Settings
     public bool ShareAudio { get; init; }
     public ShareModeSetting ShareMode { get; init; } = ShareModeSetting.Fast;
 
+    // Camera (docs/protocol.md section 12; v13)
+    /// <summary>The camera to open ("" = the system's default).</summary>
+    public string CameraDeviceId { get; init; } = "";
+    /// <summary>"Camera quality": the most you send (the adaptation runs below it); followed while live too.</summary>
+    public CameraQuality CameraQuality { get; init; } = CameraQuality.Auto;
+    /// <summary>"Incoming video quality": the most you receive of each camera (Auto: from the tile's size).</summary>
+    public CameraQuality CameraViewQuality { get; init; } = CameraQuality.Auto;
+    /// <summary>Show the cameras in your channel by themselves; off, a click on a camera badge shows one.</summary>
+    public bool CameraAutoShow { get; init; } = true;
+
     // Text & chat
     public SendKey SendKey { get; init; } = SendKey.Enter;
     public bool NotifySound { get; init; } = true;
@@ -161,7 +176,8 @@ public sealed record Settings
         "inputDeviceId", "autoGain", "outputDeviceId", "outputVolume", "outputAuto", "outputDenoise", "outputLevel",
         "jitterMinMs", "jitterMaxMs", "voiceTargets", "pluginOrigins", "positionalAudio", "accessTokens",
         "shareAudio", "shareMode", "sendKey", "notifySound", "presenceSound", "highlightMentions", "groupMessages",
-        "theme", "textScale", "reduceMotion", "alwaysShowMembers",
+        "theme", "textScale", "reduceMotion", "alwaysShowMembers", "cameraDeviceId", "cameraQuality", "cameraViewQuality",
+        "cameraAutoShow",
     };
 
     // access tokens
@@ -240,6 +256,10 @@ public sealed record Settings
                 ["textScale"] = TextScale,
                 ["reduceMotion"] = ReduceMotion,
                 ["alwaysShowMembers"] = AlwaysShowMembers,
+                ["cameraDeviceId"] = CameraDeviceId,
+                ["cameraQuality"] = CameraQuality.RawValue(),
+                ["cameraViewQuality"] = CameraViewQuality.RawValue(),
+                ["cameraAutoShow"] = CameraAutoShow,
             };
             return JsonValue.Obj(o);
         }
@@ -404,7 +424,7 @@ public static partial class SettingsCoercion
         return output;
     }
 
-    /// <summary>Coerce an arbitrary parsed payload into a complete v12 Settings.</summary>
+    /// <summary>Coerce an arbitrary parsed payload into a complete v13 Settings.</summary>
     public static Settings Coerce(JsonValue? raw)
     {
         if (raw?.AsObject is not { } o) return new Settings();
@@ -455,6 +475,11 @@ public static partial class SettingsCoercion
             ReduceMotion = Bool(F("reduceMotion"), d.ReduceMotion),
             AlwaysShowMembers = Bool(F("alwaysShowMembers"), d.AlwaysShowMembers),
 
+            CameraDeviceId = Str(F("cameraDeviceId"), 256),
+            CameraQuality = OneOf(F("cameraQuality"), d.CameraQuality),
+            CameraViewQuality = OneOf(F("cameraViewQuality"), d.CameraViewQuality),
+            CameraAutoShow = Bool(F("cameraAutoShow"), d.CameraAutoShow),
+
             Extra = o.Where(p => !Settings.KnownKeys.Contains(p.Key)).ToValueMap(),
         };
     }
@@ -465,7 +490,8 @@ public static partial class SettingsCoercion
     internal const double V2DefaultReleaseMs = 500;
 
     /// <summary>
-    /// Bring a stored payload of any known version to v12. Unknown versions
+    /// Bring a stored payload of any known version to v13 (v12 -> v13 only
+    /// adds the camera settings, so 3..13 coerce as they are). Unknown versions
     /// are discarded wholesale (defaults). See web schema.ts migrate for the
     /// history of each step.
     /// </summary>

@@ -69,6 +69,31 @@ internal sealed class FakeCore : INeoCore
     public long BlobPut(Ln.BlobPut put, ReadOnlySpan<byte> bytes) => 2;
     public void BlobCancel(long id) { }
 
+    // camera (CameraCoreTests)
+    public bool CameraEnabled { get; set; }
+    public List<Ln.CameraStartOptions> CameraStarts { get; } = [];
+    public List<Ln.CameraStartOptions> CameraReplaces { get; } = [];
+    public List<Ln.CameraQuality> CameraQualities { get; } = [];
+    public List<Ln.CameraWatchSet> CameraWatches { get; } = [];
+    public int CameraStops { get; private set; }
+    public LibNeoException? CameraError { get; set; }
+
+    public void CameraStart(Ln.CameraStartOptions options)
+    {
+        if (CameraError is { } e) throw e;
+        CameraStarts.Add(options);
+    }
+
+    public void CameraReplace(Ln.CameraStartOptions options) => CameraReplaces.Add(options);
+    public void CameraSetQuality(Ln.CameraQuality quality) => CameraQualities.Add(quality);
+    public void CameraStop() => CameraStops++;
+
+    public void CameraWatch(Ln.CameraWatchSet set)
+    {
+        if (CameraError is { } e) throw e;
+        CameraWatches.Add(set);
+    }
+
     public void Close()
     {
         Closed = true;
@@ -87,10 +112,10 @@ internal sealed class LiveRig
     public readonly LiveEngine Engine;
     public readonly List<EngineEvent> Events = [];
 
-    public LiveRig()
+    public LiveRig(ILiveCamera? camera = null)
     {
         Engine = new LiveEngine(Core, Audio, IdentityStore.LoadOrCreate(new MemoryKeyStorage()),
-            new LiveEngineOptions { Scheduler = Clock, RequestTimeoutMs = 200 });
+            new LiveEngineOptions { Scheduler = Clock, RequestTimeoutMs = 200, Camera = camera });
         Engine.Subscribe(Events.Add);
     }
 
@@ -125,13 +150,13 @@ internal sealed class LiveRig
     }
 
     /// <summary>A whole connection: CONNECTING ... snapshot ... CONNECTED as session.</summary>
-    public void ConnectAndSync(uint session = 7, Pb.UserState[]? users = null, Pb.ChannelState[]? channels = null)
+    public void ConnectAndSync(uint session = 7, Pb.UserState[]? users = null, Pb.ChannelState[]? channels = null, Pb.ServerConfig? config = null)
     {
         Status(Ln.Phase.Connecting);
         Status(Ln.Phase.Handshaking, s => s.Transport = Pb.SessionTransport.Quic);
         Message(m => m.ServerHello = new Pb.ServerHello());
         Status(Ln.Phase.Syncing);
-        Message(m => m.ServerConfig = new Pb.ServerConfig { MaxBandwidth = 72000 });
+        Message(m => m.ServerConfig = config ?? new Pb.ServerConfig { MaxBandwidth = 72000 });
         foreach (var c in channels ?? [Channel(0, "Root"), Channel(1, "Lobby"), Channel(2, "Side")]) Message(m => m.ChannelState = c);
         foreach (var u in users ?? [User(session, "Win"), User(3, "Web")]) Message(m => m.UserState = u);
         Message(m => m.ServerSync = new Pb.ServerSync { Session = session, WelcomeText = "hi" });
@@ -143,18 +168,18 @@ internal sealed class LiveRig
     }
 
     /// <summary>Run body on a fresh serial context with a fresh rig.</summary>
-    public static async Task Run(Func<LiveRig, Task> body)
+    public static async Task Run(Func<LiveRig, Task> body, Func<ILiveCamera>? camera = null)
     {
         using var ctx = new SerialContext("live-engine-test");
-        await ctx.Run(() => body(new LiveRig()));
+        await ctx.Run(() => body(new LiveRig(camera?.Invoke())));
         Assert.Empty(ctx.Errors);
     }
 
-    public static Task Run(Action<LiveRig> body) => Run(r =>
+    public static Task Run(Action<LiveRig> body, Func<ILiveCamera>? camera = null) => Run(r =>
     {
         body(r);
         return Task.CompletedTask;
-    });
+    }, camera);
 }
 
 public class LiveEngineTests

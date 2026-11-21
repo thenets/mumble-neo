@@ -381,6 +381,7 @@ public static class Reducer
             PrioritySpeaker = d.PrioritySpeaker ?? u.PrioritySpeaker,
             Recording = d.Recording ?? u.Recording,
             ScreenShare = d.ScreenShare.HasValue ? d.ScreenShare.Value : u.ScreenShare,
+            Camera = d.Camera.HasValue ? d.Camera.Value : u.Camera,
             Comment = d.Comment ?? u.Comment,
             CommentHash = d.CommentHash ?? u.CommentHash,
             AvatarHash = d.AvatarHash ?? u.AvatarHash,

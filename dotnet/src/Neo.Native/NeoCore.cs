@@ -12,7 +12,7 @@ namespace Neo.Native;
 /// <c>NeoCore</c>). Every call returns at once; the core works asynchronously
 /// and reports through <see cref="Events"/>.
 /// </summary>
-public interface INeoCore : IDisposable
+public partial interface INeoCore : IDisposable
 {
     /// <summary>Every event, in order. Consumed by one reader (the UI thread).</summary>
     ChannelReader<LibNeoEvent> Events { get; }

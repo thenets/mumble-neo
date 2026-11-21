@@ -7,5 +7,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/Neo.Native/Neo.Native.csproj" />
+    <!-- The camera tests encode and decode real VP9 (Neo.Video over neovpx). -->
+    <ProjectReference Include="../../src/Neo.Video/Neo.Video.csproj" />
   </ItemGroup>
 </Project>

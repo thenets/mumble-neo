@@ -27,6 +27,7 @@ public abstract record LibNeoEvent
                 LibNeo.EventStats => new StatsEvent(Stats.Parser.ParseFrom(payload)),
                 LibNeo.EventBlob => new BlobEvent(Libneo.V1.BlobEvent.Parser.ParseFrom(payload)),
                 LibNeo.EventLog => new LogEvent(Log.Parser.ParseFrom(payload)),
+                LibNeo.EventCamera => new CameraEvent(Libneo.V1.CameraEvent.Parser.ParseFrom(payload)),
                 _ => new UnknownEvent(kind, payload.ToArray()),
             };
         }
@@ -49,6 +50,9 @@ public abstract record LibNeoEvent
     public sealed record BlobEvent(Libneo.V1.BlobEvent Blob) : LibNeoEvent;
 
     public sealed record LogEvent(Log Log) : LibNeoEvent;
+
+    /// <summary>The camera's state and the watched cameras (started, stopped, watch_refused, viewer).</summary>
+    public sealed record CameraEvent(Libneo.V1.CameraEvent Camera) : LibNeoEvent;
 
     /// <summary>A kind this build does not know, or a payload that failed to decode.</summary>
     public sealed record UnknownEvent(int Kind, byte[] Payload) : LibNeoEvent;
