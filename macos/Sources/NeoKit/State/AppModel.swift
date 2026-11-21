@@ -83,6 +83,28 @@ public final class AppModel {
     public var localVolumePopover: LocalVolumeAnchor?
     // end lane 3.3
 
+    // Camera video (AppModel+Camera.swift)
+    /// Your camera as the engine runs it.
+    public internal(set) var localCamera: LocalCameraState = .off
+    /// The camera pipeline's stats (nil: none yet, or nothing running).
+    public internal(set) var cameraStats: CameraStats?
+    /// Each camera tile's last report (in view, size).
+    public internal(set) var cameraTiles: [SessionID: CameraTile] = [:]
+    /// Cameras you chose to show while they do not show by themselves (cameraAutoShow off).
+    public internal(set) var cameraShown: Set<SessionID> = []
+    /// The enlarged camera (nil: the plain grid).
+    public internal(set) var cameraFocus: SessionID?
+    /// The window has been hidden long enough to stop receiving cameras.
+    public internal(set) var camerasPaused = false
+    /// The main window is hidden (minimised, or another Space): after
+    /// CameraSelectors.hiddenStopMs nothing is received until it shows again.
+    public var windowHidden = false {
+        didSet { if windowHidden != oldValue { windowHiddenChanged() } }
+    }
+    @ObservationIgnored var hiddenTimer: Task<Void, Never>?
+    @ObservationIgnored var watchTimer: Task<Void, Never>?
+    @ObservationIgnored var sentWants: [CameraWant]?
+
     public init(
         engine: Engine, settings: SettingsStore, recents: RecentServers, storage: BlobStorage,
         passwords: PasswordStoring = MemoryPasswords(), trust: TrustStoring = MemoryTrust()
@@ -95,9 +117,11 @@ public final class AppModel {
         self.localVolumeStorage = storage
         localVolumes = Self.decodeVolumes(storage.data(forKey: Self.volumesKey))
         state.status = engine.status
+        localCamera = engine.localCamera
         subscription = engine.subscribe { [weak self] e in self?.handle(e) }
         applyAudioSettings()
         watchVoiceTargets()
+        watchCameraSettings(settings.settings)
         Task { [weak self] in
             let id = await engine.identity()
             self?.identity = id
@@ -289,7 +313,10 @@ public final class AppModel {
             mic = m
         case .untrustedCert(let u):
             untrusted = u
+        case .localCamera, .cameraStats, .cameraWatchRefused:
+            break
         }
+        handleCameraEvent(e)
     }
 
     // MARK: - requests

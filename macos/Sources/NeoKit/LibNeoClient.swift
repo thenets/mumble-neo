@@ -48,6 +48,7 @@ public enum LibNeoEvent: Sendable {
     case stats(Libneo_V1_Stats)
     case blob(Libneo_V1_BlobEvent)
     case log(Libneo_V1_Log)
+    case camera(Libneo_V1_CameraEvent)
     /// A kind this build does not know, or a payload that failed to decode.
     case unknown(kind: Int32, payload: Data)
 
@@ -59,6 +60,7 @@ public enum LibNeoEvent: Sendable {
             case Int32(NEO_EVENT_STATS): self = .stats(try Libneo_V1_Stats(serializedBytes: payload))
             case Int32(NEO_EVENT_BLOB): self = .blob(try Libneo_V1_BlobEvent(serializedBytes: payload))
             case Int32(NEO_EVENT_LOG): self = .log(try Libneo_V1_Log(serializedBytes: payload))
+            case Int32(NEO_EVENT_CAMERA): self = .camera(try Libneo_V1_CameraEvent(serializedBytes: payload))
             default: self = .unknown(kind: kind, payload: payload)
             }
         } catch {
@@ -75,6 +77,8 @@ private final class CallbackBox: Sendable {
     let signer: (@Sendable (Data) -> Data?)?
     /// Where on_voice goes (nil: dropped).
     let voice = Mutex<(any CoreVoiceReceiver)?>(nil)
+    /// Where on_camera_frame goes (nil: dropped).
+    let camera = Mutex<(any CoreCameraReceiver)?>(nil)
 
     init(continuation: AsyncStream<LibNeoEvent>.Continuation, signer: (@Sendable (Data) -> Data?)?) {
         self.continuation = continuation
@@ -95,6 +99,8 @@ public final class LibNeoClient: NeoCore {
     public let events: AsyncStream<LibNeoEvent>
 
     private let handle: Mutex<neo_handle> // 0 once freed
+    /// The camera callbacks are registered (ClientConfig.camera): camera-v1 is announced.
+    public let cameraEnabled: Bool
     private let box: Unmanaged<CallbackBox>
 
     public init(config: Libneo_V1_ClientConfig, signer: (@Sendable (Data) -> Data?)? = nil) throws {
@@ -135,6 +141,26 @@ public final class LibNeoClient: NeoCore {
             box.release()
             continuation.finish()
             throw LibNeoError(code: h)
+        }
+        if config.camera {
+            // camera-v1 goes in Hello only with these registered before neo_connect.
+            var ccb = neo_camera_callbacks()
+            ccb.size = MemoryLayout<neo_camera_callbacks>.size
+            ccb.ctx = box.toOpaque()
+            ccb.on_camera_frame = { ctx, f in
+                guard let ctx, let f else { return }
+                let box = Unmanaged<CallbackBox>.fromOpaque(ctx).takeUnretainedValue()
+                guard let r = box.camera.withLock({ $0 }) else { return }
+                let v = f.pointee
+                r.coreCameraFrame(CoreVideoFrame(
+                    sender: v.sender, shareId: v.share_id, layer: v.layer, keyframe: v.keyframe != 0, temporal: v.temporal,
+                    reset: v.reset != 0, width: Int(v.width), height: Int(v.height), timestampUs: v.timestamp_us,
+                    presentMonoNs: v.present_mono_ns, data: UnsafeBufferPointer(start: v.data, count: v.data == nil ? 0 : v.len)))
+            }
+            let rc = withUnsafePointer(to: &ccb) { neo_camera_set_callbacks(h, $0) }
+            cameraEnabled = rc == NEO_OK
+        } else {
+            cameraEnabled = false
         }
         self.events = stream
         self.handle = Mutex(h)
@@ -231,6 +257,154 @@ public final class LibNeoClient: NeoCore {
     public func blobCancel(_ id: Int64) throws {
         try withHandle { neo_blob_cancel($0, id) }
     }
+
+    // MARK: - NeoCore: camera video
+
+    public func setCameraReceiver(_ receiver: (any CoreCameraReceiver)?) {
+        handle.withLock { h in
+            if h > 0 { box.takeUnretainedValue().camera.withLock { $0 = receiver } }
+        }
+    }
+
+    public func cameraStart(_ options: Libneo_V1_CameraStartOptions) throws {
+        let pb = try options.serializedBytes() as [UInt8]
+        try withHandle { h in pb.withUnsafeBufferPointer { neo_camera_start(h, $0.baseAddress, $0.count) } }
+    }
+
+    public func cameraReplace(_ options: Libneo_V1_CameraStartOptions) throws {
+        let pb = try options.serializedBytes() as [UInt8]
+        try withHandle { h in pb.withUnsafeBufferPointer { neo_camera_replace(h, $0.baseAddress, $0.count) } }
+    }
+
+    public func cameraSetQuality(_ quality: CameraQuality) throws {
+        try withHandle { neo_camera_set_quality($0, Int32(quality.wire)) }
+    }
+
+    public func cameraStop() {
+        _ = try? withHandle { neo_camera_stop($0) }
+    }
+
+    public func cameraWatch(_ set: Libneo_V1_CameraWatchSet) throws {
+        let pb = try set.serializedBytes() as [UInt8]
+        try withHandle { h in pb.withUnsafeBufferPointer { neo_camera_watch(h, $0.baseAddress, $0.count) } }
+    }
+
+    public func cameraDecoderReset(_ session: UInt32) {
+        _ = try? withHandle { neo_camera_decoder_reset($0, session) }
+    }
+
+    public func cameraFrame(captureMonoNs: UInt64, order: inout CameraOrder) -> Int64 {
+        let h = handle.withLock { $0 }
+        guard h > 0 else { return Int64(NEO_ECLOSED) }
+        var o = neo_camera_order()
+        let tok = neo_camera_frame(h, captureMonoNs, &o)
+        order = CameraOrder(o)
+        return tok
+    }
+
+    public func cameraSubmit(token: UInt32, layer: Int, flags: UInt8, temporal: UInt8, data: UnsafeRawBufferPointer) -> Int32 {
+        let h = handle.withLock { $0 }
+        guard h > 0 else { return Int32(NEO_ECLOSED) }
+        return neo_camera_submit(h, token, UInt8(clamping: layer), flags, temporal, data.bindMemory(to: UInt8.self).baseAddress, data.count)
+    }
+}
+
+/// One layer of a camera order (neo_camera_layer_order).
+public struct CameraLayerOrder: Equatable, Sendable {
+    public var width: Int
+    public var height: Int
+    /// What to configure this layer's encoder with now (bits/s).
+    public var bitrate: UInt32
+    /// Encode this frame on this layer; as a keyframe.
+    public var encode: Bool
+    public var keyframe: Bool
+    /// Nothing is encoded on it until it resumes (with a keyframe).
+    public var paused: Bool
+    public init(width: Int, height: Int, bitrate: UInt32, encode: Bool, keyframe: Bool = false, paused: Bool = false) {
+        self.width = width
+        self.height = height
+        self.bitrate = bitrate
+        self.encode = encode
+        self.keyframe = keyframe
+        self.paused = paused
+    }
+}
+
+/// What neo_camera_frame decides for one captured frame (neo_camera_order).
+public struct CameraOrder: Equatable, Sendable {
+    public var token: UInt32 = 0
+    public var shareId: UInt32 = 0
+    /// Moves on whenever a bitrate or the frame rate changed: reconfigure.
+    public var configGen: UInt32 = 0
+    public var fps: Int = 0
+    /// 1 or 3: what was declared.
+    public var temporalLayers: Int = 1
+    /// The valid layers (empty while a restart waits for the server).
+    public var layers: [CameraLayerOrder] = []
+    public init() {}
+    public init(token: UInt32, shareId: UInt32, configGen: UInt32, fps: Int, temporalLayers: Int, layers: [CameraLayerOrder]) {
+        self.token = token
+        self.shareId = shareId
+        self.configGen = configGen
+        self.fps = fps
+        self.temporalLayers = temporalLayers
+        self.layers = layers
+    }
+
+    init(_ o: neo_camera_order) {
+        token = o.token
+        shareId = o.share_id
+        configGen = o.config_gen
+        fps = Int(o.fps)
+        temporalLayers = Int(o.temporal_layers)
+        let all = [o.layers.0, o.layers.1]
+        layers = all.prefix(Int(min(o.n_layers, 2))).map {
+            CameraLayerOrder(
+                width: Int($0.width), height: Int($0.height), bitrate: $0.bitrate, encode: $0.encode != 0, keyframe: $0.keyframe != 0,
+                paused: $0.paused != 0)
+        }
+    }
+}
+
+/// One received camera frame (or a reset) as libneo's neo_video_frame. The
+/// data is valid only during the call.
+public struct CoreVideoFrame {
+    public var sender: UInt32
+    public var shareId: UInt32
+    public var layer: UInt8
+    public var keyframe: Bool
+    public var temporal: UInt8
+    /// Flush the decoder; the next frame is a keyframe. No data.
+    public var reset: Bool
+    public var width: Int
+    public var height: Int
+    public var timestampUs: Int64
+    /// When to show it, on MonoClock; 0: as soon as decoded.
+    public var presentMonoNs: UInt64
+    public var data: UnsafeBufferPointer<UInt8>
+
+    public init(
+        sender: UInt32, shareId: UInt32 = 0, layer: UInt8 = 0, keyframe: Bool, temporal: UInt8 = 0, reset: Bool = false, width: Int = 0,
+        height: Int = 0, timestampUs: Int64 = 0, presentMonoNs: UInt64 = 0, data: UnsafeBufferPointer<UInt8>
+    ) {
+        self.sender = sender
+        self.shareId = shareId
+        self.layer = layer
+        self.keyframe = keyframe
+        self.temporal = temporal
+        self.reset = reset
+        self.width = width
+        self.height = height
+        self.timestampUs = timestampUs
+        self.presentMonoNs = presentMonoNs
+        self.data = data
+    }
+}
+
+/// Where on_camera_frame goes. Called on one libneo thread per sender (in
+/// order per sender, concurrently across senders): copy and return at once.
+public protocol CoreCameraReceiver: AnyObject, Sendable {
+    func coreCameraFrame(_ frame: CoreVideoFrame)
 }
 
 /// One received, decrypted frame as libneo's neo_voice_frame. The pointers
@@ -283,6 +457,21 @@ public protocol NeoCore: AnyObject, Sendable {
     func blobGet(hash: Data) throws -> Int64
     func blobPut(_ put: Libneo_V1_BlobPut, bytes: Data) throws -> Int64
     func blobCancel(_ id: Int64) throws
+
+    // Camera video (docs/libneo.md, "Camera video")
+    /// camera-v1 is announced (ClientConfig.camera with the callbacks registered).
+    var cameraEnabled: Bool { get }
+    func setCameraReceiver(_ receiver: (any CoreCameraReceiver)?)
+    func cameraStart(_ options: Libneo_V1_CameraStartOptions) throws
+    func cameraReplace(_ options: Libneo_V1_CameraStartOptions) throws
+    func cameraSetQuality(_ quality: CameraQuality) throws
+    func cameraStop()
+    func cameraWatch(_ set: Libneo_V1_CameraWatchSet) throws
+    func cameraDecoderReset(_ session: UInt32)
+    /// neo_camera_frame: the token (> 0), 0 to skip, or a negative code (off). From the encode thread.
+    func cameraFrame(captureMonoNs: UInt64, order: inout CameraOrder) -> Int64
+    /// neo_camera_submit: NEO_OK, NEO_EWAIT, NEO_EINVAL or NEO_ESTATE. From the encode thread.
+    func cameraSubmit(token: UInt32, layer: Int, flags: UInt8, temporal: UInt8, data: UnsafeRawBufferPointer) -> Int32
     /// Free the client (after this, no event or callback arrives).
     func close()
 }
@@ -292,4 +481,24 @@ public enum NeoResult {
     public static let ok: Int32 = 0
     public static let wait = Int32(NEO_EWAIT)
     public static let notSynced = Int32(NEO_ENOTSYNCED)
+    public static let invalid = Int32(NEO_EINVAL)
+    public static let state = Int32(NEO_ESTATE)
+    /// neo_camera_submit flags.
+    public static let cameraKeyframe = UInt8(NEO_CAMERA_KEYFRAME)
+    public static let cameraSkipped = UInt8(NEO_CAMERA_SKIPPED)
+    public static let cameraFailed = UInt8(NEO_CAMERA_FAILED)
+}
+
+/// A core without camera video (test doubles that do not script it).
+extension NeoCore {
+    public var cameraEnabled: Bool { false }
+    public func setCameraReceiver(_ receiver: (any CoreCameraReceiver)?) {}
+    public func cameraStart(_ options: Libneo_V1_CameraStartOptions) throws { throw LibNeoError.state }
+    public func cameraReplace(_ options: Libneo_V1_CameraStartOptions) throws { throw LibNeoError.state }
+    public func cameraSetQuality(_ quality: CameraQuality) throws { throw LibNeoError.state }
+    public func cameraStop() {}
+    public func cameraWatch(_ set: Libneo_V1_CameraWatchSet) throws { throw LibNeoError.state }
+    public func cameraDecoderReset(_ session: UInt32) {}
+    public func cameraFrame(captureMonoNs: UInt64, order: inout CameraOrder) -> Int64 { Int64(NeoResult.state) }
+    public func cameraSubmit(token: UInt32, layer: Int, flags: UInt8, temporal: UInt8, data: UnsafeRawBufferPointer) -> Int32 { NeoResult.state }
 }

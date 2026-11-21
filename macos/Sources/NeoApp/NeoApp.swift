@@ -15,6 +15,7 @@ struct NeoApp: App {
                 .environment(delegate.context.model)
                 .environment(delegate.context.blobs) // lane 3.5
                 .environment(delegate.context.keys)  // lane 3.2
+                .environment(delegate.context.cameraFrames)
         }
         .commands {
             CommandGroup(replacing: .appInfo) {

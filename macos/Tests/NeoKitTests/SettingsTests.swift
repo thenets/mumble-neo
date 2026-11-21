@@ -21,10 +21,10 @@ private let v2: JSONValue = [
     "highlightMentions": false, "groupMessages": false, "textScale": 2, "reduceMotion": true, "alwaysShowMembers": true,
 ]
 
-@Suite("Settings schema v12")
+@Suite("Settings schema v13")
 struct SettingsSchemaTests {
-    @Test func isVersion12AndCoercesGarbageToDefaults() {
-        #expect(Settings.schemaVersion == 12)
+    @Test func isVersion13AndCoercesGarbageToDefaults() {
+        #expect(Settings.schemaVersion == 13)
         #expect(coerce(nil) == Settings.defaults)
         #expect(coerce("nope") == Settings.defaults)
         #expect(coerce([1, 2]) == Settings.defaults)
@@ -57,9 +57,34 @@ struct SettingsSchemaTests {
         s.positionalAudio = .off
         s.shareMode = .quality
         s.theme = .dark
+        s.cameraDeviceId = "cam-1"
+        s.cameraQuality = .low
+        s.cameraViewQuality = .veryLow
+        s.cameraAutoShow = false
         let wire = JSONValue.parse(s.json.serialized())
         #expect(migrate(4, wire) == s)
         #expect(migrate(12, wire) == s)
+        #expect(migrate(13, wire) == s)
+        #expect(wire?["cameraViewQuality"] == "verylow")
+    }
+
+    @Test func cameraSettingsDefaultAndCoerceAsTheWeb() {
+        let d = Settings.defaults
+        #expect(d.cameraDeviceId == "")
+        #expect(d.cameraQuality == .auto)
+        #expect(d.cameraViewQuality == .auto)
+        #expect(d.cameraAutoShow)
+        let v12 = migrate(12, ["displayName": "Bo"])
+        #expect(v12.cameraQuality == .auto && v12.cameraAutoShow)
+        let bad = coerce(["cameraQuality": "ultra", "cameraViewQuality": 3, "cameraAutoShow": "yes", "cameraDeviceId": 7])
+        #expect(bad.cameraQuality == .auto)
+        #expect(bad.cameraViewQuality == .auto)
+        #expect(bad.cameraAutoShow)
+        #expect(bad.cameraDeviceId == "")
+        let ok = coerce(["cameraQuality": "verylow", "cameraViewQuality": "mid", "cameraAutoShow": false])
+        #expect(ok.cameraQuality == .veryLow)
+        #expect(ok.cameraViewQuality == .mid)
+        #expect(!ok.cameraAutoShow)
     }
 
     @Test func keepsUnknownAndNotYetApplicableFields() {
@@ -167,7 +192,7 @@ struct SettingsMigrationTests {
     }
 
     @Test func discardsUnknownVersions() {
-        #expect(migrate(13, v2) == Settings.defaults)
+        #expect(migrate(14, v2) == Settings.defaults)
         #expect(migrate(nil, v2) == Settings.defaults)
         #expect(migrate("12", v2) == Settings.defaults)
     }
@@ -226,7 +251,7 @@ struct SettingsStoreTests {
         #expect(again.settings.displayName == "Zoe")
         #expect(again.settings.outputVolume == 200)
         let blob = JSONValue.parse(storage.data(forKey: SettingsStore.key)!)
-        #expect(blob?["version"] == 12)
+        #expect(blob?["version"] == 13)
 
         storage.set(Data("{not json".utf8), forKey: SettingsStore.key)
         #expect(SettingsStore(storage: storage).settings == Settings.defaults)

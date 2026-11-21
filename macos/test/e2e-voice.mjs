@@ -22,6 +22,9 @@
  *   Identity: register, a link code, the admin token (lane 3.4).
  *   6. Avatars and comments (lane 3.5).
  *   7. Push to talk, mute, deafen (lane 3.2).
+ *   8. Camera video: the app's synthetic camera to a web client and
+ *      a second app, the web client's camera to the app, screenshots of the
+ *      grid in light and dark (.gate/logs/macos-camera/).
  *
  * Every app instance must quit cleanly (stdin "quit", exit 0).
  * Screenshots go to .gate/logs/macos-e2e/ (and -lane3-1, -lane3-5).
@@ -36,7 +39,7 @@ import { join } from 'node:path'
 import { Harness, parseArgs, serverCtl } from '../../web/integration/harness.mjs'
 import {
   ROOT, LocalProcess, runNativeSuite, stepQuic, stepChat, closeAlice, stepWhisper, stepRestart, stepRelay,
-  stepIdentity, stepAvatars, stepVoiceControls,
+  stepIdentity, stepAvatars, stepVoiceControls, stepCamera,
 } from '../../web/integration/native-e2e.mjs'
 
 const APP = process.env.MACOS_APP ?? join(ROOT, 'macos/build/Mumble Neo.app/Contents/MacOS/MumbleNeo')
@@ -66,8 +69,8 @@ async function main() {
     prefix: 'macos',
     name: 'mac',
     title: `macOS app e2e against ${h.url} (app: ${APP})`,
-    steps: [stepQuic, stepChat, closeAlice, stepWhisper, stepRestart, stepRelay, stepIdentity, stepAvatars, stepVoiceControls],
-    pass: 'the macOS app talks to the web client both ways, end-to-end encrypted, over QUIC and the relay, whispers, and recovers from a server restart',
+    steps: [stepQuic, stepChat, closeAlice, stepWhisper, stepRestart, stepRelay, stepIdentity, stepAvatars, stepVoiceControls, stepCamera],
+    pass: 'the macOS app talks to the web client both ways, end-to-end encrypted, over QUIC and the relay, whispers, recovers from a server restart, and sends and watches cameras',
   })
 }
 

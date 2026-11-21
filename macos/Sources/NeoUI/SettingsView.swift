@@ -10,6 +10,7 @@ public enum SettingsPane: String, CaseIterable, Identifiable, Hashable {
     case profile = "Profile"
     case voice = "Voice"
     case playback = "Playback"
+    case video = "Video"
     case shortcuts = "Shortcuts"
     case chat = "Text & Chat"
     case appearance = "Appearance"
@@ -25,6 +26,7 @@ public enum SettingsPane: String, CaseIterable, Identifiable, Hashable {
         case .profile: "person.crop.circle"
         case .voice: "mic"
         case .playback: "speaker.wave.2"
+        case .video: "video"
         case .shortcuts: "keyboard"
         case .chat: "text.bubble"
         case .appearance: "paintpalette"
@@ -76,6 +78,7 @@ public struct SettingsView: View {
         case .profile: profile
         case .voice: VoicePane(devices: devices)  // lane 3.2: VoiceSettings.swift
         case .playback: PlaybackPane(devices: devices)
+        case .video: VideoPane()
         case .shortcuts: ShortcutsPane()
         case .chat: chat
         case .appearance: appearance

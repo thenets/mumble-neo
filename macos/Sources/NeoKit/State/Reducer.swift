@@ -288,6 +288,7 @@ public enum Reducer {
         if let x = d.prioritySpeaker { u.prioritySpeaker = x }
         if let x = d.recording { u.recording = x }
         if case .some(let share) = d.screenShare { u.screenShare = share }
+        if case .some(let cam) = d.camera { u.camera = cam }
         if let x = d.comment { u.comment = x }
         if let x = d.commentHash { u.commentHash = x }
         if let x = d.avatarHash { u.avatarHash = x }

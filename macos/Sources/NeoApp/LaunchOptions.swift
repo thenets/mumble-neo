@@ -22,6 +22,7 @@ import Foundation
 import NeoAudio
 import NeoKit
 import NeoLive
+import NeoVideo
 import NeoUI
 
 struct LaunchOptions {
@@ -94,6 +95,7 @@ enum EngineFactory {
         var engine: Engine
         var scenario: FakeScenario?
         var audio: AudioBridge?
+        var camera: CameraBridge?
     }
 
     static func make(_ o: LaunchOptions) -> Made {
@@ -104,12 +106,22 @@ enum EngineFactory {
         if audio.testToneHz != nil { audio.captureEnabled = false }
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
         do {
-            let parts = try LiveStack.make(identity: key, clientVersion: version, audio: audio)
-            return Made(engine: parts.engine, scenario: nil, audio: parts.audio)
+            let parts = try LiveStack.make(identity: key, clientVersion: version, audio: audio, cameras: cameras(o))
+            return Made(engine: parts.engine, scenario: nil, audio: parts.audio, camera: parts.camera)
         } catch {
             warn("cannot start the live engine (\(error)); running on the fake join screen")
             return Made(engine: FakeScenario.join.makeEngine(), scenario: .join)
         }
+    }
+
+    /// The cameras: AVFoundation's, or in test mode the synthetic test pattern
+    /// (NEO_TEST_CAMERA=synthetic, the default there; =device keeps the real
+    /// cameras, =off sends none; =synthetic also works outside test mode).
+    static func cameras(_ o: LaunchOptions) -> (any CameraDevices)? {
+        let want = ProcessInfo.processInfo.environment["NEO_TEST_CAMERA"] ?? UserDefaults.standard.string(forKey: "NEO_TEST_CAMERA")
+        if want == "off" { return nil }
+        if want == "synthetic" || (o.test != nil && want != "device") { return SyntheticCameraDevices() }
+        return AVCameraDevices()
     }
 
     static func identity(_ o: LaunchOptions) -> IdentityKey {
