@@ -10,6 +10,8 @@
 //   neo_client_new(cfg)         ClientConfig
 //   neo_connect(opts)           ConnectOptions
 //   neo_blob_put(put, bytes)    BlobPut
+//   neo_camera_start(opts)      CameraStartOptions (also neo_camera_replace)
+//   neo_camera_watch(set)       CameraWatchSet
 //   on_event(kind, pb, len)     one message per EventKind (see below)
 //
 // Conventions:
@@ -68,6 +70,10 @@ const (
 	EventKind_EVENT_KIND_BLOB EventKind = 4
 	// Log: a diagnostic line at or above the client's log level.
 	EventKind_EVENT_KIND_LOG EventKind = 5
+	// CameraEvent: the camera's state (started, stopped and why) and the
+	// cameras being watched (viewer started / ended, watch refused). Never
+	// dropped.
+	EventKind_EVENT_KIND_CAMERA EventKind = 6
 )
 
 // Enum value maps for EventKind.
@@ -79,6 +85,7 @@ var (
 		3: "EVENT_KIND_STATS",
 		4: "EVENT_KIND_BLOB",
 		5: "EVENT_KIND_LOG",
+		6: "EVENT_KIND_CAMERA",
 	}
 	EventKind_value = map[string]int32{
 		"EVENT_KIND_UNSPECIFIED":    0,
@@ -87,6 +94,7 @@ var (
 		"EVENT_KIND_STATS":          3,
 		"EVENT_KIND_BLOB":           4,
 		"EVENT_KIND_LOG":            5,
+		"EVENT_KIND_CAMERA":         6,
 	}
 )
 
@@ -243,6 +251,134 @@ func (Phase) EnumDescriptor() ([]byte, []int) {
 	return file_libneo_v1_libneo_proto_rawDescGZIP(), []int{2}
 }
 
+// CameraQuality is a camera quality preset: the sender's cap ("Camera
+// quality") and the viewer's ("Incoming video quality"), docs/protocol.md
+// section 12, Client behaviour.
+type CameraQuality int32
+
+const (
+	CameraQuality_CAMERA_QUALITY_AUTO     CameraQuality = 0
+	CameraQuality_CAMERA_QUALITY_HIGH     CameraQuality = 1
+	CameraQuality_CAMERA_QUALITY_MID      CameraQuality = 2
+	CameraQuality_CAMERA_QUALITY_LOW      CameraQuality = 3
+	CameraQuality_CAMERA_QUALITY_VERY_LOW CameraQuality = 4
+)
+
+// Enum value maps for CameraQuality.
+var (
+	CameraQuality_name = map[int32]string{
+		0: "CAMERA_QUALITY_AUTO",
+		1: "CAMERA_QUALITY_HIGH",
+		2: "CAMERA_QUALITY_MID",
+		3: "CAMERA_QUALITY_LOW",
+		4: "CAMERA_QUALITY_VERY_LOW",
+	}
+	CameraQuality_value = map[string]int32{
+		"CAMERA_QUALITY_AUTO":     0,
+		"CAMERA_QUALITY_HIGH":     1,
+		"CAMERA_QUALITY_MID":      2,
+		"CAMERA_QUALITY_LOW":      3,
+		"CAMERA_QUALITY_VERY_LOW": 4,
+	}
+)
+
+func (x CameraQuality) Enum() *CameraQuality {
+	p := new(CameraQuality)
+	*p = x
+	return p
+}
+
+func (x CameraQuality) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (CameraQuality) Descriptor() protoreflect.EnumDescriptor {
+	return file_libneo_v1_libneo_proto_enumTypes[3].Descriptor()
+}
+
+func (CameraQuality) Type() protoreflect.EnumType {
+	return &file_libneo_v1_libneo_proto_enumTypes[3]
+}
+
+func (x CameraQuality) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use CameraQuality.Descriptor instead.
+func (CameraQuality) EnumDescriptor() ([]byte, []int) {
+	return file_libneo_v1_libneo_proto_rawDescGZIP(), []int{3}
+}
+
+type CameraStopReason int32
+
+const (
+	CameraStopReason_CAMERA_STOP_REASON_UNSPECIFIED CameraStopReason = 0
+	// neo_camera_stop.
+	CameraStopReason_CAMERA_STOP_REASON_LOCAL CameraStopReason = 1
+	// The server ended it (UserState.camera share_id 0): a channel move, an
+	// admin mute, camera_enabled turned off, losing Camera in the channel.
+	CameraStopReason_CAMERA_STOP_REASON_SERVER_ENDED CameraStopReason = 2
+	// The server refused a CameraStart (code says why: CODE_CONFLICT over
+	// max_cameras_per_channel, CODE_PERMISSION_DENIED, CODE_UNIMPLEMENTED
+	// with cameras off, ...).
+	CameraStopReason_CAMERA_STOP_REASON_REFUSED CameraStopReason = 3
+	// Three invalid GOPs within 10 s (an unsolicited Result).
+	CameraStopReason_CAMERA_STOP_REASON_INVALID_GOPS CameraStopReason = 4
+	// neo_disconnect, or the connection failed for good.
+	CameraStopReason_CAMERA_STOP_REASON_DISCONNECTED CameraStopReason = 5
+	// Reserved for a refusal the host should present as a permission problem.
+	CameraStopReason_CAMERA_STOP_REASON_PERMISSION CameraStopReason = 6
+)
+
+// Enum value maps for CameraStopReason.
+var (
+	CameraStopReason_name = map[int32]string{
+		0: "CAMERA_STOP_REASON_UNSPECIFIED",
+		1: "CAMERA_STOP_REASON_LOCAL",
+		2: "CAMERA_STOP_REASON_SERVER_ENDED",
+		3: "CAMERA_STOP_REASON_REFUSED",
+		4: "CAMERA_STOP_REASON_INVALID_GOPS",
+		5: "CAMERA_STOP_REASON_DISCONNECTED",
+		6: "CAMERA_STOP_REASON_PERMISSION",
+	}
+	CameraStopReason_value = map[string]int32{
+		"CAMERA_STOP_REASON_UNSPECIFIED":  0,
+		"CAMERA_STOP_REASON_LOCAL":        1,
+		"CAMERA_STOP_REASON_SERVER_ENDED": 2,
+		"CAMERA_STOP_REASON_REFUSED":      3,
+		"CAMERA_STOP_REASON_INVALID_GOPS": 4,
+		"CAMERA_STOP_REASON_DISCONNECTED": 5,
+		"CAMERA_STOP_REASON_PERMISSION":   6,
+	}
+)
+
+func (x CameraStopReason) Enum() *CameraStopReason {
+	p := new(CameraStopReason)
+	*p = x
+	return p
+}
+
+func (x CameraStopReason) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (CameraStopReason) Descriptor() protoreflect.EnumDescriptor {
+	return file_libneo_v1_libneo_proto_enumTypes[4].Descriptor()
+}
+
+func (CameraStopReason) Type() protoreflect.EnumType {
+	return &file_libneo_v1_libneo_proto_enumTypes[4]
+}
+
+func (x CameraStopReason) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use CameraStopReason.Descriptor instead.
+func (CameraStopReason) EnumDescriptor() ([]byte, []int) {
+	return file_libneo_v1_libneo_proto_rawDescGZIP(), []int{4}
+}
+
 // LogLevel orders Log events; the NEO_LOG_* constants of libneo.h have the
 // same values.
 type LogLevel int32
@@ -284,11 +420,11 @@ func (x LogLevel) String() string {
 }
 
 func (LogLevel) Descriptor() protoreflect.EnumDescriptor {
-	return file_libneo_v1_libneo_proto_enumTypes[3].Descriptor()
+	return file_libneo_v1_libneo_proto_enumTypes[5].Descriptor()
 }
 
 func (LogLevel) Type() protoreflect.EnumType {
-	return &file_libneo_v1_libneo_proto_enumTypes[3]
+	return &file_libneo_v1_libneo_proto_enumTypes[5]
 }
 
 func (x LogLevel) Number() protoreflect.EnumNumber {
@@ -297,7 +433,7 @@ func (x LogLevel) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use LogLevel.Descriptor instead.
 func (LogLevel) EnumDescriptor() ([]byte, []int) {
-	return file_libneo_v1_libneo_proto_rawDescGZIP(), []int{3}
+	return file_libneo_v1_libneo_proto_rawDescGZIP(), []int{5}
 }
 
 // ClientConfig is fixed for the lifetime of a client handle. Everything that
@@ -318,7 +454,12 @@ type ClientConfig struct {
 	IdentitySpki []byte `protobuf:"bytes,5,opt,name=identity_spki,json=identitySpki,proto3" json:"identity_spki,omitempty"`
 	// The lowest level of Log events to deliver. Changeable later with
 	// neo_set_log_level.
-	LogLevel      LogLevel `protobuf:"varint,6,opt,name=log_level,json=logLevel,proto3,enum=libneo.v1.LogLevel" json:"log_level,omitempty"`
+	LogLevel LogLevel `protobuf:"varint,6,opt,name=log_level,json=logLevel,proto3,enum=libneo.v1.LogLevel" json:"log_level,omitempty"`
+	// Opt in to camera video (docs/libneo.md, "Camera video"): the core
+	// announces "camera-v1" in Hello only when this is set and the host has
+	// registered its camera callbacks (neo_camera_set_callbacks) before
+	// neo_connect. A "camera-v1" in capabilities is ignored otherwise.
+	Camera        bool `protobuf:"varint,7,opt,name=camera,proto3" json:"camera,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -393,6 +534,13 @@ func (x *ClientConfig) GetLogLevel() LogLevel {
 		return x.LogLevel
 	}
 	return LogLevel_LOG_LEVEL_UNSPECIFIED
+}
+
+func (x *ClientConfig) GetCamera() bool {
+	if x != nil {
+		return x.Camera
+	}
+	return false
 }
 
 // ConnectOptions describes one connection. The core reconnects with the same
@@ -966,8 +1114,12 @@ type Stats struct {
 	// lost.
 	ServerDgramRecv uint32 `protobuf:"varint,14,opt,name=server_dgram_recv,json=serverDgramRecv,proto3" json:"server_dgram_recv,omitempty"`
 	ServerDgramLost uint32 `protobuf:"varint,15,opt,name=server_dgram_lost,json=serverDgramLost,proto3" json:"server_dgram_lost,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// Our camera while it is live (absent otherwise).
+	CameraSend *CameraSendStats `protobuf:"bytes,16,opt,name=camera_send,json=cameraSend,proto3" json:"camera_send,omitempty"`
+	// One entry per camera being watched.
+	CameraView    []*CameraViewStats `protobuf:"bytes,17,rep,name=camera_view,json=cameraView,proto3" json:"camera_view,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Stats) Reset() {
@@ -1105,6 +1257,1140 @@ func (x *Stats) GetServerDgramLost() uint32 {
 	return 0
 }
 
+func (x *Stats) GetCameraSend() *CameraSendStats {
+	if x != nil {
+		return x.CameraSend
+	}
+	return nil
+}
+
+func (x *Stats) GetCameraView() []*CameraViewStats {
+	if x != nil {
+		return x.CameraView
+	}
+	return nil
+}
+
+// CameraSendStats is the send side of our camera.
+type CameraSendStats struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	ShareId uint32                 `protobuf:"varint,1,opt,name=share_id,json=shareId,proto3" json:"share_id,omitempty"`
+	// The ladder step running now and how many the ladder has.
+	Step  uint32 `protobuf:"varint,2,opt,name=step,proto3" json:"step,omitempty"`
+	Steps uint32 `protobuf:"varint,3,opt,name=steps,proto3" json:"steps,omitempty"`
+	// Frames taken (any layer) per second over the last second, and the
+	// frame rate the step runs at.
+	Fps       float32 `protobuf:"fixed32,4,opt,name=fps,proto3" json:"fps,omitempty"`
+	TargetFps uint32  `protobuf:"varint,5,opt,name=target_fps,json=targetFps,proto3" json:"target_fps,omitempty"`
+	// Bits per second sent over the last second, all layers.
+	Bitrate uint32 `protobuf:"varint,6,opt,name=bitrate,proto3" json:"bitrate,omitempty"`
+	// GOP streams reset because a newer GOP started while they were behind.
+	Superseded     uint32                  `protobuf:"varint,7,opt,name=superseded,proto3" json:"superseded,omitempty"`
+	TemporalLayers uint32                  `protobuf:"varint,8,opt,name=temporal_layers,json=temporalLayers,proto3" json:"temporal_layers,omitempty"`
+	Layers         []*CameraLayerSendStats `protobuf:"bytes,9,rep,name=layers,proto3" json:"layers,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *CameraSendStats) Reset() {
+	*x = CameraSendStats{}
+	mi := &file_libneo_v1_libneo_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CameraSendStats) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CameraSendStats) ProtoMessage() {}
+
+func (x *CameraSendStats) ProtoReflect() protoreflect.Message {
+	mi := &file_libneo_v1_libneo_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CameraSendStats.ProtoReflect.Descriptor instead.
+func (*CameraSendStats) Descriptor() ([]byte, []int) {
+	return file_libneo_v1_libneo_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *CameraSendStats) GetShareId() uint32 {
+	if x != nil {
+		return x.ShareId
+	}
+	return 0
+}
+
+func (x *CameraSendStats) GetStep() uint32 {
+	if x != nil {
+		return x.Step
+	}
+	return 0
+}
+
+func (x *CameraSendStats) GetSteps() uint32 {
+	if x != nil {
+		return x.Steps
+	}
+	return 0
+}
+
+func (x *CameraSendStats) GetFps() float32 {
+	if x != nil {
+		return x.Fps
+	}
+	return 0
+}
+
+func (x *CameraSendStats) GetTargetFps() uint32 {
+	if x != nil {
+		return x.TargetFps
+	}
+	return 0
+}
+
+func (x *CameraSendStats) GetBitrate() uint32 {
+	if x != nil {
+		return x.Bitrate
+	}
+	return 0
+}
+
+func (x *CameraSendStats) GetSuperseded() uint32 {
+	if x != nil {
+		return x.Superseded
+	}
+	return 0
+}
+
+func (x *CameraSendStats) GetTemporalLayers() uint32 {
+	if x != nil {
+		return x.TemporalLayers
+	}
+	return 0
+}
+
+func (x *CameraSendStats) GetLayers() []*CameraLayerSendStats {
+	if x != nil {
+		return x.Layers
+	}
+	return nil
+}
+
+type CameraLayerSendStats struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Width   uint32                 `protobuf:"varint,1,opt,name=width,proto3" json:"width,omitempty"`
+	Height  uint32                 `protobuf:"varint,2,opt,name=height,proto3" json:"height,omitempty"`
+	Fps     float32                `protobuf:"fixed32,3,opt,name=fps,proto3" json:"fps,omitempty"`
+	Bitrate uint32                 `protobuf:"varint,4,opt,name=bitrate,proto3" json:"bitrate,omitempty"`
+	// The rate controller's target and what the encoder is configured with
+	// (the target times the overshoot correction).
+	TargetBitrate     uint32 `protobuf:"varint,5,opt,name=target_bitrate,json=targetBitrate,proto3" json:"target_bitrate,omitempty"`
+	ConfiguredBitrate uint32 `protobuf:"varint,6,opt,name=configured_bitrate,json=configuredBitrate,proto3" json:"configured_bitrate,omitempty"`
+	Paused            bool   `protobuf:"varint,7,opt,name=paused,proto3" json:"paused,omitempty"`
+	// Counters since this camera (share id) started.
+	Keyframes       uint32  `protobuf:"varint,8,opt,name=keyframes,proto3" json:"keyframes,omitempty"`
+	FramesEncoded   uint32  `protobuf:"varint,9,opt,name=frames_encoded,json=framesEncoded,proto3" json:"frames_encoded,omitempty"`
+	Dropped         uint32  `protobuf:"varint,10,opt,name=dropped,proto3" json:"dropped,omitempty"`
+	Gops            uint32  `protobuf:"varint,11,opt,name=gops,proto3" json:"gops,omitempty"`
+	BucketSkips     uint32  `protobuf:"varint,12,opt,name=bucket_skips,json=bucketSkips,proto3" json:"bucket_skips,omitempty"`
+	BandwidthResets uint32  `protobuf:"varint,13,opt,name=bandwidth_resets,json=bandwidthResets,proto3" json:"bandwidth_resets,omitempty"`
+	QueueDrops      uint32  `protobuf:"varint,14,opt,name=queue_drops,json=queueDrops,proto3" json:"queue_drops,omitempty"`
+	Invalid         uint32  `protobuf:"varint,15,opt,name=invalid,proto3" json:"invalid,omitempty"`
+	EncodeMs        float32 `protobuf:"fixed32,16,opt,name=encode_ms,json=encodeMs,proto3" json:"encode_ms,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *CameraLayerSendStats) Reset() {
+	*x = CameraLayerSendStats{}
+	mi := &file_libneo_v1_libneo_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CameraLayerSendStats) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CameraLayerSendStats) ProtoMessage() {}
+
+func (x *CameraLayerSendStats) ProtoReflect() protoreflect.Message {
+	mi := &file_libneo_v1_libneo_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CameraLayerSendStats.ProtoReflect.Descriptor instead.
+func (*CameraLayerSendStats) Descriptor() ([]byte, []int) {
+	return file_libneo_v1_libneo_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *CameraLayerSendStats) GetWidth() uint32 {
+	if x != nil {
+		return x.Width
+	}
+	return 0
+}
+
+func (x *CameraLayerSendStats) GetHeight() uint32 {
+	if x != nil {
+		return x.Height
+	}
+	return 0
+}
+
+func (x *CameraLayerSendStats) GetFps() float32 {
+	if x != nil {
+		return x.Fps
+	}
+	return 0
+}
+
+func (x *CameraLayerSendStats) GetBitrate() uint32 {
+	if x != nil {
+		return x.Bitrate
+	}
+	return 0
+}
+
+func (x *CameraLayerSendStats) GetTargetBitrate() uint32 {
+	if x != nil {
+		return x.TargetBitrate
+	}
+	return 0
+}
+
+func (x *CameraLayerSendStats) GetConfiguredBitrate() uint32 {
+	if x != nil {
+		return x.ConfiguredBitrate
+	}
+	return 0
+}
+
+func (x *CameraLayerSendStats) GetPaused() bool {
+	if x != nil {
+		return x.Paused
+	}
+	return false
+}
+
+func (x *CameraLayerSendStats) GetKeyframes() uint32 {
+	if x != nil {
+		return x.Keyframes
+	}
+	return 0
+}
+
+func (x *CameraLayerSendStats) GetFramesEncoded() uint32 {
+	if x != nil {
+		return x.FramesEncoded
+	}
+	return 0
+}
+
+func (x *CameraLayerSendStats) GetDropped() uint32 {
+	if x != nil {
+		return x.Dropped
+	}
+	return 0
+}
+
+func (x *CameraLayerSendStats) GetGops() uint32 {
+	if x != nil {
+		return x.Gops
+	}
+	return 0
+}
+
+func (x *CameraLayerSendStats) GetBucketSkips() uint32 {
+	if x != nil {
+		return x.BucketSkips
+	}
+	return 0
+}
+
+func (x *CameraLayerSendStats) GetBandwidthResets() uint32 {
+	if x != nil {
+		return x.BandwidthResets
+	}
+	return 0
+}
+
+func (x *CameraLayerSendStats) GetQueueDrops() uint32 {
+	if x != nil {
+		return x.QueueDrops
+	}
+	return 0
+}
+
+func (x *CameraLayerSendStats) GetInvalid() uint32 {
+	if x != nil {
+		return x.Invalid
+	}
+	return 0
+}
+
+func (x *CameraLayerSendStats) GetEncodeMs() float32 {
+	if x != nil {
+		return x.EncodeMs
+	}
+	return 0
+}
+
+// CameraViewStats is one camera being watched.
+type CameraViewStats struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Session uint32                 `protobuf:"varint,1,opt,name=session,proto3" json:"session,omitempty"`
+	ShareId uint32                 `protobuf:"varint,2,opt,name=share_id,json=shareId,proto3" json:"share_id,omitempty"`
+	// The layer received now (-1 before the first keyframe) and its size.
+	Layer  int32  `protobuf:"varint,3,opt,name=layer,proto3" json:"layer,omitempty"`
+	Width  uint32 `protobuf:"varint,4,opt,name=width,proto3" json:"width,omitempty"`
+	Height uint32 `protobuf:"varint,5,opt,name=height,proto3" json:"height,omitempty"`
+	// Over the last second.
+	Fps     float32 `protobuf:"fixed32,6,opt,name=fps,proto3" json:"fps,omitempty"`
+	Bitrate uint32  `protobuf:"varint,7,opt,name=bitrate,proto3" json:"bitrate,omitempty"`
+	// Counters since watching began.
+	Frames    uint32 `protobuf:"varint,8,opt,name=frames,proto3" json:"frames,omitempty"`
+	Keyframes uint32 `protobuf:"varint,9,opt,name=keyframes,proto3" json:"keyframes,omitempty"`
+	// Frames that failed validation, frames not handed over (waiting for a
+	// keyframe, or dropped for a slow on_camera_frame), and Reset deliveries.
+	Rejected      uint32 `protobuf:"varint,10,opt,name=rejected,proto3" json:"rejected,omitempty"`
+	Dropped       uint32 `protobuf:"varint,11,opt,name=dropped,proto3" json:"dropped,omitempty"`
+	Resets        uint32 `protobuf:"varint,12,opt,name=resets,proto3" json:"resets,omitempty"`
+	LayerSwitches uint32 `protobuf:"varint,13,opt,name=layer_switches,json=layerSwitches,proto3" json:"layer_switches,omitempty"`
+	// Paced cameras only: the delay present_mono_ns adds above the fastest
+	// recent frame, and frames that arrived after their due time.
+	PlayoutDelayMs float32 `protobuf:"fixed32,14,opt,name=playout_delay_ms,json=playoutDelayMs,proto3" json:"playout_delay_ms,omitempty"`
+	Late           uint32  `protobuf:"varint,15,opt,name=late,proto3" json:"late,omitempty"`
+	// GOPs given up because the host's frame queue overflowed (cancelled
+	// 0x12: the server steps this viewer down).
+	QueueDrops    uint32 `protobuf:"varint,16,opt,name=queue_drops,json=queueDrops,proto3" json:"queue_drops,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CameraViewStats) Reset() {
+	*x = CameraViewStats{}
+	mi := &file_libneo_v1_libneo_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CameraViewStats) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CameraViewStats) ProtoMessage() {}
+
+func (x *CameraViewStats) ProtoReflect() protoreflect.Message {
+	mi := &file_libneo_v1_libneo_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CameraViewStats.ProtoReflect.Descriptor instead.
+func (*CameraViewStats) Descriptor() ([]byte, []int) {
+	return file_libneo_v1_libneo_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *CameraViewStats) GetSession() uint32 {
+	if x != nil {
+		return x.Session
+	}
+	return 0
+}
+
+func (x *CameraViewStats) GetShareId() uint32 {
+	if x != nil {
+		return x.ShareId
+	}
+	return 0
+}
+
+func (x *CameraViewStats) GetLayer() int32 {
+	if x != nil {
+		return x.Layer
+	}
+	return 0
+}
+
+func (x *CameraViewStats) GetWidth() uint32 {
+	if x != nil {
+		return x.Width
+	}
+	return 0
+}
+
+func (x *CameraViewStats) GetHeight() uint32 {
+	if x != nil {
+		return x.Height
+	}
+	return 0
+}
+
+func (x *CameraViewStats) GetFps() float32 {
+	if x != nil {
+		return x.Fps
+	}
+	return 0
+}
+
+func (x *CameraViewStats) GetBitrate() uint32 {
+	if x != nil {
+		return x.Bitrate
+	}
+	return 0
+}
+
+func (x *CameraViewStats) GetFrames() uint32 {
+	if x != nil {
+		return x.Frames
+	}
+	return 0
+}
+
+func (x *CameraViewStats) GetKeyframes() uint32 {
+	if x != nil {
+		return x.Keyframes
+	}
+	return 0
+}
+
+func (x *CameraViewStats) GetRejected() uint32 {
+	if x != nil {
+		return x.Rejected
+	}
+	return 0
+}
+
+func (x *CameraViewStats) GetDropped() uint32 {
+	if x != nil {
+		return x.Dropped
+	}
+	return 0
+}
+
+func (x *CameraViewStats) GetResets() uint32 {
+	if x != nil {
+		return x.Resets
+	}
+	return 0
+}
+
+func (x *CameraViewStats) GetLayerSwitches() uint32 {
+	if x != nil {
+		return x.LayerSwitches
+	}
+	return 0
+}
+
+func (x *CameraViewStats) GetPlayoutDelayMs() float32 {
+	if x != nil {
+		return x.PlayoutDelayMs
+	}
+	return 0
+}
+
+func (x *CameraViewStats) GetLate() uint32 {
+	if x != nil {
+		return x.Late
+	}
+	return 0
+}
+
+func (x *CameraViewStats) GetQueueDrops() uint32 {
+	if x != nil {
+		return x.QueueDrops
+	}
+	return 0
+}
+
+// CameraStartOptions is what neo_camera_start and neo_camera_replace take:
+// the capture the host opened and what its encoder can do.
+type CameraStartOptions struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The capture's size (in its orientation: an upright phone camera is
+	// 720x1280) and frame rate. Width and height are required.
+	CaptureWidth  uint32 `protobuf:"varint,1,opt,name=capture_width,json=captureWidth,proto3" json:"capture_width,omitempty"`
+	CaptureHeight uint32 `protobuf:"varint,2,opt,name=capture_height,json=captureHeight,proto3" json:"capture_height,omitempty"`
+	CaptureFps    uint32 `protobuf:"varint,3,opt,name=capture_fps,json=captureFps,proto3" json:"capture_fps,omitempty"`
+	// The send preset (the most this camera sends).
+	Quality CameraQuality `protobuf:"varint,4,opt,name=quality,proto3,enum=libneo.v1.CameraQuality" json:"quality,omitempty"`
+	// 3 when the encoder does VP9 L1T3, 1 when it encodes one temporal layer
+	// (0 means 1). 2 (L1T2) is allowed.
+	TemporalLayers uint32 `protobuf:"varint,5,opt,name=temporal_layers,json=temporalLayers,proto3" json:"temporal_layers,omitempty"`
+	// The VP9 level in the codec string vp09.00.<level>.08 (0: 10).
+	CodecLevel    uint32 `protobuf:"varint,6,opt,name=codec_level,json=codecLevel,proto3" json:"codec_level,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CameraStartOptions) Reset() {
+	*x = CameraStartOptions{}
+	mi := &file_libneo_v1_libneo_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CameraStartOptions) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CameraStartOptions) ProtoMessage() {}
+
+func (x *CameraStartOptions) ProtoReflect() protoreflect.Message {
+	mi := &file_libneo_v1_libneo_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CameraStartOptions.ProtoReflect.Descriptor instead.
+func (*CameraStartOptions) Descriptor() ([]byte, []int) {
+	return file_libneo_v1_libneo_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *CameraStartOptions) GetCaptureWidth() uint32 {
+	if x != nil {
+		return x.CaptureWidth
+	}
+	return 0
+}
+
+func (x *CameraStartOptions) GetCaptureHeight() uint32 {
+	if x != nil {
+		return x.CaptureHeight
+	}
+	return 0
+}
+
+func (x *CameraStartOptions) GetCaptureFps() uint32 {
+	if x != nil {
+		return x.CaptureFps
+	}
+	return 0
+}
+
+func (x *CameraStartOptions) GetQuality() CameraQuality {
+	if x != nil {
+		return x.Quality
+	}
+	return CameraQuality_CAMERA_QUALITY_AUTO
+}
+
+func (x *CameraStartOptions) GetTemporalLayers() uint32 {
+	if x != nil {
+		return x.TemporalLayers
+	}
+	return 0
+}
+
+func (x *CameraStartOptions) GetCodecLevel() uint32 {
+	if x != nil {
+		return x.CodecLevel
+	}
+	return 0
+}
+
+// CameraWant is one camera the host wants to watch.
+type CameraWant struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The camera's user (session id of this connection).
+	Session uint32 `protobuf:"varint,1,opt,name=session,proto3" json:"session,omitempty"`
+	// The viewer preset.
+	Quality CameraQuality `protobuf:"varint,2,opt,name=quality,proto3,enum=libneo.v1.CameraQuality" json:"quality,omitempty"`
+	// The tile the camera is drawn in, in device pixels (0 x 0: not measured
+	// yet, which asks for 360p under Auto). Auto's max_short_side comes from
+	// it and the camera's shape (docs/protocol.md section 12, Viewer caps).
+	TileWidth  uint32 `protobuf:"varint,3,opt,name=tile_width,json=tileWidth,proto3" json:"tile_width,omitempty"`
+	TileHeight uint32 `protobuf:"varint,4,opt,name=tile_height,json=tileHeight,proto3" json:"tile_height,omitempty"`
+	// An explicit cap instead of quality and tile.
+	Cap           *pb.CameraViewCap `protobuf:"bytes,5,opt,name=cap,proto3" json:"cap,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CameraWant) Reset() {
+	*x = CameraWant{}
+	mi := &file_libneo_v1_libneo_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CameraWant) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CameraWant) ProtoMessage() {}
+
+func (x *CameraWant) ProtoReflect() protoreflect.Message {
+	mi := &file_libneo_v1_libneo_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CameraWant.ProtoReflect.Descriptor instead.
+func (*CameraWant) Descriptor() ([]byte, []int) {
+	return file_libneo_v1_libneo_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *CameraWant) GetSession() uint32 {
+	if x != nil {
+		return x.Session
+	}
+	return 0
+}
+
+func (x *CameraWant) GetQuality() CameraQuality {
+	if x != nil {
+		return x.Quality
+	}
+	return CameraQuality_CAMERA_QUALITY_AUTO
+}
+
+func (x *CameraWant) GetTileWidth() uint32 {
+	if x != nil {
+		return x.TileWidth
+	}
+	return 0
+}
+
+func (x *CameraWant) GetTileHeight() uint32 {
+	if x != nil {
+		return x.TileHeight
+	}
+	return 0
+}
+
+func (x *CameraWant) GetCap() *pb.CameraViewCap {
+	if x != nil {
+		return x.Cap
+	}
+	return nil
+}
+
+// CameraWatchSet is the whole wanted set (neo_camera_watch); it replaces
+// the previous one. At most 25 cameras: entries past the 25th are ignored.
+type CameraWatchSet struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Wants         []*CameraWant          `protobuf:"bytes,1,rep,name=wants,proto3" json:"wants,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CameraWatchSet) Reset() {
+	*x = CameraWatchSet{}
+	mi := &file_libneo_v1_libneo_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CameraWatchSet) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CameraWatchSet) ProtoMessage() {}
+
+func (x *CameraWatchSet) ProtoReflect() protoreflect.Message {
+	mi := &file_libneo_v1_libneo_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CameraWatchSet.ProtoReflect.Descriptor instead.
+func (*CameraWatchSet) Descriptor() ([]byte, []int) {
+	return file_libneo_v1_libneo_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *CameraWatchSet) GetWants() []*CameraWant {
+	if x != nil {
+		return x.Wants
+	}
+	return nil
+}
+
+// CameraEvent is an EVENT_KIND_CAMERA payload.
+type CameraEvent struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Types that are valid to be assigned to Event:
+	//
+	//	*CameraEvent_Started
+	//	*CameraEvent_Stopped
+	//	*CameraEvent_WatchRefused
+	//	*CameraEvent_Viewer
+	Event         isCameraEvent_Event `protobuf_oneof:"event"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CameraEvent) Reset() {
+	*x = CameraEvent{}
+	mi := &file_libneo_v1_libneo_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CameraEvent) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CameraEvent) ProtoMessage() {}
+
+func (x *CameraEvent) ProtoReflect() protoreflect.Message {
+	mi := &file_libneo_v1_libneo_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CameraEvent.ProtoReflect.Descriptor instead.
+func (*CameraEvent) Descriptor() ([]byte, []int) {
+	return file_libneo_v1_libneo_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *CameraEvent) GetEvent() isCameraEvent_Event {
+	if x != nil {
+		return x.Event
+	}
+	return nil
+}
+
+func (x *CameraEvent) GetStarted() *CameraStartedEvent {
+	if x != nil {
+		if x, ok := x.Event.(*CameraEvent_Started); ok {
+			return x.Started
+		}
+	}
+	return nil
+}
+
+func (x *CameraEvent) GetStopped() *CameraStoppedEvent {
+	if x != nil {
+		if x, ok := x.Event.(*CameraEvent_Stopped); ok {
+			return x.Stopped
+		}
+	}
+	return nil
+}
+
+func (x *CameraEvent) GetWatchRefused() *CameraWatchRefused {
+	if x != nil {
+		if x, ok := x.Event.(*CameraEvent_WatchRefused); ok {
+			return x.WatchRefused
+		}
+	}
+	return nil
+}
+
+func (x *CameraEvent) GetViewer() *CameraViewerEvent {
+	if x != nil {
+		if x, ok := x.Event.(*CameraEvent_Viewer); ok {
+			return x.Viewer
+		}
+	}
+	return nil
+}
+
+type isCameraEvent_Event interface {
+	isCameraEvent_Event()
+}
+
+type CameraEvent_Started struct {
+	Started *CameraStartedEvent `protobuf:"bytes,1,opt,name=started,proto3,oneof"`
+}
+
+type CameraEvent_Stopped struct {
+	Stopped *CameraStoppedEvent `protobuf:"bytes,2,opt,name=stopped,proto3,oneof"`
+}
+
+type CameraEvent_WatchRefused struct {
+	WatchRefused *CameraWatchRefused `protobuf:"bytes,3,opt,name=watch_refused,json=watchRefused,proto3,oneof"`
+}
+
+type CameraEvent_Viewer struct {
+	Viewer *CameraViewerEvent `protobuf:"bytes,4,opt,name=viewer,proto3,oneof"`
+}
+
+func (*CameraEvent_Started) isCameraEvent_Event() {}
+
+func (*CameraEvent_Stopped) isCameraEvent_Event() {}
+
+func (*CameraEvent_WatchRefused) isCameraEvent_Event() {}
+
+func (*CameraEvent_Viewer) isCameraEvent_Event() {}
+
+// CameraStartedEvent: the server accepted a CameraStart (the first, or a
+// restart: a replace, a quality change, a size step of the adaptation, a
+// re-declared frame rate, a reconnect). The sizes are what neo_camera_frame
+// orders from now on.
+type CameraStartedEvent struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	ShareId uint32                 `protobuf:"varint,1,opt,name=share_id,json=shareId,proto3" json:"share_id,omitempty"`
+	// The ladder step and the declaration.
+	Step           uint32                 `protobuf:"varint,2,opt,name=step,proto3" json:"step,omitempty"`
+	Width          uint32                 `protobuf:"varint,3,opt,name=width,proto3" json:"width,omitempty"`
+	Height         uint32                 `protobuf:"varint,4,opt,name=height,proto3" json:"height,omitempty"`
+	Fps            uint32                 `protobuf:"varint,5,opt,name=fps,proto3" json:"fps,omitempty"`
+	Layers         []*pb.ScreenShareLayer `protobuf:"bytes,6,rep,name=layers,proto3" json:"layers,omitempty"`
+	TemporalLayers uint32                 `protobuf:"varint,7,opt,name=temporal_layers,json=temporalLayers,proto3" json:"temporal_layers,omitempty"`
+	// A restart of a camera that was already live (viewers keep watching).
+	Restart       bool `protobuf:"varint,8,opt,name=restart,proto3" json:"restart,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CameraStartedEvent) Reset() {
+	*x = CameraStartedEvent{}
+	mi := &file_libneo_v1_libneo_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CameraStartedEvent) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CameraStartedEvent) ProtoMessage() {}
+
+func (x *CameraStartedEvent) ProtoReflect() protoreflect.Message {
+	mi := &file_libneo_v1_libneo_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CameraStartedEvent.ProtoReflect.Descriptor instead.
+func (*CameraStartedEvent) Descriptor() ([]byte, []int) {
+	return file_libneo_v1_libneo_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *CameraStartedEvent) GetShareId() uint32 {
+	if x != nil {
+		return x.ShareId
+	}
+	return 0
+}
+
+func (x *CameraStartedEvent) GetStep() uint32 {
+	if x != nil {
+		return x.Step
+	}
+	return 0
+}
+
+func (x *CameraStartedEvent) GetWidth() uint32 {
+	if x != nil {
+		return x.Width
+	}
+	return 0
+}
+
+func (x *CameraStartedEvent) GetHeight() uint32 {
+	if x != nil {
+		return x.Height
+	}
+	return 0
+}
+
+func (x *CameraStartedEvent) GetFps() uint32 {
+	if x != nil {
+		return x.Fps
+	}
+	return 0
+}
+
+func (x *CameraStartedEvent) GetLayers() []*pb.ScreenShareLayer {
+	if x != nil {
+		return x.Layers
+	}
+	return nil
+}
+
+func (x *CameraStartedEvent) GetTemporalLayers() uint32 {
+	if x != nil {
+		return x.TemporalLayers
+	}
+	return 0
+}
+
+func (x *CameraStartedEvent) GetRestart() bool {
+	if x != nil {
+		return x.Restart
+	}
+	return false
+}
+
+// CameraStoppedEvent: the camera is off. Release the device and the
+// encoders; neo_camera_frame answers NEO_ESTATE until the next start.
+type CameraStoppedEvent struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Reason        CameraStopReason       `protobuf:"varint,1,opt,name=reason,proto3,enum=libneo.v1.CameraStopReason" json:"reason,omitempty"`
+	Message       string                 `protobuf:"bytes,2,opt,name=message,proto3" json:"message,omitempty"`
+	Code          pb.Code                `protobuf:"varint,3,opt,name=code,proto3,enum=neo.v1.Code" json:"code,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CameraStoppedEvent) Reset() {
+	*x = CameraStoppedEvent{}
+	mi := &file_libneo_v1_libneo_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CameraStoppedEvent) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CameraStoppedEvent) ProtoMessage() {}
+
+func (x *CameraStoppedEvent) ProtoReflect() protoreflect.Message {
+	mi := &file_libneo_v1_libneo_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CameraStoppedEvent.ProtoReflect.Descriptor instead.
+func (*CameraStoppedEvent) Descriptor() ([]byte, []int) {
+	return file_libneo_v1_libneo_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *CameraStoppedEvent) GetReason() CameraStopReason {
+	if x != nil {
+		return x.Reason
+	}
+	return CameraStopReason_CAMERA_STOP_REASON_UNSPECIFIED
+}
+
+func (x *CameraStoppedEvent) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
+func (x *CameraStoppedEvent) GetCode() pb.Code {
+	if x != nil {
+		return x.Code
+	}
+	return pb.Code(0)
+}
+
+// CameraWatchRefused: the server refused to subscribe to this camera
+// (CODE_NOT_FOUND, CODE_INVALID_ARGUMENT); it is set aside until its camera
+// changes, it stops being wanted, or you change channel.
+type CameraWatchRefused struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Session       uint32                 `protobuf:"varint,1,opt,name=session,proto3" json:"session,omitempty"`
+	Code          pb.Code                `protobuf:"varint,2,opt,name=code,proto3,enum=neo.v1.Code" json:"code,omitempty"`
+	Message       string                 `protobuf:"bytes,3,opt,name=message,proto3" json:"message,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CameraWatchRefused) Reset() {
+	*x = CameraWatchRefused{}
+	mi := &file_libneo_v1_libneo_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CameraWatchRefused) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CameraWatchRefused) ProtoMessage() {}
+
+func (x *CameraWatchRefused) ProtoReflect() protoreflect.Message {
+	mi := &file_libneo_v1_libneo_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CameraWatchRefused.ProtoReflect.Descriptor instead.
+func (*CameraWatchRefused) Descriptor() ([]byte, []int) {
+	return file_libneo_v1_libneo_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *CameraWatchRefused) GetSession() uint32 {
+	if x != nil {
+		return x.Session
+	}
+	return 0
+}
+
+func (x *CameraWatchRefused) GetCode() pb.Code {
+	if x != nil {
+		return x.Code
+	}
+	return pb.Code(0)
+}
+
+func (x *CameraWatchRefused) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
+// CameraViewerEvent: a watched camera's viewer started (set up a decoder),
+// changed (a restarted camera: new share id or layers; on_camera_frame
+// sends a reset first when what was decoded is void), or ended (free the
+// decoder; no frame of it follows).
+type CameraViewerEvent struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Session uint32                 `protobuf:"varint,1,opt,name=session,proto3" json:"session,omitempty"`
+	ShareId uint32                 `protobuf:"varint,2,opt,name=share_id,json=shareId,proto3" json:"share_id,omitempty"`
+	Width   uint32                 `protobuf:"varint,3,opt,name=width,proto3" json:"width,omitempty"`
+	Height  uint32                 `protobuf:"varint,4,opt,name=height,proto3" json:"height,omitempty"`
+	Fps     uint32                 `protobuf:"varint,5,opt,name=fps,proto3" json:"fps,omitempty"`
+	Ended   bool                   `protobuf:"varint,6,opt,name=ended,proto3" json:"ended,omitempty"`
+	// Set when this core cannot deliver the camera (a codec or size it
+	// refuses); nothing of it is delivered.
+	Unsupported   string `protobuf:"bytes,7,opt,name=unsupported,proto3" json:"unsupported,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CameraViewerEvent) Reset() {
+	*x = CameraViewerEvent{}
+	mi := &file_libneo_v1_libneo_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CameraViewerEvent) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CameraViewerEvent) ProtoMessage() {}
+
+func (x *CameraViewerEvent) ProtoReflect() protoreflect.Message {
+	mi := &file_libneo_v1_libneo_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CameraViewerEvent.ProtoReflect.Descriptor instead.
+func (*CameraViewerEvent) Descriptor() ([]byte, []int) {
+	return file_libneo_v1_libneo_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *CameraViewerEvent) GetSession() uint32 {
+	if x != nil {
+		return x.Session
+	}
+	return 0
+}
+
+func (x *CameraViewerEvent) GetShareId() uint32 {
+	if x != nil {
+		return x.ShareId
+	}
+	return 0
+}
+
+func (x *CameraViewerEvent) GetWidth() uint32 {
+	if x != nil {
+		return x.Width
+	}
+	return 0
+}
+
+func (x *CameraViewerEvent) GetHeight() uint32 {
+	if x != nil {
+		return x.Height
+	}
+	return 0
+}
+
+func (x *CameraViewerEvent) GetFps() uint32 {
+	if x != nil {
+		return x.Fps
+	}
+	return 0
+}
+
+func (x *CameraViewerEvent) GetEnded() bool {
+	if x != nil {
+		return x.Ended
+	}
+	return false
+}
+
+func (x *CameraViewerEvent) GetUnsupported() string {
+	if x != nil {
+		return x.Unsupported
+	}
+	return ""
+}
+
 // BlobPut is the metadata for an upload; the bytes come as a separate buffer.
 // The core computes size and SHA-256 itself.
 type BlobPut struct {
@@ -1120,7 +2406,7 @@ type BlobPut struct {
 
 func (x *BlobPut) Reset() {
 	*x = BlobPut{}
-	mi := &file_libneo_v1_libneo_proto_msgTypes[6]
+	mi := &file_libneo_v1_libneo_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1132,7 +2418,7 @@ func (x *BlobPut) String() string {
 func (*BlobPut) ProtoMessage() {}
 
 func (x *BlobPut) ProtoReflect() protoreflect.Message {
-	mi := &file_libneo_v1_libneo_proto_msgTypes[6]
+	mi := &file_libneo_v1_libneo_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1145,7 +2431,7 @@ func (x *BlobPut) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BlobPut.ProtoReflect.Descriptor instead.
 func (*BlobPut) Descriptor() ([]byte, []int) {
-	return file_libneo_v1_libneo_proto_rawDescGZIP(), []int{6}
+	return file_libneo_v1_libneo_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *BlobPut) GetPurpose() pb.BlobPurpose {
@@ -1195,7 +2481,7 @@ type BlobEvent struct {
 
 func (x *BlobEvent) Reset() {
 	*x = BlobEvent{}
-	mi := &file_libneo_v1_libneo_proto_msgTypes[7]
+	mi := &file_libneo_v1_libneo_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1207,7 +2493,7 @@ func (x *BlobEvent) String() string {
 func (*BlobEvent) ProtoMessage() {}
 
 func (x *BlobEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_libneo_v1_libneo_proto_msgTypes[7]
+	mi := &file_libneo_v1_libneo_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1220,7 +2506,7 @@ func (x *BlobEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BlobEvent.ProtoReflect.Descriptor instead.
 func (*BlobEvent) Descriptor() ([]byte, []int) {
-	return file_libneo_v1_libneo_proto_rawDescGZIP(), []int{7}
+	return file_libneo_v1_libneo_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *BlobEvent) GetId() int64 {
@@ -1334,7 +2620,7 @@ type BlobHeaderEvent struct {
 
 func (x *BlobHeaderEvent) Reset() {
 	*x = BlobHeaderEvent{}
-	mi := &file_libneo_v1_libneo_proto_msgTypes[8]
+	mi := &file_libneo_v1_libneo_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1346,7 +2632,7 @@ func (x *BlobHeaderEvent) String() string {
 func (*BlobHeaderEvent) ProtoMessage() {}
 
 func (x *BlobHeaderEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_libneo_v1_libneo_proto_msgTypes[8]
+	mi := &file_libneo_v1_libneo_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1359,7 +2645,7 @@ func (x *BlobHeaderEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BlobHeaderEvent.ProtoReflect.Descriptor instead.
 func (*BlobHeaderEvent) Descriptor() ([]byte, []int) {
-	return file_libneo_v1_libneo_proto_rawDescGZIP(), []int{8}
+	return file_libneo_v1_libneo_proto_rawDescGZIP(), []int{19}
 }
 
 type BlobProgress struct {
@@ -1371,7 +2657,7 @@ type BlobProgress struct {
 
 func (x *BlobProgress) Reset() {
 	*x = BlobProgress{}
-	mi := &file_libneo_v1_libneo_proto_msgTypes[9]
+	mi := &file_libneo_v1_libneo_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1383,7 +2669,7 @@ func (x *BlobProgress) String() string {
 func (*BlobProgress) ProtoMessage() {}
 
 func (x *BlobProgress) ProtoReflect() protoreflect.Message {
-	mi := &file_libneo_v1_libneo_proto_msgTypes[9]
+	mi := &file_libneo_v1_libneo_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1396,7 +2682,7 @@ func (x *BlobProgress) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BlobProgress.ProtoReflect.Descriptor instead.
 func (*BlobProgress) Descriptor() ([]byte, []int) {
-	return file_libneo_v1_libneo_proto_rawDescGZIP(), []int{9}
+	return file_libneo_v1_libneo_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *BlobProgress) GetTransferred() uint64 {
@@ -1416,7 +2702,7 @@ type BlobDone struct {
 
 func (x *BlobDone) Reset() {
 	*x = BlobDone{}
-	mi := &file_libneo_v1_libneo_proto_msgTypes[10]
+	mi := &file_libneo_v1_libneo_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1428,7 +2714,7 @@ func (x *BlobDone) String() string {
 func (*BlobDone) ProtoMessage() {}
 
 func (x *BlobDone) ProtoReflect() protoreflect.Message {
-	mi := &file_libneo_v1_libneo_proto_msgTypes[10]
+	mi := &file_libneo_v1_libneo_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1441,7 +2727,7 @@ func (x *BlobDone) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BlobDone.ProtoReflect.Descriptor instead.
 func (*BlobDone) Descriptor() ([]byte, []int) {
-	return file_libneo_v1_libneo_proto_rawDescGZIP(), []int{10}
+	return file_libneo_v1_libneo_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *BlobDone) GetData() []byte {
@@ -1464,7 +2750,7 @@ type BlobError struct {
 
 func (x *BlobError) Reset() {
 	*x = BlobError{}
-	mi := &file_libneo_v1_libneo_proto_msgTypes[11]
+	mi := &file_libneo_v1_libneo_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1476,7 +2762,7 @@ func (x *BlobError) String() string {
 func (*BlobError) ProtoMessage() {}
 
 func (x *BlobError) ProtoReflect() protoreflect.Message {
-	mi := &file_libneo_v1_libneo_proto_msgTypes[11]
+	mi := &file_libneo_v1_libneo_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1489,7 +2775,7 @@ func (x *BlobError) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BlobError.ProtoReflect.Descriptor instead.
 func (*BlobError) Descriptor() ([]byte, []int) {
-	return file_libneo_v1_libneo_proto_rawDescGZIP(), []int{11}
+	return file_libneo_v1_libneo_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *BlobError) GetCode() pb.Code {
@@ -1527,7 +2813,7 @@ type Log struct {
 
 func (x *Log) Reset() {
 	*x = Log{}
-	mi := &file_libneo_v1_libneo_proto_msgTypes[12]
+	mi := &file_libneo_v1_libneo_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1539,7 +2825,7 @@ func (x *Log) String() string {
 func (*Log) ProtoMessage() {}
 
 func (x *Log) ProtoReflect() protoreflect.Message {
-	mi := &file_libneo_v1_libneo_proto_msgTypes[12]
+	mi := &file_libneo_v1_libneo_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1552,7 +2838,7 @@ func (x *Log) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Log.ProtoReflect.Descriptor instead.
 func (*Log) Descriptor() ([]byte, []int) {
-	return file_libneo_v1_libneo_proto_rawDescGZIP(), []int{12}
+	return file_libneo_v1_libneo_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *Log) GetLevel() LogLevel {
@@ -1587,7 +2873,7 @@ var File_libneo_v1_libneo_proto protoreflect.FileDescriptor
 
 const file_libneo_v1_libneo_proto_rawDesc = "" +
 	"\n" +
-	"\x16libneo/v1/libneo.proto\x12\tlibneo.v1\x1a\x10neo/v1/neo.proto\"\xe1\x01\n" +
+	"\x16libneo/v1/libneo.proto\x12\tlibneo.v1\x1a\x10neo/v1/neo.proto\"\xf9\x01\n" +
 	"\fClientConfig\x12\x1f\n" +
 	"\vclient_name\x18\x01 \x01(\tR\n" +
 	"clientName\x12%\n" +
@@ -1595,7 +2881,8 @@ const file_libneo_v1_libneo_proto_rawDesc = "" +
 	"\x02os\x18\x03 \x01(\tR\x02os\x12\"\n" +
 	"\fcapabilities\x18\x04 \x03(\tR\fcapabilities\x12#\n" +
 	"\ridentity_spki\x18\x05 \x01(\fR\fidentitySpki\x120\n" +
-	"\tlog_level\x18\x06 \x01(\x0e2\x13.libneo.v1.LogLevelR\blogLevel\"\xd5\x02\n" +
+	"\tlog_level\x18\x06 \x01(\x0e2\x13.libneo.v1.LogLevelR\blogLevel\x12\x16\n" +
+	"\x06camera\x18\a \x01(\bR\x06camera\"\xd5\x02\n" +
 	"\x0eConnectOptions\x12\x18\n" +
 	"\aaddress\x18\x01 \x01(\tR\aaddress\x12\x1a\n" +
 	"\busername\x18\x02 \x01(\tR\busername\x12\x1a\n" +
@@ -1649,7 +2936,7 @@ const file_libneo_v1_libneo_proto_rawDesc = "" +
 	"\x0euntrusted_cert\x18\v \x01(\v2\x18.libneo.v1.UntrustedCertR\runtrustedCert\x12\x1d\n" +
 	"\n" +
 	"error_code\x18\f \x01(\tR\terrorCode\x12(\n" +
-	"\x10ban_expires_unix\x18\r \x01(\x03R\x0ebanExpiresUnix\"\xd1\x04\n" +
+	"\x10ban_expires_unix\x18\r \x01(\x03R\x0ebanExpiresUnix\"\xcb\x05\n" +
 	"\x05Stats\x126\n" +
 	"\ttransport\x18\x01 \x01(\x0e2\x18.neo.v1.SessionTransportR\ttransport\x12\x15\n" +
 	"\x06rtt_ms\x18\x02 \x01(\rR\x05rttMs\x12\x1c\n" +
@@ -1669,7 +2956,113 @@ const file_libneo_v1_libneo_proto_rawDesc = "" +
 	"\fconnected_us\x18\f \x01(\x04R\vconnectedUs\x12$\n" +
 	"\x0econtrol_rtt_ms\x18\r \x01(\rR\fcontrolRttMs\x12*\n" +
 	"\x11server_dgram_recv\x18\x0e \x01(\rR\x0fserverDgramRecv\x12*\n" +
-	"\x11server_dgram_lost\x18\x0f \x01(\rR\x0fserverDgramLost\"i\n" +
+	"\x11server_dgram_lost\x18\x0f \x01(\rR\x0fserverDgramLost\x12;\n" +
+	"\vcamera_send\x18\x10 \x01(\v2\x1a.libneo.v1.CameraSendStatsR\n" +
+	"cameraSend\x12;\n" +
+	"\vcamera_view\x18\x11 \x03(\v2\x1a.libneo.v1.CameraViewStatsR\n" +
+	"cameraView\"\xa3\x02\n" +
+	"\x0fCameraSendStats\x12\x19\n" +
+	"\bshare_id\x18\x01 \x01(\rR\ashareId\x12\x12\n" +
+	"\x04step\x18\x02 \x01(\rR\x04step\x12\x14\n" +
+	"\x05steps\x18\x03 \x01(\rR\x05steps\x12\x10\n" +
+	"\x03fps\x18\x04 \x01(\x02R\x03fps\x12\x1d\n" +
+	"\n" +
+	"target_fps\x18\x05 \x01(\rR\ttargetFps\x12\x18\n" +
+	"\abitrate\x18\x06 \x01(\rR\abitrate\x12\x1e\n" +
+	"\n" +
+	"superseded\x18\a \x01(\rR\n" +
+	"superseded\x12'\n" +
+	"\x0ftemporal_layers\x18\b \x01(\rR\x0etemporalLayers\x127\n" +
+	"\x06layers\x18\t \x03(\v2\x1f.libneo.v1.CameraLayerSendStatsR\x06layers\"\xf7\x03\n" +
+	"\x14CameraLayerSendStats\x12\x14\n" +
+	"\x05width\x18\x01 \x01(\rR\x05width\x12\x16\n" +
+	"\x06height\x18\x02 \x01(\rR\x06height\x12\x10\n" +
+	"\x03fps\x18\x03 \x01(\x02R\x03fps\x12\x18\n" +
+	"\abitrate\x18\x04 \x01(\rR\abitrate\x12%\n" +
+	"\x0etarget_bitrate\x18\x05 \x01(\rR\rtargetBitrate\x12-\n" +
+	"\x12configured_bitrate\x18\x06 \x01(\rR\x11configuredBitrate\x12\x16\n" +
+	"\x06paused\x18\a \x01(\bR\x06paused\x12\x1c\n" +
+	"\tkeyframes\x18\b \x01(\rR\tkeyframes\x12%\n" +
+	"\x0eframes_encoded\x18\t \x01(\rR\rframesEncoded\x12\x18\n" +
+	"\adropped\x18\n" +
+	" \x01(\rR\adropped\x12\x12\n" +
+	"\x04gops\x18\v \x01(\rR\x04gops\x12!\n" +
+	"\fbucket_skips\x18\f \x01(\rR\vbucketSkips\x12)\n" +
+	"\x10bandwidth_resets\x18\r \x01(\rR\x0fbandwidthResets\x12\x1f\n" +
+	"\vqueue_drops\x18\x0e \x01(\rR\n" +
+	"queueDrops\x12\x18\n" +
+	"\ainvalid\x18\x0f \x01(\rR\ainvalid\x12\x1b\n" +
+	"\tencode_ms\x18\x10 \x01(\x02R\bencodeMs\"\xc0\x03\n" +
+	"\x0fCameraViewStats\x12\x18\n" +
+	"\asession\x18\x01 \x01(\rR\asession\x12\x19\n" +
+	"\bshare_id\x18\x02 \x01(\rR\ashareId\x12\x14\n" +
+	"\x05layer\x18\x03 \x01(\x05R\x05layer\x12\x14\n" +
+	"\x05width\x18\x04 \x01(\rR\x05width\x12\x16\n" +
+	"\x06height\x18\x05 \x01(\rR\x06height\x12\x10\n" +
+	"\x03fps\x18\x06 \x01(\x02R\x03fps\x12\x18\n" +
+	"\abitrate\x18\a \x01(\rR\abitrate\x12\x16\n" +
+	"\x06frames\x18\b \x01(\rR\x06frames\x12\x1c\n" +
+	"\tkeyframes\x18\t \x01(\rR\tkeyframes\x12\x1a\n" +
+	"\brejected\x18\n" +
+	" \x01(\rR\brejected\x12\x18\n" +
+	"\adropped\x18\v \x01(\rR\adropped\x12\x16\n" +
+	"\x06resets\x18\f \x01(\rR\x06resets\x12%\n" +
+	"\x0elayer_switches\x18\r \x01(\rR\rlayerSwitches\x12(\n" +
+	"\x10playout_delay_ms\x18\x0e \x01(\x02R\x0eplayoutDelayMs\x12\x12\n" +
+	"\x04late\x18\x0f \x01(\rR\x04late\x12\x1f\n" +
+	"\vqueue_drops\x18\x10 \x01(\rR\n" +
+	"queueDrops\"\xff\x01\n" +
+	"\x12CameraStartOptions\x12#\n" +
+	"\rcapture_width\x18\x01 \x01(\rR\fcaptureWidth\x12%\n" +
+	"\x0ecapture_height\x18\x02 \x01(\rR\rcaptureHeight\x12\x1f\n" +
+	"\vcapture_fps\x18\x03 \x01(\rR\n" +
+	"captureFps\x122\n" +
+	"\aquality\x18\x04 \x01(\x0e2\x18.libneo.v1.CameraQualityR\aquality\x12'\n" +
+	"\x0ftemporal_layers\x18\x05 \x01(\rR\x0etemporalLayers\x12\x1f\n" +
+	"\vcodec_level\x18\x06 \x01(\rR\n" +
+	"codecLevel\"\xc3\x01\n" +
+	"\n" +
+	"CameraWant\x12\x18\n" +
+	"\asession\x18\x01 \x01(\rR\asession\x122\n" +
+	"\aquality\x18\x02 \x01(\x0e2\x18.libneo.v1.CameraQualityR\aquality\x12\x1d\n" +
+	"\n" +
+	"tile_width\x18\x03 \x01(\rR\ttileWidth\x12\x1f\n" +
+	"\vtile_height\x18\x04 \x01(\rR\n" +
+	"tileHeight\x12'\n" +
+	"\x03cap\x18\x05 \x01(\v2\x15.neo.v1.CameraViewCapR\x03cap\"=\n" +
+	"\x0eCameraWatchSet\x12+\n" +
+	"\x05wants\x18\x01 \x03(\v2\x15.libneo.v1.CameraWantR\x05wants\"\x8a\x02\n" +
+	"\vCameraEvent\x129\n" +
+	"\astarted\x18\x01 \x01(\v2\x1d.libneo.v1.CameraStartedEventH\x00R\astarted\x129\n" +
+	"\astopped\x18\x02 \x01(\v2\x1d.libneo.v1.CameraStoppedEventH\x00R\astopped\x12D\n" +
+	"\rwatch_refused\x18\x03 \x01(\v2\x1d.libneo.v1.CameraWatchRefusedH\x00R\fwatchRefused\x126\n" +
+	"\x06viewer\x18\x04 \x01(\v2\x1c.libneo.v1.CameraViewerEventH\x00R\x06viewerB\a\n" +
+	"\x05event\"\xf8\x01\n" +
+	"\x12CameraStartedEvent\x12\x19\n" +
+	"\bshare_id\x18\x01 \x01(\rR\ashareId\x12\x12\n" +
+	"\x04step\x18\x02 \x01(\rR\x04step\x12\x14\n" +
+	"\x05width\x18\x03 \x01(\rR\x05width\x12\x16\n" +
+	"\x06height\x18\x04 \x01(\rR\x06height\x12\x10\n" +
+	"\x03fps\x18\x05 \x01(\rR\x03fps\x120\n" +
+	"\x06layers\x18\x06 \x03(\v2\x18.neo.v1.ScreenShareLayerR\x06layers\x12'\n" +
+	"\x0ftemporal_layers\x18\a \x01(\rR\x0etemporalLayers\x12\x18\n" +
+	"\arestart\x18\b \x01(\bR\arestart\"\x85\x01\n" +
+	"\x12CameraStoppedEvent\x123\n" +
+	"\x06reason\x18\x01 \x01(\x0e2\x1b.libneo.v1.CameraStopReasonR\x06reason\x12\x18\n" +
+	"\amessage\x18\x02 \x01(\tR\amessage\x12 \n" +
+	"\x04code\x18\x03 \x01(\x0e2\f.neo.v1.CodeR\x04code\"j\n" +
+	"\x12CameraWatchRefused\x12\x18\n" +
+	"\asession\x18\x01 \x01(\rR\asession\x12 \n" +
+	"\x04code\x18\x02 \x01(\x0e2\f.neo.v1.CodeR\x04code\x12\x18\n" +
+	"\amessage\x18\x03 \x01(\tR\amessage\"\xc0\x01\n" +
+	"\x11CameraViewerEvent\x12\x18\n" +
+	"\asession\x18\x01 \x01(\rR\asession\x12\x19\n" +
+	"\bshare_id\x18\x02 \x01(\rR\ashareId\x12\x14\n" +
+	"\x05width\x18\x03 \x01(\rR\x05width\x12\x16\n" +
+	"\x06height\x18\x04 \x01(\rR\x06height\x12\x10\n" +
+	"\x03fps\x18\x05 \x01(\rR\x03fps\x12\x14\n" +
+	"\x05ended\x18\x06 \x01(\bR\x05ended\x12 \n" +
+	"\vunsupported\x18\a \x01(\tR\vunsupported\"i\n" +
 	"\aBlobPut\x12-\n" +
 	"\apurpose\x18\x01 \x01(\x0e2\x13.neo.v1.BlobPurposeR\apurpose\x12\x1b\n" +
 	"\ttarget_id\x18\x02 \x01(\rR\btargetId\x12\x12\n" +
@@ -1699,14 +3092,15 @@ const file_libneo_v1_libneo_proto_rawDesc = "" +
 	"\amessage\x18\x02 \x01(\tR\amessage\x12\x1c\n" +
 	"\tsubsystem\x18\x03 \x01(\tR\tsubsystem\x12 \n" +
 	"\ftime_unix_us\x18\x04 \x01(\x03R\n" +
-	"timeUnixUs*\x9c\x01\n" +
+	"timeUnixUs*\xb3\x01\n" +
 	"\tEventKind\x12\x1a\n" +
 	"\x16EVENT_KIND_UNSPECIFIED\x10\x00\x12\x15\n" +
 	"\x11EVENT_KIND_STATUS\x10\x01\x12\x1d\n" +
 	"\x19EVENT_KIND_SERVER_MESSAGE\x10\x02\x12\x14\n" +
 	"\x10EVENT_KIND_STATS\x10\x03\x12\x13\n" +
 	"\x0fEVENT_KIND_BLOB\x10\x04\x12\x12\n" +
-	"\x0eEVENT_KIND_LOG\x10\x05*H\n" +
+	"\x0eEVENT_KIND_LOG\x10\x05\x12\x15\n" +
+	"\x11EVENT_KIND_CAMERA\x10\x06*H\n" +
 	"\tTransport\x12\x12\n" +
 	"\x0eTRANSPORT_AUTO\x10\x00\x12\x12\n" +
 	"\x0eTRANSPORT_QUIC\x10\x01\x12\x13\n" +
@@ -1719,7 +3113,21 @@ const file_libneo_v1_libneo_proto_rawDesc = "" +
 	"\rPHASE_SYNCING\x10\x03\x12\x13\n" +
 	"\x0fPHASE_CONNECTED\x10\x04\x12\x16\n" +
 	"\x12PHASE_RECONNECTING\x10\x05\x12\x10\n" +
-	"\fPHASE_FAILED\x10\x06*w\n" +
+	"\fPHASE_FAILED\x10\x06*\x8e\x01\n" +
+	"\rCameraQuality\x12\x17\n" +
+	"\x13CAMERA_QUALITY_AUTO\x10\x00\x12\x17\n" +
+	"\x13CAMERA_QUALITY_HIGH\x10\x01\x12\x16\n" +
+	"\x12CAMERA_QUALITY_MID\x10\x02\x12\x16\n" +
+	"\x12CAMERA_QUALITY_LOW\x10\x03\x12\x1b\n" +
+	"\x17CAMERA_QUALITY_VERY_LOW\x10\x04*\x86\x02\n" +
+	"\x10CameraStopReason\x12\"\n" +
+	"\x1eCAMERA_STOP_REASON_UNSPECIFIED\x10\x00\x12\x1c\n" +
+	"\x18CAMERA_STOP_REASON_LOCAL\x10\x01\x12#\n" +
+	"\x1fCAMERA_STOP_REASON_SERVER_ENDED\x10\x02\x12\x1e\n" +
+	"\x1aCAMERA_STOP_REASON_REFUSED\x10\x03\x12#\n" +
+	"\x1fCAMERA_STOP_REASON_INVALID_GOPS\x10\x04\x12#\n" +
+	"\x1fCAMERA_STOP_REASON_DISCONNECTED\x10\x05\x12!\n" +
+	"\x1dCAMERA_STOP_REASON_PERMISSION\x10\x06*w\n" +
 	"\bLogLevel\x12\x19\n" +
 	"\x15LOG_LEVEL_UNSPECIFIED\x10\x00\x12\x13\n" +
 	"\x0fLOG_LEVEL_DEBUG\x10\x01\x12\x12\n" +
@@ -1739,52 +3147,82 @@ func file_libneo_v1_libneo_proto_rawDescGZIP() []byte {
 	return file_libneo_v1_libneo_proto_rawDescData
 }
 
-var file_libneo_v1_libneo_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_libneo_v1_libneo_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
+var file_libneo_v1_libneo_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
+var file_libneo_v1_libneo_proto_msgTypes = make([]protoimpl.MessageInfo, 24)
 var file_libneo_v1_libneo_proto_goTypes = []any{
-	(EventKind)(0),           // 0: libneo.v1.EventKind
-	(Transport)(0),           // 1: libneo.v1.Transport
-	(Phase)(0),               // 2: libneo.v1.Phase
-	(LogLevel)(0),            // 3: libneo.v1.LogLevel
-	(*ClientConfig)(nil),     // 4: libneo.v1.ClientConfig
-	(*ConnectOptions)(nil),   // 5: libneo.v1.ConnectOptions
-	(*ServerInfo)(nil),       // 6: libneo.v1.ServerInfo
-	(*UntrustedCert)(nil),    // 7: libneo.v1.UntrustedCert
-	(*Status)(nil),           // 8: libneo.v1.Status
-	(*Stats)(nil),            // 9: libneo.v1.Stats
-	(*BlobPut)(nil),          // 10: libneo.v1.BlobPut
-	(*BlobEvent)(nil),        // 11: libneo.v1.BlobEvent
-	(*BlobHeaderEvent)(nil),  // 12: libneo.v1.BlobHeaderEvent
-	(*BlobProgress)(nil),     // 13: libneo.v1.BlobProgress
-	(*BlobDone)(nil),         // 14: libneo.v1.BlobDone
-	(*BlobError)(nil),        // 15: libneo.v1.BlobError
-	(*Log)(nil),              // 16: libneo.v1.Log
-	(*pb.ServerConfig)(nil),  // 17: neo.v1.ServerConfig
-	(pb.SessionTransport)(0), // 18: neo.v1.SessionTransport
-	(pb.BlobPurpose)(0),      // 19: neo.v1.BlobPurpose
-	(pb.Code)(0),             // 20: neo.v1.Code
+	(EventKind)(0),               // 0: libneo.v1.EventKind
+	(Transport)(0),               // 1: libneo.v1.Transport
+	(Phase)(0),                   // 2: libneo.v1.Phase
+	(CameraQuality)(0),           // 3: libneo.v1.CameraQuality
+	(CameraStopReason)(0),        // 4: libneo.v1.CameraStopReason
+	(LogLevel)(0),                // 5: libneo.v1.LogLevel
+	(*ClientConfig)(nil),         // 6: libneo.v1.ClientConfig
+	(*ConnectOptions)(nil),       // 7: libneo.v1.ConnectOptions
+	(*ServerInfo)(nil),           // 8: libneo.v1.ServerInfo
+	(*UntrustedCert)(nil),        // 9: libneo.v1.UntrustedCert
+	(*Status)(nil),               // 10: libneo.v1.Status
+	(*Stats)(nil),                // 11: libneo.v1.Stats
+	(*CameraSendStats)(nil),      // 12: libneo.v1.CameraSendStats
+	(*CameraLayerSendStats)(nil), // 13: libneo.v1.CameraLayerSendStats
+	(*CameraViewStats)(nil),      // 14: libneo.v1.CameraViewStats
+	(*CameraStartOptions)(nil),   // 15: libneo.v1.CameraStartOptions
+	(*CameraWant)(nil),           // 16: libneo.v1.CameraWant
+	(*CameraWatchSet)(nil),       // 17: libneo.v1.CameraWatchSet
+	(*CameraEvent)(nil),          // 18: libneo.v1.CameraEvent
+	(*CameraStartedEvent)(nil),   // 19: libneo.v1.CameraStartedEvent
+	(*CameraStoppedEvent)(nil),   // 20: libneo.v1.CameraStoppedEvent
+	(*CameraWatchRefused)(nil),   // 21: libneo.v1.CameraWatchRefused
+	(*CameraViewerEvent)(nil),    // 22: libneo.v1.CameraViewerEvent
+	(*BlobPut)(nil),              // 23: libneo.v1.BlobPut
+	(*BlobEvent)(nil),            // 24: libneo.v1.BlobEvent
+	(*BlobHeaderEvent)(nil),      // 25: libneo.v1.BlobHeaderEvent
+	(*BlobProgress)(nil),         // 26: libneo.v1.BlobProgress
+	(*BlobDone)(nil),             // 27: libneo.v1.BlobDone
+	(*BlobError)(nil),            // 28: libneo.v1.BlobError
+	(*Log)(nil),                  // 29: libneo.v1.Log
+	(*pb.ServerConfig)(nil),      // 30: neo.v1.ServerConfig
+	(pb.SessionTransport)(0),     // 31: neo.v1.SessionTransport
+	(*pb.CameraViewCap)(nil),     // 32: neo.v1.CameraViewCap
+	(*pb.ScreenShareLayer)(nil),  // 33: neo.v1.ScreenShareLayer
+	(pb.Code)(0),                 // 34: neo.v1.Code
+	(pb.BlobPurpose)(0),          // 35: neo.v1.BlobPurpose
 }
 var file_libneo_v1_libneo_proto_depIdxs = []int32{
-	3,  // 0: libneo.v1.ClientConfig.log_level:type_name -> libneo.v1.LogLevel
+	5,  // 0: libneo.v1.ClientConfig.log_level:type_name -> libneo.v1.LogLevel
 	1,  // 1: libneo.v1.ConnectOptions.transport:type_name -> libneo.v1.Transport
-	17, // 2: libneo.v1.ServerInfo.config:type_name -> neo.v1.ServerConfig
+	30, // 2: libneo.v1.ServerInfo.config:type_name -> neo.v1.ServerConfig
 	2,  // 3: libneo.v1.Status.phase:type_name -> libneo.v1.Phase
-	18, // 4: libneo.v1.Status.transport:type_name -> neo.v1.SessionTransport
-	6,  // 5: libneo.v1.Status.server:type_name -> libneo.v1.ServerInfo
-	7,  // 6: libneo.v1.Status.untrusted_cert:type_name -> libneo.v1.UntrustedCert
-	18, // 7: libneo.v1.Stats.transport:type_name -> neo.v1.SessionTransport
-	19, // 8: libneo.v1.BlobPut.purpose:type_name -> neo.v1.BlobPurpose
-	12, // 9: libneo.v1.BlobEvent.header:type_name -> libneo.v1.BlobHeaderEvent
-	13, // 10: libneo.v1.BlobEvent.progress:type_name -> libneo.v1.BlobProgress
-	14, // 11: libneo.v1.BlobEvent.done:type_name -> libneo.v1.BlobDone
-	15, // 12: libneo.v1.BlobEvent.error:type_name -> libneo.v1.BlobError
-	20, // 13: libneo.v1.BlobError.code:type_name -> neo.v1.Code
-	3,  // 14: libneo.v1.Log.level:type_name -> libneo.v1.LogLevel
-	15, // [15:15] is the sub-list for method output_type
-	15, // [15:15] is the sub-list for method input_type
-	15, // [15:15] is the sub-list for extension type_name
-	15, // [15:15] is the sub-list for extension extendee
-	0,  // [0:15] is the sub-list for field type_name
+	31, // 4: libneo.v1.Status.transport:type_name -> neo.v1.SessionTransport
+	8,  // 5: libneo.v1.Status.server:type_name -> libneo.v1.ServerInfo
+	9,  // 6: libneo.v1.Status.untrusted_cert:type_name -> libneo.v1.UntrustedCert
+	31, // 7: libneo.v1.Stats.transport:type_name -> neo.v1.SessionTransport
+	12, // 8: libneo.v1.Stats.camera_send:type_name -> libneo.v1.CameraSendStats
+	14, // 9: libneo.v1.Stats.camera_view:type_name -> libneo.v1.CameraViewStats
+	13, // 10: libneo.v1.CameraSendStats.layers:type_name -> libneo.v1.CameraLayerSendStats
+	3,  // 11: libneo.v1.CameraStartOptions.quality:type_name -> libneo.v1.CameraQuality
+	3,  // 12: libneo.v1.CameraWant.quality:type_name -> libneo.v1.CameraQuality
+	32, // 13: libneo.v1.CameraWant.cap:type_name -> neo.v1.CameraViewCap
+	16, // 14: libneo.v1.CameraWatchSet.wants:type_name -> libneo.v1.CameraWant
+	19, // 15: libneo.v1.CameraEvent.started:type_name -> libneo.v1.CameraStartedEvent
+	20, // 16: libneo.v1.CameraEvent.stopped:type_name -> libneo.v1.CameraStoppedEvent
+	21, // 17: libneo.v1.CameraEvent.watch_refused:type_name -> libneo.v1.CameraWatchRefused
+	22, // 18: libneo.v1.CameraEvent.viewer:type_name -> libneo.v1.CameraViewerEvent
+	33, // 19: libneo.v1.CameraStartedEvent.layers:type_name -> neo.v1.ScreenShareLayer
+	4,  // 20: libneo.v1.CameraStoppedEvent.reason:type_name -> libneo.v1.CameraStopReason
+	34, // 21: libneo.v1.CameraStoppedEvent.code:type_name -> neo.v1.Code
+	34, // 22: libneo.v1.CameraWatchRefused.code:type_name -> neo.v1.Code
+	35, // 23: libneo.v1.BlobPut.purpose:type_name -> neo.v1.BlobPurpose
+	25, // 24: libneo.v1.BlobEvent.header:type_name -> libneo.v1.BlobHeaderEvent
+	26, // 25: libneo.v1.BlobEvent.progress:type_name -> libneo.v1.BlobProgress
+	27, // 26: libneo.v1.BlobEvent.done:type_name -> libneo.v1.BlobDone
+	28, // 27: libneo.v1.BlobEvent.error:type_name -> libneo.v1.BlobError
+	34, // 28: libneo.v1.BlobError.code:type_name -> neo.v1.Code
+	5,  // 29: libneo.v1.Log.level:type_name -> libneo.v1.LogLevel
+	30, // [30:30] is the sub-list for method output_type
+	30, // [30:30] is the sub-list for method input_type
+	30, // [30:30] is the sub-list for extension type_name
+	30, // [30:30] is the sub-list for extension extendee
+	0,  // [0:30] is the sub-list for field type_name
 }
 
 func init() { file_libneo_v1_libneo_proto_init() }
@@ -1792,7 +3230,13 @@ func file_libneo_v1_libneo_proto_init() {
 	if File_libneo_v1_libneo_proto != nil {
 		return
 	}
-	file_libneo_v1_libneo_proto_msgTypes[7].OneofWrappers = []any{
+	file_libneo_v1_libneo_proto_msgTypes[12].OneofWrappers = []any{
+		(*CameraEvent_Started)(nil),
+		(*CameraEvent_Stopped)(nil),
+		(*CameraEvent_WatchRefused)(nil),
+		(*CameraEvent_Viewer)(nil),
+	}
+	file_libneo_v1_libneo_proto_msgTypes[18].OneofWrappers = []any{
 		(*BlobEvent_Header)(nil),
 		(*BlobEvent_Progress)(nil),
 		(*BlobEvent_Done)(nil),
@@ -1803,8 +3247,8 @@ func file_libneo_v1_libneo_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_libneo_v1_libneo_proto_rawDesc), len(file_libneo_v1_libneo_proto_rawDesc)),
-			NumEnums:      4,
-			NumMessages:   13,
+			NumEnums:      6,
+			NumMessages:   24,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

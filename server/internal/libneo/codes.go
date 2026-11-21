@@ -43,6 +43,7 @@ const (
 	EventStats         = int32(lnpb.EventKind_EVENT_KIND_STATS)
 	EventBlob          = int32(lnpb.EventKind_EVENT_KIND_BLOB)
 	EventLog           = int32(lnpb.EventKind_EVENT_KIND_LOG)
+	EventCamera        = int32(lnpb.EventKind_EVENT_KIND_CAMERA)
 )
 
 // Voice frame flags (the T and P bits of a voice datagram's header,

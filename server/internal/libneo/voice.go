@@ -191,8 +191,9 @@ func (s *session) readDatagrams() {
 	}
 }
 
-// readUni serves a server-opened uni stream: 0x13 voice fallback; anything
-// else (video, which this client never asks for) is refused.
+// readUni serves a server-opened uni stream: 0x13 voice fallback, 0x15
+// camera video when this session announced camera-v1 (camview.go); anything
+// else (screen share video, which this client never asks for) is refused.
 func (s *session) readUni(str recvStream) {
 	defer s.wg.Done()
 	stop := context.AfterFunc(s.ctx, func() { str.CancelRead(0) })
@@ -200,6 +201,10 @@ func (s *session) readUni(str recvStream) {
 	r := bufio.NewReaderSize(str, 4096)
 	kind, err := wire.ReadStreamKind(r)
 	if err != nil {
+		return
+	}
+	if kind == wire.StreamCameraDown && s.view != nil {
+		s.readCamera(str, r)
 		return
 	}
 	if kind != wire.StreamVoiceDown {

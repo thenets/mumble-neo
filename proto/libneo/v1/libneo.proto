@@ -10,6 +10,8 @@
 //   neo_client_new(cfg)         ClientConfig
 //   neo_connect(opts)           ConnectOptions
 //   neo_blob_put(put, bytes)    BlobPut
+//   neo_camera_start(opts)      CameraStartOptions (also neo_camera_replace)
+//   neo_camera_watch(set)       CameraWatchSet
 //   on_event(kind, pb, len)     one message per EventKind (see below)
 //
 // Conventions:
@@ -53,6 +55,10 @@ enum EventKind {
   EVENT_KIND_BLOB = 4;
   // Log: a diagnostic line at or above the client's log level.
   EVENT_KIND_LOG = 5;
+  // CameraEvent: the camera's state (started, stopped and why) and the
+  // cameras being watched (viewer started / ended, watch refused). Never
+  // dropped.
+  EVENT_KIND_CAMERA = 6;
 }
 
 // ---------------------------------------------------------------------------
@@ -77,6 +83,11 @@ message ClientConfig {
   // The lowest level of Log events to deliver. Changeable later with
   // neo_set_log_level.
   LogLevel log_level = 6;
+  // Opt in to camera video (docs/libneo.md, "Camera video"): the core
+  // announces "camera-v1" in Hello only when this is set and the host has
+  // registered its camera callbacks (neo_camera_set_callbacks) before
+  // neo_connect. A "camera-v1" in capabilities is ignored otherwise.
+  bool camera = 7;
 }
 
 // ---------------------------------------------------------------------------
@@ -263,6 +274,211 @@ message Stats {
   // lost.
   uint32 server_dgram_recv = 14;
   uint32 server_dgram_lost = 15;
+  // Our camera while it is live (absent otherwise).
+  CameraSendStats camera_send = 16;
+  // One entry per camera being watched.
+  repeated CameraViewStats camera_view = 17;
+}
+
+// CameraSendStats is the send side of our camera.
+message CameraSendStats {
+  uint32 share_id = 1;
+  // The ladder step running now and how many the ladder has.
+  uint32 step = 2;
+  uint32 steps = 3;
+  // Frames taken (any layer) per second over the last second, and the
+  // frame rate the step runs at.
+  float fps = 4;
+  uint32 target_fps = 5;
+  // Bits per second sent over the last second, all layers.
+  uint32 bitrate = 6;
+  // GOP streams reset because a newer GOP started while they were behind.
+  uint32 superseded = 7;
+  uint32 temporal_layers = 8;
+  repeated CameraLayerSendStats layers = 9;
+}
+
+message CameraLayerSendStats {
+  uint32 width = 1;
+  uint32 height = 2;
+  float fps = 3;
+  uint32 bitrate = 4;
+  // The rate controller's target and what the encoder is configured with
+  // (the target times the overshoot correction).
+  uint32 target_bitrate = 5;
+  uint32 configured_bitrate = 6;
+  bool paused = 7;
+  // Counters since this camera (share id) started.
+  uint32 keyframes = 8;
+  uint32 frames_encoded = 9;
+  uint32 dropped = 10;
+  uint32 gops = 11;
+  uint32 bucket_skips = 12;
+  uint32 bandwidth_resets = 13;
+  uint32 queue_drops = 14;
+  uint32 invalid = 15;
+  float encode_ms = 16;
+}
+
+// CameraViewStats is one camera being watched.
+message CameraViewStats {
+  uint32 session = 1;
+  uint32 share_id = 2;
+  // The layer received now (-1 before the first keyframe) and its size.
+  int32 layer = 3;
+  uint32 width = 4;
+  uint32 height = 5;
+  // Over the last second.
+  float fps = 6;
+  uint32 bitrate = 7;
+  // Counters since watching began.
+  uint32 frames = 8;
+  uint32 keyframes = 9;
+  // Frames that failed validation, frames not handed over (waiting for a
+  // keyframe, or dropped for a slow on_camera_frame), and Reset deliveries.
+  uint32 rejected = 10;
+  uint32 dropped = 11;
+  uint32 resets = 12;
+  uint32 layer_switches = 13;
+  // Paced cameras only: the delay present_mono_ns adds above the fastest
+  // recent frame, and frames that arrived after their due time.
+  float playout_delay_ms = 14;
+  uint32 late = 15;
+  // GOPs given up because the host's frame queue overflowed (cancelled
+  // 0x12: the server steps this viewer down).
+  uint32 queue_drops = 16;
+}
+
+// ---------------------------------------------------------------------------
+// Camera video (neo_camera_*)
+// ---------------------------------------------------------------------------
+
+// CameraQuality is a camera quality preset: the sender's cap ("Camera
+// quality") and the viewer's ("Incoming video quality"), docs/protocol.md
+// section 12, Client behaviour.
+enum CameraQuality {
+  CAMERA_QUALITY_AUTO = 0;
+  CAMERA_QUALITY_HIGH = 1;
+  CAMERA_QUALITY_MID = 2;
+  CAMERA_QUALITY_LOW = 3;
+  CAMERA_QUALITY_VERY_LOW = 4;
+}
+
+// CameraStartOptions is what neo_camera_start and neo_camera_replace take:
+// the capture the host opened and what its encoder can do.
+message CameraStartOptions {
+  // The capture's size (in its orientation: an upright phone camera is
+  // 720x1280) and frame rate. Width and height are required.
+  uint32 capture_width = 1;
+  uint32 capture_height = 2;
+  uint32 capture_fps = 3;
+  // The send preset (the most this camera sends).
+  CameraQuality quality = 4;
+  // 3 when the encoder does VP9 L1T3, 1 when it encodes one temporal layer
+  // (0 means 1). 2 (L1T2) is allowed.
+  uint32 temporal_layers = 5;
+  // The VP9 level in the codec string vp09.00.<level>.08 (0: 10).
+  uint32 codec_level = 6;
+}
+
+// CameraWant is one camera the host wants to watch.
+message CameraWant {
+  // The camera's user (session id of this connection).
+  uint32 session = 1;
+  // The viewer preset.
+  CameraQuality quality = 2;
+  // The tile the camera is drawn in, in device pixels (0 x 0: not measured
+  // yet, which asks for 360p under Auto). Auto's max_short_side comes from
+  // it and the camera's shape (docs/protocol.md section 12, Viewer caps).
+  uint32 tile_width = 3;
+  uint32 tile_height = 4;
+  // An explicit cap instead of quality and tile.
+  neo.v1.CameraViewCap cap = 5;
+}
+
+// CameraWatchSet is the whole wanted set (neo_camera_watch); it replaces
+// the previous one. At most 25 cameras: entries past the 25th are ignored.
+message CameraWatchSet {
+  repeated CameraWant wants = 1;
+}
+
+// CameraEvent is an EVENT_KIND_CAMERA payload.
+message CameraEvent {
+  oneof event {
+    CameraStartedEvent started = 1;
+    CameraStoppedEvent stopped = 2;
+    CameraWatchRefused watch_refused = 3;
+    CameraViewerEvent viewer = 4;
+  }
+}
+
+// CameraStartedEvent: the server accepted a CameraStart (the first, or a
+// restart: a replace, a quality change, a size step of the adaptation, a
+// re-declared frame rate, a reconnect). The sizes are what neo_camera_frame
+// orders from now on.
+message CameraStartedEvent {
+  uint32 share_id = 1;
+  // The ladder step and the declaration.
+  uint32 step = 2;
+  uint32 width = 3;
+  uint32 height = 4;
+  uint32 fps = 5;
+  repeated neo.v1.ScreenShareLayer layers = 6;
+  uint32 temporal_layers = 7;
+  // A restart of a camera that was already live (viewers keep watching).
+  bool restart = 8;
+}
+
+enum CameraStopReason {
+  CAMERA_STOP_REASON_UNSPECIFIED = 0;
+  // neo_camera_stop.
+  CAMERA_STOP_REASON_LOCAL = 1;
+  // The server ended it (UserState.camera share_id 0): a channel move, an
+  // admin mute, camera_enabled turned off, losing Camera in the channel.
+  CAMERA_STOP_REASON_SERVER_ENDED = 2;
+  // The server refused a CameraStart (code says why: CODE_CONFLICT over
+  // max_cameras_per_channel, CODE_PERMISSION_DENIED, CODE_UNIMPLEMENTED
+  // with cameras off, ...).
+  CAMERA_STOP_REASON_REFUSED = 3;
+  // Three invalid GOPs within 10 s (an unsolicited Result).
+  CAMERA_STOP_REASON_INVALID_GOPS = 4;
+  // neo_disconnect, or the connection failed for good.
+  CAMERA_STOP_REASON_DISCONNECTED = 5;
+  // Reserved for a refusal the host should present as a permission problem.
+  CAMERA_STOP_REASON_PERMISSION = 6;
+}
+
+// CameraStoppedEvent: the camera is off. Release the device and the
+// encoders; neo_camera_frame answers NEO_ESTATE until the next start.
+message CameraStoppedEvent {
+  CameraStopReason reason = 1;
+  string message = 2;
+  neo.v1.Code code = 3;
+}
+
+// CameraWatchRefused: the server refused to subscribe to this camera
+// (CODE_NOT_FOUND, CODE_INVALID_ARGUMENT); it is set aside until its camera
+// changes, it stops being wanted, or you change channel.
+message CameraWatchRefused {
+  uint32 session = 1;
+  neo.v1.Code code = 2;
+  string message = 3;
+}
+
+// CameraViewerEvent: a watched camera's viewer started (set up a decoder),
+// changed (a restarted camera: new share id or layers; on_camera_frame
+// sends a reset first when what was decoded is void), or ended (free the
+// decoder; no frame of it follows).
+message CameraViewerEvent {
+  uint32 session = 1;
+  uint32 share_id = 2;
+  uint32 width = 3;
+  uint32 height = 4;
+  uint32 fps = 5;
+  bool ended = 6;
+  // Set when this core cannot deliver the camera (a codec or size it
+  // refuses); nothing of it is delivered.
+  string unsupported = 7;
 }
 
 // ---------------------------------------------------------------------------

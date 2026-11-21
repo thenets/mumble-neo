@@ -15,6 +15,8 @@ import (
 //
 // A VoiceTargetSet also updates the E2EE audience of that target at once
 // (e2ee/client ProposeTarget), settled by the server's Result.
+// CameraStart, CameraStop and CameraWatch are ErrInvalid: the core owns
+// the camera's state (CameraStart, CameraWatch, ...).
 func (c *Client) Send(msg []byte) int64 {
 	var m pb.ClientMessage
 	if err := proto.Unmarshal(msg, &m); err != nil || m.GetMsg() == nil {
@@ -22,6 +24,9 @@ func (c *Client) Send(msg []byte) int64 {
 	}
 	if m.GetHello() != nil || m.GetAuthenticate() != nil {
 		return ErrInvalid // the core runs the handshake
+	}
+	if m.GetCameraStart() != nil || m.GetCameraStop() != nil || m.GetCameraWatch() != nil {
+		return ErrInvalid // the core owns the camera (neo_camera_*)
 	}
 	s := c.sess.Load()
 	if s == nil || !s.synced.Load() {

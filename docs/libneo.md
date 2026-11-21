@@ -108,9 +108,10 @@ has static storage: never free it.
 |---|---|
 | `client_name` | `Hello.client_name`. Empty means `"Mumble Neo for Mac"`. |
 | `client_version`, `os` | Sent in Hello. They show in other users' `UserStats`. |
-| `capabilities` | Hello capabilities. `e2ee-audio-v1` is always added and `screen-share-v2` is always removed: the core cannot carry video yet. |
+| `capabilities` | Hello capabilities. `e2ee-audio-v1` is always added. `screen-share-v2` is always removed: the core cannot carry screen sharing yet. `camera-v1` is removed too, and added back only as `camera` below says. |
 | `identity_spki` | The 91-byte DER SPKI of the P-256 identity (CryptoKit `derRepresentation`). Required to connect. The private key never leaves Swift. |
 | `log_level` | The lowest `LOG` level delivered. Default INFO. |
+| `camera` | Opt in to camera video ([Camera video](#camera-video)). `camera-v1` goes in Hello only when this is set and `neo_camera_set_callbacks` registered the camera callbacks before `neo_connect`. |
 
 ### `int32_t neo_connect(neo_handle h, const uint8_t *opts_pb, size_t opts_len)`
 
@@ -188,8 +189,9 @@ Sends one `neo.v1.ClientMessage` on the control stream.
 - **No blocking.** It never blocks: the message is queued for the control
   writer.
 - **Errors:**
-  - `NEO_EINVAL`: no body, or a Hello or Authenticate (the core runs the
-    handshake).
+  - `NEO_EINVAL`: no body, a Hello or Authenticate (the core runs the
+    handshake), or a `CameraStart`, `CameraStop` or `CameraWatch` (the
+    core owns the camera: use `neo_camera_*`).
   - `NEO_ESTATE`: not connected.
   - `NEO_EWAIT`: the queue is full; nothing was sent.
 - **`VoiceTargetSet`.** Sending one also makes that target's E2EE audience
@@ -319,8 +321,12 @@ its E2EE state. The exceptions:
 
 - E2EE-internal messages (`E2eeSenderKey`, `E2eeKeyRequest`) are not
   forwarded;
-- neither are the replies to the core's own requests: its pings' `Pong`, and
-  the `Result`s of its key distributions.
+- neither are the replies to the core's own requests: its pings' `Pong`,
+  the `Result`s of its key distributions, and the replies to the camera's
+  `CameraStart`, `CameraStop` and `CameraWatch` (they come back as `CAMERA`
+  events instead);
+- nor is a `KeyframeRequest` for our own camera's `share_id`: the core's
+  camera sender handles it.
 
 Replies to your `neo_send` carry your `req`. Deltas carry `req` 0.
 
@@ -343,6 +349,8 @@ connection.
 | `events_dropped` | Events dropped because the queue was full. |
 | `connected_us` | Microseconds since `CONNECTED`. |
 | `server_dgram_recv`, `server_dgram_lost` | The server's view of our datagrams, from the last Pong. |
+| `camera_send` | Our camera while it runs (absent otherwise): share id, ladder step of steps, frame rate taken and targeted, bitrate sent, superseded GOPs, and per layer its size, fps, bitrate, target and configured bitrate, paused, and counters (keyframes, frames encoded, dropped, GOPs, bucket skips, `0x14` resets, encoder-queue drops, frames that failed validation, encode time). |
+| `camera_view` | One entry per watched camera: layer received and its size, fps and bitrate over the last second, frames, keyframes, rejected, dropped, resets, layer switches, the playout delay `present_mono_ns` adds and late frames, and GOPs given up because `on_camera_frame` fell behind (`queue_drops`). |
 
 ### BLOB (`libneo.v1.BlobEvent`)
 
@@ -403,6 +411,201 @@ Frames that overtook their sender key are held by the E2EE client for up to
 stage handles that. Frames that fail any check are dropped and counted in
 `voice_undecryptable`.
 
+### CAMERA (`libneo.v1.CameraEvent`)
+
+The camera's state and the watched cameras. Never dropped (the network
+waits for room), except the `stopped` event of `neo_camera_stop` itself
+(`LOCAL`), which is posted without waiting so the caller never blocks on
+its own event queue.
+
+| Event | Meaning |
+|---|---|
+| `started` | The server accepted a `CameraStart`: the share id, ladder step, size, fps, layers and temporal layers that orders follow from now on. `restart` is set when a live camera started again (replace, preset, a size step, a re-declared frame rate); viewers keep watching. |
+| `stopped` | The camera is off: release the device and the encoders. `reason`: `LOCAL` (`neo_camera_stop`), `SERVER_ENDED` (a channel move, an admin mute, `camera_enabled` off, losing Camera), `REFUSED` (the server refused a `CameraStart`; `code` says why, e.g. `CODE_CONFLICT` over `max_cameras_per_channel`, or `CODE_UNIMPLEMENTED` when cameras are off after a reconnect), `INVALID_GOPS` (the strike rule), `DISCONNECTED` (`neo_disconnect`, or the connection failed for good). |
+| `watch_refused` | The server refused to subscribe to a camera (`CODE_NOT_FOUND`, `CODE_INVALID_ARGUMENT`). It is set aside until its camera changes, it stops being wanted, or you change channel. |
+| `viewer` | A watched camera's viewer started (create a decoder), changed (its camera restarted: new share id or layers; a reset frame comes first when what was decoded is void), or `ended` (free the decoder; no frame of it follows). `unsupported` is set when the core will not deliver it (a codec or size outside the server's limits). Viewers end with their session; their `ended` events are posted unless the connection is being stopped. |
+
+## Camera video
+
+The host owns the camera device, the VP9 encoder and decoder, and drawing.
+The core owns everything else, with the web client's numbers
+(`server/internal/libneo/camera` ports `web/src/video/cameraPlan.ts`,
+`cameraRate.ts`, `cameraWatch.ts`, `playout.ts` and the camera parts of
+`encoder.ts` and `viewers.ts`; docs/protocol.md section 12 is the wire
+contract):
+
+- the capability `camera-v1`, `CameraStart` / `CameraStop` /
+  `CameraWatch` (`neo_send` refuses them) and `KeyframeRequest`;
+- the send policy: presets, the adaptation ladder (bitrate first, 30 -> 24
+  fps in place, then the size, 15 fps only at 360p), a copy of the server's
+  bucket, the keyframe policy (4 s top layer, 2 s small layer, requests at
+  most 1/s per layer, waiting and banking), overshoot correction, the
+  top-layer pause, one GOP per `0x05` stream, at most two open per layer;
+- the viewer side: the wanted set, viewer caps, batched `CameraWatch`,
+  `0x15` streams validated (`internal/vp9`) and ordered, a media timeline
+  and presentation times;
+- stats, and the relay path (everything above works the same over the
+  WebSocket relay).
+
+### Turning it on
+
+1. `ClientConfig.camera = true`, and `neo_camera_set_callbacks(h, &cb)`
+   before `neo_connect` (it returns `NEO_ESTATE` while a connection runs).
+   `cb.size = sizeof(neo_camera_callbacks)`; `cb.ctx` may differ from
+   `neo_callbacks.ctx` and must stay valid until `neo_client_free` returns.
+2. Once `CONNECTED`, `ServerConfig.camera.enabled` says whether the server
+   has cameras.
+
+### Sending
+
+`neo_camera_start(h, CameraStartOptions)` takes the capture the host opened
+(its size in its orientation and fps), the send preset, the encoder's
+temporal layers (3 for VP9 L1T3, 1 otherwise) and optionally the VP9 level
+(`vp09.00.<level>.08`, default 10). It returns at once; a `started` event
+follows the server's `CameraStarted` (or `stopped` with `REFUSED`). Ask the
+device for what the preset wants (docs/protocol.md section 12, *Send
+quality presets*: 1280x720 at 30 fps for Auto, 640x360 at 15 fps for Very
+low).
+
+Then, for every captured frame, on any one thread at a time:
+
+```c
+neo_camera_order o;
+int64_t tok = neo_camera_frame(h, capture_mono_ns, &o);
+if (tok > 0)
+	for (int i = 0; i < o.n_layers; i++)
+		if (o.layers[i].encode) {
+			/* scale to o.layers[i].width x height, encode
+			 * (a keyframe when o.layers[i].keyframe), then: */
+			neo_camera_submit(h, (uint32_t)tok, i, flags, temporal, data, len);
+		}
+```
+
+- `tok == 0`: skip the frame. The core paces frames to the step's rate (a
+  frame up to 15% early is taken) and skips layers whose encoder is
+  behind, whose stream budget is used up, or that the bucket cannot
+  afford.
+- `o.config_gen` changed: reconfigure the encoders with `o.fps` and each
+  layer's `bitrate` (the core already applied the 85% headroom and the
+  overshoot correction).
+- A layer's size changes only after a `started` event (a new
+  `CameraStart`): recreate that encoder. `n_layers` is 0 while a restart
+  waits for the server.
+- A `paused` layer encodes nothing; it resumes with a keyframe.
+- `neo_camera_submit` flags: `NEO_CAMERA_KEYFRAME` for a keyframe,
+  `NEO_CAMERA_SKIPPED` when the encoder produced nothing with its
+  bitstream intact, `NEO_CAMERA_FAILED` when it failed (recreate it; the
+  next frame of that layer is ordered as a keyframe). `temporal` is the
+  frame's temporal layer id (0 on a keyframe). Returns `NEO_OK`,
+  `NEO_EWAIT` (dropped: a token from before a restart or older than 1 s, a
+  paused layer, a failed stream), `NEO_EINVAL` (fails VP9 validation, as
+  the server would reject it; the next frame of the layer is a keyframe)
+  or `NEO_ESTATE` (off). Every frame is validated before it is framed, so
+  an encoder bug never earns the server's strike.
+- Neither call blocks: frames are written by a goroutine per stream,
+  through a queue bounded by the stream budget, with a 3 s write deadline.
+
+Restarts (a new share id each; viewers keep watching, with their caps):
+`neo_camera_replace` (another capture), `neo_camera_set_quality` (another
+preset) start again at the top of the new ladder; the adaptation starts
+again by itself on a size step, and 5 s after a frame rate changed in place
+(to declare it). Each comes as a `started` event with `restart` set.
+
+`neo_camera_stop` ends the camera (`stopped`, `LOCAL`). After any
+`stopped` event, release the device; `neo_camera_frame` answers
+`NEO_ESTATE` until the next start.
+
+**Reconnect.** The camera outlives the session: while `RECONNECTING` its
+sender is gone (`neo_camera_frame` returns 0), and after `CONNECTED` the
+core starts it again by itself, from the step and rates it had (a
+`started` event, without `restart`). Keep the device open across a
+reconnect unless you called `neo_camera_stop`; a `stopped` event always
+means release it (`DISCONNECTED` after `neo_disconnect` or `FAILED`).
+
+### Watching
+
+`neo_camera_watch(h, CameraWatchSet)` replaces the whole wanted set: each
+camera (by session id) with a viewer preset and the size of the tile it is
+drawn in (device pixels; 0 x 0 before it is measured), or an explicit
+`neo.v1.CameraViewCap`. Auto takes `max_short_side` from the tile and the
+camera's shape (180 for a picture of 120 px or less, else rounded up to
+360, 540 or 720, 10% slack, no limit above); the other presets are
+docs/protocol.md section 12's table. At most `NEO_CAMERA_MAX_WATCHED` (25)
+cameras; the rest of the set is ignored.
+
+- The core subscribes only to wanted cameras that are live in your
+  channel (never yours), one `CameraWatch` at a time, at most every
+  250 ms, unsubscribes first, at most 64 entries a message. A refused
+  camera is a `watch_refused` event.
+- A `viewer` event (started) comes before the camera's first frame: create
+  its decoder then. `ended` when it stops being watched, its camera ends,
+  or its user leaves your channel.
+- Session ids change with every session, so the wanted set belongs to the
+  session: send it again after every `CONNECTED` (as voice targets).
+
+`on_camera_frame(ctx, const neo_video_frame *f)` hands over each sender's
+frames in order:
+
+- the first frame of a sender, and the first after a reset, is a keyframe;
+- `width` x `height` is the frame's layer size: a layer switch arrives as a
+  keyframe of the other size;
+- `timestamp_us` is monotonic per sender across GOPs and layers;
+- `present_mono_ns` is when to show it, on the `recv_mono_ns` clock
+  (`CLOCK_UPTIME_RAW` on macOS, `CLOCK_MONOTONIC` on Linux, QPC on
+  Windows): an adaptive playout delay evens out frames the network
+  bunched. 0 means as soon as decoded (cameras declared under 15 fps);
+- `reset` (no data): flush the decoder; the next frame is a keyframe. It
+  comes after an invalid frame, a stream the server reset, a camera that
+  restarted with another size, `neo_camera_decoder_reset`, or frames that
+  piled up because `on_camera_frame` was slow.
+
+Call `neo_camera_decoder_reset(h, session)` when a decode fails: the core
+gives the GOP up (`0x12`, which also steps that camera down for you) and
+resumes at the next keyframe.
+
+### Threading
+
+- `neo_camera_frame` and `neo_camera_submit` may be called from the
+  capture and encoder threads (any thread, never two at once for the
+  same frame token); they never block on the network.
+- `on_camera_frame` runs on one goroutine per watched sender: in order per
+  sender, concurrently across senders. It must not block: each sender has a
+  queue of 64 frames (4 MiB); when it overflows the GOP is given up and a
+  reset follows.
+- `neo_client_free` waits for `on_camera_frame` calls in flight; none runs
+  after it returns.
+
+### What the host must implement
+
+1. **The camera device and its permission.** Open it at the preset's
+   capture (`CameraStartOptions` says what you got), and release it on
+   every `stopped` event.
+2. **A VP9 profile 0 encoder** (8-bit 4:2:0) able to do L1T3, or one
+   temporal layer: set `temporal_layers` to 3 or 1 to match. Real-time
+   mode, variable bitrate.
+3. **Two encoder instances** for the two layers of a simulcast step (the
+   top size and half of it); a step of one layer uses one.
+4. **Honour every order:** encode / keyframe per layer, `bitrate` and
+   `fps` when `config_gen` changes, nothing on a `paused` layer, then
+   `neo_camera_submit` each output with its flags and temporal id.
+5. **Recreate an encoder** when its layer's size changes (after a
+   `started` event).
+6. **Release the device and the encoders** on a `stopped` event; keep them
+   across `RECONNECTING`.
+7. **One VP9 decoder per watched sender**, created on the `viewer` started
+   event and freed on `ended`; reconfigure it on a keyframe of another
+   size.
+8. **Flush the decoder on a reset frame.**
+9. **Present at `present_mono_ns`** (0: at once), on the `recv_mono_ns`
+   clock.
+10. **Call `neo_camera_decoder_reset`** on a decode error.
+11. **The local preview** is drawn from the capture, mirrored; it is never
+    round-tripped through the server.
+12. **Send the wanted set again after every `CONNECTED`**, and whenever
+    the cameras shown, their tiles or the viewer preset change.
+13. **Tile sizes for the Auto cap:** give each want its tile's size in
+    device pixels, so a small tile asks for a small layer.
+
 ## Trust (TOFU)
 
 The policy is `desktop-tauri/src/trust.rs`'s.
@@ -460,9 +663,28 @@ numbers and the encryption details dialog work from the forwarded
   - blobs;
   - E2EE voice both ways on both transports, including positions,
     terminators and a whisper through a voice target;
-  - free waiting for a callback in flight.
+  - free waiting for a callback in flight;
+  - camera video on QUIC and the forced relay (`camera_integration_test.go`,
+    fed recorded VP9 frames from `internal/vp9/testdata/real`): libneo to a
+    `neoclient` viewer, a `neoclient` camera to libneo, libneo to libneo
+    with replace and a preset change, a refusal over
+    `max_cameras_per_channel`, the server ending the camera on a channel
+    move, a reconnect, a slow `on_camera_frame`, and free while camera
+    frames are in flight. `camera_units_test.go` covers the glue without a
+    server (capability gating, `neo_send` refusing `Camera*`, the roster,
+    the viewer lifecycle, `KeyframeRequest`, server ends, the uplink
+    writer on a stalled stream).
 
+  `go test ./internal/libneo/camera` checks the policy against vectors
+  ported from the web tests (`cameraPlan`, `cameraRate`, `cameraWatch`,
+  `playout`) and the sender and viewer with real and mutated VP9 frames.
   Add `-race` for the race detector.
+- `cd server && go test -run TestCABICheck -v ./cmd/libneo` (any OS with
+  cgo and a C compiler, not with `-short`) builds the c-archive and
+  compiles and runs `server/cmd/libneo/testdata/abi_check.c` against
+  `libneo.h`: every prototype links, the disconnected answers hold, and the
+  struct layouts (the old `neo_callbacks` and `neo_voice_frame` included)
+  are what the .NET and Swift bindings copy.
 - `cd server && go test -run TestCSmoke -v ./cmd/libneo` (macOS, not with
   `-short`) builds the c-archive, compiles
   `server/cmd/libneo/testdata/smoke.c` against `libneo.h` and runs it

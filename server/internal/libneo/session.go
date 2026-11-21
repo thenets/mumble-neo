@@ -66,8 +66,9 @@ type session struct {
 	hello  *pb.ServerHello
 
 	mu      sync.Mutex
-	own     map[uint32]time.Time  // the core's own requests awaiting a reply
-	targets map[uint32]func(bool) // voice_target requests awaiting their Result
+	own     map[uint32]time.Time               // the core's own requests awaiting a reply
+	targets map[uint32]func(bool)              // voice_target requests awaiting their Result
+	calls   map[uint32]func(*pb.ServerMessage) // core requests whose reply the core handles (camera)
 	lostErr error
 	removed error // our own UserRemoved: why the close that follows happens
 
@@ -76,6 +77,14 @@ type session struct {
 	voiceQ      chan voiceItem
 	voiceUp     sendStream // writeVoice's only
 	connectedAt time.Time
+
+	// Camera video (camera.go): camOn when this session announced
+	// camera-v1; view is its viewer side (nil without camera-v1).
+	camOn      bool
+	view       *camView
+	camStreams atomic.Int32 // open 0x05 streams
+	lossRecv   uint32       // the last Pong's counters, for the loss of a second
+	lossLost   uint32
 
 	st struct {
 		voiceSent, voiceRecv, voiceDropped, undecryptable, viaStream atomic.Uint64
@@ -98,6 +107,11 @@ func newSession(c *Client, r *runner, cn conn) *session {
 		voiceQ:  make(chan voiceItem, voiceQueue),
 		own:     map[uint32]time.Time{},
 		targets: map[uint32]func(bool){},
+		calls:   map[uint32]func(*pb.ServerMessage){},
+	}
+	if c.cameraEnabled() {
+		s.camOn = true
+		s.view = newCamView(s)
 	}
 	if r.opts.GetE2Ee() {
 		s.e2ee = e2eeclient.New(e2eeclient.Options{
@@ -205,6 +219,9 @@ func (s *session) wait() error {
 	<-s.ctx.Done()
 	s.synced.Store(false)
 	s.close()
+	if s.view != nil {
+		s.view.closeAll()
+	}
 	if s.r.ctx.Err() != nil {
 		return nil
 	}
@@ -296,7 +313,9 @@ func (s *session) readControl() {
 }
 
 // onMessage applies one ServerMessage and forwards it to the app unless it
-// is E2EE-internal or the reply to one of the core's own requests.
+// is E2EE-internal, the reply to one of the core's own requests (pings,
+// E2EE, CameraStart / CameraStop / CameraWatch), or a KeyframeRequest for
+// our own camera (routed to its Sender, camera.go).
 func (s *session) onMessage(sm *pb.ServerMessage) {
 	if s.e2ee != nil {
 		for _, o := range s.e2ee.Apply(sm) {
@@ -305,6 +324,10 @@ func (s *session) onMessage(sm *pb.ServerMessage) {
 		}
 	}
 	if sm.Req != 0 {
+		if fn := s.takeCall(sm.Req); fn != nil {
+			fn(sm)
+			return
+		}
 		if s.takeOwn(sm.Req) {
 			if p := sm.GetPong(); p != nil {
 				s.onPong(p)
@@ -319,6 +342,9 @@ func (s *session) onMessage(sm *pb.ServerMessage) {
 			r := sm.GetResult()
 			settle(r == nil || r.Code == pb.Code_CODE_OK)
 		}
+	}
+	if !s.camOnMessage(sm) {
+		return // a KeyframeRequest for our camera
 	}
 	switch m := sm.Msg.(type) {
 	case *pb.ServerMessage_SenderKey, *pb.ServerMessage_KeyRequest:
@@ -404,10 +430,11 @@ func (s *session) tick() {
 		select {
 		case <-s.ctx.Done():
 			return
-		case <-e2eeT.C:
+		case now := <-e2eeT.C:
 			if s.e2ee != nil {
 				s.e2ee.Tick()
 			}
+			s.camTick(now)
 		case <-pingT.C:
 			if s.missed.Load() >= maxMissedPings {
 				s.lost(errNoResponse)
@@ -416,6 +443,7 @@ func (s *session) tick() {
 			s.ping()
 			s.pruneOwn()
 		case <-statsT.C:
+			s.camLink()
 			s.c.PostMessage(EventStats, s.stats())
 		}
 	}

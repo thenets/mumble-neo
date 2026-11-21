@@ -101,6 +101,7 @@ func (r *runner) loop() {
 		r.session = 0
 		r.c.Logf(lnpb.LogLevel_LOG_LEVEL_INFO, "session", "attempt %d ended: %s", r.attempt, f.msg)
 		if f.fatal || !r.everSynced || !r.opts.GetAutoReconnect() {
+			r.c.camEnd(lnpb.CameraStopReason_CAMERA_STOP_REASON_DISCONNECTED, f.msg)
 			r.status(lnpb.Phase_PHASE_FAILED, &f)
 			return
 		}
@@ -175,8 +176,10 @@ func (r *runner) once() error {
 	c.sess.Store(s)
 	r.status(lnpb.Phase_PHASE_CONNECTED, nil)
 	s.start()
+	c.camAttach(s)
 	err = s.wait()
 	c.sess.CompareAndSwap(s, nil)
+	c.camDetach(s)
 	return err
 }
 
@@ -231,6 +234,7 @@ func (c *Client) Disconnect() int32 {
 	c.runMu.Lock()
 	defer c.runMu.Unlock()
 	if c.stopRun() {
+		c.camEnd(lnpb.CameraStopReason_CAMERA_STOP_REASON_DISCONNECTED, "disconnected")
 		c.postWaitMessage(nil, EventStatus, &lnpb.Status{Phase: lnpb.Phase_PHASE_IDLE})
 	}
 	return OK

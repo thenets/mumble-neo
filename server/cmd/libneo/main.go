@@ -12,6 +12,8 @@ package main
 
 /*
 #define LIBNEO_TYPES_ONLY
+#include <stddef.h>
+#include <string.h>
 #include "libneo.h"
 
 static inline void neo_tramp_event(neo_callbacks cb, int32_t kind, const uint8_t *pb, size_t len) {
@@ -31,6 +33,24 @@ static inline void neo_tramp_voice(neo_callbacks cb, uint32_t sender, uint8_t co
 	cb.on_voice(cb.ctx, &f);
 }
 
+static inline void neo_tramp_camera(neo_camera_callbacks cb, uint32_t sender, uint32_t share_id, uint8_t layer,
+		uint8_t keyframe, uint8_t temporal, uint8_t reset, uint16_t width, uint16_t height, int64_t timestamp_us,
+		uint64_t present_mono_ns, const uint8_t *data, size_t len) {
+	if (!cb.on_camera_frame) return;
+	neo_video_frame f = {
+		.sender = sender, .share_id = share_id, .layer = layer, .keyframe = keyframe, .temporal = temporal,
+		.reset = reset, .width = width, .height = height, .timestamp_us = timestamp_us,
+		.present_mono_ns = present_mono_ns, .data = data, .len = len,
+	};
+	cb.on_camera_frame(cb.ctx, &f);
+}
+
+// The smallest neo_camera_callbacks a host may pass (size, ctx and
+// on_camera_frame); later versions only add fields after these.
+static inline size_t neo_camera_callbacks_min(void) {
+	return offsetof(neo_camera_callbacks, on_camera_frame) + sizeof(void (*)(void));
+}
+
 static inline int32_t neo_tramp_sign(neo_callbacks cb, const uint8_t *msg, size_t len, uint8_t *out_sig) {
 	return cb.sign ? cb.sign(cb.ctx, msg, len, out_sig) : -1;
 }
@@ -43,6 +63,7 @@ import (
 	"unsafe"
 
 	"github.com/mumble-neo/server/internal/libneo"
+	"github.com/mumble-neo/server/internal/wire"
 )
 
 // version is set at link time: -ldflags "-X main.version=…".
@@ -79,6 +100,12 @@ func _() {
 	_ = x[C.NEO_EVENT_LOG-libneo.EventLog]
 	_ = x[C.NEO_VOICE_TERMINATOR-libneo.VoiceTerminator]
 	_ = x[C.NEO_VOICE_POSITIONAL-libneo.VoicePositional]
+	_ = x[C.NEO_EVENT_CAMERA-libneo.EventCamera]
+	_ = x[C.NEO_CAMERA_KEYFRAME-libneo.CameraKeyframe]
+	_ = x[C.NEO_CAMERA_SKIPPED-libneo.CameraSkipped]
+	_ = x[C.NEO_CAMERA_FAILED-libneo.CameraFailed]
+	_ = x[C.NEO_CAMERA_MAX_LAYERS-wire.MaxVideoLayers]
+	_ = x[C.NEO_CAMERA_MAX_WATCHED-libneo.MaxWatchedCameras]
 }
 
 // sink calls the app's callbacks.
@@ -272,4 +299,124 @@ func neo_debug_echo(h C.neo_handle, text *C.char) C.int32_t {
 		}
 		return libneo.OK
 	}))
+}
+
+// --- camera video ----------------------------------------------------------------
+
+// cameraSink calls the host's neo_camera_callbacks.
+type cameraSink struct{ cb C.neo_camera_callbacks }
+
+func b2u8(b bool) C.uint8_t {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func (s *cameraSink) CameraFrame(f *libneo.CameraFrame) {
+	C.neo_tramp_camera(s.cb, C.uint32_t(f.Sender), C.uint32_t(f.ShareID), C.uint8_t(f.Layer), b2u8(f.Keyframe),
+		C.uint8_t(f.Temporal), b2u8(f.Reset), C.uint16_t(f.Width), C.uint16_t(f.Height), C.int64_t(f.TimestampUs),
+		C.uint64_t(f.PresentMonoNs), bytesPtr(f.Data), C.size_t(len(f.Data)))
+}
+
+//export neo_camera_set_callbacks
+func neo_camera_set_callbacks(h C.neo_handle, cb *C.neo_camera_callbacks) C.int32_t {
+	return C.int32_t(call(h, "neo_camera_set_callbacks", func(c *libneo.Client) int32 {
+		if cb == nil {
+			return c.SetCameraSink(nil)
+		}
+		if cb.size < C.neo_camera_callbacks_min() {
+			return libneo.ErrInvalid
+		}
+		// Copy only the fields this version knows.
+		var mine C.neo_camera_callbacks
+		C.memcpy(unsafe.Pointer(&mine), unsafe.Pointer(cb), C.neo_camera_callbacks_min())
+		mine.size = C.size_t(unsafe.Sizeof(mine))
+		return c.SetCameraSink(&cameraSink{cb: mine})
+	}))
+}
+
+func cameraOpts(c *libneo.Client, p *C.uint8_t, n C.size_t, fn func([]byte) int32) int32 {
+	b, err := goBytes(p, n)
+	if err != nil {
+		return libneo.ErrInvalid
+	}
+	return fn(b)
+}
+
+//export neo_camera_start
+func neo_camera_start(h C.neo_handle, optsPb *C.uint8_t, optsLen C.size_t) C.int32_t {
+	return C.int32_t(call(h, "neo_camera_start", func(c *libneo.Client) int32 {
+		return cameraOpts(c, optsPb, optsLen, c.CameraStart)
+	}))
+}
+
+//export neo_camera_replace
+func neo_camera_replace(h C.neo_handle, optsPb *C.uint8_t, optsLen C.size_t) C.int32_t {
+	return C.int32_t(call(h, "neo_camera_replace", func(c *libneo.Client) int32 {
+		return cameraOpts(c, optsPb, optsLen, c.CameraReplace)
+	}))
+}
+
+//export neo_camera_set_quality
+func neo_camera_set_quality(h C.neo_handle, quality C.int32_t) C.int32_t {
+	return C.int32_t(call(h, "neo_camera_set_quality", func(c *libneo.Client) int32 { return c.CameraSetQuality(int32(quality)) }))
+}
+
+//export neo_camera_stop
+func neo_camera_stop(h C.neo_handle) C.int32_t {
+	return C.int32_t(call(h, "neo_camera_stop", (*libneo.Client).CameraStop))
+}
+
+//export neo_camera_frame
+func neo_camera_frame(h C.neo_handle, captureMonoNs C.uint64_t, out *C.neo_camera_order) C.int64_t {
+	return C.int64_t(call(h, "neo_camera_frame", func(c *libneo.Client) int64 {
+		if out == nil {
+			return libneo.ErrInvalid
+		}
+		o, tok := c.CameraFrame(uint64(captureMonoNs))
+		*out = C.neo_camera_order{}
+		if tok < 0 {
+			return tok
+		}
+		out.token = C.uint32_t(max(0, tok))
+		out.share_id = C.uint32_t(o.ShareID)
+		out.config_gen = C.uint32_t(o.ConfigGen)
+		out.fps = C.uint16_t(o.Fps)
+		out.temporal_layers = C.uint8_t(o.TemporalLayers)
+		out.encode = C.uint8_t(o.Encode)
+		n := min(len(o.Layers), C.NEO_CAMERA_MAX_LAYERS)
+		out.n_layers = C.uint8_t(n)
+		for i := range n {
+			l := o.Layers[i]
+			out.layers[i] = C.neo_camera_layer_order{
+				width: C.uint16_t(l.Width), height: C.uint16_t(l.Height), bitrate: C.uint32_t(l.Bitrate),
+				encode: b2u8(l.Encode), keyframe: b2u8(l.Keyframe), paused: b2u8(l.Paused),
+			}
+		}
+		return tok
+	}))
+}
+
+//export neo_camera_submit
+func neo_camera_submit(h C.neo_handle, token C.uint32_t, layer, flags, temporal C.uint8_t, data *C.uint8_t, dataLen C.size_t) C.int32_t {
+	return C.int32_t(call(h, "neo_camera_submit", func(c *libneo.Client) int32 {
+		frame, err := goBytes(data, dataLen)
+		if err != nil {
+			return libneo.ErrInvalid
+		}
+		return c.CameraSubmit(uint32(token), uint8(layer), uint8(flags), uint8(temporal), frame)
+	}))
+}
+
+//export neo_camera_watch
+func neo_camera_watch(h C.neo_handle, setPb *C.uint8_t, setLen C.size_t) C.int32_t {
+	return C.int32_t(call(h, "neo_camera_watch", func(c *libneo.Client) int32 {
+		return cameraOpts(c, setPb, setLen, c.CameraWatch)
+	}))
+}
+
+//export neo_camera_decoder_reset
+func neo_camera_decoder_reset(h C.neo_handle, session C.uint32_t) C.int32_t {
+	return C.int32_t(call(h, "neo_camera_decoder_reset", func(c *libneo.Client) int32 { return c.CameraDecoderReset(uint32(session)) }))
 }
