@@ -289,7 +289,9 @@ make desktop-test                           # Playwright smoke test against a re
 ```
 
 `desktop-run` opens a window, so run it on a machine with a display (or
-forward one); `desktop-test` runs under xvfb on a headless machine.
+forward one); `desktop-test` runs under xvfb on a headless machine. On a
+macOS host the gate skips it unless `DESKTOP_GATE=1` (set it in the test VM):
+the app raises keychain and permission prompts there.
 
 From Linux, `--win` needs wine (or the `electronuserland/builder:wine`
 image, which CI uses), and `--mac` builds only the zip: a dmg needs macOS.
