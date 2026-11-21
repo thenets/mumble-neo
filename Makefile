@@ -72,7 +72,7 @@ PB_SWIFT     := macos/Sources/NeoProto
 .PHONY: help tools proto proto-check proto-swift proto-swift-check web web-dev web-test server run dev \
 	test test-race integration integration-race \
 	e2e e2e-real e2e-default e2e-e2ee e2e-speaker e2e-speaker-one test-join test-settings \
-	test-status test-unsupported e2e-reconnect e2e-admin e2e-admin-settings e2e-server-status e2e-cert e2e-relay e2e-update e2e-all e2e-mumble \
+	test-status test-unsupported e2e-reconnect e2e-admin e2e-admin-settings e2e-server-status e2e-cert e2e-relay e2e-update e2e-harness e2e-all e2e-mumble \
 	audio-lab dialogs-lab vista-lab image image-test publish clean
 
 help: ## List the targets
@@ -651,6 +651,9 @@ e2e-relay: ## UDP blocked / black-holed / behind Caddy (docker): the WebSocket r
 e2e-update: web/node_modules ## The client updates itself when the server restarts with a new build: in a call, on the relay, on the join form; no reload loop
 	E2E_TARGET=update-e2e.mjs ./web/integration/run.sh
 
+e2e-harness: web/node_modules ## The browser harness itself: Harness.open() survives a page that reloads itself
+	E2E_TARGET=harness-e2e.mjs ./web/integration/run.sh
+
 e2e-cert: ## WebTransport trusts only the certificate hashes from /api/v1/info
 	E2E_TARGET=cert-e2e.mjs ./web/integration/run.sh
 
@@ -677,7 +680,7 @@ test-unsupported: ## Browsers without WebTransport and WebSocket / an Opus encod
 
 E2E_ALL := ../e2e.mjs voice-e2e.mjs default-voice-e2e.mjs reconnect-e2e.mjs admin-e2e.mjs admin-settings-e2e.mjs server-status-e2e.mjs cert-e2e.mjs \
 	../join-test.mjs ../settings-test.mjs ../status-test.mjs ../unsupported-test.mjs \
-	avatar-e2e.mjs screenshare-e2e.mjs camera-e2e.mjs relay-e2e.mjs update-e2e.mjs e2ee-e2e.mjs
+	avatar-e2e.mjs screenshare-e2e.mjs camera-e2e.mjs relay-e2e.mjs update-e2e.mjs e2ee-e2e.mjs harness-e2e.mjs
 
 # Browser suites e2e-all runs at once (each has its own server, port and data
 # dir; relay still runs with no other beside it). E2E_JOBS=1: one by one.
