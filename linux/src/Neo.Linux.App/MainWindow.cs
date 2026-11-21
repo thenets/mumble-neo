@@ -78,6 +78,8 @@ public sealed class MainWindow : IDisposable
         {
             var name = e.Pspec.GetName();
             if (name is "is-active" or "visible") UpdateFocus();
+            // Camera pictures stop arriving a while after the window is hidden or minimised (AppModel.WindowHidden).
+            if (name is "visible" or "suspended") UpdateHidden();
             // Fold the panels into overlays when the window is too narrow for three columns.
             if (name is "default-width" or "maximized" or "fullscreened") FitWorkspace();
         };
@@ -92,6 +94,12 @@ public sealed class MainWindow : IDisposable
     private void OnModelChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(AppModel.State) && _showingWorkspace != _model.State.Synced) ShowBody();
+    }
+
+    private void UpdateHidden()
+    {
+        var hidden = !_window.Visible || _window.Suspended;
+        if (_model.WindowHidden != hidden) _model.WindowHidden = hidden;
     }
 
     private void UpdateFocus()
@@ -153,6 +161,10 @@ public sealed class Workspace : View
     public ChatView Chat { get; }
     public MemberPanel Members { get; }
     public VoiceDock Dock { get; }
+    public CameraGridView Cameras { get; }
+
+    private readonly Gtk.Paned _split = Gtk.Paned.New(Gtk.Orientation.Vertical);
+    private bool _fitPending;
 
     public Workspace(AppServices app) : base(app.Model)
     {
@@ -170,7 +182,16 @@ public sealed class Workspace : View
         center.Append(banner.Root);
         Chat = Add(new ChatView(app));
         Chat.Root.Vexpand = true;
-        center.Append(Chat.Root);
+        // The camera grid above the chat while it has tiles; the handle resizes it.
+        Cameras = Add(new CameraGridView(app));
+        _split.StartChild = Cameras.Root;
+        _split.EndChild = Chat.Root;
+        _split.ShrinkStartChild = true;
+        _split.ShrinkEndChild = false;
+        _split.Vexpand = true;
+        Cameras.Changed += FitCameras;
+        FitCameras();
+        center.Append(_split);
         Dock = Add(new VoiceDock(app));
         center.Append(Dock.Root);
 
@@ -214,6 +235,27 @@ public sealed class Workspace : View
     protected override void Refresh(IReadOnlySet<string> changed)
     {
         _inner.ShowSidebar = Model.ShowMembers;
+    }
+
+    /// <summary>Give the camera grid its share of the column (on new tiles, an enlarged one or none).</summary>
+    private void FitCameras()
+    {
+        if (!Cameras.HasTiles) return;
+        var h = _split.GetHeight();
+        if (h <= 0 || !_split.GetMapped())
+        {
+            // Not allocated yet: try again shortly.
+            if (_fitPending) return;
+            _fitPending = true;
+            AppServices.After(50, () =>
+            {
+                _fitPending = false;
+                if (!Disposed) FitCameras();
+            });
+            return;
+        }
+        _fitPending = false;
+        _split.Position = CameraPixels.GridHeight(h, Cameras.Focused);
     }
 
     /// <summary>Show or hide the channel tree (the header's sidebar button, when folded).</summary>

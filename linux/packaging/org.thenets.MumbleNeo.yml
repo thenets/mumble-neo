@@ -9,10 +9,11 @@
 #   - the app module restores NuGet packages with network access
 #     (build-args --share=network), which Flathub refuses; it would need
 #     offline sources (flatpak-dotnet-generator's nuget-sources.json);
-#   - libneo.so and libopus.so come prebuilt from dotnet/native/linux-<rid>/
+#   - libneo.so, libopus.so and libneovpx.so (libvpx's VP9 behind
+#     dotnet/scripts/neo_vpx.c) come prebuilt from dotnet/native/linux-<rid>/
 #     (dotnet/scripts/native.sh, zig on the Mac); Flathub would need them
-#     built from source here (Go + the vendored libopus), with the Go modules
-#     vendored too.
+#     built from source here (Go + the vendored libopus, a libvpx module),
+#     with the Go modules vendored too.
 app-id: org.thenets.MumbleNeo
 runtime: org.gnome.Platform
 runtime-version: '48'
@@ -28,7 +29,10 @@ finish-args:
   - --device=dri
   - --socket=pulseaudio
   # The tray (StatusNotifierItem) and the launcher badge (LauncherEntry).
-  # Notifications, secrets and global shortcuts go through portals.
+  # Notifications, secrets, global shortcuts and the camera go through
+  # portals: the camera portal asks the user once and hands over a PipeWire
+  # remote that sees only the cameras (no --device=all, no pipewire socket);
+  # GStreamer and its pipewiresrc come with the GNOME runtime.
   - --talk-name=org.kde.StatusNotifierWatcher
   - --talk-name=com.canonical.Unity
 build-options:
@@ -58,8 +62,8 @@ modules:
     build-commands:
       - OUT=/app/lib linux/native/build.sh
 
-  # The app: a self-contained publish into /app/lib/mumble-neo, with libneo
-  # and opus beside the executable, a launcher in /app/bin, and the desktop
+  # The app: a self-contained publish into /app/lib/mumble-neo, with libneo,
+  # opus and neovpx beside the executable, a launcher in /app/bin, and the desktop
   # file, metainfo and icons.
   - name: mumble-neo
     buildsystem: simple
@@ -140,7 +144,7 @@ modules:
           x86_64) rid=linux-x64 ;;
           *) echo "unsupported arch $FLATPAK_ARCH"; exit 1 ;;
         esac
-        for f in libneo.so libopus.so; do
+        for f in libneo.so libopus.so libneovpx.so; do
           [ -f dotnet/native/$rid/$f ] || { echo "dotnet/native/$rid/$f missing: run dotnet/scripts/native.sh $rid on the host"; exit 1; }
         done
         if [ -x prebuilt/MumbleNeo ]; then
@@ -150,7 +154,7 @@ modules:
             -p:DebugType=None -p:Version="$(sed 's/^v//; s/[^0-9.].*//; s/^$/0.0.0/' version)" \
             -nodeReuse:false -o /app/lib/mumble-neo
         fi
-        install -m 0755 dotnet/native/$rid/libneo.so dotnet/native/$rid/libopus.so /app/lib/mumble-neo/
+        install -m 0755 dotnet/native/$rid/libneo.so dotnet/native/$rid/libopus.so dotnet/native/$rid/libneovpx.so /app/lib/mumble-neo/
       - |
         mkdir -p /app/bin
         printf '#!/bin/sh\nexec /app/lib/mumble-neo/MumbleNeo "$@"\n' > /app/bin/mumble-neo

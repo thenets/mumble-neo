@@ -31,7 +31,7 @@ x86_64 | amd64 | x64) arch=x86_64 rid=linux-x64 ;;
 *) echo "flatpak.sh: unsupported arch $arch" >&2; exit 2 ;;
 esac
 [ "$(uname -s)" = Linux ] || { echo "flatpak.sh: builds on Linux only (make linux-flatpak runs it in the VM)" >&2; exit 1; }
-for f in libneo.so libopus.so; do
+for f in libneo.so libopus.so libneovpx.so; do
 	[ -f "$root/dotnet/native/$rid/$f" ] || { echo "flatpak.sh: dotnet/native/$rid/$f missing (dotnet/scripts/native.sh $rid on the host)" >&2; exit 1; }
 done
 

@@ -37,7 +37,7 @@
 import { Harness, parseArgs, serverCtl } from '../../web/integration/harness.mjs'
 import {
   LinuxVm, LinuxVmHost, PLATFORM_CAPS, runNativeSuite, stepQuic, stepChat, stepChatDesktop, closeAlice, stepWhisper, stepRestart, stepRelay,
-  stepIdentity, stepAvatars, stepVoiceControls,
+  stepIdentity, stepAvatars, stepVoiceControls, stepCamera,
 } from '../../web/integration/native-e2e.mjs'
 
 const args = { ...parseArgs(), voices: ['alice', 'bob'] }
@@ -53,9 +53,10 @@ const ALL = {
   identity: stepIdentity,
   avatars: stepAvatars,
   voice: stepVoiceControls,
+  camera: stepCamera,
 }
 
-const STEPS = ['quic', 'chat', 'chat-desktop', 'close-alice', 'whisper', 'restart', 'relay', 'avatars', 'identity', 'voice']
+const STEPS = ['quic', 'chat', 'chat-desktop', 'close-alice', 'whisper', 'restart', 'relay', 'avatars', 'identity', 'voice', 'camera']
 /** The steps a package run takes (LINUX_E2E_APP=flatpak|appimage): it proves the sandboxed and bundled builds work. */
 const PACKAGE_STEPS = ['quic', 'chat', 'restart']
 

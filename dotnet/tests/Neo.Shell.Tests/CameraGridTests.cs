@@ -146,7 +146,7 @@ public class CameraGridTests
         Assert.True(a.IsDisposed); // replaced before it was drawn
         Assert.Same(b, store.Take(5));
         Assert.Null(store.Take(5));
-        Assert.Equal(new CameraFrameCounters(2, 16, 8, false), store.Counters(5));
+        Assert.Equal(new CameraFrameCounters(2, 16, 8, false, CameraFrameStore.SampledLuma(b)), store.Counters(5));
         Assert.Equal([5u, 5u], updated);
         store.CameraFrame(6, SyntheticFrames.Make(4, 4, 2, 0));
         store.CameraEnded(6);
@@ -154,6 +154,18 @@ public class CameraGridTests
         Assert.Equal([6u], ended);
         Assert.Equal(2, store.AllCounters.Count);
         b.Dispose();
+    }
+
+    [Fact]
+    public void TheSampledLumaIsTheMeanOfEveryEighthSample()
+    {
+        using var f = new VideoFrame(16, 16);
+        f.Y.Fill(200);
+        Assert.Equal(200, CameraFrameStore.SampledLuma(f));
+        // Rows 0 and 8, columns 0 and 8 are sampled: darken only those in row 0.
+        f.Y[0] = 0;
+        f.Y[8] = 0;
+        Assert.Equal(100, CameraFrameStore.SampledLuma(f));
     }
 
     [Fact]

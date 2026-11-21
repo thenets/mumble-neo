@@ -1,5 +1,5 @@
 // Settings (the Windows Settings/SettingsWindow.cs, macos SettingsView.swift):
-// an AdwPreferencesDialog with the ten panes of Neo.Shell SettingsPanes, each
+// an AdwPreferencesDialog with the eleven panes of Neo.Shell SettingsPanes, each
 // an AdwPreferencesPage whose groups SettingsPaneView builds
 // (SettingsPages.cs). Every control writes the stored Settings; AppServices
 // pushes audio settings into the engine on every change, and NeoApp applies

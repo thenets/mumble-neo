@@ -14,6 +14,8 @@
 //     to the default collection with a prompt nobody sees: every call has a
 //     timeout (SecretTimeout), and once the store has failed it is not asked
 //     again this launch (OnceFailedSecrets), so the app never hangs on it;
+//   - cameras: LinuxCameras (GStreamer over PipeWire, the camera portal in a
+//     Flatpak, V4L2 without GStreamer); test mode's is the synthetic pattern;
 //   - the desktop: GNotification (GNotificationSink, ChatNotifications), the
 //     Unity LauncherEntry badge, the StatusNotifierItem tray (LinuxTray) and
 //     the GlobalShortcuts portal. Each starts on its own (the D-Bus ones
@@ -45,6 +47,8 @@ public static class LinuxPlatform
         ImageCodec = LinuxDesktopServices.ImageCodec,
         // A NEO_DATA_DIR keeps everything of that run together (tests, a second profile).
         BlobCacheDirectory = LaunchOptions.Value("NEO_DATA_DIR") is null ? LinuxDesktopServices.BlobCacheDirectory : null,
+        // GStreamer over PipeWire (the camera portal in a Flatpak), else V4L2.
+        CameraDevices = Neo.Platform.Linux.Camera.LinuxCameras.Create,
     };
 
     /// <summary>

@@ -20,7 +20,8 @@
 //   camera tile <name> <w> <h> [scale] [hidden]   report a tile's size (as a drawn tile would)
 //   cameras                           neotest cameras grid=<sessions|-> wanted=<sessions|-> focus=<n|-> blocker=<why|->
 //                                     (the wanted set is flushed first, not debounced)
-//   camera frames                     neotest camera-frames session=<n> frames=<n> width=<n> height=<n> (each camera
+//   camera frames                     neotest camera-frames session=<n> frames=<n> width=<n> height=<n> luma=<0..255>
+//                                     mirrored=0|1 (each camera
 //                                     that had a picture; session 0 is your preview), then neotest camera-frames total=<n>
 //   camera stats                      neotest camera-stats send_fps= send_kbps= step= layers=<WxH,…|-> view=<session:fps:WxH,…|->
 
@@ -183,7 +184,7 @@ public abstract partial class TestModeCore
         foreach (var (s, c) in all.OrderBy(p => p.Key))
         {
             Say("camera-frames", ("session", s.ToString(inv)), ("frames", c.Frames.ToString(inv)), ("width", c.Width.ToString(inv)),
-                ("height", c.Height.ToString(inv)));
+                ("height", c.Height.ToString(inv)), ("luma", c.Luma.ToString(inv)), ("mirrored", c.Mirrored ? "1" : "0"));
         }
         Say("camera-frames", ("total", all.Values.Sum(c => c.Frames).ToString(inv)));
     }

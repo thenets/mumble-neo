@@ -9,8 +9,8 @@ using Neo.Core;
 
 namespace Neo.Shell;
 
-/// <summary>What arrived for one camera.</summary>
-public readonly record struct CameraFrameCounters(long Frames, int Width, int Height, bool Mirrored);
+/// <summary>What arrived for one camera; Luma is the newest picture's mean luma, sampled (0 black ... 255 white).</summary>
+public readonly record struct CameraFrameCounters(long Frames, int Width, int Height, bool Mirrored, int Luma = 0);
 
 public sealed class CameraFrameStore : ICameraFrameSink, IDisposable
 {
@@ -26,8 +26,9 @@ public sealed class CameraFrameStore : ICameraFrameSink, IDisposable
 
     public void CameraFrame(uint session, VideoFrame frame)
     {
-        _counters.AddOrUpdate(session, _ => new CameraFrameCounters(1, frame.Width, frame.Height, frame.Mirrored),
-            (_, c) => new CameraFrameCounters(c.Frames + 1, frame.Width, frame.Height, frame.Mirrored));
+        var luma = SampledLuma(frame);
+        _counters.AddOrUpdate(session, _ => new CameraFrameCounters(1, frame.Width, frame.Height, frame.Mirrored, luma),
+            (_, c) => new CameraFrameCounters(c.Frames + 1, frame.Width, frame.Height, frame.Mirrored, luma));
         VideoFrame? old;
         lock (_lock)
         {
@@ -36,6 +37,23 @@ public sealed class CameraFrameStore : ICameraFrameSink, IDisposable
         }
         if (old is not null && !ReferenceEquals(old, frame)) old.Dispose();
         Updated?.Invoke(session);
+    }
+
+    /// <summary>The mean of every 8th luma sample of every 8th row: cheap enough per frame.</summary>
+    public static int SampledLuma(VideoFrame f)
+    {
+        long sum = 0, n = 0;
+        var y = f.Y;
+        for (var r = 0; r < f.Height; r += 8)
+        {
+            var row = y.Slice(r * f.StrideY, f.Width);
+            for (var c = 0; c < row.Length; c += 8)
+            {
+                sum += row[c];
+                n++;
+            }
+        }
+        return n == 0 ? 0 : (int)(sum / n);
     }
 
     public void CameraEnded(uint session)

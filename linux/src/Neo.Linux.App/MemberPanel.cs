@@ -25,7 +25,7 @@ public sealed class MemberPanel : View
     protected override IReadOnlySet<string>? Watches { get; } = new HashSet<string>
     {
         nameof(AppModel.State), nameof(AppModel.Talking), nameof(AppModel.Level), nameof(AppModel.SelectedUser),
-        nameof(AppModel.LocalVolumes), nameof(AppModel.SessionVolumes), nameof(AppModel.LocalVolumePopover),
+        nameof(AppModel.LocalVolumes), nameof(AppModel.SessionVolumes), nameof(AppModel.LocalVolumePopover), nameof(AppModel.CameraShown), nameof(AppModel.CameraFocus),
     };
 
     public MemberPanel(AppServices app) : base(app.Model)
@@ -153,6 +153,7 @@ public sealed class MemberPanel : View
             mid.Append(Ui.Caption(Markdown.PlainText(c)));
         g.Append(mid);
         if (UserGlyphs.LocalVolume(Model, user.Session) is { } lv) g.Append(lv);
+        if (CameraBadges.For(Model, user) is { } cam) g.Append(cam);
         g.Append(UserGlyphs.For(user));
         var session = user.Session;
         Ui.OnContext(g, (x, y) =>

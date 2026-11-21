@@ -8,7 +8,7 @@
 # Two steps:
 #   1. dotnet publish -r linux-<rid> --self-contained here, with this
 #      machine's .NET SDK (a cross-RID publish, so the x86_64 one needs no
-#      emulated dotnet), plus libneo.so and libopus.so;
+#      emulated dotnet), plus libneo.so, libopus.so and libneovpx.so;
 #   2. container.sh in a podman Debian 13 container of the target arch (an
 #      x86_64 one runs under qemu-user): GTK 4.18 + libadwaita 1.7 from
 #      Debian, libneo_apm.so built against Debian's webrtc-audio-processing,
@@ -30,7 +30,7 @@ x86_64 | amd64 | x64) arch=x86_64 rid=linux-x64 podarch=amd64 ;;
 *) echo "appimage/build.sh: unsupported arch $arch" >&2; exit 2 ;;
 esac
 [ "$(uname -s)" = Linux ] || { echo "appimage/build.sh: builds on Linux only (make linux-appimage runs it in the VM)" >&2; exit 1; }
-for f in libneo.so libopus.so; do
+for f in libneo.so libopus.so libneovpx.so; do
 	[ -f "$root/dotnet/native/$rid/$f" ] || { echo "appimage/build.sh: dotnet/native/$rid/$f missing (dotnet/scripts/native.sh $rid on the host)" >&2; exit 1; }
 done
 . "$root/scripts/lib/safe-rm.sh"
@@ -52,7 +52,7 @@ dotnet_version="$(printf '%s' "$version" | sed 's/[^0-9.].*//; s/^$/0.0.0/')"
 DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 MSBUILDDISABLENODEREUSE=1 DOTNET_CLI_USE_MSBUILD_SERVER=0 \
 	dotnet publish "$root/linux/src/Neo.Linux.App/Neo.Linux.App.csproj" -c Release -r "$rid" --self-contained \
 	-p:DebugType=None -p:Version="$dotnet_version" -nodeReuse:false -clp:ErrorsOnly -v:q -o "$work/publish"
-install -m0755 "$root/dotnet/native/$rid/libneo.so" "$root/dotnet/native/$rid/libopus.so" "$work/publish/"
+install -m0755 "$root/dotnet/native/$rid/libneo.so" "$root/dotnet/native/$rid/libopus.so" "$root/dotnet/native/$rid/libneovpx.so" "$work/publish/"
 
 # 2. The AppDir and the AppImage, in the container.
 if [ "$arch" != "$(uname -m)" ] && [ ! -e "/proc/sys/fs/binfmt_misc/qemu-$arch" ]; then

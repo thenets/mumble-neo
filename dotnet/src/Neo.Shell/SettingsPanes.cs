@@ -4,7 +4,7 @@
 
 namespace Neo.Shell;
 
-public enum SettingsPane { Profile, Voice, Playback, Shortcuts, Chat, Appearance, Identity, Tokens, Connection, Diagnostics }
+public enum SettingsPane { Profile, Voice, Playback, Video, Shortcuts, Chat, Appearance, Identity, Tokens, Connection, Diagnostics }
 
 public static class SettingsPanes
 {

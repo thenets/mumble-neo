@@ -13,16 +13,16 @@ import { test } from 'node:test'
 
 import { LinuxVm, LinuxVmHost, PLATFORM_CAPS, RemoteTcp } from '../../web/integration/native-e2e.mjs'
 
-test('Windows keeps every extra check it had before the flags; the Mac none', () => {
+test('Windows keeps every extra check it had before the flags (no camera step yet); the Mac only the camera step', () => {
   assert.deepEqual(PLATFORM_CAPS.windows, {
-    drawnMenus: true, liveInfo: true, whisperShots: true, volumeShot: true, desktopChat: true, keyPaths: true,
+    drawnMenus: true, liveInfo: true, whisperShots: true, volumeShot: true, desktopChat: true, keyPaths: true, camera: false,
   })
-  assert.deepEqual(PLATFORM_CAPS.macos, {})
+  assert.deepEqual(PLATFORM_CAPS.macos, { camera: true })
 })
 
-test('Linux takes every extra check: the drawn menus, info, shots, desktop chat, the global key paths, the dialog size, the voice desktop words', () => {
+test('Linux takes every extra check: the drawn menus, info, shots, desktop chat, real toast clicks, screen shots, the global key paths, the dialog size, the voice desktop words, the camera step', () => {
   assert.deepEqual(PLATFORM_CAPS.linux, {
-    drawnMenus: true, liveInfo: true, whisperShots: true, volumeShot: true, desktopChat: true, keyPaths: true, dialogSize: true, voiceDesktop: true, globalKey: 'F14',
+    drawnMenus: true, liveInfo: true, whisperShots: true, volumeShot: true, desktopChat: true, realToastClick: true, screenShots: true, keyPaths: true, dialogSize: true, voiceDesktop: true, globalKey: 'F14', camera: true,
   })
 })
 

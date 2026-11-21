@@ -14,6 +14,7 @@ public sealed class VoiceDock : View
     private readonly Gtk.Box _root = Ui.HBox(10);
     private readonly Adw.SplitButton _mute = Adw.SplitButton.New();
     private readonly Adw.SplitButton _deafen = Adw.SplitButton.New();
+    private readonly Adw.SplitButton _camera = Adw.SplitButton.New();
     private readonly Gtk.Box _ptt;
     private readonly Gtk.Label _pttText = Ui.Text("");
     private readonly Gtk.Image _pttIcon = Ui.Icon(Icon.Hand, 14);
@@ -26,6 +27,7 @@ public sealed class VoiceDock : View
     protected override IReadOnlySet<string>? Watches { get; } = new HashSet<string>
     {
         nameof(AppModel.State), nameof(AppModel.Level), nameof(AppModel.Stats), nameof(AppModel.Mic), nameof(AppModel.Address),
+        nameof(AppModel.LocalCamera),
     };
 
     /// <summary>The dock on screen now (test mode opens its menus for screenshots).</summary>
@@ -45,6 +47,13 @@ public sealed class VoiceDock : View
         _deafen.OnClicked += (_, _) => Model.ToggleSelfDeaf();
         _deafen.Popover = MenuPopover.Dynamic(OutputMenu);
         _deafen.Direction = Gtk.ArrowType.Up;
+
+        // The camera: the button turns it on or off, the arrow picks the device and the quality.
+        _camera.IconName = CameraBadges.IconName;
+        _camera.DropdownTooltip = "Camera and camera quality";
+        _camera.OnClicked += (_, _) => Model.ToggleCamera();
+        _camera.Popover = MenuPopover.Dynamic(() => CameraMenu.Items(_app));
+        _camera.Direction = Gtk.ArrowType.Up;
 
         // The push-to-talk badge lights while the key is held.
         _app.Keys.Keys.PropertyChanged += OnKeys;
@@ -67,6 +76,7 @@ public sealed class VoiceDock : View
         _transport.Valign = Gtk.Align.Center;
         _root.Append(_mute);
         _root.Append(_deafen);
+        _root.Append(_camera);
         _root.Append(_ptt);
         _root.Append(_auto);
         _root.Append(_meter.Root);
@@ -82,13 +92,17 @@ public sealed class VoiceDock : View
     /// <summary>Open the microphone (mute) or output (deafen) menu, as the split button's arrow does.</summary>
     public void OpenMenu(bool input) => (input ? _mute : _deafen).Popup();
 
+    /// <summary>Open the camera menu, as the camera button's arrow does (test mode).</summary>
+    public void OpenCameraMenu() => _camera.Popup();
+
     /// <summary>Whether one of the dock's menus is on screen (test mode).</summary>
-    public bool MenuOpen => _mute.Popover?.GetMapped() == true || _deafen.Popover?.GetMapped() == true;
+    public bool MenuOpen => _mute.Popover?.GetMapped() == true || _deafen.Popover?.GetMapped() == true || _camera.Popover?.GetMapped() == true;
 
     public void CloseMenus()
     {
         _mute.Popdown();
         _deafen.Popdown();
+        _camera.Popdown();
     }
 
     private void OnKeys(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
@@ -150,6 +164,13 @@ public sealed class VoiceDock : View
         _deafen.IconName = deaf ? Icon.SpeakerOff : Icon.Headphones;
         Tone(_deafen, deaf);
         _deafen.TooltipText = deaf ? "Undeafen (D)" : "Deafen (D)";
+
+        var camOn = Model.OwnCamera is not OwnCamera.Idle;
+        var blocker = Model.CameraBlocker;
+        if (camOn) _camera.AddCssClass("suggested-action");
+        else _camera.RemoveCssClass("suggested-action");
+        _camera.Sensitive = camOn || blocker is null;
+        _camera.TooltipText = camOn ? "Turn your camera off" : blocker ?? "Turn your camera on";
 
         // The push-to-talk badge, while a push-to-talk mode is on: lit while the key is held.
         var down = _app.Keys.Keys.PttDown;
