@@ -84,14 +84,24 @@ async function main() {
   await sleep(2500)
   const names = (await rows.allInnerTexts()).join(' ')
   h.check('Network: both sessions listed by name', names.includes(adminName) && names.includes(guestName), names.slice(0, 160))
-  const ctl1 = await num('control-out')
-  // Live: the numbers move between polls (the control stream carries the polls themselves).
-  await sleep(3500)
-  const ctl2 = await num('control-out')
+  // Live: the control stream carries the polls themselves, so control out is
+  // counted. The value is the rate of the server's last 1 s sample, and with
+  // a poll every 1.5 s only every other poll's sample holds the previous
+  // reply: a single reading of 0 is honest. So watch the polls (at least
+  // 3.5 s, for the uptime check below; at most 15 s) until one shows it.
+  const ctl = []
+  const t0 = Date.now()
+  for (;;) {
+    const v = await num('control-out')
+    if (ctl[ctl.length - 1] !== v) ctl.push(v)
+    const waited = Date.now() - t0
+    if ((ctl.some((n) => n > 0) && waited >= 3500) || waited >= 15000) break
+    await sleep(250)
+  }
   await a.page.click('[data-status-tab=overview]')
   const up2 = await num('uptime')
   h.check('live: uptime advances between polls', up2 > up1, `${up1} -> ${up2}`)
-  h.check('live: traffic is counted', ctl2 > 0 || ctl1 > 0, `control out ${ctl1} -> ${ctl2}`)
+  h.check('live: traffic is counted', ctl.some((n) => n > 0), `control out ${ctl.join(' -> ')}`)
 
   await a.page.click('[data-status-tab=problems]')
   const probs = await a.page
