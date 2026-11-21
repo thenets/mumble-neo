@@ -20,9 +20,16 @@
  *   5. the walls: navigation to a foreign origin is blocked, window.open
  *      goes to the system browser (recorded), no bridge on other pages;
  *   6. getDisplayMedia opens the app's share picker; a pick yields a track;
- *   7. Switch server: back to the picker, the server listed;
- *   8. relaunch: straight to the last server, no certificate question;
- *   9. the server's certificate changes: refused, loudly, back to the picker.
+ *   7. camera: the Camera button is enabled, getUserMedia video is granted
+ *      to the server's origin through the permission handler, the camera
+ *      picker in Settings > Video lists the (fake) camera by its label, the
+ *      camera goes live and a second client (a plain Chromium) decodes it;
+ *      off releases the device and clears the receiver's tile; the
+ *      receiver's camera is decoded and drawn in the app;
+ *   8. Switch server: back to the picker, the server listed; the camera is
+ *      refused on the picker page;
+ *   9. relaunch: straight to the last server, no certificate question;
+ *  10. the server's certificate changes: refused, loudly, back to the picker.
  *
  * Usage: make desktop-test   (or: cd desktop && node test/smoke.mjs --url https://host:port/)
  */
@@ -32,7 +39,7 @@ import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { _electron as electron } from 'playwright'
+import { chromium, _electron as electron } from 'playwright'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const desktop = path.resolve(here, '..')
@@ -158,6 +165,140 @@ async function joinAndConnect(page, name, want = null) {
     return s?.connected && (!want || transport === want)
   }, 10000)
   return { ok, which, transport }
+}
+
+/** The data half of window.__mumbleNeo.camera (functions do not cross). */
+const cameraState = (p) =>
+  p.evaluate(() => {
+    const c = window.__mumbleNeo?.camera
+    if (!c) return null
+    const { local, outgoing, viewers, subscriptions } = c
+    return JSON.parse(JSON.stringify({ local, outgoing: outgoing ?? null, viewers, subscriptions }))
+  })
+
+/** The receiving browser of the camera case, closed at the end in any case. */
+let receiver = null
+
+/**
+ * The camera, sent from the app and received by a plain Chromium in the same
+ * channel. The app's capture is Chromium's fake device (a moving pattern,
+ * from CHROMIUM above); the grant is the app's permission handler, not a flag.
+ */
+async function cameraCase(app, page) {
+  const joined = await joinAndConnect(page, `deskcam${RUN}`)
+  check('camera: the app is connected again', joined.ok, `transport ${joined.transport}`)
+
+  // The receiver: Playwright's own Chromium, as the browser suites run it.
+  receiver = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required', '--no-sandbox', '--disable-dev-shm-usage'] })
+  const ctx = await receiver.newContext({ ignoreHTTPSErrors: true, permissions: ['microphone', 'camera'], viewport: { width: 1280, height: 900 } })
+  const rx = await ctx.newPage()
+  await rx.goto(`${origin}/`, { waitUntil: 'domcontentloaded' })
+  const rxJoined = await joinAndConnect(rx, `camrx${RUN}`)
+  check('camera: a second client (Chromium) joins the same server', rxJoined.ok, `transport ${rxJoined.transport}`)
+
+  // The Camera button: enabled means the app passed the web client's probe
+  // (getUserMedia, VideoEncoder VP9, VideoDecoder, OffscreenCanvas) and Hello carried camera-v1.
+  const toggle = page.locator('[data-camera-toggle]').first()
+  await toggle.waitFor({ timeout }).catch(() => undefined)
+  const enabled = await waitFor(async () => (await toggle.count()) > 0 && (await toggle.getAttribute('aria-disabled')) !== 'true', 10000)
+  check('camera: the Camera button is enabled in the app', Boolean(enabled), enabled ? '' : String(await toggle.getAttribute('title').catch(() => 'no button')))
+
+  // Instrument getUserMedia (read only) to see the device go and come back.
+  await page.evaluate(() => {
+    const md = navigator.mediaDevices
+    const real = md.getUserMedia.bind(md)
+    window.__camTracks = []
+    md.getUserMedia = async (c) => {
+      const s = await real(c)
+      for (const t of s.getVideoTracks()) window.__camTracks.push(t)
+      return s
+    }
+  })
+  const permsBefore = (await events(app, 'permission')).length
+  await toggle.click()
+  const live = await waitFor(async () => ((await cameraState(page))?.local?.phase === 'live' ? (await cameraState(page)).local : null), 20000)
+  check('camera: clicking it takes the app\'s camera live', Boolean(live), JSON.stringify((await cameraState(page))?.local ?? null))
+  const asks = (await events(app, 'permission')).slice(permsBefore).filter((p) => p.permission === 'media')
+  const videoAsk = asks.find((p) => p.mediaTypes?.includes('video'))
+  check(
+    'camera: getUserMedia video went through the permission handler, granted to the server origin only',
+    Boolean(videoAsk) && videoAsk.granted && new URL(videoAsk.origin).origin === origin,
+    JSON.stringify(asks.map((p) => ({ types: p.mediaTypes, granted: p.granted, origin: p.origin }))),
+  )
+  const track = await page.evaluate(() => {
+    const t = window.__camTracks.at(-1)
+    return t ? { label: t.label, state: t.readyState, settings: t.getSettings() } : null
+  })
+  check('camera: the app holds a live video track', track?.state === 'live', JSON.stringify(track && { label: track.label, state: track.state, w: track.settings.width, h: track.settings.height }))
+  const enc = await waitFor(async () => {
+    const o = (await cameraState(page))?.outgoing
+    return o && o.fps > 0 ? o : null
+  }, 15000)
+  check('camera: the app encodes (VP9, WebCodecs)', Boolean(enc), enc ? `${enc.width}x${enc.height} ${enc.fps?.toFixed?.(1)} fps, ${Math.round((enc.bitrate ?? 0) / 1000)} kbit/s` : 'no encoder stats')
+
+  // Device enumeration with labels: the camera picker in Settings > Video.
+  const cams = await page.evaluate(async () => (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput').map((d) => d.label))
+  check('camera: enumerateDevices lists the camera with its label', cams.length > 0 && cams.every((l) => l.length > 0), JSON.stringify(cams))
+  let pickerLabels = []
+  try {
+    await page.click('[aria-label="Settings"]')
+    await page.waitForSelector('.set-layout', { timeout: 10000 })
+    await page.locator('.set-nav', { hasText: 'Video' }).first().click()
+    await page.locator('#set-camdev').waitFor({ timeout: 5000 })
+    await page.locator('#set-camdev').click()
+    pickerLabels = await page.locator('#set-camdev ~ [role=listbox] [role=option]').allInnerTexts()
+    await page.keyboard.press('Escape')
+    await page.locator('.set-footer button', { hasText: /^(Done|Close)$/ }).click()
+    await page.waitForSelector('.workspace', { timeout: 10000 })
+  } catch (e) {
+    pickerLabels.push(`(${String(e).split('\n')[0]})`)
+  }
+  check('camera: Settings > Video lists the camera by name', cams.length > 0 && pickerLabels.some((l) => l.includes(cams[0])), JSON.stringify(pickerLabels))
+
+  // The receiver decodes the app's camera.
+  // The app may have joined by itself under an earlier name: it is the one user the receiver sees besides itself.
+  const others = (p, self) => p.evaluate((n) => (window.mumbleNeo?.getUsers() ?? []).filter((u) => u.name !== n).map((u) => u.session), self)
+  const rxSession = (await waitFor(async () => {
+    const o = await others(rx, `camrx${RUN}`)
+    return o.length === 1 ? o : null
+  }, 10000))?.[0] ?? null
+  let detail = 'no viewer'
+  const decoded = await waitFor(async () => {
+    const a = (await cameraState(rx))?.viewers?.[rxSession]
+    await sleep(1500)
+    const b = (await cameraState(rx))?.viewers?.[rxSession]
+    detail = `${a?.framesRendered ?? '-'} -> ${b?.framesRendered ?? '-'}${b ? `, ${b.layerWidth}x${b.layerHeight}` : ''}`
+    return Boolean(a && b && b.framesRendered > a.framesRendered)
+  }, 20000, 0)
+  check('camera: the second client receives and decodes the app\'s camera', Boolean(decoded), `session ${rxSession}, frames ${detail}`)
+
+  // Off: the device is released and the receiver's tile goes away.
+  await toggle.click()
+  const idle = await waitFor(async () => (await cameraState(page))?.local?.phase === 'idle', 8000)
+  check('camera: clicking again turns it off', Boolean(idle), JSON.stringify((await cameraState(page))?.local ?? null))
+  const released = await waitFor(() => page.evaluate(() => window.__camTracks.length > 0 && window.__camTracks.every((t) => t.readyState === 'ended')), 5000)
+  check('camera: every camera track the app opened has ended (the device is released)', Boolean(released), JSON.stringify(await page.evaluate(() => window.__camTracks.map((t) => t.readyState))))
+  const gone = await waitFor(async () => (await rx.locator(`[data-camera-tile="${rxSession}"]`).count()) === 0, 10000)
+  check('camera: the receiver\'s tile clears', Boolean(gone))
+
+  // The other way round: the receiver's camera, decoded and drawn in the app (VideoDecoder, OffscreenCanvas).
+  const rxToggle = rx.locator('[data-camera-toggle]').first()
+  await rxToggle.click()
+  const rxLive = await waitFor(async () => (await cameraState(rx))?.local?.phase === 'live', 20000)
+  const inApp = await page.evaluate((n) => (window.mumbleNeo?.getUsers() ?? []).find((u) => u.name === n)?.session ?? null, `camrx${RUN}`)
+  let back = 'no viewer'
+  const drawn = rxLive && (await waitFor(async () => {
+    const a = (await cameraState(page))?.viewers?.[inApp]
+    await sleep(1500)
+    const b = (await cameraState(page))?.viewers?.[inApp]
+    back = `${a?.framesRendered ?? '-'} -> ${b?.framesRendered ?? '-'}${b ? `, ${b.layerWidth}x${b.layerHeight}` : ''}`
+    return Boolean(a && b && b.framesRendered > a.framesRendered)
+  }, 20000, 0))
+  check('camera: the app decodes and draws the other client\'s camera', Boolean(drawn), `live ${Boolean(rxLive)}, session ${inApp}, frames ${back}`)
+  await rxToggle.click().catch(() => undefined)
+
+  await receiver.close().catch(() => undefined)
+  receiver = null
 }
 
 let current = null
@@ -301,10 +442,26 @@ async function main() {
   const share = await Promise.race([gdm, sleep(15000).then(() => ({ ok: false, error: 'timeout' }))])
   check('picking a screen yields a video track', share.ok && share.tracks >= 1, JSON.stringify(share))
 
-  // --- 7. switch server ---------------------------------------------------------------------------
+  // --- 7. camera ----------------------------------------------------------------------------------
+  await cameraCase(app, page)
+
+  // --- 8. switch server ---------------------------------------------------------------------------
   await page.evaluate(() => window.neoDesktop.switchServer())
   await page.waitForSelector('#address', { timeout })
   check('switchServer() goes back to the picker', page.url().endsWith('/picker.html'))
+  // The picker is a file: page (a secure context, so getUserMedia exists): the camera is refused there.
+  const before = (await events(app, 'permission')).length
+  const pickerCam = await page.evaluate(async () => {
+    try {
+      const s = await navigator.mediaDevices.getUserMedia({ video: true, audio: false })
+      s.getTracks().forEach((t) => t.stop())
+      return 'granted'
+    } catch (e) {
+      return e?.name ?? String(e)
+    }
+  })
+  const pickerAsk = (await events(app, 'permission')).slice(before).find((p) => p.permission === 'media')
+  check('the camera is refused on the picker page (not the chosen origin)', pickerCam === 'NotAllowedError' && (!pickerAsk || pickerAsk.granted === false), `${pickerCam}, ${JSON.stringify(pickerAsk ?? 'not asked')}`)
   const listed = await page.locator('#servers .open').allInnerTexts()
   check('the server is in the recent list', listed.includes(address), JSON.stringify(listed))
   await page.locator('#servers .open', { hasText: address }).first().click()
@@ -314,7 +471,7 @@ async function main() {
   await app.close()
   current = null
 
-  // --- 8. relaunch: straight to the last server -------------------------------------------------------
+  // --- 9. relaunch: straight to the last server -------------------------------------------------------
   current = await launch()
   ;({ app, page } = current)
   const direct = await waitFor(async () => (await events(app, 'server-loaded')).length > 0)
@@ -326,7 +483,7 @@ async function main() {
   await app.close()
   current = null
 
-  // --- 9. the certificate changes ------------------------------------------------------------------------
+  // --- 10. the certificate changes ------------------------------------------------------------------------
   const ctl = process.env.E2E_SERVER_CTL
   if (!ctl) {
     console.log('   (no E2E_SERVER_CTL: the certificate change is not tested)')
@@ -358,12 +515,13 @@ try {
   check('the suite ran to the end', false, String(err?.stack ?? err))
   if (current) console.log(`   app events: ${JSON.stringify(await events(current.app).catch(() => []))}`)
 } finally {
+  if (receiver) await receiver.close().catch(() => undefined)
   if (current) await current.app.close().catch(() => undefined)
   fs.rmSync(userData, { recursive: true, force: true })
 }
 console.log('')
 if (failures.length === 0) {
-  console.log('  PASS: the desktop app connects, pins the certificate, exposes the bridge only to its server and refuses a changed certificate')
+  console.log('  PASS: the desktop app connects, pins the certificate, exposes the bridge only to its server, sends its camera to another client and refuses a changed certificate')
   process.exit(0)
 }
 console.log(`  FAIL: ${failures.length} check(s) failed:`)

@@ -47,9 +47,9 @@ What the app adds to the page:
 - **The walls.** Context isolation, sandboxed renderers, no Node in any
   page. Top-level navigation stays on the chosen origin: other links open
   in the system browser, and `window.open` opens no window. Permissions
-  (microphone, notifications, clipboard, fullscreen, screen capture, the
-  speaker choice, persistent storage) only for the chosen origin; no USB,
-  HID, serial or Bluetooth for anyone.
+  (microphone, camera, notifications, clipboard, fullscreen, screen capture,
+  the speaker choice, persistent storage) only for the chosen origin; no
+  USB, HID, serial or Bluetooth for anyone.
 
 ## Where things live
 
@@ -133,8 +133,20 @@ directory, under `xvfb-run` when there is no `DISPLAY` (an outer
 trust on first use, the join screen, the bridge's shape on the server's
 origin and its absence elsewhere, a real push-to-talk key hold (xdotool,
 when installed), the badge and status, a join over WebTransport and over the
-relay, blocked navigation and pop-ups, the share picker, Switch server, a
-relaunch straight to the last server, and a changed certificate refused.
+relay, blocked navigation and pop-ups, the share picker, the camera (below),
+Switch server, a relaunch straight to the last server, and a changed
+certificate refused.
+
+The camera case uses Chromium's fake capture device
+(`--use-fake-device-for-media-stream`, passed on the app's command line by
+the test, as for the microphone; never `--use-fake-ui-for-media-stream`, so
+the grant is the app's own permission handler). It checks that the Camera
+button is enabled, that getUserMedia video is asked through the handler and
+granted to the server's origin (and refused on the picker page), that
+Settings > Video lists the camera by its label, that the camera goes live
+and encodes, that a second client (Playwright's Chromium, on the same
+server) decodes it, that turning it off ends the track, and that the app
+decodes and draws that client's camera in turn.
 
 - `DESKTOP_APP=/abs/path/to/dist/linux-unpacked/mumble-neo` runs it against
   a packaged build instead of `out/`.

@@ -94,7 +94,7 @@ mac:
   extendInfo:
     CFBundleDisplayName: Mumble Neo
     NSMicrophoneUsageDescription: Mumble Neo sends your voice to the server you join.
-    NSCameraUsageDescription: Mumble Neo does not use the camera, but the web client may ask.
+    NSCameraUsageDescription: Mumble Neo sends your camera to the people in your channel when you turn it on.
 
 dmg:
   title: Mumble Neo ${version}

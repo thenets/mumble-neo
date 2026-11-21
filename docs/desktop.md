@@ -229,9 +229,29 @@ Sharing opens the app's picker: choose a screen or a window.
   PipeWire) chooses what to share; the app's picker is skipped.
 - **Windows**, Linux on X11: no permission is needed.
 
-The microphone asks for permission the same way the first time (macOS:
-**Microphone** in Privacy & Security; Windows: **Settings → Privacy &
-security → Microphone**, "Let desktop apps access your microphone").
+## Microphone and camera
+
+The app itself never asks: it grants the microphone and the camera to the
+server you chose, and to nothing else (not the picker, not any other
+origin). What asks is the operating system, once for the whole app:
+
+| System | Microphone | Camera (the voice bar's **Camera** button) |
+|---|---|---|
+| macOS | a prompt the first time you join: "mumble-neo would like to access the microphone", then **System Settings → Privacy & Security → Microphone** | a prompt the first time you turn the camera on: "mumble-neo would like to access the camera", then **Privacy & Security → Camera** |
+| Windows | no prompt; **Settings → Privacy & security → Microphone**, "Let desktop apps access your microphone" must be on | no prompt; **Settings → Privacy & security → Camera**, "Let desktop apps access your camera" must be on |
+| Linux | no prompt (PulseAudio / PipeWire) | no prompt; the camera is opened directly (`/dev/video*`), which a desktop session normally allows its user |
+
+When the system says no, the web client reports it as a refused
+permission ("Camera access was denied…"): in the app the setting to change
+is the system's one above, not a browser site setting. On macOS, an app
+replaced by a new version or signed ad hoc again can look like a new
+program, as with push-to-talk: if the camera or microphone stops working
+after an update, turn mumble-neo off and on again in that list (or remove
+it with **−** and let it ask again).
+
+The camera list in **Settings → Video** shows the cameras by name, as in a
+browser once the page may use the camera.
+Turning the camera off releases the device (the camera light goes out).
 
 ## Where data lives
 
