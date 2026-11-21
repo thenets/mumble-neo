@@ -864,6 +864,34 @@ public nonisolated struct Neo_V1_ClientMessage: @unchecked Sendable {
     set {_uniqueStorage()._msg = .screenShareWatch(newValue)}
   }
 
+  /// Start sending your camera; replied to with CameraStarted.
+  public var cameraStart: Neo_V1_CameraStart {
+    get {
+      if case .cameraStart(let v)? = _storage._msg {return v}
+      return Neo_V1_CameraStart()
+    }
+    set {_uniqueStorage()._msg = .cameraStart(newValue)}
+  }
+
+  /// Stop sending your camera.
+  public var cameraStop: Neo_V1_CameraStop {
+    get {
+      if case .cameraStop(let v)? = _storage._msg {return v}
+      return Neo_V1_CameraStop()
+    }
+    set {_uniqueStorage()._msg = .cameraStop(newValue)}
+  }
+
+  /// Start or stop watching cameras, or change what you want of them
+  /// (several at once).
+  public var cameraWatch: Neo_V1_CameraWatch {
+    get {
+      if case .cameraWatch(let v)? = _storage._msg {return v}
+      return Neo_V1_CameraWatch()
+    }
+    set {_uniqueStorage()._msg = .cameraWatch(newValue)}
+  }
+
   /// End-to-end encrypted audio (docs/e2ee.md).
   /// Hand a new sender key to its audience, wrapped per recipient. Reply: Result.
   public var senderKeys: Neo_V1_E2eeSenderKeys {
@@ -950,6 +978,13 @@ public nonisolated struct Neo_V1_ClientMessage: @unchecked Sendable {
     case screenShareStop(Neo_V1_ScreenShareStop)
     /// Start or stop watching another user's screen share.
     case screenShareWatch(Neo_V1_ScreenShareWatch)
+    /// Start sending your camera; replied to with CameraStarted.
+    case cameraStart(Neo_V1_CameraStart)
+    /// Stop sending your camera.
+    case cameraStop(Neo_V1_CameraStop)
+    /// Start or stop watching cameras, or change what you want of them
+    /// (several at once).
+    case cameraWatch(Neo_V1_CameraWatch)
     /// End-to-end encrypted audio (docs/e2ee.md).
     /// Hand a new sender key to its audience, wrapped per recipient. Reply: Result.
     case senderKeys(Neo_V1_E2eeSenderKeys)
@@ -1189,6 +1224,15 @@ public nonisolated struct Neo_V1_ServerMessage: Sendable {
     set {msg = .keyframeRequest(newValue)}
   }
 
+  /// Reply to CameraStart.
+  public var cameraStarted: Neo_V1_CameraStarted {
+    get {
+      if case .cameraStarted(let v)? = msg {return v}
+      return Neo_V1_CameraStarted()
+    }
+    set {msg = .cameraStarted(newValue)}
+  }
+
   /// End-to-end encrypted audio (docs/e2ee.md).
   /// Another session's sender key, wrapped for you.
   public var senderKey: Neo_V1_E2eeSenderKey {
@@ -1260,6 +1304,8 @@ public nonisolated struct Neo_V1_ServerMessage: Sendable {
     case screenShareStarted(Neo_V1_ScreenShareStarted)
     /// Send a keyframe on your share soon (to the sharer only).
     case keyframeRequest(Neo_V1_KeyframeRequest)
+    /// Reply to CameraStart.
+    case cameraStarted(Neo_V1_CameraStarted)
     /// End-to-end encrypted audio (docs/e2ee.md).
     /// Another session's sender key, wrapped for you.
     case senderKey(Neo_V1_E2eeSenderKey)
@@ -1301,7 +1347,9 @@ public nonisolated struct Neo_V1_Hello: Sendable {
   /// Known: "screen-share-v2" (the client can send and receive layered screen
   /// shares: stream kinds 0x04/0x14, datagram type 2, the ScreenShare*
   /// messages; docs/protocol.md section 9). "screen-share-v1" is retired: the
-  /// server treats it like no capability.
+  /// server treats it like no capability. "camera-v1" (the client can send
+  /// and receive camera video: stream kinds 0x05/0x15, the Camera* messages,
+  /// UserState.camera; docs/protocol.md section 12).
   public var capabilities: [String] = []
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
@@ -1582,11 +1630,61 @@ public nonisolated struct Neo_V1_ServerConfig: @unchecked Sendable {
     set {_uniqueStorage()._actor = newValue}
   }
 
+  /// Camera video limits. Unset or enabled=false: the server relays no
+  /// cameras.
+  public var camera: Neo_V1_CameraConfig {
+    get {_storage._camera ?? Neo_V1_CameraConfig()}
+    set {_uniqueStorage()._camera = newValue}
+  }
+  /// Returns true if `camera` has been explicitly set.
+  public var hasCamera: Bool {_storage._camera != nil}
+  /// Clears the value of `camera`. Subsequent reads from it will return its default value.
+  public mutating func clearCamera() {_uniqueStorage()._camera = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
   fileprivate var _storage = _StorageClass.defaultInstance
+}
+
+/// CameraConfig carries the server's camera video limits (docs/protocol.md
+/// section 12).
+public nonisolated struct Neo_V1_CameraConfig: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// Whether the server relays camera video at all.
+  public var enabled: Bool = false
+
+  /// A camera's coded size must fit max_width x max_height in either
+  /// orientation (the long side at most max_width, the short side at most
+  /// max_height), pixels.
+  public var maxWidth: UInt32 = 0
+
+  public var maxHeight: UInt32 = 0
+
+  /// Highest frame rate a camera may declare.
+  public var maxFps: UInt32 = 0
+
+  /// Video bandwidth per camera (all its client layers together), bits per
+  /// second; excess frames are dropped.
+  public var maxBitrate: UInt32 = 0
+
+  /// Largest single encoded video frame, bytes.
+  public var maxFrameBytes: UInt32 = 0
+
+  /// Most concurrent cameras in one channel.
+  public var maxCamerasPerChannel: UInt32 = 0
+
+  /// Whether the server adds a transcoded layer to cameras whose smallest
+  /// client layer is larger than 320x180.
+  public var transcode: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
 }
 
 /// ScreenShareConfig carries the server's screen sharing limits.
@@ -2147,11 +2245,60 @@ public nonisolated struct Neo_V1_UserState: @unchecked Sendable {
   /// Clears the value of `bridged`. Subsequent reads from it will return its default value.
   public mutating func clearBridged() {_uniqueStorage()._bridged = nil}
 
+  /// The user's camera (docs/protocol.md section 12). In the snapshot /
+  /// join: set only while the camera is live. In a delta: set when it starts
+  /// or changes; set with share_id 0 when it ends. Sent to every client,
+  /// whatever its capabilities.
+  public var camera: Neo_V1_CameraInfo {
+    get {_storage._camera ?? Neo_V1_CameraInfo()}
+    set {_uniqueStorage()._camera = newValue}
+  }
+  /// Returns true if `camera` has been explicitly set.
+  public var hasCamera: Bool {_storage._camera != nil}
+  /// Clears the value of `camera`. Subsequent reads from it will return its default value.
+  public mutating func clearCamera() {_uniqueStorage()._camera = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
   fileprivate var _storage = _StorageClass.defaultInstance
+}
+
+/// CameraInfo describes a live camera. Its share_id is in the same id space
+/// as screen shares' (never equal to a live screen share's).
+public nonisolated struct Neo_V1_CameraInfo: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// Server-assigned id (never 0 for a live camera); also on the 0x05/0x15
+  /// video streams and in KeyframeRequest.
+  public var shareID: UInt32 = 0
+
+  /// WebCodecs codec string, e.g. "vp09.00.10.08".
+  public var codec: String = String()
+
+  /// Coded width and height of layer 0, pixels.
+  public var width: UInt32 = 0
+
+  public var height: UInt32 = 0
+
+  /// Declared frame rate (of temporal layer top; lower temporal layers carry
+  /// a half, a quarter of it).
+  public var framerate: UInt32 = 0
+
+  /// Every layer a viewer may be sent, indexed by the layer byte of the video
+  /// stream headers: the client's layers, then the server's transcoded one,
+  /// if any.
+  public var layers: [Neo_V1_ScreenShareLayer] = []
+
+  /// Temporal layers in the client's layers (1..3); transcoded layers have 1.
+  public var temporalLayers: UInt32 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
 }
 
 /// ScreenShareInfo describes a live screen share.
@@ -2873,6 +3020,17 @@ public nonisolated struct Neo_V1_ServerConfigSet: Sendable {
   /// CODE_INVALID_ARGUMENT.
   public var resetFields: [String] = []
 
+  /// Relay camera video (CameraConfig.enabled; the other camera limits stay
+  /// as configured). Turning it off ends every live camera.
+  public var cameraEnabled: Bool {
+    get {_cameraEnabled ?? false}
+    set {_cameraEnabled = newValue}
+  }
+  /// Returns true if `cameraEnabled` has been explicitly set.
+  public var hasCameraEnabled: Bool {self._cameraEnabled != nil}
+  /// Clears the value of `cameraEnabled`. Subsequent reads from it will return its default value.
+  public mutating func clearCameraEnabled() {self._cameraEnabled = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -2890,6 +3048,7 @@ public nonisolated struct Neo_V1_ServerConfigSet: Sendable {
   fileprivate var _messageBurst: UInt32? = nil
   fileprivate var _channelNestingLimit: UInt32? = nil
   fileprivate var _welcomeText: String? = nil
+  fileprivate var _cameraEnabled: Bool? = nil
 }
 
 /// Kick removes a user (needs Kick; with ban, needs Ban). Reply: Result.
@@ -3482,6 +3641,22 @@ public nonisolated struct Neo_V1_ServerStatus: @unchecked Sendable {
     set {_uniqueStorage()._logErrors = newValue}
   }
 
+  /// Live cameras (has_audio always false).
+  public var cameras: [Neo_V1_ServerStatusShare] {
+    get {_storage._cameras}
+    set {_uniqueStorage()._cameras = newValue}
+  }
+
+  /// Cumulative camera relay counters (the audio ones are 0).
+  public var cameraRelay: Neo_V1_ServerStatusRelay {
+    get {_storage._cameraRelay ?? Neo_V1_ServerStatusRelay()}
+    set {_uniqueStorage()._cameraRelay = newValue}
+  }
+  /// Returns true if `cameraRelay` has been explicitly set.
+  public var hasCameraRelay: Bool {_storage._cameraRelay != nil}
+  /// Clears the value of `cameraRelay`. Subsequent reads from it will return its default value.
+  public mutating func clearCameraRelay() {_uniqueStorage()._cameraRelay = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -3518,6 +3693,16 @@ public nonisolated struct Neo_V1_ServerStatusOverview: Sendable {
   public var sessionsRelay: UInt32 = 0
 
   public var sessionsClassic: UInt32 = 0
+
+  /// Live cameras and their viewers (summed over cameras).
+  public var cameras: UInt32 = 0
+
+  public var cameraViewers: UInt32 = 0
+
+  /// Camera transcoders running, and the cap (0: camera transcoding off).
+  public var cameraTranscoders: UInt32 = 0
+
+  public var maxCameraTranscoders: UInt32 = 0
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -3668,7 +3853,8 @@ public nonisolated struct Neo_V1_ServerStatusNetwork: Sendable {
   /// Clears the value of `total`. Subsequent reads from it will return its default value.
   public mutating func clearTotal() {self._total = nil}
 
-  /// By kind: "voice", "share-video", "share-audio", "control", "blobs".
+  /// By kind: "voice", "share-video", "share-audio", "control", "blobs",
+  /// "camera-video".
   public var kinds: [Neo_V1_ServerTraffic] = []
 
   /// By carrier: "datagrams" (voice and share audio datagrams) and
@@ -3717,50 +3903,108 @@ public nonisolated struct Neo_V1_ServerTraffic: Sendable {
 }
 
 /// ServerStatusSession is one session's traffic.
-public nonisolated struct Neo_V1_ServerStatusSession: Sendable {
+public nonisolated struct Neo_V1_ServerStatusSession: @unchecked Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
-  public var session: UInt32 = 0
+  public var session: UInt32 {
+    get {_storage._session}
+    set {_uniqueStorage()._session = newValue}
+  }
 
-  public var name: String = String()
+  public var name: String {
+    get {_storage._name}
+    set {_uniqueStorage()._name = newValue}
+  }
 
-  public var transport: Neo_V1_SessionTransport = .unspecified
+  public var transport: Neo_V1_SessionTransport {
+    get {_storage._transport}
+    set {_uniqueStorage()._transport = newValue}
+  }
 
   /// Rates, bytes/s: all traffic, then voice and screen share (video and
   /// audio) only.
-  public var inRate: UInt64 = 0
+  public var inRate: UInt64 {
+    get {_storage._inRate}
+    set {_uniqueStorage()._inRate = newValue}
+  }
 
-  public var outRate: UInt64 = 0
+  public var outRate: UInt64 {
+    get {_storage._outRate}
+    set {_uniqueStorage()._outRate = newValue}
+  }
 
-  public var voiceInRate: UInt64 = 0
+  public var voiceInRate: UInt64 {
+    get {_storage._voiceInRate}
+    set {_uniqueStorage()._voiceInRate = newValue}
+  }
 
-  public var voiceOutRate: UInt64 = 0
+  public var voiceOutRate: UInt64 {
+    get {_storage._voiceOutRate}
+    set {_uniqueStorage()._voiceOutRate = newValue}
+  }
 
-  public var shareInRate: UInt64 = 0
+  public var shareInRate: UInt64 {
+    get {_storage._shareInRate}
+    set {_uniqueStorage()._shareInRate = newValue}
+  }
 
-  public var shareOutRate: UInt64 = 0
+  public var shareOutRate: UInt64 {
+    get {_storage._shareOutRate}
+    set {_uniqueStorage()._shareOutRate = newValue}
+  }
 
   /// Totals since the session joined, bytes.
-  public var inTotal: UInt64 = 0
+  public var inTotal: UInt64 {
+    get {_storage._inTotal}
+    set {_uniqueStorage()._inTotal = newValue}
+  }
 
-  public var outTotal: UInt64 = 0
+  public var outTotal: UInt64 {
+    get {_storage._outTotal}
+    set {_uniqueStorage()._outTotal = newValue}
+  }
 
   /// Voice and share audio frames to this session that could not be sent
   /// in the last interval (datagram refused, fallback queue full).
-  public var dropped: UInt32 = 0
+  public var dropped: UInt32 {
+    get {_storage._dropped}
+    set {_uniqueStorage()._dropped = newValue}
+  }
 
   /// QUIC round trip, microseconds (0 when unknown).
-  public var rttUs: UInt32 = 0
+  public var rttUs: UInt32 {
+    get {_storage._rttUs}
+    set {_uniqueStorage()._rttUs = newValue}
+  }
 
-  public var onlineSecs: UInt32 = 0
+  public var onlineSecs: UInt32 {
+    get {_storage._onlineSecs}
+    set {_uniqueStorage()._onlineSecs = newValue}
+  }
 
-  public var channelID: UInt32 = 0
+  public var channelID: UInt32 {
+    get {_storage._channelID}
+    set {_uniqueStorage()._channelID = newValue}
+  }
+
+  /// Camera video rates, bytes/s.
+  public var cameraInRate: UInt64 {
+    get {_storage._cameraInRate}
+    set {_uniqueStorage()._cameraInRate = newValue}
+  }
+
+  public var cameraOutRate: UInt64 {
+    get {_storage._cameraOutRate}
+    set {_uniqueStorage()._cameraOutRate = newValue}
+  }
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
+
+  fileprivate var _storage = _StorageClass.defaultInstance
 }
 
 /// ServerStatusShare is one live screen share.
@@ -4164,6 +4408,143 @@ public nonisolated struct Neo_V1_KeyframeRequest: Sendable {
   public init() {}
 }
 
+/// CameraStart starts (or replaces) your camera. Needs the camera-v1
+/// capability and Camera in your current channel; at most
+/// ServerConfig.camera.max_cameras_per_channel cameras per channel. A new
+/// Start while live replaces the old camera (a new share_id; its viewers keep
+/// watching with their caps). Reply: CameraStarted.
+public nonisolated struct Neo_V1_CameraStart: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// WebCodecs codec string; must match vp09.00.<level>.08 (profile 0, 8-bit).
+  public var codec: String = String()
+
+  /// Coded size of layer 0, even, fitting max_width x max_height in either
+  /// orientation.
+  public var codedWidth: UInt32 = 0
+
+  public var codedHeight: UInt32 = 0
+
+  /// Frame rate of the full stream (all temporal layers), 1..max_fps.
+  public var framerate: UInt32 = 0
+
+  /// The client's layers, largest first: layers[0] is coded_width x
+  /// coded_height; at most 2. Empty means one layer of the coded size at
+  /// max_bitrate.
+  public var layers: [Neo_V1_ScreenShareLayer] = []
+
+  /// Temporal layers per client layer (VP9 L1T1..L1T3): 0 or 1 = none, 2, 3.
+  public var temporalLayers: UInt32 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// CameraStarted answers CameraStart.
+public nonisolated struct Neo_V1_CameraStarted: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// The new camera's id; put it in every 0x05 stream header.
+  public var shareID: UInt32 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// CameraStop ends your camera (CODE_OK also when it is not live). Reply:
+/// Result.
+public nonisolated struct Neo_V1_CameraStop: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// CameraWatch subscribes to, unsubscribes from, or changes the cap of
+/// several cameras at once. Every entry is checked before any is applied:
+/// the first one that fails is the Result's code (its session in
+/// Result.session) and nothing changes. Reply: Result.
+public nonisolated struct Neo_V1_CameraWatch: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// 1..64 entries, at most one per session.
+  public var subscriptions: [Neo_V1_CameraSubscription] = []
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// CameraSubscription is one entry of CameraWatch.
+public nonisolated struct Neo_V1_CameraSubscription: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// The camera's user.
+  public var session: UInt32 = 0
+
+  /// true: watch (or keep watching) with cap; false: stop watching.
+  public var watch: Bool = false
+
+  /// The most you want of this camera (only with watch). It replaces the
+  /// subscription's previous cap whole; unset means no cap. Changing it
+  /// never restarts the subscription.
+  public var cap: Neo_V1_CameraViewCap {
+    get {_cap ?? Neo_V1_CameraViewCap()}
+    set {_cap = newValue}
+  }
+  /// Returns true if `cap` has been explicitly set.
+  public var hasCap: Bool {self._cap != nil}
+  /// Clears the value of `cap`. Subsequent reads from it will return its default value.
+  public mutating func clearCap() {self._cap = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _cap: Neo_V1_CameraViewCap? = nil
+}
+
+/// CameraViewCap bounds the rungs (layer, temporal layer) the server's
+/// per-viewer adaptation may pick for one subscription. 0 means no limit for
+/// each field. When no layer passes, the smallest layer is sent; when no
+/// temporal layer of a layer passes max_fps, its lowest is.
+public nonisolated struct Neo_V1_CameraViewCap: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// Largest short side of a layer (min(width, height)), pixels: the "p" of
+  /// 360p, whatever the orientation.
+  public var maxShortSide: UInt32 = 0
+
+  /// Highest frame rate: a temporal layer is allowed when its rate
+  /// (framerate / 2^(top - t); 10 for a transcoded layer) is at most this.
+  public var maxFps: UInt32 = 0
+
+  /// Highest bitrate, bits per second, compared with the layer's bitrate (at
+  /// its lowest temporal layer for the layer, at each temporal layer's share
+  /// of it for that temporal layer); also caps the transcoder's rate for
+  /// this viewer.
+  public var maxBitrate: UInt32 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
 /// E2eeSenderKeys hands one new sender key to its audience: one wrapped copy
 /// per recipient. The server gives each listed, connected recipient its own
 /// entry as E2eeSenderKey; entries for sessions that are not online are
@@ -4378,7 +4759,7 @@ nonisolated extension Neo_V1_BlobPurpose: SwiftProtobuf._ProtoNameProviding {
 
 nonisolated extension Neo_V1_ClientMessage: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ClientMessage"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}req\0\u{2}\u{9}hello\0\u{1}authenticate\0\u{1}ping\0\u{1}tokens\0\u{4}\u{7}user_state\0\u{3}channel_create\0\u{3}channel_update\0\u{3}channel_remove\0\u{1}text\0\u{3}voice_target\0\u{4}\u{5}permission_query\0\u{3}acl_get\0\u{3}acl_set\0\u{3}query_users\0\u{2}\u{7}kick\0\u{3}ban_list_get\0\u{3}ban_list_set\0\u{2}\u{8}register\0\u{3}user_list_get\0\u{3}user_list_update\0\u{3}key_link_create\0\u{3}key_list\0\u{3}key_remove\0\u{4}\u{5}server_config_set\0\u{3}server_status_get\0\u{4}\u{9}user_stats_get\0\u{3}plugin_data\0\u{4}\u{9}screen_share_start\0\u{3}screen_share_update\0\u{3}screen_share_stop\0\u{3}screen_share_watch\0\u{4}\u{7}sender_keys\0\u{3}key_request\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}req\0\u{2}\u{9}hello\0\u{1}authenticate\0\u{1}ping\0\u{1}tokens\0\u{4}\u{7}user_state\0\u{3}channel_create\0\u{3}channel_update\0\u{3}channel_remove\0\u{1}text\0\u{3}voice_target\0\u{4}\u{5}permission_query\0\u{3}acl_get\0\u{3}acl_set\0\u{3}query_users\0\u{2}\u{7}kick\0\u{3}ban_list_get\0\u{3}ban_list_set\0\u{2}\u{8}register\0\u{3}user_list_get\0\u{3}user_list_update\0\u{3}key_link_create\0\u{3}key_list\0\u{3}key_remove\0\u{4}\u{5}server_config_set\0\u{3}server_status_get\0\u{4}\u{9}user_stats_get\0\u{3}plugin_data\0\u{4}\u{9}screen_share_start\0\u{3}screen_share_update\0\u{3}screen_share_stop\0\u{3}screen_share_watch\0\u{3}camera_start\0\u{3}camera_stop\0\u{3}camera_watch\0\u{4}\u{4}sender_keys\0\u{3}key_request\0")
 
   fileprivate class _StorageClass {
     var _req: UInt32 = 0
@@ -4817,6 +5198,45 @@ nonisolated extension Neo_V1_ClientMessage: SwiftProtobuf.Message, SwiftProtobuf
             _storage._msg = .screenShareWatch(v)
           }
         }()
+        case 84: try {
+          var v: Neo_V1_CameraStart?
+          var hadOneofValue = false
+          if let current = _storage._msg {
+            hadOneofValue = true
+            if case .cameraStart(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._msg = .cameraStart(v)
+          }
+        }()
+        case 85: try {
+          var v: Neo_V1_CameraStop?
+          var hadOneofValue = false
+          if let current = _storage._msg {
+            hadOneofValue = true
+            if case .cameraStop(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._msg = .cameraStop(v)
+          }
+        }()
+        case 86: try {
+          var v: Neo_V1_CameraWatch?
+          var hadOneofValue = false
+          if let current = _storage._msg {
+            hadOneofValue = true
+            if case .cameraWatch(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._msg = .cameraWatch(v)
+          }
+        }()
         case 90: try {
           var v: Neo_V1_E2eeSenderKeys?
           var hadOneofValue = false
@@ -4983,6 +5403,18 @@ nonisolated extension Neo_V1_ClientMessage: SwiftProtobuf.Message, SwiftProtobuf
         guard case .screenShareWatch(let v)? = _storage._msg else { preconditionFailure() }
         try visitor.visitSingularMessageField(value: v, fieldNumber: 83)
       }()
+      case .cameraStart?: try {
+        guard case .cameraStart(let v)? = _storage._msg else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 84)
+      }()
+      case .cameraStop?: try {
+        guard case .cameraStop(let v)? = _storage._msg else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 85)
+      }()
+      case .cameraWatch?: try {
+        guard case .cameraWatch(let v)? = _storage._msg else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 86)
+      }()
       case .senderKeys?: try {
         guard case .senderKeys(let v)? = _storage._msg else { preconditionFailure() }
         try visitor.visitSingularMessageField(value: v, fieldNumber: 90)
@@ -5015,7 +5447,7 @@ nonisolated extension Neo_V1_ClientMessage: SwiftProtobuf.Message, SwiftProtobuf
 
 nonisolated extension Neo_V1_ServerMessage: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ServerMessage"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}req\0\u{3}state_version\0\u{4}\u{8}server_hello\0\u{1}reject\0\u{3}server_config\0\u{3}server_sync\0\u{1}pong\0\u{1}result\0\u{4}\u{5}channel_state\0\u{3}channel_removed\0\u{3}user_state\0\u{3}user_removed\0\u{1}text\0\u{2}\u{6}permission\0\u{1}acl\0\u{4}\u{2}query_users\0\u{4}\u{8}ban_list\0\u{4}\u{a}user_list\0\u{4}\u{2}key_link_code\0\u{1}keys\0\u{4}\u{7}server_status\0\u{4}\u{9}user_stats\0\u{3}plugin_data\0\u{4}\u{9}screen_share_started\0\u{3}keyframe_request\0\u{4}\u{9}sender_key\0\u{3}key_request\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}req\0\u{3}state_version\0\u{4}\u{8}server_hello\0\u{1}reject\0\u{3}server_config\0\u{3}server_sync\0\u{1}pong\0\u{1}result\0\u{4}\u{5}channel_state\0\u{3}channel_removed\0\u{3}user_state\0\u{3}user_removed\0\u{1}text\0\u{2}\u{6}permission\0\u{1}acl\0\u{4}\u{2}query_users\0\u{4}\u{8}ban_list\0\u{4}\u{a}user_list\0\u{4}\u{2}key_link_code\0\u{1}keys\0\u{4}\u{7}server_status\0\u{4}\u{9}user_stats\0\u{3}plugin_data\0\u{4}\u{9}screen_share_started\0\u{3}keyframe_request\0\u{3}camera_started\0\u{4}\u{8}sender_key\0\u{3}key_request\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -5324,6 +5756,19 @@ nonisolated extension Neo_V1_ServerMessage: SwiftProtobuf.Message, SwiftProtobuf
           self.msg = .keyframeRequest(v)
         }
       }()
+      case 82: try {
+        var v: Neo_V1_CameraStarted?
+        var hadOneofValue = false
+        if let current = self.msg {
+          hadOneofValue = true
+          if case .cameraStarted(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.msg = .cameraStarted(v)
+        }
+      }()
       case 90: try {
         var v: Neo_V1_E2eeSenderKey?
         var hadOneofValue = false
@@ -5458,6 +5903,10 @@ nonisolated extension Neo_V1_ServerMessage: SwiftProtobuf.Message, SwiftProtobuf
     case .keyframeRequest?: try {
       guard case .keyframeRequest(let v)? = self.msg else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 81)
+    }()
+    case .cameraStarted?: try {
+      guard case .cameraStarted(let v)? = self.msg else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 82)
     }()
     case .senderKey?: try {
       guard case .senderKey(let v)? = self.msg else { preconditionFailure() }
@@ -5752,7 +6201,7 @@ nonisolated extension Neo_V1_Reject: SwiftProtobuf.Message, SwiftProtobuf._Messa
 
 nonisolated extension Neo_V1_ServerConfig: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ServerConfig"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}server_name\0\u{3}max_bandwidth\0\u{3}max_users\0\u{3}text_message_length\0\u{3}max_attachment_bytes\0\u{3}max_avatar_bytes\0\u{3}max_comment_length\0\u{3}inline_text_threshold\0\u{3}allow_recording\0\u{3}suggest_positional\0\u{3}suggest_push_to_talk\0\u{3}message_limit\0\u{3}message_burst\0\u{3}plugin_message_limit\0\u{3}plugin_message_burst\0\u{3}max_voice_datagram\0\u{3}channel_nesting_limit\0\u{3}max_listeners_per_user\0\u{3}registered_only\0\u{3}screen_share\0\u{3}welcome_text\0\u{1}actor\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}server_name\0\u{3}max_bandwidth\0\u{3}max_users\0\u{3}text_message_length\0\u{3}max_attachment_bytes\0\u{3}max_avatar_bytes\0\u{3}max_comment_length\0\u{3}inline_text_threshold\0\u{3}allow_recording\0\u{3}suggest_positional\0\u{3}suggest_push_to_talk\0\u{3}message_limit\0\u{3}message_burst\0\u{3}plugin_message_limit\0\u{3}plugin_message_burst\0\u{3}max_voice_datagram\0\u{3}channel_nesting_limit\0\u{3}max_listeners_per_user\0\u{3}registered_only\0\u{3}screen_share\0\u{3}welcome_text\0\u{1}actor\0\u{1}camera\0")
 
   fileprivate class _StorageClass {
     var _serverName: String = String()
@@ -5777,6 +6226,7 @@ nonisolated extension Neo_V1_ServerConfig: SwiftProtobuf.Message, SwiftProtobuf.
     var _screenShare: Neo_V1_ScreenShareConfig? = nil
     var _welcomeText: String? = nil
     var _actor: UInt32 = 0
+    var _camera: Neo_V1_CameraConfig? = nil
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -5809,6 +6259,7 @@ nonisolated extension Neo_V1_ServerConfig: SwiftProtobuf.Message, SwiftProtobuf.
       _screenShare = source._screenShare
       _welcomeText = source._welcomeText
       _actor = source._actor
+      _camera = source._camera
     }
   }
 
@@ -5849,6 +6300,7 @@ nonisolated extension Neo_V1_ServerConfig: SwiftProtobuf.Message, SwiftProtobuf.
         case 20: try { try decoder.decodeSingularMessageField(value: &_storage._screenShare) }()
         case 21: try { try decoder.decodeSingularStringField(value: &_storage._welcomeText) }()
         case 22: try { try decoder.decodeSingularUInt32Field(value: &_storage._actor) }()
+        case 23: try { try decoder.decodeSingularMessageField(value: &_storage._camera) }()
         default: break
         }
       }
@@ -5927,6 +6379,9 @@ nonisolated extension Neo_V1_ServerConfig: SwiftProtobuf.Message, SwiftProtobuf.
       if _storage._actor != 0 {
         try visitor.visitSingularUInt32Field(value: _storage._actor, fieldNumber: 22)
       }
+      try { if let v = _storage._camera {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 23)
+      } }()
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -5958,10 +6413,76 @@ nonisolated extension Neo_V1_ServerConfig: SwiftProtobuf.Message, SwiftProtobuf.
         if _storage._screenShare != rhs_storage._screenShare {return false}
         if _storage._welcomeText != rhs_storage._welcomeText {return false}
         if _storage._actor != rhs_storage._actor {return false}
+        if _storage._camera != rhs_storage._camera {return false}
         return true
       }
       if !storagesAreEqual {return false}
     }
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Neo_V1_CameraConfig: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".CameraConfig"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}enabled\0\u{3}max_width\0\u{3}max_height\0\u{3}max_fps\0\u{3}max_bitrate\0\u{3}max_frame_bytes\0\u{3}max_cameras_per_channel\0\u{1}transcode\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularBoolField(value: &self.enabled) }()
+      case 2: try { try decoder.decodeSingularUInt32Field(value: &self.maxWidth) }()
+      case 3: try { try decoder.decodeSingularUInt32Field(value: &self.maxHeight) }()
+      case 4: try { try decoder.decodeSingularUInt32Field(value: &self.maxFps) }()
+      case 5: try { try decoder.decodeSingularUInt32Field(value: &self.maxBitrate) }()
+      case 6: try { try decoder.decodeSingularUInt32Field(value: &self.maxFrameBytes) }()
+      case 7: try { try decoder.decodeSingularUInt32Field(value: &self.maxCamerasPerChannel) }()
+      case 8: try { try decoder.decodeSingularBoolField(value: &self.transcode) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.enabled != false {
+      try visitor.visitSingularBoolField(value: self.enabled, fieldNumber: 1)
+    }
+    if self.maxWidth != 0 {
+      try visitor.visitSingularUInt32Field(value: self.maxWidth, fieldNumber: 2)
+    }
+    if self.maxHeight != 0 {
+      try visitor.visitSingularUInt32Field(value: self.maxHeight, fieldNumber: 3)
+    }
+    if self.maxFps != 0 {
+      try visitor.visitSingularUInt32Field(value: self.maxFps, fieldNumber: 4)
+    }
+    if self.maxBitrate != 0 {
+      try visitor.visitSingularUInt32Field(value: self.maxBitrate, fieldNumber: 5)
+    }
+    if self.maxFrameBytes != 0 {
+      try visitor.visitSingularUInt32Field(value: self.maxFrameBytes, fieldNumber: 6)
+    }
+    if self.maxCamerasPerChannel != 0 {
+      try visitor.visitSingularUInt32Field(value: self.maxCamerasPerChannel, fieldNumber: 7)
+    }
+    if self.transcode != false {
+      try visitor.visitSingularBoolField(value: self.transcode, fieldNumber: 8)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Neo_V1_CameraConfig, rhs: Neo_V1_CameraConfig) -> Bool {
+    if lhs.enabled != rhs.enabled {return false}
+    if lhs.maxWidth != rhs.maxWidth {return false}
+    if lhs.maxHeight != rhs.maxHeight {return false}
+    if lhs.maxFps != rhs.maxFps {return false}
+    if lhs.maxBitrate != rhs.maxBitrate {return false}
+    if lhs.maxFrameBytes != rhs.maxFrameBytes {return false}
+    if lhs.maxCamerasPerChannel != rhs.maxCamerasPerChannel {return false}
+    if lhs.transcode != rhs.transcode {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -6367,7 +6888,7 @@ nonisolated extension Neo_V1_ChannelRemoved: SwiftProtobuf.Message, SwiftProtobu
 
 nonisolated extension Neo_V1_UserState: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".UserState"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}session\0\u{3}user_id\0\u{1}name\0\u{3}channel_id\0\u{1}mute\0\u{1}deaf\0\u{1}suppress\0\u{3}self_mute\0\u{3}self_deaf\0\u{3}priority_speaker\0\u{1}recording\0\u{1}comment\0\u{3}comment_hash\0\u{3}avatar_hash\0\u{1}fingerprint\0\u{1}listening\0\u{3}listening_add\0\u{3}listening_remove\0\u{3}listening_volume\0\u{3}plugin_identity\0\u{1}actor\0\u{3}screen_share\0\u{3}e2ee_key\0\u{1}bridged\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}session\0\u{3}user_id\0\u{1}name\0\u{3}channel_id\0\u{1}mute\0\u{1}deaf\0\u{1}suppress\0\u{3}self_mute\0\u{3}self_deaf\0\u{3}priority_speaker\0\u{1}recording\0\u{1}comment\0\u{3}comment_hash\0\u{3}avatar_hash\0\u{1}fingerprint\0\u{1}listening\0\u{3}listening_add\0\u{3}listening_remove\0\u{3}listening_volume\0\u{3}plugin_identity\0\u{1}actor\0\u{3}screen_share\0\u{3}e2ee_key\0\u{1}bridged\0\u{1}camera\0")
 
   fileprivate class _StorageClass {
     var _session: UInt32 = 0
@@ -6394,6 +6915,7 @@ nonisolated extension Neo_V1_UserState: SwiftProtobuf.Message, SwiftProtobuf._Me
     var _screenShare: Neo_V1_ScreenShareInfo? = nil
     var _e2EeKey: Neo_V1_E2eeKey? = nil
     var _bridged: Bool? = nil
+    var _camera: Neo_V1_CameraInfo? = nil
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -6428,6 +6950,7 @@ nonisolated extension Neo_V1_UserState: SwiftProtobuf.Message, SwiftProtobuf._Me
       _screenShare = source._screenShare
       _e2EeKey = source._e2EeKey
       _bridged = source._bridged
+      _camera = source._camera
     }
   }
 
@@ -6470,6 +6993,7 @@ nonisolated extension Neo_V1_UserState: SwiftProtobuf.Message, SwiftProtobuf._Me
         case 22: try { try decoder.decodeSingularMessageField(value: &_storage._screenShare) }()
         case 23: try { try decoder.decodeSingularMessageField(value: &_storage._e2EeKey) }()
         case 24: try { try decoder.decodeSingularBoolField(value: &_storage._bridged) }()
+        case 25: try { try decoder.decodeSingularMessageField(value: &_storage._camera) }()
         default: break
         }
       }
@@ -6554,6 +7078,9 @@ nonisolated extension Neo_V1_UserState: SwiftProtobuf.Message, SwiftProtobuf._Me
       try { if let v = _storage._bridged {
         try visitor.visitSingularBoolField(value: v, fieldNumber: 24)
       } }()
+      try { if let v = _storage._camera {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 25)
+      } }()
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -6587,10 +7114,71 @@ nonisolated extension Neo_V1_UserState: SwiftProtobuf.Message, SwiftProtobuf._Me
         if _storage._screenShare != rhs_storage._screenShare {return false}
         if _storage._e2EeKey != rhs_storage._e2EeKey {return false}
         if _storage._bridged != rhs_storage._bridged {return false}
+        if _storage._camera != rhs_storage._camera {return false}
         return true
       }
       if !storagesAreEqual {return false}
     }
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Neo_V1_CameraInfo: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".CameraInfo"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}share_id\0\u{1}codec\0\u{1}width\0\u{1}height\0\u{1}framerate\0\u{1}layers\0\u{3}temporal_layers\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularUInt32Field(value: &self.shareID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.codec) }()
+      case 3: try { try decoder.decodeSingularUInt32Field(value: &self.width) }()
+      case 4: try { try decoder.decodeSingularUInt32Field(value: &self.height) }()
+      case 5: try { try decoder.decodeSingularUInt32Field(value: &self.framerate) }()
+      case 6: try { try decoder.decodeRepeatedMessageField(value: &self.layers) }()
+      case 7: try { try decoder.decodeSingularUInt32Field(value: &self.temporalLayers) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.shareID != 0 {
+      try visitor.visitSingularUInt32Field(value: self.shareID, fieldNumber: 1)
+    }
+    if !self.codec.isEmpty {
+      try visitor.visitSingularStringField(value: self.codec, fieldNumber: 2)
+    }
+    if self.width != 0 {
+      try visitor.visitSingularUInt32Field(value: self.width, fieldNumber: 3)
+    }
+    if self.height != 0 {
+      try visitor.visitSingularUInt32Field(value: self.height, fieldNumber: 4)
+    }
+    if self.framerate != 0 {
+      try visitor.visitSingularUInt32Field(value: self.framerate, fieldNumber: 5)
+    }
+    if !self.layers.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.layers, fieldNumber: 6)
+    }
+    if self.temporalLayers != 0 {
+      try visitor.visitSingularUInt32Field(value: self.temporalLayers, fieldNumber: 7)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Neo_V1_CameraInfo, rhs: Neo_V1_CameraInfo) -> Bool {
+    if lhs.shareID != rhs.shareID {return false}
+    if lhs.codec != rhs.codec {return false}
+    if lhs.width != rhs.width {return false}
+    if lhs.height != rhs.height {return false}
+    if lhs.framerate != rhs.framerate {return false}
+    if lhs.layers != rhs.layers {return false}
+    if lhs.temporalLayers != rhs.temporalLayers {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -7445,7 +8033,7 @@ nonisolated extension Neo_V1_QueryUsersResult: SwiftProtobuf.Message, SwiftProto
 
 nonisolated extension Neo_V1_ServerConfigSet: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ServerConfigSet"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}server_name\0\u{3}max_users\0\u{3}registered_only\0\u{3}max_bandwidth\0\u{3}allow_recording\0\u{3}screen_share_enabled\0\u{3}text_message_length\0\u{3}max_attachment_bytes\0\u{3}max_avatar_bytes\0\u{3}message_limit\0\u{3}message_burst\0\u{3}channel_nesting_limit\0\u{3}welcome_text\0\u{3}reset_fields\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}server_name\0\u{3}max_users\0\u{3}registered_only\0\u{3}max_bandwidth\0\u{3}allow_recording\0\u{3}screen_share_enabled\0\u{3}text_message_length\0\u{3}max_attachment_bytes\0\u{3}max_avatar_bytes\0\u{3}message_limit\0\u{3}message_burst\0\u{3}channel_nesting_limit\0\u{3}welcome_text\0\u{3}reset_fields\0\u{3}camera_enabled\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -7467,6 +8055,7 @@ nonisolated extension Neo_V1_ServerConfigSet: SwiftProtobuf.Message, SwiftProtob
       case 12: try { try decoder.decodeSingularUInt32Field(value: &self._channelNestingLimit) }()
       case 13: try { try decoder.decodeSingularStringField(value: &self._welcomeText) }()
       case 14: try { try decoder.decodeRepeatedStringField(value: &self.resetFields) }()
+      case 15: try { try decoder.decodeSingularBoolField(value: &self._cameraEnabled) }()
       default: break
       }
     }
@@ -7519,6 +8108,9 @@ nonisolated extension Neo_V1_ServerConfigSet: SwiftProtobuf.Message, SwiftProtob
     if !self.resetFields.isEmpty {
       try visitor.visitRepeatedStringField(value: self.resetFields, fieldNumber: 14)
     }
+    try { if let v = self._cameraEnabled {
+      try visitor.visitSingularBoolField(value: v, fieldNumber: 15)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -7537,6 +8129,7 @@ nonisolated extension Neo_V1_ServerConfigSet: SwiftProtobuf.Message, SwiftProtob
     if lhs._channelNestingLimit != rhs._channelNestingLimit {return false}
     if lhs._welcomeText != rhs._welcomeText {return false}
     if lhs.resetFields != rhs.resetFields {return false}
+    if lhs._cameraEnabled != rhs._cameraEnabled {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -8402,7 +8995,7 @@ nonisolated extension Neo_V1_ServerStatusGet: SwiftProtobuf.Message, SwiftProtob
 
 nonisolated extension Neo_V1_ServerStatus: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ServerStatus"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}now_ms\0\u{3}sample_interval_ms\0\u{3}uptime_secs\0\u{1}version\0\u{1}commit\0\u{1}overview\0\u{1}load\0\u{1}network\0\u{1}shares\0\u{1}relay\0\u{1}problems\0\u{1}log\0\u{3}log_warnings\0\u{3}log_errors\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}now_ms\0\u{3}sample_interval_ms\0\u{3}uptime_secs\0\u{1}version\0\u{1}commit\0\u{1}overview\0\u{1}load\0\u{1}network\0\u{1}shares\0\u{1}relay\0\u{1}problems\0\u{1}log\0\u{3}log_warnings\0\u{3}log_errors\0\u{1}cameras\0\u{3}camera_relay\0")
 
   fileprivate class _StorageClass {
     var _nowMs: Int64 = 0
@@ -8419,6 +9012,8 @@ nonisolated extension Neo_V1_ServerStatus: SwiftProtobuf.Message, SwiftProtobuf.
     var _log: [Neo_V1_ServerLogLine] = []
     var _logWarnings: UInt64 = 0
     var _logErrors: UInt64 = 0
+    var _cameras: [Neo_V1_ServerStatusShare] = []
+    var _cameraRelay: Neo_V1_ServerStatusRelay? = nil
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -8443,6 +9038,8 @@ nonisolated extension Neo_V1_ServerStatus: SwiftProtobuf.Message, SwiftProtobuf.
       _log = source._log
       _logWarnings = source._logWarnings
       _logErrors = source._logErrors
+      _cameras = source._cameras
+      _cameraRelay = source._cameraRelay
     }
   }
 
@@ -8475,6 +9072,8 @@ nonisolated extension Neo_V1_ServerStatus: SwiftProtobuf.Message, SwiftProtobuf.
         case 12: try { try decoder.decodeRepeatedMessageField(value: &_storage._log) }()
         case 13: try { try decoder.decodeSingularUInt64Field(value: &_storage._logWarnings) }()
         case 14: try { try decoder.decodeSingularUInt64Field(value: &_storage._logErrors) }()
+        case 15: try { try decoder.decodeRepeatedMessageField(value: &_storage._cameras) }()
+        case 16: try { try decoder.decodeSingularMessageField(value: &_storage._cameraRelay) }()
         default: break
         }
       }
@@ -8529,6 +9128,12 @@ nonisolated extension Neo_V1_ServerStatus: SwiftProtobuf.Message, SwiftProtobuf.
       if _storage._logErrors != 0 {
         try visitor.visitSingularUInt64Field(value: _storage._logErrors, fieldNumber: 14)
       }
+      if !_storage._cameras.isEmpty {
+        try visitor.visitRepeatedMessageField(value: _storage._cameras, fieldNumber: 15)
+      }
+      try { if let v = _storage._cameraRelay {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 16)
+      } }()
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -8552,6 +9157,8 @@ nonisolated extension Neo_V1_ServerStatus: SwiftProtobuf.Message, SwiftProtobuf.
         if _storage._log != rhs_storage._log {return false}
         if _storage._logWarnings != rhs_storage._logWarnings {return false}
         if _storage._logErrors != rhs_storage._logErrors {return false}
+        if _storage._cameras != rhs_storage._cameras {return false}
+        if _storage._cameraRelay != rhs_storage._cameraRelay {return false}
         return true
       }
       if !storagesAreEqual {return false}
@@ -8563,7 +9170,7 @@ nonisolated extension Neo_V1_ServerStatus: SwiftProtobuf.Message, SwiftProtobuf.
 
 nonisolated extension Neo_V1_ServerStatusOverview: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ServerStatusOverview"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}users\0\u{3}max_users\0\u{1}channels\0\u{1}shares\0\u{3}share_viewers\0\u{1}transcoders\0\u{3}max_transcoders\0\u{3}sessions_quic\0\u{3}sessions_relay\0\u{3}sessions_classic\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}users\0\u{3}max_users\0\u{1}channels\0\u{1}shares\0\u{3}share_viewers\0\u{1}transcoders\0\u{3}max_transcoders\0\u{3}sessions_quic\0\u{3}sessions_relay\0\u{3}sessions_classic\0\u{1}cameras\0\u{3}camera_viewers\0\u{3}camera_transcoders\0\u{3}max_camera_transcoders\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -8581,6 +9188,10 @@ nonisolated extension Neo_V1_ServerStatusOverview: SwiftProtobuf.Message, SwiftP
       case 8: try { try decoder.decodeSingularUInt32Field(value: &self.sessionsQuic) }()
       case 9: try { try decoder.decodeSingularUInt32Field(value: &self.sessionsRelay) }()
       case 10: try { try decoder.decodeSingularUInt32Field(value: &self.sessionsClassic) }()
+      case 11: try { try decoder.decodeSingularUInt32Field(value: &self.cameras) }()
+      case 12: try { try decoder.decodeSingularUInt32Field(value: &self.cameraViewers) }()
+      case 13: try { try decoder.decodeSingularUInt32Field(value: &self.cameraTranscoders) }()
+      case 14: try { try decoder.decodeSingularUInt32Field(value: &self.maxCameraTranscoders) }()
       default: break
       }
     }
@@ -8617,6 +9228,18 @@ nonisolated extension Neo_V1_ServerStatusOverview: SwiftProtobuf.Message, SwiftP
     if self.sessionsClassic != 0 {
       try visitor.visitSingularUInt32Field(value: self.sessionsClassic, fieldNumber: 10)
     }
+    if self.cameras != 0 {
+      try visitor.visitSingularUInt32Field(value: self.cameras, fieldNumber: 11)
+    }
+    if self.cameraViewers != 0 {
+      try visitor.visitSingularUInt32Field(value: self.cameraViewers, fieldNumber: 12)
+    }
+    if self.cameraTranscoders != 0 {
+      try visitor.visitSingularUInt32Field(value: self.cameraTranscoders, fieldNumber: 13)
+    }
+    if self.maxCameraTranscoders != 0 {
+      try visitor.visitSingularUInt32Field(value: self.maxCameraTranscoders, fieldNumber: 14)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -8631,6 +9254,10 @@ nonisolated extension Neo_V1_ServerStatusOverview: SwiftProtobuf.Message, SwiftP
     if lhs.sessionsQuic != rhs.sessionsQuic {return false}
     if lhs.sessionsRelay != rhs.sessionsRelay {return false}
     if lhs.sessionsClassic != rhs.sessionsClassic {return false}
+    if lhs.cameras != rhs.cameras {return false}
+    if lhs.cameraViewers != rhs.cameraViewers {return false}
+    if lhs.cameraTranscoders != rhs.cameraTranscoders {return false}
+    if lhs.maxCameraTranscoders != rhs.maxCameraTranscoders {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -8951,99 +9578,177 @@ nonisolated extension Neo_V1_ServerTraffic: SwiftProtobuf.Message, SwiftProtobuf
 
 nonisolated extension Neo_V1_ServerStatusSession: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ServerStatusSession"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}session\0\u{1}name\0\u{1}transport\0\u{3}in_rate\0\u{3}out_rate\0\u{3}voice_in_rate\0\u{3}voice_out_rate\0\u{3}share_in_rate\0\u{3}share_out_rate\0\u{3}in_total\0\u{3}out_total\0\u{1}dropped\0\u{3}rtt_us\0\u{3}online_secs\0\u{3}channel_id\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}session\0\u{1}name\0\u{1}transport\0\u{3}in_rate\0\u{3}out_rate\0\u{3}voice_in_rate\0\u{3}voice_out_rate\0\u{3}share_in_rate\0\u{3}share_out_rate\0\u{3}in_total\0\u{3}out_total\0\u{1}dropped\0\u{3}rtt_us\0\u{3}online_secs\0\u{3}channel_id\0\u{3}camera_in_rate\0\u{3}camera_out_rate\0")
+
+  fileprivate class _StorageClass {
+    var _session: UInt32 = 0
+    var _name: String = String()
+    var _transport: Neo_V1_SessionTransport = .unspecified
+    var _inRate: UInt64 = 0
+    var _outRate: UInt64 = 0
+    var _voiceInRate: UInt64 = 0
+    var _voiceOutRate: UInt64 = 0
+    var _shareInRate: UInt64 = 0
+    var _shareOutRate: UInt64 = 0
+    var _inTotal: UInt64 = 0
+    var _outTotal: UInt64 = 0
+    var _dropped: UInt32 = 0
+    var _rttUs: UInt32 = 0
+    var _onlineSecs: UInt32 = 0
+    var _channelID: UInt32 = 0
+    var _cameraInRate: UInt64 = 0
+    var _cameraOutRate: UInt64 = 0
+
+      // This property is used as the initial default value for new instances of the type.
+      // The type itself is protecting the reference to its storage via CoW semantics.
+      // This will force a copy to be made of this reference when the first mutation occurs;
+      // hence, it is safe to mark this as `nonisolated(unsafe)`.
+      static nonisolated(unsafe) let defaultInstance = _StorageClass()
+
+    private init() {}
+
+    init(copying source: _StorageClass) {
+      _session = source._session
+      _name = source._name
+      _transport = source._transport
+      _inRate = source._inRate
+      _outRate = source._outRate
+      _voiceInRate = source._voiceInRate
+      _voiceOutRate = source._voiceOutRate
+      _shareInRate = source._shareInRate
+      _shareOutRate = source._shareOutRate
+      _inTotal = source._inTotal
+      _outTotal = source._outTotal
+      _dropped = source._dropped
+      _rttUs = source._rttUs
+      _onlineSecs = source._onlineSecs
+      _channelID = source._channelID
+      _cameraInRate = source._cameraInRate
+      _cameraOutRate = source._cameraOutRate
+    }
+  }
+
+  fileprivate mutating func _uniqueStorage() -> _StorageClass {
+    if !isKnownUniquelyReferenced(&_storage) {
+      _storage = _StorageClass(copying: _storage)
+    }
+    return _storage
+  }
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    while let fieldNumber = try decoder.nextFieldNumber() {
-      // The use of inline closures is to circumvent an issue where the compiler
-      // allocates stack space for every case branch when no optimizations are
-      // enabled. https://github.com/apple/swift-protobuf/issues/1034
-      switch fieldNumber {
-      case 1: try { try decoder.decodeSingularUInt32Field(value: &self.session) }()
-      case 2: try { try decoder.decodeSingularStringField(value: &self.name) }()
-      case 3: try { try decoder.decodeSingularEnumField(value: &self.transport) }()
-      case 4: try { try decoder.decodeSingularUInt64Field(value: &self.inRate) }()
-      case 5: try { try decoder.decodeSingularUInt64Field(value: &self.outRate) }()
-      case 6: try { try decoder.decodeSingularUInt64Field(value: &self.voiceInRate) }()
-      case 7: try { try decoder.decodeSingularUInt64Field(value: &self.voiceOutRate) }()
-      case 8: try { try decoder.decodeSingularUInt64Field(value: &self.shareInRate) }()
-      case 9: try { try decoder.decodeSingularUInt64Field(value: &self.shareOutRate) }()
-      case 10: try { try decoder.decodeSingularUInt64Field(value: &self.inTotal) }()
-      case 11: try { try decoder.decodeSingularUInt64Field(value: &self.outTotal) }()
-      case 12: try { try decoder.decodeSingularUInt32Field(value: &self.dropped) }()
-      case 13: try { try decoder.decodeSingularUInt32Field(value: &self.rttUs) }()
-      case 14: try { try decoder.decodeSingularUInt32Field(value: &self.onlineSecs) }()
-      case 15: try { try decoder.decodeSingularUInt32Field(value: &self.channelID) }()
-      default: break
+    _ = _uniqueStorage()
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      while let fieldNumber = try decoder.nextFieldNumber() {
+        // The use of inline closures is to circumvent an issue where the compiler
+        // allocates stack space for every case branch when no optimizations are
+        // enabled. https://github.com/apple/swift-protobuf/issues/1034
+        switch fieldNumber {
+        case 1: try { try decoder.decodeSingularUInt32Field(value: &_storage._session) }()
+        case 2: try { try decoder.decodeSingularStringField(value: &_storage._name) }()
+        case 3: try { try decoder.decodeSingularEnumField(value: &_storage._transport) }()
+        case 4: try { try decoder.decodeSingularUInt64Field(value: &_storage._inRate) }()
+        case 5: try { try decoder.decodeSingularUInt64Field(value: &_storage._outRate) }()
+        case 6: try { try decoder.decodeSingularUInt64Field(value: &_storage._voiceInRate) }()
+        case 7: try { try decoder.decodeSingularUInt64Field(value: &_storage._voiceOutRate) }()
+        case 8: try { try decoder.decodeSingularUInt64Field(value: &_storage._shareInRate) }()
+        case 9: try { try decoder.decodeSingularUInt64Field(value: &_storage._shareOutRate) }()
+        case 10: try { try decoder.decodeSingularUInt64Field(value: &_storage._inTotal) }()
+        case 11: try { try decoder.decodeSingularUInt64Field(value: &_storage._outTotal) }()
+        case 12: try { try decoder.decodeSingularUInt32Field(value: &_storage._dropped) }()
+        case 13: try { try decoder.decodeSingularUInt32Field(value: &_storage._rttUs) }()
+        case 14: try { try decoder.decodeSingularUInt32Field(value: &_storage._onlineSecs) }()
+        case 15: try { try decoder.decodeSingularUInt32Field(value: &_storage._channelID) }()
+        case 16: try { try decoder.decodeSingularUInt64Field(value: &_storage._cameraInRate) }()
+        case 17: try { try decoder.decodeSingularUInt64Field(value: &_storage._cameraOutRate) }()
+        default: break
+        }
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    if self.session != 0 {
-      try visitor.visitSingularUInt32Field(value: self.session, fieldNumber: 1)
-    }
-    if !self.name.isEmpty {
-      try visitor.visitSingularStringField(value: self.name, fieldNumber: 2)
-    }
-    if self.transport != .unspecified {
-      try visitor.visitSingularEnumField(value: self.transport, fieldNumber: 3)
-    }
-    if self.inRate != 0 {
-      try visitor.visitSingularUInt64Field(value: self.inRate, fieldNumber: 4)
-    }
-    if self.outRate != 0 {
-      try visitor.visitSingularUInt64Field(value: self.outRate, fieldNumber: 5)
-    }
-    if self.voiceInRate != 0 {
-      try visitor.visitSingularUInt64Field(value: self.voiceInRate, fieldNumber: 6)
-    }
-    if self.voiceOutRate != 0 {
-      try visitor.visitSingularUInt64Field(value: self.voiceOutRate, fieldNumber: 7)
-    }
-    if self.shareInRate != 0 {
-      try visitor.visitSingularUInt64Field(value: self.shareInRate, fieldNumber: 8)
-    }
-    if self.shareOutRate != 0 {
-      try visitor.visitSingularUInt64Field(value: self.shareOutRate, fieldNumber: 9)
-    }
-    if self.inTotal != 0 {
-      try visitor.visitSingularUInt64Field(value: self.inTotal, fieldNumber: 10)
-    }
-    if self.outTotal != 0 {
-      try visitor.visitSingularUInt64Field(value: self.outTotal, fieldNumber: 11)
-    }
-    if self.dropped != 0 {
-      try visitor.visitSingularUInt32Field(value: self.dropped, fieldNumber: 12)
-    }
-    if self.rttUs != 0 {
-      try visitor.visitSingularUInt32Field(value: self.rttUs, fieldNumber: 13)
-    }
-    if self.onlineSecs != 0 {
-      try visitor.visitSingularUInt32Field(value: self.onlineSecs, fieldNumber: 14)
-    }
-    if self.channelID != 0 {
-      try visitor.visitSingularUInt32Field(value: self.channelID, fieldNumber: 15)
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      if _storage._session != 0 {
+        try visitor.visitSingularUInt32Field(value: _storage._session, fieldNumber: 1)
+      }
+      if !_storage._name.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._name, fieldNumber: 2)
+      }
+      if _storage._transport != .unspecified {
+        try visitor.visitSingularEnumField(value: _storage._transport, fieldNumber: 3)
+      }
+      if _storage._inRate != 0 {
+        try visitor.visitSingularUInt64Field(value: _storage._inRate, fieldNumber: 4)
+      }
+      if _storage._outRate != 0 {
+        try visitor.visitSingularUInt64Field(value: _storage._outRate, fieldNumber: 5)
+      }
+      if _storage._voiceInRate != 0 {
+        try visitor.visitSingularUInt64Field(value: _storage._voiceInRate, fieldNumber: 6)
+      }
+      if _storage._voiceOutRate != 0 {
+        try visitor.visitSingularUInt64Field(value: _storage._voiceOutRate, fieldNumber: 7)
+      }
+      if _storage._shareInRate != 0 {
+        try visitor.visitSingularUInt64Field(value: _storage._shareInRate, fieldNumber: 8)
+      }
+      if _storage._shareOutRate != 0 {
+        try visitor.visitSingularUInt64Field(value: _storage._shareOutRate, fieldNumber: 9)
+      }
+      if _storage._inTotal != 0 {
+        try visitor.visitSingularUInt64Field(value: _storage._inTotal, fieldNumber: 10)
+      }
+      if _storage._outTotal != 0 {
+        try visitor.visitSingularUInt64Field(value: _storage._outTotal, fieldNumber: 11)
+      }
+      if _storage._dropped != 0 {
+        try visitor.visitSingularUInt32Field(value: _storage._dropped, fieldNumber: 12)
+      }
+      if _storage._rttUs != 0 {
+        try visitor.visitSingularUInt32Field(value: _storage._rttUs, fieldNumber: 13)
+      }
+      if _storage._onlineSecs != 0 {
+        try visitor.visitSingularUInt32Field(value: _storage._onlineSecs, fieldNumber: 14)
+      }
+      if _storage._channelID != 0 {
+        try visitor.visitSingularUInt32Field(value: _storage._channelID, fieldNumber: 15)
+      }
+      if _storage._cameraInRate != 0 {
+        try visitor.visitSingularUInt64Field(value: _storage._cameraInRate, fieldNumber: 16)
+      }
+      if _storage._cameraOutRate != 0 {
+        try visitor.visitSingularUInt64Field(value: _storage._cameraOutRate, fieldNumber: 17)
+      }
     }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: Neo_V1_ServerStatusSession, rhs: Neo_V1_ServerStatusSession) -> Bool {
-    if lhs.session != rhs.session {return false}
-    if lhs.name != rhs.name {return false}
-    if lhs.transport != rhs.transport {return false}
-    if lhs.inRate != rhs.inRate {return false}
-    if lhs.outRate != rhs.outRate {return false}
-    if lhs.voiceInRate != rhs.voiceInRate {return false}
-    if lhs.voiceOutRate != rhs.voiceOutRate {return false}
-    if lhs.shareInRate != rhs.shareInRate {return false}
-    if lhs.shareOutRate != rhs.shareOutRate {return false}
-    if lhs.inTotal != rhs.inTotal {return false}
-    if lhs.outTotal != rhs.outTotal {return false}
-    if lhs.dropped != rhs.dropped {return false}
-    if lhs.rttUs != rhs.rttUs {return false}
-    if lhs.onlineSecs != rhs.onlineSecs {return false}
-    if lhs.channelID != rhs.channelID {return false}
+    if lhs._storage !== rhs._storage {
+      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
+        let _storage = _args.0
+        let rhs_storage = _args.1
+        if _storage._session != rhs_storage._session {return false}
+        if _storage._name != rhs_storage._name {return false}
+        if _storage._transport != rhs_storage._transport {return false}
+        if _storage._inRate != rhs_storage._inRate {return false}
+        if _storage._outRate != rhs_storage._outRate {return false}
+        if _storage._voiceInRate != rhs_storage._voiceInRate {return false}
+        if _storage._voiceOutRate != rhs_storage._voiceOutRate {return false}
+        if _storage._shareInRate != rhs_storage._shareInRate {return false}
+        if _storage._shareOutRate != rhs_storage._shareOutRate {return false}
+        if _storage._inTotal != rhs_storage._inTotal {return false}
+        if _storage._outTotal != rhs_storage._outTotal {return false}
+        if _storage._dropped != rhs_storage._dropped {return false}
+        if _storage._rttUs != rhs_storage._rttUs {return false}
+        if _storage._onlineSecs != rhs_storage._onlineSecs {return false}
+        if _storage._channelID != rhs_storage._channelID {return false}
+        if _storage._cameraInRate != rhs_storage._cameraInRate {return false}
+        if _storage._cameraOutRate != rhs_storage._cameraOutRate {return false}
+        return true
+      }
+      if !storagesAreEqual {return false}
+    }
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -9831,6 +10536,224 @@ nonisolated extension Neo_V1_KeyframeRequest: SwiftProtobuf.Message, SwiftProtob
   public static func ==(lhs: Neo_V1_KeyframeRequest, rhs: Neo_V1_KeyframeRequest) -> Bool {
     if lhs.shareID != rhs.shareID {return false}
     if lhs.layer != rhs.layer {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Neo_V1_CameraStart: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".CameraStart"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}codec\0\u{3}coded_width\0\u{3}coded_height\0\u{1}framerate\0\u{1}layers\0\u{3}temporal_layers\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.codec) }()
+      case 2: try { try decoder.decodeSingularUInt32Field(value: &self.codedWidth) }()
+      case 3: try { try decoder.decodeSingularUInt32Field(value: &self.codedHeight) }()
+      case 4: try { try decoder.decodeSingularUInt32Field(value: &self.framerate) }()
+      case 5: try { try decoder.decodeRepeatedMessageField(value: &self.layers) }()
+      case 6: try { try decoder.decodeSingularUInt32Field(value: &self.temporalLayers) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.codec.isEmpty {
+      try visitor.visitSingularStringField(value: self.codec, fieldNumber: 1)
+    }
+    if self.codedWidth != 0 {
+      try visitor.visitSingularUInt32Field(value: self.codedWidth, fieldNumber: 2)
+    }
+    if self.codedHeight != 0 {
+      try visitor.visitSingularUInt32Field(value: self.codedHeight, fieldNumber: 3)
+    }
+    if self.framerate != 0 {
+      try visitor.visitSingularUInt32Field(value: self.framerate, fieldNumber: 4)
+    }
+    if !self.layers.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.layers, fieldNumber: 5)
+    }
+    if self.temporalLayers != 0 {
+      try visitor.visitSingularUInt32Field(value: self.temporalLayers, fieldNumber: 6)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Neo_V1_CameraStart, rhs: Neo_V1_CameraStart) -> Bool {
+    if lhs.codec != rhs.codec {return false}
+    if lhs.codedWidth != rhs.codedWidth {return false}
+    if lhs.codedHeight != rhs.codedHeight {return false}
+    if lhs.framerate != rhs.framerate {return false}
+    if lhs.layers != rhs.layers {return false}
+    if lhs.temporalLayers != rhs.temporalLayers {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Neo_V1_CameraStarted: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".CameraStarted"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}share_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularUInt32Field(value: &self.shareID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.shareID != 0 {
+      try visitor.visitSingularUInt32Field(value: self.shareID, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Neo_V1_CameraStarted, rhs: Neo_V1_CameraStarted) -> Bool {
+    if lhs.shareID != rhs.shareID {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Neo_V1_CameraStop: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".CameraStop"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap()
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    // Load everything into unknown fields
+    while try decoder.nextFieldNumber() != nil {}
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Neo_V1_CameraStop, rhs: Neo_V1_CameraStop) -> Bool {
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Neo_V1_CameraWatch: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".CameraWatch"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}subscriptions\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeRepeatedMessageField(value: &self.subscriptions) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.subscriptions.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.subscriptions, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Neo_V1_CameraWatch, rhs: Neo_V1_CameraWatch) -> Bool {
+    if lhs.subscriptions != rhs.subscriptions {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Neo_V1_CameraSubscription: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".CameraSubscription"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}session\0\u{1}watch\0\u{1}cap\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularUInt32Field(value: &self.session) }()
+      case 2: try { try decoder.decodeSingularBoolField(value: &self.watch) }()
+      case 3: try { try decoder.decodeSingularMessageField(value: &self._cap) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if self.session != 0 {
+      try visitor.visitSingularUInt32Field(value: self.session, fieldNumber: 1)
+    }
+    if self.watch != false {
+      try visitor.visitSingularBoolField(value: self.watch, fieldNumber: 2)
+    }
+    try { if let v = self._cap {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Neo_V1_CameraSubscription, rhs: Neo_V1_CameraSubscription) -> Bool {
+    if lhs.session != rhs.session {return false}
+    if lhs.watch != rhs.watch {return false}
+    if lhs._cap != rhs._cap {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Neo_V1_CameraViewCap: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".CameraViewCap"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}max_short_side\0\u{3}max_fps\0\u{3}max_bitrate\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularUInt32Field(value: &self.maxShortSide) }()
+      case 2: try { try decoder.decodeSingularUInt32Field(value: &self.maxFps) }()
+      case 3: try { try decoder.decodeSingularUInt32Field(value: &self.maxBitrate) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.maxShortSide != 0 {
+      try visitor.visitSingularUInt32Field(value: self.maxShortSide, fieldNumber: 1)
+    }
+    if self.maxFps != 0 {
+      try visitor.visitSingularUInt32Field(value: self.maxFps, fieldNumber: 2)
+    }
+    if self.maxBitrate != 0 {
+      try visitor.visitSingularUInt32Field(value: self.maxBitrate, fieldNumber: 3)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Neo_V1_CameraViewCap, rhs: Neo_V1_CameraViewCap) -> Bool {
+    if lhs.maxShortSide != rhs.maxShortSide {return false}
+    if lhs.maxFps != rhs.maxFps {return false}
+    if lhs.maxBitrate != rhs.maxBitrate {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
