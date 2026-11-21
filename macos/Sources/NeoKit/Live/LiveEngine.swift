@@ -40,8 +40,18 @@ public final class LiveEngine: Engine {
     public let core: NeoCore
     public let audio: LiveAudio
     private let key: IdentityKey?
-    private let options: Options
-    private let hub = EngineEventHub()
+    let options: Options
+    let hub = EngineEventHub()
+    /// The media half of camera video (NoLiveCamera without one).
+    public let camera: LiveCamera
+    // Camera state (LiveEngine+Camera.swift).
+    var cameraStartWaiter: CheckedContinuation<CommandResult, Never>?
+    var cameraStartTimer: Task<Void, Never>?
+    var cameraRequest = CameraStartRequest()
+    var cameraCapture: CameraCapture?
+    public internal(set) var cameraWants: [CameraWant] = []
+    var cameraGen = 0
+    public internal(set) var localCamera: LocalCameraState = .off
     public private(set) var status: ConnectionStatus = .idle
     private var assembler = SyncAssembler()
     /// The roster as the UI sees it (the same reducer), for audio and restore.
@@ -59,7 +69,7 @@ public final class LiveEngine: Engine {
     /// /api/v1/info as libneo last reported it (the server info dialog).
     public private(set) var serverInfo: ServerInfoSummary?
     private var audioRunning = false
-    private var disposed = false
+    var disposed = false
     private var pump: Task<Void, Never>?
 
     /// Every STATUS as libneo sent it (test mode prints transport and session).
@@ -70,12 +80,14 @@ public final class LiveEngine: Engine {
         FileHandle.standardError.write(Data("libneo [\(l.subsystem)] \(l.message)\n".utf8))
     }
 
-    public init(core: NeoCore, audio: LiveAudio, identity: IdentityKey?, options: Options = Options()) {
+    public init(core: NeoCore, audio: LiveAudio, identity: IdentityKey?, camera: LiveCamera? = nil, options: Options = Options()) {
         self.core = core
         self.audio = audio
+        self.camera = camera ?? NoLiveCamera()
         self.key = identity
         self.options = options
         audio.onEvent = { [weak self] e in self?.audioEvent(e) }
+        self.camera.onLost = { [weak self] message in self?.cameraLost(message) }
         let events = core.events
         pump = Task { [weak self] in
             for await e in events {
@@ -109,6 +121,7 @@ public final class LiveEngine: Engine {
     public func disconnect() {
         connectOptions = nil
         core.disconnect()
+        cameraDisconnected()
         settleAll(.disconnected)
         stopAudio()
         setStatus(.idle)
@@ -122,6 +135,7 @@ public final class LiveEngine: Engine {
     public func dispose() {
         if disposed { return }
         disconnect()
+        camera.setSink(nil)
         disposed = true
         pump?.cancel()
         core.close()
@@ -296,6 +310,7 @@ public final class LiveEngine: Engine {
         case .stats(let s): handleStats(s)
         case .blob(let b): handleBlob(b)
         case .log(let l): onLog?(l)
+        case .camera(let c): handleCamera(c)
         case .unknown: break
         }
     }
@@ -317,6 +332,7 @@ public final class LiveEngine: Engine {
             if let cfg = world.config { audio.setBitrate(Bitrate.forServer(maxBandwidth: cfg.maxBandwidth)) }
         case .reconnecting:
             settleAll(.disconnected)
+            cameraReconnecting()
         case .idle:
             // Only at creation and after neo_disconnect, which disconnect()
             // already reported; a late one must not end the next connect().
@@ -324,6 +340,7 @@ public final class LiveEngine: Engine {
         case .failed:
             settleAll(.disconnected)
             stopAudio()
+            cameraDisconnected()
         default: break
         }
         if s.phase == .failed, s.hasUntrustedCert, let o = connectOptions {
@@ -336,6 +353,8 @@ public final class LiveEngine: Engine {
         if s.phase == .connected {
             startAudio()
             runRestore()
+            // Session ids are new: the wanted set goes again.
+            sendCameraWatch()
         }
     }
 
@@ -520,6 +539,7 @@ public final class LiveEngine: Engine {
             datagramsSent: Int(s.voiceSent), datagramsRecv: Int(s.voiceReceived), framesEncoded: tx.framesEncoded,
             gateOpen: tx.gateOpen, inputDb: tx.inputDb, fallbackStream: s.voiceViaStream > 0, speakers: [:],
             e2eePeersVerified: peers, e2eePeersFailed: 0)))
+        handleCameraStats(s)
     }
 
     private func handleBlob(_ b: Libneo_V1_BlobEvent) {

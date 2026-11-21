@@ -27,6 +27,10 @@ public struct FakeEngineOptions {
     public var enforceUniqueNames = true
     /// Stop each attempt on an untrusted certificate until connect() brings this pin.
     public var requirePin: String?
+    /// More users with a camera on in the Lobby (the camera grid scenario).
+    public var extraCameras = 0
+    /// Synthetic camera pictures per second to the camera sink (0: none).
+    public var cameraFps: Double = 10
     public init() {}
 }
 
@@ -64,6 +68,13 @@ public final class FakeEngine: Engine {
         c.screenShare.maxFrameBytes = 1 << 20
         c.screenShare.maxAudioBitrate = 128_000
         c.screenShare.maxSharesPerChannel = 2
+        c.camera.enabled = true
+        c.camera.maxWidth = 1280
+        c.camera.maxHeight = 720
+        c.camera.maxFps = 30
+        c.camera.maxBitrate = 2_500_000
+        c.camera.maxFrameBytes = 1 << 20
+        c.camera.maxCamerasPerChannel = 12
         return c
     }
 
@@ -101,12 +112,14 @@ public final class FakeEngine: Engine {
                 $0.userId = 1
                 $0.comment = "Usually around in the evening."
                 $0.screenShare = share(101, audio: true)
+                $0.camera = cameraOf(201)
             },
             user(3, "Bob", 1) { $0.selfMute = true },
             user(4, "Carol", 2) {
                 $0.userId = 2
                 $0.prioritySpeaker = true
                 $0.screenShare = share(102, audio: false, width: 1920, height: 1080)
+                $0.camera = cameraOf(202, width: 640, height: 360)
             },
             user(5, "Dave", 3) {
                 $0.selfDeaf = true
@@ -119,13 +132,13 @@ public final class FakeEngine: Engine {
 
     public private(set) var options: FakeEngineOptions
     public let scheduler: FakeScheduler
-    private let hub = EngineEventHub()
+    let hub = EngineEventHub()
     private var timers = Set<Int>()
     public private(set) var status: ConnectionStatus = .idle
     public private(set) var micStatus: MicStatus = .off
     private var version: UInt64 = 0
     private var channelMap: [ChannelID: Channel] = [:]
-    private var userMap: [SessionID: User] = [:]
+    var userMap: [SessionID: User] = [:]
     private var nextChannel: ChannelID = 100
     private var nextSession: SessionID = 10
     private var nextUserId: UserID = 10
@@ -135,7 +148,7 @@ public final class FakeEngine: Engine {
     private var acls: [ChannelID: AclState] = [:]
     private var keys = [FakeEngine.fingerprint]
     private var tokens: [String] = []
-    private var serverConfig = FakeEngine.config
+    var serverConfig = FakeEngine.config
     private var welcomeText = FakeEngine.welcome
     private var path: TransportPath = .quic
     public private(set) var gate = GateConfig()
@@ -148,6 +161,19 @@ public final class FakeEngine: Engine {
     private var framesEncoded = 0
     private var disposed = false
     private var pendingRetry: (() -> Void)?
+    // Camera state (FakeEngine+Camera.swift).
+    public internal(set) var localCamera: LocalCameraState = .off
+    var cameraRequest = CameraStartRequest()
+    var cameraStartWaiter: CheckedContinuation<CommandResult, Never>?
+    /// The wanted set last given (tests).
+    public internal(set) var cameraWants: [CameraWant] = []
+    /// Every wanted set given, in order (tests).
+    public internal(set) var cameraWatchHistory: [[CameraWant]] = []
+    var framed = Set<SessionID>()
+    var cameraSink: (any CameraFrameSink)?
+    var cameraTimer: Int?
+    var cameraTick: Int64 = 0
+    var nextCameraShare: UInt32 = 300
     /// The text messages you sent, in order (tests).
     public private(set) var sentTexts: [String] = []
     /// Every command sent, in order (tests).
@@ -197,6 +223,7 @@ public final class FakeEngine: Engine {
 
     public func disconnect() {
         clearTimers()
+        cameraDisconnected()
         talkingSet.removeAll()
         pendingRetry = nil
         setStatus(.idle)
@@ -481,6 +508,7 @@ public final class FakeEngine: Engine {
                 case .maxBandwidth: next.maxBandwidth = flags.maxBandwidth
                 case .allowRecording: next.allowRecording = flags.allowRecording
                 case .screenShareEnabled: next.screenShare.enabled = flags.screenShare.enabled
+                case .cameraEnabled: next.camera.enabled = flags.camera.enabled
                 case .textMessageLength: next.textMessageLength = flags.textMessageLength
                 case .maxAttachmentBytes: next.maxAttachmentBytes = flags.maxAttachmentBytes
                 case .maxAvatarBytes: next.maxAvatarBytes = flags.maxAvatarBytes
@@ -496,6 +524,7 @@ public final class FakeEngine: Engine {
             if let x = c.maxBandwidth { next.maxBandwidth = x }
             if let x = c.allowRecording { next.allowRecording = x }
             if let x = c.screenShareEnabled { next.screenShare.enabled = x }
+            if let x = c.cameraEnabled { next.camera.enabled = x }
             if let x = c.textMessageLength { next.textMessageLength = x }
             if let x = c.maxAttachmentBytes { next.maxAttachmentBytes = x }
             if let x = c.maxAvatarBytes { next.maxAvatarBytes = x }
@@ -510,6 +539,7 @@ public final class FakeEngine: Engine {
                 changed = welcome
             }
             emitEvent(.config(next, welcomeText: changed, actor: me))
+            if !next.camera.enabled { endAllCameras() }
             return .success(.none)
         case .serverStatusGet:
             if permsFor(rootChannel) & Perm.write == 0 { return denied(Perm.write, "Write", rootChannel) }
@@ -577,6 +607,7 @@ public final class FakeEngine: Engine {
         let name = userMap[Self.selfSession]?.name ?? "guest"
         let channel = userMap[Self.selfSession]?.channel
         clearTimers()
+        cameraReconnecting()
         for s in talkingSet { setTalking(s, false) }
         setStatus(.reconnecting(attempt: 1, retryAt: scheduler.now() + ms, lastError: lastError))
         pendingRetry = { [weak self] in
@@ -600,7 +631,7 @@ public final class FakeEngine: Engine {
 
     private func sync(name: String, lastChannel: ChannelID?) {
         channelMap = Dictionary(uniqueKeysWithValues: Self.channels().map { ($0.id, $0) })
-        userMap = Dictionary(uniqueKeysWithValues: Self.users(selfName: name).map { ($0.session, $0) })
+        userMap = Dictionary(uniqueKeysWithValues: (Self.users(selfName: name) + Self.cameraUsers(options.extraCameras)).map { ($0.session, $0) })
         registered = [
             RegisteredUser(userId: 1, name: "Alice", lastChannel: 1, keyCount: 2),
             RegisteredUser(userId: 2, name: "Carol", lastSeen: scheduler.now() - 86_400_000, lastChannel: 2, keyCount: 1),
@@ -622,6 +653,7 @@ public final class FakeEngine: Engine {
             userDelta(d, actor: Self.selfSession)
         }
         emitStats(open: false, db: -58)
+        cameraSynced()
         if options.script { tick() }
     }
 
@@ -738,16 +770,21 @@ public final class FakeEngine: Engine {
             ])
     }
 
-    private func userDelta(_ delta: UserDelta, actor: SessionID) {
+    func userDelta(_ delta: UserDelta, actor: SessionID) {
         guard var u = userMap[delta.session] else { return }
         var d = delta
         let moved = d.channel != nil && d.channel != u.channel
-        // A share ends with a channel move, as on the server.
+        // A share ends with a channel move, as on the server; so does a camera.
         if moved && u.screenShare != nil && d.screenShare == nil { d.screenShare = .some(nil) }
+        if moved && u.camera != nil && d.camera == nil {
+            d.camera = .some(nil)
+            if d.session == Self.selfSession { cameraEndedByServer("The server turned your camera off.") }
+        }
         u = Reducer.applyUserDelta(u, d)
         userMap[d.session] = u
         version += 1
         emitEvent(.userState(d, actor: actor, version: version))
+        if moved || d.camera != nil { pumpCameras() }
     }
 
     private func removeUser(_ session: SessionID, reason: RemoveReason, actor: SessionID, message: String) {
@@ -755,6 +792,7 @@ public final class FakeEngine: Engine {
         setTalking(session, false)
         version += 1
         emitEvent(.userRemoved(session, reason: reason, actor: actor, message: message, version: version))
+        pumpCameras()
     }
 
     private func removeChannel(_ id: ChannelID, parent: ChannelID, actor: SessionID) {
@@ -788,7 +826,7 @@ public final class FakeEngine: Engine {
 
     private func emitEvent(_ e: ServerEvent) { hub.emit(.server(e)) }
 
-    private func later(_ ms: Double, _ f: @escaping @MainActor () -> Void) {
+    func later(_ ms: Double, _ f: @escaping @MainActor () -> Void) {
         final class Box { var handle = -1 }
         let box = Box()
         box.handle = scheduler.after(ms) { [weak self] in

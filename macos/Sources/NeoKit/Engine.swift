@@ -328,6 +328,22 @@ public enum EngineEvent: Equatable, Sendable {
     case mic(MicStatus)
     /// TOFU: the attempt stopped on an untrusted certificate.
     case untrustedCert(UntrustedCert)
+    /// Your own camera's state changed.
+    case localCamera(LocalCameraState)
+    /// The camera pipeline's stats, about once a second while connected.
+    case cameraStats(CameraStats)
+    /// The server refused to send us a camera we want (it is set aside until it changes).
+    case cameraWatchRefused(session: SessionID, message: String)
+}
+
+/// A camera device as Settings lists it.
+public struct CameraDeviceInfo: Equatable, Hashable, Sendable, Identifiable {
+    public var id: String
+    public var name: String
+    public init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
 }
 
 /// A subscription; cancel() (or dropping every reference) unsubscribes.
@@ -373,6 +389,29 @@ public protocol Engine: AnyObject {
     func subscribe(_ handler: @escaping @MainActor (EngineEvent) -> Void) -> EngineSubscription
     /// Tear everything down; the engine is unusable afterwards.
     func dispose()
+
+    // Camera video (docs/protocol.md section 12; NeoKit/Camera)
+
+    /// What this client can do with cameras.
+    var cameraSupport: CameraSupport { get }
+    /// Your camera (the last .localCamera event).
+    var localCamera: LocalCameraState { get }
+    /// The cameras present now, for Settings.
+    func cameraDevices() -> [CameraDeviceInfo]
+    /// Turn your camera on: open the device, then CameraStart. Resolves when
+    /// the server took it (localCamera live) or with why not (localCamera idle
+    /// with the error).
+    func startCamera(_ request: CameraStartRequest) async -> CommandResult
+    /// Turn your camera off (also cancelling a start); releases the device.
+    func stopCamera()
+    /// Change the send preset of a live camera (it restarts at the top of the new ladder).
+    func setCameraQuality(_ quality: CameraQuality) async -> CommandResult
+    /// Switch a live camera to another device ("" = the default).
+    func setCameraDevice(_ device: String) async -> CommandResult
+    /// The whole wanted set (replaces the last one); the engine re-sends it after each reconnect.
+    func setCameraWatch(_ wants: [CameraWant])
+    /// Where camera pictures go (nil: nowhere).
+    func setCameraSink(_ sink: (any CameraFrameSink)?)
 }
 
 /// Fan-out of events to subscribers, for engine implementations.
