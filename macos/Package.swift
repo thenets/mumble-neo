@@ -66,15 +66,24 @@ let package = Package(
         .target(name: "NeoAudio", dependencies: ["COpus"]),
         // The live wiring: NeoKit's LiveEngine meets NeoAudio (the voice port
         // over libneo, the audio bridge, the whole stack's factory).
-        .target(name: "NeoLive", dependencies: ["NeoKit", "NeoAudio", "NeoProto"]),
+        // Camera video's media side: AVFoundation capture, libvpx VP9 (NeoVpx),
+        // the send loop and the viewers. Optimised even in debug builds: it
+        // touches every pixel of 720p frames at 30 fps.
+        .target(
+            name: "NeoVideo",
+            dependencies: ["NeoKit", "NeoVpx"],
+            swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))]
+        ),
+        .target(name: "NeoLive", dependencies: ["NeoKit", "NeoAudio", "NeoProto", "NeoVideo"]),
         .target(name: "NeoUI", dependencies: ["NeoKit"]),
         .executableTarget(
             name: "NeoApp",
-            dependencies: ["NeoUI", "NeoKit", "NeoAudio", "NeoLive"]
+            dependencies: ["NeoUI", "NeoKit", "NeoAudio", "NeoLive", "NeoVideo"]
         ),
         .testTarget(name: "NeoKitTests", dependencies: ["NeoKit"]),
         .testTarget(name: "NeoLiveTests", dependencies: ["NeoLive", "NeoKit", "NeoAudio"]),
         .testTarget(name: "NeoAudioTests", dependencies: ["NeoAudio", "COpus"]),
         .testTarget(name: "NeoUITests", dependencies: ["NeoUI"]),
+        .testTarget(name: "NeoVideoTests", dependencies: ["NeoVideo", "NeoKit", "NeoProto"]),
     ]
 )

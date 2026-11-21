@@ -6,6 +6,7 @@
 import Foundation
 import NeoAudio
 import NeoKit
+import NeoVideo
 import NeoProto
 
 @MainActor
@@ -180,10 +181,15 @@ public enum LiveStack {
         public let engine: LiveEngine
         public let audio: AudioBridge
         public let port: LibNeoVoicePort
+        public let camera: CameraBridge
     }
 
     @MainActor
-    public static func make(identity: IdentityKey, clientVersion: String, audio options: AudioController.Options) throws -> Parts {
+    /// - Parameter cameras: the camera devices (AVFoundation, or the synthetic
+    ///   test pattern); nil: receive-only camera video.
+    public static func make(
+        identity: IdentityKey, clientVersion: String, audio options: AudioController.Options, cameras: (any CameraDevices)?
+    ) throws -> Parts {
         var cfg = Libneo_V1_ClientConfig()
         cfg.clientName = "Mumble Neo for Mac"
         cfg.clientVersion = clientVersion
@@ -191,11 +197,14 @@ public enum LiveStack {
         cfg.os = "macOS \(v.majorVersion).\(v.minorVersion).\(v.patchVersion)"
         cfg.identitySpki = identity.spki
         cfg.logLevel = .info
+        // camera-v1: LibNeoClient registers the camera callbacks at creation.
+        cfg.camera = true
         let client = try LibNeoClient(config: cfg) { message in identity.sign(message) }
         let port = LibNeoVoicePort(core: client)
         let controller = try AudioController(port: port, options: options)
         let audio = AudioBridge(controller: controller, captureEnabled: options.captureEnabled)
-        let engine = LiveEngine(core: client, audio: audio, identity: identity)
-        return Parts(engine: engine, audio: audio, port: port)
+        let camera = CameraBridge(core: client, devices: cameras)
+        let engine = LiveEngine(core: client, audio: audio, identity: identity, camera: camera)
+        return Parts(engine: engine, audio: audio, port: port, camera: camera)
     }
 }

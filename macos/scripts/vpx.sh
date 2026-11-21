@@ -104,14 +104,16 @@ else
 fi
 
 [ ! -e "$work/include" ] || safe_rm_dir "$work/include" "$work"
-mkdir -p "$work/include"
-cp "$shim/neo_vpx.h" "$work/include/"
-printf 'module NeoVpx {\n    header "neo_vpx.h"\n    export *\n}\n' >"$work/include/module.modulemap"
+# In a subfolder: LibNeo.xcframework's module.modulemap sits at its headers'
+# root, and SwiftPM copies the headers of both into one include/ directory.
+mkdir -p "$work/include/NeoVpx"
+cp "$shim/neo_vpx.h" "$work/include/NeoVpx/"
+printf 'module NeoVpx {\n    header "neo_vpx.h"\n    export *\n}\n' >"$work/include/NeoVpx/module.modulemap"
 
 host="$(uname -m)"
 echo "==> vpx: neo_vpx_test.c against libneovpx.a ($host)"
 xcrun clang -arch "$host" -mmacosx-version-min="$MACOSX_DEPLOYMENT_TARGET" -O2 -Wall -Werror \
-	-I "$work/include" "$shim/neo_vpx_test.c" "$lib" -o "$work/neo_vpx_test"
+	-I "$work/include/NeoVpx" "$shim/neo_vpx_test.c" "$lib" -o "$work/neo_vpx_test"
 "$work/neo_vpx_test"
 
 mkdir -p "$here/Frameworks"

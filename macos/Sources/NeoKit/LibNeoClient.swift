@@ -488,3 +488,17 @@ public enum NeoResult {
     public static let cameraSkipped = UInt8(NEO_CAMERA_SKIPPED)
     public static let cameraFailed = UInt8(NEO_CAMERA_FAILED)
 }
+
+/// A core without camera video (test doubles that do not script it).
+extension NeoCore {
+    public var cameraEnabled: Bool { false }
+    public func setCameraReceiver(_ receiver: (any CoreCameraReceiver)?) {}
+    public func cameraStart(_ options: Libneo_V1_CameraStartOptions) throws { throw LibNeoError.state }
+    public func cameraReplace(_ options: Libneo_V1_CameraStartOptions) throws { throw LibNeoError.state }
+    public func cameraSetQuality(_ quality: CameraQuality) throws { throw LibNeoError.state }
+    public func cameraStop() {}
+    public func cameraWatch(_ set: Libneo_V1_CameraWatchSet) throws { throw LibNeoError.state }
+    public func cameraDecoderReset(_ session: UInt32) {}
+    public func cameraFrame(captureMonoNs: UInt64, order: inout CameraOrder) -> Int64 { Int64(NeoResult.state) }
+    public func cameraSubmit(token: UInt32, layer: Int, flags: UInt8, temporal: UInt8, data: UnsafeRawBufferPointer) -> Int32 { NeoResult.state }
+}
