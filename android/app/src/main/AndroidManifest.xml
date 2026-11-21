@@ -16,7 +16,14 @@
     <!-- WebView audio capture needs it beside RECORD_AUDIO (PermissionRequest.RESOURCE_AUDIO_CAPTURE docs): audio mode and routing. -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
+    <!-- The web client's camera video; asked at run time, granted to the chosen origin only, foreground only. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <!-- No camera is needed to install: voice works without one. -->
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.front" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
 
     <application
         android:allowBackup="false"

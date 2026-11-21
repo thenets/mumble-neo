@@ -1,8 +1,8 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { FAKE_CONFIG, fakeCamera, fakeChannels, fakeUsers } from '../contracts/fakeEngine'
 import { Perm, PERM_ALL } from '../contracts/domain'
 import { initialState, reduce } from './reducer'
-import { cameraBlocker, channelCameras, gridCameras, ownCamera, sameWanted, wantedCameras, UNMEASURED_SHORT_SIDE, type WantedInputs } from './camera'
+import { cameraBlocker, cameraOffInBackground, channelCameras, gridCameras, localCameraStore, ownCamera, sameWanted, wantedCameras, UNMEASURED_SHORT_SIDE, type WantedInputs } from './camera'
 
 const synced = reduce(initialState, {
   type: 'event',
@@ -88,5 +88,40 @@ describe('which cameras to receive', () => {
     const at = (w: number) => wantedCameras(withBob, { ...base, tiles: new Map([[2, { visible: true, width: w, height: (w * 9) / 16, dpr: 1 }]]) })
     expect(sameWanted(at(300), at(330))).toBe(true)
     expect(sameWanted(at(300), at(1000))).toBe(false)
+  })
+})
+
+describe('the Android app going to the background', () => {
+  it('turns a live or starting camera off, leaves an idle one alone, and detaches', () => {
+    let fire: () => void = () => undefined
+    const off = vi.fn()
+    const desktop = {
+      onBackground: (f: () => void) => {
+        fire = f
+        return off
+      },
+    }
+    const engine = { stopCamera: vi.fn() }
+    const detach = cameraOffInBackground(engine, desktop)
+    localCameraStore.set({ phase: 'idle' })
+    fire()
+    expect(engine.stopCamera).not.toHaveBeenCalled()
+    localCameraStore.set({ phase: 'starting' })
+    fire()
+    localCameraStore.set({ phase: 'live', shareId: 1, width: 720, height: 1280, framerate: 30, quality: 'auto', device: '' })
+    fire()
+    expect(engine.stopCamera).toHaveBeenCalledTimes(2)
+    // Off without an error: no "Your camera turned off: …" error toast.
+    expect(engine.stopCamera).toHaveBeenCalledWith()
+    detach()
+    expect(off).toHaveBeenCalled()
+    localCameraStore.set({ phase: 'idle' })
+  })
+
+  it('does nothing without the hook (a browser, the desktop app, an older Android app)', () => {
+    const engine = { stopCamera: vi.fn() }
+    expect(() => cameraOffInBackground(engine, null)()).not.toThrow()
+    expect(() => cameraOffInBackground(engine, {})()).not.toThrow()
+    expect(engine.stopCamera).not.toHaveBeenCalled()
   })
 })

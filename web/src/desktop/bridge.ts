@@ -15,6 +15,10 @@
 //   setBadge(count)           the unread count, 0 clears
 //   setStatus(s)              connected / muted / deafened / talking (the tray)
 //   switchServer()            back to the app's server picker
+//   onBackground(cb)          optional, Android only: the app went behind
+//                             (foreground-only things, the camera, stop);
+//                             returns unsubscribe. Missing on the desktop
+//                             app and on older Android apps: never fires.
 
 export type DesktopPlatform = 'linux' | 'darwin' | 'win32' | 'android'
 /** How the OS delivers the global key: down and up, or (Wayland) one press per change. */
@@ -41,6 +45,8 @@ export interface NeoDesktop {
   setBadge(count: number): void
   setStatus(s: DesktopStatus): void
   switchServer(): void
+  /** Android: the app went to the background (state/camera.ts turns the camera off). Returns the unsubscribe. */
+  onBackground?(cb: () => void): () => void
 }
 
 const PLATFORMS: readonly DesktopPlatform[] = ['linux', 'darwin', 'win32', 'android']
@@ -127,6 +133,22 @@ export function detectDesktop(win: unknown = globalThis): NeoDesktop | null {
         call('switchServer')
       } catch {
         // Nothing to go back to: the page stays.
+      }
+    },
+    onBackground(cb: () => void): () => void {
+      // Optional: an app without it never says it went behind.
+      if (typeof raw.onBackground !== 'function') return () => undefined
+      try {
+        const off = (raw.onBackground as (f: () => void) => unknown).call(raw, () => cb())
+        return () => {
+          try {
+            if (typeof off === 'function') off()
+          } catch {
+            // Already gone.
+          }
+        }
+      } catch {
+        return () => undefined
       }
     },
   })

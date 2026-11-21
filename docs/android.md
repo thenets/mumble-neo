@@ -16,6 +16,8 @@ What it adds to the web page:
 - **Background voice**: while you are connected, a foreground service keeps
   the call going with the screen off or another app in front, with an
   ongoing notification ([below](#background-voice)).
+- **Camera video**, front camera by default, turned off when the app goes
+  to the background while the call goes on ([below](#camera)).
 - **Trust on first use** for a self-signed certificate, as on the desktop
   ([below](#certificates)).
 - **Switch server** (the page's own button) back to the server picker.
@@ -75,7 +77,9 @@ create a link code there and enter it on the app's join screen ("Admin token
 or account link code").
 
 The first time the page asks for the microphone, Android asks too
-(**Allow** / **Only this time**); refusing leaves you listen-only. On
+(**Allow** / **Only this time**); refusing leaves you listen-only. The
+first time you press **Camera**, Android asks for the camera the same way;
+refusing it costs only the camera ([Camera](#camera)). On
 Android 13 and later the app also asks to post notifications: that is the
 call notification, and refusing it only hides the notification (the call
 still runs in the background).
@@ -165,6 +169,53 @@ Some phones' battery savers stop background apps regardless. If calls drop
 with the screen off, set the app's battery use to **Unrestricted**
 (**Settings → Apps → mumble-neo → Battery**).
 
+## Camera
+
+The page's **Camera** button works as in a browser, with what a phone
+needs on top:
+
+- **Permission.** The first press asks Android for the camera (**While
+  using the app** / **Only this time** / **Don't allow**). The app grants
+  the page the camera only on the chosen server's origin and only after
+  Android's own permission. Refusing it shows "Camera access was denied" on
+  the page and costs nothing else: the microphone is a separate
+  permission, and the call goes on. Android does not ask again after a
+  second refusal; turn it back on in **Settings → Apps → mumble-neo →
+  Permissions → Camera**.
+- **Front camera by default.** With **Default** chosen (Settings → Video →
+  Camera), the page asks for the front camera. The back camera, or any
+  other one, is in the Camera button's menu (the arrow beside it) and in
+  Settings → Video. WebView names them as Android does (for example
+  "camera2 1, facing front", "camera2 0, facing back"); choosing one while
+  the camera is on switches to it.
+- **Portrait and rotation.** Android's capture turns the frames upright,
+  so a phone held upright sends a portrait picture (720×1280 at 720p).
+  Rotating it while live changes the frames' shape: the encoder letterboxes
+  the new shape at once and restarts the camera at the new size once it has
+  held for a moment (the same path as a shared window that is resized), so
+  viewers keep watching.
+- **Foreground only.** When the app goes to the background (Home, another
+  app in front, the screen off), the page turns your camera off, exactly as
+  if you had pressed the button, and the call goes on with the microphone.
+  Back in the app, press **Camera** again. Android's permission dialog and
+  split screen do not count as the background. The page needs the server's
+  matching web client for this (it is in the server's own page, so any
+  server with camera video has it); on an older page the app's signal goes
+  unheard, and the camera stops only when Android takes it from the
+  background app.
+- **No camera, no problem.** The app installs on devices without a camera;
+  the page then has no camera to offer.
+
+Sending needs WebCodecs' VP9 encoder in the WebView (see
+[below](#what-the-webview-needs-to-support)); where it is missing the page
+says it can show cameras but not send one. Watching others' cameras needs
+only the decoder.
+
+What is above comes from the code (the app's, the web client's and
+Chromium's); the permission prompts, front/back switching, rotation, the
+background behaviour and VP9 encoding have not yet been checked on a
+device.
+
 ## What is not available on Android
 
 - **Global push-to-talk.** Android lets no app see keys pressed in other
@@ -194,7 +245,8 @@ client uses from the same versions as Chrome:
 | WebCodecs `AudioEncoder` (Opus) | 94+ (Chromium's own libopus) | listen-only |
 | WebCodecs `AudioDecoder` (Opus) | 94+ | not supported (the page says so) |
 | AudioWorklet, IndexedDB, Web Crypto | yes | not supported |
-| VP9 decode, OffscreenCanvas | yes | cannot watch screen shares |
+| VP9 decode, OffscreenCanvas | yes | cannot watch screen shares or cameras |
+| WebCodecs `VideoEncoder` (VP9), `MediaStreamTrackProcessor` | 94+ | can watch cameras, cannot send one |
 | `getDisplayMedia` | no | cannot share the screen |
 
 Those figures are MDN's (which mirrors Chrome's for WebView) and Chromium's
@@ -214,9 +266,17 @@ browser, without the notification.
 One activity: the picker (native views) or the WebView. The WebView is
 locked down: JavaScript and DOM storage on, no file or content access, no
 mixed content, no popups, top-level navigation only within the chosen
-origin (other links go to the system browser), the microphone granted only
-to the chosen origin and only after Android's own permission, WebView
-debugging only in debug builds.
+origin (other links go to the system browser), the microphone and the
+camera granted only to the chosen origin and only after Android's own
+permission, WebView debugging only in debug builds.
+
+A page's media request is granted whole or not at all (`core/
+MediaAccess.kt`): WebView takes no partial grant, so a request for audio
+and video with the camera refused is denied, though the web client asks
+for each on its own. Android is asked only for the permissions that are
+missing, once per request, one dialog at a time; a request that comes in
+while a dialog is up waits for it and is not asked again for what was just
+refused. Any other resource (MIDI, protected media) is refused.
 
 The page talks to the app through `window.neoDesktop`, the same contract as
 the desktop app's (`desktop/src/bridge.d.ts`) with `platform: 'android'`:
@@ -229,6 +289,7 @@ the desktop app's (`desktop/src/bridge.d.ts`) with `platform: 'android'`:
 | `setBadge(n)` | the unread count in the call notification |
 | `setStatus(s)` | starts the service on connected, updates its text, stops it after the grace |
 | `switchServer()` | back to the picker |
+| `onBackground(cb)` | Android only (optional in the contract; the desktop app has none): `cb` runs when the app goes to the background (`onStop`), and the page turns the camera off; returns the unsubscribe |
 
 It is a script the WebView runs at document start on the chosen origin only,
 in the top frame only, posting JSON messages over a web message channel that
@@ -281,8 +342,11 @@ release one. Its WebView can be inspected from desktop Chrome at
 
 The unit tests cover the logic kept in plain Kotlin (`core/`): the pin
 store and trust decisions, address and deep-link parsing, origin checks,
-the bridge's argument validation, file names and accept lists, and the
-notification text with its reconnect grace. There is no instrumented test:
+the bridge's argument validation, file names and accept lists, the
+microphone and camera grants (origin, Android permission, partial and
+refused answers, one dialog at a time), and the notification text with its
+reconnect grace. The page's side of `onBackground` is checked in a browser
+by `make theme-ui` (the Android bridge section). There is no instrumented test:
 running the app needs a device or an emulator. `make gate` runs the unit
 tests as the `android` suite, and skips them with a message when the JDK or
 SDK is missing.

@@ -91,6 +91,43 @@ describe('detectDesktop', () => {
     expect(off).toHaveBeenCalled()
   })
 
+  it('onBackground is optional: without it nothing fires, with it the callback and unsubscribe pass through', () => {
+    // The desktop app (and an older Android app) has none; the bridge is still detected.
+    const without = detectDesktop({ neoDesktop: fake() })!
+    expect(without).not.toBeNull()
+    const cb0 = vi.fn()
+    expect(() => without.onBackground!(cb0)()).not.toThrow()
+    expect(cb0).not.toHaveBeenCalled()
+
+    let fire: (v?: unknown) => void = () => undefined
+    const off = vi.fn()
+    const d = detectDesktop({
+      neoDesktop: fake({
+        platform: 'android',
+        onBackground: vi.fn((f: (v?: unknown) => void) => {
+          fire = f
+          return off
+        }),
+      }),
+    })!
+    const cb = vi.fn()
+    const unsubscribe = d.onBackground!(cb)
+    fire('ignored')
+    expect(cb).toHaveBeenCalledTimes(1)
+    expect(cb).toHaveBeenCalledWith()
+    unsubscribe()
+    expect(off).toHaveBeenCalled()
+
+    const boom = detectDesktop({
+      neoDesktop: fake({
+        onBackground: () => {
+          throw new Error('gone')
+        },
+      }),
+    })!
+    expect(() => boom.onBackground!(cb)()).not.toThrow()
+  })
+
   it('a throwing or odd preload costs the feature, not the page', async () => {
     const boom = () => {
       throw new Error('preload gone')

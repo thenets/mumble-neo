@@ -927,8 +927,10 @@ export class RpcEngine implements ClientEngine {
     const md = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined
     if (!md?.getUserMedia) throw Object.assign(new Error('This browser cannot open a camera.'), { name: 'NotSupportedError' })
     const c = captureConstraints(q, this.camCfg ?? { maxWidth: 0, maxHeight: 0, maxFps: 0 })
+    // No device chosen: the front camera where there is one (a phone; ideal,
+    // so a webcam that reports no facing is still taken).
     const video = (dev: string): MediaTrackConstraints => ({
-      ...(dev ? { deviceId: { exact: dev } } : {}),
+      ...(dev ? { deviceId: { exact: dev } } : { facingMode: { ideal: 'user' } }),
       width: { ideal: c.width },
       height: { ideal: c.height },
       frameRate: { ideal: c.frameRate, max: c.frameRate },

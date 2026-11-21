@@ -99,7 +99,10 @@ class BridgeTest {
         val js = BridgeScript.source("1.2.3")
         assertTrue(js.contains("version: \"1.2.3\""))
         assertTrue(js.contains("platform: 'android'"))
-        for (m in listOf("onPushToTalk", "setPushToTalkKey", "setBadge", "setStatus", "switchServer")) assertTrue(m, js.contains("$m("))
+        for (m in listOf("onPushToTalk", "setPushToTalkKey", "setBadge", "setStatus", "switchServer", "onBackground")) assertTrue(m, js.contains("$m("))
+        // The background call names the function the shim defines.
+        assertTrue(js.contains("'__neoAndroidBackground'"))
+        assertTrue(BridgeScript.BACKGROUND.contains("window.__neoAndroidBackground && window.__neoAndroidBackground()"))
         assertTrue(js.contains("globalThis.${Bridge.CHANNEL}"))
         assertTrue(js.contains("window !== window.top"))
         // A version string cannot break out of the literal.
