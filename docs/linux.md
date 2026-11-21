@@ -126,9 +126,13 @@ linux/vm/smoke.sh [out-dir]                         # sync + build + run + scree
   (The app's own test mode renders its window without any compositor API.)
 - **`lock.sh`** is `flock(2)` through perl on
   `~/Library/Caches/mumble-neo/linuxvm/<name>.lock`, shared by all worktrees
-  and separate from the Windows VM's locks. The kernel releases it when the
-  holder exits or dies; a waiter prints who holds it; `-w` gives up with exit
-  75.
+  and separate from the Windows VM's locks. perl holds the lock and runs the
+  command as its child (exit status passed back, TERM/INT/HUP passed on); the
+  lock's fd is close-on-exec, so the command never holds it itself. (It used
+  to exec the command with the fd inherited, and `lock.sh -- linux/vm/ssh.sh
+  ...` then dropped the lock at once: ssh closes every inherited fd above 2
+  when it starts.) The kernel releases it when the holder exits or dies; a
+  waiter prints who holds it; `-w` gives up with exit 75.
 - **`smoke.sh`** is the end-to-end check, under the lock. It builds
   `linux/vm/sample` (NeoSmoke: an `Adw.ApplicationWindow` with a header bar
   and a status page, built in code with **Gir.Core `GirCore.Adw-1` 0.8.1**)
@@ -148,6 +152,14 @@ clone, cheap).
 
 ### Gotchas
 
+- **A VPN that takes the NAT subnet.** Tailscale accepting a peer's route
+  for 192.168.64.0/24 sends the host's traffic for the VM into the tunnel:
+  `ssh.sh` times out while `tart exec` and the guest's own traffic to the
+  host still work. The fix is on the host (the route, or Tailscale's
+  "use subnets"). Until then `NEO_LINUXVM_VIA_TART=1` makes `ssh.sh`,
+  `sync.sh` and `shot.sh` reach sshd through the guest agent (`tart exec -i
+  <vm> nc 127.0.0.1 22`); the e2e suite cannot run that way (the server's UDP
+  replies to the guest and the TCP control ports still go into the tunnel).
 - **DNS.** The vmnet DHCP hands out 192.168.64.1 as the resolver, and on
   this host it refuses queries (the same happened in the macOS VM). Outbound
   traffic works; only DNS fails. Provisioning checks and then pins 1.1.1.1
@@ -231,6 +243,17 @@ linux-test`) run in the VM against throwaway `module-null-sink`s. They cover:
 - a loopback with the monitor as the microphone, which measures how far
   echo cancellation attenuates the far end.
 
+**The default in the shared VM.** WirePlumber keeps the configured default
+(and a history of earlier ones, `~/.local/state/wireplumber/default-nodes`).
+When the configured default names a sink that is gone (a test's, put back by
+its cleanup, or one a cut-off run leaked), the next new sink becomes the
+default by itself within about 100 ms; a `set-default-sink` to it then
+changes nothing and no change is due. The change test once waited for one
+and failed under the gate (the event itself arrives 155-170 ms after a
+real change, idle or loaded); it now forces that state and moves the default
+from a sink that exists. A test that switches the default must start from a
+default it set itself.
+
 Away from a sound server they skip, unless `NEO_REQUIRE_PULSE=1` is set,
 which `make linux-test` does. Real hardware (an actual speaker and
 microphone, Bluetooth) is not covered: the VM has no audio device.
@@ -282,7 +305,12 @@ With them the app runs the live engine as on Windows: Neo.Shell's
 cache), and Neo.Core's `LiveEngine` with its `Restore` (after a reconnect,
 your channel, mute and deafen, listening and voice targets are put back).
 Avatars are drawn by GTK from the blob bytes (`Gdk.Texture`); the codec
-decodes and fits pictures for the blob store and the avatar editor.
+decodes and fits pictures for the blob store and the avatar editor. The blob
+cache (avatars, long comments, by hash) is `$XDG_CACHE_HOME/mumble-neo/blobs`
+(`~/.cache` when unset; per app in a Flatpak), not the data directory: it
+only holds what the server has (`PlatformServices.BlobCacheDirectory`;
+Windows keeps it in `%LOCALAPPDATA%\Mumble Neo\blobs`). With `NEO_DATA_DIR`
+it goes under that directory, as everything else of the run.
 
 **The chat on the desktop.** `ChatDesktop` runs the model's chat effects:
 the cues through `DesktopServices.Cues`, notifications through
@@ -304,6 +332,16 @@ inbox counts as read (`MainWindow.UpdateFocus`; test mode can override it).
 | `LineChart` | A `GtkDrawingArea` drawn with Cairo (`ChartScale` holds the arithmetic) |
 | `Theme` | `AdwStyleManager.ColorScheme` (`Themes.Scheme`). A Settings change re-themes at once |
 | `WindowKeys` | A capture-phase `GtkEventControllerKey` on the window. `GdkKeys` maps the hardware keycode (evdev + 8) to `KeyboardEvent.code` names. It stands down while an `AdwDialog` is up |
+
+**The local volume popover** (`LocalVolumePopovers`) hangs off the list
+(sidebar or member panel), pointed at the person's row, on the side away from
+the list, as on Windows. The lists rebuild their rows on every refresh, and a
+row just appended has no allocation: its bounds came back as (0, 0) and the
+popover pointed at the list's top-left corner, over the header bar. It now
+points only at a row that is laid out, a frame at a time (`PointAt`), and
+follows the new row after each rebuild. The whisper step checks it with
+`volume-popover-where` and takes a screenshot of the screen beside the
+window's own (`caps.screenShots`).
 
 **Dropped widgets are released (`GirLifetime`).** Gir.Core 0.8.1 (and
 0.9.0-preview.1) keeps a widget's signal closures in its `ObjectHandle`.
@@ -353,7 +391,9 @@ mode is ephemeral and runs on Neo.Audio's virtual device, not PulseAudio.
 | `dock-menu`, `whisper-menu`, `open-settings`, `close-settings`, `window close\|show\|hide` | As on Windows |
 | `sendkey down\|up\|tap <code>…` | Into the window's own key handling (`WindowKeys.Inject`): GTK 4 cannot synthesise input and Wayland lets no client inject it. Global keys (the portal) are not reached this way; the line says `window=1` |
 | `focus`, `notify`, `notify-open`, `badge`/`sound`/`notify` lines | `ChatDesktop`: `posted=1` when GNotification took it, `shown=1` when the LauncherEntry signal went out |
-| `toast-click` | What gnome-shell does on a click of the last notification that went out: `org.freedesktop.Application.ActivateAction("open-conversation", <target>)` on the app's own D-Bus object (from a `gdbus` process), so the activation comes back through GApplication |
+| `toast-click` | A stand-in for a click on the last notification that went out: `org.freedesktop.Application.ActivateAction("open-conversation", <target>)` on the app's own D-Bus object, by its unique name (from a `gdbus` process), so the activation comes back through GApplication |
+| `toast-click real [x y]` | A real click on gnome-shell's banner (top centre of the primary monitor, or the point given): a pointer click through Mutter's `org.gnome.Mutter.RemoteDesktop` (a virtual pointer parked in the bottom-right corner, then moved relative to it; not the top-left, GNOME's hot corner, whose overview covers the banner; from one python3/Gio process, since the session lives with its D-Bus connection). gnome-shell then activates the notification itself, on the app id's bus name |
+| `volume-popover-where` | Where the open local volume popover points and where its row is, in the list's coordinates (`pointing=x,y,w,h row=x,y,w,h`) |
 | `desktop-shot <path>` | The whole screen through the VM's neo-shot extension (`org.mumbleneo.Shot`) |
 | `tray`, `tray-menu`, `tray-pick` | The StatusNotifierItem's state (`created=1` once registered; said on every change), the menu it serves (`shown=0`: nothing opens the AppIndicator menu from here), a menu item run |
 | `blobs` | As on Windows (`AvatarView.OnScreen`) |
@@ -373,7 +413,7 @@ gateway), the app in the VM's GNOME session, driven over TCP by
   `.gate/logs/linux-e2e/` (and `linux-lane3-<n>/` for the lanes' steps);
 - what a platform's test mode can do beyond the Mac's words is
   `PLATFORM_CAPS` in the driver (`drawnMenus`, `liveInfo`, `whisperShots`,
-  `volumeShot`, `desktopChat`, `keyPaths`), which replaced the steps'
+  `volumeShot`, `desktopChat`, `realToastClick`, `screenShots`, `keyPaths`), which replaced the steps'
   `prefix === 'windows'` branches; `linux/test/native-e2e.test.mjs` pins
   them on the host.
 
@@ -437,6 +477,19 @@ button) runs the app action `app.open-conversation` with the string target
 and passes activations to `ChatNotifications.Activate`. gnome-shell drops
 notifications from an app with no installed `<app id>.desktop`, so a dev run
 needs one (the packages ship it).
+
+**A click needs the app id on the bus.** gnome-shell activates a click with
+`org.freedesktop.Application.ActivateAction` on the app id's well-known name,
+`org.thenets.MumbleNeo`. The app used to run `NonUnique` always, so no process
+owned that name and clicks went nowhere; the test word that stood in for a
+click called the instance's unique name and hid it. Now the app is unique
+(`AppInstance`): it owns the name, and a second launch brings the running
+window forward (`NeoApp.Activate` presents it). Test and demo runs, which
+start several instances, stay `NonUnique`, except the test instance that
+posts real notifications (`NEO_TEST_NOTIFY=post`). The chat-desktop step
+(`caps.realToastClick`) clicks the banner for real, through the compositor:
+the direct message's banner opens the direct conversation, the mention's the
+channel chat.
 
 **App id.** The portal identifies a host (non-Flatpak) app through
 `org.freedesktop.host.portal.Registry.Register`, which `GlobalShortcutsPortal`
