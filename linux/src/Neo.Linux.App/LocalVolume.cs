@@ -110,8 +110,8 @@ public sealed class LocalVolumePopovers(AppModel model, LocalVolumeAnchor.PlaceK
         var want = model.LocalVolumePopover is { } a && a.Place == place ? a.Session : (uint?)null;
         if (want == _session && _open is not null)
         {
-            // Rows are rebuilt: point at the new one.
-            if (want is { } s0 && row(s0) is { } r0 && Ui.BoundsIn(r0, parent) is { } b0) _open.PointingTo = b0;
+            // Rows are rebuilt: point at the new one, once it is laid out.
+            if (want is { } s0) PointAt(_open, () => row(s0), popup: false);
             return;
         }
         if (want == _session && want is null) return;
@@ -137,15 +137,48 @@ public sealed class LocalVolumePopovers(AppModel model, LocalVolumeAnchor.PlaceK
             // Dismissed by the user (a click outside, Esc).
             SynchronizationContext.Current?.Post(_ => Close(clearModel: true), null);
         };
-        // After layout, so the row is allocated.
-        GLib.Functions.IdleAdd(GLib.Constants.PRIORITY_DEFAULT_IDLE, () =>
+        PointAt(p, () => row(s) ?? at, popup: true);
+    }
+
+    /// <summary>
+    /// Point the popover at the row (and show it, the first time) once the row
+    /// is laid out. The lists rebuild their rows on every refresh, and a row
+    /// just appended has no allocation yet: its bounds come back as (0, 0),
+    /// which put the popover at the list's top-left corner instead of beside
+    /// the row. So this waits, a frame at a time, for a row with a size.
+    /// </summary>
+    private void PointAt(Gtk.Popover p, Func<Gtk.Widget?> row, bool popup, int attempt = 0)
+    {
+        if (!ReferenceEquals(_open, p)) return;
+        if (Laid(row(), parent) is { } b)
         {
-            if (!ReferenceEquals(_open, p)) return false;
-            var anchor = row(s) ?? at;
-            if (Ui.BoundsIn(anchor, parent) is { } b) p.PointingTo = b;
-            p.Popup();
-            return false;
-        });
+            p.PointingTo = b;
+            if (popup) p.Popup();
+            return;
+        }
+        if (attempt >= 30)
+        {
+            // Never laid out (the row is scrolled away or collapsed): beside the list rather than not at all.
+            Log.Info($"volume popover ({place}): the row has no place after {attempt} frames");
+            if (popup) p.Popup();
+            return;
+        }
+        AppServices.After(16, () => PointAt(p, row, popup, attempt + 1));
+    }
+
+    /// <summary>The row's bounds in the list, or null while it has no allocation (just appended, not laid out yet).</summary>
+    private static Gdk.Rectangle? Laid(Gtk.Widget? w, Gtk.Widget target) =>
+        w is null || !w.GetMapped() || w.GetWidth() <= 0 || w.GetHeight() <= 0 ? null : Ui.BoundsIn(w, target);
+
+    /// <summary>
+    /// Test mode: where the open popover points and where its row is now, both
+    /// in the list's coordinates (null when none is open).
+    /// </summary>
+    public (Gdk.Rectangle Pointing, Gdk.Rectangle? Row)? Where(Func<uint, Gtk.Widget?> row)
+    {
+        if (_open is not { } p || _session is not { } s) return null;
+        p.GetPointingTo(out var r);
+        return (r, Laid(row(s), parent));
     }
 
     private void Close(bool clearModel)
