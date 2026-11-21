@@ -65,7 +65,7 @@ public class PulseBackendTests(ITestOutputHelper output)
             var changes = 0;
             using var watch = backend.Observe(() => Interlocked.Increment(ref changes));
 
-            var sink = new NullSink("watch");
+            using var sink = new NullSink("watch"); // disposed below too (a removal): Dispose is idempotent
             Pulse.Until(() => Volatile.Read(ref changes) >= 1, what: "a change for the new sink");
 
             using var start = new NullSink("start");
