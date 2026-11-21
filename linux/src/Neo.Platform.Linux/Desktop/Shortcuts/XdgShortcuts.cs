@@ -2,7 +2,7 @@
 // an id (the registration's slot, "ptt" or "target-<id>"), a description the
 // approval dialog shows, and a preferred trigger in the XDG shortcuts format
 // (modifiers CTRL, ALT, SHIFT, LOGO joined by "+" before an XKB keysym name:
-// "CTRL+SHIFT+space", "F13", "KP_5"). The portal may bind another trigger
+// "CTRL+SHIFT+space", "XF86Tools" for F13, "KP_5"). The portal may bind another trigger
 // (the user picks it in the dialog); the id is what Activated reports. Pure.
 
 using Neo.Core;
@@ -49,9 +49,16 @@ public static class XdgShortcuts
         ["AudioVolumeMute"] = "XF86AudioMute", ["AudioVolumeDown"] = "XF86AudioLowerVolume", ["AudioVolumeUp"] = "XF86AudioRaiseVolume",
         ["MediaTrackNext"] = "XF86AudioNext", ["MediaTrackPrevious"] = "XF86AudioPrev", ["MediaStop"] = "XF86AudioStop",
         ["MediaPlayPause"] = "XF86AudioPlay",
+        // F13..F23 do not type F13..F23 on Linux: xkeyboard-config's evdev
+        // keymap (symbols/inet, "evdev") gives these keys XF86 keysyms, so a
+        // trigger of "F13" names a keysym no key produces and GNOME cannot
+        // grab it (the bind comes back empty). F19 and F24 keep their names.
+        ["F13"] = "XF86Tools", ["F14"] = "XF86Launch5", ["F15"] = "XF86Launch6", ["F16"] = "XF86Launch7",
+        ["F17"] = "XF86Launch8", ["F18"] = "XF86Launch9", ["F20"] = "XF86AudioMicMute", ["F21"] = "XF86TouchpadToggle",
+        ["F22"] = "XF86TouchpadOn", ["F23"] = "XF86TouchpadOff",
     };
 
-    /// <summary>The XKB keysym name of a KeyboardEvent.code on a US layout ("KeyA" -> "a", "F13" -> "F13").</summary>
+    /// <summary>The XKB keysym name of a KeyboardEvent.code on a US evdev layout ("KeyA" -> "a", "F13" -> "XF86Tools").</summary>
     public static string? Keysym(string code)
     {
         if (Named.TryGetValue(code, out var n)) return n;
