@@ -162,7 +162,7 @@ export class Harness {
     if (beforeGoto) await beforeGoto(page)
     await gotoRetrying(page, query ? new URL(query, this.url).href : this.url)
     await page.waitForSelector('#display-name', { timeout: this.timeout })
-    const storageAtStart = await page.evaluate(() => ({ keys: Object.keys(localStorage), length: localStorage.length }))
+    const storageAtStart = await readAcrossReload(page, this.timeout, () => ({ keys: Object.keys(localStorage), length: localStorage.length }))
     const peer = makePeer({ name, voice, browser, context, page, errors, storageAtStart })
     this.peers.push(peer)
     return peer
@@ -443,6 +443,23 @@ export async function gotoRetrying(page, url, attempts = 5) {
     } catch (err) {
       if (i >= attempts || !/ERR_NETWORK_CHANGED|ERR_NETWORK_IO_SUSPENDED/.test(String(err))) throw err
       await sleep(1000)
+    }
+  }
+}
+
+/**
+ * page.evaluate(fn) on the join form, again on the next document when the page
+ * reloads itself while it runs (a stale build does, once: update-e2e case 4,
+ *). Any other error, or a page that keeps navigating, still throws.
+ */
+async function readAcrossReload(page, timeout, fn, attempts = 5) {
+  for (let i = 1; ; i++) {
+    try {
+      return await page.evaluate(fn)
+    } catch (err) {
+      if (i >= attempts || !/Execution context was destroyed|Cannot find context with specified id/.test(String(err))) throw err
+      await page.waitForLoadState('domcontentloaded', { timeout })
+      await page.waitForSelector('#display-name', { timeout })
     }
   }
 }

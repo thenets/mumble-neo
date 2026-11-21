@@ -102,6 +102,7 @@ const REAL = {
   'e2e-relay': 'web/integration/relay-e2e.mjs',
   'e2e-update': 'web/integration/update-e2e.mjs',
   'e2e-e2ee': 'web/integration/e2ee-e2e.mjs',
+  'e2e-harness': 'web/integration/harness-e2e.mjs',
   'e2e-transfers': 'web/integration/transfers-e2e.mjs',
   // Not in E2E_ALL either: its make target builds server/bin/netimpair first.
   'e2e-screenshare-net': 'web/integration/screenshare-net-e2e.mjs',
