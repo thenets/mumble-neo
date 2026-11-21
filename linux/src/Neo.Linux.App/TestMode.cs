@@ -46,6 +46,11 @@ public sealed partial class TestMode : TestModeCore
     /// <summary>The GlobalShortcuts portal session is up (neotest hotkeys hook=).</summary>
     protected override bool GlobalKeysInstalled => _host.Desktop.GlobalKeys is not null;
 
+    /// <summary>What the portal bound, "ptt:F13" (the trigger the desktop shows); null before the portal is up.</summary>
+    protected override string? GlobalKeysBound => _host.Desktop.GlobalKeys is not { } p
+        ? null
+        : p.Bound.Count == 0 ? "-" : string.Join(",", p.Bound.Select(b => $"{b.Id}:{b.TriggerDescription.Replace(' ', '_').Replace(',', '_')}"));
+
     protected override void RegisterPlatform()
     {
         // Popovers are laid over in every shot: on Windows the open flyouts are

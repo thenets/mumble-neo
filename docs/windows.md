@@ -212,8 +212,8 @@ It says the Mac's `neotest <word> k=v` lines (`started`, `window id=<HWND>`,
   input|output|off`. It says `neotest
   keys ptt= target= loopback= recording=` and `neotest tray state=` whenever
   they change, and `neotest hotkeys plan= hook= errors=` at start and when
-  the global plan changes (the shared step 7 takes its Windows-only key
-  checks when an app says `hotkeys`).
+  the global plan changes (the shared step 7 takes its key-path checks,
+  `keyPaths`, when an app says `hotkeys`; Linux takes them too).
 
 Over TCP (Neo.Shell's `TestModeIO.cs`) each client first gets every line said so far,
 then the live ones; stdin is not read; when the last client disconnects,
@@ -440,8 +440,8 @@ screenshot, a click on the toast); **3** whisper, shout, a held target,
 listening and local volume; **6** avatars and comments; **identity**
 (registering, link codes both ways, the admin token, the permission-filtered
 context menus, the info dialogs on live data); **7** push to talk, mute and
-deafen (`stepVoiceControls`, with Windows-only key checks: typing, the window
-key, a real F13 through the hook). A new step goes into `STEPS` in
+deafen (`stepVoiceControls`, with the key checks Windows and Linux take:
+typing, the window key, a real F13 through the hook or the portal). A new step goes into `STEPS` in
 `windows/test/e2e-voice.mjs` once the app answers its words
 (`WINDOWS_E2E_STEPS=quic,chat,close-alice,restart,relay` tries a list
 without editing).

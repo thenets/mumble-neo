@@ -16,7 +16,9 @@
 //                           (also said whenever one of them changes; the identity
 //                           lane's "keys" word replaces this one)
 //                           neotest hotkeys plan=<slots|-> hook=0|1 errors=<slot:why;…|->
-//                           (at start and whenever the plan or its errors change)
+//                           [bound=<slot:trigger,…|->] (at start and whenever the plan,
+//                           its errors or, where the desktop binds them (the Linux
+//                           portal), what it bound change)
 //   devices                 neotest device kind=input|output id= name= (each), then
 //                           neotest devices inputs=<n> outputs=<n> input=<id|default> output=<id|default>
 //   device input|output <id>|default   pick one (settings inputDeviceId / outputDeviceId)
@@ -97,12 +99,15 @@ public abstract partial class TestModeCore
         _io.Say(line);
     }
 
-    private void SayHotkeys()
+    /// <summary>Say neotest hotkeys if it changed (the plan, the hook, the errors, what the desktop bound).</summary>
+    protected void SayHotkeys()
     {
         var r = _app.Keys;
         var plan = r.GlobalPlan.Count == 0 ? "-" : string.Join(",", r.GlobalPlan.Select(p => p.Slot));
         var errors = r.Keys.RegistrationErrors.Count == 0 ? "-" : string.Join(";", r.Keys.RegistrationErrors.Select(kv => $"{kv.Key}:{kv.Value}"));
-        var line = NeoTest.Line("hotkeys", ("plan", plan), ("hook", GlobalKeysInstalled ? "1" : "0"), ("errors", errors));
+        var fields = new List<(string, string)> { ("plan", plan), ("hook", GlobalKeysInstalled ? "1" : "0"), ("errors", errors) };
+        if (GlobalKeysBound is { } bound) fields.Add(("bound", bound));
+        var line = NeoTest.Line("hotkeys", [.. fields]);
         if (line == _lastHotkeys) return;
         _lastHotkeys = line;
         _io.Say(line);

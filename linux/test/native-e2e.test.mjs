@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { LinuxVm, PLATFORM_CAPS, RemoteTcp } from '../../web/integration/native-e2e.mjs'
+import { LinuxVm, LinuxVmHost, PLATFORM_CAPS, RemoteTcp } from '../../web/integration/native-e2e.mjs'
 
 test('Windows keeps every extra check it had before the flags; the Mac none', () => {
   assert.deepEqual(PLATFORM_CAPS.windows, {
@@ -20,10 +20,17 @@ test('Windows keeps every extra check it had before the flags; the Mac none', ()
   assert.deepEqual(PLATFORM_CAPS.macos, {})
 })
 
-test('Linux takes the drawn menus, info, shots and desktop chat, not the global key paths yet', () => {
-  const c = PLATFORM_CAPS.linux
-  assert.equal(c.drawnMenus && c.liveInfo && c.whisperShots && c.volumeShot && c.desktopChat, true)
-  assert.equal(c.keyPaths, false)
+test('Linux takes every extra check: the drawn menus, info, shots, desktop chat, the global key paths, the dialog size, the voice desktop words', () => {
+  assert.deepEqual(PLATFORM_CAPS.linux, {
+    drawnMenus: true, liveInfo: true, whisperShots: true, volumeShot: true, desktopChat: true, keyPaths: true, dialogSize: true, voiceDesktop: true, globalKey: 'F14',
+  })
+})
+
+test('the suite pre-approves the F14 key (XF86Launch5) as the app\'s global push-to-talk key in dconf', () => {
+  const s = LinuxVmHost.preApproveShortcuts('org.example.App')
+  assert.match(s, /global-shortcuts\/applications/)
+  assert.match(s, /"\['org.example.App'\]"/)
+  assert.match(s, /global-shortcuts\/org.example.App\/shortcuts "\[\('ptt', \{'shortcuts': <\['XF86Launch5'\]>/)
 })
 
 test('each transport builds its own VM paths', () => {

@@ -163,6 +163,14 @@ public abstract partial class TestModeCore : IDisposable
     /// <summary>Whether the OS global key hook (or portal) is up: the "hook" of neotest hotkeys.</summary>
     protected virtual bool GlobalKeysInstalled => false;
 
+    /// <summary>
+    /// What the desktop actually bound ("ptt:F13,target-2:Ctrl+F5"; "-" none),
+    /// where binding is the desktop's (the Linux GlobalShortcuts portal): the
+    /// "bound" of neotest hotkeys. Null leaves the field out (a hook binds
+    /// nothing: Windows, the Mac). Call SayHotkeys when it changes.
+    /// </summary>
+    protected virtual string? GlobalKeysBound => null;
+
     /// <summary>Add a command word.</summary>
     public void Command(string word, Action<string> run) => _commands[word] = (arg, _) => run(arg);
 

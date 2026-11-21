@@ -100,7 +100,11 @@ public class XdgShortcutsTests
 {
     [Theory]
     [InlineData("Space", KeyModifiers.Control | KeyModifiers.Shift, "CTRL+SHIFT+space")]
-    [InlineData("F13", KeyModifiers.None, "F13")]
+    [InlineData("F13", KeyModifiers.None, "XF86Tools")]
+    [InlineData("F18", KeyModifiers.None, "XF86Launch9")]
+    [InlineData("F20", KeyModifiers.None, "XF86AudioMicMute")]
+    [InlineData("F19", KeyModifiers.None, "F19")]
+    [InlineData("F12", KeyModifiers.None, "F12")]
     [InlineData("KeyT", KeyModifiers.Alt | KeyModifiers.Win, "ALT+LOGO+t")]
     [InlineData("Digit4", KeyModifiers.None, "4")]
     [InlineData("Numpad5", KeyModifiers.None, "KP_5")]

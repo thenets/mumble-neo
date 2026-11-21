@@ -28,6 +28,33 @@ public sealed partial class TestMode
         Command("menu", OpenMenu);
         Command("press", Press);
         Command("menushot", path => Shot(path, "menushot", withPopovers: true, sayLayers: true));
+        Command("dialog-size", _ => DialogSize());
+    }
+
+    /// <summary>
+    /// neotest dialog-size width= height= window_width= window_height= content_height=:
+    /// the open AdwDialog as allocated, against the window, and its body's natural
+    /// height (what it would take to show it all; "-" when no dialog is up).
+    /// </summary>
+    private void DialogSize()
+    {
+        if (Main is not { } main || main.Window.VisibleDialog is not { } d)
+        {
+            Say("dialog-size", ("width", "-"), ("height", "-"), ("window_width", "-"), ("window_height", "-"), ("content_height", "-"));
+            return;
+        }
+        var w = main.Window;
+        var content = main.Dialogs.OpenBody?.Root;
+        var natural = 0;
+        if (content is not null)
+        {
+            content.Measure(Gtk.Orientation.Vertical, Math.Max(1, content.GetWidth()), out _, out natural, out _, out _);
+        }
+        // The dialog's child (the frame's toolbar view) is the sheet as drawn; the AdwDialog itself may span the window.
+        var sheet = (Gtk.Widget?)d.Child ?? d;
+        Say("dialog-size", ("width", sheet.GetWidth().ToString()), ("height", sheet.GetHeight().ToString()),
+            ("window_width", w.GetWidth().ToString()), ("window_height", w.GetHeight().ToString()),
+            ("content_height", content is null ? "-" : natural.ToString()));
     }
 
     /// <summary>Press a button by its text, as a click would: the open dialog's first (Settings, a route dialog), then the window's.</summary>
@@ -103,16 +130,25 @@ public sealed partial class TestMode
         {
             if (Main?.Workspace?.Sidebar.OpenMenu(kind == "user", id) is not { } m) return null;
             _openMenu = m;
+            var opened = Environment.TickCount64;
+            var activeAtOpen = Main?.Window.IsActive == true;
             m.OnClosed += (_, _) =>
             {
-                if (ReferenceEquals(_openMenu, m)) _openMenu = null;
+                if (ReferenceEquals(_openMenu, m))
+                {
+                    _openMenu = null;
+                    // Not closed by "menu" itself: say how (diagnostics for a menu dismissed as it opens).
+                    Say("menu-closed", ("kind", kind), ("target", name), ("after_ms", (Environment.TickCount64 - opened).ToString()),
+                        ("active_at_open", activeAtOpen ? "1" : "0"), ("active", Main?.Window.IsActive == true ? "1" : "0"));
+                }
             };
             return m;
         }
         void Report(Gtk.Popover m)
         {
             var open = ReferenceEquals(_openMenu, m) && m.GetMapped();
-            Say("menu", ("kind", kind), ("target", name), ("open", open ? "1" : "0"), ("items", open ? MenuSummary(m) : "-"));
+            Say("menu", ("kind", kind), ("target", name), ("open", open ? "1" : "0"), ("items", open ? MenuSummary(m) : "-"),
+                ("active", Main?.Window.IsActive == true ? "1" : "0"));
         }
         AppServices.After(700, () =>
         {
@@ -123,14 +159,21 @@ public sealed partial class TestMode
             }
             AppServices.After(300, () =>
             {
-                if (ReferenceEquals(_openMenu, menu))
+                // NEO_TEST_MENU_RETRY=0 reports a dismissed menu as it is.
+                if (ReferenceEquals(_openMenu, menu) || LaunchOptions.Value("NEO_TEST_MENU_RETRY") == "0")
                 {
                     Report(menu);
                     return;
                 }
-                // Dismissed as it opened (the window's focus moving while the
-                // tree rebuilt its rows under it): open it again, once, as a
-                // second right click would (a closed menu is released).
+                // Dismissed as it opened: seen once (the admin's user menu, a
+                // full gate in Nov 2026), not reproduced since. Ruled out in the
+                // VM: the tree rebuilding under it, the permission
+                // answers, the window losing, gaining or lacking focus, a
+                // minimise, another instance's or app's window, a notification,
+                // CPU load (the menu maps at once, in under 12 ms); three identity
+                // runs without this retry kept every menu. It says menu-closed
+                // (with the window's focus) when it happens. Open it again, once,
+                // as a second right click would (a closed menu is released).
                 if (Open() is not { } again)
                 {
                     Report(menu);

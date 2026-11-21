@@ -36,6 +36,14 @@ public sealed class UserInfoBody : LiveDialogBody
 
     public override int Width => 560;
 
+    /// <summary>
+    /// A fixed height: the body is only "Loading…" when the dialog is
+    /// presented, and an AdwDialog that does not follow its content keeps the
+    /// height it had then (the charts and tables arrived into a 225 px
+    /// sheet). As tall as the window allows, the rest scrolls.
+    /// </summary>
+    public override int Height => 720;
+
     public override void Dispose()
     {
         _poll.Cancel();
