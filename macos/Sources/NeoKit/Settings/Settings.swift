@@ -1,4 +1,4 @@
-// Persisted user preferences, schema version 12: the shape, the defaults and
+// Persisted user preferences, schema version 13: the shape, the defaults and
 // the coercion that turns any parsed payload (hand-edited, half-written, or
 // from an older version) into a complete Settings. A port of
 // web/src/settings/schema.ts. Pure: no storage access (SettingsStore does
@@ -55,7 +55,7 @@ public struct VoiceTargetBinding: Equatable, Sendable, Identifiable {
 }
 
 public struct Settings: Equatable, Sendable {
-    public static let schemaVersion = 12
+    public static let schemaVersion = 13
 
     // Profile
     public var displayName = ""
@@ -103,6 +103,16 @@ public struct Settings: Equatable, Sendable {
     public var shareAudio = false
     public var shareMode: ShareModeSetting = .fast
 
+    // Camera (docs/protocol.md section 12; v13)
+    /// The camera to open ("" = the system's default).
+    public var cameraDeviceId = ""
+    /// "Camera quality": the most you send (the adaptation runs below it); a live camera follows it.
+    public var cameraQuality: CameraQuality = .auto
+    /// "Incoming video quality": the most you receive of each camera (Auto: from the tile's size).
+    public var cameraViewQuality: CameraQuality = .auto
+    /// Show the cameras in your channel by themselves; off, a click on a camera badge shows one.
+    public var cameraAutoShow = true
+
     // Text & chat
     public var sendKey: SendKey = .enter
     public var notifySound = true
@@ -140,7 +150,8 @@ public struct Settings: Equatable, Sendable {
         "inputDeviceId", "autoGain", "outputDeviceId", "outputVolume", "outputAuto", "outputDenoise", "outputLevel",
         "jitterMinMs", "jitterMaxMs", "voiceTargets", "pluginOrigins", "positionalAudio", "accessTokens",
         "shareAudio", "shareMode", "sendKey", "notifySound", "presenceSound", "highlightMentions", "groupMessages",
-        "theme", "textScale", "reduceMotion", "alwaysShowMembers",
+        "theme", "textScale", "reduceMotion", "alwaysShowMembers", "cameraDeviceId", "cameraQuality", "cameraViewQuality",
+        "cameraAutoShow",
     ]
 
     // MARK: - access tokens
@@ -293,7 +304,7 @@ public enum SettingsCoercion {
         return out
     }
 
-    /// Coerce an arbitrary parsed payload into a complete v12 Settings.
+    /// Coerce an arbitrary parsed payload into a complete v13 Settings.
     public static func coerce(_ raw: JSONValue?) -> Settings {
         guard let o = raw?.object else { return Settings() }
         let d = Settings.defaults
@@ -329,6 +340,11 @@ public enum SettingsCoercion {
         s.shareAudio = bool(o["shareAudio"], d.shareAudio)
         s.shareMode = oneOf(o["shareMode"], d.shareMode)
 
+        s.cameraDeviceId = str(o["cameraDeviceId"], 256)
+        s.cameraQuality = oneOf(o["cameraQuality"], d.cameraQuality)
+        s.cameraViewQuality = oneOf(o["cameraViewQuality"], d.cameraViewQuality)
+        s.cameraAutoShow = bool(o["cameraAutoShow"], d.cameraAutoShow)
+
         s.sendKey = oneOf(o["sendKey"], d.sendKey)
         s.notifySound = bool(o["notifySound"], d.notifySound)
         s.presenceSound = bool(o["presenceSound"], d.presenceSound)
@@ -349,7 +365,8 @@ public enum SettingsCoercion {
     static let v2DefaultHoldMs: Double = 200
     static let v2DefaultReleaseMs: Double = 500
 
-    /// Bring a stored payload of any known version to v12. Unknown versions
+    /// Bring a stored payload of any known version to v13 (v12 -> v13 only
+    /// adds the camera settings, so 3...13 coerce as they are). Unknown versions
     /// are discarded wholesale (defaults). See web schema.ts migrate for the
     /// history of each step.
     public static func migrate(version: JSONValue?, settings: JSONValue?) -> Settings {
@@ -421,6 +438,10 @@ extension Settings {
         o["accessTokens"] = .object(accessTokens.mapValues { .array($0.map { .string($0) }) })
         o["shareAudio"] = .bool(shareAudio)
         o["shareMode"] = .string(shareMode.rawValue)
+        o["cameraDeviceId"] = .string(cameraDeviceId)
+        o["cameraQuality"] = .string(cameraQuality.rawValue)
+        o["cameraViewQuality"] = .string(cameraViewQuality.rawValue)
+        o["cameraAutoShow"] = .bool(cameraAutoShow)
         o["sendKey"] = .string(sendKey.rawValue)
         o["notifySound"] = .bool(notifySound)
         o["presenceSound"] = .bool(presenceSound)

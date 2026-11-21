@@ -125,7 +125,8 @@ const ANDROID = { 'android-test': 'android/' }
 // in server/cmd/libneo and server/internal/libneo) plus `make
 // proto-swift-check`; macos-e2e is the VM suite. Both skip themselves off a
 // Mac with Xcode (macos/scripts/toolchain.sh), and macos-e2e outside the VM.
-// macos/ and every Go package libneo is built from select them.
+// macos/, every Go package libneo is built from, and the VP9 shim in
+// dotnet/scripts/ (NEO_VPX) select them.
 const MACOS = ['macos-unit', 'macos-e2e']
 const LIBNEO_CMD = /^server\/cmd\/libneo\//
 // The .NET native clients: gate suites too. dotnet-unit is `make dotnet-test`
@@ -145,6 +146,9 @@ const LINUX = ['linux-unit', 'linux-e2e']
 const WINDOWS_ALL = [...DOTNET, ...WINDOWS]
 const DOTNET_ALL = [...DOTNET, ...WINDOWS, ...LINUX]
 const COPUS = /^macos\/Sources\/COpus\//
+// The VP9 shim and libvpx pin in dotnet/scripts/, which macos/scripts/vpx.sh
+// also builds into the macOS app (NeoVpx.xcframework).
+const NEO_VPX = /^dotnet\/scripts\/(neo_vpx(_test)?\.[ch]|vpx-source\.sh)$/
 // The VM suites' scripts: their import graphs (web/integration/native-e2e.mjs,
 // harness.mjs, tap.mjs, e2ee-checks.mjs) select them like a browser suite's.
 const NATIVE_E2E = { 'macos-e2e': 'macos/test/e2e-voice.mjs', 'windows-e2e': 'windows/test/e2e-voice.mjs', 'linux-e2e': 'linux/test/e2e-voice.mjs' }
@@ -494,6 +498,7 @@ function select(files) {
       if (inert) note([], inert.why)
       else note(LINUX, 'native Linux app (its own dotnet build over dotnet/, tested in the Linux VM)')
     } else if (f.startsWith('dotnet/') || f === 'global.json') {
+      if (NEO_VPX.test(f)) note(MACOS, "VP9 shim / libvpx pin: macos/scripts/vpx.sh builds the macOS app's NeoVpx from it")
       const inert = INERT.find((r) => r.re.test(f))
       if (inert) note([], inert.why)
       else note(DOTNET_ALL, 'shared .NET code of the native clients (dotnet-unit, and the apps built from it)')

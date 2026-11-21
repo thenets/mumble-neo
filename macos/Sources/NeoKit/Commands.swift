@@ -80,6 +80,7 @@ public struct ServerConfigChanges: Equatable, Sendable {
     public var maxBandwidth: UInt32?
     public var allowRecording: Bool?
     public var screenShareEnabled: Bool?
+    public var cameraEnabled: Bool?
     public var textMessageLength: UInt32?
     public var maxAttachmentBytes: UInt32?
     public var maxAvatarBytes: UInt32?
@@ -98,6 +99,7 @@ public enum ServerConfigField: String, Equatable, Sendable, CaseIterable {
     case maxBandwidth = "max_bandwidth"
     case allowRecording = "allow_recording"
     case screenShareEnabled = "screen_share_enabled"
+    case cameraEnabled = "camera_enabled"
     case textMessageLength = "text_message_length"
     case maxAttachmentBytes = "max_attachment_bytes"
     case maxAvatarBytes = "max_avatar_bytes"
@@ -427,6 +429,7 @@ public enum CommandMapping {
             if let x = c.maxBandwidth { v.maxBandwidth = x }
             if let x = c.allowRecording { v.allowRecording = x }
             if let x = c.screenShareEnabled { v.screenShareEnabled = x }
+            if let x = c.cameraEnabled { v.cameraEnabled = x }
             if let x = c.textMessageLength { v.textMessageLength = x }
             if let x = c.maxAttachmentBytes { v.maxAttachmentBytes = x }
             if let x = c.maxAvatarBytes { v.maxAvatarBytes = x }

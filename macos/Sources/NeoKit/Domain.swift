@@ -112,6 +112,32 @@ public struct ScreenShareInfo: Equatable, Hashable, Sendable {
     }
 }
 
+/// A live camera (neo.proto CameraInfo): a second video next to a screen
+/// share, the same pipeline without audio (docs/protocol.md section 12).
+public struct CameraInfo: Equatable, Hashable, Sendable {
+    public var shareId: UInt32
+    /// vp09.00.<level>.08.
+    public var codec: String
+    /// Coded size of layer 0.
+    public var width: UInt32
+    public var height: UInt32
+    /// Declared frame rate of the full stream (all temporal layers).
+    public var framerate: UInt32
+    /// The sender's layers, then the server's transcoded one, if any. Never empty.
+    public var layers: [ScreenShareLayer]
+    /// Temporal layers of the sender's layers (1...3).
+    public var temporalLayers: UInt32
+    public init(shareId: UInt32, codec: String, width: UInt32, height: UInt32, framerate: UInt32, layers: [ScreenShareLayer], temporalLayers: UInt32) {
+        self.shareId = shareId
+        self.codec = codec
+        self.width = width
+        self.height = height
+        self.framerate = framerate
+        self.layers = layers
+        self.temporalLayers = temporalLayers
+    }
+}
+
 public struct User: Equatable, Hashable, Sendable, Identifiable {
     public var session: SessionID
     /// Registered user id; nil when unregistered.
@@ -143,6 +169,8 @@ public struct User: Equatable, Hashable, Sendable, Identifiable {
     /// Per-channel listener volume (only known for yourself).
     public var listeningVolume: [ChannelID: Float]?
     public var pluginIdentity: String?
+    /// The user's live camera; nil when off (docs/protocol.md section 12).
+    public var camera: CameraInfo?
 
     public var id: SessionID { session }
 
@@ -152,7 +180,7 @@ public struct User: Equatable, Hashable, Sendable, Identifiable {
         prioritySpeaker: Bool = false, recording: Bool = false, screenShare: ScreenShareInfo? = nil,
         comment: String? = nil, commentHash: Data? = nil, avatarHash: Data? = nil, fingerprint: String? = nil,
         bridged: Bool = false, listening: [ChannelID] = [], listeningVolume: [ChannelID: Float]? = nil,
-        pluginIdentity: String? = nil
+        pluginIdentity: String? = nil, camera: CameraInfo? = nil
     ) {
         self.session = session
         self.userId = userId
@@ -174,6 +202,7 @@ public struct User: Equatable, Hashable, Sendable, Identifiable {
         self.listening = listening
         self.listeningVolume = listeningVolume
         self.pluginIdentity = pluginIdentity
+        self.camera = camera
     }
 }
 
@@ -225,7 +254,7 @@ public struct ChannelDelta: Equatable, Sendable {
 }
 
 /// A state delta for a user: session plus only the fields that changed.
-/// `screenShare` is doubly optional: .none = unchanged, .some(nil) = ended.
+/// `screenShare` and `camera` are doubly optional: .none = unchanged, .some(nil) = ended.
 public struct UserDelta: Equatable, Sendable {
     public var session: SessionID
     public var userId: UserID?
@@ -249,6 +278,7 @@ public struct UserDelta: Equatable, Sendable {
     public var listeningRemove: [ChannelID]?
     public var listeningVolume: [ChannelID: Float]?
     public var pluginIdentity: String?
+    public var camera: CameraInfo??
 
     public init(
         session: SessionID, userId: UserID? = nil, name: String? = nil, channel: ChannelID? = nil, mute: Bool? = nil,
@@ -256,7 +286,8 @@ public struct UserDelta: Equatable, Sendable {
         prioritySpeaker: Bool? = nil, recording: Bool? = nil, screenShare: ScreenShareInfo?? = .none,
         comment: String? = nil, commentHash: Data? = nil, avatarHash: Data? = nil, fingerprint: String? = nil,
         bridged: Bool? = nil, listening: [ChannelID]? = nil, listeningAdd: [ChannelID]? = nil,
-        listeningRemove: [ChannelID]? = nil, listeningVolume: [ChannelID: Float]? = nil, pluginIdentity: String? = nil
+        listeningRemove: [ChannelID]? = nil, listeningVolume: [ChannelID: Float]? = nil, pluginIdentity: String? = nil,
+        camera: CameraInfo?? = .none
     ) {
         self.session = session
         self.userId = userId
@@ -280,6 +311,7 @@ public struct UserDelta: Equatable, Sendable {
         self.listeningRemove = listeningRemove
         self.listeningVolume = listeningVolume
         self.pluginIdentity = pluginIdentity
+        self.camera = camera
     }
 
     /// The whole user as a delta (a join carries every field).
@@ -289,7 +321,8 @@ public struct UserDelta: Equatable, Sendable {
             suppress: u.suppress, selfMute: u.selfMute, selfDeaf: u.selfDeaf, prioritySpeaker: u.prioritySpeaker,
             recording: u.recording, screenShare: .some(u.screenShare), comment: u.comment, commentHash: u.commentHash,
             avatarHash: u.avatarHash, fingerprint: u.fingerprint, bridged: u.bridged ? true : nil,
-            listening: u.listening, listeningVolume: u.listeningVolume, pluginIdentity: u.pluginIdentity)
+            listening: u.listening, listeningVolume: u.listeningVolume, pluginIdentity: u.pluginIdentity,
+            camera: .some(u.camera))
     }
 }
 
@@ -303,6 +336,22 @@ public struct ScreenShareConfig: Equatable, Hashable, Sendable {
     public var maxFrameBytes: UInt32 = 0
     public var maxAudioBitrate: UInt32 = 0
     public var maxSharesPerChannel: UInt32 = 0
+    public var transcode = false
+    public init() {}
+}
+
+/// Server camera limits (neo.proto CameraConfig); absent = cameras off.
+public struct CameraConfig: Equatable, Hashable, Sendable {
+    public var enabled = false
+    /// A camera's long side fits maxWidth and its short side maxHeight (either orientation).
+    public var maxWidth: UInt32 = 0
+    public var maxHeight: UInt32 = 0
+    public var maxFps: UInt32 = 0
+    /// Video bits per second per camera (all its layers).
+    public var maxBitrate: UInt32 = 0
+    public var maxFrameBytes: UInt32 = 0
+    public var maxCamerasPerChannel: UInt32 = 0
+    /// The server adds a transcoded low layer to cameras.
     public var transcode = false
     public init() {}
 }
@@ -329,6 +378,7 @@ public struct ServerConfig: Equatable, Hashable, Sendable {
     public var maxListenersPerUser: UInt32 = 0
     public var registeredOnly = false
     public var screenShare = ScreenShareConfig()
+    public var camera = CameraConfig()
     public init() {}
 }
 
@@ -421,6 +471,7 @@ public enum Perm {
     public static let makeTempChannel: UInt32 = 0x400
     public static let listen: UInt32 = 0x800
     public static let screenShare: UInt32 = 0x1000
+    public static let camera: UInt32 = 0x2000
     public static let kick: UInt32 = 0x10000
     public static let ban: UInt32 = 0x20000
     public static let register: UInt32 = 0x40000
@@ -433,12 +484,12 @@ public enum Perm {
 
     /// Everyone's permissions before any ACL applies.
     public static let defaults: UInt32 =
-        traverse | enter | speak | whisper | textMessage | makeTempChannel | listen | screenShare
+        traverse | enter | speak | whisper | textMessage | makeTempChannel | listen | screenShare | camera
 
     /// Every grantable bit (Cached excluded).
     public static let all: UInt32 =
         write | traverse | enter | speak | muteDeafen | move | makeChannel | linkChannel | whisper | textMessage
-        | makeTempChannel | listen | screenShare | rootOnly
+        | makeTempChannel | listen | screenShare | camera | rootOnly
 
     public static func has(_ mask: UInt32, _ perm: UInt32) -> Bool { mask & perm == perm }
 }

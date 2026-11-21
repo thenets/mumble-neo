@@ -35,5 +35,7 @@
 	<false/>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Mumble Neo sends your voice to the people in your channel.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Mumble Neo shows your camera to the people in your channel when you turn it on.</string>
 </dict>
 </plist>

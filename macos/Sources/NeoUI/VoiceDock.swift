@@ -82,6 +82,8 @@ public struct VoiceDock: View {
             .fixedSize()
             .help(deaf ? "Undeafen (D)" : "Deafen (D)")
 
+            CameraButton()
+
             pttBadge
 
             Toggle(isOn: Binding(
@@ -96,12 +98,19 @@ public struct VoiceDock: View {
             .toggleStyle(.button)
             .help("Auto-enhance input: gain and noise handled for you")
 
+            // The meter and the transport give way first, so the dock never
+            // makes the chat column wider than its slot (the camera button
+            // took the room the meter had at the default window size).
             LevelMeter(level: model.level, muted: muted || deaf, mic: model.mic)
-                .frame(minWidth: 80, maxWidth: 180)
+                .frame(minWidth: 36, maxWidth: 180)
+                .layoutPriority(-1)
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 4)
 
-            TransportBadge(stats: model.stats, status: model.state.status)
+            ViewThatFits(in: .horizontal) {
+                TransportBadge(stats: model.stats, status: model.state.status)
+                TransportBadge(stats: model.stats, status: model.state.status, compact: true)
+            }
 
             Button(role: .destructive) {
                 model.disconnect()
@@ -208,6 +217,8 @@ struct LevelMeter: View {
 struct TransportBadge: View {
     let stats: EngineStats?
     let status: ConnectionStatus
+    /// Only the transport's name (a narrow dock).
+    var compact = false
 
     var body: some View {
         if let s = stats {
@@ -215,8 +226,9 @@ struct TransportBadge: View {
             HStack(spacing: 5) {
                 Circle().fill(rtt > 150 ? Neo.warn : Neo.speaking).frame(width: 7, height: 7)
                 Text(s.transport == .quic ? "QUIC" : "Relay").font(.caption.weight(.semibold))
-                if let r = s.rttMs { Text("\(Int(r.rounded())) ms").font(.caption).monospacedDigit().foregroundStyle(.secondary) }
+                if !compact, let r = s.rttMs { Text("\(Int(r.rounded())) ms").font(.caption).monospacedDigit().foregroundStyle(.secondary) }
             }
+            .fixedSize()
             .help(s.transport == .relay ? "On the WebSocket relay" + (s.fallbackReason.map { ": \($0)" } ?? "") : "QUIC (UDP)")
             .accessibilityElement(children: .combine)
         }

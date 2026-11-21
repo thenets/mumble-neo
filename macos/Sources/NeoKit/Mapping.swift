@@ -110,7 +110,30 @@ public enum Mapping {
             o.screenShare.maxSharesPerChannel = s.maxSharesPerChannel
             o.screenShare.transcode = s.transcode
         }
+        if c.hasCamera {
+            let cam = c.camera
+            o.camera.enabled = cam.enabled
+            o.camera.maxWidth = cam.maxWidth
+            o.camera.maxHeight = cam.maxHeight
+            o.camera.maxFps = cam.maxFps
+            o.camera.maxBitrate = cam.maxBitrate
+            o.camera.maxFrameBytes = cam.maxFrameBytes
+            o.camera.maxCamerasPerChannel = cam.maxCamerasPerChannel
+            o.camera.transcode = cam.transcode
+        }
         return o
+    }
+
+    /// UserState.camera: share_id 0 means the camera ended.
+    public static func cameraInfo(_ c: Neo_V1_CameraInfo) -> CameraInfo? {
+        if c.shareID == 0 { return nil }
+        let layers =
+            c.layers.isEmpty
+            ? [ScreenShareLayer(width: c.width, height: c.height, bitrate: 0)]
+            : c.layers.map { ScreenShareLayer(width: $0.width, height: $0.height, bitrate: $0.bitrate, transcoded: $0.transcoded) }
+        return CameraInfo(
+            shareId: c.shareID, codec: c.codec, width: c.width, height: c.height, framerate: c.framerate, layers: layers,
+            temporalLayers: max(1, min(3, c.temporalLayers)))
     }
 
     /// UserState.screen_share: share_id 0 means the share ended.
@@ -185,6 +208,7 @@ public enum Mapping {
         if !u.listeningRemove.isEmpty { d.listeningRemove = u.listeningRemove }
         if !u.listeningVolume.isEmpty { d.listeningVolume = u.listeningVolume }
         if u.hasPluginIdentity { d.pluginIdentity = u.pluginIdentity }
+        if u.hasCamera { d.camera = .some(cameraInfo(u.camera)) }
         return d
     }
 
@@ -205,7 +229,8 @@ public enum Mapping {
             bridged: u.bridged,
             listening: u.listening,
             listeningVolume: u.listeningVolume.isEmpty ? nil : u.listeningVolume,
-            pluginIdentity: u.hasPluginIdentity && !u.pluginIdentity.isEmpty ? u.pluginIdentity : nil)
+            pluginIdentity: u.hasPluginIdentity && !u.pluginIdentity.isEmpty ? u.pluginIdentity : nil,
+            camera: u.hasCamera ? cameraInfo(u.camera) : nil)
     }
 
     public static func textMessage(_ t: Neo_V1_TextMessage) -> TextMessage {

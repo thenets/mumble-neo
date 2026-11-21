@@ -21,6 +21,8 @@ final class AppContext {
     /// lane 3.2: the keyboard's control of the transmit path (push to talk,
     /// voice-target keys, M / D, the loopback test).
     let keys: TransmitKeys
+    /// Camera pictures for the grid (the engine's camera sink).
+    let cameraFrames = CameraFrameStore()
 
     /// The versions the Settings Connection pane and About show.
     static var versions: [(String, String)] {
@@ -52,6 +54,7 @@ final class AppContext {
             fakeBlobs = FakeBlobs.install(on: fake, source: source)
         }
         keys = Self.makeTransmitKeys(model)  // lane 3.2
+        made.engine.setCameraSink(cameraFrames.sink)
         if scenario != nil && scenario != .join {
             // A fake run starts from a known form: the scenario's server and name.
             model.settings.settings.defaultAddress = FakeScenario.address
@@ -90,6 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var statusItem: StatusItemController?
     private var keys: KeyMonitor?
     private var testMode: TestMode?
+    private var cameraTestMode: TestModeCamera?
     private var blobTestMode: BlobTestMode? // lane 3.5
     /// Global push-to-talk and voice-target keys (Carbon, Hotkeys.swift).
     var hotkeys: GlobalHotkeys = NoHotkeys()
@@ -121,6 +125,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         // lane 3.5: avatars and comments in test mode
         if context.launch.test != nil { blobTestMode = BlobTestMode(model: model, blobs: context.blobs) }
+        if context.launch.test != nil { cameraTestMode = TestModeCamera(model: model, frames: context.cameraFrames) }
         if context.launch.openSettings {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.openSettings() }
         }
@@ -141,6 +146,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let root = RootView(devices: context.devices).environment(context.model)
             .environment(context.blobs) // lane 3.5
             .environment(context.keys)  // lane 3.2
+            .environment(context.cameraFrames)
         let host = NSHostingController(rootView: root)
         host.sizingOptions = [.minSize]
         let w = NSWindow(contentViewController: host)

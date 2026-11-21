@@ -16,6 +16,8 @@ public enum FakeScenario: String, CaseIterable, Sendable {
     case nameTaken = "name-taken"
     /// The certificate is not trusted until it is pinned (TOFU sheet).
     case tofu
+    /// Joined as "alex" in a Lobby full of cameras, nothing else moving (the camera grid).
+    case cameras
 
     /// The name the auto-joining scenarios use.
     public static let name = "alex"
@@ -26,6 +28,9 @@ public enum FakeScenario: String, CaseIterable, Sendable {
         var o = FakeEngineOptions()
         switch self {
         case .quiet, .classic: o.script = false
+        case .cameras:
+            o.script = false
+            o.extraCameras = 7
         case .nameTaken:
             o.failWith = ClientError(code: .nameTaken, message: "That name is already in use.", retriable: false, field: .name)
         case .tofu: o.requirePin = FakeEngine.certFingerprint
@@ -37,7 +42,7 @@ public enum FakeScenario: String, CaseIterable, Sendable {
     /// Whether the app joins by itself at launch.
     public var autoJoins: Bool {
         switch self {
-        case .default, .quiet, .reconnecting, .classic: true
+        case .default, .quiet, .reconnecting, .classic, .cameras: true
         case .join, .nameTaken, .tofu: false
         }
     }

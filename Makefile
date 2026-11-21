@@ -278,7 +278,8 @@ desktop-tauri-test: desktop-tauri ## Tauri desktop app: cargo test, then its smo
 #
 # SwiftUI on top of the Go protocol core: server/cmd/libneo built as a static
 # library into macos/Frameworks/LibNeo.xcframework (macos/scripts/libneo.sh),
-# then the SwiftPM package in macos/, then "macos/build/Mumble Neo.app"
+# and the VP9 codec (libvpx + dotnet/scripts/neo_vpx.c) into
+# macos/Frameworks/NeoVpx.xcframework (macos/scripts/vpx.sh), then the SwiftPM package in macos/, then "macos/build/Mumble Neo.app"
 # (macos/scripts/bundle.sh, ad-hoc signed with the hardened runtime unless
 # MACOS_SIGN_IDENTITY names a certificate). Needs a Mac with Xcode and Go
 # (macos/scripts/toolchain.sh says what is missing). Host tests raise no
@@ -287,9 +288,12 @@ desktop-tauri-test: desktop-tauri ## Tauri desktop app: cargo test, then its smo
 # MACOS_GATE=1.
 MACOS_APP := macos/build/Mumble Neo.app
 
-.PHONY: macos-libneo macos macos-run macos-dist macos-test macos-e2e
-macos-libneo: ## Native macOS app: build macos/Frameworks/LibNeo.xcframework from server/cmd/libneo (arm64; UNIVERSAL=1 adds x86_64)
+.PHONY: macos-libneo macos-vpx macos macos-run macos-dist macos-test macos-e2e
+macos-libneo: macos-vpx ## Native macOS app: build macos/Frameworks/LibNeo.xcframework from server/cmd/libneo, and NeoVpx.xcframework (arm64; UNIVERSAL=1 adds x86_64)
 	macos/scripts/libneo.sh
+
+macos-vpx: ## Native macOS app: build macos/Frameworks/NeoVpx.xcframework, the VP9 codec (libvpx + neo_vpx.c; arm64; UNIVERSAL=1 adds x86_64)
+	macos/scripts/vpx.sh
 
 macos: macos-libneo ## Native macOS app: debug build, assembled and signed as macos/build/Mumble Neo.app
 	macos/scripts/cache-guard.sh
@@ -301,6 +305,7 @@ macos-run: macos ## Native macOS app: build, then run it in the foreground (its 
 
 macos-dist: ## Native macOS app: universal (arm64 + x86_64) release build and a .dmg in macos/dist/
 	UNIVERSAL=1 macos/scripts/libneo.sh
+	UNIVERSAL=1 macos/scripts/vpx.sh
 	macos/scripts/cache-guard.sh
 	cd macos && swift build -c release --arch arm64 --arch x86_64
 	CONFIG=release UNIVERSAL=1 macos/scripts/bundle.sh

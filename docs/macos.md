@@ -9,8 +9,8 @@ the server's own Go protocol stack built as a C library (libneo,
 encrypted voice, on QUIC and on the WebSocket relay.
 
 It is milestone 1: joining, the channel tree, chat, voice (Opus, echo
-cancellation, the gate), TOFU certificates, restore after a reconnect.
-Screen sharing, attachments, moderation, ACLs and admin, server status,
+cancellation, the gate), TOFU certificates, restore after a reconnect, and
+camera video ([below](#camera-video)). Screen sharing, attachments, moderation, ACLs and admin, server status,
 recording and positional audio are later milestones.
 
 ## Building and running
@@ -19,7 +19,7 @@ Needs a Mac with Xcode and Go (`macos/scripts/toolchain.sh` says what is
 missing).
 
 ```sh
-make macos       # libneo xcframework, swift build, "macos/build/Mumble Neo.app" (ad hoc signed)
+make macos       # libneo and libvpx xcframeworks, swift build, "macos/build/Mumble Neo.app" (ad hoc signed)
 make macos-run   # build, then run it with its log on this terminal
 make macos-dist  # universal (arm64 + x86_64) release build and a .dmg in macos/dist/
 make macos-test  # swift test on the host (no Keychain, no devices)
@@ -33,8 +33,8 @@ bare `swift build` (the make targets do): an incremental SwiftPM build keeps
 a stale Clang module otherwise.
 
 **Never run the app on a developer's Mac for testing.** It opens audio
-devices (the microphone prompt) and the Keychain (the identity key, with a
-prompt per ad hoc signed rebuild). Use the `mumble-neo-mac` Tart VM, as for
+devices (the microphone prompt), the camera (its prompt) and the Keychain
+(the identity key, with a prompt per ad hoc signed rebuild). Use the `mumble-neo-mac` Tart VM, as for
 the Tauri app ([desktop-tauri.md](desktop-tauri.md)); `make macos-test` is
 safe on the host.
 
@@ -45,7 +45,8 @@ Each is an environment variable, or a launch argument of the same name
 
 | Switch | What it does |
 |---|---|
-| `NEO_FAKE=<scenario>` | Run on FakeEngine: `join`, `default`, `quiet`, `reconnecting`, `classic`, `name-taken`, `tofu`. Without it the app runs on LiveEngine. |
+| `NEO_FAKE=<scenario>` | Run on FakeEngine: `join`, `default`, `quiet`, `reconnecting`, `classic`, `name-taken`, `tofu`, `cameras` (a Lobby full of synthetic cameras). Without it the app runs on LiveEngine. |
+| `NEO_TEST_CAMERA=synthetic\|device\|off` | The camera: the synthetic test pattern (the default in test mode, and usable outside it), AVFoundation's cameras (the default otherwise), or none (receive only). |
 | `NEO_EPHEMERAL=1` | Keep settings, recent servers, pins, passwords and the identity key in memory only (no Keychain). |
 | `NEO_IDENTITY_FILE=path` | Keep the identity key in this file instead of the Keychain. |
 | `NEO_DIALOG`, `NEO_SETTINGS`, `NEO_APPEARANCE`, `NEO_FRAME` | Open a dialog or a Settings pane, force light or dark, place the window (screenshots). |
@@ -93,10 +94,12 @@ The policy is the desktop apps' (`desktop-tauri/src/trust.rs`):
 NeoApp    @main, AppDelegate, NSToolbar, status item, key monitor, TestMode, EngineFactory
 NeoUI     SwiftUI views (sidebar, chat, voice dock, join, settings, dialogs)
 NeoLive   LiveStack: LibNeoVoicePort (NeoAudio <-> libneo), AudioBridge (LiveAudio over AudioController)
+NeoVideo  camera video's media side: AVFoundation capture, VP9 (libvpx), send loop, viewers
 NeoKit    Engine protocol, LiveEngine, FakeEngine, mapping, reducer and AppModel, settings,
           IdentityStore, TrustStore, PasswordStore, Restore, VoiceTargetSync, LibNeoClient
 NeoAudio  AVAudioEngine (VPIO), gate, auto level, Opus, reorder, playout, PLC, mixer
 COpus     libopus 1.5.2          NeoProto   swift-protobuf, generated
+NeoVpx    libvpx 1.17.0 + dotnet/scripts/neo_vpx.c (NeoVpx.xcframework, macos/scripts/vpx.sh)
 ──────────── C ABI: libneo.h (LibNeo.xcframework, server/cmd/libneo) ────────────
 ```
 
@@ -244,6 +247,18 @@ listening, local volumes), `NEO_DEMO_WHISPER=<id>`,
   "macos/build/Mumble Neo.app/Contents/MacOS/MumbleNeo"
 ```
 
+**Camera video** (`NeoApp/TestModeCamera.swift`): the .NET clients' words
+(docs/windows.md, "Camera video"): `camera on|off|state`, `camera quality
+<q>`, `camera view <q>`, `camera device <id>|default`, `camera devices`,
+`camera autoshow on|off`, `camera show|hide <name>`, `camera focus
+<name>|off`, `camera tile <name> <w> <h> [scale] [hidden]`, `cameras`,
+`camera frames`, `camera stats`; and on stdout `camera phase= share=
+width= height= fps= quality= error=`, `camera-refused session= message=`,
+`camera-frames session= frames= width= height= luma= mirrored=` (session 0
+is your preview) then `camera-frames total=`, `camera-stats send_fps=
+send_kbps= step= layers= view=`, `cameras grid= wanted= focus= blocker=`.
+The camera is the synthetic test pattern unless `NEO_TEST_CAMERA=device`.
+
 <!-- lane 3.4: identity, encryption, info, menus -->
 ## Identity, encryption details, server and user info
 
@@ -311,6 +326,13 @@ browser harness (`harness.mjs`, `tap.mjs`, `e2ee-checks.mjs`):
 5. **Voice controls** (lane 3.2): push to talk lets the web client hear the
    app only while `ptt down`; self-mute silences it and shows as muted;
    self-deafen silences both ways and shows as deafened.
+8. **Camera video** (`stepCamera`, behind `PLATFORM_CAPS.camera`): the
+   app's synthetic camera goes live at 720p30 with both simulcast layers; a
+   web client lists it, shows its badge and tile and draws it; the app shows
+   its preview mirrored; the web client's camera (Chromium's fake device) is
+   decoded by the app; a second app in dark appearance decodes both (libneo
+   to libneo) and enlarges one; then both cameras go off and every grid
+   clears. Screenshots in `.gate/logs/macos-camera/`.
 
 Screenshots (`screencapture -l` of the app's window) land in
 `.gate/logs/macos-e2e/`. The steps live in `web/integration/native-e2e.mjs`,
@@ -335,6 +357,30 @@ tar), after `cd web && npm ci` and `make server` there; the VM has Go, Node
 ```sh
 tart exec mumble-neo-mac zsh -lc 'cd ~/neo-mac && MACOS_GATE=1 make macos-e2e'
 ```
+
+## Camera video
+
+libneo carries camera video ([libneo.md](libneo.md), "Camera video": the
+protocol, the send policy, the viewers' caps and timing); the app does the
+device, VP9 and drawing. The web client is the behaviour reference
+(`web/src/state/camera.ts`, `web/src/components/Camera.tsx`), and the
+pieces are ports of the .NET clients' shared camera layer
+([windows.md](windows.md), "Camera video").
+
+| Where | What |
+|---|---|
+| `macos/scripts/vpx.sh` | `NeoVpx.xcframework`: libvpx v1.17.0 (the pinned tarball `dotnet/scripts/vpx-source.sh` shares with `native.sh`) with `dotnet/scripts/neo_vpx.c`, static. arm64 with Neon; `UNIVERSAL=1` adds x86_64 in portable C (no nasm needed). VideoToolbox has no VP9 encoder. `make macos-libneo` builds it; its headers sit in a `NeoVpx/` subfolder because SwiftPM copies every binary target's headers into one `include/`. |
+| `NeoKit/Camera` | `CameraQuality` and the selectors (`Camera.swift`), `VideoFrame` (I420), `CameraFrameSink`, `MonoClock`, `SyntheticFrames`; `AppModel+Camera.swift` (your camera, the grid's state, the wanted set debounced 250 ms and sent again after every sync, nothing received after 10 s hidden, the settings a live camera follows); `CameraGrid.swift` (tiles, layout, letterboxing, the badge's label and action) |
+| `NeoKit` | `CameraInfo` in the roster, `CameraConfig`, `Perm.camera`, `camera_enabled`; settings v13 (`cameraDeviceId`, `cameraQuality`, `cameraViewQuality`, `cameraAutoShow`, as the web's); the Engine's camera calls and events; `LibNeoClient`'s `neo_camera_*` and `on_camera_frame` (`ClientConfig.camera` registers the callbacks at creation); `LiveEngine+Camera.swift` (start, refusals, reconnects, the wanted set after every CONNECTED) over the `LiveCamera` seam; `FakeEngine+Camera.swift` (Alice and Carol have cameras, `NEO_FAKE=cameras`) |
+| `NeoVideo` | `Codec.swift` (`VpxEncoder` / `VpxDecoder`: L1T3, error resilient so the base layer decodes alone, keyframes only when libneo orders them); `CameraSender` (the send loop: scale to each simulcast layer with vImage, `config_gen`, `NEO_CAMERA_SKIPPED` / `FAILED`, the preview copy at 15 fps); `CameraReceiver` (a thread per watched sender, resets, decode errors to `neo_camera_decoder_reset`, overflow after 16 frames, `present_mono_ns` pacing); `AVCameraDevices` (discovery, permission, the format nearest the preset's capture, NV12 sample buffers, released on stop, on disconnection and on a session error); `SyntheticCameraDevices`; `CameraBridge` (the `LiveCamera`). Compiled with `-O` even in debug builds. |
+| `NeoUI/CameraViews.swift` | `CameraFrameStore` (the engine's sink: I420 to CGImage with vImage on each camera's thread, the newest picture per camera to the main thread), the camera grid above the chat (your preview first, mirrored, then your channel's cameras by name; a click enlarges one; each tile reports its size for libneo's Auto cap), the camera split button in the voice dock (device and quality menu), Settings > Video, the camera badge beside names |
+
+- **Permission:** `NSCameraUsageDescription` in Info.plist and the
+  `com.apple.security.device.camera` entitlement (the hardened runtime
+  blocks the camera without it). macOS asks the first time the camera is
+  turned on; a refusal is a toast pointing at System Settings.
+- **Without a camera device** (`NEO_TEST_CAMERA=off`) the app still watches
+  others' cameras; the button says why it is disabled.
 
 <!-- lane 3.1: chat -->
 ## Chat
@@ -395,6 +441,14 @@ tart exec mumble-neo-mac zsh -lc 'cd ~/neo-mac && MACOS_GATE=1 make macos-e2e'
   removes within seconds, as it should.
 - **Per-speaker stats** are empty in `EngineStats.speakers`; a 65th
   simultaneous speaker is dropped.
+- **Camera video with a real camera** is unchecked: the VM has none, so
+  the suite sends the synthetic test pattern. AVFoundation's device
+  discovery, the permission prompt, format selection and unplugging are
+  covered by neither the host tests (no devices on the host, by rule) nor
+  the VM.
+- **x86_64 VP9** is portable C (no nasm): about 16 ms per 720p frame under
+  Rosetta against 3.9 ms on arm64 with Neon; an Intel Mac may send fewer
+  frames at 720p (libneo's ladder steps down).
 - **Ad hoc signatures and the Keychain:** each rebuild may be asked about
   the identity item again; a stable signing identity
   (`MACOS_SIGN_IDENTITY`) avoids it.

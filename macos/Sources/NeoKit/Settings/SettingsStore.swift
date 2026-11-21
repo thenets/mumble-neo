@@ -1,4 +1,4 @@
-// Where Settings live: one Codable blob, {"version": 12, "settings": {...}},
+// Where Settings live: one Codable blob, {"version": 13, "settings": {...}},
 // in UserDefaults (the web keeps the same shape in localStorage). The
 // storage is injectable so tests never touch the real defaults.
 
