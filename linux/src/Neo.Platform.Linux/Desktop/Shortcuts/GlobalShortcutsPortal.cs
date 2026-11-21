@@ -328,6 +328,17 @@ public sealed class GlobalShortcutsPortal : IGlobalKeySource, IDisposable
         if (rebind) await RecreateSessionAsync().ConfigureAwait(false);
         (uint Code, Dictionary<string, VariantValue> Results) reply = await BindRequestAsync(shortcuts).ConfigureAwait(false);
         var bound = reply.Results.TryGetValue("shortcuts", out var v) ? ParseShortcuts(v) : [];
+        if (reply.Code == 2 && bound.Count == 0)
+        {
+            // xdg-desktop-portal-gnome restarted under us (it does, while the
+            // app runs): the session we created is gone from it ("Tried to bind
+            // shortcuts on non-existing …/session/…") and the bind fails with 2
+            // and nothing bound. Once more, in a new session.
+            Log.Info("global keys: the bind failed with nothing bound; again in a new session (the portal backend may have restarted)");
+            await RecreateSessionAsync().ConfigureAwait(false);
+            reply = await BindRequestAsync(shortcuts).ConfigureAwait(false);
+            bound = reply.Results.TryGetValue("shortcuts", out v) ? ParseShortcuts(v) : [];
+        }
         // GNOME 48 (xdg-desktop-portal-gnome 48.0) answers 2 ("other") to a
         // successful bind (dialog or stored approval), although it grabbed them and sends
         // them back: bound shortcuts count as bound, whatever the code.

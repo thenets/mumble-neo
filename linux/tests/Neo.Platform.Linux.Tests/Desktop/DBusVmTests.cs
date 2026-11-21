@@ -331,27 +331,46 @@ public class PortalVmTests
     }
 
     /// <summary>
-    /// What the VM suite's voice step does: F13 (a key with no other use)
-    /// pre-approved as push to talk, pressed by its evdev code through
+    /// What the VM suite's voice step does: F14 (a key GNOME leaves alone; F13 is
+    /// XF86Tools, which opens Settings) pre-approved as push to talk (as its keysym, XF86Launch5), pressed by its evdev code through
     /// RemoteDesktopKeyboard, which closes the overview itself.
     /// </summary>
+    /// <summary>
+    /// xdg-desktop-portal-gnome can restart under a running app (seen in the
+    /// VM suite): the session the app created at start is gone from it, and
+    /// BindShortcuts answers 2 with nothing bound ("Tried to bind shortcuts on
+    /// non-existing …/session/…"). The bind must survive that.
+    /// </summary>
     [DesktopFact]
-    public async Task F13PressedByKeycodeReachesThePortal()
+    public async Task ABindSurvivesTheGnomePortalRestarting()
     {
-        PreApprove(TestAppId, "ptt", "F13", "Push to talk");
+        PreApprove(TestAppId, "ptt", "XF86Launch5", "Push to talk");
         using var portal = await GlobalShortcutsPortal.StartAsync(TestAppId, timeout: TimeSpan.FromSeconds(20));
-        var reg = new Neo.Core.GlobalKeyPlan.Registration(1, Neo.Core.KeyCodes.Key("F13") ?? 0x7C, Neo.Core.KeyModifiers.None,
-            new Neo.Core.GlobalKeyPlan.HotKeyAction.PushToTalk(), "F13", "ptt");
+        Run("systemctl", "--user", "restart", "xdg-desktop-portal-gnome.service");
+        await Task.Delay(1500);
+        var reg = new Neo.Core.GlobalKeyPlan.Registration(1, Neo.Core.KeyCodes.Key("F14") ?? 0x7D, Neo.Core.KeyModifiers.None,
+            new Neo.Core.GlobalKeyPlan.HotKeyAction.PushToTalk(), "F14", "ptt");
         var b = Assert.Single(await portal.BindAsync([reg]));
-        Assert.Contains("F13", b.TriggerDescription);
+        Assert.Equal("ptt", b.Id);
+    }
+
+    [DesktopFact]
+    public async Task F14PressedByKeycodeReachesThePortal()
+    {
+        PreApprove(TestAppId, "ptt", "XF86Launch5", "Push to talk"); // what GNOME stores for the F14 key (XdgShortcuts)
+        using var portal = await GlobalShortcutsPortal.StartAsync(TestAppId, timeout: TimeSpan.FromSeconds(20));
+        var reg = new Neo.Core.GlobalKeyPlan.Registration(1, Neo.Core.KeyCodes.Key("F14") ?? 0x7D, Neo.Core.KeyModifiers.None,
+            new Neo.Core.GlobalKeyPlan.HotKeyAction.PushToTalk(), "F14", "ptt");
+        var b = Assert.Single(await portal.BindAsync([reg]));
+        Assert.False(string.IsNullOrEmpty(b.TriggerDescription));
         var down = new TaskCompletionSource<Neo.Core.GlobalKeyPlan.Registration>(TaskCreationOptions.RunContinuationsAsynchronously);
         var up = new TaskCompletionSource<Neo.Core.GlobalKeyPlan.Registration>(TaskCreationOptions.RunContinuationsAsynchronously);
         portal.KeyDown += r => down.TrySetResult(r);
         portal.KeyUp += r => up.TrySetResult(r);
         await Task.Delay(500);
-        await PressKeycode(183 /* KEY_F13 */, TimeSpan.FromMilliseconds(400));
+        await PressKeycode(184 /* KEY_F14 */, TimeSpan.FromMilliseconds(400));
         if (await Task.WhenAny(down.Task, Task.Delay(3000)) != down.Task)
-            await PressKeycode(183, TimeSpan.FromMilliseconds(400));
+            await PressKeycode(184, TimeSpan.FromMilliseconds(400));
         Assert.Same(reg, await down.Task.WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Same(reg, await up.Task.WaitAsync(TimeSpan.FromSeconds(5)));
     }
