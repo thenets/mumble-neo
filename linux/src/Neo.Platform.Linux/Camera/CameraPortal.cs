@@ -109,7 +109,12 @@ public sealed class CameraPortal : IDisposable
         }
         if (handle != path) Log.Info($"camera: the portal's request {handle} is not the predicted {path}");
         var winner = await Task.WhenAny(done.Task, Task.Delay(timeout)).ConfigureAwait(false);
-        if (winner != done.Task) throw new CameraException("The camera permission was not answered.");
+        if (winner != done.Task)
+        {
+            // Take the dialog down: left open, it would sit over the desktop with nobody waiting for it.
+            await CloseRequestAsync(handle).ConfigureAwait(false);
+            throw new CameraException("The camera permission was not answered.");
+        }
         var code = await done.Task.ConfigureAwait(false);
         switch (code)
         {
@@ -119,6 +124,24 @@ public sealed class CameraPortal : IDisposable
                 throw new CameraException("Camera access was denied. Allow it in your system's privacy settings.");
             default:
                 throw new CameraException("The desktop refused camera access.");
+        }
+    }
+
+    private async Task CloseRequestAsync(string handle)
+    {
+        try
+        {
+            MessageBuffer call;
+            using (var w = _connection.GetMessageWriter())
+            {
+                w.WriteMethodCallHeader(PortalName, handle, GlobalShortcutsPortal.RequestInterface, "Close", null, MessageFlags.None);
+                call = w.CreateMessage();
+            }
+            await _connection.CallMethodAsync(call).ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            Log.Info($"camera: closing the portal request {handle}: {e.Message}");
         }
     }
 

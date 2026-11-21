@@ -17,9 +17,8 @@
 //
 // Listing: on the host, gst_device_monitor ("Video/Source"); in the portal
 // mode (a Flatpak, or NEO_CAMERA_BACKEND=portal), the PipeWire device
-// provider on a portal remote, once the user allowed the camera (asking only
-// when a camera is turned on, never to fill a menu: a host app is allowed
-// without asking, so it lists at once).
+// provider on a portal remote, once the user allowed the camera this launch
+// (the dialog comes when a camera is turned on, never to fill a menu).
 
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
@@ -34,7 +33,6 @@ namespace Neo.Platform.Linux.Camera;
 public sealed class GstCameraDevices : ICameraDevices
 {
     private static readonly TimeSpan ListCache = TimeSpan.FromSeconds(3);
-    private static readonly TimeSpan PermissionTimeout = TimeSpan.FromMinutes(2);
 
     private readonly Lock _lock = new();
     private IReadOnlyList<CameraDeviceInfo> _cached = [];
@@ -46,11 +44,12 @@ public sealed class GstCameraDevices : ICameraDevices
     {
         if (!Gst.Ready(out var why)) throw new CameraException(why);
         Portal = portal;
-        // A host app needs no permission prompt: the portal answers at once.
-        _allowed = portal && !CameraLogic.Sandboxed;
     }
 
     public bool Portal { get; }
+
+    /// <summary>How long the portal's permission dialog may wait for the user.</summary>
+    public TimeSpan PermissionTimeout { get; init; } = TimeSpan.FromMinutes(2);
 
     /// <summary>How the cameras are reached, for the log.</summary>
     public string Describe() => Portal
@@ -216,7 +215,14 @@ public sealed class GstCameraDevices : ICameraDevices
     private static T Sync<T>(Func<Task<T>> run, TimeSpan? timeout = null)
     {
         var t = Task.Run(run);
-        if (!t.Wait(timeout ?? TimeSpan.FromSeconds(15))) throw new CameraException("The camera portal did not answer.");
+        try
+        {
+            if (!t.Wait(timeout ?? TimeSpan.FromSeconds(15))) throw new CameraException("The camera portal did not answer.");
+        }
+        catch (AggregateException)
+        {
+            // Rethrown unwrapped below: the CameraException is the user's sentence.
+        }
         return t.GetAwaiter().GetResult();
     }
 

@@ -190,10 +190,7 @@ public sealed class Workspace : View
         _split.ShrinkEndChild = false;
         _split.Vexpand = true;
         Cameras.Changed += FitCameras;
-        _split.OnNotify += (_, e) =>
-        {
-            if (e.Pspec.GetName() == "max-position" && _fitPending) FitCameras();
-        };
+        FitCameras();
         center.Append(_split);
         Dock = Add(new VoiceDock(app));
         center.Append(Dock.Root);
@@ -245,10 +242,16 @@ public sealed class Workspace : View
     {
         if (!Cameras.HasTiles) return;
         var h = _split.GetHeight();
-        if (h <= 0)
+        if (h <= 0 || !_split.GetMapped())
         {
-            // Not allocated yet: when it is.
+            // Not allocated yet: try again shortly.
+            if (_fitPending) return;
             _fitPending = true;
+            AppServices.After(50, () =>
+            {
+                _fitPending = false;
+                if (!Disposed) FitCameras();
+            });
             return;
         }
         _fitPending = false;

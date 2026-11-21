@@ -364,7 +364,7 @@ the OS cameras, `off` sends none). The words (`TestModeCore.Camera.cs`):
 | `camera autoshow on\|off`, `camera show\|hide <name>`, `camera focus <name>\|off` | The grid's choices. |
 | `camera tile <name> <w> <h> [scale] [hidden]` | Report a tile as a drawn one would. |
 | `cameras` | `neotest cameras grid= wanted= focus= blocker=` (the wanted set flushed first). |
-| `camera frames` | `neotest camera-frames session= frames= width= height=` per camera with a picture (session 0 is your preview), then `total=`. |
+| `camera frames` | `neotest camera-frames session= frames= width= height= luma= mirrored=` per camera with a picture (session 0 is your preview; `luma` the newest picture's sampled mean), then `total=`. |
 | `camera stats` | `neotest camera-stats send_fps= send_kbps= step= layers= view=`. |
 | line `neotest camera-refused session= message=` | The server refused to send a camera. |
 

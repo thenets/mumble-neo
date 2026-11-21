@@ -41,7 +41,7 @@
  *   5  relay forced on both sides
  *   6  avatars and comments (lane 3.5)
  *   7  push to talk, mute, deafen (lane 3.2)
- *   8  camera video (PLATFORM_CAPS.camera; the Mac first)
+ *   8  camera video (PLATFORM_CAPS.camera; the Mac,, and Linux)
  *   identity: register, link codes, the admin token (lane 3.4)
  *
  * Each step is `async (ctx) => …` with `ctx = { h, args, ctl, launch, shot,
@@ -915,10 +915,10 @@ async function quietFor(app, freqs, ms) {
  */
 export const PLATFORM_CAPS = {
   macos: { camera: true },
-  // camera: the shared layer has the words (TestModeCore.Camera.cs); on once the app draws the grid ().
+  // camera: the shared layer has the words (TestModeCore.Camera.cs); on once the app draws the grid.
   windows: { drawnMenus: true, liveInfo: true, whisperShots: true, volumeShot: true, desktopChat: true, keyPaths: true, camera: false },
   // Global keys (the GlobalShortcuts portal) are Phase 3's voice lane: no keyPaths yet.
-  linux: { drawnMenus: true, liveInfo: true, whisperShots: true, volumeShot: true, desktopChat: true, keyPaths: false, camera: false },
+  linux: { drawnMenus: true, liveInfo: true, whisperShots: true, volumeShot: true, desktopChat: true, keyPaths: false, camera: true },
 }
 
 /**

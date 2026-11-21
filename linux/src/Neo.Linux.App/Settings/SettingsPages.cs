@@ -1,4 +1,4 @@
-// The ten panes of Settings (the Windows Settings/SettingsPanes.cs), as
+// The eleven panes of Settings (the Windows Settings/SettingsPanes.cs), as
 // libadwaita preference groups and rows. Each control is bound to one field
 // of the stored Settings through SettingsBinder: it writes with
 // SettingsStore.Update and is brought back in line (Sync) after any change,

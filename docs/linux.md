@@ -300,7 +300,7 @@ inbox counts as read (`MainWindow.UpdateFocus`; test mode can override it).
 | `Composer` | A `GtkTextView` with a placeholder overlay and an @-completion popover |
 | `VoiceDock` | `AdwSplitButton`s with device menus, plus a Cairo level meter |
 | `DialogPresenter` | `AdwDialog`s in a `DialogFrame` (header, scrolling body, button row), one at a time |
-| `SettingsWindow` | `AdwPreferencesDialog` with the ten pages, and `KeyRecorder` |
+| `SettingsWindow` | `AdwPreferencesDialog` with the eleven pages (Video among them), and `KeyRecorder` |
 | `LineChart` | A `GtkDrawingArea` drawn with Cairo (`ChartScale` holds the arithmetic) |
 | `Theme` | `AdwStyleManager.ColorScheme` (`Themes.Scheme`). A Settings change re-themes at once |
 | `WindowKeys` | A capture-phase `GtkEventControllerKey` on the window. `GdkKeys` maps the hardware keycode (evdev + 8) to `KeyboardEvent.code` names. It stands down while an `AdwDialog` is up |
@@ -501,63 +501,122 @@ anywhere (`dotnet test` on the host) and the rest in the VM session
 
 ## Camera video
 
-The shared layer in `dotnet/` carries camera video end to end, the same as
-for the Windows client ([windows.md](windows.md), "Camera video", has the
-full list and test mode's `camera` words); what is left for this app is
-the camera device and drawing.
+Camera video on the shared layer in `dotnet/`, the same as for the
+Windows client ([windows.md](windows.md), "Camera video", has the full list
+and test mode's `camera` words): `libneovpx.so` (libvpx v1.17.0 cross-built
+with zig by `dotnet/scripts/native.sh` against glibc 2.34: Neon on
+linux-arm64, portable C on linux-x64) behind `dotnet/scripts/neo_vpx.c`;
+Neo.Video's send loop, viewers and `CameraBridge`; Neo.Core's camera state and
+FakeEngine's cameras (`NEO_FAKE=cameras`); Neo.Shell's `CameraGrid` and
+`CameraFrameStore`. This app adds the camera devices and the drawing.
 
-**Shared, in short:** `libneovpx.so` (libvpx v1.17.0 cross-built with zig
-by `dotnet/scripts/native.sh` against glibc 2.34: Neon on linux-arm64,
-portable C on linux-x64, pthreads) behind `dotnet/scripts/neo_vpx.c`;
-Neo.Native's `neo_camera_*` bindings and `MonoClock` (CLOCK_MONOTONIC here,
-libneo's `recv_mono_ns` clock); Neo.Video's codec seam (`IVideoEncoder` /
-`IVideoDecoder`, libvpx by default), camera seam (`ICameraDevices` /
-`ICameraSource`), send loop (`CameraSender`), viewers (`CameraReceiver`) and
-`CameraBridge`; Neo.Core's camera state, settings v13, `IEngine` camera calls,
-`AppModel`'s wanted set and FakeEngine's cameras (`NEO_FAKE=cameras`);
-Neo.Shell's `CameraGrid` (tiles, layout, badge) and `CameraFrameStore`
-(`AppServices.CameraFrames`). In test mode the camera is the synthetic test
-pattern (`NEO_TEST_CAMERA`).
+### Capture (Neo.Platform.Linux/Camera)
 
-**The seams this app implements:**
+`LinuxCameras.Create()` is `PlatformServices.CameraDevices`; it picks:
 
-1. **`ICameraDevices`**, given to `PlatformServices.CameraDevices`: the
-   camera portal (`org.freedesktop.portal.Camera`, `AccessCamera` then
-   `OpenPipeWireRemote`) and PipeWire's video nodes, so it works inside the
-   Flatpak; plain V4L2 (`/dev/video*`, `VIDIOC_*`) as the fallback outside
-   it. `Open(id, w, h, fps)` negotiates NV12 or I420 (YUYV needs a
-   conversion to I420 first) near the preset's capture
-   (`CameraQualities.Capture`); throw `CameraException` with a message for
-   the user (no camera, the portal refused, busy). It is called off the UI
-   thread.
-2. **`ICameraSource`**: hand each buffer to
-   `ICameraFrameHandler.OnCameraFrame` as a `RawCameraFrame` (planes,
-   strides, the buffer's CLOCK_MONOTONIC time in ns, or 0 for now) on the
-   PipeWire / capture thread; `OnCameraLost` when the stream errors or the
-   node goes away. `Stop()` must not return while a frame is being delivered.
-3. **Drawing**: the camera grid above the chat from `CameraGrid.Tiles` and
-   `CameraGrid.Layout`. On `app.CameraFrames.Updated` (posted with
-   `GLib.Idle` through the GLib `SynchronizationContext`), take the newest
-   picture (`Take(tile.FrameSession)`), make a texture (`VideoFrame.ToBgra`
-   into a `Gdk.MemoryTexture` as B8G8R8A8_PREMULTIPLIED, or a GL shader over
-   the I420 planes), mirror it when `frame.Mirrored`, letterbox it
-   (`CameraGrid.Contain`), dispose the frame; `Ended` clears the tile.
-4. **Reporting tiles**: `model.ReportCameraTile(session, new
-   CameraTile(visible, width, height, scaleFactor))` on every allocation,
-   scroll out of view or removal, and `model.WindowHidden` when the window
-   is hidden or minimised.
-5. **Controls**: the voice bar's camera toggle (`ToggleCamera`,
-   `CameraBlocker`), the camera and quality menus, Settings > Video, the
-   camera badge (`CameraGrid.Badge` / `Act`); the model shows the toasts.
-6. **Packaging**: `libneovpx.so` next to `libneo.so` and `libopus.so`
-   (`linux/packaging/flatpak.sh`, the Flatpak manifest and
-   `appimage/build.sh` still list only those two; the manifest builds them
-   from source, so libvpx needs a module there), plus the camera portal in
-   the Flatpak's permissions. Without the library the app runs with cameras
-   off (no `camera-v1`).
+| When | Backend | Ids |
+|---|---|---|
+| in a Flatpak (`/.flatpak-info`) | `GstCameraDevices(portal: true)`: the camera portal (`CameraPortal`: `AccessCamera`, then `OpenPipeWireRemote`'s fd) and GStreamer's `pipewiresrc fd=<fd>`; the list from `pipewiredeviceprovider` on a portal fd, only after the user allowed the camera this launch (the dialog comes when the camera is turned on, never to fill a menu) | `portal:<node serial>` |
+| on the host, GStreamer present | `GstCameraDevices(portal: false)`: `gst_device_monitor` ("Video/Source"): PipeWire nodes (`pipewiresrc target-object=`) and V4L2 devices (`v4l2src device=`); a V4L2 device a PipeWire node stands for is listed once, as the node (PipeWire shares the camera, v4l2src would hold it alone) | `pw:<serial>`, `v4l2:/dev/videoN` |
+| no GStreamer | `V4l2CameraDevices`: V4L2 directly (QUERYCAP, ENUM_FMT, S_FMT, S_PARM, four mmap buffers, poll + DQBUF on a thread); NV12 and I420 as they are, YUYV converted to I420; MJPEG-only cameras need GStreamer | `v4l2:/dev/videoN` |
 
-**Not yet checked:** `libneovpx.so` on Linux itself (built, exports and
-glibc symbols checked on the host only); camera devices in the VM.
+`NEO_CAMERA_BACKEND=portal|gstreamer|v4l2` forces one (`portal` on the host
+runs the Flatpak's flow outside the sandbox). "" (System default) is the
+portal's default camera, else the first one listed.
+
+**Why GStreamer, not libpipewire by P/Invoke.** A `pw_stream` needs SPA pods
+built by hand for the format negotiation, MJPEG (how most USB cameras send
+720p30) would need a decoder of its own, and V4L2 a second path. GStreamer
+does all three with elements in the GNOME runtime and every desktop
+distribution: the pipeline (`CameraLogic.Pipeline`) is the source, a
+capsfilter preferring the preset's size and rate raw, then as MJPEG, then
+smaller, then anything, `decodebin`, `videoconvert` to I420 and an `appsink`
+pulled on the source's own thread (no GLib main loop). Each buffer goes to
+the handler mapped, with `GstVideoMeta`'s strides when it has them
+(GStreamer's default I420 layout otherwise). The bindings (`Gst.cs`) are
+plain functions only: no variadic calls, two structs read at fixed offsets.
+The first picture is waited for in `Open` (10 s), so the size and rate
+reported are the capture's, and a busy or missing camera fails there with a
+sentence (`CameraLogic.UserMessage`). A bus error later (unplugged) is
+`OnCameraLost`. V4L2 buffers stamped CLOCK_MONOTONIC keep their capture time;
+GStreamer's are given as 0 (now).
+
+### Drawing (Neo.Linux.App/CameraViews.cs)
+
+- **The grid** (`CameraGridView`) above the chat, in a vertical `GtkPaned`
+  (the handle resizes it), hidden while it has no tile; 45% of the column
+  (62% with a camera enlarged, at least 160 px: `CameraPixels.GridHeight`)
+  when tiles appear or the focus changes. The tiles sit in a `GtkFixed` at
+  `CameraGrid.Layout`'s places, over a `GtkDrawingArea` that only measures
+  the space (`resize`). A tile is an overlay: a black rounded box of the
+  tile's size, the picture (`GtkPicture`, `ContentFit.Contain`: the
+  letterboxing), a spinner while your camera starts, the name in a pill. A
+  click enlarges someone's camera, or goes back to the grid.
+- **Pictures** (`CameraTextures`): on `CameraFrames.Updated` (a decoder's or
+  the capture's thread) the newest frame is taken and converted there to
+  BGRA (`CameraPixels.ToBgra`, BT.601, mirrored for your preview: GtkPicture
+  cannot flip), then posted once per main-loop turn as a
+  `GdkMemoryTexture` (B8G8R8A8_PREMULTIPLIED). Older pictures are dropped,
+  never queued; each replaced texture's wrapper is disposed at once (a 720p
+  texture is 3.6 MB the GC does not see). `Ended` clears the tile.
+- **Reporting**: each tile's size (and the scale factor) goes to
+  `model.ReportCameraTile` on every layout, hidden when the grid is, null when
+  the tile goes; `MainWindow` sets `model.WindowHidden` from the window's
+  `visible` and `suspended` (minimised).
+- **Controls**: the voice dock's camera `AdwSplitButton` (toggles the camera,
+  accent while on, insensitive with `CameraBlocker` as its tooltip; the arrow
+  opens the camera and "Camera quality" menu); the camera badge beside names
+  in the tree and the member list (`CameraBadges`: an icon, or a button doing
+  `CameraGrid.Act`); Settings > **Video** (Neo.Shell's `SettingsPane.Video`):
+  camera, camera quality, incoming video quality, show cameras automatically.
+
+**Test mode** has the shared `camera` words (`camera frames` also says
+`luma=` and `mirrored=`, from `CameraFrameStore`'s sampled luma) plus the
+window's (`TestMode.Camera.cs`):
+
+| Word | What |
+|---|---|
+| `camera-tiles` | The grid as drawn: `neotest camera-tile session= self= x= y= width= height= picture=<WxH\|-> mirrored= focused=` each, then `neotest camera-tiles count= grid=<WxH> visible=` |
+| `camera-shot <path>` | A PNG of the camera grid alone (`WindowShot.SaveWidget`) |
+| `camera-menu` | Open the dock's camera menu (then `shot` draws it) |
+
+**e2e.** `PLATFORM_CAPS.linux.camera` is on: `stepCamera`
+(`LINUX_E2E_STEPS=camera`) sends the app's synthetic camera to a web client
+and a second app (dark), the web client's camera to the app, with grid
+screenshots in `.gate/logs/linux-camera/`.
+
+**Tests.** On any host: `Neo.Platform.Linux.Tests` `CameraLogicTests` (ids,
+dedupe, pipelines, sentences, GStreamer's I420 layout, V4L2 ioctl numbers and
+struct offsets, YUYV to I420) and `Neo.Linux.App.Tests` `CameraPixelsTests`.
+In the VM, `CameraVmTests` against a real device: GStreamer over PipeWire,
+`v4l2src`, V4L2 directly, and (in the session) the portal's PipeWire remote,
+each delivering pictures. They skip without `/dev/video*`.
+
+**A camera in the VM.** The kernel's `vivid` test driver (from
+`kernel-modules-extra`, installed in the VM) gives `/dev/video0` with a
+moving pattern, which WirePlumber also publishes as a PipeWire camera:
+
+```sh
+linux/vm/ssh.sh 'sudo modprobe vivid n_devs=1 node_types=0x1'   # not kept across reboots
+```
+
+The portal's permission for host apps (app id "") is stored in the VM
+(`PermissionStore` `devices`/`camera` = `yes`, what "Allow" stores): without
+it GNOME shows "Allow app to Use the Camera?", a gnome-shell dialog that
+stays up over every lane's screenshots even after the request is closed
+(Escape through Mutter's RemoteDesktop takes it down).
+
+**Packaging.** `libneovpx.so` sits next to `libneo.so` and `libopus.so` in
+both packages (the manifest copies the prebuilt one from
+`dotnet/native/linux-<rid>/`, as it does libneo; Flathub would need a libvpx
+module). The Flatpak needs no new permission: the camera portal hands over
+a PipeWire remote that sees only the cameras, and GStreamer with
+`pipewiresrc` is in the GNOME runtime. The AppImage does not bundle
+GStreamer: the host's is used, else V4L2 directly. Without the library the
+app runs with cameras off (no `camera-v1`).
+
+**Not yet checked:** a real USB camera (MJPEG through `jpegdec`); the
+Flatpak and the AppImage with a camera (built, not run with one); x86_64.
 
 ## Packaging
 

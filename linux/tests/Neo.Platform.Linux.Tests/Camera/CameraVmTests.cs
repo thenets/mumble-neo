@@ -100,6 +100,51 @@ public sealed class CameraVmTests
         Assert.True(c.Frames >= 10, $"{c.Frames} frames");
     }
 
+    /// <summary>The Flatpak's way, outside the sandbox: AccessCamera, OpenPipeWireRemote, pipewiresrc fd=, the provider's list on that fd.</summary>
+    [VideoDeviceFact]
+    public void ThePortalsPipeWireRemoteCaptures()
+    {
+        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"))) return; // in the session only (run-session.sh)
+        Allow(true);
+        var devices = new GstCameraDevices(portal: true) { PermissionTimeout = TimeSpan.FromSeconds(20) };
+        using (var source = devices.Open("", 640, 360, 30))
+        {
+            var c = Capture(source);
+            Assert.True(c.Frames >= 10, $"{c.Frames} frames");
+        }
+        var list = devices.List();
+        foreach (var d in list) Console.WriteLine($"portal camera: {d.Id} {d.Name}");
+        Assert.All(list, d => Assert.StartsWith("portal:", d.Id));
+        if (list.Count > 0)
+        {
+            using var picked = devices.Open(list[0].Id, 640, 360, 30);
+            Assert.True(Capture(picked).Frames >= 10);
+        }
+    }
+
+    /// <summary>
+    /// What "Allow" in the portal's dialog stores for a host app (app id ""), or
+    /// forget it. Not a test of the unanswered dialog: GNOME's dialog is
+    /// gnome-shell's and stays up after the request is closed, over every
+    /// other lane's screenshots.
+    /// </summary>
+    private static void Allow(bool allow)
+    {
+        string[] args = allow
+            ? ["SetPermission", "devices", "true", "camera", "", "['yes']"]
+            : ["DeletePermission", "devices", "camera", ""];
+        Gdbus(["call", "--session", "--dest", "org.freedesktop.impl.portal.PermissionStore", "--object-path",
+            "/org/freedesktop/impl/portal/PermissionStore", "--method", "org.freedesktop.impl.portal.PermissionStore." + args[0], .. args[1..]]);
+    }
+
+    private static string Gdbus(string[] args)
+    {
+        var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("gdbus", args) { RedirectStandardOutput = true, RedirectStandardError = true })!;
+        var output = p.StandardOutput.ReadToEnd();
+        p.WaitForExit();
+        return output;
+    }
+
     [VideoDeviceFact]
     public void AMissingDeviceSaysSo()
     {

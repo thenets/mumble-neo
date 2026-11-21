@@ -8,7 +8,9 @@
 #   - GTK_THEME=Adwaita:<variant>: it overrides libadwaita's own stylesheet
 #     and breaks its dark mode; only a GTK_THEME the user set is kept.
 # Gir.Core and the P/Invokes (libpulse, libneo_apm) dlopen by soname, so the
-# bundled usr/lib goes first on LD_LIBRARY_PATH.
+# bundled usr/lib goes first on LD_LIBRARY_PATH. GStreamer (the camera) is
+# not bundled: the host's libgstreamer and its plugins are used when present,
+# else the app reads V4L2 cameras directly.
 here="$(dirname "$(readlink -f "$0")")"
 export APPDIR="${APPDIR:-$here}"
 
