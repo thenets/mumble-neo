@@ -69,6 +69,24 @@ public static class WindowShot
         return (texture.GetWidth(), texture.GetHeight(), new FileInfo(path).Length, layers, null);
     }
 
+    /// <summary>The PNG of one widget as drawn now (the camera grid): (width, height, bytes) or an error.</summary>
+    public static (int Width, int Height, long Bytes, string? Error) SaveWidget(Gtk.Widget widget, string path)
+    {
+        var width = widget.GetWidth();
+        var height = widget.GetHeight();
+        if (width <= 0 || height <= 0 || !widget.GetMapped()) return (0, 0, 0, "the widget is not on screen");
+        using var snap = Gtk.Snapshot.New();
+        using var paint = Gtk.WidgetPaintable.New(widget);
+        paint.Snapshot(snap, width, height);
+        if (snap.ToNode() is not { } node) return (0, 0, 0, NothingDrawn);
+        if (widget.GetRoot() is not Gtk.Window window || window.GetRenderer() is not { } renderer) return (0, 0, 0, "no renderer");
+        using var texture = renderer.RenderTexture(node, Graphene.Rect.Alloc().Init(0, 0, width, height));
+        var dir = Path.GetDirectoryName(Path.GetFullPath(path));
+        if (dir is not null) Directory.CreateDirectory(dir);
+        if (!texture.SaveToPng(path)) return (0, 0, 0, $"cannot write {path}");
+        return (texture.GetWidth(), texture.GetHeight(), new FileInfo(path).Length, null);
+    }
+
     /// <summary>The popovers shown now, anywhere in the window's widget tree (depth first, so a nested one comes after its parent).</summary>
     public static List<Gtk.Popover> OpenPopovers(Gtk.Widget root)
     {

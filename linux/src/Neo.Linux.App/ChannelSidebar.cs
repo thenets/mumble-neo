@@ -34,7 +34,7 @@ public sealed class ChannelSidebar : View
     protected override IReadOnlySet<string>? Watches { get; } = new HashSet<string>
     {
         nameof(AppModel.State), nameof(AppModel.Talking), nameof(AppModel.Level), nameof(AppModel.Inbox),
-        nameof(AppModel.LocalVolumes), nameof(AppModel.SessionVolumes), nameof(AppModel.LocalVolumePopover), nameof(AppModel.SelectedUser),
+        nameof(AppModel.LocalVolumes), nameof(AppModel.SessionVolumes), nameof(AppModel.LocalVolumePopover), nameof(AppModel.SelectedUser), nameof(AppModel.CameraShown), nameof(AppModel.CameraFocus),
     };
 
     public ChannelSidebar(AppServices app) : base(app.Model)
@@ -188,6 +188,7 @@ public sealed class ChannelSidebar : View
         g.Append(spacer);
         if (!isSelf && Model.UnreadDirect(user.Session) is var n && n > 0) g.Append(Ui.Unread(n));
         if (UserGlyphs.LocalVolume(Model, user.Session) is { } lv) g.Append(lv);
+        if (CameraBadges.For(Model, user) is { } cam) g.Append(cam);
         g.Append(UserGlyphs.For(user));
         var session = user.Session;
         Ui.OnContext(g, (x, y) =>

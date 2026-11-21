@@ -213,6 +213,7 @@ public sealed class SettingsPaneView : IDisposable
             case SettingsPane.Profile: Profile(); break;
             case SettingsPane.Voice: Voice(); break;
             case SettingsPane.Playback: Playback(); break;
+            case SettingsPane.Video: Video(); break;
             case SettingsPane.Shortcuts: Shortcuts(); break;
             case SettingsPane.Chat: Chat(); break;
             case SettingsPane.Appearance: Appearance(); break;
@@ -229,6 +230,7 @@ public sealed class SettingsPaneView : IDisposable
         SettingsPane.Profile => Icon.Person,
         SettingsPane.Voice => Icon.Mic,
         SettingsPane.Playback => Icon.Speaker,
+        SettingsPane.Video => CameraBadges.IconName,
         SettingsPane.Shortcuts => Icon.Keyboard,
         SettingsPane.Chat => Icon.Chat,
         SettingsPane.Appearance => Icon.Palette,
@@ -318,6 +320,31 @@ public sealed class SettingsPaneView : IDisposable
         var items = new List<(string, string)> { ("", "System default") };
         items.AddRange(StaticAudioDevices.Choices(devices, get(_b.S)).Select(d => (d.Id, d.Name)));
         return _b.Combo(title, items, get, set);
+    }
+
+    // Video
+
+    private void Video()
+    {
+        var devices = new List<(string, string)> { ("", "System default") };
+        var present = CameraMenu.Devices(_app);
+        devices.AddRange(present.Select(d => (d.Id, d.Name)));
+        var saved = _b.S.CameraDeviceId;
+        if (saved.Length > 0 && present.All(d => d.Id != saved)) devices.Add((saved, "Saved camera (not connected)"));
+        var quality = _b.Combo("Camera quality", CameraQualities.Order.Select(q => (q, q.Label())), s => s.CameraQuality, (s, v) => s with { CameraQuality = v });
+        _b.When(s => quality.Subtitle = s.CameraQuality.SendDescription());
+        var support = _model.CameraSupport;
+        Section("Your camera",
+            support.Encode ? "The most your camera sends; it steps down by itself when your connection needs it." : support.Reason ?? "",
+            _b.Combo("Camera", devices, s => s.CameraDeviceId, (s, v) => s with { CameraDeviceId = v }),
+            quality);
+
+        var view = _b.Combo("Incoming video quality", CameraQualities.Order.Select(q => (q, q.Label())), s => s.CameraViewQuality,
+            (s, v) => s with { CameraViewQuality = v });
+        _b.When(s => view.Subtitle = s.CameraViewQuality.ViewDescription());
+        Section("Other people’s cameras", "With automatic showing off, click the camera mark beside a name to show that camera.",
+            view,
+            _b.Switch("Show cameras automatically", s => s.CameraAutoShow, (s, v) => s with { CameraAutoShow = v }));
     }
 
     // Playback

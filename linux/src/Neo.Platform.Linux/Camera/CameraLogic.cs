@@ -72,6 +72,32 @@ public static class CameraLogic
         return null;
     }
 
+    /// <summary>The /dev path a device stands for (a PipeWire node over V4L2 says it too), or null.</summary>
+    public static string? V4l2Path(IReadOnlyDictionary<string, string> props)
+    {
+        var p = First(props, "api.v4l2.path", "device.path", "object.path");
+        if (p is not null && p.StartsWith("v4l2:", StringComparison.Ordinal)) p = p[5..];
+        return p is not null && p.StartsWith("/dev/", StringComparison.Ordinal) ? p : null;
+    }
+
+    /// <summary>
+    /// One entry per camera: a V4L2 device that a PipeWire node already
+    /// stands for is dropped (PipeWire shares the camera; v4l2src would hold
+    /// it alone), and the same id twice is kept once.
+    /// </summary>
+    public static List<(CameraTarget Target, string Name)> Dedupe(IReadOnlyList<(CameraTarget Target, string Name, string? V4l2Path)> found)
+    {
+        var viaPipeWire = found.Where(f => f.Target.Route != CameraRoute.V4l2 && f.V4l2Path is not null).Select(f => f.V4l2Path!).ToHashSet(StringComparer.Ordinal);
+        var output = new List<(CameraTarget, string)>();
+        var ids = new HashSet<CameraTarget>();
+        foreach (var f in found)
+        {
+            if (f.Target.Route == CameraRoute.V4l2 && viaPipeWire.Contains(f.Target.Value)) continue;
+            if (ids.Add(f.Target)) output.Add((f.Target, f.Name));
+        }
+        return output;
+    }
+
     /// <summary>Names as the Settings list shows them: the same name twice gets " (2)", " (3)".</summary>
     public static List<string> UniqueNames(IReadOnlyList<string> names)
     {

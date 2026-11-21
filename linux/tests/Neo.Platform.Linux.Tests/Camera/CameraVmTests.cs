@@ -1,0 +1,111 @@
+// The Linux cameras against a real device: in the VM, the vivid test driver
+// (sudo modprobe vivid n_devs=1 node_types=0x1, from kernel-modules-extra)
+// gives /dev/video0 with a moving test pattern; PipeWire (WirePlumber) sees
+// it as a camera node too. Skipped where there is no /dev/video*.
+
+using Neo.Core;
+using Neo.Platform.Linux.Camera;
+using Neo.Video;
+
+namespace Neo.Platform.Linux.Tests.Camera;
+
+/// <summary>Linux with a V4L2 capture device.</summary>
+public sealed class VideoDeviceFactAttribute : FactAttribute
+{
+    public VideoDeviceFactAttribute()
+    {
+        if (!OperatingSystem.IsLinux()) Skip = "Linux only";
+        else if (!Directory.Exists("/dev") || Directory.GetFiles("/dev", "video*").Length == 0) Skip = "no /dev/video* (in the VM: sudo modprobe vivid)";
+    }
+}
+
+public sealed class CameraVmTests
+{
+    private sealed class Counter : ICameraFrameHandler
+    {
+        public int Frames;
+        public int Width;
+        public int Height;
+        public int LumaSpread;
+        public string? Lost;
+
+        public void OnCameraFrame(in RawCameraFrame f)
+        {
+            Width = f.Width;
+            Height = f.Height;
+            int lo = 255, hi = 0;
+            for (var i = 0; i < f.Y.Length; i += 97)
+            {
+                lo = Math.Min(lo, f.Y[i]);
+                hi = Math.Max(hi, f.Y[i]);
+            }
+            LumaSpread = Math.Max(LumaSpread, hi - lo);
+            Interlocked.Increment(ref Frames);
+        }
+
+        public void OnCameraLost(string message) => Lost = message;
+    }
+
+    private static Counter Capture(ICameraSource source, int frames = 10)
+    {
+        var c = new Counter();
+        source.Start(c);
+        var end = DateTime.UtcNow.AddSeconds(10);
+        while (c.Frames < frames && DateTime.UtcNow < end) Thread.Sleep(50);
+        source.Stop();
+        var after = c.Frames;
+        Thread.Sleep(300);
+        Assert.Equal(after, c.Frames);
+        return c;
+    }
+
+    [VideoDeviceFact]
+    public void V4l2DirectListsAndCaptures()
+    {
+        var devices = new V4l2CameraDevices();
+        var list = devices.List();
+        Assert.NotEmpty(list);
+        Assert.StartsWith("v4l2:/dev/video", list[0].Id);
+        using var source = devices.Open("", 640, 360, 30);
+        Assert.True(source.Width > 0 && source.Height > 0, $"{source.Width}x{source.Height}");
+        var c = Capture(source);
+        Assert.True(c.Frames >= 10, $"{c.Frames} frames");
+        Assert.Equal((source.Width, source.Height), (c.Width, c.Height));
+        Assert.True(c.LumaSpread > 30, $"a flat picture (luma spread {c.LumaSpread})");
+        Assert.Null(c.Lost);
+    }
+
+    [VideoDeviceFact]
+    public void GstreamerListsAndCaptures()
+    {
+        var devices = new GstCameraDevices(portal: false);
+        var list = devices.List();
+        Assert.NotEmpty(list);
+        Assert.All(list, d => Assert.NotNull(CameraTarget.Parse(d.Id)));
+        foreach (var d in list) Console.WriteLine($"camera: {d.Id} {d.Name}");
+        using var source = devices.Open(list[0].Id, 1280, 720, 30);
+        Assert.True(source.Width > 0 && source.Height > 0, $"{source.Width}x{source.Height}");
+        var c = Capture(source);
+        Assert.True(c.Frames >= 10, $"{c.Frames} frames");
+        Assert.True(c.LumaSpread > 30, $"a flat picture (luma spread {c.LumaSpread})");
+        Assert.Null(c.Lost);
+    }
+
+    [VideoDeviceFact]
+    public void GstreamerV4l2srcCaptures()
+    {
+        var devices = new GstCameraDevices(portal: false);
+        using var source = devices.Open("v4l2:/dev/video0", 640, 480, 30);
+        var c = Capture(source);
+        Assert.True(c.Frames >= 10, $"{c.Frames} frames");
+    }
+
+    [VideoDeviceFact]
+    public void AMissingDeviceSaysSo()
+    {
+        var e = Assert.Throws<CameraException>(() => new V4l2CameraDevices().Open("v4l2:/dev/video99", 640, 360, 30));
+        Assert.Equal("The camera is not connected.", e.Message);
+        var g = Assert.Throws<CameraException>(() => new GstCameraDevices(portal: false).Open("v4l2:/dev/video99", 640, 360, 30));
+        Assert.Contains("not connected", g.Message);
+    }
+}

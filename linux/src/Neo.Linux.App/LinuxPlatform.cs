@@ -14,6 +14,8 @@
 //     to the default collection with a prompt nobody sees: every call has a
 //     timeout (SecretTimeout), and once the store has failed it is not asked
 //     again this launch (OnceFailedSecrets), so the app never hangs on it;
+//   - cameras: LinuxCameras (GStreamer over PipeWire, the camera portal in a
+//     Flatpak, V4L2 without GStreamer); test mode's is the synthetic pattern;
 //   - the desktop: GNotification (GNotificationSink, ChatNotifications), the
 //     Unity LauncherEntry badge, the StatusNotifierItem tray (LinuxTray) and
 //     the GlobalShortcuts portal. Each starts on its own (the D-Bus ones
@@ -43,6 +45,8 @@ public static class LinuxPlatform
         IdentityKeys = () => new LinuxIdentityKeySource(new OnceFailedSecrets(new LibSecretStore(kind: "identity") { Timeout = SecretTimeout })),
         Secrets = () => new OnceFailedSecrets(new LibSecretStore(kind: "password") { Timeout = SecretTimeout }),
         ImageCodec = LinuxDesktopServices.ImageCodec,
+        // GStreamer over PipeWire (the camera portal in a Flatpak), else V4L2.
+        CameraDevices = Neo.Platform.Linux.Camera.LinuxCameras.Create,
     };
 
     /// <summary>

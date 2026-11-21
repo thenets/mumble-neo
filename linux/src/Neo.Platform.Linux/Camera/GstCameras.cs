@@ -122,7 +122,7 @@ public sealed class GstCameraDevices : ICameraDevices
 
     private static List<CameraDeviceInfo> Collect(nint list, bool portal)
     {
-        var found = new List<(string Id, string Name)>();
+        var found = new List<(CameraTarget Target, string Name, string? V4l2Path)>();
         Gst.EachDevice(list, dev =>
         {
             var name = Gst.TakeString(Gst.gst_device_get_display_name(dev)) ?? "Camera";
@@ -136,11 +136,11 @@ public sealed class GstCameraDevices : ICameraDevices
             {
                 if (st != 0) Gst.gst_structure_free(st);
             }
-            if (CameraLogic.DeviceTarget(Gst.TypeName(dev), props, portal) is { } t && found.All(f => f.Id != t.ToString()))
-                found.Add((t.ToString(), name));
+            if (CameraLogic.DeviceTarget(Gst.TypeName(dev), props, portal) is { } t) found.Add((t, name, CameraLogic.V4l2Path(props)));
         });
-        var names = CameraLogic.UniqueNames(found.Select(f => f.Name).ToList());
-        return found.Select((f, i) => new CameraDeviceInfo(f.Id, names[i])).ToList();
+        var unique = CameraLogic.Dedupe(found);
+        var names = CameraLogic.UniqueNames(unique.Select(f => f.Name).ToList());
+        return unique.Select((f, i) => new CameraDeviceInfo(f.Target.ToString(), names[i])).ToList();
     }
 
     public ICameraSource Open(string deviceId, int width, int height, int fps)

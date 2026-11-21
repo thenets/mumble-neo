@@ -57,6 +57,14 @@ public static class Brand
         .neo-hangup { background: #ed4245; color: white; }
         .neo-hangup:hover { background: shade(#ed4245, 1.1); }
         .neo-avatar-picture { border-radius: 9999px; }
+        .neo-camera-grid { margin: 8px 12px 4px 12px; }
+        .neo-camera-tile { background: rgba(0, 0, 0, 0.88); border-radius: 10px; box-shadow: inset 0 0 0 1px alpha(white, 0.08); }
+        .neo-camera-tile.focused { box-shadow: inset 0 0 0 2px #5865f2; }
+        .neo-camera-name { color: white; background: alpha(black, 0.55); border-radius: 9999px; padding: 2px 8px;
+                           font-size: 11px; font-weight: bold; }
+        .neo-camera-placeholder { color: alpha(white, 0.5); }
+        .neo-camera-badge { min-width: 20px; min-height: 20px; padding: 0; color: #5865f2; }
+        .neo-camera-badge.pressed { background: alpha(#5865f2, 0.18); }
         """;
 
     private static Gtk.CssProvider? _provider;

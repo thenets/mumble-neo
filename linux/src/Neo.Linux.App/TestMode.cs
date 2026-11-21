@@ -18,7 +18,8 @@
 // Chat (badge, notify, sound, focus, notify-open, toast-click, desktop-shot),
 // voice controls (sendkey, tray, tray-menu, tray-pick, window, open-settings,
 // close-settings, dock-menu), identity (menu, press, menushot), blobs (blobs)
-// and whisper (whisper-menu).
+// whisper (whisper-menu) and the camera grid (camera-tiles, camera-shot,
+// camera-menu; the camera words themselves are TestModeCore's).
 //
 // Control: stdin, or TCP with NEO_TEST_CONTROL=tcp:<host>:<port> (the VM suite
 // drives the app from the Mac host), as on Windows. Test mode keeps everything
@@ -57,6 +58,7 @@ public sealed partial class TestMode : TestModeCore
         RegisterIdentity();
         RegisterBlobs();
         RegisterWhisper();
+        RegisterCamera();
     }
 
     // Each lane implements its own in TestMode.<Lane>.cs.
@@ -65,6 +67,7 @@ public sealed partial class TestMode : TestModeCore
     partial void RegisterIdentity();
     partial void RegisterBlobs();
     partial void RegisterWhisper();
+    partial void RegisterCamera();
 
     /// <summary>"shot": the window to a PNG, answered with a shot line (or an error naming the word).</summary>
     private void Shot(string path, string word, bool withPopovers, bool sayLayers) => Shot(path, word, withPopovers, sayLayers, 0);
