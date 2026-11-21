@@ -312,9 +312,11 @@ export async function openFrame(
     const posP = sealedPos
       ? subtle.decrypt({ name: 'AES-GCM', iv: frameNonce(DOMAIN_POSITION, k.keyId, k.counter), additionalData: aad }, frameKey, sealedPos.slice())
       : undefined
-    const opus = new Uint8Array(await opusP)
-    if (!posP) return { opus, keyId: k.keyId, counter: k.counter }
-    const p = await posP
+    // Both awaited together: a position that fails while the body is still
+    // decrypting must not be left a rejection nobody handles yet.
+    const [opusBuf, p] = await Promise.all([opusP, posP])
+    const opus = new Uint8Array(opusBuf)
+    if (!p) return { opus, keyId: k.keyId, counter: k.counter }
     if (p.byteLength !== 12) return null
     const dv = new DataView(p)
     return { opus, pos: { x: dv.getFloat32(0, true), y: dv.getFloat32(4, true), z: dv.getFloat32(8, true) }, keyId: k.keyId, counter: k.counter }

@@ -191,6 +191,33 @@ describe('frames', () => {
     expect((await openFrame(fk, meta, s.body))?.pos).toBeUndefined()
   })
 
+  it('a position that fails before the body finishes is no unhandled rejection', async () => {
+    const fk = await deriveFrameKey(sk, 4, 0, 2)
+    const s = await sealFrame(fk, meta, opus, { x: 1, y: 2, z: 3 })
+    // The body's decrypt resolves late; the position's rejects at once (a
+    // tampered position on a loaded machine, where the body takes longer).
+    const real = crypto.subtle
+    let calls = 0
+    const subtle = {
+      decrypt: (alg: AlgorithmIdentifier, key: CryptoKey, data: BufferSource) =>
+        calls++ === 0
+          ? new Promise<ArrayBuffer>((ok, fail) => setTimeout(() => real.decrypt(alg, key, data).then(ok, fail), 30))
+          : Promise.reject(new Error('bad decrypt')),
+    } as unknown as SubtleCrypto
+    const unhandled: unknown[] = []
+    const onUnhandled = (e: unknown) => unhandled.push(e)
+    type Proc = { on(ev: string, f: (e: unknown) => void): void; off(ev: string, f: (e: unknown) => void): void }
+    const proc = (globalThis as unknown as { process: Proc }).process
+    proc.on('unhandledRejection', onUnhandled)
+    try {
+      expect(await openFrame(fk, meta, s.body, s.pos, subtle)).toBeNull()
+      await new Promise((r) => setTimeout(r, 10))
+    } finally {
+      proc.off('unhandledRejection', onUnhandled)
+    }
+    expect(unhandled).toEqual([])
+  })
+
   it('refuses tampering with anything bound', async () => {
     const fk = await deriveFrameKey(sk, 4, 0, 2)
     const s = await sealFrame(fk, meta, opus, { x: 1, y: 2, z: 3 })

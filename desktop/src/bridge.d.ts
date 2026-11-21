@@ -32,6 +32,12 @@ export interface NeoDesktop {
   setStatus(s: NeoDesktopStatus): void
   /** Back to the server picker. */
   switchServer(): void
+  /**
+   * Optional; only the Android app has it (the desktop app does not): cb runs
+   * when the app goes to the background, and the page turns the camera off
+   * (camera capture is foreground-only there). Returns the unsubscribe.
+   */
+  onBackground?(cb: () => void): () => void
 }
 
 declare global {

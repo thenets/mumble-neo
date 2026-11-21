@@ -3,6 +3,7 @@ import { FakeTransport } from '../net/fakeTransport'
 import { FrameReader } from '../net/framing'
 import {
   PAUSE_PROBE_MS,
+  PROBE_CAPACITY_TRUST_MS,
   ShareBucket,
   RESHAPE_SETTLE_MS,
   RateController,
@@ -741,6 +742,91 @@ describe('RateController: simulcast', () => {
     expect(probed).toBeGreaterThan(40_000)
     expect(probed - 40_000).toBeLessThanOrEqual(PAUSE_PROBE_MS)
     expect(rc.state.bitrate).toBe(400_000)
+  })
+
+  it('does not probe layer 0 on a link measured to carry only the small layer, even through a run of empty samples', () => {
+    // The 1.5M uplink step again, now with the throughput the transport took
+    // each second. While the streams were backed up (the drop) it measured
+    // the link: ~1.4 Mbit/s, short of the small layer (1.1M) plus layer 0's
+    // floor (0.4M). An empty queue three samples running happens by chance
+    // there; it is no evidence of room for layer 0.
+    const rc = new RateController(4_000_000, 30, undefined, 'fast', 1_100_000)
+    let t = 0
+    for (; t < 15_000; ) rc.sample({ budgetDrops: 0, fill: 0, throughput: 5_000_000 }, (t += 1000))
+    while (!rc.state.paused && t < 25_000) rc.sample({ budgetDrops: 0, fill: 1.5, throughput: 1_400_000 }, (t += 1000))
+    expect(rc.state.paused).toBe(true)
+    const pausedAt = t
+    // The rest of the step: the queue drains, the small layer is all that is sent.
+    const resumedAt: number[] = []
+    for (; t < 40_000; ) {
+      rc.sample({ budgetDrops: 0, fill: 0, growth: 0, throughput: 1_050_000 }, (t += 1000))
+      if (!rc.state.paused) resumedAt.push(t)
+    }
+    expect(t - pausedAt).toBeGreaterThan(PAUSE_PROBE_MS + 3000)
+    expect(resumedAt).toEqual([])
+    // The measurement goes stale: layer 0 is probed again (the link may have recovered).
+    let probed = -1
+    for (let i = 0; i < 30 && probed < 0; i++) {
+      rc.sample({ budgetDrops: 0, fill: 0, throughput: 1_100_000 }, (t += 1000))
+      if (!rc.state.paused) probed = t
+    }
+    expect(probed).toBeGreaterThan(0)
+    expect(probed - pausedAt).toBeLessThanOrEqual(PROBE_CAPACITY_TRUST_MS + 1000)
+  })
+
+  it('probes layer 0 at once when the measured throughput shows room for the small layer plus its floor', () => {
+    const rc = new RateController(4_000_000, 30, undefined, 'fast', 1_100_000)
+    let t = 0
+    // Backed up, but the link carried 2.5 Mbit/s: enough for 1.1M + 0.4M with a margin.
+    while (!rc.state.paused) rc.sample({ budgetDrops: 0, fill: 1.5, throughput: 2_500_000 }, (t += 1000))
+    const pausedAt = t
+    let probed = -1
+    for (let i = 0; i < 20 && probed < 0; i++) {
+      rc.sample({ budgetDrops: 0, fill: 0, throughput: 1_100_000 }, (t += 1000))
+      if (!rc.state.paused) probed = t
+    }
+    expect(probed - pausedAt).toBeGreaterThanOrEqual(PAUSE_PROBE_MS)
+    expect(probed - pausedAt).toBeLessThanOrEqual(PAUSE_PROBE_MS + 3000)
+  })
+
+  it('a probe that re-congests at once backs off, even when the pause itself comes late', () => {
+    const rc = new RateController(3_000_000, 30, undefined, 'fast', 1_000_000)
+    let t = 0
+    while (!rc.state.paused) rc.sample(bad, (t += 1000))
+    for (let i = 0; i < 60 && rc.state.paused; i++) rc.sample(good, (t += 1000))
+    expect(rc.state.paused).toBe(false)
+    const resumedAt = t
+    // A marginal link: congested every other second, never two in a row, so
+    // layer 0 at its floor is not paused by the floor rule until much later.
+    for (let i = 0; t - resumedAt < 12_000; i++) rc.sample(i % 2 === 0 ? bad : good, (t += 1000))
+    expect(rc.state.paused).toBe(false)
+    while (!rc.state.paused) rc.sample(bad, (t += 1000))
+    const paused2 = t
+    let resumed2 = -1
+    for (let i = 0; i < 120 && resumed2 < 0; i++) {
+      rc.sample(good, (t += 1000))
+      if (!rc.state.paused) resumed2 = t
+    }
+    expect(resumed2 - paused2).toBeGreaterThanOrEqual(2 * PAUSE_PROBE_MS)
+    // And again: the wait keeps doubling, up to its cap.
+    while (!rc.state.paused) rc.sample(bad, (t += 1000))
+    const paused3 = t
+    let resumed3 = -1
+    for (let i = 0; i < 120 && resumed3 < 0; i++) {
+      rc.sample(good, (t += 1000))
+      if (!rc.state.paused) resumed3 = t
+    }
+    expect(resumed3 - paused3).toBeGreaterThanOrEqual(4 * PAUSE_PROBE_MS)
+    // A probe that holds resets the wait.
+    for (let i = 0; i < 30; i++) rc.sample(good, (t += 1000))
+    while (!rc.state.paused) rc.sample(bad, (t += 1000))
+    const paused4 = t
+    let resumed4 = -1
+    for (let i = 0; i < 120 && resumed4 < 0; i++) {
+      rc.sample(good, (t += 1000))
+      if (!rc.state.paused) resumed4 = t
+    }
+    expect(resumed4 - paused4).toBeLessThan(2 * PAUSE_PROBE_MS)
   })
 
   it('severe congestion (a second of video stuck, two samples running) pauses layer 0 at once, then halves the small layer', () => {

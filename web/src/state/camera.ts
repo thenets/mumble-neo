@@ -19,10 +19,15 @@
 //
 // Your own camera is live in the UI only when the engine and the server
 // agree (localCamera 'live' and your User.camera), as for a screen share.
+//
+// In the Android app the camera is foreground-only: the app says when it
+// goes to the background (window.neoDesktop onBackground) and your camera is
+// turned off there, as if you had pressed the button; voice goes on.
 
 import { Perm, type SessionId, type User } from '../contracts/domain'
 import type { CameraSupport, CameraWatchEntry, LocalCameraState, ShareStats } from '../contracts/engine'
 import { toast } from '../components/Toast'
+import { desktopBridge, type NeoDesktop } from '../desktop/bridge'
 import type { AppEngine } from '../engineFactory'
 import { setSetting, settingsStore, type Settings } from '../settings/store'
 import type { CameraQualitySetting } from '../settings/schema'
@@ -201,6 +206,17 @@ export function resetCameras(): void {
   cameraViewStore.set((v) => ({ ...v, focus: null }))
 }
 
+/**
+ * The app going to the background (Android) turns your camera off, cancelling
+ * a start too; returns the detach. Nothing without the app's onBackground.
+ */
+export function cameraOffInBackground(engine: Pick<AppEngine, 'stopCamera'>, desktop: Pick<NeoDesktop, 'onBackground'> | null): () => void {
+  if (!desktop?.onBackground) return () => undefined
+  return desktop.onBackground(() => {
+    if (localCameraStore.get().phase !== 'idle') engine.stopCamera()
+  })
+}
+
 // ─── engine binding ──────────────────────────────────────────────────────────
 
 /** Wire one engine's camera side to these stores (state/bind.ts calls it). */
@@ -247,6 +263,8 @@ export function bindCamera(engine: AppEngine): () => void {
       }
     }),
   )
+
+  offs.push(cameraOffInBackground(engine, desktopBridge()))
 
   // The page hidden for a while: stop receiving.
   if (typeof document !== 'undefined') {

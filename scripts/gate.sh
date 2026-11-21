@@ -95,7 +95,9 @@ add transfers e2e 'make -s --no-print-directory e2e-transfers'
 add screenshare-net e2e 'make -s --no-print-directory e2e-screenshare-net'
 # The desktop app's smoke suite: the real Electron app (under xvfb when there
 # is no display) against its own server; its make target compiles desktop/.
-add desktop e2e 'make -s --no-print-directory desktop-test'
+# On a macOS host it runs only with DESKTOP_GATE=1 (the test VM): the app
+# raises keychain and permission prompts there, like desktop-tauri.
+add desktop e2e 'if [ "$(uname -s)" = Darwin ] && [ "${DESKTOP_GATE:-}" != 1 ]; then echo "desktop: SKIPPED: macOS host: the app raises keychain and permission prompts, so it runs only with DESKTOP_GATE=1 (set it in the test VM)"; else make -s --no-print-directory desktop-test; fi'
 # The Tauri desktop app (desktop-tauri/): cargo test, then its smoke suite, the
 # real app against its own server. Without Rust (or, on Linux, WebKitGTK and a
 # display) it passes with a SKIPPED line rather than failing the gate.

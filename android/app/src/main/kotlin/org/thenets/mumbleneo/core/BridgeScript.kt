@@ -27,6 +27,13 @@ object BridgeScript {
     fun saveUrl(url: String, name: String): String =
         "window.__neoAndroidSave && window.__neoAndroidSave(${JSONObject.quote(url)}, ${JSONObject.quote(name)});"
 
+    /**
+     * A script for evaluateJavascript when the app goes to the background:
+     * the page's onBackground callbacks run (the web client turns the camera
+     * off; voice goes on). Nothing on a page without the bridge.
+     */
+    const val BACKGROUND = "window.__neoAndroidBackground && window.__neoAndroidBackground();"
+
     private val TEMPLATE = """
 (() => {
   'use strict';
@@ -58,6 +65,7 @@ object BridgeScript {
     if (!post({ id, m, a })) { waiting.delete(id); resolve({ ok: false, error: 'The app is not reachable from this page.' }); return; }
     setTimeout(() => { if (waiting.delete(id)) resolve({ ok: false, error: 'The app gave no answer.' }); }, 5000);
   });
+  const background = new Set();
   const bridge = Object.freeze({
     version: __VERSION__,
     platform: 'android',
@@ -77,7 +85,17 @@ object BridgeScript {
       } });
     },
     switchServer() { post({ m: 'switchServer' }); },
+    onBackground(cb) {
+      if (typeof cb !== 'function') throw new TypeError('onBackground takes a function');
+      background.add(cb);
+      return () => { background.delete(cb); };
+    },
   });
+  // The app went behind (MainActivity.onStop): the page turns the camera off.
+  const wentBehind = () => {
+    for (const cb of [...background]) { try { cb(); } catch (e) { /* the next one still runs */ } }
+  };
+  Object.defineProperty(window, '__neoAndroidBackground', { value: wentBehind, enumerable: false, configurable: false, writable: false });
   Object.defineProperty(window, 'neoDesktop', { value: bridge, enumerable: false, configurable: false, writable: false });
 
   // --- saving files ---

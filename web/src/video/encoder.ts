@@ -94,7 +94,11 @@
 //     PAUSE_PROBE_MS after the pause and on a clean link, layer 0 resumes
 //     at its floor with a keyframe on a new stream, and its
 //     bitrate climbs back. A layer 0 that has to pause again within 10 s of
-//     resuming waits twice as long before the next probe (at most 60 s).
+//     resuming, or before it held a clean link for 5 s, waits twice as long
+//     before the next probe (at most 60 s). A link measured, while the
+//     streams were backed up, to carry less than the small layer plus layer
+//     0's floor (with a margin) gets no probe until that measure is
+//     PROBE_CAPACITY_TRUST_MS old.
 //
 // Shape changes: the coded size is fixed per share (every keyframe must
 // match it), but the captured surface is not: the user resizes the shared
@@ -171,6 +175,23 @@ export const PAUSE_PROBE_MAX_MS = 60_000
  * queue and pauses it again.
  */
 export const PAUSE_PROBE_FILL_S = 0.02
+/**
+ * Headroom check of the probe: when the link was measured (the
+ * throughput the transport took while the streams stayed backed up, see
+ * RateController), layer 0 is probed only if that measure carries the small
+ * layer plus layer 0's floor with this margin. An empty queue alone is no
+ * proof: on a link that only just carries the small layer it happens by chance.
+ */
+export const PROBE_HEADROOM = 1.2
+/**
+ * A link measure that says "no room" holds back the probe this long after it
+ * was taken. While layer 0 is paused only the small layer is sent, which
+ * cannot show a faster link, so the measure has to go stale for a better
+ * link to get its probe at all.
+ */
+export const PROBE_CAPACITY_TRUST_MS = 30_000
+/** A resumed layer 0 has held once it has this many clean samples in a row; until then a pause counts as a failed probe. */
+const PROBE_HELD_SAMPLES = 5
 /**
  * Severe uplink congestion (fast shares): this many seconds of video (at the
  * target bitrate) waiting in the streams, two samples (seconds) running. Simulcast
@@ -376,6 +397,11 @@ export interface LinkSample {
   fill: number
   /** How much that backlog grew since the last sample, seconds. */
   growth?: number
+  /**
+   * Bits per second the transport took from the streams since the last
+   * sample. While the streams stay backed up, that is what the link carries.
+   */
+  throughput?: number
   /** QUIC RTT from the last Pong, ms. */
   rttMs?: number
   /** Datagram loss the server saw since the last Pong, 0..1. */
@@ -440,6 +466,13 @@ export class RateController implements RateControl {
   private pausedAt = -Infinity
   private resumedAt = -Infinity
   private probeMs = PAUSE_PROBE_MS
+  /** The last resumed layer 0 held (PROBE_HELD_SAMPLES clean samples in a row) before it paused again. */
+  private probeHeld = true
+  /** The previous sample's fill (a sample backed up at both ends measures the link). */
+  private lastFill = 0
+  /** What the link was measured to carry (bits/s), and when; see linkMeasure(). */
+  private capacity = Infinity
+  private capacityAt = -Infinity
 
   /**
    * maxBitrate: layer 0's ceiling (a single layer's whole); smallMax: the
@@ -492,7 +525,30 @@ export class RateController implements RateControl {
     // above the mark on a clean link (measured: layer 0 paused for good on
     // an unlimited uplink, viewers left on 720p).
     this.severeRun = this.mode === 'fast' && s.fill >= SEVERE_FILL_S ? this.severeRun + 1 : 0
+    this.linkMeasure(s, now)
     return congested ? this.down(now, this.severeRun >= 2) : this.up(s, now)
+  }
+
+  /**
+   * The link's capacity, from the throughput: in a sample backed up at both
+   * ends (fill over 0.2 s now and a second ago) the streams never ran dry,
+   * so what the transport took is what the link carries. Any throughput
+   * above the measure raises it (the link carried at least that).
+   */
+  private linkMeasure(s: LinkSample, now: number): void {
+    const backed = s.fill > 0.2 && this.lastFill > 0.2
+    this.lastFill = s.fill
+    if (s.throughput === undefined || !(s.throughput >= 0)) return
+    if (backed || s.throughput > this.capacity) {
+      this.capacity = s.throughput
+      this.capacityAt = now
+    }
+  }
+
+  /** Evidence of room for layer 0 on top of the small layer (or no measure saying otherwise, or one gone stale). */
+  private headroom(now: number): boolean {
+    if (now - this.capacityAt >= PROBE_CAPACITY_TRUST_MS) return true
+    return this.capacity >= ((this.state.small ?? 0) + this.minBitrate) * PROBE_HEADROOM
   }
 
   private down(now: number, severe: boolean): 'rate' | 'scale' | null {
@@ -556,6 +612,7 @@ export class RateController implements RateControl {
     }
     this.clean++
     this.empty = s.fill <= PAUSE_PROBE_FILL_S ? this.empty + 1 : 0
+    if (!st.paused && this.clean >= PROBE_HELD_SAMPLES) this.probeHeld = true
     if (this.clean < 3) return null
     if (this.simulcast) {
       if (this.mode === 'quality' && st.fps < this.maxFps) return this.raiseFps()
@@ -564,11 +621,12 @@ export class RateController implements RateControl {
         return 'rate'
       }
       if (st.paused) {
-        if (now - this.pausedAt < this.probeMs || this.empty < 3) return null
+        if (now - this.pausedAt < this.probeMs || this.empty < 3 || !this.headroom(now)) return null
         // Probe: layer 0 again, from its floor.
         st.paused = false
         st.bitrate = this.minBitrate
         this.resumedAt = now
+        this.probeHeld = false
         this.clean = 0
         return 'rate'
       }
@@ -590,14 +648,18 @@ export class RateController implements RateControl {
   /**
    * Pause layer 0 (simulcast): congestion at its floor, or the server's cap
    * leaving it too few frames. Probed again after a quiet period, which
-   * doubles (at most PAUSE_PROBE_MAX_MS) when it fails within 10 s of a
-   * resume. False when there is nothing to pause.
+   * doubles (at most PAUSE_PROBE_MAX_MS) after a failed probe: a pause
+   * within 10 s of a resume, or one before the resumed layer ever held
+   * (PROBE_HELD_SAMPLES clean samples in a row; a probe congesting every
+   * other second reaches the floor rule's pause only late). False when
+   * there is nothing to pause.
    */
   pauseTop(now: number): boolean {
     const st = this.state
     if (!this.simulcast || st.paused) return false
     st.paused = true
-    this.probeMs = now - this.resumedAt < 10_000 ? Math.min(PAUSE_PROBE_MAX_MS, this.probeMs * 2) : PAUSE_PROBE_MS
+    const failed = now - this.resumedAt < 10_000 || !this.probeHeld
+    this.probeMs = failed ? Math.min(PAUSE_PROBE_MAX_MS, this.probeMs * 2) : PAUSE_PROBE_MS
     this.pausedAt = now
     return true
   }
@@ -870,6 +932,8 @@ export class ShareEncoder {
   private last = { fps: 0 }
   private link: { rttMs?: number; loss?: number } = {}
   private lastBacklog = 0
+  /** Per open stream: its buffered bytes at the last tick and the bytes written to it since (the throughput sample). */
+  private taken = new Map<VideoSendStream, { buf: number; written: number }>()
   private readonly counters = { superseded: 0, letterboxed: 0, letterboxMs: 0, repeated: 0, slots: 0 }
   readonly mode: ShareMode
   private readonly clock: FrameClock<VideoFrame> | null
@@ -1379,6 +1443,9 @@ export class ShareEncoder {
       return
     }
     this.bucket?.take(cost, this.now())
+    const tk = this.taken.get(g.stream)
+    if (tk) tk.written += bytes.length
+    else this.taken.set(g.stream, { buf: 0, written: bytes.length })
     l.winBytes += cost
     l.winFrames++
     if (key) {
@@ -1462,9 +1529,25 @@ export class ShareEncoder {
       corrected = true
     }
     let queued = 0
-    for (const l of this.layers) for (const g of [l.prev, l.cur]) if (g && g.stream.desiredSize !== null) queued += g.stream.buffered
+    // What the transport took from each stream still open since the last
+    // tick: its backlog then, plus what was written, minus its backlog now.
+    // A stream gone meanwhile (reset, superseded) is left out: the measure
+    // errs low, never high.
+    let took = 0
+    const taken = new Map<VideoSendStream, { buf: number; written: number }>()
+    for (const l of this.layers) {
+      for (const g of [l.prev, l.cur]) {
+        if (!g || g.stream.desiredSize === null) continue
+        const buf = g.stream.buffered
+        queued += buf
+        const tk = this.taken.get(g.stream)
+        if (tk) took += Math.max(0, tk.buf + tk.written - buf)
+        taken.set(g.stream, { buf, written: 0 })
+      }
+    }
+    this.taken = taken
     const fill = (queued * 8) / this.activeBitrate()
-    const sample: LinkSample = { budgetDrops: this.budgetDrops, fill, growth: fill - this.lastBacklog }
+    const sample: LinkSample = { budgetDrops: this.budgetDrops, fill, growth: fill - this.lastBacklog, throughput: (took * 8000) / dt }
     this.lastBacklog = fill
     if (this.link.rttMs !== undefined) sample.rttMs = this.link.rttMs
     if (this.link.loss !== undefined) sample.loss = this.link.loss
