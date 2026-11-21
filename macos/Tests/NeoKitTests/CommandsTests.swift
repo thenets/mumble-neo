@@ -278,8 +278,10 @@ struct CommandsTests {
 
     @Test func theTypesAreExactlyTheProtoCasesTheUiMaySend() throws {
         let fields = try protoClientMessageFields().map(camel)
-        let engineOwned: Set<String> = ["hello", "authenticate", "ping", "senderKeys", "keyRequest"]
-        #expect(fields.count == 33)
+        // The handshake, pings and E2EE are libneo's; so are the camera
+        // messages (neo_send refuses them: neo_camera_* send them).
+        let engineOwned: Set<String> = ["hello", "authenticate", "ping", "senderKeys", "keyRequest", "cameraStart", "cameraStop", "cameraWatch"]
+        #expect(fields.count == 36)
         #expect(Set(fields).subtracting(engineOwned) == Set(ClientCommand.allTypes))
     }
 
