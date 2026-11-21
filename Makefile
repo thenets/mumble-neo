@@ -336,7 +336,7 @@ macos-e2e: ## Native macOS app: the end-to-end suite in the test VM (SKIPPED unl
 DOTNET ?= $(shell dotnet/scripts/toolchain.sh --dotnet 2>/dev/null || echo dotnet)
 
 .PHONY: dotnet-native dotnet-test windows-native windows-test
-dotnet-native: ## Native clients: libneo and opus for win-arm64, win-x64, linux-arm64, linux-x64 and the host, in dotnet/native/<rid>/
+dotnet-native: ## Native clients: libneo, opus and the VP9 codec (neovpx, libvpx) for win-arm64, win-x64, linux-arm64, linux-x64 and the host, in dotnet/native/<rid>/
 	dotnet/scripts/native.sh
 
 dotnet-test: ## Native clients: the host's libraries, then dotnet test of the portable projects (dotnet/Neo.sln) and node --test windows/test/*.test.mjs linux/test/*.test.mjs
