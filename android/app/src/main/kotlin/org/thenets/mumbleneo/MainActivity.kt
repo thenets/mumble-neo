@@ -53,6 +53,7 @@ import org.thenets.mumbleneo.core.Address
 import org.thenets.mumbleneo.core.Bridge
 import org.thenets.mumbleneo.core.BridgeScript
 import org.thenets.mumbleneo.core.FileAccept
+import org.thenets.mumbleneo.core.MediaAccess
 import org.thenets.mumbleneo.core.Trust
 import org.thenets.mumbleneo.core.VoiceNotice
 import org.thenets.mumbleneo.core.VoiceSession
@@ -91,7 +92,20 @@ class MainActivity : Activity() {
     private var script: ScriptHandler? = null
     private var listening = false
 
-    private var pendingMic: PermissionRequest? = null
+    // The page's microphone and camera asks: our origin only, after Android's own permission.
+    private val media = MediaAccess(
+        object : MediaAccess.Effects<PermissionRequest> {
+            override fun resources(r: PermissionRequest) = r.resources.toList()
+            override fun ours(r: PermissionRequest) = chosen != null && Address.addressOfUrl(r.origin.toString()) == chosen
+            override fun held(permission: String) = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+            override fun ask(permissions: List<String>) = requestPermissions(permissions.toTypedArray(), REQ_MEDIA)
+            override fun grant(r: PermissionRequest, resources: List<String>) = r.grant(resources.toTypedArray())
+            override fun deny(r: PermissionRequest) {
+                Log.i(TAG, "permission refused: ${r.resources.joinToString()} for ${r.origin}")
+                r.deny()
+            }
+        },
+    )
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     private var fullscreen: View? = null
     private var fullscreenCallback: WebChromeClient.CustomViewCallback? = null
@@ -159,6 +173,16 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         web.onResume()
+    }
+
+    // The camera is foreground-only: once the app is no longer visible (not on
+    // onPause, which Android's own permission dialog and split screen also
+    // cause) the page turns it off, as if its button were pressed. Voice goes
+    // on. Android would cut a background app's camera anyway; this ends it
+    // cleanly, with the page's button off.
+    override fun onStop() {
+        super.onStop()
+        if (chosen != null && !isChangingConfigurations) web.evaluateJavascript(BridgeScript.BACKGROUND, null)
     }
 
     override fun onDestroy() {
@@ -331,8 +355,7 @@ class MainActivity : Activity() {
         voice.end()
         voice.setServer(null)
         removeBridge()
-        pendingMic?.deny()
-        pendingMic = null
+        media.clear()
         askDialog?.dismiss()
         askDialog = null
         askWaiting.forEach { it.cancel() }
@@ -484,25 +507,9 @@ class MainActivity : Activity() {
     }
 
     private inner class Chrome : WebChromeClient() {
-        override fun onPermissionRequest(request: PermissionRequest) {
-            val ours = chosen != null && Address.addressOfUrl(request.origin.toString()) == chosen
-            if (!ours || PermissionRequest.RESOURCE_AUDIO_CAPTURE !in request.resources) {
-                Log.i(TAG, "permission refused: ${request.resources.joinToString()} for ${request.origin}")
-                request.deny()
-                return
-            }
-            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
-                return
-            }
-            pendingMic?.deny()
-            pendingMic = request
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
-        }
+        override fun onPermissionRequest(request: PermissionRequest) = media.request(request)
 
-        override fun onPermissionRequestCanceled(request: PermissionRequest) {
-            if (pendingMic === request) pendingMic = null
-        }
+        override fun onPermissionRequestCanceled(request: PermissionRequest) = media.canceled(request)
 
         override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
             if (!Address.sameOrigin(view.url, chosen)) return false
@@ -612,15 +619,8 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode != REQ_MIC) return
-        val req = pendingMic ?: return
-        pendingMic = null
-        val ok = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
-        if (ok && chosen != null && Address.addressOfUrl(req.origin.toString()) == chosen) {
-            req.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
-        } else {
-            req.deny()
-        }
+        // MediaAccess reads the outcome back with checkSelfPermission.
+        if (requestCode == REQ_MEDIA) media.answered()
     }
 
     private fun askNotifications() {
@@ -791,7 +791,7 @@ class MainActivity : Activity() {
 
     private companion object {
         const val TAG = "mumble-neo"
-        const val REQ_MIC = 1
+        const val REQ_MEDIA = 1
         const val REQ_FILE = 2
         const val REQ_NOTIFY = 3
         const val SAVE_DIR = "mumble-neo"
