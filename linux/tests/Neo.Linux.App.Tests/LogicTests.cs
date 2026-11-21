@@ -172,3 +172,22 @@ public class ThemesTests
         Assert.Equal(Adw.ColorScheme.ForceDark, Themes.Scheme(null, ThemeChoice.Dark));
     }
 }
+
+public class AppInstanceTests
+{
+    [Theory]
+    // A normal launch owns the app id on the bus: notification clicks reach it.
+    [InlineData(false, false, null, true)]
+    [InlineData(false, false, "post", true)]
+    // Test and demo runs start several at once.
+    [InlineData(true, false, null, false)]
+    [InlineData(false, true, null, false)]
+    [InlineData(false, true, "post", false)]
+    // The test instance that posts real notifications takes the clicks.
+    [InlineData(true, false, "post", true)]
+    public void UniqueUnlessSeveralRunAtOnce(bool test, bool fake, string? notify, bool unique)
+    {
+        Assert.Equal(unique, AppInstance.Unique(test, fake, notify));
+        Assert.Equal(unique ? Gio.ApplicationFlags.DefaultFlags : Gio.ApplicationFlags.NonUnique, AppInstance.Flags(unique));
+    }
+}

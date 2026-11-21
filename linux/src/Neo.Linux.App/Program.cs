@@ -18,9 +18,10 @@ public static class Program
     {
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Error("unhandled (domain)", e.ExceptionObject as Exception);
         TaskScheduler.UnobservedTaskException += (_, e) => Log.Error("unobserved task", e.Exception);
-        // NonUnique: test runs start several at once (the web e2e's alice and bob).
-        var app = Adw.Application.New(AppId, Gio.ApplicationFlags.NonUnique);
         var launch = LaunchOptions.Current();
+        // Unique, so notification clicks reach it; test and demo runs NonUnique (AppInstance).
+        var unique = AppInstance.Unique(launch.Test is not null, launch.Fake is not null, LaunchOptions.Value("NEO_TEST_NOTIFY"));
+        var app = Adw.Application.New(AppId, AppInstance.Flags(unique));
         var neo = new NeoApp(app, launch, () => LinuxPlatform.Services(launch));
         app.OnActivate += (_, _) => neo.Activate();
         app.OnShutdown += (_, _) => neo.Shutdown();
