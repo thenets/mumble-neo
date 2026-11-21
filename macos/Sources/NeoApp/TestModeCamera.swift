@@ -19,7 +19,8 @@
 //   camera focus <name>|off           enlarge a camera / back to the grid
 //   camera tile <name> <w> <h> [scale] [hidden]   report a tile's size (as a drawn tile would)
 //   cameras                           neotest cameras grid=<sessions|-> wanted=<sessions|-> focus=<n|-> blocker=<why|->
-//   camera frames                     neotest camera-frames session=<n> frames=<n> width=<n> height=<n> (each camera
+//   camera frames                     neotest camera-frames session=<n> frames=<n> width=<n> height=<n> luma=<0..255>
+//                                     mirrored=0|1 (each camera
 //                                     that had a picture; session 0 is your preview), then neotest camera-frames total=<n>
 //   camera stats                      neotest camera-stats send_fps= send_kbps= step= layers=<WxH,…|-> view=<session:fps:WxH,…|->
 
@@ -116,7 +117,10 @@ final class TestModeCamera {
         case "frames":
             let all = frames.allCounters
             for (s, c) in all.sorted(by: { $0.key < $1.key }) {
-                TestMode.say("camera-frames", ["session": "\(s)", "frames": "\(c.frames)", "width": "\(c.width)", "height": "\(c.height)"])
+                TestMode.say("camera-frames", [
+                    "session": "\(s)", "frames": "\(c.frames)", "width": "\(c.width)", "height": "\(c.height)", "luma": "\(c.luma)",
+                    "mirrored": c.mirrored ? "1" : "0",
+                ])
             }
             TestMode.say("camera-frames", ["total": "\(all.values.reduce(0) { $0 + $1.frames })"])
         case "stats":

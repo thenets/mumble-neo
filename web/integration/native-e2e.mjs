@@ -41,6 +41,7 @@
  *   5  relay forced on both sides
  *   6  avatars and comments (lane 3.5)
  *   7  push to talk, mute, deafen (lane 3.2)
+ *   8  camera video (PLATFORM_CAPS.camera; the Mac first)
  *   identity: register, link codes, the admin token (lane 3.4)
  *
  * Each step is `async (ctx) => …` with `ctx = { h, args, ctl, launch, shot,
@@ -906,14 +907,18 @@ async function quietFor(app, freqs, ms) {
  *   keyPaths       step 7's real key paths: the in-window key through the key
  *                  router, a real key event through the global hook (also
  *                  needs the app to report "hotkeys")
+ *   camera         step 8: the camera words (camera on|off|frames|stats,
+ *                  cameras, ...) and a camera grid; the app sends test mode's
+ *                  synthetic camera (NEO_TEST_CAMERA=synthetic)
  *
  * runNativeSuite's `caps` overrides these per run.
  */
 export const PLATFORM_CAPS = {
-  macos: {},
-  windows: { drawnMenus: true, liveInfo: true, whisperShots: true, volumeShot: true, desktopChat: true, keyPaths: true },
+  macos: { camera: true },
+  // camera: the shared layer has the words (TestModeCore.Camera.cs); on once the app draws the grid ().
+  windows: { drawnMenus: true, liveInfo: true, whisperShots: true, volumeShot: true, desktopChat: true, keyPaths: true, camera: false },
   // Global keys (the GlobalShortcuts portal) are Phase 3's voice lane: no keyPaths yet.
-  linux: { drawnMenus: true, liveInfo: true, whisperShots: true, volumeShot: true, desktopChat: true, keyPaths: false },
+  linux: { drawnMenus: true, liveInfo: true, whisperShots: true, volumeShot: true, desktopChat: true, keyPaths: false, camera: false },
 }
 
 /**
@@ -1880,4 +1885,205 @@ export async function stepVoiceControls(ctx) {
   await dave.close()
   const qv = await vc.quit()
   h.check('the voice-controls app quits cleanly on "quit"', qv.code === 0, `exit ${qv.code ?? qv.signal}`)
+}
+
+// ── step 8: camera video ───────────────────────────────────────────
+
+/** "camera frames": the app's per-camera counters, by session ("0" is its preview). */
+export async function appCameraFrames(app) {
+  const from = app.lines.length
+  app.send('camera frames')
+  await app.waitFor('camera-frames', (e) => e.total !== undefined, 8000, from)
+  const out = {}
+  for (const e of app.lines.slice(from)) if (e.word === 'camera-frames' && e.session !== undefined) out[e.session] = e
+  return out
+}
+
+/** "cameras": the app's grid and wanted set (session lists) and its blocker. */
+export async function appCameras(app) {
+  const from = app.lines.length
+  app.send('cameras')
+  const e = await app.waitFor('cameras', () => true, 8000, from)
+  const list = (s) => (!s || s === '-' ? [] : s.split(',').map(Number))
+  return e ? { grid: list(e.grid), wanted: list(e.wanted), focus: e.focus, blocker: e.blocker } : null
+}
+
+/** "camera stats". */
+export async function appCameraStats(app) {
+  const from = app.lines.length
+  app.send('camera stats')
+  return app.waitFor('camera-stats', () => true, 8000, from)
+}
+
+/** The app decodes session's camera: its frame count grows between two polls, with a real picture. */
+async function appDecodes(app, session, within = 20000) {
+  const end = Date.now() + within
+  let prev = null
+  let last = null
+  while (Date.now() < end) {
+    last = (await appCameraFrames(app))[String(session)] ?? null
+    if (prev && last && Number(last.frames) > Number(prev.frames) && Number(last.width) > 0 && Number(last.luma) > 20) return { ok: true, f: last }
+    prev = last
+    await sleep(1000)
+  }
+  return { ok: false, f: last }
+}
+
+const camText = (f) => (f ? `${f.frames} frames, ${f.width}x${f.height}, luma ${f.luma}${f.mirrored === '1' ? ', mirrored' : ''}` : 'no frames')
+
+/** The web client's camera debug hook (window.__mumbleNeo.camera), data only. */
+function webCamera(peer) {
+  return peer.page.evaluate(() => {
+    const c = window.__mumbleNeo?.camera
+    if (!c) return null
+    return JSON.parse(JSON.stringify({ local: c.local, viewers: c.viewers, subscriptions: c.subscriptions }))
+  })
+}
+
+/** The web client draws session's camera: frames drawn advance, and the canvas holds a picture. */
+async function webDecodes(peer, session, within = 20000) {
+  const end = Date.now() + within
+  let prev = null
+  let detail = 'no viewer'
+  let advancing = false
+  while (Date.now() < end && !advancing) {
+    const v = (await webCamera(peer))?.viewers?.[session] ?? null
+    detail = `${prev?.framesRendered ?? '-'} -> ${v?.framesRendered ?? '-'}${v ? `, layer ${v.layerWidth}x${v.layerHeight}` : ''}`
+    if (prev && v && v.framesRendered > prev.framesRendered) advancing = true
+    prev = v
+    if (!advancing) await sleep(1500)
+  }
+  const POINTS = [[0.2, 0.2], [0.5, 0.5], [0.8, 0.8], [0.3, 0.7], [0.7, 0.3]]
+  const px = await until(async () => {
+    const p = await peer.page.evaluate(([s, pts]) => window.__mumbleNeo?.camera?.samplePixels(s, pts) ?? null, [session, POINTS])
+    if (!p || p.length === 0) return null
+    const lum = p.map((c) => c[0] + c[1] + c[2])
+    return p.some((c) => Math.max(c[0], c[1], c[2]) > 40) && Math.max(...lum) - Math.min(...lum) > 30 ? p : null
+  }, 10000)
+  return { ok: advancing && !!px, detail: `${detail}; ${px ? 'a picture' : 'no picture (black or flat)'}` }
+}
+
+/**
+ * 8. Camera video (PLATFORM_CAPS.camera): a web client and the app in Root.
+ * The app turns its camera on (test mode's synthetic test pattern through
+ * the app's own VP9 encoder): the web client lists it, shows its badge and
+ * tile and draws its pictures; the app shows its own preview, mirrored, and
+ * sends both simulcast layers. The web client turns its camera on (Chromium's
+ * fake device) and the app decodes it. A second app instance, in dark
+ * appearance, watches both (libneo to libneo). Screenshots of the camera
+ * grid in light and dark (and an enlarged tile) in .gate/logs/<prefix>-camera/.
+ * Then both turn their cameras off and every grid clears.
+ */
+export async function stepCamera(ctx) {
+  const { h } = ctx
+  if (!ctx.caps.camera) {
+    console.log('\n  8. Camera video: not on this platform yet (PLATFORM_CAPS.camera)')
+    return
+  }
+  console.log('\n  8. Camera video: the app and a web client send and watch cameras')
+  const dir = join(ROOT, `.gate/logs/${ctx.prefix}-camera`)
+  const web = await h.join({ name: `vera${RUN}` })
+  await h.connected(web)
+  await web.context.grantPermissions(['microphone', 'camera'], { origin: new URL(h.url).origin }).catch(() => undefined)
+  const app = ctx.launch({ name: `${ctx.name}cam${RUN}`, label: 'camera', env: { NEO_TEST_CAMERA: 'synthetic' } })
+  const dark = { app: null }
+  try {
+    const conn = await app.waitFor('connected', () => true, 45000)
+    h.check('camera: the app connects', !!conn, conn ? `session ${conn.session}` : app.stderr.slice(-3).join(' | '))
+    await h.seesAll(web, [app.name])
+    const appS = Number(conn?.session ?? (await sessionOf(web, app.name)))
+    const ready = await until(async () => {
+      const c = await appCameras(app)
+      return c && c.blocker === '-' ? c : null
+    }, 10000)
+    h.check('camera: nothing stops the app from turning its camera on', !!ready, JSON.stringify(ready))
+
+    // The app's camera, watched by the web client.
+    app.send('camera on')
+    const live = await app.waitFor('camera', (e) => e.phase === 'live' || (e.phase === 'idle' && e.error !== '-'), 20000)
+    h.check('camera: the app turns its camera on (synthetic test pattern, its own VP9 encoder)', live?.phase === 'live', live?.line ?? 'no camera line')
+    h.check('…720p at 30 fps under Auto', live?.width === '1280' && live.height === '720' && live.fps === '30' && live.quality === 'auto', live ? `${live.width}x${live.height}@${live.fps} ${live.quality}` : '')
+    const roster = await until(() => web.page.evaluate((n) => (window.mumbleNeo?.getUsers() ?? []).find((u) => u.name === n)?.camera ?? null, app.name), 10000)
+    h.check(`${web.name}'s roster has the app's camera`, roster?.height === 720, JSON.stringify(roster))
+    h.check(`${web.name} sees the app's camera badge`, !!(await until(async () => (await web.page.locator(`[data-camera-badge="${appS}"]`).count()) >= 1, 10000)))
+    h.check(`${web.name}'s grid shows the app's tile`, !!(await until(async () => (await web.page.locator(`[data-camera-tile="${appS}"]`).count()) === 1, 10000)))
+    const webSees = await webDecodes(web, appS)
+    h.check(`${web.name} decodes and draws the app's camera`, webSees.ok, webSees.detail)
+    const preview = await until(async () => {
+      const f = (await appCameraFrames(app))['0']
+      return f && Number(f.frames) > 5 ? f : null
+    }, 10000)
+    h.check('the app shows its own preview, mirrored', preview?.mirrored === '1' && Number(preview.luma) > 20, camText(preview))
+    const sent = await until(async () => {
+      const s = await appCameraStats(app)
+      return s && s.layers === '1280x720,640x360' && Number(s.send_fps) > 5 ? s : null
+    }, 15000)
+    h.check('the app sends both simulcast layers (720p and 360p)', !!sent, sent?.line ?? (await appCameraStats(app))?.line)
+
+    // The web client's camera, watched by the app.
+    await web.page.locator('[data-camera-toggle]').first().click()
+    const webLive = await until(async () => ((await webCamera(web))?.local?.phase === 'live' ? (await webCamera(web)).local : null), 15000)
+    h.check(`${web.name} turns their camera on`, !!webLive, JSON.stringify((await webCamera(web))?.local))
+    const webS = await sessionOf(web, web.name)
+    const shown = await until(async () => {
+      const c = await appCameras(app)
+      return c && c.grid.includes(webS) && c.wanted.includes(webS) ? c : null
+    }, 15000)
+    h.check(`the app's grid shows ${web.name}'s camera and asks for it`, !!shown, JSON.stringify(shown ?? (await appCameras(app))))
+    const appSees = await appDecodes(app, webS)
+    h.check(`the app decodes ${web.name}'s camera (frames keep coming, a picture)`, appSees.ok, camText(appSees.f))
+    const viewing = await until(async () => {
+      const s = await appCameraStats(app)
+      return s && s.view.split(',').some((v) => v.startsWith(`${webS}:`)) ? s : null
+    }, 10000)
+    h.check(`libneo reports watching ${web.name}'s camera`, !!viewing, viewing?.view ?? '')
+    await sleep(500)
+    const light = await app.screenshot('camera-grid-light', dir)
+    h.check('screenshot of the camera grid (light)', !!light, light ?? 'screenshot failed')
+
+    // A second app, dark: watches the first app's camera and the web client's.
+    dark.app = ctx.launch({ name: `${ctx.name}cam2${RUN}`, label: 'camera-dark', env: { NEO_TEST_CAMERA: 'synthetic', NEO_APPEARANCE: 'dark' } })
+    const conn2 = await dark.app.waitFor('connected', () => true, 45000)
+    h.check('camera: a second app connects (dark)', !!conn2)
+    const both = await until(async () => {
+      const c = await appCameras(dark.app)
+      return c && c.grid.includes(appS) && c.grid.includes(webS) ? c : null
+    }, 15000)
+    h.check('the second app shows both cameras', !!both, JSON.stringify(both ?? (await appCameras(dark.app))))
+    const appToApp = await appDecodes(dark.app, appS)
+    h.check("the second app decodes the first app's camera (libneo to libneo)", appToApp.ok, camText(appToApp.f))
+    const webToApp = await appDecodes(dark.app, webS)
+    h.check(`the second app decodes ${web.name}'s camera`, webToApp.ok, camText(webToApp.f))
+    await sleep(500)
+    const darkShot = await dark.app.screenshot('camera-grid-dark', dir)
+    h.check('screenshot of the camera grid (dark)', !!darkShot, darkShot ?? 'screenshot failed')
+    dark.app.send(`camera focus ${app.name}`)
+    const focused = await until(async () => {
+      const c = await appCameras(dark.app)
+      return c && c.focus === String(appS) ? c : null
+    }, 5000)
+    h.check("the second app enlarges the first app's camera", !!focused)
+    await sleep(700)
+    await dark.app.screenshot('camera-focus-dark', dir)
+
+    // Off again: every grid clears.
+    await web.page.locator('[data-camera-toggle]').first().click()
+    const gone = await until(async () => {
+      const c = await appCameras(app)
+      return c && !c.grid.includes(webS) ? c : null
+    }, 15000)
+    h.check(`${web.name} turns their camera off: the app's grid drops it`, !!gone, JSON.stringify(gone ?? (await appCameras(app))))
+    const mark = app.lines.length
+    app.send('camera off')
+    const off = await app.waitFor('camera', (e) => e.phase === 'idle', 10000, mark)
+    h.check('the app turns its camera off', !!off && off.error === '-', off?.line ?? '')
+    h.check(`${web.name}'s tile of the app clears`, !!(await until(async () => (await web.page.locator(`[data-camera-tile="${appS}"]`).count()) === 0, 15000)))
+    const clear = await until(async () => {
+      const c = await appCameras(dark.app)
+      return c && c.grid.length === 0 ? c : null
+    }, 15000)
+    h.check("the second app's grid is empty again", !!clear, JSON.stringify(clear ?? (await appCameras(dark.app))))
+  } finally {
+    await web.close()
+  }
 }

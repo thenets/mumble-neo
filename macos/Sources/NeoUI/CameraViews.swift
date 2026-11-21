@@ -30,6 +30,8 @@ public struct CameraFrameCounters: Equatable, Sendable {
     public var width = 0
     public var height = 0
     public var mirrored = false
+    /// The newest picture's mean luma, sampled (0 black ... 255 white).
+    public var luma = 0
 }
 
 @MainActor
@@ -62,6 +64,23 @@ public final class CameraFrameSinkRelay: CameraFrameSink, @unchecked Sendable {
 
     public var allCounters: [SessionID: CameraFrameCounters] { counters.withLock { $0 } }
 
+    /// The mean of every 8th luma sample of every 8th row: cheap enough per frame.
+    static func sampledLuma(_ f: VideoFrame) -> Int {
+        var sum = 0, n = 0
+        var r = 0
+        while r < f.height {
+            let row = f.y + r * f.strideY
+            var c = 0
+            while c < f.width {
+                sum += Int(row[c])
+                n += 1
+                c += 8
+            }
+            r += 8
+        }
+        return n == 0 ? 0 : sum / n
+    }
+
     public func cameraFrame(_ session: SessionID, _ frame: VideoFrame) {
         counters.withLock { c in
             var x = c[session] ?? CameraFrameCounters()
@@ -69,6 +88,7 @@ public final class CameraFrameSinkRelay: CameraFrameSink, @unchecked Sendable {
             x.width = frame.width
             x.height = frame.height
             x.mirrored = frame.mirrored
+            x.luma = Self.sampledLuma(frame)
             c[session] = x
         }
         guard let image = CameraImage.make(frame) else { return }
