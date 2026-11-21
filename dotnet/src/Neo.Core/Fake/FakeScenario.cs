@@ -19,6 +19,8 @@ public enum FakeScenario
     NameTaken,
     /// <summary>The certificate is not trusted until it is pinned (TOFU sheet).</summary>
     Tofu,
+    /// <summary>Joined as "alex" in a Lobby full of cameras, nothing else moving (the camera grid).</summary>
+    Cameras,
 }
 
 public static class FakeScenarios
@@ -36,6 +38,7 @@ public static class FakeScenarios
         FakeScenario.Reconnecting => "reconnecting",
         FakeScenario.Classic => "classic",
         FakeScenario.NameTaken => "name-taken",
+        FakeScenario.Cameras => "cameras",
         _ => "tofu",
     };
 
@@ -51,12 +54,13 @@ public static class FakeScenarios
             FailWith = new ClientError(ErrorCode.NameTaken, "That name is already in use.", false, ClientErrorField.Name),
         },
         FakeScenario.Tofu => new FakeEngineOptions { RequirePin = FakeEngine.CertFingerprint },
+        FakeScenario.Cameras => new FakeEngineOptions { Script = false, ExtraCameras = 7 },
         _ => new FakeEngineOptions(),
     };
 
     /// <summary>Whether the app joins by itself at launch.</summary>
     public static bool AutoJoins(this FakeScenario s) =>
-        s is FakeScenario.Default or FakeScenario.Quiet or FakeScenario.Reconnecting or FakeScenario.Classic;
+        s is FakeScenario.Default or FakeScenario.Quiet or FakeScenario.Reconnecting or FakeScenario.Classic or FakeScenario.Cameras;
 
     /// <summary>A FakeEngine set up for this scenario.</summary>
     public static FakeEngine MakeEngine(this FakeScenario s, IFakeScheduler? scheduler = null) =>

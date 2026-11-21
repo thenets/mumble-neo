@@ -50,6 +50,7 @@ public sealed record ServerConfigChanges
     public uint? MaxBandwidth { get; init; }
     public bool? AllowRecording { get; init; }
     public bool? ScreenShareEnabled { get; init; }
+    public bool? CameraEnabled { get; init; }
     public uint? TextMessageLength { get; init; }
     public uint? MaxAttachmentBytes { get; init; }
     public uint? MaxAvatarBytes { get; init; }
@@ -68,6 +69,7 @@ public enum ServerConfigField
     MaxBandwidth,
     AllowRecording,
     ScreenShareEnabled,
+    CameraEnabled,
     TextMessageLength,
     MaxAttachmentBytes,
     MaxAvatarBytes,
@@ -87,6 +89,7 @@ public static class ServerConfigFields
         ServerConfigField.MaxBandwidth => "max_bandwidth",
         ServerConfigField.AllowRecording => "allow_recording",
         ServerConfigField.ScreenShareEnabled => "screen_share_enabled",
+        ServerConfigField.CameraEnabled => "camera_enabled",
         ServerConfigField.TextMessageLength => "text_message_length",
         ServerConfigField.MaxAttachmentBytes => "max_attachment_bytes",
         ServerConfigField.MaxAvatarBytes => "max_avatar_bytes",
@@ -488,6 +491,7 @@ public static class CommandMapping
                 if (c.MaxBandwidth is { } mb) v.MaxBandwidth = mb;
                 if (c.AllowRecording is { } ar) v.AllowRecording = ar;
                 if (c.ScreenShareEnabled is { } se) v.ScreenShareEnabled = se;
+                if (c.CameraEnabled is { } ce) v.CameraEnabled = ce;
                 if (c.TextMessageLength is { } tl) v.TextMessageLength = tl;
                 if (c.MaxAttachmentBytes is { } ab) v.MaxAttachmentBytes = ab;
                 if (c.MaxAvatarBytes is { } avb) v.MaxAvatarBytes = avb;

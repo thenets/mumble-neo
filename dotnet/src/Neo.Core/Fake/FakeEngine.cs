@@ -36,6 +36,12 @@ public sealed record FakeEngineOptions
 
     /// <summary>Stop each attempt on an untrusted certificate until Connect() brings this pin.</summary>
     public string? RequirePin { get; init; }
+
+    /// <summary>More users with a camera on in the Lobby (the camera grid scenario).</summary>
+    public int ExtraCameras { get; init; }
+
+    /// <summary>Synthetic camera pictures per second to the camera sink (0: none).</summary>
+    public double CameraFps { get; init; } = 10;
 }
 
 public sealed partial class FakeEngine : IEngine
@@ -78,6 +84,16 @@ public sealed partial class FakeEngine : IEngine
             MaxAudioBitrate = 128_000,
             MaxSharesPerChannel = 2,
         },
+        Camera = new CameraConfig
+        {
+            Enabled = true,
+            MaxWidth = 1280,
+            MaxHeight = 720,
+            MaxFps = 30,
+            MaxBitrate = 2_500_000,
+            MaxFrameBytes = 1 << 20,
+            MaxCamerasPerChannel = 12,
+        },
     };
 
     /// <summary>The scripted world, parents before children.</summary>
@@ -110,6 +126,7 @@ public sealed partial class FakeEngine : IEngine
             UserId = 1,
             Comment = "Usually around in the evening.",
             ScreenShare = Share(101, audio: true),
+            Camera = CameraOf(201),
         },
         MakeUser(3, "Bob", 1) with { SelfMute = true },
         MakeUser(4, "Carol", 2) with
@@ -117,6 +134,7 @@ public sealed partial class FakeEngine : IEngine
             UserId = 2,
             PrioritySpeaker = true,
             ScreenShare = Share(102, audio: false, width: 1920, height: 1080),
+            Camera = CameraOf(202, 640, 360),
         },
         MakeUser(5, "Dave", 3) with { SelfDeaf = true, SelfMute = true },
         // A classic Mumble client behind the server's bridge.
@@ -215,6 +233,7 @@ public sealed partial class FakeEngine : IEngine
     public void Disconnect()
     {
         ClearTimers();
+        CameraDisconnected();
         _talkingSet.Clear();
         _pendingRetry = null;
         SetStatus(new ConnectionStatus.Idle());
@@ -566,6 +585,7 @@ public sealed partial class FakeEngine : IEngine
                         {
                             ScreenShare = next.ScreenShare with { Enabled = flags.ScreenShare.Enabled },
                         },
+                        ServerConfigField.CameraEnabled => next with { Camera = next.Camera with { Enabled = flags.Camera.Enabled } },
                         ServerConfigField.TextMessageLength => next with { TextMessageLength = flags.TextMessageLength },
                         ServerConfigField.MaxAttachmentBytes => next with { MaxAttachmentBytes = flags.MaxAttachmentBytes },
                         ServerConfigField.MaxAvatarBytes => next with { MaxAvatarBytes = flags.MaxAvatarBytes },
@@ -583,6 +603,7 @@ public sealed partial class FakeEngine : IEngine
                     MaxBandwidth = c.MaxBandwidth ?? next.MaxBandwidth,
                     AllowRecording = c.AllowRecording ?? next.AllowRecording,
                     ScreenShare = next.ScreenShare with { Enabled = c.ScreenShareEnabled ?? next.ScreenShare.Enabled },
+                    Camera = next.Camera with { Enabled = c.CameraEnabled ?? next.Camera.Enabled },
                     TextMessageLength = c.TextMessageLength ?? next.TextMessageLength,
                     MaxAttachmentBytes = c.MaxAttachmentBytes ?? next.MaxAttachmentBytes,
                     MaxAvatarBytes = c.MaxAvatarBytes ?? next.MaxAvatarBytes,
@@ -599,6 +620,7 @@ public sealed partial class FakeEngine : IEngine
                     changed = welcome;
                 }
                 EmitEvent(new ServerEvent.Config(next, changed, me));
+                if (!next.Camera.Enabled) EndAllCameras();
                 return CommandResult.Ok();
             }
             case ClientCommand.ServerStatusGet:
@@ -680,6 +702,7 @@ public sealed partial class FakeEngine : IEngine
         var name = _userMap.GetValueOrDefault(SelfSession)?.Name ?? "guest";
         var channel = _userMap.GetValueOrDefault(SelfSession)?.Channel;
         ClearTimers();
+        CameraReconnecting();
         foreach (var s in _talkingSet.ToList()) SetTalking(s, false);
         SetStatus(new ConnectionStatus.Reconnecting(1, Scheduler.Now() + ms, lastError ?? DefaultLostError));
         _pendingRetry = () =>
@@ -707,7 +730,7 @@ public sealed partial class FakeEngine : IEngine
     private void Sync(string name, uint? lastChannel)
     {
         _channelMap = Channels().ToDictionary(c => c.Id);
-        _userMap = Users(name).ToDictionary(u => u.Session);
+        _userMap = Users(name).Concat(CameraUsers(Options.ExtraCameras)).ToDictionary(u => u.Session);
         _registered =
         [
             new RegisteredUser(1, "Alice", 1, 2),
@@ -735,6 +758,7 @@ public sealed partial class FakeEngine : IEngine
                 SelfDeaf: Transmit.SelfDeaf == true ? true : null), SelfSession);
         }
         EmitStats(false, -58);
+        CameraSynced();
         if (Options.Script) Tick();
     }
 
@@ -888,14 +912,20 @@ public sealed partial class FakeEngine : IEngine
         if (!_userMap.TryGetValue(delta.Session, out var u)) return;
         var d = delta;
         var moved = d.Channel is { } to && to != u.Channel;
-        // A share ends with a channel move, as on the server.
+        // A share ends with a channel move, as on the server; so does a camera.
         if (moved && u.ScreenShare is not null && !d.ScreenShare.HasValue)
         {
             d = d with { ScreenShare = Optional.Some<ScreenShareInfo?>(null) };
         }
+        if (moved && u.Camera is not null && !d.Camera.HasValue)
+        {
+            d = d with { Camera = Optional.Some<CameraInfo?>(null) };
+            if (d.Session == SelfSession) CameraEndedByServer("The server turned your camera off.");
+        }
         _userMap[d.Session] = Reducer.ApplyUserDelta(u, d);
         _version++;
         EmitEvent(new ServerEvent.UserState(d, actor, _version));
+        if (moved || d.Camera.HasValue) PumpCameras();
     }
 
     private void RemoveUser(uint session, RemoveReason reason, uint actor, string message)
@@ -904,6 +934,7 @@ public sealed partial class FakeEngine : IEngine
         SetTalking(session, false);
         _version++;
         EmitEvent(new ServerEvent.UserRemoved(session, reason, actor, message, _version));
+        PumpCameras();
     }
 
     private void RemoveChannel(uint id, uint parent, uint actor)

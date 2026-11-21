@@ -6,7 +6,8 @@ namespace Neo.Native;
 
 /// <summary>
 /// Finds and loads the native libraries this assembly binds: <c>libneo</c>
-/// (the Go protocol core) and <c>opus</c>. Searched in order:
+/// (the Go protocol core), <c>opus</c> and <c>neovpx</c> (libvpx's VP9 behind
+/// dotnet/scripts/neo_vpx.c). Searched in order:
 /// <list type="number">
 /// <item><c>NEO_NATIVE_DIR</c>, when set;</item>
 /// <item>next to the executable (a published app) and its
@@ -22,6 +23,7 @@ public static class NativeLibraries
 {
     public const string LibNeo = "libneo";
     public const string Opus = "opus";
+    public const string NeoVpx = "neovpx";
 
     private static readonly ConcurrentDictionary<string, nint> Loaded = new();
     private static int _registered;
@@ -40,7 +42,7 @@ public static class NativeLibraries
 
     private static nint Resolve(string name, Assembly assembly, DllImportSearchPath? searchPath)
     {
-        return name is LibNeo or Opus ? Load(name) : 0;
+        return name is LibNeo or Opus or NeoVpx ? Load(name) : 0;
     }
 
     /// <summary>Loads (once) and returns the handle of one of the libraries.</summary>
@@ -69,10 +71,20 @@ public static class NativeLibraries
     {
         if (OperatingSystem.IsWindows())
         {
-            return name == Opus ? "opus.dll" : "libneo.dll";
+            return name switch
+            {
+                Opus => "opus.dll",
+                NeoVpx => "neovpx.dll",
+                _ => "libneo.dll",
+            };
         }
         var ext = OperatingSystem.IsMacOS() ? "dylib" : "so";
-        return name == Opus ? $"libopus.{ext}" : $"libneo.{ext}";
+        return name switch
+        {
+            Opus => $"libopus.{ext}",
+            NeoVpx => $"libneovpx.{ext}",
+            _ => $"libneo.{ext}",
+        };
     }
 
     internal static IEnumerable<string> SearchDirectories()

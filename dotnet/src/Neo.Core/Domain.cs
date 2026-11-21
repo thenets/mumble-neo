@@ -50,6 +50,25 @@ public sealed record ScreenShareInfo(
     uint ShareId, string Codec, uint Width, uint Height, uint Framerate, bool HasAudio, uint AudioChannels,
     ValueList<ScreenShareLayer> Layers, uint TemporalLayers);
 
+/// <summary>
+/// A live camera (neo.proto CameraInfo): a second video next to a screen
+/// share, the same pipeline without audio. Its ShareId is in the screen
+/// shares' id space.
+/// </summary>
+public sealed record CameraInfo(
+    uint ShareId,
+    /// <summary>vp09.00.&lt;level&gt;.08.</summary>
+    string Codec,
+    /// <summary>Coded size of layer 0.</summary>
+    uint Width,
+    uint Height,
+    /// <summary>Declared frame rate of the full stream (all temporal layers).</summary>
+    uint Framerate,
+    /// <summary>The sender's layers, then the server's transcoded one, if any. Never empty.</summary>
+    ValueList<ScreenShareLayer> Layers,
+    /// <summary>Temporal layers of the sender's layers (1..3).</summary>
+    uint TemporalLayers);
+
 public sealed record User(
     uint Session,
     string Name,
@@ -79,7 +98,9 @@ public sealed record User(
     ValueList<uint> Listening = default,
     /// <summary>Per-channel listener volume (only known for yourself).</summary>
     ValueMap<uint, float>? ListeningVolume = null,
-    string? PluginIdentity = null)
+    string? PluginIdentity = null,
+    /// <summary>The user's live camera; null when off (docs/protocol.md section 12).</summary>
+    CameraInfo? Camera = null)
 {
     public uint Id => Session;
 }
@@ -110,7 +131,7 @@ public sealed record ChannelDelta(
 
 /// <summary>
 /// A state delta for a user: session plus only the fields that changed.
-/// ScreenShare is doubly optional: None = unchanged, Some(null) = ended.
+/// ScreenShare and Camera are doubly optional: None = unchanged, Some(null) = ended.
 /// </summary>
 public sealed record UserDelta(
     uint Session,
@@ -134,7 +155,8 @@ public sealed record UserDelta(
     ValueList<uint>? ListeningAdd = null,
     ValueList<uint>? ListeningRemove = null,
     ValueMap<uint, float>? ListeningVolume = null,
-    string? PluginIdentity = null)
+    string? PluginIdentity = null,
+    Optional<CameraInfo?> Camera = default)
 {
     /// <summary>The whole user as a delta (a join carries every field).</summary>
     public static UserDelta Full(User u) => new(
@@ -143,7 +165,7 @@ public sealed record UserDelta(
         Recording: u.Recording, ScreenShare: Optional.Some(u.ScreenShare), Comment: u.Comment,
         CommentHash: u.CommentHash, AvatarHash: u.AvatarHash, Fingerprint: u.Fingerprint,
         Bridged: u.Bridged ? true : null, Listening: u.Listening, ListeningVolume: u.ListeningVolume,
-        PluginIdentity: u.PluginIdentity);
+        PluginIdentity: u.PluginIdentity, Camera: Optional.Some(u.Camera));
 }
 
 /// <summary>Server screen sharing limits (neo.proto ScreenShareConfig).</summary>
@@ -157,6 +179,22 @@ public sealed record ScreenShareConfig
     public uint MaxFrameBytes { get; init; }
     public uint MaxAudioBitrate { get; init; }
     public uint MaxSharesPerChannel { get; init; }
+    public bool Transcode { get; init; }
+}
+
+/// <summary>Server camera limits (neo.proto CameraConfig); absent = cameras off.</summary>
+public sealed record CameraConfig
+{
+    public bool Enabled { get; init; }
+    /// <summary>A camera's long side fits MaxWidth and its short side MaxHeight (either orientation).</summary>
+    public uint MaxWidth { get; init; }
+    public uint MaxHeight { get; init; }
+    public uint MaxFps { get; init; }
+    /// <summary>Video bits per second per camera (all its layers).</summary>
+    public uint MaxBitrate { get; init; }
+    public uint MaxFrameBytes { get; init; }
+    public uint MaxCamerasPerChannel { get; init; }
+    /// <summary>The server adds a transcoded low layer to cameras.</summary>
     public bool Transcode { get; init; }
 }
 
@@ -183,6 +221,7 @@ public sealed record ServerConfig
     public uint MaxListenersPerUser { get; init; }
     public bool RegisteredOnly { get; init; }
     public ScreenShareConfig ScreenShare { get; init; } = new();
+    public CameraConfig Camera { get; init; } = new();
 }
 
 /// <summary>Why a session ended (neo.proto RemoveReason; declaration order = wire number).</summary>
@@ -258,6 +297,7 @@ public static class Perm
     public const uint MakeTempChannel = 0x400;
     public const uint Listen = 0x800;
     public const uint ScreenShare = 0x1000;
+    public const uint Camera = 0x2000;
     public const uint Kick = 0x10000;
     public const uint Ban = 0x20000;
     public const uint Register = 0x40000;
@@ -269,11 +309,11 @@ public static class Perm
     public const uint RootOnly = Kick | Ban | Register | SelfRegister | ResetUserContent;
 
     /// <summary>Everyone's permissions before any ACL applies.</summary>
-    public const uint Defaults = Traverse | Enter | Speak | Whisper | TextMessage | MakeTempChannel | Listen | ScreenShare;
+    public const uint Defaults = Traverse | Enter | Speak | Whisper | TextMessage | MakeTempChannel | Listen | ScreenShare | Camera;
 
     /// <summary>Every grantable bit (Cached excluded).</summary>
     public const uint All = Write | Traverse | Enter | Speak | MuteDeafen | Move | MakeChannel | LinkChannel | Whisper
-        | TextMessage | MakeTempChannel | Listen | ScreenShare | RootOnly;
+        | TextMessage | MakeTempChannel | Listen | ScreenShare | Camera | RootOnly;
 
     public static bool Has(uint mask, uint perm) => (mask & perm) == perm;
 }

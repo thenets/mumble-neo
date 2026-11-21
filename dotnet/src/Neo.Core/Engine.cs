@@ -245,6 +245,15 @@ public abstract record EngineEvent
 
     /// <summary>TOFU: the attempt stopped on an untrusted certificate.</summary>
     public sealed record UntrustedCert(global::Neo.Core.UntrustedCert Cert) : EngineEvent;
+
+    /// <summary>Your own camera's state changed.</summary>
+    public sealed record LocalCamera(LocalCameraState Value) : EngineEvent;
+
+    /// <summary>The camera pipeline's stats, about once a second while connected.</summary>
+    public sealed record CameraStats(global::Neo.Core.CameraStats Value) : EngineEvent;
+
+    /// <summary>The server refused to send us a camera we want (it is set aside until it changes).</summary>
+    public sealed record CameraWatchRefused(uint Session, string Message) : EngineEvent;
 }
 
 /// <summary>
@@ -301,6 +310,36 @@ public interface IEngine : IDisposable
 
     /// <summary>Subscribe to every event, in order, on the engine's thread.</summary>
     EngineSubscription Subscribe(Action<EngineEvent> handler);
+
+    // Camera video (docs/protocol.md section 12; Neo.Core/Camera)
+
+    /// <summary>What this client can do with cameras.</summary>
+    CameraSupport CameraSupport { get; }
+
+    /// <summary>Your camera (the last LocalCamera event).</summary>
+    LocalCameraState LocalCamera { get; }
+
+    /// <summary>
+    /// Turn your camera on: open the device, then CameraStart. Resolves when
+    /// the server took it (LocalCamera Live) or with why not (LocalCamera Idle
+    /// with the error). Never throws.
+    /// </summary>
+    Task<CommandResult> StartCameraAsync(CameraStartRequest request);
+
+    /// <summary>Turn your camera off (also cancelling a start); releases the device.</summary>
+    void StopCamera();
+
+    /// <summary>Change the send preset of a live camera (it restarts at the top of the new ladder).</summary>
+    Task<CommandResult> SetCameraQualityAsync(CameraQuality quality);
+
+    /// <summary>Switch a live camera to another device ("" = the default).</summary>
+    Task<CommandResult> SetCameraDeviceAsync(string device);
+
+    /// <summary>The whole wanted set (replaces the last one); the engine re-sends it after each reconnect.</summary>
+    void SetCameraWatch(IReadOnlyList<CameraWant> wants);
+
+    /// <summary>Where camera pictures go (null: nowhere).</summary>
+    void SetCameraSink(ICameraFrameSink? sink);
 
     // Dispose(): tear everything down; the engine is unusable afterwards (Swift dispose()).
 }

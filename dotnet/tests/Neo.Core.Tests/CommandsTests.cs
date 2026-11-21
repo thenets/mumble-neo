@@ -236,8 +236,10 @@ public class CommandsTests
     public void TheTypesAreExactlyTheProtoCasesTheUiMaySend()
     {
         var fields = ProtoClientMessageFields().Select(Camel).ToList();
-        string[] engineOwned = ["hello", "authenticate", "ping", "senderKeys", "keyRequest"];
-        Assert.Equal(33, fields.Count);
+        // The handshake, pings and E2EE are libneo's; so are the camera
+        // messages (neo_send refuses them: neo_camera_* send them).
+        string[] engineOwned = ["hello", "authenticate", "ping", "senderKeys", "keyRequest", "cameraStart", "cameraStop", "cameraWatch"];
+        Assert.Equal(36, fields.Count);
         Assert.True(fields.Except(engineOwned).ToHashSet().SetEquals(ClientCommand.AllTypes));
     }
 

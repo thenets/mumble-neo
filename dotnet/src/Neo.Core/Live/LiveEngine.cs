@@ -40,9 +40,12 @@ public sealed record LiveEngineOptions
 
     /// <summary>Where the core's events are handled (default: the context current at construction).</summary>
     public SynchronizationContext? Context { get; init; }
+
+    /// <summary>The camera's media side (default: none, no camera video).</summary>
+    public ILiveCamera? Camera { get; init; }
 }
 
-public sealed class LiveEngine : IEngine, IBlobSource, IServerInfoProvider
+public sealed partial class LiveEngine : IEngine, IBlobSource, IServerInfoProvider
 {
     private sealed record Pending(ClientCommand Command, TaskCompletionSource<CommandResult> Completion, int Timer);
 
@@ -165,6 +168,7 @@ public sealed class LiveEngine : IEngine, IBlobSource, IServerInfoProvider
     public void Disconnect()
     {
         _connectOptions = null;
+        CameraDisconnected();
         Core.Disconnect();
         SettleAll(ResultCode.Disconnected);
         StopAudio();
@@ -435,6 +439,9 @@ public sealed class LiveEngine : IEngine, IBlobSource, IServerInfoProvider
             case LibNeoEvent.LogEvent l:
                 OnLog?.Invoke(l.Log);
                 break;
+            case LibNeoEvent.CameraEvent c:
+                HandleCamera(c.Camera);
+                break;
         }
     }
 
@@ -463,6 +470,7 @@ public sealed class LiveEngine : IEngine, IBlobSource, IServerInfoProvider
                 break;
             case Ln.Phase.Reconnecting:
                 SettleAll(ResultCode.Disconnected);
+                CameraReconnecting();
                 break;
             case Ln.Phase.Idle:
                 // Only at creation and after neo_disconnect, which Disconnect()
@@ -471,6 +479,7 @@ public sealed class LiveEngine : IEngine, IBlobSource, IServerInfoProvider
             case Ln.Phase.Failed:
                 SettleAll(ResultCode.Disconnected);
                 StopAudio();
+                CameraDisconnected();
                 break;
         }
         if (s.Phase == Ln.Phase.Failed && s.UntrustedCert is { } u && _connectOptions is { } o)
@@ -484,6 +493,7 @@ public sealed class LiveEngine : IEngine, IBlobSource, IServerInfoProvider
         {
             StartAudio();
             RunRestore();
+            ResendCameraWatch();
         }
     }
 
@@ -705,6 +715,7 @@ public sealed class LiveEngine : IEngine, IBlobSource, IServerInfoProvider
             DatagramsSent: (int)s.VoiceSent, DatagramsRecv: (int)s.VoiceReceived, FramesEncoded: tx.FramesEncoded,
             GateOpen: tx.GateOpen, InputDb: tx.InputDb, FallbackStream: s.VoiceViaStream > 0,
             E2eePeersVerified: peers, E2eePeersFailed: 0)));
+        HandleCameraStats(s);
     }
 
     private void HandleBlob(Ln.BlobEvent b)
