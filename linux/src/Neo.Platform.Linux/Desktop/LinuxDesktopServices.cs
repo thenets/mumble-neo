@@ -29,4 +29,22 @@ public static class LinuxDesktopServices
 
     /// <summary>GdkPixbuf; throws when libgdk_pixbuf is missing.</summary>
     public static IImageCodec? ImageCodec() => PixbufImageCodec.Create();
+
+    /// <summary>
+    /// The avatars' blob cache: $XDG_CACHE_HOME/mumble-neo/blobs (~/.cache when
+    /// unset or relative, as the XDG spec says; per app inside a Flatpak). It is
+    /// only a cache of what the server holds, so it belongs there, not with the
+    /// data the app keeps (the Windows client's %LOCALAPPDATA% is both).
+    /// </summary>
+    public static string BlobCacheDirectory => Path.Combine(CacheHome, "mumble-neo", "blobs");
+
+    public static string CacheHome
+    {
+        get
+        {
+            var x = Environment.GetEnvironmentVariable("XDG_CACHE_HOME");
+            if (!string.IsNullOrEmpty(x) && Path.IsPathRooted(x)) return x;
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache");
+        }
+    }
 }

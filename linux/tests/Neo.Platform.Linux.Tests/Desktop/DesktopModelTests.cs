@@ -190,6 +190,19 @@ public class PixbufFormatNameTests
     public void NamesMatchTheWindowsReadout(string? gdk, string name) => Assert.Equal(name, PixbufImageCodec.FormatName(gdk));
 }
 
+public class BlobCacheDirectoryTests
+{
+    [Fact]
+    public void TheBlobCacheIsUnderXdgCacheHome()
+    {
+        Assert.True(Path.IsPathRooted(LinuxDesktopServices.CacheHome));
+        var expected = Environment.GetEnvironmentVariable("XDG_CACHE_HOME") is { Length: > 0 } x && Path.IsPathRooted(x)
+            ? x
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache");
+        Assert.Equal(Path.Combine(expected, "mumble-neo", "blobs"), LinuxDesktopServices.BlobCacheDirectory);
+    }
+}
+
 public class ChatNotificationsTests
 {
     private sealed class Sink : INotificationSink

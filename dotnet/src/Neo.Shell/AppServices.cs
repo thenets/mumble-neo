@@ -108,7 +108,9 @@ public sealed class AppServices : IDisposable
         Model.Settings.Changed += (_, _) => Model.ApplyAudioSettings();
         Keys = new KeyRouter(Model);
         Prefs = new DesktopPrefs(storage);
-        IBlobCache cache = launch.Ephemeral ? new MemoryBlobCache() : MakeDiskCache(launch.DataDirectory);
+        IBlobCache cache = launch.Ephemeral
+            ? new MemoryBlobCache()
+            : MakeDiskCache(platform.BlobCacheDirectory ?? DiskBlobCache.DefaultDirectory(launch.DataDirectory));
         var codec = MakeCodec(platform);
         Blobs = new BlobStore(cache, Live?.Engine, codec);
         _blobsWatch = Blobs.Watch(engine);
@@ -142,7 +144,7 @@ public sealed class AppServices : IDisposable
     {
         try
         {
-            return new DiskBlobCache(DiskBlobCache.DefaultDirectory(dir));
+            return new DiskBlobCache(dir);
         }
         catch (Exception e)
         {

@@ -23,6 +23,12 @@ public sealed class PlatformServices
     /// <summary>The avatars' image codec (null, or one that throws: avatars show initials).</summary>
     public Func<IImageCodec?>? ImageCodec { get; init; }
 
+    /// <summary>
+    /// Where the avatars' blob cache lives on disk (null: the data directory's
+    /// blobs/, as on Windows, where that is %LOCALAPPDATA%). Linux: $XDG_CACHE_HOME/mumble-neo/blobs.
+    /// </summary>
+    public string? BlobCacheDirectory { get; init; }
+
     /// <summary>No OS at all: the virtual audio device, keys and passwords in memory, no codec (tests).</summary>
     public static PlatformServices None { get; } = new()
     {
