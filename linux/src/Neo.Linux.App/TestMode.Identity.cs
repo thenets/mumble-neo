@@ -159,14 +159,21 @@ public sealed partial class TestMode
             }
             AppServices.After(300, () =>
             {
-                if (ReferenceEquals(_openMenu, menu))
+                // NEO_TEST_MENU_RETRY=0 reports a dismissed menu as it is.
+                if (ReferenceEquals(_openMenu, menu) || LaunchOptions.Value("NEO_TEST_MENU_RETRY") == "0")
                 {
                     Report(menu);
                     return;
                 }
-                // Dismissed as it opened (the window's focus moving while the
-                // tree rebuilt its rows under it): open it again, once, as a
-                // second right click would (a closed menu is released).
+                // Dismissed as it opened: seen once (the admin's user menu, a
+                // full gate in Nov 2026), not reproduced since. Ruled out in the
+                // VM: the tree rebuilding under it, the permission
+                // answers, the window losing, gaining or lacking focus, a
+                // minimise, another instance's or app's window, a notification,
+                // CPU load (the menu maps at once, in under 12 ms); three identity
+                // runs without this retry kept every menu. It says menu-closed
+                // (with the window's focus) when it happens. Open it again, once,
+                // as a second right click would (a closed menu is released).
                 if (Open() is not { } again)
                 {
                     Report(menu);

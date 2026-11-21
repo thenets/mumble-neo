@@ -515,7 +515,8 @@ export class LinuxVmHost {
   }
 
   /**
-   * Pre-approve the app's global push-to-talk key (F13, step 7's key paths)
+   * Pre-approve the app's global push-to-talk key (Linux's globalKey, F14,
+   * whose keysym on the evdev keymap is XF86Launch5; step 7's key paths)
    * as GNOME 48's "Add Keyboard Shortcuts" dialog would store it
    * (org.gnome.settings-daemon.global-shortcuts in dconf), so the portal's
    * BindShortcuts asks nothing (docs/linux.md, "Global shortcuts without the
@@ -527,7 +528,7 @@ export class LinuxVmHost {
       `a=$(dconf read ${list}); case "$a" in *"'${id}'"*) ;; ""|"@as []") dconf write ${list} "['${id}']" ;; ` +
       `*) dconf write ${list} "\${a%]}, '${id}']" ;; esac; ` +
       `dconf write /org/gnome/settings-daemon/global-shortcuts/${id}/shortcuts ` +
-      `"[('ptt', {'shortcuts': <['F13']>, 'description': <'Push to talk'>})]"; `
+      `"[('ptt', {'shortcuts': <['XF86Launch5']>, 'description': <'Push to talk'>})]"; `
   }
 }
 
@@ -623,12 +624,13 @@ export class LinuxVm extends RemoteTcp {
  * Step 7's key paths, for an app with a key router and a global key source:
  * in push to talk, the in-window push-to-talk key (Space, typed into the
  * router as the main window would) is ignored while a text box has focus
- * and holds the input otherwise; a global key (F13) pressed for real
+ * and holds the input otherwise; a global key (F13; caps.globalKey) pressed for real
  * reaches push to talk through the global key source, and the web client
  * hears the app only while it is held. Windows: SendInput in the VM's
  * desktop, the WH_KEYBOARD_LL hook. Linux: Mutter's RemoteDesktop keyboard,
  * the GlobalShortcuts portal, whose binding the desktop answers in the
- * background (the suite pre-approves F13 for the app id, LinuxVmHost.reset):
+ * background (the suite pre-approves F14 for the app id, LinuxVmHost.reset: F13
+ * types XF86Tools there, which GNOME keeps for opening Settings):
  * an app that says what was bound ("hotkeys bound=") is waited on for it.
  */
 async function keyPaths(ctx, vc, dave, src, silentAtDave) {
@@ -642,24 +644,36 @@ async function keyPaths(ctx, vc, dave, src, silentAtDave) {
   h.check('releasing Space lets go', !!(await vc.next('keys', (e) => e.ptt === '0', 5000)))
 
   const mark = vc.lines.length
-  vc.send('globalkey F13')
+  const key = ctx.caps.globalKey ?? 'F13'
+  vc.send(`globalkey ${key}`)
   const plan = await vc.next('hotkeys', (e) => e.plan?.split(',').includes('ptt'), 5000)
-  h.check('the global push-to-talk key (F13) is watched by the global key source', plan?.hook === '1' && plan?.errors === '-', plan?.line ?? 'no plan')
+  h.check(`the global push-to-talk key (${key}) is watched by the global key source`, plan?.hook === '1' && plan?.errors === '-', plan?.line ?? 'no plan')
   if (plan && 'bound' in plan) {
     const bound = await vc.waitFor('hotkeys', (e) => (e.bound ?? '').split(',').some((b) => b.startsWith('ptt:')), 20000, mark)
     const last = vc.lines.filter((e) => e.word === 'hotkeys').slice(-1)[0]
     h.check('the desktop bound the global push-to-talk key (the GlobalShortcuts portal)', !!bound && bound.errors === '-', bound?.line ?? last?.line ?? 'no answer')
   }
-  const press = vc.lines.length
-  vc.send('sendkey down F13')
-  const held = await vc.waitFor('keys', (e) => e.ptt === '1', 8000, press)
-  const sent = vc.lines.slice(press).find((e) => e.word === 'sendkey' || e.word === 'error')
-  h.check('a real F13 press holds push to talk through the global key source', !!held, held ? '' : (sent?.line ?? 'no sendkey answer'))
+  // The desktop's grab can land a moment after the bind is answered (GNOME:
+  // the portal replies, then the shell grabs): a press that went nowhere is
+  // let go and pressed again, up to three times, as the VM tests do.
+  let held = null
+  let sent = null
+  for (let attempt = 0; attempt < 3 && !held; attempt++) {
+    if (attempt > 0) {
+      vc.send(`sendkey up ${key}`)
+      await sleep(1000)
+    }
+    const press = vc.lines.length
+    vc.send(`sendkey down ${key}`)
+    held = await vc.waitFor('keys', (e) => e.ptt === '1', 4000, press)
+    sent = vc.lines.slice(press).find((e) => e.word === 'sendkey' || e.word === 'error')
+  }
+  h.check(`a real ${key} press holds push to talk through the global key source`, !!held, held ? '' : (sent?.line ?? 'no sendkey answer'))
   const hookHeard = await h.hearPeer(dave, src, args.settle)
   if (!h.check(`global key held: ${dave.name} hears the app`, hookHeard.heard, `ratio ${hookHeard.ratio.toFixed(1)}`)) await explain(dave, vc)
   await vc.screenshot('voice-global-key-down')
-  vc.send('sendkey up F13')
-  h.check('releasing F13 lets go', !!(await vc.next('keys', (e) => e.ptt === '0', 5000)))
+  vc.send(`sendkey up ${key}`)
+  h.check(`releasing ${key} lets go`, !!(await vc.next('keys', (e) => e.ptt === '0', 5000)))
   const quiet = await silentAtDave()
   h.check(`global key released: ${dave.name} hears nothing`, quiet.silent, `peak rms ${quiet.peakRms.toFixed(3)}`)
   vc.send('globalkey off')
@@ -1017,6 +1031,8 @@ async function quietFor(app, freqs, ms) {
  *                  content's and the window's (identity step, user info)
  *   voiceDesktop   step 7's desktop words: "tray", "tray-menu", "tray-pick",
  *                  "devices", "device", "processing", "audio-report", "loopback"
+ *   globalKey      the key step 7 binds as the global push-to-talk key (default
+ *                  F13; Linux F14: GNOME opens Settings on F13, which is XF86Tools)
  *
  * runNativeSuite's `caps` overrides these per run.
  */
@@ -1024,7 +1040,7 @@ export const PLATFORM_CAPS = {
   macos: {},
   windows: { drawnMenus: true, liveInfo: true, whisperShots: true, volumeShot: true, desktopChat: true, keyPaths: true },
   // keyPaths: Mutter's RemoteDesktop keyboard into the GlobalShortcuts portal.
-  linux: { drawnMenus: true, liveInfo: true, whisperShots: true, volumeShot: true, desktopChat: true, keyPaths: true, dialogSize: true, voiceDesktop: true },
+  linux: { drawnMenus: true, liveInfo: true, whisperShots: true, volumeShot: true, desktopChat: true, keyPaths: true, dialogSize: true, voiceDesktop: true, globalKey: 'F14' },
 }
 
 /**

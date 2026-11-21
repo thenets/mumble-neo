@@ -348,7 +348,7 @@ mode is ephemeral and runs on Neo.Audio's virtual device, not PulseAudio.
 |---|---|
 | `shot <path>` | The main window drawn by GTK itself (`WindowShot`): a `GtkWidgetPaintable` of the window rendered by its own GSK renderer (`RenderTexture`) and saved as PNG. No compositor API, so it works under Wayland without a portal. AdwDialogs are inside the window, so they are in the shot. Open popovers (menus) are surfaces of their own: each is laid over at its `GdkPopup` position, drawn from its children (a popover's own paintable comes out empty). Right after the window's content is rebuilt it retries for a few frames |
 | `shot-screen`, `menushot <path>` | The same, the line saying `layers=<n>` (popovers drawn) |
-| `menu user\|channel <name>`, `menu off` | The channel tree's context menu, opened as a right click would (`ChannelSidebar.OpenMenu`); items as drawn |
+| `menu user\|channel <name>`, `menu off` | The channel tree's context menu, opened as a right click would (`ChannelSidebar.OpenMenu`); items as drawn. A menu dismissed by anything but `menu` says `menu-closed after_ms= active_at_open= active=`; one dismissed as it opened is opened again once, unless `NEO_TEST_MENU_RETRY=0` (that happened once, in a full gate; the causes tried in the VM did not close a menu: see `TestMode.Identity.cs`) |
 | `press <label>` | The button reading `<label>`, in the open dialog first, then open popovers, then the window (`Gtk.Widget.Activate`) |
 | `dock-menu`, `whisper-menu`, `open-settings`, `close-settings`, `window close\|show\|hide` | As on Windows |
 | `sendkey down\|up\|tap <code>…` | Real key events, as Windows' `SendInput`: Mutter's RemoteDesktop virtual keyboard (`RemoteDesktopKeyboard`, `NotifyKeyboardKeycode` with the evdev code), through the compositor, so a GlobalShortcuts grab (a bound global key) sees them, else the focused window. One session for the run, so a key stays held from `down` to `up`; each press first closes the Activities overview (grabs fire only outside it). The line says `via=remote-desktop` |
@@ -377,17 +377,22 @@ gateway), the app in the VM's GNOME session, driven over TCP by
 - what a platform's test mode can do beyond the Mac's words is
   `PLATFORM_CAPS` in the driver (`drawnMenus`, `liveInfo`, `whisperShots`,
   `volumeShot`, `desktopChat`, `keyPaths`, and Linux's own `dialogSize`
-  and `voiceDesktop`), which replaced the steps' `prefix === 'windows'`
+  `voiceDesktop` and `globalKey`), which replaced the steps' `prefix === 'windows'`
   branches; `linux/test/native-e2e.test.mjs` pins them on the host. Linux
   takes them all;
 - the voice step's key paths (`keyPaths`) run on Linux as on Windows: Space
-  through the key router, then F13 as the global push-to-talk key, bound
+  through the key router, then F14 (`globalKey`; Windows uses F13) as the
+  global push-to-talk key, bound
   through the GlobalShortcuts portal and pressed for real through Mutter's
   RemoteDesktop keyboard (`sendkey`); the web client hears the app only
-  while F13 is held. `LinuxVmHost.reset` pre-approves F13 for
+  while F14 is held. `LinuxVmHost.reset` pre-approves it (keysym
+  `XF86Launch5`) for
   `org.thenets.MumbleNeo` in dconf (as the "Add Keyboard Shortcuts"
   dialog would), so the bind asks nothing; the step waits for the
-  `hotkeys` line's `bound=ptt:F13` before pressing;
+  `hotkeys` line's `bound=ptt:…` before pressing. Not F13: on the evdev
+  keymap it types `XF86Tools`, which gnome-settings-daemon keeps for
+  opening Settings (`control-center-static`), so the press opened
+  Settings instead of reaching the portal;
 - `voiceDesktop` adds the tray, devices, processing and loopback to the
   voice step: the tray icon's state follows mute and deafen, its dbusmenu
   Mute mutes the app (the web client sees it), the menu then reads Unmute;
@@ -497,8 +502,13 @@ anywhere (`dotnet test` on the host) and the rest in the VM session
   ```
 
   plus an installed `org.thenets.MumbleNeo.desktop` (the Registry needs it).
+  The preferred trigger names the keysym the key actually types on the
+  evdev keymap (`XdgShortcuts`): F13..F18 and F20..F23 are XF86 keys there
+  (`XF86Tools`, `XF86Launch5`…, `XF86AudioMicMute`, the touchpad keys), so
+  "F13" was a trigger no key produces. F13 itself (`XF86Tools`) opens
+  Settings on stock GNOME and cannot be a global key.
   `PortalVmTests.PreApprove` does exactly this, and so does the VM suite
-  (`LinuxVmHost.preApproveShortcuts`, `ptt` on F13) for the app. The stored accelerator wins
+  (`LinuxVmHost.preApproveShortcuts`, `ptt` on `XF86Launch5`, the F14 key) for the app. The stored accelerator wins
   over `preferred_trigger`. Two more ways, both used once by lane B:
   pressing the dialog's "Add" through AT-SPI (`Atspi` from Python, the
   button named "Add" in the app `gnome-control-center-global-shortcuts-provider`),
@@ -507,14 +517,20 @@ anywhere (`dotnet test` on the host) and the rest in the VM session
   NotifyKeyboardKeysym or NotifyKeyboardKeycode), which the portal reports
   as Activated then Deactivated. `RemoteDesktopKeyboard`
   (`Neo.Platform.Linux/Desktop/Shortcuts`) wraps it: the VM tests press F9
-  by keysym and F13 by evdev code, test mode's `sendkey` uses it.
+  by keysym and F14 by evdev code, test mode's `sendkey` uses it.
 - **GNOME 48 quirks the portal code absorbs.** A session binds once ("Session
   already has bound shortcuts"), so a new plan closes the session and binds in
   a new one. A successful bind (approved in the dialog, or already approved) is
   answered with response 2 although
   the keys are grabbed and the shortcuts come back with their
   `trigger_description`; `GlobalShortcutsPortal` takes a response that carries
-  shortcuts as bound. A held key repeats `Activated`; `HeldShortcuts` reports
+  shortcuts as bound. xdg-desktop-portal-gnome can restart while the app
+  runs (seen in the VM suite): the session the app made at start is gone
+  from it ("Tried to bind shortcuts on non-existing …/session/…"), and
+  the bind answers 2 with nothing bound. `GlobalShortcutsPortal` then binds
+  once more in a new session (`PortalVmTests.ABindSurvivesTheGnomePortalRestarting`
+  restarts the service under it). The first press after a restart can
+  still miss, so the suite presses up to three times. A held key repeats `Activated`; `HeldShortcuts` reports
   one press. The shell fires these grabs in its normal mode only: with the
   Activities overview open (a stray click on Activities, or the login
   overview), a bound key does nothing. Tests close it first by setting

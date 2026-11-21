@@ -22,15 +22,15 @@ test('Windows keeps every extra check it had before the flags; the Mac none', ()
 
 test('Linux takes every extra check: the drawn menus, info, shots, desktop chat, the global key paths, the dialog size, the voice desktop words', () => {
   assert.deepEqual(PLATFORM_CAPS.linux, {
-    drawnMenus: true, liveInfo: true, whisperShots: true, volumeShot: true, desktopChat: true, keyPaths: true, dialogSize: true, voiceDesktop: true,
+    drawnMenus: true, liveInfo: true, whisperShots: true, volumeShot: true, desktopChat: true, keyPaths: true, dialogSize: true, voiceDesktop: true, globalKey: 'F14',
   })
 })
 
-test('the suite pre-approves F13 as the app\'s global push-to-talk key in dconf', () => {
+test('the suite pre-approves the F14 key (XF86Launch5) as the app\'s global push-to-talk key in dconf', () => {
   const s = LinuxVmHost.preApproveShortcuts('org.example.App')
   assert.match(s, /global-shortcuts\/applications/)
   assert.match(s, /"\['org.example.App'\]"/)
-  assert.match(s, /global-shortcuts\/org.example.App\/shortcuts "\[\('ptt', \{'shortcuts': <\['F13'\]>/)
+  assert.match(s, /global-shortcuts\/org.example.App\/shortcuts "\[\('ptt', \{'shortcuts': <\['XF86Launch5'\]>/)
 })
 
 test('each transport builds its own VM paths', () => {
