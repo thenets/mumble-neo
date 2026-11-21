@@ -351,7 +351,10 @@ mode is ephemeral and runs on Neo.Audio's virtual device, not PulseAudio.
 | `menu user\|channel <name>`, `menu off` | The channel tree's context menu, opened as a right click would (`ChannelSidebar.OpenMenu`); items as drawn |
 | `press <label>` | The button reading `<label>`, in the open dialog first, then open popovers, then the window (`Gtk.Widget.Activate`) |
 | `dock-menu`, `whisper-menu`, `open-settings`, `close-settings`, `window close\|show\|hide` | As on Windows |
-| `sendkey down\|up\|tap <code>…` | Into the window's own key handling (`WindowKeys.Inject`): GTK 4 cannot synthesise input and Wayland lets no client inject it. Global keys (the portal) are not reached this way; the line says `window=1` |
+| `sendkey down\|up\|tap <code>…` | Real key events, as Windows' `SendInput`: Mutter's RemoteDesktop virtual keyboard (`RemoteDesktopKeyboard`, `NotifyKeyboardKeycode` with the evdev code), through the compositor, so a GlobalShortcuts grab (a bound global key) sees them, else the focused window. One session for the run, so a key stays held from `down` to `up`; each press first closes the Activities overview (grabs fire only outside it). The line says `via=remote-desktop` |
+| `sendkey window down\|up\|tap <code>…` | Into the window's own key handling instead (`WindowKeys.Inject`, no compositor); the line says `window=1` |
+| `hotkeys` line | As on Windows, plus `bound=<slot:trigger,…\|->`: what the portal actually bound (its `trigger_description`), said again whenever that changes (`GlobalShortcutsPortal.BoundChanged`): the bind is answered in the background |
+| `dialog-size` | The open dialog's sheet as allocated, the window's size, and the body's natural height: `neotest dialog-size width= height= window_width= window_height= content_height=` |
 | `focus`, `notify`, `notify-open`, `badge`/`sound`/`notify` lines | `ChatDesktop`: `posted=1` when GNotification took it, `shown=1` when the LauncherEntry signal went out |
 | `toast-click` | What gnome-shell does on a click of the last notification that went out: `org.freedesktop.Application.ActivateAction("open-conversation", <target>)` on the app's own D-Bus object (from a `gdbus` process), so the activation comes back through GApplication |
 | `desktop-shot <path>` | The whole screen through the VM's neo-shot extension (`org.mumbleneo.Shot`) |
@@ -373,9 +376,28 @@ gateway), the app in the VM's GNOME session, driven over TCP by
   `.gate/logs/linux-e2e/` (and `linux-lane3-<n>/` for the lanes' steps);
 - what a platform's test mode can do beyond the Mac's words is
   `PLATFORM_CAPS` in the driver (`drawnMenus`, `liveInfo`, `whisperShots`,
-  `volumeShot`, `desktopChat`, `keyPaths`), which replaced the steps'
-  `prefix === 'windows'` branches; `linux/test/native-e2e.test.mjs` pins
-  them on the host.
+  `volumeShot`, `desktopChat`, `keyPaths`, and Linux's own `dialogSize`
+  and `voiceDesktop`), which replaced the steps' `prefix === 'windows'`
+  branches; `linux/test/native-e2e.test.mjs` pins them on the host. Linux
+  takes them all;
+- the voice step's key paths (`keyPaths`) run on Linux as on Windows: Space
+  through the key router, then F13 as the global push-to-talk key, bound
+  through the GlobalShortcuts portal and pressed for real through Mutter's
+  RemoteDesktop keyboard (`sendkey`); the web client hears the app only
+  while F13 is held. `LinuxVmHost.reset` pre-approves F13 for
+  `org.thenets.MumbleNeo` in dconf (as the "Add Keyboard Shortcuts"
+  dialog would), so the bind asks nothing; the step waits for the
+  `hotkeys` line's `bound=ptt:F13` before pressing;
+- `voiceDesktop` adds the tray, devices, processing and loopback to the
+  voice step: the tray icon's state follows mute and deafen, its dbusmenu
+  Mute mutes the app (the web client sees it), the menu then reads Unmute;
+  the device list, a picked input (voice still heard); the processing
+  toggles with the engine still running and heard; the loopback test, in
+  which the app hears its own tone. Test mode runs on the virtual device:
+  real devices, hot-plug and WebRTC processing are the VM unit tests' (see
+  Audio);
+- `dialogSize`: the identity step checks that the user info dialog is as
+  tall as its body or as the window allows.
 
 ```sh
 LINUX_GATE=1 make linux-e2e                                   # all steps, lane ~/neo/e2e
@@ -475,14 +497,17 @@ anywhere (`dotnet test` on the host) and the rest in the VM session
   ```
 
   plus an installed `org.thenets.MumbleNeo.desktop` (the Registry needs it).
-  `PortalVmTests.PreApprove` does exactly this. The stored accelerator wins
+  `PortalVmTests.PreApprove` does exactly this, and so does the VM suite
+  (`LinuxVmHost.preApproveShortcuts`, `ptt` on F13) for the app. The stored accelerator wins
   over `preferred_trigger`. Two more ways, both used once by lane B:
   pressing the dialog's "Add" through AT-SPI (`Atspi` from Python, the
   button named "Add" in the app `gnome-control-center-global-shortcuts-provider`),
   and, to press the bound key without hardware, Mutter's
   `org.gnome.Mutter.RemoteDesktop` (CreateSession, Start,
-  NotifyKeyboardKeysym), which the portal reports as Activated then
-  Deactivated (the test does this with F11).
+  NotifyKeyboardKeysym or NotifyKeyboardKeycode), which the portal reports
+  as Activated then Deactivated. `RemoteDesktopKeyboard`
+  (`Neo.Platform.Linux/Desktop/Shortcuts`) wraps it: the VM tests press F9
+  by keysym and F13 by evdev code, test mode's `sendkey` uses it.
 - **GNOME 48 quirks the portal code absorbs.** A session binds once ("Session
   already has bound shortcuts"), so a new plan closes the session and binds in
   a new one. A successful bind (approved in the dialog, or already approved) is

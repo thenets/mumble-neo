@@ -98,6 +98,9 @@ public sealed class GlobalShortcutsPortal : IGlobalKeySource, IDisposable
     /// <summary>The shortcuts cannot work after all (dismissed, refused, the portal went away): the sentence to show.</summary>
     public event Action<string>? Failed;
 
+    /// <summary>What the desktop bound changed (Bound): a bind answered, a session emptied, ShortcutsChanged. Raised on the context.</summary>
+    public event Action? BoundChanged;
+
     /// <summary>Every Activated/Deactivated the portal sent for this session (id, down): diagnostics and tests. Raised on the D-Bus thread.</summary>
     public event Action<string, bool>? RawEvent;
 
@@ -189,6 +192,7 @@ public sealed class GlobalShortcutsPortal : IGlobalKeySource, IDisposable
             {
                 if (!n.HasValue || n.Value.session != SessionHandle) return;
                 lock (_lock) _bound = n.Value.Item2;
+                RaiseBoundChanged();
             }, false, ObserverFlags.None, null).ConfigureAwait(false));
         await CreateSessionAsync().ConfigureAwait(false);
     }
@@ -314,6 +318,7 @@ public sealed class GlobalShortcutsPortal : IGlobalKeySource, IDisposable
                 _bound = [];
                 _boundKey = key;
             }
+            RaiseBoundChanged();
             return;
         }
         bool rebind;
@@ -337,6 +342,7 @@ public sealed class GlobalShortcutsPortal : IGlobalKeySource, IDisposable
             _bound = bound;
             _boundKey = key;
         }
+        RaiseBoundChanged();
     }
 
     private Task<(uint, Dictionary<string, VariantValue>)> BindRequestAsync(List<XdgShortcut> shortcuts) =>
@@ -518,6 +524,14 @@ public sealed class GlobalShortcutsPortal : IGlobalKeySource, IDisposable
         if (handler is null) return;
         if (_context is { } c) c.Post(_ => handler(r), null);
         else handler(r);
+    }
+
+    private void RaiseBoundChanged()
+    {
+        var h = BoundChanged;
+        if (h is null) return;
+        if (_context is { } c) c.Post(_ => h(), null);
+        else h();
     }
 
     private void RaiseFailed(string why)

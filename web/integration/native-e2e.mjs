@@ -510,7 +510,24 @@ export class LinuxVmHost {
         ? `mkdir -p ~/.local/share/applications && sed 's|^Exec=.*|Exec=${this.app}|' ${q(`${this.base}/linux/packaging/${LinuxVmHost.APP_ID}.desktop`)} ` +
           `> ~/.local/share/applications/${LinuxVmHost.APP_ID}.desktop 2>/dev/null; `
         : '') +
+      LinuxVmHost.preApproveShortcuts() +
       'true')
+  }
+
+  /**
+   * Pre-approve the app's global push-to-talk key (F13, step 7's key paths)
+   * as GNOME 48's "Add Keyboard Shortcuts" dialog would store it
+   * (org.gnome.settings-daemon.global-shortcuts in dconf), so the portal's
+   * BindShortcuts asks nothing (docs/linux.md, "Global shortcuts without the
+   * dialog"; PortalVmTests.PreApprove).
+   */
+  static preApproveShortcuts(id = LinuxVmHost.APP_ID) {
+    const list = '/org/gnome/settings-daemon/global-shortcuts/applications'
+    return 'export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"; ' +
+      `a=$(dconf read ${list}); case "$a" in *"'${id}'"*) ;; ""|"@as []") dconf write ${list} "['${id}']" ;; ` +
+      `*) dconf write ${list} "\${a%]}, '${id}']" ;; esac; ` +
+      `dconf write /org/gnome/settings-daemon/global-shortcuts/${id}/shortcuts ` +
+      `"[('ptt', {'shortcuts': <['F13']>, 'description': <'Push to talk'>})]"; `
   }
 }
 
@@ -603,12 +620,16 @@ export class LinuxVm extends RemoteTcp {
 }
 
 /**
- * Step 7's key paths, for an app with a key router and a global hook
- * (Windows): in push to talk, the in-window push-to-talk key (Space, typed
- * into the router as the main window would) is ignored while a text box has
- * focus and holds the input otherwise; a global key (F13) pressed for real
- * (SendInput in the VM's desktop) reaches push to talk through the
- * WH_KEYBOARD_LL hook, and the web client hears the app only while it is held.
+ * Step 7's key paths, for an app with a key router and a global key source:
+ * in push to talk, the in-window push-to-talk key (Space, typed into the
+ * router as the main window would) is ignored while a text box has focus
+ * and holds the input otherwise; a global key (F13) pressed for real
+ * reaches push to talk through the global key source, and the web client
+ * hears the app only while it is held. Windows: SendInput in the VM's
+ * desktop, the WH_KEYBOARD_LL hook. Linux: Mutter's RemoteDesktop keyboard,
+ * the GlobalShortcuts portal, whose binding the desktop answers in the
+ * background (the suite pre-approves F13 for the app id, LinuxVmHost.reset):
+ * an app that says what was bound ("hotkeys bound=") is waited on for it.
  */
 async function keyPaths(ctx, vc, dave, src, silentAtDave) {
   const { h, args } = ctx
@@ -620,12 +641,20 @@ async function keyPaths(ctx, vc, dave, src, silentAtDave) {
   vc.send('key up Space')
   h.check('releasing Space lets go', !!(await vc.next('keys', (e) => e.ptt === '0', 5000)))
 
+  const mark = vc.lines.length
   vc.send('globalkey F13')
   const plan = await vc.next('hotkeys', (e) => e.plan?.split(',').includes('ptt'), 5000)
-  h.check('the global push-to-talk key (F13) is watched by the keyboard hook', plan?.hook === '1' && plan?.errors === '-', plan?.line ?? 'no plan')
+  h.check('the global push-to-talk key (F13) is watched by the global key source', plan?.hook === '1' && plan?.errors === '-', plan?.line ?? 'no plan')
+  if (plan && 'bound' in plan) {
+    const bound = await vc.waitFor('hotkeys', (e) => (e.bound ?? '').split(',').some((b) => b.startsWith('ptt:')), 20000, mark)
+    const last = vc.lines.filter((e) => e.word === 'hotkeys').slice(-1)[0]
+    h.check('the desktop bound the global push-to-talk key (the GlobalShortcuts portal)', !!bound && bound.errors === '-', bound?.line ?? last?.line ?? 'no answer')
+  }
+  const press = vc.lines.length
   vc.send('sendkey down F13')
-  const held = await vc.next('keys', (e) => e.ptt === '1', 5000)
-  h.check('a real F13 press (SendInput) holds push to talk through the hook', !!held)
+  const held = await vc.waitFor('keys', (e) => e.ptt === '1', 8000, press)
+  const sent = vc.lines.slice(press).find((e) => e.word === 'sendkey' || e.word === 'error')
+  h.check('a real F13 press holds push to talk through the global key source', !!held, held ? '' : (sent?.line ?? 'no sendkey answer'))
   const hookHeard = await h.hearPeer(dave, src, args.settle)
   if (!h.check(`global key held: ${dave.name} hears the app`, hookHeard.heard, `ratio ${hookHeard.ratio.toFixed(1)}`)) await explain(dave, vc)
   await vc.screenshot('voice-global-key-down')
@@ -635,6 +664,84 @@ async function keyPaths(ctx, vc, dave, src, silentAtDave) {
   h.check(`global key released: ${dave.name} hears nothing`, quiet.silent, `peak rms ${quiet.peakRms.toFixed(3)}`)
   vc.send('globalkey off')
   await vc.next('hotkeys', (e) => e.plan === '-', 5000)
+}
+
+/**
+ * Step 7's desktop words, for an app with a tray and the device and
+ * processing words (Linux): the tray icon's state follows mute and deafen,
+ * its menu (served over dbusmenu) mutes the app, the device list and a
+ * picked device keep the voice going, the processing toggles rebuild a
+ * running engine, and the loopback test plays the app's own voice back.
+ * Test mode runs on Neo.Audio's virtual device: real devices, hot-plug and
+ * the WebRTC processing are the VM's unit tests (PulseAudio null sinks).
+ */
+async function voiceDesktop(ctx, vc, dave, src, userState) {
+  const { h, args } = ctx
+  const trayState = (state, ms = 8000) => vc.waitFor('tray', (e) => e.state === state, ms, vc.lines.length)
+
+  vc.send('tray')
+  const t0 = await vc.next('tray', () => true, 5000)
+  h.check('the tray icon is registered (StatusNotifierItem) and idle', t0?.created === '1' && ['idle', 'talking'].includes(t0?.state), t0?.line ?? 'no answer')
+  vc.send('tray-menu')
+  const menu = await vc.next('tray-menu', () => true, 5000)
+  const items = (menu?.items ?? '').split('|')
+  // (Spaces come as underscores in neotest lines.)
+  h.check('the tray menu offers Mute, Deafen, Show, Disconnect and Quit',
+    ['Mute', 'Deafen', 'Show_Mumble_Neo', 'Disconnect', 'Quit_Mumble_Neo'].every((i) => items.includes(i)), menu?.line ?? 'no answer')
+  const muted = trayState('muted')
+  vc.send('tray-pick mute')
+  h.check('the tray menu\'s Mute mutes the app (the icon says so)', !!(await muted))
+  h.check(`${dave.name} shows the app self-muted from the tray`, await userState({ selfMute: true }))
+  vc.send('tray-menu')
+  const menu2 = await vc.next('tray-menu', () => true, 5000)
+  h.check('the tray menu then reads Unmute', (menu2?.items ?? '').split('|').includes('Unmute'), menu2?.line ?? 'no answer')
+  const live = () => vc.waitFor('tray', (e) => e.state === 'idle' || e.state === 'talking', 10000, vc.lines.length)
+  const unmuted = live()
+  vc.send('tray-pick mute')
+  h.check('the tray menu unmutes again (the icon back to idle or talking)', !!(await unmuted))
+  h.check(`${dave.name} shows the app unmuted`, await userState({ selfMute: false }))
+  const deaf = trayState('deafened')
+  vc.send('deaf on')
+  h.check('deafened: the tray icon says so', !!(await deaf))
+  const undeaf = live()
+  vc.send('deaf off')
+  h.check('undeafened: the tray icon is back', !!(await undeaf))
+  h.check(`${dave.name} shows the app undeafened and unmuted`, await userState({ selfMute: false, selfDeaf: false }))
+
+  vc.send('devices')
+  const devs = await vc.next('devices', () => true, 5000)
+  const input = vc.lines.filter((e) => e.word === 'device' && e.kind === 'input').slice(-1)[0]
+  h.check('the device list has an input and an output', Number(devs?.inputs) >= 1 && Number(devs?.outputs) >= 1, devs?.line ?? 'no answer')
+  if (input) {
+    vc.send(`device input ${input.id}`)
+    const picked = await vc.next('devices', () => true, 5000)
+    h.check(`picking the input ${input.id} is kept`, picked?.input === input.id, picked?.line ?? 'no answer')
+    const heard = await h.hearPeer(dave, src, args.settle)
+    h.check(`on the picked input, ${dave.name} hears the app`, heard.heard, `ratio ${heard.ratio.toFixed(1)}`)
+    vc.send('device input default')
+    await vc.next('devices', (e) => e.input === 'default', 5000)
+  }
+
+  vc.send('processing ec=on ns=on agc=off')
+  const on = await vc.next('audio-report', () => true, 5000)
+  h.check('the processing toggles answer with a running engine', on?.running === '1' && on?.error === '-', on?.line ?? 'no answer')
+  await sleep(1000)
+  vc.send('audio-report')
+  const after = await vc.next('audio-report', () => true, 5000)
+  h.check('the engine runs after the processing change', after?.running === '1', after?.line ?? 'no answer')
+  const stillHeard = await h.hearPeer(dave, src, args.settle)
+  h.check(`with processing on, ${dave.name} still hears the app`, stillHeard.heard, `ratio ${stillHeard.ratio.toFixed(1)}`)
+  vc.send('processing ec=off ns=off')
+  await vc.next('audio-report', () => true, 5000)
+
+  vc.send('loopback on')
+  const lb = await vc.next('loopback', () => true, 5000)
+  h.check('the loopback test starts', lb?.on === '1', lb?.line ?? 'no answer')
+  const self = await vc.hears([TONE_HZ], args.settle)
+  h.check('in the loopback test the app hears its own voice', self.heard, fmt(self, [TONE_HZ]))
+  vc.send('loopback off')
+  const lbOff = await vc.next('loopback', () => true, 5000)
+  h.check('the loopback test stops', lbOff?.on === '0', lbOff?.line ?? 'no answer')
 }
 
 // ── the app ─────────────────────────────────────────────────────────────────
@@ -904,16 +1011,20 @@ async function quietFor(app, freqs, ms) {
  *   desktopChat    step 2b: real notifications from a second instance, the
  *                  badge, a desktop screenshot, a click on the notification
  *   keyPaths       step 7's real key paths: the in-window key through the key
- *                  router, a real key event through the global hook (also
- *                  needs the app to report "hotkeys")
+ *                  router, a real key event through the global hook or portal
+ *                  (also needs the app to report "hotkeys")
+ *   dialogSize     "dialog-size": the open dialog's height against its
+ *                  content's and the window's (identity step, user info)
+ *   voiceDesktop   step 7's desktop words: "tray", "tray-menu", "tray-pick",
+ *                  "devices", "device", "processing", "audio-report", "loopback"
  *
  * runNativeSuite's `caps` overrides these per run.
  */
 export const PLATFORM_CAPS = {
   macos: {},
   windows: { drawnMenus: true, liveInfo: true, whisperShots: true, volumeShot: true, desktopChat: true, keyPaths: true },
-  // Global keys (the GlobalShortcuts portal) are Phase 3's voice lane: no keyPaths yet.
-  linux: { drawnMenus: true, liveInfo: true, whisperShots: true, volumeShot: true, desktopChat: true, keyPaths: false },
+  // keyPaths: Mutter's RemoteDesktop keyboard into the GlobalShortcuts portal.
+  linux: { drawnMenus: true, liveInfo: true, whisperShots: true, volumeShot: true, desktopChat: true, keyPaths: true, dialogSize: true, voiceDesktop: true },
 }
 
 /**
@@ -1604,6 +1715,15 @@ export async function stepIdentity(ctx) {
       await sleep(wait)
       const file = await adminApp.windowShot(d?.window, shot)
       h.check(`screenshot of the ${cmd.split(' ')[0]} dialog`, !!file, file ?? `window ${d?.window}`)
+      if (ctx.caps.dialogSize && cmd.startsWith('userInfo')) {
+        // Its body grows once the stats arrive ("Loading…" first): the
+        // dialog shows it, or is as tall as the window lets it be.
+        adminApp.send('dialog-size')
+        const sz = await adminApp.next('dialog-size', () => true, 5000)
+        const [height, content, win] = [Number(sz?.height), Number(sz?.content_height), Number(sz?.window_height)]
+        h.check('the user info dialog is as tall as its charts and tables, or as the window allows',
+          height > 0 && height >= Math.min(content, win * 0.75), sz?.line ?? 'no answer')
+      }
       adminApp.send('dialog off')
       await adminApp.next('dialog', (e) => e.kind === 'off', 5000)
       await sleep(500)
@@ -1838,9 +1958,10 @@ export async function stepVoiceControls(ctx) {
   h.check('"ptt up" lets go', !!(await vc.next('ptt', (e) => e.down === '0', 5000)))
   const up2 = await silentAtDave()
   h.check(`push to talk, key released: ${dave.name} hears nothing again`, up2.silent, `peak rms ${up2.peakRms.toFixed(3)}`)
-  // An app that reports its global keys ("neotest hotkeys", Windows) also
-  // takes the real key paths: the in-window key through its key router, and
-  // a real key event (SendInput) through its global keyboard hook.
+  // An app that reports its global keys ("neotest hotkeys", Windows, Linux)
+  // also takes the real key paths: the in-window key through its key router,
+  // and a real key event (SendInput; Mutter's RemoteDesktop) through its
+  // global keyboard hook (the GlobalShortcuts portal).
   if (ctx.caps.keyPaths && vc.lines.some((e) => e.word === 'hotkeys')) await keyPaths(ctx, vc, dave, src, silentAtDave)
 
   vc.send('mode vad')
@@ -1877,6 +1998,7 @@ export async function stepVoiceControls(ctx) {
   h.check(`${dave.name} shows the app undeafened and unmuted`, await userState({ selfDeaf: false, selfMute: false }))
   const after = await vc.hears(BOB, args.settle)
   h.check(`undeafened: the app hears ${dave.name} again`, after.heard, fmt(after, BOB))
+  if (ctx.caps.voiceDesktop) await voiceDesktop(ctx, vc, dave, src, userState)
   await dave.close()
   const qv = await vc.quit()
   h.check('the voice-controls app quits cleanly on "quit"', qv.code === 0, `exit ${qv.code ?? qv.signal}`)
