@@ -368,6 +368,12 @@ the OS cameras, `off` sends none). The words (`TestModeCore.Camera.cs`):
 | `camera stats` | `neotest camera-stats send_fps= send_kbps= step= layers= view=`. |
 | line `neotest camera-refused session= message=` | The server refused to send a camera. |
 
+The shared suite's camera step (`stepCamera` in `web/integration/native-e2e.mjs`,
+on for the Mac) drives these words; turn it on with `camera: true` in
+`PLATFORM_CAPS.windows` once this app draws the grid. It also reads
+`luma=` and `mirrored=` on `camera-frames` lines when an app says them
+(the Mac does).
+
 **Tests on the host** (`make dotnet-test`): libvpx round trips (the L1T3
 pattern, forced keyframes, the base layer alone, resets, bitrate), the send
 loop and the viewers on a scripted core, the bridge with the synthetic
