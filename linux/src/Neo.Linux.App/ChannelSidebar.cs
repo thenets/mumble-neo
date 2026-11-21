@@ -66,6 +66,9 @@ public sealed class ChannelSidebar : View
 
     public override Gtk.Widget Root => _root;
 
+    /// <summary>Test mode: where the local volume popover points, and its row (list coordinates).</summary>
+    public (Gdk.Rectangle Pointing, Gdk.Rectangle? Row)? VolumePopoverWhere() => _popovers.Where(s => _userRows.GetValueOrDefault(s));
+
     private void Activated(int index)
     {
         if (index < 0 || index >= _keys.Count) return;

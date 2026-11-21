@@ -51,3 +51,11 @@ sys.exit(0 if any(v.get("Name") == name and v.get("Running") for v in json.load(
 NEO_LINUXVM_SSH_OPTS=(-i "$NEO_LINUXVM_KEY" -o IdentitiesOnly=yes -o BatchMode=yes
 	-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR
 	-o ConnectTimeout=10 -o ServerAliveInterval=15)
+# NEO_LINUXVM_VIA_TART=1: reach sshd through the Tart guest agent (`tart exec
+# -i <vm> nc 127.0.0.1 22`) instead of the NAT address. For when the host
+# cannot route to 192.168.64.0/24 (a VPN such as Tailscale accepting a peer's
+# route for that subnet takes it over); it covers ssh, scp and sync only, not
+# the e2e suite's TCP control ports or the server's UDP to the guest.
+if [ "${NEO_LINUXVM_VIA_TART:-}" = 1 ]; then
+	NEO_LINUXVM_SSH_OPTS+=(-o "ProxyCommand=tart exec -i $NEO_LINUXVM_NAME nc 127.0.0.1 22")
+fi

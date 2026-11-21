@@ -40,34 +40,52 @@ public class PulseBackendTests(ITestOutputHelper output)
         Assert.NotNull(backend.ServerDescription());
     }
 
+    /// <summary>
+    /// the test starts where the shared VM often is, with the
+    /// configured default naming a sink that is gone (an earlier test's, put
+    /// back by its cleanup). WirePlumber then makes the next new sink the
+    /// default by itself, within ~100 ms, which the observation reports with
+    /// the new sink; a "set-default-sink" to it afterwards changes nothing, and
+    /// the old test waited 5 s for a change that was not due. The default is
+    /// now first put on another sink that exists, so the switch the test makes
+    /// is a real change.
+    /// </summary>
     [PulseFact]
     public void Observe_reports_devices_that_come_and_go_and_a_new_default()
     {
-        using var backend = new PulseBackend();
-        var changes = 0;
-        using var watch = backend.Observe(() => Interlocked.Increment(ref changes));
-
-        var sink = new NullSink("watch");
-        Pulse.Until(() => Volatile.Read(ref changes) >= 1, what: "a change for the new sink");
-
-        var oldDefault = backend.DefaultDeviceId(input: false);
-        Thread.Sleep(400); // let the burst settle
-        var before = Volatile.Read(ref changes);
-        Pulse.Pactl("set-default-sink", sink.Name);
+        var oldDefault = Pulse.Pactl("get-default-sink");
         try
         {
+            using (var gone = new NullSink("gone"))
+            {
+                Pulse.Pactl("set-default-sink", gone.Name);
+                Pulse.Until(() => Pulse.Pactl("get-default-sink") == gone.Name, what: "the default on the doomed sink");
+            }
+            using var backend = new PulseBackend();
+            var changes = 0;
+            using var watch = backend.Observe(() => Interlocked.Increment(ref changes));
+
+            using var sink = new NullSink("watch"); // disposed below too (a removal): Dispose is idempotent
+            Pulse.Until(() => Volatile.Read(ref changes) >= 1, what: "a change for the new sink");
+
+            using var start = new NullSink("start");
+            Pulse.Pactl("set-default-sink", start.Name);
+            Pulse.Until(() => backend.DefaultDeviceId(input: false) == start.Name, what: "the default on a sink that exists");
+            Thread.Sleep(400); // let the burst settle
+            var before = Volatile.Read(ref changes);
+            Pulse.Pactl("set-default-sink", sink.Name);
             Pulse.Until(() => Volatile.Read(ref changes) > before, what: "a change for the new default");
             Assert.Equal(sink.Name, backend.DefaultDeviceId(input: false));
+
+            Thread.Sleep(400);
+            before = Volatile.Read(ref changes);
+            sink.Dispose();
+            Pulse.Until(() => Volatile.Read(ref changes) > before, what: "a change for the removed sink");
         }
         finally
         {
-            if (oldDefault is not null) Pulse.Pactl("set-default-sink", oldDefault);
+            Pulse.Pactl("set-default-sink", oldDefault);
         }
-
-        Thread.Sleep(400);
-        before = Volatile.Read(ref changes);
-        sink.Dispose();
-        Pulse.Until(() => Volatile.Read(ref changes) > before, what: "a change for the removed sink");
     }
 
     [PulseFact]

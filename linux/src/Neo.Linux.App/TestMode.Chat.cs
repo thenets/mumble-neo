@@ -88,7 +88,11 @@ public sealed partial class TestMode
             }
             d.Open(thread);
         });
-        Command("toast-click", _ => ToastClick());
+        Command("toast-click", arg =>
+        {
+            if (arg.StartsWith("real", StringComparison.Ordinal)) RealClick(arg[4..].Trim());
+            else ToastClick();
+        });
         Command("desktop-shot", DesktopShot);
     }
 
@@ -132,6 +136,103 @@ public sealed partial class TestMode
                 return false;
             }
         }).ContinueWith(t => Say("toast-click", ("found", t.Result ? "1" : "0")), TaskScheduler.FromCurrentSynchronizationContext());
+    }
+
+    /// <summary>
+    /// A pointer click at a screen point through Mutter's RemoteDesktop (a
+    /// virtual pointer in the compositor, so gnome-shell takes it as a real
+    /// click), from one python3 process: the session lives as long as the
+    /// D-Bus connection that made it. The pointer is driven into the
+    /// bottom-right corner first, then moved relative to it (absolute motion
+    /// needs a screencast stream). Not the top-left one: that is GNOME's hot
+    /// corner, which opens the Activities overview over the banner.
+    /// </summary>
+    private const string ClickScript = """
+        import sys, time
+        from gi.repository import Gio, GLib
+        x, y, w, h = (float(a) for a in sys.argv[1:5])
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        D = 'org.gnome.Mutter.RemoteDesktop'
+        def call(path, iface, method, args=None):
+            return bus.call_sync(D, path, iface, method, args, None, Gio.DBusCallFlags.NONE, 5000, None)
+        s = call('/org/gnome/Mutter/RemoteDesktop', D, 'CreateSession').unpack()[0]
+        S = D + '.Session'
+        call(s, S, 'Start')
+        call(s, S, 'NotifyPointerMotionRelative', GLib.Variant('(dd)', (10000.0, 10000.0)))
+        time.sleep(0.1)
+        call(s, S, 'NotifyPointerMotionRelative', GLib.Variant('(dd)', (x - (w - 1), y - (h - 1))))
+        time.sleep(0.3)
+        call(s, S, 'NotifyPointerButton', GLib.Variant('(ib)', (0x110, True)))
+        time.sleep(0.08)
+        call(s, S, 'NotifyPointerButton', GLib.Variant('(ib)', (0x110, False)))
+        time.sleep(0.3)
+        call(s, S, 'NotifyPointerMotionRelative', GLib.Variant('(dd)', (0.0, h / 2)))
+        time.sleep(0.2)
+        call(s, S, 'Stop')
+        print('clicked')
+        """;
+
+    /// <summary>
+    /// "toast-click real [x y]": a real click on gnome-shell's notification
+    /// banner (top centre of the primary monitor unless a point is given), so
+    /// the activation takes gnome-shell's own path: its GtkNotificationDaemon
+    /// calls org.freedesktop.Application.ActivateAction on the app with the
+    /// notification's default action and target.
+    /// </summary>
+    private void RealClick(string where)
+    {
+        var parts = where.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        // The screen: the pointer is parked in its bottom-right corner, then moved to the point.
+        int sw = 0, sh = 0, gx = 0, gy = 0, gw = 1280;
+        var monitors = Main?.Window.GetDisplay().GetMonitors();
+        for (uint i = 0; monitors is not null && i < monitors.GetNItems(); i++)
+        {
+            if (monitors.GetObject(i) is not Gdk.Monitor mon) continue;
+            mon.GetGeometry(out var g);
+            if (i == 0) (gx, gy, gw) = (g.X, g.Y, g.Width);
+            sw = Math.Max(sw, g.X + g.Width);
+            sh = Math.Max(sh, g.Y + g.Height);
+        }
+        if (sw == 0) (sw, sh) = (1280, 800);
+        double x, y;
+        if (parts.Length == 2 && double.TryParse(parts[0], System.Globalization.CultureInfo.InvariantCulture, out x)
+            && double.TryParse(parts[1], System.Globalization.CultureInfo.InvariantCulture, out y))
+        {
+        }
+        else
+        {
+            // The banner hangs under the top bar, centred on the primary monitor.
+            x = gx + gw / 2.0;
+            y = gy + 80;
+        }
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                var psi = new ProcessStartInfo("python3")
+                {
+                    ArgumentList =
+                    {
+                        "-I", "-c", ClickScript, x.ToString(System.Globalization.CultureInfo.InvariantCulture), y.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                        sw.ToString(System.Globalization.CultureInfo.InvariantCulture), sh.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    },
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                };
+                using var p = Process.Start(psi)!;
+                var output = p.StandardOutput.ReadToEnd();
+                var err = p.StandardError.ReadToEnd();
+                p.WaitForExit(15000);
+                if (p.ExitCode != 0) Log.Info($"toast-click real: {err.Trim()}");
+                return p.ExitCode == 0 && output.Contains("clicked");
+            }
+            catch (Exception e)
+            {
+                Log.Error("toast-click real", e);
+                return false;
+            }
+        }).ContinueWith(t => Say("toast-click", ("found", t.Result ? "1" : "0"), ("real", "1"),
+            ("x", ((int)x).ToString()), ("y", ((int)y).ToString())), TaskScheduler.FromCurrentSynchronizationContext());
     }
 
     private void DesktopShot(string path)

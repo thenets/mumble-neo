@@ -43,6 +43,8 @@ public static class LinuxPlatform
         IdentityKeys = () => new LinuxIdentityKeySource(new OnceFailedSecrets(new LibSecretStore(kind: "identity") { Timeout = SecretTimeout })),
         Secrets = () => new OnceFailedSecrets(new LibSecretStore(kind: "password") { Timeout = SecretTimeout }),
         ImageCodec = LinuxDesktopServices.ImageCodec,
+        // A NEO_DATA_DIR keeps everything of that run together (tests, a second profile).
+        BlobCacheDirectory = LaunchOptions.Value("NEO_DATA_DIR") is null ? LinuxDesktopServices.BlobCacheDirectory : null,
     };
 
     /// <summary>

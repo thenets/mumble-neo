@@ -904,6 +904,11 @@ async function quietFor(app, freqs, ms) {
  *   volumeShot     "volume-popover" (step 3b)
  *   desktopChat    step 2b: real notifications from a second instance, the
  *                  badge, a desktop screenshot, a click on the notification
+ *   realToastClick step 2b clicks the notification banner for real ("toast-click
+ *                  real": a pointer click through the compositor, so the shell's
+ *                  own activation path) as well as through its stand-in
+ *   screenShots    "desktop-shot" beside the window's own shots where a popover
+ *                  is drawn over it (step 3b): where the compositor really put it
  *   keyPaths       step 7's real key paths: the in-window key through the key
  *                  router, a real key event through the global hook (also
  *                  needs the app to report "hotkeys")
@@ -918,7 +923,7 @@ export const PLATFORM_CAPS = {
   // camera: the shared layer has the words (TestModeCore.Camera.cs); on once the app draws the grid ().
   windows: { drawnMenus: true, liveInfo: true, whisperShots: true, volumeShot: true, desktopChat: true, keyPaths: true, camera: false },
   // Global keys (the GlobalShortcuts portal) are Phase 3's voice lane: no keyPaths yet.
-  linux: { drawnMenus: true, liveInfo: true, whisperShots: true, volumeShot: true, desktopChat: true, keyPaths: false, camera: false },
+  linux: { drawnMenus: true, liveInfo: true, whisperShots: true, volumeShot: true, desktopChat: true, realToastClick: true, screenShots: true, keyPaths: false, camera: false },
 }
 
 /**
@@ -1180,11 +1185,14 @@ export async function stepChatDesktop(ctx) {
   const local = shot ? await vm.fetch(remote, join(dir, 'desktop-toast.png')) : null
   h.check('a desktop screenshot with the toast and the taskbar badge', !!local, local ?? 'desktop-shot failed')
 
+  // caps.realToastClick: a pointer click on the banner through the compositor,
+  // so the shell's own activation path; otherwise the platform's stand-in.
+  const clickWord = ctx.caps.realToastClick ? 'toast-click real' : 'toast-click'
   mark = app.lines.length
-  app.send('toast-click')
-  const click = await app.waitFor('toast-click', () => true, 5000, mark)
+  app.send(clickWord)
+  const click = await app.waitFor('toast-click', () => true, 15000, mark)
   const opened = await app.waitFor('opened', () => true, 10000, mark)
-  h.check('clicking the toast on screen opens its conversation', click?.found === '1' && opened?.ok === '1' && /^direct:/.test(opened?.conversation ?? ''),
+  h.check(`clicking the toast on screen opens its conversation (${clickWord})`, click?.found === '1' && opened?.ok === '1' && /^direct:/.test(opened?.conversation ?? ''),
     `${click?.line ?? 'no toast-click'}; ${opened?.line ?? 'no opened line'}`)
 
   await alice.page.locator('.conv-target__clear').first().click().catch(() => undefined)
@@ -1192,6 +1200,22 @@ export async function stepChatDesktop(ctx) {
   await h.say(alice, mention)
   const m = await app.waitFor('notify', (e) => e.kind === 'mention' && e.from === alice.name, 15000, mark)
   h.check('a mention posts a toast', m?.posted === '1', m ? `posted=${m.posted}` : 'no notify line')
+  if (ctx.caps.realToastClick) {
+    // The direct conversation is open: a click on the mention's banner goes back to the channel.
+    await sleep(1500)
+    const rm = app.lines.length
+    app.send('toast-click real')
+    const c2 = await app.waitFor('toast-click', () => true, 15000, rm)
+    const o2 = await app.waitFor('opened', () => true, 10000, rm)
+    h.check('clicking the mention\'s banner opens the channel chat', c2?.found === '1' && o2?.ok === '1' && o2?.conversation === 'room',
+      `${c2?.line ?? 'no toast-click'}; ${o2?.line ?? 'no opened line'}`)
+    await sleep(300)
+    await app.screenshot('chat-mention-opened', dir)
+    // Back on the direct conversation, so the unread check below is about it.
+    const back = app.lines.length
+    app.send(`notify-open ${opened?.conversation ?? ''}`)
+    await app.waitFor('opened', () => true, 5000, back)
+  }
   app.send('focus on')
   const cleared = await app.waitFor('unread', (e) => e.direct === '0', 5000, mark)
   h.check('with the direct conversation open and the window focused, nothing direct is unread', !!cleared, cleared?.line ?? '')
@@ -1348,6 +1372,26 @@ async function windowsVolumeShot(ctx, app, bob) {
   ctx.h.check(`the local volume popover opens on ${bob.name}'s row`, !!pop && pop.session !== '-', pop?.line ?? 'no answer')
   await sleep(700)
   await app.screenshot('lane3-3-volume-popover')
+  if (ctx.caps.screenShots) {
+    // It points at bob's row (the list rebuilds its rows on each change, and
+    // a row just appended has no place yet: the popover once pointed at the
+    // list's corner).
+    const wm = app.lines.length
+    app.send('volume-popover-where')
+    const where = await app.waitFor('volume-popover-where', () => true, 5000, wm)
+    const [, py, , ph] = (where?.pointing ?? '').split(',').map(Number)
+    const [, ry, , rh] = (where?.row ?? '').split(',').map(Number)
+    ctx.h.check(`the volume popover points at ${bob.name}'s row`, where?.open === '1' && rh > 0 && py === ry && ph === rh,
+      where?.line ?? 'no answer')
+    // The window's shot lays the popover over from its surface position; the
+    // screen shows where the compositor really put it.
+    const remote = app.via.remotePath(`${app.via.label}-volume-popover-screen.png`)
+    const m = app.lines.length
+    app.send(`desktop-shot ${remote}`)
+    const shot = await app.waitFor('desktop-shot', (e) => e.path === remote, 20000, m)
+    const file = shot ? await app.via.vm.fetch(remote, join(ctx.shots, 'lane3-3-volume-popover-screen.png')) : null
+    ctx.h.check('screenshot of the screen with the volume popover', !!file, file ?? 'desktop-shot failed')
+  }
   app.send('volume-popover off')
   await app.waitFor('volume-popover', (e) => e.session === '-', 5000, mark)
 }

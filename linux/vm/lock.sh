@@ -30,12 +30,17 @@ done
 mkdir -p "$NEO_LINUXVM_CACHE"
 lockfile="$NEO_LINUXVM_CACHE/$name.lock"
 
-# perl takes the lock on an fd that survives exec, records the holder, then
-# execs the command in its place: the lock lives exactly as long as it does.
-exec perl -MFcntl=:flock -e '
+# perl takes the lock, records the holder, and runs the command as its child,
+# holding the lock until the command ends (it exits with the command's
+# status; TERM, INT and HUP are passed on). The lock's fd is close-on-exec,
+# so the command never sees it: it used to be exec'd in perl's place with the
+# fd inherited, and `lock.sh -- linux/vm/ssh.sh ...` then dropped the lock at
+# once, because ssh closes every inherited fd above 2 when it starts (and
+# `bash -c` execs its last command, so ssh became the holder).
+exec perl -MFcntl=:flock,F_SETFD,FD_CLOEXEC -MPOSIX=:sys_wait_h -e '
 	my ($file, $wait, @cmd) = @ARGV;
-	$^F = 255;                                  # keep the fd open across exec
 	open(my $fh, "+>>", $file) or die "lock.sh: $file: $!\n";
+	fcntl($fh, F_SETFD, FD_CLOEXEC);
 	my $start = time; my $told = 0;
 	until (flock($fh, LOCK_EX | LOCK_NB)) {
 		if (!$told) {
@@ -47,5 +52,9 @@ exec perl -MFcntl=:flock -e '
 	}
 	truncate($fh, 0); seek($fh, 0, 0);
 	syswrite($fh, "pid $$ since " . localtime() . ": @cmd\n");
-	exec { $cmd[0] } @cmd or die "lock.sh: exec $cmd[0]: $!\n";
+	my $pid = fork() // die "lock.sh: fork: $!\n";
+	if ($pid == 0) { exec { $cmd[0] } @cmd or do { print STDERR "lock.sh: exec $cmd[0]: $!\n"; POSIX::_exit(127) } }
+	$SIG{$_} = sub { kill $_[0], $pid } for qw(TERM INT HUP);
+	while (waitpid($pid, 0) == -1) { last unless $!{EINTR} }
+	exit(WIFEXITED($?) ? WEXITSTATUS($?) : 128 + WTERMSIG($?));
 ' "$lockfile" "$wait_s" "$@"

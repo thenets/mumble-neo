@@ -24,6 +24,34 @@ public class ShellServicesTests
     }
 
     [Fact]
+    public void TheBlobCacheGoesWhereThePlatformSaysOrIntoTheDataDirectory()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"neo-blobdir-{Guid.NewGuid():N}");
+        try
+        {
+            var data = Path.Combine(root, "data");
+            var cache = Path.Combine(root, "cache", "blobs");
+            var launch = new LaunchOptions { Fake = FakeScenario.Default, DataDirectory = data };
+            var none = PlatformServices.None;
+            using (var app = new AppServices(launch, new PlatformServices
+                   {
+                       AudioBackend = none.AudioBackend, IdentityKeys = none.IdentityKeys, Secrets = none.Secrets, BlobCacheDirectory = cache,
+                   }))
+            {
+                Assert.Equal(Path.GetFullPath(cache), Assert.IsType<DiskBlobCache>(app.Blobs.Cache).Directory);
+            }
+            using (var app = new AppServices(launch, none))
+            {
+                Assert.Equal(Path.GetFullPath(Path.Combine(data, "blobs")), Assert.IsType<DiskBlobCache>(app.Blobs.Cache).Directory);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public void AppearanceComesFromTheEnvironmentAsAPortableEnum()
     {
         Assert.Equal(Appearance.Dark, new LaunchOptions { Appearance = Appearance.Dark }.Appearance);

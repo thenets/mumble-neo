@@ -58,6 +58,9 @@ public sealed class MemberPanel : View
 
     public override Gtk.Widget Root => _root;
 
+    /// <summary>Test mode: where the local volume popover points, and its row (list coordinates).</summary>
+    public (Gdk.Rectangle Pointing, Gdk.Rectangle? Row)? VolumePopoverWhere() => _popovers.Where(s => _rows.GetValueOrDefault(s));
+
     private void OnBlobPhase(object? sender, BlobPhaseChangedEventArgs e)
     {
         if (Model.State.Users.Values.Any(u => ProfileActions.CommentHash(u) == e.Hash)) Mark("Blobs");
