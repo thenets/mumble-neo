@@ -54,6 +54,12 @@
 //   mode vad|ptt|ptt-mute   the mic mode (settings micMode): neotest mode mode=
 //   loopback on|off         the audio diagnostics' loopback test (target 31)
 //
+// Camera video: camera on|off|state|quality|view|device|devices|autoshow|
+// show|hide|focus|tile|frames|stats and cameras on stdin; neotest camera,
+// camera-refused, camera-frames, camera-stats, cameras on stdout
+// (TestModeCamera.swift, the .NET clients' words). The camera is the
+// synthetic test pattern (NEO_TEST_CAMERA=synthetic|device|off).
+//
 // Test mode keeps everything in memory (NEO_EPHEMERAL): a fresh identity,
 // no Keychain, no saved settings.
 
@@ -331,6 +337,9 @@ final class TestMode {
         // lane 3.2: push to talk, the mic mode, the loopback test
         case "ptt", "mode", "loopback":
             voiceControl(parts[0], arg)
+        // camera video (TestModeCamera.swift): camera <verb> …, cameras
+        case "camera", "cameras":
+            TestModeCamera.shared?.command(parts[0], arg)
         default:
             Self.say("error", ["what": "unknown command \(parts[0])"])
         }

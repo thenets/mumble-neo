@@ -148,6 +148,7 @@ struct UserGlyphs: View {
             if user.prioritySpeaker { StateGlyph(symbol: "star.fill", color: .secondary, help: "Priority speaker") }
             if user.recording { StateGlyph(symbol: "record.circle", color: Neo.danger, help: "Recording") }
             if user.screenShare != nil { StateGlyph(symbol: "rectangle.on.rectangle", color: Neo.accent, help: "Sharing their screen") }
+            if user.camera != nil { CameraBadgeView(user: user) }
             if user.mute || user.suppress { StateGlyph(symbol: "mic.slash.fill", color: Neo.danger, help: user.suppress ? "Suppressed" : "Muted by an admin") }
             if user.deaf { StateGlyph(symbol: "speaker.slash.fill", color: Neo.danger, help: "Deafened by an admin") }
             if user.selfDeaf {

@@ -78,6 +78,14 @@ final class ChatDesktop: NSObject {
         }()
         let focused = focusOverride ?? real
         if model.windowFocused != focused { model.windowFocused = focused }
+        // Cameras stop being received after a while hidden (minimised, the
+        // app hidden, the window closed); not from occlusion, which a
+        // headless VM reports for a window nobody looks at.
+        let hidden: Bool = {
+            guard let w = window else { return true }
+            return NSApp.isHidden || !w.isVisible || w.isMiniaturized
+        }()
+        if model.windowHidden != hidden { model.windowHidden = hidden }
     }
 
     private var badgeShown = -1

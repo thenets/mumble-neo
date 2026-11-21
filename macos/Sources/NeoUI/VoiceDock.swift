@@ -82,6 +82,8 @@ public struct VoiceDock: View {
             .fixedSize()
             .help(deaf ? "Undeafen (D)" : "Deafen (D)")
 
+            CameraButton()
+
             pttBadge
 
             Toggle(isOn: Binding(

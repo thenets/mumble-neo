@@ -46,7 +46,7 @@ public struct MainView: View {
         } detail: {
             // The dock sits on the chat column, so the composer stays above it
             // (a window-wide inset does not move the split view's columns).
-            ChatView()
+            ChatWithCameras()
                 .safeAreaInset(edge: .top, spacing: 0) { ConnectionBanner() }
                 .safeAreaInset(edge: .bottom, spacing: 0) { VoiceDock(devices: devices) }
         }
