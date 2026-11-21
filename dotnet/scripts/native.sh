@@ -175,39 +175,9 @@ build_opus() { # rid dir
 	check_exports "$dir/$lib" opus_symbols
 }
 
-# libvpx: a pinned release tarball, fetched once into dotnet/native/src/
-# (checked against its SHA-256) and extracted there once per version.
-vpx_version=1.17.0
-vpx_sha256=1020f184046187baa2985dbde38e0691f49c44088bca7a1842b0236c6081dc0a
-vpx_url="https://github.com/webmproject/libvpx/archive/refs/tags/v$vpx_version.tar.gz"
-vpx_src="$out_root/src/libvpx-$vpx_version"
-
-sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | awk '{ print $1 }'; }
-
-fetch_vpx() {
-	local tar="$out_root/src/libvpx-$vpx_version.tar.gz" tmp
-	mkdir -p "$out_root/src"
-	if [ ! -f "$tar" ] || [ "$(sha256 "$tar")" != "$vpx_sha256" ]; then
-		echo "==> libvpx $vpx_version: downloading $vpx_url"
-		curl -fsSL --retry 3 -o "$tar.part" "$vpx_url"
-		if [ "$(sha256 "$tar.part")" != "$vpx_sha256" ]; then
-			echo "native.sh: $vpx_url: SHA-256 $(sha256 "$tar.part"), want $vpx_sha256" >&2
-			return 1
-		fi
-		mv "$tar.part" "$tar"
-		[ ! -e "$vpx_src" ] || safe_rm_dir "$vpx_src" "$out_root/src"
-	fi
-	# .extracted marks a complete extraction (and is the source's mtime for stale).
-	if [ ! -f "$vpx_src/.extracted" ]; then
-		[ ! -e "$vpx_src" ] || safe_rm_dir "$vpx_src" "$out_root/src"
-		tmp="$out_root/src/.extract-$$"
-		mkdir -p "$tmp"
-		tar -xzf "$tar" -C "$tmp"
-		mv "$tmp/libvpx-$vpx_version" "$vpx_src"
-		safe_rm_dir "$tmp" "$out_root/src"
-		touch "$vpx_src/.extracted"
-	fi
-}
+# libvpx's pinned source (shared with macos/scripts/vpx.sh): vpx_version,
+# vpx_src, fetch_vpx.
+. "$here/scripts/vpx-source.sh"
 
 vpx_symbols() { grep -oE '\bneo_vpx_[a-z_]+\(' "$here/scripts/neo_vpx.h" | tr -d '(' | sort -u; }
 
@@ -248,7 +218,7 @@ build_vpx() { # rid dir
 	*) echo "native.sh: unknown rid $rid" >&2; return 1 ;;
 	esac
 	fetch_vpx
-	if ! stale "$dir/$lib" "$vpx_src/.extracted" "$here/scripts/neo_vpx.c" "$here/scripts/neo_vpx.h" "$here/scripts/native.sh"; then
+	if ! stale "$dir/$lib" "$vpx_src/.extracted" "$here/scripts/neo_vpx.c" "$here/scripts/neo_vpx.h" "$here/scripts/native.sh" "$here/scripts/vpx-source.sh"; then
 		echo "==> vpx ($rid): up to date"
 		check_exports "$dir/$lib" vpx_symbols
 		return
