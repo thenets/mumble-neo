@@ -23,6 +23,14 @@ public sealed class PlatformServices
     /// <summary>The avatars' image codec (null, or one that throws: avatars show initials).</summary>
     public Func<IImageCodec?>? ImageCodec { get; init; }
 
+    /// <summary>
+    /// The OS cameras (Windows: Media Foundation; Linux: PipeWire / V4L2), for
+    /// sending camera video. Null (or a factory that returns null or throws):
+    /// cameras are received, never sent. Test mode takes Neo.Video's synthetic
+    /// camera instead (NEO_TEST_CAMERA).
+    /// </summary>
+    public Func<Neo.Video.ICameraDevices?>? CameraDevices { get; init; }
+
     /// <summary>No OS at all: the virtual audio device, keys and passwords in memory, no codec (tests).</summary>
     public static PlatformServices None { get; } = new()
     {

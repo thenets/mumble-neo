@@ -235,12 +235,13 @@ public sealed class AudioBridge : ILiveAudio
 /// </summary>
 public sealed class LiveStack : IDisposable
 {
-    private LiveStack(LiveEngine engine, AudioBridge audio, LiveVoicePort port, LibNeoClient client)
+    private LiveStack(LiveEngine engine, AudioBridge audio, LiveVoicePort port, LibNeoClient client, Neo.Video.CameraBridge? camera)
     {
         Engine = engine;
         Audio = audio;
         Port = port;
         Client = client;
+        Camera = camera;
     }
 
     public LiveEngine Engine { get; }
@@ -248,12 +249,18 @@ public sealed class LiveStack : IDisposable
     public LiveVoicePort Port { get; }
     public LibNeoClient Client { get; }
 
+    /// <summary>Camera video's media side (null when the VP9 codec is missing: no camera-v1 then).</summary>
+    public Neo.Video.CameraBridge? Camera { get; }
+
     public static string DefaultOs => RuntimeInformation.OSDescription;
 
     /// <param name="identity">Must outlive the stack: libneo calls it to sign every login.</param>
     /// <param name="backend">The OS devices (Neo.Platform's WASAPI) or a VirtualAudioBackend; null only with ManualRendering.</param>
+    /// <param name="cameras">The platform's cameras (null: cameras are received, never sent).</param>
+    /// <param name="video">The VP9 codec (default libvpx through neovpx); camera-v1 is announced only when it is available.</param>
     public static LiveStack Make(IdentityKey identity, string clientVersion, IAudioBackend? backend, AudioController.Options audio,
-        LiveEngineOptions? engine = null, string clientName = "Mumble Neo for Windows", string? os = null)
+        LiveEngineOptions? engine = null, string clientName = "Mumble Neo for Windows", string? os = null,
+        Neo.Video.ICameraDevices? cameras = null, Neo.Video.IVideoCodecFactory? video = null)
     {
         ArgumentNullException.ThrowIfNull(identity);
         var cfg = new Libneo.V1.ClientConfig
@@ -264,17 +271,22 @@ public sealed class LiveStack : IDisposable
             IdentitySpki = ByteString.CopyFrom(identity.Spki),
             LogLevel = Libneo.V1.LogLevel.Info,
         };
+        video ??= new Neo.Video.VpxCodecFactory();
+        cfg.Camera = video.Available;
         var client = new LibNeoClient(cfg, identity);
+        Neo.Video.CameraBridge? camera = null;
         try
         {
             var port = new LiveVoicePort(client);
             var controller = new AudioController(port, backend, audio);
             var bridge = new AudioBridge(controller, audio.CaptureEnabled, engine?.Scheduler);
-            var live = new LiveEngine(client, bridge, identity, engine);
-            return new LiveStack(live, bridge, port, client);
+            if (client.CameraEnabled) camera = new Neo.Video.CameraBridge(client, cameras, video);
+            var live = new LiveEngine(client, bridge, identity, (engine ?? new LiveEngineOptions()) with { Camera = camera });
+            return new LiveStack(live, bridge, port, client, camera);
         }
         catch
         {
+            camera?.Dispose();
             client.Dispose();
             throw;
         }
@@ -284,6 +296,7 @@ public sealed class LiveStack : IDisposable
     public void Dispose()
     {
         Engine.Dispose();
+        Camera?.Dispose();
         Audio.Controller.Dispose();
     }
 }

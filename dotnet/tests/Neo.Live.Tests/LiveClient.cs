@@ -58,7 +58,8 @@ public sealed class LiveClient : IAsyncDisposable
     public LiveEngine Engine => Stack.Engine;
     public IdentityInfo Identity => _key.Info;
 
-    public static async Task<LiveClient> Create(string name, VirtualDeviceOptions device, bool capture = true)
+    public static async Task<LiveClient> Create(string name, VirtualDeviceOptions device, bool capture = true,
+        Neo.Video.ICameraDevices? cameras = null)
     {
         var ctx = new SerialContext($"live-{name}");
         var key = IdentityStore.LoadOrCreate(new MemoryKeyStorage());
@@ -67,7 +68,7 @@ public sealed class LiveClient : IAsyncDisposable
         LiveClient? client = null;
         var stack = await ctx.Invoke(() =>
         {
-            var s = LiveStack.Make(key, "test", backend, options, clientName: "Neo.Live.Tests");
+            var s = LiveStack.Make(key, "test", backend, options, clientName: "Neo.Live.Tests", cameras: cameras);
             s.Engine.OnLog = null;
             return s;
         });

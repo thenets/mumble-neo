@@ -162,7 +162,7 @@ public sealed partial class LiveEngine
         }
         catch (Exception e)
         {
-            return CommandResult.Fail(new CommandError(ResultCode.Internal, e is CameraException ? e.Message : e.Message));
+            return CommandResult.Fail(new CommandError(ResultCode.Internal, e.Message));
         }
         if (gen != _cameraGen) return Cancelled();
         _capture = capture;
@@ -219,6 +219,20 @@ public sealed partial class LiveEngine
     private void ResendCameraWatch()
     {
         if (_cameraWants.Count > 0) SendCameraWatch();
+    }
+
+    /// <summary>The device stopped by itself (any thread): the camera turns off with its message.</summary>
+    private void CameraLost(string message)
+    {
+        void Run()
+        {
+            if (_disposed || (LocalCamera is LocalCameraState.Idle && _capture is null)) return;
+            Core.CameraStop();
+            StopCameraLocal(CommandResult.Fail(new CommandError(ResultCode.Internal, message)));
+            SetLocalCamera(new LocalCameraState.Idle(message));
+        }
+        if (_context is { } c && c != SynchronizationContext.Current) c.Post(_ => Run(), null);
+        else Run();
     }
 
     private void CameraReconnecting()

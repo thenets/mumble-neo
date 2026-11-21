@@ -19,6 +19,8 @@
 //                                       a WAV looped as the virtual microphone
 //   NEO_TEST_ADMIN_TOKEN=<token>        join with the admin bootstrap token
 //   NEO_TEST_LINK_CODE=<code>           join redeeming an account link code
+//   NEO_TEST_CAMERA=synthetic|device|off   the camera (test mode: Neo.Video's
+//                                       synthetic test pattern; device: the OS's)
 //
 // Lines (the Mac's words, plus control and record-tail):
 //
@@ -56,8 +58,9 @@
 // dm), voice controls (ptt, mode, loopback, key, globalkey, devices, device,
 // processing, audio-report, theme), identity (register, linkcode, keys,
 // admin, dialog, serverinfo, userinfo), blobs (avatar, avatar-dialog,
-// comment, comment-dialog, inspect, close-dialog) and whisper
-// (targets-editor, volume-popover, targets, priority).
+// comment, comment-dialog, inspect, close-dialog), whisper
+// (targets-editor, volume-popover, targets, priority) and camera (camera,
+// cameras).
 //
 // Test mode keeps everything in memory (NEO_EPHEMERAL): a fresh identity, no
 // OS secret store, no saved settings.
@@ -144,6 +147,7 @@ public abstract partial class TestModeCore : IDisposable
         RegisterIdentityCore();
         RegisterBlobsCore();
         RegisterWhisperCore();
+        RegisterCameraCore();
         RegisterPlatform();
         _subscription = _model.Engine.Subscribe(OnEvent);
         _model.PropertyChanged += OnModelChanged;

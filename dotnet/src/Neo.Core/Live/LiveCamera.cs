@@ -47,6 +47,9 @@ public interface ILiveCamera : IDisposable
 
     /// <summary>Where the pictures go: decoded cameras and the local preview.</summary>
     void SetSink(ICameraFrameSink? sink);
+
+    /// <summary>The device stopped by itself (unplugged, taken by another app), from any thread; the message is for the user.</summary>
+    event Action<string>? Lost;
 }
 
 /// <summary>A build without camera video.</summary>
@@ -65,4 +68,10 @@ public sealed class NoLiveCamera : ILiveCamera
     public void ResetViewers() { }
     public void SetSink(ICameraFrameSink? sink) { }
     public void Dispose() { }
+
+    public event Action<string>? Lost
+    {
+        add { }
+        remove { }
+    }
 }

@@ -55,6 +55,8 @@ internal sealed class FakeLiveCamera : ILiveCamera
     public void ResetViewers() => Resets++;
     public void SetSink(ICameraFrameSink? sink) => Sink = sink;
     public void Dispose() { }
+    public event Action<string>? Lost;
+    public void Lose(string message) => Lost?.Invoke(message);
 }
 
 public class CameraMappingTests

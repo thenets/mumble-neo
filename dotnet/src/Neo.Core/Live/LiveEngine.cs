@@ -75,6 +75,7 @@ public sealed partial class LiveEngine : IEngine, IBlobSource, IServerInfoProvid
         _context = _options.Context ?? SynchronizationContext.Current;
         _scheduler = _options.Scheduler ?? new RealScheduler(context: _context);
         audio.OnEvent = AudioEvent;
+        if (_options.Camera is { } camera) camera.Lost += CameraLost;
         StartPump();
     }
 
