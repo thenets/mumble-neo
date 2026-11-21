@@ -288,7 +288,20 @@ function fakeDesktop(platform = 'linux') {
   const calls = (window.__desktop = { status: [], badge: [], key: [], switchServer: 0 })
   let ptt = null
   window.__desktopPtt = (down) => ptt?.(down)
+  // The Android shell's onBackground (the app went behind); the desktop app has none.
+  const background = new Set()
+  window.__desktopBackground = () => background.forEach((f) => f())
+  const androidOnly =
+    platform === 'android'
+      ? {
+          onBackground(cb) {
+            background.add(cb)
+            return () => background.delete(cb)
+          },
+        }
+      : {}
   window.neoDesktop = Object.freeze({
+    ...androidOnly,
     version: '0.0.0-test',
     platform,
     onPushToTalk(cb) {
@@ -440,6 +453,21 @@ console.log('android app (window.neoDesktop, platform android)')
   c = await callsUntil((c) => c.status.at(-1)?.connected === true)
   check('android, joined: connected (the notification starts)', c.status.at(-1)?.connected === true, JSON.stringify(c.status.at(-1)))
   check('android: Server menu keeps Switch server', await serverMenuHas(page, 'Switch server'))
+  // The camera is foreground-only: the app going behind turns it off; the call stays up.
+  {
+    const cam = page.locator('[data-camera-toggle]').first()
+    await cam.click()
+    await page.waitForFunction(() => document.querySelector('[data-camera-toggle]')?.getAttribute('aria-pressed') === 'true', null, { timeout: 5000 }).catch(() => undefined)
+    const on = (await cam.getAttribute('aria-pressed')) === 'true'
+    await page.evaluate(() => window.__desktopBackground())
+    await page.waitForFunction(() => document.querySelector('[data-camera-toggle]')?.getAttribute('aria-pressed') === 'false', null, { timeout: 3000 }).catch(() => undefined)
+    c = await calls()
+    check(
+      'android, in the background: the camera turns off, the call stays connected',
+      on && (await cam.getAttribute('aria-pressed')) === 'false' && c.status.at(-1)?.connected === true,
+      `on=${on} pressed=${await cam.getAttribute('aria-pressed')} ${JSON.stringify(c.status.at(-1))}`,
+    )
+  }
   await voicePtt(page)
   check('android, push to talk: no Global push-to-talk key row, the in-page key row stays', (await page.locator('#set-gptt').count()) === 0 && (await page.locator('#set-ptt').count()) === 1)
   await sleep(300)
