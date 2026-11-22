@@ -13,9 +13,12 @@
 // launch itself).
 
 import assert from 'node:assert/strict'
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 
-import { NativeApp } from '../../web/integration/native-e2e.mjs'
+import { NativeApp, diagnose } from '../../web/integration/native-e2e.mjs'
 
 /** A transport whose app says `lines` after `delay` ms (a slow launch), or never. */
 function slowTransport({ delay, lines = [] }) {
@@ -76,4 +79,43 @@ test('a line already seen resolves at once; a later match resolves its waiter on
   const later = a.next('self', (e) => e.registered === '1', 1000)
   a.onLine('neotest self registered=1')
   assert.equal((await later).registered, '1')
+})
+
+// once in windows-e2e the app stopped answering after "listen Root"
+// and the app's log was gone by the time anyone looked. A step with failed
+// checks now leaves its own diagnostics.
+test('a failed step leaves diagnostics: health, the lines received, the transport\'s files', async () => {
+  const via = {
+    ...slowTransport({ delay: 0, lines: ['neotest started pid=1', 'neotest stall ui_ms=2250 running=volume running_ms=2250 pending=3'] }),
+    write(line) {
+      if (line === 'health') setTimeout(() => a.onLine('neotest health ui_ms=7000 running=volume running_ms=7000 pending=3 stalls=1'), 10)
+    },
+    async collect(app, dir) {
+      writeFileSync(join(dir, `${app.label}-stdout.txt`), 'neotest started pid=1\n')
+      return [`${app.label}-stdout.txt`]
+    },
+  }
+  const a = app(via)
+  await a.waitFor('started', () => true, 1000)
+  const shots = mkdtempSync(join(tmpdir(), 'neo-diag-'))
+  const logged = []
+  const log = console.log
+  console.log = (...args) => logged.push(args.join(' '))
+  try {
+    await diagnose({ shots }, [a], 'stepWhisper')
+  } finally {
+    console.log = log
+  }
+  const dir = join(shots, 'diag', 'stepWhisper')
+  assert.ok(logged.some((l) => l.includes('neotest health ui_ms=7000')), logged.join('\n'))
+  assert.match(readFileSync(join(dir, 't-received.txt'), 'utf8'), /Z neotest stall ui_ms=2250/)
+  assert.ok(existsSync(join(dir, 't-stdout.txt')))
+})
+
+test('an app that does not answer health is reported as such, not waited on forever', async () => {
+  const a = app(slowTransport({ delay: 0, lines: ['neotest started pid=1'] }))
+  await a.waitFor('started', () => true, 1000)
+  const t0 = Date.now()
+  assert.equal(await a.health(100), null)
+  assert.ok(Date.now() - t0 < 1000)
 })

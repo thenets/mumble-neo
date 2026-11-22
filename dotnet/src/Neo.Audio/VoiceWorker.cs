@@ -52,6 +52,7 @@ public sealed class VoiceWorker : IDisposable
     private SpscRing? _recordRing;
     private readonly float[] _recBuf = new float[BufSamples];
 
+    private long _txSteps, _rxSteps;
     private volatile bool _stopFlag;
     private Thread? _txThread;
     private Thread? _rxThread;
@@ -160,6 +161,7 @@ public sealed class VoiceWorker : IDisposable
     /// <summary>Apply settings, then move whatever was captured (or the tone's share of the elapsed time) through the pipeline.</summary>
     public void TxStep(double now)
     {
+        Interlocked.Increment(ref _txSteps);
         WorkerConfig? cfg = null;
         lock (_configLock)
         {
@@ -217,12 +219,16 @@ public sealed class VoiceWorker : IDisposable
 
     public TransmitStats TxStats => _tx.Stats;
 
+    /// <summary>TX and decode steps run so far (any thread: the threads' heartbeats, for test mode's "health").</summary>
+    public (long Tx, long Decode) Steps => (Interlocked.Read(ref _txSteps), Interlocked.Read(ref _rxSteps));
+
     public double AutoGainDb => _tx.AutoGainDb;
 
     // Decode step.
 
     public void RxStep(double now)
     {
+        Interlocked.Increment(ref _rxSteps);
         WorkerConfig? cfg = null;
         lock (_configLock)
         {

@@ -194,6 +194,23 @@ It says the Mac's `neotest <word> k=v` lines (`started`, `window id=<HWND>`,
   `neotest record-tail rate= data=<base64 float32>`, to the asker only: how
   a suite on another machine runs its Goertzel on what the app heard.
 - `neotest control port=<n>` when listening on TCP.
+- `health`: answered by TestModeIO on the reader thread, not on the
+  UI thread, so it answers while that thread is stuck: `neotest health
+  ui_ms=<how long the UI thread has owed the watchdog's turn> running=<the
+  command it is in> running_ms= pending=<commands posted, not run> stalls=
+  longest_ms= write_ms=<the oldest write to a client in progress> queued=
+  tx_steps= decode_steps= renders= voice_in= voice_out=` (the audio threads'
+  heartbeats and libneo's voice frames in and out).
+- `neotest stall ui_ms= running= pending= [recovered=1] [dump=<path>]`: the
+  watchdog (a heartbeat posted to the UI thread every 250 ms) saw it owed
+  for 2 s; again every 5 s while it lasts, and once it ends. Past 5 s, once
+  per process, `MiniDumpWriteDump` writes
+  `%TEMP%\mumble-neo-stall-<pid>.dmp` (`dotnet-dump analyze`, `clrstack
+  -all`). Lines to a TCP client go out on its own writer thread: a socket
+  that stops draining no longer stops the UI thread. When a step of
+  windows-e2e fails, the driver asks each app for `health` and fetches its
+  stdout (every line it said), stderr, the tail of `%TEMP%\mumble-neo.log`
+  and any stall dump into `.gate/logs/windows-e2e/diag/<step>/`.
 - `shot-screen <path>` (lane 3): the screen over the window, BitBlt instead
   of PrintWindow. A `MenuFlyout` is drawn in a popup window of its own, so
   an open menu is not in `shot`; the window must be in front
