@@ -1,6 +1,6 @@
 // The Settings window (macos/Sources/NeoUI/SettingsView.swift and
-// VoiceSettings.swift): the sections of web/src/settings/schema.ts v12 that
-// apply natively, in a NavigationView over ten panes. Every control writes
+// VoiceSettings.swift): the sections of web/src/settings/schema.ts v13 that
+// apply natively, in a NavigationView over eleven panes. Every control writes
 // the stored Settings (SettingsStore); AppServices pushes audio settings into
 // the engine on every change. Fields that do not apply yet stay in storage
 // untouched.
@@ -20,6 +20,7 @@ public static class SettingsPaneGlyphs
         SettingsPane.Profile => global::Neo.App.Glyph.Person,
         SettingsPane.Voice => global::Neo.App.Glyph.Mic,
         SettingsPane.Playback => global::Neo.App.Glyph.Speaker,
+        SettingsPane.Video => global::Neo.App.Glyph.Camera,
         SettingsPane.Shortcuts => global::Neo.App.Glyph.Keyboard,
         SettingsPane.Chat => global::Neo.App.Glyph.Chat,
         SettingsPane.Appearance => global::Neo.App.Glyph.Palette,

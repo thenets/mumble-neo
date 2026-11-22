@@ -27,7 +27,7 @@ untar="cmd /c \"(if not exist $dest mkdir $dest) & tar -x -f - -C $dest\""
 git -C "$wt" archive --format=tar HEAD | ssh "${NEO_WINVM_SSH_OPTS[@]}" "$NEO_WINVM_USER@$ip" "$untar"
 echo "synced $(git -C "$wt" rev-parse --short HEAD) of $wt to $dest"
 
-# dotnet/native/win-* (libneo.dll, opus.dll from dotnet/scripts/native.sh) is
+# dotnet/native/win-* (libneo.dll, opus.dll, neovpx.dll from dotnet/scripts/native.sh) is
 # gitignored build output the app build copies next to the exe: send it too.
 natives=()
 for d in "$wt"/dotnet/native/win-*; do [ -d "$d" ] && natives+=("dotnet/native/${d##*/}"); done

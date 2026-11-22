@@ -25,6 +25,8 @@
  *   5. Relay forced on both sides: the same hearing and ciphertext checks.
  *   6. (Phase 3, avatars) hook: stepAvatars. 7. (Phase 3, voice controls)
  *      hook: stepVoiceControls. Identity (Phase 3) hook: stepIdentity.
+ *   8. Camera video: the app's synthetic camera to a web client and
+ *      a second app (dark), the web client's camera to the app (stepCamera).
  *
  * A Phase 3 lane turns its step on by adding it to STEPS below (or for a
  * try, WINDOWS_E2E_STEPS=quic,chat,restart,relay).
@@ -40,7 +42,7 @@
 import { Harness, parseArgs, serverCtl } from '../../web/integration/harness.mjs'
 import {
   RemoteTcp, WindowsVm, runNativeSuite, stepQuic, stepChat, stepChatDesktop, closeAlice, stepWhisper, stepRestart, stepRelay,
-  stepIdentity, stepAvatars, stepVoiceControls,
+  stepIdentity, stepAvatars, stepVoiceControls, stepCamera,
 } from '../../web/integration/native-e2e.mjs'
 
 const args = { ...parseArgs(), voices: ['alice', 'bob'] }
@@ -57,10 +59,11 @@ const ALL = {
   identity: stepIdentity,
   avatars: stepAvatars,
   voice: stepVoiceControls,
+  camera: stepCamera,
 }
 
 /** The steps that run (Phase 3 adds chat after quic, whisper before restart, avatars and voice at the end). */
-const STEPS = ['quic', 'chat', 'chat-desktop', 'close-alice', 'whisper', 'restart', 'relay', 'avatars', 'identity', 'voice']
+const STEPS = ['quic', 'chat', 'chat-desktop', 'close-alice', 'whisper', 'restart', 'relay', 'avatars', 'identity', 'voice', 'camera']
 
 async function main() {
   if (process.env.WINDOWS_GATE !== '1') {

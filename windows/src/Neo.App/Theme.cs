@@ -205,6 +205,7 @@ public static class Glyph
     public const string Star = "\uE735";
     public const string Record = "\uE7C8";
     public const string Screen = "\uE7F4";
+    public const string Camera = "\uE714";      // video (camera video: the dock, badges, tiles, Settings > Video)
     public const string Settings = "\uE713";
     public const string People = "\uE716";
     public const string Person = "\uE77B";

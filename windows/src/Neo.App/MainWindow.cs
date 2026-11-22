@@ -1,8 +1,9 @@
 // The main window (the Mac's AppDelegate window and RootView/MainView): Mica,
 // a custom title bar carrying the Server and Whisper menus, Members and
 // Settings (TitleBar.cs), then the join view until a sync and the workspace
-// after it: channel tree | chat | member panel, the voice dock under the
-// chat, the connection banner and toasts on top, and the dialogs.
+// after it: channel tree | chat | member panel, the camera grid above the
+// chat and the voice dock under it, the connection banner and toasts on top,
+// and the dialogs.
 
 using Microsoft.UI;
 using Microsoft.UI.Windowing;
@@ -130,8 +131,8 @@ public sealed class MainWindow : Window
 }
 
 /// <summary>
-/// The signed-in layout: channel tree | chat (connection banner, chat, voice
-/// dock) | member panel, which the Members button collapses.
+/// The signed-in layout: channel tree | chat (connection banner, camera grid,
+/// chat, voice dock) | member panel, which the Members button collapses.
 /// </summary>
 public sealed class Workspace : View
 {
@@ -139,6 +140,7 @@ public sealed class Workspace : View
     private readonly ColumnDefinition _membersColumn;
     private readonly FrameworkElement _members;
     private readonly List<View> _children = [];
+    private readonly Grid _middle = Ui.Rows("0", "*");
 
     protected override IReadOnlySet<string>? Watches { get; } = new HashSet<string> { nameof(AppModel.ShowMembers) };
 
@@ -162,8 +164,14 @@ public sealed class Workspace : View
         var center = Ui.Rows("auto", "*", "auto");
         var banner = Add(new ConnectionBanner(app.Model));
         center.Children.Add(banner.Root.At(0, 0));
+        // The camera grid above the chat while it has tiles (CameraGridView.GridHeight of the column).
+        Cameras = Add(new CameraGridView(app));
+        _middle.Children.Add(Cameras.Root.At(0, 0));
         var chat = Add(new ChatView(app));
-        center.Children.Add(chat.Root.At(0, 1));
+        _middle.Children.Add(chat.Root.At(0, 1));
+        Cameras.Changed += FitCameras;
+        _middle.SizeChanged += (_, _) => FitCameras();
+        center.Children.Add(_middle.At(0, 1));
         var dock = Add(new VoiceDock(app));
         center.Children.Add(dock.Root.At(0, 2));
         center.Background = Brand.Res("LayerFillColorDefaultBrush");
@@ -179,6 +187,16 @@ public sealed class Workspace : View
         };
         _grid.Children.Add(_members.At(2));
         Refresh(new HashSet<string>());
+    }
+
+    public CameraGridView Cameras { get; }
+
+    /// <summary>Give the camera grid its share of the column (on new tiles, an enlarged one, none, a resize).</summary>
+    private void FitCameras()
+    {
+        var h = Cameras.HasTiles ? CameraGridView.GridHeight(_middle.ActualHeight, Cameras.Focused) : 0;
+        var row = _middle.RowDefinitions[0];
+        if (Math.Abs(row.Height.Value - h) > 0.5 || row.Height.GridUnitType != GridUnitType.Pixel) row.Height = new GridLength(h);
     }
 
     private T Add<T>(T v) where T : View

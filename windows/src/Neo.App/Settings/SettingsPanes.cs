@@ -1,4 +1,4 @@
-// The ten panes of the Settings window. Each control is bound to one field of
+// The eleven panes of the Settings window. Each control is bound to one field of
 // the stored Settings through Binder: it writes with SettingsStore.Update and
 // is brought back in line (Sync) after any change, from here or elsewhere
 // (the voice dock's auto-enhance, the menus), without being rebuilt, so a
@@ -128,6 +128,7 @@ public sealed class SettingsPaneView : IDisposable
             case SettingsPane.Profile: Profile(); break;
             case SettingsPane.Voice: Voice(); break;
             case SettingsPane.Playback: Playback(); break;
+            case SettingsPane.Video: Video(); break;
             case SettingsPane.Shortcuts: Shortcuts(); break;
             case SettingsPane.Chat: Chat(); break;
             case SettingsPane.Appearance: Appearance(); break;
@@ -251,6 +252,43 @@ public sealed class SettingsPaneView : IDisposable
             Ui.Row("Maximum", _b.Slider(Settings.JitterMaxRange.Min, Settings.JitterMaxRange.Max, 10, s => s.JitterMaxMs,
                 (s, v) => s with { JitterMaxMs = v }, v => $"{v:0} ms")),
         ]);
+    }
+
+    // Video
+
+    private void Video()
+    {
+        var present = CameraMenu.Devices(_app);
+        var saved = _b.S.CameraDeviceId;
+        var devices = new List<(string, string)> { ("", "System default") };
+        devices.AddRange(present.Select(d => (d.Id, d.Name)));
+        if (saved.Length > 0 && present.All(d => d.Id != saved)) devices.Add((saved, "Saved camera (not connected)"));
+        var quality = WithNote(Ui.Row("Camera quality",
+            _b.Combo(CameraQualities.Order.Select(q => (q, q.Label())), s => s.CameraQuality, (s, v) => s with { CameraQuality = v })), out var qualityNote);
+        _b.When(s => qualityNote.Text = s.CameraQuality.SendDescription());
+        var support = _model.CameraSupport;
+        Section("Your camera",
+        [
+            Ui.Row("Camera", _b.Combo(devices, s => s.CameraDeviceId, (s, v) => s with { CameraDeviceId = v }, 300)),
+            quality,
+        ], support.Encode ? "The most your camera sends; it steps down by itself when your connection needs it." : support.Reason);
+
+        var view = WithNote(Ui.Row("Incoming video quality",
+            _b.Combo(CameraQualities.Order.Select(q => (q, q.Label())), s => s.CameraViewQuality, (s, v) => s with { CameraViewQuality = v })), out var viewNote);
+        _b.When(s => viewNote.Text = s.CameraViewQuality.ViewDescription());
+        Section("Other people’s cameras",
+        [
+            view,
+            Ui.Row("Show cameras automatically", _b.Toggle(s => s.CameraAutoShow, (s, v) => s with { CameraAutoShow = v })),
+        ], "With automatic showing off, click the camera mark beside a name to show that camera.");
+    }
+
+    /// <summary>A form row with a caption under its label that the caller keeps current.</summary>
+    private static Grid WithNote(Grid row, out TextBlock note)
+    {
+        note = Ui.Caption("", wrap: true);
+        ((StackPanel)row.Children[0]).Children.Add(note);
+        return row;
     }
 
     // Shortcuts
