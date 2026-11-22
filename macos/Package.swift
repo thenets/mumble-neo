@@ -63,7 +63,10 @@ let package = Package(
             dependencies: ["LibNeo", "NeoProto"],
             linkerSettings: goRuntimeLinker
         ),
-        .target(name: "NeoAudio", dependencies: ["COpus"]),
+        // Objective-C exceptions caught at the Swift boundary (AVAudioEngine
+        // raises some of its failures).
+        .target(name: "NeoObjC"),
+        .target(name: "NeoAudio", dependencies: ["COpus", "NeoObjC"]),
         // The live wiring: NeoKit's LiveEngine meets NeoAudio (the voice port
         // over libneo, the audio bridge, the whole stack's factory).
         // Camera video's media side: AVFoundation capture, libvpx VP9 (NeoVpx),
@@ -82,7 +85,7 @@ let package = Package(
         ),
         .testTarget(name: "NeoKitTests", dependencies: ["NeoKit"]),
         .testTarget(name: "NeoLiveTests", dependencies: ["NeoLive", "NeoKit", "NeoAudio"]),
-        .testTarget(name: "NeoAudioTests", dependencies: ["NeoAudio", "COpus"]),
+        .testTarget(name: "NeoAudioTests", dependencies: ["NeoAudio", "COpus", "NeoObjC"]),
         .testTarget(name: "NeoUITests", dependencies: ["NeoUI"]),
         .testTarget(name: "NeoVideoTests", dependencies: ["NeoVideo", "NeoKit", "NeoProto"]),
     ]

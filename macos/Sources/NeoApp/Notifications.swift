@@ -50,6 +50,14 @@ final class ChatDesktop: NSObject {
             NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
             NSWindow.willCloseNotification, NSApplication.didHideNotification, NSApplication.didUnhideNotification,
         ]
+        // queue: .main delivers on the main thread, so assumeIsolated holds.
+        // ( crashed in the occlusion one below, but not because of it:
+        // an Objective-C exception AVAudioEngine raised inside a main-actor
+        // job had unwound through the concurrency runtime, leaving its
+        // executor record pointing at a dead stack frame, which any later
+        // isolation check on the main thread reads. EngineHost catches those
+        // now, and NSApplicationCrashOnExceptions makes any other one crash
+        // where it is raised.)
         for n in names {
             observers.append(nc.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.updateFocus() }

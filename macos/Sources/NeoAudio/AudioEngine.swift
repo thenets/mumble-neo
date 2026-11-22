@@ -2,7 +2,8 @@
 // one AVAudioSourceNode runs the mixer. Both blocks call straight into the
 // real-time structs of Mixer.swift and nothing else (RealTime.swift rules).
 // No node is attached or detached while the engine runs; any change of
-// device or configuration rebuilds the whole engine (AudioController does).
+// device or configuration rebuilds the whole engine (EngineHost does, on its
+// own queue: never build, start or stop one on the main thread).
 //
 // Echo cancellation or noise suppression on: voice processing (VPIO)
 // through inputNode.setVoiceProcessingEnabled(true); AGC follows the
@@ -68,6 +69,8 @@ public enum AudioEngineError: Error, CustomStringConvertible {
     case device(String, OSStatus)
     case start(Error)
     case format(String)
+    /// AVAudioEngine raised an Objective-C exception (caught).
+    case exception(ObjCException)
 
     public var description: String {
         switch self {
@@ -75,6 +78,7 @@ public enum AudioEngineError: Error, CustomStringConvertible {
         case .device(let what, let st): "could not select the \(what) device (OSStatus \(st))"
         case .start(let e): "the audio engine did not start: \(e)"
         case .format(let s): "unusable audio format: \(s)"
+        case .exception(let e): "the audio engine refused the configuration: \(e)"
         }
     }
 }
@@ -97,7 +101,8 @@ public struct EngineReport: Sendable, CustomStringConvertible {
     }
 }
 
-/// Use from one thread (the main actor); only the node blocks run elsewhere.
+/// Use from one thread (EngineHost's queue); only the node blocks and the
+/// configuration-change callback run elsewhere.
 public final class AudioEngine: @unchecked Sendable {
     public let config: EngineConfig
     public let engine = AVAudioEngine()
@@ -108,8 +113,10 @@ public final class AudioEngine: @unchecked Sendable {
     private var observer: NSObjectProtocol?
     public private(set) var report = EngineReport()
     public private(set) var running = false
-    /// Called on the main queue when the engine's configuration changed
-    /// (device lost, format changed): the owner rebuilds.
+    /// Called when the engine's configuration changed (device lost, format
+    /// changed), on AVAudioEngine's own notification thread: the owner asks
+    /// for a rebuild and returns at once (that thread is blocked until this
+    /// returns, so it must never wait for another queue). Set before start().
     public var onConfigurationChange: (@Sendable () -> Void)?
 
     public var inputRate: Double { report.inputRate }
@@ -125,8 +132,22 @@ public final class AudioEngine: @unchecked Sendable {
 
     // MARK: - realtime
 
+    /// Build the graph and start it. AVAudioEngine raises an Objective-C
+    /// exception for some failures (a format the hardware no longer has, mid
+    /// device switch): that comes back as AudioEngineError.exception, with
+    /// everything torn down again.
     public func start() throws {
         if running { return }
+        do {
+            try catchingObjC { try startGraph() }
+        } catch {
+            stop()
+            if let e = error as? ObjCException { throw AudioEngineError.exception(e) }
+            throw error
+        }
+    }
+
+    private func startGraph() throws {
         var r = EngineReport()
         let input = config.captureEnabled ? engine.inputNode : nil
 
@@ -193,10 +214,6 @@ public final class AudioEngine: @unchecked Sendable {
         engine.connect(engine.mainMixerNode, to: engine.outputNode, format: mixFmt)
         mixer.setOutputRate(r.outputRate)
 
-        observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine,
-                                                          queue: .main) { [weak self] _ in
-            self?.onConfigurationChange?()
-        }
         engine.prepare()
         do {
             try engine.start()
@@ -205,14 +222,24 @@ public final class AudioEngine: @unchecked Sendable {
         }
         report = r
         running = true
+        // queue: nil, so the block runs on the posting thread (AVAudioEngine's
+        // own); with a queue, NotificationCenter makes that thread wait until
+        // the queue has run the block. Registered once started: a
+        // change while starting shows as an engine that stopped itself.
+        let onChange = onConfigurationChange
+        observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine,
+                                                          queue: nil) { _ in onChange?() }
+        if !engine.isRunning { onChange?() }
     }
 
     public func stop() {
         if let observer { NotificationCenter.default.removeObserver(observer) }
         observer = nil
-        if engine.isRunning { engine.stop() }
-        if let sink { engine.detach(sink) }
-        if let source { engine.detach(source) }
+        _ = try? catchingObjC {
+            if engine.isRunning { engine.stop() }
+            if let sink { engine.detach(sink) }
+            if let source { engine.detach(source) }
+        }
         sink = nil
         source = nil
         running = false
