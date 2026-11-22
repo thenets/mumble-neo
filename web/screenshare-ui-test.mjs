@@ -555,7 +555,12 @@ try {
           g.fillRect(0, 0, 320, 200)
           return c.toDataURL('image/png').split(',')[1]
         })
-        const [chooser] = await Promise.all([p.waitForEvent('filechooser', { timeout: 15000 }), p.keyboard.press('Enter')])
+        // Enter on the menu item itself, not on whatever has focus: if the menu
+        // closed or re-rendered while the picture was made, this fails saying so
+        // rather than a silent 15 s wait for a chooser.
+        const change = photoMenu.getByRole('menuitem', { name: 'Change profile photo…' })
+        await change.waitFor({ timeout: 3000 })
+        const [chooser] = await Promise.all([p.waitForEvent('filechooser', { timeout: 15000 }), change.press('Enter')])
         await chooser.setFiles({ name: 'me.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') })
         const avatarDialog = p.getByRole('dialog', { name: /avatar/i })
         await avatarDialog.locator('.avatar-crop').waitFor({ timeout: 10000 })
