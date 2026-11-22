@@ -57,10 +57,14 @@ public enum AudioDevices {
 
     // MARK: - change notifications
 
-    /// Calls `onChange` (on the main queue) when devices come or go or a
-    /// default device changes. Keep the token; release it to stop.
-    public static func observe(_ onChange: @escaping @Sendable () -> Void) -> DeviceObserver {
-        DeviceObserver(onChange)
+    /// Calls `onChange` on `queue` when devices come or go or a default
+    /// device changes. Keep the token; release it to stop. Not the main
+    /// queue: what a device change leads to (reading the HAL, rebuilding the
+    /// engine) waits on coreaudiod, which is busy with that very change
+    ///. Release it on `queue` too, so the main thread never waits
+    /// for the removal.
+    public static func observe(queue: DispatchQueue, _ onChange: @escaping @Sendable () -> Void) -> DeviceObserver {
+        DeviceObserver(queue: queue, onChange)
     }
 
     // MARK: - HAL helpers
@@ -125,12 +129,15 @@ public final class DeviceObserver: @unchecked Sendable {
         kAudioHardwarePropertyDefaultOutputDevice,
     ]
 
-    init(_ onChange: @escaping @Sendable () -> Void) {
+    private let queue: DispatchQueue
+
+    init(queue: DispatchQueue, _ onChange: @escaping @Sendable () -> Void) {
+        self.queue = queue
         block = { _, _ in onChange() }
         for s in Self.selectors {
             var addr = AudioObjectPropertyAddress(mSelector: s, mScope: kAudioObjectPropertyScopeGlobal,
                                                   mElement: kAudioObjectPropertyElementMain)
-            AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, DispatchQueue.main, block)
+            AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, queue, block)
         }
     }
 
@@ -138,7 +145,7 @@ public final class DeviceObserver: @unchecked Sendable {
         for s in Self.selectors {
             var addr = AudioObjectPropertyAddress(mSelector: s, mScope: kAudioObjectPropertyScopeGlobal,
                                                   mElement: kAudioObjectPropertyElementMain)
-            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, DispatchQueue.main, block)
+            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, queue, block)
         }
     }
 }

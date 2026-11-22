@@ -1,6 +1,8 @@
 // The audio pipeline's public face for Phase 2 (LiveEngine) and the UI.
-// Main-actor isolated; owns the engine, the worker threads and the shared
-// memory, and publishes levels and talking state at about 20 Hz.
+// Main-actor isolated; owns the worker threads and the shared memory, and
+// publishes levels and talking state at about 20 Hz. The engine itself lives
+// on EngineHost's queue: device and configuration changes rebuild it there,
+// debounced, and never make the main thread wait on CoreAudio.
 //
 //   let audio = AudioController(port: liveEngineVoicePort)
 //   try audio.start()
@@ -89,7 +91,8 @@ public final class AudioController {
     @ObservationIgnored private let capture = CaptureStorage()
     @ObservationIgnored private let mixer = MixerStorage()
     @ObservationIgnored private var worker: VoiceWorker!
-    @ObservationIgnored private var engine: AudioEngine?
+    /// The engine lives on the host's queue, never on the main actor.
+    @ObservationIgnored private var host: EngineHost<AudioEngine>!
     @ObservationIgnored private let store = TalkingStore()
     @ObservationIgnored private var listen = ListenSettings()
     @ObservationIgnored private var volumeByFingerprint: [String: Float] = [:]
@@ -108,7 +111,35 @@ public final class AudioController {
         cfg.toneHz = options.testToneHz
         worker = try VoiceWorker(port: port, capture: capture, mixer: mixer, config: cfg)
         engineConfig.captureEnabled = options.captureEnabled
+        let factory = Self.factory(capture: capture, mixer: mixer, worker: worker!, manual: options.manualRendering)
+        let onRebuilt: @Sendable (Result<AudioEngine, Error>) -> Void = { [weak self] result in
+            // On the host's queue: only values cross to main, and nothing waits.
+            let outcome: Result<EngineReport, Error> = result.map { $0.report }
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.rebuilt(outcome) } }
+        }
+        host = EngineHost<AudioEngine>(factory: factory, onRebuilt: onRebuilt)
         refreshDevices()
+    }
+
+    /// Builds and starts one engine, on the host's queue.
+    private nonisolated static func factory(capture: CaptureStorage, mixer: MixerStorage, worker: VoiceWorker,
+                                            manual: Bool) -> EngineHost<AudioEngine>.Factory {
+        { config, onChange in
+            let e = AudioEngine(config: config, capture: capture, mixer: mixer)
+            e.onConfigurationChange = onChange
+            if manual {
+                try e.startManual()
+            } else {
+                try e.start()
+            }
+            let inRate = e.inputRate > 0 ? e.inputRate : 48_000
+            let outRate = e.outputRate
+            worker.update {
+                $0.inputRate = inRate
+                $0.outputRate = outRate
+            }
+            return e
+        }
     }
 
     // MARK: - lifecycle
@@ -120,11 +151,16 @@ public final class AudioController {
         if options.recordPath != nil { worker.enableRecordTap() }
         port.setVoiceReceiver(InboxReceiver(worker.inbox))
         do {
-            try startEngine()
+            // The first start waits for the engine (the caller wants the
+            // error); later rebuilds do not.
+            let report = try host.start(config: engineConfig) { $0.report }
+            engineReport = report
+            lastError = nil
             if let path = options.recordPath {
-                try worker.openRecorder(URL(fileURLWithPath: path), rate: Int(engine?.outputRate ?? 48_000))
+                try worker.openRecorder(URL(fileURLWithPath: path), rate: Int(report.outputRate))
             }
         } catch {
+            host.stop()
             lastError = "\(error)"
             port.setVoiceReceiver(nil)
             throw error
@@ -133,8 +169,15 @@ public final class AudioController {
         poll = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.sample() }
         }
-        deviceObserver = AudioDevices.observe { [weak self] in
-            Task { @MainActor in self?.devicesChanged() }
+        if !options.manualRendering {
+            // On the host's queue: the device list is read there and only
+            // published to main; the host rebuilds if the engine's devices moved.
+            let host = host!
+            deviceObserver = AudioDevices.observe(queue: host.queue) { [weak self] in
+                let all = AudioDevices.all()
+                host.devicesChanged()
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.publishDevices(all) } }
+            }
         }
         running = true
     }
@@ -143,10 +186,12 @@ public final class AudioController {
         guard running else { return }
         poll?.invalidate()
         poll = nil
-        deviceObserver = nil
+        if let obs = deviceObserver {
+            deviceObserver = nil
+            host.queue.async { withExtendedLifetime(obs) {} }
+        }
         port.setVoiceReceiver(nil)
-        engine?.stop()
-        engine = nil
+        host.stop()
         worker.stopThreads()
         _ = worker.finishRecording()
         store.clear()
@@ -155,34 +200,21 @@ public final class AudioController {
         running = false
     }
 
-    private func startEngine() throws {
-        let e = AudioEngine(config: engineConfig, capture: capture, mixer: mixer)
-        if options.manualRendering {
-            try e.startManual()
-        } else {
-            try e.start()
-        }
-        e.onConfigurationChange = { [weak self] in Task { @MainActor in self?.rebuildEngine() } }
-        engine = e
-        engineReport = e.report
-        let inRate = e.inputRate > 0 ? e.inputRate : 48_000
-        let outRate = e.outputRate
-        worker.update {
-            $0.inputRate = inRate
-            $0.outputRate = outRate
-        }
-    }
-
-    /// Stop and start the engine with the current configuration (device or
-    /// echo-cancellation change, or AVAudioEngineConfigurationChange).
+    /// Stop and start the engine with the current configuration (a device or
+    /// processing setting changed). Asynchronous: the host's queue rebuilds,
+    /// and engineReport / lastError follow when it is done.
     public func rebuildEngine() {
         guard running else { return }
-        engine?.stop()
-        engine = nil
-        do {
-            try startEngine()
+        host.request(config: engineConfig, immediate: true)
+    }
+
+    private func rebuilt(_ outcome: Result<EngineReport, Error>) {
+        guard running else { return }
+        switch outcome {
+        case .success(let report):
+            engineReport = report
             lastError = nil
-        } catch {
+        case .failure(let error):
             lastError = "\(error)"
         }
     }
@@ -191,8 +223,10 @@ public final class AudioController {
 
     /// Pull frames of mixed output (manualRendering).
     public func renderManual(_ frames: Int) throws -> [Float] {
-        guard let engine else { return [] }
-        return try engine.renderOffline(AVAudioFrameCountCompat(frames))
+        try host.withEngine { engine in
+            guard let engine else { return [] }
+            return try engine.renderOffline(AVAudioFrameCountCompat(frames))
+        }
     }
 
     var captureSinkForTests: CaptureSink { capture.sink }
@@ -331,16 +365,15 @@ public final class AudioController {
 
     // MARK: - devices and processing
 
-    public func refreshDevices() {
-        let all = AudioDevices.all()
-        inputDevices = all.filter(\.hasInput)
-        outputDevices = all.filter(\.hasOutput)
-    }
+    /// Read the device lists now (on the main thread: at launch, not while a
+    /// device change is going on; changes arrive through the observer).
+    public func refreshDevices() { publishDevices(AudioDevices.all()) }
 
-    private func devicesChanged() {
-        refreshDevices()
-        // A chosen device that vanished, or a default that moved under us.
-        rebuildEngine()
+    private func publishDevices(_ all: [AudioDevice]) {
+        let inputs = all.filter(\.hasInput)
+        let outputs = all.filter(\.hasOutput)
+        if inputs != inputDevices { inputDevices = inputs }
+        if outputs != outputDevices { outputDevices = outputs }
     }
 
     private func updateEngine(_ change: (inout EngineConfig) -> Void) {

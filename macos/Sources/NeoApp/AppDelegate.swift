@@ -100,6 +100,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     // lane 3.1: chat: focus, notifications, cues and the dock badge (Notifications.swift).
     private(set) var chatDesktop: ChatDesktop?
 
+    func applicationWillFinishLaunching(_ note: Notification) {
+        // An Objective-C exception on the main thread crashes the app where
+        // it was raised, instead of AppKit logging and swallowing it. One
+        // swallowed after unwinding through Swift frames leaves them half
+        // run (in the concurrency runtime's executor record), and
+        // the app then crashes somewhere unrelated, or carries on corrupt.
+        UserDefaults.standard.register(defaults: ["NSApplicationCrashOnExceptions": true])
+    }
+
     func applicationDidFinishLaunching(_ note: Notification) {
         NSApp.setActivationPolicy(.regular)
         let model = context.model
