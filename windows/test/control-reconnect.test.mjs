@@ -33,8 +33,13 @@ function fakeApp() {
     history.push(line)
     for (const c of clients) write(c, line)
   }
+  let deadOnArrival = 0
   const server = net.createServer((c) => {
     clients.add(c)
+    if (deadOnArrival > 0) {
+      deadOnArrival--
+      dead.add(c)
+    }
     for (const l of history) write(c, l)
     let buf = ''
     c.on('data', (d) => {
@@ -48,7 +53,8 @@ function fakeApp() {
         const [word, ...rest] = line.split(' ')
         if (word === 'health') write(c, 'neotest health ui_ms=0 running=- pending=0')
         else if (word === 'echo') say(`neotest echo text=${rest.join('_')}`)
-        else if (word === 'record-tail') write(c, 'neotest record-tail rate=8000 data=AAAAAA==')
+        // A while to answer (a real one is a large line): a link that dies meanwhile swallows it.
+        else if (word === 'record-tail') setTimeout(() => write(c, 'neotest record-tail rate=8000 data=AAAAAA=='), 200)
         else if (word === 'quit') {
           say('neotest quit')
           server.close()
@@ -64,8 +70,9 @@ function fakeApp() {
     commands,
     say,
     listen: () => new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port))),
-    blackhole: () => {
+    blackhole: (next = 0) => {
       for (const c of clients) dead.add(c)
+      deadOnArrival = next
     },
     reset: () => {
       for (const c of clients) c.resetAndDestroy()
@@ -137,6 +144,28 @@ test('a pending record-tail is asked again on the new connection', async (t) => 
   const tail = await via.tail(null, 1)
   assert.equal(tail.error, undefined, `record-tail failed: ${tail.error}`)
   assert.equal(tail.rate, 8000)
+})
+
+test('a new connection that dies too before answering: the command and the record-tail are asked a third time', async (t) => {
+  const fake = fakeApp()
+  t.after(() => fake.close())
+  fake.say('neotest started pid=1')
+  const { app, via } = await launch(fake)
+  t.after(() => via.stopWatch?.())
+  await app.waitFor('started', () => true, 3000)
+  const tailSoon = via.tail(null, 1)
+  // An answer to something else comes after the record-tail was written, then the link dies (and the next one on arrival).
+  await new Promise((r) => setTimeout(r, 50))
+  fake.say('neotest stats sent=1')
+  await new Promise((r) => setTimeout(r, 50))
+  fake.blackhole(1)
+  const mark = app.lines.length
+  app.send('echo four')
+  assert.ok(await app.waitFor('echo', (e) => e.text === 'four', 10000, mark), 'echo four never answered')
+  const tail = await tailSoon
+  assert.equal(tail.error, undefined, `record-tail failed: ${tail.error}`)
+  assert.ok(via.reconnects >= 2, `reconnects ${via.reconnects}`)
+  assert.equal(app.lines.filter((e) => e.word === 'started').length, 1)
 })
 
 test('a connection reset while the app runs reconnects instead of reporting an exit', async (t) => {

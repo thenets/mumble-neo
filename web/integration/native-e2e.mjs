@@ -226,7 +226,7 @@ export class WindowsVm {
 
 /** Test-mode words a reconnect does not send again: they would act twice (a message, a key, an upload). */
 const NO_RESEND = new Set(['say', 'dm', 'register', 'linkcode', 'comment', 'avatar', 'press', 'sendkey', 'key', 'globalkey',
-  'toast-click', 'tray-pick', 'ui-block', 'admin', 'quit'])
+  'toast-click', 'tray-pick', 'ui-block', 'admin', 'quit', 'control-blackhole', 'control-reset'])
 
 /**
  * The app in the Windows VM, driven over TCP from the host. Each instance
@@ -323,6 +323,8 @@ export class RemoteTcp {
     this.pingsOut = 0
     this.pingAt = 0
     this.lastRx = Date.now()
+    // Data events on this socket (a command written after the last one may be lost with it).
+    this.rx = 0
     let skip = this.history
     s.setNoDelay(true)
     // The OS probes a quiet peer too (after 1 s idle), on top of the ping.
@@ -405,14 +407,16 @@ export class RemoteTcp {
       const r = await this.dial()
       if (r.socket) {
         // Written after the last line received: what the dead connection may have swallowed.
-        const again = (this.sent ?? []).filter((c) => c.rx === since)
-        const resend = again.filter((c) => !NO_RESEND.has(c.line.split(' ')[0]))
-        const skipped = again.length - resend.length
+        const again = (this.sent ?? []).filter((c) => c.socket === old && c.rx === since && !c.line.startsWith('record-tail'))
+        // Every record-tail still waiting is asked again (its answer went to the old connection only), in order.
+        const resend = [...again.filter((c) => !NO_RESEND.has(c.line.split(' ')[0])), ...this.tails.map((t) => ({ line: t.line }))]
+        const skipped = again.filter((c) => NO_RESEND.has(c.line.split(' ')[0])).length
         this.sent = []
         this.attach(r.socket)
         this.reconnects = (this.reconnects ?? 0) + 1
         for (const c of resend) this.send(c.line)
-        for (const l of this.queue) this.send(l)
+        // Written meanwhile; a record-tail among them was asked above with the waiting ones.
+        for (const l of this.queue) if (!l.startsWith('record-tail')) this.send(l)
         this.queue = []
         this.reconnecting = false
         console.log(`      [${this.label}] control: reconnected after ${reason} (${Date.now() - t0} ms; ${resend.length} command(s) sent again` +
@@ -433,7 +437,7 @@ export class RemoteTcp {
     this.sent ??= []
     const now = Date.now()
     // rx: how much had come in by then (a command written after the last data received may be lost).
-    this.sent.push({ line, at: now, rx: this.rx ?? 0 })
+    this.sent.push({ line, at: now, socket: this.socket, rx: this.rx })
     // Only what a dead connection could have swallowed is kept.
     while (this.sent.length && this.sent[0].at < now - 60000) this.sent.shift()
     this.socket.write(`${line}\n`)
@@ -487,9 +491,10 @@ export class RemoteTcp {
     const line = await Promise.race([
       new Promise((resolve) => {
         waiter.resolve = resolve
-        this.tails.push(waiter)
         // s16: 16-bit samples, half of float32's bytes (an app without it answers float32, without format=).
-        this.write(`record-tail ${seconds} s16`)
+        waiter.line = `record-tail ${seconds} s16`
+        this.tails.push(waiter)
+        this.write(waiter.line)
       }),
       // Room for a reconnect (idleMs + pingMs) and the resend.
       sleep(15000).then(() => null),

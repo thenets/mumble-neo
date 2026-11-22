@@ -307,8 +307,18 @@ public sealed class TestModeIO : IDisposable
         }
         client.Close(TimeSpan.FromSeconds(1));
         tcp.Dispose();
-        if (last && !_closed) _ui.Post(_ => _gone(), null);
+        if (!last || _closed) return;
+        // The suite may be reconnecting (its control connection died): gone only if nobody is back in a while.
+        _ = Task.Delay(GoneGraceMs).ContinueWith(_ =>
+        {
+            bool still;
+            lock (_lock) still = _clients.Count == 0;
+            if (still && !_closed) _ui.Post(_ => _gone(), null);
+        }, TaskScheduler.Default);
     }
+
+    /// <summary>How long after the last TCP client went the suite counts as gone (a reconnect comes back sooner).</summary>
+    public int GoneGraceMs { get; set; } = 5000;
 
     private void ReadStdin()
     {
