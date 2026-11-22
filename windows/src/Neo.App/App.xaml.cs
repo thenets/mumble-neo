@@ -64,13 +64,15 @@ public partial class App : Application
         }
     }
 
-    /// <summary>Windows' pieces of the shared services: WASAPI, the CNG key, the Credential Manager, WIC.</summary>
+    /// <summary>Windows' pieces of the shared services: WASAPI, the CNG key, the Credential Manager, WIC, Media Foundation's cameras.</summary>
     private static PlatformServices Platform() => new()
     {
         AudioBackend = () => new Neo.Platform.Audio.WasapiBackend(Neo.Platform.Audio.WasapiOptions.FromEnvironment()),
         IdentityKeys = () => new Neo.Platform.Identity.CngIdentityKeySource(),
         Secrets = () => new Neo.Platform.Secrets.CredentialStore(),
         ImageCodec = () => new Neo.Platform.Imaging.WicImageCodec(),
+        // MediaCapture + MediaFrameReader as NV12; test mode takes the synthetic camera instead (EngineFactory.Cameras).
+        CameraDevices = Neo.Platform.Camera.WindowsCameras.Create,
     };
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
