@@ -347,6 +347,7 @@ export class RemoteTcp {
         } else if (skip > 0) skip--
         else {
           this.history++
+          if (line === 'neotest quit') this.quitting = true
           this.onLine(line)
         }
       }
@@ -394,7 +395,9 @@ export class RemoteTcp {
    */
   async lost(reason) {
     if (this.finished || this.closing || this.reconnecting) return
-    if (this.noReconnect) return this.closed()
+    // Killed, or the app said it quits: an exit, not a dead link (Windows' firewall drops a SYN to a
+    // closed port rather than refusing it, so a refusal cannot be counted on).
+    if (this.noReconnect || this.quitting) return this.closed()
     this.reconnecting = true
     const t0 = Date.now()
     const old = this.socket
@@ -1663,6 +1666,8 @@ export async function stepWhisper(ctx) {
 
   const before = await quietFor(app, BOB, 8000)
   h.check(`from Side the app does not hear ${bob.name}`, before.silent, fmt(before, BOB))
+  // E2E_CONTROL_DROP=1: the control connection dies here, where saw it die (the driver must reconnect).
+  if (process.env.E2E_CONTROL_DROP === '1') app.send('control-blackhole')
   mark = app.lines.length
   app.send('listen Root')
   const listening = await app.waitFor('listening', (e) => e.channels.split(',').includes('Root'), 10000, mark)
