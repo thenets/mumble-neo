@@ -218,19 +218,118 @@ struct EngineDeviceTests {
     }
 }
 
+extension EngineDeviceTests {
+    /// earbuds connecting mid-call (simulated: an aggregate device
+    /// appears, becomes the default input and output, goes back and away,
+    /// over and over) with voice processing on. The main thread never stalls
+    /// on a rebuild, and afterwards the engine runs on the default device and
+    /// the tone loops again.
+    @Test func deviceChurnWithVoiceProcessingKeepsTheMainThreadFree() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("neo-churn-\(UUID()).wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let defOut = try #require(AudioDevices.defaultOutput().flatMap(AudioDevices.device))
+        let defIn = try #require(AudioDevices.defaultInput().flatMap(AudioDevices.device))
+        var o = AudioController.Options()
+        o.testToneHz = 440
+        o.recordPath = url.path
+        let c = try AudioController(port: LoopbackVoicePort(), options: o)
+        c.setAutoAudio(false)
+        c.setMode(.ptt)
+        c.pttDown()
+        c.setLocalLoopback(true)
+        c.setEchoCancellation(true)
+        c.setNoiseSuppression(true)
+        try c.start()
+        #expect(c.engineReport?.voiceProcessing == true)
+
+        // A main-queue heartbeat every 10 ms: the longest gap is how long the
+        // main thread was blocked.
+        let beat = Heartbeat()
+        beat.start()
+        let subs = defIn.uid == defOut.uid ? [defOut.uid] : [defOut.uid, defIn.uid]
+        let t0 = Date()
+        for i in 0..<8 {
+            let agg = try AggregateDevice(name: "Neo churn \(i)", over: defOut.uid, subs: subs, isPrivate: false)
+            try await Task.sleep(for: .milliseconds(150))
+            _ = setDefaultDevice(kAudioHardwarePropertyDefaultOutputDevice, agg.id)
+            _ = setDefaultDevice(kAudioHardwarePropertyDefaultInputDevice, agg.id)
+            try await Task.sleep(for: .milliseconds(300))
+            _ = setDefaultDevice(kAudioHardwarePropertyDefaultOutputDevice, defOut.id)
+            _ = setDefaultDevice(kAudioHardwarePropertyDefaultInputDevice, defIn.id)
+            agg.destroy()
+            try await Task.sleep(for: .milliseconds(150))
+        }
+        let churn = Date().timeIntervalSince(t0)
+        // Let the last rebuild land, then two seconds of tone.
+        try await Task.sleep(for: .seconds(4))
+        let gap = beat.stop()
+        let report = c.engineReport
+        let lastError = c.lastError
+        let stats = c.stats()
+        c.stop()
+        try await Task.sleep(for: .milliseconds(300))
+        let (rate, samples) = try WAVWriter.read(url)
+        let tail = Array(samples.suffix(rate))
+        let purity = Goertzel.windowedPurity(tail, freq: 440, rate: Double(rate))
+        print("CHURN \(String(format: "%.1f", churn)) s: main max gap \(Int(gap * 1000)) ms, report \(report.map { "\($0)" } ?? "nil"), "
+            + "lastError \(lastError ?? "none"), purity \(purity), rms \(rms(tail, 0, tail.count)), sent \(stats.framesSent)")
+        #expect(gap < 0.25, "the main thread was blocked for \(gap) s")
+        #expect(lastError == nil)
+        #expect(report?.voiceProcessing == true)
+        #expect(purity > 0.8)
+    }
+
+    func setDefaultDevice(_ selector: AudioObjectPropertySelector, _ id: AudioDeviceID) -> OSStatus {
+        var addr = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        var dev = id
+        return AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil,
+                                          UInt32(MemoryLayout<AudioDeviceID>.size), &dev)
+    }
+}
+
+/// The longest gap between ticks of a 10 ms timer on the main queue.
+final class Heartbeat: @unchecked Sendable {
+    private var timer: DispatchSourceTimer?
+    private var last = DispatchTime.now()
+    private var maxGap: Double = 0
+
+    func start() {
+        let t = DispatchSource.makeTimerSource(queue: .main)
+        t.schedule(deadline: .now(), repeating: .milliseconds(10))
+        last = .now()
+        t.setEventHandler { [self] in
+            let now = DispatchTime.now()
+            maxGap = max(maxGap, Double(now.uptimeNanoseconds - last.uptimeNanoseconds) / 1e9)
+            last = now
+        }
+        t.resume()
+        timer = t
+    }
+
+    /// Stop; the longest gap, in seconds (call on the main thread).
+    func stop() -> Double {
+        timer?.cancel()
+        timer = nil
+        return maxGap
+    }
+}
+
 /// A private aggregate device (a second output for the device-choice spike).
 final class AggregateDevice {
     let uid: String
     let id: AudioDeviceID
 
-    init(name: String, over sub: String) throws {
+    /// `subs` (default: `sub` alone); `isPrivate: false` makes it visible
+    /// system-wide, so it can be the default device.
+    init(name: String, over sub: String, subs: [String]? = nil, isPrivate: Bool = true) throws {
         uid = "org.thenets.neo.spike.\(UUID().uuidString)"
         let desc: [String: Any] = [
             kAudioAggregateDeviceUIDKey: uid,
             kAudioAggregateDeviceNameKey: name,
-            kAudioAggregateDeviceIsPrivateKey: 1,
+            kAudioAggregateDeviceIsPrivateKey: isPrivate ? 1 : 0,
             kAudioAggregateDeviceMainSubDeviceKey: sub,
-            kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: sub]],
+            kAudioAggregateDeviceSubDeviceListKey: (subs ?? [sub]).map { [kAudioSubDeviceUIDKey: $0] },
         ]
         var id = AudioDeviceID(0)
         let st = AudioHardwareCreateAggregateDevice(desc as CFDictionary, &id)
