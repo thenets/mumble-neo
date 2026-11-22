@@ -284,12 +284,15 @@ public class VirtualDeviceTests
     {
         var dev = new VirtualAudioDevice(new VirtualDeviceOptions { Clock = VirtualClock.RealTime });
         var cb = new Loop();
+        var watch = System.Diagnostics.Stopwatch.StartNew();
         dev.Start(cb);
-        Thread.Sleep(300);
+        // Waits for at least 50 ms of 48 kHz rather than sleeping a fixed
+        // time: under gate load the clock thread may get little CPU at first.
+        while (dev.FramesRendered < 480 * 5 && watch.ElapsedMilliseconds < 10_000) Thread.Sleep(20);
         dev.Stop();
+        var elapsed = watch.Elapsed.TotalSeconds;
         var rendered = dev.FramesRendered;
-        // About 300 ms of 48 kHz; generous bounds for a loaded machine.
-        Assert.InRange(rendered, 480 * 5, 48_000);
+        Assert.InRange(rendered, 480 * 5, (long)(48_000 * elapsed) + 4_800); // never ahead of real time
         Thread.Sleep(50);
         Assert.Equal(rendered, dev.FramesRendered); // stopped means stopped
         dev.Dispose();

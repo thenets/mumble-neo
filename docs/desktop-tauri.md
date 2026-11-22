@@ -40,6 +40,7 @@ settled for every feature, the Electron app stays the one to install.
 | macOS: the command bar as a native toolbar (Liquid Glass on macOS 26), the sidebars on the translucent sidebar material (`window.neoNativeChrome`, toolbar.rs; see below) | done |
 | Smoke suite: the certificate trusted and pinned once, the server's page loads to its join screen, `window.neoDesktop` there | done |
 | Smoke suite: joining and connecting, the bridge's calls, a changed certificate | not yet |
+| Camera video: the web client's own, VP9 through WebCodecs; the walls grant the camera to the chosen origin; a camera probe in the smoke suite (see [Camera video](#camera-video)) | done in code; to be verified in the macOS test VM |
 | Screen-share picker | not yet |
 | Window size and position remembered | done |
 | Linux and Windows packages, release workflow | not yet |
@@ -118,6 +119,56 @@ macOS under `~/Library/WebKit/` and `~/Library/Caches/` in a directory named
 after the app. It is separate from the Electron app's, so each app has its own
 identity keys.
 
+## Camera video
+
+The app adds nothing to camera video. The web client's camera works as it
+does in a browser: `getUserMedia` for the camera, VP9 (`vp09.00.10.08`, the
+only codec the protocol allows) encoded and decoded with WebCodecs, the
+viewers drawn on an OffscreenCanvas in the engine worker. What the shell
+provides is the permission:
+
+- `Info.plist` has `NSCameraUsageDescription` (and
+  `NSMicrophoneUsageDescription`). Without them macOS refuses the web view the
+  devices outright. macOS asks the user once, on the first camera use (TCC).
+- `trust_macos.rs` answers WebKit's
+  `requestMediaCapturePermissionForOrigin` for the camera as for the
+  microphone: granted for the chosen server's origin, denied for every other
+  one. Each answer goes to stderr and to the test record as
+  `trust media-capture origin=… kind=… granted=…` (kind 0 is the camera, 1
+  the microphone, 2 both).
+- No entitlements are needed: the bundle is neither sandboxed nor built with
+  the hardened runtime. A notarised build with the hardened runtime will need
+  `com.apple.security.device.camera` and
+  `com.apple.security.device.audio-input`.
+
+WebKit encodes VP9 in software (libvpx, in the web content process) on every
+Mac. It decodes VP9 with VideoToolbox where the Mac has a VP9 hardware
+decoder, and in software elsewhere. A WebKit without WebCodecs video, or with
+WebRTC turned off (Lockdown Mode turns WebCodecs off), makes the client show
+the camera button disabled with the reason. No fallback codec exists: the
+protocol has VP9 only. The sources and details are in
+[`desktop-tauri/COMPAT.md`](../desktop-tauri/COMPAT.md#camera-video).
+
+**Checking it.** The smoke suite runs `desktop-tauri/test/camera-probe.js` on
+the server's page in step 2 (test mode, `MUMBLE_NEO_DESKTOP_TEST_CAMERA=1`).
+The probe checks `VideoEncoder` and `VideoDecoder.isConfigSupported` for the
+client's configurations, then encodes 15 VP9 frames, decodes them, and checks
+the colours. Then it opens the camera with `getUserMedia({video})` and
+encodes one of its frames. If the machine has no camera (the Tart VM), the
+getUserMedia step passes with a note. `DESKTOP_TAURI_CAMERA=codecs` skips it,
+and `=0` skips the whole probe. The probe's full report is printed as
+`camera probe: {…}`, with the hardware and software hints as information.
+
+```sh
+# in the macOS test VM, from the repo
+make server
+DESKTOP_TAURI_GATE=1 make desktop-tauri-test
+```
+
+By hand, in a debug build: open Web Inspector on the server's page
+(right-click, Inspect Element), paste `desktop-tauri/test/camera-probe.js`
+into the console, and run `await neoCameraProbe()`.
+
 ## The smoke suite and test mode
 
 `make desktop-tauri-test` runs `cargo test` (addresses, the settings file),
@@ -137,12 +188,15 @@ file:
 - trust events (`trust.rs`: the question, the answer, each challenge) go into
   the record too; the suite answers the question with
   `MUMBLE_NEO_DESKTOP_TOFU=yes`, which only debug builds honour;
+- `MUMBLE_NEO_DESKTOP_TEST_CAMERA=1` (or `codecs`) runs the camera probe on a
+  server's page and adds its result to the page report as `camera`;
 - `quit` on stdin (or stdin closing) quits the app cleanly.
 
 It checks that the picker shows with no server; that
 `MUMBLE_NEO_DESKTOP_SERVER` opens the server and remembers it, its self-signed
 certificate is asked about once and pinned, and the web client reaches its
-join screen with `window.neoDesktop` (and no `window.neoPicker`); that a
+join screen with `window.neoDesktop` (and no `window.neoPicker`), where camera
+video's needs hold ([Camera video](#camera-video)); that a
 relaunch goes straight to it with no second question; and that every quit
 exits 0. `DESKTOP_TAURI_APP` runs it against another build, but a release
 build asks the trust question in a real dialog, which nothing here clicks.

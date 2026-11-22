@@ -15,6 +15,11 @@
 //!   page           a report from the page itself (see REPORT_SCRIPT)
 //!   quit           the suite asked the app to quit (stdin: "quit", or closed)
 //!
+//! With MUMBLE_NEO_DESKTOP_TEST_CAMERA=1 (or =codecs, which skips getUserMedia) a
+//! server's page also runs test/camera-probe.js after its load event: VP9
+//! encoder and decoder support, a real VP9 round trip, and the camera opened. The
+//! result rides on the page report as "camera".
+//!
 //! The page reports through its title. A server's page is a remote origin: Tauri's
 //! IPC refuses it any command without a capability for it (an app ACL manifest,
 //! which bridge.rs owns), and the server's Content-Security-Policy (connect-src
@@ -36,15 +41,23 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde_json::{Map, Value, json};
+use serde_json::{json, Map, Value};
 use tauri::webview::{PageLoadEvent, PageLoadPayload};
 use tauri::{AppHandle, Runtime, WebviewWindow};
 
 pub const RECORD_ENV: &str = "MUMBLE_NEO_DESKTOP_TEST_RECORD";
 pub const USER_DATA_ENV: &str = "MUMBLE_NEO_DESKTOP_USER_DATA";
+pub const CAMERA_ENV: &str = "MUMBLE_NEO_DESKTOP_TEST_CAMERA";
+
+/// The camera probe (see the module comment), put ahead of the report script.
+const CAMERA_PROBE: &str = include_str!("../test/camera-probe.js");
 
 /// The start of a title that is a report, not the page's own title.
 const MARKER: &str = "\u{2063}neotest:";
+
+/// After MARKER, the start of one part of a report too long for one title:
+/// "<i>/<n>:<text>", parts in order (see REPORT_SCRIPT's send).
+const PART: &str = "\u{2064}";
 
 fn sink() -> Option<&'static Mutex<File>> {
     static SINK: OnceLock<Option<Mutex<File>>> = OnceLock::new();
@@ -164,6 +177,18 @@ pub fn on_title<R: Runtime>(window: WebviewWindow<R>, title: String) {
     let url = window.url().map(|u| u.to_string()).unwrap_or_default();
     match title.strip_prefix(MARKER) {
         Some(report) => {
+            static PARTS: Mutex<String> = Mutex::new(String::new());
+            let joined;
+            let report = match report.strip_prefix(PART) {
+                Some(part) => match join_part(&mut PARTS.lock().unwrap(), part) {
+                    Some(whole) => {
+                        joined = whole;
+                        joined.as_str()
+                    }
+                    None => return,
+                },
+                None => report,
+            };
             let report = serde_json::from_str::<Value>(report)
                 .unwrap_or_else(|_| json!({ "unparsed": report }));
             record("page", json!({ "url": url, "report": report }));
@@ -180,6 +205,21 @@ pub fn on_title<R: Runtime>(window: WebviewWindow<R>, title: String) {
     }
 }
 
+/// Adds one part ("<i>/<n>:<text>") to `pending`; the whole report once part n of n
+/// is in. A part out of order starts over (part 1) or is dropped.
+fn join_part(pending: &mut String, part: &str) -> Option<String> {
+    let (head, text) = part.split_once(':')?;
+    let (i, n) = head.split_once('/')?;
+    let (i, n): (usize, usize) = (i.parse().ok()?, n.parse().ok()?);
+    if i == 1 {
+        pending.clear();
+    } else if pending.is_empty() {
+        return None;
+    }
+    pending.push_str(text);
+    (i == n).then(|| std::mem::take(pending))
+}
+
 /// The test-only init script (empty outside test mode): on every page, reports the
 /// page's state through its title (see the module comment) whenever it changes,
 /// for up to a minute.
@@ -187,14 +227,89 @@ pub fn init_script() -> String {
     if !active() {
         return String::new();
     }
-    REPORT_SCRIPT.replace("__MARKER__", MARKER)
+    let camera = camera_mode(std::env::var(CAMERA_ENV).ok().as_deref());
+    let script = REPORT_SCRIPT
+        .replace("__MARKER__", MARKER)
+        .replace("__PART__", PART)
+        .replace("__CAMERA__", camera);
+    if camera.is_empty() {
+        script
+    } else {
+        with_probe(&script)
+    }
+}
+
+/// The probe ahead of the report script. The semicolon matters: the probe ends in
+/// a function expression and the report script starts with "(", so joined bare
+/// the report would become a call of the probe and never run.
+fn with_probe(script: &str) -> String {
+    format!("{CAMERA_PROBE};\n{script}")
+}
+
+/// MUMBLE_NEO_DESKTOP_TEST_CAMERA's value as the report script reads it: "full",
+/// "codecs" (no getUserMedia) or "" (no probe).
+fn camera_mode(value: Option<&str>) -> &'static str {
+    match value {
+        Some("1") => "full",
+        Some("codecs") => "codecs",
+        _ => "",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_report_comes_back_whole_from_its_parts() {
+        let mut pending = String::new();
+        assert_eq!(join_part(&mut pending, "1/3:{\"a\":"), None);
+        assert_eq!(join_part(&mut pending, "2/3:\"x:y"), None);
+        assert_eq!(
+            join_part(&mut pending, "3/3:\"}").as_deref(),
+            Some("{\"a\":\"x:y\"}")
+        );
+        assert!(pending.is_empty());
+        // A part without its first is dropped; a new part 1 starts over.
+        assert_eq!(join_part(&mut pending, "2/2:tail"), None);
+        assert_eq!(join_part(&mut pending, "1/2:{"), None);
+        assert_eq!(join_part(&mut pending, "1/1:{}").as_deref(), Some("{}"));
+    }
+
+    #[test]
+    fn the_report_script_splits_with_the_apps_part_marker() {
+        assert!(REPORT_SCRIPT.contains("'__PART__'"));
+    }
+
+    #[test]
+    fn camera_mode_values() {
+        assert_eq!(camera_mode(Some("1")), "full");
+        assert_eq!(camera_mode(Some("codecs")), "codecs");
+        assert_eq!(camera_mode(Some("0")), "");
+        assert_eq!(camera_mode(None), "");
+    }
+
+    #[test]
+    fn the_probe_and_the_report_are_separate_statements() {
+        let joined = with_probe(REPORT_SCRIPT);
+        let boundary = joined.find("\n(() => {").expect("the report script's IIFE");
+        assert!(joined[..boundary].trim_end().ends_with(';'));
+    }
+
+    #[test]
+    fn camera_probe_defines_its_entry_point() {
+        assert!(CAMERA_PROBE.contains("window.neoCameraProbe = async function"));
+        assert!(REPORT_SCRIPT.contains("'__CAMERA__'"));
+    }
 }
 
 const REPORT_SCRIPT: &str = r#"
 (() => {
   if (window.top !== window) return
   const MARKER = '__MARKER__'
-  let last = '', real = null, busy = false, queued = null
+  const CAMERA = '__CAMERA__'
+  const PART = '__PART__', PART_SIZE = 600
+  let last = '', real = null, busy = false, queue = [], camera = null
   const state = (why) => ({
     why,
     href: location.href,
@@ -208,21 +323,31 @@ const REPORT_SCRIPT: &str = r#"
     neoDesktop: typeof window.neoDesktop,
     neoPicker: typeof window.neoPicker,
     brokenImages: Array.from(document.images).filter((i) => i.complete && i.naturalWidth === 0).map((i) => i.getAttribute('src')),
+    camera,
   })
   // One marker at a time: set it, give the title-changed handler a moment, restore.
-  const send = (r) => {
-    if (busy) { queued = r; return }
+  const pump = () => {
+    if (busy || !queue.length) return
     busy = true
     real = document.title
-    document.title = MARKER + JSON.stringify(r)
+    document.title = MARKER + queue.shift()
     setTimeout(() => {
       document.title = real
       real = null
-      setTimeout(() => {
-        busy = false
-        if (queued) { const q = queued; queued = null; send(q) }
-      }, 100)
+      setTimeout(() => { busy = false; pump() }, 100)
     }, 150)
+  }
+  // WKWebView cuts a title at about a thousand characters, so a longer report goes
+  // in numbered parts the app joins. A newer whole report replaces a waiting one.
+  const send = (r) => {
+    const text = JSON.stringify(r)
+    queue = queue.filter((q) => q.startsWith(PART))
+    if (text.length <= PART_SIZE) queue.push(text)
+    else {
+      const n = Math.ceil(text.length / PART_SIZE)
+      for (let i = 0; i < n; i++) queue.push(`${PART}${i + 1}/${n}:${text.slice(i * PART_SIZE, (i + 1) * PART_SIZE)}`)
+    }
+    pump()
   }
   const report = (why) => {
     const r = state(why)
@@ -232,7 +357,15 @@ const REPORT_SCRIPT: &str = r#"
     send(r)
   }
   addEventListener('DOMContentLoaded', () => report('domcontentloaded'))
-  addEventListener('load', () => report('load'))
+  addEventListener('load', () => {
+    report('load')
+    // A server's page only (it has the bridge; the picker does not).
+    if (CAMERA && typeof window.neoDesktop === 'object' && typeof window.neoCameraProbe === 'function') {
+      window.neoCameraProbe({ getUserMedia: CAMERA === 'full' })
+        .then((r) => { camera = r }, (e) => { camera = { error: String((e && e.message) || e) } })
+        .then(() => report('camera'))
+    }
+  })
   let n = 0
   const tick = setInterval(() => {
     if (document.readyState !== 'loading') report('tick')
