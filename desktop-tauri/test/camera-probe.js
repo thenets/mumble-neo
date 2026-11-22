@@ -140,8 +140,12 @@ window.neoCameraProbe = async function neoCameraProbe(opts) {
       for (const c of chunks) decoder.decode(c)
       await within(decoder.flush(), 10_000, 'VideoDecoder.flush')
       if (decodeError) throw decodeError
-      const close = (a, b) => a && b && a.every((v, k) => Math.abs(v - b[k]) <= 24)
-      r.coloursMatch = Array.isArray(r.got) && r.got.every((px, q) => close(px, COLOURS[q]))
+      // RGB -> limited-range YUV -> lossy VP9 -> RGB moves a channel by up to ~26
+      // (WKWebView, macOS 26: green 200 came back 174). The four colours are far
+      // apart, so each decoded one must be within 40 and nearest its own source.
+      const dist = (a, b) => Math.max(...a.map((v, k) => Math.abs(v - b[k])))
+      const nearest = (px) => COLOURS.reduce((best, c, k) => (dist(px, c) < dist(px, COLOURS[best]) ? k : best), 0)
+      r.coloursMatch = Array.isArray(r.got) && r.got.every((px, q) => px && dist(px, COLOURS[q]) <= 40 && nearest(px) === q)
       // Realtime rate control may drop a frame; most of them must come out.
       r.ok = r.chunks >= Math.ceil(N / 2) && r.keyFirst && r.decoded === r.chunks && r.coloursMatch
     } catch (e) {
@@ -214,4 +218,4 @@ window.neoCameraProbe = async function neoCameraProbe(opts) {
     })()
   }
   return out
-}
+};
