@@ -83,6 +83,25 @@ public sealed class ChatNotifier : IDisposable
         }
     }
 
+    /// <summary>
+    /// Remove every toast this app has shown, on screen and in the notification
+    /// center (test mode, before a run: a toast left by an earlier run would be
+    /// the one on screen when "toast-click" clicks). False when it failed.
+    /// </summary>
+    public bool ClearAll()
+    {
+        if (!Register()) return false;
+        try
+        {
+            return AppNotificationManager.Default.RemoveAllAsync().AsTask().Wait(TimeSpan.FromSeconds(3));
+        }
+        catch (Exception e)
+        {
+            Log.Error("notifications: remove all", e);
+            return false;
+        }
+    }
+
     /// <summary>Post one toast; false when it could not be shown.</summary>
     public bool Post(NoticeText text, Conversation conversation, int lineId)
     {

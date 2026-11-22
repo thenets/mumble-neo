@@ -43,6 +43,9 @@ public sealed class ChatDesktop : IDisposable
     /// <summary>Post real toasts (always, outside test mode).</summary>
     public bool PostNotifications { get; set; }
 
+    /// <summary>Remove this app's toasts (see ChatNotifier.ClearAll).</summary>
+    public bool ClearNotifications() => _notifier.ClearAll();
+
     /// <summary>Every effect as run: the effect, and whether it went out (a toast shown, a cue played).</summary>
     public event Action<ChatEffect, bool>? EffectRun;
 

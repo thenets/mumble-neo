@@ -18,7 +18,7 @@
 // Commands:
 //
 //   focus on|off|auto          pretend the window has (or lost) focus; auto: the real one
-//   notify post|report         post real toasts from now on, or only report them
+//   notify post|report         post real toasts from now on (clearing earlier ones), or only report them
 //   notify-open [conversation] what a click on the last toast (or on one for
 //                              that conversation) does, without the click
 //   toast-click                click the toast on screen (the real activation path)
@@ -75,8 +75,10 @@ public sealed partial class TestMode
                 return;
             }
             d.PostNotifications = arg == "post";
+            // Starting to post: no toast of an earlier run may still be queued or on screen.
+            var cleared = d.PostNotifications && d.ClearNotifications();
             Say("notify-mode", ("post", d.PostNotifications ? "1" : "0"), ("supported", ChatNotifier.Supported ? "1" : "0"),
-                ("elevated", ChatNotifier.Elevated ? "1" : "0"));
+                ("elevated", ChatNotifier.Elevated ? "1" : "0"), ("cleared", cleared ? "1" : "0"));
         });
         Command("notify-open", arg =>
         {
