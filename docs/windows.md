@@ -452,15 +452,16 @@ any host; on Windows the device list and an unknown camera's sentence
 (`WindowsFact`), and with `NEO_CAMERA_TESTS=1` a real camera delivering NV12
 and nothing after `Stop` (`CameraFact`).
 
-**Not yet checked:** the Windows code of was written without the VM
-and has not been compiled or run yet: the first `make windows` may need
-fixes in `Neo.Platform/Camera/WindowsCameras.cs` (WinRT projections,
-`IMemoryBufferByteAccess` through `IWinRTObject.NativeObject`) and
-`Neo.App/CameraViews.cs`, and the e2e camera step has not run on Windows.
-Also: neovpx.dll on Windows itself (built and its exports checked on the
-host only); a real camera (MJPEG through the frame reader's conversion);
-x64's portable-C VP9 speed (arm64 has Neon; the host measured 2.9 ms per
-720p frame at speed 8 with Neon).
+Checked in the VM (win-arm64): the app builds, `CameraTests` pass, and
+`stepCamera` passes: the synthetic camera encoded by neovpx.dll and decoded
+by a web client and a second app, the web client's camera decoded here, the
+grid in light, dark and enlarged.
+
+**Not yet checked:** a real camera (Media Foundation capture, MJPEG through
+the frame reader's conversion, the privacy and in-use sentences, unplugging):
+the VM has none, so `WindowsCameraSource` has only run as far as "no such
+camera"; win-x64 and its portable-C VP9 speed (arm64 has Neon; the host
+measured 2.9 ms per 720p frame at speed 8 with Neon).
 
 ## The end-to-end suite
 
