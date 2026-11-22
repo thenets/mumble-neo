@@ -105,4 +105,22 @@ public class TestModeProtocolTests
         Assert.Equal(99f, BitConverter.ToSingle(tail, 36));
         Assert.Equal(400, NeoTest.WavTail(ms, 60)!.Value.Samples.Length);
     }
+
+    [Fact]
+    public void RecordTailAsS16IsHalfTheBytesAndClamped()
+    {
+        float[] v = [0f, 0.5f, -0.5f, 1f, -1f, 2f, -2f];
+        var f32 = new byte[v.Length * 4];
+        for (var i = 0; i < v.Length; i++) BitConverter.GetBytes(v[i]).CopyTo(f32, i * 4);
+        var s16 = NeoTest.ToS16(f32);
+        Assert.Equal(v.Length * 2, s16.Length);
+        short At(int i) => BitConverter.ToInt16(s16, i * 2);
+        Assert.Equal(0, At(0));
+        Assert.Equal(16384, At(1));
+        Assert.Equal(-16384, At(2));
+        Assert.Equal(32767, At(3));
+        Assert.Equal(-32767, At(4));
+        Assert.Equal(32767, At(5));
+        Assert.Equal(-32768, At(6));
+    }
 }

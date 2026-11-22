@@ -224,6 +224,10 @@ export class WindowsVm {
   }
 }
 
+/** Test-mode words a reconnect does not send again: they would act twice (a message, a key, an upload). */
+const NO_RESEND = new Set(['say', 'dm', 'register', 'linkcode', 'comment', 'avatar', 'press', 'sendkey', 'key', 'globalkey',
+  'toast-click', 'tray-pick', 'ui-block', 'admin', 'quit'])
+
 /**
  * The app in the Windows VM, driven over TCP from the host. Each instance
  * gets its own control port (47600..47699, opened in the VM's firewall by
@@ -268,31 +272,15 @@ export class RemoteTcp {
 
   /** Connect to the app's control port, retrying while it starts (up to 60 s). */
   async connect(onLine) {
+    this.onLine = onLine
     const deadline = Date.now() + 60000
     while (Date.now() < deadline && !this.finished) {
-      const s = await new Promise((resolve) => {
-        const c = net.connect(this.port, this.vm.ip)
-        c.once('connect', () => resolve(c))
-        c.once('error', () => resolve(null))
-      })
-      if (s) {
-        this.socket = s
-        s.setNoDelay(true)
-        let buf = ''
-        s.on('data', (d) => {
-          buf += d.toString()
-          let i
-          while ((i = buf.indexOf('\n')) >= 0) {
-            const line = buf.slice(0, i).replace(/\r$/, '')
-            buf = buf.slice(i + 1)
-            if (line.startsWith('neotest record-tail ')) this.tails.shift()?.(line)
-            else onLine(line)
-          }
-        })
-        s.on('error', () => undefined)
-        s.on('close', () => this.closed())
-        for (const l of this.queue) s.write(`${l}\n`)
+      const { socket } = await this.dial()
+      if (socket) {
+        this.attach(socket)
+        for (const l of this.queue) this.send(l)
         this.queue = []
+        this.watch()
         return
       }
       await sleep(500)
@@ -301,6 +289,154 @@ export class RemoteTcp {
       this.onStderr([`no answer on ${this.vm.ip}:${this.port}`])
       await this.closed()
     }
+  }
+
+  /** One connect to the control port: { socket } or { error } (its code: ECONNREFUSED once the app has gone). */
+  dial(timeout = 5000) {
+    return new Promise((resolve) => {
+      const c = net.connect(this.port, this.vm.ip)
+      const timer = setTimeout(() => {
+        c.destroy()
+        resolve({ error: 'ETIMEDOUT' })
+      }, timeout)
+      c.once('connect', () => {
+        clearTimeout(timer)
+        resolve({ socket: c })
+      })
+      c.once('error', (e) => {
+        clearTimeout(timer)
+        resolve({ error: e.code ?? e.message })
+      })
+    })
+  }
+
+  /**
+   * Take a connected socket. The app replays every line it said so far to a
+   * new client (TestModeIO): the first `history` lines of it were seen on an
+   * earlier connection and are skipped, so marks into app.lines stay right.
+   * Only "record-tail" and "health" answers are not history (they go to the
+   * asker only). A ping's "health" answer is consumed here.
+   */
+  attach(s) {
+    this.socket = s
+    this.history ??= 0
+    this.pingsOut = 0
+    this.pingAt = 0
+    this.lastRx = Date.now()
+    let skip = this.history
+    s.setNoDelay(true)
+    // The OS probes a quiet peer too (after 1 s idle), on top of the ping.
+    s.setKeepAlive(true, 1000)
+    let buf = ''
+    s.on('data', (d) => {
+      if (s !== this.socket) return
+      this.lastRx = Date.now()
+      this.rx = (this.rx ?? 0) + 1
+      this.pingAt = 0
+      buf += d.toString()
+      let i
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).replace(/\r$/, '')
+        buf = buf.slice(i + 1)
+        if (line.startsWith('neotest record-tail ')) this.tails.shift()?.resolve(line)
+        else if (line.startsWith('neotest health ')) {
+          if (this.pingsOut > 0) this.pingsOut--
+          else this.onLine(line)
+        } else if (skip > 0) skip--
+        else {
+          this.history++
+          this.onLine(line)
+        }
+      }
+    })
+    s.on('error', () => undefined)
+    s.on('close', () => {
+      if (s === this.socket) this.lost('the connection closed')
+    })
+  }
+
+  /** How quiet the line may go before a "health" ping, and how long the ping's answer may take (ms). */
+  idleMs = 2000
+  pingMs = 3000
+
+  /** The ping: a connection quiet for idleMs gets "health"; no answer within pingMs is a dead connection. */
+  watch() {
+    if (this.watchTimer) return
+    this.watchTimer = setInterval(() => {
+      if (this.finished) return this.stopWatch()
+      if (!this.socket || this.reconnecting) return
+      const now = Date.now()
+      if (this.pingAt && now - this.pingAt > this.pingMs) {
+        this.lost(`no answer to a ping for ${now - this.pingAt} ms`)
+      } else if (!this.pingAt && now - this.lastRx > this.idleMs) {
+        this.pingAt = now
+        this.pingsOut++
+        this.socket.write('health\n')
+      }
+    }, Math.max(50, Math.min(this.idleMs, this.pingMs) / 4))
+    this.watchTimer.unref?.()
+  }
+
+  stopWatch() {
+    clearInterval(this.watchTimer)
+    this.watchTimer = null
+  }
+
+  /**
+   * The control connection closed or went dead (the host-VM link
+   * once died silently both ways while the app went on). Refused: the app's
+   * listener is gone, so the app quit (its exit code, as before). Otherwise
+   * a new connection takes over: the history replay resyncs, and what was
+   * written since the last line received is sent again (but for the words
+   * that would act twice). Logged as "control: reconnected after …".
+   */
+  async lost(reason) {
+    if (this.finished || this.closing || this.reconnecting) return
+    if (this.noReconnect) return this.closed()
+    this.reconnecting = true
+    const t0 = Date.now()
+    const old = this.socket
+    const since = this.rx ?? 0
+    this.socket = null
+    old?.removeAllListeners('close')
+    old?.destroy()
+    let error = ''
+    for (let i = 0; i < 4 && !this.finished; i++) {
+      const r = await this.dial()
+      if (r.socket) {
+        // Written after the last line received: what the dead connection may have swallowed.
+        const again = (this.sent ?? []).filter((c) => c.rx === since)
+        const resend = again.filter((c) => !NO_RESEND.has(c.line.split(' ')[0]))
+        const skipped = again.length - resend.length
+        this.sent = []
+        this.attach(r.socket)
+        this.reconnects = (this.reconnects ?? 0) + 1
+        for (const c of resend) this.send(c.line)
+        for (const l of this.queue) this.send(l)
+        this.queue = []
+        this.reconnecting = false
+        console.log(`      [${this.label}] control: reconnected after ${reason} (${Date.now() - t0} ms; ${resend.length} command(s) sent again` +
+          `${skipped ? `, ${skipped} not (they would act twice)` : ''}${resend.length ? `: ${resend.map((c) => c.line.split(' ')[0]).join(' ')}` : ''})`)
+        return
+      }
+      error = r.error
+      if (r.error === 'ECONNREFUSED') break
+      await sleep(500)
+    }
+    this.reconnecting = false
+    if (error !== 'ECONNREFUSED') console.log(`      [${this.label}] control: lost (${reason}) and no new connection (${error})`)
+    await this.closed()
+  }
+
+  /** Write a command on the current socket, remembered for a resend after a reconnect. */
+  send(line) {
+    this.sent ??= []
+    const now = Date.now()
+    // rx: how much had come in by then (a command written after the last data received may be lost).
+    this.sent.push({ line, at: now, rx: this.rx ?? 0 })
+    // Only what a dead connection could have swallowed is kept.
+    while (this.sent.length && this.sent[0].at < now - 60000) this.sent.shift()
+    this.socket.write(`${line}\n`)
   }
 
   /** The connection closed: the app quit (or died). Its exit code and stderr from run-interactive's folder. */
@@ -325,16 +461,18 @@ export class RemoteTcp {
   done(exit) {
     if (this.finished) return
     this.finished = true
-    for (const t of this.tails.splice(0)) t(null)
+    this.stopWatch()
+    for (const t of this.tails.splice(0)) t.resolve(null)
     this.onExit(exit)
   }
 
   write(line) {
-    if (this.socket) this.socket.write(`${line}\n`)
+    if (this.socket) this.send(line)
     else this.queue.push(line)
   }
 
   kill() {
+    this.noReconnect = true
     const app = this.vm.app.replace(/'/g, "''")
     const pid = this.pid
     this.vm.ps(pid ? `Stop-Process -Id ${pid} -Force -ErrorAction SilentlyContinue; exit 0`
@@ -344,18 +482,35 @@ export class RemoteTcp {
 
   /** The last `seconds` of the recording, asked of the app ("record-tail"). */
   async tail(_record, seconds) {
-    if (!this.socket) return { error: 'not connected' }
+    if (!this.socket && !this.reconnecting) return { error: 'not connected' }
+    const waiter = {}
     const line = await Promise.race([
       new Promise((resolve) => {
-        this.tails.push(resolve)
-        this.write(`record-tail ${seconds}`)
+        waiter.resolve = resolve
+        this.tails.push(waiter)
+        // s16: 16-bit samples, half of float32's bytes (an app without it answers float32, without format=).
+        this.write(`record-tail ${seconds} s16`)
       }),
-      sleep(10000).then(() => null),
+      // Room for a reconnect (idleMs + pingMs) and the resend.
+      sleep(15000).then(() => null),
     ])
-    if (!line) return { error: 'no record-tail answer' }
+    if (!line) {
+      this.tails = this.tails.filter((t) => t !== waiter)
+      return { error: 'no record-tail answer' }
+    }
+    return RemoteTcp.parseTail(line)
+  }
+
+  /** A "neotest record-tail" answer: { rate, samples } (float32le, or format=s16) or { error }. */
+  static parseTail(line) {
     const kv = Object.fromEntries(line.split(' ').slice(2).map((p) => [p.slice(0, p.indexOf('=')), p.slice(p.indexOf('=') + 1)]))
     if (kv.error) return { error: kv.error.replace(/_/g, ' ') }
     const b = Buffer.from(kv.data, 'base64')
+    if (kv.format === 's16') {
+      const x = new Float32Array(b.length / 2)
+      for (let i = 0; i < x.length; i++) x[i] = b.readInt16LE(i * 2) / 32768
+      return { rate: Number(kv.rate), samples: x }
+    }
     const x = new Float32Array(b.length / 4)
     for (let i = 0; i < x.length; i++) x[i] = b.readFloatLE(i * 4)
     return { rate: Number(kv.rate), samples: x }
@@ -628,6 +783,7 @@ export class LinuxVm extends RemoteTcp {
   }
 
   kill() {
+    this.noReconnect = true
     this.vm.stopUnit(this.unit)
     this.socket?.destroy()
   }
