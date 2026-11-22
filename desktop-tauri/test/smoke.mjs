@@ -21,7 +21,11 @@
  *      (trust on first use; MUMBLE_NEO_DESKTOP_TOFU=yes answers, debug builds
  *      only) and pinned; the record shows the server's origin loaded, the web
  *      client reached its join screen, with window.neoDesktop and no
- *      window.neoPicker; quitting exits 0;
+ *      window.neoPicker; camera video (test/camera-probe.js through
+ *      MUMBLE_NEO_DESKTOP_TEST_CAMERA): VP9 encode and decode as the client configures
+ *      them, a real VP9 round trip, and getUserMedia({video}) granted for the chosen
+ *      origin (a machine with no camera passes that step with a note;
+ *      DESKTOP_TAURI_CAMERA=codecs skips it, =0 skips the probe); quitting exits 0;
  *   3. relaunch with no variable: straight to the last server, no second
  *      question, the page loads again.
  *
@@ -160,6 +164,52 @@ const fromOrigin = (e) => {
   }
 }
 
+// Camera video: DESKTOP_TAURI_CAMERA=1 (the default) probes codecs and the
+// camera, =codecs skips getUserMedia, =0 skips the probe.
+const cameraMode = { 0: '', codecs: 'codecs' }[process.env.DESKTOP_TAURI_CAMERA ?? '1'] ?? '1'
+
+/**
+ * Step 2's camera probe (test/camera-probe.js, run by test mode on the server's
+ * page): the VP9 configurations the web client asks for, a real VP9 round trip,
+ * the frame sources and OffscreenCanvas it needs, and getUserMedia. A machine with
+ * no camera (the Tart VM) passes the getUserMedia step with a note.
+ */
+async function cameraChecks(app) {
+  const ev = await waitFor(() => app.events('page').find((e) => fromOrigin(e) && e.report?.camera), 45000)
+  const cam = ev?.report.camera
+  if (!check('the camera probe reports back', Boolean(cam))) return
+  console.log(`   camera probe: ${JSON.stringify(cam)}`)
+  if (cam.error) {
+    check('the camera probe ran to the end', false, cam.error)
+    return
+  }
+  const e = cam.encoder ?? {}
+  check('VideoEncoder takes VP9 (vp09.00.10.08) at 360p and 720p, realtime', e.p360 === true && e.p720 === true, JSON.stringify({ p360: e.p360, p720: e.p720 }))
+  console.log(`   (info: L1T3 ${e.p360L1T3}/${e.p720L1T3}, prefer-hardware ${JSON.stringify(e.preferHardware)}, prefer-software ${JSON.stringify(e.preferSoftware)}, H.264 ${JSON.stringify(e.h264)}; decoder prefer-hardware ${JSON.stringify(cam.decoder?.preferHardware)}, prefer-software ${JSON.stringify(cam.decoder?.preferSoftware)})`)
+  check('VideoDecoder takes VP9', cam.decoder?.vp9 === true, JSON.stringify(cam.decoder?.vp9))
+  const api = cam.api ?? {}
+  check('frames can be taken off a camera track (MediaStreamTrackProcessor or requestVideoFrameCallback)', api.MediaStreamTrackProcessor || api.requestVideoFrameCallback, JSON.stringify(api))
+  check('cameras can be drawn off the main thread (OffscreenCanvas)', api.offscreenCanvas === true)
+  const rt = cam.roundTrip ?? {}
+  check(
+    'a VP9 round trip works: 15 frames in, at least 8 encoded (keyframe first), all decoded, colours kept',
+    rt.ok === true,
+    JSON.stringify({ chunks: rt.chunks, keyFirst: rt.keyFirst, bytes: rt.bytes, encodeMs: rt.encodeMs, decoded: rt.decoded, got: rt.got, error: rt.error }),
+  )
+  if (cameraMode !== '1') return
+  const gum = cam.getUserMedia ?? {}
+  const media = trustEvents(app, 'media-capture')
+  if (gum.ok) {
+    check('getUserMedia opens the camera on the chosen origin', true, `${gum.label} ${JSON.stringify(gum.settings)}`)
+    check('…which the walls granted (media-capture granted=true)', media.some((m) => m.includes('granted=true')), JSON.stringify(media))
+    check('…and a camera frame encodes as a VP9 keyframe', gum.frame?.key === true && gum.frame.bytes > 0, JSON.stringify(gum.frame))
+  } else if (gum.name === 'NotFoundError' || gum.name === 'OverconstrainedError') {
+    console.log(`   note: no camera on this machine (getUserMedia: ${gum.name}, ${gum.cameras ?? '?'} video inputs listed), so opening one is not checked`)
+  } else {
+    check('getUserMedia opens the camera on the chosen origin', false, `${gum.name}: ${gum.message}; media-capture: ${JSON.stringify(media)}`)
+  }
+}
+
 let current = null
 async function main() {
   console.log(`desktop-tauri smoke test: ${path.relative(process.cwd(), exe) || exe} against ${origin} (settings ${userData})`)
@@ -186,7 +236,7 @@ async function main() {
   current = null
 
   // --- 2. MUMBLE_NEO_DESKTOP_SERVER opens the server --------------------------------------
-  current = launch({ MUMBLE_NEO_DESKTOP_SERVER: address })
+  current = launch({ MUMBLE_NEO_DESKTOP_SERVER: address, MUMBLE_NEO_DESKTOP_TEST_CAMERA: cameraMode })
   app = current
   const opened = await waitFor(() => app.events('server-opened')[0])
   check('MUMBLE_NEO_DESKTOP_SERVER opens that server', opened?.address === address && opened?.origin === origin, JSON.stringify(opened ?? null))
@@ -214,6 +264,7 @@ async function main() {
     console.log(`   (last page report: ${JSON.stringify(last ?? null)}; picker notices: ${JSON.stringify(app.events('picker').map((e) => e.notice?.text))}; trust: ${JSON.stringify(trustEvents(app))})`)
     if (loaded && last && last.readyState !== 'complete') console.log(stalled)
   }
+  if (cameraMode) await cameraChecks(app)
   await quit(app, 'server')
   current = null
 
@@ -245,7 +296,7 @@ try {
 }
 console.log('')
 if (failures.length === 0) {
-  console.log('  PASS: the Tauri app shows the picker, opens the server it is given, trusts and pins its certificate once, loads the web client, remembers it and quits cleanly')
+  console.log(`  PASS: the Tauri app shows the picker, opens the server it is given, trusts and pins its certificate once, loads the web client${cameraMode ? ' (which can encode and decode VP9 camera video)' : ''}, remembers it and quits cleanly`)
   process.exit(0)
 }
 console.log(`  FAIL: ${failures.length} check(s) failed:`)

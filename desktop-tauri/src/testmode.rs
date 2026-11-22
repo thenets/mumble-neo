@@ -15,6 +15,11 @@
 //!   page           a report from the page itself (see REPORT_SCRIPT)
 //!   quit           the suite asked the app to quit (stdin: "quit", or closed)
 //!
+//! With MUMBLE_NEO_DESKTOP_TEST_CAMERA=1 (or =codecs, which skips getUserMedia) a
+//! server's page also runs test/camera-probe.js after its load event: VP9
+//! encoder and decoder support, a real VP9 round trip, and the camera opened. The
+//! result rides on the page report as "camera".
+//!
 //! The page reports through its title. A server's page is a remote origin: Tauri's
 //! IPC refuses it any command without a capability for it (an app ACL manifest,
 //! which bridge.rs owns), and the server's Content-Security-Policy (connect-src
@@ -42,6 +47,10 @@ use tauri::{AppHandle, Runtime, WebviewWindow};
 
 pub const RECORD_ENV: &str = "MUMBLE_NEO_DESKTOP_TEST_RECORD";
 pub const USER_DATA_ENV: &str = "MUMBLE_NEO_DESKTOP_USER_DATA";
+pub const CAMERA_ENV: &str = "MUMBLE_NEO_DESKTOP_TEST_CAMERA";
+
+/// The camera probe (see the module comment), put ahead of the report script.
+const CAMERA_PROBE: &str = include_str!("../test/camera-probe.js");
 
 /// The start of a title that is a report, not the page's own title.
 const MARKER: &str = "\u{2063}neotest:";
@@ -187,14 +196,52 @@ pub fn init_script() -> String {
     if !active() {
         return String::new();
     }
-    REPORT_SCRIPT.replace("__MARKER__", MARKER)
+    let camera = camera_mode(std::env::var(CAMERA_ENV).ok().as_deref());
+    let script = REPORT_SCRIPT
+        .replace("__MARKER__", MARKER)
+        .replace("__CAMERA__", camera);
+    if camera.is_empty() {
+        script
+    } else {
+        format!("{CAMERA_PROBE}\n{script}")
+    }
+}
+
+/// MUMBLE_NEO_DESKTOP_TEST_CAMERA's value as the report script reads it: "full",
+/// "codecs" (no getUserMedia) or "" (no probe).
+fn camera_mode(value: Option<&str>) -> &'static str {
+    match value {
+        Some("1") => "full",
+        Some("codecs") => "codecs",
+        _ => "",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn camera_mode_values() {
+        assert_eq!(camera_mode(Some("1")), "full");
+        assert_eq!(camera_mode(Some("codecs")), "codecs");
+        assert_eq!(camera_mode(Some("0")), "");
+        assert_eq!(camera_mode(None), "");
+    }
+
+    #[test]
+    fn camera_probe_defines_its_entry_point() {
+        assert!(CAMERA_PROBE.contains("window.neoCameraProbe = async function"));
+        assert!(REPORT_SCRIPT.contains("'__CAMERA__'"));
+    }
 }
 
 const REPORT_SCRIPT: &str = r#"
 (() => {
   if (window.top !== window) return
   const MARKER = '__MARKER__'
-  let last = '', real = null, busy = false, queued = null
+  const CAMERA = '__CAMERA__'
+  let last = '', real = null, busy = false, queued = null, camera = null
   const state = (why) => ({
     why,
     href: location.href,
@@ -208,6 +255,7 @@ const REPORT_SCRIPT: &str = r#"
     neoDesktop: typeof window.neoDesktop,
     neoPicker: typeof window.neoPicker,
     brokenImages: Array.from(document.images).filter((i) => i.complete && i.naturalWidth === 0).map((i) => i.getAttribute('src')),
+    camera,
   })
   // One marker at a time: set it, give the title-changed handler a moment, restore.
   const send = (r) => {
@@ -232,7 +280,15 @@ const REPORT_SCRIPT: &str = r#"
     send(r)
   }
   addEventListener('DOMContentLoaded', () => report('domcontentloaded'))
-  addEventListener('load', () => report('load'))
+  addEventListener('load', () => {
+    report('load')
+    // A server's page only (it has the bridge; the picker does not).
+    if (CAMERA && typeof window.neoDesktop === 'object' && typeof window.neoCameraProbe === 'function') {
+      window.neoCameraProbe({ getUserMedia: CAMERA === 'full' })
+        .then((r) => { camera = r }, (e) => { camera = { error: String((e && e.message) || e) } })
+        .then(() => report('camera'))
+    }
+  })
   let n = 0
   const tick = setInterval(() => {
     if (document.readyState !== 'loading') report('tick')
