@@ -153,6 +153,16 @@ camera permission) still need a run in the test VM. This section was written
 2026-11-21 from the code and WebKit's sources. Nothing was launched on the
 host.
 
+**Measured 2026-11-21 in the test VM (`mumble-neo-mac`, macOS 26.6.2,
+`DESKTOP_TAURI_GATE=1 make desktop-tauri-test`):** VideoEncoder takes
+`vp09.00.10.08` at 360p and 720p, with L1T3 and either hardware preference;
+VideoDecoder takes VP9; a 15-frame VP9 round trip at 640×360 encoded in
+about 450 ms (keyframe first) and decoded every frame, colours within 26 per
+channel. requestVideoFrameCallback and OffscreenCanvas are there,
+MediaStreamTrackProcessor is not (the client's fallback covers it). The VM
+has no camera (`OverconstrainedError`, no video inputs), so opening a real
+camera is still unchecked: it needs a Mac with one.
+
 ### What the client uses, and how it degrades
 
 - **Capture:** `getUserMedia({video: {deviceId | facingMode: ideal 'user',
