@@ -227,6 +227,8 @@ extension EngineDeviceTests {
     @Test func deviceChurnWithVoiceProcessingKeepsTheMainThreadFree() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("neo-churn-\(UUID()).wav")
         defer { try? FileManager.default.removeItem(at: url) }
+        // A run that died mid-churn leaves its aggregate behind as the default.
+        if AggregateDevice.destroyLeftovers() > 0 { try await Task.sleep(for: .seconds(1)) }
         let defOut = try #require(AudioDevices.defaultOutput().flatMap(AudioDevices.device))
         let defIn = try #require(AudioDevices.defaultInput().flatMap(AudioDevices.device))
         var o = AudioController.Options()
@@ -338,4 +340,12 @@ final class AggregateDevice {
     }
 
     func destroy() { AudioHardwareDestroyAggregateDevice(id) }
+
+    /// Destroy the aggregates earlier runs left behind; how many there were.
+    @discardableResult
+    static func destroyLeftovers() -> Int {
+        let left = AudioDevices.all().filter { $0.uid.hasPrefix("org.thenets.neo.spike.") }
+        for d in left { AudioHardwareDestroyAggregateDevice(d.id) }
+        return left.count
+    }
 }
