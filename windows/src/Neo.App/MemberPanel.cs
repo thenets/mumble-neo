@@ -28,6 +28,7 @@ public sealed class MemberPanel : View
     {
         nameof(AppModel.State), nameof(AppModel.Talking), nameof(AppModel.Level), nameof(AppModel.SelectedUser),
         nameof(AppModel.LocalVolumes), nameof(AppModel.SessionVolumes), nameof(AppModel.LocalVolumePopover),
+        nameof(AppModel.CameraShown), nameof(AppModel.CameraFocus),
     };
 
     public MemberPanel(AppServices app) : base(app.Model)
@@ -129,6 +130,7 @@ public sealed class MemberPanel : View
         g.Children.Add(mid.At(1));
         var right = Ui.HStack(5);
         if (UserGlyphs.LocalVolume(Model, user.Session) is { } lv) right.Children.Add(lv);
+        if (CameraBadges.For(Model, user) is { } cam) right.Children.Add(cam);
         right.Children.Add(UserGlyphs.For(user));
         g.Children.Add(right.At(2));
         var selected = Model.SelectedUser == user.Session;

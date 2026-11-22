@@ -4,7 +4,9 @@
 // taskbar badge with the unread count.
 //
 //   - focus: the main window active, shown and not minimised.
-//     AppModel.WindowFocused follows it (test mode's "focus on|off" overrides);
+//     AppModel.WindowFocused follows it (test mode's "focus on|off" overrides),
+//     and AppModel.WindowHidden (no camera pictures received after a while)
+//     the shown and minimised part;
 //   - notifications (ChatNotifier, AppNotificationManager): one per direct
 //     line or mention that arrives while away (ChatInbox decides, so the
 //     rules are the Mac's); a click opens that conversation and brings the
@@ -102,6 +104,9 @@ public sealed class ChatDesktop : IDisposable
     {
         var focused = ChatDesktopLogic.Focused(_focusOverride, _active, _window.AppWindow.IsVisible, Minimized);
         if (_model.WindowFocused != focused) _model.WindowFocused = focused;
+        // Camera pictures stop arriving a while after the window is hidden to the tray or minimised.
+        var hidden = !_window.AppWindow.IsVisible || Minimized;
+        if (_model.WindowHidden != hidden) _model.WindowHidden = hidden;
     }
 
     private void OnModelChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)

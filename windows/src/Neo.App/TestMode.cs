@@ -17,7 +17,9 @@
 // Chat (badge, notify, sound, focus, toast-click, desktop-shot), voice
 // controls (sendkey, tray, tray-menu, tray-pick, window, open-settings,
 // close-settings, dock-menu), identity (menu, press, menushot), blobs
-// (blobs) and whisper (whisper-menu, shot-screen).
+// (blobs), whisper (whisper-menu, shot-screen) and the camera grid
+// (camera-tiles, camera-shot, camera-menu; the camera words themselves are
+// TestModeCore's).
 //
 // Test mode keeps everything in memory (NEO_EPHEMERAL): a fresh identity, no
 // Credential Manager, no saved settings.
@@ -46,6 +48,7 @@ public sealed partial class TestMode : TestModeCore
         RegisterIdentity();
         RegisterBlobs();
         RegisterWhisper();
+        RegisterCamera();
     }
 
     // Each lane implements its own in TestMode.<Lane>.cs.
@@ -54,6 +57,7 @@ public sealed partial class TestMode : TestModeCore
     partial void RegisterIdentity();
     partial void RegisterBlobs();
     partial void RegisterWhisper();
+    partial void RegisterCamera();
 
     private void Shot(string path)
     {

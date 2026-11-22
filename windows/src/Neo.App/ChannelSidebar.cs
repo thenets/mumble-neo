@@ -32,6 +32,7 @@ public sealed class ChannelSidebar : View
     {
         nameof(AppModel.State), nameof(AppModel.Talking), nameof(AppModel.Level), nameof(AppModel.Inbox),
         nameof(AppModel.LocalVolumes), nameof(AppModel.SessionVolumes), nameof(AppModel.LocalVolumePopover),
+        nameof(AppModel.CameraShown), nameof(AppModel.CameraFocus),
     };
 
     public ChannelSidebar(AppServices app) : base(app.Model)
@@ -198,6 +199,7 @@ public sealed class ChannelSidebar : View
         var right = Ui.HStack(5);
         if (!isSelf && Model.UnreadDirect(user.Session) is var n && n > 0) right.Children.Add(UserGlyphs.Unread(n));
         if (UserGlyphs.LocalVolume(Model, user.Session) is { } lv) right.Children.Add(lv);
+        if (CameraBadges.For(Model, user) is { } cam) right.Children.Add(cam);
         right.Children.Add(UserGlyphs.For(user));
         g.Children.Add(right.At(2));
         var session = user.Session;

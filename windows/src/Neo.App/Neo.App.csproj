@@ -57,7 +57,7 @@
     <Using Include="Neo.Shell" />
   </ItemGroup>
 
-  <!-- libneo.dll and opus.dll from dotnet/scripts/native.sh (dotnet/native/<rid>/), next to the exe. -->
+  <!-- libneo.dll, opus.dll and neovpx.dll from dotnet/scripts/native.sh (dotnet/native/<rid>/), next to the exe. -->
   <PropertyGroup>
     <NeoAppNativeDir>$(NeoNativeDir)$(RuntimeIdentifier)/</NeoAppNativeDir>
   </PropertyGroup>
@@ -67,7 +67,8 @@
           CopyToOutputDirectory="PreserveNewest"
           CopyToPublishDirectory="PreserveNewest"
           Visible="false" />
-    <!-- neovpx.dll (libvpx's VP9, camera video): optional; without it cameras are off (no camera-v1). -->
+    <!-- neovpx.dll (libvpx's VP9, camera video): optional for a dev build (without it cameras are off: no
+         camera-v1); scripts/publish.ps1 requires it for a release. -->
     <None Include="$(NeoAppNativeDir)neovpx.dll"
           Condition="Exists('$(NeoAppNativeDir)neovpx.dll')"
           Link="%(Filename)%(Extension)"
