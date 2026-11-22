@@ -1,9 +1,11 @@
 # Release zips of the Windows app, run on Windows (make windows-dist runs it in
 # the VM, from C:\neo\<lane>\windows): for each RID, a self-contained publish
 # (.NET and the Windows App SDK both inside, unpackaged) of Neo.App with
-# libneo.dll and opus.dll from ..\dotnet\native\<rid>\ (built on the host by
-# dotnet/scripts/native.sh and synced in), zipped as
-# dist\MumbleNeo-<version>-<rid>.zip.
+# libneo.dll, opus.dll and neovpx.dll (libvpx's VP9: camera video) from
+# ..\dotnet\native\<rid>\ (built on the host by dotnet/scripts/native.sh and
+# synced in), zipped as dist\MumbleNeo-<version>-<rid>.zip. A release without
+# neovpx.dll would have cameras off, so it is required here (a dev build only
+# copies it when present).
 #
 #   powershell -File scripts\publish.ps1 [-Version 1.2.3] [-Rids win-arm64,win-x64]
 param(
@@ -22,7 +24,7 @@ New-Item -ItemType Directory -Force -Path $dist | Out-Null
 $numeric = if ($Version -match '(\d+)\.(\d+)\.(\d+)') { $Matches[0] } else { "0.0.0" }
 
 foreach ($rid in $Rids) {
-    foreach ($lib in "libneo.dll", "opus.dll") {
+    foreach ($lib in "libneo.dll", "opus.dll", "neovpx.dll") {
         $path = Join-Path $native "$rid\$lib"
         if (-not (Test-Path $path)) { throw "publish.ps1: $path is missing (run make dotnet-native on the host)" }
     }
@@ -35,6 +37,9 @@ foreach ($rid in $Rids) {
     dotnet publish $project -c Release -r $rid --self-contained true `
         -p:WindowsAppSDKSelfContained=true -p:Version=$numeric -p:InformationalVersion=$Version -o $out
     if ($LASTEXITCODE -ne 0) { throw "publish.ps1: dotnet publish $rid failed ($LASTEXITCODE)" }
+    foreach ($lib in "libneo.dll", "opus.dll", "neovpx.dll") {
+        if (-not (Test-Path (Join-Path $out $lib))) { throw "publish.ps1: $lib is not in the $rid publish folder" }
+    }
 
     $zip = Join-Path $dist "MumbleNeo-$Version-$rid.zip"
     if (Test-Path $zip) { Remove-Item -LiteralPath $zip -Force }

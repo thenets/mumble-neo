@@ -15,7 +15,7 @@ protocol through libneo, the server's Go stack built as a C library
 | `Neo.Video` | net9.0 | camera video's media side: the codec seam (libvpx), the camera seam, the send loop, the viewers, `CameraBridge` (below, "Camera video") |
 | `Neo.Live` | net9.0 | `LiveStack`: libneo voice to the audio pipeline (the Mac's NeoLive), and the camera bridge |
 | `Neo.Shell` | net9.0 | the shell's UI-free code: `Logic/` (menus, transcript layout, composer, key router and recorder, tray model, test mode protocol), `LaunchOptions`, `AppServices` and `EngineFactory` (the OS pieces injected through `PlatformServices`), `TestModeIO`, `TestModeCore`, and the `ICuePlayer` and `IBadge` seams |
-| `Neo.Platform` | net9.0-windows | WASAPI, the CNG identity key, Credential Manager, WIC, the keyboard hook, the taskbar badge (below) |
+| `Neo.Platform` | net9.0-windows | WASAPI, the CNG identity key, Credential Manager, WIC, the keyboard hook, the taskbar badge, the cameras (below) |
 | `Neo.App` | net9.0-windows, WinUI 3 | the app (`MumbleNeo.exe`), its test mode's Windows words |
 
 The portable projects (the first seven) live in `dotnet/src`, shared with the
@@ -72,6 +72,7 @@ It is Windows only (net9.0-windows10.0.22621.0), but builds on the Mac host
 | `IImageCodec` (Neo.Core) | `Imaging.WicImageCodec` | WIC through Windows.Graphics.Imaging: EXIF orientation, Fant scaling, RGBA straight alpha; PNG/JPEG out, no WebP encoder |
 | global keys (`GlobalKeyPlan`) | `Input.GlobalKeyHook` | `WH_KEYBOARD_LL` on its own thread, down/up, exact modifiers, pass-through; `Inject` and `InputInjection.SendKey` for tests |
 | unread badge | `Shell.TaskbarBadge` | `ITaskbarList3.SetOverlayIcon` with a drawn count icon (`BadgeIcon`) |
+| `ICameraDevices` (Neo.Video) | `Camera.WindowsCameraDevices` | Media Foundation through Windows.Media.Capture: `DeviceWatcher` list, `MediaCapture` + an NV12 `MediaFrameReader` (below, "Camera video") |
 
 **Audio processing.** Voice processing on (EC or NS) opens the input in
 `AudioCategory_Communications`, points the APO's echo reference at our output
@@ -214,6 +215,8 @@ It says the Mac's `neotest <word> k=v` lines (`started`, `window id=<HWND>`,
   they change, and `neotest hotkeys plan= hook= errors=` at start and when
   the global plan changes (the shared step 7 takes its key-path checks,
   `keyPaths`, when an app says `hotkeys`; Linux takes them too).
+- Camera (`TestMode.Camera.cs`): `camera-tiles`, `camera-shot <path>`,
+  `camera-menu`, beside the shared `camera …` words (below, "Camera video").
 
 Over TCP (Neo.Shell's `TestModeIO.cs`) each client first gets every line said so far,
 then the live ones; stdin is not read; when the last client disconnects,
@@ -294,9 +297,9 @@ $env:NEO_TEST_CONTROL='tcp:0.0.0.0:47600'; & cmd.exe /c 'C:\neo\<lane>\windows\p
 
 ## Camera video
 
-The shared layer in `dotnet/` carries camera video end to end; what is left
-for this app is the camera device and drawing. libneo owns the
-protocol and the send policy ([libneo.md](libneo.md), "Camera video");
+The shared layer in `dotnet/` carries camera video end to end; this app adds
+the camera devices (Media Foundation) and the drawing. libneo owns
+the protocol and the send policy ([libneo.md](libneo.md), "Camera video");
 `dotnet/` does the media side and the app state, shared with the Linux
 client.
 
@@ -311,45 +314,95 @@ client.
 | `Neo.Live` | `LiveStack` announces `camera-v1` when neovpx loads, and builds the bridge with `PlatformServices.CameraDevices` |
 | `Neo.Shell` | `CameraGrid` (the tiles: your preview first, then your channel's cameras by name; the layout of 16:9 tiles, the enlarged one with the others in a row under it; letterboxing; the camera badge's label, tooltip and action), `CameraFrameStore` (`AppServices.CameraFrames`: the engine's sink, the newest picture per camera, `Updated` / `Ended` events, counters), test mode's camera words |
 
-**The seams this app implements:**
+### Capture (Neo.Platform/Camera)
 
-1. **`ICameraDevices`** (Media Foundation), given to
-   `PlatformServices.CameraDevices`: `List()` the video capture devices
-   (`MFEnumDeviceSources`, id = the symbolic link), and `Open(id, w, h,
-   fps)` a source reader asking for NV12 (or I420) near the preset's
-   capture (`CameraQualities.Capture`: 1280x720 at 30 for Auto). Throw
-   `CameraException` with a message for the user (no camera, the privacy
-   setting denies camera access, in use); it is called off the UI thread.
-2. **`ICameraSource`**: deliver each sample to
-   `ICameraFrameHandler.OnCameraFrame` as a `RawCameraFrame` (format, size,
-   planes and strides, the capture time on `MonoClock`, i.e. the sample's
-   QPC time) on the reader's thread; `OnCameraLost` when the device goes
-   away (the engine turns the camera off with that message). `Stop()` must
-   not return while a frame is being delivered.
-3. **Drawing**: the camera grid above the chat, from
-   `CameraGrid.Tiles(model)` and `CameraGrid.Layout(...)`. Each tile takes
-   its newest picture from `app.CameraFrames.Take(tile.FrameSession)` when
-   `Updated` fires (posted to the dispatcher), converts it
-   (`VideoFrame.ToBgra`, or a shader over the I420 planes) into a
-   `WriteableBitmap` / swap chain, mirrored when `frame.Mirrored` (your own
-   preview), letterboxed with `CameraGrid.Contain`, and disposes the frame.
-   `Ended` clears the tile.
-4. **Reporting tiles**: `model.ReportCameraTile(session, new
-   CameraTile(visible, width, height, rasterizationScale))` whenever a tile
-   is laid out, scrolled out of view or removed (null), so the wanted set
-   and libneo's Auto cap follow what is on screen; `model.WindowHidden`
-   when the window is minimised or in the tray.
-5. **Controls**: a camera toggle in the voice bar (`model.ToggleCamera()`,
-   disabled with `model.CameraBlocker` as its tooltip), the camera and
-   "Camera quality" menus (`CameraQualities.Order`, `Label`,
-   `SendDescription`; `model.SetCameraDevice`, `SetCameraQuality`),
-   Settings > Video ("Incoming video quality", "Show cameras
-   automatically"), the camera badge in the member list and the tree
-   (`CameraGrid.Badge`, `CameraGrid.Act`), toasts come from the model.
-6. **Packaging**: `neovpx.dll` goes next to the exe (Neo.App.csproj copies it
-   when `make dotnet-native` built it; `windows/scripts/publish.ps1` and the
-   zips still list only libneo.dll and opus.dll). Without it the app runs
-   with cameras off (no `camera-v1`).
+`WindowsCameras.Create()` is `PlatformServices.CameraDevices`: Media
+Foundation through its WinRT face, `Windows.Media.Capture` (type-checked by
+the compiler, and the frame reader converts MJPEG and YUY2 for us; an
+`IMFSourceReader` by hand would need IMFAttributes' thirty-odd vtable slots
+right with nothing to catch a slip but a crash).
+
+- **List** (`WindowsCameraDevices`): the enabled video capture devices
+  (`DeviceClass.VideoCapture`), kept current by a `DeviceWatcher` (a camera
+  plugged in or out while the app runs is in the next menu); the id is the
+  device interface path (`\\?\USB#VID_…`), the name made unique with
+  " (2)" (`CameraLogic.UniqueNames`). The first `List` waits up to 2 s for
+  the watcher's first pass. "" (System default) is the first camera on the
+  front panel (a laptop's own), else the first listed
+  (`CameraLogic.DefaultIndex`); a saved id that is not present fails with
+  "The camera is not connected."
+- **Open** (`WindowsCameraSource.Open`, on the bridge's worker thread): a
+  `MediaCapture` (video only, `MemoryPreference.Cpu`, exclusive control so
+  the format can be set), its colour source (record stream, else preview)
+  set to the format nearest the preset's capture (`CameraLogic.PickFormat`:
+  the preset's size at its rate, then that size at any rate, then the
+  biggest smaller one keeping the rate, then the biggest smaller one, then
+  the smallest bigger one; ties to the higher rate, then NV12 over YUY2 over
+  MJPEG; H.264 and depth formats are skipped), and a `MediaFrameReader`
+  asking for NV12 (`MediaEncodingSubtypes.Nv12`, `Realtime`). The reader is
+  started in `Open`, so a camera that is denied, busy or gone fails there
+  with a sentence; the size and rate reported are the format set.
+- **Frames**: `FrameArrived` (a Media Foundation worker) takes the latest
+  frame, locks its `SoftwareBitmap` and hands the two NV12 planes to the
+  handler in place (`IMemoryBufferByteAccess` through the reference's native
+  pointer, the plane descriptions' offsets and strides, bounded by the
+  buffer: `CameraLogic.PlaneLength`), under a lock `Stop` takes, so no frame
+  is delivered after `Stop` returns. A driver that hands out something else
+  is converted with `SoftwareBitmap.Convert`. The capture time is the
+  frame's `SystemRelativeTime` (QPC in 100 ns, the same clock as
+  `MonoClock`), or 0 when it is missing or a second off (`CameraLogic.CaptureNs`).
+- **Errors** (`CameraLogic.UserMessage`, `StartStatusMessage`): access
+  denied (E_ACCESSDENIED, `UnauthorizedAccessException`, the stream
+  `BlockedForPrivacy`) is "Camera access is turned off. Allow it in Windows
+  Settings > Privacy & security > Camera (“Let desktop apps access your
+  camera”)."; a sharing violation, `MF_E_HW_MFT_FAILED_START_STREAMING`,
+  `MF_E_VIDEO_RECORDING_DEVICE_PREEMPTED` or the reader's
+  `ExclusiveControlNotAvailable` is "in use by another app"; a removed or
+  missing device "not connected"; anything else names the HRESULT.
+  `MediaCapture.Failed` and the stream state `Shutdown` after the start are
+  `OnCameraLost` (the engine turns the camera off with that sentence).
+- `Stop` and `Dispose` stop the reader and release the device on the thread
+  pool (the caller may be the UI thread), each bounded at 3 s.
+
+### Drawing (Neo.App/CameraViews.cs)
+
+- **The grid** (`CameraGridView`) above the chat, in a row of its own
+  (`Workspace`) sized to 45% of the column, 62% with a camera enlarged, at
+  least 160 px (`CameraGridView.GridHeight`, as Linux and the Mac; there is
+  no splitter), collapsed while it has no tile. The tiles sit in a `Canvas`
+  at `CameraGrid.Layout`'s places. A tile is a dark rounded `Border`: the
+  picture (an `Image` over a `WriteableBitmap`, `Stretch.Uniform`: the
+  letterboxing), a `ProgressRing` while your camera starts, the name in a
+  pill, an accent border when enlarged. A click enlarges someone's camera, or
+  goes back to the grid.
+- **Pictures** (`CameraBitmaps`): on `CameraFrames.Updated` (a decoder's or
+  the capture's thread) the newest frame is taken and converted there to
+  BGRA (`VideoFrame.ToBgra`, BT.601) into a pooled buffer, posted once per
+  dispatcher turn and copied into the tile's `WriteableBitmap`
+  (`PixelBuffer`, `Invalidate`). Your preview is mirrored by the `Image`'s
+  `ScaleTransform`. Older pictures are dropped, never queued; `Ended` clears
+  the tile.
+- **Reporting**: each other person's tile (size, `XamlRoot.RasterizationScale`)
+  goes to `model.ReportCameraTile` on every layout, hidden when the grid is,
+  null when the tile goes; `ChatDesktop` sets `model.WindowHidden` when the
+  window is in the tray or minimised.
+- **Controls**: the voice dock's camera `SplitButton` (toggles the camera,
+  accent while on; while `CameraBlocker` says why not it stays enabled,
+  dimmed, with the reason as its tooltip and as a toast on a click, since a
+  disabled WinUI control shows no tooltip; the arrow opens the camera and
+  "Camera quality" menu, `CameraMenu`); the camera badge beside names in the
+  tree and the member list (`CameraBadges`: an icon, or a small button doing
+  `CameraGrid.Act`); Settings > **Video**: camera (with "Saved camera (not
+  connected)" for a saved one that is gone), camera quality, incoming video
+  quality (each with its description), show cameras automatically.
+
+**Packaging**: `neovpx.dll` (from `make dotnet-native`, for win-arm64 and
+win-x64) goes next to the exe: Neo.App.csproj copies it when present, and
+`windows/scripts/publish.ps1` requires it and checks it is in each publish
+folder (a release without it would have cameras off: no `camera-v1`);
+`windows/vm/sync.sh` sends it with the rest of `dotnet/native/win-*`.
+
+### Test mode, e2e and tests
 
 **Test mode.** With `NEO_TEST_JOIN` the camera is the synthetic test
 pattern (`NEO_TEST_CAMERA=synthetic`, the default in test mode; `device` keeps
@@ -368,11 +421,20 @@ the OS cameras, `off` sends none). The words (`TestModeCore.Camera.cs`):
 | `camera stats` | `neotest camera-stats send_fps= send_kbps= step= layers= view=`. |
 | line `neotest camera-refused session= message=` | The server refused to send a camera. |
 
-The shared suite's camera step (`stepCamera` in `web/integration/native-e2e.mjs`,
-on for the Mac) drives these words; turn it on with `camera: true` in
-`PLATFORM_CAPS.windows` once this app draws the grid. It also reads
-`luma=` and `mirrored=` on `camera-frames` lines when an app says them
-(the Mac does).
+The window adds (`TestMode.Camera.cs`, as the Linux app):
+
+| Word | What |
+|---|---|
+| `camera-tiles` | The grid as drawn: `neotest camera-tile session= self= x= y= width= height= picture=<WxH\|-> mirrored= focused=` each, then `neotest camera-tiles count= grid=<WxH> visible=` |
+| `camera-shot <path>` | A PNG of the camera grid alone (`RenderTargetBitmap`, answered like `shot`) |
+| `camera-menu` | Open the dock's camera menu (`neotest camera-menu open=0\|1`; `shot-screen` draws it) |
+
+**e2e.** `PLATFORM_CAPS.windows.camera` is on, and `camera` is in
+`windows/test/e2e-voice.mjs`'s steps (`WINDOWS_E2E_STEPS=camera` alone):
+`stepCamera` sends the app's synthetic camera to a web client and a second
+app (dark), the web client's camera to the app, with grid screenshots in
+`.gate/logs/windows-camera/`. The VM has no camera: the suite never needs
+one.
 
 **Tests on the host** (`make dotnet-test`): libvpx round trips (the L1T3
 pattern, forced keyframes, the base layer alone, resets, bitrate), the send
@@ -383,9 +445,22 @@ from one libneo client decoded in another (`Neo.Native.Tests`
 `CameraServerTests`) and the same through two `LiveStack`s
 (`Neo.Live.Tests` `LiveCameraTests`).
 
-**Not yet checked:** neovpx.dll on Windows itself (built and its exports
-checked on the host only); x64's portable-C VP9 speed (arm64 has Neon; the
-host measured 2.9 ms per 720p frame at speed 8 with Neon).
+**Tests of this app's part** (`Neo.Platform.Tests` `CameraTests`):
+`CameraLogicTests` (format choice, frame rates, HRESULTs and start statuses
+to sentences, capture times, plane bounds, names, the default camera) run on
+any host; on Windows the device list and an unknown camera's sentence
+(`WindowsFact`), and with `NEO_CAMERA_TESTS=1` a real camera delivering NV12
+and nothing after `Stop` (`CameraFact`).
+
+**Not yet checked:** the Windows code of was written without the VM
+and has not been compiled or run yet: the first `make windows` may need
+fixes in `Neo.Platform/Camera/WindowsCameras.cs` (WinRT projections,
+`IMemoryBufferByteAccess` through `IWinRTObject.NativeObject`) and
+`Neo.App/CameraViews.cs`, and the e2e camera step has not run on Windows.
+Also: neovpx.dll on Windows itself (built and its exports checked on the
+host only); a real camera (MJPEG through the frame reader's conversion);
+x64's portable-C VP9 speed (arm64 has Neon; the host measured 2.9 ms per
+720p frame at speed 8 with Neon).
 
 ## The end-to-end suite
 

@@ -13,9 +13,9 @@ import { test } from 'node:test'
 
 import { LinuxVm, LinuxVmHost, PLATFORM_CAPS, RemoteTcp } from '../../web/integration/native-e2e.mjs'
 
-test('Windows keeps every extra check it had before the flags (no camera step yet); the Mac only the camera step', () => {
+test('Windows keeps every extra check it had before the flags, and the camera step; the Mac only the camera step', () => {
   assert.deepEqual(PLATFORM_CAPS.windows, {
-    drawnMenus: true, liveInfo: true, whisperShots: true, volumeShot: true, desktopChat: true, keyPaths: true, camera: false,
+    drawnMenus: true, liveInfo: true, whisperShots: true, volumeShot: true, desktopChat: true, keyPaths: true, camera: true,
   })
   assert.deepEqual(PLATFORM_CAPS.macos, { camera: true })
 })
