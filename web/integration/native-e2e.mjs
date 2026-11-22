@@ -385,6 +385,36 @@ export class RemoteTcp {
   remotePath(file) {
     return `${this.vm.runDir}\\shots\\${file}`
   }
+
+  /**
+   * After a failed step (runNativeSuite's diagnose): this instance's stdout
+   * (every line it said, record-tail answers aside: compare it with what the
+   * suite received), its stderr (its Log lines), the tail of the VM's
+   * %TEMP%\\mumble-neo.log, and any dump its watchdog took, into
+   * `dir`. The file names fetched.
+   */
+  async collect(app, dir) {
+    const got = []
+    const d = this.outDir.replace(/'/g, "''")
+    const save = async (name, script) => {
+      const out = await this.vm.ps(`${script}; exit 0`, { timeout: 60000 }).catch((e) => `(not fetched: ${e.message})\n`)
+      writeFileSync(join(dir, name), out)
+      got.push(name)
+      return out
+    }
+    const stdout = await save(`${app.label}-stdout.txt`, `Get-Content -LiteralPath '${d}\\stdout.txt' -ErrorAction SilentlyContinue`)
+    await save(`${app.label}-stderr.txt`, `Get-Content -LiteralPath '${d}\\stderr.txt' -ErrorAction SilentlyContinue`)
+    await save(`${app.label}-mumble-neo.log`, `Get-Content -LiteralPath (Join-Path $env:TEMP 'mumble-neo.log') -Tail 3000 -ErrorAction SilentlyContinue`)
+    // The watchdog's dump, from what the suite heard or from stdout (the suite may not have heard it).
+    const dumps = new Set([...app.lines.filter((e) => e.word === 'stall' && e.dump).map((e) => e.dump),
+      ...[...stdout.matchAll(/^neotest stall .*\bdump=(\S+)/gm)].map((m) => m[1])])
+    for (const dump of dumps) {
+      if (dump === '-') continue
+      const file = await this.vm.fetch(dump, join(dir, `${app.label}-${basename(dump.replace(/\\/g, '/'))}`))
+      if (file) got.push(basename(file))
+    }
+    return got
+  }
 }
 
 /**
@@ -830,7 +860,8 @@ export class NativeApp {
       if (j > 0) ev[kv.slice(0, j)] = kv.slice(j + 1)
     }
     if (word === 'started') this.via.pid = ev.pid
-    if (process.env.E2E_VERBOSE) console.log(`      [${this.label}] ${line}`)
+    // The UI-thread watchdog's lines (TestModeIO) always reach the log.
+    if (process.env.E2E_VERBOSE || word === 'stall') console.log(`      [${this.label}] ${line}`)
     this.lines.push(ev)
     if (!this.up) this.resolveUp()
     this.waiters = this.waiters.filter((w) => {
@@ -883,6 +914,18 @@ export class NativeApp {
 
   get window() {
     return this.lines.find((e) => e.word === 'window')?.id
+  }
+
+  /**
+   * "health": how its UI thread and audio threads are doing (TestModeIO
+   * answers it off the UI thread, so it answers while that thread is stuck).
+   * The line, or null.
+   */
+  async health(ms = 5000) {
+    if (this.exit) return null
+    const mark = this.lines.length
+    this.send('health')
+    return (await this.waitFor('health', () => true, ms, mark))?.line ?? null
   }
 
   /** Ask it to quit; kill it if it does not within `ms`. */
@@ -1104,7 +1147,15 @@ export async function runNativeSuite({ h, args, ctl, transport, prefix, name, ti
   await h.requireServer()
 
   try {
-    for (const step of steps) await step(ctx)
+    for (const step of steps) {
+      const before = h.failures.length
+      try {
+        await step(ctx)
+      } finally {
+        // E2E_DIAGNOSE=1: after every step (to try the diagnostics themselves).
+        if (h.failures.length > before || process.env.E2E_DIAGNOSE === '1') await diagnose(ctx, apps, step.name || 'step')
+      }
+    }
   } finally {
     for (const a of apps) {
       if (a.exit) continue
@@ -1120,6 +1171,30 @@ export async function runNativeSuite({ h, args, ctl, transport, prefix, name, ti
   const list = existsSync(shots) ? execFileSync('ls', [shots]).toString().trim().split('\n').join(', ') : 'none'
   console.log(`\n  screenshots in ${shots}: ${list}`)
   await h.finish(pass)
+}
+
+/**
+ * After a step with failed checks: each app's "health" (or how it exited),
+ * the watchdog's stall lines, what the suite received from it (with times),
+ * and what its transport can fetch (RemoteTcp.collect: its stdout, stderr,
+ * the app's log, a stall dump) into .gate/logs/<prefix>-e2e/diag/<step>/, so
+ * a flaky failure explains itself.
+ */
+export async function diagnose(ctx, apps, stepName) {
+  const dir = join(ctx.shots, 'diag', stepName)
+  mkdirSync(dir, { recursive: true })
+  console.log(`      diagnostics after ${stepName}'s failures: ${dir}`)
+  for (const a of apps) {
+    try {
+      const health = a.exit ? `exited (${a.exit.code ?? a.exit.signal})` : ((await a.health()) ?? 'no health answer')
+      console.log(`      [${a.label}] ${health}`)
+      writeFileSync(join(dir, `${a.label}-received.txt`), a.lines.map((e) => `${new Date(e.at).toISOString()} ${e.line}`).join('\n') + '\n')
+      const got = (await a.via.collect?.(a, dir)) ?? []
+      if (got.length) console.log(`      [${a.label}] fetched ${got.join(', ')}`)
+    } catch (e) {
+      console.log(`      [${a.label}] diagnostics failed: ${e.message}`)
+    }
+  }
 }
 
 // ── step 1: QUIC ────────────────────────────────────────────────────────────

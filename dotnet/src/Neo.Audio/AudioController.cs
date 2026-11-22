@@ -96,6 +96,16 @@ public sealed class AudioController : IDisposable
         RefreshDevices();
     }
 
+    /// <summary>The TX and decode threads' steps and the device's renders so far (any thread: heartbeats for test mode's "health").</summary>
+    public (long Tx, long Decode, int Renders) Heartbeats
+    {
+        get
+        {
+            var (tx, decode) = _worker.Steps;
+            return (tx, decode, _mixer.RenderCount);
+        }
+    }
+
     // Published state (the UI reads it after Sample() or a Changed event).
     public InputLevel Level { get; private set; } = InputLevel.Initial;
     public IReadOnlyDictionary<uint, VoiceContext> Talking { get; private set; } = new Dictionary<uint, VoiceContext>();

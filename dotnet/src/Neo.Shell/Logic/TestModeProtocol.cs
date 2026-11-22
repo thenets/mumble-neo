@@ -88,6 +88,9 @@ public static class NeoTest
         return b.ToString();
     }
 
+    /// <summary>A value as a line carries it (spaces and newlines as underscores).</summary>
+    public static string Value(string v) => Clean(v);
+
     private static string Clean(string v) => v.Replace(' ', '_').Replace('\n', '_').Replace('\r', '_');
 
     /// <summary>A command line: the word and the rest ("" when none), whitespace-trimmed.</summary>

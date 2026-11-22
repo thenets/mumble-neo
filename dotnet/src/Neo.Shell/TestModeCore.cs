@@ -39,6 +39,10 @@
 //   neotest stats transport=… sent=… recv=… encoded=… gate=0|1 input_db=… rtt_ms=… (every 5 s)
 //   neotest restore-failed what=<…> error=<code>
 //   neotest record-tail rate=<hz> data=<base64 float32le>   (only to the asker)
+//   neotest health ui_ms=… running=… pending=… …   (only to the asker; TestModeIO,
+//                                       answered off the UI thread)
+//   neotest stall ui_ms=… running=… [recovered=1] [dump=<path>]   (TestModeIO's
+//                                       watchdog: the UI thread owes a turn)
 //   neotest error what=<…>
 //   neotest quit
 //
@@ -53,6 +57,9 @@
 //   hold <id>, release [id] a voice-target key down / up
 //   mute on|off, deaf on|off
 //   record-tail <seconds>   the last seconds of NEO_TEST_RECORD (a remote suite's Goertzel)
+//   ui-block <ms>           block the UI thread that long (at most 30 s): tries the watchdog
+//   health                  how the UI thread and the audio threads are doing,
+//                           answered even while the UI thread is stuck (TestModeIO)
 //
 // and each lane's AppModel-only words, in TestModeCore.<Lane>.cs: chat (say,
 // dm), voice controls (ptt, mode, loopback, key, globalkey, devices, device,
@@ -107,7 +114,17 @@ public abstract partial class TestModeCore : IDisposable
         _app = app;
         _model = app.Model;
         _quit = quit;
-        _io = new TestModeIO(options.Control, Run, () => Run("quit", null));
+        _io = new TestModeIO(options.Control, Run, () => Run("quit", null), watchdog: true)
+        {
+            // The threads' heartbeats for "health" (thread-safe counters only: it answers off the UI thread).
+            HealthExtra = () =>
+            {
+                if (_app.Live is not { } live) return "";
+                var (tx, decode, renders) = live.Audio.Controller.Heartbeats;
+                var port = live.Port.Stats;
+                return $"tx_steps={tx} decode_steps={decode} renders={renders} voice_in={port.Received} voice_out={port.Sent}";
+            },
+        };
     }
 
     /// <summary>
@@ -363,6 +380,8 @@ public abstract partial class TestModeCore : IDisposable
         Command("mute", arg => _model.SetSelfMute(arg != "off"));
         Command("deaf", arg => _model.SetSelfDeaf(arg != "off"));
         Command("record-tail", RecordTail);
+        // Blocks the UI thread (at most 30 s): tries the watchdog, "health" and the stall dump.
+        Command("ui-block", arg => Thread.Sleep(Math.Clamp(int.TryParse(arg, out var ms) ? ms : 3000, 0, 30_000)));
     }
 
     private async Task WhisperAsync(uint session)
