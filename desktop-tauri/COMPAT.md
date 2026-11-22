@@ -142,3 +142,100 @@ client), not on paper.
    today, but any future use should go through `window.neoDesktop`.
 7. `scripts/affected.mjs` has no rule for `desktop-tauri/`, so any change here
    selects the full gate.
+
+## Camera video
+
+Camera video is the web client's own (`web/src/engine/camera.ts`,
+`engine/client.ts`, `video/`), so the question is the same one as above:
+does WKWebView have what it needs? **Yes, on paper and by the screen-share
+measurement above.** The camera-specific parts (a real camera, the macOS
+camera permission) still need a run in the test VM. This section was written
+2026-11-21 from the code and WebKit's sources. Nothing was launched on the
+host.
+
+**Measured 2026-11-21 in the test VM (`mumble-neo-mac`, macOS 26.6.2,
+`DESKTOP_TAURI_GATE=1 make desktop-tauri-test`):** VideoEncoder takes
+`vp09.00.10.08` at 360p and 720p, with L1T3 and either hardware preference;
+VideoDecoder takes VP9; a 15-frame VP9 round trip at 640×360 encoded in
+about 450 ms (keyframe first) and decoded every frame, colours within 26 per
+channel. requestVideoFrameCallback and OffscreenCanvas are there,
+MediaStreamTrackProcessor is not (the client's fallback covers it). The VM
+has no camera (`OverconstrainedError`, no video inputs), so opening a real
+camera is still unchecked: it needs a Mac with one.
+
+### What the client uses, and how it degrades
+
+- **Capture:** `getUserMedia({video: {deviceId | facingMode: ideal 'user',
+  width/height ideal, frameRate ideal+max}, audio: false})`
+  (`openCamera`). A missing device it falls back to the default.
+  Frames come from `MediaStreamTrackProcessor` on the page, or else from a
+  hidden `<video>` with `requestVideoFrameCallback`. WKWebView has the second
+  one only, the path the screen share used above.
+- **Encode:** WebCodecs `VideoEncoder`, `codec: 'vp09.00.10.08'`,
+  `latencyMode: 'realtime'`, `hardwareAcceleration: 'no-preference'`, bitrate
+  and framerate always set, up to 2 spatial layers (two encoders), temporal
+  layers `L1T3` when `isConfigSupported` takes it, else none.
+- **Decode:** WebCodecs `VideoDecoder` for VP9, drawn on an OffscreenCanvas in
+  the engine worker.
+- **Feature detection:** `probeCamera()` (`engine/client.ts`) asks
+  `isConfigSupported` for VP9 decode (640×360) and encode (640×360, 500 kb/s,
+  realtime), and checks getUserMedia, a frame source and OffscreenCanvas.
+  The camera button is disabled with the reason when encoding is not
+  possible ("This browser cannot encode VP9 video, so it can show cameras but
+  not send one."). Each camera start asks `isConfigSupported` again for its
+  ladder step, and stops with a message if it fails. So the UI already
+  degrades gracefully, and nothing in `web/` had to change.
+- **No other codec:** `CameraStart.codec` must match `vp09.00.<level>.08`
+  (docs/protocol.md section 12), and viewers decode VP9 only. An H.264
+  fallback would need protocol work: a codec choice in CameraStart and
+  CameraInfo, a transcoding or capability rule for viewers, and the server's
+  validation. Recorded here and not done, as asked.
+
+### VP9 in WebKit on macOS
+
+| Question | Answer | Confidence |
+|---|---|---|
+| `VideoEncoder` VP9 (`vp09.00.*`, 8-bit 4:2:0) | **Supported**, in **software** (libvpx through WebKit's `LibWebRTCVPXVideoEncoder`, in the web content process). WebKit sends only H.264 and HEVC to VideoToolbox in the GPU process. `prefer-hardware` does not change this. | High. WebKit's source, plus the screen-share run above (1280×720 at 30 fps, no drops, in this shell, macOS 26.6) |
+| Temporal layers `L1T2` / `L1T3` | Accepted by WebKit's config parser and passed to libvpx | High (source). The probe reports it |
+| `VideoDecoder` VP9 | **Supported.** VideoToolbox in the GPU process when the Mac has a VP9 hardware decoder, else libvpx in software (`LibWebRTCVPXVideoDecoder`). On macOS, `prefer-software` forces the software decoder | High (source, plus the screen-share viewer run above) |
+| Since when | WebCodecs video shipped in Safari 16.4 (March 2023: macOS 13.3, and Safari 16.4 on 11 and 12). WKWebView uses the system WebKit, so the app's `minimumSystemVersion` 12.0 needs Safari 16.4 or later installed. Safari 17.4 fixed a realtime encoder that produced no frames when bitrate and framerate were missing. The client always sets both | Medium (release notes) |
+| Off switches | VP8/VP9 WebCodecs need `WebRTCProvider::webRTCAvailable()`. Lockdown Mode turns WebCodecs off entirely (Safari 16.5 notes), and the client then fails its voice requirements too. VP9 profile 2 (10-bit) sits behind a WebRTC flag, but the client uses profile 0 | High (source, notes) |
+| Cost | Software VP9 at the camera's sizes (360p to 720p, 30 fps or less) is light on Apple silicon. On Intel Macs the encoder is the CPU's to carry. The camera's rate controller (`video/cameraRate.ts`) steps down on encoder load, as in other browsers | Medium (no Intel measurement) |
+| In the Tart VM | Virtualization.framework gives the guest no VP9 hardware decoder and, normally, no camera. Expect the software decoder, and getUserMedia to fail with `NotFoundError` (the probe notes it and passes) | Medium. To be confirmed by the probe |
+
+### The shell's part
+
+- **Permission:** `trust_macos.rs` `request_media_capture` grants every
+  `WKMediaCaptureType` (camera, microphone, both) to the chosen origin and
+  denies it elsewhere. The camera needs nothing beyond what the microphone
+  has.
+- **`Info.plist`:** `NSCameraUsageDescription` is present. macOS asks once,
+  on first use.
+- **Entitlements:** none needed today (no sandbox, `hardenedRuntime: false`).
+  A hardened-runtime or notarised build needs `com.apple.security.device.camera`
+  (and `com.apple.security.device.audio-input` for the microphone).
+
+### Checking it in the VM
+
+`desktop-tauri/test/camera-probe.js` asks the web view directly. The smoke
+suite runs it through test mode (`MUMBLE_NEO_DESKTOP_TEST_CAMERA=1`), and it
+can also be pasted into Web Inspector. It reports `isConfigSupported` for the
+client's configurations (360p, 720p, L1T3, the acceleration hints, and H.264
+for comparison). It then encodes 15 frames of four colours and a moving bar
+with VP9, decodes them, and compares the colours. Last, it opens the camera
+and encodes one of its frames. See docs/desktop-tauri.md, "Camera video".
+
+### Sources
+
+- WebKit, `Source/WebCore/platform/VideoEncoder.cpp`: `vp09.00` and `vp09.02` go to `LibWebRTCVPXVideoEncoder` under `USE(LIBWEBRTC) && PLATFORM(COCOA)`, gated by `WebRTCProvider::webRTCAvailable()`: <https://github.com/WebKit/WebKit/blob/main/Source/WebCore/platform/VideoEncoder.cpp>
+- WebKit, `Source/WebCore/platform/VideoDecoder.cpp` (the same for decoding): <https://github.com/WebKit/WebKit/blob/main/Source/WebCore/platform/VideoDecoder.cpp>
+- WebKit, `Source/WebKit/WebProcess/GPU/media/RemoteVideoCodecFactory.cpp`: an encoder type the GPU process does not know is created locally, and VP9 with `HardwareAcceleration::No` on macOS is decoded locally: <https://github.com/WebKit/WebKit/blob/main/Source/WebKit/WebProcess/GPU/media/RemoteVideoCodecFactory.cpp>
+- WebKit, `Source/WebKit/WebProcess/GPU/webrtc/LibWebRTCCodecs.cpp`: `videoEncoderTypeFromWebCodec` lists only `avc1` and `hev1`/`hvc1`, and `videoCodecTypeFromWebCodec` maps `vp09.0` to the GPU process only when `isSupportingVP9HardwareDecoder()`: <https://github.com/WebKit/WebKit/blob/main/Source/WebKit/WebProcess/GPU/webrtc/LibWebRTCCodecs.cpp>
+- WebKit, `Source/WebCore/Modules/webcodecs/WebCodecsVideoEncoder.cpp`: `isSupportedVP9EncoderCodec` (profile 0 8-bit 4:2:0, profile 2 behind `webRTCVP9Profile2CodecEnabled`), scalability modes L1T1, L1T2 and L1T3: <https://github.com/WebKit/WebKit/blob/main/Source/WebCore/Modules/webcodecs/WebCodecsVideoEncoder.cpp>
+- WebKit commit "Add WebCodecs VP9 profile 2 support" (2023-11): <https://lists.webkit.org/pipermail/webkit-changes/2023-November/294245.html>
+- Safari Technology Preview 157 (WebCodecs VideoEncoder and VideoDecoder added): <https://www.webkit.org/blog/13575/release-notes-for-safari-technology-preview-157>
+- WebKit Features in Safari 16.4: <https://www.webkit.org/?p=13966>, and a summary dating the release (2023-03-28, macOS 11 to 13): <https://gigazine.net/gsc_news/en/20230328-webkit-safari-16-4>
+- Safari 16.5 release notes (WebCodecs disabled in Lockdown Mode): <https://developer.apple.com/documentation/safari-release-notes/safari-16_5-release-notes>
+- Safari 17.4 release notes (realtime VideoEncoder with no framerate or bitrate gave no frames): <https://developer.apple.com/documentation/safari-release-notes/safari-17_4-release-notes>
+- WebKit bug 325884 (the software VP9 decoder and 4:4:4 or 12-bit streams, fixed 2026-10; it does not affect the client's 8-bit 4:2:0): <https://bugs.webkit.org/show_bug.cgi?id=325884>
+- W3C VP9 WebCodecs Registration (support is optional for implementers): <https://www.w3.org/TR/webcodecs-vp9-codec-registration/>
