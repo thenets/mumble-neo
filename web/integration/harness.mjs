@@ -150,22 +150,32 @@ export class Harness {
       if (!wav) throw new Error(`no fixture named ${voice}`)
       launchArgs.push(`--use-file-for-fake-audio-capture=${wav}`)
     }
-    const browser = await chromium.launch({ args: launchArgs })
-    const context = await browser.newContext({ permissions: micDenied ? [] : ['microphone'], ignoreHTTPSErrors: true, viewport: VIEWPORT })
-    const page = await context.newPage()
-    const errors = []
-    page.on('pageerror', (e) => errors.push(String(e)))
-    page.on('console', (m) => {
-      if (m.type() === 'error') errors.push(m.text())
-    })
-    await page.addInitScript(initScript)
-    if (beforeGoto) await beforeGoto(page)
-    await gotoRetrying(page, query ? new URL(query, this.url).href : this.url)
-    await page.waitForSelector('#display-name', { timeout: this.timeout })
-    const storageAtStart = await readAcrossReload(page, this.timeout, () => ({ keys: Object.keys(localStorage), length: localStorage.length }))
-    const peer = makePeer({ name, voice, browser, context, page, errors, storageAtStart })
-    this.peers.push(peer)
-    return peer
+    // Every step has a deadline of its own: none of these Playwright calls
+    // has one, and one that never settles hung the whole suite.
+    const step = (what, promise) => within(promise, this.timeout, `Harness.open(${name}): ${what}`)
+    const browser = await chromium.launch({ args: launchArgs, timeout: this.timeout })
+    let page
+    try {
+      const context = await step('browser.newContext()', browser.newContext({ permissions: micDenied ? [] : ['microphone'], ignoreHTTPSErrors: true, viewport: VIEWPORT }))
+      page = await step('context.newPage()', context.newPage())
+      const errors = []
+      page.on('pageerror', (e) => errors.push(String(e)))
+      page.on('console', (m) => {
+        if (m.type() === 'error') errors.push(m.text())
+      })
+      await step('page.addInitScript()', page.addInitScript(initScript))
+      if (beforeGoto) await step('beforeGoto()', beforeGoto(page))
+      await gotoRetrying(page, query ? new URL(query, this.url).href : this.url, 5, this.timeout)
+      await page.waitForSelector('#display-name', { timeout: this.timeout })
+      const storageAtStart = await readAcrossReload(page, this.timeout, () => ({ keys: Object.keys(localStorage), length: localStorage.length }), `Harness.open(${name}): reading the join form's localStorage`)
+      const peer = makePeer({ name, voice, browser, context, page, errors, storageAtStart, timeout: this.timeout })
+      this.peers.push(peer)
+      return peer
+    } catch (err) {
+      // Not a peer yet, so cleanup() would not close it.
+      await within(browser.close(), this.timeout, 'browser.close()').catch(() => undefined)
+      throw err
+    }
   }
 
   /**
@@ -365,7 +375,7 @@ export class Harness {
   }
 }
 
-function makePeer({ name, voice, browser, context, page, errors, storageAtStart }) {
+function makePeer({ name, voice, browser, context, page, errors, storageAtStart, timeout }) {
   return {
     name,
     voice,
@@ -411,11 +421,13 @@ function makePeer({ name, voice, browser, context, page, errors, storageAtStart 
      * after it killed the network service first every time: carol stayed
      * listed for 29.4 s in every round. Any pause let the close out (50 ms
      * was enough on one CPU, 12 of 12 rounds); 500 ms leaves a margin..
+     *
+     * Both with a deadline, as neither close has one of its own.
      */
     close: async () => {
-      await page.close().catch(() => undefined)
+      await within(page.close(), timeout, `peer ${name}: page.close()`).catch(() => undefined)
       await sleep(CLOSE_GRACE_MS)
-      await browser.close()
+      await within(browser.close(), timeout, `peer ${name}: browser.close()`)
     },
   }
 }
@@ -436,10 +448,10 @@ export async function fillJoin(page, { name, address, password, adminToken }) {
  * page.goto, retrying a load that failed because the host's network changed
  * under Chromium (docker networks coming and going on the same machine).
  */
-export async function gotoRetrying(page, url, attempts = 5) {
+export async function gotoRetrying(page, url, attempts = 5, timeout = undefined) {
   for (let i = 1; ; i++) {
     try {
-      return await page.goto(url, { waitUntil: 'domcontentloaded' })
+      return await page.goto(url, { waitUntil: 'domcontentloaded', timeout })
     } catch (err) {
       if (i >= attempts || !/ERR_NETWORK_CHANGED|ERR_NETWORK_IO_SUSPENDED/.test(String(err))) throw err
       await sleep(1000)
@@ -447,21 +459,63 @@ export async function gotoRetrying(page, url, attempts = 5) {
   }
 }
 
+/** How long one storage read on the join form may go unanswered before it is treated as caught in a reload. */
+const READ_ANSWER_MS = 5000
+
+/**
+ * `promise`, or a rejection naming `what` once `ms` pass. The promise keeps
+ * running; a late rejection of it is swallowed.
+ */
+export function within(promise, ms, what) {
+  let timer
+  promise.catch(() => undefined)
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new DeadlineError(`${what} did not finish within ${ms} ms`)), ms)
+    }),
+  ]).finally(() => clearTimeout(timer))
+}
+
+export class DeadlineError extends Error {}
+
 /**
  * page.evaluate(fn) on the join form, again on the next document when the page
  * reloads itself while it runs (a stale build does, once: update-e2e case 4,
- *). Any other error, or a page that keeps navigating, still throws.
+ *).
+ *
+ * Two shapes of that race: the reload commits mid-evaluate ("Execution context
+ * was destroyed"), or it is still in flight when the evaluate is sent, and
+ * Chromium does not answer an evaluate on the old document while its reload is
+ * pending; if that reload's response is slow or lost, page.evaluate (which has
+ * no timeout) waits forever (the harness suite hung under make gate).
+ * So each read gets READ_ANSWER_MS to answer, a silent one counts as a reload
+ * in progress, and the whole thing, retries and waits for the next join form
+ * included, ends at `timeout` with an error naming `what`. Any other error
+ * still throws at once.
  */
-async function readAcrossReload(page, timeout, fn, attempts = 5) {
-  for (let i = 1; ; i++) {
+async function readAcrossReload(page, timeout, fn, what, attempts = 5) {
+  const deadline = Date.now() + timeout
+  const left = () => Math.max(1, deadline - Date.now())
+  let last
+  for (let i = 1; i <= attempts && Date.now() < deadline; i++) {
     try {
-      return await page.evaluate(fn)
+      return await within(page.evaluate(fn), Math.min(READ_ANSWER_MS, left()), 'page.evaluate')
     } catch (err) {
-      if (i >= attempts || !/Execution context was destroyed|Cannot find context with specified id/.test(String(err))) throw err
-      await page.waitForLoadState('domcontentloaded', { timeout })
-      await page.waitForSelector('#display-name', { timeout })
+      if (!(err instanceof DeadlineError) && !/Execution context was destroyed|Cannot find context with specified id/.test(String(err))) throw err
+      last = err
+    }
+    if (Date.now() >= deadline) break
+    try {
+      // The next document, if the page is navigating; at once if it is not.
+      await page.waitForLoadState('domcontentloaded', { timeout: left() })
+      await page.waitForSelector('#display-name', { timeout: left() })
+    } catch (err) {
+      last = err
+      break
     }
   }
+  throw new Error(`${what}: no answer within ${timeout} ms; the page kept navigating or stopped answering (last: ${String(last?.message ?? last).split('\n')[0]})`)
 }
 
 export function sleep(ms) {
