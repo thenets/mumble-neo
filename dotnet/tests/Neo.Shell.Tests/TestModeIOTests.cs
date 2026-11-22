@@ -86,6 +86,30 @@ public class TestModeIOTests
         }
     }
 
+    [Fact]
+    public async Task ControlBlackholeMakesOneConnectionDeadAndANewOneGetsTheHistory()
+    {
+        var (io, _) = Make();
+        using (io)
+        {
+            io.Say("neotest started pid=1");
+            using var a = new TcpClient();
+            await a.ConnectAsync(IPAddress.Loopback, io.Port);
+            var linesA = new Lines(a.GetStream());
+            Assert.NotNull(await ReadUntil(linesA, l => l.StartsWith("neotest started", StringComparison.Ordinal)));
+            await a.GetStream().WriteAsync(Encoding.UTF8.GetBytes("control-blackhole\nhealth\n"));
+            await Task.Delay(300);
+            io.Say("neotest stats sent=1");
+            Assert.Null(await ReadUntil(linesA, _ => true, TimeSpan.FromMilliseconds(500)));
+            using var b = new TcpClient();
+            await b.ConnectAsync(IPAddress.Loopback, io.Port);
+            var linesB = new Lines(b.GetStream());
+            await b.GetStream().WriteAsync(Encoding.UTF8.GetBytes("health\n"));
+            Assert.NotNull(await ReadUntil(linesB, l => l.StartsWith("neotest stats", StringComparison.Ordinal)));
+            Assert.NotNull(await ReadUntil(linesB, l => l.StartsWith("neotest health", StringComparison.Ordinal)));
+        }
+    }
+
     private static (TestModeIO, ConcurrentQueue<string>) Make(SynchronizationContext? context = null, bool watchdog = false)
     {
         var commands = new ConcurrentQueue<string>();

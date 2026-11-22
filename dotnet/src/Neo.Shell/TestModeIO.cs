@@ -95,10 +95,16 @@ public sealed class TestModeIO : IDisposable
             }
         }
 
+        /// <summary>"control-blackhole": nothing more goes out to this client, nothing it sends is run (a dead link, kept open).</summary>
+        internal volatile bool Dead;
+
+        /// <summary>The TCP socket (null for stdin), for "control-reset".</summary>
+        internal Socket? Socket { get; init; }
+
         /// <summary>Queue a line for the writer thread; never blocks.</summary>
         internal void Enqueue(string line)
         {
-            if (_out is null) return;
+            if (_out is null || Dead) return;
             var bytes = Encoding.UTF8.GetBytes(line + "\n");
             try
             {
@@ -268,7 +274,7 @@ public sealed class TestModeIO : IDisposable
                 return;
             }
             tcp.NoDelay = true;
-            var client = new Client(this, tcp.GetStream());
+            var client = new Client(this, tcp.GetStream()) { Socket = tcp.Client };
             // The history first, under the lock, so no live line is missed or doubled.
             lock (_lock)
             {
@@ -301,8 +307,18 @@ public sealed class TestModeIO : IDisposable
         }
         client.Close(TimeSpan.FromSeconds(1));
         tcp.Dispose();
-        if (last && !_closed) _ui.Post(_ => _gone(), null);
+        if (!last || _closed) return;
+        // The suite may be reconnecting (its control connection died): gone only if nobody is back in a while.
+        _ = Task.Delay(GoneGraceMs).ContinueWith(_ =>
+        {
+            bool still;
+            lock (_lock) still = _clients.Count == 0;
+            if (still && !_closed) _ui.Post(_ => _gone(), null);
+        }, TaskScheduler.Default);
     }
+
+    /// <summary>How long after the last TCP client went the suite counts as gone (a reconnect comes back sooner).</summary>
+    public int GoneGraceMs { get; set; } = 5000;
 
     private void ReadStdin()
     {
@@ -326,11 +342,32 @@ public sealed class TestModeIO : IDisposable
     private void Dispatch(string line, Client client)
     {
         var trimmed = line.Trim();
-        if (trimmed.Length == 0) return;
+        if (trimmed.Length == 0 || client.Dead) return;
         // Answered here, not on the UI thread: it is how a stuck UI thread is seen.
         if (trimmed == "health")
         {
             client.Reply(HealthLine());
+            return;
+        }
+        // The suite's reconnect, tried on purpose: this connection goes dead both ways but stays open...
+        if (trimmed == "control-blackhole")
+        {
+            Log.Info("test mode: control-blackhole: this client's connection is dead from now on");
+            client.Dead = true;
+            return;
+        }
+        // ...or is reset.
+        if (trimmed == "control-reset" && client.Socket is { } socket)
+        {
+            Log.Info("test mode: control-reset: resetting this client's connection");
+            try
+            {
+                socket.LingerState = new LingerOption(true, 0);
+                socket.Close();
+            }
+            catch (Exception e) when (e is SocketException or ObjectDisposedException)
+            {
+            }
             return;
         }
         Interlocked.Increment(ref _pending);

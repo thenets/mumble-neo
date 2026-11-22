@@ -193,7 +193,19 @@ It says the Mac's `neotest <word> k=v` lines (`started`, `window id=<HWND>`,
 - `record-tail <seconds>`: the end of the `NEO_TEST_RECORD` WAV as
   `neotest record-tail rate= data=<base64 float32>`, to the asker only: how
   a suite on another machine runs its Goertzel on what the app heard.
+  `record-tail <seconds> s16` answers `format=s16` with 16-bit samples, half
+  the bytes (the driver asks for it; an older app answers float32).
 - `neotest control port=<n>` when listening on TCP.
+- The control connection (once it died silently both ways while
+  the app went on): the driver (RemoteTcp, LinuxVm too) sets TCP keepalive,
+  pings with `health` when the line has been quiet for 2 s, and takes no
+  answer within 3 s (or a close that is not a refusal) as a dead
+  connection. It connects again, skips the history the app replays to a new
+  client, and sends again the commands written since the last data
+  received (but `say`, `dm` and the other words that would act twice),
+  logging `control: reconnected after …`. A refused connect means the app
+  has quit. `control-blackhole` (the connection goes dead both ways, kept
+  open) and `control-reset` (an RST) try it on purpose.
 - `health`: answered by TestModeIO on the reader thread, not on the
   UI thread, so it answers while that thread is stuck: `neotest health
   ui_ms=<how long the UI thread has owed the watchdog's turn> running=<the

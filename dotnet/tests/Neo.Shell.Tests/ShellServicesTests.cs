@@ -82,6 +82,7 @@ public class ShellServicesTests
         }
         using (io)
         {
+            io.GoneGraceMs = 100;
             io.Say("neotest started pid=1");
             using var tcp = new TcpClient();
             await tcp.ConnectAsync(IPAddress.Loopback, io.Port);

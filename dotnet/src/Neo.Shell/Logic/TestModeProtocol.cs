@@ -134,4 +134,18 @@ public static class NeoTest
         wav.ReadExactly(bytes);
         return (rate, bytes);
     }
+
+    /// <summary>float32le samples as int16le (clamped): half the bytes of a record-tail answer ("record-tail &lt;s&gt; s16").</summary>
+    public static byte[] ToS16(byte[] float32)
+    {
+        var n = float32.Length / 4;
+        var o = new byte[n * 2];
+        for (var i = 0; i < n; i++)
+        {
+            var v = BitConverter.ToSingle(float32, i * 4);
+            var s = (short)Math.Clamp(MathF.Round(v * 32767f), -32768, 32767);
+            BitConverter.TryWriteBytes(o.AsSpan(i * 2), s);
+        }
+        return o;
+    }
 }

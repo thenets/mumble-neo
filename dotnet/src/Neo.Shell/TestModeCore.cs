@@ -437,7 +437,10 @@ public abstract partial class TestModeCore : IDisposable
 
     private void RecordTail(string arg, TestModeIO.Client from)
     {
-        var seconds = double.TryParse(arg, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var s) ? s : 4;
+        // "record-tail <seconds> [s16]": s16 answers 16-bit samples (format=s16), half the bytes of float32.
+        var args = arg.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var seconds = args.Length > 0 && double.TryParse(args[0], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var s) ? s : 4;
+        var s16 = args.Length > 1 && args[1] == "s16";
         if (LaunchOptions.Value("NEO_TEST_RECORD") is not { } path || !File.Exists(path))
         {
             from.Reply(NeoTest.Line("record-tail", ("error", "no recording")));
@@ -452,7 +455,9 @@ public abstract partial class TestModeCore : IDisposable
                 return;
             }
             var (rate, samples) = tail;
-            from.Reply(NeoTest.Line("record-tail", ("rate", rate.ToString()), ("data", Convert.ToBase64String(samples))));
+            from.Reply(s16
+                ? NeoTest.Line("record-tail", ("rate", rate.ToString()), ("format", "s16"), ("data", Convert.ToBase64String(NeoTest.ToS16(samples))))
+                : NeoTest.Line("record-tail", ("rate", rate.ToString()), ("data", Convert.ToBase64String(samples))));
         }
         catch (IOException e)
         {
