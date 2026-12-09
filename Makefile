@@ -319,10 +319,14 @@ macos-test: macos-libneo ## Native macOS app: swift test on the host (NEO_DEVICE
 # server run.sh starts and a headless Chromium web client; voice both ways,
 # E2EE, QUIC and relay, a whisper, a server restart; screenshots in
 # .gate/logs/macos-e2e/. Never on a developer's Mac (audio devices, windows).
+# The VM's output is muted first: tart passes the guest's audio to the host's
+# speakers, and the suite plays real voice. The suite measures the audio
+# inside the app, so the device's volume does not matter to it.
 macos-e2e: ## Native macOS app: the end-to-end suite in the test VM (SKIPPED unless MACOS_GATE=1; builds the app, and the server if missing)
 	@if [ "$${MACOS_GATE:-}" != 1 ]; then \
 		echo "macos-e2e: SKIPPED: runs only with MACOS_GATE=1 (set in the mumble-neo-mac test VM)"; \
 	else \
+		{ osascript -e 'set volume output muted true' -e 'set volume output volume 0' || true; } && \
 		$(MAKE) --no-print-directory macos && \
 		{ [ -x server/bin/mumble-neo ] || $(MAKE) --no-print-directory server; } && \
 		E2E_TARGET=../../macos/test/e2e-voice.mjs E2E_TIMEOUT=$${E2E_TIMEOUT:-45000} E2E_SETTLE=$${E2E_SETTLE:-20000} \
