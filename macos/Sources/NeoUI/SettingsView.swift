@@ -40,6 +40,8 @@ public enum SettingsPane: String, CaseIterable, Identifiable, Hashable {
 
 public struct SettingsView: View {
     @Environment(AppModel.self) private var model
+    /// The self-updater's state (NeoApp's Updater.swift); nil in previews.
+    @Environment(UpdaterModel.self) private var updater: UpdaterModel?
     @State private var pane: SettingsPane
     let devices: AudioDeviceProviding
     /// Component versions for the Connection pane ("libneo …").
@@ -169,6 +171,7 @@ public struct SettingsView: View {
                 LabeledContent(v.0, value: v.1).textSelection(.enabled)
             }
         }
+        if let updater { UpdatesSection(model: updater) }
     }
 }
 

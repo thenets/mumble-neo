@@ -23,6 +23,8 @@ final class AppContext {
     let keys: TransmitKeys
     /// Camera pictures for the grid (the engine's camera sink).
     let cameraFrames = CameraFrameStore()
+    /// Self-update (Sparkle; off in test mode, fake runs and debug builds).
+    let updater: Updater
 
     /// The versions the Settings Connection pane and About show.
     static var versions: [(String, String)] {
@@ -54,6 +56,7 @@ final class AppContext {
             fakeBlobs = FakeBlobs.install(on: fake, source: source)
         }
         keys = Self.makeTransmitKeys(model)  // lane 3.2
+        updater = Updater(launch: launch, app: model)
         made.engine.setCameraSink(cameraFrames.sink)
         if scenario != nil && scenario != .join {
             // A fake run starts from a known form: the scenario's server and name.
@@ -135,6 +138,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // lane 3.5: avatars and comments in test mode
         if context.launch.test != nil { blobTestMode = BlobTestMode(model: model, blobs: context.blobs) }
         if context.launch.test != nil { cameraTestMode = TestModeCamera(model: model, frames: context.cameraFrames) }
+        context.updater.start()
         if context.launch.openSettings {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.openSettings() }
         }

@@ -42,7 +42,41 @@ build="$(cd "$root" && git rev-list --count HEAD 2>/dev/null || echo 0)"
 printf 'APPL????' >"$app/Contents/PkgInfo"
 
 identity="${MACOS_SIGN_IDENTITY:--}"
-codesign --force --options runtime --timestamp=none \
-	--entitlements "$here/Resources/NeoApp.entitlements" -s "$identity" "$app"
-codesign --verify --strict "$app"
+sign() { codesign --force --options runtime --timestamp=none -s "$identity" "$@"; }
+
+# Sparkle (self-update, docs/macos.md "Updates"): SwiftPM leaves the
+# framework next to the binary, and the app finds it through the rpath
+# @executable_path/../Frameworks (Package.swift). ditto keeps the
+# framework's symlinks. The XPC services are only for sandboxed apps
+# (SUEnableInstallerLauncherService / SUEnableDownloaderService, both off
+# here), so they are left out, as Sparkle's docs allow.
+fw="$app/Contents/Frameworks/Sparkle.framework"
+[ -d "$bin/Sparkle.framework" ] || { echo "bundle.sh: no $bin/Sparkle.framework; run swift build ${flags[*]} first" >&2; exit 1; }
+mkdir -p "$app/Contents/Frameworks"
+ditto "$bin/Sparkle.framework" "$fw"
+[ -d "$fw/Versions/B/XPCServices" ] && safe_rm_dir "$fw/Versions/B/XPCServices" "$fw/Versions/B"
+[ -L "$fw/XPCServices" ] && rm "$fw/XPCServices"
+# Inside out, never --deep (Sparkle's "Sandboxing" guide): the helpers,
+# then the framework, then the app. Each gets the same identity, so with a
+# Developer ID they all carry the app's Team ID.
+sign "$fw/Versions/B/Autoupdate"
+sign "$fw/Versions/B/Updater.app"
+sign "$fw"
+
+# Entitlements. An ad hoc signature has no Team ID, and the hardened
+# runtime's library validation then refuses to map the ad hoc Sparkle
+# framework into the app ("different Team IDs"). So only an ad hoc build
+# adds com.apple.security.cs.disable-library-validation, and only to the
+# app's main executable; a build signed with MACOS_SIGN_IDENTITY signs the
+# framework with the same Team ID and keeps library validation.
+entitlements="$here/Resources/NeoApp.entitlements"
+if [ "$identity" = - ]; then
+	adhoc="$(safe_mktemp_dir)"
+	trap 'safe_rm_tmp "$adhoc"' EXIT
+	cp "$entitlements" "$adhoc/NeoApp.entitlements"
+	/usr/libexec/PlistBuddy -c "Add :com.apple.security.cs.disable-library-validation bool true" "$adhoc/NeoApp.entitlements" >/dev/null
+	entitlements="$adhoc/NeoApp.entitlements"
+fi
+sign --entitlements "$entitlements" "$app"
+codesign --verify --deep --strict "$app"
 echo "==> ${app#"$root"/} ($CONFIG, $(lipo -archs "$app/Contents/MacOS/MumbleNeo"), signed: ${identity/#-/ad hoc})"
