@@ -283,7 +283,7 @@ public sealed class UpdateUi : IDisposable
         {
             UpdateBar.Tone.Warning => Icon.Warning,
             UpdateBar.Tone.Error => Icon.Error,
-            UpdateBar.Tone.Success => "emblem-ok-symbolic",
+            UpdateBar.Tone.Success => Icon.Check,
             _ => Icon.Info,
         });
     }
