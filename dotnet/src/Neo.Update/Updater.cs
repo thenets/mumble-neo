@@ -188,7 +188,10 @@ public sealed class Updater
 
     public Uri ManifestUrl => UpdateFeed.ManifestUrl(_prefs.Channel, _feedOverride);
 
-    public bool Busy => _running is not null;
+    /// <summary>A check or download is under way (true from the first Changed of a check to its last).</summary>
+    public bool Busy => _inRun;
+
+    private bool _inRun;
 
     /// <summary>A scheduled check, when one is due (the shell calls this on a timer).</summary>
     public Task TickAsync()
@@ -229,6 +232,7 @@ public sealed class Updater
     {
         var channel = _prefs.Channel;
         var url = ManifestUrl;
+        _inRun = true;
         try
         {
             Set(new UpdateStatus(UpdatePhase.Checking));
@@ -311,6 +315,7 @@ public sealed class Updater
         finally
         {
             _running = null;
+            _inRun = false;
             _pendingManual = false;
             Changed?.Invoke();
         }

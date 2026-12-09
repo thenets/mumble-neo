@@ -156,7 +156,7 @@ public sealed class UpdateUi : IDisposable
                         $"Mumble Neo {AppBuild.Current.Version} is the newest on the {u.Channel.Label()} channel." + (st.Message is { } m ? $" {m}" : ""));
                     break;
                 case UpdatePhase.NotPublished:
-                    Notice(InfoBarSeverity.Informational, $"No releases on the {u.Channel.Label()} channel yet", st.Message ?? "");
+                    Notice(InfoBarSeverity.Informational, "No releases yet", st.Message ?? "");
                     break;
                 case UpdatePhase.CannotInstall:
                     Notice(InfoBarSeverity.Warning, $"Mumble Neo {st.Version} is available", st.Message ?? "", download: true);

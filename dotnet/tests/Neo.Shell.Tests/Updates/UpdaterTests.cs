@@ -296,6 +296,20 @@ public class UpdaterTests
     }
 
     [Fact]
+    public async Task BusyHoldsFromTheFirstChangeOfACheckToItsLast()
+    {
+        // A shell that waits for "not busy" to report a manual check's result must not see it early.
+        using var r = new Rig();
+        r.Site.Publish(r.Key, "stable", "0.1.0", 848, Zips.App("848"));
+        var seen = new List<(UpdatePhase, bool)>();
+        r.Updater.Changed += () => seen.Add((r.Updater.Status.Phase, r.Updater.Busy));
+        await r.Updater.CheckAsync(manual: true);
+        Assert.Equal((UpdatePhase.Checking, true), seen[0]);
+        Assert.Equal((UpdatePhase.UpToDate, false), seen[^1]);
+        Assert.All(seen.Where(x => x.Item1 == UpdatePhase.UpToDate).SkipLast(1), x => Assert.True(x.Item2));
+    }
+
+    [Fact]
     public async Task ACheckWhileOneRunsJoinsIt()
     {
         using var r = new Rig();
