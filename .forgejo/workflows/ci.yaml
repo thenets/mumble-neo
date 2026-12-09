@@ -1,4 +1,4 @@
-# CI for mumble-neo: checks on every pull request and push, and the public
+# CI for mumble-neo: checks on every push to main, and the public
 # multi-arch image quay.io/dednets/mumble-neo on main and v* tags.
 #
 # Runner assumptions (the runner config is not in this repo):
@@ -21,7 +21,9 @@
 name: ci
 
 on:
-  pull_request:
+  # No pull_request trigger, on purpose: the `docker` runner reaches the host's
+  # Docker socket, so a pull request from a fork could run code on that host.
+  # The project lands work by pushing to main and does not use pull requests.
   push:
     branches: [main]
     tags: ["v*"]
