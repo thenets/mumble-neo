@@ -138,6 +138,7 @@ public sealed class AppImageSwapTests : IDisposable
         Assert.Equal((900L, "0.900.0"), (r.Outcome.Build, r.Outcome.Version));
         Assert.False(File.Exists(staged.Path));
         Assert.False(File.Exists(_file.Backup(900)), r.Log); // removed once the new one was up
+        Assert.True(File.Exists(Path.Combine(r.Work, "started"))); // what the app waits for before it quits
         var l = Assert.Single(Launches());
         Assert.Equal($"new-900 ready {Path.Combine(r.Work, "result.json")}", l);
         // Still executable, at the same path.

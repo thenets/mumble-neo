@@ -10,7 +10,8 @@
 //     has to put the old file back if the new one does not start. So, as on
 //     Windows, a helper does it: apply-update.sh (embedded) is written to
 //     ~/.cache/mumble-neo/update/apply-<build>-<time>/ and started with the
-//     host's /bin/sh in a session of its own, with an environment cleaned of
+//     host's /bin/sh in a systemd user scope of its own (else under setsid),
+//     and the app waits until it says it started; with an environment cleaned of
 //     everything that points into this AppImage's mount
 //     (AppImageEnvironment); the app then quits. The helper waits for it,
 //     hard-links the AppImage to ".<name>.old-<build>", renames the staged
@@ -121,16 +122,45 @@ public sealed class AppImageUpdateInstaller : IUpdateInstaller
         Directory.CreateDirectory(work);
         var script = Path.Combine(work, "apply-update.sh");
         System.IO.File.WriteAllBytes(script, Script());
-        var psi = HelperStart(script, Arguments(staged, work, Environment.ProcessId), work);
-        try
+        var args = Arguments(staged, work, Environment.ProcessId);
+        var started = Path.Combine(work, "started");
+        // In a systemd scope of its own first, else under setsid: the first one that says it started.
+        foreach (var scope in UserScopeAvailable() ? new[] { true, false } : [false])
         {
-            using var p = Process.Start(psi) ?? throw new UpdateException(UpdateError.CannotInstall, "The update helper did not start.");
+            Process? p;
+            try
+            {
+                p = Process.Start(HelperStart(script, args, work, scope));
+            }
+            catch (System.ComponentModel.Win32Exception)
+            {
+                continue;
+            }
+            if (p is null) continue;
+            using (p)
+            {
+                // The app quits right after this returns: it must know the helper is running.
+                var deadline = DateTime.UtcNow.AddSeconds(5);
+                while (DateTime.UtcNow < deadline && !System.IO.File.Exists(started) && !p.HasExited) Thread.Sleep(50);
+                if (System.IO.File.Exists(started) || !p.HasExited) return;
+            }
         }
-        catch (System.ComponentModel.Win32Exception e)
-        {
-            throw new UpdateException(UpdateError.CannotInstall, $"The update helper did not start ({e.Message}).", e);
-        }
+        throw new UpdateException(UpdateError.CannotInstall, "The update helper did not start.");
     }
+
+    /// <summary>
+    /// A systemd user manager to ask for a scope: the app may itself run as a
+    /// transient service (systemd-run, a user unit), whose processes systemd
+    /// all stops when its main process exits, the helper with them, setsid or
+    /// not. In a scope of its own the helper outlives the app. (A desktop
+    /// launch is a scope already, which does not do that, but a helper in its
+    /// own scope is right either way.)
+    /// </summary>
+    public static bool UserScopeAvailable() =>
+        SystemdRun is not null && Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR") is { Length: > 0 } run
+        && System.IO.File.Exists(Path.Combine(run, "systemd", "private"));
+
+    private static string? SystemdRun => new[] { "/usr/bin/systemd-run", "/bin/systemd-run" }.FirstOrDefault(System.IO.File.Exists);
 
     /// <summary>The helper's arguments (after the script's path).</summary>
     public IReadOnlyList<string> Arguments(StagedUpdate staged, string work, int appPid) =>
@@ -145,21 +175,29 @@ public sealed class AppImageUpdateInstaller : IUpdateInstaller
         "--log", Path.Combine(work, "apply.log"),
         "--ready-file", Path.Combine(work, "ready"),
         "--app-log", Path.Combine(work, "app.log"),
+        "--started-file", Path.Combine(work, "started"),
     ];
 
     /// <summary>
-    /// /bin/sh script args…, under setsid when there is one (a session of its
-    /// own: closing the terminal the app ran from does not end it), in the
-    /// work folder (nothing inside the AppImage's mount stays open), with the
-    /// environment cleaned for a relaunch.
+    /// /bin/sh script args…: in a systemd user scope of its own (scope:
+    /// systemd-run --user --scope, which keeps this environment) or under
+    /// setsid when there is one (a session of its own: closing the terminal
+    /// the app ran from does not end it), in the work folder (nothing inside
+    /// the AppImage's mount stays open), with the environment cleaned for a
+    /// relaunch.
     /// </summary>
-    public static ProcessStartInfo HelperStart(string script, IReadOnlyList<string> args, string work)
+    public static ProcessStartInfo HelperStart(string script, IReadOnlyList<string> args, string work, bool scope = false)
     {
         var setsid = new[] { "/usr/bin/setsid", "/bin/setsid" }.FirstOrDefault(System.IO.File.Exists);
-        var psi = new ProcessStartInfo(setsid ?? Shell) { UseShellExecute = false, WorkingDirectory = work };
-        if (setsid is not null) psi.ArgumentList.Add(Shell);
-        psi.ArgumentList.Add(script);
-        foreach (var a in args) psi.ArgumentList.Add(a);
+        var command = new List<string>();
+        if (scope && SystemdRun is { } run)
+            command.AddRange([run, "--user", "--scope", "--quiet", "--collect", $"--unit=mumble-neo-update-{Environment.ProcessId}-{DateTime.UtcNow.Ticks}", "--"]);
+        if (setsid is not null) command.Add(setsid);
+        command.Add(Shell);
+        command.Add(script);
+        command.AddRange(args);
+        var psi = new ProcessStartInfo(command[0]) { UseShellExecute = false, WorkingDirectory = work };
+        foreach (var a in command.Skip(1)) psi.ArgumentList.Add(a);
         var env = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (System.Collections.DictionaryEntry e in Environment.GetEnvironmentVariables())
         {

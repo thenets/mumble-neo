@@ -1,8 +1,9 @@
 #!/bin/sh
 # Applies a staged Mumble Neo AppImage update (AppImageUpdateInstaller.cs
 # writes this file to a folder of its own under ~/.cache/mumble-neo/update
-# and starts it with /bin/sh, in a session of its own (setsid), just before
-# the app quits; the windows/ twin is apply-update.ps1). POSIX sh: it runs
+# and starts it with /bin/sh, in a systemd user scope of its own (or a
+# session of its own, setsid), and waits for --started-file before it quits;
+# the windows/ twin is apply-update.ps1). POSIX sh: it runs
 # with the host's shell and tools, never anything from the AppImage's mount,
 # which goes away with the app.
 #
@@ -32,7 +33,7 @@ set -u
 wait_seconds=60
 ready_seconds=90
 app_log=/dev/null
-app_pid='' appimage='' staging='' backup='' version='' build='' result='' log='' ready_file=''
+started_file='' app_pid='' appimage='' staging='' backup='' version='' build='' result='' log='' ready_file=''
 while [ $# -ge 2 ]; do
 	case "$1" in
 	--app-pid) app_pid=$2 ;;
@@ -45,6 +46,7 @@ while [ $# -ge 2 ]; do
 	--log) log=$2 ;;
 	--ready-file) ready_file=$2 ;;
 	--app-log) app_log=$2 ;;
+	--started-file) started_file=$2 ;;
 	--wait-seconds) wait_seconds=$2 ;;
 	--ready-seconds) ready_seconds=$2 ;;
 	*) echo "apply-update.sh: unknown option $1" >&2; exit 2 ;;
@@ -61,6 +63,8 @@ unset NEO_UPDATE_TEST_FAIL NEO_UPDATE_TEST_CRASH NEO_UPDATE_READY_FILE NEO_UPDAT
 # The terminal the app was started from may close meanwhile.
 trap '' HUP
 exec </dev/null >>"$log" 2>&1
+# The app waits for this before it quits.
+[ -z "$started_file" ] || : >"$started_file"
 
 say() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
 
