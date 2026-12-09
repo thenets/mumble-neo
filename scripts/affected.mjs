@@ -267,6 +267,7 @@ const INERT = [
   { re: /^scripts\/dev-restart\.sh$/, why: 'make dev' },
   { re: /^scripts\/(build-[a-z]+-wasm\.sh|deepfilter-wasm\.rs)$/, why: 'WebAssembly rebuild scripts (their output is committed and mapped)' },
   { re: /^scripts\/mumble-client-e2e\//, why: 'make e2e-mumble (outside the gate)' },
+  { re: /^scripts\/shots\//, why: 'product screenshots (scripts/shots/run.sh, outside the gate)' },
   { re: /^web\/integration\/(speaker[^/]*|speaker-audio\.mjs)$/, why: 'make e2e-speaker (outside the gate)' },
   { re: /^web\/(audio|video)-lab\.html$|^web\/src\/(audio|video)\/lab\//, why: 'audio / video lab (outside the gate; web-test typechecks it)', web: true },
   { re: /^Dockerfile$|^\.dockerignore$|^\.forgejo\//, why: 'CI and the image (make image-test, not the local gate)' },
