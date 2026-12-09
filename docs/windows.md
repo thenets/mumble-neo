@@ -15,10 +15,11 @@ protocol through libneo, the server's Go stack built as a C library
 | `Neo.Video` | net9.0 | camera video's media side: the codec seam (libvpx), the camera seam, the send loop, the viewers, `CameraBridge` (below, "Camera video") |
 | `Neo.Live` | net9.0 | `LiveStack`: libneo voice to the audio pipeline (the Mac's NeoLive), and the camera bridge |
 | `Neo.Shell` | net9.0 | the shell's UI-free code: `Logic/` (menus, transcript layout, composer, key router and recorder, tray model, test mode protocol), `LaunchOptions`, `AppServices` and `EngineFactory` (the OS pieces injected through `PlatformServices`), `TestModeIO`, `TestModeCore`, and the `ICuePlayer` and `IBadge` seams |
+| `Neo.Update` | net9.0 | self-update, platform-neutral: the signed dist manifest, the verified download, zip staging, the policy and `Updater` (below, "Updates"); no libneo |
 | `Neo.Platform` | net9.0-windows | WASAPI, the CNG identity key, Credential Manager, WIC, the keyboard hook, the taskbar badge, the cameras (below) |
 | `Neo.App` | net9.0-windows, WinUI 3 | the app (`MumbleNeo.exe`), its test mode's Windows words |
 
-The portable projects (the first seven) live in `dotnet/src`, shared with the
+The portable projects (the first eight) live in `dotnet/src`, shared with the
 Linux client; Neo.Platform and Neo.App in `windows/src`.
 
 The portable projects and their tests build and run on the Mac host
@@ -56,7 +57,8 @@ and following the default device; global keys while another app is in
 front; clicks by hand on toasts, the tray and the file picker; Classic
 warnings with a real Classic client; any x64 build (everything ran on
 win-arm64). There is no code-signing certificate yet: the zips are
-unsigned, so SmartScreen warns.
+unsigned, so SmartScreen warns (updates do not need one: they are checked
+against the site's ed25519 key).
 
 ## Neo.Platform: the Windows services
 
@@ -118,6 +120,128 @@ in neo's own session. Two traps there:
 `windows/tools/Neo.Platform.Spike` (`dotnet run --project ... -- all`) exercises
 each piece and leaves a log, WAV recordings and PNGs in
 `windows/.evidence/spike/` (ignored).
+
+## Updates
+
+The app updates itself from dist.thenets.org ([release.md](release.md)):
+the zip the user unpacked is replaced in place by the newer one. There is no
+installer and no code signing; what makes an update trustworthy is the site's
+ed25519 signature over the manifest and over each file.
+
+**Where the code is.** The platform-neutral part is `dotnet/src/Neo.Update`,
+shared with the Linux client, with no Neo.Core or libneo dependency (so a
+build whose libneo is broken can still update to one that works):
+
+| File | What |
+|---|---|
+| `Signatures.cs` | the site key, ed25519 verification (BouncyCastle's managed RFC 8032; why, in the comment) |
+| `Manifest.cs` | schema 1: verify the `.sig` over the exact bytes first, then parse; app and channel must match; artifact choice (platform, exact arch, then `universal`, then kind) |
+| `UpdateClient.cs` | fetch (a bad signature is retried once, for a publish caught half-way), download to `.part` with a size cap, then size, SHA-256 and the file's own signature, else the file is deleted |
+| `AppDirectory.cs` | the sibling folders and `ZipStaging` (below) |
+| `Policy.cs` | the build stamp, the feed and its overrides, on/off (`UpdaterSwitch`), daily checks, when to show |
+| `UpdatePrefs.cs` | channel, automatic checks, last check (JSON in the app's storage), and the helper's outcome file |
+| `Updater.cs` | the state machine the shells drive; `IUpdateInstaller` and `ZipDirectoryInstaller`; what Linux still needs (comment at the top) |
+
+`Neo.Shell/AppUpdates.cs` wires it to the app model (a session in progress
+holds the restart), `Logic/UpdateWords.cs` holds the words. Windows adds
+`Neo.Platform/Updates` (the installer and its PowerShell helper) and
+`Neo.App/Updates.cs` (the banner, the timer, "Check for Updates…").
+
+**The build number.** Newer means a higher build, the commit count the
+release is cut from (`RELEASE_BUILD`, `git rev-list --count HEAD`), never the
+version string. It is stamped as the `NeoBuild` assembly metadata:
+`dotnet/Directory.Build.props` takes `-p:NeoBuild=` or `NEO_BUILD`,
+`publish.ps1 -Build`, and `make windows-dist` passes `$(RELEASE_BUILD)`. A
+build stamped 0 is a development build.
+
+**In the app.** Settings › Connection › Updates: the installed version and
+build, the channel (Stable by default, or Beta), "Check automatically", the
+last check, the status and Check now / Restart now. "Check for Updates…" is
+also in the tray menu. A check runs 30 seconds after launch and then once a
+day (the timer looks every 30 minutes). A found update is downloaded and
+staged in the background, then the banner above the window offers
+**Restart now** or **Later**. During a session it is held: no banner from a
+scheduled check, and Restart now first says it will disconnect and offers
+**When I disconnect**. The app never restarts by itself during a call.
+A channel with nothing on it yet (Stable answers 404 today) is quiet on a
+scheduled check and says "No releases yet" on a manual one.
+
+**On or off.** Off in debug builds, in test mode and with the fake engine,
+and when the app runs from a folder it cannot replace; `NEO_UPDATER=1` forces
+it on and `NEO_UPDATER=0` off. Settings says why when it is off.
+`NEO_UPDATE_FEED` points it at another site (a base URL, then
+`<base>/<channel>/manifest.json`, or a full `manifest.json` URL) and
+`NEO_UPDATE_PUBKEY` trusts another key instead of the site's (tests only;
+logged).
+
+**Staging and the swap.** Beside the app folder `<dir>\Mumble Neo`:
+
+- `Mumble Neo.update-<build>`: the verified zip, extracted. Entry names are
+  normalized (PowerShell 5's `Compress-Archive` writes backslashes) and a
+  single top-level folder is flattened. Refused: rooted names, `:`, `..`,
+  control characters, a trailing dot or space, symlinks, anything outside
+  the folder, more than 4 GB or 50,000 entries, and a zip without
+  `MumbleNeo.exe`.
+- `Mumble Neo.old-<build>`: the old folder during the swap, kept until the
+  new build says it is up.
+- `Mumble Neo.failed-<build>`: a new folder that did not start.
+
+Each carries a `.mumble-neo-update` marker, and only marked folders are
+ever deleted (a leftover, at the next launch). The app folder holds no user
+data (that is `%LOCALAPPDATA%\Mumble Neo`, the Credential Manager and the
+CNG key), so nothing the user owns is touched. Before downloading, the app
+probes that it can create folders beside itself and inside itself; if not
+(Program Files, a read-only share), Settings says so and offers the
+download page.
+
+Restart now writes `apply-update.ps1` (embedded in Neo.Platform) to
+`%TEMP%\mumble-neo-update\apply-<build>-<time>\`, starts it hidden with
+Windows PowerShell 5.1, and quits. The helper:
+
+1. waits for the app's process to exit (60 s);
+2. renames the app folder to `.old-<build>` (retried for 10 s, for a virus
+   scanner or an Explorer window holding it; if it still fails, nothing has
+   changed);
+3. renames `.update-<build>` to the app folder; on failure renames the old
+   one back;
+4. starts the new `MumbleNeo.exe` and waits up to 90 s for it to write the
+   file named by `NEO_UPDATE_READY_FILE` (the end of `OnLaunched`). If it
+   exits first, the new folder becomes `.failed-<build>`, the old one goes
+   back, and the old app starts;
+5. removes `.old-<build>`.
+
+The outcome (ok, or the step that failed and why) goes to a JSON file named
+by `NEO_UPDATE_RESULT`, which the relaunched app reads once: a banner says
+"Updated" or "Update not installed … still at 0.0.1". The helper's log is
+`apply.log` beside the script; folders older than a day are removed.
+`NEO_UPDATE_TEST_FAIL=backup|swap|launch` makes a step fail on purpose.
+
+**Tests.** On the host, `dotnet test dotnet/tests/Neo.Shell.Tests --filter
+FullyQualifiedName~Updates`: signatures, including a vector made by the real
+`dist` tool on a throwaway key (`Fixtures/vector/`) and the live beta
+manifest (`Fixtures/real-beta/`); artifact choice; downloads (wrong size,
+hash or signature, oversize, a hostile file name); zip staging (traversal,
+rooted, symlink and device-like names); leftovers; the policy and the
+updater's states. In the VM, `UpdateSwapTests` in Neo.Platform.Tests run the
+real helper against a fake app: the swap, a held-open app folder, a
+held-open staging folder, a forced swap failure, and a new build that exits.
+
+**Trying it end to end (VM only).** Never with the real signing key or the
+real remote: make a throwaway key and a local site.
+
+```sh
+dist keygen --key "$tmp/e2e.key"                     # prints the public key
+make windows-dist WINDOWS_LANE=<lane> VERSION=0.0.1 RELEASE_BUILD=1   # and again with 0.0.2 / 2
+dist publish --key "$tmp/e2e.key" --app-config dist.toml --version 0.0.2 --build 2 \
+  --channel beta --remote "$tmp/www" --base-url http://192.168.64.1:8765 MumbleNeo-0.0.2-win-arm64.zip
+python3 -m http.server 8765 --bind 192.168.64.1 --directory "$tmp/www"
+```
+
+Unpack the 0.0.1 zip in the VM and start it from a `.cmd` (through
+`explorer.exe`, see above) with `NEO_UPDATE_FEED=http://192.168.64.1:8765/mumble-neo`,
+`NEO_UPDATE_PUBKEY=<the throwaway key>` and a `NEO_DATA_DIR` whose
+`updates.json` says `"channel":"beta"`. Flip a byte of the published zip to
+see it refused.
 
 ## Voice controls (Neo.App)
 

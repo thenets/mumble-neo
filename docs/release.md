@@ -69,7 +69,10 @@ The manifest format and how a client verifies it are in the dist repo's
   ANDROID_HOME=~/Library/Android/sdk JAVA_HOME="$(/usr/libexec/java_home)" \
     make release-build RELEASE_VERSION=1.2.3 RELEASE_TARGETS=android-apk
   ```
-- **Windows**: not signed; zips, no installer.
+- **Windows**: not signed; zips, no installer. The app's self-update trusts
+  the site's ed25519 signature over the manifest and each zip, not
+  Authenticode, so it works unsigned; SmartScreen still warns on the first
+  launch of a downloaded zip.
 
 ## Not there yet
 
@@ -92,5 +95,16 @@ The manifest format and how a client verifies it are in the dist repo's
   the release keystore. Checked on an emulator with debug builds and a
   throwaway key (0.1.0 → 0.2.0 → 0.3.0); not yet on a device or with the
   release key.
-- **Windows and Linux** do not check the site yet; each platform's updater
-  is its own piece of work.
+- **Windows** checks the site itself ([windows.md](windows.md#updates)):
+  the channel's signed `manifest.json`, daily and from "Check for
+  Updates…", then downloads, verifies and stages the zip beside the app and
+  swaps the folder on restart, with a rollback. Off in debug builds and test
+  mode. Releases must be cut with `RELEASE_BUILD` so the zip is stamped with
+  its build; 0.1.0 (build 848) predates the updater, so its users update
+  once by hand. Checked in the test VM against a local site on a throwaway
+  key: 0.0.1 to a newer build, a tampered zip refused, a failed swap and a
+  new build that does not start both rolled back, and an update held during
+  a call until the user disconnects.
+- **Linux** does not check the site yet. It can reuse
+  `dotnet/src/Neo.Update` (what it still needs is noted at the top of
+  `Updater.cs`); a Flatpak cannot replace itself and is left to Flatpak.

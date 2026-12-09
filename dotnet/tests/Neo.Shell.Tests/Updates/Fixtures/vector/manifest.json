@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "app": "mumble-neo",
+  "name": "Mumble Neo",
+  "channel": "beta",
+  "version": "0.0.2",
+  "build": 900,
+  "published": "2026-12-09T07:54:40Z",
+  "notes": "Test vector.",
+  "artifacts": [
+    {
+      "platform": "windows",
+      "arch": "arm64",
+      "kind": "zip",
+      "name": "MumbleNeo-0.0.2-win-arm64.zip",
+      "url": "http://127.0.0.1:8765/mumble-neo/releases/0.0.2/MumbleNeo-0.0.2-win-arm64.zip",
+      "size": 262,
+      "sha256": "60ad08dc1ecef260f7458c08f3b261a940eda3ab60f21ca22025299c04e91f43",
+      "signature": "kN9tthpiRkZhTEDjIHChAhS39BBx4hrxrERcnwc99BWEAvePgl0UJuI02YIJoW/Rzm1CLXDeisaUM1CqaTvHCQ=="
+    }
+  ]
+}

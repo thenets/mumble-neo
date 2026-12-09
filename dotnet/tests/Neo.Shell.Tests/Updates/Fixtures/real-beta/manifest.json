@@ -1,0 +1,98 @@
+{
+  "schema": 1,
+  "app": "mumble-neo",
+  "name": "Mumble Neo",
+  "channel": "beta",
+  "version": "0.1.0",
+  "build": 848,
+  "published": "2026-12-09T07:13:42Z",
+  "artifacts": [
+    {
+      "platform": "macos",
+      "arch": "universal",
+      "kind": "dmg",
+      "name": "MumbleNeo-0.1.0.dmg",
+      "url": "https://dist.thenets.org/mumble-neo/releases/0.1.0/MumbleNeo-0.1.0.dmg",
+      "size": 24226175,
+      "sha256": "1387459483e5e2cb952665035faa688cb6f59314a8ce866e515381cf24a881ee",
+      "signature": "P3cYt1fBKI9ed9CEQwnbXGxcZQJOOLESu1powmNRy0WNWXoZHeN0GahzVSHAK8f6q0/OqY+xlPIplFZ1boZ+DA==",
+      "macos": {
+        "minimum_system_version": "15.0"
+      }
+    },
+    {
+      "platform": "windows",
+      "arch": "arm64",
+      "kind": "zip",
+      "name": "MumbleNeo-0.1.0-win-arm64.zip",
+      "url": "https://dist.thenets.org/mumble-neo/releases/0.1.0/MumbleNeo-0.1.0-win-arm64.zip",
+      "size": 91716100,
+      "sha256": "7357f6bde6e020b54ae3a20b266dc68eaf6c1d9fddd1482116bae5f179596e38",
+      "signature": "isD6fIOah6QWnLB2qkGSFHMejwcb2dTcUI+N1dJDl6zd5pwDAWo72ueYGsvyENOHwCq4rivwraGd6M+kyt/gDQ=="
+    },
+    {
+      "platform": "windows",
+      "arch": "x86_64",
+      "kind": "zip",
+      "name": "MumbleNeo-0.1.0-win-x64.zip",
+      "url": "https://dist.thenets.org/mumble-neo/releases/0.1.0/MumbleNeo-0.1.0-win-x64.zip",
+      "size": 95589477,
+      "sha256": "37f4bd89c20429c7005b1b613c609ea9c273c22a33abf149ea14b41fc9767abf",
+      "signature": "VK+bTGLvz5IqPJpy8aNmpObh3ksUlwrIaJXJ+8RDAAtPXz1Y8EqYRrpWzVqpLRuxSJcSiGQkoC64I+PLuzv7Bw=="
+    },
+    {
+      "platform": "linux",
+      "arch": "arm64",
+      "kind": "appimage",
+      "name": "MumbleNeo-0.1.0-aarch64.AppImage",
+      "url": "https://dist.thenets.org/mumble-neo/releases/0.1.0/MumbleNeo-0.1.0-aarch64.AppImage",
+      "size": 69978632,
+      "sha256": "a8966459c428a4f90c2b740f415da5fa938fcf32ebcee4d13fe6e85bab4e3385",
+      "signature": "zM4bPn+mBtvQ4Z5Qdc0NsUbj48QTnDyOH8AJzCWsgUNyIyBJQlZBhYBiKbiC2ZoWlhz59M8DWZ+gG2xLv5S/Dg=="
+    },
+    {
+      "platform": "linux",
+      "arch": "arm64",
+      "kind": "flatpak",
+      "name": "MumbleNeo-0.1.0-aarch64.flatpak",
+      "url": "https://dist.thenets.org/mumble-neo/releases/0.1.0/MumbleNeo-0.1.0-aarch64.flatpak",
+      "size": 29480112,
+      "sha256": "e752108ee110a74b65a07b2146e2835b9f919b5299c30c25d855d1acc5e04deb",
+      "signature": "SA2iYnp7Hm/mljxFuXWDoF/SoCsaAKZswqzV7lFJTzLCGKQYQaQ97olRYxW1125RVkwwf5yzW5aZSufAGat0Dg=="
+    },
+    {
+      "platform": "linux",
+      "arch": "x86_64",
+      "kind": "appimage",
+      "name": "MumbleNeo-0.1.0-x86_64.AppImage",
+      "url": "https://dist.thenets.org/mumble-neo/releases/0.1.0/MumbleNeo-0.1.0-x86_64.AppImage",
+      "size": 72337912,
+      "sha256": "c64756f312c65de04e9291d9a3b83730d0631e64720f74c3a403f4c38f235035",
+      "signature": "ysrEIycQgCM0nsKu97l+d5aM31tHjk8pq85+3Nhyv6ih/Z6/JnJ7EVu4afgSr8vLtYihh+Qd625NOB6s7hMnCA=="
+    },
+    {
+      "platform": "linux",
+      "arch": "x86_64",
+      "kind": "flatpak",
+      "name": "MumbleNeo-0.1.0-x86_64.flatpak",
+      "url": "https://dist.thenets.org/mumble-neo/releases/0.1.0/MumbleNeo-0.1.0-x86_64.flatpak",
+      "size": 32808168,
+      "sha256": "822fc5ba8b816f5a65e21c0f749869923eb510c4e045d2d74cafa92e796fb9ed",
+      "signature": "zF5s0OdsL0mziwjegXdiKGZimPZThkkPmhz3KTPQCCZEXz2vXRf/IKDDhCyS0VSoixkc0Boh3U5tyxln2pWPAA=="
+    },
+    {
+      "platform": "android",
+      "arch": "universal",
+      "kind": "apk",
+      "name": "mumble-neo-0.1.0.apk",
+      "url": "https://dist.thenets.org/mumble-neo/releases/0.1.0/mumble-neo-0.1.0.apk",
+      "size": 444100,
+      "sha256": "6488beccc6e3f6098381e9671dcec772be8feab715c4884546a139b48b1f85f3",
+      "signature": "V24qaVraC1qtPHs+1tf/nsGH9DutRq7Zvagnp7Sd641ITl2ELcckqk5HnGgKJA+jCuyIcoSVrfQLTD3OLD/MCg==",
+      "android": {
+        "package": "org.thenets.mumbleneo",
+        "version_code": 1000
+      }
+    }
+  ]
+}

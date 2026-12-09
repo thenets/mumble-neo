@@ -21,5 +21,18 @@
 
     <Company>mumble-neo</Company>
     <Product>Mumble Neo</Product>
+
+    <!-- The build number the updater compares with the release manifest's
+         `build` (Neo.Update's AppBuild): the commit count of HEAD (git rev-list, count), the
+         number `make release-publish` gives dist and the macOS app's
+         CFBundleVersion. Passed in, never computed here (the VM builds from a
+         git archive with no history): -p:NeoBuild=848, or NEO_BUILD in the
+         environment as macos/scripts/bundle.sh takes it. 0 = a development
+         build, which every release is newer than. -->
+    <NeoBuild Condition="'$(NeoBuild)' == '' and '$(NEO_BUILD)' != ''">$(NEO_BUILD)</NeoBuild>
+    <NeoBuild Condition="'$(NeoBuild)' == ''">0</NeoBuild>
   </PropertyGroup>
+  <ItemGroup>
+    <AssemblyMetadata Include="NeoBuild" Value="$(NeoBuild)" />
+  </ItemGroup>
 </Project>

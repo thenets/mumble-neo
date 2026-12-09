@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Self-update against dist.thenets.org, with no UI and no OS code: the
+       signed channel manifest (fetch, ed25519 check, artifact choice, build
+       comparison), the verified download, the policy (channel, daily checks,
+       off switches, holding while a session is live), the zip staging for an
+       app that is an unpacked directory, and the Updater that runs it all
+       behind an IUpdateInstaller seam each platform implements (Windows:
+       windows/src/Neo.Platform/Updates; Linux: see Updater.cs).
+
+       A project of its own, depending on nothing else here: an update is how
+       a broken install gets fixed, so it must not need libneo (Neo.Native,
+       which Neo.Core pulls in) to load, and its one third-party dependency
+       (BouncyCastle, for ed25519) stays out of the rest. Portable: builds and
+       tests on any host. -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <RootNamespace>Neo.Update</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Neo.Shell.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="BouncyCastle.Cryptography" />
+  </ItemGroup>
+</Project>

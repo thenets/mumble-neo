@@ -229,6 +229,13 @@ public class VoiceControlsTests
         var menuOff = TrayModel.Menu(off.Model, true);
         Assert.False(menuOff.First(i => i.Action == TrayAction.ToggleMute).Enabled);
         Assert.True(menuOff.First(i => i.Action == TrayAction.Quit).Enabled);
+        // "Check for Updates…" only when the launch runs the updater, before the close-to-tray choice.
+        Assert.DoesNotContain(menuOff, i => i.Action == TrayAction.CheckForUpdates);
+        var withUpdates = TrayModel.Menu(off.Model, true, updates: true);
+        var u = withUpdates.FindIndex(i => i.Action == TrayAction.CheckForUpdates);
+        Assert.Equal("Check for Updates…", withUpdates[u].Label);
+        Assert.Equal(TrayAction.ToggleCloseToTray, withUpdates[u + 1].Action);
+        Assert.Equal(TrayAction.Quit, withUpdates[^1].Action);
 
         var r = new Rig();
         Assert.Equal(TrayState.Idle, TrayModel.Of(r.Model));

@@ -7,9 +7,15 @@
 # neovpx.dll would have cameras off, so it is required here (a dev build only
 # copies it when present).
 #
-#   powershell -File scripts\publish.ps1 [-Version 1.2.3] [-Rids win-arm64,win-x64]
+# -Build is the release's build number (`git rev-list --count HEAD` on the
+# host: the VM's tree is a git archive with no history), stamped into the app
+# as NeoBuild: the updater compares it with the manifest's `build`
+# (docs/windows.md "Updates"). 0 = a development build.
+#
+#   powershell -File scripts\publish.ps1 [-Version 1.2.3] [-Build 848] [-Rids win-arm64,win-x64]
 param(
     [string]$Version = "dev",
+    [long]$Build = 0,
     [string[]]$Rids = @("win-arm64", "win-x64")
 )
 $ErrorActionPreference = "Stop"
@@ -33,9 +39,9 @@ foreach ($rid in $Rids) {
     if ((Test-Path $out) -and ((Resolve-Path $out).Path.StartsWith((Join-Path $windows "publish\Release\")))) {
         Remove-Item -LiteralPath $out -Recurse -Force
     }
-    Write-Host "==> dotnet publish $rid ($Version)"
+    Write-Host "==> dotnet publish $rid ($Version, build $Build)"
     dotnet publish $project -c Release -r $rid --self-contained true `
-        -p:WindowsAppSDKSelfContained=true -p:Version=$numeric -p:InformationalVersion=$Version -o $out
+        -p:WindowsAppSDKSelfContained=true -p:Version=$numeric -p:InformationalVersion=$Version -p:NeoBuild=$Build -o $out
     if ($LASTEXITCODE -ne 0) { throw "publish.ps1: dotnet publish $rid failed ($LASTEXITCODE)" }
     foreach ($lib in "libneo.dll", "opus.dll", "neovpx.dll") {
         if (-not (Test-Path (Join-Path $out $lib))) { throw "publish.ps1: $lib is not in the $rid publish folder" }
