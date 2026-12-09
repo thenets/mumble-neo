@@ -1,11 +1,18 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!-- Neo.Shell: the shells' pure logic (menus, transcript layout, composer,
-       key recorder and router, join code, chat desktop, test mode protocol). -->
+       key recorder and router, join code, chat desktop, test mode protocol),
+       and Neo.Update (Updates/: the manifest, the download, the staging, the updater). -->
   <PropertyGroup>
     <TargetFramework>net9.0</TargetFramework>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="../../src/Neo.Shell/Neo.Shell.csproj" />
+    <ProjectReference Include="../../src/Neo.Update/Neo.Update.csproj" />
+  </ItemGroup>
+
+  <!-- Neo.Update's test vectors (Updates/UpdateTestKit.cs says where they come from). -->
+  <ItemGroup>
+    <None Include="Updates/Fixtures/**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

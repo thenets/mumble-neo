@@ -59,6 +59,8 @@ public sealed class AppServices : IDisposable
     public Neo.Live.LiveStack? Live { get; }
     /// <summary>The engine's camera pictures: the newest per camera, for the camera grid to draw.</summary>
     public CameraFrameStore CameraFrames { get; } = new();
+    /// <summary>Where settings and the other small documents live (the data directory, or memory when ephemeral).</summary>
+    public IBlobStorage Storage { get; }
     private readonly IdentityKey? _identity;
     private readonly EngineSubscription? _blobsWatch;
     private readonly EngineSubscription? _fakeBlobs;
@@ -88,6 +90,7 @@ public sealed class AppServices : IDisposable
     {
         Launch = launch;
         IBlobStorage storage = launch.Ephemeral ? new MemoryBlobStorage() : new FileBlobStorage(launch.DataDirectory);
+        Storage = storage;
         var made = EngineFactory.Make(launch, platform);
         Scenario = made.Scenario;
         Live = made.Stack;
