@@ -82,7 +82,7 @@ object UpdateVerify {
         return hex(md.digest())
     }
 
-    private fun hex(b: ByteArray): String {
+    fun hex(b: ByteArray): String {
         val out = StringBuilder(b.size * 2)
         for (x in b) {
             val v = x.toInt() and 0xff

@@ -27,7 +27,11 @@ enum class UpdateChannel(val id: String, val label: String) {
         /** A new install follows stable, as on macOS. */
         val DEFAULT = STABLE
 
-        fun of(id: String?): UpdateChannel = entries.firstOrNull { it.id == id } ?: DEFAULT
+        fun of(id: String?): UpdateChannel = when (id) {
+            BETA.id -> BETA
+            STABLE.id -> STABLE
+            else -> DEFAULT
+        }
     }
 }
 
@@ -97,7 +101,7 @@ data class UpdateFeed(val base: String, val key: ByteArray, val overridden: Bool
     fun signatureUrl(channel: UpdateChannel): String = manifestUrl(channel) + ".sig"
 
     /** A plain-http APK URL is acceptable only from a debug override that is itself http. */
-    val allowHttp: Boolean get() = overridden && base.startsWith("http://")
+    val allowHttp: Boolean get() = overridden && base.startsWith("http://", ignoreCase = true)
 
     override fun equals(other: Any?): Boolean =
         other is UpdateFeed && base == other.base && key.contentEquals(other.key) && overridden == other.overridden
@@ -124,8 +128,13 @@ data class UpdateFeed(val base: String, val key: ByteArray, val overridden: Bool
         }
 
         private fun validBase(s: String): Boolean {
-            val m = Regex("^(https?)://([^/?#@\\s]+)(/[^?#\\s]*)?$", RegexOption.IGNORE_CASE).matchEntire(s) ?: return false
-            return m.groupValues[2].isNotEmpty()
+            val rest = when {
+                s.startsWith("https://", ignoreCase = true) -> s.substring(8)
+                s.startsWith("http://", ignoreCase = true) -> s.substring(7)
+                else -> return false
+            }
+            val host = rest.substringBefore('/')
+            return host.isNotEmpty() && rest.none { it.isWhitespace() || it == '?' || it == '#' } && '@' !in host
         }
 
         /** A channel nothing was published on answers 404 (or 410): "no releases yet", quietly. */

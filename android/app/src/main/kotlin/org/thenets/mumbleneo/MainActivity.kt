@@ -70,7 +70,8 @@ import java.util.concurrent.Executors
  *   - window.neoDesktop on the chosen origin only (core/BridgeScript.kt, core/Bridge.kt);
  *   - the foreground service that keeps a call alive in the background (VoiceService, core/VoiceSession.kt);
  *   - the microphone, file picking and saving files, for the chosen origin only;
- *   - top-level navigation only within the chosen origin; other links go to the system browser; no popups.
+ *   - top-level navigation only within the chosen origin; other links go to the system browser; no popups;
+ *   - self-update from dist.thenets.org (Updater, core/Update*.kt), never cutting a call.
  */
 class MainActivity : Activity() {
     private data class Notice(val error: Boolean, val text: String)
@@ -79,6 +80,7 @@ class MainActivity : Activity() {
     private lateinit var root: FrameLayout
     private lateinit var picker: View
     private lateinit var web: WebView
+    private lateinit var updater: Updater
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
 
@@ -131,7 +133,11 @@ class MainActivity : Activity() {
             }
 
             override fun update(notice: VoiceNotice) = VoiceService.update(this@MainActivity, notice)
-            override fun stop() = VoiceService.stop(this@MainActivity)
+            override fun stop() {
+                VoiceService.stop(this@MainActivity)
+                // A held update waits for the call to end; not from inside VoiceSession.
+                main.post { if (!isDestroyed) updater.sessionEnded() }
+            }
         },
     )
 
@@ -141,6 +147,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         store = ConfigStore(this)
         VoiceService.ensureChannel(this)
+        updater = Updater(this, busy = { voice.isRunning }, server = { chosen }, changed = { renderUpdates() }, launch = intent)
         root = FrameLayout(this)
         setContentView(root)
         edgeToEdge()
@@ -154,12 +161,14 @@ class MainActivity : Activity() {
 
         val first = deepLink(intent) ?: store.config.last
         if (first != null) openServer(first) else showPicker(null)
+        if (intent?.action == Intent.ACTION_APPLICATION_PREFERENCES) updater.showSettings()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         deepLink(intent)?.let { openServer(it) }
+        if (intent.action == Intent.ACTION_APPLICATION_PREFERENCES) updater.showSettings()
     }
 
     override fun onPause() {
@@ -168,11 +177,13 @@ class MainActivity : Activity() {
         // page is paused (WebView.onPause never pauses JavaScript, and
         // pauseTimers, which would, is never called).
         if (!voice.isRunning) web.onPause()
+        updater.paused()
     }
 
     override fun onResume() {
         super.onResume()
         web.onResume()
+        updater.resumed()
     }
 
     // The camera is foreground-only: once the app is no longer visible (not on
@@ -186,6 +197,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        updater.destroy()
         voice.end()
         removeBridge()
         askDialog?.dismiss()
@@ -258,6 +270,13 @@ class MainActivity : Activity() {
             }
         }
         picker.findViewById<TextView>(R.id.version).text = getString(R.string.picker_version, BuildConfig.VERSION_NAME)
+        picker.findViewById<Button>(R.id.updates).setOnClickListener { updater.offerAvailable() }
+    }
+
+    private fun renderUpdates() {
+        picker.findViewById<Button>(R.id.updates).setText(
+            if (updater.available != null) R.string.picker_update_available else R.string.picker_updates,
+        )
     }
 
     private fun openTyped() {
@@ -312,6 +331,7 @@ class MainActivity : Activity() {
             list.addView(row)
         }
         picker.findViewById<View>(R.id.recent).visibility = if (c.servers.isEmpty()) View.GONE else View.VISIBLE
+        renderUpdates()
     }
 
     private fun showPicker(n: Notice?) {
