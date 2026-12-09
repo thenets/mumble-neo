@@ -18,8 +18,10 @@
 # and build dirs per arch, and the local OSTree repo the bundle comes from.
 #
 # Environment: VERSION (default: git describe, else build/meta/version as the
-# caller wrote it, else "dev"), FLATPAK_INSTALL=1 also installs the result
-# for the user (flatpak install --user --reinstall the bundle).
+# caller wrote it, else "dev"), NEO_BUILD (the release build the app compares
+# with the manifest's, written to build/meta/build for the manifest; 0 = a
+# development build), FLATPAK_INSTALL=1 also installs the result for the user
+# (flatpak install --user --reinstall the bundle).
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -44,6 +46,10 @@ version="${VERSION:-}"
 [ -n "$version" ] || version=dev
 version="${version#v}"
 printf '%s\n' "$version" >"$build/meta/version"
+neo_build="${NEO_BUILD:-0}"
+case "$neo_build" in '' | *[!0-9]*) echo "flatpak.sh: NEO_BUILD must be a number (got '$neo_build')" >&2; exit 2 ;; esac
+printf '%s\n' "$neo_build" >"$build/meta/build"
+echo "flatpak.sh: $version, build $neo_build"
 
 # The x86_64 runtime, SDK and extension, for a cross build.
 if [ "$arch" != "$(uname -m)" ]; then
@@ -62,7 +68,7 @@ if [ "$arch" != "$(uname -m)" ]; then
 	DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 MSBUILDDISABLENODEREUSE=1 DOTNET_CLI_USE_MSBUILD_SERVER=0 \
 		dotnet publish "$root/linux/src/Neo.Linux.App/Neo.Linux.App.csproj" -c Release -r "$rid" --self-contained \
 		-p:DebugType=None -p:Version="$(printf '%s' "$version" | sed 's/[^0-9.].*//; s/^$/0.0.0/')" \
-		-nodeReuse:false -clp:ErrorsOnly -v:q -o "$prebuilt"
+		-p:InformationalVersion="$version" -p:NeoBuild="$neo_build" -nodeReuse:false -clp:ErrorsOnly -v:q -o "$prebuilt"
 	rm -f "$prebuilt/libneo_apm.so" # the manifest's own is in /app/lib
 fi
 

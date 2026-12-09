@@ -9,23 +9,13 @@
 // waits for the app to quit, swaps the directories with a rollback, and
 // relaunches.
 //
-// What the Linux app (linux/) will need to add to reuse this, nothing of
-// which exists yet:
-//   - AppImage: an IUpdateInstaller with Target ("linux", arm64|x86_64,
-//     ["appimage"]), whose StageAsync copies the verified file next to
-//     $APPIMAGE (same directory, so the rename is atomic), chmod +x, and whose
-//     Apply renames it over $APPIMAGE (allowed while it runs: the running
-//     image keeps its inode) and execs the new one. CannotInstallReason: no
-//     $APPIMAGE (not run as an AppImage) or its directory is not writable.
-//     AppImageUpdate and the site's .zsync are an alternative for the bytes,
-//     but the manifest check here is what proves them.
-//   - Flatpak: cannot replace itself from inside the sandbox. Either
-//     CannotInstallReason says "update with your software centre / flatpak
-//     update" and the UI shows the download page, or a host-side
-//     `flatpak-spawn --host flatpak install --bundle` (needs
-//     --talk-name=org.freedesktop.Flatpak, which defeats the sandbox).
-//   - The GTK UI: the same pieces as Windows' (Settings > Connection >
-//     Updates, the ready banner, the tray item), over this class.
+// Linux (linux/src/Neo.Platform.Linux/Updates): AppImageFile (AppImage.cs)
+// copies the verified AppImage beside the running one; the apply step is a
+// POSIX sh helper that waits for the app to quit, renames the new file over
+// $APPIMAGE (keeping a hard-linked backup until the new build is up, and
+// renaming it back if it does not start), and relaunches. A Flatpak cannot
+// replace itself: its installer only reports a newer bundle (CannotInstall),
+// and the UI points at the download page.
 
 namespace Neo.Update;
 

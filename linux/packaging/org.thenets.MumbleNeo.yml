@@ -1,7 +1,8 @@
 # The Flatpak of the native Linux client (docs/linux.md, "Packaging").
 #
 # Built by linux/packaging/flatpak.sh (make linux-flatpak), which writes
-# build/meta/version first and turns the repo into a .flatpak bundle:
+# build/meta/version and build/meta/build (the release build, NeoBuild)
+# first and turns the repo into a .flatpak bundle:
 #
 #   linux/packaging/flatpak.sh [aarch64|x86_64]   -> linux/dist/MumbleNeo-<ver>-<arch>.flatpak
 #
@@ -126,6 +127,8 @@ modules:
         path: ../../desktop/build/icon.png
       - type: file
         path: build/meta/version
+      - type: file
+        path: build/meta/build
       # A cross build's publish, made outside by flatpak.sh with the host's
       # dotnet (the emulated x86_64 one fails under qemu-user); empty otherwise.
       - type: dir
@@ -152,6 +155,7 @@ modules:
         else
           dotnet publish linux/src/Neo.Linux.App/Neo.Linux.App.csproj -c Release -r "$rid" --self-contained \
             -p:DebugType=None -p:Version="$(sed 's/^v//; s/[^0-9.].*//; s/^$/0.0.0/' version)" \
+            -p:InformationalVersion="$(sed 's/^v//' version)" -p:NeoBuild="$(cat build)" \
             -nodeReuse:false -o /app/lib/mumble-neo
         fi
         install -m 0755 dotnet/native/$rid/libneo.so dotnet/native/$rid/libopus.so dotnet/native/$rid/libneovpx.so /app/lib/mumble-neo/

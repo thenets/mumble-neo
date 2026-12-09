@@ -7,7 +7,7 @@
 //
 // Controls follow the settings in place (Sync). A pane is built again when
 // what it lists changes: the live panes (Identity, Tokens, Connection,
-// Diagnostics) on model changes, the device pickers when devices come or go,
+// Diagnostics) on model changes, Connection also on the updater's, the device pickers when devices come or go,
 // Shortcuts when the voice targets change, Tokens when the tokens or the
 // server do. Only the page on screen is rebuilt at once (coalesced, keeping
 // its scroll); another is marked and rebuilt when it is shown.
@@ -29,6 +29,7 @@ public sealed class SettingsDialog
     private SettingsPane _visible;
     private bool _queued;
     private bool _closed;
+    private UpdateUi? _updates;
 
     /// <summary>The dialog closed.</summary>
     public event Action? Closed;
@@ -61,6 +62,8 @@ public sealed class SettingsDialog
         _app.Devices.Changed += OnDevices;
         _app.Keys.PlanChanged += OnPlan;
         _app.Keys.Keys.PropertyChanged += OnKeys;
+        _updates = NeoApp.Current?.Updates;
+        if (_updates is not null) _updates.Changed += OnUpdates;
         _dialog.OnClosed += (_, _) => OnClosed();
     }
 
@@ -96,6 +99,7 @@ public sealed class SettingsDialog
         _app.Devices.Changed -= OnDevices;
         _app.Keys.PlanChanged -= OnPlan;
         _app.Keys.Keys.PropertyChanged -= OnKeys;
+        if (_updates is not null) _updates.Changed -= OnUpdates;
         foreach (var v in _views.Values) v.Dispose();
         _views.Clear();
         Closed?.Invoke();
@@ -174,6 +178,9 @@ public sealed class SettingsDialog
         if (pane is SettingsPane.Voice or SettingsPane.Playback) _app.Devices.Refresh();
         if (_dirty.Contains(pane)) Build(pane);
     }
+
+    /// <summary>The updater's status or preferences changed: the Connection pane's Updates section follows.</summary>
+    private void OnUpdates() => Invalidate(SettingsPane.Connection);
 
     /// <summary>Devices came or went: the panes with device pickers or the engine report are built again.</summary>
     private void OnDevices() => Invalidate(SettingsPane.Voice, SettingsPane.Playback, SettingsPane.Diagnostics);

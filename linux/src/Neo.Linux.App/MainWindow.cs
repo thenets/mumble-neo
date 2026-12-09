@@ -3,7 +3,8 @@
 // menus, Members and Settings (TitleBar.cs), then the join view until a sync
 // and the workspace after it: channel tree | chat | member panel (two
 // AdwOverlaySplitViews), the voice dock under the chat, the connection banner
-// and toasts on top, and the dialogs (DialogPresenter).
+// and toasts on top, the update bar (Updates.cs) under the header bar, and
+// the dialogs (DialogPresenter).
 
 using Neo.Core;
 
@@ -48,7 +49,8 @@ public sealed class MainWindow : IDisposable
         }
     }
 
-    public MainWindow(Adw.Application application, AppServices app, Action openSettings)
+    /// <param name="banner">The update bar (UpdateUi), under the header bar.</param>
+    public MainWindow(Adw.Application application, AppServices app, Action openSettings, Gtk.Widget? banner = null)
     {
         _app = app;
         _model = app.Model;
@@ -62,6 +64,7 @@ public sealed class MainWindow : IDisposable
         _titleBar = new TitleBar(_model, openSettings);
         var toolbar = Adw.ToolbarView.New();
         toolbar.AddTopBar(_titleBar.Root);
+        if (banner is not null) toolbar.AddTopBar(banner);
         _body.Vexpand = true;
         _body.Hexpand = true;
         var overlay = Gtk.Overlay.New();

@@ -106,7 +106,7 @@ public sealed class LinuxTray : IDisposable
             _tray.SetIcon(IconFor(st), "audio-headphones-symbolic");
             StateChanged?.Invoke(st);
         }
-        var menu = TrayModel.Menu(_model, _app.Prefs.CloseToTray);
+        var menu = TrayModel.Menu(_model, _app.Prefs.CloseToTray, updates: NeoApp.Current?.Updates?.Updater is not null);
         if (_menu is null || !_menu.SequenceEqual(menu))
         {
             _menu = menu;
@@ -126,6 +126,10 @@ public sealed class LinuxTray : IDisposable
                 Refresh();
                 break;
             case TrayAction.Quit: _quit(); break;
+            case TrayAction.CheckForUpdates:
+                _showWindow();
+                NeoApp.Current?.Updates?.CheckNow();
+                break;
         }
     }
 
