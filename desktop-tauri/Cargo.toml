@@ -2,6 +2,7 @@
 name = "mumble-neo-desktop"
 description = "Mumble Neo desktop app (Tauri): a thin shell around the web client a mumble-neo server serves."
 version = "0.1.0"
+license = "BSD-3-Clause"
 edition = "2024"
 publish = false
 
