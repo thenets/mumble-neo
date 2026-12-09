@@ -60,7 +60,13 @@ public sealed record AppDirectory(string Path, string Parent, string Name)
     /// Remove what an earlier update left beside the app (a staging, backup
     /// or failed directory with the marker). Best effort; returns what it removed.
     /// </summary>
-    public IReadOnlyList<string> CleanLeftovers(long? keepStagingBuild = null)
+    /// <param name="keepStagingBuild">A staging directory still wanted (an update ready to apply).</param>
+    /// <param name="keepBackupBuild">
+    /// The running build: "&lt;name&gt;.old-&lt;it&gt;" is the backup of the update that
+    /// started this launch, which its helper still needs until this launch
+    /// says it is up (it removes it itself then).
+    /// </param>
+    public IReadOnlyList<string> CleanLeftovers(long? keepStagingBuild = null, long? keepBackupBuild = null)
     {
         var removed = new List<string>();
         IEnumerable<string> dirs;
@@ -80,6 +86,7 @@ public sealed record AppDirectory(string Path, string Parent, string Name)
             var kind = new[] { "update-", "old-", "failed-" }.FirstOrDefault(k => rest.StartsWith(k, StringComparison.Ordinal));
             if (kind is null || !long.TryParse(rest[kind.Length..], out var build)) continue;
             if (kind == "update-" && build == keepStagingBuild) continue;
+            if (kind == "old-" && build == keepBackupBuild) continue;
             if (DeleteMarked(d)) removed.Add(d);
         }
         return removed;

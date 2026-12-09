@@ -184,4 +184,20 @@ public class StagingTests
         Assert.True(Directory.Exists(other));
         Assert.True(Directory.Exists(app.Path));
     }
+
+    [Fact]
+    public void TheBackupOfTheUpdateThatStartedThisLaunchIsKept()
+    {
+        // The helper waits for the new build to say it is up before it removes "<app>.old-<build>" itself.
+        using var s = new Scratch();
+        var app = AppDirectory.Of(s.Sub("MumbleNeo"));
+        Directory.CreateDirectory(app.Path);
+        foreach (var d in new[] { app.Backup(2), app.Backup(1) })
+        {
+            Directory.CreateDirectory(d);
+            File.WriteAllText(Path.Combine(d, AppDirectory.Marker), "");
+        }
+        Assert.Equal([app.Backup(1)], app.CleanLeftovers(keepBackupBuild: 2));
+        Assert.True(Directory.Exists(app.Backup(2)));
+    }
 }

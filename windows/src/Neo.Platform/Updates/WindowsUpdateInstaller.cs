@@ -117,7 +117,9 @@ public sealed class WindowsUpdateInstaller : ZipDirectoryInstaller
     /// </summary>
     public void CleanUp(Action<string>? log = null)
     {
-        foreach (var d in App.CleanLeftovers()) log?.Invoke($"removed {d}");
+        // Started by the helper: it still holds the backup for a rollback until this launch says it is up.
+        if (Environment.GetEnvironmentVariable(ReadyVariable) is { Length: > 0 }) return;
+        foreach (var d in App.CleanLeftovers(keepBackupBuild: AppBuild.Current.Build)) log?.Invoke($"removed {d}");
         try
         {
             if (!Directory.Exists(WorkRoot)) return;
