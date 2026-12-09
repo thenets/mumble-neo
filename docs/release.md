@@ -81,5 +81,16 @@ The manifest format and how a client verifies it are in the dist repo's
   the framework, the real beta feed offers 0.1.0 to an older build, and an
   ad hoc 0.0.1 updates itself to 0.0.2 from a local appcast
   ([macos.md](macos.md#testing-an-update-in-the-vm-only)).
-- **Windows, Linux and Android** do not check the site yet; each platform's
-  updater is its own piece of work.
+- **Android** checks the channel's signed `manifest.json` itself
+  ([android.md](android.md#updates)): Stable by default or Beta, daily
+  while the app is open and from "Check now" (the picker's Updates button,
+  or the gear in Android's App info), and installs through PackageInstaller
+  after checking the signature, size and SHA-256; Android asks the user to
+  confirm. It is off in debug builds. Version 0.1.0 was published before
+  the updater existed, so its users update once by hand. An update installs
+  only over an APK signed with the same key, so releases must keep using
+  the release keystore. Checked on an emulator with debug builds and a
+  throwaway key (0.1.0 → 0.2.0 → 0.3.0); not yet on a device or with the
+  release key.
+- **Windows and Linux** do not check the site yet; each platform's updater
+  is its own piece of work.

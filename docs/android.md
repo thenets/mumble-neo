@@ -23,10 +23,14 @@ What it adds to the web page:
 - **Switch server** (the page's own button) back to the server picker.
 - **Saving files**: the photo viewer's Save, a local recording and chat
   attachments go to **Downloads/mumble-neo/**.
+- **Self-update** from [dist.thenets.org](release.md), never cutting a
+  call ([below](#updates)).
 
 ## Installing
 
-The APK is attached to each release on
+The APK is published on [dist.thenets.org/mumble-neo/](https://dist.thenets.org/mumble-neo/)
+([release.md](release.md)); from then on the app updates itself
+([Updates](#updates)). It is also attached to each release on
 [GitHub](https://github.com/thenets/mumble-neo/releases) as
 `mumble-neo-<version>.apk`, with a `.sha256` beside it. It is not in an app
 store, so Android installs it as a sideloaded app:
@@ -216,6 +220,145 @@ Chromium's); the permission prompts, front/back switching, rotation, the
 background behaviour and VP9 encoding have not yet been checked on a
 device.
 
+## Updates
+
+The app updates itself from the manifests dist.thenets.org publishes per
+channel ([release.md](release.md); the format and how a client checks it
+are the dist repo's `docs/manifest.md`). It is distributed outside any
+store, so the updater is the app's own, in the standard way for a
+sideloaded app: it downloads the APK and hands it to Android's
+`PackageInstaller`, and Android asks the user to confirm.
+
+| Channel | Manifest |
+|---|---|
+| Stable (the default) | `https://dist.thenets.org/mumble-neo/stable/manifest.json` (+ `.sig`) |
+| Beta | `https://dist.thenets.org/mumble-neo/beta/manifest.json` (beta also offers newer stable releases) |
+
+- **Where:** the app has no settings screen of its own (the web page has
+  its settings), so the **Updates** dialog opens from two native places:
+  the **Updates** button under the version on the server picker (it reads
+  **Update available** when one was found), and the gear in Android's
+  **Settings → Apps → mumble-neo** (the app answers
+  `APPLICATION_PREFERENCES`), which works during a call too. The dialog has
+  the channel (Stable / Beta), **Check for updates automatically (daily)**,
+  the last check and its result, and **Check now**.
+- **When:** while the app is in the foreground, at most once a day (on
+  resume, and re-evaluated hourly while it stays open), and on **Check
+  now**. There is no background job: an app nobody opens has nothing to
+  update for, and Android's background limits make a periodic job costly
+  for no gain here.
+- **What is checked**, in this order, before anything is installed:
+  1. the manifest's ed25519 signature over its exact bytes, with the site's
+     public key compiled into the app (`core/UpdateVerify.kt`); a mismatch
+     is retried once after 3 s (a publish caught half-way), then refused;
+  2. `schema` 1, `app` `mumble-neo`, the channel asked for;
+  3. the APK: platform `android`, kind `apk`, the device's arch first,
+     else `universal`; an https URL; its `android.package` must be this
+     app's (`org.thenets.mumbleneo`), else the whole manifest is refused;
+  4. newer when its `android.version_code` is greater than the installed
+     versionCode (the manifest's `build` is not what Android compares);
+  5. after the download: the byte count, the SHA-256 and the file's own
+     ed25519 signature. Any mismatch deletes the file and installs nothing.
+     The bytes are hashed once more as they are streamed into the install
+     session.
+
+  Android then checks the APK's signing certificate itself: an update
+  installs only over an app signed with the same key ([signing](#signing)).
+- **A channel with nothing on it** answers 404 (Stable, until something is
+  promoted to it): the automatic check stays quiet (a log line), and the
+  dialog says "No releases on the Stable channel yet."
+- **A call is never cut.** An update found by the automatic check while
+  you are connected (or within the 30 s reconnect grace) is held, and
+  offered when the call ends. **Check now** offers it at once, and the
+  offer then says that installing disconnects you from the server: Android
+  replaces the running app, which cannot resume the session (the same rule
+  as the macOS app and, in spirit, the web client's
+  `web/src/update/decide.ts`). **Skip this version** stops the automatic
+  check offering that versionCode; **Check now** still shows it.
+- **Installing:** the first time, Android's per-app **Install unknown apps**
+  permission is needed: the app explains, opens that screen, and goes on
+  when you come back with **Allow from this source** on. The download goes
+  to the app's cache (`cache/updates/`), resumes a partial file with an
+  HTTP Range request, and older downloads there are removed. Android then
+  shows "Do you want to update this app?"; after **Update** the app closes
+  and is replaced. Android does not reopen it, so a notification
+  "mumble-neo updated" (tap to open) appears, when notifications are
+  allowed.
+- **Off in debug builds** (`make android`) and in every test: nothing
+  touches the network. A debug build is turned on, and pointed elsewhere,
+  only by launch extras, which a release build ignores:
+
+  | Extra | |
+  |---|---|
+  | `neo.updater` (boolean) | `true` runs the updater in a debug build |
+  | `neo.update_base` | the site's base URL instead of `https://dist.thenets.org` (http allowed: a debug build may use plain http to `10.0.2.2`, `127.0.0.1` and `localhost` only, through a debug-only network security config) |
+  | `neo.update_key` | the base64 public key to trust instead of the site's (a throwaway `dist keygen` key) |
+
+  The dialog then names the override.
+
+**Permission:** `REQUEST_INSTALL_PACKAGES`, needed to hand an APK to
+`PackageInstaller` at all; Android still asks the user for each install (the
+app does not declare `UPDATE_PACKAGES_WITHOUT_USER_ACTION`, and sets
+`USER_ACTION_REQUIRED`). The session's status comes back to a receiver that
+is not exported (`UpdateReceiver`) through a mutable `PendingIntent`
+(required from API 35); Android's confirmation is launched only while the
+app is in front, as the platform recommends. No `FileProvider` is
+involved: a session streams the bytes.
+
+**Ed25519:** the platform has it only from API 33, and the app supports 29.
+The app uses BouncyCastle's low-level `org.bouncycastle.math.ec.rfc8032.Ed25519`
+(`bcprov-jdk18on`): the best-known Java implementation, maintained, and
+strict where it matters (it refuses a non-canonical S, as Go's
+`crypto/ed25519`, dist's own verifier, does). R8 keeps only that class and
+what it uses; its jar's Java resources are not packaged, and a rule in
+`proguard-rules.pro` drops its no-op "crypto services constraints" check.
+That costs about 26 KB of the release APK; the whole updater about 65 KB
+(the 0.1.0 release APK was 444,100 bytes, the same build with the updater
+is 509,225).
+
+**Tests:** the decisions are plain Kotlin with JVM tests (`core/Update*.kt`,
+`src/test/.../Update*Test.kt`): RFC 8032 vectors; a manifest, signature and
+small artifact made with the real `dist` tool and a throwaway key
+(`src/test/resources/update/`); the real beta manifest of 0.1.0 checked
+with the site key; tampering, a non-canonical S, wrong schema, app,
+channel, package or URL scheme; artifact choice; the check and the
+resumable download against a local HTTP server (404, a bad signature
+retried once, Range honoured and ignored, a corrupt or oversized file);
+the daily schedule; holding during a call; skipping.
+
+### Testing an update (emulator, debug builds)
+
+Two debug builds share the machine's debug key, so the newer one installs
+over the older. A throwaway dist key signs a local site; the site's own key
+is never used:
+
+```sh
+export ANDROID_HOME=~/Library/Android/sdk JAVA_HOME="$(/usr/libexec/java_home)"
+android/scripts/gradle.sh -PneoVersion=0.1.0 assembleDebug && cp android/app/build/outputs/apk/debug/app-debug.apk /tmp/upd/old.apk
+android/scripts/gradle.sh -PneoVersion=0.2.0 assembleDebug && cp android/app/build/outputs/apk/debug/app-debug.apk /tmp/upd/mumble-neo-0.2.0.apk
+dist keygen --key /tmp/upd/test.key
+# app.toml: dist.toml's [[artifact]] for the APK, with [android] package = "org.thenets.mumbleneo.debug"
+dist publish --config /dev/null --key /tmp/upd/test.key --app-config /tmp/upd/app.toml \
+  --version 0.2.0 --build 2 --channel beta --remote /tmp/upd/site --base-url http://10.0.2.2:8765 \
+  /tmp/upd/mumble-neo-0.2.0.apk
+(cd /tmp/upd/site && python3 -m http.server 8765 --bind 127.0.0.1) &
+emulator -avd <avd> -no-window -no-audio -no-snapshot &
+adb install /tmp/upd/old.apk
+adb shell am start -n org.thenets.mumbleneo.debug/org.thenets.mumbleneo.MainActivity \
+  --ez neo.updater true --es neo.update_base http://10.0.2.2:8765 \
+  --es neo.update_key "$(dist pubkey --key /tmp/upd/test.key)"
+```
+
+Then Updates → Beta → Check now → Install → allow the source → Update; `adb
+shell dumpsys package org.thenets.mumbleneo.debug | grep versionCode` shows
+2000. Done this way on an Android 16 (API 36) emulator: 0.1.0 → 0.2.0 →
+0.3.0 (the second time through the App info gear, with the "updated"
+notification opening 0.3.0); a manifest checked against the wrong key was
+refused, and an APK changed on the server after publishing was refused on
+its SHA-256 and deleted. Not exercised on a device yet: holding an update
+during a real call (unit-tested), a release-key update, and the flow on
+Android 10-12.
+
 ## What is not available on Android
 
 - **Global push-to-talk.** Android lets no app see keys pressed in other
@@ -303,7 +446,9 @@ it to Downloads through MediaStore.
 ## Where data lives
 
 Everything is in the app's private storage: the remembered servers, the last
-one and the pinned fingerprints (one preferences file), and the WebView's
+one and the pinned fingerprints (one preferences file, which also holds the
+updater's channel, automatic-check switch, last check and skipped version),
+a downloaded update in `cache/updates/` until the next one, and the WebView's
 storage (IndexedDB and local storage, which hold each server's identity key
 and the web client's settings). Backups and device transfers exclude all of
 it.
@@ -344,10 +489,11 @@ The unit tests cover the logic kept in plain Kotlin (`core/`): the pin
 store and trust decisions, address and deep-link parsing, origin checks,
 the bridge's argument validation, file names and accept lists, the
 microphone and camera grants (origin, Android permission, partial and
-refused answers, one dialog at a time), and the notification text with its
-reconnect grace. The page's side of `onBackground` is checked in a browser
+refused answers, one dialog at a time), the notification text with its
+reconnect grace, and the self-updater ([Updates](#updates)). The page's side of `onBackground` is checked in a browser
 by `make theme-ui` (the Android bridge section). There is no instrumented test:
-running the app needs a device or an emulator. `make gate` runs the unit
+running the app needs a device or an emulator (the update flow was taken
+through one by hand, [Testing an update](#testing-an-update-emulator-debug-builds)). `make gate` runs the unit
 tests as the `android` suite, and skips them with a message when the JDK or
 SDK is missing.
 
