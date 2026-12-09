@@ -51,6 +51,8 @@ Each is an environment variable, or a launch argument of the same name
 | `NEO_IDENTITY_FILE=path` | Keep the identity key in this file instead of the Keychain. |
 | `NEO_DIALOG`, `NEO_SETTINGS`, `NEO_APPEARANCE`, `NEO_FRAME` | Open a dialog or a Settings pane, force light or dark, place the window (screenshots). |
 | `NEO_TEST_*` | Test mode, below. |
+| `NEO_UPDATER=1\|0` | Run the self-updater even in a debug build, test mode or a fake run; or never ([Updates](#updates)). |
+| `NEO_UPDATE_FEED=<url>` | Check this http(s) appcast instead of the channel's (a local one, for an update test). Does not turn the updater on by itself. |
 
 ## Where data lives
 
@@ -65,6 +67,9 @@ Each is an environment variable, or a launch argument of the same name
   (WebCrypto keys are not extractable): link the account with a link code.
 - **Remembered passwords:** the Keychain, service
   `org.thenets.mumbleneo.mac.password`, one item per server.
+- **Updates:** `NeoUpdateChannel` (`stable` or `beta`) and Sparkle's own
+  `SU*` keys (automatic checks, last check time, skipped version), all in
+  the same `UserDefaults` domain.
 <!-- lane 3.5: the blob cache -->
 - **Avatars and long comments** (blobs, by SHA-256):
   `~/Library/Application Support/org.thenets.mumbleneo.mac/blobs/`, one file
@@ -432,6 +437,117 @@ pieces are ports of the .NET clients' shared camera layer
   for permission): it only reports them. The suite's step 1b drives it
   against the web client; its screenshots go to `.gate/logs/macos-lane3-1/`.
 <!-- /lane 3.1: chat -->
+
+## Updates
+
+Self-update is [Sparkle 2](https://sparkle-project.org) (SwiftPM, pinned in
+`Package.resolved`), with its standard UI, against the appcasts
+dist.thenets.org publishes per channel ([release.md](release.md)):
+
+| Channel | Feed |
+|---|---|
+| Stable (the default) | `https://dist.thenets.org/mumble-neo/stable/appcast.xml` |
+| Beta | `https://dist.thenets.org/mumble-neo/beta/appcast.xml` (beta also offers newer stable releases) |
+
+- **Where:** "Check for Updates…" in the app menu; Settings › Connection ›
+  Updates has the channel, the automatic-check toggle, the last check and
+  the same button. The channel is a choice of URL, given to Sparkle through
+  `feedURLString(for:)` (`NeoApp/Updater.swift`); appcast items carry no
+  `sparkle:channel`. The decisions are pure and unit-tested in NeoKit
+  (`NeoKit/Updates/Updates.swift`, `Tests/NeoKitTests/UpdatesTests.swift`).
+- **Info.plist:** `SUFeedURL` (the stable feed), `SUPublicEDKey` (the site's
+  ed25519 key; every enclosure carries a `sparkle:edSignature`),
+  `SUEnableAutomaticChecks` (checks daily without asking first),
+  `SUScheduledCheckInterval` 86400 and `SUVerifyUpdateBeforeExtraction`.
+  `SUAutomaticallyUpdate` is unset: whether to download and install by
+  itself is the user's choice in Sparkle's prompt.
+- **`sparkle:version`** is the build number, the app's `CFBundleVersion`
+  (`git rev-list --count HEAD`, set by `bundle.sh`); Sparkle compares that.
+- **A channel with nothing on it** answers 404. A scheduled check stays
+  quiet (a log line on stderr). "Check for Updates…" asks the feed first (a
+  HEAD request): on 404 or 410 it says "No releases on the Stable channel
+  yet" instead of Sparkle's generic "update error"; anything else, a
+  network failure included, goes to Sparkle's own check.
+- **A live session is never cut** (the spirit of the web client's
+  `web/src/update/decide.ts`; a relaunch cannot resume a session, so any
+  session that is not idle counts). A scheduled update found while you are
+  joining, connected or reconnecting is held (Sparkle's gentle reminders)
+  and shown when the session ends; the menu item shows it at any time.
+  Install and Relaunch during a session asks first ("Relaunch Now" or "When
+  I Disconnect"); with "When I Disconnect", quitting instead installs the
+  update without relaunching. An update the user let download by itself
+  installs when the app quits. A scheduled update found while the app is in
+  the background is put behind its windows (Sparkle's own choice); the menu
+  item brings it to the front.
+- **Off** in test mode (`NEO_TEST_JOIN`), on FakeEngine (`NEO_FAKE`), in
+  debug builds (`make macos`) and outside an `.app` bundle: no updater
+  object is made, so nothing checks the network or shows a prompt, and the
+  menu item is not there. `NEO_UPDATER=1` turns it on anyway, `NEO_UPDATER=0`
+  off; `NEO_UPDATE_FEED` points it at another appcast.
+
+### Embedding and signing
+
+SwiftPM builds no app bundle, so `bundle.sh` does what Xcode's "Embed &
+Sign" would:
+
+- copies `Sparkle.framework` (from the SwiftPM build directory, with
+  `ditto`) to `Contents/Frameworks`; the executable finds it through the
+  rpath `@executable_path/../Frameworks` (`Package.swift`, NeoApp's linker
+  settings);
+- drops the framework's `XPCServices` (Installer, Downloader): they are only
+  for sandboxed apps, and the app is not sandboxed;
+- signs inside out, never `--deep`: `Autoupdate`, `Updater.app`, the
+  framework, then the app, all with the hardened runtime and the same
+  identity (`MACOS_SIGN_IDENTITY`, else ad hoc).
+
+**Library validation.** The hardened runtime only maps a library signed by
+Apple or with the process's Team ID. An ad hoc signature has no Team ID,
+so an ad hoc app refuses its own ad hoc Sparkle.framework at launch (dyld:
+"mapping process and mapped file (non-platform) have different Team IDs";
+checked on a probe executable signed like the app). So **only an ad hoc
+build** adds `com.apple.security.cs.disable-library-validation`, and only
+to the app's main executable (a temporary copy of `NeoApp.entitlements`;
+the file itself is unchanged). A build signed with an identity signs the
+framework with the same Team ID and keeps library validation. Sparkle's
+helpers (`Autoupdate`, `Updater.app`) link no non-system library and need no
+entitlements.
+
+**Ad hoc to ad hoc updates** pass Sparkle's checks: the archive is verified
+with the EdDSA key before it is opened, and the new app's code signature
+must be valid (not match the old one's). A later move to Developer ID is
+allowed the same way. What an ad hoc app does lose on each update is its
+microphone and camera permissions (they are tied to the code signature).
+
+### Testing an update (in the VM only)
+
+An old build and a newer one that trust a throwaway key, the newer one
+published with that key to a local directory, and the old one pointed at
+it. The site's own key never leaves the host; the Info.plist edit is for the
+VM's scratch copy of the tree only:
+
+```sh
+dist keygen --key ~/updtest/test.key
+/usr/libexec/PlistBuddy -c "Set :SUPublicEDKey $(dist pubkey --key ~/updtest/test.key)" macos/Resources/Info.plist
+cd macos && swift build -c release && cd ..
+NEO_VERSION=0.0.1 NEO_BUILD=1 CONFIG=release macos/scripts/bundle.sh
+ditto "macos/build/Mumble Neo.app" "/Applications/Mumble Neo.app"
+NEO_VERSION=0.0.2 NEO_BUILD=2 CONFIG=release macos/scripts/bundle.sh
+macos/scripts/dmg.sh 0.0.2
+dist publish --config /dev/null --key ~/updtest/test.key --app-config dist.toml \
+  --version 0.0.2 --channel beta --build 2 \
+  --remote ~/updtest/site --base-url http://127.0.0.1:8765 macos/dist/MumbleNeo-0.0.2.dmg
+(cd ~/updtest/site && python3 -m http.server 8765 --bind 127.0.0.1) &
+NEO_EPHEMERAL=1 NEO_UPDATE_FEED=http://127.0.0.1:8765/mumble-neo/beta/appcast.xml \
+  "/Applications/Mumble Neo.app/Contents/MacOS/MumbleNeo"
+```
+
+"Check for Updates…" offers 0.0.2; Install Update downloads and checks it,
+Install and Relaunch replaces the app, and About shows 0.0.2 (2). For the
+session cases, run the old build in test mode with the updater forced on
+(`NEO_UPDATER=1 NEO_TEST_JOIN=127.0.0.1:<port> NEO_TEST_TOFU=accept`, stdin
+held open by a FIFO) against a local server: its first check finds 0.0.2
+while connected and logs `update 0.0.2 held until the session ends`; Voice ›
+Disconnect shows it. Done this way in `mumble-neo-mac` on 2026-12-09.
 
 ## Known issues
 

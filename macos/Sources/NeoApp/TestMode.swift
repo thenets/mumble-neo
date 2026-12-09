@@ -226,7 +226,13 @@ final class TestMode {
 
     private func readStdin() {
         Thread.detachNewThread {
-            while let line = readLine(strippingNewline: true) {
+            // read(2) on fd 0, not readLine(): readLine blocks while holding
+            // stdin's stdio lock, and anything on the main thread that
+            // touches that lock then hangs with it. NSXMLNode's XPath does
+            // (its XQuery lexer calls fileno(stdin)), and Sparkle parses
+            // every appcast with it: with NEO_UPDATER=1 in test mode the app
+            // froze at its first update check.
+            for line in Self.stdinLines() {
                 let text = line.trimmingCharacters(in: .whitespaces)
                 if text.isEmpty { continue }
                 DispatchQueue.main.async { MainActor.assumeIsolated { TestMode.shared?.command(text) } }
@@ -236,6 +242,40 @@ final class TestMode {
             DispatchQueue.main.async { MainActor.assumeIsolated { TestMode.shared?.command("quit") } }
         }
         TestMode.shared = self
+    }
+
+    /// The lines on stdin until it closes, read with read(2) (no stdio lock).
+    nonisolated static func stdinLines() -> AnySequence<String> {
+        AnySequence(AnyIterator(StdinLines()))
+    }
+
+    private struct StdinLines: IteratorProtocol {
+        var pending = Data()
+        var closed = false
+
+        mutating func next() -> String? {
+            while true {
+                if let nl = pending.firstIndex(of: UInt8(ascii: "\n")) {
+                    let line = String(decoding: pending[pending.startIndex..<nl], as: UTF8.self)
+                    pending.removeSubrange(pending.startIndex...nl)
+                    return line.hasSuffix("\r") ? String(line.dropLast()) : line
+                }
+                if closed {
+                    guard !pending.isEmpty else { return nil }
+                    defer { pending.removeAll() }
+                    return String(decoding: pending, as: UTF8.self)
+                }
+                var buf = [UInt8](repeating: 0, count: 4096)
+                let n = read(STDIN_FILENO, &buf, buf.count)
+                if n > 0 {
+                    pending.append(contentsOf: buf[0..<n])
+                } else if n < 0 && errno == EINTR {
+                    continue
+                } else {
+                    closed = true
+                }
+            }
+        }
     }
 
     static var shared: TestMode?

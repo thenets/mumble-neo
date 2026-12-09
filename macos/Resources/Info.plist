@@ -37,5 +37,23 @@
 	<string>Mumble Neo sends your voice to the people in your channel.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Mumble Neo shows your camera to the people in your channel when you turn it on.</string>
+	<!-- Sparkle (Sources/NeoApp/Updater.swift, docs/macos.md "Updates").
+	     The feed is the stable channel's; the Beta choice in Settings and
+	     NEO_UPDATE_FEED replace it at run time (feedURLString(for:)). -->
+	<key>SUFeedURL</key>
+	<string>https://dist.thenets.org/mumble-neo/stable/appcast.xml</string>
+	<!-- dist.thenets.org's ed25519 key: every enclosure is signed with it. -->
+	<key>SUPublicEDKey</key>
+	<string>FG5kMIDC+tiXCxkFTXstDAQJ3dPLgtPej5C5drvM7z8=</string>
+	<!-- Check once a day without asking first; the user can turn it off in
+	     Settings. Downloading and installing by itself stays the user's
+	     choice in Sparkle's own prompt (SUAutomaticallyUpdate unset = off). -->
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<key>SUScheduledCheckInterval</key>
+	<integer>86400</integer>
+	<!-- Check the signature before unpacking the DMG (Sparkle 2.7.3+). -->
+	<key>SUVerifyUpdateBeforeExtraction</key>
+	<true/>
 </dict>
 </plist>

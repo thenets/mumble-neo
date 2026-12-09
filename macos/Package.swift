@@ -23,6 +23,10 @@ let package = Package(
         // code generator from the same release, so `make proto-swift` output
         // always matches this runtime.
         .package(url: "https://github.com/apple/swift-protobuf.git", from: "1.39.0"),
+        // Self-update (docs/macos.md "Updates"): a binary xcframework holding
+        // the dynamic Sparkle.framework, which scripts/bundle.sh copies into
+        // Contents/Frameworks and signs before the app.
+        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.10.1"),
     ],
     targets: [
         // libopus 1.5.2, vendored (Sources/COpus/VERSION, COPYING): a float build in
@@ -81,7 +85,14 @@ let package = Package(
         .target(name: "NeoUI", dependencies: ["NeoKit"]),
         .executableTarget(
             name: "NeoApp",
-            dependencies: ["NeoUI", "NeoKit", "NeoAudio", "NeoLive", "NeoVideo"]
+            dependencies: [
+                "NeoUI", "NeoKit", "NeoAudio", "NeoLive", "NeoVideo",
+                .product(name: "Sparkle", package: "Sparkle"),
+            ],
+            // Sparkle.framework is embedded in Contents/Frameworks
+            // (scripts/bundle.sh); SwiftPM's own rpath (@loader_path) finds
+            // it in the build directory for `swift run`.
+            linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
         ),
         .testTarget(name: "NeoKitTests", dependencies: ["NeoKit"]),
         .testTarget(name: "NeoLiveTests", dependencies: ["NeoLive", "NeoKit", "NeoAudio"]),

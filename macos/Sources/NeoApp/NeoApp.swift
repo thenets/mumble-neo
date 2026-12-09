@@ -16,10 +16,14 @@ struct NeoApp: App {
                 .environment(delegate.context.blobs) // lane 3.5
                 .environment(delegate.context.keys)  // lane 3.2
                 .environment(delegate.context.cameraFrames)
+                .environment(delegate.context.updater.model)
         }
         .commands {
             CommandGroup(replacing: .appInfo) {
                 Button("About Mumble Neo") { delegate.showAbout() }
+                if delegate.context.updater.model.status.isOn {
+                    CheckForUpdatesButton(model: delegate.context.updater.model)
+                }
             }
             CommandGroup(replacing: .newItem) {
                 Button("Show Main Window") { delegate.showMainWindow() }
