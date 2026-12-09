@@ -48,13 +48,27 @@ The manifest format and how a client verifies it are in the dist repo's
 ## Signing, as it stands
 
 - **macOS**: ad hoc unless `MACOS_SIGN_IDENTITY` names a certificate; not
-  notarized. A Developer ID build is what an updater needs to keep the
-  microphone permission across versions.
+  notarized. The embedded `Sparkle.framework` and its helpers are signed
+  with the same identity, inside out, before the app. An ad hoc build adds
+  `com.apple.security.cs.disable-library-validation` to the app (the
+  hardened runtime refuses an ad hoc framework, which has no Team ID); a
+  build with an identity keeps library validation ([macos.md](macos.md#embedding-and-signing)).
+  Sparkle accepts an ad hoc update because the DMG's EdDSA signature is
+  checked; but each ad hoc version is asked for the microphone and camera
+  again. A Developer ID build keeps those permissions across versions, and
+  `--timestamp` plus notarization would be the next step there.
 - **Android**: the debug key unless `ANDROID_KEYSTORE` (and its passwords) is
   set. An update only installs over a build signed with the same key.
 - **Windows**: not signed; zips, no installer.
 
 ## Not there yet
 
-No native app checks the site for updates yet; each platform's updater is its
-own piece of work.
+- **macOS** checks the site with Sparkle 2 ([macos.md](macos.md#updates)):
+  the channel's `appcast.xml`, chosen in Settings (Stable by default, or
+  Beta), daily and from "Check for Updates…". It is off in debug builds and
+  test mode. Version 0.1.0 was published before the updater existed, so its
+  users update once by hand. Not yet checked in the test VM: a launch of
+  the bundle with the framework loaded, and a real update from a local
+  appcast.
+- **Windows, Linux and Android** do not check the site yet; each platform's
+  updater is its own piece of work.

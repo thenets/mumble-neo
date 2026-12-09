@@ -167,8 +167,9 @@ extension Updater: @preconcurrency SPUStandardUserDriverDelegate {
         guard !handleShowingUpdate else { return }
         heldUpdate = true
         log("update \(update.displayVersionString) held until the session ends")
-        // The session may have ended between the two delegate calls.
-        sessionChanged()
+        // The session may have ended between the two delegate calls; not
+        // from inside Sparkle's own callback.
+        DispatchQueue.main.async { [weak self] in self?.sessionChanged() }
     }
 
     func standardUserDriverDidReceiveUserAttention(forUpdate update: SUAppcastItem) {
