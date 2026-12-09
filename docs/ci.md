@@ -175,7 +175,20 @@ In the repository on github.com: **Settings → Actions → Secrets**:
 | `REGISTRY_USERNAME` | the robot account's full name, `robot$example+…` |
 | `REGISTRY_PASSWORD` | its secret |
 
-### 3. A runner
+### 3. quay.io
+
+The image is also pushed to `quay.io/dednets/mumble-neo`, after the Harbor
+push, with the robot `a robot account`. Its credential is already in Forgejo
+as two **user-level** secrets, `QUAY_USERNAME` and `QUAY_PASSWORD`,
+which every repository sees: nothing is set per repository. (The
+`REGISTRY_*` pair above is set at user level too.)
+
+Nothing is set up per repository on quay either: `dednets` is an organization
+in which the robot may create repositories, so the first push creates one. A
+repository created that way is private until it is made public in quay's
+settings.
+
+### 4. A runner
 
 Every job asks for `runs-on: docker`. The runner's job image must carry node
 and npm (the checkout action and the web job need them), git, make and the

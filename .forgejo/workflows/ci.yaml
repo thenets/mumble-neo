@@ -1,5 +1,6 @@
 # CI for mumble-neo: checks on every push to main, and the public
-# multi-arch image quay.io/dednets/mumble-neo on main and v* tags.
+# multi-arch image quay.io/dednets/mumble-neo on main and v* tags,
+# pushed to quay.io/dednets/mumble-neo as well.
 #
 # Runner assumptions (the runner config is not in this repo):
 #   - A Forgejo runner with the label `docker`, whose job image carries node
@@ -14,9 +15,11 @@
 #     protobuf-compiler is 3.21.12, the protoc the committed code was
 #     generated with.
 #
-# Secrets (repository or organisation level):
+# Secrets :
 #   REGISTRY_USERNAME / REGISTRY_PASSWORD - a Harbor robot account with push
 #   access to the `thenets` project on registry.example.com.
+#   QUAY_USERNAME / QUAY_PASSWORD - the quay.io robot a robot account, which
+#   can create and push repositories in the dednets organization.
 
 name: ci
 
@@ -31,6 +34,7 @@ on:
 
 env:
   IMAGE: quay.io/dednets/mumble-neo
+  QUAY_IMAGE: quay.io/dednets/mumble-neo
   # Go for the jobs that run outside the Dockerfile (keep in step with the
   # Dockerfile's GO_VERSION).
   GO_VERSION: "1.27.1"
@@ -188,8 +192,33 @@ jobs:
           VERSION="${{ steps.tags.outputs.version }}"
           TAGS="${{ steps.tags.outputs.tags }}"
 
+      # After the Harbor push on purpose: the deployment pulls from Harbor, so
+      # a quay failure fails this job without costing that image. The second
+      # build is the same builder's cache, so it only pushes.
+      - name: Log in to quay.io
+        env:
+          QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
+          QUAY_PASSWORD: ${{ secrets.QUAY_PASSWORD }}
+        run: |
+          if [ -z "$QUAY_USERNAME" ] || [ -z "$QUAY_PASSWORD" ]; then
+            echo "QUAY_USERNAME / QUAY_PASSWORD are not set" >&2
+            exit 1
+          fi
+          echo "$QUAY_PASSWORD" | docker login quay.io \
+            --username "$QUAY_USERNAME" --password-stdin
+
+      - name: Build and push to quay.io
+        run: >-
+          make publish
+          IMAGE="$QUAY_IMAGE"
+          PLATFORMS=linux/amd64,linux/arm64
+          COMMIT="${{ steps.tags.outputs.short }}"
+          VERSION="${{ steps.tags.outputs.version }}"
+          TAGS="${{ steps.tags.outputs.tags }}"
+
       - name: Clean up
         if: always()
         run: |
           docker buildx rm mumble-neo 2>/dev/null || true
           docker logout registry.example.com || true
+          docker logout quay.io || true
