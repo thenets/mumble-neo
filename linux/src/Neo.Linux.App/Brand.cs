@@ -65,6 +65,14 @@ public static class Brand
         .neo-camera-placeholder { color: alpha(white, 0.5); }
         .neo-camera-badge { min-width: 20px; min-height: 20px; padding: 0; color: #5865f2; }
         .neo-camera-badge.pressed { background: alpha(#5865f2, 0.18); }
+        .neo-update-bar { padding: 8px 8px 8px 14px; border-bottom: 1px solid alpha(currentColor, 0.12); }
+        .neo-update-bar.info { background: alpha(#5865f2, 0.10); }
+        .neo-update-bar.success { background: alpha(#3ba55d, 0.12); }
+        .neo-update-bar.success image:first-child { color: #3ba55d; }
+        .neo-update-bar.warning { background: alpha(#faa61a, 0.14); }
+        .neo-update-bar.warning image:first-child { color: #e8960c; }
+        .neo-update-bar.error { background: alpha(#ed4245, 0.12); }
+        .neo-update-bar.error image:first-child { color: #ed4245; }
         """;
 
     private static Gtk.CssProvider? _provider;

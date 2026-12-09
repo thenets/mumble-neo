@@ -2,7 +2,8 @@
 // the launch options, its preferences beside the settings, "busy" from the
 // session, the feed and key overrides from the environment, and the outcome
 // of an update the platform helper just applied. Each shell adds its
-// installer (Windows: Neo.Platform's WindowsUpdateInstaller) and draws
+// installer (Windows: Neo.Platform's WindowsUpdateInstaller; Linux:
+// Neo.Platform.Linux's AppImageUpdateInstaller or FlatpakUpdateInstaller) and draws
 // Updater.Status and Updater.Prompt.
 
 using Neo.Core;

@@ -3,9 +3,10 @@
        signed channel manifest (fetch, ed25519 check, artifact choice, build
        comparison), the verified download, the policy (channel, daily checks,
        off switches, holding while a session is live), the zip staging for an
-       app that is an unpacked directory, and the Updater that runs it all
-       behind an IUpdateInstaller seam each platform implements (Windows:
-       windows/src/Neo.Platform/Updates; Linux: see Updater.cs).
+       app that is an unpacked directory and the file staging for an
+       AppImage, and the Updater that runs it all behind an IUpdateInstaller
+       seam each platform implements (Windows: windows/src/Neo.Platform/Updates;
+       Linux: linux/src/Neo.Platform.Linux/Updates).
 
        A project of its own, depending on nothing else here: an update is how
        a broken install gets fixed, so it must not need libneo (Neo.Native,

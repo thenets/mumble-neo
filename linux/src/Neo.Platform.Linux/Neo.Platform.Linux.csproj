@@ -22,6 +22,11 @@
     <InternalsVisibleTo Include="Neo.Platform.Linux.Tests" />
   </ItemGroup>
 
+  <!-- The helper that swaps the AppImage after the app quits (Updates/LinuxUpdateInstallers.cs). -->
+  <ItemGroup>
+    <EmbeddedResource Include="Updates/apply-update.sh" LogicalName="Neo.Platform.Linux.Updates.apply-update.sh" />
+  </ItemGroup>
+
   <!-- libneo_apm.so (echo cancellation; linux/native/build.sh builds it in
        the VM into linux/native/out/<rid>/) goes next to every build output
        that references this project, when it has been built. Without it the

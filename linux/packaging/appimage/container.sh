@@ -5,13 +5,13 @@
 # AppDir around the self-contained publish build.sh made, and lets linuxdeploy
 # + linuxdeploy-plugin-gtk bundle the libraries and write the AppImage.
 #
-#   container.sh <arch> <version> <work dir under /src>
+#   container.sh <arch> <version> <work dir under /src> [update information]
 #
 # The work dir holds publish/ (from build.sh); this writes AppDir/ and
 # MumbleNeo-<version>-<arch>.AppImage there. linuxdeploy and its GTK plugin
 # are downloaded once into <work>/../tools/<arch>/.
 set -euo pipefail
-arch="$1" version="$2" work="$3"
+arch="$1" version="$2" work="$3" update_info="${4:-}"
 src=/src
 tools="$work/../tools/$arch"
 appdir="$work/AppDir"
@@ -97,5 +97,12 @@ install -m0644 "$appdir/usr/share/icons/hicolor/512x512/apps/org.thenets.MumbleN
 # Readable (and, where executable, runnable) by everyone: the publish comes out
 # 0744 and linuxdeploy makes its directories 0700.
 chmod -R a+rX "$appdir"
-ARCH="$arch" appimagetool --no-appstream "$appdir" "MumbleNeo-$version-$arch.AppImage"
+# The update information (zsync|<url>, build.sh) goes into the .upd_info
+# section, where AppImageUpdate and `<AppImage> --appimage-updateinformation`
+# read it. appimagetool also writes a .zsync beside the AppImage when it can;
+# that one is not used (dist publish makes the site's).
+upd=()
+[ -z "$update_info" ] || upd=(-u "$update_info")
+ARCH="$arch" appimagetool --no-appstream "${upd[@]}" "$appdir" "MumbleNeo-$version-$arch.AppImage"
+rm -f "MumbleNeo-$version-$arch.AppImage.zsync"
 ls -l "$work"/MumbleNeo-*.AppImage

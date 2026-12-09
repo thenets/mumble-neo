@@ -510,7 +510,61 @@ public sealed class SettingsPaneView : IDisposable
             if (st.RttMs is { } r) session.Add(Ui.ValueRow("Round trip", $"{Math.Round(r)} ms"));
         }
         Section("Session", null, [.. session]);
+        Updates();
         Section("About", null, [.. AppServices.Versions.Select(v => (Gtk.Widget)Ui.ValueRow(v.Item1, v.Item2))]);
+    }
+
+    /// <summary>Self-update (the Windows Settings › Connection › Updates): channel, daily checks, last check, Check now / Restart now.</summary>
+    private void Updates()
+    {
+        var ui = NeoApp.Current?.Updates;
+        var kind = ui?.Install.Kind ?? Neo.Platform.Linux.Updates.LinuxInstallKind.Other;
+        var rows = new List<Gtk.Widget> { Ui.ValueRow("Installed", Neo.Update.AppBuild.Current.Display) };
+        if (ui?.Updater is not { } u)
+        {
+            rows.Add(SettingsRows.Placeholder(ui?.Switch.Explanation ?? "Updates are off."));
+            Section("Updates", kind == Neo.Platform.Linux.Updates.LinuxInstallKind.Other ? null : UpdateBar.Footnote(kind), [.. rows]);
+            return;
+        }
+        // Stable / Beta as a toggle group, not a combo: the pane is rebuilt while connected, which would close an open drop-down.
+        var channels = Adw.ToggleGroup.New();
+        foreach (var c in new[] { Neo.Update.UpdateChannel.Stable, Neo.Update.UpdateChannel.Beta })
+        {
+            var t = Adw.Toggle.New();
+            t.Name = Neo.Update.UpdateChannels.Id(c);
+            t.Label = Neo.Update.UpdateChannels.Label(c);
+            channels.Add(t);
+        }
+        channels.ActiveName = Neo.Update.UpdateChannels.Id(u.Channel);
+        channels.OnNotify += (_, e) =>
+        {
+            if (e.Pspec.GetName() == "active-name") u.Channel = Neo.Update.UpdateChannels.Parse(channels.ActiveName);
+        };
+        rows.Add(Row("Channel", channels, "Beta gets new versions first, and newer stable ones too."));
+        var auto = Adw.SwitchRow.New();
+        SettingsRows.Plain(auto, "Check automatically", "Once a day. Never restarts by itself during a call.");
+        auto.Active = u.AutomaticChecks;
+        auto.OnNotify += (_, e) =>
+        {
+            if (e.Pspec.GetName() == "active" && auto.Active != u.AutomaticChecks) u.AutomaticChecks = auto.Active;
+        };
+        rows.Add(auto);
+        rows.Add(Ui.ValueRow("Last check", UpdateWords.LastCheck(u.LastCheck, DateTimeOffset.Now)));
+        var status = Row(UpdateWords.Status(u.Status, u.Staged, u.RestartPending));
+        status.TitleLines = 0;
+        SettingsRows.ErrorSubtitle(status, false);
+        if (u.Status.Phase is Neo.Update.UpdatePhase.Failed && u.Staged is null) status.AddCssClass("neo-warn");
+        var buttons = Ui.HBox(6);
+        buttons.Valign = Gtk.Align.Center;
+        if (u.Staged is not null && u.Status.Phase != Neo.Update.UpdatePhase.Applying)
+            buttons.Append(Ui.Button("Restart now", () => ui.RestartNow(NeoApp.Current?.Settings?.Dialog ?? (Gtk.Widget?)NeoApp.Current?.Window?.Window ?? status), "suggested-action"));
+        if (u.Status.Phase == Neo.Update.UpdatePhase.CannotInstall) buttons.Append(Ui.Button("Download page", UpdateUi.OpenDownloadPage));
+        buttons.Append(Ui.Button("Check now", ui.CheckNow, enabled: !u.Busy && u.Status.Phase != Neo.Update.UpdatePhase.Applying));
+        status.AddSuffix(buttons);
+        rows.Add(status);
+        if (ui.Outcome is { } o)
+            rows.Add(Row(o.Describe(Neo.Update.AppBuild.Current)).Css(o.Ok ? "dim-label" : "neo-warn"));
+        Section("Updates", UpdateBar.Footnote(kind), [.. rows]);
     }
 
     // Diagnostics

@@ -1,6 +1,6 @@
 // What the updater's UI says (Windows: Neo.App/Updates.cs and the Connection
-// pane; the Linux app will say the same): the status line, the "update ready"
-// banner, the last check. Pure: tested on any OS.
+// pane; Linux: Neo.Linux.App/Updates.cs and its Connection page): the status
+// line, the "update ready" banner, the last check. Pure: tested on any OS.
 
 using Neo.Update;
 

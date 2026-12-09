@@ -512,7 +512,12 @@ linux-e2e-package-locked: # (linux-e2e-package, under the VM lock)
 # libadwaita bundled by linuxdeploy in a podman Debian 13 container).
 # linux-dist adds the x86_64 builds, under qemu-user in the VM (built, not run).
 # LINUX_VERSION names the files: MumbleNeo-<version>-<arch>.{flatpak,AppImage}.
+# Both are stamped with RELEASE_BUILD (the commit count, NeoBuild: what the
+# updater compares with the manifest's build), as windows-dist. The AppImage
+# carries the update information of LINUX_APPIMAGE_CHANNEL (stable, beta or
+# none) for AppImageUpdate and Gear Lever (docs/linux.md "Updates").
 LINUX_VERSION ?= $(patsubst v%,%,$(VERSION))
+LINUX_APPIMAGE_CHANNEL ?= stable
 
 .PHONY: linux-flatpak linux-appimage linux-dist linux-packages-locked
 linux-flatpak: ## Native Linux app: the Flatpak bundle (aarch64), built in the VM, in linux/dist/
@@ -523,7 +528,7 @@ linux-appimage: ## Native Linux app: the AppImage (aarch64), built in a containe
 	dotnet/scripts/native.sh linux-arm64
 	$(LINUX_LOCK) $(MAKE) --no-print-directory linux-packages-locked LINUX_PACKAGES="appimage:aarch64"
 
-linux-dist: ## Native Linux app: Flatpak bundles and AppImages for aarch64 and x86_64 (x86_64 under qemu-user), in linux/dist/
+linux-dist: ## Native Linux app: Flatpak bundles and AppImages for aarch64 and x86_64 (x86_64 under qemu-user), in linux/dist/ (build number: RELEASE_BUILD, the commit count)
 	dotnet/scripts/native.sh linux-arm64 linux-x64
 	$(LINUX_LOCK) $(MAKE) --no-print-directory linux-packages-locked \
 		LINUX_PACKAGES="flatpak:aarch64 appimage:aarch64 flatpak:x86_64 appimage:x86_64"
@@ -538,7 +543,7 @@ linux-packages-locked: # (the packages in LINUX_PACKAGES, kind:arch, under the V
 		*) echo "unknown package $$p" >&2; exit 2 ;; \
 		esac; \
 		echo "== $$kind $$arch"; \
-		linux/vm/ssh.sh "cd ~/neo/$(LINUX_LANE) && VERSION='$(LINUX_VERSION)' $$script $$arch"; \
+		linux/vm/ssh.sh "cd ~/neo/$(LINUX_LANE) && VERSION='$(LINUX_VERSION)' NEO_BUILD='$(RELEASE_BUILD)' APPIMAGE_CHANNEL='$(LINUX_APPIMAGE_CHANNEL)' $$script $$arch"; \
 	done
 	mkdir -p linux/dist
 	linux/vm/ssh.sh 'cd ~/neo/$(LINUX_LANE)/linux/dist && tar -cf - MumbleNeo-$(LINUX_VERSION)-*' | tar -C linux/dist -xf -

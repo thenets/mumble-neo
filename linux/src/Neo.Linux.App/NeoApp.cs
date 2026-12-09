@@ -18,6 +18,7 @@ public sealed class NeoApp
     private SettingsDialog? _settings;
     private ChatDesktop? _chatDesktop;
     private TestMode? _testMode;
+    private UpdateUi? _updates;
     private bool _shutDown;
 
     public NeoApp(Adw.Application app, LaunchOptions launch, Func<PlatformServices> platform)
@@ -37,6 +38,9 @@ public sealed class NeoApp
     public MainWindow? Window => _window;
 
     public LaunchOptions Launch => _launch;
+
+    /// <summary>Self-update (Updates.cs): the bar, the schedule, Settings' Updates section.</summary>
+    public UpdateUi? Updates => _updates;
 
     /// <summary>The GApplication (notifications, test mode's toast-click).</summary>
     public Adw.Application GApp => _app;
@@ -59,7 +63,15 @@ public sealed class NeoApp
         {
             if (e.OldValue.Theme != e.NewValue.Theme) ApplyTheme(e.NewValue.Theme);
         };
-        _window = new MainWindow(_app, _services, () => OpenSettings(null));
+        try
+        {
+            _updates = new UpdateUi(_services, Quit);
+        }
+        catch (Exception e)
+        {
+            Log.Error("updater", e);
+        }
+        _window = new MainWindow(_app, _services, () => OpenSettings(null), _updates?.Banner);
         // Close to the tray ("Keep running in the tray when closed", on by
         // default): the session goes on, the tray brings the window back.
         // Without a tray (the desktop shows none) closing quits.
@@ -93,6 +105,9 @@ public sealed class NeoApp
             }
         }
         if (_launch.OpenSettings) AppServices.After(500, () => OpenSettings(_launch.SettingsPane));
+        _updates?.Start();
+        // Started by the update helper: say the new version is up, or it puts the old one back.
+        AppUpdates.SignalReady();
     }
 
     /// <summary>The tray's left click: show the window, or hide it when it is in front already.</summary>
@@ -155,6 +170,7 @@ public sealed class NeoApp
         _testMode = null;
         _chatDesktop?.Dispose();
         _chatDesktop = null;
+        _updates?.Dispose();
         _window?.Dispose();
         _desktop?.Dispose();
         _services?.Dispose();
