@@ -64,13 +64,25 @@ class UpdatePolicyTest {
 
     @Test
     fun settingsRoundTripAndReadLeniently() {
-        val s = UpdateSettings(UpdateChannel.BETA, automatic = false, lastCheck = 123, lastResult = "Up to date", skipped = 2000)
+        val s = UpdateSettings(UpdateChannel.BETA, automatic = false, lastCheck = 123, lastResult = "Up to date", skipped = 2000, checkedWith = 1000)
         assertEquals(s, UpdateSettings.fromJson(s.toJson()))
         assertEquals(UpdateSettings(), UpdateSettings.fromJson(null))
         assertEquals(UpdateSettings(), UpdateSettings.fromJson("{nope"))
         val odd = UpdateSettings.fromJson("""{"channel":"weird","lastCheck":-5,"skipped":-1}""")
         assertEquals(UpdateSettings(), odd)
         assertTrue(UpdateSettings().automatic)
+    }
+
+    @Test
+    fun aNewVersionForgetsTheLastVerdict() {
+        val s = UpdateSettings(UpdateChannel.BETA, lastCheck = 123, lastResult = "Version 0.2.0 is available.", skipped = 2000, checkedWith = 1000)
+        assertSame(s, s.forInstalled(1000))
+        val after = s.forInstalled(2000)
+        assertEquals(UpdateSettings(UpdateChannel.BETA, skipped = 2000), after)
+        assertTrue(UpdateSchedule.due(after, 10 * day))
+        // Stored before checkedWith existed: kept.
+        val old = UpdateSettings(lastCheck = 5, lastResult = "Up to date")
+        assertSame(old, old.forInstalled(2000))
     }
 
     @Test

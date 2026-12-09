@@ -117,6 +117,8 @@ class Updater(
 
     init {
         current = WeakReference(this)
+        val fresh = settings.forInstalled(installed.versionCode)
+        if (fresh != settings) save(fresh)
         if (status.isOn) Log.i(TAG, "on, ${feed.base} (${settings.channel.id})${if (feed.overridden) ", debug override" else ""}")
         else Log.i(TAG, "off in this debug build (adb shell am start … --ez $EXTRA_ENABLE true turns it on)")
     }
@@ -197,7 +199,7 @@ class Updater(
             }
         }
         Log.i(TAG, "check ($channel, ${trigger.name.lowercase()}): $text")
-        save(settings.copy(lastCheck = System.currentTimeMillis(), lastResult = text))
+        save(settings.copy(lastCheck = System.currentTimeMillis(), lastResult = text, checkedWith = installed.versionCode))
         val found = ((result as? UpdateClient.Check.Done)?.outcome as? UpdateCheck.Outcome.Available)
         available = found
         changed()

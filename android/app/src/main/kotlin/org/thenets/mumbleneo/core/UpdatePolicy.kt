@@ -46,7 +46,17 @@ data class UpdateSettings(
     val lastResult: String = "",
     /** A versionCode the user chose to skip: the automatic check does not offer it again. */
     val skipped: Long = 0,
+    /** The installed versionCode the last check was made for. */
+    val checkedWith: Long = 0,
 ) {
+    /**
+     * After the app changed version (an update installed, or a downgrade),
+     * the last check's verdict ("Version 0.2.0 is available") is about
+     * another build: forget it, and check again soon.
+     */
+    fun forInstalled(versionCode: Long): UpdateSettings =
+        if (checkedWith == 0L || checkedWith == versionCode) this else copy(lastCheck = 0, lastResult = "", checkedWith = 0)
+
     fun toJson(): String = JSONObject()
         .put("version", 1)
         .put("channel", channel.id)
@@ -54,6 +64,7 @@ data class UpdateSettings(
         .put("lastCheck", lastCheck)
         .put("lastResult", lastResult)
         .put("skipped", skipped)
+        .put("checkedWith", checkedWith)
         .toString()
 
     companion object {
@@ -68,6 +79,7 @@ data class UpdateSettings(
                     lastCheck = o.optLong("lastCheck", 0).coerceAtLeast(0),
                     lastResult = o.optString("lastResult", "").take(300),
                     skipped = o.optLong("skipped", 0).coerceAtLeast(0),
+                    checkedWith = o.optLong("checkedWith", 0).coerceAtLeast(0),
                 )
             } catch (_: Exception) {
                 UpdateSettings()
