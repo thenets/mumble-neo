@@ -513,6 +513,28 @@ must be valid (not match the old one's). A later move to Developer ID is
 allowed the same way. What an ad hoc app does lose on each update is its
 microphone and camera permissions (they are tied to the code signature).
 
+### Testing an update (in the VM only)
+
+An old build, a newer one published to a local directory with the site key
+(the app trusts only that key), and the old one pointed at it:
+
+```sh
+cd macos && swift build -c release && cd ..
+NEO_VERSION=0.0.1 NEO_BUILD=1 CONFIG=release macos/scripts/bundle.sh
+ditto "macos/build/Mumble Neo.app" "/Applications/Mumble Neo.app"
+NEO_VERSION=0.0.2 NEO_BUILD=2 CONFIG=release macos/scripts/bundle.sh
+macos/scripts/dmg.sh 0.0.2
+dist publish --app-config dist.toml --version 0.0.2 --channel beta --build 2 \
+  --remote /tmp/dist-site --base-url http://127.0.0.1:8765 macos/dist/MumbleNeo-0.0.2.dmg
+(cd /tmp/dist-site && python3 -m http.server 8765) &
+NEO_UPDATE_FEED=http://127.0.0.1:8765/mumble-neo/beta/appcast.xml \
+  "/Applications/Mumble Neo.app/Contents/MacOS/MumbleNeo"
+```
+
+"Check for Updates…" offers 0.0.2; Install and Relaunch replaces the app,
+and About shows 0.0.2 (2). `dist publish` needs the site's signing key
+(`DIST_SIGNING_KEY`) where it runs.
+
 ## Known issues
 
 - **VPIO refuses aggregate devices** (-10851): the engine falls back to the

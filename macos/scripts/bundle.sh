@@ -37,7 +37,10 @@ done
 tag="$(cd "$root" && git describe --tags --abbrev=0 2>/dev/null || true)"
 short="${NEO_VERSION:-${tag#v}}"
 [[ "$short" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || short=0.0.0
-build="$(cd "$root" && git rev-list --count HEAD 2>/dev/null || echo 0)"
+# The build number (CFBundleVersion, what Sparkle compares): the commit
+# count, or NEO_BUILD to make an older or newer build for an update test.
+build="${NEO_BUILD:-$(cd "$root" && git rev-list --count HEAD 2>/dev/null || echo 0)}"
+[[ "$build" =~ ^[0-9]+$ ]] || { echo "bundle.sh: NEO_BUILD must be a number, not $build" >&2; exit 1; }
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $short" -c "Set :CFBundleVersion $build" "$app/Contents/Info.plist"
 printf 'APPL????' >"$app/Contents/PkgInfo"
 
