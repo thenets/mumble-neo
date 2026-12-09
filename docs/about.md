@@ -67,6 +67,9 @@ one of the apps.
 
 ## Not Mumble
 
-Mumble Neo is an independent project. It is **not compatible with Mumble**:
-Mumble clients cannot connect to it, and it cannot connect to a Mumble
-server.
+Mumble Neo is an independent project, not affiliated with or endorsed by the
+Mumble project or its developers. It has its own protocol: its apps cannot
+connect to a Mumble server. A Mumble Neo server does let stock Mumble
+clients (1.3 to 1.5) join, through a gateway on port 64738 (publish it, TCP
+and UDP, to use it), with a few features missing and without end-to-end
+encryption for their audio.
