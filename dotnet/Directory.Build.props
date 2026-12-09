@@ -21,6 +21,7 @@
 
     <Company>mumble-neo</Company>
     <Product>Mumble Neo</Product>
+    <PackageLicenseExpression>BSD-3-Clause</PackageLicenseExpression>
 
     <!-- The build number the updater compares with the release manifest's
          `build` (Neo.Update's AppBuild): the commit count of HEAD (git rev-list, count), the

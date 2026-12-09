@@ -1,5 +1,5 @@
 # Checks for the Tauri desktop app (desktop-tauri/, docs/desktop-tauri.md) on
-# pull requests and pushes that touch it, or the picker page it bundles from
+# pushes to main that touch it, or the picker page it bundles from
 # desktop/. Nothing is packaged here: the app is macOS first, and a .app / .dmg
 # needs a macOS runner (none is registered; see desktop-release.yaml).
 #
@@ -22,14 +22,9 @@
 name: desktop-tauri
 
 on:
-  pull_request:
-    paths:
-      - "desktop-tauri/**"
-      - "desktop/static/**"
-      - "desktop/src/picker.ts"
-      - "desktop/src/ipc.ts"
-      - "desktop/scripts/build.mjs"
-      - ".forgejo/workflows/desktop-tauri.yaml"
+  # No pull_request trigger, on purpose: the `docker` runner reaches the host's
+  # Docker socket, so a pull request from a fork could run code on that host.
+  # The project lands work by pushing to main and does not use pull requests.
   push:
     branches: [main]
     paths:

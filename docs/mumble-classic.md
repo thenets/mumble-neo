@@ -7,6 +7,10 @@ share channels, chat and whispers with neo users.
 
 It is **on by default**. Turn it off with `-mumble-classic=false`.
 
+It works in that direction only: the gateway lets Mumble clients into a
+mumble-neo server. mumble-neo's own clients speak its own protocol and cannot
+connect to a Mumble server (murmur), and the server does not connect to one.
+
 ## Ports and flags
 
 | Port | Protocol | Serves |

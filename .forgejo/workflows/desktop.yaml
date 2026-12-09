@@ -1,5 +1,5 @@
-# Checks for the desktop app (desktop/, docs/desktop.md) on pull requests and
-# pushes that touch it. The installers are built by desktop-release.yaml.
+# Checks for the desktop app (desktop/, docs/desktop.md) on pushes to main
+# that touch it. The installers are built by desktop-release.yaml.
 #
 # Runner assumptions: the `docker` label, as in ci.yaml. Both jobs run in the
 # Playwright image (Ubuntu noble, node, Chromium's system libraries, which
@@ -9,10 +9,9 @@
 name: desktop
 
 on:
-  pull_request:
-    paths:
-      - "desktop/**"
-      - ".forgejo/workflows/desktop.yaml"
+  # No pull_request trigger, on purpose: the `docker` runner reaches the host's
+  # Docker socket, so a pull request from a fork could run code on that host.
+  # The project lands work by pushing to main and does not use pull requests.
   push:
     branches: [main]
     paths:

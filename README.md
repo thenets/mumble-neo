@@ -1,15 +1,24 @@
 # mumble-neo
 
-An independent, Mumble-inspired voice chat for the browser: low-latency group
-voice in a tree of channels, with Mumble's permission model and admin tools,
-served by one Go binary and used from a web page, or from a desktop app for
-Linux, macOS and Windows that runs the same page.
+An independent, Mumble-inspired voice chat: low-latency group voice in a
+tree of channels, with Mumble's permission model and admin tools, served by
+one Go binary. It is used from a web page, from native apps for macOS,
+Windows and Linux, or from an Android app and a desktop shell that run the
+server's page.
 
-mumble-neo is **not compatible with Mumble**. It keeps Mumble's feature set,
-semantics and permission numbers, and nothing of its wire protocol: Mumble
-clients cannot connect to it, and it cannot connect to a Mumble server.
+mumble-neo is an independent project, not affiliated with or endorsed by the
+Mumble project or its developers.
 
-Status: **in development** on the `rewrite/quic` branch.
+mumble-neo has **its own protocol, not Mumble's**. It keeps Mumble's feature
+set, semantics and permission numbers, and nothing of its wire protocol: its
+clients cannot connect to a Mumble server, and the server cannot connect to
+one. Stock Mumble clients (1.3 to 1.5) can join a mumble-neo server through a
+gateway built into the server, on by default on port 64738, with a few
+features missing and with their audio decrypted by the server rather than
+end-to-end encrypted ([docs/mumble-classic.md](docs/mumble-classic.md)).
+
+Status: **in development** on the `main` branch. Builds of the apps are at
+<https://dist.thenets.org/mumble-neo/>, and the apps check it for updates.
 
 ## How it works
 
@@ -38,10 +47,12 @@ browser (web client)                            mumble-neo (one Go binary, :8443
   registrations, bans, blobs. A single actor goroutine applies every change
   and publishes an immutable routing snapshot; the voice path forwards Opus
   payloads from it without locks or decoding.
-- **One client, the web page.** Opus is encoded and decoded with WebCodecs
-  in a worker; playback runs in an AudioWorklet with an adaptive jitter
-  buffer and packet loss concealment. The desktop app is a shell around that
-  same page, loaded from the server, not a second client.
+- **The web page is the reference client.** Opus is encoded and decoded
+  with WebCodecs in a worker; playback runs in an AudioWorklet with an
+  adaptive jitter buffer and packet loss concealment. The desktop shell and
+  the Android app load that same page from the server. The native apps speak
+  the same protocol through libneo, the server's Go stack built as a C
+  library ([docs/libneo.md](docs/libneo.md)).
 - **Identity is a key pair.** Each browser keeps a non-extractable ECDSA P-256
   key (WebCrypto, IndexedDB) and signs the handshake with it. There are no
   accounts or passwords to create; registering binds a name to the key, and a
@@ -86,6 +97,9 @@ The wire contract is [docs/protocol.md](docs/protocol.md), with the schema in
   picker ([below](#desktop-app)).
 - An Android app that keeps voice going with the screen off, with the same
   server picker and certificate pinning ([below](#android-app)).
+- Native apps for macOS, Windows and Linux ([below](#native-macos-app)).
+- Stock Mumble clients can join through the built-in gateway
+  ([docs/mumble-classic.md](docs/mumble-classic.md)).
 
 ## Quick start
 
@@ -182,7 +196,9 @@ toggle only on Wayland, which lets no program see another's keys), a tray icon w
 connection and mute status, an unread badge, a screen-share picker and
 Switch server in its menus.
 
-Installers are attached to each `v*` release on Forgejo, unsigned. To build
+CI's tag workflow (`desktop-release.yaml`) builds unsigned installers for a
+`v*` release, but no release has been tagged yet: the downloads on
+<https://dist.thenets.org/mumble-neo/> are the native apps below. To build
 from the tree:
 
 ```sh
@@ -232,6 +248,22 @@ make windows        # build the app in the VM (windows/vm/)
 [docs/windows.md](docs/windows.md) covers the layout, the VM, test mode and
 the VM suite.
 
+## Native Linux app
+
+`linux/` is **Mumble Neo for Linux**, a native GTK 4 + libadwaita client in
+C# (Gir.Core), a port of the Windows app on the same portable .NET projects
+(`dotnet/`) and libneo. It is packaged as an AppImage (which updates itself)
+and a Flatpak, for x86_64 and aarch64, and is built and tested in a Fedora
+ARM64 VM (`mumble-neo-linux`, Tart) that `linux/vm/` creates.
+
+```sh
+make linux          # build the app in the VM (linux/vm/)
+make linux-dist     # AppImages and Flatpak bundles in linux/dist/
+```
+
+[docs/linux.md](docs/linux.md) covers the VM, audio, the app, packaging and
+updates.
+
 ## Android app
 
 `android/` is a native Kotlin app (Android 10 and later): the same design as
@@ -242,7 +274,8 @@ are connected it runs a foreground service with an ongoing notification
 with the screen off or another app in front. Global push-to-talk and screen
 sharing are not available on Android.
 
-The APK is attached to each `v*` release. To build it (`make android-sdk`
+The APK is published on <https://dist.thenets.org/mumble-neo/>, with the
+native apps, and updates itself from there. To build it (`make android-sdk`
 installs a JDK and the Android SDK under `~/.local/share`):
 
 ```sh
@@ -311,6 +344,7 @@ handlers. `server/internal/neotest` is the harness for writing more.
 
 ```
 proto/neo/v1/neo.proto        the wire schema (make proto regenerates Go and TS; committed)
+proto/mumble/                 Mumble's own protos, for the classic client gateway
 server/                       Go module github.com/mumble-neo/server
   cmd/mumble-neo/             flags and environment -> internal/app
   internal/app/               Run: certificates, HTTPS + HTTP/3 listeners, the backend
@@ -319,6 +353,8 @@ server/                       Go module github.com/mumble-neo/server
   internal/state/             the state actor: every command handler
   internal/voice/             immutable routing snapshot and the datagram router
   internal/acl/               permission engine (a port of murmur's ACL/group rules)
+  internal/mumble/            the gateway for stock Mumble clients (wire format, OCB2, bridge)
+  cmd/libneo/                 the protocol stack as a C library, for the native apps
   internal/store/             Store interface, sqlite and in-memory implementations
   internal/certs/             dev, rotating QUIC, file and ACME certificates
   internal/web/               the embedded SPA, /healthz, /api/v1/info
@@ -335,9 +371,12 @@ web/                          the web client (Vite, React, TypeScript)
 desktop/                      the desktop app (Electron shell around the server's page; electron-builder)
 desktop-tauri/                the same shell in Tauri 2 (Rust, the system web view; macOS first)
 macos/                        the native macOS app (SwiftUI, Swift audio, libneo: server/cmd/libneo)
+dotnet/                       the .NET projects the Windows and Linux apps share (core, audio, video, native bindings, updates)
 windows/                      the native Windows app (WinUI 3, C# on .NET 9, WASAPI, libneo.dll); windows/vm/ its test VM
+linux/                        the native Linux app (GTK 4 + libadwaita, C#); linux/vm/ its test VM
+android/                      the Android app (Kotlin, the server's page in a WebView)
 design/                       design system and prototypes
-docs/                         deployment, configuration, protocol, CI, the desktop app
+docs/                         deployment, configuration, protocol, CI, the apps, releases
 scripts/dev-restart.sh        what make dev runs
 ```
 
@@ -345,7 +384,11 @@ scripts/dev-restart.sh        what make dev runs
 
 The feature set, the permission bits and the ACL/group semantics come from
 [Mumble](https://github.com/mumble-voip/mumble) (BSD-3-Clause);
-`server/internal/acl` is a port of murmur's `ACL.cpp` and `Group.cpp`.
+`server/internal/acl` is a port of murmur's `ACL.cpp` and `Group.cpp`, and
+`server/internal/mumble/cryptstate` (the classic clients' UDP encryption) a
+port of `CryptStateOCB2.cpp` and its tests (`TestCrypt.cpp`). Those files
+keep The Mumble Developers' copyright notice; Mumble's licence is in
+[proto/mumble/LICENSE](proto/mumble/LICENSE).
 
 ## License
 

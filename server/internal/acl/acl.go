@@ -1,3 +1,8 @@
+// Ported from Mumble's src/ACL.cpp and src/Group.cpp
+// (https://github.com/mumble-voip/mumble):
+// Copyright The Mumble Developers. All rights reserved.
+// Used under the BSD 3-Clause licence, whose text is in proto/mumble/LICENSE.
+
 // Package acl is the permission engine: a pure port of murmur's
 // ChanACL::effectivePermissions / hasPermission and Group::appliesToUser /
 // Group::members (src/ACL.cpp and src/Group.cpp in mumble-voip/mumble), plus

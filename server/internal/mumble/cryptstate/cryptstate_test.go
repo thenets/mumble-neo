@@ -1,3 +1,8 @@
+// Ported from Mumble's src/tests/TestCrypt/TestCrypt.cpp
+// (https://github.com/mumble-voip/mumble):
+// Copyright The Mumble Developers. All rights reserved.
+// Used under the BSD 3-Clause licence, whose text is in proto/mumble/LICENSE.
+
 package cryptstate
 
 import (

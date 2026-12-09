@@ -1,7 +1,7 @@
 # CI and the container image
 
 `.forgejo/workflows/ci.yaml` runs on Forgejo Actions at github.com. It
-checks every pull request and push, and publishes a multi-arch image
+checks every push to `main`, and publishes a multi-arch image
 (linux/amd64 and linux/arm64) to Harbor:
 
 ```
@@ -17,14 +17,19 @@ changes to `android/`, and `android-release.yaml` attaches the APK to each
 
 ## What runs when
 
+No workflow runs on pull requests. The jobs run on a self-hosted runner that
+reaches the host's Docker socket, so a pull request from a fork could run
+code on that host; the project lands work by pushing to `main` and does not
+use pull requests. Run a workflow on another ref by hand (`workflow_dispatch`)
+when needed.
+
 | Event | Jobs | Published tags |
 |---|---|---|
-| Any pull request | web, go, proto, e2e | none |
 | Push to `main` | web, go, proto, e2e; publish after web, go and proto | `latest`, short commit SHA |
 | Tag `v1.2.3` | web, go, proto, e2e; publish after web, go and proto | `1.2.3`, short commit SHA |
-| Pull request or push to `main` touching `desktop/` | desktop: build, smoke | none |
+| Push to `main` touching `desktop/` | desktop: build, smoke | none |
 | Tag `v1.2.3` | desktop-release: linux, windows, macos-zip (or macos); release after linux and windows | installers on the `v1.2.3` release |
-| Pull request or push to `main` touching `android/` | android: build (debug APK, unit tests, lint) | none |
+| Push to `main` touching `android/` | android: build (debug APK, unit tests, lint) | none |
 | Tag `v1.2.3` | android-release: apk, then release | `mumble-neo-1.2.3.apk` and its `.sha256` on the `v1.2.3` release |
 
 - **web**: `npm ci`, type check, the vitest unit tests, production build.
@@ -96,8 +101,8 @@ To use that in CI:
 - The separate `image.yaml` workflow, which pushed
   `quay.io/dednets/mumble-neo` for amd64 and arm64, is merged
   into this one; the multi-arch build now goes to `thenets/mumble-neo`. A
-  deployment that followed `internal/mumble-neo:latest` (a deployment's
-  a deployment) has to switch to `thenets/mumble-neo:latest`
+  deployment that followed `internal/mumble-neo:latest` has to switch to
+  `thenets/mumble-neo:latest`
   when its compose file is updated for the new server (8443/tcp + 8443/udp,
   no murmur; see [deployment.md](deployment.md)).
 
@@ -105,7 +110,7 @@ To use that in CI:
 
 Two workflows, separate from `ci.yaml`, so the image never waits on them.
 
-**`desktop.yaml`** runs on pull requests and pushes to `main` that touch
+**`desktop.yaml`** runs on pushes to `main` that touch
 `desktop/` (or the workflow itself), and by hand:
 
 - **build**: `make desktop` (npm ci, typecheck, compile) in the Playwright
@@ -146,7 +151,7 @@ set `DESKTOP_MACOS_RUNNER` to `true` under **Settings → Actions →
 Variables**.
 
 **`desktop-tauri.yaml`** checks the Tauri app ([desktop-tauri.md](desktop-tauri.md))
-on pull requests and pushes to `main` that touch `desktop-tauri/` or the picker
+on pushes to `main` that touch `desktop-tauri/` or the picker
 page it takes from `desktop/`: in the Playwright image it installs the
 WebKitGTK 4.1 dev packages and Rust (rustup), then runs `make desktop-tauri`
 (the picker page and a debug build) and `cargo test`. It packages nothing and
@@ -233,7 +238,7 @@ make publish      # buildx amd64+arm64, push every tag in TAGS (needs docker log
 
 Two workflows, separate from `ci.yaml` and from the desktop ones.
 
-**`android.yaml`** runs on pull requests and pushes to `main` that touch
+**`android.yaml`** runs on pushes to `main` that touch
 `android/` (or the workflow itself), and by hand. One job, in the Playwright
 image (for its node, which the actions need): `make android-sdk` (a Temurin
 JDK 21 and the Android SDK, in user space), `make android` (debug APK and
