@@ -28,6 +28,8 @@
   signing and releasing.
 - [CI and the container image](ci.md): what runs on Forgejo, publishing,
   releases, the desktop installers and the Android APK.
+- [Screenshots](screenshots.md): the demo scene and the capture scripts
+  behind the pictures on the download page.
 - [Examples](examples/): a compose file.
 - Server internals: [`server/internal/state/README.md`](../server/internal/state/README.md)
   (the state actor's helper API for handler authors).

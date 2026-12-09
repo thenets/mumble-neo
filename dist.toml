@@ -26,6 +26,12 @@ about = "docs/about.md"
 # given --version is published; other files (older builds) are ignored.
 paths = ["macos/dist", "windows/dist", "linux/dist", "android/dist"]
 
+# The tabs on the app's page. Screenshots: scripts/shots/run.sh <platform>
+# (docs/screenshots.md) writes docs/shots/<platform>/*.png.
+[platforms.docker]
+description = "Run the server in a container and your group joins from a browser: the server serves the web client itself, with end-to-end encrypted voice, chat and screen sharing. Nothing to install on the listeners' side."
+screenshots = ["docs/shots/docker/call.png", "docs/shots/docker/chat.png", "docs/shots/docker/settings.png"]
+
 [macos]
 minimum_system_version = "15.0"   # LSMinimumSystemVersion in macos/Resources/Info.plist
 
