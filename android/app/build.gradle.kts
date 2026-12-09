@@ -77,6 +77,14 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = false
     }
+
+    packaging {
+        resources {
+            // BouncyCastle's jar carries Java resources (certificate-path
+            // messages, PQC tables) that Ed25519 never reads.
+            excludes += setOf("org/bouncycastle/**", "META-INF/versions/9/OSGI-INF/**")
+        }
+    }
 }
 
 kotlin {
@@ -89,6 +97,10 @@ kotlin {
 dependencies {
     // WebViewCompat.addDocumentStartJavaScript / addWebMessageListener.
     implementation("androidx.webkit:webkit:1.18.0")
+    // Ed25519 for the self-updater (core/UpdateVerify.kt): the platform has it
+    // only from API 33. Only org.bouncycastle.math.ec.rfc8032.Ed25519 is used;
+    // R8 drops the rest of the provider from the release APK.
+    implementation("org.bouncycastle:bcprov-jdk18on:1.87")
 
     testImplementation("junit:junit:4.13.2")
     // The real org.json for JVM tests (android.jar only has stubs).

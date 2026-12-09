@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "app": "mumble-neo",
+  "name": "Mumble Neo",
+  "channel": "beta",
+  "version": "0.2.0",
+  "build": 42,
+  "published": "2026-12-09T07:56:56Z",
+  "notes": "Test vector for the Android updater.",
+  "artifacts": [
+    {
+      "platform": "windows",
+      "arch": "x86_64",
+      "kind": "zip",
+      "name": "MumbleNeo-0.2.0-win-x64.zip",
+      "url": "https://dist.example.test/mumble-neo/releases/0.2.0/MumbleNeo-0.2.0-win-x64.zip",
+      "size": 44,
+      "sha256": "4a498e6ebba561a2e80d9ed74ad2ee3ee4e4909adbdda6d905c41bdb1b2c51ef",
+      "signature": "IZgzzgqe8ex0GD1zegSn8sM9xw75RDZePWkO915ZfIp9U6vEINkFFIrWMhotvVQzhrVX2fgQEhVbdmOHKl9pBA=="
+    },
+    {
+      "platform": "android",
+      "arch": "universal",
+      "kind": "apk",
+      "name": "mumble-neo-0.2.0.apk",
+      "url": "https://dist.example.test/mumble-neo/releases/0.2.0/mumble-neo-0.2.0.apk",
+      "size": 444905,
+      "sha256": "b50b0877392974e5079c1b721ca0005c68e0e9d10f749f1171103114725c1f99",
+      "signature": "JmlsJe0iqDnFPwowtbw+HJSilaBSfNLUW8aVaGgzgY1MWIDPNbSfdbrgQdiNOEHJsVTfO7aEWlT7IEGEyDNmBw==",
+      "android": {
+        "package": "org.thenets.mumbleneo",
+        "version_code": 2000
+      }
+    }
+  ]
+}
