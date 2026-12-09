@@ -42,4 +42,48 @@
     <string name="save_failed">Could not save %1$s.</string>
     <string name="link_unsupported">This link cannot be opened outside the app.</string>
     <string name="link_no_app">No app can open this link.</string>
+
+    <!-- The self-updater (Updater.kt, docs/android.md "Updates"). -->
+    <string name="picker_updates">Updates</string>
+    <string name="picker_update_available">Update available</string>
+    <string name="channel_updates">Updates</string>
+    <string name="update_title">Updates</string>
+    <string name="update_installed">Installed: %1$s (build %2$d)</string>
+    <string name="update_channel">Channel</string>
+    <string name="update_channel_help">Beta gets new versions first, and also every newer Stable release.</string>
+    <string name="update_automatic">Check for updates automatically (daily)</string>
+    <string name="update_last">Last check: %1$s</string>
+    <string name="update_last_never">Last check: never</string>
+    <string name="update_checking">Checking…</string>
+    <string name="update_check_now">Check now</string>
+    <string name="update_close">Close</string>
+    <string name="update_off_debug">Updates are off in development builds (launch with the extra %1$s=true to turn them on).</string>
+    <string name="update_override">Checking %1$s (a development override).</string>
+    <string name="update_no_releases">No releases on the %1$s channel yet.</string>
+    <string name="update_failed_check">Could not check: %1$s.</string>
+    <string name="update_rejected">Update refused: %1$s.</string>
+    <string name="update_up_to_date">Up to date (newest: %1$s).</string>
+    <string name="update_no_android">Version %1$s has no Android app.</string>
+    <string name="update_found">Version %1$s is available.</string>
+    <string name="update_offer_title">Update available</string>
+    <string name="update_offer">mumble-neo %1$s is available. You have %2$s.</string>
+    <string name="update_offer_restart">Installing replaces the app: Android asks you to confirm, then the app closes. Open it again afterwards.</string>
+    <string name="update_offer_call">You are connected to %1$s. Installing replaces the running app: it disconnects you from the call. Android asks you to confirm first.</string>
+    <string name="update_the_server">the server</string>
+    <string name="update_install">Install</string>
+    <string name="update_later">Later</string>
+    <string name="update_skip">Skip this version</string>
+    <string name="update_cancel">Cancel</string>
+    <string name="update_permission_title">Allow installing updates</string>
+    <string name="update_permission_message">Android asks once before an app may install updates. On the next screen, turn on \"Allow from this source\" for mumble-neo, then come back.</string>
+    <string name="update_permission_open">Open settings</string>
+    <string name="update_not_allowed">mumble-neo is not allowed to install updates, so nothing was installed.</string>
+    <string name="update_downloading">Downloading %1$s</string>
+    <string name="update_download_failed">The update was not installed: %1$s.</string>
+    <string name="update_failed_title">Update failed</string>
+    <string name="update_install_failed">Android did not install the update: %1$s</string>
+    <string name="update_install_conflict">it is signed with a different key than the installed app (%1$s). Uninstalling first works, but deletes the app\'s data, identity keys included.</string>
+    <string name="update_install_storage">there is not enough storage.</string>
+    <string name="update_done_title">mumble-neo updated</string>
+    <string name="update_done_text">Version %1$s is installed. Tap to open.</string>
 </resources>

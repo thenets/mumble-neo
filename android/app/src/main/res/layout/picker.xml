@@ -126,5 +126,16 @@
             android:layout_marginTop="32dp"
             android:textColor="@color/muted"
             android:textSize="12sp" />
+
+        <!-- The self-updater's dialog (Updater.kt); "Update available" when one is known. -->
+        <Button
+            android:id="@+id/updates"
+            style="?android:attr/borderlessButtonStyle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_horizontal"
+            android:minHeight="48dp"
+            android:text="@string/picker_updates"
+            android:textSize="13sp" />
     </LinearLayout>
 </ScrollView>
