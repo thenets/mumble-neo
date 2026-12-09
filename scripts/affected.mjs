@@ -260,6 +260,7 @@ const INERT = [
   { re: /^docs\//, why: 'documentation' },
   { re: /^design\//, why: 'design mocks and prototypes' },
   { re: /^LICENSE$/, why: 'licence' },
+  { re: /^dist\.toml$/, why: 'release configuration: only `dist publish` reads it' },
   { re: /^\.gitignore$|\/\.gitignore$|\.gitkeep$/, why: 'git bookkeeping' },
   { re: /^\.claude\//, why: 'agent settings' },
   { re: /^scripts\/affected\.mjs$/, why: 'this selector' },

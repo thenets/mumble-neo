@@ -27,6 +27,10 @@ make release-publish RELEASE_VERSION=1.2.3 DIST_CHANNEL=beta
   already published cannot change.
 - `dist promote --app-config dist.toml --version 1.2.3 --channel stable` moves
   a version that was on `beta` to `stable` without uploading it again.
+- The text on <https://dist.thenets.org/mumble-neo/> above the downloads is
+  [about.md](about.md) (`about` in `dist.toml`; the rules for it are in the
+  `dist` README, "The project page"). After editing it, `dist regen
+  --app-config dist.toml` puts it on the site without a release.
 
 `RELEASE_VERSION` defaults to the newest `v*` tag. The build number is the
 commit count of `HEAD` (the macOS app's `CFBundleVersion`), so publish from

@@ -12,6 +12,14 @@ id = "mumble-neo"
 name = "Mumble Neo"
 description = "Voice chat for small groups."
 homepage = "https://github.com/thenets/mumble-neo"
+repository = "https://github.com/thenets/mumble-neo"
+license = "BSD-3-Clause"
+category = "Communication"
+tags = ["voice", "chat"]
+icon = "desktop/build/icon.png"
+# The project text on https://dist.thenets.org/mumble-neo/, above the
+# downloads. After editing it: `dist regen --app-config dist.toml`.
+about = "docs/about.md"
 
 # With no files on the command line, publish looks here (relative to this
 # file). Every file in these directories that matches a rule below for the
