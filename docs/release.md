@@ -58,7 +58,17 @@ The manifest format and how a client verifies it are in the dist repo's
   again. A Developer ID build keeps those permissions across versions, and
   `--timestamp` plus notarization would be the next step there.
 - **Android**: the debug key unless `ANDROID_KEYSTORE` (and its passwords) is
-  set. An update only installs over a build signed with the same key.
+  set. An update only installs over a build signed with the same key. The
+  release keystore is `path/to/android-release.jks`, with
+  its variables in `release.env` beside it (an encrypted copy is in the
+  maintainer's private backup). On the Mac, with the SDK
+  Android Studio installed:
+
+  ```sh
+  set -a; . path/to/release.env; set +a
+  ANDROID_HOME=~/Library/Android/sdk JAVA_HOME="$(/usr/libexec/java_home)" \
+    make release-build RELEASE_VERSION=1.2.3 RELEASE_TARGETS=android-apk
+  ```
 - **Windows**: not signed; zips, no installer.
 
 ## Not there yet
