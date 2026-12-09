@@ -101,8 +101,8 @@ To use that in CI:
 - The separate `image.yaml` workflow, which pushed
   `quay.io/dednets/mumble-neo` for amd64 and arm64, is merged
   into this one; the multi-arch build now goes to `thenets/mumble-neo`. A
-  deployment that followed `internal/mumble-neo:latest` (a deployment's
-  a deployment) has to switch to `thenets/mumble-neo:latest`
+  deployment that followed `internal/mumble-neo:latest` has to switch to
+  `thenets/mumble-neo:latest`
   when its compose file is updated for the new server (8443/tcp + 8443/udp,
   no murmur; see [deployment.md](deployment.md)).
 

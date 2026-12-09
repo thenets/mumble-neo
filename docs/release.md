@@ -63,9 +63,9 @@ The manifest format and how a client verifies it are in the dist repo's
   `--timestamp` plus notarization would be the next step there.
 - **Android**: the debug key unless `ANDROID_KEYSTORE` (and its passwords) is
   set. An update only installs over a build signed with the same key. The
-  release keystore is `path/to/android-release.jks`, with
-  its variables in `release.env` beside it (an encrypted copy is in the
-  maintainer's private backup). On the Mac, with the SDK
+  maintainer keeps the release keystore and an env file with its variables
+  outside the repo, backed up; CI gets the same values as secrets
+  ([ci.md](ci.md#the-android-app)). On the Mac, with the SDK
   Android Studio installed:
 
   ```sh
