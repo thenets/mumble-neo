@@ -2,7 +2,7 @@
 
 `.forgejo/workflows/ci.yaml` runs on Forgejo Actions at github.com. It
 checks every push to `main`, and publishes a multi-arch image
-(linux/amd64 and linux/arm64) to Harbor:
+(linux/amd64 and linux/arm64) to quay.io:
 
 ```
 quay.io/dednets/mumble-neo
@@ -48,7 +48,7 @@ when needed.
   job: every browser suite except `e2e-speaker`, each against a fresh server
   on loopback (`E2E_HOST=127.0.0.1`). `e2e-speaker` needs a PulseAudio
   container and stays local.
-- **publish**: runs only when web, go and proto pass. It logs in to Harbor, installs the
+- **publish**: runs only when web, go and proto pass. It logs in to quay.io, installs the
   arm64 binfmt handler, and runs `make publish`, which builds both
   architectures with buildx and pushes every tag. The web and Go stages run on
   the build platform and cross-compile; QEMU is only needed to assemble the
@@ -159,36 +159,33 @@ runs no smoke test yet.
 
 ## One-time setup
 
-### 1. A Harbor robot account
+### 1. The registry: quay.io
 
-In Harbor (registry.example.com), open the `thenets` project → **Robot
-Accounts** → **New Robot Account**, with **Push** and **Pull** on repositories.
-Copy its name (it looks like `robot$example+ci`) and its secret. The project is
-public, so pulling needs no account.
-
-### 2. Repository secrets in Forgejo
-
-In the repository on github.com: **Settings → Actions → Secrets**:
+The image goes to `quay.io/dednets/mumble-neo`, pushed by the robot
+`a robot account`. Its credential is already in Forgejo as two **user-level**
+secrets, so nothing is set per
+repository:
 
 | Secret | Value |
 |---|---|
-| `REGISTRY_USERNAME` | the robot account's full name, `robot$example+…` |
-| `REGISTRY_PASSWORD` | its secret |
-
-### 3. quay.io
-
-The image is also pushed to `quay.io/dednets/mumble-neo`, after the Harbor
-push, with the robot `a robot account`. Its credential is already in Forgejo
-as two **user-level** secrets, `QUAY_USERNAME` and `QUAY_PASSWORD`,
-which every repository sees: nothing is set per repository. (The
-`REGISTRY_*` pair above is set at user level too.)
+| `QUAY_USERNAME` | `a robot account` |
+| `QUAY_PASSWORD` | the robot's token |
 
 Nothing is set up per repository on quay either: `dednets` is an organization
 in which the robot may create repositories, so the first push creates one. A
 repository created that way is private until it is made public in quay's
 settings.
 
-### 4. A runner
+### 2. The mirror: Harbor
+
+Until 2026-12 the image lived at `quay.io/dednets/mumble-neo`,
+and a deployment still pulls it from there, so the publish job pushes the same
+tags to it after the quay push. It uses the Harbor robot in the user-level
+secrets `REGISTRY_USERNAME` (the full name, `robot$example+…`) and
+`REGISTRY_PASSWORD`. When nothing pulls from Harbor any more, delete
+`MIRROR_IMAGE` and the two mirror steps from `ci.yaml`.
+
+### 3. A runner
 
 Every job asks for `runs-on: docker`. The runner's job image must carry node
 and npm (the checkout action and the web job need them), git, make and the
@@ -237,7 +234,7 @@ make publish      # buildx amd64+arm64, push every tag in TAGS (needs docker log
 
 | Symptom | Cause |
 |---|---|
-| `unauthorized` at login or push | `REGISTRY_USERNAME` must be the robot's full name including `robot$`; check the robot has Push on `thenets`. |
+| `unauthorized` at login or push | On quay: the robot `a robot account` lost its token or its place in the organization; a login that succeeds does not prove it may push. On the mirror: `REGISTRY_USERNAME` must be the robot's full name including `robot$`, with Push on `thenets`. |
 | `Cannot connect to the Docker daemon` | The job container has no docker socket; see [the runner](#3-a-runner). |
 | Jobs stay queued | No online runner carries the `docker` label. |
 | `multiple platforms feature is currently not supported for docker driver` | `make publish` needs a buildx builder (`docker buildx create --use`); the workflow creates one. |

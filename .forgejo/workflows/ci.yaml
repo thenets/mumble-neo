@@ -1,6 +1,5 @@
 # CI for mumble-neo: checks on every push to main, and the public
-# multi-arch image quay.io/dednets/mumble-neo on main and v* tags,
-# pushed to quay.io/dednets/mumble-neo as well.
+# multi-arch image quay.io/dednets/mumble-neo on main and v* tags.
 #
 # Runner assumptions (the runner config is not in this repo):
 #   - A Forgejo runner with the label `docker`, whose job image carries node
@@ -16,10 +15,11 @@
 #     generated with.
 #
 # Secrets :
-#   REGISTRY_USERNAME / REGISTRY_PASSWORD - a Harbor robot account with push
-#   access to the `thenets` project on registry.example.com.
 #   QUAY_USERNAME / QUAY_PASSWORD - the quay.io robot a robot account, which
 #   can create and push repositories in the dednets organization.
+#   REGISTRY_USERNAME / REGISTRY_PASSWORD - a Harbor robot account with push
+#   access to the `thenets` project on registry.example.com, for the mirror
+#   push below. It goes when the mirror does.
 
 name: ci
 
@@ -34,7 +34,10 @@ on:
 
 env:
   IMAGE: quay.io/dednets/mumble-neo
-  QUAY_IMAGE: quay.io/dednets/mumble-neo
+  # The registry the image lived in until 2026-12. Still pushed, after quay,
+  # because a deployment still pulls it; delete MIRROR_IMAGE and the two
+  # mirror steps once nothing does.
+  MIRROR_IMAGE: quay.io/dednets/mumble-neo
   # Go for the jobs that run outside the Dockerfile (keep in step with the
   # Dockerfile's GO_VERSION).
   GO_VERSION: "1.27.1"
@@ -139,17 +142,17 @@ jobs:
           # version on main builds.
           fetch-depth: 0
 
-      - name: Log in to registry
+      - name: Log in to quay.io
         env:
-          REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
-          REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
+          QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
+          QUAY_PASSWORD: ${{ secrets.QUAY_PASSWORD }}
         run: |
-          if [ -z "$REGISTRY_USERNAME" ] || [ -z "$REGISTRY_PASSWORD" ]; then
-            echo "REGISTRY_USERNAME / REGISTRY_PASSWORD are not set for this repo" >&2
+          if [ -z "$QUAY_USERNAME" ] || [ -z "$QUAY_PASSWORD" ]; then
+            echo "QUAY_USERNAME / QUAY_PASSWORD are not set" >&2
             exit 1
           fi
-          echo "$REGISTRY_PASSWORD" | docker login registry.example.com \
-            --username "$REGISTRY_USERNAME" --password-stdin
+          echo "$QUAY_PASSWORD" | docker login quay.io \
+            --username "$QUAY_USERNAME" --password-stdin
 
       - name: Compute tags
         id: tags
@@ -192,25 +195,23 @@ jobs:
           VERSION="${{ steps.tags.outputs.version }}"
           TAGS="${{ steps.tags.outputs.tags }}"
 
-      # After the Harbor push on purpose: the deployment pulls from Harbor, so
-      # a quay failure fails this job without costing that image. The second
-      # build is the same builder's cache, so it only pushes.
-      - name: Log in to quay.io
+      # The mirror: the same builder's cache, so this only pushes.
+      - name: Log in to the mirror registry
         env:
-          QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
-          QUAY_PASSWORD: ${{ secrets.QUAY_PASSWORD }}
+          REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+          REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
         run: |
-          if [ -z "$QUAY_USERNAME" ] || [ -z "$QUAY_PASSWORD" ]; then
-            echo "QUAY_USERNAME / QUAY_PASSWORD are not set" >&2
+          if [ -z "$REGISTRY_USERNAME" ] || [ -z "$REGISTRY_PASSWORD" ]; then
+            echo "REGISTRY_USERNAME / REGISTRY_PASSWORD are not set" >&2
             exit 1
           fi
-          echo "$QUAY_PASSWORD" | docker login quay.io \
-            --username "$QUAY_USERNAME" --password-stdin
+          echo "$REGISTRY_PASSWORD" | docker login registry.example.com \
+            --username "$REGISTRY_USERNAME" --password-stdin
 
-      - name: Build and push to quay.io
+      - name: Build and push to the mirror
         run: >-
           make publish
-          IMAGE="$QUAY_IMAGE"
+          IMAGE="$MIRROR_IMAGE"
           PLATFORMS=linux/amd64,linux/arm64
           COMMIT="${{ steps.tags.outputs.short }}"
           VERSION="${{ steps.tags.outputs.version }}"
