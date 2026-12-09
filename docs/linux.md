@@ -984,8 +984,14 @@ No root is ever asked for.
 
 Restart now writes `apply-update.sh` (embedded in Neo.Platform.Linux) to
 `~/.cache/mumble-neo/update/apply-<build>-<time>/` and starts it with the
-host's `/bin/sh` under `setsid` (a session of its own, so closing the
-terminal the app ran from does not end it), then quits. The helper's
+host's `/bin/sh` in a systemd user scope of its own (`systemd-run --user
+--scope`, plus `setsid`), then waits up to 5 s for the helper to write
+its `started` file, and only then quits. The scope matters when the app
+itself runs as a user service (`systemd-run`, a unit, `run-session.sh` in
+the VM): systemd stops every process of a service when its main process
+exits, `setsid` or not, and the first VM run lost the helper that way.
+Without a user manager it falls back to `setsid` alone (a session of its
+own, so closing the terminal the app ran from does not end it). The helper's
 environment is the app's minus everything that points into the running
 AppImage's mount (`AppImageEnvironment`: `APPIMAGE`, `APPDIR`, `ARGV0`,
 `OWD`, the bundled `usr/lib` on `LD_LIBRARY_PATH`, linuxdeploy's GTK hook
@@ -1075,3 +1081,19 @@ and `NEO_UPDATE_PUBKEY=<the throwaway key>`; in test mode (to drive it
 with `press` and `update`) add `NEO_UPDATER=1`. Flip a byte of the
 published AppImage to see it refused; `NEO_UPDATE_TEST_FAIL=launch` (in the
 app's environment, which the helper inherits) shows the rollback.
+
+**Checked in the VM** (aarch64, throwaway key, local site): 0.0.1 (build 1)
+found 0.0.3 at the scheduled check during a call and held it; the bar,
+Settings and the in-call confirm (Restart Now / When I Disconnect /
+Cancel) showed; after When I Disconnect, disconnecting swapped the file
+(new inode, the 0.0.3 SHA-256), the helper logged ready and removed the
+backup, and the relaunched app reported `version=0.0.3 running=3` with the
+"Updated" bar. A published AppImage with one byte flipped was refused
+("SHA-256 does not match the signed manifest"), nothing staged. A 0.0.5
+truncated after the AppImage header (it passes verification, the runtime
+cannot mount it, exit 127) was swapped in, rolled back, and 0.0.3 came back
+with "The new version did not start, so the previous one was put back".
+A read-only folder gave "cannot update itself here" with the download
+page; `FLATPAK_ID` set (the Flatpak's detection, on the AppImage) gave the
+"available" notice from a scheduled check, with nothing downloaded.
+`--appimage-updateinformation` printed the stable zsync URL.

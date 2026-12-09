@@ -119,4 +119,7 @@ The manifest format and how a client verifies it are in the dist repo's
   `zsync|https://dist.thenets.org/mumble-neo/stable/MumbleNeo-<arch>.AppImage.zsync`
   for AppImageUpdate and Gear Lever (`LINUX_APPIMAGE_CHANNEL`), which finds
   nothing until a stable release exists. A Flatpak repository (so that
-  `flatpak update` works) is a possible next step.
+  `flatpak update` works) is a possible next step. Checked in the Linux VM
+  against a local site with a throwaway key (aarch64): an update applied
+  after a held call, a tampered download refused, a new build that does
+  not start rolled back; not yet against the real site or on x86_64.
