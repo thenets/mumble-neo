@@ -1,3 +1,8 @@
+// Ported from Mumble's src/crypto/CryptStateOCB2.cpp
+// (https://github.com/mumble-voip/mumble):
+// Copyright The Mumble Developers. All rights reserved.
+// Used under the BSD 3-Clause licence, whose text is in proto/mumble/LICENSE.
+
 // Package cryptstate is Mumble's UDP encryption, OCB2-AES128, ported from
 // upstream src/crypto/CryptStateOCB2.cpp (master) so that it interoperates
 // byte for byte with Mumble clients and murmur:

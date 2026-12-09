@@ -345,7 +345,11 @@ scripts/dev-restart.sh        what make dev runs
 
 The feature set, the permission bits and the ACL/group semantics come from
 [Mumble](https://github.com/mumble-voip/mumble) (BSD-3-Clause);
-`server/internal/acl` is a port of murmur's `ACL.cpp` and `Group.cpp`.
+`server/internal/acl` is a port of murmur's `ACL.cpp` and `Group.cpp`, and
+`server/internal/mumble/cryptstate` (the classic clients' UDP encryption) a
+port of `CryptStateOCB2.cpp` and its tests (`TestCrypt.cpp`). Those files
+keep The Mumble Developers' copyright notice; Mumble's licence is in
+[proto/mumble/LICENSE](proto/mumble/LICENSE).
 
 ## License
 
