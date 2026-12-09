@@ -58,7 +58,7 @@ type Server struct {
 	log     *slog.Logger
 	quic    *quic.Config
 	wt      *webtransport.Server
-	limiter *ipLimiter
+	limiter *ipLimiter // never nil
 
 	unauth atomic.Int64
 	addr   atomic.Pointer[net.UDPAddr]
@@ -92,6 +92,9 @@ func NewServer(opts Options) (*Server, error) {
 	if opts.StreamKindTimeout <= 0 {
 		opts.StreamKindTimeout = DefaultStreamKindTimeout
 	}
+	if opts.ConnectRate <= 0 {
+		opts.ConnectRate = DefaultConnectRate
+	}
 	if opts.ConnectBurst <= 0 {
 		opts.ConnectBurst = DefaultConnectBurst
 	}
@@ -111,9 +114,7 @@ func NewServer(opts Options) (*Server, error) {
 		conns:     map[*quic.Conn]int{},
 		listeners: map[*quic.EarlyListener]struct{}{},
 	}
-	if opts.ConnectRate > 0 {
-		s.limiter = newIPLimiter(opts.ConnectRate, opts.ConnectBurst)
-	}
+	s.limiter = newIPLimiter(opts.ConnectRate, opts.ConnectBurst)
 	s.quic = &quic.Config{
 		MaxIdleTimeout:                   opts.IdleTimeout,
 		KeepAlivePeriod:                  opts.KeepAlive,
@@ -350,7 +351,7 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "origin not allowed", http.StatusForbidden)
 		return
 	}
-	if s.limiter != nil && !s.limiter.allow(remote.Addr(), time.Now()) {
+	if !s.limiter.allow(remote.Addr(), time.Now()) {
 		log.Info("webtransport CONNECT refused: rate limited")
 		http.Error(w, "too many connection attempts", http.StatusTooManyRequests)
 		return

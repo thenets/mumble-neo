@@ -25,6 +25,7 @@ import (
 	"github.com/mumble-neo/server/internal/mumble/classictest"
 	"github.com/mumble-neo/server/internal/neoclient"
 	"github.com/mumble-neo/server/internal/pb"
+	"github.com/mumble-neo/server/internal/transport"
 	"github.com/mumble-neo/server/internal/web"
 	"github.com/mumble-neo/server/internal/wire"
 )
@@ -148,6 +149,36 @@ func TestRunServesInfoHealthAndWebTransport(t *testing.T) {
 	}
 	if _, err := client.Get(base + "/healthz"); err == nil {
 		t.Error("server still answering after shutdown")
+	}
+}
+
+// The server as Run builds it limits connection attempts per client IP
+// (docs/protocol.md): past the default burst, the relay endpoint answers 429.
+// The requests carry no Sec-WebSocket-Key, so the ones the limiter lets
+// through fail the upgrade (400) without opening a session.
+func TestRunLimitsConnectsPerIP(t *testing.T) {
+	l, _ := startRun(t)
+	base := "https://" + l.TCP.String()
+	client := insecureClient()
+	statuses := map[int]int{}
+	for range transport.DefaultConnectBurst + 1 {
+		req, err := http.NewRequest(http.MethodGet, base+web.RelayPath, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Connection", "Upgrade")
+		req.Header.Set("Upgrade", "websocket")
+		req.Header.Set("Sec-WebSocket-Protocol", transport.RelaySubprotocol)
+		req.Header.Set("Origin", base)
+		rsp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rsp.Body.Close()
+		statuses[rsp.StatusCode]++
+	}
+	if statuses[http.StatusBadRequest] != transport.DefaultConnectBurst || statuses[http.StatusTooManyRequests] != 1 {
+		t.Fatalf("statuses = %v, want %d x 400 then 1 x 429", statuses, transport.DefaultConnectBurst)
 	}
 }
 

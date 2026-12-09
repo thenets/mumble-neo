@@ -93,8 +93,10 @@ checks, before accepting the CONNECT:
 
 1. **Origin**: same host as the request, one of `-allowed-origins`, or any with
    `-allow-any-origin`. Otherwise HTTP 403.
-2. **Per-IP connection rate** (token bucket). Otherwise HTTP 429.
-3. **Unauthenticated cap**: sessions still in the handshake. Otherwise HTTP 503.
+2. **Per-IP connection rate**: a token bucket per client address, 2 per
+   second with a burst of 10, always on. Otherwise HTTP 429.
+3. **Unauthenticated cap**: sessions still in the handshake, 100. Otherwise
+   HTTP 503.
 
 QUIC parameters: idle timeout 30 s, keepalive 10 s, datagrams enabled.
 

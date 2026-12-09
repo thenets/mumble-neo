@@ -179,7 +179,12 @@ type Options struct {
 	HTTP http.Handler
 	// Handler receives accepted sessions.
 	Handler Handler
-	// ConnectRate / ConnectBurst limit CONNECTs per client IP (per second).
+	// ConnectRate / ConnectBurst limit CONNECTs (WebTransport and relay
+	// together) per client IP: a token bucket refilled at ConnectRate per
+	// second, holding ConnectBurst; an attempt with no token left gets 429.
+	// The limit is always on: zero or negative means the default (2/s,
+	// burst 10). To get it out of the way, as tests whose clients all dial
+	// from 127.0.0.1 do, set both very high (neotest uses 1e6, 1e6).
 	ConnectRate  float64
 	ConnectBurst int
 	// MaxUnauthenticated caps sessions that have not finished the handshake;
