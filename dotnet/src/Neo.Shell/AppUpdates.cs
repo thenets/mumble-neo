@@ -57,6 +57,33 @@ public static class AppUpdates
         return outcome;
     }
 
+    /// <summary>
+    /// The app is up (its window shown): tell the update helper that started
+    /// it (NEO_UPDATE_READY_FILE), which otherwise puts the previous version
+    /// back. NEO_UPDATE_TEST_CRASH=1 (set by the helper only for its rollback
+    /// test) exits here instead, as a build that cannot start would.
+    /// </summary>
+    public static void SignalReady()
+    {
+        var path = LaunchOptions.Value("NEO_UPDATE_READY_FILE");
+        if (path is null) return;
+        Environment.SetEnvironmentVariable("NEO_UPDATE_READY_FILE", null);
+        if (LaunchOptions.Value("NEO_UPDATE_TEST_CRASH") == "1")
+        {
+            Log.Info("updater: NEO_UPDATE_TEST_CRASH: exiting before saying ready");
+            Environment.Exit(3);
+        }
+        try
+        {
+            File.WriteAllText(path, $"{Environment.ProcessId}\n");
+            Log.Info($"updater: ready ({AppBuild.Current.Display})");
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Log.Error("updater: cannot write the ready file", e);
+        }
+    }
+
     private sealed class BlobPrefsStore(IBlobStorage storage) : IUpdatePrefsStore
     {
         public byte[]? Load() => storage.Data(StorageKey);

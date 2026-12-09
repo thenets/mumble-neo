@@ -107,7 +107,7 @@ public sealed class TrayIcon : IDisposable
             _icon.Icon = IconFor(st);
             StateChanged?.Invoke(st);
         }
-        var menu = TrayModel.Menu(_model, _app.Prefs.CloseToTray);
+        var menu = TrayModel.Menu(_model, _app.Prefs.CloseToTray, updates: App.Current.Updates?.Updater is not null);
         if (_menu is null || !_menu.SequenceEqual(menu))
         {
             _menu = menu;
@@ -148,6 +148,10 @@ public sealed class TrayIcon : IDisposable
                 Refresh();
                 break;
             case TrayAction.Quit: _quit(); break;
+            case TrayAction.CheckForUpdates:
+                _showWindow();
+                App.Current.Updates?.CheckNow();
+                break;
         }
     }
 

@@ -11,7 +11,7 @@ namespace Neo.Shell;
 
 public enum TrayState { Offline, Idle, Talking, Muted, Deafened }
 
-public enum TrayAction { None, ToggleMute, ToggleDeaf, Show, Disconnect, ToggleCloseToTray, Quit }
+public enum TrayAction { None, ToggleMute, ToggleDeaf, Show, Disconnect, ToggleCloseToTray, Quit, CheckForUpdates }
 
 public sealed record TrayItem(string Label, TrayAction Action, bool Enabled = true, bool Separator = false, bool? Checked = null)
 {
@@ -50,13 +50,17 @@ public static class TrayModel
 
     public static string Tooltip(AppModel model) => Tooltip(Of(model), model.State.Synced ? model.Address : null);
 
-    /// <summary>The status item's menu (StatusItemController.menuNeedsUpdate), with the close-to-tray choice before Quit.</summary>
-    public static List<TrayItem> Menu(AppModel model, bool closeToTray)
+    /// <summary>
+    /// The status item's menu (StatusItemController.menuNeedsUpdate), with the
+    /// close-to-tray choice before Quit, and "Check for Updates…" when this
+    /// launch runs the updater (the Mac has it in the app menu).
+    /// </summary>
+    public static List<TrayItem> Menu(AppModel model, bool closeToTray, bool updates = false)
     {
         var s = model.Settings.Settings;
         var connected = model.State.Synced;
         var me = model.SelfUser;
-        return
+        List<TrayItem> menu =
         [
             TrayItem.Note(Tooltip(model)),
             TrayItem.Note($"{MicModes.Label(s.MicMode)}: {MicModes.ShortHint(s.MicMode, s.PttKey, s.GlobalPttKey)}"),
@@ -70,6 +74,8 @@ public static class TrayModel
             new("Keep running in the tray when closed", TrayAction.ToggleCloseToTray, Checked: closeToTray),
             new("Quit Mumble Neo", TrayAction.Quit),
         ];
+        if (updates) menu.Insert(menu.Count - 2, new TrayItem("Check for Updates…", TrayAction.CheckForUpdates));
+        return menu;
     }
 
     /// <summary>Run a menu pick that only needs the model (the window's own picks are the caller's).</summary>

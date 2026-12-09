@@ -512,7 +512,52 @@ public sealed class SettingsPaneView : IDisposable
             if (st.RttMs is { } r) session.Add(Ui.ValueRow("Round trip", $"{Math.Round(r)} ms"));
         }
         Section("Session", session);
+        Updates();
         Section("About", AppServices.Versions.Select(v => (UIElement)Ui.ValueRow(v.Item1, v.Item2)));
+    }
+
+    /// <summary>Self-update (the Mac's Settings › Connection › Updates): channel, daily checks, last check, Check now / Restart now.</summary>
+    private void Updates()
+    {
+        var ui = App.Current.Updates;
+        var rows = new List<UIElement> { Ui.ValueRow("Installed", global::Neo.Update.AppBuild.Current.Display) };
+        if (ui?.Updater is not { } u)
+        {
+            rows.Add(Ui.Notice(Glyph.Info, ui?.Switch.Explanation ?? "Updates are off.", Brand.Secondary));
+            Section("Updates", rows);
+            return;
+        }
+        var channels = Ui.HStack(16);
+        foreach (var c in new[] { global::Neo.Update.UpdateChannel.Stable, global::Neo.Update.UpdateChannel.Beta })
+        {
+            var channel = c;
+            var label = global::Neo.Update.UpdateChannels.Label(c);
+            // Radio buttons, not a combo box: the pane is redrawn while connected, which would close an open drop-down.
+            var rb = new RadioButton { Content = label, GroupName = "update-channel", IsChecked = u.Channel == c, MinWidth = 0 };
+            rb.Checked += (_, _) => u.Channel = channel;
+            channels.Children.Add(rb.Named(label + " channel"));
+        }
+        rows.Add(Ui.Row("Channel", channels, "Beta gets new versions first, and newer stable ones too."));
+        var auto = Ui.Toggle(u.AutomaticChecks, on => u.AutomaticChecks = on).Named("Check for updates automatically");
+        rows.Add(Ui.Row("Check automatically", auto, "Once a day. Never restarts by itself during a call."));
+        rows.Add(Ui.ValueRow("Last check", UpdateWords.LastCheck(u.LastCheck, DateTimeOffset.Now)));
+        var status = Ui.Text(UpdateWords.Status(u.Status, u.Staged, u.RestartPending), 14, wrap: true);
+        status.Foreground = u.Status.Phase is global::Neo.Update.UpdatePhase.Failed && u.Staged is null ? Brand.WarnBrush : Brand.Secondary;
+        var g = Ui.Columns("*", "auto");
+        g.ColumnSpacing = 16;
+        status.VerticalAlignment = VerticalAlignment.Center;
+        g.Children.Add(status.At(0));
+        var buttons = Ui.HStack(8);
+        if (u.Staged is not null && u.Status.Phase != global::Neo.Update.UpdatePhase.Applying)
+            buttons.Children.Add(Ui.Button("Restart now", () => ui.RestartNow(), accent: true).Named("Restart now"));
+        if (u.Status.Phase == global::Neo.Update.UpdatePhase.CannotInstall)
+            buttons.Children.Add(Ui.Button("Download page", UpdateUi.OpenDownloadPage).Named("Download page"));
+        buttons.Children.Add(Ui.Button("Check now", ui.CheckNow, enabled: !u.Busy && u.Status.Phase != global::Neo.Update.UpdatePhase.Applying).Named("Check now"));
+        buttons.VerticalAlignment = VerticalAlignment.Center;
+        g.Children.Add(buttons.At(1));
+        rows.Add(g);
+        if (ui.Outcome is { } o) rows.Add(Ui.Notice(o.Ok ? Glyph.Info : Glyph.Warning, o.Describe(global::Neo.Update.AppBuild.Current), o.Ok ? Brand.Secondary : Brand.WarnBrush));
+        Section("Updates", rows, "Updates come from dist.thenets.org, signed with the Mumble Neo release key, and replace this folder; your settings and identity are kept elsewhere and stay as they are.");
     }
 
     // Diagnostics

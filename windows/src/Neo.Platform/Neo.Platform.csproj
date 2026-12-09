@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!-- Windows services: WASAPI, hotkeys, Credential Manager, CNG identity key,
        taskbar badge, cameras (Camera/: Media Foundation through
-       Windows.Media.Capture). Windows only (not in dotnet/Portable.slnf). -->
+       Windows.Media.Capture), the self-update apply step (Updates/). Windows only (not in dotnet/Portable.slnf). -->
   <PropertyGroup>
     <TargetFramework>net9.0-windows10.0.22621.0</TargetFramework>
     <TargetPlatformMinVersion>10.0.22000.0</TargetPlatformMinVersion>
@@ -20,5 +20,12 @@
     <!-- ICameraDevices (Camera/WindowsCameras.cs); MonoClock is Neo.Native's. -->
     <ProjectReference Include="../../../dotnet/src/Neo.Video/Neo.Video.csproj" />
     <ProjectReference Include="../../../dotnet/src/Neo.Native/Neo.Native.csproj" />
+    <!-- Updates/: the Windows installer of the shared updater. -->
+    <ProjectReference Include="../../../dotnet/src/Neo.Update/Neo.Update.csproj" />
+  </ItemGroup>
+
+  <!-- The helper that swaps the app folder after the app quits (Updates/WindowsUpdateInstaller.cs). -->
+  <ItemGroup>
+    <EmbeddedResource Include="Updates/apply-update.ps1" LogicalName="Neo.Platform.Updates.apply-update.ps1" />
   </ItemGroup>
 </Project>

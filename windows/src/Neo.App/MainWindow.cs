@@ -1,6 +1,6 @@
 // The main window (the Mac's AppDelegate window and RootView/MainView): Mica,
 // a custom title bar carrying the Server and Whisper menus, Members and
-// Settings (TitleBar.cs), then the join view until a sync and the workspace
+// Settings (TitleBar.cs), the update banner (Updates.cs), then the join view until a sync and the workspace
 // after it: channel tree | chat | member panel, the camera grid above the
 // chat and the voice dock under it, the connection banner and toasts on top,
 // and the dialogs.
@@ -28,7 +28,8 @@ public sealed class MainWindow : Window
     private Workspace? _workspace;
     private DialogPresenter? _dialogs;
 
-    public MainWindow(AppServices app, Action openSettings)
+    /// <param name="banner">The update banner (UpdateUi), in a row of its own under the title bar.</param>
+    public MainWindow(AppServices app, Action openSettings, FrameworkElement? banner = null)
     {
         _app = app;
         _model = app.Model;
@@ -40,9 +41,15 @@ public sealed class MainWindow : Window
         Place(app.Launch);
 
         _root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        _root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         _root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         _root.RequestedTheme = Themes.Element(_app.Launch.Appearance) ?? Themes.Element(_model.Settings.Settings.Theme);
-        Grid.SetRow(_body, 1);
+        if (banner is not null)
+        {
+            Grid.SetRow(banner, 1);
+            _root.Children.Add(banner);
+        }
+        Grid.SetRow(_body, 2);
         _root.Children.Add(_body);
         Content = _root;
 

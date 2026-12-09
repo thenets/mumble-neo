@@ -87,6 +87,7 @@ public sealed class SettingsWindow : Window
         _model.PropertyChanged += OnModel;
         _app.Devices.Changed += OnDevices;
         _app.Keys.PlanChanged += OnPlan;
+        if (App.Current.Updates is { } updates) updates.Changed += OnUpdates;
         Closed += (_, _) =>
         {
             // Closing the window ends the loopback test, as leaving its pane does.
@@ -96,7 +97,20 @@ public sealed class SettingsWindow : Window
             _model.PropertyChanged -= OnModel;
             _app.Devices.Changed -= OnDevices;
             _app.Keys.PlanChanged -= OnPlan;
+            if (App.Current.Updates is { } u) u.Changed -= OnUpdates;
         };
+    }
+
+    /// <summary>The updater's status or preferences changed: the Connection pane's Updates section follows.</summary>
+    private void OnUpdates()
+    {
+        if (_pane != SettingsPane.Connection || _queued) return;
+        _queued = true;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            _queued = false;
+            Show(_pane);
+        });
     }
 
     /// <summary>Devices came or went: the panes with device pickers or the engine report are drawn again.</summary>

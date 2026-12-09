@@ -375,10 +375,10 @@ windows: ## Native Windows app: the DLLs, then sync to the VM and dotnet publish
 	windows/vm/sync.sh "$(CURDIR)" "$(WINDOWS_LANE)"
 	windows/vm/ssh.sh 'cd C:\neo\$(WINDOWS_LANE)\windows; dotnet publish src\Neo.App\Neo.App.csproj -c Debug -r $(WINDOWS_RID) -o publish\$(WINDOWS_RID); exit $$LASTEXITCODE'
 
-windows-dist: ## Native Windows app: self-contained release zips (win-arm64, win-x64) built in the VM, copied to windows/dist/
+windows-dist: ## Native Windows app: self-contained release zips (win-arm64, win-x64) built in the VM, copied to windows/dist/ (build number: RELEASE_BUILD, the commit count)
 	dotnet/scripts/native.sh win-arm64 win-x64
 	windows/vm/sync.sh "$(CURDIR)" "$(WINDOWS_LANE)"
-	windows/vm/ssh.sh 'cd C:\neo\$(WINDOWS_LANE)\windows; powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1 -Version "$(VERSION)"; exit $$LASTEXITCODE'
+	windows/vm/ssh.sh 'cd C:\neo\$(WINDOWS_LANE)\windows; powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1 -Version "$(VERSION)" -Build $(RELEASE_BUILD); exit $$LASTEXITCODE'
 	mkdir -p windows/dist
 	windows/vm/ssh.sh 'tar.exe -C C:\neo\$(WINDOWS_LANE)\windows\dist -cf - .' | tar -C windows/dist -xf -
 	@ls -l windows/dist/*.zip

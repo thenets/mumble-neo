@@ -4,6 +4,7 @@
 //   <parent>\<name>                  the app, wherever the user unpacked it
 //   <parent>\<name>.update-<build>   the verified zip, unpacked (staging)
 //   <parent>\<name>.old-<build>      the app as it was, during the swap
+//   <parent>\<name>.failed-<build>   an update that did not start, set aside
 //
 // Siblings, so that the swap is two renames on one volume: atomic each, and
 // quick. Each directory the updater makes carries a marker file, and only a
@@ -56,8 +57,8 @@ public sealed record AppDirectory(string Path, string Parent, string Name)
     }
 
     /// <summary>
-    /// Remove what an earlier update left beside the app (a staging or backup
-    /// directory with the marker). Best effort; returns what it removed.
+    /// Remove what an earlier update left beside the app (a staging, backup
+    /// or failed directory with the marker). Best effort; returns what it removed.
     /// </summary>
     public IReadOnlyList<string> CleanLeftovers(long? keepStagingBuild = null)
     {
@@ -76,7 +77,7 @@ public sealed record AppDirectory(string Path, string Parent, string Name)
             var name = System.IO.Path.GetFileName(d);
             if (name.Length <= Name.Length + 1 || !name.StartsWith(Name + ".", StringComparison.Ordinal)) continue;
             var rest = name[(Name.Length + 1)..];
-            var kind = rest.StartsWith("update-", StringComparison.Ordinal) ? "update-" : rest.StartsWith("old-", StringComparison.Ordinal) ? "old-" : null;
+            var kind = new[] { "update-", "old-", "failed-" }.FirstOrDefault(k => rest.StartsWith(k, StringComparison.Ordinal));
             if (kind is null || !long.TryParse(rest[kind.Length..], out var build)) continue;
             if (kind == "update-" && build == keepStagingBuild) continue;
             if (DeleteMarked(d)) removed.Add(d);

@@ -16,6 +16,7 @@ public partial class App : Application
     private ChatDesktop? _chatDesktop;
     private TrayIcon? _tray;
     private GlobalKeys? _globalKeys;
+    private UpdateUi? _updates;
     private bool _quitting;
     private readonly LaunchOptions _launch = LaunchOptions.Current();
 
@@ -46,6 +47,9 @@ public partial class App : Application
 
     /// <summary>The notification-area icon (null when the shell refused it).</summary>
     public TrayIcon? Tray => _tray;
+
+    /// <summary>Self-update: the updater (when this launch runs it), its banner, its checks.</summary>
+    public UpdateUi? Updates => _updates;
 
     /// <summary>The global keyboard hook (null when Windows refused it).</summary>
     public GlobalKeys? GlobalKeys => _globalKeys;
@@ -79,10 +83,19 @@ public partial class App : Application
     {
         _services = new AppServices(_launch, Platform());
         AvatarPictures.Store = _services.Blobs;
-        _window = new MainWindow(_services, OpenSettings);
+        try
+        {
+            _updates = new UpdateUi(_services, Quit);
+        }
+        catch (Exception e)
+        {
+            Log.Error("updater", e);
+        }
+        _window = new MainWindow(_services, OpenSettings, _updates?.Banner);
         _window.Closed += (_, _) =>
         {
             _settings?.Close();
+            _updates?.Dispose();
             _testMode?.Dispose();
             _chatDesktop?.Dispose();
             _tray?.Dispose();
@@ -130,6 +143,9 @@ public partial class App : Application
             }
         }
         if (_launch.OpenSettings) AppServices.After(500, () => OpenSettings(_launch.SettingsPane));
+        _updates?.Start();
+        // Started by the update helper: say the new version is up, or it puts the old one back.
+        global::Neo.Shell.AppUpdates.SignalReady();
     }
 
     /// <summary>Quit cleanly: disconnect, stop the audio (closing NEO_TEST_RECORD), then end the app (exit 0).</summary>
@@ -145,6 +161,8 @@ public partial class App : Application
         _tray = null;
         _globalKeys?.Dispose();
         _globalKeys = null;
+        _updates?.Dispose();
+        _updates = null;
         _services?.Dispose();
         Exit();
     }
