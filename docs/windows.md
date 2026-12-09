@@ -140,7 +140,8 @@ build whose libneo is broken can still update to one that works):
 | `AppDirectory.cs` | the sibling folders and `ZipStaging` (below) |
 | `Policy.cs` | the build stamp, the feed and its overrides, on/off (`UpdaterSwitch`), daily checks, when to show |
 | `UpdatePrefs.cs` | channel, automatic checks, last check (JSON in the app's storage), and the helper's outcome file |
-| `Updater.cs` | the state machine the shells drive; `IUpdateInstaller` and `ZipDirectoryInstaller`; what Linux still needs (comment at the top) |
+| `AppImage.cs` | the Linux AppImage's staged and backup siblings, and the environment a relaunch drops ([linux.md](linux.md#updates)) |
+| `Updater.cs` | the state machine the shells drive; `IUpdateInstaller` and `ZipDirectoryInstaller`; how each platform applies (comment at the top) |
 
 `Neo.Shell/AppUpdates.cs` wires it to the app model (a session in progress
 holds the restart), `Logic/UpdateWords.cs` holds the words. Windows adds

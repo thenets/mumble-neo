@@ -733,7 +733,10 @@ make linux-dist        # both, plus the x86_64 ones (built under qemu-user, not 
 Each runs `dotnet/scripts/native.sh` for the Linux rids on the host first,
 then, under the VM lock, syncs to `~/neo/$(LINUX_LANE)` and runs the
 package scripts there. `<version>` is `LINUX_VERSION` (default: `git
-describe`, without a leading `v`). State stays in `linux/packaging/build/`
+describe`, without a leading `v`). Both packages are stamped with the
+release build (`RELEASE_BUILD`, as `NEO_BUILD`), and the AppImage carries
+the update information of `LINUX_APPIMAGE_CHANNEL` (stable by default): see
+[Updates](#updates). State stays in `linux/packaging/build/`
 in the VM (gitignored, kept by `sync.sh`), so rebuilds are incremental.
 
 | | |
@@ -905,3 +908,170 @@ validate` pass; `flatpak-builder-lint` is not installed in the VM.
   against the bundled GTK;
 - a Flathub build (offline sources, libneo from source), and signing
   (bundles come from a local repo, AppImages are unsigned).
+
+## Updates
+
+The app updates itself from dist.thenets.org ([release.md](release.md)),
+on the shared core the Windows app uses (`dotnet/src/Neo.Update`; its files
+are listed in [windows.md](windows.md#updates)): the channel's signed
+`manifest.json`, then the file, checked for size, SHA-256 and its own
+ed25519 signature before anything is done with it. What it can do depends on
+how it was installed (`LinuxInstall.Detect` in
+`linux/src/Neo.Platform.Linux/Updates/LinuxUpdateInstallers.cs`):
+
+| Installed as | Detected by | What the updater does |
+|---|---|---|
+| AppImage | `$APPIMAGE` (set by the type2 runtime) naming a file | replaces the AppImage in place, with a rollback |
+| Flatpak | `/.flatpak-info` (or `$FLATPAK_ID`) | checks, and says when a newer bundle is out; never installs |
+| anything else (a development build, a publish run by hand) | neither | off ("This copy of Mumble Neo cannot update itself."); with `NEO_UPDATER=1` it checks and says it cannot install |
+
+**The build number.** As on Windows, newer means a higher build
+(`RELEASE_BUILD`, the commit count), stamped as `NeoBuild`.
+`make linux-appimage`, `linux-flatpak` and `linux-dist` pass
+`NEO_BUILD=$(RELEASE_BUILD)` to `appimage/build.sh` and `flatpak.sh`, which
+publish with `-p:NeoBuild=` (the Flatpak manifest reads it from
+`build/meta/build`, beside `build/meta/version`) and
+`-p:InformationalVersion=<version>`. A build stamped 0 is a development
+build. 0.1.0 (build 848) was built before this, so it is stamped 0 and has
+no updater: its users update once by hand.
+
+**In the app** (`Neo.Linux.App/Updates.cs`, `Logic/UpdateBar.cs`):
+Settings › Connection › Updates has the installed version and build, the
+channel (Stable by default, or Beta, as an `AdwToggleGroup`), "Check
+automatically", the last check, the status, and Check now / Restart now /
+Download page (when it cannot install); its footnote says what an update
+replaces for this kind of install. "Check for Updates…" is also in the tray
+menu. A check runs 30 seconds after launch and then once a day (a GLib
+timer looks every 30 minutes). A found update is downloaded and staged in
+the background, then a bar under the header bar offers **Restart now** or
+**Later**. During a session it is held: no bar from a scheduled check, and
+the bar says restarting disconnects you and offers **When I disconnect**.
+"Restart now" in Settings during a session asks first (an `AdwAlertDialog`:
+Cancel, When I Disconnect, Restart Now), since Settings covers the bar. The
+app never restarts by itself during a call. A channel with nothing on it yet
+(Stable answers 404 today) is quiet on a scheduled check and says "No
+releases yet" on a manual one. The bar also says, once, how the last update
+went (`NEO_UPDATE_RESULT`).
+
+**On or off.** Off in debug builds, in test mode and with the fake engine;
+`NEO_UPDATER=1` forces it on and `NEO_UPDATER=0` off; `NEO_UPDATE_FEED`
+and `NEO_UPDATE_PUBKEY` point it at a test site and key, exactly as on
+Windows. Settings says why when it is off. Test mode's `update` word says
+what the updater and the bar say (`update check` is Check now).
+
+### The AppImage
+
+Beside the AppImage, in its own folder (`Neo.Update/AppImage.cs`):
+
+- `.<name>.update-<build>`: the verified AppImage, copied there (`.part`
+  first) and made executable. Staging refuses a file without the AppImage
+  type 2 magic (ELF, then `AI\x02` at offset 8), and never overwrites a
+  file of that name it did not make.
+- `.<name>.old-<build>`: the AppImage as it was, a hard link to it (a copy
+  on a filesystem without hard links), kept until the new build says it is
+  up.
+
+Hidden, so that a folder watcher that integrates every AppImage it sees
+(appimaged, AppImageLauncher) does not list them. The updater deletes only
+files of these names that are regular files and AppImages (the magic
+stands in for the zip folders' marker file), at the next launch. The
+AppImage's own name never changes, so a desktop entry, a symlink or Gear
+Lever's entry keeps pointing at it (a symlinked `$APPIMAGE` is resolved and
+the real file is replaced). Before downloading, the app probes that it can
+create a file in the AppImage's folder; if not (a system folder, a
+read-only mount), Settings and the bar say so and offer the download page.
+No root is ever asked for.
+
+Restart now writes `apply-update.sh` (embedded in Neo.Platform.Linux) to
+`~/.cache/mumble-neo/update/apply-<build>-<time>/` and starts it with the
+host's `/bin/sh` under `setsid` (a session of its own, so closing the
+terminal the app ran from does not end it), then quits. The helper's
+environment is the app's minus everything that points into the running
+AppImage's mount (`AppImageEnvironment`: `APPIMAGE`, `APPDIR`, `ARGV0`,
+`OWD`, the bundled `usr/lib` on `LD_LIBRARY_PATH`, linuxdeploy's GTK hook
+variables), which disappears when the app exits. The helper:
+
+1. waits for the app's process to exit (60 s; a zombie counts as gone);
+2. hard-links the AppImage to `.old-<build>` (or copies it); if that fails,
+   nothing has changed and the old app starts again;
+3. renames `.update-<build>` over the AppImage: one `rename(2)` in one
+   directory, so the path is the old file or the new one at every moment,
+   never missing; on failure the backup is removed and the old app starts;
+4. starts the new AppImage and waits up to 90 s for it to write the file
+   named by `NEO_UPDATE_READY_FILE` (right after its window is up). If it
+   exits first, the backup is renamed back over it (the same atomic rename)
+   and the old app starts. Still starting after 90 s: the backup stays;
+5. removes `.old-<build>`.
+
+The outcome (ok, or the step that failed and why) goes to `result.json`
+beside the script, named by `NEO_UPDATE_RESULT` for the relaunched app;
+the helper's log is `apply.log` and the new app's output `app.log` there;
+folders older than a day are removed at a later launch.
+`NEO_UPDATE_TEST_FAIL=backup|swap|launch` makes a step fail on purpose
+(launch: the new build exits before it says it is up). User data is not in
+the AppImage (`~/.local/share/mumble-neo`, the Secret Service,
+`~/.cache/mumble-neo`), so an update touches nothing the user owns.
+
+A new build that does not start is downloaded and offered again at the
+next check, as on Windows; nothing remembers that it failed.
+
+**Update information, for other tools.** The AppImage also carries
+`zsync|https://dist.thenets.org/mumble-neo/<channel>/MumbleNeo-<arch>.AppImage.zsync`
+in its `.upd_info` section (`appimagetool -u`, `container.sh`), with
+`<arch>` as the site names it (`arm64`, `x86_64`; `dist.toml`'s
+`zsync_name = "MumbleNeo"`; the live site has
+`/mumble-neo/beta/MumbleNeo-arm64.AppImage.zsync` and `…-x86_64…`). So
+AppImageUpdate and Gear Lever can update it too (by zsync's own checksums;
+the app's own updater trusts only the signed manifest). The channel is
+`LINUX_APPIMAGE_CHANNEL` (`APPIMAGE_CHANNEL` in `build.sh`): **stable** by
+default, because a build cannot know which channel it will be published
+to, and stable is what an install follows unless the user chooses Beta.
+Stable answers 404 until a stable release exists, so until then those tools
+find nothing; `LINUX_APPIMAGE_CHANNEL=beta` embeds beta instead, `none`
+nothing. Check it with `./MumbleNeo-*.AppImage --appimage-updateinformation`.
+
+### The Flatpak
+
+A Flatpak cannot replace itself: `/app` is read-only inside the sandbox,
+and installing from inside would need `--talk-name=org.freedesktop.Flatpak`
+(`flatpak-spawn --host flatpak install`), which defeats the sandbox.
+`FlatpakUpdateInstaller` checks the channel for a newer `flatpak` artifact
+of its arch and stops there (CannotInstall, before any download): the bar
+says "Mumble Neo <version> is available" with the download page (also
+after a scheduled check, once per build), Settings' footnote says a new
+version comes as a new bundle from the download page, installed over this
+one with `flatpak install --user --bundle`. The page opens through
+`GtkUriLauncher` (the OpenURI portal inside the sandbox). A possible next
+step: a Flatpak repository on dist.thenets.org (an OSTree repo plus a
+`.flatpakref`), so that `flatpak update` and GNOME Software update it.
+
+### Testing
+
+On the host: `dotnet test dotnet/tests/Neo.Shell.Tests --filter
+FullyQualifiedName~AppImage` (names, the probe, staging, leftovers, the
+relaunch environment, the Updater with an AppImage artifact and a tampered
+one), `dotnet test linux/tests/Neo.Platform.Linux.Tests --filter
+FullyQualifiedName~Updates` (the real `apply-update.sh` against fake
+AppImages: the swap, a new build that exits, the test switch at each step,
+an app that does not quit, the backup being a second name of the old file;
+it runs on any Unix host), `dotnet test linux/tests/Neo.Linux.App.Tests
+--filter FullyQualifiedName~UpdateBar` (the bar's buttons and what a check
+says).
+
+End to end, in the VM only, never with the real signing key or the real
+remote: a throwaway key and a local site.
+
+```sh
+dist keygen --key "$tmp/e2e.key"                     # prints the public key
+make linux-appimage LINUX_LANE=<lane> LINUX_VERSION=0.0.1 RELEASE_BUILD=1   # and again with 0.0.2 / 2
+dist publish --key "$tmp/e2e.key" --app-config dist.toml --version 0.0.2 --build 2 \
+  --channel stable --remote "$tmp/www" --base-url http://192.168.64.1:8765 linux/dist/MumbleNeo-0.0.2-aarch64.AppImage
+python3 -m http.server 8765 --bind 192.168.64.1 --directory "$tmp/www"
+```
+
+Copy the 0.0.1 AppImage into the VM and start it in the session
+(`run-session.sh`) with `NEO_UPDATE_FEED=http://192.168.64.1:8765/mumble-neo`
+and `NEO_UPDATE_PUBKEY=<the throwaway key>`; in test mode (to drive it
+with `press` and `update`) add `NEO_UPDATER=1`. Flip a byte of the
+published AppImage to see it refused; `NEO_UPDATE_TEST_FAIL=launch` (in the
+app's environment, which the helper inherits) shows the rollback.

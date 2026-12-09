@@ -105,6 +105,18 @@ The manifest format and how a client verifies it are in the dist repo's
   key: 0.0.1 to a newer build, a tampered zip refused, a failed swap and a
   new build that does not start both rolled back, and an update held during
   a call until the user disconnects.
-- **Linux** does not check the site yet. It can reuse
-  `dotnet/src/Neo.Update` (what it still needs is noted at the top of
-  `Updater.cs`); a Flatpak cannot replace itself and is left to Flatpak.
+- **Linux** checks the site itself ([linux.md](linux.md#updates)), on the
+  Windows app's shared core: the channel's signed `manifest.json`, daily
+  and from "Check now" (Settings › Connection › Updates, or the tray menu).
+  The **AppImage** downloads, verifies and stages the new AppImage beside
+  itself and, on restart, a helper renames it over the old one (keeping a
+  hard-linked backup until the new build is up, renaming it back if it does
+  not start). The **Flatpak** cannot replace itself: it only says when a
+  newer bundle is out, and points at the download page. Off in debug builds
+  and test mode. `make linux-*` stamps the packages with `RELEASE_BUILD`;
+  0.1.0 (build 848) predates the updater, so its users update once by hand.
+  The AppImage also embeds
+  `zsync|https://dist.thenets.org/mumble-neo/stable/MumbleNeo-<arch>.AppImage.zsync`
+  for AppImageUpdate and Gear Lever (`LINUX_APPIMAGE_CHANNEL`), which finds
+  nothing until a stable release exists. A Flatpak repository (so that
+  `flatpak update` works) is a possible next step.
