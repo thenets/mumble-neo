@@ -1,0 +1,77 @@
+# What `dist publish` uploads to dist.thenets.org and how it describes it
+# (the maintainer's `dist` tool, not public; docs/release.md here).
+#
+#   make release-build   RELEASE_VERSION=1.4.0     the packages, into */dist
+#   make release-publish RELEASE_VERSION=1.4.0 DIST_CHANNEL=beta
+#
+# The build number is `git rev-list --count HEAD`, the macOS app's
+# CFBundleVersion (macos/scripts/bundle.sh), because Sparkle compares it: so
+# publish from the commit the packages were built from.
+
+id = "mumble-neo"
+name = "Mumble Neo"
+description = "Voice chat for small groups."
+homepage = "https://github.com/thenets/mumble-neo"
+
+# With no files on the command line, publish looks here (relative to this
+# file). Every file in these directories that matches a rule below for the
+# given --version is published; other files (older builds) are ignored.
+paths = ["macos/dist", "windows/dist", "linux/dist", "android/dist"]
+
+[macos]
+minimum_system_version = "15.0"   # LSMinimumSystemVersion in macos/Resources/Info.plist
+
+[android]
+package = "org.thenets.mumbleneo" # checked against the APK; used if it cannot be read
+
+[appimage]
+# Stable zsync names: /mumble-neo/<channel>/MumbleNeo-<arch>.AppImage.zsync
+zsync_name = "MumbleNeo"
+
+# beta also offers stable releases newer than its own (the default).
+[channels.stable]
+[channels.beta]
+follows = ["stable"]
+
+# Rules: `match` is a glob on the file's base name; {version} is --version.
+# `kind` defaults to the extension (dmg, zip, apk, appimage, flatpak).
+
+[[artifact]]                       # macos/dist/MumbleNeo-<v>.dmg (universal build)
+match = "MumbleNeo-{version}.dmg"
+platform = "macos"
+arch = "universal"
+
+[[artifact]]                       # windows/dist/MumbleNeo-<v>-win-arm64.zip
+match = "MumbleNeo-{version}-win-arm64.zip"
+platform = "windows"
+arch = "arm64"
+
+[[artifact]]                       # windows/dist/MumbleNeo-<v>-win-x64.zip
+match = "MumbleNeo-{version}-win-x64.zip"
+platform = "windows"
+arch = "x86_64"
+
+[[artifact]]                       # linux/dist/MumbleNeo-<v>-aarch64.AppImage
+match = "MumbleNeo-{version}-aarch64.AppImage"
+platform = "linux"
+arch = "arm64"
+
+[[artifact]]
+match = "MumbleNeo-{version}-x86_64.AppImage"
+platform = "linux"
+arch = "x86_64"
+
+[[artifact]]                       # linux/dist/MumbleNeo-<v>-<arch>.flatpak
+match = "MumbleNeo-{version}-aarch64.flatpak"
+platform = "linux"
+arch = "arm64"
+
+[[artifact]]
+match = "MumbleNeo-{version}-x86_64.flatpak"
+platform = "linux"
+arch = "x86_64"
+
+[[artifact]]                       # android/dist/mumble-neo-<v>.apk; package and versionCode read from it
+match = "mumble-neo-{version}.apk"
+platform = "android"
+arch = "universal"

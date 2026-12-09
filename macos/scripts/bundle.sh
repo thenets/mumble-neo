@@ -33,8 +33,9 @@ for b in "$bin"/*.bundle; do
 	[ -e "$b" ] && cp -R "$b" "$app/Contents/Resources/"
 done
 
+# The version: NEO_VERSION (make release-build), else the newest tag.
 tag="$(cd "$root" && git describe --tags --abbrev=0 2>/dev/null || true)"
-short="${tag#v}"
+short="${NEO_VERSION:-${tag#v}}"
 [[ "$short" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || short=0.0.0
 build="$(cd "$root" && git rev-list --count HEAD 2>/dev/null || echo 0)"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $short" -c "Set :CFBundleVersion $build" "$app/Contents/Info.plist"

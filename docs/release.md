@@ -1,0 +1,60 @@
+# Releasing the native apps on dist.thenets.org
+
+`https://dist.thenets.org` is where the native apps are downloaded from, and
+where their updaters will look. It is a static site, written by the `dist`
+tool (the maintainer's, not public; `make install` there
+puts `dist` on the PATH). `dist.toml` at the root of this repo tells it which
+files in `*/dist` are which platform and architecture.
+
+This is separate from the `v*` tag release that CI does ([ci.md](ci.md): the
+container image, the Electron installers and an APK on the Forgejo release).
+
+## A release
+
+```sh
+make release-build   RELEASE_VERSION=1.2.3
+make release-publish RELEASE_VERSION=1.2.3 DIST_CHANNEL=beta
+```
+
+- `release-build` runs `macos-dist`, `android-apk`, `windows-dist` and
+  `linux-dist` one after the other, all with that version. The Windows and
+  Linux ones build in their VMs. `RELEASE_TARGETS="macos-dist android-apk"`
+  builds only some.
+- `release-publish` uploads every `*/dist` file of that version that
+  `dist.toml` claims, then writes the signed manifest, the Sparkle appcast and
+  the download pages. `DIST_FLAGS=--dry-run` shows what it would do.
+- Publishing the same version again adds the platforms built since; a file
+  already published cannot change.
+- `dist promote --app-config dist.toml --version 1.2.3 --channel stable` moves
+  a version that was on `beta` to `stable` without uploading it again.
+
+`RELEASE_VERSION` defaults to the newest `v*` tag. The build number is the
+commit count of `HEAD` (the macOS app's `CFBundleVersion`), so publish from
+the commit the packages were built from.
+
+## What is on the site
+
+| Path | What |
+|---|---|
+| `/mumble-neo/` | The download page |
+| `/mumble-neo/<channel>/manifest.json` (+ `.sig`) | The newest release of the channel, every platform; signed with the site's ed25519 key |
+| `/mumble-neo/<channel>/appcast.xml` | The same for Sparkle on macOS |
+| `/mumble-neo/<channel>/MumbleNeo-<arch>.AppImage.zsync` | For AppImageUpdate (needs `zsyncmake` where `dist publish` runs) |
+| `/mumble-neo/releases/<version>/` | The files; never rewritten |
+
+The manifest format and how a client verifies it are in the dist repo's
+`docs/manifest.md`.
+
+## Signing, as it stands
+
+- **macOS**: ad hoc unless `MACOS_SIGN_IDENTITY` names a certificate; not
+  notarized. A Developer ID build is what an updater needs to keep the
+  microphone permission across versions.
+- **Android**: the debug key unless `ANDROID_KEYSTORE` (and its passwords) is
+  set. An update only installs over a build signed with the same key.
+- **Windows**: not signed; zips, no installer.
+
+## Not there yet
+
+No native app checks the site for updates yet; each platform's updater is its
+own piece of work.
