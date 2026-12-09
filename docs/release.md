@@ -67,8 +67,9 @@ The manifest format and how a client verifies it are in the dist repo's
   the channel's `appcast.xml`, chosen in Settings (Stable by default, or
   Beta), daily and from "Check for Updates…". It is off in debug builds and
   test mode. Version 0.1.0 was published before the updater existed, so its
-  users update once by hand. Not yet checked in the test VM: a launch of
-  the bundle with the framework loaded, and a real update from a local
-  appcast.
+  users update once by hand. Checked in the test VM: the app starts with
+  the framework, the real beta feed offers 0.1.0 to an older build, and an
+  ad hoc 0.0.1 updates itself to 0.0.2 from a local appcast
+  ([macos.md](macos.md#testing-an-update-in-the-vm-only)).
 - **Windows, Linux and Android** do not check the site yet; each platform's
   updater is its own piece of work.

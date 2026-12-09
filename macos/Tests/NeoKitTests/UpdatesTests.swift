@@ -35,6 +35,14 @@ struct UpdateFeedTests {
         }
     }
 
+    @Test func onlyAMissingFeedIsAnUnpublishedChannel() {
+        #expect(UpdateFeed.isUnpublished(httpStatus: 404))
+        #expect(UpdateFeed.isUnpublished(httpStatus: 410))
+        for other in [nil, 200, 304, 403, 500, 503] as [Int?] {
+            #expect(!UpdateFeed.isUnpublished(httpStatus: other), "\(other ?? 0)")
+        }
+    }
+
     @Test func infoPlistFeedIsTheStableOne() throws {
         // The built-in SUFeedURL must stay the default channel's feed.
         let plist = URL(fileURLWithPath: #filePath)

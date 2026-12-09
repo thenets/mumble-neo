@@ -464,16 +464,21 @@ dist.thenets.org publishes per channel ([release.md](release.md)):
 - **`sparkle:version`** is the build number, the app's `CFBundleVersion`
   (`git rev-list --count HEAD`, set by `bundle.sh`); Sparkle compares that.
 - **A channel with nothing on it** answers 404. A scheduled check stays
-  quiet (a log line on stderr); "Check for Updates…" shows Sparkle's
-  "update error" alert.
+  quiet (a log line on stderr). "Check for Updates…" asks the feed first (a
+  HEAD request): on 404 or 410 it says "No releases on the Stable channel
+  yet" instead of Sparkle's generic "update error"; anything else, a
+  network failure included, goes to Sparkle's own check.
 - **A live session is never cut** (the spirit of the web client's
   `web/src/update/decide.ts`; a relaunch cannot resume a session, so any
   session that is not idle counts). A scheduled update found while you are
   joining, connected or reconnecting is held (Sparkle's gentle reminders)
   and shown when the session ends; the menu item shows it at any time.
   Install and Relaunch during a session asks first ("Relaunch Now" or "When
-  I Disconnect"). An update the user let download by itself installs when
-  the app quits.
+  I Disconnect"); with "When I Disconnect", quitting instead installs the
+  update without relaunching. An update the user let download by itself
+  installs when the app quits. A scheduled update found while the app is in
+  the background is put behind its windows (Sparkle's own choice); the menu
+  item brings it to the front.
 - **Off** in test mode (`NEO_TEST_JOIN`), on FakeEngine (`NEO_FAKE`), in
   debug builds (`make macos`) and outside an `.app` bundle: no updater
   object is made, so nothing checks the network or shows a prompt, and the
@@ -515,25 +520,34 @@ microphone and camera permissions (they are tied to the code signature).
 
 ### Testing an update (in the VM only)
 
-An old build, a newer one published to a local directory with the site key
-(the app trusts only that key), and the old one pointed at it:
+An old build and a newer one that trust a throwaway key, the newer one
+published with that key to a local directory, and the old one pointed at
+it. The site's own key never leaves the host; the Info.plist edit is for the
+VM's scratch copy of the tree only:
 
 ```sh
+dist keygen --key ~/updtest/test.key
+/usr/libexec/PlistBuddy -c "Set :SUPublicEDKey $(dist pubkey --key ~/updtest/test.key)" macos/Resources/Info.plist
 cd macos && swift build -c release && cd ..
 NEO_VERSION=0.0.1 NEO_BUILD=1 CONFIG=release macos/scripts/bundle.sh
 ditto "macos/build/Mumble Neo.app" "/Applications/Mumble Neo.app"
 NEO_VERSION=0.0.2 NEO_BUILD=2 CONFIG=release macos/scripts/bundle.sh
 macos/scripts/dmg.sh 0.0.2
-dist publish --app-config dist.toml --version 0.0.2 --channel beta --build 2 \
-  --remote /tmp/dist-site --base-url http://127.0.0.1:8765 macos/dist/MumbleNeo-0.0.2.dmg
-(cd /tmp/dist-site && python3 -m http.server 8765) &
-NEO_UPDATE_FEED=http://127.0.0.1:8765/mumble-neo/beta/appcast.xml \
+dist publish --config /dev/null --key ~/updtest/test.key --app-config dist.toml \
+  --version 0.0.2 --channel beta --build 2 \
+  --remote ~/updtest/site --base-url http://127.0.0.1:8765 macos/dist/MumbleNeo-0.0.2.dmg
+(cd ~/updtest/site && python3 -m http.server 8765 --bind 127.0.0.1) &
+NEO_EPHEMERAL=1 NEO_UPDATE_FEED=http://127.0.0.1:8765/mumble-neo/beta/appcast.xml \
   "/Applications/Mumble Neo.app/Contents/MacOS/MumbleNeo"
 ```
 
-"Check for Updates…" offers 0.0.2; Install and Relaunch replaces the app,
-and About shows 0.0.2 (2). `dist publish` needs the site's signing key
-(`DIST_SIGNING_KEY`) where it runs.
+"Check for Updates…" offers 0.0.2; Install Update downloads and checks it,
+Install and Relaunch replaces the app, and About shows 0.0.2 (2). For the
+session cases, run the old build in test mode with the updater forced on
+(`NEO_UPDATER=1 NEO_TEST_JOIN=127.0.0.1:<port> NEO_TEST_TOFU=accept`, stdin
+held open by a FIFO) against a local server: its first check finds 0.0.2
+while connected and logs `update 0.0.2 held until the session ends`; Voice ›
+Disconnect shows it. Done this way in `mumble-neo-mac` on 2026-12-09.
 
 ## Known issues
 

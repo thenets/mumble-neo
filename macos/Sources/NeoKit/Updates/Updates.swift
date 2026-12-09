@@ -65,6 +65,14 @@ public enum UpdateFeed {
         }
         return url(for: channel)
     }
+
+    /// A user-asked check looks at the feed first (a HEAD request): a
+    /// channel nothing was published on yet answers 404 (or 410), and the
+    /// app says so instead of Sparkle's generic "update error". Anything
+    /// else, a failure included, goes on to Sparkle's own check.
+    public static func isUnpublished(httpStatus: Int?) -> Bool {
+        httpStatus == 404 || httpStatus == 410
+    }
 }
 
 /// Whether this launch runs the updater, and why not.

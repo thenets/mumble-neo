@@ -74,7 +74,7 @@ final class Updater: NSObject {
             log("channel \(channel.rawValue): \(feedURL)")
         }
         model.onAutomaticChecks = { u.automaticallyChecksForUpdates = $0 }
-        model.onCheck = { [weak self] in self?.controller?.checkForUpdates(nil) }
+        model.onCheck = { [weak self] in self?.checkForUpdates() }
         observations = [
             u.observe(\.canCheckForUpdates, options: [.initial, .new]) { [weak self] u, _ in
                 MainActor.assumeIsolated { self?.model.canCheck = u.canCheckForUpdates }
@@ -90,6 +90,36 @@ final class Updater: NSObject {
     }
 
     var feedURL: String { UpdateFeed.resolve(channel: model.channel, override: feedOverride) }
+
+    /// "Check for Updates…": Sparkle's check, unless the feed is not there
+    /// at all (a channel with nothing published yet), which gets a plain
+    /// notice instead of Sparkle's "update error" alert.
+    private func checkForUpdates() {
+        guard let url = URL(string: feedURL) else { return }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+        request.httpMethod = "HEAD"
+        let channel = model.channel
+        let overridden = feedOverride != nil && feedURL != UpdateFeed.url(for: channel)
+        model.canCheck = false
+        Task { @MainActor [weak self] in
+            let status = (try? await URLSession.shared.data(for: request)).flatMap { ($0.1 as? HTTPURLResponse)?.statusCode }
+            guard let self, let controller = self.controller else { return }
+            self.model.canCheck = controller.updater.canCheckForUpdates
+            guard UpdateFeed.isUnpublished(httpStatus: status) else {
+                controller.checkForUpdates(nil)
+                return
+            }
+            self.log("no feed at \(url.absoluteString) (HTTP \(status ?? 0))")
+            let alert = NSAlert()
+            alert.messageText = overridden ? "No releases at this feed" : "No releases on the \(channel.label) channel yet"
+            alert.informativeText = overridden
+                ? "\(url.absoluteString) is not there (NEO_UPDATE_FEED)."
+                : "Nothing has been published on \(channel.label) yet."
+                    + (channel == .stable ? " Beta gets new versions first (Settings › Connection › Updates)." : "")
+            NSApp.activate()
+            alert.runModal()
+        }
+    }
 
     /// When the session ends: show a held update, or run a waiting relaunch.
     private func watchSession() {
