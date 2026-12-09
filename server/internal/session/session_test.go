@@ -73,6 +73,8 @@ func startServer(t *testing.T, tweak func(*config.Config, *session.Options)) *te
 		}),
 		CheckOrigin: func(string, *http.Request) bool { return true },
 		HTTP:        http.NotFoundHandler(),
+		// Every test client dials from 127.0.0.1: the per-IP limit out of the way.
+		ConnectRate: 1e6, ConnectBurst: 1e6,
 	})
 	if err != nil {
 		t.Fatal(err)

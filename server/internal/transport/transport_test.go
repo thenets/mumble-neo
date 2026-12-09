@@ -482,6 +482,48 @@ func TestConnectRateLimit(t *testing.T) {
 	}
 }
 
+// The per-IP CONNECT limit is on with zero-value options: the default burst
+// passes, the next attempt from the same address gets 429, on WebTransport
+// and on the relay alike (they share the bucket).
+func TestConnectRateLimitOnByDefault(t *testing.T) {
+	t.Run("webtransport", func(t *testing.T) {
+		hs := startServer(t, newEchoHandler(), nil)
+		for i := range transport.DefaultConnectBurst {
+			if _, _, err := hs.dial(dialOpts{}); err != nil {
+				t.Fatalf("dial %d: %v", i, err)
+			}
+		}
+		rsp, _, err := hs.dial(dialOpts{})
+		if err == nil || rsp == nil || rsp.StatusCode != http.StatusTooManyRequests {
+			t.Fatalf("dial %d: %v (%v), want 429", transport.DefaultConnectBurst, rsp, err)
+		}
+	})
+	t.Run("relay", func(t *testing.T) {
+		hs := startServer(t, newEchoHandler(), nil)
+		f := hs.relay()
+		for i := range transport.DefaultConnectBurst {
+			if _, _, err := f.dial(relayOpts{}); err != nil {
+				t.Fatalf("relay dial %d: %v", i, err)
+			}
+		}
+		rsp, _, err := f.dial(relayOpts{})
+		if err == nil || rsp == nil || rsp.StatusCode != http.StatusTooManyRequests {
+			t.Fatalf("relay dial %d: %v (%v), want 429", transport.DefaultConnectBurst, rsp, err)
+		}
+	})
+}
+
+// A very high rate and burst is the documented way to get the limit out of
+// the way (neotest does it: every test client dials from 127.0.0.1).
+func TestConnectRateLimitOutOfTheWay(t *testing.T) {
+	hs := startServer(t, newEchoHandler(), func(o *transport.Options) { o.ConnectRate, o.ConnectBurst = 1e6, 1e6 })
+	for i := range transport.DefaultConnectBurst + 5 {
+		if _, _, err := hs.dial(dialOpts{}); err != nil {
+			t.Fatalf("dial %d: %v", i, err)
+		}
+	}
+}
+
 func TestPlainHTTP3Routes(t *testing.T) {
 	hs := startServer(t, newEchoHandler(), nil)
 	tr := &http3.Transport{TLSClientConfig: hs.pinnedTLS()}

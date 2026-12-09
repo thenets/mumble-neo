@@ -66,7 +66,7 @@ func (s *Server) serveRelay(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "origin not allowed", http.StatusForbidden)
 		return
 	}
-	if s.limiter != nil && !s.limiter.allow(remote.Addr(), time.Now()) {
+	if !s.limiter.allow(remote.Addr(), time.Now()) {
 		log.Info("relay upgrade refused: rate limited")
 		http.Error(w, "too many connection attempts", http.StatusTooManyRequests)
 		return
