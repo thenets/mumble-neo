@@ -60,11 +60,9 @@ jobs:
     # Electron window on a shared runner. A failure still shows as a red job.
     continue-on-error: true
     env:
-      # The suite drives Electron, not playwright's browsers.
-      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
       # Serve and dial on loopback.
       E2E_HOST: 127.0.0.1
-      # Ubuntu 24.04 does not let an unprivileged process make the user
+      # Ubuntu (24.04 on) does not let an unprivileged process make the user
       # namespaces Chromium's sandbox needs; the smoke test passes
       # --no-sandbox with this (desktop/test/smoke.mjs), as it does as root.
       DESKTOP_NO_SANDBOX: "1"
@@ -91,6 +89,22 @@ jobs:
       # The server binary (with the web client embedded) the smoke test
       # connects the app to.
       - run: make server
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
       - run: make desktop
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+      # The suite drives Electron, and its camera case a Chromium from the
+      # playwright desktop/package-lock.json pins (the Forgejo job's image
+      # carries one).
+      - name: Playwright version (desktop/package-lock.json)
+        id: pw
+        run: echo "version=$(node -p "require('./desktop/package-lock.json').packages['node_modules/playwright'].version")" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.pw.outputs.version }}
+      - run: npx playwright install --with-deps chromium
+        working-directory: desktop
       # xvfb-run gives Electron a display.
       - run: xvfb-run -a make desktop-test

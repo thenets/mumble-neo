@@ -42,12 +42,16 @@ on `ubuntu-latest`:
   --with-deps chromium`, `~/.cache/ms-playwright` cached per version). On a
   failure the per-suite logs are kept as the run's artifact. Like the
   Forgejo job it is `continue-on-error`: a red e2e job does not fail the run.
+  `scripts/gate.sh` gives a failed suite in `GATE_RETRY` one retry alone.
+  Which suites run on which event: [below](#pull-requests-and-main).
 - **android**: `make android-sdk` (Temurin JDK 21 and the SDK packages,
   digest-checked, cached), `make android`, `make android-lint`; reports kept
   as an artifact. The runner image's own JDK and SDK are not used.
 - **desktop smoke**: `xvfb-run -a make desktop-test` with
-  `DESKTOP_NO_SANDBOX=1`, since Ubuntu 24.04 does not let an unprivileged
-  process create the user namespaces Chromium's sandbox needs.
+  `DESKTOP_NO_SANDBOX=1`, since Ubuntu (24.04 on) does not let an
+  unprivileged process create the user namespaces Chromium's sandbox needs.
+  It also installs the Chromium of the playwright `desktop/package-lock.json`
+  pins, for its camera case (the Forgejo job's image carries one).
   `continue-on-error`, as on Forgejo.
 - **desktop-tauri**: the WebKitGTK dev packages from apt and Rust stable
   through the runner's own rustup (which checks each component's SHA-256);
@@ -55,10 +59,17 @@ on `ubuntu-latest`:
 
 ### Pull requests and `main`
 
-Every pull request gets go, web, proto and the browser suites, minus three:
-`relay` (starts a Caddy container, which changes the host's network under
-every browser), `screenshare` and `camera` (frame pacing and frame rate
-checks). Those three run on pushes to `main` and by hand.
+Every pull request gets go, web, proto and the browser suites of `make
+e2e-all`, minus three:
+
+- `relay` starts a Caddy container, which changes the host's network under
+  every browser on it; it runs on pushes to `main` and by hand.
+- `screenshare` and `camera` measure frame pacing and frame rates (30 fps
+  sent, 8-10+ fps drawn). On a standard GitHub-hosted runner (no GPU, few
+  cores) Chromium draws 1-4 fps and both fail every time, the retry alone
+  included, so they do not run by default: start `ci` by hand with
+  `video_suites` to try them (for example on a larger runner), and run them
+  in the local gate. The Forgejo e2e job still runs them.
 
 The lab and fake-engine pages (`vista-lab`, `theme-ui`, … `classic-ui`),
 `e2e-transfers`, `e2e-screenshare-net`, `e2e-speaker`, `make integration` on

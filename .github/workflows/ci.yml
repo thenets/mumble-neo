@@ -14,6 +14,11 @@ on:
     branches: [main, "ci/**"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      video_suites:
+        description: "Also run the screenshare and camera suites (they miss their frame-rate checks on a standard hosted runner)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -123,18 +128,27 @@ jobs:
     strategy:
       fail-fast: false
       # make e2e-all's suites (E2E_ALL in the Makefile), by their
-      # scripts/gate.sh names, in two shards of similar length. main_only: the
-      # suites that measure frame pacing and rates (screenshare, camera) or
-      # start a docker container that changes the host's network (relay); they
-      # run on pushes to main and by hand, not on every pull request.
+      # scripts/gate.sh names, in two shards of similar length.
+      #   main_only: relay starts a docker container, which changes the host's
+      #     network under every browser on it; it runs on pushes to main and by
+      #     hand, not on every pull request.
+      #   video: screenshare and camera measure frame pacing and frame rates
+      #     (30 fps sent, 8-10+ fps drawn). On a standard hosted runner (no
+      #     GPU, few cores) Chromium draws 1-4 fps and both fail every time,
+      #     retry included, so they run only when asked for
+      #     (workflow_dispatch, video_suites) and in the local gate.
       matrix:
         include:
           - shard: 1
-            suites: update e2ee harness server-status
-            main_only: relay screenshare camera
+            suites: update harness server-status
+            main_only: relay
+            video: screenshare camera
           - shard: 2
-            suites: settings admin-settings default-voice status admin join voice reconnect avatar cert e2e unsupported
+            # The suite named "e2e" (web/e2e.mjs) is run by its own step:
+            # to scripts/gate.sh, "e2e" is the whole group.
+            suites: e2ee settings admin-settings default-voice status admin join voice reconnect avatar cert unsupported
             main_only: ""
+            video: ""
     env:
       # Serve and dial on loopback.
       E2E_HOST: 127.0.0.1
@@ -173,6 +187,8 @@ jobs:
         env:
           SUITES: ${{ matrix.suites }}
           MAIN_ONLY: ${{ matrix.main_only }}
+          VIDEO: ${{ matrix.video }}
+          VIDEO_WANTED: ${{ inputs.video_suites && 'yes' || 'no' }}
           EVENT: ${{ github.event_name }}
           # One suite at a time, as E2E_JOBS=1 on the Forgejo runner;
           # the binary is already built.
@@ -181,8 +197,12 @@ jobs:
           GATE_LOGS: ${{ github.workspace }}/.gate/logs/ci
         run: |
           if [ "$EVENT" != pull_request ]; then SUITES="$MAIN_ONLY $SUITES"; fi
+          if [ "$VIDEO_WANTED" = yes ]; then SUITES="$VIDEO $SUITES"; fi
           # shellcheck disable=SC2086 # a list of suite names
           scripts/gate.sh $SUITES
+      - name: suite e2e (web/e2e.mjs)
+        if: matrix.shard == 2 && !cancelled()
+        run: E2E_TARGET=../e2e.mjs web/integration/run.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
