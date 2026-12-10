@@ -1,0 +1,70 @@
+# Checks for the Android app (android/, docs/android.md) on GitHub: the debug
+# APK, the JVM unit tests and lint, as android.yaml in .forgejo/workflows/
+# runs them. The signed release APK stays there until the release jobs are
+# ported (docs/ci.md).
+#
+# Safe for pull requests from forks: GitHub-hosted runner, read-only token, no
+# secrets, every action pinned by commit. `make android-sdk` downloads the JDK
+# and the Android command-line tools itself and checks their digests
+# (android/scripts/sdk.sh).
+name: android
+
+on:
+  push:
+    # ci/** is for developing these workflows on a branch; drop it once the
+    # files are on main.
+    branches: [main, "ci/**"]
+    paths:
+      - "android/**"
+      - ".github/workflows/android.yml"
+  pull_request:
+    paths:
+      - "android/**"
+      - ".github/workflows/android.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: android debug APK + unit tests + lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      ANDROID_GRADLE_FLAGS: --no-daemon
+      # The runner image has its own JDK and SDK; empty these so sdk.sh
+      # installs the pinned JDK 21 and SDK packages, as on the Forgejo runner.
+      JAVA_HOME: ""
+      ANDROID_HOME: ""
+      ANDROID_SDK_ROOT: ""
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.local/share/mumble-neo-android
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: android-${{ runner.os }}-${{ hashFiles('android/scripts/sdk.sh', 'android/gradle/wrapper/gradle-wrapper.properties', 'android/**/*.gradle.kts') }}
+          restore-keys: android-${{ runner.os }}-
+      # The JDK and the SDK, under ~/.local/share/mumble-neo-android (the
+      # Makefile's ANDROID_TOOLS_DIR; kept by the cache).
+      - run: make android-sdk
+      # assembleDebug + testDebugUnitTest.
+      - run: make android
+      - run: make android-lint
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: android-reports
+          path: |
+            android/app/build/reports/
+            android/app/build/test-results/
+          if-no-files-found: ignore

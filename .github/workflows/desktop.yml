@@ -1,0 +1,96 @@
+# Checks for the desktop app (desktop/, docs/desktop.md) on GitHub, as
+# desktop.yaml in .forgejo/workflows/ runs them: typecheck and compile, and
+# the Electron smoke test against a real server. The installers stay with
+# desktop-release.yaml there until the release jobs are ported (docs/ci.md).
+#
+# Safe for pull requests from forks: GitHub-hosted runners, read-only token,
+# no secrets, every action pinned by commit.
+name: desktop
+
+on:
+  push:
+    # ci/** is for developing these workflows on a branch; drop it once the
+    # files are on main.
+    branches: [main, "ci/**"]
+    paths:
+      - "desktop/**"
+      - ".github/workflows/desktop.yml"
+  pull_request:
+    paths:
+      - "desktop/**"
+      - ".github/workflows/desktop.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Keep in step with ci.yml (server/go.mod, the Dockerfile).
+  GO_VERSION: "1.27.1"
+  NODE_VERSION: "24"
+  GOTOOLCHAIN: local
+
+jobs:
+  build:
+    name: desktop typecheck + compile
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: node --version && npm --version
+      # npm ci + typecheck + compile in desktop/.
+      - run: make desktop
+
+  smoke:
+    name: desktop smoke (Electron under xvfb, real server)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Not blocking, as on the Forgejo runner: a real server and a real
+    # Electron window on a shared runner. A failure still shows as a red job.
+    continue-on-error: true
+    env:
+      # The suite drives Electron, not playwright's browsers.
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+      # Serve and dial on loopback.
+      E2E_HOST: 127.0.0.1
+      # Ubuntu 24.04 does not let an unprivileged process make the user
+      # namespaces Chromium's sandbox needs; the smoke test passes
+      # --no-sandbox with this (desktop/test/smoke.mjs), as it does as root.
+      DESKTOP_NO_SANDBOX: "1"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: server/go.sum
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            desktop/package-lock.json
+      - name: Install xvfb
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends xvfb xauth
+      - run: node --version && go version
+      # The server binary (with the web client embedded) the smoke test
+      # connects the app to.
+      - run: make server
+      - run: make desktop
+      # xvfb-run gives Electron a display.
+      - run: xvfb-run -a make desktop-test
