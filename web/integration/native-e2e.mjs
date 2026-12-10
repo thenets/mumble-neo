@@ -41,7 +41,7 @@
  *   5  relay forced on both sides
  *   6  avatars and comments (lane 3.5)
  *   7  push to talk, mute, deafen (lane 3.2)
- *   8  camera video (PLATFORM_CAPS.camera; the Mac,, Linux,, and Windows)
+ *   8  camera video (PLATFORM_CAPS.camera; the Mac, Linux and Windows)
  *   identity: register, link codes, the admin token (lane 3.4)
  *
  * Each step is `async (ctx) => …` with `ctx = { h, args, ctl, launch, shot,
@@ -386,7 +386,7 @@ export class RemoteTcp {
   }
 
   /**
-   * The control connection closed or went dead (the host-VM link
+   * The control connection closed or went dead (once the host-VM link
    * once died silently both ways while the app went on). Refused: the app's
    * listener is gone, so the app quit (its exit code, as before). Otherwise
    * a new connection takes over: the history replay resyncs, and what was
@@ -1666,7 +1666,7 @@ export async function stepWhisper(ctx) {
 
   const before = await quietFor(app, BOB, 8000)
   h.check(`from Side the app does not hear ${bob.name}`, before.silent, fmt(before, BOB))
-  // E2E_CONTROL_DROP=1: the control connection dies here, where saw it die (the driver must reconnect).
+  // E2E_CONTROL_DROP=1: the control connection dies here, where it once died for real (the driver must reconnect).
   if (process.env.E2E_CONTROL_DROP === '1') app.send('control-blackhole')
   mark = app.lines.length
   app.send('listen Root')

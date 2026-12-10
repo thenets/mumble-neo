@@ -9,8 +9,8 @@
 // Commands run on the UI thread (posted to the context current at
 // construction). Lines to a TCP client go out on that client's own writer
 // thread, never on the caller's: a socket that stops draining (the VM's
-// network, a suite that stopped reading) must not stop the UI thread
-//. Two things answer without the UI thread, so a stuck one
+// network, a suite that stopped reading) must not stop the UI thread.
+// Two things answer without the UI thread, so a stuck one
 // explains itself:
 //
 //   health                  answered on the reader thread:

@@ -733,7 +733,7 @@ func TestUpSwitchStartsOverOnANewGOP(t *testing.T) {
 // made (make before break: the viewer never stopped watching its layer)
 // doubles the wait only up to twice the calm period, however often it
 // fails; one that switched and then failed doubles on as before
-// (TestAdaptBackoffResetsOnSuccess). a probe that failed just
+// (TestAdaptBackoffResetsOnSuccess). Seen: a probe that failed just
 // before the link came back held a 600k -> 20M recovery 20 s more.
 func TestAdaptAbandonedProbeBackoff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -968,7 +968,7 @@ func TestUpSwitchKeepsTheViewerWatching(t *testing.T) {
 // transcoder's are every 2 s, on a half-second rate buffer) and QUIC's own
 // bytes, which the estimate does not count; and a transcoder running above
 // that comes down, also when its viewer's estimate fell by less than half
-// (the transcoder started on an older, higher one). in
+// (the transcoder started on an older, higher one). Before, in
 // e2e-screenshare-net the transcoder of a 400 kbit/s viewer ran at 400
 // kbit/s, about 100% of the link: ~51 tail drops per 30 s and freezes of
 // 1.1-1.4 s. It ran at 0.8 x the estimate, and was restarted only for a
@@ -1043,7 +1043,7 @@ func TestTranscoderLeavesHeadroom(t *testing.T) {
 
 // TestAdaptEstimateBehindACongestionWindow: a viewer's bandwidth estimate
 // follows its link's rate when, as with QUIC, a write that fits the
-// congestion window returns at once (fakeWindow). writes that fit
+// congestion window returns at once (fakeWindow). The bug: writes that fit
 // the window were counted as samples (a keyframe written "in no time", the
 // first frames of a backlog), and the estimate of a 2 Mbit/s viewer read
 // 7-31 Mbit/s, of an 800 kbit/s one 8-13 Mbit/s, so the relay kept probing

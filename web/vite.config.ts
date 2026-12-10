@@ -1,4 +1,4 @@
-import { defineConfig } from 'vite'
+import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
 import { uiBuildPlugin } from './build/uiBuild'
 
@@ -11,17 +11,22 @@ import { uiBuildPlugin } from './build/uiBuild'
 // a server, open the app with ?fake=1.
 const server = 'https://127.0.0.1:8443'
 
-export default defineConfig({
+// Vite refuses Hosts it does not know. To reach the dev server through a proxy
+// or tunnel under another name, list the names in NEO_DEV_ALLOWED_HOSTS
+// (comma-separated, e.g. voice.example.com).
+function allowedHosts(mode: string): string[] {
+  const list = loadEnv(mode, '.', 'NEO_').NEO_DEV_ALLOWED_HOSTS ?? ''
+  return list.split(',').map((h) => h.trim()).filter(Boolean)
+}
+
+export default defineConfig(({ mode }) => ({
   // uiBuildPlugin: the build id the auto-update compares (web/build/uiBuild.ts).
   plugins: [react(), uiBuildPlugin()],
   server: {
     host: '0.0.0.0',
     // `make web-dev` passes --port $(WEB_PORT) (5174); keep the default in step.
     port: 5174,
-    // The dev server can be reached through a proxy or tunnel as voice.example.com
-    // (a tunnel to 127.0.0.1:5174); Vite refuses Hosts it
-    // does not know unless they are allow-listed here.
-    allowedHosts: ['voice.example.com'],
+    allowedHosts: allowedHosts(mode),
     proxy: {
       '/api': { target: server, secure: false, changeOrigin: true },
       '/healthz': { target: server, secure: false, changeOrigin: true },
@@ -38,4 +43,4 @@ export default defineConfig({
     assetsDir: 'assets',
     sourcemap: true,
   },
-})
+}))

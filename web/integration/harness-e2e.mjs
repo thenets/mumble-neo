@@ -10,7 +10,7 @@
  * window around open()'s read, so on any machine some of them land in it.
  * Every open() has to return.
  *
- * the reload can also be in flight when open() reads storage, its
+ * The reload can also be in flight when open() reads storage, its
  * response slow to come (a server under make gate's load). Chromium does not
  * answer an evaluate on the old document while that reload is pending, so the
  * read waited forever and the suite hung until gate.sh killed it at 900 s.

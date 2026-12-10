@@ -107,7 +107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // An Objective-C exception on the main thread crashes the app where
         // it was raised, instead of AppKit logging and swallowing it. One
         // swallowed after unwinding through Swift frames leaves them half
-        // run (in the concurrency runtime's executor record), and
+        // run (in the earbuds crash, the concurrency runtime's executor record), and
         // the app then crashes somewhere unrelated, or carries on corrupt.
         UserDefaults.standard.register(defaults: ["NSApplicationCrashOnExceptions": true])
     }

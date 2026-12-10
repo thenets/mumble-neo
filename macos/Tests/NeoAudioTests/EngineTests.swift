@@ -219,7 +219,7 @@ struct EngineDeviceTests {
 }
 
 extension EngineDeviceTests {
-    /// earbuds connecting mid-call (simulated: an aggregate device
+    /// Regression: earbuds connecting mid-call (simulated: an aggregate device
     /// appears, becomes the default input and output, goes back and away,
     /// over and over) with voice processing on. The main thread never stalls
     /// on a rebuild, and afterwards the engine runs on the default device and

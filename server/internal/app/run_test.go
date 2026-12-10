@@ -248,7 +248,7 @@ func TestRunClassicCertificate(t *testing.T) {
 }
 
 // -http-listen serves the same site in plain HTTP for a reverse proxy on the
-// same machine that terminated TLS (a DedNets http export), the relay
+// same machine that terminated TLS (an HTTP tunnel or export), the relay
 // included: a session through such a proxy is admitted.
 func TestRunPlainHTTPBehindProxy(t *testing.T) {
 	l, _ := startRun(t, func(c *config.Config) {

@@ -22,7 +22,7 @@ type Config struct {
 	Listen string // -listen: host:port for TCP (HTTPS) and UDP (HTTP/3 + WebTransport)
 	// -http-listen: plain HTTP (no TLS) on a loopback host:port, for a
 	// reverse proxy on the same machine that terminates TLS itself and can
-	// only speak plain HTTP to its upstream (a DedNets http export).
+	// only speak plain HTTP to its upstream (an HTTP tunnel or export).
 	HTTPListen     string
 	PublicURL      string   // -public-url: base URL advertised in /api/v1/info (default: derived from the request Host)
 	AllowedOrigins []string // -allowed-origins: Origins allowed to open a WebTransport session (comma separated)

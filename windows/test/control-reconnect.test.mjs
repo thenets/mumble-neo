@@ -1,7 +1,7 @@
 // Host-side tests of RemoteTcp's control connection (web/integration/native-e2e.mjs),
 // against a fake app (TestModeIO's protocol), no VM: `node --test windows/test/*.test.mjs`.
 //
-// once in windows-e2e the control TCP connection between the host
+// Once in windows-e2e the control TCP connection between the host
 // and the VM died silently, both ways, while the app went on (its stdout
 // kept saying stats lines): every later command got "no answer". The driver
 // now notices (keepalive, a "health" ping when the line goes quiet),

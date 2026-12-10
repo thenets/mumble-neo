@@ -413,14 +413,14 @@ function makePeer({ name, voice, browser, context, page, errors, storageAtStart,
      * removes it at once. browser.close() alone (CDP Browser.close, which
      * skips unload) races that close against the network stack shutting
      * down; when the close is lost the server keeps the session, and its
-     * name, until the QUIC idle timeout (30 s)..
+     * name, until the QUIC idle timeout (30 s).
      *
      * Then wait a moment before closing the browser. page.close() resolves
      * once the renderer is gone, but the session's close is sent later, by
      * the network service. On Linux (the CI image), a browser.close() right
      * after it killed the network service first every time: carol stayed
      * listed for 29.4 s in every round. Any pause let the close out (50 ms
-     * was enough on one CPU, 12 of 12 rounds); 500 ms leaves a margin..
+     * was enough on one CPU, 12 of 12 rounds); 500 ms leaves a margin.
      *
      * Both with a deadline, as neither close has one of its own.
      */
@@ -481,14 +481,13 @@ export class DeadlineError extends Error {}
 
 /**
  * page.evaluate(fn) on the join form, again on the next document when the page
- * reloads itself while it runs (a stale build does, once: update-e2e case 4,
- *).
+ * reloads itself while it runs (a stale build does, once: update-e2e case 4).
  *
  * Two shapes of that race: the reload commits mid-evaluate ("Execution context
  * was destroyed"), or it is still in flight when the evaluate is sent, and
  * Chromium does not answer an evaluate on the old document while its reload is
  * pending; if that reload's response is slow or lost, page.evaluate (which has
- * no timeout) waits forever (the harness suite hung under make gate).
+ * no timeout) waits forever (the harness suite once hung so under make gate).
  * So each read gets READ_ANSWER_MS to answer, a silent one counts as a reload
  * in progress, and the whole thing, retries and waits for the next join form
  * included, ends at `timeout` with an error naming `what`. Any other error

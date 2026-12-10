@@ -121,7 +121,7 @@ type forwarder struct {
 // which abandons the switch (abortPend): the viewer never stopped seeing
 // the smaller layer. (Switching at once, the viewer saw nothing until the
 // whole keyframe had arrived: 3 s for a high-quality 1080p keyframe on a
-// 2 Mbit/s link,.)
+// 2 Mbit/s link.)
 type pending struct {
 	layer int
 	gop   uint32
@@ -588,7 +588,7 @@ func (f *forwarder) down(now time.Time, forced bool) act {
 	// doubles the wait only up to twice the calm period. (Doubling on to
 	// 20 s, a probe that failed just before the link came back held the
 	// 600k -> 20M recovery of e2e-screenshare-net 20 s + the 10 s of the
-	// next rung, past its 30 s budget,.)
+	// next rung, past its 30 s budget.)
 	if !f.lastUp.IsZero() && now.Sub(f.lastUp) < f.tun.UpRetryWindow && f.lastDown.Before(f.lastUp) {
 		if unmade {
 			f.upWait = max(f.upWait, min(2*f.upWait, 2*f.tun.UpStable))

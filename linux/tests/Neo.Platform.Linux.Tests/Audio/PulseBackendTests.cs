@@ -41,7 +41,7 @@ public class PulseBackendTests(ITestOutputHelper output)
     }
 
     /// <summary>
-    /// the test starts where the shared VM often is, with the
+    /// The test starts where the shared VM often is, with the
     /// configured default naming a sink that is gone (an earlier test's, put
     /// back by its cleanup). WirePlumber then makes the next new sink the
     /// default by itself, within ~100 ms, which the observation reports with

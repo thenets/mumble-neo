@@ -51,7 +51,7 @@ final class ChatDesktop: NSObject {
             NSWindow.willCloseNotification, NSApplication.didHideNotification, NSApplication.didUnhideNotification,
         ]
         // queue: .main delivers on the main thread, so assumeIsolated holds.
-        // ( crashed in the occlusion one below, but not because of it:
+        // (The earbuds crash was in the occlusion one below, but not because of it:
         // an Objective-C exception AVAudioEngine raised inside a main-actor
         // job had unwound through the concurrency runtime, leaving its
         // executor record pointing at a dead stack frame, which any later

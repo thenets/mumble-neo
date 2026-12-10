@@ -517,7 +517,7 @@ https://${HOST}:${CPORT} {
     ctl('restart', ...serverArgs)
     console.log(`   server restarted with ${serverArgs.join(' ')}`)
 
-    // Unreachable QUIC, like voice.example.com seen from outside the LAN.
+    // Unreachable QUIC, like a server on a LAN that only its HTTPS proxy exports.
     const hole = await blackHole()
     let mode = 'hole'
     const route = { quic: () => (mode === 'hole' ? `https://${HOST}:${hole.port}/neo/v1` : null) }
