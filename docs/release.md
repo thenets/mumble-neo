@@ -47,6 +47,8 @@ commit.
 | `/mumble-neo/` | The download page |
 | `/mumble-neo/<channel>/manifest.json` (+ `.sig`) | The newest release of the channel, every platform; signed with the site's ed25519 key |
 | `/mumble-neo/<channel>/appcast.xml` | The same for Sparkle on macOS |
+| `/mumble-neo/flatpak/repo/` | The signed Flatpak repository, one branch per channel |
+| `/mumble-neo/<channel>/org.thenets.MumbleNeo.flatpakref` | What `flatpak install` takes to add that repository and install the channel's branch |
 | `/mumble-neo/releases/<version>/` | The files; never rewritten |
 
 Each client's updater documents how it reads and verifies the manifest
@@ -129,8 +131,12 @@ Each client's updater documents how it reads and verifies the manifest
   and test mode. `make linux-*` stamps the packages with `RELEASE_BUILD`;
   0.1.0 (build 848) predates the updater, so its users update once by hand.
   The AppImage embeds no update information for AppImageUpdate or Gear
-  Lever: that path would be checked by nothing but TLS. A Flatpak repository (so that
-  `flatpak update` works) is a possible next step. Checked in the Linux VM
+  Lever: that path would be checked by nothing but TLS. A Flatpak installed
+  from the site's signed repository (`/mumble-neo/flatpak/repo/`, added by
+  the channel's `org.thenets.MumbleNeo.flatpakref`) is updated by
+  `flatpak update`; `dist publish` and `dist promote` rebuild that
+  repository, which needs a container engine and the repository's OpenPGP
+  key where they run ([linux.md](linux.md#the-flatpak)). Checked in the Linux VM
   against a local site with a throwaway key (aarch64): an update applied
   after a held call, a tampered download refused, a new build that does
   not start rolled back; not yet against the real site or on x86_64.

@@ -1053,9 +1053,36 @@ says "Mumble Neo <version> is available" with the download page (also
 after a scheduled check, once per build), Settings' footnote says a new
 version comes as a new bundle from the download page, installed over this
 one with `flatpak install --user --bundle`. The page opens through
-`GtkUriLauncher` (the OpenURI portal inside the sandbox). A possible next
-step: a Flatpak repository on dist.thenets.org (an OSTree repo plus a
-`.flatpakref`), so that `flatpak update` and GNOME Software update it.
+`GtkUriLauncher` (the OpenURI portal inside the sandbox).
+
+**The repository.** The download site also has a Flatpak repository, so a
+Flatpak installed from it is updated by Flatpak itself (`flatpak update`,
+GNOME Software, KDE Discover):
+
+```sh
+flatpak install --user https://dist.thenets.org/mumble-neo/stable/org.thenets.MumbleNeo.flatpakref
+```
+
+- The repository is `/mumble-neo/flatpak/repo/` (OSTree), with one branch
+  per channel (`stable`, `beta`); each channel has its own `.flatpakref`,
+  which adds the remote `mumble-neo` with the repository's OpenPGP key.
+- Every commit and the summary are signed with that key, and Flatpak
+  refuses anything else. It is a different key from the one that signs the
+  manifests: Flatpak verifies OpenPGP, the app's own updater ed25519.
+- The repository is rebuilt from the published `.flatpak` bundles on every
+  release (`[flatpak] app_id` in `dist.toml`); a bundle is built for the
+  branch `master`, and each channel's branch is a new commit of the same
+  files, bound to that branch.
+- A single-file bundle installed by hand has no repository behind it and
+  does not update; the app's notice above is for those installs. An install
+  from the repository gets the same notice until the app learns to tell the
+  two apart.
+
+Checked in the VM (aarch64) against a local site signed with the
+repository key: the `.flatpakref` installed 0.1.0 from the `beta` branch
+with signature checking on, `flatpak update` took it to 0.1.1 after the next
+publish, and a promote gave the `stable` branch. Not checked: GNOME
+Software or Discover doing the update, and x86_64.
 
 ### Testing
 

@@ -49,7 +49,7 @@ description = "A native Windows 11 app, for x64 and ARM64: end-to-end encrypted 
 screenshots = ["docs/shots/windows/call.png", "docs/shots/windows/chat.png", "docs/shots/windows/settings.png"]
 
 [platforms.linux]
-description = "A native GNOME app (GTK 4 and libadwaita). It comes as a single-file AppImage, which updates itself and needs glibc 2.41 or newer (Debian 13, Ubuntu 25.04, Fedora 42 and later), and as a Flatpak."
+description = "A native GNOME app (GTK 4 and libadwaita). It comes as a single-file AppImage, which updates itself and needs glibc 2.41 or newer (Debian 13, Ubuntu 25.04, Fedora 42 and later), and as a Flatpak, which Flatpak keeps up to date when it is installed from this site's repository."
 screenshots = ["docs/shots/linux/call.png", "docs/shots/linux/chat.png", "docs/shots/linux/settings.png"]
 
 [platforms.android]
@@ -63,8 +63,14 @@ minimum_system_version = "15.0"   # LSMinimumSystemVersion in macos/Resources/In
 package = "org.thenets.mumbleneo" # checked against the APK; used if it cannot be read
 
 [appimage]
-# Stable zsync names: /mumble-neo/<channel>/MumbleNeo-<arch>.AppImage.zsync
-zsync_name = "MumbleNeo"
+# The AppImage embeds no zsync update information: it updates itself from
+# the signed manifest only (docs/linux.md, "Updates").
+zsync = false
+
+[flatpak]
+# A signed Flatpak repository at /mumble-neo/flatpak/repo/, one branch per
+# channel, so an install from the channel's .flatpakref gets `flatpak update`.
+app_id = "org.thenets.MumbleNeo"
 
 # beta also offers stable releases newer than its own (the default).
 [channels.stable]
