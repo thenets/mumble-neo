@@ -34,7 +34,8 @@ it before starting, and update it when something there turns out wrong.
    machine:
    - **Group A, in parallel:** `docker`, `android`, and the first VM
      platform. Give each a different `SHOTS_PORT` (18473, 18573, 18673…),
-     since every script starts its own scene.
+     since every script starts its own scene (the macOS one runs its scene
+     inside the guest).
    - **Group B, the VM platforms, one at a time:** `windows`, `linux`,
      `macos`. Only one VM may run at once; the Windows VM is the one that is
      normally up, so do it first and bring it back up last. Each agent holds

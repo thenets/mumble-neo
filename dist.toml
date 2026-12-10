@@ -32,6 +32,10 @@ paths = ["macos/dist", "windows/dist", "linux/dist", "android/dist"]
 description = "Run the server in a container and your group joins from a browser: the server serves the web client itself, with end-to-end encrypted voice, chat and screen sharing. Nothing to install on the listeners' side."
 screenshots = ["docs/shots/docker/call.png", "docs/shots/docker/chat.png", "docs/shots/docker/settings.png"]
 
+[platforms.macos]
+description = "A native Mac app in SwiftUI, for Intel and Apple silicon: end-to-end encrypted voice, chat and camera video. It needs macOS 15 or later, is not notarized yet, and updates itself."
+screenshots = ["docs/shots/macos/call.png", "docs/shots/macos/chat.png", "docs/shots/macos/settings.png"]
+
 [platforms.windows]
 description = "A native Windows 11 app, for x64 and ARM64: end-to-end encrypted voice, chat and camera video, with a tray icon. It comes as a zip with no installer and updates itself from this site."
 screenshots = ["docs/shots/windows/call.png", "docs/shots/windows/chat.png", "docs/shots/windows/settings.png"]

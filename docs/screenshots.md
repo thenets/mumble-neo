@@ -134,6 +134,16 @@ dist regen --app-config dist.toml --dry-run   # checks dist.toml and the images
   blocks it for call and chat. Needs `ANDROID_HOME` (`~/Library/Android/sdk`)
   with emulator, platform-tools, cmdline-tools and the image, and
   `JAVA_HOME`. About 90 s, 5 GB of memory.
+- **macOS specifics** (`macos.mjs`, `lib/mac-helper.swift`): the app runs
+  in the Tart VM mumble-neo-mac, which the script starts and stops if it
+  was stopped (it refuses while another VM runs), muting the guest first.
+  The scene runs **in the guest**, on loopback: reaching the host needs
+  macOS's Local Network permission, a prompt nothing may answer. So
+  `--scene-url` is not supported there, and the chat is triggered on the
+  scene's stdin. The guest's input volume is set to 0 for the run (its
+  microphone hiss lit Sam's ring). The guest display is switched to
+  1600x1000 points at 2x, and the pictures are `screencapture -l` of each
+  window at 2x. About 90 s from a stopped VM.
 - **Start the scene from the script.** Twice, a scene started by hand long
   before the capture lost its bots; a scene the script starts itself has
   not.
