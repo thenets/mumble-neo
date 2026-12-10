@@ -14,12 +14,11 @@
 #     protobuf-compiler is 3.21.12, the protoc the committed code was
 #     generated with.
 #
-# Secrets :
-#   QUAY_USERNAME / QUAY_PASSWORD - the quay.io robot a robot account, which
-#   can create and push repositories in the dednets organization.
-#   REGISTRY_USERNAME / REGISTRY_PASSWORD - a Harbor robot account with push
-#   access to the `thenets` project on registry.example.com, for the mirror
-#   push below. It goes when the mirror does.
+# Secrets:
+#   QUAY_USERNAME / QUAY_PASSWORD - a quay.io robot account that can push
+#   IMAGE.
+#   REGISTRY_USERNAME / REGISTRY_PASSWORD - only when the MIRROR_IMAGE
+#   variable is set: an account that can push to that second registry.
 
 name: ci
 
@@ -34,10 +33,9 @@ on:
 
 env:
   IMAGE: quay.io/dednets/mumble-neo
-  # The registry the image lived in until 2026-12. Still pushed, after quay,
-  # because a deployment still pulls it; delete MIRROR_IMAGE and the two
-  # mirror steps once nothing does.
-  MIRROR_IMAGE: quay.io/dednets/mumble-neo
+  # Optional second registry, pushed after quay: set the repository variable
+  # MIRROR_IMAGE (registry/project/name) to turn the two mirror steps on.
+  MIRROR_IMAGE: ${{ vars.MIRROR_IMAGE }}
   # Go for the jobs that run outside the Dockerfile (keep in step with the
   # Dockerfile's GO_VERSION).
   GO_VERSION: "1.27.1"
@@ -212,6 +210,7 @@ jobs:
 
       # The mirror: the same builder's cache, so this only pushes.
       - name: Log in to the mirror registry
+        if: ${{ vars.MIRROR_IMAGE != '' }}
         env:
           REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
           REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
@@ -220,10 +219,11 @@ jobs:
             echo "REGISTRY_USERNAME / REGISTRY_PASSWORD are not set" >&2
             exit 1
           fi
-          echo "$REGISTRY_PASSWORD" | docker login registry.example.com \
+          echo "$REGISTRY_PASSWORD" | docker login "${MIRROR_IMAGE%%/*}" \
             --username "$REGISTRY_USERNAME" --password-stdin
 
       - name: Build and push to the mirror
+        if: ${{ vars.MIRROR_IMAGE != '' }}
         run: >-
           make publish
           IMAGE="$MIRROR_IMAGE"
@@ -236,5 +236,5 @@ jobs:
         if: always()
         run: |
           docker buildx rm mumble-neo 2>/dev/null || true
-          docker logout registry.example.com || true
+          if [ -n "$MIRROR_IMAGE" ]; then docker logout "${MIRROR_IMAGE%%/*}" || true; fi
           docker logout quay.io || true

@@ -37,11 +37,11 @@ import (
 	"syscall"
 	"time"
 
-	e2eeclient "github.com/mumble-neo/server/internal/e2ee/client"
-	"github.com/mumble-neo/server/internal/neoclient"
-	"github.com/mumble-neo/server/internal/opusnorm"
-	"github.com/mumble-neo/server/internal/pb"
-	"github.com/mumble-neo/server/internal/wire"
+	e2eeclient "github.com/thenets/mumble-neo/server/internal/e2ee/client"
+	"github.com/thenets/mumble-neo/server/internal/neoclient"
+	"github.com/thenets/mumble-neo/server/internal/opusnorm"
+	"github.com/thenets/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // The channel tree, parents before children. Root is the server itself.

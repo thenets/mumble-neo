@@ -100,3 +100,17 @@ Don't run `rm -rf`, by hand or in a script or Makefile recipe.
   - For scratch space, `safe_mktemp_dir` plus `trap 'safe_rm_tmp "$tmp"' EXIT`.
 - **Tracked files:** `git rm` / `git clean -n` first, so the change is reviewable.
 - **Anything else** (a VM folder, a data directory): ask first, and name the exact path.
+
+## Nothing private in the tree or in commit messages
+
+The repository is public. `scripts/public-guard.sh` (the `public-guard` gate
+suite, the git hooks from `make hooks`, and CI) refuses agent session
+trailers and links, private tracker IDs, home paths, private-range addresses
+outside the neutral examples, and whatever `.public-guard.local` lists.
+Details: "The public guard" in `CONTRIBUTING.md`.
+
+- Use neutral examples (`voice.example.com`, `192.168.1.10`), never a real
+  host, address or path of someone's own setup. Real values live in
+  `CLAUDE.local.md`.
+- Don't add session links or private tracker IDs to commit messages, and
+  don't pass `--no-verify` to get past the hooks.

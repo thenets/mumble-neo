@@ -75,6 +75,9 @@ windows/test/evidence/
 # Claude Code worktrees and local settings.
 .claude/*
 !.claude/skills/
+# Project settings every session reads, cloud ones included (no session
+# links in commits).
+!.claude/settings.json
 
 # Personal, untracked instructions for Claude Code (see CLAUDE.md), and the
 # local list of private strings the public-tree guard checks for.

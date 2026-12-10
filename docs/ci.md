@@ -181,8 +181,8 @@ and the login step.
 
 After the quay push, the job also pushes the same tags to a mirror registry
 (`MIRROR_IMAGE` in `ci.yaml`, with the secrets `REGISTRY_USERNAME` and
-`REGISTRY_PASSWORD`). A fork that has no mirror deletes `MIRROR_IMAGE` and the
-two mirror steps.
+`REGISTRY_PASSWORD`). The mirror is optional: the two steps run only when the
+repository variable `MIRROR_IMAGE` is set.
 
 ### A runner
 
