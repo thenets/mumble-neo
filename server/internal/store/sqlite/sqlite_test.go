@@ -214,3 +214,46 @@ func TestGuestAvatarLastUsedMigration(t *testing.T) {
 		t.Fatalf("prune past the upgrade = %d, %v", n, err)
 	}
 }
+
+// A database from before accounts had a last-used time (schema 5) upgrades
+// in place: every account counts as used at the upgrade, however long ago
+// it was created or last seen, so the first -account-retention sweep after
+// it deletes none of them.
+func TestUserLastUsedMigration(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), FileName)
+	ms, err := migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := sql.Open("sqlite", dsn(path, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := &Store{w: w, now: time.Now}
+	if err := old.migrateTo(ctx, ms[:5]); err != nil {
+		t.Fatal(err)
+	}
+	longAgo := time.Now().Add(-3 * 365 * 24 * time.Hour).UnixNano()
+	if _, err := w.ExecContext(ctx, `INSERT INTO users(name, name_fold, created, last_seen) VALUES('Old', 'old', ?, ?)`, longAgo, longAgo); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+
+	before := time.Now().Add(-time.Second) // strftime('%s') truncates to the second
+	s, err := OpenStore(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	u, err := s.UserByName(ctx, "old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.LastUsed.Before(before) || u.LastUsed.After(time.Now()) {
+		t.Fatalf("LastUsed after upgrade = %v, want the upgrade time (about %v)", u.LastUsed, before)
+	}
+	if u.LastSeen.UnixNano() != longAgo {
+		t.Fatalf("LastSeen changed by the upgrade: %v", u.LastSeen)
+	}
+}

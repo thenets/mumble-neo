@@ -422,6 +422,10 @@ public nonisolated enum Neo_V1_Code: SwiftProtobuf.Enum, Swift.CaseIterable {
 
   /// Server-side failure.
   case `internal` // = 19
+
+  /// The server has as many registered accounts as it allows
+  /// (ServerConfig.max_registered_users).
+  case registrationLimit // = 20
   case UNRECOGNIZED(Int)
 
   public init() {
@@ -450,6 +454,7 @@ public nonisolated enum Neo_V1_Code: SwiftProtobuf.Enum, Swift.CaseIterable {
     case 17: self = .conflict
     case 18: self = .unimplemented
     case 19: self = .internal
+    case 20: self = .registrationLimit
     default: self = .UNRECOGNIZED(rawValue)
     }
   }
@@ -476,6 +481,7 @@ public nonisolated enum Neo_V1_Code: SwiftProtobuf.Enum, Swift.CaseIterable {
     case .conflict: return 17
     case .unimplemented: return 18
     case .internal: return 19
+    case .registrationLimit: return 20
     case .UNRECOGNIZED(let i): return i
     }
   }
@@ -502,6 +508,7 @@ public nonisolated enum Neo_V1_Code: SwiftProtobuf.Enum, Swift.CaseIterable {
     .conflict,
     .unimplemented,
     .internal,
+    .registrationLimit,
   ]
 
 }
@@ -1640,6 +1647,17 @@ public nonisolated struct Neo_V1_ServerConfig: @unchecked Sendable {
   public var hasCamera: Bool {_storage._camera != nil}
   /// Clears the value of `camera`. Subsequent reads from it will return its default value.
   public mutating func clearCamera() {_uniqueStorage()._camera = nil}
+
+  /// Most registered accounts; RegisterUser is CODE_REGISTRATION_LIMIT once
+  /// that many exist (0 = no limit). Unset from servers that predate it.
+  public var maxRegisteredUsers: UInt32 {
+    get {_storage._maxRegisteredUsers ?? 0}
+    set {_uniqueStorage()._maxRegisteredUsers = newValue}
+  }
+  /// Returns true if `maxRegisteredUsers` has been explicitly set.
+  public var hasMaxRegisteredUsers: Bool {_storage._maxRegisteredUsers != nil}
+  /// Clears the value of `maxRegisteredUsers`. Subsequent reads from it will return its default value.
+  public mutating func clearMaxRegisteredUsers() {_uniqueStorage()._maxRegisteredUsers = nil}
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -3031,6 +3049,17 @@ public nonisolated struct Neo_V1_ServerConfigSet: Sendable {
   /// Clears the value of `cameraEnabled`. Subsequent reads from it will return its default value.
   public mutating func clearCameraEnabled() {self._cameraEnabled = nil}
 
+  /// Most registered accounts, 0 (no limit) to 1000000. Existing accounts
+  /// above a lowered number stay; only new registrations are refused.
+  public var maxRegisteredUsers: UInt32 {
+    get {_maxRegisteredUsers ?? 0}
+    set {_maxRegisteredUsers = newValue}
+  }
+  /// Returns true if `maxRegisteredUsers` has been explicitly set.
+  public var hasMaxRegisteredUsers: Bool {self._maxRegisteredUsers != nil}
+  /// Clears the value of `maxRegisteredUsers`. Subsequent reads from it will return its default value.
+  public mutating func clearMaxRegisteredUsers() {self._maxRegisteredUsers = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -3049,6 +3078,7 @@ public nonisolated struct Neo_V1_ServerConfigSet: Sendable {
   fileprivate var _channelNestingLimit: UInt32? = nil
   fileprivate var _welcomeText: String? = nil
   fileprivate var _cameraEnabled: Bool? = nil
+  fileprivate var _maxRegisteredUsers: UInt32? = nil
 }
 
 /// Kick removes a user (needs Kick; with ban, needs Ban). Reply: Result.
@@ -3154,6 +3184,8 @@ public nonisolated struct Neo_V1_BanList: Sendable {
 /// RegisterUser registers a connected user under their current name and key.
 /// Needs SelfRegister for yourself, Register for others. Reply: Result
 /// (OK carries session); the user then gets a UserState with user_id.
+/// CODE_REGISTRATION_LIMIT when ServerConfig.max_registered_users accounts
+/// already exist (for an admin registering someone else too).
 public nonisolated struct Neo_V1_RegisterUser: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -4750,7 +4782,7 @@ nonisolated extension Neo_V1_SessionTransport: SwiftProtobuf._ProtoNameProviding
 }
 
 nonisolated extension Neo_V1_Code: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0CODE_OK\0\u{1}CODE_PERMISSION_DENIED\0\u{1}CODE_ADMIN_PROTECTED\0\u{1}CODE_INVALID_CHANNEL_NAME\0\u{1}CODE_TEXT_TOO_LONG\0\u{1}CODE_TEMPORARY_CHANNEL\0\u{1}CODE_NOT_REGISTERED\0\u{1}CODE_INVALID_USERNAME\0\u{1}CODE_CHANNEL_FULL\0\u{1}CODE_NESTING_LIMIT\0\u{1}CODE_CHANNEL_COUNT_LIMIT\0\u{1}CODE_CHANNEL_LISTENER_LIMIT\0\u{1}CODE_USER_LISTENER_LIMIT\0\u{1}CODE_RATE_LIMITED\0\u{1}CODE_NOT_FOUND\0\u{1}CODE_INVALID_ARGUMENT\0\u{1}CODE_BLOB_TOO_LARGE\0\u{1}CODE_CONFLICT\0\u{1}CODE_UNIMPLEMENTED\0\u{1}CODE_INTERNAL\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0CODE_OK\0\u{1}CODE_PERMISSION_DENIED\0\u{1}CODE_ADMIN_PROTECTED\0\u{1}CODE_INVALID_CHANNEL_NAME\0\u{1}CODE_TEXT_TOO_LONG\0\u{1}CODE_TEMPORARY_CHANNEL\0\u{1}CODE_NOT_REGISTERED\0\u{1}CODE_INVALID_USERNAME\0\u{1}CODE_CHANNEL_FULL\0\u{1}CODE_NESTING_LIMIT\0\u{1}CODE_CHANNEL_COUNT_LIMIT\0\u{1}CODE_CHANNEL_LISTENER_LIMIT\0\u{1}CODE_USER_LISTENER_LIMIT\0\u{1}CODE_RATE_LIMITED\0\u{1}CODE_NOT_FOUND\0\u{1}CODE_INVALID_ARGUMENT\0\u{1}CODE_BLOB_TOO_LARGE\0\u{1}CODE_CONFLICT\0\u{1}CODE_UNIMPLEMENTED\0\u{1}CODE_INTERNAL\0\u{1}CODE_REGISTRATION_LIMIT\0")
 }
 
 nonisolated extension Neo_V1_BlobPurpose: SwiftProtobuf._ProtoNameProviding {
@@ -6201,7 +6233,7 @@ nonisolated extension Neo_V1_Reject: SwiftProtobuf.Message, SwiftProtobuf._Messa
 
 nonisolated extension Neo_V1_ServerConfig: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ServerConfig"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}server_name\0\u{3}max_bandwidth\0\u{3}max_users\0\u{3}text_message_length\0\u{3}max_attachment_bytes\0\u{3}max_avatar_bytes\0\u{3}max_comment_length\0\u{3}inline_text_threshold\0\u{3}allow_recording\0\u{3}suggest_positional\0\u{3}suggest_push_to_talk\0\u{3}message_limit\0\u{3}message_burst\0\u{3}plugin_message_limit\0\u{3}plugin_message_burst\0\u{3}max_voice_datagram\0\u{3}channel_nesting_limit\0\u{3}max_listeners_per_user\0\u{3}registered_only\0\u{3}screen_share\0\u{3}welcome_text\0\u{1}actor\0\u{1}camera\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}server_name\0\u{3}max_bandwidth\0\u{3}max_users\0\u{3}text_message_length\0\u{3}max_attachment_bytes\0\u{3}max_avatar_bytes\0\u{3}max_comment_length\0\u{3}inline_text_threshold\0\u{3}allow_recording\0\u{3}suggest_positional\0\u{3}suggest_push_to_talk\0\u{3}message_limit\0\u{3}message_burst\0\u{3}plugin_message_limit\0\u{3}plugin_message_burst\0\u{3}max_voice_datagram\0\u{3}channel_nesting_limit\0\u{3}max_listeners_per_user\0\u{3}registered_only\0\u{3}screen_share\0\u{3}welcome_text\0\u{1}actor\0\u{1}camera\0\u{3}max_registered_users\0")
 
   fileprivate class _StorageClass {
     var _serverName: String = String()
@@ -6227,6 +6259,7 @@ nonisolated extension Neo_V1_ServerConfig: SwiftProtobuf.Message, SwiftProtobuf.
     var _welcomeText: String? = nil
     var _actor: UInt32 = 0
     var _camera: Neo_V1_CameraConfig? = nil
+    var _maxRegisteredUsers: UInt32? = nil
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -6260,6 +6293,7 @@ nonisolated extension Neo_V1_ServerConfig: SwiftProtobuf.Message, SwiftProtobuf.
       _welcomeText = source._welcomeText
       _actor = source._actor
       _camera = source._camera
+      _maxRegisteredUsers = source._maxRegisteredUsers
     }
   }
 
@@ -6301,6 +6335,7 @@ nonisolated extension Neo_V1_ServerConfig: SwiftProtobuf.Message, SwiftProtobuf.
         case 21: try { try decoder.decodeSingularStringField(value: &_storage._welcomeText) }()
         case 22: try { try decoder.decodeSingularUInt32Field(value: &_storage._actor) }()
         case 23: try { try decoder.decodeSingularMessageField(value: &_storage._camera) }()
+        case 24: try { try decoder.decodeSingularUInt32Field(value: &_storage._maxRegisteredUsers) }()
         default: break
         }
       }
@@ -6382,6 +6417,9 @@ nonisolated extension Neo_V1_ServerConfig: SwiftProtobuf.Message, SwiftProtobuf.
       try { if let v = _storage._camera {
         try visitor.visitSingularMessageField(value: v, fieldNumber: 23)
       } }()
+      try { if let v = _storage._maxRegisteredUsers {
+        try visitor.visitSingularUInt32Field(value: v, fieldNumber: 24)
+      } }()
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -6414,6 +6452,7 @@ nonisolated extension Neo_V1_ServerConfig: SwiftProtobuf.Message, SwiftProtobuf.
         if _storage._welcomeText != rhs_storage._welcomeText {return false}
         if _storage._actor != rhs_storage._actor {return false}
         if _storage._camera != rhs_storage._camera {return false}
+        if _storage._maxRegisteredUsers != rhs_storage._maxRegisteredUsers {return false}
         return true
       }
       if !storagesAreEqual {return false}
@@ -8033,7 +8072,7 @@ nonisolated extension Neo_V1_QueryUsersResult: SwiftProtobuf.Message, SwiftProto
 
 nonisolated extension Neo_V1_ServerConfigSet: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ServerConfigSet"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}server_name\0\u{3}max_users\0\u{3}registered_only\0\u{3}max_bandwidth\0\u{3}allow_recording\0\u{3}screen_share_enabled\0\u{3}text_message_length\0\u{3}max_attachment_bytes\0\u{3}max_avatar_bytes\0\u{3}message_limit\0\u{3}message_burst\0\u{3}channel_nesting_limit\0\u{3}welcome_text\0\u{3}reset_fields\0\u{3}camera_enabled\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}server_name\0\u{3}max_users\0\u{3}registered_only\0\u{3}max_bandwidth\0\u{3}allow_recording\0\u{3}screen_share_enabled\0\u{3}text_message_length\0\u{3}max_attachment_bytes\0\u{3}max_avatar_bytes\0\u{3}message_limit\0\u{3}message_burst\0\u{3}channel_nesting_limit\0\u{3}welcome_text\0\u{3}reset_fields\0\u{3}camera_enabled\0\u{3}max_registered_users\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -8056,6 +8095,7 @@ nonisolated extension Neo_V1_ServerConfigSet: SwiftProtobuf.Message, SwiftProtob
       case 13: try { try decoder.decodeSingularStringField(value: &self._welcomeText) }()
       case 14: try { try decoder.decodeRepeatedStringField(value: &self.resetFields) }()
       case 15: try { try decoder.decodeSingularBoolField(value: &self._cameraEnabled) }()
+      case 16: try { try decoder.decodeSingularUInt32Field(value: &self._maxRegisteredUsers) }()
       default: break
       }
     }
@@ -8111,6 +8151,9 @@ nonisolated extension Neo_V1_ServerConfigSet: SwiftProtobuf.Message, SwiftProtob
     try { if let v = self._cameraEnabled {
       try visitor.visitSingularBoolField(value: v, fieldNumber: 15)
     } }()
+    try { if let v = self._maxRegisteredUsers {
+      try visitor.visitSingularUInt32Field(value: v, fieldNumber: 16)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -8130,6 +8173,7 @@ nonisolated extension Neo_V1_ServerConfigSet: SwiftProtobuf.Message, SwiftProtob
     if lhs._welcomeText != rhs._welcomeText {return false}
     if lhs.resetFields != rhs.resetFields {return false}
     if lhs._cameraEnabled != rhs._cameraEnabled {return false}
+    if lhs._maxRegisteredUsers != rhs._maxRegisteredUsers {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

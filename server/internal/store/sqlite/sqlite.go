@@ -831,29 +831,32 @@ func (s *Store) SetACL(ctx context.Context, ch model.ChannelID, acl model.Channe
 
 // --- users & keys ---
 
-const userCols = `id, name, comment, comment_hash, avatar_hash, created, last_seen, last_channel`
+const userCols = `id, name, comment, comment_hash, avatar_hash, created, last_seen, last_channel, last_used`
 
 type scanner interface{ Scan(...any) error }
 
 func scanUser(sc scanner) (model.RegisteredUser, error) {
 	var u model.RegisteredUser
 	var ch, ah []byte
-	var created, seen int64
-	if err := sc.Scan(&u.ID, &u.Name, &u.Comment, &ch, &ah, &created, &seen, &u.LastChannel); err != nil {
+	var created, seen, used int64
+	if err := sc.Scan(&u.ID, &u.Name, &u.Comment, &ch, &ah, &created, &seen, &u.LastChannel, &used); err != nil {
 		return u, err
 	}
 	u.CommentHash, u.AvatarHash = toHash(ch), toHash(ah)
-	u.Created, u.LastSeen = fromNS(created), fromNS(seen)
+	u.Created, u.LastSeen, u.LastUsed = fromNS(created), fromNS(seen), fromNS(used)
 	return u, nil
 }
 
 // CreateUser implements store.Store.
 func (s *Store) CreateUser(ctx context.Context, u model.RegisteredUser, key model.UserKey) (model.UserID, error) {
 	var id model.UserID
+	if u.LastUsed.IsZero() {
+		u.LastUsed = u.Created
+	}
 	err := s.tx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `INSERT INTO users(name, name_fold, comment, comment_hash, avatar_hash, created, last_seen, last_channel)
-			VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
-			u.Name, store.FoldName(u.Name), u.Comment, hashArg(u.CommentHash), hashArg(u.AvatarHash), ns(u.Created), ns(u.LastSeen), u.LastChannel)
+		res, err := tx.ExecContext(ctx, `INSERT INTO users(name, name_fold, comment, comment_hash, avatar_hash, created, last_seen, last_channel, last_used)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			u.Name, store.FoldName(u.Name), u.Comment, hashArg(u.CommentHash), hashArg(u.AvatarHash), ns(u.Created), ns(u.LastSeen), u.LastChannel, ns(u.LastUsed))
 		if err != nil {
 			return err
 		}
@@ -919,7 +922,18 @@ func (s *Store) Users(ctx context.Context) ([]model.RegisteredUser, error) {
 	return out, s.mapErr(rows.Err())
 }
 
-// UpdateUser implements store.Store. Created is kept.
+// UserCount implements store.Store.
+func (s *Store) UserCount(ctx context.Context) (int, error) {
+	r, err := s.reader()
+	if err != nil {
+		return 0, err
+	}
+	var n int
+	err = r.QueryRowContext(ctx, `SELECT COUNT(*) FROM users`).Scan(&n)
+	return n, s.mapErr(err)
+}
+
+// UpdateUser implements store.Store. Created and LastUsed are kept.
 func (s *Store) UpdateUser(ctx context.Context, u model.RegisteredUser) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		return affected(tx.ExecContext(ctx, `UPDATE users SET name=?, name_fold=?, comment=?, comment_hash=?, avatar_hash=?,
@@ -948,7 +962,7 @@ func (s *Store) TouchUsers(ctx context.Context, seen []model.UserSeen) error {
 		return nil
 	}
 	return s.tx(ctx, func(tx *sql.Tx) error {
-		st, err := tx.PrepareContext(ctx, `UPDATE users SET last_seen=?, last_channel=? WHERE id=?`)
+		st, err := tx.PrepareContext(ctx, `UPDATE users SET last_seen=?1, last_channel=?2, last_used=MAX(last_used, ?1) WHERE id=?3`)
 		if err != nil {
 			return err
 		}

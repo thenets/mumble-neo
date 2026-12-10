@@ -410,6 +410,9 @@ const (
 	Code_CODE_UNIMPLEMENTED Code = 18
 	// Server-side failure.
 	Code_CODE_INTERNAL Code = 19
+	// The server has as many registered accounts as it allows
+	// (ServerConfig.max_registered_users).
+	Code_CODE_REGISTRATION_LIMIT Code = 20
 )
 
 // Enum value maps for Code.
@@ -435,6 +438,7 @@ var (
 		17: "CODE_CONFLICT",
 		18: "CODE_UNIMPLEMENTED",
 		19: "CODE_INTERNAL",
+		20: "CODE_REGISTRATION_LIMIT",
 	}
 	Code_value = map[string]int32{
 		"CODE_OK":                     0,
@@ -457,6 +461,7 @@ var (
 		"CODE_CONFLICT":               17,
 		"CODE_UNIMPLEMENTED":          18,
 		"CODE_INTERNAL":               19,
+		"CODE_REGISTRATION_LIMIT":     20,
 	}
 )
 
@@ -2251,9 +2256,12 @@ type ServerConfig struct {
 	Actor uint32 `protobuf:"varint,22,opt,name=actor,proto3" json:"actor,omitempty"`
 	// Camera video limits. Unset or enabled=false: the server relays no
 	// cameras.
-	Camera        *CameraConfig `protobuf:"bytes,23,opt,name=camera,proto3" json:"camera,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Camera *CameraConfig `protobuf:"bytes,23,opt,name=camera,proto3" json:"camera,omitempty"`
+	// Most registered accounts; RegisterUser is CODE_REGISTRATION_LIMIT once
+	// that many exist (0 = no limit). Unset from servers that predate it.
+	MaxRegisteredUsers *uint32 `protobuf:"varint,24,opt,name=max_registered_users,json=maxRegisteredUsers,proto3,oneof" json:"max_registered_users,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *ServerConfig) Reset() {
@@ -2445,6 +2453,13 @@ func (x *ServerConfig) GetCamera() *CameraConfig {
 		return x.Camera
 	}
 	return nil
+}
+
+func (x *ServerConfig) GetMaxRegisteredUsers() uint32 {
+	if x != nil && x.MaxRegisteredUsers != nil {
+		return *x.MaxRegisteredUsers
+	}
+	return 0
 }
 
 // CameraConfig carries the server's camera video limits (docs/protocol.md
@@ -4934,8 +4949,11 @@ type ServerConfigSet struct {
 	// Relay camera video (CameraConfig.enabled; the other camera limits stay
 	// as configured). Turning it off ends every live camera.
 	CameraEnabled *bool `protobuf:"varint,15,opt,name=camera_enabled,json=cameraEnabled,proto3,oneof" json:"camera_enabled,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// Most registered accounts, 0 (no limit) to 1000000. Existing accounts
+	// above a lowered number stay; only new registrations are refused.
+	MaxRegisteredUsers *uint32 `protobuf:"varint,16,opt,name=max_registered_users,json=maxRegisteredUsers,proto3,oneof" json:"max_registered_users,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *ServerConfigSet) Reset() {
@@ -5071,6 +5089,13 @@ func (x *ServerConfigSet) GetCameraEnabled() bool {
 		return *x.CameraEnabled
 	}
 	return false
+}
+
+func (x *ServerConfigSet) GetMaxRegisteredUsers() uint32 {
+	if x != nil && x.MaxRegisteredUsers != nil {
+		return *x.MaxRegisteredUsers
+	}
+	return 0
 }
 
 // Kick removes a user (needs Kick; with ban, needs Ban). Reply: Result.
@@ -5390,6 +5415,8 @@ func (x *BanList) GetBans() []*Ban {
 // RegisterUser registers a connected user under their current name and key.
 // Needs SelfRegister for yourself, Register for others. Reply: Result
 // (OK carries session); the user then gets a UserState with user_id.
+// CODE_REGISTRATION_LIMIT when ServerConfig.max_registered_users accounts
+// already exist (for an admin registering someone else too).
 type RegisterUser struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Session to register; 0 = yourself.
@@ -9573,7 +9600,7 @@ const file_neo_v1_neo_proto_rawDesc = "" +
 	"\x06Reject\x12,\n" +
 	"\x06reason\x18\x01 \x01(\x0e2\x14.neo.v1.RejectReasonR\x06reason\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\x12(\n" +
-	"\x10ban_expires_unix\x18\x03 \x01(\x03R\x0ebanExpiresUnix\"\x91\b\n" +
+	"\x10ban_expires_unix\x18\x03 \x01(\x03R\x0ebanExpiresUnix\"\xe1\b\n" +
 	"\fServerConfig\x12\x1f\n" +
 	"\vserver_name\x18\x01 \x01(\tR\n" +
 	"serverName\x12#\n" +
@@ -9599,8 +9626,10 @@ const file_neo_v1_neo_proto_rawDesc = "" +
 	"\fscreen_share\x18\x14 \x01(\v2\x19.neo.v1.ScreenShareConfigR\vscreenShare\x12&\n" +
 	"\fwelcome_text\x18\x15 \x01(\tH\x00R\vwelcomeText\x88\x01\x01\x12\x14\n" +
 	"\x05actor\x18\x16 \x01(\rR\x05actor\x12,\n" +
-	"\x06camera\x18\x17 \x01(\v2\x14.neo.v1.CameraConfigR\x06cameraB\x0f\n" +
-	"\r_welcome_text\"\x9b\x02\n" +
+	"\x06camera\x18\x17 \x01(\v2\x14.neo.v1.CameraConfigR\x06camera\x125\n" +
+	"\x14max_registered_users\x18\x18 \x01(\rH\x01R\x12maxRegisteredUsers\x88\x01\x01B\x0f\n" +
+	"\r_welcome_textB\x17\n" +
+	"\x15_max_registered_users\"\x9b\x02\n" +
 	"\fCameraConfig\x12\x18\n" +
 	"\aenabled\x18\x01 \x01(\bR\aenabled\x12\x1b\n" +
 	"\tmax_width\x18\x02 \x01(\rR\bmaxWidth\x12\x1d\n" +
@@ -9893,7 +9922,7 @@ const file_neo_v1_neo_proto_rawDesc = "" +
 	"\x05names\x18\x02 \x03(\tR\x05names\":\n" +
 	"\x10QueryUsersResult\x12\x10\n" +
 	"\x03ids\x18\x01 \x03(\rR\x03ids\x12\x14\n" +
-	"\x05names\x18\x02 \x03(\tR\x05names\"\xce\a\n" +
+	"\x05names\x18\x02 \x03(\tR\x05names\"\x9e\b\n" +
 	"\x0fServerConfigSet\x12$\n" +
 	"\vserver_name\x18\x01 \x01(\tH\x00R\n" +
 	"serverName\x88\x01\x01\x12 \n" +
@@ -9912,7 +9941,8 @@ const file_neo_v1_neo_proto_rawDesc = "" +
 	"\x15channel_nesting_limit\x18\f \x01(\rH\vR\x13channelNestingLimit\x88\x01\x01\x12&\n" +
 	"\fwelcome_text\x18\r \x01(\tH\fR\vwelcomeText\x88\x01\x01\x12!\n" +
 	"\freset_fields\x18\x0e \x03(\tR\vresetFields\x12*\n" +
-	"\x0ecamera_enabled\x18\x0f \x01(\bH\rR\rcameraEnabled\x88\x01\x01B\x0e\n" +
+	"\x0ecamera_enabled\x18\x0f \x01(\bH\rR\rcameraEnabled\x88\x01\x01\x125\n" +
+	"\x14max_registered_users\x18\x10 \x01(\rH\x0eR\x12maxRegisteredUsers\x88\x01\x01B\x0e\n" +
 	"\f_server_nameB\f\n" +
 	"\n" +
 	"_max_usersB\x12\n" +
@@ -9927,7 +9957,8 @@ const file_neo_v1_neo_proto_rawDesc = "" +
 	"\x0e_message_burstB\x18\n" +
 	"\x16_channel_nesting_limitB\x0f\n" +
 	"\r_welcome_textB\x11\n" +
-	"\x0f_camera_enabled\"p\n" +
+	"\x0f_camera_enabledB\x17\n" +
+	"\x15_max_registered_users\"p\n" +
 	"\x04Kick\x12\x18\n" +
 	"\asession\x18\x01 \x01(\rR\asession\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\x12\x10\n" +
@@ -10327,7 +10358,7 @@ const file_neo_v1_neo_proto_rawDesc = "" +
 	"\x1dSESSION_TRANSPORT_UNSPECIFIED\x10\x00\x12\x1a\n" +
 	"\x16SESSION_TRANSPORT_QUIC\x10\x01\x12\x1b\n" +
 	"\x17SESSION_TRANSPORT_RELAY\x10\x02\x12\x1d\n" +
-	"\x19SESSION_TRANSPORT_CLASSIC\x10\x03*\xf9\x03\n" +
+	"\x19SESSION_TRANSPORT_CLASSIC\x10\x03*\x96\x04\n" +
 	"\x04Code\x12\v\n" +
 	"\aCODE_OK\x10\x00\x12\x1a\n" +
 	"\x16CODE_PERMISSION_DENIED\x10\x01\x12\x18\n" +
@@ -10349,7 +10380,8 @@ const file_neo_v1_neo_proto_rawDesc = "" +
 	"\x13CODE_BLOB_TOO_LARGE\x10\x10\x12\x11\n" +
 	"\rCODE_CONFLICT\x10\x11\x12\x16\n" +
 	"\x12CODE_UNIMPLEMENTED\x10\x12\x12\x11\n" +
-	"\rCODE_INTERNAL\x10\x13*\xa1\x01\n" +
+	"\rCODE_INTERNAL\x10\x13\x12\x1b\n" +
+	"\x17CODE_REGISTRATION_LIMIT\x10\x14*\xa1\x01\n" +
 	"\vBlobPurpose\x12\x1c\n" +
 	"\x18BLOB_PURPOSE_UNSPECIFIED\x10\x00\x12\x17\n" +
 	"\x13BLOB_PURPOSE_AVATAR\x10\x01\x12\x18\n" +

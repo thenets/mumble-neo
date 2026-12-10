@@ -36,6 +36,7 @@ func (a *Actor) serverConfig() *pb.ServerConfig {
 		ChannelNestingLimit: c.ChannelNestingLimit,
 		MaxListenersPerUser: c.MaxListenersPerUser,
 		RegisteredOnly:      c.RegisteredOnly,
+		MaxRegisteredUsers:  proto.Uint32(c.MaxRegisteredUsers),
 		ScreenShare: &pb.ScreenShareConfig{
 			Enabled:             c.ScreenShare,
 			MaxWidth:            c.MaxVideoWidth,

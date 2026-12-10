@@ -16,6 +16,8 @@
  *   7. Server settings: an edit is tracked and reverted; client and
  *      server validation show under the field; Apply of a new server name
  *      and max users reaches B live, and the form follows the broadcast.
+ *      The registered accounts limit, lowered to 1, makes C's registration
+ *      fail with a clear toast; lifted (0), C registers.
  *
  * On Overview, A saves a welcome message (B gets it in the chat), and one
  * the server refuses as too long shows its error.
@@ -275,6 +277,41 @@ async function main() {
   h.check('B, not an admin, gets the new server name live', !!bSees)
   await shot(a, 'admin-server-settings')
   await shot(b, 'non-admin-after-apply')
+
+  console.log('\n  Server settings: the registered accounts limit')
+  const reg = a.page.locator('#ss-reg')
+  const wasReg = await reg.inputValue().catch(() => '')
+  h.check('the form shows the registered accounts limit (default 1000)', wasReg === '1000', wasReg)
+  await reg.fill('1') // A and B are registered already: nobody else may register
+  await apply.click()
+  h.check('Apply saves the lower limit', !!(await until(async () => (await apply.isDisabled()) && (await reg.inputValue()) === '1', 10000)))
+  const cName = `late${RUN}`
+  const c = await h.join({ name: cName })
+  await sleep(1000)
+  const tryRegister = async (p, name) => {
+    await p.page.click('button[title="Server"]')
+    await p.page.getByRole('menuitem', { name: /Identity and linked browsers/ }).click()
+    await p.page.getByRole('button', { name: new RegExp(`Register as ${name}`) }).click({ timeout: 10000 })
+  }
+  const userIdOf = (p, name) => p.page.evaluate((n) => window.mumbleNeo?.getUsers().find((u) => u.name === n)?.userId, name)
+  await tryRegister(c, cName).catch((e) => console.log(`   ! ${e.message.split('\n')[0]}`))
+  const refusal = await until(async () => {
+    const t = (await c.page.locator('[data-toast]').allInnerTexts()).join(' ')
+    return /limit of registered accounts/.test(t) ? t : ''
+  }, 10000)
+  h.check('at the limit, registering is refused with a clear message', !!refusal, refusal || 'no toast')
+  h.check('…and C stays a guest', !(await userIdOf(c, cName)))
+  await shot(c, 'registration-limit')
+  await c.page.keyboard.press('Escape')
+  await reg.fill('0') // no limit
+  await apply.click()
+  h.check('A lifts the limit', !!(await until(async () => (await apply.isDisabled()) && (await reg.inputValue()) === '0', 10000)))
+  await tryRegister(c, cName).catch((e) => console.log(`   ! ${e.message.split('\n')[0]}`))
+  h.check('then C registers', !!(await until(() => userIdOf(c, cName))))
+  await c.page.keyboard.press('Escape')
+  await reg.fill(wasReg || '1000')
+  await apply.click()
+  await until(async () => apply.isDisabled(), 10000)
 
   // 8.
   console.log('\n  a narrow window: the Section dropdown')

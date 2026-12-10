@@ -466,6 +466,9 @@ func (s *Store) CreateUser(_ context.Context, u model.RegisteredUser, key model.
 	}
 	u.ID = s.nextUser
 	s.nextUser++
+	if u.LastUsed.IsZero() {
+		u.LastUsed = u.Created
+	}
 	s.users[u.ID] = u
 	key.UserID = u.ID
 	key.SPKI = slices.Clone(key.SPKI)
@@ -514,6 +517,15 @@ func (s *Store) Users(context.Context) ([]model.RegisteredUser, error) {
 	return out, nil
 }
 
+// UserCount implements store.Store.
+func (s *Store) UserCount(context.Context) (int, error) {
+	if err := s.lock(); err != nil {
+		return 0, err
+	}
+	defer s.mu.Unlock()
+	return len(s.users), nil
+}
+
 // UpdateUser implements store.Store.
 func (s *Store) UpdateUser(_ context.Context, u model.RegisteredUser) error {
 	if err := s.lock(); err != nil {
@@ -527,7 +539,7 @@ func (s *Store) UpdateUser(_ context.Context, u model.RegisteredUser) error {
 	if s.nameTaken(u.Name, u.ID) {
 		return store.ErrConflict
 	}
-	u.Created = old.Created
+	u.Created, u.LastUsed = old.Created, old.LastUsed
 	s.users[u.ID] = u
 	return nil
 }
@@ -567,6 +579,9 @@ func (s *Store) TouchUsers(_ context.Context, seen []model.UserSeen) error {
 	for _, t := range seen {
 		if u, ok := s.users[t.UserID]; ok {
 			u.LastSeen, u.LastChannel = t.LastSeen, t.LastChannel
+			if t.LastSeen.After(u.LastUsed) {
+				u.LastUsed = t.LastSeen
+			}
 			s.users[t.UserID] = u
 		}
 	}

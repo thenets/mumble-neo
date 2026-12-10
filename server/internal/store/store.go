@@ -108,25 +108,30 @@ type Store interface {
 
 	// CreateUser registers a user (ID ignored, allocated) together with its
 	// first key. Name uniqueness is case-insensitive (ErrConflict); so is the
-	// key fingerprint.
+	// key fingerprint. A zero LastUsed is stored as Created.
 	CreateUser(ctx context.Context, u model.RegisteredUser, key model.UserKey) (model.UserID, error)
 	User(ctx context.Context, id model.UserID) (model.RegisteredUser, error)
 	// UserByName is case-insensitive.
 	UserByName(ctx context.Context, name string) (model.RegisteredUser, error)
 	Users(ctx context.Context) ([]model.RegisteredUser, error)
+	// UserCount is the number of registered users (for
+	// -max-registered-users), without reading them.
+	UserCount(ctx context.Context) (int, error)
 	// UsersByIDs returns the users among ids, ordered by id; unknown ids
 	// are skipped. One query, for batched lookups on the actor.
 	UsersByIDs(ctx context.Context, ids []model.UserID) ([]model.RegisteredUser, error)
 	// UsersByNames returns the users whose names match one of names
 	// (case-insensitive), ordered by id; unknown names are skipped.
 	UsersByNames(ctx context.Context, names []string) ([]model.RegisteredUser, error)
-	// UpdateUser replaces name, comment, hashes and last-seen fields.
+	// UpdateUser replaces name, comment, hashes and last-seen fields
+	// (Created and LastUsed are kept).
 	UpdateUser(ctx context.Context, u model.RegisteredUser) error
 	// DeleteUser removes the user, their keys, group memberships and user
 	// ACL entries.
 	DeleteUser(ctx context.Context, id model.UserID) error
-	// TouchUsers applies batched last-seen / last-channel updates; unknown
-	// ids are ignored.
+	// TouchUsers applies batched last-seen / last-channel updates, and
+	// raises LastUsed to LastSeen (never lowers it); unknown ids are
+	// ignored.
 	TouchUsers(ctx context.Context, seen []model.UserSeen) error
 
 	// AddKey links another key to an existing user (ErrConflict if the

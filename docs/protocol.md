@@ -179,6 +179,10 @@ a `ServerMessage{req, state_version, oneof msg}`.
   value, an unknown name in `reset_fields`, or a field both set and reset
   is `CODE_INVALID_ARGUMENT`, with a `message` that starts with the
   field's name; nothing is applied then.
+- `RegisterUser` is `CODE_REGISTRATION_LIMIT` (with a `message` naming
+  the number) once `ServerConfig.max_registered_users` accounts exist,
+  whether you register yourself or an admin registers someone else. A
+  client that does not know the code shows the `message`.
 - `ServerStatusGet` (server status, §4) needs Write in the root channel
   (`CODE_PERMISSION_DENIED` otherwise; a bridged session is refused) and
   is rate limited to 2/s with a burst of 5 (`CODE_RATE_LIMITED`).
@@ -311,8 +315,8 @@ with `ServerConfigSet`: `server_name`, `max_users`, `registered_only`,
 `ScreenShareConfig.enabled`; the other share limits stay as configured),
 `text_message_length`, `max_attachment_bytes`, `max_avatar_bytes`,
 `message_limit`, `message_burst`, `channel_nesting_limit`,
-`welcome_text` and `camera_enabled` (only `CameraConfig.enabled`; the
-other camera limits stay as configured). Each is `optional`: unset is unchanged. `reset_fields`
+`welcome_text`, `camera_enabled` (only `CameraConfig.enabled`; the
+other camera limits stay as configured) and `max_registered_users`. Each is `optional`: unset is unchanged. `reset_fields`
 names settings (by those field names) that go back to the server's flag
 value. The ranges are in `neo.proto`; the welcome text may be at most
 `max_comment_length` bytes.
@@ -353,6 +357,10 @@ The new values hold at once, for every session:
   text message; the tokens it holds stay, capped at the new burst.
 - `server_name`, `max_users`: also `/api/v1/info`.
 - `welcome_text`: in the `ServerSync` of every later join.
+- `max_registered_users`: the next `RegisterUser`; accounts above a
+  lowered number stay. `ServerConfig.max_registered_users` is `optional`
+  and always set by servers that have it (`0` = no limit); a client that
+  finds it unset is talking to an older server and hides the setting.
 
 ### Server status
 
@@ -579,6 +587,13 @@ content-addressed blobs (SHA-256 of the bytes).
   visit, and when more than `-guest-avatar-max` guests have one, the least
   recently used are forgotten first. A forgotten avatar simply is not set
   on the next join.
+
+  A registered account that has not connected for `-account-retention`
+  (default 365 days) is deleted, with its keys, so its avatar and comment
+  blobs are collected like any other unreferenced blob. Accounts online,
+  named in an ACL (any group member, an admin among them, or a user entry)
+  or holding an `-admin-fingerprints` key are never deleted this way. The
+  key of a deleted account joins as a guest again.
 
 ## 7. Close codes
 
