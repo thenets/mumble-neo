@@ -73,7 +73,7 @@ PB_SWIFT     := macos/Sources/NeoProto
 .DEFAULT_GOAL := help
 .PHONY: help tools proto proto-check proto-swift proto-swift-check web web-dev web-test server run dev \
 	test test-race integration integration-race \
-	e2e e2e-real e2e-default e2e-e2ee e2e-speaker e2e-speaker-one test-join test-settings \
+	e2e e2e-real e2e-default e2e-devices e2e-e2ee e2e-speaker e2e-speaker-one test-join test-settings \
 	test-status test-unsupported e2e-reconnect e2e-admin e2e-admin-settings e2e-server-status e2e-cert e2e-relay e2e-update e2e-harness e2e-all e2e-mumble \
 	audio-lab dialogs-lab vista-lab image image-test publish clean
 
@@ -669,6 +669,9 @@ e2e-real: ## Two real browsers hear each other, identified by session and freque
 e2e-default: ## Real browsers, a first-time user on the defaults with a quiet mic
 	E2E_TARGET=default-voice-e2e.mjs ./web/integration/run.sh
 
+e2e-devices: ## Real browsers: the microphone and the speakers switched mid-call, many times and back to back; the device chosen last is the one in use, nothing leaks, voice still flows
+	E2E_TARGET=devices-e2e.mjs ./web/integration/run.sh
+
 e2e-e2ee: ## End-to-end encryption: leavers, listeners, whispers and joiners get the right keys; the server relays ciphertext
 	E2E_TARGET=e2ee-e2e.mjs ./web/integration/run.sh
 
@@ -741,7 +744,7 @@ test-status: ## The connection line under your name tells the truth
 test-unsupported: ## Browsers without WebTransport and WebSocket / an Opus encoder are told so
 	E2E_TARGET=../unsupported-test.mjs ./web/integration/run.sh
 
-E2E_ALL := ../e2e.mjs voice-e2e.mjs default-voice-e2e.mjs reconnect-e2e.mjs admin-e2e.mjs admin-settings-e2e.mjs server-status-e2e.mjs cert-e2e.mjs \
+E2E_ALL := ../e2e.mjs voice-e2e.mjs default-voice-e2e.mjs devices-e2e.mjs reconnect-e2e.mjs admin-e2e.mjs admin-settings-e2e.mjs server-status-e2e.mjs cert-e2e.mjs \
 	../join-test.mjs ../settings-test.mjs ../status-test.mjs ../unsupported-test.mjs \
 	avatar-e2e.mjs screenshare-e2e.mjs camera-e2e.mjs relay-e2e.mjs update-e2e.mjs e2ee-e2e.mjs harness-e2e.mjs
 

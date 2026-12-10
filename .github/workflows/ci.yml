@@ -144,7 +144,7 @@ jobs:
           - shard: 2
             # The suite named "e2e" (web/e2e.mjs) is run by its own step:
             # to scripts/gate.sh, "e2e" is the whole group.
-            suites: e2ee settings admin-settings default-voice status admin join voice reconnect avatar cert unsupported
+            suites: e2ee settings admin-settings default-voice devices status admin join voice reconnect avatar cert unsupported
             main_only: ""
             video: ""
     env:
