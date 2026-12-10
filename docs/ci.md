@@ -1,17 +1,115 @@
 # CI and the container image
 
-The workflows in `.forgejo/workflows/` are Forgejo Actions workflows. They
-run on the maintainer's Forgejo mirror of this repository, not on GitHub: the
-public repository at <https://github.com/thenets/mumble-neo> has no CI of its
-own yet, so run the checks in [Testing](../README.md#testing) (or `make
-test-changed`) before sending a pull request.
+CI runs in two places while it moves to GitHub:
 
-`ci.yaml` checks every push to `main`, and publishes a multi-arch image
-(linux/amd64 and linux/arm64) to quay.io:
+- **GitHub Actions** (`.github/workflows/`) runs the build-and-test jobs on
+  every push to `main`, on every pull request (forks included) and by hand:
+  the Go, web and protobuf checks, the browser suites, and the Android,
+  desktop and Tauri checks when a change touches those apps
+  ([below](#github-actions)).
+- **The maintainer's Forgejo runner** (`.forgejo/workflows/`) runs the same
+  checks on pushes to `main`, and is still the only place that runs the jobs
+  that need secrets: the container image publish, the desktop installers and
+  the signed Android APK on `v*` tags. Those move to GitHub in a later step;
+  until then the rest of this page, from [What runs when](#what-runs-when)
+  on, describes the Forgejo workflows.
+
+## GitHub Actions
+
+| Workflow | Runs on | Jobs |
+|---|---|---|
+| `public-guard.yml` | every push and pull request | nothing private in the tree or the new commits |
+| `ci.yml` | push to `main`, pull requests, by hand | go, web, proto, e2e (two shards) |
+| `android.yml` | the same, when `android/` changes | debug APK, JVM unit tests, lint |
+| `desktop.yml` | the same, when `desktop/` changes | build (typecheck, compile), smoke (Electron under xvfb, real server) |
+| `desktop-tauri.yml` | the same, when `desktop-tauri/` or the picker page in `desktop/` changes | cargo test and a debug build on Linux |
+
+Each job does what its Forgejo counterpart does, with the same tool versions,
+on `ubuntu-latest`:
+
+- **go**: `go vet ./...` and `go test -race -count=1 ./...` in `server/`
+  (what `make image-test` runs in the Dockerfile's `test` stage), with Go
+  from `actions/setup-go` at the version in `server/go.mod` and
+  `GOTOOLCHAIN=local`.
+- **web**: `npm ci`, type check, vitest, production build, with Node 24 (the
+  Dockerfile's `NODE_VERSION`).
+- **proto**: `make proto-check`; protoc 3.21.12 and protoc-gen-go v1.36.11
+  come from `scripts/tools/` (protoc's zip is checked against its SHA-256).
+- **e2e**: `make server`, then the suites of `make e2e-all` through
+  `scripts/gate.sh`, one at a time (`JOBS=1`) on loopback
+  (`E2E_HOST=127.0.0.1`), split in two shards that run side by side.
+  Chromium is the one `web/package-lock.json` pins (`npx playwright install
+  --with-deps chromium`, `~/.cache/ms-playwright` cached per version). On a
+  failure the per-suite logs are kept as the run's artifact. Like the
+  Forgejo job it is `continue-on-error`: a red e2e job does not fail the run.
+  `scripts/gate.sh` gives a failed suite in `GATE_RETRY` one retry alone.
+  Which suites run on which event: [below](#pull-requests-and-main).
+- **android**: `make android-sdk` (Temurin JDK 21 and the SDK packages,
+  digest-checked, cached), `make android`, `make android-lint`; reports kept
+  as an artifact. The runner image's own JDK and SDK are not used.
+- **desktop smoke**: `xvfb-run -a make desktop-test` with
+  `DESKTOP_NO_SANDBOX=1`, since Ubuntu (24.04 on) does not let an
+  unprivileged process create the user namespaces Chromium's sandbox needs.
+  It also installs the Chromium of the playwright `desktop/package-lock.json`
+  pins, for its camera case (the Forgejo job's image carries one).
+  `continue-on-error`, as on Forgejo.
+- **desktop-tauri**: the WebKitGTK dev packages from apt and Rust stable
+  through the runner's own rustup (which checks each component's SHA-256);
+  no installer script is downloaded.
+
+### Pull requests and `main`
+
+Every pull request gets go, web, proto and the browser suites of `make
+e2e-all`, minus three:
+
+- `relay` starts a Caddy container, which changes the host's network under
+  every browser on it; it runs on pushes to `main` and by hand.
+- `screenshare` and `camera` measure frame pacing and frame rates (30 fps
+  sent, 8-10+ fps drawn). On a standard GitHub-hosted runner (no GPU, few
+  cores) Chromium draws 1-4 fps and both fail every time, the retry alone
+  included, so they do not run by default: start `ci` by hand with
+  `video_suites` to try them (for example on a larger runner), and run them
+  in the local gate. The Forgejo e2e job still runs them.
+
+The lab and fake-engine pages (`vista-lab`, `theme-ui`, … `classic-ui`),
+`e2e-transfers`, `e2e-screenshare-net` and the native clients (macOS,
+Windows, Linux, .NET) run only in the local gate (`make gate`), as before;
+`e2e-speaker` (a PulseAudio container) only by hand.
+
+### Safe for forks
+
+Every workflow has `permissions: contents: read`, uses no secrets and no
+`pull_request_target`, checks out without keeping the token
+(`persist-credentials: false`) and pins each action by commit SHA (the
+version in a comment). A newer push to the same branch or pull request
+cancels the run it supersedes, and every job has a `timeout-minutes`.
+
+### What the release step will need
+
+Porting the remaining Forgejo jobs needs repository secrets, so they must run
+only on pushes to `main` and tags, never on `pull_request`:
+
+- the image publish: the `PUSH_IMAGE` variable and `REGISTRY_USERNAME` /
+  `REGISTRY_PASSWORD`, plus buildx and QEMU;
+- desktop installers: none for the build, `contents: write` for the release
+  upload (GitHub's own token instead of `RELEASE_TOKEN`); dmgs can use a
+  `macos-latest` runner;
+- the Android APK: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
+  `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`.
+
+## What runs when
+
+The Forgejo workflows. `ci.yaml` checks every push to `main`, and publishes a multi-arch image
+(linux/amd64 and linux/arm64), pulled as:
 
 ```
-quay.io/dednets/mumble-neo
+dist.thenets.org/mumble-neo
 ```
+
+That name only answers pulls: `dist.thenets.org` is a read-only proxy in front
+of the registry that actually stores the image, so the storage can move
+without the name changing. CI pushes to that registry, named by the
+repository variable `PUSH_IMAGE` ([below](#registry-credentials)).
 
 Two more workflows cover the desktop app ([desktop.md](desktop.md)):
 `desktop.yaml` checks changes to `desktop/`, and `desktop-release.yaml`
@@ -20,12 +118,10 @@ Two cover the Android app ([android.md](android.md)): `android.yaml` checks
 changes to `android/`, and `android-release.yaml` attaches the APK to each
 `v*` release ([below](#the-android-app)).
 
-## What runs when
-
-No workflow runs on pull requests. The jobs run on a self-hosted runner that
-reaches the host's Docker socket, so they must never run code from a pull
-request nobody has reviewed. A pull request on GitHub is reviewed and checked
-locally by the maintainer, then merged into `main`, whose push runs the
+No Forgejo workflow runs on pull requests. The jobs run on a self-hosted
+runner that reaches the host's Docker socket, so they must never run code
+from a pull request nobody has reviewed. Pull requests are checked on GitHub
+([above](#github-actions)), then merged into `main`, whose push runs the
 workflows on the mirror. Run a workflow on another
 ref by hand (`workflow_dispatch`) when needed.
 
@@ -47,14 +143,16 @@ ref by hand (`workflow_dispatch`) when needed.
 - **proto**: `make proto-check` in the Playwright image (Ubuntu noble) with
   Go, `protoc-gen-go` and noble's `protoc` 3.21.12 installed: regenerates the
   Go and TypeScript code from `proto/neo/v1/neo.proto` and fails if it differs
-  from what is committed.
+  from what is committed. Then `make notices-check`: the third-party notices
+  in `licenses/` must match the Go modules compiled into the server and the
+  web bundle's npm packages ([licensing.md](licensing.md)).
 - **e2e**: `make server && make e2e-all` in
   `mcr.microsoft.com/playwright:v1.63.0-noble` (Chromium for playwright
   1.63.0, the version `web/package-lock.json` pins) with Go installed in the
   job: every browser suite except `e2e-speaker`, each against a fresh server
   on loopback (`E2E_HOST=127.0.0.1`). `e2e-speaker` needs a PulseAudio
   container and stays local.
-- **publish**: runs only when web, go and proto pass. It logs in to quay.io, installs the
+- **publish**: runs only when web, go and proto pass. It logs in to the `PUSH_IMAGE` registry, installs the
   arm64 binfmt handler, and runs `make publish`, which builds both
   architectures with buildx and pushes every tag. The web and Go stages run on
   the build platform and cross-compile; QEMU is only needed to assemble the
@@ -105,7 +203,7 @@ To use that in CI:
   gone: there is no murmur any more, and the Go integration suite runs inside
   the `go` job.
 - The separate `image.yaml` workflow is merged into this one. A deployment
-  of the gateway-era image switches to `quay.io/dednets/mumble-neo:latest`
+  of the gateway-era image switches to `dist.thenets.org/mumble-neo:latest`
   when its compose file is updated for the new server (8443/tcp + 8443/udp,
   no murmur; see [deployment.md](deployment.md)).
 
@@ -167,22 +265,18 @@ or the maintainer's mirror).
 
 ### Registry credentials
 
-The publish job logs in to quay.io with two secrets, the name and token of a
-robot account that may push to the image repository:
+The publish job pushes to the repository named by a repository variable, and
+logs in to its registry (the part before the first `/`) with two secrets, the
+name and token of an account that may push there:
 
-| Secret | Value |
-|---|---|
-| `QUAY_USERNAME` | the robot account's name |
-| `QUAY_PASSWORD` | the robot's token |
+| Name | Kind | Value |
+|---|---|---|
+| `PUSH_IMAGE` | variable | `registry/project/name`, the repository behind `dist.thenets.org/mumble-neo` |
+| `REGISTRY_USERNAME` | secret | the account's name (a robot account) |
+| `REGISTRY_PASSWORD` | secret | its token |
 
-A quay repository created by a robot's first push is private until it is made
-public in quay's settings. To publish elsewhere, change `IMAGE` in `ci.yaml`
-and the login step.
-
-After the quay push, the job also pushes the same tags to a mirror registry
-(`MIRROR_IMAGE` in `ci.yaml`, with the secrets `REGISTRY_USERNAME` and
-`REGISTRY_PASSWORD`). The mirror is optional: the two steps run only when the
-repository variable `MIRROR_IMAGE` is set.
+Without `PUSH_IMAGE` the publish job fails. A fork sets it to its own
+repository; `IMAGE` in `ci.yaml` (the public name) is only printed.
 
 ### A runner
 
@@ -208,26 +302,29 @@ git tag v1.2.3
 git push origin v1.2.3
 ```
 
-CI publishes `quay.io/dednets/mumble-neo:1.2.3`, and
+CI publishes `dist.thenets.org/mumble-neo:1.2.3`, and
 desktop-release attaches the desktop installers to the `v1.2.3` release
 ([above](#the-desktop-app)). The version and
 commit are baked into the binary:
 
 ```sh
-docker run --rm quay.io/dednets/mumble-neo:1.2.3 -version
+docker run --rm dist.thenets.org/mumble-neo:1.2.3 -version
 ```
 
 ## Building and pushing by hand
 
 ```sh
-make image        # quay.io/dednets/mumble-neo:dev, this machine's arch
+make image        # dist.thenets.org/mumble-neo:dev, this machine's arch
 make image-test   # go vet + every Go test under -race, in the image toolchain
-make publish      # buildx amd64+arm64, push every tag in TAGS (needs docker login
+make publish PUSH_IMAGE=registry.example.com/project/mumble-neo
+                  # buildx amd64+arm64, push every tag in TAGS (needs docker login
                   # and a buildx builder: docker buildx create --use)
 ```
 
-`IMAGE`, `TAGS`, `VERSION` and `PLATFORMS` can be overridden, for example
-`make publish TAGS="latest 1.2.3" PLATFORMS=linux/amd64`.
+`make publish` has no default target repository: `dist.thenets.org` refuses
+pushes, so `PUSH_IMAGE` is required. `IMAGE`, `TAGS`, `VERSION` and
+`PLATFORMS` can be overridden, for example
+`make publish PUSH_IMAGE=... TAGS="latest 1.2.3" PLATFORMS=linux/amd64`.
 
 ## When something fails
 

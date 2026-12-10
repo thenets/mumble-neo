@@ -622,7 +622,9 @@ export class RpcEngine implements ClientEngine {
     }
     if (prev.outputVolume !== d.outputVolume) g.setOutputVolume(d.outputVolume ?? 1)
     if (prev.inputDeviceId !== d.inputDeviceId) {
-      if (this.mic) void this.startMic()
+      // Also while it is still opening (this.mic is null then): that open
+      // asked for the previous device, and startMic discards it.
+      if (this.mic || this.micState.state === 'opening') void this.startMic()
     } else {
       this.reapplyMic()
     }

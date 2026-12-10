@@ -48,6 +48,8 @@ export interface HealthResponse {
 
 export const INFO_PATH = '/api/v1/info'
 export const HEALTH_PATH = '/healthz'
+/** The third-party notices of the server and this client (web/build/notices.ts; docs/licensing.md). */
+export const NOTICES_PATH = '/THIRD_PARTY_NOTICES.txt'
 export const PROTOCOL_MAJOR = 1
 
 /** window.mumbleNeo: the page's public API for games, overlays and plugins. */

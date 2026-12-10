@@ -1,5 +1,7 @@
-# CI for mumble-neo: checks on every push to main, and the public
-# multi-arch image quay.io/dednets/mumble-neo on main and v* tags.
+# CI for mumble-neo: checks on every push to main, and the multi-arch image
+# on main and v* tags. People pull it as dist.thenets.org/mumble-neo, a
+# read-only proxy; CI pushes to the registry behind it, named by the
+# repository variable PUSH_IMAGE.
 #
 # Runner assumptions (the runner config is not in this repo):
 #   - A Forgejo runner with the label `docker`, whose job image carries node
@@ -14,11 +16,12 @@
 #     protobuf-compiler is 3.21.12, the protoc the committed code was
 #     generated with.
 #
+# Variables:
+#   PUSH_IMAGE - registry/project/name the publish job pushes to, the
+#   repository behind dist.thenets.org/mumble-neo. Required to publish.
 # Secrets:
-#   QUAY_USERNAME / QUAY_PASSWORD - a quay.io robot account that can push
-#   IMAGE.
-#   REGISTRY_USERNAME / REGISTRY_PASSWORD - only when the MIRROR_IMAGE
-#   variable is set: an account that can push to that second registry.
+#   REGISTRY_USERNAME / REGISTRY_PASSWORD - an account that can push to
+#   PUSH_IMAGE.
 
 name: ci
 
@@ -32,10 +35,12 @@ on:
   workflow_dispatch:
 
 env:
-  IMAGE: quay.io/dednets/mumble-neo
-  # Optional second registry, pushed after quay: set the repository variable
-  # MIRROR_IMAGE (registry/project/name) to turn the two mirror steps on.
-  MIRROR_IMAGE: ${{ vars.MIRROR_IMAGE }}
+  # The name people pull (a read-only proxy: pushes go to PUSH_IMAGE).
+  IMAGE: dist.thenets.org/mumble-neo
+  # Where the publish job pushes: the repository variable PUSH_IMAGE
+  # (registry/project/name). Unset, the publish job fails.
+  # (MIRROR_IMAGE, its name while the image had another home, still works).
+  PUSH_IMAGE: ${{ vars.PUSH_IMAGE || vars.MIRROR_IMAGE }}
   # Go for the jobs that run outside the Dockerfile (keep in step with the
   # Dockerfile's GO_VERSION).
   GO_VERSION: "1.27.1"
@@ -85,7 +90,7 @@ jobs:
       - run: make image-test
 
   proto:
-    name: generated protobuf code is up to date
+    name: generated protobuf code and third-party notices are up to date
     runs-on: docker
     container:
       image: mcr.microsoft.com/playwright:v1.63.0-noble
@@ -106,6 +111,9 @@ jobs:
       # The checkout belongs to another uid than the container's root.
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - run: make proto-check
+      # The committed licenses/ notices against the Go modules compiled into
+      # the server and the web bundle's npm packages (docs/licensing.md).
+      - run: make notices-check
 
   e2e:
     name: browser suites (Playwright, real server)
@@ -155,17 +163,21 @@ jobs:
           # version on main builds.
           fetch-depth: 0
 
-      - name: Log in to quay.io
+      - name: Log in to the registry
         env:
-          QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
-          QUAY_PASSWORD: ${{ secrets.QUAY_PASSWORD }}
+          REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+          REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
         run: |
-          if [ -z "$QUAY_USERNAME" ] || [ -z "$QUAY_PASSWORD" ]; then
-            echo "QUAY_USERNAME / QUAY_PASSWORD are not set" >&2
+          if [ -z "$PUSH_IMAGE" ]; then
+            echo "the repository variable PUSH_IMAGE (registry/project/name) is not set" >&2
             exit 1
           fi
-          echo "$QUAY_PASSWORD" | docker login quay.io \
-            --username "$QUAY_USERNAME" --password-stdin
+          if [ -z "$REGISTRY_USERNAME" ] || [ -z "$REGISTRY_PASSWORD" ]; then
+            echo "REGISTRY_USERNAME / REGISTRY_PASSWORD are not set" >&2
+            exit 1
+          fi
+          echo "$REGISTRY_PASSWORD" | docker login "${PUSH_IMAGE%%/*}" \
+            --username "$REGISTRY_USERNAME" --password-stdin
 
       - name: Compute tags
         id: tags
@@ -189,7 +201,7 @@ jobs:
             echo "tags=$tags"
             echo "version=$version"
           } >> "$GITHUB_OUTPUT"
-          echo "publishing $IMAGE: $tags (version $version)"
+          echo "publishing $IMAGE (pushed to PUSH_IMAGE): $tags (version $version)"
 
       - name: Set up QEMU and buildx
         # The toolchains run natively and cross-compile; QEMU only lets buildx
@@ -202,31 +214,7 @@ jobs:
       - name: Build and push
         run: >-
           make publish
-          IMAGE="$IMAGE"
-          PLATFORMS=linux/amd64,linux/arm64
-          COMMIT="${{ steps.tags.outputs.short }}"
-          VERSION="${{ steps.tags.outputs.version }}"
-          TAGS="${{ steps.tags.outputs.tags }}"
-
-      # The mirror: the same builder's cache, so this only pushes.
-      - name: Log in to the mirror registry
-        if: ${{ vars.MIRROR_IMAGE != '' }}
-        env:
-          REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
-          REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
-        run: |
-          if [ -z "$REGISTRY_USERNAME" ] || [ -z "$REGISTRY_PASSWORD" ]; then
-            echo "REGISTRY_USERNAME / REGISTRY_PASSWORD are not set" >&2
-            exit 1
-          fi
-          echo "$REGISTRY_PASSWORD" | docker login "${MIRROR_IMAGE%%/*}" \
-            --username "$REGISTRY_USERNAME" --password-stdin
-
-      - name: Build and push to the mirror
-        if: ${{ vars.MIRROR_IMAGE != '' }}
-        run: >-
-          make publish
-          IMAGE="$MIRROR_IMAGE"
+          PUSH_IMAGE="$PUSH_IMAGE"
           PLATFORMS=linux/amd64,linux/arm64
           COMMIT="${{ steps.tags.outputs.short }}"
           VERSION="${{ steps.tags.outputs.version }}"
@@ -236,5 +224,4 @@ jobs:
         if: always()
         run: |
           docker buildx rm mumble-neo 2>/dev/null || true
-          if [ -n "$MIRROR_IMAGE" ]; then docker logout "${MIRROR_IMAGE%%/*}" || true; fi
-          docker logout quay.io || true
+          if [ -n "$PUSH_IMAGE" ]; then docker logout "${PUSH_IMAGE%%/*}" || true; fi

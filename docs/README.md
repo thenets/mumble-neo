@@ -32,6 +32,9 @@ Mumble project or its developers.
 - [CI and the container image](ci.md): what the workflows run (on the
   maintainer's Forgejo mirror), publishing, releases, the desktop installers
   and the Android APK.
+- [Licensing and third-party notices](licensing.md): how the notices each
+  artefact ships are generated (`make notices`), what to do when adding a
+  dependency or vendored file, and what the native packages still need.
 - [Screenshots](screenshots.md): the demo scene and the capture scripts
   behind the pictures on the download page.
 - [Examples](examples/): a compose file.

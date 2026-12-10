@@ -42,9 +42,11 @@ TRANSFERS_UI_PORT ?= 5335
 STATUS_UI_PORT ?= 5337
 
 # Container image. CI overrides TAGS, VERSION and PLATFORMS; see
-# .forgejo/workflows/ci.yaml.
+# .forgejo/workflows/ci.yaml. IMAGE is the public name people pull; it only
+# answers pulls, so `make publish` pushes to PUSH_IMAGE (registry/project/name
+# of the registry behind it), which has no default.
 DOCKER    ?= docker
-IMAGE     ?= quay.io/dednets/mumble-neo
+IMAGE     ?= dist.thenets.org/mumble-neo
 COMMIT    ?= $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo unknown)
 VERSION   ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 TAGS      ?= $(COMMIT)
@@ -71,7 +73,7 @@ PB_SWIFT     := macos/Sources/NeoProto
 .DEFAULT_GOAL := help
 .PHONY: help tools proto proto-check proto-swift proto-swift-check web web-dev web-test server run dev \
 	test test-race integration integration-race \
-	e2e e2e-real e2e-default e2e-e2ee e2e-speaker e2e-speaker-one test-join test-settings \
+	e2e e2e-real e2e-default e2e-devices e2e-e2ee e2e-speaker e2e-speaker-one test-join test-settings \
 	test-status test-unsupported e2e-reconnect e2e-admin e2e-admin-settings e2e-server-status e2e-cert e2e-relay e2e-update e2e-harness e2e-all e2e-mumble \
 	audio-lab dialogs-lab vista-lab image image-test publish clean
 
@@ -192,6 +194,15 @@ test-changed: ## Only the checks that cover what changed since BASE (origin/main
 public-guard: ## Nothing private in the tracked files (scripts/public-guard.sh tree), then the guard's self-test
 	scripts/public-guard.sh tree
 	scripts/public-guard.test.sh
+
+.PHONY: notices notices-check
+# docs/licensing.md. Both read the Go module cache (go list may download a
+# module, as a build would) and web/node_modules.
+notices: web/node_modules ## Regenerate the third-party notices in licenses/ (from licenses/THIRD_PARTY.json, the Go modules in the server binary, the web bundle's npm packages)
+	node scripts/notices.mjs
+
+notices-check: web/node_modules ## Fail if `make notices` would change the committed notices in licenses/
+	node scripts/notices.mjs --check
 
 hooks: ## Turn on the git hooks in .githooks/ (the public guard on commit and push) for this clone and its worktrees
 	git config core.hooksPath .githooks
@@ -599,9 +610,11 @@ android-apk: android-sdk ## Release APK -> android/app/build/outputs/apk/release
 # A release on dist.thenets.org (docs/release.md): the native packages built
 # with one version, then published by the maintainer's `dist` tool as
 # dist.toml describes them. Publish from the commit the packages were built
-# from: the build number is its commit count.
+# from: the build number is its commit count, and the commit is recorded
+# with the release (the manifest and the download page link it).
 RELEASE_VERSION ?= $(patsubst v%,%,$(shell git describe --tags --abbrev=0 2>/dev/null))
 RELEASE_BUILD   ?= $(shell git rev-list --count HEAD)
+RELEASE_COMMIT  ?= $(shell git rev-parse HEAD)
 RELEASE_TARGETS ?= macos-dist android-apk windows-dist linux-dist
 DIST            ?= dist
 DIST_CHANNEL    ?= beta
@@ -617,7 +630,7 @@ release-build: release-version ## The native packages for RELEASE_VERSION, into 
 	done
 
 release-publish: release-version ## Publish the */dist packages of RELEASE_VERSION to dist.thenets.org (DIST_CHANNEL=beta|stable; DIST_FLAGS=--dry-run)
-	$(DIST) publish --app-config dist.toml --version "$(RELEASE_VERSION)" --build "$(RELEASE_BUILD)" --channel "$(DIST_CHANNEL)" $(DIST_FLAGS)
+	$(DIST) publish --app-config dist.toml --version "$(RELEASE_VERSION)" --build "$(RELEASE_BUILD)" --channel "$(DIST_CHANNEL)" --commit "$(RELEASE_COMMIT)" $(DIST_FLAGS)
 
 android-icons: ## Regenerate the Android launcher icon from the desktop art (committed; needs web/node_modules for Playwright)
 	node android/scripts/icons.mjs
@@ -630,10 +643,11 @@ image: ## Build the container image for this machine, tagged IMAGE:dev
 image-test: ## go vet + all Go tests (-race, integration too) in the image toolchain (CI)
 	$(DOCKER_BUILD) --progress=plain --target test .
 
-publish: ## Build PLATFORMS (amd64+arm64) with buildx and push IMAGE:<each of TAGS> (CI)
+publish: ## Build PLATFORMS (amd64+arm64) with buildx and push PUSH_IMAGE:<each of TAGS> (CI)
+	@test -n "$(PUSH_IMAGE)" || { echo "publish: set PUSH_IMAGE=registry/project/name (IMAGE only answers pulls)" >&2; exit 1; }
 	$(DOCKER) buildx build --pull --platform $(PLATFORMS) --push \
 		--build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) \
-		$(foreach t,$(TAGS),-t $(IMAGE):$(t)) .
+		$(foreach t,$(TAGS),-t $(PUSH_IMAGE):$(t)) .
 
 clean: ## Remove build output (keeps server/data)
 	@. scripts/lib/safe-rm.sh && for d in server/bin web/dist desktop/out desktop/dist \
@@ -654,6 +668,9 @@ e2e-real: ## Two real browsers hear each other, identified by session and freque
 
 e2e-default: ## Real browsers, a first-time user on the defaults with a quiet mic
 	E2E_TARGET=default-voice-e2e.mjs ./web/integration/run.sh
+
+e2e-devices: ## Real browsers: the microphone and the speakers switched mid-call, many times and back to back; the device chosen last is the one in use, nothing leaks, voice still flows
+	E2E_TARGET=devices-e2e.mjs ./web/integration/run.sh
 
 e2e-e2ee: ## End-to-end encryption: leavers, listeners, whispers and joiners get the right keys; the server relays ciphertext
 	E2E_TARGET=e2ee-e2e.mjs ./web/integration/run.sh
@@ -727,7 +744,7 @@ test-status: ## The connection line under your name tells the truth
 test-unsupported: ## Browsers without WebTransport and WebSocket / an Opus encoder are told so
 	E2E_TARGET=../unsupported-test.mjs ./web/integration/run.sh
 
-E2E_ALL := ../e2e.mjs voice-e2e.mjs default-voice-e2e.mjs reconnect-e2e.mjs admin-e2e.mjs admin-settings-e2e.mjs server-status-e2e.mjs cert-e2e.mjs \
+E2E_ALL := ../e2e.mjs voice-e2e.mjs default-voice-e2e.mjs devices-e2e.mjs reconnect-e2e.mjs admin-e2e.mjs admin-settings-e2e.mjs server-status-e2e.mjs cert-e2e.mjs \
 	../join-test.mjs ../settings-test.mjs ../status-test.mjs ../unsupported-test.mjs \
 	avatar-e2e.mjs screenshare-e2e.mjs camera-e2e.mjs relay-e2e.mjs update-e2e.mjs e2ee-e2e.mjs harness-e2e.mjs
 

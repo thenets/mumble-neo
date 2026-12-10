@@ -70,7 +70,7 @@ docker run -d --name mumble-neo --restart unless-stopped \
   -p 8443:8443/tcp -p 8443:8443/udp \
   -p 64738:64738/tcp -p 64738:64738/udp \
   -v mumble-neo:/data \
-  quay.io/dednets/mumble-neo:latest
+  dist.thenets.org/mumble-neo:latest
 docker logs mumble-neo 2>&1 | grep admin_bootstrap_token   # first start only
 ```
 
@@ -87,7 +87,12 @@ libvpx-vp9 and the select/scale filters, about 7 MB), so
 `-video-transcode auto` turns the transcoded layer on in a container. It
 is built from a pinned FFmpeg release tarball (checked by SHA-256) and
 Debian's static libvpx in the Dockerfile's `ffmpeg` stage; bump
-`FFMPEG_VERSION` and `FFMPEG_SHA256` together.
+`FFMPEG_VERSION` and `FFMPEG_SHA256` together. Its licence (LGPL-2.1 or
+later), a `SOURCE` note with the tarball, checksum and configure line, and
+the copyright files of the libraries linked into it are in
+`/usr/share/doc/ffmpeg/`; the project's `LICENSE` and the third-party
+notices of the server and web client are in `/usr/share/doc/mumble-neo/`
+([licensing.md](licensing.md)).
 
 Pin a release or a commit tag in production; `latest` follows `main`.
 
@@ -98,7 +103,7 @@ Pin a release or a commit tag in production; `latest` follows `main`.
 ```yaml
 services:
   mumble-neo:
-    image: quay.io/dednets/mumble-neo:latest
+    image: dist.thenets.org/mumble-neo:latest
     restart: unless-stopped
     environment:
       MUMBLE_NEO_SERVER_NAME: Example voice

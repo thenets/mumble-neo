@@ -1,0 +1,209 @@
+# CI on GitHub: the checks ci.yaml in .forgejo/workflows/ runs on the
+# maintainer's own runner (go, web, proto and the browser suites), on
+# GitHub-hosted runners. The image publish stays there until the release jobs
+# are ported (docs/ci.md).
+#
+# Safe for pull requests from forks: GitHub-hosted runners, a read-only token,
+# no secrets, no pull_request_target, every action pinned by commit.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      video_suites:
+        description: "Also run the screenshare and camera suites (they miss their frame-rate checks on a standard hosted runner)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Keep in step with server/go.mod, the Dockerfile's GO_VERSION and
+  # .forgejo/workflows/ci.yaml.
+  GO_VERSION: "1.27.1"
+  # The Dockerfile's NODE_VERSION.
+  NODE_VERSION: "24"
+  # Never fetch another Go toolchain than the one set up (as the Dockerfile).
+  GOTOOLCHAIN: local
+
+jobs:
+  go:
+    name: go vet + tests (unit and integration, -race)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: server
+    env:
+      # -race needs cgo.
+      CGO_ENABLED: "1"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: server/go.sum
+      - run: go version
+      # What the Dockerfile's `test` stage runs (make image-test): go vet and
+      # every test, server/test/integration included (the real server
+      # in-process over QUIC on loopback, sqlite in temp dirs). The runner's
+      # user is unprivileged, as the stage's is.
+      - run: go vet ./...
+      - run: go test -race -count=1 ./...
+
+  web:
+    name: web typecheck + unit tests + build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    env:
+      # playwright is only needed by the browser suites (the e2e job).
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: node --version && npm --version
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  proto:
+    name: generated protobuf code is up to date
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: server/go.sum
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      # protoc 3.21.12 and protoc-gen-go v1.36.11 come from scripts/tools/
+      # (protoc: the release zip, checked against its SHA-256), into .tools/.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tools
+          key: proto-tools-${{ runner.os }}-${{ hashFiles('scripts/tools/protoc.sh', 'scripts/tools/protoc-gen-go.sh') }}
+      - run: make tools
+      - run: make proto-check
+
+  e2e:
+    name: browser suites, shard ${{ matrix.shard }} (Playwright, real server)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # Not blocking, as on the Forgejo runner (docs/ci.md, "Why e2e does not
+    # gate publish"): real Chromium audio and WebTransport against a real
+    # server, with timing assertions, on a shared runner. A failure still shows
+    # as a red job.
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      # make e2e-all's suites (E2E_ALL in the Makefile), by their
+      # scripts/gate.sh names, in two shards of similar length.
+      #   main_only: relay starts a docker container, which changes the host's
+      #     network under every browser on it; it runs on pushes to main and by
+      #     hand, not on every pull request.
+      #   video: screenshare and camera measure frame pacing and frame rates
+      #     (30 fps sent, 8-10+ fps drawn). On a standard hosted runner (no
+      #     GPU, few cores) Chromium draws 1-4 fps and both fail every time,
+      #     retry included, so they run only when asked for
+      #     (workflow_dispatch, video_suites) and in the local gate.
+      matrix:
+        include:
+          - shard: 1
+            suites: update harness server-status
+            main_only: relay
+            video: screenshare camera
+          - shard: 2
+            # The suite named "e2e" (web/e2e.mjs) is run by its own step:
+            # to scripts/gate.sh, "e2e" is the whole group.
+            suites: e2ee settings admin-settings default-voice devices status admin join voice reconnect avatar cert unsupported
+            main_only: ""
+            video: ""
+    env:
+      # Serve and dial on loopback.
+      E2E_HOST: 127.0.0.1
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: server/go.sum
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Playwright version (web/package-lock.json)
+        id: pw
+        run: echo "version=$(node -p "require('./web/package-lock.json').packages['node_modules/playwright'].version")" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.pw.outputs.version }}
+      - run: npm ci --no-audit --no-fund
+        working-directory: web
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+      # Chromium for the pinned playwright (kept by the cache) and its system
+      # libraries (apt, every run).
+      - run: npx playwright install --with-deps chromium
+        working-directory: web
+      - run: node --version && go version && npx --prefix web playwright --version
+      # The web client and the server binary every suite runs.
+      - run: make server
+      - name: suites
+        env:
+          SUITES: ${{ matrix.suites }}
+          MAIN_ONLY: ${{ matrix.main_only }}
+          VIDEO: ${{ matrix.video }}
+          VIDEO_WANTED: ${{ inputs.video_suites && 'yes' || 'no' }}
+          EVENT: ${{ github.event_name }}
+          # One suite at a time, as E2E_JOBS=1 on the Forgejo runner;
+          # the binary is already built.
+          JOBS: "1"
+          GATE_BUILD: "0"
+          GATE_LOGS: ${{ github.workspace }}/.gate/logs/ci
+        run: |
+          if [ "$EVENT" != pull_request ]; then SUITES="$MAIN_ONLY $SUITES"; fi
+          if [ "$VIDEO_WANTED" = yes ]; then SUITES="$VIDEO $SUITES"; fi
+          # shellcheck disable=SC2086 # a list of suite names
+          scripts/gate.sh $SUITES
+      - name: suite e2e (web/e2e.mjs)
+        if: matrix.shard == 2 && !cancelled()
+        run: E2E_TARGET=../e2e.mjs web/integration/run.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: e2e-logs-shard-${{ matrix.shard }}
+          path: .gate/logs/ci/
+          if-no-files-found: ignore

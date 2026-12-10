@@ -137,7 +137,7 @@ Other ways to run it:
 make run                    # build, then run in the foreground on 0.0.0.0:8443
 make web-dev                # Vite with hot reload on :5174 (UI work; see below)
 docker run -p 8443:8443/tcp -p 8443:8443/udp -v mumble-neo:/data \
-  quay.io/dednets/mumble-neo:latest
+  dist.thenets.org/mumble-neo:latest
 ```
 
 `make web-dev` listens on all interfaces (`0.0.0.0:5174`) and proxies `/api`
@@ -299,6 +299,7 @@ signing and releasing.
 | `make e2e` | two real browsers join and voice crosses both ways (quick check) |
 | `make e2e-real` | two real browsers hear each other, identified by session and frequency |
 | `make e2e-default` | a first-time user on the default settings with a quiet microphone |
+| `make e2e-devices` | the microphone and the speakers switched mid-call, through the footer menus and in back-to-back storms: the device chosen last is the one in use, no stream or capture node is left behind, and voice still flows both ways |
 | `make e2e-reconnect` | the server freezes and restarts mid-call; voice comes back without a reload |
 | `make e2e-update` | the server restarts with a new web build: open pages reload themselves (in a call, on the relay, on the join form), join the same channel again, and never loop on a stale `index.html` |
 | `make e2e-admin` | bootstrap admin: create a channel, edit an ACL, kick, ban, unban through the dialogs |

@@ -5,7 +5,7 @@
 # default target is the runtime image, and BuildKit skips the `test` stage
 # unless it is asked for by name.
 #
-#   docker build -t quay.io/dednets/mumble-neo:dev .
+#   docker build -t dist.thenets.org/mumble-neo:dev .
 #   docker build --target test .     # go vet + every Go test under -race
 #
 # The web and Go stages run on the BUILD platform and only the Go compiler
@@ -32,6 +32,8 @@ ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 COPY web/package.json web/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
 COPY web/ ./
+# The notices the build ships as THIRD_PARTY_NOTICES.txt (web/build/notices.ts).
+COPY licenses/ /src/licenses/
 # `npm run build` typechecks first.
 RUN npm run build
 
@@ -104,8 +106,9 @@ RUN set -eux; \
 	echo "${FFMPEG_SHA256}  /tmp/ffmpeg.tar.xz" | sha256sum -c -; \
 	mkdir /src && tar -xJf /tmp/ffmpeg.tar.xz -C /src --strip-components=1; \
 	cd /src; \
-	PKG_CONFIG_LIBDIR="/usr/lib/$triplet/pkgconfig:/usr/share/pkgconfig" ./configure \
-		--enable-cross-compile --cross-prefix="$triplet-" --arch="$arch" --target-os=linux \
+	# One list for configure and for the SOURCE note below, so they cannot
+	# drift. No --enable-gpl and no --enable-nonfree: the result is LGPL.
+	set -- --enable-cross-compile --cross-prefix="$triplet-" --arch="$arch" --target-os=linux \
 		--pkg-config=pkg-config --pkg-config-flags=--static \
 		--extra-ldexeflags=-static \
 		--disable-everything --disable-autodetect --disable-network \
@@ -115,9 +118,44 @@ RUN set -eux; \
 		--enable-bsf=vp9_superframe,vp9_superframe_split \
 		--enable-demuxer=ivf --enable-muxer=ivf --enable-protocol=pipe \
 		--enable-filter=select,scale,format,null,fps,trim,setpts; \
+	PKG_CONFIG_LIBDIR="/usr/lib/$triplet/pkgconfig:/usr/share/pkgconfig" ./configure "$@"; \
 	make -j"$(nproc)" ffmpeg; \
 	"$triplet-strip" ffmpeg; \
-	mkdir -p /out && cp ffmpeg /out/ffmpeg
+	mkdir -p /out/doc && cp ffmpeg /out/ffmpeg; \
+	# What the LGPL asks of a binary distribution: the licence, and the
+	# exact source with how it was built. ffmpeg's own texts come from the
+	# tarball; the libraries linked in statically (libvpx, BSD-3-Clause, and
+	# the GNU C Library, LGPL-2.1-or-later) bring Debian's copyright files.
+	cp COPYING.LGPLv2.1 LICENSE.md /out/doc/; \
+	cp -L /usr/share/doc/libvpx-dev/copyright /out/doc/copyright.libvpx; \
+	cp -L /usr/share/doc/libc6-dev/copyright /out/doc/copyright.glibc; \
+	{ \
+		echo "ffmpeg in this image (/usr/local/bin/ffmpeg)"; \
+		echo ""; \
+		echo "Version:  ${FFMPEG_VERSION}"; \
+		echo "Source:   https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz"; \
+		echo "SHA-256:  ${FFMPEG_SHA256}"; \
+		echo "Licence:  LGPL-2.1-or-later (COPYING.LGPLv2.1 and LICENSE.md here are"; \
+		echo "          from that tarball; configured without --enable-gpl and"; \
+		echo "          without --enable-nonfree)"; \
+		echo "Target:   linux/${TARGETARCH}"; \
+		echo ""; \
+		echo "Configured with:"; \
+		echo "  ./configure$(printf ' %s' "$@")"; \
+		echo "(with PKG_CONFIG_LIBDIR=/usr/lib/$triplet/pkgconfig:/usr/share/pkgconfig),"; \
+		echo "then built with make ffmpeg and stripped."; \
+		echo ""; \
+		echo "Linked in statically, from the Debian packages of the build stage"; \
+		echo "(their copyright files are copyright.libvpx and copyright.glibc here):"; \
+		dpkg-query -W -f '  ${Package}:${Architecture} ${Version} (source package ${source:Package} ${source:Version})\n' \
+			"libvpx-dev:$TARGETARCH" "libc6-dev:$TARGETARCH"; \
+		echo "The source of those packages is in the Debian archive, for example"; \
+		echo "https://snapshot.debian.org/package/<source package>/<version>/."; \
+		echo ""; \
+		echo "The build recipe is the ffmpeg stage of the Dockerfile in the source"; \
+		echo "repository this image names in its org.opencontainers.image.source"; \
+		echo "label, at the revision in org.opencontainers.image.revision."; \
+	} > /out/doc/SOURCE
 
 # ---------------------------------------------------------------- runtime
 FROM gcr.io/distroless/static-debian13:nonroot
@@ -134,6 +172,11 @@ LABEL org.opencontainers.image.title="mumble-neo" \
 COPY --from=build /out/mumble-neo /usr/local/bin/mumble-neo
 # Found in PATH, so -video-transcode auto turns the transcoded layer on.
 COPY --from=ffmpeg /out/ffmpeg /usr/local/bin/ffmpeg
+# Its licence, source and the copyright files of what is linked into it.
+COPY --from=ffmpeg /out/doc/ /usr/share/doc/ffmpeg/
+# The project's licence and the third-party notices of the server and the web
+# client it embeds (`make notices`; docs/licensing.md).
+COPY LICENSE licenses/server/THIRD_PARTY_NOTICES.txt /usr/share/doc/mumble-neo/
 COPY --from=build --chown=65532:65532 /out/data /data
 
 # Every flag can be set as MUMBLE_NEO_<FLAG> (docs/configuration.md); the

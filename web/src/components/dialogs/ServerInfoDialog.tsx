@@ -1,8 +1,9 @@
 // About this server: the welcome text, /api/v1/info (version, WebTransport
-// URL, QUIC certificate hashes and expiry) and the ServerConfig limits.
+// URL, QUIC certificate hashes and expiry), a link to the third-party notices
+// the server serves, and the ServerConfig limits.
 
 import { useEffect, useState, type ReactNode } from 'react'
-import { INFO_PATH, type InfoResponse } from '../../contracts/api'
+import { INFO_PATH, NOTICES_PATH, type InfoResponse } from '../../contracts/api'
 import { Modal } from '../Modal'
 import { Markdown } from './markdown'
 import { useServerState } from './serverState'
@@ -64,6 +65,11 @@ export function ServerInfoDialog({ onClose, fetchInfo = fetchServerInfo }: { onC
         <dl className="dlg-kv">
           <Row k="Name">{info.name}</Row>
           <Row k="Version">{info.version}</Row>
+          <Row k="Licences">
+            <a href={NOTICES_PATH} target="_blank" rel="noopener noreferrer">
+              Third-party notices
+            </a>
+          </Row>
           <Row k="Online">
             {s.users.size} / {info.maxUsers || c?.maxUsers || '∞'}
           </Row>
