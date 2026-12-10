@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Whether this host can build and test the iPhone app (make ios, ios-test):
-# a Mac with Xcode (and its iOS platform: an iOS simulator runtime), Go
-# (libneo) and xcodegen (ios/project.yml). Exit 0 when it can; otherwise
-# print what is missing on one line and exit 1. scripts/gate.sh uses it to
-# skip the ios-unit suite with that line instead of failing on a host
-# without the toolchain (Linux CI, a Mac without Xcode's iOS platform).
+# Whether this host can build and test the iPhone app (make ios, ios-test,
+# ios-e2e): a Mac with Xcode (and its iOS platform: an iOS simulator
+# runtime), Go (libneo) and xcodegen (ios/project.yml). Exit 0 when it can;
+# otherwise print what is missing on one line and exit 1. scripts/gate.sh
+# uses it to skip the ios-unit and ios-e2e suites with that line instead of
+# failing on a host without the toolchain (Linux CI, a Mac without Xcode's
+# iOS platform).
 set -uo pipefail
 
 [ "$(uname -s)" = Darwin ] || { echo "not macOS ($(uname -s)): the iPhone app builds only on a Mac"; exit 1; }

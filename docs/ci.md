@@ -80,8 +80,10 @@ Every push and pull request gets every suite of `make e2e-all` except two:
 
 The lab and fake-engine pages (`vista-lab`, `theme-ui`, … `classic-ui`),
 `e2e-transfers`, `e2e-screenshare-net` and the native clients (macOS,
-Windows, Linux, .NET) run only in the local gate (`make gate`);
-`e2e-speaker` (a PulseAudio container) only by hand.
+iPhone, Windows, Linux, .NET) run only in the local gate (`make gate`);
+`e2e-speaker` (a PulseAudio container) only by hand. The iPhone suites
+(`ios-unit`, `ios-e2e`) need a Mac with Xcode's iOS platform, Go and
+xcodegen, and pass with a SKIPPED line elsewhere.
 
 ### e2e-all blocks the run
 

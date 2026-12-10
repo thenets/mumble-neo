@@ -25,6 +25,10 @@ Mumble project or its developers.
 - [The native macOS app](macos.md): SwiftUI over libneo (the Go
   protocol core as a C library, [libneo.md](libneo.md)), in progress:
   building, data, certificates, architecture, test mode, the VM suite.
+- [The native iPhone app](ios.md): the Mac app's Swift package on iOS,
+  simulator only so far and not distributed: building, the screens, the
+  audio session, the camera, data, test mode and the simulator suite, what
+  is not there yet.
 - **[The Android app](android.md)**: sideloading the APK, the server picker,
   certificate pinning, background voice and its notification, what the
   WebView supports (WebTransport, Opus, no screen sharing), building,

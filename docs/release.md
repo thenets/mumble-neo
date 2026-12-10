@@ -84,6 +84,9 @@ Each client's updater documents how it reads and verifies the manifest
   the site's ed25519 signature over the manifest and each zip, not
   Authenticode, so it works unsigned; SmartScreen still warns on the first
   launch of a downloaded zip.
+- **iPhone** ([ios.md](ios.md)): simulator builds are unsigned; a device
+  build would sign with the team in `IOS_TEAM_ID`, and none has been made
+  yet.
 
 ## Not there yet
 
@@ -134,3 +137,9 @@ Each client's updater documents how it reads and verifies the manifest
   against a local site with a throwaway key (aarch64): an update applied
   after a held call, a tampered download refused, a new build that does
   not start rolled back; not yet against the real site or on x86_64.
+- **iPhone**: not released ([ios.md](ios.md#not-there-yet)).
+  `release-build` does not build it and `dist.toml` claims no file of it:
+  an iPhone app cannot be sideloaded from a download page the way the APK
+  is. It would reach users through TestFlight or the App Store (a paid
+  Apple Developer Program membership, App Store Connect, review), which are
+  not set up, and the store would then do the updates.
