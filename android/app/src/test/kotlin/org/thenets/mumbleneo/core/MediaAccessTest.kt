@@ -209,6 +209,98 @@ class MediaAccessTest {
         assertEquals(3, h.log.size)
     }
 
+    // --- switching the microphone during a call ---------------------------------------
+    //
+    // The app has no audio routing of its own (no AudioManager, audio mode, focus or
+    // Bluetooth code: WebView's Chromium does all of it). What it does own on the path
+    // of a device switch is this class: changing the input device in the web client
+    // stops the old track and calls getUserMedia again, and every call lands here as a
+    // new PermissionRequest. These tests switch many times, back and forth and
+    // back-to-back, and check that every request is answered exactly once, that no
+    // second Android dialog goes up, and that nothing is left open afterwards.
+
+    /** Every request answered at most once, and the ones named exactly once. */
+    private fun Harness.answeredOnce(vararg names: String) {
+        val answers = log.filterNot { it.startsWith("ask ") }.map { it.split(' ')[1] }
+        assertEquals("a request answered twice: $log", answers.distinct(), answers)
+        for (n in names) assertEquals("$n answered ${answers.count { it == n }} times: $log", 1, answers.count { it == n })
+    }
+
+    @Test
+    fun switchingTheMicrophoneManyTimesGrantsEveryReopenOnce() {
+        val h = Harness()
+        h.held += RECORD_AUDIO
+        // Two inputs and Default, round and round: each switch is a new getUserMedia.
+        val names = (1..300).map { "mic$it" }
+        for (n in names) h.access.request(Req(n, mic))
+        assertEquals(names.map { "grant $it AUDIO_CAPTURE" }, h.log)
+        h.answeredOnce(*names.toTypedArray())
+        // Nothing waits: leaving the server refuses nothing, and a stray answer does nothing.
+        h.access.clear()
+        h.access.answered()
+        assertEquals(names.size, h.log.size)
+    }
+
+    @Test
+    fun switchingWhileAndroidAsksForTheMicrophoneOneDialogThenEveryLiveRequestAnswered() {
+        val h = Harness()
+        // The first join: Android's dialog goes up, and the user keeps switching under it.
+        val first = Req("mic0", mic)
+        h.access.request(first)
+        val switches = (1..20).map { Req("mic$it", mic) }
+        for (r in switches) h.access.request(r)
+        // A device unplugged while selected: the page abandons that getUserMedia and
+        // WebView withdraws its request (onPermissionRequestCanceled), here every third.
+        val gone = switches.filterIndexed { i, _ -> i % 3 == 0 }
+        for (r in gone) h.access.canceled(r)
+        assertEquals("one Android dialog, however many switches", listOf("ask RECORD_AUDIO"), h.log)
+
+        h.answer(RECORD_AUDIO)
+        val live = listOf(first) + (switches - gone.toSet())
+        assertEquals(listOf("ask RECORD_AUDIO") + live.map { "grant ${it.name} AUDIO_CAPTURE" }, h.log)
+        h.answeredOnce(*live.map { it.name }.toTypedArray())
+        assertEquals("a withdrawn request is never answered", emptyList<String>(), h.log.filter { l -> gone.any { l.endsWith(" ${it.name}") } })
+
+        // The permission held now: later switches are granted at once, still no dialog.
+        val after = (21..60).map { Req("mic$it", mic) }
+        for (r in after) h.access.request(r)
+        assertEquals(1, h.log.count { it.startsWith("ask ") })
+        h.answeredOnce(*(live + after).map { it.name }.toTypedArray())
+        // Nothing left behind: a late answer and leaving the server change nothing.
+        val size = h.log.size
+        h.access.answered()
+        h.access.clear()
+        assertEquals(size, h.log.size)
+    }
+
+    @Test
+    fun switchingWhileAndroidAsksAndTheUserRefusesEveryWaitingSwitchIsRefusedOnce() {
+        val h = Harness()
+        val names = (0..15).map { "mic$it" }
+        for (n in names) h.access.request(Req(n, mic))
+        h.answer()
+        // Refused once: no dialog per switch, every one of them denied.
+        assertEquals(listOf("ask RECORD_AUDIO") + names.map { "deny $it" }, h.log)
+        h.answeredOnce(*names.toTypedArray())
+    }
+
+    @Test
+    fun leavingTheServerMidSwitchRefusesWhatIsOpenOnceAndLeavesNothing() {
+        val h = Harness()
+        val names = (0..10).map { "mic$it" }
+        for (n in names) h.access.request(Req(n, mic))
+        h.access.clear()
+        assertEquals(listOf("ask RECORD_AUDIO") + names.map { "deny $it" }, h.log)
+        // The dialog's answer comes after: nothing is answered twice, nothing is asked.
+        h.answer(RECORD_AUDIO)
+        h.access.clear()
+        h.answeredOnce(*names.toTypedArray())
+        assertEquals(1 + names.size, h.log.size)
+        // The next server's page starts clean: its microphone is granted at once.
+        h.access.request(Req("next", mic))
+        assertEquals("grant next AUDIO_CAPTURE", h.log.last())
+    }
+
     @Test
     fun anAnswerWithNoQuestionIsIgnored() {
         val h = Harness()
