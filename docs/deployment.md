@@ -87,7 +87,12 @@ libvpx-vp9 and the select/scale filters, about 7 MB), so
 `-video-transcode auto` turns the transcoded layer on in a container. It
 is built from a pinned FFmpeg release tarball (checked by SHA-256) and
 Debian's static libvpx in the Dockerfile's `ffmpeg` stage; bump
-`FFMPEG_VERSION` and `FFMPEG_SHA256` together.
+`FFMPEG_VERSION` and `FFMPEG_SHA256` together. Its licence (LGPL-2.1 or
+later), a `SOURCE` note with the tarball, checksum and configure line, and
+the copyright files of the libraries linked into it are in
+`/usr/share/doc/ffmpeg/`; the project's `LICENSE` and the third-party
+notices of the server and web client are in `/usr/share/doc/mumble-neo/`
+([licensing.md](licensing.md)).
 
 Pin a release or a commit tag in production; `latest` follows `main`.
 
