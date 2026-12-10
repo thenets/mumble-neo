@@ -29,8 +29,10 @@
  *   SHOTS_LINUX_LANE), then linux/native/build.sh and a Debug `dotnet build`
  *   of Neo.Linux.App there. A stamp in the VM (the git trees of linux/ and
  *   dotnet/ plus the native libraries' hashes) skips the sync and the build
- *   when nothing changed. --dirty sends uncommitted files too; --no-build
- *   uses what is there.
+ *   when nothing changed. libneo.so carries the commit id, so a new commit
+ *   always means one (incremental, ~15 s) rebuild; a second run on the same
+ *   commit skips it. --dirty sends uncommitted files too; --no-build uses
+ *   what is there.
  * - The scene runs on this Mac: its own on --port / SHOTS_PORT (another scene
  *   on another port does not matter), or a running one through --scene-url,
  *   as web.mjs. The VM reaches the Mac at its default gateway (Tart's NAT,
