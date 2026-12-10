@@ -24,7 +24,9 @@ const (
 	MaxMessageLimit     = 1000
 	MaxMessageBurst     = 10_000
 	MaxChannelNesting   = 1000
-	welcomeTextFlag     = "welcome-text"
+	// MaxRegisteredUsersLimit bounds -max-registered-users (0 = no limit).
+	MaxRegisteredUsersLimit = 1_000_000
+	welcomeTextFlag         = "welcome-text"
 )
 
 // Setting is one runtime setting.
@@ -81,6 +83,9 @@ var Settings = []Setting{
 	// Validate, and a long one from the flags must keep working.
 	{Flag: welcomeTextFlag, Field: "welcome_text"},
 	{Flag: "camera", Field: "camera_enabled", check: checkCamera},
+	{Flag: "max-registered-users", Field: "max_registered_users", check: func(c *Config) string {
+		return inRange(c.MaxRegisteredUsers, 0, MaxRegisteredUsersLimit)
+	}},
 }
 
 // SettingByField finds a runtime setting by its ServerConfigSet field name.

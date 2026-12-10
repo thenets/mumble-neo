@@ -63,6 +63,29 @@ describe('server settings form', () => {
     expect(formFieldOf('cameraEnabled')).toBe('cameraEnabled')
   })
 
+  it('edits the registered accounts limit (max_registered_users), 0 meaning no limit', () => {
+    const f = formFromConfig(c)
+    expect(f.maxRegisteredUsers).toBe('1000')
+    expect(serverConfigChanges(c, { ...f, maxRegisteredUsers: '2500' })).toEqual({ maxRegisteredUsers: 2500 })
+    expect(serverConfigChanges(c, { ...f, maxRegisteredUsers: '0' })).toEqual({ maxRegisteredUsers: 0 })
+    expect(isServerConfigDirty(c, { ...f, maxRegisteredUsers: ' 1000 ' })).toBe(false)
+    expect(validateServerConfig({ ...f, maxRegisteredUsers: '-1' }).maxRegisteredUsers).toMatch(/0 \(no limit\)/)
+    expect(validateServerConfig({ ...f, maxRegisteredUsers: '1000001' }).maxRegisteredUsers).toBeDefined()
+    expect(serverConfigChanges(c, { ...f, maxRegisteredUsers: 'x' })).toEqual({})
+    expect(serverErrorField('max_registered_users must be between 0 and 1000000')).toBe('maxRegisteredUsers')
+    expect(formFieldOf('maxRegisteredUsers')).toBe('maxRegisteredUsers')
+  })
+
+  it('hides the registered accounts limit from a server that does not send it', () => {
+    const old: ServerConfig = { ...c }
+    delete old.maxRegisteredUsers
+    const f = formFromConfig(old)
+    expect(f.maxRegisteredUsers).toBeNull()
+    expect(validateServerConfig(f)).toEqual({})
+    expect(isServerConfigDirty(old, f)).toBe(false)
+    expect(serverConfigChanges(old, f)).toEqual({})
+  })
+
   it('a rounded size typed back as shown is no change', () => {
     const odd = { ...c, maxAttachmentBytes: 1_000_000 }
     const f = formFromConfig(odd)

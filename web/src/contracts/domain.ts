@@ -204,6 +204,8 @@ export interface ServerConfig {
   registeredOnly: boolean
   screenShare: ScreenShareConfig
   camera: CameraConfig
+  /** Most registered accounts (0 = no limit); undefined from a server that predates the limit. */
+  maxRegisteredUsers?: number
 }
 
 export type RemoveReason =

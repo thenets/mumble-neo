@@ -67,6 +67,8 @@ trusts it through `serverCertificateHashes`. See
 | `-admin-token` | `MUMBLE_NEO_ADMIN_TOKEN` | generated | The admin bootstrap token. On the first start with an empty database the server generates one and logs it once (`admin_bootstrap_token=…`, level warn); the first identity to present it from the join screen is registered into the root `admin` group, and the token is spent. Setting this flag arms the given token instead (logged only as "armed"), on any start while no user is registered yet or a token is still pending. A pending generated token is not logged again on later starts. |
 | `-admin-fingerprints` | `MUMBLE_NEO_ADMIN_FINGERPRINTS` | | Identity fingerprints (64 lowercase hex characters, shown on the join screen) with immutable superuser rights: every permission, cannot be kicked, banned or edited. |
 | `-max-users` | `MUMBLE_NEO_MAX_USERS` | `100` | **Runtime.** Concurrent users (1–100000). |
+| `-max-registered-users` | `MUMBLE_NEO_MAX_REGISTERED_USERS` | `1000` | **Runtime.** Most registered accounts (0–1000000, `0` = no limit). Once that many exist, `RegisterUser` fails with `CODE_REGISTRATION_LIMIT`, for self-registration and for an admin registering someone else alike; the web client says the server has reached its limit. Lowering it deletes nobody. Redeeming the admin bootstrap token, `mumble-neo admin grant` and linking another key to an existing account are not limited. |
+| `-account-retention` | `MUMBLE_NEO_ACCOUNT_RETENTION` | `8760h` (365 days) | A registered account that has not connected for this long is deleted, like an admin removing it: its keys, group memberships and user ACL entries go, and its avatar and comment blobs follow after `-blob-gc-age`. Never deleted, whatever their age: accounts online now, accounts named anywhere in an ACL (a member of any channel group, such as the root `admin` group, or the subject of a user entry), and accounts holding an `-admin-fingerprints` key. Connecting and leaving both count as use. Accounts that existed before the upgrade that added this count as used at the upgrade. Go duration, `0` = never, otherwise at least `1h`. Checked hourly. |
 
 ## Limits
 
@@ -81,7 +83,7 @@ trusts it through `serverCertificateHashes`. See
 | `-blob-uploads-in-flight-bytes` | `MUMBLE_NEO_BLOB_UPLOADS_IN_FLIGHT_BYTES` | `67108864` (64 MiB) | Declared size of all blob uploads in progress, server-wide; a new upload past it is refused with `CODE_RATE_LIMITED`. `0` = unlimited, otherwise at least the largest blob limit. |
 | `-blob-store-max-bytes` | `MUMBLE_NEO_BLOB_STORE_MAX_BYTES` | `1073741824` (1 GiB) | Total size of stored blobs; an upload of new content past it is refused with `CODE_BLOB_TOO_LARGE`. `0` = unlimited. |
 | `-blob-gc-age` | `MUMBLE_NEO_BLOB_GC_AGE` | `6h` | Blobs nothing references (attachments, replaced avatars and comments) are deleted once not stored or fetched for this long (Go duration, at least `1m`). Checked hourly. |
-| `-guest-avatar-retention` | `MUMBLE_NEO_GUEST_AVATAR_RETENTION` | `720h` (30 days) | A guest's (unregistered key's) avatar is remembered by key and given back when that key connects again; it is forgotten once the guest has not connected for this long (Go duration, at least `1h`), and its blob then goes after `-blob-gc-age`. Checked hourly. Registered users' avatars never expire. |
+| `-guest-avatar-retention` | `MUMBLE_NEO_GUEST_AVATAR_RETENTION` | `720h` (30 days) | A guest's (unregistered key's) avatar is remembered by key and given back when that key connects again; it is forgotten once the guest has not connected for this long (Go duration, at least `1h`), and its blob then goes after `-blob-gc-age`. Checked hourly. Registered users' avatars stay as long as the account does (`-account-retention`). |
 | `-guest-avatar-max` | `MUMBLE_NEO_GUEST_AVATAR_MAX` | `1000` | Most guest avatars remembered at once; when a guest sets one past it, the least recently used are forgotten (never refused). With `-max-avatar-bytes` this bounds what guests can keep in the blob store (default about 125 MiB). `0` = no limit. |
 | `-max-comment-length` | `MUMBLE_NEO_MAX_COMMENT_LENGTH` | `5000` | User comment and channel description length (1–200000). |
 | `-inline-text-threshold` | `MUMBLE_NEO_INLINE_TEXT_THRESHOLD` | `128` | Longer comments/descriptions are sent as a hash and fetched as a blob. |
@@ -225,6 +227,7 @@ runs, with `ServerConfigSet` ([protocol.md](protocol.md#server-settings)):
 | `-channel-nesting-limit` | `channel_nesting_limit` |
 | `-welcome-text` (and `-welcome-text-file`) | `welcome_text` (at most `-max-comment-length` bytes) |
 | `-camera` | `camera_enabled` (the other camera flags stay flag-only) |
+| `-max-registered-users` | `max_registered_users` |
 
 Precedence, highest first:
 

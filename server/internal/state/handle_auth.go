@@ -189,6 +189,9 @@ func (a *Actor) admit(j *Join) JoinResult {
 	}
 	if registered {
 		c.userID = adm.User.ID
+		// Connecting is use (-account-retention), recorded now and not only
+		// at the leave, which a crash would lose.
+		a.seen.Record(model.UserSeen{UserID: c.userID, LastSeen: now, LastChannel: adm.User.LastChannel})
 		c.comment, c.commentHash, c.avatarHash = adm.User.Comment, adm.User.CommentHash, adm.User.AvatarHash
 		if c.comment != "" && c.commentHash.IsZero() && uint32(len(c.comment)) > a.cfg.InlineTextThreshold {
 			c.commentHash, _ = a.textAsBlob(c.comment)

@@ -124,6 +124,9 @@ type RegisteredUser struct {
 	Created     time.Time
 	LastSeen    time.Time // zero = never disconnected
 	LastChannel ChannelID
+	// LastUsed is when the account was last used: registered, connected
+	// or disconnected. -account-retention ages on it.
+	LastUsed time.Time
 }
 
 // UserKey links an identity public key to a registered account. An account

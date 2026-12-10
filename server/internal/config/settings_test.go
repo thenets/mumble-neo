@@ -99,6 +99,7 @@ func TestCheckSettings(t *testing.T) {
 		{"message_limit", func(c *Config) { c.MessageLimit = MaxMessageLimit + 1 }},
 		{"message_burst", func(c *Config) { c.MessageBurst = 0 }},
 		{"channel_nesting_limit", func(c *Config) { c.ChannelNestingLimit = 0 }},
+		{"max_registered_users", func(c *Config) { c.MaxRegisteredUsers = MaxRegisteredUsersLimit + 1 }},
 		{"screen_share_enabled", func(c *Config) { c.MaxVideoFPS = 0 }},
 		{"camera_enabled", func(c *Config) { c.MaxCameraFPS = 0 }},
 		{"camera_enabled", func(c *Config) { c.MaxCameraHeight = c.MaxCameraWidth + 2 }},

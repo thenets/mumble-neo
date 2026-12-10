@@ -172,6 +172,7 @@ export function serverConfig(c: pb.ServerConfig): ServerConfig {
     registeredOnly: c.registeredOnly,
     screenShare: screenShareConfig(c.screenShare),
     camera: cameraConfig(c.camera),
+    ...(c.maxRegisteredUsers !== undefined ? { maxRegisteredUsers: c.maxRegisteredUsers } : {}),
   }
 }
 
@@ -936,6 +937,7 @@ export const SERVER_CONFIG_FIELDS: Readonly<Record<ServerConfigField, string>> =
   messageLimit: 'message_limit',
   messageBurst: 'message_burst',
   channelNestingLimit: 'channel_nesting_limit',
+  maxRegisteredUsers: 'max_registered_users',
   welcomeText: 'welcome_text',
 }
 

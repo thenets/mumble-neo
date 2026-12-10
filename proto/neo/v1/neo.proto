@@ -384,6 +384,9 @@ message ServerConfig {
   // Camera video limits. Unset or enabled=false: the server relays no
   // cameras.
   CameraConfig camera = 23;
+  // Most registered accounts; RegisterUser is CODE_REGISTRATION_LIMIT once
+  // that many exist (0 = no limit). Unset from servers that predate it.
+  optional uint32 max_registered_users = 24;
 }
 
 // CameraConfig carries the server's camera video limits (docs/protocol.md
@@ -951,6 +954,9 @@ message ServerConfigSet {
   // Relay camera video (CameraConfig.enabled; the other camera limits stay
   // as configured). Turning it off ends every live camera.
   optional bool camera_enabled = 15;
+  // Most registered accounts, 0 (no limit) to 1000000. Existing accounts
+  // above a lowered number stay; only new registrations are refused.
+  optional uint32 max_registered_users = 16;
 }
 
 // ---------------------------------------------------------------------------
@@ -1014,6 +1020,8 @@ message BanList {
 // RegisterUser registers a connected user under their current name and key.
 // Needs SelfRegister for yourself, Register for others. Reply: Result
 // (OK carries session); the user then gets a UserState with user_id.
+// CODE_REGISTRATION_LIMIT when ServerConfig.max_registered_users accounts
+// already exist (for an admin registering someone else too).
 message RegisterUser {
   // Session to register; 0 = yourself.
   uint32 session = 1;
@@ -1709,6 +1717,9 @@ enum Code {
   CODE_UNIMPLEMENTED = 18;
   // Server-side failure.
   CODE_INTERNAL = 19;
+  // The server has as many registered accounts as it allows
+  // (ServerConfig.max_registered_users).
+  CODE_REGISTRATION_LIMIT = 20;
 }
 
 // Result reports the outcome of a request with req != 0.

@@ -2,6 +2,7 @@ package state
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/thenets/mumble-neo/server/internal/model"
@@ -12,8 +13,9 @@ import (
 func init() { CredentialHook = registrationCredentials }
 
 // handleRegisterUser handles RegisterUser: SelfRegister (self) or Register
-// (others); creates the account with the session's name and key; broadcasts
-// UserState{user_id}; Result carries session.
+// (others); refuses with REGISTRATION_LIMIT once -max-registered-users
+// accounts exist; creates the account with the session's name and key;
+// broadcasts UserState{user_id}; Result carries session.
 func (a *Actor) handleRegisterUser(k *call, m *pb.RegisterUser) *Status {
 	t, st := a.target(k, m.Session)
 	if st != nil {
@@ -35,6 +37,16 @@ func (a *Actor) handleRegisterUser(k *call, m *pb.RegisterUser) *Status {
 	now := a.opts.Now()
 	ctx, cancel := a.storeCtx()
 	defer cancel()
+	if limit := a.cfg.MaxRegisteredUsers; limit > 0 {
+		n, err := a.store().UserCount(ctx)
+		if err != nil {
+			return storeStatus("count users", err)
+		}
+		if n >= int(limit) {
+			return &Status{Code: pb.Code_CODE_REGISTRATION_LIMIT, Session: t.session,
+				Message: fmt.Sprintf("the server already has its limit of %d registered users", limit)}
+		}
+	}
 	uid, err := a.store().CreateUser(ctx,
 		model.RegisteredUser{Name: t.name, Comment: t.comment, CommentHash: t.commentHash, AvatarHash: t.avatarHash,
 			Created: now, LastChannel: t.channel},
@@ -115,15 +127,8 @@ func (a *Actor) handleUserListUpdate(k *call, m *pb.UserListUpdate) *Status {
 	}
 
 	if m.Remove {
-		if err := a.store().DeleteUser(ctx, uid); err != nil {
+		if err := a.deleteAccount(uid, k.c.session); err != nil {
 			return storeStatus("delete user", err)
-		}
-		a.dropLinkCodes(uid)
-		if err := a.reloadACLs(uid); err != nil {
-			a.log.Error("state: reload ACLs after user delete", "user", uid, "err", err)
-		}
-		for _, c := range online {
-			a.unregister(c, k.c.session)
 		}
 		a.aclChanged()
 		a.log.Info("registration removed", "user_id", uid, "name", u.Name, "by", k.c.session)

@@ -23,6 +23,8 @@ export interface ServerConfigForm {
   messageLimit: string
   messageBurst: string
   channelNestingLimit: string
+  /** Most registered accounts, 0 = no limit; null when the server predates the setting (the field is hidden). */
+  maxRegisteredUsers: string | null
 }
 
 export type ServerConfigErrors = Partial<Record<keyof ServerConfigForm, string>>
@@ -38,6 +40,8 @@ const LIMITS = {
   messageBurst: [1, 10_000],
   channelNestingLimit: [1, 1000],
 } as const
+/** -max-registered-users: 0 (no limit) to this. */
+export const MAX_REGISTERED_USERS = 1_000_000
 const MAX_ATTACHMENT = 256 * 1024 * 1024
 const MAX_AVATAR = 16 * 1024 * 1024
 const utf8 = (t: string) => new TextEncoder().encode(t).length
@@ -62,6 +66,7 @@ export function formFromConfig(c: ServerConfig): ServerConfigForm {
     messageLimit: String(c.messageLimit),
     messageBurst: String(c.messageBurst),
     channelNestingLimit: String(c.channelNestingLimit),
+    maxRegisteredUsers: c.maxRegisteredUsers === undefined ? null : String(c.maxRegisteredUsers),
   }
 }
 
@@ -94,6 +99,10 @@ export function validateServerConfig(f: ServerConfigForm): ServerConfigErrors {
   if (att === null || att > MAX_ATTACHMENT) e.maxAttachmentMb = 'Enter a size from 0 to 256 MB (two decimals at most).'
   const av = size(f.maxAvatarKb, KB)
   if (av === null || av > MAX_AVATAR) e.maxAvatarKb = 'Enter a size from 0 to 16384 KB (two decimals at most).'
+  if (f.maxRegisteredUsers !== null) {
+    const n = int(f.maxRegisteredUsers, 0)
+    if (n === null || n > MAX_REGISTERED_USERS) e.maxRegisteredUsers = `Enter a whole number from 0 (no limit) to ${MAX_REGISTERED_USERS.toLocaleString('en')}.`
+  }
   return e
 }
 
@@ -124,6 +133,10 @@ export function serverConfigChanges(c: ServerConfig, f: ServerConfigForm): Serve
   if (att !== null && f.maxAttachmentMb.trim() !== was.maxAttachmentMb) out.maxAttachmentBytes = att
   const av = size(f.maxAvatarKb, KB)
   if (av !== null && f.maxAvatarKb.trim() !== was.maxAvatarKb) out.maxAvatarBytes = av
+  if (f.maxRegisteredUsers !== null && c.maxRegisteredUsers !== undefined) {
+    const n = int(f.maxRegisteredUsers, 0)
+    if (n !== null && n <= MAX_REGISTERED_USERS && n !== c.maxRegisteredUsers) out.maxRegisteredUsers = n
+  }
   return out
 }
 
@@ -133,7 +146,7 @@ export function isServerConfigDirty(c: ServerConfig, f: ServerConfigForm): boole
   return (Object.keys(was) as (keyof ServerConfigForm)[]).some((k) => {
     const a = was[k]
     const b = f[k]
-    return typeof a === 'string' ? a !== String(b).trim() : a !== b
+    return typeof a === 'string' ? a !== String(b ?? '').trim() : a !== b
   })
 }
 

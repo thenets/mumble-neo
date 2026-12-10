@@ -300,6 +300,8 @@ export interface ServerConfigChanges {
   messageBurst?: number
   /** 1 to 1000. */
   channelNestingLimit?: number
+  /** Most registered accounts, 0 (no limit) to 1000000; accounts above a lowered number stay. */
+  maxRegisteredUsers?: number
   /** Markdown subset, at most maxCommentLength bytes; '' = none. */
   welcomeText?: string
 }
@@ -456,6 +458,8 @@ export type ResultCode =
   | 'conflict'
   | 'unimplemented'
   | 'internal'
+  /** The server has as many registered accounts as it allows (ServerConfig.maxRegisteredUsers). */
+  | 'registration-limit'
   /** Client side: not connected, or the connection dropped before the reply. */
   | 'disconnected'
   /** Client side: no reply within the engine's request timeout. */
@@ -483,6 +487,7 @@ export const RESULT_CODES: readonly (ResultCode | null)[] = [
   'conflict',
   'unimplemented',
   'internal',
+  'registration-limit',
 ]
 
 export interface CommandError {

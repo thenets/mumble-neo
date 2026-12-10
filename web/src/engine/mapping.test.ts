@@ -145,6 +145,7 @@ describe('ClientCommand -> ClientMessage', () => {
       messageLimit: 0,
       messageBurst: 5,
       channelNestingLimit: 6,
+      maxRegisteredUsers: 7,
       welcomeText: 'w',
     } satisfies Required<ServerConfigChanges>
     const m = wire({ type: 'serverConfigSet', changes })
@@ -158,7 +159,7 @@ describe('ClientCommand -> ClientMessage', () => {
     expect(r.msg.value.resetFields).toEqual([
       'server_name', 'max_users', 'registered_only', 'max_bandwidth', 'allow_recording', 'screen_share_enabled',
       'camera_enabled', 'text_message_length', 'max_attachment_bytes', 'max_avatar_bytes', 'message_limit', 'message_burst',
-      'channel_nesting_limit', 'welcome_text',
+      'channel_nesting_limit', 'max_registered_users', 'welcome_text',
     ])
     // Unset changes stay unset on the wire (unchanged, not zero).
     expect(r.msg.value.maxUsers).toBeUndefined()
@@ -338,6 +339,13 @@ describe('ServerMessage -> ServerEvent', () => {
     expect(ev.config.camera).toEqual({ enabled: true, maxWidth: 1280, maxHeight: 720, maxFps: 30, maxBitrate: 1_500_000, maxFrameBytes: 262_144, maxCamerasPerChannel: 16, transcode: true })
     const off = serverEvent(server({ msg: { case: 'serverConfig', value: { serverName: 's' } } })) as { config: { camera: { enabled: boolean } } }
     expect(off.config.camera.enabled).toBe(false)
+  })
+
+  it('maxRegisteredUsers: kept when the server sends it (0 too), absent from an older server', () => {
+    const cfg = (value: object) => (serverEvent(server({ msg: { case: 'serverConfig', value: { serverName: 's', ...value } } })) as { config: { maxRegisteredUsers?: number } }).config
+    expect(cfg({ maxRegisteredUsers: 1000 }).maxRegisteredUsers).toBe(1000)
+    expect(cfg({ maxRegisteredUsers: 0 }).maxRegisteredUsers).toBe(0)
+    expect('maxRegisteredUsers' in cfg({})).toBe(false)
   })
 
   it('keeps UserState.bridged only when true, in the snapshot and the join', () => {
