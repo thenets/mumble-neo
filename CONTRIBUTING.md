@@ -18,7 +18,10 @@ issues and pull requests at <https://github.com/thenets/mumble-neo>.
 ## Checks
 
 Run the tests that cover what you changed before you open a pull request.
-The public repository has no CI of its own yet ([docs/ci.md](docs/ci.md)).
+GitHub Actions runs the Go, web and protobuf checks and the browser suites on
+every pull request, and the Android and desktop checks when a pull request
+touches those apps ([docs/ci.md](docs/ci.md)); running the right suites
+locally first saves a round trip.
 
 - `make test-changed DRY_RUN=1` lists the suites that cover your change
   (since `origin/main`), and why; `make test-changed` runs them.
