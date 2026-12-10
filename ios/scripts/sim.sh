@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# The simulator the iPhone app runs and tests on (make ios-run, ios-test):
+# The simulator the iPhone app runs and tests on (make ios-run, ios-test,
+# ios-e2e, which also uses a second one named $IOS_SIM-2):
 # prints the UDID of the device named $IOS_SIM (default mumble-neo-ios),
 # creating it first when there is none: the newest iPhone Pro device type on
 # the newest iOS runtime Xcode has. Each lane of parallel work can name its

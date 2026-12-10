@@ -1,8 +1,10 @@
 // Mumble Neo for iPhone: the app over the shared package (../macos), on the
 // live engine (libneo, NeoAudio, NeoVideo through NeoLive) or FakeEngine
-// (NEO_FAKE). The screens live under Sources/: App (entry, context, launch
-// switches, navigation), Join, Call (home, voice dock, member sheet), Chat,
-// Settings and Shared (the theme and the placeholders NeoUI replaces).
+// (NEO_FAKE). The code lives under Sources/: App (context, engine factory,
+// launch switches, navigation, the root view), Join, Call (home, voice
+// dock, member sheet, cameras), Chat, Settings, Audio (the audio session's
+// state in the UI), TestMode (NeoTestMode's host) and Shared (small things
+// the screens share; the look is NeoUI's). docs/ios.md describes the app.
 //
 // At launch it prints one line to stdout, the first of the test mode's
 // "neotest <word> key=value…" lines (macos/Sources/NeoTestMode/TestMode.swift):
