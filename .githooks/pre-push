@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# The public guard over the commits being pushed: their messages and added
+# lines (scripts/public-guard.sh pushed). Git gives one line per ref on stdin:
+#   <local ref> <local sha> <remote ref> <remote sha>
+# A new branch (remote sha all zeros) is checked from where it leaves the
+# remote's branches; a deletion is not checked. Enabled by `make hooks`.
+# Skip once: git push --no-verify.
+remote="$1"
+guard="$(git rev-parse --show-toplevel)/scripts/public-guard.sh"
+[ -x "$guard" ] || exit 0 # a checkout from before the guard
+rc=0
+while read -r _ local_sha _ remote_sha; do
+	"$guard" pushed "$remote_sha" "$local_sha" "$remote" || rc=1
+done
+[ $rc = 0 ] && exit 0
+echo "pre-push: the commits above hold something that must not be published; reword or amend them (git rebase -i), then push again" >&2
+exit 1

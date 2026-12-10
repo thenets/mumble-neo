@@ -1,0 +1,8 @@
+# Copy to .public-guard.local (git-ignored) and list what is private to you:
+# one extended regex per line (grep -E syntax, case-sensitive), each one
+# forbidden in the tree, staged changes and commits by scripts/public-guard.sh.
+# Empty lines and lines starting with # are ignored. In a linked worktree the
+# file in the main checkout is read too.
+#
+# git[.]example-home[.]lan|nas[.]example-home[.]lan
+# 192[.]168[.]77[.]

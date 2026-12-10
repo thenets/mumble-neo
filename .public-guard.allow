@@ -1,0 +1,10 @@
+# Intentional exceptions to scripts/public-guard.sh, one per line:
+#   PATH-GLOB<TAB>REGEX
+# A hit in a file matching PATH-GLOB (a shell pattern; * also matches /) passes
+# when the text that matched (the address, the path, the ID) matches REGEX.
+# Keep it short: a neutral example is better than an exception.
+#
+# The ban, trusted-proxy and address-parsing tests need addresses from more
+# than one private range (10/8, 172.16/12).
+*_test.go	^(10|172)[.]
+*.test.ts	^10[.]
