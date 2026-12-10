@@ -6,11 +6,13 @@
 // crashed). These pin what EngineHost guarantees instead, with a fake engine
 // (no devices): rebuilds off the main thread, one at a time, never nested,
 // a burst coalesced into one, stale notifications ignored, an exception
-// turned into an error.
+// turned into an error, a failed rebuild retried with a backoff.
 import Foundation
 @testable import NeoAudio
 import NeoObjC
 import Testing
+
+private struct FakeStartError: Error {}
 
 private final class FakeEngine: HostedEngine, @unchecked Sendable {
     let onChange: @Sendable () -> Void
@@ -32,6 +34,12 @@ private final class Probe: @unchecked Sendable {
     private var _signature = DeviceSignature()
     var buildDelay: TimeInterval = 0
     var raise = false
+    private var _failuresLeft = 0
+    /// The next builds that fail (a device VPIO refuses mid-switch).
+    var failuresLeft: Int {
+        get { locked { _failuresLeft } }
+        set { locked { _failuresLeft = newValue } }
+    }
     /// Runs inside the next build (once), like a notification posted while
     /// the engine starts.
     var duringNextBuild: (@Sendable () -> Void)?
@@ -52,7 +60,22 @@ private final class Probe: @unchecked Sendable {
         set { locked { _signature = newValue } }
     }
 
-    func record(_ r: Result<FakeEngine, Error>) { locked { _outcomes.append(r) } }
+    /// Called with the outcome count after each rebuild, inside onRebuilt
+    /// (on the host's queue): what it asks of the host is queued before any
+    /// retry that rebuild scheduled can run.
+    var afterOutcome: (@Sendable (Int) -> Void)? {
+        get { locked { _afterOutcome } }
+        set { locked { _afterOutcome = newValue } }
+    }
+    private var _afterOutcome: (@Sendable (Int) -> Void)?
+
+    func record(_ r: Result<FakeEngine, Error>) {
+        let (n, hook) = locked {
+            _outcomes.append(r)
+            return (_outcomes.count, _afterOutcome)
+        }
+        hook?(n)
+    }
 
     func factory() -> EngineHost<FakeEngine>.Factory {
         { [self] _, onChange in
@@ -72,14 +95,22 @@ private final class Probe: @unchecked Sendable {
                 NeoRaiseException("com.apple.coreaudio.avfaudio",
                                   "required condition is false: format.sampleRate == hwFormat.sampleRate")
             }
+            let fail: Bool = locked {
+                guard _failuresLeft > 0 else { return false }
+                _failuresLeft -= 1
+                return true
+            }
+            if fail { throw FakeStartError() }
             let e = FakeEngine(onChange: onChange)
             locked { _engines.append(e) }
             return e
         }
     }
 
-    func host(debounce: TimeInterval = 0.05, maxWait: TimeInterval = 1) -> EngineHost<FakeEngine> {
-        EngineHost(label: "neo.audio.engine.test", timing: .init(debounce: debounce, maxWait: maxWait), factory: factory(),
+    func host(debounce: TimeInterval = 0.05, maxWait: TimeInterval = 1,
+              retryDelays: [TimeInterval] = [0.05, 0.1, 0.2, 0.4]) -> EngineHost<FakeEngine> {
+        EngineHost(label: "neo.audio.engine.test",
+                   timing: .init(debounce: debounce, maxWait: maxWait, retryDelays: retryDelays), factory: factory(),
                    signature: { [self] _ in signature }, onRebuilt: { [self] r in record(r) })
     }
 }
@@ -228,6 +259,72 @@ struct EngineHostTests {
         p.engines.first?.onChange()
         try await settle(0.2)
         #expect(host.rebuildCount == 0)
+    }
+
+    // Regression: after a failed rebuild nothing tried again until the next
+    // device or settings change, so a device switch (VPIO refusing the
+    // devices while they move: most rebuilds fail during one) could leave
+    // the app with no engine, and no microphone. A failed rebuild is retried
+    // with a backoff, and each attempt is reported.
+    @Test func aFailedRebuildIsRetriedUntilAnEngineRuns() async throws {
+        let p = Probe()
+        let host = p.host()
+        try host.start(config: EngineConfig()) { _ in }
+        p.failuresLeft = 2
+        host.request(immediate: true)
+        try await eventually { p.outcomes.count >= 3 }
+        let kinds = p.outcomes.map { if case .success = $0 { "ok" } else { "failed" } }
+        #expect(kinds == ["failed", "failed", "ok"])
+        #expect(host.withEngine { $0 != nil }, "no engine after the retries")
+        try await settle()
+        #expect(p.outcomes.count == 3, "attempts went on after a success")
+    }
+
+    @Test func aRebuildThatKeepsFailingGivesUpAfterTheLastRetry() async throws {
+        let p = Probe()
+        let host = p.host()
+        try host.start(config: EngineConfig()) { _ in }
+        p.failuresLeft = .max
+        host.request(immediate: true)
+        // The rebuild and four retries (0.05 + 0.1 + 0.2 + 0.4 s apart).
+        try await eventually { p.outcomes.count >= 5 }
+        try await settle(1)
+        #expect(p.outcomes.count == 5)
+        #expect(p.builds == 6) // the start, then five attempts
+        #expect(host.withEngine { $0 == nil })
+        // A new request starts over, and stop() cancels the retry it left:
+        // stop() is called the moment that rebuild has failed and scheduled
+        // its retry (0.05 s later), from onRebuilt, so it is not a race.
+        p.afterOutcome = { n in if n == 6 { host.stop() } }
+        host.request(immediate: true)
+        try await eventually { p.outcomes.count >= 6 }
+        try await settle(0.6)
+        #expect(p.outcomes.count == 6, "a retry ran after stop()")
+    }
+
+    /// iOS interruption during a failing device switch: suspend() cancels the
+    /// pending retry (nothing rebuilds while suspended), and resume() starts
+    /// over with every retry available again.
+    @Test func suspendCancelsAPendingRetryAndResumeStartsClean() async throws {
+        let p = Probe()
+        let host = p.host()
+        try host.start(config: EngineConfig()) { _ in }
+        p.failuresLeft = .max
+        // The third attempt (two retries used) fails, then the call comes in.
+        p.afterOutcome = { n in if n == 3 { host.suspend() } }
+        host.request(immediate: true)
+        try await eventually { p.outcomes.count >= 3 }
+        try await settle(1) // longer than all the retries together (0.75 s)
+        #expect(p.outcomes.count == 3, "a retry ran while suspended")
+        #expect(host.isSuspended)
+        #expect(!host.hasEngine)
+        // The call ends: a fresh rebuild and all four retries again.
+        p.afterOutcome = nil
+        host.resume()
+        try await eventually { p.outcomes.count >= 8 }
+        try await settle(1)
+        #expect(p.outcomes.count == 8, "resume did not get the full set of retries")
+        host.stop()
     }
 
     /// iOS interruption (a phone call): the engine goes, notifications while

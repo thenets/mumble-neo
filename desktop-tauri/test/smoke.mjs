@@ -25,7 +25,13 @@
  *      MUMBLE_NEO_DESKTOP_TEST_CAMERA): VP9 encode and decode as the client configures
  *      them, a real VP9 round trip, and getUserMedia({video}) granted for the chosen
  *      origin (a machine with no camera passes that step with a note;
- *      DESKTOP_TAURI_CAMERA=codecs skips it, =0 skips the probe); quitting exits 0;
+ *      DESKTOP_TAURI_CAMERA=codecs skips it, =0 skips the probe); microphone
+ *      switching (test/audio-probe.js through MUMBLE_NEO_DESKTOP_TEST_AUDIO): the
+ *      microphone reopened round the device list and back-to-back, each a live
+ *      track on the device asked for, nothing left live, granted for the chosen
+ *      origin only, and what the web view offers for the speaker (setSinkId),
+ *      reported (no microphone: a note; DESKTOP_TAURI_AUDIO=0 skips it);
+ *      quitting exits 0;
  *   3. relaunch with no variable: straight to the last server, no second
  *      question, the page loads again.
  *
@@ -210,6 +216,72 @@ async function cameraChecks(app) {
   }
 }
 
+// Microphone switching: DESKTOP_TAURI_AUDIO=1 (the default) runs the probe, =0 skips it.
+const audioMode = process.env.DESKTOP_TAURI_AUDIO === '0' ? '' : '1'
+
+/**
+ * Step 2's audio probe (test/audio-probe.js, run by test mode on the server's
+ * page, after the camera probe): what a device switch does underneath, in the
+ * app's web view and through its media-capture delegate. The microphone
+ * stopped and opened again round the device list (by id) and back to the
+ * default, several rounds, then several opened back-to-back with the last one
+ * kept: every open gives a live track on the device asked for, nothing is left
+ * live, and the delegate granted only the chosen origin. The speaker side is
+ * reported, not checked: whether the web view has setSinkId at all (the web
+ * client offers only Default without it) and what it answers outside a user
+ * gesture are WebKit's, and the client handles both. A machine with no
+ * microphone passes with a note.
+ */
+async function audioChecks(app) {
+  const ev = await waitFor(() => app.events('page').find((e) => fromOrigin(e) && e.report?.audio), 60000)
+  const au = ev?.report.audio
+  if (!check('the audio probe reports back', Boolean(au))) return
+  console.log(`   audio probe: ${JSON.stringify(au)}`)
+  if (au.error) {
+    check('the audio probe ran to the end', false, au.error)
+    return
+  }
+  if (!au.api?.getUserMedia || !au.api?.enumerateDevices) {
+    check('the web view has getUserMedia and enumerateDevices', false, JSON.stringify(au.api))
+    return
+  }
+  const media = trustEvents(app, 'media-capture')
+  if (au.first?.error) {
+    if (au.first.error.name === 'NotFoundError' || au.first.error.name === 'OverconstrainedError') {
+      console.log(`   note: no microphone on this machine (getUserMedia: ${au.first.error.name}, ${au.before?.inputs ?? '?'} inputs listed), so switching is not checked`)
+      return
+    }
+    check('getUserMedia opens the microphone on the chosen origin', false, `${au.first.error.name}: ${au.first.error.message}; media-capture: ${JSON.stringify(media)}`)
+    return
+  }
+  check('getUserMedia opens the microphone on the chosen origin', au.first?.state === 'live', JSON.stringify(au.first))
+  // The record's origin is WebKit's: scheme://host:port, port 0 for the default.
+  const ours = media.filter((m) => m.includes(`origin=${url.protocol}//${url.hostname}:`))
+  check(
+    '…which the walls granted (media-capture granted=true for the microphone), and never refused the chosen origin',
+    media.some((m) => / kind=[12] granted=true/.test(m)) && !ours.some((m) => m.includes('granted=false')),
+    JSON.stringify(media),
+  )
+  console.log(`   (the delegate was asked ${media.filter((m) => / kind=[12] /.test(m)).length} time(s) for the microphone over ${1 + (au.switches?.done ?? 0) + (au.burst?.order ?? 0)} opens)`)
+  const inputs = au.inputs ?? []
+  check('enumerateDevices lists the microphones with labels and ids once granted', inputs.length > 0 && inputs.every((l) => l !== '(no label)' && l !== '(no id)'), JSON.stringify(inputs))
+  const sw = au.switches ?? {}
+  check(
+    'the microphone stopped and opened again round the list and back to the default, every time a live track on the device asked for',
+    sw.done >= 4 && sw.ok === sw.done,
+    JSON.stringify(sw),
+  )
+  const b = au.burst ?? {}
+  check('several opened back-to-back all open, and the last one kept is live', b.order > 0 && b.opened === b.order && b.kept?.state === 'live', JSON.stringify(b))
+  check('nothing else is left holding the microphone, and every track ends when stopped', au.leftLive === 0 && au.allEnded === true, JSON.stringify({ leftLive: au.leftLive, allEnded: au.allEnded }))
+  const s = au.sink ?? {}
+  const can = au.api.audioContextSetSinkId || au.api.mediaElementSetSinkId
+  console.log(
+    `   speaker choice here: AudioContext.setSinkId ${au.api.audioContextSetSinkId ? 'yes' : 'no'}, <audio>.setSinkId ${au.api.mediaElementSetSinkId ? 'yes' : 'no'}, ${au.outputs?.length ?? 0} speaker(s) listed ${JSON.stringify(au.outputs ?? [])}; outside a gesture: ${JSON.stringify(s)}` +
+      (can ? '' : ' (no setSinkId: the web client offers only Default for the speaker)'),
+  )
+}
+
 let current = null
 async function main() {
   console.log(`desktop-tauri smoke test: ${path.relative(process.cwd(), exe) || exe} against ${origin} (settings ${userData})`)
@@ -236,7 +308,7 @@ async function main() {
   current = null
 
   // --- 2. MUMBLE_NEO_DESKTOP_SERVER opens the server --------------------------------------
-  current = launch({ MUMBLE_NEO_DESKTOP_SERVER: address, MUMBLE_NEO_DESKTOP_TEST_CAMERA: cameraMode })
+  current = launch({ MUMBLE_NEO_DESKTOP_SERVER: address, MUMBLE_NEO_DESKTOP_TEST_CAMERA: cameraMode, MUMBLE_NEO_DESKTOP_TEST_AUDIO: audioMode })
   app = current
   const opened = await waitFor(() => app.events('server-opened')[0])
   check('MUMBLE_NEO_DESKTOP_SERVER opens that server', opened?.address === address && opened?.origin === origin, JSON.stringify(opened ?? null))
@@ -265,6 +337,7 @@ async function main() {
     if (loaded && last && last.readyState !== 'complete') console.log(stalled)
   }
   if (cameraMode) await cameraChecks(app)
+  if (audioMode) await audioChecks(app)
   await quit(app, 'server')
   current = null
 

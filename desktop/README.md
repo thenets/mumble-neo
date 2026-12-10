@@ -134,7 +134,7 @@ trust on first use, the join screen, the bridge's shape on the server's
 origin and its absence elsewhere, a real push-to-talk key hold (xdotool,
 when installed), the badge and status, a join over WebTransport and over the
 relay, blocked navigation and pop-ups, the share picker, the camera (below),
-Switch server, a relaunch straight to the last server, and a changed
+switching devices during the call (below), Switch server, a relaunch straight to the last server, and a changed
 certificate refused.
 
 The camera case uses Chromium's fake capture device
@@ -147,6 +147,18 @@ Settings > Video lists the camera by its label, that the camera goes live
 and encodes, that a second client (Playwright's Chromium, on the same
 server) decodes it, that turning it off ends the track, and that the app
 decodes and draws that client's camera in turn.
+
+The device case switches the microphone round Settings > Voice's list many
+times, then several times back-to-back, during the call, and checks that
+each reopen went through the app's permission handler (granted, the
+server's origin), that the chosen device is the one live track and the
+others ended, and that the call stays connected; then it takes every
+speaker with `AudioContext.setSinkId` (the app's `speaker-selection`
+grant) and picks each in Settings > Playback (where Chromium lists no
+speaker besides the default it says so and skips that part). The answers
+themselves (`src/permissions.ts`) have a unit test,
+`test/permissions.test.mjs`, without Electron; `make desktop-test` runs it
+with the test-mode one before the smoke suite.
 
 - `DESKTOP_APP=/abs/path/to/dist/linux-unpacked/mumble-neo` runs it against
   a packaged build instead of `out/`. That build has to be a test build,

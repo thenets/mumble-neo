@@ -149,6 +149,8 @@ platform differences sit behind a few seams (`AudioPlatform`,
   rebuild. Requests are debounced, so a burst becomes one rebuild, and run
   one at a time. A replaced engine's notifications are ignored, and a
   device-list change rebuilds only when the default or chosen devices moved.
+  A failed rebuild is retried with a backoff, and a stopped engine's
+  `AVAudioEngine` is destroyed only after a grace period (see Known issues).
   AVAudioEngine raises Objective-C exceptions for some failures. The engine
   is built inside `catchingObjC` (an `@try` in `NeoObjC`), so an exception
   becomes an error. The app sets `NSApplicationCrashOnExceptions`, so any
@@ -621,6 +623,21 @@ Disconnect shows it. Done this way in `mumble-neo-mac` on 2026-12-09.
 - **Without VPIO** (echo cancellation off), input and output share one
   device: choosing the output moves the input with it.
 - **The VPIO input has 4 channels**; the voice is channel 0.
+- **A VPIO engine destroyed soon after VPIO posts a property change can
+  crash** on the voice-processing unit's queue (`EXC_BAD_ACCESS` in
+  `AVAudioIOUnit::IOUnitPropertyListener`, seen when changing the input
+  device; a bare `AVAudioEngine` does it too in the VM). A start, a
+  property set, a stop or a device change makes VPIO post one, and the
+  notification reaches the `AVAudioIOUnit` being freed. Turning voice
+  processing off at stop was tried and crashes the same way: it destroys
+  that unit at once. So an `AudioEngine` stops its `AVAudioEngine` at once
+  but hands it to `EngineGraveyard`, which releases it 1.5 s later, on every
+  path (a failed start, a rebuild, the host stopping); the next engine does
+  not wait, and nothing delays quitting.
+- **Most rebuilds fail during a device switch** (VPIO refuses the devices
+  while they move: `-10875`, a refused device). `EngineHost` retries a
+  failed rebuild after 0.5, 1, 2 and 4 s, then gives up until the next
+  change; a newer request or a stop supersedes the retry.
 - **Ducking of other apps** is set to the minimum but unmeasured (needs
   real hardware).
 - **Notifications** are only reported in test mode; a real notification and

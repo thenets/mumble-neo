@@ -241,7 +241,17 @@ linux-test`) run in the VM against throwaway `module-null-sink`s. They cover:
 - the cues;
 - the module offline;
 - a loopback with the monitor as the microphone, which measures how far
-  echo cancellation attenuates the far end.
+  echo cancellation attenuates the far end;
+- switching devices mid-call (`DeviceSwitchStressTests`): the
+  `AudioController` over `PulseBackend`, driven from one "UI" thread as the
+  app does, with three null-sink outputs and three inputs (remap sources fed
+  a tone each). Inputs and outputs are switched 60 rounds over, with gaps of
+  0-200 ms and bursts posted back to back; then the input and the output in
+  use are unloaded (back to the defaults, with a note); then the defaults are
+  moved under an engine that follows them. After each phase the process has
+  one playback and one record stream (`pactl -f json`), on the devices last
+  chosen, the chosen input's tone (and no other) reaches the chosen output's
+  monitor, the others are silent, and nothing threw or hung (15 s per call).
 
 **The default in the shared VM.** WirePlumber keeps the configured default
 (and a history of earlier ones, `~/.local/state/wireplumber/default-nodes`).
@@ -436,7 +446,9 @@ gateway), the app in the VM's GNOME session, driven over TCP by
 - `voiceDesktop` adds the tray, devices, processing and loopback to the
   voice step: the tray icon's state follows mute and deafen, its dbusmenu
   Mute mutes the app (the web client sees it), the menu then reads Unmute;
-  the device list, a picked input (voice still heard); the processing
+  the device list, a picked input (voice still heard), a storm of 42
+  input and output switches, mostly back to back (the app still up, the
+  engine running with no error, voice heard both ways); the processing
   toggles with the engine still running and heard; the loopback test, in
   which the app hears its own tone. Test mode runs on the virtual device:
   real devices, hot-plug and WebRTC processing are the VM unit tests' (see

@@ -87,6 +87,7 @@ const REAL = {
   'e2e': 'web/e2e.mjs',
   'e2e-real': 'web/integration/voice-e2e.mjs',
   'e2e-default': 'web/integration/default-voice-e2e.mjs',
+  'e2e-devices': 'web/integration/devices-e2e.mjs',
   'e2e-reconnect': 'web/integration/reconnect-e2e.mjs',
   'e2e-admin': 'web/integration/admin-e2e.mjs',
   'e2e-admin-settings': 'web/integration/admin-settings-e2e.mjs',
@@ -212,6 +213,11 @@ const UI_AREAS = [
   { re: /^web\/src\/components\/dialogs\/(AttachDialog\.tsx|attachModel\.ts|chatImage\.ts|chatImageFit\.ts)$/, suites: ['screenshare-ui', 'photo-viewer', 'transfers-ui', 'e2e-transfers', 'e2e'], why: 'chat attachments' },
   { re: /^web\/src\/components\/(ChatPanel|FileDrop)\.tsx$/, suites: ['screenshare-ui', 'photo-viewer', 'transfers-ui', 'e2e-transfers', 'e2e', 'e2e-relay', 'theme-ui'], why: 'chat panel' },
   { re: /^web\/src\/components\/(ChatTransfers\.tsx|transferModel\.ts)$|^web\/src\/state\/transfers\.ts$/, suites: ['transfers-ui', 'e2e-transfers', 'theme-ui'], why: 'chat picture transfers' },
+  // Device choice: the footer's device menus and the device helpers (Settings'
+  // pickers, the camera menu and the engine use them too). e2e-devices switches
+  // them mid-call; the engine side (engine/client.ts, audio/graph.ts) is
+  // engine-only and selects every real-server suite, this one included.
+  { re: /^web\/src\/components\/DeviceMenu\.tsx$|^web\/src\/audio\/devices\.ts$/, suites: ['e2e-devices', ...VOICE, 'test-settings', 'camera-ui', 'e2e-camera', 'theme-ui'], why: 'audio device choice' },
   { re: /^web\/src\/components\/MicBar\.tsx$|^web\/src\/audio\/micModel\.ts$/, suites: ['transfers-ui', 'e2e-transfers', 'theme-ui'], why: 'microphone bar' },
   { re: /^web\/src\/components\/dialogs\/(AclEditorDialog|BanListDialog|ChannelEditDialog|RegisteredUsersDialog)\.tsx$/, suites: [...ADMIN, 'e2e-screenshare', 'e2e-e2ee'], why: 'admin dialogs (channels, ACL, bans, users)' },
   { re: /^web\/src\/components\/dialogs\/(aclOps|channelOps|registryOps|banModel)\.ts$/, suites: [...ADMIN, 'e2e-screenshare', 'e2e-e2ee'], why: 'admin requests' },

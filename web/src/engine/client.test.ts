@@ -67,6 +67,40 @@ describe('microphone', () => {
   })
 })
 
+describe('switching the input device', () => {
+  it('reopens on the device chosen last when a switch arrives while the previous one is still opening', async () => {
+    const opens: { deviceId: unknown; resolve: () => void; stopped: boolean }[] = []
+    vi.stubGlobal('navigator', {
+      mediaDevices: {
+        getUserMedia: (c: { audio: MediaTrackConstraints }) =>
+          new Promise((resolve) => {
+            const o = { deviceId: c.audio.deviceId, stopped: false, resolve: () => resolve(stream) }
+            const stream = { getTracks: () => [{ stop: () => (o.stopped = true) }], getAudioTracks: () => [] }
+            opens.push(o)
+          }),
+      },
+    })
+    try {
+      const { engine } = setup()
+      const captured: unknown[] = []
+      const internals = engine as unknown as { mic: unknown; graph: unknown }
+      internals.graph = { startCapture: async (s: unknown) => (captured.push(s), {}), stopCapture() {} }
+      internals.mic = { getTracks: () => [] } // the microphone is open on the default device
+      const devices = (inputDeviceId: string) => ({ inputDeviceId, outputDeviceId: '', autoGain: true })
+      engine.setDevices(devices('a')) // reopens on a
+      engine.setDevices(devices('b')) // while a is still opening
+      expect(opens.map((o) => o.deviceId)).toEqual([{ exact: 'a' }, { exact: 'b' }])
+      for (const o of opens) o.resolve()
+      await vi.waitFor(() => expect(captured.length).toBe(1))
+      expect(opens[0]?.stopped).toBe(true) // the stale open is released
+      expect(opens[1]?.stopped).toBe(false)
+      expect(internals.mic).toBe(captured[0])
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+})
+
 describe('fetchBlob', () => {
   it('keeps only image types a browser renders safely', () => {
     expect(safeBlobType('image/png')).toBe('image/png')

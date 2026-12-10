@@ -26,6 +26,24 @@
 // engine runs on changed. The engine is built inside catchingObjC, so an
 // Objective-C exception becomes an error there and never unwinds further.
 //
+// Changing the input device crashed the app later (EXC_BAD_ACCESS in
+// AVAudioIOUnit::IOUnitPropertyListener, on the voice-processing unit's own
+// queue), a use-after-free inside Apple's frameworks: an AVAudioEngine with
+// voice processing was destroyed soon after something made VPIO post a
+// property change (a start, a property set, a stop, a device change), and
+// the notification reached the AVAudioIOUnit being freed. A bare
+// AVAudioEngine does it too. The rule, kept in AudioEngine (see its
+// header), not here: such an engine is stopped at once but destroyed only
+// after a grace period. That covers every path, the failed starts included
+// (most rebuilds during a device switch fail: VPIO refuses the devices
+// while they move).
+//
+// Because of those failures, a failed rebuild is retried after each of
+// Timing.retryDelays (0.5, 1, 2, 4 s) in turn and then given up; any newer
+// request, start() or stop() supersedes the retry, and each attempt goes to
+// onRebuilt. Before, nothing tried again until the next change, and a device
+// switch could leave the app with no engine (no microphone).
+//
 // On iOS the same path takes the audio session's notifications: a route
 // change is a device change (signature: the route's port UIDs), an
 // interruption suspends the engine and its end resumes it, a media-services
@@ -67,10 +85,15 @@ public final class EngineHost<Engine: HostedEngine>: @unchecked Sendable {
         public var debounce: TimeInterval = 0.3
         /// A storm of requests still rebuilds once this long after its first.
         public var maxWait: TimeInterval = 2
+        /// A failed rebuild is tried again after each of these delays in
+        /// turn, then given up until the next request.
+        public var retryDelays: [TimeInterval] = [0.5, 1, 2, 4]
 
-        public init(debounce: TimeInterval = 0.3, maxWait: TimeInterval = 2) {
+        public init(debounce: TimeInterval = 0.3, maxWait: TimeInterval = 2,
+                    retryDelays: [TimeInterval] = [0.5, 1, 2, 4]) {
             self.debounce = debounce
             self.maxWait = maxWait
+            self.retryDelays = retryDelays
         }
     }
 
@@ -99,6 +122,8 @@ public final class EngineHost<Engine: HostedEngine>: @unchecked Sendable {
     private var firstRequest: UInt64?
     private var rebuilds = 0
     private var staleIgnored = 0
+    /// Retries of the current failed rebuild so far (see retryDelays).
+    private var retries = 0
 
     /// - Parameters:
     ///   - signature: what the engine runs on (DeviceSignature.current).
@@ -219,6 +244,7 @@ public final class EngineHost<Engine: HostedEngine>: @unchecked Sendable {
 
     private func schedule(delay: TimeInterval) {
         guard active else { return }
+        retries = 0
         let now = DispatchTime.now().uptimeNanoseconds
         if firstRequest == nil { firstRequest = now }
         let waited = Double(now - firstRequest!) / 1e9
@@ -233,6 +259,19 @@ public final class EngineHost<Engine: HostedEngine>: @unchecked Sendable {
         pending?.cancel()
         pending = nil
         firstRequest = nil
+        retries = 0
+    }
+
+    /// The rebuild just failed: try again after the next delay, unless the
+    /// retries are used up. Any request or stop() supersedes it.
+    private func scheduleRetry() {
+        guard active, retries < timing.retryDelays.count else { return }
+        let d = timing.retryDelays[retries]
+        retries += 1
+        pending?.cancel()
+        let item = DispatchWorkItem { [weak self] in self?.rebuild() }
+        pending = item
+        queue.asyncAfter(deadline: .now() + d, execute: item)
     }
 
     private func rebuild() {
@@ -241,11 +280,10 @@ public final class EngineHost<Engine: HostedEngine>: @unchecked Sendable {
         guard active else { return }
         teardown()
         rebuilds += 1
-        do {
-            onRebuilt(.success(try build()))
-        } catch {
-            onRebuilt(.failure(error))
-        }
+        let outcome = Result { try build() }
+        // Before onRebuilt: a request it makes supersedes the retry.
+        if case .success = outcome { retries = 0 } else { scheduleRetry() }
+        onRebuilt(outcome)
     }
 
     private func build() throws -> Engine {
