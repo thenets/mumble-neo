@@ -13,6 +13,17 @@
 //
 // Per-user volume and mute are kept by identity fingerprint (what settings
 // store); Phase 2 tells the controller which session has which fingerprint.
+//
+// Devices and the platform's notifications go through AudioPlatform (macOS:
+// the HAL; iOS: AVAudioSession, see AudioSession.swift). iOS adds:
+//   - the microphone permission: AudioController.microphonePermission and
+//     requestMicrophonePermission() (ask before start()); start() throws
+//     MicrophonePermissionError when it is denied, and when it was never
+//     asked, starts listen-only, asks, and opens the microphone once granted;
+//   - interruptions (a phone call, Siri): `interrupted`, and resume() when
+//     the system did not resume by itself;
+//   - the output: outputDevices is the current route, setSpeaker(_:) /
+//     speakerPreferred / onSpeaker choose and show loudspeaker vs receiver.
 
 import Foundation
 import Observation
@@ -71,8 +82,16 @@ public final class AudioController {
     public private(set) var running = false
     public private(set) var engineReport: EngineReport?
     public private(set) var lastError: String?
+    /// macOS: every HAL device with inputs. iOS: the session's available
+    /// inputs (the built-in microphone, a wired or Bluetooth headset).
     public private(set) var inputDevices: [AudioDevice] = []
+    /// macOS: every HAL device with outputs. iOS: the current route's
+    /// outputs (not selectable: see setSpeaker).
     public private(set) var outputDevices: [AudioDevice] = []
+    /// iOS: an interruption (a phone call, Siri) stopped the audio and the
+    /// system did not ask to resume; resume() restarts it. Always false on
+    /// macOS.
+    public private(set) var interrupted = false
 
     /// Called for every talking edge seen by the 20 Hz poll.
     @ObservationIgnored public var onTalkingEdge: ((TalkingTracker.Edge) -> Void)?
@@ -100,7 +119,10 @@ public final class AudioController {
     @ObservationIgnored private var fingerprintBySession: [UInt32: String] = [:]
     @ObservationIgnored private var prioritySessions: Set<UInt32> = []
     @ObservationIgnored private var poll: Timer?
-    @ObservationIgnored private var deviceObserver: DeviceObserver?
+    @ObservationIgnored private var deviceObserver: (AnyObject & Sendable)?
+    /// iOS: the microphone permission was not granted when start() ran: the
+    /// engine runs listen-only until it is.
+    @ObservationIgnored private var micWithheld = false
     @ObservationIgnored private var reportedGain = 0.0
     @ObservationIgnored private var reportedAt = Date.distantPast
 
@@ -153,7 +175,8 @@ public final class AudioController {
         do {
             // The first start waits for the engine (the caller wants the
             // error); later rebuilds do not.
-            let report = try host.start(config: engineConfig) { $0.report }
+            try checkPermission()
+            let report = try host.start(config: hostConfig) { $0.report }
             engineReport = report
             lastError = nil
             if let path = options.recordPath {
@@ -161,6 +184,7 @@ public final class AudioController {
             }
         } catch {
             host.stop()
+            if !options.manualRendering { host.queue.async { AudioPlatform.deactivate() } }
             lastError = "\(error)"
             port.setVoiceReceiver(nil)
             throw error
@@ -171,15 +195,88 @@ public final class AudioController {
         }
         if !options.manualRendering {
             // On the host's queue: the device list is read there and only
-            // published to main; the host rebuilds if the engine's devices moved.
+            // published to main; the host rebuilds if the engine's devices
+            // moved (or, iOS, suspends and resumes around an interruption).
             let host = host!
-            deviceObserver = AudioDevices.observe(queue: host.queue) { [weak self] in
-                let all = AudioDevices.all()
-                host.devicesChanged()
-                DispatchQueue.main.async { MainActor.assumeIsolated { self?.publishDevices(all) } }
+            deviceObserver = AudioPlatform.observe(queue: host.queue) { [weak self] event in
+                let action = event.action
+                switch action {
+                case .none: break
+                case .checkDevices: host.devicesChanged()
+                case .suspend: host.suspend()
+                case .resume: host.resume()
+                }
+                let devices = AudioPlatform.devices()
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        self.publishDevices(devices)
+                        if action == .suspend && self.running { self.interrupted = true }
+                        if action == .resume { self.interrupted = false }
+                    }
+                }
             }
+            #if os(iOS)
+            // The session's inputs and route are known once it is configured.
+            refreshDevices()
+            #endif
         }
         running = true
+    }
+
+    /// iOS: the permission state decides how capture starts (see the top of
+    /// the file). macOS asks the system when the input opens, and a refusal
+    /// comes back as the engine's start error.
+    private func checkPermission() throws {
+        micWithheld = false
+        #if os(iOS)
+        guard !options.manualRendering, engineConfig.captureEnabled else { return }
+        switch Self.microphonePermission {
+        case .granted:
+            break
+        case .denied:
+            throw MicrophonePermissionError()
+        case .undetermined:
+            micWithheld = true
+            Task { [weak self] in
+                let granted = await Self.requestMicrophonePermission()
+                self?.permissionAnswered(granted)
+            }
+        }
+        #endif
+    }
+
+    private func permissionAnswered(_ granted: Bool) {
+        guard running, micWithheld else { return }
+        if granted {
+            micWithheld = false
+            host.request(config: hostConfig, immediate: true)
+        } else {
+            lastError = "\(MicrophonePermissionError())"
+        }
+    }
+
+    /// The configuration the engine gets: the settings, without the
+    /// microphone while its permission is pending or refused.
+    private var hostConfig: EngineConfig {
+        var c = engineConfig
+        if micWithheld { c.captureEnabled = false }
+        return c
+    }
+
+    /// The microphone permission now (reading it never prompts).
+    public nonisolated static var microphonePermission: MicrophonePermission {
+        switch AVAudioApplication.shared.recordPermission {
+        case .granted: .granted
+        case .denied: .denied
+        default: .undetermined
+        }
+    }
+
+    /// Ask for the microphone (the system prompt, the first time only);
+    /// whether it is granted. Call before start() on iOS.
+    public nonisolated static func requestMicrophonePermission() async -> Bool {
+        await AVAudioApplication.requestRecordPermission()
     }
 
     public func stop() {
@@ -192,6 +289,11 @@ public final class AudioController {
         }
         port.setVoiceReceiver(nil)
         host.stop()
+        // After the engine's teardown (the same serial queue): iOS gives the
+        // audio back to other apps.
+        if !options.manualRendering { host.queue.async { AudioPlatform.deactivate() } }
+        micWithheld = false
+        interrupted = false
         worker.stopThreads()
         _ = worker.finishRecording()
         store.clear()
@@ -205,7 +307,15 @@ public final class AudioController {
     /// and engineReport / lastError follow when it is done.
     public func rebuildEngine() {
         guard running else { return }
-        host.request(config: engineConfig, immediate: true)
+        host.request(config: hostConfig, immediate: true)
+    }
+
+    /// iOS: restart the audio after an interruption the system did not
+    /// resume by itself (`interrupted`).
+    public func resume() {
+        guard running else { return }
+        interrupted = false
+        host.resume()
     }
 
     private func rebuilt(_ outcome: Result<EngineReport, Error>) {
@@ -367,13 +477,11 @@ public final class AudioController {
 
     /// Read the device lists now (on the main thread: at launch, not while a
     /// device change is going on; changes arrive through the observer).
-    public func refreshDevices() { publishDevices(AudioDevices.all()) }
+    public func refreshDevices() { publishDevices(AudioPlatform.devices()) }
 
-    private func publishDevices(_ all: [AudioDevice]) {
-        let inputs = all.filter(\.hasInput)
-        let outputs = all.filter(\.hasOutput)
-        if inputs != inputDevices { inputDevices = inputs }
-        if outputs != outputDevices { outputDevices = outputs }
+    private func publishDevices(_ d: (inputs: [AudioDevice], outputs: [AudioDevice])) {
+        if d.inputs != inputDevices { inputDevices = d.inputs }
+        if d.outputs != outputDevices { outputDevices = d.outputs }
     }
 
     private func updateEngine(_ change: (inout EngineConfig) -> Void) {
@@ -393,6 +501,30 @@ public final class AudioController {
     /// so it keeps voice processing (and its echo canceller) on.
     public func setNoiseSuppression(_ on: Bool) { updateEngine { $0.noiseSuppression = on } }
     public func setAGC(_ on: Bool) { updateEngine { $0.agc = on } }
+
+    #if os(iOS)
+    /// Play through the loudspeaker (true, the default) or the receiver,
+    /// the earpiece. Only matters on the built-in route: a headset or
+    /// Bluetooth device keeps the audio. Rebuilds the engine (the session's
+    /// category options change).
+    public func setSpeaker(_ on: Bool) { updateEngine { $0.preferSpeaker = on } }
+
+    /// The user's choice (setSpeaker).
+    public var speakerPreferred: Bool { engineConfig.preferSpeaker }
+
+    /// The audio plays through the loudspeaker now.
+    public var onSpeaker: Bool {
+        outputDevices.contains { $0.portType == AVAudioSession.Port.builtInSpeaker.rawValue }
+    }
+
+    /// The built-in route (no headset, no Bluetooth): the speaker choice
+    /// applies, so the UI shows its toggle.
+    public var onBuiltInRoute: Bool {
+        let builtIn: Set<String> = [AVAudioSession.Port.builtInSpeaker.rawValue,
+                                    AVAudioSession.Port.builtInReceiver.rawValue]
+        return !outputDevices.isEmpty && outputDevices.allSatisfy { builtIn.contains($0.portType) }
+    }
+    #endif
 
     // MARK: - stats
 

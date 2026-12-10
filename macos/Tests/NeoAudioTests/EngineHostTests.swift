@@ -7,7 +7,6 @@
 // (no devices): rebuilds off the main thread, one at a time, never nested,
 // a burst coalesced into one, stale notifications ignored, an exception
 // turned into an error.
-import CoreAudio
 import Foundation
 @testable import NeoAudio
 import NeoObjC
@@ -106,7 +105,7 @@ struct EngineHostTests {
         // Earbuds connect: the device list and both defaults change, and the
         // running engine reports a configuration change, twice, from
         // CoreAudio's and AVAudioEngine's threads.
-        p.signature = DeviceSignature(defaultInput: 77, defaultOutput: 77)
+        p.signature = DeviceSignature(defaultInput: "77", defaultOutput: "77")
         DispatchQueue.concurrentPerform(iterations: 5) { i in
             if i < 3 { host.devicesChanged() } else { first.onChange() }
         }
@@ -169,7 +168,7 @@ struct EngineHostTests {
 
     @Test func aDeviceListChangeThatLeavesTheEnginesDevicesAloneDoesNotRebuild() async throws {
         let p = Probe()
-        p.signature = DeviceSignature(defaultInput: 1, defaultOutput: 2)
+        p.signature = DeviceSignature(defaultInput: "1", defaultOutput: "2")
         let host = p.host()
         try host.start(config: EngineConfig()) { _ in }
         // Voice processing's private aggregate coming and going.
@@ -177,7 +176,7 @@ struct EngineHostTests {
         try await settle()
         #expect(host.rebuildCount == 0)
         // The default output moved to the earbuds.
-        p.signature = DeviceSignature(defaultInput: 1, defaultOutput: 9)
+        p.signature = DeviceSignature(defaultInput: "1", defaultOutput: "9")
         host.devicesChanged()
         try await eventually { host.rebuildCount == 1 }
         #expect(host.rebuildCount == 1)
@@ -229,6 +228,56 @@ struct EngineHostTests {
         p.engines.first?.onChange()
         try await settle(0.2)
         #expect(host.rebuildCount == 0)
+    }
+
+    /// iOS interruption (a phone call): the engine goes, notifications while
+    /// it is away are ignored, and resume builds a new one.
+    @Test func suspendTearsDownAndResumeBuildsAgain() async throws {
+        let p = Probe()
+        let host = p.host()
+        try host.start(config: EngineConfig()) { _ in }
+        let first = try #require(p.engines.first)
+        host.suspend()
+        try await eventually { host.isSuspended }
+        #expect(first.stopped)
+        #expect(!host.hasEngine)
+        // The route moves and the old engine reports a change meanwhile.
+        p.signature = DeviceSignature(defaultOutput: "receiver")
+        host.devicesChanged()
+        host.request()
+        first.onChange()
+        try await settle()
+        #expect(host.rebuildCount == 0)
+        host.resume()
+        try await eventually { host.rebuildCount == 1 }
+        #expect(!host.isSuspended)
+        #expect(host.hasEngine)
+        #expect(p.builds == 2)
+    }
+
+    /// iOS media-services reset while running: resume replaces the engine.
+    @Test func resumeWhileRunningRebuildsOnce() async throws {
+        let p = Probe()
+        let host = p.host()
+        try host.start(config: EngineConfig()) { _ in }
+        host.resume()
+        try await eventually { host.rebuildCount >= 1 }
+        try await settle()
+        #expect(host.rebuildCount == 1)
+        #expect(p.engines.first?.stopped == true)
+    }
+
+    @Test func nothingResumesAfterStop() async throws {
+        let p = Probe()
+        let host = p.host()
+        try host.start(config: EngineConfig()) { _ in }
+        host.suspend()
+        host.stop()
+        host.resume()
+        try await settle()
+        #expect(host.rebuildCount == 0)
+        #expect(!host.isSuspended)
+        #expect(!host.hasEngine)
     }
 
     @Test func catchingObjCPassesSwiftErrorsAndValuesThrough() throws {
