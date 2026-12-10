@@ -38,6 +38,10 @@ public final class AudioController {
         public var testToneHz: Double?
         /// Write the mixed output to this WAV file (NEO_TEST_RECORD).
         public var recordPath: String?
+        /// Play nothing: the device gets zeros, after the record tap, so a
+        /// test run is silent and its recording still has the mix
+        /// (NEO_TEST_SILENT=1).
+        public var silentOutput = false
         /// No devices: offline manual rendering of the mixer, pulled by
         /// renderManual(). The input node is not used (offline rendering
         /// does not pull an AVAudioSinkNode); tests write the capture ring.
@@ -52,6 +56,7 @@ public final class AudioController {
             var o = Options()
             if let hz = env["NEO_TEST_TONE_HZ"].flatMap(Double.init), hz > 0 { o.testToneHz = hz }
             if let path = env["NEO_TEST_RECORD"], !path.isEmpty { o.recordPath = path }
+            o.silentOutput = env["NEO_TEST_SILENT"] == "1"
             return o
         }
     }
@@ -133,6 +138,7 @@ public final class AudioController {
         cfg.toneHz = options.testToneHz
         worker = try VoiceWorker(port: port, capture: capture, mixer: mixer, config: cfg)
         engineConfig.captureEnabled = options.captureEnabled
+        if options.silentOutput { mixer.setSilent(true) }
         let factory = Self.factory(capture: capture, mixer: mixer, worker: worker!, manual: options.manualRendering)
         let onRebuilt: @Sendable (Result<AudioEngine, Error>) -> Void = { [weak self] result in
             // On the host's queue: only values cross to main, and nothing waits.

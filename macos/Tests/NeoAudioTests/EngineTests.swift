@@ -128,6 +128,8 @@ struct EngineManualTests {
         #expect(o.testToneHz == 440)
         #expect(o.recordPath == "/tmp/x.wav")
         #expect(AudioController.Options.fromEnvironment([:]).testToneHz == nil)
+        #expect(o.silentOutput == false)
+        #expect(AudioController.Options.fromEnvironment(["NEO_TEST_SILENT": "1"]).silentOutput)
     }
 
     #if os(macOS)
