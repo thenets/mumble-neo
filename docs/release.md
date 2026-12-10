@@ -33,8 +33,12 @@ make release-publish RELEASE_VERSION=1.2.3 DIST_CHANNEL=beta
   regen --app-config dist.toml` puts it on the site without a release.
 
 `RELEASE_VERSION` defaults to the newest `v*` tag. The build number is the
-commit count of `HEAD` (the macOS app's `CFBundleVersion`), so publish from
-the commit the packages were built from.
+commit count of `HEAD` (the macOS app's `CFBundleVersion`), and `HEAD` is
+recorded as the release's commit (`RELEASE_COMMIT`; the manifest's `commit`,
+linked next to the version on the download page), so publish from the
+commit the packages were built from. A platform built later from another
+commit is published in its own run, with `RELEASE_COMMIT` set to that
+commit.
 
 ## What is on the site
 

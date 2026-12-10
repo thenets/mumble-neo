@@ -610,9 +610,11 @@ android-apk: android-sdk ## Release APK -> android/app/build/outputs/apk/release
 # A release on dist.thenets.org (docs/release.md): the native packages built
 # with one version, then published by the maintainer's `dist` tool as
 # dist.toml describes them. Publish from the commit the packages were built
-# from: the build number is its commit count.
+# from: the build number is its commit count, and the commit is recorded
+# with the release (the manifest and the download page link it).
 RELEASE_VERSION ?= $(patsubst v%,%,$(shell git describe --tags --abbrev=0 2>/dev/null))
 RELEASE_BUILD   ?= $(shell git rev-list --count HEAD)
+RELEASE_COMMIT  ?= $(shell git rev-parse HEAD)
 RELEASE_TARGETS ?= macos-dist android-apk windows-dist linux-dist
 DIST            ?= dist
 DIST_CHANNEL    ?= beta
@@ -628,7 +630,7 @@ release-build: release-version ## The native packages for RELEASE_VERSION, into 
 	done
 
 release-publish: release-version ## Publish the */dist packages of RELEASE_VERSION to dist.thenets.org (DIST_CHANNEL=beta|stable; DIST_FLAGS=--dry-run)
-	$(DIST) publish --app-config dist.toml --version "$(RELEASE_VERSION)" --build "$(RELEASE_BUILD)" --channel "$(DIST_CHANNEL)" $(DIST_FLAGS)
+	$(DIST) publish --app-config dist.toml --version "$(RELEASE_VERSION)" --build "$(RELEASE_BUILD)" --channel "$(DIST_CHANNEL)" --commit "$(RELEASE_COMMIT)" $(DIST_FLAGS)
 
 android-icons: ## Regenerate the Android launcher icon from the desktop art (committed; needs web/node_modules for Playwright)
 	node android/scripts/icons.mjs
