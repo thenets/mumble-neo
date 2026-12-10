@@ -399,7 +399,7 @@ public final class LiveEngine: Engine {
                 switch code {
                 case .certUntrusted: "The server's certificate is not trusted."
                 case .unreachable: s.error.isEmpty ? "Could not reach the server." : s.error
-                case .identityRejected where s.errorCode == "sign-failed": "This Mac's identity key could not sign the login."
+                case .identityRejected where s.errorCode == "sign-failed": "This \(ClientIdentity.device())'s identity key could not sign the login."
                 default: s.error.isEmpty ? "Disconnected." : s.error
                 }
             e = ClientError(code: code, message: message, retriable: !s.fatal, field: field)

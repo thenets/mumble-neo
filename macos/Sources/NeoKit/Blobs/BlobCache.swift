@@ -96,10 +96,10 @@ public final class DiskBlobCache: BlobCaching, @unchecked Sendable {
     private var index: [String: (size: Int, used: Date)]?
     private var total = 0
 
-    /// The default place: ~/Library/Application Support/org.thenets.mumbleneo.mac/blobs.
+    /// The default place: ~/Library/Application Support/org.thenets.mumbleneo.mac/blobs
+    /// on macOS, the app's Caches folder on iOS (ClientIdentity.blobCacheDirectory).
     public static func defaultDirectory() throws -> URL {
-        let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-        return base.appendingPathComponent("org.thenets.mumbleneo.mac", isDirectory: true).appendingPathComponent("blobs", isDirectory: true)
+        try ClientIdentity.blobCacheDirectory()
     }
 
     public static let defaultCap = 64 << 20

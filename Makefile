@@ -372,7 +372,7 @@ macos-e2e: ## Native macOS app: the end-to-end suite in the test VM (SKIPPED unl
 # on the simulator, one shared scheme each in macos/.swiftpm/xcode/
 # xcshareddata/xcschemes (IOS_TEST_SCHEMES).
 IOS_SIM          ?= mumble-neo-ios
-IOS_TEST_SCHEMES ?= NeoKitTests NeoAudioTests
+IOS_TEST_SCHEMES ?= NeoKitTests NeoAudioTests NeoUITests NeoVideoTests
 XCODEGEN         ?= xcodegen
 IOS_APP          := ios/build/DerivedData/Build/Products/Debug-iphonesimulator/MumbleNeo.app
 IOS_BUNDLE_ID    := org.thenets.mumbleneo.ios
@@ -400,7 +400,7 @@ ios-run: ios ## Native iOS app: build, boot the IOS_SIM simulator (mumble-neo-io
 		xcrun simctl install "$$id" "$(IOS_APP)" && \
 		xcrun simctl launch --console-pty --terminate-running-process "$$id" $(IOS_BUNDLE_ID)
 
-ios-test: ios-libneo ## Native iOS app: the package's platform-neutral tests (IOS_TEST_SCHEMES: NeoKitTests) on the IOS_SIM simulator
+ios-test: ios-libneo ## Native iOS app: the package's platform-neutral tests (IOS_TEST_SCHEMES: NeoKitTests NeoAudioTests NeoUITests NeoVideoTests) on the IOS_SIM simulator
 	id="$$(IOS_SIM='$(IOS_SIM)' ios/scripts/sim.sh)" && mkdir -p ios/build && cd macos && for scheme in $(IOS_TEST_SCHEMES); do \
 		log="../ios/build/test-$$scheme.log"; \
 		echo "==> ios-test: $$scheme on $(IOS_SIM) (log: ios/build/test-$$scheme.log)"; \

@@ -29,7 +29,7 @@ public struct DialogHost: View {
                     .padding(14)
                 }
             }
-            .frame(minWidth: 420, idealWidth: 480)
+            .desktopFrame(minWidth: 420, idealWidth: 480)
         }
     }
 
@@ -62,12 +62,19 @@ extension DialogRoute {
 }
 
 /// A dialog header: symbol, title, one line.
-struct DialogHeader: View {
+public struct DialogHeader: View {
     let symbol: String
     let title: String
     let subtitle: String
     var tint: Color = Neo.accent
-    var body: some View {
+    public init(symbol: String, title: String, subtitle: String, tint: Color = Neo.accent) {
+        self.symbol = symbol
+        self.title = title
+        self.subtitle = subtitle
+        self.tint = tint
+    }
+
+    public var body: some View {
         HStack(spacing: 12) {
             Image(systemName: symbol).font(.system(size: 28)).foregroundStyle(tint).frame(width: 40)
             VStack(alignment: .leading, spacing: 2) {
@@ -83,14 +90,16 @@ struct DialogHeader: View {
 // ServerInfoView, EncryptionView and ClassicWarningView: InfoDialogs.swift.
 // IdentityDialogView: IdentityDialog.swift. UserInfoView: UserInfoDialog.swift.
 
-struct LocalVolumeView: View {
+public struct LocalVolumeView: View {
     let session: SessionID
     @Environment(AppModel.self) private var model
 
-    var body: some View {
+    public init(session: SessionID) { self.session = session }
+
+    public var body: some View {
         let u = model.state.users[session]
         VStack(alignment: .leading, spacing: 14) {
-            DialogHeader(symbol: "speaker.wave.2.fill", title: u?.name ?? "Local volume", subtitle: "Only on this Mac: nobody else hears the change.")
+            DialogHeader(symbol: "speaker.wave.2.fill", title: u?.name ?? "Local volume", subtitle: "Only on this \(thisDevice): nobody else hears the change.")
             LocalVolumeControls(session: session)
                 .padding(.horizontal, 20)
                 .padding(.bottom, 16)
@@ -99,10 +108,12 @@ struct LocalVolumeView: View {
 }
 
 /// A dialog this build does not draw yet.
-struct StubDialogView: View {
+public struct StubDialogView: View {
     let route: DialogRoute
-    var body: some View {
-        DialogHeader(symbol: "hammer", title: route.title, subtitle: "Coming in a later update of the Mac app. The web client has it today.")
+    public init(route: DialogRoute) { self.route = route }
+
+    public var body: some View {
+        DialogHeader(symbol: "hammer", title: route.title, subtitle: "Coming in a later update of the \(thisDevice) app. The web client has it today.")
             .padding(.bottom, 12)
     }
 }

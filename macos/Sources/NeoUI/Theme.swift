@@ -4,7 +4,6 @@
 // and destructive actions; amber for connection quality. Everything else is
 // the system's own colours, so light and dark mode follow macOS.
 
-import AppKit
 import NeoKit
 import SwiftUI
 
@@ -104,20 +103,20 @@ public struct Avatar: View {
 }
 
 extension View {
-    /// Liquid Glass on macOS 26 (a material before it).
+    /// Liquid Glass on macOS 26 and iOS 26 (a material before it).
     @ViewBuilder
     public func neoGlass<S: Shape>(in shape: S) -> some View {
-        if #available(macOS 26.0, *) {
+        if #available(macOS 26.0, iOS 26.0, *) {
             self.glassEffect(.regular, in: shape)
         } else {
             self.background(.regularMaterial, in: shape)
         }
     }
 
-    /// The glass button style on macOS 26, bordered before it.
+    /// The glass button style on macOS 26 and iOS 26, bordered before it.
     @ViewBuilder
     public func neoGlassButton() -> some View {
-        if #available(macOS 26.0, *) {
+        if #available(macOS 26.0, iOS 26.0, *) {
             self.buttonStyle(.glass)
         } else {
             self.buttonStyle(.bordered)
@@ -126,11 +125,17 @@ extension View {
 }
 
 /// A small status glyph after a name (muted, deafened, classic client, …).
-struct StateGlyph: View {
+public struct StateGlyph: View {
     let symbol: String
     let color: Color
     let help: String
-    var body: some View {
+    public init(symbol: String, color: Color, help: String) {
+        self.symbol = symbol
+        self.color = color
+        self.help = help
+    }
+
+    public var body: some View {
         Image(systemName: symbol)
             .font(.caption2)
             .foregroundStyle(color)
@@ -140,9 +145,11 @@ struct StateGlyph: View {
 }
 
 /// The glyphs for a user's state, in a fixed order.
-struct UserGlyphs: View {
+public struct UserGlyphs: View {
     let user: User
-    var body: some View {
+    public init(user: User) { self.user = user }
+
+    public var body: some View {
         HStack(spacing: 3) {
             if user.bridged { StateGlyph(symbol: "lock.open.fill", color: Neo.warn, help: Classic.tooltip) }
             if user.prioritySpeaker { StateGlyph(symbol: "star.fill", color: .secondary, help: "Priority speaker") }

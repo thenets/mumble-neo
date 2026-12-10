@@ -6,12 +6,14 @@ import Charts
 import NeoKit
 import SwiftUI
 
-struct UserInfoView: View {
+public struct UserInfoView: View {
     let session: SessionID
     @Environment(AppModel.self) private var model
     @State private var m: UserInfoModel?
 
-    var body: some View {
+    public init(session: SessionID) { self.session = session }
+
+    public var body: some View {
         Group {
             if let m { UserInfoForm(m: m) } else { Color.clear.frame(height: 300) }
         }

@@ -191,10 +191,9 @@ public enum LiveStack {
         identity: IdentityKey, clientVersion: String, audio options: AudioController.Options, cameras: (any CameraDevices)?
     ) throws -> Parts {
         var cfg = Libneo_V1_ClientConfig()
-        cfg.clientName = "Mumble Neo for Mac"
+        cfg.clientName = ClientIdentity.clientName()
         cfg.clientVersion = clientVersion
-        let v = ProcessInfo.processInfo.operatingSystemVersion
-        cfg.os = "macOS \(v.majorVersion).\(v.minorVersion).\(v.patchVersion)"
+        cfg.os = ClientIdentity.os()
         cfg.identitySpki = identity.spki
         cfg.logLevel = .info
         // camera-v1: LibNeoClient registers the camera callbacks at creation.

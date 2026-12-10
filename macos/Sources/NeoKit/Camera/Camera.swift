@@ -282,8 +282,8 @@ public enum CameraSelectors {
     public static func blocker(_ s: AppState, _ support: CameraSupport?) -> String? {
         guard let me = s.selfUser, case .connected = s.status else { return "Not connected" }
         if s.config?.camera.enabled != true { return "Cameras are turned off on this server" }
-        guard let support else { return "Checking whether this Mac can send video…" }
-        if !support.encode { return support.reason ?? "This Mac cannot send camera video" }
+        guard let support else { return "Checking whether this \(ClientIdentity.device()) can send video…" }
+        if !support.encode { return support.reason ?? "This \(ClientIdentity.device()) cannot send camera video" }
         if !Reducer.can(s, me.channel, Perm.camera) { return "You do not have permission to share your camera in this channel" }
         return nil
     }

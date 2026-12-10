@@ -2,6 +2,9 @@
 // apply natively, in a System Settings-style sidebar. Every control writes
 // the stored Settings (SettingsStore) and, for audio, pushes them into the
 // engine. Fields that do not apply yet stay in storage untouched.
+//
+// The iPhone app has no Settings window: it lists SettingsPane.available
+// and pushes a SettingsPaneView for the one picked.
 
 import NeoKit
 import SwiftUI
@@ -21,7 +24,21 @@ public enum SettingsPane: String, CaseIterable, Identifiable, Hashable {
 
     public var id: Self { self }
 
-    var symbol: String {
+    /// The panes this platform shows, in order. The iPhone has no keyboard
+    /// shortcuts to set.
+    public static var available: [SettingsPane] {
+        #if os(macOS)
+        allCases
+        #else
+        allCases.filter { $0 != .shortcuts }
+        #endif
+    }
+
+    /// The pane's name, for a list row or a title.
+    public var title: String { rawValue }
+
+    /// The pane's SF Symbol.
+    public var symbol: String {
         switch self {
         case .profile: "person.crop.circle"
         case .voice: "mic"
@@ -40,8 +57,6 @@ public enum SettingsPane: String, CaseIterable, Identifiable, Hashable {
 
 public struct SettingsView: View {
     @Environment(AppModel.self) private var model
-    /// The self-updater's state (NeoApp's Updater.swift); nil in previews.
-    @Environment(UpdaterModel.self) private var updater: UpdaterModel?
     @State private var pane: SettingsPane
     let devices: AudioDeviceProviding
     /// Component versions for the Connection pane ("libneo …").
@@ -53,6 +68,22 @@ public struct SettingsView: View {
         _pane = State(initialValue: pane)
     }
 
+    #if os(iOS)
+    // The Mac's window: on the iPhone a list of panes, each pushed.
+    public var body: some View {
+        NavigationStack {
+            List(SettingsPane.available) { p in
+                NavigationLink {
+                    SettingsPaneView(p, devices: devices, versions: versions)
+                } label: {
+                    Label(p.title, systemImage: p.symbol)
+                }
+            }
+            .navigationTitle("Settings")
+        }
+        .tint(Neo.accent)
+    }
+    #else
     public var body: some View {
         NavigationSplitView {
             List(SettingsPane.allCases, selection: $pane) { p in
@@ -69,13 +100,50 @@ public struct SettingsView: View {
         .tint(Neo.accent)
         .onChange(of: model.settings.settings) { _, _ in model.applyAudioSettings() }
     }
+    #endif
+
+    var detail: some View {
+        SettingsPaneContent(pane: pane, devices: devices, versions: versions)
+    }
+}
+
+/// One settings pane as a grouped Form, titled: what the iPhone app pushes
+/// from its settings list. Audio changes reach the engine as they are made.
+public struct SettingsPaneView: View {
+    @Environment(AppModel.self) private var model
+    let pane: SettingsPane
+    let devices: AudioDeviceProviding
+    let versions: [(String, String)]
+
+    public init(_ pane: SettingsPane, devices: AudioDeviceProviding, versions: [(String, String)]) {
+        self.pane = pane
+        self.devices = devices
+        self.versions = versions
+    }
+
+    public var body: some View {
+        Form { SettingsPaneContent(pane: pane, devices: devices, versions: versions) }
+            .formStyle(.grouped)
+            .navigationTitle(pane.title)
+            .tint(Neo.accent)
+            .onChange(of: model.settings.settings) { _, _ in model.applyAudioSettings() }
+    }
+}
+
+/// A pane's sections (inside a Form).
+struct SettingsPaneContent: View {
+    @Environment(AppModel.self) private var model
+    /// The self-updater's state (NeoApp's Updater.swift); nil in previews and on iOS.
+    @Environment(UpdaterModel.self) private var updater: UpdaterModel?
+    let pane: SettingsPane
+    let devices: AudioDeviceProviding
+    let versions: [(String, String)]
 
     var s: Binding<NeoKit.Settings> {
         Binding(get: { model.settings.settings }, set: { model.settings.settings = $0 })
     }
 
-    @ViewBuilder
-    var detail: some View {
+    var body: some View {
         switch pane {
         case .profile: profile
         case .voice: VoicePane(devices: devices)  // lane 3.2: VoiceSettings.swift
@@ -98,7 +166,7 @@ public struct SettingsView: View {
             TextField("Default server", text: s.defaultAddress, prompt: Text("host:port"))
             Toggle("Remember server passwords", isOn: s.rememberPassword)
         } footer: {
-            Text("Passwords are kept in your login keychain.").foregroundStyle(.secondary)
+            Text(Self.passwordsNote).foregroundStyle(.secondary)
         }
     }
 
@@ -106,8 +174,13 @@ public struct SettingsView: View {
     var chat: some View {
         Section("Sending") {
             Picker("Send with", selection: s.sendKey) {
+                #if os(macOS)
                 Text("Return (Shift-Return for a new line)").tag(SendKey.enter)
                 Text("Control-Return (Return for a new line)").tag(SendKey.ctrlEnter)
+                #else
+                Text("Return").tag(SendKey.enter)
+                Text("The Send button (Return for a new line)").tag(SendKey.ctrlEnter)
+                #endif
             }
         }
         Section("Messages") {
@@ -172,6 +245,14 @@ public struct SettingsView: View {
             }
         }
         if let updater { UpdatesSection(model: updater) }
+    }
+
+    static var passwordsNote: String {
+        #if os(macOS)
+        "Passwords are kept in your login keychain."
+        #else
+        "Passwords are kept in the keychain."
+        #endif
     }
 }
 

@@ -3,10 +3,16 @@
 // (the key recorders) and Audio diagnostics (the loopback test). Every
 // control writes the stored Settings; SettingsView pushes audio settings
 // into the engine on every change.
+//
+// On the iPhone there is no keyboard to record from: the key rows and the
+// Shortcuts pane are hidden (SettingsPane.available), KeyRecorder only
+// shows the stored key, and the wording talks about the talk button.
 
-import AppKit
 import NeoKit
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
 /// The three mic modes, named once (web settings/micModes.ts).
 public enum MicModes {
@@ -21,9 +27,18 @@ public enum MicModes {
     public static func hint(_ m: MicMode) -> String {
         switch m {
         case .vad: "Sends when your voice crosses the open threshold."
-        case .ptt: "Sends only while you hold the key."
-        case .pttMute: "Like push to talk, and mutes you whenever the key is up."
+        case .ptt: "Sends only while you hold the \(talkControl)."
+        case .pttMute: "Like push to talk, and mutes you whenever the \(talkControl) is up."
         }
+    }
+
+    /// What you hold to talk: a key on the Mac, the button on the iPhone.
+    static var talkControl: String {
+        #if os(macOS)
+        "key"
+        #else
+        "talk button"
+        #endif
     }
 
     /// The voice dock's short hint: "sends when you speak", "hold Space".
@@ -56,11 +71,13 @@ struct VoicePane: View {
             Picker("Mode", selection: s.micMode) {
                 ForEach(MicMode.allCases, id: \.self) { Text(MicModes.label($0)).tag($0) }
             }
+            #if os(macOS)
             if st.micMode != .vad {
                 LabeledContent("Push-to-talk key") {
                     KeyRecorder(kind: .code, value: s.pttKey, allowsNone: false)
                 }
             }
+            #endif
             Picker("Microphone", selection: s.inputDeviceId) {
                 Text("System default").tag("")
                 ForEach(deviceChoices(devices.inputs, saved: st.inputDeviceId)) { Text($0.name).tag($0.id) }
@@ -109,10 +126,15 @@ struct VoicePane: View {
     static func voiceProcessing(_ s: NeoKit.Settings) -> Bool { s.echoCancellation || s.noiseSuppression != .off }
 
     static func processingNote(_ s: NeoKit.Settings) -> String {
-        switch (s.echoCancellation, s.noiseSuppression != .off) {
-        case (true, true): "macOS voice processing cancels echo, removes background noise and, if you like, levels your voice."
+        #if os(macOS)
+        let system = "macOS"
+        #else
+        let system = "iOS"
+        #endif
+        return switch (s.echoCancellation, s.noiseSuppression != .off) {
+        case (true, true): "\(system) voice processing cancels echo, removes background noise and, if you like, levels your voice."
         case (true, false), (false, true):
-            "macOS voice processing cancels echo and removes noise together: while either is on, both apply."
+            "\(system) voice processing cancels echo and removes noise together: while either is on, both apply."
         case (false, false): "The raw microphone, with no processing. Use headphones, or others hear themselves."
         }
     }
@@ -279,14 +301,22 @@ struct KeyRecorder: View {
     let kind: Kind
     @Binding var value: String
     let allowsNone: Bool
+    #if os(macOS)
     @Environment(TransmitKeys.self) private var keys: TransmitKeys?
     @State private var recorder = Recorder()
+    #endif
 
     var label: String {
         if value.isEmpty { return "None" }
         return kind == .code ? KeyCodes.label(value) : Accelerator.label(value)
     }
 
+    #if os(iOS)
+    // No keyboard to record from: the stored key, read only.
+    var body: some View {
+        Text(label).foregroundStyle(.secondary).monospacedDigit()
+    }
+    #else
     var body: some View {
         HStack(spacing: 6) {
             Button {
@@ -325,6 +355,8 @@ struct KeyRecorder: View {
         }
     }
 
+    #endif
+
     enum Outcome: Equatable {
         /// Recorded this value.
         case value(String)
@@ -335,12 +367,14 @@ struct KeyRecorder: View {
         case refuse
     }
 
+    #if os(macOS)
     /// What a key event means to the recorder.
     static func record(_ e: NSEvent, kind: Kind) -> Outcome {
         guard let code = KeyCodes.code(forKey: e.keyCode) else { return e.type == .keyDown ? .refuse : .wait }
         let mods = KeyModifiers(e.modifierFlags)
         return record(code: code, isKeyDown: e.type == .keyDown, modifiers: mods, kind: kind)
     }
+    #endif
 
     static func record(code: String, isKeyDown: Bool, modifiers: KeyModifiers, kind: Kind) -> Outcome {
         if isKeyDown && code == "Escape" && modifiers.isDisjoint(with: [.shift, .control, .option, .command]) { return .cancel }
@@ -358,6 +392,7 @@ struct KeyRecorder: View {
         }
     }
 
+    #if os(macOS)
     @MainActor
     @Observable
     final class Recorder {
@@ -394,8 +429,10 @@ struct KeyRecorder: View {
             if listening { listening = false }
         }
     }
+    #endif
 }
 
+#if os(macOS)
 extension KeyModifiers {
     /// AppKit's modifier flags.
     init(_ f: NSEvent.ModifierFlags) {
@@ -408,3 +445,4 @@ extension KeyModifiers {
         if f.contains(.function) { insert(.function) }
     }
 }
+#endif

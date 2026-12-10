@@ -1,10 +1,15 @@
-// The chat composer: an AppKit NSTextView, for what SwiftUI's TextField
-// cannot do on macOS: Enter vs Ctrl+Enter as the settings say, the native
-// completion list for @mentions, and Up/Down through what you sent before.
+// The chat composer. On the Mac: an AppKit NSTextView, for what SwiftUI's
+// TextField cannot do on macOS: Enter vs Ctrl+Enter as the settings say, the
+// native completion list for @mentions, and Up/Down through what you sent
+// before. On the iPhone: a growing TextField with a Send button; Return
+// sends when the send key is Return and starts a new line otherwise, and
+// names to complete an @word show in a strip above the field.
 
-import AppKit
 import NeoKit
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
 /// Sent-message history for the composer (Up/Down).
 public struct ComposerHistory: Equatable, Sendable {
@@ -50,8 +55,21 @@ public enum ComposerKeys {
         case .ctrlEnter: return control || command ? .send : .newline
         }
     }
+
+    /// Whether `new` is `old` with one newline typed into it (the iPhone's
+    /// Return key, which a vertical TextField turns into a line break).
+    /// Returns `old` (the text without that newline) when so.
+    public static func typedNewline(old: String, new: String) -> String? {
+        guard new.count == old.count + 1 else { return nil }
+        let o = Array(old), n = Array(new)
+        var i = 0
+        while i < o.count && o[i] == n[i] { i += 1 }
+        guard n[i] == "\n" || n[i] == "\r\n" else { return nil }
+        return Array(n[(i + 1)...]) == Array(o[i...]) ? old : nil
+    }
 }
 
+#if os(macOS)
 public struct Composer: NSViewRepresentable {
     @Binding var text: String
     let placeholder: String
@@ -238,3 +256,79 @@ final class ComposerTextView: NSTextView {
         return super.becomeFirstResponder()
     }
 }
+#else
+
+public struct Composer: View {
+    @Binding var text: String
+    let placeholder: String
+    let sendKey: SendKey
+    let names: [String]
+    let onSend: (String) -> Void
+    @State private var history = ComposerHistory()
+
+    /// The same initializer as the Mac's; `height` is not used (the field
+    /// grows by itself, up to five lines).
+    public init(text: Binding<String>, placeholder: String, sendKey: SendKey, names: [String], height: Binding<CGFloat>, onSend: @escaping (String) -> Void) {
+        _text = text
+        self.placeholder = placeholder
+        self.sendKey = sendKey
+        self.names = names
+        self.onSend = onSend
+    }
+
+    /// The @word at the end of the text, if names complete it.
+    private var completion: (range: NSRange, names: [String])? {
+        guard let p = Mentions.partial(in: text, cursor: (text as NSString).length) else { return nil }
+        let c = Mentions.candidates(p.prefix, among: names)
+        return c.isEmpty ? nil : (p.range, c)
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let completion {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(completion.names.prefix(12), id: \.self) { name in
+                            Button("@" + name) { complete(name, completion.range) }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                        }
+                    }
+                }
+                .accessibilityLabel("Mention suggestions")
+            }
+            HStack(alignment: .bottom, spacing: 6) {
+                TextField(placeholder, text: $text, axis: .vertical)
+                    .lineLimit(1...5)
+                    .submitLabel(sendKey == .enter ? .send : .return)
+                    .onSubmit { if sendKey == .enter { send() } }
+                    .onChange(of: text) { old, new in
+                        // Return typed a line break: with Return to send, take it back and send.
+                        if sendKey == .enter, let without = ComposerKeys.typedNewline(old: old, new: new) {
+                            text = without
+                            send()
+                        }
+                    }
+                Button(action: send) {
+                    Image(systemName: "arrow.up.circle.fill").font(.title2)
+                }
+                .buttonStyle(.borderless)
+                .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .accessibilityLabel("Send")
+            }
+        }
+    }
+
+    private func complete(_ name: String, _ range: NSRange) {
+        text = (text as NSString).replacingCharacters(in: range, with: "@" + name + " ")
+    }
+
+    private func send() {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        history.record(t)
+        onSend(t)
+        text = ""
+    }
+}
+#endif

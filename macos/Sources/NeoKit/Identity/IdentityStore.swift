@@ -50,7 +50,8 @@ public protocol KeyStorage: Sendable {
 }
 
 public enum IdentityStore {
-    public static let keychainService = "org.thenets.mumbleneo.mac.identity"
+    /// org.thenets.mumbleneo.mac.identity on macOS, …ios.identity on iOS.
+    public static let keychainService = ClientIdentity.identityKeychainService()
 
     /// Lowercase hex SHA-256 of a DER SPKI (the web client's fingerprint).
     public static func fingerprint(spki: Data) -> String {

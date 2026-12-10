@@ -29,7 +29,7 @@ public struct ChatView: View {
             composer(channel: channel)
         }
         .navigationTitle(title(channel))
-        .navigationSubtitle(subtitle)
+        .neoNavigationSubtitle(subtitle)
     }
 
     func title(_ channel: Channel?) -> String {
@@ -59,7 +59,9 @@ public struct ChatView: View {
             ) { text in
                 model.sendChat(text)
             }
+            #if os(macOS)
             .frame(height: composerHeight)
+            #endif
             .padding(.vertical, 5)
             .padding(.horizontal, 10)
             .background(.background.opacity(0.6), in: RoundedRectangle(cornerRadius: 10))
@@ -79,10 +81,12 @@ public struct ChatView: View {
 }
 
 /// Where the composer sends: your channel, the tree, or a direct message.
-struct TargetPicker: View {
+public struct TargetPicker: View {
     @Environment(AppModel.self) private var model
 
-    var body: some View {
+    public init() {}
+
+    public var body: some View {
         @Bindable var m = model
         Menu {
             Picker("Send to", selection: $m.chatTarget) {
@@ -111,9 +115,11 @@ struct TargetPicker: View {
 }
 
 /// Your channel is not end-to-end encrypted: a classic client is in its audience.
-struct ClassicBanner: View {
+public struct ClassicBanner: View {
     @Environment(AppModel.self) private var model
-    var body: some View {
+    public init() {}
+
+    public var body: some View {
         Button {
             model.openDialog(.classicWarning)
         } label: {

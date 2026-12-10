@@ -30,10 +30,14 @@ targets:
       - Sources
       - Resources/Assets.xcassets
     dependencies:
-      # Only what compiles for iOS so far; NeoAudio, NeoVideo, NeoLive and
-      # NeoUI follow as they are ported.
+      # Only what compiles for iOS so far; NeoAudio and NeoLive follow as
+      # they are ported.
       - package: MumbleNeo
         product: NeoKit
+      - package: MumbleNeo
+        product: NeoUI
+      - package: MumbleNeo
+        product: NeoVideo
     settings:
       base:
         PRODUCT_NAME: MumbleNeo
