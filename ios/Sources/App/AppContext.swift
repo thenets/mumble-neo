@@ -29,6 +29,8 @@ final class AppContext {
     let devices: AudioDeviceProviding
     /// Camera pictures for the grid (the engine's camera sink).
     let cameraFrames = CameraFrameStore()
+    /// Test mode, when NEO_TEST_JOIN asks for it.
+    private(set) var testMode: PhoneTestMode?
     private var blobsWatch: EngineSubscription?
     private var fakeBlobs: EngineSubscription?
     private var fakeSource: FakeBlobSource?
@@ -94,6 +96,7 @@ final class AppContext {
     /// then the screen or dialog the launch options ask for.
     func start() {
         let model = model
+        if let t = launch.test, model.engine is LiveEngine { testMode = PhoneTestMode(options: t, context: self) }
         if let scenario, model.engine is FakeEngine, scenario.autoJoins || (launch.autoJoin && scenario != .join) {
             model.join(ConnectOptions(address: FakeScenario.address, name: FakeScenario.name))
         }

@@ -43,6 +43,7 @@ struct RootView: View {
             }
         }
         .onChange(of: nav.path) { _, _ in updateFocus() }
+        .onReceive(NotificationCenter.default.publisher(for: PhoneTestModeHost.focusChanged)) { _ in updateFocus() }
         .onChange(of: model.state.synced) { _, synced in
             if !synced { nav.reset() }
             updateFocus()
@@ -79,7 +80,8 @@ struct RootView: View {
     }
 
     func updateFocus() {
-        let focused = ChatFocus.focused(sceneActive: scenePhase == .active, path: nav.path)
+        // Test mode's "focus on|off" stands in for the real focus while set.
+        let focused = PhoneTestModeHost.focusOverride ?? ChatFocus.focused(sceneActive: scenePhase == .active, path: nav.path)
         if model.windowFocused != focused { model.windowFocused = focused }
     }
 }

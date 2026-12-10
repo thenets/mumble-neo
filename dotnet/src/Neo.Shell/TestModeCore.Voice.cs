@@ -1,5 +1,5 @@
 // Test mode's voice-control words (lane 3.2), the AppModel part: the Mac's
-// ptt, mode and loopback (macos/Sources/NeoApp/TestMode.swift voiceControl),
+// ptt, mode and loopback (macos/Sources/NeoTestMode/TestMode.swift voiceControl),
 // plus what the suites need of the key router, the devices and the audio
 // engine. The OS's part (real key events, the tray, the window, Settings,
 // the dock's menus) is the shell's (Windows: TestMode.Voice.cs).

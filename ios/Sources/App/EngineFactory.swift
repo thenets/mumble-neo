@@ -54,12 +54,13 @@ enum EngineFactory {
         return audio
     }
 
-    /// The cameras: AVFoundation's, or the synthetic test pattern
-    /// (NEO_TEST_CAMERA=synthetic; =off sends none), as on macOS.
+    /// The cameras: AVFoundation's, or in test mode the synthetic test
+    /// pattern (NEO_TEST_CAMERA=synthetic, the default there; =device keeps
+    /// the real cameras, =off sends none), as on macOS.
     static func cameras(_ o: LaunchOptions) -> (any CameraDevices)? {
         let want = LaunchOptions.value("NEO_TEST_CAMERA")
         if want == "off" { return nil }
-        if want == "synthetic" { return SyntheticCameraDevices() }
+        if want == "synthetic" || (o.test != nil && want != "device") { return SyntheticCameraDevices() }
         return AVCameraDevices()
     }
 

@@ -1,5 +1,5 @@
 // Test mode's chat half (Phase 3 lane 1), the AppModel part: a port of
-// macos/Sources/NeoApp/TestModeChat.swift, for web/integration/native-e2e.mjs.
+// macos/Sources/NeoTestMode/TestModeChat.swift, for web/integration/native-e2e.mjs.
 // The desktop's part (badge, notifications, cues, focus) is the shell's
 // (Windows: TestMode.Chat.cs).
 //

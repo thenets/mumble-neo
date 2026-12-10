@@ -5,7 +5,7 @@
 // Settings and Shared (the theme and the placeholders NeoUI replaces).
 //
 // At launch it prints one line to stdout, the first of the test mode's
-// "neotest <word> key=value…" lines (macos/Sources/NeoApp/TestMode.swift):
+// "neotest <word> key=value…" lines (macos/Sources/NeoTestMode/TestMode.swift):
 //
 //   neotest ready version=<libneo version>
 //

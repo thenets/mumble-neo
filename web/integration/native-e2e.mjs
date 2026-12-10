@@ -4,7 +4,7 @@
  * test mode against the server web/integration/run.sh starts and headless
  * Chromium web clients (harness.mjs, tap.mjs, e2ee-checks.mjs).
  *
- * The app is driven through its test mode (macos/Sources/NeoApp/TestMode.swift,
+ * The app is driven through its test mode (macos/Sources/NeoTestMode/TestMode.swift,
  * dotnet/src/Neo.Shell/TestModeCore.cs, windows/src/Neo.App/TestMode.cs and
  * linux/src/Neo.Linux.App/TestMode.cs): it joins by itself (NEO_TEST_JOIN),
  * trusts the dev server's self-signed certificate (NEO_TEST_TOFU=accept),
