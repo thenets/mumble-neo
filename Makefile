@@ -42,9 +42,11 @@ TRANSFERS_UI_PORT ?= 5335
 STATUS_UI_PORT ?= 5337
 
 # Container image. CI overrides TAGS, VERSION and PLATFORMS; see
-# .forgejo/workflows/ci.yaml.
+# .forgejo/workflows/ci.yaml. IMAGE is the public name people pull; it only
+# answers pulls, so `make publish` pushes to PUSH_IMAGE (registry/project/name
+# of the registry behind it), which has no default.
 DOCKER    ?= docker
-IMAGE     ?= quay.io/dednets/mumble-neo
+IMAGE     ?= dist.thenets.org/mumble-neo
 COMMIT    ?= $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo unknown)
 VERSION   ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 TAGS      ?= $(COMMIT)
@@ -630,10 +632,11 @@ image: ## Build the container image for this machine, tagged IMAGE:dev
 image-test: ## go vet + all Go tests (-race, integration too) in the image toolchain (CI)
 	$(DOCKER_BUILD) --progress=plain --target test .
 
-publish: ## Build PLATFORMS (amd64+arm64) with buildx and push IMAGE:<each of TAGS> (CI)
+publish: ## Build PLATFORMS (amd64+arm64) with buildx and push PUSH_IMAGE:<each of TAGS> (CI)
+	@test -n "$(PUSH_IMAGE)" || { echo "publish: set PUSH_IMAGE=registry/project/name (IMAGE only answers pulls)" >&2; exit 1; }
 	$(DOCKER) buildx build --pull --platform $(PLATFORMS) --push \
 		--build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) \
-		$(foreach t,$(TAGS),-t $(IMAGE):$(t)) .
+		$(foreach t,$(TAGS),-t $(PUSH_IMAGE):$(t)) .
 
 clean: ## Remove build output (keeps server/data)
 	@. scripts/lib/safe-rm.sh && for d in server/bin web/dist desktop/out desktop/dist \

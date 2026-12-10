@@ -19,7 +19,7 @@
 
 services:
   mumble-neo:
-    image: quay.io/dednets/mumble-neo:latest
+    image: dist.thenets.org/mumble-neo:latest
     restart: unless-stopped
     environment:
       MUMBLE_NEO_SERVER_NAME: Example voice

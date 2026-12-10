@@ -60,7 +60,7 @@ or one container:
 
 ```
 docker run -p 8443:8443/tcp -p 8443:8443/udp -v mumble-neo:/data \
-  quay.io/dednets/mumble-neo:latest
+  dist.thenets.org/mumble-neo:latest
 ```
 
 Then open `https://<the server>:8443` in a browser, or type the address in

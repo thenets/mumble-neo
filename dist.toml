@@ -26,6 +26,16 @@ about = "docs/about.md"
 # given --version is published; other files (older builds) are ignored.
 paths = ["macos/dist", "windows/dist", "linux/dist", "android/dist"]
 
+# The server's container image, under the site's own name: dist.thenets.org
+# answers pulls with a read-only proxy in front of `upstream`, where CI
+# pushes. dist shows a release's Docker row when the upstream has a tag
+# named after its version (0.1.1).
+# `upstream` (the registry/project/name CI pushes to, the PUSH_IMAGE CI
+# variable) is not in this public file: it is supplied at publish time.
+[docker]
+image = "dist.thenets.org/mumble-neo"
+run = "docker run -d -p 8443:8443/tcp -p 8443:8443/udp -v mumble-neo:/data dist.thenets.org/mumble-neo"
+
 # The tabs on the app's page. Screenshots: scripts/shots/run.sh <platform>
 # (docs/screenshots.md) writes docs/shots/<platform>/*.png.
 [platforms.docker]
