@@ -81,7 +81,7 @@ test('a line already seen resolves at once; a later match resolves its waiter on
   assert.equal((await later).registered, '1')
 })
 
-// once in windows-e2e the app stopped answering after "listen Root"
+// Once in windows-e2e the app stopped answering after "listen Root"
 // and the app's log was gone by the time anyone looked. A step with failed
 // checks now leaves its own diagnostics.
 test('a failed step leaves diagnostics: health, the lines received, the transport\'s files', async () => {

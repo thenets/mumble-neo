@@ -107,8 +107,7 @@ const (
 	// on a half-second rate buffer), QUIC's own bytes, which the estimate
 	// does not count, and the estimate's error (a 400 kbit/s link read
 	// 360-490 kbit/s in e2e-screenshare-net). At 0.8 a 400 kbit/s viewer's
-	// transcoder ran at 390 kbit/s: tail drops and freezes of 1.1-1.4 s
-	//.
+	// transcoder ran at 390 kbit/s: tail drops and freezes of 1.1-1.4 s.
 	transcodeShare = 0.7
 	// transcodeOver: a running transcoder whose bitrate is more than this
 	// many times what its slowest viewer's estimate allows (so above 7/8 of
@@ -188,7 +187,7 @@ func fitTemporal(l *Layer, est, headroom float64, cautious bool) int {
 // trips when longer): the time to fill the window and for the first
 // acknowledgements to return.
 // (Counting every write of a backlog, or any write of SampleBytes, the
-// estimate of a 2 Mbit/s viewer read 7-31 Mbit/s,.) A viewer whose
+// estimate of a 2 Mbit/s viewer read 7-31 Mbit/s.) A viewer whose
 // link has room never fills its window, so its estimate is not refreshed;
 // at gets old, and up() then probes instead of trusting it. Nor does a
 // sample well above the estimate refresh it: the link carries more than was

@@ -459,7 +459,7 @@ func FuzzRoundTrip(f *testing.F) {
 	})
 }
 
-// a decrypt IV whose byte 1 is zero (1 session in 256, since New
+// Regression: a decrypt IV whose byte 1 is zero (1 session in 256, since New
 // draws IVs at random) must not make fresh packets look like replays. The
 // history starts zeroed, so "never seen" used to read as "seen with byte 1 =
 // 0": in-order packets were safe (no history check there, as upstream), but

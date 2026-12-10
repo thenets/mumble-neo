@@ -60,8 +60,8 @@ public enum AudioDevices {
     /// Calls `onChange` on `queue` when devices come or go or a default
     /// device changes. Keep the token; release it to stop. Not the main
     /// queue: what a device change leads to (reading the HAL, rebuilding the
-    /// engine) waits on coreaudiod, which is busy with that very change
-    ///. Release it on `queue` too, so the main thread never waits
+    /// engine) waits on coreaudiod, which is busy with that very change.
+    /// Release it on `queue` too, so the main thread never waits
     /// for the removal.
     public static func observe(queue: DispatchQueue, _ onChange: @escaping @Sendable () -> Void) -> DeviceObserver {
         DeviceObserver(queue: queue, onChange)

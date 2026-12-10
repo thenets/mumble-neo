@@ -251,7 +251,7 @@ mod tests {
 
     #[test]
     fn a_stale_load_of_a_server_opened_before_is_dropped_not_sent_to_the_browser() {
-        // the last server's load, still in flight when a link chose another.
+        // Regression: the last server's load, still in flight when a link chose another.
         let opened: HashSet<String> = ["https://127.0.0.1:18601".to_owned(), "https://127.0.0.1:18602".to_owned()].into();
         let chosen = Some("https://127.0.0.1:18602");
         assert_eq!(navigation(chosen, &opened, &u("https://127.0.0.1:18601/")), Nav::Stale);
@@ -304,7 +304,7 @@ mod tests {
 
     #[test]
     fn certificate_challenges_only_for_the_chosen_servers_host_and_port() {
-        // another server on the same host (the last one, still loading)
+        // Regression: another server on the same host (the last one, still loading)
         // was judged against the chosen one's pin and refused it.
         assert!(is_chosen_server("127.0.0.1:18602", "127.0.0.1", 18602));
         assert!(!is_chosen_server("127.0.0.1:18602", "127.0.0.1", 18601));

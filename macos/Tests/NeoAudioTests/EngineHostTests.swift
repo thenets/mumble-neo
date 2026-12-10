@@ -1,4 +1,4 @@
-// connecting Bluetooth earbuds mid-call froze, then crashed, the app.
+// Regression: connecting Bluetooth earbuds mid-call froze, then crashed, the app.
 // A burst of device and configuration-change notifications each rebuilt the
 // audio engine on the main thread, and an Objective-C exception AVAudioEngine
 // raised during one rebuild unwound through a main-actor job (corrupting the
@@ -198,7 +198,7 @@ struct EngineHostTests {
         let e = try #require(error as? ObjCException)
         #expect(e.name == "com.apple.coreaudio.avfaudio")
         #expect(e.reason.contains("hwFormat.sampleRate"))
-        // The main thread's executor state is intact (what crashed in).
+        // The main thread's executor state is intact (what crashed with the earbuds).
         let ok: Bool = await withCheckedContinuation { c in
             DispatchQueue.main.async { c.resume(returning: MainActor.assumeIsolated { true }) }
         }

@@ -1,4 +1,4 @@
-// test mode's channel must keep the UI thread off the network, and a
+// Test mode's channel must keep the UI thread off the network, and a
 // stuck UI thread must still be visible from outside ("health", the watchdog).
 // Once in windows-e2e the app stopped answering every command after "listen
 // Root" while its process lived on; the UI thread wrote every line (a
