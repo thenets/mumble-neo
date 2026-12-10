@@ -108,6 +108,11 @@ async function launch(extraEnv = {}) {
     timeout,
   })
   const page = await app.firstWindow({ timeout })
+  // A packaged build honours test mode only if it was built for testing (src/testmode.ts).
+  if (packaged && !(await app.evaluate(() => Boolean(globalThis.__neoTest)))) {
+    await app.close().catch(() => undefined)
+    throw new Error(`${packaged} is not in test mode: package it with MUMBLE_NEO_DESKTOP_TEST_BUILD=1 make desktop-dist (a release build ignores MUMBLE_NEO_DESKTOP_TEST)`)
+  }
   const errors = []
   page.on('pageerror', (e) => errors.push(String(e)))
   app.process().stderr?.on('data', (d) => {

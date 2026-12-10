@@ -22,7 +22,17 @@ const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
 fs.rmSync(out, { recursive: true, force: true })
 fs.mkdirSync(path.join(out, 'static'), { recursive: true })
 
-const common = { bundle: true, sourcemap: 'linked', logLevel: 'warning', target: 'chrome140', define: { __APP_VERSION__: JSON.stringify(pkg.version) } }
+// MUMBLE_NEO_DESKTOP_TEST_BUILD=1 (make desktop-dist, for a package the smoke
+// suite drives through DESKTOP_APP) lets a packaged build honour test mode
+// (src/testmode.ts). Release builds leave it unset.
+const testBuild = process.env.MUMBLE_NEO_DESKTOP_TEST_BUILD === '1'
+const common = {
+  bundle: true,
+  sourcemap: 'linked',
+  logLevel: 'warning',
+  target: 'chrome140',
+  define: { __APP_VERSION__: JSON.stringify(pkg.version), __NEO_TEST_BUILD__: JSON.stringify(testBuild) },
+}
 
 await Promise.all([
   // uiohook-napi stays a real module: it loads its native prebuild from beside itself.
@@ -35,4 +45,4 @@ await Promise.all([
 
 fs.cpSync(path.join(root, 'static'), path.join(out, 'static'), { recursive: true })
 fs.cpSync(path.join(root, 'build/app-icons'), path.join(out, 'icons'), { recursive: true })
-console.log(`built ${pkg.productName} ${pkg.version} into ${path.relative(process.cwd(), out) || 'out'}`)
+console.log(`built ${pkg.productName} ${pkg.version}${testBuild ? ' (test build)' : ''} into ${path.relative(process.cwd(), out) || 'out'}`)
