@@ -149,13 +149,21 @@ server) decodes it, that turning it off ends the track, and that the app
 decodes and draws that client's camera in turn.
 
 - `DESKTOP_APP=/abs/path/to/dist/linux-unpacked/mumble-neo` runs it against
-  a packaged build instead of `out/`.
+  a packaged build instead of `out/`. That build has to be a test build,
+  `MUMBLE_NEO_DESKTOP_TEST_BUILD=1 make desktop-dist`: a packaged build
+  ignores `MUMBLE_NEO_DESKTOP_TEST` otherwise (below), and the suite says so.
 - As root (a CI container) it passes `--no-sandbox`, which the Chromium
   sandbox needs there; `DESKTOP_NO_SANDBOX=1` forces it.
 - The app runs with `MUMBLE_NEO_DESKTOP_TEST=1`: it records the native
   dialogs it would show instead of blocking on them, and answers the
   certificate question with `MUMBLE_NEO_DESKTOP_TEST_TOFU` (accept, the
-  default, or reject). Neither variable does anything in normal use.
+  default, or reject). Neither variable does anything in normal use, and a
+  released build ignores them: test mode trusts any self-signed certificate,
+  so it is on only when the app runs from source (`app.isPackaged` false) or
+  in a package built with `MUMBLE_NEO_DESKTOP_TEST_BUILD=1`, which the
+  release workflow never sets (`src/testmode.ts`, `scripts/build.mjs`).
+  `test/testmode.test.mjs` checks that decision, without Electron; `make
+  desktop-test` runs it before the smoke suite.
 
 Other environment variables: `MUMBLE_NEO_DESKTOP_SERVER=host:port` (the
 server to open at launch), `MUMBLE_NEO_DESKTOP_USER_DATA=dir` (another

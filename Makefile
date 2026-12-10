@@ -229,6 +229,8 @@ desktop/node_modules: desktop/package.json desktop/package-lock.json
 desktop: desktop/node_modules ## Desktop app: npm ci, typecheck and compile into desktop/out
 	cd desktop && $(NPM) run typecheck && $(NPM) run build
 
+# MUMBLE_NEO_DESKTOP_TEST_BUILD=1 makes a test package, which honours the smoke
+# suite's test mode (desktop/README.md); never for a release.
 desktop-dist: desktop ## Package the desktop app into desktop/dist (host OS; DESKTOP_TARGETS="--linux --x64 --arm64" etc.)
 	cd desktop && $(NPM) exec -- electron-builder --publish never $(DESKTOP_TARGETS)
 
@@ -238,7 +240,8 @@ desktop-run: desktop ## Run the desktop app from source (DESKTOP_SERVER=host:por
 desktop-icons: desktop/node_modules ## Regenerate desktop/build icons from the join screen's logo (committed)
 	cd desktop && $(NPM) run icons
 
-desktop-test: desktop ## Desktop app smoke suite: the real app (xvfb) against a real server (run `make server` first; DESKTOP_TEST_PORT)
+desktop-test: desktop ## Desktop app: unit tests, then the smoke suite, the real app (xvfb) against a real server (run `make server` first; DESKTOP_TEST_PORT)
+	cd desktop && node --test test/testmode.test.mjs
 	$(DESKTOP_XVFB) env $(if $(DESKTOP_TEST_PORT),E2E_PORT=$(DESKTOP_TEST_PORT)) E2E_TARGET=../../desktop/test/smoke.mjs ./web/integration/run.sh
 
 # --- desktop app, Tauri (desktop-tauri/, docs/desktop-tauri.md) ---------------------
