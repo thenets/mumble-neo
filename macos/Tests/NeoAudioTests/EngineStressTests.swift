@@ -39,6 +39,8 @@
 //   NEO_VPIO_HOLD=1.5   in that diagnostic, hold each stopped engine this many
 //                       seconds before releasing it (default 0: at once);
 //                       engines held overlap the next ones, as in the app
+// macOS only: it drives the CoreAudio HAL (default devices, aggregates).
+#if os(macOS)
 import AVFAudio
 import CoreAudio
 import Foundation
@@ -455,3 +457,4 @@ private final class SideRequester: @unchecked Sendable {
         done.wait()
     }
 }
+#endif
