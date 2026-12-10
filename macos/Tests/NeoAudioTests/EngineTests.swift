@@ -130,6 +130,7 @@ struct EngineManualTests {
         #expect(AudioController.Options.fromEnvironment([:]).testToneHz == nil)
     }
 
+    #if os(macOS)
     @Test func listsDevicesWithoutOpeningThem() {
         // HAL enumeration needs no permission; a headless CI Mac may have none.
         for d in AudioDevices.all() {
@@ -137,8 +138,13 @@ struct EngineManualTests {
             #expect(d.hasInput || d.hasOutput)
         }
     }
+    #endif
 }
 
+// The device suite drives the CoreAudio HAL (aggregate devices, default
+// devices): macOS only. On iOS the engine's devices come from the audio
+// session, whose logic AudioPlatformTests covers without opening anything.
+#if os(macOS)
 @MainActor
 @Suite("Audio engine (devices)", .enabled(if: deviceTests, "NEO_DEVICE_TESTS=1, in the Tart VM only"), .serialized)
 struct EngineDeviceTests {
@@ -349,3 +355,4 @@ final class AggregateDevice {
         return left.count
     }
 }
+#endif

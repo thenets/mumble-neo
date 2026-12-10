@@ -11,7 +11,10 @@
 // minimum. VPIO cancels echo and suppresses noise together, with no public
 // switch for either alone, so either setting turns both on.
 // Both off: plain HAL input and output units.
-// Devices: kAudioOutputUnitProperty_CurrentDevice on the I/O units.
+// Devices: through AudioPlatform (AudioPlatform.swift). macOS:
+// kAudioOutputUnitProperty_CurrentDevice on the I/O units. iOS: the audio
+// session is configured and activated before the graph is built, and the
+// input is the session's preferred input; the output follows the route.
 //
 // Quirks found in the VM spike (macOS 26, Apple Virtual Sound Device):
 //   - With voice processing on, the implicit mainMixer -> output connection
@@ -32,7 +35,6 @@
 
 import AVFAudio
 import AudioToolbox
-import CoreAudio
 import Foundation
 
 public struct EngineConfig: Sendable, Equatable {
@@ -46,6 +48,10 @@ public struct EngineConfig: Sendable, Equatable {
     public var agc = false
     /// False: output only, the input node is never touched (no microphone).
     public var captureEnabled = true
+    /// iOS: play through the loudspeaker rather than the receiver (the
+    /// earpiece) when no headset or Bluetooth device is on the route. Unused
+    /// on macOS.
+    public var preferSpeaker = true
 
     public init(inputUID: String? = nil, outputUID: String? = nil, echoCancellation: Bool = true,
                 agc: Bool = false, captureEnabled: Bool = true, noiseSuppression: Bool = true) {
@@ -71,9 +77,13 @@ public enum AudioEngineError: Error, CustomStringConvertible {
     case format(String)
     /// AVAudioEngine raised an Objective-C exception (caught).
     case exception(ObjCException)
+    /// iOS: the audio session refused a step (`what`: "category",
+    /// "activation", ...); e.g. activation fails during a phone call.
+    case session(String, Error)
 
     public var description: String {
         switch self {
+        case .session(let what, let e): "the audio session refused the \(what): \(e)"
         case .voiceProcessing(let e): "voice processing could not be enabled: \(e)"
         case .device(let what, let st): "could not select the \(what) device (OSStatus \(st))"
         case .start(let e): "the audio engine did not start: \(e)"
@@ -88,17 +98,27 @@ public struct EngineReport: Sendable, CustomStringConvertible {
     public var voiceProcessing = false
     public var agc = false
     public var duckingMinimum = false
-    public var inputDevice: AudioDeviceID = 0
-    public var outputDevice: AudioDeviceID = 0
+    /// macOS: the AudioDeviceIDs the I/O units ended up on (0 on iOS).
+    public var inputDevice: UInt32 = 0
+    public var outputDevice: UInt32 = 0
+    /// iOS: the route's input and output port names (empty on macOS).
+    public var inputName = ""
+    public var outputName = ""
     public var inputRate: Double = 0
     public var inputChannels: Int = 0
     public var outputRate: Double = 0
     public var notes: [String] = []
 
     public var description: String {
-        "vp=\(voiceProcessing) agc=\(agc) duckMin=\(duckingMinimum) in=\(inputDevice)@\(inputRate)x\(inputChannels) "
-            + "out=\(outputDevice)@\(outputRate)" + (notes.isEmpty ? "" : " notes=\(notes.joined(separator: "; "))")
+        let input = inputName.isEmpty ? "\(inputDevice)" : inputName
+        let output = outputName.isEmpty ? "\(outputDevice)" : outputName
+        return "vp=\(voiceProcessing) agc=\(agc) duckMin=\(duckingMinimum) in=\(input)@\(inputRate)x\(inputChannels) "
+            + "out=\(output)@\(outputRate)" + (notes.isEmpty ? "" : " notes=\(notes.joined(separator: "; "))")
     }
+
+    /// The note for a chosen device that is not connected (the engine runs
+    /// on the default instead), the same on both platforms.
+    static func notConnected(_ what: String, _ uid: String) -> String { "\(what) \(uid) not connected; using the default" }
 }
 
 /// Use from one thread (EngineHost's queue); only the node blocks and the
@@ -149,12 +169,14 @@ public final class AudioEngine: @unchecked Sendable {
 
     private func startGraph() throws {
         var r = EngineReport()
+        // iOS: the session (category, preferred input, active) before the
+        // input node is first touched; nothing on macOS.
+        try AudioPlatform.activate(for: config, report: &r)
         let input = config.captureEnabled ? engine.inputNode : nil
 
         // Devices first (the HAL units), then voice processing, then the
         // devices again: VPIO may rebuild its unit on enable.
-        if let input { try selectDevice(input, uid: config.inputUID, what: "input", report: &r) }
-        try selectDevice(engine.outputNode, uid: config.outputUID, what: "output", report: &r)
+        try AudioPlatform.selectDevices(engine, input: input, config: config, report: &r)
         if let input, config.voiceProcessing {
             do {
                 try input.setVoiceProcessingEnabled(true)
@@ -169,14 +191,12 @@ public final class AudioEngine: @unchecked Sendable {
                 AVAudioVoiceProcessingOtherAudioDuckingConfiguration(enableAdvancedDucking: false, duckingLevel: .min)
             r.duckingMinimum = input.voiceProcessingOtherAudioDuckingConfiguration.duckingLevel == .min
             do {
-                try selectDevice(input, uid: config.inputUID, what: "input", report: &r)
-                try selectDevice(engine.outputNode, uid: config.outputUID, what: "output", report: &r)
+                try AudioPlatform.selectDevices(engine, input: input, config: config, report: &r)
             } catch {
                 r.notes.append("device after VP: \(error)")
             }
         }
-        r.inputDevice = input.map { currentDevice($0) } ?? 0
-        r.outputDevice = currentDevice(engine.outputNode)
+        AudioPlatform.readDevices(engine, input: input, report: &r)
 
         if let input {
             let fmt = input.outputFormat(forBus: 0)
@@ -255,27 +275,6 @@ public final class AudioEngine: @unchecked Sendable {
         engine.attach(node)
         engine.connect(node, to: engine.mainMixerNode, format: fmt)
         source = node
-    }
-
-    private func selectDevice(_ node: AVAudioIONode, uid: String?, what: String, report: inout EngineReport) throws {
-        guard let uid else { return }
-        guard let id = AudioDevices.id(forUID: uid) else {
-            report.notes.append("\(what) \(uid) not connected; using the default")
-            return
-        }
-        guard let unit = node.audioUnit else { throw AudioEngineError.device(what, -1) }
-        var dev = id
-        let st = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &dev,
-                                      UInt32(MemoryLayout<AudioDeviceID>.size))
-        if st != noErr { throw AudioEngineError.device(what, st) }
-    }
-
-    private func currentDevice(_ node: AVAudioIONode) -> AudioDeviceID {
-        guard let unit = node.audioUnit else { return 0 }
-        var dev = AudioDeviceID(0)
-        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
-        AudioUnitGetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &dev, &size)
-        return dev
     }
 
     // MARK: - manual rendering (no devices)
