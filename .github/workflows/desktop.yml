@@ -27,7 +27,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # Keep in step with ci.yml (server/go.mod, the Dockerfile).
+  # Keep in step with ci.yaml (server/go.mod, the Dockerfile).
   GO_VERSION: "1.27.1"
   NODE_VERSION: "24"
   GOTOOLCHAIN: local

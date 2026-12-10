@@ -41,16 +41,13 @@ TRANSFERS_UI_PORT ?= 5335
 # Vite's port for `make status-ui`.
 STATUS_UI_PORT ?= 5337
 
-# Container image. CI overrides TAGS, VERSION and PLATFORMS; see
-# .forgejo/workflows/ci.yaml. IMAGE is the public name people pull; it only
-# answers pulls, so `make publish` pushes to PUSH_IMAGE (registry/project/name
-# of the registry behind it), which has no default.
+# Container image, built locally (`make image`). IMAGE is the public name
+# people pull; the image is built from main and from release tags after CI
+# passes, not from this Makefile.
 DOCKER    ?= docker
 IMAGE     ?= dist.thenets.org/mumble-neo
 COMMIT    ?= $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo unknown)
 VERSION   ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-TAGS      ?= $(COMMIT)
-PLATFORMS ?= linux/amd64,linux/arm64
 LDFLAGS   := -X main.version=$(VERSION) -X main.commit=$(COMMIT)
 # BuildKit skips the `test` stage unless it is the target.
 DOCKER_BUILD = DOCKER_BUILDKIT=1 $(DOCKER) build --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT)
@@ -75,7 +72,7 @@ PB_SWIFT     := macos/Sources/NeoProto
 	test test-race integration integration-race \
 	e2e e2e-real e2e-default e2e-e2ee e2e-speaker e2e-speaker-one test-join test-settings \
 	test-status test-unsupported e2e-reconnect e2e-admin e2e-admin-settings e2e-server-status e2e-cert e2e-relay e2e-update e2e-harness e2e-all e2e-mumble \
-	audio-lab dialogs-lab vista-lab image image-test publish clean
+	audio-lab dialogs-lab vista-lab image image-test clean
 
 help: ## List the targets
 	@grep -hE '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) \
@@ -644,14 +641,8 @@ android-icons: ## Regenerate the Android launcher icon from the desktop art (com
 image: ## Build the container image for this machine, tagged IMAGE:dev
 	$(DOCKER_BUILD) -t $(IMAGE):dev .
 
-image-test: ## go vet + all Go tests (-race, integration too) in the image toolchain (CI)
+image-test: ## go vet + all Go tests (-race, integration too) in the image toolchain (what CI's go job runs)
 	$(DOCKER_BUILD) --progress=plain --target test .
-
-publish: ## Build PLATFORMS (amd64+arm64) with buildx and push PUSH_IMAGE:<each of TAGS> (CI)
-	@test -n "$(PUSH_IMAGE)" || { echo "publish: set PUSH_IMAGE=registry/project/name (IMAGE only answers pulls)" >&2; exit 1; }
-	$(DOCKER) buildx build --pull --platform $(PLATFORMS) --push \
-		--build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) \
-		$(foreach t,$(TAGS),-t $(PUSH_IMAGE):$(t)) .
 
 clean: ## Remove build output (keeps server/data)
 	@. scripts/lib/safe-rm.sh && for d in server/bin web/dist desktop/out desktop/dist \

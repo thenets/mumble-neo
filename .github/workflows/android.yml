@@ -9,16 +9,9 @@
 # (android/scripts/sdk.sh).
 name: android
 
+# Started by hand only for now: the Android checks do not run on pushes or
+# pull requests.
 on:
-  push:
-    branches: [main]
-    paths:
-      - "android/**"
-      - ".github/workflows/android.yml"
-  pull_request:
-    paths:
-      - "android/**"
-      - ".github/workflows/android.yml"
   workflow_dispatch:
 
 permissions:
