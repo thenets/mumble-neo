@@ -25,6 +25,7 @@ import { deepLinkIn, normalize, originOf, pageOf, SCHEME } from './address'
 import type { NeoDesktopStatus } from './bridge'
 import * as certs from './certs'
 import { IPC, type PickerState } from './ipc'
+import { allowPermission, sameOrigin } from './permissions'
 import * as ptt from './ptt'
 import * as share from './share'
 import * as store from './store'
@@ -289,14 +290,6 @@ function switchServer(): void {
 
 // --- who may ask for what ------------------------------------------------------
 
-function sameOrigin(url: string, o: string): boolean {
-  try {
-    return new URL(url).origin === o
-  } catch {
-    return false
-  }
-}
-
 function isChosenOrigin(o: string): boolean {
   return Boolean(origin) && (o === origin || sameOrigin(o, origin!))
 }
@@ -319,32 +312,15 @@ function fromPicker(e: IpcMainEvent | IpcMainInvokeEvent): boolean {
   }
 }
 
-// The web client needs the microphone and the camera ('media': Electron
-// asks once per getUserMedia, with details.mediaTypes 'audio' and/or
-// 'video', and the check handler answers enumerateDevices' labels for both),
-// notifications, the clipboard (copy, paste pictures), fullscreen (the
-// screen viewer, the photo viewer), screen capture (getDisplayMedia, then
-// share.ts picks the source), the speaker choice (setSinkId) and persistent
-// storage (its identity key). Nothing else, and only for the chosen server.
-const GRANT = new Set<string>([
-  'media',
-  'notifications',
-  'clipboard-read',
-  'clipboard-sanitized-write',
-  'fullscreen',
-  'display-capture',
-  'speaker-selection',
-  'persistent-storage',
-])
-
+// What the page may have: permissions.ts (GRANT, only for the chosen server).
 function guardPermissions(s: Session): void {
   s.setPermissionRequestHandler((_wc, permission, callback, details) => {
-    const ok = GRANT.has(permission) && isChosenOrigin(details.requestingUrl)
+    const ok = allowPermission(permission, details.requestingUrl, origin)
     const mediaTypes = (details as { mediaTypes?: string[] }).mediaTypes
     record({ kind: 'permission', permission, origin: details.requestingUrl, granted: ok, ...(mediaTypes ? { mediaTypes } : {}) })
     callback(ok)
   })
-  s.setPermissionCheckHandler((_wc, permission, requestingOrigin) => GRANT.has(permission) && isChosenOrigin(requestingOrigin))
+  s.setPermissionCheckHandler((_wc, permission, requestingOrigin) => allowPermission(permission, requestingOrigin, origin))
   // No WebUSB, WebHID, serial or Bluetooth for anyone.
   s.setDevicePermissionHandler(() => false)
 }

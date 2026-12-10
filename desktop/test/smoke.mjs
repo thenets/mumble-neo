@@ -26,10 +26,15 @@
  *      camera goes live and a second client (a plain Chromium) decodes it;
  *      off releases the device and clears the receiver's tile; the
  *      receiver's camera is decoded and drawn in the app;
- *   8. Switch server: back to the picker, the server listed; the camera is
+ *   8. devices: during the call, the microphone switched round the list
+ *      many times and back-to-back from Settings > Voice, each reopen
+ *      granted by the permission handler, the chosen device the one live
+ *      track; every speaker taken by setSinkId (the speaker-selection
+ *      grant) and chosen in Settings > Playback; the call stays connected;
+ *   9. Switch server: back to the picker, the server listed; the camera is
  *      refused on the picker page;
- *   9. relaunch: straight to the last server, no certificate question;
- *  10. the server's certificate changes: refused, loudly, back to the picker.
+ *  10. relaunch: straight to the last server, no certificate question;
+ *  11. the server's certificate changes: refused, loudly, back to the picker.
  *
  * Usage: make desktop-test   (or: cd desktop && node test/smoke.mjs --url https://host:port/)
  */
@@ -306,6 +311,197 @@ async function cameraCase(app, page) {
   receiver = null
 }
 
+/**
+ * Switching the microphone and the speaker during a call, in the app. The
+ * switching itself is the web client's (web/src/engine/client.ts, its own
+ * browser suite covers it); what is the app's is on its path every time: each
+ * new microphone is a getUserMedia the session's permission handler answers
+ * ('media', audio), the device lists need the check handler's 'media' answer
+ * (without it labels and ids are empty and the pickers offer only Default),
+ * and a chosen speaker needs its 'speaker-selection' answer (setSinkId).
+ * src/permissions.ts has the unit test of those answers; this is the real
+ * thing: Chromium's fake devices (CHROMIUM above), the real settings page.
+ */
+async function deviceSwitchCase(app, page, errors) {
+  const joined = await joinAndConnect(page, `deskdev${RUN}`)
+  check('devices: the app is connected', joined.ok, `transport ${joined.transport}`)
+  const warnings = []
+  const onConsole = (m) => {
+    if (/mumble-neo: (output device|no microphone)/.test(m.text())) warnings.push(m.text().slice(0, 160))
+  }
+  page.on('console', onConsole)
+  const errorsBefore = errors.length
+
+  // Every audio track the page opens from here on (read only).
+  await page.evaluate(() => {
+    const md = navigator.mediaDevices
+    const real = md.getUserMedia.bind(md)
+    window.__micTracks = []
+    md.getUserMedia = async (c) => {
+      const s = await real(c)
+      for (const t of s.getAudioTracks()) window.__micTracks.push(t)
+      return s
+    }
+  })
+  const listed = await page.evaluate(async () =>
+    (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind !== 'videoinput').map((d) => ({ kind: d.kind, id: d.deviceId, label: d.label })),
+  )
+  const inputs = listed.filter((d) => d.kind === 'audioinput')
+  const outputs = listed.filter((d) => d.kind === 'audiooutput')
+  console.log(`   devices: ${inputs.length} input(s) ${JSON.stringify(inputs.map((d) => d.label))}, ${outputs.length} output(s) ${JSON.stringify(outputs.map((d) => d.label))}`)
+  check('devices: enumerateDevices lists the microphones with labels and ids (the check handler\'s media answer)', inputs.length > 0 && inputs.every((d) => d.label && d.id), JSON.stringify(inputs))
+  check('devices: …and the speakers, if any, with labels and ids', outputs.every((d) => d.label && d.id), JSON.stringify(outputs))
+
+  const openSettings = async (section) => {
+    if ((await page.locator('.set-layout').count()) === 0) {
+      await page.click('[aria-label="Settings"]')
+      await page.waitForSelector('.set-layout', { timeout: 10000 })
+    }
+    await page.locator('.set-nav', { hasText: section }).first().click()
+  }
+  /** The picker's options (Default first), read by opening it. */
+  const optionsOf = async (sel) => {
+    await page.locator(sel).waitFor({ timeout: 5000 })
+    await page.locator(sel).click()
+    const opts = await page.locator(`${sel} ~ [role=listbox] [role=option]`).allInnerTexts()
+    await page.keyboard.press('Escape')
+    return opts.map((s) => s.trim())
+  }
+  const pick = async (sel, label) => {
+    await page.locator(sel).click()
+    await page.locator(`${sel} ~ [role=listbox]`).getByRole('option', { name: label, exact: true }).click()
+  }
+  const micState = () =>
+    page.evaluate(() => {
+      const ts = window.__micTracks
+      const liveOnes = ts.filter((t) => t.readyState === 'live')
+      return { opened: ts.length, live: liveOnes.map((t) => ({ label: t.label, muted: t.muted, enabled: t.enabled })) }
+    })
+
+  // --- the microphone, back and forth, then back-to-back ---
+  let micOptions = []
+  try {
+    await openSettings('Voice')
+    micOptions = await optionsOf('#set-indev')
+  } catch (e) {
+    micOptions = [`(${String(e).split('\n')[0]})`]
+  }
+  check('devices: Settings > Voice offers Default and at least one microphone by name', micOptions[0] === 'Default' && micOptions.length >= 2, JSON.stringify(micOptions))
+  if (micOptions[0] === 'Default' && micOptions.length >= 2) {
+    // Round and round the list, ending on a named device: 1, 2, …, Default, 1, …
+    const ring = [...micOptions.slice(1), 'Default']
+    const order = Array.from({ length: Math.max(6, ring.length * 2) }, (_, i) => ring[i % ring.length])
+    if (order.at(-1) === 'Default') order.push(ring[0])
+    let one = 0
+    for (const [i, label] of order.entries()) {
+      const permsBefore = (await events(app, 'permission')).length
+      const opened = (await micState()).opened
+      await pick('#set-indev', label)
+      const settled = await waitFor(async () => {
+        const s = await micState()
+        return s.opened > opened && s.live.length === 1 ? s : null
+      }, 10000)
+      const asks = (await events(app, 'permission')).slice(permsBefore).filter((p) => p.permission === 'media' && p.mediaTypes?.includes('audio'))
+      const ok =
+        Boolean(settled) &&
+        (label === 'Default' || settled.live[0].label === label) &&
+        asks.length > 0 &&
+        asks.every((p) => p.granted && new URL(p.origin).origin === origin)
+      if (ok) one++
+      else {
+        check(`devices: microphone switch ${i + 1} to "${label}" reopens it through the permission handler, one live track, the chosen one`, false, JSON.stringify({ mic: await micState(), asks }))
+        break
+      }
+    }
+    check(`devices: ${order.length} microphone switches, each reopened through the permission handler (granted, server origin) onto the chosen device, one live track at a time`, one === order.length, `${one}/${order.length}: ${order.join(' > ')}`)
+
+    // Back-to-back: picks without waiting, ending away from where it started;
+    // the last one wins, every other track ends.
+    const now = order.at(-1)
+    const other = micOptions.slice(1).find((l) => l !== now)
+    const burst = other ? ['Default', now, 'Default', other] : ['Default', now, 'Default']
+    const before = (await micState()).opened
+    for (const label of burst) await pick('#set-indev', label)
+    const last = burst.at(-1)
+    const done = await waitFor(async () => {
+      await sleep(500)
+      const s = await micState()
+      return s.opened > before && s.live.length === 1 && (last === 'Default' || s.live[0].label === last) ? s : null
+    }, 15000)
+    check('devices: back-to-back microphone switches end on the last one chosen, every other track ended', Boolean(done), JSON.stringify({ burst, mic: await micState() }))
+    const still = await page.evaluate(() => ({ phase: window.__mumbleNeo?.phase, connected: window.__mumbleNeo?.stats?.connected }))
+    check('devices: the call is still connected after the microphone switches', still.phase === 'connected' && still.connected === true, JSON.stringify(still))
+    const live = (await micState()).live[0]
+    check('devices: the microphone in use is live and not muted', Boolean(live) && live.enabled && !live.muted, JSON.stringify(live ?? null))
+    // Chromium's fake microphone beeps about once a second: the engine should hear it.
+    let loudest = -100
+    await waitFor(async () => {
+      loudest = Math.max(loudest, await page.evaluate(() => window.__mumbleNeo?.stats?.inputDb ?? -100))
+      return loudest > -90
+    }, 6000, 100)
+    console.log(`   devices: loudest input level after switching ${loudest.toFixed?.(1) ?? loudest} dB`)
+  }
+
+  // --- the speaker: setSinkId in the app, then the settings page ---
+  const named = outputs.filter((d) => d.id !== 'default')
+  if (named.length === 0) {
+    console.log('   devices: no speaker besides the default here, so choosing one is not checked')
+  } else {
+    // Straight at the API the app grants ('speaker-selection'), round and round.
+    const sink = await page.evaluate(async (ids) => {
+      const ctx = new AudioContext()
+      const seen = []
+      try {
+        if (typeof ctx.setSinkId !== 'function') return { error: 'no AudioContext.setSinkId' }
+        for (let i = 0; i < 12; i++) {
+          const id = ids[i % ids.length]
+          await ctx.setSinkId(i % 3 === 2 ? '' : id)
+          seen.push(ctx.sinkId === (i % 3 === 2 ? '' : id))
+        }
+        return { ok: seen.every(Boolean), seen }
+      } catch (e) {
+        return { error: `${e?.name}: ${e?.message}`, seen }
+      } finally {
+        await ctx.close()
+      }
+    }, named.map((d) => d.id))
+    check('devices: AudioContext.setSinkId takes every speaker, back and forth (the app grants speaker-selection)', sink.ok === true, JSON.stringify(sink))
+
+    let outOptions = []
+    try {
+      await openSettings('Playback')
+      outOptions = await optionsOf('#set-outdev')
+    } catch (e) {
+      outOptions = [`(${String(e).split('\n')[0]})`]
+    }
+    check('devices: Settings > Playback offers Default and the speakers by name', outOptions[0] === 'Default' && named.every((d) => outOptions.includes(d.label)), JSON.stringify(outOptions))
+    if (outOptions[0] === 'Default' && outOptions.length >= 2) {
+      const ring = [...outOptions.slice(1), 'Default']
+      for (let i = 0; i < Math.max(6, ring.length * 2); i++) await pick('#set-outdev', ring[i % ring.length])
+      for (const label of ring) await pick('#set-outdev', label)
+      await sleep(1500)
+      const still = await page.evaluate(() => ({ phase: window.__mumbleNeo?.phase, connected: window.__mumbleNeo?.stats?.connected }))
+      check('devices: the call is still connected after the speaker switches', still.phase === 'connected' && still.connected === true, JSON.stringify(still))
+    }
+  }
+  check('devices: no page errors and no device warnings while switching', errors.length === errorsBefore && warnings.length === 0, JSON.stringify({ errors: errors.slice(errorsBefore, errorsBefore + 3), warnings: warnings.slice(0, 3) }))
+  page.off('console', onConsole)
+
+  // Back to Default for what follows, and out of the settings.
+  try {
+    await openSettings('Voice')
+    await pick('#set-indev', 'Default')
+    if (named.length) {
+      await openSettings('Playback')
+      await pick('#set-outdev', 'Default')
+    }
+    await page.locator('.set-footer button', { hasText: /^(Done|Close)$/ }).click()
+    await page.waitForSelector('.workspace', { timeout: 10000 })
+  } catch (e) {
+    console.log(`   devices: leaving the settings: ${String(e).split('\n')[0]}`)
+  }
+}
+
 let current = null
 async function main() {
   console.log(`desktop smoke test: ${packaged ?? `Electron ${require('electron/package.json').version}, desktop/out`} against ${origin} (userData ${userData})`)
@@ -450,7 +646,10 @@ async function main() {
   // --- 7. camera ----------------------------------------------------------------------------------
   await cameraCase(app, page)
 
-  // --- 8. switch server ---------------------------------------------------------------------------
+  // --- 8. switching the microphone and the speaker during the call ------------------------------
+  await deviceSwitchCase(app, page, current.errors)
+
+  // --- 9. switch server ---------------------------------------------------------------------------
   await page.evaluate(() => window.neoDesktop.switchServer())
   await page.waitForSelector('#address', { timeout })
   check('switchServer() goes back to the picker', page.url().endsWith('/picker.html'))
@@ -476,7 +675,7 @@ async function main() {
   await app.close()
   current = null
 
-  // --- 9. relaunch: straight to the last server -------------------------------------------------------
+  // --- 10. relaunch: straight to the last server -------------------------------------------------------
   current = await launch()
   ;({ app, page } = current)
   const direct = await waitFor(async () => (await events(app, 'server-loaded')).length > 0)
@@ -488,7 +687,7 @@ async function main() {
   await app.close()
   current = null
 
-  // --- 10. the certificate changes ------------------------------------------------------------------------
+  // --- 11. the certificate changes -----------------------------------------------------------------------
   const ctl = process.env.E2E_SERVER_CTL
   if (!ctl) {
     console.log('   (no E2E_SERVER_CTL: the certificate change is not tested)')

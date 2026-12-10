@@ -489,7 +489,8 @@ The unit tests cover the logic kept in plain Kotlin (`core/`): the pin
 store and trust decisions, address and deep-link parsing, origin checks,
 the bridge's argument validation, file names and accept lists, the
 microphone and camera grants (origin, Android permission, partial and
-refused answers, one dialog at a time), the notification text with its
+refused answers, one dialog at a time, the microphone switched many times
+during a call), the notification text with its
 reconnect grace, and the self-updater ([Updates](#updates)). The page's side of `onBackground` is checked in a browser
 by `make theme-ui` (the Android bridge section). There is no instrumented test:
 running the app needs a device or an emulator (the update flow was taken
