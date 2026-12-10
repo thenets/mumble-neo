@@ -372,7 +372,7 @@ macos-e2e: ## Native macOS app: the end-to-end suite in the test VM (SKIPPED unl
 # on the simulator, one shared scheme each in macos/.swiftpm/xcode/
 # xcshareddata/xcschemes (IOS_TEST_SCHEMES).
 IOS_SIM          ?= mumble-neo-ios
-IOS_TEST_SCHEMES ?= NeoKitTests
+IOS_TEST_SCHEMES ?= NeoKitTests NeoAudioTests
 XCODEGEN         ?= xcodegen
 IOS_APP          := ios/build/DerivedData/Build/Products/Debug-iphonesimulator/MumbleNeo.app
 IOS_BUNDLE_ID    := org.thenets.mumbleneo.ios
