@@ -1,5 +1,8 @@
 # mumble-neo documentation
 
+mumble-neo is an independent project, not affiliated with or endorsed by the
+Mumble project or its developers.
+
 - **[Deploying mumble-neo](deployment.md)**: the binary, the container,
   compose, why there is no reverse proxy in front, certificates, firewall
   (TCP **and** UDP), the first admin, backups.

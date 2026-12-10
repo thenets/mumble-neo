@@ -3,7 +3,8 @@
 Mumble Neo is low-latency group voice in a tree of channels: join a room and
 talk, with push-to-talk or voice activity. It keeps the feature set and the
 permission model of Mumble, on a new protocol, with one small server you run
-yourself.
+yourself. It is an independent project, not affiliated with Mumble
+([below](#not-mumble)).
 
 There are no accounts to create. Each device has its own key; pick a name
 and join. Voice between people is end-to-end encrypted.
