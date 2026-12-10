@@ -54,6 +54,9 @@
 # /) passes when the text that matched (the address, the path, the ID) matches
 # REGEX. Exceptions apply to file contents, never to commit messages.
 set -uo pipefail
+# Bytes, not characters: history holds binary and non-UTF-8 lines, and awk
+# stops on those in a UTF-8 locale.
+export LC_ALL=C
 
 trackers="${PUBLIC_GUARD_TRACKERS-TN}"
 
