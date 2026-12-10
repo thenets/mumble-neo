@@ -694,9 +694,9 @@ it unattended, provision the toolchain, and let agents drive the VM over SSH.
 | Toolchain | .NET 9 SDK, Git, Go (the host's version), UTM guest tools, Developer Mode. No Visual Studio |
 | Work dirs | `C:\neo\<lane>` per agent (Defender excludes `C:\neo`), `C:\neo\tmp`, `C:\neo\bin`, logs in `C:\neo\setup` |
 
-The Tart VM `mumble-neo-mac` (the macOS suites) and this one do not fit in
-the host's memory together: `tart stop mumble-neo-mac` before booting
-Windows, and the other way round.
+Unless the host has memory for both, run either the Tart VM
+`mumble-neo-mac` (the macOS suites) or this one: `tart stop mumble-neo-mac`
+before booting Windows, and the other way round.
 
 ### Recreating it from zero
 

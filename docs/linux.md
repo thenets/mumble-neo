@@ -25,11 +25,11 @@ toolchain, and let agents drive it over SSH.
 | Desktop | AppIndicator extension on, no screen lock, blanking, idle or suspend, no first-login wizard, the `neo-shot` screenshot extension |
 | Work dirs | `~/neo/<lane>` per agent, `~/neo/tmp` (run-session logs) |
 
-**Memory.** The Linux VM takes 6 GB; the Windows VM
-(`mumble-neo-win`, UTM, 8 GB) and the Tart macOS VM (`mumble-neo-mac`) should
-be stopped while Linux work runs: `utmctl stop mumble-neo-win`,
-`tart stop mumble-neo-mac`. The cross-platform checks of the final gate swap
-them in turn.
+**Memory.** The Linux VM takes 6 GB and the Windows VM (`mumble-neo-win`,
+UTM) 8 GB, besides the Tart macOS VM (`mumble-neo-mac`). Unless the host has
+room for all of them, stop the other two while Linux work runs: `utmctl stop
+mumble-neo-win`, `tart stop mumble-neo-mac`. The cross-platform checks of the
+final gate swap them in turn.
 
 ### Recreating it from zero
 
@@ -161,7 +161,7 @@ clone, cheap).
   <vm> nc 127.0.0.1 22`); the e2e suite cannot run that way (the server's UDP
   replies to the guest and the TCP control ports still go into the tunnel).
 - **DNS.** The vmnet DHCP hands out 192.168.64.1 as the resolver, and on
-  this host it refuses queries (the same happened in the macOS VM). Outbound
+  some hosts it refuses queries (the same can happen in the macOS VM). Outbound
   traffic works; only DNS fails. Provisioning checks and then pins 1.1.1.1
   and 9.9.9.9 through systemd-resolved.
 - **The image's `admin` user** (password `admin`) is kept; SSH no longer
