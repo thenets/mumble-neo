@@ -18,7 +18,7 @@
 |---|---|---|
 | `public-guard.yml` | every push and pull request | nothing private in the tree or the new commits |
 | `ci.yaml` (`CI`) | push to `main`, pull requests, by hand | go, web, proto, e2e-all (two shards) |
-| `android.yml` | the same, when `android/` changes | debug APK, JVM unit tests, lint |
+| `android.yml` | by hand only (`workflow_dispatch`) | debug APK, JVM unit tests, lint |
 | `desktop.yml` | the same, when `desktop/` changes | build (typecheck, compile), smoke (Electron under xvfb, real server) |
 | `desktop-tauri.yml` | the same, when `desktop-tauri/` or the picker page in `desktop/` changes | cargo test and a debug build on Linux |
 
@@ -48,8 +48,8 @@ repository: keep both. Every job runs on `ubuntu-latest`:
   workflow) and `web/e2e.mjs`. Chromium is the one `web/package-lock.json`
   pins (`npx playwright install --with-deps chromium`,
   `~/.cache/ms-playwright` cached per version). On a failure the per-suite
-  logs are kept as the run's artifact. The job is `continue-on-error`: a red
-  e2e-all job does not fail the run ([below](#why-e2e-all-does-not-block)).
+  logs are kept as the run's artifact. A red e2e-all job fails the run
+  ([below](#e2e-all-blocks-the-run)).
   `scripts/gate.sh` gives a failed suite in `GATE_RETRY` one retry alone.
 - **android**: `make android-sdk` (Temurin JDK 21 and the SDK packages,
   digest-checked, cached), `make android`, `make android-lint`; reports kept
@@ -58,7 +58,7 @@ repository: keep both. Every job runs on `ubuntu-latest`:
   `DESKTOP_NO_SANDBOX=1`, since Ubuntu (24.04 on) does not let an
   unprivileged process create the user namespaces Chromium's sandbox needs.
   It also installs the Chromium of the playwright `desktop/package-lock.json`
-  pins, for its camera case. `continue-on-error`, like e2e-all.
+  pins, for its camera case. `continue-on-error`: a red smoke job does not fail its run.
 - **desktop-tauri**: the WebKitGTK dev packages from apt and Rust stable
   through the runner's own rustup (which checks each component's SHA-256);
   no installer script is downloaded.
@@ -83,16 +83,14 @@ The lab and fake-engine pages (`vista-lab`, `theme-ui`, … `classic-ui`),
 Windows, Linux, .NET) run only in the local gate (`make gate`);
 `e2e-speaker` (a PulseAudio container) only by hand.
 
-### Why e2e-all does not block
+### e2e-all blocks the run
 
 The browser suites drive real Chromium audio (fake microphone, AudioWorklet,
 WebCodecs) and WebTransport against a real server, and several assert on
 timing (reconnect after a freeze, voice arriving within a window). On a shared
-runner those are more likely to fail from load than from a regression the go
-job's integration suite and the web job's unit tests did not already catch.
-A failure still shows as a red job on the run: re-run it once, and
-investigate a repeat failure. Once the suites have a clean record on the
-runners, drop `continue-on-error`.
+runner one of them can fail from load. The job still fails the run, because
+the image is only built from a green run on `main`: re-run a failed job once,
+and investigate a repeat failure.
 
 ### Running the browser suites side by side
 
@@ -245,7 +243,7 @@ dist.thenets.org are released separately ([release.md](release.md)).
 ## The Android app
 
 Two Forgejo workflows, separate from the desktop ones; on GitHub,
-`android.yml` runs the checks ([above](#github-actions)).
+`android.yml` runs the checks when started by hand ([above](#github-actions)).
 
 **`android.yaml`** runs on pushes to `main` that touch
 `android/` (or the workflow itself), and by hand. One job, in the Playwright

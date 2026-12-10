@@ -126,10 +126,8 @@ jobs:
     name: browser suites, shard ${{ matrix.shard }} (Playwright, real server)
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    # Not blocking, as on the old Forgejo job (docs/ci.md): real Chromium
-    # audio and WebTransport against a real server, with timing assertions, on
-    # a shared runner. A failure still shows as a red job.
-    continue-on-error: true
+    # Blocking: a red suite fails the run, and the image is only built from a
+    # green run (docs/ci.md). A flaky failure is re-run, not ignored.
     strategy:
       fail-fast: false
       # The suites of make e2e-all (E2E_ALL in the Makefile), by their
