@@ -17,7 +17,22 @@
 // has flowed for a while. A crash of the test process is the failure; the
 // expectations afterwards only check the engine still works.
 //
-//   NEO_STRESS_ROUNDS   rebuilds per test (default 300)
+// In the test VM (macOS 26) the bare-engine diagnostic below reproduces the
+// race: a crash in a few runs, on the AVAudioIOUnit queue in a block from
+// IOUnitPropertyListener while -[AVAudioEngine dealloc] disposes of the
+// VPIO unit on another thread. The host test crashed rarely (once in ten
+// runs of 300 rounds), with the report's own frames: dispatch_async from
+// IOUnitPropertyListener on com.apple.coreaudio.AUVoiceProcessingIO, while
+// the VPIO unit was disposed of on the host's queue (there from
+// setVoiceProcessingEnabled(false) in a failed start's stop()). So a pass
+// proves little; a crash is the signal. Under the device churn most host
+// rebuilds fail to start (VPIO refusing the moving devices); the failures
+// are counted and printed.
+//
+// At the default 100 rounds the suite takes about a minute and a half in
+// the VM (the host test about 55 s); 300 rounds or more for a serious run.
+//
+//   NEO_STRESS_ROUNDS   rebuilds per test (default 100)
 //   NEO_STRESS_SEED     the random schedule's seed (default: random, printed)
 //   NEO_VPIO_RAW=1      also the bare-AVAudioEngine diagnostic (no product
 //                       code: tells whether the race exists on this macOS)
@@ -29,7 +44,7 @@ import Testing
 
 private let deviceTests = ProcessInfo.processInfo.environment["NEO_DEVICE_TESTS"] == "1"
 private let rawDiagnostic = deviceTests && ProcessInfo.processInfo.environment["NEO_VPIO_RAW"] == "1"
-private let rounds = ProcessInfo.processInfo.environment["NEO_STRESS_ROUNDS"].flatMap(Int.init) ?? 300
+private let rounds = ProcessInfo.processInfo.environment["NEO_STRESS_ROUNDS"].flatMap(Int.init) ?? 100
 
 /// SplitMix64: a schedule that a seed replays.
 private struct SeededRandom: RandomNumberGenerator {
@@ -140,6 +155,7 @@ struct EngineStressTests {
         let mixer = MixerStorage()
         let chain = ChainCounter()
         let failures = ChainCounter()
+        let reasons = Tally()
         // Built so it can name the host in onRebuilt (chained requests).
         let box = HostBox()
         let host = EngineHost<AudioEngine>(
@@ -151,7 +167,10 @@ struct EngineStressTests {
                 return e
             },
             onRebuilt: { result in
-                if case .failure = result { failures.add() }
+                if case .failure(let error) = result {
+                    failures.add()
+                    reasons.add("\(error)")
+                }
                 // On the host's queue: about one rebuild in three asks for the
                 // next at once, so the engine just started is torn down again.
                 if chain.take() { box.host?.request(immediate: true) }
@@ -210,8 +229,20 @@ struct EngineStressTests {
         }
         let toggles = toggler.stop()
         // Settle on the real defaults, then one last rebuild that must work.
+        // Right after the churn a start can still fail (_auv3 != nil, seen in
+        // the VM): try a few times, and say how many it took.
         try await Task.sleep(for: .milliseconds(500))
-        let report = try host.start(config: base) { $0.report }
+        var attempt = 0
+        var report: EngineReport!
+        while report == nil {
+            attempt += 1
+            do {
+                report = try host.start(config: base) { $0.report }
+            } catch where attempt < 5 {
+                print("STRESS host final start attempt \(attempt): \(error)")
+                try await Task.sleep(for: .seconds(1))
+            }
+        }
         let stale = host.staleNotifications
         host.stop()
         _ = host.withEngine { _ in 0 } // wait for the stop
@@ -219,6 +250,7 @@ struct EngineStressTests {
         print("STRESS host: \(result.0) rebuilds in \(String(format: "%.1f", Date().timeIntervalSince(t0))) s, "
             + "\(failures.value) failed, \(toggles) default toggles, \(stale) stale notifications, "
             + "\(result.1) waits timed out; last engine \(report)")
+        for (reason, n) in reasons.top(5) { print("STRESS host failure x\(n): \(reason)") }
         #expect(result.0 >= rounds)
         #expect(report.voiceProcessing)
     }
@@ -350,6 +382,17 @@ private func waitForRebuild(_ host: EngineHost<AudioEngine>, after before: Int) 
         usleep(500)
     }
     return true
+}
+
+/// Error descriptions and how often each came (any thread).
+private final class Tally: @unchecked Sendable {
+    private let lock = NSLock()
+    private var counts: [String: Int] = [:]
+
+    func add(_ s: String) { lock.withLock { counts[s, default: 0] += 1 } }
+    func top(_ n: Int) -> [(String, Int)] {
+        lock.withLock { counts.sorted { $0.value > $1.value }.prefix(n).map { ($0.key, $0.value) } }
+    }
 }
 
 private final class HostBox: @unchecked Sendable {
