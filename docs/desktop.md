@@ -34,9 +34,9 @@ progress in `desktop-tauri/` ([desktop-tauri.md](desktop-tauri.md)).
 
 CI's tag workflow attaches the installers to each `v*` release, with a
 `SHA256SUMS.txt` beside them ([Releasing](#releasing)); no release has been
-tagged yet, so for now build them from the tree. None is signed: there is no Apple or Microsoft
-code-signing certificate behind them, so each system warns the first time.
-That is expected; the steps below get past it.
+tagged yet, so for now build them from the tree. None is signed: there is no
+Apple or Microsoft code-signing certificate behind them, so each system warns
+the first time. That is expected; the steps below get past it.
 
 | System | File | Notes |
 |---|---|---|
