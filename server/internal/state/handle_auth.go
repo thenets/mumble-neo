@@ -181,6 +181,7 @@ func (a *Actor) admit(j *Join) JoinResult {
 		ctx, cancel := a.storeCtx()
 		if h, err := a.opts.Store.GuestAvatar(ctx, fp); err == nil {
 			c.avatarHash = h
+			a.touchGuestAvatar(c)
 		} else {
 			a.log.Warn("state: load guest avatar", "err", err)
 		}

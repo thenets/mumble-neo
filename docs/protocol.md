@@ -573,6 +573,13 @@ content-addressed blobs (SHA-256 of the bytes).
   deleted once not stored or fetched for `-blob-gc-age` (default 6 h), so
   an attachment link in old chat history may answer `CODE_NOT_FOUND`.
 
+  A guest's avatar is remembered by key fingerprint and set again when that
+  key next joins, but only while the guest keeps coming back: it is
+  forgotten after `-guest-avatar-retention` (default 30 days) without a
+  visit, and when more than `-guest-avatar-max` guests have one, the least
+  recently used are forgotten first. A forgotten avatar simply is not set
+  on the next join.
+
 ## 7. Close codes
 
 The server closes a session with a WebTransport application error code

@@ -32,7 +32,12 @@ type Store struct {
 	bans     []model.Ban
 	blobs    map[model.Hash]memBlob
 	classic  map[string][]byte
-	guests   map[model.Fingerprint]model.Hash
+	guests   map[model.Fingerprint]guestAvatar
+}
+
+type guestAvatar struct {
+	hash     model.Hash
+	lastUsed time.Time
 }
 
 type memBlob struct {
@@ -104,11 +109,11 @@ func (s *Store) GuestAvatar(_ context.Context, fp model.Fingerprint) (model.Hash
 		return model.Hash{}, err
 	}
 	defer s.mu.Unlock()
-	return s.guests[store.NormFingerprint(fp)], nil
+	return s.guests[store.NormFingerprint(fp)].hash, nil
 }
 
 // SetGuestAvatar implements store.Store.
-func (s *Store) SetGuestAvatar(_ context.Context, fp model.Fingerprint, h model.Hash) error {
+func (s *Store) SetGuestAvatar(_ context.Context, fp model.Fingerprint, h model.Hash, now time.Time) error {
 	if err := s.lock(); err != nil {
 		return err
 	}
@@ -119,10 +124,60 @@ func (s *Store) SetGuestAvatar(_ context.Context, fp model.Fingerprint, h model.
 		return nil
 	}
 	if s.guests == nil {
-		s.guests = map[model.Fingerprint]model.Hash{}
+		s.guests = map[model.Fingerprint]guestAvatar{}
 	}
-	s.guests[fp] = h
+	s.guests[fp] = guestAvatar{hash: h, lastUsed: now}
 	return nil
+}
+
+// TouchGuestAvatar implements store.Store.
+func (s *Store) TouchGuestAvatar(_ context.Context, fp model.Fingerprint, now time.Time) error {
+	if err := s.lock(); err != nil {
+		return err
+	}
+	defer s.mu.Unlock()
+	fp = store.NormFingerprint(fp)
+	if g, ok := s.guests[fp]; ok {
+		g.lastUsed = now
+		s.guests[fp] = g
+	}
+	return nil
+}
+
+// PruneGuestAvatars implements store.Store.
+func (s *Store) PruneGuestAvatars(_ context.Context, before time.Time, keep int) (int, error) {
+	if err := s.lock(); err != nil {
+		return 0, err
+	}
+	defer s.mu.Unlock()
+	n := 0
+	type entry struct {
+		fp model.Fingerprint
+		g  guestAvatar
+	}
+	var live []entry
+	for fp, g := range s.guests {
+		if !before.IsZero() && g.lastUsed.Before(before) {
+			delete(s.guests, fp)
+			n++
+			continue
+		}
+		live = append(live, entry{fp, g})
+	}
+	if keep > 0 && len(live) > keep {
+		// Most recently used first, ties by fingerprint (like sqlite).
+		slices.SortFunc(live, func(a, b entry) int {
+			if c := b.g.lastUsed.Compare(a.g.lastUsed); c != 0 {
+				return c
+			}
+			return strings.Compare(string(a.fp), string(b.fp))
+		})
+		for _, e := range live[keep:] {
+			delete(s.guests, e.fp)
+			n++
+		}
+	}
+	return n, nil
 }
 
 // GuestAvatars implements store.Store.
@@ -133,8 +188,8 @@ func (s *Store) GuestAvatars(_ context.Context) ([]model.Hash, error) {
 	defer s.mu.Unlock()
 	seen := map[model.Hash]bool{}
 	var out []model.Hash
-	for _, h := range s.guests {
-		if !seen[h] {
+	for _, g := range s.guests {
+		if h := g.hash; !seen[h] {
 			seen[h] = true
 			out = append(out, h)
 		}

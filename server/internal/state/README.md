@@ -80,7 +80,11 @@ live bandwidth bucket.
   last-seen, cleans temp channels. `a.remove(c, reason, msg, 0)` for actor 0.
 - `a.removeChannel(id, actor)`: delete a subtree (users move to the parent).
 - `a.cleanupTemp(id)`: drop empty temporary channels walking up.
-- `a.storeUser(c)`: persist comment/avatar of a registered client.
+- `a.storeUser(c)`: persist comment/avatar of a registered client; for a
+  guest, remember the avatar by key (evicting past `-guest-avatar-max`).
+- `a.touchGuestAvatar(c)`: mark a guest's remembered avatar used now (join
+  and leave do it; `PruneBlobs` forgets ones unused for
+  `-guest-avatar-retention`).
 - `a.putBlob(data, mime)` / `a.textAsBlob(text)`: content-addressed blobs.
 - `a.voiceDirty = true`: anything affecting routing (bumps do it implicitly).
 

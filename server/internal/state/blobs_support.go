@@ -93,9 +93,11 @@ func (a *Actor) referencedBlobs() map[model.Hash]struct{} {
 // goroutine. A blob uploaded concurrently is fresh and therefore kept.
 func PruneBlobs(ctx context.Context, a *Actor, st store.Store, now time.Time) (int, error) {
 	got := make(chan map[model.Hash]struct{}, 1)
-	var age time.Duration
+	var age, guestRetention time.Duration
+	var guestMax int
 	if err := a.Submit(ctx, &Func{Fn: func(a *Actor) {
 		age = a.cfg.BlobGCAge
+		guestRetention, guestMax = a.cfg.GuestAvatarRetention, int(a.cfg.GuestAvatarMax)
 		got <- a.referencedBlobs()
 	}}); err != nil {
 		return 0, err
@@ -116,6 +118,18 @@ func PruneBlobs(ctx context.Context, a *Actor, st store.Store, now time.Time) (i
 				refs[h] = struct{}{}
 			}
 		}
+	}
+	// Guests not seen for -guest-avatar-retention lose their remembered
+	// avatar (and -guest-avatar-max is enforced again, e.g. after it was
+	// lowered); an online guest's avatar is still a live reference above.
+	var before time.Time
+	if guestRetention > 0 {
+		before = now.Add(-guestRetention)
+	}
+	if n, err := st.PruneGuestAvatars(ctx, before, guestMax); err != nil {
+		return 0, fmt.Errorf("prune guest avatars: %w", err)
+	} else if n > 0 {
+		a.log.Info("blob: forgot unused guest avatars", "count", n)
 	}
 	guests, err := st.GuestAvatars(ctx)
 	if err != nil {
