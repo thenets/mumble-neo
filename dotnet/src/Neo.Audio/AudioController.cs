@@ -203,6 +203,15 @@ public sealed class AudioController : IDisposable
             device = _backend.Open(EngineConfig);
         }
         var e = new AudioEngine(device, _capture, _mixer);
+        // Listen before starting: a device may report a change (lost, new
+        // format) while it starts, from any thread. One reported before the
+        // engine is in place is remembered and handled once it is (rebuilding
+        // from inside the start would replace an engine not yet installed).
+        var phase = Starting;
+        e.ConfigurationChanged += () =>
+        {
+            if (Interlocked.CompareExchange(ref phase, LostWhileStarting, Starting) == Installed) Post(RebuildEngine);
+        };
         try
         {
             e.Start();
@@ -212,13 +221,17 @@ public sealed class AudioController : IDisposable
             e.Dispose();
             throw;
         }
-        e.ConfigurationChanged += () => Post(RebuildEngine);
         _engine = e;
         EngineReport = e.Report;
         var inRate = e.InputRate > 0 ? e.InputRate : 48_000;
         var outRate = e.OutputRate;
         _worker.Update(c => c with { InputRate = inRate, OutputRate = outRate });
+        // Last: without a Dispatch the rebuild runs right here.
+        if (Interlocked.Exchange(ref phase, Installed) == LostWhileStarting) Post(RebuildEngine);
     }
+
+    // StartEngine's phases of a new engine, for a change it reports meanwhile.
+    private const int Starting = 0, LostWhileStarting = 1, Installed = 2;
 
     private void StopEngine()
     {

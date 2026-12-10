@@ -97,6 +97,21 @@ windows/vm/ssh.sh 'cd C:\neo\<lane>\windows; dotnet test tests/Neo.Platform.Test
 ```
 
 Over SSH the Credential Manager tests skip and so do the desktop tests.
+
+**Switching devices during a call** is guarded at three levels, since a
+switch tears the whole device pair down and builds the next
+(`AudioController.RebuildEngine`): on the host, `DeviceSwitchStressTests`
+(Neo.Audio.Tests) drives the controller over fake threaded devices
+(hundreds of switches with varied gaps, device-side changes and watcher
+notifications from other threads, removals, a moving default, a device lost
+while it starts) and checks one device pair at a time, each replaced one
+disposed exactly once and never used after, the last pick in use and its
+tone looping through; in the VM, `DeviceSwitchTests` (Neo.Platform.Tests,
+over SSH, silent: output volume 0) does the same storm on the real WASAPI
+endpoints and processing paths; and windows-e2e's `devices` step
+(`WINDOWS_E2E_STEPS=devices`) switches during a real call in the app. The
+VM has one endpoint each way, so the real switches there go between the
+default and the same endpoint by ID.
 All of them, plus the audible device tests (the port of the Mac's "Audio
 engine (devices)" suite), run with `NEO_DEVICE_TESTS=1 NEO_DESKTOP_TESTS=1`
 in neo's own session. Two traps there:
