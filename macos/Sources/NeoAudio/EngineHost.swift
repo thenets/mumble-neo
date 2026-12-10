@@ -28,15 +28,21 @@
 //
 // Changing the input device crashed the app later (EXC_BAD_ACCESS in
 // AVAudioIOUnit::IOUnitPropertyListener, on the voice-processing unit's own
-// queue), a use-after-free inside Apple's frameworks that our teardown order
-// exposed: the replaced AVAudioEngine was deallocated right after
-// engine.stop(), with voice processing still enabled, while the VPIO unit
-// was still delivering a property-change notification whose refCon is the
-// AVAudioIOUnit being destroyed. So: AudioEngine.stop() turns voice
-// processing off while its engine is still alive, and a stopped engine is
-// never released at once. teardown() retires it, held for
-// Timing.retireGrace and then released on this queue, after a rebuild and
-// after stop() alike; the next engine does not wait for it.
+// queue), a use-after-free inside Apple's frameworks: an AVAudioEngine with
+// voice processing was destroyed soon after something made VPIO post a
+// property change (a start, a property set, a stop, a device change), and
+// the notification reached the AVAudioIOUnit being freed. A bare
+// AVAudioEngine does it too. The rule, kept in AudioEngine (see its
+// header), not here: such an engine is stopped at once but destroyed only
+// after a grace period. That covers every path, the failed starts included
+// (most rebuilds during a device switch fail: VPIO refuses the devices
+// while they move).
+//
+// Because of those failures, a failed rebuild is retried after each of
+// Timing.retryDelays (0.5, 1, 2, 4 s) in turn and then given up; any newer
+// request, start() or stop() supersedes the retry, and each attempt goes to
+// onRebuilt. Before, nothing tried again until the next change, and a device
+// switch could leave the app with no engine (no microphone).
 
 import CoreAudio
 import Foundation
@@ -103,15 +109,15 @@ public final class EngineHost<Engine: HostedEngine>: @unchecked Sendable {
         public var debounce: TimeInterval = 0.3
         /// A storm of requests still rebuilds once this long after its first.
         public var maxWait: TimeInterval = 2
-        /// A stopped engine is kept alive this long before it is released,
-        /// so a notification voice processing still has in flight for it
-        /// lands on a live object (see the header).
-        public var retireGrace: TimeInterval = 1.5
+        /// A failed rebuild is tried again after each of these delays in
+        /// turn, then given up until the next request.
+        public var retryDelays: [TimeInterval] = [0.5, 1, 2, 4]
 
-        public init(debounce: TimeInterval = 0.3, maxWait: TimeInterval = 2, retireGrace: TimeInterval = 1.5) {
+        public init(debounce: TimeInterval = 0.3, maxWait: TimeInterval = 2,
+                    retryDelays: [TimeInterval] = [0.5, 1, 2, 4]) {
             self.debounce = debounce
             self.maxWait = maxWait
-            self.retireGrace = retireGrace
+            self.retryDelays = retryDelays
         }
     }
 
@@ -138,8 +144,8 @@ public final class EngineHost<Engine: HostedEngine>: @unchecked Sendable {
     private var firstRequest: UInt64?
     private var rebuilds = 0
     private var staleIgnored = 0
-    /// Stopped engines held until their grace period ends (see retire).
-    private var retired: [ObjectIdentifier: Engine] = [:]
+    /// Retries of the current failed rebuild so far (see retryDelays).
+    private var retries = 0
 
     /// - Parameters:
     ///   - signature: what the engine runs on (DeviceSignature.current).
@@ -228,6 +234,7 @@ public final class EngineHost<Engine: HostedEngine>: @unchecked Sendable {
 
     private func schedule(delay: TimeInterval) {
         guard active else { return }
+        retries = 0
         let now = DispatchTime.now().uptimeNanoseconds
         if firstRequest == nil { firstRequest = now }
         let waited = Double(now - firstRequest!) / 1e9
@@ -242,6 +249,19 @@ public final class EngineHost<Engine: HostedEngine>: @unchecked Sendable {
         pending?.cancel()
         pending = nil
         firstRequest = nil
+        retries = 0
+    }
+
+    /// The rebuild just failed: try again after the next delay, unless the
+    /// retries are used up. Any request or stop() supersedes it.
+    private func scheduleRetry() {
+        guard active, retries < timing.retryDelays.count else { return }
+        let d = timing.retryDelays[retries]
+        retries += 1
+        pending?.cancel()
+        let item = DispatchWorkItem { [weak self] in self?.rebuild() }
+        pending = item
+        queue.asyncAfter(deadline: .now() + d, execute: item)
     }
 
     private func rebuild() {
@@ -250,11 +270,10 @@ public final class EngineHost<Engine: HostedEngine>: @unchecked Sendable {
         guard active else { return }
         teardown()
         rebuilds += 1
-        do {
-            onRebuilt(.success(try build()))
-        } catch {
-            onRebuilt(.failure(error))
-        }
+        let outcome = Result { try build() }
+        // Before onRebuilt: a request it makes supersedes the retry.
+        if case .success = outcome { retries = 0 } else { scheduleRetry() }
+        onRebuilt(outcome)
     }
 
     private func build() throws -> Engine {
@@ -274,19 +293,5 @@ public final class EngineHost<Engine: HostedEngine>: @unchecked Sendable {
         guard let e = engine else { return }
         engine = nil
         _ = try? catchingObjC { e.stop() }
-        retire(e)
-    }
-
-    /// Hold a stopped engine for timing.retireGrace, then release it on the
-    /// queue: voice processing may still be delivering a property-change
-    /// notification to it (see the header). Nothing waits for this; the next
-    /// engine is built at once. Each rebuild retires at most one engine, and
-    /// rebuilds are debounced, so only a few are ever held at a time.
-    private func retire(_ e: Engine) {
-        let id = ObjectIdentifier(e)
-        retired[id] = e
-        queue.asyncAfter(deadline: .now() + timing.retireGrace) { [self] in
-            retired[id] = nil
-        }
     }
 }

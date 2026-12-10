@@ -6,27 +6,21 @@
 // crashed). These pin what EngineHost guarantees instead, with a fake engine
 // (no devices): rebuilds off the main thread, one at a time, never nested,
 // a burst coalesced into one, stale notifications ignored, an exception
-// turned into an error.
+// turned into an error, a failed rebuild retried with a backoff.
 import CoreAudio
 import Foundation
 @testable import NeoAudio
 import NeoObjC
 import Testing
 
+private struct FakeStartError: Error {}
+
 private final class FakeEngine: HostedEngine, @unchecked Sendable {
     let onChange: @Sendable () -> Void
-    private let onStop: (@Sendable () -> Void)?
     private(set) var stopped = false
 
-    init(onChange: @escaping @Sendable () -> Void, onStop: (@Sendable () -> Void)? = nil) {
-        self.onChange = onChange
-        self.onStop = onStop
-    }
-
-    func stop() {
-        stopped = true
-        onStop?()
-    }
+    init(onChange: @escaping @Sendable () -> Void) { self.onChange = onChange }
+    func stop() { stopped = true }
 }
 
 /// What the fake factory saw (any thread).
@@ -41,6 +35,12 @@ private final class Probe: @unchecked Sendable {
     private var _signature = DeviceSignature()
     var buildDelay: TimeInterval = 0
     var raise = false
+    private var _failuresLeft = 0
+    /// The next builds that fail (a device VPIO refuses mid-switch).
+    var failuresLeft: Int {
+        get { locked { _failuresLeft } }
+        set { locked { _failuresLeft = newValue } }
+    }
     /// Runs inside the next build (once), like a notification posted while
     /// the engine starts.
     var duringNextBuild: (@Sendable () -> Void)?
@@ -81,14 +81,22 @@ private final class Probe: @unchecked Sendable {
                 NeoRaiseException("com.apple.coreaudio.avfaudio",
                                   "required condition is false: format.sampleRate == hwFormat.sampleRate")
             }
+            let fail: Bool = locked {
+                guard _failuresLeft > 0 else { return false }
+                _failuresLeft -= 1
+                return true
+            }
+            if fail { throw FakeStartError() }
             let e = FakeEngine(onChange: onChange)
             locked { _engines.append(e) }
             return e
         }
     }
 
-    func host(debounce: TimeInterval = 0.05, maxWait: TimeInterval = 1) -> EngineHost<FakeEngine> {
-        EngineHost(label: "neo.audio.engine.test", timing: .init(debounce: debounce, maxWait: maxWait), factory: factory(),
+    func host(debounce: TimeInterval = 0.05, maxWait: TimeInterval = 1,
+              retryDelays: [TimeInterval] = [0.05, 0.1, 0.2, 0.4]) -> EngineHost<FakeEngine> {
+        EngineHost(label: "neo.audio.engine.test",
+                   timing: .init(debounce: debounce, maxWait: maxWait, retryDelays: retryDelays), factory: factory(),
                    signature: { [self] _ in signature }, onRebuilt: { [self] r in record(r) })
     }
 }
@@ -239,60 +247,43 @@ struct EngineHostTests {
         #expect(host.rebuildCount == 0)
     }
 
-    // Regression: changing the input device crashed the app (EXC_BAD_ACCESS
-    // in AVAudioIOUnit::IOUnitPropertyListener, on the voice-processing
-    // unit's queue). The replaced AVAudioEngine was deallocated right after
-    // engine.stop(), while voice processing was still notifying the
-    // AVAudioIOUnit being destroyed. A stopped engine must outlive its stop
-    // by a grace period, after a rebuild and after the host stops alike, and
-    // the next engine must not wait for it.
-    @Test func aReplacedVoiceProcessingEngineIsNotReleasedWhileItMayStillBeNotified() async throws {
-        final class Weak: @unchecked Sendable {
-            private let lock = NSLock()
-            private var refs: [() -> FakeEngine?] = []
-            private var stops: Set<Int> = []
-            /// A new engine, held weakly; its stop is recorded here, so it
-            /// is seen after the engine is gone.
-            func make(_ onChange: @escaping @Sendable () -> Void) -> FakeEngine {
-                lock.withLock {
-                    let i = refs.count
-                    let e = FakeEngine(onChange: onChange) { [self] in _ = lock.withLock { stops.insert(i) } }
-                    refs.append { [weak e] in e }
-                    return e
-                }
-            }
-            func alive(_ i: Int) -> Bool { lock.withLock { i < refs.count && refs[i]() != nil } }
-            func stopped(_ i: Int) -> Bool { lock.withLock { stops.contains(i) } }
-            var count: Int { lock.withLock { refs.count } }
-        }
-        let built = Weak()
-        let grace = 0.6
-        // Holds engines only weakly (Probe keeps them alive).
-        let host = EngineHost<FakeEngine>(label: "neo.audio.engine.test",
-                                          timing: .init(debounce: 0.05, maxWait: 1, retireGrace: grace),
-                                          factory: { _, onChange in built.make(onChange) },
-                                          signature: { _ in DeviceSignature() })
+    // Regression: after a failed rebuild nothing tried again until the next
+    // device or settings change, so a device switch (VPIO refusing the
+    // devices while they move: most rebuilds fail during one) could leave
+    // the app with no engine, and no microphone. A failed rebuild is retried
+    // with a backoff, and each attempt is reported.
+    @Test func aFailedRebuildIsRetriedUntilAnEngineRuns() async throws {
+        let p = Probe()
+        let host = p.host()
         try host.start(config: EngineConfig()) { _ in }
+        p.failuresLeft = 2
+        host.request(immediate: true)
+        try await eventually { p.outcomes.count >= 3 }
+        let kinds = p.outcomes.map { if case .success = $0 { "ok" } else { "failed" } }
+        #expect(kinds == ["failed", "failed", "ok"])
+        #expect(host.withEngine { $0 != nil }, "no engine after the retries")
+        try await settle()
+        #expect(p.outcomes.count == 3, "attempts went on after a success")
+    }
 
-        // The user picks another input device: one rebuild.
-        let t0 = Date()
-        host.request(config: EngineConfig(inputUID: "other"), immediate: true)
-        try await eventually { host.rebuildCount == 1 && built.count == 2 }
-        #expect(Date().timeIntervalSince(t0) < grace, "the next engine waited for the retired one")
-        #expect(built.alive(0), "the replaced engine was released right after stop")
-        #expect(built.stopped(0), "the replaced engine was not stopped")
-        try await settle(grace / 2)
-        #expect(built.alive(0), "the replaced engine was released before the grace period ended")
-        try await eventually(grace * 3) { !built.alive(0) }
-        #expect(!built.alive(0), "the replaced engine was never released")
-
-        // The host stops for good: the same rule.
+    @Test func aRebuildThatKeepsFailingGivesUpAfterTheLastRetry() async throws {
+        let p = Probe()
+        let host = p.host()
+        try host.start(config: EngineConfig()) { _ in }
+        p.failuresLeft = .max
+        host.request(immediate: true)
+        // The rebuild and four retries (0.05 + 0.1 + 0.2 + 0.4 s apart).
+        try await eventually { p.outcomes.count >= 5 }
+        try await settle(1)
+        #expect(p.outcomes.count == 5)
+        #expect(p.builds == 6) // the start, then five attempts
+        #expect(host.withEngine { $0 == nil })
+        // A new request starts over, and stop() cancels the retry it left.
+        host.request(immediate: true)
+        try await eventually { p.outcomes.count >= 6 }
         host.stop()
-        try await settle(0.1)
-        #expect(built.alive(1), "the last engine was released right after stop")
-        #expect(built.stopped(1), "the last engine was not stopped")
-        try await eventually(grace * 3) { !built.alive(1) }
-        #expect(!built.alive(1), "the last engine was never released")
+        try await settle(0.6)
+        #expect(p.outcomes.count == 6, "a retry ran after stop()")
     }
 
     @Test func catchingObjCPassesSwiftErrorsAndValuesThrough() throws {

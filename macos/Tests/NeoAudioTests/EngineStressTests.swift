@@ -155,6 +155,7 @@ struct EngineStressTests {
         let mixer = MixerStorage()
         let chain = ChainCounter()
         let failures = ChainCounter()
+        let successes = ChainCounter()
         let reasons = Tally()
         // Built so it can name the host in onRebuilt (chained requests).
         let box = HostBox()
@@ -167,7 +168,9 @@ struct EngineStressTests {
                 return e
             },
             onRebuilt: { result in
-                if case .failure(let error) = result {
+                switch result {
+                case .success: successes.add()
+                case .failure(let error):
                     failures.add()
                     reasons.add("\(error)")
                 }
@@ -228,21 +231,21 @@ struct EngineStressTests {
             }
         }
         let toggles = toggler.stop()
-        // Settle on the real defaults, then one last rebuild that must work.
-        // Right after the churn a start can still fail (_auv3 != nil, seen in
-        // the VM): try a few times, and say how many it took.
+        // Settle on the real defaults, then one last rebuild that must end
+        // with a running engine. Right after the churn it can still fail
+        // (_auv3 != nil, seen in the VM): the host's own retries (0.5 to
+        // 4 s apart) must get it there, with no new request.
         try await Task.sleep(for: .milliseconds(500))
-        var attempt = 0
-        var report: EngineReport!
-        while report == nil {
-            attempt += 1
-            do {
-                report = try host.start(config: base) { $0.report }
-            } catch where attempt < 5 {
-                print("STRESS host final start attempt \(attempt): \(error)")
-                try await Task.sleep(for: .seconds(1))
-            }
+        let okBefore = successes.value, failedBefore = failures.value
+        let tFinal = Date()
+        host.request(config: base, immediate: true)
+        while successes.value == okBefore && Date().timeIntervalSince(tFinal) < 15 {
+            try await Task.sleep(for: .milliseconds(50))
         }
+        let finalReport = host.withEngine { $0?.report }
+        print("STRESS host final rebuild: \(failures.value - failedBefore) failed attempts, "
+            + "\(String(format: "%.1f", Date().timeIntervalSince(tFinal))) s, engine \(finalReport.map { "\($0)" } ?? "none")")
+        let report = try #require(finalReport, "no engine after the final rebuild and its retries")
         let stale = host.staleNotifications
         host.stop()
         _ = host.withEngine { _ in 0 } // wait for the stop

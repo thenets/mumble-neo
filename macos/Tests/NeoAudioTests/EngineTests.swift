@@ -123,6 +123,33 @@ struct EngineManualTests {
         #expect(c.stats().framesSent > 40)
     }
 
+    // Regression: changing the input device crashed the app (EXC_BAD_ACCESS
+    // in AVAudioIOUnit::IOUnitPropertyListener, on the voice-processing
+    // unit's queue). An AVAudioEngine that had voice processing on was
+    // destroyed right after it stopped (or after a failed start), while VPIO
+    // was still delivering a property change to its AVAudioIOUnit. However
+    // an AudioEngine goes away, its AVAudioEngine is stopped at once but
+    // destroyed only after a grace period. (Manual rendering: no voice
+    // processing here, but the same path.)
+    @Test func aReleasedEngineKeepsItsAVAudioEngineAliveForTheGracePeriod() async throws {
+        let grace = 0.5
+        weak var av: AVAudioEngine?
+        try autoreleasepool {
+            let e = AudioEngine(config: EngineConfig(captureEnabled: false), capture: CaptureStorage(),
+                                mixer: MixerStorage(), releaseGrace: grace)
+            try e.startManual()
+            av = e.engine
+            #expect(av?.isRunning == true)
+        }
+        #expect(av != nil, "the AVAudioEngine was destroyed with its AudioEngine")
+        #expect(av?.isRunning == false, "the AVAudioEngine was not stopped at once")
+        try await Task.sleep(for: .seconds(grace / 2))
+        #expect(av != nil, "the AVAudioEngine was destroyed before the grace period ended")
+        let end = Date().addingTimeInterval(grace * 6)
+        while av != nil && Date() < end { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(av == nil, "the AVAudioEngine was never destroyed")
+    }
+
     @Test func optionsFromTheEnvironment() {
         let o = AudioController.Options.fromEnvironment(["NEO_TEST_TONE_HZ": "440", "NEO_TEST_RECORD": "/tmp/x.wav"])
         #expect(o.testToneHz == 440)

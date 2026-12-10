@@ -25,11 +25,17 @@
 //     for the output): choosing the output device moves the input with it.
 //     Distinct input and output devices on the plain path would need a
 //     private aggregate of the two (not done yet).
-//   - Deallocating an engine right after stop(), voice processing still on,
-//     can crash on the VPIO unit's queue (a property-change notification
-//     reaching the freed AVAudioIOUnit; seen on a user's Mac when changing
-//     the input device). stop() turns voice processing off, and EngineHost
-//     holds a stopped engine for a grace period before releasing it.
+//   - Destroying an AVAudioEngine that had voice processing on, soon after
+//     anything that makes VPIO post a property change (a start, a property
+//     set, a stop, a device change), can crash on the VPIO unit's queue:
+//     the notification reaches the AVAudioIOUnit being freed
+//     (EXC_BAD_ACCESS in AVAudioIOUnit::IOUnitPropertyListener; seen on a
+//     user's Mac when changing the input device, and in the VM with a bare
+//     AVAudioEngine). Turning voice processing off at stop crashes the same
+//     way: it destroys the VPIO AVAudioIOUnit on the spot. So deinit stops
+//     the engine at once and hands the AVAudioEngine to EngineGraveyard,
+//     which releases it after releaseGrace (1.5 s), on every path: a failed
+//     start, a rebuild, the host stopping.
 //
 // Manual (offline) rendering: no device at all, the source node pulled by
 // renderOffline; the input side gets samples from a block. For host tests
@@ -106,6 +112,25 @@ public struct EngineReport: Sendable, CustomStringConvertible {
     }
 }
 
+/// Keeps stopped AVAudioEngines alive for a grace period, then releases them
+/// on its own queue (never the main thread, never EngineHost's, which goes on
+/// building the next engine). Nothing waits for it: at quit the process just
+/// ends with whatever it still holds.
+enum EngineGraveyard {
+    private final class Held: @unchecked Sendable {
+        let object: AnyObject
+        init(_ object: AnyObject) { self.object = object }
+    }
+
+    private static let queue = DispatchQueue(label: "neo.audio.engine.release", qos: .utility,
+                                             autoreleaseFrequency: .workItem)
+
+    static func hold(_ object: AnyObject, for grace: TimeInterval) {
+        let held = Held(object)
+        queue.asyncAfter(deadline: .now() + grace) { withExtendedLifetime(held) {} }
+    }
+}
+
 /// Use from one thread (EngineHost's queue); only the node blocks and the
 /// configuration-change callback run elsewhere.
 public final class AudioEngine: @unchecked Sendable {
@@ -116,8 +141,8 @@ public final class AudioEngine: @unchecked Sendable {
     private var sink: AVAudioSinkNode?
     private var source: AVAudioSourceNode?
     private var observer: NSObjectProtocol?
-    /// Voice processing was turned on on the input node (stop turns it off).
-    private var voiceProcessingOn = false
+    /// How long the AVAudioEngine outlives this object (see deinit).
+    private let releaseGrace: TimeInterval
     public private(set) var report = EngineReport()
     public private(set) var running = false
     /// Called when the engine's configuration changed (device lost, format
@@ -129,13 +154,29 @@ public final class AudioEngine: @unchecked Sendable {
     public var inputRate: Double { report.inputRate }
     public var outputRate: Double { report.outputRate }
 
-    public init(config: EngineConfig, capture: CaptureStorage, mixer: MixerStorage) {
+    /// - Parameter releaseGrace: how long the AVAudioEngine is kept alive
+    ///   after this object goes away (see deinit).
+    public init(config: EngineConfig, capture: CaptureStorage, mixer: MixerStorage,
+                releaseGrace: TimeInterval = AudioEngine.defaultReleaseGrace) {
         self.config = config
         self.capture = capture
         self.mixer = mixer
+        self.releaseGrace = releaseGrace
     }
 
-    deinit { stop() }
+    public static let defaultReleaseGrace: TimeInterval = 1.5
+
+    /// Stopped now; destroyed later. Voice processing may still be
+    /// delivering a property change to the AVAudioIOUnit (it posts one after
+    /// a start, a property set, a stop, a device change), and destroying the
+    /// AVAudioEngine then frees that unit under it (the header). So the
+    /// AVAudioEngine goes to EngineGraveyard, which releases it after
+    /// releaseGrace. This covers every way an engine goes: a failed start,
+    /// a rebuild, the host stopping.
+    deinit {
+        stop()
+        EngineGraveyard.hold(engine, for: releaseGrace)
+    }
 
     // MARK: - realtime
 
@@ -165,7 +206,6 @@ public final class AudioEngine: @unchecked Sendable {
         if let input, config.voiceProcessing {
             do {
                 try input.setVoiceProcessingEnabled(true)
-                voiceProcessingOn = true
                 r.voiceProcessing = input.isVoiceProcessingEnabled
             } catch {
                 throw AudioEngineError.voiceProcessing(error)
@@ -240,11 +280,6 @@ public final class AudioEngine: @unchecked Sendable {
         if !engine.isRunning { onChange?() }
     }
 
-    /// Stops the engine and detaches the nodes; with voice processing on, it
-    /// is turned off too, so the VPIO unit is disposed of here, while this
-    /// engine and its AVAudioIOUnit are alive, rather than in the engine's
-    /// dealloc (EngineHost.swift's header: a notification VPIO still had in
-    /// flight crashed on a freed AVAudioIOUnit). Errors are ignored.
     public func stop() {
         if let observer { NotificationCenter.default.removeObserver(observer) }
         observer = nil
@@ -252,13 +287,7 @@ public final class AudioEngine: @unchecked Sendable {
             if engine.isRunning { engine.stop() }
             if let sink { engine.detach(sink) }
             if let source { engine.detach(source) }
-            if voiceProcessingOn {
-                // Only when it was turned on: inputNode would otherwise
-                // create the input unit (and open the microphone).
-                try? engine.inputNode.setVoiceProcessingEnabled(false)
-            }
         }
-        voiceProcessingOn = false
         sink = nil
         source = nil
         running = false
