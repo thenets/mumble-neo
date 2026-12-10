@@ -39,7 +39,8 @@ env:
   IMAGE: dist.thenets.org/mumble-neo
   # Where the publish job pushes: the repository variable PUSH_IMAGE
   # (registry/project/name). Unset, the publish job fails.
-  PUSH_IMAGE: ${{ vars.PUSH_IMAGE }}
+  # (MIRROR_IMAGE, its name while the image had another home, still works).
+  PUSH_IMAGE: ${{ vars.PUSH_IMAGE || vars.MIRROR_IMAGE }}
   # Go for the jobs that run outside the Dockerfile (keep in step with the
   # Dockerfile's GO_VERSION).
   GO_VERSION: "1.27.1"
