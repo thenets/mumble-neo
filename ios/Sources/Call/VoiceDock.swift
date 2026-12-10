@@ -80,9 +80,14 @@ struct VoiceDock: View {
                 Label("Reconnecting…", systemImage: "arrow.triangle.2.circlepath")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Neo.warn)
+            } else if let channel, channel.parent == nil {
+                // The root channel: the server's name is already the home
+                // screen's title, so the dock shows only the voice icon.
+                Image(systemName: "speaker.wave.2.fill").foregroundStyle(Neo.accent)
+                    .accessibilityLabel("In \(channel.name)")
             } else {
                 Label {
-                    Text(channel.map { $0.parent == nil ? (s.config?.serverName.nilIfEmpty ?? $0.name) : $0.name } ?? "Not in a channel")
+                    Text(channel?.name ?? "Not in a channel")
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
                 } icon: {
