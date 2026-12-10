@@ -3,6 +3,11 @@
 // Mumble Neo for Mac: the native macOS client (SwiftPM only, no .xcodeproj).
 // `make macos` builds LibNeo.xcframework (the Go protocol core), then this
 // package, then assembles "build/Mumble Neo.app" (scripts/bundle.sh).
+//
+// The iPhone app (ios/, an xcodegen project) depends on this package by
+// path and links its library products; `make ios-libneo` adds the iOS
+// slices to both xcframeworks. NeoApp, the macOS executable, and Sparkle
+// stay macOS only.
 import PackageDescription
 
 // The Go runtime in the c-archive needs these from the system.
@@ -14,9 +19,15 @@ let goRuntimeLinker: [LinkerSetting] = [
 
 let package = Package(
     name: "MumbleNeo",
-    platforms: [.macOS(.v15)],
+    platforms: [.macOS(.v15), .iOS(.v18)],
     products: [
         .executable(name: "NeoApp", targets: ["NeoApp"]),
+        // What the iPhone app (ios/project.yml) links.
+        .library(name: "NeoKit", targets: ["NeoKit"]),
+        .library(name: "NeoAudio", targets: ["NeoAudio"]),
+        .library(name: "NeoVideo", targets: ["NeoVideo"]),
+        .library(name: "NeoLive", targets: ["NeoLive"]),
+        .library(name: "NeoUI", targets: ["NeoUI"]),
     ],
     dependencies: [
         // Pinned in Package.resolved; scripts/tools/protoc-gen-swift.sh builds the
@@ -87,7 +98,7 @@ let package = Package(
             name: "NeoApp",
             dependencies: [
                 "NeoUI", "NeoKit", "NeoAudio", "NeoLive", "NeoVideo",
-                .product(name: "Sparkle", package: "Sparkle"),
+                .product(name: "Sparkle", package: "Sparkle", condition: .when(platforms: [.macOS])),
             ],
             // Sparkle.framework is embedded in Contents/Frameworks
             // (scripts/bundle.sh); SwiftPM's own rpath (@loader_path) finds
