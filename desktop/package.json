@@ -5,6 +5,13 @@
   "private": true,
   "description": "Mumble Neo desktop app: a thin shell around the web client its server serves",
   "homepage": "https://github.com/thenets/mumble-neo",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/thenets/mumble-neo.git"
+  },
+  "bugs": {
+    "url": "https://github.com/thenets/mumble-neo/issues"
+  },
   "author": {
     "name": "the mumble-neo authors",
     "email": "mumble-neo@users.noreply.thenets.org"
