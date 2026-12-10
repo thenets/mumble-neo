@@ -29,6 +29,7 @@
 //   NEO_AUTOJOIN=1         press Join at launch in the scenarios that stay
 //                           on the join screen (tofu: the certificate
 //                           sheet; name-taken: the refusal under the name)
+//   NEO_DOCK=expanded       open the voice dock's audio details once joined
 //   NEO_DEMO_VOICE=1        seed two voice targets (a whisper to Alice, a
 //                           shout into Gaming) so the whisper control shows
 //   NEO_DEMO_CHAT=1         seed a conversation (Markdown, a mention, a long
@@ -89,6 +90,8 @@ struct LaunchOptions: Equatable {
     var dialog: String?
     var micMode: MicMode?
     var demoVoice = false
+    /// NEO_DOCK=expanded: the dock's audio details open once joined.
+    var dockExpanded = false
     var demoChat = false
     var autoJoin = false
     var landscape = false
@@ -138,6 +141,7 @@ struct LaunchOptions: Equatable {
             if o.micMode == nil { o.warnings.append("unknown NEO_MIC_MODE \(m)") }
         }
         o.demoVoice = value("NEO_DEMO_VOICE") == "1"
+        o.dockExpanded = value("NEO_DOCK") == "expanded"
         o.demoChat = value("NEO_DEMO_CHAT") == "1"
         o.autoJoin = value("NEO_AUTOJOIN") == "1"
         o.landscape = value("NEO_ORIENTATION") == "landscape"

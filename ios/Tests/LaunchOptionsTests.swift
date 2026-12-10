@@ -71,6 +71,8 @@ import Testing
         #expect(parse(["NEO_MIC_MODE": "ptt-mute"]).micMode == .pttMute)
         #expect(parse(["NEO_MIC_MODE": "loud"]).micMode == nil)
         #expect(parse(["NEO_DEMO_VOICE": "1"]).demoVoice)
+        #expect(parse(["NEO_DOCK": "expanded"]).dockExpanded)
+        #expect(!parse([:]).dockExpanded)
         #expect(parse(["NEO_AUTOJOIN": "1"]).autoJoin)
         #expect(!parse([:]).autoJoin)
         #expect(parse(["NEO_ORIENTATION": "landscape"]).landscape)

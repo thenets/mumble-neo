@@ -2,9 +2,13 @@
 // is. Mute and deafen, the big push-to-talk button (or the level in voice
 // activity), a press-and-hold whisper button when voice targets exist, and
 // disconnect behind a confirmation; above them your channel, the whisper
-// target picker and the transport. While the keyboard is up it folds to one
-// row so the composer keeps its room. DockPlan says what shows; the actions
-// are the macOS VoiceDock's (see DockPlan.swift).
+// target picker and the transport (dropped, then the route's name too,
+// when the channel's name needs the room). Swiped up (or its grabber
+// tapped), it shows the audio details: microphone, output, noise handling
+// (Audio/DockDetails.swift); swiped down, it folds them away. While the
+// keyboard is up it folds to one row so the composer keeps its room.
+// DockPlan says what shows; the actions are the macOS VoiceDock's (see
+// DockPlan.swift).
 
 import NeoKit
 import NeoUI
@@ -23,9 +27,25 @@ struct VoiceDock: View {
         // Landscape: one row (the height is scarce, the width is not), the
         // channel and transport line dropped, every control kept.
         let short = verticalSize == .compact
+        let full = !plan.compact && !short
+        let expanded = full && nav.dockExpanded
         VStack(spacing: plan.compact || short ? 0 : 12) {
             AudioNotices()  // Audio/PhoneAudio.swift: listen-only, interrupted
-            if !plan.compact && !short { statusRow(plan) }
+            if full {
+                VStack(spacing: 4) {
+                    grabber(expanded)
+                    statusRow(plan)
+                }
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 12).onEnded { g in
+                    let dy = g.translation.height
+                    if dy < -24 { nav.dockExpanded = true } else if dy > 24 { nav.dockExpanded = false }
+                })
+                if expanded {
+                    DockDetails()
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
             HStack(spacing: 10) {
                 if short && !plan.compact && !plan.targets.isEmpty { WhisperPicker(plan: plan) }
                 DockToggle(label: plan.muteLabel, symbol: plan.muteSymbol, latched: plan.muted, compact: plan.compact) {
@@ -49,12 +69,14 @@ struct VoiceDock: View {
             }
         }
         .padding(.horizontal, plan.compact ? 8 : 12)
+        .padding(.top, full ? 4 : 0)
         .padding(.vertical, plan.compact ? 6 : short ? 8 : 12)
         .frame(maxWidth: short ? 720 : .infinity)
         .neoGlass(in: RoundedRectangle(cornerRadius: plan.compact ? 26 : 30, style: .continuous))
         .padding(.horizontal, 10)
         .padding(.bottom, plan.compact ? 6 : 2)
         .animation(.snappy(duration: 0.2), value: plan.compact)
+        .animation(.snappy(duration: 0.25), value: expanded)
         // The disconnect confirmation is CallView's: every screen of the
         // stack has its own dock, and one dialog must answer them all.
     }
@@ -71,39 +93,74 @@ struct VoiceDock: View {
         }
     }
 
+    /// The bar at the top of the dock: swipe up or tap for the details.
+    func grabber(_ expanded: Bool) -> some View {
+        Button {
+            nav.dockExpanded.toggle()
+        } label: {
+            Capsule()
+                .fill(.tertiary)
+                .frame(width: 36, height: 5)
+                .frame(maxWidth: .infinity, minHeight: 14)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(expanded ? "Hide audio details" : "Show audio details")
+        .accessibilityIdentifier("dock-grabber")
+    }
+
     @ViewBuilder
     func statusRow(_ plan: DockPlan) -> some View {
         let s = model.state
-        let channel = s.selfUser.flatMap { s.channels[$0.channel] }
-        HStack(spacing: 8) {
-            if case .reconnecting = s.status {
-                Label("Reconnecting…", systemImage: "arrow.triangle.2.circlepath")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Neo.warn)
-            } else if let channel, channel.parent == nil {
-                // The root channel: the server's name is already the home
-                // screen's title, so the dock shows only the voice icon.
-                Image(systemName: "speaker.wave.2.fill").foregroundStyle(Neo.accent)
-                    .accessibilityLabel("In \(channel.name)")
-            } else {
-                Label {
-                    Text(channel?.name ?? "Not in a channel")
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                } icon: {
-                    Image(systemName: "speaker.wave.2.fill").foregroundStyle(Neo.accent)
-                }
-                .accessibilityLabel("In \(channel?.name ?? "no channel")")
-            }
-            Spacer(minLength: 6)
-            if !plan.targets.isEmpty { WhisperPicker(plan: plan) }
-            if s.status.phase == .connected {
-                AudioRouteLabel()
-                TransportBadge(stats: model.stats)
-            }
-            SpeakerToggle()  // only on the built-in route
+        let connected = s.status.phase == .connected
+        // The channel's name keeps its room: the widest row that fits it
+        // whole, the route's name and then the transport dropped in turn,
+        // and last the name itself truncated.
+        ViewThatFits(in: .horizontal) {
+            statusLine(plan, route: connected, transport: connected, truncate: false)
+            statusLine(plan, route: false, transport: connected, truncate: false)
+            statusLine(plan, route: false, transport: false, truncate: false)
+            statusLine(plan, route: false, transport: false, truncate: true)
         }
         .padding(.horizontal, 6)
+    }
+
+    func statusLine(_ plan: DockPlan, route: Bool, transport: Bool, truncate: Bool) -> some View {
+        HStack(spacing: 8) {
+            channelLabel(truncate: truncate)
+            Spacer(minLength: 6)
+            if !plan.targets.isEmpty { WhisperPicker(plan: plan).fixedSize() }
+            if route { AudioRouteLabel().fixedSize() }
+            if transport { TransportBadge(stats: model.stats) }
+            SpeakerToggle()  // only on the built-in route
+        }
+    }
+
+    @ViewBuilder
+    func channelLabel(truncate: Bool) -> some View {
+        let s = model.state
+        let channel = s.selfUser.flatMap { s.channels[$0.channel] }
+        if case .reconnecting = s.status {
+            Label("Reconnecting…", systemImage: "arrow.triangle.2.circlepath")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Neo.warn)
+                .fixedSize(horizontal: !truncate, vertical: false)
+        } else if let channel, channel.parent == nil {
+            // The root channel: the server's name is already the home
+            // screen's title, so the dock shows only the voice icon.
+            Image(systemName: "speaker.wave.2.fill").foregroundStyle(Neo.accent)
+                .accessibilityLabel("In \(channel.name)")
+        } else {
+            Label {
+                Text(channel?.name ?? "Not in a channel")
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+            } icon: {
+                Image(systemName: "speaker.wave.2.fill").foregroundStyle(Neo.accent)
+            }
+            .fixedSize(horizontal: !truncate, vertical: false)
+            .accessibilityLabel("In \(channel?.name ?? "no channel")")
+        }
     }
 }
 

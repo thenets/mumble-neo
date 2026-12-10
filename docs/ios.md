@@ -107,6 +107,7 @@ quiet`). The list is also at the top of `ios/Sources/App/LaunchOptions.swift`.
 | `NEO_MIC_MODE=vad\|ptt\|ptt-mute` | Start in this transmit mode. |
 | `NEO_ORIENTATION=landscape` | Turn to landscape at launch (a headless simulator has no rotate command). |
 | `NEO_AUTOJOIN=1` | Press Join at launch in the scenarios that stay on the join screen (`tofu`: the certificate sheet; `name-taken`: the refusal under the name). |
+| `NEO_DOCK=expanded` | Open the voice dock's audio details once joined. |
 | `NEO_DEMO_VOICE=1`, `NEO_DEMO_CHAT=1` | Seed voice targets (the whisper control shows) or a conversation, for screenshots on FakeEngine. |
 | `NEO_TEST_CAMERA=synthetic\|device\|off` | The camera: the synthetic test pattern (the default in test mode), AVFoundation's cameras (the default otherwise), or none (receive only). |
 | `NEO_TEST_*` | Test mode ([below](#test-mode-and-the-end-to-end-suite)). |
@@ -151,8 +152,16 @@ quiet`). The list is also at the top of `ios/Sources/App/LaunchOptions.swift`.
   deafen, the press-and-hold talk button in the two push-to-talk modes (the
   level in voice activity), a press-and-hold whisper button when voice
   targets exist (with a picker), and disconnect behind a confirmation.
-  Above them: your channel, the audio route's name, the transport and round
-  trip, and the speaker/earpiece toggle on the built-in route. Notices go
+  Above them: your channel (only the voice icon in the root channel, whose
+  name is the home screen's title), the audio route's name, the transport
+  and round trip, and the speaker/earpiece toggle on the built-in route; a
+  long channel name keeps its room, the route's name and then the transport
+  giving way. Swiped up (or its grabber tapped), the dock shows the audio
+  details: the microphone, the system's route picker for the output,
+  noise suppression and echo cancellation, the iOS microphone mode
+  (Standard, Voice Isolation, Wide Spectrum; the system's picker, while
+  voice processing runs) and a link to Settings › Voice. Swiped down, it
+  folds them away. Notices go
   on top of it: listen only, with a button to the app's page in the
   Settings app, when the microphone is refused; "Audio was interrupted.
   Tap to resume." after an interruption the system did not end by itself.
@@ -183,10 +192,12 @@ session's notifications.
   `notifyOthersOnDeactivation` when the audio stops, so other apps' audio
   comes back.
 - **Devices:** the inputs are the session's (built-in, headset,
-  Bluetooth), chosen by UID in Settings › Voice; a stored input that is
+  Bluetooth), chosen by UID in Settings › Voice or the dock's details; a stored input that is
   not connected falls back to the system's choice with a note. Outputs
-  cannot be chosen on iOS: the route decides, and the app's only choice is
-  loudspeaker (the default) or earpiece, on the built-in route only. That
+  cannot be chosen by the app on iOS: the route decides (the system's
+  route picker, in the dock's details, changes it), and the app's own
+  choice is loudspeaker (the default) or earpiece, on the built-in route
+  only. That
   choice is not saved.
 - **Route changes** rebuild the engine only when the route's ports or the
   chosen input moved (the same signature check as the Mac's device
@@ -258,7 +269,7 @@ engine; a fake run keeps them in memory.
 
 ```
 ios/Sources   the app target: App/ (entry, AppContext, EngineFactory, LaunchOptions, PhoneNavigation, RootView),
-              Join/, Call/ (home, voice dock, member sheet, cameras), Chat/, Settings/, Audio/ (PhoneAudio),
+              Join/, Call/ (home, voice dock, member sheet, cameras), Chat/, Settings/, Audio/ (PhoneAudio, DockDetails),
               Shared/, TestMode/ (PhoneTestModeHost)
 ──────────── the SwiftPM package in macos/ (library products) ────────────
 NeoTestMode   test mode's words, shared with the Mac app

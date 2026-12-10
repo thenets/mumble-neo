@@ -32,6 +32,8 @@ final class PhoneNavigation {
     var keyboardVisible = false
     /// The voice target the whisper button talks to while held (0: none picked).
     var whisperChoice: UInt32 = 0
+    /// The voice dock is swiped up: its audio details show (DockDetails).
+    var dockExpanded = false
 
     /// Open the chat on a conversation (from the member card, the home list).
     func openChat(_ model: AppModel, target: ChatTarget? = nil) {

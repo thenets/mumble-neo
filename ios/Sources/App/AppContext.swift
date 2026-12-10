@@ -109,6 +109,7 @@ final class AppContext {
             started = true
             if let fake = model.engine as? FakeEngine { self.scenario?.afterConnect(fake) }
             if self.launch.demoVoice { DemoVoice.seed(model) }
+            if self.launch.dockExpanded { self.nav.dockExpanded = true }
             if self.launch.demoChat, let fake = model.engine as? FakeEngine { DemoChat.seed(model, engine: fake) }
             let launch = self.launch
             let nav = self.nav
