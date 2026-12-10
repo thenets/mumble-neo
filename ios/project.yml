@@ -64,7 +64,12 @@ targets:
         CURRENT_PROJECT_VERSION: "0"
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: "$(IOS_TEAM_ID)"
-        "CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]": NO
+        # The simulator build is signed ad hoc ("Sign to Run Locally", no
+        # team), with the Keychain access group as its entitlement: unsigned,
+        # every Keychain call fails with errSecMissingEntitlement, and the
+        # app keeps neither its identity key nor remembered passwords.
+        "CODE_SIGN_IDENTITY[sdk=iphonesimulator*]": "-"
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]": Resources/Simulator.entitlements
     # The app's scheme also runs its unit tests (make ios-test).
     scheme:
       testTargets:

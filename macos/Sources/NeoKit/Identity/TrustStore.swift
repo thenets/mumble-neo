@@ -132,16 +132,31 @@ public struct KeychainSecrets: SecretStore {
     public init(service: String = KeychainSecrets.passwordService) { self.service = service }
 
     public func secret(_ account: String) -> String? {
-        guard let (data, _) = (try? Keychain.read(service: service, account: account)) ?? nil else { return nil }
-        return String(data: data, encoding: .utf8)
+        do {
+            guard let (data, _) = try Keychain.read(service: service, account: account) else { return nil }
+            return String(data: data, encoding: .utf8)
+        } catch {
+            Self.warn("cannot read a remembered password (\(error))")
+            return nil
+        }
     }
 
     public func setSecret(_ value: String?, _ account: String) {
-        if let value, !value.isEmpty {
-            try? Keychain.write(Data(value.utf8), service: service, account: account)
-        } else {
-            try? Keychain.delete(service: service, account: account)
+        do {
+            if let value, !value.isEmpty {
+                try Keychain.write(Data(value.utf8), service: service, account: account)
+            } else {
+                try Keychain.delete(service: service, account: account)
+            }
+        } catch {
+            Self.warn("cannot remember the password (\(error))")
         }
+    }
+
+    /// A refused Keychain call on stderr: the join form still works, it
+    /// just forgets the password, and this says why.
+    static func warn(_ text: String) {
+        FileHandle.standardError.write(Data("mumble-neo: \(text)\n".utf8))
     }
 }
 
