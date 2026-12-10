@@ -15,10 +15,18 @@ import Testing
 
 private final class FakeEngine: HostedEngine, @unchecked Sendable {
     let onChange: @Sendable () -> Void
+    private let onStop: (@Sendable () -> Void)?
     private(set) var stopped = false
 
-    init(onChange: @escaping @Sendable () -> Void) { self.onChange = onChange }
-    func stop() { stopped = true }
+    init(onChange: @escaping @Sendable () -> Void, onStop: (@Sendable () -> Void)? = nil) {
+        self.onChange = onChange
+        self.onStop = onStop
+    }
+
+    func stop() {
+        stopped = true
+        onStop?()
+    }
 }
 
 /// What the fake factory saw (any thread).
@@ -229,6 +237,62 @@ struct EngineHostTests {
         p.engines.first?.onChange()
         try await settle(0.2)
         #expect(host.rebuildCount == 0)
+    }
+
+    // Regression: changing the input device crashed the app (EXC_BAD_ACCESS
+    // in AVAudioIOUnit::IOUnitPropertyListener, on the voice-processing
+    // unit's queue). The replaced AVAudioEngine was deallocated right after
+    // engine.stop(), while voice processing was still notifying the
+    // AVAudioIOUnit being destroyed. A stopped engine must outlive its stop
+    // by a grace period, after a rebuild and after the host stops alike, and
+    // the next engine must not wait for it.
+    @Test func aReplacedVoiceProcessingEngineIsNotReleasedWhileItMayStillBeNotified() async throws {
+        final class Weak: @unchecked Sendable {
+            private let lock = NSLock()
+            private var refs: [() -> FakeEngine?] = []
+            private var stops: Set<Int> = []
+            /// A new engine, held weakly; its stop is recorded here, so it
+            /// is seen after the engine is gone.
+            func make(_ onChange: @escaping @Sendable () -> Void) -> FakeEngine {
+                lock.withLock {
+                    let i = refs.count
+                    let e = FakeEngine(onChange: onChange) { [self] in _ = lock.withLock { stops.insert(i) } }
+                    refs.append { [weak e] in e }
+                    return e
+                }
+            }
+            func alive(_ i: Int) -> Bool { lock.withLock { i < refs.count && refs[i]() != nil } }
+            func stopped(_ i: Int) -> Bool { lock.withLock { stops.contains(i) } }
+            var count: Int { lock.withLock { refs.count } }
+        }
+        let built = Weak()
+        let grace = 0.6
+        // Holds engines only weakly (Probe keeps them alive).
+        let host = EngineHost<FakeEngine>(label: "neo.audio.engine.test",
+                                          timing: .init(debounce: 0.05, maxWait: 1, retireGrace: grace),
+                                          factory: { _, onChange in built.make(onChange) },
+                                          signature: { _ in DeviceSignature() })
+        try host.start(config: EngineConfig()) { _ in }
+
+        // The user picks another input device: one rebuild.
+        let t0 = Date()
+        host.request(config: EngineConfig(inputUID: "other"), immediate: true)
+        try await eventually { host.rebuildCount == 1 && built.count == 2 }
+        #expect(Date().timeIntervalSince(t0) < grace, "the next engine waited for the retired one")
+        #expect(built.alive(0), "the replaced engine was released right after stop")
+        #expect(built.stopped(0), "the replaced engine was not stopped")
+        try await settle(grace / 2)
+        #expect(built.alive(0), "the replaced engine was released before the grace period ended")
+        try await eventually(grace * 3) { !built.alive(0) }
+        #expect(!built.alive(0), "the replaced engine was never released")
+
+        // The host stops for good: the same rule.
+        host.stop()
+        try await settle(0.1)
+        #expect(built.alive(1), "the last engine was released right after stop")
+        #expect(built.stopped(1), "the last engine was not stopped")
+        try await eventually(grace * 3) { !built.alive(1) }
+        #expect(!built.alive(1), "the last engine was never released")
     }
 
     @Test func catchingObjCPassesSwiftErrorsAndValuesThrough() throws {

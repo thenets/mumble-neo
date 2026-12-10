@@ -25,6 +25,11 @@
 //     for the output): choosing the output device moves the input with it.
 //     Distinct input and output devices on the plain path would need a
 //     private aggregate of the two (not done yet).
+//   - Deallocating an engine right after stop(), voice processing still on,
+//     can crash on the VPIO unit's queue (a property-change notification
+//     reaching the freed AVAudioIOUnit; seen on a user's Mac when changing
+//     the input device). stop() turns voice processing off, and EngineHost
+//     holds a stopped engine for a grace period before releasing it.
 //
 // Manual (offline) rendering: no device at all, the source node pulled by
 // renderOffline; the input side gets samples from a block. For host tests
@@ -111,6 +116,8 @@ public final class AudioEngine: @unchecked Sendable {
     private var sink: AVAudioSinkNode?
     private var source: AVAudioSourceNode?
     private var observer: NSObjectProtocol?
+    /// Voice processing was turned on on the input node (stop turns it off).
+    private var voiceProcessingOn = false
     public private(set) var report = EngineReport()
     public private(set) var running = false
     /// Called when the engine's configuration changed (device lost, format
@@ -158,6 +165,7 @@ public final class AudioEngine: @unchecked Sendable {
         if let input, config.voiceProcessing {
             do {
                 try input.setVoiceProcessingEnabled(true)
+                voiceProcessingOn = true
                 r.voiceProcessing = input.isVoiceProcessingEnabled
             } catch {
                 throw AudioEngineError.voiceProcessing(error)
@@ -232,6 +240,11 @@ public final class AudioEngine: @unchecked Sendable {
         if !engine.isRunning { onChange?() }
     }
 
+    /// Stops the engine and detaches the nodes; with voice processing on, it
+    /// is turned off too, so the VPIO unit is disposed of here, while this
+    /// engine and its AVAudioIOUnit are alive, rather than in the engine's
+    /// dealloc (EngineHost.swift's header: a notification VPIO still had in
+    /// flight crashed on a freed AVAudioIOUnit). Errors are ignored.
     public func stop() {
         if let observer { NotificationCenter.default.removeObserver(observer) }
         observer = nil
@@ -239,7 +252,13 @@ public final class AudioEngine: @unchecked Sendable {
             if engine.isRunning { engine.stop() }
             if let sink { engine.detach(sink) }
             if let source { engine.detach(source) }
+            if voiceProcessingOn {
+                // Only when it was turned on: inputNode would otherwise
+                // create the input unit (and open the microphone).
+                try? engine.inputNode.setVoiceProcessingEnabled(false)
+            }
         }
+        voiceProcessingOn = false
         sink = nil
         source = nil
         running = false

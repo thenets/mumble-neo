@@ -138,6 +138,8 @@ NeoVpx    libvpx 1.17.0 + dotnet/scripts/neo_vpx.c (NeoVpx.xcframework, macos/sc
   rebuild. Requests are debounced, so a burst becomes one rebuild, and run
   one at a time. A replaced engine's notifications are ignored, and a
   device-list change rebuilds only when the default or chosen devices moved.
+  A stopped engine is held for a grace period before it is released (see
+  Known issues: a VPIO engine freed right after it stops can crash).
   AVAudioEngine raises Objective-C exceptions for some failures. The engine
   is built inside `catchingObjC` (an `@try` in `NeoObjC`), so an exception
   becomes an error. The app sets `NSApplicationCrashOnExceptions`, so any
@@ -556,6 +558,14 @@ Disconnect shows it. Done this way in `mumble-neo-mac` on 2026-12-09.
 - **Without VPIO** (echo cancellation off), input and output share one
   device: choosing the output moves the input with it.
 - **The VPIO input has 4 channels**; the voice is channel 0.
+- **A VPIO engine freed right after it stops can crash** on the
+  voice-processing unit's queue (`EXC_BAD_ACCESS` in
+  `AVAudioIOUnit::IOUnitPropertyListener`, seen when changing the input
+  device): a property-change notification still in flight reaches the freed
+  `AVAudioIOUnit`. `AudioEngine.stop()` turns voice processing off while the
+  engine is alive, and `EngineHost` keeps a stopped engine for
+  `Timing.retireGrace` (1.5 s) before releasing it; the next engine does not
+  wait.
 - **Ducking of other apps** is set to the minimum but unmeasured (needs
   real hardware).
 - **Notifications** are only reported in test mode; a real notification and
