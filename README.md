@@ -380,6 +380,12 @@ docs/                         deployment, configuration, protocol, CI, the apps,
 scripts/dev-restart.sh        what make dev runs
 ```
 
+## Contributing
+
+Issues and pull requests are welcome: [CONTRIBUTING.md](CONTRIBUTING.md) says
+how to build, which checks to run and where features land first. Report
+security problems privately, as [SECURITY.md](SECURITY.md) describes.
+
 ## Acknowledgements
 
 The feature set, the permission bits and the ACL/group semantics come from
