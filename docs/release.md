@@ -47,7 +47,6 @@ commit.
 | `/mumble-neo/` | The download page |
 | `/mumble-neo/<channel>/manifest.json` (+ `.sig`) | The newest release of the channel, every platform; signed with the site's ed25519 key |
 | `/mumble-neo/<channel>/appcast.xml` | The same for Sparkle on macOS |
-| `/mumble-neo/<channel>/MumbleNeo-<arch>.AppImage.zsync` | For AppImageUpdate (needs `zsyncmake` where `dist publish` runs) |
 | `/mumble-neo/releases/<version>/` | The files; never rewritten |
 
 Each client's updater documents how it reads and verifies the manifest
@@ -129,10 +128,8 @@ Each client's updater documents how it reads and verifies the manifest
   newer bundle is out, and points at the download page. Off in debug builds
   and test mode. `make linux-*` stamps the packages with `RELEASE_BUILD`;
   0.1.0 (build 848) predates the updater, so its users update once by hand.
-  The AppImage also embeds
-  `zsync|https://dist.thenets.org/mumble-neo/stable/MumbleNeo-<arch>.AppImage.zsync`
-  for AppImageUpdate and Gear Lever (`LINUX_APPIMAGE_CHANNEL`), which finds
-  nothing until a stable release exists. A Flatpak repository (so that
+  The AppImage embeds no update information for AppImageUpdate or Gear
+  Lever: that path would be checked by nothing but TLS. A Flatpak repository (so that
   `flatpak update` works) is a possible next step. Checked in the Linux VM
   against a local site with a throwaway key (aarch64): an update applied
   after a held call, a tampered download refused, a new build that does

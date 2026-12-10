@@ -746,9 +746,8 @@ Each runs `dotnet/scripts/native.sh` for the Linux rids on the host first,
 then, under the VM lock, syncs to `~/neo/$(LINUX_LANE)` and runs the
 package scripts there. `<version>` is `LINUX_VERSION` (default: `git
 describe`, without a leading `v`). Both packages are stamped with the
-release build (`RELEASE_BUILD`, as `NEO_BUILD`), and the AppImage carries
-the update information of `LINUX_APPIMAGE_CHANNEL` (stable by default): see
-[Updates](#updates). State stays in `linux/packaging/build/`
+release build (`RELEASE_BUILD`, as `NEO_BUILD`); the AppImage carries no
+update information for other tools: see [Updates](#updates). State stays in `linux/packaging/build/`
 in the VM (gitignored, kept by `sync.sh`), so rebuilds are incremental.
 
 | | |
@@ -1033,20 +1032,15 @@ the AppImage (`~/.local/share/mumble-neo`, the Secret Service,
 A new build that does not start is downloaded and offered again at the
 next check, as on Windows; nothing remembers that it failed.
 
-**Update information, for other tools.** The AppImage also carries
-`zsync|https://dist.thenets.org/mumble-neo/<channel>/MumbleNeo-<arch>.AppImage.zsync`
-in its `.upd_info` section (`appimagetool -u`, `container.sh`), with
-`<arch>` as the site names it (`arm64`, `x86_64`; `dist.toml`'s
-`zsync_name = "MumbleNeo"`; the live site has
-`/mumble-neo/beta/MumbleNeo-arm64.AppImage.zsync` and `…-x86_64…`). So
-AppImageUpdate and Gear Lever can update it too (by zsync's own checksums;
-the app's own updater trusts only the signed manifest). The channel is
-`LINUX_APPIMAGE_CHANNEL` (`APPIMAGE_CHANNEL` in `build.sh`): **stable** by
-default, because a build cannot know which channel it will be published
-to, and stable is what an install follows unless the user chooses Beta.
-Stable answers 404 until a stable release exists, so until then those tools
-find nothing; `LINUX_APPIMAGE_CHANNEL=beta` embeds beta instead, `none`
-nothing. Check it with `./MumbleNeo-*.AppImage --appimage-updateinformation`.
+**No update information for other tools.** The AppImage carries no
+`.upd_info` section (`appimagetool` runs without `-u`), so AppImageUpdate
+and Gear Lever do not update it: `./MumbleNeo-*.AppImage
+--appimage-updateinformation` prints nothing. Earlier builds embedded a
+zsync URL on the download site. That was a second way to update, checked
+only by TLS and zsync's own checksums, not by the release key, so it was
+removed; the app's own updater, which trusts only the signed manifest, is
+the one way an AppImage updates. Builds made before the change still carry
+the stable-channel URL.
 
 ### The Flatpak
 
@@ -1108,4 +1102,3 @@ with "The new version did not start, so the previous one was put back".
 A read-only folder gave "cannot update itself here" with the download
 page; `FLATPAK_ID` set (the Flatpak's detection, on the AppImage) gave the
 "available" notice from a scheduled check, with nothing downloaded.
-`--appimage-updateinformation` printed the stable zsync URL.

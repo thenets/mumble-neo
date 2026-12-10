@@ -645,10 +645,8 @@ linux-e2e-package-locked: # (linux-e2e-package, under the VM lock)
 # LINUX_VERSION names the files: MumbleNeo-<version>-<arch>.{flatpak,AppImage}.
 # Both are stamped with RELEASE_BUILD (the commit count, NeoBuild: what the
 # updater compares with the manifest's build), as windows-dist. The AppImage
-# carries the update information of LINUX_APPIMAGE_CHANNEL (stable, beta or
-# none) for AppImageUpdate and Gear Lever (docs/linux.md "Updates").
+# carries no update information for other tools (docs/linux.md "Updates").
 LINUX_VERSION ?= $(patsubst v%,%,$(VERSION))
-LINUX_APPIMAGE_CHANNEL ?= stable
 
 .PHONY: linux-flatpak linux-appimage linux-dist linux-packages-locked
 linux-flatpak: ## Native Linux app: the Flatpak bundle (aarch64), built in the VM, in linux/dist/
@@ -674,7 +672,7 @@ linux-packages-locked: # (the packages in LINUX_PACKAGES, kind:arch, under the V
 		*) echo "unknown package $$p" >&2; exit 2 ;; \
 		esac; \
 		echo "== $$kind $$arch"; \
-		linux/vm/ssh.sh "cd ~/neo/$(LINUX_LANE) && VERSION='$(LINUX_VERSION)' NEO_BUILD='$(RELEASE_BUILD)' APPIMAGE_CHANNEL='$(LINUX_APPIMAGE_CHANNEL)' $$script $$arch"; \
+		linux/vm/ssh.sh "cd ~/neo/$(LINUX_LANE) && VERSION='$(LINUX_VERSION)' NEO_BUILD='$(RELEASE_BUILD)' $$script $$arch"; \
 	done
 	mkdir -p linux/dist
 	linux/vm/ssh.sh 'cd ~/neo/$(LINUX_LANE)/linux/dist && tar -cf - MumbleNeo-$(LINUX_VERSION)-*' | tar -C linux/dist -xf -

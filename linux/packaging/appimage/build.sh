@@ -18,24 +18,22 @@
 # (Adw.ToggleGroup), and 24.04 has 1.5. Debian 13 has 1.7 and GTK 4.18, with
 # glibc 2.41, which is the floor for the AppImage (docs/linux.md, "Packaging").
 #
-# The update information (docs/linux.md "Updates"): the AppImage carries
-# zsync|https://dist.thenets.org/mumble-neo/<channel>/MumbleNeo-<arch>.AppImage.zsync
-# (<arch> as the site names it: arm64, x86_64), so AppImageUpdate and Gear
-# Lever can update it too; the app's own updater reads the signed manifest
-# instead.
+# The AppImage carries no update information (docs/linux.md "Updates"): the
+# app's own updater, which trusts only the site's signed manifest, is the one
+# way it updates. A zsync URL for AppImageUpdate and Gear Lever would be a
+# second path, checked by nothing but TLS.
 #
 # Environment: VERSION (as flatpak.sh), NEO_BUILD (the release build the app
-# compares with the manifest's; 0 = a development build), APPIMAGE_CHANNEL
-# (the channel in the update information: stable, beta, or none to embed
-# none; default stable), APPIMAGE_BASE (debian:trixie).
+# compares with the manifest's; 0 = a development build), APPIMAGE_BASE
+# (debian:trixie).
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../../.." && pwd)"
 arch="${1:-$(uname -m)}"
 case "$arch" in
-aarch64 | arm64) arch=aarch64 rid=linux-arm64 podarch=arm64 sitearch=arm64 ;;
-x86_64 | amd64 | x64) arch=x86_64 rid=linux-x64 podarch=amd64 sitearch=x86_64 ;;
+aarch64 | arm64) arch=aarch64 rid=linux-arm64 podarch=arm64 ;;
+x86_64 | amd64 | x64) arch=x86_64 rid=linux-x64 podarch=amd64 ;;
 *) echo "appimage/build.sh: unsupported arch $arch" >&2; exit 2 ;;
 esac
 [ "$(uname -s)" = Linux ] || { echo "appimage/build.sh: builds on Linux only (make linux-appimage runs it in the VM)" >&2; exit 1; }
@@ -51,13 +49,7 @@ version="${version#v}"
 base="${APPIMAGE_BASE:-docker.io/library/debian:trixie}"
 neo_build="${NEO_BUILD:-0}"
 case "$neo_build" in '' | *[!0-9]*) echo "appimage/build.sh: NEO_BUILD must be a number (got '$neo_build')" >&2; exit 2 ;; esac
-channel="${APPIMAGE_CHANNEL:-stable}"
-case "$channel" in
-none) update_info="" ;;
-stable | beta) update_info="zsync|https://dist.thenets.org/mumble-neo/$channel/MumbleNeo-$sitearch.AppImage.zsync" ;;
-*) echo "appimage/build.sh: APPIMAGE_CHANNEL must be stable, beta or none (got '$channel')" >&2; exit 2 ;;
-esac
-echo "appimage/build.sh: $version, build $neo_build, update information: ${update_info:-none}"
+echo "appimage/build.sh: $version, build $neo_build"
 
 build="$root/linux/packaging/build/appimage"
 work="$build/$arch"
@@ -80,7 +72,7 @@ if [ "$arch" != "$(uname -m)" ] && [ ! -e "/proc/sys/fs/binfmt_misc/qemu-$arch" 
 fi
 podman run --rm --arch "$podarch" --security-opt label=disable \
 	-v "$root:/src" "$base" \
-	bash /src/linux/packaging/appimage/container.sh "$arch" "$version" "/src/linux/packaging/build/appimage/$arch" "$update_info"
+	bash /src/linux/packaging/appimage/container.sh "$arch" "$version" "/src/linux/packaging/build/appimage/$arch"
 
 out="$root/linux/dist/MumbleNeo-$version-$arch.AppImage"
 mv "$work/MumbleNeo-$version-$arch.AppImage" "$out"
