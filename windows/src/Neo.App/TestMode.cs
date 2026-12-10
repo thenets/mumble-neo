@@ -1,5 +1,5 @@
 // Test mode, for the end-to-end suites (windows/test/e2e-voice.mjs through
-// web/integration/native-e2e.mjs): a port of macos/Sources/NeoApp/TestMode.swift.
+// web/integration/native-e2e.mjs): a port of macos/Sources/NeoTestMode/TestMode.swift.
 // Nothing drives a WinUI window from outside, so the app joins by itself,
 // says what happens ("neotest <word> k=v" lines) and takes commands
 // (Neo.Shell's TestModeIO: stdin, or TCP with NEO_TEST_CONTROL=tcp:<host>:<port>).

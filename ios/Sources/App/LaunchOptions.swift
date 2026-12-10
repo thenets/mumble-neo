@@ -9,8 +9,11 @@
 //   NEO_FAKE=<scenario>     run on FakeEngine (FakeScenario: join, default,
 //                           quiet, reconnecting, classic, name-taken, tofu,
 //                           cameras; 1 = default)
-//   NEO_EPHEMERAL=1         keep settings, recent servers and pins in memory
-//                           only (implied by NEO_FAKE)
+//   NEO_EPHEMERAL=1         keep settings, recent servers, pins, passwords
+//                           and the identity key in memory only, no Keychain
+//                           (implied by NEO_FAKE)
+//   NEO_IDENTITY_FILE=path  keep the identity key in this file, not the
+//                           Keychain (a path the app can write: its container)
 //   NEO_APPEARANCE=light|dark   force the colour scheme
 //   NEO_SCREEN=<screen>     once joined, open a screen: chat, settings,
 //                           member (Alice's card; member:<session> for
@@ -30,12 +33,20 @@
 //                           shout into Gaming) so the whisper control shows
 //   NEO_DEMO_CHAT=1         seed a conversation (Markdown, a mention, a long
 //                           line, a direct message from Alice) for the chat
+//   NEO_TEST_JOIN=host:port[/channel]   test mode: join at launch, "neotest"
+//                           lines on stdout, commands on stdin (NeoTestMode;
+//                           ios/Sources/TestMode/PhoneTestMode.swift), with
+//                           NEO_TEST_NAME, NEO_TEST_TRANSPORT, NEO_TEST_TOFU,
+//                           NEO_TEST_CAMERA, NEO_TEST_ADMIN_TOKEN,
+//                           NEO_TEST_LINK_CODE; implies NEO_EPHEMERAL
 //
-// Without NEO_FAKE the app would run on the live engine; until NeoLive
-// builds for iOS it shows the join screen on FakeEngine (EngineFactory).
+// Without NEO_FAKE the app runs on the live engine (EngineFactory: libneo,
+// NeoAudio and NeoVideo through NeoLive). NeoAudio's own test hooks,
+// NEO_TEST_TONE_HZ, NEO_TEST_RECORD and NEO_TEST_SILENT, are read there.
 
 import Foundation
 import NeoKit
+import NeoTestMode
 
 /// A screen NEO_SCREEN opens once joined.
 enum LaunchScreen: Equatable {
@@ -81,16 +92,22 @@ struct LaunchOptions: Equatable {
     var demoChat = false
     var autoJoin = false
     var landscape = false
+    var identityFile: String?
+    /// Test mode (NEO_TEST_JOIN and friends; ios/Sources/TestMode).
+    var test: TestModeOptions?
     /// Lines for stderr: switches that were given but not understood.
     var warnings: [String] = []
 
     /// The switches of this process (environment first, then launch arguments).
     static func current() -> LaunchOptions {
-        parse { key in
-            if let v = ProcessInfo.processInfo.environment[key], !v.isEmpty { return v }
-            if let v = UserDefaults.standard.string(forKey: key), !v.isEmpty { return v }
-            return nil
-        }
+        parse(value)
+    }
+
+    /// One switch of this process: the environment, then a launch argument.
+    static func value(_ key: String) -> String? {
+        if let v = ProcessInfo.processInfo.environment[key], !v.isEmpty { return v }
+        if let v = UserDefaults.standard.string(forKey: key), !v.isEmpty { return v }
+        return nil
     }
 
     /// Parse from a lookup (pure, for the tests).
@@ -124,7 +141,9 @@ struct LaunchOptions: Equatable {
         o.demoChat = value("NEO_DEMO_CHAT") == "1"
         o.autoJoin = value("NEO_AUTOJOIN") == "1"
         o.landscape = value("NEO_ORIENTATION") == "landscape"
-        o.ephemeral = value("NEO_EPHEMERAL") == "1" || o.fake != nil
+        o.identityFile = value("NEO_IDENTITY_FILE")
+        if o.fake == nil { o.test = TestModeOptions.parse(value, namePrefix: "iphone", pid: getpid()) }
+        o.ephemeral = value("NEO_EPHEMERAL") == "1" || o.fake != nil || o.test != nil
         return o
     }
 

@@ -96,7 +96,8 @@ The policy is the desktop apps' (`desktop-tauri/src/trust.rs`):
 ## Architecture
 
 ```
-NeoApp    @main, AppDelegate, NSToolbar, status item, key monitor, TestMode, EngineFactory
+NeoApp    @main, AppDelegate, NSToolbar, status item, key monitor, EngineFactory, TestModeHost
+NeoTestMode  test mode's words (TestMode*.swift), shared with the iPhone app
 NeoUI     SwiftUI views (sidebar, chat, voice dock, join, settings, dialogs)
 NeoLive   LiveStack: LibNeoVoicePort (NeoAudio <-> libneo), AudioBridge (LiveAudio over AudioController)
 NeoVideo  camera video's media side: AVFoundation capture, VP9 (libvpx), send loop, viewers
@@ -209,7 +210,9 @@ NeoVpx    libvpx 1.17.0 + dotnet/scripts/neo_vpx.c (NeoVpx.xcframework, macos/sc
 
 For the VM suite (`macos/test/e2e-voice.mjs`), modelled on
 `desktop-tauri/src/testmode.rs`. It implies `NEO_EPHEMERAL` (a fresh
-identity per launch, no Keychain).
+identity per launch, no Keychain). The code is the `NeoTestMode` library,
+shared with the iPhone app; `NeoApp/TestModeHost.swift` is the macOS part
+(the window numbers, the chat desktop's focus, `NSApp.terminate`).
 
 | Variable | What it does |
 |---|---|
@@ -219,6 +222,8 @@ identity per launch, no Keychain).
 | `NEO_TEST_TOFU=accept` | Trust a new self-signed certificate (never a changed one). |
 | `NEO_TEST_TONE_HZ` | A sine instead of the microphone. Capture stays off (no permission needed), and the gate is manual: automatic audio opens only on voiced frames, and a steady sine is not voiced. |
 | `NEO_TEST_RECORD=path` | Write the mixed output to a float WAV. |
+| `NEO_TEST_SILENT=1` | Play nothing (zeros after the recording's tap); the iPhone suite sets it. |
+| `NEO_TEST_STDIN=path` | Read the commands from this file (a FIFO) instead of stdin; the iPhone simulator gives an app no stdin. |
 
 It reports on stdout, one `neotest <word> key=value …` line per event:
 `started`, `window id=` (for `screencapture -l`), `status`, `untrusted`,
@@ -263,7 +268,7 @@ listening, local volumes), `NEO_DEMO_WHISPER=<id>`,
   "macos/build/Mumble Neo.app/Contents/MacOS/MumbleNeo"
 ```
 
-**Camera video** (`NeoApp/TestModeCamera.swift`): the .NET clients' words
+**Camera video** (`NeoTestMode/TestModeCamera.swift`): the .NET clients' words
 (docs/windows.md, "Camera video"): `camera on|off|state`, `camera quality
 <q>`, `camera view <q>`, `camera device <id>|default`, `camera devices`,
 `camera autoshow on|off`, `camera show|hide <name>`, `camera focus
@@ -309,7 +314,7 @@ The camera is the synthetic test pattern unless `NEO_TEST_CAMERA=device`.
   the menu opens. Moderation and admin entries (kick, ban, ACL, channel
   editing, the ban and user lists) are shown where the web shows them but
   open nothing in M1: a toast says they come later.
-- **Test mode** (`NeoApp/TestModeIdentity.swift`): `NEO_TEST_ADMIN_TOKEN`
+- **Test mode** (`NeoTestMode/TestModeIdentity.swift`): `NEO_TEST_ADMIN_TOKEN`
   and `NEO_TEST_LINK_CODE` go into the join; stdin `register`, `linkcode`,
   `keys`, `admin` and `dialog <kind> [name]`; stdout `self`, `linkcode`,
   `keys`, `admin` and `dialog kind= window=`. The suite's identity step
@@ -429,7 +434,7 @@ pieces are ports of the .NET clients' shared camera layer
   synthesised sine tones played with NSSound, never through the voice
   engine: the message beep (880 Hz), and the join and leave chimes when
   someone enters or leaves your channel (Sound when someone joins or leaves).
-- **Test mode** (`NeoApp/TestModeChat.swift`) adds `chat scope= from= text=`,
+- **Test mode** (`NeoTestMode/TestModeChat.swift`) adds `chat scope= from= text=`,
   `sent`, `unread total= room= direct=`, `badge count=`, `notify kind= from=`
   and `sound kind=` on stdout, and `say <text>`, `dm <name> <text>` and
   `focus on|off|auto` (pretend the window has or lost focus) on stdin. It

@@ -52,8 +52,8 @@ public struct MixerCore: @unchecked Sendable {
     let record: UnsafeMutablePointer<SPSCRing?>
 
     enum Control: Int {
-        case outputVolume = 0, deafened, glideAlpha, lastFrames, renders
-        static let count = 5
+        case outputVolume = 0, deafened, glideAlpha, lastFrames, renders, silent
+        static let count = 6
     }
 
     @inline(__always) func ctl(_ c: Control) -> UnsafeMutablePointer<Atomic<UInt32>> { control + c.rawValue }
@@ -96,6 +96,9 @@ public struct MixerCore: @unchecked Sendable {
             for i in 0..<n { out[i] = SoftClip.limit(out[i] * vol) }
         }
         if let rec = record.pointee { rec.write(out, n) }
+        // Silent output (test mode's NEO_TEST_SILENT): the recording above
+        // keeps the mix, the device gets zeros.
+        if ctl(.silent).pointee.load(ordering: .relaxed) != 0 { out.update(repeating: 0, count: n) }
     }
 
     /// Render into an AudioBufferList (any channel count, interleaved or
@@ -183,6 +186,10 @@ public final class MixerStorage: @unchecked Sendable {
     }
 
     public func setDeafened(_ on: Bool) { core.ctl(.deafened).pointee.store(on ? 1 : 0, ordering: .relaxed) }
+
+    /// Zeros to the device after the record tap (NEO_TEST_SILENT).
+    public func setSilent(_ on: Bool) { core.ctl(.silent).pointee.store(on ? 1 : 0, ordering: .relaxed) }
+    public var silent: Bool { core.ctl(.silent).pointee.load(ordering: .relaxed) != 0 }
     public var deafened: Bool { core.ctl(.deafened).pointee.load(ordering: .relaxed) != 0 }
 
     /// The rate the render thread runs at (sets the glide coefficient).

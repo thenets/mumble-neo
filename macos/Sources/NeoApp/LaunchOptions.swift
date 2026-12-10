@@ -15,13 +15,15 @@
 //   NEO_IDENTITY_FILE=path  keep the identity key in this file, not the Keychain
 //
 // Without NEO_FAKE the app runs on LiveEngine (libneo + NeoAudio). The test
-// mode (TestMode.swift: NEO_TEST_JOIN and friends) implies NEO_EPHEMERAL.
+// mode (NeoTestMode's TestMode.swift: NEO_TEST_JOIN and friends) implies
+// NEO_EPHEMERAL.
 
 import AppKit
 import Foundation
 import NeoAudio
 import NeoKit
 import NeoLive
+import NeoTestMode
 import NeoVideo
 import NeoUI
 
@@ -64,7 +66,7 @@ struct LaunchOptions {
             if n.count == 4 { o.frame = NSRect(x: n[0], y: n[1], width: n[2], height: n[3]) }
         }
         o.identityFile = value("NEO_IDENTITY_FILE")
-        o.test = TestModeOptions.current()
+        o.test = TestModeOptions.current(namePrefix: "mac")
         o.ephemeral = value("NEO_EPHEMERAL") == "1" || o.fake != nil || o.test != nil
         return o
     }

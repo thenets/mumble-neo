@@ -376,7 +376,7 @@ macos-e2e: ## Native macOS app: the end-to-end suite in the test VM (SKIPPED unl
 # hands IOS_ENV to the app as its environment (IOS_ENV="NEO_FAKE=default
 # NEO_SCREEN=chat"; the switches are listed in ios/Sources/App/LaunchOptions.swift).
 IOS_SIM          ?= mumble-neo-ios
-IOS_TEST_SCHEMES ?= NeoKitTests NeoAudioTests NeoUITests NeoVideoTests
+IOS_TEST_SCHEMES ?= NeoKitTests NeoAudioTests NeoUITests NeoVideoTests NeoLiveTests NeoTestModeTests
 IOS_APP_TESTS    ?= 1
 IOS_ENV          ?=
 XCODEGEN         ?= xcodegen
@@ -386,7 +386,7 @@ IOS_BUNDLE_ID    := org.thenets.mumbleneo.ios
 # the versions macos/Package.resolved pins, for the app and the tests alike.
 IOS_PACKAGES     := -clonedSourcePackagesDirPath $(CURDIR)/ios/build/SourcePackages -disableAutomaticPackageResolution
 
-.PHONY: ios-libneo ios-vpx ios-project ios ios-run ios-test ios-icons
+.PHONY: ios-libneo ios-vpx ios-project ios ios-run ios-test ios-icons ios-e2e
 ios-libneo: ios-vpx ## Native iOS app: add the iOS slices (device, simulator) to macos/Frameworks/LibNeo.xcframework, and NeoVpx.xcframework
 	IOS=1 macos/scripts/libneo.sh
 
@@ -408,7 +408,7 @@ ios-run: ios ## Native iOS app: build, boot the IOS_SIM simulator (mumble-neo-io
 		xcrun simctl install "$$id" "$(IOS_APP)" && \
 		env $(foreach v,$(IOS_ENV),SIMCTL_CHILD_$(v)) xcrun simctl launch --console-pty --terminate-running-process "$$id" $(IOS_BUNDLE_ID)
 
-ios-test: ios-libneo ios-project ## Native iOS app: the package's platform-neutral tests (IOS_TEST_SCHEMES: NeoKitTests NeoAudioTests NeoUITests NeoVideoTests), then the app's own (ios/Tests), on the IOS_SIM simulator
+ios-test: ios-libneo ios-project ## Native iOS app: the package's platform-neutral tests (IOS_TEST_SCHEMES: NeoKitTests NeoAudioTests NeoUITests NeoVideoTests NeoLiveTests NeoTestModeTests), then the app's own (ios/Tests), on the IOS_SIM simulator
 	id="$$(IOS_SIM='$(IOS_SIM)' ios/scripts/sim.sh)" && mkdir -p ios/build && cd macos && for scheme in $(IOS_TEST_SCHEMES); do \
 		log="../ios/build/test-$$scheme.log"; \
 		echo "==> ios-test: $$scheme on $(IOS_SIM) (log: ios/build/test-$$scheme.log)"; \
@@ -428,6 +428,20 @@ ios-test: ios-libneo ios-project ## Native iOS app: the package's platform-neutr
 
 ios-icons: ## Native iOS app: regenerate ios/Resources/Assets.xcassets/AppIcon.appiconset from the Android art (committed; needs web/node_modules for Playwright)
 	node ios/scripts/icons.mjs
+
+# The simulator suite (ios/test/e2e-voice.mjs): the app in its test mode
+# against a server run.sh starts and headless Chromium web clients, on two
+# simulators (IOS_SIM and IOS_SIM-2: the camera and identity steps run two
+# app instances, and a simulator runs one). The app plays nothing
+# (NEO_TEST_SILENT) and never opens the microphone (the test tone), so the
+# host's speakers and microphone are left alone. Screenshots in
+# .gate/logs/ios-e2e/. IOS_E2E_PORT: the server's port (default: a free one).
+ios-e2e: ios ## Native iOS app: the end-to-end suite on two simulators (IOS_SIM, IOS_SIM-2; builds the app, and the server if missing)
+	@a="$$(IOS_SIM='$(IOS_SIM)' ios/scripts/sim.sh --boot)" && b="$$(IOS_SIM='$(IOS_SIM)-2' ios/scripts/sim.sh --boot)" && \
+		xcrun simctl install "$$a" "$(IOS_APP)" && xcrun simctl install "$$b" "$(IOS_APP)" && \
+		{ [ -x server/bin/mumble-neo ] || $(MAKE) --no-print-directory server; } && \
+		IOS_SIM_IDS="$$a,$$b" E2E_TARGET=../../ios/test/e2e-voice.mjs E2E_TIMEOUT=$${E2E_TIMEOUT:-45000} E2E_SETTLE=$${E2E_SETTLE:-20000} \
+			$(if $(IOS_E2E_PORT),E2E_PORT=$(IOS_E2E_PORT)) ./web/integration/run.sh
 
 # --- shared .NET code of the native clients (dotnet/) ----------------------------------
 #

@@ -24,6 +24,7 @@ struct VoiceDock: View {
         // channel and transport line dropped, every control kept.
         let short = verticalSize == .compact
         VStack(spacing: plan.compact || short ? 0 : 12) {
+            AudioNotices()  // Audio/PhoneAudio.swift: listen-only, interrupted
             if !plan.compact && !short { statusRow(plan) }
             HStack(spacing: 10) {
                 if short && !plan.compact && !plan.targets.isEmpty { WhisperPicker(plan: plan) }
@@ -91,7 +92,11 @@ struct VoiceDock: View {
             }
             Spacer(minLength: 6)
             if !plan.targets.isEmpty { WhisperPicker(plan: plan) }
-            if s.status.phase == .connected { TransportBadge(stats: model.stats) }
+            if s.status.phase == .connected {
+                AudioRouteLabel()
+                TransportBadge(stats: model.stats)
+            }
+            SpeakerToggle()  // only on the built-in route
         }
         .padding(.horizontal, 6)
     }

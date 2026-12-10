@@ -22,12 +22,11 @@
 //   neotest dialog kind=<kind> | neotest inspect session=<n>
 //   neotest error what=<…>
 
-import AppKit
 import Foundation
 import NeoKit
 
 @MainActor
-final class BlobTestMode {
+public final class BlobTestMode {
     static var shared: BlobTestMode?
 
     private let model: AppModel
@@ -35,7 +34,7 @@ final class BlobTestMode {
     private var reported = Set<String>()
     private var fromCache = Set<Data>()
 
-    init(model: AppModel, blobs: BlobStore) {
+    public init(model: AppModel, blobs: BlobStore) {
         self.model = model
         self.blobs = blobs
         blobs.onLoaded = { [weak self] hash, _, cache in

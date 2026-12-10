@@ -17,9 +17,10 @@
 // Devices and the platform's notifications go through AudioPlatform (macOS:
 // the HAL; iOS: AVAudioSession, see AudioSession.swift). iOS adds:
 //   - the microphone permission: AudioController.microphonePermission and
-//     requestMicrophonePermission() (ask before start()); start() throws
-//     MicrophonePermissionError when it is denied, and when it was never
-//     asked, starts listen-only, asks, and opens the microphone once granted;
+//     requestMicrophonePermission() (ask before start()); when it is denied,
+//     start() begins listen-only (`micDenied`, lastError says why: the call
+//     goes on, you hear the others), and when it was never asked, starts
+//     listen-only, asks, and opens the microphone once granted;
 //   - interruptions (a phone call, Siri): `interrupted`, and resume() when
 //     the system did not resume by itself;
 //   - the output: outputDevices is the current route, setSpeaker(_:) /
@@ -38,6 +39,10 @@ public final class AudioController {
         public var testToneHz: Double?
         /// Write the mixed output to this WAV file (NEO_TEST_RECORD).
         public var recordPath: String?
+        /// Play nothing: the device gets zeros, after the record tap, so a
+        /// test run is silent and its recording still has the mix
+        /// (NEO_TEST_SILENT=1).
+        public var silentOutput = false
         /// No devices: offline manual rendering of the mixer, pulled by
         /// renderManual(). The input node is not used (offline rendering
         /// does not pull an AVAudioSinkNode); tests write the capture ring.
@@ -52,6 +57,7 @@ public final class AudioController {
             var o = Options()
             if let hz = env["NEO_TEST_TONE_HZ"].flatMap(Double.init), hz > 0 { o.testToneHz = hz }
             if let path = env["NEO_TEST_RECORD"], !path.isEmpty { o.recordPath = path }
+            o.silentOutput = env["NEO_TEST_SILENT"] == "1"
             return o
         }
     }
@@ -123,6 +129,9 @@ public final class AudioController {
     /// iOS: the microphone permission was not granted when start() ran: the
     /// engine runs listen-only until it is.
     @ObservationIgnored private var micWithheld = false
+    /// iOS: the microphone permission is denied, so capture is off and the
+    /// audio runs listen-only (always false on macOS).
+    public private(set) var micDenied = false
     @ObservationIgnored private var reportedGain = 0.0
     @ObservationIgnored private var reportedAt = Date.distantPast
 
@@ -133,6 +142,7 @@ public final class AudioController {
         cfg.toneHz = options.testToneHz
         worker = try VoiceWorker(port: port, capture: capture, mixer: mixer, config: cfg)
         engineConfig.captureEnabled = options.captureEnabled
+        if options.silentOutput { mixer.setSilent(true) }
         let factory = Self.factory(capture: capture, mixer: mixer, worker: worker!, manual: options.manualRendering)
         let onRebuilt: @Sendable (Result<AudioEngine, Error>) -> Void = { [weak self] result in
             // On the host's queue: only values cross to main, and nothing waits.
@@ -178,7 +188,7 @@ public final class AudioController {
             try checkPermission()
             let report = try host.start(config: hostConfig) { $0.report }
             engineReport = report
-            lastError = nil
+            lastError = micDenied ? "\(MicrophonePermissionError())" : nil
             if let path = options.recordPath {
                 try worker.openRecorder(URL(fileURLWithPath: path), rate: Int(report.outputRate))
             }
@@ -229,13 +239,16 @@ public final class AudioController {
     /// comes back as the engine's start error.
     private func checkPermission() throws {
         micWithheld = false
+        micDenied = false
         #if os(iOS)
         guard !options.manualRendering, engineConfig.captureEnabled else { return }
         switch Self.microphonePermission {
         case .granted:
             break
         case .denied:
-            throw MicrophonePermissionError()
+            // Listen-only: playback needs no permission.
+            micWithheld = true
+            micDenied = true
         case .undetermined:
             micWithheld = true
             Task { [weak self] in
@@ -252,6 +265,7 @@ public final class AudioController {
             micWithheld = false
             host.request(config: hostConfig, immediate: true)
         } else {
+            micDenied = true
             lastError = "\(MicrophonePermissionError())"
         }
     }

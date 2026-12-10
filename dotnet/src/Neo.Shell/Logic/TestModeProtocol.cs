@@ -1,6 +1,6 @@
 // The pure parts of test mode (TestMode.cs): the launch variables, the
 // "neotest <word> k=v" line format, the control endpoint and the command
-// split. A port of TestModeOptions in macos/Sources/NeoApp/TestMode.swift,
+// split. A port of TestModeOptions in macos/Sources/NeoTestMode/TestMode.swift,
 // compiled into dotnet/tests/Neo.Shell.Tests so it is checked on the host.
 
 using System.Text;

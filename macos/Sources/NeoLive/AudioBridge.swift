@@ -86,6 +86,11 @@ public final class AudioBridge: LiveAudio {
     }
 
     private func publishLevel() {
+        // iOS: the microphone permission was refused (now or before): the
+        // audio runs listen-only, and the mic shows why.
+        if captureEnabled, controller.micDenied, micStatus.state != .failed {
+            setMic(MicStatus(state: .failed, problem: .denied, message: "\(MicrophonePermissionError())"))
+        }
         let l = controller.level
         let e = LevelEvent(db: Double(l.db), clip: l.clipping, open: l.open, thresholdDb: Double(l.thresholdDb), gainDb: Double(l.gainDb))
         if e == lastLevel { return }

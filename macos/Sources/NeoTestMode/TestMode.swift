@@ -1,10 +1,14 @@
-// Test mode, for the VM end-to-end suite (macos/test/e2e-voice.mjs); the
-// counterpart of desktop-tauri/src/testmode.rs. Nothing drives a SwiftUI
+// Test mode, for the end-to-end suites of the macOS app (macos/test/e2e-voice.mjs,
+// in the VM) and the iPhone app (ios/test/e2e-voice.mjs, on the simulator);
+// the counterpart of desktop-tauri/src/testmode.rs. Nothing drives a SwiftUI
 // window from outside, so the app joins by itself, says what happens on
-// stdout, and takes a few commands on stdin.
+// stdout, and takes a few commands on stdin. The words are the same on
+// both; what differs per platform (the window id, focus, quitting) is the
+// app's TestModeHost.
 //
 //   NEO_TEST_JOIN=host:port[/channel]   join at launch (then that channel)
-//   NEO_TEST_NAME=<name>                the name to join with (mac-<pid>)
+//   NEO_TEST_NAME=<name>                the name to join with (mac-<pid>,
+//                                       iphone-<pid>)
 //   NEO_TEST_TRANSPORT=quic|relay       dial only that path
 //   NEO_TEST_TOFU=accept                trust a new self-signed certificate
 //                                       (never a changed one)
@@ -15,7 +19,7 @@
 // key=value pairs after a word:
 //
 //   neotest started pid=… version=…
-//   neotest window id=<CGWindowID>          for screencapture -l
+//   neotest window id=<CGWindowID>          for screencapture -l (the host's id)
 //   neotest status phase=<phase> [error=<code>]
 //   neotest untrusted fingerprint=<hex> changed=0|1, neotest trusted …
 //   neotest connected session=<n> transport=quic|relay fallback=<why>
@@ -28,7 +32,9 @@
 //   neotest error what=<…>                  a command on stdin failed
 //   neotest quit
 //
-// Commands on stdin, one per line:
+// Commands on stdin, one per line (NEO_TEST_STDIN=<path>: from that file
+// instead, a FIFO the suite writes; the iPhone simulator gives an app no
+// usable stdin):
 //
 //   quit                    quit cleanly (also when stdin closes)
 //   channel <name>          join a channel by name ("Root" for the root)
@@ -63,20 +69,48 @@
 // Test mode keeps everything in memory (NEO_EPHEMERAL): a fresh identity,
 // no Keychain, no saved settings.
 
-import AppKit
 import Foundation
 import NeoKit
-import NeoLive
 
-struct TestModeOptions {
-    var address: String
-    var channel: String?
-    var name: String
-    var transport: TransportPath?
-    var acceptCertificate: Bool
+/// What test mode needs from the app around it.
+@MainActor
+public protocol TestModeHost: AnyObject {
+    /// The main window's id, for "neotest window" (nil: no such line).
+    var windowID: String? { get }
+    /// The id of the dialog sheet on screen, for "neotest dialog … window=" (nil: "-").
+    func sheetWindowID() -> String?
+    /// "focus on|off|auto": override the window's focus (nil: the real one
+    /// again); false when there is nothing to override.
+    func setFocusOverride(_ focused: Bool?) -> Bool
+    /// Quit the app ("quit", after "neotest quit").
+    func terminate()
+}
 
-    static func current() -> TestModeOptions? {
-        guard let join = LaunchOptions.value("NEO_TEST_JOIN") else { return nil }
+/// A launch switch: the environment first, then a launch argument of the
+/// same name (UserDefaults' argument domain), as both apps' LaunchOptions.
+public enum TestModeEnv {
+    public static func value(_ key: String) -> String? {
+        if let v = ProcessInfo.processInfo.environment[key], !v.isEmpty { return v }
+        if let v = UserDefaults.standard.string(forKey: key), !v.isEmpty { return v }
+        return nil
+    }
+}
+
+public struct TestModeOptions: Sendable, Equatable {
+    public var address: String
+    public var channel: String?
+    public var name: String
+    public var transport: TransportPath?
+    public var acceptCertificate: Bool
+
+    /// - Parameter namePrefix: the default name is "<prefix>-<pid>".
+    public static func current(namePrefix: String) -> TestModeOptions? {
+        parse(TestModeEnv.value, namePrefix: namePrefix, pid: getpid())
+    }
+
+    /// Parse from a lookup (pure, for the tests).
+    public static func parse(_ value: (String) -> String?, namePrefix: String, pid: Int32) -> TestModeOptions? {
+        guard let join = value("NEO_TEST_JOIN") else { return nil }
         var address = join
         var channel: String?
         if let slash = join.firstIndex(of: "/"), !join.hasPrefix("https://") {
@@ -85,21 +119,22 @@ struct TestModeOptions {
             if channel?.isEmpty == true { channel = nil }
         }
         let transport: TransportPath? =
-            switch LaunchOptions.value("NEO_TEST_TRANSPORT") {
+            switch value("NEO_TEST_TRANSPORT") {
             case "quic"?: .quic
             case "relay"?: .relay
             default: nil
             }
         return TestModeOptions(
-            address: address, channel: channel, name: LaunchOptions.value("NEO_TEST_NAME") ?? "mac-\(getpid())",
-            transport: transport, acceptCertificate: LaunchOptions.value("NEO_TEST_TOFU") == "accept")
+            address: address, channel: channel, name: value("NEO_TEST_NAME") ?? "\(namePrefix)-\(pid)",
+            transport: transport, acceptCertificate: value("NEO_TEST_TOFU") == "accept")
     }
 }
 
 @MainActor
-final class TestMode {
+public final class TestMode {
     private let options: TestModeOptions
     private let model: AppModel
+    private let host: TestModeHost
     private var subscription: EngineSubscription?
     private var joinedChannel = false
     private var lastChannel: ChannelID?
@@ -113,15 +148,16 @@ final class TestMode {
     // lane 3.4: identity, link codes, the admin token, dialogs (TestModeIdentity.swift)
     private var identity: TestModeIdentity?
     /// lane 3.2: the keyboard's control of the transmit path (AppDelegate sets it).
-    var keys: TransmitKeys?
+    public var keys: TransmitKeys?
 
-    init(options: TestModeOptions, model: AppModel, window: NSWindow) {
+    public init(options: TestModeOptions, model: AppModel, host: TestModeHost) {
         self.options = options
         self.model = model
+        self.host = host
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
         Self.say("started", ["pid": "\(getpid())", "version": version, "core": LibNeoClient.version])
-        Self.say("window", ["id": "\(window.windowNumber)"])
-        if LaunchOptions.value("NEO_TEST_TONE_HZ") != nil {
+        if let id = host.windowID { Self.say("window", ["id": id]) }
+        if TestModeEnv.value("NEO_TEST_TONE_HZ") != nil {
             // A steady sine is not speech: automatic audio (which opens the
             // gate only on voiced frames) would learn it as the noise floor.
             // The tone goes through the manual gate instead.
@@ -130,16 +166,16 @@ final class TestMode {
         }
         subscription = model.engine.subscribe { [weak self] e in self?.event(e) }
         // lane 3.1: chat
-        chat = TestModeChat(model: model)
+        chat = TestModeChat(model: model, host: host)
         track { [weak self] in self?.watch() }
         readStdin()
         // lane 3.4: NEO_TEST_ADMIN_TOKEN and NEO_TEST_LINK_CODE go into the join's options.
-        identity = TestModeIdentity(model: model)
+        identity = TestModeIdentity(model: model, host: host)
         model.join(TestModeIdentity.joinOptions(ConnectOptions(address: options.address, name: options.name, transport: options.transport)))
     }
 
     /// One line on stdout, flushed at once.
-    static func say(_ word: String, _ fields: KeyValuePairs<String, String> = [:]) {
+    public static func say(_ word: String, _ fields: KeyValuePairs<String, String> = [:]) {
         var line = "neotest \(word)"
         for (k, v) in fields { line += " \(k)=\(v.replacingOccurrences(of: " ", with: "_"))" }
         FileHandle.standardOutput.write(Data((line + "\n").utf8))
@@ -232,7 +268,8 @@ final class TestMode {
             // (its XQuery lexer calls fileno(stdin)), and Sparkle parses
             // every appcast with it: with NEO_UPDATER=1 in test mode the app
             // froze at its first update check.
-            for line in Self.stdinLines() {
+            let fd = Self.inputFile()
+            for line in Self.stdinLines(fd) {
                 let text = line.trimmingCharacters(in: .whitespaces)
                 if text.isEmpty { continue }
                 DispatchQueue.main.async { MainActor.assumeIsolated { TestMode.shared?.command(text) } }
@@ -245,11 +282,22 @@ final class TestMode {
     }
 
     /// The lines on stdin until it closes, read with read(2) (no stdio lock).
-    nonisolated static func stdinLines() -> AnySequence<String> {
-        AnySequence(AnyIterator(StdinLines()))
+    nonisolated static func stdinLines(_ fd: Int32 = STDIN_FILENO) -> AnySequence<String> {
+        AnySequence(AnyIterator(StdinLines(fd: fd)))
+    }
+
+    /// Where commands come from: stdin, or the file NEO_TEST_STDIN names
+    /// (opening a FIFO waits for its writer; a file that cannot be opened
+    /// reads as closed, so the app quits as when stdin closes).
+    nonisolated static func inputFile() -> Int32 {
+        guard let path = TestModeEnv.value("NEO_TEST_STDIN") else { return STDIN_FILENO }
+        let fd = open(path, O_RDONLY)
+        if fd < 0 { FileHandle.standardError.write(Data("mumble-neo: cannot open NEO_TEST_STDIN \(path): errno \(errno)\n".utf8)) }
+        return fd
     }
 
     private struct StdinLines: IteratorProtocol {
+        let fd: Int32
         var pending = Data()
         var closed = false
 
@@ -266,7 +314,7 @@ final class TestMode {
                     return String(decoding: pending, as: UTF8.self)
                 }
                 var buf = [UInt8](repeating: 0, count: 4096)
-                let n = read(STDIN_FILENO, &buf, buf.count)
+                let n = fd < 0 ? 0 : read(fd, &buf, buf.count)
                 if n > 0 {
                     pending.append(contentsOf: buf[0..<n])
                 } else if n < 0 && errno == EINTR {
@@ -288,7 +336,7 @@ final class TestMode {
         switch parts[0] {
         case "quit":
             Self.say("quit")
-            NSApp.terminate(nil)
+            host.terminate()
         case "channel":
             let want = arg.lowercased()
             guard let ch = model.state.channels.values.first(where: { $0.name.lowercased() == want || (want == "root" && $0.id == rootChannel) }) else {

@@ -177,6 +177,21 @@ struct MixerTests {
         _ = render(m, 100)
         #expect(rec.availableToRead() == 100)
     }
+
+    @Test func silentOutputStillRecordsTheMix() {
+        let m = MixerStorage(slots: 1)
+        let rec = m.enableRecording(capacity: 1024)
+        m.activate(slot: 0, gain: 1)
+        m.setSilent(true)
+        feed(m, 0, 0.25, 64)
+        #expect(render(m, 64).allSatisfy { $0 == 0 })
+        var tapped = [Float](repeating: 0, count: 64)
+        #expect(tapped.withUnsafeMutableBufferPointer { rec.read($0.baseAddress!, 64) } == 64)
+        #expect(tapped.allSatisfy { abs($0 - 0.25) < 1e-6 })
+        m.setSilent(false)
+        feed(m, 0, 0.25, 64)
+        #expect(abs(render(m, 64)[0] - 0.25) < 1e-6)
+    }
 }
 
 @Suite("Capture sink")

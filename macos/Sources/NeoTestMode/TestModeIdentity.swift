@@ -24,26 +24,27 @@
 //   dialog <kind> [name]  open identity, encryption, serverInfo, classicWarning,
 //                         or userInfo <user name>; "dialog off" closes it
 
-import AppKit
 import Foundation
 import NeoKit
 
 @MainActor
 final class TestModeIdentity {
     private let model: AppModel
+    private let host: TestModeHost
     private var subscription: EngineSubscription?
     private var lastSelf: String?
 
-    init(model: AppModel) {
+    init(model: AppModel, host: TestModeHost) {
         self.model = model
+        self.host = host
         subscription = model.engine.subscribe { [weak self] e in self?.event(e) }
     }
 
     /// The join's options with the token or code from the environment.
     static func joinOptions(_ o: ConnectOptions) -> ConnectOptions {
         var o = o
-        if let t = LaunchOptions.value("NEO_TEST_ADMIN_TOKEN"), !t.isEmpty { o.adminToken = t }
-        if let c = LaunchOptions.value("NEO_TEST_LINK_CODE"), !c.isEmpty { o.linkCode = c }
+        if let t = TestModeEnv.value("NEO_TEST_ADMIN_TOKEN"), !t.isEmpty { o.adminToken = t }
+        if let c = TestModeEnv.value("NEO_TEST_LINK_CODE"), !c.isEmpty { o.linkCode = c }
         return o
     }
 
@@ -140,8 +141,7 @@ final class TestModeIdentity {
         model.openDialog(route)
         // The sheet is its own window; give SwiftUI a moment to put it up.
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-            let sheet = NSApp.windows.first { $0.isSheet && $0.isVisible }
-            self?.say("dialog", ["kind": route.kind, "window": sheet.map { "\($0.windowNumber)" } ?? "-"])
+            self?.say("dialog", ["kind": route.kind, "window": self?.host.sheetWindowID() ?? "-"])
         }
     }
 }
