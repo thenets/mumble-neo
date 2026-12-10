@@ -7,11 +7,16 @@ own yet, so run the checks in [Testing](../README.md#testing) (or `make
 test-changed`) before sending a pull request.
 
 `ci.yaml` checks every push to `main`, and publishes a multi-arch image
-(linux/amd64 and linux/arm64) to quay.io:
+(linux/amd64 and linux/arm64), pulled as:
 
 ```
-quay.io/dednets/mumble-neo
+dist.thenets.org/mumble-neo
 ```
+
+That name only answers pulls: `dist.thenets.org` is a read-only proxy in front
+of the registry that actually stores the image, so the storage can move
+without the name changing. CI pushes to that registry, named by the
+repository variable `PUSH_IMAGE` ([below](#registry-credentials)).
 
 Two more workflows cover the desktop app ([desktop.md](desktop.md)):
 `desktop.yaml` checks changes to `desktop/`, and `desktop-release.yaml`
@@ -54,7 +59,7 @@ ref by hand (`workflow_dispatch`) when needed.
   job: every browser suite except `e2e-speaker`, each against a fresh server
   on loopback (`E2E_HOST=127.0.0.1`). `e2e-speaker` needs a PulseAudio
   container and stays local.
-- **publish**: runs only when web, go and proto pass. It logs in to quay.io, installs the
+- **publish**: runs only when web, go and proto pass. It logs in to the `PUSH_IMAGE` registry, installs the
   arm64 binfmt handler, and runs `make publish`, which builds both
   architectures with buildx and pushes every tag. The web and Go stages run on
   the build platform and cross-compile; QEMU is only needed to assemble the
@@ -105,7 +110,7 @@ To use that in CI:
   gone: there is no murmur any more, and the Go integration suite runs inside
   the `go` job.
 - The separate `image.yaml` workflow is merged into this one. A deployment
-  of the gateway-era image switches to `quay.io/dednets/mumble-neo:latest`
+  of the gateway-era image switches to `dist.thenets.org/mumble-neo:latest`
   when its compose file is updated for the new server (8443/tcp + 8443/udp,
   no murmur; see [deployment.md](deployment.md)).
 
@@ -167,22 +172,18 @@ or the maintainer's mirror).
 
 ### Registry credentials
 
-The publish job logs in to quay.io with two secrets, the name and token of a
-robot account that may push to the image repository:
+The publish job pushes to the repository named by a repository variable, and
+logs in to its registry (the part before the first `/`) with two secrets, the
+name and token of an account that may push there:
 
-| Secret | Value |
-|---|---|
-| `QUAY_USERNAME` | the robot account's name |
-| `QUAY_PASSWORD` | the robot's token |
+| Name | Kind | Value |
+|---|---|---|
+| `PUSH_IMAGE` | variable | `registry/project/name`, the repository behind `dist.thenets.org/mumble-neo` |
+| `REGISTRY_USERNAME` | secret | the account's name (a robot account) |
+| `REGISTRY_PASSWORD` | secret | its token |
 
-A quay repository created by a robot's first push is private until it is made
-public in quay's settings. To publish elsewhere, change `IMAGE` in `ci.yaml`
-and the login step.
-
-After the quay push, the job also pushes the same tags to a mirror registry
-(`MIRROR_IMAGE` in `ci.yaml`, with the secrets `REGISTRY_USERNAME` and
-`REGISTRY_PASSWORD`). The mirror is optional: the two steps run only when the
-repository variable `MIRROR_IMAGE` is set.
+Without `PUSH_IMAGE` the publish job fails. A fork sets it to its own
+repository; `IMAGE` in `ci.yaml` (the public name) is only printed.
 
 ### A runner
 
@@ -208,26 +209,29 @@ git tag v1.2.3
 git push origin v1.2.3
 ```
 
-CI publishes `quay.io/dednets/mumble-neo:1.2.3`, and
+CI publishes `dist.thenets.org/mumble-neo:1.2.3`, and
 desktop-release attaches the desktop installers to the `v1.2.3` release
 ([above](#the-desktop-app)). The version and
 commit are baked into the binary:
 
 ```sh
-docker run --rm quay.io/dednets/mumble-neo:1.2.3 -version
+docker run --rm dist.thenets.org/mumble-neo:1.2.3 -version
 ```
 
 ## Building and pushing by hand
 
 ```sh
-make image        # quay.io/dednets/mumble-neo:dev, this machine's arch
+make image        # dist.thenets.org/mumble-neo:dev, this machine's arch
 make image-test   # go vet + every Go test under -race, in the image toolchain
-make publish      # buildx amd64+arm64, push every tag in TAGS (needs docker login
+make publish PUSH_IMAGE=registry.example.com/project/mumble-neo
+                  # buildx amd64+arm64, push every tag in TAGS (needs docker login
                   # and a buildx builder: docker buildx create --use)
 ```
 
-`IMAGE`, `TAGS`, `VERSION` and `PLATFORMS` can be overridden, for example
-`make publish TAGS="latest 1.2.3" PLATFORMS=linux/amd64`.
+`make publish` has no default target repository: `dist.thenets.org` refuses
+pushes, so `PUSH_IMAGE` is required. `IMAGE`, `TAGS`, `VERSION` and
+`PLATFORMS` can be overridden, for example
+`make publish PUSH_IMAGE=... TAGS="latest 1.2.3" PLATFORMS=linux/amd64`.
 
 ## When something fails
 

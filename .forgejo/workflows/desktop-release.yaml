@@ -260,7 +260,7 @@ jobs:
                 tag_name: tag, name: tag, prerelease: pre === "true",
                 body: "Desktop app installers for " + tag + " (unsigned; see " +
                   server + "/" + repo + "/src/tag/" + tag + "/docs/desktop.md).\n\n" +
-                  "Server image: quay.io/dednets/mumble-neo:" + tag.slice(1),
+                  "Server image: dist.thenets.org/mumble-neo:" + tag.slice(1),
               }));' "$RELEASE_TAG" "$prerelease" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY")
             code=$(curl -sS -o release.json -w '%{http_code}' "${auth[@]}" \
               -H 'Content-Type: application/json' -X POST --data "$body" "$API/releases")

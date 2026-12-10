@@ -137,7 +137,7 @@ Other ways to run it:
 make run                    # build, then run in the foreground on 0.0.0.0:8443
 make web-dev                # Vite with hot reload on :5174 (UI work; see below)
 docker run -p 8443:8443/tcp -p 8443:8443/udp -v mumble-neo:/data \
-  quay.io/dednets/mumble-neo:latest
+  dist.thenets.org/mumble-neo:latest
 ```
 
 `make web-dev` listens on all interfaces (`0.0.0.0:5174`) and proxies `/api`

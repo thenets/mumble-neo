@@ -70,7 +70,7 @@ docker run -d --name mumble-neo --restart unless-stopped \
   -p 8443:8443/tcp -p 8443:8443/udp \
   -p 64738:64738/tcp -p 64738:64738/udp \
   -v mumble-neo:/data \
-  quay.io/dednets/mumble-neo:latest
+  dist.thenets.org/mumble-neo:latest
 docker logs mumble-neo 2>&1 | grep admin_bootstrap_token   # first start only
 ```
 
@@ -98,7 +98,7 @@ Pin a release or a commit tag in production; `latest` follows `main`.
 ```yaml
 services:
   mumble-neo:
-    image: quay.io/dednets/mumble-neo:latest
+    image: dist.thenets.org/mumble-neo:latest
     restart: unless-stopped
     environment:
       MUMBLE_NEO_SERVER_NAME: Example voice

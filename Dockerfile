@@ -5,7 +5,7 @@
 # default target is the runtime image, and BuildKit skips the `test` stage
 # unless it is asked for by name.
 #
-#   docker build -t quay.io/dednets/mumble-neo:dev .
+#   docker build -t dist.thenets.org/mumble-neo:dev .
 #   docker build --target test .     # go vet + every Go test under -race
 #
 # The web and Go stages run on the BUILD platform and only the Go compiler
