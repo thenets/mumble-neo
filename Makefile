@@ -370,9 +370,15 @@ macos-e2e: ## Native macOS app: the end-to-end suite in the test VM (SKIPPED unl
 # Xcode and its iOS platform, Go and xcodegen (ios/scripts/toolchain.sh says
 # what is missing). ios-test runs the package's platform-neutral test targets
 # on the simulator, one shared scheme each in macos/.swiftpm/xcode/
-# xcshareddata/xcschemes (IOS_TEST_SCHEMES).
+# xcshareddata/xcschemes (IOS_TEST_SCHEMES), then the app's own tests
+# (ios/Tests, in the MumbleNeo scheme of the generated project; IOS_APP_TESTS=0
+# skips them, `make ios-test IOS_TEST_SCHEMES=` runs them alone). ios-run
+# hands IOS_ENV to the app as its environment (IOS_ENV="NEO_FAKE=default
+# NEO_SCREEN=chat"; the switches are listed in ios/Sources/App/LaunchOptions.swift).
 IOS_SIM          ?= mumble-neo-ios
 IOS_TEST_SCHEMES ?= NeoKitTests NeoAudioTests NeoUITests NeoVideoTests
+IOS_APP_TESTS    ?= 1
+IOS_ENV          ?=
 XCODEGEN         ?= xcodegen
 IOS_APP          := ios/build/DerivedData/Build/Products/Debug-iphonesimulator/MumbleNeo.app
 IOS_BUNDLE_ID    := org.thenets.mumbleneo.ios
@@ -380,17 +386,19 @@ IOS_BUNDLE_ID    := org.thenets.mumbleneo.ios
 # the versions macos/Package.resolved pins, for the app and the tests alike.
 IOS_PACKAGES     := -clonedSourcePackagesDirPath $(CURDIR)/ios/build/SourcePackages -disableAutomaticPackageResolution
 
-.PHONY: ios-libneo ios-vpx ios ios-run ios-test ios-icons
+.PHONY: ios-libneo ios-vpx ios-project ios ios-run ios-test ios-icons
 ios-libneo: ios-vpx ## Native iOS app: add the iOS slices (device, simulator) to macos/Frameworks/LibNeo.xcframework, and NeoVpx.xcframework
 	IOS=1 macos/scripts/libneo.sh
 
 ios-vpx: ## Native iOS app: add the iOS slices (device, simulator) to macos/Frameworks/NeoVpx.xcframework, the VP9 codec
 	IOS=1 macos/scripts/vpx.sh
 
-ios: ios-libneo ## Native iOS app: generate ios/MumbleNeo.xcodeproj (xcodegen) and build it for the simulator (debug, into ios/build/)
+ios-project: ## Native iOS app: generate ios/MumbleNeo.xcodeproj from ios/project.yml (xcodegen), pinned to macos/Package.resolved
 	cd ios && $(XCODEGEN) generate --quiet --spec project.yml
 	mkdir -p ios/MumbleNeo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
 	cp macos/Package.resolved ios/MumbleNeo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+
+ios: ios-libneo ios-project ## Native iOS app: generate ios/MumbleNeo.xcodeproj (xcodegen) and build it for the simulator (debug, into ios/build/)
 	version="$$(ios/scripts/version.sh)" && xcodebuild -quiet -project ios/MumbleNeo.xcodeproj -scheme MumbleNeo \
 		-configuration Debug -destination 'generic/platform=iOS Simulator' \
 		-derivedDataPath ios/build/DerivedData $(IOS_PACKAGES) $$version build
@@ -398,9 +406,9 @@ ios: ios-libneo ## Native iOS app: generate ios/MumbleNeo.xcodeproj (xcodegen) a
 ios-run: ios ## Native iOS app: build, boot the IOS_SIM simulator (mumble-neo-ios), install and launch it (its stdout on this terminal)
 	id="$$(IOS_SIM='$(IOS_SIM)' ios/scripts/sim.sh --boot)" && \
 		xcrun simctl install "$$id" "$(IOS_APP)" && \
-		xcrun simctl launch --console-pty --terminate-running-process "$$id" $(IOS_BUNDLE_ID)
+		env $(foreach v,$(IOS_ENV),SIMCTL_CHILD_$(v)) xcrun simctl launch --console-pty --terminate-running-process "$$id" $(IOS_BUNDLE_ID)
 
-ios-test: ios-libneo ## Native iOS app: the package's platform-neutral tests (IOS_TEST_SCHEMES: NeoKitTests NeoAudioTests NeoUITests NeoVideoTests) on the IOS_SIM simulator
+ios-test: ios-libneo ios-project ## Native iOS app: the package's platform-neutral tests (IOS_TEST_SCHEMES: NeoKitTests NeoAudioTests NeoUITests NeoVideoTests), then the app's own (ios/Tests), on the IOS_SIM simulator
 	id="$$(IOS_SIM='$(IOS_SIM)' ios/scripts/sim.sh)" && mkdir -p ios/build && cd macos && for scheme in $(IOS_TEST_SCHEMES); do \
 		log="../ios/build/test-$$scheme.log"; \
 		echo "==> ios-test: $$scheme on $(IOS_SIM) (log: ios/build/test-$$scheme.log)"; \
@@ -409,6 +417,14 @@ ios-test: ios-libneo ## Native iOS app: the package's platform-neutral tests (IO
 		grep -E 'error:|^✘|Test run with|Executed [1-9]' "$$log" | awk '!seen[$$0]++' | head -50; \
 		[ "$$rc" = 0 ] || { echo "ios-test: $$scheme failed (xcodebuild exit $$rc); see ios/build/test-$$scheme.log"; exit 1; }; \
 	done
+	if [ "$(IOS_APP_TESTS)" = 1 ]; then \
+		id="$$(IOS_SIM='$(IOS_SIM)' ios/scripts/sim.sh)" && version="$$(ios/scripts/version.sh)" && log=ios/build/test-MumbleNeo.log && \
+		echo "==> ios-test: MumbleNeoTests, the app's own, on $(IOS_SIM) (log: $$log)"; \
+		xcodebuild test -project ios/MumbleNeo.xcodeproj -scheme MumbleNeo -destination "id=$$id" \
+			-derivedDataPath ios/build/DerivedData $(IOS_PACKAGES) $$version >"$$log" 2>&1; rc=$$?; \
+		grep -E 'error:|^✘|Test run with|Executed [1-9]' "$$log" | awk '!seen[$$0]++' | head -50; \
+		[ "$$rc" = 0 ] || { echo "ios-test: MumbleNeoTests failed (xcodebuild exit $$rc); see $$log"; exit 1; }; \
+	fi
 
 ios-icons: ## Native iOS app: regenerate ios/Resources/Assets.xcassets/AppIcon.appiconset from the Android art (committed; needs web/node_modules for Playwright)
 	node ios/scripts/icons.mjs
