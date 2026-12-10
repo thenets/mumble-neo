@@ -137,7 +137,12 @@ public struct StateGlyph: View {
 
     public var body: some View {
         Image(systemName: symbol)
+            #if os(iOS)
+            // Beside a phone's body-size names, caption2 is too small to read.
+            .font(.footnote)
+            #else
             .font(.caption2)
+            #endif
             .foregroundStyle(color)
             .help(help)
             .accessibilityLabel(help)

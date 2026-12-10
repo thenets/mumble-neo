@@ -162,8 +162,25 @@ struct SettingsPaneContent: View {
     @ViewBuilder
     var profile: some View {
         Section {
+            #if os(iOS)
+            // An iOS form shows no label beside a field: say what each one is.
+            LabeledContent("Display name") {
+                TextField("Display name", text: s.displayName)
+                    .multilineTextAlignment(.trailing)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            }
+            LabeledContent("Default server") {
+                TextField("Default server", text: s.defaultAddress, prompt: Text("host:port"))
+                    .multilineTextAlignment(.trailing)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            }
+            #else
             TextField("Display name", text: s.displayName)
             TextField("Default server", text: s.defaultAddress, prompt: Text("host:port"))
+            #endif
             Toggle("Remember server passwords", isOn: s.rememberPassword)
         } footer: {
             Text(Self.passwordsNote).foregroundStyle(.secondary)
@@ -206,7 +223,10 @@ struct SettingsPaneContent: View {
                 ForEach(0..<5) { Text("\(100 + $0 * 10)%").tag($0) }
             }
             Toggle("Reduce motion", isOn: s.reduceMotion)
+            #if os(macOS)
+            // The iPhone has no member list beside the chat.
             Toggle("Always show the member list", isOn: s.alwaysShowMembers)
+            #endif
         }
     }
 

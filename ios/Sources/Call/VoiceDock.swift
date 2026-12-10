@@ -7,6 +7,7 @@
 // are the macOS VoiceDock's (see DockPlan.swift).
 
 import NeoKit
+import NeoUI
 import SwiftUI
 
 struct VoiceDock: View {
@@ -244,6 +245,7 @@ struct WhisperButton: View {
 struct WhisperPicker: View {
     let plan: DockPlan
     @Environment(PhoneNavigation.self) private var nav
+    @Environment(AppModel.self) private var model
 
     var body: some View {
         Menu {
@@ -253,8 +255,8 @@ struct WhisperPicker: View {
                         .tag(UInt32(t.id))
                 }
             }
-            // SHARED: an "Edit voice targets…" entry opening NeoUI's
-            // VoiceTargetsEditor (model.openDialog(.voiceTargets)) goes here.
+            Divider()
+            Button("Edit Voice Targets…", systemImage: "slider.horizontal.3") { model.openDialog(.voiceTargets) }
         } label: {
             HStack(spacing: 3) {
                 Image(systemName: "person.wave.2").imageScale(.small)

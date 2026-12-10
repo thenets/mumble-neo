@@ -30,14 +30,9 @@ private struct IdentityForm: View {
                 subtitle: "Your identity is a key pair kept in this \(thisDevice)’s keychain; there is no password.")
             Form {
                 Section("This \(thisDevice)") {
-                    LabeledContent("Fingerprint") {
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text(m.identity.map { InfoFormat.grouped($0.fingerprint) } ?? "…")
-                                .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-                                .multilineTextAlignment(.trailing)
-                            if let fp = m.identity?.fingerprint { CopyButton(text: fp, what: "Fingerprint") }
-                        }
-                    }
+                    CopyableRow(
+                        label: "Fingerprint", value: m.identity.map { InfoFormat.grouped($0.fingerprint) } ?? "…",
+                        copy: m.identity?.fingerprint)
                     if let id = m.identity, id.created > 0 {
                         LabeledContent("Created", value: Date(timeIntervalSince1970: id.created / 1000).formatted(date: .abbreviated, time: .shortened))
                     }

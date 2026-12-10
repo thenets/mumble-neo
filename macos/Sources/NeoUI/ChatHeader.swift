@@ -110,7 +110,7 @@ struct ConversationTab: View {
     }
 }
 
-/// An unread count: a pill, orange when a line mentions you.
+/// An unread count: a pill, orange when a line mentions you; nothing for none.
 public struct UnreadBadge: View {
     let count: Int
     var mentioned = false
@@ -121,13 +121,16 @@ public struct UnreadBadge: View {
     }
 
     public var body: some View {
-        Text(count > 99 ? "99+" : "\(count)")
-            .font(.caption2.weight(.bold))
-            .monospacedDigit()
-            .foregroundStyle(.white)
-            .padding(.horizontal, 5)
-            .frame(minWidth: 16, minHeight: 16)
-            .background(mentioned ? Neo.warn : Neo.accent, in: Capsule())
-            .accessibilityLabel("\(count) unread")
+        // The Mac's callers only draw it for a count; the phone's rows draw it always.
+        if count > 0 {
+            Text(count > 99 ? "99+" : "\(count)")
+                .font(.caption2.weight(.bold))
+                .monospacedDigit()
+                .foregroundStyle(.white)
+                .padding(.horizontal, 5)
+                .frame(minWidth: 16, minHeight: 16)
+                .background(mentioned ? Neo.warn : Neo.accent, in: Capsule())
+                .accessibilityLabel("\(count) unread")
+        }
     }
 }

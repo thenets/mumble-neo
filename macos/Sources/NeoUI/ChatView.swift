@@ -95,14 +95,28 @@ public struct TargetPicker: View {
             }
             .pickerStyle(.inline)
         } label: {
+            #if os(iOS)
+            // A thumb-sized target beside the phone's composer.
             Image(systemName: icon)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(Neo.accent)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+            #else
+            Image(systemName: icon)
+            #endif
         }
+        #if os(macOS)
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
         .padding(.bottom, 8)
+        #endif
         .help("Where your messages go")
         .accessibilityLabel("Send to")
+        #if os(iOS)
+        .accessibilityValue(model.chatTarget == .tree ? "This channel and its subchannels" : "This channel")
+        #endif
     }
 
     var icon: String {

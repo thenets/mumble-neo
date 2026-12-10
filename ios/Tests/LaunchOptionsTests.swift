@@ -1,4 +1,5 @@
 import NeoKit
+import NeoUI
 import Testing
 
 @testable import MumbleNeo
@@ -47,6 +48,19 @@ import Testing
         // macOS's switch name opens Settings too; NEO_SCREEN wins.
         #expect(parse(["NEO_SETTINGS": "1"]).screen == .settings)
         #expect(parse(["NEO_SETTINGS": "1", "NEO_SCREEN": "chat"]).screen == .chat)
+        #expect(parse(["NEO_SCREEN": "cameras"]).screen == .cameras)
+        #expect(parse(["NEO_SCREEN": "settings:voice"]).screen == .settingsPane("voice"))
+        #expect(parse(["NEO_SETTINGS": "Video"]).screen == .settingsPane("video"))
+    }
+
+    @Test func settingsPanesByName() {
+        #expect(SettingsPane.named("voice") == .voice)
+        #expect(SettingsPane.named("Text & Chat") == .chat)
+        #expect(SettingsPane.named("chat") == .chat)
+        #expect(SettingsPane.named("DIAGNOSTICS") == .diagnostics)
+        // The phone has no Shortcuts pane.
+        #expect(SettingsPane.named("shortcuts") == nil)
+        #expect(SettingsPane.named("nope") == nil)
     }
 
     @Test func appearanceMicModeAndDemo() {
@@ -66,18 +80,8 @@ import Testing
     @Test func dialogsUseTheMacOSNames() {
         #expect(parse(["NEO_DIALOG": "serverInfo"]).dialogRoute == .serverInfo)
         #expect(parse(["NEO_DIALOG": "userInfo"]).dialogRoute == .userInfo(session: 2))
+        #expect(parse(["NEO_DIALOG": "comment"]).dialogRoute == .comment(session: nil))
+        #expect(parse(["NEO_DIALOG": "avatar"]).dialogRoute == .avatar)
         #expect(parse(["NEO_DIALOG": "nothing"]).dialogRoute == nil)
-    }
-}
-
-@Suite struct JoinCodeTests {
-    @Test func linkCodesAndTokens() {
-        #expect(PhoneJoinCode.classify("") == nil)
-        #expect(PhoneJoinCode.classify("  ") == nil)
-        #expect(PhoneJoinCode.classify("abcde-fghjk") == .linkCode("abcde-fghjk"))
-        #expect(PhoneJoinCode.classify("ABCDE FGHJK") == .linkCode("ABCDE FGHJK"))
-        // I and O are not in the alphabet: a token.
-        #expect(PhoneJoinCode.classify("ABCDE-FGHIO") == .adminToken("ABCDE-FGHIO"))
-        #expect(PhoneJoinCode.classify(" s3cret-token ") == .adminToken("s3cret-token"))
     }
 }

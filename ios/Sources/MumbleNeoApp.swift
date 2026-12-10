@@ -13,6 +13,7 @@
 // with spaces in a value written as underscores, as TestMode.say does.
 import Foundation
 import NeoKit
+import NeoUI
 import SwiftUI
 
 @main
@@ -33,6 +34,7 @@ struct MumbleNeoApp: App {
                 .environment(context.model)
                 .environment(context.nav)
                 .environment(context.blobs)
+                .environment(context.cameraFrames)
         }
     }
 }

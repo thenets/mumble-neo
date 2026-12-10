@@ -1,9 +1,12 @@
 // A person's card, as a sheet: who they are, their comment and state, what
-// you hear of them (local volume and mute, here only), and Message,
-// Whisper and Info. The phone's version of macOS's MemberCard
-// (MemberInspector.swift).
+// you hear of them (NeoUI's local volume controls, here only), and Message,
+// Whisper and Info. Your own card edits your comment and avatar instead.
+// The phone's version of macOS's MemberCard (MemberInspector.swift), with
+// NeoUI's avatar, glyphs and comment; the dialogs it opens (user info, the
+// comment editor, the avatar editor) show over the card.
 
 import NeoKit
+import NeoUI
 import SwiftUI
 
 struct MemberSheet: View {
@@ -27,6 +30,9 @@ struct MemberSheet: View {
                 }
             }
         }
+        // Over the card, not instead of it (CallView's own dialog sheet
+        // waits while the card is up).
+        .dialogSheet()
     }
 
     @ViewBuilder
@@ -38,43 +44,42 @@ struct MemberSheet: View {
             Section {
                 // Compact, so the actions fit the medium detent.
                 HStack(spacing: 14) {
-                    PlaceholderAvatar(user: user, talking: talking, size: 56)
+                    Avatar(user: user, talking: talking, size: 56)
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
                             Text(user.name).font(.title2.weight(.bold)).lineLimit(1)
                             if isSelf { Text("(you)").font(.title3).foregroundStyle(.secondary) }
                         }
                         Text(subtitle(user, channel: channel)).font(.subheadline).foregroundStyle(.secondary)
-                        PlaceholderUserGlyphs(user: user)
+                        UserGlyphs(user: user)
                     }
                     Spacer(minLength: 0)
                 }
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 4, trailing: 4))
             }
-            if !isSelf { actions(user) }
+            if isSelf { ownActions() } else { actions(user) }
             if user.bridged {
                 Section {
                     Label(Classic.tooltip, systemImage: "lock.open.fill").foregroundStyle(Neo.warn)
                 }
             }
-            if let c = user.comment?.nilIfEmpty {
+            if CommentPresence.has(user) {
                 Section("Comment") {
-                    // SHARED: NeoUI's CommentText (a long comment fetched by
-                    // hash, the whole of it in the comment dialog) replaces this.
-                    Text(Markdown.attributed(c))
+                    CommentText(user: user, lineLimit: 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                        .onTapGesture { model.openDialog(.comment(session: isSelf ? nil : user.session)) }
+                        .accessibilityHint("Shows the whole comment")
                 }
             }
             if !isSelf {
-                localVolume(user)
-            } else {
                 Section {
-                    // SHARED: "Edit Comment…" and "Change Avatar…" open NeoUI's
-                    // CommentEditor and AvatarEditor (model.openDialog(.comment(session: nil)),
-                    // .avatar) here.
-                    Label("Your comment and avatar can be changed on the desktop and web apps for now.", systemImage: "info.circle")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                    LocalVolumeControls(session: user.session)
+                } header: {
+                    Text("What You Hear")
+                } footer: {
+                    Text("Only on this device; \(user.name) is not told.")
                 }
             }
             details(user)
@@ -111,49 +116,34 @@ struct MemberSheet: View {
                     }
                 }
                 CardAction(title: "Info", symbol: "info.circle.fill") {
-                    // SHARED: NeoUI's UserInfoDialog shows through the dialog
-                    // host for this route; until then the placeholder host does.
                     model.openDialog(.userInfo(session: user.session))
                 }
+                .accessibilityIdentifier("member-info")
             }
             .listRowInsets(EdgeInsets())
             .listRowBackground(Color.clear)
         }
     }
 
+    /// Your own card: your comment and your avatar.
     @ViewBuilder
-    func localVolume(_ user: User) -> some View {
-        let local = model.localSettings(for: user.session)
-        let muted = local.muted == true
+    func ownActions() -> some View {
         Section {
-            Toggle(isOn: Binding(get: { muted }, set: { model.setLocal(user.session, muted: $0) })) {
-                Label("Mute for Me", systemImage: muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-            }
-            .tint(Neo.danger)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text("Volume")
-                    Spacer()
-                    Text("\(Int(((local.volume ?? 1) * 100).rounded()))%").monospacedDigit().foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                CardAction(title: "Edit Comment", symbol: "text.bubble.fill") {
+                    model.openDialog(.comment(session: nil))
                 }
-                Slider(value: Binding(get: { local.volume ?? 1 }, set: { model.setLocal(user.session, volume: $0) }), in: 0...2) {
-                    Text("Volume")
-                } minimumValueLabel: {
-                    Image(systemName: "speaker.fill").foregroundStyle(.secondary)
-                } maximumValueLabel: {
-                    Image(systemName: "speaker.wave.3.fill").foregroundStyle(.secondary)
+                .accessibilityIdentifier("member-edit-comment")
+                CardAction(title: "Change Avatar", symbol: "person.crop.circle.fill") {
+                    model.openDialog(.avatar)
                 }
-                .accessibilityLabel("Volume for \(user.name)")
-                .accessibilityValue("\(Int(((local.volume ?? 1) * 100).rounded())) percent")
+                .accessibilityIdentifier("member-change-avatar")
+                CardAction(title: "Info", symbol: "info.circle.fill") {
+                    if let s = model.state.session { model.openDialog(.userInfo(session: s)) }
+                }
             }
-            .disabled(muted)
-            if (local.volume ?? 1) != 1 {
-                Button("Reset Volume") { model.setLocal(user.session, volume: 1) }
-            }
-        } header: {
-            Text("What You Hear")
-        } footer: {
-            Text("Only on this device; \(user.name) is not told.")
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
         }
     }
 
@@ -172,6 +162,14 @@ struct MemberSheet: View {
     }
 }
 
+/// Whether a user has a comment to show (inline, or only its hash so far).
+@MainActor
+enum CommentPresence {
+    static func has(_ u: User) -> Bool {
+        ProfileActions.commentHash(u) != nil || !(u.comment ?? "").isEmpty
+    }
+}
+
 /// One of the card's big buttons.
 struct CardAction: View {
     let title: String
@@ -182,9 +180,10 @@ struct CardAction: View {
         Button(action: action) {
             VStack(spacing: 6) {
                 Image(systemName: symbol).font(.title3)
-                Text(title).font(.footnote.weight(.semibold))
+                Text(title).font(.footnote.weight(.semibold)).multilineTextAlignment(.center).lineLimit(2)
             }
             .foregroundStyle(Neo.accent)
+            .padding(.horizontal, 4)
             .frame(maxWidth: .infinity, minHeight: 64)
             .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .contentShape(Rectangle())

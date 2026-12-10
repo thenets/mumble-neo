@@ -7,6 +7,7 @@
 // background (windowHidden), as NeoApp's Notifications.swift does on macOS.
 
 import NeoKit
+import NeoUI
 import SwiftUI
 import UIKit
 
@@ -26,6 +27,11 @@ struct RootView: View {
             }
         }
         .overlay(alignment: .top) { ToastStack().padding(.top, 4) }
+        // Shared menus and dialogs that say "open Settings" push the phone's.
+        .environment(\.openNeoSettings, OpenNeoSettingsAction { [nav] in
+            nav.memberSheet = nil
+            nav.openSettings()
+        })
         .tint(Neo.accent)
         .preferredColorScheme(colorScheme)
         .onAppear {
@@ -97,7 +103,6 @@ struct CallView: View {
 
     var body: some View {
         @Bindable var nav = nav
-        @Bindable var m = model
         NavigationStack(path: $nav.path) {
             HomeView()
                 .voiceDock()
@@ -105,6 +110,8 @@ struct CallView: View {
                     switch route {
                     case .chat: ChatScreen()  // the dock under its composer
                     case .settings: SettingsScreen().voiceDock()
+                    case .settingsPane(let pane): SettingsPaneScreen(pane: pane).voiceDock()
+                    case .cameras: CamerasScreen()  // its own dock
                     }
                 }
         }
@@ -123,18 +130,14 @@ struct CallView: View {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
-        .sheet(item: $m.dialogBinding) { route in
-            PlaceholderDialogHost(route: route)
-                .presentationDetents([.medium, .large])
+        // While a card is up, its dialogs show over it (MemberSheet).
+        .dialogSheet(active: nav.memberSheet == nil)
+        // A shared menu's "Send message" picks the person: open the chat.
+        .onChange(of: model.selectedUser) { _, s in
+            guard let s else { return }
+            model.selectedUser = nil
+            nav.openChat(model, target: .user(s))
         }
-    }
-}
-
-extension AppModel {
-    /// The open dialog as a sheet binding.
-    var dialogBinding: DialogRoute? {
-        get { dialog }
-        set { dialog = newValue }
     }
 }
 
@@ -206,37 +209,35 @@ struct ToastStack: View {
     }
 }
 
-/// A dialog the shared components will draw: its name for now.
-// SHARED: NeoUI's DialogHost (server info, encryption, classic warning,
-// user info, comments, avatar editor, voice targets, identity, …) replaces
-// PlaceholderDialogHost.
-struct PlaceholderDialogHost: View {
-    let route: DialogRoute
-    @Environment(\.dismiss) private var dismiss
+extension View {
+    /// The open dialog (AppModel.dialog) as a sheet over this view: NeoUI's
+    /// DialogHost. Inactive, it leaves the dialog to another presenter.
+    func dialogSheet(active: Bool = true) -> some View {
+        modifier(DialogSheet(active: active))
+    }
+}
 
-    var body: some View {
-        NavigationStack {
-            ContentUnavailableView(
-                title, systemImage: "rectangle.on.rectangle",
-                description: Text("This dialog comes to the iPhone app with the shared screens."))
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } }
-                }
+struct DialogSheet: ViewModifier {
+    let active: Bool
+    @Environment(AppModel.self) private var model
+
+    func body(content: Content) -> some View {
+        content.sheet(item: Binding(get: { active ? model.dialog : nil }, set: { model.dialog = $0 })) { route in
+            DialogHost(route: route)
+                .presentationDetents(route.phoneDetents)
+                .presentationDragIndicator(.visible)
         }
     }
+}
 
-    var title: String {
-        switch route {
-        case .serverInfo: "Server Info"
-        case .encryption: "Encryption"
-        case .classicWarning: "Not End-to-End Encrypted"
-        case .userInfo: "User Info"
-        case .comment: "Comment"
-        case .avatar: "Avatar"
-        case .voiceTargets: "Voice Targets"
-        case .identity: "Identity"
-        case .localVolume: "Local Volume"
-        default: route.kind
+extension DialogRoute {
+    /// How tall a dialog's sheet opens: the short ones (a warning, a
+    /// volume slider) at half height first, the rest full height: forms and
+    /// editors overflow a half-height sheet and lose their header.
+    var phoneDetents: Set<PresentationDetent> {
+        switch self {
+        case .classicWarning, .localVolume: [.medium, .large]
+        default: [.large]
         }
     }
 }

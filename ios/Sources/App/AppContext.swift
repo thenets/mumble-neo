@@ -6,6 +6,7 @@
 
 import Foundation
 import NeoKit
+import NeoUI
 import Observation
 
 @MainActor
@@ -14,6 +15,8 @@ final class AppContext {
     let model: AppModel
     let scenario: FakeScenario?
     let blobs: BlobStore
+    /// The camera pictures the camera grid draws (the engine's camera sink).
+    let cameraFrames = CameraFrameStore()
     /// The phone's navigation (PhoneNavigation.swift).
     let nav = PhoneNavigation()
     private var blobsWatch: EngineSubscription?
@@ -42,6 +45,7 @@ final class AppContext {
             trust: made.live ? TrustStore(storage: storage) : MemoryTrust())
         blobs = BlobStore(cache: Self.blobCache(ephemeral: launch.ephemeral), source: made.engine as? BlobSource)
         blobsWatch = blobs.watch(made.engine)
+        made.engine.setCameraSink(cameraFrames.sink)
         if let fake = made.engine as? FakeEngine {
             let source = FakeBlobSource()
             blobs.source = source
@@ -85,6 +89,7 @@ final class AppContext {
             started = true
             if let fake = model.engine as? FakeEngine { self.scenario?.afterConnect(fake) }
             if self.launch.demoVoice { DemoVoice.seed(model) }
+            if self.launch.demoChat, let fake = model.engine as? FakeEngine { DemoChat.seed(model, engine: fake) }
             let launch = self.launch
             let nav = self.nav
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {

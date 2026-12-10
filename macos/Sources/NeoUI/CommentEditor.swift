@@ -147,8 +147,16 @@ struct OwnCommentEditor: View {
                 Button("Save") { save(value) }
                     .keyboardShortcut(.defaultAction)
                     .disabled(busy || !dirty || over || me == nil)
+                    #if os(iOS)
+                    .buttonStyle(.borderedProminent)
+                    #endif
             }
             .padding(14)
+            #if os(iOS)
+            // Thumb-sized buttons on the phone.
+            .controlSize(.large)
+            .buttonBorderShape(.capsule)
+            #endif
         }
     }
 

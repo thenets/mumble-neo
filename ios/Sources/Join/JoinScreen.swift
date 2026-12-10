@@ -4,9 +4,11 @@
 // password, name taken, unreachable) returns the same form with everything
 // still typed in and the error under the field it concerns, that field
 // focused. Recent servers fill the form (swipe to forget); an untrusted
-// certificate asks in a sheet (TOFU).
+// certificate asks in NeoUI's TofuSheet. The form itself is the phone's
+// own (NeoUI's JoinView is the desktop's two-column window).
 
 import NeoKit
+import NeoUI
 import SwiftUI
 
 struct JoinScreen: View {
@@ -171,9 +173,7 @@ struct JoinScreen: View {
             focus = f
         }
         .sheet(item: Binding(get: { model.untrusted }, set: { if $0 == nil { model.declineCertificate() } })) { u in
-            // SHARED: NeoUI's TofuSheet could replace PhoneTofuSheet once it
-            // drops its fixed macOS width; the decisions are the same calls.
-            PhoneTofuSheet(cert: u)
+            TofuSheet(cert: u)
         }
     }
 
@@ -254,7 +254,7 @@ struct JoinScreen: View {
         guard !n.isEmpty, !a.isEmpty, !model.state.status.isJoining else { return }
         focus = nil
         var o = ConnectOptions(address: a, name: n, password: password.isEmpty ? nil : password)
-        switch PhoneJoinCode.classify(code) {
+        switch JoinCode.classify(code) {
         case .adminToken(let t)?: o.adminToken = t
         case .linkCode(let c)?: o.linkCode = c
         case nil: break
