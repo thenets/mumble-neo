@@ -39,6 +39,7 @@ struct SettingsScreen: View {
             } footer: {
                 Text("Auto-enhance sets the gain and opens the gate when you speak, from your microphone's own levels.")
             }
+            AudioInputSection()  // Audio/PhoneAudio.swift: the session's inputs (live engine only)
             Section("Playback") {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {

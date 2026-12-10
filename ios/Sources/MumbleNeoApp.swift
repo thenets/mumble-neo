@@ -19,6 +19,7 @@ import UIKit
 @main
 struct MumbleNeoApp: App {
     @State private var context: AppContext
+    @Environment(\.scenePhase) private var scenePhase
 
     init() {
         let version = LibNeoClient.version.replacingOccurrences(of: " ", with: "_")
@@ -41,6 +42,12 @@ struct MumbleNeoApp: App {
                 .environment(context.nav)
                 .environment(context.blobs)
                 .environment(context.cameraFrames)
+                .environment(context.phoneAudio)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // The audio keeps running in the background (UIBackgroundModes
+            // audio); coming back may find the microphone allowed.
+            if phase == .active { context.phoneAudio?.appBecameActive() }
         }
     }
 }

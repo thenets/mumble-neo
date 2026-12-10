@@ -27,6 +27,8 @@ final class AppContext {
     /// The input and output lists for NeoUI's device menus (the audio
     /// session's ports with the live engine, a fixed list on FakeEngine).
     let devices: AudioDeviceProviding
+    /// The audio route, permission and interruptions for the UI (nil on FakeEngine).
+    let phoneAudio: PhoneAudio?
     /// Camera pictures for the grid (the engine's camera sink).
     let cameraFrames = CameraFrameStore()
     /// Test mode, when NEO_TEST_JOIN asks for it.
@@ -50,6 +52,7 @@ final class AppContext {
         scenario = made.scenario
         audio = made.audio
         camera = made.camera
+        phoneAudio = made.audio.map(PhoneAudio.init)
         devices = made.audio.map { LiveAudioDevices($0) } ?? StaticAudioDevices(
             inputs: [NeoUI.AudioDevice(id: "", name: "iPhone Microphone")], outputs: [NeoUI.AudioDevice(id: "", name: "Speaker")])
         model = AppModel(
