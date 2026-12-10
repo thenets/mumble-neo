@@ -1,0 +1,35 @@
+# The public guard on GitHub: nothing private in the tracked files or in the
+# commits a push or pull request brings (scripts/public-guard.sh).
+#
+# Safe for pull requests from forks: GitHub-hosted runner, read-only token, no
+# secrets, and the only action is actions/checkout pinned by commit.
+name: public-guard
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  public-guard:
+    name: nothing private in the tree or the new commits
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: tracked files
+        run: scripts/public-guard.sh tree
+      - name: the new commits (messages and added lines)
+        env:
+          # push: the commit the branch was at before; pull request: the base.
+          # Missing, all zeros (a new branch) or unknown here: the last commit only.
+          OLD: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          NEW: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        run: scripts/public-guard.sh pushed "$OLD" "$NEW"
+      - name: the guard's self-test
+        run: scripts/public-guard.test.sh

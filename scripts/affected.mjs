@@ -153,7 +153,9 @@ const NEO_VPX = /^dotnet\/scripts\/(neo_vpx(_test)?\.[ch]|vpx-source\.sh)$/
 // harness.mjs, tap.mjs, e2ee-checks.mjs) select them like a browser suite's.
 const NATIVE_E2E = { 'macos-e2e': 'macos/test/e2e-voice.mjs', 'windows-e2e': 'windows/test/e2e-voice.mjs', 'linux-e2e': 'linux/test/e2e-voice.mjs' }
 // In the order they run: the cheap ones first, to fail fast.
-const GATE = ['proto-check', 'go-test', 'web-test', ...Object.keys(ANDROID), ...MACOS.slice(0, 1), ...DOTNET, ...LINUX.slice(0, 1), ...Object.keys(LABS), ...Object.keys(FAKE), 'integration', ...Object.keys(REAL), ...Object.keys(DESKTOP), ...MACOS.slice(1), ...WINDOWS, ...LINUX.slice(1)]
+// public-guard (scripts/public-guard.sh tree and its self-test, seconds) runs
+// for every change: any file can carry a private name.
+const GATE = ['public-guard', 'proto-check', 'go-test', 'web-test', ...Object.keys(ANDROID), ...MACOS.slice(0, 1), ...DOTNET, ...LINUX.slice(0, 1), ...Object.keys(LABS), ...Object.keys(FAKE), 'integration', ...Object.keys(REAL), ...Object.keys(DESKTOP), ...MACOS.slice(1), ...WINDOWS, ...LINUX.slice(1)]
 const ALL_FAKE = Object.keys(FAKE)
 const ALL_REAL = Object.keys(REAL)
 const ALL_APP = [...ALL_FAKE, ...ALL_REAL]
@@ -264,6 +266,7 @@ const INERT = [
   { re: /^\.gitignore$|\/\.gitignore$|\.gitkeep$/, why: 'git bookkeeping' },
   { re: /^\.claude\//, why: 'agent settings' },
   { re: /^scripts\/affected\.mjs$/, why: 'this selector' },
+  { re: /^scripts\/public-guard(\.test)?\.sh$|^\.githooks\/|^\.public-guard\.(allow|local\.example)$|^\.github\//, why: 'the public guard (public-guard runs for every change anyway)' },
   { re: /^scripts\/dev-restart\.sh$/, why: 'make dev' },
   { re: /^scripts\/(build-[a-z]+-wasm\.sh|deepfilter-wasm\.rs)$/, why: 'WebAssembly rebuild scripts (their output is committed and mapped)' },
   { re: /^scripts\/mumble-client-e2e\//, why: 'make e2e-mumble (outside the gate)' },
@@ -536,6 +539,7 @@ function select(files) {
     }
     perFile.push([f, out])
   }
+  if (files.length) why(['public-guard'], 'every change: scripts/public-guard.sh tree (seconds)')
   return { picked, perFile }
 }
 

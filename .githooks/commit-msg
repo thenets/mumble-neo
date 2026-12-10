@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# The public guard over the commit message: removes an agent session trailer
+# (the tool adds it unasked), then fails on anything else the guard forbids.
+# Enabled by `make hooks` (core.hooksPath=.githooks). Skip once: git commit --no-verify.
+guard="$(git rev-parse --show-toplevel)/scripts/public-guard.sh"
+[ -x "$guard" ] || exit 0 # a checkout from before the guard
+"$guard" strip-session "$1" || exit 1
+"$guard" message "$1" && exit 0
+echo "commit-msg: the commit message holds something that must not be published (above); edit it and commit again (the message is kept in $1)" >&2
+exit 1

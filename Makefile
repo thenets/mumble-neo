@@ -188,6 +188,15 @@ BASE ?= origin/main
 test-changed: ## Only the checks that cover what changed since BASE (origin/main) and in the working tree (DRY_RUN=1: list them; KEEP_GOING=1)
 	@node scripts/affected.mjs --base $(BASE) $(if $(DRY_RUN),--dry-run) $(if $(KEEP_GOING),--keep-going)
 
+.PHONY: public-guard hooks
+public-guard: ## Nothing private in the tracked files (scripts/public-guard.sh tree), then the guard's self-test
+	scripts/public-guard.sh tree
+	scripts/public-guard.test.sh
+
+hooks: ## Turn on the git hooks in .githooks/ (the public guard on commit and push) for this clone and its worktrees
+	git config core.hooksPath .githooks
+	@echo "hooks: core.hooksPath=.githooks (pre-commit, commit-msg, pre-push)"
+
 test-race: ## Every Go test, integration suite included, under the race detector
 	cd server && CGO_ENABLED=1 $(GO) test -race ./...
 

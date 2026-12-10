@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# The public guard over the staged changes (scripts/public-guard.sh staged).
+# Enabled by `make hooks` (core.hooksPath=.githooks). Skip once: git commit --no-verify.
+guard="$(git rev-parse --show-toplevel)/scripts/public-guard.sh"
+[ -x "$guard" ] || exit 0 # a checkout from before the guard
+"$guard" staged && exit 0
+echo "pre-commit: the staged changes hold something that must not be published (above); fix it, or, for an intentional exception, add it to .public-guard.allow" >&2
+exit 1

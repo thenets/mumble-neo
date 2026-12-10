@@ -74,6 +74,8 @@ lab() { add "$1" labs "make -s --no-print-directory $1 $2=\$(scripts/free-port.s
 
 [ -n "${E2E_TARGET[relay]:-}" ] && e2e relay
 add go unit 'cd server && go vet ./... && go test $(go list ./... | grep -v /test/integration)'
+# Seconds: nothing private in the tracked files, and the guard's self-test.
+add public-guard unit 'make -s --no-print-directory public-guard'
 # The typecheck `make test` runs is part of `npm run build` (make server).
 add vitest unit 'cd web && npm test'
 for n in "${!E2E_TARGET[@]}"; do e2e "$n"; done
