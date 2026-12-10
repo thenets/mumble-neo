@@ -379,6 +379,16 @@ IOS_SIM          ?= mumble-neo-ios
 IOS_TEST_SCHEMES ?= NeoKitTests NeoAudioTests NeoUITests NeoVideoTests NeoLiveTests NeoTestModeTests
 IOS_APP_TESTS    ?= 1
 IOS_ENV          ?=
+# ios-install: the developer team that signs (never written in the tree), the
+# paired iPhone (a name or identifier from `xcrun devicectl list devices`),
+# and, without an Apple ID in Xcode, an App Store Connect API key
+# (IOS_ASC_KEY: the .p8 file).
+IOS_TEAM_ID      ?=
+IOS_DEVICE       ?=
+IOS_ASC_KEY      ?=
+IOS_ASC_KEY_ID   ?=
+IOS_ASC_ISSUER   ?=
+IOS_DEVICE_APP   := ios/build/DeviceDerivedData/Build/Products/Debug-iphoneos/MumbleNeo.app
 XCODEGEN         ?= xcodegen
 IOS_APP          := ios/build/DerivedData/Build/Products/Debug-iphonesimulator/MumbleNeo.app
 IOS_BUNDLE_ID    := org.thenets.mumbleneo.ios
@@ -386,7 +396,7 @@ IOS_BUNDLE_ID    := org.thenets.mumbleneo.ios
 # the versions macos/Package.resolved pins, for the app and the tests alike.
 IOS_PACKAGES     := -clonedSourcePackagesDirPath $(CURDIR)/ios/build/SourcePackages -disableAutomaticPackageResolution
 
-.PHONY: ios-libneo ios-vpx ios-project ios ios-run ios-test ios-icons ios-e2e
+.PHONY: ios-libneo ios-vpx ios-project ios ios-run ios-install ios-test ios-icons ios-e2e
 ios-libneo: ios-vpx ## Native iOS app: add the iOS slices (device, simulator) to macos/Frameworks/LibNeo.xcframework, and NeoVpx.xcframework
 	IOS=1 macos/scripts/libneo.sh
 
@@ -407,6 +417,17 @@ ios-run: ios ## Native iOS app: build, boot the IOS_SIM simulator (mumble-neo-io
 	id="$$(IOS_SIM='$(IOS_SIM)' ios/scripts/sim.sh --boot)" && \
 		xcrun simctl install "$$id" "$(IOS_APP)" && \
 		env $(foreach v,$(IOS_ENV),SIMCTL_CHILD_$(v)) xcrun simctl launch --console-pty --terminate-running-process "$$id" $(IOS_BUNDLE_ID)
+
+ios-install: ios-libneo ios-project ## Native iOS app: build it for a device, signed by the team IOS_TEAM_ID (automatic provisioning), and install it on the paired iPhone IOS_DEVICE (USB or Wi-Fi)
+	@[ -n "$(IOS_TEAM_ID)" ] || { echo "ios-install: set IOS_TEAM_ID to the Apple developer team that signs the app"; exit 1; }
+	@[ -n "$(IOS_DEVICE)" ] || { echo "ios-install: set IOS_DEVICE to a paired iPhone's name or identifier:"; xcrun devicectl list devices; exit 1; }
+	version="$$(ios/scripts/version.sh)" && IOS_TEAM_ID='$(IOS_TEAM_ID)' xcodebuild -quiet -project ios/MumbleNeo.xcodeproj -scheme MumbleNeo \
+		-configuration Debug -destination 'generic/platform=iOS' \
+		-derivedDataPath ios/build/DeviceDerivedData $(IOS_PACKAGES) \
+		-allowProvisioningUpdates -allowProvisioningDeviceRegistration \
+		$(if $(IOS_ASC_KEY),-authenticationKeyPath '$(abspath $(IOS_ASC_KEY))' -authenticationKeyID '$(IOS_ASC_KEY_ID)' -authenticationKeyIssuerID '$(IOS_ASC_ISSUER)') \
+		$$version build
+	xcrun devicectl device install app --device '$(IOS_DEVICE)' '$(IOS_DEVICE_APP)'
 
 ios-test: ios-libneo ios-project ## Native iOS app: the package's platform-neutral tests (IOS_TEST_SCHEMES: NeoKitTests NeoAudioTests NeoUITests NeoVideoTests NeoLiveTests NeoTestModeTests), then the app's own (ios/Tests), on the IOS_SIM simulator
 	id="$$(IOS_SIM='$(IOS_SIM)' ios/scripts/sim.sh)" && mkdir -p ios/build && cd macos && for scheme in $(IOS_TEST_SCHEMES); do \
