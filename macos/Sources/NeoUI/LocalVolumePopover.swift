@@ -64,13 +64,24 @@ public struct LocalVolumeControls: View {
                 .accessibilityLabel("Local volume for \(u?.name ?? "this user")")
                 .accessibilityValue("\(pct)%")
                 Image(systemName: "speaker.wave.3.fill").foregroundStyle(.secondary)
-                Text("\(pct)%").monospacedDigit().frame(width: 44, alignment: .trailing)
+                Text("\(pct)%").monospacedDigit()
+                    #if os(iOS)
+                    // The phone's body text is larger: room for "200%" on one line.
+                    .frame(minWidth: 52, alignment: .trailing)
+                    .fixedSize()
+                    #else
+                    .frame(width: 44, alignment: .trailing)
+                    #endif
             }
             HStack {
                 Toggle("Mute for me", isOn: Binding(get: { local.muted == true }, set: { model.setLocal(session, muted: $0) }))
                 Spacer()
                 Button("Reset") { model.setLocal(session, volume: 1, muted: false) }
                     .disabled((local.volume ?? 1) == 1 && local.muted != true)
+                    #if os(iOS)
+                    // In a list row: only the button reacts, not the whole row.
+                    .buttonStyle(.borderless)
+                    #endif
             }
         }
         .padding(compact ? 14 : 0)

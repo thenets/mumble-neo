@@ -372,7 +372,11 @@ struct VideoPane: View {
         } header: {
             Text("Other people's cameras")
         } footer: {
+            #if os(iOS)
+            Text("With automatic showing off, tap the camera mark beside a name to show that camera.").foregroundStyle(.secondary)
+            #else
             Text("With automatic showing off, click the camera mark beside a name to show that camera.").foregroundStyle(.secondary)
+            #endif
         }
     }
 }

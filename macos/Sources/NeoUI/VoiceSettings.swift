@@ -57,6 +57,46 @@ func deviceChoices(_ list: [AudioDevice], saved: String) -> [AudioDevice] {
     return [AudioDevice(id: saved, name: "Saved device (not connected)")] + list
 }
 
+/// A labelled slider with its value: label, slider and value in one row on
+/// the Mac; on the iPhone the label and the value above a full-width slider
+/// (a phone's form row is too narrow for all three).
+struct SliderRow: View {
+    let label: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let step: Double
+    let text: String
+    var valueWidth: CGFloat = 52
+
+    init(_ label: String, value: Binding<Double>, in range: ClosedRange<Double>, step: Double, text: String, valueWidth: CGFloat = 52) {
+        self.label = label
+        _value = value
+        self.range = range
+        self.step = step
+        self.text = text
+        self.valueWidth = valueWidth
+    }
+
+    var body: some View {
+        #if os(iOS)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(label)
+                Spacer()
+                Text(text).monospacedDigit().foregroundStyle(.secondary)
+            }
+            Slider(value: $value, in: range, step: step) { Text(label) }
+                .accessibilityValue(text)
+        }
+        #else
+        LabeledContent(label) {
+            Slider(value: $value, in: range, step: step) { EmptyView() }
+            Text(text).monospacedDigit().frame(width: valueWidth, alignment: .trailing)
+        }
+        #endif
+    }
+}
+
 struct VoicePane: View {
     @Environment(AppModel.self) private var model
     let devices: AudioDeviceProviding
@@ -94,18 +134,9 @@ struct VoicePane: View {
                 .foregroundStyle(.secondary)
         }
         Section("Manual") {
-            LabeledContent("Input gain") {
-                Slider(value: s.inputGainDb, in: NeoKit.Settings.inputGainRange, step: 1) { EmptyView() }
-                Text("\(Int(st.inputGainDb)) dB").monospacedDigit().frame(width: 52, alignment: .trailing)
-            }
-            LabeledContent("Open threshold") {
-                Slider(value: s.openThresholdDb, in: -60 ... -6, step: 1) { EmptyView() }
-                Text("\(Int(st.openThresholdDb)) dB").monospacedDigit().frame(width: 52, alignment: .trailing)
-            }
-            LabeledContent("Release after") {
-                Slider(value: s.releaseAfterMs, in: 0...1500, step: 50) { EmptyView() }
-                Text("\(Int(st.releaseAfterMs)) ms").monospacedDigit().frame(width: 52, alignment: .trailing)
-            }
+            SliderRow("Input gain", value: s.inputGainDb, in: NeoKit.Settings.inputGainRange, step: 1, text: "\(Int(st.inputGainDb)) dB")
+            SliderRow("Open threshold", value: s.openThresholdDb, in: -60 ... -6, step: 1, text: "\(Int(st.openThresholdDb)) dB")
+            SliderRow("Release after", value: s.releaseAfterMs, in: 0...1500, step: 50, text: "\(Int(st.releaseAfterMs)) ms")
         }
         .disabled(st.audioAuto)
         Section {
@@ -155,21 +186,12 @@ struct PlaybackPane: View {
                 Text("System default").tag("")
                 ForEach(deviceChoices(devices.outputs, saved: st.outputDeviceId)) { Text($0.name).tag($0.id) }
             }
-            LabeledContent("Volume") {
-                Slider(value: s.outputVolume, in: NeoKit.Settings.outputVolumeRange, step: 5) { EmptyView() }
-                Text("\(Int(st.outputVolume))%").monospacedDigit().frame(width: 52, alignment: .trailing)
-            }
+            SliderRow("Volume", value: s.outputVolume, in: NeoKit.Settings.outputVolumeRange, step: 5, text: "\(Int(st.outputVolume))%")
             Toggle("Auto-enhance output", isOn: s.outputAuto)
         }
         Section("Jitter buffer") {
-            LabeledContent("Minimum") {
-                Slider(value: s.jitterMinMs, in: NeoKit.Settings.jitterMinRange, step: 10) { EmptyView() }
-                Text("\(Int(st.jitterMinMs)) ms").monospacedDigit().frame(width: 60, alignment: .trailing)
-            }
-            LabeledContent("Maximum") {
-                Slider(value: s.jitterMaxMs, in: NeoKit.Settings.jitterMaxRange, step: 10) { EmptyView() }
-                Text("\(Int(st.jitterMaxMs)) ms").monospacedDigit().frame(width: 60, alignment: .trailing)
-            }
+            SliderRow("Minimum", value: s.jitterMinMs, in: NeoKit.Settings.jitterMinRange, step: 10, text: "\(Int(st.jitterMinMs)) ms", valueWidth: 60)
+            SliderRow("Maximum", value: s.jitterMaxMs, in: NeoKit.Settings.jitterMaxRange, step: 10, text: "\(Int(st.jitterMaxMs)) ms", valueWidth: 60)
         }
     }
 }

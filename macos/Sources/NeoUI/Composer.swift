@@ -265,6 +265,7 @@ public struct Composer: View {
     let names: [String]
     let onSend: (String) -> Void
     @State private var history = ComposerHistory()
+    @FocusState private var focused: Bool
 
     /// The same initializer as the Mac's; `height` is not used (the field
     /// grows by itself, up to five lines).
@@ -284,6 +285,7 @@ public struct Composer: View {
     }
 
     public var body: some View {
+        let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         VStack(alignment: .leading, spacing: 6) {
             if let completion {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -291,15 +293,24 @@ public struct Composer: View {
                         ForEach(completion.names.prefix(12), id: \.self) { name in
                             Button("@" + name) { complete(name, completion.range) }
                                 .buttonStyle(.bordered)
-                                .controlSize(.small)
+                                .buttonBorderShape(.capsule)
+                                .frame(minHeight: 44)
                         }
                     }
                 }
                 .accessibilityLabel("Mention suggestions")
             }
             HStack(alignment: .bottom, spacing: 6) {
+                // A rounded field that grows to five lines, and a Send button
+                // a thumb can hit (44 points).
                 TextField(placeholder, text: $text, axis: .vertical)
                     .lineLimit(1...5)
+                    .focused($focused)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .frame(minHeight: 44)
+                    .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    .accessibilityIdentifier("composer")
                     .submitLabel(sendKey == .enter ? .send : .return)
                     .onSubmit { if sendKey == .enter { send() } }
                     .onChange(of: text) { old, new in
@@ -310,10 +321,15 @@ public struct Composer: View {
                         }
                     }
                 Button(action: send) {
-                    Image(systemName: "arrow.up.circle.fill").font(.title2)
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 32))
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(.white, empty ? Color.secondary.opacity(0.5) : Neo.accent)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.borderless)
-                .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .buttonStyle(.plain)
+                .disabled(empty)
                 .accessibilityLabel("Send")
             }
         }
@@ -329,6 +345,8 @@ public struct Composer: View {
         history.record(t)
         onSend(t)
         text = ""
+        // The keyboard stays up for the next line.
+        focused = true
     }
 }
 #endif

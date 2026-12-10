@@ -16,6 +16,41 @@ public struct DialogHost: View {
         if route == .voiceTargets {
             VoiceTargetsEditor()
         } else {
+            #if os(iOS)
+            phoneBody
+            #else
+            desktopBody
+            #endif
+        }
+    }
+
+    #if os(iOS)
+    /// On the iPhone, a sheet: Done at the top right (where a sheet puts it,
+    /// and big enough to hit), the dialog's own header and content under it,
+    /// pinned to the top so a half-height sheet cuts off the bottom, not the
+    /// header.
+    var phoneBody: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if !route.drawsOwnFooter {
+                HStack {
+                    Spacer()
+                    Button("Done") { model.closeDialog() }
+                        .fontWeight(.semibold)
+                        .neoGlassButton()
+                        .buttonBorderShape(.capsule)
+                        .controlSize(.large)
+                        .accessibilityIdentifier("dialog-done")
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 14)
+            }
+            content
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+    #else
+    var desktopBody: some View {
+        Group {
             VStack(alignment: .leading, spacing: 0) {
                 content
                 // lane 3.5: the avatar and comment dialogs draw their own buttons
@@ -32,6 +67,7 @@ public struct DialogHost: View {
             .desktopFrame(minWidth: 420, idealWidth: 480)
         }
     }
+    #endif
 
     @ViewBuilder
     var content: some View {

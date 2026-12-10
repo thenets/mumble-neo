@@ -92,6 +92,10 @@ public struct AvatarEditor: View {
             }
             .padding(.horizontal, 20)
             .padding(.bottom, 16)
+            #if os(iOS)
+            // The buttons at the bottom of the sheet, where the thumb is.
+            Spacer(minLength: 0)
+            #endif
             Divider()
             HStack {
                 Button("Remove", role: .destructive) { remove() }
@@ -103,8 +107,15 @@ public struct AvatarEditor: View {
                 Button("Upload") { upload() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(busy || result == nil || me == nil)
+                    #if os(iOS)
+                    .buttonStyle(.borderedProminent)
+                    #endif
             }
             .padding(14)
+            #if os(iOS)
+            .controlSize(.large)
+            .buttonBorderShape(.capsule)
+            #endif
         }
         .onAppear {
             if let url = blobs?.pendingAvatarFile {

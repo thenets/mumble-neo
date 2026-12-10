@@ -69,6 +69,9 @@ public struct TranscriptView: View {
     let groupMessages: Bool
     let highlightMentions: Bool
     let textScale: Int
+    #if os(iOS)
+    @Environment(\.dynamicTypeSize) private var systemTypeSize
+    #endif
 
     public init(lines: [ChatLine], selfName: String?, groupMessages: Bool, highlightMentions: Bool, textScale: Int = 0) {
         self.lines = lines
@@ -93,11 +96,27 @@ public struct TranscriptView: View {
                 .textSelection(.enabled)
             }
             .defaultScrollAnchor(.bottom)
+            #if os(iOS)
+            .scrollDismissesKeyboard(.interactively)
+            #endif
             .onChange(of: lines.last?.id) { _, _ in
                 withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo("end", anchor: .bottom) }
             }
         }
-        .environment(\.dynamicTypeSize, DynamicTypeSize.allCases[min(DynamicTypeSize.allCases.count - 1, 2 + textScale)])
+        .environment(\.dynamicTypeSize, typeSize)
+    }
+
+    /// The chat's text size: "Chat text size" steps up from the default
+    /// (large) on the Mac; on the iPhone from the system's Dynamic Type size,
+    /// so a larger system text size makes the chat larger too.
+    var typeSize: DynamicTypeSize {
+        let all = DynamicTypeSize.allCases
+        #if os(iOS)
+        let base = all.firstIndex(of: systemTypeSize) ?? 2
+        #else
+        let base = 2
+        #endif
+        return all[min(all.count - 1, base + textScale)]
     }
 }
 
