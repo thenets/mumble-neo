@@ -72,11 +72,17 @@ type Store interface {
 	ClassicIdentity(ctx context.Context, certHash string, fresh []byte) ([]byte, error)
 
 	// GuestAvatar returns the avatar remembered for a guest's key (zero
-	// when none); SetGuestAvatar remembers one, a zero hash forgets it.
-	// GuestAvatars lists every remembered avatar (for garbage collection).
+	// when none); SetGuestAvatar remembers one, used at now, a zero hash
+	// forgets it. TouchGuestAvatar marks a remembered avatar used at now
+	// (no-op when there is none). GuestAvatars lists every remembered
+	// avatar (for garbage collection). PruneGuestAvatars forgets the
+	// avatars last used before before, then all but the keep most recently
+	// used (keep 0: no count limit), and returns how many it forgot.
 	GuestAvatar(ctx context.Context, fp model.Fingerprint) (model.Hash, error)
-	SetGuestAvatar(ctx context.Context, fp model.Fingerprint, h model.Hash) error
+	SetGuestAvatar(ctx context.Context, fp model.Fingerprint, h model.Hash, now time.Time) error
+	TouchGuestAvatar(ctx context.Context, fp model.Fingerprint, now time.Time) error
 	GuestAvatars(ctx context.Context) ([]model.Hash, error)
+	PruneGuestAvatars(ctx context.Context, before time.Time, keep int) (int, error)
 
 	// Channels returns every persisted channel, root included, ordered by id.
 	Channels(ctx context.Context) ([]model.Channel, error)

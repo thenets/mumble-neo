@@ -79,6 +79,13 @@ type Config struct {
 	DefaultChannel           uint32        // -default-channel: where new users land
 	RememberChannel          bool          // -remember-channel: registered users return to their last channel
 
+	// Avatars remembered for guests (keys with no registered user): one
+	// unused for -guest-avatar-retention is forgotten, and at most
+	// -guest-avatar-max are kept (the least recently used go first; 0 =
+	// no count limit), so throwaway identities cannot fill the blob store.
+	GuestAvatarRetention time.Duration
+	GuestAvatarMax       uint32
+
 	// Screen sharing.
 	ScreenShare               bool   // -screen-share: relay screen shares
 	MaxVideoBandwidth         uint32 // -max-video-bandwidth: bits/s of video per share
@@ -143,6 +150,8 @@ func Default() Config {
 		BlobUploadsInFlightBytes:  64 << 20,
 		BlobStoreMaxBytes:         1 << 30,
 		BlobGCAge:                 6 * time.Hour,
+		GuestAvatarRetention:      30 * 24 * time.Hour,
+		GuestAvatarMax:            1000,
 		MaxCommentLength:          5000,
 		InlineTextThreshold:       128,
 		MessageLimit:              1,
@@ -220,6 +229,8 @@ func (c *Config) RegisterFlags(fs *flag.FlagSet) {
 	fs.Uint64Var(&c.BlobUploadsInFlightBytes, "blob-uploads-in-flight-bytes", c.BlobUploadsInFlightBytes, "declared bytes of all blob uploads in progress (0 = unlimited)")
 	fs.Uint64Var(&c.BlobStoreMaxBytes, "blob-store-max-bytes", c.BlobStoreMaxBytes, "total bytes of stored blobs (0 = unlimited)")
 	fs.DurationVar(&c.BlobGCAge, "blob-gc-age", c.BlobGCAge, "delete unreferenced blobs not stored or fetched for this long")
+	fs.DurationVar(&c.GuestAvatarRetention, "guest-avatar-retention", c.GuestAvatarRetention, "forget a guest's remembered avatar after this long without the guest connecting")
+	uintVar(fs, &c.GuestAvatarMax, "guest-avatar-max", "most guest avatars remembered; the least recently used are forgotten first (0 = no limit)")
 	uintVar(fs, &c.MaxCommentLength, "max-comment-length", "maximum comment / channel description length, bytes")
 	uintVar(fs, &c.InlineTextThreshold, "inline-text-threshold", "comments/descriptions longer than this are sent by hash")
 	uintVar(fs, &c.MessageLimit, "message-limit", "text messages per second per user")
@@ -351,6 +362,9 @@ func (c *Config) Validate() error {
 	}
 	if c.BlobGCAge < time.Minute {
 		bad("-blob-gc-age must be at least 1m")
+	}
+	if c.GuestAvatarRetention < time.Hour {
+		bad("-guest-avatar-retention must be at least 1h")
 	}
 	if c.PluginMessageBurst == 0 {
 		bad("-plugin-message-burst must be at least 1")

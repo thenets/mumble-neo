@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"slices"
 	"sort"
+	"time"
 
 	"github.com/thenets/mumble-neo/server/internal/acl"
 	"github.com/thenets/mumble-neo/server/internal/model"
@@ -610,8 +611,16 @@ func (a *Actor) storeUser(c *client) {
 	ctx, cancel := a.storeCtx()
 	defer cancel()
 	if c.userID == model.NoUser {
-		if err := a.opts.Store.SetGuestAvatar(ctx, c.fingerprint, c.avatarHash); err != nil {
+		if err := a.opts.Store.SetGuestAvatar(ctx, c.fingerprint, c.avatarHash, a.opts.Now()); err != nil {
 			a.log.Warn("state: store guest avatar", "err", err)
+			return
+		}
+		// Past -guest-avatar-max the least recently used are forgotten
+		// (this one was just used, so it stays); GC reclaims their blobs.
+		if !c.avatarHash.IsZero() && a.cfg.GuestAvatarMax > 0 {
+			if _, err := a.opts.Store.PruneGuestAvatars(ctx, time.Time{}, int(a.cfg.GuestAvatarMax)); err != nil {
+				a.log.Warn("state: prune guest avatars", "err", err)
+			}
 		}
 		return
 	}
@@ -623,6 +632,19 @@ func (a *Actor) storeUser(c *client) {
 	u.Comment, u.CommentHash, u.AvatarHash = c.comment, c.commentHash, c.avatarHash
 	if err := a.opts.Store.UpdateUser(ctx, u); err != nil {
 		a.log.Warn("state: update user", "user", c.userID, "err", err)
+	}
+}
+
+// touchGuestAvatar marks a guest's remembered avatar used now (on join and
+// leave), so -guest-avatar-retention counts from the guest's last visit.
+func (a *Actor) touchGuestAvatar(c *client) {
+	if c.userID != model.NoUser || c.avatarHash.IsZero() {
+		return
+	}
+	ctx, cancel := a.storeCtx()
+	defer cancel()
+	if err := a.opts.Store.TouchGuestAvatar(ctx, c.fingerprint, a.opts.Now()); err != nil {
+		a.log.Warn("state: touch guest avatar", "err", err)
 	}
 }
 

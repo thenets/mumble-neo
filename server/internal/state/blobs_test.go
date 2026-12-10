@@ -3,6 +3,8 @@ package state
 import (
 	"bytes"
 	"crypto/sha256"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -278,7 +280,7 @@ func TestGuestAvatarPersistsAcrossSessions(t *testing.T) {
 	ctx, cancel := contextWithCancel()
 	stopped := make(chan struct{})
 	go func() { _ = h.a.Run(ctx); close(stopped) }()
-	if _, err := PruneBlobs(ctxT(t), h.a, h.st, time.Now().Add(h.cfg.BlobGCAge+24*time.Hour)); err != nil {
+	if _, err := PruneBlobs(ctxT(t), h.a, h.st, h.now.Add(h.cfg.BlobGCAge+24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	cancel()
@@ -293,5 +295,137 @@ func TestGuestAvatarPersistsAcrossSessions(t *testing.T) {
 	h.leave(g)
 	if _, g = h.join("guest", withFP(fpOf("guest"))); !g.avatarHash.IsZero() {
 		t.Fatal("reset avatar came back")
+	}
+}
+
+// runActor runs the actor's loop until the test ends (PruneBlobs submits
+// to it).
+func (h *harness) runActor() {
+	h.t.Helper()
+	ctx, cancel := contextWithCancel()
+	stopped := make(chan struct{})
+	go func() { _ = h.a.Run(ctx); close(stopped) }()
+	h.t.Cleanup(func() { cancel(); <-stopped })
+}
+
+// A guest's remembered avatar is dropped once the guest has not been seen
+// for the retention period, and its blob is then collected: storage that
+// throwaway identities cause does not stay forever.
+func TestGuestAvatarExpiresAndIsCollected(t *testing.T) {
+	h := newHarness(t, nil)
+	_, g := h.join("guest", withFP(fpOf("guest")))
+	if res := h.upload(g, pb.BlobPurpose_BLOB_PURPOSE_AVATAR, 0, "image/png", pngBytes); res.Code != pb.Code_CODE_OK {
+		t.Fatalf("avatar upload: %v", res)
+	}
+	want := model.Hash(sha256.Sum256(pngBytes))
+	h.leave(g)
+	h.runActor()
+
+	// Away for 31 days (past the 30-day default retention) plus the blob
+	// GC age: the row is dropped and the blob is collected.
+	later := h.now.Add(31*24*time.Hour + h.cfg.BlobGCAge)
+	if _, err := PruneBlobs(ctxT(t), h.a, h.st, later); err != nil {
+		t.Fatal(err)
+	}
+	if hs, _ := h.st.GuestAvatars(ctxT(t)); len(hs) != 0 {
+		t.Fatalf("expired guest avatar still remembered: %x", hs)
+	}
+	if _, err := h.st.GetBlob(ctxT(t), want); err == nil {
+		t.Fatal("expired guest avatar blob was never collected")
+	}
+}
+
+// Retention counts from the guest's last visit, not from the upload: a
+// guest who comes back within it keeps the avatar for another period.
+func TestGuestAvatarRetentionCountsFromLastVisit(t *testing.T) {
+	h := newHarness(t, nil)
+	_, g := h.join("guest", withFP(fpOf("guest")))
+	if res := h.upload(g, pb.BlobPurpose_BLOB_PURPOSE_AVATAR, 0, "image/png", pngBytes); res.Code != pb.Code_CODE_OK {
+		t.Fatalf("avatar upload: %v", res)
+	}
+	want := model.Hash(sha256.Sum256(pngBytes))
+	h.leave(g)
+	h.now = h.now.Add(20 * 24 * time.Hour) // back after 20 days
+	_, g = h.join("guest", withFP(fpOf("guest")))
+	h.leave(g)
+	h.runActor()
+
+	// 40 days after the upload, 20 after the visit: kept.
+	if _, err := PruneBlobs(ctxT(t), h.a, h.st, h.now.Add(20*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := h.st.GuestAvatar(ctxT(t), fpOf("guest")); got != want {
+		t.Fatalf("returning guest lost the avatar: %x", got)
+	}
+	if _, err := h.st.GetBlob(ctxT(t), want); err != nil {
+		t.Fatalf("returning guest's avatar blob collected: %v", err)
+	}
+}
+
+// Past -guest-avatar-max the least recently used guest avatar is forgotten
+// (evicted, not refused) and its blob is collected; the newest stays.
+func TestGuestAvatarCapEvictsLeastRecentlyUsed(t *testing.T) {
+	h := newHarness(t, func(c *config.Config) { c.GuestAvatarMax = 2 })
+	avatar := func(i int) []byte { return append(slices.Clone(pngBytes), byte(i)) }
+	for i := range 3 {
+		name := fmt.Sprintf("guest%d", i)
+		_, g := h.join(name, withFP(fpOf(name)))
+		if res := h.upload(g, pb.BlobPurpose_BLOB_PURPOSE_AVATAR, 0, "image/png", avatar(i)); res.Code != pb.Code_CODE_OK {
+			t.Fatalf("avatar upload %d: %v", i, res)
+		}
+		h.leave(g)
+		h.now = h.now.Add(time.Minute)
+	}
+	if got, _ := h.st.GuestAvatar(ctxT(t), fpOf("guest0")); !got.IsZero() {
+		t.Fatal("least recently used guest avatar kept past the cap")
+	}
+	for _, name := range []string{"guest1", "guest2"} {
+		if got, _ := h.st.GuestAvatar(ctxT(t), fpOf(name)); got.IsZero() {
+			t.Fatalf("%s lost the avatar", name)
+		}
+	}
+	h.runActor()
+	if _, err := PruneBlobs(ctxT(t), h.a, h.st, h.now.Add(h.cfg.BlobGCAge+time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.st.GetBlob(ctxT(t), model.Hash(sha256.Sum256(avatar(0)))); err == nil {
+		t.Fatal("evicted guest avatar blob not collected")
+	}
+	if _, err := h.st.GetBlob(ctxT(t), model.Hash(sha256.Sum256(avatar(2)))); err != nil {
+		t.Fatalf("kept guest avatar blob collected: %v", err)
+	}
+}
+
+// A registered user's avatar lives on the user row: neither the guest
+// retention nor the guest cap touches it.
+func TestGuestAvatarLimitsSpareRegisteredUsers(t *testing.T) {
+	h := newHarness(t, func(c *config.Config) { c.GuestAvatarMax = 1 })
+	id, err := h.st.CreateUser(ctxT(t), model.RegisteredUser{Name: "reg"}, model.UserKey{Fingerprint: fpOf("reg")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, r := h.join("reg", withFP(fpOf("reg")))
+	if res := h.upload(r, pb.BlobPurpose_BLOB_PURPOSE_AVATAR, 0, "image/png", pngBytes); res.Code != pb.Code_CODE_OK {
+		t.Fatalf("avatar upload: %v", res)
+	}
+	want := model.Hash(sha256.Sum256(pngBytes))
+	h.leave(r)
+	for i := range 3 { // guests churn through the cap
+		name := fmt.Sprintf("guest%d", i)
+		_, g := h.join(name, withFP(fpOf(name)))
+		if res := h.upload(g, pb.BlobPurpose_BLOB_PURPOSE_AVATAR, 0, "image/png", append(slices.Clone(pngBytes), byte(i))); res.Code != pb.Code_CODE_OK {
+			t.Fatalf("guest upload: %v", res)
+		}
+		h.leave(g)
+	}
+	h.runActor()
+	if _, err := PruneBlobs(ctxT(t), h.a, h.st, h.now.Add(365*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if u, err := h.st.User(ctxT(t), id); err != nil || u.AvatarHash != want {
+		t.Fatalf("registered avatar changed: %x, %v", u.AvatarHash, err)
+	}
+	if _, err := h.st.GetBlob(ctxT(t), want); err != nil {
+		t.Fatalf("registered user's avatar blob collected: %v", err)
 	}
 }

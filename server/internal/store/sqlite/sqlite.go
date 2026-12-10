@@ -182,6 +182,12 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	return s.migrateTo(ctx, ms)
+}
+
+// migrateTo applies ms (a prefix of migrations(); tests stop early to
+// build an older database).
+func (s *Store) migrateTo(ctx context.Context, ms []migration) error {
 	cur, err := s.schemaVersion(ctx, s.w)
 	if err != nil {
 		return err
@@ -409,17 +415,53 @@ func (s *Store) GuestAvatar(ctx context.Context, fp model.Fingerprint) (model.Ha
 }
 
 // SetGuestAvatar implements store.Store.
-func (s *Store) SetGuestAvatar(ctx context.Context, fp model.Fingerprint, h model.Hash) error {
+func (s *Store) SetGuestAvatar(ctx context.Context, fp model.Fingerprint, h model.Hash, now time.Time) error {
 	fps := string(store.NormFingerprint(fp))
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		if h.IsZero() {
 			_, err := tx.ExecContext(ctx, `DELETE FROM guest_avatars WHERE fingerprint=?`, fps)
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO guest_avatars(fingerprint, avatar_hash, updated) VALUES(?, ?, ?)
-			ON CONFLICT(fingerprint) DO UPDATE SET avatar_hash=excluded.avatar_hash, updated=excluded.updated`, fps, h[:], time.Now().UnixNano())
+		_, err := tx.ExecContext(ctx, `INSERT INTO guest_avatars(fingerprint, avatar_hash, updated, last_used) VALUES(?, ?, ?, ?)
+			ON CONFLICT(fingerprint) DO UPDATE SET avatar_hash=excluded.avatar_hash, updated=excluded.updated, last_used=excluded.last_used`,
+			fps, h[:], now.UnixNano(), now.UnixNano())
 		return err
 	})
+}
+
+// TouchGuestAvatar implements store.Store.
+func (s *Store) TouchGuestAvatar(ctx context.Context, fp model.Fingerprint, now time.Time) error {
+	fps := string(store.NormFingerprint(fp))
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE guest_avatars SET last_used=? WHERE fingerprint=?`, now.UnixNano(), fps)
+		return err
+	})
+}
+
+// PruneGuestAvatars implements store.Store.
+func (s *Store) PruneGuestAvatars(ctx context.Context, before time.Time, keep int) (int, error) {
+	var n int64
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		if !before.IsZero() {
+			res, err := tx.ExecContext(ctx, `DELETE FROM guest_avatars WHERE last_used < ?`, before.UnixNano())
+			if err != nil {
+				return err
+			}
+			k, _ := res.RowsAffected()
+			n += k
+		}
+		if keep > 0 {
+			res, err := tx.ExecContext(ctx, `DELETE FROM guest_avatars WHERE fingerprint NOT IN (
+				SELECT fingerprint FROM guest_avatars ORDER BY last_used DESC, fingerprint LIMIT ?)`, keep)
+			if err != nil {
+				return err
+			}
+			k, _ := res.RowsAffected()
+			n += k
+		}
+		return nil
+	})
+	return int(n), s.mapErr(err)
 }
 
 // GuestAvatars implements store.Store.

@@ -60,6 +60,7 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 	t.Run("Config", func(t *testing.T) { testConfig(t, fresh(t)) })
 	t.Run("ClassicIdentity", func(t *testing.T) { testClassicIdentity(t, fresh(t)) })
 	t.Run("GuestAvatars", func(t *testing.T) { testGuestAvatars(t, fresh(t)) })
+	t.Run("GuestAvatarPrune", func(t *testing.T) { testGuestAvatarPrune(t, fresh(t)) })
 	t.Run("Channels", func(t *testing.T) { testChannels(t, fresh(t)) })
 	t.Run("Links", func(t *testing.T) { testLinks(t, fresh(t)) })
 	t.Run("ChannelsCascade", func(t *testing.T) { testChannelsCascade(t, fresh(t)) })
@@ -81,26 +82,64 @@ func testGuestAvatars(t *testing.T, s store.Store) {
 	if h, err := s.GuestAvatar(bg, "aa"); err != nil || !h.IsZero() {
 		t.Fatalf("unknown guest = %x, %v", h, err)
 	}
-	must(t, s.SetGuestAvatar(bg, "AA", hash(1)))
-	must(t, s.SetGuestAvatar(bg, "bb", hash(1)))
-	must(t, s.SetGuestAvatar(bg, "cc", hash(2)))
+	must(t, s.SetGuestAvatar(bg, "AA", hash(1), t0))
+	must(t, s.SetGuestAvatar(bg, "bb", hash(1), t0))
+	must(t, s.SetGuestAvatar(bg, "cc", hash(2), t0))
 	if h, err := s.GuestAvatar(bg, "aa"); err != nil || h != hash(1) {
 		t.Fatalf("guest aa (fingerprint case-insensitive) = %x, %v", h, err)
 	}
-	must(t, s.SetGuestAvatar(bg, "aa", hash(3)))
+	must(t, s.SetGuestAvatar(bg, "aa", hash(3), t0))
 	if h, _ := s.GuestAvatar(bg, "aa"); h != hash(3) {
 		t.Fatalf("replaced avatar = %x", h)
 	}
 	if hs, err := s.GuestAvatars(bg); err != nil || !reflect.DeepEqual(hs, []model.Hash{hash(1), hash(2), hash(3)}) {
 		t.Fatalf("all = %x, %v", hs, err)
 	}
-	must(t, s.SetGuestAvatar(bg, "aa", model.Hash{}))
-	must(t, s.SetGuestAvatar(bg, "zz", model.Hash{}))
+	must(t, s.SetGuestAvatar(bg, "aa", model.Hash{}, t0))
+	must(t, s.SetGuestAvatar(bg, "zz", model.Hash{}, t0))
 	if h, _ := s.GuestAvatar(bg, "aa"); !h.IsZero() {
 		t.Fatalf("cleared avatar = %x", h)
 	}
 	if hs, _ := s.GuestAvatars(bg); len(hs) != 2 {
 		t.Fatalf("after clear = %x", hs)
+	}
+}
+
+// testGuestAvatarPrune: avatars last used before the cutoff are forgotten,
+// a touch (case-insensitive fingerprint) or a set counts as use, and the
+// count limit keeps the most recently used.
+func testGuestAvatarPrune(t *testing.T, s store.Store) {
+	day := 24 * time.Hour
+	must(t, s.SetGuestAvatar(bg, "old", hash(1), t0))
+	must(t, s.SetGuestAvatar(bg, "touched", hash(2), t0))
+	must(t, s.SetGuestAvatar(bg, "recent", hash(3), t0.Add(5*day)))
+	must(t, s.TouchGuestAvatar(bg, "TOUCHED", t0.Add(6*day)))
+	must(t, s.TouchGuestAvatar(bg, "nobody", t0.Add(6*day))) // no row: no-op
+	n, err := s.PruneGuestAvatars(bg, t0.Add(day), 0)
+	if err != nil || n != 1 {
+		t.Fatalf("prune by age = %d, %v; want 1", n, err)
+	}
+	if h, _ := s.GuestAvatar(bg, "old"); !h.IsZero() {
+		t.Fatal("old avatar kept")
+	}
+	if h, _ := s.GuestAvatar(bg, "nobody"); !h.IsZero() {
+		t.Fatal("touch created a row")
+	}
+	if hs, _ := s.GuestAvatars(bg); !reflect.DeepEqual(hs, []model.Hash{hash(2), hash(3)}) {
+		t.Fatalf("after age prune = %x", hs)
+	}
+	// Count limit: keep the 2 most recently used of 4.
+	must(t, s.SetGuestAvatar(bg, "newest", hash(4), t0.Add(7*day)))
+	must(t, s.SetGuestAvatar(bg, "older", hash(5), t0.Add(2*day)))
+	n, err = s.PruneGuestAvatars(bg, time.Time{}, 2)
+	if err != nil || n != 2 {
+		t.Fatalf("prune by count = %d, %v; want 2", n, err)
+	}
+	if hs, _ := s.GuestAvatars(bg); !reflect.DeepEqual(hs, []model.Hash{hash(2), hash(4)}) {
+		t.Fatalf("after count prune = %x, want touched + newest", hs)
+	}
+	if n, err := s.PruneGuestAvatars(bg, time.Time{}, 0); err != nil || n != 0 {
+		t.Fatalf("no limits pruned %d, %v", n, err)
 	}
 }
 
@@ -1048,7 +1087,7 @@ func RunReopen(t *testing.T, open func(t *testing.T, dir string) store.Store) {
 	must(t, s.PutBlob(bg, model.Blob{Hash: hash(5), Mime: "image/png", Data: []byte("png"), Created: t0}))
 	must(t, s.SetConfigValue(bg, "server-name", "neo"))
 	must(t, s.SetMeta(bg, store.MetaAdminTokenHash, "abc"))
-	must(t, s.SetGuestAvatar(bg, "fg", hash(6)))
+	must(t, s.SetGuestAvatar(bg, "fg", hash(6), t0))
 	must(t, s.Close())
 
 	s = open(t, dir)

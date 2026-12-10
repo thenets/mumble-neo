@@ -564,6 +564,7 @@ func (a *Actor) removeBy(c *client, reason pb.RemoveReason, msg string, actor mo
 	if c.userID != model.NoUser {
 		a.seen.Record(model.UserSeen{UserID: c.userID, LastSeen: a.opts.Now(), LastChannel: c.channel})
 	}
+	a.touchGuestAvatar(c)
 	a.voiceDirty = true
 	a.cleanupTemp(c.channel)
 	a.emit(SessionLeft{Session: c.session, Reason: reason})

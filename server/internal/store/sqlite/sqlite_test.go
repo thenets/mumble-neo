@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/thenets/mumble-neo/server/internal/model"
 	"github.com/thenets/mumble-neo/server/internal/store"
@@ -164,5 +165,52 @@ func TestReadDuringWrite(t *testing.T) {
 	wg.Wait()
 	if m, _ := s.ConfigValues(ctx); m["k"] != "v" {
 		t.Fatalf("committed data not visible: %v", m)
+	}
+}
+
+// A database from before guest avatars had a last-used time (schema 4)
+// upgrades in place: its rows count as used at the upgrade, so none is
+// forgotten by a retention prune right after it, and pruning works on them.
+func TestGuestAvatarLastUsedMigration(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), FileName)
+	ms, err := migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := sql.Open("sqlite", dsn(path, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := &Store{w: w, now: time.Now}
+	if err := old.migrateTo(ctx, ms[:4]); err != nil {
+		t.Fatal(err)
+	}
+	h := model.Hash{1, 2, 3}
+	longAgo := time.Now().Add(-365 * 24 * time.Hour).UnixNano()
+	if _, err := w.ExecContext(ctx, `INSERT INTO guest_avatars(fingerprint, avatar_hash, updated) VALUES('aa', ?, ?)`, h[:], longAgo); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+
+	before := time.Now()
+	s, err := OpenStore(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if v, _ := s.SchemaVersion(ctx); v != LatestSchemaVersion() {
+		t.Fatalf("schema version = %d, want %d", v, LatestSchemaVersion())
+	}
+	if got, err := s.GuestAvatar(ctx, "aa"); err != nil || got != h {
+		t.Fatalf("guest avatar after upgrade = %x, %v", got, err)
+	}
+	// Retention counted from the upgrade: a 30-day prune keeps it...
+	if n, err := s.PruneGuestAvatars(ctx, before.Add(-30*24*time.Hour), 0); err != nil || n != 0 {
+		t.Fatalf("prune right after upgrade = %d, %v", n, err)
+	}
+	// ...and a cutoff past the upgrade drops it.
+	if n, err := s.PruneGuestAvatars(ctx, time.Now().Add(time.Minute), 0); err != nil || n != 1 {
+		t.Fatalf("prune past the upgrade = %d, %v", n, err)
 	}
 }
