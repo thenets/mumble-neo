@@ -6,9 +6,9 @@ maintainer's `dist` tool (not public; publishing needs it and the site's
 signing key, so only the maintainer releases). `dist.toml` at the root of this
 repo tells it which files in `*/dist` are which platform and architecture.
 
-This is separate from the `v*` tag release that CI does ([ci.md](ci.md): the
-container image, and the Electron installers and an APK attached to the tag's
-release).
+This is separate from the container image (built from `main` and from release
+tags after CI passes) and from the `v*` tag release workflows ([ci.md](ci.md):
+the Electron installers and an APK attached to the tag's release).
 
 ## A release
 
