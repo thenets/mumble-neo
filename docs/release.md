@@ -6,9 +6,9 @@ maintainer's `dist` tool (not public; publishing needs it and the site's
 signing key, so only the maintainer releases). `dist.toml` at the root of this
 repo tells it which files in `*/dist` are which platform and architecture.
 
-This is separate from the `v*` tag release that CI does ([ci.md](ci.md): the
-container image, and the Electron installers and an APK attached to the tag's
-release).
+This is separate from the container image (built from `main` and from release
+tags after CI passes) and from the `v*` tag release workflows ([ci.md](ci.md):
+the Electron installers and an APK attached to the tag's release).
 
 ## A release
 
@@ -64,8 +64,10 @@ Each client's updater documents how it reads and verifies the manifest
   build with an identity keeps library validation ([macos.md](macos.md#embedding-and-signing)).
   Sparkle accepts an ad hoc update because the DMG's EdDSA signature is
   checked; but each ad hoc version is asked for the microphone and camera
-  again. A Developer ID build keeps those permissions across versions, and
-  `--timestamp` plus notarization would be the next step there.
+  again. A Developer ID build keeps those permissions across versions;
+  with `MACOS_NOTARY_PROFILE` set as well, `macos-dist` notarizes and staples
+  the image ([macos.md](macos.md#developer-id-and-notarization)). Releases
+  so far are ad hoc.
 - **Android**: the debug key unless `ANDROID_KEYSTORE` (and its passwords) is
   set. An update only installs over a build signed with the same key. The
   maintainer keeps the release keystore and an env file with its variables
@@ -82,6 +84,9 @@ Each client's updater documents how it reads and verifies the manifest
   the site's ed25519 signature over the manifest and each zip, not
   Authenticode, so it works unsigned; SmartScreen still warns on the first
   launch of a downloaded zip.
+- **iPhone** ([ios.md](ios.md)): simulator builds are unsigned; a device
+  build would sign with the team in `IOS_TEAM_ID`, and none has been made
+  yet.
 
 ## Not there yet
 
@@ -132,3 +137,9 @@ Each client's updater documents how it reads and verifies the manifest
   against a local site with a throwaway key (aarch64): an update applied
   after a held call, a tampered download refused, a new build that does
   not start rolled back; not yet against the real site or on x86_64.
+- **iPhone**: not released ([ios.md](ios.md#not-there-yet)).
+  `release-build` does not build it and `dist.toml` claims no file of it:
+  an iPhone app cannot be sideloaded from a download page the way the APK
+  is. It would reach users through TestFlight or the App Store (a paid
+  Apple Developer Program membership, App Store Connect, review), which are
+  not set up, and the store would then do the updates.

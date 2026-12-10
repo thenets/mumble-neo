@@ -128,7 +128,7 @@ export function AdminServerSettings({ d, touch }: { d: ServerConfigDraft; touch:
         className={`v-field ${width}`}
         type="text"
         inputMode="decimal"
-        value={f[key] as string}
+        value={(f[key] as string | null) ?? ''}
         aria-label={label}
         aria-invalid={e[key] ? true : undefined}
         aria-describedby={e[key] ? `${id}-err` : undefined}
@@ -259,6 +259,17 @@ export function AdminServerSettings({ d, touch }: { d: ServerConfigDraft; touch:
             <div className="adm-pair">{num('ss-nest', 'channelNestingLimit', 'levels below Root')}</div>
             {err('ss-nest', 'channelNestingLimit')}
           </div>
+          {f.maxRegisteredUsers !== null && (
+            <>
+              <label className="adm-props__label" htmlFor="ss-reg">
+                Registered accounts:
+              </label>
+              <div>
+                <div className="adm-pair">{num('ss-reg', 'maxRegisteredUsers', 'at most (0 = no limit)')}</div>
+                {err('ss-reg', 'maxRegisteredUsers')}
+              </div>
+            </>
+          )}
         </div>
       </Group>
     </>

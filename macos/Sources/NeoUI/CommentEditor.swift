@@ -8,13 +8,19 @@ import NeoKit
 import SwiftUI
 
 /// A user's comment as Markdown: inline, or fetched by hash (a placeholder meanwhile).
-struct CommentText: View {
+public struct CommentText: View {
     let user: User
     var lineLimit: Int?
     var plain = false
     @Environment(BlobStore.self) private var blobs: BlobStore?
 
-    var body: some View {
+    public init(user: User, lineLimit: Int? = nil, plain: Bool = false) {
+        self.user = user
+        self.lineLimit = lineLimit
+        self.plain = plain
+    }
+
+    public var body: some View {
         let hash = ProfileActions.commentHash(user)
         Group {
             if let text = ProfileActions.commentText(user, blobs: blobs) {
@@ -41,11 +47,13 @@ struct CommentText: View {
 }
 
 /// The comment dialog: yours (session nil or your own) or someone else's.
-struct CommentDialog: View {
+public struct CommentDialog: View {
     let session: SessionID?
     @Environment(AppModel.self) private var model
 
-    var body: some View {
+    public init(session: SessionID?) { self.session = session }
+
+    public var body: some View {
         let target = session ?? model.state.session
         if target == nil || target == model.state.session {
             OwnCommentEditor()
@@ -139,8 +147,16 @@ struct OwnCommentEditor: View {
                 Button("Save") { save(value) }
                     .keyboardShortcut(.defaultAction)
                     .disabled(busy || !dirty || over || me == nil)
+                    #if os(iOS)
+                    .buttonStyle(.borderedProminent)
+                    #endif
             }
             .padding(14)
+            #if os(iOS)
+            // Thumb-sized buttons on the phone.
+            .controlSize(.large)
+            .buttonBorderShape(.capsule)
+            #endif
         }
     }
 

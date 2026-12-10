@@ -180,12 +180,18 @@ public struct VoiceDock: View {
 }
 
 /// The microphone level: a bar with the gate's threshold, green while it is open.
-struct LevelMeter: View {
+public struct LevelMeter: View {
     let level: LevelEvent?
     let muted: Bool
     let mic: MicStatus
 
-    var body: some View {
+    public init(level: LevelEvent?, muted: Bool, mic: MicStatus) {
+        self.level = level
+        self.muted = muted
+        self.mic = mic
+    }
+
+    public var body: some View {
         GeometryReader { geo in
             let frac = level.map { CGFloat(min(1, max(0, ($0.db + 60) / 60))) } ?? 0
             let threshold = level?.thresholdDb.map { CGFloat(min(1, max(0, ($0 + 60) / 60))) }
@@ -214,13 +220,19 @@ struct LevelMeter: View {
 }
 
 /// QUIC or relay, and the round trip, coloured by quality.
-struct TransportBadge: View {
+public struct TransportBadge: View {
     let stats: EngineStats?
     let status: ConnectionStatus
     /// Only the transport's name (a narrow dock).
     var compact = false
 
-    var body: some View {
+    public init(stats: EngineStats?, status: ConnectionStatus, compact: Bool = false) {
+        self.stats = stats
+        self.status = status
+        self.compact = compact
+    }
+
+    public var body: some View {
         if let s = stats {
             let rtt = s.rttMs ?? 0
             HStack(spacing: 5) {

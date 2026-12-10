@@ -5,11 +5,13 @@
 import NeoKit
 import SwiftUI
 
-struct IdentityDialogView: View {
+public struct IdentityDialogView: View {
     @Environment(AppModel.self) private var model
     @State private var m: IdentityModel?
 
-    var body: some View {
+    public init() {}
+
+    public var body: some View {
         Group {
             if let m { IdentityForm(m: m) } else { Color.clear.frame(height: 300) }
         }
@@ -25,17 +27,12 @@ private struct IdentityForm: View {
         VStack(alignment: .leading, spacing: 0) {
             DialogHeader(
                 symbol: "person.badge.key.fill", title: "Identity",
-                subtitle: "Your identity is a key pair kept in this Mac’s keychain; there is no password.")
+                subtitle: "Your identity is a key pair kept in this \(thisDevice)’s keychain; there is no password.")
             Form {
-                Section("This Mac") {
-                    LabeledContent("Fingerprint") {
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text(m.identity.map { InfoFormat.grouped($0.fingerprint) } ?? "…")
-                                .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-                                .multilineTextAlignment(.trailing)
-                            if let fp = m.identity?.fingerprint { CopyButton(text: fp, what: "Fingerprint") }
-                        }
-                    }
+                Section("This \(thisDevice)") {
+                    CopyableRow(
+                        label: "Fingerprint", value: m.identity.map { InfoFormat.grouped($0.fingerprint) } ?? "…",
+                        copy: m.identity?.fingerprint)
                     if let id = m.identity, id.created > 0 {
                         LabeledContent("Created", value: Date(timeIntervalSince1970: id.created / 1000).formatted(date: .abbreviated, time: .shortened))
                     }
@@ -53,7 +50,7 @@ private struct IdentityForm: View {
                     } header: {
                         Text("Register")
                     } footer: {
-                        Text("Registering reserves your name and lets you link other devices. Admins can then add you to groups. Already registered in a browser? Create a link code there (Identity and linked browsers), then enter it on this Mac’s join form under Advanced.")
+                        Text("Registering reserves your name and lets you link other devices. Admins can then add you to groups. Already registered in a browser? Create a link code there (Identity and linked browsers), then enter it on this \(thisDevice)’s join form under Advanced.")
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -121,7 +118,7 @@ private struct KeyRow: View {
                 .help(fingerprint)
                 .textSelection(.enabled)
             if mine {
-                Text("this Mac")
+                Text("this \(thisDevice)")
                     .font(.caption.weight(.medium)).padding(.horizontal, 7).padding(.vertical, 2)
                     .background(Neo.accent.opacity(0.18), in: Capsule()).foregroundStyle(Neo.accent)
             }

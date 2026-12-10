@@ -41,16 +41,13 @@ TRANSFERS_UI_PORT ?= 5335
 # Vite's port for `make status-ui`.
 STATUS_UI_PORT ?= 5337
 
-# Container image. CI overrides TAGS, VERSION and PLATFORMS; see
-# .forgejo/workflows/ci.yaml. IMAGE is the public name people pull; it only
-# answers pulls, so `make publish` pushes to PUSH_IMAGE (registry/project/name
-# of the registry behind it), which has no default.
+# Container image, built locally (`make image`). IMAGE is the public name
+# people pull; the image is built from main and from release tags after CI
+# passes, not from this Makefile.
 DOCKER    ?= docker
 IMAGE     ?= dist.thenets.org/mumble-neo
 COMMIT    ?= $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo unknown)
 VERSION   ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-TAGS      ?= $(COMMIT)
-PLATFORMS ?= linux/amd64,linux/arm64
 LDFLAGS   := -X main.version=$(VERSION) -X main.commit=$(COMMIT)
 # BuildKit skips the `test` stage unless it is the target.
 DOCKER_BUILD = DOCKER_BUILDKIT=1 $(DOCKER) build --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT)
@@ -75,7 +72,7 @@ PB_SWIFT     := macos/Sources/NeoProto
 	test test-race integration integration-race \
 	e2e e2e-real e2e-default e2e-devices e2e-e2ee e2e-speaker e2e-speaker-one test-join test-settings \
 	test-status test-unsupported e2e-reconnect e2e-admin e2e-admin-settings e2e-server-status e2e-cert e2e-relay e2e-update e2e-harness e2e-all e2e-mumble \
-	audio-lab dialogs-lab vista-lab image image-test publish clean
+	audio-lab dialogs-lab vista-lab image image-test clean
 
 help: ## List the targets
 	@grep -hE '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) \
@@ -333,6 +330,10 @@ macos-dist: ## Native macOS app: universal (arm64 + x86_64) release build and a 
 	cd macos && swift build -c release --arch arm64 --arch x86_64
 	CONFIG=release UNIVERSAL=1 macos/scripts/bundle.sh
 	macos/scripts/dmg.sh "$(VERSION)"
+	@# Notarized and stapled when MACOS_NOTARY_PROFILE names a notarytool
+	@# keychain profile (docs/macos.md "Developer ID and notarization"). It
+	@# changes the .dmg, so it comes before anything hashes or signs the file.
+	@if [ -n "$(MACOS_NOTARY_PROFILE)" ]; then macos/scripts/notarize.sh "macos/dist/MumbleNeo-$(VERSION).dmg"; fi
 
 macos-test: macos-libneo ## Native macOS app: swift test on the host (NEO_DEVICE_TESTS=1 adds the audio-device and Keychain tests)
 	macos/scripts/cache-guard.sh
@@ -355,6 +356,113 @@ macos-e2e: ## Native macOS app: the end-to-end suite in the test VM (SKIPPED unl
 		E2E_TARGET=../../macos/test/e2e-voice.mjs E2E_TIMEOUT=$${E2E_TIMEOUT:-45000} E2E_SETTLE=$${E2E_SETTLE:-20000} \
 			$(if $(MACOS_E2E_PORT),E2E_PORT=$(MACOS_E2E_PORT)) ./web/integration/run.sh; \
 	fi
+
+# --- native iOS app (ios/, docs/ios.md) ---------------------------------------------------
+#
+# The iPhone app reuses the macOS app's SwiftPM package (macos/, its library
+# products) and its two xcframeworks, which gain iOS slices (ios-arm64 and
+# ios-arm64-simulator; IOS=1 macos/scripts/libneo.sh and vpx.sh) next to the
+# macOS one. ios/project.yml is an xcodegen spec: ios/MumbleNeo.xcodeproj is
+# generated from it on every build (gitignored), with macos/Package.resolved
+# as its pins. Built for the simulator, unsigned, into ios/build/; a device
+# build signs with the team in IOS_TEAM_ID. The simulator is the one named
+# IOS_SIM (ios/scripts/sim.sh creates it when missing). Needs a Mac with
+# Xcode and its iOS platform, Go and xcodegen (ios/scripts/toolchain.sh says
+# what is missing). ios-test runs the package's platform-neutral test targets
+# on the simulator, one shared scheme each in macos/.swiftpm/xcode/
+# xcshareddata/xcschemes (IOS_TEST_SCHEMES), then the app's own tests
+# (ios/Tests, in the MumbleNeo scheme of the generated project; IOS_APP_TESTS=0
+# skips them, `make ios-test IOS_TEST_SCHEMES=` runs them alone). ios-run
+# hands IOS_ENV to the app as its environment (IOS_ENV="NEO_FAKE=default
+# NEO_SCREEN=chat"; the switches are listed in ios/Sources/App/LaunchOptions.swift).
+IOS_SIM          ?= mumble-neo-ios
+IOS_TEST_SCHEMES ?= NeoKitTests NeoAudioTests NeoUITests NeoVideoTests NeoLiveTests NeoTestModeTests
+IOS_APP_TESTS    ?= 1
+IOS_ENV          ?=
+# ios-install: the developer team that signs (never written in the tree), the
+# paired iPhone (a name or identifier from `xcrun devicectl list devices`),
+# and, without an Apple ID in Xcode, an App Store Connect API key
+# (IOS_ASC_KEY: the .p8 file).
+IOS_TEAM_ID      ?=
+IOS_DEVICE       ?=
+IOS_ASC_KEY      ?=
+IOS_ASC_KEY_ID   ?=
+IOS_ASC_ISSUER   ?=
+IOS_DEVICE_APP   := ios/build/DeviceDerivedData/Build/Products/Debug-iphoneos/MumbleNeo.app
+XCODEGEN         ?= xcodegen
+IOS_APP          := ios/build/DerivedData/Build/Products/Debug-iphonesimulator/MumbleNeo.app
+IOS_BUNDLE_ID    := org.thenets.mumbleneo.ios
+# The package's dependencies are cloned once into ios/build/SourcePackages, at
+# the versions macos/Package.resolved pins, for the app and the tests alike.
+IOS_PACKAGES     := -clonedSourcePackagesDirPath $(CURDIR)/ios/build/SourcePackages -disableAutomaticPackageResolution
+
+.PHONY: ios-libneo ios-vpx ios-project ios ios-run ios-install ios-test ios-icons ios-e2e
+ios-libneo: ios-vpx ## Native iOS app: add the iOS slices (device, simulator) to macos/Frameworks/LibNeo.xcframework, and NeoVpx.xcframework
+	IOS=1 macos/scripts/libneo.sh
+
+ios-vpx: ## Native iOS app: add the iOS slices (device, simulator) to macos/Frameworks/NeoVpx.xcframework, the VP9 codec
+	IOS=1 macos/scripts/vpx.sh
+
+ios-project: ## Native iOS app: generate ios/MumbleNeo.xcodeproj from ios/project.yml (xcodegen), pinned to macos/Package.resolved
+	cd ios && $(XCODEGEN) generate --quiet --spec project.yml
+	mkdir -p ios/MumbleNeo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
+	cp macos/Package.resolved ios/MumbleNeo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+
+ios: ios-libneo ios-project ## Native iOS app: generate ios/MumbleNeo.xcodeproj (xcodegen) and build it for the simulator (debug, into ios/build/)
+	version="$$(ios/scripts/version.sh)" && xcodebuild -quiet -project ios/MumbleNeo.xcodeproj -scheme MumbleNeo \
+		-configuration Debug -destination 'generic/platform=iOS Simulator' \
+		-derivedDataPath ios/build/DerivedData $(IOS_PACKAGES) $$version build
+
+ios-run: ios ## Native iOS app: build, boot the IOS_SIM simulator (mumble-neo-ios), install and launch it (its stdout on this terminal)
+	id="$$(IOS_SIM='$(IOS_SIM)' ios/scripts/sim.sh --boot)" && \
+		xcrun simctl install "$$id" "$(IOS_APP)" && \
+		env $(foreach v,$(IOS_ENV),SIMCTL_CHILD_$(v)) xcrun simctl launch --console-pty --terminate-running-process "$$id" $(IOS_BUNDLE_ID)
+
+ios-install: ios-libneo ios-project ## Native iOS app: build it for a device, signed by the team IOS_TEAM_ID (automatic provisioning), and install it on the paired iPhone IOS_DEVICE (USB or Wi-Fi)
+	@[ -n "$(IOS_TEAM_ID)" ] || { echo "ios-install: set IOS_TEAM_ID to the Apple developer team that signs the app"; exit 1; }
+	@[ -n "$(IOS_DEVICE)" ] || { echo "ios-install: set IOS_DEVICE to a paired iPhone's name or identifier:"; xcrun devicectl list devices; exit 1; }
+	version="$$(ios/scripts/version.sh)" && IOS_TEAM_ID='$(IOS_TEAM_ID)' xcodebuild -quiet -project ios/MumbleNeo.xcodeproj -scheme MumbleNeo \
+		-configuration Debug -destination 'generic/platform=iOS' \
+		-derivedDataPath ios/build/DeviceDerivedData $(IOS_PACKAGES) \
+		-allowProvisioningUpdates -allowProvisioningDeviceRegistration \
+		$(if $(IOS_ASC_KEY),-authenticationKeyPath '$(abspath $(IOS_ASC_KEY))' -authenticationKeyID '$(IOS_ASC_KEY_ID)' -authenticationKeyIssuerID '$(IOS_ASC_ISSUER)') \
+		$$version build
+	xcrun devicectl device install app --device '$(IOS_DEVICE)' '$(IOS_DEVICE_APP)'
+
+ios-test: ios-libneo ios-project ## Native iOS app: the package's platform-neutral tests (IOS_TEST_SCHEMES: NeoKitTests NeoAudioTests NeoUITests NeoVideoTests NeoLiveTests NeoTestModeTests), then the app's own (ios/Tests), on the IOS_SIM simulator
+	id="$$(IOS_SIM='$(IOS_SIM)' ios/scripts/sim.sh)" && mkdir -p ios/build && cd macos && for scheme in $(IOS_TEST_SCHEMES); do \
+		log="../ios/build/test-$$scheme.log"; \
+		echo "==> ios-test: $$scheme on $(IOS_SIM) (log: ios/build/test-$$scheme.log)"; \
+		xcodebuild test -scheme "$$scheme" -destination "id=$$id" \
+			-derivedDataPath ../ios/build/PackageDerivedData $(IOS_PACKAGES) >"$$log" 2>&1; rc=$$?; \
+		grep -E 'error:|^✘|Test run with|Executed [1-9]' "$$log" | awk '!seen[$$0]++' | head -50; \
+		[ "$$rc" = 0 ] || { echo "ios-test: $$scheme failed (xcodebuild exit $$rc); see ios/build/test-$$scheme.log"; exit 1; }; \
+	done
+	if [ "$(IOS_APP_TESTS)" = 1 ]; then \
+		id="$$(IOS_SIM='$(IOS_SIM)' ios/scripts/sim.sh)" && version="$$(ios/scripts/version.sh)" && log=ios/build/test-MumbleNeo.log && \
+		echo "==> ios-test: MumbleNeoTests, the app's own, on $(IOS_SIM) (log: $$log)"; \
+		xcodebuild test -project ios/MumbleNeo.xcodeproj -scheme MumbleNeo -destination "id=$$id" \
+			-derivedDataPath ios/build/DerivedData $(IOS_PACKAGES) $$version >"$$log" 2>&1; rc=$$?; \
+		grep -E 'error:|^✘|Test run with|Executed [1-9]' "$$log" | awk '!seen[$$0]++' | head -50; \
+		[ "$$rc" = 0 ] || { echo "ios-test: MumbleNeoTests failed (xcodebuild exit $$rc); see $$log"; exit 1; }; \
+	fi
+
+ios-icons: ## Native iOS app: regenerate ios/Resources/Assets.xcassets/AppIcon.appiconset from the Android art (committed; needs web/node_modules for Playwright)
+	node ios/scripts/icons.mjs
+
+# The simulator suite (ios/test/e2e-voice.mjs): the app in its test mode
+# against a server run.sh starts and headless Chromium web clients, on two
+# simulators (IOS_SIM and IOS_SIM-2: the camera and identity steps run two
+# app instances, and a simulator runs one). The app plays nothing
+# (NEO_TEST_SILENT) and never opens the microphone (the test tone), so the
+# host's speakers and microphone are left alone. Screenshots in
+# .gate/logs/ios-e2e/. IOS_E2E_PORT: the server's port (default: a free one).
+ios-e2e: ios ## Native iOS app: the end-to-end suite on two simulators (IOS_SIM, IOS_SIM-2; builds the app, and the server if missing)
+	@a="$$(IOS_SIM='$(IOS_SIM)' ios/scripts/sim.sh --boot)" && b="$$(IOS_SIM='$(IOS_SIM)-2' ios/scripts/sim.sh --boot)" && \
+		xcrun simctl install "$$a" "$(IOS_APP)" && xcrun simctl install "$$b" "$(IOS_APP)" && \
+		{ [ -x server/bin/mumble-neo ] || $(MAKE) --no-print-directory server; } && \
+		IOS_SIM_IDS="$$a,$$b" E2E_TARGET=../../ios/test/e2e-voice.mjs E2E_TIMEOUT=$${E2E_TIMEOUT:-45000} E2E_SETTLE=$${E2E_SETTLE:-20000} \
+			$(if $(IOS_E2E_PORT),E2E_PORT=$(IOS_E2E_PORT)) ./web/integration/run.sh
 
 # --- shared .NET code of the native clients (dotnet/) ----------------------------------
 #
@@ -640,14 +748,8 @@ android-icons: ## Regenerate the Android launcher icon from the desktop art (com
 image: ## Build the container image for this machine, tagged IMAGE:dev
 	$(DOCKER_BUILD) -t $(IMAGE):dev .
 
-image-test: ## go vet + all Go tests (-race, integration too) in the image toolchain (CI)
+image-test: ## go vet + all Go tests (-race, integration too) in the image toolchain (what CI's go job runs)
 	$(DOCKER_BUILD) --progress=plain --target test .
-
-publish: ## Build PLATFORMS (amd64+arm64) with buildx and push PUSH_IMAGE:<each of TAGS> (CI)
-	@test -n "$(PUSH_IMAGE)" || { echo "publish: set PUSH_IMAGE=registry/project/name (IMAGE only answers pulls)" >&2; exit 1; }
-	$(DOCKER) buildx build --pull --platform $(PLATFORMS) --push \
-		--build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) \
-		$(foreach t,$(TAGS),-t $(PUSH_IMAGE):$(t)) .
 
 clean: ## Remove build output (keeps server/data)
 	@. scripts/lib/safe-rm.sh && for d in server/bin web/dist desktop/out desktop/dist \

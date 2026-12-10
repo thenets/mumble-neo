@@ -71,6 +71,8 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 	t.Run("BatchedLookups", func(t *testing.T) { testBatched(t, fresh(t)) })
 	t.Run("DeleteUserCascade", func(t *testing.T) { testDeleteUser(t, fresh(t)) })
 	t.Run("TouchUsers", func(t *testing.T) { testTouch(t, fresh(t)) })
+	t.Run("UserLastUsed", func(t *testing.T) { testUserLastUsed(t, fresh(t)) })
+	t.Run("UserCount", func(t *testing.T) { testUserCount(t, fresh(t)) })
 	t.Run("SeenWriter", func(t *testing.T) { testSeenWriter(t, fresh(t)) })
 	t.Run("Bans", func(t *testing.T) { testBans(t, fresh(t)) })
 	t.Run("Blobs", func(t *testing.T) { testBlobs(t, fresh(t)) })
@@ -708,6 +710,59 @@ func testTouch(t *testing.T, s store.Store) {
 	}
 	if _, err := s.User(bg, 99); !errors.Is(err, store.ErrNotFound) {
 		t.Fatal("TouchUsers created a user")
+	}
+}
+
+// LastUsed (for -account-retention) starts at Created unless given, is
+// raised by TouchUsers and never lowered by it, and UpdateUser keeps it.
+func testUserLastUsed(t *testing.T, s store.Store) {
+	a, err := s.CreateUser(bg, model.RegisteredUser{Name: "a", Created: t0}, model.UserKey{Fingerprint: "fa"})
+	must(t, err)
+	b, err := s.CreateUser(bg, model.RegisteredUser{Name: "b", Created: t0, LastUsed: t0.Add(time.Hour)}, model.UserKey{Fingerprint: "fb"})
+	must(t, err)
+	if u, _ := s.User(bg, a); !sameTime(u.LastUsed, t0) {
+		t.Fatalf("a.LastUsed = %v, want Created %v", u.LastUsed, t0)
+	}
+	if u, _ := s.User(bg, b); !sameTime(u.LastUsed, t0.Add(time.Hour)) {
+		t.Fatalf("b.LastUsed = %v, want the given %v", u.LastUsed, t0.Add(time.Hour))
+	}
+	must(t, s.TouchUsers(bg, []model.UserSeen{
+		{UserID: a, LastSeen: t0.Add(2 * time.Hour)},
+		{UserID: b, LastSeen: t0.Add(-time.Hour)}, // older: LastSeen follows, LastUsed does not go back
+	}))
+	ua, _ := s.User(bg, a)
+	ub, _ := s.User(bg, b)
+	if !sameTime(ua.LastUsed, t0.Add(2*time.Hour)) {
+		t.Fatalf("touched a.LastUsed = %v", ua.LastUsed)
+	}
+	if !sameTime(ub.LastUsed, t0.Add(time.Hour)) || !sameTime(ub.LastSeen, t0.Add(-time.Hour)) {
+		t.Fatalf("touched b = %+v", ub)
+	}
+	upd := ua
+	upd.Name, upd.LastUsed = "a2", t0.Add(-24*time.Hour)
+	must(t, s.UpdateUser(bg, upd))
+	if u, _ := s.User(bg, a); u.Name != "a2" || !sameTime(u.LastUsed, t0.Add(2*time.Hour)) {
+		t.Fatalf("UpdateUser changed LastUsed: %+v", u)
+	}
+	users, err := s.Users(bg)
+	must(t, err)
+	if len(users) != 2 || !sameTime(users[0].LastUsed, t0.Add(2*time.Hour)) || !sameTime(users[1].LastUsed, t0.Add(time.Hour)) {
+		t.Fatalf("Users() LastUsed = %+v", users)
+	}
+}
+
+func testUserCount(t *testing.T, s store.Store) {
+	if n, err := s.UserCount(bg); err != nil || n != 0 {
+		t.Fatalf("empty UserCount = %d, %v", n, err)
+	}
+	a, _ := s.CreateUser(bg, model.RegisteredUser{Name: "a"}, model.UserKey{Fingerprint: "fa"})
+	_, _ = s.CreateUser(bg, model.RegisteredUser{Name: "b"}, model.UserKey{Fingerprint: "fb"})
+	if n, err := s.UserCount(bg); err != nil || n != 2 {
+		t.Fatalf("UserCount = %d, %v; want 2", n, err)
+	}
+	must(t, s.DeleteUser(bg, a))
+	if n, err := s.UserCount(bg); err != nil || n != 1 {
+		t.Fatalf("UserCount after delete = %d, %v; want 1", n, err)
 	}
 }
 

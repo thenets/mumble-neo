@@ -168,6 +168,7 @@ export const FAKE_CONFIG: ServerConfig = {
     maxCamerasPerChannel: 16,
     transcode: false,
   },
+  maxRegisteredUsers: 1000,
 }
 
 function channel(id: ChannelId, parent: ChannelId | null, name: string, extra: Partial<Channel> = {}): Channel {
@@ -311,6 +312,7 @@ const FAKE_SETTING_RANGES: Partial<Record<keyof ServerConfigChanges, [field: str
   messageLimit: ['message_limit', 0, 1000],
   messageBurst: ['message_burst', 1, 10_000],
   channelNestingLimit: ['channel_nesting_limit', 1, 1000],
+  maxRegisteredUsers: ['max_registered_users', 0, 1_000_000],
 }
 
 export class FakeEngine implements Engine {
@@ -627,6 +629,8 @@ export class FakeEngine implements Engine {
         const u = this.users.get(target)
         if (!u) return fail('not-found', 'no such session')
         if (u.userId !== undefined) return fail('conflict', 'already registered')
+        const cap = this.config.maxRegisteredUsers ?? 0
+        if (cap > 0 && this.registered.length >= cap) return fail('registration-limit', `the server already has its limit of ${cap} registered users`)
         const userId = this.nextUserId++
         this.registered.push({ userId, name: u.name, lastChannel: u.channel, keyCount: 1 })
         this.userDelta({ session: target, userId }, self)
@@ -830,6 +834,7 @@ export class FakeEngine implements Engine {
     set('messageLimit', c.messageLimit)
     set('messageBurst', c.messageBurst)
     set('channelNestingLimit', c.channelNestingLimit)
+    set('maxRegisteredUsers', c.maxRegisteredUsers)
     if (c.screenShareEnabled !== undefined) next.screenShare.enabled = c.screenShareEnabled
     if (c.cameraEnabled !== undefined) next.camera.enabled = c.cameraEnabled
     const welcome = c.welcomeText ?? (cmd.reset?.includes('welcomeText') ? FAKE_WELCOME : this.welcome)

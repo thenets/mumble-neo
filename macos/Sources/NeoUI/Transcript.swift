@@ -69,6 +69,9 @@ public struct TranscriptView: View {
     let groupMessages: Bool
     let highlightMentions: Bool
     let textScale: Int
+    #if os(iOS)
+    @Environment(\.dynamicTypeSize) private var systemTypeSize
+    #endif
 
     public init(lines: [ChatLine], selfName: String?, groupMessages: Bool, highlightMentions: Bool, textScale: Int = 0) {
         self.lines = lines
@@ -93,20 +96,41 @@ public struct TranscriptView: View {
                 .textSelection(.enabled)
             }
             .defaultScrollAnchor(.bottom)
+            #if os(iOS)
+            .scrollDismissesKeyboard(.interactively)
+            #endif
             .onChange(of: lines.last?.id) { _, _ in
                 withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo("end", anchor: .bottom) }
             }
         }
-        .environment(\.dynamicTypeSize, DynamicTypeSize.allCases[min(DynamicTypeSize.allCases.count - 1, 2 + textScale)])
+        .environment(\.dynamicTypeSize, typeSize)
+    }
+
+    /// The chat's text size: "Chat text size" steps up from the default
+    /// (large) on the Mac; on the iPhone from the system's Dynamic Type size,
+    /// so a larger system text size makes the chat larger too.
+    var typeSize: DynamicTypeSize {
+        let all = DynamicTypeSize.allCases
+        #if os(iOS)
+        let base = all.firstIndex(of: systemTypeSize) ?? 2
+        #else
+        let base = 2
+        #endif
+        return all[min(all.count - 1, base + textScale)]
     }
 }
 
-struct TranscriptRow: View {
+public struct TranscriptRow: View {
     let item: TranscriptItem
     let selfName: String?
     @Environment(AppModel.self) private var model
 
-    var body: some View {
+    public init(item: TranscriptItem, selfName: String?) {
+        self.item = item
+        self.selfName = selfName
+    }
+
+    public var body: some View {
         switch item {
         case .day(let label, _):
             HStack {
@@ -132,14 +156,21 @@ struct TranscriptRow: View {
     }
 }
 
-struct MessageRow: View {
+public struct MessageRow: View {
     let line: ChatLine
     let header: Bool
     let mention: Bool
     let isSelf: Bool
     @Environment(AppModel.self) private var model
 
-    var body: some View {
+    public init(line: ChatLine, header: Bool, mention: Bool, isSelf: Bool) {
+        self.line = line
+        self.header = header
+        self.mention = mention
+        self.isSelf = isSelf
+    }
+
+    public var body: some View {
         HStack(alignment: .top, spacing: 10) {
             if header {
                 if let u = model.state.users[line.fromSession] {
@@ -227,9 +258,11 @@ enum MentionStyle {
 }
 
 /// The server's welcome text, opening the chat.
-struct WelcomeCard: View {
+public struct WelcomeCard: View {
     let text: String
-    var body: some View {
+    public init(text: String) { self.text = text }
+
+    public var body: some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "hand.wave.fill").foregroundStyle(Neo.accent).font(.title3)
             Text(Markdown.attributed(text)).fixedSize(horizontal: false, vertical: true)

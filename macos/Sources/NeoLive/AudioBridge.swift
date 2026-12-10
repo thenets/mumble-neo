@@ -86,6 +86,11 @@ public final class AudioBridge: LiveAudio {
     }
 
     private func publishLevel() {
+        // iOS: the microphone permission was refused (now or before): the
+        // audio runs listen-only, and the mic shows why.
+        if captureEnabled, controller.micDenied, micStatus.state != .failed {
+            setMic(MicStatus(state: .failed, problem: .denied, message: "\(MicrophonePermissionError())"))
+        }
         let l = controller.level
         let e = LevelEvent(db: Double(l.db), clip: l.clipping, open: l.open, thresholdDb: Double(l.thresholdDb), gainDb: Double(l.gainDb))
         if e == lastLevel { return }
@@ -191,10 +196,9 @@ public enum LiveStack {
         identity: IdentityKey, clientVersion: String, audio options: AudioController.Options, cameras: (any CameraDevices)?
     ) throws -> Parts {
         var cfg = Libneo_V1_ClientConfig()
-        cfg.clientName = "Mumble Neo for Mac"
+        cfg.clientName = ClientIdentity.clientName()
         cfg.clientVersion = clientVersion
-        let v = ProcessInfo.processInfo.operatingSystemVersion
-        cfg.os = "macOS \(v.majorVersion).\(v.minorVersion).\(v.patchVersion)"
+        cfg.os = ClientIdentity.os()
         cfg.identitySpki = identity.spki
         cfg.logLevel = .info
         // camera-v1: LibNeoClient registers the camera callbacks at creation.

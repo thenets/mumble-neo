@@ -266,7 +266,7 @@ struct IdentityModelTests {
         #expect(m.removeLabel(fp) == "Remove")
         await m.pressRemove(fp)
         #expect(m.confirmKey == fp)
-        #expect(m.removeLabel(fp) == "Sign this Mac out?")
+        #expect(m.removeLabel(fp) == "Sign this \(ClientIdentity.device()) out?")
         await m.pressRemove(fp)  // the fake refuses the last key
         #expect(m.confirmKey == nil)
         #expect(m.keys == [fp])

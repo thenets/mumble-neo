@@ -86,6 +86,15 @@ type Config struct {
 	GuestAvatarRetention time.Duration
 	GuestAvatarMax       uint32
 
+	// Registered accounts: one unused (not connected) for
+	// -account-retention is deleted, unless it is online, named in an ACL
+	// (a group member, such as an admin, or a user entry) or holds an
+	// -admin-fingerprints key (0 = never). Registration is refused once
+	// -max-registered-users accounts exist (0 = no limit; a runtime
+	// setting).
+	AccountRetention   time.Duration
+	MaxRegisteredUsers uint32
+
 	// Screen sharing.
 	ScreenShare               bool   // -screen-share: relay screen shares
 	MaxVideoBandwidth         uint32 // -max-video-bandwidth: bits/s of video per share
@@ -152,6 +161,8 @@ func Default() Config {
 		BlobGCAge:                 6 * time.Hour,
 		GuestAvatarRetention:      30 * 24 * time.Hour,
 		GuestAvatarMax:            1000,
+		AccountRetention:          365 * 24 * time.Hour,
+		MaxRegisteredUsers:        1000,
 		MaxCommentLength:          5000,
 		InlineTextThreshold:       128,
 		MessageLimit:              1,
@@ -231,6 +242,8 @@ func (c *Config) RegisterFlags(fs *flag.FlagSet) {
 	fs.DurationVar(&c.BlobGCAge, "blob-gc-age", c.BlobGCAge, "delete unreferenced blobs not stored or fetched for this long")
 	fs.DurationVar(&c.GuestAvatarRetention, "guest-avatar-retention", c.GuestAvatarRetention, "forget a guest's remembered avatar after this long without the guest connecting")
 	uintVar(fs, &c.GuestAvatarMax, "guest-avatar-max", "most guest avatars remembered; the least recently used are forgotten first (0 = no limit)")
+	fs.DurationVar(&c.AccountRetention, "account-retention", c.AccountRetention, "delete a registered account after this long without it connecting; online, admin and other ACL-named accounts are kept (0 = never)")
+	uintVar(fs, &c.MaxRegisteredUsers, "max-registered-users", "most registered accounts; registering more is refused (0 = no limit)")
 	uintVar(fs, &c.MaxCommentLength, "max-comment-length", "maximum comment / channel description length, bytes")
 	uintVar(fs, &c.InlineTextThreshold, "inline-text-threshold", "comments/descriptions longer than this are sent by hash")
 	uintVar(fs, &c.MessageLimit, "message-limit", "text messages per second per user")
@@ -365,6 +378,9 @@ func (c *Config) Validate() error {
 	}
 	if c.GuestAvatarRetention < time.Hour {
 		bad("-guest-avatar-retention must be at least 1h")
+	}
+	if c.AccountRetention != 0 && c.AccountRetention < time.Hour {
+		bad("-account-retention must be 0 (never) or at least 1h")
 	}
 	if c.PluginMessageBurst == 0 {
 		bad("-plugin-message-burst must be at least 1")

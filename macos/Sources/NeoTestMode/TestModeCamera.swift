@@ -29,13 +29,13 @@ import NeoKit
 import NeoUI
 
 @MainActor
-final class TestModeCamera {
+public final class TestModeCamera {
     static var shared: TestModeCamera?
     private let model: AppModel
     private let frames: CameraFrameStore
     private var subscription: EngineSubscription?
 
-    init(model: AppModel, frames: CameraFrameStore) {
+    public init(model: AppModel, frames: CameraFrameStore) {
         self.model = model
         self.frames = frames
         subscription = model.engine.subscribe { [weak self] e in

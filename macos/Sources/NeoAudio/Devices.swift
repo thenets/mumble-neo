@@ -1,26 +1,12 @@
-// Audio device enumeration through the CoreAudio HAL. Listing devices needs
-// no microphone permission (it opens no stream), so it is safe on the host.
+// Audio devices on macOS, through the CoreAudio HAL, and the macOS side of
+// the platform seam (AudioPlatform.swift). Listing devices needs no
+// microphone permission (it opens no stream), so it is safe on the host.
 
+#if os(macOS)
+import AVFAudio
+import AudioToolbox
 import CoreAudio
 import Foundation
-
-public struct AudioDevice: Sendable, Hashable, Identifiable {
-    public var id: AudioDeviceID
-    /// Stable across reboots and reconnects: what settings store.
-    public var uid: String
-    public var name: String
-    public var inputChannels: Int
-    public var outputChannels: Int
-    public var sampleRate: Double
-    /// kAudioDevicePropertyTransportType (built-in, USB, Bluetooth, aggregate...).
-    public var transport: UInt32
-
-    public var hasInput: Bool { inputChannels > 0 }
-    public var hasOutput: Bool { outputChannels > 0 }
-    public var isBluetooth: Bool {
-        transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE
-    }
-}
 
 public enum AudioDevices {
     public static func all() -> [AudioDevice] {
@@ -49,10 +35,13 @@ public enum AudioDevices {
 
     public static func device(_ id: AudioDeviceID) -> AudioDevice? {
         guard let uid = string(id, kAudioDevicePropertyDeviceUID) else { return nil }
-        return AudioDevice(id: id, uid: uid, name: string(id, kAudioObjectPropertyName) ?? uid,
+        let transport = uint32(id, kAudioDevicePropertyTransportType) ?? 0
+        return AudioDevice(id: id, transport: transport, uid: uid, name: string(id, kAudioObjectPropertyName) ?? uid,
                            inputChannels: channels(id, kAudioObjectPropertyScopeInput),
                            outputChannels: channels(id, kAudioObjectPropertyScopeOutput),
-                           sampleRate: nominalRate(id), transport: uint32(id, kAudioDevicePropertyTransportType) ?? 0)
+                           sampleRate: nominalRate(id),
+                           isBluetooth: transport == kAudioDeviceTransportTypeBluetooth
+                               || transport == kAudioDeviceTransportTypeBluetoothLE)
     }
 
     // MARK: - change notifications
@@ -149,3 +138,69 @@ public final class DeviceObserver: @unchecked Sendable {
         }
     }
 }
+
+// MARK: - the platform seam (AudioPlatform.swift)
+
+enum AudioPlatform {
+    static func devices() -> (inputs: [AudioDevice], outputs: [AudioDevice]) {
+        let all = AudioDevices.all()
+        return (all.filter(\.hasInput), all.filter(\.hasOutput))
+    }
+
+    static func signature(for config: EngineConfig) -> DeviceSignature {
+        let all = AudioDevices.all()
+        func id(_ uid: String?) -> AudioDeviceID? { uid.flatMap { u in all.first { $0.uid == u }?.id } }
+        func token(_ id: AudioDeviceID?) -> String? { id.map { String($0) } }
+        return DeviceSignature(defaultInput: token(config.captureEnabled ? AudioDevices.defaultInput() : nil),
+                               defaultOutput: token(AudioDevices.defaultOutput()),
+                               input: token(config.captureEnabled ? id(config.inputUID) : nil),
+                               output: token(id(config.outputUID)))
+    }
+
+    /// The HAL listeners (AudioDevices.observe): every change is a
+    /// device-list change. Keep the token; release it on `queue`.
+    static func observe(queue: DispatchQueue, _ onEvent: @escaping @Sendable (AudioSystemEvent) -> Void) -> AnyObject & Sendable {
+        AudioDevices.observe(queue: queue) { onEvent(.devicesChanged) }
+    }
+
+    /// Nothing to set up or tear down: the HAL has no session.
+    static func activate(for config: EngineConfig, report: inout EngineReport) throws {}
+    static func deactivate() {}
+
+    /// The chosen devices on the engine's I/O units, by UID (input first: an
+    /// error there is thrown before the output is touched). A device that is
+    /// not connected leaves the unit on the default, with a note.
+    static func selectDevices(_ engine: AVAudioEngine, input: AVAudioInputNode?, config: EngineConfig,
+                              report: inout EngineReport) throws {
+        if let input { try selectDevice(input, uid: config.inputUID, what: "input", report: &report) }
+        try selectDevice(engine.outputNode, uid: config.outputUID, what: "output", report: &report)
+    }
+
+    /// What the units ended up on.
+    static func readDevices(_ engine: AVAudioEngine, input: AVAudioInputNode?, report: inout EngineReport) {
+        report.inputDevice = input.map { currentDevice($0) } ?? 0
+        report.outputDevice = currentDevice(engine.outputNode)
+    }
+
+    private static func selectDevice(_ node: AVAudioIONode, uid: String?, what: String, report: inout EngineReport) throws {
+        guard let uid else { return }
+        guard let id = AudioDevices.id(forUID: uid) else {
+            report.notes.append(EngineReport.notConnected(what, uid))
+            return
+        }
+        guard let unit = node.audioUnit else { throw AudioEngineError.device(what, -1) }
+        var dev = id
+        let st = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &dev,
+                                      UInt32(MemoryLayout<AudioDeviceID>.size))
+        if st != noErr { throw AudioEngineError.device(what, st) }
+    }
+
+    private static func currentDevice(_ node: AVAudioIONode) -> AudioDeviceID {
+        guard let unit = node.audioUnit else { return 0 }
+        var dev = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        AudioUnitGetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &dev, &size)
+        return dev
+    }
+}
+#endif

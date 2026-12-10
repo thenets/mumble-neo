@@ -22,18 +22,19 @@
 //   focus on|off               pretend the window has (or lost) focus; "focus
 //                              auto" goes back to the real one
 
-import AppKit
 import Foundation
 import NeoKit
 
 @MainActor
 final class TestModeChat {
     private let model: AppModel
+    private let host: TestModeHost
     private var lastLine = 0
     private var lastUnread: UnreadCounts?
 
-    init(model: AppModel) {
+    init(model: AppModel, host: TestModeHost) {
         self.model = model
+        self.host = host
         lastLine = model.state.chatSeq
         track { [weak self] in self?.watch() }
     }
@@ -71,11 +72,10 @@ final class TestModeChat {
             model.chatTarget = .user(u.session)
             send(parts[1], to: .user(u.session), label: u.name)
         case "focus":
-            guard let desktop = ChatDesktop.current else {
+            guard host.setFocusOverride(arg == "on" ? true : arg == "off" ? false : nil) else {
                 TestMode.say("error", ["what": "no chat desktop"])
                 return true
             }
-            desktop.focusOverride = arg == "on" ? true : arg == "off" ? false : nil
             TestMode.say("focus", ["focused": model.windowFocused ? "1" : "0"])
         default:
             return false

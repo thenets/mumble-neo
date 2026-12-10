@@ -22,4 +22,11 @@ ln -s /Applications "$stage/Applications"
 mkdir -p "$here/dist"
 out="$here/dist/MumbleNeo-$version.dmg"
 hdiutil create -quiet -ov -fs HFS+ -format UDZO -volname "Mumble Neo" -srcfolder "$stage" "$out"
+# With a certificate the image is signed too, so Gatekeeper can check it
+# before it is opened and the notarization ticket can be stapled to it
+# (notarize.sh). An ad hoc build leaves it unsigned, as before.
+if [ -n "${MACOS_SIGN_IDENTITY:-}" ] && [ "$MACOS_SIGN_IDENTITY" != - ]; then
+	codesign --force --timestamp -s "$MACOS_SIGN_IDENTITY" "$out"
+	codesign --verify --strict "$out"
+fi
 du -sh "$out"

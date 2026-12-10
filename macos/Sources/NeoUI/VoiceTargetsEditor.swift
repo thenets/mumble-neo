@@ -5,10 +5,16 @@
 // to talk to it. A port of web/src/components/dialogs/VoiceTargetsEditorDialog.tsx.
 // Save writes settings.voiceTargets; AppModel's VoiceTargetSync resolves
 // them and sends the VoiceTargetSets, so nothing here talks to the server.
+//
+// On the iPhone the targets are a pushed list (a target's editor one level
+// down) instead of the Mac's two columns, and there is no key to capture: a
+// key set elsewhere shows read only and can be cleared.
 
-import AppKit
 import NeoKit
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
 /// The channel picker's value for "whichever channel you are in".
 private let currentChannelTag = -1
@@ -26,6 +32,65 @@ public struct VoiceTargetsEditor: View {
     private var dirty: Bool { cleaned != VoiceTargetEditing.cleanBindings(saved) }
 
     public var body: some View {
+        content
+            .onAppear {
+                guard !loaded else { return }
+                loaded = true
+                list = saved.map { VoiceTargetBinding(id: $0.id, label: $0.label, key: $0.key, targets: VoiceTargetEditing.splitEntries($0.targets)) }
+                #if os(macOS)
+                selected = list.first?.id
+                #endif
+                model.ensurePermissions(rootChannel)
+            }
+    }
+
+    #if os(iOS)
+    private var content: some View {
+        NavigationStack {
+            List {
+                ForEach(list) { b in
+                    NavigationLink(value: b.id) { row(b) }
+                }
+                .onDelete { list.remove(atOffsets: $0) }
+                Section {
+                    Button { add() } label: { Label("New Target", systemImage: "plus") }
+                        .disabled(list.count >= VoiceTargetEditing.maxTarget)
+                } footer: {
+                    Text("Talk to a target from the voice controls to whisper to people or shout into channels.")
+                }
+            }
+            .overlay {
+                if list.isEmpty { Text("No voice targets yet.").foregroundStyle(.secondary) }
+            }
+            .navigationTitle("Voice Targets")
+            .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(for: Int.self) { id in
+                if let i = list.firstIndex(where: { $0.id == id }) {
+                    TargetEditor(target: $list[i], conflict: conflict(for: id))
+                        .navigationTitle(list[i].label.isEmpty ? "Target \(id)" : list[i].label)
+                        .navigationBarTitleDisplayMode(.inline)
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { model.closeDialog() } }
+                ToolbarItem(placement: .confirmationAction) { Button("Save") { save() }.disabled(!dirty) }
+            }
+        }
+    }
+    #endif
+
+    private func row(_ b: VoiceTargetBinding) -> some View {
+        HStack(spacing: 8) {
+            Text("\(b.id)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                .frame(minWidth: 18, alignment: .trailing)
+            Text(b.label.isEmpty ? "Target \(b.id)" : b.label).lineLimit(1)
+            Spacer(minLength: 0)
+            if !b.key.isEmpty { KeyCap(text: KeyNames.label(b.key)) }
+        }
+    }
+
+    #if os(macOS)
+    private var content: some View {
         VStack(alignment: .leading, spacing: 0) {
             DialogHeader(
                 symbol: "person.wave.2.fill", title: "Voice Targets",
@@ -58,27 +123,13 @@ public struct VoiceTargetsEditor: View {
             .padding(14)
         }
         .frame(minWidth: 680, idealWidth: 720)
-        .onAppear {
-            guard !loaded else { return }
-            loaded = true
-            list = saved.map { VoiceTargetBinding(id: $0.id, label: $0.label, key: $0.key, targets: VoiceTargetEditing.splitEntries($0.targets)) }
-            selected = list.first?.id
-            model.ensurePermissions(rootChannel)
-        }
     }
 
     private var targetList: some View {
         VStack(alignment: .leading, spacing: 0) {
             List(selection: $selected) {
                 ForEach(list) { b in
-                    HStack(spacing: 8) {
-                        Text("\(b.id)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                            .frame(minWidth: 18, alignment: .trailing)
-                        Text(b.label.isEmpty ? "Target \(b.id)" : b.label).lineLimit(1)
-                        Spacer(minLength: 0)
-                        if !b.key.isEmpty { KeyCap(text: KeyNames.label(b.key)) }
-                    }
-                    .tag(b.id)
+                    row(b).tag(b.id)
                 }
             }
             .listStyle(.sidebar)
@@ -97,6 +148,7 @@ public struct VoiceTargetsEditor: View {
         }
         .frame(width: 210)
     }
+    #endif
 
     private func add() {
         guard let id = VoiceTargetEditing.nextFreeTargetId(list) else { return }
@@ -140,7 +192,18 @@ private struct TargetEditor: View {
                         .labelsHidden()
                         .onChange(of: target.label) { _, v in if v.count > 64 { target.label = String(v.prefix(64)) } }
                 }
+                #if os(macOS)
                 KeyCaptureField(key: $target.key, conflict: conflict)
+                #else
+                if !target.key.isEmpty {
+                    LabeledContent("Key") {
+                        HStack {
+                            KeyCap(text: KeyNames.label(target.key))
+                            Button("Clear") { target.key = "" }.controlSize(.small)
+                        }
+                    }
+                }
+                #endif
                 Text("Talks to").font(.headline).padding(.top, 4)
                 if target.targets.isEmpty {
                     Text("Add people or channels below.").foregroundStyle(.secondary)
@@ -294,9 +357,11 @@ private struct EntryCard: View {
 }
 
 /// A key shown as a key cap.
-struct KeyCap: View {
+public struct KeyCap: View {
     let text: String
-    var body: some View {
+    public init(text: String) { self.text = text }
+
+    public var body: some View {
         Text(text)
             .font(.caption.monospaced())
             .padding(.horizontal, 5).padding(.vertical, 1)
@@ -305,6 +370,8 @@ struct KeyCap: View {
 }
 
 // MARK: - key capture
+
+#if os(macOS)
 
 /// Click, then press the key to hold while talking: Escape cancels,
 /// Delete clears. Stores the key as a KeyboardEvent.code, like the web
@@ -401,3 +468,4 @@ private struct KeyCatcher: NSViewRepresentable {
         override func flagsChanged(with event: NSEvent) {}
     }
 }
+#endif

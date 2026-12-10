@@ -13,6 +13,7 @@
 
 import AppKit
 import NeoKit
+import NeoTestMode
 import UserNotifications
 
 @MainActor

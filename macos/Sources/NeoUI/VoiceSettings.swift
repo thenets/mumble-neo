@@ -3,10 +3,16 @@
 // (the key recorders) and Audio diagnostics (the loopback test). Every
 // control writes the stored Settings; SettingsView pushes audio settings
 // into the engine on every change.
+//
+// On the iPhone there is no keyboard to record from: the key rows and the
+// Shortcuts pane are hidden (SettingsPane.available), KeyRecorder only
+// shows the stored key, and the wording talks about the talk button.
 
-import AppKit
 import NeoKit
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
 /// The three mic modes, named once (web settings/micModes.ts).
 public enum MicModes {
@@ -21,9 +27,18 @@ public enum MicModes {
     public static func hint(_ m: MicMode) -> String {
         switch m {
         case .vad: "Sends when your voice crosses the open threshold."
-        case .ptt: "Sends only while you hold the key."
-        case .pttMute: "Like push to talk, and mutes you whenever the key is up."
+        case .ptt: "Sends only while you hold the \(talkControl)."
+        case .pttMute: "Like push to talk, and mutes you whenever the \(talkControl) is up."
         }
+    }
+
+    /// What you hold to talk: a key on the Mac, the button on the iPhone.
+    static var talkControl: String {
+        #if os(macOS)
+        "key"
+        #else
+        "talk button"
+        #endif
     }
 
     /// The voice dock's short hint: "sends when you speak", "hold Space".
@@ -42,6 +57,46 @@ func deviceChoices(_ list: [AudioDevice], saved: String) -> [AudioDevice] {
     return [AudioDevice(id: saved, name: "Saved device (not connected)")] + list
 }
 
+/// A labelled slider with its value: label, slider and value in one row on
+/// the Mac; on the iPhone the label and the value above a full-width slider
+/// (a phone's form row is too narrow for all three).
+struct SliderRow: View {
+    let label: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let step: Double
+    let text: String
+    var valueWidth: CGFloat = 52
+
+    init(_ label: String, value: Binding<Double>, in range: ClosedRange<Double>, step: Double, text: String, valueWidth: CGFloat = 52) {
+        self.label = label
+        _value = value
+        self.range = range
+        self.step = step
+        self.text = text
+        self.valueWidth = valueWidth
+    }
+
+    var body: some View {
+        #if os(iOS)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(label)
+                Spacer()
+                Text(text).monospacedDigit().foregroundStyle(.secondary)
+            }
+            Slider(value: $value, in: range, step: step) { Text(label) }
+                .accessibilityValue(text)
+        }
+        #else
+        LabeledContent(label) {
+            Slider(value: $value, in: range, step: step) { EmptyView() }
+            Text(text).monospacedDigit().frame(width: valueWidth, alignment: .trailing)
+        }
+        #endif
+    }
+}
+
 struct VoicePane: View {
     @Environment(AppModel.self) private var model
     let devices: AudioDeviceProviding
@@ -56,11 +111,13 @@ struct VoicePane: View {
             Picker("Mode", selection: s.micMode) {
                 ForEach(MicMode.allCases, id: \.self) { Text(MicModes.label($0)).tag($0) }
             }
+            #if os(macOS)
             if st.micMode != .vad {
                 LabeledContent("Push-to-talk key") {
                     KeyRecorder(kind: .code, value: s.pttKey, allowsNone: false)
                 }
             }
+            #endif
             Picker("Microphone", selection: s.inputDeviceId) {
                 Text("System default").tag("")
                 ForEach(deviceChoices(devices.inputs, saved: st.inputDeviceId)) { Text($0.name).tag($0.id) }
@@ -77,18 +134,9 @@ struct VoicePane: View {
                 .foregroundStyle(.secondary)
         }
         Section("Manual") {
-            LabeledContent("Input gain") {
-                Slider(value: s.inputGainDb, in: NeoKit.Settings.inputGainRange, step: 1) { EmptyView() }
-                Text("\(Int(st.inputGainDb)) dB").monospacedDigit().frame(width: 52, alignment: .trailing)
-            }
-            LabeledContent("Open threshold") {
-                Slider(value: s.openThresholdDb, in: -60 ... -6, step: 1) { EmptyView() }
-                Text("\(Int(st.openThresholdDb)) dB").monospacedDigit().frame(width: 52, alignment: .trailing)
-            }
-            LabeledContent("Release after") {
-                Slider(value: s.releaseAfterMs, in: 0...1500, step: 50) { EmptyView() }
-                Text("\(Int(st.releaseAfterMs)) ms").monospacedDigit().frame(width: 52, alignment: .trailing)
-            }
+            SliderRow("Input gain", value: s.inputGainDb, in: NeoKit.Settings.inputGainRange, step: 1, text: "\(Int(st.inputGainDb)) dB")
+            SliderRow("Open threshold", value: s.openThresholdDb, in: -60 ... -6, step: 1, text: "\(Int(st.openThresholdDb)) dB")
+            SliderRow("Release after", value: s.releaseAfterMs, in: 0...1500, step: 50, text: "\(Int(st.releaseAfterMs)) ms")
         }
         .disabled(st.audioAuto)
         Section {
@@ -109,10 +157,15 @@ struct VoicePane: View {
     static func voiceProcessing(_ s: NeoKit.Settings) -> Bool { s.echoCancellation || s.noiseSuppression != .off }
 
     static func processingNote(_ s: NeoKit.Settings) -> String {
-        switch (s.echoCancellation, s.noiseSuppression != .off) {
-        case (true, true): "macOS voice processing cancels echo, removes background noise and, if you like, levels your voice."
+        #if os(macOS)
+        let system = "macOS"
+        #else
+        let system = "iOS"
+        #endif
+        return switch (s.echoCancellation, s.noiseSuppression != .off) {
+        case (true, true): "\(system) voice processing cancels echo, removes background noise and, if you like, levels your voice."
         case (true, false), (false, true):
-            "macOS voice processing cancels echo and removes noise together: while either is on, both apply."
+            "\(system) voice processing cancels echo and removes noise together: while either is on, both apply."
         case (false, false): "The raw microphone, with no processing. Use headphones, or others hear themselves."
         }
     }
@@ -133,21 +186,12 @@ struct PlaybackPane: View {
                 Text("System default").tag("")
                 ForEach(deviceChoices(devices.outputs, saved: st.outputDeviceId)) { Text($0.name).tag($0.id) }
             }
-            LabeledContent("Volume") {
-                Slider(value: s.outputVolume, in: NeoKit.Settings.outputVolumeRange, step: 5) { EmptyView() }
-                Text("\(Int(st.outputVolume))%").monospacedDigit().frame(width: 52, alignment: .trailing)
-            }
+            SliderRow("Volume", value: s.outputVolume, in: NeoKit.Settings.outputVolumeRange, step: 5, text: "\(Int(st.outputVolume))%")
             Toggle("Auto-enhance output", isOn: s.outputAuto)
         }
         Section("Jitter buffer") {
-            LabeledContent("Minimum") {
-                Slider(value: s.jitterMinMs, in: NeoKit.Settings.jitterMinRange, step: 10) { EmptyView() }
-                Text("\(Int(st.jitterMinMs)) ms").monospacedDigit().frame(width: 60, alignment: .trailing)
-            }
-            LabeledContent("Maximum") {
-                Slider(value: s.jitterMaxMs, in: NeoKit.Settings.jitterMaxRange, step: 10) { EmptyView() }
-                Text("\(Int(st.jitterMaxMs)) ms").monospacedDigit().frame(width: 60, alignment: .trailing)
-            }
+            SliderRow("Minimum", value: s.jitterMinMs, in: NeoKit.Settings.jitterMinRange, step: 10, text: "\(Int(st.jitterMinMs)) ms", valueWidth: 60)
+            SliderRow("Maximum", value: s.jitterMaxMs, in: NeoKit.Settings.jitterMaxRange, step: 10, text: "\(Int(st.jitterMaxMs)) ms", valueWidth: 60)
         }
     }
 }
@@ -279,14 +323,22 @@ struct KeyRecorder: View {
     let kind: Kind
     @Binding var value: String
     let allowsNone: Bool
+    #if os(macOS)
     @Environment(TransmitKeys.self) private var keys: TransmitKeys?
     @State private var recorder = Recorder()
+    #endif
 
     var label: String {
         if value.isEmpty { return "None" }
         return kind == .code ? KeyCodes.label(value) : Accelerator.label(value)
     }
 
+    #if os(iOS)
+    // No keyboard to record from: the stored key, read only.
+    var body: some View {
+        Text(label).foregroundStyle(.secondary).monospacedDigit()
+    }
+    #else
     var body: some View {
         HStack(spacing: 6) {
             Button {
@@ -325,6 +377,8 @@ struct KeyRecorder: View {
         }
     }
 
+    #endif
+
     enum Outcome: Equatable {
         /// Recorded this value.
         case value(String)
@@ -335,12 +389,14 @@ struct KeyRecorder: View {
         case refuse
     }
 
+    #if os(macOS)
     /// What a key event means to the recorder.
     static func record(_ e: NSEvent, kind: Kind) -> Outcome {
         guard let code = KeyCodes.code(forKey: e.keyCode) else { return e.type == .keyDown ? .refuse : .wait }
         let mods = KeyModifiers(e.modifierFlags)
         return record(code: code, isKeyDown: e.type == .keyDown, modifiers: mods, kind: kind)
     }
+    #endif
 
     static func record(code: String, isKeyDown: Bool, modifiers: KeyModifiers, kind: Kind) -> Outcome {
         if isKeyDown && code == "Escape" && modifiers.isDisjoint(with: [.shift, .control, .option, .command]) { return .cancel }
@@ -358,6 +414,7 @@ struct KeyRecorder: View {
         }
     }
 
+    #if os(macOS)
     @MainActor
     @Observable
     final class Recorder {
@@ -394,8 +451,10 @@ struct KeyRecorder: View {
             if listening { listening = false }
         }
     }
+    #endif
 }
 
+#if os(macOS)
 extension KeyModifiers {
     /// AppKit's modifier flags.
     init(_ f: NSEvent.ModifierFlags) {
@@ -408,3 +467,4 @@ extension KeyModifiers {
         if f.contains(.function) { insert(.function) }
     }
 }
+#endif

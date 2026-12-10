@@ -1,5 +1,5 @@
 // Test mode for avatars and comments (lane 3.5), the AppModel part: a port
-// of macos/Sources/NeoApp/TestModeBlobs.swift. What the avatar views on
+// of macos/Sources/NeoTestMode/TestModeBlobs.swift. What the avatar views on
 // screen show is the shell's (Windows: TestMode.Blobs.cs, "blobs").
 //
 //   avatar <path>           open the picture, centre crop, fit it under the

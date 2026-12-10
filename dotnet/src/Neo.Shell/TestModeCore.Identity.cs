@@ -1,6 +1,6 @@
 // Lane 3.4's part of the test mode, the AppModel part: identity, link codes,
 // the admin token (in Start's join), the info dialogs, for the suites'
-// identity step. A port of macos/Sources/NeoApp/TestModeIdentity.swift, plus
+// identity step. A port of macos/Sources/NeoTestMode/TestModeIdentity.swift, plus
 // "serverinfo" and "userinfo" (what the info dialogs show, from the live
 // engine). The dialogs and menus as drawn are the shell's (Windows:
 // TestMode.Identity.cs: menu, press, menushot).

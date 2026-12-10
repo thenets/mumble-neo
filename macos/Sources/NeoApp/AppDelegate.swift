@@ -1,6 +1,7 @@
 import AppKit
 import NeoKit
 import NeoLive
+import NeoTestMode
 import NeoUI
 import Observation
 import SwiftUI
@@ -132,7 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         chatDesktop = ChatDesktop(model: model, window: w, testMode: context.launch.test != nil)
         startScenario()
         if let t = context.launch.test {
-            testMode = TestMode(options: t, model: model, window: w)
+            testMode = TestMode(options: t, model: model, host: MacTestModeHost(window: w))
             testMode?.keys = context.keys  // lane 3.2
         }
         // lane 3.5: avatars and comments in test mode

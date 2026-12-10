@@ -24,17 +24,26 @@ extension View {
         ) {
             LocalVolumeControls(session: session, compact: true)
                 .environment(model)
+                #if os(iOS)
+                // A small popover on the iPhone too, not a full-screen sheet.
+                .presentationCompactAdaptation(.popover)
+                #endif
         }
     }
 }
 
 /// The slider, mute and reset: in the popover and in the sheet.
-struct LocalVolumeControls: View {
+public struct LocalVolumeControls: View {
     let session: SessionID
     var compact = false
     @Environment(AppModel.self) private var model
 
-    var body: some View {
+    public init(session: SessionID, compact: Bool = false) {
+        self.session = session
+        self.compact = compact
+    }
+
+    public var body: some View {
         let u = model.state.users[session]
         let local = model.localSettings(for: session)
         let pct = Int(((local.volume ?? 1) * 100).rounded())
@@ -55,13 +64,24 @@ struct LocalVolumeControls: View {
                 .accessibilityLabel("Local volume for \(u?.name ?? "this user")")
                 .accessibilityValue("\(pct)%")
                 Image(systemName: "speaker.wave.3.fill").foregroundStyle(.secondary)
-                Text("\(pct)%").monospacedDigit().frame(width: 44, alignment: .trailing)
+                Text("\(pct)%").monospacedDigit()
+                    #if os(iOS)
+                    // The phone's body text is larger: room for "200%" on one line.
+                    .frame(minWidth: 52, alignment: .trailing)
+                    .fixedSize()
+                    #else
+                    .frame(width: 44, alignment: .trailing)
+                    #endif
             }
             HStack {
                 Toggle("Mute for me", isOn: Binding(get: { local.muted == true }, set: { model.setLocal(session, muted: $0) }))
                 Spacer()
                 Button("Reset") { model.setLocal(session, volume: 1, muted: false) }
                     .disabled((local.volume ?? 1) == 1 && local.muted != true)
+                    #if os(iOS)
+                    // In a list row: only the button reacts, not the whole row.
+                    .buttonStyle(.borderless)
+                    #endif
             }
         }
         .padding(compact ? 14 : 0)
@@ -70,11 +90,13 @@ struct LocalVolumeControls: View {
 }
 
 /// After a name: you muted them, or turned them up or down, here.
-struct LocalVolumeGlyph: View {
+public struct LocalVolumeGlyph: View {
     let session: SessionID
     @Environment(AppModel.self) private var model
 
-    var body: some View {
+    public init(session: SessionID) { self.session = session }
+
+    public var body: some View {
         if session != model.state.session, let a = model.localAdjusted(session) {
             if a.muted {
                 StateGlyph(symbol: "speaker.slash.circle", color: .secondary, help: "Muted for you")

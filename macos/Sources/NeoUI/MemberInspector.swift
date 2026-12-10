@@ -39,10 +39,12 @@ public struct MemberInspector: View {
     }
 }
 
-struct MemberRow: View {
+public struct MemberRow: View {
     let user: User
     @Environment(AppModel.self) private var model
-    var body: some View {
+    public init(user: User) { self.user = user }
+
+    public var body: some View {
         let isSelf = user.session == model.state.session
         HStack(spacing: 8) {
             Avatar(user: user, talking: isSelf ? (model.selfTalking ? .normal : nil) : model.talking.context(user.session), size: 24)
@@ -65,11 +67,13 @@ struct MemberRow: View {
 }
 
 /// The picked person: state, comment and quick actions.
-struct MemberCard: View {
+public struct MemberCard: View {
     let user: User
     @Environment(AppModel.self) private var model
 
-    var body: some View {
+    public init(user: User) { self.user = user }
+
+    public var body: some View {
         let isSelf = user.session == model.state.session
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
@@ -86,8 +90,8 @@ struct MemberCard: View {
             if CommentText.has(user) {
                 // lane 3.5: the comment, fetched by hash when long; the whole of it in the comment dialog
                 CommentText(user: user, lineLimit: 4).font(.callout)
-                    .onTapGesture(count: 2) { model.openDialog(.comment(session: isSelf ? nil : user.session)) }
-                    .help("Double-click to read it all")
+                    .onTapGesture(count: Self.openTaps) { model.openDialog(.comment(session: isSelf ? nil : user.session)) }
+                    .help(Self.openTaps == 2 ? "Double-click to read it all" : "Tap to read it all")
             }
             if isSelf {
                 HStack {

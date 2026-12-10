@@ -43,8 +43,12 @@
 // request, start() or stop() supersedes the retry, and each attempt goes to
 // onRebuilt. Before, nothing tried again until the next change, and a device
 // switch could leave the app with no engine (no microphone).
+//
+// On iOS the same path takes the audio session's notifications: a route
+// change is a device change (signature: the route's port UIDs), an
+// interruption suspends the engine and its end resumes it, a media-services
+// reset builds a fresh one (AudioSystemEvent.action).
 
-import CoreAudio
 import Foundation
 import NeoObjC
 
@@ -66,34 +70,6 @@ public func catchingObjC<T>(_ body: () throws -> T) throws -> T {
                             reason: ns.localizedDescription)
     }
     return try result!.get()
-}
-
-/// What an engine runs on, as far as device changes go: the system defaults
-/// and the chosen devices (nil: not chosen, or not connected). A device-list
-/// change that leaves this alone (voice processing's private aggregate coming
-/// and going, an unrelated device) needs no rebuild.
-public struct DeviceSignature: Sendable, Hashable {
-    public var defaultInput: AudioDeviceID?
-    public var defaultOutput: AudioDeviceID?
-    public var input: AudioDeviceID?
-    public var output: AudioDeviceID?
-
-    public init(defaultInput: AudioDeviceID? = nil, defaultOutput: AudioDeviceID? = nil,
-                input: AudioDeviceID? = nil, output: AudioDeviceID? = nil) {
-        self.defaultInput = defaultInput
-        self.defaultOutput = defaultOutput
-        self.input = input
-        self.output = output
-    }
-
-    /// Read from the HAL now.
-    public static func current(for config: EngineConfig) -> DeviceSignature {
-        let all = AudioDevices.all()
-        func id(_ uid: String?) -> AudioDeviceID? { uid.flatMap { u in all.first { $0.uid == u }?.id } }
-        return DeviceSignature(defaultInput: config.captureEnabled ? AudioDevices.defaultInput() : nil,
-                               defaultOutput: AudioDevices.defaultOutput(),
-                               input: config.captureEnabled ? id(config.inputUID) : nil, output: id(config.outputUID))
-    }
 }
 
 /// What the host needs of an engine.
@@ -136,6 +112,8 @@ public final class EngineHost<Engine: HostedEngine>: @unchecked Sendable {
 
     // Confined to `queue`.
     private var active = false
+    /// Torn down by suspend(), waiting for resume().
+    private var suspended = false
     private var config = EngineConfig()
     private var engine: Engine?
     private var generation = 0
@@ -170,6 +148,7 @@ public final class EngineHost<Engine: HostedEngine>: @unchecked Sendable {
             teardown()
             self.config = config
             active = false
+            suspended = false
             let e = try build()
             active = true
             return read(e)
@@ -181,8 +160,35 @@ public final class EngineHost<Engine: HostedEngine>: @unchecked Sendable {
     public func stop() {
         queue.async { [self] in
             active = false
+            suspended = false
             cancelPending()
             teardown()
+        }
+    }
+
+    /// Tear the engine down but keep the configuration (iOS: an
+    /// interruption began, the system has stopped the I/O). Requests and
+    /// notifications are ignored until resume() or the next start.
+    public func suspend() {
+        queue.async { [self] in
+            guard active else { return }
+            active = false
+            suspended = true
+            cancelPending()
+            teardown()
+        }
+    }
+
+    /// Build a fresh engine now: after suspend(), or, if running, in place
+    /// of the current one (iOS: the media services were reset, and every
+    /// engine object made before is dead). Nothing after stop().
+    public func resume() {
+        queue.async { [self] in
+            if suspended {
+                suspended = false
+                active = true
+            }
+            schedule(delay: 0)
         }
     }
 
@@ -219,6 +225,10 @@ public final class EngineHost<Engine: HostedEngine>: @unchecked Sendable {
     /// Configuration-change notifications ignored because their engine had
     /// been replaced or stopped.
     public var staleNotifications: Int { queue.sync { staleIgnored } }
+    /// Suspended, waiting for resume().
+    public var isSuspended: Bool { queue.sync { suspended } }
+    /// An engine is built and running (not stopped, not suspended).
+    public var hasEngine: Bool { queue.sync { engine != nil } }
 
     // MARK: - on the queue
 

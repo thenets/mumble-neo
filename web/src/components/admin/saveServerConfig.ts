@@ -32,6 +32,7 @@ const PROTOCOL_NAMES: Record<ServerConfigField, string> = {
   messageLimit: 'message_limit',
   messageBurst: 'message_burst',
   channelNestingLimit: 'channel_nesting_limit',
+  maxRegisteredUsers: 'max_registered_users',
   welcomeText: 'welcome_text',
 }
 

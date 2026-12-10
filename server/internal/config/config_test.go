@@ -4,6 +4,7 @@ import (
 	"flag"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDefaultsValidate(t *testing.T) {
@@ -13,6 +14,13 @@ func TestDefaultsValidate(t *testing.T) {
 	}
 	if c.TLSMode() != TLSDev {
 		t.Fatalf("default TLS mode %q", c.TLSMode())
+	}
+	if c.AccountRetention != 365*24*time.Hour || c.MaxRegisteredUsers != 1000 {
+		t.Fatalf("account defaults: retention %v, max %d", c.AccountRetention, c.MaxRegisteredUsers)
+	}
+	c.AccountRetention, c.MaxRegisteredUsers = 0, 0 // both disabled
+	if err := c.Validate(); err != nil {
+		t.Fatalf("disabled account limits do not validate: %v", err)
 	}
 }
 
@@ -45,7 +53,8 @@ func TestEveryFlagDocumented(t *testing.T) {
 		"max-users", "max-bandwidth", "text-message-length", "max-avatar-bytes", "max-attachment-bytes", "max-comment-length",
 		"message-limit", "message-burst", "plugin-message-limit", "plugin-message-burst", "channel-nesting-limit",
 		"channel-count-limit", "max-listeners-per-channel", "max-listeners-per-user", "username-regex", "channel-name-regex",
-		"default-channel", "remember-channel", "allow-recording", "suggest-positional", "suggest-push-to-talk", "log-level", "log-format"}
+		"default-channel", "remember-channel", "allow-recording", "suggest-positional", "suggest-push-to-talk", "log-level", "log-format",
+		"guest-avatar-retention", "guest-avatar-max", "account-retention", "max-registered-users"}
 	for _, name := range want {
 		f := fs.Lookup(name)
 		if f == nil {
@@ -71,6 +80,7 @@ func TestValidateRejects(t *testing.T) {
 		"classic tls": func(c *Config) { c.ClassicTLSCert = "a.pem" },
 		"transcode":   func(c *Config) { c.VideoTranscode = "maybe" },
 		"transcodes":  func(c *Config) { c.VideoTranscodeMax = 0 },
+		"retention":   func(c *Config) { c.AccountRetention = time.Minute },
 	}
 	for name, mutate := range cases {
 		c := Default()

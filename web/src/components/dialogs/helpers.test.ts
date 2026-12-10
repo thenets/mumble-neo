@@ -82,6 +82,9 @@ describe('error text', () => {
     expect(t).toBe('Joining failed. Permission denied: you need “Enter” in #Admins.')
     expect(describeError({ code: 'rate-limited', message: '' })).toBe('Slow down: too many requests.')
     expect(describeError({ code: 'conflict', message: 'already registered' })).toBe('That conflicts with the current state. (already registered)')
+    expect(describeError({ code: 'registration-limit', message: 'the server already has its limit of 1000 registered users' }, 'Registering')).toBe(
+      'Registering failed. The server has reached its limit of registered accounts. Ask an administrator. (the server already has its limit of 1000 registered users)',
+    )
   })
 })
 

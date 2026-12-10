@@ -3,8 +3,8 @@
 An independent, Mumble-inspired voice chat: low-latency group voice in a
 tree of channels, with Mumble's permission model and admin tools, served by
 one Go binary. It is used from a web page, from native apps for macOS,
-Windows and Linux, or from an Android app and a desktop shell that run the
-server's page.
+Windows and Linux (and an iPhone app in progress), or from an Android app
+and a desktop shell that run the server's page.
 
 mumble-neo is an independent project, not affiliated with or endorsed by the
 Mumble project or its developers.
@@ -97,7 +97,9 @@ The wire contract is [docs/protocol.md](docs/protocol.md), with the schema in
   picker ([below](#desktop-app)).
 - An Android app that keeps voice going with the screen off, with the same
   server picker and certificate pinning ([below](#android-app)).
-- Native apps for macOS, Windows and Linux ([below](#native-macos-app)).
+- Native apps for macOS, Windows and Linux ([below](#native-macos-app)),
+  and a native iPhone app on the Mac app's code, in progress and not yet
+  distributed ([below](#native-iphone-app)).
 - Stock Mumble clients can join through the built-in gateway
   ([docs/mumble-classic.md](docs/mumble-classic.md)).
 
@@ -229,6 +231,25 @@ make macos-test  # unit tests on the host
 [docs/macos.md](docs/macos.md) covers building, where data lives,
 certificates, the architecture, its test mode and the VM suite.
 
+## Native iPhone app
+
+`ios/` is **Mumble Neo for iPhone** (iOS 18 and later, iPhone only): an
+xcodegen project over the Mac app's Swift package, with its own screens,
+voice dock and audio session, and the same libneo, voice pipeline, camera
+video and test mode. It runs on the iOS simulator; it has not been run on a
+device yet and is not distributed (an iPhone app cannot be sideloaded from
+the download site).
+
+```sh
+make ios       # build for the simulator (needs Xcode's iOS platform, Go and xcodegen)
+make ios-run   # build, then launch it in the mumble-neo-ios simulator
+make ios-test  # the package's tests and the app's own, on the simulator
+make ios-e2e   # the end-to-end suite on two simulators
+```
+
+[docs/ios.md](docs/ios.md) covers building, the screens, audio, the camera,
+where data lives, the architecture, test mode and what is not there yet.
+
 ## Native Windows app
 
 `windows/` is **Mumble Neo for Windows**, a native WinUI 3 client (C# on
@@ -317,6 +338,8 @@ signing and releasing.
 | `make desktop-test` | the desktop app (Electron, under xvfb) against a real server: smoke test |
 | `make desktop-tauri-test` | the Tauri desktop app: `cargo test`, then its smoke test against a real server (the gate skips it without Rust) |
 | `make macos-test` | the native macOS app's unit tests (Swift, on the host: no Keychain, no devices); `make macos-e2e` is its end-to-end suite, run only in the `mumble-neo-mac` test VM (`MACOS_GATE=1`) |
+| `make ios-test` | the native iPhone app's tests on the iOS simulator: the shared Swift package's platform-neutral targets, then the app's own (the gate skips it without Xcode's iOS platform, Go and xcodegen) |
+| `make ios-e2e` | the iPhone app's end-to-end suite on two iOS simulators against a real server and web clients, the Mac suite's steps (skipped like `ios-test`) |
 | `make dotnet-test` | the native .NET clients' portable unit tests on the host (.NET 9, `dotnet/`: Neo.Core, Neo.Audio, Neo.Native and Neo.Live against a real server, Neo.Shell; alias `windows-test`); `make windows-e2e` is its end-to-end suite, the app in the `mumble-neo-win` VM against a host server and web client (`WINDOWS_GATE=1`) |
 | `make android-test` | the Android app's JVM unit tests: certificate pins, addresses and deep links, origin checks, the bridge's arguments, the notification and its reconnect grace (needs `make android-sdk`; the gate skips it without the SDK) |
 | `make audio-lab` / `dialogs-lab` | headless checks of the audio lab page (the voice pipeline looped back over a simulated network) and the dialogs lab page |
@@ -372,6 +395,7 @@ web/                          the web client (Vite, React, TypeScript)
 desktop/                      the desktop app (Electron shell around the server's page; electron-builder)
 desktop-tauri/                the same shell in Tauri 2 (Rust, the system web view; macOS first)
 macos/                        the native macOS app (SwiftUI, Swift audio, libneo: server/cmd/libneo)
+ios/                          the native iPhone app (an xcodegen project over macos/'s Swift package)
 dotnet/                       the .NET projects the Windows and Linux apps share (core, audio, video, native bindings, updates)
 windows/                      the native Windows app (WinUI 3, C# on .NET 9, WASAPI, libneo.dll); windows/vm/ its test VM
 linux/                        the native Linux app (GTK 4 + libadwaita, C#); linux/vm/ its test VM

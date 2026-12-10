@@ -13,6 +13,11 @@ cancellation, the gate), TOFU certificates, restore after a reconnect, and
 camera video ([below](#camera-video)). Screen sharing, attachments, moderation, ACLs and admin, server status,
 recording and positional audio are later milestones.
 
+The iPhone app ([ios.md](ios.md)) is built from the same SwiftPM package:
+it links every library product here (NeoKit, NeoAudio, NeoVideo, NeoLive,
+NeoUI, NeoTestMode) and only NeoApp, the macOS executable, and Sparkle
+stay the Mac's. A change to the package is a change to both apps.
+
 ## Building and running
 
 Needs a Mac with Xcode and Go (`macos/scripts/toolchain.sh` says what is
@@ -58,7 +63,7 @@ Each is an environment variable, or a launch argument of the same name
 
 - **Settings, recent servers, local volumes, TOFU pins:** `UserDefaults`
   (`org.thenets.mumbleneo.mac`), one JSON blob per key (`mumble-neo:settings`
-  holds the web client's settings shape, schema v12). A pin is the SHA-256 of
+  holds the web client's settings shape, schema v13). A pin is the SHA-256 of
   the server's HTTPS certificate, per `host:port`; it is public, not a
   secret.
 - **The identity key:** the Keychain, a generic password with service
@@ -96,7 +101,8 @@ The policy is the desktop apps' (`desktop-tauri/src/trust.rs`):
 ## Architecture
 
 ```
-NeoApp    @main, AppDelegate, NSToolbar, status item, key monitor, TestMode, EngineFactory
+NeoApp    @main, AppDelegate, NSToolbar, status item, key monitor, EngineFactory, TestModeHost
+NeoTestMode  test mode's words (TestMode*.swift), shared with the iPhone app
 NeoUI     SwiftUI views (sidebar, chat, voice dock, join, settings, dialogs)
 NeoLive   LiveStack: LibNeoVoicePort (NeoAudio <-> libneo), AudioBridge (LiveAudio over AudioController)
 NeoVideo  camera video's media side: AVFoundation capture, VP9 (libvpx), send loop, viewers
@@ -107,6 +113,11 @@ COpus     libopus 1.5.2          NeoProto   swift-protobuf, generated
 NeoVpx    libvpx 1.17.0 + dotnet/scripts/neo_vpx.c (NeoVpx.xcframework, macos/scripts/vpx.sh)
 ──────────── C ABI: libneo.h (LibNeo.xcframework, server/cmd/libneo) ────────────
 ```
+
+Everything under NeoApp's line is shared with the iPhone app; the
+platform differences sit behind a few seams (`AudioPlatform`,
+`ClientIdentity`, `TestModeHost`, `openNeoSettings`;
+[ios.md](ios.md#architecture)).
 
 - **The Engine protocol** (`NeoKit/Engine.swift`) is everything below the UI,
   a port of `web/src/contracts/engine.ts`. `AppModel` binds it to the views.
@@ -211,7 +222,9 @@ NeoVpx    libvpx 1.17.0 + dotnet/scripts/neo_vpx.c (NeoVpx.xcframework, macos/sc
 
 For the VM suite (`macos/test/e2e-voice.mjs`), modelled on
 `desktop-tauri/src/testmode.rs`. It implies `NEO_EPHEMERAL` (a fresh
-identity per launch, no Keychain).
+identity per launch, no Keychain). The code is the `NeoTestMode` library,
+shared with the iPhone app; `NeoApp/TestModeHost.swift` is the macOS part
+(the window numbers, the chat desktop's focus, `NSApp.terminate`).
 
 | Variable | What it does |
 |---|---|
@@ -221,6 +234,8 @@ identity per launch, no Keychain).
 | `NEO_TEST_TOFU=accept` | Trust a new self-signed certificate (never a changed one). |
 | `NEO_TEST_TONE_HZ` | A sine instead of the microphone. Capture stays off (no permission needed), and the gate is manual: automatic audio opens only on voiced frames, and a steady sine is not voiced. |
 | `NEO_TEST_RECORD=path` | Write the mixed output to a float WAV. |
+| `NEO_TEST_SILENT=1` | Play nothing (zeros after the recording's tap); the iPhone suite sets it. |
+| `NEO_TEST_STDIN=path` | Read the commands from this file (a FIFO) instead of stdin; the iPhone simulator gives an app no stdin. |
 
 It reports on stdout, one `neotest <word> key=value …` line per event:
 `started`, `window id=` (for `screencapture -l`), `status`, `untrusted`,
@@ -265,7 +280,7 @@ listening, local volumes), `NEO_DEMO_WHISPER=<id>`,
   "macos/build/Mumble Neo.app/Contents/MacOS/MumbleNeo"
 ```
 
-**Camera video** (`NeoApp/TestModeCamera.swift`): the .NET clients' words
+**Camera video** (`NeoTestMode/TestModeCamera.swift`): the .NET clients' words
 (docs/windows.md, "Camera video"): `camera on|off|state`, `camera quality
 <q>`, `camera view <q>`, `camera device <id>|default`, `camera devices`,
 `camera autoshow on|off`, `camera show|hide <name>`, `camera focus
@@ -311,7 +326,7 @@ The camera is the synthetic test pattern unless `NEO_TEST_CAMERA=device`.
   the menu opens. Moderation and admin entries (kick, ban, ACL, channel
   editing, the ban and user lists) are shown where the web shows them but
   open nothing in M1: a toast says they come later.
-- **Test mode** (`NeoApp/TestModeIdentity.swift`): `NEO_TEST_ADMIN_TOKEN`
+- **Test mode** (`NeoTestMode/TestModeIdentity.swift`): `NEO_TEST_ADMIN_TOKEN`
   and `NEO_TEST_LINK_CODE` go into the join; stdin `register`, `linkcode`,
   `keys`, `admin` and `dialog <kind> [name]`; stdout `self`, `linkcode`,
   `keys`, `admin` and `dialog kind= window=`. The suite's identity step
@@ -431,7 +446,7 @@ pieces are ports of the .NET clients' shared camera layer
   synthesised sine tones played with NSSound, never through the voice
   engine: the message beep (880 Hz), and the join and leave chimes when
   someone enters or leaves your channel (Sound when someone joins or leaves).
-- **Test mode** (`NeoApp/TestModeChat.swift`) adds `chat scope= from= text=`,
+- **Test mode** (`NeoTestMode/TestModeChat.swift`) adds `chat scope= from= text=`,
   `sent`, `unread total= room= direct=`, `badge count=`, `notify kind= from=`
   and `sound kind=` on stdout, and `say <text>`, `dm <name> <text>` and
   `focus on|off|auto` (pretend the window has or lost focus) on stdin. It
@@ -513,6 +528,37 @@ the file itself is unchanged). A build signed with an identity signs the
 framework with the same Team ID and keeps library validation. Sparkle's
 helpers (`Autoupdate`, `Updater.app`) link no non-system library and need no
 entitlements.
+
+### Developer ID and notarization
+
+A release others download should be signed with a **Developer ID
+Application** certificate and notarized; otherwise Gatekeeper refuses to
+open it until the user allows it by hand in System Settings. Both are the
+maintainer's (they need a paid Apple Developer Program membership), and a
+fork uses its own:
+
+```sh
+# once: the notary credentials, an App Store Connect API key, into the keychain
+xcrun notarytool store-credentials neo-notary --key AuthKey_XXXXXXXXXX.p8 --key-id XXXXXXXXXX --issuer <issuer uuid>
+
+# each release
+MACOS_SIGN_IDENTITY="Developer ID Application: Example Name (TEAMID)" \
+MACOS_NOTARY_PROFILE=neo-notary make macos-dist
+```
+
+- With `MACOS_SIGN_IDENTITY`, `bundle.sh` signs with a secure timestamp
+  (it needs the network) and `dmg.sh` signs the disk image too.
+- With `MACOS_NOTARY_PROFILE`, `macos-dist` then runs `notarize.sh`: it
+  uploads the image, waits for the verdict (printing Apple's log when it is
+  refused), staples the ticket to the image, and asks Gatekeeper (`spctl`)
+  about the image and the app in it.
+- Stapling rewrites the image, so it happens inside `macos-dist`, before the
+  release step hashes and signs the file for the update feed.
+- The app needs no entitlement beyond the microphone and the camera: no
+  JIT, no unsigned memory, and library validation stays on (the framework
+  carries the same Team ID).
+- Keep one certificate (one Team ID) across releases: macOS ties the
+  microphone, camera and Keychain permissions to it.
 
 **Ad hoc to ad hoc updates** pass Sparkle's checks: the archive is verified
 with the EdDSA key before it is opened, and the new app's code signature

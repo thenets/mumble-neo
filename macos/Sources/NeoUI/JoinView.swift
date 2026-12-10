@@ -25,14 +25,20 @@ public struct JoinView: View {
         let error = model.state.joinError
         let busy = status.isJoining
         HStack(spacing: 0) {
+            #if os(macOS)
             if !model.recents.servers.isEmpty {
                 RecentList(pick: pick)
                     .frame(width: 230)
                 Divider()
             }
+            #endif
             ScrollView {
                 VStack(spacing: 18) {
                     header
+                    #if os(iOS)
+                    // No room for a column on a phone: the recent servers above the form.
+                    if !model.recents.servers.isEmpty { RecentChips(pick: pick) }
+                    #endif
                     form(error: error, busy: busy)
                     footer(status: status, busy: busy)
                 }
@@ -41,7 +47,7 @@ public struct JoinView: View {
                 .frame(maxWidth: .infinity)
             }
         }
-        .frame(minWidth: 560, minHeight: 520)
+        .desktopFrame(minWidth: 560, minHeight: 520)
         .onAppear(perform: load)
         .onChange(of: model.state.joinError) { _, e in
             guard let f = e?.joinField else { return }
@@ -55,8 +61,7 @@ public struct JoinView: View {
 
     var header: some View {
         VStack(spacing: 8) {
-            Image(nsImage: NSApp.applicationIconImage)
-                .resizable()
+            AppIconImage()
                 .frame(width: 72, height: 72)
                 .accessibilityHidden(true)
             Text("Join a Server").font(.title.weight(.bold))
@@ -202,11 +207,13 @@ public struct JoinView: View {
 }
 
 /// The servers joined before.
-struct RecentList: View {
+public struct RecentList: View {
     @Environment(AppModel.self) private var model
     let pick: (RecentServer) -> Void
 
-    var body: some View {
+    public init(pick: @escaping (RecentServer) -> Void) { self.pick = pick }
+
+    public var body: some View {
         List {
             Section("Recent Servers") {
                 ForEach(model.recents.servers) { r in
@@ -231,6 +238,37 @@ struct RecentList: View {
     }
 }
 
+#if os(iOS)
+/// The recent servers as a row of buttons (the iPhone's join form);
+/// long press to forget one.
+struct RecentChips: View {
+    @Environment(AppModel.self) private var model
+    let pick: (RecentServer) -> Void
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(model.recents.servers) { r in
+                    Button {
+                        pick(r)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(r.address).lineLimit(1)
+                            Text("as \(r.name)").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .contextMenu {
+                        Button("Forget", role: .destructive) { model.recents.forget(r.address) }
+                    }
+                }
+            }
+        }
+        .accessibilityLabel("Recent servers")
+    }
+}
+#endif
+
 /// Trust on first use: the server's certificate is self-signed; show its
 /// fingerprint and ask (the policy of desktop-tauri/src/trust.rs).
 public struct TofuSheet: View {
@@ -239,6 +277,72 @@ public struct TofuSheet: View {
 
     public init(cert: UntrustedCert) { self.cert = cert }
 
+    #if os(iOS)
+    // The phone's sheet: the explanation scrolls, the decision is a pair of
+    // full-width buttons at the bottom where the thumb is.
+    public var body: some View {
+        let changed = cert.changedFrom != nil
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack(spacing: 12) {
+                        Image(systemName: changed ? "exclamationmark.octagon.fill" : "lock.trianglebadge.exclamationmark.fill")
+                            .font(.system(size: 34))
+                            .foregroundStyle(changed ? Neo.danger : Neo.warn)
+                            .accessibilityHidden(true)
+                        Text(changed ? "The Certificate Changed" : "Unverified Certificate")
+                            .font(.title2.weight(.bold))
+                    }
+                    if let old = cert.changedFrom {
+                        Text("\(cert.address) presented a different certificate from the one you trusted. Someone may be intercepting the connection, or the server's certificate was replaced. If the administrator confirms the new one, forget the old one, then join again to check the new one.")
+                        fingerprint("Trusted", old)
+                    } else {
+                        Text("\(cert.address) uses a certificate that no certificate authority vouches for. That is normal for a mumble-neo server with its own self-signed certificate.")
+                    }
+                    fingerprint(changed ? "Presented now" : "SHA-256 fingerprint", cert.fingerprint)
+                    if !changed {
+                        Text("If it matches the one the server's administrator gave you, trust it. The app remembers it for this server and refuses to connect if it ever changes.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(20)
+            }
+            .safeAreaInset(edge: .bottom) {
+                VStack(spacing: 8) {
+                    if changed {
+                        // No one-click trust for a changed certificate.
+                        Button(role: .destructive) {
+                            model.forgetCertificate()
+                        } label: {
+                            Text("Forget the Old Certificate").font(.headline).frame(maxWidth: .infinity, minHeight: 50)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(Neo.danger)
+                    } else {
+                        Button {
+                            model.trustCertificate()
+                        } label: {
+                            Text("Trust and Connect").font(.headline).frame(maxWidth: .infinity, minHeight: 50)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(Neo.accent)
+                        .accessibilityIdentifier("tofu-trust")
+                    }
+                    Button("Cancel") { model.declineCertificate() }
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonBorderShape(.capsule)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 8)
+                .background(.bar)
+            }
+            .navigationBarTitleDisplayMode(.inline)
+        }
+        .presentationDetents([.large])
+    }
+    #else
     public var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
@@ -278,6 +382,7 @@ public struct TofuSheet: View {
         .padding(22)
         .frame(width: 480)
     }
+    #endif
 
     func fingerprint(_ label: String, _ fp: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {

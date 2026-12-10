@@ -161,5 +161,6 @@ func settingValues(m *pb.ServerConfigSet) map[string]*string {
 	num("channel-nesting-limit", m.ChannelNestingLimit)
 	str("welcome-text", m.WelcomeText)
 	boolean("camera", m.CameraEnabled)
+	num("max-registered-users", m.MaxRegisteredUsers)
 	return out
 }

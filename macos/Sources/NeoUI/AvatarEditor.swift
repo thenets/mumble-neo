@@ -1,14 +1,20 @@
 // Your avatar: pick a picture (Choose…, or drop a file), drag and zoom the
 // round crop, see what will be sent ("256 × 256 · JPEG · 38 KB · limit
 // 128 KB"), Upload; or Remove to go back to initials. The web's
-// AvatarUploaderDialog, on AvatarPipeline (ImageIO).
+// AvatarUploaderDialog, on AvatarPipeline (ImageIO). On the iPhone the
+// picture comes from Photos or Files instead of an open panel, and the crop
+// sits above the controls.
 
-import AppKit
 import NeoKit
 import SwiftUI
 import UniformTypeIdentifiers
+#if os(macOS)
+import AppKit
+#else
+import PhotosUI
+#endif
 
-struct AvatarEditor: View {
+public struct AvatarEditor: View {
     @Environment(AppModel.self) private var model
     @Environment(BlobStore.self) private var blobs: BlobStore?
     @State private var source: AvatarSource?
@@ -20,15 +26,21 @@ struct AvatarEditor: View {
     @State private var encoding = false
     @State private var busy = false
     @State private var encodeSeq = 0
+    #if os(iOS)
+    @State private var photo: PhotosPickerItem?
+    @State private var importing = false
+    #endif
 
     static let view: CGFloat = 220
 
-    var body: some View {
+    public init() {}
+
+    public var body: some View {
         let me = model.selfUser
         let max = ProfileActions.maxAvatarBytes(model)
         VStack(alignment: .leading, spacing: 0) {
             DialogHeader(symbol: "person.crop.circle", title: "Change Avatar", subtitle: "A picture everyone on the server sees next to your name.")
-            HStack(alignment: .top, spacing: 16) {
+            stackLayout {
                 cropArea
                 VStack(alignment: .leading, spacing: 12) {
                     if let me {
@@ -40,8 +52,16 @@ struct AvatarEditor: View {
                             }
                         }
                     }
+                    #if os(macOS)
                     Button("Choose Image…") { choose() }
                         .disabled(busy)
+                    #else
+                    HStack {
+                        PhotosPicker(selection: $photo, matching: .images) { Text("Choose Photo…") }
+                        Button("Choose File…") { importing = true }
+                    }
+                    .disabled(busy)
+                    #endif
                     if source != nil {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Zoom").font(.caption).foregroundStyle(.secondary)
@@ -68,10 +88,14 @@ struct AvatarEditor: View {
                     .font(.caption)
                     .fixedSize(horizontal: false, vertical: true)
                 }
-                .frame(width: 180, alignment: .leading)
+                .frame(width: controlsWidth, alignment: .leading)
             }
             .padding(.horizontal, 20)
             .padding(.bottom, 16)
+            #if os(iOS)
+            // The buttons at the bottom of the sheet, where the thumb is.
+            Spacer(minLength: 0)
+            #endif
             Divider()
             HStack {
                 Button("Remove", role: .destructive) { remove() }
@@ -83,8 +107,15 @@ struct AvatarEditor: View {
                 Button("Upload") { upload() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(busy || result == nil || me == nil)
+                    #if os(iOS)
+                    .buttonStyle(.borderedProminent)
+                    #endif
             }
             .padding(14)
+            #if os(iOS)
+            .controlSize(.large)
+            .buttonBorderShape(.capsule)
+            #endif
         }
         .onAppear {
             if let url = blobs?.pendingAvatarFile {
@@ -92,6 +123,40 @@ struct AvatarEditor: View {
                 open(url)
             }
         }
+        #if os(iOS)
+        .onChange(of: photo) { _, item in
+            guard let item else { return }
+            Task {
+                let data = try? await item.loadTransferable(type: Data.self)
+                photo = nil
+                if let data { open(data: data) } else { problem = "That photo could not be loaded." }
+            }
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.image]) { picked in
+            guard case .success(let url) = picked else { return }
+            // A Files pick is security-scoped: read it while access lasts.
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            if let data = try? Data(contentsOf: url) { open(data: data) } else { problem = "That file could not be read." }
+        }
+        #endif
+    }
+
+    /// Side by side on the Mac; the crop above the controls on the iPhone.
+    private var stackLayout: AnyLayout {
+        #if os(macOS)
+        AnyLayout(HStackLayout(alignment: .top, spacing: 16))
+        #else
+        AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
+        #endif
+    }
+
+    private var controlsWidth: CGFloat? {
+        #if os(macOS)
+        180
+        #else
+        nil
+        #endif
     }
 
     private var w: Double { Double(source?.width ?? 1) }
@@ -119,7 +184,11 @@ struct AvatarEditor: View {
             } else {
                 VStack(spacing: 8) {
                     Image(systemName: "photo.badge.plus").font(.system(size: 34)).foregroundStyle(.secondary)
+                    #if os(macOS)
                     Text("Drop a picture here").foregroundStyle(.secondary)
+                    #else
+                    Text("Choose a photo below").foregroundStyle(.secondary)
+                    #endif
                 }
             }
         }
@@ -165,6 +234,7 @@ struct AvatarEditor: View {
         reencode()
     }
 
+    #if os(macOS)
     private func choose() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.image]
@@ -173,12 +243,21 @@ struct AvatarEditor: View {
         panel.message = "Choose a picture for your avatar"
         if panel.runModal() == .OK, let url = panel.url { open(url) }
     }
+    #endif
 
     func open(_ url: URL) {
+        load { () throws(AvatarError) in try AvatarPipeline.load(url: url) }
+    }
+
+    func open(data: Data) {
+        load { () throws(AvatarError) in try AvatarPipeline.load(data: data) }
+    }
+
+    private func load(_ read: () throws(AvatarError) -> AvatarSource) {
         problem = nil
         result = nil
         do {
-            let s = try AvatarPipeline.load(url: url)
+            let s = try read()
             source = s
             crop = AvatarImage.centreCrop(Double(s.width), Double(s.height))
             reencode()

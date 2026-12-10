@@ -1,5 +1,5 @@
 // Test mode, for the end-to-end suites (windows/test/e2e-voice.mjs through
-// web/integration/native-e2e.mjs): a port of macos/Sources/NeoApp/TestMode.swift.
+// web/integration/native-e2e.mjs): a port of macos/Sources/NeoTestMode/TestMode.swift.
 // This is the part every shell shares: the "neotest" lines and the commands
 // that need only AppModel and AppServices. A shell derives from it, adds its
 // own words (the window, menus, dialogs as drawn, the tray, screenshots) in

@@ -9,6 +9,7 @@ issues and pull requests at <https://github.com/thenets/mumble-neo>.
   (`make dev`, or `make web-dev` for UI work against the fake engine).
 - The apps: the README's sections on the [desktop app](README.md#desktop-app),
   the [macOS](README.md#native-macos-app),
+  [iPhone](README.md#native-iphone-app),
   [Windows](README.md#native-windows-app) and
   [Linux](README.md#native-linux-app) apps and the
   [Android app](README.md#android-app), each with its page in [docs/](docs/).

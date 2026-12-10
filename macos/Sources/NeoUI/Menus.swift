@@ -198,7 +198,7 @@ public enum Menus {
         case .serverStatus: what = "Server status"
         default: return nil
         }
-        return "\(what) comes in a later version of the Mac app; the web client has it today."
+        return "\(what) comes in a later version of the \(ClientIdentity.device()) app; the web client has it today."
     }
 
     /// The Whisper button's text: "Whisper", or the latched target.

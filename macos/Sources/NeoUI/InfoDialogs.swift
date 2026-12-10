@@ -3,15 +3,13 @@
 // EncryptionDialog.tsx; the Classic warning is the native sheet behind the
 // chat's not-end-to-end-encrypted bar (web Classic.tsx shows it inline).
 
-import AppKit
 import NeoKit
 import SwiftUI
 
 /// Put text on the pasteboard and say so.
 @MainActor
 func copyToPasteboard(_ text: String, _ what: String, model: AppModel) {
-    NSPasteboard.general.clearContents()
-    NSPasteboard.general.setString(text, forType: .string)
+    NeoPasteboard.copy(text)
     model.toast("\(what) copied")
 }
 
@@ -27,19 +25,48 @@ struct CopyButton: View {
     }
 }
 
+/// A long value (an address, a fingerprint) with a Copy button: beside its
+/// label on the Mac; under it on the iPhone, where a form row is too narrow
+/// for the label, the value and the button side by side.
+struct CopyableRow: View {
+    let label: String
+    let value: String
+    /// What Copy puts on the pasteboard (nil: no button).
+    let copy: String?
+    var what: String?
+    var lineLimit: Int?
+
+    var body: some View {
+        #if os(iOS)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(label)
+                Spacer()
+                if let copy { CopyButton(text: copy, what: what ?? label).buttonStyle(.borderless) }
+            }
+            Text(value).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        #else
+        LabeledContent(label) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(value).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                    .multilineTextAlignment(.trailing).lineLimit(lineLimit)
+                if let copy { CopyButton(text: copy, what: what ?? label) }
+            }
+        }
+        #endif
+    }
+}
+
 /// Info rows as LabeledContent (monospaced, selectable and copyable where marked).
 struct InfoRowsView: View {
     let rows: [InfoRow]
     var body: some View {
         ForEach(rows) { r in
             if r.copyable {
-                LabeledContent(r.label) {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(r.value).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-                            .multilineTextAlignment(.trailing).lineLimit(3)
-                        CopyButton(text: r.value, what: r.label)
-                    }
-                }
+                CopyableRow(label: r.label, value: r.value, copy: r.value, lineLimit: 3)
             } else {
                 LabeledContent(r.label, value: r.value)
             }
@@ -47,10 +74,12 @@ struct InfoRowsView: View {
     }
 }
 
-struct ServerInfoView: View {
+public struct ServerInfoView: View {
     @Environment(AppModel.self) private var model
 
-    var body: some View {
+    public init() {}
+
+    public var body: some View {
         let s = model.state
         let info = model.serverInfo
         VStack(alignment: .leading, spacing: 0) {
@@ -86,10 +115,12 @@ struct ServerInfoView: View {
     }
 }
 
-struct EncryptionView: View {
+public struct EncryptionView: View {
     @Environment(AppModel.self) private var model
 
-    var body: some View {
+    public init() {}
+
+    public var body: some View {
         let s = model.state
         let rows = EncryptionInfo.rows(s)
         let e2e = Classic.audience(s).isEmpty
@@ -132,15 +163,10 @@ struct EncryptionView: View {
                 } footer: {
                     Text(EncryptionInfo.classicHint).foregroundStyle(.secondary)
                 }
-                Section("This Mac") {
-                    LabeledContent("Fingerprint (SHA-256)") {
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text(model.identity.map { InfoFormat.fingerprint($0.fingerprint) } ?? "…")
-                                .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-                                .multilineTextAlignment(.trailing)
-                            if let fp = model.identity?.fingerprint { CopyButton(text: fp, what: "Fingerprint") }
-                        }
-                    }
+                Section("This \(thisDevice)") {
+                    CopyableRow(
+                        label: "Fingerprint (SHA-256)", value: model.identity.map { InfoFormat.fingerprint($0.fingerprint) } ?? "…",
+                        copy: model.identity?.fingerprint, what: "Fingerprint")
                     LabeledContent("Verified peer keys", value: "\(model.stats?.e2eePeersVerified ?? 0)")
                     if let f = model.stats?.e2eePeersFailed, f > 0 {
                         LabeledContent("Failed peer keys", value: "\(f)").foregroundStyle(Neo.warn)
@@ -157,10 +183,12 @@ struct EncryptionView: View {
     static func grouped(_ fp: String) -> String { InfoFormat.grouped(fp) }
 }
 
-struct ClassicWarningView: View {
+public struct ClassicWarningView: View {
     @Environment(AppModel.self) private var model
 
-    var body: some View {
+    public init() {}
+
+    public var body: some View {
         let rows = EncryptionInfo.rows(model.state).filter { $0.via != nil }
         VStack(alignment: .leading, spacing: 12) {
             DialogHeader(

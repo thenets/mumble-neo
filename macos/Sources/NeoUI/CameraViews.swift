@@ -148,12 +148,14 @@ enum CameraImage {
 }
 
 /// The camera grid above the chat: nothing when no tile is shown.
-struct CameraGridView: View {
+public struct CameraGridView: View {
     @Environment(AppModel.self) private var model
     @Environment(CameraFrameStore.self) private var frames: CameraFrameStore?
     @Environment(\.displayScale) private var scale
 
-    var body: some View {
+    public init() {}
+
+    public var body: some View {
         let tiles = CameraGrid.tiles(model)
         GeometryReader { geo in
             let focus = CameraGrid.focusIndex(tiles, model.cameraFocus)
@@ -185,12 +187,18 @@ struct CameraGridView: View {
     }
 }
 
-struct CameraTileView: View {
+public struct CameraTileView: View {
     let tile: CameraGridTile
     let picture: CameraPicture?
     let focused: Bool
 
-    var body: some View {
+    public init(tile: CameraGridTile, picture: CameraPicture?, focused: Bool) {
+        self.tile = tile
+        self.picture = picture
+        self.focused = focused
+    }
+
+    public var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 10).fill(Color.black.opacity(0.88))
             if let p = picture {
@@ -231,10 +239,12 @@ struct CameraTileView: View {
 }
 
 /// The chat column with the camera grid above it while there are tiles.
-struct ChatWithCameras: View {
+public struct ChatWithCameras: View {
     @Environment(AppModel.self) private var model
 
-    var body: some View {
+    public init() {}
+
+    public var body: some View {
         let hasTiles = !CameraGrid.tiles(model).isEmpty
         GeometryReader { geo in
             VStack(spacing: 0) {
@@ -250,15 +260,17 @@ struct ChatWithCameras: View {
 }
 
 /// The camera button's menu: device and quality (Settings > Video has the rest).
-struct CameraMenuItems: View {
+public struct CameraMenuItems: View {
     @Environment(AppModel.self) private var model
 
-    var body: some View {
+    public init() {}
+
+    public var body: some View {
         let s = model.settings.settings
         let devices = model.engine.cameraDevices()
         Section("Camera") {
             Picker("Camera", selection: Binding(get: { s.cameraDeviceId }, set: { model.setCameraDevice($0) })) {
-                Text("System default").tag("")
+                Text(CameraDefaults.defaultLabel).tag("")
                 ForEach(devices) { Text($0.name).tag($0.id) }
             }
             .pickerStyle(.inline)
@@ -273,10 +285,12 @@ struct CameraMenuItems: View {
 }
 
 /// The camera button in the voice dock (and its menu).
-struct CameraButton: View {
+public struct CameraButton: View {
     @Environment(AppModel.self) private var model
 
-    var body: some View {
+    public init() {}
+
+    public var body: some View {
         let own = model.ownCamera
         let blocker = model.cameraBlocker
         let on = own != .idle
@@ -297,11 +311,13 @@ struct CameraButton: View {
 }
 
 /// The camera mark beside a name (CameraGrid.badge): a button when it does something.
-struct CameraBadgeView: View {
+public struct CameraBadgeView: View {
     let user: User
     @Environment(AppModel.self) private var model: AppModel?
 
-    var body: some View {
+    public init(user: User) { self.user = user }
+
+    public var body: some View {
         if let model, let badge = CameraGrid.badge(model, user) {
             if badge.action == .none {
                 StateGlyph(symbol: "video.fill", color: Neo.accent, help: badge.tooltip)
@@ -331,7 +347,7 @@ struct VideoPane: View {
         let devices = model.engine.cameraDevices()
         Section {
             Picker("Camera", selection: Binding(get: { s.cameraDeviceId }, set: { model.setCameraDevice($0) })) {
-                Text("System default").tag("")
+                Text(CameraDefaults.defaultLabel).tag("")
                 ForEach(devices) { Text($0.name).tag($0.id) }
                 if !s.cameraDeviceId.isEmpty && !devices.contains(where: { $0.id == s.cameraDeviceId }) {
                     Text("Saved camera (not connected)").tag(s.cameraDeviceId)
@@ -356,7 +372,11 @@ struct VideoPane: View {
         } header: {
             Text("Other people's cameras")
         } footer: {
+            #if os(iOS)
+            Text("With automatic showing off, tap the camera mark beside a name to show that camera.").foregroundStyle(.secondary)
+            #else
             Text("With automatic showing off, click the camera mark beside a name to show that camera.").foregroundStyle(.secondary)
+            #endif
         }
     }
 }

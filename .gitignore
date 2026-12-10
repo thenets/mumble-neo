@@ -44,6 +44,21 @@ macos/.build/
 macos/build/
 macos/dist/
 macos/Frameworks/
+# What Xcode and SwiftPM keep in .swiftpm when the package is opened or
+# built with xcodebuild; the shared test schemes (make ios-test) are tracked.
+macos/.swiftpm/configuration/
+macos/.swiftpm/xcode/package.xcworkspace/
+macos/.swiftpm/**/xcuserdata/
+# The native iOS app (ios/): xcodebuild's output and the packages, the
+# project xcodegen generates from ios/project.yml, Xcode's per-user state,
+# and signing material, which never belongs in the tree.
+ios/build/
+ios/dist/
+ios/*.xcodeproj/
+ios/**/xcuserdata/
+ios/**/*.mobileprovision
+ios/**/*.p12
+ios/**/*.p8
 # The .NET code both native clients share (dotnet/): the libraries
 # dotnet/scripts/native.sh builds, and dotnet's and Visual Studio's output.
 dotnet/native/

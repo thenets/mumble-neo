@@ -23,6 +23,7 @@ const TEXT: Record<ResultCode, string> = {
   conflict: 'That conflicts with the current state.',
   unimplemented: 'The server does not support this yet.',
   internal: 'The server hit an internal error.',
+  'registration-limit': 'The server has reached its limit of registered accounts. Ask an administrator.',
   disconnected: 'Not connected.',
   timeout: 'The server did not answer in time.',
 }

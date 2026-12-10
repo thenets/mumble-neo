@@ -3,7 +3,9 @@
 The native macOS app (`macos/`) does its networking through **libneo**:
 mumble-neo's Go protocol stack built as a static C library
 (`server/cmd/libneo`, `go build -buildmode=c-archive`) and shipped as
-`macos/Frameworks/LibNeo.xcframework` (module `LibNeo`).
+`macos/Frameworks/LibNeo.xcframework` (module `LibNeo`). The native iPhone
+app (`ios/`, [ios.md](ios.md)) uses the same xcframework through the same
+Swift code; `make ios-libneo` adds its device and simulator slices.
 
 The split:
 
@@ -106,7 +108,7 @@ has static storage: never free it.
 
 | Field | Meaning |
 |---|---|
-| `client_name` | `Hello.client_name`. Empty means `"Mumble Neo for Mac"`. |
+| `client_name` | `Hello.client_name`. Empty means `"Mumble Neo for Mac"`. The Swift apps always set it (`ClientIdentity`: `"Mumble Neo for Mac"`, `"Mumble Neo for iPhone"`). |
 | `client_version`, `os` | Sent in Hello. They show in other users' `UserStats`. |
 | `capabilities` | Hello capabilities. `e2ee-audio-v1` is always added. `screen-share-v2` is always removed: the core cannot carry screen sharing yet. `camera-v1` is removed too, and added back only as `camera` below says. |
 | `identity_spki` | The 91-byte DER SPKI of the P-256 identity (CryptoKit `derRepresentation`). Required to connect. The private key never leaves Swift. |
