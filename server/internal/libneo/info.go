@@ -28,7 +28,7 @@ const InfoProtocol = 1
 // browser and the desktop shells (desktop-tauri/src/address.rs) read
 // "voice.example.org". A public server sits behind a reverse proxy on
 // 443; a server on its own default port 8443 is given as "host:8443".
-// (8443 here timed out joining voice.example.com, which serves only 443.)
+// (8443 here timed out joining a public server that serves only 443.)
 const DefaultPort = "443"
 
 // serverInfo is a validated /api/v1/info.
