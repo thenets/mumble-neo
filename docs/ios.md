@@ -71,14 +71,22 @@ make ios-icons   # regenerate the app icon from the Android art (committed)
   `make ios-test IOS_TEST_SCHEMES=` runs them alone. Each scheme's log is
   `ios/build/test-<scheme>.log`.
 
-Simulator builds are unsigned. **A build for a device has not been tried.**
-The project is ready for one: it signs automatically with the team in the
-environment variable `IOS_TEAM_ID` (`DEVELOPMENT_TEAM` in
-`ios/project.yml`; no team is written in the repository), and the
-xcframeworks carry the device slice. There is no make target for it: after
-`make ios`, an `xcodebuild` of the `MumbleNeo` scheme with
-`-destination 'generic/platform=iOS'` and `IOS_TEAM_ID` set should be the
-start, with a provisioning profile for the bundle id from that team.
+Simulator builds are unsigned. A build for a device is signed
+automatically by the team in `IOS_TEAM_ID` (`DEVELOPMENT_TEAM` in
+`ios/project.yml`; no team is written in the repository):
+
+```sh
+make ios-install IOS_TEAM_ID=TEAMID IOS_DEVICE="My iPhone"
+```
+
+It builds the `MumbleNeo` scheme for `generic/platform=iOS` with automatic
+provisioning, then installs the app with `xcrun devicectl` on the paired
+iPhone `IOS_DEVICE` (a name or identifier from `xcrun devicectl list
+devices`), over USB or Wi-Fi. Xcode asks Apple for the provisioning profile
+of the bundle id, so it needs either an Apple ID of that team in Xcode
+(Settings → Accounts) or an App Store Connect API key (`IOS_ASC_KEY`, the
+`.p8` file, with `IOS_ASC_KEY_ID` and `IOS_ASC_ISSUER`). The phone must be
+in Developer Mode and unlocked.
 
 ### Launch switches
 
@@ -346,8 +354,6 @@ not run them (it has no Mac, [ci.md](ci.md)).
   earpiece switch, real interruptions (a call, Siri), background audio
   under real suspension, Keychain persistence, the real cameras and
   rotation.
-- **No device build target:** a device build signs with the team in
-  `IOS_TEAM_ID` but has not been tried ([above](#building-and-running)).
 - **Not distributed.** An iPhone app cannot be sideloaded from the download
   site the way the Android APK is; it needs TestFlight or the App Store,
   and neither is set up. So it is not on dist.thenets.org, and there is no
