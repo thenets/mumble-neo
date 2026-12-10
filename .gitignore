@@ -75,3 +75,8 @@ windows/test/evidence/
 # Claude Code worktrees and local settings.
 .claude/*
 !.claude/skills/
+
+# Personal, untracked instructions for Claude Code (see CLAUDE.md), and the
+# local list of private strings the public-tree guard checks for.
+CLAUDE.local.md
+.public-guard.local

@@ -1,13 +1,14 @@
 # Releasing the native apps on dist.thenets.org
 
 `https://dist.thenets.org` is where the native apps are downloaded from, and
-where their updaters will look. It is a static site, written by the `dist`
-tool (the maintainer's, not public; `make install` there
-puts `dist` on the PATH). `dist.toml` at the root of this repo tells it which
-files in `*/dist` are which platform and architecture.
+where their updaters will look. It is a static site, written by the
+maintainer's `dist` tool (not public; publishing needs it and the site's
+signing key, so only the maintainer releases). `dist.toml` at the root of this
+repo tells it which files in `*/dist` are which platform and architecture.
 
 This is separate from the `v*` tag release that CI does ([ci.md](ci.md): the
-container image, the Electron installers and an APK on the Forgejo release).
+container image, and the Electron installers and an APK attached to the tag's
+release).
 
 ## A release
 
@@ -28,9 +29,8 @@ make release-publish RELEASE_VERSION=1.2.3 DIST_CHANNEL=beta
 - `dist promote --app-config dist.toml --version 1.2.3 --channel stable` moves
   a version that was on `beta` to `stable` without uploading it again.
 - The text on <https://dist.thenets.org/mumble-neo/> above the downloads is
-  [about.md](about.md) (`about` in `dist.toml`; the rules for it are in the
-  `dist` README, "The project page"). After editing it, `dist regen
-  --app-config dist.toml` puts it on the site without a release.
+  [about.md](about.md) (`about` in `dist.toml`). After editing it, `dist
+  regen --app-config dist.toml` puts it on the site without a release.
 
 `RELEASE_VERSION` defaults to the newest `v*` tag. The build number is the
 commit count of `HEAD` (the macOS app's `CFBundleVersion`), so publish from
@@ -46,8 +46,9 @@ the commit the packages were built from.
 | `/mumble-neo/<channel>/MumbleNeo-<arch>.AppImage.zsync` | For AppImageUpdate (needs `zsyncmake` where `dist publish` runs) |
 | `/mumble-neo/releases/<version>/` | The files; never rewritten |
 
-The manifest format and how a client verifies it are in the dist repo's
-`docs/manifest.md`.
+Each client's updater documents how it reads and verifies the manifest
+([macos.md](macos.md#updates), [windows.md](windows.md#updates),
+[linux.md](linux.md#updates), [android.md](android.md#updates)).
 
 ## Signing, as it stands
 
@@ -65,8 +66,8 @@ The manifest format and how a client verifies it are in the dist repo's
   set. An update only installs over a build signed with the same key. The
   maintainer keeps the release keystore and an env file with its variables
   outside the repo, backed up; CI gets the same values as secrets
-  ([ci.md](ci.md#the-android-app)). On the Mac, with the SDK
-  Android Studio installed:
+  ([ci.md](ci.md#the-android-app)). On a Mac with Android Studio's SDK
+  installed:
 
   ```sh
   set -a; . path/to/release.env; set +a

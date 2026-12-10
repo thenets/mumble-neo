@@ -1,5 +1,8 @@
 # mumble-neo documentation
 
+mumble-neo is an independent project, not affiliated with or endorsed by the
+Mumble project or its developers.
+
 - **[Deploying mumble-neo](deployment.md)**: the binary, the container,
   compose, why there is no reverse proxy in front, certificates, firewall
   (TCP **and** UDP), the first admin, backups.
@@ -26,8 +29,9 @@
   certificate pinning, background voice and its notification, what the
   WebView supports (WebTransport, Opus, no screen sharing), building,
   signing and releasing.
-- [CI and the container image](ci.md): what runs on Forgejo, publishing,
-  releases, the desktop installers and the Android APK.
+- [CI and the container image](ci.md): what the workflows run (on the
+  maintainer's Forgejo mirror), publishing, releases, the desktop installers
+  and the Android APK.
 - [Screenshots](screenshots.md): the demo scene and the capture scripts
   behind the pictures on the download page.
 - [Examples](examples/): a compose file.

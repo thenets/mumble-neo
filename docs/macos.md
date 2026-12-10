@@ -131,7 +131,7 @@ NeoVpx    libvpx 1.17.0 + dotnet/scripts/neo_vpx.c (NeoVpx.xcframework, macos/sc
   `LibNeoVoicePort.sendVoice` → `neo_send_voice` (sealed on that thread, in
   order); libneo's `on_voice` goes to `LibNeoVoicePort.coreVoice` → the
   decode thread's lock-protected inbox. Core Audio threads never call libneo.
-- **The audio engine never lives on the main actor**.
+- **The audio engine never lives on the main actor.**
   `EngineHost` builds, rebuilds and stops it on its own serial queue. Device
   notifications (the HAL listener runs on that queue) and
   `AVAudioEngineConfigurationChange` (a `queue: nil` observer) only ask for a

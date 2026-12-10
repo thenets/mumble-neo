@@ -30,9 +30,9 @@ What it adds to the web page:
 
 The APK is published on [dist.thenets.org/mumble-neo/](https://dist.thenets.org/mumble-neo/)
 ([release.md](release.md)); from then on the app updates itself
-([Updates](#updates)). It is also attached to each release on
-[GitHub](https://github.com/thenets/mumble-neo/releases) as
-`mumble-neo-<version>.apk`, with a `.sha256` beside it. It is not in an app
+([Updates](#updates)). CI's tag workflow also attaches it to each `v*`
+release as `mumble-neo-<version>.apk`, with a `.sha256` beside it
+([Releasing](#releasing)). It is not in an app
 store, so Android installs it as a sideloaded app:
 
 1. Download the APK on the phone (or copy it there).

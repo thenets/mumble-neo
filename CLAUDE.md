@@ -13,23 +13,23 @@ only there.
 - Keep the wire change compatible with clients that do not have the feature
   yet (a capability string, fields older clients ignore).
 
-## Landing work: always push to `origin main`
+## Landing work: a pull request, checked first
 
-Finished work goes to `origin main`; nothing is left only on a local or
-side branch.
+The public repository is <https://github.com/thenets/mumble-neo>; changes
+reach `main` as pull requests, which the maintainer merges.
 
-- Work on a branch or worktree when that helps, but merge it into `main` and
-  `git push origin main` as the last step. Don't ask first, and don't open a
-  pull request.
-- Before pushing, run the checks described in "Test strategy" below. Don't
-  push a red tree.
-- If `origin/main` moved meanwhile, fetch and merge it (no force-push), check
-  again, then push.
+- Work on a branch or worktree. Before opening or updating the pull request,
+  run the checks described in "Test strategy" below; don't send a red tree.
+- If `main` moved meanwhile, merge it into the branch (no force-push over
+  someone else's work), check again, then push the branch.
+- Instructions that only apply to one person's machine or workflow (the
+  maintainer's landing rules, private hosts, local paths) belong in
+  `CLAUDE.local.md`, which is git-ignored, never in this file.
 
 ## Test strategy: single suites in the worktree, the full gate after the merge
 
 The suites are heavy (headless Chromium, real servers, audio and video
-timing), and several agents often work at once on this one machine. Running
+timing), and several agents may work at once on one machine. Running
 full gates side by side overloads it: timing checks fail, and every run
 gets slower. So the work is split:
 
@@ -44,14 +44,15 @@ gets slower. So the work is split:
   - A sub-agent does **not** run `make gate`, `make e2e-all`, `make
     test-changed` (which runs its pick in parallel) or load generators.
     For red-green, re-run just the suite under test.
-- **The coordinator, after merging the worktree(s) into `main`**, runs the
+- **The coordinator, after merging the worktree(s) into the branch that
+  lands** (the pull request's branch, or `main` for the maintainer), runs the
   whole gate once: `make gate`, which builds once and runs everything
   `JOBS` at a time. When several agents land close together, merge them all
   first and gate once.
-  - A failure there is fixed on `main`, with the failing suite re-run alone.
-    Then the gate runs again before the push.
-- A small change made directly on `main`, with no sub-agent, may push after
-  `make test-changed`, as long as no other heavy run is going on.
+  - A failure there is fixed on that branch, with the failing suite re-run
+    alone. Then the gate runs again before the push.
+- A small change made with no sub-agent may be pushed after `make
+  test-changed`, as long as no other heavy run is going on.
 
 ## The tools: `make gate` and `make test-changed`
 
