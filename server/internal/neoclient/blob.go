@@ -8,8 +8,8 @@ import (
 	"io"
 	"time"
 
-	"github.com/mumble-neo/server/internal/pb"
-	"github.com/mumble-neo/server/internal/wire"
+	"github.com/thenets/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // BlobGet fetches a blob on a 0x01 stream. A non-OK header comes back with

@@ -35,9 +35,9 @@ import (
 	"github.com/quic-go/webtransport-go"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/mumble-neo/server/internal/identity"
-	"github.com/mumble-neo/server/internal/pb"
-	"github.com/mumble-neo/server/internal/wire"
+	"github.com/thenets/mumble-neo/server/internal/identity"
+	"github.com/thenets/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // Config tunes the fake.

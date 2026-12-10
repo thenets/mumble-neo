@@ -7,7 +7,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/mumble-neo/server/internal/identity"
+	"github.com/thenets/mumble-neo/server/internal/identity"
 )
 
 type party struct {

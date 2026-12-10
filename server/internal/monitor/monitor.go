@@ -21,9 +21,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/mumble-neo/server/internal/config"
-	"github.com/mumble-neo/server/internal/pb"
-	"github.com/mumble-neo/server/internal/video"
+	"github.com/thenets/mumble-neo/server/internal/config"
+	"github.com/thenets/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/video"
 )
 
 // Interval is how often the sampler runs.

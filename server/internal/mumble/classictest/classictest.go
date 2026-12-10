@@ -35,9 +35,9 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	"github.com/mumble-neo/server/internal/mumble/cryptstate"
-	"github.com/mumble-neo/server/internal/mumble/mumblepb"
-	"github.com/mumble-neo/server/internal/mumble/mumblewire"
+	"github.com/thenets/mumble-neo/server/internal/mumble/cryptstate"
+	"github.com/thenets/mumble-neo/server/internal/mumble/mumblepb"
+	"github.com/thenets/mumble-neo/server/internal/mumble/mumblewire"
 )
 
 // Path is how a voice packet travelled.

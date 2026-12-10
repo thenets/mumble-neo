@@ -10,7 +10,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	"github.com/mumble-neo/server/internal/libneo/lnpb"
+	"github.com/thenets/mumble-neo/server/internal/libneo/lnpb"
 )
 
 // VoiceFrame is one received voice frame as on_voice gets it (neo_voice_frame

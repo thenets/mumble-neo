@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"runtime"
 
-	"github.com/mumble-neo/server/internal/libneo/lnpb"
+	"github.com/thenets/mumble-neo/server/internal/libneo/lnpb"
 )
 
 // Result codes of the C ABI: 0 is success, the errors are negative. The

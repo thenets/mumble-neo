@@ -44,7 +44,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/mumble-neo/server/internal/netimpair"
+	"github.com/thenets/mumble-neo/server/internal/netimpair"
 )
 
 type rateFlag int64

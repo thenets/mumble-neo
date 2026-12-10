@@ -8,7 +8,7 @@ import (
 
 	"github.com/quic-go/webtransport-go"
 
-	"github.com/mumble-neo/server/internal/libneo/camera"
+	"github.com/thenets/mumble-neo/server/internal/libneo/camera"
 )
 
 // The camera's 0x05 uplink streams (camera.UpStream). The Sender runs on

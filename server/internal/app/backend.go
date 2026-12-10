@@ -8,11 +8,11 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/mumble-neo/server/internal/config"
-	"github.com/mumble-neo/server/internal/monitor"
-	"github.com/mumble-neo/server/internal/session"
-	"github.com/mumble-neo/server/internal/transport"
-	"github.com/mumble-neo/server/internal/video"
+	"github.com/thenets/mumble-neo/server/internal/config"
+	"github.com/thenets/mumble-neo/server/internal/monitor"
+	"github.com/thenets/mumble-neo/server/internal/session"
+	"github.com/thenets/mumble-neo/server/internal/transport"
+	"github.com/thenets/mumble-neo/server/internal/video"
 )
 
 // Backend is the session layer the server runs behind the transport: the

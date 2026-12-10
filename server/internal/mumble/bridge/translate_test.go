@@ -5,9 +5,9 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	"github.com/mumble-neo/server/internal/mumble/mumblepb"
-	"github.com/mumble-neo/server/internal/pb"
-	"github.com/mumble-neo/server/internal/wire"
+	"github.com/thenets/mumble-neo/server/internal/mumble/mumblepb"
+	"github.com/thenets/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // The bandwidth told to Mumble clients makes their bitrate fit what the

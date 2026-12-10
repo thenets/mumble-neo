@@ -15,9 +15,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mumble-neo/server/internal/model"
-	"github.com/mumble-neo/server/internal/pb"
-	"github.com/mumble-neo/server/internal/store"
+	"github.com/thenets/mumble-neo/server/internal/model"
+	"github.com/thenets/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/store"
 )
 
 // LinkCodeTTL is how long a KeyLinkCode stays redeemable.

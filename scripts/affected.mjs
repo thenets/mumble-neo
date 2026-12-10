@@ -355,7 +355,7 @@ function closure(entries, { noGlob = false } = {}) {
 
 // --- go -------------------------------------------------------------------------------
 
-const MODULE = 'github.com/mumble-neo/server'
+const MODULE = 'github.com/thenets/mumble-neo/server'
 let goInfo
 function go() {
   if (goInfo) return goInfo

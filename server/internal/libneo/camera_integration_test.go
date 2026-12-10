@@ -13,12 +13,12 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	"github.com/mumble-neo/server/internal/config"
-	"github.com/mumble-neo/server/internal/libneo/lnpb"
-	"github.com/mumble-neo/server/internal/neoclient"
-	"github.com/mumble-neo/server/internal/neotest"
-	"github.com/mumble-neo/server/internal/pb"
-	"github.com/mumble-neo/server/internal/wire"
+	"github.com/thenets/mumble-neo/server/internal/config"
+	"github.com/thenets/mumble-neo/server/internal/libneo/lnpb"
+	"github.com/thenets/mumble-neo/server/internal/neoclient"
+	"github.com/thenets/mumble-neo/server/internal/neotest"
+	"github.com/thenets/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // Camera video against a real server: libneo sending to and watching a

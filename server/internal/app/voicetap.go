@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"sync"
 
-	"github.com/mumble-neo/server/internal/model"
+	"github.com/thenets/mumble-neo/server/internal/model"
 )
 
 // VoiceTapEnv names a file the server appends every relayed voice and share

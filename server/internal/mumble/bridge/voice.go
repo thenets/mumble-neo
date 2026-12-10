@@ -5,11 +5,11 @@ import (
 	"slices"
 	"time"
 
-	e2eeclient "github.com/mumble-neo/server/internal/e2ee/client"
-	"github.com/mumble-neo/server/internal/mumble/mumblewire"
-	"github.com/mumble-neo/server/internal/opus"
-	"github.com/mumble-neo/server/internal/opusnorm"
-	"github.com/mumble-neo/server/internal/wire"
+	e2eeclient "github.com/thenets/mumble-neo/server/internal/e2ee/client"
+	"github.com/thenets/mumble-neo/server/internal/mumble/mumblewire"
+	"github.com/thenets/mumble-neo/server/internal/opus"
+	"github.com/thenets/mumble-neo/server/internal/opusnorm"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // Voice crosses the bridge as follows.

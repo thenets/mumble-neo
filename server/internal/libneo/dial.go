@@ -14,8 +14,8 @@ import (
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/webtransport-go"
 
-	"github.com/mumble-neo/server/internal/libneo/lnpb"
-	"github.com/mumble-neo/server/internal/transport/relaymux"
+	"github.com/thenets/mumble-neo/server/internal/libneo/lnpb"
+	"github.com/thenets/mumble-neo/server/internal/transport/relaymux"
 )
 
 // Which path an attempt takes, as web/src/net/dial.ts does it ("happy

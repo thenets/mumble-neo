@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/mumble-neo/server/internal/vp9"
-	"github.com/mumble-neo/server/internal/wire"
+	"github.com/thenets/mumble-neo/server/internal/vp9"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // realFrame is a recorded 320x180 VP9 frame (vp9/testdata/real): 00 and 08

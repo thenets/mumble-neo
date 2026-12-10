@@ -1,8 +1,8 @@
 package state
 
 import (
-	"github.com/mumble-neo/server/internal/model"
-	"github.com/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/model"
+	"github.com/thenets/mumble-neo/server/internal/pb"
 )
 
 // Plugin data limits (murmur's PluginMessage::MAX_DATA_ID_LENGTH and

@@ -4,12 +4,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mumble-neo/server/internal/config"
-	"github.com/mumble-neo/server/internal/identity"
-	"github.com/mumble-neo/server/internal/model"
-	"github.com/mumble-neo/server/internal/neoclient"
-	"github.com/mumble-neo/server/internal/pb"
-	"github.com/mumble-neo/server/internal/session"
+	"github.com/thenets/mumble-neo/server/internal/config"
+	"github.com/thenets/mumble-neo/server/internal/identity"
+	"github.com/thenets/mumble-neo/server/internal/model"
+	"github.com/thenets/mumble-neo/server/internal/neoclient"
+	"github.com/thenets/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/session"
 	"google.golang.org/protobuf/proto"
 )
 

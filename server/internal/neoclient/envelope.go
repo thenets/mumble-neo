@@ -6,7 +6,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
-	"github.com/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/pb"
 )
 
 // The envelopes are oneofs; tests and tools want to say "send this

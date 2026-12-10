@@ -3,8 +3,8 @@ package integration
 import (
 	"testing"
 
-	"github.com/mumble-neo/server/internal/neoclient"
-	"github.com/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/neoclient"
+	"github.com/thenets/mumble-neo/server/internal/pb"
 )
 
 // TestJoinSyncRoster: three clients join one after another; each ends up

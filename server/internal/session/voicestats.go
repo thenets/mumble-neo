@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mumble-neo/server/internal/wire"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // seqPerFrame is how far seq advances per voice frame: every frame is 20 ms

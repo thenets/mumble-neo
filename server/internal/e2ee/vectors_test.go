@@ -12,7 +12,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/mumble-neo/server/internal/identity"
+	"github.com/thenets/mumble-neo/server/internal/identity"
 )
 
 // testdata/vectors.json pins the scheme's bytes for both implementations:

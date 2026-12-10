@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	e2eeclient "github.com/mumble-neo/server/internal/e2ee/client"
-	"github.com/mumble-neo/server/internal/neoclient"
-	"github.com/mumble-neo/server/internal/pb"
-	"github.com/mumble-neo/server/internal/wire"
+	e2eeclient "github.com/thenets/mumble-neo/server/internal/e2ee/client"
+	"github.com/thenets/mumble-neo/server/internal/neoclient"
+	"github.com/thenets/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // The Go client state machine (internal/e2ee/client) through the real

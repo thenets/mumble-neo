@@ -5,8 +5,8 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/mumble-neo/server/internal/pb"
-	"github.com/mumble-neo/server/internal/video"
+	"github.com/thenets/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/video"
 )
 
 // Fill writes what the monitor knows into st: everything except the

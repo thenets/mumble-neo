@@ -11,10 +11,10 @@ import (
 	"github.com/quic-go/webtransport-go"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/mumble-neo/server/internal/libneo/camera"
-	"github.com/mumble-neo/server/internal/libneo/lnpb"
-	"github.com/mumble-neo/server/internal/pb"
-	"github.com/mumble-neo/server/internal/wire"
+	"github.com/thenets/mumble-neo/server/internal/libneo/camera"
+	"github.com/thenets/mumble-neo/server/internal/libneo/lnpb"
+	"github.com/thenets/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // The viewer side of camera video, one camView per session:

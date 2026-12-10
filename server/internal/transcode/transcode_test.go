@@ -21,8 +21,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mumble-neo/server/internal/vp9"
-	"github.com/mumble-neo/server/internal/wire"
+	"github.com/thenets/mumble-neo/server/internal/vp9"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // ffmpegName is the ffmpeg under test (TRANSCODE_FFMPEG, e.g. the image's

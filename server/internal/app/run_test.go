@@ -20,14 +20,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mumble-neo/server/internal/certs"
-	"github.com/mumble-neo/server/internal/config"
-	"github.com/mumble-neo/server/internal/mumble/classictest"
-	"github.com/mumble-neo/server/internal/neoclient"
-	"github.com/mumble-neo/server/internal/pb"
-	"github.com/mumble-neo/server/internal/transport"
-	"github.com/mumble-neo/server/internal/web"
-	"github.com/mumble-neo/server/internal/wire"
+	"github.com/thenets/mumble-neo/server/internal/certs"
+	"github.com/thenets/mumble-neo/server/internal/config"
+	"github.com/thenets/mumble-neo/server/internal/mumble/classictest"
+	"github.com/thenets/mumble-neo/server/internal/neoclient"
+	"github.com/thenets/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/transport"
+	"github.com/thenets/mumble-neo/server/internal/web"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 func startRun(t *testing.T, configure ...func(*config.Config)) (Listening, func() error) {

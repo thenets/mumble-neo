@@ -6,8 +6,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/mumble-neo/server/internal/config"
-	"github.com/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/config"
+	"github.com/thenets/mumble-neo/server/internal/pb"
 )
 
 // Severities.

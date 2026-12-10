@@ -4,9 +4,9 @@ import (
 	"errors"
 	"time"
 
-	"github.com/mumble-neo/server/internal/model"
-	"github.com/mumble-neo/server/internal/voice"
-	"github.com/mumble-neo/server/internal/wire"
+	"github.com/thenets/mumble-neo/server/internal/model"
+	"github.com/thenets/mumble-neo/server/internal/voice"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // maxShareAudioRelay is the largest s->c share audio body RouteShareAudio

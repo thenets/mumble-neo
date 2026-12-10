@@ -5,8 +5,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/mumble-neo/server/internal/model"
-	"github.com/mumble-neo/server/internal/vp9"
+	"github.com/thenets/mumble-neo/server/internal/model"
+	"github.com/thenets/mumble-neo/server/internal/vp9"
 )
 
 // camLayers: a webcam's simulcast, 1280x720 at 1.2 Mbit/s and 640x360 at

@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mumble-neo/server/internal/opus"
+	"github.com/thenets/mumble-neo/server/internal/opus"
 )
 
 // The tests make real Opus with the same embedded libopus: a 440 Hz tone

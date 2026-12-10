@@ -13,15 +13,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mumble-neo/server/internal/certs"
-	"github.com/mumble-neo/server/internal/config"
-	"github.com/mumble-neo/server/internal/neoclient"
-	"github.com/mumble-neo/server/internal/pb"
-	"github.com/mumble-neo/server/internal/session"
-	"github.com/mumble-neo/server/internal/store/memstore"
-	"github.com/mumble-neo/server/internal/transport"
-	"github.com/mumble-neo/server/internal/wire"
 	"github.com/quic-go/webtransport-go"
+	"github.com/thenets/mumble-neo/server/internal/certs"
+	"github.com/thenets/mumble-neo/server/internal/config"
+	"github.com/thenets/mumble-neo/server/internal/neoclient"
+	"github.com/thenets/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/session"
+	"github.com/thenets/mumble-neo/server/internal/store/memstore"
+	"github.com/thenets/mumble-neo/server/internal/transport"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 	"google.golang.org/protobuf/proto"
 )
 

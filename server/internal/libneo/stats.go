@@ -4,7 +4,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/mumble-neo/server/internal/libneo/lnpb"
+	"github.com/thenets/mumble-neo/server/internal/libneo/lnpb"
 )
 
 // stats is the Stats event a connected session posts once a second

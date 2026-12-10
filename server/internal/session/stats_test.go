@@ -5,12 +5,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mumble-neo/server/internal/config"
-	"github.com/mumble-neo/server/internal/neoclient"
-	"github.com/mumble-neo/server/internal/pb"
-	"github.com/mumble-neo/server/internal/session"
-	"github.com/mumble-neo/server/internal/voiceprobe"
-	"github.com/mumble-neo/server/internal/wire"
+	"github.com/thenets/mumble-neo/server/internal/config"
+	"github.com/thenets/mumble-neo/server/internal/neoclient"
+	"github.com/thenets/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/session"
+	"github.com/thenets/mumble-neo/server/internal/voiceprobe"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // TestPingPongOverQUIC checks Pong against a real QUIC connection: the echo,

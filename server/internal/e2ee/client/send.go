@@ -5,8 +5,8 @@ import (
 	"math"
 	"time"
 
-	"github.com/mumble-neo/server/internal/e2ee"
-	"github.com/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/e2ee"
+	"github.com/thenets/mumble-neo/server/internal/pb"
 )
 
 // stream is one of this client's own streams (section 2.3).

@@ -23,7 +23,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/mumble-neo/server/internal/model"
+	"github.com/thenets/mumble-neo/server/internal/model"
 )
 
 // TranscriptPrefix starts every signed handshake transcript.

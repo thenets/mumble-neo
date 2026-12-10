@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mumble-neo/server/internal/config"
-	"github.com/mumble-neo/server/internal/pb"
-	"github.com/mumble-neo/server/internal/video"
+	"github.com/thenets/mumble-neo/server/internal/config"
+	"github.com/thenets/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/video"
 )
 
 // fixture is a Monitor on a fake clock with a scripted sysReader.

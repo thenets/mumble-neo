@@ -5,11 +5,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mumble-neo/server/internal/neoclient"
-	"github.com/mumble-neo/server/internal/neoclient/internal/fakeserver"
-	"github.com/mumble-neo/server/internal/netimpair"
-	"github.com/mumble-neo/server/internal/pb"
-	"github.com/mumble-neo/server/internal/wire"
+	"github.com/thenets/mumble-neo/server/internal/neoclient"
+	"github.com/thenets/mumble-neo/server/internal/neoclient/internal/fakeserver"
+	"github.com/thenets/mumble-neo/server/internal/netimpair"
+	"github.com/thenets/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // TestThroughLossyLink: a client behind 10% loss with jitter joins, keeps

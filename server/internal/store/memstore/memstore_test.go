@@ -3,9 +3,9 @@ package memstore_test
 import (
 	"testing"
 
-	"github.com/mumble-neo/server/internal/store"
-	"github.com/mumble-neo/server/internal/store/memstore"
-	"github.com/mumble-neo/server/internal/store/storetest"
+	"github.com/thenets/mumble-neo/server/internal/store"
+	"github.com/thenets/mumble-neo/server/internal/store/memstore"
+	"github.com/thenets/mumble-neo/server/internal/store/storetest"
 )
 
 func TestContract(t *testing.T) {

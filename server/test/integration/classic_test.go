@@ -17,19 +17,19 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	"github.com/mumble-neo/server/internal/app"
-	"github.com/mumble-neo/server/internal/config"
-	e2eeclient "github.com/mumble-neo/server/internal/e2ee/client"
-	"github.com/mumble-neo/server/internal/mumble/bridge"
-	"github.com/mumble-neo/server/internal/mumble/classictest"
-	"github.com/mumble-neo/server/internal/mumble/mumblepb"
-	"github.com/mumble-neo/server/internal/mumble/mumblewire"
-	"github.com/mumble-neo/server/internal/neoclient"
-	"github.com/mumble-neo/server/internal/neotest"
-	"github.com/mumble-neo/server/internal/opus"
-	"github.com/mumble-neo/server/internal/opusnorm"
-	"github.com/mumble-neo/server/internal/pb"
-	"github.com/mumble-neo/server/internal/wire"
+	"github.com/thenets/mumble-neo/server/internal/app"
+	"github.com/thenets/mumble-neo/server/internal/config"
+	e2eeclient "github.com/thenets/mumble-neo/server/internal/e2ee/client"
+	"github.com/thenets/mumble-neo/server/internal/mumble/bridge"
+	"github.com/thenets/mumble-neo/server/internal/mumble/classictest"
+	"github.com/thenets/mumble-neo/server/internal/mumble/mumblepb"
+	"github.com/thenets/mumble-neo/server/internal/mumble/mumblewire"
+	"github.com/thenets/mumble-neo/server/internal/neoclient"
+	"github.com/thenets/mumble-neo/server/internal/neotest"
+	"github.com/thenets/mumble-neo/server/internal/opus"
+	"github.com/thenets/mumble-neo/server/internal/opusnorm"
+	"github.com/thenets/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // The classic Mumble gateway (internal/mumble/bridge) through the real

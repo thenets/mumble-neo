@@ -51,9 +51,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mumble-neo/server/internal/e2ee"
-	"github.com/mumble-neo/server/internal/identity"
-	"github.com/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/e2ee"
+	"github.com/thenets/mumble-neo/server/internal/identity"
+	"github.com/thenets/mumble-neo/server/internal/pb"
 )
 
 // Limits (docs/e2ee.md sections 2.4, 3.4 and 5.4).

@@ -3,10 +3,10 @@ package session
 import (
 	"io"
 
-	"github.com/mumble-neo/server/internal/monitor"
-	"github.com/mumble-neo/server/internal/transport"
-	"github.com/mumble-neo/server/internal/video"
-	"github.com/mumble-neo/server/internal/wire"
+	"github.com/thenets/mumble-neo/server/internal/monitor"
+	"github.com/thenets/mumble-neo/server/internal/transport"
+	"github.com/thenets/mumble-neo/server/internal/video"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // Byte counting wrappers for the status window (monitor.Counters): one

@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mumble-neo/server/internal/model"
-	"github.com/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/model"
+	"github.com/thenets/mumble-neo/server/internal/pb"
 )
 
 // statsConn is a tconn whose transport counters the test controls.

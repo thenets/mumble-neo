@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	e2eeclient "github.com/mumble-neo/server/internal/e2ee/client"
-	"github.com/mumble-neo/server/internal/wire"
+	e2eeclient "github.com/thenets/mumble-neo/server/internal/e2ee/client"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // End-to-end encrypted voice with the real client state machine

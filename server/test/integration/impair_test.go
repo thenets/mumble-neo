@@ -7,13 +7,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mumble-neo/server/internal/config"
-	"github.com/mumble-neo/server/internal/neoclient"
-	"github.com/mumble-neo/server/internal/neotest"
-	"github.com/mumble-neo/server/internal/netimpair"
-	"github.com/mumble-neo/server/internal/pb"
-	"github.com/mumble-neo/server/internal/voiceprobe"
-	"github.com/mumble-neo/server/internal/wire"
+	"github.com/thenets/mumble-neo/server/internal/config"
+	"github.com/thenets/mumble-neo/server/internal/neoclient"
+	"github.com/thenets/mumble-neo/server/internal/neotest"
+	"github.com/thenets/mumble-neo/server/internal/netimpair"
+	"github.com/thenets/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/voiceprobe"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // These tests put netimpair (a UDP+TCP relay that drops, delays and

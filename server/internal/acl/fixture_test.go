@@ -1,7 +1,7 @@
 package acl
 
 import (
-	"github.com/mumble-neo/server/internal/model"
+	"github.com/thenets/mumble-neo/server/internal/model"
 )
 
 // fakeTree is an in-memory Tree for tests.

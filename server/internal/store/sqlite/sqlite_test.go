@@ -9,9 +9,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/mumble-neo/server/internal/model"
-	"github.com/mumble-neo/server/internal/store"
-	"github.com/mumble-neo/server/internal/store/storetest"
+	"github.com/thenets/mumble-neo/server/internal/model"
+	"github.com/thenets/mumble-neo/server/internal/store"
+	"github.com/thenets/mumble-neo/server/internal/store/storetest"
 )
 
 func openTemp(t *testing.T) *Store {

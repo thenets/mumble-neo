@@ -9,10 +9,10 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/mumble-neo/server/internal/certs"
-	"github.com/mumble-neo/server/internal/config"
-	"github.com/mumble-neo/server/internal/mumble/bridge"
-	"github.com/mumble-neo/server/internal/store"
+	"github.com/thenets/mumble-neo/server/internal/certs"
+	"github.com/thenets/mumble-neo/server/internal/config"
+	"github.com/thenets/mumble-neo/server/internal/mumble/bridge"
+	"github.com/thenets/mumble-neo/server/internal/store"
 )
 
 // newClassicGateway builds the classic Mumble gateway (docs/mumble-classic.md)

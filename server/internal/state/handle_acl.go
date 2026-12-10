@@ -5,10 +5,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/mumble-neo/server/internal/acl"
-	"github.com/mumble-neo/server/internal/model"
-	"github.com/mumble-neo/server/internal/pb"
-	"github.com/mumble-neo/server/internal/store"
+	"github.com/thenets/mumble-neo/server/internal/acl"
+	"github.com/thenets/mumble-neo/server/internal/model"
+	"github.com/thenets/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/store"
 )
 
 // handleTokensSet handles TokensSet: replaces the session's access tokens,

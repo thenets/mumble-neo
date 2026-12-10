@@ -3,9 +3,9 @@ package bridge
 import (
 	"google.golang.org/protobuf/proto"
 
-	"github.com/mumble-neo/server/internal/mumble/mumblepb"
-	"github.com/mumble-neo/server/internal/pb"
-	"github.com/mumble-neo/server/internal/wire"
+	"github.com/thenets/mumble-neo/server/internal/mumble/mumblepb"
+	"github.com/thenets/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // Message translation between the neo protocol and Mumble's. Both sides

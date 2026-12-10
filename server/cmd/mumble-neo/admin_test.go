@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mumble-neo/server/internal/model"
-	"github.com/mumble-neo/server/internal/store"
-	"github.com/mumble-neo/server/internal/store/sqlite"
+	"github.com/thenets/mumble-neo/server/internal/model"
+	"github.com/thenets/mumble-neo/server/internal/store"
+	"github.com/thenets/mumble-neo/server/internal/store/sqlite"
 )
 
 func noEnv(string) (string, bool) { return "", false }

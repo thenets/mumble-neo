@@ -24,13 +24,13 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/mumble-neo/server/internal/certs"
-	"github.com/mumble-neo/server/internal/config"
-	"github.com/mumble-neo/server/internal/monitor"
-	"github.com/mumble-neo/server/internal/mumble/bridge"
-	"github.com/mumble-neo/server/internal/transport"
-	"github.com/mumble-neo/server/internal/web"
-	webdist "github.com/mumble-neo/server/web"
+	"github.com/thenets/mumble-neo/server/internal/certs"
+	"github.com/thenets/mumble-neo/server/internal/config"
+	"github.com/thenets/mumble-neo/server/internal/monitor"
+	"github.com/thenets/mumble-neo/server/internal/mumble/bridge"
+	"github.com/thenets/mumble-neo/server/internal/transport"
+	"github.com/thenets/mumble-neo/server/internal/web"
+	webdist "github.com/thenets/mumble-neo/server/web"
 )
 
 // RunOptions are the inputs to Run that are not server configuration.

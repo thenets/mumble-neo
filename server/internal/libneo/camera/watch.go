@@ -1,7 +1,7 @@
 package camera
 
 import (
-	"github.com/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/pb"
 )
 
 // WatchPlanner is web/src/video/cameraWatch.ts's CameraWatchPlanner: the

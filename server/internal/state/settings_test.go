@@ -5,10 +5,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mumble-neo/server/internal/config"
-	"github.com/mumble-neo/server/internal/model"
-	"github.com/mumble-neo/server/internal/pb"
-	"github.com/mumble-neo/server/internal/store/memstore"
+	"github.com/thenets/mumble-neo/server/internal/config"
+	"github.com/thenets/mumble-neo/server/internal/model"
+	"github.com/thenets/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/store/memstore"
 	"google.golang.org/protobuf/proto"
 )
 

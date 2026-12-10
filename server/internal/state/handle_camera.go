@@ -1,11 +1,11 @@
 package state
 
 import (
-	"github.com/mumble-neo/server/internal/config"
-	"github.com/mumble-neo/server/internal/model"
-	"github.com/mumble-neo/server/internal/pb"
-	"github.com/mumble-neo/server/internal/video"
-	"github.com/mumble-neo/server/internal/vp9"
+	"github.com/thenets/mumble-neo/server/internal/config"
+	"github.com/thenets/mumble-neo/server/internal/model"
+	"github.com/thenets/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/video"
+	"github.com/thenets/mumble-neo/server/internal/vp9"
 )
 
 // Camera video (docs/protocol.md section 12): CameraStart / Stop / Watch

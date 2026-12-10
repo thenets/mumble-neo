@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mumble-neo/server/internal/mumble/cryptstate"
-	"github.com/mumble-neo/server/internal/mumble/mumblewire"
+	"github.com/thenets/mumble-neo/server/internal/mumble/cryptstate"
+	"github.com/thenets/mumble-neo/server/internal/mumble/mumblewire"
 )
 
 // udpFixture is a gateway UDP socket with one admitted connection, and

@@ -5,9 +5,9 @@ import (
 	"log/slog"
 	"os/exec"
 
-	"github.com/mumble-neo/server/internal/config"
-	"github.com/mumble-neo/server/internal/transcode"
-	"github.com/mumble-neo/server/internal/video"
+	"github.com/thenets/mumble-neo/server/internal/config"
+	"github.com/thenets/mumble-neo/server/internal/transcode"
+	"github.com/thenets/mumble-neo/server/internal/video"
 )
 
 // videoTranscoder resolves -video-transcode, -ffmpeg and

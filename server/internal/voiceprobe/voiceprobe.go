@@ -29,7 +29,7 @@ package voiceprobe
 import (
 	"encoding/binary"
 
-	"github.com/mumble-neo/server/internal/e2ee"
+	"github.com/thenets/mumble-neo/server/internal/e2ee"
 )
 
 // Size is the frame length. It stands in for an encrypted 20 ms frame at a

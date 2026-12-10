@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mumble-neo/server/internal/config"
-	"github.com/mumble-neo/server/internal/neotest"
-	"github.com/mumble-neo/server/internal/web"
+	"github.com/thenets/mumble-neo/server/internal/config"
+	"github.com/thenets/mumble-neo/server/internal/neotest"
+	"github.com/thenets/mumble-neo/server/internal/web"
 )
 
 func getInfo(t *testing.T, s *neotest.Server) web.Info {

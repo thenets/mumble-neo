@@ -8,7 +8,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	"github.com/mumble-neo/server/internal/mumble/mumblepb/udppb"
+	"github.com/thenets/mumble-neo/server/internal/mumble/mumblepb/udppb"
 )
 
 // Voice and ping packets, as carried on UDP (inside OCB2, package

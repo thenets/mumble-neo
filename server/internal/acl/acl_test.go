@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/mumble-neo/server/internal/model"
+	"github.com/thenets/mumble-neo/server/internal/model"
 )
 
 // Channel layout used by most tests:

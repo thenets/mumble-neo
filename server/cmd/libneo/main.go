@@ -62,8 +62,8 @@ import (
 	"fmt"
 	"unsafe"
 
-	"github.com/mumble-neo/server/internal/libneo"
-	"github.com/mumble-neo/server/internal/wire"
+	"github.com/thenets/mumble-neo/server/internal/libneo"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // version is set at link time: -ldflags "-X main.version=…".

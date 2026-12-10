@@ -5,7 +5,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	"github.com/mumble-neo/server/internal/mumble/mumblepb"
+	"github.com/thenets/mumble-neo/server/internal/mumble/mumblepb"
 )
 
 // Mumble carries versions in two encodings (upstream src/Version.h):

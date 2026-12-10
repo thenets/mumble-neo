@@ -11,10 +11,10 @@ import (
 
 	"github.com/quic-go/quic-go"
 
-	e2eeclient "github.com/mumble-neo/server/internal/e2ee/client"
-	"github.com/mumble-neo/server/internal/transport/relaymux"
-	"github.com/mumble-neo/server/internal/voiceprobe"
-	"github.com/mumble-neo/server/internal/wire"
+	e2eeclient "github.com/thenets/mumble-neo/server/internal/e2ee/client"
+	"github.com/thenets/mumble-neo/server/internal/transport/relaymux"
+	"github.com/thenets/mumble-neo/server/internal/voiceprobe"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // AudioFrame is one s->c voice frame as received.

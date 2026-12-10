@@ -30,7 +30,7 @@ syntax = "proto3";
 
 package libneo.v1;
 
-option go_package = "github.com/mumble-neo/server/internal/libneo/lnpb;lnpb";
+option go_package = "github.com/thenets/mumble-neo/server/internal/libneo/lnpb;lnpb";
 
 import "neo/v1/neo.proto";
 

@@ -1,4 +1,4 @@
-module github.com/mumble-neo/server
+module github.com/thenets/mumble-neo/server
 
 go 1.27.1
 
