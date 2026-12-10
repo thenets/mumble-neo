@@ -11,8 +11,8 @@ import (
 
 	"github.com/quic-go/webtransport-go"
 
-	"github.com/mumble-neo/server/internal/transport"
-	"github.com/mumble-neo/server/internal/wire"
+	"github.com/thenets/mumble-neo/server/internal/transport"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // The pipe carries the control stream, datagrams and a server-opened uni

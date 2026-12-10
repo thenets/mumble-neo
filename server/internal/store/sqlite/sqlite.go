@@ -27,8 +27,8 @@ import (
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 
-	"github.com/mumble-neo/server/internal/model"
-	"github.com/mumble-neo/server/internal/store"
+	"github.com/thenets/mumble-neo/server/internal/model"
+	"github.com/thenets/mumble-neo/server/internal/store"
 )
 
 // FileName is the database file inside -data-dir.

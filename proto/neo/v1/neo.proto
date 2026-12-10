@@ -22,7 +22,7 @@ syntax = "proto3";
 
 package neo.v1;
 
-option go_package = "github.com/mumble-neo/server/internal/pb;pb";
+option go_package = "github.com/thenets/mumble-neo/server/internal/pb;pb";
 
 // ---------------------------------------------------------------------------
 // Envelopes

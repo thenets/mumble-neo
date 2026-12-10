@@ -16,11 +16,11 @@ import (
 	"github.com/coder/websocket"
 	"github.com/quic-go/webtransport-go"
 
-	"github.com/mumble-neo/server/internal/certs"
-	"github.com/mumble-neo/server/internal/pb"
-	"github.com/mumble-neo/server/internal/transport"
-	"github.com/mumble-neo/server/internal/transport/relaymux"
-	"github.com/mumble-neo/server/internal/wire"
+	"github.com/thenets/mumble-neo/server/internal/certs"
+	"github.com/thenets/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/transport"
+	"github.com/thenets/mumble-neo/server/internal/transport/relaymux"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // relayFront serves the harness's relay endpoint over HTTPS (HTTP/1.1), as

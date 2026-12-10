@@ -3,7 +3,7 @@ package opusnorm
 import (
 	"errors"
 
-	"github.com/mumble-neo/server/internal/opus"
+	"github.com/thenets/mumble-neo/server/internal/opus"
 )
 
 // ErrInvalidPacket: a classic client sent something that is not an Opus

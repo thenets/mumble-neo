@@ -41,7 +41,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/mumble-neo/server/internal/model"
+	"github.com/thenets/mumble-neo/server/internal/model"
 )
 
 // Tree is the read-only view of channels, ACLs and groups the engine needs.

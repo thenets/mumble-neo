@@ -19,13 +19,13 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	e2eeclient "github.com/mumble-neo/server/internal/e2ee/client"
-	"github.com/mumble-neo/server/internal/identity"
-	"github.com/mumble-neo/server/internal/mumble/cryptstate"
-	"github.com/mumble-neo/server/internal/mumble/mumblepb"
-	"github.com/mumble-neo/server/internal/mumble/mumblewire"
-	"github.com/mumble-neo/server/internal/pb"
-	"github.com/mumble-neo/server/internal/transport"
+	e2eeclient "github.com/thenets/mumble-neo/server/internal/e2ee/client"
+	"github.com/thenets/mumble-neo/server/internal/identity"
+	"github.com/thenets/mumble-neo/server/internal/mumble/cryptstate"
+	"github.com/thenets/mumble-neo/server/internal/mumble/mumblepb"
+	"github.com/thenets/mumble-neo/server/internal/mumble/mumblewire"
+	"github.com/thenets/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/transport"
 )
 
 // Timing of a classic connection.

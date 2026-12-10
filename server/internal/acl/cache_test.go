@@ -3,7 +3,7 @@ package acl
 import (
 	"testing"
 
-	"github.com/mumble-neo/server/internal/model"
+	"github.com/thenets/mumble-neo/server/internal/model"
 )
 
 func TestCache(t *testing.T) {

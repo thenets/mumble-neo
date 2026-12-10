@@ -16,10 +16,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mumble-neo/server/internal/identity"
-	"github.com/mumble-neo/server/internal/pb"
-	"github.com/mumble-neo/server/internal/transport/relaymux"
-	"github.com/mumble-neo/server/internal/wire"
+	"github.com/thenets/mumble-neo/server/internal/identity"
+	"github.com/thenets/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/transport/relaymux"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // neoOptions is what the neo handshake needs from the classic side.

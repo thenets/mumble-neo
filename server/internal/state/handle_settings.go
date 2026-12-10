@@ -5,9 +5,9 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/mumble-neo/server/internal/config"
-	"github.com/mumble-neo/server/internal/model"
-	"github.com/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/config"
+	"github.com/thenets/mumble-neo/server/internal/model"
+	"github.com/thenets/mumble-neo/server/internal/pb"
 )
 
 // handleServerConfigSet handles ServerConfigSet: Write in root (never from a

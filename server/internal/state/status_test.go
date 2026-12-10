@@ -4,9 +4,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mumble-neo/server/internal/model"
-	"github.com/mumble-neo/server/internal/monitor"
-	"github.com/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/model"
+	"github.com/thenets/mumble-neo/server/internal/monitor"
+	"github.com/thenets/mumble-neo/server/internal/pb"
 )
 
 // ServerStatusGet: admins only (Write in root), never a bridged session.

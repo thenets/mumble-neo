@@ -4,7 +4,7 @@ import (
 	"math/rand/v2"
 	"testing"
 
-	"github.com/mumble-neo/server/internal/model"
+	"github.com/thenets/mumble-neo/server/internal/model"
 )
 
 var groupVocab = []string{

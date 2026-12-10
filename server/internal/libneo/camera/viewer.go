@@ -4,8 +4,8 @@ import (
 	"errors"
 	"math"
 
-	"github.com/mumble-neo/server/internal/vp9"
-	"github.com/mumble-neo/server/internal/wire"
+	"github.com/thenets/mumble-neo/server/internal/vp9"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // Viewer is the decoder-free half of web/src/video/viewers.ts's

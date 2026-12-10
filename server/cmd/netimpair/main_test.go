@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mumble-neo/server/internal/netimpair"
+	"github.com/thenets/mumble-neo/server/internal/netimpair"
 )
 
 func TestApplyCommand(t *testing.T) {

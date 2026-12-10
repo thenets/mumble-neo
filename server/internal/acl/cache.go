@@ -1,6 +1,6 @@
 package acl
 
-import "github.com/mumble-neo/server/internal/model"
+import "github.com/thenets/mumble-neo/server/internal/model"
 
 // Cache memoises Evaluate per (session, channel). It is owned by the state
 // actor and not safe for concurrent use.

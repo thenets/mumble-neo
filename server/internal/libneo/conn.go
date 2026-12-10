@@ -7,8 +7,8 @@ import (
 
 	"github.com/quic-go/webtransport-go"
 
-	"github.com/mumble-neo/server/internal/pb"
-	"github.com/mumble-neo/server/internal/transport/relaymux"
+	"github.com/thenets/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/transport/relaymux"
 )
 
 // conn is the session a connection runs over: a WebTransport session or the

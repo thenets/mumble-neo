@@ -24,8 +24,8 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/mumble-neo/server/internal/app"
-	"github.com/mumble-neo/server/internal/config"
+	"github.com/thenets/mumble-neo/server/internal/app"
+	"github.com/thenets/mumble-neo/server/internal/config"
 )
 
 // cfg is bound to the command-line flags in init so meta.go (healthcheck)

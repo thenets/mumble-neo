@@ -60,7 +60,7 @@ PB_TS     := web/src/net/proto/gen
 # Mumble's own protocol (vendored, BSD-3; proto/mumble/README.md), Go only.
 MUMBLE_PROTO  := proto/mumble
 MUMBLE_PB_GO  := server/internal/mumble/mumblepb
-MUMBLE_PB_PKG := github.com/mumble-neo/server/internal/mumble/mumblepb
+MUMBLE_PB_PKG := github.com/thenets/mumble-neo/server/internal/mumble/mumblepb
 # The C ABI payloads of the native macOS client's Go core (server/cmd/libneo):
 # Go always; Swift (with neo.proto) on a Mac with Xcode, where
 # `make proto-swift-check` guards it.
@@ -100,7 +100,7 @@ proto: web/node_modules ## Regenerate Go and TypeScript from proto/neo, Go from 
 	@. scripts/lib/safe-rm.sh && safe_rm_dir "$(CURDIR)/$(PB_TS)" "$(CURDIR)/web/src/net/proto"
 	mkdir -p $(PB_GO) $(PB_TS)
 	$(PROTOC) -I proto --plugin=protoc-gen-go=$(PROTOC_GEN_GO) \
-		--go_out=$(PB_GO) --go_opt=module=github.com/mumble-neo/server/internal/pb \
+		--go_out=$(PB_GO) --go_opt=module=github.com/thenets/mumble-neo/server/internal/pb \
 		--plugin=protoc-gen-es=web/node_modules/.bin/protoc-gen-es \
 		--es_out=$(PB_TS) --es_opt=target=ts,import_extension=none \
 		$(PROTO_SRC)
@@ -114,7 +114,7 @@ proto: web/node_modules ## Regenerate Go and TypeScript from proto/neo, Go from 
 	rm -f $(LIBNEO_PB_GO)/*.pb.go
 	mkdir -p $(LIBNEO_PB_GO)
 	$(PROTOC) -I proto --plugin=protoc-gen-go=$(PROTOC_GEN_GO) \
-		--go_out=$(LIBNEO_PB_GO) --go_opt=module=github.com/mumble-neo/server/internal/libneo/lnpb \
+		--go_out=$(LIBNEO_PB_GO) --go_opt=module=github.com/thenets/mumble-neo/server/internal/libneo/lnpb \
 		$(LIBNEO_PROTO)
 	@if [ "$$(uname -s)" = Darwin ] && command -v xcrun >/dev/null 2>&1 && xcrun --find swift >/dev/null 2>&1; then \
 		$(MAKE) --no-print-directory proto-swift PROTOC="$(PROTOC)"; \

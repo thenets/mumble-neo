@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/mumble-neo/server/internal/model"
+	"github.com/thenets/mumble-neo/server/internal/model"
 )
 
 // attackWorld is the voice-target DoS scenario: users spread over a channel

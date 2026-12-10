@@ -15,11 +15,11 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/mumble-neo/server/internal/neoclient"
-	"github.com/mumble-neo/server/internal/neoclient/internal/fakeserver"
-	"github.com/mumble-neo/server/internal/pb"
-	"github.com/mumble-neo/server/internal/voiceprobe"
-	"github.com/mumble-neo/server/internal/wire"
+	"github.com/thenets/mumble-neo/server/internal/neoclient"
+	"github.com/thenets/mumble-neo/server/internal/neoclient/internal/fakeserver"
+	"github.com/thenets/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/voiceprobe"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 const wait = 5 * time.Second

@@ -1,8 +1,8 @@
 package state
 
 import (
-	"github.com/mumble-neo/server/internal/model"
-	"github.com/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/model"
+	"github.com/thenets/mumble-neo/server/internal/pb"
 )
 
 // handlePing handles Ping: records the client's own datagram stats (shown

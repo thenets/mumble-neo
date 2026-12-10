@@ -24,11 +24,11 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/mumble-neo/server/internal/config"
-	"github.com/mumble-neo/server/internal/model"
-	"github.com/mumble-neo/server/internal/state"
-	"github.com/mumble-neo/server/internal/store"
-	"github.com/mumble-neo/server/internal/store/sqlite"
+	"github.com/thenets/mumble-neo/server/internal/config"
+	"github.com/thenets/mumble-neo/server/internal/model"
+	"github.com/thenets/mumble-neo/server/internal/state"
+	"github.com/thenets/mumble-neo/server/internal/store"
+	"github.com/thenets/mumble-neo/server/internal/store/sqlite"
 )
 
 const adminUsage = `usage:

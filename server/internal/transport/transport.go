@@ -25,7 +25,7 @@ import (
 	"net/netip"
 	"time"
 
-	"github.com/mumble-neo/server/internal/wire"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // SessionPath is the WebTransport endpoint.

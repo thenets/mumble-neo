@@ -8,11 +8,11 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	"github.com/mumble-neo/server/internal/libneo/camera"
-	"github.com/mumble-neo/server/internal/libneo/lnpb"
-	"github.com/mumble-neo/server/internal/pb"
-	"github.com/mumble-neo/server/internal/vp9"
-	"github.com/mumble-neo/server/internal/wire"
+	"github.com/thenets/mumble-neo/server/internal/libneo/camera"
+	"github.com/thenets/mumble-neo/server/internal/libneo/lnpb"
+	"github.com/thenets/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/vp9"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // Camera video (docs/protocol.md section 12; docs/libneo.md, "Camera

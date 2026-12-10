@@ -7,9 +7,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mumble-neo/server/internal/mumble/cryptstate"
-	"github.com/mumble-neo/server/internal/mumble/mumblewire"
-	"github.com/mumble-neo/server/internal/ratelimit"
+	"github.com/thenets/mumble-neo/server/internal/mumble/cryptstate"
+	"github.com/thenets/mumble-neo/server/internal/mumble/mumblewire"
+	"github.com/thenets/mumble-neo/server/internal/ratelimit"
 )
 
 // udpServer is the gateway's one UDP socket, shared by every classic

@@ -16,8 +16,8 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/mumble-neo/server/internal/transport/relaymux"
-	"github.com/mumble-neo/server/internal/wire"
+	"github.com/thenets/mumble-neo/server/internal/transport/relaymux"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // The relay fallback: the same session protocol over a WebSocket on the TCP

@@ -1,9 +1,9 @@
 package state
 
 import (
-	"github.com/mumble-neo/server/internal/e2ee"
-	"github.com/mumble-neo/server/internal/model"
-	"github.com/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/e2ee"
+	"github.com/thenets/mumble-neo/server/internal/model"
+	"github.com/thenets/mumble-neo/server/internal/pb"
 )
 
 // End-to-end encrypted audio (docs/e2ee.md). The server only carries keys

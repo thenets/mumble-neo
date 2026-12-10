@@ -3,10 +3,10 @@ package integration
 import (
 	"testing"
 
-	"github.com/mumble-neo/server/internal/neoclient"
-	"github.com/mumble-neo/server/internal/pb"
-	"github.com/mumble-neo/server/internal/voiceprobe"
-	"github.com/mumble-neo/server/internal/wire"
+	"github.com/thenets/mumble-neo/server/internal/neoclient"
+	"github.com/thenets/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/voiceprobe"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // Every test here sends voiceprobe frames: synthetic stand-ins for encrypted bodies

@@ -4,7 +4,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/mumble-neo/server/internal/opusprobe"
+	"github.com/thenets/mumble-neo/server/internal/opusprobe"
 )
 
 // TestOpusFrameUnits checks the duration table against RFC 6716 section 3.1.

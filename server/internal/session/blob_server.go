@@ -14,12 +14,12 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/mumble-neo/server/internal/model"
-	"github.com/mumble-neo/server/internal/pb"
-	"github.com/mumble-neo/server/internal/state"
-	"github.com/mumble-neo/server/internal/store"
-	"github.com/mumble-neo/server/internal/transport"
-	"github.com/mumble-neo/server/internal/wire"
+	"github.com/thenets/mumble-neo/server/internal/model"
+	"github.com/thenets/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/state"
+	"github.com/thenets/mumble-neo/server/internal/store"
+	"github.com/thenets/mumble-neo/server/internal/transport"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // Blob stream timing.

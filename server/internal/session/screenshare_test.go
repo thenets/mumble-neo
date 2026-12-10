@@ -9,14 +9,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mumble-neo/server/internal/config"
-	"github.com/mumble-neo/server/internal/neoclient"
-	"github.com/mumble-neo/server/internal/netimpair"
-	"github.com/mumble-neo/server/internal/pb"
-	"github.com/mumble-neo/server/internal/session"
-	"github.com/mumble-neo/server/internal/transport"
-	"github.com/mumble-neo/server/internal/wire"
 	"github.com/quic-go/webtransport-go"
+	"github.com/thenets/mumble-neo/server/internal/config"
+	"github.com/thenets/mumble-neo/server/internal/neoclient"
+	"github.com/thenets/mumble-neo/server/internal/netimpair"
+	"github.com/thenets/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/session"
+	"github.com/thenets/mumble-neo/server/internal/transport"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // The VP9 golden vectors of the validator (real Chromium WebCodecs output

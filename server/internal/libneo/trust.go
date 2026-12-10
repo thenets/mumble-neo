@@ -11,7 +11,7 @@ import (
 	"net"
 	"time"
 
-	"github.com/mumble-neo/server/internal/libneo/lnpb"
+	"github.com/thenets/mumble-neo/server/internal/libneo/lnpb"
 )
 
 // Certificate trust, the policy of desktop-tauri/src/trust.rs:

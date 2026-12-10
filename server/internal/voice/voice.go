@@ -12,10 +12,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/mumble-neo/server/internal/e2ee"
-	"github.com/mumble-neo/server/internal/model"
-	"github.com/mumble-neo/server/internal/opus"
-	"github.com/mumble-neo/server/internal/wire"
+	"github.com/thenets/mumble-neo/server/internal/e2ee"
+	"github.com/thenets/mumble-neo/server/internal/model"
+	"github.com/thenets/mumble-neo/server/internal/opus"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // Errors returned by Route. None is fatal: the caller counts or ignores them.

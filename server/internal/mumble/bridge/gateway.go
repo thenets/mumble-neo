@@ -11,10 +11,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/mumble-neo/server/internal/mumble/mumblewire"
-	"github.com/mumble-neo/server/internal/opusnorm"
-	"github.com/mumble-neo/server/internal/ratelimit"
-	"github.com/mumble-neo/server/internal/transport"
+	"github.com/thenets/mumble-neo/server/internal/mumble/mumblewire"
+	"github.com/thenets/mumble-neo/server/internal/opusnorm"
+	"github.com/thenets/mumble-neo/server/internal/ratelimit"
+	"github.com/thenets/mumble-neo/server/internal/transport"
 )
 
 // The gateway is what a classic Mumble client connects to: a TLS listener

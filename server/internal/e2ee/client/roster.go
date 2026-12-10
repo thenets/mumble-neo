@@ -3,8 +3,8 @@ package client
 import (
 	"bytes"
 
-	"github.com/mumble-neo/server/internal/e2ee"
-	"github.com/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/e2ee"
+	"github.com/thenets/mumble-neo/server/internal/pb"
 )
 
 // roster is the client's own view of channels, links, users and listens,

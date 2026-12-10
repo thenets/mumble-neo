@@ -4,8 +4,8 @@ import (
 	"errors"
 	"sync"
 
-	"github.com/mumble-neo/server/internal/model"
-	"github.com/mumble-neo/server/internal/wire"
+	"github.com/thenets/mumble-neo/server/internal/model"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // numVariants: five contexts (normal, shout, whisper, listen, loopback) times

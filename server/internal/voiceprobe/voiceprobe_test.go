@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mumble-neo/server/internal/opus"
+	"github.com/thenets/mumble-neo/server/internal/opus"
 )
 
 func TestFrameRoundTrip(t *testing.T) {

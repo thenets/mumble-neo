@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/pb"
 	"google.golang.org/protobuf/proto"
 )
 

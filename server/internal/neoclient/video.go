@@ -10,8 +10,8 @@ import (
 
 	"github.com/quic-go/webtransport-go"
 
-	"github.com/mumble-neo/server/internal/pb"
-	"github.com/mumble-neo/server/internal/wire"
+	"github.com/thenets/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // Screen sharing (docs/protocol.md section 9). A client opts in with

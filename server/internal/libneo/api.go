@@ -3,7 +3,7 @@ package libneo
 import (
 	"google.golang.org/protobuf/proto"
 
-	"github.com/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/pb"
 )
 
 // Send sends msg (a neo.v1.ClientMessage) on the control stream and returns

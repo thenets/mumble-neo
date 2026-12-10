@@ -9,9 +9,9 @@ import (
 
 	"github.com/quic-go/quic-go"
 
-	e2eeclient "github.com/mumble-neo/server/internal/e2ee/client"
-	"github.com/mumble-neo/server/internal/transport/relaymux"
-	"github.com/mumble-neo/server/internal/wire"
+	e2eeclient "github.com/thenets/mumble-neo/server/internal/e2ee/client"
+	"github.com/thenets/mumble-neo/server/internal/transport/relaymux"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // Voice, both ways (docs/protocol.md section 5, docs/e2ee.md):

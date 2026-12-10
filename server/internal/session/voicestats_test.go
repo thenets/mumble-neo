@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mumble-neo/server/internal/wire"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 func vdg(seq uint16, term bool, size int) []byte {

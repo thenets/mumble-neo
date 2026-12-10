@@ -8,8 +8,8 @@ import (
 	"os"
 	"testing"
 
-	"github.com/mumble-neo/server/internal/e2ee"
-	"github.com/mumble-neo/server/internal/identity"
+	"github.com/thenets/mumble-neo/server/internal/e2ee"
+	"github.com/thenets/mumble-neo/server/internal/identity"
 )
 
 // AnnounceSigned with a signer outside Go (the macOS client signs in

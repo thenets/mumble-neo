@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mumble-neo/server/internal/model"
+	"github.com/thenets/mumble-neo/server/internal/model"
 )
 
 // SeenWriter batches last-seen / last-channel updates off the state actor's

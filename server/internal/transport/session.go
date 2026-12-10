@@ -10,9 +10,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/mumble-neo/server/internal/wire"
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/webtransport-go"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // Stream reset codes the transport uses.

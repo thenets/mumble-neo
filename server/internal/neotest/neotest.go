@@ -34,14 +34,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mumble-neo/server/internal/app"
-	"github.com/mumble-neo/server/internal/config"
-	"github.com/mumble-neo/server/internal/mumble/bridge"
-	"github.com/mumble-neo/server/internal/neoclient"
-	"github.com/mumble-neo/server/internal/netimpair"
-	"github.com/mumble-neo/server/internal/session"
-	"github.com/mumble-neo/server/internal/store/memstore"
-	"github.com/mumble-neo/server/internal/transport"
+	"github.com/thenets/mumble-neo/server/internal/app"
+	"github.com/thenets/mumble-neo/server/internal/config"
+	"github.com/thenets/mumble-neo/server/internal/mumble/bridge"
+	"github.com/thenets/mumble-neo/server/internal/neoclient"
+	"github.com/thenets/mumble-neo/server/internal/netimpair"
+	"github.com/thenets/mumble-neo/server/internal/session"
+	"github.com/thenets/mumble-neo/server/internal/store/memstore"
+	"github.com/thenets/mumble-neo/server/internal/transport"
 )
 
 // Options configures Start. The zero value is a default test server.

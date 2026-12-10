@@ -4,8 +4,8 @@ import (
 	"math"
 	"slices"
 
-	"github.com/mumble-neo/server/internal/model"
-	"github.com/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/model"
+	"github.com/thenets/mumble-neo/server/internal/pb"
 )
 
 // maxPluginField bounds plugin_context / plugin_identity.

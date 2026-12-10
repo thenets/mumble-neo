@@ -7,11 +7,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mumble-neo/server/internal/model"
-	"github.com/mumble-neo/server/internal/transport"
-	"github.com/mumble-neo/server/internal/voice"
-	"github.com/mumble-neo/server/internal/vp9"
-	"github.com/mumble-neo/server/internal/wire"
+	"github.com/thenets/mumble-neo/server/internal/model"
+	"github.com/thenets/mumble-neo/server/internal/transport"
+	"github.com/thenets/mumble-neo/server/internal/voice"
+	"github.com/thenets/mumble-neo/server/internal/vp9"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // share is the relay's mutable state of one live share, kept across

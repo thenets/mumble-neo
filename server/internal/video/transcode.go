@@ -3,8 +3,8 @@ package video
 import (
 	"time"
 
-	"github.com/mumble-neo/server/internal/vp9"
-	"github.com/mumble-neo/server/internal/wire"
+	"github.com/thenets/mumble-neo/server/internal/vp9"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // Transcoder turns one client layer into the transcoded layer. It is an

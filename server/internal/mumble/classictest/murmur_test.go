@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mumble-neo/server/internal/mumble/mumblewire"
+	"github.com/thenets/mumble-neo/server/internal/mumble/mumblewire"
 )
 
 // These tests prove mumblewire and cryptstate against the real thing: a

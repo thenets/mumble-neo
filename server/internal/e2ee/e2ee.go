@@ -20,7 +20,7 @@ import (
 	"errors"
 	"math"
 
-	"github.com/mumble-neo/server/internal/identity"
+	"github.com/thenets/mumble-neo/server/internal/identity"
 )
 
 // Domain separation labels (docs/e2ee.md sections 2 and 3). Each ends in a

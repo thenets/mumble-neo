@@ -3,8 +3,8 @@ package state
 import (
 	"slices"
 
-	"github.com/mumble-neo/server/internal/model"
-	"github.com/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/model"
+	"github.com/thenets/mumble-neo/server/internal/pb"
 )
 
 // maxTextTargets bounds the addressees of one text message.

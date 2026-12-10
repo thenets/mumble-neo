@@ -3,7 +3,7 @@ package wire
 import (
 	"fmt"
 
-	"github.com/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/pb"
 )
 
 // CloseCode is the WebTransport session error code the server closes a

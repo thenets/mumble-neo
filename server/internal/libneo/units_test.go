@@ -20,9 +20,9 @@ import (
 
 	"github.com/quic-go/webtransport-go"
 
-	"github.com/mumble-neo/server/internal/libneo/lnpb"
-	"github.com/mumble-neo/server/internal/pb"
-	"github.com/mumble-neo/server/internal/wire"
+	"github.com/thenets/mumble-neo/server/internal/libneo/lnpb"
+	"github.com/thenets/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // --- the dial race (web/src/net/dial.test.ts's cases) -------------------------

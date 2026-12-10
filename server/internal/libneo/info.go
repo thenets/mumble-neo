@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mumble-neo/server/internal/libneo/lnpb"
+	"github.com/thenets/mumble-neo/server/internal/libneo/lnpb"
 )
 
 // GET /api/v1/info (docs/protocol.md section 1), fetched before every

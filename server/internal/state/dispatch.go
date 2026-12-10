@@ -1,8 +1,8 @@
 package state
 
 import (
-	"github.com/mumble-neo/server/internal/pb"
-	"github.com/mumble-neo/server/internal/wire"
+	"github.com/thenets/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/wire"
 )
 
 // This file is the one place that maps every ClientMessage oneof to its handler. A new message means a new case

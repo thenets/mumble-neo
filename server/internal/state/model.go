@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mumble-neo/server/internal/acl"
-	"github.com/mumble-neo/server/internal/model"
-	"github.com/mumble-neo/server/internal/pb"
-	"github.com/mumble-neo/server/internal/voice"
+	"github.com/thenets/mumble-neo/server/internal/acl"
+	"github.com/thenets/mumble-neo/server/internal/model"
+	"github.com/thenets/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/voice"
 )
 
 // channel is one channel as the actor holds it.

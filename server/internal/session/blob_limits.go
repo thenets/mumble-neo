@@ -5,9 +5,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/mumble-neo/server/internal/config"
-	"github.com/mumble-neo/server/internal/model"
-	"github.com/mumble-neo/server/internal/ratelimit"
+	"github.com/thenets/mumble-neo/server/internal/config"
+	"github.com/thenets/mumble-neo/server/internal/model"
+	"github.com/thenets/mumble-neo/server/internal/ratelimit"
 )
 
 // Upload throughput floor: after uploadGrace, every uploadCheckEvery must

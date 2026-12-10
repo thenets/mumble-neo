@@ -22,7 +22,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/mumble-neo/server/internal/model"
+	"github.com/thenets/mumble-neo/server/internal/model"
 )
 
 // Errors.

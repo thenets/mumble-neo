@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/pb"
 )
 
 // Ported from web/src/video/cameraWatch.test.ts.

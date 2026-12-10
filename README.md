@@ -345,7 +345,7 @@ handlers. `server/internal/neotest` is the harness for writing more.
 ```
 proto/neo/v1/neo.proto        the wire schema (make proto regenerates Go and TS; committed)
 proto/mumble/                 Mumble's own protos, for the classic client gateway
-server/                       Go module github.com/mumble-neo/server
+server/                       Go module github.com/thenets/mumble-neo/server
   cmd/mumble-neo/             flags and environment -> internal/app
   internal/app/               Run: certificates, HTTPS + HTTP/3 listeners, the backend
   internal/transport/         HTTP/3 + WebTransport server, Origin check, stream demux

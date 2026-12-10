@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mumble-neo/server/internal/model"
+	"github.com/thenets/mumble-neo/server/internal/model"
 )
 
 // Helpers every store implementation shares so they seed and compare identically.
