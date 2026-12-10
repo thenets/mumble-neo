@@ -356,6 +356,62 @@ macos-e2e: ## Native macOS app: the end-to-end suite in the test VM (SKIPPED unl
 			$(if $(MACOS_E2E_PORT),E2E_PORT=$(MACOS_E2E_PORT)) ./web/integration/run.sh; \
 	fi
 
+# --- native iOS app (ios/, docs/ios.md) ---------------------------------------------------
+#
+# The iPhone app reuses the macOS app's SwiftPM package (macos/, its library
+# products) and its two xcframeworks, which gain iOS slices (ios-arm64 and
+# ios-arm64-simulator; IOS=1 macos/scripts/libneo.sh and vpx.sh) next to the
+# macOS one. ios/project.yml is an xcodegen spec: ios/MumbleNeo.xcodeproj is
+# generated from it on every build (gitignored), with macos/Package.resolved
+# as its pins. Built for the simulator, unsigned, into ios/build/; a device
+# build signs with the team in IOS_TEAM_ID. The simulator is the one named
+# IOS_SIM (ios/scripts/sim.sh creates it when missing). Needs a Mac with
+# Xcode and its iOS platform, Go and xcodegen (ios/scripts/toolchain.sh says
+# what is missing). ios-test runs the package's platform-neutral test targets
+# on the simulator, one shared scheme each in macos/.swiftpm/xcode/
+# xcshareddata/xcschemes (IOS_TEST_SCHEMES).
+IOS_SIM          ?= mumble-neo-ios
+IOS_TEST_SCHEMES ?= NeoKitTests
+XCODEGEN         ?= xcodegen
+IOS_APP          := ios/build/DerivedData/Build/Products/Debug-iphonesimulator/MumbleNeo.app
+IOS_BUNDLE_ID    := org.thenets.mumbleneo.ios
+# The package's dependencies are cloned once into ios/build/SourcePackages, at
+# the versions macos/Package.resolved pins, for the app and the tests alike.
+IOS_PACKAGES     := -clonedSourcePackagesDirPath $(CURDIR)/ios/build/SourcePackages -disableAutomaticPackageResolution
+
+.PHONY: ios-libneo ios-vpx ios ios-run ios-test ios-icons
+ios-libneo: ios-vpx ## Native iOS app: add the iOS slices (device, simulator) to macos/Frameworks/LibNeo.xcframework, and NeoVpx.xcframework
+	IOS=1 macos/scripts/libneo.sh
+
+ios-vpx: ## Native iOS app: add the iOS slices (device, simulator) to macos/Frameworks/NeoVpx.xcframework, the VP9 codec
+	IOS=1 macos/scripts/vpx.sh
+
+ios: ios-libneo ## Native iOS app: generate ios/MumbleNeo.xcodeproj (xcodegen) and build it for the simulator (debug, into ios/build/)
+	cd ios && $(XCODEGEN) generate --quiet --spec project.yml
+	mkdir -p ios/MumbleNeo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
+	cp macos/Package.resolved ios/MumbleNeo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+	version="$$(ios/scripts/version.sh)" && xcodebuild -quiet -project ios/MumbleNeo.xcodeproj -scheme MumbleNeo \
+		-configuration Debug -destination 'generic/platform=iOS Simulator' \
+		-derivedDataPath ios/build/DerivedData $(IOS_PACKAGES) $$version build
+
+ios-run: ios ## Native iOS app: build, boot the IOS_SIM simulator (mumble-neo-ios), install and launch it (its stdout on this terminal)
+	id="$$(IOS_SIM='$(IOS_SIM)' ios/scripts/sim.sh --boot)" && \
+		xcrun simctl install "$$id" "$(IOS_APP)" && \
+		xcrun simctl launch --console-pty --terminate-running-process "$$id" $(IOS_BUNDLE_ID)
+
+ios-test: ios-libneo ## Native iOS app: the package's platform-neutral tests (IOS_TEST_SCHEMES: NeoKitTests) on the IOS_SIM simulator
+	id="$$(IOS_SIM='$(IOS_SIM)' ios/scripts/sim.sh)" && mkdir -p ios/build && cd macos && for scheme in $(IOS_TEST_SCHEMES); do \
+		log="../ios/build/test-$$scheme.log"; \
+		echo "==> ios-test: $$scheme on $(IOS_SIM) (log: ios/build/test-$$scheme.log)"; \
+		xcodebuild test -scheme "$$scheme" -destination "id=$$id" \
+			-derivedDataPath ../ios/build/PackageDerivedData $(IOS_PACKAGES) >"$$log" 2>&1; rc=$$?; \
+		grep -E 'error:|^✘|Test run with|Executed [1-9]' "$$log" | awk '!seen[$$0]++' | head -50; \
+		[ "$$rc" = 0 ] || { echo "ios-test: $$scheme failed (xcodebuild exit $$rc); see ios/build/test-$$scheme.log"; exit 1; }; \
+	done
+
+ios-icons: ## Native iOS app: regenerate ios/Resources/Assets.xcassets/AppIcon.appiconset from the Android art (committed; needs web/node_modules for Playwright)
+	node ios/scripts/icons.mjs
+
 # --- shared .NET code of the native clients (dotnet/) ----------------------------------
 #
 # C# (.NET 9) over the same Go protocol core, shared by the Windows app
