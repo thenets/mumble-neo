@@ -32,6 +32,18 @@ paths = ["macos/dist", "windows/dist", "linux/dist", "android/dist"]
 description = "Run the server in a container and your group joins from a browser: the server serves the web client itself, with end-to-end encrypted voice, chat and screen sharing. Nothing to install on the listeners' side."
 screenshots = ["docs/shots/docker/call.png", "docs/shots/docker/chat.png", "docs/shots/docker/settings.png"]
 
+[platforms.windows]
+description = "A native Windows 11 app, for x64 and ARM64: end-to-end encrypted voice, chat and camera video, with a tray icon. It comes as a zip with no installer and updates itself from this site."
+screenshots = ["docs/shots/windows/call.png", "docs/shots/windows/chat.png", "docs/shots/windows/settings.png"]
+
+[platforms.linux]
+description = "A native GNOME app (GTK 4 and libadwaita). It comes as a single-file AppImage, which updates itself and needs glibc 2.41 or newer (Debian 13, Ubuntu 25.04, Fedora 42 and later), and as a Flatpak."
+screenshots = ["docs/shots/linux/call.png", "docs/shots/linux/chat.png", "docs/shots/linux/settings.png"]
+
+[platforms.android]
+description = "A thin shell around the server's own page: you pick a server and it opens that server's Mumble Neo, so it always matches the server you use. It adds what a browser tab cannot: voice that keeps going with the screen off, and trust on first use for self-signed certificates."
+screenshots = ["docs/shots/android/call.png", "docs/shots/android/chat.png", "docs/shots/android/settings.png"]
+
 [macos]
 minimum_system_version = "15.0"   # LSMinimumSystemVersion in macos/Resources/Info.plist
 

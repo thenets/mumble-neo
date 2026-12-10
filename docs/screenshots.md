@@ -107,3 +107,36 @@ dist regen --app-config dist.toml --dry-run   # checks dist.toml and the images
   would light Sam's ring) and a voiced one for settings, CSP bypassed only
   to inject a style that hides toasts and the caret. pngquant and oxipng
   run if installed.
+- **Windows specifics** (`windows.mjs`, `lib/windows-window.ps1`): holds
+  `windows/vm/lock.sh` and builds the app in the VM in `C:\neo\shots`,
+  skipping the build when nothing changed. It runs the app there in test
+  mode (Sam, Game night, light theme) through the guest hosts-file name
+  `demo.mumble-neo.test`, which points at the host. The pictures are taken
+  inside the VM and cropped to the window's frame at 100% scale, with
+  transparent rounded corners. Test mode uses a virtual audio device, so
+  nothing is played. About 45 s with a current build, 1.5 min cold.
+- **Linux specifics** (`linux.mjs`, `lib/linux-frame.py`): holds
+  `linux/vm/lock.sh`, starts the Tart VM if it is stopped and stops it
+  afterwards, builds Neo.Linux.App in `~/neo/shots`, and runs the app in
+  test mode in the GNOME session, connected to `demo.mumble-neo.test`. The
+  pictures are the app's own GTK render of its window (the test word
+  `shot`), framed in the VM by `linux-frame.py`. The window is 1280x768 (the
+  top bar takes 32 px of the screen), with mutter's auto-maximize off during
+  the run. The VM has no audio device. About 70 s from a stopped VM.
+- **Android specifics** (`android.mjs`): its own headless emulator (AVD
+  `mumble-neo-shots`, Pixel 7, android-36, `-no-audio`, deleted at the end;
+  `--keep` keeps it for iterating), the debug APK from the tree, opened at
+  `mumble-neo://10.0.2.2:<port>`. The trust prompt is checked against
+  `certSha256` and accepted through uiautomator. The page is driven with
+  Playwright's `_android` WebView support (`connectOverCDP` fails on a
+  WebView), and pictures are taken with `adb screencap` in demo mode. The
+  emulator's microphone is a steady tone: Android's mic privacy switch
+  blocks it for call and chat. Needs `ANDROID_HOME` (`~/Library/Android/sdk`)
+  with emulator, platform-tools, cmdline-tools and the image, and
+  `JAVA_HOME`. About 90 s, 5 GB of memory.
+- **Start the scene from the script.** Twice, a scene started by hand long
+  before the capture lost its bots; a scene the script starts itself has
+  not.
+- **Refreshing the pictures on the site** is the `platform-screenshots`
+  skill (`.claude/skills/platform-screenshots/SKILL.md`): one agent per
+  platform, then commit, push and `dist regen`.
