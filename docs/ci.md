@@ -72,9 +72,9 @@ e2e-all`, minus three:
   in the local gate. The Forgejo e2e job still runs them.
 
 The lab and fake-engine pages (`vista-lab`, `theme-ui`, … `classic-ui`),
-`e2e-transfers`, `e2e-screenshare-net`, `e2e-speaker`, `make integration` on
-its own, and the native clients (macOS, Windows, Linux, .NET) run only in the
-local gate (`make gate`), as before.
+`e2e-transfers`, `e2e-screenshare-net` and the native clients (macOS,
+Windows, Linux, .NET) run only in the local gate (`make gate`), as before;
+`e2e-speaker` (a PulseAudio container) only by hand.
 
 ### Safe for forks
 
