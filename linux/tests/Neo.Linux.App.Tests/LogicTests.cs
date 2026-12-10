@@ -125,6 +125,28 @@ public class PangoMarkupTests
     }
 }
 
+public class AvatarGeometryTests
+{
+    /// <summary>
+    /// A talking user with a picture showed no speaking ring: the picture was
+    /// given the view's whole square and covered the ring drawn under it.
+    /// </summary>
+    [Theory]
+    [InlineData(20)] // the channel tree
+    [InlineData(26)] // the member panel
+    [InlineData(40)] // the user card
+    public void APictureLeavesTheSpeakingRingVisible(int size)
+    {
+        var outer = AvatarGeometry.Outer(size);
+        var picture = outer - 2 * AvatarGeometry.PictureMargin(size);
+        var ringInner = AvatarGeometry.RingRadius(size) - AvatarGeometry.RingWidth / 2;
+        var ringOuter = AvatarGeometry.RingRadius(size) + AvatarGeometry.RingWidth / 2;
+        Assert.True(picture / 2.0 <= ringInner, $"the picture (radius {picture / 2.0}) covers the ring (inner radius {ringInner})");
+        Assert.True(ringOuter <= outer / 2.0, $"the ring (outer radius {ringOuter}) is clipped by the view ({outer / 2.0})");
+        Assert.Equal(size, picture);
+    }
+}
+
 public class IdenticonTests
 {
     [Fact]

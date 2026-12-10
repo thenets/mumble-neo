@@ -37,7 +37,7 @@ public sealed class AvatarView
     public AvatarView(int size = 22)
     {
         _size = size;
-        var outer = size + 6;
+        var outer = AvatarGeometry.Outer(size);
         _root.SetSizeRequest(outer, outer);
         _root.Halign = Gtk.Align.Center;
         _root.Valign = Gtk.Align.Center;
@@ -45,9 +45,14 @@ public sealed class AvatarView
         _area.SetDrawFunc(Draw);
         _root.Child = _area;
         _picture.ContentFit = Gtk.ContentFit.Cover;
+        // An overlay child gets the whole square whatever its size request
+        // (the picture's natural size is the image's): the margins keep it
+        // inside the speaking ring drawn under it.
+        var margin = AvatarGeometry.PictureMargin(size);
+        _picture.MarginStart = _picture.MarginEnd = _picture.MarginTop = _picture.MarginBottom = margin;
         _picture.SetSizeRequest(size, size);
-        _picture.Halign = Gtk.Align.Center;
-        _picture.Valign = Gtk.Align.Center;
+        _picture.Halign = Gtk.Align.Fill;
+        _picture.Valign = Gtk.Align.Fill;
         _picture.Overflow = Gtk.Overflow.Hidden;
         _picture.CanShrink = true;
         _picture.Visible = false;
@@ -138,8 +143,8 @@ public sealed class AvatarView
                 VoiceContext.Shout => Brand.Warn,
                 _ => Brand.Speaking,
             });
-            cr.LineWidth = 2;
-            cr.Arc(cx, cy, r + 2, 0, 2 * Math.PI);
+            cr.LineWidth = AvatarGeometry.RingWidth;
+            cr.Arc(cx, cy, AvatarGeometry.RingRadius(_size), 0, 2 * Math.PI);
             cr.Stroke();
         }
         if (_picture.Visible) return;
