@@ -28,6 +28,13 @@
  *     through linux/vm/run-session.sh; screenshots with the app's "shot"
  *     (GTK draws its own window), fetched by scp; the exit code and output
  *     from files in ~/neo/<lane>/run.
+ *   - `IosSimulator` (the iPhone app, on the host's iOS simulators): started
+ *     with `xcrun simctl launch --console` (its stdout comes back through
+ *     simctl), commands through a FIFO in the app's data container
+ *     (NEO_TEST_STDIN), the recording and avatar files in that container,
+ *     screenshots of the simulator's screen (`simctl io screenshot`). One
+ *     app per simulator: a pool of booted devices (IOS_SIM_IDS), one per
+ *     instance running at once.
  *
  * What a platform's app can do beyond the Mac's words is PLATFORM_CAPS.
  *
@@ -50,7 +57,7 @@
  * is missing.
  */
 import { spawn, execFile, execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync, mkdtempSync, copyFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, mkdtempSync, copyFileSync, openSync, writeSync, closeSync, unlinkSync, constants as fsConstants } from 'node:fs'
 import { createHash } from 'node:crypto'
 import net from 'node:net'
 import { homedir, tmpdir } from 'node:os'
@@ -157,6 +164,116 @@ export class LocalProcess {
   /** A local file as the app sees it. */
   async putFile(local) {
     return local
+  }
+
+  async finish() {}
+}
+
+/**
+ * The iPhone app on an iOS simulator of the host (ios/test/e2e-voice.mjs).
+ * A simulator runs one instance of an app, so each transport takes a free
+ * device from `IosSimulator.devices` (booted, the app installed) for as
+ * long as its app runs. The app's stdout comes through `simctl launch
+ * --console`; the simulator gives it no stdin, so the commands go through a
+ * FIFO in its data container (NEO_TEST_STDIN, read by NeoTestMode). Its
+ * recording, and files it must open, live in that container too.
+ */
+export class IosSimulator {
+  /** UDIDs of the booted simulators to run apps on. */
+  static devices = []
+  static busy = new Set()
+  static BUNDLE = 'org.thenets.mumbleneo.ios'
+
+  constructor() {
+    this.id = IosSimulator.devices.find((d) => !IosSimulator.busy.has(d))
+    if (!this.id) throw new Error(`no free iOS simulator for another app instance (${IosSimulator.devices.length} in IOS_SIM_IDS, all in use)`)
+    IosSimulator.busy.add(this.id)
+    this.data = execFileSync('xcrun', ['simctl', 'get_app_container', this.id, IosSimulator.BUNDLE, 'data']).toString().trim()
+    this.tmp = join(this.data, 'tmp')
+    mkdirSync(this.tmp, { recursive: true })
+    this.sawQuit = false
+  }
+
+  recordPath(label) {
+    this.label = `${label}-${RUN}`
+    return join(this.tmp, `${this.label}.wav`)
+  }
+
+  start(env, { onLine, onExit, onStderr }) {
+    this.fifo = join(this.tmp, `${this.label}.ctl`)
+    if (existsSync(this.fifo)) unlinkSync(this.fifo)
+    execFileSync('mkfifo', [this.fifo])
+    // Read-write: the open does not wait for the app (a FIFO opened for
+    // writing alone blocks until a reader comes), and what is written before
+    // the app opens it waits in the pipe. Closing it is the app's EOF.
+    this.fd = openSync(this.fifo, fsConstants.O_RDWR)
+    const vars = { ...env, NEO_TEST_STDIN: this.fifo, NEO_TEST_SILENT: '1' }
+    const childEnv = { ...process.env }
+    for (const [k, v] of Object.entries(vars)) childEnv[`SIMCTL_CHILD_${k}`] = String(v)
+    this.proc = spawn('xcrun', ['simctl', 'launch', '--console', '--terminate-running-process', this.id, IosSimulator.BUNDLE],
+      { env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] })
+    this.proc.on('exit', (code, signal) => {
+      this.release()
+      // simctl exits 0 whenever the app ends; a clean quit is one that said so.
+      onExit(this.sawQuit && code === 0 ? { code: 0, signal: null } : { code: code === 0 ? null : code, signal: signal ?? 'exited without "neotest quit"' })
+    })
+    let buf = ''
+    this.proc.stdout.on('data', (d) => {
+      buf += d.toString()
+      let i
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).replace(/\r$/, '')
+        buf = buf.slice(i + 1)
+        if (line === 'neotest quit') this.sawQuit = true
+        onLine(line)
+      }
+    })
+    this.proc.stderr.on('data', (d) => onStderr(d.toString().split('\n').filter(Boolean)))
+  }
+
+  write(line) {
+    if (this.fd != null) writeSync(this.fd, `${line}\n`)
+  }
+
+  kill() {
+    try {
+      execFileSync('xcrun', ['simctl', 'terminate', this.id, IosSimulator.BUNDLE], { stdio: 'ignore', timeout: 15000 })
+    } catch {
+      /* not running */
+    }
+    this.proc?.kill('SIGKILL')
+  }
+
+  release() {
+    if (this.fd != null) closeSync(this.fd)
+    this.fd = null
+    if (this.fifo && existsSync(this.fifo)) unlinkSync(this.fifo)
+    IosSimulator.busy.delete(this.id)
+  }
+
+  tail(record, seconds) {
+    return LocalProcess.prototype.tail.call(this, record, seconds)
+  }
+
+  /** The simulator's whole screen (an iPhone app has one window; sheets are in it). */
+  async screenshot(app, out) {
+    try {
+      execFileSync('xcrun', ['simctl', 'io', this.id, 'screenshot', out], { stdio: 'ignore', timeout: 20000 })
+      return existsSync(out) ? out : null
+    } catch {
+      return null
+    }
+  }
+
+  async windowShot(app, id, out) {
+    return this.screenshot(app, out)
+  }
+
+  /** A copy in the app's container (it may not open the suite's temporary files). */
+  async putFile(local) {
+    const dest = join(this.tmp, basename(local))
+    copyFileSync(local, dest)
+    return dest
   }
 
   async finish() {}
@@ -1254,6 +1371,9 @@ async function quietFor(app, freqs, ms) {
  */
 export const PLATFORM_CAPS = {
   macos: { camera: true },
+  // The iPhone app on the simulator: the Mac's words (NeoTestMode), and the
+  // synthetic camera through its own VP9 encoder.
+  ios: { camera: true },
   // camera: the app draws the grid and sends the synthetic camera.
   windows: { drawnMenus: true, liveInfo: true, whisperShots: true, volumeShot: true, desktopChat: true, keyPaths: true, camera: true },
   // keyPaths: Mutter's RemoteDesktop keyboard into the GlobalShortcuts portal.
@@ -1269,7 +1389,7 @@ export const PLATFORM_CAPS = {
  * @param {import('./harness.mjs').Harness} o.h
  * @param {object} o.args          parseArgs() plus voices
  * @param {Function} o.transport   () => a new LocalProcess / RemoteTcp per app
- * @param {string} o.prefix        'macos' | 'windows' | 'linux' (screenshot folders .gate/logs/<prefix>-e2e, -lane3-N)
+ * @param {string} o.prefix        'macos' | 'windows' | 'linux' | 'ios' (screenshot folders .gate/logs/<prefix>-e2e, -lane3-N)
  * @param {string} o.name          user-name prefix of the apps ('mac' | 'win')
  * @param {string} o.title         the opening line
  * @param {Array<Function>} o.steps

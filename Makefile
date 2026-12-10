@@ -386,7 +386,7 @@ IOS_BUNDLE_ID    := org.thenets.mumbleneo.ios
 # the versions macos/Package.resolved pins, for the app and the tests alike.
 IOS_PACKAGES     := -clonedSourcePackagesDirPath $(CURDIR)/ios/build/SourcePackages -disableAutomaticPackageResolution
 
-.PHONY: ios-libneo ios-vpx ios-project ios ios-run ios-test ios-icons
+.PHONY: ios-libneo ios-vpx ios-project ios ios-run ios-test ios-icons ios-e2e
 ios-libneo: ios-vpx ## Native iOS app: add the iOS slices (device, simulator) to macos/Frameworks/LibNeo.xcframework, and NeoVpx.xcframework
 	IOS=1 macos/scripts/libneo.sh
 
@@ -428,6 +428,20 @@ ios-test: ios-libneo ios-project ## Native iOS app: the package's platform-neutr
 
 ios-icons: ## Native iOS app: regenerate ios/Resources/Assets.xcassets/AppIcon.appiconset from the Android art (committed; needs web/node_modules for Playwright)
 	node ios/scripts/icons.mjs
+
+# The simulator suite (ios/test/e2e-voice.mjs): the app in its test mode
+# against a server run.sh starts and headless Chromium web clients, on two
+# simulators (IOS_SIM and IOS_SIM-2: the camera and identity steps run two
+# app instances, and a simulator runs one). The app plays nothing
+# (NEO_TEST_SILENT) and never opens the microphone (the test tone), so the
+# host's speakers and microphone are left alone. Screenshots in
+# .gate/logs/ios-e2e/. IOS_E2E_PORT: the server's port (default: a free one).
+ios-e2e: ios ## Native iOS app: the end-to-end suite on two simulators (IOS_SIM, IOS_SIM-2; builds the app, and the server if missing)
+	@a="$$(IOS_SIM='$(IOS_SIM)' ios/scripts/sim.sh --boot)" && b="$$(IOS_SIM='$(IOS_SIM)-2' ios/scripts/sim.sh --boot)" && \
+		xcrun simctl install "$$a" "$(IOS_APP)" && xcrun simctl install "$$b" "$(IOS_APP)" && \
+		{ [ -x server/bin/mumble-neo ] || $(MAKE) --no-print-directory server; } && \
+		IOS_SIM_IDS="$$a,$$b" E2E_TARGET=../../ios/test/e2e-voice.mjs E2E_TIMEOUT=$${E2E_TIMEOUT:-45000} E2E_SETTLE=$${E2E_SETTLE:-20000} \
+			$(if $(IOS_E2E_PORT),E2E_PORT=$(IOS_E2E_PORT)) ./web/integration/run.sh
 
 # --- shared .NET code of the native clients (dotnet/) ----------------------------------
 #
