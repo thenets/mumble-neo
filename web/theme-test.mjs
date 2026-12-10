@@ -475,11 +475,17 @@ console.log('android app (window.neoDesktop, platform android)')
   check('android: the key is only ever released, never asked for', c.key.length > 0 && c.key.every((k) => k === null), JSON.stringify(c.key))
   await page.getByRole('button', { name: 'Back to conversation' }).first().click()
   await page.waitForSelector('.conv-window')
-  // pagehide (the app reloading or closing the page) ends the notification.
-  const n = c.status.length
-  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false })))
-  c = await calls()
-  check('android, pagehide: not connected is sent', c.status.length === n + 1 && c.status.at(-1)?.connected === false, JSON.stringify(c.status.slice(n)))
+  // pagehide (the app reloading or closing the page) ends the notification,
+  // from inside the event (the page may be gone right after). What it sent is
+  // counted in the page, around the dispatch alone: a status from before it
+  // (the voice gate settling after the switch to push to talk, late under
+  // load) is not mistaken for its own.
+  const sent = await page.evaluate(() => {
+    const before = window.__desktop.status.length
+    window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false }))
+    return window.__desktop.status.slice(before)
+  })
+  check('android, pagehide: not connected is sent', sent.length === 1 && sent[0]?.connected === false, `sent during pagehide: ${JSON.stringify(sent)}`)
   await page.reload({ waitUntil: 'domcontentloaded' })
   // (It may join the server again by itself: the join memory.)
   c = await callsUntil((c) => c?.status.length > 0, 20000)
