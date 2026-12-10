@@ -3,6 +3,10 @@
     <!-- DayNight: the page's prefers-color-scheme follows the app's theme, so the
          web client's "system" theme follows the device. -->
     <style name="Theme.MumbleNeo" parent="android:Theme.DeviceDefault.DayNight">
+        <!-- No action bar: the picker and the page carry their own headers, and
+             the theme's bar drew the app name dark on the dark brand colour. -->
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowNoTitle">true</item>
         <item name="android:colorAccent">@color/accent</item>
         <item name="android:colorPrimary">@color/brand</item>
         <item name="android:windowBackground">@color/surface</item>

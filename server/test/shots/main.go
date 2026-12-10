@@ -251,11 +251,28 @@ func (s *scene) connect() error {
 			}
 		}
 		cancel()
+		go keepAlive(cl)
 		if b.talking {
 			go talk(cl)
 		}
 	}
 	return nil
+}
+
+// keepAlive pings on the control stream, as the web client does: the server
+// removes a session with no control traffic for a minute (state.IdleTimeout),
+// and a scene outlives that while a slower capture (an emulator, a VM) runs.
+func keepAlive(cl *neoclient.Client) {
+	for {
+		select {
+		case <-cl.Closed():
+			return
+		case <-time.After(15 * time.Second):
+		}
+		c, cancel := ctx()
+		_, _ = cl.Ping(c)
+		cancel()
+	}
 }
 
 // watchViewer posts the chat each time the viewer arrives in the stage.
