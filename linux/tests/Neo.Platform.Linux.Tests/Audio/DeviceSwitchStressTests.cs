@@ -47,6 +47,10 @@ public class DeviceSwitchStressTests(ITestOutputHelper output)
     [PulseFact]
     public void Switching_inputs_and_outputs_mid_call_keeps_the_audio_on_the_last_choice()
     {
+        // Before any device of the test exists: WirePlumber may make a new
+        // source the default by itself as it appears.
+        var oldSink = Pulse.Pactl("get-default-sink");
+        var oldSource = Pulse.Pactl("get-default-source");
         var outs = Enumerable.Range(0, 3).Select(i => new NullSink($"out{i}")).ToList();
         var feeds = Enumerable.Range(0, 3).Select(i => new NullSink($"feed{i}")).ToList();
         var mics = feeds.Select(f => f.AddRemapSource()).ToList();
@@ -54,8 +58,6 @@ public class DeviceSwitchStressTests(ITestOutputHelper output)
         _probeSink = probeSink.Name;
         using var backend = new PulseBackend(new PulseOptions { UseApm = false });
         var feeders = new List<IAudioDevice>();
-        var oldSink = Pulse.Pactl("get-default-sink");
-        var oldSource = Pulse.Pactl("get-default-source");
         var ui = new UiLoop();
         AudioController? c = null;
         var total = Stopwatch.StartNew();
@@ -75,6 +77,8 @@ public class DeviceSwitchStressTests(ITestOutputHelper output)
             c = new AudioController(new LoopbackVoicePort(), backend, new AudioController.Options());
             var ctl = c;
             ctl.Dispatch = ui.Post;
+            var changed = 0; // Changed: every rebuild raises it (and Start, Stop)
+            ctl.Changed += () => Interlocked.Increment(ref changed);
             ui.Invoke(() =>
             {
                 ctl.SetAutoAudio(false);
@@ -140,6 +144,9 @@ public class DeviceSwitchStressTests(ITestOutputHelper output)
             var notes = ui.Invoke(() => ctl.EngineReport?.Notes ?? (IReadOnlyList<string>)[]);
             Assert.Contains(notes, n => n.Contains($"output {outs[goneOut].Name} is not available"));
             Verify(ctl, ui, "output unloaded", outs, mics, 0, goneIn, gone: [goneOut]);
+            // Its feeder first: on PipeWire a DONT_MOVE stream whose sink goes
+            // stays listed, on no sink, and would read as a leak here.
+            feeders[goneIn].Dispose();
             feeds[goneIn].Unload(); // its remap source, the input in use, with it
             Pulse.Until(() => ui.Invoke(() => ctl.EngineReport?.InputDeviceId) == mics[0], ms: 10_000,
                 what: "the engine back on the default input after its input was unloaded");
@@ -169,7 +176,21 @@ public class DeviceSwitchStressTests(ITestOutputHelper output)
             var finalIn = liveIns[^1];
             Pulse.Pactl("set-default-sink", outs[finalOut].Name);
             Pulse.Pactl("set-default-source", mics[finalIn]);
-            output.WriteLine($"defaults moved in {sw.ElapsedMilliseconds} ms; left on out{finalOut}, mic{finalIn}");
+            output.WriteLine($"defaults moved in {sw.ElapsedMilliseconds} ms; left on out{finalOut}, mic{finalIn}; Changed {Volatile.Read(ref changed)} so far");
+            // The controller rebuilds on a new default (DevicesChanged), so
+            // its report names the device in use, not only the server's move.
+            var settledReport = false;
+            var wait = Stopwatch.StartNew();
+            while (wait.ElapsedMilliseconds < 5000 && !settledReport)
+            {
+                var r = ui.Invoke(() => ctl.EngineReport);
+                settledReport = r?.OutputDeviceId == outs[finalOut].Name && r?.InputDeviceId == mics[finalIn];
+                if (!settledReport) Thread.Sleep(50);
+            }
+            var rep = ui.Invoke(() => ctl.EngineReport);
+            output.WriteLine($"report after the defaults moved: {rep}; Changed {Volatile.Read(ref changed)}");
+            Assert.True(settledReport, $"following the default: the engine report still names in={rep?.InputDeviceId} out={rep?.OutputDeviceId}, " +
+                $"not the defaults mic{finalIn} {mics[finalIn]} / out{finalOut} {outs[finalOut].Name}");
             Verify(ctl, ui, "following the default", outs, mics, finalOut, finalIn, gone: [goneOut], goneIn: [goneIn]);
 
             ui.Invoke(ctl.Stop);
@@ -192,9 +213,18 @@ public class DeviceSwitchStressTests(ITestOutputHelper output)
             }
             ui.Dispose();
             foreach (var f in feeders) f.Dispose();
+            // The defaults back first, while the test's devices still exist;
+            // a failure here must not hide the test's own.
+            try
+            {
+                Pulse.Pactl("set-default-sink", oldSink);
+                if (oldSource != "@DEFAULT_SOURCE@") Pulse.Pactl("set-default-source", oldSource);
+            }
+            catch (InvalidOperationException e)
+            {
+                output.WriteLine($"restoring the defaults: {e.Message}");
+            }
             foreach (var s in outs.Concat(feeds)) s.Dispose();
-            Pulse.Pactl("set-default-sink", oldSink);
-            if (oldSource != "@DEFAULT_SOURCE@") Pulse.Pactl("set-default-source", oldSource);
         }
     }
 
@@ -245,7 +275,7 @@ public class DeviceSwitchStressTests(ITestOutputHelper output)
         {
             if (gone.Contains(i)) continue;
             var x = heard[outs[i].Monitor];
-            var tones = Tones.Select(hz => Signal.Tone(x, hz)).ToArray();
+            var tones = Tones.Select(hz => BlockTone(x, hz)).ToArray();
             var rms = Signal.Rms(x);
             output.WriteLine($"  out{i}: rms {rms:F4}, tones {string.Join(" ", Tones.Select((hz, k) => $"{hz}:{tones[k]:E2}"))}");
             if (i == expectOut)
@@ -265,6 +295,22 @@ public class DeviceSwitchStressTests(ITestOutputHelper output)
             }
         }
         Assert.True(renders > 0, $"{phase}: no render");
+    }
+
+    /// <summary>
+    /// A tone's power (Signal.Tone's scale: a full-scale sine is 0.5) as the
+    /// mean over 20 ms blocks. Each block holds a whole number of cycles of
+    /// every test tone, so they do not leak into each other; over one long
+    /// window the playout's small phase jumps (packets stretched, concealed or
+    /// dropped) spread a tone's energy and it measured 20 times too low.
+    /// </summary>
+    private static double BlockTone(ReadOnlySpan<float> x, double hz)
+    {
+        const int block = 960;
+        double sum = 0;
+        var n = 0;
+        for (var i = 0; i + block <= x.Length; i += block, n++) sum += Signal.Tone(x.Slice(i, block), hz);
+        return n == 0 ? 0 : sum / n;
     }
 
     /// <summary>Record the monitors at once for a while (each a capture stream of its own, closed before returning).</summary>
