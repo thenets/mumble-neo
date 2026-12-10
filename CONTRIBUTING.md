@@ -50,6 +50,11 @@ older clients ignore). The native clients follow in separate pull requests.
 mumble-neo is under the BSD-3-Clause licence ([LICENSE](LICENSE)). By
 sending a contribution you agree that it is released under the same licence.
 
+Adding a dependency or a vendored file changes the third-party notices the
+binaries ship: run `make notices` and commit `licenses/` with it
+([docs/licensing.md](docs/licensing.md)). The `notices` gate suite fails
+when they are stale.
+
 ## Security issues
 
 Do not report them in a public issue: see [SECURITY.md](SECURITY.md).
