@@ -68,7 +68,7 @@ public final class IdentityModel {
         busy = true
         defer { busy = false }
         if case .success = await model.run(.register(), what: "Registering") {
-            model.toast("You are registered. This Mac’s key now signs in as you.")
+            model.toast("You are registered. This \(ClientIdentity.device())’s key now signs in as you.")
         }
     }
 
@@ -104,7 +104,7 @@ public final class IdentityModel {
     /// The Remove button's label for a key.
     public func removeLabel(_ fp: String) -> String {
         guard confirmKey == fp else { return "Remove" }
-        return fp == identity?.fingerprint ? "Sign this Mac out?" : "Really?"
+        return fp == identity?.fingerprint ? "Sign this \(ClientIdentity.device()) out?" : "Really?"
     }
 
     /// The last key cannot be removed.

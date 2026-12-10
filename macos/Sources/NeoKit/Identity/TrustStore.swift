@@ -125,9 +125,9 @@ public protocol SecretStore: Sendable {
     func setSecret(_ value: String?, _ account: String)
 }
 
-/// The Keychain (service org.thenets.mumbleneo.mac.password).
+/// The Keychain (service org.thenets.mumbleneo.mac.password; …ios.password on iOS).
 public struct KeychainSecrets: SecretStore {
-    public static let passwordService = "org.thenets.mumbleneo.mac.password"
+    public static let passwordService = ClientIdentity.passwordKeychainService()
     public let service: String
     public init(service: String = KeychainSecrets.passwordService) { self.service = service }
 

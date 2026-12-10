@@ -158,7 +158,7 @@ public enum CameraGrid {
         let why: String? =
             own ? "Your camera is on"
             : !sameChannel ? "\(what). Join their channel to see it"
-            : !model.cameraSupport.decode ? "\(what). This Mac cannot show camera video"
+            : !model.cameraSupport.decode ? "\(what). This \(ClientIdentity.device()) cannot show camera video"
             : nil
         if let why { return CameraBadge(action: .none, label: own ? "Your camera is on" : "\(user.name)’s camera is on", tooltip: why, pressed: false) }
         let autoShow = model.settings.settings.cameraAutoShow

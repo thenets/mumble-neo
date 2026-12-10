@@ -49,7 +49,7 @@ public enum AvatarPipeline {
         if data.isEmpty { throw AvatarError("That file is empty.") }
         guard let src = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               let uti = CGImageSourceGetType(src), CGImageSourceGetCount(src) > 0 else {
-            throw AvatarError("That file is not an image this Mac can open. Choose a PNG, JPEG, HEIC, WebP or GIF image.")
+            throw AvatarError("That file is not an image this \(ClientIdentity.device()) can open. Choose a PNG, JPEG, HEIC, WebP or GIF image.")
         }
         let format = label(uti as String)
         let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] ?? [:]

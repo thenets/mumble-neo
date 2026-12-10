@@ -35,7 +35,7 @@ extension LiveEngine {
         guard case .connected = status else { return .failure(Self.notConnected) }
         let support = cameraSupport
         if !support.encode {
-            return .failure(CommandError(code: .unimplemented, message: support.reason ?? "This Mac cannot send camera video."))
+            return .failure(CommandError(code: .unimplemented, message: support.reason ?? "This \(ClientIdentity.device()) cannot send camera video."))
         }
         if world.config?.camera.enabled != true {
             return .failure(CommandError(code: .unimplemented, message: "Cameras are turned off on this server."))
