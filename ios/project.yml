@@ -30,10 +30,12 @@ targets:
       - Sources
       - Resources/Assets.xcassets
     dependencies:
-      # Only what compiles for iOS so far; NeoAudio and NeoLive follow as
-      # they are ported.
       - package: MumbleNeo
         product: NeoKit
+      - package: MumbleNeo
+        product: NeoAudio
+      - package: MumbleNeo
+        product: NeoLive
       - package: MumbleNeo
         product: NeoUI
       - package: MumbleNeo
@@ -46,6 +48,10 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_VERSION: "6.0"
+        # A module's extension members only where a file imports it: NeoUI's
+        # view modifiers (neoGlass, …) do not clash with the app's own
+        # copies in files that do not import NeoUI.
+        SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY: YES
         TARGETED_DEVICE_FAMILY: "1"
         SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
         SUPPORTS_MACCATALYST: NO

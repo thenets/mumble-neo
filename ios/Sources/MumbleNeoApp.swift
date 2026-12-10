@@ -1,9 +1,8 @@
-// Mumble Neo for iPhone: the app over the shared package (../macos). For
-// now it runs on NeoKit alone (FakeEngine; the live engine, audio, video and
-// the shared NeoUI screens follow as they build for iOS: see the LIVE and
-// SHARED markers). The screens live under Sources/: App (entry, context,
-// launch switches, navigation), Join, Call (home, voice dock, member sheet),
-// Chat, Settings and Shared (the theme and the placeholders NeoUI replaces).
+// Mumble Neo for iPhone: the app over the shared package (../macos), on the
+// live engine (libneo, NeoAudio, NeoVideo through NeoLive) or FakeEngine
+// (NEO_FAKE). The screens live under Sources/: App (entry, context, launch
+// switches, navigation), Join, Call (home, voice dock, member sheet), Chat,
+// Settings and Shared (the theme and the placeholders NeoUI replaces).
 //
 // At launch it prints one line to stdout, the first of the test mode's
 // "neotest <word> key=value…" lines (macos/Sources/NeoApp/TestMode.swift):
@@ -13,7 +12,9 @@
 // with spaces in a value written as underscores, as TestMode.say does.
 import Foundation
 import NeoKit
+import NeoUI
 import SwiftUI
+import UIKit
 
 @main
 struct MumbleNeoApp: App {
@@ -25,6 +26,12 @@ struct MumbleNeoApp: App {
         let context = AppContext()
         _context = State(initialValue: context)
         context.start()
+        // Leave the server cleanly when the system ends the app (it rarely
+        // says so; a suspended app is just killed), as macOS's
+        // applicationWillTerminate does.
+        NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { context.model.engine.dispose() }
+        }
     }
 
     var body: some Scene {
@@ -33,6 +40,7 @@ struct MumbleNeoApp: App {
                 .environment(context.model)
                 .environment(context.nav)
                 .environment(context.blobs)
+                .environment(context.cameraFrames)
         }
     }
 }
