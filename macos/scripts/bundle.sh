@@ -45,7 +45,12 @@ build="${NEO_BUILD:-$(cd "$root" && git rev-list --count HEAD 2>/dev/null || ech
 printf 'APPL????' >"$app/Contents/PkgInfo"
 
 identity="${MACOS_SIGN_IDENTITY:--}"
-sign() { codesign --force --options runtime --timestamp=none -s "$identity" "$@"; }
+# A secure timestamp (Apple's server, so it needs the network) only with a
+# certificate: notarization requires one, and an ad hoc signature has no use
+# for it.
+timestamp=--timestamp
+[ "$identity" = - ] && timestamp=--timestamp=none
+sign() { codesign --force --options runtime "$timestamp" -s "$identity" "$@"; }
 
 # Sparkle (self-update, docs/macos.md "Updates"): SwiftPM leaves the
 # framework next to the binary, and the app finds it through the rpath

@@ -330,6 +330,10 @@ macos-dist: ## Native macOS app: universal (arm64 + x86_64) release build and a 
 	cd macos && swift build -c release --arch arm64 --arch x86_64
 	CONFIG=release UNIVERSAL=1 macos/scripts/bundle.sh
 	macos/scripts/dmg.sh "$(VERSION)"
+	@# Notarized and stapled when MACOS_NOTARY_PROFILE names a notarytool
+	@# keychain profile (docs/macos.md "Developer ID and notarization"). It
+	@# changes the .dmg, so it comes before anything hashes or signs the file.
+	@if [ -n "$(MACOS_NOTARY_PROFILE)" ]; then macos/scripts/notarize.sh "macos/dist/MumbleNeo-$(VERSION).dmg"; fi
 
 macos-test: macos-libneo ## Native macOS app: swift test on the host (NEO_DEVICE_TESTS=1 adds the audio-device and Keychain tests)
 	macos/scripts/cache-guard.sh

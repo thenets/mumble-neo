@@ -64,8 +64,10 @@ Each client's updater documents how it reads and verifies the manifest
   build with an identity keeps library validation ([macos.md](macos.md#embedding-and-signing)).
   Sparkle accepts an ad hoc update because the DMG's EdDSA signature is
   checked; but each ad hoc version is asked for the microphone and camera
-  again. A Developer ID build keeps those permissions across versions, and
-  `--timestamp` plus notarization would be the next step there.
+  again. A Developer ID build keeps those permissions across versions;
+  with `MACOS_NOTARY_PROFILE` set as well, `macos-dist` notarizes and staples
+  the image ([macos.md](macos.md#developer-id-and-notarization)). Releases
+  so far are ad hoc.
 - **Android**: the debug key unless `ANDROID_KEYSTORE` (and its passwords) is
   set. An update only installs over a build signed with the same key. The
   maintainer keeps the release keystore and an env file with its variables
