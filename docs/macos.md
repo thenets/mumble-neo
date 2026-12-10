@@ -564,6 +564,22 @@ must be valid (not match the old one's). A later move to Developer ID is
 allowed the same way. What an ad hoc app does lose on each update is its
 microphone and camera permissions (they are tied to the code signature).
 
+**From ad hoc to Developer ID** (checked in the VM on 2026-12-10: an ad hoc
+0.0.1 updated itself to a Developer ID 0.0.2, which ran with library
+validation on). The user is asked once more, because what macOS granted was
+tied to the old signature:
+
+- the Keychain asks for the login password to let the app read "Mumble Neo
+  identity key" (and any remembered server password);
+- the microphone and the camera are asked for again (expected for the same
+  reason; not exercised in that test).
+
+Later Developer ID releases share the Team ID and are not asked again. An
+update installed by Sparkle carries no quarantine attribute, so Gatekeeper
+does not check it; notarization matters for the downloaded image, where a
+notarized build opens with the ordinary "downloaded from the Internet"
+confirmation instead of being refused.
+
 ### Testing an update (in the VM only)
 
 An old build and a newer one that trust a throwaway key, the newer one
@@ -588,7 +604,10 @@ NEO_EPHEMERAL=1 NEO_UPDATE_FEED=http://127.0.0.1:8765/mumble-neo/beta/appcast.xm
 ```
 
 "Check for Updates…" offers 0.0.2; Install Update downloads and checks it,
-Install and Relaunch replaces the app, and About shows 0.0.2 (2). For the
+Install and Relaunch replaces the app, and About shows 0.0.2 (2). The
+relaunched app does not inherit the launch environment: `NEO_EPHEMERAL` and
+`NEO_UPDATE_FEED` are gone, so it uses the VM's real Keychain and defaults
+(quit it, and put back the app and its defaults when the test is over). For the
 session cases, run the old build in test mode with the updater forced on
 (`NEO_UPDATER=1 NEO_TEST_JOIN=127.0.0.1:<port> NEO_TEST_TOFU=accept`, stdin
 held open by a FIFO) against a local server: its first check finds 0.0.2
