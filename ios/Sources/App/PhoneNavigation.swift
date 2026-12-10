@@ -7,12 +7,17 @@
 
 import Foundation
 import NeoKit
+import NeoUI
 import Observation
 
 /// A screen pushed over the channel list.
 enum PhoneRoute: Hashable {
     case chat
     case settings
+    /// One settings pane, pushed over Settings.
+    case settingsPane(SettingsPane)
+    /// The camera grid, full screen.
+    case cameras
 }
 
 @MainActor
@@ -35,8 +40,13 @@ final class PhoneNavigation {
         if path.last != .chat { path = [.chat] }
     }
 
-    func openSettings() {
+    func openSettings(_ pane: SettingsPane? = nil) {
         if path.last != .settings { path.append(.settings) }
+        if let pane { path.append(.settingsPane(pane)) }
+    }
+
+    func openCameras() {
+        if path.last != .cameras { path = [.cameras] }
     }
 
     /// Back to the channel list with nothing over it (a new session).
@@ -52,8 +62,19 @@ final class PhoneNavigation {
         case .chat: openChat(model)
         case .directMessage: openChat(model, target: .user(2))
         case .settings: openSettings()
+        case .settingsPane(let name): openSettings(SettingsPane.named(name))
+        case .cameras: openCameras()
         case .member(let s): memberSheet = s
         }
+    }
+}
+
+extension SettingsPane {
+    /// A pane by its name, as NEO_SETTINGS gives it: the title or the case
+    /// name, any case ("voice", "Text & Chat", "chat"); nil for none.
+    static func named(_ raw: String) -> SettingsPane? {
+        let k = raw.lowercased()
+        return available.first { $0.title.lowercased() == k || "\($0)".lowercased() == k }
     }
 }
 

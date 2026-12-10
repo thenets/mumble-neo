@@ -14,8 +14,10 @@
 //   NEO_APPEARANCE=light|dark   force the colour scheme
 //   NEO_SCREEN=<screen>     once joined, open a screen: chat, settings,
 //                           member (Alice's card; member:<session> for
-//                           another), dm (a direct conversation with Alice)
-//   NEO_SETTINGS=1          the same as NEO_SCREEN=settings (macOS's name)
+//                           another), dm (a direct conversation with Alice),
+//                           cameras (the camera grid), settings:<pane>
+//   NEO_SETTINGS=1|<pane>   the same as NEO_SCREEN=settings (macOS's name);
+//                           a pane name opens that pane (voice, video, …)
 //   NEO_DIALOG=<kind>       open a dialog once joined (the DialogRoute kinds
 //                           macOS's NEO_DIALOG takes)
 //   NEO_MIC_MODE=vad|ptt|ptt-mute   start in this transmit mode
@@ -26,6 +28,8 @@
 //                           sheet; name-taken: the refusal under the name)
 //   NEO_DEMO_VOICE=1        seed two voice targets (a whisper to Alice, a
 //                           shout into Gaming) so the whisper control shows
+//   NEO_DEMO_CHAT=1         seed a conversation (Markdown, a mention, a long
+//                           line, a direct message from Alice) for the chat
 //
 // Without NEO_FAKE the app would run on the live engine; until NeoLive
 // builds for iOS it shows the join screen on FakeEngine (EngineFactory).
@@ -38,6 +42,9 @@ enum LaunchScreen: Equatable {
     case chat
     case directMessage
     case settings
+    /// A settings pane by name (SettingsPane.named).
+    case settingsPane(String)
+    case cameras
     case member(SessionID)
 
     init?(_ raw: String) {
@@ -45,7 +52,8 @@ enum LaunchScreen: Equatable {
         switch parts.first {
         case "chat"?: self = .chat
         case "dm"?: self = .directMessage
-        case "settings"?: self = .settings
+        case "settings"?: self = parts.count == 2 ? .settingsPane(parts[1]) : .settings
+        case "cameras"?: self = .cameras
         case "member"?:
             if parts.count == 2 {
                 guard let s = SessionID(parts[1]) else { return nil }
@@ -70,6 +78,7 @@ struct LaunchOptions: Equatable {
     var dialog: String?
     var micMode: MicMode?
     var demoVoice = false
+    var demoChat = false
     var autoJoin = false
     var landscape = false
     /// Lines for stderr: switches that were given but not understood.
@@ -103,8 +112,8 @@ struct LaunchOptions: Equatable {
         if let s = value("NEO_SCREEN") {
             o.screen = LaunchScreen(s)
             if o.screen == nil { o.warnings.append("unknown NEO_SCREEN \(s)") }
-        } else if value("NEO_SETTINGS") != nil {
-            o.screen = .settings
+        } else if let pane = value("NEO_SETTINGS") {
+            o.screen = pane == "1" ? .settings : .settingsPane(pane.lowercased())
         }
         o.dialog = value("NEO_DIALOG")
         if let m = value("NEO_MIC_MODE") {
@@ -112,6 +121,7 @@ struct LaunchOptions: Equatable {
             if o.micMode == nil { o.warnings.append("unknown NEO_MIC_MODE \(m)") }
         }
         o.demoVoice = value("NEO_DEMO_VOICE") == "1"
+        o.demoChat = value("NEO_DEMO_CHAT") == "1"
         o.autoJoin = value("NEO_AUTOJOIN") == "1"
         o.landscape = value("NEO_ORIENTATION") == "landscape"
         o.ephemeral = value("NEO_EPHEMERAL") == "1" || o.fake != nil
@@ -127,6 +137,8 @@ struct LaunchOptions: Equatable {
         case "localVolume"?: .localVolume(session: 2)
         case "userInfo"?: .userInfo(session: 2)
         case "identity"?: .identity
+        case "comment"?: .comment(session: nil)
+        case "avatar"?: .avatar
         case "voiceTargets"?: .voiceTargets
         case "banList"?: .banList
         case "acl"?: .acl(channel: 1)

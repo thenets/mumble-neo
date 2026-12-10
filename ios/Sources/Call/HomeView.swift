@@ -1,9 +1,13 @@
 // The call's home screen: the channel tree with the people in each channel.
 // Tap a channel to move there, a person for their card; your channel is
 // highlighted and the talking rings are live. A row on top leads to the
-// chat with its unread count; the toolbar has Settings and the chat.
+// chat with its unread count, and another to the cameras while someone in
+// your channel has one on; the toolbar has Settings, the cameras and the
+// chat. A long press opens the shared channel and user menus (NeoUI's
+// Menus, filtered by your permissions).
 
 import NeoKit
+import NeoUI
 import SwiftUI
 
 struct HomeView: View {
@@ -16,6 +20,7 @@ struct HomeView: View {
         List {
             Section {
                 ChatEntryRow()
+                if !CameraSummary.people(s).isEmpty { CamerasEntryRow() }
             }
             if !Classic.audience(s).isEmpty {
                 Section { ClassicNotice() }
@@ -46,6 +51,15 @@ struct HomeView: View {
                 }
                 .accessibilityLabel("Settings")
                 .accessibilityIdentifier("open-settings")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    nav.openCameras()
+                } label: {
+                    Image(systemName: model.ownCamera == .idle ? "video" : "video.fill")
+                }
+                .accessibilityLabel("Cameras")
+                .accessibilityIdentifier("open-cameras")
             }
             ToolbarItem(placement: .topBarTrailing) {
                 ChatToolbarButton()
@@ -110,7 +124,7 @@ struct ChatEntryRow: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 4)
-                PlaceholderUnreadBadge(count: unread, mentioned: mentioned)
+                UnreadBadge(count: unread, mentioned: mentioned)
                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
             }
             .contentShape(Rectangle())
@@ -123,6 +137,46 @@ struct ChatEntryRow: View {
     func preview(_ l: ChatLine) -> String {
         let text = Markdown.plainText(l.text).replacingOccurrences(of: "\n", with: " ")
         return l.scope == .system ? text : "\(l.from): \(text)"
+    }
+}
+
+/// The cameras as a row: who has one on in your channel.
+struct CamerasEntryRow: View {
+    @Environment(AppModel.self) private var model
+    @Environment(PhoneNavigation.self) private var nav
+
+    var body: some View {
+        let people = CameraSummary.people(model.state)
+        Button {
+            nav.openCameras()
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "video.fill")
+                    .font(.title3)
+                    .foregroundStyle(Neo.accent)
+                    .frame(width: 36, height: 36)
+                    .background(Neo.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Cameras").font(.body.weight(.semibold)).foregroundStyle(.primary)
+                    Text(CameraSummary.line(people.map(\.name)))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Text("\(people.count)")
+                    .font(.footnote.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Cameras, \(people.count) on")
+        .accessibilityHint("Shows the cameras")
+        .accessibilityIdentifier("open-cameras-row")
     }
 }
 
@@ -159,7 +213,7 @@ struct ChannelRow: View {
                     Image(systemName: "link").font(.caption).foregroundStyle(.tertiary).accessibilityLabel("Linked")
                 }
                 Spacer(minLength: 4)
-                PlaceholderUnreadBadge(count: unread)
+                UnreadBadge(count: unread)
                 if ch.maxUsers > 0 {
                     Text("\(node.users.count)/\(ch.maxUsers)").font(.footnote).monospacedDigit().foregroundStyle(.secondary)
                 } else if !node.users.isEmpty && !here {
@@ -188,14 +242,10 @@ struct ChannelRow: View {
             }
         }
         .contextMenu {
-            // SHARED: NeoUI's MenuEntriesView over Menus.channel(model.state, id)
-            // (the permission-filtered channel menu) replaces these entries.
-            if !here && ch.canEnter {
-                Button("Join Channel", systemImage: "arrow.right.circle") { model.joinChannel(ch.id) }
-            }
-            if ch.parent != nil {
-                Button(listening ? "Stop Listening" : "Listen to Channel", systemImage: "ear") { model.toggleListening(ch.id) }
-            }
+            // The shared channel menu (permission filtered), then the
+            // phone's one extra: a voice target that shouts into it.
+            MenuEntriesView(entries: Menus.channel(model.state, ch.id))
+            Divider()
             Button("Shout to Channel", systemImage: "megaphone") { Task { await model.shoutTo(ch.id) } }
         }
         .onAppear { if here { model.ensurePermissions(ch.id) } }
@@ -217,7 +267,7 @@ struct MemberRow: View {
             nav.memberSheet = user.session
         } label: {
             HStack(spacing: 10) {
-                PlaceholderAvatar(user: user, talking: talking, size: 30)
+                Avatar(user: user, talking: talking, size: 30)
                 Text(user.name)
                     .foregroundStyle(isSelf ? Neo.accent : .primary)
                     .fontWeight(isSelf ? .semibold : .regular)
@@ -229,19 +279,20 @@ struct MemberRow: View {
                         .background(Neo.warn.opacity(0.15), in: Capsule())
                 }
                 Spacer(minLength: 4)
-                if !isSelf { PlaceholderUnreadBadge(count: model.unreadDirect(user.session)) }
+                if !isSelf { UnreadBadge(count: model.unreadDirect(user.session)) }
                 if local.muted == true {
                     Image(systemName: "speaker.slash.fill").font(.footnote).foregroundStyle(Neo.danger)
                         .accessibilityLabel("Muted for you")
                 } else if let v = local.volume, v != 1 {
                     Text("\(Int((v * 100).rounded()))%").font(.caption).monospacedDigit().foregroundStyle(.secondary)
                 }
-                PlaceholderUserGlyphs(user: user)
+                UserGlyphs(user: user)
             }
             .padding(.leading, CGFloat(depth) * 16 + 4)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .contextMenu { UserContextMenu(session: user.session) }
         .accessibilityElement(children: .combine)
         .accessibilityHint("Shows \(isSelf ? "your" : "their") card")
     }

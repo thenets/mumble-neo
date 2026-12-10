@@ -1,25 +1,34 @@
 // The chat, pushed over the channel list: which conversation (your
 // channel's, or a direct one; a strip of chips with their unread counts and
-// a button to message anyone online), the transcript and the composer, with
+// a button to message anyone online), NeoUI's transcript and composer, with
 // the voice dock below it (it folds to one row while the keyboard is up).
 // The conversation logic is the model's (chatTarget, visibleChat, the
 // inbox); the screen counts as read only while it is in front (ChatFocus).
 
 import NeoKit
+import NeoUI
 import SwiftUI
 
 struct ChatScreen: View {
     @Environment(AppModel.self) private var model
     @State private var draft = ""
+    @State private var composerHeight: CGFloat = 0
 
     var body: some View {
         let s = model.state
         let me = s.selfUser
         let channel = me.flatMap { s.channels[$0.channel] }
-        // SHARED: NeoUI's TranscriptView (with its message rows, avatars,
-        // mention styling and the welcome card) replaces PlaceholderTranscript.
-        PlaceholderTranscript(lines: model.visibleChat, selfName: me?.name, highlightMentions: model.settings.settings.highlightMentions)
+        let st = model.settings.settings
+        let lines = model.visibleChat
+        TranscriptView(
+            lines: lines, selfName: me?.name, groupMessages: st.groupMessages, highlightMentions: st.highlightMentions,
+            textScale: st.textScale)
             .id(model.activeConversation)
+            .overlay {
+                if lines.isEmpty {
+                    ContentUnavailableView("No Messages", systemImage: "bubble.left.and.bubble.right", description: Text("Say hello."))
+                }
+            }
             .safeAreaInset(edge: .top, spacing: 0) {
                 VStack(spacing: 0) {
                     ConnectionBanner()
@@ -30,27 +39,38 @@ struct ChatScreen: View {
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                // SHARED: NeoUI's iOS text composer inside ChatView (mentions,
-                // send key, attachments) replaces PlaceholderComposer.
                 VStack(spacing: 0) {
-                    PlaceholderComposer(text: $draft, placeholder: placeholder(channel)) { text in
-                        model.sendChat(text)
-                    } accessory: {
+                    HStack(alignment: .bottom, spacing: 2) {
                         if case .user = model.chatTarget {
-                            EmptyView()
                         } else {
-                            ChatTargetPicker()
+                            TargetPicker()
+                        }
+                        Composer(
+                            text: $draft, placeholder: placeholder(channel), sendKey: st.sendKey, names: mentionNames,
+                            height: $composerHeight
+                        ) { text in
+                            model.sendChat(text)
                         }
                     }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
                     VoiceDock()
-                        .background(.bar)
                 }
+                // One bar behind the composer and the dock, edge to edge (the
+                // dock is narrower than the screen in landscape).
+                .frame(maxWidth: .infinity)
+                .background(.bar)
             }
             .navigationTitle(title(channel))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) { NewMessageMenu() }
             }
+    }
+
+    /// Everyone else, for @mentions.
+    var mentionNames: [String] {
+        model.state.users.values.filter { $0.session != model.state.session }.map(\.name)
     }
 
     func title(_ channel: Channel?) -> String {
@@ -121,7 +141,7 @@ struct ConversationChip: View {
             HStack(spacing: 6) {
                 Image(systemName: systemImage).font(.caption.weight(.semibold))
                 Text(title).lineLimit(1).fontWeight(selected || unread > 0 ? .semibold : .regular)
-                if !selected { PlaceholderUnreadBadge(count: unread, mentioned: mentioned) }
+                if !selected { UnreadBadge(count: unread, mentioned: mentioned) }
             }
             .font(.subheadline)
             .foregroundStyle(selected ? .white : .primary)
@@ -158,29 +178,6 @@ struct NewMessageMenu: View {
             Image(systemName: "square.and.pencil")
         }
         .accessibilityLabel("Direct message")
-    }
-}
-
-/// Where the composer sends in the channel chat: your channel, or it and its subchannels.
-struct ChatTargetPicker: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        @Bindable var m = model
-        Menu {
-            Picker("Send to", selection: $m.chatTarget) {
-                Label("This channel", systemImage: "number").tag(ChatTarget.channel)
-                Label("This channel and its subchannels", systemImage: "list.bullet.indent").tag(ChatTarget.tree)
-            }
-        } label: {
-            Image(systemName: model.chatTarget == .tree ? "list.bullet.indent" : "number")
-                .font(.body.weight(.semibold))
-                .foregroundStyle(Neo.accent)
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-        }
-        .accessibilityLabel("Send to")
-        .accessibilityValue(model.chatTarget == .tree ? "This channel and its subchannels" : "This channel")
     }
 }
 
