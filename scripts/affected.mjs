@@ -128,6 +128,15 @@ const ANDROID = { 'android-test': 'android/' }
 // macos/, every Go package libneo is built from, and the VP9 shim in
 // dotnet/scripts/ (NEO_VPX) select them.
 const MACOS = ['macos-unit', 'macos-e2e']
+// The iPhone app (ios/, an xcodegen project over the same SwiftPM package):
+// ios-unit is `make ios-test`, the package's platform-neutral tests on the
+// iOS simulator (which builds the iOS slices of libneo and NeoVpx); it skips
+// itself off a Mac with Xcode's iOS platform and xcodegen
+// (ios/scripts/toolchain.sh). ios/ selects it alone; the package files it
+// shares with the macOS app (SHARED_PACKAGE) and every input of libneo and
+// NeoVpx select it with MACOS.
+const IOS = ['ios-unit']
+const SHARED_PACKAGE = /^macos\/(Sources\/(?!NeoApp\/)|Tests\/|Package\.(swift|resolved)$|\.swiftpm\/|scripts\/(libneo|vpx)\.sh$)/
 const LIBNEO_CMD = /^server\/cmd\/libneo\//
 // The .NET native clients: gate suites too. dotnet-unit is `make dotnet-test`
 // (the shared projects in dotnet/: libneo and opus cross-built with zig, the
@@ -157,7 +166,7 @@ const NATIVE_E2E = { 'macos-e2e': 'macos/test/e2e-voice.mjs', 'windows-e2e': 'wi
 // for every change: any file can carry a private name. notices-check (make
 // notices-check, seconds) runs when an input of the third-party notices
 // changes (NOTICES_INPUTS, a Go file in the server binary, GLOBAL).
-const GATE = ['public-guard', 'notices-check', 'proto-check', 'go-test', 'web-test', ...Object.keys(ANDROID), ...MACOS.slice(0, 1), ...DOTNET, ...LINUX.slice(0, 1), ...Object.keys(LABS), ...Object.keys(FAKE), 'integration', ...Object.keys(REAL), ...Object.keys(DESKTOP), ...MACOS.slice(1), ...WINDOWS, ...LINUX.slice(1)]
+const GATE = ['public-guard', 'notices-check', 'proto-check', 'go-test', 'web-test', ...Object.keys(ANDROID), ...MACOS.slice(0, 1), ...IOS, ...DOTNET, ...LINUX.slice(0, 1), ...Object.keys(LABS), ...Object.keys(FAKE), 'integration', ...Object.keys(REAL), ...Object.keys(DESKTOP), ...MACOS.slice(1), ...WINDOWS, ...LINUX.slice(1)]
 const ALL_FAKE = Object.keys(FAKE)
 const ALL_REAL = Object.keys(REAL)
 const ALL_APP = [...ALL_FAKE, ...ALL_REAL]
@@ -486,14 +495,14 @@ function select(files) {
     } else if (/^proto\/libneo\//.test(f)) {
       // Only libneo (Go, lnpb), the macOS app (Swift, NeoProto) and the
       // .NET apps (C#, dotnet/src/Neo.Proto, generated at build time) use it.
-      note(['proto-check', 'go-test', ...MACOS, ...DOTNET_ALL], 'libneo C ABI payloads: proto-check (lnpb), Go tests, the macOS app (proto-swift-check), the .NET apps (Neo.Proto)')
+      note(['proto-check', 'go-test', ...MACOS, ...IOS, ...DOTNET_ALL], 'libneo C ABI payloads: proto-check (lnpb), Go tests, the macOS and iOS apps (proto-swift-check, NeoProto), the .NET apps (Neo.Proto)')
     } else if (/^scripts\/tools\//.test(f)) {
-      note(['proto-check', 'macos-unit'], 'pinned code generators: proto-check, and proto-swift-check in macos-unit')
+      note(['proto-check', 'macos-unit', ...IOS], 'pinned code generators: proto-check, proto-swift-check in macos-unit, and the NeoProto ios-unit builds')
     } else if (f === 'scripts/lib/safe-rm.sh') {
       // Sourced only by scripts/tools/*.sh, macos/scripts/*.sh and dotnet/scripts/*.sh.
-      note(['proto-check', ...MACOS, ...DOTNET], 'checked directory removal for the generator, macOS and .NET build scripts')
+      note(['proto-check', ...MACOS, ...IOS, ...DOTNET], 'checked directory removal for the generator, macOS / iOS and .NET build scripts')
     } else if (LIBNEO_CMD.test(f)) {
-      note(['go-test', ...MACOS, ...DOTNET_ALL], 'libneo cgo exports / C header (macos-unit builds and ABI-checks the archive, dotnet-unit the libraries)')
+      note(['go-test', ...MACOS, ...IOS, ...DOTNET_ALL], 'libneo cgo exports / C header (macos-unit and ios-unit build and ABI-check the archives, dotnet-unit the libraries)')
     } else if (Object.values(NATIVE_E2E).includes(f)) {
       note([Object.keys(NATIVE_E2E).find((t) => NATIVE_E2E[t] === f)], 'the native app VM suite itself')
     } else if (f.startsWith('windows/vm/')) {
@@ -513,7 +522,7 @@ function select(files) {
       if (inert) note([], inert.why)
       else note(LINUX, 'native Linux app (its own dotnet build over dotnet/, tested in the Linux VM)')
     } else if (f.startsWith('dotnet/') || f === 'global.json') {
-      if (NEO_VPX.test(f)) note(MACOS, "VP9 shim / libvpx pin: macos/scripts/vpx.sh builds the macOS app's NeoVpx from it")
+      if (NEO_VPX.test(f)) note([...MACOS, ...IOS], "VP9 shim / libvpx pin: macos/scripts/vpx.sh builds the macOS and iOS apps' NeoVpx from it")
       const inert = INERT.find((r) => r.re.test(f))
       if (inert) note([], inert.why)
       else note(DOTNET_ALL, 'shared .NET code of the native clients (dotnet-unit, and the apps built from it)')
@@ -521,7 +530,12 @@ function select(files) {
       if (COPUS.test(f)) note(DOTNET_ALL, "vendored libopus: dotnet/scripts/native.sh builds the .NET apps' opus from it")
       const inert = INERT.find((r) => r.re.test(f))
       if (inert) note([], inert.why)
+      else if (SHARED_PACKAGE.test(f)) note([...MACOS, ...IOS], 'the SwiftPM package and xcframeworks the macOS and iOS apps share (their suites run it)')
       else note(MACOS, 'native macOS app (its own SwiftPM build; only its suites run it)')
+    } else if (f.startsWith('ios/')) {
+      const inert = INERT.find((r) => r.re.test(f))
+      if (inert) note([], inert.why)
+      else note(IOS, 'native iOS app (its xcodegen project over the macOS package; only ios-unit runs it)')
     } else if (/^proto\//.test(f)) {
       note(GATE, 'protocol: proto-check and the full gate')
     } else if (f.startsWith('server/')) {
@@ -573,7 +587,7 @@ function serverFile(f, note) {
   if (testOnly) return
   if (binary.has(pkg)) note(['notices-check'], `${short} is in server/bin/mumble-neo: its imports decide which Go modules the notices list`)
   if (integration.has(pkg)) note(['integration'], `${short} is in the integration suite's build`)
-  if (go().libneo.has(pkg)) note([...MACOS, ...DOTNET_ALL], `${short} is in libneo, the macOS and .NET apps' Go core`)
+  if (go().libneo.has(pkg)) note([...MACOS, ...IOS, ...DOTNET_ALL], `${short} is in libneo, the macOS, iOS and .NET apps' Go core`)
   const tool = SERVER_TOOLS.find((r) => r.re.test(f))
   if (tool) note(tool.suites, tool.why)
   if (!binary.has(pkg)) return
@@ -729,6 +743,7 @@ const GATE_NAME = {
   'desktop-tauri-test': 'desktop-tauri',
   'android-test': 'android',
   'macos-unit': 'macos-unit',
+  'ios-unit': 'ios-unit',
   'macos-e2e': 'macos-e2e',
   'dotnet-unit': 'dotnet-unit',
   'windows-e2e': 'windows-e2e',
