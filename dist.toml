@@ -27,11 +27,10 @@ about = "docs/about.md"
 paths = ["macos/dist", "windows/dist", "linux/dist", "android/dist"]
 
 # The server's container image, under the site's own name: dist.thenets.org
-# answers pulls with a read-only proxy in front of `upstream`, where CI
-# pushes. dist shows a release's Docker row when the upstream has a tag
-# named after its version (0.1.1).
-# `upstream` (the registry/project/name CI pushes to, the PUSH_IMAGE CI
-# variable) is not in this public file: it is supplied at publish time.
+# answers pulls with a read-only proxy in front of the registry CI pushes to
+# (the PUSH_IMAGE CI variable). Which registry that is, is the proxy's
+# configuration, not this file's. dist shows a release's Docker row when a
+# tag named after its version (0.1.1) can be pulled under this name.
 [docker]
 image = "dist.thenets.org/mumble-neo"
 run = "docker run -d -p 8443:8443/tcp -p 8443:8443/udp -v mumble-neo:/data dist.thenets.org/mumble-neo"
