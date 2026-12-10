@@ -101,12 +101,17 @@ public struct TranscriptView: View {
     }
 }
 
-struct TranscriptRow: View {
+public struct TranscriptRow: View {
     let item: TranscriptItem
     let selfName: String?
     @Environment(AppModel.self) private var model
 
-    var body: some View {
+    public init(item: TranscriptItem, selfName: String?) {
+        self.item = item
+        self.selfName = selfName
+    }
+
+    public var body: some View {
         switch item {
         case .day(let label, _):
             HStack {
@@ -132,14 +137,21 @@ struct TranscriptRow: View {
     }
 }
 
-struct MessageRow: View {
+public struct MessageRow: View {
     let line: ChatLine
     let header: Bool
     let mention: Bool
     let isSelf: Bool
     @Environment(AppModel.self) private var model
 
-    var body: some View {
+    public init(line: ChatLine, header: Bool, mention: Bool, isSelf: Bool) {
+        self.line = line
+        self.header = header
+        self.mention = mention
+        self.isSelf = isSelf
+    }
+
+    public var body: some View {
         HStack(alignment: .top, spacing: 10) {
             if header {
                 if let u = model.state.users[line.fromSession] {
@@ -227,9 +239,11 @@ enum MentionStyle {
 }
 
 /// The server's welcome text, opening the chat.
-struct WelcomeCard: View {
+public struct WelcomeCard: View {
     let text: String
-    var body: some View {
+    public init(text: String) { self.text = text }
+
+    public var body: some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "hand.wave.fill").foregroundStyle(Neo.accent).font(.title3)
             Text(Markdown.attributed(text)).fixedSize(horizontal: false, vertical: true)

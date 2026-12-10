@@ -3,15 +3,13 @@
 // EncryptionDialog.tsx; the Classic warning is the native sheet behind the
 // chat's not-end-to-end-encrypted bar (web Classic.tsx shows it inline).
 
-import AppKit
 import NeoKit
 import SwiftUI
 
 /// Put text on the pasteboard and say so.
 @MainActor
 func copyToPasteboard(_ text: String, _ what: String, model: AppModel) {
-    NSPasteboard.general.clearContents()
-    NSPasteboard.general.setString(text, forType: .string)
+    NeoPasteboard.copy(text)
     model.toast("\(what) copied")
 }
 
@@ -47,10 +45,12 @@ struct InfoRowsView: View {
     }
 }
 
-struct ServerInfoView: View {
+public struct ServerInfoView: View {
     @Environment(AppModel.self) private var model
 
-    var body: some View {
+    public init() {}
+
+    public var body: some View {
         let s = model.state
         let info = model.serverInfo
         VStack(alignment: .leading, spacing: 0) {
@@ -86,10 +86,12 @@ struct ServerInfoView: View {
     }
 }
 
-struct EncryptionView: View {
+public struct EncryptionView: View {
     @Environment(AppModel.self) private var model
 
-    var body: some View {
+    public init() {}
+
+    public var body: some View {
         let s = model.state
         let rows = EncryptionInfo.rows(s)
         let e2e = Classic.audience(s).isEmpty
@@ -132,7 +134,7 @@ struct EncryptionView: View {
                 } footer: {
                     Text(EncryptionInfo.classicHint).foregroundStyle(.secondary)
                 }
-                Section("This Mac") {
+                Section("This \(thisDevice)") {
                     LabeledContent("Fingerprint (SHA-256)") {
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
                             Text(model.identity.map { InfoFormat.fingerprint($0.fingerprint) } ?? "…")
@@ -157,10 +159,12 @@ struct EncryptionView: View {
     static func grouped(_ fp: String) -> String { InfoFormat.grouped(fp) }
 }
 
-struct ClassicWarningView: View {
+public struct ClassicWarningView: View {
     @Environment(AppModel.self) private var model
 
-    var body: some View {
+    public init() {}
+
+    public var body: some View {
         let rows = EncryptionInfo.rows(model.state).filter { $0.via != nil }
         VStack(alignment: .leading, spacing: 12) {
             DialogHeader(

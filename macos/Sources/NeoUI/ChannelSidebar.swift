@@ -84,11 +84,13 @@ struct ChannelNodeRows: View {
     }
 }
 
-struct ChannelRow: View {
+public struct ChannelRow: View {
     let node: TreeNode
     @Environment(AppModel.self) private var model
 
-    var body: some View {
+    public init(node: TreeNode) { self.node = node }
+
+    public var body: some View {
         let ch = node.channel
         let here = model.selfUser?.channel == ch.id
         let listening = model.selfUser?.listening.contains(ch.id) == true
@@ -121,11 +123,13 @@ struct ChannelRow: View {
     }
 }
 
-struct UserRow: View {
+public struct UserRow: View {
     let user: User
     @Environment(AppModel.self) private var model
 
-    var body: some View {
+    public init(user: User) { self.user = user }
+
+    public var body: some View {
         let isSelf = user.session == model.state.session
         HStack(spacing: 6) {
             Avatar(user: user, talking: isSelf ? (model.selfTalking ? .normal : nil) : model.talking.context(user.session), size: 18)
@@ -150,11 +154,16 @@ struct UserRow: View {
 }
 
 /// Someone listening to a channel they are not in (yourself: right-click to stop).
-struct ListenerRow: View {
+public struct ListenerRow: View {
     let user: User
     let channel: ChannelID
     @Environment(AppModel.self) private var model
-    var body: some View {
+    public init(user: User, channel: ChannelID) {
+        self.user = user
+        self.channel = channel
+    }
+
+    public var body: some View {
         let own = user.session == model.state.session
         HStack(spacing: 6) {
             Image(systemName: "ear").foregroundStyle(own ? Neo.accent : .secondary).frame(width: 23)

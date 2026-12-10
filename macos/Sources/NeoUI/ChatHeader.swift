@@ -7,10 +7,12 @@
 import NeoKit
 import SwiftUI
 
-struct ConversationBar: View {
+public struct ConversationBar: View {
     @Environment(AppModel.self) private var model
 
-    var body: some View {
+    public init() {}
+
+    public var body: some View {
         let s = model.state
         let channel = s.selfUser.flatMap { s.channels[$0.channel] }
         let people = model.directPeople

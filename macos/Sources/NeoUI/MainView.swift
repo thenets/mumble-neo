@@ -14,7 +14,7 @@ public enum SettingsLauncher {
 
 public struct RootView: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.openSettings) private var openSettings
+    private var openSettings = SettingsOpener()
     let devices: AudioDeviceProviding
 
     public init(devices: AudioDeviceProviding) { self.devices = devices }
@@ -56,7 +56,7 @@ public struct MainView: View {
         .sheet(item: $m.dialogBinding) { route in
             DialogHost(route: route)
         }
-        .frame(minWidth: 760, minHeight: 480)
+        .desktopFrame(minWidth: 760, minHeight: 480)
     }
 }
 
@@ -69,10 +69,12 @@ extension AppModel {
 }
 
 /// While the session is lost: reconnecting in n s, with Retry now.
-struct ConnectionBanner: View {
+public struct ConnectionBanner: View {
     @Environment(AppModel.self) private var model
 
-    var body: some View {
+    public init() {}
+
+    public var body: some View {
         if case let .reconnecting(attempt, retryAt, lastError) = model.state.status {
             TimelineView(.periodic(from: .now, by: 1)) { ctx in
                 let secs = max(0, Int(((retryAt / 1000) - ctx.date.timeIntervalSince1970).rounded(.up)))
@@ -98,10 +100,12 @@ struct ConnectionBanner: View {
     }
 }
 
-struct ToastStack: View {
+public struct ToastStack: View {
     @Environment(AppModel.self) private var model
 
-    var body: some View {
+    public init() {}
+
+    public var body: some View {
         VStack(spacing: 6) {
             ForEach(model.toasts) { t in
                 HStack(spacing: 8) {

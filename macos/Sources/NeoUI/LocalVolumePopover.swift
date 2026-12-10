@@ -24,17 +24,26 @@ extension View {
         ) {
             LocalVolumeControls(session: session, compact: true)
                 .environment(model)
+                #if os(iOS)
+                // A small popover on the iPhone too, not a full-screen sheet.
+                .presentationCompactAdaptation(.popover)
+                #endif
         }
     }
 }
 
 /// The slider, mute and reset: in the popover and in the sheet.
-struct LocalVolumeControls: View {
+public struct LocalVolumeControls: View {
     let session: SessionID
     var compact = false
     @Environment(AppModel.self) private var model
 
-    var body: some View {
+    public init(session: SessionID, compact: Bool = false) {
+        self.session = session
+        self.compact = compact
+    }
+
+    public var body: some View {
         let u = model.state.users[session]
         let local = model.localSettings(for: session)
         let pct = Int(((local.volume ?? 1) * 100).rounded())
@@ -70,11 +79,13 @@ struct LocalVolumeControls: View {
 }
 
 /// After a name: you muted them, or turned them up or down, here.
-struct LocalVolumeGlyph: View {
+public struct LocalVolumeGlyph: View {
     let session: SessionID
     @Environment(AppModel.self) private var model
 
-    var body: some View {
+    public init(session: SessionID) { self.session = session }
+
+    public var body: some View {
         if session != model.state.session, let a = model.localAdjusted(session) {
             if a.muted {
                 StateGlyph(symbol: "speaker.slash.circle", color: .secondary, help: "Muted for you")

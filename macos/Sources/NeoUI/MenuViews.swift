@@ -30,10 +30,12 @@ public enum MenuActions {
 
 /// A user's context menu, asking for the permissions it depends on as it
 /// opens (web userMenu's ensurePermissions).
-struct UserContextMenu: View {
+public struct UserContextMenu: View {
     let session: SessionID
     @Environment(AppModel.self) private var model
-    var body: some View {
+    public init(session: SessionID) { self.session = session }
+
+    public var body: some View {
         if let u = model.state.users[session] { let _ = model.ensurePermissions(u.channel) }
         let _ = model.ensurePermissions(rootChannel)
         MenuEntriesView(entries: Menus.user(model.state, session))
@@ -41,12 +43,14 @@ struct UserContextMenu: View {
 }
 
 /// Menu entries as SwiftUI menu content (context menus, the dock's menus).
-struct MenuEntriesView: View {
+public struct MenuEntriesView: View {
     let entries: [MenuEntry]
     @Environment(AppModel.self) private var model
-    @Environment(\.openSettings) private var openSettings
+    private var openSettings = SettingsOpener()
 
-    var body: some View {
+    public init(entries: [MenuEntry]) { self.entries = entries }
+
+    public var body: some View {
         ForEach(entries) { e in
             switch e.kind {
             case .separator:

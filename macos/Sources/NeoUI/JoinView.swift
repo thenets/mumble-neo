@@ -25,14 +25,20 @@ public struct JoinView: View {
         let error = model.state.joinError
         let busy = status.isJoining
         HStack(spacing: 0) {
+            #if os(macOS)
             if !model.recents.servers.isEmpty {
                 RecentList(pick: pick)
                     .frame(width: 230)
                 Divider()
             }
+            #endif
             ScrollView {
                 VStack(spacing: 18) {
                     header
+                    #if os(iOS)
+                    // No room for a column on a phone: the recent servers above the form.
+                    if !model.recents.servers.isEmpty { RecentChips(pick: pick) }
+                    #endif
                     form(error: error, busy: busy)
                     footer(status: status, busy: busy)
                 }
@@ -41,7 +47,7 @@ public struct JoinView: View {
                 .frame(maxWidth: .infinity)
             }
         }
-        .frame(minWidth: 560, minHeight: 520)
+        .desktopFrame(minWidth: 560, minHeight: 520)
         .onAppear(perform: load)
         .onChange(of: model.state.joinError) { _, e in
             guard let f = e?.joinField else { return }
@@ -55,8 +61,7 @@ public struct JoinView: View {
 
     var header: some View {
         VStack(spacing: 8) {
-            Image(nsImage: NSApp.applicationIconImage)
-                .resizable()
+            AppIconImage()
                 .frame(width: 72, height: 72)
                 .accessibilityHidden(true)
             Text("Join a Server").font(.title.weight(.bold))
@@ -202,11 +207,13 @@ public struct JoinView: View {
 }
 
 /// The servers joined before.
-struct RecentList: View {
+public struct RecentList: View {
     @Environment(AppModel.self) private var model
     let pick: (RecentServer) -> Void
 
-    var body: some View {
+    public init(pick: @escaping (RecentServer) -> Void) { self.pick = pick }
+
+    public var body: some View {
         List {
             Section("Recent Servers") {
                 ForEach(model.recents.servers) { r in
@@ -230,6 +237,37 @@ struct RecentList: View {
         .listStyle(.sidebar)
     }
 }
+
+#if os(iOS)
+/// The recent servers as a row of buttons (the iPhone's join form);
+/// long press to forget one.
+struct RecentChips: View {
+    @Environment(AppModel.self) private var model
+    let pick: (RecentServer) -> Void
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(model.recents.servers) { r in
+                    Button {
+                        pick(r)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(r.address).lineLimit(1)
+                            Text("as \(r.name)").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .contextMenu {
+                        Button("Forget", role: .destructive) { model.recents.forget(r.address) }
+                    }
+                }
+            }
+        }
+        .accessibilityLabel("Recent servers")
+    }
+}
+#endif
 
 /// Trust on first use: the server's certificate is self-signed; show its
 /// fingerprint and ask (the policy of desktop-tauri/src/trust.rs).
