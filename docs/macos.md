@@ -512,6 +512,37 @@ framework with the same Team ID and keeps library validation. Sparkle's
 helpers (`Autoupdate`, `Updater.app`) link no non-system library and need no
 entitlements.
 
+### Developer ID and notarization
+
+A release others download should be signed with a **Developer ID
+Application** certificate and notarized; otherwise Gatekeeper refuses to
+open it until the user allows it by hand in System Settings. Both are the
+maintainer's (they need a paid Apple Developer Program membership), and a
+fork uses its own:
+
+```sh
+# once: the notary credentials, an App Store Connect API key, into the keychain
+xcrun notarytool store-credentials neo-notary --key AuthKey_XXXXXXXXXX.p8 --key-id XXXXXXXXXX --issuer <issuer uuid>
+
+# each release
+MACOS_SIGN_IDENTITY="Developer ID Application: Example Name (TEAMID)" \
+MACOS_NOTARY_PROFILE=neo-notary make macos-dist
+```
+
+- With `MACOS_SIGN_IDENTITY`, `bundle.sh` signs with a secure timestamp
+  (it needs the network) and `dmg.sh` signs the disk image too.
+- With `MACOS_NOTARY_PROFILE`, `macos-dist` then runs `notarize.sh`: it
+  uploads the image, waits for the verdict (printing Apple's log when it is
+  refused), staples the ticket to the image, and asks Gatekeeper (`spctl`)
+  about the image and the app in it.
+- Stapling rewrites the image, so it happens inside `macos-dist`, before the
+  release step hashes and signs the file for the update feed.
+- The app needs no entitlement beyond the microphone and the camera: no
+  JIT, no unsigned memory, and library validation stays on (the framework
+  carries the same Team ID).
+- Keep one certificate (one Team ID) across releases: macOS ties the
+  microphone, camera and Keychain permissions to it.
+
 **Ad hoc to ad hoc updates** pass Sparkle's checks: the archive is verified
 with the EdDSA key before it is opened, and the new app's code signature
 must be valid (not match the old one's). A later move to Developer ID is
