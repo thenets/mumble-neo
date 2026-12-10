@@ -132,10 +132,12 @@ const MACOS = ['macos-unit', 'macos-e2e']
 // ios-unit is `make ios-test`, the package's platform-neutral tests on the
 // iOS simulator (which builds the iOS slices of libneo and NeoVpx); it skips
 // itself off a Mac with Xcode's iOS platform and xcodegen
-// (ios/scripts/toolchain.sh). ios/ selects it alone; the package files it
-// shares with the macOS app (SHARED_PACKAGE) and every input of libneo and
-// NeoVpx select it with MACOS.
-const IOS = ['ios-unit']
+// (ios/scripts/toolchain.sh). ios-e2e is the simulator suite (make ios-e2e,
+// ios/test/e2e-voice.mjs: the app on two simulators against a real server
+// and web clients), skipped on the same terms. ios/ selects them alone; the
+// package files they share with the macOS app (SHARED_PACKAGE, NeoTestMode
+// included) and every input of libneo and NeoVpx select them with MACOS.
+const IOS = ['ios-unit', 'ios-e2e']
 const SHARED_PACKAGE = /^macos\/(Sources\/(?!NeoApp\/)|Tests\/|Package\.(swift|resolved)$|\.swiftpm\/|scripts\/(libneo|vpx)\.sh$)/
 const LIBNEO_CMD = /^server\/cmd\/libneo\//
 // The .NET native clients: gate suites too. dotnet-unit is `make dotnet-test`
@@ -160,13 +162,13 @@ const COPUS = /^macos\/Sources\/COpus\//
 const NEO_VPX = /^dotnet\/scripts\/(neo_vpx(_test)?\.[ch]|vpx-source\.sh)$/
 // The VM suites' scripts: their import graphs (web/integration/native-e2e.mjs,
 // harness.mjs, tap.mjs, e2ee-checks.mjs) select them like a browser suite's.
-const NATIVE_E2E = { 'macos-e2e': 'macos/test/e2e-voice.mjs', 'windows-e2e': 'windows/test/e2e-voice.mjs', 'linux-e2e': 'linux/test/e2e-voice.mjs' }
+const NATIVE_E2E = { 'macos-e2e': 'macos/test/e2e-voice.mjs', 'ios-e2e': 'ios/test/e2e-voice.mjs', 'windows-e2e': 'windows/test/e2e-voice.mjs', 'linux-e2e': 'linux/test/e2e-voice.mjs' }
 // In the order they run: the cheap ones first, to fail fast.
 // public-guard (scripts/public-guard.sh tree and its self-test, seconds) runs
 // for every change: any file can carry a private name. notices-check (make
 // notices-check, seconds) runs when an input of the third-party notices
 // changes (NOTICES_INPUTS, a Go file in the server binary, GLOBAL).
-const GATE = ['public-guard', 'notices-check', 'proto-check', 'go-test', 'web-test', ...Object.keys(ANDROID), ...MACOS.slice(0, 1), ...IOS, ...DOTNET, ...LINUX.slice(0, 1), ...Object.keys(LABS), ...Object.keys(FAKE), 'integration', ...Object.keys(REAL), ...Object.keys(DESKTOP), ...MACOS.slice(1), ...WINDOWS, ...LINUX.slice(1)]
+const GATE = ['public-guard', 'notices-check', 'proto-check', 'go-test', 'web-test', ...Object.keys(ANDROID), ...MACOS.slice(0, 1), ...IOS.slice(0, 1), ...DOTNET, ...LINUX.slice(0, 1), ...Object.keys(LABS), ...Object.keys(FAKE), 'integration', ...Object.keys(REAL), ...Object.keys(DESKTOP), ...MACOS.slice(1), ...IOS.slice(1), ...WINDOWS, ...LINUX.slice(1)]
 const ALL_FAKE = Object.keys(FAKE)
 const ALL_REAL = Object.keys(REAL)
 const ALL_APP = [...ALL_FAKE, ...ALL_REAL]
@@ -536,7 +538,7 @@ function select(files) {
     } else if (f.startsWith('ios/')) {
       const inert = INERT.find((r) => r.re.test(f))
       if (inert) note([], inert.why)
-      else note(IOS, 'native iOS app (its xcodegen project over the macOS package; only ios-unit runs it)')
+      else note(IOS, 'native iOS app (its xcodegen project over the macOS package; only its suites run it)')
     } else if (/^proto\//.test(f)) {
       note(GATE, 'protocol: proto-check and the full gate')
     } else if (f.startsWith('server/')) {
@@ -745,6 +747,7 @@ const GATE_NAME = {
   'android-test': 'android',
   'macos-unit': 'macos-unit',
   'ios-unit': 'ios-unit',
+  'ios-e2e': 'ios-e2e',
   'macos-e2e': 'macos-e2e',
   'dotnet-unit': 'dotnet-unit',
   'windows-e2e': 'windows-e2e',
