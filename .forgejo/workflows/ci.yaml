@@ -44,6 +44,21 @@ env:
   PROTOC_GEN_GO_VERSION: v1.36.11
 
 jobs:
+  public-guard:
+    name: nothing private in the tree or the pushed commits
+    runs-on: docker
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: scripts/public-guard.sh tree
+      # The pushed range; a new ref or an unknown before: the last commit.
+      - run: scripts/public-guard.sh pushed "$OLD" "$NEW"
+        env:
+          OLD: ${{ github.event.before }}
+          NEW: ${{ github.sha }}
+      - run: scripts/public-guard.test.sh
+
   web:
     name: web typecheck + unit tests + build
     runs-on: docker

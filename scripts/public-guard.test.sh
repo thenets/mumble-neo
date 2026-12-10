@@ -123,9 +123,9 @@ git -C "$r" config core.hooksPath .githooks
 # --- message and the commit-msg hook ------------------------------------------------
 m="$tmp/message.txt"
 printf 'Subject\n\nBody with %s\n' "$TRACKER" >"$m"
-expect "message: tracker-id in a message" 1 '^commit message line 3: tracker-id' "$r/scripts/public-guard.sh" message "$m"
+expect "message: tracker-id in a message" 1 '^commit message line 3: tracker-id' G "$r" scripts/public-guard.sh message "$m"
 printf 'Subject\n\nBody\n# a comment: %s\n# ------------------------ >8 ------------------------\n+%s\n' "$TRACKER" "$IP" >"$m"
-expect "message: comments and the diff after the scissors are skipped" 0 "" "$r/scripts/public-guard.sh" message "$m"
+expect "message: comments and the diff after the scissors are skipped" 0 "" G "$r" scripts/public-guard.sh message "$m"
 
 r="$(new_repo hooks)"
 echo x >"$r/a.txt"
@@ -148,7 +148,7 @@ if cmp -s "$tmp/got.txt" "$tmp/want.txt"; then ok "commit-msg: a trailer alone l
 cp "$in" "$tmp/untouched"
 printf 'Subject\n\nNothing to strip.\n' >"$in"
 cp "$in" "$tmp/untouched"
-"$r/scripts/public-guard.sh" strip-session "$in"
+G "$r" scripts/public-guard.sh strip-session "$in"
 if cmp -s "$in" "$tmp/untouched"; then ok "strip-session: a clean message is left alone"; else ko "strip-session: a clean message is left alone"; fi
 
 echo z >>"$r/a.txt"
