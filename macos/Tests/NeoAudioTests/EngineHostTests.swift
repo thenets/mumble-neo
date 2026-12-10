@@ -60,7 +60,22 @@ private final class Probe: @unchecked Sendable {
         set { locked { _signature = newValue } }
     }
 
-    func record(_ r: Result<FakeEngine, Error>) { locked { _outcomes.append(r) } }
+    /// Called with the outcome count after each rebuild, inside onRebuilt
+    /// (on the host's queue): what it asks of the host is queued before any
+    /// retry that rebuild scheduled can run.
+    var afterOutcome: (@Sendable (Int) -> Void)? {
+        get { locked { _afterOutcome } }
+        set { locked { _afterOutcome = newValue } }
+    }
+    private var _afterOutcome: (@Sendable (Int) -> Void)?
+
+    func record(_ r: Result<FakeEngine, Error>) {
+        let (n, hook) = locked {
+            _outcomes.append(r)
+            return (_outcomes.count, _afterOutcome)
+        }
+        hook?(n)
+    }
 
     func factory() -> EngineHost<FakeEngine>.Factory {
         { [self] _, onChange in
@@ -277,12 +292,39 @@ struct EngineHostTests {
         #expect(p.outcomes.count == 5)
         #expect(p.builds == 6) // the start, then five attempts
         #expect(host.withEngine { $0 == nil })
-        // A new request starts over, and stop() cancels the retry it left.
+        // A new request starts over, and stop() cancels the retry it left:
+        // stop() is called the moment that rebuild has failed and scheduled
+        // its retry (0.05 s later), from onRebuilt, so it is not a race.
+        p.afterOutcome = { n in if n == 6 { host.stop() } }
         host.request(immediate: true)
         try await eventually { p.outcomes.count >= 6 }
-        host.stop()
         try await settle(0.6)
         #expect(p.outcomes.count == 6, "a retry ran after stop()")
+    }
+
+    /// iOS interruption during a failing device switch: suspend() cancels the
+    /// pending retry (nothing rebuilds while suspended), and resume() starts
+    /// over with every retry available again.
+    @Test func suspendCancelsAPendingRetryAndResumeStartsClean() async throws {
+        let p = Probe()
+        let host = p.host()
+        try host.start(config: EngineConfig()) { _ in }
+        p.failuresLeft = .max
+        // The third attempt (two retries used) fails, then the call comes in.
+        p.afterOutcome = { n in if n == 3 { host.suspend() } }
+        host.request(immediate: true)
+        try await eventually { p.outcomes.count >= 3 }
+        try await settle(1) // longer than all the retries together (0.75 s)
+        #expect(p.outcomes.count == 3, "a retry ran while suspended")
+        #expect(host.isSuspended)
+        #expect(!host.hasEngine)
+        // The call ends: a fresh rebuild and all four retries again.
+        p.afterOutcome = nil
+        host.resume()
+        try await eventually { p.outcomes.count >= 8 }
+        try await settle(1)
+        #expect(p.outcomes.count == 8, "resume did not get the full set of retries")
+        host.stop()
     }
 
     /// iOS interruption (a phone call): the engine goes, notifications while
