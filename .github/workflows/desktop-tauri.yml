@@ -1,0 +1,83 @@
+# Checks for the Tauri desktop app (desktop-tauri/, docs/desktop-tauri.md) on
+# GitHub, as desktop-tauri.yaml in .forgejo/workflows/ runs them: cargo test
+# and a debug build of the whole app on Linux. Nothing is packaged and the
+# smoke suite does not run (see that file for why).
+#
+# Safe for pull requests from forks: GitHub-hosted runner, read-only token, no
+# secrets, every action pinned by commit.
+#
+# Rust: the runner image's own rustup installs the stable toolchain; rustup
+# checks every component against the channel manifest's SHA-256 digests. No
+# installer script is downloaded (the Forgejo job pipes sh.rustup.rs to sh).
+name: desktop-tauri
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "desktop-tauri/**"
+      - "desktop/static/**"
+      - "desktop/src/picker.ts"
+      - "desktop/src/ipc.ts"
+      - "desktop/scripts/build.mjs"
+      - ".github/workflows/desktop-tauri.yml"
+  pull_request:
+    paths:
+      - "desktop-tauri/**"
+      - "desktop/static/**"
+      - "desktop/src/picker.ts"
+      - "desktop/src/ipc.ts"
+      - "desktop/scripts/build.mjs"
+      - ".github/workflows/desktop-tauri.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: "24"
+  CARGO_TERM_COLOR: never
+
+jobs:
+  check:
+    name: desktop-tauri cargo test + build (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Install the WebKitGTK dev packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            build-essential pkg-config libwebkit2gtk-4.1-dev libsoup-3.0-dev librsvg2-dev \
+            libayatana-appindicator3-dev libssl-dev
+      - name: Rust stable (the runner's rustup)
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            desktop-tauri/target
+          key: tauri-${{ runner.os }}-${{ hashFiles('desktop-tauri/Cargo.lock') }}
+          restore-keys: tauri-${{ runner.os }}-
+      - run: node --version && cargo --version
+      # The picker page (desktop/out/static) is the app's frontendDist: the
+      # build embeds it, so it has to exist first. make desktop-tauri builds both.
+      - run: make desktop-tauri
+      - run: cargo test --locked
+        working-directory: desktop-tauri

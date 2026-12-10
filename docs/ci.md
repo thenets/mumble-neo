@@ -1,12 +1,105 @@
 # CI and the container image
 
-The workflows in `.forgejo/workflows/` are Forgejo Actions workflows. They
-run on the maintainer's Forgejo mirror of this repository, not on GitHub: the
-public repository at <https://github.com/thenets/mumble-neo> has no CI of its
-own yet, so run the checks in [Testing](../README.md#testing) (or `make
-test-changed`) before sending a pull request.
+CI runs in two places while it moves to GitHub:
 
-`ci.yaml` checks every push to `main`, and publishes a multi-arch image
+- **GitHub Actions** (`.github/workflows/`) runs the build-and-test jobs on
+  every push to `main`, on every pull request (forks included) and by hand:
+  the Go, web and protobuf checks, the browser suites, and the Android,
+  desktop and Tauri checks when a change touches those apps
+  ([below](#github-actions)).
+- **The maintainer's Forgejo runner** (`.forgejo/workflows/`) runs the same
+  checks on pushes to `main`, and is still the only place that runs the jobs
+  that need secrets: the container image publish, the desktop installers and
+  the signed Android APK on `v*` tags. Those move to GitHub in a later step;
+  until then the rest of this page, from [What runs when](#what-runs-when)
+  on, describes the Forgejo workflows.
+
+## GitHub Actions
+
+| Workflow | Runs on | Jobs |
+|---|---|---|
+| `public-guard.yml` | every push and pull request | nothing private in the tree or the new commits |
+| `ci.yml` | push to `main`, pull requests, by hand | go, web, proto, e2e (two shards) |
+| `android.yml` | the same, when `android/` changes | debug APK, JVM unit tests, lint |
+| `desktop.yml` | the same, when `desktop/` changes | build (typecheck, compile), smoke (Electron under xvfb, real server) |
+| `desktop-tauri.yml` | the same, when `desktop-tauri/` or the picker page in `desktop/` changes | cargo test and a debug build on Linux |
+
+Each job does what its Forgejo counterpart does, with the same tool versions,
+on `ubuntu-latest`:
+
+- **go**: `go vet ./...` and `go test -race -count=1 ./...` in `server/`
+  (what `make image-test` runs in the Dockerfile's `test` stage), with Go
+  from `actions/setup-go` at the version in `server/go.mod` and
+  `GOTOOLCHAIN=local`.
+- **web**: `npm ci`, type check, vitest, production build, with Node 24 (the
+  Dockerfile's `NODE_VERSION`).
+- **proto**: `make proto-check`; protoc 3.21.12 and protoc-gen-go v1.36.11
+  come from `scripts/tools/` (protoc's zip is checked against its SHA-256).
+- **e2e**: `make server`, then the suites of `make e2e-all` through
+  `scripts/gate.sh`, one at a time (`JOBS=1`) on loopback
+  (`E2E_HOST=127.0.0.1`), split in two shards that run side by side.
+  Chromium is the one `web/package-lock.json` pins (`npx playwright install
+  --with-deps chromium`, `~/.cache/ms-playwright` cached per version). On a
+  failure the per-suite logs are kept as the run's artifact. Like the
+  Forgejo job it is `continue-on-error`: a red e2e job does not fail the run.
+  `scripts/gate.sh` gives a failed suite in `GATE_RETRY` one retry alone.
+  Which suites run on which event: [below](#pull-requests-and-main).
+- **android**: `make android-sdk` (Temurin JDK 21 and the SDK packages,
+  digest-checked, cached), `make android`, `make android-lint`; reports kept
+  as an artifact. The runner image's own JDK and SDK are not used.
+- **desktop smoke**: `xvfb-run -a make desktop-test` with
+  `DESKTOP_NO_SANDBOX=1`, since Ubuntu (24.04 on) does not let an
+  unprivileged process create the user namespaces Chromium's sandbox needs.
+  It also installs the Chromium of the playwright `desktop/package-lock.json`
+  pins, for its camera case (the Forgejo job's image carries one).
+  `continue-on-error`, as on Forgejo.
+- **desktop-tauri**: the WebKitGTK dev packages from apt and Rust stable
+  through the runner's own rustup (which checks each component's SHA-256);
+  no installer script is downloaded.
+
+### Pull requests and `main`
+
+Every pull request gets go, web, proto and the browser suites of `make
+e2e-all`, minus three:
+
+- `relay` starts a Caddy container, which changes the host's network under
+  every browser on it; it runs on pushes to `main` and by hand.
+- `screenshare` and `camera` measure frame pacing and frame rates (30 fps
+  sent, 8-10+ fps drawn). On a standard GitHub-hosted runner (no GPU, few
+  cores) Chromium draws 1-4 fps and both fail every time, the retry alone
+  included, so they do not run by default: start `ci` by hand with
+  `video_suites` to try them (for example on a larger runner), and run them
+  in the local gate. The Forgejo e2e job still runs them.
+
+The lab and fake-engine pages (`vista-lab`, `theme-ui`, … `classic-ui`),
+`e2e-transfers`, `e2e-screenshare-net` and the native clients (macOS,
+Windows, Linux, .NET) run only in the local gate (`make gate`), as before;
+`e2e-speaker` (a PulseAudio container) only by hand.
+
+### Safe for forks
+
+Every workflow has `permissions: contents: read`, uses no secrets and no
+`pull_request_target`, checks out without keeping the token
+(`persist-credentials: false`) and pins each action by commit SHA (the
+version in a comment). A newer push to the same branch or pull request
+cancels the run it supersedes, and every job has a `timeout-minutes`.
+
+### What the release step will need
+
+Porting the remaining Forgejo jobs needs repository secrets, so they must run
+only on pushes to `main` and tags, never on `pull_request`:
+
+- the image publish: the `PUSH_IMAGE` variable and `REGISTRY_USERNAME` /
+  `REGISTRY_PASSWORD`, plus buildx and QEMU;
+- desktop installers: none for the build, `contents: write` for the release
+  upload (GitHub's own token instead of `RELEASE_TOKEN`); dmgs can use a
+  `macos-latest` runner;
+- the Android APK: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
+  `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`.
+
+## What runs when
+
+The Forgejo workflows. `ci.yaml` checks every push to `main`, and publishes a multi-arch image
 (linux/amd64 and linux/arm64), pulled as:
 
 ```
@@ -25,12 +118,10 @@ Two cover the Android app ([android.md](android.md)): `android.yaml` checks
 changes to `android/`, and `android-release.yaml` attaches the APK to each
 `v*` release ([below](#the-android-app)).
 
-## What runs when
-
-No workflow runs on pull requests. The jobs run on a self-hosted runner that
-reaches the host's Docker socket, so they must never run code from a pull
-request nobody has reviewed. A pull request on GitHub is reviewed and checked
-locally by the maintainer, then merged into `main`, whose push runs the
+No Forgejo workflow runs on pull requests. The jobs run on a self-hosted
+runner that reaches the host's Docker socket, so they must never run code
+from a pull request nobody has reviewed. Pull requests are checked on GitHub
+([above](#github-actions)), then merged into `main`, whose push runs the
 workflows on the mirror. Run a workflow on another
 ref by hand (`workflow_dispatch`) when needed.
 
