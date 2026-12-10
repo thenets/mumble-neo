@@ -1,7 +1,8 @@
 /**
  * The shared driver of the native apps' end-to-end suites
- * (macos/test/e2e-voice.mjs, windows/test/e2e-voice.mjs, linux/test/e2e-voice.mjs): a native app in its
- * test mode against the server web/integration/run.sh starts and headless
+ * (macos/test/e2e-voice.mjs, ios/test/e2e-voice.mjs, windows/test/e2e-voice.mjs,
+ * linux/test/e2e-voice.mjs): a native app in its test mode against the
+ * server web/integration/run.sh starts and headless
  * Chromium web clients (harness.mjs, tap.mjs, e2ee-checks.mjs).
  *
  * The app is driven through its test mode (macos/Sources/NeoTestMode/TestMode.swift,
@@ -48,7 +49,7 @@
  *   5  relay forced on both sides
  *   6  avatars and comments (lane 3.5)
  *   7  push to talk, mute, deafen (lane 3.2)
- *   8  camera video (PLATFORM_CAPS.camera; the Mac, Linux and Windows)
+ *   8  camera video (PLATFORM_CAPS.camera; the Mac, the iPhone, Linux and Windows)
  *   identity: register, link codes, the admin token (lane 3.4)
  *
  * Each step is `async (ctx) => …` with `ctx = { h, args, ctl, launch, shot,

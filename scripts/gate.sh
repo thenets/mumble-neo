@@ -114,8 +114,8 @@ add desktop-tauri e2e 'if why=$(desktop-tauri/scripts/toolchain.sh); then make -
 add macos-unit unit 'if why=$(macos/scripts/toolchain.sh); then mkdir -p macos/build && lockf -k macos/build/xcframeworks.lock sh -c "make -s --no-print-directory macos-test && make -s --no-print-directory proto-swift-check"; else echo "macos-unit: SKIPPED: $why"; fi'
 # The iPhone app (ios/): the shared package's platform-neutral tests on the
 # iOS simulator (make ios-test: the iOS slices of the xcframeworks, then each
-# scheme of IOS_TEST_SCHEMES). Without a Mac with Xcode's iOS platform, Go
-# and xcodegen it passes with a SKIPPED line.
+# scheme of IOS_TEST_SCHEMES, then the app's own tests in ios/Tests). Without
+# a Mac with Xcode's iOS platform, Go and xcodegen it passes with a SKIPPED line.
 # Under the same lock as macos-unit, so the two never run side by side.
 add ios-unit unit 'if why=$(ios/scripts/toolchain.sh); then mkdir -p macos/build && lockf -k macos/build/xcframeworks.lock make -s --no-print-directory ios-test; else echo "ios-unit: SKIPPED: $why"; fi'
 # Its end-to-end suite on the host's iOS simulators (make ios-e2e: two of

@@ -63,7 +63,7 @@ Each is an environment variable, or a launch argument of the same name
 
 - **Settings, recent servers, local volumes, TOFU pins:** `UserDefaults`
   (`org.thenets.mumbleneo.mac`), one JSON blob per key (`mumble-neo:settings`
-  holds the web client's settings shape, schema v12). A pin is the SHA-256 of
+  holds the web client's settings shape, schema v13). A pin is the SHA-256 of
   the server's HTTPS certificate, per `host:port`; it is public, not a
   secret.
 - **The identity key:** the Keychain, a generic password with service
