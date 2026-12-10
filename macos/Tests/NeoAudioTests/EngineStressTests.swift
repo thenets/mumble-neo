@@ -36,6 +36,9 @@
 //   NEO_STRESS_SEED     the random schedule's seed (default: random, printed)
 //   NEO_VPIO_RAW=1      also the bare-AVAudioEngine diagnostic (no product
 //                       code: tells whether the race exists on this macOS)
+//   NEO_VPIO_HOLD=1.5   in that diagnostic, hold each stopped engine this many
+//                       seconds before releasing it (default 0: at once);
+//                       engines held overlap the next ones, as in the app
 import AVFAudio
 import CoreAudio
 import Foundation
@@ -44,6 +47,7 @@ import Testing
 
 private let deviceTests = ProcessInfo.processInfo.environment["NEO_DEVICE_TESTS"] == "1"
 private let rawDiagnostic = deviceTests && ProcessInfo.processInfo.environment["NEO_VPIO_RAW"] == "1"
+private let rawHold = ProcessInfo.processInfo.environment["NEO_VPIO_HOLD"].flatMap(Double.init) ?? 0
 private let rounds = ProcessInfo.processInfo.environment["NEO_STRESS_ROUNDS"].flatMap(Int.init) ?? 100
 
 /// SplitMix64: a schedule that a seed replays.
@@ -323,9 +327,12 @@ struct EngineStressTests {
 
     /// Diagnostic, no product code (NEO_VPIO_RAW=1): a bare AVAudioEngine with
     /// voice processing, started, its AGC flipped (a VPIO property change),
-    /// stopped and released at once, from the main thread or another one,
+    /// stopped and released at once, on the test's thread or another one,
     /// while the defaults move. Crashing here means the race is AVFAudio's,
-    /// on this macOS, whatever the app does.
+    /// on this macOS, whatever the app does. With NEO_VPIO_HOLD each stopped
+    /// engine is instead held that long, then released on another queue:
+    /// whether a grace period lets VPIO's pending notifications drain.
+    /// Progress goes to stderr (unbuffered), so a crash shows how far it got.
     @Test(.enabled(if: rawDiagnostic, "NEO_VPIO_RAW=1"), .timeLimit(.minutes(15)))
     func bareVoiceProcessingEngineStopThenRelease() async throws {
         let rig = try Rig()
@@ -335,7 +342,11 @@ struct EngineStressTests {
                                            seed: rng.next())
         let releaseQueue = DispatchQueue(label: "neo.stress.release")
         var started = 0
-        for _ in 0..<rounds {
+        print("STRESS raw hold \(rawHold) s")
+        for i in 0..<rounds {
+            if i % 10 == 0 {
+                FileHandle.standardError.write(Data("RAWPROGRESS hold=\(rawHold) iter=\(i) started=\(started)\n".utf8))
+            }
             var e: AVAudioEngine? = AVAudioEngine()
             let ok: Bool = (try? catchingObjC {
                 let engine = e!
@@ -362,7 +373,12 @@ struct EngineStressTests {
                 e!.inputNode.isVoiceProcessingAGCEnabled.toggle()
                 e!.stop()
             }
-            if Bool.random(using: &rng) {
+            let here = Bool.random(using: &rng)
+            if rawHold > 0 {
+                let moved = e!
+                e = nil
+                releaseQueue.asyncAfter(deadline: .now() + rawHold) { withExtendedLifetime(moved) {} }
+            } else if here {
                 e = nil
             } else {
                 let moved = e!
@@ -370,7 +386,9 @@ struct EngineStressTests {
                 releaseQueue.async { withExtendedLifetime(moved) {} }
             }
         }
+        if rawHold > 0 { try await Task.sleep(for: .seconds(rawHold + 0.5)) }
         releaseQueue.sync {}
+        FileHandle.standardError.write(Data("RAWPROGRESS hold=\(rawHold) iter=\(rounds) started=\(started) done\n".utf8))
         let toggles = toggler.stop()
         print("STRESS raw: \(started)/\(rounds) engines started, \(toggles) default toggles")
         #expect(started > 0)
