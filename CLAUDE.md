@@ -6,10 +6,10 @@ A new feature is developed and polished in the web client (`web/`, with
 whatever it needs in `server/`, `proto/` and `docs/protocol.md`) first, and
 only there.
 
-- Don't implement it in the native clients (`macos/`, `windows/`, `linux/`,
-  `dotnet/`, `desktop/`, `desktop-tauri/`, `android/`) in the same piece of
-  work. They follow once the web version has settled, as separate work, when
-  asked.
+- Don't implement it in the native clients (`macos/`, `ios/`, `windows/`,
+  `linux/`, `dotnet/`, `desktop/`, `desktop-tauri/`, `android/`) in the same
+  piece of work. They follow once the web version has settled, as separate
+  work, when asked.
 - Keep the wire change compatible with clients that do not have the feature
   yet (a capability string, fields older clients ignore).
 

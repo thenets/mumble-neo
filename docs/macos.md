@@ -13,6 +13,11 @@ cancellation, the gate), TOFU certificates, restore after a reconnect, and
 camera video ([below](#camera-video)). Screen sharing, attachments, moderation, ACLs and admin, server status,
 recording and positional audio are later milestones.
 
+The iPhone app ([ios.md](ios.md)) is built from the same SwiftPM package:
+it links every library product here (NeoKit, NeoAudio, NeoVideo, NeoLive,
+NeoUI, NeoTestMode) and only NeoApp, the macOS executable, and Sparkle
+stay the Mac's. A change to the package is a change to both apps.
+
 ## Building and running
 
 Needs a Mac with Xcode and Go (`macos/scripts/toolchain.sh` says what is
@@ -108,6 +113,11 @@ COpus     libopus 1.5.2          NeoProto   swift-protobuf, generated
 NeoVpx    libvpx 1.17.0 + dotnet/scripts/neo_vpx.c (NeoVpx.xcframework, macos/scripts/vpx.sh)
 ──────────── C ABI: libneo.h (LibNeo.xcframework, server/cmd/libneo) ────────────
 ```
+
+Everything under NeoApp's line is shared with the iPhone app; the
+platform differences sit behind a few seams (`AudioPlatform`,
+`ClientIdentity`, `TestModeHost`, `openNeoSettings`;
+[ios.md](ios.md#architecture)).
 
 - **The Engine protocol** (`NeoKit/Engine.swift`) is everything below the UI,
   a port of `web/src/contracts/engine.ts`. `AppModel` binds it to the views.

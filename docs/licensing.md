@@ -85,7 +85,7 @@ The manifest is built so each package can add an artefact (an `artefacts`
 entry with its own `output`, `go` packages and components) and copy its
 file into its package. Still to do, from the licence audit:
 
-- **libneo** (the Go core of the macOS, Windows and Linux apps): an
+- **libneo** (the Go core of the macOS, iPhone, Windows and Linux apps): an
   artefact over `./cmd/libneo` with `"cgo": true`.
 - **Electron desktop app**: notices for `uiohook-napi` and `node-gyp-build`;
   libuiohook is LGPL-3.0-or-later and statically inside `uiohook-napi.node`,
@@ -110,6 +110,10 @@ file into its package. Still to do, from the licence audit:
 - **macOS app**: `Contents/Resources/Credits.rtf` (AppKit's About panel
   shows it) with Sparkle's `LICENSE` and its external licences, libopus,
   libvpx and libneo's modules.
+- **iPhone app**, before it is distributed: a notices file in the app
+  bundle, shown from Settings, with libopus (COpus), libvpx (`LICENSE`,
+  `PATENTS`), libneo's Go modules and swift-protobuf. No Sparkle: the app
+  does not link it.
 - **Tauri app**, before its first release: `cargo about` over the three
   targets, including the MPL-2.0 crates' source location.
 - **The container image's ffmpeg source**: `SOURCE` points at ffmpeg.org
