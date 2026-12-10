@@ -1,7 +1,12 @@
 # CI and the container image
 
-`.forgejo/workflows/ci.yaml` runs on Forgejo Actions at github.com. It
-checks every push to `main`, and publishes a multi-arch image
+The workflows in `.forgejo/workflows/` are Forgejo Actions workflows. They
+run on the maintainer's Forgejo mirror of this repository, not on GitHub: the
+public repository at <https://github.com/thenets/mumble-neo> has no CI of its
+own yet, so run the checks in [Testing](../README.md#testing) (or `make
+test-changed`) before sending a pull request.
+
+`ci.yaml` checks every push to `main`, and publishes a multi-arch image
 (linux/amd64 and linux/arm64) to quay.io:
 
 ```
@@ -18,10 +23,11 @@ changes to `android/`, and `android-release.yaml` attaches the APK to each
 ## What runs when
 
 No workflow runs on pull requests. The jobs run on a self-hosted runner that
-reaches the host's Docker socket, so a pull request from a fork could run
-code on that host; the project lands work by pushing to `main` and does not
-use pull requests. Run a workflow on another ref by hand (`workflow_dispatch`)
-when needed.
+reaches the host's Docker socket, so they must never run code from a pull
+request nobody has reviewed. A pull request on GitHub is reviewed and checked
+locally by the maintainer, then merged into `main`, whose push runs the
+workflows on the mirror. Run a workflow on another
+ref by hand (`workflow_dispatch`) when needed.
 
 | Event | Jobs | Published tags |
 |---|---|---|
@@ -73,7 +79,7 @@ Locally, `make gate` (scripts/gate.sh) runs the whole gate with `JOBS` (6)
 suites at a time and `make e2e-all` runs the browser suites `E2E_JOBS` (6) at
 a time: each suite already owns its server, port and data directory. The e2e
 job sets `E2E_JOBS=1`, because nothing here says how big the runner is. On a
-dev box with 24 cores and 12 GB the gate takes about 4 minutes at `JOBS=6`
+workstation with many cores the gate takes about 4 minutes at `JOBS=6`
 against about 12 one after another; each suite in flight costs one to three
 Chromium processes (300-500 MB each) and a few cores.
 
@@ -98,11 +104,8 @@ To use that in CI:
 - The `integration` job (a real `mumble-server` and libopus in the image) is
   gone: there is no murmur any more, and the Go integration suite runs inside
   the `go` job.
-- The separate `image.yaml` workflow, which pushed
-  `quay.io/dednets/mumble-neo` for amd64 and arm64, is merged
-  into this one; the multi-arch build now goes to `thenets/mumble-neo`. A
-  deployment that followed `internal/mumble-neo:latest` has to switch to
-  `thenets/mumble-neo:latest`
+- The separate `image.yaml` workflow is merged into this one. A deployment
+  of the gateway-era image switches to `quay.io/dednets/mumble-neo:latest`
   when its compose file is updated for the new server (8443/tcp + 8443/udp,
   no murmur; see [deployment.md](deployment.md)).
 
@@ -145,7 +148,7 @@ which is how to redo a release whose upload failed.
 
 macOS dmgs need hdiutil, which exists only on macOS, and nothing is signed
 on any system ([desktop.md](desktop.md#installing) tells users how to open
-unsigned apps). To build dmgs, register a Forgejo runner on a Mac with the
+unsigned apps). To build dmgs, register a runner on a Mac with the
 label `macos` and the host executor, with node, npm, git and make installed; then
 set `DESKTOP_MACOS_RUNNER` to `true` under **Settings → Actions →
 Variables**.
@@ -157,35 +160,31 @@ WebKitGTK 4.1 dev packages and Rust (rustup), then runs `make desktop-tauri`
 (the picker page and a debug build) and `cargo test`. It packages nothing and
 runs no smoke test yet.
 
-## One-time setup
+## Setting up CI on a Forgejo instance
 
-### 1. The registry: quay.io
+What the workflows expect, for whoever runs them (a fork on another Forgejo,
+or the maintainer's mirror).
 
-The image goes to `quay.io/dednets/mumble-neo`, pushed by the robot
-`a robot account`. Its credential is already in Forgejo as two **user-level**
-secrets, so nothing is set per
-repository:
+### Registry credentials
+
+The publish job logs in to quay.io with two secrets, the name and token of a
+robot account that may push to the image repository:
 
 | Secret | Value |
 |---|---|
-| `QUAY_USERNAME` | `a robot account` |
+| `QUAY_USERNAME` | the robot account's name |
 | `QUAY_PASSWORD` | the robot's token |
 
-Nothing is set up per repository on quay either: `dednets` is an organization
-in which the robot may create repositories, so the first push creates one. A
-repository created that way is private until it is made public in quay's
-settings.
+A quay repository created by a robot's first push is private until it is made
+public in quay's settings. To publish elsewhere, change `IMAGE` in `ci.yaml`
+and the login step.
 
-### 2. The mirror: Harbor
+After the quay push, the job also pushes the same tags to a mirror registry
+(`MIRROR_IMAGE` in `ci.yaml`, with the secrets `REGISTRY_USERNAME` and
+`REGISTRY_PASSWORD`). A fork that has no mirror deletes `MIRROR_IMAGE` and the
+two mirror steps.
 
-Until 2026-12 the image lived at `quay.io/dednets/mumble-neo`,
-and a deployment still pulls it from there, so the publish job pushes the same
-tags to it after the quay push. It uses the Harbor robot in the user-level
-secrets `REGISTRY_USERNAME` (the full name, `robot$example+…`) and
-`REGISTRY_PASSWORD`. When nothing pulls from Harbor any more, delete
-`MIRROR_IMAGE` and the two mirror steps from `ci.yaml`.
-
-### 3. A runner
+### A runner
 
 Every job asks for `runs-on: docker`. The runner's job image must carry node
 and npm (the checkout action and the web job need them), git, make and the
@@ -200,7 +199,7 @@ container:
 ```
 
 `docker run --privileged` (for the binfmt handler) goes to the host daemon
-through that socket.
+through that socket, which is why no workflow runs on pull requests.
 
 ## Releasing
 
@@ -234,8 +233,8 @@ make publish      # buildx amd64+arm64, push every tag in TAGS (needs docker log
 
 | Symptom | Cause |
 |---|---|
-| `unauthorized` at login or push | On quay: the robot `a robot account` lost its token or its place in the organization; a login that succeeds does not prove it may push. On the mirror: `REGISTRY_USERNAME` must be the robot's full name including `robot$`, with Push on `thenets`. |
-| `Cannot connect to the Docker daemon` | The job container has no docker socket; see [the runner](#3-a-runner). |
+| `unauthorized` at login or push | The robot account lost its token or its write permission on the repository; a login that succeeds does not prove it may push. For a Harbor robot, `REGISTRY_USERNAME` is the full name including `robot$`. |
+| `Cannot connect to the Docker daemon` | The job container has no docker socket; see [the runner](#a-runner). |
 | Jobs stay queued | No online runner carries the `docker` label. |
 | `multiple platforms feature is currently not supported for docker driver` | `make publish` needs a buildx builder (`docker buildx create --use`); the workflow creates one. |
 | desktop-release: `releases API answered 401` or `403` | The automatic token cannot write releases on this instance; create an access token with `write:repository` and store it as the `RELEASE_TOKEN` secret. |
