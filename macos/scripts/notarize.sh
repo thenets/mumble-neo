@@ -22,7 +22,10 @@ profile="${MACOS_NOTARY_PROFILE:?notarize.sh: MACOS_NOTARY_PROFILE names no nota
 
 # The service only accepts a Developer ID signature with a secure timestamp;
 # say so here instead of after the upload.
-if ! codesign -dvv "$dmg" 2>&1 | grep -q '^Authority=Developer ID Application'; then
+# (Into a variable first: grep -q in a pipeline would end codesign early,
+# and pipefail would then report a failure for a correctly signed image.)
+signature="$(codesign -dvv "$dmg" 2>&1 || true)"
+if ! grep -q '^Authority=Developer ID Application' <<<"$signature"; then
 	echo "notarize.sh: $dmg is not signed with a Developer ID Application certificate (build with MACOS_SIGN_IDENTITY)" >&2
 	exit 1
 fi
