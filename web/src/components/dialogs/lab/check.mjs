@@ -135,6 +135,19 @@ async function checkDialog(page, label, width) {
   if (info.bodyOverflow > 1) fail(`${where}: dialog body overflows horizontally by ${info.bodyOverflow}px`)
   await checkCentred(page, where)
 
+  // Server info links to the third-party notices, which Vite serves here as
+  // every server does (web/build/notices.ts).
+  if (label === 'Server info') {
+    const notices = await dlg.evaluate(async (el) => {
+      const a = [...el.querySelectorAll('a')].find((x) => /third-party notices/i.test(x.textContent ?? ''))
+      if (!a) return { href: null }
+      const r = await fetch(a.href)
+      return { href: a.getAttribute('href'), status: r.status, head: (await r.text()).split('\n')[0] }
+    })
+    if (notices.href !== '/THIRD_PARTY_NOTICES.txt') fail(`${where}: no "Third-party notices" link to /THIRD_PARTY_NOTICES.txt (${notices.href})`)
+    else if (notices.status !== 200 || !/^Third-party notices/.test(notices.head)) fail(`${where}: ${notices.href} answered ${notices.status}, "${notices.head}"`)
+  }
+
   // Focus trap: Tab and Shift+Tab never leave the dialog. The page checks
   // where focus is after every press (on its keyup, so after the Tab's
   // default action), which saves a round trip per press; a press whose keyup

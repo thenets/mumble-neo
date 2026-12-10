@@ -1,6 +1,7 @@
 import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
 import { uiBuildPlugin } from './build/uiBuild'
+import { noticesPlugin } from './build/notices'
 
 // The dev server proxies the HTTP API to a locally running mumble-neo server
 // (HTTPS on :8443 with a self-signed certificate, hence secure: false). The
@@ -21,7 +22,9 @@ function allowedHosts(mode: string): string[] {
 
 export default defineConfig(({ mode }) => ({
   // uiBuildPlugin: the build id the auto-update compares (web/build/uiBuild.ts).
-  plugins: [react(), uiBuildPlugin()],
+  // noticesPlugin: THIRD_PARTY_NOTICES.txt beside index.html, and a check that
+  // the bundle holds no npm package it leaves out (web/build/notices.ts).
+  plugins: [react(), noticesPlugin(), uiBuildPlugin()],
   server: {
     host: '0.0.0.0',
     // `make web-dev` passes --port $(WEB_PORT) (5174); keep the default in step.
@@ -35,6 +38,8 @@ export default defineConfig(({ mode }) => ({
   },
   worker: {
     format: 'es',
+    // The workers' bundles are checked too; the page's build emits the file.
+    plugins: () => [noticesPlugin({ emit: false })],
   },
   build: {
     outDir: 'dist',
