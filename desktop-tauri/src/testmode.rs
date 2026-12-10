@@ -20,6 +20,13 @@
 //! encoder and decoder support, a real VP9 round trip, and the camera opened. The
 //! result rides on the page report as "camera".
 //!
+//! With MUMBLE_NEO_DESKTOP_TEST_AUDIO=1 a server's page also runs
+//! test/audio-probe.js (after the camera probe, when that runs too): the
+//! microphone stopped and opened again many times, round the device list and
+//! back-to-back, as a device switch does underneath, and what the web view offers
+//! for choosing a speaker (setSinkId). The result rides on the page report as
+//! "audio".
+//!
 //! The page reports through its title. A server's page is a remote origin: Tauri's
 //! IPC refuses it any command without a capability for it (an app ACL manifest,
 //! which bridge.rs owns), and the server's Content-Security-Policy (connect-src
@@ -48,9 +55,13 @@ use tauri::{AppHandle, Runtime, WebviewWindow};
 pub const RECORD_ENV: &str = "MUMBLE_NEO_DESKTOP_TEST_RECORD";
 pub const USER_DATA_ENV: &str = "MUMBLE_NEO_DESKTOP_USER_DATA";
 pub const CAMERA_ENV: &str = "MUMBLE_NEO_DESKTOP_TEST_CAMERA";
+pub const AUDIO_ENV: &str = "MUMBLE_NEO_DESKTOP_TEST_AUDIO";
 
 /// The camera probe (see the module comment), put ahead of the report script.
 const CAMERA_PROBE: &str = include_str!("../test/camera-probe.js");
+
+/// The microphone and speaker switching probe (see the module comment), likewise.
+const AUDIO_PROBE: &str = include_str!("../test/audio-probe.js");
 
 /// The start of a title that is a report, not the page's own title.
 const MARKER: &str = "\u{2063}neotest:";
@@ -228,22 +239,37 @@ pub fn init_script() -> String {
         return String::new();
     }
     let camera = camera_mode(std::env::var(CAMERA_ENV).ok().as_deref());
+    let audio = audio_mode(std::env::var(AUDIO_ENV).ok().as_deref());
     let script = REPORT_SCRIPT
         .replace("__MARKER__", MARKER)
         .replace("__PART__", PART)
-        .replace("__CAMERA__", camera);
-    if camera.is_empty() {
-        script
-    } else {
-        with_probe(&script)
-    }
+        .replace("__CAMERA__", camera)
+        .replace("__AUDIO__", audio);
+    with_probes(&script, !camera.is_empty(), !audio.is_empty())
 }
 
-/// The probe ahead of the report script. The semicolon matters: the probe ends in
-/// a function expression and the report script starts with "(", so joined bare
-/// the report would become a call of the probe and never run.
-fn with_probe(script: &str) -> String {
-    format!("{CAMERA_PROBE};\n{script}")
+/// The probes asked for, ahead of the report script. The semicolons matter: a probe
+/// ends in a function expression and the report script starts with "(", so joined
+/// bare the report would become a call of the probe and never run.
+fn with_probes(script: &str, camera: bool, audio: bool) -> String {
+    let mut out = String::new();
+    for (on, probe) in [(camera, CAMERA_PROBE), (audio, AUDIO_PROBE)] {
+        if on {
+            out.push_str(probe);
+            out.push_str(";\n");
+        }
+    }
+    out.push_str(script);
+    out
+}
+
+/// MUMBLE_NEO_DESKTOP_TEST_AUDIO's value as the report script reads it: "1" (run
+/// the probe) or "" (no probe).
+fn audio_mode(value: Option<&str>) -> &'static str {
+    match value {
+        Some("1") => "1",
+        _ => "",
+    }
 }
 
 /// MUMBLE_NEO_DESKTOP_TEST_CAMERA's value as the report script reads it: "full",
@@ -290,16 +316,39 @@ mod tests {
     }
 
     #[test]
-    fn the_probe_and_the_report_are_separate_statements() {
-        let joined = with_probe(REPORT_SCRIPT);
-        let boundary = joined.find("\n(() => {").expect("the report script's IIFE");
-        assert!(joined[..boundary].trim_end().ends_with(';'));
+    fn the_probes_and_the_report_are_separate_statements() {
+        for (camera, audio) in [(true, false), (false, true), (true, true)] {
+            let joined = with_probes(REPORT_SCRIPT, camera, audio);
+            let boundary = joined.find("\n(() => {").expect("the report script's IIFE");
+            assert!(joined[..boundary].trim_end().ends_with(';'));
+            assert_eq!(joined.contains(CAMERA_PROBE), camera);
+            assert_eq!(joined.contains(AUDIO_PROBE), audio);
+            if camera && audio {
+                // Two function expressions in a row need the semicolon between them too.
+                let between = joined.find(AUDIO_PROBE).unwrap();
+                assert!(joined[..between].trim_end().ends_with(';'));
+            }
+        }
+        assert_eq!(with_probes(REPORT_SCRIPT, false, false), REPORT_SCRIPT);
     }
 
     #[test]
     fn camera_probe_defines_its_entry_point() {
         assert!(CAMERA_PROBE.contains("window.neoCameraProbe = async function"));
         assert!(REPORT_SCRIPT.contains("'__CAMERA__'"));
+    }
+
+    #[test]
+    fn audio_mode_values() {
+        assert_eq!(audio_mode(Some("1")), "1");
+        assert_eq!(audio_mode(Some("0")), "");
+        assert_eq!(audio_mode(None), "");
+    }
+
+    #[test]
+    fn audio_probe_defines_its_entry_point() {
+        assert!(AUDIO_PROBE.contains("window.neoAudioProbe = async function"));
+        assert!(REPORT_SCRIPT.contains("'__AUDIO__'"));
     }
 }
 
@@ -308,8 +357,9 @@ const REPORT_SCRIPT: &str = r#"
   if (window.top !== window) return
   const MARKER = '__MARKER__'
   const CAMERA = '__CAMERA__'
+  const AUDIO = '__AUDIO__'
   const PART = '__PART__', PART_SIZE = 600
-  let last = '', real = null, busy = false, queue = [], camera = null
+  let last = '', real = null, busy = false, queue = [], camera = null, audio = null
   const state = (why) => ({
     why,
     href: location.href,
@@ -324,6 +374,7 @@ const REPORT_SCRIPT: &str = r#"
     neoPicker: typeof window.neoPicker,
     brokenImages: Array.from(document.images).filter((i) => i.complete && i.naturalWidth === 0).map((i) => i.getAttribute('src')),
     camera,
+    audio,
   })
   // One marker at a time: set it, give the title-changed handler a moment, restore.
   const pump = () => {
@@ -359,11 +410,21 @@ const REPORT_SCRIPT: &str = r#"
   addEventListener('DOMContentLoaded', () => report('domcontentloaded'))
   addEventListener('load', () => {
     report('load')
-    // A server's page only (it has the bridge; the picker does not).
-    if (CAMERA && typeof window.neoDesktop === 'object' && typeof window.neoCameraProbe === 'function') {
-      window.neoCameraProbe({ getUserMedia: CAMERA === 'full' })
+    // A server's page only (it has the bridge; the picker does not). One probe at
+    // a time: the camera's, then the microphone's.
+    const server = typeof window.neoDesktop === 'object'
+    let next = Promise.resolve()
+    if (CAMERA && server && typeof window.neoCameraProbe === 'function') {
+      next = next
+        .then(() => window.neoCameraProbe({ getUserMedia: CAMERA === 'full' }))
         .then((r) => { camera = r }, (e) => { camera = { error: String((e && e.message) || e) } })
         .then(() => report('camera'))
+    }
+    if (AUDIO && server && typeof window.neoAudioProbe === 'function') {
+      next = next
+        .then(() => window.neoAudioProbe())
+        .then((r) => { audio = r }, (e) => { audio = { error: String((e && e.message) || e) } })
+        .then(() => report('audio'))
     }
   })
   let n = 0

@@ -169,6 +169,24 @@ By hand, in a debug build: open Web Inspector on the server's page
 (right-click, Inspect Element), paste `desktop-tauri/test/camera-probe.js`
 into the console, and run `await neoCameraProbe()`.
 
+**Switching the microphone and the speaker.** The switching is the web
+client's (its browser suite covers it in Chromium); what is the app's is the
+web view and the media-capture delegate above, which a reopened microphone
+may go through each time. The smoke suite runs
+`desktop-tauri/test/audio-probe.js` after the camera probe
+(`MUMBLE_NEO_DESKTOP_TEST_AUDIO=1`): it stops and reopens the microphone round
+the device list by id and back to the default, several rounds, then opens
+several back-to-back and keeps the last, and checks that every open gives a
+live track on the device asked for, that nothing else is left live, and that
+the delegate granted only the chosen origin. For the speaker it reports, as
+information, whether the web view has `setSinkId` (on `AudioContext` or only
+on `<audio>`; without it the client offers only Default), how many speakers
+it lists, and what `setSinkId` answers outside a user gesture (WebKit refuses
+it there; the client tries again on the next click). A machine with no
+microphone passes with a note; `DESKTOP_TAURI_AUDIO=0` skips the probe. By
+hand: paste the file into Web Inspector's console and run
+`await neoAudioProbe()`.
+
 ## The smoke suite and test mode
 
 `make desktop-tauri-test` runs `cargo test` (addresses, the settings file),
@@ -190,6 +208,8 @@ file:
   `MUMBLE_NEO_DESKTOP_TOFU=yes`, which only debug builds honour;
 - `MUMBLE_NEO_DESKTOP_TEST_CAMERA=1` (or `codecs`) runs the camera probe on a
   server's page and adds its result to the page report as `camera`;
+  `MUMBLE_NEO_DESKTOP_TEST_AUDIO=1` the microphone switching probe after it,
+  as `audio`;
 - `quit` on stdin (or stdin closing) quits the app cleanly.
 
 It checks that the picker shows with no server; that
