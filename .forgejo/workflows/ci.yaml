@@ -89,7 +89,7 @@ jobs:
       - run: make image-test
 
   proto:
-    name: generated protobuf code is up to date
+    name: generated protobuf code and third-party notices are up to date
     runs-on: docker
     container:
       image: mcr.microsoft.com/playwright:v1.63.0-noble
@@ -110,6 +110,9 @@ jobs:
       # The checkout belongs to another uid than the container's root.
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - run: make proto-check
+      # The committed licenses/ notices against the Go modules compiled into
+      # the server and the web bundle's npm packages (docs/licensing.md).
+      - run: make notices-check
 
   e2e:
     name: browser suites (Playwright, real server)

@@ -195,6 +195,15 @@ public-guard: ## Nothing private in the tracked files (scripts/public-guard.sh t
 	scripts/public-guard.sh tree
 	scripts/public-guard.test.sh
 
+.PHONY: notices notices-check
+# docs/licensing.md. Both read the Go module cache (go list may download a
+# module, as a build would) and web/node_modules.
+notices: web/node_modules ## Regenerate the third-party notices in licenses/ (from licenses/THIRD_PARTY.json, the Go modules in the server binary, the web bundle's npm packages)
+	node scripts/notices.mjs
+
+notices-check: web/node_modules ## Fail if `make notices` would change the committed notices in licenses/
+	node scripts/notices.mjs --check
+
 hooks: ## Turn on the git hooks in .githooks/ (the public guard on commit and push) for this clone and its worktrees
 	git config core.hooksPath .githooks
 	@echo "hooks: core.hooksPath=.githooks (pre-commit, commit-msg, pre-push)"

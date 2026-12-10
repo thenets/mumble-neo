@@ -154,8 +154,10 @@ const NEO_VPX = /^dotnet\/scripts\/(neo_vpx(_test)?\.[ch]|vpx-source\.sh)$/
 const NATIVE_E2E = { 'macos-e2e': 'macos/test/e2e-voice.mjs', 'windows-e2e': 'windows/test/e2e-voice.mjs', 'linux-e2e': 'linux/test/e2e-voice.mjs' }
 // In the order they run: the cheap ones first, to fail fast.
 // public-guard (scripts/public-guard.sh tree and its self-test, seconds) runs
-// for every change: any file can carry a private name.
-const GATE = ['public-guard', 'proto-check', 'go-test', 'web-test', ...Object.keys(ANDROID), ...MACOS.slice(0, 1), ...DOTNET, ...LINUX.slice(0, 1), ...Object.keys(LABS), ...Object.keys(FAKE), 'integration', ...Object.keys(REAL), ...Object.keys(DESKTOP), ...MACOS.slice(1), ...WINDOWS, ...LINUX.slice(1)]
+// for every change: any file can carry a private name. notices-check (make
+// notices-check, seconds) runs when an input of the third-party notices
+// changes (NOTICES_INPUTS, a Go file in the server binary, GLOBAL).
+const GATE = ['public-guard', 'notices-check', 'proto-check', 'go-test', 'web-test', ...Object.keys(ANDROID), ...MACOS.slice(0, 1), ...DOTNET, ...LINUX.slice(0, 1), ...Object.keys(LABS), ...Object.keys(FAKE), 'integration', ...Object.keys(REAL), ...Object.keys(DESKTOP), ...MACOS.slice(1), ...WINDOWS, ...LINUX.slice(1)]
 const ALL_FAKE = Object.keys(FAKE)
 const ALL_REAL = Object.keys(REAL)
 const ALL_APP = [...ALL_FAKE, ...ALL_REAL]
@@ -252,9 +254,15 @@ const GLOBAL = [
   /^web\/package(-lock)?\.json$/,
   /^web\/(vite|vitest)\.config\.ts$/,
   /^web\/tsconfig[^/]*\.json$/,
-  /^web\/build\/uiBuild\.ts$/,
+  /^web\/build\/(uiBuild|notices)\.ts$|^web\/build\/node-fs\.d\.ts$/,
   /^server\/go\.(mod|sum)$/,
 ]
+
+// What scripts/notices.mjs reads besides the lockfile and go.mod (GLOBAL
+// already): its manifest and texts, itself, the project licence, and the
+// vendored components and their licence files. Additive: the file's own rule
+// still applies.
+const NOTICES_INPUTS = /^licenses\/|^scripts\/notices\.mjs$|^LICENSE$|^web\/vendor\/|^proto\/mumble\/|^server\/internal\/opusnorm\/libopus\/|^macos\/Sources\/COpus\/COPYING$/
 
 // Nothing in the gate reads these.
 const INERT = [
@@ -262,13 +270,14 @@ const INERT = [
   { re: /^docs\//, why: 'documentation' },
   { re: /^design\//, why: 'design mocks and prototypes' },
   { re: /^LICENSE$/, why: 'licence' },
+  { re: /^licenses\/|^scripts\/notices\.mjs$/, why: 'third-party notices (notices-check covers them)' },
   { re: /^dist\.toml$/, why: 'release configuration: only `dist publish` reads it' },
   { re: /^\.gitignore$|\/\.gitignore$|\.gitkeep$/, why: 'git bookkeeping' },
   { re: /^\.claude\//, why: 'agent settings' },
   { re: /^scripts\/affected\.mjs$/, why: 'this selector' },
   { re: /^scripts\/public-guard(\.test)?\.sh$|^\.githooks\/|^\.public-guard\.(allow|local\.example)$|^\.github\//, why: 'the public guard (public-guard runs for every change anyway)' },
   { re: /^scripts\/dev-restart\.sh$/, why: 'make dev' },
-  { re: /^scripts\/(build-[a-z]+-wasm\.sh|deepfilter-wasm\.rs)$/, why: 'WebAssembly rebuild scripts (their output is committed and mapped)' },
+  { re: /^scripts\/(build-[a-z]+-wasm\.sh|deepfilter-wasm\.rs|deepfilter-crates\.mjs)$/, why: 'WebAssembly rebuild scripts (their output is committed and mapped)' },
   { re: /^scripts\/mumble-client-e2e\//, why: 'make e2e-mumble (outside the gate)' },
   { re: /^scripts\/shots\//, why: 'product screenshots (scripts/shots/run.sh, outside the gate)' },
   { re: /^web\/integration\/(speaker[^/]*|speaker-audio\.mjs)$/, why: 'make e2e-speaker (outside the gate)' },
@@ -470,6 +479,7 @@ function select(files) {
       why(targets, `${f}: ${reason}`)
       out.push([targets, reason])
     }
+    if (NOTICES_INPUTS.test(f)) note(['notices-check'], 'an input of the third-party notices (make notices)')
 
     if (GLOBAL.some((re) => re.test(f))) {
       note(GATE, 'build / harness file: full gate')
@@ -561,6 +571,7 @@ function serverFile(f, note) {
   // A _test.go file or a testdata fixture only reaches its own package's tests.
   const testOnly = /_test\.go$/.test(f) || /\/testdata\//.test(f)
   if (testOnly) return
+  if (binary.has(pkg)) note(['notices-check'], `${short} is in server/bin/mumble-neo: its imports decide which Go modules the notices list`)
   if (integration.has(pkg)) note(['integration'], `${short} is in the integration suite's build`)
   if (go().libneo.has(pkg)) note([...MACOS, ...DOTNET_ALL], `${short} is in libneo, the macOS and .NET apps' Go core`)
   const tool = SERVER_TOOLS.find((r) => r.re.test(f))
@@ -711,7 +722,7 @@ if (opts.mode === 'dry' || !targets.length) process.exit(0)
 // The selected targets run through scripts/gate.sh, in parallel (JOBS), under
 // its suite names; proto-check is not a gate suite and runs first, alone.
 const GATE_NAME = {
-  'go-test': 'go', 'web-test': 'vitest', integration: 'integration',
+  'go-test': 'go', 'web-test': 'vitest', integration: 'integration', 'notices-check': 'notices',
   e2e: 'e2e', 'e2e-real': 'voice', 'e2e-default': 'default-voice',
   'test-join': 'join', 'test-settings': 'settings', 'test-status': 'status', 'test-unsupported': 'unsupported',
   'desktop-test': 'desktop',

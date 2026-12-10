@@ -52,7 +52,9 @@ ref by hand (`workflow_dispatch`) when needed.
 - **proto**: `make proto-check` in the Playwright image (Ubuntu noble) with
   Go, `protoc-gen-go` and noble's `protoc` 3.21.12 installed: regenerates the
   Go and TypeScript code from `proto/neo/v1/neo.proto` and fails if it differs
-  from what is committed.
+  from what is committed. Then `make notices-check`: the third-party notices
+  in `licenses/` must match the Go modules compiled into the server and the
+  web bundle's npm packages ([licensing.md](licensing.md)).
 - **e2e**: `make server && make e2e-all` in
   `mcr.microsoft.com/playwright:v1.63.0-noble` (Chromium for playwright
   1.63.0, the version `web/package-lock.json` pins) with Go installed in the

@@ -1,7 +1,11 @@
-# The image only needs the server module and the web client sources.
+# The image only needs the server module, the web client sources and the
+# licence files.
 *
 !server/
 !web/
+# The licence and the third-party notices, shipped in the image.
+!LICENSE
+!licenses/
 
 # Build output, state and dependencies are rebuilt inside the image.
 **/node_modules
