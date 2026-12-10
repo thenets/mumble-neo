@@ -930,6 +930,7 @@ async function voiceDesktop(ctx, vc, dave, src, userState) {
     vc.send('device input default')
     await vc.next('devices', (e) => e.input === 'default', 5000)
   }
+  await deviceStorm(ctx, vc, dave, src)
 
   vc.send('processing ec=on ns=on agc=off')
   const on = await vc.next('audio-report', () => true, 5000)
@@ -951,6 +952,61 @@ async function voiceDesktop(ctx, vc, dave, src, userState) {
   vc.send('loopback off')
   const lbOff = await vc.next('loopback', () => true, 5000)
   h.check('the loopback test stops', lbOff?.on === '0', lbOff?.line ?? 'no answer')
+}
+
+/**
+ * Inputs and outputs switched many times during the call, a regression
+ * guard for a teardown race (the Mac client crashed when the input changed
+ * mid-call): each "device" word changes the settings, which rebuild the
+ * running engine on the UI thread. Most switches go back to back without
+ * waiting for the answer, the rest after short gaps. Then the app is still
+ * up, the engine runs on the last choice with no error, and the voice flows
+ * both ways. Test mode's devices are virtual (one, "virtual", or the
+ * default); real devices switching under a live engine are the VM's unit
+ * tests (DeviceSwitchStressTests, PulseAudio null sinks).
+ */
+async function deviceStorm(ctx, vc, dave, src) {
+  const { h, args } = ctx
+  const ids = (kind) => ['default', ...new Set(vc.lines.filter((e) => e.word === 'device' && e.kind === kind).map((e) => e.id))]
+  const inputs = ids('input')
+  const outputs = ids('output')
+  if (!h.check('device storm: an input and an output to switch to besides the defaults', inputs.length >= 2 && outputs.length >= 2,
+    `inputs ${inputs.join(',')} outputs ${outputs.join(',')}`)) return
+  const gaps = [0, 0, 0, 0, 0, 10, 30, 80, 200]
+  let input = 'default'
+  let output = 'default'
+  const started = Date.now()
+  for (let i = 0; i < 40; i++) {
+    const kind = i % 3 === 2 ? 'output' : 'input'
+    const list = kind === 'input' ? inputs : outputs
+    const next = list[(list.indexOf(kind === 'input' ? input : output) + 1) % list.length]
+    if (kind === 'input') input = next
+    else output = next
+    const mark = vc.lines.length
+    vc.send(`device ${kind} ${next}`)
+    const gap = gaps[i % gaps.length]
+    if (gap > 0) {
+      await vc.waitFor('devices', (e) => e[kind] === next, 5000, mark)
+      await sleep(gap)
+    }
+  }
+  // Leave it on a chosen input and output, not the defaults.
+  const final = vc.lines.length
+  for (const [kind, id] of [['input', inputs[1]], ['output', outputs[1]]]) vc.send(`device ${kind} ${id}`)
+  const last = await vc.waitFor('devices', (e) => e.input === inputs[1] && e.output === outputs[1], 10000, final)
+  h.check(`device storm: 42 switches answered, the last choice kept (${Date.now() - started} ms)`, !!last && vc.exit === null,
+    last?.line ?? `no answer${vc.exit ? `; the app exited: ${JSON.stringify(vc.exit)}` : ''}`)
+  await sleep(1000)
+  vc.send('audio-report')
+  const rep = await vc.next('audio-report', () => true, 5000)
+  h.check('device storm: the engine runs after it, with no error', rep?.running === '1' && rep?.error === '-', rep?.line ?? 'no answer')
+  const heard = await h.hearPeer(dave, src, args.settle)
+  h.check(`device storm: ${dave.name} still hears the app`, heard.heard, `ratio ${heard.ratio.toFixed(1)}`)
+  const hears = await vc.hears(BOB, args.settle)
+  h.check(`device storm: the app still hears ${dave.name}`, hears.heard, fmt(hears, BOB))
+  const reset = vc.lines.length
+  for (const kind of ['input', 'output']) vc.send(`device ${kind} default`)
+  await vc.waitFor('devices', (e) => e.input === 'default' && e.output === 'default', 5000, reset)
 }
 
 // ── the app ─────────────────────────────────────────────────────────────────
