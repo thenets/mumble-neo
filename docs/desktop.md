@@ -299,19 +299,22 @@ image, which CI uses), and `--mac` builds only the zip: a dmg needs macOS.
 ## Releasing
 
 Pushing a `v*` tag releases the app alongside the image
-([CI](ci.md#the-desktop-app)):
+([CI](ci.md#releases-on-github)):
 
 ```sh
 git tag v1.2.3
 git push origin v1.2.3
 ```
 
-`.forgejo/workflows/desktop-release.yaml` builds the installers with the
+`.github/workflows/desktop-release.yml` builds the installers with the
 tag's version (`1.2.3`) and attaches them, with `SHA256SUMS.txt`, to the
-`v1.2.3` release, creating it if it does not exist. A tag with a `-` in it
-(`v1.3.0-rc.1`) makes a pre-release. Running the workflow by hand with a tag
-builds that tag again and replaces the assets of the same name.
+`v1.2.3` GitHub release, creating it if it does not exist: AppImage and deb
+(x64), the NSIS installer and a zip (x64, built under wine), and dmgs and
+zips (x64, arm64) built on a GitHub-hosted Mac and signed ad hoc. A tag with
+a `-` in it (`v1.3.0-rc.1`) makes a pre-release. Running the workflow by hand
+with a tag builds that tag again and replaces the assets of the same name.
 
-macOS dmgs need a macOS runner. Until one is registered (label `macos`) and
-the repository variable `DESKTOP_MACOS_RUNNER` is `true`, a release carries
-the macOS zips built on Linux, unsigned and best effort, and no dmg.
+`.forgejo/workflows/desktop-release.yaml`, which does the same for the
+Forgejo release (macOS dmgs only with a macOS runner there, otherwise
+Linux-built zips), stays until a tagged release has gone through the GitHub
+one ([CI](ci.md#releases-on-github)).

@@ -528,22 +528,25 @@ users must uninstall (and lose their identity keys) to move to a new one.
 ## Releasing
 
 Pushing a `v*` tag releases the APK with the desktop installers and the
-image ([CI](ci.md#the-android-app)):
+image ([CI](ci.md#releases-on-github)):
 
 ```sh
 git tag v1.2.3
 git push origin v1.2.3
 ```
 
-`.forgejo/workflows/android-release.yaml` builds the APK with the tag's
+`.github/workflows/android-release.yml` builds the APK with the tag's
 version (versionName `1.2.3`, versionCode `1002003`: major × 1000000 +
 minor × 1000 + patch) and attaches `mumble-neo-1.2.3.apk` and its `.sha256`
-to the `v1.2.3` release. A pre-release tag (`v1.3.0-rc.1`) gets the same
+to the `v1.2.3` GitHub release. A pre-release tag (`v1.3.0-rc.1`) gets the same
 versionCode as its final release, which therefore installs over it. The
-project key comes from the repository secrets `ANDROID_KEYSTORE_BASE64`
+project key comes from the Actions secrets `ANDROID_KEYSTORE_BASE64`
 (`base64 -w0 mumble-neo.jks`), `ANDROID_KEYSTORE_PASSWORD`,
-`ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`; without them the job signs
-with a throwaway debug key and warns.
+`ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD` (all optional); without them
+the job signs with a throwaway debug key and warns. The Forgejo workflow
+`.forgejo/workflows/android-release.yaml` does the same for the Forgejo
+release, with the same secret names, until a tagged release has gone through
+the GitHub one ([CI](ci.md#releases-on-github)).
 
 The version in the tree is `neoVersion` in `android/gradle.properties`, used
 by local builds; `make android-apk ANDROID_VERSION=1.2.3` overrides it.

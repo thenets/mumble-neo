@@ -1,7 +1,7 @@
 # Checks for the Android app (android/, docs/android.md) on GitHub: the debug
 # APK, the JVM unit tests and lint, as android.yaml in .forgejo/workflows/
-# runs them. The signed release APK stays there until the release jobs are
-# ported (docs/ci.md).
+# runs them. The signed release APK is built by android-release.yml on v*
+# tags (docs/ci.md, "Releases on GitHub").
 #
 # Safe for pull requests from forks: GitHub-hosted runner, read-only token, no
 # secrets, every action pinned by commit. `make android-sdk` downloads the JDK
