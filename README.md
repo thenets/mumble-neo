@@ -92,9 +92,9 @@ The wire contract is [docs/protocol.md](docs/protocol.md), with the schema in
 - The web client updates itself: a page left open across a server upgrade
   reloads into the new build and joins the same channel again
   ([deployment](docs/deployment.md#updating)).
-- A desktop app (Linux, macOS, Windows) with global push-to-talk, a tray
-  icon with connection and mute status, an unread badge and a screen-share
-  picker ([below](#desktop-app)).
+- A Tauri desktop shell in progress (macOS first) with global push-to-talk,
+  a tray icon with connection and mute status and an unread badge
+  ([below](#desktop-app-tauri)).
 - An Android app that keeps voice going with the screen off, with the same
   server picker and certificate pinning ([below](#android-app)).
 - Native apps for macOS, Windows and Linux ([below](#native-macos-app)),
@@ -184,35 +184,13 @@ Edge and other Chromium browsers, and Firefox. Safari is best effort. A
 browser without WebTransport gets an explanation instead of the join screen;
 one that cannot encode Opus can still join and listen.
 
-## Desktop app
+## Desktop app, Tauri
 
-`desktop/` is an Electron app for Linux (AppImage, deb), Windows (installer,
-zip) and macOS (dmg, zip; Intel and Apple silicon). It does not bundle the
-web client: it asks for a server (`host:port`, remembered, the last one
-reopened; `mumble-neo://host:port` links), then loads `https://<server>/`, so
-the server keeps serving and updating the UI and each server's identity key
-stays in the app's storage. A self-signed certificate is trusted on first
-use: the app shows its SHA-256 fingerprint, pins it, and refuses the server
-if it changes. On top of the page it adds global push-to-talk (hold to talk;
-toggle only on Wayland, which lets no program see another's keys), a tray icon with
-connection and mute status, an unread badge, a screen-share picker and
-Switch server in its menus.
-
-CI's tag workflow (`.github/workflows/desktop-release.yml`) builds unsigned
-installers for a `v*` release and attaches them to its GitHub release, but no release has been tagged yet: the downloads on
-<https://dist.thenets.org/mumble-neo/> are the native apps below. To build
-from the tree:
-
-```sh
-make desktop-run DESKTOP_SERVER=192.168.1.10:8443   # run it against a server
-make desktop-dist                                   # installers for this system, in desktop/dist/
-```
-
-[docs/desktop.md](docs/desktop.md) covers installing (Gatekeeper and
-SmartScreen warnings), certificates and resetting a pin, push-to-talk
-permissions, where data lives, building and releasing.
-`desktop-tauri/` is the same shell in Tauri (macOS first, a 4 MB app; in
-progress): [docs/desktop-tauri.md](docs/desktop-tauri.md).
+`desktop-tauri/` is a thin desktop shell in Tauri 2 (macOS first, a 4 MB
+app; in progress). It does not bundle the web client: it asks for a server,
+then loads `https://<server>/`, and adds global push-to-talk, a tray icon and
+an unread badge on top of the page: [docs/desktop-tauri.md](docs/desktop-tauri.md).
+The native apps below are the ones to install.
 
 ## Native macOS app
 
@@ -287,9 +265,8 @@ updates.
 
 ## Android app
 
-`android/` is a native Kotlin app (Android 10 and later): the same design as
-the desktop app, a server picker and then the server's own page in a
-WebView, with trust on first use for a self-signed certificate. While you
+`android/` is a native Kotlin app (Android 10 and later): a thin shell, a
+server picker and then the server's own page in a WebView, with trust on first use for a self-signed certificate. While you
 are connected it runs a foreground service with an ongoing notification
 (server, muted / deafened / talking, unread count), so voice keeps working
 with the screen off or another app in front. Global push-to-talk and screen
@@ -335,7 +312,6 @@ signing and releasing.
 | `make test-unsupported` | browsers without WebTransport or an Opus encoder are told so |
 | `make e2e-all` | every browser suite above except `e2e-speaker`, each against a fresh server, `E2E_JOBS` (6) at a time (`E2E_JOBS=1`: one by one) |
 | `make gate` | the whole gate at once: build once, then `go vet` + Go unit tests, vitest, every lab page and every browser suite, `JOBS` (6) at a time; prefixed live output, a log per suite in `.gate/logs/latest/`, a pass/fail + duration table, non-zero on any failure (`SUITES="e2e go theme-ui"` narrows it; `scripts/gate.sh --list`) |
-| `make desktop-test` | the desktop app (Electron, under xvfb) against a real server: smoke test |
 | `make desktop-tauri-test` | the Tauri desktop app: `cargo test`, then its smoke test against a real server (the gate skips it without Rust) |
 | `make macos-test` | the native macOS app's unit tests (Swift, on the host: no Keychain, no devices); `make macos-e2e` is its end-to-end suite, run only in the `mumble-neo-mac` test VM (`MACOS_GATE=1`) |
 | `make ios-test` | the native iPhone app's tests on the iOS simulator: the shared Swift package's platform-neutral targets, then the app's own (the gate skips it without Xcode's iOS platform, Go and xcodegen) |
@@ -392,15 +368,14 @@ web/                          the web client (Vite, React, TypeScript)
   src/engine/                 the worker that wires net + audio
   src/state/ src/components/  UI state and React components
   integration/                browser end-to-end suites
-desktop/                      the desktop app (Electron shell around the server's page; electron-builder)
-desktop-tauri/                the same shell in Tauri 2 (Rust, the system web view; macOS first)
+desktop-tauri/                a desktop shell around the server's page in Tauri 2 (Rust, the system web view; macOS first)
 macos/                        the native macOS app (SwiftUI, Swift audio, libneo: server/cmd/libneo)
 ios/                          the native iPhone app (an xcodegen project over macos/'s Swift package)
 dotnet/                       the .NET projects the Windows and Linux apps share (core, audio, video, native bindings, updates)
 windows/                      the native Windows app (WinUI 3, C# on .NET 9, WASAPI, libneo.dll); windows/vm/ its test VM
 linux/                        the native Linux app (GTK 4 + libadwaita, C#); linux/vm/ its test VM
 android/                      the Android app (Kotlin, the server's page in a WebView)
-design/                       design system and prototypes
+design/                       design system, prototypes and the app art every native app uses (design/icons/)
 docs/                         deployment, configuration, protocol, CI, the apps, releases
 scripts/dev-restart.sh        what make dev runs
 ```

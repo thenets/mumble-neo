@@ -1,6 +1,6 @@
-// The desktop app's bridge. The Electron app (desktop/) loads this server's
-// own page in a window and, on that origin only, its preload exposes
-// window.neoDesktop. The Android app (android/, a WebView shell) injects the
+// The desktop app's bridge. The Tauri desktop app (desktop-tauri/) loads this
+// server's own page in a window and, on that origin only, its init script
+// exposes window.neoDesktop (desktop-tauri/src/bridge.rs). The Android app (android/, a WebView shell) injects the
 // same object with platform 'android'; there is no global push-to-talk key
 // there (see hasGlobalPushToTalk), and setStatus drives its foreground-service
 // notification. In a browser there is none. This module is the only
@@ -8,10 +8,10 @@
 // preload that throws (or a newer one that changed a method) costs the
 // feature, never the page.
 //
-// The contract is fixed by the desktop app's preload:
+// The contract, which every app that injects it follows:
 //   version, platform
 //   onPushToTalk(cb)          the OS-wide hotkey, even unfocused; returns unsubscribe
-//   setPushToTalkKey(acc)     an Electron accelerator, null = off
+//   setPushToTalkKey(acc)     an accelerator (Electron's syntax), null = off
 //   setBadge(count)           the unread count, 0 clears
 //   setStatus(s)              connected / muted / deafened / talking (the tray)
 //   switchServer()            back to the app's server picker

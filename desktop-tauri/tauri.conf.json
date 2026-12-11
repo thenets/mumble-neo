@@ -5,7 +5,7 @@
   "version": "0.1.0",
   "identifier": "org.thenets.mumbleneo.tauri",
   "build": {
-    "frontendDist": "../desktop/out/static",
+    "frontendDist": "out",
     "beforeBuildCommand": {
       "script": "make desktop-tauri-assets",
       "cwd": ".."

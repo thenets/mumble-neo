@@ -1,5 +1,5 @@
 // Trust on first use for a server's HTTPS certificate, with the policy of
-// desktop-tauri/src/trust.rs (and desktop/src/certs.ts):
+// desktop-tauri/src/trust.rs:
 //
 //   - a certificate the system verifies is never asked about (libneo
 //     accepts it silently and never reports it);

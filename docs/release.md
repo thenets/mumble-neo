@@ -7,9 +7,8 @@ signing key, so only the maintainer releases). `dist.toml` at the root of this
 repo tells it which files in `*/dist` are which platform and architecture.
 
 This is separate from the container image (built from `main` and from release
-tags after CI passes) and from the `v*` tag release workflows
-(`desktop-release.yml` and `android-release.yml` on GitHub,
-[ci.md](ci.md#releases-on-github): the Electron installers and an APK
+tags after CI passes) and from the `v*` tag release workflow
+(`android-release.yml` on GitHub, [ci.md](ci.md#releases-on-github): an APK
 attached to the tag's GitHub release).
 
 ## A release
@@ -68,12 +67,12 @@ make release-publish RELEASE_VERSION=1.2.3 DIST_CHANNEL=beta
   anything. `dist` checks the bytes, not the signer: check the APK was
   signed with the project's key (`apksigner verify --print-certs`; a
   release run without the signing secrets signs with a debug key).
-- The release workflows never replace a published asset
+- The release workflow never replaces a published asset
   ([ci.md](ci.md#releases-on-github)), so the bytes dist signed stay the
   bytes GitHub serves.
-- The other platforms could follow the same way once their GitHub release
-  files are the ones their updaters take; today those are the Electron
-  installers, not the native apps on the site.
+- The other platforms could follow the same way once their packages are
+  built and attached to the tag's GitHub release too; today only the APK
+  is.
 
 ## What is on the site
 

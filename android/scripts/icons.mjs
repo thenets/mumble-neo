@@ -2,7 +2,7 @@
 // Generates the Android launcher icon (committed; run it again only to change
 // it): `make android-icons`, or `node android/scripts/icons.mjs`.
 //
-// The art is the desktop app's (desktop/scripts/icons.mjs, desktop/build/
+// The art is the shared app art's (design/icons/icons.mjs, design/icons/
 // icon.svg): the join screen's microphone (web/src/components/JoinScreen.tsx
 // MIC_PATH) on the aurora sky, split into the two layers of an adaptive icon:
 //
@@ -11,7 +11,7 @@
 //   mipmap-anydpi/ic_launcher.xml                 the adaptive icon (+ the mic as the monochrome layer)
 //
 // 108 dp layers at mdpi..xxxhdpi. Rendered by Playwright's Chromium, as the
-// desktop icons are, so it draws what a browser would. Playwright comes from
+// shared icons are, so it draws what a browser would. Playwright comes from
 // web/node_modules (`make web/node_modules`), or PLAYWRIGHT_FROM=<a dir with
 // node_modules/playwright>.
 

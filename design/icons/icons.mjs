@@ -1,27 +1,36 @@
 #!/usr/bin/env node
-// Generates the app's icons into desktop/build/ (committed; run this again
-// only to change them): `npm run icons`, or `node scripts/icons.mjs`.
+// Generates the apps' shared icons into design/icons/ (committed; run this
+// again only to change them): `make app-icons`, or `node design/icons/icons.mjs`.
 //
-//   build/icon.svg        the source: the join screen's logo (web/src/components/
+//   icon.svg              the source: the join screen's logo (web/src/components/
 //                         JoinScreen.tsx MIC_PATH on the aurora glass tile, join.css)
-//   build/icon.png        512x512, Linux and the window icon
-//   build/icon.ico        16-256 px, Windows (PNG entries)
-//   build/icon.icns       16-1024 px, macOS (PNG entries)
-//   build/app-icons/          what the app loads at run time (copied into out/icons):
-//     icon.png            the window and the picker's logo (256)
-//     tray-<state>.png    the tray icon per state (offline, idle, talking, muted, deafened)
-//     badge-<n>.png       Windows taskbar overlay for 1-9 and 9+ unread
+//   icon.png              512x512: the Linux app (Flatpak, AppImage), dist.toml
+//   icon.ico              16-256 px, Windows (PNG entries)
+//   icon.icns             16-1024 px, macOS (PNG entries)
+//   app-icons/            what the apps load at run time:
+//     icon.png            the window icon and the Tauri picker's logo (256)
+//     tray-<state>.png    the tray icon per state (offline, idle, talking, muted,
+//                         deafened): the Windows and Linux apps
+//     badge-<n>.png       a taskbar overlay for 1-9 and 9+ unread
 //
-// Rendered by Playwright's Chromium (a dev dependency), so it draws exactly
-// what a browser would; ICO and ICNS are written here (both just wrap PNGs).
+// The Android and iOS icons (android/scripts/icons.mjs, ios/scripts/icons.mjs)
+// draw the same art; desktop-tauri/icons is the Tauri app's own set (its tray/
+// icons are copies of app-icons/).
+//
+// Rendered by Playwright's Chromium, so it draws exactly what a browser would;
+// ICO and ICNS are written here (both just wrap PNGs). Playwright comes from
+// web/node_modules (`make web/node_modules`), or PLAYWRIGHT_FROM=<a dir with
+// node_modules/playwright>.
 
 import fs from 'node:fs'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { chromium } from 'playwright'
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const out = path.join(root, 'build')
+const out = path.dirname(fileURLToPath(import.meta.url))
+const root = path.resolve(out, '../..')
+const from = process.env.PLAYWRIGHT_FROM ? path.resolve(process.env.PLAYWRIGHT_FROM) : path.join(root, 'web')
+const { chromium } = createRequire(path.join(from, 'package.json'))('playwright')
 fs.mkdirSync(path.join(out, 'app-icons'), { recursive: true })
 
 // The join screen's microphone (a 40x40 viewBox).

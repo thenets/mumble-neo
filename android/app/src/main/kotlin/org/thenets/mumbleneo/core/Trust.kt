@@ -6,7 +6,7 @@ import java.util.Base64
 
 /**
  * Trust on first use for the chosen server's page certificate, as in the
- * desktop app (desktop/src/certs.ts): a certificate no authority vouches for
+ * Tauri desktop app (desktop-tauri/src/trust.rs): a certificate no authority vouches for
  * is shown by its SHA-256 fingerprint and, once trusted, pinned to the
  * address; the same one is accepted silently later, a different one refused.
  *

@@ -16,12 +16,9 @@ Mumble project or its developers.
 - **[Classic Mumble clients](mumble-classic.md)**: stock Mumble clients on
   port 64738, what works, identity, Opus normalisation, and why their audio
   is not end-to-end encrypted.
-- **[The desktop app](desktop.md)**: installing on Linux, macOS and Windows
-  (unsigned builds), the server picker, certificate pinning, global
-  push-to-talk and its permissions, screen sharing, where data lives,
-  building and releasing.
-- [The Tauri desktop app](desktop-tauri.md): the same shell in Tauri 2
-  (macOS first, in progress): its status, building, test mode.
+- [The Tauri desktop app](desktop-tauri.md): a thin shell around the
+  server's page in Tauri 2 (macOS first, in progress): its status, building,
+  test mode.
 - [The native macOS app](macos.md): SwiftUI over libneo (the Go
   protocol core as a C library, [libneo.md](libneo.md)), in progress:
   building, data, certificates, architecture, test mode, the VM suite.

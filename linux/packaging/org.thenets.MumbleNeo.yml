@@ -119,12 +119,12 @@ modules:
         path: org.thenets.MumbleNeo.metainfo.xml
       # The tray icons (tray-<state>.png), which the app's build copies to Assets/.
       - type: dir
-        path: ../../desktop/build/app-icons
-        dest: desktop/build/app-icons
+        path: ../../design/icons/app-icons
+        dest: design/icons/app-icons
       - type: file
-        path: ../../desktop/build/icon.svg
+        path: ../../design/icons/icon.svg
       - type: file
-        path: ../../desktop/build/icon.png
+        path: ../../design/icons/icon.png
       - type: file
         path: build/meta/version
       - type: file

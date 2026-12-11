@@ -97,11 +97,6 @@ add transfers e2e 'make -s --no-print-directory e2e-transfers'
 # Not in E2E_ALL: its make target builds server/bin/netimpair, the proxy it
 # puts in front of every viewer.
 add screenshare-net e2e 'make -s --no-print-directory e2e-screenshare-net'
-# The desktop app's smoke suite: the real Electron app (under xvfb when there
-# is no display) against its own server; its make target compiles desktop/.
-# On a macOS host it runs only with DESKTOP_GATE=1 (the test VM): the app
-# raises keychain and permission prompts there, like desktop-tauri.
-add desktop e2e 'if [ "$(uname -s)" = Darwin ] && [ "${DESKTOP_GATE:-}" != 1 ]; then echo "desktop: SKIPPED: macOS host: the app raises keychain and permission prompts, so it runs only with DESKTOP_GATE=1 (set it in the test VM)"; else make -s --no-print-directory desktop-test; fi'
 # The Tauri desktop app (desktop-tauri/): cargo test, then its smoke suite, the
 # real app against its own server. Without Rust (or, on Linux, WebKitGTK and a
 # display) it passes with a SKIPPED line rather than failing the gate.
@@ -158,7 +153,7 @@ declare -A EST=(
 	[screenshare-net]=290 [dialogs-lab]=120 [transfers-ui]=110 [camera]=80 [screenshare]=70 [go]=60 [update]=42 [screenshare-ui]=42
 	[settings]=28 [photo-viewer]=28 [avatar-ui]=27 [admin-settings]=26
 	[default-voice]=26 [devices]=60 [e2ee]=24 [status]=19 [vista-lab]=18 [classic-ui]=16
-	[desktop]=45 [desktop-tauri]=60 [android]=40 [macos-unit]=60 [ios-unit]=60 [ios-e2e]=150 [macos-e2e]=150 [dotnet-unit]=45 [windows-e2e]=180 [linux-unit]=120 [linux-e2e]=240 [admin]=15 [join]=15 [voice]=14 [theme-ui]=14 [status-ui]=25 [reconnect]=11 [avatar]=10
+	[desktop-tauri]=60 [android]=40 [macos-unit]=60 [ios-unit]=60 [ios-e2e]=150 [macos-e2e]=150 [dotnet-unit]=45 [windows-e2e]=180 [linux-unit]=120 [linux-e2e]=240 [admin]=15 [join]=15 [voice]=14 [theme-ui]=14 [status-ui]=25 [reconnect]=11 [avatar]=10
 	[vitest]=8 [cert]=8 [e2e]=5 [unsupported]=3 [notices]=3
 )
 mapfile -t ORDER < <(for n in "${ORDER[@]}"; do

@@ -1,5 +1,5 @@
 //! The app's own settings: one JSON file in the app's config directory
-//! (mumble-neo-desktop.json), the same shape as desktop/src/store.ts. The web
+//! (mumble-neo-desktop.json), the shape the Electron app wrote. The web
 //! client keeps its own state (identity key, preferences) in the page's storage,
 //! per origin, in the web view's persistent data store; none of it is here.
 //!

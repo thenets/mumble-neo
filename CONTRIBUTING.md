@@ -7,7 +7,7 @@ issues and pull requests at <https://github.com/thenets/mumble-neo>.
 
 - The server and the web client: [Quick start](README.md#quick-start)
   (`make dev`, or `make web-dev` for UI work against the fake engine).
-- The apps: the README's sections on the [desktop app](README.md#desktop-app),
+- The apps: the README's sections on the [Tauri desktop app](README.md#desktop-app-tauri),
   the [macOS](README.md#native-macos-app),
   [iPhone](README.md#native-iphone-app),
   [Windows](README.md#native-windows-app) and
@@ -20,7 +20,7 @@ issues and pull requests at <https://github.com/thenets/mumble-neo>.
 
 Run the tests that cover what you changed before you open a pull request.
 GitHub Actions runs the Go, web and protobuf checks and the browser suites on
-every pull request, and the Android and desktop checks when a pull request
+every pull request, and the Android and Tauri checks when a pull request
 touches those apps ([docs/ci.md](docs/ci.md)); running the right suites
 locally first saves a round trip.
 

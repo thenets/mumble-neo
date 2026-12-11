@@ -1,8 +1,8 @@
 # The Android app
 
 The Android app (`android/`, Kotlin) runs mumble-neo on Android 10 (API 29)
-and later. It follows the [desktop app](desktop.md)'s design: it is a thin
-shell and carries no copy of the web client. It asks which server to use,
+and later. It is a thin shell, like the [Tauri desktop app](desktop-tauri.md),
+and carries no copy of the web client. It asks which server to use,
 then loads `https://<server>/` in a WebView, so:
 
 - the UI is the one that server serves, and it updates with the server
@@ -93,8 +93,8 @@ still runs in the background).
 A server whose certificate Android trusts (a public CA, Let's Encrypt through
 `-acme-domains`) loads with no question.
 
-A server with a self-signed certificate gets **trust on first use**, exactly
-as in the desktop app ([desktop.md](desktop.md#certificates)):
+A server with a self-signed certificate gets **trust on first use**, as in
+the native apps:
 
 1. The first connection shows the certificate's SHA-256 fingerprint and asks
    whether to trust it. Compare it with the server's own:
@@ -135,7 +135,7 @@ ssl_manager.cc`, `net/http/http_network_transaction.cc`):
 - **WebTransport** (the voice session over QUIC): the page passes the QUIC
   certificate's hashes from `/api/v1/info` as `serverCertificateHashes`, and
   Chromium checks them itself; `onReceivedSslError` is not involved.
-- **HTTP/3 for the page** (the desktop app's case, `desktop/src/certs.ts`):
+- **HTTP/3 for the page**:
   Chromium ignores a response's `Alt-Svc` when its certificate had an error,
   even one the app let through, so with a self-signed certificate WebView
   never tries the page over QUIC and never meets the rotating QUIC
@@ -422,7 +422,7 @@ while a dialog is up waits for it and is not asked again for what was just
 refused. Any other resource (MIDI, protected media) is refused.
 
 The page talks to the app through `window.neoDesktop`, the same contract as
-the desktop app's (`desktop/src/bridge.d.ts`) with `platform: 'android'`:
+the Tauri desktop app's (`web/src/desktop/bridge.ts`) with `platform: 'android'`:
 
 | Call | On Android |
 |---|---|

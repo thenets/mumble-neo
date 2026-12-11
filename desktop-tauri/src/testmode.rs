@@ -1,7 +1,7 @@
-//! Test mode, for the smoke suite (desktop-tauri/test/smoke.mjs); the counterpart of
-//! desktop/src/testmode.ts. Playwright cannot drive WKWebView, so the app writes down
-//! what happened instead: with MUMBLE_NEO_DESKTOP_TEST_RECORD naming a file, every event
-//! is appended to it as one JSON line ({"kind": …, "at": <ms since the epoch>, …}).
+//! Test mode, for the smoke suite (desktop-tauri/test/smoke.mjs). Playwright
+//! cannot drive WKWebView, so the app writes down what happened instead: with
+//! MUMBLE_NEO_DESKTOP_TEST_RECORD naming a file, every event is appended to it
+//! as one JSON line ({"kind": …, "at": <ms since the epoch>, …}).
 //! Without that variable nothing here does anything, and the hooks cost one check.
 //!
 //! What is recorded:

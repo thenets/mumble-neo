@@ -1,9 +1,9 @@
 # Checks for the Tauri desktop app (desktop-tauri/, docs/desktop-tauri.md) on
-# pushes to main that touch it, or the picker page it bundles from
-# desktop/. Nothing is packaged here: the app is macOS first, and a .app / .dmg
-# needs a macOS runner (none is registered; see desktop-release.yaml).
+# pushes to main that touch it, or the picker's logo in design/icons/.
+# Nothing is packaged here: the app is macOS first, and a .app / .dmg needs a
+# macOS runner (none is registered).
 #
-# Runner assumptions: the `docker` label, as in ci.yaml and desktop.yaml, in the
+# Runner assumptions: the `docker` label, as in android.yaml, in the
 # Playwright image (Ubuntu noble, node). The job installs the WebKitGTK 4.1 dev
 # packages Tauri builds against on Linux, and Rust with rustup, so the runner
 # needs outbound HTTPS (apt, static.rust-lang.org, crates.io).
@@ -29,10 +29,7 @@ on:
     branches: [main]
     paths:
       - "desktop-tauri/**"
-      - "desktop/static/**"
-      - "desktop/src/picker.ts"
-      - "desktop/src/ipc.ts"
-      - "desktop/scripts/build.mjs"
+      - "design/icons/app-icons/icon.png"
       - ".forgejo/workflows/desktop-tauri.yaml"
   workflow_dispatch:
 
@@ -57,8 +54,8 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - uses: actions/checkout@v4
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - run: node --version && cargo --version
-      # The picker page (desktop/out/static) is the app's frontendDist: the
-      # build embeds it, so it has to exist first. make desktop-tauri builds both.
+      - run: cargo --version
+      # The picker page (desktop-tauri/out) is the app's frontendDist: the
+      # build embeds it, so it has to exist first. make desktop-tauri makes both.
       - run: make desktop-tauri
       - run: cd desktop-tauri && cargo test --locked

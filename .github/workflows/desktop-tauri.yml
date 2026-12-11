@@ -16,18 +16,12 @@ on:
     branches: [main]
     paths:
       - "desktop-tauri/**"
-      - "desktop/static/**"
-      - "desktop/src/picker.ts"
-      - "desktop/src/ipc.ts"
-      - "desktop/scripts/build.mjs"
+      - "design/icons/app-icons/icon.png"
       - ".github/workflows/desktop-tauri.yml"
   pull_request:
     paths:
       - "desktop-tauri/**"
-      - "desktop/static/**"
-      - "desktop/src/picker.ts"
-      - "desktop/src/ipc.ts"
-      - "desktop/scripts/build.mjs"
+      - "design/icons/app-icons/icon.png"
       - ".github/workflows/desktop-tauri.yml"
   workflow_dispatch:
 
@@ -39,7 +33,6 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  NODE_VERSION: "24"
   CARGO_TERM_COLOR: never
 
 jobs:
@@ -51,11 +44,6 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-          cache-dependency-path: desktop/package-lock.json
       - name: Install the WebKitGTK dev packages
         run: |
           sudo apt-get update -qq
@@ -75,9 +63,9 @@ jobs:
             desktop-tauri/target
           key: tauri-${{ runner.os }}-${{ hashFiles('desktop-tauri/Cargo.lock') }}
           restore-keys: tauri-${{ runner.os }}-
-      - run: node --version && cargo --version
-      # The picker page (desktop/out/static) is the app's frontendDist: the
-      # build embeds it, so it has to exist first. make desktop-tauri builds both.
+      - run: cargo --version
+      # The picker page (desktop-tauri/out) is the app's frontendDist: the
+      # build embeds it, so it has to exist first. make desktop-tauri makes both.
       - run: make desktop-tauri
       - run: cargo test --locked
         working-directory: desktop-tauri
