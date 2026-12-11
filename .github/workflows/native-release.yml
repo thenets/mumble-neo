@@ -1,0 +1,485 @@
+# The native apps' packages (docs/release.md), built for every v* tag and
+# attached to that tag's GitHub release: the same files `make release-build`
+# writes to */dist and dist.toml's [[artifact]] rules claim.
+#
+#   meta      the version (the tag without its v, strictly 1.2.3) and the
+#             build number (`git rev-list --count` at the tag's commit, the
+#             Makefile's RELEASE_BUILD: the macOS app's CFBundleVersion, which
+#             Sparkle compares, and the Windows and Linux apps' NeoBuild)
+#   macos     macos-latest: `make macos-dist`, MumbleNeo-<v>.dmg (universal),
+#             signed with the Developer ID certificate and notarized and
+#             stapled with the App Store Connect API key when the secrets are
+#             set (below); without them, signed ad hoc with a warning
+#   winlibs   ubuntu: dotnet/scripts/native.sh win-arm64 win-x64 (zig, Go),
+#             the DLLs `make windows-dist` cross-builds on the host
+#   windows   windows-latest: windows/scripts/publish.ps1 with those DLLs,
+#             MumbleNeo-<v>-win-x64.zip and -win-arm64.zip (self-contained,
+#             unsigned)
+#   linux     ubuntu-24.04 and ubuntu-24.04-arm, each its own arch:
+#             native.sh linux-<rid>, then linux/packaging/appimage/build.sh in
+#             its Debian 13 container (podman; glibc 2.41 floor),
+#             MumbleNeo-<v>-x86_64.AppImage and -aarch64.AppImage
+#   release   after every build passed, on a tag push or a dispatch with
+#             release=true: SHA256SUMS-native.txt, the tag's release created
+#             if missing, the files uploaded through
+#             .github/scripts/release-upload.sh (never replaces an asset)
+#
+# The Flatpak bundles stay manual (make linux-dist), the APK is
+# android-release.yml's, the iPhone app is not released.
+#
+# Pull requests that touch this workflow or the packaging scripts build every
+# package unsigned, with no secrets and no release job. A dispatch builds the
+# given tag; with release=false (the default) the files stay workflow
+# artifacts only.
+#
+# The token is read-only except in `release`, which alone gets contents: write.
+# Every action is pinned by commit.
+#
+# Secrets, all optional and read only by steps of the `macos` job, never on a
+# pull request (docs/macos.md "Developer ID and notarization"):
+#   MACOS_CERTIFICATE_P12       the Developer ID Application certificate and
+#                               its private key, a .p12 file, base64
+#   MACOS_CERTIFICATE_PASSWORD  the .p12's password
+#   APPLE_API_KEY_P8            an App Store Connect API key (the
+#   APPLE_API_KEY_ID            AuthKey_XXXXXXXXXX.p8 file's text), its id
+#   APPLE_API_ISSUER            and issuer, for notarytool
+# The certificate goes into a temporary keychain and the API key into a file
+# under $RUNNER_TEMP; an always() step deletes both.
+name: native-release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "An existing v* tag (v1.2.3) to build"
+        required: true
+      release:
+        description: "Attach the files to the tag's GitHub release (off: workflow artifacts only)"
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - .github/workflows/native-release.yml
+      - .github/scripts/release-upload.sh
+      - macos/scripts/**
+      - windows/scripts/publish.ps1
+      - dotnet/scripts/native.sh
+      - dotnet/scripts/vpx-source.sh
+      - linux/packaging/appimage/**
+
+permissions: {}
+
+# One run per tag at a time; a release in progress is never cancelled. A pull
+# request's older run is.
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The tag being built: the pushed one or the dispatched one; empty on a
+  # pull request.
+  RELEASE_TAG: ${{ inputs.tag || (github.event_name == 'push' && github.ref_name) || '' }}
+  GO_VERSION: "1.27.1"
+  ZIG_VERSION: "0.15.2"
+  DOTNET_VERSION: "9.0.x"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+
+jobs:
+  meta:
+    name: version and build number
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      build: ${{ steps.v.outputs.build }}
+      commit: ${{ steps.v.outputs.commit }}
+    steps:
+      - name: Check the tag
+        if: env.RELEASE_TAG != ''
+        run: |
+          # Strictly 1.2.3, as `make release-version` wants: the macOS app's
+          # CFBundleShortVersionString takes nothing else.
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::not a native release tag: $RELEASE_TAG (want v1.2.3)"
+            exit 1
+          fi
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ env.RELEASE_TAG && format('refs/tags/{0}', env.RELEASE_TAG) || '' }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Version, build number, commit
+        id: v
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if [ -n "$RELEASE_TAG" ]; then
+            version=${RELEASE_TAG#v}
+          else
+            # A pull request: a version no release has, so its files are
+            # never mistaken for one.
+            version="0.0.0-pr.${PR_NUMBER:-0}"
+          fi
+          build=$(git rev-list --count HEAD)
+          commit=$(git rev-parse HEAD)
+          echo "version $version, build $build, commit $commit"
+          {
+            echo "version=$version"
+            echo "build=$build"
+            echo "commit=$commit"
+          } >> "$GITHUB_OUTPUT"
+
+  macos:
+    name: macOS (dmg, universal; Developer ID or ad hoc)
+    needs: meta
+    runs-on: macos-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+      NEO_VERSION: ${{ needs.meta.outputs.version }}
+      NEO_BUILD: ${{ needs.meta.outputs.build }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ needs.meta.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - run: xcodebuild -version && swift --version && go version
+      # The Developer ID certificate, into a keychain of this job's own. Its
+      # identity (SHA-1) goes to the build in MACOS_SIGN_IDENTITY (bundle.sh,
+      # dmg.sh); without the secret that stays unset and the build signs ad
+      # hoc. Never on a pull request.
+      - name: The signing certificate
+        env:
+          CERT_P12_BASE64: ${{ github.event_name != 'pull_request' && secrets.MACOS_CERTIFICATE_P12 || '' }}
+          CERT_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.MACOS_CERTIFICATE_PASSWORD || '' }}
+        run: |
+          set -euo pipefail
+          # The signing material lives under $RUNNER_TEMP; "Clean up the
+          # signing material" deletes it whatever happened.
+          SIGN_KEYCHAIN="$RUNNER_TEMP/mumble-neo-signing.keychain-db"
+          SIGN_P12="$RUNNER_TEMP/mumble-neo-signing.p12"
+          if [ -z "$CERT_P12_BASE64" ]; then
+            echo "::warning::MACOS_CERTIFICATE_P12 is not set (or this is a pull request): the macOS app is signed ad hoc and not notarized"
+            exit 0
+          fi
+          printf '%s' "$CERT_P12_BASE64" | base64 --decode > "$SIGN_P12"
+          kc_pass=$(openssl rand -hex 24)
+          echo "::add-mask::$kc_pass"
+          security create-keychain -p "$kc_pass" "$SIGN_KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$SIGN_KEYCHAIN"
+          security unlock-keychain -p "$kc_pass" "$SIGN_KEYCHAIN"
+          security import "$SIGN_P12" -k "$SIGN_KEYCHAIN" -f pkcs12 -P "$CERT_PASSWORD" \
+            -T /usr/bin/codesign -T /usr/bin/security
+          rm -f "$SIGN_P12"
+          # codesign may use the key without a prompt.
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kc_pass" "$SIGN_KEYCHAIN" >/dev/null
+          # Searched first, before the login keychain.
+          old=()
+          while IFS= read -r k; do
+            k=${k#"${k%%[![:space:]]*}"}; k=${k#\"}; k=${k%\"}
+            [ -n "$k" ] && old+=("$k")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$SIGN_KEYCHAIN" "${old[@]}"
+          id=$(security find-identity -v -p codesigning "$SIGN_KEYCHAIN" |
+            awk '/"Developer ID Application: / { print $2; exit }')
+          if [ -z "$id" ]; then
+            echo "::error::MACOS_CERTIFICATE_P12 holds no valid Developer ID Application identity (certificate and private key):"
+            security find-identity -v -p codesigning "$SIGN_KEYCHAIN" || true
+            exit 1
+          fi
+          security find-identity -v -p codesigning "$SIGN_KEYCHAIN" | grep -F "$id"
+          echo "MACOS_SIGN_IDENTITY=$id" >> "$GITHUB_ENV"
+      - name: Build (make macos-dist; signed and notarized when the secrets are set)
+        env:
+          NOTARY_API_KEY_P8: ${{ github.event_name != 'pull_request' && secrets.APPLE_API_KEY_P8 || '' }}
+          NOTARY_API_KEY_ID: ${{ github.event_name != 'pull_request' && secrets.APPLE_API_KEY_ID || '' }}
+          NOTARY_API_ISSUER: ${{ github.event_name != 'pull_request' && secrets.APPLE_API_ISSUER || '' }}
+        run: |
+          set -euo pipefail
+          NOTARY_P8="$RUNNER_TEMP/mumble-neo-notary.p8"
+          unset MACOS_NOTARY_PROFILE MACOS_NOTARY_KEY MACOS_NOTARY_KEY_ID MACOS_NOTARY_ISSUER
+          api_key_set=0
+          if [ -n "$NOTARY_API_KEY_P8$NOTARY_API_KEY_ID$NOTARY_API_ISSUER" ]; then
+            if [ -z "$NOTARY_API_KEY_P8" ] || [ -z "$NOTARY_API_KEY_ID" ] || [ -z "$NOTARY_API_ISSUER" ]; then
+              echo "::error::notarizing needs all of APPLE_API_KEY_P8, APPLE_API_KEY_ID and APPLE_API_ISSUER"
+              exit 1
+            fi
+            api_key_set=1
+          fi
+          if [ -n "${MACOS_SIGN_IDENTITY:-}" ]; then
+            if [ "$api_key_set" = 1 ]; then
+              printf '%s\n' "$NOTARY_API_KEY_P8" > "$NOTARY_P8"
+              # make macos-dist runs macos/scripts/notarize.sh with these.
+              export MACOS_NOTARY_KEY="$NOTARY_P8" MACOS_NOTARY_KEY_ID="$NOTARY_API_KEY_ID" MACOS_NOTARY_ISSUER="$NOTARY_API_ISSUER"
+              echo "signing with the Developer ID; notarizing with the App Store Connect API key"
+            else
+              echo "::warning::APPLE_API_KEY_P8, APPLE_API_KEY_ID and APPLE_API_ISSUER are not set: the macOS app is signed with the Developer ID but not notarized, so Gatekeeper still warns"
+            fi
+          elif [ "$api_key_set" = 1 ]; then
+            echo "::warning::the notarization secrets are set but MACOS_CERTIFICATE_P12 is not: signing ad hoc, not notarizing"
+          fi
+          echo "version $VERSION, build $NEO_BUILD"
+          make macos-dist VERSION="$VERSION"
+      - name: Check the package
+        run: |
+          set -euo pipefail
+          dmg="macos/dist/MumbleNeo-$VERSION.dmg"
+          app="macos/build/Mumble Neo.app"
+          ls -l "$dmg"
+          lipo -archs "$app/Contents/MacOS/MumbleNeo"
+          lipo -archs "$app/Contents/MacOS/MumbleNeo" | grep -q arm64
+          lipo -archs "$app/Contents/MacOS/MumbleNeo" | grep -q x86_64
+          plist="$app/Contents/Info.plist"
+          short=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")
+          build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")
+          echo "CFBundleShortVersionString $short, CFBundleVersion $build"
+          [ "$build" = "$NEO_BUILD" ] || { echo "::error::CFBundleVersion $build, want $NEO_BUILD"; exit 1; }
+          # Sparkle's EdDSA key must be the one in the repository.
+          [ "$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$plist")" = \
+            "$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' macos/Resources/Info.plist)" ]
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -dv "$app" 2>&1 | grep -E '^(Authority|TeamIdentifier|Signature|flags)=' || true
+          if [ -n "${MACOS_SIGN_IDENTITY:-}" ]; then
+            codesign --verify --strict "$dmg"
+            xcrun stapler validate "$dmg" || echo "::warning::$dmg carries no notarization ticket"
+          fi
+      - name: Clean up the signing material
+        if: always()
+        run: |
+          SIGN_KEYCHAIN="$RUNNER_TEMP/mumble-neo-signing.keychain-db"
+          SIGN_P12="$RUNNER_TEMP/mumble-neo-signing.p12"
+          NOTARY_P8="$RUNNER_TEMP/mumble-neo-notary.p8"
+          if [ -f "$SIGN_KEYCHAIN" ]; then
+            security delete-keychain "$SIGN_KEYCHAIN" || true
+          fi
+          rm -f "$SIGN_KEYCHAIN" "$SIGN_P12" "$NOTARY_P8"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-macos
+          path: macos/dist/MumbleNeo-${{ env.VERSION }}.dmg
+          if-no-files-found: error
+
+  winlibs:
+    name: Windows native libraries (zig cross-build)
+    needs: meta
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ needs.meta.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: ${{ env.ZIG_VERSION }}
+          use-cache: false
+      - name: llvm-readobj (native.sh checks the DLLs' exports with it)
+        run: |
+          set -euo pipefail
+          if ! command -v llvm-readobj >/dev/null; then
+            d=$(ls -d /usr/lib/llvm-*/bin 2>/dev/null | sort -V | tail -n 1)
+            [ -x "$d/llvm-readobj" ] || { sudo apt-get update -qq; sudo apt-get install -y -qq llvm; d=/usr/bin; }
+            echo "$d" >> "$GITHUB_PATH"
+          fi
+      - run: dotnet/scripts/native.sh win-arm64 win-x64
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: winlibs
+          path: |
+            dotnet/native/win-arm64/
+            dotnet/native/win-x64/
+          if-no-files-found: error
+          retention-days: 1
+
+  windows:
+    name: Windows (zips, x64 and arm64; unsigned)
+    needs: [meta, winlibs]
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+      NEO_BUILD: ${{ needs.meta.outputs.build }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ needs.meta.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: winlibs
+          path: dotnet/native
+      # What `make windows-dist` runs in the VM.
+      - name: Publish (windows/scripts/publish.ps1)
+        shell: pwsh
+        run: |
+          Get-ChildItem dotnet/native -Recurse -Filter *.dll | ForEach-Object { $_.FullName }
+          ./windows/scripts/publish.ps1 -Version "$env:VERSION" -Build ([long]$env:NEO_BUILD)
+      - name: Check the zips
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          foreach ($rid in "win-x64", "win-arm64") {
+            $zip = "windows/dist/MumbleNeo-$env:VERSION-$rid.zip"
+            $names = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $zip)).Entries | ForEach-Object { $_.FullName }
+            foreach ($f in "MumbleNeo.exe", "libneo.dll", "opus.dll", "neovpx.dll") {
+              if (-not ($names -contains $f)) { throw "$zip has no $f (has: $($names -join ', '))" }
+            }
+            Write-Host "$zip ok, $($names.Count) entries, $([math]::Round((Get-Item $zip).Length / 1MB, 1)) MB"
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-windows
+          path: windows/dist/MumbleNeo-${{ env.VERSION }}-win-*.zip
+          if-no-files-found: error
+
+  linux:
+    name: Linux AppImage (${{ matrix.arch }})
+    needs: meta
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            rid: linux-x64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            rid: linux-arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+      NEO_BUILD: ${{ needs.meta.outputs.build }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ needs.meta.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: ${{ env.ZIG_VERSION }}
+          use-cache: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+      - name: podman
+        run: |
+          set -euo pipefail
+          command -v podman >/dev/null || { sudo apt-get update -qq; sudo apt-get install -y -qq podman; }
+          podman --version
+      - run: dotnet/scripts/native.sh ${{ matrix.rid }}
+      # What `make linux-dist` runs in the VM for the AppImage: the publish
+      # here, the AppDir and the AppImage in a Debian 13 container of this
+      # runner's own arch (no qemu).
+      - run: linux/packaging/appimage/build.sh ${{ matrix.arch }}
+      - name: Check the AppImage
+        run: |
+          set -euo pipefail
+          f="linux/dist/MumbleNeo-$VERSION-${{ matrix.arch }}.AppImage"
+          ls -l "$f"
+          file "$f"
+          case "${{ matrix.arch }}" in
+          x86_64) file "$f" | grep -q 'x86-64' ;;
+          aarch64) file "$f" | grep -q 'ARM aarch64' ;;
+          esac
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-linux-${{ matrix.arch }}
+          path: linux/dist/MumbleNeo-${{ env.VERSION }}-${{ matrix.arch }}.AppImage
+          if-no-files-found: error
+
+  release:
+    name: attach the packages to the release
+    needs: [meta, macos, windows, linux]
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && inputs.release)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: native-*
+          path: upload
+          merge-multiple: true
+
+      - name: Checksums
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd upload
+          for f in "MumbleNeo-$VERSION.dmg" "MumbleNeo-$VERSION-win-x64.zip" "MumbleNeo-$VERSION-win-arm64.zip" \
+            "MumbleNeo-$VERSION-x86_64.AppImage" "MumbleNeo-$VERSION-aarch64.AppImage"; do
+            [ -f "$f" ] || { echo "::error::$f is missing"; ls -l; exit 1; }
+          done
+          sha256sum -- MumbleNeo-* > SHA256SUMS-native.txt
+          cat SHA256SUMS-native.txt
+
+      - name: Create or find the release
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "release $RELEASE_TAG exists"
+            exit 0
+          fi
+          notes="Native apps for $RELEASE_TAG: macOS (universal dmg, signed with a Developer ID and notarized when the signing secrets are set), Windows (x64 and arm64 zips, unsigned) and Linux (x86_64 and aarch64 AppImages). They update themselves from https://dist.thenets.org/mumble-neo/.
+
+          Server image: dist.thenets.org/mumble-neo:${RELEASE_TAG#v}"
+          if ! gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" --notes "$notes"; then
+            # desktop-release.yml or android-release.yml may have created it
+            # meanwhile: look again.
+            sleep 5
+            gh release view "$RELEASE_TAG" >/dev/null
+          fi
+
+      - name: Upload the assets
+        run: |
+          set -euo pipefail
+          ls -l upload
+          # Never replaces a published asset: a re-run uploads what is missing,
+          # skips what is identical and fails on what differs.
+          .github/scripts/release-upload.sh "$RELEASE_TAG" upload/*
+          echo "attached to $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$RELEASE_TAG"

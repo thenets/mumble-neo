@@ -185,6 +185,34 @@ Compared with the Forgejo version, the macOS installers come from a
 GitHub-hosted Mac, so there are always dmgs; the Linux-built macOS zips, the
 rcodesign download and the `DESKTOP_MACOS_RUNNER` variable are gone.
 
+### Native releases on GitHub
+
+`native-release.yml` builds the native apps' packages, the files `make
+release-build` writes to `*/dist` and `dist.toml` claims, and attaches them
+to the tag's release:
+
+| Job | Where | Builds |
+|---|---|---|
+| macos | `macos-latest` | `make macos-dist`: `MumbleNeo-<v>.dmg`, universal |
+| winlibs, windows | `ubuntu-24.04`, then `windows-latest` | `dotnet/scripts/native.sh win-arm64 win-x64` (zig), then `windows/scripts/publish.ps1`: `MumbleNeo-<v>-win-x64.zip` and `-win-arm64.zip`, self-contained, unsigned |
+| linux | `ubuntu-24.04` and `ubuntu-24.04-arm` | `native.sh linux-<rid>`, then `linux/packaging/appimage/build.sh` (its Debian 13 container under podman, the runner's own arch): `MumbleNeo-<v>-x86_64.AppImage` and `-aarch64.AppImage` |
+| release | `ubuntu-latest` | `SHA256SUMS-native.txt`, the release created if missing, the files uploaded through `release-upload.sh` |
+
+- The tag must be `v1.2.3` exactly. The version is the tag without its `v`;
+  the build number is `git rev-list --count` at the tag's commit (the
+  Makefile's `RELEASE_BUILD`, the macOS app's `CFBundleVersion`).
+- The dmg is signed with the Developer ID certificate
+  (`MACOS_CERTIFICATE_P12`, `MACOS_CERTIFICATE_PASSWORD`, as above) and
+  notarized and stapled with the App Store Connect API key
+  (`APPLE_API_KEY_P8`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`; `notarize.sh`
+  takes it in place of a keychain profile). Without the certificate it is
+  signed ad hoc, with a warning.
+- Started by hand, it builds the given `tag` and keeps the files as workflow
+  artifacts; `release: true` attaches them as a tag push does.
+- Pull requests that touch the workflow or the packaging scripts build
+  everything unsigned: no secret reaches them, and there is no release job.
+- The Flatpak bundles stay manual (`make linux-dist`).
+
 ## The container image
 
 The image is built from `main` and from release tags after CI passes, and is

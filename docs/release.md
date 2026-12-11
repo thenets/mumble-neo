@@ -71,9 +71,12 @@ make release-publish RELEASE_VERSION=1.2.3 DIST_CHANNEL=beta
 - The release workflows never replace a published asset
   ([ci.md](ci.md#releases-on-github)), so the bytes dist signed stay the
   bytes GitHub serves.
-- The other platforms could follow the same way once their GitHub release
-  files are the ones their updaters take; today those are the Electron
-  installers, not the native apps on the site.
+- `native-release.yml` also attaches the macOS, Windows and Linux packages
+  to the tag's release, with the names `dist.toml` expects
+  ([ci.md](ci.md#native-releases-on-github)); `dist.toml` does not take them
+  from there yet, so they are still built and uploaded as above. Taking
+  them would mean adding their platforms to `[github_release]`, once a
+  release has gone through the workflow.
 
 ## What is on the site
 
