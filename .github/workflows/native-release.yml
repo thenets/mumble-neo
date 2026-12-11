@@ -6,7 +6,7 @@
 #             build number (`git rev-list --count` at the tag's commit, the
 #             Makefile's RELEASE_BUILD: the macOS app's CFBundleVersion, which
 #             Sparkle compares, and the Windows and Linux apps' NeoBuild)
-#   macos     macos-latest: `make macos-dist`, MumbleNeo-<v>.dmg (universal),
+#   macos     xcode-27: `make macos-dist`, MumbleNeo-<v>.dmg (universal),
 #             signed with the Developer ID certificate and notarized and
 #             stapled with the App Store Connect API key when the secrets are
 #             set (below); without them, signed ad hoc with a warning
@@ -138,7 +138,9 @@ jobs:
   macos:
     name: macOS (dmg, universal; Developer ID or ad hoc)
     needs: meta
-    runs-on: macos-latest
+    # Xcode 27: Swift 6.2 to 6.3 (Xcode 26.3 to 26.6, macos-latest) crash
+    # compiling NeoUI in release ("SmallVector unable to grow").
+    runs-on: xcode-27
     timeout-minutes: 90
     permissions:
       contents: read
@@ -271,43 +273,6 @@ jobs:
           name: native-macos
           path: macos/dist/MumbleNeo-${{ env.VERSION }}.dmg
           if-no-files-found: error
-
-  macos-experiment:
-    name: TEMP macOS swift build (${{ matrix.variant }})
-    needs: meta
-    runs-on: macos-latest
-    timeout-minutes: 60
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        variant: [native-arm64, native-x86_64, native-both, swiftbuild-nocmo]
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          ref: ${{ needs.meta.outputs.commit }}
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: false
-      - run: UNIVERSAL=1 macos/scripts/libneo.sh && UNIVERSAL=1 macos/scripts/vpx.sh && macos/scripts/cache-guard.sh
-      - name: swift build
-        working-directory: macos
-        run: |
-          set -x
-          case "${{ matrix.variant }}" in
-          native-arm64) swift build -c release --arch arm64 ;;
-          native-x86_64) swift build -c release --arch x86_64 ;;
-          native-both) swift build -c release --build-system native --arch arm64 --arch x86_64 ;;
-          swiftbuild-nocmo) LIBRARY_PATH="$PWD/.build/apple/Products/Release" swift build -c release --arch arm64 --arch x86_64 -Xswiftc -Xfrontend -Xswiftc -disable-cmo ;;
-          esac 2>&1 | grep -vE '^[0-9]+%: (Compiling|Write|Copy|Discovering|Planning)' | tail -60
-          exit "${PIPESTATUS[0]}"
-      - if: always()
-        working-directory: macos
-        run: ls -d .build/*/ ; find .build -maxdepth 4 -name NeoApp -type f -exec lipo -archs {} \; -print 2>/dev/null | head
 
   winlibs:
     name: Windows native libraries (zig cross-build)
