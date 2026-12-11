@@ -299,7 +299,7 @@ macOS host the gate skips it unless `DESKTOP_GATE=1` (set it in the test VM):
 the app raises keychain and permission prompts there.
 
 From Linux, `--win` needs wine (or the `electronuserland/builder:wine`
-image, which CI uses), and `--mac` builds only the zip: a dmg needs macOS.
+image, which the Forgejo workflow uses; GitHub's builds on Windows), and `--mac` builds only the zip: a dmg needs macOS.
 
 ## Releasing
 
@@ -314,7 +314,7 @@ git push origin v1.2.3
 `.github/workflows/desktop-release.yml` builds the installers with the
 tag's version (`1.2.3`) and attaches them, with `SHA256SUMS.txt`, to the
 `v1.2.3` GitHub release, creating it if it does not exist: AppImage and deb
-(x64), the NSIS installer and a zip (x64, built under wine), and dmgs and
+(x64), the NSIS installer and a zip (x64, built on a GitHub-hosted Windows runner), and dmgs and
 zips (x64, arm64) built on a GitHub-hosted Mac, signed with the project's
 Developer ID and notarized when the secrets below are set, signed ad hoc
 otherwise (with a warning on the run). A tag with

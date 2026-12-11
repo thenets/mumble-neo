@@ -6,9 +6,8 @@
 #
 #   linux    ubuntu-latest, in electronuserland/builder (pinned by digest):
 #            AppImage and deb, x64
-#   windows  ubuntu-latest, in electronuserland/builder:wine (pinned by
-#            digest): NSIS installer and zip, x64; electron-builder runs
-#            rcedit and the NSIS tooling through wine
+#   windows  windows-latest: NSIS installer and zip, x64 (under wine in a
+#            container, the 32-bit NSIS installer failed on the hosted runner)
 #   macos    macos-latest: dmg and zip, x64 and arm64, signed with the
 #            Developer ID certificate in the MACOS_CERTIFICATE_P12 secret and
 #            notarized when the Apple secrets are set (below); without the
@@ -123,42 +122,49 @@ jobs:
           if-no-files-found: error
 
   windows:
-    name: desktop Windows (NSIS installer, zip; x64; built under wine)
-    runs-on: ubuntu-latest
+    name: desktop Windows (NSIS installer, zip; x64)
+    # Built on Windows itself: under wine in a container on ubuntu-latest,
+    # the 32-bit NSIS installer (run to extract its uninstaller) failed with
+    # "wine: socket : Function not implemented".
+    runs-on: windows-latest
     timeout-minutes: 45
-    container:
-      # electronuserland/builder:wine
-      image: electronuserland/builder@sha256:f3a8d451994c881d0972e7b1846ee4d4fdc15eb41fc6b1f350b38cbf99ca90fe
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: Check the tag
         if: env.RELEASE_TAG != ''
-        shell: bash
         run: |
           if [[ ! "$RELEASE_TAG" =~ ^v[0-9A-Za-z][0-9A-Za-z.+-]*$ ]]; then
             echo "::error::not a release tag: $RELEASE_TAG (want v1.2.3 or v1.2.3-rc.1)"
             exit 1
           fi
-      - name: Install make and git
-        shell: bash
-        run: |
-          set -euo pipefail
-          if ! command -v make >/dev/null || ! command -v git >/dev/null; then
-            apt-get update -qq
-            apt-get install -y -qq --no-install-recommends make git
-          fi
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: ${{ env.BUILD_REF }}
           persist-credentials: false
-      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - run: node --version && npm --version && wine --version
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: node --version && npm --version
       - name: Stamp the version
         if: env.RELEASE_TAG != ''
         working-directory: desktop
         run: npm pkg set version="${RELEASE_TAG#v}"
-      - run: make desktop-dist DESKTOP_TARGETS="--win --x64"
+      # What `make desktop-dist DESKTOP_TARGETS="--win --x64"` runs (the
+      # desktop/node_modules, desktop and desktop-dist targets), without
+      # depending on make on the Windows runner.
+      - name: Build the installers
+        working-directory: desktop
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm run build
+          npm exec -- electron-builder --publish never --win --x64
       - name: Collect the installers
-        shell: bash
         run: |
           set -euo pipefail
           mkdir -p out
@@ -383,7 +389,7 @@ jobs:
           fi
           pre=()
           case "$RELEASE_TAG" in *-*) pre=(--prerelease) ;; esac
-          notes="Desktop app installers for $RELEASE_TAG (unsigned; see $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$RELEASE_TAG/docs/desktop.md).
+          notes="Desktop app installers for $RELEASE_TAG: macOS signed with a Developer ID and notarized when the signing secrets are set, Windows and Linux unsigned (see $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$RELEASE_TAG/docs/desktop.md).
 
           Server image: dist.thenets.org/mumble-neo:${RELEASE_TAG#v}"
           if ! gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" --notes "$notes" "${pre[@]}"; then
