@@ -1,4 +1,4 @@
-//! window.neoDesktop and the desktop features behind it (desktop/src/bridge.d.ts):
+//! window.neoDesktop and the desktop features behind it (the contract is in web/src/desktop/bridge.ts):
 //! global push-to-talk (ptt.rs), the unread badge and the tray status (tray.rs),
 //! Switch server, plus the app menu (menu.rs), close-to-tray, window bounds, one
 //! instance and mumble-neo:// links.
@@ -11,8 +11,7 @@
 //! When a server is chosen, `on_server_chosen` adds a runtime capability for that
 //! one origin (`https://host:port/*`, window `main`, `neo-bridge:default` and
 //! nothing else). Every command then checks again that the calling webview is the
-//! main window showing the chosen origin (`from_server`), as the Electron app's
-//! fromServer does: a capability granted to an earlier server stays in the ACL
+//! main window showing the chosen origin (`from_server`): a capability granted to an earlier server stays in the ACL
 //! (Tauri has no way to remove one), and this check is what shuts it out.
 //!
 //! # Where window.neoDesktop exists
@@ -269,7 +268,7 @@ pub fn on_picker<R: Runtime>(app: &AppHandle<R>) {
     crate::menu::set_server_open(app, false);
 }
 
-/// What a server's page set up ends with it (Electron's leaveServer).
+/// What a server's page set up ends with it.
 fn leave_server<R: Runtime>(app: &AppHandle<R>) {
     if let Some(ptt) = app.try_state::<Ptt>() {
         ptt.set(app, None, emit_ptt);

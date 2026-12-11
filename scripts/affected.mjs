@@ -108,14 +108,16 @@ const REAL = {
   // Not in E2E_ALL either: its make target builds server/bin/netimpair first.
   'e2e-screenshare-net': 'web/integration/screenshare-net-e2e.mjs',
 }
-// The desktop app (desktop/, its own npm package): the real Electron app
-// against server/bin/mumble-neo, through run.sh too. Only desktop/ and the
-// web client's side of its bridge select it.
-// The Tauri app (desktop-tauri/, cargo) is the same shell: its make target runs
-// cargo test and then its smoke suite, and skips itself without Rust. Its own
-// files select it, and so do the parts of desktop/ it bundles (the picker page).
-const DESKTOP = { 'desktop-test': 'desktop/test/smoke.mjs', 'desktop-tauri-test': 'desktop-tauri/test/smoke.mjs' }
-const TAURI_FROM_DESKTOP = /^desktop\/(static\/|src\/(picker|ipc)\.ts$|scripts\/build\.mjs$|build\/app-icons\/|package(-lock)?\.json$)/
+// The Tauri desktop app (desktop-tauri/, cargo): its make target runs cargo
+// test and then its smoke suite, the real app against server/bin/mumble-neo
+// through run.sh, and skips itself without Rust. Its own files select it, and
+// so does the web client's side of its bridge and the logo its picker copies
+// from design/icons/app-icons/.
+const DESKTOP = { 'desktop-tauri-test': 'desktop-tauri/test/smoke.mjs' }
+// The shared app art (design/icons/, committed): app-icons/ holds the Tauri
+// picker's logo and the tray icons the Windows and Linux apps build in. The
+// rest (icon.svg, icon.png for the Linux packages, the generator) no suite reads.
+const APP_ICONS = /^design\/icons\/app-icons\//
 // The Android app (android/, Gradle): its JVM unit tests. Nothing else in the
 // gate reads android/, and nothing outside it changes what they test (the
 // app loads the server's page; it bundles no web code). The gate suite skips
@@ -232,8 +234,8 @@ const UI_AREAS = [
   { re: /^web\/src\/components\/ConnectionBanner\.tsx$/, suites: ['e2e-reconnect', 'test-status', 'e2e-relay'], why: 'connection banner' },
   { re: /^web\/src\/components\/(SettingsPage|settingsLayout|settingsIcons)\.tsx$/, suites: ['test-settings', ...ADMIN, 'e2e-avatar', 'theme-ui', 'avatar-ui', 'screenshare-ui', 'camera-ui'], why: 'Settings page' },
   // The web side of the desktop bridge (window.neoDesktop): theme-ui drives
-  // it against a stub bridge, desktop-test against the real app.
-  { re: /^web\/src\/desktop\//, suites: ['theme-ui', 'desktop-test'], why: 'desktop bridge (web side)' },
+  // it against a stub bridge, desktop-tauri-test against the real app.
+  { re: /^web\/src\/desktop\//, suites: ['theme-ui', 'desktop-tauri-test'], why: 'desktop bridge (web side)' },
   { re: /^web\/src\/settings\/theme\.ts$/, suites: ['theme-ui', 'test-settings', 'vista-lab', 'dialogs-lab'], why: 'theme' },
 ]
 
@@ -285,7 +287,7 @@ const NOTICES_INPUTS = /^licenses\/|^scripts\/notices\.mjs$|^LICENSE$|^web\/vend
 const INERT = [
   { re: /\.md$/, why: 'documentation' },
   { re: /^docs\//, why: 'documentation' },
-  { re: /^design\//, why: 'design mocks and prototypes' },
+  { re: /^design\//, why: 'design mocks and prototypes, the app art no suite reads' },
   { re: /^LICENSE$/, why: 'licence' },
   { re: /^licenses\/|^scripts\/notices\.mjs$/, why: 'third-party notices (notices-check covers them)' },
   { re: /^dist\.toml$/, why: 'release configuration: only `dist publish` reads it' },
@@ -552,11 +554,8 @@ function select(files) {
       serverFile(f, note)
     } else if (f.startsWith('web/')) {
       webFile(f, note, { appFake, appReal, labGraph, drivers, unit })
-    } else if (f.startsWith('desktop/')) {
-      const inert = INERT.find((r) => r.re.test(f))
-      if (inert) note([], inert.why)
-      else if (TAURI_FROM_DESKTOP.test(f)) note(['desktop-test', 'desktop-tauri-test'], 'desktop app, a part the Tauri app bundles too (the picker page)')
-      else note(['desktop-test'], 'desktop app (its own package; only its smoke suite runs it)')
+    } else if (APP_ICONS.test(f)) {
+      note(['desktop-tauri-test', ...WINDOWS_ALL, ...LINUX], 'shared app icons: the Tauri picker\'s logo, the Windows and Linux apps\' tray icons')
     } else if (f.startsWith('desktop-tauri/')) {
       const inert = INERT.find((r) => r.re.test(f))
       if (inert) note([], inert.why)
@@ -748,7 +747,6 @@ const GATE_NAME = {
   'go-test': 'go', 'web-test': 'vitest', integration: 'integration', 'notices-check': 'notices',
   e2e: 'e2e', 'e2e-real': 'voice', 'e2e-default': 'default-voice',
   'test-join': 'join', 'test-settings': 'settings', 'test-status': 'status', 'test-unsupported': 'unsupported',
-  'desktop-test': 'desktop',
   'desktop-tauri-test': 'desktop-tauri',
   'android-test': 'android',
   'macos-unit': 'macos-unit',

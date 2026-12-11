@@ -6,7 +6,7 @@ data class VoiceNotice(val title: String, val text: String, val badge: Int)
 object NoticeText {
     const val RECONNECTING = "Reconnecting…"
 
-    /** The notification line for a status (the tray's words in desktop/src/tray.ts, in a line). */
+    /** The notification line for a status (the tray's words in desktop-tauri/src/tray.rs, in a line). */
     fun text(s: Status, reconnecting: Boolean = false): String = when {
         reconnecting -> RECONNECTING
         !s.connected -> "Not connected"

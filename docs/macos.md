@@ -2,7 +2,7 @@
 
 `macos/` is **Mumble Neo for Mac**: a native client in SwiftUI (with AppKit
 where macOS needs it), bundle id `org.thenets.mumbleneo.mac`, macOS 15 and
-later. Unlike the desktop apps (`desktop/`, `desktop-tauri/`), it does not
+later. Unlike the Tauri desktop app (`desktop-tauri/`), it does not
 show the server's web page: it speaks mumble-neo's protocol itself, through
 the server's own Go protocol stack built as a C library (libneo,
 [docs/libneo.md](libneo.md)). It talks to web users over end-to-end

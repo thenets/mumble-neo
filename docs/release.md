@@ -7,9 +7,8 @@ signing key, so only the maintainer releases). `dist.toml` at the root of this
 repo tells it which files in `*/dist` are which platform and architecture.
 
 This is separate from the container image (built from `main` and from release
-tags after CI passes) and from the `v*` tag release workflows
-(`desktop-release.yml` and `android-release.yml` on GitHub,
-[ci.md](ci.md#releases-on-github): the Electron installers and an APK
+tags after CI passes) and from the `v*` tag release workflow
+(`android-release.yml` on GitHub, [ci.md](ci.md#releases-on-github): an APK
 attached to the tag's GitHub release).
 
 ## A release

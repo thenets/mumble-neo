@@ -1,18 +1,18 @@
 //! Mumble Neo desktop, the Tauri app: a thin shell around the web client that every
-//! mumble-neo server serves, like the Electron app in desktop/ and on the same model
-//! (docs/desktop.md). It bundles no web client. It asks which server to use, then
+//! mumble-neo server serves, on the same model as the Android app
+//! (docs/desktop-tauri.md). It bundles no web client. It asks which server to use, then
 //! loads https://<server>/, so the UI is always the one that server serves.
 //!
 //!   - main.rs     the window, the server picker, opening a server
 //!   - launch.rs   which server opens at launch (a link before the last one)
-//!   - address.rs  server addresses, as desktop/src/address.ts
-//!   - store.rs    the app's settings file, as desktop/src/store.ts
+//!   - address.rs  server addresses, as the Android app's core/Address.kt
+//!   - store.rs    the app's settings file (mumble-neo-desktop.json)
 //!   - bridge.rs   window.neoDesktop: push-to-talk, badge, tray, Switch server
 //!   - walls.rs    certificate trust on first use, navigation and permissions
 //!   - toolbar.rs  window.neoNativeChrome: the command bar as a native macOS toolbar
 //!   - dev.rs      debug builds: MUMBLE_NEO_DESKTOP_DEV_URL, a local server as the chosen one
 //!
-//! The picker is desktop/ own page (desktop/out/static/picker.html), served from the
+//! The picker is the app's own page (picker/picker.html, copied into out/), served from the
 //! app; an init script gives it window.neoPicker, which maps onto the commands here.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -70,7 +70,7 @@ pub struct Notice {
     pub text: String,
 }
 
-/// What the picker page shows (desktop/src/ipc.ts PickerState).
+/// What the picker page shows (picker/picker.js PickerState).
 #[derive(Debug, Serialize)]
 struct PickerState {
     servers: Vec<PickerServer>,

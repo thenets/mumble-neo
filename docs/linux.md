@@ -730,11 +730,10 @@ Two packages, both built in the VM and copied to `linux/dist/` on the host:
 a **Flatpak** bundle (the main one: sandboxed, the GNOME runtime supplies
 GTK and libadwaita) and an **AppImage** (one file, GTK 4 and libadwaita
 bundled). Both carry the same desktop file, AppStream metainfo and icon
-(`linux/packaging/`, icon from `desktop/build/`), with the app id
+(`linux/packaging/`, icon from `design/icons/`), with the app id
 `org.thenets.MumbleNeo`, the `Adw.Application` id in `Program.AppId` (so
-the window matches its desktop entry on Wayland). The desktop entry's text
-and categories are those of the Electron app (`desktop/electron-builder.yml`,
-whose id is `org.thenets.mumble-neo`; a Flatpak id cannot contain `-`).
+the window matches its desktop entry on Wayland; a Flatpak id cannot contain
+`-`, hence not `org.thenets.mumble-neo`).
 
 ```sh
 make linux-flatpak     # linux/dist/MumbleNeo-<version>-aarch64.flatpak

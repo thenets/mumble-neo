@@ -3,7 +3,7 @@
 // (desktop-tauri/src/toolbar.rs): the conversation's command bar becomes an
 // NSToolbar in the window's title bar (Liquid Glass on macOS 26), so the page
 // hides its own bar and keeps its window maximized. Everywhere else
-// (browsers, the Electron and Android apps, Tauri on Linux and Windows) there
+// (browsers, the Android app, Tauri on Linux and Windows) there
 // is none and nothing changes.
 //
 // The page owns the model and native only draws it: the page publishes the

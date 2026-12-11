@@ -6,7 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-// The same cases as the desktop app's address rules (desktop/src/address.ts).
+// The same cases as the Tauri desktop app's address rules (desktop-tauri/src/address.rs).
 class AddressTest {
     @Test
     fun normalizesWhatThePickerAndLinksGive() {

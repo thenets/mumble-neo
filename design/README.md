@@ -50,6 +50,20 @@ The one rule worth restating, because it is the whole product: **green
 animated element in the interface, because in a voice UI the ring is the fastest
 signal available.
 
+## icons/
+
+Unlike the prototypes, `icons/` is live: the app icon and the tray and badge
+icons the native apps build in, committed. `icon.svg` is the source (the join
+screen's microphone on the aurora tile); `icon.png` (512 px) goes into the
+Linux Flatpak and AppImage and onto dist.thenets.org (`dist.toml`);
+`app-icons/` holds the 256 px window icon (also the Tauri picker's logo), the
+`tray-<state>.png` icons the Windows and Linux apps ship, and the unread
+badges; `icon.ico` and `icon.icns` wrap the same PNGs. `make app-icons`
+(`icons/icons.mjs`, Playwright from `web/node_modules`) renders them all
+again; run it only to change the art. The Android and iOS icons have their
+own generators (`android/scripts/icons.mjs`, `ios/scripts/icons.mjs`) that
+draw the same art.
+
 ## Relationship to `web/src/`
 
 The conversation prototype is a faithful rendering of what the app already does —

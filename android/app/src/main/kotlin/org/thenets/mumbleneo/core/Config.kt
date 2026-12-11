@@ -4,8 +4,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * The app's own settings, the same shape as the desktop app's
- * (desktop/src/store.ts): the servers used before, the one to reopen on
+ * The app's own settings, the same shape as the Tauri desktop app's
+ * (desktop-tauri/src/store.rs): the servers used before, the one to reopen on
  * launch, and the trust-on-first-use pins. The web client keeps its state
  * (identity key, preferences) in the page's own storage; nothing of it is here.
  *

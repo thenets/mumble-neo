@@ -1,6 +1,5 @@
 # The Android app's APK (android/, docs/android.md), built for every v* tag
-# and attached to that tag's Forgejo release, next to the desktop installers
-# (desktop-release.yaml) and with its own .sha256.
+# and attached to that tag's Forgejo release, with its own .sha256.
 #
 # Runner assumptions: the `docker` label and the Playwright image, as in
 # android.yaml (outbound HTTPS for the JDK, the Android SDK and Gradle).
@@ -13,8 +12,8 @@
 # key differs), and the job says so. Keep the keystore safe: Android only
 # accepts an update signed with the same key.
 #
-# Secrets for the release itself: none required, as in desktop-release.yaml
-# (the job token; RELEASE_TOKEN when set).
+# Secrets for the release itself: none required (the job token;
+# RELEASE_TOKEN when set).
 #
 # workflow_dispatch builds the chosen ref and keeps the APK as a workflow
 # artifact; give it `tag` to build that tag and attach it to its release
@@ -134,10 +133,10 @@ jobs:
             body=$(node -e '
               const [tag, pre] = process.argv.slice(1);
               console.log(JSON.stringify({ tag_name: tag, name: tag, prerelease: pre === "true",
-                body: "Installers and the Android APK for " + tag + "." }));' "$RELEASE_TAG" "$prerelease")
+                body: "The Android APK for " + tag + "." }));' "$RELEASE_TAG" "$prerelease")
             code=$(curl -sS -o release.json -w '%{http_code}' "${auth[@]}" \
               -H 'Content-Type: application/json' -X POST --data "$body" "$API/releases")
-            # desktop-release.yaml may have created it meanwhile: find it again.
+            # Another run may have created it meanwhile: find it again.
             case "$code" in 200|201) ;; *) sleep 5; code=$(get) ;; esac
           fi
           case "$code" in 200|201) ;; *) echo "releases API answered $code:" >&2; cat release.json >&2; exit 1 ;; esac

@@ -291,10 +291,10 @@ see it refused.
   devices and formats opened, the processing path (`apo: …`, `dsp: …`,
   `raw`), voice processing and AGC, and the notes of what fell back.
 - **Tray.** `TrayIcon.cs` over H.NotifyIcon.WinUI, state and menu as data in
-  `Logic/TrayModel.cs`: the desktop app's icons (`desktop/build/app-icons/tray-*.png`,
+  `Logic/TrayModel.cs`: the shared app icons (`design/icons/app-icons/tray-*.png`,
   copied to `Assets\` and wrapped as ICOs at run time) for not connected,
   connected, talking, muted, deafened; the Mac status item's menu (state, mic
-  mode, Mute, Deafen, Show, Disconnect, Quit) plus the desktop app's "Keep
+  mode, Mute, Deafen, Show, Disconnect, Quit) plus the Tauri app's "Keep
   running in the tray when closed" (on by default, kept in `desktop.json`
   beside the settings, not in the web schema). With it on, closing the main
   window hides it and the session goes on; a left click on the icon brings it

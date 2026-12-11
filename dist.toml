@@ -16,7 +16,7 @@ repository = "https://github.com/thenets/mumble-neo"
 license = "BSD-3-Clause"
 category = "Communication"
 tags = ["voice", "chat"]
-icon = "desktop/build/icon.png"
+icon = "design/icons/icon.png"
 # The project text on https://dist.thenets.org/mumble-neo/, above the
 # downloads. After editing it: `dist regen --app-config dist.toml`.
 about = "docs/about.md"

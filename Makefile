@@ -214,49 +214,21 @@ integration: ## Go integration suite: the real server in-process against neoclie
 integration-race: ## The integration suite under the race detector
 	cd server && CGO_ENABLED=1 $(GO) test -race -count=1 ./test/integration/...
 
-# --- desktop app (desktop/, desktop/README.md) ---------------------------------------
+# --- the shared app art (design/icons/) ------------------------------------------------
 #
-# An Electron shell that opens a server's own web client. Its own npm package;
-# the packages land in desktop/dist/. DESKTOP_TARGETS is passed to
-# electron-builder as it is (empty: the host OS's targets in
-# desktop/electron-builder.yml), e.g. "--linux --x64 --arm64", "--win --x64",
-# "--mac zip --x64 --arm64".
-DESKTOP_TARGETS ?=
-# The server `make desktop-run` opens (host:port); empty: the picker, or the last one.
-DESKTOP_SERVER ?=
-# The port of the server `make desktop-test` starts (empty: a free one).
-DESKTOP_TEST_PORT ?=
-# xvfb-run when there is no display to draw on (CI already wraps it: no double wrap).
-DESKTOP_XVFB = $(if $(DISPLAY),,$(shell command -v xvfb-run >/dev/null && echo xvfb-run -a))
-
-.PHONY: desktop desktop-dist desktop-run desktop-test desktop-icons
-desktop/node_modules: desktop/package.json desktop/package-lock.json
-	cd desktop && $(NPM) ci --no-audit --no-fund
-	@touch $@
-
-desktop: desktop/node_modules ## Desktop app: npm ci, typecheck and compile into desktop/out
-	cd desktop && $(NPM) run typecheck && $(NPM) run build
-
-# MUMBLE_NEO_DESKTOP_TEST_BUILD=1 makes a test package, which honours the smoke
-# suite's test mode (desktop/README.md); never for a release.
-desktop-dist: desktop ## Package the desktop app into desktop/dist (host OS; DESKTOP_TARGETS="--linux --x64 --arm64" etc.)
-	cd desktop && $(NPM) exec -- electron-builder --publish never $(DESKTOP_TARGETS)
-
-desktop-run: desktop ## Run the desktop app from source (DESKTOP_SERVER=host:port opens that server)
-	cd desktop && MUMBLE_NEO_DESKTOP_SERVER=$(DESKTOP_SERVER) $(NPM) exec -- electron . $(if $(filter 0,$(shell id -u)),--no-sandbox)
-
-desktop-icons: desktop/node_modules ## Regenerate desktop/build icons from the join screen's logo (committed)
-	cd desktop && $(NPM) run icons
-
-desktop-test: desktop ## Desktop app: unit tests, then the smoke suite, the real app (xvfb) against a real server (run `make server` first; DESKTOP_TEST_PORT)
-	cd desktop && node --test test/testmode.test.mjs test/permissions.test.mjs
-	$(DESKTOP_XVFB) env $(if $(DESKTOP_TEST_PORT),E2E_PORT=$(DESKTOP_TEST_PORT)) E2E_TARGET=../../desktop/test/smoke.mjs ./web/integration/run.sh
+# The app icon and the tray and badge icons every native app uses (the Linux
+# and Windows trays, the Flatpak and AppImage, dist.toml), committed. Rendered
+# from the join screen's logo by Playwright's Chromium, from web/node_modules.
+.PHONY: app-icons
+app-icons: web/node_modules ## Regenerate design/icons (the app icon, tray and badges) from the join screen's logo (committed)
+	node design/icons/icons.mjs
 
 # --- desktop app, Tauri (desktop-tauri/, docs/desktop-tauri.md) ---------------------
 #
-# The same thin shell in Tauri 2 (the system web view instead of a bundled
-# Chromium), macOS first. It reuses desktop/'s picker page (make desktop builds
-# it into desktop/out/static, its frontendDist). Needs Rust (rustup); cargo is
+# A thin shell in Tauri 2 around a server's own web client, on the system web
+# view, macOS first. Its picker page (desktop-tauri/picker/, plain HTML, CSS
+# and JavaScript) is copied into desktop-tauri/out, its frontendDist, with the
+# logo from design/icons. Needs Rust (rustup); cargo is
 # looked for on PATH, then in ~/.cargo/bin. On Linux, the WebKitGTK 4.1 dev
 # packages (docs/desktop-tauri.md).
 CARGO ?= cargo
@@ -266,23 +238,29 @@ TAURI_CLI ?= $(NPM) exec --yes -- @tauri-apps/cli@2.12.4
 CARGO_ENV = env PATH="$$PATH:$(HOME)/.cargo/bin"
 # Passed to `tauri build` as it is, e.g. "--bundles app" or "--target universal-apple-darwin".
 DESKTOP_TAURI_TARGETS ?=
+# The server `make desktop-tauri-run` opens (host:port); empty: the picker, or the last one.
+DESKTOP_SERVER ?=
 # The port of the server `make desktop-tauri-test` starts (empty: a free one).
 DESKTOP_TAURI_TEST_PORT ?=
+# xvfb-run when there is no display to draw on (CI already wraps it: no double wrap).
+DESKTOP_XVFB = $(if $(DISPLAY),,$(shell command -v xvfb-run >/dev/null && echo xvfb-run -a))
 
 .PHONY: desktop-tauri desktop-tauri-assets desktop-tauri-run desktop-tauri-dist desktop-tauri-test
-# The picker page, as the Tauri app serves it (frontendDist desktop/out/static,
-# tauri.conf.json's beforeBuildCommand). Its logo is ../icons/icon.png, which
-# Electron finds in out/icons; under tauri://localhost/ it resolves to /icons/.
-desktop-tauri-assets: desktop
-	mkdir -p desktop/out/static/icons && cp desktop/out/icons/icon.png desktop/out/static/icons/icon.png
+# The picker page, as the Tauri app serves it (frontendDist desktop-tauri/out,
+# tauri.conf.json's beforeBuildCommand): picker.html, .css, .js as they are,
+# and its logo in icons/. The build embeds it, so it has to exist first.
+desktop-tauri-assets:
+	mkdir -p desktop-tauri/out/icons
+	cp desktop-tauri/picker/picker.html desktop-tauri/picker/picker.css desktop-tauri/picker/picker.js desktop-tauri/out/
+	cp design/icons/app-icons/icon.png desktop-tauri/out/icons/icon.png
 
-desktop-tauri: desktop-tauri-assets ## Tauri desktop app: the picker page (make desktop), then a debug build in desktop-tauri/target/debug
+desktop-tauri: desktop-tauri-assets ## Tauri desktop app: the picker page, then a debug build in desktop-tauri/target/debug
 	cd desktop-tauri && $(CARGO_ENV) $(CARGO) build --locked
 
 desktop-tauri-run: desktop-tauri ## Run the Tauri desktop app (debug build; DESKTOP_SERVER=host:port opens that server)
 	cd desktop-tauri && MUMBLE_NEO_DESKTOP_SERVER=$(DESKTOP_SERVER) ./target/debug/mumble-neo-desktop
 
-desktop-tauri-dist: desktop/node_modules ## Package the Tauri desktop app: macOS .app and .dmg, ad-hoc signed, in desktop-tauri/target/release/bundle
+desktop-tauri-dist: ## Package the Tauri desktop app: macOS .app and .dmg, ad-hoc signed, in desktop-tauri/target/release/bundle
 	@# CI=true: the dmg is made without scripting Finder to arrange its window
 	@# (bundle_dmg.sh --skip-jenkins), which needs an Automation permission (a
 	@# prompt) and times out in a headless session.
@@ -743,7 +721,7 @@ release-build: release-version ## The native packages for RELEASE_VERSION, into 
 release-publish: release-version ## Publish the */dist packages of RELEASE_VERSION to dist.thenets.org (DIST_CHANNEL=beta|stable; DIST_FLAGS=--dry-run)
 	$(DIST) publish --app-config dist.toml --version "$(RELEASE_VERSION)" --build "$(RELEASE_BUILD)" --channel "$(DIST_CHANNEL)" --commit "$(RELEASE_COMMIT)" $(DIST_FLAGS)
 
-android-icons: ## Regenerate the Android launcher icon from the desktop art (committed; needs web/node_modules for Playwright)
+android-icons: ## Regenerate the Android launcher icon from the app art (design/icons) (committed; needs web/node_modules for Playwright)
 	node android/scripts/icons.mjs
 
 # --- container image ------------------------------------------------------------
@@ -755,7 +733,7 @@ image-test: ## go vet + all Go tests (-race, integration too) in the image toolc
 	$(DOCKER_BUILD) --progress=plain --target test .
 
 clean: ## Remove build output (keeps server/data)
-	@. scripts/lib/safe-rm.sh && for d in server/bin web/dist desktop/out desktop/dist \
+	@. scripts/lib/safe-rm.sh && for d in server/bin web/dist desktop-tauri/out \
 		android/app/build android/build android/dist dotnet/native windows/native windows/dist linux/native/out; do \
 		echo "safe_rm_dir $$d"; safe_rm_dir "$(CURDIR)/$$d" "$(CURDIR)" || exit 1; \
 	done

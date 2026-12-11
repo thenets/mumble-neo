@@ -1,4 +1,4 @@
-//! The app menu (desktop/src/main.ts buildMenu): Switch Server and Quit (under the
+//! The app menu: Switch Server and Quit (under the
 //! app's name on macOS, File elsewhere), the standard Edit menu so copy and paste
 //! work in the page, View and Window.
 

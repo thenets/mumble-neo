@@ -87,12 +87,6 @@ file into its package. Still to do, from the licence audit:
 
 - **libneo** (the Go core of the macOS, iPhone, Windows and Linux apps): an
   artefact over `./cmd/libneo` with `"cgo": true`.
-- **Electron desktop app**: notices for `uiohook-napi` and `node-gyp-build`;
-  libuiohook is LGPL-3.0-or-later and statically inside `uiohook-napi.node`,
-  so ship its notice, the GPL-3.0 and LGPL-3.0 texts and its source (stop
-  excluding `libuiohook/`, `src/` and `binding.gyp` in
-  `electron-builder.yml`, or attach the npm tarball to each release), under
-  `extraResources`.
 - **Windows app**: the Windows App SDK's `license.txt` and `NOTICE.txt`
   (Microsoft's terms, passed on to users), WebView2's licence, the .NET
   runtime's `LICENSE.TXT` and `THIRD-PARTY-NOTICES.TXT`, the NuGet packages,

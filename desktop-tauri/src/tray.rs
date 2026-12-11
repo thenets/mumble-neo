@@ -1,4 +1,4 @@
-//! The tray icon and the unread badge (desktop/src/tray.ts).
+//! The tray icon and the unread badge.
 //!
 //! The tray shows the session's state (window.neoDesktop.setStatus): a dot on the
 //! icon for talking (green), muted (amber), deafened (red), and a grey icon while

@@ -1,6 +1,6 @@
 //! Server addresses: what the picker, a deep link or MUMBLE_NEO_DESKTOP_SERVER
 //! gives, normalised to the URL host everything is keyed by. Mirrors
-//! desktop/src/address.ts, so both apps accept the same input.
+//! the Android app's core/Address.kt, so the apps accept the same input.
 //!
 //!   "voice.example.com:8443", "https://voice.example.com:8443/x",
 //!   "mumble-neo://voice.example.com:8443"  -> "voice.example.com:8443"
@@ -72,7 +72,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn normalises_like_the_electron_app() {
+    fn normalises_like_the_other_apps() {
         let cases = [
             ("voice.example.com:8443", Some("voice.example.com:8443")),
             ("https://voice.example.com:8443/x", Some("voice.example.com:8443")),

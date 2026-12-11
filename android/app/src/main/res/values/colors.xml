@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- The desktop app's window colour and the logo's blues (desktop/build/icon.svg). -->
+    <!-- The app's window colour and the logo's blues (design/icons/icon.svg). -->
     <color name="brand">#0B2A3A</color>
     <color name="accent">#3C8CDC</color>
     <color name="surface">#F4F8FB</color>
