@@ -67,12 +67,15 @@ make release-publish RELEASE_VERSION=1.2.3 DIST_CHANNEL=beta
   anything. `dist` checks the bytes, not the signer: check the APK was
   signed with the project's key (`apksigner verify --print-certs`; a
   release run without the signing secrets signs with a debug key).
-- The release workflow never replaces a published asset
+- The release workflows never replace a published asset
   ([ci.md](ci.md#releases-on-github)), so the bytes dist signed stay the
   bytes GitHub serves.
-- The other platforms could follow the same way once their packages are
-  built and attached to the tag's GitHub release too; today only the APK
-  is.
+- `native-release.yml` also attaches the macOS, Windows and Linux packages
+  to the tag's release, with the names `dist.toml` expects
+  ([ci.md](ci.md#native-releases-on-github)); `dist.toml` does not take them
+  from there yet, so they are still built and uploaded as above. Taking
+  them would mean adding their platforms to `[github_release]`, once a
+  release has gone through the workflow.
 
 ## What is on the site
 

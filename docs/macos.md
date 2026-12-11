@@ -551,7 +551,10 @@ MACOS_NOTARY_PROFILE=neo-notary make macos-dist
 - With `MACOS_NOTARY_PROFILE`, `macos-dist` then runs `notarize.sh`: it
   uploads the image, waits for the verdict (printing Apple's log when it is
   refused), staples the ticket to the image, and asks Gatekeeper (`spctl`)
-  about the image and the app in it.
+  about the image and the app in it. Instead of a profile, `MACOS_NOTARY_KEY`
+  (the `.p8` file's path), `MACOS_NOTARY_KEY_ID` and `MACOS_NOTARY_ISSUER`
+  pass the API key directly, as `native-release.yml` does on GitHub
+  ([ci.md](ci.md#native-releases-on-github)).
 - Stapling rewrites the image, so it happens inside `macos-dist`, before the
   release step hashes and signs the file for the update feed.
 - The app needs no entitlement beyond the microphone and the camera: no

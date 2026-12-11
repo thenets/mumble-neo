@@ -305,13 +305,20 @@ macos-dist: ## Native macOS app: universal (arm64 + x86_64) release build and a 
 	UNIVERSAL=1 macos/scripts/libneo.sh
 	UNIVERSAL=1 macos/scripts/vpx.sh
 	macos/scripts/cache-guard.sh
-	cd macos && swift build -c release --arch arm64 --arch x86_64
+	@# Two --arch: SwiftPM builds with Swift Build (.build/apple), whose
+	@# prelink of each library target (NeoKit_Module.o, ld -r) passes -lneo
+	@# without the -L of the products folder the xcframeworks' archives are
+	@# copied to; a clean tree (CI) fails with "library not found for -lneo".
+	@# -Xlinker does not reach that step; clang's LIBRARY_PATH does.
+	cd macos && LIBRARY_PATH="$(CURDIR)/macos/.build/apple/Products/Release$${LIBRARY_PATH:+:$$LIBRARY_PATH}" \
+		swift build -c release --arch arm64 --arch x86_64
 	CONFIG=release UNIVERSAL=1 macos/scripts/bundle.sh
 	macos/scripts/dmg.sh "$(VERSION)"
 	@# Notarized and stapled when MACOS_NOTARY_PROFILE names a notarytool
-	@# keychain profile (docs/macos.md "Developer ID and notarization"). It
-	@# changes the .dmg, so it comes before anything hashes or signs the file.
-	@if [ -n "$(MACOS_NOTARY_PROFILE)" ]; then macos/scripts/notarize.sh "macos/dist/MumbleNeo-$(VERSION).dmg"; fi
+	@# keychain profile, or MACOS_NOTARY_KEY an API key's .p8 (CI; docs/macos.md
+	@# "Developer ID and notarization"). It changes the .dmg, so it comes
+	@# before anything hashes or signs the file.
+	@if [ -n "$(MACOS_NOTARY_PROFILE)$(MACOS_NOTARY_KEY)" ]; then macos/scripts/notarize.sh "macos/dist/MumbleNeo-$(VERSION).dmg"; fi
 
 macos-test: macos-libneo ## Native macOS app: swift test on the host (NEO_DEVICE_TESTS=1 adds the audio-device and Keychain tests)
 	macos/scripts/cache-guard.sh
