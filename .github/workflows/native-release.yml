@@ -249,6 +249,13 @@ jobs:
           build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")
           echo "CFBundleShortVersionString $short, CFBundleVersion $build"
           [ "$build" = "$NEO_BUILD" ] || { echo "::error::CFBundleVersion $build, want $NEO_BUILD"; exit 1; }
+          # Each slice runs on the macOS Info.plist promises (dist.toml [macos]).
+          min=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$plist")
+          for arch in arm64 x86_64; do
+            minos=$(otool -l -arch "$arch" "$app/Contents/MacOS/MumbleNeo" | awk '$1 == "minos" { print $2; exit }')
+            echo "$arch: minos $minos (LSMinimumSystemVersion $min)"
+            [ "$minos" = "$min" ] || { echo "::error::the $arch slice needs macOS $minos, Info.plist says $min"; exit 1; }
+          done
           # Sparkle's EdDSA key must be the one in the repository.
           [ "$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$plist")" = \
             "$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' macos/Resources/Info.plist)" ]
