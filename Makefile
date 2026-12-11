@@ -309,7 +309,9 @@ macos-dist: ## Native macOS app: universal (arm64 + x86_64) release build and a 
 	@# prelink of each library target (NeoKit_Module.o, ld -r) passes -lneo
 	@# without the -L of the products folder the xcframeworks' archives are
 	@# copied to; a clean tree (CI) fails with "library not found for -lneo".
-	cd macos && swift build -c release --arch arm64 --arch x86_64 -Xlinker "-L$(CURDIR)/macos/.build/apple/Products/Release"
+	@# -Xlinker does not reach that step; clang's LIBRARY_PATH does.
+	cd macos && LIBRARY_PATH="$(CURDIR)/macos/.build/apple/Products/Release$${LIBRARY_PATH:+:$$LIBRARY_PATH}" \
+		swift build -c release --arch arm64 --arch x86_64
 	CONFIG=release UNIVERSAL=1 macos/scripts/bundle.sh
 	macos/scripts/dmg.sh "$(VERSION)"
 	@# Notarized and stapled when MACOS_NOTARY_PROFILE names a notarytool

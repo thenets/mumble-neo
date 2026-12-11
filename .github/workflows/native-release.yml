@@ -469,8 +469,7 @@ jobs:
 
           Server image: dist.thenets.org/mumble-neo:${RELEASE_TAG#v}"
           if ! gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" --notes "$notes"; then
-            # desktop-release.yml or android-release.yml may have created it
-            # meanwhile: look again.
+            # android-release.yml may have created it meanwhile: look again.
             sleep 5
             gh release view "$RELEASE_TAG" >/dev/null
           fi
