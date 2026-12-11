@@ -140,10 +140,6 @@ jobs:
     needs: meta
     runs-on: macos-latest
     timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        xcode: ["26.5", "26.4.1", "26.3"]
     permissions:
       contents: read
     env:
@@ -160,7 +156,6 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
-      - run: sudo xcode-select -s "/Applications/Xcode_${{ matrix.xcode }}.app"
       - run: xcodebuild -version && swift --version && go version
       # The Developer ID certificate, into a keychain of this job's own. Its
       # identity (SHA-1) goes to the build in MACOS_SIGN_IDENTITY (bundle.sh,
@@ -273,9 +268,46 @@ jobs:
           rm -f "$SIGN_KEYCHAIN" "$SIGN_P12" "$NOTARY_P8"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: native-macos-${{ matrix.xcode }}
+          name: native-macos
           path: macos/dist/MumbleNeo-${{ env.VERSION }}.dmg
           if-no-files-found: error
+
+  macos-experiment:
+    name: TEMP macOS swift build (${{ matrix.variant }})
+    needs: meta
+    runs-on: macos-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [native-arm64, native-x86_64, native-both, swiftbuild-nocmo]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ needs.meta.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - run: UNIVERSAL=1 macos/scripts/libneo.sh && UNIVERSAL=1 macos/scripts/vpx.sh && macos/scripts/cache-guard.sh
+      - name: swift build
+        working-directory: macos
+        run: |
+          set -x
+          case "${{ matrix.variant }}" in
+          native-arm64) swift build -c release --arch arm64 ;;
+          native-x86_64) swift build -c release --arch x86_64 ;;
+          native-both) swift build -c release --build-system native --arch arm64 --arch x86_64 ;;
+          swiftbuild-nocmo) LIBRARY_PATH="$PWD/.build/apple/Products/Release" swift build -c release --arch arm64 --arch x86_64 -Xswiftc -Xfrontend -Xswiftc -disable-cmo ;;
+          esac 2>&1 | grep -vE '^[0-9]+%: (Compiling|Write|Copy|Discovering|Planning)' | tail -60
+          exit "${PIPESTATUS[0]}"
+      - if: always()
+        working-directory: macos
+        run: ls -d .build/*/ ; find .build -maxdepth 4 -name NeoApp -type f -exec lipo -archs {} \; -print 2>/dev/null | head
 
   winlibs:
     name: Windows native libraries (zig cross-build)
