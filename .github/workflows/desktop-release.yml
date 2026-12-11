@@ -9,18 +9,35 @@
 #   windows  ubuntu-latest, in electronuserland/builder:wine (pinned by
 #            digest): NSIS installer and zip, x64; electron-builder runs
 #            rcedit and the NSIS tooling through wine
-#   macos    macos-latest: dmg and zip, x64 and arm64, signed ad hoc
-#            (electron-builder.yml mac.identity "-"); no Apple certificate
+#   macos    macos-latest: dmg and zip, x64 and arm64, signed with the
+#            Developer ID certificate in the MACOS_CERTIFICATE_P12 secret and
+#            notarized when the Apple secrets are set (below); without the
+#            certificate, signed ad hoc (electron-builder.yml mac.identity
+#            "-") with a warning on the run
 #   release  after linux and windows pass (macOS is attached when it built):
 #            SHA256SUMS.txt, the tag's release created if missing, every file
 #            uploaded, replacing an asset of the same name
 #
-# Nothing is signed with a real certificate (Apple or Authenticode);
-# docs/desktop.md tells users how to get past Gatekeeper and SmartScreen.
+# Windows builds are not signed (no Authenticode certificate), nor are macOS
+# builds without the secrets; docs/desktop.md tells users how to get past
+# SmartScreen and Gatekeeper.
 #
 # Never runs on pull requests. The token is read-only except in `release`,
-# which alone gets contents: write. No secrets: the release is created and
-# filled with the job's GITHUB_TOKEN. Every action is pinned by commit.
+# which alone gets contents: write; the release is created and filled with the
+# job's GITHUB_TOKEN. Every action is pinned by commit.
+#
+# Secrets, all optional and read only by steps of the `macos` job
+# (docs/desktop.md, "Signing and notarizing the macOS app"):
+#   MACOS_CERTIFICATE_P12       the Developer ID Application certificate and
+#                               its private key, a .p12 file, base64
+#   MACOS_CERTIFICATE_PASSWORD  the .p12's password
+#   notarization, either an Apple ID:
+#     APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID
+#   or an App Store Connect API key:
+#     APPLE_API_KEY_P8 (the AuthKey_XXXXXXXXXX.p8 file's text),
+#     APPLE_API_KEY_ID, APPLE_API_ISSUER
+# The certificate goes into a temporary keychain and the API key into a file
+# under $RUNNER_TEMP; an always() step deletes both.
 #
 # workflow_dispatch builds every target from the chosen ref and keeps the
 # installers as workflow artifacts; give it `tag` to build that tag instead and
@@ -155,9 +172,9 @@ jobs:
           if-no-files-found: error
 
   macos:
-    name: desktop macOS (dmg, zip; x64, arm64; ad-hoc signed)
+    name: desktop macOS (dmg, zip; x64, arm64; Developer ID or ad hoc)
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Check the tag
         if: env.RELEASE_TAG != ''
@@ -181,7 +198,137 @@ jobs:
         if: env.RELEASE_TAG != ''
         working-directory: desktop
         run: npm pkg set version="${RELEASE_TAG#v}"
-      - run: make desktop-dist DESKTOP_TARGETS="--mac --x64 --arm64"
+      # The Developer ID certificate, into a keychain of this job's own. Its
+      # identity (SHA-1) goes to the build step in MAC_SIGN_IDENTITY; without
+      # the secret that stays empty and the build signs ad hoc.
+      - name: The signing certificate
+        shell: bash
+        env:
+          CERT_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          CERT_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          # The signing material lives under $RUNNER_TEMP; "Clean up the
+          # signing material" deletes it whatever happened.
+          SIGN_KEYCHAIN="$RUNNER_TEMP/mumble-neo-signing.keychain-db"
+          SIGN_P12="$RUNNER_TEMP/mumble-neo-signing.p12"
+          NOTARY_P8="$RUNNER_TEMP/mumble-neo-notary.p8"
+          if [ -z "$CERT_P12_BASE64" ]; then
+            echo "::warning::MACOS_CERTIFICATE_P12 is not set: the macOS app is signed ad hoc and not notarized (docs/desktop.md \"Signing and notarizing the macOS app\")"
+            exit 0
+          fi
+          printf '%s' "$CERT_P12_BASE64" | base64 --decode > "$SIGN_P12"
+          kc_pass=$(openssl rand -hex 24)
+          echo "::add-mask::$kc_pass"
+          security create-keychain -p "$kc_pass" "$SIGN_KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$SIGN_KEYCHAIN"
+          security unlock-keychain -p "$kc_pass" "$SIGN_KEYCHAIN"
+          security import "$SIGN_P12" -k "$SIGN_KEYCHAIN" -f pkcs12 -P "$CERT_PASSWORD" \
+            -T /usr/bin/codesign -T /usr/bin/security
+          rm -f "$SIGN_P12"
+          # codesign may use the key without a prompt.
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kc_pass" "$SIGN_KEYCHAIN" >/dev/null
+          # Searched first, before the login keychain.
+          old=()
+          while IFS= read -r k; do
+            k=${k#"${k%%[![:space:]]*}"}; k=${k#\"}; k=${k%\"}
+            [ -n "$k" ] && old+=("$k")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$SIGN_KEYCHAIN" "${old[@]}"
+          id=$(security find-identity -v -p codesigning "$SIGN_KEYCHAIN" |
+            awk '/"Developer ID Application: / { print $2; exit }')
+          if [ -z "$id" ]; then
+            echo "::error::MACOS_CERTIFICATE_P12 holds no valid Developer ID Application identity (certificate and private key):"
+            security find-identity -v -p codesigning "$SIGN_KEYCHAIN" || true
+            exit 1
+          fi
+          security find-identity -v -p codesigning "$SIGN_KEYCHAIN" | grep -F "$id"
+          echo "MAC_SIGN_IDENTITY=$id" >> "$GITHUB_ENV"
+      - name: Build (signed with the Developer ID and notarized when the secrets are set)
+        shell: bash
+        env:
+          # Notarization, either with an Apple ID ...
+          NOTARY_APPLE_ID: ${{ secrets.APPLE_ID }}
+          NOTARY_APPLE_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          NOTARY_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          # ... or with an App Store Connect API key (the .p8 file's text).
+          NOTARY_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          NOTARY_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          NOTARY_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          set -euo pipefail
+          NOTARY_P8="$RUNNER_TEMP/mumble-neo-notary.p8"
+          : "${NOTARY_APPLE_ID:=}" "${NOTARY_APPLE_PASSWORD:=}" "${NOTARY_TEAM_ID:=}"
+          : "${NOTARY_API_KEY_P8:=}" "${NOTARY_API_KEY_ID:=}" "${NOTARY_API_ISSUER:=}"
+          # electron-builder notarizes after any signature, ad hoc included,
+          # whenever it sees APPLE_ID or APPLE_API_KEY*: only a Developer ID
+          # build gets them, and nothing else in this job does.
+          unset APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER
+          apple_id_set=0; api_key_set=0
+          if [ -n "$NOTARY_APPLE_ID$NOTARY_APPLE_PASSWORD$NOTARY_TEAM_ID" ]; then
+            if [ -z "$NOTARY_APPLE_ID" ] || [ -z "$NOTARY_APPLE_PASSWORD" ] || [ -z "$NOTARY_TEAM_ID" ]; then
+              echo "::error::notarizing with an Apple ID needs all of APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD and APPLE_TEAM_ID"
+              exit 1
+            fi
+            apple_id_set=1
+          fi
+          if [ -n "$NOTARY_API_KEY_P8$NOTARY_API_KEY_ID$NOTARY_API_ISSUER" ]; then
+            if [ -z "$NOTARY_API_KEY_P8" ] || [ -z "$NOTARY_API_KEY_ID" ] || [ -z "$NOTARY_API_ISSUER" ]; then
+              echo "::error::notarizing with an App Store Connect API key needs all of APPLE_API_KEY_P8, APPLE_API_KEY_ID and APPLE_API_ISSUER"
+              exit 1
+            fi
+            api_key_set=1
+          fi
+
+          targets="--mac --x64 --arm64"
+          if [ -n "${MAC_SIGN_IDENTITY:-}" ]; then
+            # Overrides electron-builder.yml's ad-hoc identity "-". Notarizing
+            # needs the hardened runtime, and Electron under it the
+            # entitlements in build/entitlements.developer-id.plist (JIT,
+            # microphone, camera).
+            targets="$targets -c.mac.identity=$MAC_SIGN_IDENTITY -c.mac.hardenedRuntime=true"
+            targets="$targets -c.mac.entitlements=build/entitlements.developer-id.plist"
+            targets="$targets -c.mac.entitlementsInherit=build/entitlements.developer-id.plist"
+            if [ "$apple_id_set" = 1 ]; then
+              export APPLE_ID="$NOTARY_APPLE_ID" APPLE_APP_SPECIFIC_PASSWORD="$NOTARY_APPLE_PASSWORD" APPLE_TEAM_ID="$NOTARY_TEAM_ID"
+              echo "signing with the Developer ID; notarizing with the Apple ID"
+            elif [ "$api_key_set" = 1 ]; then
+              printf '%s\n' "$NOTARY_API_KEY_P8" > "$NOTARY_P8"
+              export APPLE_API_KEY="$NOTARY_P8" APPLE_API_KEY_ID="$NOTARY_API_KEY_ID" APPLE_API_ISSUER="$NOTARY_API_ISSUER"
+              echo "signing with the Developer ID; notarizing with the App Store Connect API key"
+            else
+              echo "::warning::no notarization secrets (APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID, or APPLE_API_KEY_P8, APPLE_API_KEY_ID, APPLE_API_ISSUER): the macOS app is signed with the Developer ID but not notarized, so Gatekeeper still warns"
+            fi
+          elif [ "$apple_id_set" = 1 ] || [ "$api_key_set" = 1 ]; then
+            echo "::warning::notarization secrets are set but MACOS_CERTIFICATE_P12 is not: signing ad hoc, not notarizing"
+          fi
+          make desktop-dist DESKTOP_TARGETS="$targets"
+      - name: Check the signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apps=(desktop/dist/mac*/*.app)
+          [ ${#apps[@]} -gt 0 ] || { echo "::error::no .app under desktop/dist/mac*/"; exit 1; }
+          for app in "${apps[@]}"; do
+            echo "== $app"
+            codesign --verify --deep --strict --verbose=2 "$app"
+            codesign -dv "$app" 2>&1 | grep -E '^(Authority|TeamIdentifier|Signature|flags)=' || true
+            if [ -n "${MAC_SIGN_IDENTITY:-}" ]; then
+              xcrun stapler validate "$app" || echo "::warning::$app carries no notarization ticket"
+            fi
+          done
+      - name: Clean up the signing material
+        if: always()
+        shell: bash
+        run: |
+          SIGN_KEYCHAIN="$RUNNER_TEMP/mumble-neo-signing.keychain-db"
+          SIGN_P12="$RUNNER_TEMP/mumble-neo-signing.p12"
+          NOTARY_P8="$RUNNER_TEMP/mumble-neo-notary.p8"
+          if [ -f "$SIGN_KEYCHAIN" ]; then
+            security delete-keychain "$SIGN_KEYCHAIN" || true
+          fi
+          rm -f "$SIGN_KEYCHAIN" "$SIGN_P12" "$NOTARY_P8"
       - name: Collect the installers
         shell: bash
         run: |

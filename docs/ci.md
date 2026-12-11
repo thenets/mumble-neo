@@ -124,8 +124,9 @@ Every workflow has `permissions: contents: read`, uses no secrets and no
 organization, by major version in `ci.yaml`. A newer push to a pull request
 cancels the run it supersedes (runs on `main` always finish), and every job
 has a `timeout-minutes`. The two release workflows never run on pull
-requests; their `release` jobs alone get `contents: write`, and only
-`android-release.yml` reads (optional) secrets.
+requests; their `release` jobs alone get `contents: write`, and their
+(optional) secrets are read only by the build steps that need them:
+`android-release.yml`'s apk job and `desktop-release.yml`'s macos job.
 
 ### Releases on GitHub
 
@@ -139,7 +140,7 @@ app](#the-desktop-app), [the Android app](#the-android-app)), which stay in
 |---|---|---|---|
 | `desktop-release.yml` | linux | `ubuntu-latest`, in `electronuserland/builder` (pinned by digest) | AppImage, deb (x64) |
 | `desktop-release.yml` | windows | `ubuntu-latest`, in `electronuserland/builder:wine` (pinned by digest) | NSIS installer, zip (x64); rcedit and NSIS run through wine |
-| `desktop-release.yml` | macos | `macos-latest`, Node 24 from `actions/setup-node` | dmg and zip (x64, arm64), signed ad hoc (`mac.identity "-"`, `CSC_IDENTITY_AUTO_DISCOVERY=false`) |
+| `desktop-release.yml` | macos | `macos-latest`, Node 24 from `actions/setup-node` | dmg and zip (x64, arm64): signed with the Developer ID and notarized when the secrets are set, otherwise signed ad hoc (`mac.identity "-"`, `CSC_IDENTITY_AUTO_DISCOVERY=false`) with a warning |
 | `desktop-release.yml` | release | `ubuntu-latest` | after linux and windows pass (macOS attached when it built): `SHA256SUMS.txt`, the tag's release created if missing, every file uploaded |
 | `android-release.yml` | apk | `ubuntu-latest` | `make android-test`, then `make android-apk ANDROID_VERSION=<tag without v>`, and the APK's `.sha256` |
 | `android-release.yml` | release | `ubuntu-latest` | creates or finds the tag's release, uploads the APK and its `.sha256` |
@@ -159,6 +160,15 @@ app](#the-desktop-app), [the Android app](#the-android-app)), which stay in
   and `ANDROID_KEY_PASSWORD` are set (the keystore is written to
   `$RUNNER_TEMP` and deleted at the end of the job); without them, with the
   job's own debug key and a warning ([android.md](android.md#signing)).
+- The macOS app is signed with the project's Developer ID Application
+  certificate when the Actions secrets `MACOS_CERTIFICATE_P12` (the `.p12`,
+  base64) and `MACOS_CERTIFICATE_PASSWORD` are set, and notarized when either
+  `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD` and `APPLE_TEAM_ID`, or
+  `APPLE_API_KEY_P8`, `APPLE_API_KEY_ID` and `APPLE_API_ISSUER` are set too.
+  The certificate goes into a temporary keychain and the API key into a file
+  under `$RUNNER_TEMP`, both deleted by an `always()` step. Without the
+  certificate the app is signed ad hoc with a warning on the run. How to
+  export the `.p12` and what each secret holds: [desktop.md](desktop.md#signing-and-notarizing-the-macos-app).
 - Started by hand without a tag, either workflow builds the selected ref and
   keeps its files as the run's artifacts, with no release. With the `tag`
   input it builds that tag and attaches to its release as a tag push does,
@@ -292,6 +302,9 @@ dist.thenets.org are released separately ([release.md](release.md)).
 | Forgejo: jobs stay queued | No online runner carries the `docker` label. |
 | desktop-release.yml, android-release.yml: `not a release tag` | The tag does not match `^v[0-9A-Za-z][0-9A-Za-z.+-]*$`; tag again as `v1.2.3` or `v1.2.3-rc.1`. |
 | desktop-release.yml, android-release.yml: the checkout cannot find `refs/tags/…` | A dispatch named a `tag` that is not pushed; push it first. |
+| desktop-release.yml macos: `holds no valid Developer ID Application identity` | `MACOS_CERTIFICATE_P12` is not a Developer ID Application certificate, has no private key in it (export it from **My Certificates**, with the key under it), or has expired. |
+| desktop-release.yml macos: `security import` fails with `MAC verification failed` | `MACOS_CERTIFICATE_PASSWORD` is not the `.p12`'s password. |
+| desktop-release.yml macos: notarization fails or is `Invalid` | The notarization log in the build step says why: often a wrong app-specific password or Team ID, an API key without the Developer role, or Apple's agreements not yet accepted in the developer account. |
 | Forgejo desktop-release: `releases API answered 401` or `403` | The automatic token cannot write releases on this instance; create an access token with `write:repository` and store it as the `RELEASE_TOKEN` secret. |
 | Forgejo desktop-release: an upload fails with `413` | An installer is over the instance's attachment limit (`[attachment] MAX_SIZE` in Forgejo's `app.ini`). |
 | Forgejo desktop-release: macos stays queued | `DESKTOP_MACOS_RUNNER` is `true` but no online runner carries the `macos` label. |

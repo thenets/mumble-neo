@@ -34,9 +34,13 @@ progress in `desktop-tauri/` ([desktop-tauri.md](desktop-tauri.md)).
 
 CI's tag workflow attaches the installers to each `v*` release, with a
 `SHA256SUMS.txt` beside them ([Releasing](#releasing)); no release has been
-tagged yet, so for now build them from the tree. None is signed: there is no
-Apple or Microsoft code-signing certificate behind them, so each system warns
-the first time. That is expected; the steps below get past it.
+tagged yet, so for now build them from the tree. The Windows and Linux
+installers are not signed (there is no Microsoft code-signing certificate
+behind them), and the macOS ones are signed with a Developer ID and notarized
+only when the project's Apple secrets are set in CI ([signing and notarizing
+the macOS app](#signing-and-notarizing-the-macos-app)); otherwise they are
+signed ad hoc. An unsigned or ad-hoc-signed app makes its system warn the
+first time. That is expected; the steps below get past it.
 
 | System | File | Notes |
 |---|---|---|
@@ -47,8 +51,8 @@ the first time. That is expected; the steps below get past it.
 | macOS Intel | `.dmg`, `-mac.zip` with `x64` in the name | |
 | macOS Apple silicon | `.dmg`, `-mac.zip` with `arm64` in the name | |
 
-A release built without a macOS runner has the macOS zips but no dmg
-([releasing](#releasing)).
+A release from the Forgejo workflow built without a macOS runner has the
+macOS zips but no dmg ([releasing](#releasing)).
 
 ### Linux
 
@@ -83,8 +87,9 @@ registers no links, and SmartScreen asks the same question.
 
 ### macOS
 
-Open the dmg and drag the app to **Applications**. Gatekeeper refuses an
-unsigned app the first time ("cannot be opened because Apple cannot check it
+Open the dmg and drag the app to **Applications**. A notarized build opens
+like any other downloaded app, after macOS asks once whether to open it.
+Gatekeeper refuses an ad-hoc-signed one the first time ("cannot be opened because Apple cannot check it
 for malicious software", or "the developer cannot be verified"):
 
 - macOS 14 and earlier: in Finder, **right-click the app → Open**, then
@@ -310,7 +315,9 @@ git push origin v1.2.3
 tag's version (`1.2.3`) and attaches them, with `SHA256SUMS.txt`, to the
 `v1.2.3` GitHub release, creating it if it does not exist: AppImage and deb
 (x64), the NSIS installer and a zip (x64, built under wine), and dmgs and
-zips (x64, arm64) built on a GitHub-hosted Mac and signed ad hoc. A tag with
+zips (x64, arm64) built on a GitHub-hosted Mac, signed with the project's
+Developer ID and notarized when the secrets below are set, signed ad hoc
+otherwise (with a warning on the run). A tag with
 a `-` in it (`v1.3.0-rc.1`) makes a pre-release. Running the workflow by hand
 with a tag builds that tag again and replaces the assets of the same name.
 
@@ -318,3 +325,84 @@ with a tag builds that tag again and replaces the assets of the same name.
 Forgejo release (macOS dmgs only with a macOS runner there, otherwise
 Linux-built zips), stays until a tagged release has gone through the GitHub
 one ([CI](ci.md#releases-on-github)).
+
+### Signing and notarizing the macOS app
+
+`desktop-release.yml` signs the macOS app with a **Developer ID
+Application** certificate, and has Apple notarize it, when these repository
+secrets are set (**Settings → Secrets and variables → Actions**). All are
+optional; only the `macos` job's steps read them, and the workflow never runs
+on pull requests.
+
+| Secret | What |
+|---|---|
+| `MACOS_CERTIFICATE_P12` | the Developer ID Application certificate with its private key, exported as a `.p12` file, base64-encoded |
+| `MACOS_CERTIFICATE_PASSWORD` | the password the `.p12` was exported with |
+| `APPLE_ID` | notarization with an Apple ID: the account's email address |
+| `APPLE_APP_SPECIFIC_PASSWORD` | an app-specific password for that Apple ID ([account.apple.com](https://account.apple.com) → Sign-In and Security → App-Specific Passwords) |
+| `APPLE_TEAM_ID` | the ten-character Team ID ([developer.apple.com](https://developer.apple.com/account) → Membership details) |
+| `APPLE_API_KEY_P8` | or notarization with an App Store Connect API key: the text of the `AuthKey_XXXXXXXXXX.p8` file |
+| `APPLE_API_KEY_ID` | that key's Key ID |
+| `APPLE_API_ISSUER` | the Issuer ID shown above the keys list |
+
+Set the three Apple ID secrets *or* the three API key secrets; a partial set
+fails the job rather than releasing an app that silently skipped
+notarization. If both sets are complete, the Apple ID is used.
+
+What the job does with them:
+
+- **No certificate**: the app is signed ad hoc, as `electron-builder.yml`
+  asks (`mac.identity "-"`, no hardened runtime), and the run carries a
+  warning. Notarization secrets are ignored.
+- **Certificate, no notarization secrets**: signed with the Developer ID
+  under the hardened runtime, with a warning that it is not notarized
+  (Gatekeeper still warns on a downloaded copy).
+- **Certificate and notarization secrets**: signed, then notarized and
+  stapled by electron-builder before the dmg and zip are made.
+
+The certificate is imported into a temporary keychain, and the API key
+written to a file, under `$RUNNER_TEMP`; a step that runs whatever happened
+deletes both. A Developer ID build runs under the hardened runtime with the
+entitlements in `desktop/build/entitlements.developer-id.plist` (Electron's
+JIT, native modules, microphone and camera); without the device entitlements
+macOS would deny the app the microphone and camera.
+
+**Exporting the `.p12`.** The certificate is made by the Apple Developer
+account holder: on [developer.apple.com](https://developer.apple.com/account/resources/certificates)
+→ Certificates → **+** → **Developer ID Application**, with a certificate
+signing request from Keychain Access (**Keychain Access → Certificate
+Assistant → Request a Certificate From a Certificate Authority**, saved to
+disk). Download the certificate and double-click it, so that it lands in the
+login keychain next to the private key the request created. Then:
+
+1. In Keychain Access, **login** keychain, **My Certificates**: expand
+   "Developer ID Application: *Your Name* (*TEAMID*)" and check that a
+   private key is under it (without one, the export cannot sign anything).
+2. Right-click the certificate → **Export "Developer ID Application: …"**,
+   format **Personal Information Exchange (.p12)**, and set a strong
+   password: that is `MACOS_CERTIFICATE_PASSWORD`.
+3. Store it, base64-encoded, as the secrets, and delete the file:
+
+   ```sh
+   base64 -i DeveloperID.p12 | gh secret set MACOS_CERTIFICATE_P12
+   gh secret set MACOS_CERTIFICATE_PASSWORD     # prompts for the password
+   rm DeveloperID.p12
+   ```
+
+   (Without `gh`: `base64 -i DeveloperID.p12 | pbcopy` and paste it in the
+   secret's form.)
+
+For an API key instead of an Apple ID: [App Store Connect](https://appstoreconnect.apple.com/access/integrations/api)
+→ Users and Access → Integrations → App Store Connect API → Team Keys →
+**+**, with the Developer role. The `.p8` downloads only once:
+
+```sh
+gh secret set APPLE_API_KEY_P8 < AuthKey_XXXXXXXXXX.p8
+gh secret set APPLE_API_KEY_ID      # the Key ID column
+gh secret set APPLE_API_ISSUER      # the Issuer ID above the list
+```
+
+A run's "Check the signature" step shows which certificate signed the app
+and whether a notarization ticket is stapled to it. On a Mac,
+`spctl -a -vv /Applications/mumble-neo.app` should answer `source=Notarized
+Developer ID`.
