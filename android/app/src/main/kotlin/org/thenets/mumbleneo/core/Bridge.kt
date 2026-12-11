@@ -12,7 +12,7 @@ data class Status(
 )
 
 /**
- * The native side of window.neoDesktop (desktop/src/bridge.d.ts), platform
+ * The native side of window.neoDesktop (web/src/desktop/bridge.ts), platform
  * 'android'. The page side is BridgeScript's shim; it posts one JSON message
  * per call over the origin-restricted web message channel, and this turns
  * each into a Command, rejecting anything malformed. Nothing here trusts the

@@ -62,7 +62,7 @@ import java.util.concurrent.Executors
 /**
  * The whole app: one activity that shows either the server picker (native
  * views) or the chosen server's own web client in a WebView. Like the
- * desktop app (desktop/src/main.ts) it bundles no web client: it loads
+ * Tauri desktop app (desktop-tauri/src/main.rs) it bundles no web client: it loads
  * https://<server>/, so the UI is the one that server serves.
  *
  * What it adds to the page, and the walls around it:

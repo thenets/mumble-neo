@@ -12,7 +12,7 @@ import javax.net.ssl.X509TrustManager
 
 /**
  * /api/v1/info's QUIC certificate hashes, fetched over TLS that must present
- * the pinned page certificate (desktop/src/certs.ts fetchCertHashes). Blocking:
+ * the pinned page certificate. Blocking:
  * call it off the main thread.
  */
 object PinnedInfo {

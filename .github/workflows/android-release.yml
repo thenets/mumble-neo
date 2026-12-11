@@ -1,6 +1,5 @@
 # The Android app's APK (android/, docs/android.md), built for every v* tag
-# and attached to that tag's GitHub release, next to the desktop installers
-# (desktop-release.yml) and with its own .sha256. Ported from
+# and attached to that tag's GitHub release, with its own .sha256. Ported from
 # android-release.yaml in .forgejo/workflows/, which stays until a tagged
 # release has gone through this one (docs/ci.md).
 #
@@ -159,8 +158,8 @@ jobs:
           pre=()
           case "$RELEASE_TAG" in *-*) pre=(--prerelease) ;; esac
           if ! gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" \
-              --notes "Installers and the Android APK for $RELEASE_TAG." "${pre[@]}"; then
-            # desktop-release.yml may have created it meanwhile: look again.
+              --notes "The Android APK for $RELEASE_TAG." "${pre[@]}"; then
+            # Another run may have created it meanwhile: look again.
             sleep 5
             gh release view "$RELEASE_TAG" >/dev/null
           fi

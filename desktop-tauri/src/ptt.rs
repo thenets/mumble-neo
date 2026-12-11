@@ -1,11 +1,11 @@
-//! Global push-to-talk (desktop/src/ptt.ts), with tauri-plugin-global-shortcut.
+//! Global push-to-talk, with tauri-plugin-global-shortcut.
 //!
 //! The plugin reports both edges on every desktop it runs on (Carbon hot keys on
 //! macOS, XGrabKey on X11, RegisterHotKey plus a key-state poll for the release on
 //! Windows), so the key works in hold mode: down while held, up on release. It
-//! sees no keys under a pure Wayland session (X11 only), like Electron's hook.
+//! sees no keys under a pure Wayland session (X11 only).
 //!
-//! The page sends Electron accelerators ("F8", "CommandOrControl+Shift+T", as
+//! The page sends accelerators in Electron's syntax ("F8", "CommandOrControl+Shift+T", as
 //! web/src/desktop/accelerator.ts records them); `parse` turns one into the
 //! plugin's Shortcut.
 
@@ -50,7 +50,7 @@ pub struct Ptt {
     current: Mutex<Current>,
 }
 
-/// Electron's modifier names, lowercased.
+/// The accelerator syntax's modifier names (Electron's), lowercased.
 fn modifier(part: &str, mac: bool) -> Option<Modifiers> {
     Some(match part {
         "commandorcontrol" | "cmdorctrl" | "commandorctrl" | "cmdorcontrol" => {
@@ -68,7 +68,7 @@ fn modifier(part: &str, mac: bool) -> Option<Modifiers> {
     })
 }
 
-/// An Electron key name (case-insensitive) as a key code, plus any modifier it
+/// An accelerator key name (Electron's syntax, case-insensitive) as a key code, plus any modifier it
 /// implies ("Plus" is Shift and "=").
 fn key(name: &str) -> Option<(Code, Modifiers)> {
     use Code::*;
@@ -149,7 +149,7 @@ fn key(name: &str) -> Option<(Code, Modifiers)> {
     Some((code, none))
 }
 
-/// An Electron accelerator as the plugin's Shortcut: modifiers, then exactly one
+/// An accelerator (Electron's syntax) as the plugin's Shortcut: modifiers, then exactly one
 /// key. `mac` decides what CommandOrControl means.
 pub fn parse(accelerator: &str, mac: bool) -> Result<Shortcut, String> {
     let bad = || format!("\"{accelerator}\" is not a key the app understands");

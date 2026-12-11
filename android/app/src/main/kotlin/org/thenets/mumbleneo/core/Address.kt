@@ -5,8 +5,8 @@ import java.net.URI
 
 /**
  * Server addresses: what the picker or a mumble-neo:// link gives, normalised
- * to the URL host the app keys everything by. The same rules as the desktop
- * app (desktop/src/address.ts):
+ * to the URL host the app keys everything by. The same rules as the Tauri
+ * desktop app (desktop-tauri/src/address.rs):
  *
  *   "voice.example.com:8443", "https://voice.example.com:8443/x",
  *   "mumble-neo://voice.example.com:8443"      -> "voice.example.com:8443"

@@ -1,5 +1,5 @@
 // The tray icon's state and menu as data (macos/Sources/NeoApp/
-// StatusItemController.swift, desktop-tauri/src/tray.rs, desktop/src/tray.ts):
+// StatusItemController.swift, desktop-tauri/src/tray.rs):
 // not connected, connected, talking, muted, deafened; a tooltip naming the
 // state and the server; and the status item's menu (the state, the mic mode,
 // mute, deafen, show, disconnect, quit) plus the desktop app's "Keep running
@@ -41,7 +41,7 @@ public static class TrayModel
         _ => "deafened",
     };
 
-    /// <summary>The icon file's name part (desktop/build/app-icons/tray-&lt;name&gt;.png).</summary>
+    /// <summary>The icon file's name part (design/icons/app-icons/tray-&lt;name&gt;.png).</summary>
     public static string IconName(TrayState s) => s.ToString().ToLowerInvariant();
 
     /// <summary>"Mumble Neo: muted (voice.example.com:8443)" (tray.rs tooltip).</summary>
@@ -93,7 +93,7 @@ public static class TrayModel
 
 /// <summary>
 /// The desktop app's own preferences, kept beside the settings (not in the
-/// web schema, as desktop/src/store.ts keeps closeToTray): "mumble-neo:desktop"
+/// web schema, as desktop-tauri/src/store.rs keeps closeToTray): "mumble-neo:desktop"
 /// is desktop.json.
 /// </summary>
 public sealed class DesktopPrefs(IBlobStorage storage)

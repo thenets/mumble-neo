@@ -1,5 +1,5 @@
 //! Trust on first use for the chosen server's certificate, the same policy as
-//! desktop/src/certs.ts:
+//! the other clients (the Android app's core/Trust.kt):
 //!
 //!   - a certificate the platform verifies (ACME, a CA) is never asked about;
 //!   - the first time a server presents one no authority vouches for, the app
@@ -32,7 +32,7 @@ use sha2::{Digest, Sha256};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
-/// SHA-256 of a DER certificate, as openssl and Electron print it (AA:BB:…).
+/// SHA-256 of a DER certificate, as openssl prints it (AA:BB:…).
 pub fn fingerprint(der: &[u8]) -> String {
     Sha256::digest(der)
         .iter()
@@ -135,8 +135,8 @@ pub fn record(event: &str) {
 // --- The questions -----------------------------------------------------------
 
 /// MUMBLE_NEO_DESKTOP_TOFU=yes|no answers the question instead of the user, and
-/// silences the refusal dialog. Debug builds only (the Electron app's
-/// testTofuAnswer): a release build always asks.
+/// silences the refusal dialog. Debug builds only: a release build always
+/// asks.
 pub fn test_answer() -> Option<bool> {
     if !cfg!(debug_assertions) {
         return None;

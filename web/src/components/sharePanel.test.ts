@@ -89,7 +89,7 @@ describe('isChromium', () => {
     expect(isChromium(ua('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36'))).toBe(true)
     expect(isChromium(ua('Mozilla/5.0 (X11; Linux x86_64; rv:131.0) Gecko/20100101 Firefox/131.0'))).toBe(false)
     expect(isChromium(ua('Mozilla/5.0 (Macintosh; Intel Mac OS X 14_6) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15'))).toBe(false)
-    // The desktop app (Electron) is Chromium.
+    // An Electron app's user agent is Chromium too.
     expect(isChromium(ua('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) mumble-neo/1.0.0 Chrome/130.0.6723.191 Electron/33.4.0 Safari/537.36'))).toBe(true)
     // Chrome on iOS is WebKit.
     expect(isChromium(ua('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/130.0.6723.90 Mobile/15E148 Safari/604.1'))).toBe(false)

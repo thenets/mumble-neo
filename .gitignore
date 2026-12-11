@@ -16,10 +16,6 @@ server/web/dist/*
 # Node
 web/node_modules/
 web/dist/
-# The desktop app: compiled code and the packages (make desktop, desktop-dist).
-desktop/node_modules/
-desktop/out/
-desktop/dist/
 # The Android app: Gradle's caches and output, the APKs (make android, android-apk).
 android/.gradle/
 android/.kotlin/

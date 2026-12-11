@@ -62,8 +62,8 @@ pkg="$src/linux/packaging"
 install -m0644 "$pkg/org.thenets.MumbleNeo.desktop" "$appdir/usr/share/applications/"
 sed -e "s/@VERSION@/$version/" -e "s/@DATE@/$(date -u +%Y-%m-%d)/" "$pkg/org.thenets.MumbleNeo.metainfo.xml" \
 	>"$appdir/usr/share/metainfo/org.thenets.MumbleNeo.appdata.xml"
-install -m0644 "$src/desktop/build/icon.png" "$appdir/usr/share/icons/hicolor/512x512/apps/org.thenets.MumbleNeo.png"
-install -m0644 "$src/desktop/build/icon.svg" "$appdir/usr/share/icons/hicolor/scalable/apps/org.thenets.MumbleNeo.svg"
+install -m0644 "$src/design/icons/icon.png" "$appdir/usr/share/icons/hicolor/512x512/apps/org.thenets.MumbleNeo.png"
+install -m0644 "$src/design/icons/icon.svg" "$appdir/usr/share/icons/hicolor/scalable/apps/org.thenets.MumbleNeo.svg"
 # The Adwaita icons (the app's symbolic icons) for hosts without them.
 mkdir -p "$appdir/usr/share/icons"
 cp -a /usr/share/icons/Adwaita "$appdir/usr/share/icons/"

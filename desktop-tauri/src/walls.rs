@@ -1,5 +1,5 @@
 //! The walls and trust: trust on first use for a self-signed page certificate
-//! (trust.rs, as desktop/src/certs.ts), top-level navigation only within the
+//! (trust.rs), top-level navigation only within the
 //! chosen origin (other web links open in the system browser, window.open
 //! opens no window; a load from a server opened earlier in the run is dropped),
 //! and permissions only for that origin.

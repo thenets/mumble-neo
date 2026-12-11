@@ -3,7 +3,7 @@
 // it): `make ios-icons`, or `node ios/scripts/icons.mjs`.
 //
 // The art is the Android launcher's (android/scripts/icons.mjs) and the
-// desktop app's (desktop/scripts/icons.mjs): the join screen's microphone
+// shared app art's (design/icons/icons.mjs): the join screen's microphone
 // (web/src/components/JoinScreen.tsx MIC_PATH) on the aurora sky, here in one
 // full-bleed square, since iOS rounds the corners itself:
 //

@@ -1,7 +1,7 @@
 // The notification-area icon (the Mac's StatusItemController.swift, the
-// desktop app's tray.ts), through H.NotifyIcon.WinUI: the session's state at
+// Tauri app's tray.rs), through H.NotifyIcon.WinUI: the session's state at
 // a glance (grey when not connected; a green, amber or red dot for talking,
-// muted, deafened: the desktop app's icons, desktop/build/app-icons), the
+// muted, deafened: the shared app icons, design/icons/app-icons), the
 // state in words as the tooltip, a left click shows or hides the window, and
 // the right-click menu is TrayModel.Menu as a native popup menu.
 
@@ -199,7 +199,7 @@ public sealed class TrayIcon : IDisposable
         }
     }
 
-    /// <summary>An ICO file whose entries are PNGs (what Windows reads since Vista; desktop/scripts/icons.mjs writes the same).</summary>
+    /// <summary>An ICO file whose entries are PNGs (what Windows reads since Vista; design/icons/icons.mjs writes the same).</summary>
     public static byte[] Ico(IReadOnlyList<(int Px, byte[] Data)> pngs)
     {
         using var ms = new MemoryStream();

@@ -280,7 +280,7 @@ for (const [stored, device] of [
 /* ── The desktop app ─────────────────────────────────────────────────── */
 
 /**
- * A fake of the Electron preload's window.neoDesktop (or, with platform
+ * A fake of the desktop app's window.neoDesktop (or, with platform
  * 'android', the Android shell's, which has no global key); calls land in
  * window.__desktop.
  */

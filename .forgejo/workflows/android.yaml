@@ -2,8 +2,8 @@
 # that touch it: the debug APK, the JVM unit tests and lint. The
 # release APK is built by android-release.yaml.
 #
-# Runner assumptions: the `docker` label, as in ci.yaml. The job runs in the
-# Playwright image desktop.yaml uses (Ubuntu noble with node, which the
+# Runner assumptions: the `docker` label. The job runs in the
+# Playwright image (Ubuntu noble with node, which the
 # actions themselves need). `make android-sdk` downloads a Temurin JDK 21
 # (GitHub) and the Android cmdline-tools, one platform and one build-tools
 # (Google); Gradle downloads itself and the build's dependencies (google(),
