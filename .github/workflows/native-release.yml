@@ -233,11 +233,6 @@ jobs:
           fi
           echo "version $VERSION, build $NEO_BUILD"
           make macos-dist VERSION="$VERSION"
-      - name: DEBUG where libneo went
-        if: failure()
-        run: |
-          find macos/.build/apple -name 'libneo*' -o -name 'libneovpx*' | head -40
-          cd macos && swift build -c release --arch arm64 --arch x86_64 -v 2>&1 | grep -E -- '-lneo|-r ' | head -5 | cut -c1-3000
       - name: Check the package
         run: |
           set -euo pipefail
