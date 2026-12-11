@@ -389,7 +389,7 @@ jobs:
           fi
           pre=()
           case "$RELEASE_TAG" in *-*) pre=(--prerelease) ;; esac
-          notes="Desktop app installers for $RELEASE_TAG (unsigned; see $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$RELEASE_TAG/docs/desktop.md).
+          notes="Desktop app installers for $RELEASE_TAG: macOS signed with a Developer ID and notarized when the signing secrets are set, Windows and Linux unsigned (see $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$RELEASE_TAG/docs/desktop.md).
 
           Server image: dist.thenets.org/mumble-neo:${RELEASE_TAG#v}"
           if ! gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" --notes "$notes" "${pre[@]}"; then
