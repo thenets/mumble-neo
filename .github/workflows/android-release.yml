@@ -1,0 +1,170 @@
+# The Android app's APK (android/, docs/android.md), built for every v* tag
+# and attached to that tag's GitHub release, next to the desktop installers
+# (desktop-release.yml) and with its own .sha256. Ported from
+# android-release.yaml in .forgejo/workflows/, which stays until a tagged
+# release has gone through this one (docs/ci.md).
+#
+# Never runs on pull requests. The token is read-only except in `release`,
+# which alone gets contents: write. Every action is pinned by commit.
+# `make android-sdk` downloads the JDK and the Android command-line tools
+# itself and checks their digests (android/scripts/sdk.sh).
+#
+# Signing: the optional Actions secrets ANDROID_KEYSTORE_BASE64 (the keystore
+# file, base64), ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and
+# ANDROID_KEY_PASSWORD (empty: the keystore password) sign the release with
+# the project's key. Without them
+# the APK is signed with a debug key made in the job: it installs, but cannot
+# be updated in place by the next release (each run's key differs), and the
+# job warns. Keep the keystore safe: Android only accepts an update signed
+# with the same key. The keystore is written to $RUNNER_TEMP and deleted at
+# the end of the job, whatever happened.
+#
+# workflow_dispatch builds the chosen ref and keeps the APK as a workflow
+# artifact; give it `tag` to build that tag and attach it to its release
+# (existing assets of the same name are replaced).
+name: android-release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "An existing v* tag to build and attach to its release (empty: build the selected ref, artifact only)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+# One run per tag at a time; a release in progress is never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
+  cancel-in-progress: false
+
+env:
+  # The tag whose release gets the APK; empty on a dispatch without one.
+  RELEASE_TAG: ${{ inputs.tag || (github.event_name == 'push' && github.ref_name) || '' }}
+  # The code to build: the tag when there is one, else the dispatched ref.
+  BUILD_REF: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
+
+jobs:
+  apk:
+    name: android release APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      ANDROID_GRADLE_FLAGS: --no-daemon
+      # The runner image has its own JDK and SDK; empty these so sdk.sh
+      # installs the pinned JDK 21 and SDK packages (as android.yml does).
+      JAVA_HOME: ""
+      ANDROID_HOME: ""
+      ANDROID_SDK_ROOT: ""
+    steps:
+      - name: Check the tag
+        if: env.RELEASE_TAG != ''
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9A-Za-z][0-9A-Za-z.+-]*$ ]]; then
+            echo "::error::not a release tag: $RELEASE_TAG (want v1.2.3 or v1.2.3-rc.1)"
+            exit 1
+          fi
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ env.BUILD_REF }}
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.local/share/mumble-neo-android
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: android-${{ runner.os }}-${{ hashFiles('android/scripts/sdk.sh', 'android/gradle/wrapper/gradle-wrapper.properties', 'android/**/*.gradle.kts') }}
+          restore-keys: android-${{ runner.os }}-
+      # The JDK and the SDK, under ~/.local/share/mumble-neo-android (the
+      # Makefile's ANDROID_TOOLS_DIR; kept by the cache).
+      - run: make android-sdk
+      - name: The release key
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -n "$KEYSTORE_B64" ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "ANDROID_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 is not set: the APK is signed with this job's debug key (docs/android.md \"Signing\")"
+          fi
+      - name: Version from the tag
+        run: |
+          set -euo pipefail
+          v=${RELEASE_TAG#v}
+          [ -n "$v" ] || v=$(sed -n 's/^neoVersion=//p' android/gradle.properties)
+          echo "ANDROID_VERSION=$v" >> "$GITHUB_ENV"
+      - name: Build the APK (unit tests first)
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          # The build falls back to the keystore password only when
+          # ANDROID_KEY_PASSWORD is unset, and Actions passes a secret that is
+          # not set as "": fall back here (a PKCS12 key has the store's
+          # password).
+          export ANDROID_KEY_PASSWORD="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
+          [ -n "$ANDROID_KEY_PASSWORD" ] || unset ANDROID_KEY_PASSWORD
+          make android-test ANDROID_VERSION="$ANDROID_VERSION"
+          make android-apk ANDROID_VERSION="$ANDROID_VERSION"
+          mkdir -p out
+          cp "android/dist/mumble-neo-$ANDROID_VERSION.apk" out/
+          (cd out && sha256sum -- *.apk > "mumble-neo-$ANDROID_VERSION.apk.sha256" && cat ./*.sha256)
+          ls -l out
+      - name: Delete the keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-apk
+          path: out/
+          if-no-files-found: error
+
+  release:
+    name: attach the APK to the release
+    needs: [apk]
+    if: github.event_name == 'push' || inputs.tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-apk
+          path: upload
+
+      - name: Create or find the release
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "release $RELEASE_TAG exists"
+            exit 0
+          fi
+          pre=()
+          case "$RELEASE_TAG" in *-*) pre=(--prerelease) ;; esac
+          if ! gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" \
+              --notes "Installers and the Android APK for $RELEASE_TAG." "${pre[@]}"; then
+            # desktop-release.yml may have created it meanwhile: look again.
+            sleep 5
+            gh release view "$RELEASE_TAG" >/dev/null
+          fi
+
+      - name: Upload the assets
+        run: |
+          set -euo pipefail
+          ls -l upload
+          # --clobber: a re-run replaces an asset of the same name.
+          gh release upload "$RELEASE_TAG" upload/* --clobber
+          echo "attached to $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$RELEASE_TAG"

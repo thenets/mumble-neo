@@ -7,8 +7,10 @@ signing key, so only the maintainer releases). `dist.toml` at the root of this
 repo tells it which files in `*/dist` are which platform and architecture.
 
 This is separate from the container image (built from `main` and from release
-tags after CI passes) and from the `v*` tag release workflows ([ci.md](ci.md):
-the Electron installers and an APK attached to the tag's release).
+tags after CI passes) and from the `v*` tag release workflows
+(`desktop-release.yml` and `android-release.yml` on GitHub,
+[ci.md](ci.md#releases-on-github): the Electron installers and an APK
+attached to the tag's GitHub release).
 
 ## A release
 
@@ -72,8 +74,8 @@ Each client's updater documents how it reads and verifies the manifest
 - **Android**: the debug key unless `ANDROID_KEYSTORE` (and its passwords) is
   set. An update only installs over a build signed with the same key. The
   maintainer keeps the release keystore and an env file with its variables
-  outside the repo, backed up; CI gets the same values as secrets
-  ([ci.md](ci.md#the-android-app)). On a Mac with Android Studio's SDK
+  outside the repo, backed up; CI gets the same values as Actions secrets
+  ([ci.md](ci.md#releases-on-github)). On a Mac with Android Studio's SDK
   installed:
 
   ```sh

@@ -3,14 +3,18 @@
 - **GitHub Actions** (`.github/workflows/`) runs the tests on every push to
   `main`, on every pull request (forks included) and by hand: the Go, web and
   protobuf checks, the browser suites, and the Android, desktop and Tauri
-  checks when a change touches those apps ([below](#github-actions)).
+  checks when a change touches those apps ([below](#github-actions)), and
+  builds the desktop installers and the Android APK for every `v*` tag
+  ([releases on GitHub](#releases-on-github)).
 - **The container image**, `dist.thenets.org/mumble-neo`, is not built or
   pushed by anything in this repository. The image is built from `main` and
   from release tags after CI passes ([below](#the-container-image)).
-- **`.forgejo/workflows/`** keeps the release workflows for the desktop
-  installers and the Android APK, started on `v*` tags or by hand on a
-  Forgejo runner, and the older per-app checks
+- **`.forgejo/workflows/`** keeps the Forgejo release workflows for the
+  desktop installers and the Android APK, started on `v*` tags or by hand on
+  a Forgejo runner, and the older per-app checks
   ([the desktop app](#the-desktop-app), [the Android app](#the-android-app)).
+  The release workflows there stay until a tagged release has gone through
+  their GitHub ports.
 
 ## GitHub Actions
 
@@ -21,6 +25,8 @@
 | `android.yml` | by hand only (`workflow_dispatch`) | debug APK, JVM unit tests, lint |
 | `desktop.yml` | the same, when `desktop/` changes | build (typecheck, compile), smoke (Electron under xvfb, real server) |
 | `desktop-tauri.yml` | the same, when `desktop-tauri/` or the picker page in `desktop/` changes | cargo test and a debug build on Linux |
+| `desktop-release.yml` | `v*` tags, by hand; never pull requests | linux, windows, macos installers, release ([below](#releases-on-github)) |
+| `android-release.yml` | `v*` tags, by hand; never pull requests | apk (unit tests, release APK), release ([below](#releases-on-github)) |
 
 The file name `ci.yaml` and the workflow name `CI` are relied on outside this
 repository: keep both. Every job runs on `ubuntu-latest`:
@@ -117,7 +123,61 @@ Every workflow has `permissions: contents: read`, uses no secrets and no
 (`persist-credentials: false`) and uses actions from GitHub's own `actions/`
 organization, by major version in `ci.yaml`. A newer push to a pull request
 cancels the run it supersedes (runs on `main` always finish), and every job
-has a `timeout-minutes`.
+has a `timeout-minutes`. The two release workflows never run on pull
+requests; their `release` jobs alone get `contents: write`, and their
+(optional) secrets are read only by the build steps that need them:
+`android-release.yml`'s apk job and `desktop-release.yml`'s macos job.
+
+### Releases on GitHub
+
+`desktop-release.yml` and `android-release.yml` run on every pushed `v*` tag
+and by hand (`workflow_dispatch`), never on pull requests. They are ports of
+the Forgejo workflows of the same names ([the desktop
+app](#the-desktop-app), [the Android app](#the-android-app)), which stay in
+`.forgejo/workflows/` until a tagged release has gone through these.
+
+| Workflow | Job | Where | Builds |
+|---|---|---|---|
+| `desktop-release.yml` | linux | `ubuntu-latest`, in `electronuserland/builder` (pinned by digest) | AppImage, deb (x64) |
+| `desktop-release.yml` | windows | `ubuntu-latest`, in `electronuserland/builder:wine` (pinned by digest) | NSIS installer, zip (x64); rcedit and NSIS run through wine |
+| `desktop-release.yml` | macos | `macos-latest`, Node 24 from `actions/setup-node` | dmg and zip (x64, arm64): signed with the Developer ID and notarized when the secrets are set, otherwise signed ad hoc (`mac.identity "-"`, `CSC_IDENTITY_AUTO_DISCOVERY=false`) with a warning |
+| `desktop-release.yml` | release | `ubuntu-latest` | after linux and windows pass (macOS attached when it built): `SHA256SUMS.txt`, the tag's release created if missing, every file uploaded |
+| `android-release.yml` | apk | `ubuntu-latest` | `make android-test`, then `make android-apk ANDROID_VERSION=<tag without v>`, and the APK's `.sha256` |
+| `android-release.yml` | release | `ubuntu-latest` | creates or finds the tag's release, uploads the APK and its `.sha256` |
+
+- Every build job first checks the tag against
+  `^v[0-9A-Za-z][0-9A-Za-z.+-]*$`; the desktop jobs stamp its version into
+  `desktop/package.json` (`npm pkg set`, in the checkout only) and run
+  `make desktop-dist DESKTOP_TARGETS="…"`. Each job hands its files to
+  `release` as a workflow artifact.
+- A `release` job creates the tag's release with `gh release create
+  --verify-tag` when it does not exist (a pre-release when the tag has a
+  `-`; when the other workflow's job created it meanwhile, it looks again),
+  then `gh release upload --clobber`, which replaces an asset of the same
+  name. It uses the job's `GITHUB_TOKEN`; no `RELEASE_TOKEN` is needed.
+- The APK is signed with the project's key when the Actions secrets
+  `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`
+  and `ANDROID_KEY_PASSWORD` are set (the keystore is written to
+  `$RUNNER_TEMP` and deleted at the end of the job); without them, with the
+  job's own debug key and a warning ([android.md](android.md#signing)).
+- The macOS app is signed with the project's Developer ID Application
+  certificate when the Actions secrets `MACOS_CERTIFICATE_P12` (the `.p12`,
+  base64) and `MACOS_CERTIFICATE_PASSWORD` are set, and notarized when either
+  `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD` and `APPLE_TEAM_ID`, or
+  `APPLE_API_KEY_P8`, `APPLE_API_KEY_ID` and `APPLE_API_ISSUER` are set too.
+  The certificate goes into a temporary keychain and the API key into a file
+  under `$RUNNER_TEMP`, both deleted by an `always()` step. Without the
+  certificate the app is signed ad hoc with a warning on the run. How to
+  export the `.p12` and what each secret holds: [desktop.md](desktop.md#signing-and-notarizing-the-macos-app).
+- Started by hand without a tag, either workflow builds the selected ref and
+  keeps its files as the run's artifacts, with no release. With the `tag`
+  input it builds that tag and attaches to its release as a tag push does,
+  which is how to redo a release whose upload failed.
+- Runs for the same tag queue one after another; none is cancelled.
+
+Compared with the Forgejo version, the macOS installers come from a
+GitHub-hosted Mac, so there are always dmgs; the Linux-built macOS zips, the
+rcodesign download and the `DESKTOP_MACOS_RUNNER` variable are gone.
 
 ## The container image
 
@@ -161,7 +221,9 @@ These are the Forgejo workflows in `.forgejo/workflows/`; on GitHub,
   e2e-all on GitHub: a real server and a real Electron window on a shared runner, with no
   record there yet. Drop it once the job has a clean record.
 
-**`desktop-release.yaml`** runs on `v*` tags and by hand:
+**`desktop-release.yaml`** runs on `v*` tags and by hand (on GitHub,
+`desktop-release.yml` is its port: [releases on
+GitHub](#releases-on-github)):
 
 | Job | Where | Builds |
 |---|---|---|
@@ -226,8 +288,10 @@ git push origin v1.2.3
 
 The image `dist.thenets.org/mumble-neo:1.2.3` follows once CI passes on the
 tag ([the container image](#the-container-image)); desktop-release attaches
-the desktop installers to the `v1.2.3` release ([above](#the-desktop-app))
-and android-release the APK ([below](#the-android-app)). The native apps on
+the desktop installers to the `v1.2.3` release and android-release the APK,
+on GitHub ([releases on GitHub](#releases-on-github)) and, while they are
+kept, on Forgejo ([the desktop app](#the-desktop-app), [the Android
+app](#the-android-app)). The native apps on
 dist.thenets.org are released separately ([release.md](release.md)).
 
 ## When something fails
@@ -236,9 +300,14 @@ dist.thenets.org are released separately ([release.md](release.md)).
 |---|---|
 | Forgejo: `Cannot connect to the Docker daemon` | The job container has no docker socket; see [the runner](#a-runner). |
 | Forgejo: jobs stay queued | No online runner carries the `docker` label. |
-| desktop-release: `releases API answered 401` or `403` | The automatic token cannot write releases on this instance; create an access token with `write:repository` and store it as the `RELEASE_TOKEN` secret. |
-| desktop-release: an upload fails with `413` | An installer is over the instance's attachment limit (`[attachment] MAX_SIZE` in Forgejo's `app.ini`). |
-| desktop-release: macos stays queued | `DESKTOP_MACOS_RUNNER` is `true` but no online runner carries the `macos` label. |
+| desktop-release.yml, android-release.yml: `not a release tag` | The tag does not match `^v[0-9A-Za-z][0-9A-Za-z.+-]*$`; tag again as `v1.2.3` or `v1.2.3-rc.1`. |
+| desktop-release.yml, android-release.yml: the checkout cannot find `refs/tags/…` | A dispatch named a `tag` that is not pushed; push it first. |
+| desktop-release.yml macos: `holds no valid Developer ID Application identity` | `MACOS_CERTIFICATE_P12` is not a Developer ID Application certificate, has no private key in it (export it from **My Certificates**, with the key under it), or has expired. |
+| desktop-release.yml macos: `security import` fails with `MAC verification failed` | `MACOS_CERTIFICATE_PASSWORD` is not the `.p12`'s password. |
+| desktop-release.yml macos: notarization fails or is `Invalid` | The notarization log in the build step says why: often a wrong app-specific password or Team ID, an API key without the Developer role, or Apple's agreements not yet accepted in the developer account. |
+| Forgejo desktop-release: `releases API answered 401` or `403` | The automatic token cannot write releases on this instance; create an access token with `write:repository` and store it as the `RELEASE_TOKEN` secret. |
+| Forgejo desktop-release: an upload fails with `413` | An installer is over the instance's attachment limit (`[attachment] MAX_SIZE` in Forgejo's `app.ini`). |
+| Forgejo desktop-release: macos stays queued | `DESKTOP_MACOS_RUNNER` is `true` but no online runner carries the `macos` label. |
 | desktop smoke: Electron exits at start | The job container runs as root, where Chromium needs `--no-sandbox`; the smoke test has to pass it. |
 | go: a test in `test/integration/impair_test.go` fails on a loaded runner | Those tests assert on timing through a lossy relay (≥ 85% of voice at 10% loss, idle timeout). Re-run before investigating; a repeat failure is real. |
 
@@ -255,7 +324,9 @@ the JVM unit tests) and `make android-lint`. The test and lint reports are
 kept as the run's artifact. `actions/cache` keeps the toolchain and Gradle's
 caches when the runner has a cache server.
 
-**`android-release.yaml`** runs on `v*` tags and by hand:
+**`android-release.yaml`** runs on `v*` tags and by hand (on GitHub,
+`android-release.yml` is its port: [releases on
+GitHub](#releases-on-github)):
 
 | Job | Builds |
 |---|---|

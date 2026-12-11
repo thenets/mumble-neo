@@ -198,8 +198,8 @@ toggle only on Wayland, which lets no program see another's keys), a tray icon w
 connection and mute status, an unread badge, a screen-share picker and
 Switch server in its menus.
 
-CI's tag workflow (`desktop-release.yaml`) builds unsigned installers for a
-`v*` release, but no release has been tagged yet: the downloads on
+CI's tag workflow (`.github/workflows/desktop-release.yml`) builds unsigned
+installers for a `v*` release and attaches them to its GitHub release, but no release has been tagged yet: the downloads on
 <https://dist.thenets.org/mumble-neo/> are the native apps below. To build
 from the tree:
 

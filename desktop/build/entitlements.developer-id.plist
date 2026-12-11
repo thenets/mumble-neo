@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Entitlements for a macOS build signed with a Developer ID certificate, which
+  runs under the hardened runtime (notarization requires it). Only CI's
+  desktop-release.yml uses this file (-c.mac.entitlements); the ad-hoc build
+  of electron-builder.yml runs without the hardened runtime and needs none.
+-->
+<plist version="1.0">
+  <dict>
+    <!-- Electron's V8 (electron-builder's default entitlements). -->
+    <key>com.apple.security.cs.allow-jit</key>
+    <true/>
+    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+    <true/>
+    <!-- Native modules (uiohook-napi) and Electron's frameworks. -->
+    <key>com.apple.security.cs.disable-library-validation</key>
+    <true/>
+    <!-- Voice and camera: the hardened runtime denies both without these. -->
+    <key>com.apple.security.device.audio-input</key>
+    <true/>
+    <key>com.apple.security.device.camera</key>
+    <true/>
+  </dict>
+</plist>
