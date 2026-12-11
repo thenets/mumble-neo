@@ -11,7 +11,8 @@
 #
 # Signing: the optional Actions secrets ANDROID_KEYSTORE_BASE64 (the keystore
 # file, base64), ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and
-# ANDROID_KEY_PASSWORD sign the release with the project's key. Without them
+# ANDROID_KEY_PASSWORD (empty: the keystore password) sign the release with
+# the project's key. Without them
 # the APK is signed with a debug key made in the job: it installs, but cannot
 # be updated in place by the next release (each run's key differs), and the
 # job warns. Keep the keystore safe: Android only accepts an update signed
@@ -106,6 +107,12 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
+          # The build falls back to the keystore password only when
+          # ANDROID_KEY_PASSWORD is unset, and Actions passes a secret that is
+          # not set as "": fall back here (a PKCS12 key has the store's
+          # password).
+          export ANDROID_KEY_PASSWORD="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
+          [ -n "$ANDROID_KEY_PASSWORD" ] || unset ANDROID_KEY_PASSWORD
           make android-test ANDROID_VERSION="$ANDROID_VERSION"
           make android-apk ANDROID_VERSION="$ANDROID_VERSION"
           mkdir -p out
