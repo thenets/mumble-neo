@@ -327,7 +327,11 @@ macos-dist: ## Native macOS app: universal (arm64 + x86_64) release build and a 
 	UNIVERSAL=1 macos/scripts/libneo.sh
 	UNIVERSAL=1 macos/scripts/vpx.sh
 	macos/scripts/cache-guard.sh
-	cd macos && swift build -c release --arch arm64 --arch x86_64
+	@# Two --arch: SwiftPM builds with Swift Build (.build/apple), whose
+	@# prelink of each library target (NeoKit_Module.o, ld -r) passes -lneo
+	@# without the -L of the products folder the xcframeworks' archives are
+	@# copied to; a clean tree (CI) fails with "library not found for -lneo".
+	cd macos && swift build -c release --arch arm64 --arch x86_64 -Xlinker "-L$(CURDIR)/macos/.build/apple/Products/Release"
 	CONFIG=release UNIVERSAL=1 macos/scripts/bundle.sh
 	macos/scripts/dmg.sh "$(VERSION)"
 	@# Notarized and stapled when MACOS_NOTARY_PROFILE names a notarytool
