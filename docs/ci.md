@@ -139,7 +139,7 @@ app](#the-desktop-app), [the Android app](#the-android-app)), which stay in
 | Workflow | Job | Where | Builds |
 |---|---|---|---|
 | `desktop-release.yml` | linux | `ubuntu-latest`, in `electronuserland/builder` (pinned by digest) | AppImage, deb (x64) |
-| `desktop-release.yml` | windows | `ubuntu-latest`, in `electronuserland/builder:wine` (pinned by digest) | NSIS installer, zip (x64); rcedit and NSIS run through wine |
+| `desktop-release.yml` | windows | `windows-latest`, Node 24 from `actions/setup-node` | NSIS installer, zip (x64); not under wine, whose 32-bit NSIS step fails in a container on the hosted runner |
 | `desktop-release.yml` | macos | `macos-latest`, Node 24 from `actions/setup-node` | dmg and zip (x64, arm64): signed with the Developer ID and notarized when the secrets are set, otherwise signed ad hoc (`mac.identity "-"`, `CSC_IDENTITY_AUTO_DISCOVERY=false`) with a warning |
 | `desktop-release.yml` | release | `ubuntu-latest` | after linux and windows pass (macOS attached when it built): `SHA256SUMS.txt`, the tag's release created if missing, every file uploaded |
 | `android-release.yml` | apk | `ubuntu-latest` | `make android-test`, then `make android-apk ANDROID_VERSION=<tag without v>`, and the APK's `.sha256` |
