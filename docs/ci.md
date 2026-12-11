@@ -166,7 +166,7 @@ to the tag's release:
 
 | Job | Where | Builds |
 |---|---|---|
-| macos | `macos-latest` | `make macos-dist`: `MumbleNeo-<v>.dmg`, universal |
+| macos | `xcode-27` (Xcode 27; the Swift of Xcode 26 crashes compiling NeoUI in release) | `make macos-dist`: `MumbleNeo-<v>.dmg`, universal |
 | winlibs, windows | `ubuntu-24.04`, then `windows-latest` | `dotnet/scripts/native.sh win-arm64 win-x64` (zig), then `windows/scripts/publish.ps1`: `MumbleNeo-<v>-win-x64.zip` and `-win-arm64.zip`, self-contained, unsigned |
 | linux | `ubuntu-24.04` and `ubuntu-24.04-arm` | `native.sh linux-<rid>`, then `linux/packaging/appimage/build.sh` (its Debian 13 container under podman, the runner's own arch): `MumbleNeo-<v>-x86_64.AppImage` and `-aarch64.AppImage` |
 | release | `ubuntu-latest` | `SHA256SUMS-native.txt`, the release created if missing, the files uploaded through `release-upload.sh` |
