@@ -157,6 +157,12 @@ jobs:
         working-directory: desktop
         run: npm pkg set version="${RELEASE_TAG#v}"
       - run: make desktop-dist DESKTOP_TARGETS="--win --x64"
+        env:
+          # The job runs as root in the container, but GitHub mounts its
+          # HOME (/github/home) owned by the runner's user, and wine refuses
+          # to make its prefix in a directory root does not own.
+          HOME: /root
+          WINEPREFIX: /root/.wine
       - name: Collect the installers
         shell: bash
         run: |
