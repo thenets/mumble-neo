@@ -26,6 +26,16 @@ about = "docs/about.md"
 # given --version is published; other files (older builds) are ignored.
 paths = ["macos/dist", "windows/dist", "linux/dist", "android/dist"]
 
+# The Android APK stays on the tag's GitHub release (android-release.yml
+# builds and signs it there): publish signs it and lists it at its dist URL,
+# after checking the release asset has the same bytes, and does not upload
+# it; the site redirects that URL to the asset (docs/release.md, "The APK
+# from the GitHub release"). Every other platform is uploaded as always.
+[github_release]
+repository = "thenets/mumble-neo"
+tag = "v{version}"
+platforms = ["android"]
+
 # The server's container image, under the site's own name. The image is built
 # from main and from release tags after CI passes. dist shows a release's
 # Docker row when a tag named after its version (0.1.1) can be pulled under

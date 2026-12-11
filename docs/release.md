@@ -42,6 +42,39 @@ commit the packages were built from. A platform built later from another
 commit is published in its own run, with `RELEASE_COMMIT` set to that
 commit.
 
+## The APK from the GitHub release
+
+The APK is not uploaded to dist.thenets.org. `dist.toml`'s
+`[github_release]` hosts the `android` files on the tag's GitHub release
+(`android-release.yml` builds and signs it there). The Mac still publishes
+it: `dist publish` signs the file and lists it in the manifest at its dist
+URL (`/mumble-neo/releases/<version>/mumble-neo-<version>.apk`), after
+checking the GitHub asset has the same bytes, and does not upload it. The
+site answers that URL with a redirect to the asset, so the download link
+and the updater's URL stay on dist, and the updater still checks the bytes
+against the signed manifest. Every other platform is built and uploaded as
+above.
+
+So for a release, take the APK from the release instead of building it:
+
+```sh
+git checkout v1.2.3
+gh release download v1.2.3 -R thenets/mumble-neo -p 'mumble-neo-1.2.3.apk' -D android/dist
+make release-build   RELEASE_VERSION=1.2.3 RELEASE_TARGETS="macos-dist windows-dist linux-dist"
+make release-publish RELEASE_VERSION=1.2.3 DIST_CHANNEL=beta
+```
+
+- A missing or different asset stops `release-publish` before it uploads
+  anything. `dist` checks the bytes, not the signer: check the APK was
+  signed with the project's key (`apksigner verify --print-certs`; a
+  release run without the signing secrets signs with a debug key).
+- The release workflows never replace a published asset
+  ([ci.md](ci.md#releases-on-github)), so the bytes dist signed stay the
+  bytes GitHub serves.
+- The other platforms could follow the same way once their GitHub release
+  files are the ones their updaters take; today those are the Electron
+  installers, not the native apps on the site.
+
 ## What is on the site
 
 | Path | What |
@@ -51,7 +84,7 @@ commit.
 | `/mumble-neo/<channel>/appcast.xml` | The same for Sparkle on macOS |
 | `/mumble-neo/flatpak/repo/` | The signed Flatpak repository, one branch per channel |
 | `/mumble-neo/<channel>/org.thenets.MumbleNeo.flatpakref` | What `flatpak install` takes to add that repository and install the channel's branch |
-| `/mumble-neo/releases/<version>/` | The files; never rewritten |
+| `/mumble-neo/releases/<version>/` | The files; never rewritten. The APK's URL redirects to the tag's GitHub release asset |
 
 Each client's updater documents how it reads and verifies the manifest
 ([macos.md](macos.md#updates), [windows.md](windows.md#updates),
