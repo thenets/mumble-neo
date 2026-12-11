@@ -153,8 +153,14 @@ app](#the-desktop-app), [the Android app](#the-android-app)), which stay in
 - A `release` job creates the tag's release with `gh release create
   --verify-tag` when it does not exist (a pre-release when the tag has a
   `-`; when the other workflow's job created it meanwhile, it looks again),
-  then `gh release upload --clobber`, which replaces an asset of the same
-  name. It uses the job's `GITHUB_TOKEN`; no `RELEASE_TOKEN` is needed.
+  then uploads through `.github/scripts/release-upload.sh`, which **never
+  replaces a published asset**: a re-run uploads what is missing, skips a
+  file whose asset has the same sha256, and fails, keeping the published
+  one, on a file whose asset differs. dist.thenets.org may list the
+  published bytes under its signature and redirect to them
+  ([release.md](release.md#the-apk-from-the-github-release)), so a rebuilt
+  file is a new tag. It uses the job's `GITHUB_TOKEN`; no `RELEASE_TOKEN` is
+  needed.
 - The APK is signed with the project's key when the Actions secrets
   `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`
   and `ANDROID_KEY_PASSWORD` are set (the keystore is written to
