@@ -284,7 +284,7 @@ vpx_test() { # dir
 	local dir="$1"
 	echo "==> vpx: neo_vpx_test.c ($(host_rid))"
 	cc -O2 -Wall -Werror -I "$dir/include" "$here/scripts/neo_vpx_test.c" \
-		-L "$dir" -lneovpx -Wl,-rpath,"$dir" -o "$dir/obj/neo_vpx_test"
+		-L "$dir" -lneovpx -lm -Wl,-rpath,"$dir" -o "$dir/obj/neo_vpx_test"
 	"$dir/obj/neo_vpx_test"
 }
 
