@@ -145,10 +145,8 @@ unsafe fn new_client(
         let Ok(cfg) = ClientConfig::decode(bytes.as_slice()) else {
             return INVALID.into();
         };
-        // The watch nightly renamed this method before the new name reached stable.
-        #[cfg_attr(target_os = "watchos", allow(deprecated))]
         let Ok(handle) =
-            NEXT_HANDLE.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            NEXT_HANDLE.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
         else {
             return PANIC.into();
         };
