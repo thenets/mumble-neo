@@ -2,8 +2,32 @@ import AVFAudio
 import Foundation
 import os
 
-@MainActor
+@globalActor
+actor WatchAudioActor {
+    static let shared = WatchAudioActor()
+}
+
+@WatchAudioActor
 final class WatchAudio {
+    struct Packet: Sendable {
+        let sender: UInt32
+        let seq: UInt16
+        let opus: Data
+    }
+
+    // Release must close the capture gate immediately, even if a route
+    // change or queued decoder work is occupying the audio executor.
+    private nonisolated let gate = OSAllocatedUnfairLock<WatchAudioCapture?>(initialState: nil)
+    nonisolated init() {}
+
+    func drain(_ packets: AsyncStream<Packet>) async {
+        defer { stop() }
+        for await packet in packets {
+            guard !Task.isCancelled else { return }
+            play(sender: packet.sender, seq: packet.seq, opus: packet.opus)
+        }
+    }
+
     private let clock = ContinuousClock()
     private let format = AVAudioFormat(standardFormatWithSampleRate: Double(WatchOpus.rate), channels: 1)!
     private let log = Logger(subsystem: "org.thenets.mumbleneo.ios.watchkitapp", category: "Audio")
@@ -25,8 +49,8 @@ final class WatchAudio {
         try start(capture: nil, offline: manualRendering)
     }
 
-    func setTransmitting(_ on: Bool) {
-        capture?.setTransmitting(on && graph?.engine.isRunning == true && !interrupted)
+    nonisolated func setTransmitting(_ on: Bool) {
+        gate.withLock { $0?.setTransmitting(on) }
     }
 
     func play(sender: UInt32, seq: UInt16, opus: Data) {
@@ -121,10 +145,12 @@ final class WatchAudio {
             throw error
         }
         self.graph = graph
+        gate.withLock { [capture] in $0 = capture }
         if !offline { observeConfiguration(graph) }
     }
 
     private func removeGraph() {
+        gate.withLock { $0 = nil }
         let old = graph
         graph = nil
         old?.shutdown()
@@ -137,7 +163,7 @@ final class WatchAudio {
         ) { @Sendable [weak self] note in
             guard let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt else { return }
             let options = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
-            Task { @MainActor [weak self] in
+            Task { @WatchAudioActor [weak self] in
                 guard let self, self.session == session else { return }
                 if type == AVAudioSession.InterruptionType.began.rawValue {
                     self.interrupted = true
@@ -158,7 +184,7 @@ final class WatchAudio {
         graph.configuration = Observation(NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: graph.engine, queue: nil
         ) { @Sendable [weak self] _ in
-            Task { @MainActor [weak self] in
+            Task { @WatchAudioActor [weak self] in
                 guard let self, self.graph?.id == id, !self.interrupted else { return }
                 self.capture?.setTransmitting(false)
                 self.removeGraph()
@@ -196,7 +222,7 @@ final class WatchAudio {
             if !mixed.audible, graph.queued == 0 { break }
             graph.queued += 1
             graph.player.scheduleBuffer(mixed.buffer, completionCallbackType: .dataConsumed) { @Sendable [weak self] _ in
-                Task { @MainActor [weak self] in
+                Task { @WatchAudioActor [weak self] in
                     guard let self, let graph = self.graph, graph.id == id else { return }
                     graph.queued -= 1
                     self.pump(graph)
@@ -205,7 +231,7 @@ final class WatchAudio {
             if !graph.player.isPlaying { graph.player.play() }
         }
         if graph.queued == 0, graph.playout.hasWork {
-            graph.retry = Task { @MainActor [weak self, clock] in
+            graph.retry = Task { @WatchAudioActor [weak self, clock] in
                 do { try await clock.sleep(for: .milliseconds(5)) } catch { return }
                 guard let self, let graph = self.graph, graph.id == id else { return }
                 self.pump(graph)
@@ -220,7 +246,7 @@ final class WatchAudio {
         deinit { NotificationCenter.default.removeObserver(token) }
     }
 
-    @MainActor
+    @WatchAudioActor
     private final class Graph {
         let id = UUID()
         let engine = AVAudioEngine()

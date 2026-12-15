@@ -4,7 +4,7 @@ import NeoProto
 
 // Exercise the production identity, relay and Opus paths without taking
 // microphone access or presenting a CallKit call on the simulator.
-@MainActor
+@WatchAudioActor
 enum WatchSimulation {
     static func run(_ server: WatchServerConfiguration) async {
         let file = URL.documentsDirectory.appending(path: "relay-result")

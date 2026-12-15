@@ -5,7 +5,7 @@ import Testing
 
 @testable import MumbleNeoWatch
 
-@MainActor
+@WatchAudioActor
 @Suite struct WatchAudioTests {
     @Test func rendersOpusThroughTheEngineWithoutAnInputDevice() throws {
         let audio = WatchAudio()

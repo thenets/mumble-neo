@@ -5,6 +5,7 @@ struct WatchServerConfiguration: Codable, Equatable, Identifiable, Sendable {
     var displayName: String
     var pinnedCertificate: String?
     var avatarHash: Data?
+    var channels: [WatchChannel]? = nil
 
     var id: String { address.lowercased() }
 
@@ -53,5 +54,32 @@ enum WatchConfigurationPayload {
               let envelope = try? PropertyListDecoder().decode(Envelope.self, from: data),
               envelope.version == 1 else { return nil }
         return envelope.snapshot
+    }
+}
+
+
+struct WatchChannel: Identifiable, Codable, Equatable, Sendable {
+    let id: UInt32
+    var name = ""
+    var parent: UInt32?
+    var position: Int32 = 0
+    var depth = 0
+    var canEnter = true
+
+    static func ordered(_ channels: [UInt32: WatchChannel]) -> [WatchChannel] {
+        let children = Dictionary(grouping: channels.values, by: { $0.parent ?? 0 })
+        var seen: Set<UInt32> = []
+        var result: [WatchChannel] = []
+        var stack: [(UInt32, Int)] = [(0, 0)]
+        while let (id, depth) = stack.popLast() {
+            guard seen.insert(id).inserted else { continue }
+            if var channel = channels[id] {
+                channel.depth = depth
+                result.append(channel)
+            }
+            let next = (children[id] ?? []).sorted { ($0.position, $0.name, $0.id) > ($1.position, $1.name, $1.id) }
+            stack.append(contentsOf: next.map { ($0.id, depth + 1) })
+        }
+        return result
     }
 }

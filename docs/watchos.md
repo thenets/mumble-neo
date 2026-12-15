@@ -9,12 +9,15 @@ with the watch. Hardware testing is still required before release.
 
 1. Open the companion on the iPhone and save a server. For a self-signed
    certificate, confirm the fingerprint on the phone first.
-2. Select the server on the watch. Choose **Join** for a guest or previously
+2. Select the server on the watch. Tap **Choose channel** to pick a room
+   from the connected phone. If the tree is missing or too large to send,
+   the watch opens the live channel picker after sign-in.
+   Choose **Join** for a guest or previously
    linked key. Enter a server password if required.
 3. To add the watch to a registered account, keep the iPhone app open and
    connected to that server. Choose **Link via iPhone** and approve the
    request on the phone. Joining replaces the phone's active session.
-4. Allow microphone access. Tap the channel name to browse the tree and
+4. Allow microphone access. Tap **Change channel** to browse the tree and
    change rooms. Hold **Hold to talk** to transmit. Releasing the button
    or leaving the foreground ends transmission. The call also has mute,
    deafen and leave controls. Use **Leave** to end it.
@@ -52,7 +55,8 @@ The gate suites are `watch-unit` and `watch-e2e`.
 ## Identity and transport
 
 WatchConnectivity replaces the cached list of recent and default servers,
-display names, avatar hashes and certificate pins. Passwords, private keys,
+display names, avatar hashes and certificate pins. For the currently connected
+server it can include up to 256 visible rooms within a 32 KiB limit. Passwords, private keys,
 bootstrap tokens and account link codes stay out of the persistent snapshot.
 The watch generates a P-256 key in its device-only Keychain. The phone
 checks the active account, session, endpoint and pin before issuing a

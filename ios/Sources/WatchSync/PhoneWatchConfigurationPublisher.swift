@@ -68,9 +68,22 @@ final class PhoneWatchConfigurationPublisher: NSObject, WCSessionDelegate {
         var servers = model.recents.servers.map { (address: $0.address, name: $0.name) }
         servers.append((address: defaultAddress, name: profile.displayName))
 
+        // Share only rooms visible to the currently authenticated phone.
+        // Snapshot size is bounded so a large tree never blocks server sync.
+        var activeEndpoint: String?
+        var rooms: [WatchChannel]?
         var hashes = avatarHashes
         if state.synced, case .connected = state.status, let user = state.selfUser,
            let address = WatchServerConfiguration.endpoint(model.address) {
+            activeEndpoint = address.lowercased()
+            if state.channels.count <= 256 {
+                let ordered = WatchChannel.ordered(state.channels.mapValues {
+                    WatchChannel(id: $0.id, name: $0.name, parent: $0.parent, position: $0.position, canEnter: $0.canEnter)
+                })
+                if let data = try? PropertyListEncoder().encode(ordered), data.count <= 32_768 {
+                    rooms = ordered
+                }
+            }
             hashes[address.lowercased()] = user.avatarHash.flatMap { $0.count == 32 ? $0 : nil }
         }
         var seen: Set<String> = []
@@ -80,7 +93,8 @@ final class PhoneWatchConfigurationPublisher: NSObject, WCSessionDelegate {
                 address: address,
                 displayName: server.name,
                 pinnedCertificate: model.trust.pinned(address),
-                avatarHash: hashes[address.lowercased()]
+                avatarHash: hashes[address.lowercased()],
+                channels: address.lowercased() == activeEndpoint ? rooms : nil
             )
         }
         hashes = hashes.filter { seen.contains($0.key) }

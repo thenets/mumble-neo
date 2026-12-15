@@ -128,8 +128,12 @@ final class WatchClient: Sendable {
     }
 
     deinit {
-        _ = neo_client_free(handle)
+        // Free joins the Rust session and dispatcher threads. Keep their
+        // borrowed callback context alive until both have stopped.
         callbacks.output.finish()
+        DispatchQueue.global(qos: .utility).async { [handle, callbacks] in
+            withExtendedLifetime(callbacks) { _ = neo_client_free(handle) }
+        }
     }
 
     func update(session: UInt32, channel: UInt32? = nil, muted: Bool? = nil, deaf: Bool? = nil) throws {

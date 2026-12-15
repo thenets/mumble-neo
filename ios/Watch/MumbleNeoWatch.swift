@@ -49,15 +49,32 @@ private struct JoinWatchServer: View {
     @ObservedObject var call: WatchCall
     let server: WatchServerConfiguration
     @State private var password = ""
+    @State private var selected: UInt32?
+    @State private var choosing = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         ScrollView {
             VStack(spacing: 8) {
                 Text(server.address).font(.headline)
-                Text("Joining a linked account disconnects your other device.").font(.caption)
+                if let rooms = server.channels, !rooms.isEmpty {
+                    Button {
+                        choosing = true
+                    } label: {
+                        Label(rooms.first { $0.id == selected }?.name ?? "Choose channel", systemImage: "list.bullet.indent")
+                    }
+                    .sheet(isPresented: $choosing) {
+                        ChannelPicker(rooms: rooms, current: selected, counts: [:]) {
+                            selected = $0
+                            choosing = false
+                        }
+                    }
+                } else {
+                    Text("Choose a channel after connecting.").font(.caption)
+                }
                 Button("Join", systemImage: "phone.fill") { start(false) }.tint(.green)
                 Button("Link via iPhone", systemImage: "iphone") { start(true) }
+                Text("Joining a linked account disconnects your other device.").font(.caption)
                 SecureField("Server password", text: $password)
             }
         }.navigationTitle("Voice call")
@@ -65,22 +82,24 @@ private struct JoinWatchServer: View {
 
     private func start(_ linking: Bool) {
         dismiss()
-        call.start(server, linking: linking, password: password)
+        call.start(server, channel: selected, linking: linking, password: password)
         password = ""
     }
 }
 
 private struct Conversation: View {
     @ObservedObject var call: WatchCall
-    @State private var choosing = false
     @GestureState private var held = false
 
     var body: some View {
         List {
             if !call.status.isEmpty { Text(call.status).font(.caption) }
             if let me = call.me {
-                Button { choosing = true } label: {
-                    Label(call.roster.channels[me.channel]?.name ?? "Channels", systemImage: "list.bullet.indent")
+                Button { call.choosingChannel = true } label: {
+                    VStack(alignment: .leading) {
+                        Label("Change channel", systemImage: "list.bullet.indent")
+                        Text(call.roster.channels[me.channel]?.name ?? "Root").font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 Text(call.transmitting ? "Talking" : "Hold to talk")
                     .font(.headline)
@@ -105,20 +124,31 @@ private struct Conversation: View {
             Button("Leave", systemImage: "phone.down.fill", role: .destructive, action: call.leave)
         }
         .navigationTitle("Voice")
-        .sheet(isPresented: $choosing) {
-            List(call.roster.tree) { channel in
-                Button {
-                    call.join(channel.id)
-                    choosing = false
-                } label: {
-                    HStack {
-                        Text(channel.name).padding(.leading, CGFloat(min(5, channel.depth)) * 6)
-                        Spacer()
-                        Text("\(call.roster.users.values.filter { $0.channel == channel.id }.count)")
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }.navigationTitle("Channels")
+        .sheet(isPresented: $call.choosingChannel) {
+            ChannelPicker(rooms: call.roster.tree, current: call.me?.channel,
+                          counts: Dictionary(grouping: call.roster.users.values, by: \.channel).mapValues(\.count),
+                          select: call.join)
         }
+    }
+}
+
+private struct ChannelPicker: View {
+    let rooms: [WatchChannel]
+    let current: UInt32?
+    let counts: [UInt32: Int]
+    let select: (UInt32) -> Void
+
+    var body: some View {
+        List(rooms) { room in
+            Button { select(room.id) } label: {
+                HStack {
+                    Text(room.name).padding(.leading, CGFloat(min(5, room.depth)) * 6)
+                    Spacer()
+                    if let count = counts[room.id] { Text("\(count)").foregroundStyle(.secondary) }
+                    if !room.canEnter { Image(systemName: "lock.fill") }
+                    else if room.id == current { Image(systemName: "checkmark") }
+                }
+            }.disabled(!room.canEnter)
+        }.navigationTitle("Channels")
     }
 }

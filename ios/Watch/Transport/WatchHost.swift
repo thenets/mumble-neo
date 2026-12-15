@@ -50,8 +50,10 @@ private final class WatchHostTransport: @unchecked Sendable {
                     try Task.checkCancellation()
                     switch operation {
                     case let .discover(url, pins):
+                        CallDiagnostics.record(.discovery)
                         self.finish(id, data: try await WatchDiscovery.fetch(url, pins: pins))
                     case let .open(endpoint, pins):
+                        CallDiagnostics.record(.relay)
                         let socket = try await WatchRelaySocket.connect(to: endpoint, pins: pins)
                         self.finish(id, opened: socket)
                     case let .send(socket, data):
@@ -61,6 +63,7 @@ private final class WatchHostTransport: @unchecked Sendable {
                         self.finish(id, data: try await self.socket(socket).receive())
                     }
                 } catch {
+                    CallDiagnostics.record(.failed, code: (error as NSError).code)
                     self.finish(id, error: error)
                 }
             }

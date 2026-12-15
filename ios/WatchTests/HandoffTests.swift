@@ -30,6 +30,22 @@ import Testing
         defaultAddress: "voice.example.com:8443"
     )
 
+    @Test func phoneSharesTheOrderedRoomsForOneServer() throws {
+        var snapshot = sample
+        snapshot.servers[0].channels = WatchChannel.ordered([
+            0: WatchChannel(id: 0, name: "Root"),
+            1: WatchChannel(id: 1, name: "Studio", parent: 0),
+            2: WatchChannel(id: 2, name: "Locked", parent: 1, canEnter: false),
+        ])
+        let bytes = try WatchConfigurationPayload.encode(snapshot)
+        let received = try #require(WatchConfigurationPayload.decode(bytes))
+        let rooms = try #require(received.servers[0].channels)
+        #expect(rooms.map(\.name) == ["Root", "Studio", "Locked"])
+        #expect(rooms.map(\.depth) == [0, 1, 2])
+        #expect(rooms.last?.canEnter == false)
+        #expect(received.servers[1].channels == nil)
+    }
+
     @Test func sendsOnlyTheServerAuthority() {
         #expect(WatchServerConfiguration.endpoint("https://person:secret@example.org:8443/path?token=abc#fragment") == "https://example.org:8443")
         #expect(WatchServerConfiguration.endpoint("voice.example.org/") == "voice.example.org")

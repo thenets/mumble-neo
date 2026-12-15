@@ -9,7 +9,10 @@ final class WatchCall: NSObject, ObservableObject, @preconcurrency CXProviderDel
     @Published private(set) var running = false
     @Published private(set) var status = ""
     @Published private(set) var session: UInt32?
-    @Published private(set) var roster = WatchRoster()
+    // Initial sync sends one delta per channel and user. Build in place
+    // and invalidate the view once when the complete roster is usable.
+    private(set) var roster = WatchRoster()
+    @Published var choosingChannel = false
     @Published private(set) var speaking: Set<UInt32> = []
     @Published private(set) var transmitting = false
     @Published private(set) var audioActive = false
@@ -21,7 +24,8 @@ final class WatchCall: NSObject, ObservableObject, @preconcurrency CXProviderDel
         return CXProvider(configuration: configuration)
     }()
     private let controller = CXCallController()
-    private let audio = WatchAudio()
+    private var audio: WatchAudio?
+    private var playback: AsyncStream<WatchAudio.Packet>.Continuation?
     private let widget = WatchWidgetPublisher()
     private var id: UUID?
     private var server: WatchServerConfiguration?
@@ -30,6 +34,7 @@ final class WatchCall: NSObject, ObservableObject, @preconcurrency CXProviderDel
     private var client: WatchClient?
     private var reader: Task<Void, Never>?
     private var timer: Task<Void, Never>?
+    private var audioStart: Task<Void, Never>?
     private var savedChannel: UInt32?
     private var muted = false
     private var deaf = false
@@ -41,31 +46,38 @@ final class WatchCall: NSObject, ObservableObject, @preconcurrency CXProviderDel
         provider.setDelegate(self, queue: .main)
     }
 
-    func start(_ server: WatchServerConfiguration, linking: Bool, password: String) {
+    func start(_ server: WatchServerConfiguration, channel: UInt32?, linking: Bool, password: String) {
         guard !running else { return }
         let id = UUID()
+        CallDiagnostics.record(.start)
         self.id = id
         self.server = server
+        savedChannel = channel
+        choosingChannel = false
         self.password = password
         running = true
         status = linking ? "Approve on iPhone" : "Starting call…"
         Task {
             do {
+                CallDiagnostics.record(.microphone)
                 guard await AVAudioApplication.requestRecordPermission() else {
                     finish(id, "Allow microphone access in Settings to talk.")
                     return
                 }
                 guard self.id == id else { return }
                 if linking {
+                    CallDiagnostics.record(.link)
                     let code = try await Self.requestLink(server)
                     guard self.id == id else { return }
                     self.code = code
                 }
                 guard self.id == id else { return }
+                CallDiagnostics.record(.callKit)
                 let action = CXStartCallAction(call: id, handle: CXHandle(type: .generic, value: server.address))
                 try await controller.request(CXTransaction(action: action))
             } catch {
                 let detail = error as NSError
+                CallDiagnostics.record(.failed, code: detail.code)
                 if detail.domain.hasPrefix("com.apple.CallKit") {
                     finish(id, "CallKit error \(detail.code) · \(detail.domain.components(separatedBy: ".").last ?? "call")")
                 } else {
@@ -89,55 +101,111 @@ final class WatchCall: NSObject, ObservableObject, @preconcurrency CXProviderDel
     func provider(_ provider: CXProvider, perform action: CXStartCallAction) {
         guard let id, id == action.callUUID, server != nil else { action.fail(); return }
         do {
+            CallDiagnostics.record(.category)
             try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .voiceChat)
             provider.reportOutgoingCall(with: id, startedConnectingAt: Date())
             action.fulfill()
+            CallDiagnostics.record(.configured)
             status = "Connecting…"
             timer = Task {
                 try? await Task.sleep(for: .seconds(35))
-                if !Task.isCancelled { finish(id, "Connection timed out.") }
+                if !Task.isCancelled {
+                    CallDiagnostics.record(.timeout)
+                    finish(id, client == nil ? "Call audio did not activate." : "Server connection timed out.")
+                }
             }
         } catch {
             action.fail()
-            finish(id, error.localizedDescription)
+            CallDiagnostics.record(.category, code: (error as NSError).code)
+            finish(id, "Call audio setup failed (\((error as NSError).code)).")
         }
     }
 
     func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
         guard let id, let server else { return }
-        do {
+        CallDiagnostics.record(.activated)
+        stopAudio()
+        let audio = WatchAudio()
+        self.audio = audio
+        audioStart = Task { [code, password] in
             if client == nil {
-                let connection = try WatchClient(server: server, linkCode: code, password: password)
-                client = connection
-                code = nil
-                password = ""
-                reader = Task { [weak self, events = connection.events] in
-                    for await event in events {
-                        guard let self, self.id == id, !Task.isCancelled else { return }
-                        self.consume(event, id: id)
+                CallDiagnostics.record(.identity)
+                do {
+                    let connection = try await Task.detached(priority: .userInitiated) {
+                        try WatchClient(server: server, linkCode: code, password: password)
+                    }.value
+                    guard !Task.isCancelled, self.id == id else { return }
+                    client = connection
+                    self.code = nil
+                    self.password = ""
+                    reader = Task { [weak self = self, events = connection.events] in
+                        for await event in events {
+                            guard let self, self.id == id, !Task.isCancelled else { return }
+                            self.consume(event, id: id)
+                        }
                     }
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    CallDiagnostics.record(.identity, code: (error as NSError).code)
+                    finish(id, error.localizedDescription)
+                    return
                 }
             }
-            try audio.start { [weak client] data, seq in
-                _ = client?.send(data, sequence: seq)
+            // CallKit may activate while the route still has zero channels.
+            for attempt in 0..<6 {
+                guard !Task.isCancelled, self.id == id else { return }
+                do {
+                    CallDiagnostics.record(.audio)
+                    try await audio.start { [weak client = self.client] data, seq in
+                        _ = client?.send(data, sequence: seq)
+                    }
+                    guard !Task.isCancelled, self.id == id else { await audio.stop(); return }
+                    let (packets, output) = AsyncStream<WatchAudio.Packet>.makeStream(bufferingPolicy: .bufferingNewest(32))
+                    playback = output
+                    audioActive = true
+                    CallDiagnostics.record(.audioReady)
+                    publishWidget()
+                    await audio.drain(packets)
+                    return
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    let code = (error as NSError).code
+                    CallDiagnostics.record(.audioRetry, code: code)
+                    guard attempt < 5 else {
+                        finish(id, "Audio route failed (\(code)). Try reconnecting headphones.")
+                        return
+                    }
+                    try? await Task.sleep(for: .milliseconds(300))
+                }
             }
-            audioActive = true
-            publishWidget()
-        } catch { finish(id, error.localizedDescription) }
+        }
     }
 
     func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
-        talk(false)
-        audioActive = false
-        audio.stop()
+        CallDiagnostics.record(.deactivated)
+        stopAudio()
         publishWidget()
+    }
+
+    private func stopAudio() {
+        talk(false)
+        playback?.finish()
+        playback = nil
+        audioStart?.cancel()
+        audioStart = nil
+        audioActive = false
+        audio = nil
     }
 
     private func consume(_ event: WatchEvent, id: UUID) {
         switch event {
         case .status(let value):
             switch value.phase {
+            case .connecting: CallDiagnostics.record(.connecting)
+            case .handshaking: CallDiagnostics.record(.handshake)
+            case .syncing: CallDiagnostics.record(.syncing)
             case .connected:
+                CallDiagnostics.record(.connected)
                 session = value.session
                 status = ""
                 if !callConnected {
@@ -151,13 +219,15 @@ final class WatchCall: NSObject, ObservableObject, @preconcurrency CXProviderDel
                         }
                     }
                 }
-                if let savedChannel, roster.channels[savedChannel] != nil {
+                if let savedChannel, let room = roster.channels[savedChannel], room.canEnter {
                     send(channel: savedChannel, muted: muted, deaf: deaf)
-                } else if muted || deaf {
-                    send(muted: muted, deaf: deaf)
+                } else {
+                    choosingChannel = true
+                    if muted || deaf { send(muted: muted, deaf: deaf) }
                 }
                 publishWidget()
             case .reconnecting:
+                CallDiagnostics.record(.reconnecting)
                 talk(false)
                 session = nil
                 roster = WatchRoster()
@@ -165,22 +235,33 @@ final class WatchCall: NSObject, ObservableObject, @preconcurrency CXProviderDel
                 speaking.removeAll()
                 status = "Reconnecting…"
                 widget.clear()
-            case .failed: finish(id, value.error.isEmpty ? "Connection failed." : value.error)
+            case .failed:
+                CallDiagnostics.record(.failed, code: Int(value.closeCode))
+                let detail = value.error.isEmpty ? "Connection failed." : value.error
+                finish(id, value.errorCode.isEmpty ? detail : "\(value.errorCode) · \(detail)")
             default: break
             }
         case .message(let message):
-            roster.apply(message)
+            switch message.msg {
+            case .userState, .userRemoved, .channelState, .channelRemoved:
+                if session != nil { objectWillChange.send() }
+                roster.apply(message)
+            case .reject(let error):
+                status = error.message
+                return
+            default: return
+            }
+            guard session != nil else { return }
             if let me {
                 savedChannel = me.channel
                 muted = me.muted
                 deaf = me.deaf
                 if muted || deaf { talk(false) }
             }
-            if case .reject(let error) = message.msg { status = error.message }
             publishWidget()
         case let .voice(sender, seq, opus):
             guard !deaf, session != nil, audioActive else { return }
-            audio.play(sender: sender, seq: seq, opus: opus)
+            playback?.yield(.init(sender: sender, seq: seq, opus: opus))
             if opus.isEmpty {
                 lastSpoke[sender] = nil
                 speaking.remove(sender)
@@ -214,11 +295,18 @@ final class WatchCall: NSObject, ObservableObject, @preconcurrency CXProviderDel
         let active = down && session != nil && audioActive && !muted && !deaf
         guard active != transmitting else { return }
         transmitting = active
-        audio.setTransmitting(active)
+        audio?.setTransmitting(active)
         publishWidget()
     }
 
-    func join(_ channel: UInt32) { talk(false); send(channel: channel) }
+    func join(_ channel: UInt32) {
+        guard roster.channels[channel]?.canEnter == true else { return }
+        talk(false)
+        status = ""
+        choosingChannel = false
+        if me?.channel != channel { send(channel: channel) }
+        else { savedChannel = channel }
+    }
     func toggleMute() { talk(false); send(muted: !muted, deaf: false) }
     func toggleDeaf() { talk(false); send(muted: !deaf, deaf: !deaf) }
 
@@ -239,16 +327,17 @@ final class WatchCall: NSObject, ObservableObject, @preconcurrency CXProviderDel
     }
 
     func providerDidReset(_ provider: CXProvider) {
+        CallDiagnostics.record(.reset)
         if let id { finish(id, "Call ended.", reason: nil) }
     }
 
     private func finish(_ id: UUID, _ message: String, reason: CXCallEndedReason? = .failed) {
         guard self.id == id else { return }
+        CallDiagnostics.record(.ended)
         self.id = nil
-        talk(false)
+        stopAudio()
         timer?.cancel()
         reader?.cancel()
-        audio.stop()
         client = nil
         code = nil
         password = ""
@@ -262,6 +351,7 @@ final class WatchCall: NSObject, ObservableObject, @preconcurrency CXProviderDel
         roster = WatchRoster()
         lastSpoke.removeAll()
         speaking.removeAll()
+        choosingChannel = false
         running = false
         status = message
         widget.clear()

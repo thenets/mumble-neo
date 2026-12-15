@@ -104,7 +104,7 @@ private final class WatchAudioSpeaker {
     }
 }
 
-@MainActor
+@WatchAudioActor
 final class WatchAudioPlayout {
     private static let maxSpeakers = 16
     private var speakers: [UInt32: WatchAudioSpeaker] = [:]
