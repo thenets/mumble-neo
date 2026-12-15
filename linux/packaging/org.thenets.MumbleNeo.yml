@@ -81,6 +81,16 @@ modules:
       - type: dir
         path: ../../dotnet/scripts
         dest: dotnet/scripts
+        skip: [bin, obj]
+      - type: dir
+        path: ../../licenses/dotnet
+        dest: licenses/dotnet
+      - type: dir
+        path: ../../licenses/native
+        dest: licenses/native
+      - type: file
+        path: ../../licenses/core/RUST_NOTICES.txt
+        dest: licenses/core
       - type: file
         path: ../../dotnet/Directory.Build.props
         dest: dotnet
@@ -159,6 +169,8 @@ modules:
             -nodeReuse:false -o /app/lib/mumble-neo
         fi
         install -m 0755 dotnet/native/$rid/libneo.so dotnet/native/$rid/libopus.so dotnet/native/$rid/libneovpx.so /app/lib/mumble-neo/
+        install -d /app/share/licenses
+        mv /app/lib/mumble-neo/licenses /app/share/licenses/org.thenets.MumbleNeo
       - |
         mkdir -p /app/bin
         printf '#!/bin/sh\nexec /app/lib/mumble-neo/MumbleNeo "$@"\n' > /app/bin/mumble-neo

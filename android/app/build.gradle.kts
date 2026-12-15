@@ -6,8 +6,90 @@
 //                ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD); without it the
 //                debug key, and the build says so
 //   SDK          compileSdk / buildTools must match android/scripts/sdk.sh
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import java.util.zip.ZipFile
+
 plugins {
     id("com.android.application")
+}
+
+abstract class AndroidNotices : DefaultTask() {
+    @get:Input
+    abstract val coordinates: MapProperty<String, String>
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.NAME_ONLY)
+    abstract val archives: ConfigurableFileCollection
+
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val fallbackDirectory: DirectoryProperty
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NAME_ONLY)
+    abstract val projectLicense: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val destination: DirectoryProperty
+
+    @TaskAction
+    fun writeNotices() {
+        val directory = fallbackDirectory.get().asFile
+        val fallbacks = directory.resolve("fallbacks.tsv").readLines().associate { row ->
+            val fields = row.split('\t')
+            fields.first() to fields.drop(1)
+        }
+        val files = archives.files.groupBy { it.name }
+        val legalName = Regex("(?i)^(licen[cs]e|notice|copyright|copying)([-._].*)?$")
+        val licenseName = Regex("(?i)^(licen[cs]e|copying)([-._].*)?$")
+        val report = buildString {
+            appendLine("Third-party notices for Mumble Neo for Android")
+            appendLine()
+            appendLine(projectLicense.get().asFile.readText().trimEnd())
+            coordinates.get().toSortedMap().forEach { (coordinate, archive) ->
+                appendLine()
+                appendLine("==== $coordinate ====")
+                val localFiles = fallbacks[coordinate].orEmpty()
+                val artifact = files.getValue(archive).single()
+                val embedded = ZipFile(artifact).use { zip ->
+                    zip.entries().asSequence().filter { entry ->
+                        !entry.isDirectory && (entry.name.startsWith("META-INF/") || '/' !in entry.name) &&
+                            legalName.matches(entry.name.substringAfterLast('/'))
+                    }.sortedBy { it.name }.map { entry ->
+                        entry.name to zip.getInputStream(entry).bufferedReader().use { it.readText() }
+                    }.toList()
+                }
+                check(localFiles.isNotEmpty() || embedded.any { (name, _) ->
+                    licenseName.matches(name.substringAfterLast('/'))
+                }) {
+                    "$coordinate has no license file. Add the upstream license to licenses/android/fallbacks.tsv."
+                }
+                localFiles.forEach { file -> appendLine(directory.resolve(file).readText().trimEnd()) }
+                embedded.forEach { (name, text) ->
+                    appendLine("--- $name ---")
+                    appendLine(text.trimEnd())
+                }
+            }
+        }
+        destination.get().asFile.apply { mkdirs() }.resolve("THIRD_PARTY_NOTICES.txt").writeText(report)
+    }
+}
+
+androidComponents.onVariants { variant ->
+    val runtime = configurations.getByName("${variant.name}RuntimeClasspath").incoming.artifacts
+    val notices = tasks.register<AndroidNotices>("generate${variant.name.replaceFirstChar { it.uppercaseChar() }}Notices") {
+        archives.from(runtime.artifactFiles)
+        coordinates.set(runtime.resolvedArtifacts.map { artifacts ->
+            artifacts.associate { artifact ->
+                val id = artifact.id.componentIdentifier as ModuleComponentIdentifier
+                "${id.group}:${id.module}:${id.version}" to artifact.file.name
+            }
+        })
+        fallbackDirectory.set(rootProject.layout.projectDirectory.dir("../licenses/android"))
+        projectLicense.set(rootProject.layout.projectDirectory.file("../LICENSE"))
+        destination.set(layout.buildDirectory.dir("generated/notices/${variant.name}"))
+    }
+    variant.sources.assets?.addGeneratedSourceDirectory(notices, AndroidNotices::destination)
 }
 
 val neoVersion: String = (findProperty("neoVersion") as String?)?.trim().orEmpty().ifEmpty { "0.0.0" }

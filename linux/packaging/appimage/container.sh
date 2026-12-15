@@ -17,9 +17,10 @@ tools="$work/../tools/$arch"
 appdir="$work/AppDir"
 
 export DEBIAN_FRONTEND=noninteractive
+sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.sources
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends \
-	ca-certificates curl dpkg-dev file g++ pkg-config patchelf desktop-file-utils \
+	ca-certificates curl dpkg-dev file g++ pkg-config patchelf desktop-file-utils xz-utils \
 	libgtk-4-dev libadwaita-1-dev libpulse0 libwebrtc-audio-processing-dev \
 	libglib2.0-bin librsvg2-common adwaita-icon-theme shared-mime-info >/dev/null
 echo "container: gtk4 $(pkg-config --modversion gtk4), libadwaita $(pkg-config --modversion libadwaita-1)," \
@@ -40,6 +41,19 @@ mkdir -p "$tools"
 	chmod +x "$tools/appimagetool.tmp" && mv "$tools/appimagetool.tmp" "$tools/appimagetool"
 }
 sha256sum "$tools/linuxdeploy" "$tools/linuxdeploy-plugin-gtk.sh" "$tools/appimagetool"
+# appimagetool accepts an explicit runtime. Pin the executable part of our
+# AppImage so the binary, source archive and notices describe the same code.
+runtime="$tools/runtime-20251108-$arch"
+case "$arch" in
+	aarch64) runtime_sha=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444 ;;
+	x86_64) runtime_sha=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d ;;
+	*) echo "unsupported AppImage runtime architecture: $arch" >&2; exit 2 ;;
+esac
+if ! printf '%s  %s\n' "$runtime_sha" "$runtime" | sha256sum -c --status; then
+	curl -fsSL --retry 3 -o "$runtime.tmp" "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-$arch"
+	printf '%s  %s\n' "$runtime_sha" "$runtime.tmp" | sha256sum -c -
+	mv "$runtime.tmp" "$runtime"
+fi
 # An AppImage's ELF header carries "AI\x02" in its padding bytes (8-10), which
 # the qemu-user binfmt entries' magic does not match: an x86_64 tool would
 # fail with "Exec format error" under emulation. Zeroed, it is a plain ELF
@@ -94,10 +108,16 @@ install -m0755 "$pkg/appimage/AppRun" "$appdir/AppRun"
 # The top-level icon appimagetool makes .DirIcon from (plain files, not linuxdeploy's links).
 rm -f "$appdir/org.thenets.MumbleNeo.png" "$appdir/.DirIcon"
 install -m0644 "$appdir/usr/share/icons/hicolor/512x512/apps/org.thenets.MumbleNeo.png" "$appdir/org.thenets.MumbleNeo.png"
+doc="$appdir/usr/share/doc"
+mkdir -p "$doc"
+mv "$appdir/opt/mumble-neo/licenses" "$doc/mumble-neo"
+mkdir -p "$doc/appimage-runtime"
+install -m0644 "$src/licenses/appimage/"* "$doc/appimage-runtime/"
+bash "$pkg/appimage/sources.sh" "$appdir" "$work" "MumbleNeo-$version-$arch-sources.tar.xz" "$runtime" "$multiarch"
 # Readable (and, where executable, runnable) by everyone: the publish comes out
 # 0744 and linuxdeploy makes its directories 0700.
 chmod -R a+rX "$appdir"
 # No update information (-u): the app updates itself from the signed manifest,
 # and an embedded zsync URL would be an unverified second path (build.sh).
-ARCH="$arch" appimagetool --no-appstream "$appdir" "MumbleNeo-$version-$arch.AppImage"
+ARCH="$arch" appimagetool --runtime-file "$runtime" --no-appstream "$appdir" "MumbleNeo-$version-$arch.AppImage"
 ls -l "$work"/MumbleNeo-*.AppImage

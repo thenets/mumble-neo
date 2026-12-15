@@ -52,6 +52,16 @@ foreach ($rid in $Rids) {
     dotnet publish $project -c Release -r $rid --self-contained true `
         -p:WindowsAppSDKSelfContained=true -p:Version=$numeric -p:InformationalVersion=$Version -p:NeoBuild=$Build -o $out
     if ($LASTEXITCODE -ne 0) { throw "publish.ps1: dotnet publish $rid failed ($LASTEXITCODE)" }
+    # Windows App SDK copies these native providers from its runtime image.
+    # Keep any file that the published .NET host declares as a dependency.
+    $dependencies = Get-Content -Raw -LiteralPath (Join-Path $out "MumbleNeo.deps.json")
+    foreach ($name in "DirectML.dll", "onnxruntime.dll", "onnxruntime_providers_shared.dll") {
+        $file = Join-Path $out $name
+        $asset = '[/"]' + [regex]::Escape($name) + '"'
+        if ((Test-Path -LiteralPath $file) -and ($dependencies -notmatch $asset)) {
+            Remove-Item -LiteralPath $file -Force
+        }
+    }
     foreach ($lib in "libneo.dll", "opus.dll", "neovpx.dll") {
         if (-not (Test-Path (Join-Path $out $lib))) { throw "publish.ps1: $lib is not in the $rid publish folder" }
     }

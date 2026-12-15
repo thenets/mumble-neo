@@ -75,5 +75,8 @@ podman run --rm --arch "$podarch" --security-opt label=disable \
 	bash /src/linux/packaging/appimage/container.sh "$arch" "$version" "/src/linux/packaging/build/appimage/$arch"
 
 out="$root/linux/dist/MumbleNeo-$version-$arch.AppImage"
+sources="MumbleNeo-$version-$arch-sources.tar.xz"
+mv "$work/$sources" "$root/linux/dist/$sources"
 mv "$work/MumbleNeo-$version-$arch.AppImage" "$out"
 echo "built $out ($(du -h "$out" | cut -f1))"
+echo "built $root/linux/dist/$sources"
