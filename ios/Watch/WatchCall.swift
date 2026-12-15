@@ -46,6 +46,15 @@ final class WatchCall: NSObject, ObservableObject, @preconcurrency CXProviderDel
         provider.setDelegate(self, queue: .main)
     }
 
+    private var testingUI: Bool {
+        #if targetEnvironment(simulator)
+        ProcessInfo.processInfo.environment["NEO_WATCH_UI_TEST"] == "1"
+            && server?.address.hasPrefix("127.0.0.1:") == true
+        #else
+        false
+        #endif
+    }
+
     func start(_ server: WatchServerConfiguration, channel: UInt32?, linking: Bool, password: String) {
         guard !running else { return }
         let id = UUID()
@@ -60,7 +69,7 @@ final class WatchCall: NSObject, ObservableObject, @preconcurrency CXProviderDel
         Task {
             do {
                 CallDiagnostics.record(.microphone)
-                guard await AVAudioApplication.requestRecordPermission() else {
+                if !testingUI, !(await AVAudioApplication.requestRecordPermission()) {
                     finish(id, "Allow microphone access in Settings to talk.")
                     return
                 }
@@ -107,6 +116,9 @@ final class WatchCall: NSObject, ObservableObject, @preconcurrency CXProviderDel
             action.fulfill()
             CallDiagnostics.record(.configured)
             status = "Connecting…"
+            // The simulator accepts CallKit transactions but may never deliver
+            // hardware activation. UI tests run the same connection with offline audio.
+            if testingUI { activate() }
             timer = Task {
                 try? await Task.sleep(for: .seconds(35))
                 if !Task.isCancelled {
@@ -122,6 +134,10 @@ final class WatchCall: NSObject, ObservableObject, @preconcurrency CXProviderDel
     }
 
     func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
+        if !testingUI { activate() }
+    }
+
+    private func activate() {
         guard let id, let server else { return }
         CallDiagnostics.record(.activated)
         stopAudio()
@@ -156,8 +172,12 @@ final class WatchCall: NSObject, ObservableObject, @preconcurrency CXProviderDel
                 guard !Task.isCancelled, self.id == id else { return }
                 do {
                     CallDiagnostics.record(.audio)
-                    try await audio.start { [weak client = self.client] data, seq in
-                        _ = client?.send(data, sequence: seq)
+                    if testingUI {
+                        try await audio.startPlaybackOnly(manualRendering: true)
+                    } else {
+                        try await audio.start { [weak client = self.client] data, seq in
+                            _ = client?.send(data, sequence: seq)
+                        }
                     }
                     guard !Task.isCancelled, self.id == id else { await audio.stop(); return }
                     let (packets, output) = AsyncStream<WatchAudio.Packet>.makeStream(bufferingPolicy: .bufferingNewest(32))
@@ -238,7 +258,16 @@ final class WatchCall: NSObject, ObservableObject, @preconcurrency CXProviderDel
             case .failed:
                 CallDiagnostics.record(.failed, code: Int(value.closeCode))
                 let detail = value.error.isEmpty ? "Connection failed." : value.error
-                finish(id, value.errorCode.isEmpty ? detail : "\(value.errorCode) · \(detail)")
+                switch value.errorCode {
+                case "wrong-password":
+                    finish(id, "Missing or incorrect server password. Enter it before tapping Join.")
+                case "name-taken":
+                    finish(id, "Name in use. Change the guest name or link your account via iPhone.")
+                case "registered-only":
+                    finish(id, "Account required. Use Link via iPhone.")
+                default:
+                    finish(id, value.errorCode.isEmpty ? detail : "\(value.errorCode) · \(detail)")
+                }
             default: break
             }
         case .message(let message):

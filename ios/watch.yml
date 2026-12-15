@@ -88,7 +88,8 @@ targets:
     type: bundle.unit-test
     platform: watchOS
     sources:
-      - WatchTests
+      - path: WatchTests
+        excludes: [UI]
     dependencies:
       - target: MumbleNeoWatch
     settings:
@@ -98,3 +99,24 @@ targets:
         SWIFT_VERSION: "6.0"
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/MumbleNeoWatch.app/MumbleNeoWatch"
         BUNDLE_LOADER: "$(TEST_HOST)"
+  MumbleNeoWatchUITests:
+    type: bundle.ui-testing
+    platform: watchOS
+    sources:
+      - WatchTests/UI
+    dependencies:
+      - target: MumbleNeoWatch
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.thenets.mumbleneo.ios.watchuitests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "6.0"
+        TEST_TARGET_NAME: MumbleNeoWatch
+schemes:
+  WatchJoin:
+    build:
+      targets:
+        MumbleNeoWatch: all
+    test:
+      targets:
+        - MumbleNeoWatchUITests

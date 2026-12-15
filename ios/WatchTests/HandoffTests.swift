@@ -30,6 +30,16 @@ import Testing
         defaultAddress: "voice.example.com:8443"
     )
 
+    @Test func guestNameAvoidsTheConnectedPhone() {
+        var server = sample.servers[0]
+        #expect(server.suggestedGuestName == "Avery")
+        server.channels = [WatchChannel(id: 0)]
+        #expect(server.suggestedGuestName == "Avery-watch")
+        server.displayName = String(repeating: "x", count: 64)
+        #expect(server.suggestedGuestName.count == 64)
+        #expect(server.suggestedGuestName.hasSuffix("-watch"))
+    }
+
     @Test func phoneSharesTheOrderedRoomsForOneServer() throws {
         var snapshot = sample
         snapshot.servers[0].channels = WatchChannel.ordered([

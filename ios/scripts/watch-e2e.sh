@@ -33,8 +33,9 @@ address="127.0.0.1:${WATCH_E2E_PORT:-$(scripts/free-port.sh)}"
 openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=localhost -days 1 \
     -keyout "$work/key.pem" -out "$work/cert.pem" 2>"$work/openssl.log"
 pin="$(openssl x509 -in "$work/cert.pem" -outform der | shasum -a 256 | cut -d' ' -f1)"
+test_password="$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')"
 start_server() {
-server/bin/mumble-neo -listen "$address" -data-dir "$work/data" \
+server/bin/mumble-neo -listen "$address" -server-password "$test_password" -data-dir "$work/data" \
     -tls-cert "$work/cert.pem" -tls-key "$work/key.pem" >"$work/server.log" 2>&1 &
 pid=$!
 for i in {1..50}; do
@@ -44,6 +45,12 @@ for i in {1..50}; do
 done
 curl -kfsS "https://$address/healthz" >/dev/null
 }
+# Let the server migrate the isolated database before seeding a second room.
+start_server
+kill "$pid"
+wait "$pid" || true
+pid=""
+sqlite3 "$work/data/neo.db" "INSERT INTO channels(id,parent,name) VALUES (42,0,'Watch test');"
 start_server
 restarted=0
 name="Watch-$(uuidgen | cut -c1-12)"
@@ -57,14 +64,14 @@ write_data mumble-neo:settings "{\"version\":13,\"settings\":{\"displayName\":\"
 write_data mumble-neo:trusted-certificates "{\"$address\":\"$pin\"}"
 result="$(xcrun simctl get_app_container "$watch" "$watch_bundle" data)/Documents/relay-result"
 rm -f "$result"
-SIMCTL_CHILD_NEO_WATCH_TEST="$name" xcrun simctl launch --terminate-running-process "$watch" "$watch_bundle"
+SIMCTL_CHILD_NEO_WATCH_TEST="$name" SIMCTL_CHILD_NEO_WATCH_TEST_PASSWORD="$test_password" xcrun simctl launch --terminate-running-process "$watch" "$watch_bundle"
 xcrun simctl launch "$phone" "$bundle"
 for i in {1..120}; do
     if [[ -s "$result" ]]; then
         case "$(cat "$result")" in
         connected)
             if [[ "$restarted" = 0 ]]; then
-                echo "watch-e2e: synced the roster and decoded authenticated voice, restarting server"
+                echo "watch-e2e: joined the test channel and decoded authenticated voice, restarting server"
                 kill "$pid"
                 wait "$pid" || true
                 restarted=1
@@ -73,7 +80,15 @@ for i in {1..120}; do
             ;;
         ok)
             [[ "$restarted" = 1 ]] || exit 1
-            echo "watch-e2e: reconnected and decoded voice again"
+            echo "watch-e2e: rejoined the test channel and decoded voice again"
+            # Drive the real form against the same isolated, password-protected server.
+            TEST_RUNNER_NEO_WATCH_TEST_PASSWORD="$test_password" xcodebuild -quiet \
+                -project ios/MumbleNeoCompanion.xcodeproj -configuration Debug \
+                -derivedDataPath ios/build/WatchDerivedData \
+                -clonedSourcePackagesDirPath "$PWD/ios/build/SourcePackages" -disableAutomaticPackageResolution \
+                -scheme WatchJoin -destination "platform=watchOS Simulator,id=$watch" \
+                -parallel-testing-enabled NO $(ios/scripts/version.sh) test
+            echo "watch-e2e: verified password retry, channel selection, switching and leave"
             exit 0
             ;;
         *) cat "$result" >&2; exit 1 ;;

@@ -12,8 +12,9 @@ with the watch. Hardware testing is still required before release.
 2. Select the server on the watch. Tap **Choose channel** to pick a room
    from the connected phone. If the tree is missing or too large to send,
    the watch opens the live channel picker after sign-in.
-   Choose **Join** for a guest or previously
-   linked key. Enter a server password if required.
+   Choose **Join** for a guest or previously linked key. When the phone
+   shares its channel list, the suggested guest name adds `-watch` to
+   avoid a name conflict. Edit it or enter a server password as needed.
 3. To add the watch to a registered account, keep the iPhone app open and
    connected to that server. Choose **Link via iPhone** and approve the
    request on the phone. Joining replaces the phone's active session.
@@ -46,10 +47,17 @@ companion and its WatchConnectivity publisher.
 Use dedicated test simulators. The paired test writes settings and trust
 data in the test iPhone's domain. Each run uses a new certificate, display
 name and local port (override with `WATCH_E2E_PORT`). The watch must receive
-the new name, address and pin from the phone, authenticate, sync the roster,
-send an Opus test tone and decode the returned audio. The harness restarts
-the server and requires another successful loopback after reconnect.
-The simulator launch switch bypasses CallKit and microphone capture.
+the new name, address and pin from the phone, authenticate with a temporary
+server password, enter a second channel and decode a returned Opus test
+tone. The harness restarts the server and requires the same room and
+another successful loopback after reconnect. This phase bypasses CallKit.
+
+The WatchJoin UI test then submits a blank password, checks the rejection,
+enters the password with the watch keyboard, selects a channel, holds and
+releases the talk button, changes rooms and leaves. It saves screenshots
+in the Xcode test results. It uses real CallKit transactions and substitutes
+offline audio for the simulator's missing hardware activation callback.
+Neither phase records microphone input.
 The gate suites are `watch-unit` and `watch-e2e`.
 
 ## Identity and transport

@@ -49,6 +49,7 @@ private struct JoinWatchServer: View {
     @ObservedObject var call: WatchCall
     let server: WatchServerConfiguration
     @State private var password = ""
+    @State private var guestName = ""
     @State private var selected: UInt32?
     @State private var choosing = false
     @Environment(\.dismiss) private var dismiss
@@ -72,17 +73,23 @@ private struct JoinWatchServer: View {
                 } else {
                     Text("Choose a channel after connecting.").font(.caption)
                 }
+                TextField("Guest name", text: $guestName, prompt: Text(server.suggestedGuestName))
+                SecureField("Server password", text: $password)
                 Button("Join", systemImage: "phone.fill") { start(false) }.tint(.green)
                 Button("Link via iPhone", systemImage: "iphone") { start(true) }
                 Text("Joining a linked account disconnects your other device.").font(.caption)
-                SecureField("Server password", text: $password)
             }
         }.navigationTitle("Voice call")
     }
 
     private func start(_ linking: Bool) {
         dismiss()
-        call.start(server, channel: selected, linking: linking, password: password)
+        var login = server
+        if !linking {
+            let name = guestName.trimmingCharacters(in: .whitespacesAndNewlines)
+            login.displayName = name.isEmpty ? server.suggestedGuestName : name
+        }
+        call.start(login, channel: selected, linking: linking, password: password)
         password = ""
     }
 }

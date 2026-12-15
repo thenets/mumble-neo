@@ -9,12 +9,14 @@ enum WatchSimulation {
     static func run(_ server: WatchServerConfiguration) async {
         let file = URL.documentsDirectory.appending(path: "relay-result")
         do {
-            let client = try WatchClient(server: server)
+            let password = ProcessInfo.processInfo.environment["NEO_WATCH_TEST_PASSWORD"] ?? ""
+            let client = try WatchClient(server: server, password: password)
             let packets = try WatchAudio.makeTestTone(frameCount: 30)
             let audio = WatchAudio()
             try audio.startPlaybackOnly(manualRendering: true)
             defer { audio.stop() }
             var roster = WatchRoster()
+            let testChannel: UInt32 = 42
             var connection: UInt32?
             var firstPass = true
             var sequence: UInt16 = 0
@@ -34,7 +36,11 @@ enum WatchSimulation {
                         guard roster.users[status.session] != nil, !roster.tree.isEmpty else {
                             throw Failure(detail: "Connected without a synchronized roster")
                         }
+                        guard roster.channels[testChannel]?.canEnter == true else {
+                            throw Failure(detail: "Missing or inaccessible test channel")
+                        }
                         connection = status.session
+                        try client.update(session: status.session, channel: testChannel)
                         sender?.cancel()
                         let initial = sequence
                         sender = Task {
@@ -46,7 +52,9 @@ enum WatchSimulation {
                         }
                     }
                 case let .voice(peer, seq, opus):
-                    guard peer == connection, !opus.isEmpty else { continue }
+                    // Only count voice after the server confirms our move, including after restart.
+                    guard peer == connection, roster.users[peer]?.channel == testChannel,
+                          !opus.isEmpty else { continue }
                     sequence = seq &+ 2
                     audio.play(sender: peer, seq: seq, opus: opus)
                     let pcm = try audio.renderTestAudio()

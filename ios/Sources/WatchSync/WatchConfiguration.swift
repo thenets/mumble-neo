@@ -9,6 +9,13 @@ struct WatchServerConfiguration: Codable, Equatable, Identifiable, Sendable {
 
     var id: String { address.lowercased() }
 
+    // A guest cannot reuse the active phone's name. Reserve the suffix
+    // within the server's 64 Unicode scalar limit.
+    var suggestedGuestName: String {
+        guard channels != nil else { return displayName }
+        return String(displayName.unicodeScalars.prefix(58)) + "-watch"
+    }
+
     /// The connection layer uses only an HTTPS URL's host and port.
     static func endpoint(_ value: String) -> String? {
         let address = value.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -56,7 +63,6 @@ enum WatchConfigurationPayload {
         return envelope.snapshot
     }
 }
-
 
 struct WatchChannel: Identifiable, Codable, Equatable, Sendable {
     let id: UInt32
