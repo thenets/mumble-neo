@@ -44,13 +44,17 @@ companion and its WatchConnectivity publisher.
 | `make watch-run` | Install and launch on `WATCH_SIM` (default `mumble-neo-watch`). |
 | `make watch-e2e` | Pair test simulators and verify configuration, voice and recovery against a real server. |
 
-Use dedicated test simulators. The paired test writes settings and trust
+Run `make server` and `(cd web && npx playwright install chromium)` before
+the first paired test. Use dedicated test simulators. The paired test writes settings and trust
 data in the test iPhone's domain. Each run uses a new certificate, display
 name and local port (override with `WATCH_E2E_PORT`). The watch must receive
 the new name, address and pin from the phone, authenticate with a temporary
 server password, enter a second channel and decode a returned Opus test
-tone. The harness restarts the server and requires the same room and
-another successful loopback after reconnect. This phase bypasses CallKit.
+tone. After the server restarts, the watch must rejoin that room and
+exchange voice with a real Chromium peer. Each client checks the other
+client's tone after decoding. The test also checks the server's capture
+for nonce reuse and tries to decode the ciphertext as clear Opus.
+This phase bypasses CallKit.
 
 The WatchJoin UI test then submits a blank password, checks the rejection,
 enters the password with the watch keyboard, selects a channel, holds and
