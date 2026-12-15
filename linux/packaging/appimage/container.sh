@@ -8,12 +8,13 @@
 #   container.sh <arch> <version> <work dir under /src>
 #
 # The work dir holds publish/ (from build.sh); this writes AppDir/ and
-# MumbleNeo-<version>-<arch>.AppImage there. linuxdeploy and its GTK plugin
-# are downloaded once into <work>/../tools/<arch>/.
+# MumbleNeo-<version>-<arch>.AppImage there. Upstream tools are cached in
+# <work>/../tools/<arch>/ and verified in <work>/tools/ before use.
 set -euo pipefail
 arch="$1" version="$2" work="$3"
 src=/src
-tools="$work/../tools/$arch"
+tool_cache="$work/../tools/$arch"
+tools="$work/tools"
 appdir="$work/AppDir"
 
 export DEBIAN_FRONTEND=noninteractive
@@ -26,38 +27,60 @@ apt-get install -y -qq --no-install-recommends \
 echo "container: gtk4 $(pkg-config --modversion gtk4), libadwaita $(pkg-config --modversion libadwaita-1)," \
 	"webrtc-audio-processing-1 $(pkg-config --modversion webrtc-audio-processing-1), $(ldd --version | head -1)"
 
-# linuxdeploy (continuous) and the GTK plugin, cached per arch.
-mkdir -p "$tools"
-[ -x "$tools/linuxdeploy" ] || {
-	curl -fsSL -o "$tools/linuxdeploy.tmp" "https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-$arch.AppImage"
-	chmod +x "$tools/linuxdeploy.tmp" && mv "$tools/linuxdeploy.tmp" "$tools/linuxdeploy"
-}
-[ -x "$tools/linuxdeploy-plugin-gtk.sh" ] || {
-	curl -fsSL -o "$tools/linuxdeploy-plugin-gtk.sh.tmp" https://raw.githubusercontent.com/linuxdeploy/linuxdeploy-plugin-gtk/master/linuxdeploy-plugin-gtk.sh
-	chmod +x "$tools/linuxdeploy-plugin-gtk.sh.tmp" && mv "$tools/linuxdeploy-plugin-gtk.sh.tmp" "$tools/linuxdeploy-plugin-gtk.sh"
-}
-[ -x "$tools/appimagetool" ] || {
-	curl -fsSL -o "$tools/appimagetool.tmp" "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$arch.AppImage"
-	chmod +x "$tools/appimagetool.tmp" && mv "$tools/appimagetool.tmp" "$tools/appimagetool"
-}
-sha256sum "$tools/linuxdeploy" "$tools/linuxdeploy-plugin-gtk.sh" "$tools/appimagetool"
+# Use versioned GitHub release assets and pin the GTK plugin to its commit.
+linuxdeploy_release=1-alpha-20251107-1
+appimagetool_release=1.9.1
+gtk_revision=7a3fbc31a9e5075073ff8790f26effbac5f84453
+gtk_sha=b0f4cbc684a0103a9651f0955b635eaea0096b3a66c0f5a2c2aa337960375171
 # appimagetool accepts an explicit runtime. Pin the executable part of our
 # AppImage so the binary, source archive and notices describe the same code.
-runtime="$tools/runtime-20251108-$arch"
+runtime_release=20251108
+runtime_name="runtime-$runtime_release-$arch"
+runtime="$tools/$runtime_name"
 case "$arch" in
-	aarch64) runtime_sha=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444 ;;
-	x86_64) runtime_sha=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d ;;
+	aarch64)
+		linuxdeploy_sha=620095110d693282b8ebeb244a95b5e911cf8f65f76c88b4b47d16ae6346fcff
+		appimagetool_sha=f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158
+		runtime_sha=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444 ;;
+	x86_64)
+		linuxdeploy_sha=c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d
+		appimagetool_sha=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+		runtime_sha=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d ;;
 	*) echo "unsupported AppImage runtime architecture: $arch" >&2; exit 2 ;;
 esac
-if ! printf '%s  %s\n' "$runtime_sha" "$runtime" | sha256sum -c --status; then
-	curl -fsSL --retry 3 -o "$runtime.tmp" "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-$arch"
-	printf '%s  %s\n' "$runtime_sha" "$runtime.tmp" | sha256sum -c -
-	mv "$runtime.tmp" "$runtime"
-fi
+
+mkdir -p "$tool_cache" "$tools"
+stage_verified() {
+	local name="$1" url="$2" sha="$3" staged cached pending
+	staged="$tools/$name"
+	cached="$tool_cache/$name"
+	if [ -f "$cached" ]; then
+		cp "$cached" "$staged"
+		if printf '%s  %s\n' "$sha" "$staged" | sha256sum -c --status; then
+			return
+		fi
+	fi
+	curl -fsSL --retry 3 -o "$staged" "$url"
+	printf '%s  %s\n' "$sha" "$staged" | sha256sum -c -
+	pending="$(mktemp "$tool_cache/.download.XXXXXX")"
+	cp "$staged" "$pending"
+	mv -f "$pending" "$cached"
+}
+
+stage_verified linuxdeploy \
+	"https://github.com/linuxdeploy/linuxdeploy/releases/download/$linuxdeploy_release/linuxdeploy-$arch.AppImage" "$linuxdeploy_sha"
+stage_verified linuxdeploy-plugin-gtk.sh \
+	"https://raw.githubusercontent.com/linuxdeploy/linuxdeploy-plugin-gtk/$gtk_revision/linuxdeploy-plugin-gtk.sh" "$gtk_sha"
+stage_verified appimagetool \
+	"https://github.com/AppImage/appimagetool/releases/download/$appimagetool_release/appimagetool-$arch.AppImage" "$appimagetool_sha"
+stage_verified "$runtime_name" \
+	"https://github.com/AppImage/type2-runtime/releases/download/$runtime_release/runtime-$arch" "$runtime_sha"
+chmod +x "$tools/linuxdeploy" "$tools/linuxdeploy-plugin-gtk.sh" "$tools/appimagetool"
+
 # An AppImage's ELF header carries "AI\x02" in its padding bytes (8-10), which
 # the qemu-user binfmt entries' magic does not match: an x86_64 tool would
-# fail with "Exec format error" under emulation. Zeroed, it is a plain ELF
-# again (and still unpacks itself).
+# fail with "Exec format error" under emulation. Zero the bytes in the
+# verified working copies, leaving the cached downloads intact.
 for t in linuxdeploy appimagetool; do
 	printf '\0\0\0' | dd of="$tools/$t" bs=1 seek=8 count=3 conv=notrunc status=none
 done

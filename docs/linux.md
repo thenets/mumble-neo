@@ -828,9 +828,9 @@ How it is built (`appimage/build.sh`):
    `libneo_apm.so` against them into `usr/lib`, puts the publish in
    `opt/mumble-neo` (outside `usr/`, so linuxdeploy leaves the .NET and Go
    libraries alone), adds the Adwaita icon theme, and runs **linuxdeploy**
-   with **linuxdeploy-plugin-gtk** (`DEPLOY_GTK_VERSION=4`, both from their
-   `continuous` releases, cached in `linux/packaging/build/appimage/tools/`,
-   their sha256 printed). The libraries the app opens by name (Gir.Core's
+   with **linuxdeploy-plugin-gtk** (`DEPLOY_GTK_VERSION=4`). The script
+   pins both tools and verifies their SHA-256 digests on every use,
+   including copies from `linux/packaging/build/appimage/tools/`. The libraries the app opens by name (Gir.Core's
    GTK, libadwaita, graphene, cairo-gobject, pangocairo, harfbuzz-gobject;
    libpulse; libneo_apm) are passed as `--library`, so they and their
    dependencies are bundled; linuxdeploy's excludelist leaves out glibc,
@@ -840,7 +840,9 @@ How it is built (`appimage/build.sh`):
 3. linuxdeploy wraps a custom AppRun in its own (which sources the hooks
    first), so the script puts ours back in place, copies the icon to the
    top level for `.DirIcon`, makes everything world-readable, and runs
-   **appimagetool** (also `continuous`; it downloads the type2 runtime).
+   **appimagetool** with a pinned type 2 runtime. Both files are checked
+   before use. The matching source archive is built alongside each AppImage
+   and included in the release checksums.
 
 **`AppRun`** sources linuxdeploy's hooks itself (schemas, pixbuf loaders,
 `GTK_PATH`, `XDG_DATA_DIRS`), then undoes two of the GTK plugin's choices:
