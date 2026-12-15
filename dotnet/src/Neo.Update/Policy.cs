@@ -11,16 +11,13 @@
 //                              (NEO_FAKE), in debug builds and when the app
 //                              cannot replace itself (not an unpacked release
 //                              directory); on in a release build
-//   NEO_UPDATE_FEED=<url>      the channel directories' base instead of
+//   NEO_UPDATE_FEED=<url>      in Debug builds, the channel directories' base instead of
 //                              https://dist.thenets.org/mumble-neo (a local
 //                              site, for an end-to-end test): <url>/<channel>/
 //                              manifest.json. A URL ending in manifest.json is
 //                              taken as is. It does not turn the updater on.
-//   NEO_UPDATE_PUBKEY=<base64> trust this ed25519 key instead of the site's
+//   NEO_UPDATE_PUBKEY=<base64> in Debug builds, trust this ed25519 key instead of the site's
 //                              (a throwaway `dist keygen` key, for that test).
-//                              Whoever can set the app's environment can
-//                              already replace its files, so this gives
-//                              nobody anything new; the app logs it.
 
 using System.Reflection;
 

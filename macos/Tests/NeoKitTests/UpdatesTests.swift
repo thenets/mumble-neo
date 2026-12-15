@@ -53,6 +53,18 @@ struct UpdateFeedTests {
         #expect(dict["SUPublicEDKey"] as? String == "FG5kMIDC+tiXCxkFTXstDAQJ3dPLgtPej5C5drvM7z8=")
         #expect(dict["SUEnableAutomaticChecks"] as? Bool == true)
         #expect(dict["SUAutomaticallyUpdate"] == nil)
+        #expect(dict["SUVerifyUpdateBeforeExtraction"] as? Bool == true)
+        #expect(dict["SURequireSignedFeed"] as? Bool == true)
+        #expect(dict["SUSignedFeedFailureExpirationInterval"] as? Int == 0)
+    }
+
+    @Test func signedAppcastBuildCannotGoBackwards() {
+        #expect(UpdateFeed.acceptedBuild("900", latest: 900) == 900)
+        #expect(UpdateFeed.acceptedBuild("901", latest: 900) == 901)
+        #expect(UpdateFeed.acceptedBuild("899", latest: 900) == nil)
+        for invalid in ["0", "", "-1", "1.2", "+900", "900x", " 901", "999999999999999999999999"] {
+            #expect(UpdateFeed.acceptedBuild(invalid, latest: 0) == nil)
+        }
     }
 }
 

@@ -720,8 +720,8 @@ release-build: release-version ## The native packages for RELEASE_VERSION, into 
 		NEO_VERSION="$(RELEASE_VERSION)" $(MAKE) --no-print-directory $$t VERSION="$(RELEASE_VERSION)" ANDROID_VERSION="$(RELEASE_VERSION)"; \
 	done
 
-release-publish: release-version ## Publish the */dist packages of RELEASE_VERSION to dist.thenets.org (DIST_CHANNEL=beta|stable; DIST_FLAGS=--dry-run)
-	$(DIST) publish --app-config dist.toml --version "$(RELEASE_VERSION)" --build "$(RELEASE_BUILD)" --channel "$(DIST_CHANNEL)" --commit "$(RELEASE_COMMIT)" $(DIST_FLAGS)
+release-publish: release-version ## Stage the */dist packages and sign the appcasts (DIST_STAGE_DIR; DIST_FLAGS=--dry-run)
+	DIST="$(DIST)" DIST_STAGE_DIR="$(DIST_STAGE_DIR)" macos/scripts/stage-release.sh publish --app-config dist.toml --version "$(RELEASE_VERSION)" --build "$(RELEASE_BUILD)" --channel "$(DIST_CHANNEL)" --commit "$(RELEASE_COMMIT)" $(DIST_FLAGS)
 
 android-icons: ## Regenerate the Android launcher icon from the app art (design/icons) (committed; needs web/node_modules for Playwright)
 	node android/scripts/icons.mjs

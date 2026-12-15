@@ -239,6 +239,7 @@ public sealed class Updater
                 return;
             }
             var m = ((CheckResult.Found)found).Manifest;
+            _prefs.RememberBuild(channel, m.Build);
             if (!m.IsNewerThan(Build.Build))
             {
                 _log($"up to date: {Build.Display}; {channel.Id()} has {m.Version} ({m.Build})");

@@ -44,9 +44,9 @@ public class UpdaterTests
     {
         public Scratch S { get; } = new();
         public FakeSite Site { get; } = new();
-        public TestKey Key { get; } = new();
+        public TestKey Key { get; }
         public Installer Installer { get; }
-        public UpdatePrefs Prefs { get; } = new(new MemoryUpdatePrefsStore());
+        public UpdatePrefs Prefs { get; }
         public Updater Updater { get; }
         public bool Busy { get; set; }
         public int Quits { get; private set; }
@@ -54,9 +54,11 @@ public class UpdaterTests
         public List<string> Lines { get; } = [];
         public DateTimeOffset Now { get; set; } = new(2026, 12, 9, 12, 0, 0, TimeSpan.Zero);
 
-        public Rig(long build = 848, string? cannot = null, bool on = true)
+        public Rig(long build = 848, string? cannot = null, bool on = true, IUpdatePrefsStore? store = null, TestKey? key = null)
         {
             Installer = new Installer(S, cannot);
+            Prefs = new UpdatePrefs(store ?? new MemoryUpdatePrefsStore());
+            Key = key ?? new TestKey();
             Updater = new Updater(new UpdaterSwitch(on, on ? UpdaterSwitch.Reason.None : UpdaterSwitch.Reason.DebugBuild),
                 new AppBuild("0.1.0", build), new UpdateClient(Site.Client(), [Key.Public], TimeSpan.FromMilliseconds(5)),
                 Installer, Prefs, () => Busy, () => Quits++, FakeSite.Base, Lines.Add, () => Now);
@@ -85,6 +87,32 @@ public class UpdaterTests
         Assert.Equal(["stage 900", "apply 900"], r.Installer.Log);
         Assert.Equal(1, r.Quits);
         Assert.Equal(UpdatePhase.Applying, r.Updater.Status.Phase);
+    }
+
+    [Fact]
+    public async Task ReplayedSignedManifestIsRejectedAfterRelaunchForItsOwnChannel()
+    {
+        var store = new MemoryUpdatePrefsStore();
+        var key = new TestKey();
+        using (var previous = new Rig(store: store, key: key))
+        {
+            previous.Prefs.Channel = UpdateChannel.Beta;
+            previous.Site.Publish(previous.Key, "beta", "0.3.0", 950, Zips.App("950"));
+            await previous.Updater.CheckAsync(manual: true);
+            Assert.Equal(UpdatePhase.Ready, previous.Updater.Status.Phase);
+        }
+
+        using var current = new Rig(store: store, key: key);
+        current.Site.Publish(current.Key, "beta", "0.2.0", 900, Zips.App("900"));
+        await current.Updater.CheckAsync(manual: true);
+        Assert.Equal(UpdatePhase.Failed, current.Updater.Status.Phase);
+        Assert.Contains("older than the verified Beta build 950", current.Updater.Status.Message);
+        Assert.DoesNotContain(current.Site.Requests, q => q.Contains("/releases/"));
+
+        current.Prefs.Channel = UpdateChannel.Stable;
+        current.Site.Publish(current.Key, "stable", "0.2.0", 900, Zips.App("900"));
+        await current.Updater.CheckAsync(manual: true);
+        Assert.Equal(UpdatePhase.Ready, current.Updater.Status.Phase);
     }
 
     [Fact]

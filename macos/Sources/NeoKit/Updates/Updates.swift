@@ -13,7 +13,7 @@
 //   otherwise               off in test mode (NEO_TEST_JOIN), on FakeEngine
 //                           (NEO_FAKE), in debug builds and outside an .app
 //                           bundle; on in a release build of the app
-//   NEO_UPDATE_FEED=<url>   check this appcast instead of the channel's (a
+//   NEO_UPDATE_FEED=<url>   in debug builds, check this appcast instead of the channel's (a
 //                           local one, for an end-to-end update test); it
 //                           does not by itself turn the updater on
 //
@@ -72,6 +72,13 @@ public enum UpdateFeed {
     /// else, a failure included, goes on to Sparkle's own check.
     public static func isUnpublished(httpStatus: Int?) -> Bool {
         httpStatus == 404 || httpStatus == 410
+    }
+
+    /// A signed Sparkle item must have a positive, monotonic CFBundleVersion.
+    public static func acceptedBuild(_ version: String, latest: Int) -> Int? {
+        guard version.utf8.allSatisfy({ (48...57).contains($0) }),
+              let build = Int(version), build > 0, build >= latest else { return nil }
+        return build
     }
 }
 
