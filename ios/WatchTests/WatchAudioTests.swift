@@ -28,10 +28,15 @@ import Testing
         #expect(rms(second) == 0)
         var rendered: [Float] = []
         for _ in tone { rendered += try audio.renderTestAudio() }
+        // The player can still have the final scheduled 20 ms buffer when
+        // the mixer consumes the terminator. Drain it, then require silence.
+        rendered += try audio.renderTestAudio()
         #expect(rms(rendered) > 0.08)
         #expect(toneAmplitude(rendered, hz: 440) > 0.10)
-        let afterTerminator = try audio.renderTestAudio()
-        #expect(rms(afterTerminator) == 0)
+        for _ in 0..<2 {
+            let afterTerminator = try audio.renderTestAudio()
+            #expect(rms(afterTerminator) == 0)
+        }
     }
 
     @Test func mixesTwoIndependentDecodersAndHandlesMissingAndWrappedFrames() throws {
