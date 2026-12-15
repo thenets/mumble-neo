@@ -575,11 +575,18 @@ content-addressed blobs (SHA-256 of the bytes).
   New content that would take the stored blobs past `-blob-store-max-bytes`
   is refused with `CODE_BLOB_TOO_LARGE`; content already stored is always
   accepted. An upload refused when applied (permissions changed meanwhile)
-  is not kept.
+  is not kept if this upload created it and no other operation used it.
 
-  Blobs nothing references (attachments, replaced avatars and comments) are
-  deleted once not stored or fetched for `-blob-gc-age` (default 6 h), so
-  an attachment link in old chat history may answer `CODE_NOT_FOUND`.
+  An attachment is pending until it is included in an accepted message
+  with at least one connected recipient. Pending uploads have five minutes
+  to be used and share a server-wide byte and item limit. New pending content
+  beyond that limit gets `CODE_RATE_LIMITED`. An expired attachment has to be
+  uploaded again before it can be sent.
+
+  Published blobs without another current reference (sent attachments,
+  replaced avatars and comments) are deleted once not stored, used, or
+  fetched for `-blob-gc-age` (default 6 h), so an attachment link in old
+  chat history may answer `CODE_NOT_FOUND`.
 
   A guest's avatar is remembered by key fingerprint and set again when that
   key next joins, but only while the guest keeps coming back: it is

@@ -27,9 +27,11 @@ import (
 
 // Errors.
 var (
-	ErrNotFound = errors.New("store: not found")
-	ErrConflict = errors.New("store: conflict")
-	ErrClosed   = errors.New("store: closed")
+	ErrNotFound         = errors.New("store: not found")
+	ErrConflict         = errors.New("store: conflict")
+	ErrClosed           = errors.New("store: closed")
+	ErrBlobStoreFull    = errors.New("store: blob storage full")
+	ErrPendingBlobsFull = errors.New("store: pending blob storage full")
 )
 
 // Well-known meta keys.
@@ -149,8 +151,18 @@ type Store interface {
 	SetBans(ctx context.Context, bans []model.Ban) error
 
 	// PutBlob stores content under b.Hash (the caller has verified it).
-	// Storing an existing hash is a no-op.
+	// Storing an existing hash refreshes LastUsed and makes it permanent
+	// until normal garbage collection.
 	PutBlob(ctx context.Context, b model.Blob) error
+	// PutBlobUpload stores a pending upload, returning whether it is new.
+	// Only new content counts against the limits. Existing published blobs
+	// remain published. Expired pending blobs are reclaimed before admission.
+	PutBlobUpload(ctx context.Context, b model.Blob, limits BlobUploadLimits) (bool, error)
+	// UseBlobs checks all hashes exist and have not expired. If publish is
+	// true, it also releases their pending budget and refreshes LastUsed.
+	UseBlobs(ctx context.Context, hashes []model.Hash, now time.Time, publish bool) error
+	PrunePendingBlobs(ctx context.Context, now time.Time) (int, error)
+	DeletePendingBlob(ctx context.Context, h model.Hash) error
 	GetBlob(ctx context.Context, h model.Hash) (model.Blob, error)
 	// HasBlobs reports which of hashes are stored, reading neither the
 	// content nor refreshing LastUsed. The map holds only stored hashes.
@@ -160,6 +172,17 @@ type Store interface {
 	// BlobInfo lists stored blobs without their data (for garbage collection).
 	BlobInfo(ctx context.Context) ([]BlobMeta, error)
 	DeleteBlob(ctx context.Context, h model.Hash) error
+	// DeleteUnusedBlob removes a published blob only if it is still unused
+	// since the cutoff, even if another goroutine recently stored it.
+	DeleteUnusedBlob(ctx context.Context, h model.Hash, cutoff time.Time) (bool, error)
+}
+
+type BlobUploadLimits struct {
+	Now, Expires time.Time
+	MaxBytes     uint64 // Total stored bytes, zero for unlimited.
+	ReserveBytes uint64 // Space reserved for immediately applied uploads.
+	PendingBytes uint64 // Pending subset, zero for unlimited.
+	PendingCount int    // Pending subset, zero for unlimited.
 }
 
 // BlobMeta describes a stored blob without its content.
@@ -168,7 +191,8 @@ type BlobMeta struct {
 	Mime    string
 	Size    int64
 	Created time.Time
-	// LastUsed is when the blob was last stored or fetched (refreshed at
-	// most every BlobTouchInterval); garbage collection ages on it.
-	LastUsed time.Time
+	// LastUsed is when the blob was last stored, published, or fetched
+	// (fetches refresh at most every BlobTouchInterval).
+	LastUsed     time.Time
+	PendingUntil time.Time
 }

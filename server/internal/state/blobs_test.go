@@ -197,17 +197,16 @@ func TestBlobAttachmentRecorded(t *testing.T) {
 	if res.Code != pb.Code_CODE_OK {
 		t.Fatal(res)
 	}
-	if st := h.a.checkAttachments(a, [][]byte{res.Hash}); st != nil {
+	if st := h.a.checkAttachments([][]byte{res.Hash}, false); st != nil {
 		t.Fatalf("own attachment: %v", st)
 	}
-	_, b := h.join("b")
-	if st := h.a.checkAttachments(b, [][]byte{res.Hash}); st != nil {
+	if st := h.a.checkAttachments([][]byte{res.Hash}, true); st != nil {
 		t.Fatalf("forwarded attachment: %v", st)
 	}
-	if st := h.a.checkAttachments(b, [][]byte{make([]byte, 32)}); st == nil || st.Code != pb.Code_CODE_NOT_FOUND {
+	if st := h.a.checkAttachments([][]byte{make([]byte, 32)}, false); st == nil || st.Code != pb.Code_CODE_NOT_FOUND {
 		t.Fatalf("unknown attachment: %v", st)
 	}
-	if st := h.a.checkAttachments(b, [][]byte{{1, 2}}); st == nil || st.Code != pb.Code_CODE_INVALID_ARGUMENT {
+	if st := h.a.checkAttachments([][]byte{{1, 2}}, false); st == nil || st.Code != pb.Code_CODE_INVALID_ARGUMENT {
 		t.Fatalf("short hash: %v", st)
 	}
 	// Bad purpose.

@@ -11,14 +11,17 @@ import (
 // handleBlobUploaded applies a stored blob: AVATAR / COMMENT set the
 // uploader's avatar_hash / comment (another user's can only be cleared, with
 // ResetUserContent, through UserStateChange); CHANNEL_DESCRIPTION needs Write
-// on target_id; ATTACHMENT is only recorded so a later TextMessageSend may
-// reference it. Returns the Result for the upload stream (hash set on OK).
+// on target_id; ATTACHMENT waits for a later TextMessageSend to publish
+// it. Returns the Result for the upload stream (hash set on OK).
 //
 // The session layer has already checked size, mime type, UTF-8 and the hash,
 // and stored the blob.
 func (a *Actor) handleBlobUploaded(b *BlobUploaded) *pb.Result {
 	c, ok := a.clients[b.Session]
 	if !ok {
+		if b.Fresh {
+			a.discardBlob(b.Hash)
+		}
 		return statusf(pb.Code_CODE_NOT_FOUND, "session is gone").result()
 	}
 	if b.Put == nil || b.Hash.IsZero() {
@@ -96,29 +99,18 @@ func (a *Actor) applyBlob(k *call, b *BlobUploaded) *Status {
 	case pb.BlobPurpose_BLOB_PURPOSE_CHANNEL_DESCRIPTION:
 		st = a.applyDescription(k, b.Put.TargetId, b.Hash)
 	case pb.BlobPurpose_BLOB_PURPOSE_ATTACHMENT:
-		a.recordAttachment(k.c, b.Hash)
+		st = a.useBlobs([]model.Hash{b.Hash}, false)
 	default:
 		st = statusf(pb.Code_CODE_INVALID_ARGUMENT, "unknown blob purpose")
 	}
 	return st
 }
 
-// discardBlob deletes a blob a refused upload stored, unless the live state
-// uses it (an avatar, comment, description or a recorded attachment).
+// discardBlob deletes a refused upload unless another operation published it.
 func (a *Actor) discardBlob(h model.Hash) {
-	if _, used := a.referencedBlobs()[h]; used {
-		return
-	}
-	for _, c := range a.clients {
-		if set, _ := c.extra[extraAttachments].(map[model.Hash]struct{}); set != nil {
-			if _, used := set[h]; used {
-				return
-			}
-		}
-	}
 	ctx, cancel := a.storeCtx()
 	defer cancel()
-	if err := a.store().DeleteBlob(ctx, h); err != nil {
+	if err := a.store().DeletePendingBlob(ctx, h); err != nil {
 		a.log.Warn("state: delete refused upload", "err", err)
 	}
 }
@@ -143,6 +135,9 @@ func (a *Actor) applyAvatar(k *call, target uint32, h model.Hash) *Status {
 	}
 	if t != k.c {
 		return a.otherUserContent(k, t, "avatar")
+	}
+	if st := a.useBlobs([]model.Hash{h}, true); st != nil {
+		return st
 	}
 	if t.avatarHash == h {
 		return nil

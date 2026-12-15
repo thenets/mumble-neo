@@ -126,8 +126,8 @@ is mutated. Last-seen goes through `a.seen.Record(model.UserSeen{...})`.
   handlers reading state via `Actor.Submit`).
 - `BlobCheck` → `handleBlobCheck` (handle_blobs.go): the upload permission
   check (`checkBlobPurpose`), asked before the body is read.
-- `BlobUploaded` → `handleBlobUploaded` (handle_blobs.go) returns the Result;
-  a refused `Fresh` upload is deleted unless live state uses it.
+- `BlobUploaded` → `handleBlobUploaded` (handle_blobs.go) applies the upload and
+  returns the Result. A refused `Fresh` upload is deleted while it is still pending.
 - The session layer rate-limits text (`message_limit/burst`), plugin data
   (`plugin_message_limit/burst`), Ping (5/s, burst 20), VoiceTargetSet (2/s,
   burst 32), QueryUsers (2/s, burst 10), the four ScreenShare* requests

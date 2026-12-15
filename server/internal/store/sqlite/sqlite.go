@@ -1126,7 +1126,7 @@ func (s *Store) PruneExpiredBans(ctx context.Context, now time.Time) (int, error
 
 // --- blobs ---
 
-// PutBlob implements store.Store. Re-storing a hash only refreshes LastUsed.
+// PutBlob implements store.Store.
 func (s *Store) PutBlob(ctx context.Context, b model.Blob) error {
 	now := s.now()
 	created := b.Created
@@ -1138,9 +1138,128 @@ func (s *Store) PutBlob(ctx context.Context, b model.Blob) error {
 	}
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO blobs(hash, mime, size, data, created, last_used) VALUES(?, ?, ?, ?, ?, ?)
-			ON CONFLICT(hash) DO UPDATE SET last_used=max(last_used, ?)`,
+			ON CONFLICT(hash) DO UPDATE SET last_used=max(last_used, ?), pending_until=0`,
 			b.Hash[:], b.Mime, len(b.Data), b.Data, ns(created), ns(created), now.UnixNano())
 		return err
+	})
+}
+
+func prunePendingBlobs(ctx context.Context, tx *sql.Tx, now time.Time) (int, error) {
+	result, err := tx.ExecContext(ctx, `DELETE FROM blobs WHERE pending_until > 0 AND pending_until <= ?`, ns(now))
+	if err != nil {
+		return 0, err
+	}
+	n, err := result.RowsAffected()
+	return int(n), err
+}
+
+func (s *Store) PrunePendingBlobs(ctx context.Context, now time.Time) (int, error) {
+	var n int
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		var err error
+		n, err = prunePendingBlobs(ctx, tx, now)
+		return err
+	})
+	return n, err
+}
+
+func (s *Store) PutBlobUpload(ctx context.Context, b model.Blob, limits store.BlobUploadLimits) (bool, error) {
+	var fresh bool
+	var refused error
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		if _, err := prunePendingBlobs(ctx, tx, limits.Now); err != nil {
+			return err
+		}
+		updated, err := tx.ExecContext(ctx, `UPDATE blobs
+			SET last_used=max(last_used, ?), pending_until=CASE WHEN pending_until > 0 THEN max(pending_until, ?) ELSE 0 END
+			WHERE hash=?`, ns(limits.Now), ns(limits.Expires), b.Hash[:])
+		if err != nil {
+			return err
+		}
+		switch n, err := updated.RowsAffected(); {
+		case err != nil:
+			return err
+		case n > 0:
+			return nil
+		}
+		size := uint64(len(b.Data))
+		if limits.MaxBytes > 0 {
+			var total uint64
+			if err := tx.QueryRowContext(ctx, `SELECT coalesce(sum(size), 0) FROM blobs`).Scan(&total); err != nil {
+				return err
+			}
+			if total+size > limits.MaxBytes {
+				refused = store.ErrBlobStoreFull
+				return nil
+			}
+			if limits.ReserveBytes > 0 && total+size > limits.MaxBytes-min(limits.MaxBytes, limits.ReserveBytes) {
+				refused = store.ErrPendingBlobsFull
+				return nil
+			}
+		}
+		if limits.PendingBytes > 0 || limits.PendingCount > 0 {
+			var pending uint64
+			var count int
+			if err := tx.QueryRowContext(ctx, `SELECT coalesce(sum(size), 0), count(*) FROM blobs WHERE pending_until > 0`).Scan(&pending, &count); err != nil {
+				return err
+			}
+			if limits.PendingBytes > 0 && pending+size > limits.PendingBytes ||
+				limits.PendingCount > 0 && count >= limits.PendingCount {
+				refused = store.ErrPendingBlobsFull
+				return nil // commit the pruning even when capacity is still exhausted
+			}
+		}
+		if b.Created.IsZero() {
+			b.Created = limits.Now
+		}
+		if b.Data == nil {
+			b.Data = []byte{}
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO blobs(hash, mime, size, data, created, last_used, pending_until)
+			VALUES(?, ?, ?, ?, ?, ?, ?)`, b.Hash[:], b.Mime, size, b.Data, ns(b.Created), ns(b.Created), ns(limits.Expires))
+		fresh = err == nil
+		return err
+	})
+	if err != nil {
+		return false, err
+	}
+	return fresh, refused
+}
+
+func (s *Store) UseBlobs(ctx context.Context, hashes []model.Hash, now time.Time, publish bool) error {
+	unique := make(map[model.Hash]struct{}, len(hashes))
+	for _, h := range hashes {
+		unique[h] = struct{}{}
+	}
+	args := make([]any, 0, len(unique))
+	for hash := range unique {
+		args = append(args, hash[:])
+	}
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		for len(args) > 0 {
+			chunk := args[:min(len(args), inChunk)]
+			args = args[len(chunk):]
+			where := ` WHERE (pending_until = 0 OR pending_until > ?) AND hash IN (` + placeholders(len(chunk)) + `)`
+			var n int64
+			if publish {
+				result, err := tx.ExecContext(ctx, `UPDATE blobs SET pending_until=0, last_used=max(last_used, ?)`+where,
+					append([]any{ns(now), ns(now)}, chunk...)...)
+				if err != nil {
+					return err
+				}
+				n, err = result.RowsAffected()
+				if err != nil {
+					return err
+				}
+			} else if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM blobs`+where,
+				append([]any{ns(now)}, chunk...)...).Scan(&n); err != nil {
+				return err
+			}
+			if n != int64(len(chunk)) {
+				return store.ErrNotFound
+			}
+		}
+		return nil
 	})
 }
 
@@ -1152,8 +1271,11 @@ func (s *Store) GetBlob(ctx context.Context, h model.Hash) (model.Blob, error) {
 		return model.Blob{}, err
 	}
 	b := model.Blob{Hash: h}
-	var created, used int64
-	err = r.QueryRowContext(ctx, `SELECT mime, data, created, last_used FROM blobs WHERE hash=?`, h[:]).Scan(&b.Mime, &b.Data, &created, &used)
+	var created, used, pending int64
+	now := s.now()
+	err = r.QueryRowContext(ctx, `SELECT mime, data, created, last_used, pending_until FROM blobs
+		WHERE hash=? AND (pending_until = 0 OR pending_until > ?)`, h[:], ns(now)).
+		Scan(&b.Mime, &b.Data, &created, &used, &pending)
 	if err != nil {
 		return model.Blob{}, s.mapErr(err)
 	}
@@ -1161,7 +1283,7 @@ func (s *Store) GetBlob(ctx context.Context, h model.Hash) (model.Blob, error) {
 		b.Data = []byte{}
 	}
 	b.Created = fromNS(created)
-	if now := s.now(); now.Sub(fromNS(used)) > store.BlobTouchInterval {
+	if pending == 0 && now.Sub(fromNS(used)) > store.BlobTouchInterval {
 		// Best effort: a failed touch must not fail the fetch.
 		_ = s.tx(ctx, func(tx *sql.Tx) error {
 			_, err := tx.ExecContext(ctx, `UPDATE blobs SET last_used=max(last_used, ?) WHERE hash=?`, now.UnixNano(), h[:])
@@ -1177,7 +1299,7 @@ func (s *Store) BlobInfo(ctx context.Context) ([]store.BlobMeta, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.QueryContext(ctx, `SELECT hash, mime, size, created, last_used FROM blobs ORDER BY hash`)
+	rows, err := r.QueryContext(ctx, `SELECT hash, mime, size, created, last_used, pending_until FROM blobs ORDER BY hash`)
 	if err != nil {
 		return nil, s.mapErr(err)
 	}
@@ -1186,11 +1308,12 @@ func (s *Store) BlobInfo(ctx context.Context) ([]store.BlobMeta, error) {
 	for rows.Next() {
 		var m store.BlobMeta
 		var h []byte
-		var created, used int64
-		if err := rows.Scan(&h, &m.Mime, &m.Size, &created, &used); err != nil {
+		var created, used, pending int64
+		if err := rows.Scan(&h, &m.Mime, &m.Size, &created, &used, &pending); err != nil {
 			return nil, err
 		}
 		m.Hash, m.Created, m.LastUsed = toHash(h), fromNS(created), fromNS(used)
+		m.PendingUntil = fromNS(pending)
 		out = append(out, m)
 	}
 	return out, s.mapErr(rows.Err())
@@ -1202,6 +1325,27 @@ func (s *Store) DeleteBlob(ctx context.Context, h model.Hash) error {
 		_, err := tx.ExecContext(ctx, `DELETE FROM blobs WHERE hash=?`, h[:])
 		return err
 	})
+}
+
+func (s *Store) DeletePendingBlob(ctx context.Context, h model.Hash) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `DELETE FROM blobs WHERE hash=? AND pending_until > 0`, h[:])
+		return err
+	})
+}
+
+func (s *Store) DeleteUnusedBlob(ctx context.Context, h model.Hash, cutoff time.Time) (bool, error) {
+	var deleted bool
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `DELETE FROM blobs WHERE hash=? AND pending_until=0 AND max(created,last_used) <= ?`, h[:], ns(cutoff))
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		deleted = n > 0
+		return err
+	})
+	return deleted, err
 }
 
 // --- batched lookups ---
