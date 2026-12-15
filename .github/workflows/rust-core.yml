@@ -134,9 +134,10 @@ jobs:
 
   apple:
     name: Rust XCFramework (macOS, iOS and watchOS)
-    needs: linux
-    runs-on: macos-15
-    timeout-minutes: 45
+    # Use the release compiler for the comparison build. Xcode 26 crashes
+    # compiling NeoUI with optimizations enabled (see native-release.yml).
+    runs-on: xcode-27
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -150,3 +151,31 @@ jobs:
           rustup toolchain install "$watch_toolchain" --profile minimal --component rust-src --no-self-update
       - name: Build the XCFramework
         run: macos/scripts/libneo-rs.sh
+      # Reuse the Apple archives in this job. Keep this development image
+      # outside native-release, with no signing secrets or release permissions.
+      - name: Package and verify the Rust macOS trial
+        if: github.event_name == 'pull_request'
+        env:
+          NEO_CORE: rust
+          NEO_VERSION: 0.0.0
+          NEO_BUILD: ${{ github.run_number }}
+          MACOS_SIGN_IDENTITY: "-"
+        run: |
+          set -euo pipefail
+          make macos-dist VERSION=rust-trial
+          app="macos/build/Mumble Neo.app"
+          exe="$app/Contents/MacOS/MumbleNeo"
+          codesign --verify --strict --deep "$app"
+          for arch in arm64 x86_64; do
+            lipo -archs "$exe" | grep -w "$arch" >/dev/null
+            strings -arch "$arch" "$exe" | grep -F 'protocol 2, Rust ' >/dev/null
+          done
+          tail -c "$(wc -c < licenses/core/RUST_NOTICES.txt | tr -d ' ')" \
+            "$app/Contents/Resources/THIRD_PARTY_NOTICES.txt" | cmp - licenses/core/RUST_NOTICES.txt
+          hdiutil verify macos/dist/MumbleNeo-rust-trial.dmg
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'pull_request'
+        with:
+          name: rust-macos-trial
+          path: macos/dist/MumbleNeo-rust-trial.dmg
+          if-no-files-found: error

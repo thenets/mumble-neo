@@ -15,6 +15,12 @@ The Rust framework lives in `macos/build/libneo-rs/LibNeo.xcframework`.
 The .NET build stages the selected dynamic library in the usual RID
 directory. Rebuild the native libraries when switching backends.
 
+For the macOS comparison, the Rust pull request workflow produces
+`rust-macos-trial`, a universal ad hoc DMG. The native release workflow
+continues to build the Go version. Compare the two builds in separate
+test environments because they share an application identifier and
+settings. The trial is for testing only and is never attached to releases.
+
 Install stable Rust with rustfmt and Clippy. The
 [platform build instructions](../core/scripts/README.md) list the
 Apple targets, the pinned watchOS nightly and the .NET toolchains.
