@@ -1,19 +1,9 @@
 # CI and the container image
 
-- **GitHub Actions** (`.github/workflows/`) runs the tests on every push to
-  `main`, on every pull request (forks included) and by hand: the Go, web and
-  protobuf checks, the browser suites, and the Android and Tauri checks
-  when a change touches those apps ([below](#github-actions)), and builds
-  the Android APK for every `v*` tag
-  ([releases on GitHub](#releases-on-github)).
-- **The container image**, `dist.thenets.org/mumble-neo`, is not built or
-  pushed by anything in this repository. The image is built from `main` and
-  from release tags after CI passes ([below](#the-container-image)).
-- **`.forgejo/workflows/`** keeps the Forgejo release workflow for the
-  Android APK, started on `v*` tags or by hand on a Forgejo runner, and the
-  older per-app checks ([the Tauri desktop app](#the-tauri-desktop-app),
-  [the Android app](#the-android-app)). The release workflow there stays
-  until a tagged release has gone through its GitHub port.
+GitHub Actions runs checks and builds release packages for `thenets/mumble-neo`.
+The container image follows passing CI through an external build. The Forgejo
+workflows were retired after GitHub shipped the Android APK and native
+packages. [GitHub `v0.1.3` release](https://github.com/thenets/mumble-neo/releases/tag/v0.1.3)
 
 ## GitHub Actions
 
@@ -21,12 +11,14 @@
 |---|---|---|
 | `public-guard.yml` | every push and pull request | nothing private in the tree or the new commits |
 | `ci.yaml` (`CI`) | push to `main`, pull requests, by hand | go, web, proto, e2e-all (two shards) |
-| `android.yml` | by hand only (`workflow_dispatch`) | debug APK, JVM unit tests, lint |
-| `desktop-tauri.yml` | push to `main`, pull requests, when `desktop-tauri/` or the picker's logo in `design/icons/` changes | cargo test and a debug build on Linux |
-| `android-release.yml` | `v*` tags, by hand; never pull requests | apk (unit tests, release APK), release ([below](#releases-on-github)) |
+| `android.yml` | relevant pushes to `main` and pull requests, or by hand | debug APK, JVM unit tests, lint |
+| `desktop-tauri.yml` | relevant pushes to `main` and pull requests, or by hand | Cargo tests and a debug build on Linux |
+| `rust-core.yml` | relevant pushes to `main` and pull requests, or by hand | Rust tests, Go and Chromium interoperability, platform library builds |
+| `android-release.yml` | new `v*` tags or dispatch from `main` | Android unit tests, release APK and its checksum |
+| `native-release.yml` | new `v*` tags, dispatch from `main`, or packaging pull requests | native packages and a checksum manifest on release runs |
 
 The file name `ci.yaml` and the workflow name `CI` are relied on outside this
-repository: keep both. Every job runs on `ubuntu-latest`:
+repository. Keep both. Its jobs run on `ubuntu-latest`.
 
 - **go**: `go vet ./...` and `go test -race -count=1 ./...` in `server/`
   (what `make image-test` runs in the Dockerfile's `test` stage), with Go
@@ -54,12 +46,6 @@ repository: keep both. Every job runs on `ubuntu-latest`:
   logs are kept as the run's artifact. A red e2e-all job fails the run
   ([below](#e2e-all-blocks-the-run)).
   `scripts/gate.sh` gives a failed suite in `GATE_RETRY` one retry alone.
-- **android**: `make android-sdk` (Temurin JDK 21 and the SDK packages,
-  digest-checked, cached), `make android`, `make android-lint`; reports kept
-  as an artifact. The runner image's own JDK and SDK are not used.
-- **desktop-tauri**: the WebKitGTK dev packages from apt and Rust stable
-  through the runner's own rustup (which checks each component's SHA-256);
-  no installer script is downloaded.
 
 On a standard runner the CI run takes about 6 minutes: the go job (the race
 detector over every package) and each e2e-all shard take 5-6 minutes, web
@@ -67,7 +53,7 @@ and proto under a minute.
 
 ### Which browser suites run
 
-Every push and pull request gets every suite of `make e2e-all` except two:
+Every run of `CI` includes the suites of `make e2e-all` except two.
 
 - `screenshare` and `camera` measure frame pacing and frame rates (30 fps
   sent, 8-10+ fps drawn). On a standard GitHub-hosted runner (no GPU, few
@@ -77,8 +63,8 @@ Every push and pull request gets every suite of `make e2e-all` except two:
   in the local gate.
 
 The lab and fake-engine pages (`vista-lab`, `theme-ui`, … `classic-ui`),
-`e2e-transfers`, `e2e-screenshare-net` and the native clients (macOS,
-iPhone, Windows, Linux, .NET) run only in the local gate (`make gate`);
+`e2e-transfers`, `e2e-screenshare-net` and the native client test suites
+run in the local gate (`make gate`);
 `e2e-speaker` (a PulseAudio container) only by hand. The iPhone suites
 (`ios-unit`, `ios-e2e`) need a Mac with Xcode's iOS platform, Go and
 xcodegen, and pass with a SKIPPED line elsewhere.
@@ -108,55 +94,72 @@ at a time on its own runner. Each shard pays the Go setup and `make server`
 builds the web client again (`make server`), which the web job's `web/dist`
 could replace as an artifact.
 
+### Android and Tauri checks
+
+`android.yml` uses `make android-sdk`, `make android` and `make android-lint`.
+It verifies the Gradle wrapper JAR against Gradle's SHA-256, and the wrapper
+configuration pins the distribution checksum. `android/scripts/sdk.sh`
+verifies the Temurin JDK 21 and Android command-line tools against their
+published digests. The workflow uploads unit test and lint reports. Its
+coverage is the debug APK build, JVM unit tests and lint.
+
+`desktop-tauri.yml` installs the WebKitGTK development packages from apt and
+uses the hosted runner's rustup, which checks component digests. It builds the
+picker and the Linux debug app with `make desktop-tauri` and runs `cargo test
+--locked`.
+
+### Rust core checks
+
+`rust-core.yml` runs when the Rust workspace or the covered protocol,
+interop, packaging or gate inputs change on a pull request, on `main` or on
+a `ci/**` branch. It can also be started by hand.
+
+| Job | What it verifies |
+|---|---|
+| `linux` | `make rust-core` runs format and lint checks, workspace tests, license checks and the generated C ABI comparison. `make rust-interop` tests against the Go server and Chromium. The job also stages the Linux x64 .NET library and checks arm64 and x64 Android targets against Google's checksum-verified NDK r28c. |
+| `native` | Stages the .NET shared library for Linux arm64, Windows x64 and arm64, and macOS x64 and arm64. The Windows x64 job loads the DLL and resolves the C ABI symbols. |
+| `apple` | Builds the macOS, iOS and watchOS slices of the Rust XCFramework with `macos/scripts/libneo-rs.sh`, using the pinned watchOS nightly and Apple's SDKs. |
+
 ### Safe for forks
 
-Every workflow has `permissions: contents: read`, uses no secrets and no
-`pull_request_target`, checks out without keeping the token
-(`persist-credentials: false`) and uses actions from GitHub's own `actions/`
-organization, by major version in `ci.yaml`. A newer push to a pull request
-cancels the run it supersedes (runs on `main` always finish), and every job
-has a `timeout-minutes`. The release workflow never runs on pull requests;
-its `release` job alone gets `contents: write`, and its (optional) secrets
-are read only by the step that needs them, in `android-release.yml`'s apk
-job.
+Pull-request workflows use GitHub-hosted runners, read-only repository access
+where needed, and no signing secrets. Checkouts use
+`persist-credentials: false`. Every third-party action reference uses a full
+commit SHA. Native packaging pull requests build with ad hoc macOS signing
+and keep their packages as workflow artifacts. The external image build
+consumes CI results independently.
 
 ### Releases on GitHub
 
-`android-release.yml` runs on every pushed `v*` tag and by hand
-(`workflow_dispatch`), never on pull requests. It is a port of the Forgejo
-workflow of the same name ([the Android app](#the-android-app)), which
-stays in `.forgejo/workflows/` until a tagged release has gone through this
-one.
+Release runs use new `v*` tags in `thenets/mumble-neo`. Start a manual release
+from `main` in that repository. Both workflows validate the tag and require
+its commit to be part of `main` before using signing material. The release
+jobs check that the tag still resolves to the built commit before creating
+or finding its GitHub release. Limit creation, updates and deletion of `v*`
+tags to release maintainers. GitHub reads the tag's workflow definition on a
+tag push.
 
-| Workflow | Job | Where | Builds |
-|---|---|---|---|
-| `android-release.yml` | apk | `ubuntu-latest` | `make android-test`, then `make android-apk ANDROID_VERSION=<tag without v>`, and the APK's `.sha256` |
-| `android-release.yml` | release | `ubuntu-latest` | creates or finds the tag's release, uploads the APK and its `.sha256` |
+Only the publishing jobs receive `contents: write`. They create missing
+releases with `gh release create --verify-tag` and upload with
+`.github/scripts/release-upload.sh`. A rerun uploads missing assets, skips
+identical assets, and fails if a published asset has different bytes. The
+public updater can serve those bytes under its signature. Use a new tag for a
+rebuilt asset. [Release publishing](release.md#the-apk-from-the-github-release)
 
-- The apk job first checks the tag against
-  `^v[0-9A-Za-z][0-9A-Za-z.+-]*$`, and hands its files to `release` as a
-  workflow artifact.
-- A `release` job creates the tag's release with `gh release create
-  --verify-tag` when it does not exist (a pre-release when the tag has a
-  `-`; when another run created it meanwhile, it looks again),
-  then uploads through `.github/scripts/release-upload.sh`, which **never
-  replaces a published asset**: a re-run uploads what is missing, skips a
-  file whose asset has the same sha256, and fails, keeping the published
-  one, on a file whose asset differs. dist.thenets.org may list the
-  published bytes under its signature and redirect to them
-  ([release.md](release.md#the-apk-from-the-github-release)), so a rebuilt
-  file is a new tag. It uses the job's `GITHUB_TOKEN`; no `RELEASE_TOKEN` is
-  needed.
-- The APK is signed with the project's key when the Actions secrets
-  `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`
-  and `ANDROID_KEY_PASSWORD` are set (the keystore is written to
-  `$RUNNER_TEMP` and deleted at the end of the job); without them, with the
-  job's own debug key and a warning ([android.md](android.md#signing)).
-- Started by hand without a tag, the workflow builds the selected ref and
-  keeps its files as the run's artifacts, with no release. With the `tag`
-  input it builds that tag and attaches to its release as a tag push does,
-  which is how to redo a release whose upload failed.
-- Runs for the same tag queue one after another; none is cancelled.
+`android-release.yml` runs unit tests, builds `mumble-neo-<version>.apk`, and
+attaches it and its `.sha256` file. The tag must match
+`^v[0-9A-Za-z][0-9A-Za-z.+-]*$`. Tags with a hyphen create a prerelease.
+
+- A dispatch with no `tag` builds the selected `main` commit and keeps a
+  debug-signed APK as a workflow artifact. Set `tag` to build that release
+  and upload missing assets.
+- Tagged builds use the project signing key when configured through
+  `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
+  `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. The temporary keystore is
+  deleted after the build. A missing keystore produces a debug-signed APK
+  and a warning. [Android signing](android.md#signing)
+- Concurrency groups serialize runs for the same workflow and tag. An
+  in-progress release run can finish when another is queued.
 
 ### Native releases on GitHub
 
@@ -168,7 +171,7 @@ to the tag's release:
 |---|---|---|
 | macos | `xcode-27` (Xcode 27; the Swift of Xcode 26 crashes compiling NeoUI in release) | `make macos-dist`: `MumbleNeo-<v>.dmg`, universal |
 | winlibs, windows | `ubuntu-24.04`, then `windows-latest` | `dotnet/scripts/native.sh win-arm64 win-x64` (zig), then `windows/scripts/publish.ps1`: `MumbleNeo-<v>-win-x64.zip` and `-win-arm64.zip`, self-contained, unsigned |
-| linux | `ubuntu-24.04` and `ubuntu-24.04-arm` | `native.sh linux-<rid>`, then `linux/packaging/appimage/build.sh` (its Debian 13 container under podman, the runner's own arch): `MumbleNeo-<v>-x86_64.AppImage` and `-aarch64.AppImage` |
+| linux | `ubuntu-24.04` and `ubuntu-24.04-arm` | `native.sh linux-<rid>`, then `linux/packaging/appimage/build.sh` (its Debian 13 container under podman, the runner's own arch): `MumbleNeo-<v>-x86_64.AppImage` and `-aarch64.AppImage`, each with its matching `MumbleNeo-<v>-<arch>-sources.tar.xz` |
 | release | `ubuntu-latest` | `SHA256SUMS-native.txt`, the release created if missing, the files uploaded through `release-upload.sh` |
 
 - The tag must be `v1.2.3` exactly. The version is the tag without its `v`;
@@ -180,16 +183,16 @@ to the tag's release:
   (`APPLE_API_KEY_P8`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`; `notarize.sh`
   takes it in place of a keychain profile). Without the certificate it is
   signed ad hoc, with a warning.
-- Started by hand, it builds the given `tag` and keeps the files as workflow
-  artifacts; `release: true` attaches them as a tag push does.
-- Pull requests that touch the workflow or the packaging scripts build
-  everything unsigned: no secret reaches them, and there is no release job.
+- A dispatch from `main` builds the given `tag` and keeps the files as
+  workflow artifacts. Set `release: true` to attach them to the tag.
+- For the Windows and Linux cross-builds CI verifies the Zig 0.15.2
+  archive against the SHA-256 published for the runner architecture.
 - The Flatpak bundles stay manual (`make linux-dist`).
 
 ## The container image
 
-The image is built from `main` and from release tags after CI passes, and is
-pulled as:
+An external workflow builds the image from `main` and release tags after CI
+passes. Pull it by its registry name.
 
 ```
 dist.thenets.org/mumble-neo
@@ -212,93 +215,28 @@ make image-test   # go vet + every Go test under -race, in the image toolchain
 `make image IMAGE=registry.example.com/me/mumble-neo VERSION=1.2.3`.
 
 
-## The Tauri desktop app
-
-The Forgejo workflow in `.forgejo/workflows/`; on GitHub,
-`desktop-tauri.yml` runs the same checks ([above](#github-actions)).
-
-**`desktop-tauri.yaml`** checks the Tauri app ([desktop-tauri.md](desktop-tauri.md))
-on pushes to `main` that touch `desktop-tauri/` or the picker's
-logo in `design/icons/app-icons/`: in the Playwright image it installs the
-WebKitGTK 4.1 dev packages and Rust (rustup), then runs `make desktop-tauri`
-(the picker page and a debug build) and `cargo test`. It packages nothing and
-runs no smoke test yet.
-
-## Setting up CI on a Forgejo instance
-
-What the workflows in `.forgejo/workflows/` expect, for whoever runs them.
-No workflow there runs on pull requests: the jobs reach the host's Docker
-socket, so they must never run code from a pull request nobody has reviewed.
-
-### A runner
-
-Every job asks for `runs-on: docker`. The
-runner's job image must carry node and npm (the checkout action needs them),
-git, make and the Docker CLI, and the job must reach a Docker daemon. Most
-jobs set their own `container:` image and download toolchains and packages,
-so the runner needs outbound HTTPS. With `forgejo-runner`, in its
-`config.yaml`:
-
-```yaml
-container:
-  docker_host: automount   # mounts the host's docker socket into job containers
-```
-
 ## Releasing
+
+Create the release tag on a commit already on `main` and push it to the
+GitHub origin.
 
 ```sh
 git tag v1.2.3
 git push origin v1.2.3
 ```
 
-The image `dist.thenets.org/mumble-neo:1.2.3` follows once CI passes on the
-tag ([the container image](#the-container-image)); android-release attaches
-the APK to the `v1.2.3` release, on GitHub ([releases on
-GitHub](#releases-on-github)) and, while it is kept, on Forgejo ([the
-Android app](#the-android-app)). The native apps on
-dist.thenets.org are released separately ([release.md](release.md)).
+The Android and native workflows attach their packages to the GitHub release.
+The external image build publishes `dist.thenets.org/mumble-neo:1.2.3` after
+CI passes for the release commit. Publishing the app update feeds on
+`dist.thenets.org` is a separate step. [Release publishing](release.md)
 
 ## When something fails
 
 | Symptom | Cause |
 |---|---|
-| Forgejo: `Cannot connect to the Docker daemon` | The job container has no docker socket; see [the runner](#a-runner). |
-| Forgejo: jobs stay queued | No online runner carries the `docker` label. |
-| android-release.yml: `not a release tag` | The tag does not match `^v[0-9A-Za-z][0-9A-Za-z.+-]*$`; tag again as `v1.2.3` or `v1.2.3-rc.1`. |
-| android-release.yml: the checkout cannot find `refs/tags/…` | A dispatch named a `tag` that is not pushed; push it first. |
-| Forgejo android-release: `releases API answered 401` or `403` | The automatic token cannot write releases on this instance; create an access token with `write:repository` and store it as the `RELEASE_TOKEN` secret. |
-| Forgejo android-release: an upload fails with `413` | A file is over the instance's attachment limit (`[attachment] MAX_SIZE` in Forgejo's `app.ini`). |
-| go: a test in `test/integration/impair_test.go` fails on a loaded runner | Those tests assert on timing through a lossy relay (≥ 85% of voice at 10% loss, idle timeout). Re-run before investigating; a repeat failure is real. |
-
-## The Android app
-
-Two Forgejo workflows; on GitHub,
-`android.yml` runs the checks when started by hand ([above](#github-actions)).
-
-**`android.yaml`** runs on pushes to `main` that touch
-`android/` (or the workflow itself), and by hand. One job, in the Playwright
-image (for its node, which the actions need): `make android-sdk` (a Temurin
-JDK 21 and the Android SDK, in user space), `make android` (debug APK and
-the JVM unit tests) and `make android-lint`. The test and lint reports are
-kept as the run's artifact. `actions/cache` keeps the toolchain and Gradle's
-caches when the runner has a cache server.
-
-**`android-release.yaml`** runs on `v*` tags and by hand (on GitHub,
-`android-release.yml` is its port: [releases on
-GitHub](#releases-on-github)):
-
-| Job | Builds |
-|---|---|
-| apk | `make android-test`, then `make android-apk ANDROID_VERSION=<tag without v>`: the release APK (versionName from the tag, versionCode derived from it) and its `.sha256` |
-| release | creates the tag's release if it does not exist yet (looking again if the create races another run), then uploads both files, replacing assets of the same name |
-
-The APK is signed with the project's key when the repository secrets
-`ANDROID_KEYSTORE_BASE64` (the keystore, base64-encoded),
-`ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`
-are set; without them, with the job's own debug key and a warning on the run
-([android.md](android.md#signing)). Started by hand without a tag it keeps
-the APK as the run's artifact; with the `tag` input it builds that tag and
-attaches to its release.
-
-CI does not run the app: there is no emulator on the runners (nor KVM for
-one). What runs is the build, the unit tests and lint.
+| Release workflow skips a manual run | Select `main` in the `thenets/mumble-neo` repository when dispatching it. |
+| The build commit must be on main | The tag points to a commit outside the history of `main`. Tag the merged commit. |
+| The release tag no longer points to the build commit | The tag changed between checkout and the release job. Check the tag and build a new release if its contents changed. |
+| The release checkout cannot find `refs/tags/…` | The dispatch named a tag that has yet to be pushed to GitHub. |
+| `not a native release tag` | Native releases require a tag in the form `v1.2.3`. |
+| A Go test in `test/integration/impair_test.go` fails on a loaded runner | These tests assert on timing through a lossy relay. Rerun once and investigate a repeat failure. |

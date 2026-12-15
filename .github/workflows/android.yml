@@ -1,6 +1,5 @@
 # Checks for the Android app (android/, docs/android.md) on GitHub: the debug
-# APK, the JVM unit tests and lint, as android.yaml in .forgejo/workflows/
-# runs them. The signed release APK is built by android-release.yml on v*
+# APK, the JVM unit tests and lint. The release APK is built by android-release.yml on v*
 # tags (docs/ci.md, "Releases on GitHub").
 #
 # Safe for pull requests from forks: GitHub-hosted runner, read-only token, no
@@ -9,9 +8,15 @@
 # (android/scripts/sdk.sh).
 name: android
 
-# Started by hand only for now: the Android checks do not run on pushes or
-# pull requests.
 on:
+  push:
+    branches: [main]
+    paths: &android-paths
+      - "android/**"
+      - "Makefile"
+      - ".github/workflows/android.yml"
+  pull_request:
+    paths: *android-paths
   workflow_dispatch:
 
 permissions:
@@ -27,9 +32,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      ANDROID_GRADLE_FLAGS: --no-daemon
+      ANDROID_GRADLE_FLAGS: --no-daemon --max-workers=2
       # The runner image has its own JDK and SDK; empty these so sdk.sh
-      # installs the pinned JDK 21 and SDK packages, as on the Forgejo runner.
+      # installs the pinned JDK 21 and SDK packages.
       JAVA_HOME: ""
       ANDROID_HOME: ""
       ANDROID_SDK_ROOT: ""
@@ -37,12 +42,15 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+      - name: Verify the Gradle wrapper
+        run: |
+          # https://gradle.org/release-checksums/ (Gradle 9.8.2)
+          echo '3b8a25775a69158b5ad2b1d17a80a88dc7b40a352a73eb27d06c612a7ce68e98  android/gradle/wrapper/gradle-wrapper.jar' | sha256sum -c -
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.local/share/mumble-neo-android
             ~/.gradle/caches
-            ~/.gradle/wrapper
           key: android-${{ runner.os }}-${{ hashFiles('android/scripts/sdk.sh', 'android/gradle/wrapper/gradle-wrapper.properties', 'android/**/*.gradle.kts') }}
           restore-keys: android-${{ runner.os }}-
       # The JDK and the SDK, under ~/.local/share/mumble-neo-android (the
