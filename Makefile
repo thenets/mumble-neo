@@ -284,11 +284,26 @@ desktop-tauri-test: desktop-tauri ## Tauri desktop app: cargo test, then its smo
 # prompts; tests that open audio devices or the Keychain run only with
 # NEO_DEVICE_TESTS=1 (in the test VM), and the end-to-end suite only with
 # MACOS_GATE=1.
+# Keep Go as the default until the platform suites establish parity.
+NEO_CORE ?= go
+export NEO_CORE
+LIBNEO_BUILD = $(if $(filter rust,$(NEO_CORE)),macos/scripts/libneo-rs.sh,macos/scripts/libneo.sh)
+
+.PHONY: rust-core rust-interop
+rust-core: ## Format, lint, test and verify the Rust ABI and license inventory
+	core/scripts/test.sh
+
+rust-interop: ## Exercise both C libraries and the Rust client against Go servers
+	@test -x server/bin/mumble-neo || $(MAKE) server
+	PATH="$$PATH:$$HOME/.cargo/bin" core/interop/run.sh
+	core/interop/live.sh
+	PATH="$$PATH:$$HOME/.cargo/bin" core/interop/web/run.sh
+
 MACOS_APP := macos/build/Mumble Neo.app
 
 .PHONY: macos-libneo macos-vpx macos macos-run macos-dist macos-test macos-e2e
-macos-libneo: macos-vpx ## Native macOS app: build macos/Frameworks/LibNeo.xcframework from server/cmd/libneo, and NeoVpx.xcframework (arm64; UNIVERSAL=1 adds x86_64)
-	macos/scripts/libneo.sh
+macos-libneo: macos-vpx ## Build the LibNeo and NeoVpx frameworks for macOS (NEO_CORE=go or rust)
+	$(LIBNEO_BUILD)
 
 macos-vpx: ## Native macOS app: build macos/Frameworks/NeoVpx.xcframework, the VP9 codec (libvpx + neo_vpx.c; arm64; UNIVERSAL=1 adds x86_64)
 	macos/scripts/vpx.sh
@@ -302,7 +317,7 @@ macos-run: macos ## Native macOS app: build, then run it in the foreground (its 
 	"$(MACOS_APP)/Contents/MacOS/MumbleNeo"
 
 macos-dist: ## Native macOS app: universal (arm64 + x86_64) release build and a .dmg in macos/dist/
-	UNIVERSAL=1 macos/scripts/libneo.sh
+	UNIVERSAL=1 $(LIBNEO_BUILD)
 	UNIVERSAL=1 macos/scripts/vpx.sh
 	macos/scripts/cache-guard.sh
 	@# Two --arch: SwiftPM builds with Swift Build (.build/apple), whose
@@ -382,8 +397,8 @@ IOS_BUNDLE_ID    := org.thenets.mumbleneo.ios
 IOS_PACKAGES     := -clonedSourcePackagesDirPath $(CURDIR)/ios/build/SourcePackages -disableAutomaticPackageResolution
 
 .PHONY: ios-libneo ios-vpx ios-project ios ios-run ios-install ios-test ios-icons ios-e2e
-ios-libneo: ios-vpx ## Native iOS app: add the iOS slices (device, simulator) to macos/Frameworks/LibNeo.xcframework, and NeoVpx.xcframework
-	IOS=1 macos/scripts/libneo.sh
+ios-libneo: ios-vpx ## Build the LibNeo and NeoVpx frameworks for iOS devices and simulators (NEO_CORE=go or rust)
+	IOS=1 $(LIBNEO_BUILD)
 
 ios-vpx: ## Native iOS app: add the iOS slices (device, simulator) to macos/Frameworks/NeoVpx.xcframework, the VP9 codec
 	IOS=1 macos/scripts/vpx.sh
