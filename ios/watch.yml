@@ -1,0 +1,98 @@
+# The companion build links the standalone Rust client and watchOS Opus slices.
+include:
+  - project.yml
+name: MumbleNeoCompanion
+options:
+  deploymentTarget:
+    watchOS: "11.0"
+settings:
+  base:
+    "EXCLUDED_ARCHS[sdk=watchsimulator*]": x86_64
+targets:
+  MumbleNeo:
+    dependencies:
+      - target: MumbleNeoWatch
+        embed: true
+    settings:
+      base:
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) WATCH_COMPANION"
+  MumbleNeoWatch:
+    type: application
+    platform: watchOS
+    dependencies:
+      - target: MumbleNeoWatchWidget
+        embed: true
+      - package: MumbleNeo
+        product: NeoProto
+      - framework: ../macos/build/libneo-rs/LibNeo.xcframework
+        embed: false
+      - framework: build/WatchOpus/WatchOpus.xcframework
+        embed: false
+    sources:
+      - Watch
+      - Sources/WatchSync
+      - WatchWidget/WatchWidgetSnapshot.swift
+      - path: ../licenses/native/THIRD_PARTY_NOTICES.txt
+        buildPhase: resources
+      - path: ../licenses/apple/SWIFT_NOTICES.txt
+        buildPhase: resources
+      - path: ../licenses/core/RUST_NOTICES.txt
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.thenets.mumbleneo.ios.watchkitapp
+        PRODUCT_NAME: MumbleNeoWatch
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Mumble Neo
+        INFOPLIST_KEY_WKApplication: YES
+        INFOPLIST_KEY_WKCompanionAppBundleIdentifier: org.thenets.mumbleneo.ios
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: Connect to your voice server on the local network.
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: Mumble Neo uses the microphone for voice calls.
+        MARKETING_VERSION: "0.0.0"
+        CURRENT_PROJECT_VERSION: "0"
+        DEVELOPMENT_TEAM: "$(IOS_TEAM_ID)"
+        SKIP_INSTALL: YES
+        SWIFT_VERSION: "6.0"
+        SWIFT_OBJC_BRIDGING_HEADER: Watch/WatchBridge.h
+        "CODE_SIGN_IDENTITY[sdk=watchsimulator*]": "-"
+        CODE_SIGN_ENTITLEMENTS: Resources/Watch.entitlements
+        "CODE_SIGN_ENTITLEMENTS[sdk=watchsimulator*]": Resources/WatchSimulator.entitlements
+    scheme:
+      testTargets:
+        - MumbleNeoWatchTests
+  MumbleNeoWatchWidget:
+    type: app-extension
+    platform: watchOS
+    sources:
+      - WatchWidget/WatchChannelWidget.swift
+      - WatchWidget/WatchWidgetSnapshot.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.thenets.mumbleneo.ios.watchkitapp.widget
+        PRODUCT_NAME: MumbleNeoWatchWidget
+        INFOPLIST_FILE: WatchWidget/Info.plist
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Mumble Neo
+        MARKETING_VERSION: "0.0.0"
+        CURRENT_PROJECT_VERSION: "0"
+        DEVELOPMENT_TEAM: "$(IOS_TEAM_ID)"
+        CODE_SIGN_ENTITLEMENTS: Resources/Watch.entitlements
+        "CODE_SIGN_IDENTITY[sdk=watchsimulator*]": "-"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        TARGETED_DEVICE_FAMILY: "4"
+        SKIP_INSTALL: YES
+        SWIFT_VERSION: "6.0"
+  MumbleNeoWatchTests:
+    type: bundle.unit-test
+    platform: watchOS
+    sources:
+      - WatchTests
+    dependencies:
+      - target: MumbleNeoWatch
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.thenets.mumbleneo.ios.watchtests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "6.0"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/MumbleNeoWatch.app/MumbleNeoWatch"
+        BUNDLE_LOADER: "$(TEST_HOST)"

@@ -403,6 +403,39 @@ ios-libneo: ios-vpx ## Build the LibNeo and NeoVpx frameworks for iOS devices an
 ios-vpx: ## Native iOS app: add the iOS slices (device, simulator) to macos/Frameworks/NeoVpx.xcframework, the VP9 codec
 	IOS=1 macos/scripts/vpx.sh
 
+# Standalone watch client with the paired iPhone companion.
+WATCH_SIM ?= mumble-neo-watch
+WATCH_BUILD := ios/build/WatchDerivedData
+WATCH_APP := $(WATCH_BUILD)/Build/Products/Debug-watchsimulator/MumbleNeoWatch.app
+WATCH_XCODE = xcodebuild -quiet -project ios/MumbleNeoCompanion.xcodeproj -configuration Debug -derivedDataPath $(WATCH_BUILD) $(IOS_PACKAGES)
+.PHONY: watch-project watch watch-test watch-run watch-companion watch-e2e
+
+watch-project watch watch-companion watch-run watch-test watch-e2e: export NEO_CORE := rust
+watch-project:
+	ios/scripts/watch-opus.sh
+	macos/scripts/libneo-rs.sh
+	cd ios && $(XCODEGEN) generate --quiet --spec watch.yml
+	mkdir -p ios/MumbleNeoCompanion.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
+	cp macos/Package.resolved ios/MumbleNeoCompanion.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+
+watch: watch-project ## Build the watchOS simulator voice client
+	$(WATCH_XCODE) -scheme MumbleNeoWatch -destination 'generic/platform=watchOS Simulator' $$(ios/scripts/version.sh) build
+
+watch-companion: watch-project ios-vpx ## Build the iPhone simulator app with the watch app embedded
+	$(WATCH_XCODE) -scheme MumbleNeo -destination 'generic/platform=iOS Simulator' $$(ios/scripts/version.sh) build
+
+watch-test: watch-project ## Run the watchOS simulator tests
+	id="$$(WATCH_SIM='$(WATCH_SIM)' ios/scripts/watch-sim.sh)" && \
+		$(WATCH_XCODE) -scheme MumbleNeoWatch -destination "platform=watchOS Simulator,id=$$id" $$(ios/scripts/version.sh) test
+
+watch-e2e: watch-companion ## Test paired simulator configuration handoff and authenticated voice against a real server
+	@test -x server/bin/mumble-neo || $(MAKE) server
+	WATCH_SIM='$(WATCH_SIM)' ios/scripts/watch-e2e.sh
+
+watch-run: watch ## Launch the watch app on WATCH_SIM
+	id="$$(WATCH_SIM='$(WATCH_SIM)' ios/scripts/watch-sim.sh --boot)" && \
+		xcrun simctl install "$$id" $(WATCH_APP) && xcrun simctl launch "$$id" org.thenets.mumbleneo.ios.watchkitapp
+
 ios-project: ## Native iOS app: generate ios/MumbleNeo.xcodeproj from ios/project.yml (xcodegen), pinned to macos/Package.resolved
 	cd ios && $(XCODEGEN) generate --quiet --spec project.yml
 	mkdir -p ios/MumbleNeo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
