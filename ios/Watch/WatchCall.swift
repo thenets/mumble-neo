@@ -14,7 +14,12 @@ final class WatchCall: NSObject, ObservableObject, @preconcurrency CXProviderDel
     @Published private(set) var transmitting = false
     @Published private(set) var audioActive = false
     private var lastSpoke: [UInt32: ContinuousClock.Instant] = [:]
-    private let provider = CXProvider(configuration: CXProviderConfiguration())
+    private let provider: CXProvider = {
+        let configuration = CXProviderConfiguration()
+        configuration.supportedHandleTypes = [.generic]
+        configuration.includesCallsInRecents = false
+        return CXProvider(configuration: configuration)
+    }()
     private let controller = CXCallController()
     private let audio = WatchAudio()
     private let widget = WatchWidgetPublisher()
@@ -59,7 +64,14 @@ final class WatchCall: NSObject, ObservableObject, @preconcurrency CXProviderDel
                 guard self.id == id else { return }
                 let action = CXStartCallAction(call: id, handle: CXHandle(type: .generic, value: server.address))
                 try await controller.request(CXTransaction(action: action))
-            } catch { finish(id, error.localizedDescription) }
+            } catch {
+                let detail = error as NSError
+                if detail.domain.hasPrefix("com.apple.CallKit") {
+                    finish(id, "CallKit error \(detail.code) · \(detail.domain.components(separatedBy: ".").last ?? "call")")
+                } else {
+                    finish(id, error.localizedDescription)
+                }
+            }
         }
     }
 

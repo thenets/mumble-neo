@@ -552,7 +552,7 @@ function select(files) {
       if (inert) note([], inert.why)
       else if (SHARED_PACKAGE.test(f)) note([...MACOS, ...IOS], 'the SwiftPM package and xcframeworks the macOS and iOS apps share (their suites run it)')
       else note(MACOS, 'native macOS app (its own SwiftPM build; only its suites run it)')
-    } else if (/^ios\/(Watch(Widget|Tests)?\/|Resources\/Watch.*\.entitlements$|watch\.yml$|scripts\/watch-)/.test(f)) {
+    } else if (/^ios\/(Watch(Widget|Tests)?\/|Resources\/Watch.*\.(entitlements|plist)$|watch\.yml$|scripts\/watch-)/.test(f)) {
       note(WATCH, 'watchOS voice and paired simulator handoff')
     } else if (f.startsWith('ios/')) {
       if (/^ios\/(Sources\/(WatchSync\/|MumbleNeoApp\.swift$)|project\.yml$)/.test(f)) note(WATCH, 'iPhone companion and watch configuration')

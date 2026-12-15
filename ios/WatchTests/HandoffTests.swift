@@ -5,6 +5,12 @@ import Testing
 
 @MainActor
 @Suite struct HandoffTests {
+    @Test func watchDeclaresCallKitAndAudioBackgroundModes() throws {
+        let modes = try #require(Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String])
+        #expect(modes.contains("voip"))
+        #expect(modes.contains("audio"))
+    }
+
     private let sample = WatchConfigurationSnapshot(
         servers: [
             WatchServerConfiguration(
