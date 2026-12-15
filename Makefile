@@ -284,11 +284,26 @@ desktop-tauri-test: desktop-tauri ## Tauri desktop app: cargo test, then its smo
 # prompts; tests that open audio devices or the Keychain run only with
 # NEO_DEVICE_TESTS=1 (in the test VM), and the end-to-end suite only with
 # MACOS_GATE=1.
+# Keep Go as the default until the platform suites establish parity.
+NEO_CORE ?= go
+export NEO_CORE
+LIBNEO_BUILD = $(if $(filter rust,$(NEO_CORE)),macos/scripts/libneo-rs.sh,macos/scripts/libneo.sh)
+
+.PHONY: rust-core rust-interop
+rust-core: ## Format, lint, test and verify the Rust ABI and license inventory
+	core/scripts/test.sh
+
+rust-interop: ## Exercise both C libraries and the Rust client against Go servers
+	@test -x server/bin/mumble-neo || $(MAKE) server
+	PATH="$$PATH:$$HOME/.cargo/bin" core/interop/run.sh
+	core/interop/live.sh
+	PATH="$$PATH:$$HOME/.cargo/bin" core/interop/web/run.sh
+
 MACOS_APP := macos/build/Mumble Neo.app
 
 .PHONY: macos-libneo macos-vpx macos macos-run macos-dist macos-test macos-e2e
-macos-libneo: macos-vpx ## Native macOS app: build macos/Frameworks/LibNeo.xcframework from server/cmd/libneo, and NeoVpx.xcframework (arm64; UNIVERSAL=1 adds x86_64)
-	macos/scripts/libneo.sh
+macos-libneo: macos-vpx ## Build the LibNeo and NeoVpx frameworks for macOS (NEO_CORE=go or rust)
+	$(LIBNEO_BUILD)
 
 macos-vpx: ## Native macOS app: build macos/Frameworks/NeoVpx.xcframework, the VP9 codec (libvpx + neo_vpx.c; arm64; UNIVERSAL=1 adds x86_64)
 	macos/scripts/vpx.sh
@@ -302,7 +317,7 @@ macos-run: macos ## Native macOS app: build, then run it in the foreground (its 
 	"$(MACOS_APP)/Contents/MacOS/MumbleNeo"
 
 macos-dist: ## Native macOS app: universal (arm64 + x86_64) release build and a .dmg in macos/dist/
-	UNIVERSAL=1 macos/scripts/libneo.sh
+	UNIVERSAL=1 $(LIBNEO_BUILD)
 	UNIVERSAL=1 macos/scripts/vpx.sh
 	macos/scripts/cache-guard.sh
 	@# Two --arch: SwiftPM builds with Swift Build (.build/apple), whose
@@ -382,11 +397,44 @@ IOS_BUNDLE_ID    := org.thenets.mumbleneo.ios
 IOS_PACKAGES     := -clonedSourcePackagesDirPath $(CURDIR)/ios/build/SourcePackages -disableAutomaticPackageResolution
 
 .PHONY: ios-libneo ios-vpx ios-project ios ios-run ios-install ios-test ios-icons ios-e2e
-ios-libneo: ios-vpx ## Native iOS app: add the iOS slices (device, simulator) to macos/Frameworks/LibNeo.xcframework, and NeoVpx.xcframework
-	IOS=1 macos/scripts/libneo.sh
+ios-libneo: ios-vpx ## Build the LibNeo and NeoVpx frameworks for iOS devices and simulators (NEO_CORE=go or rust)
+	IOS=1 $(LIBNEO_BUILD)
 
 ios-vpx: ## Native iOS app: add the iOS slices (device, simulator) to macos/Frameworks/NeoVpx.xcframework, the VP9 codec
 	IOS=1 macos/scripts/vpx.sh
+
+# Standalone watch client with the paired iPhone companion.
+WATCH_SIM ?= mumble-neo-watch
+WATCH_BUILD := ios/build/WatchDerivedData
+WATCH_APP := $(WATCH_BUILD)/Build/Products/Debug-watchsimulator/MumbleNeoWatch.app
+WATCH_XCODE = xcodebuild -quiet -project ios/MumbleNeoCompanion.xcodeproj -configuration Debug -derivedDataPath $(WATCH_BUILD) $(IOS_PACKAGES)
+.PHONY: watch-project watch watch-test watch-run watch-companion watch-e2e
+
+watch-project watch watch-companion watch-run watch-test watch-e2e: export NEO_CORE := rust
+watch-project:
+	ios/scripts/watch-opus.sh
+	macos/scripts/libneo-rs.sh
+	cd ios && $(XCODEGEN) generate --quiet --spec watch.yml
+	mkdir -p ios/MumbleNeoCompanion.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
+	cp macos/Package.resolved ios/MumbleNeoCompanion.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+
+watch: watch-project ## Build the watchOS simulator voice client
+	$(WATCH_XCODE) -scheme MumbleNeoWatch -destination 'generic/platform=watchOS Simulator' $$(ios/scripts/version.sh) build
+
+watch-companion: watch-project ios-vpx ## Build the iPhone simulator app with the watch app embedded
+	$(WATCH_XCODE) -scheme MumbleNeo -destination 'generic/platform=iOS Simulator' $$(ios/scripts/version.sh) build
+
+watch-test: watch-project ## Run the watchOS simulator tests
+	id="$$(WATCH_SIM='$(WATCH_SIM)' ios/scripts/watch-sim.sh)" && \
+		$(WATCH_XCODE) -scheme MumbleNeoWatch -destination "platform=watchOS Simulator,id=$$id" $$(ios/scripts/version.sh) test
+
+watch-e2e: watch-companion ## Test paired simulator configuration handoff and authenticated voice against a real server
+	@test -x server/bin/mumble-neo || $(MAKE) server
+	WATCH_SIM='$(WATCH_SIM)' ios/scripts/watch-e2e.sh
+
+watch-run: watch ## Launch the watch app on WATCH_SIM
+	id="$$(WATCH_SIM='$(WATCH_SIM)' ios/scripts/watch-sim.sh --boot)" && \
+		xcrun simctl install "$$id" $(WATCH_APP) && xcrun simctl launch "$$id" org.thenets.mumbleneo.ios.watchkitapp
 
 ios-project: ## Native iOS app: generate ios/MumbleNeo.xcodeproj from ios/project.yml (xcodegen), pinned to macos/Package.resolved
 	cd ios && $(XCODEGEN) generate --quiet --spec project.yml
@@ -720,8 +768,8 @@ release-build: release-version ## The native packages for RELEASE_VERSION, into 
 		NEO_VERSION="$(RELEASE_VERSION)" $(MAKE) --no-print-directory $$t VERSION="$(RELEASE_VERSION)" ANDROID_VERSION="$(RELEASE_VERSION)"; \
 	done
 
-release-publish: release-version ## Publish the */dist packages of RELEASE_VERSION to dist.thenets.org (DIST_CHANNEL=beta|stable; DIST_FLAGS=--dry-run)
-	$(DIST) publish --app-config dist.toml --version "$(RELEASE_VERSION)" --build "$(RELEASE_BUILD)" --channel "$(DIST_CHANNEL)" --commit "$(RELEASE_COMMIT)" $(DIST_FLAGS)
+release-publish: release-version ## Stage the */dist packages and sign the appcasts (DIST_STAGE_DIR; DIST_FLAGS=--dry-run)
+	DIST="$(DIST)" DIST_STAGE_DIR="$(DIST_STAGE_DIR)" macos/scripts/stage-release.sh publish --app-config dist.toml --version "$(RELEASE_VERSION)" --build "$(RELEASE_BUILD)" --channel "$(DIST_CHANNEL)" --commit "$(RELEASE_COMMIT)" $(DIST_FLAGS)
 
 android-icons: ## Regenerate the Android launcher icon from the app art (design/icons) (committed; needs web/node_modules for Playwright)
 	node android/scripts/icons.mjs

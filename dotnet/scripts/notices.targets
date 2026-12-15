@@ -1,0 +1,8 @@
+<Project>
+  <Target Name="NeoPublishNotices" AfterTargets="Publish" Condition="'$(SelfContained)' == 'true'">
+    <PropertyGroup>
+      <NeoNoticesPublishDir>$([MSBuild]::EnsureTrailingSlash('$(PublishDir)'))</NeoNoticesPublishDir>
+    </PropertyGroup>
+    <Exec Command="dotnet run --project &quot;$(MSBuildThisFileDirectory)notices/Notices.csproj&quot; -- &quot;$(ProjectAssetsFile)&quot; &quot;$(NeoNoticesPublishDir).&quot; &quot;$(NeoRepoRoot).&quot; &quot;$(NeoNativeDir)$(RuntimeIdentifier)/libneo-core.txt&quot;" />
+  </Target>
+</Project>

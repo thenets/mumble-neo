@@ -23,10 +23,38 @@ struct SettingsScreen: View {
             } footer: {
                 Text(AppContext.versions.map { "\($0.0) \($0.1)" }.joined(separator: " · "))
             }
+            Section {
+                NavigationLink("Third-party notices") {
+                    List {
+                        notice("Native libraries", file: "THIRD_PARTY_NOTICES")
+                        notice("Swift dependencies", file: "SWIFT_NOTICES")
+                        notice("Rust core dependencies", file: "RUST_NOTICES")
+                    }
+                    .navigationTitle("Third-party notices")
+                }
+            }
         }
         .listStyle(.insetGrouped)
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    @ViewBuilder
+    private func notice(_ title: String, file: String) -> some View {
+        if let url = Bundle.main.url(forResource: file, withExtension: "txt") {
+            NavigationLink(title) {
+                ScrollView {
+                    if let text = try? String(contentsOf: url, encoding: .utf8) {
+                        Text(verbatim: text)
+                            .font(.footnote.monospaced())
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding()
+                    }
+                }
+                .navigationTitle(title)
+            }
+        }
     }
 }
 

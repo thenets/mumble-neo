@@ -29,6 +29,12 @@ targets:
     sources:
       - Sources
       - Resources/Assets.xcassets
+      - path: ../licenses/native/THIRD_PARTY_NOTICES.txt
+        buildPhase: resources
+      - path: ../licenses/apple/SWIFT_NOTICES.txt
+        buildPhase: resources
+      - path: ../licenses/core/RUST_NOTICES.txt
+        buildPhase: resources
     dependencies:
       - package: MumbleNeo
         product: NeoKit

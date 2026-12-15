@@ -43,6 +43,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import android.window.OnBackInvokedDispatcher
@@ -271,6 +272,22 @@ class MainActivity : Activity() {
         }
         picker.findViewById<TextView>(R.id.version).text = getString(R.string.picker_version, BuildConfig.VERSION_NAME)
         picker.findViewById<Button>(R.id.updates).setOnClickListener { updater.offerAvailable() }
+        picker.findViewById<Button>(R.id.notices).setOnClickListener { showNotices() }
+    }
+
+    private fun showNotices() {
+        val notices = assets.open("THIRD_PARTY_NOTICES.txt").bufferedReader().use { it.readText() }
+        val padding = (24 * resources.displayMetrics.density).toInt()
+        val body = TextView(this).apply {
+            text = notices
+            setTextIsSelectable(true)
+            setPadding(padding, 0, padding, padding)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.picker_notices)
+            .setView(ScrollView(this).apply { addView(body) })
+            .setPositiveButton(android.R.string.ok, null)
+            .show()
     }
 
     private fun renderUpdates() {

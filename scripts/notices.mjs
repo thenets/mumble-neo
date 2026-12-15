@@ -29,6 +29,7 @@
 // settled with an override after a human has read the text.
 
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -297,11 +298,32 @@ function wrap(s, width = 78) {
 // listed component's path, so a new one cannot ship without its notice.
 function checkClaims(manifest) {
   const claimed = manifest.components.flatMap((c) => c.paths ?? [])
+  for (const c of manifest.components) {
+    if (!c.version_from) continue
+    const { file, pattern, swift_package: swiftPackage } = c.version_from
+    const input = read(path.join(ROOT, file))
+    const version = swiftPackage
+      ? JSON.parse(input).pins.find((pin) => pin.identity === swiftPackage)?.state.version
+      : new RegExp(pattern, 'm').exec(input)?.[1]
+    if (version !== c.version) {
+      die(`${c.name}: version ${c.version} does not match ${file}`)
+    }
+  }
   for (const p of claimed) if (!fs.existsSync(path.join(ROOT, p))) die(`${MANIFEST}: path ${p} does not exist`)
   for (const d of fs.readdirSync(path.join(ROOT, 'web/vendor'), { withFileTypes: true })) {
     if (!d.isDirectory()) continue
     const p = `web/vendor/${d.name}/`
     if (!claimed.includes(p)) die(`${p} is vendored but no component in ${MANIFEST} lists it in "paths"`)
+  }
+}
+
+function checkRustReports() {
+  for (const workspace of ['core', 'desktop-tauri']) {
+    const output = `licenses/${workspace}/RUST_NOTICES.txt`
+    const digest = createHash('sha256').update(read(path.join(ROOT, workspace, 'Cargo.lock'))).digest('hex')
+    if (!fs.existsSync(path.join(ROOT, output)) || read(path.join(ROOT, output)).split('\n')[1] !== `Cargo.lock SHA-256: ${digest}`) {
+      die(`${output} is out of date: run python3 scripts/rust-notices.py ${workspace}`)
+    }
   }
 }
 
@@ -311,6 +333,7 @@ const mode = process.argv[2] ?? 'write'
 if (!['write', '--check', '--list'].includes(mode)) die(`unknown argument ${mode} (--check, --list)`)
 const manifest = JSON.parse(read(path.join(ROOT, MANIFEST)))
 checkClaims(manifest)
+if (mode === '--check') checkRustReports()
 let stale = 0
 for (const [name, art] of Object.entries(manifest.artefacts).sort(([a], [b]) => byName(a, b))) {
   const { text, groups } = build(manifest, name, art)

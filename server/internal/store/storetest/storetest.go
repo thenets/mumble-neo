@@ -76,8 +76,108 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 	t.Run("SeenWriter", func(t *testing.T) { testSeenWriter(t, fresh(t)) })
 	t.Run("Bans", func(t *testing.T) { testBans(t, fresh(t)) })
 	t.Run("Blobs", func(t *testing.T) { testBlobs(t, fresh(t)) })
+	t.Run("PendingBlobs", func(t *testing.T) { testPendingBlobs(t, fresh(t)) })
+	t.Run("ConcurrentPendingBlobs", func(t *testing.T) { testConcurrentPendingBlobs(t, fresh(t)) })
 	t.Run("Concurrent", func(t *testing.T) { testConcurrent(t, fresh(t)) })
 	t.Run("Closed", func(t *testing.T) { testClosed(t, open(t)) })
+}
+
+func testConcurrentPendingBlobs(t *testing.T, s store.Store) {
+	now := time.Now()
+	limits := store.BlobUploadLimits{Now: now, Expires: now.Add(time.Minute), PendingBytes: 8}
+	start := make(chan struct{})
+	results := make(chan error, 8)
+	for i := range cap(results) {
+		go func() {
+			<-start
+			_, err := s.PutBlobUpload(bg, model.Blob{Hash: hash(byte(i)), Data: []byte("ab")}, limits)
+			results <- err
+		}()
+	}
+	close(start)
+	admitted := 0
+	for range cap(results) {
+		if err := <-results; err == nil {
+			admitted++
+		} else {
+			wantErr(t, err, store.ErrPendingBlobsFull, "concurrent staging")
+		}
+	}
+	if admitted != 4 {
+		t.Fatalf("admitted %d uploads, want 4", admitted)
+	}
+}
+
+func testPendingBlobs(t *testing.T, s store.Store) {
+	now := time.Now().Truncate(time.Millisecond)
+	limits := store.BlobUploadLimits{
+		Now: now, Expires: now.Add(time.Minute), MaxBytes: 10, PendingBytes: 5, PendingCount: 2,
+	}
+	put := func(id byte, data string) (bool, error) {
+		return s.PutBlobUpload(bg, model.Blob{Hash: hash(id), Mime: "text/plain", Data: []byte(data)}, limits)
+	}
+	for id := byte(1); id <= 2; id++ {
+		if fresh, err := put(id, "ab"); !fresh || err != nil {
+			t.Fatalf("stage blob %d: fresh %v, %v", id, fresh, err)
+		}
+	}
+	if fresh, err := put(1, "ab"); fresh || err != nil {
+		t.Fatalf("deduplicate at the pending cap: fresh %v, %v", fresh, err)
+	}
+	_, err := put(3, "x")
+	wantErr(t, err, store.ErrPendingBlobsFull, "pending item count")
+	err = s.UseBlobs(bg, []model.Hash{hash(1), hash(9)}, now, true)
+	wantErr(t, err, store.ErrNotFound, "publish group containing a missing blob")
+	_, err = put(3, "x")
+	wantErr(t, err, store.ErrPendingBlobsFull, "failed publish retained the group budget")
+	must(t, s.UseBlobs(bg, []model.Hash{hash(1), hash(1)}, now, true))
+	_, err = put(3, "wxyz")
+	wantErr(t, err, store.ErrPendingBlobsFull, "pending byte limit")
+	if fresh, err := put(3, "xyz"); !fresh || err != nil {
+		t.Fatalf("stage after publishing: fresh %v, %v", fresh, err)
+	}
+	must(t, s.DeletePendingBlob(bg, hash(1)))
+	must(t, s.PutBlob(bg, model.Blob{Hash: hash(3), Mime: "text/plain", Data: []byte("xyz")}))
+	if fresh, err := put(3, "xyz"); fresh || err != nil {
+		t.Fatalf("duplicate published blob: fresh %v, %v", fresh, err)
+	}
+	if _, err := s.GetBlob(bg, hash(2)); err != nil {
+		t.Fatal(err)
+	}
+	cutoff := limits.Expires
+	err = s.UseBlobs(bg, []model.Hash{hash(2)}, cutoff, true)
+	wantErr(t, err, store.ErrNotFound, "publish after expiry")
+	if n, err := s.PrunePendingBlobs(bg, cutoff); n != 1 || err != nil {
+		t.Fatalf("pruned uploads: count %d, %v", n, err)
+	}
+	for _, id := range []byte{1, 3} {
+		if _, err := s.GetBlob(bg, hash(id)); err != nil {
+			t.Fatalf("published blob %d was pruned: %v", id, err)
+		}
+	}
+	must(t, s.UseBlobs(bg, []model.Hash{hash(1)}, cutoff, true))
+	deleted, err := s.DeleteUnusedBlob(bg, hash(1), now)
+	must(t, err)
+	if deleted {
+		t.Fatal("garbage collection deleted a blob used since it was scanned")
+	}
+	limits.Now, limits.Expires = cutoff, cutoff.Add(time.Minute)
+	limits.ReserveBytes = 2
+	_, err = put(4, "wxyz")
+	wantErr(t, err, store.ErrPendingBlobsFull, "pending blob would consume reserved space")
+	limits.ReserveBytes = 0
+	if fresh, err := put(4, "wxyz"); !fresh || err != nil {
+		t.Fatalf("upload using reserved space: fresh %v, %v", fresh, err)
+	}
+	limits.Now, limits.Expires = limits.Expires, limits.Expires.Add(time.Minute)
+	if fresh, err := put(5, "xyz"); !fresh || err != nil {
+		t.Fatalf("admission after pending blob expired: fresh %v, %v", fresh, err)
+	}
+	have, err := s.HasBlobs(bg, []model.Hash{hash(4)})
+	must(t, err)
+	if have[hash(4)] {
+		t.Fatal("admission left the expired blob in the store")
+	}
 }
 
 func testGuestAvatars(t *testing.T, s store.Store) {
@@ -1140,6 +1240,11 @@ func RunReopen(t *testing.T, open func(t *testing.T, dir string) store.Store) {
 	bans := []model.Ban{{Address: netip.MustParsePrefix("10.0.0.0/8"), Name: "n", Reason: "r", Start: t0, Duration: time.Hour}}
 	must(t, s.SetBans(bg, bans))
 	must(t, s.PutBlob(bg, model.Blob{Hash: hash(5), Mime: "image/png", Data: []byte("png"), Created: t0}))
+	uploadTime := time.Now()
+	expires := uploadTime.Add(time.Minute)
+	_, err = s.PutBlobUpload(bg, model.Blob{Hash: hash(7), Mime: "image/png", Data: []byte("draft")},
+		store.BlobUploadLimits{Now: uploadTime, Expires: expires})
+	must(t, err)
 	must(t, s.SetConfigValue(bg, "server-name", "neo"))
 	must(t, s.SetMeta(bg, store.MetaAdminTokenHash, "abc"))
 	must(t, s.SetGuestAvatar(bg, "fg", hash(6), t0))
@@ -1180,6 +1285,13 @@ func RunReopen(t *testing.T, open func(t *testing.T, dir string) store.Store) {
 	checkBans(t, got, bans)
 	if b, err := s.GetBlob(bg, hash(5)); err != nil || string(b.Data) != "png" || !b.Created.Equal(t0) {
 		t.Fatalf("blob after reopen = %+v, %v", b, err)
+	}
+	must(t, s.UseBlobs(bg, []model.Hash{hash(7)}, uploadTime, false))
+	if n, err := s.PrunePendingBlobs(bg, expires); n != 1 || err != nil {
+		t.Fatalf("prune pending blob after reopen: count %d, %v", n, err)
+	}
+	if _, err := s.GetBlob(bg, hash(5)); err != nil {
+		t.Fatalf("published blob was pruned after reopen: %v", err)
 	}
 	if m, _ := s.ConfigValues(bg); m["server-name"] != "neo" {
 		t.Fatalf("config after reopen = %v", m)

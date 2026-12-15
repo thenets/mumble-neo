@@ -145,14 +145,13 @@ type Leave struct {
 
 // BlobUploaded tells the actor a blob upload stream finished and the blob is
 // already in the store; the actor applies it (avatar, comment, channel
-// description; attachments only need recording) and answers Done.
+// description; attachments remain pending) and answers Done.
 type BlobUploaded struct {
 	Session model.SessionID
 	Put     *pb.BlobPut
 	Hash    model.Hash
 	// Fresh: the upload created the blob (it was not stored before), so
-	// the actor deletes it again when it refuses the upload and nothing
-	// else uses it.
+	// the actor can discard it if the upload is refused before publication.
 	Fresh bool
 	Done  chan<- *pb.Result
 }

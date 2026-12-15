@@ -16,7 +16,10 @@
 param(
     [string]$Version = "dev",
     [long]$Build = 0,
-    [string[]]$Rids = @("win-arm64", "win-x64")
+    [string[]]$Rids = @("win-arm64", "win-x64"),
+    [string]$SignThumbprint = $env:WINDOWS_SIGN_THUMBPRINT,
+    [string]$SignTool = $env:WINDOWS_SIGN_TOOL,
+    [string]$TimestampUrl = "https://timestamp.digicert.com"
 )
 $ErrorActionPreference = "Stop"
 
@@ -28,6 +31,12 @@ New-Item -ItemType Directory -Force -Path $dist | Out-Null
 
 # The assembly version wants numbers only: "v1.2.3-4-gabc" -> 1.2.3.
 $numeric = if ($Version -match '(\d+)\.(\d+)\.(\d+)') { $Matches[0] } else { "0.0.0" }
+
+if ($SignThumbprint) {
+    $SignThumbprint = $SignThumbprint -replace '\s', ''
+    if ($SignThumbprint -notmatch '^[0-9a-fA-F]{40}$') { throw 'SignThumbprint must be a 40-digit certificate thumbprint' }
+    if (-not $SignTool) { $SignTool = (Get-Command signtool.exe -CommandType Application).Source }
+}
 
 foreach ($rid in $Rids) {
     foreach ($lib in "libneo.dll", "opus.dll", "neovpx.dll") {
@@ -43,8 +52,28 @@ foreach ($rid in $Rids) {
     dotnet publish $project -c Release -r $rid --self-contained true `
         -p:WindowsAppSDKSelfContained=true -p:Version=$numeric -p:InformationalVersion=$Version -p:NeoBuild=$Build -o $out
     if ($LASTEXITCODE -ne 0) { throw "publish.ps1: dotnet publish $rid failed ($LASTEXITCODE)" }
+    # Windows App SDK copies these native providers from its runtime image.
+    # Keep any file that the published .NET host declares as a dependency.
+    $dependencies = Get-Content -Raw -LiteralPath (Join-Path $out "MumbleNeo.deps.json")
+    foreach ($name in "DirectML.dll", "onnxruntime.dll", "onnxruntime_providers_shared.dll") {
+        $file = Join-Path $out $name
+        $asset = '[/"]' + [regex]::Escape($name) + '"'
+        if ((Test-Path -LiteralPath $file) -and ($dependencies -notmatch $asset)) {
+            Remove-Item -LiteralPath $file -Force
+        }
+    }
     foreach ($lib in "libneo.dll", "opus.dll", "neovpx.dll") {
         if (-not (Test-Path (Join-Path $out $lib))) { throw "publish.ps1: $lib is not in the $rid publish folder" }
+    }
+
+    if ($SignThumbprint) {
+        foreach ($name in "MumbleNeo.exe", "MumbleNeo.dll", "libneo.dll", "opus.dll", "neovpx.dll") {
+            $file = Join-Path $out $name
+            & $SignTool sign /sha1 $SignThumbprint /fd SHA256 /tr $TimestampUrl /td SHA256 $file
+            if ($LASTEXITCODE -ne 0) { throw "publish.ps1: signing $name failed ($LASTEXITCODE)" }
+            & $SignTool verify /pa /all /tw $file
+            if ($LASTEXITCODE -ne 0) { throw "publish.ps1: verifying $name failed ($LASTEXITCODE)" }
+        }
     }
 
     $zip = Join-Path $dist "MumbleNeo-$Version-$rid.zip"

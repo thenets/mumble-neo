@@ -84,11 +84,6 @@ func (a *Actor) handleTextMessage(k *call, m *pb.TextMessageSend) *Status {
 		}
 	}
 	delete(to, k.c.session)
-	// Every attachment must name a stored blob (NOT_FOUND otherwise).
-	if st := a.checkAttachments(k.c, m.Attachments); st != nil {
-		return st
-	}
-
 	msg := &pb.ServerMessage{Msg: &pb.ServerMessage_Text{Text: &pb.TextMessage{
 		Actor:       uint32(k.c.session),
 		Sessions:    m.Sessions,
@@ -100,6 +95,9 @@ func (a *Actor) handleTextMessage(k *call, m *pb.TextMessageSend) *Status {
 	frame := a.encodeMsg(msg)
 	if frame == nil {
 		return statusf(pb.Code_CODE_INTERNAL, "could not encode the message")
+	}
+	if st := a.checkAttachments(m.Attachments, len(to) != 0); st != nil {
+		return st
 	}
 	for _, r := range a.clientList() {
 		if to[r.session] != nil {

@@ -115,6 +115,20 @@ build_libneo() { # rid dir
 	linux-arm64) goos=linux goarch=arm64 cc="$ZIG cc -target aarch64-linux-gnu.$glibc" lib=libneo.so ;;
 	*) echo "native.sh: unknown rid $rid" >&2; return 1 ;;
 	esac
+	if [ "${NEO_CORE:-go}" = rust ]; then
+		GLIBC="$glibc" ZIG="$ZIG" "$root/dotnet/scripts/libneo-rs.sh" "$rid"
+		cp "$root/dotnet/native/libneo-rs/$rid/$lib" "$dir/$lib"
+		check_exports "$dir/$lib" neo_symbols
+		if [ "$goos" = windows ]; then
+			# Rust links as neo.dll. Recreate the import library for the
+			# staged name so C consumers load the same DLL as P/Invoke.
+			local machine=arm64
+			if [ "$rid" = win-x64 ]; then machine=i386:x86-64; fi
+			{ echo EXPORTS; neo_symbols; } >"$dir/obj/libneo.def"
+			"$ZIG" dlltool -m "$machine" -D "$lib" -d "$dir/obj/libneo.def" -l "$dir/libneo.lib"
+		fi
+		return
+	fi
 	case "$goos" in
 	windows) extld="-Wl,--out-implib,$dir/libneo.lib" ;;
 	darwin) extld="-Wl,-install_name,@rpath/libneo.dylib" ;;
@@ -299,7 +313,12 @@ abi_check() { # dir
 for rid in "${rids[@]}"; do
 	dir="$out_root/$rid"
 	mkdir -p "$dir/obj" "$dir/include"
+	case "${NEO_CORE:-go}" in
+	go|rust) ;;
+	*) echo "NEO_CORE must be go or rust" >&2; exit 2 ;;
+	esac
 	build_libneo "$rid" "$dir"
+	printf '%s\n' "${NEO_CORE:-go}" >"$dir/libneo-core.txt"
 	build_opus "$rid" "$dir"
 	build_vpx "$rid" "$dir"
 	cp "$root/server/cmd/libneo/libneo.h" "$opus"/include/opus*.h "$here/scripts/neo_vpx.h" "$dir/include/"

@@ -7,7 +7,7 @@
 //   key), SUEnableAutomaticChecks and SUScheduledCheckInterval; whether to
 //   download and install by itself is the user's choice in Sparkle's prompt.
 // - The channel (Settings > Connection > Updates) picks the feed through
-//   feedURLString(for:); NEO_UPDATE_FEED overrides it.
+//   feedURLString(for:); debug builds also support NEO_UPDATE_FEED.
 // - In test mode, on FakeEngine and in debug builds no SPUStandardUpdaterController
 //   is made at all (NEO_UPDATER=1 makes one anyway), so nothing checks the
 //   network or shows a prompt.
@@ -27,6 +27,8 @@ final class Updater: NSObject {
     private let app: AppModel
     private let defaults: UserDefaults
     private let feedOverride: String?
+    private var checkFeed: String?
+    private var testBuilds: [String: Int] = [:]
     private var controller: SPUStandardUpdaterController?
     private var observations: [NSKeyValueObservation] = []
     /// A scheduled update kept back while a session was up.
@@ -51,7 +53,11 @@ final class Updater: NSObject {
     init(launch: LaunchOptions, app: AppModel, defaults: UserDefaults = .standard) {
         self.app = app
         self.defaults = defaults
+        #if DEBUG
         feedOverride = LaunchOptions.value("NEO_UPDATE_FEED")
+        #else
+        feedOverride = nil
+        #endif
         model = UpdaterModel(
             status: Self.status(launch),
             channel: UpdateChannel(stored: defaults.string(forKey: UpdateChannel.defaultsKey)))
@@ -153,7 +159,33 @@ final class Updater: NSObject {
 }
 
 extension Updater: SPUUpdaterDelegate {
-    func feedURLString(for updater: SPUUpdater) -> String? { feedURL }
+    func feedURLString(for updater: SPUUpdater) -> String? {
+        let feed = feedURL
+        checkFeed = feed
+        return feed
+    }
+
+    func updater(_ updater: SPUUpdater, shouldProceedWithUpdate item: SUAppcastItem, updateCheck: SPUUpdateCheck) throws {
+        guard item.signingValidationStatus == .succeeded else {
+            throw NSError(domain: "MumbleNeo.Update", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "The update feed is not signed by the Mumble Neo release key."
+            ])
+        }
+        let feed = checkFeed ?? feedURL
+        let channel = UpdateChannel.allCases.first { UpdateFeed.url(for: $0) == feed }
+        let key = channel.map { "NeoUpdateHighestBuild.\($0.rawValue)" }
+        let latest = key.map { defaults.integer(forKey: $0) } ?? testBuilds[feed, default: 0]
+        guard let build = UpdateFeed.acceptedBuild(item.versionString, latest: latest) else {
+            throw NSError(domain: "MumbleNeo.Update", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: "The update feed offered an invalid or older build."
+            ])
+        }
+        if let key {
+            defaults.set(build, forKey: key)
+        } else {
+            testBuilds[feed] = build
+        }
+    }
 
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: (any Error)?) {
         model.lastCheck = updater.lastUpdateCheckDate

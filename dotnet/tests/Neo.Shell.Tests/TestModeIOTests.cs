@@ -15,6 +15,27 @@ namespace Neo.Shell.Tests;
 public class TestModeIOTests
 {
     [Fact]
+    public async Task ResetDuringAcceptDoesNotBreakTheNextControlConnection()
+    {
+        var (io, _) = Make();
+        using (io)
+        {
+            for (var i = 0; i < 12; i++)
+            {
+                using var peer = new TcpClient();
+                await peer.ConnectAsync(IPAddress.Loopback, io.Port);
+                peer.LingerState = new LingerOption(true, 0);
+            }
+            using var next = new TcpClient();
+            await next.ConnectAsync(IPAddress.Loopback, io.Port);
+            var stream = next.GetStream();
+            var lines = new Lines(stream);
+            await stream.WriteAsync("health\n"u8.ToArray());
+            Assert.NotNull(await ReadUntil(lines, line => line.StartsWith("neotest health ", StringComparison.Ordinal)));
+        }
+    }
+
+    [Fact]
     public async Task SayDoesNotBlockOnAClientThatStopsReading()
     {
         var (io, _) = Make();

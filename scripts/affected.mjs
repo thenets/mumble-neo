@@ -140,6 +140,8 @@ const MACOS = ['macos-unit', 'macos-e2e']
 // and web clients), skipped on the same terms. ios/ selects them alone; the
 // package files they share with the macOS app (SHARED_PACKAGE, NeoTestMode
 // included) and every input of libneo and NeoVpx select them with MACOS.
+const RUST_CORE = ['rust-core', 'rust-interop']
+const WATCH = ['watch-unit', 'watch-e2e']
 const IOS = ['ios-unit', 'ios-e2e']
 const SHARED_PACKAGE = /^macos\/(Sources\/(?!NeoApp\/)|Tests\/|Package\.(swift|resolved)$|\.swiftpm\/|scripts\/(libneo|vpx)\.sh$)/
 const LIBNEO_CMD = /^server\/cmd\/libneo\//
@@ -171,7 +173,7 @@ const NATIVE_E2E = { 'macos-e2e': 'macos/test/e2e-voice.mjs', 'ios-e2e': 'ios/te
 // for every change: any file can carry a private name. notices-check (make
 // notices-check, seconds) runs when an input of the third-party notices
 // changes (NOTICES_INPUTS, a Go file in the server binary, GLOBAL).
-const GATE = ['public-guard', 'notices-check', 'proto-check', 'go-test', 'web-test', ...Object.keys(ANDROID), ...MACOS.slice(0, 1), ...IOS.slice(0, 1), ...DOTNET, ...LINUX.slice(0, 1), ...Object.keys(LABS), ...Object.keys(FAKE), 'integration', ...Object.keys(REAL), ...Object.keys(DESKTOP), ...MACOS.slice(1), ...IOS.slice(1), ...WINDOWS, ...LINUX.slice(1)]
+const GATE = ['public-guard', 'notices-check', 'proto-check', 'go-test', 'web-test', ...Object.keys(ANDROID), ...MACOS.slice(0, 1), ...IOS.slice(0, 1), ...DOTNET, ...LINUX.slice(0, 1), ...Object.keys(LABS), ...Object.keys(FAKE), 'integration', ...Object.keys(REAL), ...Object.keys(DESKTOP), ...MACOS.slice(1), ...IOS.slice(1), ...WATCH, ...RUST_CORE, ...WINDOWS, ...LINUX.slice(1)]
 const ALL_FAKE = Object.keys(FAKE)
 const ALL_REAL = Object.keys(REAL)
 const ALL_APP = [...ALL_FAKE, ...ALL_REAL]
@@ -281,7 +283,7 @@ const GLOBAL = [
 // already): its manifest and texts, itself, the project licence, and the
 // vendored components and their licence files. Additive: the file's own rule
 // still applies.
-const NOTICES_INPUTS = /^licenses\/|^scripts\/notices\.mjs$|^LICENSE$|^web\/vendor\/|^proto\/mumble\/|^server\/internal\/opusnorm\/libopus\/|^macos\/Sources\/COpus\/COPYING$/
+const NOTICES_INPUTS = /^((desktop-tauri|core)\/.*Cargo\.(lock|toml)|macos\/Package\.resolved)$|^dotnet\/scripts\/notices|^licenses\/|^scripts\/(notices\.mjs|rust-notices\.py)$|^LICENSE$|^web\/vendor\/|^proto\/mumble\/|^server\/internal\/opusnorm\/libopus\/|^macos\/Sources\/COpus\/COPYING$/
 
 // Nothing in the gate reads these.
 const INERT = [
@@ -289,7 +291,7 @@ const INERT = [
   { re: /^docs\//, why: 'documentation' },
   { re: /^design\//, why: 'design mocks and prototypes, the app art no suite reads' },
   { re: /^LICENSE$/, why: 'licence' },
-  { re: /^licenses\/|^scripts\/notices\.mjs$/, why: 'third-party notices (notices-check covers them)' },
+  { re: /^licenses\/|^scripts\/(notices\.mjs|rust-notices\.py)$/, why: 'third-party notices (notices-check covers them)' },
   { re: /^dist\.toml$/, why: 'release configuration: only `dist publish` reads it' },
   { re: /^\.gitignore$|\/\.gitignore$|\.gitkeep$/, why: 'git bookkeeping' },
   { re: /^\.claude\//, why: 'agent settings' },
@@ -501,7 +503,14 @@ function select(files) {
     }
     if (NOTICES_INPUTS.test(f)) note(['notices-check'], 'an input of the third-party notices (make notices)')
 
-    if (GLOBAL.some((re) => re.test(f))) {
+    if (/^(proto\/|docs\/protocol\.md$|server\/internal\/(wire|e2ee|transport|session|libneo|netimpair)\/|server\/cmd\/libneo\/)/.test(f)) {
+      note(['rust-interop'], 'native protocol compatibility against the Go server')
+    }
+    if (/^server\/internal\/(vp9|e2ee)\//.test(f)) note(RUST_CORE, 'shared media and encryption conformance vectors')
+    if (/^(core\/|licenses\/core\/|\.github\/workflows\/rust-core\.yml$|(macos|dotnet)\/scripts\/libneo-rs\.sh$|dotnet\/scripts\/windows-rust-cc\.sh$)/.test(f)) {
+      note(RUST_CORE, 'Rust client core, ABI and interop')
+      if (/^(core\/|macos\/scripts\/libneo-rs)/.test(f)) note(WATCH, 'watchOS Rust client')
+    } else if (GLOBAL.some((re) => re.test(f))) {
       note(GATE, 'build / harness file: full gate')
     } else if (/^proto\/libneo\//.test(f)) {
       // Only libneo (Go, lnpb), the macOS app (Swift, NeoProto) and the
@@ -543,7 +552,10 @@ function select(files) {
       if (inert) note([], inert.why)
       else if (SHARED_PACKAGE.test(f)) note([...MACOS, ...IOS], 'the SwiftPM package and xcframeworks the macOS and iOS apps share (their suites run it)')
       else note(MACOS, 'native macOS app (its own SwiftPM build; only its suites run it)')
+    } else if (/^ios\/(Watch(Widget|Tests)?\/|Resources\/Watch.*\.(entitlements|plist)$|watch\.yml$|scripts\/watch-)/.test(f)) {
+      note(WATCH, 'watchOS voice and paired simulator handoff')
     } else if (f.startsWith('ios/')) {
+      if (/^ios\/(Sources\/(WatchSync\/|MumbleNeoApp\.swift$)|project\.yml$)/.test(f)) note(WATCH, 'iPhone companion and watch configuration')
       const inert = INERT.find((r) => r.re.test(f))
       if (inert) note([], inert.why)
       else note(IOS, 'native iOS app (its xcodegen project over the macOS package; only its suites run it)')
@@ -752,6 +764,8 @@ const GATE_NAME = {
   'macos-unit': 'macos-unit',
   'ios-unit': 'ios-unit',
   'ios-e2e': 'ios-e2e',
+  'watch-unit': 'watch-unit',
+  'watch-e2e': 'watch-e2e',
   'macos-e2e': 'macos-e2e',
   'dotnet-unit': 'dotnet-unit',
   'windows-e2e': 'windows-e2e',

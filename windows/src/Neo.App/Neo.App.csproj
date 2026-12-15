@@ -80,4 +80,5 @@
     <Error Condition="!Exists('$(NeoAppNativeDir)libneo.dll') or !Exists('$(NeoAppNativeDir)opus.dll')"
            Text="$(NeoAppNativeDir) has no libneo.dll / opus.dll: run `make dotnet-native` on the host (dotnet/scripts/native.sh $(RuntimeIdentifier))." />
   </Target>
+  <Import Project="../../../dotnet/scripts/notices.targets" />
 </Project>

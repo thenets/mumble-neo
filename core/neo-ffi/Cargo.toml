@@ -1,0 +1,25 @@
+[package]
+name = "neo-ffi"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "neo"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[features]
+default = ["native"]
+native = ["neo-client/native"]
+
+[dependencies]
+neo-client = { path = "../neo-client", default-features = false }
+neo-proto = { path = "../neo-proto" }
+prost = "0.14"
+async-trait = "0.1"
+bytes = "1"
+neo-transport = { path = "../neo-transport", default-features = false }
+tokio = { version = "1", features = ["sync", "time"] }
+
+[dev-dependencies]
+neo-e2ee = { path = "../neo-e2ee" }

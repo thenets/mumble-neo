@@ -1,17 +1,80 @@
-# libneo: the C ABI of the native macOS client's protocol core
+# libneo and the native client C ABI
 
-The native macOS app (`macos/`) does its networking through **libneo**:
-mumble-neo's Go protocol stack built as a static C library
-(`server/cmd/libneo`, `go build -buildmode=c-archive`) and shipped as
-`macos/Frameworks/LibNeo.xcframework` (module `LibNeo`). The native iPhone
-app (`ios/`, [ios.md](ios.md)) uses the same xcframework through the same
-Swift code; `make ios-libneo` adds its device and simulator slices.
+The native macOS, iPhone, Windows and Linux apps use **libneo**. The
+default implementation is Go (`server/cmd/libneo`). On Apple platforms
+`make macos-libneo` packages its static archive in
+`macos/Frameworks/LibNeo.xcframework`. The [iPhone app](ios.md) uses the
+same Swift package and `make ios-libneo` adds the iOS slices.
 
-The split:
+## Trying the Rust implementation
 
-- **Go (libneo)** owns all networking, all end-to-end encryption state, voice
+Select Rust with `NEO_CORE=rust` for the whole build, including Swift
+package resolution. Leave the variable unset to build with Go. Both use
+the same checked-in C header, protobuf schemas and callback contract.
+The Rust framework lives in `macos/build/libneo-rs/LibNeo.xcframework`.
+The .NET build stages the selected dynamic library in the usual RID
+directory. Rebuild the native libraries when switching backends.
+
+For the macOS comparison, the Rust pull request workflow produces
+`rust-macos-trial`, a universal ad hoc DMG. The native release workflow
+continues to build the Go version. Compare the two builds in separate
+test environments because they share an application identifier and
+settings. The trial is for testing only and is never attached to releases.
+
+Install stable Rust with rustfmt and Clippy. The
+[platform build instructions](../core/scripts/README.md) list the
+Apple targets, the pinned watchOS nightly and the .NET toolchains.
+
+```sh
+cargo install cbindgen --locked --version 0.29.4
+make rust-core
+make server
+(cd web && npx playwright install chromium)
+make rust-interop
+
+# With Xcode and the Apple targets installed
+NEO_CORE=rust make macos-test
+NEO_CORE=rust make ios-e2e
+
+# With the .NET SDK and native codec build tools installed
+NEO_CORE=rust dotnet/scripts/native.sh host
+dotnet test dotnet/Neo.sln
+```
+
+The [Rust workspace](../core/Cargo.toml) generates prost types from the
+shared schemas in `neo-proto`. `neo-wire` encodes frames, `neo-e2ee` owns
+the key state and `neo-transport` races WebTransport against the relay
+after a 2.5 second head start. `neo-client` runs the handshake, sync,
+reconnect, media and transfers. `neo-ffi` owns handles and the ordered
+4096-event dispatcher. The host retains the signing key and persists
+certificate pins. It restores its session state after reconnect.
+
+`rust-core` checks formatting, Clippy, unit tests, encryption vectors,
+the dependency license inventory and the cbindgen declarations against
+the canonical header. [Interop tests](../core/interop/README.md) link
+both archives to the same C fixtures. Go and Rust peers exchange voice,
+blobs and VP9 camera frames over QUIC, forced relay and automatic relay
+fallback with UDP blocked. A server restart exercises reconnect and
+camera restoration on each path. Separate live tests check pin rejection,
+session replacement and exact close codes. A [Chromium peer](../core/interop/web/README.md)
+exercises encrypted audio in both directions. Include Rust interop when
+changing the protocol, server or web implementation.
+
+The [local wtransport patch](../core/vendor/wtransport/PATCH.md) reads
+close capsules across HTTP/3 DATA frames. Stream errors carry application
+codes through both transports. A camera bandwidth stop reduces the rate
+once for that group of pictures. Supersession leaves the rate unchanged.
+
+Rust remains opt-in during side-by-side validation. Watch slices build
+without the native sockets feature. The [watch client](watchos.md) uses
+`neo_watch_client_new` to supply URLSession discovery and WebSocket
+callbacks. The regular C constructor and desktop exports stay unchanged.
+
+## Responsibilities
+
+- **libneo** owns all networking, all end-to-end encryption state, voice
   sealing and framing, blobs, and request ids.
-- **Swift** owns audio and Opus, the UI and all UI state (the roster is
+- **Swift and C#** own audio and Opus, the UI and all UI state (the roster is
   rebuilt from forwarded `ServerMessage`s), settings, the identity key, the
   TOFU pins, voice-target resolution, and restoring its own session state
   after a reconnect.
@@ -24,7 +87,7 @@ The contract has three parts:
   payloads of the byte buffers. Swift gets them from `NeoProto`.
 - This page: what each one means.
 
-The implementation is in `server/internal/libneo`, which is pure Go and
+The Go implementation is in `server/internal/libneo`, which is pure Go and
 unit-tested against an in-process server. `server/cmd/libneo` holds only the
 cgo exports.
 

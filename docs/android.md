@@ -251,12 +251,13 @@ sideloaded app: it downloads the APK and hands it to Android's
   1. the manifest's ed25519 signature over its exact bytes, with the site's
      public key compiled into the app (`core/UpdateVerify.kt`); a mismatch
      is retried once after 3 s (a publish caught half-way), then refused;
-  2. `schema` 1, `app` `mumble-neo`, the channel asked for;
+  2. `schema` 1, `app` `mumble-neo`, the channel asked for, and a release
+     `build` at least as high as the last verified build for that channel;
   3. the APK: platform `android`, kind `apk`, the device's arch first,
      else `universal`; an https URL; its `android.package` must be this
      app's (`org.thenets.mumbleneo`), else the whole manifest is refused;
   4. newer when its `android.version_code` is greater than the installed
-     versionCode (the manifest's `build` is not what Android compares);
+     versionCode;
   5. after the download: the byte count, the SHA-256 and the file's own
      ed25519 signature. Any mismatch deletes the file and installs nothing.
      The bytes are hashed once more as they are streamed into the install

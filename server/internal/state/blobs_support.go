@@ -14,56 +14,32 @@ import (
 	"github.com/thenets/mumble-neo/server/internal/store"
 )
 
-// extraAttachments is the client.extra key of the set of ATTACHMENT hashes a
-// session uploaded.
-const extraAttachments = "blobs.attachments"
-
-// maxRecordedAttachments bounds the per-session attachment set.
-const maxRecordedAttachments = 1024
-
-// recordAttachment remembers that c uploaded attachment h.
-func (a *Actor) recordAttachment(c *client, h model.Hash) {
-	set, _ := c.extra[extraAttachments].(map[model.Hash]struct{})
-	if set == nil {
-		set = map[model.Hash]struct{}{}
-		c.extra[extraAttachments] = set
-	}
-	if len(set) >= maxRecordedAttachments {
-		clear(set)
-	}
-	set[h] = struct{}{}
-}
-
-// checkAttachments verifies that every attachment hash of a TextMessageSend
-// names a stored blob: one c uploaded in this session is known without a
-// store read; the other (forwarded) hashes are checked in one existence
-// query that never loads their content. Meant for handleTextMessage.
-func (a *Actor) checkAttachments(c *client, hashes [][]byte) *Status {
-	set, _ := c.extra[extraAttachments].(map[model.Hash]struct{})
-	var unknown []model.Hash
+// checkAttachments verifies all the blobs together and publishes them when
+// the message has recipients. Pending uploads can expire even while the
+// uploader remains connected.
+func (a *Actor) checkAttachments(hashes [][]byte, publish bool) *Status {
+	checked := make([]model.Hash, 0, len(hashes))
 	for _, raw := range hashes {
 		if len(raw) != len(model.Hash{}) {
 			return statusf(pb.Code_CODE_INVALID_ARGUMENT, "attachment hashes are 32-byte SHA-256 digests")
 		}
-		h := model.Hash(raw)
-		if _, ok := set[h]; !ok {
-			unknown = append(unknown, h)
-		}
+		checked = append(checked, model.Hash(raw))
 	}
-	if len(unknown) == 0 {
+	return a.useBlobs(checked, publish)
+}
+
+func (a *Actor) useBlobs(hashes []model.Hash, publish bool) *Status {
+	if len(hashes) == 0 {
 		return nil
 	}
 	ctx, cancel := a.storeCtx()
 	defer cancel()
-	have, err := a.store().HasBlobs(ctx, unknown)
-	if err != nil {
-		a.log.Warn("state: check attachments", "err", err)
-		return statusf(pb.Code_CODE_INTERNAL, "could not check an attachment")
-	}
-	for _, h := range unknown {
-		if !have[h] {
-			return statusf(pb.Code_CODE_NOT_FOUND, "attachment %x was never uploaded", h[:4])
-		}
+	switch err := a.store().UseBlobs(ctx, hashes, a.opts.Now(), publish); {
+	case errors.Is(err, store.ErrNotFound):
+		return statusf(pb.Code_CODE_NOT_FOUND, "a blob is missing or expired")
+	case err != nil:
+		a.log.Warn("state: check blobs", "err", err)
+		return statusf(pb.Code_CODE_INTERNAL, "could not check a blob")
 	}
 	return nil
 }
@@ -152,21 +128,25 @@ func PruneBlobs(ctx context.Context, a *Actor, st store.Store, now time.Time) (i
 		return 0, fmt.Errorf("list blobs: %w", err)
 	}
 	n := 0
+	cutoff := now.Add(-age)
 	for _, m := range metas {
-		if _, used := refs[m.Hash]; used {
+		if _, used := refs[m.Hash]; used || !m.PendingUntil.IsZero() {
 			continue
 		}
 		last := m.LastUsed
 		if last.Before(m.Created) {
 			last = m.Created
 		}
-		if now.Sub(last) < age {
+		if last.After(cutoff) {
 			continue
 		}
-		if err := st.DeleteBlob(ctx, m.Hash); err != nil && !errors.Is(err, store.ErrNotFound) {
+		deleted, err := st.DeleteUnusedBlob(ctx, m.Hash, cutoff)
+		if err != nil {
 			return n, fmt.Errorf("delete blob: %w", err)
 		}
-		n++
+		if deleted {
+			n++
+		}
 	}
 	return n, nil
 }

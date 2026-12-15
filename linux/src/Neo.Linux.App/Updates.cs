@@ -18,7 +18,7 @@
 //   Flatpak bundle is out (also after a scheduled check, once per build),
 //   and, once, how the last update went (NEO_UPDATE_RESULT from the helper).
 // - Off in debug builds, test mode and on the fake engine (NEO_UPDATER=1 on,
-//   =0 off); NEO_UPDATE_FEED and NEO_UPDATE_PUBKEY point it at a test site.
+//   =0 off); Debug builds use NEO_UPDATE_FEED and NEO_UPDATE_PUBKEY for tests.
 
 using Neo.Core;
 using Neo.Platform.Linux.Updates;

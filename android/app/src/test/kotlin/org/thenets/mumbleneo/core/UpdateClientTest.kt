@@ -77,6 +77,19 @@ class UpdateClientTest {
     }
 
     @Test
+    fun aReplayedSignedManifestIsRejectedForItsChannel() {
+        publishSample()
+        val checked = client().check(UpdateChannel.BETA) as UpdateClient.Check.Done
+        val settings = UpdateSettings().rememberBuild(UpdateChannel.BETA, checked.build + 1)
+        val reloaded = UpdateSettings.fromJson(settings.toJson()).forInstalled(2000)
+        assertEquals(0L, reloaded.latestBuild(UpdateChannel.STABLE))
+        val result = client().check(UpdateChannel.BETA, reloaded.latestBuild(UpdateChannel.BETA))
+        assertTrue(result.toString(), result is UpdateClient.Check.Rejected && "older than" in result.why)
+        assertTrue(client().check(UpdateChannel.BETA, checked.build) is UpdateClient.Check.Done)
+        assertTrue(sleeps.isEmpty())
+    }
+
+    @Test
     fun anUnpublishedChannelIsNoReleases() {
         assertEquals(UpdateClient.Check.NoReleases, client().check(UpdateChannel.STABLE))
         status = 410

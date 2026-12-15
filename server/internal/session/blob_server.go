@@ -171,19 +171,26 @@ func receiveBlob(ctx context.Context, b *BlobStream, put *pb.BlobPut) (*pb.Resul
 	h := model.Hash(sha256.Sum256(data))
 	unlock := m.blobs.lockHash(h)
 	defer unlock()
-	fresh, uerr := storeBlob(ctx, m, model.Blob{Hash: h, Mime: mt, Data: data})
+	fresh, uerr := storeBlob(ctx, m, model.Blob{Hash: h, Mime: mt, Data: data}, put.Purpose, text)
 	if uerr != nil {
 		return nil, uerr
 	}
 	done := make(chan *pb.Result, 1)
 	if err := m.Actor().Submit(ctx, &state.BlobUploaded{Session: b.Session, Put: put, Hash: h, Fresh: fresh, Done: done}); err != nil {
+		if fresh {
+			sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), blobStoreTimeout)
+			defer cancel()
+			if err := m.Store().DeletePendingBlob(sctx, h); err != nil {
+				m.Logger().Warn("blob: remove abandoned upload", "err", err)
+			}
+		}
 		return nil, failf(pb.Code_CODE_INTERNAL, false, "server shutting down")
 	}
 	select {
 	case res := <-done:
 		return res, nil
-	case <-ctx.Done():
-		return nil, failf(pb.Code_CODE_INTERNAL, false, "session ended")
+	case <-m.Actor().Done():
+		return nil, failf(pb.Code_CODE_INTERNAL, false, "server shutting down")
 	}
 }
 
@@ -205,38 +212,23 @@ func precheck(ctx context.Context, b *BlobStream, put *pb.BlobPut) *uploadErr {
 	}
 }
 
-// storeBlob stores bl unless it is already there, refusing new content
-// that would take the store past -blob-store-max-bytes. fresh reports
-// whether this call created the blob.
-func storeBlob(ctx context.Context, m *Manager, bl model.Blob) (fresh bool, _ *uploadErr) {
-	bl.Created = time.Now()
+// storeBlob admits new content within the store and pending limits.
+func storeBlob(ctx context.Context, m *Manager, bl model.Blob, purpose pb.BlobPurpose, text bool) (bool, *uploadErr) {
+	now := time.Now()
 	if m.opts.Now != nil {
-		bl.Created = m.opts.Now()
+		now = m.opts.Now()
 	}
+	cfg := m.Config()
+	pending := purpose == pb.BlobPurpose_BLOB_PURPOSE_ATTACHMENT || text && uint32(len(bl.Data)) <= cfg.InlineTextThreshold
 	sctx, cancel := context.WithTimeout(ctx, blobStoreTimeout)
 	defer cancel()
-	st := m.Store()
-	m.blobs.storeMu.Lock()
-	defer m.blobs.storeMu.Unlock()
-	have, err := st.HasBlobs(sctx, []model.Hash{bl.Hash})
-	if err != nil {
-		m.Logger().Error("blob: store", "err", err)
-		return false, failf(pb.Code_CODE_INTERNAL, false, "could not store the blob")
-	}
-	fresh = !have[bl.Hash]
-	if limit := m.Config().BlobStoreMaxBytes; fresh && limit > 0 {
-		used, err := st.BlobBytes(sctx)
-		if err != nil {
-			m.Logger().Error("blob: store size", "err", err)
-			return false, failf(pb.Code_CODE_INTERNAL, false, "could not store the blob")
-		}
-		if uint64(used)+uint64(len(bl.Data)) > limit {
-			m.Logger().Warn("blob: store full", "used", used, "limit", limit)
-			return false, failf(pb.Code_CODE_BLOB_TOO_LARGE, false, "the server's blob storage is full")
-		}
-	}
-	// Storing existing content only refreshes its last use.
-	if err := st.PutBlob(sctx, bl); err != nil {
+	fresh, err := m.Store().PutBlobUpload(sctx, bl, uploadLimits(cfg, now, pending))
+	switch {
+	case errors.Is(err, store.ErrBlobStoreFull):
+		return false, failf(pb.Code_CODE_BLOB_TOO_LARGE, false, "the server's blob storage is full")
+	case errors.Is(err, store.ErrPendingBlobsFull):
+		return false, failf(pb.Code_CODE_RATE_LIMITED, false, "too many unpublished blobs, try again later")
+	case err != nil:
 		m.Logger().Error("blob: store", "err", err)
 		return false, failf(pb.Code_CODE_INTERNAL, false, "could not store the blob")
 	}

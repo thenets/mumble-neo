@@ -13,6 +13,7 @@ import (
 	"github.com/thenets/mumble-neo/server/internal/config"
 	"github.com/thenets/mumble-neo/server/internal/model"
 	"github.com/thenets/mumble-neo/server/internal/pb"
+	"github.com/thenets/mumble-neo/server/internal/store"
 	"github.com/thenets/mumble-neo/server/internal/store/memstore"
 	"github.com/thenets/mumble-neo/server/internal/voice"
 )
@@ -121,11 +122,11 @@ func (s *countingStore) GetBlob(ctx context.Context, h model.Hash) (model.Blob, 
 	return s.Store.GetBlob(ctx, h)
 }
 
-func (s *countingStore) HasBlobs(ctx context.Context, hs []model.Hash) (map[model.Hash]bool, error) {
+func (s *countingStore) UseBlobs(ctx context.Context, hs []model.Hash, now time.Time, publish bool) error {
 	s.mu.Lock()
 	s.hasBlobs++
 	s.mu.Unlock()
-	return s.Store.HasBlobs(ctx, hs)
+	return s.Store.UseBlobs(ctx, hs, now, publish)
 }
 
 func (s *countingStore) User(ctx context.Context, id model.UserID) (model.RegisteredUser, error) {
@@ -394,11 +395,13 @@ func (h *harness) blobCheck(c *client, put *pb.BlobPut) pb.Code {
 func (h *harness) uploadFresh(c *client, purpose pb.BlobPurpose, target uint32, mime string, data []byte) *pb.Result {
 	h.t.Helper()
 	hash := model.Hash(sha256.Sum256(data))
-	if err := h.st.PutBlob(ctxT(h.t), model.Blob{Hash: hash, Mime: mime, Data: data, Created: h.now}); err != nil {
+	limits := store.BlobUploadLimits{Now: h.now, Expires: h.now.Add(time.Minute)}
+	fresh, err := h.st.PutBlobUpload(ctxT(h.t), model.Blob{Hash: hash, Mime: mime, Data: data}, limits)
+	if err != nil {
 		h.t.Fatal(err)
 	}
 	done := make(chan *pb.Result, 1)
-	h.a.handle(&BlobUploaded{Session: c.session, Put: &pb.BlobPut{Purpose: purpose, TargetId: target, Size: uint64(len(data)), Mime: mime, Sha256: hash[:]}, Hash: hash, Fresh: true, Done: done})
+	h.a.handle(&BlobUploaded{Session: c.session, Put: &pb.BlobPut{Purpose: purpose, TargetId: target, Size: uint64(len(data)), Mime: mime, Sha256: hash[:]}, Hash: hash, Fresh: fresh, Done: done})
 	h.a.afterDrain()
 	return <-done
 }

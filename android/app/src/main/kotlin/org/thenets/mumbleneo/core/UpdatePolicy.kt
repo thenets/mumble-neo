@@ -48,7 +48,19 @@ data class UpdateSettings(
     val skipped: Long = 0,
     /** The installed versionCode the last check was made for. */
     val checkedWith: Long = 0,
+    val stableBuild: Long = 0,
+    val betaBuild: Long = 0,
 ) {
+    fun latestBuild(channel: UpdateChannel): Long = when (channel) {
+        UpdateChannel.STABLE -> stableBuild
+        UpdateChannel.BETA -> betaBuild
+    }
+
+    fun rememberBuild(channel: UpdateChannel, build: Long): UpdateSettings = when (channel) {
+        UpdateChannel.STABLE -> copy(stableBuild = maxOf(stableBuild, build))
+        UpdateChannel.BETA -> copy(betaBuild = maxOf(betaBuild, build))
+    }
+
     /**
      * After the app changed version (an update installed, or a downgrade),
      * the last check's verdict ("Version 0.2.0 is available") is about
@@ -65,6 +77,8 @@ data class UpdateSettings(
         .put("lastResult", lastResult)
         .put("skipped", skipped)
         .put("checkedWith", checkedWith)
+        .put("stableBuild", stableBuild)
+        .put("betaBuild", betaBuild)
         .toString()
 
     companion object {
@@ -80,6 +94,8 @@ data class UpdateSettings(
                     lastResult = o.optString("lastResult", "").take(300),
                     skipped = o.optLong("skipped", 0).coerceAtLeast(0),
                     checkedWith = o.optLong("checkedWith", 0).coerceAtLeast(0),
+                    stableBuild = o.optLong("stableBuild", 0).coerceAtLeast(0),
+                    betaBuild = o.optLong("betaBuild", 0).coerceAtLeast(0),
                 )
             } catch (_: Exception) {
                 UpdateSettings()

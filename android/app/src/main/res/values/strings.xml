@@ -12,6 +12,7 @@
     <string name="picker_forget_server">Forget %1$s and its trusted certificate (the identity the server knows you by stays)</string>
     <string name="picker_pinned">certificate pinned · %1$s</string>
     <string name="picker_version">mumble-neo for Android %1$s</string>
+    <string name="picker_notices">Third-party notices</string>
     <string name="picker_bad_address">That is not a server address. Type host:port, for example voice.example.com:8443.</string>
 
     <string name="load_failed">Could not open %1$s: %2$s (%3$d).</string>

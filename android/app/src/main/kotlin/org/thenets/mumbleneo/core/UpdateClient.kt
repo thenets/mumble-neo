@@ -30,21 +30,21 @@ class UpdateClient(
         /** A manifest that is not to be trusted or used (bad signature, wrong app, channel or package). */
         data class Rejected(val why: String) : Check
 
-        data class Done(val outcome: UpdateCheck.Outcome) : Check
+        data class Done(val outcome: UpdateCheck.Outcome, val build: Long) : Check
     }
 
-    fun check(channel: UpdateChannel): Check {
-        var result = checkOnce(channel)
+    fun check(channel: UpdateChannel, latestBuild: Long = 0): Check {
+        var result = checkOnce(channel, latestBuild)
         // A publish replaces the manifest and its signature close together:
         // a mismatch is retried once before it is reported.
         if (result is Check.Rejected && result.why == BAD_SIGNATURE) {
             sleep(retryDelayMs)
-            result = checkOnce(channel)
+            result = checkOnce(channel, latestBuild)
         }
         return result
     }
 
-    private fun checkOnce(channel: UpdateChannel): Check {
+    private fun checkOnce(channel: UpdateChannel, latestBuild: Long): Check {
         val manifest = try {
             get(feed.manifestUrl(channel), MAX_MANIFEST)
         } catch (e: IOException) {
@@ -61,7 +61,11 @@ class UpdateClient(
         if (!UpdateVerify.manifest(manifest.body, String(sig.body, Charsets.US_ASCII), feed.key)) return Check.Rejected(BAD_SIGNATURE)
         return try {
             val m = UpdateManifest.parse(manifest.body, UpdateFeed.APP, channel.id)
-            Check.Done(UpdateCheck.evaluate(m, installed, arch, feed.allowHttp))
+            if (m.build <= 0) return Check.Rejected("the manifest has an invalid build number")
+            if (m.build < latestBuild) {
+                return Check.Rejected("the server offered build ${m.build}, older than the verified ${channel.label} build $latestBuild")
+            }
+            Check.Done(UpdateCheck.evaluate(m, installed, arch, feed.allowHttp), m.build)
         } catch (e: UpdateManifest.Invalid) {
             Check.Rejected(e.message ?: "invalid manifest")
         }

@@ -828,9 +828,9 @@ How it is built (`appimage/build.sh`):
    `libneo_apm.so` against them into `usr/lib`, puts the publish in
    `opt/mumble-neo` (outside `usr/`, so linuxdeploy leaves the .NET and Go
    libraries alone), adds the Adwaita icon theme, and runs **linuxdeploy**
-   with **linuxdeploy-plugin-gtk** (`DEPLOY_GTK_VERSION=4`, both from their
-   `continuous` releases, cached in `linux/packaging/build/appimage/tools/`,
-   their sha256 printed). The libraries the app opens by name (Gir.Core's
+   with **linuxdeploy-plugin-gtk** (`DEPLOY_GTK_VERSION=4`). The script
+   pins both tools and verifies their SHA-256 digests on every use,
+   including copies from `linux/packaging/build/appimage/tools/`. The libraries the app opens by name (Gir.Core's
    GTK, libadwaita, graphene, cairo-gobject, pangocairo, harfbuzz-gobject;
    libpulse; libneo_apm) are passed as `--library`, so they and their
    dependencies are bundled; linuxdeploy's excludelist leaves out glibc,
@@ -840,7 +840,9 @@ How it is built (`appimage/build.sh`):
 3. linuxdeploy wraps a custom AppRun in its own (which sources the hooks
    first), so the script puts ours back in place, copies the icon to the
    top level for `.DirIcon`, makes everything world-readable, and runs
-   **appimagetool** (also `continuous`; it downloads the type2 runtime).
+   **appimagetool** with a pinned type 2 runtime. Both files are checked
+   before use. The matching source archive is built alongside each AppImage
+   and included in the release checksums.
 
 **`AppRun`** sources linuxdeploy's hooks itself (schemas, pixbuf loaders,
 `GTK_PATH`, `XDG_DATA_DIRS`), then undoes two of the GTK plugin's choices:
@@ -925,7 +927,9 @@ The app updates itself from dist.thenets.org ([release.md](release.md)),
 on the shared core the Windows app uses (`dotnet/src/Neo.Update`; its files
 are listed in [windows.md](windows.md#updates)): the channel's signed
 `manifest.json`, then the file, checked for size, SHA-256 and its own
-ed25519 signature before anything is done with it. What it can do depends on
+ed25519 signature before anything is done with it. The updater tracks the
+highest verified manifest build separately for Stable and Beta and refuses a
+manifest below that build. What it can do depends on
 how it was installed (`LinuxInstall.Detect` in
 `linux/src/Neo.Platform.Linux/Updates/LinuxUpdateInstallers.cs`):
 
@@ -964,9 +968,9 @@ releases yet" on a manual one. The bar also says, once, how the last update
 went (`NEO_UPDATE_RESULT`).
 
 **On or off.** Off in debug builds, in test mode and with the fake engine;
-`NEO_UPDATER=1` forces it on and `NEO_UPDATER=0` off; `NEO_UPDATE_FEED`
-and `NEO_UPDATE_PUBKEY` point it at a test site and key, exactly as on
-Windows. Settings says why when it is off. Test mode's `update` word says
+`NEO_UPDATER=1` forces it on and `NEO_UPDATER=0` off. Debug builds read
+`NEO_UPDATE_FEED` and `NEO_UPDATE_PUBKEY` for local update tests. Settings
+says why when it is off. Test mode's `update` word says
 what the updater and the bar say (`update check` is Check now).
 
 ### The AppImage
@@ -1098,6 +1102,8 @@ says).
 
 End to end, in the VM only, never with the real signing key or the real
 remote: a throwaway key and a local site.
+Use the Debug configuration in the scratch tree's AppImage build script
+when building the test packages to enable feed and key overrides.
 
 ```sh
 dist keygen --key "$tmp/e2e.key"                     # prints the public key
@@ -1108,9 +1114,8 @@ python3 -m http.server 8765 --bind 192.168.64.1 --directory "$tmp/www"
 ```
 
 Copy the 0.0.1 AppImage into the VM and start it in the session
-(`run-session.sh`) with `NEO_UPDATE_FEED=http://192.168.64.1:8765/mumble-neo`
-and `NEO_UPDATE_PUBKEY=<the throwaway key>`; in test mode (to drive it
-with `press` and `update`) add `NEO_UPDATER=1`. Flip a byte of the
+(`run-session.sh`) with `NEO_UPDATE_FEED=http://192.168.64.1:8765/mumble-neo`,
+`NEO_UPDATE_PUBKEY=<the throwaway key>` and `NEO_UPDATER=1`. Flip a byte of the
 published AppImage to see it refused; `NEO_UPDATE_TEST_FAIL=launch` (in the
 app's environment, which the helper inherits) shows the rollback.
 

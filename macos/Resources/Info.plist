@@ -38,8 +38,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Mumble Neo shows your camera to the people in your channel when you turn it on.</string>
 	<!-- Sparkle (Sources/NeoApp/Updater.swift, docs/macos.md "Updates").
-	     The feed is the stable channel's; the Beta choice in Settings and
-	     NEO_UPDATE_FEED replace it at run time (feedURLString(for:)). -->
+	     The feed is the stable channel's; Settings can select Beta. -->
 	<key>SUFeedURL</key>
 	<string>https://dist.thenets.org/mumble-neo/stable/appcast.xml</string>
 	<!-- dist.thenets.org's ed25519 key: every enclosure is signed with it. -->
@@ -55,5 +54,10 @@
 	<!-- Check the signature before unpacking the DMG (Sparkle 2.7.3+). -->
 	<key>SUVerifyUpdateBeforeExtraction</key>
 	<true/>
+	<!-- Authenticate appcast metadata and release notes before offering updates. -->
+	<key>SURequireSignedFeed</key>
+	<true/>
+	<key>SUSignedFeedFailureExpirationInterval</key>
+	<integer>0</integer>
 </dict>
 </plist>
