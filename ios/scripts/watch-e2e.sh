@@ -54,14 +54,18 @@ pid=""
 sqlite3 "$work/data/neo.db" "INSERT INTO channels(id,parent,name) VALUES (42,0,'Watch test');"
 start_server
 restarted=0
-name="Watch-$(uuidgen | cut -c1-12)"
+name="P-$(uuidgen | cut -c1-8)"
 # Populate only the isolated test iPhone. The watch must receive both the
 # address and the new self-signed leaf pin via WatchConnectivity.
 xcrun simctl terminate "$phone" "$bundle" 2>/dev/null || true
+# Address the simulator app's own preferences. A domain-only write can be
+# shadowed by a container value saved on an earlier successful login.
+preferences="$(xcrun simctl get_app_container "$phone" "$bundle" data)/Library/Preferences/$bundle"
 write_data() {
-    xcrun simctl spawn "$phone" defaults write "$bundle" "$1" -data "$(printf '%s' "$2" | xxd -p | tr -d '\n')"
+    xcrun simctl spawn "$phone" defaults write "$preferences" "$1" -data "$(printf '%s' "$2" | xxd -p | tr -d '\n')"
 }
-write_data mumble-neo:settings "{\"version\":13,\"settings\":{\"displayName\":\"$name\",\"defaultAddress\":\"$address\"}}"
+write_data mumble-neo:recent-servers "[]"
+write_data mumble-neo:settings "{\"version\":13,\"settings\":{\"rememberPassword\":false,\"displayName\":\"$name\",\"defaultAddress\":\"$address\"}}"
 write_data mumble-neo:trusted-certificates "{\"$address\":\"$pin\"}"
 result="$(xcrun simctl get_app_container "$watch" "$watch_bundle" data)/Documents/relay-result"
 rm -f "$result"
@@ -87,13 +91,44 @@ for _ in {1..120}; do
             echo "watch-e2e: rejoined the test channel and decoded browser voice"
             # Drive the real form against the same isolated, password-protected server.
             read -r -a version <<<"$(ios/scripts/version.sh)"
-            TEST_RUNNER_NEO_WATCH_TEST_PASSWORD="$test_password" xcodebuild -quiet \
-                -project ios/MumbleNeoCompanion.xcodeproj -configuration Debug \
-                -derivedDataPath ios/build/WatchDerivedData \
-                -clonedSourcePackagesDirPath "$PWD/ios/build/SourcePackages" -disableAutomaticPackageResolution \
-                -scheme WatchJoin -destination "platform=watchOS Simulator,id=$watch" \
-                -parallel-testing-enabled NO "${version[@]}" test
+            # Exercise both live apps together. Build serially, then give the
+            # two UI runners independent destinations and result bundles.
+            common=(-project ios/MumbleNeoCompanion.xcodeproj -configuration Debug
+                -derivedDataPath ios/build/WatchDerivedData
+                -clonedSourcePackagesDirPath "$PWD/ios/build/SourcePackages"
+                -disableAutomaticPackageResolution -parallel-testing-enabled NO)
+            for scheme in PhoneJoin WatchJoin; do
+                destination="platform=iOS Simulator,id=$phone"
+                if [[ "$scheme" == WatchJoin ]]; then destination="platform=watchOS Simulator,id=$watch"; fi
+                xcodebuild -quiet "${common[@]}" -scheme "$scheme" -destination "$destination" "${version[@]}" build-for-testing
+            done
+            export TEST_RUNNER_NEO_WATCH_TEST_PASSWORD="$test_password"
+            export TEST_RUNNER_NEO_WATCH_TEST_ADDRESS="$address"
+            run_ui() {
+                local scheme=$1 platform=$2 device=$3
+                local plan="" candidate
+                for candidate in "$products"/"${scheme}"_*.xctestrun; do
+                    if [[ -f "$candidate" && "$candidate" -nt "$plan" ]]; then plan=$candidate; fi
+                done
+                [[ -n "$plan" ]] || { echo "Missing $scheme UI test plan" >&2; return 1; }
+                xcodebuild -quiet test-without-building -xctestrun "$plan" \
+                    -destination "platform=$platform Simulator,id=$device" -parallel-testing-enabled NO \
+                    -resultBundlePath "$results/${4:-$scheme}.xcresult"
+            }
+            results=$(mktemp -d "$products/../../Logs/Test/Paired-XXXXXXXX")
+            echo "watch-e2e: paired UI results in $results"
+            # Without the phone signed in, channel choice must still work after login.
+            unset TEST_RUNNER_NEO_WATCH_TEST_NAME
+            run_ui WatchJoin watchOS "$watch" WatchRetry
             echo "watch-e2e: verified password retry, channel selection, switching and leave"
+            export TEST_RUNNER_NEO_WATCH_TEST_NAME="$name"
+            run_ui PhoneJoin iOS "$phone" &
+            phone_pid=$!
+            failed=0
+            run_ui WatchJoin watchOS "$watch" || failed=1
+            wait "$phone_pid" || failed=1
+            [[ $failed = 0 ]] || exit 1
+            echo "watch-e2e: both apps verified channel handoff, push-to-talk in each direction and leave"
             exit 0
             ;;
         *) cat "$result" >&2; exit 1 ;;

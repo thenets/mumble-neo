@@ -58,10 +58,21 @@ This phase bypasses CallKit.
 
 The WatchJoin UI test then submits a blank password, checks the rejection,
 enters the password with the watch keyboard, selects a channel, holds and
-releases the talk button, changes rooms and leaves. It saves screenshots
-in the Xcode test results. It uses real CallKit transactions and substitutes
-offline audio for the simulator's missing hardware activation callback.
-Neither phase records microphone input.
+releases the talk button, changes rooms and leaves.
+
+Finally, PhoneJoin and WatchJoin run together on the paired simulators.
+The iPhone signs in through its normal form and enters the test room.
+The watch waits for the phone's channel tree, selects the room before
+joining, and transmits a synthetic tone through the capture gate while
+the talk button is held. The phone checks the watch's speaking indicator
+and replies with its own test tone. Both clients verify that the peer
+stops speaking on release. The phone checks that it stays in the room
+when the watch leaves. Each run prints
+the directory containing the three Xcode result bundles and screenshots.
+
+The UI tests use real CallKit transactions and substitute offline audio
+for the simulator's missing hardware activation callback. All phases use
+synthetic input and leave the host microphone closed.
 The gate suites are `watch-unit` and `watch-e2e`.
 
 ## Identity and transport

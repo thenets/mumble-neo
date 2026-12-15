@@ -172,13 +172,15 @@ final class WatchCall: NSObject, ObservableObject, @preconcurrency CXProviderDel
                 guard !Task.isCancelled, self.id == id else { return }
                 do {
                     CallDiagnostics.record(.audio)
-                    if testingUI {
-                        try await audio.startPlaybackOnly(manualRendering: true)
-                    } else {
-                        try await audio.start { [weak client = self.client] data, seq in
-                            _ = client?.send(data, sequence: seq)
-                        }
+                    let send: @Sendable (Data, UInt16) -> Void = { [weak client = self.client] data, seq in
+                        _ = client?.send(data, sequence: seq)
                     }
+                    #if targetEnvironment(simulator)
+                    if testingUI { try await audio.startSimulatedCall(send: send) }
+                    else { try await audio.start(send: send) }
+                    #else
+                    try await audio.start(send: send)
+                    #endif
                     guard !Task.isCancelled, self.id == id else { await audio.stop(); return }
                     let (packets, output) = AsyncStream<WatchAudio.Packet>.makeStream(bufferingPolicy: .bufferingNewest(32))
                     playback = output

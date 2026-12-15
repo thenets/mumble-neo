@@ -89,7 +89,7 @@ targets:
     platform: watchOS
     sources:
       - path: WatchTests
-        excludes: [UI]
+        excludes: [UI, Phone]
     dependencies:
       - target: MumbleNeoWatch
     settings:
@@ -112,7 +112,27 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         SWIFT_VERSION: "6.0"
         TEST_TARGET_NAME: MumbleNeoWatch
+  MumbleNeoPhoneUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - WatchTests/Phone
+    dependencies:
+      - target: MumbleNeo
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.thenets.mumbleneo.ios.phoneuitests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "6.0"
+        TEST_TARGET_NAME: MumbleNeo
 schemes:
+  PhoneJoin:
+    build:
+      targets:
+        MumbleNeo: all
+    test:
+      targets:
+        - MumbleNeoPhoneUITests
   WatchJoin:
     build:
       targets:

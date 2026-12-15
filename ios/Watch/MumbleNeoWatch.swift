@@ -23,6 +23,7 @@ struct MumbleNeoWatchApp: App {
                                     Text(server.displayName).font(.caption).foregroundStyle(.secondary)
                                 }
                             }
+                            .accessibilityIdentifier(server.channels?.isEmpty == false ? "watch-server-with-channels" : "watch-server")
                         }
                     }
                     .navigationTitle("Servers")
@@ -126,6 +127,7 @@ private struct Conversation: View {
                     let active = member.id == me.id ? call.transmitting : call.speaking.contains(member.id)
                     Label(member.name, systemImage: active ? "waveform" : member.muted ? "mic.slash" : "person")
                         .foregroundStyle(active ? Color.green : Color.primary)
+                        .accessibilityValue(active ? "Speaking" : member.muted ? "Muted" : "")
                 }
             }
             Button("Leave", systemImage: "phone.down.fill", role: .destructive, action: call.leave)

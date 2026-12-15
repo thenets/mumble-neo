@@ -43,6 +43,35 @@ final class WatchAudio {
         try start(capture: WatchAudioCapture(send: send), offline: false)
     }
 
+    #if targetEnvironment(simulator)
+    private var testInput: Task<Void, Never>?
+
+    /// Drive the real capture gate, resampler and encoder with a silent
+    /// device and a synthetic input buffer for paired simulator UI tests.
+    func startSimulatedCall(send: @escaping @Sendable (Data, UInt16) -> Void) throws {
+        let source = try WatchAudioCapture(send: send)
+        let tap = try source.makeTap(input: format, output: format)
+        guard let input = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(WatchOpus.samples)),
+              let samples = input.floatChannelData?[0] else { throw WatchAudioError.inputUnavailable }
+        input.frameLength = input.frameCapacity
+        for i in 0..<WatchOpus.samples {
+            samples[i] = Float(0.3 * sin(2 * .pi * 550 * Double(i) / format.sampleRate))
+        }
+        try startPlaybackOnly(manualRendering: true)
+        capture = source
+        gate.withLock { $0 = source }
+        let rate = format.sampleRate
+        testInput = Task {
+            var offset: AVAudioFramePosition = 0
+            while !Task.isCancelled {
+                tap(input, AVAudioTime(sampleTime: offset, atRate: rate))
+                offset += AVAudioFramePosition(input.frameLength)
+                try? await Task.sleep(for: WatchOpus.frameInterval)
+            }
+        }
+    }
+    #endif
+
     /// Start receive-only playback. Manual rendering exercises the same mixer
     /// and player node using a virtual clock and no audio hardware.
     func startPlaybackOnly(manualRendering: Bool = false) throws {
@@ -60,6 +89,10 @@ final class WatchAudio {
     }
 
     func stop() {
+        #if targetEnvironment(simulator)
+        testInput?.cancel()
+        testInput = nil
+        #endif
         session = nil
         interruption = nil
         interrupted = false
