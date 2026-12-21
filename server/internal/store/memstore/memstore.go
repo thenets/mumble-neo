@@ -42,7 +42,8 @@ type guestAvatar struct {
 
 type memBlob struct {
 	model.Blob
-	lastUsed time.Time
+	lastUsed     time.Time
+	pendingUntil time.Time
 }
 
 var (
@@ -691,7 +692,7 @@ func (s *Store) PruneExpiredBans(_ context.Context, now time.Time) (int, error) 
 	return n - len(s.bans), nil
 }
 
-// PutBlob implements store.Store. Re-storing a hash only refreshes LastUsed.
+// PutBlob implements store.Store.
 func (s *Store) PutBlob(_ context.Context, b model.Blob) error {
 	if err := s.lock(); err != nil {
 		return err
@@ -701,10 +702,16 @@ func (s *Store) PutBlob(_ context.Context, b model.Blob) error {
 	if old, ok := s.blobs[b.Hash]; ok {
 		if now.After(old.lastUsed) {
 			old.lastUsed = now
-			s.blobs[b.Hash] = old
 		}
+		old.pendingUntil = time.Time{}
+		s.blobs[b.Hash] = old
 		return nil
 	}
+	s.storeBlob(b, now, time.Time{})
+	return nil
+}
+
+func (s *Store) storeBlob(b model.Blob, now, pendingUntil time.Time) {
 	if b.Created.IsZero() {
 		b.Created = now
 	}
@@ -712,7 +719,88 @@ func (s *Store) PutBlob(_ context.Context, b model.Blob) error {
 	if b.Data == nil {
 		b.Data = []byte{}
 	}
-	s.blobs[b.Hash] = memBlob{Blob: b, lastUsed: b.Created}
+	s.blobs[b.Hash] = memBlob{Blob: b, lastUsed: b.Created, pendingUntil: pendingUntil}
+}
+
+func (s *Store) prunePendingBlobs(now time.Time) int {
+	n := 0
+	for hash, b := range s.blobs {
+		if !b.pendingUntil.IsZero() && !b.pendingUntil.After(now) {
+			delete(s.blobs, hash)
+			n++
+		}
+	}
+	return n
+}
+
+func (s *Store) PrunePendingBlobs(_ context.Context, now time.Time) (int, error) {
+	if err := s.lock(); err != nil {
+		return 0, err
+	}
+	defer s.mu.Unlock()
+	return s.prunePendingBlobs(now), nil
+}
+
+func (s *Store) PutBlobUpload(_ context.Context, b model.Blob, limits store.BlobUploadLimits) (bool, error) {
+	if err := s.lock(); err != nil {
+		return false, err
+	}
+	defer s.mu.Unlock()
+	s.prunePendingBlobs(limits.Now)
+	if old, ok := s.blobs[b.Hash]; ok {
+		if limits.Now.After(old.lastUsed) {
+			old.lastUsed = limits.Now
+		}
+		if !old.pendingUntil.IsZero() && limits.Expires.After(old.pendingUntil) {
+			old.pendingUntil = limits.Expires
+		}
+		s.blobs[b.Hash] = old
+		return false, nil
+	}
+	var total, pending uint64
+	var count int
+	for _, b := range s.blobs {
+		size := uint64(len(b.Data))
+		total += size
+		if !b.pendingUntil.IsZero() {
+			pending += size
+			count++
+		}
+	}
+	if limits.MaxBytes > 0 && total+uint64(len(b.Data)) > limits.MaxBytes {
+		return false, store.ErrBlobStoreFull
+	}
+	if limits.ReserveBytes > 0 && limits.MaxBytes > 0 &&
+		total+uint64(len(b.Data)) > limits.MaxBytes-min(limits.MaxBytes, limits.ReserveBytes) ||
+		limits.PendingBytes > 0 && pending+uint64(len(b.Data)) > limits.PendingBytes ||
+		limits.PendingCount > 0 && count >= limits.PendingCount {
+		return false, store.ErrPendingBlobsFull
+	}
+	s.storeBlob(b, limits.Now, limits.Expires)
+	return true, nil
+}
+
+func (s *Store) UseBlobs(_ context.Context, hashes []model.Hash, now time.Time, publish bool) error {
+	if err := s.lock(); err != nil {
+		return err
+	}
+	defer s.mu.Unlock()
+	for _, h := range hashes {
+		b, ok := s.blobs[h]
+		if !ok || !b.pendingUntil.IsZero() && !b.pendingUntil.After(now) {
+			return store.ErrNotFound
+		}
+	}
+	if publish {
+		for _, h := range hashes {
+			b := s.blobs[h]
+			if now.After(b.lastUsed) {
+				b.lastUsed = now
+			}
+			b.pendingUntil = time.Time{}
+			s.blobs[h] = b
+		}
+	}
 	return nil
 }
 
@@ -724,10 +812,11 @@ func (s *Store) GetBlob(_ context.Context, h model.Hash) (model.Blob, error) {
 	}
 	defer s.mu.Unlock()
 	b, ok := s.blobs[h]
-	if !ok {
+	now := time.Now()
+	if !ok || !b.pendingUntil.IsZero() && !b.pendingUntil.After(now) {
 		return model.Blob{}, store.ErrNotFound
 	}
-	if now := time.Now(); now.Sub(b.lastUsed) > store.BlobTouchInterval {
+	if b.pendingUntil.IsZero() && now.Sub(b.lastUsed) > store.BlobTouchInterval {
 		b.lastUsed = now
 		s.blobs[h] = b
 	}
@@ -744,7 +833,7 @@ func (s *Store) BlobInfo(context.Context) ([]store.BlobMeta, error) {
 	defer s.mu.Unlock()
 	out := make([]store.BlobMeta, 0, len(s.blobs))
 	for _, b := range s.blobs {
-		out = append(out, store.BlobMeta{Hash: b.Hash, Mime: b.Mime, Size: int64(len(b.Data)), Created: b.Created, LastUsed: b.lastUsed})
+		out = append(out, store.BlobMeta{Hash: b.Hash, Mime: b.Mime, Size: int64(len(b.Data)), Created: b.Created, LastUsed: b.lastUsed, PendingUntil: b.pendingUntil})
 	}
 	slices.SortFunc(out, func(a, b store.BlobMeta) int { return bytes.Compare(a.Hash[:], b.Hash[:]) })
 	return out, nil
@@ -758,6 +847,30 @@ func (s *Store) DeleteBlob(_ context.Context, h model.Hash) error {
 	defer s.mu.Unlock()
 	delete(s.blobs, h)
 	return nil
+}
+
+func (s *Store) DeletePendingBlob(_ context.Context, h model.Hash) error {
+	if err := s.lock(); err != nil {
+		return err
+	}
+	defer s.mu.Unlock()
+	if b, ok := s.blobs[h]; ok && !b.pendingUntil.IsZero() {
+		delete(s.blobs, h)
+	}
+	return nil
+}
+
+func (s *Store) DeleteUnusedBlob(_ context.Context, h model.Hash, cutoff time.Time) (bool, error) {
+	if err := s.lock(); err != nil {
+		return false, err
+	}
+	defer s.mu.Unlock()
+	b, ok := s.blobs[h]
+	if !ok || !b.pendingUntil.IsZero() || b.lastUsed.After(cutoff) || b.Created.After(cutoff) {
+		return false, nil
+	}
+	delete(s.blobs, h)
+	return true, nil
 }
 
 // UsersByIDs implements store.Store.

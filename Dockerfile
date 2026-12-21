@@ -96,6 +96,7 @@ RUN set -eux; \
 		dpkg --add-architecture "$TARGETARCH"; \
 		cc="gcc libc6-dev gcc-$triplet libc6-dev:$TARGETARCH libvpx-dev:$TARGETARCH"; \
 	fi; \
+	sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.sources; \
 	apt-get update; \
 	DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl xz-utils make pkgconf nasm $cc; \
 	# ffmpeg.org resets connections now and then (a CI publish failed on one):
@@ -149,13 +150,37 @@ RUN set -eux; \
 		echo "(their copyright files are copyright.libvpx and copyright.glibc here):"; \
 		dpkg-query -W -f '  ${Package}:${Architecture} ${Version} (source package ${source:Package} ${source:Version})\n' \
 			"libvpx-dev:$TARGETARCH" "libc6-dev:$TARGETARCH"; \
-		echo "The source of those packages is in the Debian archive, for example"; \
-		echo "https://snapshot.debian.org/package/<source package>/<version>/."; \
+		echo "Their source and the ffmpeg tarball are in the accompanying"; \
+		echo "mumble-neo-ffmpeg-${TARGETARCH}-sources.tar.xz. Debian also archives"; \
+		echo "each version at https://snapshot.debian.org/package/."; \
 		echo ""; \
 		echo "The build recipe is the ffmpeg stage of the Dockerfile in the source"; \
 		echo "repository this image names in its org.opencontainers.image.source"; \
 		echo "label, at the revision in org.opencontainers.image.revision."; \
 	} > /out/doc/SOURCE
+
+# Export the matching source bundle with --target ffmpeg-sources and the same
+# target architecture as the image. This stage reuses the actual ffmpeg build
+# and its APT indices, so versions cannot drift between the binary and source.
+FROM ffmpeg AS ffmpeg-source-archive
+ARG TARGETARCH
+RUN set -eux; \
+	mkdir -p /out/sources/debian; \
+	cp /tmp/ffmpeg.tar.xz "/out/sources/ffmpeg-${FFMPEG_VERSION}.tar.xz"; \
+	cp -a /out/doc/. /out/sources/; \
+	cd /out/sources/debian; \
+	for pkg in "libvpx-dev:$TARGETARCH" "libc6-dev:$TARGETARCH"; do \
+		source="$(dpkg-query -W -f '${source:Package}=${source:Version}' "$pkg")"; \
+		apt-get source --download-only "$source"; \
+	done; \
+	cd /out/sources; \
+	find . -type f -print0 | sort -z | xargs -0 sha256sum > /out/SHA256SUMS; \
+	mv /out/SHA256SUMS .; \
+	tar --sort=name --mtime=@0 --numeric-owner --owner=0 --group=0 \
+		-cJf "/out/mumble-neo-ffmpeg-${TARGETARCH}-sources.tar.xz" .
+
+FROM scratch AS ffmpeg-sources
+COPY --from=ffmpeg-source-archive /out/*-sources.tar.xz /
 
 # ---------------------------------------------------------------- runtime
 FROM gcr.io/distroless/static-debian13:nonroot
@@ -174,6 +199,7 @@ COPY --from=build /out/mumble-neo /usr/local/bin/mumble-neo
 COPY --from=ffmpeg /out/ffmpeg /usr/local/bin/ffmpeg
 # Its licence, source and the copyright files of what is linked into it.
 COPY --from=ffmpeg /out/doc/ /usr/share/doc/ffmpeg/
+COPY --from=ffmpeg-sources /*-sources.tar.xz /usr/share/doc/ffmpeg/
 # The project's licence and the third-party notices of the server and the web
 # client it embeds (`make notices`; docs/licensing.md).
 COPY LICENSE licenses/server/THIRD_PARTY_NOTICES.txt /usr/share/doc/mumble-neo/

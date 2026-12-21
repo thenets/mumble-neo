@@ -31,26 +31,76 @@
       "title": "Mumble Neo server, web client and container image",
       "intro": [
         "This file lists the third-party software in the mumble-neo server binary, in the web client it embeds and serves to every browser (also at /THIRD_PARTY_NOTICES.txt on any mumble-neo server), and in the mumble-neo container image (as /usr/share/doc/mumble-neo/THIRD_PARTY_NOTICES.txt), with each component's licence and notices reproduced in full.",
-        "The container image also carries a statically linked ffmpeg (LGPL-2.1-or-later, with libvpx and the GNU C Library linked in) as a separate program, /usr/local/bin/ffmpeg. Its licence texts, the exact source it was built from and how it was configured are in /usr/share/doc/ffmpeg/ in the image. The packages of the distroless base image carry their own copyright files in /usr/share/doc/<package>/."
+        "The container image also carries a statically linked ffmpeg (LGPL-2.1-or-later, with libvpx and the GNU C Library linked in) as a separate program, /usr/local/bin/ffmpeg. Its licence texts, the matching source archive and build configuration are in /usr/share/doc/ffmpeg/ in the image. The packages of the distroless base image carry their own copyright files in /usr/share/doc/<package>/."
       ],
       "go": {
         "module": "server",
-        "packages": ["./cmd/mumble-neo"],
+        "packages": [
+          "./cmd/mumble-neo"
+        ],
         "cgo": false,
-        "platforms": ["linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64", "windows/amd64", "windows/arm64"],
+        "platforms": [
+          "linux/amd64",
+          "linux/arm64",
+          "darwin/amd64",
+          "darwin/arm64",
+          "windows/amd64",
+          "windows/arm64"
+        ],
         "where": "compiled into the server binary"
       },
       "npm": {
         "dir": "web",
         "where": "bundled into the web client"
       }
+    },
+    "native": {
+      "output": "licenses/native/THIRD_PARTY_NOTICES.txt",
+      "title": "Mumble Neo native clients",
+      "intro": [
+        "This report covers the native libraries used by the macOS, iPhone, Windows and Linux clients. The Go libneo implementation is the default. Packages built with the Rust libneo implementation include its separate crate notices."
+      ],
+      "go": {
+        "module": "server",
+        "packages": [
+          "./cmd/libneo"
+        ],
+        "cgo": true,
+        "platforms": [
+          "linux/amd64",
+          "linux/arm64",
+          "darwin/amd64",
+          "darwin/arm64",
+          "windows/amd64",
+          "windows/arm64",
+          "ios/arm64"
+        ],
+        "where": "compiled into the Go libneo core"
+      }
+    },
+    "apple": {
+      "output": "licenses/apple/SWIFT_NOTICES.txt",
+      "title": "Mumble Neo macOS and iPhone clients",
+      "intro": [
+        "This report covers the Swift protobuf runtime used by both Apple clients."
+      ]
+    },
+    "macos": {
+      "output": "licenses/apple/SPARKLE_NOTICES.txt",
+      "title": "Mumble Neo macOS updater",
+      "intro": [
+        "This report covers the components of the Sparkle framework distributed in the macOS app."
+      ]
     }
   },
   "overrides": {
     "npm:@bufbuild/protobuf": {
       "version": "2.16.0",
       "licence": "Apache-2.0 AND BSD-3-Clause",
-      "files": ["licenses/texts/protobuf-es-2.16.0-LICENSE", "licenses/texts/protobuf-es-2.16.0-google-protobuf-NOTICE"],
+      "files": [
+        "licenses/texts/protobuf-es-2.16.0-LICENSE",
+        "licenses/texts/protobuf-es-2.16.0-google-protobuf-NOTICE"
+      ],
       "note": "The npm tarball carries no licence file. LICENSE is the repository's (https://github.com/bufbuild/protobuf-es, tag v2.16.0; upstream has no NOTICE file). The BSD-3-Clause notice is the header of dist/esm/wire/varint.js in the package (code derived from Google's protobuf), with the comment markers removed."
     }
   },
@@ -60,9 +110,15 @@
       "version": "1.5.2",
       "url": "https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz",
       "licence": "BSD-3-Clause",
-      "files": ["server/internal/opusnorm/libopus/COPYING"],
-      "paths": ["server/internal/opusnorm/libopus/"],
-      "ships_in": ["server"],
+      "files": [
+        "server/internal/opusnorm/libopus/COPYING"
+      ],
+      "paths": [
+        "server/internal/opusnorm/libopus/"
+      ],
+      "ships_in": [
+        "server"
+      ],
       "where": "compiled to WebAssembly by scripts/build-opus-wasm.sh and embedded in the server binary (Opus normalisation for classic Mumble clients)"
     },
     {
@@ -70,19 +126,34 @@
       "version": "1.5.2",
       "url": "https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz",
       "licence": "BSD-3-Clause",
-      "files": ["macos/Sources/COpus/COPYING"],
-      "paths": ["macos/Sources/COpus/"],
-      "ships_in": [],
-      "where": "the native macOS and iPhone apps (COpus) and the .NET apps' opus library; their notices are a later slice"
+      "files": [
+        "macos/Sources/COpus/COPYING"
+      ],
+      "paths": [
+        "macos/Sources/COpus/"
+      ],
+      "ships_in": [
+        "native"
+      ],
+      "where": "the native macOS and iPhone apps (COpus) and the .NET apps' opus library",
+      "version_from": {
+        "file": "macos/Sources/COpus/VERSION",
+        "pattern": "^libopus (.+)$"
+      }
     },
     {
       "name": "Emscripten runtime and system libraries",
       "version": "4.0.8",
       "url": "https://github.com/emscripten-core/emscripten/tree/4.0.8",
       "licence": "MIT OR NCSA",
-      "files": ["licenses/texts/emscripten-4.0.8-LICENSE", "licenses/texts/emscripten-4.0.8-musl-COPYRIGHT"],
+      "files": [
+        "licenses/texts/emscripten-4.0.8-LICENSE",
+        "licenses/texts/emscripten-4.0.8-musl-COPYRIGHT"
+      ],
       "paths": [],
-      "ships_in": ["server"],
+      "ships_in": [
+        "server"
+      ],
       "where": "the emsdk 4.0.8 toolchain that builds opus.wasm and rnnoise.wasm links parts of its C library (musl, MIT) into them, and rnnoise.js is its JavaScript runtime. The second text is musl's COPYRIGHT as Emscripten 4.0.8 ships it (system/lib/libc/musl/COPYRIGHT)"
     },
     {
@@ -90,9 +161,15 @@
       "version": "0.2",
       "url": "https://github.com/xiph/rnnoise/releases/download/v0.2/rnnoise-0.2.tar.gz",
       "licence": "BSD-3-Clause",
-      "files": ["web/vendor/rnnoise/COPYING"],
-      "paths": ["web/vendor/rnnoise/"],
-      "ships_in": ["server"],
+      "files": [
+        "web/vendor/rnnoise/COPYING"
+      ],
+      "paths": [
+        "web/vendor/rnnoise/"
+      ],
+      "ships_in": [
+        "server"
+      ],
       "where": "the web client's noise removal (rnnoise.wasm, with the 2024 model compiled in), built by scripts/build-rnnoise-wasm.sh"
     },
     {
@@ -100,9 +177,16 @@
       "version": "commit d375b2d8309e0935d165700c91da9de862a99c31",
       "url": "https://github.com/Rikorose/DeepFilterNet/tree/d375b2d8309e0935d165700c91da9de862a99c31",
       "licence": "MIT OR Apache-2.0",
-      "files": ["web/vendor/deepfilter/LICENSE-MIT", "web/vendor/deepfilter/LICENSE-APACHE"],
-      "paths": ["web/vendor/deepfilter/"],
-      "ships_in": ["server"],
+      "files": [
+        "web/vendor/deepfilter/LICENSE-MIT",
+        "web/vendor/deepfilter/LICENSE-APACHE"
+      ],
+      "paths": [
+        "web/vendor/deepfilter/"
+      ],
+      "ships_in": [
+        "server"
+      ],
       "where": "the web client's stronger noise removal (df.js, df_bg.wasm and the DeepFilterNet3_onnx model), built by scripts/build-deepfilter-wasm.sh. Used under the MIT licence; upstream has no NOTICE file. The model weights come from the same repository, whose README dual-licenses all of its code under these terms."
     },
     {
@@ -110,9 +194,13 @@
       "version": "as DeepFilterNet commit d375b2d8 resolves them for wasm32",
       "url": "https://crates.io/",
       "licence": "Apache-2.0 AND BSD-3-Clause AND CC0-1.0 AND MIT AND Unicode-DFS-2016",
-      "files": ["web/vendor/deepfilter/CRATES-LICENSES.txt"],
+      "files": [
+        "web/vendor/deepfilter/CRATES-LICENSES.txt"
+      ],
       "paths": [],
-      "ships_in": ["server"],
+      "ships_in": [
+        "server"
+      ],
       "where": "libDF's dependencies (tract, ndarray, rustfft, wasm-bindgen and the others listed in the text), compiled into df_bg.wasm. Each crate is under its own licence, listed with its texts; where a crate offers a choice, it is used under MIT. The text is generated by scripts/build-deepfilter-wasm.sh (--licences-only rewrites just that file)."
     },
     {
@@ -120,9 +208,15 @@
       "version": "@fontsource/open-sans 5.3.0",
       "url": "https://github.com/googlefonts/opensans",
       "licence": "OFL-1.1",
-      "files": ["web/vendor/open-sans/OFL.txt"],
-      "paths": ["web/vendor/open-sans/"],
-      "ships_in": ["server"],
+      "files": [
+        "web/vendor/open-sans/OFL.txt"
+      ],
+      "paths": [
+        "web/vendor/open-sans/"
+      ],
+      "ships_in": [
+        "server"
+      ],
       "where": "the web client's fallback UI font (woff2 files, unmodified)"
     },
     {
@@ -130,10 +224,75 @@
       "version": "master, fetched 2026-10-25",
       "url": "https://github.com/mumble-voip/mumble",
       "licence": "BSD-3-Clause",
-      "files": ["proto/mumble/LICENSE"],
-      "paths": ["proto/mumble/", "server/internal/acl/acl.go", "server/internal/mumble/cryptstate/"],
-      "ships_in": ["server"],
+      "files": [
+        "proto/mumble/LICENSE"
+      ],
+      "paths": [
+        "proto/mumble/",
+        "server/internal/acl/acl.go",
+        "server/internal/mumble/cryptstate/"
+      ],
+      "ships_in": [
+        "server"
+      ],
       "where": "Mumble.proto and MumbleUDP.proto (code generated from them is compiled into the server binary for classic Mumble clients); the permission engine (server/internal/acl, ported from src/ACL.cpp and src/Group.cpp) and the classic clients' OCB2 encryption (server/internal/mumble/cryptstate, ported from src/crypto/CryptStateOCB2.cpp)"
+    },
+    {
+      "name": "libvpx (native copy)",
+      "version": "1.17.0",
+      "url": "https://github.com/webmproject/libvpx/tree/v1.17.0",
+      "licence": "BSD-3-Clause",
+      "files": [
+        "licenses/texts/libvpx-1.17.0-LICENSE",
+        "licenses/texts/libvpx-1.17.0-PATENTS"
+      ],
+      "paths": [
+        "dotnet/scripts/vpx-source.sh"
+      ],
+      "ships_in": [
+        "native"
+      ],
+      "where": "the VP9 codec in the native clients",
+      "version_from": {
+        "file": "dotnet/scripts/vpx-source.sh",
+        "pattern": "^vpx_version=(.+)$"
+      }
+    },
+    {
+      "name": "Sparkle",
+      "version": "2.10.1",
+      "url": "https://github.com/sparkle-project/Sparkle/tree/2.10.1",
+      "licence": "MIT AND BSD-2-Clause AND Zlib",
+      "files": [
+        "licenses/texts/sparkle-2.10.1-LICENSE"
+      ],
+      "paths": [],
+      "ships_in": [
+        "macos"
+      ],
+      "where": "the macOS client updater; the upstream license includes Sparkle’s external licenses",
+      "version_from": {
+        "file": "macos/Package.resolved",
+        "swift_package": "sparkle"
+      }
+    },
+    {
+      "name": "SwiftProtobuf",
+      "version": "1.39.0",
+      "url": "https://github.com/apple/swift-protobuf/tree/1.39.0",
+      "licence": "Apache-2.0",
+      "files": [
+        "licenses/texts/swift-protobuf-1.39.0-LICENSE"
+      ],
+      "paths": [],
+      "ships_in": [
+        "apple"
+      ],
+      "where": "the Swift protobuf runtime of the macOS and iPhone clients",
+      "version_from": {
+        "file": "macos/Package.resolved",
+        "swift_package": "swift-protobuf"
+      }
     }
   ]
 }

@@ -22,12 +22,19 @@ import UIKit
 struct MumbleNeoApp: App {
     @State private var context: AppContext
     @Environment(\.scenePhase) private var scenePhase
+    #if WATCH_COMPANION
+    private let watchConfiguration: PhoneWatchConfigurationPublisher?
+    #endif
 
     init() {
         let version = LibNeoClient.version.replacingOccurrences(of: " ", with: "_")
         FileHandle.standardOutput.write(Data("neotest ready version=\(version)\n".utf8))
         let context = AppContext()
         _context = State(initialValue: context)
+        #if WATCH_COMPANION
+        watchConfiguration = context.launch.ephemeral ? nil : PhoneWatchConfigurationPublisher(model: context.model)
+        watchConfiguration?.start()
+        #endif
         context.start()
         // Leave the server cleanly when the system ends the app (it rarely
         // says so; a suspended app is just killed), as macOS's
@@ -50,7 +57,12 @@ struct MumbleNeoApp: App {
         .onChange(of: scenePhase) { _, phase in
             // The audio keeps running in the background (UIBackgroundModes
             // audio); coming back may find the microphone allowed.
-            if phase == .active { context.phoneAudio?.appBecameActive() }
+            if phase == .active {
+                context.phoneAudio?.appBecameActive()
+                #if WATCH_COMPANION
+                watchConfiguration?.refresh()
+                #endif
+            }
         }
     }
 }

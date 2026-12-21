@@ -29,7 +29,7 @@ browser.
 | macOS | native, Intel and Apple silicon | macOS 15 or later |
 | Windows | native, x64 and ARM64 | Windows 11 |
 | Linux | AppImage or Flatpak, x86_64 and aarch64 | a current desktop |
-| Android | APK | Android 10 or later |
+| Android | Native APK on Beta | Android 10 or later, arm64 or x86-64 |
 
 The native desktop apps cover joining, channels, chat, voice and camera
 video. Screen sharing, attachments and the administration screens are in the
@@ -37,17 +37,20 @@ web client for now: open the server's address in a browser.
 
 ## Installing
 
-The builds are not signed with a platform certificate yet, so each system
-asks once:
+Follow the steps for your device.
 
-- **macOS:** open the `.dmg` and drag the app to Applications. On the first
-  start, allow it under System Settings › Privacy & Security › Open Anyway.
+- **macOS** — Open the `.dmg` and drag the app to Applications.
 - **Windows:** unpack the `.zip` into a folder of your own (not Program
   Files) and start `MumbleNeo.exe`. On the SmartScreen notice, choose More
   info › Run anyway.
 - **Linux:** make the AppImage executable and run it, or install the
   `.flatpak` file.
-- **Android:** open the `.apk` and allow your browser to install apps.
+- **Android** — Open the signed `.apk` and allow your browser to install
+  apps. To try the native app, choose Beta. **Keep the old app installed
+  and update it in place.** Uninstalling or clearing data erases your
+  identity keys. For each registered account, enter the original server
+  address, choose **Recover previous account**, check the name and tap
+  **Link account**. Enter passwords and tokens again.
 
 After that the apps keep themselves up to date from this site. They never
 restart in the middle of a call. The Flatpak only tells you about a new

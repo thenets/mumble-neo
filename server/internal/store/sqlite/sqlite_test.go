@@ -111,6 +111,44 @@ func TestMigrationsOrdered(t *testing.T) {
 	}
 }
 
+func TestBlobPendingMigrationPreservesExistingBlobs(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), FileName)
+	ms, err := migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := sql.Open("sqlite", dsn(path, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := &Store{w: w, now: time.Now}
+	if err := old.migrateTo(ctx, ms[:6]); err != nil {
+		t.Fatal(err)
+	}
+	hash := model.Hash{1, 2, 3}
+	then := time.Now().Add(-24 * time.Hour).UnixNano()
+	if _, err := w.ExecContext(ctx, `INSERT INTO blobs(hash, mime, size, data, created, last_used)
+		VALUES (?, 'text/plain', 3, ?, ?, ?)`, hash[:], []byte("old"), then, then); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if n, err := s.PrunePendingBlobs(ctx, time.Now()); n != 0 || err != nil {
+		t.Fatalf("pruned pre-migration content: %d, %v", n, err)
+	}
+	if b, err := s.GetBlob(ctx, hash); err != nil || string(b.Data) != "old" {
+		t.Fatalf("pre-migration blob: %q, %v", b.Data, err)
+	}
+}
+
 func TestRefusesNewerSchema(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), FileName)

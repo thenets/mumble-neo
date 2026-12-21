@@ -119,6 +119,12 @@ add ios-unit unit 'if why=$(ios/scripts/toolchain.sh); then mkdir -p macos/build
 # xcframeworks and uses the simulator ios-unit tests on. Without the toolchain
 # it passes with a SKIPPED line.
 add ios-e2e e2e 'if why=$(ios/scripts/toolchain.sh); then mkdir -p macos/build && lockf -k macos/build/xcframeworks.lock make -s --no-print-directory ios-e2e; else echo "ios-e2e: SKIPPED: $why"; fi'
+# Optional until the Rust core becomes a shipping dependency.
+add rust-core unit 'export PATH="$PATH:$HOME/.cargo/bin"; if command -v cargo >/dev/null && command -v cbindgen >/dev/null; then make -s --no-print-directory rust-core; else echo "rust-core: SKIPPED: cargo and cbindgen required"; fi'
+add rust-interop e2e 'export PATH="$PATH:$HOME/.cargo/bin"; if command -v cargo >/dev/null; then make -s --no-print-directory rust-interop; else echo "rust-interop: SKIPPED: cargo required"; fi'
+# Watch tests share the generated companion project and iOS package cache.
+add watch-unit unit 'if why=$(ios/scripts/watch-toolchain.sh); then mkdir -p macos/build && lockf -k macos/build/xcframeworks.lock make -s --no-print-directory watch-test; else echo "watch-unit: SKIPPED: $why"; fi'
+add watch-e2e e2e 'if why=$(ios/scripts/watch-toolchain.sh); then mkdir -p macos/build && lockf -k macos/build/xcframeworks.lock make -s --no-print-directory watch-e2e; else echo "watch-e2e: SKIPPED: $why"; fi'
 # Its end-to-end suite runs only in the mumble-neo-mac test VM (MACOS_GATE=1).
 add macos-e2e e2e 'if [ "${MACOS_GATE:-}" != 1 ]; then echo "macos-e2e: SKIPPED: runs only with MACOS_GATE=1 (the mumble-neo-mac test VM)"; elif why=$(macos/scripts/toolchain.sh); then make -s --no-print-directory macos-e2e; else echo "macos-e2e: SKIPPED: $why"; fi'
 # The .NET code of the native clients (dotnet/; windows-unit before it moved
@@ -141,6 +147,7 @@ add linux-e2e e2e 'if [ "${LINUX_GATE:-}" != 1 ]; then echo "linux-e2e: SKIPPED:
 # than failing the gate (`make android-sdk` installs them in user space).
 # --no-daemon: no Gradle daemon left holding memory after the gate.
 add android unit 'if android/scripts/sdk.sh --env >/dev/null 2>&1; then make -s --no-print-directory android-test ANDROID_GRADLE_FLAGS=--no-daemon; else echo "android: SKIPPED: no JDK 21 / Android SDK here (make android-sdk installs them; JAVA_HOME / ANDROID_HOME are used when set)"; fi'
+add android-e2e e2e 'if [ -n "${ANDROID_SERIALS:-}" ]; then make -s --no-print-directory android-e2e; else echo "android-e2e: SKIPPED: set ANDROID_SERIALS to two dedicated booted emulators"; fi'
 # Not in the default gate; ask for them by name.
 add integration extra 'cd server && go test -count=1 ./test/integration/...'
 
@@ -153,7 +160,7 @@ declare -A EST=(
 	[screenshare-net]=290 [dialogs-lab]=120 [transfers-ui]=110 [camera]=80 [screenshare]=70 [go]=60 [update]=42 [screenshare-ui]=42
 	[settings]=28 [photo-viewer]=28 [avatar-ui]=27 [admin-settings]=26
 	[default-voice]=26 [devices]=60 [e2ee]=24 [status]=19 [vista-lab]=18 [classic-ui]=16
-	[desktop-tauri]=60 [android]=40 [macos-unit]=60 [ios-unit]=60 [ios-e2e]=150 [macos-e2e]=150 [dotnet-unit]=45 [windows-e2e]=180 [linux-unit]=120 [linux-e2e]=240 [admin]=15 [join]=15 [voice]=14 [theme-ui]=14 [status-ui]=25 [reconnect]=11 [avatar]=10
+	[desktop-tauri]=60 [android]=40 [android-e2e]=240 [macos-unit]=60 [ios-unit]=60 [ios-e2e]=150 [rust-core]=90 [rust-interop]=150 [watch-unit]=60 [watch-e2e]=150 [macos-e2e]=150 [dotnet-unit]=45 [windows-e2e]=180 [linux-unit]=120 [linux-e2e]=240 [admin]=15 [join]=15 [voice]=14 [theme-ui]=14 [status-ui]=25 [reconnect]=11 [avatar]=10
 	[vitest]=8 [cert]=8 [e2e]=5 [unsupported]=3 [notices]=3
 )
 mapfile -t ORDER < <(for n in "${ORDER[@]}"; do

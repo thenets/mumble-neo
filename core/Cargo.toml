@@ -1,0 +1,12 @@
+[workspace]
+resolver = "3"
+members = ["neo-proto", "neo-e2ee", "neo-wire", "neo-transport", "neo-client", "neo-ffi", "neo-android"]
+exclude = ["vendor/wtransport"]
+
+[patch.crates-io]
+wtransport = { path = "vendor/wtransport" }
+
+[profile.release]
+lto = "thin"
+opt-level = "z"
+strip = "debuginfo"

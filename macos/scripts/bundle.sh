@@ -28,6 +28,13 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin/NeoApp" "$app/Contents/MacOS/MumbleNeo"
 cp "$here/Resources/Info.plist" "$app/Contents/Info.plist"
 cp "$here/Resources/AppIcon.icns" "$app/Contents/Resources/"
+resources="$app/Contents/Resources"
+reports=("$root/licenses/native/THIRD_PARTY_NOTICES.txt" "$root/licenses/apple/SWIFT_NOTICES.txt" "$root/licenses/apple/SPARKLE_NOTICES.txt")
+if [ "${NEO_CORE:-go}" = rust ]; then
+	reports+=("$root/licenses/core/RUST_NOTICES.txt")
+fi
+cat "${reports[@]}" > "$resources/THIRD_PARTY_NOTICES.txt"
+textutil -convert rtf -format txt -encoding UTF-8 -output "$resources/Credits.rtf" "$resources/THIRD_PARTY_NOTICES.txt"
 # SwiftPM resource bundles of the dependencies (privacy manifests).
 for b in "$bin"/*.bundle; do
 	[ -e "$b" ] && cp -R "$b" "$app/Contents/Resources/"

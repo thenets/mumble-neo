@@ -26,14 +26,19 @@ public sealed class MemoryUpdatePrefsStore : IUpdatePrefsStore
     public void Save(byte[] data) => _data = data;
 }
 
-public sealed class UpdatePrefs(IUpdatePrefsStore store)
+public sealed class UpdatePrefs(IUpdatePrefsStore store, bool persistBuilds = true)
 {
+    private readonly object _gate = new();
+    private readonly Dictionary<UpdateChannel, long> _seenBuilds = [];
+
     private sealed record Doc
     {
         [JsonPropertyName("version")] public int Version { get; init; } = 1;
         [JsonPropertyName("channel")] public string Channel { get; init; } = UpdateChannels.Default.Id();
         [JsonPropertyName("automatic")] public bool Automatic { get; init; } = true;
         [JsonPropertyName("lastCheck")] public DateTimeOffset? LastCheck { get; init; }
+        [JsonPropertyName("stableBuild")] public long StableBuild { get; init; }
+        [JsonPropertyName("betaBuild")] public long BetaBuild { get; init; }
     }
 
     private Doc Read()
@@ -50,13 +55,39 @@ public sealed class UpdatePrefs(IUpdatePrefsStore store)
 
     private void Write(Func<Doc, Doc> f)
     {
-        try
+        lock (_gate)
         {
-            store.Save(JsonSerializer.SerializeToUtf8Bytes(f(Read())));
+            try
+            {
+                store.Save(JsonSerializer.SerializeToUtf8Bytes(f(Read())));
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // Keep running if preferences are unwritable.
+            }
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+    }
+
+    /// <summary>Remember the newest authenticated manifest build for the channel.</summary>
+    internal void RememberBuild(UpdateChannel channel, long build)
+    {
+        if (build <= 0)
+            throw new UpdateException(UpdateError.BadManifest, "The update information has an invalid build number.");
+        lock (_gate)
         {
-            // Not kept: applies for this launch only through the caller's state.
+            var latest = _seenBuilds.GetValueOrDefault(channel);
+            if (persistBuilds)
+            {
+                var stored = Read();
+                latest = Math.Max(latest, channel == UpdateChannel.Beta ? stored.BetaBuild : stored.StableBuild);
+            }
+            if (build < latest)
+                throw new UpdateException(UpdateError.BadManifest, $"The update server offered build {build}, older than the verified {channel.Label()} build {latest}.");
+            if (build == latest) return;
+
+            _seenBuilds[channel] = build;
+            if (persistBuilds)
+                Write(d => channel == UpdateChannel.Beta ? d with { BetaBuild = build } : d with { StableBuild = build });
         }
     }
 

@@ -1,7 +1,7 @@
 # CI: the Go, web and protobuf checks and the browser suites of
 # `make e2e-all`, on every push to main, every pull request and by hand
 # (docs/ci.md). It only tests: nothing is published from here. The container
-# image is built from main and from release tags after this workflow passes.
+# image is built externally from main and release tags after CI passes.
 #
 # Keep the file name (ci.yaml) and the workflow name (CI): both are relied on
 # outside this repository.
@@ -24,8 +24,7 @@ on:
 permissions:
   contents: read
 
-# A newer push to a pull request cancels the run it supersedes; runs on main
-# always finish, so every commit there gets a result.
+# A newer push cancels an in-progress run only on pull requests.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -37,6 +36,7 @@ env:
   NODE_VERSION: "24"
   # Never fetch another Go toolchain than the one set up (as the Dockerfile).
   GOTOOLCHAIN: local
+  GOFLAGS: "-p=2"
 
 jobs:
   go:
@@ -50,10 +50,10 @@ jobs:
       # -race needs cgo.
       CGO_ENABLED: "1"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: server/go.sum
@@ -76,10 +76,10 @@ jobs:
       # playwright is only needed by the browser suites (the e2e-all job).
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
@@ -97,21 +97,21 @@ jobs:
     env:
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: server/go.sum
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
           cache-dependency-path: web/package-lock.json
       # protoc 3.21.12 and protoc-gen-go v1.36.11 come from scripts/tools/
       # (protoc: the release zip, checked against its SHA-256), into .tools/.
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .tools
           key: proto-tools-${{ runner.os }}-${{ hashFiles('scripts/tools/protoc.sh', 'scripts/tools/protoc-gen-go.sh') }}
@@ -149,14 +149,14 @@ jobs:
       SHARD_1: relay update harness server-status
       VIDEO: screenshare camera
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: server/go.sum
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
@@ -164,7 +164,7 @@ jobs:
       - name: Playwright version (web/package-lock.json)
         id: pw
         run: echo "version=$(node -p "require('./web/package-lock.json').packages['node_modules/playwright'].version")" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ steps.pw.outputs.version }}
@@ -183,8 +183,7 @@ jobs:
         env:
           SHARD: ${{ matrix.shard }}
           VIDEO_WANTED: ${{ inputs.video_suites && 'yes' || 'no' }}
-          # One suite at a time, as E2E_JOBS=1 on the old Forgejo runner;
-          # the binary is already built.
+          # One suite at a time. The binary is already built.
           JOBS: "1"
           GATE_BUILD: "0"
           GATE_LOGS: ${{ github.workspace }}/.gate/logs/ci
@@ -210,7 +209,7 @@ jobs:
       - name: suite e2e (web/e2e.mjs)
         if: matrix.shard == 2 && !cancelled()
         run: E2E_TARGET=../e2e.mjs web/integration/run.sh
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: e2e-logs-shard-${{ matrix.shard }}

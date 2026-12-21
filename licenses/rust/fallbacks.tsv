@@ -1,0 +1,32 @@
+alloc-stdlib/0.3.0	alloc-stdlib-0.3.0-LICENSE
+asn1-rs-impl/0.2.0	asn1-rs-impl-0.2.0-APACHE	asn1-rs-impl-0.2.0-MIT
+block2/0.6.2	objc2-LICENSE.md	MIT.txt
+dispatch2/0.3.1	objc2-LICENSE.md	MIT.txt
+dlopen2/0.8.2	dlopen2-0.8.2-LICENSE
+dlopen2_derive/0.4.3	dlopen2-0.8.2-LICENSE
+httlib-huffman/0.3.4	httlib-huffman-0.3.4-LICENSE
+jni-sys-macros/0.4.1	jni-sys-0.4.1-MIT
+libappindicator-sys/0.9.0	libappindicator-sys-0.9.0-MIT
+objc2-app-kit/0.3.2	objc2-LICENSE.md	MIT.txt
+objc2-cloud-kit/0.3.2	objc2-LICENSE.md	MIT.txt
+objc2-core-data/0.3.2	objc2-LICENSE.md	MIT.txt
+objc2-core-foundation/0.3.2	objc2-LICENSE.md	MIT.txt
+objc2-core-graphics/0.3.2	objc2-LICENSE.md	MIT.txt
+objc2-core-image/0.3.2	objc2-LICENSE.md	MIT.txt
+objc2-core-location/0.3.2	objc2-LICENSE.md	MIT.txt
+objc2-core-text/0.3.2	objc2-LICENSE.md	MIT.txt
+objc2-core-video/0.3.2	objc2-LICENSE.md	MIT.txt
+objc2-encode/4.1.0	objc2-LICENSE.md	MIT.txt
+objc2-exception-helper/0.1.1	objc2-LICENSE.md	MIT.txt
+objc2-foundation/0.3.2	objc2-LICENSE.md	MIT.txt
+objc2-javascript-core/0.3.2	objc2-LICENSE.md	MIT.txt
+objc2-quartz-core/0.3.2	objc2-LICENSE.md	MIT.txt
+objc2-security/0.3.2	objc2-LICENSE.md	MIT.txt
+objc2-web-kit/0.3.2	objc2-LICENSE.md	MIT.txt
+objc2/0.6.5	objc2-LICENSE.md	MIT.txt
+rustls-platform-verifier-android/0.1.1	rustls-platform-verifier-0.6.2-MIT
+selectors/0.38.0	MPL-2.0
+webview2-com-macros/0.8.1	webview2-0.39.1-LICENSE
+webview2-com-sys/0.39.1	webview2-0.39.1-LICENSE	WebView2-1.0.3800.47-LICENSE	WebView2-1.0.3800.47-NOTICE
+webview2-com/0.39.1	webview2-0.39.1-LICENSE
+wtransport-proto/0.7.2	../../core/vendor/wtransport/LICENSE-APACHE	../../core/vendor/wtransport/LICENSE-MIT

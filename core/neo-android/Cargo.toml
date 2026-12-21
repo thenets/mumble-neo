@@ -1,0 +1,14 @@
+[package]
+name = "neo-android"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "neo_android"
+crate-type = ["cdylib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+neo-ffi = { path = "../neo-ffi" }
+rustls-platform-verifier = "0.6"

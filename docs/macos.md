@@ -57,7 +57,7 @@ Each is an environment variable, or a launch argument of the same name
 | `NEO_DIALOG`, `NEO_SETTINGS`, `NEO_APPEARANCE`, `NEO_FRAME` | Open a dialog or a Settings pane, force light or dark, place the window (screenshots). |
 | `NEO_TEST_*` | Test mode, below. |
 | `NEO_UPDATER=1\|0` | Run the self-updater even in a debug build, test mode or a fake run; or never ([Updates](#updates)). |
-| `NEO_UPDATE_FEED=<url>` | Check this http(s) appcast instead of the channel's (a local one, for an update test). Does not turn the updater on by itself. |
+| `NEO_UPDATE_FEED=<url>` | In Debug builds, check this http(s) appcast for an update test. Use `NEO_UPDATER=1` to enable the updater in Debug. |
 
 ## Where data lives
 
@@ -475,11 +475,15 @@ dist.thenets.org publishes per channel ([release.md](release.md)):
 - **Info.plist:** `SUFeedURL` (the stable feed), `SUPublicEDKey` (the site's
   ed25519 key; every enclosure carries a `sparkle:edSignature`),
   `SUEnableAutomaticChecks` (checks daily without asking first),
-  `SUScheduledCheckInterval` 86400 and `SUVerifyUpdateBeforeExtraction`.
+  `SUScheduledCheckInterval` 86400, `SUVerifyUpdateBeforeExtraction` and
+  `SURequireSignedFeed`. A signed appcast authenticates the metadata shown
+  by the updater. Signature failures remain blocking.
   `SUAutomaticallyUpdate` is unset: whether to download and install by
   itself is the user's choice in Sparkle's prompt.
 - **`sparkle:version`** is the build number, the app's `CFBundleVersion`
   (`git rev-list --count HEAD`, set by `bundle.sh`); Sparkle compares that.
+  The updater also saves the highest verified build offered for each channel
+  and rejects a later offer below it.
 - **A channel with nothing on it** answers 404. A scheduled check stays
   quiet (a log line on stderr). "Check for Updates…" asks the feed first (a
   HEAD request): on 404 or 410 it says "No releases on the Stable channel
@@ -500,7 +504,7 @@ dist.thenets.org publishes per channel ([release.md](release.md)):
   debug builds (`make macos`) and outside an `.app` bundle: no updater
   object is made, so nothing checks the network or shows a prompt, and the
   menu item is not there. `NEO_UPDATER=1` turns it on anyway, `NEO_UPDATER=0`
-  off; `NEO_UPDATE_FEED` points it at another appcast.
+  off. Debug builds can use `NEO_UPDATE_FEED` to select a local signed appcast.
 
 ### Embedding and signing
 
@@ -595,16 +599,17 @@ VM's scratch copy of the tree only:
 ```sh
 dist keygen --key ~/updtest/test.key
 /usr/libexec/PlistBuddy -c "Set :SUPublicEDKey $(dist pubkey --key ~/updtest/test.key)" macos/Resources/Info.plist
-cd macos && swift build -c release && cd ..
-NEO_VERSION=0.0.1 NEO_BUILD=1 CONFIG=release macos/scripts/bundle.sh
+swift build --package-path macos -c debug
+NEO_VERSION=0.0.1 NEO_BUILD=1 CONFIG=debug macos/scripts/bundle.sh
 ditto "macos/build/Mumble Neo.app" "/Applications/Mumble Neo.app"
-NEO_VERSION=0.0.2 NEO_BUILD=2 CONFIG=release macos/scripts/bundle.sh
+NEO_VERSION=0.0.2 NEO_BUILD=2 CONFIG=debug macos/scripts/bundle.sh
 macos/scripts/dmg.sh 0.0.2
 dist publish --config /dev/null --key ~/updtest/test.key --app-config dist.toml \
   --version 0.0.2 --channel beta --build 2 \
   --remote ~/updtest/site --base-url http://127.0.0.1:8765 macos/dist/MumbleNeo-0.0.2.dmg
+macos/scripts/appcasts.swift --sign ~/updtest/test.key ~/updtest/site/mumble-neo/beta/appcast.xml
 (cd ~/updtest/site && python3 -m http.server 8765 --bind 127.0.0.1) &
-NEO_EPHEMERAL=1 NEO_UPDATE_FEED=http://127.0.0.1:8765/mumble-neo/beta/appcast.xml \
+NEO_UPDATER=1 NEO_EPHEMERAL=1 NEO_UPDATE_FEED=http://127.0.0.1:8765/mumble-neo/beta/appcast.xml \
   "/Applications/Mumble Neo.app/Contents/MacOS/MumbleNeo"
 ```
 

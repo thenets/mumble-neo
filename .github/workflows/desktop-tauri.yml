@@ -1,28 +1,24 @@
 # Checks for the Tauri desktop app (desktop-tauri/, docs/desktop-tauri.md) on
-# GitHub, as desktop-tauri.yaml in .forgejo/workflows/ runs them: cargo test
-# and a debug build of the whole app on Linux. Nothing is packaged and the
-# smoke suite does not run (see that file for why).
+# GitHub: cargo test and a debug build on Linux.
 #
 # Safe for pull requests from forks: GitHub-hosted runner, read-only token, no
 # secrets, every action pinned by commit.
 #
 # Rust: the runner image's own rustup installs the stable toolchain; rustup
 # checks every component against the channel manifest's SHA-256 digests. No
-# installer script is downloaded (the Forgejo job pipes sh.rustup.rs to sh).
+# installer script is downloaded.
 name: desktop-tauri
 
 on:
   push:
     branches: [main]
-    paths:
+    paths: &tauri-paths
       - "desktop-tauri/**"
       - "design/icons/app-icons/icon.png"
+      - "Makefile"
       - ".github/workflows/desktop-tauri.yml"
   pull_request:
-    paths:
-      - "desktop-tauri/**"
-      - "design/icons/app-icons/icon.png"
-      - ".github/workflows/desktop-tauri.yml"
+    paths: *tauri-paths
   workflow_dispatch:
 
 permissions:
@@ -34,6 +30,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: "2"
 
 jobs:
   check:

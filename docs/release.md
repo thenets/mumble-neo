@@ -15,23 +15,25 @@ attached to the tag's GitHub release).
 
 ```sh
 make release-build   RELEASE_VERSION=1.2.3
-make release-publish RELEASE_VERSION=1.2.3 DIST_CHANNEL=beta
+make release-publish RELEASE_VERSION=1.2.3 DIST_CHANNEL=beta DIST_STAGE_DIR=/path/to/site-mirror
 ```
 
 - `release-build` runs `macos-dist`, `android-apk`, `windows-dist` and
   `linux-dist` one after the other, all with that version. The Windows and
   Linux ones build in their VMs. `RELEASE_TARGETS="macos-dist android-apk"`
   builds only some.
-- `release-publish` uploads every `*/dist` file of that version that
-  `dist.toml` claims, then writes the signed manifest, the Sparkle appcast and
-  the download pages. `DIST_FLAGS=--dry-run` shows what it would do.
+- `release-publish` adds the matching `*/dist` packages and generates channel
+  metadata in a local mirror. It signs and verifies each generated Sparkle
+  appcast before the mirror is ready to deploy. `DIST_FLAGS=--dry-run`
+  previews the `dist` operation.
 - Publishing the same version again adds the platforms built since; a file
   already published cannot change.
-- `dist promote --app-config dist.toml --version 1.2.3 --channel stable` moves
-  a version that was on `beta` to `stable` without uploading it again.
+- `DIST_STAGE_DIR=/path/to/site-mirror macos/scripts/stage-release.sh promote --app-config dist.toml --version 1.2.3 --channel stable`
+  copies the release to the stable channel's metadata and re-signs the appcasts.
 - The text on <https://dist.thenets.org/mumble-neo/> above the downloads is
-  [about.md](about.md) (`about` in `dist.toml`). After editing it, `dist
-  regen --app-config dist.toml` puts it on the site without a release.
+  [about.md](about.md) (`about` in `dist.toml`). Use
+  `DIST_STAGE_DIR=/path/to/site-mirror macos/scripts/stage-release.sh regen --app-config dist.toml`
+  to regenerate the staged pages and re-sign the appcasts.
 
 `RELEASE_VERSION` defaults to the newest `v*` tag. The build number is the
 commit count of `HEAD` (the macOS app's `CFBundleVersion`), and `HEAD` is
@@ -40,6 +42,29 @@ linked next to the version on the download page), so publish from the
 commit the packages were built from. A platform built later from another
 commit is published in its own run, with `RELEASE_COMMIT` set to that
 commit.
+
+### Appcast signing and deployment
+
+Seed `DIST_STAGE_DIR` with the current site tree so `dist` can preserve its
+release history. Set `DIST_SIGNING_KEY` to the release key file if it is
+stored outside `~/.config/dist/signing.key`. The staging command uses
+Sparkle's `sign_update` from the macOS SwiftPM build and checks the resulting
+signature with the public key in `macos/Resources/Info.plist`. Use inline
+release notes (`DIST_FLAGS='--notes-file path/to/notes.md'`) for staged
+appcasts. Sparkle also supports separately signed external release notes.
+[Sparkle publishing documentation](https://sparkle-project.org/documentation/publishing/)
+
+Before distributing the first build that requires signed feeds, sign and
+deploy both published channel appcasts. Verify both appcasts in the staged
+tree before deploying a release, promotion or regeneration:
+
+```sh
+macos/scripts/appcasts.swift "$DIST_STAGE_DIR"/mumble-neo/{stable,beta}/appcast.xml
+```
+
+For a channel that has yet to publish a macOS build, verify the appcast of
+each published channel. Deploy the completed mirror using the site's release
+process. Keep the signed appcast bytes unchanged in that process.
 
 ## The APK from the GitHub release
 
@@ -54,19 +79,22 @@ and the updater's URL stay on dist, and the updater still checks the bytes
 against the signed manifest. Every other platform is built and uploaded as
 above.
 
-So for a release, take the APK from the release instead of building it:
+For a release, download both names of the same 64-bit APK. The original
+name targets arm64 in the manifest and the second targets x86_64.
+The older updater must never see these as universal APKs.
 
 ```sh
 git checkout v1.2.3
-gh release download v1.2.3 -R thenets/mumble-neo -p 'mumble-neo-1.2.3.apk' -D android/dist
+gh release download v1.2.3 -R thenets/mumble-neo -p 'mumble-neo-1.2.3.apk' -p 'mumble-neo-1.2.3-x86_64.apk' -D android/dist
 make release-build   RELEASE_VERSION=1.2.3 RELEASE_TARGETS="macos-dist windows-dist linux-dist"
-make release-publish RELEASE_VERSION=1.2.3 DIST_CHANNEL=beta
+make release-publish RELEASE_VERSION=1.2.3 DIST_CHANNEL=beta DIST_STAGE_DIR=/path/to/site-mirror
 ```
 
 - A missing or different asset stops `release-publish` before it uploads
   anything. `dist` checks the bytes, not the signer: check the APK was
-  signed with the project's key (`apksigner verify --print-certs`; a
-  release run without the signing secrets signs with a debug key).
+  signed with the project's key (`apksigner verify --print-certs`).
+  Tagged Android builds stop if the keystore is missing. Compare the
+  signing certificate with the previous release before publishing.
 - The release workflows never replace a published asset
   ([ci.md](ci.md#releases-on-github)), so the bytes dist signed stay the
   bytes GitHub serves.
@@ -83,7 +111,7 @@ make release-publish RELEASE_VERSION=1.2.3 DIST_CHANNEL=beta
 |---|---|
 | `/mumble-neo/` | The download page |
 | `/mumble-neo/<channel>/manifest.json` (+ `.sig`) | The newest release of the channel, every platform; signed with the site's ed25519 key |
-| `/mumble-neo/<channel>/appcast.xml` | The same for Sparkle on macOS |
+| `/mumble-neo/<channel>/appcast.xml` | Sparkle's signed appcast on macOS |
 | `/mumble-neo/flatpak/repo/` | The signed Flatpak repository, one branch per channel |
 | `/mumble-neo/<channel>/org.thenets.MumbleNeo.flatpakref` | What `flatpak install` takes to add that repository and install the channel's branch |
 | `/mumble-neo/releases/<version>/` | The files; never rewritten. The APK's URL redirects to the tag's GitHub release asset |
@@ -118,10 +146,12 @@ Each client's updater documents how it reads and verifies the manifest
   ANDROID_HOME=~/Library/Android/sdk JAVA_HOME="$(/usr/libexec/java_home)" \
     make release-build RELEASE_VERSION=1.2.3 RELEASE_TARGETS=android-apk
   ```
-- **Windows**: not signed; zips, no installer. The app's self-update trusts
-  the site's ed25519 signature over the manifest and each zip, not
-  Authenticode, so it works unsigned; SmartScreen still warns on the first
-  launch of a downloaded zip.
+- **Windows**: `windows/scripts/publish.ps1` supports optional Authenticode
+  signing and verification before creating the zips. Supply the signing
+  certificate's thumbprint via `WINDOWS_SIGN_THUMBPRINT` and install the
+  Windows SDK's `signtool.exe` on the build host. `WINDOWS_SIGN_TOOL` can
+  give its full path. The updater verifies the site's Ed25519 signatures
+  over the manifest and each zip.
 - **iPhone** ([ios.md](ios.md)): simulator builds are unsigned; a device
   build would sign with the team in `IOS_TEAM_ID`, and none has been made
   yet.
@@ -129,7 +159,7 @@ Each client's updater documents how it reads and verifies the manifest
 ## Not there yet
 
 - **macOS** checks the site with Sparkle 2 ([macos.md](macos.md#updates)):
-  the channel's `appcast.xml`, chosen in Settings (Stable by default, or
+  the channel's signed `appcast.xml`, chosen in Settings (Stable by default, or
   Beta), daily and from "Check for Updates…". It is off in debug builds and
   test mode. Version 0.1.0 was published before the updater existed, so its
   users update once by hand. Checked in the test VM: the app starts with

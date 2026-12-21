@@ -7,7 +7,7 @@ public class NativeTests
     {
         var v = LibNeo.Version;
         Assert.Contains("protocol 2", v);
-        Assert.Contains("go1.", v);
+        Assert.Matches(@"go1\.|Rust ", v);
     }
 
     [Fact]

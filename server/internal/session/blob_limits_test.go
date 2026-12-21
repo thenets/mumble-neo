@@ -113,6 +113,58 @@ func TestBlobStoreCap(t *testing.T) {
 	}
 }
 
+func TestBlobPendingCapAndExpiry(t *testing.T) {
+	t.Parallel()
+	s := startServer(t, func(c *config.Config, o *session.Options) {
+		withBlobs(c, o)
+		c.BlobStoreMaxBytes = 512 << 10
+		c.MaxAttachmentBytes = 128 << 10
+	})
+	alice := neoclient.Join(t, s.url, s.opts("alice", 1))
+	bob := neoclient.Join(t, s.url, s.opts("bob", 2))
+	first, second, avatar := fakePNG(t, 100<<10), fakePNG(t, 100<<10), fakePNG(t, 100<<10)
+	attach := func(c *neoclient.Client, img []byte) (*pb.Result, error) {
+		return c.BlobPut(ctxT(t), pb.BlobPurpose_BLOB_PURPOSE_ATTACHMENT, 0, "image/png", img)
+	}
+	one, err := attach(alice, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := attach(bob, second); neoclient.CodeOf(err) != pb.Code_CODE_RATE_LIMITED {
+		t.Fatalf("another session exceeded the pending quota: %v", err)
+	}
+	if _, err := attach(bob, first); err != nil {
+		t.Fatalf("deduplicated pending upload: %v", err)
+	}
+	if _, err := bob.BlobPut(ctxT(t), pb.BlobPurpose_BLOB_PURPOSE_AVATAR, 0, "image/png", avatar); err != nil {
+		t.Fatalf("pending attachments blocked a new avatar: %v", err)
+	}
+	send := func(c *neoclient.Client, h []byte) error {
+		_, err := c.Request(ctxT(t), &pb.TextMessageSend{ChannelIds: []uint32{0}, Attachments: [][]byte{h}})
+		return err
+	}
+	if err := send(alice, one.Hash); err != nil {
+		t.Fatal(err)
+	}
+	two, err := attach(bob, second)
+	if err != nil {
+		t.Fatalf("published attachment still counts against quota: %v", err)
+	}
+
+	if n, err := s.m.Store().PrunePendingBlobs(ctxT(t), time.Now().Add(6*time.Minute)); err != nil || n != 1 {
+		t.Fatalf("prune unpublished attachment: count %d, %v", n, err)
+	}
+	if err := send(bob, two.Hash); neoclient.CodeOf(err) != pb.Code_CODE_NOT_FOUND {
+		t.Fatalf("expired attachment was accepted from the uploader: %v", err)
+	}
+	if _, err := attach(alice, fakePNG(t, 100<<10)); err != nil {
+		t.Fatalf("unused attachment still counts against quota: %v", err)
+	}
+	if s.hasBlob(t, second) || !s.hasBlob(t, first) || !s.hasBlob(t, avatar) {
+		t.Fatal("expiry did not distinguish abandoned content from the published attachment and avatar")
+	}
+}
+
 // An upload that stalls below the minimum throughput is aborted.
 func TestBlobUploadTooSlow(t *testing.T) {
 	t.Parallel()

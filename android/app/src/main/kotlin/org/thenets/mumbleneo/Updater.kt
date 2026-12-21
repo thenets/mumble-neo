@@ -77,6 +77,7 @@ class Updater(
     private val main = Handler(Looper.getMainLooper())
     private val work = Executors.newSingleThreadExecutor()
     private val offers = UpdateOffers()
+    private val testBuilds = mutableMapOf<UpdateChannel, Long>()
 
     val status: UpdaterSwitch = UpdaterSwitch.decide(
         BuildConfig.DEBUG,
@@ -178,15 +179,30 @@ class Updater(
         checking = true
         renderSettings()
         val channel = settings.channel
+        val latestBuild = if (feed.overridden) testBuilds[channel] ?: 0 else settings.latestBuild(channel)
         val me = installed
         work.execute {
-            val result = UpdateClient(feed, me, arch).check(channel)
+            val result = UpdateClient(feed, me, arch).check(channel, latestBuild)
             main.post { checked(channel, trigger, result) }
         }
     }
 
     private fun checked(channel: UpdateChannel, trigger: UpdateOffers.Trigger, result: UpdateClient.Check) {
         checking = false
+        val verified = result as? UpdateClient.Check.Done
+        var updated = settings
+        if (verified != null) {
+            if (feed.overridden) {
+                testBuilds[channel] = verified.build
+            } else {
+                updated = updated.rememberBuild(channel, verified.build)
+            }
+        }
+        if (channel != settings.channel) {
+            if (updated != settings) save(updated)
+            renderSettings()
+            return
+        }
         val manual = trigger == UpdateOffers.Trigger.MANUAL
         val text = when (result) {
             UpdateClient.Check.NoReleases -> activity.getString(R.string.update_no_releases, channel.label)
@@ -199,8 +215,8 @@ class Updater(
             }
         }
         Log.i(TAG, "check ($channel, ${trigger.name.lowercase()}): $text")
-        save(settings.copy(lastCheck = System.currentTimeMillis(), lastResult = text, checkedWith = installed.versionCode))
-        val found = ((result as? UpdateClient.Check.Done)?.outcome as? UpdateCheck.Outcome.Available)
+        save(updated.copy(lastCheck = System.currentTimeMillis(), lastResult = text, checkedWith = installed.versionCode))
+        val found = verified?.outcome as? UpdateCheck.Outcome.Available
         available = found
         changed()
         renderSettings()

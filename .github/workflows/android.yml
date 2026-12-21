@@ -1,17 +1,33 @@
 # Checks for the Android app (android/, docs/android.md) on GitHub: the debug
-# APK, the JVM unit tests and lint, as android.yaml in .forgejo/workflows/
-# runs them. The signed release APK is built by android-release.yml on v*
+# APK, the JVM unit tests and lint. The release APK is built by android-release.yml on v*
 # tags (docs/ci.md, "Releases on GitHub").
 #
 # Safe for pull requests from forks: GitHub-hosted runner, read-only token, no
 # secrets, every action pinned by commit. `make android-sdk` downloads the JDK
 # and the Android command-line tools itself and checks their digests
-# (android/scripts/sdk.sh).
+# (android/scripts/sdk.sh), and installs the pinned NDK and Rust targets.
 name: android
 
-# Started by hand only for now: the Android checks do not run on pushes or
-# pull requests.
 on:
+  push:
+    branches: [main]
+    paths: &android-paths
+      - "android/**"
+      - "core/**"
+      - "web/vendor/rnnoise/COPYING"
+      - "web/integration/native-e2e.mjs"
+      - "scripts/shots/android.mjs"
+      - "proto/**"
+      - "macos/Sources/COpus/**"
+      - "dotnet/scripts/neo_vpx*"
+      - "dotnet/scripts/vpx-source.sh"
+      - "scripts/tools/protoc.sh"
+      - "scripts/lib/safe-rm.sh"
+      - "licenses/**"
+      - "Makefile"
+      - ".github/workflows/android.yml"
+  pull_request:
+    paths: *android-paths
   workflow_dispatch:
 
 permissions:
@@ -27,30 +43,44 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      ANDROID_GRADLE_FLAGS: --no-daemon
+      ANDROID_GRADLE_FLAGS: --no-daemon --max-workers=2
       # The runner image has its own JDK and SDK; empty these so sdk.sh
-      # installs the pinned JDK 21 and SDK packages, as on the Forgejo runner.
+      # installs the pinned JDK 21 and SDK packages.
       JAVA_HOME: ""
       ANDROID_HOME: ""
       ANDROID_SDK_ROOT: ""
+      ANDROID_NDK_HOME: ""
+      ANDROID_NDK_ROOT: ""
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+      - name: Verify the Gradle wrapper
+        run: |
+          # https://gradle.org/release-checksums/ (Gradle 9.8.2)
+          echo '3b8a25775a69158b5ad2b1d17a80a88dc7b40a352a73eb27d06c612a7ce68e98  android/gradle/wrapper/gradle-wrapper.jar' | sha256sum -c -
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.local/share/mumble-neo-android
             ~/.gradle/caches
-            ~/.gradle/wrapper
           key: android-${{ runner.os }}-${{ hashFiles('android/scripts/sdk.sh', 'android/gradle/wrapper/gradle-wrapper.properties', 'android/**/*.gradle.kts') }}
           restore-keys: android-${{ runner.os }}-
-      # The JDK and the SDK, under ~/.local/share/mumble-neo-android (the
+      # The JDK, SDK and NDK, under ~/.local/share/mumble-neo-android (the
       # Makefile's ANDROID_TOOLS_DIR; kept by the cache).
+      - name: Install native build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential curl perl python3 unzip
       - run: make android-sdk
       # assembleDebug + testDebugUnitTest.
       - run: make android
       - run: make android-lint
+      - name: Check Android emulator runners
+        run: |
+          for script in android/test/*.mjs scripts/shots/android.mjs web/integration/native-e2e.mjs; do
+            node --check "$script"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

@@ -2,8 +2,8 @@
 
 The pictures on https://dist.thenets.org/mumble-neo/ (one tab per system,
 `[platforms.<system>] screenshots` in `dist.toml`) are made by scripts in
-`scripts/shots/`, all in the same demo scene, so every platform shows the
-same people and conversation.
+`scripts/shots/` and use the demo scene or the Android debug app’s
+built-in fake scenarios.
 
 ```sh
 make server                       # the scene runs server/bin/mumble-neo
@@ -65,9 +65,10 @@ dist regen --app-config dist.toml --dry-run   # checks dist.toml and the images
     for the last line, "Ready when you are!");
   - **settings**: the settings window (the web one shows Voice with a live
     mic level).
-- Joins as **Sam** and enters **Game night**. Light theme. PNG, under 1 MiB
-  if possible (5 MiB is dist's limit, 8 pictures per platform).
-- Starts its own scene, or takes a running one through `--scene-url`
+- Live-scene captures join as **Sam** and enter **Game night**. Use a
+  light theme and PNG, under 1 MiB if possible (5 MiB is dist’s limit,
+  8 pictures per platform).
+- For live-scene captures, starts its own scene or takes a running one through `--scene-url`
   (`web.mjs` accepts the control URL or the page URL), and leaves the auto
   post on when it is done.
 - Nothing audible on the host, nothing real in a picture: no real names, no
@@ -77,12 +78,12 @@ dist regen --app-config dist.toml --dry-run   # checks dist.toml and the images
 ## Notes for the native and Android captures
 
 - **Address.** The server listens on every interface. A Tart VM reaches the
-  host at its NAT gateway (192.168.64.1 here); the Android emulator at
-  10.0.2.2. Apps show the server address in places (the picker, the title,
+  host at its NAT gateway (192.168.64.1 here). Apps show the server address
+  in places (the picker, the title,
   Settings), so either keep those out of the picture or give the guest a
   hosts-file name such as `demo.mumble-neo.test` and connect to that.
 - **Certificates (TOFU).** The server's HTTPS certificate is self-signed
-  and made on first start. Native apps and Android ask once per `host:port`
+  and made on first start. Apps connecting to the scene ask once per `host:port`
   and pin it; a changed certificate on a pinned address is refused until the
   server is forgotten. So either:
   - accept it in test mode (macOS: `NEO_TEST_TOFU=accept`, which trusts a
@@ -123,17 +124,19 @@ dist regen --app-config dist.toml --dry-run   # checks dist.toml and the images
   `shot`), framed in the VM by `linux-frame.py`. The window is 1280x768 (the
   top bar takes 32 px of the screen), with mutter's auto-maximize off during
   the run. The VM has no audio device. About 70 s from a stopped VM.
-- **Android specifics** (`android.mjs`): its own headless emulator (AVD
-  `mumble-neo-shots`, Pixel 7, android-36, `-no-audio`, deleted at the end;
-  `--keep` keeps it for iterating), the debug APK from the tree, opened at
-  `mumble-neo://10.0.2.2:<port>`. The trust prompt is checked against
-  `certSha256` and accepted through uiautomator. The page is driven with
-  Playwright's `_android` WebView support (`connectOverCDP` fails on a
-  WebView), and pictures are taken with `adb screencap` in demo mode. The
-  emulator's microphone is a steady tone: Android's mic privacy switch
-  blocks it for call and chat. Needs `ANDROID_HOME` (`~/Library/Android/sdk`)
-  with emulator, platform-tools, cmdline-tools and the image, and
-  `JAVA_HOME`. About 90 s, 5 GB of memory.
+- **Android specifics** (`android.mjs`). The debug APK uses the same named
+  fake scenarios as the iPhone app. The standard run opens the channel
+  roster, sample chat and Voice settings. Run
+  `scripts/shots/run.sh android -- --keep` to reuse its headless Pixel 7
+  emulator, or add `--no-build` to reuse an existing debug APK.
+  `--serial emulator-N` selects an already-running emulator and leaves it
+  running afterward. Use `--parity --out <dir>` to add the Join, reconnect, member, direct
+  message, audio details, camera and dark-theme screens. The output
+  records the revision to use when capturing the corresponding iPhone
+  screens. The script takes each PNG with `adb screencap` in Android demo
+  mode. It needs `ANDROID_HOME` with emulator, platform-tools,
+  cmdline-tools and the Android 36 Google APIs arm64 image, and
+  `JAVA_HOME`.
 - **macOS specifics** (`macos.mjs`, `lib/mac-helper.swift`): the app runs
   in the Tart VM mumble-neo-mac, which the script starts and stops if it
   was stopped (it refuses while another VM runs), muting the guest first.

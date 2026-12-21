@@ -13,28 +13,42 @@ import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.os.Binder
+import org.thenets.mumbleneo.nativeclient.CallSession
+import org.thenets.mumbleneo.nativeclient.Launch
 import android.os.PowerManager
 import android.util.Log
 import org.thenets.mumbleneo.core.VoiceNotice
 
-/**
- * The foreground service that keeps a call going with the screen off or the
- * app in the background: the ongoing notification (server, status, unread
- * count), a partial wake lock and a low-latency Wi-Fi lock. The WebView
- * itself lives in MainActivity; this only keeps the process in the
- * foreground state Android requires for microphone use in the background.
- *
- * Started when the page reports connected (VoiceSession), stopped after its
- * grace or at once on Switch server / the app closing. Type "microphone"
- * when RECORD_AUDIO is granted, else "mediaPlayback" (listen-only).
- */
+/** Bound for the window's lifetime and started in the foreground during a call. */
 class VoiceService : Service() {
     private var wake: PowerManager.WakeLock? = null
     private var wifi: WifiManager.WifiLock? = null
 
-    override fun onBind(intent: Intent?): IBinder? = null
+    internal class LocalBinder(val session: CallSession) : Binder()
+    private var call: CallSession? = null
+
+    override fun onBind(intent: Intent): IBinder {
+        val session = call ?: CallSession(this, Launch(intent, this)).also {
+            call = it
+            it.testMode.start()
+        }
+        return LocalBinder(session)
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        call?.disconnect()
+        super.onTaskRemoved(rootIntent)
+    }
+
+    fun finishCall() {
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        releaseLocks()
+        stopSelf()
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (call?.state?.value?.joined != true) { stopSelf(startId); return START_NOT_STICKY }
         val notice = intent?.let { readNotice(it) } ?: VoiceNotice("mumble-neo", "Connected", 0)
         val n = build(this, notice)
         val mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -51,20 +65,28 @@ class VoiceService : Service() {
             // ForegroundServiceStartNotAllowedException / SecurityException:
             // started from the background, or the permission was revoked.
             Log.w(TAG, "cannot run in the foreground: $e")
-            stopSelf()
+            finishCall()
+            call?.promoted(false, false)
             return START_NOT_STICKY
         }
         acquireLocks()
-        // A process restart has no WebView and no call: do not come back.
+        call?.promoted(true, mic)
+        // A process restart has no live call: do not come back.
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
+        call?.close()
+        call = null
+        releaseLocks()
+        super.onDestroy()
+    }
+
+    private fun releaseLocks() {
         wake?.takeIf { it.isHeld }?.release()
         wifi?.takeIf { it.isHeld }?.release()
         wake = null
         wifi = null
-        super.onDestroy()
     }
 
     private fun acquireLocks() {

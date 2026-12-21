@@ -185,10 +185,11 @@ scheduled check and says "No releases yet" on a manual one.
 **On or off.** Off in debug builds, in test mode and with the fake engine,
 and when the app runs from a folder it cannot replace; `NEO_UPDATER=1` forces
 it on and `NEO_UPDATER=0` off. Settings says why when it is off.
-`NEO_UPDATE_FEED` points it at another site (a base URL, then
+In Debug builds, `NEO_UPDATE_FEED` points it at another site (a base URL, then
 `<base>/<channel>/manifest.json`, or a full `manifest.json` URL) and
-`NEO_UPDATE_PUBKEY` trusts another key instead of the site's (tests only;
-logged).
+`NEO_UPDATE_PUBKEY` chooses a test signing key. The updater keeps the
+highest verified manifest build for each release channel and refuses a
+manifest below that build.
 
 **Staging and the swap.** Beside the app folder `<dir>\Mumble Neo`:
 
@@ -244,6 +245,8 @@ held-open staging folder, a forced swap failure, and a new build that exits.
 
 **Trying it end to end (VM only).** Never with the real signing key or the
 real remote: make a throwaway key and a local site.
+Use the Debug configuration in the VM's scratch copy of `publish.ps1`
+when building these test zips so the local feed and key overrides are available.
 
 ```sh
 dist keygen --key "$tmp/e2e.key"                     # prints the public key
@@ -256,7 +259,8 @@ python3 -m http.server 8765 --bind 192.168.64.1 --directory "$tmp/www"
 Unpack the 0.0.1 zip in the VM and start it from a `.cmd` (through
 `explorer.exe`, see above) with `NEO_UPDATE_FEED=http://192.168.64.1:8765/mumble-neo`,
 `NEO_UPDATE_PUBKEY=<the throwaway key>` and a `NEO_DATA_DIR` whose
-`updates.json` says `"channel":"beta"`. Flip a byte of the published zip to
+`updates.json` says `"channel":"beta"`. Set `NEO_UPDATER=1` to enable the
+updater in Debug. Flip a byte of the published zip to
 see it refused.
 
 ## Voice controls (Neo.App)

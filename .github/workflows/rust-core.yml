@@ -1,0 +1,181 @@
+# Rust protocol core and platform library builds using GitHub-hosted runners.
+name: rust-core
+
+on:
+  push:
+    branches: [main, "ci/**"]
+    paths: &rust-core-paths
+      - "core/**"
+      - "proto/**"
+      - "server/go.mod"
+      - "server/go.sum"
+      - "server/cmd/libneo/**"
+      - "server/internal/wire/**"
+      - "server/internal/e2ee/**"
+      - "server/internal/transport/**"
+      - "server/internal/session/**"
+      - "server/internal/libneo/**"
+      - "server/internal/vp9/**"
+      - "server/internal/netimpair/**"
+      - "web/package-lock.json"
+      - "web/integration/run.sh"
+      - "docs/protocol.md"
+      - "scripts/gate.sh"
+      - "scripts/affected.mjs"
+      - "Makefile"
+      - "macos/scripts/libneo-rs.sh"
+      - "dotnet/scripts/libneo-rs.sh"
+      - "dotnet/scripts/windows-rust-cc.sh"
+      - "dotnet/scripts/native.sh"
+      - "licenses/core/**"
+      - ".github/workflows/rust-core.yml"
+  pull_request:
+    paths: *rust-core-paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_BUILD_JOBS: "2"
+  GOFLAGS: "-p=2"
+  GOTOOLCHAIN: local
+
+jobs:
+  linux:
+    name: Rust workspace tests, Linux staging and Android compile checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Install Rust and Android targets
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add aarch64-linux-android x86_64-linux-android
+          rustup component add rustfmt clippy
+          cargo install cbindgen --version 0.29.4 --locked
+      - name: Test the workspace and compare the generated C ABI
+        run: make rust-core
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: "24"
+      - name: Test against the Go server and Chromium
+        run: |
+          make server
+          (cd web && npx playwright install --with-deps chromium)
+          make rust-interop
+      - name: Stage the Linux x64 .NET library
+        run: dotnet/scripts/libneo-rs.sh linux-x64
+      - name: Install the Android NDK
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          # Google's published checksum for the Linux NDK r28c (28.2.13676358).
+          # https://github.com/android/ndk/releases/tag/r28c
+          curl -fsSL --retry 3 -o ndk.zip https://dl.google.com/android/repository/android-ndk-r28c-linux.zip
+          echo 'a7b54a5de87fecd125a17d54f73c446199e72a64  ndk.zip' | sha1sum -c -
+          unzip -q ndk.zip
+          rm ndk.zip
+          echo "ANDROID_NDK_HOME=$RUNNER_TEMP/android-ndk-r28c" >> "$GITHUB_ENV"
+      - name: Check the Android targets
+        run: core/scripts/check-android.sh
+
+  native:
+    name: Stage .NET library for ${{ matrix.rid }}
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - {runner: ubuntu-24.04-arm, rid: linux-arm64, target: aarch64-unknown-linux-gnu}
+          - {runner: windows-2025, rid: win-x64, target: x86_64-pc-windows-msvc}
+          - {runner: windows-2025, rid: win-arm64, target: aarch64-pc-windows-msvc}
+          - {runner: macos-15, rid: osx-arm64, target: aarch64-apple-darwin}
+          - {runner: macos-15, rid: osx-x64, target: x86_64-apple-darwin}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Build the Rust shared library
+        shell: bash
+        run: |
+          rustup default stable
+          rustup target add "${{ matrix.target }}"
+          dotnet/scripts/libneo-rs.sh "${{ matrix.rid }}"
+
+      - name: Load the MSVC DLL and resolve the public ABI
+        if: matrix.rid == 'win-x64'
+        shell: python
+        run: |
+          import ctypes, pathlib, re
+          directory = pathlib.Path("dotnet/native/libneo-rs/win-x64").resolve()
+          lib = ctypes.CDLL(str(directory / "libneo.dll"))
+          header = (directory / "include/libneo.h").read_text(encoding="utf-8")
+          for symbol in set(re.findall(r"\b(neo_[a-z_]+)\(", header)):
+              getattr(lib, symbol)
+          lib.neo_version.restype = ctypes.c_char_p
+          version = lib.neo_version()
+          print(version)
+          if b"Rust windows/x86_64" not in version:
+              raise RuntimeError("unexpected libneo version")
+
+  apple:
+    name: Rust XCFramework (macOS, iOS and watchOS)
+    # Use the release compiler for the comparison build. Xcode 26 crashes
+    # compiling NeoUI with optimizations enabled (see native-release.yml).
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Install Rust targets and the pinned watchOS toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim
+          watch_toolchain=$(awk -F'"' '/^channel =/ { print $2 }' core/watch/rust-toolchain.toml)
+          rustup toolchain install "$watch_toolchain" --profile minimal --component rust-src --no-self-update
+      - name: Build the XCFramework
+        run: macos/scripts/libneo-rs.sh
+      # Reuse the Apple archives in this job. Keep this development image
+      # outside native-release, with no signing secrets or release permissions.
+      - name: Package and verify the Rust macOS trial
+        if: github.event_name == 'pull_request'
+        env:
+          NEO_CORE: rust
+          NEO_VERSION: 0.0.0
+          NEO_BUILD: ${{ github.run_number }}
+          MACOS_SIGN_IDENTITY: "-"
+        run: |
+          set -euo pipefail
+          make macos-dist VERSION=rust-trial
+          app="macos/build/Mumble Neo.app"
+          exe="$app/Contents/MacOS/MumbleNeo"
+          codesign --verify --strict --deep "$app"
+          for arch in arm64 x86_64; do
+            lipo -archs "$exe" | grep -w "$arch" >/dev/null
+            strings -arch "$arch" "$exe" | grep -F 'protocol 2, Rust ' >/dev/null
+          done
+          tail -c "$(wc -c < licenses/core/RUST_NOTICES.txt | tr -d ' ')" \
+            "$app/Contents/Resources/THIRD_PARTY_NOTICES.txt" | cmp - licenses/core/RUST_NOTICES.txt
+          hdiutil verify macos/dist/MumbleNeo-rust-trial.dmg
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'pull_request'
+        with:
+          name: rust-macos-trial
+          path: macos/dist/MumbleNeo-rust-trial.dmg
+          if-no-files-found: error

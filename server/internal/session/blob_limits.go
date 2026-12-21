@@ -8,6 +8,7 @@ import (
 	"github.com/thenets/mumble-neo/server/internal/config"
 	"github.com/thenets/mumble-neo/server/internal/model"
 	"github.com/thenets/mumble-neo/server/internal/ratelimit"
+	"github.com/thenets/mumble-neo/server/internal/store"
 )
 
 // Upload throughput floor: after uploadGrace, every uploadCheckEvery must
@@ -81,12 +82,35 @@ func (q *uploadQuota) allow(n uint64, cfg *config.Config) bool {
 type blobLimits struct {
 	// inFlight is the declared size of every upload being received.
 	inFlight atomic.Int64
-	// storeMu serialises the stored-bytes check with PutBlob, so
-	// concurrent uploads cannot overshoot -blob-store-max-bytes.
-	storeMu sync.Mutex
 
 	hashMu sync.Mutex
 	hashes map[model.Hash]*hashLock
+}
+
+const (
+	pendingBlobAge   = 5 * time.Minute
+	pendingBlobBytes = 64 << 20
+	pendingBlobCount = 4096
+)
+
+// uploadLimits reserves most of a bounded store for referenced content, with
+// enough space in the pending pool for one maximally sized allowed upload.
+// Uploads that install an avatar or a long text immediately are bounded by
+// the in-flight quota until the actor has applied them.
+func uploadLimits(cfg *config.Config, now time.Time, pending bool) store.BlobUploadLimits {
+	limits := store.BlobUploadLimits{Now: now, Expires: now.Add(pendingBlobAge), MaxBytes: cfg.BlobStoreMaxBytes}
+	if pending {
+		limits.PendingBytes = pendingBlobBytes
+		if limits.MaxBytes > 0 {
+			limits.PendingBytes = min(limits.PendingBytes, limits.MaxBytes/4)
+			largestProfile := max(cfg.MaxAvatarBytes, cfg.MaxCommentLength)
+			limits.ReserveBytes = min(limits.MaxBytes/8, uint64(largestProfile))
+		}
+		largest := max(cfg.MaxAttachmentBytes, min(cfg.InlineTextThreshold, cfg.MaxCommentLength))
+		limits.PendingBytes = max(limits.PendingBytes, uint64(largest), 1)
+		limits.PendingCount = pendingBlobCount
+	}
+	return limits
 }
 
 type hashLock struct {

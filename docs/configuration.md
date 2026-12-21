@@ -82,13 +82,14 @@ trusts it through `serverCertificateHashes`. See
 | `-blob-upload-bytes-per-minute` | `MUMBLE_NEO_BLOB_UPLOAD_BYTES_PER_MINUTE` | `8388608` (8 MiB) | Blob upload bytes per session per minute (token bucket; its burst is this or the largest blob limit, whichever is bigger). Over it an upload is refused with `CODE_RATE_LIMITED`. `0` = unlimited. |
 | `-blob-uploads-in-flight-bytes` | `MUMBLE_NEO_BLOB_UPLOADS_IN_FLIGHT_BYTES` | `67108864` (64 MiB) | Declared size of all blob uploads in progress, server-wide; a new upload past it is refused with `CODE_RATE_LIMITED`. `0` = unlimited, otherwise at least the largest blob limit. |
 | `-blob-store-max-bytes` | `MUMBLE_NEO_BLOB_STORE_MAX_BYTES` | `1073741824` (1 GiB) | Total size of stored blobs; an upload of new content past it is refused with `CODE_BLOB_TOO_LARGE`. `0` = unlimited. |
-| `-blob-gc-age` | `MUMBLE_NEO_BLOB_GC_AGE` | `6h` | Blobs nothing references (attachments, replaced avatars and comments) are deleted once not stored or fetched for this long (Go duration, at least `1m`). Checked hourly. |
+| `-blob-gc-age` | `MUMBLE_NEO_BLOB_GC_AGE` | `6h` | Previously published blobs without a current reference (attachments sent in chat, replaced avatars and comments) are deleted once not stored, used, or fetched for this long (Go duration, at least `1m`). Checked hourly. |
 | `-guest-avatar-retention` | `MUMBLE_NEO_GUEST_AVATAR_RETENTION` | `720h` (30 days) | A guest's (unregistered key's) avatar is remembered by key and given back when that key connects again; it is forgotten once the guest has not connected for this long (Go duration, at least `1h`), and its blob then goes after `-blob-gc-age`. Checked hourly. Registered users' avatars stay as long as the account does (`-account-retention`). |
 | `-guest-avatar-max` | `MUMBLE_NEO_GUEST_AVATAR_MAX` | `1000` | Most guest avatars remembered at once; when a guest sets one past it, the least recently used are forgotten (never refused). With `-max-avatar-bytes` this bounds what guests can keep in the blob store (default about 125 MiB). `0` = no limit. |
 | `-max-comment-length` | `MUMBLE_NEO_MAX_COMMENT_LENGTH` | `5000` | User comment and channel description length (1–200000). |
 | `-inline-text-threshold` | `MUMBLE_NEO_INLINE_TEXT_THRESHOLD` | `128` | Longer comments/descriptions are sent as a hash and fetched as a blob. |
 | `-message-limit` | `MUMBLE_NEO_MESSAGE_LIMIT` | `1` | **Runtime.** Text messages per second per user (token bucket rate, 0–1000). |
 | `-message-burst` | `MUMBLE_NEO_MESSAGE_BURST` | `5` | **Runtime.** Text message burst per user (1–10000). |
+
 | `-plugin-message-limit` | `MUMBLE_NEO_PLUGIN_MESSAGE_LIMIT` | `4` | Plugin data messages per second per user. |
 | `-plugin-message-burst` | `MUMBLE_NEO_PLUGIN_MESSAGE_BURST` | `15` | Plugin data burst per user (at least 1). |
 | `-channel-nesting-limit` | `MUMBLE_NEO_CHANNEL_NESTING_LIMIT` | `10` | **Runtime.** Maximum channel depth (1–1000). |
@@ -106,6 +107,8 @@ Default name patterns (Mumble's):
 -username-regex      [ \-=\w\[\]\{\}\(\)\@\|\.]+
 -channel-name-regex  [ \-=\w\#\[\]\{\}\(\)\@\|]+
 ```
+
+Attachments awaiting a message and uploads of inline text share a pending pool of 4,096 blobs and 64 MiB by default. With a finite store, the pending byte limit is the smaller of 64 MiB and one quarter of `-blob-store-max-bytes`, raised if needed to fit one maximum-size attachment or inline text upload. Pending uploads also leave space for one maximum-size avatar or long-text upload, up to one eighth of the store. Exceeding the pending limit returns `CODE_RATE_LIMITED`. Sending an attachment to another connected user releases its pending quota. Pending uploads expire after five minutes. The server reclaims expired uploads every minute and before admitting new content.
 
 ## Screen sharing
 

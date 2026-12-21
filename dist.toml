@@ -51,7 +51,7 @@ description = "Run the server in a container and your group joins from a browser
 screenshots = ["docs/shots/docker/call.png", "docs/shots/docker/chat.png", "docs/shots/docker/settings.png"]
 
 [platforms.macos]
-description = "A native Mac app in SwiftUI, for Intel and Apple silicon: end-to-end encrypted voice, chat and camera video. It needs macOS 15 or later, is not notarized yet, and updates itself."
+description = "A native Mac app in SwiftUI for Intel and Apple silicon with end-to-end encrypted voice, chat and camera video. It needs macOS 15 or later and updates itself."
 screenshots = ["docs/shots/macos/call.png", "docs/shots/macos/chat.png", "docs/shots/macos/settings.png"]
 
 [platforms.windows]
@@ -63,7 +63,7 @@ description = "A native GNOME app (GTK 4 and libadwaita). It comes as a single-f
 screenshots = ["docs/shots/linux/call.png", "docs/shots/linux/chat.png", "docs/shots/linux/settings.png"]
 
 [platforms.android]
-description = "A thin shell around the server's own page: you pick a server and it opens that server's Mumble Neo, so it always matches the server you use. It adds what a browser tab cannot: voice that keeps going with the screen off, and trust on first use for self-signed certificates."
+description = "Try the native Android app on Beta. Talk with the screen off, send a direct message or see your channel on camera. Requires Android 10 or later on arm64 or x86-64. To keep a registered account, update in place and choose Recover previous account on the Join screen. Stable still offers the earlier WebView app."
 screenshots = ["docs/shots/android/call.png", "docs/shots/android/chat.png", "docs/shots/android/settings.png"]
 
 [macos]
@@ -128,4 +128,11 @@ arch = "x86_64"
 [[artifact]]                       # android/dist/mumble-neo-<v>.apk; package and versionCode read from it
 match = "mumble-neo-{version}.apk"
 platform = "android"
-arch = "universal"
+arch = "arm64"
+
+# Both assets contain both 64-bit ABIs. Avoid "universal" so old 32-bit
+# clients never receive an incompatible upgrade through their updater.
+[[artifact]]
+match = "mumble-neo-{version}-x86_64.apk"
+platform = "android"
+arch = "x86_64"

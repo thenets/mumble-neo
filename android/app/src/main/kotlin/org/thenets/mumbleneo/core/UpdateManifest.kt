@@ -51,7 +51,7 @@ data class UpdateManifest(
     companion object {
         const val SCHEMA = 1
 
-        /** The largest APK the updater downloads (the app is well under 1 MB). */
+        /** The largest APK the updater downloads. */
         const val MAX_APK_BYTES = 256L * 1024 * 1024
 
         private val HEX64 = Regex("^[0-9a-f]{64}$")

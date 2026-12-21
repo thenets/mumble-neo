@@ -1,0 +1,8 @@
+# Preserve upstream license text verbatim, including line endings and spaces.
+dotnet/*.rtf binary
+texts/*-LICENSE -text -whitespace
+rust/* -text -whitespace
+apple/*_NOTICES.txt -text -whitespace
+native/THIRD_PARTY_NOTICES.txt -text -whitespace
+desktop-tauri/RUST_NOTICES.txt -text -whitespace
+core/RUST_NOTICES.txt -text -whitespace

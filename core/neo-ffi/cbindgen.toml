@@ -1,0 +1,18 @@
+language = "C"
+include_guard = "RUST_LIBNEO_ABI_H"
+cpp_compat = true
+documentation = false
+usize_is_size_t = true
+
+[export]
+item_types = ["functions", "structs", "typedefs"]
+exclude = ["WatchHostCallbacks", "WatchRequest", "WatchResult", "neo_watch_client_new", "neo_watch_complete"]
+
+[export.rename]
+"Handle" = "neo_handle"
+"Callbacks" = "neo_callbacks"
+"VoiceFrame" = "neo_voice_frame"
+"VideoFrame" = "neo_video_frame"
+"CameraCallbacks" = "neo_camera_callbacks"
+"CameraLayerOrder" = "neo_camera_layer_order"
+"CameraOrder" = "neo_camera_order"

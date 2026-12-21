@@ -28,18 +28,27 @@ public static class AppUpdates
     {
         var o = app.Launch;
         var build = AppBuild.Current;
+#if DEBUG
         var keyOverride = LaunchOptions.Value("NEO_UPDATE_PUBKEY");
+        var feedOverride = LaunchOptions.Value("NEO_UPDATE_FEED");
         if (keyOverride is not null)
         {
             Log.Info(Signatures.PublicKey(keyOverride) is null
                 ? "updater: NEO_UPDATE_PUBKEY is not a 32-byte base64 key; ignored"
                 : "updater: trusting NEO_UPDATE_PUBKEY instead of the site's key (a test)");
         }
+        var persistBuilds = keyOverride is null && feedOverride is null;
+#else
+        const string? keyOverride = null;
+        const string? feedOverride = null;
+        const bool persistBuilds = true;
+#endif
         IUpdatePrefsStore store = o.Ephemeral ? new MemoryUpdatePrefsStore() : new BlobPrefsStore(app.Storage);
         var client = new UpdateClient(UpdateClient.MakeHttp(build), UpdateFeed.Keys(keyOverride));
         var model = app.Model;
-        var updater = new Updater(sw, build, client, installer, new UpdatePrefs(store),
-            () => Busy(model), quit, LaunchOptions.Value("NEO_UPDATE_FEED"), line => Log.Info($"updater: {line}"));
+        var prefs = new UpdatePrefs(store, persistBuilds);
+        var updater = new Updater(sw, build, client, installer, prefs,
+            () => Busy(model), quit, feedOverride, line => Log.Info($"updater: {line}"));
         model.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName == nameof(AppModel.State)) updater.SessionChanged();

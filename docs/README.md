@@ -26,10 +26,10 @@ Mumble project or its developers.
   simulator only so far and not distributed: building, the screens, the
   audio session, the camera, data, test mode and the simulator suite, what
   is not there yet.
-- **[The Android app](android.md)**: sideloading the APK, the server picker,
-  certificate pinning, background voice and its notification, what the
-  WebView supports (WebTransport, Opus, no screen sharing), building,
-  signing and releasing.
+- **[The Android app](android.md)** covers installation, account recovery,
+  certificates, voice, chat, cameras, builds and testing. The
+  [native Android plan](android-native-plan.md) tracks iPhone parity and
+  the remaining checks before the single in-place release.
 - [CI and the container image](ci.md): what the workflows run (on the
   maintainer's Forgejo mirror), publishing, releases, the desktop installers
   and the Android APK.

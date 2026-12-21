@@ -273,8 +273,20 @@ public sealed class TestModeIO : IDisposable
             {
                 return;
             }
-            tcp.NoDelay = true;
-            var client = new Client(this, tcp.GetStream()) { Socket = tcp.Client };
+            // A control peer can disconnect before its reader thread starts.
+            // Acquire the stream once while accepting, before publishing the client.
+            NetworkStream stream;
+            try
+            {
+                tcp.NoDelay = true;
+                stream = tcp.GetStream();
+            }
+            catch (Exception e) when (e is InvalidOperationException or SocketException or IOException)
+            {
+                tcp.Dispose();
+                continue;
+            }
+            var client = new Client(this, stream) { Socket = tcp.Client };
             // The history first, under the lock, so no live line is missed or doubled.
             lock (_lock)
             {
@@ -282,15 +294,15 @@ public sealed class TestModeIO : IDisposable
                 _clients.Add(client);
                 _hadClient = true;
             }
-            new Thread(() => ReadClient(tcp, client)) { IsBackground = true, Name = "neotest.client" }.Start();
+            new Thread(() => ReadClient(tcp, client, stream)) { IsBackground = true, Name = "neotest.client" }.Start();
         }
     }
 
-    private void ReadClient(TcpClient tcp, Client client)
+    private void ReadClient(TcpClient tcp, Client client, NetworkStream stream)
     {
         try
         {
-            using var reader = new StreamReader(tcp.GetStream(), Encoding.UTF8);
+            using var reader = new StreamReader(stream, Encoding.UTF8);
             while (reader.ReadLine() is { } line)
             {
                 Dispatch(line, client);
