@@ -79,19 +79,22 @@ and the updater's URL stay on dist, and the updater still checks the bytes
 against the signed manifest. Every other platform is built and uploaded as
 above.
 
-So for a release, take the APK from the release instead of building it:
+For a release, download both names of the same 64-bit APK. The original
+name targets arm64 in the manifest and the second targets x86_64.
+The older updater must never see these as universal APKs.
 
 ```sh
 git checkout v1.2.3
-gh release download v1.2.3 -R thenets/mumble-neo -p 'mumble-neo-1.2.3.apk' -D android/dist
+gh release download v1.2.3 -R thenets/mumble-neo -p 'mumble-neo-1.2.3.apk' -p 'mumble-neo-1.2.3-x86_64.apk' -D android/dist
 make release-build   RELEASE_VERSION=1.2.3 RELEASE_TARGETS="macos-dist windows-dist linux-dist"
 make release-publish RELEASE_VERSION=1.2.3 DIST_CHANNEL=beta DIST_STAGE_DIR=/path/to/site-mirror
 ```
 
 - A missing or different asset stops `release-publish` before it uploads
   anything. `dist` checks the bytes, not the signer: check the APK was
-  signed with the project's key (`apksigner verify --print-certs`; a
-  release run without the signing secrets signs with a debug key).
+  signed with the project's key (`apksigner verify --print-certs`).
+  Tagged Android builds stop if the keystore is missing. Compare the
+  signing certificate with the previous release before publishing.
 - The release workflows never replace a published asset
   ([ci.md](ci.md#releases-on-github)), so the bytes dist signed stay the
   bytes GitHub serves.
