@@ -1431,6 +1431,7 @@ export const PLATFORM_CAPS = {
   // The iPhone app on the simulator: the Mac's words (NeoTestMode), and the
   // synthetic camera through its own VP9 encoder.
   ios: { camera: true },
+  android: { camera: true },
   // camera: the app draws the grid and sends the synthetic camera.
   windows: { drawnMenus: true, liveInfo: true, whisperShots: true, volumeShot: true, desktopChat: true, keyPaths: true, camera: true },
   // keyPaths: Mutter's RemoteDesktop keyboard into the GlobalShortcuts portal.

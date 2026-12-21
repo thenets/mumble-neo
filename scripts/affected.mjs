@@ -118,11 +118,7 @@ const DESKTOP = { 'desktop-tauri-test': 'desktop-tauri/test/smoke.mjs' }
 // picker's logo and the tray icons the Windows and Linux apps build in. The
 // rest (icon.svg, icon.png for the Linux packages, the generator) no suite reads.
 const APP_ICONS = /^design\/icons\/app-icons\//
-// The Android app (android/, Gradle): its JVM unit tests. Nothing else in the
-// gate reads android/, and nothing outside it changes what they test (the
-// app loads the server's page; it bundles no web code). The gate suite skips
-// itself when the JDK / Android SDK is not installed (make android-sdk).
-const ANDROID = { 'android-test': 'android/' }
+const ANDROID = ['android-test', 'android-e2e']
 // The native macOS app (macos/, SwiftPM): gate suites, not make targets of the
 // same name. macos-unit is `make macos-test` (which builds libneo, the Go core
 // in server/cmd/libneo and server/internal/libneo) plus `make
@@ -167,13 +163,13 @@ const COPUS = /^macos\/Sources\/COpus\//
 const NEO_VPX = /^dotnet\/scripts\/(neo_vpx(_test)?\.[ch]|vpx-source\.sh)$/
 // The VM suites' scripts: their import graphs (web/integration/native-e2e.mjs,
 // harness.mjs, tap.mjs, e2ee-checks.mjs) select them like a browser suite's.
-const NATIVE_E2E = { 'macos-e2e': 'macos/test/e2e-voice.mjs', 'ios-e2e': 'ios/test/e2e-voice.mjs', 'windows-e2e': 'windows/test/e2e-voice.mjs', 'linux-e2e': 'linux/test/e2e-voice.mjs' }
+const NATIVE_E2E = { 'android-e2e': 'android/test/e2e-voice.mjs', 'macos-e2e': 'macos/test/e2e-voice.mjs', 'ios-e2e': 'ios/test/e2e-voice.mjs', 'windows-e2e': 'windows/test/e2e-voice.mjs', 'linux-e2e': 'linux/test/e2e-voice.mjs' }
 // In the order they run: the cheap ones first, to fail fast.
 // public-guard (scripts/public-guard.sh tree and its self-test, seconds) runs
 // for every change: any file can carry a private name. notices-check (make
 // notices-check, seconds) runs when an input of the third-party notices
 // changes (NOTICES_INPUTS, a Go file in the server binary, GLOBAL).
-const GATE = ['public-guard', 'notices-check', 'proto-check', 'go-test', 'web-test', ...Object.keys(ANDROID), ...MACOS.slice(0, 1), ...IOS.slice(0, 1), ...DOTNET, ...LINUX.slice(0, 1), ...Object.keys(LABS), ...Object.keys(FAKE), 'integration', ...Object.keys(REAL), ...Object.keys(DESKTOP), ...MACOS.slice(1), ...IOS.slice(1), ...WATCH, ...RUST_CORE, ...WINDOWS, ...LINUX.slice(1)]
+const GATE = ['public-guard', 'notices-check', 'proto-check', 'go-test', 'web-test', ...ANDROID, ...MACOS.slice(0, 1), ...IOS.slice(0, 1), ...DOTNET, ...LINUX.slice(0, 1), ...Object.keys(LABS), ...Object.keys(FAKE), 'integration', ...Object.keys(REAL), ...Object.keys(DESKTOP), ...MACOS.slice(1), ...IOS.slice(1), ...WATCH, ...RUST_CORE, ...WINDOWS, ...LINUX.slice(1)]
 const ALL_FAKE = Object.keys(FAKE)
 const ALL_REAL = Object.keys(REAL)
 const ALL_APP = [...ALL_FAKE, ...ALL_REAL]
@@ -501,6 +497,8 @@ function select(files) {
       why(targets, `${f}: ${reason}`)
       out.push([targets, reason])
     }
+    if (/^(core\/|proto\/|licenses\/(android|core)\/|web\/vendor\/rnnoise\/|scripts\/tools\/protoc|server\/cmd\/libneo\/)/.test(f) ||
+        COPUS.test(f) || NEO_VPX.test(f)) note(ANDROID, 'Android native core, media, notices or protobuf input')
     if (NOTICES_INPUTS.test(f)) note(['notices-check'], 'an input of the third-party notices (make notices)')
 
     if (/^(proto\/|docs\/protocol\.md$|server\/internal\/(wire|e2ee|transport|session|libneo|netimpair)\/|server\/cmd\/libneo\/)/.test(f)) {
@@ -575,7 +573,7 @@ function select(files) {
     } else if (f.startsWith('android/')) {
       const inert = INERT.find((r) => r.re.test(f))
       if (inert) note([], inert.why)
-      else note(['android-test'], 'Android app (its own Gradle build; only its unit tests run it)')
+      else note(ANDROID, 'native Android app')
     } else {
       const inert = INERT.find((r) => r.re.test(f))
       if (inert) note([], inert.why)
@@ -611,6 +609,7 @@ function serverFile(f, note) {
   const tool = SERVER_TOOLS.find((r) => r.re.test(f))
   if (tool) note(tool.suites, tool.why)
   if (!binary.has(pkg)) return
+  note(['android-e2e'], 'native Android interoperability with the server')
   // In the server binary: the browser suites that run it.
   const area = SERVER_AREAS.find((r) => r.re.test(f))
   if (area) {
@@ -761,6 +760,7 @@ const GATE_NAME = {
   'test-join': 'join', 'test-settings': 'settings', 'test-status': 'status', 'test-unsupported': 'unsupported',
   'desktop-tauri-test': 'desktop-tauri',
   'android-test': 'android',
+  'android-e2e': 'android-e2e',
   'macos-unit': 'macos-unit',
   'ios-unit': 'ios-unit',
   'ios-e2e': 'ios-e2e',

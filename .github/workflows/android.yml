@@ -5,7 +5,7 @@
 # Safe for pull requests from forks: GitHub-hosted runner, read-only token, no
 # secrets, every action pinned by commit. `make android-sdk` downloads the JDK
 # and the Android command-line tools itself and checks their digests
-# (android/scripts/sdk.sh).
+# (android/scripts/sdk.sh), and installs the pinned NDK and Rust targets.
 name: android
 
 on:
@@ -13,6 +13,17 @@ on:
     branches: [main]
     paths: &android-paths
       - "android/**"
+      - "core/**"
+      - "web/vendor/rnnoise/COPYING"
+      - "web/integration/native-e2e.mjs"
+      - "scripts/shots/android.mjs"
+      - "proto/**"
+      - "macos/Sources/COpus/**"
+      - "dotnet/scripts/neo_vpx*"
+      - "dotnet/scripts/vpx-source.sh"
+      - "scripts/tools/protoc.sh"
+      - "scripts/lib/safe-rm.sh"
+      - "licenses/**"
       - "Makefile"
       - ".github/workflows/android.yml"
   pull_request:
@@ -38,6 +49,8 @@ jobs:
       JAVA_HOME: ""
       ANDROID_HOME: ""
       ANDROID_SDK_ROOT: ""
+      ANDROID_NDK_HOME: ""
+      ANDROID_NDK_ROOT: ""
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -53,12 +66,21 @@ jobs:
             ~/.gradle/caches
           key: android-${{ runner.os }}-${{ hashFiles('android/scripts/sdk.sh', 'android/gradle/wrapper/gradle-wrapper.properties', 'android/**/*.gradle.kts') }}
           restore-keys: android-${{ runner.os }}-
-      # The JDK and the SDK, under ~/.local/share/mumble-neo-android (the
+      # The JDK, SDK and NDK, under ~/.local/share/mumble-neo-android (the
       # Makefile's ANDROID_TOOLS_DIR; kept by the cache).
+      - name: Install native build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential curl perl python3 unzip
       - run: make android-sdk
       # assembleDebug + testDebugUnitTest.
       - run: make android
       - run: make android-lint
+      - name: Check Android emulator runners
+        run: |
+          for script in android/test/*.mjs scripts/shots/android.mjs web/integration/native-e2e.mjs; do
+            node --check "$script"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

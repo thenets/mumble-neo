@@ -713,8 +713,7 @@ linux-packages-locked: # (the packages in LINUX_PACKAGES, kind:arch, under the V
 
 # --- Android app (android/, docs/android.md) ----------------------------------------
 #
-# A native WebView shell that opens a server's own web client, like the
-# desktop app. Gradle (wrapper committed) with a JDK and the Android SDK in
+# Compose, Rust libneo and native media. Gradle (wrapper committed) with a JDK and the Android SDK in
 # user space: `make android-sdk` installs them under ANDROID_TOOLS_DIR, or
 # JAVA_HOME / ANDROID_HOME are used when already set.
 ANDROID_TOOLS_DIR ?= $(HOME)/.local/share/mumble-neo-android
@@ -726,24 +725,44 @@ ANDROID_GRADLE = ANDROID_TOOLS_DIR=$(ANDROID_TOOLS_DIR) GRADLE_FLAGS="$(ANDROID_
 	$(if $(ANDROID_VERSION),-PneoVersion=$(ANDROID_VERSION))
 ANDROID_APK_VERSION = $(or $(ANDROID_VERSION),$(shell sed -n 's/^neoVersion=//p' android/gradle.properties))
 
-.PHONY: android-sdk android android-test android-apk android-lint android-icons
-android-sdk: ## Android toolchain in user space: Temurin JDK 21 + SDK (one platform, one build-tools) under ANDROID_TOOLS_DIR; idempotent
+.PHONY: android-sdk android android-test android-apk android-lint android-icons android-e2e android-ui android-upgrade
+android-sdk: ## Android toolchain in user space: JDK 21 + SDK, NDK and Rust targets under ANDROID_TOOLS_DIR; idempotent
 	ANDROID_TOOLS_DIR=$(ANDROID_TOOLS_DIR) android/scripts/sdk.sh
 
 android: android-sdk ## Android app: debug APK + JVM unit tests (android/app/build/outputs/apk/debug/)
 	$(ANDROID_GRADLE) assembleDebug testDebugUnitTest
 
-android-test: ## Android JVM unit tests (pins, addresses, origins, bridge, notification text); needs `make android-sdk`
+android-test: ## Android JVM tests (session, media, UI, identity, trust, updater); needs `make android-sdk`
 	$(ANDROID_GRADLE) testDebugUnitTest
+
+android-e2e: ## Native Android and Chromium on two dedicated, booted emulators (ANDROID_SERIALS)
+	@test -n "$(ANDROID_SERIALS)" || { echo "Set ANDROID_SERIALS to two dedicated emulator serials separated by a comma"; exit 2; }
+	@test -x server/bin/mumble-neo || $(MAKE) server
+	$(ANDROID_GRADLE) assembleDebug
+	@ANDROID_SERIALS="$(ANDROID_SERIALS)" node android/test/install.mjs android/app/build/outputs/apk/debug/app-debug.apk
+	ANDROID_SERIALS="$(ANDROID_SERIALS)" E2E_TARGET=../../android/test/e2e-voice.mjs E2E_HOST=127.0.0.1 \
+		E2E_TIMEOUT=$${E2E_TIMEOUT:-45000} E2E_SETTLE=$${E2E_SETTLE:-20000} web/integration/run.sh
+
+android-ui: ## Drive the debug phone UI on a dedicated portrait emulator (ANDROID_SERIAL)
+	@echo "$(ANDROID_SERIAL)" | grep -Eq '^emulator-[0-9]+$$' || { echo "Set ANDROID_SERIAL to an emulator"; exit 2; }
+	$(ANDROID_GRADLE) assembleDebug
+	adb -s "$(ANDROID_SERIAL)" install --user 0 -r android/app/build/outputs/apk/debug/app-debug.apk
+	ANDROID_SERIAL="$(ANDROID_SERIAL)" node android/test/ui.mjs
+
+android-upgrade: ## In-place migration on a prepared emulator (docs/android.md)
+	$(ANDROID_GRADLE) assembleDebug
+	ANDROID_SERIAL="$(ANDROID_SERIAL)" node android/test/upgrade.mjs android/app/build/outputs/apk/debug/app-debug.apk "$(LEGACY_ADDRESS)" "$(LEGACY_ID)" "$(LEGACY_NAME)" $(LEGACY_FINGERPRINT)
 
 android-lint: ## Android lint, debug and release
 	$(ANDROID_GRADLE) lintDebug lintRelease
 
 android-apk: android-sdk ## Release APK -> android/app/build/outputs/apk/release/mumble-neo-<version>.apk and android/dist/ (ANDROID_KEYSTORE…; else the debug key)
 	$(ANDROID_GRADLE) assembleRelease
+	ANDROID_TOOLS_DIR=$(ANDROID_TOOLS_DIR) android/scripts/check-apk.sh android/app/build/outputs/apk/release/app-release.apk
 	cp android/app/build/outputs/apk/release/app-release.apk android/app/build/outputs/apk/release/mumble-neo-$(ANDROID_APK_VERSION).apk
 	mkdir -p android/dist
 	cp android/app/build/outputs/apk/release/mumble-neo-$(ANDROID_APK_VERSION).apk android/dist/
+	cp android/dist/mumble-neo-$(ANDROID_APK_VERSION).apk android/dist/mumble-neo-$(ANDROID_APK_VERSION)-x86_64.apk
 	@echo "==> android/dist/mumble-neo-$(ANDROID_APK_VERSION).apk$(if $(ANDROID_KEYSTORE),, (signed with the DEBUG key: ANDROID_KEYSTORE is not set))"
 
 # A release on dist.thenets.org (docs/release.md): the native packages built

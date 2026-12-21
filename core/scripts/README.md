@@ -42,7 +42,7 @@ rustup target add aarch64-linux-android x86_64-linux-android
 ANDROID_NDK_HOME=/path/to/ndk core/scripts/check-android.sh
 ```
 
-The check uses the NDK's C tools for dependencies and runs `cargo check` for arm64 and x64 at API 29 by default. Set `ANDROID_API` to select a different API level.
+The check uses the NDK's C tools for dependencies and runs `cargo check` on neo-ffi and the Android JNI adapter for arm64 and x64 at API 29 by default. Set `ANDROID_API` to select a different API level.
 
 ## License inventory
 

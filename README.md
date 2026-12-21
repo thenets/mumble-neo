@@ -3,8 +3,8 @@
 An independent, Mumble-inspired voice chat: low-latency group voice in a
 tree of channels, with Mumble's permission model and admin tools, served by
 one Go binary. It is used from a web page, from native apps for macOS,
-Windows and Linux (and an iPhone app in progress), or from an Android app
-and a desktop shell that run the server's page.
+Windows, Linux, iPhone and Android, or from a desktop shell that runs the
+server's page.
 
 mumble-neo is an independent project, not affiliated with or endorsed by the
 Mumble project or its developers.
@@ -49,10 +49,9 @@ browser (web client)                            mumble-neo (one Go binary, :8443
   payloads from it without locks or decoding.
 - **The web page is the reference client.** Opus is encoded and decoded
   with WebCodecs in a worker; playback runs in an AudioWorklet with an
-  adaptive jitter buffer and packet loss concealment. The desktop shell and
-  the Android app load that same page from the server. The native apps speak
-  the same protocol through libneo, the server's Go stack built as a C
-  library ([docs/libneo.md](docs/libneo.md)).
+  adaptive jitter buffer and packet loss concealment. The desktop shell
+  loads the server's page. The native apps speak the same protocol through
+  libneo, with the Rust implementation on Android ([docs/libneo.md](docs/libneo.md)).
 - **Identity is a key pair.** Each browser keeps a non-extractable ECDSA P-256
   key (WebCrypto, IndexedDB) and signs the handshake with it. There are no
   accounts or passwords to create; registering binds a name to the key, and a
@@ -95,8 +94,8 @@ The wire contract is [docs/protocol.md](docs/protocol.md), with the schema in
 - A Tauri desktop shell in progress (macOS first) with global push-to-talk,
   a tray icon with connection and mute status and an unread badge
   ([below](#desktop-app-tauri)).
-- An Android app that keeps voice going with the screen off, with the same
-  server picker and certificate pinning ([below](#android-app)).
+- An Android app that keeps voice going with the screen off, with a native
+  channel tree, chat, cameras and certificate pinning ([below](#android-app)).
 - Native apps for macOS, Windows and Linux ([below](#native-macos-app)),
   and a native iPhone app on the Mac app's code, in progress and not yet
   distributed ([below](#native-iphone-app)).
@@ -265,16 +264,15 @@ updates.
 
 ## Android app
 
-`android/` is a native Kotlin app (Android 10 and later): a thin shell, a
-server picker and then the server's own page in a WebView, with trust on first use for a self-signed certificate. While you
-are connected it runs a foreground service with an ongoing notification
-(server, muted / deafened / talking, unread count), so voice keeps working
-with the screen off or another app in front. Global push-to-talk and screen
-sharing are not available on Android.
+The Android client in this tree uses Kotlin and Jetpack Compose, the
+[iPhone](docs/ios.md) screen hierarchy, Rust libneo, Opus and VP9. It
+supports Android 10 and later on arm64 and x86-64. A foreground service
+keeps calls going with the screen off. The [migration guide](docs/android.md#upgrading-from-the-webview-app)
+explains how to keep your registered account when upgrading in place.
 
 The APK is published on <https://dist.thenets.org/mumble-neo/>, with the
 native apps, and updates itself from there. To build it (`make android-sdk`
-installs a JDK and the Android SDK under `~/.local/share`):
+requires rustup and provisions the SDK, NDK and Rust targets):
 
 ```sh
 make android        # debug APK + unit tests
@@ -282,7 +280,7 @@ make android-apk    # release APK in android/dist/
 ```
 
 [docs/android.md](docs/android.md) covers installing (sideloading),
-certificates, background voice, what the WebView can and cannot do, building,
+certificates, background voice, account linking, phone features, building,
 signing and releasing.
 
 ## Testing
@@ -317,7 +315,8 @@ signing and releasing.
 | `make ios-test` | the native iPhone app's tests on the iOS simulator: the shared Swift package's platform-neutral targets, then the app's own (the gate skips it without Xcode's iOS platform, Go and xcodegen) |
 | `make ios-e2e` | the iPhone app's end-to-end suite on two iOS simulators against a real server and web clients, the Mac suite's steps (skipped like `ios-test`) |
 | `make dotnet-test` | the native .NET clients' portable unit tests on the host (.NET 9, `dotnet/`: Neo.Core, Neo.Audio, Neo.Native and Neo.Live against a real server, Neo.Shell; alias `windows-test`); `make windows-e2e` is its end-to-end suite, the app in the `mumble-neo-win` VM against a host server and web client (`WINDOWS_GATE=1`) |
-| `make android-test` | the Android app's JVM unit tests: certificate pins, addresses and deep links, origin checks, the bridge's arguments, the notification and its reconnect grace (needs `make android-sdk`; the gate skips it without the SDK) |
+| `make android-test` | Android JVM tests for sessions, UI, media, identity, trust and updates |
+| `make android-e2e` | Android, Chromium and a real server on two dedicated emulators (`ANDROID_SERIALS`) |
 | `make audio-lab` / `dialogs-lab` | headless checks of the audio lab page (the voice pipeline looped back over a simulated network) and the dialogs lab page |
 
 The browser suites (Playwright, Chromium) need `make server` first and
@@ -374,7 +373,7 @@ ios/                          the native iPhone app (an xcodegen project over ma
 dotnet/                       the .NET projects the Windows and Linux apps share (core, audio, video, native bindings, updates)
 windows/                      the native Windows app (WinUI 3, C# on .NET 9, WASAPI, libneo.dll); windows/vm/ its test VM
 linux/                        the native Linux app (GTK 4 + libadwaita, C#); linux/vm/ its test VM
-android/                      the Android app (Kotlin, the server's page in a WebView)
+android/                      the native Android app (Kotlin, Compose, Rust JNI and media)
 design/                       design system, prototypes and the app art every native app uses (design/icons/)
 docs/                         deployment, configuration, protocol, CI, the apps, releases
 scripts/dev-restart.sh        what make dev runs

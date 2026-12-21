@@ -37,6 +37,8 @@ the tracked reports and do not need a local Cargo cache.
 Android generates its report from the resolved runtime artifacts of each
 APK variant, reading embedded licence texts and notices. `licenses/android/`
 contains versioned fallbacks for packages whose artifacts omit them.
+The asset also includes the Rust dependency report and the Opus,
+RNNoise and libvpx license and patent notices.
 The .NET publish target uses the release's `MumbleNeo.deps.json` and its
 NuGet restore to collect legal files from the runtime pack and packages.
 `licenses/dotnet/` supplies versioned fallbacks for packages whose NuGet
@@ -73,7 +75,7 @@ cannot recognise, on a package with no licence file, and on a directory under
 | Linux Flatpak | native, .NET runtime and NuGet notices | `/app/share/licenses/org.thenets.MumbleNeo/` |
 | macOS DMG | `THIRD_PARTY_NOTICES.txt` and `Credits.rtf` covering SwiftProtobuf, Sparkle and the native libraries | `Contents/Resources/` in the app, shown in the standard About panel |
 | iPhone and Apple Watch | native, SwiftProtobuf and Rust crate notices | app bundle, with a **Third-party notices** entry in iPhone Settings |
-| Android APK | `THIRD_PARTY_NOTICES.txt` | APK asset, opened as **Third-party notices** on the server picker |
+| Android APK | `THIRD_PARTY_NOTICES.txt` | APK asset, opened as **Third-party notices** in Settings |
 | Tauri desktop package | `THIRD_PARTY_NOTICES.txt` | app resources, covering the locked Cargo graph across macOS, Windows and Linux |
 
 An AppImage build creates a sibling

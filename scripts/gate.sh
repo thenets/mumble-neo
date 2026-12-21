@@ -147,6 +147,7 @@ add linux-e2e e2e 'if [ "${LINUX_GATE:-}" != 1 ]; then echo "linux-e2e: SKIPPED:
 # than failing the gate (`make android-sdk` installs them in user space).
 # --no-daemon: no Gradle daemon left holding memory after the gate.
 add android unit 'if android/scripts/sdk.sh --env >/dev/null 2>&1; then make -s --no-print-directory android-test ANDROID_GRADLE_FLAGS=--no-daemon; else echo "android: SKIPPED: no JDK 21 / Android SDK here (make android-sdk installs them; JAVA_HOME / ANDROID_HOME are used when set)"; fi'
+add android-e2e e2e 'if [ -n "${ANDROID_SERIALS:-}" ]; then make -s --no-print-directory android-e2e; else echo "android-e2e: SKIPPED: set ANDROID_SERIALS to two dedicated booted emulators"; fi'
 # Not in the default gate; ask for them by name.
 add integration extra 'cd server && go test -count=1 ./test/integration/...'
 
@@ -159,7 +160,7 @@ declare -A EST=(
 	[screenshare-net]=290 [dialogs-lab]=120 [transfers-ui]=110 [camera]=80 [screenshare]=70 [go]=60 [update]=42 [screenshare-ui]=42
 	[settings]=28 [photo-viewer]=28 [avatar-ui]=27 [admin-settings]=26
 	[default-voice]=26 [devices]=60 [e2ee]=24 [status]=19 [vista-lab]=18 [classic-ui]=16
-	[desktop-tauri]=60 [android]=40 [macos-unit]=60 [ios-unit]=60 [ios-e2e]=150 [rust-core]=90 [rust-interop]=150 [watch-unit]=60 [watch-e2e]=150 [macos-e2e]=150 [dotnet-unit]=45 [windows-e2e]=180 [linux-unit]=120 [linux-e2e]=240 [admin]=15 [join]=15 [voice]=14 [theme-ui]=14 [status-ui]=25 [reconnect]=11 [avatar]=10
+	[desktop-tauri]=60 [android]=40 [android-e2e]=240 [macos-unit]=60 [ios-unit]=60 [ios-e2e]=150 [rust-core]=90 [rust-interop]=150 [watch-unit]=60 [watch-e2e]=150 [macos-e2e]=150 [dotnet-unit]=45 [windows-e2e]=180 [linux-unit]=120 [linux-e2e]=240 [admin]=15 [join]=15 [voice]=14 [theme-ui]=14 [status-ui]=25 [reconnect]=11 [avatar]=10
 	[vitest]=8 [cert]=8 [e2e]=5 [unsupported]=3 [notices]=3
 )
 mapfile -t ORDER < <(for n in "${ORDER[@]}"; do

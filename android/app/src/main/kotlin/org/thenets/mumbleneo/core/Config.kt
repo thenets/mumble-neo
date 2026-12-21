@@ -5,16 +5,16 @@ import org.json.JSONObject
 
 /**
  * The app's own settings, the same shape as the Tauri desktop app's
- * (desktop-tauri/src/store.rs): the servers used before, the one to reopen on
- * launch, and the trust-on-first-use pins. The web client keeps its state
- * (identity key, preferences) in the page's own storage; nothing of it is here.
+ * (desktop-tauri/src/store.rs): recent servers, the Join form's default
+ * address and trust-on-first-use pins. Keep this compatible with the
+ * original Android shell. Native preferences and identity live separately.
  *
  * Immutable; every change returns a new Config. ConfigStore persists it.
  */
 data class Config(
     /** Servers opened before, most recent first. */
     val servers: List<Server> = emptyList(),
-    /** The server to open on launch; null after "Switch server" (the picker shows). */
+    /** The last server to prefill on launch. */
     val last: String? = null,
     /** address -> SHA-256 fingerprint of the page certificate (AA:BB:…). */
     val pins: Map<String, String> = emptyMap(),
@@ -27,7 +27,7 @@ data class Config(
         last = address,
     )
 
-    /** Drop the server, its pin, and "last" when it was this one. The identity key stays (it is in the WebView). */
+    /** Drop the server, its pin, and "last" when it was this one. Keep both native and legacy identity keys. */
     fun forget(address: String): Config = copy(
         servers = servers.filter { it.address != address },
         pins = pins - address,

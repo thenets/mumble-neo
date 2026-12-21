@@ -19,6 +19,7 @@ TARGETS = (
     "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu",
 )
 MOBILE_TARGETS = ("aarch64-apple-ios", "aarch64-apple-ios-sim")
+ANDROID_TARGETS = ("aarch64-linux-android", "x86_64-linux-android")
 WATCH_TARGETS = (
     "aarch64-apple-watchos", "arm64_32-apple-watchos", "aarch64-apple-watchos-sim",
 )
@@ -40,11 +41,12 @@ def workspace_report(project):
     targets = [*TARGETS]
     package = []
     if project == "core":
-        targets.extend((*MOBILE_TARGETS, *WATCH_TARGETS))
+        targets.extend((*MOBILE_TARGETS, *WATCH_TARGETS, *ANDROID_TARGETS))
         package = ["-p", "neo-ffi"]
     for target in targets:
         options = ["--no-default-features"] if target in WATCH_TARGETS else []
-        tree = run("tree", *options, *package, "--target", target, "-e", "normal", "--prefix", "none", "--format", "{p}")
+        target_package = ["-p", "neo-android"] if target in ANDROID_TARGETS else package
+        tree = run("tree", *options, *target_package, "--target", target, "-e", "normal", "--prefix", "none", "--format", "{p}")
         for line in tree.splitlines():
             if match := CRATE.match(line):
                 selected.add(match.groups())
@@ -83,6 +85,8 @@ def workspace_report(project):
             continue
         package_dir = Path(crate["manifest_path"]).parent
         files = [file for file in package_dir.iterdir() if file.is_file() and LEGAL.fullmatch(file.name)]
+        if (name, version) == ("cesu8", "1.1.0"):
+            files.append(package_dir / "COPYRIGHT-RUST.txt")
         if crate["license_file"]:
             files.append(package_dir / crate["license_file"])
         files.extend(fallbacks.get(f"{name}/{version}", []))

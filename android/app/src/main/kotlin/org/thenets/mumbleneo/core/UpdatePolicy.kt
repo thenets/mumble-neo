@@ -191,7 +191,7 @@ object UpdateSchedule {
  * When an update may take the user's attention: never cut a live call (the
  * spirit of the web client's web/src/update/decide.ts). Installing replaces
  * the running app and cannot resume the session, so a session that is
- * connected or within its reconnect grace (VoiceSession.isRunning) is busy.
+ * connecting, connected or reconnecting is busy.
  *
  *   manual check ("Check now")      offer at once; while busy the offer says
  *                                   that installing disconnects

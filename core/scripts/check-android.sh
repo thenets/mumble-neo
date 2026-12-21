@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cross-check neo-ffi for Android with the NDK. See core/scripts/README.md.
+# Cross-check neo-ffi and the JNI adapter for Android with the NDK. See core/scripts/README.md.
 set -euo pipefail
 
 # shellcheck source=core/scripts/common.sh
@@ -30,6 +30,6 @@ for target in aarch64-linux-android x86_64-linux-android; do
 	triple="${target//-/_}"
 	echo "==> Rust libneo compile check ($target, Android API $api)"
 	env "CC_$triple=$clang" "AR_$triple=$bin/llvm-ar" \
-		cargo check --locked --release --jobs 1 -p neo-ffi --lib --target "$target" \
+		cargo check --locked --release --jobs 1 -p neo-ffi -p neo-android --lib --target "$target" \
 		--target-dir "$root/android/build/libneo-rs/cargo"
 done

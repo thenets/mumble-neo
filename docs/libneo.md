@@ -6,6 +6,11 @@ default implementation is Go (`server/cmd/libneo`). On Apple platforms
 `macos/Frameworks/LibNeo.xcframework`. The [iPhone app](ios.md) uses the
 same Swift package and `make ios-libneo` adds the iOS slices.
 
+The [Android client](android.md) builds the Rust implementation directly.
+The [JNI adapter](../core/neo-android/src/lib.rs) wraps neo-ffi and passes
+the same protobuf payloads and media callbacks to Kotlin. The Android
+build does not use the backend switch below.
+
 ## Trying the Rust implementation
 
 Select Rust with `NEO_CORE=rust` for the whole build, including Swift

@@ -4,15 +4,14 @@
 # Never runs on pull requests. The token is read-only except in `release`,
 # which alone gets contents: write. Every action is pinned by commit.
 # `make android-sdk` downloads the JDK and the Android command-line tools
-# itself and checks their digests (android/scripts/sdk.sh).
+# itself and checks their digests (android/scripts/sdk.sh). It also installs
+# the pinned NDK and Rust Android targets.
 #
-# Signing: the optional Actions secrets ANDROID_KEYSTORE_BASE64 (the keystore
+# Signing: the Actions secrets ANDROID_KEYSTORE_BASE64 (the keystore
 # file, base64), ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and
 # ANDROID_KEY_PASSWORD (empty: the keystore password) sign the release with
-# the project's key. Without them
-# the APK is signed with a debug key made in the job: it installs, but cannot
-# be updated in place by the next release (each run's key differs), and the
-# job warns. Keep the keystore safe: Android only accepts an update signed
+# the project's key. Tagged builds require the project keystore to preserve
+# in-place account migration. Android only accepts an update signed
 # with the same key. The keystore is written to $RUNNER_TEMP and deleted at
 # the end of the job, whatever happened.
 #
@@ -60,6 +59,8 @@ jobs:
       JAVA_HOME: ""
       ANDROID_HOME: ""
       ANDROID_SDK_ROOT: ""
+      ANDROID_NDK_HOME: ""
+      ANDROID_NDK_ROOT: ""
     steps:
       - name: Check the tag
         if: env.RELEASE_TAG != ''
@@ -85,6 +86,10 @@ jobs:
         run: |
           # https://gradle.org/release-checksums/ (Gradle 9.8.2)
           echo '3b8a25775a69158b5ad2b1d17a80a88dc7b40a352a73eb27d06c612a7ce68e98  android/gradle/wrapper/gradle-wrapper.jar' | sha256sum -c -
+      - name: Install native build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential curl perl python3 unzip
       - run: make android-sdk
       - name: Version from the tag
         run: |
@@ -105,7 +110,8 @@ jobs:
             printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
             echo "ANDROID_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
           else
-            echo "::warning::ANDROID_KEYSTORE_BASE64 is not set: the APK is signed with this job's debug key (docs/android.md \"Signing\")"
+            echo "::error::Tagged Android upgrades require ANDROID_KEYSTORE_BASE64. See docs/android.md (Signing)."
+            exit 1
           fi
       - name: Build the APK
         env:
@@ -122,7 +128,7 @@ jobs:
           [ -n "$ANDROID_KEY_PASSWORD" ] || unset ANDROID_KEY_PASSWORD
           make android-apk ANDROID_VERSION="$ANDROID_VERSION"
           mkdir -p out
-          cp "android/dist/mumble-neo-$ANDROID_VERSION.apk" out/
+          cp "android/dist/mumble-neo-$ANDROID_VERSION.apk" "android/dist/mumble-neo-$ANDROID_VERSION-x86_64.apk" out/
           (cd out && sha256sum -- *.apk > "mumble-neo-$ANDROID_VERSION.apk.sha256" && cat ./*.sha256)
           ls -l out
       - name: Delete the keystore

@@ -10,6 +10,8 @@ import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 import java.util.zip.ZipFile
 
 plugins {
+    id("org.jetbrains.kotlin.plugin.serialization") version "2.4.21"
+    id("org.jetbrains.kotlin.plugin.compose")
     id("com.android.application")
 }
 
@@ -29,6 +31,10 @@ abstract class AndroidNotices : DefaultTask() {
     @get:PathSensitive(PathSensitivity.NAME_ONLY)
     abstract val projectLicense: RegularFileProperty
 
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.NAME_ONLY)
+    abstract val nativeLicenses: ConfigurableFileCollection
+
     @get:OutputDirectory
     abstract val destination: DirectoryProperty
 
@@ -46,6 +52,15 @@ abstract class AndroidNotices : DefaultTask() {
             appendLine("Third-party notices for Mumble Neo for Android")
             appendLine()
             appendLine(projectLicense.get().asFile.readText().trimEnd())
+            nativeLicenses.files.sortedBy { it.name }.forEach { file ->
+                appendLine()
+                appendLine("==== " + when {
+                    file.parentFile.name == "rnnoise" -> "RNNoise"
+                    file.name == "COPYING" -> "Opus"
+                    else -> file.name
+                })
+                appendLine(file.readText().trimEnd())
+            }
             coordinates.get().toSortedMap().forEach { (coordinate, archive) ->
                 appendLine()
                 appendLine("==== $coordinate ====")
@@ -79,9 +94,13 @@ androidComponents.onVariants { variant ->
     val runtime = configurations.getByName("${variant.name}RuntimeClasspath").incoming.artifacts
     val notices = tasks.register<AndroidNotices>("generate${variant.name.replaceFirstChar { it.uppercaseChar() }}Notices") {
         archives.from(runtime.artifactFiles)
+        nativeLicenses.from("../../web/vendor/rnnoise/COPYING",
+            "../../licenses/core/RUST_NOTICES.txt", "../../macos/Sources/COpus/COPYING",
+            "../../licenses/texts/libvpx-1.17.0-LICENSE", "../../licenses/texts/libvpx-1.17.0-PATENTS")
         coordinates.set(runtime.resolvedArtifacts.map { artifacts ->
             artifacts.associate { artifact ->
-                val id = artifact.id.componentIdentifier as ModuleComponentIdentifier
+                val id = artifact.id.componentIdentifier as? ModuleComponentIdentifier
+                    ?: return@associate "rustls-platform-verifier-android" to artifact.file.name
                 "${id.group}:${id.module}:${id.version}" to artifact.file.name
             }
         })
@@ -108,6 +127,8 @@ android {
 
     defaultConfig {
         applicationId = "org.thenets.mumbleneo"
+        // Some AARs also ship 32-bit helpers. Only advertise ABIs with a complete client.
+        ndk { abiFilters += setOf("arm64-v8a", "x86_64") }
         minSdk = 29
         targetSdk = 37
         versionCode = neoVersionCode.coerceAtLeast(1)
@@ -140,6 +161,11 @@ android {
 
     buildFeatures {
         buildConfig = true
+        compose = true
+    }
+
+    sourceSets.named("main") {
+        jniLibs.srcDirs("../build/native/jniLibs", "../build/media/jniLibs")
     }
 
     compileOptions {
@@ -176,9 +202,48 @@ kotlin {
     }
 }
 
+abstract class GenerateNeoProto : Exec() {
+    @get:OutputDirectory
+    abstract val destination: DirectoryProperty
+}
+
+val generateNeoProto = tasks.register<GenerateNeoProto>("generateNeoProto") {
+    workingDir(rootProject.file(".."))
+    inputs.files(fileTree("../../proto") { include("neo/v1/*.proto", "libneo/v1/*.proto") })
+    inputs.file("../../scripts/tools/protoc.sh")
+    inputs.file("../scripts/proto.sh")
+    destination.set(layout.buildDirectory.dir("generated/neoProto"))
+    commandLine("bash", "android/scripts/proto.sh")
+}
+
+val nativeCore = tasks.register<Exec>("nativeCore") {
+    commandLine("bash", "../scripts/native.sh")
+    inputs.files(fileTree("../../core") { include("**/src/**", "**/*.toml", "**/build.rs", "Cargo.lock"); exclude("target/**") },
+        fileTree("../../proto"), file("../scripts/native.sh"), file("../../server/cmd/libneo/libneo.h"))
+    outputs.dirs("../build/native/jniLibs")
+    outputs.file("../build/native/verifier.aar")
+}
+
+val nativeMedia = tasks.register<Exec>("nativeMedia") {
+    commandLine("bash", "../scripts/media.sh")
+    inputs.files(fileTree("../media"), fileTree("../../web/vendor/rnnoise"), file("../scripts/media.sh"), fileTree("../../macos/Sources/COpus"),
+        fileTree("../../dotnet/scripts") { include("*vpx*") })
+    outputs.dir("../build/media/jniLibs")
+}
+
+androidComponents.onVariants { variant ->
+    variant.sources.java?.addGeneratedSourceDirectory(generateNeoProto, GenerateNeoProto::destination)
+}
+tasks.matching { it.name.endsWith("JniLibFolders") }.configureEach { dependsOn(nativeCore, nativeMedia) }
+
 dependencies {
-    // WebViewCompat.addDocumentStartJavaScript / addWebMessageListener.
-    implementation("androidx.webkit:webkit:1.18.0")
+    implementation(files("../build/native/verifier.aar").builtBy(nativeCore))
+    implementation("androidx.activity:activity-compose:1.13.0")
+    implementation("androidx.compose.material3:material3:1.5.0")
+    implementation("androidx.compose.material:material-icons-extended:1.7.8")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
+    implementation("com.google.protobuf:protobuf-javalite:3.25.5")
     // Ed25519 for the self-updater (core/UpdateVerify.kt): the platform has it
     // only from API 33. Only org.bouncycastle.math.ec.rfc8032.Ed25519 is used;
     // R8 drops the rest of the provider from the release APK.

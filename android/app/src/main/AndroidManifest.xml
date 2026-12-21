@@ -3,7 +3,7 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- The web client's voice; asked at run time, granted to the chosen origin only. -->
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- The ongoing call notification (Android 13+ asks). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -13,10 +13,10 @@
     <!-- Listen-only (no microphone permission): the service runs as playback. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <!-- WebView audio capture needs it beside RECORD_AUDIO (PermissionRequest.RESOURCE_AUDIO_CAPTURE docs): audio mode and routing. -->
+    <!-- Native voice processing and headset routing. -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
-    <!-- The web client's camera video; asked at run time, granted to the chosen origin only, foreground only. -->
+    <!-- Camera video; requested at run time, foreground only. -->
     <uses-permission android:name="android.permission.CAMERA" />
 
     <!-- The self-updater (Updater.kt): hands a downloaded, checked APK of this

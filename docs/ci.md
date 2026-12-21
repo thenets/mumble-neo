@@ -100,8 +100,11 @@ could replace as an artifact.
 It verifies the Gradle wrapper JAR against Gradle's SHA-256, and the wrapper
 configuration pins the distribution checksum. `android/scripts/sdk.sh`
 verifies the Temurin JDK 21 and Android command-line tools against their
-published digests. The workflow uploads unit test and lint reports. Its
-coverage is the debug APK build, JVM unit tests and lint.
+published digests. It also provisions the pinned NDK and Rust Android
+targets. The workflow builds the debug APK, checks the emulator scripts,
+and uploads JVM unit test and lint reports. Run the [Android device
+checks](android.md#verification-on-dedicated-emulators) on provisioned
+emulators before a release.
 
 `desktop-tauri.yml` installs the WebKitGTK development packages from apt and
 uses the hosted runner's rustup, which checks component digests. It builds the
@@ -147,17 +150,16 @@ public updater can serve those bytes under its signature. Use a new tag for a
 rebuilt asset. [Release publishing](release.md#the-apk-from-the-github-release)
 
 `android-release.yml` runs unit tests, builds `mumble-neo-<version>.apk`, and
-attaches it and its `.sha256` file. The tag must match
+attaches both [64-bit manifest names](release.md#the-apk-from-the-github-release) and the checksum file. The tag must match
 `^v[0-9A-Za-z][0-9A-Za-z.+-]*$`. Tags with a hyphen create a prerelease.
 
 - A dispatch with no `tag` builds the selected `main` commit and keeps a
   debug-signed APK as a workflow artifact. Set `tag` to build that release
   and upload missing assets.
-- Tagged builds use the project signing key when configured through
+- Tagged builds require the project signing key configured through
   `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
-  `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. The temporary keystore is
-  deleted after the build. A missing keystore produces a debug-signed APK
-  and a warning. [Android signing](android.md#signing)
+  `ANDROID_KEY_ALIAS` and optionally `ANDROID_KEY_PASSWORD`. The temporary
+  keystore is deleted after the build. See [Android signing](android.md#signing).
 - Concurrency groups serialize runs for the same workflow and tag. An
   in-progress release run can finish when another is queued.
 
