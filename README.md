@@ -1,11 +1,14 @@
+# <img width="48" align="absmiddle" src="design/icons/icon.png" alt=""> Mumble Neo
+
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/shots/ios/hero-still.png">
   <img align="right" width="320" src="docs/shots/ios/hero.webp" alt="Mumble Neo on an iPhone: people talking in the Game night channel, then its chat">
 </picture>
 
-<img width="72" src="design/icons/icon.png" alt="">
-
-# Mumble Neo
+<!-- The badges stay first: they cannot wrap, so on a phone the text starts below the animation, not squeezed beside it. -->
+[![Release](https://img.shields.io/github/v/release/thenets/mumble-neo)](https://github.com/thenets/mumble-neo/releases/latest)
+[![CI](https://github.com/thenets/mumble-neo/actions/workflows/ci.yaml/badge.svg?branch=main)](https://github.com/thenets/mumble-neo/actions/workflows/ci.yaml)
+[![License](https://img.shields.io/github/license/thenets/mumble-neo)](LICENSE)
 
 Low-latency voice chat for small groups, on a server you run yourself.
 People on any of these talk together:
@@ -18,10 +21,6 @@ People on any of these talk together:
   <a href="docs/android.md"><img height="22" align="absmiddle" src="docs/shots/platforms/android.svg" alt="">&nbsp;&nbsp;<b>Android</b></a>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
   <a href="docs/deployment.md#browser-support"><img height="22" align="absmiddle" src="docs/shots/platforms/web.svg" alt="">&nbsp;&nbsp;<b>Web</b></a>
 </p>
-
-[![Release](https://img.shields.io/github/v/release/thenets/mumble-neo)](https://github.com/thenets/mumble-neo/releases/latest)
-[![CI](https://github.com/thenets/mumble-neo/actions/workflows/ci.yaml/badge.svg?branch=main)](https://github.com/thenets/mumble-neo/actions/workflows/ci.yaml)
-[![License](https://img.shields.io/github/license/thenets/mumble-neo)](LICENSE)
 
 **[Download](https://dist.thenets.org/mumble-neo/) · [Run a server](#run-a-server) · [Documentation](docs/README.md) · [Contributing](CONTRIBUTING.md)**
 
