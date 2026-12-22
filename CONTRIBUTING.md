@@ -5,14 +5,11 @@ issues and pull requests at <https://github.com/thenets/mumble-neo>.
 
 ## Building and running
 
-- The server and the web client: [Quick start](README.md#quick-start)
+- The server and the web client:
+  [docs/development.md](docs/development.md#the-server-and-the-web-client)
   (`make dev`, or `make web-dev` for UI work against the fake engine).
-- The apps: the README's sections on the [Tauri desktop app](README.md#desktop-app-tauri),
-  the [macOS](README.md#native-macos-app),
-  [iPhone](README.md#native-iphone-app),
-  [Windows](README.md#native-windows-app) and
-  [Linux](README.md#native-linux-app) apps and the
-  [Android app](README.md#android-app), each with its page in [docs/](docs/).
+- The apps: [their build commands](docs/development.md#the-apps), each with
+  its page in [docs/](docs/).
   The Windows and Linux apps are built and tested in VMs on a Mac host
   ([docs/windows.md](docs/windows.md), [docs/linux.md](docs/linux.md)).
 
@@ -29,7 +26,7 @@ locally first saves a round trip.
 - Or run them one at a time: `cd web && npx vitest run <files>`,
   `go test ./<pkg>/...` in `server/`, then the browser suite for your area
   by name (`make e2e-admin`, `make camera-ui`, …; the list is in
-  [Testing](README.md#testing)). The browser suites need `make server` first.
+  [Testing](docs/development.md#testing)). The browser suites need `make server` first.
 - `make gate` runs everything; it is heavy, and the maintainer runs it before
   merging.
 

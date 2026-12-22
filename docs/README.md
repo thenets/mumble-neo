@@ -3,11 +3,16 @@
 mumble-neo is an independent project, not affiliated with or endorsed by the
 Mumble project or its developers.
 
+- **[Features](features.md)**: everything the server and the apps do.
 - **[Deploying mumble-neo](deployment.md)**: the binary, the container,
   compose, why there is no reverse proxy in front, certificates, firewall
   (TCP **and** UDP), the first admin, backups.
 - **[Configuration reference](configuration.md)**: every flag and its
   `MUMBLE_NEO_*` environment variable, with defaults.
+- **[Architecture](architecture.md)**: how the server, the web client and the
+  native apps fit together, and the layout of the repository.
+- **[Development](development.md)**: building from source, running it, and
+  every test target.
 - **[Wire protocol](protocol.md)**: the WebTransport session, stream kinds,
   framing, handshake, sync, datagram layouts, close codes, blobs,
   `/api/v1/info` and permission bits. `proto/neo/v1/neo.proto` is the schema.

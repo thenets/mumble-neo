@@ -137,6 +137,14 @@ dist regen --app-config dist.toml --dry-run   # checks dist.toml and the images
   mode. It needs `ANDROID_HOME` with emulator, platform-tools,
   cmdline-tools and the Android 36 Google APIs arm64 image, and
   `JAVA_HOME`.
+- **The README's iPhone animation** (`ios-hero.mjs`, `lib/phone-frame.py`):
+  not a platform of `run.sh`, since the iPhone app is not on the download
+  page. After `make server ios`, `node scripts/shots/ios-hero.mjs` records
+  the app in the `mumble-neo-ios` simulator (dark, a synthetic microphone,
+  silent output) and writes `docs/shots/ios/hero.webp` and `hero-still.png`,
+  the picture for readers who prefer reduced motion. It needs ffmpeg and
+  Python 3 with Pillow, and refuses to run while that simulator is booted.
+  About a minute.
 - **macOS specifics** (`macos.mjs`, `lib/mac-helper.swift`): the app runs
   in the Tart VM mumble-neo-mac, which the script starts and stops if it
   was stopped (it refuses while another VM runs), muting the guest first.
