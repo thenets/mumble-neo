@@ -845,10 +845,13 @@ How it is built (`appimage/build.sh`):
    and included in the release checksums.
 
 **`AppRun`** sources linuxdeploy's hooks itself (schemas, pixbuf loaders,
-`GTK_PATH`, `XDG_DATA_DIRS`), then undoes two of the GTK plugin's choices:
-`GDK_BACKEND=x11` (GTK 4 runs natively on Wayland; a value the user set
-wins) and `GTK_THEME=Adwaita:<variant>` (it overrides libadwaita's own
-stylesheet and breaks dark mode). It puts the bundled `usr/lib` first on
+`GTK_PATH`, `XDG_DATA_DIRS`). When `DISPLAY` is set, it tries X11
+first and falls back to Wayland if it cannot open the X display. This
+avoids a startup crash in the bundled GTK's Wayland DMA-BUF feedback
+handling. Without `DISPLAY`, GTK chooses its backend. An explicit
+`GDK_BACKEND` always wins. The launcher also removes the plugin's forced
+`GTK_THEME` to preserve libadwaita dark mode unless the user set a theme.
+It puts the bundled `usr/lib` first on
 `LD_LIBRARY_PATH`, because Gir.Core and the P/Invokes `dlopen` by soname,
 and execs `opt/mumble-neo/MumbleNeo`.
 
