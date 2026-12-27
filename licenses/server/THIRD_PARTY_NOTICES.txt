@@ -24,8 +24,8 @@ Contents
 Mumble Neo itself: BSD-3-Clause
 
 Go modules compiled into the server binary (21):
-  [go] github.com/coder/websocket v1.8.14: ISC
-  [go] github.com/dunglas/httpsfv v1.1.0: BSD-3-Clause
+  [go] github.com/coder/websocket v1.8.17: ISC
+  [go] github.com/dunglas/httpsfv v1.1.2: BSD-3-Clause
   [go] github.com/dustin/go-humanize v1.0.1: MIT
   [go] github.com/google/uuid v1.6.0: BSD-3-Clause
   [go] github.com/mattn/go-isatty v0.0.24: MIT
@@ -100,10 +100,10 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ================================================================================
-github.com/coder/websocket v1.8.14
+github.com/coder/websocket v1.8.17
 ================================================================================
 Licence: ISC
-Source:  https://pkg.go.dev/github.com/coder/websocket@v1.8.14
+Source:  https://pkg.go.dev/github.com/coder/websocket@v1.8.17
 Use:     Go module, compiled into the server binary
 
 --- LICENSE.txt ----------------------------------------------------------------
@@ -123,10 +123,10 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ================================================================================
-github.com/dunglas/httpsfv v1.1.0
+github.com/dunglas/httpsfv v1.1.2
 ================================================================================
 Licence: BSD-3-Clause
-Source:  https://pkg.go.dev/github.com/dunglas/httpsfv@v1.1.0
+Source:  https://pkg.go.dev/github.com/dunglas/httpsfv@v1.1.2
 Use:     Go module, compiled into the server binary
 
 --- LICENSE --------------------------------------------------------------------
