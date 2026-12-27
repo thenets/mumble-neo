@@ -1,0 +1,138 @@
+{
+  "v1": {
+    "schema_version": 1,
+    "server_id": "00112233445566778899aabbccddeeff",
+    "rows": {
+      "acls": 5,
+      "bans": 2,
+      "blobs": 2,
+      "channel_links": 1,
+      "channels": 3,
+      "config": 2,
+      "group_members": 2,
+      "groups": 2,
+      "meta": 3,
+      "user_keys": 2,
+      "users": 2
+    },
+    "upgrades_to": 7
+  },
+  "v2": {
+    "schema_version": 2,
+    "server_id": "00112233445566778899aabbccddeeff",
+    "rows": {
+      "acls": 5,
+      "bans": 2,
+      "blobs": 2,
+      "channel_links": 1,
+      "channels": 3,
+      "classic_identities": 1,
+      "config": 2,
+      "group_members": 2,
+      "groups": 2,
+      "meta": 3,
+      "user_keys": 2,
+      "users": 2
+    },
+    "upgrades_to": 7
+  },
+  "v3": {
+    "schema_version": 3,
+    "server_id": "00112233445566778899aabbccddeeff",
+    "rows": {
+      "acls": 5,
+      "bans": 2,
+      "blobs": 2,
+      "channel_links": 1,
+      "channels": 3,
+      "classic_identities": 1,
+      "config": 2,
+      "group_members": 2,
+      "groups": 2,
+      "meta": 3,
+      "user_keys": 2,
+      "users": 2
+    },
+    "upgrades_to": 7
+  },
+  "v4": {
+    "schema_version": 4,
+    "server_id": "00112233445566778899aabbccddeeff",
+    "rows": {
+      "acls": 5,
+      "bans": 2,
+      "blobs": 2,
+      "channel_links": 1,
+      "channels": 3,
+      "classic_identities": 1,
+      "config": 2,
+      "group_members": 2,
+      "groups": 2,
+      "guest_avatars": 1,
+      "meta": 3,
+      "user_keys": 2,
+      "users": 2
+    },
+    "upgrades_to": 7
+  },
+  "v5": {
+    "schema_version": 5,
+    "server_id": "00112233445566778899aabbccddeeff",
+    "rows": {
+      "acls": 5,
+      "bans": 2,
+      "blobs": 2,
+      "channel_links": 1,
+      "channels": 3,
+      "classic_identities": 1,
+      "config": 2,
+      "group_members": 2,
+      "groups": 2,
+      "guest_avatars": 1,
+      "meta": 3,
+      "user_keys": 2,
+      "users": 2
+    },
+    "upgrades_to": 7
+  },
+  "v6": {
+    "schema_version": 6,
+    "server_id": "00112233445566778899aabbccddeeff",
+    "rows": {
+      "acls": 5,
+      "bans": 2,
+      "blobs": 2,
+      "channel_links": 1,
+      "channels": 3,
+      "classic_identities": 1,
+      "config": 2,
+      "group_members": 2,
+      "groups": 2,
+      "guest_avatars": 1,
+      "meta": 3,
+      "user_keys": 2,
+      "users": 2
+    },
+    "upgrades_to": 7
+  },
+  "v7": {
+    "schema_version": 7,
+    "server_id": "00112233445566778899aabbccddeeff",
+    "rows": {
+      "acls": 5,
+      "bans": 2,
+      "blobs": 3,
+      "channel_links": 1,
+      "channels": 3,
+      "classic_identities": 1,
+      "config": 2,
+      "group_members": 2,
+      "groups": 2,
+      "guest_avatars": 1,
+      "meta": 3,
+      "user_keys": 2,
+      "users": 2
+    },
+    "upgrades_to": 7
+  }
+}
