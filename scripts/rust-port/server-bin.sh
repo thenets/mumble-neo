@@ -10,7 +10,8 @@
 #   NEO_SERVER_BIN=<path>   exactly that file. It must exist and be
 #                           executable, else this fails (exit 1), never falls
 #                           back to another binary.
-#   SERVER_IMPL=rust        core/target/release/mumble-neo (the neo-server crate)
+#   SERVER_IMPL=rust        core/target/release/mumble-neo (the neo-server crate),
+#                           or $CARGO_TARGET_DIR/release/mumble-neo when that is set
 #   SERVER_IMPL=go, or nothing set (the default)   server/bin/mumble-neo
 #
 # NEO_SERVER_BIN together with SERVER_IMPL is allowed only when they name the
@@ -28,7 +29,9 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PATH="$HOME/.cargo/bin:$PATH"
 go_bin="$root/server/bin/mumble-neo"
-rust_bin="$root/core/target/release/mumble-neo"
+# CARGO_TARGET_DIR (which cargo honours too) moves the Rust build: a test builds
+# and runs a throwaway binary there and never touches core/target/release.
+rust_bin="${CARGO_TARGET_DIR:-$root/core/target}/release/mumble-neo"
 
 die() { echo "server-bin: $*" >&2; exit 1; }
 
