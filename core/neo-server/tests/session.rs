@@ -3513,6 +3513,249 @@ fn camera_and_screen_share_with_audio_are_relayed_over_webtransport() {
     rt().block_on(media_between_users(&f));
 }
 
+/// A frame of temporal layer `t` as it goes up.
+fn video_frame_t(data: &[u8], key: bool, t: u8, ts: u32) -> Vec<u8> {
+    let mut b = video_frame(data, key, ts);
+    let n = b.len() - data.len() - 5;
+    b[n] |= t << 1;
+    b
+}
+
+/// A viewer's 0x15 stream: its header's gop, then frames by timestamp.
+struct Down {
+    r: neo_transport::ReceiveStream,
+    gop: u32,
+}
+
+impl Down {
+    async fn accept(c: &Client) -> Down {
+        use tokio::io::AsyncReadExt;
+        let (kind, mut r) = within(c.session.accept_uni()).await.unwrap();
+        assert_eq!(kind, neo_wire::StreamKind::CameraDown as u8);
+        let _sender = Down::varint(&mut r).await.unwrap();
+        let _share = within(r.read_u32()).await.unwrap();
+        let _layer = within(r.read_u8()).await.unwrap();
+        let gop = within(r.read_u32()).await.unwrap();
+        Down { r, gop }
+    }
+
+    async fn varint(r: &mut neo_transport::ReceiveStream) -> Option<u64> {
+        use tokio::io::AsyncReadExt;
+        let mut v = 0u64;
+        for i in 0..10 {
+            let b = within(r.read_u8()).await.ok()?;
+            v |= u64::from(b & 0x7f) << (7 * i);
+            if b & 0x80 == 0 {
+                break;
+            }
+        }
+        Some(v)
+    }
+
+    /// The next frame's (temporal layer, timestamp); `None` when the
+    /// stream ended or was reset.
+    async fn next(&mut self) -> Option<(u8, u32)> {
+        use tokio::io::AsyncReadExt;
+        let n = Down::varint(&mut self.r).await? as usize;
+        let flags = within(self.r.read_u8()).await.ok()?;
+        let ts = within(self.r.read_u32()).await.ok()?;
+        let mut data = vec![0u8; n];
+        within(self.r.read_exact(&mut data)).await.ok()?;
+        Some(((flags >> 1) & 3, ts))
+    }
+}
+
+/// Sends one GOP on a new 0x05 stream: a keyframe at `ts`, then deltas of
+/// the given temporal layers at `ts + 1`, `ts + 2`, ...; the stream stays
+/// open (returned) when `keep`.
+async fn camera_gop(
+    a: &Client,
+    cam: u32,
+    gop: u32,
+    ts: u32,
+    deltas: &[u8],
+) -> neo_transport::SendStream {
+    use tokio::io::AsyncWriteExt;
+    let mut up = a
+        .session
+        .open_uni(neo_wire::StreamKind::CameraUp as u8)
+        .await
+        .unwrap();
+    let mut b = video_up_header(cam, 0, gop);
+    b.extend(video_frame_t(KEY_FRAME, true, 0, ts));
+    for (i, t) in deltas.iter().enumerate() {
+        b.extend(video_frame_t(DELTA_FRAME, false, *t, ts + 1 + i as u32));
+    }
+    up.write_all(&b).await.unwrap();
+    up.flush().await.unwrap();
+    up
+}
+
+async fn more_deltas(up: &mut neo_transport::SendStream, ts: u32, deltas: &[u8]) {
+    use tokio::io::AsyncWriteExt;
+    let mut b = Vec::new();
+    for (i, t) in deltas.iter().enumerate() {
+        b.extend(video_frame_t(DELTA_FRAME, false, *t, ts + i as u32));
+    }
+    up.write_all(&b).await.unwrap();
+    up.flush().await.unwrap();
+}
+
+fn watch_cam(session: u32, watch: bool, max_fps: u32, max_bitrate: u32) -> Req {
+    Req::CameraWatch(pb::CameraWatch {
+        subscriptions: vec![pb::CameraSubscription {
+            session,
+            watch,
+            cap: (max_fps > 0 || max_bitrate > 0).then_some(pb::CameraViewCap {
+                max_fps,
+                max_bitrate,
+                ..Default::default()
+            }),
+        }],
+    })
+}
+
+async fn start_camera(a: &mut Client, temporal: u32) -> u32 {
+    a.say(
+        1,
+        Req::CameraStart(pb::CameraStart {
+            codec: "vp09.00.10.08".into(),
+            coded_width: 320,
+            coded_height: 180,
+            framerate: 30,
+            temporal_layers: temporal,
+            ..Default::default()
+        }),
+    )
+    .await;
+    wait_for(a, |m| match m {
+        Rsp::CameraStarted(s) => Some(s.share_id),
+        _ => None,
+    })
+    .await
+}
+
+/// The stream ends (FIN or reset) without another frame, within `ms`.
+async fn ends_within(d: &mut Down, ms: u64) {
+    let t0 = std::time::Instant::now();
+    assert_eq!(d.next().await, None, "the stream should have ended");
+    assert!(
+        t0.elapsed() < Duration::from_millis(ms),
+        "the stream ended only after {:?}",
+        t0.elapsed()
+    );
+}
+
+/// No new viewer stream opens within `ms`.
+async fn no_stream(c: &Client, ms: u64) {
+    let r = tokio::time::timeout(Duration::from_millis(ms), c.session.accept_uni()).await;
+    assert!(r.is_err(), "a viewer stream opened");
+}
+
+async fn camera_caps_and_unwatch(f: &Fixture) {
+    let (mut a, sa) = join_as(f, "a").await;
+    let (mut b, _) = join_as(f, "b").await;
+    // 30 fps over three temporal layers (7.5, 15, 30 fps); one layer at the
+    // camera's -max-camera-bandwidth of 2 Mbit/s (1, 1.4, 2 Mbit/s).
+    let cam = start_camera(&mut a, 3).await;
+
+    // A bitrate cap of 1.2 Mbit/s: temporal layer 0 only.
+    b.ok(watch_cam(sa, true, 0, 1_200_000)).await;
+    let up = camera_gop(&a, cam, 1, 0, &[2, 1, 0, 2, 1, 0]).await;
+    let mut d = Down::accept(&b).await;
+    assert_eq!(d.next().await, Some((0, 0)));
+    assert_eq!(d.next().await, Some((0, 3)));
+    assert_eq!(d.next().await, Some((0, 6)));
+    fin(up).await;
+    assert_eq!(d.next().await, None, "the GOP's end ends the viewer's stream");
+
+    // A frame rate cap of 15 fps instead: temporal layers 0 and 1, from the
+    // next keyframe.
+    b.ok(watch_cam(sa, true, 15, 0)).await;
+    let mut up = camera_gop(&a, cam, 2, 10, &[2, 1, 0]).await;
+    let mut d = Down::accept(&b).await;
+    assert_eq!(d.gop, 2);
+    assert_eq!(d.next().await, Some((0, 10)));
+    assert_eq!(d.next().await, Some((1, 12)));
+    assert_eq!(d.next().await, Some((0, 13)));
+
+    // Lowered in the middle of the GOP: at once.
+    b.ok(watch_cam(sa, true, 10, 0)).await;
+    more_deltas(&mut up, 14, &[2, 1, 0]).await;
+    assert_eq!(d.next().await, Some((0, 16)));
+    // No cap: everything, from the next keyframe.
+    b.ok(watch_cam(sa, true, 0, 0)).await;
+    more_deltas(&mut up, 17, &[1, 0]).await;
+    assert_eq!(d.next().await, Some((0, 18)));
+    fin(up).await;
+    let mut up = camera_gop(&a, cam, 3, 20, &[2, 1]).await;
+    let mut d = Down::accept(&b).await;
+    assert_eq!(d.next().await, Some((0, 20)));
+    assert_eq!(d.next().await, Some((2, 21)));
+    assert_eq!(d.next().await, Some((1, 22)));
+
+    // Unwatched in the middle of a GOP: the stream ends at once, nothing
+    // more arrives, and no new GOP opens a stream.
+    b.ok(watch_cam(sa, false, 0, 0)).await;
+    more_deltas(&mut up, 23, &[0, 0]).await;
+    ends_within(&mut d, 2000).await;
+    fin(up).await;
+    let up = camera_gop(&a, cam, 4, 30, &[0]).await;
+    no_stream(&b, 500).await;
+    fin(up).await;
+
+    // Watching again, the camera stops: the stream ends at once.
+    b.ok(watch_cam(sa, true, 0, 0)).await;
+    let up = camera_gop(&a, cam, 5, 40, &[0]).await;
+    let mut d = Down::accept(&b).await;
+    assert_eq!(d.next().await, Some((0, 40)));
+    assert_eq!(d.next().await, Some((0, 41)));
+    a.ok(Req::CameraStop(pb::CameraStop {})).await;
+    ends_within(&mut d, 2000).await;
+    fin(up).await;
+
+    // A new camera; the viewer moves out of its channel: the stream ends at
+    // once.
+    let cam = start_camera(&mut a, 1).await;
+    b.ok(watch_cam(sa, true, 0, 0)).await;
+    let mut up = camera_gop(&a, cam, 1, 50, &[0]).await;
+    let mut d = Down::accept(&b).await;
+    assert_eq!(d.next().await, Some((0, 50)));
+    assert_eq!(d.next().await, Some((0, 51)));
+    b.ok(move_to(1)).await;
+    more_deltas(&mut up, 52, &[0]).await;
+    ends_within(&mut d, 2000).await;
+    fin(up).await;
+    let up = camera_gop(&a, cam, 2, 60, &[0]).await;
+    no_stream(&b, 500).await;
+    fin(up).await;
+}
+
+/// Ends an up stream with FIN (dropping it would reset it, which can
+/// overtake its data on the relay). Errors are fine: the server may have
+/// stopped it already.
+async fn fin(mut up: neo_transport::SendStream) {
+    let _ = tokio::io::AsyncWriteExt::shutdown(&mut up).await;
+}
+
+#[test]
+fn camera_caps_unwatch_stop_and_moves_follow_go_over_the_relay() {
+    let f = req_fixture(|_| {}, |s| s.put_channel(&chan(1, 0, "X")).unwrap());
+    rt().block_on(camera_caps_and_unwatch(&f));
+}
+
+#[test]
+fn camera_caps_unwatch_stop_and_moves_follow_go_over_webtransport() {
+    let fp = neo_e2ee::fingerprint(&fixed_identity(ADMIN_SEED).public_spki());
+    let f = Fixture::with(Setup {
+        config: Some(Box::new(move |c| c.admin_fingerprints = vec![fp])),
+        store: Some(Box::new(|s| s.put_channel(&chan(1, 0, "X")).unwrap())),
+        quic: true,
+        ..Default::default()
+    });
+    rt().block_on(camera_caps_and_unwatch(&f));
+}
+
 #[test]
 fn share_requests_are_checked_like_go() {
     let f = req_fixture(|_| {}, |_| {});

@@ -837,6 +837,7 @@ impl State {
                         width: l.width,
                         height: l.height,
                         temporal: s.temporal,
+                        bitrate: l.bitrate,
                     })
                     .collect(),
                 viewers,

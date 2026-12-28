@@ -18,10 +18,12 @@
 //!
 //! **Simpler than Go:** a viewer always gets the smallest client layer, every
 //! temporal layer of it. There is no bandwidth estimate, no stepping between
-//! layers or temporal layers, no viewer cap (`CameraViewCap` is accepted and
-//! not applied) and no transcoded layer; a viewer whose queue overflows has
-//! its stream reset with 0x12 and waits for the next keyframe, which the
-//! relay asks the sharer for.
+//! layers or temporal layers and no transcoded layer. A viewer's cap
+//! (`CameraViewCap`) bounds the temporal layers by frame rate and bitrate
+//! ([`Cap`]); a viewer whose queue overflows has its stream reset with 0x12
+//! and waits for the next keyframe, which the relay asks the sharer for. A
+//! viewer that stops watching has its stream reset with 0x13 and its queue
+//! dropped at once.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -127,12 +129,18 @@ pub struct LayerIn {
     pub height: u32,
     /// The share's temporal layer count (1..=3).
     pub temporal: u32,
+    /// The layer's declared bitrate, all temporal layers (bits/s; 0 when
+    /// unknown).
+    pub bitrate: u32,
 }
 
 /// A viewer's limit on one subscription (`CameraViewCap`); a zero field is no
-/// limit. Only `max_fps` is applied: it drops the temporal layers of the
-/// layer the viewer gets whose frame rate is above it. A viewer always gets
-/// the smallest layer, which no cap on size can lower.
+/// limit. `max_fps` and `max_bitrate` drop the temporal layers of the layer
+/// the viewer gets whose frame rate or bitrate is above them (Go
+/// `forwarder.applyCap`; one that no temporal layer passes leaves the
+/// lowest). A viewer always gets the smallest layer, which no cap on size
+/// can lower. A lower cap applies at once, to queued frames too; a higher one
+/// from the next keyframe, where every temporal layer may start.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Cap {
     pub max_short_side: u32,
@@ -321,6 +329,7 @@ enum Item {
     Frame {
         gop: u32,
         key: bool,
+        temporal: u8,
         bytes: Arc<Vec<u8>>,
     },
     End {
@@ -337,23 +346,48 @@ struct Forwarder {
     queued: Arc<AtomicUsize>,
     limit: usize,
     skipping: AtomicBool,
-    /// The highest temporal layer the viewer's cap lets through.
-    ceil_t: AtomicUsize,
+    /// The highest temporal layer the viewer's cap allows.
+    want_t: AtomicUsize,
+    /// The highest temporal layer forwarded now: `want_t`, except that a
+    /// raise waits for a keyframe. Read again as each queued frame is
+    /// written, so a lower cap drops what is already queued above it.
+    ceil_t: Arc<AtomicUsize>,
+    /// Set when the viewer stopped watching (unwatch, a move, the share
+    /// ended): the task resets its stream and drops its queue at once, even
+    /// in the middle of a blocked write.
+    cancel: watch::Sender<bool>,
+    cap: Mutex<Cap>,
+}
+
+/// The share of a layer's bitrate its temporal layers 0..=t carry, by the
+/// number of temporal layers (Go `temporalShare`).
+fn temporal_share(n: usize, t: usize) -> f64 {
+    const SHARE: [&[f64]; 4] = [&[1.0], &[1.0], &[0.6, 1.0], &[0.5, 0.7, 1.0]];
+    let s = SHARE[n.min(3)];
+    s[t.min(s.len() - 1)]
 }
 
 /// The highest temporal layer of the layer a viewer gets whose frame rate
-/// (the declared one halved for each layer dropped) is within `cap.max_fps`.
+/// (the declared one halved for each layer dropped) is within `cap.max_fps`
+/// and whose bitrate is within `cap.max_bitrate` (Go `applyCap`).
 fn ceil_temporal(live: &Live, cap: Cap) -> usize {
     let layer = live.layers.len().saturating_sub(1);
-    let top = live
-        .layers
-        .get(layer)
-        .map_or(0, |l| l.temporal.saturating_sub(1) as usize);
+    let Some(l) = live.layers.get(layer) else {
+        return 0;
+    };
+    let n = l.temporal.clamp(1, MAX_TEMPORAL_LAYERS) as usize;
+    let top = n - 1;
     let mut t = top;
     while t > 0
         && cap.max_fps > 0
         && live.framerate > 0
         && f64::from(live.framerate) / f64::from(1u32 << (top - t)) > f64::from(cap.max_fps)
+    {
+        t -= 1;
+    }
+    while t > 0
+        && cap.max_bitrate > 0
+        && f64::from(l.bitrate) * temporal_share(n, t) > f64::from(cap.max_bitrate)
     {
         t -= 1;
     }
@@ -372,6 +406,8 @@ impl Forwarder {
         let rt = tokio::runtime::Handle::try_current().ok()?;
         let (tx, rx) = mpsc::unbounded_channel();
         let layer = live.layers.len().saturating_sub(1);
+        let t = ceil_temporal(live, cap);
+        let (cancel, cancelled) = watch::channel(false);
         let f = Arc::new(Forwarder {
             viewer,
             layer,
@@ -379,24 +415,59 @@ impl Forwarder {
             queued: Arc::new(AtomicUsize::new(0)),
             limit,
             skipping: AtomicBool::new(false),
-            ceil_t: AtomicUsize::new(ceil_temporal(live, cap)),
+            want_t: AtomicUsize::new(t),
+            ceil_t: Arc::new(AtomicUsize::new(t)),
+            cancel,
+            cap: Mutex::new(cap),
         });
-        rt.spawn(forward(
-            live.clone(),
-            f.queued.clone(),
+        rt.spawn(forward(Task {
+            live: live.clone(),
+            queued: f.queued.clone(),
+            ceil_t: f.ceil_t.clone(),
+            cancelled,
             rx,
             out,
             viewer,
             sender,
             layer,
-        ));
+        }));
         Some(f)
+    }
+
+    /// Applies a viewer's new cap: a lower temporal ceiling at once (queued
+    /// frames above it are dropped as they come up), a higher one at the
+    /// next keyframe.
+    fn set_cap(&self, live: &Live, cap: Cap) {
+        {
+            let mut c = self.cap.lock().unwrap();
+            if *c == cap {
+                return;
+            }
+            *c = cap;
+        }
+        let t = ceil_temporal(live, cap);
+        self.want_t.store(t, Ordering::SeqCst);
+        self.ceil_t.fetch_min(t, Ordering::SeqCst);
+    }
+
+    /// Stops the forwarder: its task resets the viewer's stream with 0x13
+    /// and drops whatever is queued, without waiting for a blocked write.
+    fn stop(&self) {
+        let _ = self.cancel.send(true);
     }
 
     /// Queues a frame; `true` when the queue overflowed (the caller asks the
     /// sharer for a keyframe).
     fn push(&self, layer: usize, gop: u32, key: bool, temporal: u8, bytes: &Arc<Vec<u8>>) -> bool {
-        if layer != self.layer || usize::from(temporal) > self.ceil_t.load(Ordering::SeqCst) {
+        if layer != self.layer {
+            return false;
+        }
+        if key {
+            // Every temporal layer may start at a keyframe.
+            self.ceil_t
+                .store(self.want_t.load(Ordering::SeqCst), Ordering::SeqCst);
+        }
+        if usize::from(temporal) > self.ceil_t.load(Ordering::SeqCst) {
             return false;
         }
         let n = bytes.len();
@@ -416,6 +487,7 @@ impl Forwarder {
         let _ = self.tx.send(Item::Frame {
             gop,
             key,
+            temporal,
             bytes: bytes.clone(),
         });
         false
@@ -436,18 +508,53 @@ fn put_varint(dst: &mut Vec<u8>, mut v: u64) {
     dst.push(v as u8);
 }
 
-/// Drains one viewer's queue onto its 0x14/0x15 streams: a new stream at each
-/// keyframe of a GOP it has not started, frames of that GOP on it, nothing
-/// else (a viewer that joined in the middle of a GOP waits for a keyframe).
-async fn forward(
+/// What one viewer's forwarding task owns.
+struct Task {
     live: Arc<Live>,
     queued: Arc<AtomicUsize>,
-    mut rx: mpsc::UnboundedReceiver<Item>,
+    ceil_t: Arc<AtomicUsize>,
+    cancelled: watch::Receiver<bool>,
+    rx: mpsc::UnboundedReceiver<Item>,
     out: Arc<dyn Out>,
     viewer: u32,
     sender: u32,
     layer: usize,
-) {
+}
+
+/// Resolves once the viewer stopped watching (its forwarder was stopped or
+/// dropped) or the share ended.
+async fn gone(cancelled: &mut watch::Receiver<bool>, ended: &mut watch::Receiver<bool>) {
+    loop {
+        if *cancelled.borrow_and_update() || *ended.borrow_and_update() {
+            return;
+        }
+        tokio::select! {
+            r = cancelled.changed() => if r.is_err() { return },
+            r = ended.changed() => if r.is_err() { return },
+        }
+    }
+}
+
+/// Drains one viewer's queue onto its 0x14/0x15 streams: a new stream at each
+/// keyframe of a GOP it has not started, frames of that GOP on it, nothing
+/// else (a viewer that joined in the middle of a GOP waits for a keyframe).
+///
+/// Every wait (for the next item, a stream to open, a write the viewer's
+/// connection is not taking) also waits for the viewer to stop watching or
+/// the share to end: then the open stream is reset with 0x13 at once and the
+/// queue is dropped unwritten (Go `forwarder.stop`).
+async fn forward(t: Task) {
+    let Task {
+        live,
+        queued,
+        ceil_t,
+        mut cancelled,
+        mut rx,
+        out,
+        viewer,
+        sender,
+        layer,
+    } = t;
     struct Down {
         w: BoxUniWrite,
         gop: u32,
@@ -462,8 +569,22 @@ async fn forward(
             Ok(Ok(()))
         )
     }
+    let mut ended = live.stop.subscribe();
     let mut cur: Option<Down> = None;
-    while let Some(item) = rx.recv().await {
+    // `None` from a step: the viewer is gone.
+    macro_rules! or_gone {
+        ($f:expr) => {
+            tokio::select! {
+                biased;
+                _ = gone(&mut cancelled, &mut ended) => None,
+                v = $f => Some(v),
+            }
+        };
+    }
+    'run: loop {
+        let Some(Some(item)) = or_gone!(rx.recv()) else {
+            break 'run;
+        };
         match item {
             Item::Congested => {
                 if let Some(mut d) = cur.take() {
@@ -475,19 +596,34 @@ async fn forward(
                     && let Some(mut d) = cur.take()
                 {
                     if code == 0 {
-                        let _ = d.w.shutdown().await;
+                        if or_gone!(d.w.shutdown()).is_none() {
+                            d.w.reset(RESET_ENDED);
+                            break 'run;
+                        }
                     } else {
                         d.w.reset(code);
                     }
                 }
             }
-            Item::Frame { gop, key, bytes } => {
+            Item::Frame {
+                gop,
+                key,
+                temporal,
+                bytes,
+            } => {
                 queued.fetch_sub(bytes.len(), Ordering::SeqCst);
+                if usize::from(temporal) > ceil_t.load(Ordering::SeqCst) {
+                    continue; // queued before the viewer's cap came down
+                }
                 if key && cur.as_ref().map(|d| d.gop) != Some(gop) {
-                    if let Some(mut d) = cur.take() {
-                        let _ = d.w.shutdown().await;
+                    if let Some(mut d) = cur.take()
+                        && or_gone!(d.w.shutdown()).is_none()
+                    {
+                        d.w.reset(RESET_ENDED);
+                        break 'run;
                     }
-                    let opened = tokio::time::timeout(WRITE_TIMEOUT, out.open(live.kind)).await;
+                    let opened = or_gone!(tokio::time::timeout(WRITE_TIMEOUT, out.open(live.kind)));
+                    let Some(opened) = opened else { break 'run };
                     let Ok(Ok(mut w)) = opened else { continue };
                     let mut head = Vec::with_capacity(bytes.len() + 16);
                     put_varint(&mut head, u64::from(sender));
@@ -495,25 +631,43 @@ async fn forward(
                     head.push(layer as u8);
                     head.extend_from_slice(&live.next_down_gop(viewer).to_be_bytes());
                     head.extend_from_slice(&bytes);
-                    if put(&mut w, &head).await {
-                        cur = Some(Down { w, gop });
-                    } else {
-                        w.reset(RESET_CONGESTION);
-                        live.ask(layer);
+                    match or_gone!(put(&mut w, &head)) {
+                        None => {
+                            w.reset(RESET_ENDED);
+                            break 'run;
+                        }
+                        Some(true) => cur = Some(Down { w, gop }),
+                        Some(false) => {
+                            w.reset(RESET_CONGESTION);
+                            live.ask(layer);
+                        }
                     }
                 } else if let Some(d) = cur.as_mut()
                     && d.gop == gop
-                    && !put(&mut d.w, &bytes).await
-                    && let Some(mut d) = cur.take()
                 {
-                    d.w.reset(RESET_CONGESTION);
-                    live.ask(layer);
+                    match or_gone!(put(&mut d.w, &bytes)) {
+                        None => break 'run,
+                        Some(true) => {}
+                        Some(false) => {
+                            if let Some(mut d) = cur.take() {
+                                d.w.reset(RESET_CONGESTION);
+                            }
+                            live.ask(layer);
+                        }
+                    }
                 }
             }
         }
     }
     if let Some(mut d) = cur.take() {
         d.w.reset(RESET_ENDED);
+    }
+    // Nothing queued is written any more.
+    rx.close();
+    while let Ok(item) = rx.try_recv() {
+        if let Item::Frame { bytes, .. } = item {
+            queued.fetch_sub(bytes.len(), Ordering::SeqCst);
+        }
     }
 }
 
@@ -680,9 +834,7 @@ impl Relay {
                 let kept = before.and_then(|e| e.fwd.iter().find(|f| f.viewer == v.session));
                 match kept {
                     Some(f) => {
-                        // A new cap applies at once.
-                        f.ceil_t
-                            .store(ceil_temporal(&live, v.cap), Ordering::SeqCst);
+                        f.set_cap(&live, v.cap);
                         fwd.push(f.clone());
                     }
                     None => {
@@ -714,7 +866,23 @@ impl Relay {
             }
         });
         drop(lives);
+        // Viewers that stopped watching (unwatch, a move, a share that
+        // ended): their streams end now, not when their queue drains.
+        let gone: Vec<Arc<Forwarder>> = old
+            .by_id
+            .iter()
+            .flat_map(|(id, e)| {
+                let kept = next.by_id.get(id);
+                e.fwd
+                    .iter()
+                    .filter(move |f| !kept.is_some_and(|k| k.fwd.iter().any(|n| Arc::ptr_eq(n, f))))
+                    .cloned()
+            })
+            .collect();
         *self.snap.write().unwrap() = Arc::new(next);
+        for f in gone {
+            f.stop();
+        }
     }
 
     /// Reads one video stream of `kind` (the kind byte consumed) from session
@@ -954,4 +1122,315 @@ fn deliver(k: &dyn Sink, b: &[u8]) -> Result<(), SinkError> {
         }
     }
     k.send_fallback(b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::pin::Pin;
+    use std::task::{Context, Poll, Waker};
+
+    /// What the viewer's streams saw.
+    #[derive(Default)]
+    struct Log {
+        opened: usize,
+        /// The length of each completed write call.
+        writes: Vec<usize>,
+        resets: Vec<u32>,
+        /// Write calls that found the gate closed.
+        blocked: usize,
+    }
+
+    /// A viewer connection that takes nothing while its gate is closed: a
+    /// write blocks as on a stalled network.
+    #[derive(Default)]
+    struct Gate {
+        open: AtomicBool,
+        wakers: Mutex<Vec<Waker>>,
+    }
+
+    impl Gate {
+        fn open(&self) {
+            self.open.store(true, Ordering::SeqCst);
+            for w in self.wakers.lock().unwrap().drain(..) {
+                w.wake();
+            }
+        }
+    }
+
+    struct W {
+        log: Arc<Mutex<Log>>,
+        gate: Arc<Gate>,
+    }
+
+    impl AsyncWrite for W {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            if !self.gate.open.load(Ordering::SeqCst) {
+                self.gate.wakers.lock().unwrap().push(cx.waker().clone());
+                self.log.lock().unwrap().blocked += 1;
+                return Poll::Pending;
+            }
+            self.log.lock().unwrap().writes.push(buf.len());
+            Poll::Ready(Ok(buf.len()))
+        }
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    impl UniWrite for W {
+        fn reset(&mut self, code: u32) {
+            self.log.lock().unwrap().resets.push(code);
+        }
+    }
+
+    struct O {
+        log: Arc<Mutex<Log>>,
+        gate: Arc<Gate>,
+    }
+
+    #[async_trait]
+    impl Out for O {
+        async fn open(&self, _: Kind) -> Result<BoxUniWrite, String> {
+            self.log.lock().unwrap().opened += 1;
+            Ok(Box::new(W {
+                log: self.log.clone(),
+                gate: self.gate.clone(),
+            }))
+        }
+    }
+
+    struct Viewer {
+        log: Arc<Mutex<Log>>,
+        gate: Arc<Gate>,
+        out: Arc<dyn Out>,
+    }
+
+    fn viewer() -> Viewer {
+        let log = Arc::new(Mutex::new(Log::default()));
+        let gate = Arc::new(Gate::default());
+        let out: Arc<dyn Out> = Arc::new(O {
+            log: log.clone(),
+            gate: gate.clone(),
+        });
+        Viewer { log, gate, out }
+    }
+
+    fn input(v: Option<(&Viewer, Cap)>, temporal: u32, bitrate: u32, live: bool) -> Input {
+        let viewers = v
+            .map(|(v, cap)| ViewerIn {
+                cap,
+                session: 2,
+                audio: None,
+                out: Some(v.out.clone()),
+            })
+            .into_iter()
+            .collect();
+        Input {
+            screen_bitrate: 4_000_000,
+            screen_frame_bytes: 1 << 20,
+            camera_bitrate: 2_000_000,
+            camera_frame_bytes: 256 << 10,
+            audio_bitrate: 138_000,
+            shares: if live {
+                vec![ShareIn {
+                    id: 7,
+                    sender: 1,
+                    kind: Kind::Camera,
+                    framerate: 30,
+                    has_audio: false,
+                    layers: vec![LayerIn {
+                        width: 320,
+                        height: 180,
+                        temporal,
+                        bitrate,
+                    }],
+                    viewers,
+                }]
+            } else {
+                vec![]
+            },
+        }
+    }
+
+    fn frame(key: bool, temporal: u8, size: usize) -> Frame {
+        Frame {
+            key,
+            temporal,
+            ts: [0; 4],
+            data: vec![9; size],
+        }
+    }
+
+    /// Relays one frame of GOP `gop` of the share's only layer, while it is
+    /// live.
+    fn send(r: &Relay, gop: u32, f: &Frame) {
+        let s = r.snap();
+        if let Some(e) = s.by_id.get(&7) {
+            r.relay(&e.live, &e.fwd, 0, gop, f);
+        }
+    }
+
+    async fn until(what: &str, f: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !f() {
+            assert!(
+                start.elapsed() < Duration::from_secs(3),
+                "timed out waiting for {what}"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    fn encoded(size: usize) -> usize {
+        encode_frame(&frame(false, 0, size)).len()
+    }
+
+    /// A viewer stuck in a write that its connection does not take, with
+    /// more frames queued behind it; then `stop` happens.
+    async fn blocked_then(stop: impl FnOnce(&Relay, &Viewer)) {
+        let r = Relay::new();
+        let v = viewer();
+        r.publish(input(Some((&v, Cap::default())), 1, 0, true));
+        let fwd = r.snap().by_id[&7].fwd[0].clone();
+        send(&r, 1, &frame(true, 0, 300));
+        for _ in 0..3 {
+            send(&r, 1, &frame(false, 0, 200));
+        }
+        until("the blocked write", || v.log.lock().unwrap().blocked > 0).await;
+        assert!(fwd.queued.load(Ordering::SeqCst) > 0, "frames are queued");
+
+        let t0 = Instant::now();
+        stop(&r, &v);
+        until("the reset", || !v.log.lock().unwrap().resets.is_empty()).await;
+        assert!(
+            t0.elapsed() < Duration::from_secs(1),
+            "the stream is reset at once, not after the {WRITE_TIMEOUT:?} write timeout ({:?})",
+            t0.elapsed()
+        );
+        assert_eq!(v.log.lock().unwrap().resets, vec![RESET_ENDED]);
+        until("the queue to drop", || {
+            fwd.queued.load(Ordering::SeqCst) == 0
+        })
+        .await;
+
+        // The connection unblocks: nothing that was queued or in flight is
+        // written any more, and no new stream opens.
+        v.gate.open();
+        send(&r, 1, &frame(false, 0, 200));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let log = v.log.lock().unwrap();
+        assert!(
+            log.writes.is_empty(),
+            "written after the stop: {:?}",
+            log.writes
+        );
+        assert_eq!(log.opened, 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unwatch_resets_a_blocked_write_at_once_and_drops_the_queue() {
+        blocked_then(|r, _| r.publish(input(None, 1, 0, true))).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_share_that_ends_resets_a_blocked_write_at_once_and_drops_the_queue() {
+        blocked_then(|r, _| r.publish(input(None, 1, 0, false))).await;
+    }
+
+    #[test]
+    fn caps_bound_the_temporal_layers_by_frame_rate_and_bitrate() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _g = rt.enter();
+        let r = Relay::new();
+        // 30 fps over three temporal layers (7.5, 15, 30 fps), 1 Mbit/s
+        // (0.5, 0.7, 1 Mbit/s).
+        r.publish(input(None, 3, 1_000_000, true));
+        let live = r.snap().by_id[&7].live.clone();
+        let t = |max_fps, max_bitrate| {
+            ceil_temporal(
+                &live,
+                Cap {
+                    max_short_side: 0,
+                    max_fps,
+                    max_bitrate,
+                },
+            )
+        };
+        assert_eq!(t(0, 0), 2);
+        assert_eq!(t(30, 0), 2);
+        assert_eq!(t(29, 0), 1);
+        assert_eq!(t(15, 0), 1);
+        assert_eq!(t(10, 0), 0);
+        assert_eq!(t(1, 0), 0, "the lowest temporal layer always stays");
+        assert_eq!(t(0, 1_000_000), 2);
+        assert_eq!(t(0, 999_999), 1);
+        assert_eq!(t(0, 700_000), 1);
+        assert_eq!(t(0, 600_000), 0);
+        assert_eq!(t(0, 1), 0);
+        assert_eq!(t(30, 650_000), 0, "both apply");
+        // Two temporal layers: 0.6 and 1 of the bitrate.
+        r.publish(input(None, 2, 1_000_000, false));
+        r.publish(input(None, 2, 1_000_000, true));
+        let live = r.snap().by_id[&7].live.clone();
+        let cap = |max_bitrate| Cap {
+            max_short_side: 0,
+            max_fps: 0,
+            max_bitrate,
+        };
+        assert_eq!(ceil_temporal(&live, cap(600_000)), 0);
+        assert_eq!(ceil_temporal(&live, cap(1_000_000)), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_lower_cap_applies_to_queued_frames_and_a_higher_one_at_the_next_keyframe() {
+        let r = Relay::new();
+        let v = viewer();
+        let fps = |max_fps| Cap {
+            max_short_side: 0,
+            max_fps,
+            max_bitrate: 0,
+        };
+        r.publish(input(Some((&v, Cap::default())), 3, 0, true));
+        // The keyframe's write blocks; deltas of each temporal layer queue
+        // behind it (sizes tell them apart: t1 200 bytes, t2 300).
+        send(&r, 1, &frame(true, 0, 100));
+        until("the blocked write", || v.log.lock().unwrap().blocked > 0).await;
+        send(&r, 1, &frame(false, 2, 300));
+        send(&r, 1, &frame(false, 1, 200));
+        send(&r, 1, &frame(false, 2, 300));
+        // 15 fps: temporal layer 2 (30 fps) goes, queued frames included.
+        r.publish(input(Some((&v, fps(15))), 3, 0, true));
+        v.gate.open();
+        until("the writes", || v.log.lock().unwrap().writes.len() >= 2).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let head = v.log.lock().unwrap().writes[0];
+        assert_eq!(v.log.lock().unwrap().writes, vec![head, encoded(200)]);
+
+        // Raised again: not in the middle of the GOP (temporal layer 2
+        // frames may refer to ones the viewer never got) ...
+        r.publish(input(Some((&v, Cap::default())), 3, 0, true));
+        send(&r, 1, &frame(false, 2, 300));
+        send(&r, 1, &frame(false, 1, 200));
+        until("the t1 write", || v.log.lock().unwrap().writes.len() >= 3).await;
+        // ... but from the next keyframe.
+        send(&r, 2, &frame(true, 0, 100));
+        send(&r, 2, &frame(false, 2, 300));
+        until("the next GOP", || v.log.lock().unwrap().writes.len() >= 5).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let log = v.log.lock().unwrap();
+        assert_eq!(
+            log.writes,
+            vec![head, encoded(200), encoded(200), head, encoded(300)]
+        );
+        assert_eq!(log.opened, 2);
+        assert!(log.resets.is_empty(), "{:?}", log.resets);
+    }
 }
