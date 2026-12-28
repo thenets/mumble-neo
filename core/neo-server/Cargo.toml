@@ -16,6 +16,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # The store: the same single file <data-dir>/neo.db the Go server writes.
 rusqlite = { version = "0.37", features = ["bundled"] }
 getrandom = "0.3"
+# gzip of the text and WebAssembly assets (Go: compress/gzip, best compression).
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [dev-dependencies]
 sha2 = "0.10"

@@ -14,14 +14,15 @@ pub const DEFAULT_DATA_DIR: &str = "data";
 const IGNORED_BOOL: &[&str] = &["mumble-classic", "allow-any-origin"];
 const IGNORED_VALUE: &[&str] = &[
     "log-level",
-    "server-password",
     "max-attachment-bytes",
-    "web-dir",
     "allowed-origins",
-    "public-url",
     "name",
     "classic-listen",
 ];
+
+/// Go's `config.MaxServerNameBytes` and `MaxUsersLimit`.
+const MAX_SERVER_NAME_BYTES: usize = 128;
+const MAX_USERS_LIMIT: u32 = 100_000;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Args {
@@ -29,6 +30,16 @@ pub struct Args {
     pub healthcheck: bool,
     pub listen: String,
     pub data_dir: String,
+    /// `-server-name`: the name `/api/v1/info` shows ("mumble-neo").
+    pub server_name: String,
+    /// `-max-users` (100): shown by `/api/v1/info`.
+    pub max_users: u32,
+    /// `-server-password`: only whether it is set shows (`passwordRequired`).
+    pub server_password: String,
+    /// `-public-url`: the base URL `/api/v1/info` advertises ("" = from Host).
+    pub public_url: String,
+    /// `-web-dir`: serve the web client from here, not from the binary.
+    pub web_dir: String,
     /// Flags accepted but not acted on, in the order given (for a log line).
     pub ignored: Vec<String>,
 }
@@ -48,9 +59,16 @@ pub fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result<Ar
         healthcheck: false,
         listen: String::new(),
         data_dir: String::new(),
+        server_name: String::new(),
+        max_users: 0,
+        server_password: String::new(),
+        public_url: String::new(),
+        web_dir: String::new(),
         ignored: Vec::new(),
     };
     let (mut listen, mut data_dir) = (None, None);
+    let (mut server_name, mut max_users, mut server_password, mut public_url, mut web_dir) =
+        (None, None, None, None, None);
     let mut i = 0;
     while i < args.len() {
         let arg = &args[i];
@@ -80,6 +98,11 @@ pub fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result<Ar
             "healthcheck" => out.healthcheck = bool_value(name, inline.as_deref())?,
             "listen" => listen = Some(value(name)?),
             "data-dir" => data_dir = Some(value(name)?),
+            "server-name" => server_name = Some(value(name)?),
+            "max-users" => max_users = Some(value(name)?),
+            "server-password" => server_password = Some(value(name)?),
+            "public-url" => public_url = Some(value(name)?),
+            "web-dir" => web_dir = Some(value(name)?),
             n if IGNORED_BOOL.contains(&n) => {
                 bool_value(n, inline.as_deref())?;
                 out.ignored.push(arg.clone());
@@ -98,6 +121,29 @@ pub fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result<Ar
     out.data_dir = data_dir
         .or_else(|| from_env("data-dir"))
         .unwrap_or_else(|| DEFAULT_DATA_DIR.into());
+    let string = |v: Option<String>, flag: &str| v.or_else(|| from_env(flag)).unwrap_or_default();
+    out.server_password = string(server_password, "server-password");
+    out.public_url = string(public_url, "public-url");
+    out.web_dir = string(web_dir, "web-dir");
+    out.server_name = server_name
+        .or_else(|| from_env("server-name"))
+        .unwrap_or_else(|| "mumble-neo".into());
+    if out.server_name.trim().is_empty() || out.server_name.len() > MAX_SERVER_NAME_BYTES {
+        return Err(format!(
+            "-server-name: must not be empty and at most {MAX_SERVER_NAME_BYTES} bytes"
+        ));
+    }
+    out.max_users = match max_users.or_else(|| from_env("max-users")) {
+        None => 100,
+        Some(v) => v
+            .parse::<u32>()
+            .map_err(|_| format!("invalid value {v:?} for flag -max-users: parse error"))?,
+    };
+    if !(1..=MAX_USERS_LIMIT).contains(&out.max_users) {
+        return Err(format!(
+            "-max-users: must be between 1 and {MAX_USERS_LIMIT}"
+        ));
+    }
     Ok(out)
 }
 
@@ -194,6 +240,52 @@ mod tests {
         let env = |k: &str| (k == "MUMBLE_NEO_LISTEN").then(|| ":1".to_string());
         assert_eq!(parse(&v(&["-listen=:2"]), &env).unwrap().listen, ":2");
         assert_eq!(parse(&[], &env).unwrap().listen, ":1");
+    }
+
+    #[test]
+    fn web_flags_and_their_defaults() {
+        let a = parse(&[], &no_env).unwrap();
+        assert_eq!(
+            (a.server_name.as_str(), a.max_users, a.web_dir.as_str()),
+            ("mumble-neo", 100, "")
+        );
+        assert!(a.server_password.is_empty() && a.public_url.is_empty());
+        let env = |k: &str| (k == "MUMBLE_NEO_MAX_USERS").then(|| "9".to_string());
+        let a = parse(
+            &v(&[
+                "-server-name=Den",
+                "-server-password",
+                "x",
+                "-public-url=https://v.example.com",
+                "-web-dir",
+                "/w",
+            ]),
+            &env,
+        )
+        .unwrap();
+        assert_eq!(a.server_name, "Den");
+        assert_eq!(a.max_users, 9);
+        assert_eq!(
+            (
+                a.server_password.as_str(),
+                a.public_url.as_str(),
+                a.web_dir.as_str()
+            ),
+            ("x", "https://v.example.com", "/w")
+        );
+        assert!(a.ignored.is_empty());
+    }
+
+    #[test]
+    fn bad_web_values_are_errors() {
+        for bad in [
+            &["-max-users=0"][..],
+            &["-max-users=100001"],
+            &["-max-users=many"],
+            &["-server-name= "],
+        ] {
+            assert!(parse(&v(bad), &no_env).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

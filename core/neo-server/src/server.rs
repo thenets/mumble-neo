@@ -6,7 +6,7 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, ring};
@@ -16,7 +16,11 @@ use rustls::{
     SignatureScheme, StreamOwned,
 };
 
-use crate::web::{self, Health};
+#[cfg(test)]
+use crate::assets::Assets;
+#[cfg(test)]
+use crate::web::Options;
+use crate::web::{Handler, Request, http_date};
 
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_HEAD: usize = 16 * 1024;
@@ -61,30 +65,20 @@ pub fn bind(listen: &str) -> Result<TcpListener, String> {
 }
 
 /// Accept connections forever, one thread each.
-pub fn serve(
-    listener: TcpListener,
-    version: &'static str,
-    commit: &'static str,
-) -> Result<(), String> {
+pub fn serve(listener: TcpListener, handler: Arc<Handler>) -> Result<(), String> {
     let cfg = tls_config()?;
-    let started = Instant::now();
     for conn in listener.incoming() {
         let Ok(tcp) = conn else { continue };
         let cfg = cfg.clone();
+        let handler = handler.clone();
         std::thread::spawn(move || {
-            let _ = handle(tcp, cfg, started, version, commit);
+            let _ = handle(tcp, cfg, &handler);
         });
     }
     Ok(())
 }
 
-fn handle(
-    tcp: TcpStream,
-    cfg: Arc<ServerConfig>,
-    started: Instant,
-    version: &str,
-    commit: &str,
-) -> std::io::Result<()> {
+fn handle(tcp: TcpStream, cfg: Arc<ServerConfig>, handler: &Handler) -> std::io::Result<()> {
     tcp.set_read_timeout(Some(IO_TIMEOUT))?;
     tcp.set_write_timeout(Some(IO_TIMEOUT))?;
     let conn = ServerConnection::new(cfg).map_err(std::io::Error::other)?;
@@ -103,14 +97,19 @@ fn handle(
         }
     }
     let text = String::from_utf8_lossy(&head);
-    let mut line = text.lines().next().unwrap_or("").split_whitespace();
-    let (method, path) = (line.next().unwrap_or(""), line.next().unwrap_or(""));
-    let health = Health {
-        version,
-        commit,
-        uptime_s: started.elapsed().as_secs() as i64,
-    };
-    let resp = web::respond(method, path, &health);
+    let mut lines = text.split("\r\n");
+    let mut line = lines.next().unwrap_or("").split_whitespace();
+    let (method, target) = (line.next().unwrap_or(""), line.next().unwrap_or(""));
+    let headers = lines
+        .take_while(|l| !l.is_empty())
+        .filter_map(|l| l.split_once(':'))
+        .map(|(n, v)| (n.trim().to_string(), v.trim().to_string()))
+        .collect();
+    let resp = handler.respond(&Request {
+        method,
+        target,
+        headers,
+    });
 
     let mut out = format!("HTTP/1.1 {} {}\r\n", resp.status, resp.reason());
     for (n, v) in &resp.headers {
@@ -128,39 +127,6 @@ fn handle(
     tls.conn.send_close_notify();
     let _ = tls.flush();
     Ok(())
-}
-
-/// RFC 9110 IMF-fixdate, `Mon, 02 Jan 2006 15:04:05 GMT`.
-pub fn http_date(t: SystemTime) -> String {
-    let secs = t
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    let (days, rem) = (secs.div_euclid(86400), secs.rem_euclid(86400));
-    // Howard Hinnant's civil-from-days.
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    format!(
-        "{}, {:02} {} {} {:02}:{:02}:{:02} GMT",
-        DAYS[days.rem_euclid(7) as usize],
-        d,
-        MONTHS[(m - 1) as usize],
-        y,
-        rem / 3600,
-        rem % 3600 / 60,
-        rem % 60
-    )
 }
 
 /// Accepts any certificate: the probe runs beside the server, whose
@@ -202,6 +168,17 @@ impl ServerCertVerifier for AcceptAny {
 
 /// `GET https://host:port/healthz`; Ok(status line's code and body).
 pub fn get_healthz(host: &str, port: &str) -> Result<(u16, String), String> {
+    get(host, port, "/healthz", "").map(|(code, _, body)| (code, body))
+}
+
+/// `GET https://host:port<path>` with `extra_headers` (each ending in
+/// `\r\n`); Ok(status code, the head, the body as text).
+pub fn get(
+    host: &str,
+    port: &str,
+    path: &str,
+    extra_headers: &str,
+) -> Result<(u16, String, String), String> {
     let p = provider();
     let cfg = ClientConfig::builder_with_provider(p.clone())
         .with_safe_default_protocol_versions()
@@ -232,7 +209,8 @@ pub fn get_healthz(host: &str, port: &str) -> Result<(u16, String), String> {
     let conn = ClientConnection::new(Arc::new(cfg), name).map_err(|e| e.to_string())?;
     let mut tls = StreamOwned::new(conn, tcp);
     tls.write_all(
-        format!("GET /healthz HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").as_bytes(),
+        format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\n{extra_headers}Connection: close\r\n\r\n")
+            .as_bytes(),
     )
     .map_err(|e| e.to_string())?;
     let mut raw = Vec::new();
@@ -245,7 +223,7 @@ pub fn get_healthz(host: &str, port: &str) -> Result<(u16, String), String> {
         .nth(1)
         .and_then(|c| c.parse().ok())
         .ok_or("bad status line")?;
-    Ok((code, body.to_string()))
+    Ok((code, head.to_string(), body.to_string()))
 }
 
 /// `-healthcheck`: Ok(()) when `/healthz` answers 200.
@@ -262,17 +240,10 @@ pub fn probe(host: &str, port: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn http_date_known_instants() {
-        assert_eq!(http_date(UNIX_EPOCH), "Thu, 01 Jan 1970 00:00:00 GMT");
-        assert_eq!(
-            http_date(UNIX_EPOCH + Duration::from_secs(1_136_214_245)),
-            "Mon, 02 Jan 2006 15:04:05 GMT"
-        );
-        assert_eq!(
-            http_date(UNIX_EPOCH + Duration::from_secs(1_709_164_800)),
-            "Thu, 29 Feb 2024 00:00:00 GMT"
-        );
+    fn test_handler() -> Arc<Handler> {
+        let mut o = Options::new("vtest", "ctest", Assets::Memory(vec![]));
+        o.max_users = 7;
+        Arc::new(Handler::new(o))
     }
 
     #[test]
@@ -285,7 +256,8 @@ mod tests {
     fn serves_healthz_over_tls_and_the_probe_reaches_it() {
         let l = bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port().to_string();
-        std::thread::spawn(move || serve(l, "vtest", "ctest"));
+        let h = test_handler();
+        std::thread::spawn(move || serve(l, h));
         let (code, body) = get_healthz("127.0.0.1", &port).unwrap();
         assert_eq!(code, 200);
         assert!(
@@ -296,6 +268,51 @@ mod tests {
         );
         assert!(body.ends_with(",\"store_ok\":true}\n"), "{body}");
         probe("127.0.0.1", &port).unwrap();
+    }
+
+    #[test]
+    fn serves_info_and_the_app_over_tls() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("index.html"), "<!doctype html>app").unwrap();
+        let mut o = Options::new(
+            "vtest",
+            "ctest",
+            Assets::dir(d.path().to_str().unwrap()).unwrap(),
+        );
+        o.max_users = 7;
+        let h = Arc::new(Handler::new(o));
+        let l = bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port().to_string();
+        std::thread::spawn(move || serve(l, h));
+
+        let (code, head, body) = get("127.0.0.1", &port, "/api/v1/info", "").unwrap();
+        assert_eq!(code, 200);
+        assert!(head.contains("Access-Control-Allow-Origin: *"), "{head}");
+        assert!(
+            body.contains(&format!("\"url\":\"https://127.0.0.1:{port}/neo/v1\"")),
+            "the URL comes from the Host header: {body}"
+        );
+        assert!(body.ends_with("\"maxUsers\":7}\n"), "{body}");
+
+        let (code, head, body) = get("127.0.0.1", &port, "/some/route", "").unwrap();
+        assert_eq!((code, body.as_str()), (200, "<!doctype html>app"));
+        assert!(
+            head.contains("Content-Security-Policy: default-src 'self'"),
+            "{head}"
+        );
+        assert!(
+            head.contains("Content-Type: text/html; charset=utf-8"),
+            "{head}"
+        );
+        assert!(head.contains("Last-Modified: "), "{head}");
+
+        let (code, _, body) = get("127.0.0.1", &port, "/a/../healthz", "").unwrap();
+        assert_eq!(code, 301);
+        assert!(body.contains("Moved Permanently"));
+        let (code, head, body) =
+            get("127.0.0.1", &port, "/index.html", "Range: bytes=0-3\r\n").unwrap();
+        assert_eq!((code, body.as_str()), (206, "<!do"));
+        assert!(head.contains("Content-Range: bytes 0-3/18"), "{head}");
     }
 
     #[test]
