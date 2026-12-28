@@ -1,0 +1,770 @@
+//! The WebSocket relay fallback (Go: `server/internal/transport/relay.go`,
+//! docs/protocol.md section 10): the session protocol over one WebSocket on
+//! the TCP (HTTPS) listener, for clients that cannot reach UDP.
+//!
+//! `GET /neo/v1/ws` with an RFC 6455 upgrade and the subprotocol `neo.v1`.
+//! The request must pass the checks of the WebTransport CONNECT, in the same
+//! order and with the same counters ([`Admission`]): Origin 403, per-IP rate
+//! 429, unauthenticated cap 503. The multiplexer (streams, datagrams, flow
+//! control, PING, CLOSE) is the client transport crate's (`neo-transport`)
+//! with its server role, so both ends speak one implementation.
+//!
+//! The client address (bans, rate limits) is the TCP peer, or, behind one of
+//! `-trusted-proxies`, the right-most `X-Forwarded-For` hop that is not
+//! itself trusted; the authority signed into the handshake is `Host`, or a
+//! trusted proxy's right-most `X-Forwarded-Host`.
+
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use bytes::Bytes;
+use futures_util::stream::{SplitSink, SplitStream};
+use futures_util::{SinkExt, StreamExt};
+use neo_transport::{Error as TransportError, ReceiveStream, RelayServer, RelaySocket, SendStream};
+use neo_wire::{
+    CLOSE_INTERNAL, CLOSE_NORMAL, CLOSE_PROTOCOL_ERROR, CloseCode, RemoveReason, StreamKind,
+};
+use sha1::{Digest, Sha1};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::sync::{Mutex as AsyncMutex, mpsc};
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode as WsCloseCode;
+use tokio_tungstenite::tungstenite::protocol::{CloseFrame, Role, WebSocketConfig};
+
+use crate::certs::base64;
+use crate::origin::Admission;
+use crate::quic::{
+    HandlerFuture, STREAM_CODE_BAD_KIND, STREAM_CODE_KIND_TIMEOUT, STREAM_CODE_REFUSED,
+};
+use crate::web::Request;
+
+/// The relay endpoint (`GET` with a WebSocket upgrade).
+pub const RELAY_PATH: &str = "/neo/v1/ws";
+/// The WebSocket subprotocol the client must offer.
+pub const RELAY_SUBPROTOCOL: &str = "neo.v1";
+/// A relay message is at most this many bytes (larger: WebSocket status 1009).
+pub const MAX_MESSAGE: usize = 70_000;
+const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+const SHUTDOWN_FLUSH: Duration = Duration::from_millis(150);
+const MAX_CLOSE_MESSAGE: usize = 1024;
+const ACCEPT_QUEUE: usize = 16;
+
+/// Called once per accepted relay session, on its own task.
+pub type Handler = Arc<dyn Fn(Arc<Session>) -> HandlerFuture + Send + Sync>;
+
+/// An address or a CIDR range of `-trusted-proxies`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cidr {
+    addr: IpAddr,
+    bits: u8,
+}
+
+impl Cidr {
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        let ip = ip.to_canonical();
+        match (self.addr, ip) {
+            (IpAddr::V4(net), IpAddr::V4(ip)) => prefix_eq(&net.octets(), &ip.octets(), self.bits),
+            (IpAddr::V6(net), IpAddr::V6(ip)) => prefix_eq(&net.octets(), &ip.octets(), self.bits),
+            _ => false,
+        }
+    }
+}
+
+fn prefix_eq(a: &[u8], b: &[u8], bits: u8) -> bool {
+    let (full, rest) = (usize::from(bits / 8), bits % 8);
+    a[..full] == b[..full] && (rest == 0 || (a[full] ^ b[full]) >> (8 - rest) == 0)
+}
+
+/// `-trusted-proxies`: CIDRs or single addresses (empty entries are skipped).
+pub fn parse_trusted_proxies(list: &[String]) -> Result<Vec<Cidr>, String> {
+    let mut out = Vec::new();
+    for v in list {
+        let v = v.trim();
+        if v.is_empty() {
+            continue;
+        }
+        let bad = || format!("not an IP address or CIDR: {v}");
+        let (addr, bits) = match v.split_once('/') {
+            Some((a, b)) => {
+                let addr: IpAddr = a.parse().map_err(|_| bad())?;
+                let bits: u8 = b.parse().map_err(|_| bad())?;
+                if bits > if addr.is_ipv4() { 32 } else { 128 } {
+                    return Err(bad());
+                }
+                (addr.to_canonical(), bits)
+            }
+            None => {
+                let addr: IpAddr = v.parse().map_err(|_| bad())?;
+                let addr = addr.to_canonical();
+                (addr, if addr.is_ipv4() { 32 } else { 128 })
+            }
+        };
+        out.push(Cidr { addr, bits });
+    }
+    Ok(out)
+}
+
+pub struct Options {
+    pub admission: Arc<Admission>,
+    pub handler: Handler,
+    pub trusted_proxies: Vec<Cidr>,
+    pub stream_kind_timeout: Duration,
+    pub log: Arc<dyn Fn(&str) + Send + Sync>,
+}
+
+impl Options {
+    pub fn new(admission: Arc<Admission>, handler: Handler) -> Options {
+        Options {
+            admission,
+            handler,
+            trusted_proxies: Vec::new(),
+            stream_kind_timeout: crate::quic::DEFAULT_STREAM_KIND_TIMEOUT,
+            log: Arc::new(|_| {}),
+        }
+    }
+}
+
+/// The relay endpoint: admission, upgrade and the live sessions.
+pub struct Relay {
+    opts: Options,
+    closed: AtomicBool,
+    next_id: AtomicU64,
+    sessions: Mutex<HashMap<u64, Arc<Session>>>,
+}
+
+fn header_has_token(req: &Request, name: &str, token: &str) -> bool {
+    req.headers
+        .iter()
+        .filter(|(n, _)| n.eq_ignore_ascii_case(name))
+        .flat_map(|(_, v)| v.split(','))
+        .any(|t| t.trim().eq_ignore_ascii_case(token))
+}
+
+fn parse_hop(h: &str) -> Option<IpAddr> {
+    let h = h.trim();
+    if let Ok(ip) = h.parse::<IpAddr>() {
+        return Some(ip.to_canonical());
+    }
+    h.parse::<SocketAddr>().ok().map(|a| a.ip().to_canonical())
+}
+
+impl Relay {
+    pub fn new(opts: Options) -> Arc<Relay> {
+        Arc::new(Relay {
+            opts,
+            closed: AtomicBool::new(false),
+            next_id: AtomicU64::new(1),
+            sessions: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// Live relay sessions.
+    pub fn sessions(&self) -> usize {
+        self.sessions.lock().unwrap().len()
+    }
+
+    fn trusted(&self, ip: IpAddr) -> bool {
+        self.opts.trusted_proxies.iter().any(|c| c.contains(ip))
+    }
+
+    /// The address a relay request comes from: the TCP peer, or, when the peer
+    /// is a trusted proxy, the right-most `X-Forwarded-For` hop that is not a
+    /// trusted proxy (the left-most if all are). A malformed hop stops the walk
+    /// at the last good one.
+    pub fn client_addr(&self, peer: SocketAddr, req: &Request) -> SocketAddr {
+        let peer = SocketAddr::new(peer.ip().to_canonical(), peer.port());
+        if !self.trusted(peer.ip()) {
+            return peer;
+        }
+        let hops: Vec<&str> = req
+            .headers
+            .iter()
+            .filter(|(n, _)| n.eq_ignore_ascii_case("x-forwarded-for"))
+            .flat_map(|(_, v)| v.split(','))
+            .collect();
+        let mut client = peer;
+        for hop in hops.iter().rev() {
+            let Some(ip) = parse_hop(hop) else { break };
+            client = SocketAddr::new(ip, 0);
+            if !self.trusted(ip) {
+                break;
+            }
+        }
+        client
+    }
+
+    /// The host the client dialled as a trusted proxy reports it (the
+    /// right-most `X-Forwarded-Host` entry), or "" when the peer is not a
+    /// trusted proxy or sent none.
+    pub fn forwarded_host(&self, peer: SocketAddr, req: &Request) -> String {
+        if !self.trusted(peer.ip()) {
+            return String::new();
+        }
+        req.headers
+            .iter()
+            .rfind(|(n, _)| n.eq_ignore_ascii_case("x-forwarded-host"))
+            .and_then(|(_, v)| v.split(',').next_back())
+            .map(|h| h.trim().to_string())
+            .unwrap_or_default()
+    }
+
+    /// Answers one request for [`RELAY_PATH`] on `io`: an HTTP error, or the
+    /// upgrade and then the session until it ends.
+    pub async fn serve<IO>(self: &Arc<Self>, mut io: IO, peer: SocketAddr, req: &Request<'_>)
+    where
+        IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        if req.method != "GET"
+            || !header_has_token(req, "Connection", "upgrade")
+            || !header_has_token(req, "Upgrade", "websocket")
+        {
+            return http_error(&mut io, 400, "WebSocket only").await;
+        }
+        if !header_has_token(req, "Sec-WebSocket-Protocol", RELAY_SUBPROTOCOL) {
+            return http_error(&mut io, 400, "subprotocol neo.v1 required").await;
+        }
+        let key = req.header("Sec-WebSocket-Key").unwrap_or("").trim();
+        if req.header("Sec-WebSocket-Version").map(str::trim) != Some("13") || key.len() != 24 {
+            return http_error(&mut io, 400, "not a WebSocket handshake").await;
+        }
+        if self.closed.load(Ordering::SeqCst) {
+            return http_error(&mut io, 503, "server shutting down").await;
+        }
+        let remote = self.client_addr(peer, req);
+        let host = self.forwarded_host(peer, req);
+        let authority = if host.is_empty() {
+            req.header("Host").unwrap_or("").to_string()
+        } else {
+            host
+        };
+        let origin = req.header("Origin").unwrap_or("").to_string();
+        let log = &self.opts.log;
+        let adm = &self.opts.admission;
+        if !adm.check_origin(&origin, &authority) {
+            log(&format!(
+                "relay upgrade from {remote} refused: origin {origin:?} not allowed for {authority}"
+            ));
+            return http_error(&mut io, 403, "origin not allowed").await;
+        }
+        if !adm.allow(remote.ip()) {
+            log(&format!(
+                "relay upgrade from {remote} refused: rate limited"
+            ));
+            return http_error(&mut io, 429, "too many connection attempts").await;
+        }
+        if !adm.reserve() {
+            log(&format!(
+                "relay upgrade from {remote} refused: too many unauthenticated sessions (max {})",
+                adm.max_unauthenticated()
+            ));
+            return http_error(&mut io, 503, "server busy").await;
+        }
+        let accept = base64(&Sha1::digest(format!("{key}{WS_GUID}").as_bytes()));
+        let head = format!(
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\nSec-WebSocket-Protocol: {RELAY_SUBPROTOCOL}\r\n\r\n"
+        );
+        if io.write_all(head.as_bytes()).await.is_err() || io.flush().await.is_err() {
+            adm.release();
+            return;
+        }
+        let config = WebSocketConfig::default()
+            .write_buffer_size(0)
+            .max_write_buffer_size(MAX_MESSAGE * 2)
+            .max_message_size(Some(MAX_MESSAGE))
+            .max_frame_size(Some(MAX_MESSAGE));
+        let ws = WebSocketStream::from_raw_socket(io, Role::Server, Some(config)).await;
+        let (writer, reader) = ws.split();
+        let server = RelayServer::new(WsSocket {
+            writer: AsyncMutex::new(writer),
+            reader: AsyncMutex::new(reader),
+        });
+
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let (session, tasks) = Session::new(
+            server,
+            remote,
+            authority,
+            origin,
+            adm.clone(),
+            id,
+            self.opts.stream_kind_timeout,
+        );
+        {
+            let mut live = self.sessions.lock().unwrap();
+            if self.closed.load(Ordering::SeqCst) {
+                drop(live);
+                session.release_unauth();
+                session.close_with_error(
+                    CloseCode::remove(RemoveReason::Shutdown),
+                    "server shutting down",
+                );
+                return;
+            }
+            live.insert(id, session.clone());
+        }
+        tasks.spawn(session.clone());
+
+        // The handler is its own task: a panic ends this session as an
+        // internal error, not the server.
+        let h = tokio::spawn((self.opts.handler)(session.clone()));
+        let code = match h.await {
+            Ok(()) => CLOSE_NORMAL,
+            Err(e) => {
+                log(&format!("relay session handler for {remote} failed: {e}"));
+                CLOSE_INTERNAL
+            }
+        };
+        session.close_with_error(
+            code,
+            if code == CLOSE_NORMAL {
+                ""
+            } else {
+                "internal error"
+            },
+        );
+        session.release_unauth();
+        self.sessions.lock().unwrap().remove(&id);
+    }
+
+    /// Refuses new upgrades and closes every session with
+    /// `200 + REMOVE_REASON_SHUTDOWN`, leaving the close frames time to leave.
+    pub async fn shutdown(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        let live: Vec<Arc<Session>> = self.sessions.lock().unwrap().values().cloned().collect();
+        for s in &live {
+            s.close_with_error(
+                CloseCode::remove(RemoveReason::Shutdown),
+                "server shutting down",
+            );
+        }
+        if !live.is_empty() {
+            tokio::time::sleep(SHUTDOWN_FLUSH).await;
+        }
+    }
+}
+
+/// `http.Error`: a plain-text status answer, then the connection closes.
+async fn http_error<IO: AsyncWrite + Unpin>(io: &mut IO, status: u16, msg: &str) {
+    let reason = match status {
+        400 => "Bad Request",
+        403 => "Forbidden",
+        429 => "Too Many Requests",
+        503 => "Service Unavailable",
+        _ => "Error",
+    };
+    let body = format!("{msg}\n");
+    let out = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        crate::web::http_date(std::time::SystemTime::now()),
+        body.len()
+    );
+    let _ = io.write_all(out.as_bytes()).await;
+    let _ = io.flush().await;
+    let _ = io.shutdown().await;
+}
+
+type Ws<IO> = WebSocketStream<IO>;
+
+/// The upgraded WebSocket as the multiplexer's socket: one binary message is
+/// one frame, a text message is a protocol error.
+struct WsSocket<IO> {
+    writer: AsyncMutex<SplitSink<Ws<IO>, Message>>,
+    reader: AsyncMutex<SplitStream<Ws<IO>>>,
+}
+
+fn conn_err(e: impl std::fmt::Display) -> TransportError {
+    TransportError::Connection(e.to_string())
+}
+
+#[async_trait]
+impl<IO: AsyncRead + AsyncWrite + Unpin + Send + 'static> RelaySocket for WsSocket<IO> {
+    async fn send(&self, message: Bytes) -> Result<(), TransportError> {
+        self.writer
+            .lock()
+            .await
+            .send(Message::Binary(message))
+            .await
+            .map_err(conn_err)
+    }
+
+    async fn receive(&self) -> Result<Bytes, TransportError> {
+        let mut reader = self.reader.lock().await;
+        while let Some(message) = reader.next().await {
+            match message {
+                Ok(Message::Binary(payload)) => return Ok(payload),
+                Ok(Message::Text(_)) => {
+                    return Err(TransportError::Protocol("relay sent a text message".into()));
+                }
+                Ok(Message::Close(_)) => break,
+                Ok(_) => {}
+                Err(tokio_tungstenite::tungstenite::Error::Capacity(_)) => {
+                    // Larger than 70 000 bytes: status 1009.
+                    let _ = self
+                        .writer
+                        .lock()
+                        .await
+                        .send(Message::Close(Some(CloseFrame {
+                            code: WsCloseCode::Size,
+                            reason: "message too big".into(),
+                        })))
+                        .await;
+                    return Err(TransportError::Protocol("relay message too big".into()));
+                }
+                Err(e) => return Err(conn_err(e)),
+            }
+        }
+        Err(TransportError::Connection("WebSocket closed".into()))
+    }
+
+    async fn close(&self) {
+        let mut w = self.writer.lock().await;
+        let _ = w
+            .send(Message::Close(Some(CloseFrame {
+                code: WsCloseCode::Normal,
+                reason: "".into(),
+            })))
+            .await;
+        let _ = w.close().await;
+    }
+}
+
+type BidiItem = (StreamKind, SendStream, ReceiveStream);
+type UniItem = (StreamKind, ReceiveStream);
+
+pub struct DemuxTasks {
+    bidi_tx: mpsc::Sender<BidiItem>,
+    uni_tx: mpsc::Sender<UniItem>,
+}
+
+impl DemuxTasks {
+    fn spawn(self, s: Arc<Session>) {
+        let (s1, tx) = (s.clone(), self.bidi_tx);
+        tokio::spawn(async move { s1.demux_bidi(tx).await });
+        let (s2, tx) = (s, self.uni_tx);
+        tokio::spawn(async move { s2.demux_uni(tx).await });
+    }
+}
+
+/// A relay session after the upgrade: the same shape as `quic::Session`.
+pub struct Session {
+    server: RelayServer,
+    remote: SocketAddr,
+    authority: String,
+    origin: String,
+    admission: Arc<Admission>,
+    id: u64,
+    kind_timeout: Duration,
+    bidi_rx: AsyncMutex<mpsc::Receiver<BidiItem>>,
+    uni_rx: AsyncMutex<mpsc::Receiver<UniItem>>,
+    unauth_released: AtomicBool,
+    close_sent: AtomicBool,
+}
+
+impl Session {
+    fn new(
+        server: RelayServer,
+        remote: SocketAddr,
+        authority: String,
+        origin: String,
+        admission: Arc<Admission>,
+        id: u64,
+        kind_timeout: Duration,
+    ) -> (Arc<Session>, DemuxTasks) {
+        let (bidi_tx, bidi_rx) = mpsc::channel(ACCEPT_QUEUE);
+        let (uni_tx, uni_rx) = mpsc::channel(ACCEPT_QUEUE);
+        let s = Arc::new(Session {
+            server,
+            remote,
+            authority,
+            origin,
+            admission,
+            id,
+            kind_timeout,
+            bidi_rx: AsyncMutex::new(bidi_rx),
+            uni_rx: AsyncMutex::new(uni_rx),
+            unauth_released: AtomicBool::new(false),
+            close_sent: AtomicBool::new(false),
+        });
+        (s, DemuxTasks { bidi_tx, uni_tx })
+    }
+
+    /// A stream's kind byte, within the timeout.
+    async fn read_kind(&self, recv: &mut ReceiveStream) -> Option<u8> {
+        tokio::time::timeout(self.kind_timeout, recv.read_u8())
+            .await
+            .ok()?
+            .ok()
+    }
+
+    /// The first bidirectional stream must be the control stream (a second
+    /// one is a protocol error); the others are delivered by kind or reset.
+    async fn demux_bidi(self: Arc<Self>, tx: mpsc::Sender<BidiItem>) {
+        let mut first = true;
+        while let Ok((send, recv)) = self.server.accept_bi().await {
+            if first {
+                first = false;
+                let (send, mut recv) = (send, recv);
+                let Some(b) = self.read_kind(&mut recv).await else {
+                    reset_bidi(send, recv, STREAM_CODE_KIND_TIMEOUT);
+                    self.close_with_error(CLOSE_PROTOCOL_ERROR, "control stream did not start");
+                    return;
+                };
+                if StreamKind::from_byte(b) != Some(StreamKind::Control) {
+                    self.close_with_error(
+                        CLOSE_PROTOCOL_ERROR,
+                        "first stream must be the control stream",
+                    );
+                    return;
+                }
+                deliver_bidi(&tx, StreamKind::Control, send, recv);
+                continue;
+            }
+            let (s, tx) = (self.clone(), tx.clone());
+            tokio::spawn(async move {
+                let (send, mut recv) = (send, recv);
+                let Some(b) = s.read_kind(&mut recv).await else {
+                    return reset_bidi(send, recv, STREAM_CODE_KIND_TIMEOUT);
+                };
+                match StreamKind::from_byte(b) {
+                    Some(StreamKind::Control) => {
+                        s.close_with_error(CLOSE_PROTOCOL_ERROR, "second control stream");
+                    }
+                    Some(k) if k.client_bidi() => deliver_bidi(&tx, k, send, recv),
+                    _ => reset_bidi(send, recv, STREAM_CODE_BAD_KIND),
+                }
+            });
+        }
+    }
+
+    async fn demux_uni(self: Arc<Self>, tx: mpsc::Sender<UniItem>) {
+        while let Ok(recv) = self.server.accept_uni().await {
+            let (s, tx) = (self.clone(), tx.clone());
+            tokio::spawn(async move {
+                let mut recv = recv;
+                let Some(b) = s.read_kind(&mut recv).await else {
+                    return recv.stop(STREAM_CODE_KIND_TIMEOUT);
+                };
+                match StreamKind::from_byte(b) {
+                    Some(k) if k.client_uni() => {
+                        if let Err(e) = tx.try_send((k, recv)) {
+                            let (mpsc::error::TrySendError::Full((_, r))
+                            | mpsc::error::TrySendError::Closed((_, r))) = e;
+                            r.stop(STREAM_CODE_REFUSED);
+                        }
+                    }
+                    _ => recv.stop(STREAM_CODE_BAD_KIND),
+                }
+            });
+        }
+    }
+
+    pub fn remote_addr(&self) -> SocketAddr {
+        self.remote
+    }
+
+    /// The upgrade request's `Host` (or a trusted proxy's `X-Forwarded-Host`).
+    pub fn authority(&self) -> &str {
+        &self.authority
+    }
+
+    pub fn origin(&self) -> &str {
+        &self.origin
+    }
+
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// The smoothed PING to PONG time.
+    pub fn rtt(&self) -> Duration {
+        self.server.rtt()
+    }
+
+    /// The next client-opened bidirectional stream and its kind (the first is
+    /// the control stream). `None` when the session is over.
+    pub async fn accept_stream(&self) -> Option<BidiItem> {
+        self.bidi_rx.lock().await.recv().await
+    }
+
+    /// The next client-opened unidirectional stream and its kind.
+    pub async fn accept_uni_stream(&self) -> Option<UniItem> {
+        self.uni_rx.lock().await.recv().await
+    }
+
+    /// Opens a server-to-client unidirectional stream, kind byte written.
+    pub async fn open_uni_stream(&self, kind: StreamKind) -> Result<SendStream, String> {
+        let mut s = self.server.open_uni().await.map_err(|e| e.to_string())?;
+        s.write_u8(kind as u8).await.map_err(|e| e.to_string())?;
+        Ok(s)
+    }
+
+    /// One datagram (at most 1200 bytes); queues, never waits, and a backed-up
+    /// relay drops the oldest.
+    pub fn send_datagram(&self, b: &[u8]) -> Result<(), String> {
+        self.server
+            .send_datagram(Bytes::copy_from_slice(b))
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn receive_datagram(&self) -> Result<Vec<u8>, String> {
+        self.server
+            .receive_datagram()
+            .await
+            .map(|b| b.to_vec())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Tells the server the handshake finished (see `quic::Session`).
+    pub fn authenticated(&self) {
+        self.release_unauth();
+    }
+
+    fn release_unauth(&self) {
+        if !self.unauth_released.swap(true, Ordering::SeqCst) {
+            self.admission.release();
+        }
+    }
+
+    /// Closes the session with a code and a message (cut to 1024 bytes). Only
+    /// the first call sends a code.
+    pub fn close_with_error(&self, code: CloseCode, msg: &str) {
+        if self.close_sent.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let mut end = msg.len().min(MAX_CLOSE_MESSAGE);
+        while !msg.is_char_boundary(end) {
+            end -= 1;
+        }
+        self.server.close(code.0, &msg[..end]);
+    }
+
+    /// Resolves when the session ends.
+    pub async fn closed(&self) {
+        let _ = self.server.closed().await;
+    }
+}
+
+fn deliver_bidi(
+    tx: &mpsc::Sender<BidiItem>,
+    kind: StreamKind,
+    send: SendStream,
+    recv: ReceiveStream,
+) {
+    if let Err(e) = tx.try_send((kind, send, recv)) {
+        let (mpsc::error::TrySendError::Full((_, s, r))
+        | mpsc::error::TrySendError::Closed((_, s, r))) = e;
+        reset_bidi(s, r, STREAM_CODE_REFUSED);
+    }
+}
+
+fn reset_bidi(mut send: SendStream, recv: ReceiveStream, code: u32) {
+    send.reset(code);
+    recv.stop(code);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn req<'a>(headers: &[(&str, &str)]) -> Request<'a> {
+        Request {
+            method: "GET",
+            target: RELAY_PATH,
+            headers: headers
+                .iter()
+                .map(|(n, v)| (n.to_string(), v.to_string()))
+                .collect(),
+        }
+    }
+
+    fn relay(proxies: &[&str]) -> Arc<Relay> {
+        let adm = Arc::new(Admission::new(
+            crate::origin::OriginPolicy::default(),
+            1e6,
+            1_000_000,
+            100,
+        ));
+        let mut o = Options::new(adm, Arc::new(|_| Box::pin(async {})));
+        o.trusted_proxies =
+            parse_trusted_proxies(&proxies.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+                .unwrap();
+        Relay::new(o)
+    }
+
+    #[test]
+    fn trusted_proxy_lists_parse_and_match() {
+        let l = parse_trusted_proxies(&[
+            "10.0.0.0/8".into(),
+            " 192.0.2.7 ".into(),
+            "".into(),
+            "2001:db8::/32".into(),
+        ])
+        .unwrap();
+        assert_eq!(l.len(), 3);
+        let has = |s: &str| l.iter().any(|c| c.contains(s.parse().unwrap()));
+        assert!(has("10.200.1.1") && has("192.0.2.7") && has("2001:db8:1::1"));
+        assert!(!has("11.0.0.1") && !has("192.0.2.8") && !has("2001:db9::1"));
+        // An IPv4 peer arriving mapped into IPv6 still matches.
+        assert!(has("::ffff:10.1.2.3"));
+        for bad in ["10.0.0.0/33", "nope", "1.2.3.4/x", "::1/129"] {
+            assert!(parse_trusted_proxies(&[bad.into()]).is_err(), "{bad}");
+        }
+        assert!(
+            parse_trusted_proxies(&["0.0.0.0/0".into()]).unwrap()[0]
+                .contains("8.8.8.8".parse().unwrap())
+        );
+    }
+
+    #[test]
+    fn the_peer_is_the_client_unless_it_is_a_trusted_proxy() {
+        let peer: SocketAddr = "192.0.2.50:5000".parse().unwrap();
+        let r = req(&[("X-Forwarded-For", "203.0.113.9")]);
+        // Not trusted: the header is ignored, so it cannot be spoofed.
+        assert_eq!(relay(&[]).client_addr(peer, &r), peer);
+        assert_eq!(relay(&["10.0.0.0/8"]).client_addr(peer, &r), peer);
+        let trusted = relay(&["192.0.2.0/24"]);
+        assert_eq!(
+            trusted.client_addr(peer, &r).ip().to_string(),
+            "203.0.113.9"
+        );
+        // Right-most hop that is not itself trusted; the spoofed left entry loses.
+        let r = req(&[
+            ("X-Forwarded-For", "1.1.1.1, 203.0.113.9"),
+            ("x-forwarded-for", "192.0.2.51"),
+        ]);
+        assert_eq!(
+            trusted.client_addr(peer, &r).ip().to_string(),
+            "203.0.113.9"
+        );
+        // All trusted: the left-most.
+        let r = req(&[("X-Forwarded-For", "192.0.2.60, 192.0.2.61")]);
+        assert_eq!(trusted.client_addr(peer, &r).ip().to_string(), "192.0.2.60");
+        // A malformed hop stops the walk at the last good one; a port is tolerated.
+        let r = req(&[("X-Forwarded-For", "garbage, 192.0.2.61, 198.51.100.4:99")]);
+        assert_eq!(
+            trusted.client_addr(peer, &r).ip().to_string(),
+            "198.51.100.4"
+        );
+        let r = req(&[("X-Forwarded-For", "garbage, 192.0.2.61")]);
+        assert_eq!(trusted.client_addr(peer, &r).ip().to_string(), "192.0.2.61");
+        // No header: the peer.
+        assert_eq!(trusted.client_addr(peer, &req(&[])), peer);
+    }
+
+    #[test]
+    fn forwarded_host_only_from_a_trusted_proxy_and_right_most() {
+        let peer: SocketAddr = "192.0.2.50:5000".parse().unwrap();
+        let r = req(&[("X-Forwarded-Host", "evil.example, voice.example.com")]);
+        assert_eq!(relay(&[]).forwarded_host(peer, &r), "");
+        assert_eq!(
+            relay(&["192.0.2.50"]).forwarded_host(peer, &r),
+            "voice.example.com"
+        );
+        assert_eq!(relay(&["192.0.2.50"]).forwarded_host(peer, &req(&[])), "");
+    }
+}

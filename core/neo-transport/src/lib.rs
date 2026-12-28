@@ -232,6 +232,59 @@ impl Session {
     }
 }
 
+/// The server end of the WebSocket relay (docs/protocol.md section 10): the
+/// same multiplexer as `Session::over_relay`, numbering its streams 1, 3, ...
+/// It accepts the client's bidirectional and unidirectional streams and opens
+/// only unidirectional ones. Kind bytes are the session layer's business: no
+/// byte is read or written here. Call inside a Tokio runtime.
+pub struct RelayServer {
+    relay: relay::Relay,
+}
+
+impl RelayServer {
+    /// Takes ownership of an already negotiated binary neo.v1 WebSocket.
+    pub fn new(socket: impl RelaySocket) -> Self {
+        Self {
+            relay: relay::Relay::new_server(socket),
+        }
+    }
+
+    pub async fn accept_bi(&self) -> Result<(SendStream, ReceiveStream), Error> {
+        self.relay.accept_bi().await
+    }
+
+    pub async fn accept_uni(&self) -> Result<ReceiveStream, Error> {
+        Backend::accept_uni(&self.relay).await
+    }
+
+    pub async fn open_uni(&self) -> Result<SendStream, Error> {
+        Backend::open_uni(&self.relay).await
+    }
+
+    pub fn send_datagram(&self, payload: Bytes) -> Result<(), Error> {
+        Backend::send_datagram(&self.relay, payload)
+    }
+
+    pub async fn receive_datagram(&self) -> Result<Bytes, Error> {
+        Backend::receive_datagram(&self.relay).await
+    }
+
+    /// Resolves with why the session ended.
+    pub async fn closed(&self) -> Error {
+        Backend::closed(&self.relay).await
+    }
+
+    /// Sends CLOSE (the first call wins) and ends the session.
+    pub fn close(&self, code: u32, reason: &str) {
+        Backend::close(&self.relay, code, reason);
+    }
+
+    /// The smoothed PING to PONG time; zero before the first PONG.
+    pub fn rtt(&self) -> Duration {
+        self.relay.rtt()
+    }
+}
+
 pub async fn write_message(
     stream: &mut (impl AsyncWrite + Unpin + ?Sized),
     payload: &[u8],

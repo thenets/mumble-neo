@@ -48,13 +48,21 @@ struct Shared {
     state: Mutex<State>,
     writer: Notify,
     incoming: Notify,
+    incoming_bidi: Notify,
     datagrams: Notify,
     closed: Notify,
 }
 
 struct State {
+    /// The server end of the relay: it numbers its streams 1, 3, ... and
+    /// accepts the client's bidirectional and unidirectional streams (the
+    /// client end opens even ids, and accepts only the server's uni ones).
+    server: bool,
     streams: BTreeMap<u64, Stream>,
     incoming: VecDeque<u64>,
+    incoming_bidi: VecDeque<u64>,
+    rtt: Duration,
+    ping_sent: Option<(u64, Instant)>,
     controls: VecDeque<Frame>,
     outgoing_datagrams: VecDeque<(Instant, Bytes)>,
     incoming_datagrams: VecDeque<Bytes>,
@@ -133,15 +141,27 @@ impl From<Failure> for Error {
 
 impl Relay {
     pub(super) fn new(socket: impl RelaySocket) -> Self {
+        Self::with_role(socket, false)
+    }
+
+    pub(super) fn new_server(socket: impl RelaySocket) -> Self {
+        Self::with_role(socket, true)
+    }
+
+    fn with_role(socket: impl RelaySocket, server: bool) -> Self {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
+                server,
                 streams: BTreeMap::new(),
                 incoming: VecDeque::new(),
+                incoming_bidi: VecDeque::new(),
+                rtt: Duration::ZERO,
+                ping_sent: None,
                 controls: VecDeque::new(),
                 outgoing_datagrams: VecDeque::new(),
                 incoming_datagrams: VecDeque::new(),
-                next_local: 0,
-                next_peer: 1,
+                next_local: u64::from(server),
+                next_peer: u64::from(!server),
                 last_written: None,
                 pong: None,
                 sent: 0,
@@ -154,6 +174,7 @@ impl Relay {
             }),
             writer: Notify::new(),
             incoming: Notify::new(),
+            incoming_bidi: Notify::new(),
             datagrams: Notify::new(),
             closed: Notify::new(),
         });
@@ -174,7 +195,9 @@ impl Relay {
             .streams
             .iter()
             .filter(|(id, stream)| {
-                id.is_multiple_of(2) && stream.write.is_some() && stream.read.is_none() == uni
+                *id % 2 == state.local_parity()
+                    && stream.write.is_some()
+                    && stream.read.is_none() == uni
             })
             .count()
             >= MAX_STREAMS_PER_KIND
@@ -186,6 +209,31 @@ impl Relay {
         state.streams.insert(id, Stream::new(!uni, true));
         self.0.writer.notify_one();
         Ok(id)
+    }
+}
+
+impl Relay {
+    /// The next client-opened bidirectional stream (server end only).
+    pub(super) async fn accept_bi(&self) -> Result<(SendStream, ReceiveStream), Error> {
+        loop {
+            let notified = self.0.incoming_bidi.notified();
+            {
+                let mut state = self.0.state.lock().unwrap();
+                state.check_open()?;
+                if let Some(id) = state.incoming_bidi.pop_front() {
+                    return Ok((
+                        Box::new(Writer::new(self.0.clone(), id)),
+                        Box::new(Reader::new(self.0.clone(), id)),
+                    ));
+                }
+            }
+            notified.await;
+        }
+    }
+
+    /// The smoothed PING to PONG time; zero before the first PONG.
+    pub(super) fn rtt(&self) -> Duration {
+        self.0.state.lock().unwrap().rtt
     }
 }
 
@@ -288,6 +336,7 @@ impl Shared {
         self.closed.notify_waiters();
         self.writer.notify_one();
         self.incoming.notify_waiters();
+        self.incoming_bidi.notify_waiters();
         self.datagrams.notify_waiters();
     }
 
@@ -358,6 +407,12 @@ pub(super) fn remember_waker(slot: &mut Option<Waker>, waker: &Waker) {
 }
 
 impl State {
+    /// The parity of the ids this end opens: even for the client, odd for the
+    /// server.
+    fn local_parity(&self) -> u64 {
+        u64::from(self.server)
+    }
+
     fn check_open(&self) -> Result<(), Error> {
         match self.ended.clone() {
             Some(failure) => Err(failure.into()),
@@ -389,25 +444,52 @@ impl State {
                 }
             }
             Frame::Ping(token) => self.pong = Some(token),
-            Frame::Pong(_) => {}
-            Frame::Open { id, uni } => {
-                if id != self.next_peer || !uni {
-                    return Err(Error::Protocol("invalid server OPEN".into()));
+            Frame::Pong(token) => {
+                if let Some((sent, at)) = self.ping_sent
+                    && sent == token
+                {
+                    self.ping_sent = None;
+                    let sample = at.elapsed();
+                    // Smoothed like QUIC's: 7/8 old, 1/8 new.
+                    self.rtt = if self.rtt.is_zero() {
+                        sample
+                    } else {
+                        (self.rtt * 7 + sample) / 8
+                    };
                 }
+            }
+            Frame::Open { id, uni } => {
+                // Each side numbers its streams consecutively, so an id other
+                // than the next one is reused, skipped or of the wrong parity.
+                if id != self.next_peer {
+                    return Err(Error::Protocol(format!(
+                        "OPEN {id}: expected stream id {}",
+                        self.next_peer
+                    )));
+                }
+                if !self.server && !uni {
+                    return Err(Error::Protocol(
+                        "server opened a bidirectional stream".into(),
+                    ));
+                }
+                // At most 100 live peer-opened streams of each type.
+                let peer_parity = 1 - self.local_parity();
                 if self
                     .streams
-                    .keys()
-                    .filter(|id| !id.is_multiple_of(2))
+                    .iter()
+                    .filter(|(id, stream)| *id % 2 == peer_parity && stream.write.is_none() == uni)
                     .count()
                     >= MAX_STREAMS_PER_KIND
                 {
-                    return Err(Error::Protocol(
-                        "server exceeded incoming stream limit".into(),
-                    ));
+                    return Err(Error::Protocol("too many open streams".into()));
                 }
                 self.next_peer += 2;
-                self.streams.insert(id, Stream::new(true, false));
-                self.incoming.push_back(id);
+                self.streams.insert(id, Stream::new(true, !uni));
+                if uni {
+                    self.incoming.push_back(id);
+                } else {
+                    self.incoming_bidi.push_back(id);
+                }
             }
             Frame::SessionWindow(increment) => increase_credit(&mut self.send_max, increment)?,
             Frame::Data { id, payload } => {
@@ -478,7 +560,7 @@ impl State {
     }
 
     fn lookup(&mut self, id: u64) -> Result<Option<&mut Stream>, Error> {
-        let next = if id.is_multiple_of(2) {
+        let next = if id % 2 == self.local_parity() {
             self.next_local
         } else {
             self.next_peer
@@ -608,6 +690,7 @@ async fn read_loop(shared: Arc<Shared>, socket: Arc<impl RelaySocket>) {
                     let queued = {
                         let mut state = shared.state.lock().unwrap();
                         state.controls.retain(|frame| !matches!(frame, Frame::Ping(_)));
+                        state.ping_sent = Some((ping, Instant::now()));
                         state.queue_control(Frame::Ping(ping))
                     };
                     if let Err(error) = queued {
@@ -640,7 +723,10 @@ async fn read_loop(shared: Arc<Shared>, socket: Arc<impl RelaySocket>) {
         match result {
             Ok(()) => {
                 if notify_incoming {
+                    // A waiter re-checks its queue, so a wake that finds
+                    // nothing is harmless.
                     shared.incoming.notify_one();
+                    shared.incoming_bidi.notify_one();
                 }
                 if notify_datagram {
                     shared.datagrams.notify_one();

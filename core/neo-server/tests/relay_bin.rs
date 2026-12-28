@@ -1,0 +1,156 @@
+//! The mumble-neo binary and its relay: `/api/v1/info` advertises
+//! `/neo/v1/ws`, the Rust client transport dials it (forced to the relay), and
+//! the flags that gate it (`-allowed-origins`, `-trusted-proxies`) act. Each
+//! test starts the binary on a free port with a temporary data directory and
+//! kills it when the test ends, on failure too.
+
+use std::net::{TcpListener, UdpSocket};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use neo_server::server;
+use neo_transport::{DialMode, DialOptions, Error, Transport, dial};
+
+struct Bin {
+    child: Child,
+    port: u16,
+    _dir: tempfile::TempDir,
+}
+
+impl Drop for Bin {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// A port free for TCP and UDP both (the server uses one number).
+fn free_port() -> u16 {
+    for _ in 0..100 {
+        let t = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = t.local_addr().unwrap().port();
+        if UdpSocket::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+    panic!("no port free for TCP and UDP");
+}
+
+fn start(extra: &[&str]) -> Bin {
+    let dir = tempfile::tempdir().unwrap();
+    let port = free_port();
+    let child = Command::new(env!("CARGO_BIN_EXE_mumble-neo"))
+        .args(["-listen", &format!("127.0.0.1:{port}"), "-data-dir"])
+        .arg(dir.path())
+        .arg("-mumble-classic=false")
+        .args(extra)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut bin = Bin {
+        child,
+        port,
+        _dir: dir,
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Some(st) = bin.child.try_wait().unwrap() {
+            panic!("server exited early: {st}");
+        }
+        if matches!(
+            server::get_healthz("127.0.0.1", &port.to_string()),
+            Ok((200, _))
+        ) {
+            return bin;
+        }
+        assert!(Instant::now() < deadline, "server did not come up");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn rt() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+const UPGRADE: &str = "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: neo.v1\r\n";
+
+#[test]
+fn info_advertises_the_relay_and_a_client_reaches_the_server_over_it() {
+    let bin = start(&[]);
+    let port = bin.port.to_string();
+    let (code, head, body) = server::get("127.0.0.1", &port, "/api/v1/info", "").unwrap();
+    assert_eq!(code, 200, "{body}");
+    // After webtransport, before passwordRequired, as Go's struct order has it.
+    assert!(
+        body.contains(r#""certHashes":["#)
+            && body.contains(r#"},"relay":{"url":"/neo/v1/ws"},"passwordRequired":false"#),
+        "{body}"
+    );
+    assert!(!head.to_lowercase().contains("alt-svc"), "{head}");
+    // A request for the path that is not an upgrade is answered by the relay.
+    let (code, _, body) = server::get("127.0.0.1", &port, "/neo/v1/ws", "").unwrap();
+    assert_eq!((code, body.as_str()), (400, "WebSocket only\n"));
+
+    rt().block_on(async {
+        let address = format!("127.0.0.1:{port}");
+        let pin = match dial(&address, &DialOptions::default()).await {
+            Err(Error::UntrustedCertificate { sha256, .. }) => sha256,
+            other => panic!("expected an untrusted certificate: {:?}", other.map(|_| ())),
+        };
+        let d = dial(
+            &address,
+            &DialOptions {
+                mode: DialMode::Relay,
+                pinned_cert_sha256: vec![pin],
+                timeout: Duration::from_secs(5),
+                ..DialOptions::default()
+            },
+        )
+        .await
+        .expect("relay session");
+        assert_eq!(d.session.transport(), Transport::Relay);
+        // The session layer is not ported: the placeholder closes with code 4.
+        let e = tokio::time::timeout(Duration::from_secs(3), d.session.closed()).await.unwrap();
+        assert!(
+            matches!(e, Error::Closed { code: 4, ref reason } if reason == "this server cannot serve sessions yet"),
+            "{e:?}"
+        );
+    });
+}
+
+#[test]
+fn the_origin_flags_apply_to_the_relay_too() {
+    let bin = start(&["-allowed-origins", "https://app.example.org"]);
+    let port = bin.port.to_string();
+    let get = |origin: &str| {
+        server::get(
+            "127.0.0.1",
+            &port,
+            "/neo/v1/ws",
+            &format!("{UPGRADE}Origin: {origin}\r\n"),
+        )
+        .unwrap()
+        .0
+    };
+    assert_eq!(get("https://evil.example"), 403);
+    assert_eq!(get("http://127.0.0.1"), 403);
+}
+
+#[test]
+fn a_bad_trusted_proxies_value_stops_the_start_with_exit_2() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_mumble-neo"))
+        .args(["-trusted-proxies", "10.0.0.0/99", "-data-dir"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("-trusted-proxies: not an IP address or CIDR: 10.0.0.0/99")
+    );
+}

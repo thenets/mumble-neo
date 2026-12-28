@@ -90,6 +90,70 @@ pub fn normalize_host_port(hostport: &str, scheme: &str) -> String {
     }
 }
 
+/// The checks a CONNECT passes before a session is accepted, with the state
+/// they share: WebTransport and the WebSocket relay take one `Admission`, so
+/// the per-IP rate and the cap on sessions still in their handshake count both
+/// kinds together (docs/protocol.md section 2).
+pub struct Admission {
+    origin: OriginPolicy,
+    limiter: IpLimiter,
+    max_unauth: i64,
+    unauth: std::sync::atomic::AtomicI64,
+}
+
+impl Admission {
+    pub fn new(origin: OriginPolicy, rate: f64, burst: u32, max_unauthenticated: i64) -> Admission {
+        Admission {
+            origin,
+            limiter: IpLimiter::new(rate, burst),
+            max_unauth: max_unauthenticated,
+            unauth: std::sync::atomic::AtomicI64::new(0),
+        }
+    }
+
+    pub fn check_origin(&self, origin: &str, authority: &str) -> bool {
+        self.origin.check(origin, authority)
+    }
+
+    pub fn allow_any_origin(&self) -> bool {
+        self.origin.allow_any()
+    }
+
+    /// Takes a token from the client address's bucket.
+    pub fn allow(&self, ip: IpAddr) -> bool {
+        self.limiter.allow(ip, Instant::now())
+    }
+
+    /// Takes a slot for a session that has not finished its handshake.
+    pub fn reserve(&self) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        let mut n = self.unauth.load(SeqCst);
+        loop {
+            if n >= self.max_unauth {
+                return false;
+            }
+            match self.unauth.compare_exchange(n, n + 1, SeqCst, SeqCst) {
+                Ok(_) => return true,
+                Err(cur) => n = cur,
+            }
+        }
+    }
+
+    /// Gives a slot back (each reserved one exactly once).
+    pub fn release(&self) {
+        self.unauth
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn unauthenticated(&self) -> usize {
+        self.unauth.load(std::sync::atomic::Ordering::SeqCst).max(0) as usize
+    }
+
+    pub fn max_unauthenticated(&self) -> i64 {
+        self.max_unauth
+    }
+}
+
 /// A per-IP token bucket for CONNECT requests, with its own idle sweep.
 pub struct IpLimiter {
     rate: f64,

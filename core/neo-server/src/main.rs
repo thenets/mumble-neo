@@ -1,6 +1,6 @@
 use std::process::ExitCode;
 
-use neo_server::{assets, certs, cli, meta, origin, quic, server, store, web};
+use neo_server::{assets, certs, cli, meta, origin, quic, relay, server, store, web};
 
 /// What the HTTP handler needs from the command line and the store: the name
 /// and user limit in effect (an admin's stored setting wins over the flag, as
@@ -48,6 +48,17 @@ fn cert_hosts(a: &cli::Args) -> Vec<String> {
 /// that gets this far is told so with close code 4, which clients treat as
 /// final (docs/protocol.md §7), rather than being left waiting.
 fn unserved_session(s: std::sync::Arc<quic::Session>) -> quic::HandlerFuture {
+    Box::pin(async move {
+        s.close_with_error(
+            neo_wire::CLOSE_UNIMPLEMENTED,
+            "this server cannot serve sessions yet",
+        );
+        s.closed().await;
+    })
+}
+
+/// The same placeholder for a relay session.
+fn unserved_relay_session(s: std::sync::Arc<relay::Session>) -> quic::HandlerFuture {
     Box::pin(async move {
         s.close_with_error(
             neo_wire::CLOSE_UNIMPLEMENTED,
@@ -124,6 +135,7 @@ fn main() -> ExitCode {
     let mut opts = web_options(&a, &store, assets);
     let c = certs.clone();
     opts.certs = Some(Box::new(move || (c.hashes(), Some(c.not_after()))));
+    opts.relay = true;
     let handler = std::sync::Arc::new(web::Handler::new(opts));
     if !handler.ui_build().is_empty() {
         eprintln!("mumble-neo: web client ui_build={}", handler.ui_build());
@@ -143,9 +155,24 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // One admission state for WebTransport and the relay: the per-IP rate and
+    // the cap on sessions in their handshake count both together.
+    let admission = std::sync::Arc::new(origin::Admission::new(
+        origin::OriginPolicy::new(&a.allowed_origins, a.allow_any_origin),
+        quic::DEFAULT_CONNECT_RATE,
+        quic::DEFAULT_CONNECT_BURST,
+        quic::DEFAULT_MAX_UNAUTH,
+    ));
+    let log: std::sync::Arc<dyn Fn(&str) + Send + Sync> =
+        std::sync::Arc::new(|line| eprintln!("mumble-neo: {line}"));
     let mut qopts = quic::Options::new(udp, certs, std::sync::Arc::new(unserved_session));
-    qopts.origin = origin::OriginPolicy::new(&a.allowed_origins, a.allow_any_origin);
-    qopts.log = std::sync::Arc::new(|line| eprintln!("mumble-neo: {line}"));
+    qopts.admission = Some(admission.clone());
+    qopts.log = log.clone();
+    let mut ropts = relay::Options::new(admission, std::sync::Arc::new(unserved_relay_session));
+    ropts.log = log;
+    // Validated by cli::parse already.
+    ropts.trusted_proxies = relay::parse_trusted_proxies(&a.trusted_proxies).unwrap_or_default();
+    let relay = relay::Relay::new(ropts);
     if a.allow_any_origin {
         eprintln!(
             "mumble-neo: -allow-any-origin: any web page may open WebTransport sessions to this server; use only for development"
@@ -166,7 +193,7 @@ fn main() -> ExitCode {
     for f in &a.ignored {
         eprintln!("mumble-neo: flag {f} is not implemented yet and is ignored");
     }
-    let result = server::serve(listener, handler);
+    let result = server::serve_with(listener, handler, Some(relay));
     quic.shutdown();
     if let Err(e) = store.close() {
         eprintln!("mumble-neo: close store: {e}");

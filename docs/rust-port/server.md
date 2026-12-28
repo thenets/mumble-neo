@@ -60,7 +60,47 @@ A QUIC endpoint on the UDP port with the TCP listener's number (the vendored
 - **Sessions are not served yet.** The session layer is not ported: the
   server's handler closes every accepted session with code 4 ("this server
   cannot serve sessions yet"), which clients treat as final. The `Handler`
-  (`quic::Handler`) is where it plugs in. The WebSocket relay is not ported.
+  (`quic::Handler`) is where it plugs in. The relay uses the same handler
+  shape (`relay::Handler`) and closes with the same code.
+
+## The WebSocket relay (`relay.rs`)
+
+`GET /neo/v1/ws` with an RFC 6455 upgrade and subprotocol `neo.v1`
+(docs/protocol.md §10), on the TCP/TLS port. `info` advertises it as
+`"relay":{"url":"/neo/v1/ws"}`, right after `webtransport`.
+
+- **Same mux as the client.** The frame codec and stream/flow-control state
+  are `neo-transport`'s relay, now with a server role (`RelayServer`): the
+  server opens odd, uni-only streams, accepts the client's even ones, caps
+  each type at 100 live client streams, and uses 256 KiB / 4 MiB windows. A
+  text message is a protocol error; a message over 70,000 bytes closes with
+  WebSocket 1009.
+- **Admission is shared with WebTransport.** One `origin::Admission` (origin
+  policy, per-IP token bucket, unauthenticated-session cap) is built in `main`
+  and handed to both listeners, so a client cannot double its budget by
+  switching transports. Order: Origin 403, rate 429, cap 503 (WebTransport
+  answers the cap with 429: its CONNECT layer has no 503).
+- **Behind a proxy.** `-trusted-proxies` (env `MUMBLE_NEO_TRUSTED_PROXIES`,
+  comma-separated IPs or CIDRs): the client address is the right-most
+  untrusted `X-Forwarded-For` hop, the authority a trusted proxy's right-most
+  `X-Forwarded-Host`. Otherwise the TCP peer and `Host`.
+- **Stream demux** as for WebTransport: the first bidi stream must be the
+  control stream (else close 1), a second one closes with 1, bad kinds are
+  reset with codes 1/2/3.
+- **The TCP listener is async now** (tokio, TLS by `tokio-rustls`), because
+  the TLS stream must outlive the HTTP upgrade. Plain HTTP behaviour is
+  unchanged (the parity tests still pass).
+- **Sessions are not served yet**: the binary's handler closes with code 4.
+- **Not covered end to end**: the server's 10 s PING / 30 s idle timeout and
+  the stream-kind timeout over the relay (the client library always writes
+  the kind byte at once); they are in the mux and unit-tested only.
+
+Tests: `tests/relay.rs` (real `neo_transport::dial` in relay mode against an
+in-process server: streams, datagrams, 4 MiB through the windows both ways,
+bad kinds, close codes, shutdown, 400/403/429/503, shared cap and rate with a
+real WebTransport listener) and `tests/relay_bin.rs` (the binary: `info`,
+dial, the origin flag, a bad `-trusted-proxies`), plus the server-role tests in
+`neo-transport`.
 
 Tests: `core/neo-server/tests/quic.rs` (a real WebTransport client pinning
 the certificate by hash against a listener per test: path, origin, rate, cap,

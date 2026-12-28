@@ -28,9 +28,9 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use neo_wire::{CLOSE_INTERNAL, CLOSE_NORMAL, CloseCode, RemoveReason, StreamKind};
 use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc};
@@ -38,7 +38,7 @@ use wtransport::endpoint::SessionRequest;
 use wtransport::{Connection, Endpoint, RecvStream, SendStream, ServerConfig, VarInt};
 
 use crate::certs::Rotating;
-use crate::origin::{IpLimiter, OriginPolicy};
+use crate::origin::{Admission, OriginPolicy};
 
 /// The WebTransport endpoint (Go: `SessionPath`).
 pub const SESSION_PATH: &str = "/neo/v1";
@@ -74,6 +74,10 @@ pub struct Options {
     pub connect_rate: f64,
     pub connect_burst: u32,
     pub max_unauthenticated: i64,
+    /// The admission state to use instead of one built from `origin`,
+    /// `connect_rate`, `connect_burst` and `max_unauthenticated`: how the
+    /// WebSocket relay shares its counters with this listener.
+    pub admission: Option<Arc<Admission>>,
     pub idle_timeout: Duration,
     pub keep_alive: Duration,
     pub stream_kind_timeout: Duration,
@@ -91,6 +95,7 @@ impl Options {
             connect_rate: DEFAULT_CONNECT_RATE,
             connect_burst: DEFAULT_CONNECT_BURST,
             max_unauthenticated: DEFAULT_MAX_UNAUTH,
+            admission: None,
             idle_timeout: DEFAULT_IDLE_TIMEOUT,
             keep_alive: DEFAULT_KEEP_ALIVE,
             stream_kind_timeout: DEFAULT_STREAM_KIND_TIMEOUT,
@@ -100,35 +105,14 @@ impl Options {
 }
 
 struct Shared {
-    origin: OriginPolicy,
-    limiter: IpLimiter,
+    admission: Arc<Admission>,
     handler: Handler,
-    max_unauth: i64,
     kind_timeout: Duration,
     log: Arc<dyn Fn(&str) + Send + Sync>,
-    unauth: AtomicI64,
     closed: AtomicBool,
     next_id: AtomicU64,
     sessions: Mutex<HashMap<u64, Arc<Session>>>,
     shutdown: Notify,
-}
-
-impl Shared {
-    fn reserve_unauth(&self) -> bool {
-        let mut n = self.unauth.load(Ordering::SeqCst);
-        loop {
-            if n >= self.max_unauth {
-                return false;
-            }
-            match self
-                .unauth
-                .compare_exchange(n, n + 1, Ordering::SeqCst, Ordering::SeqCst)
-            {
-                Ok(_) => return true,
-                Err(cur) => n = cur,
-            }
-        }
-    }
 }
 
 /// The running UDP listener.
@@ -163,14 +147,19 @@ impl Server {
             Endpoint::server(cfg).map_err(|e| format!("listen udp {}: {e}", opts.listen))?
         };
         let addr = endpoint.local_addr().map_err(|e| e.to_string())?;
+        let admission = opts.admission.unwrap_or_else(|| {
+            Arc::new(Admission::new(
+                opts.origin,
+                opts.connect_rate,
+                opts.connect_burst,
+                opts.max_unauthenticated,
+            ))
+        });
         let shared = Arc::new(Shared {
-            origin: opts.origin,
-            limiter: IpLimiter::new(opts.connect_rate, opts.connect_burst),
+            admission,
             handler: opts.handler,
-            max_unauth: opts.max_unauthenticated,
             kind_timeout: opts.stream_kind_timeout,
             log: opts.log,
-            unauth: AtomicI64::new(0),
             closed: AtomicBool::new(false),
             next_id: AtomicU64::new(1),
             sessions: Mutex::new(HashMap::new()),
@@ -199,7 +188,7 @@ impl Server {
 
     /// Sessions still in their handshake.
     pub fn unauthenticated(&self) -> usize {
-        self.shared.unauth.load(Ordering::SeqCst).max(0) as usize
+        self.shared.admission.unauthenticated()
     }
 
     /// Stops accepting, closes every session with `200 + REMOVE_REASON_SHUTDOWN`
@@ -296,29 +285,29 @@ async fn serve_request(req: SessionRequest, shared: Arc<Shared>) {
     if req.path() != SESSION_PATH {
         return req.not_found().await;
     }
-    if !shared.origin.check(&origin, &authority) {
+    if !shared.admission.check_origin(&origin, &authority) {
         (shared.log)(&format!(
             "webtransport CONNECT from {remote} refused: origin {origin:?} not allowed for {authority}"
         ));
         return req.forbidden().await;
     }
-    if !shared.limiter.allow(remote.ip(), Instant::now()) {
+    if !shared.admission.allow(remote.ip()) {
         (shared.log)(&format!(
             "webtransport CONNECT from {remote} refused: rate limited"
         ));
         return req.too_many_requests().await;
     }
-    if !shared.reserve_unauth() {
+    if !shared.admission.reserve() {
         (shared.log)(&format!(
             "webtransport CONNECT from {remote} refused: too many unauthenticated sessions (max {})",
-            shared.max_unauth
+            shared.admission.max_unauthenticated()
         ));
         return req.too_many_requests().await;
     }
     let conn = match req.accept().await {
         Ok(c) => c,
         Err(_) => {
-            shared.unauth.fetch_sub(1, Ordering::SeqCst);
+            shared.admission.release();
             return;
         }
     };
@@ -568,7 +557,7 @@ impl Session {
 
     fn release_unauth(&self) {
         if !self.unauth_released.swap(true, Ordering::SeqCst) {
-            self.shared.unauth.fetch_sub(1, Ordering::SeqCst);
+            self.shared.admission.release();
         }
     }
 

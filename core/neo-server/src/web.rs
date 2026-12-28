@@ -11,13 +11,14 @@
 //!   and redirects of cleaned paths as `http.ServeMux` and `http.ServeContent`
 //!   do them.
 //!
-//! Not served yet, because the server has no such transport: the WebSocket
-//! relay (`/neo/v1/ws`; `info` has no `relay` key, as for a Go server built
-//! without one), WebTransport (`/neo/v1`, served on UDP by `quic.rs`; `info`
-//! carries its certificate hashes and expiry when `Options::certs` is set) and
-//! the `Alt-Svc: h3` header (`Options::alt_svc`, unset: plain HTTP/3 requests
-//! are not served, so no browser is sent there). A request for one of
-//! those paths gets the app's `index.html`, as Go's would without the relay.
+//! Not served here: the WebSocket relay (`/neo/v1/ws`, answered by
+//! `relay.rs` before a request reaches this module; `info` carries
+//! `"relay":{"url":"/neo/v1/ws"}` when `Options::relay` is set), WebTransport
+//! (`/neo/v1`, served on UDP by `quic.rs`; `info` carries its certificate
+//! hashes and expiry when `Options::certs` is set) and the `Alt-Svc: h3` header
+//! (`Options::alt_svc`, unset: plain HTTP/3 requests are not served, so no
+//! browser is sent there). A request for a transport path that reaches this
+//! module anyway gets the app's `index.html`.
 //! A request for several byte ranges at once gets the whole file (Go sends
 //! `multipart/byteranges`).
 
@@ -135,6 +136,9 @@ pub struct Options {
     /// current first) and the current one's expiry: `certHashes` and
     /// `certNotAfter` of `/api/v1/info` (Go: `Options.Certs`).
     pub certs: Option<CertInfo>,
+    /// The WebSocket relay is mounted: `/api/v1/info` has `"relay":{"url":
+    /// "/neo/v1/ws"}` (relative to the origin that answered).
+    pub relay: bool,
 }
 
 /// The current QUIC certificate hashes and the current one's expiry.
@@ -156,6 +160,7 @@ impl Options {
             sessions: None,
             store_ok: None,
             certs: None,
+            relay: false,
         }
     }
 }
@@ -301,8 +306,18 @@ impl Handler {
         let not_after = not_after
             .map(|t| format!(r#","certNotAfter":{}"#, json_str(&crate::certs::rfc3339(t))))
             .unwrap_or_default();
+        // Relative: the relay is on the TCP origin that answered, never on
+        // -public-url, which names the QUIC address.
+        let relay = if self.opts.relay {
+            format!(
+                r#","relay":{{"url":{}}}"#,
+                json_str(crate::relay::RELAY_PATH)
+            )
+        } else {
+            String::new()
+        };
         let mut s = format!(
-            r#"{{"name":{},"version":{},"protocol":{PROTOCOL_VERSION},"webtransport":{{"url":{},"certHashes":[{}]{not_after}}},"passwordRequired":{},"maxUsers":{max_users}"#,
+            r#"{{"name":{},"version":{},"protocol":{PROTOCOL_VERSION},"webtransport":{{"url":{},"certHashes":[{}]{not_after}}}{relay},"passwordRequired":{},"maxUsers":{max_users}"#,
             json_str(&name),
             json_str(&self.opts.version),
             json_str(&format!("{base}{SESSION_PATH}")),

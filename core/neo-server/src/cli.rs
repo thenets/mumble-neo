@@ -44,6 +44,9 @@ pub struct Args {
     pub allowed_origins: Vec<String>,
     /// `-allow-any-origin`: skip the Origin check (development only).
     pub allow_any_origin: bool,
+    /// `-trusted-proxies`: comma separated reverse proxy addresses or CIDRs
+    /// whose `X-Forwarded-For` is believed for relay clients (default none).
+    pub trusted_proxies: Vec<String>,
     /// Flags accepted but not acted on, in the order given (for a log line).
     pub ignored: Vec<String>,
 }
@@ -70,9 +73,11 @@ pub fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result<Ar
         web_dir: String::new(),
         allowed_origins: Vec::new(),
         allow_any_origin: false,
+        trusted_proxies: Vec::new(),
         ignored: Vec::new(),
     };
     let (mut allowed_origins, mut allow_any_origin) = (None, None);
+    let mut trusted_proxies = None;
     let (mut listen, mut data_dir) = (None, None);
     let (mut server_name, mut max_users, mut server_password, mut public_url, mut web_dir) =
         (None, None, None, None, None);
@@ -111,6 +116,7 @@ pub fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result<Ar
             "public-url" => public_url = Some(value(name)?),
             "web-dir" => web_dir = Some(value(name)?),
             "allowed-origins" => allowed_origins = Some(value(name)?),
+            "trusted-proxies" => trusted_proxies = Some(value(name)?),
             "allow-any-origin" => allow_any_origin = Some(bool_value(name, inline.as_deref())?),
             n if IGNORED_BOOL.contains(&n) => {
                 bool_value(n, inline.as_deref())?;
@@ -140,6 +146,14 @@ pub fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result<Ar
         .filter(|s| !s.is_empty())
         .map(String::from)
         .collect();
+    out.trusted_proxies = string(trusted_proxies, "trusted-proxies")
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect();
+    crate::relay::parse_trusted_proxies(&out.trusted_proxies)
+        .map_err(|e| format!("-trusted-proxies: {e}"))?;
     out.allow_any_origin = match allow_any_origin {
         Some(b) => b,
         None => match from_env("allow-any-origin") {
@@ -329,6 +343,17 @@ mod tests {
                 .unwrap()
                 .allow_any_origin
         );
+    }
+
+    #[test]
+    fn trusted_proxies_flag_env_and_errors() {
+        assert!(parse(&[], &no_env).unwrap().trusted_proxies.is_empty());
+        let a = parse(&v(&["-trusted-proxies", "10.0.0.0/8, 192.0.2.1,"]), &no_env).unwrap();
+        assert_eq!(a.trusted_proxies, vec!["10.0.0.0/8", "192.0.2.1"]);
+        let env = |k: &str| (k == "MUMBLE_NEO_TRUSTED_PROXIES").then(|| "::1".to_string());
+        assert_eq!(parse(&[], &env).unwrap().trusted_proxies, vec!["::1"]);
+        let e = parse(&v(&["-trusted-proxies=nope"]), &no_env).unwrap_err();
+        assert_eq!(e, "-trusted-proxies: not an IP address or CIDR: nope");
     }
 
     #[test]

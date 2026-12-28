@@ -1,7 +1,9 @@
 //! HTTPS on one TCP port with a throwaway self-signed certificate (the Go
 //! server's development certificate, which it keeps in `-data-dir`; this one
 //! is made at every start until the port has a certificate store), HTTP/1.1,
-//! one request per connection. The probe behind `-healthcheck` is here too.
+//! one request per connection, except the WebSocket relay's upgrade at
+//! `/neo/v1/ws` (see `relay.rs`), which keeps the TLS stream. The probe behind
+//! `-healthcheck` is here too.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
@@ -12,12 +14,16 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::crypto::{CryptoProvider, ring};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
 use rustls::{
-    ClientConfig, ClientConnection, DigitallySignedStruct, ServerConfig, ServerConnection,
-    SignatureScheme, StreamOwned,
+    ClientConfig, ClientConnection, DigitallySignedStruct, ServerConfig, SignatureScheme,
+    StreamOwned,
 };
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio_rustls::TlsAcceptor;
 
 #[cfg(test)]
 use crate::assets::Assets;
+use crate::relay::{RELAY_PATH, Relay};
 #[cfg(test)]
 use crate::web::Options;
 use crate::web::{Handler, Request, http_date};
@@ -71,25 +77,90 @@ pub fn bind(listen: &str) -> Result<TcpListener, String> {
     TcpListener::bind(&addr).map_err(|e| format!("listen {addr}: {e}"))
 }
 
-/// Accept connections forever, one thread each.
+/// Accept connections forever.
 pub fn serve(listener: TcpListener, handler: Arc<Handler>) -> Result<(), String> {
-    let cfg = tls_config()?;
-    for conn in listener.incoming() {
-        let Ok(tcp) = conn else { continue };
-        let cfg = cfg.clone();
-        let handler = handler.clone();
-        std::thread::spawn(move || {
-            let _ = handle(tcp, cfg, &handler);
-        });
-    }
-    Ok(())
+    serve_with(listener, handler, None)
 }
 
-fn handle(tcp: TcpStream, cfg: Arc<ServerConfig>, handler: &Handler) -> std::io::Result<()> {
-    tcp.set_read_timeout(Some(IO_TIMEOUT))?;
-    tcp.set_write_timeout(Some(IO_TIMEOUT))?;
-    let conn = ServerConnection::new(cfg).map_err(std::io::Error::other)?;
-    let mut tls = StreamOwned::new(conn, tcp);
+/// [`serve`] with the WebSocket relay mounted at `/neo/v1/ws` (without one that
+/// path is the web client, like any other route). One async task per
+/// connection: TLS, one request, one answer, and for the relay the upgraded
+/// WebSocket carried on the same TLS stream.
+pub fn serve_with(
+    listener: TcpListener,
+    handler: Arc<Handler>,
+    relay: Option<Arc<Relay>>,
+) -> Result<(), String> {
+    serve_until(
+        listener,
+        handler,
+        relay,
+        Arc::new(tokio::sync::Notify::new()),
+    )
+}
+
+/// [`serve_with`] that returns `Ok(())` when `stop` is notified: the relay's
+/// sessions are closed with the shutdown code first, and the runtime (and so
+/// every connection task) is dropped on return.
+pub fn serve_until(
+    listener: TcpListener,
+    handler: Arc<Handler>,
+    relay: Option<Arc<Relay>>,
+    stop: Arc<tokio::sync::Notify>,
+) -> Result<(), String> {
+    let cfg = tls_config()?;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .thread_name("neo-tcp")
+        .build()
+        .map_err(|e| format!("tcp runtime: {e}"))?;
+    rt.block_on(async move {
+        listener
+            .set_nonblocking(true)
+            .map_err(|e| format!("listener: {e}"))?;
+        let listener =
+            tokio::net::TcpListener::from_std(listener).map_err(|e| format!("listener: {e}"))?;
+        let acceptor = TlsAcceptor::from(cfg);
+        loop {
+            let accepted = tokio::select! {
+                biased;
+                () = stop.notified() => {
+                    if let Some(r) = &relay {
+                        r.shutdown().await;
+                    }
+                    return Ok(());
+                }
+                a = listener.accept() => a,
+            };
+            let (tcp, peer) = match accepted {
+                Ok(c) => c,
+                Err(_) => {
+                    // Out of descriptors, a reset before accept: carry on.
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    continue;
+                }
+            };
+            let (acceptor, handler, relay) = (acceptor.clone(), handler.clone(), relay.clone());
+            tokio::spawn(async move {
+                let _ = handle(tcp, peer, acceptor, &handler, relay).await;
+            });
+        }
+    })
+}
+
+async fn handle(
+    tcp: tokio::net::TcpStream,
+    peer: std::net::SocketAddr,
+    acceptor: TlsAcceptor,
+    handler: &Handler,
+    relay: Option<Arc<Relay>>,
+) -> std::io::Result<()> {
+    let _ = tcp.set_nodelay(true);
+    let io_timeout = |e| std::io::Error::new(std::io::ErrorKind::TimedOut, e);
+    let mut tls = tokio::time::timeout(IO_TIMEOUT, acceptor.accept(tcp))
+        .await
+        .map_err(io_timeout)??;
 
     let mut head = Vec::new();
     let mut buf = [0u8; 1024];
@@ -97,7 +168,10 @@ fn handle(tcp: TcpStream, cfg: Arc<ServerConfig>, handler: &Handler) -> std::io:
         if head.len() > MAX_HEAD {
             return Ok(());
         }
-        match tls.read(&mut buf) {
+        match tokio::time::timeout(IO_TIMEOUT, tls.read(&mut buf))
+            .await
+            .map_err(io_timeout)?
+        {
             Ok(0) => return Ok(()),
             Ok(n) => head.extend_from_slice(&buf[..n]),
             Err(e) => return Err(e),
@@ -112,11 +186,18 @@ fn handle(tcp: TcpStream, cfg: Arc<ServerConfig>, handler: &Handler) -> std::io:
         .filter_map(|l| l.split_once(':'))
         .map(|(n, v)| (n.trim().to_string(), v.trim().to_string()))
         .collect();
-    let resp = handler.respond(&Request {
+    let request = Request {
         method,
         target,
         headers,
-    });
+    };
+    if let Some(relay) = relay
+        && target.split(['?', '#']).next() == Some(RELAY_PATH)
+    {
+        relay.serve(tls, peer, &request).await;
+        return Ok(());
+    }
+    let resp = handler.respond(&request);
 
     let mut out = format!("HTTP/1.1 {} {}\r\n", resp.status, resp.reason());
     for (n, v) in &resp.headers {
@@ -127,13 +208,18 @@ fn handle(tcp: TcpStream, cfg: Arc<ServerConfig>, handler: &Handler) -> std::io:
         out.push_str(&format!("Content-Length: {}\r\n", resp.body.len()));
     }
     out.push_str("Connection: close\r\n\r\n");
-    tls.write_all(out.as_bytes())?;
-    if method != "HEAD" {
-        tls.write_all(&resp.body)?;
-    }
-    tls.conn.send_close_notify();
-    let _ = tls.flush();
-    Ok(())
+    tokio::time::timeout(IO_TIMEOUT, async {
+        tls.write_all(out.as_bytes()).await?;
+        if method != "HEAD" {
+            tls.write_all(&resp.body).await?;
+        }
+        tls.flush().await?;
+        // close_notify, then the TCP close.
+        let _ = tls.shutdown().await;
+        Ok(())
+    })
+    .await
+    .map_err(io_timeout)?
 }
 
 /// Accepts any certificate: the probe runs beside the server, whose
