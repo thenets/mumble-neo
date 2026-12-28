@@ -23,7 +23,10 @@ mod tests {
 
     #[test]
     fn version_line_matches_go() {
-        assert_eq!(version_line("v0.1.5", "f6b9fe6"), "mumble-neo v0.1.5 (f6b9fe6)");
+        assert_eq!(
+            version_line("v0.1.5", "f6b9fe6"),
+            "mumble-neo v0.1.5 (f6b9fe6)"
+        );
         assert_eq!(version_line("dev", "unknown"), "mumble-neo dev (unknown)");
     }
 }

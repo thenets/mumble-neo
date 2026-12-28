@@ -11,7 +11,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, ring};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
-use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, ServerConfig, ServerConnection, SignatureScheme, StreamOwned};
+use rustls::{
+    ClientConfig, ClientConnection, DigitallySignedStruct, ServerConfig, ServerConnection,
+    SignatureScheme, StreamOwned,
+};
 
 use crate::web::{self, Health};
 
@@ -27,14 +30,21 @@ fn provider() -> Arc<CryptoProvider> {
 
 /// `host:port` of a `-listen` value; Go's `:8443` means every interface.
 pub fn bind_addr(listen: &str) -> String {
-    if listen.starts_with(':') { format!("0.0.0.0{listen}") } else { listen.to_string() }
+    if listen.starts_with(':') {
+        format!("0.0.0.0{listen}")
+    } else {
+        listen.to_string()
+    }
 }
 
 fn tls_config() -> Result<Arc<ServerConfig>, String> {
     let key = rcgen::KeyPair::generate().map_err(|e| format!("certificate key: {e}"))?;
-    let params = rcgen::CertificateParams::new(vec!["localhost".into(), "127.0.0.1".into(), "::1".into()])
+    let params =
+        rcgen::CertificateParams::new(vec!["localhost".into(), "127.0.0.1".into(), "::1".into()])
+            .map_err(|e| format!("certificate: {e}"))?;
+    let cert = params
+        .self_signed(&key)
         .map_err(|e| format!("certificate: {e}"))?;
-    let cert = params.self_signed(&key).map_err(|e| format!("certificate: {e}"))?;
     let key_der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
     let cfg = ServerConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()
@@ -51,7 +61,11 @@ pub fn bind(listen: &str) -> Result<TcpListener, String> {
 }
 
 /// Accept connections forever, one thread each.
-pub fn serve(listener: TcpListener, version: &'static str, commit: &'static str) -> Result<(), String> {
+pub fn serve(
+    listener: TcpListener,
+    version: &'static str,
+    commit: &'static str,
+) -> Result<(), String> {
     let cfg = tls_config()?;
     let started = Instant::now();
     for conn in listener.incoming() {
@@ -64,7 +78,13 @@ pub fn serve(listener: TcpListener, version: &'static str, commit: &'static str)
     Ok(())
 }
 
-fn handle(tcp: TcpStream, cfg: Arc<ServerConfig>, started: Instant, version: &str, commit: &str) -> std::io::Result<()> {
+fn handle(
+    tcp: TcpStream,
+    cfg: Arc<ServerConfig>,
+    started: Instant,
+    version: &str,
+    commit: &str,
+) -> std::io::Result<()> {
     tcp.set_read_timeout(Some(IO_TIMEOUT))?;
     tcp.set_write_timeout(Some(IO_TIMEOUT))?;
     let conn = ServerConnection::new(cfg).map_err(std::io::Error::other)?;
@@ -85,14 +105,22 @@ fn handle(tcp: TcpStream, cfg: Arc<ServerConfig>, started: Instant, version: &st
     let text = String::from_utf8_lossy(&head);
     let mut line = text.lines().next().unwrap_or("").split_whitespace();
     let (method, path) = (line.next().unwrap_or(""), line.next().unwrap_or(""));
-    let health = Health { version, commit, uptime_s: started.elapsed().as_secs() as i64 };
+    let health = Health {
+        version,
+        commit,
+        uptime_s: started.elapsed().as_secs() as i64,
+    };
     let resp = web::respond(method, path, &health);
 
     let mut out = format!("HTTP/1.1 {} {}\r\n", resp.status, resp.reason());
     for (n, v) in &resp.headers {
         out.push_str(&format!("{n}: {v}\r\n"));
     }
-    out.push_str(&format!("Date: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", http_date(SystemTime::now()), resp.body.len()));
+    out.push_str(&format!(
+        "Date: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        http_date(SystemTime::now()),
+        resp.body.len()
+    ));
     tls.write_all(out.as_bytes())?;
     if method != "HEAD" {
         tls.write_all(&resp.body)?;
@@ -104,7 +132,10 @@ fn handle(tcp: TcpStream, cfg: Arc<ServerConfig>, started: Instant, version: &st
 
 /// RFC 9110 IMF-fixdate, `Mon, 02 Jan 2006 15:04:05 GMT`.
 pub fn http_date(t: SystemTime) -> String {
-    let secs = t.duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let secs = t
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
     let (days, rem) = (secs.div_euclid(86400), secs.rem_euclid(86400));
     // Howard Hinnant's civil-from-days.
     let z = days + 719_468;
@@ -117,7 +148,9 @@ pub fn http_date(t: SystemTime) -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
     const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
-    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
     format!(
         "{}, {:02} {} {} {:02}:{:02}:{:02} GMT",
         DAYS[days.rem_euclid(7) as usize],
@@ -136,13 +169,30 @@ pub fn http_date(t: SystemTime) -> String {
 struct AcceptAny(Arc<CryptoProvider>);
 
 impl ServerCertVerifier for AcceptAny {
-    fn verify_server_cert(&self, _: &CertificateDer<'_>, _: &[CertificateDer<'_>], _: &ServerName<'_>, _: &[u8], _: UnixTime) -> Result<ServerCertVerified, rustls::Error> {
+    fn verify_server_cert(
+        &self,
+        _: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        _: &ServerName<'_>,
+        _: &[u8],
+        _: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
         Ok(ServerCertVerified::assertion())
     }
-    fn verify_tls12_signature(&self, m: &[u8], c: &CertificateDer<'_>, s: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
+    fn verify_tls12_signature(
+        &self,
+        m: &[u8],
+        c: &CertificateDer<'_>,
+        s: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
         rustls::crypto::verify_tls12_signature(m, c, s, &self.0.signature_verification_algorithms)
     }
-    fn verify_tls13_signature(&self, m: &[u8], c: &CertificateDer<'_>, s: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
+    fn verify_tls13_signature(
+        &self,
+        m: &[u8],
+        c: &CertificateDer<'_>,
+        s: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
         rustls::crypto::verify_tls13_signature(m, c, s, &self.0.signature_verification_algorithms)
     }
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
@@ -160,20 +210,41 @@ pub fn get_healthz(host: &str, port: &str) -> Result<(u16, String), String> {
         .with_custom_certificate_verifier(Arc::new(AcceptAny(p)))
         .with_no_client_auth();
     let name = ServerName::try_from("localhost").map_err(|e| e.to_string())?;
-    let addr = format!("{}:{port}", if host.contains(':') { format!("[{host}]") } else { host.to_string() });
-    let sock = addr.to_socket_addrs().map_err(|e| e.to_string())?.next().ok_or("no address")?;
-    let tcp = TcpStream::connect_timeout(&sock, Duration::from_secs(3)).map_err(|e| e.to_string())?;
-    tcp.set_read_timeout(Some(Duration::from_secs(3))).map_err(|e| e.to_string())?;
-    tcp.set_write_timeout(Some(Duration::from_secs(3))).map_err(|e| e.to_string())?;
+    let addr = format!(
+        "{}:{port}",
+        if host.contains(':') {
+            format!("[{host}]")
+        } else {
+            host.to_string()
+        }
+    );
+    let sock = addr
+        .to_socket_addrs()
+        .map_err(|e| e.to_string())?
+        .next()
+        .ok_or("no address")?;
+    let tcp =
+        TcpStream::connect_timeout(&sock, Duration::from_secs(3)).map_err(|e| e.to_string())?;
+    tcp.set_read_timeout(Some(Duration::from_secs(3)))
+        .map_err(|e| e.to_string())?;
+    tcp.set_write_timeout(Some(Duration::from_secs(3)))
+        .map_err(|e| e.to_string())?;
     let conn = ClientConnection::new(Arc::new(cfg), name).map_err(|e| e.to_string())?;
     let mut tls = StreamOwned::new(conn, tcp);
-    tls.write_all(format!("GET /healthz HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").as_bytes()).map_err(|e| e.to_string())?;
+    tls.write_all(
+        format!("GET /healthz HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").as_bytes(),
+    )
+    .map_err(|e| e.to_string())?;
     let mut raw = Vec::new();
     // A close without close_notify after the body is still a full answer.
     let _ = tls.read_to_end(&mut raw);
     let text = String::from_utf8_lossy(&raw).into_owned();
     let (head, body) = text.split_once("\r\n\r\n").ok_or("no HTTP answer")?;
-    let code = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).ok_or("bad status line")?;
+    let code = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|c| c.parse().ok())
+        .ok_or("bad status line")?;
     Ok((code, body.to_string()))
 }
 
@@ -194,8 +265,14 @@ mod tests {
     #[test]
     fn http_date_known_instants() {
         assert_eq!(http_date(UNIX_EPOCH), "Thu, 01 Jan 1970 00:00:00 GMT");
-        assert_eq!(http_date(UNIX_EPOCH + Duration::from_secs(1_136_214_245)), "Mon, 02 Jan 2006 15:04:05 GMT");
-        assert_eq!(http_date(UNIX_EPOCH + Duration::from_secs(1_709_164_800)), "Thu, 29 Feb 2024 00:00:00 GMT");
+        assert_eq!(
+            http_date(UNIX_EPOCH + Duration::from_secs(1_136_214_245)),
+            "Mon, 02 Jan 2006 15:04:05 GMT"
+        );
+        assert_eq!(
+            http_date(UNIX_EPOCH + Duration::from_secs(1_709_164_800)),
+            "Thu, 29 Feb 2024 00:00:00 GMT"
+        );
     }
 
     #[test]
@@ -211,7 +288,12 @@ mod tests {
         std::thread::spawn(move || serve(l, "vtest", "ctest"));
         let (code, body) = get_healthz("127.0.0.1", &port).unwrap();
         assert_eq!(code, 200);
-        assert!(body.starts_with(r#"{"status":"ok","version":"vtest","commit":"ctest","sessions":0,"uptime_s":"#), "{body}");
+        assert!(
+            body.starts_with(
+                r#"{"status":"ok","version":"vtest","commit":"ctest","sessions":0,"uptime_s":"#
+            ),
+            "{body}"
+        );
         assert!(body.ends_with(",\"store_ok\":true}\n"), "{body}");
         probe("127.0.0.1", &port).unwrap();
     }

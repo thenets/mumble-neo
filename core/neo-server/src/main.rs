@@ -37,7 +37,11 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    eprintln!("mumble-neo (rust) {} listening on https://{}", meta::version_line(meta::VERSION, meta::COMMIT), a.listen);
+    eprintln!(
+        "mumble-neo (rust) {} listening on https://{}",
+        meta::version_line(meta::VERSION, meta::COMMIT),
+        a.listen
+    );
     for f in &a.ignored {
         eprintln!("mumble-neo: flag {f} is not implemented yet and is ignored");
     }

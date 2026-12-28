@@ -45,7 +45,9 @@ pub fn json_str(s: &str) -> String {
             '\n' => o.push_str("\\n"),
             '\r' => o.push_str("\\r"),
             '\t' => o.push_str("\\t"),
-            '<' | '>' | '&' | '\u{2028}' | '\u{2029}' => o.push_str(&format!("\\u{:04x}", c as u32)),
+            '<' | '>' | '&' | '\u{2028}' | '\u{2029}' => {
+                o.push_str(&format!("\\u{:04x}", c as u32))
+            }
             c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
             c => o.push(c),
         }
@@ -57,11 +59,19 @@ pub fn json_str(s: &str) -> String {
 fn json(status: u16, body: String, extra: Vec<(&'static str, String)>) -> Response {
     let mut headers = extra;
     headers.push(("Content-Type", "application/json".into()));
-    Response { status, headers, body: (body + "\n").into_bytes() }
+    Response {
+        status,
+        headers,
+        body: (body + "\n").into_bytes(),
+    }
 }
 
 fn method_not_allowed(allow: &str) -> Response {
-    json(405, r#"{"error":"method not allowed"}"#.into(), vec![("Allow", allow.into())])
+    json(
+        405,
+        r#"{"error":"method not allowed"}"#.into(),
+        vec![("Allow", allow.into())],
+    )
 }
 
 /// Answer one request. `HEAD` gets the headers of `GET` and no body (the
@@ -90,10 +100,17 @@ pub fn respond(method: &str, path: &str, health: &Health) -> Response {
 mod tests {
     use super::*;
 
-    const H: Health = Health { version: "v0.1.5", commit: "f6b9fe6", uptime_s: 3 };
+    const H: Health = Health {
+        version: "v0.1.5",
+        commit: "f6b9fe6",
+        uptime_s: 3,
+    };
 
     fn header<'a>(r: &'a Response, name: &str) -> Option<&'a str> {
-        r.headers.iter().find(|(n, _)| *n == name).map(|(_, v)| v.as_str())
+        r.headers
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| v.as_str())
     }
 
     #[test]
@@ -131,6 +148,9 @@ mod tests {
 
     #[test]
     fn json_escaping_matches_go() {
-        assert_eq!(json_str("a<b>&\"\\\n\u{1}\u{2028}é"), "\"a\\u003cb\\u003e\\u0026\\\"\\\\\\n\\u0001\\u2028é\"");
+        assert_eq!(
+            json_str("a<b>&\"\\\n\u{1}\u{2028}é"),
+            "\"a\\u003cb\\u003e\\u0026\\\"\\\\\\n\\u0001\\u2028é\""
+        );
     }
 }

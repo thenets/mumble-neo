@@ -1,5 +1,5 @@
 Mumble Neo third-party Rust notices (core)
-Cargo.lock SHA-256: a5a138cbcb834eb5d3dff413148caef47cf71661426f6c2d70d85d7d0cb2d02c
+Cargo.lock SHA-256: e2a48823577c892474cd11b547b32a3900f86225eefef3d93a0557b5c0251786
 
 This report covers normal Cargo dependencies across the package's supported targets.
 Some targets use only a subset of this list. Each crate's declared license and

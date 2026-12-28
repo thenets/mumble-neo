@@ -34,7 +34,10 @@ pub struct Args {
 }
 
 fn env_name(flag: &str) -> String {
-    format!("MUMBLE_NEO_{}", flag.to_uppercase().replace(['-', '.'], "_"))
+    format!(
+        "MUMBLE_NEO_{}",
+        flag.to_uppercase().replace(['-', '.'], "_")
+    )
 }
 
 /// Parse `args` (without the program name). `env` looks a variable up; the
@@ -65,7 +68,10 @@ pub fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result<Ar
             if let Some(v) = inline.clone() {
                 return Ok(v);
             }
-            let v = args.get(i).cloned().ok_or_else(|| format!("flag needs an argument: -{what}"))?;
+            let v = args
+                .get(i)
+                .cloned()
+                .ok_or_else(|| format!("flag needs an argument: -{what}"))?;
             i += 1;
             Ok(v)
         };
@@ -86,8 +92,12 @@ pub fn parse(args: &[String], env: &dyn Fn(&str) -> Option<String>) -> Result<Ar
         }
     }
     let from_env = |flag: &str| env(&env_name(flag)).filter(|v| !v.is_empty());
-    out.listen = listen.or_else(|| from_env("listen")).unwrap_or_else(|| DEFAULT_LISTEN.into());
-    out.data_dir = data_dir.or_else(|| from_env("data-dir")).unwrap_or_else(|| DEFAULT_DATA_DIR.into());
+    out.listen = listen
+        .or_else(|| from_env("listen"))
+        .unwrap_or_else(|| DEFAULT_LISTEN.into());
+    out.data_dir = data_dir
+        .or_else(|| from_env("data-dir"))
+        .unwrap_or_else(|| DEFAULT_DATA_DIR.into());
     Ok(out)
 }
 
@@ -109,8 +119,17 @@ pub fn health_target(listen: &str) -> (String, String) {
         None => return ("127.0.0.1".into(), "8443".into()),
     };
     let unspecified = host.is_empty()
-        || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_unspecified());
-    (if unspecified { "127.0.0.1".into() } else { host }, port)
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_unspecified());
+    (
+        if unspecified {
+            "127.0.0.1".into()
+        } else {
+            host
+        },
+        port,
+    )
 }
 
 fn split_host_port(s: &str) -> Option<(String, String)> {
@@ -154,7 +173,17 @@ mod tests {
     #[test]
     fn flags_and_env() {
         let env = |k: &str| (k == "MUMBLE_NEO_DATA_DIR").then(|| "/d".to_string());
-        let a = parse(&v(&["-listen", "127.0.0.1:9", "-mumble-classic=false", "-log-level", "info"]), &env).unwrap();
+        let a = parse(
+            &v(&[
+                "-listen",
+                "127.0.0.1:9",
+                "-mumble-classic=false",
+                "-log-level",
+                "info",
+            ]),
+            &env,
+        )
+        .unwrap();
         assert_eq!(a.listen, "127.0.0.1:9");
         assert_eq!(a.data_dir, "/d");
         assert_eq!(a.ignored, vec!["-mumble-classic=false", "-log-level=info"]);
