@@ -15,7 +15,7 @@ mod native;
 pub use info::{ServerInfo, info_url, parse_server_info};
 #[cfg(feature = "native")]
 pub use native::dial;
-pub use relay::{MAX_RELAY_MESSAGE_SIZE, RelaySocket};
+pub use relay::{MAX_RELAY_MESSAGE_SIZE, RelaySocket, RelayTiming};
 
 pub const CONTROL_STREAM: u8 = 0;
 pub const MAX_MESSAGE_SIZE: usize = 256 << 10;
@@ -244,8 +244,13 @@ pub struct RelayServer {
 impl RelayServer {
     /// Takes ownership of an already negotiated binary neo.v1 WebSocket.
     pub fn new(socket: impl RelaySocket) -> Self {
+        Self::with_timing(socket, RelayTiming::default())
+    }
+
+    /// As `new`, with other ping and idle timings (for tests).
+    pub fn with_timing(socket: impl RelaySocket, timing: RelayTiming) -> Self {
         Self {
-            relay: relay::Relay::new_server(socket),
+            relay: relay::Relay::new_server(socket, timing),
         }
     }
 

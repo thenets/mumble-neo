@@ -114,6 +114,9 @@ pub struct Options {
     pub handler: Handler,
     pub trusted_proxies: Vec<Cidr>,
     pub stream_kind_timeout: Duration,
+    /// The relay's PING interval and idle timeout (10 s and 30 s; tests
+    /// shorten them).
+    pub timing: neo_transport::RelayTiming,
     pub log: Arc<dyn Fn(&str) + Send + Sync>,
 }
 
@@ -124,6 +127,7 @@ impl Options {
             handler,
             trusted_proxies: Vec::new(),
             stream_kind_timeout: crate::quic::DEFAULT_STREAM_KIND_TIMEOUT,
+            timing: neo_transport::RelayTiming::default(),
             log: Arc::new(|_| {}),
         }
     }
@@ -228,8 +232,25 @@ impl Relay {
         if !header_has_token(req, "Sec-WebSocket-Protocol", RELAY_SUBPROTOCOL) {
             return http_error(&mut io, 400, "subprotocol neo.v1 required").await;
         }
+        let version = req.header("Sec-WebSocket-Version").map(str::trim);
+        if version != Some("13") {
+            // As the Go reference's WebSocket library answers it.
+            let msg = format!(
+                "unsupported WebSocket protocol version (only 13 is supported): {:?}",
+                version.unwrap_or("")
+            );
+            return http_error_with(&mut io, 400, &msg, "Sec-WebSocket-Version: 13\r\n").await;
+        }
         let key = req.header("Sec-WebSocket-Key").unwrap_or("").trim();
-        if req.header("Sec-WebSocket-Version").map(str::trim) != Some("13") || key.len() != 24 {
+        if key.is_empty() {
+            return http_error(
+                &mut io,
+                400,
+                "WebSocket protocol violation: missing Sec-WebSocket-Key",
+            )
+            .await;
+        }
+        if key.len() != 24 {
             return http_error(&mut io, 400, "not a WebSocket handshake").await;
         }
         if self.closed.load(Ordering::SeqCst) {
@@ -279,10 +300,13 @@ impl Relay {
             .max_frame_size(Some(MAX_MESSAGE));
         let ws = WebSocketStream::from_raw_socket(io, Role::Server, Some(config)).await;
         let (writer, reader) = ws.split();
-        let server = RelayServer::new(WsSocket {
-            writer: AsyncMutex::new(writer),
-            reader: AsyncMutex::new(reader),
-        });
+        let server = RelayServer::with_timing(
+            WsSocket {
+                writer: AsyncMutex::new(writer),
+                reader: AsyncMutex::new(reader),
+            },
+            self.opts.timing,
+        );
 
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (session, tasks) = Session::new(
@@ -350,6 +374,11 @@ impl Relay {
 
 /// `http.Error`: a plain-text status answer, then the connection closes.
 async fn http_error<IO: AsyncWrite + Unpin>(io: &mut IO, status: u16, msg: &str) {
+    http_error_with(io, status, msg, "").await
+}
+
+/// As `http_error`, with extra header lines (each ending in CRLF).
+async fn http_error_with<IO: AsyncWrite + Unpin>(io: &mut IO, status: u16, msg: &str, extra: &str) {
     let reason = match status {
         400 => "Bad Request",
         403 => "Forbidden",
@@ -359,7 +388,7 @@ async fn http_error<IO: AsyncWrite + Unpin>(io: &mut IO, status: u16, msg: &str)
     };
     let body = format!("{msg}\n");
     let out = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nDate: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\n{extra}Date: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         crate::web::http_date(std::time::SystemTime::now()),
         body.len()
     );

@@ -101,7 +101,11 @@ fn rt() -> tokio::runtime::Runtime {
 
 /// The throwaway TCP certificate's hash, the way a client first learns it.
 async fn pin_of(address: &str) -> [u8; 32] {
-    match dial(address, &DialOptions::default()).await {
+    let probe = DialOptions {
+        timeout: DIAL_TIMEOUT,
+        ..DialOptions::default()
+    };
+    match dial(address, &probe).await {
         Err(Error::UntrustedCertificate { sha256, .. }) => sha256,
         other => panic!(
             "expected an untrusted certificate, got {:?}",
@@ -114,11 +118,18 @@ async fn dial_relay(address: &str) -> Result<Dialed, Error> {
     let options = DialOptions {
         mode: DialMode::Relay,
         pinned_cert_sha256: vec![pin_of(address).await],
-        timeout: Duration::from_secs(5),
+        timeout: DIAL_TIMEOUT,
         ..DialOptions::default()
     };
     dial(address, &options).await
 }
+
+/// How long a test's dial may take. Generous on purpose: when the machine is
+/// busy (the full gate runs browsers beside these tests) a TLS handshake can
+/// take seconds, and a dial that gave up early may still be accepted by the
+/// server later, which holds an unauthenticated slot and breaks the count
+/// the cap tests assert (the intermittent failure of the cap test).
+const DIAL_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Echo: a bidi stream's body comes back; a client uni stream comes back as a
 /// datagram `[kind] body`; a datagram `"down"` makes the server open a
@@ -501,6 +512,43 @@ fn the_rate_limit_and_the_unauthenticated_cap_answer_429_and_503() {
     });
 }
 
+/// Regression for the intermittent cap failure: a dial that gives up (client
+/// timeout) must not leave an unauthenticated slot taken, so the next dial
+/// gets in, and the cap count is exact on every round. Bounded: 10 rounds,
+/// each waiting at most `wait_until`'s limit.
+#[test]
+fn abandoned_dials_release_their_slot_and_the_cap_holds_round_after_round() {
+    let hold: relay::Handler =
+        Arc::new(|s: Arc<relay::Session>| Box::pin(async move { s.closed().await }));
+    let adm = Arc::new(Admission::new(OriginPolicy::default(), 1e6, 1_000_000, 1));
+    let f = Fixture::start_with(hold, adm.clone(), |_| {});
+    rt().block_on(async {
+        let pin = pin_of(&f.address()).await;
+        for round in 0..10 {
+            // A dial abandoned almost at once, at a different point of the
+            // handshake each round.
+            let impatient = DialOptions {
+                mode: DialMode::Relay,
+                pinned_cert_sha256: vec![pin],
+                timeout: Duration::from_millis(round),
+                ..DialOptions::default()
+            };
+            let _ = dial(&f.address(), &impatient).await;
+            // Whatever the server accepted of it is released.
+            wait_until(|| adm.unauthenticated() == 0 && f.relay.sessions() == 0).await;
+
+            let first = dial_relay(&f.address()).await.expect("a free slot");
+            assert_eq!(adm.unauthenticated(), 1, "round {round}");
+            assert!(
+                matches!(dial_relay(&f.address()).await, Err(Error::HttpStatus(503))),
+                "round {round}: the cap holds"
+            );
+            drop(first);
+            wait_until(|| adm.unauthenticated() == 0).await;
+        }
+    });
+}
+
 /// The UDP listener, shut down when the test ends.
 struct Quic(Option<neo_server::quic::Server>);
 
@@ -591,4 +639,350 @@ async fn wait_until(mut done: impl FnMut() -> bool) {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     panic!("condition not reached in time");
+}
+
+/// The relay's PING, idle and stream-kind timeouts, end to end: real TCP and
+/// TLS, the HTTP upgrade and RFC 6455 framing, with the timings shortened
+/// through `relay::Options` (10 s, 30 s and 10 s in production). The silent
+/// peers are raw WebSocket clients speaking the relay frames by hand, since
+/// the real client always answers.
+mod timeouts {
+    use super::*;
+    use futures_util::{SinkExt, StreamExt};
+    use neo_transport::RelayTiming;
+    use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+    use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+    use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
+    use tokio::net::TcpStream;
+    use tokio::time::Instant;
+    use tokio_rustls::TlsConnector;
+    use tokio_tungstenite::WebSocketStream;
+    use tokio_tungstenite::tungstenite::Message;
+    use tokio_tungstenite::tungstenite::protocol::Role;
+
+    const PING_TYPE: u8 = 0x07;
+    const PONG_TYPE: u8 = 0x08;
+    const RESET_TYPE: u8 = 0x04;
+    const STOP_TYPE: u8 = 0x05;
+    const CLOSE_TYPE: u8 = 0x06;
+
+    #[derive(Debug)]
+    struct AcceptAny(Arc<rustls::crypto::CryptoProvider>);
+
+    impl ServerCertVerifier for AcceptAny {
+        fn verify_server_cert(
+            &self,
+            _: &CertificateDer<'_>,
+            _: &[CertificateDer<'_>],
+            _: &ServerName<'_>,
+            _: &[u8],
+            _: UnixTime,
+        ) -> Result<ServerCertVerified, rustls::Error> {
+            Ok(ServerCertVerified::assertion())
+        }
+        fn verify_tls12_signature(
+            &self,
+            m: &[u8],
+            c: &CertificateDer<'_>,
+            s: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            rustls::crypto::verify_tls12_signature(
+                m,
+                c,
+                s,
+                &self.0.signature_verification_algorithms,
+            )
+        }
+        fn verify_tls13_signature(
+            &self,
+            m: &[u8],
+            c: &CertificateDer<'_>,
+            s: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            rustls::crypto::verify_tls13_signature(
+                m,
+                c,
+                s,
+                &self.0.signature_verification_algorithms,
+            )
+        }
+        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+            self.0.signature_verification_algorithms.supported_schemes()
+        }
+    }
+
+    type Raw = WebSocketStream<tokio_rustls::client::TlsStream<TcpStream>>;
+
+    /// Upgrades a connection by hand and hands back the WebSocket.
+    #[allow(deprecated)]
+    async fn raw_ws(port: u16) -> Raw {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let cfg = ClientConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(AcceptAny(provider)))
+            .with_no_client_auth();
+        let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let mut tls = TlsConnector::from(Arc::new(cfg))
+            .connect(ServerName::try_from("localhost").unwrap(), tcp)
+            .await
+            .unwrap();
+        let request = format!(
+            "GET /neo/v1/ws HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{UPGRADE}Sec-WebSocket-Protocol: neo.v1\r\n\r\n"
+        );
+        tls.write_all(request.as_bytes()).await.unwrap();
+        // The head, byte by byte: whatever follows is WebSocket traffic.
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(tls.read_u8().await.unwrap());
+        }
+        let head = String::from_utf8(head).unwrap();
+        assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+        WebSocketStream::from_raw_socket(tls, Role::Client, None).await
+    }
+
+    async fn send(ws: &mut Raw, frame: &[u8]) {
+        ws.send(Message::Binary(Bytes::copy_from_slice(frame)))
+            .await
+            .unwrap();
+    }
+
+    /// The next relay frame, or `None` when the connection ended or `within`
+    /// passed first.
+    async fn next_frame(ws: &mut Raw, within: Duration) -> Option<Vec<u8>> {
+        let deadline = Instant::now() + within;
+        loop {
+            match tokio::time::timeout_at(deadline, ws.next()).await {
+                Err(_) | Ok(None) | Ok(Some(Err(_))) | Ok(Some(Ok(Message::Close(_)))) => {
+                    return None;
+                }
+                Ok(Some(Ok(Message::Binary(b)))) => return Some(b.to_vec()),
+                Ok(Some(Ok(_))) => {}
+            }
+        }
+    }
+
+    /// Reads frames until one satisfies `want`; the others (WINDOW, PING)
+    /// are skipped.
+    async fn frame_where(
+        ws: &mut Raw,
+        within: Duration,
+        want: impl Fn(&[u8]) -> bool,
+    ) -> Option<Vec<u8>> {
+        let deadline = Instant::now() + within;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let f = next_frame(ws, left).await?;
+            if want(&f) {
+                return Some(f);
+            }
+        }
+    }
+
+    fn held(sessions: Arc<Mutex<Vec<Arc<relay::Session>>>>) -> relay::Handler {
+        Arc::new(move |s: Arc<relay::Session>| {
+            let sessions = sessions.clone();
+            Box::pin(async move {
+                sessions.lock().unwrap().push(s.clone());
+                s.closed().await;
+            })
+        })
+    }
+
+    fn timing(ping_ms: u64, idle_ms: u64) -> RelayTiming {
+        RelayTiming {
+            ping_interval: Duration::from_millis(ping_ms),
+            idle_timeout: Duration::from_millis(idle_ms),
+        }
+    }
+
+    #[test]
+    fn a_quiet_session_is_pinged_and_the_real_client_keeps_it_alive_past_the_idle_timeout() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let f = Fixture::start_with(
+            held(seen.clone()),
+            Arc::new(Admission::new(OriginPolicy::default(), 1e6, 1_000_000, 100)),
+            |o| o.timing = timing(100, 600),
+        );
+        rt().block_on(async {
+            let d = dial_relay(&f.address()).await.unwrap();
+            wait_until(|| !seen.lock().unwrap().is_empty()).await;
+            let server_side = seen.lock().unwrap()[0].clone();
+            assert_eq!(server_side.rtt(), Duration::ZERO, "no PONG yet");
+            // 2.5 idle timeouts of silence from the application: only the
+            // PING/PONG exchange keeps the session open.
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            assert_eq!(f.relay.sessions(), 1, "still open");
+            assert!(
+                tokio::time::timeout(Duration::from_millis(10), d.session.closed())
+                    .await
+                    .is_err(),
+                "the client's session is open too"
+            );
+            assert!(server_side.rtt() > Duration::ZERO, "a PONG was measured");
+        });
+    }
+
+    #[test]
+    fn a_peer_that_never_answers_gets_pings_then_the_idle_timeout_ends_its_session() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let adm = Arc::new(Admission::new(OriginPolicy::default(), 1e6, 1_000_000, 100));
+        let f = Fixture::start_with(held(seen.clone()), adm.clone(), |o| {
+            o.timing = timing(100, 600)
+        });
+        rt().block_on(async {
+            // Taken before the upgrade, so the server's clock (which starts
+            // when it accepts) can only be later: a busy machine cannot make
+            // the lower bound below fail.
+            let t0 = Instant::now();
+            let mut ws = raw_ws(f.port).await;
+            wait_until(|| f.relay.sessions() == 1).await;
+            assert_eq!(adm.unauthenticated(), 1);
+
+            // Silence: the server pings every 100 ms (a token that grows, 8
+            // bytes) and then gives up.
+            let mut tokens = Vec::new();
+            // Ends with a CLOSE frame, or with the connection going away.
+            while let Some(f) = next_frame(&mut ws, Duration::from_secs(5)).await {
+                if f[0] == PING_TYPE {
+                    assert_eq!(f.len(), 9);
+                    tokens.push(u64::from_be_bytes(f[1..9].try_into().unwrap()));
+                } else if f[0] == CLOSE_TYPE {
+                    break;
+                }
+            }
+            let took = t0.elapsed();
+            assert!(tokens.len() >= 3, "pings while quiet: {tokens:?}");
+            assert!(tokens.windows(2).all(|w| w[0] < w[1]), "{tokens:?}");
+            assert!(
+                took >= Duration::from_millis(550),
+                "not before the idle timeout: {took:?}"
+            );
+            assert!(took < Duration::from_secs(10), "{took:?}");
+            wait_until(|| f.relay.sessions() == 0).await;
+            wait_until(|| adm.unauthenticated() == 0).await;
+            assert_eq!(
+                seen.lock().unwrap()[0].rtt(),
+                Duration::ZERO,
+                "never answered"
+            );
+        });
+    }
+
+    #[test]
+    fn a_peer_that_answers_each_ping_is_never_idle_and_any_frame_resets_the_clock() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let f = Fixture::start_with(
+            held(seen.clone()),
+            Arc::new(Admission::new(OriginPolicy::default(), 1e6, 1_000_000, 100)),
+            |o| o.timing = timing(100, 1000),
+        );
+        rt().block_on(async {
+            let mut ws = raw_ws(f.port).await;
+            let t0 = Instant::now();
+            let mut answered = 0;
+            while t0.elapsed() < Duration::from_millis(2200) {
+                if let Some(frame) = next_frame(&mut ws, Duration::from_millis(200)).await
+                    && frame[0] == PING_TYPE
+                {
+                    let mut pong = frame.clone();
+                    pong[0] = PONG_TYPE;
+                    send(&mut ws, &pong).await;
+                    answered += 1;
+                }
+            }
+            assert!(answered >= 8, "answered {answered} pings");
+            assert_eq!(f.relay.sessions(), 1, "alive after two idle timeouts");
+            assert!(seen.lock().unwrap()[0].rtt() > Duration::ZERO);
+
+            // A datagram (not a PONG) counts as traffic as well.
+            let t1 = Instant::now();
+            while t1.elapsed() < Duration::from_millis(1200) {
+                send(&mut ws, &[0x00, 1]).await;
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            }
+            assert_eq!(f.relay.sessions(), 1, "datagrams keep it open");
+        });
+    }
+
+    #[test]
+    fn a_stream_without_its_kind_byte_is_cut_after_the_timeout_and_the_session_survives() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let f = Fixture::start_with(
+            held(seen.clone()),
+            Arc::new(Admission::new(OriginPolicy::default(), 1e6, 1_000_000, 100)),
+            |o| o.stream_kind_timeout = Duration::from_millis(300),
+        );
+        rt().block_on(async {
+            let mut ws = raw_ws(f.port).await;
+            // The control stream, with its kind byte; then a bidi stream (id
+            // 2) and a uni stream (id 4) that never send one.
+            send(&mut ws, &[0x01, 0, 0]).await;
+            send(&mut ws, &[0x02, 0, StreamKind::Control as u8]).await;
+            let t0 = Instant::now();
+            send(&mut ws, &[0x01, 2, 0]).await;
+            send(&mut ws, &[0x01, 4, 1]).await;
+
+            let mut reset = None;
+            let mut stop = None;
+            while reset.is_none() || stop.is_none() {
+                let frame = next_frame(&mut ws, Duration::from_secs(3))
+                    .await
+                    .expect("the server cut both streams");
+                // (The bidi stream is cut both ways: a RESET and a STOP on
+                // id 2. Only the ones asked about are kept.)
+                match (frame[0], frame.get(1)) {
+                    (RESET_TYPE, Some(2)) => reset = Some((frame, t0.elapsed())),
+                    (STOP_TYPE, Some(4)) => stop = Some((frame, t0.elapsed())),
+                    (CLOSE_TYPE, _) => panic!("the session must survive: {frame:?}"),
+                    _ => {}
+                }
+            }
+            let (reset, at) = reset.unwrap();
+            assert_eq!(
+                &reset[..],
+                &[RESET_TYPE, 2, 2],
+                "RESET stream 2, kind timeout (2)"
+            );
+            assert!(
+                at >= Duration::from_millis(250),
+                "after the timeout, not before: {at:?}"
+            );
+            let (stop, at) = stop.unwrap();
+            assert_eq!(
+                &stop[..],
+                &[STOP_TYPE, 4, 2],
+                "STOP stream 4, kind timeout (2)"
+            );
+            assert!(at >= Duration::from_millis(250), "{at:?}");
+            assert_eq!(f.relay.sessions(), 1);
+        });
+    }
+
+    #[test]
+    fn a_first_stream_without_a_kind_byte_closes_the_session_as_a_protocol_error() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let f = Fixture::start_with(
+            held(seen.clone()),
+            Arc::new(Admission::new(OriginPolicy::default(), 1e6, 1_000_000, 100)),
+            |o| o.stream_kind_timeout = Duration::from_millis(300),
+        );
+        rt().block_on(async {
+            let mut ws = raw_ws(f.port).await;
+            let t0 = Instant::now();
+            send(&mut ws, &[0x01, 0, 0]).await;
+            let close = frame_where(&mut ws, Duration::from_secs(3), |f| f[0] == CLOSE_TYPE)
+                .await
+                .expect("a CLOSE frame");
+            assert!(
+                t0.elapsed() >= Duration::from_millis(250),
+                "{:?}",
+                t0.elapsed()
+            );
+            assert_eq!(close[1], CLOSE_PROTOCOL_ERROR.0 as u8);
+            assert_eq!(&close[2..], b"control stream did not start");
+            wait_until(|| f.relay.sessions() == 0).await;
+        });
+    }
 }

@@ -337,14 +337,31 @@ fn per_ip_rate_limit_answers_429() {
 
 #[test]
 fn unauthenticated_sessions_are_capped_until_they_authenticate() {
+    cap_scenario();
+}
+
+/// The cap scenario on many servers at once, as a busy machine runs it: it
+/// must hold on every one of them, and end in bounded time.
+#[test]
+fn the_unauthenticated_cap_holds_with_many_servers_at_once() {
+    let runs: Vec<_> = (0..16).map(|_| std::thread::spawn(cap_scenario)).collect();
+    for r in runs {
+        r.join().expect("a cap scenario failed");
+    }
+}
+
+fn cap_scenario() {
     // The handler authenticates a session only when the client asks (a
-    // datagram "auth"), so the cap can be held and then released.
+    // control stream with "auth"), so the cap can be held and then released.
+    // A stream, not a datagram: QUIC never retransmits a lost datagram, and
+    // this test waits for the answer.
     let handler: Handler = Arc::new(|s: Arc<Session>| {
         Box::pin(async move {
-            while let Ok(d) = s.receive_datagram().await {
-                if d == b"auth" {
+            while let Some((_, mut send, mut recv)) = s.accept_stream().await {
+                if read_all(&mut recv).await == b"auth" {
                     s.authenticated();
-                    let _ = s.send_datagram(b"ok");
+                    let _ = send.write_all(b"ok").await;
+                    let _ = send.finish().await;
                 }
             }
         })
@@ -353,7 +370,16 @@ fn unauthenticated_sessions_are_capped_until_they_authenticate() {
         o.max_unauthenticated = 2;
         o.handler = handler;
     });
+    // Bounded: a hang is a failure, not a stuck suite.
     rt().block_on(async {
+        tokio::time::timeout(Duration::from_secs(30), cap_checks(&f))
+            .await
+            .expect("the cap scenario timed out");
+    });
+}
+
+async fn cap_checks(f: &Fixture) {
+    {
         let a = f.connect("/neo/v1", None).await.unwrap();
         let _b = f.connect("/neo/v1", None).await.unwrap();
         assert_eq!(f.server.as_ref().unwrap().unauthenticated(), 2);
@@ -363,11 +389,14 @@ fn unauthenticated_sessions_are_capped_until_they_authenticate() {
         ));
         assert!(f.logged("too many unauthenticated sessions"), "{:?}", f.log);
 
-        a.send_datagram(b"auth").unwrap();
-        assert_eq!(&a.receive_datagram().await.unwrap().payload()[..], b"ok");
+        let (mut send, mut recv) = open_bi(&a).await;
+        send.write_all(&[StreamKind::Control as u8]).await.unwrap();
+        send.write_all(b"auth").await.unwrap();
+        send.finish().await.unwrap();
+        assert_eq!(read_all(&mut recv).await, b"ok");
         assert_eq!(f.server.as_ref().unwrap().unauthenticated(), 1);
         assert!(f.connect("/neo/v1", None).await.is_ok(), "room again");
-    });
+    }
 }
 
 #[test]

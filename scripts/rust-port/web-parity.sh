@@ -107,12 +107,12 @@ ask() { # name, path, curl args...
 	fi
 }
 
-# Known, listed differences: the Rust server has no relay and no QUIC yet, so
-# it sends no Alt-Svc (h3), and /api/v1/info has no "relay" and "certNotAfter"
-# (and so a shorter Content-Length).
+# Normalised: the certificates' hashes and their expiry differ per server (each
+# makes its own), and the Alt-Svc header (its UDP port is each server's own).
+# The "relay" key of /api/v1/info is compared as it is.
 norm() {
 	sed -E -e 's/,"certNotAfter":"[^"]*"//' -e 's/"certHashes":\[[^]]*\]/"certHashes":[H]/' \
-		-e 's/"relay":\{"url":"[^"]*"\},//' -e '/^alt-svc:/d'
+		-e '/^alt-svc:/d'
 }
 # The Content-Length of an /api/v1/info answer depends on those two keys.
 info_len() { case "$1" in /api/v1/info*) grep -v '^content-length:' ;; *) cat ;; esac; }
@@ -173,6 +173,13 @@ cases=(
 	"missing-css|/gone.css"
 	"missing-head|/assets/gone.js|-I"
 	"relay-path|/neo/v1/ws"
+	"relay-no-subprotocol|/neo/v1/ws|-H|Connection: Upgrade|-H|Upgrade: websocket|-H|Sec-WebSocket-Version: 13|-H|Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=="
+	"relay-no-version|/neo/v1/ws|-H|Connection: Upgrade|-H|Upgrade: websocket|-H|Sec-WebSocket-Protocol: neo.v1"
+	"relay-bad-version|/neo/v1/ws|-H|Connection: Upgrade|-H|Upgrade: websocket|-H|Sec-WebSocket-Version: 8|-H|Sec-WebSocket-Protocol: neo.v1"
+	"relay-no-key|/neo/v1/ws|-H|Connection: Upgrade|-H|Upgrade: websocket|-H|Sec-WebSocket-Version: 13|-H|Sec-WebSocket-Protocol: neo.v1"
+	"relay-bad-origin|/neo/v1/ws|-H|Connection: Upgrade|-H|Upgrade: websocket|-H|Sec-WebSocket-Version: 13|-H|Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==|-H|Sec-WebSocket-Protocol: neo.v1|-H|Origin: https://evil.example.com"
+	"relay-post|/neo/v1/ws|-X|POST"
+	"relay-upgrade|/neo/v1/ws|-m|1|-H|Connection: Upgrade|-H|Upgrade: websocket|-H|Sec-WebSocket-Version: 13|-H|Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==|-H|Sec-WebSocket-Protocol: neo.v1"
 	"session-path|/neo/v1"
 	"clean-dots|/a/../healthz"
 	"clean-dots-query|/a/../healthz?x=1&y=2"
@@ -201,11 +208,14 @@ cases=(
 )
 
 # Differences that are known and listed in the summary, not failures:
-#   pending: the Rust server has no WebSocket relay yet, so /neo/v1/ws is the app.
+#   pending: none now. The relay is served: the relay-* cases compare the
+#     refusals and a real upgrade (the 101 head; curl is stopped after 1 s).
+#     The frames after the upgrade, with ping, idle and stream-kind timeouts,
+#     are covered by core/neo-server/tests/relay.rs.
 #   type_exempt: a gzipped file whose extension Go's built-in table lacks (.txt, .map):
 #     Go sniffs the compressed bytes and says application/x-gzip; Rust says what
 #     the file is. (With a host mime database, as on a Mac, Go knows .txt.)
-pending=" relay-path "
+pending=" "
 type_exempt=" notices-gz map-gz "
 pass=0; fail=0; failed=""; waiting=""
 for c in "${cases[@]}"; do
@@ -213,13 +223,17 @@ for c in "${cases[@]}"; do
 	name="${parts[0]}"; path="${parts[1]}"; args=("${parts[@]:2}")
 	drop='^$^'
 	case "$type_exempt" in *" $name "*) drop='^content-type:' ;; esac
-	ask ref "$path" "${args[@]}" 2>&1 | norm | info_len "$path" | grep -v "$drop" >"$work/ref.out"
-	ask cand "$path" "${args[@]}" 2>&1 | norm | info_len "$path" | grep -v "$drop" >"$work/cand.out"
+	# After a 101 the bytes are WebSocket frames, not an HTTP body: compare
+	# the head only.
+	tail='cat'
+	[ "$name" != relay-upgrade ] || tail='sed /^---.body/q'
+	ask ref "$path" "${args[@]}" 2>&1 | norm | info_len "$path" | grep -v "$drop" | $tail >"$work/ref.out"
+	ask cand "$path" "${args[@]}" 2>&1 | norm | info_len "$path" | grep -v "$drop" | $tail >"$work/cand.out"
 	if cmp -s "$work/ref.out" "$work/cand.out"; then
 		printf 'PASS  %s\n' "$name"; pass=$((pass + 1))
 		[ "${PARITY_SHOW:-0}" != 1 ] || sed 's/^/        /' "$work/ref.out"
 	elif [[ "$pending" == *" $name "* ]]; then
-		printf 'PENDING  %s (no relay in the Rust server yet)\n' "$name"; waiting="$waiting $name"
+		printf 'PENDING  %s (known difference)\n' "$name"; waiting="$waiting $name"
 	else
 		printf 'FAIL  %s\n' "$name"; fail=$((fail + 1)); failed="$failed $name"
 		diff -u --label reference --label candidate "$work/ref.out" "$work/cand.out" | sed 's/^/        /' | head -40
@@ -228,6 +242,6 @@ done
 echo
 echo "web-parity: $pass passed, $fail differ, $(echo $waiting | wc -w | tr -d ' ') pending (reference $ref, candidate $cand)"
 echo "web-parity: not compared: the Content-Type of gzipped .txt/.map ($type_exempt), see the comment in this script"
-echo "web-parity: normalised, not equal: /api/v1/info relay and webtransport.certNotAfter (no relay, no QUIC in the Rust server yet)"
+echo "web-parity: normalised, not equal: /api/v1/info webtransport.certNotAfter and certHashes, and the Alt-Svc header (each server's own certificate and UDP port)"
 [ "$fail" -eq 0 ] || { echo "web-parity: differ:$failed"; exit 1; }
 exit 0

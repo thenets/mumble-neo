@@ -34,6 +34,24 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// How often the relay pings a quiet peer, and how long it waits for any
+/// frame before it ends the session with a timeout (docs/protocol.md section
+/// 10: 10 s and 30 s). Only tests shorten them.
+#[derive(Clone, Copy, Debug)]
+pub struct RelayTiming {
+    pub ping_interval: Duration,
+    pub idle_timeout: Duration,
+}
+
+impl Default for RelayTiming {
+    fn default() -> Self {
+        Self {
+            ping_interval: PING_INTERVAL,
+            idle_timeout: IDLE_TIMEOUT,
+        }
+    }
+}
+
 /// An upgraded neo.v1 WebSocket. Reads and writes must run concurrently.
 #[async_trait]
 pub trait RelaySocket: Send + Sync + 'static {
@@ -141,14 +159,14 @@ impl From<Failure> for Error {
 
 impl Relay {
     pub(super) fn new(socket: impl RelaySocket) -> Self {
-        Self::with_role(socket, false)
+        Self::with_role(socket, false, RelayTiming::default())
     }
 
-    pub(super) fn new_server(socket: impl RelaySocket) -> Self {
-        Self::with_role(socket, true)
+    pub(super) fn new_server(socket: impl RelaySocket, timing: RelayTiming) -> Self {
+        Self::with_role(socket, true, timing)
     }
 
-    fn with_role(socket: impl RelaySocket, server: bool) -> Self {
+    fn with_role(socket: impl RelaySocket, server: bool, timing: RelayTiming) -> Self {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 server,
@@ -179,7 +197,7 @@ impl Relay {
             closed: Notify::new(),
         });
         let socket = Arc::new(socket);
-        tokio::spawn(read_loop(shared.clone(), socket.clone()));
+        tokio::spawn(read_loop(shared.clone(), socket.clone(), timing));
         tokio::spawn(write_loop(shared.clone(), socket));
         Self(shared)
     }
@@ -668,9 +686,10 @@ fn increase_credit(credit: &mut u64, increment: u64) -> Result<(), Error> {
     Ok(())
 }
 
-async fn read_loop(shared: Arc<Shared>, socket: Arc<impl RelaySocket>) {
+async fn read_loop(shared: Arc<Shared>, socket: Arc<impl RelaySocket>, timing: RelayTiming) {
     let mut last_received = Instant::now();
-    let mut tick = tokio::time::interval_at(last_received + PING_INTERVAL, PING_INTERVAL);
+    let mut tick =
+        tokio::time::interval_at(last_received + timing.ping_interval, timing.ping_interval);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut ping = 0u64;
 
@@ -681,7 +700,7 @@ async fn read_loop(shared: Arc<Shared>, socket: Arc<impl RelaySocket>) {
             tokio::select! {
                 biased;
                 _ = shared.wait_closed() => return,
-                _ = tokio::time::sleep_until(last_received + IDLE_TIMEOUT) => {
+                _ = tokio::time::sleep_until(last_received + timing.idle_timeout) => {
                     shared.end(Failure::Timeout, None);
                     return;
                 }
