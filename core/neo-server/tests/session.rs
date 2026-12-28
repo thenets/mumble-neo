@@ -1107,7 +1107,7 @@ fn a_random_bootstrap_token_is_armed_on_a_fresh_store_and_not_on_a_used_one() {
 }
 
 #[test]
-fn a_key_link_code_is_never_valid_until_codes_can_be_made() {
+fn an_unknown_key_link_code_is_rejected() {
     let f = Fixture::start();
     rt().block_on(async {
         let mut c = Client::open(&f).await;
@@ -1121,6 +1121,244 @@ fn a_key_link_code_is_never_valid_until_codes_can_be_made() {
         assert_eq!(rj.reason, pb::RejectReason::InvalidLinkCode as i32);
         assert_eq!(rj.message, "the link code is invalid or expired");
         assert_eq!(code, 111);
+    });
+}
+
+/// A fixture with a clock the test moves, and Alice (key `fixed_identity(21)`)
+/// and Carol (key `fixed_identity(22)`) registered.
+fn link_fixture(clock: Arc<std::sync::atomic::AtomicI64>) -> Fixture {
+    let reg = |name: &'static str, seed: u8| -> Box<dyn FnOnce(&Store)> {
+        Box::new(move |s| {
+            let spki = fixed_identity(seed).public_spki();
+            s.create_user(
+                &RegisteredUser {
+                    name: name.into(),
+                    created: 1,
+                    ..Default::default()
+                },
+                &UserKey {
+                    fingerprint: neo_e2ee::fingerprint(&spki),
+                    spki,
+                    added: 1,
+                    last_used: 1,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        })
+    };
+    let (alice, carol) = (reg("Alice", 21), reg("Carol", 22));
+    Fixture::with(Setup {
+        store: Some(Box::new(move |s| {
+            alice(s);
+            carol(s);
+        })),
+        options: Some(Box::new(move |o| {
+            o.now = Arc::new(move || clock.load(std::sync::atomic::Ordering::SeqCst));
+        })),
+        ..Default::default()
+    })
+}
+
+impl Client {
+    /// Reads until the reply to request `req`.
+    async fn reply_to(&mut self, req: u32) -> pb::ServerMessage {
+        loop {
+            let m = self.hear().await;
+            if m.req == req {
+                return m;
+            }
+        }
+    }
+
+    async fn key_link_code(&mut self, req: u32) -> pb::KeyLinkCode {
+        self.say(
+            req,
+            pb::client_message::Msg::KeyLinkCreate(pb::KeyLinkCreate {}),
+        )
+        .await;
+        match self.reply_to(req).await.msg {
+            Some(pb::server_message::Msg::KeyLinkCode(k)) => k,
+            other => panic!("expected KeyLinkCode, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_registered_user_links_another_key_with_a_one_time_code() {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    let t0 = 1_800_000_000_i64;
+    let clock = Arc::new(AtomicI64::new(t0 * 1_000_000_000));
+    let f = link_fixture(clock.clone());
+    rt().block_on(async {
+        let mut alice = Client::open_with(&f, fixed_identity(21)).await;
+        alice.join("whatever").await;
+        let mut bob = Client::open(&f).await;
+        bob.join("bob").await;
+
+        // A guest cannot make a code.
+        bob.say(
+            3,
+            pb::client_message::Msg::KeyLinkCreate(pb::KeyLinkCreate {}),
+        )
+        .await;
+        match bob.reply_to(3).await.msg {
+            Some(pb::server_message::Msg::Result(r)) => {
+                assert_eq!(r.code, pb::Code::NotRegistered as i32);
+                assert_eq!(r.message, "only registered users can link another key");
+            }
+            other => panic!("expected a Result, got {other:?}"),
+        }
+
+        let kc = alice.key_link_code(4).await;
+        assert_eq!(kc.expires_unix, t0 + 600);
+        let b = kc.code.as_bytes();
+        assert_eq!((kc.code.len(), b[5]), (11, b'-'), "{}", kc.code);
+        assert!(
+            kc.code
+                .chars()
+                .filter(|c| *c != '-')
+                .all(|c| "ABCDEFGHJKMNPQRSTVWXYZ23456789".contains(c)),
+            "{}",
+            kc.code
+        );
+
+        // A wrong code.
+        let mut x = Client::open(&f).await;
+        x.auth(&Auth {
+            username: "phone".into(),
+            link_code: "NOPE-NOPE".into(),
+            ..Default::default()
+        })
+        .await;
+        assert_eq!(
+            x.rejected().await.0.reason,
+            pb::RejectReason::InvalidLinkCode as i32
+        );
+
+        // The right one, typed in lower case without the dash: admitted as
+        // Alice, replacing her first session.
+        let typed = kc.code.replace('-', "").to_lowercase();
+        let mut phone = Client::open(&f).await;
+        phone
+            .auth(&Auth {
+                username: "phone".into(),
+                link_code: typed,
+                ..Default::default()
+            })
+            .await;
+        let snap = phone.snapshot().await;
+        let me = users(&snap)
+            .into_iter()
+            .find(|u| u.name.as_deref() == Some("Alice"))
+            .expect("admitted as Alice");
+        assert_eq!(me.user_id, Some(1));
+        assert_eq!(f.store.user_keys(1).unwrap().len(), 2);
+        assert_eq!(
+            alice.closed_code().await,
+            200 + neo_wire::RemoveReason::Replaced as u32
+        );
+
+        // Single use.
+        let mut tablet = Client::open(&f).await;
+        tablet
+            .auth(&Auth {
+                username: "tablet".into(),
+                link_code: kc.code.clone(),
+                ..Default::default()
+            })
+            .await;
+        assert_eq!(
+            tablet.rejected().await.0.reason,
+            pb::RejectReason::InvalidLinkCode as i32
+        );
+
+        // The new key is Alice's from now on, with no code.
+        let mut again = Client::open_with(&f, fixed_identity(21)).await;
+        again.join("x").await;
+        let kc2 = again.key_link_code(5).await;
+        assert_ne!(kc2.code, kc.code);
+
+        // Expiry (the code is spent at 10 minutes).
+        clock.store((t0 + 601) * 1_000_000_000, Ordering::SeqCst);
+        let mut late = Client::open(&f).await;
+        late.auth(&Auth {
+            username: "late".into(),
+            link_code: kc2.code.clone(),
+            ..Default::default()
+        })
+        .await;
+        assert_eq!(
+            late.rejected().await.0.reason,
+            pb::RejectReason::InvalidLinkCode as i32
+        );
+
+        // A key that belongs to another account cannot be linked.
+        let kc3 = again.key_link_code(6).await;
+        let mut carol = Client::open_with(&f, fixed_identity(22)).await;
+        carol
+            .auth(&Auth {
+                username: "carol".into(),
+                link_code: kc3.code.clone(),
+                ..Default::default()
+            })
+            .await;
+        let (rj, code) = carol.rejected().await;
+        assert_eq!(rj.reason, pb::RejectReason::InvalidLinkCode as i32);
+        assert_eq!(rj.message, "this key already belongs to another account");
+        assert_eq!(code, 111);
+        assert_eq!(f.store.user_keys(2).unwrap().len(), 1);
+
+        // A new code replaces the user's pending one.
+        let kc4 = again.key_link_code(7).await;
+        let kc5 = again.key_link_code(8).await;
+        assert_ne!(kc4.code, kc5.code);
+        let mut old = Client::open(&f).await;
+        old.auth(&Auth {
+            username: "old".into(),
+            link_code: kc4.code,
+            ..Default::default()
+        })
+        .await;
+        assert_eq!(
+            old.rejected().await.0.reason,
+            pb::RejectReason::InvalidLinkCode as i32
+        );
+    });
+}
+
+#[test]
+fn a_link_code_spent_by_an_already_linked_key_is_still_spent() {
+    let clock = Arc::new(std::sync::atomic::AtomicI64::new(
+        1_800_000_000 * 1_000_000_000,
+    ));
+    let f = link_fixture(clock);
+    rt().block_on(async {
+        let mut alice = Client::open_with(&f, fixed_identity(21)).await;
+        alice.join("a").await;
+        let kc = alice.key_link_code(1).await;
+        // Alice's own key redeems her own code: admitted, the code is gone.
+        let mut a2 = Client::open_with(&f, fixed_identity(21)).await;
+        a2.auth(&Auth {
+            username: "a".into(),
+            link_code: kc.code.clone(),
+            ..Default::default()
+        })
+        .await;
+        a2.snapshot().await;
+        assert_eq!(f.store.user_keys(1).unwrap().len(), 1);
+        let mut other = Client::open(&f).await;
+        other
+            .auth(&Auth {
+                username: "o".into(),
+                link_code: kc.code,
+                ..Default::default()
+            })
+            .await;
+        assert_eq!(
+            other.rejected().await.0.reason,
+            pb::RejectReason::InvalidLinkCode as i32
+        );
     });
 }
 

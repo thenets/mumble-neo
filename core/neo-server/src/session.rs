@@ -13,7 +13,7 @@
 //! admission and the snapshot, one outbound queue per session drained by one
 //! writer that batches frames, the reject and close codes, the idle timeout,
 //! and the replies a client needs to stay connected: `Ping` is answered with
-//! `Pong`.
+//! `Pong`, and `KeyLinkCreate` with a `KeyLinkCode`.
 //!
 //! **Not ported yet:** every other request of an admitted session
 //! (`state/dispatch.go` and the `handle_*` files) is answered with
@@ -738,6 +738,26 @@ impl Manager {
                         quic_rtt_us: t.rtt().as_micros().min(u128::from(u32::MAX)) as u32,
                     };
                     self.reply(h, session, m.req, pb::server_message::Msg::Pong(pong));
+                }
+                Some(Msg::KeyLinkCreate(_)) => {
+                    let made = self.state.lock().unwrap().key_link_create(session);
+                    if m.req == 0 {
+                        continue;
+                    }
+                    let msg = match made {
+                        Ok((code, expires_unix)) => {
+                            pb::server_message::Msg::KeyLinkCode(pb::KeyLinkCode {
+                                code,
+                                expires_unix,
+                            })
+                        }
+                        Err((code, message)) => pb::server_message::Msg::Result(pb::Result {
+                            code: code as i32,
+                            message,
+                            ..Default::default()
+                        }),
+                    };
+                    self.reply(h, session, m.req, msg);
                 }
                 Some(_) => {
                     if m.req != 0 {

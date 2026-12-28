@@ -10,11 +10,11 @@
 //! Ported here: `actor.go` (`load`, the bootstrap token, `remove`),
 //! `handle_auth.go` (`handleJoin`: the admission order), `snapshot.go` (the
 //! join snapshot), `handle_registration.go` (`registrationCredentials`, the
-//! admin bootstrap token; a key link code is never valid until link codes are
-//! ported), `model.go` and the lookups of `helpers.go`.
+//! admin bootstrap token, key link codes: `KeyLinkCreate` and their redeeming
+//! in `Authenticate`), `model.go` and the lookups of `helpers.go`.
 //!
-//! Not ported yet: the requests of an admitted session (`dispatch.go` and the
-//! `handle_*` files), voice routing, screen shares and cameras.
+//! Not ported yet: the other requests of an admitted session (`dispatch.go`
+//! and the `handle_*` files), voice routing, screen shares and cameras.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
@@ -32,6 +32,24 @@ use crate::store::{
     self, ADMIN_GROUP, Ban, ChannelAcl, ChannelId, Group, Hash, RegisteredUser, Store, StoreError,
     UserId, UserKey, UserSeen,
 };
+
+/// How long a KeyLinkCode stays redeemable (10 minutes), in nanoseconds.
+pub const LINK_CODE_TTL_NS: i64 = 600 * 1_000_000_000;
+
+/// The code characters: no look-alikes (0/O, 1/I/L, U).
+const LINK_CODE_ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTVWXYZ23456789";
+
+/// The number of code characters (~49 bits), shown in two halves.
+const LINK_CODE_LEN: usize = 10;
+
+/// Makes a typed code forgiving: case (ASCII), spaces, tabs and dashes do not
+/// matter (Go: `normLinkCode`).
+pub fn norm_link_code(code: &str) -> String {
+    code.chars()
+        .filter(|c| !matches!(c, '-' | ' ' | '\t'))
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
+}
 
 /// Bounds display names (runes) after sanitising.
 pub const MAX_NAME_LENGTH: usize = 64;
@@ -207,6 +225,9 @@ pub struct State {
     welcome: String,
     /// The admin bootstrap token armed at this start ("" when none).
     bootstrap_token: String,
+    /// The pending account link codes, by normalised code: the account and
+    /// when the code stops working (ns). In memory only, as in Go.
+    link_codes: BTreeMap<String, (UserId, i64)>,
     /// Sessions whose queue overflowed during the current operation.
     slow: Vec<u32>,
 }
@@ -244,6 +265,7 @@ impl State {
             name_re,
             welcome: String::new(),
             bootstrap_token: String::new(),
+            link_codes: BTreeMap::new(),
             slow: Vec::new(),
             opts,
         };
@@ -871,11 +893,37 @@ impl State {
         let store = self.opts.store.clone();
         let now = self.now();
 
-        // Link codes are made by KeyLinkCreate, a request of an admitted
-        // session; none can exist while requests are not served, so every
-        // code is unknown.
         if !j.auth.key_link_code.is_empty() {
-            return invalid("the link code is invalid or expired");
+            let Some(uid) = self.peek_link_code(&j.auth.key_link_code) else {
+                return invalid("the link code is invalid or expired");
+            };
+            match user.as_ref() {
+                Some(u) if u.id != uid => {
+                    return invalid("this key already belongs to another account");
+                }
+                Some(_) => {}
+                None => {
+                    let added = store.add_key(&UserKey {
+                        fingerprint: fp.to_string(),
+                        user_id: uid,
+                        spki: j.public_key.clone(),
+                        added: now,
+                        last_used: now,
+                        ..Default::default()
+                    });
+                    if let Err(e) = added {
+                        self.log(&format!("state: link key: user={uid}: {e}"));
+                        return invalid("the key could not be linked");
+                    }
+                    match store.user(uid) {
+                        Ok(u) => *user = Some(u),
+                        Err(_) => return invalid("the account no longer exists"),
+                    }
+                    self.log(&format!("key linked: user_id={uid} fingerprint={fp}"));
+                }
+            }
+            self.link_codes
+                .remove(&norm_link_code(&j.auth.key_link_code));
         }
 
         let tok = j.auth.admin_bootstrap_token.as_str();
@@ -949,6 +997,43 @@ impl State {
             ));
         }
         None
+    }
+
+    /// KeyLinkCreate (Go: `handleKeyLinkCreate`): a one-time code, valid for
+    /// [`LINK_CODE_TTL`], that another key redeems in `Authenticate` to join
+    /// this session's account. Registered sessions only. Returns the code and
+    /// when it expires (Unix seconds), or the status code and message.
+    pub fn key_link_create(&mut self, session: u32) -> Result<(String, i64), (pb::Code, String)> {
+        let uid = match self.clients.get(&session) {
+            Some(c) if c.user_id != 0 => c.user_id,
+            _ => {
+                return Err((
+                    pb::Code::NotRegistered,
+                    "only registered users can link another key".into(),
+                ));
+            }
+        };
+        let now = self.now();
+        let mut raw = [0u8; LINK_CODE_LEN];
+        getrandom::fill(&mut raw).map_err(|e| (pb::Code::Internal, format!("random: {e}")))?;
+        let mut code = String::new();
+        for (i, x) in raw.iter().enumerate() {
+            if i == LINK_CODE_LEN / 2 {
+                code.push('-');
+            }
+            code.push(LINK_CODE_ALPHABET[usize::from(*x) % LINK_CODE_ALPHABET.len()] as char);
+        }
+        let exp = now.saturating_add(LINK_CODE_TTL_NS);
+        // One pending code per account; expired ones are dropped.
+        self.link_codes.retain(|_, (u, e)| *u != uid && now < *e);
+        self.link_codes.insert(norm_link_code(&code), (uid, exp));
+        Ok((code, exp.div_euclid(1_000_000_000)))
+    }
+
+    /// The account a pending, unexpired code belongs to.
+    fn peek_link_code(&self, code: &str) -> Option<UserId> {
+        let (uid, exp) = self.link_codes.get(&norm_link_code(code))?;
+        (self.now() < *exp).then_some(*uid)
     }
 
     fn bootstrap_token_ok(&self, tok: &str) -> bool {
@@ -1320,7 +1405,33 @@ pub fn constant_time_eq(a: &str, b: &str) -> bool {
 /// Compares display names the way uniqueness is enforced (case-insensitive,
 /// like the store's fold).
 pub fn same_name(a: &str, b: &str) -> bool {
-    store::fold_name(a.trim()) == store::fold_name(b.trim())
+    let (a, b) = (a.trim(), b.trim());
+    a.chars().count() == b.chars().count()
+        && a.chars()
+            .zip(b.chars())
+            .all(|(x, y)| fold_key(x) == fold_key(y))
+}
+
+/// One character of Go's `strings.EqualFold` (Unicode simple folding): two
+/// characters are equal under it when they have the same key. The Turkish
+/// dotted and dotless i fold with nothing.
+pub fn fold_key(c: char) -> char {
+    fn single(mut it: impl Iterator<Item = char>) -> Option<char> {
+        match (it.next(), it.next()) {
+            (Some(c), None) => Some(c),
+            _ => None,
+        }
+    }
+    match c {
+        '\u{130}' | '\u{131}' => return c,
+        // Pairs Unicode folds to each other with no case mapping between them.
+        '\u{1FD3}' => return '\u{390}',
+        '\u{1FE3}' => return '\u{3B0}',
+        '\u{FB06}' => return '\u{FB05}',
+        _ => {}
+    }
+    let up = single(c.to_uppercase()).unwrap_or(c);
+    single(up.to_lowercase()).unwrap_or(up)
 }
 
 /// Trims a display name, strips control characters and bounds it to

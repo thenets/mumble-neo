@@ -501,15 +501,13 @@ fn is_fingerprint(s: &str) -> bool {
 }
 
 /// Compiles `expr` anchored so it must match the whole string (Go's
-/// `CompileFull`). RE2's classes are ASCII (`\w` is `[0-9A-Za-z_]`), so the
-/// engine runs with Unicode classes off, on bytes; a name that is not ASCII
-/// is matched by what its UTF-8 bytes do.
-///
-/// Known difference: a pattern with a non-ASCII literal, or a `.` over a
-/// multi-byte character, is read by bytes here and by runes in Go.
+/// `CompileFull`). Go reads names by runes but `\w \d \s \b` as ASCII; the
+/// pattern is rewritten to the regex crate's syntax for that (see
+/// [`crate::re2`]) and the engine runs with Unicode on, over the UTF-8.
 pub fn compile_full(expr: &str) -> Result<Regex, String> {
-    RegexBuilder::new(&format!("^(?:{expr})$"))
-        .unicode(false)
+    let translated = crate::re2::translate(&format!("^(?:{expr})$"))?;
+    RegexBuilder::new(&translated)
+        .unicode(true)
         .build()
         .map_err(|e| e.to_string())
 }
